@@ -144,6 +144,7 @@ import _rtcf1_scope as _rtcf1  # noqa: E402
 import _sgt1_scope as _sgt1  # noqa: E402
 import _exc1_scope as _exc1  # noqa: E402
 import _csm1_scope as _csm1  # noqa: E402
+import _esg1_scope as _esg1  # noqa: E402
 import _tag_inventory as _tags  # noqa: E402
 import _ttr1_scope as _ttr1  # noqa: E402
 import _wsc1_scope as _wsc1  # noqa: E402
@@ -1594,7 +1595,27 @@ CSM1 = Entry(
          "inverter settings); a display, never a gate, nothing may read it, the gates are soft, every unreadable input makes it UNKNOWN and never ready, no measurement and no moving time in an attribute; "
          "ZERO firmware, registry data, Intelligence or ecco_core change, no register operation, no service call",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, TTR1, SGT1, EXC1, CSM1)
+# esg1 (EXPORT START THROUGH THE SHARED GATE: the guarded Dump to Grid start is bound to the Export start gate and to an independent confirmation that charging is not active, slice S-C1 of the shared control
+# integration, owner requirement R-D11; offline, nothing installed, the gate is SOFT; _esg1_scope.py): made on the export after csm1. ADDED: its suite. CHAIN-PINNED edit: the deployment manifest (one comment block,
+# no stanza). Measured, not declared: no delta, no op path; ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; the guarded start makes the same service calls as before (the last-result text,
+# the notification and the ONE press of the existing dongle start button): no staging, no arm, no new service, no write of any kind. The existing package ecco_dump_to_grid_guarded_start.yaml is EDITED (it is
+# neither chain-pinned nor frozen), and so are three existing suites and one test support module, named in _esg1_scope.py: the one deliberate pin widening of this slice is the gate READERS list of home-assistant/tests/test_ecco_start_gate.py
+# (the guarded Dump start may read the EXPORT gate only, in both copies of the list, each pinned by mutants, as the design decision D-PIN names it for S-C1); the pin on what the guarded start reads in
+# test_ecco_plan_enforcement.py is widened to exactly the listed facts, and the worlds of that suite and of the detector suite that run the guarded start give it them. The entries must be re-sealed in merge order when main's chain moves: 70, 72, 74, csm1, this one.
+ESG1 = Entry(
+    id="esg1", pr="ESG1", commit="unmerged",
+    reverts=dict(_esg1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after esg1
+        HA_MANIFEST: "e4224b8b081dbc7e2360d70677304680631891542069010345a7b7961f1d202e",
+    },
+    added_files=_esg1.ADDED_FILES,
+    # _pex.fingerprint(ESG1): hashes its parent csm1's fingerprint and every declaration above
+    fingerprint="62175b32f503972a3ebb7dbe210ac231f39d424f236d0f31279bad4a82e55c9d",
+    note="the guarded Dump to Grid start bound to the shared Export start gate (its first check, GATE_BLOCKED with the gate's own codes), a 60 s hold-off after a Home Assistant start and, before the press, an "
+         "independent confirmation that charging is not active (the dongle's Free Power flags and a measured battery power, each refusing fail closed with its own reason: owner requirement R-D11); the gate is soft, "
+         "the dongle's own Start button still bypasses it, the same one button press and no new service call; ZERO firmware, registry data, Intelligence or ecco_core change, no register operation",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, TTR1, SGT1, EXC1, CSM1, ESG1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
