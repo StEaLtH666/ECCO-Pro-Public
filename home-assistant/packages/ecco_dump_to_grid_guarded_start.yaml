@@ -21,14 +21,40 @@
 # RESIDUAL (not hidden): the dongle's own Start button entity can still be pressed from the Home Assistant UI, another card or an
 # assistant, and that press is not bound by any override. Binding it needs a firmware gate (a flash, a separate approval).
 #
+# S-C1 OF THE SHARED CONTROL INTEGRATION (owner requirement R-D11, 28 Nov 2026). Offline only: NOT installed, NOT live-proven, and the gate is SOFT. The script is now bound to the shared
+# Export start gate and to an INDEPENDENT confirmation that charging is not active. In this order; every refusal presses nothing, stages nothing, arms nothing, writes the same last-result text
+# ("REFUSED <CODE> - <text>", 250 characters at most) and raises the same ONE notification:
+#   1. GATE_BLOCKED     binary_sensor.ecco_export_start_allowed must read on. Off, unknown, unavailable or missing refuses, and the text names the gate's own blocked_by codes. It is the FIRST check,
+#                       ahead of every check this script always had. The gate is read as a fact; nothing here copies its rules.
+#   2. HA_START_UNKNOWN, HA_START_HOLDOFF   for 60 s after a Home Assistant start nothing is pressed (the lab found that a gate can read a restored value for a few milliseconds at a start, so
+#                       wiring that acts on a gate must ignore it for 60 s). The start time is the one the Export schedule package already captures once the clock is trusted (R9:
+#                       input_datetime.ecco_dump_to_grid_ha_start), judged known by the SAME rule R9 uses (a value this boot did not write is stale); a capture that is not known refuses too. The
+#                       hold-off is therefore never shorter than 60 s after the start, and longer while the clock is not yet trusted.
+#   3. the checks this script always had (hold, effective reserve, staged Stop SOC), unchanged.
+#   4. CHARGE_NOT_CONFIRMED_OFF   two readings taken HERE, at the moment of the decision, never from the gate and never from a status TEXT (an unreadable Free Power status is never permission to
+#                       start exporting), and BOTH must say that charging is not active (owner requirement R-D11):
+#                       (a) the dongle's three Free Power flags, binary_sensor.ecco_clock_dongle_free_power_active, ..._operation_in_progress and ..._snapshot_valid, all read off: no lease, no start or
+#                           restore under way, no saved snapshot owed;
+#                       (b) the measured battery power, sensor.ecco_clock_dongle_ecco_battery_output_power (W, positive = discharge, negative = charge), is a number, the poll that carried it is not older
+#                           than 120 s (judged by the VALUE of sensor.ecco_clock_dongle_last_telemetry_update, never by when it arrived) and the battery is not charging by more than 100 W.
+#                       Why they are independent: (a) is the firmware's own bookkeeping of ITS leases; (b) is a measurement of the inverter's battery power register, which shows physical charging
+#                       whatever started it (a lease, the owner's TOU table, the sun). A lease flag that is wrong, late or restored cannot hide a battery that is charging, and a measurement that is
+#                       wrong or stale cannot hide a lease that is running; neither is derived from the other, from the gate or from any text. Both travel through the dongle, so a dead dongle reads as
+#                       unreadable and refuses. A reading that cannot be read, is not a finite number, is stale, reads on or shows charging refuses with the reason that says which, first in the text:
+#                       FLAG_UNREADABLE, FLAG_ON, POWER_UNREADABLE, POWER_STALE, POWER_CHARGING.
+# WHAT IT DOES NOT DO: it writes nothing (the same one button press as before, no staging, no arm), it reads no display read model, it does not tell charging from the grid from charging from the sun
+# (any charging above 100 W refuses, by design), and it binds nothing but ECCO's own path: the dongle's own Start button is still not bound (see the residual above). Install: this one file and a script
+# reload (nothing else changes; the card already calls the script); it needs the Export schedule package (R9) for the start time, the plan helpers, and the shared start gate. Without any of them it refuses.
+#
 # STATED LIMITATION (release gate RG-ST3): Partial protection only: the dongle's own Start button (the Dump to Grid or Free Power start entity) can still be pressed from Home Assistant or by an assistant. These overrides and the reserve protect ECCO's own starts and this card, not an administrator, an assistant or a press of the dongle's own button, and their helpers are plain helpers that an administrator or assistant can write. Binding the Start button needs a firmware gate (a flash, approved separately).
 
 script:
   ecco_dump_to_grid_start_guarded:
-    alias: "ECCO - Start Dump to Grid (guarded by the plan overrides and the effective reserve)"
+    alias: "ECCO - Start Dump to Grid (guarded by the shared Export start gate, the plan overrides and the effective reserve)"
     description: >-
-      Presses the Dump to Grid start button only while no Hold battery, Skip tonight or Prepare for power cut is active and the
-      staged Stop SOC is at least the effective reserve. Fails closed when either cannot be read or is not a finite number from 0 to 100.
+      Presses the Dump to Grid start button only while the shared Export start gate reads on, more than 60 s after the Home Assistant start, no Hold battery,
+      Skip tonight or Prepare for power cut is active, the staged Stop SOC is at least the effective reserve, and two independent readings (the dongle's Free
+      Power flags and the measured battery power) both say that charging is not active. Fails closed when any of them cannot be read or is not a finite number.
     mode: single
     sequence:
       - variables:
@@ -48,13 +74,69 @@ script:
           staged_stop_soc: >-
             {%- set s = states('number.ecco_clock_dongle_dump_to_grid_stop_soc') | float(-1) -%}
             {{ s if (s >= 0 and s <= 100) else -1 }}
+          # S-C1 (see the header). Every fact below is read in THIS run, at the moment of the decision. Three named constants, pinned by the suite: the hold-off 60 s, the oldest
+          # poll 120 s and the charging tolerance 100 W (a Free Power lease asks for at least 500 W, so 100 W is well below any lease and above the noise of an idle battery).
+          holdoff_s: "{{ 60 }}"
+          poll_max_age_s: "{{ 120 }}"
+          charge_tolerance_w: "{{ 100 }}"
+          gate_state: "{{ states('binary_sensor.ecco_export_start_allowed') }}"
+          gate_codes: "{{ state_attr('binary_sensor.ecco_export_start_allowed', 'blocked_by') }}"
+          gate_text: "{{ state_attr('binary_sensor.ecco_export_start_allowed', 'reasons') }}"
+          gate_code_list: >-
+            {%- if gate_codes is iterable and gate_codes is not string and (gate_codes | length) > 0 -%}{{ gate_codes | join(', ') | replace('|', '/') }}
+            {%- elif gate_state in ['on', 'off'] -%}no code listed
+            {%- else -%}unreadable
+            {%- endif -%}
+          gate_detail: >-
+            {{ (gate_text | join(' ') | replace('|', '/')) if (gate_text is iterable and gate_text is not string) else 'the reasons cannot be read' }}
+          # Seconds since the captured Home Assistant start, or -1 when that capture is not KNOWN: the rule is R9's own (a value that this boot did not write has a last_updated that is not
+          # the value itself, a value in the future or before 2001 is no start). The age is not rounded here, so 59.9 s still refuses.
+          ha_start_age: >-
+            {%- set c = states('input_datetime.ecco_dump_to_grid_ha_start') -%}
+            {%- set cs = as_timestamp(c, 0) -%}
+            {%- set o = states.input_datetime.ecco_dump_to_grid_ha_start -%}
+            {%- set u = as_timestamp(o.last_updated, 0) if o is not none else 0 -%}
+            {%- if o is not none and c not in ['unknown', 'unavailable', ''] and cs > 1000000000 and cs <= as_timestamp(now()) and u > 0 and (u - cs) | abs <= 10 -%}{{ as_timestamp(now()) - cs }}
+            {%- else -%}-1
+            {%- endif -%}
+          # The independent confirmation that charging is not active (owner requirement R-D11): (a) the three Free Power flags and (b) the measured battery power, each read on its own.
+          fp_active: "{{ states('binary_sensor.ecco_clock_dongle_free_power_active') }}"
+          fp_operation: "{{ states('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress') }}"
+          fp_snapshot: "{{ states('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid') }}"
+          bat_raw: "{{ states('sensor.ecco_clock_dongle_ecco_battery_output_power') }}"
+          # A finite number of plausible size (a comparison with nan is always false, and the offline interpreter keeps nan and inf as text), else bat_ok is false and bat_w reads 0.
+          bat_ok: >-
+            {%- set x = states('sensor.ecco_clock_dongle_ecco_battery_output_power') | float(none) -%}
+            {{ x is number and x == x and x > -100000 and x < 100000 }}
+          bat_w: >-
+            {%- set x = states('sensor.ecco_clock_dongle_ecco_battery_output_power') | float(0) -%}
+            {{ x if (x > -100000 and x < 100000) else 0 }}
+          # How old the poll that carried the battery power is, by the VALUE of the dongle's poll text (the firmware's exact form, local time), or -1 when it is not a time. The dongle sends
+          # only a CHANGED value, so an idle battery power never shows liveness on its own; this text changes on every complete poll.
+          poll_raw: "{{ states('sensor.ecco_clock_dongle_last_telemetry_update') }}"
+          poll_age: >-
+            {%- set pdt = strptime(poll_raw, '%Y-%m-%d %H:%M:%S', none) if poll_raw not in ['unknown', 'unavailable', 'none', ''] else none -%}
+            {{ ((as_timestamp(now()) - as_timestamp(pdt)) | abs) if pdt is not none else -1 }}
+          charge_refusal: >-
+            {%- if fp_active not in ['on', 'off'] or fp_operation not in ['on', 'off'] or fp_snapshot not in ['on', 'off'] -%}FLAG_UNREADABLE: a Free Power flag cannot be read (active {{ fp_active }}, operation in progress {{ fp_operation }}, snapshot valid {{ fp_snapshot }}), so it is not known whether a lease is charging the battery
+            {%- elif fp_active == 'on' or fp_operation == 'on' or fp_snapshot == 'on' -%}FLAG_ON: a Free Power flag reads on (active {{ fp_active }}, operation in progress {{ fp_operation }}, snapshot valid {{ fp_snapshot }}), so charging may be active or owed
+            {%- elif not bat_ok -%}POWER_UNREADABLE: the measured battery power cannot be read (it reads {{ bat_raw }}), so it is not known whether the battery is charging
+            {%- elif poll_age < 0 or poll_age > poll_max_age_s -%}POWER_STALE: the dongle's last poll is not shown to be recent (its poll text reads {{ poll_raw }}), so the measured battery power cannot be relied on
+            {%- elif bat_w < 0 - charge_tolerance_w -%}POWER_CHARGING: the measured battery power is {{ bat_w | round(0) | int }} W (negative is charging), more than {{ charge_tolerance_w }} W of charging
+            {%- endif -%}
           refusal: >-
+            {%- if gate_state != 'on' -%}GATE_BLOCKED|The shared Export start gate (binary_sensor.ecco_export_start_allowed) reads {{ gate_state }} (blocked by: {{ gate_code_list }}), so Dump to Grid was not started (it fails closed). {{ gate_detail }}
+            {%- elif ha_start_age < 0 -%}HA_START_UNKNOWN|The time Home Assistant started is not known (the capture the Export schedule keeps is missing, stale or unreadable), so Dump to Grid was not started (it fails closed).
+            {%- elif ha_start_age < holdoff_s -%}HA_START_HOLDOFF|Home Assistant started {{ ha_start_age | int }} s ago and nothing is pressed for {{ holdoff_s }} s after a start, so Dump to Grid was not started; try again in {{ (holdoff_s - ha_start_age) | round(0, 'ceil') | int }} s.
+            {%- else -%}
             {%- if plan_hold == 'held' -%}OVERRIDE_ACTIVE|A Hold battery, Skip tonight or Prepare for power cut is active, so Dump to Grid was not started.
             {%- elif plan_hold != 'clear' -%}OVERRIDE_UNREADABLE|The override records cannot be read, so Dump to Grid was not started (it fails closed).
             {%- elif plan_reserve == -2 -%}RESERVE_INVALID|The effective reserve is not a number from 0 to 100, so Dump to Grid was not started (it fails closed).
             {%- elif plan_reserve < 0 -%}RESERVE_UNKNOWN|The effective reserve cannot be read, so Dump to Grid was not started (it fails closed).
             {%- elif staged_stop_soc < 0 -%}STOP_SOC_UNREADABLE|The staged Stop SOC cannot be read, so Dump to Grid was not started.
             {%- elif staged_stop_soc < plan_reserve -%}STOP_SOC_BELOW_RESERVE|The staged Stop SOC ({{ staged_stop_soc | round(0) | int }} %) is below the effective reserve ({{ plan_reserve | round(0) | int }} %); raise the Stop SOC, then start again.
+            {%- elif charge_refusal | trim != '' -%}CHARGE_NOT_CONFIRMED_OFF|{{ charge_refusal | trim }}
+            {%- endif -%}
             {%- endif -%}
       - choose:
           - conditions:

@@ -57,7 +57,16 @@ class PlanWorld:
             hh, mm, *ss = (int(x) for x in str(value).split(":"))
             return datetime.combine(now().date(), dtime(hh, mm, ss[0] if ss else 0), tzinfo=z)
 
-        w.env.globals.update(now=now, as_timestamp=as_ts, today_at=today_at, timedelta=timedelta)
+        def strptime(string, fmt, default=S._MISSING):
+            # Home Assistant's strptime(string, format, default): the text is read as local time in the world's zone (the same assumption the start gate states for the dongle's poll text)
+            try:
+                return datetime.strptime(string, fmt).replace(tzinfo=z)
+            except (ValueError, AttributeError, TypeError):
+                if default is S._MISSING:
+                    raise S.SimError(f"strptime could not parse {string!r} and no default was given")
+                return default
+
+        w.env.globals.update(now=now, as_timestamp=as_ts, today_at=today_at, timedelta=timedelta, strptime=strptime)
         def ts_custom(v, fmt=FMT, local=True, default=S._MISSING):
             # Home Assistant's timestamp_custom(format_string, local=True, default): R9's arm validation gives every call a default so that a failed conversion refuses instead of raising
             # (the interpreter's own filter, _ha_script_sim.World._timestamp_custom, does the same). Without a default a bad value raises exactly as before.
@@ -129,6 +138,37 @@ class PlanWorld:
             self.set_time(entity, str(data["time"]))
         else:
             raise S.Unsupported(f"set_datetime data {sorted(data)}")
+
+    # --- the facts the guarded Dump start reads before it presses (S-C1 of the shared control integration) -----------------
+    EXPORT_GATE = "binary_sensor.ecco_export_start_allowed"
+    FP_FLAGS = ("binary_sensor.ecco_clock_dongle_free_power_active", "binary_sensor.ecco_clock_dongle_free_power_operation_in_progress",
+                "binary_sensor.ecco_clock_dongle_free_power_snapshot_valid")
+    BATTERY_POWER = "sensor.ecco_clock_dongle_ecco_battery_output_power"
+    POLL_TEXT = "sensor.ecco_clock_dongle_last_telemetry_update"
+    HA_START = "input_datetime.ecco_dump_to_grid_ha_start"
+
+    def capture_ha_start(self, seconds_ago: float = 600.0) -> None:
+        """The Home Assistant start as the Export schedule's capture automation writes it: the helper holds that time and was written then (last_updated equals the value), so R9's rule calls it known."""
+        t = self.w.t + self.w.clock_offset - seconds_ago
+        self._store_datetime(self.HA_START, datetime.fromtimestamp(t, self.zone))
+        self.w.updated_at[self.HA_START] = t
+
+    def export_start_inputs(self) -> None:
+        """Give a world the facts the guarded Dump start now reads first, all HEALTHY: the Export start gate OPEN (a plain state: the suites that use this keep testing the script's own checks
+        in isolation; the new suite home-assistant/tests/test_ecco_export_start_gated.py runs the REAL gate), the three Free Power flags off, an idle battery, a poll text that is kept
+        current (rewritten every virtual minute, as the dongle's poll does) and a Home Assistant start captured ten minutes ago."""
+        w = self.w
+        w.set(self.EXPORT_GATE, "on", {"blocked_by": [], "reasons": ["ALLOWED: every check passed"]})
+        for flag in self.FP_FLAGS:
+            w.set(flag, "off")
+        w.set(self.BATTERY_POWER, "0.0")
+        self.capture_ha_start(600.0)
+
+        def poll(kind=None):
+            if kind in (None, "minute"):
+                w.set(self.POLL_TEXT, datetime.fromtimestamp(w.t + w.clock_offset, self.zone).strftime(FMT))
+        poll()
+        w.listeners.append(poll)
 
     # --- a Home Assistant restart: what each helper type is restored from --------------------------------------------
     def restart(self, datetimes: str = "first", numbers: dict | None = None) -> None:

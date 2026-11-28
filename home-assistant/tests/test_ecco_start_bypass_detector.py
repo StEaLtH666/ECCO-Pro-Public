@@ -1158,6 +1158,7 @@ def heavy_dump(owner=40, stop=None, detector=True):
     if stop is not None:
         d.stop_soc = stop
         w.set(D.D_SOC, f"{float(stop)}")
+    pw.export_start_inputs()        # S-C1: the facts the guarded start now reads first, healthy (the Export start gate as an OPEN plain state): the detector's cases about a guarded start press as before
     if detector:
         arm_detector(pw)
     return pw, d

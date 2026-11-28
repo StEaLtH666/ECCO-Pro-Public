@@ -125,6 +125,9 @@ def world(dump=DUMP_TEXT, plan=PLAN_TEXT, guard=GUARD_TEXT, owner=40, stop=None,
     if stop is not None:
         d.stop_soc = stop
         w.set(D.D_SOC, f"{float(stop)}")
+    # S-C1: the guarded start now reads the Export start gate, the Free Power flags, the battery power, the poll text and the captured Home Assistant start FIRST. Every one is given its healthy
+    # value here (the gate as an OPEN plain state), so every check below still runs exactly as before, in isolation; the real gate and each of those facts are proven by test_ecco_export_start_gated.py.
+    pw.export_start_inputs()
     return pw, d
 
 
@@ -307,8 +310,16 @@ def static_problems(dump_text: str, guard_text: str) -> list[str]:
 print("[1] static")
 sp = static_problems(DUMP_TEXT, GUARD_TEXT)
 check("the four plan branches only write the result text and sit ahead of the existing checks; the guarded start presses exactly the start button", sp == [], str(sp))
-check("the guarded start reads only the two plan sensors and the staged Stop SOC number",
-      sorted(set(re.findall(r"states\('([a-z_.]+)'\)", GUARD_TEXT))) == ["number.ecco_clock_dongle_dump_to_grid_stop_soc", EFF, HOLD])
+# S-C1 of the shared control integration widens THIS pin, deliberately and by name (owner requirement R-D11): besides the two plan sensors and the staged Stop SOC number the guarded start now reads
+# exactly the facts of its binding to the Export start gate (the gate, and the captured Home Assistant start for the 60 s hold-off) and of the independent confirmation that charging is not active (the
+# three Free Power flags, the measured battery power and the poll text that shows it is recent). The list is exact: one more read fails here, and test_ecco_export_start_gated.py [1] pins the same set
+# a second, independent time (also the reads that are not written as states('...')).
+SC1_READS = ["binary_sensor.ecco_clock_dongle_free_power_active", "binary_sensor.ecco_clock_dongle_free_power_operation_in_progress", "binary_sensor.ecco_clock_dongle_free_power_snapshot_valid",
+             "binary_sensor.ecco_export_start_allowed", "input_datetime.ecco_dump_to_grid_ha_start", "number.ecco_clock_dongle_dump_to_grid_stop_soc",
+             "sensor.ecco_clock_dongle_ecco_battery_output_power", "sensor.ecco_clock_dongle_last_telemetry_update", EFF, HOLD]
+check("the guarded start reads the two plan sensors, the staged Stop SOC number and, since S-C1, exactly the Export start gate, the captured Home Assistant start, the three Free Power flags, "
+      "the battery power and the poll text",
+      sorted(set(re.findall(r"states\('([a-z_.]+)'\)", GUARD_TEXT))) == sorted(SC1_READS))
 check("the scheduled start reads the plan through the same two sensors",
       sorted(set(re.findall(r"states\('(sensor\.ecco_plan[a-z_]*)'\)", DUMP_TEXT))) == [EFF, HOLD])
 
