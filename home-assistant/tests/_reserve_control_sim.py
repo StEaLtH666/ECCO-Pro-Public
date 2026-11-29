@@ -49,11 +49,15 @@ def helper_package() -> dict:
     return {"input_number": {"ecco_minimum_reserve_soc": d["input_number"]["ecco_minimum_reserve_soc"]}}
 
 
-def seed_package() -> dict:
-    """The REAL first-run seed automation of ecco_pro.yaml with the helpers of that package (the flag, the reserve and the other numbers it sets), exactly as the file defines them."""
+def seed_package(mutate=None) -> dict:
+    """The REAL first-run seed automation of ecco_pro.yaml with the helpers of that package (the flag, the reserve and the other numbers it sets), exactly as the file defines them.
+    `mutate` (test only, rsg1) is called with the parsed automation before it is loaded: a suite uses it to show that a broken seed (its reserve guard removed or changed) is caught by the
+    cases that run the script and the seed in one world."""
     d = yaml.safe_load((PKGS / "ecco_pro.yaml").read_text(encoding="utf-8"))
     autos = [a for a in d["automation"] if a.get("id") == SEED_ID]
     assert len(autos) == 1, "the first-run seed automation must exist once"
+    if mutate is not None:
+        mutate(autos[0])
     return {"input_boolean": d["input_boolean"], "input_number": d["input_number"], "automation": autos}
 
 
@@ -63,10 +67,10 @@ class VolInvalid(S.StopRun):
 
 class ControlWorld:
     def __init__(self, package_text: str, reserve=5, with_plan: bool = True, start: str = START, zone: str = "Europe/London", with_helper: bool = True,
-                 flag: str | None = "on", seed: bool = False, boot: bool = True):
+                 flag: str | None = "on", seed: bool = False, boot: bool = True, seed_mut=None):
         self.package_text = package_text
         self.seed = seed
-        pkgs = ([helper_package()] if (with_helper and not seed) else []) + ([seed_package()] if seed else []) \
+        pkgs = ([helper_package()] if (with_helper and not seed) else []) + ([seed_package(seed_mut)] if seed else []) \
             + ([yaml.safe_load((PKGS / "ecco_plan_helpers.yaml").read_text(encoding="utf-8"))] if with_plan else []) + [yaml.safe_load(package_text)]
         self.pw = PL.PlanWorld(start, pkgs, zone)
         self.w, self.ha = self.pw.w, self.pw.ha

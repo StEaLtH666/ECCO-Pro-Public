@@ -255,11 +255,23 @@ automation:
           entity_id: input_select.ecco_managed_tou_slot
         data:
           option: "Slot 1"
-      # First-run STARTING value of the user's reserve, not a limit: this automation runs once (until ecco_defaults_initialized
-      # is on) and the helper has no `initial`, so Home Assistant restores the user's own value across restarts and updates.
-      - action: input_number.set_value
-        target: {entity_id: input_number.ecco_minimum_reserve_soc}
-        data: {value: 40}
+      # First-run STARTING value of the user's reserve, not a limit. The helper has no `initial`, so Home Assistant restores the user's own value across restarts
+      # and updates. RESERVE GUARD (rsg1): the value is written ONLY while the helper reads its own minimum (0 here), which is what Home Assistant gives a helper
+      # that has nothing to restore, that is a new installation. A reserve that Home Assistant restored, or that the user or the guarded script ecco_reserve_set
+      # wrote, is never replaced here, whatever the first-run flag says; the guard is an action, so running this automation by hand does not skip it either.
+      # A state that cannot be read writes nothing. NOT decidable here, so NOT prevented: a reserve of exactly 0 (the minimum) reads as a new installation, and
+      # is set to 40 (a raise) while the flag is not on.
+      - if:
+          - condition: template
+            value_template: >-
+              {%- set r = 'input_number.ecco_minimum_reserve_soc' -%}
+              {%- set v = states(r) | float(none) -%}
+              {%- set m = state_attr(r, 'min') | float(none) -%}
+              {{ v is number and m is number and v == v and m == m and v == m }}
+        then:
+          - action: input_number.set_value
+            target: {entity_id: input_number.ecco_minimum_reserve_soc}
+            data: {value: 40}
       - action: input_number.set_value
         target: {entity_id: input_number.ecco_normal_max_charge_target}
         data: {value: 100}

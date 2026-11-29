@@ -19,7 +19,9 @@ layer with Home Assistant's helper range checks), with the REAL owner reserve he
   [4d] defaults   owner decision of 29 Nov 2026 (second named writer, code only): while the first-run flag (input_boolean.ecco_defaults_initialized) does not read on (off, unknown, unavailable,
                   missing or junk) the script refuses DEFAULTS_PENDING, writes nothing but the result text and one notification, never touches the flag; the order of the refusals; the flag read afresh at every request
   [4e] seed       the script and the REAL first-run seed automation of ecco_pro.yaml in one world: a request before the first start is refused and the seed then sets its starting value; after the seed
-                  the script's value survives every restart (the seed does not run again); a flag turned off on purpose makes the script refuse and the seed re-run at the next start (by design)
+                  the script's value survives every restart (the seed does not run again); a flag turned off on purpose, or lost (off, unknown, unavailable), makes the script refuse and the seed re-run its OTHER
+                  defaults at the next start but, since rsg1 (owner decision of 29 Nov 2026), NOT replace a reserve of 1 to 80 (its reserve guard); the one case left, a reserve of exactly 0, is set to 40 and pinned;
+                  six mutants of the real seed (the guard removed, inverted, widened, always true, moved into the conditions, an else branch) are each caught by these cases alone
   [5] vocabulary  over a whole session the only service calls are the four allowed ones, on the allowed entities, and no state outside the helper and the result text changes
   [6] mutation    in-memory mutants of the package, each caught (the guard's own mutants are also caught by the cases of [4d] and [4e] alone)
   [7] callers     the caller pin: nothing under home-assistant/ or frontend/*/src calls the script (an EMPTY allow-list, no literal confirm true), with negative and positive controls and mutants of the pin itself
@@ -94,7 +96,10 @@ HEADER_MUST = ("WHAT IT WRITES, AND WHAT IT NEVER WRITES", "THE RULES", "HARD RU
                "NO CHANGE", "the inverter's own floor registers are NOT changed", "never while the script runs", "THE WRITE.", "WRITING", "vol.Invalid", "OWNER DECISION", "ONE LAST SEPARATE COMMIT",
                "compared as a NUMBER", "your reserve 5 -> 20", "a raise to or above the effective reserve never asks",
                "OWNER DECISION OF 29 NOV 2026", "DEFAULTS_PENDING", "THE FIRST-RUN FLAG", "REMAINING BY-DESIGN CASE", "turns the flag off ON PURPOSE", "never writes the flag",
-               "the seed sets ALL its", "starting values again", "unknown, unavailable and a missing entity all refuse")
+               "the seed sets its OTHER", "starting values again", "unknown, unavailable and a missing entity all refuse",
+               # rsg1 (owner decision of 29 Nov 2026, the seed and the script cannot overwrite one another): PIN MOVED "the seed sets ALL its" -> "the seed sets its OTHER" (above); added:
+               "THE SEED'S RESERVE GUARD", "INSTALL ORDER", "BEFORE this package", "WHAT IS NOT PREVENTED", "THE ONE CASE THE SEED'S RESERVE GUARD CANNOT PREVENT", "THE GUARD LIVES IN ANOTHER FILE",
+               "may still put its starting value", "a reserve of exactly 0", "DECIDED BY THE OWNER ON 29 NOV 2026")
 
 
 def code_lines(text: str) -> str:
@@ -610,7 +615,7 @@ def sc_restart(text: str) -> list:
 
 
 # The first-run flag (input_boolean.ecco_defaults_initialized). Every OLD world above posts it ON (the model's default), so every old case, mutant and pin stays exactly as it was.
-PENDING_RE = (rf"^REFUSED DEFAULTS_PENDING {STAMP} - the first-run defaults are still pending \(ECCO Defaults Initialized is not on\), so the first-run seed would put its starting value "
+PENDING_RE = (rf"^REFUSED DEFAULTS_PENDING {STAMP} - the first-run defaults are still pending \(ECCO Defaults Initialized is not on\), so the first-run seed may still put its starting value "
               r"over your reserve at the next start; nothing was written$")
 FLAG_NOT_ON = ["off", "unknown", "unavailable", None, "On"]     # None = the entity does not exist; "On" = junk (only the exact state on lets a request go on)
 
@@ -718,11 +723,11 @@ def _seed_runs(cw) -> int:
     return len([a for a in cw.ha.automations if a.id == M.SEED_ID][0].fired)
 
 
-def sc_seed(text: str) -> list:
+def sc_seed(text: str, seed_mut=None) -> list:
     """The script and the REAL first-run seed automation of ecco_pro.yaml in one world: they cannot conflict and neither overwrites the other unexpectedly."""
     bad = []
     # (1) a new installation: a request BEFORE the first start is refused; the seed then sets its starting value and turns the flag on; the script works; every later restart keeps its value
-    cw = M.ControlWorld(text, reserve=0, flag="off", seed=True, boot=False)
+    cw = M.ControlWorld(text, reserve=0, flag="off", seed=True, seed_mut=seed_mut, boot=False)
     res = cw.run(value=10)
     if not re.match(PENDING_RE, res) or cw.write_log or float(cw.owner()) != 0.0 or cw.w.state(FLAG) != "off":
         bad.append(f"new installation, before the first start: {res!r} writes {len(cw.write_log)} helper {cw.owner()} flag {cw.w.state(FLAG)}")
@@ -741,7 +746,7 @@ def sc_seed(text: str) -> list:
     if "NO CHANGE" not in res:
         bad.append(f"after the restarts the same value reads {res!r}")
     # (2) an installation that was initialised: the flag and the reserve come back as they were; the seed never runs; the script's values survive every restart
-    cw = M.ControlWorld(text, reserve=25, flag="on", seed=True)
+    cw = M.ControlWorld(text, reserve=25, flag="on", seed=True, seed_mut=seed_mut)
     if float(cw.owner()) != 25.0 or cw.boot_writes or _seed_runs(cw) != 0:
         bad.append(f"initialised installation, start: helper {cw.owner()}, seed writes {cw.boot_writes}, seed ran {_seed_runs(cw)}x")
     for value, confirm in ((30, MISSING), (12, True), (80, MISSING), (0, True)):
@@ -754,8 +759,10 @@ def sc_seed(text: str) -> list:
         cw.boot()
         if float(cw.owner()) != float(value) or cw.boot_writes or _seed_runs(cw) != 0 or cw.w.state(FLAG) != "on":
             bad.append(f"initialised installation, the script's {value} did not survive a restart: helper {cw.owner()}, seed writes {cw.boot_writes}, seed ran {_seed_runs(cw)}x")
-    # (3) the remaining by-design case: an administrator turns the flag off ON PURPOSE: the script refuses while it is off, and the seed sets the starting values again at the next start
-    cw = M.ControlWorld(text, reserve=25, flag="on", seed=True)
+    # (3) the remaining by-design case: an administrator turns the flag off ON PURPOSE: the script refuses while it is off, and the seed sets its OTHER starting values again at the next start.
+    #     PIN MOVED ON PURPOSE (rsg1, owner decision of 29 Nov 2026): this case used to assert that the seed set 40 over the script's 30 ("the seed sets ALL its starting values again, the reserve included"). With the seed's
+    #     reserve guard the script's 30 stays; the seed still runs (it re-applies the other defaults and turns the flag on); only a reserve of exactly 0 is set to 40 (case 3b).
+    cw = M.ControlWorld(text, reserve=25, flag="on", seed=True, seed_mut=seed_mut)
     res = cw.run(value=30)
     if not res.startswith("OK ") or float(cw.owner()) != 30.0 or len(cw.write_log) != 1:
         bad.append(f"before the flag is turned off: {res!r}, helper {cw.owner()}, writes {len(cw.write_log)}")
@@ -764,15 +771,50 @@ def sc_seed(text: str) -> list:
     if not re.match(PENDING_RE, res) or float(cw.owner()) != 30.0 or len(cw.write_log) != 1:
         bad.append(f"flag turned off on purpose: the request reads {res!r}, helper {cw.owner()}, writes {len(cw.write_log)} (wanted 1: the one before)")
     cw.boot()
-    if [(e, v) for _t, e, v in cw.boot_writes] != [(HELPER, 40)] or float(cw.owner()) != 40.0 or cw.w.state(FLAG) != "on" or _seed_runs(cw) != 1:
-        bad.append(f"flag turned off on purpose, next start: seed writes {cw.boot_writes}, helper {cw.owner()}, flag {cw.w.state(FLAG)}")
+    if cw.boot_writes or float(cw.owner()) != 30.0 or cw.w.state(FLAG) != "on" or _seed_runs(cw) != 1:
+        bad.append(f"flag turned off on purpose, next start: the seed must run once and leave the script's 30 alone: seed writes {cw.boot_writes}, helper {cw.owner()}, flag {cw.w.state(FLAG)}, seed ran {_seed_runs(cw)}x")
     res = cw.run(value=45)
     cw.boot()
     if not res.startswith("OK ") or float(cw.owner()) != 45.0 or cw.boot_writes or _seed_runs(cw) != 1:
         bad.append(f"after the re-run defaults: {res!r}, helper {cw.owner()}, seed writes {cw.boot_writes}, seed ran {_seed_runs(cw)}x")
+    # (3b) the one case the guard cannot prevent: a reserve of exactly 0 (the owner chose it with confirm true) and a flag that is turned off or lost: the seed reads it as a new installation and sets 40 (a raise)
+    cw = M.ControlWorld(text, reserve=25, flag="on", seed=True, seed_mut=seed_mut)
+    res = cw.run(value=0, confirm=True)
+    if not res.startswith("OK ") or float(cw.owner()) != 0.0:
+        bad.append(f"a reserve of 0 before the flag is lost: {res!r}, helper {cw.owner()}")
+    cw.w.set(FLAG, "off")
+    cw.boot()
+    if [(e, v) for _t, e, v in cw.boot_writes] != [(HELPER, 40)] or float(cw.owner()) != 40.0 or cw.w.state(FLAG) != "on":
+        bad.append(f"the one case left (a reserve of 0, the flag not on at a start): seed writes {cw.boot_writes}, helper {cw.owner()}, flag {cw.w.state(FLAG)} (wanted the seed's 40, a raise)")
+    # (3c) rsg1: the flag is LOST (not turned off by hand: it comes back off, unknown, unavailable or missing at a start) while the reserve was restored: the seed runs, the reserve stays, whatever the value (1 to 80)
+    for lost in ("off", "unknown", "unavailable"):
+        for v in (1, 5, 30, 80):
+            cw = M.ControlWorld(text, reserve=25, flag="on", seed=True, seed_mut=seed_mut)
+            res = cw.run(value=v, confirm=True)
+            cw.w.set(FLAG, lost)
+            before = float(cw.owner())
+            cw.boot()
+            ran = _seed_runs(cw)
+            expected_runs = 1 if lost == "off" else 0       # the seed's own gate is state off: an unknown or unavailable flag does not pass it (the seed does not run at all), the reserve is untouched either way
+            if float(cw.owner()) != before or cw.boot_writes or ran != expected_runs or float(cw.owner()) != float(v):
+                bad.append(f"flag lost as {lost!r} with the script's {v}: helper {cw.owner()} (before {before}), seed writes {cw.boot_writes}, seed ran {ran}x (wanted {expected_runs}), request {res[:20]!r}")
+    # (3d) rsg1: a script request AFTER a start with a lost flag: refused while the flag is not on, accepted once the seed has turned it on; the seed never writes over the value the script wrote after that
+    cw = M.ControlWorld(text, reserve=25, flag="off", seed=True, seed_mut=seed_mut, boot=False)
+    res = cw.run(value=30)
+    if not re.match(PENDING_RE, res) or float(cw.owner()) != 25.0 or cw.write_log:
+        bad.append(f"before the start with a flag that is off: {res!r} helper {cw.owner()} writes {len(cw.write_log)}")
+    cw.boot()
+    if cw.boot_writes or float(cw.owner()) != 25.0 or cw.w.state(FLAG) != "on":
+        bad.append(f"the restored reserve 25 and a flag that was off: seed writes {cw.boot_writes}, helper {cw.owner()}, flag {cw.w.state(FLAG)} (the guard keeps 25)")
+    res = cw.run(value=30)
+    cw.boot()
+    cw.w.set(FLAG, "off")
+    cw.boot()
+    if not res.startswith("OK ") or float(cw.owner()) != 30.0 or cw.boot_writes:
+        bad.append(f"the script's 30 after the seed, then a flag lost again: {res!r} helper {cw.owner()} seed writes {cw.boot_writes}")
     # (4) a flag that is unavailable or unknown while Home Assistant runs (the seed's gate, state off, does not pass): the script refuses and nothing is written by either
     for state in ("unavailable", "unknown"):
-        cw = M.ControlWorld(text, reserve=25, flag="on", seed=True)
+        cw = M.ControlWorld(text, reserve=25, flag="on", seed=True, seed_mut=seed_mut)
         cw.w.set(FLAG, state)
         res = cw.run(value=30)
         if not re.match(PENDING_RE, res) or float(cw.owner()) != 25.0 or cw.write_log:
@@ -869,6 +911,8 @@ man = yaml.safe_load(MANIFEST_TEXT)
 stanza = [p for p in man["home_assistant_packages"] if p["source"] == PKG_REL]
 check("the deployment manifest lists the package exactly once, to /config/packages, by ssh_file_copy, with restart_required false (two reloads install it; the pin-chain entry rrb1 pins the stanza)",
       stanza == [{"source": PKG_REL, "destination": "/config/packages/ecco_reserve_control.yaml", "method": "ssh_file_copy", "restart_required": False}], str(stanza))
+check("the manifest comment of the package (chain-pinned by rrs1) states the owner decision of 29 Nov 2026 and the install order, and no longer says the pin widening awaits an owner decision (m2 of the PR 76 review)",
+      all(s in MANIFEST_TEXT for s in ("by the owner decision of 29 Nov 2026", "approved as code only", "rsg1: install that file FIRST")) and "until the OWNER-DECISION pin widening" not in MANIFEST_TEXT and "fails on it until" not in MANIFEST_TEXT)
 README = re.sub(r"\s+", " ", (PKGS / "README.md").read_text(encoding="utf-8"))
 CHANGELOG = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 BULLET = next((ln for ln in CHANGELOG.splitlines() if "ecco_reserve_control.yaml" in ln), "")
@@ -877,9 +921,11 @@ check("the packages README has a Reserve control section (the script, its fields
       all(s in README for s in ("## Reserve control", "script.ecco_reserve_set", "input_text.ecco_reserve_set_result", "input_number.ecco_minimum_reserve_soc", "NOT_A_NUMBER", "OUT_OF_RANGE", "NOT_WHOLE",
                                 "HELPER_UNREADABLE", "RESERVE_UNREADABLE", "CONFIRM_NEEDED", "WRITE_NOT_CONFIRMED", "Prepare for power cut", "never writes an inverter", "Input texts and Scripts",
                                 "WRITING", "OWNER DECISION", "your reserve 5 -> 20", "a raise to or above the effective reserve never asks", "vol.Invalid", "compared as a number",
-                                "DEFAULTS_PENDING", "ecco_defaults_initialized", "owner decision of 29 Nov 2026", "as code only", "turns the first-run flag off on purpose", "never writes that flag"))
+                                "DEFAULTS_PENDING", "ecco_defaults_initialized", "owner decision of 29 Nov 2026", "as code only", "turns the first-run flag off on purpose", "never writes that flag",
+                                "THE SEED'S RESERVE GUARD", "rsg1", "reads exactly the helper's own minimum", "may still put its starting value", "BEFORE this package", "a reserve of exactly 0", "sets its OTHER starting values again"))
       and all(s in BULLET for s in ("nothing installed", "writes only", "CONFIRM_NEEDED", "no inverter, dongle, TOU, number, switch or button entity", "restart", "Input texts and Scripts", "WRITING",
-                                    "OWNER DECISION", "a raise that stays below", "DEFAULTS_PENDING", "owner decision of 29 Nov 2026", "as code only", "turns the first-run flag off on purpose")), BULLET[:80])
+                                    "OWNER DECISION", "a raise that stays below", "DEFAULTS_PENDING", "owner decision of 29 Nov 2026", "as code only", "turns the first-run flag off on purpose",
+                                    "rsg1", "BEFORE this package", "Pins moved on purpose", "a reserve of exactly 0", "OTHER starting values")), BULLET[:80])
 check("the package, the model and this suite are ASCII with LF line ends", b"\r" not in PKG_RAW and all(ord(c) < 128 for c in PKG_TEXT)
       and b"\r" not in (HERE / "_reserve_control_sim.py").read_bytes() and b"\r" not in Path(__file__).read_bytes())
 helper = M.helper_package()["input_number"]["ecco_minimum_reserve_soc"]
@@ -925,7 +971,7 @@ for name, fn in BATTERY[1:]:
            "defaults": "owner decision of 29 Nov 2026: with the first-run flag off, unknown, unavailable, missing or junk the script refuses DEFAULTS_PENDING (seven requests each, no input_number call, the helper, the flag and the decoy unchanged, "
                        "only the result text and ONE notification); a bad value or an unreadable helper is refused for its own reason first, and this refusal comes before NO CHANGE, RESERVE_UNREADABLE and CONFIRM_NEEDED; the flag is read afresh at every request",
            "seed": "the script and the REAL first-run seed of ecco_pro.yaml in one world: a request before the first start is refused and the seed then sets its starting value; after it the script's values survive every restart "
-                   "(the seed never runs again); a flag turned off on purpose makes the script refuse and the seed re-run at the next start (by design)"}[name],
+                   "(the seed never runs again); a flag turned off on purpose or lost makes the script refuse and the seed re-run its OTHER defaults at the next start but keep a reserve of 1 to 80 (its reserve guard, rsg1; a reserve of exactly 0 is the one case left and is pinned)"}[name],
           probs == [], str(probs[:2]))
 
 # ===========================================================================================================================
@@ -1008,7 +1054,7 @@ _CONF_LINE = "            {%- elif eff_now >= 0 and (f < owner_now or f < eff_no
 _WAIT_LINE = "      - wait_template: \"{{ states('input_number.ecco_minimum_reserve_soc') | float(-1) == want }}\"\n"
 _NOTE_IF = "              - if:\n                  - condition: template\n                    value_template: \"{{ code | string | trim != 'CONFIRM_NEEDED' }}\"\n"
 _PEND_TEXT = ("REFUSED DEFAULTS_PENDING {{ stamp }} - the first-run defaults are still pending (ECCO Defaults Initialized is not on), "
-              "so the first-run seed would put its starting value over your reserve at the next start; nothing was written")
+              "so the first-run seed may still put its starting value over your reserve at the next start; nothing was written")
 _PEND_LINE = "                    {%- elif c == 'DEFAULTS_PENDING' -%}" + _PEND_TEXT + "\n"
 _POST_WRITE = ("      - if:\n          - condition: template\n            value_template: \"{{ not " + _FLAG_ON + " }}\"\n        then:\n"
                "          - action: input_text.set_value\n            target:\n              entity_id: input_text.ecco_reserve_set_result\n            data:\n"
@@ -1043,7 +1089,7 @@ MUTANTS += [
     ("guard: a success turns the flag on", "              - action: persistent_notification.dismiss",
      "              - action: input_boolean.turn_on\n                target:\n                  entity_id: input_boolean.ecco_defaults_initialized\n              - action: persistent_notification.dismiss"),
     ("guard: the text no longer says what is pending", "the first-run defaults are still pending (ECCO Defaults Initialized is not on), so ", ""),
-    ("guard: the text no longer says what the seed would do", "so the first-run seed would put its starting value over your reserve at the next start; ", ""),
+    ("guard: the text no longer says what the seed may do", "so the first-run seed may still put its starting value over your reserve at the next start; ", ""),
     ("guard: the pending refusal has no text of its own (it falls to the confirmation text)", _PEND_LINE, ""),
     ("guard: the pending refusal raises no notification", "!= 'CONFIRM_NEEDED' }}\"", "not in ['CONFIRM_NEEDED', 'DEFAULTS_PENDING'] }}\""),
     ("guard: the code in the text is misspelled", "REFUSED DEFAULTS_PENDING {{ stamp }}", "REFUSED DEFAULT_PENDING {{ stamp }}"),
@@ -1090,6 +1136,47 @@ check(f"{len(guard_texts)} of those mutants are of the first-run guard (removed,
       "HELPER_UNREADABLE, after NO CHANGE, after the confirmation or after the write, a refusal that still writes the helper or the flag, a success that writes the flag, a text that no longer says what is pending or "
       "what the seed would do, no text of its own, no notification, a misspelled code) and each is caught by the cases of [4d] and [4e] ALONE, not only by the static rules",
       len(guard_texts) >= 20 and not _alone, str(_alone[:3]))
+# --- the SEED's reserve guard (rsg1, owner decision of 29 Nov 2026): mutants of the REAL seed automation of ecco_pro.yaml, each run through the cases that put the script and the seed in one world ([4e]) ------------------
+def _seed_guard(a):
+    return next(x for x in a["actions"] if "if" in x and HELPER in str(x))
+
+
+def _seed_unwrap(a):
+    i = a["actions"].index(_seed_guard(a))
+    a["actions"][i:i + 1] = a["actions"][i]["then"]
+
+
+def _seed_tpl(old, new):
+    def fn(a):
+        g = _seed_guard(a)
+        t_ = g["if"][0]["value_template"]
+        assert old in t_, old
+        g["if"][0]["value_template"] = t_.replace(old, new)
+    return fn
+
+
+def _seed_in_conditions(a):
+    g = _seed_guard(a)
+    a["conditions"] = list(a["conditions"]) + list(g["if"])
+    _seed_unwrap(a)
+
+
+def _seed_else_write(a):
+    g = _seed_guard(a)
+    g["else"] = list(g["then"])
+
+
+SEED_MUTANTS = (
+    ("the seed's reserve guard removed (an unconditional write, as before rsg1)", _seed_unwrap),
+    ("the guard inverted (writes when the reserve is NOT at its minimum)", _seed_tpl("v == m }}", "v != m }}")),
+    ("the guard also writes for a reserve of 1 to 5 (the house holds 5)", _seed_tpl("v == m }}", "v <= m + 5 }}")),
+    ("the guard always true", _seed_tpl("v == m }}", "v >= m }}")),
+    ("the guard moved into the seed's conditions (the flag is then never turned on at a start with a restored reserve)", _seed_in_conditions),
+    ("an else branch that writes the reserve", _seed_else_write),
+)
+_seed_alive = [lbl for lbl, fn in SEED_MUTANTS if not sc_seed(PKG_TEXT, seed_mut=fn)]
+check(f"the real seed's reserve guard is pinned by the cases that run the script and the seed in one world: {len(SEED_MUTANTS)} mutants of the seed (the guard removed, inverted, widened to 5, always true, moved into the "
+      "conditions, an else branch) are each caught by [4e] ALONE; the real seed passes them", sc_seed(PKG_TEXT) == [] and len(SEED_MUTANTS) >= 6 and not _seed_alive, str(_seed_alive))
 _harmless = PKG_TEXT.replace("# WHY. The owner's reserve", "# WHY, restated. The owner's reserve")
 check("a harmless rewrite (a comment) survives the battery, and a rewrite of a rule does not", _harmless != PKG_TEXT and battery(_harmless, kill=True) == []
       and battery(PKG_TEXT.replace("f > hi -%}OUT_OF_RANGE", "f > hi + 8000 -%}OUT_OF_RANGE"), kill=True) != [])

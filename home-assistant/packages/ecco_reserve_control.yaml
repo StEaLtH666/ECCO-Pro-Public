@@ -19,18 +19,24 @@
 # and never writes a register: the inverter's own floor registers are NOT changed by this script (the reserve floor read-back package only reads them).
 # Changing the owner's reserve changes what ECCO's own plan uses (the effective reserve below) and the lower bound of the TOU editor; nothing else.
 #
-# KNOWN CONFLICT, STATED HERE AND NOT HIDDEN. This script is a SECOND writer of the owner's reserve helper (the first is the first-run seed automation of ecco_pro.yaml). The existing
-# suite home-assistant/tests/test_ecco_reserve_default.py pins "exactly one writer of the reserve exists" (its section [4], the owner's earlier decision that no card, script or other
-# automation writes the helper) and it FAILS on this package by design (the owner's decision of 27 Nov, the reserve editable from the panel, is what makes the second writer necessary). Widening a pinned rule is an OWNER DECISION: it is NOT part of this package's commits. On the branch that carries
-# this package it is ONE LAST SEPARATE COMMIT, marked "OWNER DECISION REQUIRED", whose only change is the pinned line widened to exactly the two named writers (the first-run seed of
-# ecco_pro.yaml and this script, file and key); without that commit the suite fails on this package, and that commit must not be merged without the owner's approval. Nothing else
-# in that suite conflicts.
+# KNOWN CONFLICT, STATED HERE AND NOT HIDDEN, AND DECIDED BY THE OWNER ON 29 NOV 2026. This script is a SECOND writer of the owner's reserve helper (the first is the first-run seed automation of ecco_pro.yaml). The
+# suite home-assistant/tests/test_ecco_reserve_default.py had pinned "exactly one writer of the reserve exists" (its section [4], the owner's earlier decision that no card, script or other
+# automation writes the helper); the owner's decision of 27 Nov, the reserve editable from the panel, is what makes the second writer necessary, and widening a pinned rule is an OWNER DECISION. The owner took it on 29 Nov 2026
+# (see below): the pin names exactly the two writers (the first-run seed of ecco_pro.yaml and this script, file and key), approved as code only. On the branch that carries this package the widening is ONE LAST SEPARATE COMMIT
+# whose message still says "OWNER DECISION REQUIRED" (history is not rewritten); it changes only the pinned line. Nothing else in that suite conflicts.
 #
-# OWNER DECISION OF 29 NOV 2026 (second writer): the second named writer is approved as CODE only; no live reserve change is authorised by it. The condition is that the seed and this script cannot
-# conflict or unexpectedly overwrite one another. The facts (each is pinned in test_ecco_reserve_default.py and in test_ecco_reserve_control.py): the seed (ecco_phase3a_initialize_defaults in ecco_pro.yaml) runs
-# only at the Home Assistant start event, only while input_boolean.ecco_defaults_initialized (the first-run flag) reads off, sets the reserve to its starting value (the helper has no initial value, so Home
-# Assistant restores the owner's value across restarts) and as its LAST action turns the flag on; it is the only automation that writes the reserve. This script never writes the flag. The one gap was a value
-# written while the flag is off (a fresh install, or the flag was lost or turned off): the seed would overwrite it at the next start. It is closed by the refusal DEFAULTS_PENDING (see THE FIRST-RUN FLAG).
+# OWNER DECISION OF 29 NOV 2026 (second writer): the second named writer is approved as CODE only; no live reserve change is authorised by it, and installing it is a separate step of its own. The condition is that the seed and this script
+# cannot conflict or overwrite one another; the owner asked for it to be resolved BEFORE this package is installed. The facts (each is pinned in test_ecco_reserve_default.py and in test_ecco_reserve_control.py): the seed
+# (ecco_phase3a_initialize_defaults in ecco_pro.yaml) runs only at the Home Assistant start event, only while input_boolean.ecco_defaults_initialized (the first-run flag) reads off, and as its LAST action turns the flag on; it is the
+# only automation that writes the reserve (the helper has no initial value, so Home Assistant restores the owner's value across restarts). This script never writes the flag. It was closed in TWO layers:
+#   (1) THE SEED'S RESERVE GUARD (rsg1, in ecco_pro.yaml, which is NOT this file): the seed now writes its starting reserve ONLY while the reserve reads exactly the helper's own minimum (0), which is what Home Assistant gives a
+#       helper that has nothing to restore, that is a new installation. A reserve of 1 to 80, restored or written by the owner or by this script, is not replaced by the seed whatever the flag says (on, off, unknown or unavailable,
+#       or not restored at all) and also when the seed is run by hand; an unreadable state writes nothing (offline model, pinned; a flag entity that is removed or renamed, and the restore cases of a real core, are for the L3 lab to measure).
+#   (2) THE REFUSAL DEFAULTS_PENDING (below), kept as a second layer: it stops this script writing into a first run that has not finished, and it is the only protection THIS package gives against a seed that does not yet
+#       carry the guard (the old seed writes its starting value over any reserve whenever the flag is not restored on); it covers only a flag that is not on at the time of the request.
+# INSTALL ORDER, STATED LOUDLY: install ecco_pro.yaml WITH the reserve guard (rsg1) BEFORE this package. Installing this package first leaves the old, unguarded seed live beside it.
+# WHAT IS NOT PREVENTED, EVEN WITH THE GUARD (stated, not hidden; see LIMITS): a reserve of exactly 0 (the helper's minimum) reads like a new installation, so while the flag is not on at a Home Assistant start the seed sets it to 40 (a raise,
+# never a lowering). Home Assistant gives a helper with nothing to restore the same 0, and the seed cannot tell the two apart. It needs the flag to be lost or turned off AND the reserve to be exactly 0.
 #
 # THE RULES (every refusal writes nothing but the result text; each has a stable code)
 #   NOT_A_NUMBER        the value is missing, empty, a boolean, text that is not a number, nan, or anything that is not a single number
@@ -40,10 +46,11 @@
 #   HELPER_UNREADABLE   input_number.ecco_minimum_reserve_soc is missing, unavailable, unknown or not a number from 0 to 100, or its min or max attribute cannot be read: the script
 #                       cannot tell a raise from a lowering (or cannot know the range it must keep to)
 #   DEFAULTS_PENDING    input_boolean.ecco_defaults_initialized (the first-run flag of ecco_pro.yaml) does not read on: it is off, unknown, unavailable or missing. The first-run seed has not finished
-#                       (a fresh install, or the flag was lost or turned off) and would put its starting value over the owner's reserve at the next start, so a value written now would not last.
+#                       (a fresh install, or the flag was lost or turned off) and may still put its starting value over the owner's reserve at the next start (the old seed always does; the seed with the
+#                       reserve guard only for a reserve of exactly 0), so a value written now might not last.
 #                       Judged after HELPER_UNREADABLE and before NO CHANGE and the confirmation, so a request that is itself bad is refused for its own reason first (NOT_A_NUMBER, OUT_OF_RANGE,
 #                       NOT_WHOLE, HELPER_UNREADABLE, in that order), and a good request is refused for this reason before it is compared with the owner's reserve (the same value included).
-#   RESERVE_UNREADABLE sensor.ecco_plan_effective_reserve cannot be read (the plan package is not installed, or no reserve is known) and the request would LOWER the owner's
+#   RESERVE_UNREADABLE  sensor.ecco_plan_effective_reserve cannot be read (the plan package is not installed, or no reserve is known) and the request would LOWER the owner's
 #                       reserve: it never lowers on an unreadable reserve, whatever confirm says. A raise and a value equal to the owner's reserve do not need the plan's reserve and go on.
 #   CONFIRM_NEEDED      the value is below the reserve the plan uses now (the effective reserve) OR below the owner's own current reserve, and confirm is not the boolean true.
 #                       Two different cases ask, and the text says which: (a) a real lowering of the owner's reserve (value below the owner's own: "your reserve 5 -> 3 is a
@@ -59,10 +66,11 @@
 #
 # THE FIRST-RUN FLAG. The script READS input_boolean.ecco_defaults_initialized once, when it judges the request (is_state ... 'on'); it never writes it, never targets it with a service call and never
 # reads another entity in its place. Only the exact state on lets a request go on: off, unknown, unavailable and a missing entity all refuse with DEFAULTS_PENDING (the result text reads "REFUSED
-# DEFAULTS_PENDING <stamp> - the first-run defaults are still pending ... the first-run seed would put its starting value over your reserve at the next start; nothing was written"), one persistent
-# notification like the other refusals, no helper write. REMAINING BY-DESIGN CASE, stated plainly: if an administrator turns the flag off ON PURPOSE to re-run the defaults, the seed sets ALL its
-# starting values again (the reserve included) at the next Home Assistant start, which is what the flag is for, and this script refuses while the flag is off. The script cannot prevent that and does not try
-# to: the flag is the administrator's switch for it. A flag turned off in the few milliseconds between the judgement and the write is the same case.
+# DEFAULTS_PENDING <stamp> - the first-run defaults are still pending ... the first-run seed may still put its starting value over your reserve at the next start; nothing was written"), one persistent
+# notification like the other refusals, no helper write. REMAINING BY-DESIGN CASE (changed by rsg1), stated plainly: if an administrator turns the flag off ON PURPOSE to re-run the defaults, the seed sets its OTHER
+# starting values again at the next Home Assistant start, which is what the flag is for, and this script refuses while the flag is off. The reserve is NOT one of them any more: the seed's reserve guard leaves a reserve of
+# 1 to 80 alone; only a reserve of exactly 0 is set to 40 (see LIMITS). The script cannot prevent the re-run and does not try to: the flag is the administrator's switch for it. A flag turned off in the few milliseconds
+# between the judgement and the write changes nothing for that write: the seed runs only at a Home Assistant start, and then its reserve guard applies.
 #
 # THE WRITE. Before the one write the result text is set to "WRITING <stamp> - writing <value> percent ..." so that any end of the run before the final text leaves a stamped text
 # that is NOT an OK (an earlier OK can never stay up as if it were this request's result). After the write the helper is read back (for up to 5 s) and the result is OK only when it
@@ -84,6 +92,16 @@
 #     that Apply stop and lock (the safe outcome). It does not coordinate with a running lease either (a lease latches its Stop SOC at its start).
 #   - The helper is a plain helper: anyone with Home Assistant access can write it directly. This script is the panel's guarded path, not a lock.
 #   - A script reload while the script is running stops it if its definition changed (measured on a real core): do not reload scripts while a request runs.
+#   - THE ONE CASE THE SEED'S RESERVE GUARD CANNOT PREVENT: a reserve of exactly 0 (the helper's own minimum) reads like a new installation, because Home Assistant gives a helper with nothing to restore that same value. If the
+#     flag does not read on at a Home Assistant start, the seed sets such a reserve to 40, a raise and never a lowering. It needs the flag to be lost or turned off AND the reserve to be exactly 0 (a 0 that the owner chose
+#     with confirm true). This script never writes while the flag is not on (it refuses DEFAULTS_PENDING), so the combination needs the flag to be lost or turned off AFTER the 0 was written; the script cannot prevent that.
+#     The result texts of this script are NOT changed for it (a longer text would be cut at 250 characters inside a pinned phrase); the future panel card that edits the reserve must say it where the owner picks 0:
+#     "A reserve of 0 can be set back to 40 by the first-run defaults if the first-run flag is lost."
+#   - THE GUARD LIVES IN ANOTHER FILE: it is in ecco_pro.yaml (rsg1). Until that file is installed the old seed is live and writes its starting value over ANY reserve whenever the flag is not restored on; this script's
+#     refusal covers only a flag that is not on at the time of a request. Install ecco_pro.yaml with the guard BEFORE this package. Installing that file changes only an automation: copy, configuration check, reload
+#     Automations (a reload does not run the seed; it runs at a Home Assistant start only), no restart (recalled, NOT verified on a real instance).
+#   - Home Assistant restores states from a file it writes at shutdown and every few minutes (recalled: 15; NOT verified here). A reserve written shortly before an UNCLEAN stop (a power cut, a crash) can come back as the
+#     earlier value, with the flag and the result text from the same file. Neither the seed nor this script can change that; it is not an overwrite by the seed.
 #   - Recalled from Home Assistant core, NOT verified on a real instance: that input_number.set_value raises vol.Invalid for a value outside the helper's range, that
 #     continue_on_error continues only on a HomeAssistantError and not on that (so the run would end with WRITING as the last text: the helper's min and max are checked first), and that a
 #     script field passed as a JSON boolean arrives as a boolean.
@@ -93,8 +111,8 @@
 # count needs the row-counting tools extended with these entity ids.
 #
 # INSTALL. One file copy to /config/packages/ecco_reserve_control.yaml, a configuration check, then reload two domains in Developer tools, YAML: Input texts and
-# Scripts (never "reload all"; never while the script runs). No restart. It needs ecco_pro.yaml (the reserve helper and the first-run flag) and ecco_plan_helpers.yaml (the effective
-# reserve sensor) installed. Remove: delete the file and reload the same two. Nothing here is meant to be exposed to a voice assistant.
+# Scripts (never "reload all"; never while the script runs). No restart. It needs ecco_pro.yaml (the reserve helper and the first-run flag) WITH the reserve guard of the seed (rsg1: install that file FIRST, see
+# the owner decision above) and ecco_plan_helpers.yaml (the effective reserve sensor) installed. Remove: delete the file and reload the same two. Nothing here is meant to be exposed to a voice assistant.
 
 input_text:
   ecco_reserve_set_result:
@@ -107,7 +125,7 @@ script:
     description: >-
       Sets the owner's battery reserve (input_number.ecco_minimum_reserve_soc) to a whole percent from 0 to 80, after checking it. A value below the reserve the plan
       uses now, or below your own current reserve, is refused unless confirm is true (a raise of your own reserve that stays below the plan's reserve while a Prepare for power cut
-      reserve runs asks too; a raise to or above the plan's reserve does not). It refuses while the ECCO first-run flag does not read on (the first-run seed would put its starting value
+      reserve runs asks too; a raise to or above the plan's reserve does not). It refuses while the ECCO first-run flag does not read on (the first-run seed may still put its starting value
       over the reserve at the next start). It reads the helper back and writes the result in input_text.ecco_reserve_set_result. It never writes
       an inverter, dongle, TOU, number, switch or button entity.
     mode: single
@@ -167,7 +185,7 @@ script:
                     {%- elif c == 'OUT_OF_RANGE' -%}REFUSED OUT_OF_RANGE {{ stamp }} - the value must be from {{ lo | int }} to {{ hi | int }} percent; nothing was written
                     {%- elif c == 'NOT_WHOLE' -%}REFUSED NOT_WHOLE {{ stamp }} - the value must be a whole percent; nothing was written
                     {%- elif c == 'HELPER_UNREADABLE' -%}REFUSED HELPER_UNREADABLE {{ stamp }} - your reserve helper (or its range) cannot be read, so a change cannot be judged; nothing was written
-                    {%- elif c == 'DEFAULTS_PENDING' -%}REFUSED DEFAULTS_PENDING {{ stamp }} - the first-run defaults are still pending (ECCO Defaults Initialized is not on), so the first-run seed would put its starting value over your reserve at the next start; nothing was written
+                    {%- elif c == 'DEFAULTS_PENDING' -%}REFUSED DEFAULTS_PENDING {{ stamp }} - the first-run defaults are still pending (ECCO Defaults Initialized is not on), so the first-run seed may still put its starting value over your reserve at the next start; nothing was written
                     {%- elif c == 'RESERVE_UNREADABLE' -%}REFUSED RESERVE_UNREADABLE {{ stamp }} - the plan reserve cannot be read, so a lowering cannot be judged; nothing was written
                     {%- elif want < owner_now -%}REFUSED CONFIRM_NEEDED {{ stamp }} - your reserve {{ owner_now | int }} -> {{ want }} is a lowering{{ ('; the plan keeps ' ~ (eff_now | int) ~ ' until the power-cut reserve ends') if eff_now > owner_now else '' }}; nothing was written; call again with confirm true to lower it
                     {%- else -%}REFUSED CONFIRM_NEEDED {{ stamp }} - your reserve {{ owner_now | int }} -> {{ want }} is below the effective reserve {{ eff_now | int }}: nothing was written; call again with confirm true to set your own reserve to {{ want }} (the plan keeps {{ eff_now | int }} until the power-cut reserve ends)

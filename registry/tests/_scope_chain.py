@@ -141,6 +141,7 @@ import _ptt1_scope as _ptt1  # noqa: E402
 import _pub0_scope as _pub0  # noqa: E402
 import _rrb1_scope as _rrb1  # noqa: E402
 import _rrs1_scope as _rrs1  # noqa: E402
+import _rsg1_scope as _rsg1  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _tag_inventory as _tags  # noqa: E402
@@ -1542,22 +1543,43 @@ RRB1 = Entry(
 # this entry's fingerprint must be sealed again (registry/tests/_pex.py `sealed`, the tool reseal.py of the merge sequence) and, if that entry edits the manifest too, its manifest checkpoint recomputed.
 # ADDED: one Home Assistant package (ecco_reserve_control.yaml), its test model and suite, and the scope module. CHAIN-PINNED edit: the deployment manifest (one stanza with its comment block). Measured,
 # not declared: no delta, no op path; ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation. The package writes only input_number.ecco_minimum_reserve_soc (a
-# Home Assistant helper), its own result text and persistent notifications. It is a second writer of the reserve helper, which home-assistant/tests/test_ecco_reserve_default.py pins at one: widening that
-# pin is an OWNER DECISION, kept as the one last separate commit of the branch (an ordinary edit of a test file added by rsv1; it changes no declaration of this entry).
+# Home Assistant helper), its own result text and persistent notifications. It is a second writer of the reserve helper, which home-assistant/tests/test_ecco_reserve_default.py pinned at one: widening that
+# pin was an OWNER DECISION (taken on 29 Nov 2026, as code only), kept as the one last separate commit of the branch (an ordinary edit of a test file added by rsv1; it changes no declaration of this entry).
 RRS1 = Entry(
     id="rrs1", pr="RRS1", commit="unmerged",
     reverts=dict(_rrs1.PINNED_REVERTERS),
     checkpoints={   # sha256 (LF) of the manifest after rrs1
-        HA_MANIFEST: "9e374143176d4803367c19373a43c4d2e3bc5ff0f9799cda1d716810d6d521e3",
+        HA_MANIFEST: "c6d7e0a54bb47b5946f8a4ade0f2565d2215fbfd95d9ce4ea3a9f6bd2514b445",   # refreshed 29 Nov 2026: the manifest comment states the owner decision (was 9e374143176d)
     },
     added_files=_rrs1.ADDED_FILES,
     # _pex.fingerprint(RRS1): hashes its parent rrb1's fingerprint and every declaration above
-    fingerprint="638170a0322d4dd5a3902515d8828a39469a202123864cde13174cc8617d6f07",
+    fingerprint="c0bf23ae0319edfba4d08df890a3236503e6e33feab949dc65e1eb1fd10687b8",
     note="the battery reserve, ONE guarded script that sets the owner's reserve helper (and nothing else): validation, the helper's own range, a confirmation when the value is below the plan's reserve or "
          "the owner's own, a stamped WRITING text before the write and a read-back after it; a second writer of the helper, so the pinned one-writer suite needs the owner's decision (a separate commit); "
          "ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, no inverter or dongle write",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, RRB1, RRS1)
+# rsg1 (the first-run seed's RESERVE GUARD: the seed and the reserve control script cannot overwrite one another; offline, nothing installed; _rsg1_scope.py): made on rrs1, so its parent is rrs1; when another entry merges first this
+# entry's fingerprint (and rrs1's) must be sealed again (registry/tests/_pex.py `sealed`, the tool reseal.py of the merge sequence). Owner decision of 29 Nov 2026: the second named writer of the reserve helper (the script of rrs1)
+# is approved as code only on the condition that the seed and the script cannot overwrite one another, resolved before the script is installed. The one-time defaults automation of the core package used to write the starting
+# reserve (40, rsv1) unconditionally; rsg1 moves that one write inside ONE `if` action whose template is true only while the reserve and the helper's own minimum are both numbers and equal (what Home Assistant gives a helper
+# with nothing to restore). A reserve of 1 to 80 that was restored or written by the owner or the script is then never replaced by the seed whatever the first-run flag says, also not by a manual run; an unreadable state writes
+# nothing; the one case NOT prevented (a reserve of exactly 0) is stated in the file, the README, the CHANGELOG and the PR. FROZEN edit (PEX): the core package (_rsg1_scope.FROZEN_REVERTERS); as of rsv1 and hd1 it is hd1's
+# checkpoint, byte for byte. ADDED: the scope module. No chain-pinned reverter, no checkpoint, no delta, no op path; ZERO firmware, dashboard, deployment, registry, Intelligence or ecco_core byte; ZERO Modbus operation; the
+# install of the package is a change of an automation only (reload Automations, no restart; not verified on a real instance).
+RSG1 = Entry(
+    id="rsg1", pr="RSG1", commit="unmerged",
+    added_files=_rsg1.ADDED_FILES,
+    frozen_reverts=dict(_rsg1.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of the file after rsg1; before it, hd1's checkpoint
+        _rsg1.PACKAGE_REL: "77197e1ba4e98ac62526f6704097a395fc28cbb8f00703fcf1314e1950dc1356",
+    },
+    # _pex.fingerprint(RSG1): hashes its parent rrs1's fingerprint and every declaration above
+    fingerprint="ae804b3aa8c5c03605f4f24c9e4dd29e236f77cc45c132bd92ba805be400ddc7",
+    note="the first-run seed writes its starting reserve (40) only while the reserve reads exactly the helper's own minimum (what a helper with nothing to restore reads), through one guarded action: a reserve restored or "
+         "written by the owner or by the reserve script is never replaced by the seed (a flag turned off or lost, a restore case, a manual run), an unreadable state writes nothing, and a reserve of exactly 0 is the one case not "
+         "prevented; Home Assistant defaults only: ZERO firmware, dashboard, deployment, registry, Intelligence or ecco_core change, ZERO Modbus operation, no inverter or dongle write",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, RRB1, RRS1, RSG1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
