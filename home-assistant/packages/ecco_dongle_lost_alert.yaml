@@ -20,8 +20,14 @@
 # leaves them on with Active still off: the firmware commits the snapshot (Snapshot Valid on, Operation In Progress on) BEFORE its first write and sets Active only after a verified
 # start, so a dongle lost in that gap can leave register 244 at Allow Export, or the slots at 100 percent, with a restore owed and no guard running. A lost read path in that state is
 # the same case as a lost lease and is treated alike.
-# It then waits for up to 5 minutes for the dongle to come back (telemetry on) or for the lease to be reported over (all six lease flags readable and off). If neither has happened
-# when the 5 minutes end, and telemetry is still not on, it raises the notification. A flap that recovers inside the 5 minutes ends the wait and raises nothing.
+# It then waits for up to 5 minutes for the dongle to come BACK (telemetry on AND none of the six lease flags unavailable or unknown) or for the lease to be reported over (all six lease
+# flags readable and off). If neither has happened when the 5 minutes end, and telemetry is still not on, it raises the notification. A flap that recovers inside the 5 minutes ends the
+# wait and raises nothing.
+# WHY THE LEASE FLAGS COUNT IN "BACK" (C20-L01, MEASURED in a lab run on a real core). A triggered run starts INLINE, at the very write of the state and before the next entity of the dongle
+# drops. The dongle's entities drop in no fixed order. When the lease flags dropped BEFORE telemetry, the run that a lease flag started found Telemetry Online still reading on, so
+# its wait was already over and it ended at once; the telemetry change that followed found no lease flag reading on and started nothing: no notice, whatever the order of the drop.
+# A lease flag that is unavailable (or unknown) now keeps the wait open, so the alert gives the same answer in every order. The end of the wait is unchanged: telemetry not on and the
+# lease not reported over. A lone lease flag that stays unavailable while telemetry reads on therefore raises nothing: the dongle's telemetry is on.
 # Why 5 minutes: it is longer than the Dump's own fail-closed bound (90 s) and than the longest dip measured on a real Home Assistant core for template and
 # dongle reconnects (about 70 s), so a reconnect, a reload or a dongle reboot never raises it; and it is well inside the 15 minutes after which ESPHome restarts a dongle that has
 # no Home Assistant client (and the dongle's boot ends and restores an open lease), so the owner is told while there is still something to do. A Dump moves at most about
@@ -29,7 +35,8 @@
 #
 # WHAT IT NEVER DOES BY ITSELF. A restart, a reload, an unavailable-to-on transition, an entity that did not exist before, a flag that is unknown, a lease flag that reads off, or a
 # Home Assistant that has just started never creates the notification: a trigger counts only as a change from on, the notification is created only after the 5 minutes, and a
-# countdown in progress dies with a restart or an automation reload (so a dongle lost while Home Assistant restarts is NOT announced: the one stated limit).
+# countdown in progress dies with a restart (so a dongle lost while Home Assistant restarts is NOT announced: the one stated limit). An automation reload does NOT stop a countdown
+# (C20-L02, MEASURED in a lab run on a real core: a reload does not re-create an automation whose text is unchanged, and its countdown ended in the notice as usual).
 #
 # THE WORDS TO THE OWNER (the manual fallback). In the inverter's vendor app: for a Dump to Grid, set the export policy back to Zero Export (this stops the forced
 # export); for Free Power, put your usual time-of-use table back (this ends the forced charge). A dongle that is alive but has lost Home Assistant restarts itself about 15 minutes after
@@ -44,9 +51,10 @@
 # LIMITS, stated plainly. It is SOFT: it runs in Home Assistant, so a Home Assistant that is down or restarting announces nothing. It cannot tell a dead dongle from a dongle that lost
 # its connection. It says "may": it does not know whether the dongle's own guards are running. The notification lives in memory only (a restart clears it). Recalled from Home Assistant
 # core, NOT verified on a real instance (the offline model of them is in the suite): that a state trigger fires with trigger.from_state set to the previous state object (none for an entity
-# that did not exist) and trigger.entity_id set, that wait_template with continue_on_timeout continues at once when its template is already true, that `mode: single` with max_exceeded silent drops
-# a trigger while a run is busy, that an ESPHome device's entities all read unavailable when its connection drops (in no fixed order), and that persistent_notification.dismiss of an id that
-# does not exist is ignored.
+# that did not exist) and trigger.entity_id set, that `mode: single` with max_exceeded silent drops a trigger while a run is busy, that an ESPHome device's entities all read unavailable
+# when its connection drops (in no fixed order; the order a real disconnect uses is NOT measured, which is why the alert must not depend on it), and that persistent_notification.dismiss
+# of an id that does not exist is ignored. MEASURED in a lab run on a real core (28 and 29 Nov 2026, a stand-in dongle): a triggered run starts INLINE, at the state write and before the next
+# entity changes; a wait_template that is already true continues at once; an automation reload does not stop a countdown in progress.
 #
 # RECORDER FOOTPRINT (ESTIMATE, not measured). The automations write a row only when they trigger (their last-triggered attribute): about 0 rows an hour while the dongle is healthy.
 # The live count needs the row-counting tools extended with these entity ids.
@@ -108,14 +116,15 @@ automation:
             {%- set a = (trigger.id == 'lease_flag_lost' and trigger.entity_id in fpl) or n.fp_on -%}
             {%- set b = (trigger.id == 'lease_flag_lost' and trigger.entity_id in dgl) or n.dg_on -%}
             {{ 'Free Power and Dump to Grid' if (a and b) else ('Free Power' if a else ('Dump to Grid' if b else 'Free Power or Dump to Grid')) }}
-      # The 5 minutes: end the wait at once when the dongle's telemetry reads on again or the lease is reported over (all six flags readable and off).
+      # The 5 minutes: end the wait at once when the dongle is BACK (telemetry reads on and none of the six lease flags is unavailable or unknown) or the lease is reported over
+      # (all six flags readable and off). A lease flag that has just gone unavailable keeps the wait open even while telemetry still reads on (C20-L01).
       - wait_template: >-
           {%- set fpl = ['binary_sensor.ecco_clock_dongle_free_power_active', 'binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'binary_sensor.ecco_clock_dongle_free_power_snapshot_valid'] -%}
           {%- set dgl = ['binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'binary_sensor.ecco_clock_dongle_dump_to_grid_operation_in_progress', 'binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid'] -%}
-          {%- set n = namespace(fp_on=false, dg_on=false, off=0) -%}
-          {%- for e in fpl -%}{%- if is_state(e, 'on') -%}{%- set n.fp_on = true -%}{%- endif -%}{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- endfor -%}
-          {%- for e in dgl -%}{%- if is_state(e, 'on') -%}{%- set n.dg_on = true -%}{%- endif -%}{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- endfor -%}
-          {{ is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'on') or n.off == 6 }}
+          {%- set n = namespace(fp_on=false, dg_on=false, off=0, lost=0) -%}
+          {%- for e in fpl -%}{%- if is_state(e, 'on') -%}{%- set n.fp_on = true -%}{%- endif -%}{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- if states(e) in ['unavailable', 'unknown'] -%}{%- set n.lost = n.lost + 1 -%}{%- endif -%}{%- endfor -%}
+          {%- for e in dgl -%}{%- if is_state(e, 'on') -%}{%- set n.dg_on = true -%}{%- endif -%}{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- if states(e) in ['unavailable', 'unknown'] -%}{%- set n.lost = n.lost + 1 -%}{%- endif -%}{%- endfor -%}
+          {{ (is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'on') and n.lost == 0) or n.off == 6 }}
         timeout: "00:05:00"
         continue_on_timeout: true
       # Still lost: telemetry does not read on, and neither lease is reported over.
