@@ -26,8 +26,8 @@
 # ("REFUSED <CODE> - <text>", 250 characters at most) and raises the same ONE notification:
 #   1. GATE_BLOCKED     binary_sensor.ecco_export_start_allowed must read on. Off, unknown, unavailable or missing refuses, and the text names the gate's own blocked_by codes. It is the FIRST check,
 #                       ahead of every check this script always had. The gate is read as a fact; nothing here copies its rules.
-#   2. HA_START_UNKNOWN, HA_START_HOLDOFF   for 60 s after a Home Assistant start nothing is pressed (the lab found that a gate can read a restored value for a few milliseconds at a start, so
-#                       wiring that acts on a gate must ignore it for 60 s). The start time is the one the Export schedule package already captures once the clock is trusted (R9:
+#   2. HA_START_UNKNOWN, HA_START_HOLDOFF   for 60 s after a Home Assistant start nothing is pressed (the lab found that at a start a gate can read a restored value until the start event: a few
+#                       milliseconds in the first lab and about a second in the real-core lab of 29 Nov 2026, so wiring that acts on a gate must ignore it for 60 s). The start time is the one the Export schedule package already captures once the clock is trusted (R9:
 #                       input_datetime.ecco_dump_to_grid_ha_start), judged known by the SAME rule R9 uses (a value this boot did not write is stale); a capture that is not known refuses too. The
 #                       hold-off is therefore never shorter than 60 s after the start, and longer while the clock is not yet trusted.
 #   3. the checks this script always had (hold, effective reserve, staged Stop SOC), unchanged.
@@ -35,16 +35,25 @@
 #                       start exporting), and BOTH must say that charging is not active (owner requirement R-D11):
 #                       (a) the dongle's three Free Power flags, binary_sensor.ecco_clock_dongle_free_power_active, ..._operation_in_progress and ..._snapshot_valid, all read off: no lease, no start or
 #                           restore under way, no saved snapshot owed;
-#                       (b) the measured battery power, sensor.ecco_clock_dongle_ecco_battery_output_power (W, positive = discharge, negative = charge), is a number, the poll that carried it is not older
-#                           than 120 s (judged by the VALUE of sensor.ecco_clock_dongle_last_telemetry_update, never by when it arrived) and the battery is not charging by more than 100 W.
+#                       (b) the measured battery power, sensor.ecco_clock_dongle_ecco_battery_output_power (W, positive = discharge, negative = charge), is a number AND the sensor's own
+#                           unit_of_measurement attribute reads exactly W, the poll that carried it is not older than 120 s (judged by the VALUE of sensor.ecco_clock_dongle_last_telemetry_update,
+#                           never by when it arrived) and the battery is not charging by more than 100 W. The unit is checked because an administrator can change the display unit of a power sensor
+#                           to kW in the entity settings: states() then returns kW, and a 3 kW charge would read -3.0, pass the 100 W test and press. Any other unit (kW, w, mW, W with a space),
+#                           a unit that is not text and a missing unit refuse as POWER_UNREADABLE, and the text names the unit it found (its unit reads kW, not W). The sensor of the house reads W (a read-only look), so this changes nothing there.
 #                       Why they are independent: (a) is the firmware's own bookkeeping of ITS leases; (b) is a measurement of the inverter's battery power register, which shows physical charging
 #                       whatever started it (a lease, the owner's TOU table, the sun). A lease flag that is wrong, late or restored cannot hide a battery that is charging, and a measurement that is
 #                       wrong or stale cannot hide a lease that is running; neither is derived from the other, from the gate or from any text. Both travel through the dongle, so a dead dongle reads as
-#                       unreadable and refuses. A reading that cannot be read, is not a finite number, is stale, reads on or shows charging refuses with the reason that says which, first in the text:
-#                       FLAG_UNREADABLE, FLAG_ON, POWER_UNREADABLE, POWER_STALE, POWER_CHARGING.
+#                       unreadable and refuses. A reading that cannot be read, is not a finite number or not in W, is stale, reads on or shows charging refuses with the reason that says which, first in
+#                       the text: FLAG_UNREADABLE, FLAG_ON, POWER_UNREADABLE (also a unit other than W), POWER_STALE, POWER_CHARGING.
 # WHAT IT DOES NOT DO: it writes nothing (the same one button press as before, no staging, no arm), it reads no display read model, it does not tell charging from the grid from charging from the sun
 # (any charging above 100 W refuses, by design), and it binds nothing but ECCO's own path: the dongle's own Start button is still not bound (see the residual above). Install: this one file and a script
 # reload (nothing else changes; the card already calls the script); it needs the Export schedule package (R9) for the start time, the plan helpers, and the shared start gate. Without any of them it refuses.
+#
+# TWO LIMITS OF THE OFFLINE MODEL, measured on a real Home Assistant 2026.11.0 core (lab, 29 Nov 2026). (1) The 120 s poll limit and the 60 s hold-off are exact only on a whole-second grid, which is how the suite's
+# model runs: the script reads now() with its fraction of a second and both texts are whole seconds, so an age exactly at a limit is decided by the fraction (the hold-off ends 60 s after the captured second, and a
+# poll text up to 120 s from now is accepted); neither is a defect. (2) A naive time text (the poll text, the captured start) is read in the time zone of the Home Assistant PROCESS (the TZ of the core's
+# container), not in the zone Home Assistant is configured with. On Home Assistant OS the two are the same (INFERRED, not read on the house); a difference of an hour or more fails closed (POWER_STALE for
+# the poll text, HA_START_UNKNOWN for the captured start).
 #
 # STATED LIMITATION (release gate RG-ST3): Partial protection only: the dongle's own Start button (the Dump to Grid or Free Power start entity) can still be pressed from Home Assistant or by an assistant. These overrides and the reserve protect ECCO's own starts and this card, not an administrator, an assistant or a press of the dongle's own button, and their helpers are plain helpers that an administrator or assistant can write. Binding the Start button needs a firmware gate (a flash, approved separately).
 
@@ -111,6 +120,17 @@ script:
           bat_w: >-
             {%- set x = states('sensor.ecco_clock_dongle_ecco_battery_output_power') | float(0) -%}
             {{ x if (x > -100000 and x < 100000) else 0 }}
+          # The unit of the battery power. The value above is in watts ONLY while the sensor's own unit_of_measurement attribute is exactly W: an administrator can change the display unit of a power sensor to kW
+          # in the entity settings, states() then returns kW, and a 3 kW charge would read -3.0, pass the 100 W test and press. It is compared HERE, on the raw attribute, because Home Assistant strips the
+          # rendered text of a variable, so a copy of the unit kept in a variable could not tell W from W followed by a space. A unit that is anything else (kW, w, mW, W with a space), is not text or is
+          # missing is not accepted (POWER_UNREADABLE below), and bat_unit_note, which only words that refusal, names the unit that was found.
+          bat_unit_ok: "{{ state_attr('sensor.ecco_clock_dongle_ecco_battery_output_power', 'unit_of_measurement') == 'W' }}"
+          bat_unit_note: >-
+            {%- set u = state_attr('sensor.ecco_clock_dongle_ecco_battery_output_power', 'unit_of_measurement') -%}
+            {%- if u is string -%}its unit reads {{ u if u | length > 0 else '(empty)' }}, not W
+            {%- elif u is none -%}its unit is missing, not W
+            {%- else -%}its unit is not text, not W
+            {%- endif -%}
           # How old the poll that carried the battery power is, by the VALUE of the dongle's poll text (the firmware's exact form, local time), or -1 when it is not a time. The dongle sends
           # only a CHANGED value, so an idle battery power never shows liveness on its own; this text changes on every complete poll.
           poll_raw: "{{ states('sensor.ecco_clock_dongle_last_telemetry_update') }}"
@@ -121,6 +141,7 @@ script:
             {%- if fp_active not in ['on', 'off'] or fp_operation not in ['on', 'off'] or fp_snapshot not in ['on', 'off'] -%}FLAG_UNREADABLE: a Free Power flag cannot be read (active {{ fp_active }}, operation in progress {{ fp_operation }}, snapshot valid {{ fp_snapshot }}), so it is not known whether a lease is charging the battery
             {%- elif fp_active == 'on' or fp_operation == 'on' or fp_snapshot == 'on' -%}FLAG_ON: a Free Power flag reads on (active {{ fp_active }}, operation in progress {{ fp_operation }}, snapshot valid {{ fp_snapshot }}), so charging may be active or owed
             {%- elif not bat_ok -%}POWER_UNREADABLE: the measured battery power cannot be read (it reads {{ bat_raw }}), so it is not known whether the battery is charging
+            {%- elif not bat_unit_ok -%}POWER_UNREADABLE: the measured battery power cannot be read as watts ({{ bat_unit_note }}; it reads {{ bat_raw }}), so it is not known whether the battery is charging
             {%- elif poll_age < 0 or poll_age > poll_max_age_s -%}POWER_STALE: the dongle's last poll is not shown to be recent (its poll text reads {{ poll_raw }}), so the measured battery power cannot be relied on
             {%- elif bat_w < 0 - charge_tolerance_w -%}POWER_CHARGING: the measured battery power is {{ bat_w | round(0) | int }} W (negative is charging), more than {{ charge_tolerance_w }} W of charging
             {%- endif -%}

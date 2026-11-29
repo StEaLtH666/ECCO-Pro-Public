@@ -16,11 +16,14 @@ the repository's dongle model for the presses). Nothing here touches Home Assist
                  initial 1970, before 2001, in the future, written at another time than its value) refuses; the gate and the hold-off come before the script's own checks
   [4] own checks the checks the script always had (hold, effective reserve, staged Stop SOC) still refuse with their own codes and still press at the boundary, with the gate forced open
   [5] charge     owner requirement R-D11, with the gate FORCED OPEN so that a gate that is wrong cannot hide it: each of the three Free Power flags on or unreadable, the battery power charging beyond the
-                 tolerance (the boundaries 100 W and 99.9 W), unreadable (unavailable, unknown, missing, empty, text, nan, inf, an implausible size), stale (the poll text 121 s, in the future, missing, text),
+                 tolerance (the boundaries 100 W and 99.9 W), unreadable (unavailable, unknown, missing, empty, text, nan, inf, an implausible size), a unit that is not exactly W (review finding M1 of the
+                 real-core lab: a display unit changed to kW turns 3 kW of charging into -3.0; kW with a charge or a discharge, no unit, w, mW, MW, W with a space, empty, Wh, not text; W still presses and
+                 still refuses a charge beyond the tolerance), stale (the poll text 121 s, in the future, missing, text),
                  the contradictions (flags off and the battery charging, flags on and the battery idle) and the precedence between them; an unreadable Free Power STATUS is never permission (the script does not
                  read it), and the real gate ON with a charging battery still refuses
   [6] invariants every run: a refusal presses nothing and makes no call but the last-result text and ONE notification; a press is the dismissal and the one press and nothing else
-  [7] mutation   in-memory mutants of the script (a dropped or flipped check, a moved bound, a fail-open on an unreadable reading, the gate no longer first, the hold-off rounded) are each killed by the cases
+  [7] mutation   in-memory mutants of the script (a dropped or flipped check, a moved bound, a fail-open on an unreadable reading, the gate no longer first, the hold-off rounded, the unit rule dropped or
+                 loosened: kW, a missing unit, no case, a space, any unit that ends in W, the unit checked only for a charge) are each killed by the cases
   [8] documents  the manifest block, the README section, the CHANGELOG bullet and the chain entry say the same
 
 Writes nothing; no Home Assistant, no network, no hardware. It proves the package against a model of the gate and the dongle; it proves nothing about a live Home Assistant, the dongle or the
@@ -75,7 +78,9 @@ POLL = "sensor.ecco_clock_dongle_last_telemetry_update"
 FP_FLAGS = ("binary_sensor.ecco_clock_dongle_free_power_active", "binary_sensor.ecco_clock_dongle_free_power_operation_in_progress",
             "binary_sensor.ecco_clock_dongle_free_power_snapshot_valid")
 STATUS = "sensor.ecco_clock_dongle_free_power_status"
-READS = {GATE, HA_START, BAT, POLL, "sensor.ecco_plan_export_hold", "sensor.ecco_plan_effective_reserve", "number.ecco_clock_dongle_dump_to_grid_stop_soc", *FP_FLAGS}
+# the one comparison that makes the battery power count as watts (written out here, the second independent statement of it): the sensor's own unit_of_measurement attribute equals W exactly
+BAT_UNIT_RULE = "state_attr('sensor.ecco_clock_dongle_ecco_battery_output_power', 'unit_of_measurement') == 'W'"
+READS ={GATE, HA_START, BAT, POLL, "sensor.ecco_plan_export_hold", "sensor.ecco_plan_effective_reserve", "number.ecco_clock_dongle_dump_to_grid_stop_soc", *FP_FLAGS}
 TARGETS = {START_BTN, PLAN_LAST}
 ENTITY_RE = re.compile(r"(?<![A-Za-z0-9_.])(?:sensor|binary_sensor|input_text|input_number|input_boolean|input_datetime|number|script|button|switch|select|automation|notify)\.[a-z0-9_]+")
 # words no part of this package may contain (a comment counts): the pinned reader lists of the time trust package and of the gates, the display read model that nothing may read, the status text
@@ -146,6 +151,9 @@ def static_problems(text: str, raw: bytes | None = None) -> list[str]:
     # the reads that are not written as states('...') are the same entities: the gate attributes, the helper's state object
     if "state_attr('binary_sensor.ecco_export_start_allowed', 'blocked_by')" not in text or "states.input_datetime.ecco_dump_to_grid_ha_start" not in text:
         bad.append("the gate's blocked_by or the helper's state object is not read the pinned way")
+    # the unit of the battery power is the same entity, read as an attribute (not by states('...')): the value counts only while that attribute equals W exactly (review finding M1 of the real-core lab)
+    if text.count(BAT_UNIT_RULE) != 1:
+        bad.append("the battery power's unit is not compared with W exactly, on the raw unit_of_measurement attribute, in one place")
     for word in FORBIDDEN:
         if word in text:
             bad.append(f"the package names {word!r} (a pinned no-mention rule)")
@@ -180,6 +188,9 @@ HEALTHY = {"tl": "on", "ts": "on", "tel": "on", "cfg": "on", "fp_active": "off",
            "hold": "clear", "eff": "40", "stop": "40.0", "rev": "12.0", "bat": "0.0", "status": "RESTORED OK - original inverter settings verified"}
 for _k, _e in {"fp_active": FP_FLAGS[0], "fp_op": FP_FLAGS[1], "fp_snap": FP_FLAGS[2]}.items():
     assert FACT_ENT[_k] == _e, "the fixture and this suite name the same flag"
+# The battery power is posted WITH the unit Home Assistant keeps beside it (the house's sensor reads W: firmware unit W, device class power). A case that names "bat_unit" posts another text
+# (kW, w, mW, "W " ...), or None for a sensor that carries no unit_of_measurement attribute at all; every other case posts W.
+HEALTHY_BAT_UNIT = "W"
 
 
 def gate_text_without_export() -> str:
@@ -259,8 +270,13 @@ class Runner:
         full = {**HEALTHY, **{k: v for k, v in spec.items() if k in FACT_ENT}}
         for key, eid in FACT_ENT.items():
             want = full.get(key)
+            if key == "bat":
+                want = (want, spec["bat_unit"] if "bat_unit" in spec else HEALTHY_BAT_UNIT)      # the reading and the unit it is posted with
             if self.cur.get(key, "<unset>") != want:
-                gw.put(eid, want)
+                if key == "bat":
+                    gw.put(eid, want[0], {"unit_of_measurement": want[1]} if want[1] is not None else None)     # None: a state with no unit attribute (the model's marker attribute only)
+                else:
+                    gw.put(eid, want)
                 self.cur[key] = want
         want_gate = spec.get("gate")
         if want_gate != self.gate_override:
@@ -428,6 +444,50 @@ case("a stale poll beats a charging battery (the charging value cannot be relied
 case("a flag that reads on beats an unreadable battery power", {"gate": "on", "fp_op": "on", "bat": "abc"}, ("CHARGE_NOT_CONFIRMED_OFF", "FLAG_ON"))
 case("both readings bad: the flags are named first", {"gate": "on", "fp_snap": "on", "bat": "-3000"}, ("CHARGE_NOT_CONFIRMED_OFF", "FLAG_ON"))
 
+# ---- the UNIT of the battery power (finding M1 of the independent review of the real-core lab, 29 Nov 2026): the reading counts only while the sensor's own unit_of_measurement reads exactly W ------------
+# An administrator can change the display unit of a power sensor to kW in the entity settings; states() then returns kW, so a 3 kW charge reads -3.0, passes the 100 W test and would press. The gate is FORCED OPEN
+# in each case (and the real gate is on in two of them), the Free Power flags read off and the poll is fresh: the unit is the ONLY thing that is wrong. The house's sensor reads W, so this changes nothing there.
+UNIT_NOT_W = "POWER_UNREADABLE: the measured battery power cannot be read as watts"
+for _label, _w, _unit, _frag, _core in (
+        ("unit kW, a charge of 3 kW that would pass the 100 W test as a bare -3.0", "-3.0", "kW", "(its unit reads kW, not W; it reads -3.0)", True),
+        ("unit kW, a discharge of 3 kW", "3.0", "kW", "(its unit reads kW, not W; it reads 3.0)", True),
+        ("unit kW, an idle battery", "0.0", "kW", "(its unit reads kW, not W; it reads 0.0)", False),
+        ("unit kW, a charge that would also be charging in W (-3000)", "-3000", "kW", "(its unit reads kW, not W; it reads -3000)", False),
+        ("the unit is missing (no unit_of_measurement attribute), an idle battery", "0.0", None, "(its unit is missing, not W; it reads 0.0)", True),
+        ("the unit is missing, a charge of -3.0", "-3.0", None, "(its unit is missing, not W; it reads -3.0)", True),
+        ("the unit is missing, a discharge of 3000", "3000", None, "(its unit is missing, not W; it reads 3000)", False),
+        ("unit lower-case w, an idle battery", "0.0", "w", "(its unit reads w, not W; it reads 0.0)", True),
+        ("unit lower-case w, a charge of -3.0", "-3.0", "w", "(its unit reads w, not W; it reads -3.0)", False),
+        ("unit mW", "0.0", "mW", "(its unit reads mW, not W; it reads 0.0)", True),
+        ("unit MW", "-3.0", "MW", "(its unit reads MW, not W; it reads -3.0)", False),
+        ("unit W with a trailing space", "0.0", "W ", "(its unit reads W , not W; it reads 0.0)", True),
+        ("unit W with a leading space", "0.0", " W", "(its unit reads  W, not W; it reads 0.0)", True),
+        ("unit W with a trailing space, a charge of -3000", "-3000", "W ", "(its unit reads W , not W; it reads -3000)", False),
+        ("an empty unit", "0.0", "", "(its unit reads (empty), not W; it reads 0.0)", False),
+        ("unit Wh (an energy unit)", "0.0", "Wh", "(its unit reads Wh, not W; it reads 0.0)", False),
+        ("a unit that is not text (the number 1000)", "0.0", 1000, "(its unit is not text, not W; it reads 0.0)", False)):
+    case(f"{_label}: refused", {"gate": "on", "bat": _w, "bat_unit": _unit}, ("CHARGE_NOT_CONFIRMED_OFF", f"{UNIT_NOT_W} {_frag}"), _core)
+case("unit W (posted with it, as the house's sensor), an idle battery: pressed", {"gate": "on", "bat": "0.0", "bat_unit": "W"}, PRESS, True)
+case("unit W, a discharge of 3000 W: pressed", {"gate": "on", "bat": "3000", "bat_unit": "W"}, PRESS, True)
+case("unit W, a charge of 100 W (the tolerance boundary): pressed", {"gate": "on", "bat": "-100", "bat_unit": "W"}, PRESS, True)
+case("unit W, charging beyond the tolerance (-3000): still POWER_CHARGING", {"gate": "on", "bat": "-3000", "bat_unit": "W"},
+     ("CHARGE_NOT_CONFIRMED_OFF", "POWER_CHARGING: the measured battery power is -3000 W"), True)
+case("unit W, charging by 101 W: still POWER_CHARGING", {"gate": "on", "bat": "-101", "bat_unit": "W"}, ("CHARGE_NOT_CONFIRMED_OFF", "POWER_CHARGING: the measured battery power is -101 W"))
+case("unit W and a battery power that is not a number: the old text, no unit in it", {"gate": "on", "bat": "abc", "bat_unit": "W"},
+     ("CHARGE_NOT_CONFIRMED_OFF", "POWER_UNREADABLE: the measured battery power cannot be read (it reads abc), so it is not known"), True)
+case("a battery power that is not a number beats a wrong unit (the value is judged first)", {"gate": "on", "bat": "abc", "bat_unit": "kW"},
+     ("CHARGE_NOT_CONFIRMED_OFF", "POWER_UNREADABLE: the measured battery power cannot be read (it reads abc), so it is not known"))
+case("a wrong unit beats a stale poll (an unreadable battery power is judged before the poll)", {"gate": "on", "bat": "-3.0", "bat_unit": "kW", "poll": 500},
+     ("CHARGE_NOT_CONFIRMED_OFF", f"{UNIT_NOT_W} (its unit reads kW, not W"), True)
+case("a flag that reads on beats a wrong unit (the flags are named first)", {"gate": "on", "fp_op": "on", "bat": "-3.0", "bat_unit": "kW"}, ("CHARGE_NOT_CONFIRMED_OFF", "FLAG_ON"), True)
+case("a flag that cannot be read beats a missing unit", {"gate": "on", "fp_active": "unavailable", "bat": "0.0", "bat_unit": None}, ("CHARGE_NOT_CONFIRMED_OFF", "FLAG_UNREADABLE"))
+case("the real gate is ON, the flags read off, the unit is kW and the value is -3.0: refused (the gate does not read the battery power)", {"bat": "-3.0", "bat_unit": "kW", "expect_gate_on": True},
+     ("CHARGE_NOT_CONFIRMED_OFF", f"{UNIT_NOT_W} (its unit reads kW, not W; it reads -3.0)"), True)
+case("the real gate is ON, the unit is back to W and the battery idle: pressed (the unit is read again at every run)", {"bat": "0.0", "bat_unit": "W", "expect_gate_on": True}, PRESS, True)
+case("a wrong unit with the gate off: the gate still comes first", {"gate": "off", "bat": "-3.0", "bat_unit": "kW"}, ("GATE_BLOCKED", "reads off"))
+case("a wrong unit with a hold-off that applies: the hold-off still comes first", {"gate": "on", "cap": 5, "bat": "-3.0", "bat_unit": "kW"}, ("HA_START_HOLDOFF", "started 5 s ago"))
+case("a wrong unit with a hold active: the script's own check still comes first", {"gate": "on", "hold": "held", "bat": "-3.0", "bat_unit": "kW"}, ("OVERRIDE_ACTIVE", "Hold battery"))
+
 # ---- a gate that does not exist: a world of its own ----------------------------------------------------------------------------------------
 NO_GATE_CASES = [("the Export gate does not exist at all: refused, unreadable", {}, ("GATE_BLOCKED", "reads unknown (blocked by: unreadable)"), True)]
 
@@ -459,8 +519,8 @@ check(f"[3] the 60 s hold-off after a Home Assistant start, by R9's rule for a k
       f"({len(_by_group['hold-off'])} cases)", not _group_problems("hold-off") and len(_by_group["hold-off"]) >= 20, str(_group_problems("hold-off")[:3]))
 check(f"[4] the script's own checks are kept, in their own order, behind the gate and the hold-off ({len(_by_group['own'])} cases)", not _group_problems("own") and len(_by_group["own"]) == 8,
       str(_group_problems("own")[:3]))
-check(f"[5] the independent confirmation that charging is not active, with the gate forced open and with the real gate on: every flag, every battery reading, the poll, the contradictions and the "
-      f"precedence ({len(_by_group['charge'])} cases)", not _group_problems("charge") and len(_by_group["charge"]) >= 60, str(_group_problems("charge")[:3]))
+check(f"[5] the independent confirmation that charging is not active, with the gate forced open and with the real gate on: every flag, every battery reading, the unit the battery power is posted with "
+      f"(W only: kW, missing, w, mW, a space, empty and not text refuse), the poll, the contradictions and the precedence ({len(_by_group['charge'])} cases)", not _group_problems("charge") and len(_by_group["charge"]) >= 102, str(_group_problems("charge")[:3]))
 check(f"[6] over all {len(CASES)} cases (every one of them judged for the invariants: a refusal presses nothing, makes no call but the result text and ONE notification, and ends with the script off; a press "
       f"is the dismissal and the one press), the model raised nothing", REAL_PB == [] and _runner.runs == len(CASES), str(REAL_PB[:3]))
 
@@ -472,7 +532,7 @@ for _label, _spec, _exp, _core in NO_GATE_CASES:
         _ng_pb.add(f"{_label}: raised {type(_exc).__name__}: {str(_exc)[:100]}")
 check("[2] a gate entity that does not exist at all refuses (fail closed)", not _ng_pb, str(_ng_pb[:2]))
 check("every case that presses presses ONCE and none that refuses presses at all: the presses of the whole run equal the number of PRESS cases",
-      sum(1 for c in CASES if c[2] == PRESS) >= 17 and not REAL_PB)
+      sum(1 for c in CASES if c[2] == PRESS) >= 24 and not REAL_PB)
 
 # ==================================================================================================================================
 print("[3b] end to end: the REAL capture of R9, a Home Assistant restart, the real plan helpers, the real gate and the real script")
@@ -500,7 +560,7 @@ def restart_world() -> "G.GateWorld":
     gw.pw.set_time("input_datetime.ecco_plan_policy_skip_until", "07:00:00")
     w.set("input_number.ecco_minimum_reserve_soc", "40.0")
     gw.put(G.STOP, "40.0")
-    gw.put(BAT, "0.0")
+    gw.put(BAT, "0.0", {"unit_of_measurement": HEALTHY_BAT_UNIT})
     gw.tw.feed(G.POLL, period=10.0)
     gw.tw.feed(NTP, period=60.0)
     gw.put(NTP_SYNC, "on")
@@ -595,6 +655,24 @@ MUTANTS = [
     ("an unreadable battery power passes", [("{%- elif not bat_ok -%}", "{%- elif false -%}")]),
     ("the plausible range of the battery power is dropped", [("{{ x is number and x == x and x > -100000 and x < 100000 }}", "{{ x is number and x == x }}")]),
     ("a non-number battery power is not told from a number", [("{{ x is number and x == x and x > -100000", "{{ x == x and x > -100000")]),
+    # the unit of the battery power (review finding M1 of the real-core lab): each way of removing or loosening the unit rule is killed by a case
+    ("the unit check is dropped (a value in kW passes as watts)", [("{%- elif not bat_unit_ok -%}", "{%- elif false -%}")]),
+    ("a kW unit is accepted", [("'unit_of_measurement') == 'W' }}\"", "'unit_of_measurement') in ['W', 'kW'] }}\"")]),
+    ("a missing unit is accepted", [("'unit_of_measurement') == 'W' }}\"", "'unit_of_measurement') in ['W', none] }}\"")]),
+    ("an unknown unit is accepted (only a unit that reads kW is refused)", [("'unit_of_measurement') == 'W' }}\"", "'unit_of_measurement') != 'kW' }}\"")]),
+    ("the unit is compared without case", [("bat_unit_ok: \"{{ state_attr('sensor.ecco_clock_dongle_ecco_battery_output_power', 'unit_of_measurement') == 'W' }}\"",
+                                            "bat_unit_ok: \"{{ (state_attr('sensor.ecco_clock_dongle_ecco_battery_output_power', 'unit_of_measurement') | string | lower) == 'w' }}\"")]),
+    ("space around the unit is ignored (W with a space is accepted)", [("bat_unit_ok: \"{{ state_attr('sensor.ecco_clock_dongle_ecco_battery_output_power', 'unit_of_measurement') == 'W' }}\"",
+                                                                        "bat_unit_ok: \"{{ (state_attr('sensor.ecco_clock_dongle_ecco_battery_output_power', 'unit_of_measurement') | string | trim) == 'W' }}\"")]),
+    ("any unit that ends in W is accepted (kW, mW, MW)", [("bat_unit_ok: \"{{ state_attr('sensor.ecco_clock_dongle_ecco_battery_output_power', 'unit_of_measurement') == 'W' }}\"",
+                                                           "bat_unit_ok: \"{{ (state_attr('sensor.ecco_clock_dongle_ecco_battery_output_power', 'unit_of_measurement') | string).endswith('W') }}\"")]),
+    ("the unit is only checked for a charging value (a discharge in kW passes)", [("{%- elif not bat_unit_ok -%}", "{%- elif not bat_unit_ok and bat_w < 0 -%}")]),
+    ("the unit is only checked when the battery is not idle (an idle battery in kW passes)", [("{%- elif not bat_unit_ok -%}", "{%- elif not bat_unit_ok and bat_w != 0 -%}")]),
+    ("the unit is judged before the Free Power flags", [("{%- if fp_active not in ['on', 'off']", "{%- if not bat_unit_ok -%}POWER_UNREADABLE: the measured battery power cannot be read as watts ({{ bat_unit_note }}; it reads {{ bat_raw }})\n            {%- elif fp_active not in ['on', 'off']")]),
+    ("a stale poll is judged before the unit", [("{%- elif not bat_unit_ok -%}", "{%- elif poll_age < 0 or poll_age > poll_max_age_s -%}POWER_STALE: the dongle's last poll is not shown to be recent (its poll text reads {{ poll_raw }}), so the measured battery power cannot be relied on\n            {%- elif not bat_unit_ok -%}")]),
+    ("the refusal for a wrong unit does not name the unit it found", [("its unit reads {{ u if u | length > 0 else '(empty)' }}, not W", "its unit is not W")]),
+    ("the refusal for a missing unit reads like a wrong one", [("{%- elif u is none -%}its unit is missing, not W", "{%- elif u is none -%}its unit reads none, not W")]),
+    ("the refusal for a wrong unit has another code", [("POWER_UNREADABLE: the measured battery power cannot be read as watts", "POWER_STALE: the measured battery power cannot be read as watts")]),
     ("the stale-poll check is dropped", [("{%- elif poll_age < 0 or poll_age > poll_max_age_s -%}", "{%- elif false -%}")]),
     ("the poll limit includes 120 s", [("poll_age < 0 or poll_age > poll_max_age_s", "poll_age < 0 or poll_age >= poll_max_age_s")]),
     ("the poll limit is an hour", [("poll_max_age_s: \"{{ 120 }}\"", "poll_max_age_s: \"{{ 3600 }}\"")]),
@@ -632,7 +710,7 @@ for label, edits in MUTANTS:
         survived.append(label)
         FAILURES.append(f"mutant survived: {label}")
         print(f"  FAIL  mutant survived: {label}")
-check(f"{len(MUTANTS)} mutants (the gate, the hold-off, the flags, the battery power, the poll, the codes, the own checks), all killed", killed == len(MUTANTS) and len(MUTANTS) >= 38, f"{killed}/{len(MUTANTS)} {survived[:3]}")
+check(f"{len(MUTANTS)} mutants (the gate, the hold-off, the flags, the battery power and its unit, the poll, the codes, the own checks), all killed", killed == len(MUTANTS) and len(MUTANTS) >= 53, f"{killed}/{len(MUTANTS)} {survived[:3]}")
 _harmless = GUARD_TEXT.replace("# S-C1 (see the header). Every fact below", "# S-C1 (see the header above). Every fact below")
 check("a harmless rewrite (a comment) survives the battery, and a rewrite of a rule does not", _harmless != GUARD_TEXT and static_problems(_harmless) == [] and battery(_harmless, CORE_CASES, first_only=True) == []
       and battery(GUARD_TEXT.replace("bat_w < 0 - charge_tolerance_w", "bat_w < 0 - 1000"), CORE_CASES, first_only=True) != [])

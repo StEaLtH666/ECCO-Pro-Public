@@ -155,13 +155,13 @@ class PlanWorld:
 
     def export_start_inputs(self) -> None:
         """Give a world the facts the guarded Dump start now reads first, all HEALTHY: the Export start gate OPEN (a plain state: the suites that use this keep testing the script's own checks
-        in isolation; the new suite home-assistant/tests/test_ecco_export_start_gated.py runs the REAL gate), the three Free Power flags off, an idle battery, a poll text that is kept
+        in isolation; the new suite home-assistant/tests/test_ecco_export_start_gated.py runs the REAL gate), the three Free Power flags off, an idle battery (0.0 in W), a poll text that is kept
         current (rewritten every virtual minute, as the dongle's poll does) and a Home Assistant start captured ten minutes ago."""
         w = self.w
         w.set(self.EXPORT_GATE, "on", {"blocked_by": [], "reasons": ["ALLOWED: every check passed"]})
         for flag in self.FP_FLAGS:
             w.set(flag, "off")
-        w.set(self.BATTERY_POWER, "0.0")
+        w.set(self.BATTERY_POWER, "0.0", {"unit_of_measurement": "W"})      # in W, as the house's sensor reads: the guarded start refuses a battery power that is not in W (review finding M1 of the real-core lab)
         self.capture_ha_start(600.0)
 
         def poll(kind=None):
