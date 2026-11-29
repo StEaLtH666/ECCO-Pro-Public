@@ -80,7 +80,7 @@ TARGETS = {START_BTN, PLAN_LAST}
 ENTITY_RE = re.compile(r"(?<![A-Za-z0-9_.])(?:sensor|binary_sensor|input_text|input_number|input_boolean|input_datetime|number|script|button|switch|select|automation|notify)\.[a-z0-9_]+")
 # words no part of this package may contain (a comment counts): the pinned reader lists of the time trust package and of the gates, the display read model that nothing may read, the status text
 FORBIDDEN = ("ecco_charge_start_allowed", "control_state", "ecco_control_owner", "ecco_time_trust", "ecco_intel" "_", "free_power_status", "ecco_export_proposal", "ecco_export_retarget",
-             "export_coordinator", "ecco_fallback")      # ("ecco_intel" "_" is written split: a CI scan of home-assistant/ for that whole token must not find it here)
+             "export_coordinator", "ecco_" "fallback")      # ("ecco_intel" "_" and "ecco_" "fallback" are written split: a CI scan of home-assistant/ for those whole tokens must not find them here)
 CODES_IN_ORDER = ["GATE_BLOCKED", "HA_START_UNKNOWN", "HA_START_HOLDOFF", "OVERRIDE_ACTIVE", "OVERRIDE_UNREADABLE", "RESERVE_INVALID", "RESERVE_UNKNOWN", "STOP_SOC_UNREADABLE",
                   "STOP_SOC_BELOW_RESERVE", "CHARGE_NOT_CONFIRMED_OFF"]
 
