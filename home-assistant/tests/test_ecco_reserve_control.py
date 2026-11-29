@@ -22,13 +22,16 @@ layer with Home Assistant's helper range checks), with the REAL owner reserve he
                   the script's value survives every restart (the seed does not run again); a flag turned off on purpose makes the script refuse and the seed re-run at the next start (by design)
   [5] vocabulary  over a whole session the only service calls are the four allowed ones, on the allowed entities, and no state outside the helper and the result text changes
   [6] mutation    in-memory mutants of the package, each caught (the guard's own mutants are also caught by the cases of [4d] and [4e] alone)
-  [7] callers     the caller pin: nothing under home-assistant/ or frontend/*/src calls the script (an EMPTY allow-list, no literal confirm true), with negative and positive controls and mutants of the pin itself
+  [7] callers     the caller pin: nothing under home-assistant/ or frontend/*/src calls the script except the ONE file of the allow-list (the Energy Actions card's reserve panel, widened from EMPTY by the
+                  panel PR: a deliberate, owner-visible change), no literal confirm true, with negative and positive controls and mutants of the pin itself
+  [8] panel       the panel card's contract with the script and the read-back (ids, fields, range, refusal codes, failure code, result prefixes, statuses, attributes), read from the card's own source
 
 Test-only. No Home Assistant, no network, no hardware. I/O: reads repo files.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import sys
@@ -1095,19 +1098,22 @@ check("a harmless rewrite (a comment) survives the battery, and a rewrite of a r
       and battery(PKG_TEXT.replace("f > hi -%}OUT_OF_RANGE", "f > hi + 8000 -%}OUT_OF_RANGE"), kill=True) != [])
 
 # ===========================================================================================================================
-print("[7] callers: nothing calls the script; the allow-list of callers is EMPTY (the panel card is added to it deliberately)")
+print("[7] callers: nothing calls the script except the ONE allowed file (the Energy Actions card's reserve panel, added to the allow-list deliberately)")
 # ===========================================================================================================================
 # The script is pinned, by test_ecco_reserve_default.py, as one of the two named WRITERS of the reserve helper. That does not limit who CALLS the script. This section does: no file under home-assistant/ (packages,
-# dashboards, prototypes and the tests, except the three that name the script as their subject) and no file under frontend/*/src may call it, in any spelling, unless the file is on ALLOWED_CALLERS. That list is EMPTY: there
-# is no caller today. A future panel card is added to it deliberately, with a `confirm_from` text saying how the confirm field is obtained from a person (a second press, a typed value), and a caller may never pass a literal
-# confirm true, allowed or not. This is a tripwire over text and parsed YAML / JSON, not a proof: a card that takes the script id from its own runtime configuration is out of its reach (each card's own suite pins the
+# dashboards, prototypes and the tests, except the three that name the script as their subject) and no file under frontend/*/src may call it, in any spelling, unless the file is on ALLOWED_CALLERS. That list was EMPTY
+# while there was no caller. The reserve panel PR (the Energy Actions card's editable reserve) adds EXACTLY ONE file to it, deliberately and loudly: src/plan/reserveActions.ts, the only file of the card that names the script, with a
+# `confirm_from` text saying how the confirm field is obtained from a person (a second, separate Confirm press after the lowering text), and a caller may never pass a literal confirm true, allowed or not. Any second
+# file, or any other path, fails this suite. This is a tripwire over text and parsed YAML / JSON, not a proof: a card that takes the script id from its own runtime configuration is out of its reach (each card's own suite pins the
 # scripts it may address).
 import functools  # noqa: E402
 
 SET_ID = "ecco_reserve" + "_set"
 DEFINING_REL = PKG_REL
 TEST_NAMERS = frozenset({"home-assistant/tests/_reserve_control_sim.py", "home-assistant/tests/test_ecco_reserve_control.py", "home-assistant/tests/test_ecco_reserve_default.py"})
-ALLOWED_CALLERS: dict = {}     # path -> {"confirm_from": "how a person gives the confirmation"}; EMPTY now. A future card is added here on purpose.
+PANEL_REL = "frontend/ecco-energy-actions-card/src/plan/reserveActions.ts"
+# path -> {"confirm_from": "how a person gives the confirmation"}. Exactly the panel card's one caller file (the panel PR's deliberate widening of this pin).
+ALLOWED_CALLERS: dict = {PANEL_REL: {"confirm_from": "the owner presses a second, separate Confirm button after the card has shown the lowering text; the first press of a lowering builds no call"}}
 GENERIC_CALLS = ("script.turn_on", "script.toggle", "script.turn_off", "homeassistant.turn_on", "homeassistant.toggle", "homeassistant.turn_off")
 CONFIRM_TEXT_RE = re.compile(r"""["']?confirm["']?\s*[:=]\s*(?:true\b|True\b|!0|1\b|["'](?:true|True)["'])""")
 RULES = {
@@ -1374,10 +1380,10 @@ POSITIVE = [
 
 
 def pin_problems(rules: dict, allow: dict) -> list:
-    """The whole pin under `rules` and `allow`: the real tree is clean, the allow-list is empty, every negative control is caught and every positive control is clean."""
+    """The whole pin under `rules` and `allow`: the real tree is clean, the allow-list is exactly the panel card's one file, every negative control is caught and every positive control is clean."""
     out = tree_problems(REAL, rules, allow)
-    if allow:
-        out.append(f"the allow-list of callers is not empty ({sorted(allow)[:2]})")
+    if set(allow) != {PANEL_REL}:
+        out.append(f"the allow-list of callers is not exactly the panel card's one file ({sorted(allow)[:2]})")
     for name, rel, text, dec_allow in NEGATIVE:
         if not file_problems(rel, text, rules, dec_allow):
             out.append(f"negative control not caught: {name}")
@@ -1394,7 +1400,10 @@ check("the real tree was read: files from the packages, the dashboards, the prot
       str(len(_scanned)))
 _real = tree_problems(REAL, RULES, ALLOWED_CALLERS)
 check("no file under home-assistant/ and no card source under frontend/*/src calls the reserve set script (action, service, script.turn_on, a bare script step, a template, callService, callWS)", _real == [], str(_real[:3]))
-check("the allow-list of callers is EMPTY (the future panel card is added to it deliberately, with the text that says how its confirm comes from a person)", ALLOWED_CALLERS == {})
+check("the allow-list of callers is EXACTLY the panel card's one file, with the text that says how its confirm comes from a person (a second, separate Confirm press)",
+      set(ALLOWED_CALLERS) == {PANEL_REL} and "second, separate Confirm" in ALLOWED_CALLERS[PANEL_REL]["confirm_from"] and len(ALLOWED_CALLERS[PANEL_REL]["confirm_from"]) >= 20)
+check("the one allowed file is the only file of the card that names the script (every other card source passes the pin without an entry)",
+      [rel for rel in REAL if rel.startswith("frontend/") and RULES["token"].search(REAL[rel])] == [PANEL_REL])
 check("the defining package is the one place that names the script, as its own `script:` key, and nothing in it calls it",
       _parsed(DEF_TEXT, True) is not None and not any(RULES["token"].search(s) for s in _parsed(DEF_TEXT, True)[0]) and any(RULES["token"].search(s) for s in _parsed(DEF_TEXT, False)[0]))
 _neg = [n for n, rel, text, al in NEGATIVE if not file_problems(rel, text, RULES, al)]
@@ -1433,7 +1442,9 @@ CALLER_MUTANTS = [
     ("the literal confirm check is removed", {"confirm_check": False}),
     ("the literal confirm check only knows the word true", {"confirm_re": re.compile(r"confirm\s*:\s*true\b")}),
     ("an allow-list entry needs no confirm text", {"confirm_from_required": False}),
-    ("the allow-list is not empty (a card is allowed)", {"__allow__": {"frontend/ecco-reserve-card/src/card.ts": DEC_ALLOW_OK}}),
+    ("the allow-list allows another card instead of the panel", {"__allow__": {"frontend/ecco-reserve-card/src/card.ts": DEC_ALLOW_OK}}),
+    ("the allow-list allows the panel file and a second card", {"__allow__": {**ALLOWED_CALLERS, "frontend/ecco-reserve-card/src/card.ts": DEC_ALLOW_OK}}),
+    ("the allow-list is empty again (the panel file is then a caller that is not allowed)", {"__allow__": {}}),
     ("the allow-list allows the dashboard (and no confirm text is asked)", {"__allow__": {DEC_DASH: {"confirm_from": "x"}}, "confirm_from_required": False}),
 ]
 _cm_killed = 0
@@ -1450,7 +1461,127 @@ for _label, _delta in CALLER_MUTANTS:
         FAILURES.append(f"caller-pin mutant survived: {_label}")
         print(f"  FAIL  caller-pin mutant survived: {_label}")
 check(f"{len(CALLER_MUTANTS)} mutants of the caller pin (a weaker id pattern, a missing directory or file type, an exempt file, a parse failure taken as clean, the template and generic-call rules, the literal confirm check, "
-      "an allow-list that is not empty): all caught", _cm_killed == len(CALLER_MUTANTS) and len(CALLER_MUTANTS) >= 12, f"{_cm_killed}/{len(CALLER_MUTANTS)} {_cm_survived[:3]}")
+      "an allow-list that is not exactly the panel's one file): all caught", _cm_killed == len(CALLER_MUTANTS) and len(CALLER_MUTANTS) >= 12, f"{_cm_killed}/{len(CALLER_MUTANTS)} {_cm_survived[:3]}")
+
+# ===========================================================================================================================
+print("[8] panel: the card's contract with the script and the read-back is read from the card's own source and compared with the packages")
+# ===========================================================================================================================
+# The panel card (frontend/ecco-energy-actions-card/src/plan/) restates what it needs from the script and the read-back as strict JSON between markers. This section reads those blocks and checks, against the packages as they are,
+# that the ids exist, the fields are the script's, the range is the script's, the refusal and failure codes are exactly the script's result texts and the read-back statuses and attributes are the package's.
+CARD_PLAN = ROOT / "frontend" / "ecco-energy-actions-card" / "src" / "plan"
+FLOOR_REL = "home-assistant/packages/ecco_reserve_floor_status.yaml"
+PRO_TEXT = (ROOT / "home-assistant" / "packages" / "ecco_pro.yaml").read_text(encoding="utf-8")
+FLOOR_TEXT = (ROOT / FLOOR_REL).read_text(encoding="utf-8")
+
+
+def _json_block(text: str, name: str):
+    m = re.search(r"// BEGIN %s\n(.*?)// END %s" % (name, name), text, re.S)
+    if not m:
+        return None
+    body = m.group(1)
+    try:
+        return json.loads(body[body.index("{"): body.rindex("}") + 1])
+    except (ValueError, json.JSONDecodeError):
+        return None
+
+
+def _slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
+def panel_problems(contract, ids, statuses, pkg_text: str = PKG_TEXT, floor_text: str = FLOOR_TEXT) -> list:
+    """Every way the panel card's contract differs from the packages (empty = it matches)."""
+    out: list = []
+    if not isinstance(contract, dict) or not isinstance(ids, dict) or not isinstance(statuses, list):
+        return ["the contract, the ids or the statuses cannot be read from the card source"]
+    pkg = yaml.load(pkg_text, Loader=UniqueKeyLoader)
+    scripts = pkg.get("script", {}) if isinstance(pkg, dict) else {}
+    texts = pkg.get("input_text", {}) if isinstance(pkg, dict) else {}
+    key = str(contract.get("script", "")).split(".", 1)[-1]
+    if not str(contract.get("script", "")).startswith("script.") or key not in scripts:
+        out.append("the card's script id is not a script the package defines")
+    else:
+        if list(scripts[key].get("fields", {}).keys()) != list(contract.get("fields", [])):
+            out.append("the card's fields are not the script's fields, in order")
+        if scripts[key].get("mode") != "single":
+            out.append("the script is not mode single")
+    rkey = str(contract.get("result_text", "")).split(".", 1)[-1]
+    if not str(contract.get("result_text", "")).startswith("input_text.") or rkey not in texts:
+        out.append("the card's result text is not an input_text the package defines")
+    if "([0, hmin] | max)" not in pkg_text or "([80, hmax] | min)" not in pkg_text or (contract.get("min"), contract.get("max")) != (0, 80):
+        out.append("the card's range is not the script's range (0 to 80 inside the helper's own)")
+    refused = sorted(set(re.findall(r"REFUSED ([A-Z_]+) \{\{ stamp", pkg_text)))
+    if refused != sorted(contract.get("refusal_codes", [])):
+        out.append(f"the card's refusal codes are not the script's ({refused} against {contract.get('refusal_codes')})")
+    failed = sorted(set(re.findall(r"FAILED ([A-Z_]+) \{\{ stamp", pkg_text)))
+    if failed != sorted(contract.get("failure_codes", [])):
+        out.append(f"the card's failure codes are not the script's ({failed} against {contract.get('failure_codes')})")
+    prefixes = [p for p in ("OK", "REFUSED", "FAILED", "WRITING") if re.search(r"\b%s (?:\{\{ stamp|[A-Z_]+ \{\{ stamp)" % p, pkg_text)]
+    if prefixes != list(contract.get("result_prefixes", [])):
+        out.append(f"the card's result prefixes are not the script's ({prefixes} against {contract.get('result_prefixes')})")
+    if "cf is boolean and cf" not in pkg_text:
+        out.append("the script no longer reads confirm as a boolean")
+    if ids.get("owner_reserve") not in pkg_text or ids.get("owner_reserve") != "input_number.ecco_minimum_reserve_soc":
+        out.append("the card's owner reserve entity is not the helper the script writes")
+    flag = ids.get("first_run_flag")
+    if not isinstance(flag, str) or f"is_state('{flag}', 'on')" not in pkg_text or flag != "input_boolean.ecco_defaults_initialized":
+        out.append("the card's first-run flag is not the one the script reads (it must read exactly on)")
+    elif flag.split(".", 1)[1] + ":" not in PRO_TEXT:
+        out.append("the card's first-run flag is not a helper ecco_pro.yaml defines")
+    floor = yaml.load(floor_text, Loader=UniqueKeyLoader)
+    sensors = [e for blk in floor.get("template", []) for e in blk.get("sensor", [])]
+    binaries = [e for blk in floor.get("template", []) for e in blk.get("binary_sensor", [])]
+    status = next((e for e in sensors if e.get("unique_id") == "ecco_reserve_floor_status"), None)
+    below = next((e for e in binaries if e.get("unique_id") == "ecco_reserve_floor_registers_below_reserve"), None)
+    if status is None or ids.get("floor_status") != "sensor." + _slug(status.get("name", "")):
+        out.append("the card's read-back status entity is not the one the floor package defines")
+    if below is None or ids.get("floor_below") != "binary_sensor." + _slug(below.get("name", "")):
+        out.append("the card's warning entity is not the one the floor package defines")
+    avail = status.get("availability", "") if status else ""
+    pkg_statuses = re.findall(r"'([A-Z]+)'", avail)
+    if sorted(pkg_statuses) != sorted(statuses):
+        out.append(f"the card's read-back statuses are not the package's ({sorted(pkg_statuses)} against {sorted(statuses)})")
+    attrs = set((status or {}).get("attributes", {}).keys())
+    for need in ("reason", "floor_percent", "effective_reserve_percent"):
+        if need not in attrs:
+            out.append(f"the read-back sensor has no attribute {need}, which the card reads")
+    if below is not None and not all(w in str(below.get("state", "")) for w in ("BELOW", "UNREADABLE")):
+        out.append("the warning sensor is not on exactly for BELOW and UNREADABLE (the card cross-checks it)")
+    return out
+
+
+_actions_src = (CARD_PLAN / "reserveActions.ts").read_text(encoding="utf-8")
+_model_src = (CARD_PLAN / "reserveModel.ts").read_text(encoding="utf-8")
+_contract = _json_block(_actions_src, "RESERVE_PANEL_CONTRACT_JSON")
+_ids = _json_block(_model_src, "RESERVE_PANEL_IDS_JSON")
+_m_status = re.search(r"FLOOR_STATUSES: readonly FloorStatus\[\] = \[(.*?)\];", _model_src)
+_statuses = re.findall(r'"([A-Z]+)"', _m_status.group(1)) if _m_status else None
+check("the card's contract, ids and statuses are readable from its source (strict JSON between markers, and the statuses list)", _contract is not None and _ids is not None and _statuses is not None)
+_pp = panel_problems(_contract, _ids, _statuses)
+check("the card's contract matches the script and the read-back packages: ids, fields, range, refusal codes, failure code, result prefixes, statuses, attributes, the warning sensor's rule", _pp == [], str(_pp[:3]))
+check("the card's one caller file carries the contract and no other card source does", "RESERVE_PANEL_CONTRACT_JSON" in _actions_src and "RESERVE_PANEL_CONTRACT_JSON" not in _model_src)
+_sets = {
+    "a refusal code the script does not have": {**(_contract or {}), "refusal_codes": list((_contract or {}).get("refusal_codes", [])) + ["NO_SUCH"]},
+    "a refusal code of the script is missing": {**(_contract or {}), "refusal_codes": list((_contract or {}).get("refusal_codes", []))[:-1]},
+    "the failure code is renamed": {**(_contract or {}), "failure_codes": ["WRITE_FAILED"]},
+    "a third field": {**(_contract or {}), "fields": list((_contract or {}).get("fields", [])) + ["force"]},
+    "the fields swapped": {**(_contract or {}), "fields": list(reversed((_contract or {}).get("fields", [])))},
+    "another script": {**(_contract or {}), "script": "script.ecco_plan_override_start"},
+    "another result text": {**(_contract or {}), "result_text": "input_text.ecco_plan_last_result"},
+    "a wider range": {**(_contract or {}), "max": 100},
+    "another prefix list": {**(_contract or {}), "result_prefixes": ["OK", "REFUSED", "FAILED"]},
+}
+for _label, _c in _sets.items():
+    check(f"panel mutant caught: {_label}", panel_problems(_c, _ids, _statuses) != [])
+check("panel mutant caught: another owner reserve entity", panel_problems(_contract, {**(_ids or {}), "owner_reserve": "input_number.other"}, _statuses) != [])
+check("panel mutant caught: another first-run flag", panel_problems(_contract, {**(_ids or {}), "first_run_flag": "input_boolean.ecco_other_flag"}, _statuses) != [])
+check("panel mutant caught: no first-run flag", panel_problems(_contract, {k: v for k, v in (_ids or {}).items() if k != "first_run_flag"}, _statuses) != [])
+check("panel mutant caught: the script stops reading the flag", panel_problems(_contract, _ids, _statuses, pkg_text=PKG_TEXT.replace("is_state('input_boolean.ecco_defaults_initialized', 'on')", "true")) != [])
+check("panel mutant caught: another read-back status entity", panel_problems(_contract, {**(_ids or {}), "floor_status": "sensor.ecco_reserve_floor_state"}, _statuses) != [])
+check("panel mutant caught: another warning entity", panel_problems(_contract, {**(_ids or {}), "floor_below": "binary_sensor.ecco_reserve_floor_held"}, _statuses) != [])
+check("panel mutant caught: a status the package does not have", panel_problems(_contract, _ids, list(_statuses or []) + ["HOLDING"]) != [])
+check("panel mutant caught: the script reads confirm as text", panel_problems(_contract, _ids, _statuses, pkg_text=PKG_TEXT.replace("cf is boolean and cf", "cf == 'true'")) != [])
+check("panel mutant caught: the script gains a refusal code the card does not know", panel_problems(_contract, _ids, _statuses, pkg_text=PKG_TEXT.replace("REFUSED NOT_WHOLE {{ stamp }}", "REFUSED NOT_WHOLE {{ stamp }} REFUSED NEW_CODE {{ stamp }}", 1)) != [])
 
 if FAILURES:
     print(f"\nFAILED: {len(FAILURES)} check(s)")
