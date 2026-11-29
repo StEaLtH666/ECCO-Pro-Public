@@ -10,18 +10,30 @@ interpreter on a virtual clock.
                   the 5 minutes with their reasons, the manual fallback and the limits; the site renderer's exact slug rules; the manifest stanza, the README section, the CHANGELOG bullet
   [1] scenarios   a lease lost in every order of the three entities, a telemetry loss with the dongle alive, both leases, the boundary at 5 minutes, a return inside the window, a
                   lease reported over, a flap, a second loss, a notice dismissed by the return, a second trigger that does not restart the count
-  [2] never       a restart, a reload, an unavailable-to-on transition, an unknown start, a lease flag that reads off, no lease at all, a countdown killed by an automation reload and a
+  [1a] the model  how a run starts (INLINE, the real core's, and the first model's), the legacy text rebuilt and pinned to the old file's parse, and the lab reproduced with it (C20-L01)
+  [1b] drop order C20-L01: the alert gives ONE notice at 5 minutes in EVERY order of the drop (the lease flags before telemetry, telemetry before them, mixed, each lease flag first,
+                  one event loop turn and REST-staggered), the cases of the L3 lab run (A1 to A8 and the clean no-lease run, with the figures it measured), the parts of the rule
+                  "dongle back = telemetry on and no lease flag unavailable or unknown" (a flag that returns before telemetry, telemetry before the flags, a flag stuck unavailable
+                  while telemetry is on, unknown, partial and mixed drops), and an automation reload that does NOT stop a countdown (C20-L02)
+  [2] never       a restart, an unavailable-to-on transition, an unknown start, a lease flag that reads off, no lease at all, a countdown killed by a restart and a
                   dongle lost while Home Assistant restarts (the stated limit): none creates the notification
   [2b] sweep      every flag from every state it can have to every state it can go to, one at a time
   [3] vocabulary  over a whole session the only service calls are the notification create and dismiss, and no state is written
   [4] mutation    in-memory mutants of the package, each caught
+
+TWO WAYS A RUN STARTS in the model (_dongle_lost_alert_sim.py). The first model started a run after the whole drop (the writes of a drop with no clock running in between were all settled
+before any run looked); the real core starts it INLINE, at the state write, before the next entity changes (MEASURED in the L3 lab, C20-L01), and in that mode the package of tip 20b1f3a is
+silent when the lease flags drop before telemetry. Every scenario of this suite runs in BOTH modes, a mutant is caught when either mode catches it, and section [1b] reproduces the lab with
+the legacy text (the package of that tip, rebuilt from this file and checked against the parse of the old file).
 
 Test-only. No Home Assistant, no network, no hardware. I/O: reads repo files.
 """
 
 from __future__ import annotations
 
+import hashlib
 import itertools
+import json
 import random
 import re
 import sys
@@ -99,7 +111,26 @@ FORBIDDEN_DOMAINS = ("number", "select", "switch", "button", "script", "climate"
 INTEL = "ecco_" "intel"
 SOLCAST = "solc" "ast"
 HEADER_MUST = ("WHEN IT RUNS", "WHAT IT NEVER DOES BY ITSELF", "THE WORDS TO THE OWNER", "HARD RULES", "LIMITS", "RECORDER FOOTPRINT (ESTIMATE", "INSTALL.", "5 minutes", "Zero Export",
-               "15 minutes", "90 s", "about 70 s", "Why 5 minutes", "SOFT", "NOT announced", "FROM A POSITIVE READING", "START THAT FAILED HALF-WAY", "six lease flags", "seven dongle flags")
+               "15 minutes", "90 s", "about 70 s", "Why 5 minutes", "SOFT", "NOT announced", "FROM A POSITIVE READING", "START THAT FAILED HALF-WAY", "six lease flags", "seven dongle flags",
+               "WHY THE LEASE FLAGS COUNT IN", "none of the six lease flags unavailable or unknown", "INLINE", "does NOT stop a countdown", "in no fixed order")
+# the legacy alert (tip 20b1f3a, file sha256 below): the wait ended when telemetry read on. Its parse (canonical JSON, sha256) pins the text the lab reproduction runs; only comment lines differ.
+LEGACY_FILE_SHA256 = "c6074057197345585be8ab311ef3ef4c4e870686d3b25ded3503f81f8550a7e3"
+LEGACY_DATA_SHA256 = "a6ebd587ac2733c375835c5652990fea68401646781be48f7c16e19504702abc"
+_TEL_ON = "is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'on')"
+_LOST_COUNT = "{%- if states(e) in ['unavailable', 'unknown'] -%}{%- set n.lost = n.lost + 1 -%}{%- endif -%}"
+_WAIT_END = "{{ (" + _TEL_ON + " and n.lost == 0) or n.off == 6 }}"
+
+
+def legacy_text(text: str) -> str:
+    """The package as it was before C20-L01: the wait ended when telemetry read on (the lease flags were not looked at). Each replacement must find its anchor, so a rewrite of the wait
+    cannot silently turn this into the new text."""
+    out = text
+    for find, put, n in (("namespace(fp_on=false, dg_on=false, off=0, lost=0)", "namespace(fp_on=false, dg_on=false, off=0)", 1), (_LOST_COUNT, "", 2),
+                         (_WAIT_END, "{{ " + _TEL_ON + " or n.off == 6 }}", 1)):
+        if out.count(find) != n:
+            raise AssertionError(f"legacy_text: {find[:60]!r} found {out.count(find)}x, wanted {n}x")
+        out = out.replace(find, put)
+    return out
 
 
 def code_lines(text: str) -> str:
@@ -215,13 +246,14 @@ def _orders() -> list:
     return list(dict.fromkeys(out))
 
 
-def sc_orders(text: str) -> list:
-    """A lease lost, in the orders the dongle's entities may go unavailable: exactly one notification, at 5 minutes and not before."""
+def sc_orders(text: str, gap: float = 0.0) -> list:
+    """A lease lost, in the orders the dongle's entities may go unavailable: exactly one notification, at 5 minutes and not before. With `gap` the writes are REST-staggered (the clock
+    runs between them, the lab's A4); without it they follow one another in one event loop turn (the lab's set_many)."""
     bad = []
     for lease, title in ((FP, "Free Power"), (DG, "Dump to Grid")):
         for order in _orders():
             aw = M.AlertWorld(text, fp="on" if lease == FP else "off", dg="on" if lease == DG else "off")
-            aw.lose(order)
+            aw.lose(order, gap=gap)
             aw.advance(299)
             if aw.notifications:
                 bad.append(f"{lease} lost in order {[e[-14:] for e in order]}: a notification before 5 minutes")
@@ -433,7 +465,10 @@ def sc_text(text: str) -> list:
     aw.put(FP, "unavailable")
     aw.put(DG, "unavailable")
     aw.advance(301)
-    if "Free Power or Dump to Grid" not in aw.notifications.get(NOTE, {}).get("title", ""):
+    # the first model starts the run after the whole drop, when no flag reads on any more: the generic title. The real core starts it at the telemetry write, while the Free Power flag still
+    # reads on (the run's condition needs a flag on): the title names Free Power. The generic title is the template's defensive branch, killed by a mutant in the first model's mode.
+    want_title = _title("Free Power") if aw.inline else _title("Free Power or Dump to Grid")
+    if aw.notifications.get(NOTE, {}).get("title", "") != want_title:
         bad.append(f"no flag reading on: title {aw.notifications.get(NOTE, {}).get('title')!r}")
     for needle in ("NO FIRMWARE GUARD MAY BE RUNNING", "Zero Export", "time-of-use table", "Stop SOC", "15 minutes", "5 minutes", "informational", "clears itself", "(or the restore it still owes)"):
         if needle not in body:
@@ -551,6 +586,342 @@ def sc_window(text: str) -> list:
     return bad
 
 
+# ---------------------------------------------------------------------------------------------------------------------------
+# [1b] the drop order (C20-L01), the cases of the L3 lab run, the parts of the new rule, an automation reload (C20-L02)
+# ---------------------------------------------------------------------------------------------------------------------------
+TEL_LAST = M.LEASE + (M.TEL,)                        # the lease flags first, telemetry last
+TEL_FIRST = (M.TEL,) + M.LEASE                       # telemetry first, then the lease flags
+LAB_ORDER = M.DG_FLAGS + M.FP_FLAGS + (M.TEL,)       # the lab's REST order (entity-id order): the Dump flags, the Free Power flags, telemetry LAST
+LEASE_STATES = {M.FP: "on", M.FP_OP: "off", M.FP_SNAP: "on", M.DG: "off", M.DG_OP: "off", M.DG_SNAP: "off"}   # the lab's lease: Free Power Active and Snapshot Valid posted on
+REST_GAP = 0.002                                     # the lab's REST writes were 1 to 4 ms apart
+
+
+def lease_world(text: str, **kw):
+    """The lab's lease: Free Power Active and Free Power Snapshot Valid on, the four other lease flags off, telemetry on."""
+    return M.AlertWorld(text, fp="on", extra={M.FP_SNAP: "on"}, **kw)
+
+
+def create_times(aw, t0: float) -> list:
+    return [round(x[0] - t0, 3) for x in aw.w.notification_log if x[1] == "create"]
+
+
+def running(aw) -> bool:
+    return aw.ha.automations[0].running
+
+
+def flags_back(aw) -> None:
+    """Every lease flag reports again (the lab's lease), telemetry not touched."""
+    for eid, st in LEASE_STATES.items():
+        aw.put(eid, st)
+
+
+def one_notice_at_300(aw, t0: float, label: str, bad: list, title=None, slack: float = 0.02) -> None:
+    """The world has just had its drop at t0 (the run's own clock starts at the write that triggered it, up to `slack` later): nothing before 299.9 s, ONE create at 300 s, none again."""
+    aw.advance(299.9 - (aw.w.t - t0))
+    if aw.creates():
+        bad.append(f"{label}: a notice before 5 minutes")
+    aw.advance(0.1 + slack + 0.01)
+    times = create_times(aw, t0)
+    if len(times) != 1 or not (300.0 <= times[0] <= 300.0 + slack) or list(aw.notifications) != [NOTE]:
+        bad.append(f"{label}: creates at {times}, standing {list(aw.notifications)}")
+    elif title is not None and aw.notifications[NOTE].get("title") not in ((title,) if aw.inline else (title, _title("Free Power or Dump to Grid"))):
+        bad.append(f"{label}: title {aw.notifications[NOTE].get('title')!r}, wanted {title!r}")
+    aw.advance(3600)
+    if aw.creates() != len(times):
+        bad.append(f"{label}: created again while it stands")
+
+
+def sc_orders_rest(text: str) -> list:
+    """The same orders as `orders`, REST-staggered (the clock runs 2 ms after each write, the lab's A4)."""
+    return sc_orders(text, gap=REST_GAP)
+
+
+def sc_dropfirst(text: str) -> list:
+    """C20-L01. Each of the six lease flags that reads on, dropping FIRST (the other flags after it, telemetry last or in the middle), one event loop turn and REST-staggered, both leases
+    and a half-made start: ONE notice at 5 minutes. The flag a run starts on is the only one reading on, so a wait that did not count THIS flag (or any of them) would be over at once."""
+    bad = []
+    for flag in M.LEASE:
+        title = _title("Free Power" if flag in M.FP_FLAGS else "Dump to Grid")
+        rest = tuple(e for e in M.LEASE if e != flag)
+        for label, order in (("telemetry last", (flag,) + rest + (M.TEL,)), ("telemetry in the middle", (flag,) + rest[:2] + (M.TEL,) + rest[2:]),
+                             ("telemetry second", (flag, M.TEL) + rest)):
+            for gap in (0.0, REST_GAP):
+                aw = M.AlertWorld(text, extra={flag: "on"})
+                t0 = aw.w.t
+                aw.lose(order, gap=gap)
+                one_notice_at_300(aw, t0, f"{flag[-26:]} on and first, {label}, gap {gap}", bad, title=title, slack=0.02)
+    return bad
+
+
+def sc_lab(text: str) -> list:
+    """The cases of the L3 lab run on a real core (RESULT section 7.1), each with the figure the lab measured. The lab's slow clock (4.9 percent) made its 300 s timer read +315 s on the wall;
+    the model's clock is exact, so every create is at +300 s."""
+    bad = []
+    # A1: lease on, Telemetry Online on -> off: ONE notice 5 minutes later (lab +314.685 s wall), none at +2 min, still ONE standing at +10:40 (no repeat), dismissed when telemetry is back
+    aw = lease_world(text)
+    t0 = aw.w.t
+    aw.put(M.TEL, "off")
+    aw.advance(120)
+    if aw.creates():
+        bad.append("A1: a notice at +2 min")
+    aw.advance(180)
+    if create_times(aw, t0) != [300.0] or list(aw.notifications) != [NOTE] or "Free Power" not in aw.notifications[NOTE]["title"]:
+        bad.append(f"A1: creates {create_times(aw, t0)}, standing {list(aw.notifications)}")
+    aw.advance(340)
+    if aw.creates() != 1 or list(aw.notifications) != [NOTE]:
+        bad.append(f"A1: at +10:40 {aw.creates()} creates, standing {list(aw.notifications)}")
+    aw.put(M.TEL, "on")
+    aw.advance(1)
+    if aw.notifications:
+        bad.append("A1: not dismissed when telemetry came back")
+    # A2: never without a lease (all six flags off; telemetry on -> off for 399.7 s and back): the alert automation does not even start, nothing is created
+    aw = M.AlertWorld(text)
+    aw.put(M.TEL, "off")
+    aw.advance(399.7)
+    aw.put(M.TEL, "on")
+    aw.advance(3600)
+    if aw.ha.automations[0].fired or aw.creates() or aw.notifications:
+        bad.append(f"A2: no lease: fired {aw.ha.automations[0].fired}, creates {aw.creates()}")
+    # A3: returns inside 5 minutes (lab: telemetry off, back on at +253.7 s): the run ends at the return, no create
+    aw = lease_world(text)
+    aw.put(M.TEL, "off")
+    aw.advance(253.7)
+    aw.put(M.TEL, "on")
+    aw.advance(1)
+    if running(aw):
+        bad.append("A3: the run did not end at the return")
+    aw.advance(3600)
+    if aw.creates() or aw.notifications:
+        bad.append("A3: a notice although telemetry returned inside 5 minutes")
+    # A5: lease reported over (lab: both lease flags off at +94.9 s): the run ends at once, no create to +340 s
+    aw = lease_world(text)
+    aw.put(M.TEL, "off")
+    aw.advance(94.9)
+    aw.put(M.FP, "off")
+    aw.put(M.FP_SNAP, "off")
+    aw.advance(0.1)
+    if running(aw):
+        bad.append("A5: the run did not end when the lease was reported over")
+    aw.advance(3600)
+    if aw.creates():
+        bad.append("A5: a notice although the lease was reported over")
+    # A7: an automation reload during the countdown (lab: at +115 s): the countdown SURVIVES, the notice is created 300 s after the trigger (lab +315.5 s wall) (C20-L02)
+    aw = lease_world(text)
+    t0 = aw.w.t
+    aw.put(M.TEL, "off")
+    aw.advance(115)
+    aw.reload_automations()
+    aw.advance(184.9)
+    if aw.creates():
+        bad.append("A7: a notice before 5 minutes")
+    aw.advance(0.2)
+    if create_times(aw, t0) != [300.0] or list(aw.notifications) != [NOTE]:
+        bad.append(f"A7: after a reload at +115 s the creates are {create_times(aw, t0)}")
+    # A4 (REST, flags first, the lab's order, telemetry LAST): ONE notice naming Free Power (lab, old text: NONE; model +310 s); the dongle back later (flags first, telemetry last): dismissed
+    aw = lease_world(text)
+    t0 = aw.w.t
+    aw.lose(LAB_ORDER, gap=REST_GAP)
+    one_notice_at_300(aw, t0, "A4 REST flags first", bad, title=_title("Free Power"))
+    for e in M.LEASE:
+        aw.put(e, "off")
+    aw.put(M.TEL, "on")
+    aw.advance(1)
+    if aw.notifications:
+        bad.append("A4: the notice stood after the dongle was back")
+    # A4s: the drop in ONE event loop turn, telemetry first (lab: create at +315.858 s wall) and telemetry last (lab, old text: NONE)
+    for name, order in (("A4s telemetry first", TEL_FIRST), ("A4s telemetry last", LAB_ORDER)):
+        aw = lease_world(text)
+        t0 = aw.w.t
+        aw.lose(order)
+        one_notice_at_300(aw, t0, name, bad, title=_title("Free Power"))
+        flags_back(aw)
+        aw.put(M.TEL, "on")
+        aw.advance(1)
+        if aw.notifications:
+            bad.append(f"{name}: the notice stood after the dongle was back")
+    # A8 and A8s: a 3 s reconnect during a lease, flags first (REST, and one event loop turn): no notice, the return runs the clear automation
+    for name, gap in (("A8 REST", REST_GAP), ("A8s one turn", 0.0)):
+        aw = lease_world(text)
+        aw.lose(LAB_ORDER, gap=gap)
+        aw.advance(3)
+        flags_back(aw)
+        aw.put(M.TEL, "on")
+        aw.advance(1)
+        if running(aw) or not aw.ha.automations[1].fired:
+            bad.append(f"{name}: run still going {running(aw)} or the clear automation did not run")
+        aw.advance(3600)
+        if aw.creates() or aw.notifications:
+            bad.append(f"{name}: a notice for a 3 s reconnect")
+    return bad
+
+
+def sc_back(text: str) -> list:
+    """The parts of the rule `dongle back = telemetry on AND no lease flag unavailable or unknown`, and the unchanged end of the wait (telemetry not on and the lease not reported over)."""
+    bad = []
+    # (a) the lease flags report again BEFORE telemetry, telemetry returns later: the wait goes on until telemetry is on, then ends; nothing is raised
+    aw = lease_world(text)
+    aw.lose(TEL_LAST)
+    aw.advance(100)
+    flags_back(aw)
+    aw.advance(50)
+    if not running(aw):
+        bad.append("(a) the wait ended when the flags returned and telemetry had not")
+    aw.put(M.TEL, "on")
+    aw.advance(1)
+    if running(aw):
+        bad.append("(a) the wait did not end when the dongle was back")
+    aw.advance(3600)
+    if aw.creates():
+        bad.append("(a) a flag that returned before telemetry raised a notice")
+    # (b) the flags return, telemetry never does: the notice at 5 minutes from the first trigger
+    aw = lease_world(text)
+    t0 = aw.w.t
+    aw.lose(TEL_LAST)
+    aw.advance(100)
+    flags_back(aw)
+    one_notice_at_300(aw, t0, "(b) flags back, telemetry not", bad, title=_title("Free Power"))
+    # (c) telemetry returns BEFORE the flags: the wait goes on until the last flag reports, then ends
+    aw = lease_world(text)
+    aw.lose(TEL_LAST)
+    aw.advance(100)
+    aw.put(M.TEL, "on")
+    aw.advance(50)
+    if not running(aw):
+        bad.append("(c) the wait ended when telemetry returned and the flags had not")
+    aw.advance(50)
+    flags_back(aw)
+    aw.advance(1)
+    if running(aw):
+        bad.append("(c) the wait did not end when the last flag reported")
+    aw.advance(3600)
+    if aw.creates():
+        bad.append("(c) telemetry before the flags raised a notice")
+    # (d) telemetry returns and ONE flag stays unavailable: the wait lasts the 5 minutes, then NOTHING is raised (telemetry reads on: not lost); a stale notice that nothing dismisses is the harm
+    aw = lease_world(text)
+    aw.lose(TEL_LAST)
+    aw.advance(100)
+    aw.put(M.TEL, "on")
+    for eid, st in LEASE_STATES.items():
+        if eid != M.FP_SNAP:
+            aw.put(eid, st)
+    aw.advance(100)
+    if not running(aw):
+        bad.append("(d) the wait ended while one flag was still unavailable")
+    aw.advance(99.8)
+    if aw.creates():
+        bad.append("(d) a notice before 5 minutes")
+    aw.advance(1.2)
+    if running(aw) or aw.creates() or aw.notifications:
+        bad.append(f"(d) at 5 minutes: running {running(aw)}, creates {aw.creates()}: telemetry reads on, nothing is lost")
+    # (e) a LONE lease flag unavailable, telemetry on: the wait is open until it returns (at +60 s here) or the 5 minutes end (nothing raised)
+    aw = lease_world(text)
+    aw.put(M.FP, "unavailable")
+    aw.advance(59)
+    if not running(aw):
+        bad.append("(e) the wait ended while the lone flag was unavailable")
+    aw.put(M.FP, "on")
+    aw.advance(1)
+    if running(aw):
+        bad.append("(e) the wait did not end when the lone flag returned")
+    aw = lease_world(text)
+    aw.put(M.FP, "unavailable")
+    aw.advance(301)
+    if running(aw) or aw.creates():
+        bad.append(f"(e) a lone flag that stays unavailable with telemetry on: running {running(aw)}, creates {aw.creates()}")
+    # (f) a partial drop: the two flags that read on go unavailable, telemetry stays on: nothing; and if telemetry drops later, ONE notice 300 s after the FIRST trigger
+    aw = lease_world(text)
+    aw.lose((M.FP, M.FP_SNAP))
+    aw.advance(3600)
+    if aw.creates():
+        bad.append("(f) a partial drop with telemetry on raised a notice")
+    aw = lease_world(text)
+    t0 = aw.w.t
+    aw.lose((M.FP, M.FP_SNAP))
+    aw.advance(100)
+    aw.put(M.TEL, "off")
+    one_notice_at_300(aw, t0, "(f) partial drop, telemetry off at +100 s", bad, title=_title("Free Power"))
+    # (g) mixed orders: a flag, telemetry, the rest; a flag that reads off first, then the one that reads on; telemetry between the two Free Power flags
+    for order in ((M.FP_SNAP, M.TEL, M.FP, M.FP_OP, M.DG, M.DG_OP, M.DG_SNAP), (M.DG, M.DG_OP, M.TEL, M.DG_SNAP, M.FP_OP, M.FP, M.FP_SNAP),
+                  (M.FP_OP, M.FP, M.TEL, M.FP_SNAP, M.DG_SNAP, M.DG_OP, M.DG)):
+        for gap in (0.0, REST_GAP):
+            aw = lease_world(text)
+            t0 = aw.w.t
+            aw.lose(order, gap=gap)
+            one_notice_at_300(aw, t0, f"(g) mixed order {[e[-12:] for e in order[:3]]} gap {gap}", bad, title=_title("Free Power"))
+    # (h) the dongle comes back with every lease flag reading off while telemetry is still gone: the lease is reported over, the wait ends, nothing
+    aw = lease_world(text)
+    aw.lose(TEL_LAST)
+    aw.advance(100)
+    for e in M.LEASE:
+        aw.put(e, "off")
+    aw.advance(1)
+    if running(aw):
+        bad.append("(h) the wait did not end when all six flags reported off")
+    aw.advance(3600)
+    if aw.creates():
+        bad.append("(h) a lease reported over after a drop raised a notice")
+    # (i) a flag reading UNKNOWN is not back either: telemetry returns at +100 s with one flag unknown, telemetry goes off again at +150 s: the first run is still counting
+    #     (a second trigger does not restart it), so the notice comes at 300 s, not at 450 s
+    aw = lease_world(text)
+    aw.lose(TEL_LAST)
+    aw.advance(100)
+    aw.put(M.TEL, "on")
+    for eid, st in LEASE_STATES.items():
+        aw.put(eid, "unknown" if eid == M.FP_SNAP else st)
+    aw.advance(50)
+    if not running(aw):
+        bad.append("(i) the wait ended while a flag read unknown")
+    aw.put(M.TEL, "off")
+    aw.advance(149.9)
+    if aw.creates():
+        bad.append("(i) a notice before 300 s")
+    aw.advance(1.2)
+    if aw.creates() != 1:
+        bad.append(f"(i) with a flag unknown the notice is at 300 s from the first trigger: {aw.creates()} creates at 301 s")
+    # (j) no lease at all, flags first, whatever the order: nothing
+    for order in (LAB_ORDER, TEL_LAST, TEL_FIRST):
+        aw = M.AlertWorld(text)
+        aw.lose(order, gap=REST_GAP)
+        aw.advance(3600)
+        if aw.creates():
+            bad.append("(j) a dongle drop with no lease raised a notice")
+    return bad
+
+
+def sc_reload(text: str) -> list:
+    """C20-L02, MEASURED (lab run A7): an automation reload does not stop a countdown in progress. The model's reload changes nothing; this case keeps the package header, the model and the lab
+    from drifting apart again (it also shows the package has no trigger of its own on a reload)."""
+    bad = []
+    aw = lease_world(text)
+    ha0 = aw.ha
+    t0 = aw.w.t
+    aw.put(M.TEL, "off")
+    aw.advance(115)
+    aw.reload_automations()
+    if aw.ha is not ha0 or not running(aw):
+        bad.append("a reload replaced the instance or stopped the countdown")
+    aw.advance(184.8)
+    if aw.creates():
+        bad.append("a notice before 5 minutes after a reload")
+    aw.advance(0.4)
+    if create_times(aw, t0) != [300.0] or list(aw.notifications) != [NOTE]:
+        bad.append(f"after a reload at +115 s the creates are {create_times(aw, t0)}")
+    aw.reload_automations()
+    aw.advance(7200)
+    if aw.creates() != 1 or list(aw.notifications) != [NOTE]:
+        bad.append("a reload with the notice standing changed it")
+    aw = lease_world(text)
+    aw.reload_automations()
+    aw.advance(30)
+    if aw.creates() or aw.ha.automations[0].fired:
+        bad.append("a reload with no loss raised or started something")
+    aw.lose(LAB_ORDER)
+    aw.advance(301)
+    if aw.creates() != 1:
+        bad.append("a loss after a reload was not announced")
+    return bad
+
+
 def sc_never(text: str) -> list:
     bad = []
     # no lease at all: nothing, whatever the dongle does
@@ -612,15 +983,14 @@ def sc_never(text: str) -> list:
     aw.advance(7200)
     if aw.creates():
         bad.append("a restart with a lease running raised a notice")
-    # a countdown in progress dies with a restart and with an automation reload
-    for how in ("restart", "reload"):
-        aw = M.AlertWorld(text, fp="on")
-        aw.lose()
-        aw.advance(100)
-        getattr(aw, "restart" if how == "restart" else "reload_automations")(*(() if how == "restart" else ()))
-        aw.advance(7200)
-        if aw.creates():
-            bad.append(f"a countdown survived an automation {how}")
+    # a countdown in progress dies with a restart (an automation reload does NOT stop it: C20-L02, MEASURED in the lab, run A7; see sc_reload)
+    aw = M.AlertWorld(text, fp="on")
+    aw.lose()
+    aw.advance(100)
+    aw.restart()
+    aw.advance(7200)
+    if aw.creates():
+        bad.append("a countdown survived a restart")
     # a dongle lost while Home Assistant restarts is NOT announced (the stated limit)
     aw = M.AlertWorld(text, fp="on")
     aw.restart()
@@ -696,23 +1066,30 @@ def sc_vocabulary(text: str) -> list:
     return bad
 
 
-BATTERY = [("static", lambda t: static_problems(t)), ("orders", sc_orders), ("halfway", sc_halfway), ("titles", sc_titles), ("text", sc_text), ("telemetry", sc_telemetry), ("window", sc_window),
+BATTERY = [("static", lambda t: static_problems(t)), ("orders", sc_orders), ("orders_rest", sc_orders_rest), ("dropfirst", sc_dropfirst), ("lab", sc_lab), ("back", sc_back),
+           ("reload", sc_reload), ("halfway", sc_halfway), ("titles", sc_titles), ("text", sc_text), ("telemetry", sc_telemetry), ("window", sc_window),
            ("return", sc_return), ("clear", sc_clear), ("never", sc_never), ("sweep", sc_sweep), ("vocabulary", sc_vocabulary)]
 
 
-def battery(text: str, kill: bool = False, prefer: str | None = None, info: dict | None = None) -> list:
+def battery(text: str, kill: bool = False, prefer: str | None = None, info: dict | None = None, modes: tuple = (True, False)) -> list:
+    """Every scenario in each start mode of the model (INLINE first, the real core's, then the first model's); with `kill` it returns at the first problem, so a mutant is caught when either
+    mode catches it. The static section does not depend on the mode and runs once."""
     found = []
-    for name, fn in sorted(BATTERY, key=lambda b: 0 if b[0] == prefer else 1):
-        try:
-            probs = fn(text)
-        except Exception as exc:  # noqa: BLE001 - a mutant that breaks the model is caught
-            probs = [f"{type(exc).__name__}: {str(exc)[:100]}"]
-        if probs:
-            found += [f"[{name}] {p}" for p in probs]
-            if info is not None:
-                info["section"] = name
-            if kill:
-                return found
+    for k, inline in enumerate(modes):
+        with M.inline_mode(inline):
+            for name, fn in sorted(BATTERY, key=lambda b: 0 if b[0] == prefer else 1):
+                if name == "static" and k:
+                    continue
+                try:
+                    probs = fn(text)
+                except Exception as exc:  # noqa: BLE001 - a mutant that breaks the model is caught
+                    probs = [f"{type(exc).__name__}: {str(exc)[:100]}"]
+                if probs:
+                    found += [f"[{name}{'' if inline else '/batch'}] {p}" for p in probs]
+                    if info is not None:
+                        info["section"] = name
+                    if kill:
+                        return found
     return found
 
 
@@ -820,11 +1197,92 @@ check("the model's own control: a state trigger for an entity that did not exist
       aw0.ha.automations[0].fired == [] and len(aw1.ha.automations[0].fired) == 1)
 
 # ===========================================================================================================================
+print("[1a] the model: how a run starts, and the legacy text against the lab (C20-L01)")
+# ===========================================================================================================================
+LEGACY = legacy_text(PKG_TEXT)
+
+
+def canon(text: str) -> str:
+    return json.dumps(yaml.safe_load(text), sort_keys=True, separators=(",", ":"))
+
+
+def drop_facts(text: str, order: tuple, inline: bool, gap: float = 0.0) -> dict:
+    """The lab's lease, ONE drop in `order`: when the alert's runs started (seconds after the first write), whether the last one had ended at once, the creates in the next hour."""
+    aw = lease_world(text, inline=inline)
+    t0 = aw.w.t
+    aw.lose(order, gap=gap)
+    started = [round(t - t0, 3) for t, _tid in aw.ha.automations[0].fired]
+    ended_at_once = not running(aw)
+    aw.advance(3600)
+    return {"started": started, "ended_at_once": ended_at_once, "creates": create_times(aw, t0), "standing": list(aw.notifications)}
+
+
+def _one_at_300(f: dict, started: list | None = None) -> bool:
+    return len(f["creates"]) == 1 and 300.0 <= f["creates"][0] <= 300.02 and f["standing"] == [NOTE] and not f["ended_at_once"] and (started is None or f["started"] == started)
+
+
+check(f"the legacy text (the wait ended when telemetry read on) is rebuilt from this file and parses to EXACTLY the data of the file of tip 20b1f3a (sha256 {LEGACY_FILE_SHA256[:8]}, canonical "
+      "parse pinned): only comment lines differ; the new package parses to something else",
+      hashlib.sha256(canon(LEGACY).encode("utf-8")).hexdigest() == LEGACY_DATA_SHA256 and canon(PKG_TEXT) != canon(LEGACY) and LEGACY != PKG_TEXT)
+_lab_one = drop_facts(LEGACY, LAB_ORDER, True)
+_lab_rest = drop_facts(LEGACY, LAB_ORDER, True, REST_GAP)
+_lab_tel = drop_facts(LEGACY, TEL_FIRST, True)
+check("INLINE start reproduces the lab for the legacy text, the lab's order (Dump flags, Free Power flags, telemetry last) in ONE event loop turn (A4s flags first: two runs started on the two lease "
+      "flags that had read on, 23:21:01.313 and .314, and ended at once; telemetry started none; NO notice, the list empty): two runs at the same instant, both ended, no create",
+      _lab_one == {"started": [0.0, 0.0], "ended_at_once": True, "creates": [], "standing": []}, str(_lab_one))
+check("INLINE start reproduces the lab for the legacy text, REST-staggered (A4: two runs started 22:51:45.707 and .711, 4 ms apart, ended at once, telemetry at .714 started none, NO notice)",
+      _lab_rest == {"started": [0.006, 0.01], "ended_at_once": True, "creates": [], "standing": []}, str(_lab_rest))
+check("INLINE start reproduces the lab for the legacy text, telemetry FIRST (A4s telemetry first, A1: ONE notice, lab +315.858 s and +314.685 s on a lab clock 4.9 percent slow, a 300 s timer): one run, one create at 300 s",
+      _one_at_300(_lab_tel, [0.0]), str(_lab_tel))
+_old_one = drop_facts(LEGACY, LAB_ORDER, False)
+_old_rest = drop_facts(LEGACY, LAB_ORDER, False, REST_GAP)
+check("the first model, kept as it was (the writes of a drop with no clock between them are settled before any run looks): the legacy text shows ONE notice at 300 s in the lab's order, which the real "
+      "core does not (the lab: none; the model differed, C20-L01); with the clock running between the writes it is silent as the lab was",
+      _one_at_300(_old_one, [0.0]) and _old_rest["creates"] == [] and _old_rest["started"] == [0.006, 0.01], f"{_old_one} {_old_rest}")
+def reconnect_facts(text: str, inline: bool, gap: float) -> dict:
+    """A8 / A8s: a 3 s reconnect during the lab's lease, the flags first; the flags report again, then telemetry."""
+    aw = lease_world(text, inline=inline)
+    aw.lose(LAB_ORDER, gap=gap)
+    aw.advance(3)
+    flags_back(aw)
+    aw.put(M.TEL, "on")
+    aw.advance(1)
+    ended = not running(aw)
+    aw.advance(3600)
+    return {"ended": ended, "creates": aw.creates(), "standing": list(aw.notifications)}
+
+
+check("A8 and A8s (a 3 s reconnect during a lease, flags first, REST and one event loop turn) give no notice with the legacy text AND with the new package, in both start modes (the lab: two runs "
+      "ended at once, nothing created); the new package's run ends at the return",
+      all(reconnect_facts(txt, inl, g) == {"ended": True, "creates": 0, "standing": []} for txt in (LEGACY, PKG_TEXT) for inl in (True, False) for g in (0.0, REST_GAP)))
+_new_facts = {(inl, order_name, gap): drop_facts(PKG_TEXT, order, inl, gap) for inl in (True, False) for order_name, order in (("lab order", LAB_ORDER), ("telemetry first", TEL_FIRST),
+                                                                                                                             ("telemetry in the middle", M.LEASE[:3] + (M.TEL,) + M.LEASE[3:]))
+                                                                  for gap in (0.0, REST_GAP)}
+check("the NEW package gives ONE notice at 300 s for the lab's drop in every order and both start modes (flags first, telemetry first, telemetry in the middle; one event loop turn and REST-staggered): "
+      "the first run waits, later triggers are dropped (mode single)", all(_one_at_300(f) and len(f["started"]) == 1 for f in _new_facts.values()), str([k for k, f in _new_facts.items() if not _one_at_300(f)][:3]))
+with M.inline_mode(True):
+    _legacy_found = sc_lab(LEGACY) + sc_dropfirst(LEGACY) + sc_orders_rest(LEGACY)
+with M.inline_mode(False):
+    _legacy_batch_orders = sc_orders(LEGACY)
+check("the suite KILLS the legacy text: in the inline mode the lab cases, each lease flag dropping first and the REST-staggered orders find the missing notice; the one-turn orders of the first model "
+      "(batch mode) alone do not, which is why the inline mode exists", len(_legacy_found) >= 6 and _legacy_batch_orders == [], f"{len(_legacy_found)} problems, batch orders {_legacy_batch_orders[:1]}")
+
+# ===========================================================================================================================
 print("[1] to [3] scenarios, never, vocabulary")
 # ===========================================================================================================================
 for name, fn in BATTERY[1:]:
-    probs = fn(PKG_TEXT)
-    check({"orders": "a Free Power or a Dump lease lost, the dongle's entities going unavailable in each of the six orders of the Active and telemetry flags (the four other lease flags first, last or untouched) and 24 shuffles of all seven: nothing before 5 minutes, exactly one notification after with the right title, never a second while it stands",
+    probs = []
+    for _inline in (True, False):
+        with M.inline_mode(_inline):
+            probs += [f"{'inline' if _inline else 'batch'}: {p}" for p in fn(PKG_TEXT)]
+    check({"orders_rest": "C20-L01: the same orders and shuffles with the writes REST-staggered (the clock runs 2 ms after each write, the lab's A4): ONE notification at 5 minutes in every order",
+           "dropfirst": "C20-L01: each of the six lease flags that reads on dropping FIRST (telemetry last, second or in the middle; one event loop turn and REST-staggered): ONE notification at 300 s with the right title",
+           "lab": "the cases of the L3 lab run on a real core, with its figures: A1 (one notice, no repeat, dismissed), A2 (no lease: the alert does not even start), A3 (return inside 5 minutes), A4 and A4s "
+                  "(the dongle vanishes, telemetry last and first: ONE notice), A5 (lease reported over), A7 (a reload does not stop the countdown), A8 and A8s (a 3 s reconnect: nothing)",
+           "back": "the rule 'dongle back = telemetry on AND no lease flag unavailable or unknown': a flag back before telemetry, telemetry before the flags, one flag stuck unavailable with telemetry on (nothing: "
+                   "telemetry reads on), a lone flag, a partial drop, mixed orders, all six reported off, a flag unknown (the countdown is the first trigger's), no lease at all",
+           "reload": "C20-L02: an automation reload does not stop a countdown (the notice at 300 s from the trigger), is harmless with a notice standing and with no loss",
+           "orders": "a Free Power or a Dump lease lost, the dongle's entities going unavailable in each of the six orders of the Active and telemetry flags (the four other lease flags first, last or untouched) and 24 shuffles of all seven: nothing before 5 minutes, exactly one notification after with the right title, never a second while it stands",
            "halfway": "F6: a start that failed half-way (snapshot valid and operation in progress with the Active flag off), a restore owed, an operation alone, for each lease: the dongle lost or its telemetry off is announced at 5 minutes; a return, a lease reported over, or one flag unavailable with telemetry on is not",
            "titles": "the notice names the lease family of the flag that reads on, for each of the six flags and each trigger, and both when one flag of each family reads on (nine pairs); a Dump-only lease is not called Free Power",
            "return": "F9: the dongle returns inside the window with telemetry off, unknown, unavailable or empty and a lease flag on: the notice still comes; every lease flag off ends it; telemetry unknown or off at the end of the wait is not 'back'",
@@ -832,7 +1290,7 @@ for name, fn in BATTERY[1:]:
            "text": "the notification names the leases (both here), says NO FIRMWARE GUARD MAY BE RUNNING, the manual fallback (Zero Export, the time-of-use table), the Stop SOC gap, the 15 minute self-restart, and that it clears itself",
            "telemetry": "a telemetry loss with the dongle alive or only the telemetry flag unavailable, with each lease on: the notice at 5 minutes; a return before it raises nothing and a return after it dismisses it",
            "window": "a return inside the window, a lease that ended meanwhile, a lease reported over, the other lease's off flag, a flap, a second trigger inside the countdown, a second loss after a dismissal, and the 299.9 s to 300.3 s boundary",
-           "never": "no lease, an unavailable or unknown start, unknown to unavailable, off to unavailable, an entity that did not exist, a restart, a restart with a lease, a countdown killed by a restart or an automation reload, and a dongle lost "
+           "never": "no lease, an unavailable or unknown start, unknown to unavailable, off to unavailable, an entity that did not exist, a restart, a restart with a lease, a countdown killed by a restart, and a dongle lost "
                     "while Home Assistant restarts (the stated limit): none creates the notification",
            "sweep": "each of the seven flags from every state it can have to every state it can go to (a missing entity, unavailable, unknown, empty, on, off, junk), with each lease flag in turn standing on for the telemetry sweep: the notification exactly for the one transition each trigger is written for",
            "vocabulary": "over a whole session the only service calls are the notification create and dismiss, with the one fixed id, and only the seven dongle flags change state"}[name],
@@ -841,7 +1299,6 @@ for name, fn in BATTERY[1:]:
 # ===========================================================================================================================
 print("[4] mutation: in-memory mutants of the package, each caught")
 # ===========================================================================================================================
-_TEL_ON = "is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'on')"
 _TRIG_DG = "          - binary_sensor.ecco_clock_dongle_dump_to_grid_active\n"
 MUTANTS = [
     # --- the first version's mutants (anchors updated for the six lease flags) ---
@@ -867,10 +1324,10 @@ MUTANTS = [
     ("from: a telemetry loss counts only with a Free Power lease", "{{ was == 'on' and (n.fp_on or n.dg_on) }}", "{{ was == 'on' and n.fp_on }}"),
     ("from: a telemetry loss counts only with a Dump lease", "{{ was == 'on' and (n.fp_on or n.dg_on) }}", "{{ was == 'on' and n.dg_on }}"),
     ("from: a telemetry flag that was off counts", "{{ was == 'on' and (n.fp_on or n.dg_on) }}", "{{ was != 'unavailable' and (n.fp_on or n.dg_on) }}"),
-    ("wait: unavailable telemetry ends the wait", "{{ " + _TEL_ON + " or n.off == 6 }}", "{{ not is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'off') or n.off == 6 }}"),
+    ("wait: unavailable telemetry ends the wait", _WAIT_END, "{{ (not is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'off') and n.lost == 0) or n.off == 6 }}"),
     ("wait: either family reported off ends the wait", "or n.off == 6 }}", "or n.off >= 3 }}"),
     ("wait: five of six reported off ends the wait", "or n.off == 6 }}", "or n.off >= 5 }}"),
-    ("wait: a return never ends the wait", "{{ " + _TEL_ON + " or n.off == 6 }}", "{{ false or n.off == 6 }}"),
+    ("wait: a return never ends the wait", _WAIT_END, "{{ (false and n.lost == 0) or n.off == 6 }}"),
     ("final: a return is not re-checked", "{{ not " + _TEL_ON + " and n.off != 6 }}", "{{ true and n.off != 6 }}"),
     ("final: a lease reported over is not re-checked", "{{ not " + _TEL_ON + " and n.off != 6 }}", "{{ not " + _TEL_ON + " and true }}"),
     ("mode: a new trigger restarts the count", "    mode: single\n    max_exceeded: silent\n    triggers:\n      - trigger: state\n        entity_id:\n          - binary_sensor.ecco_clock_dongle_free_power_active", "    mode: parallel\n    max_exceeded: silent\n    triggers:\n      - trigger: state\n        entity_id:\n          - binary_sensor.ecco_clock_dongle_free_power_active"),
@@ -904,16 +1361,35 @@ MUTANTS = [
     ("new final: telemetry unknown at the end counts as back", "{{ not " + _TEL_ON + " and n.off != 6 }}", "{{ not " + _TEL_ON + " and not is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'unknown') and n.off != 6 }}"),
     ("new final: telemetry off at the end counts as back", "{{ not " + _TEL_ON + " and n.off != 6 }}", "{{ not " + _TEL_ON + " and not is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'off') and n.off != 6 }}"),
     ("new final: a readable off flag of any lease ends it", "and n.off != 6 }}", "and n.off < 1 }}"),
-    ("new wait: telemetry unknown ends the wait", "{{ " + _TEL_ON + " or n.off == 6 }}", "{{ not is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'unavailable') or n.off == 6 }}"),
-    ("new wait: telemetry off ends the wait", "{{ " + _TEL_ON + " or n.off == 6 }}", "{{ states('binary_sensor.ecco_clock_dongle_telemetry_online') in ['on', 'off'] or n.off == 6 }}"),
-    ("new wait: an unavailable flag counts as reported over", "{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- endfor -%}\n          {%- for e in dgl -%}{%- if is_state(e, 'on') -%}{%- set n.dg_on = true -%}{%- endif -%}{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- endfor -%}\n          {{ " + _TEL_ON + " or n.off == 6 }}",
-     "{%- if is_state(e, 'off') or is_state(e, 'unavailable') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- endfor -%}\n          {%- for e in dgl -%}{%- if is_state(e, 'on') -%}{%- set n.dg_on = true -%}{%- endif -%}{%- if is_state(e, 'off') or is_state(e, 'unavailable') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- endfor -%}\n          {{ " + _TEL_ON + " or n.off == 6 }}"),
-    ("new wait: the Dump flags are not counted as reported over", "{%- for e in dgl -%}{%- if is_state(e, 'on') -%}{%- set n.dg_on = true -%}{%- endif -%}{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- endfor -%}\n          {{ " + _TEL_ON + " or n.off == 6 }}",
-     "{%- for e in dgl -%}{%- if is_state(e, 'on') -%}{%- set n.dg_on = true -%}{%- endif -%}{%- endfor -%}\n          {{ " + _TEL_ON + " or n.off >= 3 }}"),
+    ("new wait: telemetry unknown ends the wait", _WAIT_END, "{{ (not is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'unavailable') and n.lost == 0) or n.off == 6 }}"),
+    ("new wait: telemetry off ends the wait", _WAIT_END, "{{ (states('binary_sensor.ecco_clock_dongle_telemetry_online') in ['on', 'off'] and n.lost == 0) or n.off == 6 }}"),
+    ("new wait: an unavailable flag counts as reported over", "{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}" + _LOST_COUNT,
+     "{%- if is_state(e, 'off') or is_state(e, 'unavailable') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}" + _LOST_COUNT, 2),
+    ("new wait: the Dump flags are not counted as reported over",
+     "{%- for e in dgl -%}{%- if is_state(e, 'on') -%}{%- set n.dg_on = true -%}{%- endif -%}{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}" + _LOST_COUNT
+     + "{%- endfor -%}\n          " + _WAIT_END,
+     "{%- for e in dgl -%}{%- if is_state(e, 'on') -%}{%- set n.dg_on = true -%}{%- endif -%}" + _LOST_COUNT + "{%- endfor -%}\n          {{ (" + _TEL_ON + " and n.lost == 0) or n.off >= 3 }}"),
     ("new condition: a telemetry loss with only a Dump snapshot flag on does not count (the Dump list lacks it)", "{%- set dgl = ['binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'binary_sensor.ecco_clock_dongle_dump_to_grid_operation_in_progress', 'binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid'] -%}\n          {%- set n = namespace(fp_on=false, dg_on=false, off=0) -%}\n          {%- for e in fpl -%}{%- if is_state(e, 'on') -%}{%- set n.fp_on = true -%}{%- endif -%}{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- endfor -%}\n          {%- for e in dgl -%}{%- if is_state(e, 'on') -%}{%- set n.dg_on = true -%}{%- endif -%}{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- endfor -%}\n          {%- set was",
      "{%- set dgl = ['binary_sensor.ecco_clock_dongle_dump_to_grid_active'] -%}\n          {%- set n = namespace(fp_on=false, dg_on=false, off=0) -%}\n          {%- for e in fpl -%}{%- if is_state(e, 'on') -%}{%- set n.fp_on = true -%}{%- endif -%}{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- endfor -%}\n          {%- for e in dgl -%}{%- if is_state(e, 'on') -%}{%- set n.dg_on = true -%}{%- endif -%}{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- endfor -%}\n          {%- set was"),
     ("new text: the half-made start wording is removed", "(or the restore it still owes)", "(or so)"),
+    # --- NEW (C20-L01, the drop order): each part of 'dongle back = telemetry on AND no lease flag unavailable or unknown' ---
+    ("drop order: the lease flags are not looked at (the legacy wait)", _WAIT_END, "{{ (" + _TEL_ON + " and true) or n.off == 6 }}"),
+    ("drop order: telemetry on OR no flag lost is back", _WAIT_END, "{{ (" + _TEL_ON + " or n.lost == 0) or n.off == 6 }}"),
+    ("drop order: telemetry does not count, only the flags", _WAIT_END, "{{ (true and n.lost == 0) or n.off == 6 }}"),
+    ("drop order: one flag lost still counts as back", _WAIT_END, "{{ (" + _TEL_ON + " and n.lost < 2) or n.off == 6 }}"),
+    ("drop order: five flags lost still count as back", _WAIT_END, "{{ (" + _TEL_ON + " and n.lost < 6) or n.off == 6 }}"),
+    ("drop order: unavailable is not lost (both loops)", "{%- if states(e) in ['unavailable', 'unknown'] -%}", "{%- if states(e) in ['unknown'] -%}", 2),
+    ("drop order: unknown is not lost (both loops)", "{%- if states(e) in ['unavailable', 'unknown'] -%}", "{%- if states(e) in ['unavailable'] -%}", 2),
+    ("drop order: the Free Power flags are not counted", _LOST_COUNT + "{%- endfor -%}\n          {%- for e in dgl -%}", "{%- endfor -%}\n          {%- for e in dgl -%}"),
+    ("drop order: the Dump flags are not counted", _LOST_COUNT + "{%- endfor -%}\n          {{ (", "{%- endfor -%}\n          {{ ("),
+    ("drop order: the lost count starts below zero (a return never counts as back)", "namespace(fp_on=false, dg_on=false, off=0, lost=0)", "namespace(fp_on=false, dg_on=false, off=0, lost=-9)"),
+    ("final: a lease flag stuck unavailable with telemetry on counts as lost (the first proposal: a stale notice nothing dismisses)", "{{ not " + _TEL_ON + " and n.off != 6 }}",
+     "{{ not (" + _TEL_ON + " and states('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid') not in ['unavailable', 'unknown']) and n.off != 6 }}"),
 ]
+# one mutant per lease flag: that flag is not counted as lost (the other five are), so a run started by it while telemetry still reads on would be over at once
+for _flag in ("free_power_active", "free_power_operation_in_progress", "free_power_snapshot_valid", "dump_to_grid_active", "dump_to_grid_operation_in_progress", "dump_to_grid_snapshot_valid"):
+    MUTANTS.append((f"drop order: the {_flag} flag is not counted as lost (both loops)", "{%- if states(e) in ['unavailable', 'unknown'] -%}",
+                    "{%- if states(e) in ['unavailable', 'unknown'] and e != 'binary_sensor.ecco_clock_dongle_" + _flag + "' -%}", 2))
 total = len(MUTANTS)
 killed = 0
 survivors: list = []
@@ -937,8 +1413,11 @@ for entry in MUTANTS:
         FAILURES.append(f"mutant survived: {label}")
         print(f"  FAIL  mutant survived: {label}")
 _new = len([m for m in MUTANTS if m[0].startswith("new ")])
-check(f"{total} mutants, {_new} of them new for F6 and F9 (the 5 minutes on both sides, every trigger of the six lease flags, every from-state rule, the wait and the final re-check, telemetry off or unknown at the end, "
-      "the mode, the dismissal and its triggers, the ids, the lease names, the words, the vocabulary and the reads): all caught", killed == total and total >= 50 and _new >= 15, f"{killed}/{total} {survivors[:3]}")
+_drop = len([m for m in MUTANTS if m[0].startswith("drop order:")])
+check(f"{total} mutants, {_new} of them new for F6 and F9 and {_drop} for the drop order C20-L01 (the 5 minutes on both sides, every trigger of the six lease flags, every from-state rule, the wait and the final "
+      "re-check, telemetry off or unknown at the end, the mode, the dismissal and its triggers, the ids, the lease names, the words, the vocabulary and the reads; and each part of 'dongle back = telemetry "
+      "on AND no lease flag unavailable or unknown': the flags counted at all, telemetry needed, 'and' not 'or', none lost, unavailable and unknown each, each family, EACH of the six flags): all caught, "
+      "each in the start mode that sees it", killed == total and total >= 70 and _new >= 15 and _drop >= 15, f"{killed}/{total} {survivors[:3]}")
 _harmless = PKG_TEXT.replace("# WHY. A Free Power or Dump to Grid lease is guarded", "# WHY, restated. A Free Power or Dump to Grid lease is guarded")
 check("a harmless rewrite (a comment) survives the battery, and a rewrite of a rule does not", _harmless != PKG_TEXT and battery(_harmless, kill=True) == []
       and battery(PKG_TEXT.replace("timeout: \"00:05:00\"", "timeout: \"00:05:30\""), kill=True) != [])

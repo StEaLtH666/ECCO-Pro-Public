@@ -23,6 +23,7 @@ What is proven:
                        replaced by a guess; the documented limit (a first-run flag that is not restored as on re-applies ALL
                        first-run defaults) is pinned
   [4] one writer       nothing but the first-run automation writes the helper: no other automation, script, dashboard or card source
+                       (widened to exactly the two named writers, the first-run automation and the guarded script ecco_reserve_set, by the owner decision of 29 Nov 2026, as code only; see [8])
   [5] runtime          no runtime decision hard-codes 40 %; the configuration mirror sensor passes the selected value through; the
                        firmware cannot see the helper; Intelligence uses its own configured reserve and takes the helper only as a
                        run-time input that can raise it (unusable values ignored), and its default agrees with the starting value;
@@ -31,6 +32,10 @@ What is proven:
                        helper and bounds) is unchanged and never references the reserve; mutants that wire it to the reserve are caught
   [7] mutation         in-memory mutants of the package are each caught (the old 15, an `initial`, a missing gate, a missing flag
                        turn-on, an out-of-range value, an `initial` flag, a second writer); a harmless change is not
+  [8] no conflict      (added with the owner decision of 29 Nov 2026) the two named writers cannot conflict: the seed fires only at the start event, only while the first-run flag reads off, writes the reserve
+                       once and ENDS by turning the flag on; it is the only AUTOMATION that writes the reserve (the script the only script); the writers are exactly the two named ones by file, kind and key
+                       (a third writer, a different file or a different key fails, each shown by a mutant); the script never targets the flag and nothing but the seed writes the flag. The script's own refusal
+                       while the flag is not on, and the script and the real seed in one world, are proven in test_ecco_reserve_control.py
 
 Writes nothing; no Home Assistant, no network, no hardware. It does not prove the automation on a live Home Assistant instance.
 """
@@ -650,6 +655,214 @@ check("a rogue second writer also breaks the scenarios (it re-applies 40 over a 
       bool(scenarios(mutate(second_writer))))
 control = mutate(lambda m: first_run_automation(m).update(alias="renamed"))
 check("control: a harmless change (the alias) is not flagged", not scenarios(control))
+
+# ===================================================================================================================
+print("[8] the two named writers cannot conflict: the seed's gate and last action, the only automation that writes, the script never targets the flag")
+# ===================================================================================================================
+# Owner decision of 29 Nov 2026: the second named writer (the guarded script ecco_reserve_set in ecco_reserve_control.yaml) is approved as CODE only, on the condition that it and the first-run seed cannot conflict or
+# unexpectedly overwrite one another. This section pins the facts that make that so, by file, kind and key, with a mutant of each; the dynamic proof (the script and the REAL seed in one world, the refusal while the flag is
+# not on) is in test_ecco_reserve_control.py. Pins that were already here are NOT changed: this section only adds.
+SCRIPT_FILE, SCRIPT_KEY = "ecco_reserve_control.yaml", "ecco_reserve_set"
+NAMED_WRITERS = sorted([("ecco_pro.yaml", "automation", AUTOMATION_ID), (SCRIPT_FILE, "script", SCRIPT_KEY)])
+
+
+def typed_reserve_writers(pkgs: dict) -> list:
+    """(file, kind, label) of every input_number write that is, or could resolve to, the reserve in a set of parsed packages; kind is automation, script or other:<top-level key>."""
+    out = set()
+    for fname, doc in pkgs.items():
+        doc = doc or {}
+        for auto in as_list(doc.get("automation")):
+            for lbl, tg in _calls(auto, str(auto.get("id") or auto.get("alias")), collect_variables(auto)):
+                if any(could_be_reserve(t) for t in tg):
+                    out.add((fname, "automation", lbl))
+        for key, script in (doc.get("script") or {}).items():
+            for lbl, tg in _calls(script, str(key), collect_variables(script)):
+                if any(could_be_reserve(t) for t in tg):
+                    out.add((fname, "script", lbl))
+        for key, section in doc.items():
+            if key not in ("automation", "script"):
+                for lbl, tg in _calls(section, str(key), collect_variables(section)):
+                    if any(could_be_reserve(t) for t in tg):
+                        out.add((fname, f"other:{key}", lbl))
+    return sorted(out)
+
+
+def flag_service_calls(doc) -> list:
+    """The service calls of one parsed package whose target, entity_id or data.entity_id names the first-run flag (directly, or through a {{ variable }} of the same script or automation): the names of those calls."""
+    out: list[str] = []
+
+    def walk(n, varmap):
+        if isinstance(n, dict):
+            name = n.get("action", n.get("service"))
+            if isinstance(name, str) and any(FLAG_ID in t for t in entity_targets(n, varmap)):
+                out.append(name)
+            for v in n.values():
+                walk(v, varmap)
+        elif isinstance(n, list):
+            for v in n:
+                walk(v, varmap)
+    for _key, script in ((doc or {}).get("script") or {}).items():
+        walk(script, collect_variables(script))
+    for auto in as_list((doc or {}).get("automation")):
+        walk(auto, collect_variables(auto))
+    return out
+
+
+def seed_problems(pkg: dict) -> list:
+    """What must hold of the first-run seed for the script to be safe beside it: it runs only at the start event, only while the flag reads off, writes the reserve once, and its LAST action (and only that one) is
+    turning the flag on (so the flag reads off for the whole of the run, and a run that ends early never turns it on)."""
+    a = first_run_automation(pkg)
+    if not a:
+        return ["the first-run seed automation does not exist exactly once"]
+    out: list[str] = []
+    trig = as_list(a.get("triggers"))
+    if not (len(trig) == 1 and trig[0].get("trigger") == "homeassistant" and trig[0].get("event") == "start"):
+        out.append("it does not fire only on the Home Assistant start event")
+    if as_list(a.get("conditions")) != [{"condition": "state", "entity_id": FLAG_ID, "state": "off"}]:
+        out.append("it is not gated on the flag being off")
+    acts = as_list(a.get("actions"))
+    last = acts[-1] if acts else {}
+    if not (last.get("action") == "input_boolean.turn_on" and as_list((last.get("target") or {}).get("entity_id")) == [FLAG_ID]):
+        out.append("its last action is not turning the flag on")
+    if [i for i, x in enumerate(acts) if FLAG_ID in str(x.get("target"))] != [len(acts) - 1]:
+        out.append("the flag is touched by an action other than the last one (or not at all)")
+    res = [i for i, x in enumerate(acts) if RESERVE_ID in str(x.get("target"))]
+    if len(res) != 1 or not res[0] < len(acts) - 1:
+        out.append("the reserve is not written exactly once before the last action")
+    return out
+
+
+typed = typed_reserve_writers(packages)
+check("the writers of the reserve are exactly the two named ones, by file, kind and key: the first-run automation of ecco_pro.yaml and the script ecco_reserve_set of ecco_reserve_control.yaml", typed == NAMED_WRITERS, str(typed))
+check("that list agrees with the scan of [4] (same writers, same labels)", sorted((f, l) for f, _k, l in typed) == sorted(found), f"{typed} {found}")
+check("the first-run seed is the ONLY automation that writes the reserve, and the guarded script is the only script that writes it; no other section of any package writes it",
+      [w for w in typed if w[1] == "automation"] == [("ecco_pro.yaml", "automation", AUTOMATION_ID)] and [w for w in typed if w[1] == "script"] == [(SCRIPT_FILE, "script", SCRIPT_KEY)]
+      and not [w for w in typed if w[1].startswith("other:")], str(typed))
+check("the seed fires only at the start event, only while the flag reads off, writes the reserve once and ENDS by turning the flag on (the one action that touches the flag)", seed_problems(core) == [], str(seed_problems(core)))
+ctl_pkg = packages[SCRIPT_FILE]
+ctl_code = "\n".join(ln for ln in (PKG_DIR / SCRIPT_FILE).read_text(encoding="utf-8").split("\n") if not ln.lstrip().startswith("#"))
+check("the script never targets the first-run flag: no service call of ecco_reserve_control.yaml addresses it and the file has no input_boolean service call at all",
+      flag_service_calls(ctl_pkg) == [] and not re.search(r"input_boolean\.(turn_on|turn_off|toggle)|homeassistant\.(turn_on|turn_off|toggle)", ctl_code), str(flag_service_calls(ctl_pkg)))
+check("the script's only mention of the flag is the guard that READS it (is_state, once)",
+      ctl_code.count(FLAG_ID) == 1 and ctl_code.count(f"is_state('{FLAG_ID}', 'on')") == 1)
+check("no other package or script turns the flag on or off except the seed (the flag is the seed's own switch)",
+      sorted((f, n) for f, d in packages.items() for n in flag_service_calls(d)) == [("ecco_pro.yaml", "input_boolean.turn_on")],
+      str(sorted((f, n) for f, d in packages.items() for n in flag_service_calls(d))))
+
+# -- mutants of these pins: each breach is caught, and a harmless change is not ----------------------------------------------------------------------------
+def pk(fn):
+    m = copy.deepcopy(packages)
+    fn(m)
+    return m
+
+
+def _rogue_auto(m):
+    m["ecco_plan_helpers.yaml"].setdefault("automation", []).append(
+        {"id": "rogue_reserve", "triggers": [{"trigger": "time_pattern", "minutes": "/5"}], "actions": [{"action": "input_number.set_value", "target": {"entity_id": RESERVE_ID}, "data": {"value": 40}}]})
+
+
+def _script_moved(m):
+    m["ecco_other.yaml"] = {"script": m[SCRIPT_FILE].pop("script")}
+
+
+def _script_renamed(m):
+    m[SCRIPT_FILE]["script"]["ecco_reserve_set_v2"] = m[SCRIPT_FILE]["script"].pop(SCRIPT_KEY)
+
+
+def _second_script(m):
+    m[SCRIPT_FILE]["script"]["ecco_reserve_other"] = copy.deepcopy(m[SCRIPT_FILE]["script"][SCRIPT_KEY])
+
+
+def _automation_in_control_file(m):
+    m[SCRIPT_FILE]["automation"] = [{"id": "ecco_reserve_auto", "triggers": [{"trigger": "homeassistant", "event": "start"}],
+                                     "actions": [{"action": "input_number.set_value", "target": {"entity_id": RESERVE_ID}, "data": {"value": 40}}]}]
+
+
+def _seed_renamed(m):
+    first_run_automation(m["ecco_pro.yaml"])["id"] = "ecco_phase3a_initialize_defaults_v2"
+
+
+def _templated_writer_elsewhere(m):
+    m["ecco_plan_helpers.yaml"].setdefault("script", {})["x"] = {"sequence": [{"action": "input_number.set_value", "target": {"entity_id": "{{ 'input_number.' ~ name }}"}, "data": {"value": 1}}]}
+
+
+def _writer_in_other_section(m):
+    m["ecco_plan_helpers.yaml"]["homeassistant"] = {"customize": {}, "x": [{"action": "input_number.set_value", "target": {"entity_id": RESERVE_ID}, "data": {"value": 1}}]}
+
+
+WRITER_MUTANTS = (("a third writer: an automation in another package", _rogue_auto), ("the script moved to a different file", _script_moved), ("the script under a different key", _script_renamed),
+                  ("a second script in the script's own file", _second_script), ("an automation in the script's own file", _automation_in_control_file),
+                  ("the seed under a different id", _seed_renamed), ("a templated write that could resolve to the reserve, in another package", _templated_writer_elsewhere),
+                  ("a write in another top-level section", _writer_in_other_section))
+for wname, wfn in WRITER_MUTANTS:
+    check(f"mutant caught by the named-writers pin: {wname}", typed_reserve_writers(pk(wfn)) != NAMED_WRITERS)
+check("control: a harmless change (the script's alias, a new unrelated script in another package) leaves the named-writers list as it was",
+      typed_reserve_writers(pk(lambda m: (m[SCRIPT_FILE]["script"][SCRIPT_KEY].update(alias="renamed"), m["ecco_plan_helpers.yaml"].setdefault("script", {}).update(
+          {"harmless": {"sequence": [{"action": "input_text.set_value", "target": {"entity_id": "input_text.x"}, "data": {"value": "a"}}]}})))) == NAMED_WRITERS)
+
+
+def _seed_gate_removed(m):
+    first_run_automation(m)["conditions"] = []
+
+
+def _seed_gate_on(m):
+    first_run_automation(m)["conditions"] = [{"condition": "state", "entity_id": FLAG_ID, "state": "on"}]
+
+
+def _flag_first(m):
+    a = first_run_automation(m)
+    on = [x for x in a["actions"] if x.get("action") == "input_boolean.turn_on" and FLAG_ID in as_list(x["target"]["entity_id"])]
+    a["actions"] = on + [x for x in a["actions"] if x not in on]
+
+
+def _action_after_flag(m):
+    first_run_automation(m)["actions"].append({"action": "input_number.set_value", "target": {"entity_id": RESERVE_ID}, "data": {"value": 40}})
+
+
+def _flag_turned_off_too(m):
+    first_run_automation(m)["actions"].insert(0, {"action": "input_boolean.turn_off", "target": {"entity_id": FLAG_ID}})
+
+
+def _reserve_written_twice(m):
+    first_run_automation(m)["actions"].insert(0, {"action": "input_number.set_value", "target": {"entity_id": RESERVE_ID}, "data": {"value": 40}})
+
+
+def _another_trigger(m):
+    first_run_automation(m)["triggers"].append({"trigger": "time_pattern", "minutes": "/5"})
+
+
+SEED_MUTANTS = (("the seed's gate removed", _seed_gate_removed), ("the seed gated on the flag being on", _seed_gate_on), ("the flag turned on FIRST, not last", _flag_first),
+                ("an action after the flag is turned on", _action_after_flag), ("the flag turned off by the seed too", _flag_turned_off_too),
+                ("the reserve written twice by the seed", _reserve_written_twice), ("a second trigger on the seed", _another_trigger), ("the flag never turned on", drop_flag_on))
+for sname, sfn in SEED_MUTANTS:
+    check(f"mutant caught by the seed pin: {sname}", bool(seed_problems(mutate(sfn))))
+check("control: a harmless change of the seed (its alias) passes the seed pin", seed_problems(control) == [])
+
+
+def _script_turns_flag_on(m):
+    m[SCRIPT_FILE]["script"][SCRIPT_KEY]["sequence"].append({"action": "input_boolean.turn_on", "target": {"entity_id": FLAG_ID}})
+
+
+def _script_turns_flag_via_variable(m):
+    m[SCRIPT_FILE]["script"][SCRIPT_KEY]["sequence"] += [{"variables": {"t": FLAG_ID}}, {"action": "input_boolean.turn_off", "target": {"entity_id": "{{ t }}"}}]
+
+
+def _script_generic_flag_call(m):
+    m[SCRIPT_FILE]["script"][SCRIPT_KEY]["sequence"].append({"action": "homeassistant.turn_on", "data": {"entity_id": FLAG_ID}})
+
+
+def _other_package_flag_write(m):
+    m["ecco_plan_helpers.yaml"].setdefault("automation", []).append(
+        {"id": "rogue_flag", "triggers": [{"trigger": "homeassistant", "event": "start"}], "actions": [{"action": "input_boolean.turn_off", "target": {"entity_id": FLAG_ID}}]})
+
+
+for fname_, ffn in (("the script turns the flag on", _script_turns_flag_on), ("the script turns the flag off through a variable", _script_turns_flag_via_variable),
+                    ("the script calls homeassistant.turn_on on the flag", _script_generic_flag_call)):
+    check(f"mutant caught by the flag pin: {fname_}", bool(flag_service_calls(pk(ffn)[SCRIPT_FILE])))
+check("mutant caught by the flag-writers pin: another package turns the flag off",
+      sorted((f, n) for f, d in pk(_other_package_flag_write).items() for n in flag_service_calls(d)) != [("ecco_pro.yaml", "input_boolean.turn_on")])
+check("control: the real script has no service call on the flag and a harmless change of it does not create one",
+      flag_service_calls(pk(lambda m: m[SCRIPT_FILE]["script"][SCRIPT_KEY].update(alias="renamed"))[SCRIPT_FILE]) == [])
 
 print("")
 if FAILURES:

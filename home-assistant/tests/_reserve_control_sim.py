@@ -13,7 +13,11 @@ What this module adds, and why:
     changes the range (the attributes and the model's check together);
   - helpers to put a power cut reserve in place, to remove the plan package's sensor, and to read the result text and the notifications;
   - EVERY service call is recorded with its target and data (the model's `w.service_log`), and an unsupported service raises (the interpreter is fail loud), so a suite
-    can pin the whole write vocabulary.
+    can pin the whole write vocabulary;
+  - the FIRST-RUN FLAG (input_boolean.ecco_defaults_initialized, owner decision of 29 Nov 2026): a world posts it (`flag`, on by default; None = the entity is missing; or any raw
+    state) next to a DECOY (another input_boolean that always reads on, so a guard that reads the wrong entity is told apart); with `seed=True` the REAL first-run seed automation of
+    ecco_pro.yaml and the helpers it touches are loaded as well and run at every `boot()` (a Home Assistant start), so a suite can run the script and the seed in one world and look
+    for a conflict (`boot=False` builds the world without starting Home Assistant: the state before the first start).
 Home Assistant's own behaviour is MODELLED as recalled, NOT verified on a real instance (the package header lists it). No network, no hardware, no write to anything.
 """
 from __future__ import annotations
@@ -32,6 +36,9 @@ HELPER = "input_number.ecco_minimum_reserve_soc"
 PLAN = "sensor.ecco_plan_effective_reserve"
 RESULT = "input_text.ecco_reserve_set_result"
 NOTE = "ecco_reserve_set_refused"
+FLAG = "input_boolean.ecco_defaults_initialized"
+DECOY = "input_boolean.ecco_grid_charging_enabled"
+SEED_ID = "ecco_phase3a_initialize_defaults"
 FMT = "%Y-%m-%d %H:%M:%S"
 START = "2026-11-27 12:00:00"
 
@@ -42,15 +49,25 @@ def helper_package() -> dict:
     return {"input_number": {"ecco_minimum_reserve_soc": d["input_number"]["ecco_minimum_reserve_soc"]}}
 
 
+def seed_package() -> dict:
+    """The REAL first-run seed automation of ecco_pro.yaml with the helpers of that package (the flag, the reserve and the other numbers it sets), exactly as the file defines them."""
+    d = yaml.safe_load((PKGS / "ecco_pro.yaml").read_text(encoding="utf-8"))
+    autos = [a for a in d["automation"] if a.get("id") == SEED_ID]
+    assert len(autos) == 1, "the first-run seed automation must exist once"
+    return {"input_boolean": d["input_boolean"], "input_number": d["input_number"], "automation": autos}
+
+
 class VolInvalid(S.StopRun):
     """A validation error from a service call (vol.Invalid): not a HomeAssistantError, so continue_on_error does not continue on it and the run ends there (the interpreter ends a run on StopRun)."""
 
 
 class ControlWorld:
-    def __init__(self, package_text: str, reserve=5, with_plan: bool = True, start: str = START, zone: str = "Europe/London", with_helper: bool = True):
+    def __init__(self, package_text: str, reserve=5, with_plan: bool = True, start: str = START, zone: str = "Europe/London", with_helper: bool = True,
+                 flag: str | None = "on", seed: bool = False, boot: bool = True):
         self.package_text = package_text
-        pkgs = ([helper_package()] if with_helper else []) + ([yaml.safe_load((PKGS / "ecco_plan_helpers.yaml").read_text(encoding="utf-8"))] if with_plan else []) \
-            + [yaml.safe_load(package_text)]
+        self.seed = seed
+        pkgs = ([helper_package()] if (with_helper and not seed) else []) + ([seed_package()] if seed else []) \
+            + ([yaml.safe_load((PKGS / "ecco_plan_helpers.yaml").read_text(encoding="utf-8"))] if with_plan else []) + [yaml.safe_load(package_text)]
         self.pw = PL.PlanWorld(start, pkgs, zone)
         self.w, self.ha = self.pw.w, self.pw.ha
         self.zone = self.pw.zone
@@ -68,8 +85,28 @@ class ControlWorld:
             self.w.set(HELPER, self.w.state(HELPER), {"min": float(h["min"]), "max": float(h["max"]), "step": float(h["step"]), "mode": h.get("mode", "slider")})
         if not with_plan:
             self.w.set(PLAN, str(reserve))
+        if seed:
+            # the real seed calls input_select.select_option on two selects this model does not define: the call is accepted and sets the select's state
+            self.w.service_handlers["input_select.select_option"] = lambda e, d: self.w.set(e, str(d["option"]))
+        # the first-run flag as Home Assistant restored it before the start (a seed world: the helper's own default, off, unless a state is given)
+        if flag is None:
+            if not seed:
+                self.w.states.pop(FLAG, None)
+        else:
+            self.w.set(FLAG, flag)
+        if not seed:
+            self.w.set(DECOY, "on")
+        self.boot_writes: list = []
+        if boot:
+            self.boot()
+
+    def boot(self) -> None:
+        """Home Assistant starts (or restarts): every start trigger fires (the plan package's first-run seed, and with seed=True the real first-run seed of ecco_pro.yaml) and the virtual
+        clock runs one second, before any request. The reserve writes of that start are kept in `boot_writes`; `write_log` is cleared (it counts the script's own writes)."""
+        self.write_log.clear()
         self.ha.start()
-        self.w.run_until(self.w.t + 1.0)          # the plan package's first-run seed (its own helpers) runs here, before any request
+        self.w.run_until(self.w.t + 1.0)          # the first-run seeds run here, before any request
+        self.boot_writes = list(self.write_log)
         self.write_log.clear()
 
     def _number(self, entity: str, data: dict) -> None:

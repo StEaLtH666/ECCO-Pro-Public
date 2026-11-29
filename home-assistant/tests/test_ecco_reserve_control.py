@@ -16,8 +16,12 @@ layer with Home Assistant's helper range checks), with the REAL owner reserve he
                   F8: a write that raises a VALIDATION error (vol.Invalid) ends the run, and the text then reads WRITING, never an old OK; a narrowed helper range is refused before the write
   [4b] nochange   F9: the same value in every spelling (5.0, " 5 ", +5, 5e0) is NO CHANGE and writes nothing, with and without a power cut reserve
   [4c] lowering   F9: lowering from 1, 2, 3 or 80 with an unreadable plan reserve is refused (never a guess), whatever confirm says
+  [4d] defaults   owner decision of 29 Nov 2026 (second named writer, code only): while the first-run flag (input_boolean.ecco_defaults_initialized) does not read on (off, unknown, unavailable,
+                  missing or junk) the script refuses DEFAULTS_PENDING, writes nothing but the result text and one notification, never touches the flag; the order of the refusals; the flag read afresh at every request
+  [4e] seed       the script and the REAL first-run seed automation of ecco_pro.yaml in one world: a request before the first start is refused and the seed then sets its starting value; after the seed
+                  the script's value survives every restart (the seed does not run again); a flag turned off on purpose makes the script refuse and the seed re-run at the next start (by design)
   [5] vocabulary  over a whole session the only service calls are the four allowed ones, on the allowed entities, and no state outside the helper and the result text changes
-  [6] mutation    in-memory mutants of the package, each caught
+  [6] mutation    in-memory mutants of the package, each caught (the guard's own mutants are also caught by the cases of [4d] and [4e] alone)
   [7] callers     the caller pin: nothing under home-assistant/ or frontend/*/src calls the script (an EMPTY allow-list, no literal confirm true), with negative and positive controls and mutants of the pin itself
 
 Test-only. No Home Assistant, no network, no hardware. I/O: reads repo files.
@@ -72,6 +76,7 @@ def _no_dupes(loader, node, deep=False):
 UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _no_dupes)
 
 HELPER, PLAN, RESULT, NOTE = M.HELPER, M.PLAN, M.RESULT, M.NOTE
+FLAG, DECOY = M.FLAG, M.DECOY       # the first-run flag the script READS (never writes), and a decoy input_boolean that always reads on
 
 
 def slug(name: str) -> str:
@@ -87,7 +92,9 @@ SOLCAST = "solc" "ast"
 HEADER_MUST = ("WHAT IT WRITES, AND WHAT IT NEVER WRITES", "THE RULES", "HARD RULES", "LIMITS", "RECORDER FOOTPRINT (ESTIMATE", "INSTALL.", "never lowers on an unreadable reserve",
                "KNOWN CONFLICT", "second writer", "exactly one writer", "does NOT lower the effective reserve", "CONFIRM_NEEDED", "NOT_A_NUMBER", "OUT_OF_RANGE", "NOT_WHOLE", "HELPER_UNREADABLE", "RESERVE_UNREADABLE", "WRITE_NOT_CONFIRMED",
                "NO CHANGE", "the inverter's own floor registers are NOT changed", "never while the script runs", "THE WRITE.", "WRITING", "vol.Invalid", "OWNER DECISION", "ONE LAST SEPARATE COMMIT",
-               "compared as a NUMBER", "your reserve 5 -> 20", "a raise to or above the effective reserve never asks")
+               "compared as a NUMBER", "your reserve 5 -> 20", "a raise to or above the effective reserve never asks",
+               "OWNER DECISION OF 29 NOV 2026", "DEFAULTS_PENDING", "THE FIRST-RUN FLAG", "REMAINING BY-DESIGN CASE", "turns the flag off ON PURPOSE", "never writes the flag",
+               "the seed sets ALL its", "starting values again", "unknown, unavailable and a missing entity all refuse")
 
 
 def code_lines(text: str) -> str:
@@ -122,6 +129,44 @@ def privacy_problems(text: str) -> list:
         bad.append("a non-ASCII or control character")
     if re.search(r"[ \t]+$", text, re.M):
         bad.append("trailing space")
+    return bad
+
+
+GUARD_LINE = "            {%- elif not is_state('input_boolean.ecco_defaults_initialized', 'on') -%}DEFAULTS_PENDING\n"
+HELPER_LINE = "            {%- elif owner_now < 0 or hmin < 0 or hmax < 0 -%}HELPER_UNREADABLE\n"
+SAME_LINE = "            {%- elif f == owner_now -%}\n"
+WHOLE_LINE = "            {%- elif f != (f | round(0)) -%}NOT_WHOLE\n"
+
+
+def guard_static_problems(text: str, doc: dict) -> list:
+    """The first-run guard (owner decision of 29 Nov 2026): the flag is READ once, in one exact place, and never written; the guard is judged after the value checks and HELPER_UNREADABLE and
+    before NO CHANGE and the confirmation; no service call of the file addresses the flag (the vocabulary rule already forbids every input_boolean service)."""
+    bad = []
+    code = code_lines(text)
+    if code.count(FLAG) != 1:
+        bad.append(f"the first-run flag appears {code.count(FLAG)}x in code (exactly once: the guard)")
+    if code.count(GUARD_LINE) != 1 or code.count("is_state('input_boolean.ecco_defaults_initialized', 'on')") != 1:
+        bad.append("the guard is not exactly: elif not is_state(first-run flag, 'on') -> DEFAULTS_PENDING")
+    i_whole, i_help, i_guard, i_same, i_res = (code.find(x) for x in (WHOLE_LINE, HELPER_LINE, GUARD_LINE, SAME_LINE, "RESERVE_UNREADABLE\n"))
+    if not (0 <= i_whole < i_help < i_guard < i_same < i_res):
+        bad.append("the guard is not judged after the value checks and HELPER_UNREADABLE and before NO CHANGE, RESERVE_UNREADABLE and the confirmation")
+
+    def targets_flag(n) -> list:
+        out = []
+        if isinstance(n, dict):
+            if isinstance(n.get("action"), str) or isinstance(n.get("service"), str):
+                parts = [n.get("target"), n.get("entity_id"), (n.get("data") or {}).get("entity_id") if isinstance(n.get("data"), dict) else None]
+                if FLAG in str(parts) or FLAG.split(".", 1)[1] in str(parts):
+                    out.append(str(n.get("action") or n.get("service")))
+            for v in n.values():
+                out += targets_flag(v)
+        elif isinstance(n, list):
+            for v in n:
+                out += targets_flag(v)
+        return out
+    hit = targets_flag(doc)
+    if hit:
+        bad.append(f"a service call addresses the first-run flag: {hit}")
     return bad
 
 
@@ -183,11 +228,12 @@ def static_problems(text: str) -> list:
         bad.append(f"input_text.set_value targets are {texts}")
     code = code_lines(text)
     ids = {f"{m.group(1)}.{m.group(2)}" for m in ID_RE.finditer(code)} - ALLOWED_ACTIONS
-    if ids != {HELPER, RESULT, PLAN}:
-        bad.append(f"it mentions {sorted(ids)} (expected the helper, the result text and the plan's effective reserve)")
-    dom = sorted({i for i in ids if i.split(".", 1)[0] in FORBIDDEN_DOMAINS})
+    if ids != {HELPER, RESULT, PLAN, FLAG}:
+        bad.append(f"it mentions {sorted(ids)} (expected the helper, the result text, the plan's effective reserve and the first-run flag it only reads)")
+    dom = sorted({i for i in ids if i.split(".", 1)[0] in FORBIDDEN_DOMAINS and i != FLAG})
     if dom:
         bad.append(f"a write domain appears: {dom}")
+    bad += guard_static_problems(text, doc)
     if "ecco_clock_dongle" in text:
         bad.append("it names a dongle entity")
     low = code.lower()
@@ -563,8 +609,179 @@ def sc_restart(text: str) -> list:
     return bad
 
 
+# The first-run flag (input_boolean.ecco_defaults_initialized). Every OLD world above posts it ON (the model's default), so every old case, mutant and pin stays exactly as it was.
+PENDING_RE = (rf"^REFUSED DEFAULTS_PENDING {STAMP} - the first-run defaults are still pending \(ECCO Defaults Initialized is not on\), so the first-run seed would put its starting value "
+              r"over your reserve at the next start; nothing was written$")
+FLAG_NOT_ON = ["off", "unknown", "unavailable", None, "On"]     # None = the entity does not exist; "On" = junk (only the exact state on lets a request go on)
+
+
+def sc_defaults(text: str) -> list:
+    """Owner decision of 29 Nov 2026 (second named writer, code only): while the first-run flag does not read on the script refuses DEFAULTS_PENDING and writes nothing but the result text and ONE notification
+    (no input_number call at all, the helper and the flag unchanged); the order of the refusals (a bad value, an unreadable helper, then this one, then NO CHANGE, the plan reserve and the confirmation); the flag is
+    read afresh at every request; flag on, every old behaviour is unchanged (the old sections run with the flag on)."""
+    bad = []
+    requests = [
+        ("a raise", 5, None, dict(value=10)),
+        ("a raise to the maximum", 5, None, dict(value=80)),
+        ("a lowering with confirm true", 5, None, dict(value=3, confirm=True)),
+        ("a lowering without confirm (it would only ask)", 5, None, dict(value=3)),
+        ("the same value (it would be NO CHANGE)", 5, None, dict(value=5)),
+        ("a raise below a power cut reserve (it would ask)", 5, 80, dict(value=20)),
+        ("a value spelled as text", 5, None, dict(value=" 10 ")),
+    ]
+    for flag in FLAG_NOT_ON:
+        for label, owner, cut, fields in requests:
+            tag = f"flag {flag!r}, {label}"
+            cw = M.ControlWorld(text, reserve=owner, flag=flag)
+            if cut:
+                cw.power_cut(cut)
+            n0, h0 = len(cw.w.service_log), len(cw.w.history)
+            before = (cw.w.states.get(FLAG), cw.w.states.get(DECOY))
+            res = cw.run(**fields)
+            calls = cw.services(n0)
+            if not re.match(PENDING_RE, res) or len(res) > 250 or "\n" in res:
+                bad.append(f"{tag}: result {res!r}")
+            if cw.write_log or any(s.startswith("input_number") or s.startswith("input_boolean") for s, _e, _d in calls):
+                bad.append(f"{tag}: a helper or flag call was made: {[(s, e) for s, e, _d in calls]}")
+            if [(s, e) for s, e, _d in calls] != [("input_text.set_value", RESULT), ("persistent_notification.create", "")]:
+                bad.append(f"{tag}: the calls are {[(s, e) for s, e, _d in calls]} (wanted the result text and ONE notification)")
+            if NOTE not in cw.notified() or "DEFAULTS_PENDING" not in str(cw.notified().get(NOTE)):
+                bad.append(f"{tag}: notification {list(cw.notified())}")
+            if abs(float(cw.owner()) - owner) > 1e-9 or (cw.w.states.get(FLAG), cw.w.states.get(DECOY)) != before:
+                bad.append(f"{tag}: the helper, the flag or the decoy changed")
+            touched = {e for _t, e, _s in cw.w.history[h0:]}
+            if touched - {RESULT, "script.ecco_reserve_set"}:
+                bad.append(f"{tag}: states changed: {sorted(touched - {RESULT, 'script.ecco_reserve_set'})}")
+            if any("invalid value of length" in w for w in cw.w.warnings):
+                bad.append(f"{tag}: the result text was rejected by its helper")
+    # flag on: the same requests behave as before (the old sections cover every case; this is the paired control, with the calls checked)
+    for label, owner, cut, fields in requests:
+        cw = M.ControlWorld(text, reserve=owner, flag="on")
+        if cut:
+            cw.power_cut(cut)
+        n0 = len(cw.w.service_log)
+        res = cw.run(**fields)
+        if "DEFAULTS_PENDING" in res:
+            bad.append(f"flag on, {label}: refused as pending: {res!r}")
+        if any(s not in ALLOWED_ACTIONS or FLAG in e for s, e, _d in cw.services(n0)):
+            bad.append(f"flag on, {label}: a call outside the vocabulary or on the flag")
+        if (cw.w.states.get(FLAG), cw.w.states.get(DECOY)) != (("on", {}), ("on", {})):
+            bad.append(f"flag on, {label}: the flag or the decoy changed")
+    # the order of the refusals with the flag not on: each request is refused for its OWN, earlier reason first; after those, DEFAULTS_PENDING comes before NO CHANGE, RESERVE_UNREADABLE and CONFIRM_NEEDED
+    order = [
+        ("a value that is not a number", dict(value="abc", confirm=True), "NOT_A_NUMBER", {}),
+        ("no value at all", dict(), "NOT_A_NUMBER", {}),
+        ("a value out of range", dict(value=81, confirm=True), "OUT_OF_RANGE", {}),
+        ("a value that is not whole", dict(value=5.5, confirm=True), "NOT_WHOLE", {}),
+        ("an unreadable owner reserve", dict(value=10), "HELPER_UNREADABLE", {"helper": "unavailable"}),
+        ("a helper whose range cannot be read", dict(value=10), "HELPER_UNREADABLE", {"attrs": {}}),
+        ("an unreadable plan reserve and a lowering (RESERVE_UNREADABLE would follow)", dict(value=3, confirm=True), "DEFAULTS_PENDING", {"plan_raw": "unavailable"}),
+        ("the same value (NO CHANGE would follow)", dict(value=5), "DEFAULTS_PENDING", {}),
+        ("a lowering that would only ask (CONFIRM_NEEDED would follow)", dict(value=3), "DEFAULTS_PENDING", {}),
+    ]
+    for flag in ("off", None):
+        for label, fields, code, setup in order:
+            cw = M.ControlWorld(text, reserve=5, flag=flag, with_plan="plan_raw" not in setup)
+            if "plan_raw" in setup:
+                cw.raw(PLAN, setup["plan_raw"])
+            if "helper" in setup:
+                cw.raw(HELPER, setup["helper"])
+            if "attrs" in setup:
+                cw.w.states[HELPER] = (cw.w.state(HELPER), {})
+            res = cw.run(**fields)
+            if not re.match(rf"^REFUSED {code} {STAMP} - ", res) or cw.write_log:
+                bad.append(f"order, flag {flag!r}, {label}: {res!r} (wanted {code}), writes {len(cw.write_log)}")
+    # the flag is read afresh at every request, and the latest result is never an older OK
+    cw = M.ControlWorld(text, reserve=5, flag="off")
+    n_start = len(cw.w.service_log)
+    steps = [("off", 10, "DEFAULTS_PENDING", 5), ("on", 10, "OK", 10), ("off", 20, "DEFAULTS_PENDING", 10), ("unavailable", 10, "DEFAULTS_PENDING", 10), (None, 12, "DEFAULTS_PENDING", 10),
+             ("unknown", 12, "DEFAULTS_PENDING", 10), ("on", 12, "OK", 12), ("on", 12, "NOCHANGE", 12)]
+    for state, value, kind, after in steps:
+        if state is None:
+            cw.w.states.pop(FLAG, None)
+            cw.w._changed()
+        else:
+            cw.w.set(FLAG, state)
+        res = cw.run(value=value)
+        ok = (res.startswith("OK ") and "your reserve is now" in res) if kind == "OK" else ("NO CHANGE" in res and res.startswith("OK ")) if kind == "NOCHANGE" else res.startswith("REFUSED DEFAULTS_PENDING ")
+        if not ok or abs(float(cw.owner()) - after) > 1e-9:
+            bad.append(f"flag {state!r}, value {value}: {res!r}, the helper reads {cw.owner()} (wanted {kind}, {after})")
+        if kind == "OK" and NOTE in cw.notified():
+            bad.append(f"flag {state!r}: the success left the notification up")
+    if any(s.startswith("input_boolean") or FLAG in e for s, e, _d in cw.services(n_start)):
+        bad.append("a service call touched the first-run flag over the whole session")
+    return bad
+
+
+def _seed_runs(cw) -> int:
+    """How many times the REAL first-run seed automation of ecco_pro.yaml has run (its conditions passed) in this world."""
+    return len([a for a in cw.ha.automations if a.id == M.SEED_ID][0].fired)
+
+
+def sc_seed(text: str) -> list:
+    """The script and the REAL first-run seed automation of ecco_pro.yaml in one world: they cannot conflict and neither overwrites the other unexpectedly."""
+    bad = []
+    # (1) a new installation: a request BEFORE the first start is refused; the seed then sets its starting value and turns the flag on; the script works; every later restart keeps its value
+    cw = M.ControlWorld(text, reserve=0, flag="off", seed=True, boot=False)
+    res = cw.run(value=10)
+    if not re.match(PENDING_RE, res) or cw.write_log or float(cw.owner()) != 0.0 or cw.w.state(FLAG) != "off":
+        bad.append(f"new installation, before the first start: {res!r} writes {len(cw.write_log)} helper {cw.owner()} flag {cw.w.state(FLAG)}")
+    cw.boot()
+    seed_writes = [(e, v) for _t, e, v in cw.boot_writes]
+    if seed_writes != [(HELPER, 40)] or float(cw.owner()) != 40.0 or cw.w.state(FLAG) != "on" or _seed_runs(cw) != 1 or cw.pw.rejected:
+        bad.append(f"new installation, first start: seed writes {seed_writes}, helper {cw.owner()}, flag {cw.w.state(FLAG)}, seed ran {_seed_runs(cw)}x, rejected {cw.pw.rejected[:1]}")
+    res = cw.run(value=50)
+    if not res.startswith("OK ") or float(cw.owner()) != 50.0 or len(cw.write_log) != 1 or cw.w.state(FLAG) != "on":
+        bad.append(f"new installation, after the seed: {res!r} helper {cw.owner()} writes {len(cw.write_log)}")
+    for n in (1, 2, 3):
+        cw.boot()
+        if float(cw.owner()) != 50.0 or cw.boot_writes or _seed_runs(cw) != 1 or cw.w.state(FLAG) != "on":
+            bad.append(f"new installation, restart {n}: helper {cw.owner()}, seed writes {cw.boot_writes}, seed ran {_seed_runs(cw)}x")
+    res = cw.run(value=50)
+    if "NO CHANGE" not in res:
+        bad.append(f"after the restarts the same value reads {res!r}")
+    # (2) an installation that was initialised: the flag and the reserve come back as they were; the seed never runs; the script's values survive every restart
+    cw = M.ControlWorld(text, reserve=25, flag="on", seed=True)
+    if float(cw.owner()) != 25.0 or cw.boot_writes or _seed_runs(cw) != 0:
+        bad.append(f"initialised installation, start: helper {cw.owner()}, seed writes {cw.boot_writes}, seed ran {_seed_runs(cw)}x")
+    for value, confirm in ((30, MISSING), (12, True), (80, MISSING), (0, True)):
+        kw = dict(value=value)
+        if confirm is not MISSING:
+            kw["confirm"] = confirm
+        res = cw.run(**kw)
+        if not res.startswith("OK ") or float(cw.owner()) != float(value):
+            bad.append(f"initialised installation, request {value}: {res!r} helper {cw.owner()}")
+        cw.boot()
+        if float(cw.owner()) != float(value) or cw.boot_writes or _seed_runs(cw) != 0 or cw.w.state(FLAG) != "on":
+            bad.append(f"initialised installation, the script's {value} did not survive a restart: helper {cw.owner()}, seed writes {cw.boot_writes}, seed ran {_seed_runs(cw)}x")
+    # (3) the remaining by-design case: an administrator turns the flag off ON PURPOSE: the script refuses while it is off, and the seed sets the starting values again at the next start
+    cw = M.ControlWorld(text, reserve=25, flag="on", seed=True)
+    res = cw.run(value=30)
+    if not res.startswith("OK ") or float(cw.owner()) != 30.0 or len(cw.write_log) != 1:
+        bad.append(f"before the flag is turned off: {res!r}, helper {cw.owner()}, writes {len(cw.write_log)}")
+    cw.w.set(FLAG, "off")                      # the administrator turns the first-run flag off on purpose, to re-run the defaults
+    res = cw.run(value=35)
+    if not re.match(PENDING_RE, res) or float(cw.owner()) != 30.0 or len(cw.write_log) != 1:
+        bad.append(f"flag turned off on purpose: the request reads {res!r}, helper {cw.owner()}, writes {len(cw.write_log)} (wanted 1: the one before)")
+    cw.boot()
+    if [(e, v) for _t, e, v in cw.boot_writes] != [(HELPER, 40)] or float(cw.owner()) != 40.0 or cw.w.state(FLAG) != "on" or _seed_runs(cw) != 1:
+        bad.append(f"flag turned off on purpose, next start: seed writes {cw.boot_writes}, helper {cw.owner()}, flag {cw.w.state(FLAG)}")
+    res = cw.run(value=45)
+    cw.boot()
+    if not res.startswith("OK ") or float(cw.owner()) != 45.0 or cw.boot_writes or _seed_runs(cw) != 1:
+        bad.append(f"after the re-run defaults: {res!r}, helper {cw.owner()}, seed writes {cw.boot_writes}, seed ran {_seed_runs(cw)}x")
+    # (4) a flag that is unavailable or unknown while Home Assistant runs (the seed's gate, state off, does not pass): the script refuses and nothing is written by either
+    for state in ("unavailable", "unknown"):
+        cw = M.ControlWorld(text, reserve=25, flag="on", seed=True)
+        cw.w.set(FLAG, state)
+        res = cw.run(value=30)
+        if not re.match(PENDING_RE, res) or float(cw.owner()) != 25.0 or cw.write_log:
+            bad.append(f"flag {state}: {res!r} helper {cw.owner()} writes {len(cw.write_log)}")
+    return bad
+
+
 BATTERY = [("static", lambda t: static_problems(t)), ("table", sc_table), ("values", sc_values), ("unreadable", sc_unreadable), ("failure", sc_failure), ("abort", sc_abort),
-           ("nochange", sc_nochange), ("lowering", sc_lowering), ("text", sc_text), ("vocabulary", sc_vocabulary), ("restart", sc_restart)]
+           ("nochange", sc_nochange), ("lowering", sc_lowering), ("text", sc_text), ("vocabulary", sc_vocabulary), ("restart", sc_restart), ("defaults", sc_defaults), ("seed", sc_seed)]
 
 
 def battery(text: str, kill: bool = False, prefer: str | None = None, info: dict | None = None) -> list:
@@ -594,6 +811,12 @@ check("the static rules are live: each flags an injected breach",
                                        PKG_TEXT.replace("sensor.ecco_plan_effective_reserve') | float(none) -%}\n            {{ v if (v is number and v == v and v >= 0 and v <= 100) else -1 }}\n          hmin:",
                                                         "sensor.ecco_clock_dongle_ecco_battery_shutdown') | float(none) -%}\n            {{ v if (v is number and v == v and v >= 0 and v <= 100) else -1 }}\n          hmin:"),
                                        PKG_TEXT.replace("    max: 255", "    max: 255\n    initial: x"))))
+check("the guard's static rules are live: each flags an injected breach (the guard removed, the guard on another entity, a service call on the flag, the flag read a second time, the guard judged after NO CHANGE)",
+      all(static_problems(m) for m in (PKG_TEXT.replace(GUARD_LINE, ""), PKG_TEXT.replace(GUARD_LINE, GUARD_LINE.replace(FLAG, DECOY)),
+                                       PKG_TEXT.replace("      - action: input_number.set_value\n        continue_on_error: true",
+                                                        "      - action: input_boolean.turn_on\n        target:\n          entity_id: input_boolean.ecco_defaults_initialized\n      - action: input_number.set_value\n        continue_on_error: true"),
+                                       PKG_TEXT.replace("          stamp: \"{{ now()", "          zz: \"{{ is_state('input_boolean.ecco_defaults_initialized', 'on') }}\"\n          stamp: \"{{ now()"),
+                                       PKG_TEXT.replace(GUARD_LINE + SAME_LINE, SAME_LINE + GUARD_LINE))))
 class _TagTolerantLoader(UniqueKeyLoader):
     pass
 
@@ -653,9 +876,10 @@ check("the packages README has a Reserve control section (the script, its fields
       "that says offline, nothing installed and that it writes only the reserve helper",
       all(s in README for s in ("## Reserve control", "script.ecco_reserve_set", "input_text.ecco_reserve_set_result", "input_number.ecco_minimum_reserve_soc", "NOT_A_NUMBER", "OUT_OF_RANGE", "NOT_WHOLE",
                                 "HELPER_UNREADABLE", "RESERVE_UNREADABLE", "CONFIRM_NEEDED", "WRITE_NOT_CONFIRMED", "Prepare for power cut", "never writes an inverter", "Input texts and Scripts",
-                                "WRITING", "OWNER DECISION", "your reserve 5 -> 20", "a raise to or above the effective reserve never asks", "vol.Invalid", "compared as a number"))
+                                "WRITING", "OWNER DECISION", "your reserve 5 -> 20", "a raise to or above the effective reserve never asks", "vol.Invalid", "compared as a number",
+                                "DEFAULTS_PENDING", "ecco_defaults_initialized", "owner decision of 29 Nov 2026", "as code only", "turns the first-run flag off on purpose", "never writes that flag"))
       and all(s in BULLET for s in ("nothing installed", "writes only", "CONFIRM_NEEDED", "no inverter, dongle, TOU, number, switch or button entity", "restart", "Input texts and Scripts", "WRITING",
-                                    "OWNER DECISION", "a raise that stays below")), BULLET[:80])
+                                    "OWNER DECISION", "a raise that stays below", "DEFAULTS_PENDING", "owner decision of 29 Nov 2026", "as code only", "turns the first-run flag off on purpose")), BULLET[:80])
 check("the package, the model and this suite are ASCII with LF line ends", b"\r" not in PKG_RAW and all(ord(c) < 128 for c in PKG_TEXT)
       and b"\r" not in (HERE / "_reserve_control_sim.py").read_bytes() and b"\r" not in Path(__file__).read_bytes())
 helper = M.helper_package()["input_number"]["ecco_minimum_reserve_soc"]
@@ -697,7 +921,11 @@ for name, fn in BATTERY[1:]:
            "failure": "a write that does not stick, one that lands on another number and one that raises each end FAILED WRITE_NOT_CONFIRMED with one write, no retry, no compensating write and a notification that the next success dismisses",
            "text": "every result is one line below the helper's 255 characters and the helper never rejects it, junk and a power cut included",
            "vocabulary": "over a whole session the only service calls are input_number.set_value on the reserve helper, input_text.set_value on the result text and the notification create and dismiss; no other state changes",
-           "restart": "a restart runs nothing of this package, the helper and the result text come back, the script works afterwards, and a helper that comes back unavailable is refused"}[name],
+           "restart": "a restart runs nothing of this package, the helper and the result text come back, the script works afterwards, and a helper that comes back unavailable is refused",
+           "defaults": "owner decision of 29 Nov 2026: with the first-run flag off, unknown, unavailable, missing or junk the script refuses DEFAULTS_PENDING (seven requests each, no input_number call, the helper, the flag and the decoy unchanged, "
+                       "only the result text and ONE notification); a bad value or an unreadable helper is refused for its own reason first, and this refusal comes before NO CHANGE, RESERVE_UNREADABLE and CONFIRM_NEEDED; the flag is read afresh at every request",
+           "seed": "the script and the REAL first-run seed of ecco_pro.yaml in one world: a request before the first start is refused and the seed then sets its starting value; after it the script's values survive every restart "
+                   "(the seed never runs again); a flag turned off on purpose makes the script refuse and the seed re-run at the next start (by design)"}[name],
           probs == [], str(probs[:2]))
 
 # ===========================================================================================================================
@@ -773,21 +1001,75 @@ MUTANTS = [
     ("new reserve: an unreadable plan reserve is judged by confirm", "{%- elif eff_now < 0 and f < owner_now -%}RESERVE_UNREADABLE", "{%- elif eff_now < 0 and f < owner_now and not (cf is boolean and cf) -%}RESERVE_UNREADABLE"),
     ("hygiene: an address appears in a comment", "# NOT INSTALLED, NOT LIVE-PROVEN.", "# 198.51.100.7 NOT INSTALLED, NOT LIVE-PROVEN."),
 ]
+# --- the first-run guard (owner decision of 29 Nov 2026): its mutants. An entry whose old and new are TUPLES replaces each anchor, in order (each anchor must be unique). -----------------------------------------------------
+_FLAG_ON = "is_state('input_boolean.ecco_defaults_initialized', 'on')"
+_RES_LINE = "            {%- elif eff_now < 0 and f < owner_now -%}RESERVE_UNREADABLE\n"
+_CONF_LINE = "            {%- elif eff_now >= 0 and (f < owner_now or f < eff_now) and not (cf is boolean and cf) -%}CONFIRM_NEEDED\n"
+_WAIT_LINE = "      - wait_template: \"{{ states('input_number.ecco_minimum_reserve_soc') | float(-1) == want }}\"\n"
+_NOTE_IF = "              - if:\n                  - condition: template\n                    value_template: \"{{ code | string | trim != 'CONFIRM_NEEDED' }}\"\n"
+_PEND_TEXT = ("REFUSED DEFAULTS_PENDING {{ stamp }} - the first-run defaults are still pending (ECCO Defaults Initialized is not on), "
+              "so the first-run seed would put its starting value over your reserve at the next start; nothing was written")
+_PEND_LINE = "                    {%- elif c == 'DEFAULTS_PENDING' -%}" + _PEND_TEXT + "\n"
+_POST_WRITE = ("      - if:\n          - condition: template\n            value_template: \"{{ not " + _FLAG_ON + " }}\"\n        then:\n"
+               "          - action: input_text.set_value\n            target:\n              entity_id: input_text.ecco_reserve_set_result\n            data:\n"
+               "              value: \"" + _PEND_TEXT + "\"\n          - stop: \"pending\"\n")
+_REFUSAL_WRITE = ("              - if:\n                  - condition: template\n                    value_template: \"{{ code | string | trim == 'DEFAULTS_PENDING' }}\"\n                then:\n"
+                  "                  - action: input_number.set_value\n                    continue_on_error: true\n                    target:\n                      entity_id: input_number.ecco_minimum_reserve_soc\n"
+                  "                    data:\n                      value: \"{{ want }}\"\n")
+_REFUSAL_FLAG = ("              - if:\n                  - condition: template\n                    value_template: \"{{ code | string | trim == 'DEFAULTS_PENDING' }}\"\n                then:\n"
+                 "                  - action: input_boolean.turn_on\n                    target:\n                      entity_id: input_boolean.ecco_defaults_initialized\n")
+
+
+def _guard_line(cond: str) -> str:
+    return "            {%- elif " + cond + " -%}DEFAULTS_PENDING\n"
+
+
+MUTANTS += [
+    ("guard: the guard is removed", GUARD_LINE, ""),
+    ("guard: only off refuses (unknown, unavailable and a missing flag go on)", GUARD_LINE, _guard_line("is_state('input_boolean.ecco_defaults_initialized', 'off')")),
+    ("guard: unknown and a missing flag go on", GUARD_LINE, _guard_line("states('input_boolean.ecco_defaults_initialized') in ['off', 'unavailable']")),
+    ("guard: unavailable goes on", GUARD_LINE, _guard_line("states('input_boolean.ecco_defaults_initialized') in ['off', 'unknown']")),
+    ("guard: it refuses when the flag is on (inverted)", GUARD_LINE, _guard_line(_FLAG_ON)),
+    ("guard: it reads another input_boolean", GUARD_LINE, GUARD_LINE.replace(FLAG, DECOY)),
+    ("guard: it reads a flag that does not exist", GUARD_LINE, GUARD_LINE.replace("ecco_defaults_initialized", "ecco_defaults_initialised")),
+    ("guard: judged before the value checks", (GUARD_LINE, "{%- if f is none or f != f -%}NOT_A_NUMBER"),
+     ("", "{%- if not " + _FLAG_ON + " -%}DEFAULTS_PENDING\n            {%- elif f is none or f != f -%}NOT_A_NUMBER")),
+    ("guard: judged before HELPER_UNREADABLE", HELPER_LINE + GUARD_LINE, GUARD_LINE + HELPER_LINE),
+    ("guard: judged after NO CHANGE", GUARD_LINE + SAME_LINE, SAME_LINE + GUARD_LINE),
+    ("guard: judged after the confirmation", GUARD_LINE + SAME_LINE + _RES_LINE + _CONF_LINE, SAME_LINE + _RES_LINE + _CONF_LINE + GUARD_LINE),
+    ("guard: placed after the write", (GUARD_LINE, _WAIT_LINE), ("", _POST_WRITE + _WAIT_LINE)),
+    ("guard: the refusal still writes the helper", _NOTE_IF, _REFUSAL_WRITE + _NOTE_IF),
+    ("guard: the refusal turns the flag on", _NOTE_IF, _REFUSAL_FLAG + _NOTE_IF),
+    ("guard: a success turns the flag on", "              - action: persistent_notification.dismiss",
+     "              - action: input_boolean.turn_on\n                target:\n                  entity_id: input_boolean.ecco_defaults_initialized\n              - action: persistent_notification.dismiss"),
+    ("guard: the text no longer says what is pending", "the first-run defaults are still pending (ECCO Defaults Initialized is not on), so ", ""),
+    ("guard: the text no longer says what the seed would do", "so the first-run seed would put its starting value over your reserve at the next start; ", ""),
+    ("guard: the pending refusal has no text of its own (it falls to the confirmation text)", _PEND_LINE, ""),
+    ("guard: the pending refusal raises no notification", "!= 'CONFIRM_NEEDED' }}\"", "not in ['CONFIRM_NEEDED', 'DEFAULTS_PENDING'] }}\""),
+    ("guard: the code in the text is misspelled", "REFUSED DEFAULTS_PENDING {{ stamp }}", "REFUSED DEFAULT_PENDING {{ stamp }}"),
+]
 total = len(MUTANTS)
 killed = 0
 survivors: list = []
 prefer: dict = {}
+guard_texts: dict = {}
 for entry in MUTANTS:
     label, old, new = entry[:3]
     nth = entry[3] if len(entry) > 3 else None
-    if (nth is None and PKG_TEXT.count(old) != 1) or (nth is not None and PKG_TEXT.count(old) <= nth):
-        check(f"mutant anchor is unique: {label}", False, f"{PKG_TEXT.count(old)}x")
+    olds = old if isinstance(old, tuple) else (old,)
+    news = new if isinstance(new, tuple) else (new,)
+    if (nth is None and any(PKG_TEXT.count(o) != 1 for o in olds)) or (nth is not None and PKG_TEXT.count(old) <= nth):
+        check(f"mutant anchor is unique: {label}", False, f"{[PKG_TEXT.count(o) for o in olds]}x")
         continue
     if nth is None:
-        mutated = PKG_TEXT.replace(old, new, 1)
+        mutated = PKG_TEXT
+        for o, n in zip(olds, news):
+            mutated = mutated.replace(o, n, 1)
     else:
         parts = PKG_TEXT.split(old)
         mutated = old.join(parts[:nth + 1]) + new + old.join(parts[nth + 1:])
+    if label.startswith("guard:"):
+        guard_texts[label] = mutated
     family = label.split(":", 1)[0]
     info: dict = {}
     found = battery(mutated, kill=True, prefer=prefer.get(family), info=info)
@@ -803,6 +1085,11 @@ _new = len([m for m in MUTANTS if m[0].startswith("new ")])
 check(f"{total} mutants, {_new} of them new for F7, F8 and F9 (the range and whole-percent rules, the helper's own range, the number test, the unreadable inputs, the lowering rule, the confirmation and its two texts, "
       "the WRITING text, the write and its read-back, the NO CHANGE compare, the stops, the notification, the texts, the targets, the vocabulary and the words): all caught",
       killed == total and total >= 55 and _new >= 15, f"{killed}/{total} {survivors[:3]}")
+_alone = [lbl for lbl, txt in guard_texts.items() if not (sc_defaults(txt) or sc_seed(txt))]
+check(f"{len(guard_texts)} of those mutants are of the first-run guard (removed, accepting unknown or unavailable or a missing flag, inverted, on another entity, on a flag that does not exist, judged before the value checks, before "
+      "HELPER_UNREADABLE, after NO CHANGE, after the confirmation or after the write, a refusal that still writes the helper or the flag, a success that writes the flag, a text that no longer says what is pending or "
+      "what the seed would do, no text of its own, no notification, a misspelled code) and each is caught by the cases of [4d] and [4e] ALONE, not only by the static rules",
+      len(guard_texts) >= 20 and not _alone, str(_alone[:3]))
 _harmless = PKG_TEXT.replace("# WHY. The owner's reserve", "# WHY, restated. The owner's reserve")
 check("a harmless rewrite (a comment) survives the battery, and a rewrite of a rule does not", _harmless != PKG_TEXT and battery(_harmless, kill=True) == []
       and battery(PKG_TEXT.replace("f > hi -%}OUT_OF_RANGE", "f > hi + 8000 -%}OUT_OF_RANGE"), kill=True) != [])

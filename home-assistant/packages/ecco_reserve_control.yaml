@@ -26,6 +26,12 @@
 # ecco_pro.yaml and this script, file and key); without that commit the suite fails on this package, and that commit must not be merged without the owner's approval. Nothing else
 # in that suite conflicts.
 #
+# OWNER DECISION OF 29 NOV 2026 (second writer): the second named writer is approved as CODE only; no live reserve change is authorised by it. The condition is that the seed and this script cannot
+# conflict or unexpectedly overwrite one another. The facts (each is pinned in test_ecco_reserve_default.py and in test_ecco_reserve_control.py): the seed (ecco_phase3a_initialize_defaults in ecco_pro.yaml) runs
+# only at the Home Assistant start event, only while input_boolean.ecco_defaults_initialized (the first-run flag) reads off, sets the reserve to its starting value (the helper has no initial value, so Home
+# Assistant restores the owner's value across restarts) and as its LAST action turns the flag on; it is the only automation that writes the reserve. This script never writes the flag. The one gap was a value
+# written while the flag is off (a fresh install, or the flag was lost or turned off): the seed would overwrite it at the next start. It is closed by the refusal DEFAULTS_PENDING (see THE FIRST-RUN FLAG).
+#
 # THE RULES (every refusal writes nothing but the result text; each has a stable code)
 #   NOT_A_NUMBER        the value is missing, empty, a boolean, text that is not a number, nan, or anything that is not a single number
 #   OUT_OF_RANGE        below 0 or above 80, or outside the reserve helper's OWN minimum and maximum (its state attributes min and max: a helper whose range was narrowed
@@ -33,7 +39,11 @@
 #   NOT_WHOLE           not a whole percent (5.5)
 #   HELPER_UNREADABLE   input_number.ecco_minimum_reserve_soc is missing, unavailable, unknown or not a number from 0 to 100, or its min or max attribute cannot be read: the script
 #                       cannot tell a raise from a lowering (or cannot know the range it must keep to)
-#   RESERVE_UNREADABLE  sensor.ecco_plan_effective_reserve cannot be read (the plan package is not installed, or no reserve is known) and the request would LOWER the owner's
+#   DEFAULTS_PENDING    input_boolean.ecco_defaults_initialized (the first-run flag of ecco_pro.yaml) does not read on: it is off, unknown, unavailable or missing. The first-run seed has not finished
+#                       (a fresh install, or the flag was lost or turned off) and would put its starting value over the owner's reserve at the next start, so a value written now would not last.
+#                       Judged after HELPER_UNREADABLE and before NO CHANGE and the confirmation, so a request that is itself bad is refused for its own reason first (NOT_A_NUMBER, OUT_OF_RANGE,
+#                       NOT_WHOLE, HELPER_UNREADABLE, in that order), and a good request is refused for this reason before it is compared with the owner's reserve (the same value included).
+#   RESERVE_UNREADABLE sensor.ecco_plan_effective_reserve cannot be read (the plan package is not installed, or no reserve is known) and the request would LOWER the owner's
 #                       reserve: it never lowers on an unreadable reserve, whatever confirm says. A raise and a value equal to the owner's reserve do not need the plan's reserve and go on.
 #   CONFIRM_NEEDED      the value is below the reserve the plan uses now (the effective reserve) OR below the owner's own current reserve, and confirm is not the boolean true.
 #                       Two different cases ask, and the text says which: (a) a real lowering of the owner's reserve (value below the owner's own: "your reserve 5 -> 3 is a
@@ -47,6 +57,13 @@
 # running, changing the OWNER's reserve to a value below it needs confirm (a raise that stays below it asks too) and does NOT lower the effective reserve, and the
 # result text says so: the plan keeps using the larger value until the power cut reserve ends. The script never pretends otherwise: an OK text for a raise never calls it a lowering.
 #
+# THE FIRST-RUN FLAG. The script READS input_boolean.ecco_defaults_initialized once, when it judges the request (is_state ... 'on'); it never writes it, never targets it with a service call and never
+# reads another entity in its place. Only the exact state on lets a request go on: off, unknown, unavailable and a missing entity all refuse with DEFAULTS_PENDING (the result text reads "REFUSED
+# DEFAULTS_PENDING <stamp> - the first-run defaults are still pending ... the first-run seed would put its starting value over your reserve at the next start; nothing was written"), one persistent
+# notification like the other refusals, no helper write. REMAINING BY-DESIGN CASE, stated plainly: if an administrator turns the flag off ON PURPOSE to re-run the defaults, the seed sets ALL its
+# starting values again (the reserve included) at the next Home Assistant start, which is what the flag is for, and this script refuses while the flag is off. The script cannot prevent that and does not try
+# to: the flag is the administrator's switch for it. A flag turned off in the few milliseconds between the judgement and the write is the same case.
+#
 # THE WRITE. Before the one write the result text is set to "WRITING <stamp> - writing <value> percent ..." so that any end of the run before the final text leaves a stamped text
 # that is NOT an OK (an earlier OK can never stay up as if it were this request's result). After the write the helper is read back (for up to 5 s) and the result is OK only when it
 # reads exactly the requested value; otherwise the result is FAILED WRITE_NOT_CONFIRMED with a notification, nothing is retried and nothing is written to compensate. A write that
@@ -58,8 +75,8 @@
 #
 # HARD RULES (each is a static check in home-assistant/tests/test_ecco_reserve_control.py).
 #   - The write vocabulary above is the whole of it (the result text is written twice per accepted request: WRITING, then the result). No template entity, no automation, no trigger in this file.
-#   - It reads no forecast, no Solcast and no Intelligence entity, and no dongle or inverter entity: only the owner's reserve helper and the plan's effective
-#     reserve sensor.
+#   - It reads no forecast, no Solcast and no Intelligence entity, and no dongle or inverter entity: only the owner's reserve helper, the plan's effective
+#     reserve sensor and the first-run flag (read only: it is never written).
 #   - Every template is total: any value, of any type, ends in a result text and never in a template error. The result text is always shorter than the helper's 255 characters.
 #
 # LIMITS, stated plainly.
@@ -76,7 +93,7 @@
 # count needs the row-counting tools extended with these entity ids.
 #
 # INSTALL. One file copy to /config/packages/ecco_reserve_control.yaml, a configuration check, then reload two domains in Developer tools, YAML: Input texts and
-# Scripts (never "reload all"; never while the script runs). No restart. It needs ecco_pro.yaml (the reserve helper) and ecco_plan_helpers.yaml (the effective
+# Scripts (never "reload all"; never while the script runs). No restart. It needs ecco_pro.yaml (the reserve helper and the first-run flag) and ecco_plan_helpers.yaml (the effective
 # reserve sensor) installed. Remove: delete the file and reload the same two. Nothing here is meant to be exposed to a voice assistant.
 
 input_text:
@@ -90,7 +107,8 @@ script:
     description: >-
       Sets the owner's battery reserve (input_number.ecco_minimum_reserve_soc) to a whole percent from 0 to 80, after checking it. A value below the reserve the plan
       uses now, or below your own current reserve, is refused unless confirm is true (a raise of your own reserve that stays below the plan's reserve while a Prepare for power cut
-      reserve runs asks too; a raise to or above the plan's reserve does not). It reads the helper back and writes the result in input_text.ecco_reserve_set_result. It never writes
+      reserve runs asks too; a raise to or above the plan's reserve does not). It refuses while the ECCO first-run flag does not read on (the first-run seed would put its starting value
+      over the reserve at the next start). It reads the helper back and writes the result in input_text.ecco_reserve_set_result. It never writes
       an inverter, dongle, TOU, number, switch or button entity.
     mode: single
     fields:
@@ -127,6 +145,7 @@ script:
             {%- elif f < lo or f > hi -%}OUT_OF_RANGE
             {%- elif f != (f | round(0)) -%}NOT_WHOLE
             {%- elif owner_now < 0 or hmin < 0 or hmax < 0 -%}HELPER_UNREADABLE
+            {%- elif not is_state('input_boolean.ecco_defaults_initialized', 'on') -%}DEFAULTS_PENDING
             {%- elif f == owner_now -%}
             {%- elif eff_now < 0 and f < owner_now -%}RESERVE_UNREADABLE
             {%- elif eff_now >= 0 and (f < owner_now or f < eff_now) and not (cf is boolean and cf) -%}CONFIRM_NEEDED
@@ -148,6 +167,7 @@ script:
                     {%- elif c == 'OUT_OF_RANGE' -%}REFUSED OUT_OF_RANGE {{ stamp }} - the value must be from {{ lo | int }} to {{ hi | int }} percent; nothing was written
                     {%- elif c == 'NOT_WHOLE' -%}REFUSED NOT_WHOLE {{ stamp }} - the value must be a whole percent; nothing was written
                     {%- elif c == 'HELPER_UNREADABLE' -%}REFUSED HELPER_UNREADABLE {{ stamp }} - your reserve helper (or its range) cannot be read, so a change cannot be judged; nothing was written
+                    {%- elif c == 'DEFAULTS_PENDING' -%}REFUSED DEFAULTS_PENDING {{ stamp }} - the first-run defaults are still pending (ECCO Defaults Initialized is not on), so the first-run seed would put its starting value over your reserve at the next start; nothing was written
                     {%- elif c == 'RESERVE_UNREADABLE' -%}REFUSED RESERVE_UNREADABLE {{ stamp }} - the plan reserve cannot be read, so a lowering cannot be judged; nothing was written
                     {%- elif want < owner_now -%}REFUSED CONFIRM_NEEDED {{ stamp }} - your reserve {{ owner_now | int }} -> {{ want }} is a lowering{{ ('; the plan keeps ' ~ (eff_now | int) ~ ' until the power-cut reserve ends') if eff_now > owner_now else '' }}; nothing was written; call again with confirm true to lower it
                     {%- else -%}REFUSED CONFIRM_NEEDED {{ stamp }} - your reserve {{ owner_now | int }} -> {{ want }} is below the effective reserve {{ eff_now | int }}: nothing was written; call again with confirm true to set your own reserve to {{ want }} (the plan keeps {{ eff_now | int }} until the power-cut reserve ends)
