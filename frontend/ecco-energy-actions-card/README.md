@@ -246,6 +246,24 @@ limitation stay visible; because Start and Cancel work there, the "Status only" 
 limits fold, by a note about the list of records alone (shown only when a record exists). Without the plan helpers the read-only section keeps
 its former markup, and with `show_plan` off the card renders exactly as before.
 
+**Reserve panel (opt-in; offline, nothing installed).** With `plan.reserve_panel: true` (and `show_plan: true`) the Plan section also shows your reserve, the
+reserve ECCO's plan uses, and what the inverter's floor registers read: the reserve floor read-back (MATCH, BELOW, ABOVE, PENDING or UNREADABLE, each in words, with
+its reason and its warning sensor). `plan.reserve` must be `input_number.ecco_minimum_reserve_soc`, the helper the reserve script writes. A register is not
+behaviour: the panel never says that the inverter keeps your reserve, and while the registers read below it the panel says that your reserve is a setting inside
+ECCO and the inverter has not been set to it. One number field and one button change your reserve. They call `script.turn_on` on the guarded reserve set script
+(`home-assistant/packages/ecco_reserve_control.yaml`) and on nothing else: `src/plan/reserveActions.ts` is the closed list, the card drops any other call, and the
+plan allow-list above refuses this one. A raise is one press. A lowering (below your reserve, or below the reserve the plan uses now) needs a second, separate Confirm
+after the card says what changes; the first press sends nothing. The script checks again, writes only the reserve helper and leaves a result text; the card shows that
+text verbatim, and says "Confirmed" only when your reserve reads the requested value afterwards. The control is switched off, with the reason, when the script, your
+reserve or its range, the script's result text, or the floor read-back (both sensors, and they must agree) cannot be read. Absent, `false` or any other value of
+`reserve_panel`: the card renders exactly as before (pinned by the golden renders and by a test that takes the panel's text out of the section).
+
+```yaml
+plan:
+  reserve: input_number.ecco_minimum_reserve_soc
+  reserve_panel: true                   # optional, default off
+```
+
 **Guarded manual Dump to Grid start.** Set `dump_to_grid.guarded_start: script.ecco_dump_to_grid_start_guarded`
 (`home-assistant/packages/ecco_dump_to_grid_guarded_start.yaml`) and the Start button calls ONLY that script, which refuses while an override
 holds export or the staged Stop SOC is below the effective reserve, and otherwise presses the same start button itself. A `guarded_start`

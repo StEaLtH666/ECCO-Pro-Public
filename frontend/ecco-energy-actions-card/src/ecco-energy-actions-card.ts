@@ -61,6 +61,9 @@ import { planStyles, renderPlanSection } from "./plan/view.ts";
 import { controlStyles, renderPlanControls } from "./plan/controls.ts";
 import { guardedDumpStartCall, isPlanServiceCall } from "./plan/planActions.ts";
 import type { PlanServiceCall } from "./plan/planActions.ts";
+import { isReserveServiceCall } from "./plan/reserveActions.ts";
+import type { ReserveServiceCall } from "./plan/reserveActions.ts";
+import { newReserveCell, renderReservePanel } from "./plan/reservePanel.ts";
 
 // Minimal shape of the pieces of `hass` this card actually reads/calls -
 // same pattern as the sibling ecco-energy-flow-card, avoiding a dependency
@@ -105,6 +108,9 @@ export class EccoEnergyActionsCard extends LitElement {
   @state() private _mode: "now" | "later" = "now";
   /** `layout: tabbed` only - the visible track. null until willUpdate() picks it once from both tracks' states (see trackSelection.ts); after that only a tab click changes it. */
   @state() private _track: Track | null = null;
+
+  /** The reserve panel's page state (what was typed, the lowering text shown, the last request sent). Plain data; the panel asks for a redraw itself. */
+  private _reserveCell = newReserveCell();
 
   private _confirmTimer?: ReturnType<typeof setTimeout>;
   private _confirmDumpTimer?: ReturnType<typeof setTimeout>;
@@ -436,12 +442,24 @@ export class EccoEnergyActionsCard extends LitElement {
    * (src/plan/planActions.ts, checked again in _callPlanService). See src/plan/.
    */
   private _renderPlan() {
-    return renderPlanSection(this._config, this.hass?.states, undefined, renderPlanControls((call) => this._callPlanService(call)));
+    return renderPlanSection(
+      this._config,
+      this.hass?.states,
+      undefined,
+      renderPlanControls((call) => this._callPlanService(call)),
+      renderReservePanel((call) => this._callReserveService(call), () => this.requestUpdate(), this._reserveCell),
+    );
   }
 
   /** The only way the plan section reaches Home Assistant: a call that is not exactly one of the guarded scripts is dropped. */
   private _callPlanService(call: PlanServiceCall): void {
     if (!isPlanServiceCall(call, this._config?.dump_to_grid?.guarded_start)) return;
+    this._callService(call.domain, call.service, call.data as Record<string, unknown>);
+  }
+
+  /** The only way the reserve panel (`plan.reserve_panel`) reaches Home Assistant: a call that is not exactly the one guarded reserve script call is dropped. */
+  private _callReserveService(call: ReserveServiceCall): void {
+    if (!isReserveServiceCall(call)) return;
     this._callService(call.domain, call.service, call.data as Record<string, unknown>);
   }
 

@@ -375,3 +375,14 @@ The rebuilt bundle and the entry are ONE commit: dropping both returns to the bu
 (the card corrections) or an older entry changes, the bundle is rebuilt from the new sources, the pairs and the bundle checkpoint are regenerated and
 `epc4` is sealed again (its parent link changed); nothing else moves.
 
+
+## What rpn1 changed
+
+`rpn1` (`registry/tests/_rpn1_scope.py`) declares the Energy Actions card's reserve panel (stacked on the reserve control script, `rrs1`; its parent). Frozen edits (PEX): the card's
+`README.md` (one added paragraph), `src/config.ts` (one optional setting, `plan.reserve_panel`), `src/ecco-energy-actions-card.ts` (the panel's renderer and its one guarded sender, the
+page state the card holds) and the rebuilt `dist/ecco-energy-actions-card.js` (the panel; the pairs run from the bundle `epc4` declares). ADDED: the panel's three sources under
+`src/plan/` (`reserveActions.ts`, `reserveModel.ts`, `reservePanel.ts`), its two suites and two support files, and the scope module. Nothing chain-pinned is edited, and no
+Home Assistant package, firmware, deployment, registry data, Intelligence or ecco_core byte changes. The new card files are declared ADDED so the card-folder pins (FB-B3, lic0) read
+them as not part of the pub0-era folder. With `plan.reserve_panel` absent the card renders exactly as before (golden renders, and a parity run of the new sources against the live
+bundle's sources over the card's fixtures); the panel calls one script and the plan call allow-list still refuses it. The one pin that changes is not in the chain: the caller allow-list
+of `home-assistant/tests/test_ecco_reserve_control.py` section [7] goes from EMPTY to exactly `src/plan/reserveActions.ts` (a deliberate, owner-visible change).

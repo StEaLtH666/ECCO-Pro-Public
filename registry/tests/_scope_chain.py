@@ -141,6 +141,7 @@ import _ptt1_scope as _ptt1  # noqa: E402
 import _pub0_scope as _pub0  # noqa: E402
 import _rrb1_scope as _rrb1  # noqa: E402
 import _rrs1_scope as _rrs1  # noqa: E402
+import _rpn1_scope as _rpn1  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _tag_inventory as _tags  # noqa: E402
@@ -1557,7 +1558,29 @@ RRS1 = Entry(
          "the owner's own, a stamped WRITING text before the write and a read-back after it; a second writer of the helper, so the pinned one-writer suite needs the owner's decision (a separate commit); "
          "ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, no inverter or dongle write",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, RRB1, RRS1)
+# rpn1 (the Energy Actions card's reserve panel: your reserve, the reserve ECCO's plan uses and what the inverter's floor registers read, with ONE guarded control that asks the reserve set script to change
+# your reserve; offline, nothing installed; _rpn1_scope.py): made on rrs1 (the reserve set script), so its parent is rrs1; when another entry merges first this entry's fingerprint must be sealed again
+# (registry/tests/_pex.py `sealed`, the tool reseal.py of the merge sequence). FOUR FROZEN edits (PEX): the card README.md, src/config.ts, src/ecco-energy-actions-card.ts and the rebuilt bundle (its pairs run from the
+# bundle epc4 declares). ADDED: the panel's three sources, two suites, two support files and the scope module (declared so the card-folder pins do not read them as pub0-era files). ZERO chain-pinned edit, ZERO
+# firmware, Home Assistant package, deployment, registry data, Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation; no write of any kind except that the one new control can ask the guarded reserve script
+# (a closed allow-list of exactly one call) to write the owner's reserve helper, which the script and the reserve default suite already own and pin.
+RPN1 = Entry(
+    id="rpn1", pr="RPN1", commit="unmerged",
+    added_files=_rpn1.ADDED_FILES,
+    frozen_reverts=dict(_rpn1.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of each file after rpn1; as of pub0 each is its pub0 state (manifest result / enrolled hash)
+        _rpn1.README_REL: "103b503dded19f82a5e3fe4bf181ecad8f03f0886f1ac4bb4539c566e3f44cda",
+        _rpn1.CONFIG_REL: "b69b5024e48b6e1ef01e72d6150ebf5c3737db87105209043e932a1d9e73dfe1",
+        _rpn1.SRC_REL: "b75dcf4eb3301567caf6410687dd038e181228d5f9b443fbb642bcf1b9711e40",
+        _rpn1.DIST_REL: "9803c096f693016c6c6b8fffa0a2fb875cfe498d878ae6650e1fd96b29887654",
+    },
+    # _pex.fingerprint(RPN1): hashes its parent rrs1's fingerprint and every declaration above
+    fingerprint="631233d7caf68619a036d380f0fb2524b1b3bca4902d623f3be7331e68445094",
+    note="the Energy Actions card's reserve panel, opt-in (plan.reserve_panel): your reserve, the reserve the plan uses and what the inverter's floor registers read, in words that never say the inverter keeps the reserve, "
+         "and one control that calls ONLY the guarded reserve set script (a closed allow-list of one call; the plan allow-list refuses it); a lowering needs a second, separate Confirm; the control is off, with the reason, "
+         "when the script, your reserve or its range, the result text or the read-back cannot be read; ZERO firmware, Home Assistant package, deployment, registry data, Intelligence or ecco_core change, ZERO Modbus operation",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, RRB1, RRS1, RPN1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

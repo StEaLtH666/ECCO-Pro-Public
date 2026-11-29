@@ -166,6 +166,12 @@ export interface PlanConfig {
   control_lock?: string;
   /** Overrides for the Intelligence advice entity ids (default: the contract's generic ids). */
   advice?: Partial<Record<"status" | "charge_target" | "export_event" | "pv_tomorrow" | "fresh" | "paused", string>>;
+  /**
+   * Default false. When exactly `true` (and `show_plan` is true) the plan section also shows the reserve panel: your reserve, the reserve ECCO's plan uses,
+   * what the inverter's floor registers read, and one control that asks the guarded reserve script to change your reserve. `reserve` above must then be
+   * the owner's reserve helper that script writes. The panel calls ONLY that script. Absent, false or any other value: the card renders exactly as before.
+   */
+  reserve_panel?: boolean;
 }
 
 export interface EccoEnergyActionsCardConfig {
