@@ -231,14 +231,17 @@ GATE_READS = {G.TL, G.TS, G.TEL, G.CFG, G.POLL, G.FP_ACTIVE, G.FP_OP, G.FP_SNAP,
 # NOT ALLOWED proposal state) and the control state read model (both gates: its start_allowed and blocked_by). Why: the read model and the proposal must say whether a start is allowed, and
 # the only fact that says so is the gate; a copy of its rules would be a second start verdict. Every other package still fails: a package that is not listed and mentions a gate fails the check below
 # (a COMMENT naming an id counts as a read), a listed one may mention only the ids it is listed with (written whole, with their domain), and the list itself is pinned by an independent second copy:
-# widening it again needs two deliberate edits, and a reviewer sees both. S-C1 (the guarded Dump start) will add itself to this list in its own commit.
+# widening it again needs two deliberate edits, and a reviewer sees both. S-C1 (the guarded Dump start) HAS ADDED ITSELF to this list, in its own commit and by name, deliberately (owner requirement R-D11): the
+# guarded Dump start may read the EXPORT gate only, because it is the first start path bound to the gate (its first check; it refuses when the gate is off or unreadable). It may not read the charge gate.
 GATE_READERS = {
     "ecco_export_coordinator.yaml": frozenset({G.EXPORT_GATE}),
     "ecco_control_state.yaml": frozenset({G.CHARGE_GATE, G.EXPORT_GATE}),
+    "ecco_dump_to_grid_guarded_start.yaml": frozenset({G.EXPORT_GATE}),
 }
 PINNED_GATE_READERS = {
     "ecco_export_coordinator.yaml": ("binary_sensor.ecco_export_start_allowed",),
     "ecco_control_state.yaml": ("binary_sensor.ecco_charge_start_allowed", "binary_sensor.ecco_export_start_allowed"),
+    "ecco_dump_to_grid_guarded_start.yaml": ("binary_sensor.ecco_export_start_allowed",),
 }
 GATE_WORDS = ("ecco_charge_start_allowed", "ecco_export_start_allowed")
 GATE_MENTION_RE = re.compile(r"(?<![A-Za-z0-9_.])((?:binary_)?sensor\.ecco_(?:charge|export)_start_allowed)")
@@ -2747,13 +2750,19 @@ check("the full battery holds on the packages as written, and a harmless rewrite
 # a widened, emptied or shortened list all fail it, and so does a package that names a gate id in a comment, without its domain, or for the other function than its list entry allows.
 _cs_like = "# reads binary_sensor.ecco_charge_start_allowed and binary_sensor.ecco_export_start_allowed (the control state read model)\n"
 _ec_like = "# reads binary_sensor.ecco_export_start_allowed (the export coordinator)\n"
+_dg_like = "# reads binary_sensor.ecco_export_start_allowed (the guarded Dump start)\n"
 _gate_readers_world = {n: p.read_text(encoding="utf-8") for n, p in OTHER_PKGS.items()}
 _gate_readers_world.update({"ecco_control_state.yaml": _cs_like, "ecco_export_coordinator.yaml": _ec_like})
 GATE_READER_MUTANTS = [
     ("a third package reads the export gate", {**_gate_readers_world, "ecco_third.yaml": "state: \"{{ is_state('binary_sensor.ecco_export_start_allowed', 'on') }}\"\n"}, GATE_READERS),
     ("a third package reads the charge gate", {**_gate_readers_world, "ecco_third.yaml": "state: \"{{ is_state('binary_sensor.ecco_charge_start_allowed', 'on') }}\"\n"}, GATE_READERS),
     ("a third package only names a gate in a comment", {**_gate_readers_world, "ecco_third.yaml": "# see ecco_export_start_allowed\n"}, GATE_READERS),
-    ("the guarded Dump start reads the gate before S-C1 lists it", {**_gate_readers_world, "ecco_dump_to_grid_guarded_start.yaml": "{{ is_state('binary_sensor.ecco_export_start_allowed', 'on') }}\n"}, GATE_READERS),
+    ("the list drops the guarded Dump start (it reads the gate: the old 'before S-C1 lists it' case)", {**_gate_readers_world, "ecco_dump_to_grid_guarded_start.yaml": "{{ is_state('binary_sensor.ecco_export_start_allowed', 'on') }}\n"},
+     {k: v for k, v in GATE_READERS.items() if k != "ecco_dump_to_grid_guarded_start.yaml"}),
+    ("the guarded Dump start also reads the charge gate", {**_gate_readers_world, "ecco_dump_to_grid_guarded_start.yaml": _dg_like + "# binary_sensor.ecco_charge_start_allowed\n"}, GATE_READERS),
+    ("the guarded Dump start names the export gate without its domain", {**_gate_readers_world, "ecco_dump_to_grid_guarded_start.yaml": _dg_like + "# the ecco_export_start_allowed gate\n"}, GATE_READERS),
+    ("the list gives the guarded Dump start both gates", _gate_readers_world, {**GATE_READERS, "ecco_dump_to_grid_guarded_start.yaml": frozenset({G.CHARGE_GATE, G.EXPORT_GATE})}),
+    ("the list gives the guarded Dump start no gate", {**_gate_readers_world, "ecco_dump_to_grid_guarded_start.yaml": _dg_like}, {**GATE_READERS, "ecco_dump_to_grid_guarded_start.yaml": frozenset()}),
     ("the export coordinator also reads the charge gate", {**_gate_readers_world, "ecco_export_coordinator.yaml": _ec_like + "# binary_sensor.ecco_charge_start_allowed\n"}, GATE_READERS),
     ("the control state package names a gate without its domain", {**_gate_readers_world, "ecco_control_state.yaml": _cs_like + "# ecco_export_start_allowed\n"}, GATE_READERS),
     ("the export coordinator names the export gate without its domain", {**_gate_readers_world, "ecco_export_coordinator.yaml": _ec_like + "# the ecco_export_start_allowed gate\n"}, GATE_READERS),
@@ -2773,7 +2782,7 @@ for _label, _world, _allow in GATE_READER_MUTANTS:
         _gate_reader_survivors.append(_label)
         FAILURES.append(f"mutant survived: {_label}")
         print(f"  FAIL  mutant survived: {_label}")
-check(f"the gate READERS list is pinned: the two listed readers alone pass (the real packages too), and all {len(GATE_READER_MUTANTS)} mutants (a third reader, a reader that reads more than it is listed with, a widened, "
+check(f"the gate READERS list is pinned: the three listed readers alone pass (the real packages too, the guarded Dump start among them), and all {len(GATE_READER_MUTANTS)} mutants (a further reader, a reader that reads more than it is listed with, a widened, "
       "emptied or shortened list) are caught",
       gate_readers_problems(_gate_readers_world, GATE_READERS) + gate_readers_pin_problems(GATE_READERS) == [] and not _gate_reader_survivors, str(_gate_reader_survivors[:3]))
 
