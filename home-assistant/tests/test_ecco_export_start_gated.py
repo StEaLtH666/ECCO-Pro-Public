@@ -731,24 +731,35 @@ def flat(s: str) -> str:
 
 block = re.search(r"  # Export Start through the shared gate - esg1.*?\n\ndashboard:\n", MANIFEST_TEXT, re.S)
 bf = flat(block.group(0)) if block else ""
-check("the manifest carries the esg1 comment block (a change to the guarded start, GATE_BLOCKED first, the 60 s hold-off, CHARGE_NOT_CONFIRMED_OFF with the two readings, the gate is soft, one file and a script reload, "
-      "its needs, the owner's go, its proof card needs its own go, removal) and no stanza was added",
+check("the manifest carries the esg1 comment block (a change to the guarded start, GATE_BLOCKED first, the 60 s hold-off, CHARGE_NOT_CONFIRMED_OFF with the two readings, the unit of the battery power, the gate is soft, "
+      "one file and a script reload, its needs, the owner's go, its proof card needs its own go, removal) and no stanza was added",
       bool(block) and all(s in bf for s in ("NOT installed, NOT LIVE-PROVEN", "GATE_BLOCKED", "60 s after a Home Assistant start", "CHARGE_NOT_CONFIRMED_OFF", "TWO independent readings", "THE GATE IS SOFT",
-                                            "reload the scripts", "no restart", "ecco_start_gate.yaml", "R9", "the owner's go", "needs its own go", "Put the previous file back"))
+                                            "reload the scripts", "no restart", "ecco_start_gate.yaml", "R9", "the owner's go", "needs its own go", "Put the previous file back",
+                                            "unit_of_measurement must read exactly W", "is in another unit than W"))
       and MANIFEST_TEXT.count("source: home-assistant/packages/ecco_dump_to_grid_guarded_start.yaml") == 1, bf[:160])
 sec = README_TEXT.split("## Export Start through the shared gate", 1)[1].split("\n## ", 1)[0] if "## Export Start through the shared gate" in README_TEXT else ""
 sflat = flat(sec)
-check("the packages README has the section (the order of the checks and every code, the two independent readings and why they are independent, the unreadable status is never permission, what it does not "
-      "do, the pin that was widened, the tests, the install and that its proof card needs its own go, esg1, what is not established)",
+check("the packages README has the section (the order of the checks and every code, the two independent readings and why they are independent, the unit of the battery power, the unreadable status is never "
+      "permission, what it does not do, the pin that was widened, the tests, the install and that its proof card needs its own go, esg1, what is not established with the three limits the real-core lab measured: "
+      "the whole-second grid, the process time zone, the reload of the helpers; none of the wordings that lab contradicted)",
       all(s in sflat for s in ("`GATE_BLOCKED`", "`HA_START_UNKNOWN`", "`HA_START_HOLDOFF`", "`CHARGE_NOT_CONFIRMED_OFF`", "`FLAG_UNREADABLE`", "`FLAG_ON`", "`POWER_UNREADABLE`", "`POWER_STALE`",
                                "`POWER_CHARGING`", "Why they are independent", "An unreadable Free Power status is never permission to start exporting", "What it does not do", "D-PIN", "EXPORT gate only",
-                               "reload the scripts", "own go", "`esg1`", "NOT ESTABLISHED", "R-D11", "FIRST check")), str([s for s in ("Why they are independent", "`esg1`", "NOT ESTABLISHED") if s not in sflat]))
+                               "reload the scripts", "own go", "`esg1`", "NOT ESTABLISHED", "R-D11", "FIRST check",
+                               "`unit_of_measurement` attribute must read exactly `W`", "its unit reads kW, not W", "display unit of a power sensor", "whole-second grid", "time zone of the Home Assistant process",
+                               "leaves the capture known while the capture helper is unchanged", "CHANGES or RE-CREATES that helper", "about a second in the real-core lab"))
+      and not any(old in sflat for old in ("read as local time in Home Assistant's zone", "a naive local time is read as local time", "(the install of a package that carries one, such as the bypass detector, reloads them)",
+                                           "for a few milliseconds)", "Nothing here has run on a real Home Assistant, dongle or inverter. Recalled")),
+      str([s for s in ("Why they are independent", "`esg1`", "NOT ESTABLISHED", "whole-second grid", "its unit reads kW, not W") if s not in sflat]))
 bullet = next((ln for ln in CHANGELOG_TEXT.splitlines() if "Export Start through the shared gate" in ln), "")
-check("the CHANGELOG has the bullet (S-C1, R-D11, the gate first, the hold-off, the two independent readings, an unreadable status never permission, the widened pin, the suite, esg1, the install)",
-      all(s in bullet for s in ("S-C1", "R-D11", "GATE_BLOCKED", "HA_START_HOLDOFF", "CHARGE_NOT_CONFIRMED_OFF", "never permission", "D-PIN", "test_ecco_export_start_gated.py", "`esg1`", "owner's go")), bullet[:120])
+check("the CHANGELOG has the bullet (S-C1, R-D11, the gate first, the hold-off, the two independent readings, the unit of the battery power, an unreadable status never permission, the widened pin, the suite, "
+      "esg1, the install, the three limits the real-core lab measured)",
+      all(s in bullet for s in ("S-C1", "R-D11", "GATE_BLOCKED", "HA_START_HOLDOFF", "CHARGE_NOT_CONFIRMED_OFF", "never permission", "D-PIN", "test_ecco_export_start_gated.py", "`esg1`", "owner's go", "`unit_of_measurement` attribute reads exactly `W`", "whole-second grid",
+                                    "time zone of the Home Assistant process", "unless it changes or re-creates the capture helper")) and "for a few milliseconds at a start" not in bullet, bullet[:120])
 check("the package header says what S-C1 does, the order, why the two readings are independent, what it does not do and the install (the pinned limitation sentence and the first eight lines are untouched)",
       all(s in HEADER_FLAT for s in ("S-C1 OF THE SHARED CONTROL INTEGRATION", "R-D11", "GATE_BLOCKED", "HA_START_HOLDOFF", "CHARGE_NOT_CONFIRMED_OFF", "Why they are independent", "never permission to start exporting",
-                                     "WHAT IT DOES NOT DO", "script reload", "STATED LIMITATION (release gate RG-ST3)")) and GUARD_TEXT.count("installed in the same deployment, before the one full Home Assistant restart") == 1)
+                                     "WHAT IT DOES NOT DO", "script reload", "STATED LIMITATION (release gate RG-ST3)",
+                                     "unit_of_measurement attribute reads exactly W", "its unit reads kW, not W", "whole-second grid", "time zone of the Home Assistant PROCESS"))
+      and "a restored value for a few milliseconds at a start" not in HEADER_FLAT and GUARD_TEXT.count("installed in the same deployment, before the one full Home Assistant restart") == 1)
 import _scope_chain as _sc  # noqa: E402
 
 _ids = [e.id for e in _sc.POST_EXPORT_ENTRIES]

@@ -1606,11 +1606,11 @@ ESG1 = Entry(
     id="esg1", pr="ESG1", commit="unmerged",
     reverts=dict(_esg1.PINNED_REVERTERS),
     checkpoints={   # sha256 (LF) of the manifest after esg1
-        HA_MANIFEST: "e4224b8b081dbc7e2360d70677304680631891542069010345a7b7961f1d202e",
+        HA_MANIFEST: "8d76023dc76ce6dbd869f47004efa74c80b1342aa5753863bec002a1579395cd",
     },
     added_files=_esg1.ADDED_FILES,
     # _pex.fingerprint(ESG1): hashes its parent csm1's fingerprint and every declaration above
-    fingerprint="62175b32f503972a3ebb7dbe210ac231f39d424f236d0f31279bad4a82e55c9d",
+    fingerprint="c15ec6a1467cc50bcf7566ca2e24d74207cef5bc91e74d324a700f747d8c61ba",
     note="the guarded Dump to Grid start bound to the shared Export start gate (its first check, GATE_BLOCKED with the gate's own codes), a 60 s hold-off after a Home Assistant start and, before the press, an "
          "independent confirmation that charging is not active (the dongle's Free Power flags and a measured battery power, each refusing fail closed with its own reason: owner requirement R-D11); the gate is soft, "
          "the dongle's own Start button still bypasses it, the same one button press and no new service call; ZERO firmware, registry data, Intelligence or ecco_core change, no register operation",
