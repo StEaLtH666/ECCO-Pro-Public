@@ -28,6 +28,8 @@
 # its wait was already over and it ended at once; the telemetry change that followed found no lease flag reading on and started nothing: no notice, whatever the order of the drop.
 # A lease flag that is unavailable (or unknown) now keeps the wait open, so the alert gives the same answer in every order. The end of the wait is unchanged: telemetry not on and the
 # lease not reported over. A lone lease flag that stays unavailable while telemetry reads on therefore raises nothing: the dongle's telemetry is on.
+# One limit follows from it: the notice comes 5 minutes after the FIRST loss trigger of a run, and if a lease flag stays stuck unavailable or unknown while telemetry reads on, the wait holds
+# to that mark, so a short telemetry dip that spans it (for example off at 295 s and on again at 305 s) creates the notice during the dip and the clear automation dismisses it when telemetry returns.
 # Why 5 minutes: it is longer than the Dump's own fail-closed bound (90 s) and than the longest dip measured on a real Home Assistant core for template and
 # dongle reconnects (about 70 s), so a reconnect, a reload or a dongle reboot never raises it; and it is well inside the 15 minutes after which ESPHome restarts a dongle that has
 # no Home Assistant client (and the dongle's boot ends and restores an open lease), so the owner is told while there is still something to do. A Dump moves at most about
@@ -105,8 +107,9 @@ automation:
           {%- endif -%}
     actions:
       - variables:
-          # Which lease: the flag that was lost (the trigger knows it), or a flag that still reads on. A telemetry trigger can run after the lease flags have gone unavailable too
-          # (an ESPHome device's entities drop in no fixed order, and a run starts after the trigger): then no flag reads on and the notice says "Free Power or Dump to Grid".
+          # Which lease: the flag that was lost (the trigger knows it), or a flag that still reads on. On the real core a triggered run starts INLINE, at the state write and before the next
+          # entity of the dongle drops (MEASURED in a lab run, see the header), so a lease flag that read on when the conditions passed still reads on here and the notice names its family.
+          # The generic "Free Power or Dump to Grid" is only the fallback for a run that would start after the whole drop (the offline model's first start mode): no notice of the lab run of 29 Nov carried it.
           which: >-
             {%- set fpl = ['binary_sensor.ecco_clock_dongle_free_power_active', 'binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'binary_sensor.ecco_clock_dongle_free_power_snapshot_valid'] -%}
             {%- set dgl = ['binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'binary_sensor.ecco_clock_dongle_dump_to_grid_operation_in_progress', 'binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid'] -%}
