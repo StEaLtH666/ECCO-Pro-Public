@@ -403,9 +403,12 @@ print("")
 print("[6] the chain entry g1p1 and the README note")
 # ===========================================================================
 E = sc.CHAIN.entry("g1p1")
-check("g1p1 is the newest chain entry, after epc4, and edits only the firmware YAML (no frozen file, no other pinned artifact)",
-      sc.CHAIN.ids()[-1] == "g1p1" and sc.CHAIN.ids()[-2] == "epc4" and set(E.reverts) == {FIRMWARE_REL} and not E.frozen_reverts
-      and set(E.checkpoints) == {FIRMWARE_REL} and not E.frozen_checkpoints)
+check("g1p1 is the newest chain entry, after epc4; its chain-pinned edit is only the firmware YAML and its ONE frozen edit is the fbc3 "
+      "firmware-tree pin of test_failback_shadow_ha_contract.py (which must read the README without the note)",
+      sc.CHAIN.ids()[-1] == "g1p1" and sc.CHAIN.ids()[-2] == "epc4" and set(E.reverts) == {FIRMWARE_REL}
+      and set(E.checkpoints) == {FIRMWARE_REL} and set(E.frozen_reverts) == {_g1.SHADOW_CONTRACT_REL} == set(E.frozen_checkpoints)
+      and E.frozen_checkpoints[_g1.SHADOW_CONTRACT_REL] == _g1.sha((ROOT / _g1.SHADOW_CONTRACT_REL).read_text(encoding="utf-8"))
+      and _g1.pre_g1p1_shadow_contract.edits == ((_g1.SHADOW_CONTRACT_OLD, _g1.SHADOW_CONTRACT_NEW),))
 check("g1p1 declares exactly one new select and no other counted change, no op path, no include, no substitution, no banned token",
       dict(E.deltas) == {"selects": 1} and E.op_paths_changed == frozenset() and E.includes_added == () and not E.subst_added
       and not E.subst_changed and not E.subst_removed and E.banned_fw_added == 0 and not E.tags_declared)

@@ -26,6 +26,9 @@ status / NVS durable sites, zero durable tags, no script / global / interval / s
 include, no op path; ONE new select (the delta). The firmware area map (tools/firmware_areas.yaml) is not chain-pinned and carries one
 new run for the select (area free_power).
 
+ONE frozen edit (PEX, section 4): firmware/README.md gets one appended note (section 3, not chain-pinned), and the frozen pub0 suite
+test_failback_shadow_ha_contract.py, which hashes every tracked file under firmware/ as of fbc3, reads that README without the note.
+
 This module imports no other scope module and not _scope_chain (the chain imports it). No I/O.
 """
 
@@ -177,3 +180,40 @@ def pre_g1p1_readme(text: str) -> str:
     if text.count(README_NOTE) != 1 or not text.endswith(README_NOTE):
         raise AssertionError("g1p1 scope: the README note must be present exactly once, at the end of firmware/README.md")
     return text[:-len(README_NOTE)]
+
+
+# ---- 4. (PEX frozen edit) the fbc3 firmware-tree pin of test_failback_shadow_ha_contract.py ----------------------------------------------------
+# registry/tests/test_failback_shadow_ha_contract.py is a pub0 target (frozen). It hashes every git-tracked .h / .yaml / .md under firmware/ as of
+# fbc3; the README note of section 3 is inside that set, so its ONE read function lf_fbc3 reads firmware/README.md without the note
+# (pre_g1p1_readme). This is the only edit g1p1 makes to a frozen file; the reverter below undoes it exactly, so as of pub0 the suite is the
+# export byte for byte.
+SHADOW_CONTRACT_REL = "registry/tests/test_failback_shadow_ha_contract.py"
+SHADOW_CONTRACT_OLD = _blk(r'''
+def lf_fbc3(rel: str) -> str:
+    """A firmware file's LF text as of fbc3 (only the chain-pinned firmware YAML is ever reverted)."""
+    return chain.CHAIN.as_of(chain.FIRMWARE, "fbc3", lf(rel)) if rel == chain.FIRMWARE else lf(rel)
+''')
+SHADOW_CONTRACT_NEW = _blk(r'''
+def lf_fbc3(rel: str) -> str:
+    """A firmware file's LF text as of fbc3 (only the chain-pinned firmware YAML is ever reverted)."""
+    if rel == "firmware/README.md":
+        # g1p1: the firmware README gained one appended section (the G1 probe note, registry/tests/_g1p1_scope.py README_NOTE). It is not a chain
+        # artifact, so this ONE read of it as of fbc3 removes that exact suffix (raises unless it is present exactly once, at the end): the tree
+        # hash below still covers the README byte for byte as it was at fbc3.
+        import _g1p1_scope as _g1p1  # noqa: E402
+        return _g1p1.pre_g1p1_readme(lf(rel))
+    return chain.CHAIN.as_of(chain.FIRMWARE, "fbc3", lf(rel)) if rel == chain.FIRMWARE else lf(rel)
+''')
+
+
+def pre_g1p1_shadow_contract(text: str) -> str:
+    """test_failback_shadow_ha_contract.py with g1p1's one edit undone (the frozen reverter of chain entry g1p1, PEX)."""
+    return _swap(text, SHADOW_CONTRACT_NEW, SHADOW_CONTRACT_OLD, "shadow_contract edit", "present")
+
+
+pre_g1p1_shadow_contract.edits = ((SHADOW_CONTRACT_OLD, SHADOW_CONTRACT_NEW),)   # the PEX contract: exact pairs
+
+# Every frozen file g1p1 edits, with its reverter (the chain entry's frozen_reverts).
+FROZEN_REVERTERS = {
+    SHADOW_CONTRACT_REL: pre_g1p1_shadow_contract,
+}
