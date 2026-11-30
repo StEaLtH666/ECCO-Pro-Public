@@ -1520,8 +1520,10 @@ EPC4 = Entry(
 # g1p1 (the G1 probe select for register 230; _g1p1_scope.py): made on public main 3488084 after epc4, the newest entry when it was built (its
 # fingerprint is sealed after epc4's and is sealed again if another entry merges first). A ONE-OFF live proof tool, never a setting: the
 # RAM-only template select "Free Power G1 Probe Current" (id free_power_g1_amps_mode; Off, "185 A", "120 A"; initial Off; no restore_value) and,
-# in the Free Power START lambda right after the existing clamp of amps to the pre-lease register 230, a block that sets amps to 185 or 120
-# when the select says so and clamps to the pre-lease value again. CHAIN-PINNED: the firmware YAML, exactly two hunks
+# in the Free Power START lambda right after the existing clamp of amps to the pre-lease register 230, ONE block: the START reads the select,
+# decides (armed AND the request is the maximum request, ecco_inverter_tou_power_ceiling_w), sets the select back to Off whenever it was
+# armed (ONE-SHOT: also when it ignores it), sets amps to 185 or 120 when it applies, clamps to the pre-lease value again and logs one
+# warning when it was armed. CHAIN-PINNED: the firmware YAML, exactly two hunks
 # (pre_g1p1_firmware reproduces the fcp2 firmware byte for byte: every entry between fcp2 and g1p1 edits no firmware). The only
 # counted change is one select. Measured, not declared: ZERO new Modbus operation (the write surface is byte-identical: 230 keeps
 # its writers), no op path, no durable site or tag, no substitution, no include, no script / global / interval; ONE frozen edit (PEX):
@@ -1532,7 +1534,7 @@ EPC4 = Entry(
 G1P1 = Entry(
     id="g1p1", pr="G1P1", commit="unmerged",
     reverts={FIRMWARE: _g1p1.pre_g1p1_firmware},
-    checkpoints={FIRMWARE: "d8701b8133a943ebead90ed6d547f21af6fbab2bb339734f6a367c5d8a530d81"},
+    checkpoints={FIRMWARE: "74f1ab03b1ff03a5f19e15b88f7ba6f113408d86da7e340113e5186482d93715"},
     deltas={"selects": 1},
     added_files=_g1p1.ADDED_FILES,
     frozen_reverts=dict(_g1p1.FROZEN_REVERTERS),
@@ -1540,10 +1542,10 @@ G1P1 = Entry(
         _g1p1.SHADOW_CONTRACT_REL: "d49a228ffef36022a97dcca649e7f85e05fc3c19bc0ab46af0758afb03173373",
     },
     # _pex.fingerprint(G1P1): hashes its parent epc4's fingerprint and every declaration above
-    fingerprint="8e8eed2f2c8f4a033f7e3648b9e1fa8d8c6f9d95f8b262c4754ab09c108efe10",
-    note="G1 probe for register 230 (one-off live proof tool, never a setting): a RAM-only select (Off, 185 A, 120 A; initial Off, no "
-         "restore_value) read once by the Free Power START, which then writes that current to register 230 instead of watts / volts, "
-         "clamped to the pre-lease value; the slot powers, the durable intended value, verify, restore, watchdog and recovery are "
+    fingerprint="a341199d3fc2702d56b690944992eaf546ed29c686fc84fc3d01a99118c92a5c",
+    note="G1 probe for register 230 (one-off, ONE-SHOT live proof tool, never a setting): a RAM-only select (Off, 185 A, 120 A; initial Off, no "
+         "restore_value) read once by the Free Power START, which sets it back to Off and, for the maximum request only, writes that current "
+         "to register 230 instead of watts / volts, clamped to the pre-lease value; the slot powers, the durable intended value, verify, restore, watchdog and recovery are "
          "unchanged: ZERO new Modbus operation, ZERO new write address, no durable change",
 )
 POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, G1P1)

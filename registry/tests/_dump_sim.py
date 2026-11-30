@@ -443,17 +443,37 @@ class RecoveryEvidenceNS:
 # ---------------------------------------------------------------------------
 # Entities
 # ---------------------------------------------------------------------------
-# g1p1: the Free Power START reads the G1 probe select (`id(free_power_g1_amps_mode).current_option()`). The shared Entity class has NO
-# current_option (the lab's self-test pins that: a class-wide patch would leak into every suite), so this one select is modelled PER
-# INSTANCE, by Sim.ent(): a probe nobody has set reads as the empty string, which matches no option of the probe, so a START behaves exactly
-# as it did before the probe (the same as Off). A test arms it with `sim.ent(G1_PROBE_SELECT).set(CStr("185 A"))`. Every other select
-# stays unmodelled here (loud AttributeError), as before.
+# g1p1: the Free Power START reads the G1 probe select (`id(free_power_g1_amps_mode).current_option()`) and, being ONE-SHOT, sets it back
+# to Off (`.make_call().set_option("Off").perform()`). The shared Entity class has NO current_option / make_call (the lab's self-test pins
+# that: a class-wide patch would leak into every suite), so this one select is modelled PER INSTANCE, by Sim.ent(): a probe nobody has set
+# reads as the empty string, which matches no option of the probe, so a START behaves exactly as it did before the probe (the same as Off).
+# A test arms it with `sim.ent(G1_PROBE_SELECT).set(CStr("185 A"))`. The call model is the optimistic template select's: perform() sets the
+# state at once (esphome/components/template/select/template_select.h control()) and records the option in `entity.set_calls`. Every
+# other select stays unmodelled here (loud AttributeError), as before.
 G1_PROBE_SELECT = "free_power_g1_amps_mode"
+
+
+class _G1SelectCall:
+    def __init__(self, entity):
+        self._entity, self._option = entity, None
+
+    def set_option(self, option):
+        self._option = str(option)
+        return self
+
+    def perform(self):
+        if self._option is None:      # SelectCall without an operation: ESPHome only logs a warning
+            return
+        self._entity.state = CStr(self._option)
+        self._entity._has = True
+        self._entity.set_calls.append(self._option)
 
 
 def model_g1_probe_select(entity):
     if entity.name == G1_PROBE_SELECT:
         entity.current_option = lambda: CStr(entity.state) if isinstance(entity.state, str) else CStr("")
+        entity.set_calls = []
+        entity.make_call = lambda: _G1SelectCall(entity)
     return entity
 
 

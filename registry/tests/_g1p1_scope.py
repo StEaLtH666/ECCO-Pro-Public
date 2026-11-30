@@ -14,8 +14,11 @@ no restore_value, so a reboot returns it to Off). It writes nothing by itself an
 
   select       the select itself, first entry of the select: section (optimistic, RAM only, initial Off)
   start_amps   in the Free Power START lambda, right after the existing clamp of amps to the pre-lease value of register 230 and
-               BEFORE the durable record is built: when the select reads "185 A" or "120 A", amps is that value instead of
-               watts / volts, and it is clamped to the pre-lease value again. Off (the default) changes nothing.
+               BEFORE the durable record is built, ONE block, ONE-SHOT: the START reads the select, decides (armed AND the request
+               is the maximum request, ecco_inverter_tou_power_ceiling_w), sets the select back to Off whenever it was armed (also
+               when it ignores it, so a probe left armed can only affect the very next start), makes amps 185 or 120 instead of
+               watts / volts when it applies, clamps to the pre-lease value again and logs one warning when it was armed. Off (the
+               default) changes nothing.
 
 Everything downstream is unchanged: the durable record stores the intended 230 (reg230_intended = amps), the verify, the restore
 classifier, the watchdog and the recovery all use free_power_target_reg230; the TOU power overlay value (tou_power_w) is still the
@@ -71,10 +74,12 @@ select:
 """)
 SELECT_NEW = _blk(r"""
 select:
-  # G1 probe (owner decision of 2026-11-30): a ONE-OFF proof of register 230, never a setting. RAM only (no restore_value: a
+  # G1 probe (owner decision of 2026-11-30): a ONE-OFF, ONE-SHOT proof of register 230, never a setting. RAM only (no restore_value: a
   # reboot returns it to Off) and staging only: it writes nothing by itself. When it reads "185 A" or "120 A" the next Free Power
-  # START writes exactly that current to register 230 (never above the pre-lease value) instead of watts / volts; the slot powers
-  # are still overlaid with the requested watts, every restore is the unchanged Free Power restore. Off keeps the proven computation.
+  # START that requests the maximum power writes exactly that current to register 230 (never above the pre-lease value) instead of
+  # watts / volts. EVERY START that reads an armed probe sets it back to Off (also when it ignores it), so a probe left armed can only
+  # affect the very next start. The slot powers are still overlaid with the requested watts, every restore is the unchanged Free
+  # Power restore. Off keeps the proven computation.
   - platform: template
     name: "Free Power G1 Probe Current"
     id: free_power_g1_amps_mode
@@ -96,13 +101,22 @@ AMPS_OLD = _blk(r"""
 """)
 AMPS_NEW = _blk(r"""
                       if (amps > id(free_power_snapshot_reg230)) amps = id(free_power_snapshot_reg230);
-                      // G1 probe (see the select free_power_g1_amps_mode): exactly 185 A or 120 A instead of watts / volts,
-                      // and still never above the pre-lease value of register 230. Off (the default) changes nothing.
+                      // G1 probe (see the select free_power_g1_amps_mode): ONE-SHOT. This START reads the select, decides, and sets it
+                      // back to Off whenever it was armed (also when it ignores it below), so an armed probe can only ever affect THIS
+                      // start, never a later (for example scheduled) one. It applies only to the maximum request
+                      // (${ecco_inverter_tou_power_ceiling_w} W, the bound of free_power_max_power): exactly 185 A or 120 A instead of
+                      // watts / volts; any other request keeps watts / volts. Order: read, decide, reset, clamp (never above the
+                      // pre-lease value of register 230), then the persistence below. Off (the default) changes nothing.
                       {
                         auto g1_mode = id(free_power_g1_amps_mode).current_option();
-                        if (g1_mode == "185 A") amps = 185;
-                        else if (g1_mode == "120 A") amps = 120;
+                        const bool g1_185 = (g1_mode == "185 A");
+                        const bool g1_120 = (g1_mode == "120 A");
+                        const bool g1_armed = g1_185 || g1_120;
+                        const bool g1_applies = g1_armed && (watts == ${ecco_inverter_tou_power_ceiling_w}.0f);
+                        if (g1_armed) id(free_power_g1_amps_mode).make_call().set_option("Off").perform();
+                        if (g1_applies) amps = g1_185 ? 185 : 120;
                         if (amps > id(free_power_snapshot_reg230)) amps = id(free_power_snapshot_reg230);
+                        if (g1_armed) ESP_LOGW("free_power", "G1 probe %s (%s): request %.0f W, pre-lease register 230 = %u A, amps used = %u A", g1_applies ? "APPLIED" : "IGNORED", g1_185 ? "185 A" : "120 A", watts, (unsigned) id(free_power_snapshot_reg230), (unsigned) amps);
                       }
                       // 2026-09-23 hardening (TOU Power ownership): the
 """)
@@ -165,12 +179,13 @@ def pre_g1p1_firmware(text: str) -> str:
 README_REL = "firmware/README.md"
 README_NOTE = _blk(r"""
 
-## G1 probe select (one-off proof tool, never a setting)
+## G1 probe select (one-off, ONE-SHOT proof tool, never a setting)
 
 The Free Power firmware carries one extra template select, "Free Power G1 Probe Current" (id `free_power_g1_amps_mode`; options Off, "185 A", "120 A"). It exists for a single owner-supervised proof that register 230 (Grid Charge Current) limits the battery charge current: two short Free Power leases through the existing transaction, one with 230 held at 185 A and one at 120 A.
 
 - It is a one-off proof tool and never a setting. It is held in RAM only (no `restore_value`), so a reboot always returns it to Off, and it starts at Off. It writes nothing by itself.
-- The Free Power START reads it once. At Off the START computes the current from watts and volts exactly as before. At "185 A" or "120 A" it uses that current instead, never above the value register 230 had before the lease. The slot powers are still overlaid with the requested watts, and every restore is the unchanged Free Power restore.
+- It is ONE-SHOT: the next Free Power START reads it and sets it back to Off, whatever the request is (also when the probe is ignored). A probe left armed (a crashed script, a click in the Home Assistant UI) can therefore only affect that one start, never a later one, for example a scheduled one.
+- At Off the START computes the current from watts and volts exactly as before. Armed ("185 A" or "120 A") and only when the request is the maximum request (8000 W by default, the bound of the request number), the START uses that current instead, never above the value register 230 had before the lease; for any other request the probe is ignored. When the probe was armed the START logs one warning ("G1 probe APPLIED" or "G1 probe IGNORED") with the mode, the request, the pre-lease register 230 and the current used. The slot powers are still overlaid with the requested watts, and every restore is the unchanged Free Power restore.
 - It is not exposed in any Home Assistant package or dashboard. Do not flash it, and do not leave it armed, without the owner's explicit go. The registry change scope is the chain entry `g1p1` (`registry/tests/_g1p1_scope.py`), pinned by `registry/tests/test_free_power_g1_probe.py`.
 """)
 
