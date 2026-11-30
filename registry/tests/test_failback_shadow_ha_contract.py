@@ -648,6 +648,12 @@ _LATER_ADDED = set().union(*(chain.CHAIN.entry(i).added_files for i in _LATER)) 
 
 def lf_fbc3(rel: str) -> str:
     """A firmware file's LF text as of fbc3 (only the chain-pinned firmware YAML is ever reverted)."""
+    if rel == "firmware/README.md":
+        # g1p1: the firmware README gained one appended section (the G1 probe note, registry/tests/_g1p1_scope.py README_NOTE). It is not a chain
+        # artifact, so this ONE read of it as of fbc3 removes that exact suffix (raises unless it is present exactly once, at the end): the tree
+        # hash below still covers the README byte for byte as it was at fbc3.
+        import _g1p1_scope as _g1p1  # noqa: E402
+        return _g1p1.pre_g1p1_readme(lf(rel))
     return chain.CHAIN.as_of(chain.FIRMWARE, "fbc3", lf(rel)) if rel == chain.FIRMWARE else lf(rel)
 
 

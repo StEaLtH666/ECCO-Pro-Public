@@ -375,3 +375,18 @@ The rebuilt bundle and the entry are ONE commit: dropping both returns to the bu
 (the card corrections) or an older entry changes, the bundle is rebuilt from the new sources, the pairs and the bundle checkpoint are regenerated and
 `epc4` is sealed again (its parent link changed); nothing else moves.
 
+
+## What g1p1 changed
+
+`g1p1` (`registry/tests/_g1p1_scope.py`) declares ONE chain-pinned edit: the firmware YAML, two exact hunks, made on public main `3488084` after `epc4`. It is the one-off proof tool for register 230 that the owner asked for on 30 Nov 2026 (the "G1" live proof: two short Free Power leases, 230 held at 185 A and at 120 A). It declares no frozen file, so no older suite is edited.
+
+- Hunk `select`: the RAM-only template select "Free Power G1 Probe Current" (id `free_power_g1_amps_mode`; Off, "185 A", "120 A"; initial Off; no `restore_value`; no action of its own), first entry of the `select:` section. It is the only counted change (`selects` +1).
+- Hunk `start_amps`: in the Free Power START lambda, right after the existing clamp of `amps` to the pre-lease value of register 230 and before the durable record is built, a block that sets `amps` to 185 or 120 when the select says so and clamps to the pre-lease value again. At Off nothing changes.
+
+Nothing downstream changes: the durable record stores the intended 230 (`reg230_intended = amps`), and the 230 write, its verify, the restore classifier, the watchdog and the recovery all read `free_power_target_reg230`. The TOU power overlay is still the requested watts. Measured, not declared: ZERO new Modbus operation, ZERO new written address (the `tools/analyze_write_surface.py --json` report is byte-identical to the base's), no op path, no durable site or tag, no substitution, no include. The firmware area map `tools/firmware_areas.yaml` (not chain-pinned) gets one run for the select (area `free_power`). The pins, the real START and restore run through the simulator, and twelve mutants are `registry/tests/test_free_power_g1_probe.py`. `pre_g1p1_firmware` reproduces the `fcp2` firmware checkpoint byte for byte (every entry between `fcp2` and `g1p1` edits no firmware). If another entry merges first, `g1p1` is sealed again (its parent link changed) with the re-seal tool; nothing else moves. The probe is for supervised staging only and must not be flashed without the owner's explicit go.
+
+Older files edited because of `g1p1` (each edit is commented `g1p1` in the file, none weakens an assertion):
+
+- `registry/tests/test_dump_safety_fcp2.py`: ONE pin. "fcp2's checkpoint is the live firmware" is now "the firmware as of fcp2" (`CHAIN.as_of(FIRMWARE, "fcp2", live)`), because the live firmware is now `g1p1`'s. Every other pin of that suite still reads the live firmware.
+- `registry/tests/test_failback_shadow_ha_contract.py`: the pinned tree hash of the git-tracked firmware files as of fbc3 reads `firmware/README.md` without the appended G1 note (`_g1p1_scope.pre_g1p1_readme`, exact, raises unless the note is present once, at the end).
+- `registry/tests/_dump_sim.py`, `_fbb_harness.py`, `_fbd1_harness.py`: the one select the Free Power START reads, `free_power_g1_amps_mode`, is modelled per instance (`model_g1_probe_select`: unset reads as the empty string, which matches no option of the probe, so a START behaves as it did before). `_dump_sim.Entity` itself still has no `current_option` (the lab's self-test pins that), and every other select stays unmodelled.

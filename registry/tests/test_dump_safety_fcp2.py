@@ -1969,9 +1969,14 @@ print("\n[P] the post-export declaration (PEX entry fcp2)")
 E = chain.CHAIN.entry("fcp2")
 ids = [e.id for e in chain.POST_EXPORT_ENTRIES]
 check("fcp2 is appended right after fcp1", "fcp2" in ids and chain.CHAIN.prev_id("fcp2") == "fcp1", str(ids))
-check("fcp2's reverter reproduces the fcp1 firmware byte for byte, and its checkpoint is the live firmware",
-      F.sha(F.pre_fcp2_firmware(FW_TEXT)) == F.BASE_FW_SHA == chain.CHAIN.entry("fcp1").checkpoints[chain.FIRMWARE]
-      and E.checkpoints == {chain.FIRMWARE: F.sha(FW_TEXT)})
+# g1p1 (G1 probe select, a later firmware edit): fcp2's declaration is about the firmware AS OF fcp2, no longer the live tip. Only this pin
+# reads the firmware as of fcp2 (g1p1 undone exactly, through the chain); every other pin of this suite still reads the LIVE firmware, so
+# the Dump safety pins keep scanning the probe-carrying text. No assertion is weakened: the reverter, BASE_FW_SHA and the checkpoint are
+# compared exactly as before, on the state they describe.
+FW_AS_OF_FCP2 = chain.CHAIN.as_of(chain.FIRMWARE, "fcp2", FW_TEXT)
+check("fcp2's reverter reproduces the fcp1 firmware byte for byte, and its checkpoint is the firmware as of fcp2",
+      F.sha(F.pre_fcp2_firmware(FW_AS_OF_FCP2)) == F.BASE_FW_SHA == chain.CHAIN.entry("fcp1").checkpoints[chain.FIRMWARE]
+      and E.checkpoints == {chain.FIRMWARE: F.sha(FW_AS_OF_FCP2)})
 check("fcp2's fingerprint is sealed and linked to fcp1's", E.fingerprint == _pex.fingerprint(E)   # PEX: hash link
       and _pex.record(E)["parent"] == chain.CHAIN.entry("fcp1").fingerprint)
 check("fcp2 declares its added files and each exists", E.added_files == F.ADDED_FILES and all((ROOT / f).is_file() for f in F.ADDED_FILES))

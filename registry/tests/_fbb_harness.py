@@ -1538,7 +1538,9 @@ class FbbSim(EngineMixin, ds.Sim):
 
     def ent(self, name):
         if name not in self.entities:
-            self.entities[name] = FbbEntity(self, name)
+            # g1p1: the one select the Free Power START reads (the G1 probe) is modelled per instance by _dump_sim; every other
+            # entity member stays loud FbbNotModelled (FbbEntity.__getattr__), as before
+            self.entities[name] = ds.model_g1_probe_select(FbbEntity(self, name))
         return self.entities[name]
 
     def set_global(self, name, value):

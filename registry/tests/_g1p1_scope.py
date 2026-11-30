@@ -1,0 +1,179 @@
+"""g1p1 (the G1 probe select for register 230) change scope: exactly what g1p1 changes in
+firmware/ecco_clock_dongle_stage3_4_free_power.yaml, and its exact inverse.
+
+Same technique as _fcp2_scope.py / _dtgp1_scope.py: the verbatim edits are held HERE as the single source of truth, as exact
+(before, after) pairs, and the reverter raises unless every edit is present exactly once. The post-export chain entry `g1p1`
+(registry/tests/_scope_chain.py POST_EXPORT_ENTRIES, appended last after epc4; registry/tests/_pex.py) carries `pre_g1p1_firmware`:
+the current firmware text with exactly these two edits removed, which reproduces the firmware of public main @ BASE_COMMIT byte for
+byte (BASE_FW_SHA = the chain's fcp2 checkpoint: every entry between fcp2 and g1p1 edits no firmware).
+
+WHAT g1p1 IS (owner decision 2026-11-30). A ONE-OFF live proof ("G1") that register 230 (Grid Charge Current) limits the battery charge
+current on the real inverter: two short Free Power leases through the EXISTING proven transaction, one with register 230 held at 185 A
+(baseline) and one at 120 A. The probe is a RAM-only template select, "Free Power G1 Probe Current" (Off, "185 A", "120 A"; initial Off,
+no restore_value, so a reboot returns it to Off). It writes nothing by itself and is never a setting. The firmware changes in two places:
+
+  select       the select itself, first entry of the select: section (optimistic, RAM only, initial Off)
+  start_amps   in the Free Power START lambda, right after the existing clamp of amps to the pre-lease value of register 230 and
+               BEFORE the durable record is built: when the select reads "185 A" or "120 A", amps is that value instead of
+               watts / volts, and it is clamped to the pre-lease value again. Off (the default) changes nothing.
+
+Everything downstream is unchanged: the durable record stores the intended 230 (reg230_intended = amps), the verify, the restore
+classifier, the watchdog and the recovery all use free_power_target_reg230; the TOU power overlay value (tou_power_w) is still the
+requested watts; every restore is the unchanged Free Power restore (268-279 first, register 230 last).
+
+Measured, not declared: ZERO new Modbus operation (the write surface and every register address are unchanged), zero commit / load /
+status / NVS durable sites, zero durable tags, no script / global / interval / sensor / switch / button / number, no substitution, no
+include, no op path; ONE new select (the delta). The firmware area map (tools/firmware_areas.yaml) is not chain-pinned and carries one
+new run for the select (area free_power).
+
+This module imports no other scope module and not _scope_chain (the chain imports it). No I/O.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+
+# Public main the change is based on (Gentle Smart Charging night planner, PR 68).
+BASE_COMMIT = "3488084e5e020b369fdad1946195397d5be76a0b"
+FIRMWARE_REL = "firmware/ecco_clock_dongle_stage3_4_free_power.yaml"
+# sha256 (LF) of the firmware YAML at BASE_COMMIT (= the chain's fcp2 checkpoint): what pre_g1p1_firmware() must reproduce.
+BASE_FW_SHA = "9cb4bd6c4f4d2dc9a95af8a7a4af2fa770c582d62a7545649dff0895ffef9b8d"
+
+ADDED_FILES = frozenset({
+    "registry/tests/_g1p1_scope.py",
+    "registry/tests/test_free_power_g1_probe.py",
+})
+
+# The select g1p1 adds.
+SELECT_ID = "free_power_g1_amps_mode"
+SELECT_NAME = "Free Power G1 Probe Current"
+SELECT_OPTIONS = ("Off", "185 A", "120 A")
+
+
+def _blk(s: str) -> str:
+    """A raw triple-quoted literal that starts on the line after the opening quotes: drops that first newline."""
+    assert s.startswith("\n") and s.endswith("\n") and "\r" not in s
+    return s[1:]
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# ---- 1. the probe select (first entry of the select: section) ---------------------------------------------------------------------
+SELECT_OLD = _blk(r"""
+select:
+  # Staged values only - these do not write until Apply is pressed.
+""")
+SELECT_NEW = _blk(r"""
+select:
+  # G1 probe (owner decision of 2026-11-30): a ONE-OFF proof of register 230, never a setting. RAM only (no restore_value: a
+  # reboot returns it to Off) and staging only: it writes nothing by itself. When it reads "185 A" or "120 A" the next Free Power
+  # START writes exactly that current to register 230 (never above the pre-lease value) instead of watts / volts; the slot powers
+  # are still overlaid with the requested watts, every restore is the unchanged Free Power restore. Off keeps the proven computation.
+  - platform: template
+    name: "Free Power G1 Probe Current"
+    id: free_power_g1_amps_mode
+    optimistic: true
+    options:
+      - "Off"
+      - "185 A"
+      - "120 A"
+    initial_option: "Off"
+    icon: "mdi:current-ac"
+
+  # Staged values only - these do not write until Apply is pressed.
+""")
+
+# ---- 2. the probe in the Free Power START lambda (after the clamp to the pre-lease value, before the durable record) ------------------
+AMPS_OLD = _blk(r"""
+                      if (amps > id(free_power_snapshot_reg230)) amps = id(free_power_snapshot_reg230);
+                      // 2026-09-23 hardening (TOU Power ownership): the
+""")
+AMPS_NEW = _blk(r"""
+                      if (amps > id(free_power_snapshot_reg230)) amps = id(free_power_snapshot_reg230);
+                      // G1 probe (see the select free_power_g1_amps_mode): exactly 185 A or 120 A instead of watts / volts,
+                      // and still never above the pre-lease value of register 230. Off (the default) changes nothing.
+                      {
+                        auto g1_mode = id(free_power_g1_amps_mode).current_option();
+                        if (g1_mode == "185 A") amps = 185;
+                        else if (g1_mode == "120 A") amps = 120;
+                        if (amps > id(free_power_snapshot_reg230)) amps = id(free_power_snapshot_reg230);
+                      }
+                      // 2026-09-23 hardening (TOU Power ownership): the
+""")
+
+
+@dataclass(frozen=True)
+class Edit:
+    name: str
+    region: str
+    before: str
+    after: str
+
+
+EDITS = (
+    Edit("select", "select: the G1 probe select Free Power G1 Probe Current (first entry)", SELECT_OLD, SELECT_NEW),
+    Edit("start_amps", "script free_power_start lambda: the probe, right after the clamp of amps to the pre-lease reg230", AMPS_OLD,
+         AMPS_NEW),
+)
+EDIT_NAMES = tuple(e.name for e in EDITS)
+assert len(set(EDIT_NAMES)) == len(EDITS) == 2
+
+
+def _swap(text: str, find: str, put: str, what: str, state: str) -> str:
+    n = text.count(find)
+    if n != 1:
+        raise AssertionError(f"g1p1 scope: {what} must be {state} exactly once, found {n}x: {find[:70]!r}")
+    i = text.index(find)
+    return text[:i] + put + text[i + len(find):]
+
+
+def add_g1p1_firmware(text: str) -> str:
+    """Applies g1p1 to a firmware text that has none of it (generates the change; the suite's round trip). Every `before` must be
+    unique and no `after` may already be present."""
+    out = text
+    for e in EDITS:
+        if e.after in out:
+            raise AssertionError(f"g1p1 scope: {e.name} edit already present")
+        out = _swap(out, e.before, e.after, f"{e.name} anchor", "found")
+    return out
+
+
+def pre_g1p1_firmware(text: str) -> str:
+    """The firmware text with exactly g1p1's edits undone (the exact-match reverter of chain entry g1p1). Every edit must occur
+    exactly once, in place, else AssertionError; after the revert every base anchor must again be unique. Reproduces the firmware of
+    public main @ BASE_COMMIT byte for byte (BASE_FW_SHA)."""
+    out = text
+    for e in reversed(EDITS):
+        out = _swap(out, e.after, e.before, f"{e.name} edit", "present")
+    for e in EDITS:
+        n = out.count(e.before)
+        if n != 1:
+            raise AssertionError(f"g1p1 scope: the {e.name} anchor must be unique once the edit is removed, found {n}x")
+    return out
+
+
+# ---- 3. the firmware README note (NOT chain-pinned: the file is neither a pub0 target nor an entry artifact) -----------------------------------
+# firmware/README.md gets one appended section. It is declared nowhere in the chain; test_failback_shadow_ha_contract.py hashes every
+# git-tracked .h / .yaml / .md under firmware/ as of fbc3, so that ONE older suite reads the README as of fbc3 through pre_g1p1_readme (the
+# suffix removed exactly once, at the end). Its other assertions are unchanged.
+README_REL = "firmware/README.md"
+README_NOTE = _blk(r"""
+
+## G1 probe select (one-off proof tool, never a setting)
+
+The Free Power firmware carries one extra template select, "Free Power G1 Probe Current" (id `free_power_g1_amps_mode`; options Off, "185 A", "120 A"). It exists for a single owner-supervised proof that register 230 (Grid Charge Current) limits the battery charge current: two short Free Power leases through the existing transaction, one with 230 held at 185 A and one at 120 A.
+
+- It is a one-off proof tool and never a setting. It is held in RAM only (no `restore_value`), so a reboot always returns it to Off, and it starts at Off. It writes nothing by itself.
+- The Free Power START reads it once. At Off the START computes the current from watts and volts exactly as before. At "185 A" or "120 A" it uses that current instead, never above the value register 230 had before the lease. The slot powers are still overlaid with the requested watts, and every restore is the unchanged Free Power restore.
+- It is not exposed in any Home Assistant package or dashboard. Do not flash it, and do not leave it armed, without the owner's explicit go. The registry change scope is the chain entry `g1p1` (`registry/tests/_g1p1_scope.py`), pinned by `registry/tests/test_free_power_g1_probe.py`.
+""")
+
+
+def pre_g1p1_readme(text: str) -> str:
+    """The firmware README with exactly g1p1's appended section removed (it must be present exactly once, at the end), else AssertionError."""
+    if text.count(README_NOTE) != 1 or not text.endswith(README_NOTE):
+        raise AssertionError("g1p1 scope: the README note must be present exactly once, at the end of firmware/README.md")
+    return text[:-len(README_NOTE)]

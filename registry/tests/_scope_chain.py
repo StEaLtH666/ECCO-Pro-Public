@@ -128,6 +128,7 @@ import _epc2_scope as _epc2  # noqa: E402
 import _epc3_scope as _epc3  # noqa: E402
 import _ecf1_scope as _ecf1  # noqa: E402
 import _epc4_scope as _epc4  # noqa: E402
+import _g1p1_scope as _g1p1  # noqa: E402
 import _lic0_scope as _lic0  # noqa: E402
 import _mtou1_scope as _mtou1  # noqa: E402
 import _ovw1_scope as _ovw1  # noqa: E402
@@ -1516,7 +1517,30 @@ EPC4 = Entry(
          "model's constants, which the card never calls, and 975 minifier renames); the model stays read only: ZERO firmware, Home "
          "Assistant package, deployment, registry data, Intelligence or ecco_core change, ZERO Modbus operation, no service call",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4)
+# g1p1 (the G1 probe select for register 230; _g1p1_scope.py): made on public main 3488084 after epc4, the newest entry when it was built (its
+# fingerprint is sealed after epc4's and is sealed again if another entry merges first). A ONE-OFF live proof tool, never a setting: the
+# RAM-only template select "Free Power G1 Probe Current" (id free_power_g1_amps_mode; Off, "185 A", "120 A"; initial Off; no restore_value) and,
+# in the Free Power START lambda right after the existing clamp of amps to the pre-lease register 230, a block that sets amps to 185 or 120
+# when the select says so and clamps to the pre-lease value again. CHAIN-PINNED: the firmware YAML, exactly two hunks
+# (pre_g1p1_firmware reproduces the fcp2 firmware byte for byte: every entry between fcp2 and g1p1 edits no firmware). The only
+# counted change is one select. Measured, not declared: ZERO new Modbus operation (the write surface is byte-identical: 230 keeps
+# its writers), no op path, no durable site or tag, no substitution, no include, no script / global / interval; ZERO frozen file;
+# the firmware area map tools/firmware_areas.yaml (not chain-pinned) gets one run for the select. Not for flashing without the
+# owner's explicit go.
+G1P1 = Entry(
+    id="g1p1", pr="G1P1", commit="unmerged",
+    reverts={FIRMWARE: _g1p1.pre_g1p1_firmware},
+    checkpoints={FIRMWARE: "d8701b8133a943ebead90ed6d547f21af6fbab2bb339734f6a367c5d8a530d81"},
+    deltas={"selects": 1},
+    added_files=_g1p1.ADDED_FILES,
+    # _pex.fingerprint(G1P1): hashes its parent epc4's fingerprint and every declaration above
+    fingerprint="36620a5b49579b6cdf4f12b53582b0bd81fd325c3fc5464b0e9c324d8f7c35ae",
+    note="G1 probe for register 230 (one-off live proof tool, never a setting): a RAM-only select (Off, 185 A, 120 A; initial Off, no "
+         "restore_value) read once by the Free Power START, which then writes that current to register 230 instead of watts / volts, "
+         "clamped to the pre-lease value; the slot powers, the durable intended value, verify, restore, watchdog and recovery are "
+         "unchanged: ZERO new Modbus operation, ZERO new write address, no durable change",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, G1P1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

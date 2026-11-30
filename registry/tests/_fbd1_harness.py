@@ -608,7 +608,9 @@ class D1Sim(H.FbbSim):
     def ent(self, name):
         e = self.entities.get(name)
         if e is None:
-            e = self.entities[name] = D1Entity(self, name)
+            # g1p1: the one select the Free Power START reads (the G1 probe) is modelled per instance by _dump_sim; every other
+            # entity member stays loud FbbNotModelled, as before
+            e = self.entities[name] = ds.model_g1_probe_select(D1Entity(self, name))
         return e
 
     # -- attribution (G8) --------------------------------------------------------------------------------------------------

@@ -443,6 +443,20 @@ class RecoveryEvidenceNS:
 # ---------------------------------------------------------------------------
 # Entities
 # ---------------------------------------------------------------------------
+# g1p1: the Free Power START reads the G1 probe select (`id(free_power_g1_amps_mode).current_option()`). The shared Entity class has NO
+# current_option (the lab's self-test pins that: a class-wide patch would leak into every suite), so this one select is modelled PER
+# INSTANCE, by Sim.ent(): a probe nobody has set reads as the empty string, which matches no option of the probe, so a START behaves exactly
+# as it did before the probe (the same as Off). A test arms it with `sim.ent(G1_PROBE_SELECT).set(CStr("185 A"))`. Every other select
+# stays unmodelled here (loud AttributeError), as before.
+G1_PROBE_SELECT = "free_power_g1_amps_mode"
+
+
+def model_g1_probe_select(entity):
+    if entity.name == G1_PROBE_SELECT:
+        entity.current_option = lambda: CStr(entity.state) if isinstance(entity.state, str) else CStr("")
+    return entity
+
+
 class Entity:
     def __init__(self, sim: "Sim", name: str):
         self._sim = sim
@@ -1462,7 +1476,7 @@ class Sim:
 
     def ent(self, name):
         if name not in self.entities:
-            self.entities[name] = Entity(self, name)
+            self.entities[name] = model_g1_probe_select(Entity(self, name))
         return self.entities[name]
 
     def set_global(self, name, value):
