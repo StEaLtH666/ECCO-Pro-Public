@@ -68,6 +68,7 @@ runs:
   - {section: switch, first: ecco_restart_arm, last: ecco_restart_arm, area: arbitration, n: 1}
   - {section: switch, first: dump_recovery_arm, last: dump_recovery_arm, area: dump, n: 1}
   - {section: switch, first: fallback_profile_arm, last: fallback_profile_arm, area: fallback, n: 1}
+  - {section: select, first: free_power_g1_amps_mode, last: free_power_g1_amps_mode, area: free_power, n: 1}  # why: the G1 probe staging select (RAM only; read once by the Free Power START)
   - {section: select, first: manual_slot1_charge_source, last: manual_reg244_staged_target, area: tou, n: 13}  # why: 12 manual TOU slot selects and the reg244 staged target
   - {section: binary_sensor, first: ecco_safe_to_flash, last: ecco_safe_to_flash, area: arbitration, n: 1}
   - {section: binary_sensor, first: ntp_synced_sensor, last: rtc_stall_detected, area: rtc, n: 2}

@@ -5954,6 +5954,21 @@ switch:
           id(fallback_profile_arm_on_ms) = millis();
 
 select:
+  # G1 probe (owner decision of 2026-11-30): a ONE-OFF proof of register 230, never a setting. RAM only (no restore_value: a
+  # reboot returns it to Off) and staging only: it writes nothing by itself. When it reads "185 A" or "120 A" the next Free Power
+  # START writes exactly that current to register 230 (never above the pre-lease value) instead of watts / volts; the slot powers
+  # are still overlaid with the requested watts, every restore is the unchanged Free Power restore. Off keeps the proven computation.
+  - platform: template
+    name: "Free Power G1 Probe Current"
+    id: free_power_g1_amps_mode
+    optimistic: true
+    options:
+      - "Off"
+      - "185 A"
+      - "120 A"
+    initial_option: "Off"
+    icon: "mdi:current-ac"
+
   # Staged values only - these do not write until Apply is pressed.
   - platform: template
     name: "Manual Slot 1 Charge Source"
@@ -9095,6 +9110,14 @@ script:
                       uint16_t amps = (uint16_t) lroundf(watts / volts);
                       if (amps < 1) amps = 1;
                       if (amps > id(free_power_snapshot_reg230)) amps = id(free_power_snapshot_reg230);
+                      // G1 probe (see the select free_power_g1_amps_mode): exactly 185 A or 120 A instead of watts / volts,
+                      // and still never above the pre-lease value of register 230. Off (the default) changes nothing.
+                      {
+                        auto g1_mode = id(free_power_g1_amps_mode).current_option();
+                        if (g1_mode == "185 A") amps = 185;
+                        else if (g1_mode == "120 A") amps = 120;
+                        if (amps > id(free_power_snapshot_reg230)) amps = id(free_power_snapshot_reg230);
+                      }
                       // 2026-09-23 hardening (TOU Power ownership): the
                       // requested/effective Free Power wattage is also the
                       // target overlaid onto all six TOU Power registers
