@@ -39,8 +39,15 @@ kMaxLeaseS = 21000
 kBootClockGraceS = 300
 kImportCeilingDefaultW = 11000
 kImportCeilingMinW = 3000
-kImportCeilingMaxW = 15000
+kImportCeilingMaxW = 11000   # THE ENFORCED LIMIT (owner, 2 Dec 2026); upgrade path in the header and docs/dev/gentle-charge-import-limit.md
+kSupplyFuseA = 63
+kSupplyMinVoltageV = 216
+kSupplyMarginW = 2000
 kImportMarginW = 100
+kImportSpikeMarginW = 500
+kCurrentPlausibleCa = 12000
+kPlateauKneeA = 160
+kProtectRetryMax = 3
 kChargerAcW185 = 8985
 kGridPlausibleW = 30000
 kSocJumpUp = 5
@@ -131,7 +138,9 @@ R_RESTORE_IMPORT_OK = 83
 R_RESTORE_NO_RISE = 84
 R_HOLD_IMPORT_TEST = 85
 R_HOLD_CT_UNAVAILABLE = 86
-kReasonMax = 86
+R_CT_BLIND = 87
+R_IMPORT_PROTECT_FAILED = 88
+kReasonMax = 88
 
 _REASON_NAMES = {
     R_NONE: "NONE", R_ACCEPT: "OK", R_NO_CHANGE: "NO_CHANGE", R_NOT_ACTIVE: "NOT_ACTIVE", R_BUS_BUSY: "BUS_BUSY",
@@ -155,7 +164,7 @@ _REASON_NAMES = {
     R_RESTORE_OWNER: "RESTORE_OWNER", R_RESTORE_HOLD_BOUND: "RESTORE_HOLD_BOUND",
     R_RESTORE_CHARGING_OVER: "RESTORE_CHARGING_OVER", R_RESTORE_IMPORT_OK: "RESTORE_IMPORT_OK",
     R_RESTORE_NO_RISE: "RESTORE_NO_RISE", R_HOLD_IMPORT_TEST: "HOLD_IMPORT_TEST",
-    R_HOLD_CT_UNAVAILABLE: "HOLD_CT_UNAVAILABLE",
+    R_HOLD_CT_UNAVAILABLE: "HOLD_CT_UNAVAILABLE", R_CT_BLIND: "CT_BLIND", R_IMPORT_PROTECT_FAILED: "IMPORT_PROTECT_FAILED",
 }
 
 
@@ -226,6 +235,7 @@ SRC_IMPORT = 1
 PW_WRITE = 0
 PW_FOREIGN = 1
 PW_ABORT = 2
+PW_ALREADY = 3
 
 VF_OK = 0
 VF_MISMATCH = 1
@@ -367,6 +377,7 @@ class GateIn:
     lease_age_s: int = 0
     ct_ok: bool = False
     grid_mean_w: int = 0
+    grid_latest_w: int = 0
     ceiling_w: int = kImportCeilingDefaultW
     orig_a: int = 0
     in_force_a: int = 0
@@ -396,6 +407,7 @@ class TickIn:
     verify_failed: bool = False
     ct_ok: bool = False
     grid_mean_w: int = 0
+    grid_latest_w: int = 0
     ceiling_w: int = kImportCeilingDefaultW
     orig_a: int = 0
     in_force_a: int = 0
@@ -691,10 +703,28 @@ def plan_lost(plan_age_s):
 # ---------------------------------------------------------------------------------------------------------------
 def check_request(r):
     o = RequestOut()
-    if r.lease_state != LS_ACTIVE:
+    if r.src != SRC_PLAN and r.src != SRC_IMPORT:
+        return o
+    if (r.lease_state not in (LS_ACTIVE, LS_HOLDING, LS_RESTORING)) if r.src == SRC_IMPORT else (r.lease_state != LS_ACTIVE):
         return o
     if not r.bus_ok:
         o.reason = R_BUS_BUSY
+        return o
+    if r.src == SRC_IMPORT:
+        if r.request_a % kStepA != 0:
+            o.reason = R_NOT_MULTIPLE
+            return o
+        if r.request_a < effective_floor(r.floor_a, r.plan_floor_a):
+            o.reason = R_BELOW_FLOOR
+            return o
+        if r.request_a >= r.v_a:
+            o.reason = R_NOT_REDUCTION
+            return o
+        if r.forced_writes >= kMaxForcedDecreases:
+            o.reason = R_FORCED_CAP
+            return o
+        o.reason = R_ACCEPT
+        o.forced = True
         return o
     if not r.time_trusted:
         o.reason = R_TIME_UNTRUSTED
@@ -705,13 +735,12 @@ def check_request(r):
     if not r.reg210_fresh:
         o.reason = R_REGISTER_STALE
         return o
-    if r.src == SRC_PLAN:
-        if r.plan_age_s > kPlanMaxAgeS:
-            o.reason = R_PLAN_STALE
-            return o
-        if r.plan_seq <= r.last_eval_seq:
-            o.reason = R_PLAN_SEQ
-            return o
+    if r.plan_age_s > kPlanMaxAgeS:
+        o.reason = R_PLAN_STALE
+        return o
+    if r.plan_seq <= r.last_eval_seq:
+        o.reason = R_PLAN_SEQ
+        return o
     if r.request_a % kStepA != 0:
         o.reason = R_NOT_MULTIPLE
         return o
@@ -730,14 +759,9 @@ def check_request(r):
         o.reason = R_NO_CHANGE
         return o
     hi210 = floor5(imin16(r.orig_a, r.reg210_a))
-    forced = r.src == SRC_IMPORT or r.v_a > hi210
-    if forced and r.request_a > r.v_a:
-        o.reason = R_NOT_REDUCTION
-        return o
+    forced = r.v_a > hi210
     if forced:
-        one_step = r.v_a - kStepA
-        target = one_step if (r.src == SRC_IMPORT and one_step < hi) else hi
-        if r.request_a != target:
+        if r.request_a != hi:
             o.reason = R_FORCED_TARGET
             return o
         if r.since_last_write_s < kSettleS:
@@ -780,10 +804,14 @@ def write_op(value, orig_a):
     return w
 
 
-def prewrite_check(read_ok, live, v):
+def prewrite_check(read_ok, live, v, p):
     if not read_ok:
         return PW_ABORT
-    return PW_WRITE if live == v else PW_FOREIGN
+    if live == v:
+        return PW_WRITE
+    if p >= kHardFloorA and live == p:
+        return PW_ALREADY
+    return PW_FOREIGN
 
 
 def verify_check(read_ok, readback, p):
@@ -807,14 +835,49 @@ def ct_plausible(ct_ok, mean_w):
     return ct_ok and mean_w > -kGridPlausibleW and mean_w < kGridPlausibleW
 
 
-def import_stepdown(ct_ok, mean_w, ceiling_w, v_a, floor_a):
+def import_latest_w(ct_w, cur_ok, cur_ca):
+    if not cur_ok or cur_ca <= 0 or cur_ca >= kCurrentPlausibleCa:
+        return ct_w
+    w = (cur_ca * kSupplyMinVoltageV) // 100
+    return w if w > ct_w else ct_w
+
+
+def expected_drop_w(from_a, to_a):
+    f = from_a if from_a < kPlateauKneeA else kPlateauKneeA
+    return charger_ac_w(f) - charger_ac_w(to_a) if f > to_a else 0
+
+
+def decrease_target(excess_w, v_a, floor_a):
+    if excess_w <= 0 or v_a < floor_a + kStepA:
+        return 0
+    start = v_a if v_a < kPlateauKneeA else kPlateauKneeA
+    need = (excess_w * 185 + (kChargerAcW185 - 1)) // kChargerAcW185
+    tt = start - need
+    if tt <= floor_a:
+        return floor_a
+    return tt - tt % kStepA
+
+
+def import_protect(ct_ok, mean_w, latest_w, ceiling_w, v_a, floor_a, forced_writes, since_write_s, drop_w):
     s = ImportStep()
-    if not ct_plausible(ct_ok, mean_w) or mean_w <= ceiling_w:
+    if not ct_plausible(ct_ok, mean_w) or latest_w <= -kGridPlausibleW or latest_w >= kGridPlausibleW:
+        return s
+    c = ceiling_w
+    if mean_w <= c and latest_w <= c + kImportSpikeMarginW:
+        return s
+    settling = since_write_s < kSettleS
+    e = mean_w if mean_w > latest_w else latest_w
+    if settling:
+        e -= drop_w
+    if e <= c + (kImportMarginW if settling else 0):
         return s
     if v_a < floor_a + kStepA:
         s.reason = R_IMPORT_AT_FLOOR
         return s
-    s.request_a = (v_a - kStepA) & M16
+    if forced_writes >= kMaxForcedDecreases:
+        s.reason = R_FORCED_CAP
+        return s
+    s.request_a = decrease_target(e - c, v_a, floor_a)
     s.reason = R_IMPORT_STEPDOWN
     return s
 
@@ -856,11 +919,12 @@ def restore_gate(g):
     if g.orig_a != 0 and g.in_force_a >= g.orig_a:
         o.action, o.reason = G_RESTORE, R_RESTORE_NO_RISE
         return o
-    if restore_import_ok(g.ct_ok, g.grid_mean_w, g.ceiling_w, g.orig_a, g.in_force_a):
+    est_w = g.grid_latest_w if g.grid_latest_w > g.grid_mean_w else g.grid_mean_w
+    if restore_import_ok(g.ct_ok, est_w, g.ceiling_w, g.orig_a, g.in_force_a):
         o.action, o.reason = G_RESTORE, R_RESTORE_IMPORT_OK
         return o
     o.action = G_HOLD
-    o.reason = R_HOLD_IMPORT_TEST if ct_plausible(g.ct_ok, g.grid_mean_w) else R_HOLD_CT_UNAVAILABLE
+    o.reason = R_HOLD_IMPORT_TEST if ct_plausible(g.ct_ok, est_w) else R_HOLD_CT_UNAVAILABLE
     return o
 
 
@@ -910,6 +974,7 @@ def tick_decide(t):
     g.bound_s = t.bound_s
     g.ct_ok = t.ct_ok
     g.grid_mean_w = t.grid_mean_w
+    g.grid_latest_w = t.grid_latest_w
     g.ceiling_w = t.ceiling_w
     g.orig_a = t.orig_a
     g.in_force_a = t.in_force_a
@@ -993,6 +1058,7 @@ def golden_tick():
     t.telemetry_ok = True
     t.ct_ok = True
     t.grid_mean_w = 2000
+    t.grid_latest_w = 2000
     t.orig_a = 185
     t.in_force_a = 150
     return t

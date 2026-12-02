@@ -1524,7 +1524,7 @@ EPC4 = Entry(
 # it into the firmware YAML, NEVER ARMED: 40 exact (before, after) hunks (_gcl1_scope.EDITS; pre_gcl1_firmware reproduces the fcp2 firmware byte for
 # byte: every entry between fcp2 and gcl1 edits no firmware): the Gentle globals (RAM only), two request numbers, two switches (write enable and
 # recovery arm, ALWAYS_OFF), binary sensors, text sensors, sensors, four buttons, the API action gentle_charge_set_plan (stores a plan the core
-# accepted, writes nothing), nine scripts, ONE 15 s watchdog interval, the boot recovery block (load only, fail closed, an open lease is never
+# accepted, writes nothing), nine scripts, ONE 15 s watchdog interval (plus, from Phase 2 step A, one 60 s TOU staging auto-load interval and the protective import response: two binary and two text sensors), the boot recovery block (load only, fail closed, an open lease is never
 # resumed) and the include of the new header; the safety census, the lock escalation and lock age and the RTC lease predicate learn the Gentle flags;
 # and the gate terms of the mutual exclusion (Free Power START, Dump START, the six manual TOU applies, the register 244 proof apply, the seven Apply
 # buttons) plus two declarations in the chain-pinned registry/transaction_state_machine.py (gentle_charge_transaction: conflict domains GRID_CHARGE + TOU_SCHEDULE, safe direction RESTORE). WRITE SURFACE: register 230 gains exactly two writers, gentle_charge_apply and gentle_charge_restore (each ONE FC16 of ONE word); the set of
@@ -1533,17 +1533,17 @@ EPC4 = Entry(
 GCL1 = Entry(
     id="gcl1", pr="GCL1", commit="unmerged",
     reverts={FIRMWARE: _gcl1.pre_gcl1_firmware, STATE_MACHINE: _gcl1.pre_gcl1_state_machine},
-    checkpoints={FIRMWARE: "08ac272f16acff53221ae7fa694ab7263ba104e08cbfb6a0187b48a43a39eb29", STATE_MACHINE: "fe06a9b00285ee80ca3353cc11a00baa0b4ba33b6fe11f89b1c1f203d46c62ed"},
-    deltas={"scripts": 9, "globals": 71, "api_actions": 1, "intervals": 1, "sensors": 8, "binary_sensors": 6, "text_sensors": 3, "switches": 2, "buttons": 4, "numbers": 2, "commit_record": 18, "load_record": 1, "load_record_status": 2, "modbus_writes": 2, "modbus_reads": 6, "includes": 1},
+    checkpoints={FIRMWARE: "0deb6361b62d2083e91488fd9c456746ba39f2d8d12404f46da8d65f6e5f1439", STATE_MACHINE: "fe06a9b00285ee80ca3353cc11a00baa0b4ba33b6fe11f89b1c1f203d46c62ed"},
+    deltas={"scripts": 9, "globals": 77, "api_actions": 1, "intervals": 2, "sensors": 8, "binary_sensors": 8, "text_sensors": 5, "switches": 2, "buttons": 4, "numbers": 2, "commit_record": 18, "load_record": 1, "load_record_status": 2, "modbus_writes": 2, "modbus_reads": 6, "includes": 1},
     op_paths_changed=frozenset({"end_gentle_charge_button", "gentle_accept_current_state_button", "gentle_charge_apply", "gentle_charge_restore", "gentle_charge_start", "gentle_charge_tick", "gentle_force_restore_button", "start_gentle_charge_button"}),
     includes_added=(_gcl1.INCLUDE_ENTRY,),
     added_files=_gcl1.ADDED_FILES,
     tags_declared=_gcl1.TAGS_DECLARED,
     # _pex.fingerprint(GCL1): hashes its parent epc4's fingerprint and every declaration above
-    fingerprint="d59f7dfcb620ccea12529253bce7ad7d5ee3e93b6d0a2e3316ef595774f9c438",
+    fingerprint="c7a47ff6346793eda6df1f18d6d4cdfb7fff5ab79fd4ebe444d8d906ce479fe9",
     note="Gentle charge executor S1+S3: the pure core and the firmware integration of the register-230 executor, never armed: 40 exact firmware hunks "
          "(RAM globals, two request numbers, write-enable and recovery-arm switches ALWAYS_OFF, entities, buttons, the plan API action, nine scripts, one "
-         "15 s watchdog, boot recovery that never resumes, census / lock / RTC supervision, mutual-exclusion gate terms); register 230 gains two writers "
+         "15 s watchdog and one 60 s read-only TOU staging auto-load, the protective import response, boot recovery that never resumes, census / lock / RTC supervision, mutual-exclusion gate terms); register 230 gains two writers "
          "(apply, restore: one FC16 of one word each), no other register is written, START writes nothing",
 )
 POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1)

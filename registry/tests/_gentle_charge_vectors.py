@@ -28,8 +28,8 @@ LAYOUT = {
     "StartIn": (M.StartIn, "bbbbbbbbbhb"),
     "PlanIn": (M.PlanIn, "8wwhhhwwbwww"),
     "RequestIn": (M.RequestIn, "88hhhhhhhbhbbbwwww88ww88"),
-    "GateIn": (M.GateIn, "bbbwwwbiwhhw"),
-    "TickIn": (M.TickIn, "8bbbwwwwbbbbbbiwhhw"),
+    "GateIn": (M.GateIn, "bbbwwwbiiwhhw"),
+    "TickIn": (M.TickIn, "8bbbwwwwbbbbbbiiwhhw"),
     "BootIn": (M.BootIn, "8w888b"),
     "Record": (M.GentleChargeData, "w88hhhh88"),
 }
@@ -178,8 +178,8 @@ def model_result(name, t):
         w = M.write_op(v, o)
         return f"write_op {_b(w.valid)} {w.address} {w.count} {w.value}"
     if name == "prewrite":
-        ok, live, v = _ints(t, "bhh")
-        return f"prewrite {M.prewrite_check(ok, live, v)}"
+        ok, live, v, p = _ints(t, "bhhh")
+        return f"prewrite {M.prewrite_check(ok, live, v, p)}"
     if name == "verify":
         ok, rb, p = _ints(t, "bhh")
         return f"verify {M.verify_check(ok, rb, p)}"
@@ -189,10 +189,19 @@ def model_result(name, t):
     if name == "ct_plausible":
         ok, m = _ints(t, "bi")
         return f"ct_plausible {_b(M.ct_plausible(ok, m))}"
-    if name == "import_step":
-        ok, m, c, v, f = _ints(t, "biwhh")
-        s = M.import_stepdown(ok, m, c, v, f)
-        return f"import_step {s.request_a} {s.reason}"
+    if name == "import_protect":
+        ok, m, la, c, v, f, fw, since, drop = _ints(t, "biiwhh8wi")
+        s = M.import_protect(ok, m, la, c, v, f, fw, since, drop)
+        return f"import_protect {s.request_a} {s.reason}"
+    if name == "import_latest":
+        ct, ok, ca = _ints(t, "ibi")
+        return f"import_latest {M.import_latest_w(ct, ok, ca)}"
+    if name == "drop":
+        a, b = _ints(t, "hh")
+        return f"drop {M.expected_drop_w(a, b)}"
+    if name == "decrease":
+        ex, v, f = _ints(t, "ihh")
+        return f"decrease {M.decrease_target(ex, v, f)}"
     if name == "import_ok":
         ok, m, c, o, f = _ints(t, "biwhh")
         return f"import_ok {_b(M.restore_import_ok(ok, m, c, o, f))}"
@@ -273,7 +282,7 @@ def _golden_states():
                  (5, "OPERATOR DECISION REQUIRED"), (6, "RECOVERY BLOCKED"), (9, "RECOVERY BLOCKED")):
         g("status", [s], w)
     for c, w in ((0, "NONE"), (1, "OK"), (23, "DWELL"), (29, "FOREIGN"), (85, "HOLD_IMPORT_TEST"), (86, "HOLD_CT_UNAVAILABLE"),
-                 (87, "UNKNOWN"), (200, "UNKNOWN"), (3, "UNKNOWN")):
+                 (87, "CT_BLIND"), (88, "IMPORT_PROTECT_FAILED"), (89, "UNKNOWN"), (200, "UNKNOWN"), (3, "UNKNOWN")):
         g("reason_name", [c], w)
 
 
@@ -287,7 +296,7 @@ def _golden_records():
     g("make_record", [1000100, 0, 1, 185, 185, 185, 148, 0, 0], "1000100 0 1 185 185 185 148 0 0 185 185 185 148")
     good = [1000100, 1, 0, 185, 175, 150, 0, 2, 1]
     g("validate", good, "0")
-    g("validate", [1000100, 1, 1, 120, 60, 60, 65535, 11, 86], "0")
+    g("validate", [1000100, 1, 1, 120, 60, 60, 65535, 11, 88], "0")
     g("validate", [1000100, 2, 0, 185, 175, 150, 0, 2, 1], "2")
     g("validate", [1000100, 1, 2, 185, 175, 150, 0, 2, 1], "2")
     for o, w in ((110, 3), (115, 3), (123, 3), (190, 3), (0, 3), (120, 0), (185, 0)):
@@ -297,8 +306,8 @@ def _golden_records():
     g("validate", [1000100, 1, 0, 120, 125, 120, 0, 2, 1], "4")  # V above O
     g("validate", [1000100, 1, 0, 185, 175, 150, 0, 11, 1], "0")
     g("validate", [1000100, 1, 0, 185, 175, 150, 0, 12, 1], "5")
-    g("validate", [1000100, 1, 0, 185, 175, 150, 0, 2, 86], "0")
-    g("validate", [1000100, 1, 0, 185, 175, 150, 0, 2, 87], "6")
+    g("validate", [1000100, 1, 0, 185, 175, 150, 0, 2, 88], "0")
+    g("validate", [1000100, 1, 0, 185, 175, 150, 0, 2, 89], "6")
     g("validate", [0, 1, 0, 185, 175, 150, 0, 2, 1], "7")
     g("validate", [1, 1, 0, 185, 175, 150, 65535, 2, 1], "0")
     g("encode", good, "164 66 15 0 1 0 185 0 175 0 150 0 0 0 2 1 1")
@@ -307,7 +316,7 @@ def _golden_records():
     g("decode", [16] + img, "0 1000100 1 0 185 175 150 0 2 1")
     for n in (0, 1, 15, 17, 20):
         g("decode", [n] + (img + [0] * 8)[:n], "1 0 0 0 0 0 0 0 0 0")
-    for pos, val, st in ((4, 2, 2), (5, 7, 2), (6, 110, 3), (7, 1, 3), (8, 55, 4), (10, 190, 4), (14, 12, 5), (15, 87, 6),
+    for pos, val, st in ((4, 2, 2), (5, 7, 2), (6, 110, 3), (7, 1, 3), (8, 55, 4), (10, 190, 4), (14, 12, 5), (15, 89, 6),
                          (0, 0, 7), (12, 77, 0), (13, 99, 0)):
         bad = list(img)
         bad[pos] = val
@@ -413,7 +422,7 @@ def _golden_plan():
     for cl, fl, want in ((55, 0, 62), (62, 0, 62), (190, 0, 62), (60, 0, 1), (185, 0, 1), (0, 55, 62), (0, 62, 62), (0, 190, 62),
                          (0, 60, 1), (130, 140, 62), (130, 135, 62), (130, 130, 1), (130, 125, 1), (0, 185, 1), (120, 0, 1)):
         v(want, ceiling_a=cl, floor_a=fl)
-    for w, want in ((0, 1), (2999, 64), (3000, 1), (11000, 1), (15000, 1), (15001, 64), (65535, 64)):
+    for w, want in ((0, 1), (2999, 64), (3000, 1), (10999, 1), (11000, 1), (11001, 64), (15000, 64), (15001, 64), (65535, 64), (0xFFFFFFFF, 64)):
         v(want, import_ceiling_w=w)
     v(1, request_a=0)
     v(1, request_a=152)  # the request is judged by check_request, not by the plan check
@@ -489,24 +498,45 @@ def _golden_request():
     q(1, 1, v_a=190, request_a=185)  # a corrupt V above the ceiling is a forced decrease, straight to the ceiling
     q(32, v_a=190, request_a=150)
     q(2, request_a=175)
-    # forced decreases: the import step-down, or the ceiling fell below the value in force
+    # the dongle's own protective answer (src = IMPORT): a strict reduction down to the floor, any size (import_protect sizes it); lease ACTIVE, HOLDING or RESTORING
     q(21, src=1, request_a=180)
-    q(2, src=1, request_a=175)
+    q(21, src=1, request_a=175)  # equal to the value in force: not a reduction
     q(1, 1, src=1, request_a=170)
-    q(32, src=1, request_a=135)  # exempt from the slew, but only for the one step (or the ceiling)
-    q(32, src=1, request_a=125)
+    q(1, 1, src=1, request_a=135)  # exempt from slew and dwell, and no longer limited to one step
+    q(1, 1, src=1, request_a=125)
+    q(1, 1, src=1, request_a=120)
     q(1, 1, src=1, v_a=160, request_a=155)
-    q(32, src=1, v_a=160, request_a=150)
-    q(32, src=1, v_a=160, request_a=135)
-    q(1, 1, src=1, reg210_a=150, request_a=150)  # the ceiling fell by more than a step: straight to the ceiling
-    q(20, src=1, reg210_a=150, request_a=170)
-    q(32, src=1, reg210_a=150, request_a=145)
-    q(1, 1, src=1, reg210_a=170, v_a=180, request_a=170)
-    q(20, src=1, reg210_a=170, v_a=180, request_a=175)
+    q(1, 1, src=1, v_a=160, request_a=150)
+    q(1, 1, src=1, v_a=160, request_a=135)
+    q(1, 1, src=1, reg210_a=150, request_a=150)  # register 210 is not consulted
+    q(1, 1, src=1, reg210_a=150, request_a=170)
+    q(1, 1, src=1, reg210_a=0, reg210_fresh=False, request_a=170)
+    q(1, 1, src=1, reg210_a=170, v_a=180, request_a=175)
     q(1, 1, src=1, v_a=125, request_a=120)
+    q(19, src=1, request_a=115)
+    q(17, src=1, request_a=172)
+    q(1, 1, src=1, request_a=60, floor_a=60)
+    q(19, src=1, request_a=55, floor_a=60)
+    q(19, src=1, request_a=125, plan_floor_a=130)
+    q(1, 1, src=1, request_a=130, plan_floor_a=130)
+    q(11, src=1, bus_ok=False, request_a=170)
+    q(10, src=1, lease_state=0)
+    q(10, src=1, lease_state=1)
+    q(1, 1, src=1, lease_state=3, request_a=170)  # a hold keeps protecting
+    q(1, 1, src=1, lease_state=4, request_a=170)  # so does a held restore
+    q(10, src=1, lease_state=5)
+    q(10, src=1, lease_state=6)
+    q(10, src=1, lease_state=7)
+    q(1, 1, src=1, time_trusted=False, soc_fresh=False, reg210_fresh=False, request_a=150)  # no clock, no SOC, no 210 needed
+    q(1, 1, src=1, plan_age_s=NEVER, plan_seq=0, last_eval_seq=NEVER, request_a=150)  # no plan needed
+    q(10, src=2)
+    q(10, src=255)
+    q(10, src=2, lease_state=3)
+    q(25, src=1, forced_writes=3, request_a=170)  # the budget of forced decreases is spent
+    q(1, 1, src=1, forced_writes=2, request_a=170)
     q(1, 0, plan_ceiling_a=165, request_a=160)  # ordinary: below the plan ceiling, inside every ordinary limit
     q(1, 0, v_a=173, max_a=170, request_a=170)  # an invalid V above the staged maximum is judged as an ordinary change
-    q(1, 1, src=1, plan_ceiling_a=165, request_a=165)  # the import step-down is forced whatever the ceilings say: straight to the ceiling here
+    q(1, 1, src=1, plan_ceiling_a=165, request_a=165)  # the import answer is forced whatever the ceilings say
     # FINDING 2 (reviewer probe): only a 210 fall below V or the import step-down is FORCED. The plan's ceiling and the staged maximum
     # are ordinary limits: a request that follows them is refused by dwell, budget, slew, last hour and taper, and costs no forced decrease.
     q(23, plan_ceiling_a=120, request_a=120, since_last_write_s=100, ordinary_writes=8, aim_epoch=NOW + 60, soc=99)  # the probe: was a forced R_ACCEPT
@@ -529,7 +559,7 @@ def _golden_request():
     q(32, reg210_a=150, plan_ceiling_a=130, request_a=125)
     q(1, 1, v_a=183, reg210_a=183, request_a=180)  # the ceiling is rounded down to 5 A before V is compared with it
     q(1, 1, v_a=190, reg210_a=190, request_a=185)  # O bounds the 210 test (210 above O)
-    q(22, src=1, request_a=170, since_last_write_s=89)
+    q(1, 1, src=1, request_a=170, since_last_write_s=89)  # the settle is import_protect's (corrected by the expected drop), not the request check's
     q(1, 1, src=1, request_a=170, since_last_write_s=90)
     q(1, 1, src=1, request_a=170, since_last_write_s=NEVER)
     q(22, reg210_a=150, request_a=150, since_last_write_s=89)
@@ -583,8 +613,10 @@ def _golden_request():
                        (120, 120, "1 230 1 120"), (125, 120, "0 0 0 0"), (0, 185, "0 0 0 0"), (60, 0, "0 0 0 0"),
                        (65535, 185, "0 0 0 0"), (120, 123, "0 0 0 0")):
         g("write_op", [v, o], want)
-    for ok, live, v, w in ((1, 175, 175, 0), (1, 176, 175, 1), (0, 175, 175, 2), (1, 0, 175, 1), (0, 0, 0, 2)):
-        g("prewrite", [ok, live, v], str(w))
+    for ok, live, v, p, w in ((1, 175, 175, 175, 0), (1, 176, 175, 175, 1), (0, 175, 175, 175, 2), (1, 0, 175, 175, 1), (0, 0, 0, 0, 2),
+                              (1, 150, 175, 150, 3), (1, 150, 175, 145, 1), (1, 175, 175, 150, 0), (1, 150, 150, 150, 0), (0, 150, 175, 150, 2),
+                              (1, 0, 175, 0, 1), (1, 60, 175, 60, 3), (1, 55, 175, 55, 1)):
+        g("prewrite", [ok, live, v, p], str(w))
     for ok, rb, p, w in ((1, 150, 150, 0), (1, 148, 150, 1), (0, 0, 150, 2), (1, 152, 150, 1), (1, 0, 150, 1)):
         g("verify", [ok, rb, p], str(w))
     for ok, rb, o, pr, w in ((1, 185, 185, 0, 0), (1, 150, 185, 0, 1), (1, 150, 185, 1, 2), (0, 0, 185, 0, 3), (1, 185, 185, 1, 0),
@@ -595,12 +627,45 @@ def _golden_request():
 def _golden_import():
     for ok, m, w in ((1, 0, 1), (1, 29999, 1), (1, 30000, 0), (1, -29999, 1), (1, -30000, 0), (0, 0, 0), (1, 100000, 0), (0, 29999, 0)):
         g("ct_plausible", [ok, m], str(w))
-    for ok, m, c, v, f, r, why in ((1, 11001, 11000, 175, 120, 170, 30), (1, 11000, 11000, 175, 120, 0, 0), (0, 20000, 11000, 175, 120, 0, 0),
-                                   (1, 20000, 11000, 120, 120, 0, 31), (1, 20000, 11000, 125, 120, 120, 30), (1, 35000, 11000, 175, 120, 0, 0),
-                                   (1, 12000, 11000, 124, 120, 0, 31), (1, 11000, 11000, 120, 120, 0, 0), (1, 11001, 11000, 65, 60, 60, 30),
-                                   (1, 11001, 11000, 60, 60, 0, 31), (1, -5000, 11000, 175, 120, 0, 0), (1, 12000, 15000, 175, 120, 0, 0),
-                                   (1, 15001, 15000, 130, 120, 125, 30)):
-        g("import_step", [ok, m, c, v, f], f"{r} {why}")
+    # the protective answer: (ok, mean, latest, ceiling, V, floor, forced used, s since the last write, expected drop W) -> (request, reason)
+    NV = NEVER
+    for ok, m, la, c, v, f, fw, sn, dr, r, why in (
+            (1, 11001, 11001, 11000, 175, 120, 0, NV, 0, 155, 30), (1, 11000, 11000, 11000, 175, 120, 0, NV, 0, 0, 0),
+            (0, 20000, 20000, 11000, 175, 120, 0, NV, 0, 0, 0), (1, 20000, 20000, 11000, 120, 120, 0, NV, 0, 0, 31),
+            (1, 20000, 20000, 11000, 125, 120, 0, NV, 0, 120, 30), (1, 35000, 35000, 11000, 175, 120, 0, NV, 0, 0, 0),
+            (1, 12000, 12000, 11000, 124, 120, 0, NV, 0, 0, 31), (1, 11001, 11001, 11000, 65, 60, 0, NV, 0, 60, 30),
+            (1, 11001, 11001, 11000, 60, 60, 0, NV, 0, 0, 31), (1, -5000, -5000, 11000, 175, 120, 0, NV, 0, 0, 0),
+            (1, 15001, 15001, 15000, 130, 120, 0, NV, 0, 125, 30),
+            # a sudden step: the mean is half of it, the latest sample is all of it
+            (1, 11000, 14000, 11000, 175, 120, 0, NV, 0, 120, 30), (1, 11000, 11500, 11000, 175, 120, 0, NV, 0, 0, 0),
+            (1, 11000, 11501, 11000, 175, 120, 0, NV, 0, 145, 30), (1, 12000, 30000, 11000, 175, 120, 0, NV, 0, 0, 0),
+            (1, 12000, -30000, 11000, 175, 120, 0, NV, 0, 0, 0), (1, 10900, 11600, 11000, 185, 120, 0, NV, 0, 145, 30),
+            # sized to the excess from min(V, knee 160 A): 1,000 W is 21 A; 600 W is 13 A; 5,000 W from 185 A with floor 60 reaches the floor
+            (1, 12000, 12000, 11000, 185, 60, 0, NV, 0, 135, 30), (1, 11600, 11600, 11000, 150, 120, 1, 90, 972, 135, 30),
+            (1, 16000, 16000, 11000, 185, 60, 0, NV, 0, 60, 30), (1, 12000, 12000, 11000, 140, 120, 1, 90, 972, 120, 30),
+            # the budget (3 forced decreases) and the floor: nothing can be written, the reason says why (the floor first)
+            (1, 14000, 14000, 11000, 175, 120, 3, NV, 0, 0, 25), (1, 14000, 14000, 11000, 175, 120, 2, NV, 0, 120, 30),
+            (1, 14000, 14000, 11000, 120, 120, 3, NV, 0, 0, 31), (1, 14000, 14000, 11000, 175, 120, 255, NV, 0, 0, 25),
+            # the settle: the write 30 s ago (185 -> 140, expected drop 972 W) is not yet visible in the CT; a second decrease needs the corrected import > ceiling + 100 W
+            (1, 12000, 12000, 11000, 140, 120, 1, 30, 972, 0, 0), (1, 13000, 13000, 11000, 140, 120, 1, 30, 972, 120, 30),
+            (1, 14000, 14000, 11000, 120, 120, 1, 30, 1943, 0, 31), (1, 11050, 11050, 11000, 150, 120, 1, 89, 0, 0, 0),
+            (1, 11050, 11050, 11000, 150, 120, 1, 90, 0, 145, 30), (1, 11101, 11101, 11000, 150, 120, 1, 89, 0, 145, 30),
+            (1, 11100, 11100, 11000, 150, 120, 1, 89, 0, 0, 0), (1, 11000, 11000, 11000, 150, 120, 1, 89, 972, 0, 0)):
+        g("import_protect", [ok, m, la, c, v, f, fw, sn, dr], f"{r} {why}")
+    for ex, v, f, w in ((500, 185, 120, 145), (500, 150, 120, 135), (3000, 185, 120, 120), (1, 125, 120, 120), (0, 185, 120, 0), (900, 120, 120, 0),
+                        (-5, 185, 120, 0), (5000, 185, 60, 60), (1000, 185, 60, 135), (4000, 185, 120, 120), (200, 170, 120, 155), (2300, 170, 100, 110),
+                        (49, 185, 120, 155), (50, 185, 120, 155), (97, 185, 120, 155), (98, 185, 120, 155), (242, 185, 120, 155), (243, 185, 120, 150),
+                        (485, 185, 120, 150), (486, 185, 120, 145), (1797, 157, 60, 120), (1800, 185, 122, 122), (1, 60, 60, 0), (1, 65, 60, 60),
+                        (30000, 65535, 60, 60), (100, 65535, 120, 155)):
+        g("decrease", [ex, v, f], str(w))
+    for a, b, w in ((185, 185, 0), (175, 120, 1943), (150, 120, 1457), (120, 150, 0), (185, 160, 0), (160, 155, 243), (65535, 0, 7771), (0, 0, 0),
+                    (185, 120, 1943), (140, 185, 0), (160, 160, 0), (159, 120, 1943 - 49)):
+        g("drop", [a, b], str(w))
+    # the amps form: the larger of the CT power and (current x 216 V); nothing for a missing, negative, zero or implausible (120 A or more) current
+    for ct, ok, ca, w in ((9000, 1, 5000, 10800), (12000, 1, 5000, 12000), (9000, 0, 5000, 9000), (9000, 1, 0, 9000), (9000, 1, -500, 9000),
+                          (9000, 1, 11999, 25917), (9000, 1, 12000, 9000), (-3000, 1, 100, 216), (9000, 1, 4166, 9000), (9000, 1, 4167, 9000),
+                          (9000, 1, 4168, 9002), (9000, 1, 5092, 10998), (-3000, 1, 0, -3000)):
+        g("import_latest", [ct, ok, ca], str(w))
     # the rise: 8985 W at 185 A scaled linearly (150 A: 7285 W) -> 1,700 W; margin 100 W
     for ok, m, c, o, f, w in ((1, 9200, 11000, 185, 150, 1), (1, 9201, 11000, 185, 150, 0), (1, 10900, 11000, 185, 185, 1),
                               (1, 10901, 11000, 185, 185, 0), (0, 0, 11000, 185, 150, 0), (1, 30000, 15000, 185, 150, 0),
@@ -626,14 +691,21 @@ def _golden_import():
         g("lease_bound", [st, en], str(w))
 
 
+def _same_latest(kw):
+    """A vector that sets the 30 s mean says nothing about a sudden step: unless it names the latest sample too, the latest sample equals the mean."""
+    if "grid_mean_w" in kw and "grid_latest_w" not in kw:
+        kw = dict(kw, grid_latest_w=kw["grid_mean_w"])
+    return kw
+
+
 def _gate(**kw):
     base = M.GateIn(owner=False, charging_over=False, time_trusted=True, now_epoch=NOW, end_epoch=NOW + 7200, lease_age_s=600,
-                    ct_ok=True, grid_mean_w=10000, ceiling_w=11000, orig_a=185, in_force_a=150)
-    return tokens(with_(base, **kw))
+                    ct_ok=True, grid_mean_w=10000, grid_latest_w=10000, ceiling_w=11000, orig_a=185, in_force_a=150)
+    return tokens(with_(base, **_same_latest(kw)))
 
 
 def _tick(**kw):
-    return tokens(with_(M.golden_tick(), **kw))
+    return tokens(with_(M.golden_tick(), **_same_latest(kw)))
 
 
 def _golden_gate_tick():
@@ -677,6 +749,26 @@ def _golden_gate_tick():
     gt(0, 81, time_trusted=False, lease_age_s=0, bound_s=0)
     gt(0, 81, time_trusted=True, lease_age_s=21000, bound_s=21000)  # the outer cap applies even to a trusted clock
     gt(0, 81, time_trusted=True, lease_age_s=21000, bound_s=7800)
+    # Phase 2 step A review (BLOCKER): the import test judges max(30 s mean, latest sample). The mean lags a sudden step by half: mean 9,000 W, latest
+    # 13,000 W, 1,700 W of rise (185 A against 150 A) and the 100 W margin is 14,800 W against the 11,000 W ceiling: HOLD (was RESTORE on the mean alone)
+    gt(1, 85, grid_mean_w=9000, grid_latest_w=13000)
+    gt(0, 83, grid_mean_w=9000, grid_latest_w=9000)                  # no step: the mean decides as before (10,800 W)
+    gt(0, 83, grid_mean_w=9000, grid_latest_w=9200)                  # the latest sample at the edge: 9,200 + 1,700 + 100 = 11,000 W
+    gt(1, 85, grid_mean_w=9000, grid_latest_w=9201)                  # one watt over
+    gt(0, 83, grid_mean_w=9200, grid_latest_w=0)                     # a latest sample below the mean never relaxes the test
+    gt(0, 83, grid_mean_w=9200, grid_latest_w=-30000)                # a garbage-low latest sample is ignored (the mean stands)
+    gt(1, 86, grid_mean_w=9000, grid_latest_w=30000)                 # a garbage-high latest sample is not a reading: hold, CT unavailable
+    gt(1, 85, grid_mean_w=9000, grid_latest_w=29999)
+    gt(1, 85, grid_mean_w=-3000, grid_latest_w=13000)                # an export mean with a step on the latest sample
+    gt(1, 85, grid_mean_w=9000, grid_latest_w=7744, orig_a=185, in_force_a=120, ceiling_w=11000)  # mean 9,000 + 3,157 + 100 over the ceiling
+    gt(0, 83, grid_mean_w=3000, grid_latest_w=7743, orig_a=185, in_force_a=120)                    # latest 7,743 + 3,157 + 100 = 11,000 W
+    gt(1, 85, grid_mean_w=3000, grid_latest_w=7744, orig_a=185, in_force_a=120)
+    # every release that is not the import test ignores the latest sample (the owner's END, the bound, a measured end of charging, nothing lowered)
+    gt(0, 80, owner=True, grid_mean_w=9000, grid_latest_w=13000)
+    gt(0, 81, now_epoch=NOW + 7200, grid_mean_w=9000, grid_latest_w=13000)
+    gt(0, 82, charging_over=True, grid_mean_w=9000, grid_latest_w=13000)
+    gt(0, 84, in_force_a=185, grid_mean_w=9000, grid_latest_w=13000)
+    gt(1, 86, ct_ok=False, grid_mean_w=9000, grid_latest_w=9000)
     g("gate", tokens(M.GateIn()), "1 86")  # the all-default gate input holds
     # end_trigger and tick
     base = _tick()
@@ -727,6 +819,22 @@ def _golden_gate_tick():
     tk(4, 1, 78, 82, target_reached=True, charging_over=True, grid_mean_w=10000)
     tk(4, 1, 78, 84, target_reached=True, grid_mean_w=10000, in_force_a=185)
     tk(4, 1, 71, 81, target_reached=True, grid_mean_w=10000, now_epoch=NOW + 7200)  # the lease timer outranks it, and releases the hold
+    # Phase 2 step A review (BLOCKER): an automatic end that lands on the tick of a sudden import step HOLDS (the import test judges the latest sample too);
+    # the reviewer's probe: the mean 9,000 W passed, the latest 13,000 W was 2 kW over the ceiling, and the restore raised it again
+    tk(3, 2, 78, 85, target_reached=True, grid_mean_w=9000, grid_latest_w=13000)
+    tk(4, 1, 78, 83, target_reached=True, grid_mean_w=9000, grid_latest_w=9000)
+    tk(4, 1, 78, 83, target_reached=True, grid_mean_w=9000, grid_latest_w=9200)
+    tk(3, 2, 78, 85, target_reached=True, grid_mean_w=9000, grid_latest_w=9201)
+    tk(3, 2, 77, 85, plan_age_s=1201, grid_mean_w=9000, grid_latest_w=13000)
+    tk(3, 2, 75, 85, telemetry_ok=False, grid_mean_w=9000, grid_latest_w=13000)
+    tk(3, 2, 72, 85, verify_failed=True, grid_mean_w=9000, grid_latest_w=13000)
+    tk(3, 2, 0, 85, state=3, grid_mean_w=9000, grid_latest_w=13000)
+    tk(4, 2, 0, 85, state=4, grid_mean_w=9000, grid_latest_w=13000)    # a restore already requested is held too (it stays RESTORING)
+    tk(4, 1, 70, 80, owner_end=True, grid_mean_w=9000, grid_latest_w=13000)      # the owner's END, the bound and a measured end of charging are never gated
+    tk(4, 1, 70, 80, state=4, owner_end=True, grid_mean_w=9000, grid_latest_w=13000)
+    tk(4, 1, 71, 81, now_epoch=NOW + 7200, grid_mean_w=9000, grid_latest_w=13000)
+    tk(4, 1, 78, 82, target_reached=True, charging_over=True, grid_mean_w=9000, grid_latest_w=13000)
+    tk(4, 1, 78, 84, target_reached=True, in_force_a=185, grid_mean_w=9000, grid_latest_w=13000)
     tk(3, 2, 77, 85, plan_age_s=1201, target_reached=True, grid_mean_w=10000)  # a lost plan holds; the target does not release it
     tk(3, 2, 77, 85, plan_age_s=1201, grid_mean_w=10000)
     tk(3, 2, 77, 86, plan_age_s=1201, grid_mean_w=10000, ct_ok=False)
@@ -876,11 +984,11 @@ REQUEST_VALUES = {
 TICK_VALUES = {
     "state": [0, 1, 3, 4, 5, 6, 7, 255], "owner_end": [1], "reboot_open": [1], "time_trusted": [0], "now_epoch": EPOCHS, "end_epoch": EPOCHS,
     "lease_age_s": SECS, "plan_age_s": SECS, "telemetry_ok": [0], "soc_jump": [1], "target_reached": [1], "charging_over": [1],
-    "verify_failed": [1], "ct_ok": [0], "grid_mean_w": WATTS, "ceiling_w": CEILS, "orig_a": AMPS, "in_force_a": AMPS, "bound_s": SECS,
+    "verify_failed": [1], "ct_ok": [0], "grid_mean_w": WATTS, "grid_latest_w": WATTS, "ceiling_w": CEILS, "orig_a": AMPS, "in_force_a": AMPS, "bound_s": SECS,
 }
 GATE_VALUES = {
     "owner": [1], "charging_over": [1], "time_trusted": [0], "now_epoch": EPOCHS, "end_epoch": EPOCHS, "lease_age_s": SECS, "ct_ok": [0],
-    "grid_mean_w": WATTS, "ceiling_w": CEILS, "orig_a": AMPS, "in_force_a": AMPS, "bound_s": SECS,
+    "grid_mean_w": WATTS, "grid_latest_w": WATTS, "ceiling_w": CEILS, "orig_a": AMPS, "in_force_a": AMPS, "bound_s": SECS,
 }
 START_VALUES = {f: ([0] if f != "reg230_a" else AMPS) for f in M.StartIn.__dataclass_fields__}
 START_VALUES.update({"other_lease_or_owed": [1], "gentle_restore_owed": [1], "inverter_fault": [1]})
@@ -923,6 +1031,7 @@ def _pick_tick(rnd, state_pool=(2, 2, 2, 1, 3, 3, 4, 0, 5, 6)):
         "lease_age_s": [0, 600, 7200, 20999, 21000, 30000], "plan_age_s": [0, 100, 1200, 1201, NEVER],
         "telemetry_ok": [1, 1, 1, 0], "soc_jump": [0] * 9 + [1], "target_reached": [0] * 9 + [1], "charging_over": [0] * 7 + [1] * 3,
         "verify_failed": [0] * 9 + [1], "ct_ok": [1, 1, 1, 0], "grid_mean_w": [-3000, 0, 2000, 7743, 9200, 9201, 10000, 10900, 11000, 12000, 29999, 30000],
+        "grid_latest_w": [-3000, 0, 2000, 7743, 9200, 9201, 10000, 10900, 11000, 12000, 13000, 14000, 29999, 30000],
         "ceiling_w": [11000, 11000, 11000, 3000, 15000], "orig_a": [185, 185, 185, 150, 120, 0], "in_force_a": [60, 120, 150, 150, 175, 185, 190],
         "bound_s": [300, 7800, 7800, 21000, 21000, 600, 0],
     }
@@ -988,7 +1097,8 @@ def _generated():
         for rb in (0, 60, 148, 150, 152, 185, 65535):
             for p in (60, 150, 185):
                 add("verify", [ok, rb, p])
-                add("prewrite", [ok, rb, p])
+                for v2 in (60, 150, 185):
+                    add("prewrite", [ok, rb, v2, p])
             for o in (120, 150, 185):
                 for pr in (0, 1, 2, 255):
                     add("restore_verify", [ok, rb, o, pr])
@@ -1032,20 +1142,48 @@ def _generated():
     for st in (1, 3, 4):
         for t in _sweeps("TickIn", with_(M.golden_tick(), state=st, plan_age_s=1201), TICK_VALUES):
             add("tick", t)
-    gate_base = M.GateIn(time_trusted=True, now_epoch=NOW, end_epoch=NOW + 7200, lease_age_s=600, ct_ok=True, grid_mean_w=10000,
+    gate_base = M.GateIn(time_trusted=True, now_epoch=NOW, end_epoch=NOW + 7200, lease_age_s=600, ct_ok=True, grid_mean_w=10000, grid_latest_w=10000,
                          ceiling_w=11000, orig_a=185, in_force_a=150)
     for t in _sweeps("GateIn", gate_base, GATE_VALUES):
         add("gate", t)
+    # the import test judges max(mean, latest): every pair around the edge, with every kind of release around it (Phase 2 step A review)
+    for m in (-3000, 5000, 9000, 9200, 10900):
+        for la in (-30000, 0, 5000, 9000, 9200, 9201, 10900, 11000, 11501, 13000, 29999, 30000):
+            for o, fo in ((185, 150), (185, 120), (185, 185), (120, 60)):
+                for extra in ({}, {"owner": True}, {"charging_over": True}, {"now_epoch": NOW + 7200}, {"ct_ok": False}):
+                    add("gate", tokens(with_(gate_base, grid_mean_w=m, grid_latest_w=la, orig_a=o, in_force_a=fo, **extra)))
     # ct / import
     for ok in BOOLS:
         for m in WATTS:
             add("ct_plausible", [ok, m])
             for c in CEILS:
-                for v in (60, 65, 120, 124, 125, 175, 185):
-                    for f in (60, 120):
-                        add("import_step", [ok, m, c, v, f])
                 for o, fo in ((185, 150), (185, 185), (185, 120), (185, 60), (150, 185), (120, 60), (0, 0), (120, 120)):
                     add("import_ok", [ok, m, c, o, fo])
+    for ok in BOOLS:
+        for m in WATTS:
+            for la in (m, 0, 14000, 29999, 30000, -30000):
+                for c in (3000, 11000, 15000):
+                    for v in (60, 65, 120, 125, 175, 185):
+                        for f in (60, 120):
+                            for fw in (0, 3):
+                                add("import_protect", [ok, m, la, c, v, f, fw, NEVER, 0])
+    for m in (11000, 11050, 11101, 12000, 14000):
+        for v in (120, 125, 140, 150, 185):
+            for fw in (0, 2, 3):
+                for sn in (0, 89, 90, NEVER):
+                    for dr in (0, 972, 1943, 5000):
+                        add("import_protect", [1, m, m, 11000, v, 120, fw, sn, dr])
+    for ex in (-5, 0, 1, 49, 50, 100, 499, 500, 501, 1000, 2000, 3000, 5000, 9000, 30000):
+        for v in AMPS:
+            for f in (60, 120):
+                add("decrease", [ex, v, f])
+    for ct in WATTS:
+        for ok in BOOLS:
+            for ca in (-1, 0, 1, 2000, 5000, 5100, 11999, 12000, 65535):
+                add("import_latest", [ct, ok, ca])
+    for a in AMPS:
+        for b in AMPS:
+            add("drop", [a, b])
     for tr in BOOLS:
         for now in EPOCHS:
             for end in (0, NOW + 7200, 0xFFFFFFFF):
@@ -1078,7 +1216,7 @@ def _generated():
     for _ in range(300):
         d = M.make_record(rnd.pick([0, 1, 1000100, 0xFFFFFFFF]), rnd.chance(1, 2), rnd.chance(1, 2),
                           M.Evidence(rnd.pick([0, 100, 120, 185, 190]), rnd.pick([0, 55, 60, 120, 175, 185]), rnd.pick([0, 60, 150, 185, 190]),
-                                     rnd.pick([0, 148, 65535])), rnd.pick([0, 11, 12]), rnd.pick([0, 1, 86, 87]))
+                                     rnd.pick([0, 148, 65535])), rnd.pick([0, 11, 12]), rnd.pick([0, 1, 88, 89]))
         add("validate", tokens(d))
         add("encode", tokens(d))
     # random fuzz
@@ -1090,7 +1228,7 @@ def _generated():
     for _ in range(2500):
         t = _pick_tick(rnd, state_pool=(2, 3, 3, 1))
         g_ = M.GateIn(owner=bool(t[1]), charging_over=bool(t[11]), time_trusted=bool(t[3]), now_epoch=t[4], end_epoch=t[5], lease_age_s=t[6],
-                      ct_ok=bool(t[13]), grid_mean_w=t[14], ceiling_w=t[15], orig_a=t[16], in_force_a=t[17], bound_s=t[18])
+                      ct_ok=bool(t[13]), grid_mean_w=t[14], grid_latest_w=t[15], ceiling_w=t[16], orig_a=t[17], in_force_a=t[18], bound_s=t[19])
         add("gate", tokens(g_))
     for _ in range(1500):
         t = tokens(M.golden_plan())
@@ -1159,11 +1297,14 @@ def trajectory(seed, hostile=False):
         calm = (lambda num, den: False) if hostile else rnd.chance
         owner_now = calm(1, 400)
         owner_cause = owner_cause or owner_now
+        # the 30 s mean and the latest sample: usually the same level, sometimes a sudden step the mean has not shown yet (hostile leases: never a release)
+        mean_w = 10000 if hostile else rnd.pick([2000, 8000, 9200, 9201, 10000, 11000, 11500, 30000])
+        latest_w = mean_w if (hostile or rnd.chance(3, 4)) else rnd.pick([2000, 9200, 10000, 13000, 14000, 30000])
         tk = M.TickIn(state=state, owner_end=owner_cause, reboot_open=reboot_open and k == 0, time_trusted=clock_ok,
                       now_epoch=now if clock_ok else rnd.pick([0, 12345, now - 5000]), end_epoch=end_epoch, lease_age_s=age,
                       bound_s=bound_s, plan_age_s=plan_age, telemetry_ok=True if hostile else rnd.chance(19, 20), soc_jump=calm(1, 300),
                       target_reached=calm(1, 500), charging_over=calm(1, 300), verify_failed=calm(1, 500),
-                      ct_ok=ct_ok, grid_mean_w=10000 if hostile else rnd.pick([2000, 8000, 9200, 9201, 10000, 11000, 11500, 30000]),
+                      ct_ok=ct_ok, grid_mean_w=mean_w, grid_latest_w=latest_w,
                       ceiling_w=11000 if hostile else rnd.pick([11000, 11000, 15000, 3000]), orig_a=o_a, in_force_a=in_force)
         out = M.tick_decide(tk)
         ticks.append((tokens(tk), out))

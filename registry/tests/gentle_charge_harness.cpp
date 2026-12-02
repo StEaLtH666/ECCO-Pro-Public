@@ -140,6 +140,7 @@ GateIn read_gate(Args &x) {
   g.lease_age_s = x.U32();
   g.ct_ok = x.B();
   g.grid_mean_w = x.I32();
+  g.grid_latest_w = x.I32();
   g.ceiling_w = x.U32();
   g.orig_a = x.U16();
   g.in_force_a = x.U16();
@@ -164,6 +165,7 @@ TickIn read_tick(Args &x) {
   t.verify_failed = x.B();
   t.ct_ok = x.B();
   t.grid_mean_w = x.I32();
+  t.grid_latest_w = x.I32();
   t.ceiling_w = x.U32();
   t.orig_a = x.U16();
   t.in_force_a = x.U16();
@@ -278,8 +280,8 @@ bool run_line(const std::string &name, Args &x) {
     std::printf("write_op %d %u %u %u", w.valid ? 1 : 0, (unsigned) w.address, (unsigned) w.count, (unsigned) w.value);
   } else if (is(name, "prewrite")) {
     bool ok = x.B();
-    uint16_t live = x.U16(), v = x.U16();
-    std::printf("prewrite %u", (unsigned) prewrite_check(ok, live, v));
+    uint16_t live = x.U16(), v = x.U16(), p = x.U16();
+    std::printf("prewrite %u", (unsigned) prewrite_check(ok, live, v, p));
   } else if (is(name, "verify")) {
     bool ok = x.B();
     uint16_t rb = x.U16(), p = x.U16();
@@ -293,13 +295,28 @@ bool run_line(const std::string &name, Args &x) {
     bool ok = x.B();
     int32_t m = x.I32();
     std::printf("ct_plausible %d", ct_plausible(ok, m) ? 1 : 0);
-  } else if (is(name, "import_step")) {
+  } else if (is(name, "import_protect")) {
     bool ok = x.B();
-    int32_t m = x.I32();
+    int32_t m = x.I32(), la = x.I32();
     uint32_t c = x.U32();
     uint16_t v = x.U16(), f = x.U16();
-    ImportStep s = import_stepdown(ok, m, c, v, f);
-    std::printf("import_step %u %u", (unsigned) s.request_a, (unsigned) s.reason);
+    uint8_t fw = x.U8();
+    uint32_t since = x.U32();
+    int32_t drop = x.I32();
+    ImportStep s = import_protect(ok, m, la, c, v, f, fw, since, drop);
+    std::printf("import_protect %u %u", (unsigned) s.request_a, (unsigned) s.reason);
+  } else if (is(name, "import_latest")) {
+    int32_t ct = x.I32();
+    bool ok = x.B();
+    int32_t ca = x.I32();
+    std::printf("import_latest %d", (int) import_latest_w(ct, ok, ca));
+  } else if (is(name, "drop")) {
+    uint16_t a = x.U16(), b = x.U16();
+    std::printf("drop %d", (int) expected_drop_w(a, b));
+  } else if (is(name, "decrease")) {
+    int32_t ex = x.I32();
+    uint16_t v = x.U16(), f = x.U16();
+    std::printf("decrease %u", (unsigned) decrease_target(ex, v, f));
   } else if (is(name, "import_ok")) {
     bool ok = x.B();
     int32_t m = x.I32();

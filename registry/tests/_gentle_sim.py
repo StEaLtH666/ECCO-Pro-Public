@@ -114,11 +114,15 @@ class GentleEntity(ds.Entity):
 
 class GentleSim(ds.Sim):
     STRIP_GENTLE_BOOT = False   # this simulator RUNS the Gentle boot block (the other simulators cut it out)
+    # Phase 2 step A3: the TOU auto-load interval presses the Load All button, which presses the six slot loads. Those presses are PERFORMED (their on_press
+    # action trees run); every other button.press stays recorded only, as in the base simulator (the gated Restart has no reboot to perform).
+    PRESS_PERFORMED = frozenset({"load_all_manual_tou_staging"} | {f"load_manual_slot{n}_staging" for n in range(1, 7)})
 
     def __init__(self, firmware: dict, **kw):
         super().__init__(firmware, **kw)
         self.D = GentleDurable(self)
         self.api_actions = {a["action"]: a for a in firmware.get("api", {}).get("actions", [])}
+        self.buttons = {b["id"]: b for b in firmware.get("button", []) if b.get("id")}
 
     def ent(self, name):
         if name not in self.entities:
@@ -153,6 +157,10 @@ class GentleSim(ds.Sim):
                     super().run_actions(self.scripts[body["id"]]["then"], dict(params))
                 finally:
                     self.running.discard(body["id"])
+            elif kind == "button.press" and str(body) in self.PRESS_PERFORMED:
+                self.pressed.append(str(body))
+                on_press = self.buttons[str(body)].get("on_press") or []
+                self.run_actions(on_press["then"] if isinstance(on_press, dict) else on_press, local)
             else:
                 super().run_actions([action], local)
 

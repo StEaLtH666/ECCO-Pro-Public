@@ -28,7 +28,8 @@
 //     ends at slot end + 10 minutes at the latest (bound_reached(), restore_gate()): by the trusted clock, and while the
 //     clock is untrusted by the lease's own uptime bound, lease_bound_s() = end - start counted from START. The one case no
 //     clock can bound is a reboot with an open lease and no clock: it ends kBootClockGraceS after boot.
-//   * Import above the ceiling is answered by stepping DOWN (import_stepdown()), never by restoring.
+//   * Import above the ceiling is answered by a forced DECREASE sized to the excess (import_protect()), at the first tick that detects it, in
+//     every state that holds a value, from dongle-local data; never by restoring. The enforced import limit and its upgrade path: see kImportCeilingMaxW.
 
 #include <cstddef>
 #include <cstdint>
@@ -59,10 +60,30 @@ constexpr uint32_t kWindowTolS = 120;        // a later plan's window end may di
 constexpr uint32_t kMaxWindowAheadS = 20400; // a plan's window end is at most 5 h 40 min ahead
 constexpr uint32_t kMaxLeaseS = 21000;       // outer cap of any lease bound: kMaxWindowAheadS + kHoldGraceS
 constexpr uint32_t kBootClockGraceS = 300;   // a lease found open at boot with no trusted clock: restore this long after boot (Free Power's 300 s invalid-clock grace)
-constexpr uint32_t kImportCeilingDefaultW = 11000;  // provisional software import ceiling (owner, 1 Dec 2026)
+// ---- THE ENFORCED IMPORT LIMIT AND ITS UPGRADE PATH (owner decision 2 Dec 2026) -------------------------------------------------
+// 11,000 W is the ENFORCED grid-import limit for the initial Gentle commissioning. It is temporary, not the long-term target.
+//   * A plan's import ceiling above kImportCeilingMaxW is REFUSED by plan_check() (R_PLAN_BAD_IMPORT), never clamped; 0 means the default.
+//   * The upgrade is ONE reviewed change of the named constants below (kImportCeilingMaxW, with kSupplyMinVoltageV / kSupplyMarginW when the
+//     verified supply data justify it). It may only be made after ALL of these have passed, each recorded by the owner:
+//       1. the electrical verification of the 63 A single-phase supply (cut-out / main fuse rating, tails, consumer unit) by the electrician or the network operator;
+//       2. the CT clamp calibration against the supplier meter across the range, and the grid current / voltage channels used by the amps protection;
+//       3. the inverter's AC charge limit and maximum grid charge power read back at the new level;
+//       4. a supervised commissioning test at the new value (the dongle's import rule exercised, a coincident house load applied).
+//   * Formula:  ceiling = verified capacity - stated safety margin,  verified capacity = kSupplyFuseA x kSupplyMinVoltageV.
+//     At the statutory 216 V minimum a 63 A supply carries 13,608 W; the 2,000 W margin leaves exactly the 11,000 W limit. About 15 kW needs a
+//     verified minimum site voltage of about 240 V with a small margin (or a larger verified supply): the static_assert below fails to compile
+//     for any value that the constants do not justify.
+constexpr uint32_t kSupplyFuseA = 63;               // the owner's single-phase supply (to be verified electrically, see above)
+constexpr uint32_t kSupplyMinVoltageV = 216;        // lowest plausible grid voltage: 230 V nominal - 6 % statutory = 216.2 V
+constexpr uint32_t kSupplyMarginW = 2000;           // stated safety margin between the enforced limit and the supply capacity
+constexpr uint32_t kImportCeilingDefaultW = 11000;  // the import ceiling in force when a plan carries none
 constexpr uint32_t kImportCeilingMinW = 3000;       // a plan's own ceiling is accepted only within [Min, Max]
-constexpr uint32_t kImportCeilingMaxW = 15000;      // the 63 A supply is about 15.2 kW; accepting a value is not authorising it
+constexpr uint32_t kImportCeilingMaxW = 11000;      // THE ENFORCED LIMIT (see above): a plan value above it is refused
 constexpr int32_t kImportMarginW = 100;      // restore test: grid mean + rise + 100 W <= ceiling
+constexpr int32_t kImportSpikeMarginW = 500; // the latest CT sample above the ceiling by more than this is a breach on its own (the 30 s mean lags a sudden step by half)
+constexpr int32_t kCurrentPlausibleCa = 12000;  // a grid current reading of 120 A or more (centi-amps; the supply is 63 A) is not a reading: x the supply voltage it stays below kGridPlausibleW
+constexpr uint16_t kPlateauKneeA = 160;      // above this register value the charger is power-limited (G1: 185 A gives a 157.9 A plateau, about 166 A of register): those amps buy no import reduction
+constexpr uint8_t kProtectRetryMax = 3;      // consecutive failed protective writes before the failure is surfaced and the common end path runs
 constexpr int32_t kChargerAcW185 = 8985;     // measured charger AC draw at 185 A; scaled linearly (see charger_ac_w)
 constexpr int32_t kGridPlausibleW = 30000;   // a CT reading at or beyond +-30 kW is not a reading
 constexpr uint8_t kSocJumpUp = 5;            // SOC rises more than this between ticks: jump
@@ -156,8 +177,10 @@ enum Reason : uint8_t {
   R_RESTORE_NO_RISE = 84,
   R_HOLD_IMPORT_TEST = 85,
   R_HOLD_CT_UNAVAILABLE = 86,
+  R_CT_BLIND = 87,                 // the grid CT has been stale for more than 90 s while a lease is owned (nothing can judge the import)
+  R_IMPORT_PROTECT_FAILED = 88,    // the protective decrease failed kProtectRetryMax times in a row
 };
-constexpr uint8_t kReasonMax = 86;
+constexpr uint8_t kReasonMax = 88;
 
 constexpr const char *reason_name(uint8_t code) {
   switch (code) {
@@ -219,6 +242,8 @@ constexpr const char *reason_name(uint8_t code) {
     case R_RESTORE_NO_RISE: return "RESTORE_NO_RISE";
     case R_HOLD_IMPORT_TEST: return "HOLD_IMPORT_TEST";
     case R_HOLD_CT_UNAVAILABLE: return "HOLD_CT_UNAVAILABLE";
+    case R_CT_BLIND: return "CT_BLIND";
+    case R_IMPORT_PROTECT_FAILED: return "IMPORT_PROTECT_FAILED";
     default: return "UNKNOWN";
   }
 }
@@ -643,21 +668,30 @@ struct RequestOut {
   bool forced = false;             // a forced decrease (counts against the cap of 3)
 };
 
-// The first failing rule wins (the order is part of the contract): lease live, bus, time, telemetry, register 210,
-// plan age and sequence (plan requests only), multiple of 5, ceiling vs floor, floor, ceiling (min of the staged maximum, O,
-// 210 and the plan's ceiling), no-change, forced-must-reduce and forced-target (the ceiling, or one import step), settle (forced)
-// or dwell (ordinary), budget, slew, last hour, taper. A change is FORCED only by a 210 fall below V or by the import step-down.
+// The first failing rule wins (the order is part of the contract). PLAN source: lease ACTIVE, bus, time, telemetry, register 210,
+// plan age and sequence, multiple of 5, ceiling vs floor, floor, ceiling (min of the staged maximum, O, 210 and the plan's ceiling),
+// no-change, forced-must-reduce and forced-target (the ceiling), settle (forced) or dwell (ordinary), budget, slew, last hour, taper;
+// a plan change is FORCED only by a 210 fall below V. IMPORT source (the dongle's own protective answer, sized by import_protect()):
+// lease ACTIVE, HOLDING or RESTORING (held), bus, multiple of 5, floor, a strict reduction, the cap of forced decreases. It needs no clock,
+// no SOC, no register 210 and no plan (it must keep working from dongle-local data), and the settle is judged by import_protect() with the
+// expected drop of the write still settling. Any other source is refused.
 constexpr RequestOut check_request(const RequestIn &r) {
   RequestOut o{};
-  if (r.lease_state != LS_ACTIVE) return o;
+  if (r.src != SRC_PLAN && r.src != SRC_IMPORT) return o;
+  if (r.src == SRC_IMPORT ? (r.lease_state != LS_ACTIVE && r.lease_state != LS_HOLDING && r.lease_state != LS_RESTORING) : r.lease_state != LS_ACTIVE) return o;
   if (!r.bus_ok) { o.reason = R_BUS_BUSY; return o; }
+  if (r.src == SRC_IMPORT) {
+    if (r.request_a % kStepA) { o.reason = R_NOT_MULTIPLE; return o; }
+    if (r.request_a < effective_floor(r.floor_a, r.plan_floor_a)) { o.reason = R_BELOW_FLOOR; return o; }
+    if (r.request_a >= r.v_a) { o.reason = R_NOT_REDUCTION; return o; }
+    if (r.forced_writes > kMaxForcedDecreases - 1) { o.reason = R_FORCED_CAP; return o; }
+    o.reason = R_ACCEPT; o.forced = true; return o;
+  }
   if (!r.time_trusted) { o.reason = R_TIME_UNTRUSTED; return o; }
   if (!r.soc_fresh) { o.reason = R_TELEMETRY_STALE; return o; }
   if (!r.reg210_fresh) { o.reason = R_REGISTER_STALE; return o; }
-  if (r.src == SRC_PLAN) {
-    if (r.plan_age_s > kPlanMaxAgeS) { o.reason = R_PLAN_STALE; return o; }
-    if (r.plan_seq <= r.last_eval_seq) { o.reason = R_PLAN_SEQ; return o; }
-  }
+  if (r.plan_age_s > kPlanMaxAgeS) { o.reason = R_PLAN_STALE; return o; }
+  if (r.plan_seq <= r.last_eval_seq) { o.reason = R_PLAN_SEQ; return o; }
   if (r.request_a % kStepA != 0) { o.reason = R_NOT_MULTIPLE; return o; }
   const uint16_t lo = effective_floor(r.floor_a, r.plan_floor_a);
   const uint16_t hi = effective_ceiling(r.max_a, r.orig_a, r.reg210_a, r.plan_ceiling_a);
@@ -665,18 +699,14 @@ constexpr RequestOut check_request(const RequestIn &r) {
   if (r.request_a < lo) { o.reason = R_BELOW_FLOOR; return o; }
   if (r.request_a > hi) { o.reason = R_ABOVE_CEILING; return o; }
   if (r.request_a == r.v_a) { o.reason = R_NO_CHANGE; return o; }
-  // FORCED means exactly two things: register 210 fell below the value in force (the inverter's own charge ceiling min(O, 210)),
-  // or the import step-down. The plan's ceiling and the staged maximum are ORDINARY limits: a request that merely follows a lower
-  // plan ceiling is refused by slew, dwell, budget, last hour and taper like any other change (Home Assistant asks again).
+  // FORCED (a plan request) means exactly one thing: register 210 fell below the value in force (the inverter's own charge ceiling
+  // min(O, 210)). The plan's ceiling and the staged maximum are ORDINARY limits: a request that merely follows a lower plan ceiling is
+  // refused by slew, dwell, budget, last hour and taper like any other change (Home Assistant asks again).
   const uint16_t hi210 = floor5(imin16(r.orig_a, r.reg210_a));
-  const bool forced = r.src == SRC_IMPORT || r.v_a > hi210;
-  if (forced && r.request_a > r.v_a) { o.reason = R_NOT_REDUCTION; return o; }
+  const bool forced = r.v_a > hi210;
   if (forced) {
-    // A forced decrease is exempt from the slew and the dwell, but ONLY for the write it exists for: straight to the ceiling,
-    // or (the import answer) one 5 A step down, never below the ceiling's own value.
-    const int32_t one_step = (int32_t) r.v_a - (int32_t) kStepA;
-    const int32_t target = (r.src == SRC_IMPORT && one_step < (int32_t) hi) ? one_step : (int32_t) hi;
-    if ((int32_t) r.request_a != target) { o.reason = R_FORCED_TARGET; return o; }
+    // A forced decrease is exempt from the slew and the dwell, but ONLY for the write it exists for: straight to the ceiling.
+    if (r.request_a != hi) { o.reason = R_FORCED_TARGET; return o; }
     if (r.since_last_write_s < kSettleS) { o.reason = R_SETTLING; return o; }
     if (r.forced_writes >= kMaxForcedDecreases) { o.reason = R_FORCED_CAP; return o; }
     o.reason = R_ACCEPT;
@@ -711,11 +741,15 @@ constexpr WriteOp write_op(uint16_t value, uint16_t orig_a) {
   return w;
 }
 
-enum PrewriteOutcome : uint8_t { PW_WRITE = 0, PW_FOREIGN = 1, PW_ABORT = 2 };
-// The ownership read under the mutex: 230 must equal V. A foreign value is never written over.
-constexpr uint8_t prewrite_check(bool read_ok, uint16_t live, uint16_t v) {
-  if (!read_ok) return PW_ABORT;  // no answer: no write; the common end path
-  return live == v ? (uint8_t) PW_WRITE : (uint8_t) PW_FOREIGN;
+enum PrewriteOutcome : uint8_t { PW_WRITE = 0, PW_FOREIGN = 1, PW_ABORT = 2, PW_ALREADY = 3 };
+// The ownership read under the mutex: 230 must equal V. A foreign value is never written over. A live value equal to the pending P
+// (live differs from V here: an earlier attempt of ours whose write may have landed, its answer lost) is OURS and already in place: nothing
+// is written, the exact reread that follows confirms it (this is what makes a protective retry after a failed write exact).
+constexpr uint8_t prewrite_check(bool read_ok, uint16_t live, uint16_t v, uint16_t p) {
+  if (!read_ok) return PW_ABORT;  // no answer: no write; retried next tick (protective) or the common end path (plan)
+  if (live == v) return PW_WRITE;
+  if (p >= kHardFloorA && live == p) return PW_ALREADY;
+  return PW_FOREIGN;
 }
 
 enum VerifyOutcome : uint8_t { VF_OK = 0, VF_MISMATCH = 1, VF_NO_ANSWER = 2 };
@@ -734,23 +768,64 @@ constexpr uint8_t restore_verify(bool read_ok, uint16_t readback, uint16_t orig_
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// The import rule: answered by stepping DOWN one step, never by restoring
+// The import rule: answered by a protective forced DECREASE sized to the excess, never by restoring
 // ---------------------------------------------------------------------------------------------------------
 constexpr bool ct_plausible(bool ct_ok, int32_t mean_w) {
   return ct_ok && mean_w > -kGridPlausibleW && mean_w < kGridPlausibleW;
 }
 
+// The amps form of the import protection: a measured grid current (centi-amps, import positive) expressed as power at the LOWEST plausible
+// supply voltage, i.e. the supply's current limit as a power ceiling (ceiling_W / kSupplyMinVoltageV amps). The estimate used is the larger
+// of the CT power and this figure, so the amps form can only ADD protection (a mis-signed or missing current changes nothing).
+constexpr int32_t import_latest_w(int32_t ct_w, bool cur_ok, int32_t cur_ca) {
+  if (!cur_ok || cur_ca <= 0 || cur_ca >= kCurrentPlausibleCa) return ct_w;
+  const int32_t w = (int32_t) (((int64_t) cur_ca * (int64_t) kSupplyMinVoltageV) / 100);
+  return w > ct_w ? w : ct_w;
+}
+
+// The import reduction that lowering register 230 from `from_a` to `to_a` is expected to bring (the charger's AC draw, linear in the
+// current, but nothing above the plateau knee: those amps buy no reduction).
+constexpr int32_t expected_drop_w(uint16_t from_a, uint16_t to_a) {
+  const uint16_t f = from_a < kPlateauKneeA ? from_a : kPlateauKneeA;
+  return f > to_a ? charger_ac_w(f) - charger_ac_w(to_a) : 0;
+}
+
+// The protective target for an import excess: the largest multiple of 5 A that removes at least the excess starting from the effective
+// current min(V, knee), never below the floor, always a reduction of V. 0 = none (at the floor, or no excess).
+constexpr uint16_t decrease_target(int32_t excess_w, uint16_t v_a, uint16_t floor_a) {
+  if (excess_w <= 0 || v_a < floor_a + kStepA) return 0;
+  const int32_t start = v_a < kPlateauKneeA ? (int32_t) v_a : (int32_t) kPlateauKneeA;
+  const int32_t need = (int32_t) (((int64_t) excess_w * 185 + (int64_t) (kChargerAcW185 - 1)) / (int64_t) kChargerAcW185);  // ceil(excess x 185 / 8985)
+  const int32_t t = start - need;
+  if (t <= (int32_t) floor_a) return floor_a;
+  return (uint16_t) (t - t % (int32_t) kStepA);  // above the floor (a 5 A multiple), so never below it
+}
+
 struct ImportStep {
-  uint16_t request_a = 0;  // 0 = nothing to do
-  uint8_t reason = R_NONE; // R_IMPORT_STEPDOWN, R_IMPORT_AT_FLOOR or R_NONE
+  uint16_t request_a = 0;  // 0 = nothing to write
+  uint8_t reason = R_NONE; // R_IMPORT_STEPDOWN (write request_a), R_IMPORT_AT_FLOOR or R_FORCED_CAP (cannot act, surface it), or R_NONE
 };
-// The 30 s mean of the grid CT above the ceiling: one step down (a forced decrease, judged by check_request()).
-// At the floor: nothing to write (the lease holds its value and says so).
-constexpr ImportStep import_stepdown(bool ct_ok, int32_t mean_w, uint32_t ceiling_w, uint16_t v_a, uint16_t floor_a) {
+// The protective answer, judged EVERY tick, in every state that holds a value (ACTIVE, HOLDING, a held RESTORING), from dongle-local data:
+//   breach = the 30 s mean above the ceiling, or the latest sample above it by more than kImportSpikeMarginW (the mean lags a sudden step by half;
+//            the latest sample is the full step; the margin keeps a one-frame glitch from acting on its own);
+//   excess = max(mean, latest) - ceiling, answered at the FIRST tick that detects it with a decrease sized to the excess (decrease_target());
+//   settle = while the previous write is still settling (< 90 s) the CT cannot show its effect yet: the excess is corrected by that write's
+//            expected drop (drop_w) and a second decrease needs the corrected import above the ceiling by more than kImportMarginW, so the
+//            response is neither doubled nor late; after the settle the measured excess is used as it is.
+// At the floor, or with the forced budget spent: nothing can be written; the reason says which, and the caller raises the condition.
+constexpr ImportStep import_protect(bool ct_ok, int32_t mean_w, int32_t latest_w, uint32_t ceiling_w, uint16_t v_a, uint16_t floor_a,
+                                    uint8_t forced_writes, uint32_t since_write_s, int32_t drop_w) {
   ImportStep s{};
-  if (!ct_plausible(ct_ok, mean_w) || (int64_t) mean_w <= (int64_t) ceiling_w) return s;
+  if (!ct_plausible(ct_ok, mean_w) || latest_w <= -kGridPlausibleW || latest_w >= kGridPlausibleW) return s;
+  const int64_t c = (int64_t) ceiling_w;
+  if ((int64_t) mean_w <= c && (int64_t) latest_w <= c + kImportSpikeMarginW) return s;
+  const bool settling = since_write_s < kSettleS;
+  int64_t e = (int64_t) (mean_w > latest_w ? mean_w : latest_w);
+  if (settling) e -= (int64_t) drop_w;
+  if (e <= c + (settling ? kImportMarginW : 0)) return s;
   if (v_a < floor_a + kStepA) { s.reason = R_IMPORT_AT_FLOOR; return s; }
-  s.request_a = (uint16_t) (v_a - kStepA);
+  if (forced_writes >= kMaxForcedDecreases) { s.reason = R_FORCED_CAP; return s; }
+  s.request_a = decrease_target((int32_t) (e - c), v_a, floor_a);
   s.reason = R_IMPORT_STEPDOWN;
   return s;
 }
@@ -798,6 +873,7 @@ struct GateIn {
   uint32_t lease_age_s = 0;         // monotonic seconds since the lease began (or since boot when found open)
   bool ct_ok = false;
   int32_t grid_mean_w = 0;          // 30 s mean of the grid CT, import positive
+  int32_t grid_latest_w = 0;        // the latest CT sample (or its amps form, import_latest_w()): the import test judges max(mean, latest)
   uint32_t ceiling_w = kImportCeilingDefaultW;
   uint16_t orig_a = 0;
   uint16_t in_force_a = 0;          // the lowered value in force (the live read, else min(V, P))
@@ -810,15 +886,19 @@ struct GateOut {
 
 // Owner: now. Otherwise at the FIRST of: the bounded hold end, charging is over, nothing is lowered, the import
 // test passes. Else HOLD. The bound makes a restriction impossible beyond slot end + 10 minutes.
+// The import test judges the SAME estimate the protective answer uses (import_protect): the larger of the 30 s mean and the latest sample. The
+// mean lags a sudden step by half, so a restore that the mean alone allows could raise a step the latest sample already shows (Phase 2 step A
+// review: an automatic end on the tick of a +8 kW step restored into it); a restore is never asked for while the latest sample says no.
 constexpr GateOut restore_gate(const GateIn &g) {
   GateOut o{};
   if (g.owner) { o.action = G_RESTORE; o.reason = R_RESTORE_OWNER; return o; }
   if (bound_reached(g.time_trusted, g.now_epoch, g.end_epoch, g.lease_age_s, g.bound_s)) { o.action = G_RESTORE; o.reason = R_RESTORE_HOLD_BOUND; return o; }
   if (g.charging_over) { o.action = G_RESTORE; o.reason = R_RESTORE_CHARGING_OVER; return o; }
   if (g.orig_a != 0 && g.in_force_a >= g.orig_a) { o.action = G_RESTORE; o.reason = R_RESTORE_NO_RISE; return o; }
-  if (restore_import_ok(g.ct_ok, g.grid_mean_w, g.ceiling_w, g.orig_a, g.in_force_a)) { o.action = G_RESTORE; o.reason = R_RESTORE_IMPORT_OK; return o; }
+  const int32_t est_w = g.grid_latest_w > g.grid_mean_w ? g.grid_latest_w : g.grid_mean_w;
+  if (restore_import_ok(g.ct_ok, est_w, g.ceiling_w, g.orig_a, g.in_force_a)) { o.action = G_RESTORE; o.reason = R_RESTORE_IMPORT_OK; return o; }
   o.action = G_HOLD;
-  o.reason = ct_plausible(g.ct_ok, g.grid_mean_w) ? (uint8_t) R_HOLD_IMPORT_TEST : (uint8_t) R_HOLD_CT_UNAVAILABLE;
+  o.reason = ct_plausible(g.ct_ok, est_w) ? (uint8_t) R_HOLD_IMPORT_TEST : (uint8_t) R_HOLD_CT_UNAVAILABLE;
   return o;
 }
 
@@ -839,6 +919,7 @@ struct TickIn {
   bool verify_failed = false;        // a write sequence failed: the common end path
   bool ct_ok = false;
   int32_t grid_mean_w = 0;
+  int32_t grid_latest_w = 0;         // the latest CT sample or its amps form (import_latest_w()): the gate's import test judges max(mean, latest)
   uint32_t ceiling_w = kImportCeilingDefaultW;
   uint16_t orig_a = 0;
   uint16_t in_force_a = 0;
@@ -892,6 +973,7 @@ constexpr TickOut tick_decide(const TickIn &t) {
   g.bound_s = t.bound_s;
   g.ct_ok = t.ct_ok;
   g.grid_mean_w = t.grid_mean_w;
+  g.grid_latest_w = t.grid_latest_w;
   g.ceiling_w = t.ceiling_w;
   g.orig_a = t.orig_a;
   g.in_force_a = t.in_force_a;
@@ -978,6 +1060,7 @@ constexpr TickIn golden_tick() {
   t.telemetry_ok = true;
   t.ct_ok = true;
   t.grid_mean_w = 2000;
+  t.grid_latest_w = 2000;
   t.orig_a = 185;
   t.in_force_a = 150;
   return t;
@@ -994,6 +1077,9 @@ static_assert(classify_restore(true, 150, Evidence{185, 175, 150, 0}) == CL_OWNE
 static_assert(classify_restore(true, 160, Evidence{185, 175, 150, 0}) == CL_FOREIGN, "golden: a foreign value");
 static_assert(restore_gate(GateIn{}).action == G_HOLD, "golden: the default gate input holds (fail closed)");
 static_assert(tick_decide(golden_tick()).action == A_NONE, "golden: a healthy lease does nothing");
+static_assert(tick_decide([] { TickIn t = golden_tick(); t.target_reached = true; t.grid_mean_w = 9000; t.grid_latest_w = 13000; return t; }()).action == A_HOLD &&
+                  tick_decide([] { TickIn t = golden_tick(); t.target_reached = true; t.grid_mean_w = 9000; t.grid_latest_w = 9000; return t; }()).action == A_RESTORE,
+              "golden: an automatic end on the tick of a sudden import step holds (the latest sample is judged too), the same end without the step restores");
 static_assert(charger_ac_w(185) == 8985 && charger_ac_w(120) == 5828, "golden: charger power scale");
 static_assert(lease_bound_s(1000u, 8800u) == 7800u && lease_bound_s(0u, 8800u) == kBootClockGraceS && lease_bound_s(9000u, 8800u) == 0u &&
                   lease_bound_s(1u, 0xFFFFFFFFu) == kMaxLeaseS,
@@ -1001,6 +1087,14 @@ static_assert(lease_bound_s(1000u, 8800u) == 7800u && lease_bound_s(0u, 8800u) =
 static_assert(!bound_reached(false, 0u, 1u, 7799u, 7800u) && bound_reached(false, 0u, 1u, 7800u, 7800u) &&
                   !bound_reached(true, 5u, 9u, 7800u, 7800u) && bound_reached(true, 9u, 9u, 0u, 7800u),
               "golden: untrusted -> the uptime bound; trusted -> the clock only (below the outer cap)");
+static_assert(decrease_target(500, 185, 120) == 145 && decrease_target(500, 150, 120) == 135 && decrease_target(3000, 185, 120) == 120 &&
+                  decrease_target(1, 125, 120) == 120 && decrease_target(0, 185, 120) == 0 && decrease_target(900, 120, 120) == 0,
+              "golden: the protective target is sized to the excess from min(V, knee), a 5 A multiple, never below the floor");
+static_assert(import_protect(true, 12000, 12000, 11000, 185, 120, 0, kNever, 0).request_a == 135 &&
+                  import_protect(true, 12000, 12000, 11000, 185, 120, 0, kNever, 0).reason == R_IMPORT_STEPDOWN &&
+                  import_protect(true, 10900, 11600, 11000, 185, 120, 0, kNever, 0).request_a != 0 &&
+                  import_protect(true, 10900, 11500, 11000, 185, 120, 0, kNever, 0).request_a == 0,
+              "golden: a mean breach and a spike (latest above the ceiling by more than 500 W) are answered at once; 500 W exactly is not");
 // ---- end golden static_asserts ----
 
 // ---------------------------------------------------------------------------------------------------------
@@ -1015,8 +1109,13 @@ static_assert(kStepA == 5 && kSlewA % kStepA == 0 && kOriginalMinA % kStepA == 0
 static_assert(kSettleS < kDwellS, "the forced-decrease settle is shorter than the ordinary dwell");
 static_assert(kImportCeilingMinW < kImportCeilingDefaultW && kImportCeilingDefaultW <= kImportCeilingMaxW,
               "import ceiling bounds");
+static_assert(kImportCeilingMaxW + kSupplyMarginW <= kSupplyFuseA * kSupplyMinVoltageV,
+              "the enforced import limit plus the stated margin must fit the supply capacity (63 A x the lowest plausible voltage): raise the limit only with the verified supply data");
+static_assert(kSupplyFuseA == 63 && kSupplyMinVoltageV >= 200 && kSupplyMinVoltageV <= 240, "the supply constants are the owner's 63 A single-phase supply at a plausible voltage");
+static_assert((int64_t) kCurrentPlausibleCa * (int64_t) kSupplyMinVoltageV / 100 < kGridPlausibleW, "the largest plausible grid current as power stays a plausible grid reading");
+static_assert(kFloorDefaultA <= kPlateauKneeA && kPlateauKneeA <= kOriginalMaxA && kPlateauKneeA % kStepA == 0, "the plateau knee sits between the default floor and the maximum, in 5 A steps");
 static_assert(kRegister == 230, "this executor addresses register 230 and nothing else");
 static_assert(kMaxChanges == 11 && kMaxOrdinaryChanges == 8 && kMaxForcedDecreases == 3, "8 ordinary + 3 forced writes per lease");
-static_assert(kReasonMax == R_HOLD_CT_UNAVAILABLE, "kReasonMax is the last reason code");
+static_assert(kReasonMax == R_IMPORT_PROTECT_FAILED, "kReasonMax is the last reason code");
 
 }  // namespace ecco_gentle

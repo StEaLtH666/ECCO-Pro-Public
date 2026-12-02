@@ -211,14 +211,16 @@ def section_discovery() -> None:
         print(f"  info  NOT_EXECUTED_BOOT {name}: {why}")
     # gcl1 (Gentle Smart Charging, S3): the Gentle Charge 15 s watchdog (job gentle_wd, index 13, before the Manual TOU tick) is a fifth non-executed interval: its script decides
     # with the ecco_gentle:: core, which this transpiler does not model (test_gentle_charge_executor.py runs it through registry/tests/_gentle_sim.py).
-    check("NOT_EXECUTED lists exactly the non-executed intervals (clock read, RTC tick, FB housekeeping, shadow, gcl1's Gentle watchdog), each with a "
+    # Phase 2 step A3: the 60 s TOU staging auto-load (job tou_autoload, index 14, before the Manual TOU tick) is a sixth non-executed interval (it presses the existing Load All
+    # button; the lab has no button model; test_gentle_charge_executor.py runs it through registry/tests/_gentle_sim.py).
+    check("NOT_EXECUTED lists exactly the non-executed intervals (clock read, RTC tick, FB housekeeping, shadow, gcl1's Gentle watchdog and TOU auto-load), each with a "
           "reason", set(L.NOT_EXECUTED) == {j["name"] for j in INFO.jobs if not j["executed"]}
-          == {"clock_read", "rtc", "fb_housekeeping", "shadow", "gentle_wd"} and all(len(v) > 30 for v in L.NOT_EXECUTED.values()))
+          == {"clock_read", "rtc", "fb_housekeeping", "shadow", "gentle_wd", "tou_autoload"} and all(len(v) > 30 for v in L.NOT_EXECUTED.values()))
     check("the executed jobs are [0] census, [1] export trip, [2] FP watchdog, [3] Dump watchdog, [5] telemetry, [6] config, "
-          "[7] owed config, [9] evidence expiry, [12] supervision, [14] manual TOU (gcl1: [13] is the not-executed Gentle watchdog)",
+          "[7] owed config, [9] evidence expiry, [12] supervision, [15] manual TOU (gcl1: [13] is the not-executed Gentle watchdog, step A3: [14] the not-executed TOU auto-load)",
           [(j["index"], j["name"]) for j in INFO.jobs if j["executed"]] == [
               (0, "census"), (1, "export_trip"), (2, "fp_wd"), (3, "dump_wd"), (5, "telemetry"), (6, "config"),
-              (7, "owed_config"), (9, "evidence_expiry"), (12, "supervision"), (14, "manual_tou")])
+              (7, "owed_config"), (9, "evidence_expiry"), (12, "supervision"), (15, "manual_tou")])
     check("on_boot: items 0 (main), 2 (supervision nonce), 5 (Dump limits validation) execute; 1, 4 (static_assert) and 3 "
           "(FB durable read) are listed in NOT_EXECUTED_BOOT",
           [(b["index"], b["name"], b["executed"]) for b in INFO.boot_items] == [

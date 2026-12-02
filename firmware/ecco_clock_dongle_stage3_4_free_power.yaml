@@ -5712,6 +5712,32 @@ globals:
     type: float
     restore_value: no
     initial_value: '0.0'
+  # Phase 2 step A2: the protective answer to an import above the ceiling. RAM only (a reboot ends the lease by the hold rule and starts clean).
+  - id: gentle_last_drop_w
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: gentle_protect_fail_count
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: gentle_alert
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: gentle_skip_write
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  # Phase 2 step A3: the TOU staging auto-load after a boot (0 pending, 1 loaded, 2 gave up). RAM only: nothing loads staging at boot by itself.
+  - id: tou_autoload_state
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: tou_autoload_tries
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
 
 number:
   - platform: template
@@ -6799,6 +6825,22 @@ binary_sensor:
     lambda: |-
       return id(gentle_snapshot_valid) && id(gentle_holding);
 
+  # Phase 2 step A2: standing conditions of the protective response (RAM only; the 15 s tick sets gentle_alert). ON = Home Assistant should alert.
+  - platform: template
+    name: "Gentle Charge Import Above Ceiling"
+    id: gentle_charge_import_alert_sensor
+    icon: "mdi:flash-alert"
+    lambda: |-
+      return id(gentle_snapshot_valid) && (id(gentle_alert) == ecco_gentle::R_IMPORT_AT_FLOOR || id(gentle_alert) == ecco_gentle::R_FORCED_CAP ||
+                                           id(gentle_alert) == ecco_gentle::R_IMPORT_PROTECT_FAILED);
+
+  - platform: template
+    name: "Gentle Charge Monitor Blind"
+    id: gentle_charge_monitor_blind_sensor
+    icon: "mdi:eye-off-outline"
+    lambda: |-
+      return id(gentle_snapshot_valid) && id(gentle_alert) == ecco_gentle::R_CT_BLIND;
+
 text_sensor:
   - platform: template
     name: "NTP Time"
@@ -7037,6 +7079,46 @@ text_sensor:
     id: gentle_charge_last_reason_text
     update_interval: never
     icon: "mdi:message-text-outline"
+
+  # Phase 2 step A2: the standing condition in words, the reason name first; "none" when nothing is raised.
+  - platform: template
+    name: "Gentle Charge Alert"
+    id: gentle_charge_alert_text
+    update_interval: 10s
+    entity_category: diagnostic
+    icon: "mdi:alert-outline"
+    lambda: |-
+      uint8_t a = id(gentle_snapshot_valid) ? id(gentle_alert) : (uint8_t) 0;
+      if (a == ecco_gentle::R_NONE) return std::string("none");
+      char b[200];
+      snprintf(b, sizeof(b), "%s - %s", ecco_gentle::reason_name(a),
+               a == ecco_gentle::R_IMPORT_AT_FLOOR ? "import above the ceiling at the floor current; register 230 cannot reduce it further" :
+               a == ecco_gentle::R_FORCED_CAP ? "import above the ceiling and the budget of forced decreases is spent" :
+               a == ecco_gentle::R_IMPORT_PROTECT_FAILED ? "a protective decrease failed or cannot be made safely; import may stay above the ceiling" :
+               a == ecco_gentle::R_CT_BLIND ? "the grid CT has been stale for more than 90 s while the lease holds a value; import is not monitored" :
+               "unknown condition");
+      return std::string(b);
+
+  # Phase 2 step A3: whether the TOU staging was loaded after this boot (read-only; the Apply guard is unchanged: it needs a Load first).
+  - platform: template
+    name: "TOU Staging Auto Load"
+    id: tou_staging_autoload_status
+    update_interval: 10s
+    entity_category: diagnostic
+    icon: "mdi:tray-arrow-down"
+    lambda: |-
+      // the real state of the six slot flags is shown with the auto-load result: Free Power / Dump to Grid clear them when they take the TOU table
+      unsigned n = (id(manual_slot1_staging_loaded) ? 1u : 0u) + (id(manual_slot2_staging_loaded) ? 1u : 0u) + (id(manual_slot3_staging_loaded) ? 1u : 0u) +
+                   (id(manual_slot4_staging_loaded) ? 1u : 0u) + (id(manual_slot5_staging_loaded) ? 1u : 0u) + (id(manual_slot6_staging_loaded) ? 1u : 0u);
+      char b[160];
+      if (id(tou_autoload_state) == 1) {
+        snprintf(b, sizeof(b), "Loaded since boot - %u of 6 TOU slots are in manual staging now", n);
+      } else if (id(tou_autoload_state) == 2) {
+        snprintf(b, sizeof(b), "NOT auto-loaded: gave up after 10 minutes (see Manual Config Last Result); %u of 6 slots in staging - press Load All Current TOU Slots To Manual Staging", n);
+      } else {
+        snprintf(b, sizeof(b), "Pending - staging not loaded since boot (attempt %u of 10)", (unsigned) id(tou_autoload_tries));
+      }
+      return std::string(b);
 
   - platform: template
     name: "Dump to Grid Ends At"
@@ -22140,6 +22222,9 @@ script:
                 id(gentle_verify_mismatch_count) = 0;
                 id(gentle_restore_next_attempt_ms) = 0;
                 id(gentle_end_cause) = 0;
+                id(gentle_protect_fail_count) = 0;
+                id(gentle_last_drop_w) = 0;
+                id(gentle_alert) = 0;
                 // Phase C: the ACTIVE re-commit. If it fails the lease never ran: the restore path (live == original) clears it.
                 data = ecco_gentle::make_record(end_epoch, true, false, e, 0, ecco_gentle::R_ACCEPT);
                 bool active_ok = ecco_durable::commit_record(ecco_durable::key_for(ecco_gentle::GENTLE_CHARGE_DATA_TAG), data);
@@ -22185,9 +22270,13 @@ script:
           id(gentle_read_ok) = false;
           id(gentle_op_terminal) = false;
           id(gentle_live210) = 0;
-          bool lease_live = id(gentle_active_persisted) && !id(gentle_restore_requested) && !id(gentle_holding) &&
-                            id(gentle_snapshot_valid) && id(gentle_marker_state) == ecco_durable::MARKER_RESTORE_REQUIRED &&
-                            !id(gentle_recovery_metadata_corrupt) && !id(gentle_operator_needed);
+          id(gentle_skip_write) = false;
+          // A PLAN change needs a healthy lease (ACTIVE: not ending, not holding). The dongle's own PROTECTIVE decrease (src = IMPORT) also runs while the
+          // lease holds a lowered value: HOLDING, and a restore that the import test holds back (restore requested AND holding); never while a restore runs.
+          bool lease_live = id(gentle_active_persisted) && id(gentle_snapshot_valid) && id(gentle_marker_state) == ecco_durable::MARKER_RESTORE_REQUIRED &&
+                            !id(gentle_recovery_metadata_corrupt) && !id(gentle_operator_needed) &&
+                            (src == ecco_gentle::SRC_IMPORT ? (!id(gentle_restore_requested) || id(gentle_holding))
+                                                            : (!id(gentle_restore_requested) && !id(gentle_holding)));
           bool bus = !id(gentle_operation_in_progress) && !id(manual_write_in_progress) && !id(correction_in_progress) &&
                      id(inverter_modbus)->tx_buffer_empty() && !id(inverter_modbus)->tx_blocked();
           if (!lease_live) {
@@ -22205,42 +22294,48 @@ script:
           condition:
             lambda: 'return id(gentle_apply_go);'
           then:
-            - modbus_client.read_holding_registers:
-                modbus_id: inverter_modbus
-                address: 0x01
-                start_address: 210
-                count: 1
-                on_response:
-                  then:
-                    - lambda: |-
-                        id(gentle_op_terminal) = true;
-                        if (!id(gentle_operation_in_progress)) return;
-                        id(gentle_live210) = values[0];
-                        id(gentle_read_ok) = true;
-                on_error:
-                  then:
-                    - lambda: |-
-                        id(gentle_op_terminal) = true;
-                        if (id(gentle_operation_in_progress)) { id(gentle_write_failed) = true; }
-                on_no_response:
-                  then:
-                    - lambda: |-
-                        id(gentle_op_terminal) = true;
-                        if (id(gentle_operation_in_progress)) { id(gentle_write_failed) = true; }
-                on_not_sent:
-                  then:
-                    - lambda: |-
-                        id(gentle_op_terminal) = true;
-                        if (id(gentle_operation_in_progress)) { id(gentle_write_failed) = true; }
-            - wait_until:
+            # The protective source (src = IMPORT) never consults register 210: its answer is a decrease of the value in force and must not depend on
+            # one more Modbus read. A plan change still reads 210 fresh just before (check_request).
+            - if:
                 condition:
-                  lambda: 'return id(gentle_op_terminal);'
-                timeout: 3000ms
-            - lambda: |-
-                if (!id(gentle_op_terminal)) {
-                  id(gentle_write_failed) = true;
-                  ESP_LOGE("gentle_charge", "Read of register 210 did not reach a terminal state");
-                }
+                  lambda: 'return src != ecco_gentle::SRC_IMPORT;'
+                then:
+                - modbus_client.read_holding_registers:
+                    modbus_id: inverter_modbus
+                    address: 0x01
+                    start_address: 210
+                    count: 1
+                    on_response:
+                      then:
+                        - lambda: |-
+                            id(gentle_op_terminal) = true;
+                            if (!id(gentle_operation_in_progress)) return;
+                            id(gentle_live210) = values[0];
+                            id(gentle_read_ok) = true;
+                    on_error:
+                      then:
+                        - lambda: |-
+                            id(gentle_op_terminal) = true;
+                            if (id(gentle_operation_in_progress)) { id(gentle_write_failed) = true; }
+                    on_no_response:
+                      then:
+                        - lambda: |-
+                            id(gentle_op_terminal) = true;
+                            if (id(gentle_operation_in_progress)) { id(gentle_write_failed) = true; }
+                    on_not_sent:
+                      then:
+                        - lambda: |-
+                            id(gentle_op_terminal) = true;
+                            if (id(gentle_operation_in_progress)) { id(gentle_write_failed) = true; }
+                - wait_until:
+                    condition:
+                      lambda: 'return id(gentle_op_terminal);'
+                    timeout: 3000ms
+                - lambda: |-
+                    if (!id(gentle_op_terminal)) {
+                      id(gentle_write_failed) = true;
+                      ESP_LOGE("gentle_charge", "Read of register 210 did not reach a terminal state");
+                    }
             - lambda: |-
                 // The pure core judges the request with register 210 read fresh just before (check_request). A refused request writes NOTHING and
                 // leaves register 230 unchanged; it is never clamped.
@@ -22251,7 +22346,10 @@ script:
                               id(ecco_battery_soc).has_state() && !std::isnan(id(ecco_battery_soc).state);
                 float socf = soc_ok ? id(ecco_battery_soc).state : 0.0f;
                 ecco_gentle::RequestIn r{};
-                r.lease_state = ecco_gentle::LS_ACTIVE;
+                // a plan change is judged on an ACTIVE lease (an END that lands while 210 is read is caught by the last check before the write); the
+                // dongle's own protective decrease is also admitted while the lease holds a lowered value (HOLDING, or a restore held back)
+                r.lease_state = src != ecco_gentle::SRC_IMPORT ? ecco_gentle::LS_ACTIVE
+                                : id(gentle_restore_requested) ? ecco_gentle::LS_RESTORING : id(gentle_holding) ? ecco_gentle::LS_HOLDING : ecco_gentle::LS_ACTIVE;
                 r.src = (uint8_t) src;
                 r.request_a = (uint16_t) request;
                 r.orig_a = id(gentle_orig_a);
@@ -22349,8 +22447,12 @@ script:
                       }
                   - lambda: |-
                       if (!id(gentle_op_terminal)) id(gentle_write_failed) = true;
-                      uint8_t pw = ecco_gentle::prewrite_check(id(gentle_read_ok) && !id(gentle_write_failed), id(gentle_live_a), id(gentle_v_a));
-                      if (pw == ecco_gentle::PW_FOREIGN) {
+                      uint8_t pw = ecco_gentle::prewrite_check(id(gentle_read_ok) && !id(gentle_write_failed), id(gentle_live_a), id(gentle_v_a), id(gentle_p_a));
+                      if (pw == ecco_gentle::PW_ALREADY) {
+                        // an earlier attempt of ours at this same value already landed (its answer was lost): nothing to write, the exact reread below confirms it
+                        id(gentle_skip_write) = true;
+                        ESP_LOGW("gentle_charge", "Ownership read: register 230 already reads %u A, the pending value of an earlier attempt - not written again, verified by reread", (unsigned) id(gentle_live_a));
+                      } else if (pw == ecco_gentle::PW_FOREIGN) {
                         id(gentle_foreign) = true;
                         id(gentle_write_failed) = true;
                         ESP_LOGE("gentle_charge", "Ownership read: register 230 reads %u A, ECCO set %u A - FOREIGN, nothing written", (unsigned) id(gentle_live_a), (unsigned) id(gentle_v_a));
@@ -22364,12 +22466,13 @@ script:
                       // arrived while the ownership read was in flight) or a write descriptor the core does not accept cancels the write. Nothing is written
                       // unless the request was accepted by check_request() (gentle_apply_go): a refused request must never reach this write.
                       if (!id(gentle_apply_go)) return false;
-                      bool lease_live = id(gentle_active_persisted) && !id(gentle_restore_requested) && !id(gentle_holding) &&
-                                        id(gentle_snapshot_valid) && id(gentle_marker_state) == ecco_durable::MARKER_RESTORE_REQUIRED &&
-                                        !id(gentle_recovery_metadata_corrupt) && !id(gentle_operator_needed);
+                      bool lease_live = id(gentle_active_persisted) && id(gentle_snapshot_valid) && id(gentle_marker_state) == ecco_durable::MARKER_RESTORE_REQUIRED &&
+                                        !id(gentle_recovery_metadata_corrupt) && !id(gentle_operator_needed) &&
+                                        (src == ecco_gentle::SRC_IMPORT ? (!id(gentle_restore_requested) || id(gentle_holding))
+                                                                        : (!id(gentle_restore_requested) && !id(gentle_holding)));
                       ecco_gentle::WriteOp w = ecco_gentle::write_op(id(gentle_p_a), id(gentle_orig_a));
                       if (!id(gentle_write_failed) && (!lease_live || !w.valid)) id(gentle_write_cancelled) = true;
-                      return !id(gentle_write_failed) && !id(gentle_write_cancelled);
+                      return !id(gentle_write_failed) && !id(gentle_write_cancelled) && !id(gentle_skip_write);
                 then:
                   - lambda: 'id(gentle_op_terminal) = false;'
                   - modbus_client.write_multiple_registers:
@@ -22455,6 +22558,9 @@ script:
                         id(gentle_write_failed) = true;
                         ESP_LOGE("gentle_charge", "VERIFY FAILED reread of register 230 after the write (read %u A, wrote %u A)", (unsigned) id(gentle_readback_a), (unsigned) id(gentle_p_a));
                         if (vf == ecco_gentle::VF_MISMATCH) {
+                          // The inverter answered with another value (not a comms failure): a protective decrease is NOT retried (the next attempt would meet the
+                          // readback as a foreign value); the failure takes the common end path at once.
+                          id(gentle_protect_fail_count) = (uint8_t) (ecco_gentle::kProtectRetryMax - 1);
                           // An owned differing readback is kept as Q (committed) BEFORE the restore path, so the restore classifies it as ours.
                           ecco_gentle::Evidence e0{};
                           e0.o = id(gentle_orig_a);
@@ -22495,6 +22601,9 @@ script:
                             id(gentle_writes_total)++;
                             if (id(gentle_pending_forced)) id(gentle_forced_writes)++; else id(gentle_ordinary_writes)++;
                             id(gentle_last_write_ms) = millis();
+                            // the import reduction this write is expected to bring (for the settle of the NEXT protective decrease), and a verified protective write ends the retry count
+                            id(gentle_last_drop_w) = ecco_gentle::expected_drop_w(before, id(gentle_v_a));
+                            if (src == ecco_gentle::SRC_IMPORT) id(gentle_protect_fail_count) = 0;
                             if (!id(gentle_restore_requested) && !id(gentle_holding)) {
                               char msg[96];
                               snprintf(msg, sizeof(msg), "%s; holding %u A", ecco_gentle::kStatusActive, (unsigned) id(gentle_v_a));
@@ -22521,11 +22630,21 @@ script:
                                        ecco_gentle::kStatusOperator, (unsigned) id(gentle_live_a), (unsigned) id(gentle_v_a));
                               id(gentle_charge_status).publish_state(msg);
                               id(gentle_charge_note).execute((int) ecco_gentle::R_FOREIGN, std::string(msg));
+                            } else if (src == ecco_gentle::SRC_IMPORT && id(gentle_protect_fail_count) + 1 < ecco_gentle::kProtectRetryMax) {
+                              // A protective decrease that failed (no answer, write lost, reread lost, evidence not recorded): retried at the NEXT tick with the SAME
+                              // value (the evidence {V, P} is already committed, so a write that landed is recognised as ours), not gated by any settle or dwell
+                              // (no write was verified), bounded; the lease keeps running.
+                              id(gentle_protect_fail_count) = (uint8_t) (id(gentle_protect_fail_count) + 1);
+                              char fm[160];
+                              snprintf(fm, sizeof(fm), "protective decrease to %u A failed (attempt %u of %u); retrying at the next tick", (unsigned) id(gentle_p_a),
+                                       (unsigned) id(gentle_protect_fail_count), (unsigned) ecco_gentle::kProtectRetryMax);
+                              id(gentle_charge_note).execute((int) ecco_gentle::R_IMPORT_PROTECT_FAILED, std::string(fm));
                             } else {
                               // Any other failure goes to the common end path: the next watchdog tick ends the lease through the end rule (restore only when
-                              // the import allows it, else hold).
+                              // the import allows it, else hold). A protective decrease that failed its last attempt is surfaced (standing condition 88).
+                              if (src == ecco_gentle::SRC_IMPORT) id(gentle_protect_fail_count) = ecco_gentle::kProtectRetryMax;
                               id(gentle_verify_failed) = true;
-                              id(gentle_charge_note).execute((int) ecco_gentle::R_END_VERIFY_FAILED, std::string(id(gentle_evidence_commit_failed) ? "could not record the next value durably; nothing written; ending" : "the write or its exact reread failed; ending"));
+                              id(gentle_charge_note).execute((int) (src == ecco_gentle::SRC_IMPORT ? ecco_gentle::R_IMPORT_PROTECT_FAILED : ecco_gentle::R_END_VERIFY_FAILED), std::string(id(gentle_evidence_commit_failed) ? "could not record the next value durably; nothing written; ending" : "the write or its exact reread failed; ending"));
                             }
 
   - id: gentle_charge_tick
@@ -22540,6 +22659,9 @@ script:
             id(gentle_low_frames) = 0;
             id(gentle_seen_charging) = false;
             id(gentle_prev_soc) = 255;
+            id(gentle_alert) = 0;
+            id(gentle_protect_fail_count) = 0;
+            id(gentle_last_drop_w) = 0;
             return;
           }
           uint32_t ms = millis();
@@ -22554,9 +22676,17 @@ script:
             id(gentle_ct0) = id(ecco_grid_ct_power).state;
             id(gentle_ct0_ms) = ms;
           }
-          bool ct_ok = id(gentle_ct0_ms) != 0 && id(gentle_ct1_ms) != 0 &&
+          // a mean from samples taken before the CT went silent is NOT usable once the CT frame is older than 90 s: a stale CT never allows a restore
+          bool ct_ok = ct_fresh && id(gentle_ct0_ms) != 0 && id(gentle_ct1_ms) != 0 &&
                        (uint32_t) (ms - id(gentle_ct0_ms)) <= 20000u && (uint32_t) (ms - id(gentle_ct1_ms)) <= 40000u;
           int32_t mean_w = ct_ok ? (int32_t) lroundf((id(gentle_ct0) + id(gentle_ct1)) / 2.0f) : 0;
+          // the latest estimate of the import: the newest CT sample, or its amps form (the external CT current x the lowest plausible voltage: the same 10 s frame, no extra
+          // Modbus read) when that is larger. The SAME estimate feeds the restore test (an automatic end must not raise a step the 30 s mean has not shown yet) and the
+          // protective answer (a sudden step is answered at the first tick that sees it).
+          bool cur_ok = ct_fresh && id(ecco_grid_external_current_l1).has_state() && !std::isnan(id(ecco_grid_external_current_l1).state) &&
+                        id(ecco_grid_external_current_l2).has_state() && !std::isnan(id(ecco_grid_external_current_l2).state);
+          int32_t cur_ca = cur_ok ? (int32_t) lroundf(std::max(id(ecco_grid_external_current_l1).state, id(ecco_grid_external_current_l2).state) * 100.0f) : 0;
+          int32_t latest_w = ct_fresh ? ecco_gentle::import_latest_w((int32_t) lroundf(id(gentle_ct0)), cur_ok, cur_ca) : 0;
           // charging over = MEASURED: the battery was seen charging and its charge power has stayed under 300 W for 3 ticks
           if (ecco_gentle::fresh(ms, id(dump_bp_last_ms), ecco_gentle::kTelemetryMaxAgeMs) && id(ecco_battery_power).has_state() &&
               !std::isnan(id(ecco_battery_power).state)) {
@@ -22606,11 +22736,67 @@ script:
           t.verify_failed = id(gentle_verify_failed);
           t.ct_ok = ct_ok;
           t.grid_mean_w = mean_w;
+          t.grid_latest_w = latest_w;
           t.ceiling_w = id(gentle_import_ceiling_w);
           t.orig_a = id(gentle_orig_a);
           t.in_force_a = in_force;
           t.bound_s = ecco_gentle::lease_bound_s(id(gentle_start_epoch), id(gentle_end_epoch));
           ecco_gentle::TickOut out = ecco_gentle::tick_decide(t);
+          // A2 - the protective answer to an import above the ceiling, and the standing conditions. Judged EVERY tick in every state that holds a value
+          // (ACTIVE, HOLDING, a held RESTORING, the boot-recovery hold), from dongle-local data only: the grid CT (power and current), the lease's own
+          // latched ceiling, timers and counters. No Home Assistant, API, Wi-Fi, clock, SOC, register 210 or plan input, so it keeps protecting when any
+          // of them is lost. The answer is a forced DECREASE sized to the excess (never a restore, never an increase, never below the floor, exempt from
+          // dwell, slew, last hour, taper and the ordinary budget); the 90 s settle only delays a SECOND decrease (import_protect()). When it cannot
+          // act, the reason is raised as a standing condition (gentle_alert) instead of staying silent.
+          uint8_t alert = ecco_gentle::R_NONE;
+          uint16_t protect_a = 0;
+          if (state != ecco_gentle::LS_STARTING && out.action != ecco_gentle::A_RESTORE) {
+            if (!ct_fresh) {
+              // blind monitor: the CT is older than 90 s while the lease owns a value. Never an increase (the restore stays held: its import test fails
+              // without a CT), a lowered value stays lowered, the hold still ends at the first of slot end + 10 minutes or the lease timer.
+              if (t.lease_age_s >= 90u) alert = ecco_gentle::R_CT_BLIND;
+            } else {
+              uint16_t floor_eff = ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor));
+              uint32_t since_write_s = id(gentle_last_write_ms) == 0 ? ecco_gentle::kNever : (uint32_t) (ms - id(gentle_last_write_ms)) / 1000u;
+              ecco_gentle::ImportStep st = ecco_gentle::import_protect(ct_ok, mean_w, latest_w, id(gentle_import_ceiling_w), in_force, floor_eff,
+                                                                       id(gentle_forced_writes), since_write_s, id(gentle_last_drop_w));
+              bool breach = st.request_a != 0 || st.reason == ecco_gentle::R_IMPORT_AT_FLOOR || st.reason == ecco_gentle::R_FORCED_CAP;
+              bool clean = id(gentle_q_a) == 0 && id(gentle_p_a) == id(gentle_v_a);
+              // An attempt of ours that did not complete (P below V: its write may have landed, its answer was lost) is finished first with the SAME value:
+              // the ownership read then finds V or P, never a foreign value. Bounded; then the common end path takes over. Only while the apply can ACCEPT
+              // it: with the forced budget spent (R_FORCED_CAP), or a value now below the floor (a later plan raised it: R_BELOW_FLOOR), it would be refused at
+              // every tick and nothing would be raised, so those cases fall to the alert branch below (a breach that cannot be answered is surfaced, never silent).
+              bool retry = id(gentle_q_a) == 0 && id(gentle_p_a) < id(gentle_v_a) && id(gentle_protect_fail_count) < ecco_gentle::kProtectRetryMax &&
+                           id(gentle_forced_writes) < ecco_gentle::kMaxForcedDecreases && id(gentle_p_a) >= floor_eff &&
+                           (id(gentle_protect_fail_count) > 0 || breach);
+              if (retry) {
+                protect_a = id(gentle_p_a);
+              } else if (clean && st.request_a != 0 && id(gentle_protect_fail_count) < ecco_gentle::kProtectRetryMax) {
+                protect_a = st.request_a;
+              } else if (breach) {
+                // nothing can be written: at the floor, the forced budget spent, or the ownership of register 230 is not clean (an unresolved earlier
+                // write, a kept differing readback, the retries used up): surfaced, never silent
+                alert = (clean && st.request_a == 0) ? st.reason : (uint8_t) ecco_gentle::R_IMPORT_PROTECT_FAILED;
+              }
+            }
+            if (id(gentle_protect_fail_count) >= ecco_gentle::kProtectRetryMax) alert = ecco_gentle::R_IMPORT_PROTECT_FAILED;
+          }
+          if (alert != id(gentle_alert)) {
+            id(gentle_alert) = alert;
+            char am[220];
+            if (alert == ecco_gentle::R_NONE) {
+              snprintf(am, sizeof(am), "the import condition cleared");
+            } else if (alert == ecco_gentle::R_CT_BLIND) {
+              snprintf(am, sizeof(am), "the grid CT is stale for more than 90 s while the lease holds %u A: import is NOT monitored; the value is held, never raised", (unsigned) in_force);
+            } else if (alert == ecco_gentle::R_IMPORT_PROTECT_FAILED) {
+              snprintf(am, sizeof(am), "a protective decrease failed or cannot be made safely with %u A in force; import may stay above the %u W ceiling", (unsigned) in_force, (unsigned) id(gentle_import_ceiling_w));
+            } else if (alert == ecco_gentle::R_FORCED_CAP) {
+              snprintf(am, sizeof(am), "import is above the %u W ceiling and the budget of forced decreases is spent; holding %u A", (unsigned) id(gentle_import_ceiling_w), (unsigned) in_force);
+            } else {
+              snprintf(am, sizeof(am), "import is above the %u W ceiling at the floor current: nothing more can be reduced through register 230; holding %u A", (unsigned) id(gentle_import_ceiling_w), (unsigned) in_force);
+            }
+            id(gentle_charge_note).execute((int) alert, std::string(am));
+          }
           if (out.action == ecco_gentle::A_RESTORE) {
             if (state == ecco_gentle::LS_RESTORING) {
               id(gentle_holding) = false;  // a hold of an already requested restore ends here: this attempt passed the gate
@@ -22624,7 +22810,7 @@ script:
             return;
           }
           if (out.action == ecco_gentle::A_HOLD) {
-            // HOLD: write nothing; the lowered value stays until the first of: the import test passes, charging is over, slot end + 10 min.
+            // HOLD: no restore; the lowered value stays until the first of: the import test passes, charging is over, slot end + 10 min.
             if (out.cause != ecco_gentle::R_NONE) id(gentle_end_cause) = out.cause;
             if (!id(gentle_holding)) {  // also a restore already requested (RESTORING) is held here, once: no write, the durable "must end" bit stays set
               id(gentle_holding) = true;
@@ -22640,24 +22826,23 @@ script:
               id(gentle_charge_status).publish_state(msg);
               id(gentle_charge_note).execute((int) out.gate_reason, std::string(msg));
             }
+            // the hold keeps protecting: the same protective decrease as in ACTIVE (dongle-local data, no plan, clock, SOC or register 210 needed)
+            if (protect_a != 0) {
+              id(gentle_tick_action) = 3;
+              id(gentle_tick_req) = protect_a;
+              id(gentle_tick_src) = ecco_gentle::SRC_IMPORT;
+            }
             return;
           }
-          // A healthy lease (ACTIVE, nothing ends it): the import rule first (a forced step DOWN, never a restore), then the plan's request.
+          // A healthy lease (ACTIVE, nothing ends it): the protective answer first (a forced step DOWN, never a restore), then the plan's request.
           if (state != ecco_gentle::LS_ACTIVE) return;
-          uint16_t floor_eff = ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor));
-          ecco_gentle::ImportStep st = ecco_gentle::import_stepdown(ct_ok, mean_w, id(gentle_import_ceiling_w), id(gentle_v_a), floor_eff);
-          uint32_t since_write_s = id(gentle_last_write_ms) == 0 ? ecco_gentle::kNever : (uint32_t) (ms - id(gentle_last_write_ms)) / 1000u;
-          if (st.request_a != 0) {
-            if (since_write_s >= ecco_gentle::kSettleS) {
-              id(gentle_tick_action) = 3;
-              id(gentle_tick_req) = st.request_a;
-              id(gentle_tick_src) = ecco_gentle::SRC_IMPORT;
-              return;
-            }
-          } else if (st.reason == ecco_gentle::R_IMPORT_AT_FLOOR && id(gentle_last_reason) != ecco_gentle::R_IMPORT_AT_FLOOR) {
-            id(gentle_charge_note).execute((int) ecco_gentle::R_IMPORT_AT_FLOOR, std::string("import above the ceiling at the floor current: holding the value, never restoring"));
+          if (protect_a != 0) {
+            id(gentle_tick_action) = 3;
+            id(gentle_tick_req) = protect_a;
+            id(gentle_tick_src) = ecco_gentle::SRC_IMPORT;
+            return;
           }
-          if (id(gentle_plan_request) != 0 && id(gentle_plan_seq) > id(gentle_plan_eval_seq) && id(gentle_plan_have)) {
+          if (id(gentle_plan_request) != 0 && id(gentle_plan_seq) > id(gentle_plan_eval_seq) && id(gentle_plan_have) && id(gentle_p_a) == id(gentle_v_a)) {
             id(gentle_tick_action) = 3;
             id(gentle_tick_req) = id(gentle_plan_request);
             id(gentle_tick_src) = ecco_gentle::SRC_PLAN;
@@ -27501,12 +27686,43 @@ interval:
             id(diag_correction_lock_held) = false;
           }
 
-  # Gentle Smart Charging (gentle_charge) watchdog: every 15 s one decision of the pure core (end rule, hold, restore, import step-down,
+  # Gentle Smart Charging (gentle_charge) watchdog: every 15 s one decision of the pure core (end rule, hold, restore, the protective decrease,
   # the plan's request). The tick writes only through gentle_charge_apply / gentle_charge_restore (bounded, mutex, exact reread).
   - interval: 15s
     startup_delay: 15s
     then:
       - script.execute: gentle_charge_tick
+
+  # Phase 2 step A3: TOU staging auto-load after a boot. The SAME logic as the Load All Current TOU Slots To Manual Staging button (its own guards:
+  # configuration cache valid, no Free Power / Dump to Grid / register 244 ownership, no write in flight, the post-release refresh fence) is pressed
+  # every 60 s, at most 10 times (about 10 minutes), while it keeps being refused (each refusal is that button's own status text), then given up
+  # quietly. It writes NOTHING to the inverter (the load only copies the cached readback into the staging entities). The Apply guard is unchanged:
+  # manual_slotN_staging_loaded is false at boot and the write enable switch is off by default. A staging the owner already loaded is never overwritten.
+  - interval: 60s
+    startup_delay: 40s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              if (id(tou_autoload_state) != 0) return false;
+              if (id(manual_slot1_staging_loaded) || id(manual_slot2_staging_loaded) || id(manual_slot3_staging_loaded) ||
+                  id(manual_slot4_staging_loaded) || id(manual_slot5_staging_loaded) || id(manual_slot6_staging_loaded)) {
+                id(tou_autoload_state) = 1;
+                return false;
+              }
+              return true;
+          then:
+            - lambda: 'id(tou_autoload_tries)++;'
+            - button.press: load_all_manual_tou_staging
+            - lambda: |-
+                if (id(manual_slot1_staging_loaded) && id(manual_slot2_staging_loaded) && id(manual_slot3_staging_loaded) &&
+                    id(manual_slot4_staging_loaded) && id(manual_slot5_staging_loaded) && id(manual_slot6_staging_loaded)) {
+                  id(tou_autoload_state) = 1;
+                  ESP_LOGI("manual_config", "TOU staging auto-loaded after boot (attempt %u)", (unsigned) id(tou_autoload_tries));
+                } else if (id(tou_autoload_tries) >= 10) {
+                  id(tou_autoload_state) = 2;
+                  ESP_LOGW("manual_config", "TOU staging was not auto-loaded within 10 minutes of boot - giving up (Load All stays available)");
+                }
 
   # Manual TOU Phase 1 (2026-09-29): Manual TOU staging invalidation on
   # temporary TOU ownership. RAM only - no Modbus, no NVS, no

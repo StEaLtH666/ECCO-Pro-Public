@@ -65,7 +65,7 @@ HARNESS_TEXT = HARNESS.read_text(encoding="utf-8")
 
 # The pinned vector set: sha256 over every (input line, expected line) of golden + generated + trajectories. A change to the
 # vectors or to the model's answers on them changes this value: update it only together with a reviewed vector change.
-PINNED_VECTOR_DIGEST = "7e943886de98622afe8f456f3bc673aa1a2afe64ab1bf04f5a8645fb496c81dd"
+PINNED_VECTOR_DIGEST = "6373778a302a9407d707ac4023fb72e02c9163dd2d4fa5956eb763103ef7d4fb"
 GOLDEN_COUNT_FLOOR = 560
 
 FAILURES: list[str] = []
@@ -219,11 +219,20 @@ def prop_request(t: list[int], reason: int, forced: int) -> str | None:
     if reason != 1:
         return "forced flag set on a refusal" if forced else None
     a, v, o = d["request_a"], d["v_a"], d["orig_a"]
+    lo = max(60, d["floor_a"] or 120, d["plan_floor_a"])
+    if d["src"] == 1:
+        # the dongle's own protective answer: needs a lease that holds a value and the bus, nothing else (no clock, SOC, 210 or plan)
+        if d["lease_state"] not in (2, 3, 4) or not d["bus_ok"]:
+            return "an import answer applied without a lease that holds a value, or without the bus"
+        if a % 5 != 0 or a < lo or a >= v:
+            return f"an import answer {a} that is not a multiple of 5, below the floor {lo}, or not a reduction of {v}"
+        if d["forced_writes"] >= 3:
+            return "an import answer beyond the cap of forced decreases"
+        return None if forced else "an import answer that is not flagged forced"
     if not (d["lease_state"] == 2 and d["bus_ok"] and d["time_trusted"] and d["soc_fresh"] and d["reg210_fresh"]):
         return "applied without a live lease, bus, time, telemetry or a fresh 210"
     if a % 5 != 0:
         return "applied a value that is not a multiple of 5"
-    lo = max(60, d["floor_a"] or 120, d["plan_floor_a"])
     c = min(185, d["max_a"], o, d["reg210_a"])
     if d["plan_ceiling_a"]:
         c = min(c, d["plan_ceiling_a"])
@@ -234,19 +243,18 @@ def prop_request(t: list[int], reason: int, forced: int) -> str | None:
         return "applied the value already in force"
     if not (120 <= o <= 185 and a <= o and o % 5 == 0):
         return "applied above the original or with an invalid original"
-    c210 = min(185, o, d["reg210_a"])  # FORCED = the inverter's own ceiling min(O, 210) fell below V, or the import step-down; NOT the plan's
+    c210 = min(185, o, d["reg210_a"])  # a FORCED plan request = the inverter's own ceiling min(O, 210) fell below V; NOT the plan's
     c210 -= c210 % 5                   # ceiling or the staged maximum (those are ordinary limits)
-    want_forced = d["src"] == 1 or v > c210
+    want_forced = v > c210
     if bool(forced) != want_forced:
         return "forced flag wrong"
-    if d["src"] == 0 and not (d["plan_age_s"] <= 1200 and d["plan_seq"] > d["last_eval_seq"]):
+    if not (d["plan_age_s"] <= 1200 and d["plan_seq"] > d["last_eval_seq"]):
         return "applied a request of a stale or replayed plan"
     if want_forced:
         if not (a < v and d["since_last_write_s"] >= 90 and d["forced_writes"] < 3):
             return "forced decrease that is not a reduction, not settled, or beyond the cap"
-        target = min(v - 5, c) if d["src"] == 1 else c
-        if a != target:
-            return f"forced decrease to {a}, not to its target {target} (the ceiling, or one import step)"
+        if a != c:
+            return f"forced decrease to {a}, not to its target {c} (the ceiling)"
         return None
     if not (d["since_last_write_s"] >= 600 and d["ordinary_writes"] < 8 and abs(a - v) <= 40):
         return "ordinary change outside dwell, budget or slew"
@@ -254,6 +262,54 @@ def prop_request(t: list[int], reason: int, forced: int) -> str | None:
         return "reduction in the last hour before the aim"
     if d["target_soc"] - d["soc"] <= 2:
         return "change within the taper"
+    return None
+
+
+def prop_import_protect(t: list[int], out: list[int]) -> str | None:
+    """The protective answer, restated independently: decrease-only, never below the floor, answered at the FIRST detecting tick,
+    sized to remove the excess, never silent at the floor or with the budget spent, the settle only corrects a second decrease."""
+    ok, mean, latest, c, v, f, fw, since, drop = t
+    req, why = out
+    plaus = bool(ok) and -30000 < mean < 30000 and -30000 < latest < 30000
+    trigger = plaus and (mean > c or latest > c + 500)
+    settling = since < 90
+    e = max(mean, latest) - (drop if settling else 0)
+    acting = trigger and e > c + (100 if settling else 0)
+    if not acting:
+        return None if (req, why) == (0, 0) else "an answer without a detected breach (or one the settle explains away)"
+    if v < f + 5:
+        return None if (req, why) == (0, 31) else "a breach at the floor must raise the at-floor condition and write nothing"
+    if fw >= 3:
+        return None if (req, why) == (0, 25) else "a breach with the forced budget spent must raise the cap condition and write nothing"
+    if why != 30 or req == 0:
+        return "a detected breach with a free budget was not answered at this tick"
+    if req % 5 or req < f or req >= v:
+        return f"answer {req} is not a multiple of 5, below the floor {f}, or not a reduction of {v}"
+    start = min(v, 160)
+    if req != f and (start - req) * 8985 < (e - c) * 185:
+        return f"answer {req} does not remove the excess {e - c} W"
+    if req != f and (start - (req + 5)) * 8985 >= (e - c) * 185 and req + 5 < v:
+        return f"answer {req} is deeper than the excess {e - c} W needs"
+    return None
+
+
+def prop_prewrite(t: list[int], out: list[int]) -> str | None:
+    ok, live, v, p = t
+    (o,) = out
+    want = 2 if not ok else (0 if live == v else (3 if (p != v and p >= 60 and live == p) else 1))
+    return None if o == want else f"prewrite {o} want {want}"
+
+
+def prop_decrease(t: list[int], out: list[int]) -> str | None:
+    ex, v, f = t
+    (r,) = out
+    if ex <= 0 or v < f + 5:
+        return None if r == 0 else "a decrease without an excess or room"
+    if r == 0 or (r != f and r % 5) or r < f or r >= v:
+        return f"decrease {r} is zero, not a multiple of 5 (the floor itself excepted), below the floor, or not a reduction of {v}"
+    start = min(v, 160)
+    if r != f and ((start - r) * 8985 < ex * 185 or (start - r - 5) * 8985 >= ex * 185):
+        return f"decrease {r} is not the largest multiple of 5 that removes {ex} W from {start} A"
     return None
 
 
@@ -268,6 +324,8 @@ def prop_tick(t: list[int], out: list[int]) -> str | None:
     if st in (3, 4) and cause != (70 if d["owner_end"] else 0):
         return "an end already in force carries the owner's cause or none"
     bound = indep_bound(d["time_trusted"], d["now_epoch"], d["end_epoch"], d["lease_age_s"], d["bound_s"])
+    # the import test judges the larger of the 30 s mean and the latest sample (the mean lags a sudden step by half; Phase 2 step A review)
+    est = max(d["grid_mean_w"], d["grid_latest_w"])
     if bound and (act, nxt) != (1, 4):
         return "the hold bound (slot end + 10 min by the clock, or the lease's own bound while untrusted) did not restore"
     if d["owner_end"] and (act, nxt) != (1, 4):
@@ -277,15 +335,17 @@ def prop_tick(t: list[int], out: list[int]) -> str | None:
             return "held although a release applies"
         if d["orig_a"] != 0 and d["in_force_a"] >= d["orig_a"]:
             return "held a value that is not lowered"
-        if indep_import_ok(d["ct_ok"], d["grid_mean_w"], d["ceiling_w"], d["orig_a"], d["in_force_a"]):
+        if indep_import_ok(d["ct_ok"], est, d["ceiling_w"], d["orig_a"], d["in_force_a"]):
             return "held although the import test passes"
         if nxt != (4 if st == 4 else 3):
             return "a hold must be the HOLDING state (a held restore stays RESTORING)"
     if act == 1:
         if nxt != 4:
             return "a restore must be the RESTORING state"
-        if gate == 83 and not indep_import_ok(d["ct_ok"], d["grid_mean_w"], d["ceiling_w"], d["orig_a"], d["in_force_a"]):
+        if gate == 83 and not indep_import_ok(d["ct_ok"], est, d["ceiling_w"], d["orig_a"], d["in_force_a"]):
             return "restored on a failed import test"
+        if gate == 83 and d["ct_ok"] and d["grid_latest_w"] + (indep_charger(d["orig_a"]) - indep_charger(d["in_force_a"]) if d["orig_a"] > d["in_force_a"] else 0) + 100 > d["ceiling_w"]:
+            return "restored although the latest sample says the restore would raise the import above the ceiling (a sudden step)"
         if gate == 84 and not (d["orig_a"] != 0 and d["in_force_a"] >= d["orig_a"]):
             return "NO_RISE claimed for a lowered value"
         if gate == 82 and not d["charging_over"]:
@@ -360,6 +420,7 @@ def run(tmp: Path) -> None:
 
     print("[3] the contract between header, model and harness")
     section_contract(tmp)
+    section_supply(cxx, env, tmp)
 
     print("[4] vectors")
     ctx = section_vectors(exe, env)
@@ -512,6 +573,45 @@ def section_contract(tmp: Path) -> None:
     check("the header carries a marked golden static_assert block (stripped for the mutation measurement)", gold is not None and "static_assert" in gold.group(0))
 
 
+def section_supply(cxx: str, env: dict, tmp: Path) -> None:
+    """The enforced 11 kW limit and its upgrade path, proven by compiling the header (golden asserts stripped) with edited constants:
+    a careless edit above the 63 A supply capacity fails to compile; the long-term ~15 kW stays reachable by reviewed constant changes."""
+    consts = header_consts(HEADER_TEXT)
+    check("the enforced import limit and the default are 11,000 W (one named constant, kImportCeilingMaxW)",
+          consts["kImportCeilingMaxW"] == 11000 and consts["kImportCeilingDefaultW"] == 11000 and consts["kSupplyFuseA"] == 63
+          and "kImportCeilingMaxW" in HEADER_TEXT.split("namespace ecco_gentle")[0] + HEADER_TEXT[:HEADER_TEXT.index("kImportCeilingMinW")])
+    stripped = strip_golden(HEADER_TEXT)
+
+    def variant(name: str, edits: list) -> tuple[int, str]:
+        d = tmp / f"supply_{name}"
+        d.mkdir()
+        txt = stripped
+        for old, new in edits:
+            assert txt.count(old) == 1, old
+            txt = txt.replace(old, new)
+        (d / HEADER.name).write_text(txt, encoding="utf-8", newline="\n")
+        probe = d / "p.cpp"
+        probe.write_text(f'#include "{HEADER.name}"\nint main() {{ return 0; }}\n', encoding="utf-8", newline="\n")
+        r = run_cmd([cxx, "-std=gnu++17", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-fsyntax-only", "-I", str(d), str(probe)], env=env)
+        return r.returncode, r.stderr.decode("utf-8", "replace")
+
+    mx = ("constexpr uint32_t kImportCeilingMaxW = 11000;", "constexpr uint32_t kImportCeilingMaxW = 15000;")
+    volt = ("constexpr uint32_t kSupplyMinVoltageV = 216;", "constexpr uint32_t kSupplyMinVoltageV = 240;")
+    marg = ("constexpr uint32_t kSupplyMarginW = 2000;", "constexpr uint32_t kSupplyMarginW = 100;")
+    rc, err = variant("careless", [mx])
+    check("a careless edit of the limit to 15,000 W alone fails to compile (63 A x 216 V less the 2,000 W margin is 11,608 W)",
+          rc != 0 and "enforced import limit plus the stated margin" in err, err[-300:])
+    rc, err = variant("path", [mx, volt, marg])
+    check("the upgrade path works: 15,000 W compiles once the verified supply data change the voltage and margin constants (63 A x 240 V less 100 W)",
+          rc == 0, err[-300:])
+    rc, err = variant("path_margin", [mx, volt])
+    check("15,000 W with the 240 V figure but the old 2,000 W margin still fails to compile", rc != 0 and "enforced import limit plus the stated margin" in err, err[-300:])
+    rc, err = variant("fuse", [("constexpr uint32_t kSupplyFuseA = 63;", "constexpr uint32_t kSupplyFuseA = 80;")])
+    check("a different fuse rating is refused at compile time (the supply is the owner's verified 63 A single phase)", rc != 0, err[-200:])
+    rc, err = variant("voltage", [("constexpr uint32_t kSupplyMinVoltageV = 216;", "constexpr uint32_t kSupplyMinVoltageV = 250;")])
+    check("a minimum voltage above 240 V is refused at compile time", rc != 0, err[-200:])
+
+
 # ===========================================================================================================
 # [4]
 # ===========================================================================================================
@@ -568,7 +668,7 @@ def prop_tick_grid() -> list[tuple[str, str]]:
             for now_off in (-1, 0, 1, 600, 90000):
                 for bound_s, age in ((21000, 0), (21000, 20999), (21000, 21000), (7800, 7799), (7800, 7800), (300, 299), (300, 300)):
                     for flags in ((0, 1, 32, 62, 63) if state == 4 else range(64) if bound_s == 21000 else (0, 1, 2, 8, 16, 32, 48, 63)):
-                        for ct_ok, mean in ((1, 10000), (1, 2000), (0, 0), (1, 30000)):
+                        for ct_ok, mean, latest in ((1, 10000, 10000), (1, 2000, 2000), (0, 0, 0), (1, 30000, 30000), (1, 5000, 13000)):
                             t = M.TickIn(**{f: getattr(base, f) for f in M.TickIn.__dataclass_fields__})
                             t.state = state
                             t.time_trusted = bool(trusted)
@@ -578,7 +678,7 @@ def prop_tick_grid() -> list[tuple[str, str]]:
                             t.bound_s = bound_s
                             t.owner_end, t.reboot_open, t.verify_failed = bool(flags & 1), bool(flags & 2), bool(flags & 4)
                             t.soc_jump, t.target_reached, t.charging_over = bool(flags & 8), bool(flags & 16), bool(flags & 32)
-                            t.ct_ok, t.grid_mean_w = bool(ct_ok), mean
+                            t.ct_ok, t.grid_mean_w, t.grid_latest_w = bool(ct_ok), mean, latest
                             t.in_force_a = 150
                             toks = V.tokens(t)
                             out.append((V.line("tick", toks), V.model_result("tick", toks)))
@@ -594,8 +694,8 @@ def parse_out(line: str) -> list[int]:
 
 def evaluate_properties(ctx: Ctx, out: list[str]) -> dict:
     """{property name: [violations]} over the answers `out` (the C++ header's, or a mutant's) for ctx.inputs."""
-    viol: dict = {k: [] for k in ("request", "tick", "write_op", "import_step", "classify", "boot", "transition", "decode", "gate", "start",
-                                  "bound", "lease_bound")}
+    viol: dict = {k: [] for k in ("request", "tick", "write_op", "import_protect", "prewrite", "decrease", "drop", "import_latest", "classify", "boot",
+                                  "transition", "decode", "gate", "start", "bound", "lease_bound")}
     for lin, got in zip(ctx.inputs, out):
         parts = lin.split(" ")
         name = parts[0]
@@ -614,13 +714,30 @@ def evaluate_properties(ctx: Ctx, out: list[str]) -> dict:
                 err = prop_write_op(t[0], t[1], parse_out(got))
                 if err:
                     viol["write_op"].append(f"{lin}: {err}")
-            elif name == "import_step":
-                req, why = parse_out(got)
-                ok, mean, ceil, v, floor = t
-                plaus = bool(ok) and -30000 < mean < 30000
-                if (plaus and mean > ceil and v >= floor + 5) != (why == 30) or (why == 30 and req != v - 5) or (why != 30 and req != 0) or \
-                        ((plaus and mean > ceil and v < floor + 5) != (why == 31)):
-                    viol["import_step"].append(lin)
+            elif name == "import_protect":
+                err = prop_import_protect(t, parse_out(got))
+                if err:
+                    viol["import_protect"].append(f"{lin}: {err}")
+            elif name == "prewrite":
+                err = prop_prewrite(t, parse_out(got))
+                if err:
+                    viol["prewrite"].append(f"{lin}: {err}")
+            elif name == "decrease":
+                err = prop_decrease(t, parse_out(got))
+                if err:
+                    viol["decrease"].append(f"{lin}: {err}")
+            elif name == "drop":
+                (w,) = parse_out(got)
+                a0, b0 = min(t[0], 160), min(t[1], 160)
+                if w != (indep_charger(a0) - indep_charger(b0) if a0 > b0 else 0):
+                    viol["drop"].append(lin)
+            elif name == "import_latest":
+                (w,) = parse_out(got)
+                ct, ok, ca = t
+                amps_w = ca * 216 // 100
+                want = max(ct, amps_w) if (ok and 0 < ca < 12000) else ct
+                if w != want or w < ct:
+                    viol["import_latest"].append(lin)
             elif name == "classify":
                 c, route = parse_out(got)
                 ok, live, o, v, p, q = t
@@ -653,15 +770,17 @@ def evaluate_properties(ctx: Ctx, out: list[str]) -> dict:
                     b = bytes(t[1:])
                     if n != 16 or struct.pack("<IBBHHHHBB", *rec) != b or not (rec[1] <= 1 and rec[2] <= 1 and 120 <= rec[3] <= 185
                                                                                and rec[3] % 5 == 0 and 60 <= rec[4] <= rec[3] and 60 <= rec[5] <= rec[3]
-                                                                               and rec[4] % 5 == 0 and rec[5] % 5 == 0 and rec[7] <= 11 and rec[8] <= 86 and rec[0] != 0):
+                                                                               and rec[4] % 5 == 0 and rec[5] % 5 == 0 and rec[7] <= 11 and rec[8] <= 88 and rec[0] != 0):
                         viol["decode"].append(lin)
                 elif n != 16 and (st != 1 or any(rec)):
                     viol["decode"].append(lin + " (a wrong size must give a zero record)")
             elif name == "gate":
                 a, why = parse_out(got)
-                owner, over, trusted, now, end, age, ctok, mean, ceil, orig, inforce, bound_s = t
+                owner, over, trusted, now, end, age, ctok, mean, latest, ceil, orig, inforce, bound_s = t
                 if owner and (a, why) != (0, 80):
                     viol["gate"].append(lin + " (owner END gated)")
+                if a == 0 and why == 83 and (not ctok or max(mean, latest) + (indep_charger(orig) - indep_charger(inforce) if orig > inforce else 0) + 100 > ceil):
+                    viol["gate"].append(lin + " (an import-test restore although the larger of the mean and the latest sample fails it)")
                 bound = indep_bound(trusted, now, end, age, bound_s)
                 if bound and a != 0:
                     viol["gate"].append(lin + " (hold past the bound)")
@@ -697,17 +816,25 @@ def section_properties(ctx: Ctx, exe: Path, env: dict) -> None:
     counts = {k: sum(1 for a in ctx.inputs if a.startswith(k + " ")) for k in viol if k != "malformed"}
     labels = {
         "request": "a request is applied only inside every limit (floor, ceiling = min(max, O, 210, plan), step 5, slew 40, dwell 600 / settle 90, "
-                   "budget 8 + cap 3, last hour, taper, plan age and sequence); a forced decrease is a reduction and only a 210 fall or the import step-down",
+                   "budget 8 + cap 3, last hour, taper, plan age and sequence); a forced plan decrease is a reduction to the ceiling and only a 210 fall; the import answer "
+                   "needs only a lease holding a value and the bus and is a forced reduction of any size down to the floor",
         "write_op": "nothing but register 230, one word, a multiple of 5 within [60, O], is ever addressed (every value x every original 0..261)",
         "tick": "a hold never outlives slot end + 10 minutes (clock) or the lease's own bound (untrusted clock); the owner's END is never gated; a restore on an "
                 "automatic end carries a recognised release (import test passes, MEASURED charging over, nothing lowered, bound, owner); target reached is no release; "
                 "a restore already requested (RESTORING: a retry, or found owed at boot) is gated again on every attempt and a held one stays RESTORING",
-        "import_step": "the import answer is exactly one 5 A step DOWN, or nothing at the floor, never a restore",
+        "import_protect": "the protective answer is decrease-only, never below the floor, made at the FIRST tick that detects the breach (30 s mean over the ceiling, or "
+                          "the latest sample over it by 500 W), sized to remove the excess, corrected by the pending write's expected drop while it settles, and at "
+                          "the floor or with the budget spent it writes nothing and says so; never a restore",
+        "prewrite": "the ownership read: write only over V, an exact earlier attempt of ours (P) is already in place, anything else is foreign, no answer aborts",
+        "decrease": "the size is the largest multiple of 5 A that removes the excess, a reduction, never below the floor",
+        "drop": "the expected drop of a decrease is the charger power difference counted from the plateau knee only",
+        "import_latest": "the amps form only ever adds protection: max(CT power, current x 216 V), nothing for a missing, non-positive or implausible current",
         "classify": "a value that is not O, V, P or an owned readback is FOREIGN and is never written over; O needs no write",
         "boot": "an unreadable or malformed marker or record is BLOCKED; only a valid RESTORE_REQUIRED record restores",
         "transition": "ACTIVE is reachable only by a verified START or a boot with an open lease; BLOCKED is absorbing; IDLE only after a verified restore or an accepted state",
         "decode": "a record that decodes OK is exactly a valid one and re-encodes to the same bytes; a wrong size gives a zero record",
-        "gate": "the gate restores at the bound whatever the import test says, and always for the owner; CHARGING_OVER only from a measured end of grid charging",
+        "gate": "the gate restores at the bound whatever the import test says, and always for the owner; CHARGING_OVER only from a measured end of grid charging; "
+                "the import test judges the larger of the 30 s mean and the latest sample (never restores into a step the mean has not shown yet)",
         "bound": "the bound is slot end + 10 min by a trusted clock, the lease's own uptime bound while the clock is untrusted, and never later than 21000 s of uptime",
         "lease_bound": "a lease that started with a trusted clock is bounded at exactly end - start of uptime (never the 21000 s cap); found open at boot: 300 s; capped",
         "start": "a start is allowed only when every gate term holds and the original is 120..185 A in 5 A steps",
@@ -809,18 +936,28 @@ def section_regressions(ctx: Ctx, exe: Path, env: dict) -> None:
     t4b = V.with_(t4, owner_end=True)                                                                 # the owner's END is never gated
     t4c = V.with_(t4, now_epoch=NOW + 7200)                                                           # slot end + 10 min: the bound releases the hold
     t4d = V.with_(t4, grid_mean_w=2000)                                                               # the import test passes: restore
+    # FINDING 5 (Phase 2 step A review, BLOCKER): an automatic end on the tick of a sudden import step. The 30 s mean (9,000 W) passed the import test, the
+    # latest sample (13,000 W) was 2 kW over the ceiling, and the restore raised the import again with the lease over: HOLD (the larger of the two is judged)
+    t5 = V.with_(M.golden_tick(), target_reached=True, grid_mean_w=9000, grid_latest_w=13000)
+    t5b = V.with_(t5, target_reached=False, plan_age_s=1201)                                          # a lost plan on the same tick
+    t5c = V.with_(t5, grid_latest_w=9000)                                                             # no step: the import test passes, restore
+    t5d = V.with_(t5, owner_end=True)                                                                 # the owner's END is never gated
+    t5e = V.with_(t5, state=M.LS_RESTORING)                                                           # a restore already requested is held too
     cases = [("tick", V.tokens(t1), "tick 3 2 78 85"), ("tick", V.tokens(t1b), "tick 4 1 78 82"), ("tick", V.tokens(t1c), "tick 4 1 78 84"),
              ("request", V.tokens(r2), "request 23 0"), ("request", V.tokens(r2b), "request 26 0"), ("request", V.tokens(r2c), "request 1 1"),
              ("tick", V.tokens(t3), "tick 4 1 0 81"), ("tick", V.tokens(t3b), "tick 3 2 0 85"), ("tick", V.tokens(t3c), "tick 4 1 71 81"),
              ("tick", V.tokens(t3d), "tick 3 2 73 85"),
              ("tick", V.tokens(t4), "tick 4 2 0 85"), ("tick", V.tokens(t4b), "tick 4 1 70 80"), ("tick", V.tokens(t4c), "tick 4 1 0 81"),
-             ("tick", V.tokens(t4d), "tick 4 1 0 83")]
+             ("tick", V.tokens(t4d), "tick 4 1 0 83"),
+             ("tick", V.tokens(t5), "tick 3 2 78 85"), ("tick", V.tokens(t5b), "tick 3 2 77 85"), ("tick", V.tokens(t5c), "tick 4 1 78 83"),
+             ("tick", V.tokens(t5d), "tick 4 1 70 80"), ("tick", V.tokens(t5e), "tick 4 2 0 85")]
     rc, out, err = run_harness(exe, [V.line(n, t) for n, t, _ in cases], env)
     bad = [f"{n}: got '{o}' want '{w}'" for (n, _t, w), o in zip(cases, out) if o != w]
     check("regression probes (C++ header): target reached holds on a failing import test and restores only on a measured end of charging or no rise; a "
           "plan-ceiling request is refused by the ordinary limits while a 210 fall stays forced; an untrusted clock restores at the lease's own bound; "
           "found open without a clock restores at boot + 300 s; a restore already requested is gated again on every attempt (held on a failing import test, "
-          "released by the owner's END, the bound or a passing test)",
+          "released by the owner's END, the bound or a passing test); an automatic end on the tick of a sudden import step (30 s mean passes, latest sample "
+          "2 kW over the ceiling) holds and never restores into the step",
           rc == 0 and len(out) == len(cases) and not bad, "; ".join(bad[:3]) or f"rc={rc} {err}")
 
 
