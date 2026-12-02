@@ -20,7 +20,8 @@ own plateau-knee-tail model decides it (one taper model only). Voltage is taken 
 | `maxOrdinaryChanges` / `dwellMin` | 8 / 10 min | PROVISIONAL | the start and a forced decrease are free of the budget |
 | `slewA` | 40 A | PROVISIONAL | the executor's slew limit; a larger jump is recommended as a step of this size (`SLEWED`) |
 | `gain`, `plateauA` | 0.95, 157 A | MEASURED (one site) | see above |
-| `importCeilingW` | 11000 W | PROVISIONAL | grid import limit; needs a fresh demand; `null` = no cap, and the plan says so |
+| `importCeilingW` | 11000 W | PROVISIONAL | the grid import limit, a **configurable setting** (`null` = no cap, and the plan says so); needs a fresh demand. 11 kW is a provisional figure for commissioning; it is meant to rise toward the capacity of the supply (a 63 A single-phase supply) after proper electrical verification |
+| `chargerEfficiency` | 0.93 | PROVISIONAL | charger AC to battery DC efficiency of the import model, configurable 0.80 to 0.99 (else `PARAMS_INVALID`). Measured at one site: 0.944 at a 114 A charge and 0.954 at the 157 A plateau (about 8985 W AC for 8.57 kW DC); 0.93 keeps a margin of 1 to 2 percent. It is also handed to the planner as its own conversion efficiency, so the planner's cap and the headroom agree |
 | `IMPORT_SIZING_VOLTAGE_V` | 56 V | PROVISIONAL | the import is sized at the higher of the reading and this (the charge voltage rises 1.5 to 3 V while charging). An assumption, not a bound: the sizing assumes the charge voltage stays at or below 56 V (a pack of this class can reach about 57.6 V at the very top of charge, a few watts more import); the executor's own import step-down covers that |
 | `bufferMin` / `holdMarginMin` | 60 / 10 min | OWNER_SET | the planner's buffer is at least the hold margin |
 | `maxReg210AgeMin`, `maxVoltageAgeMin` | 15 min | PROVISIONAL | older readings are stale |
@@ -33,8 +34,9 @@ configured to. Lower currents need their own validation before the default floor
 
 - Every recommended value is a multiple of the step, at least the floor, and at most `min(register 230 at lease start, register 210 read fresh)` (rounded down to
   the step). Register 210 is never modified. **No recommended value is modelled above the grid import limit**: the headroom is worked out in amps on its own, with the
-  planner's formula (limit minus the demand peak plus its 20 % margin, times 0.85), at the sizing voltage, rounded down, whichever limit binds the planner (its 8000 W
-  bound can bind first). The ceiling is the smallest of the three. A ceiling below the floor gives no recommendation, and `STOP_RECOMMENDED` when a value is in force.
+  planner's formula (limit minus the demand peak plus its 20 % margin, times the charger efficiency 0.93), at the sizing voltage, rounded down, whichever limit binds the
+  planner (its 8000 W bound can bind first). Ceilings at the defaults (56 V sizing, gain 0.95): 185 A at 0 W of demand (the register limit binds; the headroom is 192 A), 170 A
+  at 1000 W, 150 A at 1890 W, 130 A at 2900 W; with the planner's earlier fixed 0.85 they were 175, 155, 135 and 120 A. The ceiling is the smallest of the three. A ceiling below the floor gives no recommendation, and `STOP_RECOMMENDED` when a value is in force.
 - Amps are rounded **up** to the step, so the plan never under-delivers. If the clamp to the ceiling or the slew limit delivers less than the planner asked, the plan is AT_RISK.
 - The target is never lowered. **Hold-reaches-target:** the recommendation must always satisfy this property, so that a bounded hold never misses the target silently: the
   recommended value, held for the rest of the window, reaches the target by the window end minus `holdMarginMin` (10 minutes), judged in the planner's pessimistic world
@@ -63,7 +65,14 @@ and a reason code for unknown, negative or non-numeric input.
 Setpoint = modelled battery-side watts of the register value (`setpointOvershoot` fixed at 1); path `UNCONSTRAINED` with the change budget and dwell as `params`; the
 two register limits are named `BATTERY_DC` ceilings; the lowest setpoint is the floor's power. The planner's own checks stay intact. Its 8000 W setpoint bound stays: a
 floor above about 8000 / (0.95 x V) amps (155 A at 54.5 V) is refused by it, and a night needing more power is AT_RISK at the ceiling. With the 120 A floor and the
-provisional 11 kW import limit the household demand must stay under about 2.9 kW (2900 W is accepted, 3000 W refused), otherwise no value is recommended.
+provisional 11 kW import limit the household demand must stay under about 3.4 kW (3400 W is accepted, 3500 W refused), otherwise no value is recommended.
+
+## The headline behaviour
+
+The plan always recommends the best allowed rate, from the import headroom, the real SOC and the time left, and it adjusts that rate as they change. It does not refuse a night
+because a conservative sizing assumption is in the way (the sizing is the measured charger efficiency with a small margin, and the import limit is a setting to be raised
+once the supply is verified); it declares `AT_RISK` honestly when the allowed rate cannot meet the deadline. It gives no value only for inputs that are missing, stale or
+invalid, or when a limit really is below the floor.
 
 ## What it does not do, and what the executor enforces
 

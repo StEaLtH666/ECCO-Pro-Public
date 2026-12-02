@@ -20,9 +20,10 @@
 //    not on the step is never exceeded). The planner's 8000 W firmware setpoint bound stays (the planner cannot go above it): a night that needs more than that
 //    is AT_RISK and runs at the ceiling.
 //  * Grid import. The planner's own household cap (a fresh demand is required, never guessed) is not enough: when its 8000 W bound binds first it does not limit
-//    the value. So the import limit is turned into amps here, on its own, with the planner's own formula (limit minus the margined demand peak, times its conversion
-//    efficiency), at the higher of the voltage reading and IMPORT_SIZING_VOLTAGE_V (the charge voltage rises while charging), rounded DOWN to the step. The
-//    ceiling is the smallest of the two register limits and that headroom, so no recommended value is modelled above the import limit.
+//    the value. So the import limit is turned into amps here, on its own, with the planner's own formula (limit minus the margined demand peak, times the charger
+//    efficiency), at the higher of the voltage reading and IMPORT_SIZING_VOLTAGE_V (the charge voltage rises while charging), rounded DOWN to the step. The charger
+//    efficiency (`chargerEfficiency`, default 0.93, measured 0.944 to 0.954 at one site) is handed to the planner as its own conversion efficiency, so its household cap
+//    and this headroom agree exactly. The ceiling is the smallest of the two register limits and that headroom, so no recommended value is modelled above the import limit.
 //  * Floor. Default 120 A (owner, 1 Dec 2026: nothing below 120 A is measured), configurable from 60 to 185. The planner's lowest setpoint is the modelled power of the
 //    floor current rounded down to 100 W, so the lowest candidate converts back to the floor. A floor whose power is above the planner's own 8000 W bound is refused by it.
 //  * Buffer. The planner's buffer is at least `holdMarginMin` (default 10): then "the recommended value held to the window end finishes by the window end minus
@@ -66,6 +67,7 @@ export interface GentleAmpsValues {
   holdMarginMin: number;
   maxReg230A: number;
   slewA: number;
+  chargerEfficiency: number;
 }
 
 const param = (value: number | null, kind: AmpsParamKind, unit: string, meaning: string, replacedBy: string): Readonly<AmpsParam> => Object.freeze({ value, kind, unit, meaning, replacedBy });
@@ -86,10 +88,11 @@ export const GENTLE_AMPS_PARAMS: Readonly<Record<keyof GentleAmpsValues, Readonl
   holdMarginMin: param(10, "OWNER_SET", "min", "a recommended value held to the window end must finish this long before it (also the least planner buffer)", "the owner's decision"),
   maxReg230A: param(185, "OWNER_SET", "A", "register 230 above this is refused (the inverter's own range)", "the inverter's documented range"),
   slewA: param(40, "PROVISIONAL", "A", "largest change from the value in force per recommendation (the executor's slew limit); a larger jump is recommended as a step of this size", "the proven executor"),
+  chargerEfficiency: param(0.93, "PROVISIONAL", "W/W", "charger AC to battery DC efficiency of the import model, 0.80 to 0.99 (measured 0.944 at 114 A and 0.954 at the 157 A plateau at one site, keeping a 1 to 2 percent margin)", "measurements at more currents, voltages and temperatures"),
 });
 
 /** The overrides an input may carry. Gain, plateau and floor have their own input fields; the maximum and the settle time are fixed. */
-export type GentleAmpsOverrides = Partial<Pick<GentleAmpsValues, "stepA" | "maxOrdinaryChanges" | "dwellMin" | "importCeilingW" | "bufferMin" | "maxReg210AgeMin" | "maxVoltageAgeMin" | "holdMarginMin">>;
+export type GentleAmpsOverrides = Partial<Pick<GentleAmpsValues, "stepA" | "maxOrdinaryChanges" | "dwellMin" | "importCeilingW" | "chargerEfficiency" | "bufferMin" | "maxReg210AgeMin" | "maxVoltageAgeMin" | "holdMarginMin">>;
 
 /**
  * The voltage the grid import is sized at when the reading is lower (PROVISIONAL): the charge voltage rises by about 1.5 to 3 V during a charge, so the import of a
@@ -213,7 +216,7 @@ const PLANNER_STEP_W = 100;
 type Bound = readonly [number, number];
 const BOUNDS: Readonly<Record<string, Bound>> = Object.freeze({
   stepA: [1, 25], floorA: [60, 185], maxOrdinaryChanges: [0, 20], dwellMin: [0, 240], gain: [0.5, 1.1], plateauA: [20, 400], importCeilingW: [0, 100000],
-  bufferMin: [0, 120], maxReg210AgeMin: [1, 120], maxVoltageAgeMin: [1, 120], holdMarginMin: [0, 60],
+  bufferMin: [0, 120], maxReg210AgeMin: [1, 120], maxVoltageAgeMin: [1, 120], holdMarginMin: [0, 60], chargerEfficiency: [0.8, 0.99],
 });
 const INTEGER_PARAMS: readonly string[] = ["stepA", "maxOrdinaryChanges"];
 
@@ -286,7 +289,7 @@ function resolveParams(input: GentleAmpsInput): { ok: true; v: Resolved } | { ok
   if (over !== undefined && over !== null) {
     if (typeof over !== "object") return { ok: false, code: "PARAMS_INVALID", detail: "overrides is not an object." };
     for (const k of Object.keys(over)) {
-      if (!["stepA", "maxOrdinaryChanges", "dwellMin", "importCeilingW", "bufferMin", "maxReg210AgeMin", "maxVoltageAgeMin", "holdMarginMin"].includes(k)) return { ok: false, code: "PARAMS_INVALID", detail: "Unknown override " + k + "." };
+      if (!["stepA", "maxOrdinaryChanges", "dwellMin", "importCeilingW", "chargerEfficiency", "bufferMin", "maxReg210AgeMin", "maxVoltageAgeMin", "holdMarginMin"].includes(k)) return { ok: false, code: "PARAMS_INVALID", detail: "Unknown override " + k + "." };
       const x = (over as Record<string, unknown>)[k];
       if (x === undefined) continue;
       if (k === "importCeilingW" && x === null) v.importCeilingW = null;
@@ -404,7 +407,8 @@ function planInner(input: GentleAmpsInput): GentleAmpsPlan {
     // bound (a register value that delivers more than 8000 W is not a breach of a bound that only limits the planner's own candidates)
     inForce: { setpointW: inForceA === null ? null : Math.min(floorStep(toW(inForceA), PLANNER_STEP_W), DEFAULT_NIGHT_PARAMS.hardMaxW), lastChangeAtMin: rec.lastChangeAtMin, changesUsed: rec.changesUsed },
     actuatorProfile: "UNCONSTRAINED",
-    params: { minW: floorW, setpointOvershoot: 1, dwellMin: v.dwellMin, maxChanges: v.maxOrdinaryChanges },
+    // the charger efficiency is the planner's own grid-to-battery conversion efficiency for its household cap: the planner and the headroom below agree exactly
+    params: { minW: floorW, setpointOvershoot: 1, dwellMin: v.dwellMin, maxChanges: v.maxOrdinaryChanges, setpointConversionEff: v.chargerEfficiency },
   };
   const plan = planGentleNight(planned);
   const passed = { plannerStatus: plan.status, plannerCodes: plan.codes.slice(), plannerReasons: plan.reasons.slice(), expectedFinish: plan.expectedFinish, planner: plan };
@@ -424,7 +428,7 @@ function planInner(input: GentleAmpsInput): GentleAmpsPlan {
   if (v.importCeilingW !== null) {
     const peak = hh.demandPeakW;
     if (!isNum(peak)) return refuse("CONVERSION_FAILED", { ...regInfo, ...passed });
-    const headW = Math.max(0, (v.importCeilingW - peak * (1 + DEFAULT_NIGHT_PARAMS.demandMarginPct / 100)) * DEFAULT_NIGHT_PARAMS.setpointConversionEff);
+    const headW = Math.max(0, (v.importCeilingW - peak * (1 + DEFAULT_NIGHT_PARAMS.demandMarginPct / 100)) * v.chargerEfficiency);
     const headA = floorStep(headW / (Math.max(volts, IMPORT_SIZING_VOLTAGE_V) * v.gain), step);
     if (headA < ceilingA) {
       ceilingA = headA;

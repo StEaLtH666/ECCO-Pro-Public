@@ -29,6 +29,8 @@ const mid = (over: Partial<GentleAmpsInput> = {}): GentleAmpsPlan =>
   run({ reg230NowA: 80, lastWrittenA: 80, socPct: 20, elapsedMin: 120, inForce: { lastChangeAtMin: 0, changesUsed: 0 }, ...over });
 const GAIN = 0.95;
 const PLATEAU = 157;
+/** The charger efficiency of the import model (AC to battery DC): the default. */
+const EFF = 0.93;
 const near = (a: number | null | undefined, b: number, tol: number, what: string): void => assert.ok(typeof a === "number" && Math.abs(a - b) <= tol, what + ": " + a + " against " + b);
 
 function assertRefused(p: GentleAmpsPlan, code: string, what: string): void {
@@ -47,6 +49,8 @@ function assertRefused(p: GentleAmpsPlan, code: string, what: string): void {
 test("the parameter table: the stated values, kinds and units, frozen, and every code has a text", () => {
   const v = (k: keyof typeof GENTLE_AMPS_PARAMS): number | null => GENTLE_AMPS_PARAMS[k].value;
   assert.deepEqual([v("stepA"), v("floorA"), v("maxOrdinaryChanges"), v("dwellMin"), v("settleSeconds"), v("gain"), v("plateauA"), v("importCeilingW"), v("bufferMin")], [5, 120, 8, 10, 90, 0.95, 157, 11000, 60]);
+  assert.equal(GENTLE_AMPS_PARAMS.chargerEfficiency.value, 0.93);
+  assert.equal(GENTLE_AMPS_PARAMS.chargerEfficiency.kind, "PROVISIONAL");
   assert.deepEqual([v("maxReg210AgeMin"), v("maxVoltageAgeMin"), v("holdMarginMin"), v("maxReg230A"), v("slewA")], [15, 15, 10, 185, 40]);
   assert.equal(IMPORT_SIZING_VOLTAGE_V, 56, "the import is sized at the higher of the reading and 56 V");
   assert.equal(GENTLE_AMPS_PARAMS.floorA.kind, "OWNER_SET");
@@ -164,9 +168,9 @@ test("by hand: a plateau-only night (reading 20, target 60, 300 min window, 60 m
   assert.equal(p.neededA, 80);
   assert.equal(p.planner?.now.neededMeetsDeadline, true);
   assert.equal(p.holdReachesTarget, true);
-  // the ceiling by hand: the grid import limit leaves (11000 - 1.2 x 1000) x 0.85 = 8330 W, sized at 56 V x 0.95 = 53.2 W per register amp: 156.6 A, so 155 A (the
+  // the ceiling by hand: the grid import limit leaves (11000 - 1.2 x 1000) x 0.93 = 9114 W, sized at 56 V x 0.95 = 53.2 W per register amp: 171.3 A, so 170 A (the
   // register limits, 185 A and 190 A, are higher)
-  assert.equal(p.ceilingA, 155);
+  assert.equal(p.ceilingA, 170);
   assert.equal(p.bindingLimit, "GRID_HEADROOM");
   assert.equal(p.forced, false);
   assert.deepEqual(p.codes, ["OK_LOWEST_STEP"]);
@@ -333,9 +337,11 @@ test("mid-night: KEEP, INCREASE, DECREASE and the planner's holds, as amps", () 
   assert.deepEqual([jump.status, jump.register230A, jump.change, jump.codes, jump.holdReachesTarget, jump.ordinaryChange], ["AT_RISK", 120, "INCREASE", ["AT_RISK_HOLD_MISSES", "SLEWED"], false, true]);
   assert.equal(jump.planner?.status, "OK", "the planner itself says OK at 155 A");
   assert.equal(jump.neededA, 155);
-  // ten minutes later the rest of the way (35 A) is inside the slew limit
+  // ten minutes later the plan is still behind and the ceiling is 170 A: the next step is 40 A again, and the one after that reaches it (10 A, inside the slew limit)
   const next = mid({ reg230NowA: 120, lastWrittenA: 120, socPct: 21, elapsedMin: 130, inForce: { lastChangeAtMin: 120, changesUsed: 1 } });
-  assert.deepEqual([next.register230A, next.change, next.codes.includes("SLEWED")], [155, "INCREASE", false]);
+  assert.deepEqual([next.register230A, next.change, next.codes.includes("SLEWED")], [160, "INCREASE", true]);
+  const last = mid({ reg230NowA: 160, lastWrittenA: 160, socPct: 22, elapsedMin: 140, inForce: { lastChangeAtMin: 130, changesUsed: 2 } });
+  assert.deepEqual([last.register230A, last.change, last.codes.includes("SLEWED")], [170, "INCREASE", false]);
   // exactly 40 A is not slewed, 45 A is
   const exact = mid({ reg230NowA: 115, lastWrittenA: 115 });
   assert.deepEqual([exact.status, exact.register230A, exact.codes.includes("SLEWED")], ["OK", 155, false]);
@@ -404,11 +410,11 @@ test("a register value above the ceiling is forced down even where the plateau h
 
 test("at risk: the highest allowed value, the target is never lowered, and it says so", () => {
   const deep = run({ socPct: 5, targetSocPct: 90, chargeWindow: { startMin: 30, endMin: 270 } });
-  assert.deepEqual([deep.status, deep.register230A, deep.change, deep.codes[0], deep.holdReachesTarget, deep.plannerStatus], ["AT_RISK", 155, "START", "AT_RISK_RUN_AT_CEILING", false, "UNREACHABLE"]);
+  assert.deepEqual([deep.status, deep.register230A, deep.change, deep.codes[0], deep.holdReachesTarget, deep.plannerStatus], ["AT_RISK", 170, "START", "AT_RISK_RUN_AT_CEILING", false, "UNREACHABLE"]);
   assert.ok(deep.explanation.startsWith("AT_RISK_RUN_AT_CEILING: "));
   assert.equal(deep.planner?.targetSocPct, 90, "the target is never lowered");
   assert.equal(deep.planner?.now.neededMeetsDeadline, false);
-  assert.equal(deep.ceilingA, 155, "the grid import headroom (156.6 A, rounded down) is the lowest limit at 1000 W of demand");
+  assert.equal(deep.ceilingA, 170, "the grid import headroom (171.3 A, rounded down) is the lowest limit at 1000 W of demand");
   // with no import limit (an owner choice) the ceiling is a register limit: 185 A
   const open = run({ socPct: 5, targetSocPct: 90, chargeWindow: { startMin: 30, endMin: 270 }, overrides: { importCeilingW: null } });
   assert.deepEqual([open.status, open.register230A, open.ceilingA, open.bindingLimit], ["AT_RISK", 185, 185, "REG230_AT_LEASE_START"]);
@@ -418,19 +424,21 @@ test("at risk: the highest allowed value, the target is never lowered, and it sa
   // a 100 % target is at risk by the planner's own design (the knee); it runs at the ceiling and says so
   const full = run({ socPct: 20, targetSocPct: 100, chargeWindow: { startMin: 30, endMin: 510 } });
   assert.equal(full.status, "AT_RISK");
-  assert.equal(full.register230A, 155);
+  assert.equal(full.register230A, 170);
   assert.equal(full.holdReachesTarget, true, "inside the buffer: the held value still finishes before the hold margin");
   assert.equal(full.codes[0], "AT_RISK_RUN_AT_CEILING");
-  // the grid import limit is the third ceiling: 5800 W of demand leaves (11000 - 1.2 x 5800) x 0.85 = 3434 W, which is 64.5 A at 56 V x 0.95, so 60 A
-  const house = run({ socPct: 20, targetSocPct: 90, household: { demandPeakW: 5800, demandAgeMin: 1 } });
+  // the grid import limit is the third ceiling: 6350 W of demand leaves (11000 - 1.2 x 6350) x 0.93 = 3143 W, which is 59.1 A at 56 V x 0.95: under the floor (60 A), so
+  // nothing; 6100 W leaves 3422 W, 64.3 A, so 60 A
+  const house = run({ socPct: 20, targetSocPct: 90, household: { demandPeakW: 6100, demandAgeMin: 1 } });
   assert.deepEqual([house.status, house.register230A, house.ceilingA, house.bindingLimit], ["AT_RISK", 60, 60, "GRID_HEADROOM"]);
   // less than the floor of headroom: no recommendation (the planner refuses; nothing runs under the floor)
-  assertRefused(run({ socPct: 20, targetSocPct: 90, household: { demandPeakW: 6500, demandAgeMin: 1 } }), "HEADROOM_BELOW_MIN", "headroom below the floor");
+  assertRefused(run({ socPct: 20, targetSocPct: 90, household: { demandPeakW: 6350, demandAgeMin: 1 } }), "CEILING_BELOW_FLOOR", "headroom below the floor");
+  assertRefused(run({ socPct: 20, targetSocPct: 90, household: { demandPeakW: 7000, demandAgeMin: 1 } }), "HEADROOM_BELOW_MIN", "headroom below the planner's lowest setpoint");
   // the import limit is an override: a lower one lowers the ceiling
   const small = run({ socPct: 20, targetSocPct: 90, overrides: { importCeilingW: 9000 } });
   assert.equal(small.bindingLimit, "GRID_HEADROOM");
   assert.equal(small.register230A, small.ceilingA);
-  assert.equal(small.ceilingA, 120, "(9000 - 1.2 x 1000) x 0.85 = 6630 W, 124.6 A at 56 V x 0.95, rounded down: 120 A");
+  assert.equal(small.ceilingA, 135, "(9000 - 1.2 x 1000) x 0.93 = 7254 W, 136.4 A at 56 V x 0.95, rounded down: 135 A");
 });
 
 test("the hold flag: at risk, the held value is reported as reaching the target only when the pessimistic world finishes before the window end minus 10 minutes", () => {
@@ -463,7 +471,7 @@ test("the planner's refusals and its stop pass through: a clock-change night is 
   assertRefused(night, "CLOCK_CHANGE_NIGHT", "a window across the clock change");
   assert.equal(night.plannerStatus, "CLOCK_CHANGE_NIGHT_REFUSED");
   assert.equal(run({ clockDay: { changeAtMin: 120, deltaMin: 60 }, chargeWindow: { startMin: 400, endMin: 700 } }).status, "OK", "a window clear of it is planned");
-  // 150 A in force and the house takes (11000 - 1.2 x 6500) x 0.85 = 2720 W of headroom, which is below the lowest value (about 3100 W): nothing allowed remains, stop
+  // 150 A in force and the house takes (11000 - 1.2 x 6500) x 0.93 = 2976 W of headroom, which is below the lowest value (about 3100 W): nothing allowed remains, stop
   const stop = mid({ reg230NowA: 150, lastWrittenA: 150, household: { demandPeakW: 6500, demandAgeMin: 1 } });
   assert.deepEqual([stop.status, stop.register230A, stop.change, stop.codes[0], stop.ordinaryChange, stop.holdReachesTarget], ["STOP_RECOMMENDED", null, "STOP", "PLANNER_STOP", false, null]);
   assert.ok(stop.plannerCodes.includes("FORCED_BELOW_CEILING") && stop.plannerCodes.includes("HEADROOM_BELOW_MIN"));
@@ -528,33 +536,33 @@ test("the default floor is 120 A: nothing below it is recommended, a lease start
     const q = runDefault({ socPct: soc });
     assert.ok(q.register230A !== null && q.register230A >= 120, "soc " + soc + ": " + q.register230A);
   }
-  assert.equal(runDefault({ socPct: 5, targetSocPct: 90, chargeWindow: { startMin: 30, endMin: 270 } }).register230A, 155, "at risk it still runs at the ceiling");
+  assert.equal(runDefault({ socPct: 5, targetSocPct: 90, chargeWindow: { startMin: 30, endMin: 270 } }).register230A, 170, "at risk it still runs at the ceiling");
   assert.equal(runDefault({ socPct: 5, targetSocPct: 90, chargeWindow: { startMin: 30, endMin: 270 }, overrides: { importCeilingW: null } }).register230A, 185);
   // a lease start or register 210 under the floor: refused, nothing is recommended
   assertRefused(runDefault({ reg230OriginalA: 115 }), "REG230_ORIGINAL_BELOW_FLOOR", "original 115 A");
   assert.equal(runDefault({ reg230OriginalA: 120 }).register230A, 120);
   assertRefused(runDefault({ reg210A: 119 }), "CEILING_BELOW_FLOOR", "register 210 at 119 A");
   assert.equal(runDefault({ reg210A: 124 }).register230A, 120);
-  // the headroom must leave room for 120 A at the import sizing voltage (56 V x 0.95 = 53.2 W per amp, 6384 W): demand 2900 W leaves (11000 - 3480) x 0.85 = 6392 W,
-  // 120.15 A, so 120 A; demand 3000 W leaves 6290 W, 118.2 A, so 115 A: under the floor
-  const tight = runDefault({ household: { demandPeakW: 2900, demandAgeMin: 1 } });
+  // the headroom must leave room for 120 A at the import sizing voltage (56 V x 0.95 = 53.2 W per amp, 6384 W): demand 3400 W leaves (11000 - 4080) x 0.93 = 6436 W,
+  // 121 A, so 120 A; demand 3500 W leaves 6324 W, 118.9 A, so 115 A: under the floor
+  const tight = runDefault({ household: { demandPeakW: 3400, demandAgeMin: 1 } });
   assert.deepEqual([tight.status, tight.register230A, tight.ceilingA, tight.bindingLimit], ["OK", 120, 120, "GRID_HEADROOM"]);
-  assertRefused(runDefault({ household: { demandPeakW: 3000, demandAgeMin: 1 } }), "CEILING_BELOW_FLOOR", "headroom 118.2 A");
-  assertRefused(runDefault({ household: { demandPeakW: 3000, demandAgeMin: 1 }, batteryVoltageV: 52 }), "CEILING_BELOW_FLOOR", "a low reading does not buy headroom: sized at 56 V");
-  assertRefused(runDefault({ household: { demandPeakW: 3500, demandAgeMin: 1 } }), "HEADROOM_BELOW_MIN", "headroom under the lowest setpoint");
+  assertRefused(runDefault({ household: { demandPeakW: 3500, demandAgeMin: 1 } }), "CEILING_BELOW_FLOOR", "headroom 118.9 A");
+  assertRefused(runDefault({ household: { demandPeakW: 3500, demandAgeMin: 1 }, batteryVoltageV: 52 }), "CEILING_BELOW_FLOOR", "a low reading does not buy headroom: sized at 56 V");
+  assertRefused(runDefault({ household: { demandPeakW: 4000, demandAgeMin: 1 } }), "HEADROOM_BELOW_MIN", "headroom under the lowest setpoint");
   // configured down to the lowest allowed floor the same night is the 80 A of the by-hand test
   assert.equal(run().register230A, 80);
 });
 
-test("a value the highest allowed step cannot deliver is AT_RISK, never OK: the planner's 6300 W needs 121.7 A, the ceiling allows 120 A", () => {
-  // the default floor and 2900 W of demand: the headroom is 6300 W on the planner's grid, which is 121.7 A, so the highest allowed value is 120 A (6213 W). A night whose
-  // lowest feasible setpoint is 6300 W is OK for the planner, but the value that can be written delivers 6213 W of it: that cannot be shown to reach the target.
+test("a value the highest allowed step cannot deliver is AT_RISK, never OK: the planner's 6300 W or 6400 W needs more than the 120 A the ceiling allows", () => {
+  // the default floor and 3400 W of demand: the headroom is 6436 W, 6400 W on the planner's grid, 121 A, so the highest allowed value is 120 A (6213 W). A night whose
+  // lowest feasible setpoint is 6300 W or 6400 W is OK for the planner, but the value that can be written delivers 6213 W of it: that cannot be shown to reach the target.
   let cannot = 0;
   let fine = 0;
   for (let soc = 40; soc <= 45; soc += 0.01) {
-    const p = runDefault({ socPct: soc, targetSocPct: 90, chargeWindow: { startMin: 30, endMin: 270 }, household: { demandPeakW: 2900, demandAgeMin: 1 } });
+    const p = runDefault({ socPct: soc, targetSocPct: 90, chargeWindow: { startMin: 30, endMin: 270 }, household: { demandPeakW: 3400, demandAgeMin: 1 } });
     if (p.plannerStatus !== "OK") continue;
-    if (p.planner?.now.setpointW === 6300) {
+    if ((p.planner?.now.setpointW as number) > 6213) {
       cannot++;
       assert.deepEqual([p.status, p.register230A, p.holdReachesTarget, p.codes[0], p.ceilingA], ["AT_RISK", 120, false, "AT_RISK_HOLD_MISSES", 120], "soc " + soc);
     } else {
@@ -566,13 +574,14 @@ test("a value the highest allowed step cannot deliver is AT_RISK, never OK: the 
 });
 
 test("regression B1: the grid import limit is honoured when the planner's 8000 W bound binds first (the modelled import never exceeds the limit)", () => {
-  // before the fix a deep start at 900, 1100 and 1300 W of demand was AT_RISK at 185 A, a modelled import of 11146, 11386 and 11626 W against 11000 W
-  const modelledImport = (a: number, volts: number, peak: number): number => (Math.min(GAIN * a, PLATEAU) * Math.max(volts, 56)) / 0.85 + 1.2 * peak;
+  // the planner's own bound (8000 W) binds before its household cap while the demand is under about 1.7 kW; the import must still be limited. At the default efficiency a
+  // register of 185 A would model 157 A x 56 V / 0.93 = 9455 W plus 1.2 x the demand: over 11000 W from 1290 W of demand upward
+  const modelledImport = (a: number, volts: number, peak: number, eff = EFF): number => (Math.min(GAIN * a, PLATEAU) * Math.max(volts, 56)) / eff + 1.2 * peak;
   const deep = { socPct: 5, targetSocPct: 90, chargeWindow: { startMin: 30, endMin: 270 } };
-  for (const [peak, expected] of [[900, 155], [1100, 150], [1300, 150], [300, 170], [0, 175]] as const) {
+  for (const [peak, expected, firmware] of [[1300, 165, true], [1500, 160, true], [2000, 150, false], [2500, 135, false]] as const) {
     const p = run({ ...deep, household: { demandPeakW: peak, demandAgeMin: 1 } });
     assert.equal(p.status, "AT_RISK", "demand " + peak);
-    assert.equal(p.planner?.now.ceilingName, "firmware_setpoint_bound", "the planner's own bound binds first, which is the case that used to slip through");
+    if (firmware) assert.equal(p.planner?.now.ceilingName, "firmware_setpoint_bound", "the planner's own bound binds first, which is the case that used to slip through");
     assert.equal(p.register230A, expected, "demand " + peak);
     assert.equal(p.ceilingA, expected, "demand " + peak);
     assert.equal(p.bindingLimit, "GRID_HEADROOM", "demand " + peak);
@@ -580,38 +589,39 @@ test("regression B1: the grid import limit is honoured when the planner's 8000 W
     // one step more would cross it (the limit is the binding one, not a coarse bound)
     if (GAIN * ((p.register230A as number) + 5) < PLATEAU) assert.ok(modelledImport((p.register230A as number) + 5, 54.5, peak) > 11000, "demand " + peak + ": one more step would cross the limit");
   }
-  // the OK path too: 8000 W rounds up to 155 A (8025 W), which at 1300 W of demand is above the limit: the value is cut to the 150 A ceiling and the plan says it cannot show the hold
-  const ok = run({ socPct: 5, targetSocPct: 90, chargeWindow: { startMin: 30, endMin: 330 }, household: { demandPeakW: 1300, demandAgeMin: 1 } });
-  assert.ok((ok.register230A as number) <= 150, "value " + ok.register230A);
-  // a low reading does not buy headroom: 48 V with 3000 W of demand allowed 135 A before (10842 W modelled at 48 V, 12049 W at 56 V); now the headroom is sized at 56 V
+  // the register ceiling would have crossed the limit: 185 A models 11015 W at 1300 W of demand
+  assert.ok(modelledImport(185, 54.5, 1300) > 11000);
+  // at low demand the register is the lowest limit, and the import is inside the limit anyway
+  const open = run({ ...deep, household: { demandPeakW: 0, demandAgeMin: 1 } });
+  assert.deepEqual([open.register230A, open.ceilingA, open.bindingLimit], [185, 185, "REG230_AT_LEASE_START"], "11000 x 0.93 = 10230 W, 192 A: the register binds");
+  // a low reading does not buy headroom: 48 V with 3000 W of demand would allow 150 A at the 48 V reading (12181 W modelled at 56 V); the headroom is sized at 56 V
   const low = run({ ...deep, batteryVoltageV: 48, household: { demandPeakW: 3000, demandAgeMin: 1 } });
-  assert.equal(low.register230A, 115);
+  assert.equal(low.register230A, 125);
   assert.ok(modelledImport(low.register230A as number, 48, 3000) <= 11000);
-  // the import limit is the planner's formula: (limit - peak x 1.2) x 0.85, as watts, then amps at gain x max(reading, 56 V), rounded down
-  assert.equal(run({ ...deep, household: { demandPeakW: 0, demandAgeMin: 1 } }).ceilingA, 175, "11000 x 0.85 = 9350 W, 175.8 A");
+  assert.ok(modelledImport(150, 48, 3000) > 11000, "the reading-sized value would have crossed the limit");
 });
 
 test("regression M1: a planner KEEP is not a hold; the value goes to the ceiling unless the planner, the dwell or the budget hold it", () => {
-  // 155 A in force, the plan at risk, 170 A allowed (200 W of demand): the planner keeps 155 A at its own 8000 W bound with no HELD code, but 170 A is allowed
+  // 155 A in force, the plan at risk, 185 A allowed (200 W of demand): the planner keeps 155 A at its own 8000 W bound with no HELD code, but 185 A is allowed
   const m1 = { reg230NowA: 155, lastWrittenA: 155, socPct: 10, targetSocPct: 95, elapsedMin: 60, household: { demandPeakW: 200, demandAgeMin: 1 } };
   const go = run({ ...m1, inForce: { lastChangeAtMin: 0, changesUsed: 0 } });
-  assert.deepEqual([go.status, go.register230A, go.change, go.ordinaryChange, go.codes, go.ceilingA], ["AT_RISK", 170, "INCREASE", true, ["AT_RISK_RUN_AT_CEILING"], 170]);
+  assert.deepEqual([go.status, go.register230A, go.change, go.ordinaryChange, go.codes, go.ceilingA], ["AT_RISK", 185, "INCREASE", true, ["AT_RISK_RUN_AT_CEILING"], 185]);
   assert.ok(!go.plannerCodes.some((c) => c.startsWith("HELD_")), "the planner held nothing: " + go.plannerCodes.join(","));
   // the dwell (10 minutes) and the budget (8) hold it, by the adapter's own check: the value in force stays, at risk, and says so
   for (const rec of [{ lastChangeAtMin: 55, changesUsed: 0 }, { lastChangeAtMin: 51, changesUsed: 0 }, { lastChangeAtMin: 0, changesUsed: 8 }, { lastChangeAtMin: 0, changesUsed: 11 }]) {
     const p = run({ ...m1, inForce: rec });
     assert.deepEqual([p.status, p.register230A, p.change, p.ordinaryChange, p.codes[0], p.holdReachesTarget], ["AT_RISK", 155, "KEEP", false, "AT_RISK_CHANGE_HELD", false], JSON.stringify(rec));
   }
-  assert.equal(run({ ...m1, inForce: { lastChangeAtMin: 50, changesUsed: 0 } }).register230A, 170, "exactly at the dwell it may raise");
-  assert.equal(run({ ...m1, inForce: { lastChangeAtMin: 0, changesUsed: 7 } }).register230A, 170, "one under the budget it may raise");
-  assert.equal(run({ ...m1, inForce: { lastChangeAtMin: null, changesUsed: 0 } }).register230A, 170, "no last change: no dwell");
-  assert.equal(run({ ...m1, inForce: { lastChangeAtMin: 55, changesUsed: 0 }, overrides: { dwellMin: 5 } }).register230A, 170, "the dwell is an override");
+  assert.equal(run({ ...m1, inForce: { lastChangeAtMin: 50, changesUsed: 0 } }).register230A, 185, "exactly at the dwell it may raise");
+  assert.equal(run({ ...m1, inForce: { lastChangeAtMin: 0, changesUsed: 7 } }).register230A, 185, "one under the budget it may raise");
+  assert.equal(run({ ...m1, inForce: { lastChangeAtMin: null, changesUsed: 0 } }).register230A, 185, "no last change: no dwell");
+  assert.equal(run({ ...m1, inForce: { lastChangeAtMin: 55, changesUsed: 0 }, overrides: { dwellMin: 5 } }).register230A, 185, "the dwell is an override");
   assert.equal(run({ ...m1, inForce: { lastChangeAtMin: 0, changesUsed: 3 }, overrides: { maxOrdinaryChanges: 3 } }).register230A, 155, "the budget is an override");
   // the planner's own holds still keep the value in force (dwell, budget, past the knee)
   assert.ok(mid({ inForce: { lastChangeAtMin: 115, changesUsed: 0 } }).plannerCodes.includes("HELD_DWELL"));
   // at the ceiling already: a KEEP, not a held change
-  const top = run({ ...m1, reg230NowA: 170, lastWrittenA: 170, inForce: { lastChangeAtMin: 0, changesUsed: 8 } });
-  assert.deepEqual([top.status, top.register230A, top.change, top.codes[0]], ["AT_RISK", 170, "KEEP", "AT_RISK_RUN_AT_CEILING"]);
+  const top = run({ ...m1, reg230NowA: 185, lastWrittenA: 185, inForce: { lastChangeAtMin: 0, changesUsed: 8 } });
+  assert.deepEqual([top.status, top.register230A, top.change, top.codes[0]], ["AT_RISK", 185, "KEEP", "AT_RISK_RUN_AT_CEILING"]);
 });
 
 test("regression M2: a value in force needs a valid inForce record; a missing or garbage one would reset the dwell and the budget", () => {
@@ -649,9 +659,9 @@ test("regression Q3: a value in force above a ceiling that is below the floor is
   assertRefused(runDefault({ reg210A: 100 }), "CEILING_BELOW_FLOOR", "nothing in force");
   assert.equal(runDefault({ reg210A: 100 }).status, "NO_RECOMMENDATION");
   // the grid headroom below the floor: found after the planner has run
-  const head = runDefault({ reg230NowA: 150, lastWrittenA: 150, household: { demandPeakW: 3000, demandAgeMin: 1 }, elapsedMin: 60, inForce });
+  const head = runDefault({ reg230NowA: 150, lastWrittenA: 150, household: { demandPeakW: 3500, demandAgeMin: 1 }, elapsedMin: 60, inForce });
   assert.deepEqual([head.status, head.register230A, head.change, head.ceilingA, head.bindingLimit], ["STOP_RECOMMENDED", null, "STOP", 115, "GRID_HEADROOM"]);
-  assert.equal(runDefault({ household: { demandPeakW: 3000, demandAgeMin: 1 } }).status, "NO_RECOMMENDATION");
+  assert.equal(runDefault({ household: { demandPeakW: 3500, demandAgeMin: 1 } }).status, "NO_RECOMMENDATION");
   // a value in force that is NOT above the ceiling (120 A, ceiling 100 A is below the floor, so any value in force is above it): the floor itself
   assert.equal(runDefault({ reg230NowA: 120, lastWrittenA: 120, reg210A: 100, elapsedMin: 60, inForce }).status, "STOP_RECOMMENDED");
   // a foreign value is refused before the ceiling is looked at
@@ -683,6 +693,43 @@ test("the entry point never throws: a throwing getter or a Proxy gives NO_RECOMM
   const nested = { ...base, household: new Proxy({}, { get() { throw new Error("no"); } }) } as GentleAmpsInput;
   assertRefused(planGentleNightAmps(nested), "INPUT_INVALID", "throwing household");
   assert.equal(a.actuationSupported, false);
+});
+
+test("the charger efficiency (default 0.93) sizes the grid import: the ceilings by demand, a lower configured efficiency gives a lower ceiling, and the planner agrees with it", () => {
+  const deep = { socPct: 5, targetSocPct: 90, chargeWindow: { startMin: 30, endMin: 270 } };
+  const at = (demand: number, eff?: number): GentleAmpsPlan =>
+    run({ ...deep, household: { demandPeakW: demand, demandAgeMin: 1 }, ...(eff === undefined ? {} : { overrides: { chargerEfficiency: eff } }) });
+  // by hand, at 56 V x 0.95 = 53.2 W per register amp: (11000 - 1.2 x demand) x 0.93 W over 53.2
+  //    0 W: 10230 W, 192.3 A: the register limit (185 A) is lower;  1000 W: 9114 W, 171.3 A, 170;  1890 W: 8121 W, 152.6 A, 150;  2900 W: 6994 W, 131.5 A, 130
+  assert.deepEqual([0, 1000, 1890, 2900].map((d) => at(d).ceilingA), [185, 170, 150, 130]);
+  assert.deepEqual([0, 1000, 1890, 2900].map((d) => at(d).register230A), [185, 170, 150, 130], "at risk, the plan runs at the ceiling");
+  assert.deepEqual([0, 1000, 1890, 2900].map((d) => at(d).bindingLimit), ["REG230_AT_LEASE_START", "GRID_HEADROOM", "GRID_HEADROOM", "GRID_HEADROOM"]);
+  // the house at 1.89 kW: at least 150 A at the default efficiency (close to the 157 A plateau); the fixed 0.85 of the planner gave 135 A
+  assert.ok((at(1890).ceilingA as number) >= 150);
+  assert.equal(at(1890, 0.85).ceilingA, 135);
+  assert.ok((at(1890, 0.85).ceilingA as number) < (at(1890).ceilingA as number), "a lower configured efficiency gives a lower ceiling");
+  let previous = 0;
+  for (const e of [0.8, 0.85, 0.9, 0.93, 0.96, 0.99]) {
+    const c = at(1890, e).ceilingA as number;
+    assert.ok(c >= previous, "efficiency " + e + ": " + c + " after " + previous);
+    previous = c;
+  }
+  assert.deepEqual([0.8, 0.9, 0.99].map((e) => at(1890, e).ceilingA), [130, 145, 160]);
+  // the efficiency is an owner-visible parameter between 0.80 and 0.99; anything else is refused
+  for (const x of [0.79, 0.7999, 1, 1.01, 0, -0.9, NaN, Infinity, "0.9", null]) assertRefused(run({ overrides: { chargerEfficiency: x as never } }), "PARAMS_INVALID", "efficiency " + x);
+  assert.equal(at(1890, 0.8).status, "AT_RISK");
+  assert.equal(at(1890, 0.99).status, "AT_RISK");
+  // the planner is handed the same efficiency for its own household cap, so it agrees with the headroom: its ceiling is the same watts, rounded down to 100 W
+  assert.deepEqual([at(2000).planner?.now.ceilingW, at(2000).planner?.now.ceilingName], [7900, "grid_headroom"], "(11000 - 2400) x 0.93 = 7998 W");
+  assert.equal(at(2000, 0.85).planner?.now.ceilingW, 7300, "(11000 - 2400) x 0.85 = 7310 W");
+  // and it does not refuse a night the headroom allows: 3200 W of demand leaves (11000 - 3840) x 0.93 = 6659 W, 125 A, enough for the default floor of 120 A; at 0.85 it would not
+  const roomy = runDefault({ household: { demandPeakW: 3200, demandAgeMin: 1 } });
+  assert.deepEqual([roomy.status, roomy.register230A, roomy.ceilingA], ["OK", 120, 125]);
+  assertRefused(runDefault({ household: { demandPeakW: 3200, demandAgeMin: 1 }, overrides: { chargerEfficiency: 0.85 } }), "HEADROOM_BELOW_MIN", "(11000 - 3840) x 0.85 = 6086 W is under the lowest value");
+  // the import limit is configurable: raised toward a larger supply it raises the ceiling; null = no cap
+  const wide = run({ ...deep, household: { demandPeakW: 1890, demandAgeMin: 1 }, overrides: { importCeilingW: 14000 } });
+  assert.deepEqual([wide.ceilingA, wide.bindingLimit], [185, "REG230_AT_LEASE_START"], "(14000 - 2268) x 0.93 = 10911 W, 205 A: the register binds");
+  assert.equal(run({ ...deep, household: undefined, overrides: { importCeilingW: null } }).ceilingA, 185);
 });
 
 test("no memory and no side effects: the input is never changed, the same input gives the same plan, junk never throws", () => {
@@ -722,6 +769,8 @@ interface Drawn {
   gain: number;
   plateau: number;
   demand: number;
+  /** The charger efficiency of the import model for this state (the default, or a configured one). */
+  eff: number;
 }
 
 /** One random state of the night. `good` = every input is fresh and the three ceilings leave room for the floor, so a recommendation must exist (the headroom is worked out here by hand). */
@@ -751,14 +800,17 @@ function draw(r: () => number): Drawn {
     inForce: inForceOn ? { lastChangeAtMin: r() < 0.3 ? null : elapsed - int(0, 90), changesUsed: int(0, 9) } : null,
     gain: u(0.88, 1.0), plateauA: u(130, 170), floorA: floorChoice,
   };
-  // the headroom by hand: (11000 - 1.2 x demand) x 0.85 W, as register amps at gain x max(reading, 56 V), rounded down to 5 A
+  // the charger efficiency: the default (0.93) in half of the states, else a configured one from 0.80 to 0.99
+  const eff = r() < 0.5 ? EFF : 0.8 + 0.19 * r();
+  if (eff !== EFF) input.overrides = { chargerEfficiency: eff };
+  // the headroom by hand: (11000 - 1.2 x demand) x efficiency W, as register amps at gain x max(reading, 56 V), rounded down to 5 A
   const gain = input.gain as number;
-  const headW = (11000 - 1.2 * demand) * 0.85;
+  const headW = (11000 - 1.2 * demand) * eff;
   const headA = 5 * Math.floor(headW / (Math.max(volts, 56) * gain) / 5 + 1e-9);
   const floorW = 100 * Math.floor((Math.min(gain * floorA, input.plateauA as number) * volts) / 100 + 1e-9);
   const regCeil = 5 * Math.floor(Math.min(orig, reg210) / 5 + 1e-9);
   const good = !foreign && reg210 >= floorA && regCeil >= floorA && headA >= floorA && headW >= floorW && floorW <= 8000;
-  return { input, floorA, limit: Math.min(orig, reg210), good, foreign, volts, gain, plateau: input.plateauA as number, demand };
+  return { input, floorA, limit: Math.min(orig, reg210), good, foreign, volts, gain, plateau: input.plateauA as number, demand, eff };
 }
 
 test("sweep over 4000 random nights: a multiple of 5, never above min(register 230 at lease start, register 210), never above the import limit, never below the floor, never null when the inputs are good, change rules kept", () => {
@@ -799,8 +851,8 @@ test("sweep over 4000 random nights: a multiple of 5, never above min(register 2
     assert.ok(typeof p.ceilingA === "number" && a <= p.ceilingA && p.ceilingA <= d.limit && Number.isInteger(p.ceilingA / 5), "the ceiling: " + p.ceilingA + " " + what);
     assert.ok(p.bindingLimit !== null, what);
     if (p.bindingLimit === "GRID_HEADROOM") headroomBinds++;
-    // the grid import limit: the modelled import (the planner's own formula, at the higher of the reading and 56 V) of every recommended value is at most the limit
-    const modelled = (Math.min(d.gain * a, d.plateau) * Math.max(d.volts, IMPORT_SIZING_VOLTAGE_V)) / 0.85 + 1.2 * d.demand;
+    // the grid import limit: the modelled import (the planner's own formula under the SAME charger efficiency, at the higher of the reading and 56 V) of every recommended value is at most the limit
+    const modelled = (Math.min(d.gain * a, d.plateau) * Math.max(d.volts, IMPORT_SIZING_VOLTAGE_V)) / d.eff + 1.2 * d.demand;
     assert.ok(modelled <= 11000 + 1e-6, "modelled import " + modelled + " against 11000 W " + what);
     // the hold property: whenever the plan is not AT_RISK the value, held for the rest of the window, finishes before the window end minus 10 minutes
     const w = p.planner?.windowRealMin as number;
@@ -912,7 +964,7 @@ test("hold against the truth battery (300 nights inside the declared envelope): 
     const reg = plan.register230A as number;
     assert.ok(reg >= floorA && reg <= origA && reg % 5 === 0, "value " + reg);
     // the import limit holds whichever limit binds the planner, the 8000 W bound included
-    assert.ok((Math.min(GAIN * reg, PLATEAU) * Math.max(volts, 56)) / 0.85 + 1.2 * demand <= 11000 + 1e-6, "night " + i + ": modelled import of " + reg + " A at " + demand + " W of demand");
+    assert.ok((Math.min(GAIN * reg, PLATEAU) * Math.max(volts, 56)) / EFF + 1.2 * demand <= 11000 + 1e-6, "night " + i + ": modelled import of " + reg + " A at " + demand + " W of demand");
     if (plan.planner?.now.ceilingName === "firmware_setpoint_bound") firmwareBound++;
     truth.runTo(windowMin, truthW(reg, gainT, plateauT, volts));
     const reached = truth.reachedAt();
@@ -1072,8 +1124,8 @@ function runNight(n: Night, seed: number, floor: number | null = 60): NightRun {
       const w = reg === null ? 0 : truthW(reg, n.gainT, n.plateauT, volts);
       truth.runTo(Math.max(until, 0) + off, w);
       if (w > 0) {
-        // the planner's own model of the import: battery power over its conversion efficiency 0.85, plus the demand peak with its 20 % margin
-        run.peakGridW = Math.max(run.peakGridW, w / 0.85 + 1.2 * n.demandPeakW);
+        // the planner's own model of the import: battery power over the charger efficiency 0.93, plus the demand peak with its 20 % margin
+        run.peakGridW = Math.max(run.peakGridW, w / EFF + 1.2 * n.demandPeakW);
         assert.ok(w / volts <= 210 + 1e-9, what + ": battery current above register 210");
         assert.ok(w / volts <= Math.min(n.gainT * regCeil, n.plateauT) + 1e-9, what + ": battery current above the plant's limit at the ceiling");
       }
