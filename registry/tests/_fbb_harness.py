@@ -1392,6 +1392,11 @@ def _S(v):
     return FCStr(v) if isinstance(v, str) else v
 
 
+# gcl1: the exact markers of the Gentle boot recovery block inside the PARSED on_boot lambda (block scalars are dedented; see FbbSim.boot_lambdas).
+GCL1_BOOT_START = "// Gentle Smart Charging (gentle_charge): the same fail-closed marker / data / retry loading"
+GCL1_BOOT_END = "// SG-06: unreadable = UNKNOWN, wrong size = malformed - see the\n// Free Power block above.\nbool reg244_marker_unreadable"
+
+
 class FbbSim(EngineMixin, ds.Sim):
     """A strict Sim for FB-B code. Differences from _dump_sim.Sim:
       - every global's C type must be a known scalar, a std::array<int, N>
@@ -1653,7 +1658,19 @@ class FbbSim(EngineMixin, ds.Sim):
     # -- boot ---------------------------------------------------------------------------------
     def boot_lambdas(self) -> list:
         then = ((self.fw.get("esphome") or {}).get("on_boot") or {}).get("then") or []
-        return then
+        # gcl1 (Gentle Smart Charging, S3): the big on_boot lambda now carries the Gentle boot recovery block (registry/tests/_gcl1_scope.py). It is a
+        # separate durable domain (register 230 only) that no fallback-profile property reads, and it uses the ecco_gentle:: core this transpiler does not
+        # model: it is cut out here by its two exact markers and is executed, with its own simulator, by test_gentle_charge_executor.py ([4], [5]).
+        # Firmware without the block (every older tree) is returned unchanged.
+        out = []
+        for action in then:
+            code = action.get("lambda") if isinstance(action, dict) else None
+            if isinstance(code, str) and GCL1_BOOT_START in code:
+                a = code.index(GCL1_BOOT_START)
+                b = code.index(GCL1_BOOT_END, a)
+                action = {**action, "lambda": code[:a] + code[b:]}
+            out.append(action)
+        return out
 
     def run_boot(self, select=None) -> None:
         """Run the firmware's on_boot actions in order (all, or the listed indexes). Only `lambda`

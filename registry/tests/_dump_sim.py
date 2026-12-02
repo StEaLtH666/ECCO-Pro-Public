@@ -1472,7 +1472,17 @@ class Sim:
         else:
             self.g[name] = wrap(value, ctype)
 
+    # gcl1 (Gentle Smart Charging, S3): the big on_boot lambda carries the Gentle boot recovery block (registry/tests/_gcl1_scope.py). It is a separate durable
+    # domain (register 230 only) that none of the Free Power / Dump / fallback properties these suites prove reads, and it uses the ecco_gentle:: core this
+    # transpiler does not model. It is cut out by its two markers unless the simulator is registry/tests/_gentle_sim.py (STRIP_GENTLE_BOOT = False), which runs
+    # it for real (test_gentle_charge_executor.py). Firmware without the block is returned unchanged.
+    STRIP_GENTLE_BOOT = True
+    _GENTLE_BOOT = re.compile(r"[ ]*// Gentle Smart Charging \(gentle_charge\): the same fail-closed marker / data / retry loading.*?"
+                              r"(?=[ ]*// SG-06: unreadable = UNKNOWN, wrong size = malformed - see the\n[ ]*// Free Power block above\.\n[ ]*bool reg244_marker_unreadable)", re.S)
+
     def compile(self, code, params=()):
+        if self.STRIP_GENTLE_BOOT and "Gentle Smart Charging (gentle_charge): the same fail-closed" in code:
+            code = self._GENTLE_BOOT.sub("", code, count=1)
         code = substitute(code, self.subs)
         key = (code, tuple(params))
         fn = self._fn_cache.get(key)

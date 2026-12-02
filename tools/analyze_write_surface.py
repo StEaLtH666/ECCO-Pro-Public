@@ -91,6 +91,9 @@ OWNERSHIP_FLAGS = (
     "free_power_operation_in_progress",
     "reg244_apply_in_progress",
     "dump_operation_in_progress",
+    # Gentle Smart Charging (gcl1): the register-230 executor takes this flag together with manual_write_in_progress for START, every
+    # change and every restore, exactly as the Dump to Grid transaction does with dump_operation_in_progress.
+    "gentle_operation_in_progress",
 )
 
 # Persisted (restore_value: yes) flags that represent an outstanding
@@ -104,9 +107,13 @@ OBLIGATION_FLAGS = (
     "dump_snapshot_valid",
     "dump_active_persisted",
     "dump_restore_requested",
+    # Gentle Smart Charging (gcl1): the durable obligation of the register-230 executor (marker not CLEAR / lease open / restore owed)
+    "gentle_snapshot_valid",
+    "gentle_active_persisted",
+    "gentle_restore_requested",
 )
 
-_ARM_SWITCHES = ("manual_config_write_enable", "free_power_write_enable", "dump_write_enable")
+_ARM_SWITCHES = ("manual_config_write_enable", "free_power_write_enable", "dump_write_enable", "gentle_charge_write_enable")
 
 # The two `modbus_client.*` actions this extractor models. Any other
 # `modbus_client.*` action is reported by bus_access_findings().

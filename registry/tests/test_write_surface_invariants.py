@@ -118,6 +118,14 @@ EXPECTED_WRITE_PATHS = {
     # corrupt/disputed Dump obligation; never 256-261, never durable state.
     # See registry/tests/test_dump_lockout_containment_sg02.py.
     "dump_lockout_containment",
+    # gcl1 (Gentle Smart Charging, step S3) - DELIBERATE PIN CHANGE, owner-visible: the register-230 executor `gentle_charge` adds TWO write
+    # paths, both a single FC16 of ONE word at register 230 (a fifth and sixth writer of 230 beside Free Power's three; 210, 211 and the TOU
+    # table are never written - the register set below is UNCHANGED). gentle_charge_apply is the in-lease change (the Dump V2 write sequence:
+    # fresh read of 210, write-ahead evidence commit {V, P}, ownership read of 230, ONE write, exact reread); gentle_charge_restore is the ONE
+    # exact write of the original from the durable snapshot. gentle_charge_start writes NOTHING (a read of 210-230 and the durable snapshot) and
+    # so is not a write path. See registry/tests/test_gentle_charge_executor.py and registry/tests/_gcl1_scope.py.
+    "gentle_charge_apply",
+    "gentle_charge_restore",
 }
 
 # The complete set of registers this firmware can write. This is the
@@ -237,6 +245,11 @@ EXPECTED_UNARMED = {
     # reachable while the governing state permits it" reasoning as the
     # restore paths above.
     "dump_lockout_containment",
+    # gcl1 (Gentle Smart Charging): the arm (gentle_charge_write_enable) is checked and consumed by gentle_charge_start; the in-lease change is
+    # driven by the ACTIVE lease state and the plan (same reasoning as dump_controller_tick) and the restore is the safe direction (same
+    # reasoning as the restore paths above): neither can be re-armed per write.
+    "gentle_charge_apply",
+    "gentle_charge_restore",
 }
 for p in writers:
     if p.name in EXPECTED_UNARMED:
@@ -330,12 +343,12 @@ EXPECTED_BLIND = {
     # re-check documented on the _dispatch script) - same class of
     # "checked one layer up" gap as reg244_apply_in_progress/
     # dump_operation_in_progress above.
-    "restore_free_power_snapshot_dispatch": {"correction_in_progress", "reg244_apply_in_progress", "dump_operation_in_progress"},
+    "restore_free_power_snapshot_dispatch": {"correction_in_progress", "reg244_apply_in_progress", "dump_operation_in_progress", "gentle_operation_in_progress"},
     # PR 2 of 3 - same class of "checked one layer up" gap as
     # restore_free_power_snapshot_dispatch immediately above: these two
     # are checked in free_power_recovery_force_restore's own precondition
     # gate, not re-checked in this dispatch script.
-    "free_power_recovery_force_restore_dispatch": {"correction_in_progress", "reg244_apply_in_progress", "dump_operation_in_progress"},
+    "free_power_recovery_force_restore_dispatch": {"correction_in_progress", "reg244_apply_in_progress", "dump_operation_in_progress", "gentle_operation_in_progress"},
     # Manual TOU Phase 1 (2026-09-29): the six apply_manual_slotN scripts
     # used to be listed here (they never consulted Free Power's / Dump's
     # in-progress flags or reg244_apply_in_progress, and Free Power's and
@@ -344,7 +357,7 @@ EXPECTED_BLIND = {
     # admission gate, so none of them has a blind spot any more - see
     # registry/tests/test_manual_tou_phase1_ownership_gates.py.
     "apply_reg244_settings": {"free_power_operation_in_progress", "dump_operation_in_progress"},
-    "restore_reg244_snapshot": {"free_power_operation_in_progress", "dump_operation_in_progress"},
+    "restore_reg244_snapshot": {"free_power_operation_in_progress", "dump_operation_in_progress", "gentle_operation_in_progress"},
     # Manual Dump-to-Grid V1 (2026-09-26): restore_dump_to_grid_snapshot
     # never consults Free Power's or reg244's own in-progress flags - same
     # "implicit via manual_write_in_progress" class of gap as
@@ -352,7 +365,7 @@ EXPECTED_BLIND = {
     # here, start_dump_to_grid_override has NO blind spots at all (it
     # explicitly checks every OWNERSHIP_FLAGS entry) and so does not appear
     # in this map.
-    "restore_dump_to_grid_snapshot": {"free_power_operation_in_progress", "reg244_apply_in_progress"},
+    "restore_dump_to_grid_snapshot": {"free_power_operation_in_progress", "reg244_apply_in_progress", "gentle_operation_in_progress"},
     # Dump-to-Grid V1.1 closed-loop controller (2026-09-26): same class of
     # gap as restore_dump_to_grid_snapshot above (implicit via
     # manual_write_in_progress, which every one of those transactions sets
@@ -361,7 +374,18 @@ EXPECTED_BLIND = {
     # transaction that writes the bus without ever setting
     # manual_write_in_progress (see write_inverter_rtc's own KNOWN_UNGUARDED
     # entry above).
-    "dump_controller_tick": {"free_power_operation_in_progress", "reg244_apply_in_progress"},
+    "dump_controller_tick": {"free_power_operation_in_progress", "reg244_apply_in_progress", "gentle_operation_in_progress"},
+    # gcl1 (Gentle Smart Charging): SG-02 containment (a fail-safe that only ever turns export OFF) checks every other transaction's flag but,
+    # like the other pre-existing writers above, not the new gentle_operation_in_progress one (the shared mutex arbitrates).
+    "dump_lockout_containment": {"gentle_operation_in_progress"},
+    # gcl1 (Gentle Smart Charging): the two new writers take gentle_operation_in_progress AND the shared write mutex before their first
+    # operation and check manual_write_in_progress and correction_in_progress explicitly (the same class of "implicit via
+    # manual_write_in_progress" gap as the Dump scripts for the other three transactions' own flags). The analyzer's OWNERSHIP_FLAGS gained
+    # gentle_operation_in_progress, so every EXISTING writer that does not consult it joins its own blind-spot set below (same class of gap
+    # as for dump_operation_in_progress: those transactions never consult it directly; the mutex arbitrates, and the START gates of Free Power,
+    # Dump, the manual TOU applies and the register 244 proof test the Gentle OBLIGATION flags).
+    "gentle_charge_apply": {"free_power_operation_in_progress", "reg244_apply_in_progress", "dump_operation_in_progress"},
+    "gentle_charge_restore": {"free_power_operation_in_progress", "reg244_apply_in_progress", "dump_operation_in_progress"},
 }
 check(
     "the ownership blind-spot map matches the audit exactly",
@@ -522,6 +546,9 @@ COMPLETION_DRIVEN_PATHS = {
     "dump_controller_tick",
     # SG-02 containment: wait_until-driven read/write/reread, zero delays.
     "dump_lockout_containment",
+    # gcl1 (Gentle Smart Charging): wait_until-driven read / write / reread with a bounded 3 s wait per step, zero fixed delays.
+    "gentle_charge_apply",
+    "gentle_charge_restore",
 }
 for p in writers:
     if p.name == "write_inverter_rtc":

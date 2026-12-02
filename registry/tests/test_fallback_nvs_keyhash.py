@@ -143,10 +143,13 @@ for h in sorted(INCLUDE_DIR.glob("*.h")):
 by_header = {}
 for k in TAGS:
     by_header[k.split(":")[0]] = by_header.get(k.split(":")[0], 0) + 1
-check("independent tag inventory: 13 durable tags, the evidence fingerprint domain, the two FB-A tags and the FB-B0 "
-      "witness tag (17 declarations across 4 headers) - all included",
+# gcl1 (Gentle charge core, S1): ONE added header, ecco_gentle_charge.h, declares three NEW tags (data, valid, retry; chain entry gcl1
+# tags_declared). They are named here on purpose: the key-collision universe below (TAG_STRINGS) already includes them, and an
+# unexpected extra tag in any header must still fail this pin.
+check("independent tag inventory: 13 durable tags, the evidence fingerprint domain, the two FB-A tags, the FB-B0 "
+      "witness tag and (gcl1) the three Gentle charge tags (20 declarations across 5 headers) - all included",
       by_header == {"ecco_durable_snapshot.h": 13, "ecco_recovery_evidence.h": 1, "ecco_fallback_profile.h": 2,
-                    "ecco_fallback_durable_model.h": 1}, str(by_header))
+                    "ecco_fallback_durable_model.h": 1, "ecco_gentle_charge.h": 3}, str(by_header))
 TAG_STRINGS = sorted(set(TAGS.values()) | set(fp.PROSPECTIVE_TAGS))
 FB_TAG_KEYS = {fp.FALLBACK_PROFILE_TAG: fd.FALLBACK_PROFILE_KEY, fd.FAILBACK_PROVISION_TAG: fd.FAILBACK_PROVISION_KEY,
                fp.FAILBACK_STATE_TAG: fd.FAILBACK_STATE_KEY}
@@ -207,6 +210,19 @@ check("fcp2's Restart Override Arm is ALWAYS_OFF (no preference key) and the onl
       FCP2_ARM in ENTITIES and any(e.get("name") == FCP2_ARM[1] and e.get("restore_mode") == "ALWAYS_OFF"
                                    for doc in YAMLS.values() for e in doc.get("switch") or []))
 n_sw -= 1 if FCP2_ARM in ENTITIES else 0
+# gcl1 (Gentle Smart Charging, S3): two more template switches, `Gentle Charge Write Enable` and `Gentle Charge Recovery Arm` (both restore_mode
+# ALWAYS_OFF: no preference key is created for them), and two more restore_value numbers, `Gentle Charge Maximum Current` and `Gentle Charge Minimum
+# Current` (each gets an object-id key and a raw-name key: they are in ENTITIES and so in the collision checks below). The arms are checked on their own
+# here and left out of the historic switch count; the two numbers likewise (the historic count line below is pinned verbatim by another suite).
+GCL1_ARMS = (("switch", "Gentle Charge Write Enable"), ("switch", "Gentle Charge Recovery Arm"))
+check("gcl1's two Gentle arms are ALWAYS_OFF (no preference key) and the only switches gcl1 adds",
+      all(a in ENTITIES for a in GCL1_ARMS) and all(any(e.get("name") == a[1] and e.get("restore_mode") == "ALWAYS_OFF"
+                                                       for doc in YAMLS.values() for e in doc.get("switch") or []) for a in GCL1_ARMS))
+n_sw -= sum(1 for a in GCL1_ARMS if a in ENTITIES)
+GCL1_NUMBERS = (("number", "Gentle Charge Maximum Current"), ("number", "Gentle Charge Minimum Current"))
+check("gcl1's two Gentle request numbers are restore_value numbers (each with its own object-id and raw-name key, in the collision checks below)",
+      all(n in ENTITIES for n in GCL1_NUMBERS))
+n_num -= sum(1 for n in GCL1_NUMBERS if n in ENTITIES)   # counted on their own above: the historic count line below stays byte for byte
 check(f"entity preferences: {n_num} restore numbers and {n_sw} switches across all YAMLs (3 RESTORE_DEFAULT_ON + the "
       "ALWAYS_OFF ones as a historic superset), each under its object-id key and its 2026.8-beta raw-name key",
       # FB-B2: n_sw 9 -> 10 - the one new template switch `ECCO Fallback Profile Arm` (fallback_profile_arm, restore_mode

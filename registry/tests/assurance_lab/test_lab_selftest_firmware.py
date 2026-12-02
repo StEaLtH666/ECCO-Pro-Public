@@ -209,14 +209,16 @@ def section_discovery() -> None:
         print(f"  info  MODEL handler {sid} {a}x{c}: {why}")
     for name, why in L.NOT_EXECUTED_BOOT.items():
         print(f"  info  NOT_EXECUTED_BOOT {name}: {why}")
-    check("NOT_EXECUTED lists exactly the non-executed intervals (clock read, RTC tick, FB housekeeping, shadow), each with a "
+    # gcl1 (Gentle Smart Charging, S3): the Gentle Charge 15 s watchdog (job gentle_wd, index 13, before the Manual TOU tick) is a fifth non-executed interval: its script decides
+    # with the ecco_gentle:: core, which this transpiler does not model (test_gentle_charge_executor.py runs it through registry/tests/_gentle_sim.py).
+    check("NOT_EXECUTED lists exactly the non-executed intervals (clock read, RTC tick, FB housekeeping, shadow, gcl1's Gentle watchdog), each with a "
           "reason", set(L.NOT_EXECUTED) == {j["name"] for j in INFO.jobs if not j["executed"]}
-          == {"clock_read", "rtc", "fb_housekeeping", "shadow"} and all(len(v) > 30 for v in L.NOT_EXECUTED.values()))
+          == {"clock_read", "rtc", "fb_housekeeping", "shadow", "gentle_wd"} and all(len(v) > 30 for v in L.NOT_EXECUTED.values()))
     check("the executed jobs are [0] census, [1] export trip, [2] FP watchdog, [3] Dump watchdog, [5] telemetry, [6] config, "
-          "[7] owed config, [9] evidence expiry, [12] supervision, [13] manual TOU",
+          "[7] owed config, [9] evidence expiry, [12] supervision, [14] manual TOU (gcl1: [13] is the not-executed Gentle watchdog)",
           [(j["index"], j["name"]) for j in INFO.jobs if j["executed"]] == [
               (0, "census"), (1, "export_trip"), (2, "fp_wd"), (3, "dump_wd"), (5, "telemetry"), (6, "config"),
-              (7, "owed_config"), (9, "evidence_expiry"), (12, "supervision"), (13, "manual_tou")])
+              (7, "owed_config"), (9, "evidence_expiry"), (12, "supervision"), (14, "manual_tou")])
     check("on_boot: items 0 (main), 2 (supervision nonce), 5 (Dump limits validation) execute; 1, 4 (static_assert) and 3 "
           "(FB durable read) are listed in NOT_EXECUTED_BOOT",
           [(b["index"], b["name"], b["executed"]) for b in INFO.boot_items] == [

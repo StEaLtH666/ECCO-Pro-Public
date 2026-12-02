@@ -453,6 +453,9 @@ INTERVAL_SPECS = (
     ("fb_housekeeping", "ecco_fbcap::breaker_fired(", False),
     ("shadow", "T_suspect + T_start_max must be below T_lost", False),
     ("supervision", "uint8_t prev = id(supervision_state);", True),
+    # gcl1 (Gentle Smart Charging, S3): the Gentle Charge 15 s watchdog, which only runs the script gentle_charge_tick (found by that name). NOT executed here: the script
+    # decides with the ecco_gentle:: core, which this transpiler does not model; test_gentle_charge_executor.py runs it with registry/tests/_gentle_sim.py.
+    ("gentle_wd", "gentle_charge_tick", False),
     ("manual_tou", "if (!owned && !id(manual_tou_owner_seen)) return;", True),
 )
 NOT_EXECUTED = {
@@ -462,6 +465,8 @@ NOT_EXECUTED = {
            "correction_in_progress lock windows (MODEL)",
     "fb_housekeeping": "10 s FB housekeeping / leak breaker: ecco_fbcap:: calls do not transpile; FB is out of scope",
     "shadow": "1 s supervision shadow interval: starts with static_assert (Unsupported in the transpiler); observe-only",
+    "gentle_wd": "15 s Gentle Charge watchdog (gcl1): runs gentle_charge_tick, which decides with the ecco_gentle:: core (not modelled by this transpiler); "
+                 "it is executed by registry/tests/test_gentle_charge_executor.py through registry/tests/_gentle_sim.py",
 }
 PARTIAL = {
     "telemetry": "real interval condition + real poll_inverter_telemetry tree, Modbus reads and failure handlers; the "
