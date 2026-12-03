@@ -1550,7 +1550,7 @@ GCL1 = Entry(
 )
 # gha1 (Gentle charge, Home Assistant side: plan hand-over, guarded start, alerts; Phase 2 step B; _gha1_scope.py): made on the Gentle executor branch (draft PR 82, base 8460549) after gcl1, the
 # newest entry when it was built (its fingerprint is sealed after gcl1's and is sealed again if another entry merges first). ADDED: the package home-assistant/packages/ecco_gentle_charge.yaml
-# and its suite. CHAIN-PINNED edit: the deployment manifest (one stanza with its comment block). FROZEN edit: the FB-B3 esphome-caller list in test_fallback_recovery_dashboard.py (one declared
+# , its suite and the two integration suites (firmware contract, plan acceptance). CHAIN-PINNED edit: the deployment manifest (one stanza with its comment block). FROZEN edit: the FB-B3 esphome-caller list in test_fallback_recovery_dashboard.py (one declared
 # reverter; acs0 amended the same suite earlier, so acs0's own round trip reads it as of acs0). Measured, not declared: no delta, no op path; ZERO firmware, registry data, Intelligence,
 # ecco_core or VERSION.yaml byte, and NO existing package edited; ZERO Modbus operation: the package writes no inverter register and no dongle number, its only
 # device-side calls are the dongle's plan action, the dongle's own Gentle write enable and the dongle's own START button (never END). NOT INSTALLED, NOT LIVE-PROVEN, never armed.
@@ -1566,7 +1566,7 @@ GHA1 = Entry(
         _gha1.RECOVERY_DASHBOARD_TEST_REL: "8a477bfa0afca5ea3ce6f632b83910d3109d0638d1a3f149af90e336dd512ce0",
     },
     # _pex.fingerprint(GHA1): hashes its parent gcl1's fingerprint and every declaration above
-    fingerprint="4327f93a02acb060039f851607eb7f4e44dc0c3ba84871179000d699ce4f84e7",
+    fingerprint="1c5b03498194af22d70e3007aa22f8708f0b9767cb9f2908694c94a75d7caf6b",
     note="the Gentle charge Home Assistant package (plan hand-over, guarded start, alerts, helpers): sends the plan, arms and presses the dongle's own START (never END), raises the "
          "alerts; writes no inverter register and no dongle number; no existing package edited; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation; "
          "not installed, not live-proven, no scheduler",

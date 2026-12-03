@@ -1,4 +1,4 @@
-"""gha1 (Gentle charge, Home Assistant side: plan hand-over, guarded start, alerts; Phase 2 step B; offline, nothing installed, nothing armed). ADDED: the package and its suite.
+"""gha1 (Gentle charge, Home Assistant side: plan hand-over, guarded start, alerts; Phase 2 step B; offline, nothing installed, nothing armed). ADDED: the package, its suite and the two integration suites (firmware contract, plan acceptance).
 CHAIN-PINNED edit: the deployment manifest (one stanza with its comment block). FROZEN edit: the FB-B3 esphome-caller list of registry/tests/test_fallback_recovery_dashboard.py
 (acs0 amended the same suite earlier: acs0's own round trip therefore reads it as of acs0, in test_ecco_tou_target_soc_edit.py). ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus
 operation; the package writes no inverter register and no dongle number: its only device-side calls are the dongle's plan action, the dongle's own Gentle write-enable
@@ -18,6 +18,8 @@ ID = 'gha1'
 ADDED_FILES = frozenset({
     'home-assistant/packages/ecco_gentle_charge.yaml',
     'home-assistant/tests/test_ecco_gentle_charge_package.py',
+    'home-assistant/tests/test_ecco_gentle_firmware_contract.py',
+    'home-assistant/tests/test_ecco_gentle_plan_acceptance.py',
     'registry/tests/_gha1_scope.py',
 })
 

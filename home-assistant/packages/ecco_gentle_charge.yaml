@@ -58,9 +58,13 @@
 # inside those 60 s is handled right after them (the notices and the bookkeeping are queued).
 #
 # THE DONGLE'S WRITE ENABLE. The guarded start turns the dongle's Gentle write enable on, waits for it and presses START, and the dongle turns
-# it off at once (the firmware's only turn-off of it). If the chain is cut in between (the dongle's connection drops, Home Assistant restarts)
-# the switch can stay on, and a later START press from anywhere would then be armed. ecco_gentle_write_enable_cleanup turns it off again when
-# it has read on for a minute outside the guarded start, or reads on 60 s after a start or reload, raises a notification and never presses START.
+# it off at once when START is pressed. The firmware also BOUNDS it: the arm is valid for ONE START within ecco_gentle_arm_window_ms of its
+# turn-on (60 s; the dongle's own 5 s interval turns the switch off once the window has passed, and a START after the window is refused as not
+# armed whatever the switch reads). So if the chain is cut in between (the dongle's connection drops, Home Assistant restarts) a later START
+# press from anywhere is no longer armed for long: the dongle's own window is the FIRST layer. The guarded start itself needs at most 10 s
+# from the turn-on to the press (the firmware contract suite pins that below half of the window).
+# ecco_gentle_write_enable_cleanup is the SECOND LAYER: it turns the switch off again when it has read on for a minute outside the guarded
+# start, or reads on 60 s after a start or reload, raises a notification (the firmware's expiry raises none) and never presses START.
 
 input_boolean:
   ecco_gentle_arm:
@@ -154,6 +158,11 @@ template:
         unit_of_measurement: "A"
         state: "{{ states('input_number.ecco_gentle_request_manual') }}"
 
+      # cfg_ok (the dongle's configuration is online and current) reads the dongle's Last Configuration Update, a NAIVE local time, against the
+      # real clock. as_timestamp reads a repeated local time as its FIRST occurrence, so in the second pass of the repeated hour of the autumn
+      # clock change (now().fold is 1) a fresh stamp reads one hour old. Only in that pass is a stamp one hour (3600 s) older than the real clock
+      # accepted too, with the same 150 s tolerance. Cost: a naive stamp cannot tell the two passes apart, so a configuration poll that is exactly
+      # one hour old reads fresh for at most 150 s of that hour (configuration_online must still be on). Elsewhere the rule is the plain 150 s.
       - name: ECCO Gentle Plan Inputs
         unique_id: ecco_gentle_plan_inputs
         icon: mdi:clipboard-check-outline
@@ -171,7 +180,8 @@ template:
             {%- endif -%}
           {%- endmacro -%}
           {%- set nw = as_timestamp(now()) -%}
-          {%- set cfg_ok = is_state('binary_sensor.ecco_clock_dongle_configuration_online', 'on') and ((nw - as_timestamp(states('sensor.ecco_clock_dongle_last_configuration_update'), 0)) | abs) <= 150 -%}
+          {%- set cfg_age = nw - as_timestamp(states('sensor.ecco_clock_dongle_last_configuration_update'), 0) -%}
+          {%- set cfg_ok = is_state('binary_sensor.ecco_clock_dongle_configuration_online', 'on') and ((cfg_age | abs) <= 150 or (now().fold == 1 and ((cfg_age - 3600) | abs) <= 150)) -%}
           {%- set snap = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'on') -%}
           {%- set o = (states('sensor.ecco_clock_dongle_gentle_charge_original_current') if snap else states('sensor.ecco_clock_dongle_ecco_grid_charge_current')) | float(-1) -%}
           {%- set o_ok = o >= 120 and o <= 185 and o == (o | int) and ((o | int) % 5) == 0 -%}
@@ -463,13 +473,15 @@ automation:
             target:
               entity_id: input_boolean.ecco_gentle_arm
 
-  # The dongle's Gentle write enable (the arm the START needs) must not stay on outside the guarded start. The firmware turns it off only when
-  # a START is pressed (and it is off after a reboot), so a connection that drops between the script's turn-on and its START press, or a Home
-  # Assistant restart there, can leave it on (a call on an unavailable entity is skipped without an error), and a later START press from anywhere
-  # would then be armed. This turns it off again when it has read on for a minute while the guarded start is not running, and 60 s after a
-  # start or reload when it reads on then. It cannot meet the script's own sequence: from the turn-on to the press the script waits at most
-  # 10 s and the press turns the switch off at once; a START whose press was lost leaves the script running for up to 90 s, and the script then
-  # turns the switch off itself (the script-running condition keeps this out of that way). Never presses START.
+  # SECOND LAYER. The dongle's Gentle write enable (the arm the START needs) must not stay on outside the guarded start. The firmware is the
+  # FIRST layer: the switch is valid for ONE START within ecco_gentle_arm_window_ms (60 s) of its turn-on, the dongle's own 5 s interval turns it
+  # off once that has passed and a START past the window is refused as not armed, so a connection that drops between the script's turn-on and
+  # its START press, or a Home Assistant restart there (a call on an unavailable entity is skipped without an error), cannot arm a later START
+  # beyond the window. This automation is the second layer and the notification: it turns the switch off when it has read on for a minute while
+  # the guarded start is not running (the firmware's own expiry may already have done it, then there is nothing to do), and 60 s after a start
+  # or reload when it reads on then. It cannot meet the script's own sequence: from the turn-on to the press the script waits at most 10 s and
+  # the press turns the switch off at once; a START whose press was lost leaves the script running for up to 90 s, and the script then turns
+  # the switch off itself (the window has expired by then; the script-running condition keeps this out of that way). Never presses START.
   - id: ecco_gentle_write_enable_cleanup
     alias: "ECCO - Gentle charge write enable cleanup (turns a stray arm off)"
     description: >-

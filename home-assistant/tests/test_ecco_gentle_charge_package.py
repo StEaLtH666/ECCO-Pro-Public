@@ -320,6 +320,9 @@ class Env:
         self.w.set(SN + "plan_age", "0")
 
     def _switch(self, entity: str, on: bool):
+        # The simulated dongle keeps the write enable on until a press or a turn-off: it does NOT model the firmware's own 60 s arm window
+        # (ecco_gentle_arm_window_ms, the first layer, pinned by test_ecco_gentle_firmware_contract.py). That is the worst case the cleanup
+        # automation (the second layer) must cover, so section [7] keeps testing it against a switch that never expires by itself.
         if entity == WE and (self.arm_ok or not on):
             if on and self.arm_delay > 0:
                 self.w.after(self.arm_delay, lambda: self.w.set(WE, "on"))
@@ -392,7 +395,7 @@ def static(text: str, raw: bytes) -> None:
     head = text.split("input_boolean:")[0]
     for must in ("NOT INSTALLED, NOT LIVE-PROVEN", "SOURCE / SIMULATOR ONLY", "NO SCHEDULER", "SEQUENCE:", "THE REQUEST-SOURCE SEAM", "11,000 W is the enforced limit",
                  "THE NORMAL VALUE OF REGISTER 230", "NORMAL_VALUE_MISMATCH", "ONE reviewed line", "RESTARTS AND RELOADS", "THE DONGLE'S WRITE ENABLE",
-                 "ecco_gentle_write_enable_cleanup"):
+                 "ecco_gentle_write_enable_cleanup", "ecco_gentle_arm_window_ms", "FIRST layer", "SECOND LAYER"):
         check(f"0 header {must}", must in head)
     # helpers: ranges and defaults
     inum = pkg["input_number"]
@@ -449,6 +452,14 @@ def static_restart(text: str, pkg: dict, head: str) -> None:
     check("0 header: the manual pair has initial values", "manual target 0, manual window end 07:00" in head and "the manual pair are not initial" not in head)
     check("0 no claim that a call on an unavailable dongle cannot raise", "cannot raise" not in text)
     check("0 ServiceNotFound explained at the hand-over and at the start", text.count("ServiceNotFound") >= 2, str(text.count("ServiceNotFound")))
+    # the firmware bounds the write enable to ecco_gentle_arm_window_ms (60 s, one START): that is the FIRST layer, the cleanup automation the SECOND
+    check("0 header: the arm window is named once, and the firmware is the first layer, the cleanup the second",
+          head.count("ecco_gentle_arm_window_ms") == 1 and "FIRST layer" in head and "SECOND LAYER" in head)
+    cleanup_comment = "\n".join(text.split("  - id: ecco_gentle_write_enable_cleanup")[0].splitlines()[-12:])
+    check("0 cleanup comment: the firmware's arm window is the first layer and this automation the second",
+          all(s in cleanup_comment for s in ("SECOND LAYER", "FIRST layer", "ecco_gentle_arm_window_ms")), cleanup_comment[-160:])
+    check("0 no claim that the firmware has no timeout on the write enable",
+          not any(s in text.lower() for s in ("only turn-off", "turns it off only", "no firmware timeout", "firmware has no timeout", "has no timeout")))
     auto = {a["id"]: a for a in pkg["automation"]}
     HO, BK, WC, AN = "ecco_gentle_plan_handover", "ecco_gentle_lease_bookkeeping", "ecco_gentle_write_enable_cleanup", "ecco_gentle_alert_notices"
     check("0 automations", list(auto) == [HO, BK, WC, AN], str(list(auto)))
@@ -1488,6 +1499,13 @@ _NV_LINE = next((l for l in TEXT.splitlines() if "NORMAL_VALUE_MISMATCH|" in l),
 _PLAN_LINE = next((l for l in TEXT.splitlines() if "{%- elif f[0] != 'OK' or (f | length) != 9 -%}" in l), None)
 if _NV_LINE and _PLAN_LINE:
     MUTANTS.append(("M103 normal value: the check comes after the plan-inputs refusal", _NV_LINE + "\n" + _PLAN_LINE, _PLAN_LINE + "\n" + _NV_LINE))
+# the arm window (firmware ecco_gentle_arm_window_ms, 60 s, one START) is the first layer and the cleanup automation the second: the comments say so
+MUTANTS += [
+    ("M104 comment: the header says the firmware has no timeout on the write enable", "The firmware also BOUNDS it:", "The firmware has no timeout on it:"),
+    ("M105 comment: the header drops the arm window name", "within ecco_gentle_arm_window_ms of its", "within a short time of its"),
+    ("M106 comment: the cleanup is no longer called the second layer", "  # SECOND LAYER. The dongle's Gentle write enable", "  # The dongle's Gentle write enable"),
+    ("M107 comment: the cleanup comment says the firmware turns it off only on START", "The firmware is the\n  # FIRST layer:", "The firmware turns it off only\n  # when START is pressed, no layer:"),
+]
 
 
 def mutants() -> None:
