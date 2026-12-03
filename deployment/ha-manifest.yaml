@@ -156,6 +156,17 @@ home_assistant_packages:
     method: ssh_file_copy
     restart_required: true
 
+  # Gentle charge, Home Assistant side - gha1 (Phase 2 step B; NOT installed, NOT live-proven; source / simulator only). The plan hand-over, the guarded start,
+  # the alerts and the helpers for the dongle's register-230 executor. Install ONLY after the Gentle firmware flash is proven on the bench and by the owner: every
+  # dongle entity it reads is absent until then and an absent entity reads UNKNOWN, so before the flash it refuses to start anything, sends nothing and raises no
+  # alert. It writes no inverter register and no dongle number: it sends the plan, arms the dongle's own Gentle write enable and presses the dongle's own START
+  # (never END). It reads ecco_plan_helpers.yaml's override sensor (install in the SAME deployment as, or after, it) and the live TOU entities. Install with the
+  # ONE full Home Assistant restart. No scheduler: the lease is armed and started by hand.
+  - source: home-assistant/packages/ecco_gentle_charge.yaml
+    destination: /config/packages/ecco_gentle_charge.yaml
+    method: ssh_file_copy
+    restart_required: true
+
 dashboard:
   source: home-assistant/dashboards/ecco_pro.yaml
   destination: /config/ecco/dashboards/ecco_pro.yaml

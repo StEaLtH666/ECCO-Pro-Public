@@ -521,12 +521,14 @@ Authorised by the owner on 17 Nov 2026 as offline implementation only: no instal
 | The scheduled session's Stop SOC is never below the effective reserve (rounded up; never lowered) | the same script |
 | Each override's expiry is held twice and read raise-only (owner decision r14, 19 Nov 2026): as the date-and-time record (its `timestamp` attribute) and as an absolute epoch record, an input_number holding the same number of seconds (written first by the start script, and with the cancel instant by the cancel script). The later valid instant wins, so the hold never ends early and is never extended; a kind with either source unreadable is unreadable (the hold reads unknown, which refuses, unless another record holds; the power-cut reserve stays raised); a cancel is refused as NOT_ACTIVE only when every source is readable and none is in the future | `sensor.ecco_plan_export_hold`, `sensor.ecco_plan_effective_reserve`, `script.ecco_plan_override_cancel`; modelled offline, not live-proven (known limitations 11, 17, 19 and 23) |
 | The card's manual Start: same hold check, same reserve check, then the SAME button press; a staged Stop SOC below the reserve is refused, not changed; a reserve that is not a finite number from 0 to 100 is refused (`RESERVE_INVALID`) and so is a staged Stop SOC read back as anything but a finite number from 0 to 100 (`STOP_SOC_UNREADABLE`) | `script.ecco_dump_to_grid_start_guarded`, called by the card when `dump_to_grid.guarded_start` is set |
+| The guarded Gentle charge start (offline, not installed) is refused, pressing nothing, while Hold battery or Prepare for power cut is active (`OVERRIDE_ACTIVE`), while Skip tonight is active (`SKIP_TONIGHT`: tonight's Gentle charge start is held back and the inverter's own time-of-use charging is not affected; owner decision 8, 3 Dec 2026) and while the override records cannot be read or name no known kind (`OVERRIDE_UNREADABLE`); a refusal writes the last-result text and raises ONE notification. An override holds back a START only: it never stops, ends or changes a lease that is already running, and nothing outside that script reads the records | `script.ecco_gentle_charge_start_guarded` (`home-assistant/packages/ecco_gentle_charge.yaml`) |
 | Effective reserve = the larger of the owner's own reserve and a running Prepare for power cut reserve, each rounded UP to a whole percent (62.4 is published as 63, so with the owner's reserve readable it is never below it); an unreadable input is skipped (the other value stands), except that the power-cut reserve is also kept while ITS EXPIRY cannot be read (fail closed since owner decision r14, 19 Nov 2026: it counts until a cancel or a readable record reconciles it, when its stored value is a number from 10 to 100); none known = unknown. It is the reserve ECCO's own plan uses, not an inverter setting | `sensor.ecco_plan_effective_reserve` |
 | Prepare for power cut sets the reserve ECCO's plan uses (the row above) and NEVER charges: neither script calls a charge, discharge, TOU, inverter or dongle service. It does not change the inverter's own reserve or any inverter setting and does not stop the house using the battery; a battery below that reserve stays where it is and the answer says so | static allow-list + a trap test; the card and the plan view show the same sentence |
 | What the card offers (default, chips inside the limits, "until 07:00") and that it calls only the guarded scripts | the card (convenience; the server decides again) |
 
-**What an override does, and does not do.** Hold battery, Skip tonight and Prepare for power cut gate ECCO's own scheduled Dump to Grid start
-and the card's guarded manual start, and nothing else. Prepare for power cut also sets the reserve ECCO's plan uses
+**What an override does, and does not do.** Hold battery, Skip tonight and Prepare for power cut gate ECCO's own scheduled Dump to Grid start, the
+card's guarded manual start and ECCO's own guarded Gentle charge start (the guarded start script of `home-assistant/packages/ecco_gentle_charge.yaml`, not
+installed), and nothing else. Prepare for power cut also sets the reserve ECCO's plan uses
 (`sensor.ecco_plan_effective_reserve`: the larger of the owner's reserve and a running power-cut reserve, each rounded up). The trusted
 backend (a) refuses the scheduled start and the guarded start when that reserve cannot be read or is not a finite number from 0 to 100, and
 when it is too high for the Stop SOC (the scheduled start: no room under its Stop SOC limit; the guarded start: the Stop SOC staged on the
@@ -535,9 +537,13 @@ inverter's own reserve or any inverter setting, does NOT stop the house using th
 discharging, does NOT charge the battery, and does NOT bind the dongle's own Start button (the known unresolved limitation, RG-ST3, below). What else is known and not fixed is under
 "Known limitations (stated, not fixed in this change)" below.
 
-Hold battery also withholds discretionary charge-rate edits. No guarded write path for such an edit exists in the repository (the gentle
-planner is pure code that returns proposals; no automation or script writes a charge rate on its own), so there is nothing to bind and
-nothing was invented. The rule stays a plan-view fact until such a path exists.
+Hold battery also withholds discretionary charge-rate edits, and the guarded Gentle charge start is that kind of edit: it lowers the charge current
+of a lease. Its guarded start script (`script.ecco_gentle_charge_start_guarded`, offline, not installed) refuses, pressing nothing, while Hold battery or
+Prepare for power cut is active (`OVERRIDE_ACTIVE`), while Skip tonight is active (`SKIP_TONIGHT`: tonight's Gentle charge start is held back; the
+inverter's own time-of-use charging is not affected, and Skip tonight need not cancel it) and while the records cannot be read or name no known kind
+(`OVERRIDE_UNREADABLE`). An override holds back a START only: it never stops, ends or changes a lease that is already running (the reference model's
+`applyOverrides` passes a running lease through untouched, and nothing outside that script reads the override records). The gentle planner in this package
+is still pure code that returns proposals and writes nothing.
 
 ### The owner's accepted limits (the PROPOSED defaults, accepted 17 Nov 2026)
 
@@ -551,7 +557,7 @@ min / max / step (equal to the validator's bounds). The confirmation switch is N
 | Shortest allowed override | `minExpiryMin` | `ecco_plan_policy_min_expiry` | 15 min | under a quarter hour is almost certainly a mis-tap | a deliberate 10 min hold is refused | |
 | Hold battery default | `holdDefaultMin` | `ecco_plan_policy_hold_default` | 240 min (4 h) | covers an evening of extra use without outliving it | a long evening needs a second start | |
 | Hold battery maximum | `holdCapMin` | `ecco_plan_policy_hold_cap` | 1440 min (24 h) | a forgotten hold costs at most one night of export | two days needs a restart | 72 h |
-| Skip tonight ends at | `skipUntilMin` | `ecco_plan_policy_skip_until` | 420 (07:00 local next morning) | skips tonight's export and the overnight charge, planning resumes before the morning sun | align it to your own morning | |
+| Skip tonight ends at | `skipUntilMin` | `ecco_plan_policy_skip_until` | 420 (07:00 local next morning) | skips tonight's export and Gentle charge start (the inverter's own charging is unchanged), planning resumes before the morning sun | align it to your own morning | |
 | Skip tonight maximum | `skipCapMin` | `ecco_plan_policy_skip_cap` | 1440 min (24 h) | a one-night action | none worth stating | 36 h |
 | Prepare for power cut default | `cutDefaultMin` | `ecco_plan_policy_cut_default` | 1440 min (24 h) | most warnings and outages are shorter than a day | a long outage needs an extension | |
 | Prepare for power cut maximum | `cutCapMin` | `ecco_plan_policy_cut_cap` | 4320 min (72 h) | a raised reserve only costs forgone export | forgetting it costs up to 3 days of export | 7 days |
@@ -736,9 +742,16 @@ own text, what was reproduced offline, what was only reasoned or recalled, and w
 13. **The package accepts a few input shapes the TypeScript validator refuses.** An empty length reads as the default, a numeric string such as `1e3` or
     `15.0` is accepted, and a kind with spaces or capitals is normalised. Every limit still applies and the card sends numbers only. Direction: neutral (shape
     only; no way round a limit). You would see: nothing from the card.
-14. **Hold battery's "no discretionary charge-rate edits" binds nothing.** No guarded write path for such an edit exists, so it is a plan-view fact only (stated
-    under the table in "What is enforced where"); the card no longer lists it as an effect. Direction: fail open (nothing to bind). You would see: nothing; an
-    override never edits a rate.
+14. **Hold battery's "no discretionary charge-rate edits" binds only the guarded Gentle charge start, and that start reads the records once.** The one guarded path
+    that lowers a charge rate is the Gentle charge start (`home-assistant/packages/ecco_gentle_charge.yaml`, offline, not installed): it refuses while Hold battery,
+    Skip tonight or Prepare for power cut is active (stated under the table in "What is enforced where"). Nothing else is bound: a charge rate set by any other
+    route (the inverter's own display, another tool, an assistant) is not stopped by an override, and the card lists only that guarded Gentle charge start as what an
+    override holds back besides export starts. The reference model shows the hold for Hold battery and Skip tonight (`discretionaryRateEdits` false) and not yet for
+    Prepare for power cut, although the guarded start refuses under it (the field has no consumer outside the tests). The start script reads the records once, when it
+    begins, and not again before the START press: a Hold battery, Skip tonight or Prepare for power cut begun after that read, within the next 55 s at most (up to
+    45 s waiting for the dongle to accept the plan, then up to 10 s for its write enable), does not stop that start (the scheduled Dump to Grid start rechecks at its
+    press, item 12; a recheck at the press for the Gentle start is a tracked follow-up). Direction: fail open (for every route but that guarded start, and for those
+    55 s). You would see: nothing from an override editing a rate; or a Gentle start that goes through although an override began within the last minute.
 15. **A run stopped by the press-time recheck has already staged its numbers.** The staged numbers were written and the write enable is turned off again;
     nothing was pressed, and a STARTING text shows for up to 5 s before the BLOCKED text. Direction: fail closed. You would see: the staged numbers changed on
     the dongle with no start, then a BLOCKED answer and one notification.

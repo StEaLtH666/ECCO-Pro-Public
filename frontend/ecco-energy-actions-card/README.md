@@ -215,8 +215,11 @@ tonight and Prepare for power cut: the owner's default, the lengths inside the o
 its expiry and a Cancel, why a start is not offered, and the scripts' own last answer (a refusal says why, with a stable code). Each button
 calls `script.turn_on` on `script.ecco_plan_override_start` or `script.ecco_plan_override_cancel` and on nothing else: `src/plan/planActions.ts`
 is the closed list and the card drops any other call. Home Assistant decides again, with the same rules, and may refuse a start. An
-override holds back ECCO's own scheduled and guarded export starts; it does not stop the battery charging or discharging and it does not
-stop the dongle's own Start button. Prepare for power cut also sets the reserve ECCO's plan uses (the larger of your own reserve and the
+override holds back ECCO's own scheduled and guarded export starts and ECCO's own guarded Gentle charge start; it does not stop the battery charging or discharging and it does not
+stop the dongle's own Start button. The Gentle charge start is the guarded start script of `home-assistant/packages/ecco_gentle_charge.yaml` (offline, not installed
+yet): it refuses while any override is active, Skip tonight included (reason `SKIP_TONIGHT`: it presses nothing and says that tonight's Gentle charge was not started).
+Skip tonight holds back a START only: it does not stop an export or a Gentle charge that is already running and it does not change the inverter's own
+time-of-use charging. Prepare for power cut also sets the reserve ECCO's plan uses (the larger of your own reserve and the
 power-cut reserve, each rounded up). It does not change the inverter's own reserve or any inverter setting, does not stop the house using
 the battery, and never charges. Prepare for power cut with the battery below that reserve says so ("... Nothing is charging. Use Charge
 Battery if you want it filled.") and offers nothing automatic. Without the plan helpers nothing is added (the golden renders are unchanged).

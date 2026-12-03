@@ -40,12 +40,31 @@ test("Hold battery suspends starts of export and discretionary rate edits, nothi
   assert.equal(VIEW.startsAllowed.export, true, "the input view is not mutated");
 });
 
-test("Skip tonight holds export only; charging and rate edits continue", () => {
+test("Skip tonight holds the export start and the Gentle charge start (the rate-edit proposals); the native charge continues", () => {
+  // Owner decision 8 (3 Dec 2026): the guarded Gentle start refuses under Skip tonight, so the model's stand-in for the Gentle planner's proposals is held too.
   const o = startOverride("skip_tonight", 0, 300, POLICY);
   assert.ok(o.ok);
   const out = applyOverrides(VIEW, [o.override], 0);
-  assert.deepEqual(out.view, { ...VIEW, startsAllowed: { charge: true, export: false } });
-  assert.deepEqual(out.reports[0]?.changes, [{ field: "startsAllowed.export", from: true, to: false }]);
+  assert.deepEqual(out.view, { ...VIEW, startsAllowed: { charge: true, export: false }, discretionaryRateEdits: false });
+  assert.deepEqual(out.reports[0]?.changes, [
+    { field: "startsAllowed.export", from: true, to: false },
+    { field: "discretionaryRateEdits", from: true, to: false },
+  ]);
+  assert.equal(out.view.startsAllowed.charge, true, "the native charge (the inverter's own time-of-use charging) is untouched");
+  assert.equal(out.view.backupReservePct, 50, "no reserve is changed");
+  assert.equal(out.view.exportStopSoc, 30);
+  assert.match(out.reports[0]?.notes.join(" ") as string, /Gentle charge start/);
+  assert.equal(VIEW.discretionaryRateEdits, true, "the input view is not mutated");
+  // already held by another override: nothing more to hold, and no second change is recorded for it
+  const hold = startOverride("hold_battery", 0, 60, POLICY);
+  assert.ok(hold.ok);
+  const both = applyOverrides(VIEW, [hold.override, o.override], 5);
+  assert.equal(both.view.discretionaryRateEdits, false);
+  assert.deepEqual(both.reports[1]?.changes, [], "Skip tonight changes nothing more once Hold battery has held both starts");
+  // an expired Skip tonight holds nothing
+  const expired = applyOverrides(VIEW, [o.override], 300);
+  assert.deepEqual(expired.view, VIEW);
+  assert.equal(expired.reports[0]?.status, "expired");
 });
 
 test("Prepare for power cut raises the reserve (and the export floor with it), never lowers", () => {
@@ -79,6 +98,17 @@ test("a running lease is passed through untouched (same object); the override on
   assert.equal(out.lease, lease);
   assert.equal(JSON.stringify(lease), before);
   assert.match(out.reports[0]?.notes.join(" ") as string, /not stopped or changed/);
+});
+
+test("Skip tonight never stops or changes a running charge lease (a Gentle lease included): it applies from the next start", () => {
+  const lease: RunningLease = { action: "charge", startedAt: 5, ceilingA: 185, requestA: 120 };
+  const before = JSON.stringify(lease);
+  const o = startOverride("skip_tonight", 0, 600, POLICY);
+  assert.ok(o.ok);
+  const out = applyOverrides(VIEW, [o.override], 10, lease);
+  assert.equal(out.lease, lease, "the same object");
+  assert.equal(JSON.stringify(lease), before);
+  assert.match(out.reports[0]?.notes.join(" ") as string, /running charge lease is not stopped or changed; this applies from the next start/);
 });
 
 test("property: no combination of overrides ever lowers a reserve or the export floor", () => {

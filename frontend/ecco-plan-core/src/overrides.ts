@@ -108,6 +108,16 @@ export function applyOverrides(view: PlanView, active: readonly ActiveOverride[]
       out.startsAllowed.export = false;
     }
   };
+  // The Gentle charge start (home-assistant/packages/ecco_gentle_charge.yaml, not installed) is a START that lowers the charge rate, so it is the
+  // "discretionary charge-rate edit" of this model; the native charge is untouched. Its guarded start script refuses it under Hold battery and, since owner
+  // decision 8 (3 Dec 2026), under Skip tonight: both set this flag. It also refuses it under Prepare for power cut, which this model does not yet show
+  // (a known gap, outside that decision; the field has no consumer outside the tests).
+  const setRateEditsOff = (r: OverrideReport) => {
+    if (out.discretionaryRateEdits) {
+      r.changes.push({ field: "discretionaryRateEdits", from: true, to: false });
+      out.discretionaryRateEdits = false;
+    }
+  };
 
   for (const o of active) {
     const r: OverrideReport = { kind: o.kind, status: "active", changes: [], notes: [] };
@@ -119,14 +129,12 @@ export function applyOverrides(view: PlanView, active: readonly ActiveOverride[]
     }
     if (o.kind === "hold_battery") {
       setExportOff(r);
-      if (out.discretionaryRateEdits) {
-        r.changes.push({ field: "discretionaryRateEdits", from: true, to: false });
-        out.discretionaryRateEdits = false;
-      }
+      setRateEditsOff(r);
       r.notes.push("Scheduling only: the native TOU table and self-consumption are untouched.");
     } else if (o.kind === "skip_tonight") {
       setExportOff(r);
-      r.notes.push("Holds tonight's export only; charging continues.");
+      setRateEditsOff(r);
+      r.notes.push("Holds tonight's export and tonight's Gentle charge start; the native TOU charging and any running lease continue.");
     } else {
       setExportOff(r);
       const target = o.reservePct;
