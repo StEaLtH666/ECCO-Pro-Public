@@ -38,8 +38,29 @@
 # THE LEGACY WRITER. The retired legacy writer of register 230 is a site entity this public repository cannot name. The owner confirms in
 # input_boolean.ecco_gentle_legacy_writer_ack that it is unavailable or off; the guarded start refuses while it is off.
 #
-# Helpers use `initial:` for the stated defaults, so a Home Assistant restart returns them to the defaults (floor 120, import 11000,
-# buffer 60, normal value 185, request 120); the arm, the acknowledgement and the manual pair are not initial (off / restored).
+# Helpers use `initial:` for the stated defaults, so a Home Assistant restart returns them to the defaults (request 120, floor 120, import
+# 11000, buffer 60, normal value 185, manual target 0, manual window end 07:00). A restart in the middle of a lease therefore sends the
+# defaults at the next hand-over (and a plan on the manual source becomes WINDOW_UNDERIVABLE, which only lets the plan age out: the safe
+# direction). Only the three booleans (arm, acknowledgement, lease memory) have no initial: they are restored (off the first time).
+#
+# THE NORMAL VALUE OF REGISTER 230. input_number.ecco_gentle_normal_current DECLARES the site's normal (unlowered) value of register 230 (185 A
+# by default: its initial). Nothing writes it automatically. The sentinel reads it, and the guarded start refuses (NORMAL_VALUE_MISMATCH) unless
+# the live register 230 equals it, so a lowered 230 that was left behind (Accept Current State, a foreign write) can never become the new
+# normal value silently. If 230 was changed on purpose, set the helper to the new normal value; if the site's normal value is not 185,
+# changing the default for good is ONE reviewed line (the initial of that helper), like the 11000 line.
+#
+# RESTARTS AND RELOADS. Persistent notifications are in memory, a restored helper keeps its old value, and a dongle entity can change before
+# the triggers of an automation exist, so a Home Assistant restart or an automation reload can leave a state that no trigger will ever report.
+# Three automations therefore look again 60 s after Home Assistant starts and after every automation reload (the template entities and the
+# dongle have settled): the alert notices (an alert that is on is raised again, one that is off is dismissed, an unavailable one is left as it
+# is), the lease bookkeeping (when the dongle reads that no lease is active, the lease memory and the arm are cleared: the arm is per session,
+# so a restart or reload also turns an armed night off, arm again before the start) and the write-enable cleanup (next paragraph). A change
+# inside those 60 s is handled right after them (the notices and the bookkeeping are queued).
+#
+# THE DONGLE'S WRITE ENABLE. The guarded start turns the dongle's Gentle write enable on, waits for it and presses START, and the dongle turns
+# it off at once (the firmware's only turn-off of it). If the chain is cut in between (the dongle's connection drops, Home Assistant restarts)
+# the switch can stay on, and a later START press from anywhere would then be armed. ecco_gentle_write_enable_cleanup turns it off again when
+# it has read on for a minute outside the guarded start, or reads on 60 s after a start or reload, raises a notification and never presses START.
 
 input_boolean:
   ecco_gentle_arm:
@@ -91,7 +112,8 @@ input_number:
     initial: 60
     mode: box
     unit_of_measurement: "min"
-  # The normal (unlowered) value of register 230, for the sentinel. Updated from the dongle's original-current sensor at each lease start.
+  # The normal (unlowered) value of register 230, DECLARED by the owner (see the header): read by the sentinel and checked by the guarded start,
+  # never written automatically. A restart returns it to the initial 185.
   ecco_gentle_normal_current:
     name: ECCO Gentle Normal Register 230 Value
     icon: mdi:current-ac
@@ -305,7 +327,10 @@ template:
 
 automation:
   # B2: the plan hand-over. Sends nothing when the inputs are invalid (the dongle's plan then ages to plan-lost and the lease ends by its
-  # own bounded rule). Never presses a button. A call while the dongle is unavailable cannot raise or disable anything (continue_on_error).
+  # own bounded rule). Never presses a button. continue_on_error covers a call that fails with a Home Assistant error; a call on an UNAVAILABLE
+  # dongle entity is skipped by Home Assistant without an error. It does NOT cover a missing service (ServiceNotFound: Home Assistant restarted
+  # while the dongle was offline, so its action is not registered until it connects): that stops THIS run before anything else happens (fail
+  # closed, logged) and the next run, 5 minutes later, tries again.
   - id: ecco_gentle_plan_handover
     alias: "ECCO - Gentle charge plan hand-over (every 5 minutes while armed)"
     description: >-
@@ -369,7 +394,8 @@ automation:
   - id: ecco_gentle_lease_bookkeeping
     alias: "ECCO - Gentle charge lease bookkeeping and arm expiry"
     description: >-
-      Remembers a lease seen active, turns the arm off when the lease ends and 14 hours after it was turned on. Writes helpers only.
+      Remembers a lease seen active, turns the arm off when the lease ends and 14 hours after it was turned on, and looks again 60 seconds after a
+      Home Assistant start or an automation reload (a lease that ended meanwhile). Writes helpers only.
     mode: queued
     max_exceeded: silent
     triggers:
@@ -389,6 +415,14 @@ automation:
           {{ is_state('input_boolean.ecco_gentle_arm', 'on') and states.input_boolean.ecco_gentle_arm is not none
              and (as_timestamp(now()) - as_timestamp(states.input_boolean.ecco_gentle_arm.last_changed)) > 50400 }}
         id: arm_expired
+      # A lease that ends while Home Assistant is down is published by the dongle before the triggers above exist, so active_off never fires and
+      # the memory and the arm would stay on (an automation reload has the same gap). The house pattern: look again 60 s after a start or reload.
+      - trigger: homeassistant
+        event: start
+        id: resync
+      - trigger: event
+        event_type: automation_reloaded
+        id: resync
     actions:
       - choose:
           - conditions:
@@ -407,16 +441,90 @@ automation:
                   entity_id:
                     - input_boolean.ecco_gentle_lease_seen_active
                     - input_boolean.ecco_gentle_arm
+          # Only a flag that reads exactly "off" ends the memory and the arm (fail safe: the arm is per session). On, unavailable or unknown:
+          # nothing here, a later change of the flag is handled by the triggers above. This branch must stay before the default (arm expiry).
+          - conditions:
+              - condition: trigger
+                id: resync
+            sequence:
+              - delay:
+                  seconds: 60
+              - if:
+                  - condition: template
+                    value_template: "{{ is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'off') }}"
+                then:
+                  - action: input_boolean.turn_off
+                    target:
+                      entity_id:
+                        - input_boolean.ecco_gentle_lease_seen_active
+                        - input_boolean.ecco_gentle_arm
         default:
           - action: input_boolean.turn_off
             target:
               entity_id: input_boolean.ecco_gentle_arm
 
+  # The dongle's Gentle write enable (the arm the START needs) must not stay on outside the guarded start. The firmware turns it off only when
+  # a START is pressed (and it is off after a reboot), so a connection that drops between the script's turn-on and its START press, or a Home
+  # Assistant restart there, can leave it on (a call on an unavailable entity is skipped without an error), and a later START press from anywhere
+  # would then be armed. This turns it off again when it has read on for a minute while the guarded start is not running, and 60 s after a
+  # start or reload when it reads on then. It cannot meet the script's own sequence: from the turn-on to the press the script waits at most
+  # 10 s and the press turns the switch off at once; a START whose press was lost leaves the script running for up to 90 s, and the script then
+  # turns the switch off itself (the script-running condition keeps this out of that way). Never presses START.
+  - id: ecco_gentle_write_enable_cleanup
+    alias: "ECCO - Gentle charge write enable cleanup (turns a stray arm off)"
+    description: >-
+      Turns the dongle's Gentle write enable off when it reads on for a minute outside the guarded start, or 60 seconds after a Home Assistant
+      start or an automation reload. Raises one notification. Never presses START and writes no register.
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: switch.ecco_clock_dongle_gentle_charge_write_enable
+        to: "on"
+        for: "00:01:00"
+        id: stuck
+      - trigger: homeassistant
+        event: start
+        id: resync
+      - trigger: event
+        event_type: automation_reloaded
+        id: resync
+    actions:
+      - if:
+          - condition: trigger
+            id: resync
+        then:
+          - delay:
+              seconds: 60
+      # template conditions: an absent switch (the firmware is not flashed yet) or script reads as not on instead of raising a condition error
+      - condition: template
+        value_template: >-
+          {{ is_state('switch.ecco_clock_dongle_gentle_charge_write_enable', 'on')
+             and not is_state('script.ecco_gentle_charge_start_guarded', 'on') }}
+      - action: switch.turn_off
+        continue_on_error: true
+        target:
+          entity_id: switch.ecco_clock_dongle_gentle_charge_write_enable
+      - action: input_text.set_value
+        continue_on_error: true
+        target:
+          entity_id: input_text.ecco_gentle_last_result
+        data:
+          value: "WRITE ENABLE FOUND ON OUTSIDE THE GUARDED START - turned off, nothing was started"
+      - action: persistent_notification.create
+        data:
+          notification_id: ecco_gentle_write_enable_stray
+          title: "GENTLE: the dongle's write enable was left on"
+          message: >-
+            The dongle's Gentle write enable was found on outside the guarded start and was turned off; nothing was started. If you did not
+            arm the dongle by hand, check its Wi-Fi connection: the guarded start's own turn-off may not have reached it.
+
   # B4: one persistent notification per alert, stable id, dismissed when the condition clears. Notification only: no device action.
   - id: ecco_gentle_alert_notices
     alias: "ECCO - Gentle charge alerts (notifications only)"
     description: >-
-      Raises and dismisses the Gentle charge notifications from the alert binary sensors. Notification only: it presses nothing and writes nothing.
+      Raises and dismisses the Gentle charge notifications from the alert binary sensors, and looks at them again 60 seconds after a Home Assistant
+      start or an automation reload. Notification only: it presses nothing and writes nothing.
     mode: queued
     max_exceeded: silent
     triggers:
@@ -438,6 +546,10 @@ automation:
       - {trigger: state, entity_id: binary_sensor.ecco_gentle_alert_staging, to: "off", id: staging_off}
       - {trigger: state, entity_id: binary_sensor.ecco_gentle_alert_overdue, to: "on", id: overdue_on}
       - {trigger: state, entity_id: binary_sensor.ecco_gentle_alert_overdue, to: "off", id: overdue_off}
+      # An alert that is already on when a restart or an automation reload has armed the triggers raises no transition: look again 60 s later (see the
+      # last branch below).
+      - {trigger: homeassistant, event: start, id: resync}
+      - {trigger: event, event_type: automation_reloaded, id: resync}
     actions:
       - choose:
           - conditions:
@@ -551,6 +663,148 @@ automation:
               - action: persistent_notification.dismiss
                 data:
                   notification_id: "ecco_gentle_alert_{{ trigger.id[:-4] }}"
+          # RESYNC after a Home Assistant start or an automation reload (the house pattern of ecco_schedule_manual_restore.yaml): the notifications are
+          # in memory only and an alert that is already on when the triggers above are armed raises no transition. 60 s later (the template entities and
+          # the dongle have settled): an alert that is off is dismissed, an alert that is on is raised again (the TEXTS BELOW ARE COPIES of the per-alert
+          # branches above: keep them identical, the suite compares them), an unavailable or unknown alert is left as it is. One run.
+          - conditions:
+              - condition: trigger
+                id: resync
+            sequence:
+              - delay:
+                  seconds: 60
+              - repeat:
+                  for_each:
+                    - sentinel
+                    - not_answering
+                    - plan_lost
+                    - operator
+                    - holding
+                    - import_ceiling
+                    - monitor_blind
+                    - staging
+                    - overdue
+                  sequence:
+                    - if:
+                        - condition: template
+                          value_template: "{{ is_state('binary_sensor.ecco_gentle_alert_' ~ repeat.item, 'off') }}"
+                      then:
+                        - action: persistent_notification.dismiss
+                          data:
+                            notification_id: "ecco_gentle_alert_{{ repeat.item }}"
+              - if:
+                  - condition: state
+                    entity_id: binary_sensor.ecco_gentle_alert_sentinel
+                    state: "on"
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: ecco_gentle_alert_sentinel
+                      title: "GENTLE: 230 NOT AT ITS NORMAL VALUE"
+                      message: >-
+                        Register 230 (grid charge current) has read {{ states('sensor.ecco_clock_dongle_ecco_grid_charge_current') }} A for over 10 minutes with no
+                        Gentle lease or other transaction running; its normal value is {{ states('input_number.ecco_gentle_normal_current') }} A. The dongle restores it by itself
+                        while it is answering. If it is not answering (the lease flags are unavailable): on the inverter display set Grid Charge A back to the normal value,
+                        then press the card's Force Restore Original once the dongle is back. A value above the normal value is also flagged.
+              - if:
+                  - condition: state
+                    entity_id: binary_sensor.ecco_gentle_alert_not_answering
+                    state: "on"
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: ecco_gentle_alert_not_answering
+                      title: "GENTLE LEASE: dongle not answering"
+                      message: >-
+                        The dongle's Gentle lease flags have been unavailable or stale for 3 minutes while a lease was last seen active. The dongle keeps its own bounded
+                        timer, restores register 230 by itself and keeps protecting the import while it is running. Check the dongle's power and Wi-Fi. If the inverter is
+                        drawing too much import, set Grid Charge A on the inverter display back to the normal value, then press Force Restore Original on the card.
+              - if:
+                  - condition: state
+                    entity_id: binary_sensor.ecco_gentle_alert_plan_lost
+                    state: "on"
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: ecco_gentle_alert_plan_lost
+                      title: "GENTLE: plan lost"
+                      message: >-
+                        The dongle has had no valid plan for over 20 minutes, so it ends the lease and restores register 230 by itself. Check the last result
+                        ({{ states('input_text.ecco_gentle_last_result') }}) and the plan inputs; press END GENTLE CHARGE - RESTORE NOW if you want it restored immediately.
+              - if:
+                  - condition: state
+                    entity_id: binary_sensor.ecco_gentle_alert_operator
+                    state: "on"
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: ecco_gentle_alert_operator
+                      title: "GENTLE: operator decision required"
+                      message: >-
+                        The dongle found register 230 at a value it did not set, or its recovery record is damaged, and it will not write until you decide. Status:
+                        {{ states('sensor.ecco_clock_dongle_gentle_charge_status') }}. Check the inverter display, then use Accept Current State or Force Restore Original on
+                        the card (each needs its own arm on the dongle).
+              - if:
+                  - condition: state
+                    entity_id: binary_sensor.ecco_gentle_alert_holding
+                    state: "on"
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: ecco_gentle_alert_holding
+                      title: "GENTLE: holding the lowered current (information)"
+                      message: >-
+                        The dongle is holding the lowered register 230 value because the import test fails; this is not an error. It restores by itself at the lease end
+                        or when the import allows. You can press END GENTLE CHARGE - RESTORE NOW at any time.
+              - if:
+                  - condition: state
+                    entity_id: binary_sensor.ecco_gentle_alert_import_ceiling
+                    state: "on"
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: ecco_gentle_alert_import_ceiling
+                      title: "GENTLE: import above the ceiling"
+                      message: >-
+                        {{ states('sensor.ecco_clock_dongle_gentle_charge_alert') }}. The dongle has done what register 230 allows (it never goes below the floor and never
+                        increases). Reduce the house load, or press END GENTLE CHARGE - RESTORE NOW; nothing else is changed by Home Assistant.
+              - if:
+                  - condition: state
+                    entity_id: binary_sensor.ecco_gentle_alert_monitor_blind
+                    state: "on"
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: ecco_gentle_alert_monitor_blind
+                      title: "GENTLE: import monitor blind"
+                      message: >-
+                        {{ states('sensor.ecco_clock_dongle_gentle_charge_alert') }}. The dongle holds the value, never increases blind and holds any automatic restore
+                        until the grid reading returns (the lease still ends at its own bound). Check the grid CT; press END GENTLE CHARGE - RESTORE NOW to end it.
+              - if:
+                  - condition: state
+                    entity_id: binary_sensor.ecco_gentle_alert_staging
+                    state: "on"
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: ecco_gentle_alert_staging
+                      title: "GENTLE: TOU staging not loaded since boot"
+                      message: >-
+                        {{ states('sensor.ecco_clock_dongle_tou_staging_auto_load') }}. The dongle never applies an unloaded staging (the Apply is refused until a Load),
+                        so nothing is at risk. Press Load All Current TOU Slots To Manual Staging before the next TOU edit.
+              - if:
+                  - condition: state
+                    entity_id: binary_sensor.ecco_gentle_alert_overdue
+                    state: "on"
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: ecco_gentle_alert_overdue
+                      title: "GENTLE: lease or restore still open after the window end"
+                      message: >-
+                        A Gentle lease is still active or a restore is owed 15 minutes after the window end (the dongle's own timer is the window end plus 10 minutes).
+                        The dongle keeps retrying the restore by itself. Press END GENTLE CHARGE - RESTORE NOW; if that does not clear it, use Force Restore Original on the
+                        card, or set Grid Charge A on the inverter display back to the normal value.
 
 script:
   # B3: the guarded start. A refusal presses nothing, writes the last-result text and raises ONE notification; every unreadable number fails closed.
@@ -559,7 +813,8 @@ script:
     description: >-
       Sends the first plan, checks the dongle accepted it, arms and presses the dongle's own START button, then checks the lease turned active.
       Refuses (and presses nothing) when the arm or the legacy-writer acknowledgement is off, the dongle is unavailable or stale, another lease or
-      transaction is owed, a Hold battery or Prepare for power cut is active, or the plan inputs are invalid. Never presses END.
+      transaction is owed, a Hold battery or Prepare for power cut is active, register 230 is not at the normal value declared in its helper, or
+      the plan inputs are invalid. Never presses END.
     mode: single
     sequence:
       - variables:
@@ -573,6 +828,9 @@ script:
             {{ h if (h >= 0 and h <= 1000000) else -1 }}
           refusal: >-
             {%- set ns = namespace(owed=0, other=0, txn=0) -%}
+            {#- both numbers tested as positive ranges: an unreadable value (unknown, nan, inf) can never compare equal -#}
+            {%- set r230 = states('sensor.ecco_clock_dongle_ecco_grid_charge_current') | float(-1) -%}
+            {%- set nrm = states('input_number.ecco_gentle_normal_current') | float(-1) -%}
             {%- for e in ['binary_sensor.ecco_clock_dongle_gentle_charge_active', 'binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid',
                           'binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress', 'binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed'] -%}
               {%- if not is_state(e, 'off') -%}{%- set ns.owed = ns.owed + 1 -%}{%- endif -%}
@@ -596,6 +854,7 @@ script:
             {%- elif plan_hold not in ['clear', 'held'] -%}OVERRIDE_UNREADABLE|The plan override records cannot be read, so nothing was started (it fails closed).
             {%- elif plan_hold == 'held' and ('hold_battery' in held_by or 'prepare_power_cut' in held_by) -%}OVERRIDE_ACTIVE|A Hold battery or Prepare for power cut is active (Hold battery withholds charge-rate edits and Prepare for power cut wants the battery filled), so nothing was started.
             {%- elif plan_hold == 'held' and 'skip_tonight' not in held_by -%}OVERRIDE_UNREADABLE|An override is active but which one cannot be read, so nothing was started (it fails closed).
+            {%- elif not (r230 >= 120 and r230 <= 185 and nrm >= 120 and nrm <= 185 and ((r230 - nrm) | abs) < 0.5) -%}NORMAL_VALUE_MISMATCH|Register 230 is not at the normal value declared in the helper (it reads {{ states('sensor.ecco_clock_dongle_ecco_grid_charge_current') }} A, the helper says {{ states('input_number.ecco_gentle_normal_current') }} A, or one of them cannot be read), so nothing was started. If 230 was changed on purpose, set the helper to the new normal value; otherwise find out why.
             {%- elif f[0] != 'OK' or (f | length) != 9 -%}{{ f[1] if (f | length) > 2 else 'INPUTS_INVALID' }}|{{ ('The plan inputs are not valid: ' ~ f[2]) if (f | length) > 2 else 'The plan inputs cannot be read' }}, so nothing was started.
             {%- endif -%}
       - choose:
@@ -617,7 +876,10 @@ script:
           - action: persistent_notification.dismiss
             data:
               notification_id: ecco_gentle_start_refused
-          # (1) the first plan; (2) the dongle must have accepted it (its plan-age sensor reset), else nothing is started
+          # (1) the first plan; (2) the dongle must have accepted it (its plan-age sensor reset), else nothing is started. continue_on_error covers a
+          # Home Assistant error of the call; a call on an unavailable dongle entity is skipped without an error (the acceptance wait then times out and
+          # nothing is armed). A missing service (ServiceNotFound: Home Assistant restarted while the dongle was offline) is NOT covered: the script
+          # stops here, before any switch or button action (fail closed, logged, no last-result text and no notification).
           - action: esphome.ecco_clock_dongle_gentle_charge_set_plan
             continue_on_error: true
             data:
@@ -690,18 +952,7 @@ script:
                   - action: persistent_notification.dismiss
                     data:
                       notification_id: ecco_gentle_start_failed
-                  # the normal value of register 230 for the sentinel is the lease's original value, when it is a multiple of 5 A from 120 to 185 A
-                  - if:
-                      - condition: template
-                        value_template: >-
-                          {% set o = states('sensor.ecco_clock_dongle_gentle_charge_original_current') | float(-1) %}{{ o >= 120 and o <= 185 and o == (o | int) and (o | int) % 5 == 0 }}
-                    then:
-                      - action: input_number.set_value
-                        continue_on_error: true
-                        target:
-                          entity_id: input_number.ecco_gentle_normal_current
-                        data:
-                          value: "{{ states('sensor.ecco_clock_dongle_gentle_charge_original_current') | float(185) | int }}"
+                  # the normal-value helper is NOT touched here: it is declared by the owner and checked before the start (NORMAL_VALUE_MISMATCH)
                   - action: input_text.set_value
                     target:
                       entity_id: input_text.ecco_gentle_last_result
