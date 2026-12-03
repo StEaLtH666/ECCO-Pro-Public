@@ -130,6 +130,7 @@ import _ecf1_scope as _ecf1  # noqa: E402
 import _epc4_scope as _epc4  # noqa: E402
 import _gcl1_scope as _gcl1  # noqa: E402
 import _gha1_scope as _gha1  # noqa: E402
+import _gcr1_scope as _gcr1  # noqa: E402
 import _lic0_scope as _lic0  # noqa: E402
 import _mtou1_scope as _mtou1  # noqa: E402
 import _ovw1_scope as _ovw1  # noqa: E402
@@ -1577,7 +1578,30 @@ GHA1 = Entry(
          "not installed, not live-proven, no scheduler; and (owner decision 8) the guarded start refuses while Skip tonight is active (reason SKIP_TONIGHT; it holds back a start only, the "
          "inverter's own time-of-use charging and a running lease are untouched): the card README paragraph and the rebuilt bundle (16 texts, 156 renames) are declared",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1)
+# gcr1 (the capability-registry record of the Gentle charge executor; _gcr1_scope.py): made after gcl1 (draft PR 82) and, in the merge order of the release
+# candidate, after gha1, so its parent is gha1 and the registry it edits is the pub0 registry (no entry between pub0 and gcr1 edits it). It is the capability record the schema requires for the
+# register-230 executor `gentle_charge` (owner decision 4 of 2 Dec 2026: a separate change from the lab re-record). CHAIN-PINNED edit: registry/
+# inverter_capabilities.yaml, three exact hunks (_gcr1_scope.EDITS): the new record `gentle_charge_transaction` (W2, read_write, documented_not_live_proven,
+# recovery implemented_not_live_proven; register 230 only) between dump_to_grid_transaction and battery_soc, and one `shared_with` line each on the two
+# records that already claim register 230 (grid_charge_current, free_power_transaction), which the validator requires on every claimant of a register.
+# No existing record's evidence, policy, bounds or text changes. The record claims the executor's source shape and offline validation only (it has
+# never been flashed or armed). The reverter reproduces the registry as of gcl1 byte for byte (the pub0 checkpoint). ADDED: its scope module and its
+# suite. Not frozen, not declared: the documents that state the record count, the card's generated catalogue and bundle and their suite.
+# Measured, not declared: no firmware, header, state machine or manifest byte, hence no delta, no op path, no include, no substitution, no tag; ZERO
+# Modbus operation (the write surface is gcl1's, unchanged).
+GCR1 = Entry(
+    id="gcr1", pr="GCR1", commit="unmerged",
+    reverts={CAPABILITIES: _gcr1.pre_gcr1_capabilities},
+    checkpoints={CAPABILITIES: _gcr1.NEW_SHA},
+    added_files=_gcr1.ADDED_FILES,
+    # _pex.fingerprint(GCR1): hashes its parent gha1's fingerprint and every declaration above
+    fingerprint="a1c20d11929dce714027b72418731e860104013e6a6054aeb511891f48596385",
+    note="capability-registry record of the Gentle charge executor: the new record gentle_charge_transaction (register 230 only, W2, read_write, "
+         "documented_not_live_proven, recovery implemented_not_live_proven; the executor is source-only and offline-validated, never flashed or armed) "
+         "and the shared_with line it needs on grid_charge_current and free_power_transaction; no existing record's evidence changes: ZERO firmware, "
+         "Home Assistant, dashboard, deployment, Intelligence or ecco_core change, ZERO Modbus operation",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

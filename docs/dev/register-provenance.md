@@ -15,11 +15,11 @@ document or project: its origin is simply not recorded.
 
 ## What the repository records
 
-- `registry/inverter_capabilities.yaml` holds 165 capability records covering 150 register addresses (22-330). The firmware polls
+- `registry/inverter_capabilities.yaml` holds 166 capability records covering 150 register addresses (22-330). The firmware polls
   the blocks 22-24, 59-116, 150-196, 200-240, 241-293 and 330. That is the single-phase low-voltage layout; there is no
   500-700 block (three-phase / high-voltage layouts are not supported).
 - Each record carries an evidence status. On the reference installation: 116 records are `live_proven_read`, 41
-  `live_proven_write`, 1 `documented_not_live_proven` and 7 `unknown`. "Live proven" means exercised on that one installation,
+  `live_proven_write`, 2 `documented_not_live_proven` (the Dump to Grid and the Gentle charge transactions: write paths in the source, never proven on hardware) and 7 `unknown`. "Live proven" means exercised on that one installation,
   nothing more.
 - No record cites an external document as its source.
 

@@ -447,7 +447,7 @@ for, which must exist in ECCO first.
 
 ### A.2. Settings: what ECCO can do today versus SmartDeye
 
-The owner-visible settings are the 165 capability-registry rows in the Advanced Configuration card
+The owner-visible settings are the 166 capability-registry rows in the Advanced Configuration card
 (`docs/dev/advanced-config/settings-map.md`).
 
 | Group | Registers | ECCO status | Grade | Can replace SmartDeye for this today? |
@@ -488,7 +488,7 @@ The owner-visible settings are the 165 capability-registry rows in the Advanced 
 ### A.4. What retiring SmartDeye does not need
 
 - It does not need Stage 2 or Stage 3 settings, **unless** the owner uses SmartDeye to change those settings.
-- It does not need the whole 165-row catalogue to be writable. Most rows are read-only by design and should stay so.
+- It does not need the whole 166-row catalogue to be writable. Most rows are read-only by design and should stay so.
 
 ### A.5. Owner checklist before any retirement (no physical action implied)
 

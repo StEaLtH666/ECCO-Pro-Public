@@ -14,7 +14,7 @@ control flow against models, not live behaviour.
 - **What the card is.** The Advanced Configuration card (Inverter → Advanced) is read-only by construction:
   - It reads `hass.states` only.
   - Its tests ban every write call.
-  - It lists all 165 capability-registry records: Proven 41, Experimental 1, Read only 100, Locked 16, Unsupported 7.
+  - It lists all 166 capability-registry records: Proven 41, Experimental 2, Read only 100, Locked 16, Unsupported 7.
   - Its Global Power / Export Limit panel (register 245) has seven designed-but-disabled future controls.
 - **What the firmware can write.** Only the firmware writes the inverter. Its write surface is fixed, and
   `registry/tests/test_write_surface_invariants.py` pins both the paths and the register set:
@@ -38,7 +38,7 @@ control flow against models, not live behaviour.
 
 ## 2. Mapping and evidence
 
-The full 165-row table is in `advanced-config/settings-map.md`. For each setting it gives the label, catalogue key,
+The full 166-row table is in `advanced-config/settings-map.md`. For each setting it gives the label, catalogue key,
 register(s), scaling, the exact HA entity, the firmware entity and line, the registry access and policy, the evidence code
 and the overlay status. The register evidence is in `advanced-config/register-evidence.md`.
 

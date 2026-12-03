@@ -298,6 +298,7 @@ LEDGER = {   # file -> exact number of calls of each _pex function
     "home-assistant/tests/test_ecco_power_chart_tooltip.py": {"as_of": 1},   # ptt1: the dashboard as of ptt1 (later entries edit the dashboard again after it)
     "home-assistant/tests/test_ecco_power_flow_solar_fill.py": {"as_of": 1},   # ovw5: the dashboard as of ovw5 (a later entry may edit the dashboard again)
     "home-assistant/tests/test_ecco_intelligence_package.py": {"read": 2, "as_of": 2, "fingerprint": 1, "record": 1},   # isp1: VERSION.yaml and the manifest as of ovw3 and as of isp1 (two helpers; a later entry's edits undone), and its declaration's hash link
+    "registry/tests/test_gentle_capability_record.py": {"post_export": 1, "fingerprint": 1, "record": 1, "as_of_pub0": 1, "report": 3},   # gcr1: its own entry's proofs (the newest entry, its hash link to gcl1, the registry as of pub0, and the report on the live chain and on a forged and a tampered chain)
 }
 OWN_PEX = {"registry/tests/_pex.py", "registry/tests/_pex0_scope.py", "registry/tests/test_pex_transition.py"}
 CALL = re.compile(r"\b_pex\.(\w+)\(")
