@@ -55,6 +55,16 @@ sys.path.insert(0, str(ROOT / "registry"))
 import gentle_charge_model as M  # noqa: E402
 import test_ecco_gentle_charge_package as T  # noqa: E402
 
+FAILURES: list[str] = []
+
+
+def check(name: str, condition: bool, detail: str = "") -> None:
+    """The repo's check()/FAILURES convention (registry/tests/test_offline_suite_exit_codes.py): a failed check is recorded here
+    and main() turns the record into the non-zero exit status, so CI cannot stay green on a failure."""
+    if not condition:
+        FAILURES.append(name + (f" - {detail}" if detail else ""))
+
+
 LON = ZoneInfo("Europe/London")
 D = T.D
 PLAN_KEYS = ("target_soc", "aim_epoch", "window_end_epoch", "ceiling_a", "floor_a", "request_current_a", "plan_seq", "import_ceiling_w")
@@ -604,6 +614,8 @@ def main() -> int:
     report(f"[F] repeated hour (autumn): {len(REPEATED)} readings of the dongle's naive stamp (fresh in both passes, stale when it is, the known limit pinned) and a lease straddling "
            "the change keeps its 5-minute hand-over through the whole repeated hour", fails)
 
+    for problem in problems:
+        check(problem, False)
     print(f"RESULT: {'PASS' if not problems else 'FAIL (' + str(len(problems)) + ')'} in {time.time() - t0:.0f} s")
     print("FIXED, WITH A KNOWN LIMIT (pinned in [F], not hidden): on the night the clocks go back, the dongle's 'Last Configuration Update' (a naive local time) is read as the\n"
           "  FIRST occurrence of an ambiguous hour, so in the second pass of the repeated hour a fresh stamp reads one hour old. The package now also accepts a stamp one hour\n"
@@ -613,7 +625,9 @@ def main() -> int:
           "  SECOND occurrence instead, the FIRST pass reads stale (fail closed, as before the rule).")
     print("NOTE: this suite proves that the package's output is acceptable to the core's plan check and that its epoch arithmetic is right, in a SIMULATOR and\n"
           "      against the Python mirror of the core. It proves nothing about a real Home Assistant, the compiled firmware, the lease or any live system.")
-    return 1 if problems else 0
+    if FAILURES:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

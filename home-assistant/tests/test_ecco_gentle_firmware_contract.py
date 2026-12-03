@@ -35,6 +35,16 @@ from pathlib import Path
 
 import yaml
 
+FAILURES: list[str] = []
+
+
+def check(name: str, condition: bool, detail: str = "") -> None:
+    """The repo's check()/FAILURES convention (registry/tests/test_offline_suite_exit_codes.py): a failed check is recorded here
+    and main() turns the record into the non-zero exit status, so CI cannot stay green on a failure."""
+    if not condition:
+        FAILURES.append(name + (f" - {detail}" if detail else ""))
+
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 FW_REL = "firmware/ecco_clock_dongle_stage3_4_free_power.yaml"
@@ -564,11 +574,15 @@ def main() -> int:
     print(f"[6] negative controls: {caught} of {controls} behave as required ({sum(1 for m in MUTATIONS if m[5] is not None)} must fail, "
           f"{sum(1 for m in MUTATIONS if m[5] is None)} must stay green)")
 
+    for problem in problems:
+        check(problem, False)
     print("RESULT: " + ("PASS" if not problems else f"FAIL ({len(problems)})"))
     print("NOTE: this suite proves names and shapes only (entity names and domains, the plan action's arguments, literal texts, the write surface and the\n"
           "      arm-window arithmetic of the YAML). It proves nothing about a live system: no Home Assistant, dongle or inverter was run or read, and\n"
           "      the service name, the switch read-back time and the parsing of the dongle's local-time text are still to be checked read-only after the flash.")
-    return 1 if problems else 0
+    if FAILURES:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
