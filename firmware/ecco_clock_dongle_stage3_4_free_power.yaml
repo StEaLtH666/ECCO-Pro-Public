@@ -258,6 +258,10 @@ substitutions:
   # valid for ONE raise of a Dump operating limit (it turns itself off after
   # an accepted change or after this window).
   ecco_dump_limits_arm_window_ms: "60000"
+  # Gentle Smart Charging: how long, in ms, the "Gentle Charge Write Enable" arm stays valid for ONE START GENTLE CHARGE press (it turns
+  # itself off after that press or after this window, so a stale arm - Home Assistant or Wi-Fi lost between the arm and the press - never
+  # lingers). Same shape as the Dump limits arm above.
+  ecco_gentle_arm_window_ms: "60000"
   # fcp2 (SG-14 / SG-42): the bound past which an inverter transaction lock (the
   # shared write mutex or a domain's operation flag) is STUCK. Every Modbus step
   # of every transaction is bounded by a 3 s wait, so no transaction can hold a
@@ -5508,6 +5512,12 @@ globals:
     type: bool
     restore_value: no
     initial_value: 'false'
+  # millis() when the START write enable was last turned ON (its turn_on_action). START honours the arm only within
+  # ecco_gentle_arm_window_ms of it (same shape as dump_limits_arm_ms). RAM only.
+  - id: gentle_arm_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
   - id: gentle_force_bypass
     type: bool
     restore_value: no
@@ -6391,13 +6401,18 @@ switch:
       - lambda: 'id(dump_limits_arm_ms) = millis();'
 
   # Gentle Smart Charging: the arm for STARTING a lease. Writes nothing by itself and is turned off by the START (success or
-  # rejection). restore_mode ALWAYS_OFF: never armed after a reboot.
+  # rejection). restore_mode ALWAYS_OFF: never armed after a reboot. It is also TIME-BOUND (same shape as the Dump limits arm above):
+  # valid for ONE START within ecco_gentle_arm_window_ms of being turned on, and turned off by the 5 s interval once that window has
+  # passed, so a write enable left on by a Home Assistant or Wi-Fi failure (or a lost START press) can never authorise a later START.
+  # turn_on_action only stamps the time the window counts from (a second turn-on restarts it).
   - platform: template
     name: "Gentle Charge Write Enable"
     id: gentle_charge_write_enable
     optimistic: true
     restore_mode: ALWAYS_OFF
     icon: "mdi:shield-key-outline"
+    turn_on_action:
+      - lambda: 'id(gentle_arm_ms) = millis();'
 
   # Gentle Smart Charging: the arm of the two operator recovery actions (Accept Current State / Force Restore Original). One
   # attempt per arm: every recovery press turns it off again. restore_mode ALWAYS_OFF.
@@ -22063,11 +22078,15 @@ script:
           id(gentle_charge_last_reason_text).publish_state(t);
           ESP_LOGI("gentle_charge", "%s", t.c_str());
 
+  # START GENTLE CHARGE. The arm is the write enable AND its time window: the switch must be on and must have been turned on no more than
+  # ecco_gentle_arm_window_ms ago (the Dump limits arm's own check: (uint32_t) (millis() - stamp) <= window, wrap-safe). The switch is cleared
+  # first, whatever the outcome, so one arm authorises one START; a START past the window is refused through the same not-armed path.
   - id: gentle_charge_start
     mode: single
     then:
       - lambda: |-
-          id(gentle_start_armed) = id(gentle_charge_write_enable).state;
+          id(gentle_start_armed) = id(gentle_charge_write_enable).state &&
+                                   (uint32_t) (millis() - id(gentle_arm_ms)) <= ${ecco_gentle_arm_window_ms}UL;
           id(gentle_charge_write_enable).turn_off();
       - if:
           condition:
@@ -26153,6 +26172,11 @@ interval:
           if (id(dump_limits_arm).state &&
               (uint32_t) (millis() - id(dump_limits_arm_ms)) > ${ecco_dump_limits_arm_window_ms}UL) {
             id(dump_limits_arm).turn_off();
+          }
+          // Gentle Smart Charging: the START write enable expires the same way (a stale arm never lingers; writes nothing to the inverter).
+          if (id(gentle_charge_write_enable).state &&
+              (uint32_t) (millis() - id(gentle_arm_ms)) > ${ecco_gentle_arm_window_ms}UL) {
+            id(gentle_charge_write_enable).turn_off();
           }
           // fcp2 (SG-36): the restart override arm also expires after 60 s.
           if (id(ecco_restart_arm).state && (uint32_t) (millis() - id(ecco_restart_arm_ms)) > 60000UL) {

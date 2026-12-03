@@ -18,6 +18,9 @@ with the pure core's Python mirror); it proves nothing about the compiled firmwa
        write nothing; mutual exclusion both ways; fail-closed boot; a differing readback kept as Q; an evidence commit failure aborts before any write
   [5]  POWER-CUT SWEEP: a cut after every durable commit and every Modbus operation of START, a change and the restore, then a boot: register 230
        can only be at the original, the verified or the pending value, and the boot recovery only ever writes the original
+  [4b] STALE ARM (Phase 2 hardening): the START write enable is TIME-BOUND like the Dump limits arm (60 s from its turn_on_action; a START past the window or after
+       the 5 s expiry interval is refused through the not-armed path and starts nothing; millis() wrap; a second turn-on restarts the window; the recovery arm has
+       no window, like its precedents)
   [6]  MUTATION: single-line mutants of the firmware text (a refused request still writes, the ownership read removed, the write-ahead commit
        after the write, the hold removed, the owner END gated, ...) are each caught by the simulated nights
 
@@ -85,10 +88,11 @@ gcl1 = chain.CHAIN.entry("gcl1")
 check("chain entry gcl1: the firmware checkpoint is the sha256 of the live file", gcl1.checkpoints[chain.FIRMWARE] == g1.sha(FW_TEXT))
 check("chain entry gcl1: it adds the include of the new header and ONLY that include", tuple(gcl1.includes_added) == (g1.INCLUDE_ENTRY,))
 check("chain entry gcl1: it declares the three NEW Gentle tags and no other", set(gcl1.tags_declared) == set(g1.TAGS_DECLARED))
-check("chain entry gcl1: it adds no substitution and changes none", not gcl1.subst_added and not gcl1.subst_changed and not gcl1.subst_removed)
-check("chain entry gcl1: the counted deltas are exactly 9 scripts, 77 globals, 1 API action, 2 intervals, 2 switches, 2 numbers, 4 buttons, 8 binary and 5 text sensors",
-      all(gcl1.deltas.get(k) == v for k, v in dict(scripts=9, globals=77, api_actions=1, intervals=2, switches=2, numbers=2, buttons=4,
-                                                   binary_sensors=8, text_sensors=5).items()),
+check("chain entry gcl1: it adds exactly ONE substitution, ecco_gentle_arm_window_ms = 60000 (the START arm window), and changes or removes none",
+      dict(gcl1.subst_added) == {"ecco_gentle_arm_window_ms": "60000"} and not gcl1.subst_changed and not gcl1.subst_removed)
+check("chain entry gcl1: the counted deltas are exactly 9 scripts, 78 globals, 1 API action, 2 intervals, 2 switches, 2 numbers, 4 buttons, 8 binary and 5 text sensors, 1 substitution",
+      all(gcl1.deltas.get(k) == v for k, v in dict(scripts=9, globals=78, api_actions=1, intervals=2, switches=2, numbers=2, buttons=4,
+                                                   binary_sensors=8, text_sensors=5, substitutions=1).items()),
       str(dict(gcl1.deltas)))
 check("chain entry gcl1: the new analyzer ops are exactly 2 writes (apply, restore) and 6 reads",
       gcl1.deltas.get("modbus_writes") == 2 and gcl1.deltas.get("modbus_reads") == 6, str(dict(gcl1.deltas)))
@@ -101,6 +105,13 @@ check("the nine Gentle scripts exist", all(s in ids("script") for s in GENTLE_SC
 sw = {x["id"]: x for x in FW["switch"] if str(x.get("id", "")).startswith("gentle_")}
 check("two switches: write enable and recovery arm", set(sw) == {"gentle_charge_write_enable", "gentle_charge_recovery_arm"})
 check("both arms are restore_mode ALWAYS_OFF (never armed after a reboot)", all(x.get("restore_mode") == "ALWAYS_OFF" for x in sw.values()))
+check("the START write enable is time-bound: the window is the substitution ecco_gentle_arm_window_ms = 60000 (the Dump limits arm's own window), the RAM global gentle_arm_ms "
+      "(uint32, not restored) is stamped with millis() by the switch's turn_on_action and by nothing else, and the recovery arm has no turn_on_action",
+      FW["_substitutions"].get("ecco_gentle_arm_window_ms") == "60000" and FW["_substitutions"].get("ecco_dump_limits_arm_window_ms") == "60000"
+      and [str(a["lambda"]) for a in sw["gentle_charge_write_enable"].get("turn_on_action", [])] == ["id(gentle_arm_ms) = millis();"]
+      and "turn_on_action" not in sw["gentle_charge_recovery_arm"]
+      and next(g for g in FW["globals"] if g["id"] == "gentle_arm_ms")["type"] == "uint32_t"
+      and FW_TEXT.count("id(gentle_arm_ms) = ") == 1)
 nums = {x["id"]: x for x in FW["number"] if str(x.get("id", "")).startswith("gentle_")}
 check("two request numbers (maximum and minimum current), restore_value true, step 5 A",
       set(nums) == {"gentle_charge_max_current_a", "gentle_charge_min_current_a"}
@@ -321,8 +332,25 @@ class Rig:
 
     def start(self, **plan_kw):
         self.plan(0, **plan_kw)
-        self.sim.ent("gentle_charge_write_enable").set(True)
+        self.arm()
         self.sim.execute("gentle_charge_start")
+
+    def arm(self):
+        """Turn the START write enable ON the way ESPHome does (the Home Assistant service, a dashboard tap): the state goes ON and the switch's own turn_on_action
+        stamps the start of its time window (Phase 2 stale-arm guard). A fresh arm, not a state set behind the firmware's back."""
+        self.sim.turn_on_switch("gentle_charge_write_enable")
+
+    def enable_on(self):
+        return bool(self.sim.ent("gentle_charge_write_enable").state)
+
+    def press_start(self):
+        self.sim.execute("gentle_charge_start")
+
+    def pass_ms(self, ms):
+        """Time passes (milliseconds; millis() is the low 32 bits of the simulated clock, so it may wrap) with FRESH telemetry, so only the age of the arm differs."""
+        self.sim.now_ms += int(ms)
+        self.sim.epoch += int(ms) // 1000
+        self.tele()
 
     def press_end(self):
         self.sim.execute("gentle_charge_request_end", {"cause": gm.R_END_OWNER})
@@ -647,7 +675,7 @@ def sc_reboot_open(fw, text):
     r = new_rig(fw, text)
     r.plan(0)
     r.sim.nvs_fail_attempts[KEY_DATA] = {2}
-    r.sim.ent("gentle_charge_write_enable").set(True)
+    r.arm()
     r.sim.execute("gentle_charge_start")
     if r.all_writes() or r.g["gentle_active_persisted"]:
         v.append("(e) a START whose activation commit failed must stay inactive and write nothing")
@@ -1181,11 +1209,11 @@ def sc_fail_closed_boot(fw, text):
     s.run(180)
     if s.all_writes() or not s.g["gentle_recovery_metadata_corrupt"] or not s.status().startswith(gm.kStatusBlocked):
         v.append(f"malformed record: {s.all_writes()} {s.status()!r}")
-    s.sim.ent("gentle_charge_write_enable").set(True)
+    s.arm()
     s.plan(0)
     s.sim.execute("gentle_charge_start")
-    if s.all_writes() or s.g["gentle_active_persisted"]:
-        v.append("a START ran with a corrupt obligation")
+    if s.all_writes() or s.g["gentle_active_persisted"] or "NOT_ARMED" in s.status():
+        v.append(f"a START ran with a corrupt obligation (or was refused for the wrong reason): {s.status()!r}")
     return v
 
 
@@ -1491,7 +1519,7 @@ def sc_mutual_exclusion(fw, text):
         r = new_rig(fw, text)
         r.plan(0)
         r.sim.g[flag] = val
-        r.sim.ent("gentle_charge_write_enable").set(True)
+        r.arm()
         r.sim.execute("gentle_charge_start")
         if r.g["gentle_snapshot_valid"] or r.sim.nvs.get(KEY_DATA) is not None or r.all_writes():
             v.append(f"START was not refused while {flag}")
@@ -1522,9 +1550,9 @@ def sc_start_refusals(fw, text):
         r.plan(0)
         setup(r)
         valid_before = r.g["gentle_snapshot_valid"]
-        r.sim.ent("gentle_charge_write_enable").set(True)
+        r.arm()
         r.sim.execute("gentle_charge_start")
-        if r.g["gentle_snapshot_valid"] != valid_before or r.g["gentle_active_persisted"] or r.sim.nvs.get(KEY_VALID) is not None                 or r.all_writes() or not r.status().startswith("REJECTED - "):
+        if r.g["gentle_snapshot_valid"] != valid_before or r.g["gentle_active_persisted"] or r.sim.nvs.get(KEY_VALID) is not None                 or r.all_writes() or not r.status().startswith("REJECTED - ") or "NOT_ARMED" in r.status():
             v.append(f"{label}: START not refused cleanly: {r.status()!r} writes {r.all_writes()}")
 
     attempt("original out of the 120..185 A range", lambda r: r.sim.bank.__setitem__(230, 190))
@@ -1570,7 +1598,7 @@ def sc_arm_consumed(fw, text):
     r.sim.execute("gentle_charge_start")      # not armed
     if r.g["gentle_snapshot_valid"] or r.all_writes() or "START_NOT_ARMED" not in r.status():
         v.append(f"unarmed START: {r.status()!r}")
-    r.sim.ent("gentle_charge_write_enable").set(True)
+    r.arm()
     r.sim.execute("gentle_charge_start")
     if r.sim.ent("gentle_charge_write_enable").state:
         v.append("START did not consume the arm")
@@ -1709,6 +1737,189 @@ def sc_autoload_keeps_owner_staging(fw, text):
         v.append("a staging-loaded flag does not start false")
     return v
 
+# ---- Phase 2 hardening: a stale START write enable cannot authorise a START (the Dump limits arm's own shape) -------------------------------------------
+ARM_WINDOW_MS = 60_000   # the pinned window; a LITERAL here (checked against the firmware's substitution in [1]) so that a changed constant is caught, not followed
+
+
+def arm_expiry_actions(fw):
+    """The first action of the existing 5 s interval that expires the arms (the lambda holding the Gentle expiry next to the Dump limits arm's); None if none."""
+    for iv in fw["interval"]:
+        if "gentle_arm_ms" in str(iv):
+            return iv["then"][:1]
+    return None
+
+
+def refused_cleanly(r, label, log_before):
+    """A START refused for an arm that is not valid: the existing not-armed path and text, the switch cleared, NO transaction, NO Modbus operation of any kind (no
+    read of 210 / 211 / 230, no write), nothing committed, no lease."""
+    v = []
+    if not r.status().startswith("REJECTED - ") or "START_NOT_ARMED" not in r.status():
+        v.append(f"{label}: status {r.status()!r}")
+    if r.enable_on():
+        v.append(f"{label}: the write enable stayed on")
+    if (len(r.sim.modbus_log) != log_before or r.g["gentle_operation_in_progress"] or r.g["manual_write_in_progress"]
+            or r.g["gentle_snapshot_valid"] or r.g["gentle_active_persisted"] or r.sim.nvs_commits or r.marker() is not None):
+        v.append(f"{label}: a refused START started a transaction, read or wrote the inverter, or committed")
+    return v
+
+
+def accepted_cleanly(r, label):
+    v = []
+    if (not r.status().startswith("ACTIVE - VERIFIED OK; holding 185 A") or not r.g["gentle_active_persisted"] or r.enable_on() or r.all_writes()):
+        v.append(f"{label}: not accepted as before: {r.status()!r}")
+    return v
+
+
+def sc_arm_window(fw, text):
+    """Stale arm: a START within the window of the write enable's turn-on is accepted (also exactly at the window), one millisecond later it is refused through the not-armed path, the switch is cleared and nothing is started, read, written or committed."""
+    v = []
+    for ms, accepted in ((0, True), (1, True), (30_000, True), (ARM_WINDOW_MS - 1, True), (ARM_WINDOW_MS, True),
+                         (ARM_WINDOW_MS + 1, False), (2 * ARM_WINDOW_MS, False), (3_600_000, False)):
+        r = new_rig(fw, text)
+        r.plan(0)
+        r.arm()
+        r.pass_ms(ms)
+        before = len(r.sim.modbus_log)
+        r.press_start()
+        label = f"START {ms} ms after the turn-on"
+        v += accepted_cleanly(r, label) if accepted else refused_cleanly(r, label, before)
+    # one arm authorises ONE press, success or rejection: a second press inside the window without a new turn-on is refused (the START clears the switch first)
+    r = new_rig(fw, text)
+    r.plan(0)
+    r.sim.g["dump_grid_last_update_ms"] = 0              # stale telemetry: the first press is refused for ANOTHER reason
+    r.arm()
+    r.press_start()
+    if "TELEMETRY_STALE" not in r.status() or r.enable_on():
+        v.append(f"the first press (stale telemetry): {r.status()!r}, write enable on {r.enable_on()}")
+    r.pass_ms(1000)
+    before = len(r.sim.modbus_log)
+    r.press_start()
+    v += refused_cleanly(r, "a second START inside the window without a new turn-on", before)
+    return v
+
+
+def sc_arm_expires(fw, text):
+    """Stale arm: a write enable left on (Home Assistant or Wi-Fi lost before the START press, or the press lost) is turned off by the existing 5 s interval once the window has passed (never earlier, writing nothing), a later START is refused, and a fresh arm still works."""
+    v = []
+    acts = arm_expiry_actions(fw)
+    if acts is None:
+        return ["no interval expires the Gentle write enable"]
+    r = new_rig(fw, text)
+    r.plan(0)
+    r.arm()
+    r.pass_ms(ARM_WINDOW_MS - 1)
+    r.sim.run_actions(acts)
+    if not r.enable_on():
+        v.append("the interval turned the arm off inside its window")
+    r.pass_ms(1)
+    r.sim.run_actions(acts)
+    if not r.enable_on():
+        v.append("the interval turned the arm off AT the window, where START still accepts it (the Dump arm expires strictly after it)")
+    r.pass_ms(1)
+    r.sim.run_actions(acts)
+    if r.enable_on():
+        v.append("a write enable left on survived the expiry interval")
+    if r.sim.modbus_log or r.sim.nvs_commits or r.all_writes():
+        v.append("the expiry touched the inverter or committed")
+    r.pass_ms(3_600_000)
+    before = len(r.sim.modbus_log)
+    r.press_start()          # a person, a stray automation, a dashboard, hours later
+    v += refused_cleanly(r, "a START hours after the arm expired", before)
+    r = new_rig(fw, text)
+    r.plan(0)
+    r.arm()
+    r.pass_ms(ARM_WINDOW_MS + 1000)
+    r.sim.run_actions(acts)
+    r.arm()                  # the owner arms again deliberately
+    r.pass_ms(1000)
+    r.press_start()
+    v += accepted_cleanly(r, "a fresh arm after an expiry")
+    return v
+
+
+def sc_arm_window_wraps(fw, text):
+    """Stale arm: millis() wraps (uint32, about every 49.7 days): the window is judged on the wrapped difference exactly as the Dump limits arm does, for the START press and for the expiry interval."""
+    v = []
+    acts = arm_expiry_actions(fw)
+    for ms, accepted in ((5_000, True), (10_001, True), (30_000, True), (ARM_WINDOW_MS, True), (ARM_WINDOW_MS + 1, False), (70_000, False), (3_600_000, False)):
+        r = new_rig(fw, text)
+        r.sim.now_ms = 2 ** 32 - 10_000          # ten seconds before the wrap
+        r.tele()
+        r.plan(0)
+        r.arm()
+        r.pass_ms(ms)
+        before = len(r.sim.modbus_log)
+        r.press_start()
+        label = f"across the millis() wrap, START {ms} ms after the turn-on"
+        v += accepted_cleanly(r, label) if accepted else refused_cleanly(r, label, before)
+    if acts is None:
+        return v + ["no interval expires the Gentle write enable"]
+    r = new_rig(fw, text)
+    r.sim.now_ms = 2 ** 32 - 10_000
+    r.tele()
+    r.arm()
+    r.pass_ms(ARM_WINDOW_MS)
+    r.sim.run_actions(acts)
+    if not r.enable_on():
+        v.append("across the wrap the interval turned the arm off at the window")
+    r.pass_ms(1)
+    r.sim.run_actions(acts)
+    if r.enable_on():
+        v.append("across the wrap the interval left a stale arm on")
+    return v
+
+
+def sc_arm_restarts_window(fw, text):
+    """Stale arm: the turn_on_action refreshes the window (a second turn-on restarts it, as the Dump limits arm does); without one the first turn-on's window governs."""
+    v = []
+    r = new_rig(fw, text)
+    r.plan(0)
+    r.arm()
+    r.pass_ms(50_000)
+    r.arm()
+    r.pass_ms(50_000)            # 100 s after the first turn-on, 50 s after the second
+    r.press_start()
+    v += accepted_cleanly(r, "a START 50 s after a second turn-on (100 s after the first)")
+    r = new_rig(fw, text)
+    r.plan(0)
+    r.arm()
+    r.pass_ms(50_000)
+    r.pass_ms(50_000)
+    before = len(r.sim.modbus_log)
+    r.press_start()
+    v += refused_cleanly(r, "a START 100 s after the only turn-on", before)
+    r = new_rig(fw, text)
+    r.plan(0)
+    r.arm()
+    r.pass_ms(50_000)
+    r.arm()
+    r.pass_ms(ARM_WINDOW_MS + 1)
+    before = len(r.sim.modbus_log)
+    r.press_start()
+    v += refused_cleanly(r, "a START past the window of the SECOND turn-on", before)
+    return v
+
+
+def sc_recovery_arm_precedent(fw, text):
+    """Stale arm, recovery arm: the precedent recovery arms (Free Power, Dump to Grid) have NO time window, so the Gentle recovery arm has none either (pinned here); a recovery arm left on with no operator decision outstanding refuses both recovery presses and writes and commits nothing."""
+    v = []
+    sw_ = {x["id"]: x for x in fw["switch"] if x.get("id")}
+    for ident in ("free_power_recovery_arm", "dump_recovery_arm", "gentle_charge_recovery_arm"):
+        if "turn_on_action" in sw_[ident]:
+            v.append(f"{ident} has a window (turn_on_action); the precedent recovery arms have none: a deliberate, reviewed change of this scenario")
+    if any("recovery_arm" in str(i) for i in fw["interval"]):
+        v.append("an interval expires a recovery arm (the precedent has none)")
+    r = new_rig(fw, text)
+    r.pass_ms(6 * 3_600_000)
+    for script in ("gentle_charge_force_restore", "gentle_charge_accept_current_state"):
+        r.sim.ent("gentle_charge_recovery_arm").set(True)
+        r.sim.execute(script)
+        if (not r.status().startswith("REJECTED - ") or r.sim.modbus_log or r.sim.nvs_commits or r.all_writes()
+                or r.sim.ent("gentle_charge_recovery_arm").state):
+            v.append(f"{script} with a stale recovery arm and no decision outstanding: {r.status()!r}")
+    return v
+
+
 BATTERY = (sc_start_refusals, sc_telemetry_and_soc_ends, sc_normal_night, sc_plan_lost_hold, sc_hold_then_import_ok, sc_hold_charging_over, sc_ct_unavailable_holds, sc_untrusted_clock_bound, sc_foreign,
            sc_cut_after_end_commit_is_gated, sc_restore_retry_is_gated, sc_owner_end_cause_is_durable,
            sc_reboot_open, sc_owner_end, sc_import_breach, sc_forced_exempt_from_slew, sc_refusals_write_nothing, sc_fail_closed_boot,
@@ -1718,7 +1929,9 @@ BATTERY = (sc_start_refusals, sc_telemetry_and_soc_ends, sc_normal_night, sc_pla
            sc_import_protect_sized, sc_import_protect_settle, sc_import_floor_alert, sc_ct_stale_and_blind, sc_protect_write_failure, sc_protect_without_ha,
            # Phase 2 step A review (one BLOCKER, two MAJORs): no restore into a sudden step; a refused retry is surfaced; the unfinished ordinary decrease under a breach
            sc_restore_not_into_a_step, sc_retry_refusal_is_surfaced, sc_failed_ordinary_decrease_then_breach,
-           sc_autoload_valid_cache, sc_autoload_waits_for_lease, sc_autoload_gives_up_quietly, sc_autoload_keeps_owner_staging)
+           sc_autoload_valid_cache, sc_autoload_waits_for_lease, sc_autoload_gives_up_quietly, sc_autoload_keeps_owner_staging,
+           # Phase 2 hardening: the START write enable is time-bound (a stale arm after a Home Assistant or Wi-Fi failure authorises nothing)
+           sc_arm_window, sc_arm_expires, sc_arm_window_wraps, sc_arm_restarts_window, sc_recovery_arm_precedent)
 
 # ===========================================================================
 print("")
@@ -1879,7 +2092,7 @@ MUTANTS = [
      "t.bound_s = ecco_gentle::lease_bound_s(id(gentle_start_epoch), id(gentle_end_epoch));",
      "t.bound_s = ecco_gentle::lease_bound_s(id(gentle_start_epoch), id(gentle_end_epoch)); t.end_epoch = 0xFFFFFFFFu; t.bound_s = 0xFFFFFFFFu;"),
     ("START does not need the arm (the switch is never read)",
-     "id(gentle_start_armed) = id(gentle_charge_write_enable).state;", "id(gentle_start_armed) = true;"),
+     "id(gentle_start_armed) = id(gentle_charge_write_enable).state &&", "id(gentle_start_armed) = true &&"),
     ("charging is never measured as over (a hold waits for the bound even when the charge has ended)",
      "if (-id(ecco_battery_power).state >= 300.0f) {", "if (true) {"),
     # the S3 review finding (a restore already requested was written with no import test) and the durable owner cause it needs:
@@ -1969,6 +2182,35 @@ MUTANTS = [
      "} else if (id(tou_autoload_tries) >= 10) {", "} else if (id(tou_autoload_tries) >= 250) {"),
     ("A3: the auto-load stops at the first attempt whether or not it loaded",
      "            - lambda: 'id(tou_autoload_tries)++;'\n", "            - lambda: 'id(tou_autoload_tries)++; id(tou_autoload_state) = 1;'\n"),
+    # Phase 2 hardening: every new line of the stale-arm guard
+    ("stale arm: the START window check is dropped (a stale write enable is honoured)",
+     "(uint32_t) (millis() - id(gentle_arm_ms)) <= ${ecco_gentle_arm_window_ms}UL;", "true;"),
+    ("stale arm: the START compares with < instead of <= (an arm exactly at the window is refused)",
+     "(uint32_t) (millis() - id(gentle_arm_ms)) <= ${ecco_gentle_arm_window_ms}UL;", "(uint32_t) (millis() - id(gentle_arm_ms)) < ${ecco_gentle_arm_window_ms}UL;"),
+    ("stale arm: the START compares with >= the other way (only a stale arm is honoured)",
+     "(uint32_t) (millis() - id(gentle_arm_ms)) <= ${ecco_gentle_arm_window_ms}UL;", "(uint32_t) (millis() - id(gentle_arm_ms)) >= ${ecco_gentle_arm_window_ms}UL;"),
+    ("stale arm: the window constant is ten times longer",
+     '  ecco_gentle_arm_window_ms: "60000"', '  ecco_gentle_arm_window_ms: "600000"'),
+    ("stale arm: the window constant is ten times shorter",
+     '  ecco_gentle_arm_window_ms: "60000"', '  ecco_gentle_arm_window_ms: "6000"'),
+    ("stale arm: the turn_on_action is removed (the window never starts)",
+     "    turn_on_action:\n      - lambda: 'id(gentle_arm_ms) = millis();'\n", ""),
+    ("stale arm: the turn_on_action stamps only the first turn-on (a second turn-on does not restart the window)",
+     "      - lambda: 'id(gentle_arm_ms) = millis();'", "      - lambda: 'if (id(gentle_arm_ms) == 0) id(gentle_arm_ms) = millis();'"),
+    ("stale arm: the window counts from the Dump limits arm's stamp",
+     "(uint32_t) (millis() - id(gentle_arm_ms)) <= ${ecco_gentle_arm_window_ms}UL;", "(uint32_t) (millis() - id(dump_limits_arm_ms)) <= ${ecco_gentle_arm_window_ms}UL;"),
+    ("stale arm: the unsigned cast is dropped (the millis() wrap makes the difference negative and a stale arm is honoured)",
+     "(uint32_t) (millis() - id(gentle_arm_ms)) <= ${ecco_gentle_arm_window_ms}UL;", "(millis() - id(gentle_arm_ms)) <= ${ecco_gentle_arm_window_ms}UL;"),
+    ("stale arm: the expiry interval never turns the arm off",
+     "(uint32_t) (millis() - id(gentle_arm_ms)) > ${ecco_gentle_arm_window_ms}UL) {", "(uint32_t) (millis() - id(gentle_arm_ms)) > ${ecco_gentle_arm_window_ms}UL && false) {"),
+    ("stale arm: the expiry interval is removed",
+     "          if (id(gentle_charge_write_enable).state &&\n              (uint32_t) (millis() - id(gentle_arm_ms)) > ${ecco_gentle_arm_window_ms}UL) {\n            id(gentle_charge_write_enable).turn_off();\n          }\n", ""),
+    ("stale arm: the expiry interval turns the arm off AT the window (>= instead of >), where START still accepts it",
+     "(uint32_t) (millis() - id(gentle_arm_ms)) > ${ecco_gentle_arm_window_ms}UL) {", "(uint32_t) (millis() - id(gentle_arm_ms)) >= ${ecco_gentle_arm_window_ms}UL) {"),
+    ("stale arm: the expiry interval has no unsigned cast (a wrapped clock turns a fresh arm off or leaves a stale one on)",
+     "(uint32_t) (millis() - id(gentle_arm_ms)) > ${ecco_gentle_arm_window_ms}UL) {", "(millis() - id(gentle_arm_ms)) > ${ecco_gentle_arm_window_ms}UL) {"),
+    ("stale arm: the START no longer clears the write enable (one arm authorises several presses)",
+     "<= ${ecco_gentle_arm_window_ms}UL;\n          id(gentle_charge_write_enable).turn_off();\n", "<= ${ecco_gentle_arm_window_ms}UL;\n"),
 ]
 for desc, old, new in MUTANTS:
     if FW_TEXT.count(old) != 1:

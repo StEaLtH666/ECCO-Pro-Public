@@ -123,6 +123,13 @@ class GentleSim(ds.Sim):
         self.D = GentleDurable(self)
         self.api_actions = {a["action"]: a for a in firmware.get("api", {}).get("actions", [])}
         self.buttons = {b["id"]: b for b in firmware.get("button", []) if b.get("id")}
+        self.switches = {s["id"]: s for s in firmware.get("switch", []) if s.get("id")}
+
+    def turn_on_switch(self, name):
+        """What ESPHome does when a template switch is turned ON from outside (the Home Assistant service, a dashboard tap): the state becomes ON and the switch's own
+        turn_on_action runs, on EVERY turn-on (also when it is already ON). The Gentle START arm stamps the start of its time window in that action."""
+        self.ent(name).set(True)
+        self.run_actions(self.switches[name].get("turn_on_action") or [])
 
     def ent(self, name):
         if name not in self.entities:
