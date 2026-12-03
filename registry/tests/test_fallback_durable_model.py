@@ -1605,9 +1605,12 @@ check("the witness tag's preference key is UNCHANGED by the promotion (same exac
 _magics = [fp.PROFILE_MAGIC, fp.FAILBACK_MAGIC, 0x45434356, 0x4543534A, fd.PROVISION_MAGIC]
 check("the FBW magic 'ECFW' 0x45434657 enters the distinctness check: the five durable magics (ECFP, ECFB, ECCV, ECSJ, ECFW) are "
       "pairwise distinct", fd.PROVISION_MAGIC == 0x45434657 and len(set(_magics)) == 5)
-_EXISTING15 = [v for k, v in _all_tags.items() if not k.startswith(("ecco_fallback_durable_model.h:", "ecco_fallback_profile.h:"))]
+# gcl1: ecco_gentle_charge.h (Gentle Smart Charging, three NEW tags) was added by a LATER chain entry than fbb0 and the chain this suite reads is the live one, so, like the
+# FB model header, it is a LATER header here: its tags are not "existing as of fbb0" and the live chain's declared tags (which now include gcl1's) must equal the tags
+# the later headers declare. The key-collision proof over every header stays in the check just above and in test_fallback_nvs_keyhash.py.
+_EXISTING15 = [v for k, v in _all_tags.items() if not k.startswith(("ecco_fallback_durable_model.h:", "ecco_fallback_profile.h:", "ecco_gentle_charge.h:"))]
 _FBA15 = (fp.FALLBACK_PROFILE_TAG, fp.FAILBACK_STATE_TAG)
-_LATER15 = {"ecco_fallback_durable_model.h": MODEL_H}
+_LATER15 = {"ecco_fallback_durable_model.h": MODEL_H, "ecco_gentle_charge.h": (INCLUDE_DIR / "ecco_gentle_charge.h").read_text(encoding="utf-8")}
 check("the tag accounting accepts the real later header (no problem), and REJECTS a wrong tag string, a missing declaration and a "
       "tag that collides with an existing one (negative controls)",
       ti.check_later_headers(_LATER15, C15.declared_tags(), C15.declared_promoted_tags(), _EXISTING15, fp.PROSPECTIVE_TAGS, _FBA15,

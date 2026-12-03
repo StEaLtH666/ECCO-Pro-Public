@@ -116,8 +116,10 @@ check("script fallback_profile_invalidate exists, mode single", inv is not None 
 check("the INVALIDATE script is ONE lambda (no dispatch, no wait, no second action)",
       inv is not None and len(inv["then"]) == 1 and list(inv["then"][0]) == ["lambda"])
 acts = fw["api"]["actions"]
-check("api actions: free_power_recovery_execute first, then ha_supervision_heartbeat, then fallback_profile_execute",
-      [a["action"] for a in acts] == ["free_power_recovery_execute", "ha_supervision_heartbeat", "fallback_profile_execute"])
+# gcl1 (Gentle Smart Charging, S3): ONE API action is appended AFTER these three, gentle_charge_set_plan (it writes nothing; registry/tests/_gcl1_scope.py). The
+# order of the three FB actions is unchanged and still pinned.
+check("api actions: free_power_recovery_execute first, then ha_supervision_heartbeat, then fallback_profile_execute (gcl1 appends gentle_charge_set_plan last)",
+      [a["action"] for a in acts] == ["free_power_recovery_execute", "ha_supervision_heartbeat", "fallback_profile_execute", "gentle_charge_set_plan"])
 fpe = acts[2]
 check("fallback_profile_execute(action, target_id, confirmation) are three strings",
       fpe["variables"] == {"action": "string", "target_id": "string", "confirmation": "string"})
