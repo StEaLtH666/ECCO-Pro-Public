@@ -1474,8 +1474,11 @@ def main() -> int:
     check("FB-B3: the reserved entity-id tokens live only in the five declared HA files (dashboard, status / actions / system-health packages)",
           banned_holders == sorted([dash_rel, STATUS_PKG, ACTIONS_PKG, HEALTH_PKG]), str(banned_holders))
     packages_calling_esphome = sorted(rel for rel, text in holders.items() if rel.startswith("home-assistant/packages/") and re.search(r"\besphome\.", text))
-    check("FB-B3: exactly two packages call an esphome action: the supervision heartbeat (unchanged) and the operator actions package",
-          packages_calling_esphome == sorted([HB_PKG, ACTIONS_PKG]), str(packages_calling_esphome))
+    GENTLE_PKG = "home-assistant/packages/ecco_gentle_charge.yaml"   # gha1: the Gentle charge package's ONE esphome call is the plan action; it carries no fallback logic
+    check("FB-B3: exactly three packages call an esphome action: the supervision heartbeat (unchanged), the operator actions package and (gha1) the Gentle charge package, "
+          "which carries no fallback token",
+          packages_calling_esphome == sorted([HB_PKG, ACTIONS_PKG, GENTLE_PKG])
+          and not re.search(r"fallback_profile|ecco_fallback|failback_shadow", holders[GENTLE_PKG], re.I), str(packages_calling_esphome))
     hb_private = _pub0.private_view(HB_PKG, holders[HB_PKG])   # PUB0: the pin is the private package's
     check("FB-B3: the supervision heartbeat package is byte-identical to main and carries no fallback logic",
           ha3.sha(hb_private) == HEARTBEAT_PKG_SHA256 and not re.search(r"fallback_profile|ecco_fallback|failback_shadow|fallback_profile_execute", holders[HB_PKG], re.I), ha3.sha(hb_private))

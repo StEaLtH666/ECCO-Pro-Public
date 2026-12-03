@@ -1012,11 +1012,14 @@ check("acs0 declares exactly the manifest as chain-pinned, exactly the three ame
       and not E.tags_declared and not E.tags_promoted)
 # PEX: undoing acs0 exactly gives each amended suite as of fsw1, in which nothing of the amendment exists (sha256-checked steps)
 _pre = {rel: _pex.as_of(rel, "fsw1", _pex.read(rel)) for rel in sorted(FROZEN_SUITES)}   # PEX: frozen reverters
-check("undone exactly, each amended suite is its fsw1 state with no trace of acs0, and re-applying acs0's pairs gives the live file",
+# PEX: each amended suite as of acs0 itself (a later entry may amend it again: gha1 edits the FB-B3 holder list of the recovery dashboard suite)
+_acs0_era = {rel: _pex.as_of(rel, "acs0", _pex.read(rel)) for rel in sorted(FROZEN_SUITES)}
+check("undone exactly, each amended suite is its fsw1 state with no trace of acs0, and re-applying acs0's pairs gives the suite as of acs0 "
+      "(a later entry's own edit undone exactly, never compared with the live file)",
       all("acs0" not in t and "ecco_tou_target_soc_edit" not in t for t in _pre.values())
-      and F.add_acs0_suite_ps(_pre["registry/tests/test_fallback_profile_schema.py"]) == _pex.read("registry/tests/test_fallback_profile_schema.py")   # PEX
-      and F.add_acs0_suite_rd(_pre["registry/tests/test_fallback_recovery_dashboard.py"]) == _pex.read("registry/tests/test_fallback_recovery_dashboard.py")   # PEX
-      and F.add_acs0_suite_ss(_pre["registry/tests/test_fallback_save_scope.py"]) == _pex.read("registry/tests/test_fallback_save_scope.py"))   # PEX
+      and F.add_acs0_suite_ps(_pre["registry/tests/test_fallback_profile_schema.py"]) == _acs0_era["registry/tests/test_fallback_profile_schema.py"]
+      and F.add_acs0_suite_rd(_pre["registry/tests/test_fallback_recovery_dashboard.py"]) == _acs0_era["registry/tests/test_fallback_recovery_dashboard.py"]
+      and F.add_acs0_suite_ss(_pre["registry/tests/test_fallback_save_scope.py"]) == _acs0_era["registry/tests/test_fallback_save_scope.py"])
 check("acs0 declares the files it adds and each exists (the package first)", E.added_files == F.ADDED_FILES
       and PKG_REL in F.ADDED_FILES and all((ROOT / f).is_file() for f in E.added_files))
 # PEX: acs0's own fingerprint and its hash link to fsw1
