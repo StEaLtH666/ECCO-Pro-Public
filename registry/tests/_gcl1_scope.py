@@ -13,7 +13,7 @@ gentle_charge_restore, each one FC16 of ONE word at register 230; START writes n
 firmware/include/ecco_gentle_charge.h (ecco_gentle::), whose Python mirror is registry/gentle_charge_model.py. The edits fall in four groups:
 
   new items    the Gentle globals (RAM only), two request numbers (staging, restore_value), two switches (write enable and recovery arm, both
-               restore_mode ALWAYS_OFF), six binary sensors, three text sensors, eight sensors, four buttons, the API action
+               restore_mode ALWAYS_OFF; the write enable is also time-bound: ecco_gentle_arm_window_ms, 60 s, expired by the existing 5 s interval), six binary sensors, three text sensors, eight sensors, four buttons, the API action
                gentle_charge_set_plan (it writes nothing: it stores a plan the core accepted), the scripts (note, start, apply, tick, request
                end, restore, clear marker, force restore, accept) and ONE 15 s watchdog interval; the boot recovery block inside the existing
                on_boot lambda (load only, fail closed, an open lease is never resumed); the esphome.includes entry for the new header
@@ -41,10 +41,16 @@ FIRMWARE_REL = "firmware/ecco_clock_dongle_stage3_4_free_power.yaml"
 # sha256 (LF) of the firmware YAML at BASE_COMMIT (= the chain's fcp2 checkpoint): what pre_gcl1_firmware() must reproduce.
 BASE_FW_SHA = "9cb4bd6c4f4d2dc9a95af8a7a4af2fa770c582d62a7545649dff0895ffef9b8d"
 # sha256 (LF) of the firmware YAML after gcl1 (the chain checkpoint).
-NEW_FW_SHA = "0deb6361b62d2083e91488fd9c456746ba39f2d8d12404f46da8d65f6e5f1439"
+NEW_FW_SHA = "e31735fa3c8170e80cdf0752c5dbe0908f725912466309ab8a17d582806b6f2c"
 
 # esphome.includes entry added (appended, in order).
 INCLUDE_ENTRY = "include/ecco_gentle_charge.h"
+
+# The ONE substitution gcl1 adds (key -> EXACT value; added by the stale-arm guard of Phase 2): how long, in ms, the Gentle Charge Write Enable
+# stays valid for ONE START (the Dump limits arm's own 60 s window, same shape).
+SUBSTITUTIONS = {
+    "ecco_gentle_arm_window_ms": "60000",
+}
 
 ADDED_FILES = frozenset({
     "firmware/include/ecco_gentle_charge.h",
@@ -87,10 +93,23 @@ class Edit:
     after: str
 
 
-# 40 exact (before, after) pairs, in firmware order. Every `before` is unique in the base text and every `after` is unique in the
+# 42 exact (before, after) pairs, in firmware order. Every `before` is unique in the base text and every `after` is unique in the
 # new text (each carries enough unchanged context lines to be).
 EDITS = (
-    Edit(1, 'hunk 1: base lines 466-466: - include/ecco_rtc_policy.h',
+    Edit(1, 'hunk 1: base lines 260-260: ecco_dump_limits_arm_window_ms: "60000"',
+         _blk(r"""
+  ecco_dump_limits_arm_window_ms: "60000"
+  # fcp2 (SG-14 / SG-42): the bound past which an inverter transaction lock (the
+"""),
+         _blk(r"""
+  ecco_dump_limits_arm_window_ms: "60000"
+  # Gentle Smart Charging: how long, in ms, the "Gentle Charge Write Enable" arm stays valid for ONE START GENTLE CHARGE press (it turns
+  # itself off after that press or after this window, so a stale arm - Home Assistant or Wi-Fi lost between the arm and the press - never
+  # lingers). Same shape as the Dump limits arm above.
+  ecco_gentle_arm_window_ms: "60000"
+  # fcp2 (SG-14 / SG-42): the bound past which an inverter transaction lock (the
+""")),
+    Edit(2, 'hunk 2: base lines 466-466: - include/ecco_rtc_policy.h',
          _blk(r"""
     - include/ecco_rtc_policy.h
 """),
@@ -98,7 +117,7 @@ EDITS = (
     - include/ecco_rtc_policy.h
     - include/ecco_gentle_charge.h
 """)),
-    Edit(2, 'hunk 2: base lines 956-957: }',
+    Edit(3, 'hunk 3: base lines 956-957: }',
          _blk(r"""
           }
           // SG-06: unreadable = UNKNOWN, wrong size = malformed - see the
@@ -188,7 +207,7 @@ EDITS = (
 
           // SG-06: unreadable = UNKNOWN, wrong size = malformed - see the
 """)),
-    Edit(3, 'hunk 3: base lines 1663-1663: id: fallback_profile_save',
+    Edit(4, 'hunk 4: base lines 1663-1663: id: fallback_profile_save',
          _blk(r"""
                   id: fallback_profile_save
 """),
@@ -250,7 +269,7 @@ EDITS = (
             id(gentle_plan_request) = p.request_a;
             id(gentle_plan_import_w) = p.import_ceiling_w;
 """)),
-    Edit(4, 'hunk 4: base lines 5283-5286: restore_value: no',
+    Edit(5, 'hunk 5: base lines 5283-5286: restore_value: no',
          _blk(r"""
     restore_value: no
     initial_value: '0'
@@ -349,6 +368,12 @@ number:
     type: bool
     restore_value: no
     initial_value: 'false'
+  # millis() when the START write enable was last turned ON (its turn_on_action). START honours the arm only within
+  # ecco_gentle_arm_window_ms of it (same shape as dump_limits_arm_ms). RAM only.
+  - id: gentle_arm_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
   - id: gentle_force_bypass
     type: bool
     restore_value: no
@@ -582,7 +607,7 @@ number:
 
 number:
 """)),
-    Edit(5, 'hunk 5: base lines 5321-5324: unit_of_measurement: "W"',
+    Edit(6, 'hunk 6: base lines 5321-5324: unit_of_measurement: "W"',
          _blk(r"""
     unit_of_measurement: "W"
     icon: "mdi:flash"
@@ -622,7 +647,7 @@ number:
 
   # Manual Dump-to-Grid V1 controls. Staging only - these values are never
 """)),
-    Edit(6, 'hunk 6: base lines 5909-5910: # Gentle Smart Charging: the arm for STARTING a lease. Writes nothing ',
+    Edit(7, 'hunk 7: base lines 5909-5910: # Gentle Smart Charging: the arm for STARTING a lease. Writes nothing ',
          _blk(r"""
 
   # fcp2 (SG-36): the deliberate override for the gated "Restart" button - one
@@ -630,13 +655,18 @@ number:
          _blk(r"""
 
   # Gentle Smart Charging: the arm for STARTING a lease. Writes nothing by itself and is turned off by the START (success or
-  # rejection). restore_mode ALWAYS_OFF: never armed after a reboot.
+  # rejection). restore_mode ALWAYS_OFF: never armed after a reboot. It is also TIME-BOUND (same shape as the Dump limits arm above):
+  # valid for ONE START within ecco_gentle_arm_window_ms of being turned on, and turned off by the 5 s interval once that window has
+  # passed, so a write enable left on by a Home Assistant or Wi-Fi failure (or a lost START press) can never authorise a later START.
+  # turn_on_action only stamps the time the window counts from (a second turn-on restarts it).
   - platform: template
     name: "Gentle Charge Write Enable"
     id: gentle_charge_write_enable
     optimistic: true
     restore_mode: ALWAYS_OFF
     icon: "mdi:shield-key-outline"
+    turn_on_action:
+      - lambda: 'id(gentle_arm_ms) = millis();'
 
   # Gentle Smart Charging: the arm of the two operator recovery actions (Accept Current State / Force Restore Original). One
   # attempt per arm: every recovery press turns it off again. restore_mode ALWAYS_OFF.
@@ -649,7 +679,7 @@ number:
 
   # fcp2 (SG-36): the deliberate override for the gated "Restart" button - one
 """)),
-    Edit(7, 'hunk 7: base lines 6281-6282: # Gentle Smart Charging (gentle_charge) flags. Read-only mirrors of th',
+    Edit(8, 'hunk 8: base lines 6281-6282: # Gentle Smart Charging (gentle_charge) flags. Read-only mirrors of th',
          _blk(r"""
 
 text_sensor:
@@ -719,7 +749,7 @@ text_sensor:
 
 text_sensor:
 """)),
-    Edit(8, 'hunk 8: base lines 6488-6489: icon: "mdi:restart-alert"',
+    Edit(9, 'hunk 9: base lines 6488-6489: icon: "mdi:restart-alert"',
          _blk(r"""
     icon: "mdi:restart-alert"
 
@@ -799,7 +829,7 @@ text_sensor:
       return std::string(b);
 
 """)),
-    Edit(9, 'hunk 9: base lines 7366-7366: return (float) id(free_power_recovery_accept_successes);',
+    Edit(10, 'hunk 10: base lines 7366-7366: return (float) id(free_power_recovery_accept_successes);',
          _blk(r"""
       return (float) id(free_power_recovery_accept_successes);
 """),
@@ -886,7 +916,7 @@ text_sensor:
       if (!id(gentle_snapshot_valid)) return NAN;
       return (float) id(gentle_import_ceiling_w);
 """)),
-    Edit(10, 'hunk 10: base lines 8852-8853: !id(free_power_recovery_metadata_corrupt) &&',
+    Edit(11, 'hunk 11: base lines 8852-8853: !id(free_power_recovery_metadata_corrupt) &&',
          _blk(r"""
                 !id(free_power_recovery_metadata_corrupt) &&
                 id(configuration_online).state &&
@@ -899,7 +929,7 @@ text_sensor:
                 !id(gentle_operation_in_progress) &&
                 id(configuration_online).state &&
 """)),
-    Edit(11, 'hunk 11: base lines 13724-13725: !id(inverter_modbus)->tx_blocked() &&',
+    Edit(12, 'hunk 12: base lines 13724-13725: !id(inverter_modbus)->tx_blocked() &&',
          _blk(r"""
                 !id(inverter_modbus)->tx_blocked() &&
                 valid_hhmm(start) &&
@@ -913,7 +943,7 @@ text_sensor:
                 !id(gentle_recovery_metadata_corrupt) &&
                 valid_hhmm(start) &&
 """)),
-    Edit(12, 'hunk 12: base lines 14102-14121: - if:',
+    Edit(13, 'hunk 13: base lines 14102-14121: - if:',
          _blk(r"""
                   - if:
                       condition:
@@ -962,7 +992,7 @@ text_sensor:
                 }
                 else if (!id(manual_config_raw_cache_valid)) {
 """)),
-    Edit(13, 'hunk 13: base lines 14206-14215: !id(dump_operation_in_progress) &&',
+    Edit(14, 'hunk 14: base lines 14206-14215: !id(dump_operation_in_progress) &&',
          _blk(r"""
                      !id(dump_operation_in_progress) &&
                      !id(dump_recovery_metadata_corrupt) &&
@@ -992,7 +1022,7 @@ text_sensor:
             - lambda: |-
                 int start = (int) lroundf(id(manual_slot2_start_hhmm).state);
 """)),
-    Edit(14, 'hunk 14: base lines 14516-14538: ESP_LOGE("manual_config", "Slot 2 verification read got a non-standard',
+    Edit(15, 'hunk 15: base lines 14516-14538: ESP_LOGE("manual_config", "Slot 2 verification read got a non-standard',
          _blk(r"""
                               ESP_LOGE("manual_config", "Slot 2 verification read got a non-standard reply (on_custom_response)");
                   - delay: 900ms
@@ -1047,7 +1077,7 @@ text_sensor:
                 else if (!id(manual_config_raw_cache_valid)) id(manual_config_last_result).publish_state("REJECTED - no fresh configuration raw cache; refresh configuration first");
                 else if (!id(configuration_online).state) id(manual_config_last_result).publish_state("REJECTED - inverter configuration is offline");
 """)),
-    Edit(15, 'hunk 15: base lines 14596-14605: !id(dump_operation_in_progress) &&',
+    Edit(16, 'hunk 16: base lines 14596-14605: !id(dump_operation_in_progress) &&',
          _blk(r"""
                      !id(dump_operation_in_progress) &&
                      !id(dump_recovery_metadata_corrupt) &&
@@ -1077,7 +1107,7 @@ text_sensor:
             - lambda: |-
                 int start = (int) lroundf(id(manual_slot3_start_hhmm).state);
 """)),
-    Edit(16, 'hunk 16: base lines 14906-14928: ESP_LOGE("manual_config", "Slot 3 verification read got a non-standard',
+    Edit(17, 'hunk 17: base lines 14906-14928: ESP_LOGE("manual_config", "Slot 3 verification read got a non-standard',
          _blk(r"""
                               ESP_LOGE("manual_config", "Slot 3 verification read got a non-standard reply (on_custom_response)");
                   - delay: 900ms
@@ -1132,7 +1162,7 @@ text_sensor:
                 else if (!id(manual_config_raw_cache_valid)) id(manual_config_last_result).publish_state("REJECTED - no fresh configuration raw cache; refresh configuration first");
                 else if (!id(configuration_online).state) id(manual_config_last_result).publish_state("REJECTED - inverter configuration is offline");
 """)),
-    Edit(17, 'hunk 17: base lines 14986-14995: !id(dump_operation_in_progress) &&',
+    Edit(18, 'hunk 18: base lines 14986-14995: !id(dump_operation_in_progress) &&',
          _blk(r"""
                      !id(dump_operation_in_progress) &&
                      !id(dump_recovery_metadata_corrupt) &&
@@ -1162,7 +1192,7 @@ text_sensor:
             - lambda: |-
                 int start = (int) lroundf(id(manual_slot4_start_hhmm).state);
 """)),
-    Edit(18, 'hunk 18: base lines 15296-15318: ESP_LOGE("manual_config", "Slot 4 verification read got a non-standard',
+    Edit(19, 'hunk 19: base lines 15296-15318: ESP_LOGE("manual_config", "Slot 4 verification read got a non-standard',
          _blk(r"""
                               ESP_LOGE("manual_config", "Slot 4 verification read got a non-standard reply (on_custom_response)");
                   - delay: 900ms
@@ -1217,7 +1247,7 @@ text_sensor:
                 else if (!id(manual_config_raw_cache_valid)) id(manual_config_last_result).publish_state("REJECTED - no fresh configuration raw cache; refresh configuration first");
                 else if (!id(configuration_online).state) id(manual_config_last_result).publish_state("REJECTED - inverter configuration is offline");
 """)),
-    Edit(19, 'hunk 19: base lines 15376-15385: !id(dump_operation_in_progress) &&',
+    Edit(20, 'hunk 20: base lines 15376-15385: !id(dump_operation_in_progress) &&',
          _blk(r"""
                      !id(dump_operation_in_progress) &&
                      !id(dump_recovery_metadata_corrupt) &&
@@ -1247,7 +1277,7 @@ text_sensor:
             - lambda: |-
                 int start = (int) lroundf(id(manual_slot5_start_hhmm).state);
 """)),
-    Edit(20, 'hunk 20: base lines 15686-15708: ESP_LOGE("manual_config", "Slot 5 verification read got a non-standard',
+    Edit(21, 'hunk 21: base lines 15686-15708: ESP_LOGE("manual_config", "Slot 5 verification read got a non-standard',
          _blk(r"""
                               ESP_LOGE("manual_config", "Slot 5 verification read got a non-standard reply (on_custom_response)");
                   - delay: 900ms
@@ -1302,7 +1332,7 @@ text_sensor:
                 else if (!id(manual_config_raw_cache_valid)) id(manual_config_last_result).publish_state("REJECTED - no fresh configuration raw cache; refresh configuration first");
                 else if (!id(configuration_online).state) id(manual_config_last_result).publish_state("REJECTED - inverter configuration is offline");
 """)),
-    Edit(21, 'hunk 21: base lines 15766-15775: !id(dump_operation_in_progress) &&',
+    Edit(22, 'hunk 22: base lines 15766-15775: !id(dump_operation_in_progress) &&',
          _blk(r"""
                      !id(dump_operation_in_progress) &&
                      !id(dump_recovery_metadata_corrupt) &&
@@ -1332,7 +1362,7 @@ text_sensor:
             - lambda: |-
                 int start = (int) lroundf(id(manual_slot6_start_hhmm).state);
 """)),
-    Edit(22, 'hunk 22: base lines 16103-16125: ESP_LOGE("manual_config", "Slot 6 verification read got a non-standard',
+    Edit(23, 'hunk 23: base lines 16103-16125: ESP_LOGE("manual_config", "Slot 6 verification read got a non-standard',
          _blk(r"""
                               ESP_LOGE("manual_config", "Slot 6 verification read got a non-standard reply (on_custom_response)");
                   - delay: 900ms
@@ -1387,7 +1417,7 @@ text_sensor:
                 else if (!id(manual_config_raw_cache_valid)) id(manual_config_last_result).publish_state("REJECTED - no fresh configuration raw cache; refresh configuration first");
                 else if (!id(configuration_online).state) id(manual_config_last_result).publish_state("REJECTED - inverter configuration is offline");
 """)),
-    Edit(23, 'hunk 23: base lines 17041-17042: !id(dump_snapshot_valid) &&',
+    Edit(24, 'hunk 24: base lines 17041-17042: !id(dump_snapshot_valid) &&',
          _blk(r"""
                 !id(dump_snapshot_valid) &&
                 // Bus quiescence gate: refuse to start a fresh transaction
@@ -1399,7 +1429,7 @@ text_sensor:
                 !id(gentle_operation_in_progress) &&
                 // Bus quiescence gate: refuse to start a fresh transaction
 """)),
-    Edit(24, 'hunk 24: base lines 18053-18055: !id(dump_snapshot_valid) &&',
+    Edit(25, 'hunk 25: base lines 18053-18055: !id(dump_snapshot_valid) &&',
          _blk(r"""
                 !id(dump_snapshot_valid) &&
                 !id(dump_operation_in_progress) &&
@@ -1413,7 +1443,7 @@ text_sensor:
                 !id(gentle_operation_in_progress) &&
                 !id(manual_write_in_progress) &&
 """)),
-    Edit(25, 'hunk 25: base lines 18071-18072: !id(dump_recovery_metadata_corrupt) &&',
+    Edit(26, 'hunk 26: base lines 18071-18072: !id(dump_recovery_metadata_corrupt) &&',
          _blk(r"""
                 !id(dump_recovery_metadata_corrupt) &&
                 id(configuration_online).state &&
@@ -1423,7 +1453,7 @@ text_sensor:
                 !id(gentle_recovery_metadata_corrupt) &&
                 id(configuration_online).state &&
 """)),
-    Edit(26, 'hunk 26: base lines 20647-20647: r = "a Dump to Grid transaction is in progress";',
+    Edit(27, 'hunk 27: base lines 20647-20647: r = "a Dump to Grid transaction is in progress";',
          _blk(r"""
             r = "a Dump to Grid transaction is in progress";
 """),
@@ -1432,7 +1462,7 @@ text_sensor:
           } else if (id(gentle_operation_in_progress)) {
             r = "a Gentle Charge transaction is in progress";
 """)),
-    Edit(27, 'hunk 27: base lines 20668-20668: r = "a Free Power recovery decision is outstanding";',
+    Edit(28, 'hunk 28: base lines 20668-20668: r = "a Free Power recovery decision is outstanding";',
          _blk(r"""
               r = "a Free Power recovery decision is outstanding";
 """),
@@ -1443,7 +1473,7 @@ text_sensor:
             } else if (id(gentle_operator_needed) || id(gentle_recovery_metadata_corrupt)) {
               r = "a Gentle Charge recovery decision is outstanding";
 """)),
-    Edit(28, 'hunk 28: base lines 20733-20733: id(free_power_snapshot_valid) || id(free_power_marker_state) != ecco_d',
+    Edit(29, 'hunk 29: base lines 20733-20733: id(free_power_snapshot_valid) || id(free_power_marker_state) != ecco_d',
          _blk(r"""
                      id(free_power_snapshot_valid) || id(free_power_marker_state) != ecco_durable::MARKER_CLEAR ||
 """),
@@ -1451,7 +1481,7 @@ text_sensor:
                      id(free_power_snapshot_valid) || id(free_power_marker_state) != ecco_durable::MARKER_CLEAR ||
                      id(gentle_snapshot_valid) || id(gentle_marker_state) != ecco_durable::MARKER_CLEAR ||
 """)),
-    Edit(29, 'hunk 29: base lines 21257-21259: id(dump_operation_in_progress) = false;',
+    Edit(30, 'hunk 30: base lines 21257-21259: id(dump_operation_in_progress) = false;',
          _blk(r"""
                 id(dump_operation_in_progress) = false;
                 id(manual_write_in_progress) = false;
@@ -1482,11 +1512,15 @@ text_sensor:
           id(gentle_charge_last_reason_text).publish_state(t);
           ESP_LOGI("gentle_charge", "%s", t.c_str());
 
+  # START GENTLE CHARGE. The arm is the write enable AND its time window: the switch must be on and must have been turned on no more than
+  # ecco_gentle_arm_window_ms ago (the Dump limits arm's own check: (uint32_t) (millis() - stamp) <= window, wrap-safe). The switch is cleared
+  # first, whatever the outcome, so one arm authorises one START; a START past the window is refused through the same not-armed path.
   - id: gentle_charge_start
     mode: single
     then:
       - lambda: |-
-          id(gentle_start_armed) = id(gentle_charge_write_enable).state;
+          id(gentle_start_armed) = id(gentle_charge_write_enable).state &&
+                                   (uint32_t) (millis() - id(gentle_arm_ms)) <= ${ecco_gentle_arm_window_ms}UL;
           id(gentle_charge_write_enable).turn_off();
       - if:
           condition:
@@ -2734,7 +2768,7 @@ text_sensor:
       - lambda: 'id(gentle_charge_recovery_arm).turn_off();'
 
 """)),
-    Edit(30, 'hunk 30: base lines 23051-23051: id(free_power_operation_in_progress) || id(dump_active_persisted) ||',
+    Edit(31, 'hunk 31: base lines 23051-23051: id(free_power_operation_in_progress) || id(dump_active_persisted) ||',
          _blk(r"""
                                     id(free_power_operation_in_progress) || id(dump_active_persisted) ||
 """),
@@ -2742,7 +2776,7 @@ text_sensor:
                                     id(free_power_operation_in_progress) || id(dump_active_persisted) ||
                                     id(gentle_active_persisted) || id(gentle_restore_requested) || id(gentle_operation_in_progress) ||
 """)),
-    Edit(31, 'hunk 31: base lines 23395-23401: condition:',
+    Edit(32, 'hunk 32: base lines 23395-23401: condition:',
          _blk(r"""
           condition:
             lambda: |-
@@ -2762,7 +2796,7 @@ text_sensor:
             - script.execute:
                 id: apply_manual_slot1
 """)),
-    Edit(32, 'hunk 32: base lines 23483-23489: condition:',
+    Edit(33, 'hunk 33: base lines 23483-23489: condition:',
          _blk(r"""
           condition:
             lambda: |-
@@ -2782,7 +2816,7 @@ text_sensor:
             - script.execute:
                 id: apply_manual_slot2
 """)),
-    Edit(33, 'hunk 33: base lines 23570-23576: condition:',
+    Edit(34, 'hunk 34: base lines 23570-23576: condition:',
          _blk(r"""
           condition:
             lambda: |-
@@ -2802,7 +2836,7 @@ text_sensor:
             - script.execute:
                 id: apply_manual_slot3
 """)),
-    Edit(34, 'hunk 34: base lines 23657-23663: condition:',
+    Edit(35, 'hunk 35: base lines 23657-23663: condition:',
          _blk(r"""
           condition:
             lambda: |-
@@ -2822,7 +2856,7 @@ text_sensor:
             - script.execute:
                 id: apply_manual_slot4
 """)),
-    Edit(35, 'hunk 35: base lines 23744-23750: condition:',
+    Edit(36, 'hunk 36: base lines 23744-23750: condition:',
          _blk(r"""
           condition:
             lambda: |-
@@ -2842,7 +2876,7 @@ text_sensor:
             - script.execute:
                 id: apply_manual_slot5
 """)),
-    Edit(36, 'hunk 36: base lines 23831-23837: condition:',
+    Edit(37, 'hunk 37: base lines 23831-23837: condition:',
          _blk(r"""
           condition:
             lambda: |-
@@ -2862,7 +2896,7 @@ text_sensor:
             - script.execute:
                 id: apply_manual_slot6
 """)),
-    Edit(37, 'hunk 37: base lines 23970-23976: condition:',
+    Edit(38, 'hunk 38: base lines 23970-23976: condition:',
          _blk(r"""
           condition:
             lambda: |-
@@ -2882,7 +2916,7 @@ text_sensor:
             - script.execute:
                 id: apply_reg244_settings
 """)),
-    Edit(38, 'hunk 38: base lines 24034-24035: - platform: template',
+    Edit(39, 'hunk 39: base lines 24034-24035: - platform: template',
          _blk(r"""
 
   # Fallback Profile REVIEW (FB-B1): read-only "Review Current Configuration".
@@ -2927,7 +2961,23 @@ text_sensor:
 
   # Fallback Profile REVIEW (FB-B1): read-only "Review Current Configuration".
 """)),
-    Edit(39, 'hunk 39: base lines 24066-24066: id(free_power_operation_in_progress) || id(reg244_apply_in_progress) |',
+    Edit(40, 'hunk 40: base lines 24055-24055: }',
+         _blk(r"""
+            id(dump_limits_arm).turn_off();
+          }
+          // fcp2 (SG-36): the restart override arm also expires after 60 s.
+"""),
+         _blk(r"""
+            id(dump_limits_arm).turn_off();
+          }
+          // Gentle Smart Charging: the START write enable expires the same way (a stale arm never lingers; writes nothing to the inverter).
+          if (id(gentle_charge_write_enable).state &&
+              (uint32_t) (millis() - id(gentle_arm_ms)) > ${ecco_gentle_arm_window_ms}UL) {
+            id(gentle_charge_write_enable).turn_off();
+          }
+          // fcp2 (SG-36): the restart override arm also expires after 60 s.
+""")),
+    Edit(41, 'hunk 41: base lines 24066-24066: id(free_power_operation_in_progress) || id(reg244_apply_in_progress) |',
          _blk(r"""
                       id(free_power_operation_in_progress) || id(reg244_apply_in_progress);
 """),
@@ -2935,7 +2985,7 @@ text_sensor:
                       id(free_power_operation_in_progress) || id(reg244_apply_in_progress) ||
                       id(gentle_operation_in_progress);
 """)),
-    Edit(40, 'hunk 40: base lines 25586-25587: # Gentle Smart Charging (gentle_charge) watchdog: every 15 s one decis',
+    Edit(42, 'hunk 42: base lines 25586-25587: # Gentle Smart Charging (gentle_charge) watchdog: every 15 s one decis',
          _blk(r"""
 
   # Manual TOU Phase 1 (2026-09-29): Manual TOU staging invalidation on
@@ -2983,7 +3033,7 @@ text_sensor:
   # Manual TOU Phase 1 (2026-09-29): Manual TOU staging invalidation on
 """)),
 )
-assert len(EDITS) == 40 and [e.n for e in EDITS] == list(range(1, 40 + 1))
+assert len(EDITS) == 42 and [e.n for e in EDITS] == list(range(1, 42 + 1))
 
 
 def _swap(text: str, find: str, put: str, what: str, state: str) -> str:

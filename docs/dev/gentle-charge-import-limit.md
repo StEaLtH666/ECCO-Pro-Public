@@ -27,5 +27,5 @@ To move towards the verified capacity (for example 15 kW) change ONLY these cons
 
 ## Owed before the limit is relied on
 
-- A read-only live check of the external CT current channel (which of the two frames is the import phase, its sign and its calibration) before the amps form is trusted; until then it can only ADD protection (a missing, negative or implausible current changes nothing).
+- DONE 3 Dec 2026 (read-only live check, nothing written): the external CT current frames of this single-phase site are on L1 with import positive, and they under-read the CT power channel by about 8 to 16 percent. So the amps form is NOT treated as a calibrated or independently validated current limit: the estimate used is max(CT power, current x lowest plausible voltage), the CT power channel stays the authority, and the amps form can only ADD protection (a missing, negative, implausible or lower current changes nothing). A clamp-meter reading on the incoming tail during a night's charge would settle which channel is truthful and is wanted before any raise above 11 kW (not before the 11 kW commissioning).
 - The electrical verification of the 63 A supply and the grid voltage range at the site (owner).
