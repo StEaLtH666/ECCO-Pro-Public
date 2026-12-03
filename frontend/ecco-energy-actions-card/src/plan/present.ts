@@ -37,12 +37,12 @@ export const OVERRIDES_LINE_NONE =
 export const OVERRIDES_LINE_NONE_HELPER = "Quick overrides: none active.";
 
 export const OVERRIDES_STATUS_NOTE =
-  "Status only: nothing in this view starts, cancels or enforces an override. An override can only hold back ECCO's own export starts or raise the reserve ECCO's plan uses; it never writes the inverter's table, does not change the inverter's own reserve and never stops a running session.";
+  "Status only: nothing in this view starts, cancels or enforces an override. An override can only hold back ECCO's own export starts and its guarded Gentle charge start, or raise the reserve ECCO's plan uses; it never writes the inverter's table, does not change the inverter's own reserve and never stops a running session.";
 
 // The guarded (compact) view has working Start and Cancel controls, so the line above would be false there. This one says the true, narrower thing,
 // and it stands only right after the list of records it is about (view.ts overrideBlock, compact variant).
 export const OVERRIDES_RECORDS_NOTE =
-  "This list only shows the records Home Assistant holds: nothing in it starts, cancels or enforces an override. Start and Cancel are under Quick overrides. An override only holds back ECCO's own export starts or raises the reserve ECCO's plan uses, and never stops a running session.";
+  "This list only shows the records Home Assistant holds: nothing in it starts, cancels or enforces an override. Start and Cancel are under Quick overrides. An override only holds back ECCO's own export starts and its guarded Gentle charge start, or raises the reserve ECCO's plan uses, and never stops a running session.";
 
 export interface FigureVM {
   key: string;
@@ -249,9 +249,9 @@ function touVM(snap: PlanSnapshot): TouVM {
 }
 
 const EFFECT_TEXT: Record<OverrideKind, (reserve: number | undefined) => string> = {
-  hold_battery: () => "Intended: ECCO's own scheduled and guarded export starts are held; charging and the inverter table are untouched.",
-  skip_tonight: () => "Intended: ECCO's own export starts tonight are held; charging continues.",
-  prepare_power_cut: (reserve) => `Intended: the reserve ECCO's plan uses is ${reserve ?? "?"} % or more, and ECCO's own export starts are held. The inverter's own reserve is not changed.`,
+  hold_battery: () => "Intended: ECCO's own scheduled and guarded export starts and its guarded Gentle charge start are held; charging and the inverter table are untouched.",
+  skip_tonight: () => "Intended: ECCO's own export starts and its guarded Gentle charge start tonight are held; the inverter's own time-of-use charging and any export or charge already running continue.",
+  prepare_power_cut: (reserve) => `Intended: the reserve ECCO's plan uses is ${reserve ?? "?"} % or more, and ECCO's own export starts and its guarded Gentle charge start are held. The inverter's own reserve is not changed.`,
 };
 
 function proposedLines(): string[] {

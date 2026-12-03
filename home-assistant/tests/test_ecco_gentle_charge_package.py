@@ -15,8 +15,9 @@ running Home Assistant, which the earlier sections rely on) or reload the automa
   [1] inputs    the plan inputs from the live TOU table and from the manual pair; every BAD code; nan and inf; the 11000 cap; the request seam
   [2] handover  cadence (every 5 minutes while armed and a lease is active or starting), the eight fields, the sequence (strictly increasing,
                 survives a restart), nothing sent on invalid inputs, an unavailable dongle skips the call, a missing service stops the run
-  [3] start     every refusal code presses nothing (the normal-value check of register 230 included); the happy path order (plan, acceptance,
-                arm, START, verification), the normal-value helper never written; the failure paths
+  [3] start     every refusal code presses nothing (the normal-value check of register 230 included; a Skip tonight refuses with SKIP_TONIGHT, the
+                other kinds as before, a Skip tonight that begins during a lease changes nothing about that lease); the happy path order (plan,
+                acceptance, arm, START, verification), the normal-value helper never written; the failure paths
   [4] alerts    each alert's trigger and clearing (the 10-minute sentinel and the 3-minute not-answering rule with time travel), the notification ids
   [5] book      the lease memory, the arm turning off at the lease end and after 14 hours
 [6] mutation  single-line mutants of the package, each caught
@@ -74,6 +75,7 @@ SCRIPT = "ecco_gentle_charge_start_guarded"
 C230 = "sensor." + D + "_ecco_grid_charge_current"
 NRM = "input_number.ecco_gentle_normal_current"
 SEEN = "input_boolean.ecco_gentle_lease_seen_active"
+HOLD = "sensor.ecco_plan_export_hold"
 FW_GIVE_UP = "NOT auto-loaded: gave up after 10 minutes (see Manual Config Last Result); %u of 6 slots in staging - press Load All Current TOU Slots To Manual Staging"
 FLAGS = ["active", "snapshot_valid", "operation_in_progress", "operator_needed", "plan_lost", "holding", "import_above_ceiling", "monitor_blind"]
 OTHER_FLAGS = ["free_power_active", "free_power_snapshot_valid", "free_power_operation_in_progress", "dump_to_grid_active",
@@ -445,6 +447,79 @@ def static(text: str, raw: bytes) -> None:
     uids = re.findall(r"unique_id:\s*(\S+)", text)
     check("0 unique ids distinct", len(uids) == len(set(uids)))
     static_restart(text, pkg, head)
+    static_overrides(text, pkg, head)
+
+
+def static_overrides(text: str, pkg: dict, head: str) -> None:
+    """Owner decision 8 (3 Dec 2026): a Skip tonight refuses the guarded START (SKIP_TONIGHT) and never touches a lease that is already running. The refusal chain itself
+    (its order, its conditions, its codes) is judged by behaviour in section [3], not by its text."""
+    flat_head = re.sub(r"\s*\n#\s*", " ", head)
+    for s in ("THE PLAN OVERRIDES.", "SKIP_TONIGHT", "OVERRIDE_ACTIVE", "OVERRIDE_UNREADABLE", "tonight's Gentle charge start is held back",
+              "inverter's own time-of-use charging is not affected", "It never stops, ends or changes a lease that is already running", "The guard binds this script only",
+              "KNOWN LIMITATION: the records are read ONCE, when the guarded start begins, and not again before the START press",
+              "within the next 55 s at most (up to 45 s waiting for the dongle to accept the plan, then up to 10 s for its write enable)"):
+        check(f"0 header (plan overrides): {s}", s in flat_head, s)
+    script = pkg["script"]["ecco_gentle_charge_start_guarded"]
+    check("0 start description names Skip tonight, its reason and that it holds back a start only",
+          all(s in script["description"] for s in ("Skip tonight", "SKIP_TONIGHT", "does not stop a lease that is already running")), script["description"][:200])
+    # nothing outside the guarded start reads the override records, so nothing can react to a Skip tonight (no END, no turn-off, no stop of a running lease)
+    for part in ("automation", "template", "input_boolean", "input_number", "input_text", "input_datetime"):
+        dumped = yaml.safe_dump(pkg.get(part) or {})
+        check(f"0 the override records are not read by the package's {part} section", "ecco_plan_export_hold" not in dumped and "held_by" not in dumped and "skip_tonight" not in dumped)
+    scripts = [k for k in pkg["script"] if k != "ecco_gentle_charge_start_guarded"]
+    code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+    check("0 the guarded start is the only script, and the only place that reads the override records (two reads in its variables)", scripts == [] and code.count("sensor.ecco_plan_export_hold") == 2, f"{scripts} {code.count('sensor.ecco_plan_export_hold')}")
+    check("0 no automation presses a button or turns a switch on", not any(re.search(r"button\.press|switch\.turn_on", yaml.safe_dump(a)) for a in pkg["automation"]))
+    # The override records are read once (in the variables) and the START is pressed after the plan-acceptance wait and the write-enable wait: the window the header and the
+    # README state (55 s) is the sum of those two timeouts on the happy path, so the stated number cannot drift from the code.
+    waited = waits_before_press(script["sequence"])
+    check("0 the window stated for the one-time read of the override records (55 s) is the sum of the waits before the START press (45 s plan acceptance, 10 s write enable)", waited == [45.0, 10.0], str(waited))
+    check("0 the guarded start presses the START button exactly once", len(re.findall(r"button\.press", yaml.safe_dump(script))) == 1)
+    check("0 packages README: the guarded start's override wording and the one-time read of the records",
+          not packages_readme_problems(PKGS_README), str(packages_readme_problems(PKGS_README)))
+    bad = packages_readme_problems(PKGS_README.replace("SKIP_TONIGHT", "SKIP"))
+    check("0 packages README: a Skip tonight reason that is gone is caught", bool(bad))
+    bad = packages_readme_problems(PKGS_README.replace("The override records are read once, when the guarded start begins", "The override records are read throughout"))
+    check("0 packages README: the one-time read of the records dropped is caught", bool(bad))
+    bad = packages_readme_problems(PKGS_README.replace("never stops, ends or changes a lease that is already running", "stops a lease that is already running"))
+    check("0 packages README: 'an override stops a running lease' is caught", bool(bad))
+
+
+PKGS_README = (PKGS / "README.md").read_text(encoding="utf-8")
+PKGS_README_PHRASES = (
+    "Its guarded start refuses, pressing nothing, while a Hold battery or a Prepare for power cut is active (`OVERRIDE_ACTIVE`) and while a Skip tonight is active "
+    "(`SKIP_TONIGHT`: tonight's Gentle charge start is held back; the inverter's own time-of-use charging is not affected)",
+    "an override holds back a START only and never stops, ends or changes a lease that is already running",
+    "The override records are read once, when the guarded start begins, so an override begun in the next 55 s at most (up to 45 s waiting for the dongle to accept the plan, "
+    "then up to 10 s for its write enable) does not stop that start",
+)
+
+
+def packages_readme_problems(readme: str) -> list[str]:
+    """The packages README paragraph on the Gentle charge package: the guarded start's override wording (exact) and the one-time read of the records, each stated once."""
+    flat = re.sub(r"\s+", " ", readme)
+    return [f"lacks (or repeats) once: {p[:70]}" for p in PKGS_README_PHRASES if flat.count(p) != 1]
+
+
+def waits_before_press(sequence: list) -> list[float]:
+    """The timeouts (seconds) of the wait_template actions the happy path passes before the one button.press, in order: the refusal branch is skipped, the default branch is walked."""
+    out: list[float] = []
+
+    def walk(items: list) -> bool:
+        for a in items:
+            if not isinstance(a, dict):
+                continue
+            if a.get("action") == "button.press":
+                return True
+            if "wait_template" in a:
+                h, m, s = (float(x) for x in str(a["timeout"]).split(":"))
+                out.append(h * 3600 + m * 60 + s)
+            if "choose" in a and walk(a.get("default") or []):
+                return True
+        return False
+
+    walk(sequence)
+    return out
 
 
 def static_restart(text: str, pkg: dict, head: str) -> None:
@@ -727,6 +802,39 @@ def start(text: str) -> None:
     refused("override unreadable", "OVERRIDE_UNREADABLE", lambda v: v.w.set("sensor.ecco_plan_export_hold", "unknown", {"held_by": ""}))
     refused("override unavailable", "OVERRIDE_UNREADABLE", lambda v: v.w.set("sensor.ecco_plan_export_hold", "unavailable", {"held_by": ""}))
     refused("held without a reason", "OVERRIDE_UNREADABLE", lambda v: v.w.set("sensor.ecco_plan_export_hold", "held", {"held_by": ""}))
+
+    # Skip tonight (owner decision 8, 3 Dec 2026): it holds back tonight's Gentle charge start, alone or with another kind. Hold battery and Prepare for power cut are
+    # read first (OVERRIDE_ACTIVE, as before), then Skip tonight (SKIP_TONIGHT), then a held record of any other kind (OVERRIDE_UNREADABLE). held_by is lower-cased and
+    # searched as text, so the spellings the sensor writes (a comma list in a fixed order) and the shapes around it (case, spaces, a list) read the same.
+    def held(by):
+        return lambda v: v.w.set(HOLD, "held", {"held_by": by})
+
+    refused("prepare for power cut alone", "OVERRIDE_ACTIVE", held("prepare_power_cut"))
+    refused("hold battery alone", "OVERRIDE_ACTIVE", held("hold_battery"))
+    refused("skip tonight alone", "SKIP_TONIGHT", held("skip_tonight"))
+    refused("skip tonight in upper case", "SKIP_TONIGHT", held("SKIP_TONIGHT"))
+    refused("skip tonight in mixed case with spaces around it", "SKIP_TONIGHT", held("  Skip_Tonight  "))
+    refused("skip tonight as a list", "SKIP_TONIGHT", held(["skip_tonight"]))
+    refused("hold battery and skip tonight (the order the sensor writes)", "OVERRIDE_ACTIVE", held("hold_battery,skip_tonight"))
+    refused("skip tonight and hold battery (reversed)", "OVERRIDE_ACTIVE", held("skip_tonight,hold_battery"))
+    refused("skip tonight and prepare for power cut (the order the sensor writes)", "OVERRIDE_ACTIVE", held("skip_tonight,prepare_power_cut"))
+    refused("prepare for power cut and skip tonight (reversed)", "OVERRIDE_ACTIVE", held("prepare_power_cut,skip_tonight"))
+    refused("all three kinds", "OVERRIDE_ACTIVE", held("hold_battery,skip_tonight,prepare_power_cut"))
+    refused("hold battery and skip tonight, upper case with a space after the comma", "OVERRIDE_ACTIVE", held("HOLD_BATTERY, SKIP_TONIGHT"))
+    refused("hold battery and skip tonight as a list", "OVERRIDE_ACTIVE", held(["hold_battery", "skip_tonight"]))
+    refused("a held kind that is none of the three", "OVERRIDE_UNREADABLE", held("vacation_mode"))
+    refused("a near miss of skip tonight (with spaces)", "OVERRIDE_UNREADABLE", held("skip tonight"))
+    refused("a near miss of skip tonight (tomorrow)", "OVERRIDE_UNREADABLE", held("skip_tomorrow"))
+    refused("held with only white space as the reason", "OVERRIDE_UNREADABLE", held("   "))
+    refused("held with an empty list as the reason", "OVERRIDE_UNREADABLE", held([]))
+    refused("held with the reason None", "OVERRIDE_UNREADABLE", held(None))
+    refused("held with no held_by attribute at all", "OVERRIDE_UNREADABLE", lambda v: v.w.set(HOLD, "held", {"other_attribute": "x"}))
+    for state in ("unknown", "unavailable", ""):
+        refused(f"an unreadable record ({state or 'empty'}) that still names skip tonight", "OVERRIDE_UNREADABLE", lambda v, state=state: v.w.set(HOLD, state, {"held_by": "skip_tonight"}))
+    refused("skip tonight is refused before the register 230 mismatch", "SKIP_TONIGHT", lambda v: (v.w.set(C230, "150"), v.w.set(HOLD, "held", {"held_by": "skip_tonight"})))
+    refused("skip tonight is refused before the plan inputs", "SKIP_TONIGHT", lambda v: (v.w.set("input_number.ecco_gentle_request_manual", "100.0"), v.w.set(HOLD, "held", {"held_by": "skip_tonight"})))
+    refused("the arm off beats skip tonight", "ARM_OFF", held("skip_tonight"), arm=False)
+    refused("an owed lease beats skip tonight", "GENTLE_LEASE_OWED", lambda v: (v.w.set(BS + "snapshot_valid", "on"), v.w.set(HOLD, "held", {"held_by": "skip_tonight"})))
     refused("request out of range", "REQUEST_OUT_OF_RANGE", lambda v: v.w.set("input_number.ecco_gentle_request_manual", "100.0"))
     refused("request not a multiple of 5", "REQUEST_INVALID", lambda v: v.w.set("input_number.ecco_gentle_request_manual", "123.0"))
     refused("request nan", "REQUEST_INVALID", lambda v: v.w.set("input_number.ecco_gentle_request_manual", "nan"))
@@ -847,11 +955,52 @@ def start(text: str) -> None:
     f.w.set(SN + "status", "Inactive")
     f.start(150)
     check("3 retry succeeds and clears the failure", f.st(BS + "active") == "on" and "ecco_gentle_start_failed" not in f.w.notifications, str(f.w.notifications))
-    # skip tonight alone does not block (it concerns discretionary export, not the charge rate)
+    # Skip tonight alone REFUSES the start (owner decision 8, 3 Dec 2026; it used to be allowed). The refusal presses nothing, sends nothing to the dongle, leaves the
+    # write enable off, writes the last-result text and raises the ONE refusal notification, which says what happened, that the inverter's own time-of-use charging is
+    # not affected and what to do; the whole text fits the 250 characters of the last-result cut.
     sk = Env(text, start="2026-12-05 01:02:00")
-    sk.w.set("sensor.ecco_plan_export_hold", "held", {"held_by": "skip_tonight"})
+    sk.w.set(HOLD, "held", {"held_by": "skip_tonight"})
     sk.start(150)
-    check("3 skip tonight alone allows the start", sk.st(BS + "active") == "on", sk.result())
+    skn = sk.w.notifications.get("ecco_gentle_start_refused", {})
+    check("3 skip tonight alone: refused (SKIP_TONIGHT), nothing sent to the dongle, nothing pressed, the write enable off, no lease",
+          sk.result().startswith("REFUSED SKIP_TONIGHT - ") and not sk.acted() and not sk.presses and sk.st(WE) == "off" and sk.st(BS + "active") != "on", f"{sk.result()} {sk.acted()}")
+    check("3 skip tonight alone: ONE notification, the refusal one, ending with the reason",
+          list(sk.w.notifications) == ["ecco_gentle_start_refused"] and skn.get("message", "").endswith("(reason SKIP_TONIGHT)"), str(sk.w.notifications))
+    for phrase in ("Skip tonight is active", "tonight's Gentle charge was not started", "time-of-use charging is not affected", "Wait until Skip tonight ends", "cancel it on the Energy Actions card"):
+        check(f"3 skip tonight alone: the text says '{phrase}'", phrase in skn.get("message", "") and phrase in sk.result(), f"{sk.result()!r}")
+    check("3 skip tonight alone: the last-result text is whole (not cut at 250)", len(sk.result()) <= 250 and sk.result().endswith("then start again."), f"{len(sk.result())} {sk.result()!r}")
+    check("3 skip tonight alone: the plan was never sent (no plan call, no helper written)", not sk.log("esphome.") and not sk.log("input_number.") and not sk.log("input_boolean."), str(sk.w.service_log)[:200])
+    # Skip tonight ends (the sensor reads clear): the next start goes ahead and the refusal notification is dismissed
+    sk.w.set(HOLD, "clear", {"held_by": ""})
+    sk.start(150)
+    check("3 skip tonight over: the next start goes ahead (one press, lease active, no refusal text any more)", sk.st(BS + "active") == "on" and len(sk.presses) == 1 and not sk.result().startswith("REFUSED"), sk.result())
+    check("3 skip tonight over: the refusal notification is dismissed", "ecco_gentle_start_refused" not in sk.w.notifications, str(sk.w.notifications))
+    # the state decides: a clear sensor lets a start through whatever a leftover held_by still says (the sensor renders both from the same template, so this cannot
+    # happen in Home Assistant; it pins that the attribute is read only while the state reads held)
+    sc = Env(text, start="2026-12-05 01:02:00")
+    sc.w.set(HOLD, "clear", {"held_by": "skip_tonight"})
+    sc.start(150)
+    check("3 a clear sensor with a leftover skip_tonight attribute: the state decides, the start goes ahead", sc.st(BS + "active") == "on" and len(sc.presses) == 1 and not sc.result().startswith("REFUSED"), sc.result())
+    # Skip tonight begins while a lease is RUNNING: it holds back a START only, so nothing about the running lease changes: the plan hand-over goes on, no END, no switch
+    # is turned off, no button is pressed, the arm and the lease memory stay, and no refusal text or notification appears.
+    lr = Env(text, start="2026-12-05 01:02:00")
+    lr.start(150)
+    check("3 a running lease for the skip tonight case: started", lr.st(BS + "active") == "on" and lr.result().startswith("STARTED") and len(lr.presses) == 1, lr.result())
+    acted0, plans0, log0 = len(lr.acted()), len(lr.log("esphome.")), len(lr.w.service_log)
+    lr.w.set(HOLD, "held", {"held_by": "skip_tonight"})
+    lr.run(1800)
+    later = lr.w.service_log[log0:]
+    check("3 skip tonight during a lease: the plan hand-over goes on (a plan every 5 minutes)", len(lr.log("esphome.")) - plans0 >= 5, f"{len(lr.log('esphome.')) - plans0} plans in 30 minutes")
+    check("3 skip tonight during a lease: nothing but plan hand-overs reached the dongle (no switch, no button, no END, no turn-off)",
+          [s for _t, s, _e, _d in later if s.startswith(("switch.", "button."))] == [] and len(lr.acted()) - acted0 == len(lr.log("esphome.")) - plans0
+          and len(lr.presses) == 1, str([(s, e) for _t, s, e, _d in later if not s.startswith("esphome.")]))
+    check("3 skip tonight during a lease: the lease and the arm stay, no refusal text and no refusal notification appears",
+          lr.st(BS + "active") == "on" and lr.st(ARM) == "on" and lr.st(SEEN) == "on" and not lr.result().startswith("REFUSED") and "ecco_gentle_start_refused" not in lr.w.notifications,
+          f"{lr.result()!r} {lr.w.notifications}")
+    lr.lease_off()
+    lr.w.set(HOLD, "clear", {"held_by": ""})
+    lr.run(30)
+    check("3 skip tonight during a lease: the lease then ends as it would have (arm and lease memory cleared by the bookkeeping)", lr.st(ARM) == "off" and lr.st(SEEN) == "off", f"{lr.st(ARM)} {lr.st(SEEN)}")
     # a dongle that raises on the plan call does not raise the script
     r = Env(text, start="2026-12-05 01:02:00")
     r.w.fail_services[SET_PLAN] = 1
@@ -1506,6 +1655,27 @@ MUTANTS += [
     ("M106 comment: the cleanup is no longer called the second layer", "  # SECOND LAYER. The dongle's Gentle write enable", "  # The dongle's Gentle write enable"),
     ("M107 comment: the cleanup comment says the firmware turns it off only on START", "The firmware is the\n  # FIRST layer:", "The firmware turns it off only\n  # when START is pressed, no layer:"),
 ]
+# Skip tonight (owner decision 8, 3 Dec 2026): the guarded start refuses it (SKIP_TONIGHT), after Hold battery / Prepare for power cut (OVERRIDE_ACTIVE) and before a held
+# record of any other kind (OVERRIDE_UNREADABLE), and a lease that is already running is never touched. Each mutant changes ONE line of the refusal chain (or one sentence)
+# and is caught by the behavioural checks of section [3] (the static section does not read the chain); M116 is a comment mutant like M99 to M107.
+_SKIP_BRANCH = "{%- elif plan_hold == 'held' and 'skip_tonight' in held_by -%}SKIP_TONIGHT|"
+MUTANTS += [
+    ("M108 skip tonight: the branch is removed (a Skip tonight alone reads as an unknown override)", _SKIP_BRANCH, "{%- elif false -%}SKIP_TONIGHT|"),
+    ("M110 skip tonight: the kind test is inverted", "and 'skip_tonight' in held_by -%}SKIP_TONIGHT|", "and 'skip_tonight' not in held_by -%}SKIP_TONIGHT|"),
+    ("M111 skip tonight: the refusal carries another code", "-%}SKIP_TONIGHT|Skip tonight is active", "-%}OVERRIDE_ACTIVE|Skip tonight is active"),
+    ("M112 skip tonight: held OR the kind (a clear sensor with a leftover attribute refuses)", _SKIP_BRANCH, "{%- elif plan_hold == 'held' or 'skip_tonight' in held_by -%}SKIP_TONIGHT|"),
+    ("M113 skip tonight: a held record of another kind is let through (the last override branch is gone)", "{%- elif plan_hold == 'held' -%}OVERRIDE_UNREADABLE|", "{%- elif false -%}OVERRIDE_UNREADABLE|"),
+    ("M114 skip tonight: the text no longer says the inverter's own charging is not affected", " The inverter's own time-of-use charging is not affected.", ""),
+    ("M115 skip tonight: held_by is not lower-cased", "'held_by') | string | lower }}", "'held_by') | string }}"),
+    ("M116 comment: the header says a Skip tonight stops a running lease", "It never stops, ends or changes a lease that is already running:", "It stops a lease that is already running:"),
+    ("M118 comment: the header no longer states that the records are read once", "KNOWN LIMITATION: the records are read ONCE,", "The records are read again,"),
+    ("M119 the plan-acceptance wait is stretched (the stated 55 s window is then wrong)", "timeout: \"00:00:45\"", "timeout: \"00:01:00\""),
+    ("M117 skip tonight: the plan hand-over stops while an override is held", "value_template: \"{{ plan_ok and seq > 0 }}\"", "value_template: \"{{ plan_ok and seq > 0 and not is_state('sensor.ecco_plan_export_hold', 'held') }}\""),
+]
+_HOLD_LINE = next((l for l in TEXT.splitlines() if "{%- elif plan_hold == 'held' and ('hold_battery' in held_by" in l), None)
+_SKIP_LINE = next((l for l in TEXT.splitlines() if "-%}SKIP_TONIGHT|" in l), None)
+if _HOLD_LINE and _SKIP_LINE:
+    MUTANTS.append(("M109 skip tonight: its branch comes before the Hold battery / Prepare for power cut branch", _HOLD_LINE + "\n" + _SKIP_LINE, _SKIP_LINE + "\n" + _HOLD_LINE))
 
 
 def mutants() -> None:

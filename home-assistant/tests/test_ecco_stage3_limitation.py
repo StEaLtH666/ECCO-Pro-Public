@@ -420,26 +420,38 @@ def flat_yaml(text: str) -> str:
 
 # What the card says now (the source strings; the bundle carries them too). The effect text of Prepare for power cut has a number in the middle, so it is two parts.
 CONTROLS_WORDING = (
-    "Holds back ECCO's own scheduled and guarded export starts. It does not stop the battery charging or discharging, and it does not stop the dongle's own Start button.",
-    "Holds back ECCO's own scheduled and guarded export starts tonight. It does not stop the battery charging or discharging, and it does not stop the dongle's own Start button.",
-    "Sets the reserve ECCO's plan uses to the larger of your own reserve and the power-cut reserve, and holds back ECCO's own export starts. It does not change the inverter's own reserve and does not stop the house using the battery. It does not charge the battery.",
-    "They hold back ECCO's own export starts and, for Prepare for power cut, set the reserve ECCO's plan uses. They do not change the inverter's own reserve or any inverter setting, do not stop the house using the battery and never charge it.",
+    "Holds back ECCO's own scheduled and guarded export starts and ECCO's own guarded Gentle charge start. It does not stop the battery charging or discharging, and it does not stop the dongle's own Start button.",
+    "Holds back ECCO's own scheduled and guarded export starts tonight and ECCO's own guarded Gentle charge start tonight. It does not stop an export or a Gentle charge that is already running, and it does not change the inverter's own time-of-use charging. It does not stop the battery charging or discharging, and it does not stop the dongle's own Start button.",
+    "Sets the reserve ECCO's plan uses to the larger of your own reserve and the power-cut reserve, and holds back ECCO's own export starts and ECCO's own guarded Gentle charge start. It does not change the inverter's own reserve and does not stop the house using the battery. It does not charge the battery.",
+    "They hold back ECCO's own export starts and its guarded Gentle charge start and, for Prepare for power cut, set the reserve ECCO's plan uses. They do not change the inverter's own reserve or any inverter setting, do not stop the house using the battery and never charge it.",
+    # owner decision 8 (3 Dec 2026): the always-visible one-line effect of each kind says the same about the Gentle charge start
+    "Holds back ECCO's own export starts and its Gentle charge start.",
+    "Holds back ECCO's own export starts and its Gentle charge start tonight. The inverter's own charging is not changed.",
+    "Raises the reserve ECCO's plan uses and holds back its export starts and its Gentle charge start. Never charges.",
 )
 PRESENT_WORDING = (
-    "An override can only hold back ECCO's own export starts or raise the reserve ECCO's plan uses; it never writes the inverter's table, does not change the inverter's own reserve and never stops a running session.",
-    "Intended: ECCO's own scheduled and guarded export starts are held; charging and the inverter table are untouched.",
-    "Intended: ECCO's own export starts tonight are held; charging continues.",
+    "An override can only hold back ECCO's own export starts and its guarded Gentle charge start, or raise the reserve ECCO's plan uses; it never writes the inverter's table, does not change the inverter's own reserve and never stops a running session.",
+    "Intended: ECCO's own scheduled and guarded export starts and its guarded Gentle charge start are held; charging and the inverter table are untouched.",
+    "Intended: ECCO's own export starts and its guarded Gentle charge start tonight are held; the inverter's own time-of-use charging and any export or charge already running continue.",
     "Intended: the reserve ECCO's plan uses is ",
-    " % or more, and ECCO's own export starts are held. The inverter's own reserve is not changed.",
+    " % or more, and ECCO's own export starts and its guarded Gentle charge start are held. The inverter's own reserve is not changed.",
+    # the guarded (compact) view's records note: the same scope, one more place
+    "An override only holds back ECCO's own export starts and its guarded Gentle charge start, or raises the reserve ECCO's plan uses, and never stops a running session.",
 )
 CARD_README_WORDING = (
-    "override holds back ECCO's own scheduled and guarded export starts; it does not stop the battery charging or discharging and it does not stop the dongle's own Start button.",
+    "override holds back ECCO's own scheduled and guarded export starts and ECCO's own guarded Gentle charge start; it does not stop the battery charging or discharging and it does not stop the dongle's own Start button.",
+    # owner decision 8 (3 Dec 2026): what Skip tonight does to the Gentle charge start, and what it leaves alone
+    "it refuses while any override is active, Skip tonight included (reason `SKIP_TONIGHT`: it presses nothing and says that tonight's Gentle charge was not started).",
+    "Skip tonight holds back a START only: it does not stop an export or a Gentle charge that is already running and it does not change the inverter's own time-of-use charging.",
     "Prepare for power cut also sets the reserve ECCO's plan uses (the larger of your own reserve and the power-cut reserve, each rounded up). It does not change the inverter's own reserve or any inverter setting, does not stop the house using the battery, and never charges.",
     "\"Known limitations (stated, not fixed in this change)\"",
 )
 PLAN_CORE_README_WORDING = (
     "**What an override does, and does not do.**",
-    "gate ECCO's own scheduled Dump to Grid start and the card's guarded manual start, and nothing else",
+    "gate ECCO's own scheduled Dump to Grid start, the card's guarded manual start and ECCO's own guarded Gentle charge start (the guarded start script of `home-assistant/packages/ecco_gentle_charge.yaml`, not installed), and nothing else",
+    # owner decision 8 (3 Dec 2026): the Gentle start refusals, by reason, and that an override never touches a running lease
+    "while Skip tonight is active (`SKIP_TONIGHT`: tonight's Gentle charge start is held back; the inverter's own time-of-use charging is not affected, and Skip tonight need not cancel it)",
+    "An override holds back a START only: it never stops, ends or changes a lease that is already running",
     "Prepare for power cut also sets the reserve ECCO's plan uses",
     "An override does NOT change the inverter's own reserve or any inverter setting, does NOT stop the house using the battery, does NOT stop the battery charging or discharging, does NOT charge the battery, and does NOT bind the dongle's own Start button",
     "Prepare for power cut sets the reserve ECCO's plan uses (the row above) and NEVER charges",
@@ -447,6 +459,9 @@ PLAN_CORE_README_WORDING = (
 )
 PACKAGE_WORDING = (
     "It is the reserve ECCO's own plan uses, not an inverter setting.",
+    # owner decision 8 (3 Dec 2026): the package comment names the Gentle charge start, the reason a Skip tonight is refused with, and what is left alone
+    "and ECCO's own guarded Gentle charge start (the guarded start of the Gentle charge package, which reads the same sensor: a Skip tonight is refused there with the reason SKIP_TONIGHT, so tonight's Gentle charge start is held back, and the inverter's own time-of-use charging is not affected)",
+    "An override holds back a START only: it never stops, ends or changes an export or a charge that is already running.",
     "Prepare for power cut adds a running reserve to ECCO's plan",
     "it does not change the inverter's own reserve or any inverter setting, it does not stop the house using the battery, it does not stop the battery charging or discharging, it never starts a charge, and it does not bind the dongle's own Start button",
 )
@@ -1992,6 +2007,90 @@ _io_mutants = {
 for _n, _m in _io_mutants.items():
     check(f"14: mutant caught: {_n}", _m != _io_readme and bool(install_order_problems(_m)))
 check("14: the untouched README is not flagged (control)", install_order_problems(_io_readme) == [])
+
+# ===========================================================================
+print("")
+print("[15] owner decision 8 (3 Dec 2026; additive): Skip tonight also holds back ECCO's own guarded Gentle charge start; every text says so without over-claiming, and the old Skip tonight wording is gone")
+# ===========================================================================
+# The guarded Gentle charge start refuses a Skip tonight (reason SKIP_TONIGHT; home-assistant/tests/test_ecco_gentle_charge_package.py judges that by behaviour). The labels must agree with it:
+# Skip tonight holds back ECCO's own guarded Gentle charge start tonight as well as ECCO's own scheduled and guarded export starts, and says what it leaves alone (an export or a Gentle
+# charge that is already running, the inverter's own time-of-use charging, the battery charging by itself and the dongle's own Start button). Hold battery and Prepare for power cut carry
+# the same one clause. The wording pins above (CONTROLS_WORDING, PRESENT_WORDING, CARD_README_WORDING, PLAN_CORE_README_WORDING, PACKAGE_WORDING) hold the exact texts; this section adds
+# what a pin cannot say: the old wording is gone everywhere (the cards, the bundle, the reference model, both READMEs, the helper package), and removing the clause is caught at each place.
+OVERRIDES_TS = ROOT / "frontend" / "ecco-plan-core" / "src" / "overrides.ts"
+OLD_SKIP_WORDING = (   # the sentences that described a Skip tonight that leaves the Gentle charge start alone (or that skips "the overnight charge"): they must not stand
+    "Holds tonight's export only; charging continues",
+    "export starts tonight are held; charging continues",
+    "Skips tonight's export and the overnight charge",
+    "skips tonight's export and the overnight charge",
+    "scheduled and guarded export starts tonight. It does not",
+)
+_w15 = card_text_places()
+_t15 = dict(_w15)
+_t15["reference model: overrides.ts"] = text_of(OVERRIDES_TS)
+_t15["validator: overridePolicy.ts"] = text_of(OVERRIDE_POLICY_TS)
+_old15 = {n: [p for p in OLD_SKIP_WORDING if p in flat(t)] for n, t in _t15.items()}
+check("15: the old Skip tonight wording (export only, 'charging continues', 'the overnight charge') stands nowhere: the card sources, the bundle, the reference model, the validator, both READMEs, the helper package",
+      not any(_old15.values()), str({n: v for n, v in _old15.items() if v}))
+check("15: the wording pins hold (the card source and bundle, the README texts and the helper package carry the new text)", not wording_problems(_w15), str(wording_problems(_w15)))
+check("15: the reference model says that Skip tonight holds back the Gentle charge start and passes a running lease through",
+      "Gentle charge start" in _t15["reference model: overrides.ts"] and "any running lease continue" in _t15["reference model: overrides.ts"])
+check("15: the Skip tonight blurb says what it leaves alone (a running export or Gentle charge, the inverter's own time-of-use charging, the battery charging, the dongle's own Start button)",
+      all(p in flat(_w15["card controls (source)"]) for p in ("already running", "time-of-use charging", "does not stop the battery charging or discharging", "does not stop the dongle's own Start button")))
+for _n in ("card controls (source)", "card bundle", "card plan view (source)", "card README", "plan-core README"):
+    _g = re.sub(r"(?:,? and )?(?:its |ECCO's own )?(?:guarded )?Gentle charge start", "", _w15[_n])
+    check(f"15: mutant caught: the Gentle charge start clause removed from {_n}", _g != _w15[_n] and bool(wording_problems({**_w15, _n: _g})))
+_pk = "package: ecco_plan_helpers.yaml"
+check(f"15: mutant caught: the SKIP_TONIGHT reason removed from the helper package comment", bool(wording_problems({**_w15, _pk: _w15[_pk].replace("SKIP_TONIGHT", "SKIP")})))
+check("15: mutant caught: 'time-of-use charging is not affected' dropped from the helper package comment",
+      bool(wording_problems({**_w15, _pk: _w15[_pk].replace("time-of-use charging is not affected", "charging is stopped")})))
+check("15: mutant caught: the Skip tonight blurb says it stops the inverter's own charging",
+      bool(wording_problems({**_w15, "card controls (source)": _w15["card controls (source)"].replace("it does not change the inverter's own time-of-use charging", "it ends the inverter's own time-of-use charging")})))
+_old_skip_effect = "Intended: ECCO's own export starts tonight are held; charging continues."
+_m15 = _w15["card plan view (source)"].replace(PRESENT_WORDING[2], _old_skip_effect)   # PRESENT_WORDING[2] is the Skip tonight effect text: the new text is replaced by the old
+check("15: mutant caught: the old Skip tonight effect text restored in the plan view (the new text replaced by the old one)",
+      _m15 != _w15["card plan view (source)"] and bool([1 for p in OLD_SKIP_WORDING if p in flat(_m15)]) and bool(wording_problems({**_w15, "card plan view (source)": _m15})))
+# the always-reachable fold "What quick overrides do" says the same about the Gentle charge start as every other surface (CONTROLS_WORDING[3])
+_fold_old = CONTROLS_WORDING[3].replace(" and its guarded Gentle charge start", "")
+for _n in ("card controls (source)", "card bundle"):
+    _m = flat(_w15[_n]).replace(CONTROLS_WORDING[3], _fold_old)
+    check(f"15: the fold 'What quick overrides do' names the guarded Gentle charge start in {_n}", flat(_w15[_n]).count(CONTROLS_WORDING[3]) == 1 and "export starts and its guarded Gentle charge start and, for Prepare for power cut" in flat(_w15[_n]))
+    check(f"15: mutant caught: the fold reverted to the export-only sentence in {_n}", _m != flat(_w15[_n]) and bool(wording_problems({**_w15, _n: _m})))
+# 'An override holds back a START only ...' stands twice in the plan-core README (the table row and the prose), so a deleted or added copy is caught; limitation 14 states
+# the one-time read of the records and the reference model's gap, and the old clause is gone
+START_ONLY = "An override holds back a START only: it never stops, ends or changes a lease that is already running"
+LIMIT14_WORDING = (
+    "and the card lists only that guarded Gentle charge start as what an override holds back besides export starts.",
+    "The reference model shows the hold for Hold battery and Skip tonight (`discretionaryRateEdits` false) and not yet for Prepare for power cut, although the guarded start refuses under it",
+    "The start script reads the records once, when it begins, and not again before the START press",
+    "within the next 55 s at most (up to 45 s waiting for the dongle to accept the plan, then up to 10 s for its write enable), does not stop that start",
+)
+LIMIT14_GONE = ("the card no longer lists the rule as an effect",)
+NEWLINE = chr(10)
+
+
+def readme_text_problems(t: dict[str, str]) -> list[str]:
+    body = flat(t.get("plan-core README", ""))
+    out = []
+    n = body.count(START_ONLY)
+    if n != 2:
+        out.append(f"'{START_ONLY[:50]}...' stands {n}x in the plan-core README, not twice")
+    out.extend(f"limitation 14 lacks (or repeats) once: {p[:60]}" for p in LIMIT14_WORDING if body.count(p) != 1)
+    out.extend(f"limitation 14 still says: {p}" for p in LIMIT14_GONE if p in body)
+    return out
+
+
+check("15: the plan-core README states 'An override holds back a START only' twice, and limitation 14 states the one-time read and the reference model's gap", not readme_text_problems(_w15), str(readme_text_problems(_w15)))
+_pc = _w15["plan-core README"]
+check("15: mutant caught: one copy of 'An override holds back a START only' deleted from the plan-core README",
+      bool(readme_text_problems({**_w15, "plan-core README": re.sub(r"(?s)An override holds back a START only: it never stops, ends or\s+changes a lease that is already running", "", _pc, count=1)})))
+check("15: mutant caught: a third copy of 'An override holds back a START only' added to the plan-core README", bool(readme_text_problems({**_w15, "plan-core README": _pc + NEWLINE + START_ONLY + "." + NEWLINE})))
+check("15: mutant caught: the old limitation 14 clause restored in the plan-core README", bool(readme_text_problems({**_w15, "plan-core README": _pc + NEWLINE + "and the card no longer lists the rule as an effect." + NEWLINE})))
+check("15: mutant caught: the one-time read dropped from limitation 14", bool(readme_text_problems({**_w15, "plan-core README": re.sub(r"reads the records once, when it\s+begins", "reads the records", _pc)})))
+check("15: mutant caught: the plan-core README says an override stops a lease that is already running",
+      bool(wording_problems({**_w15, "plan-core README": _w15["plan-core README"].replace("An override holds back a START only: it never stops, ends or changes a lease that is already running", "An override stops a lease that is already running")})))
+check("15: the Stage 3 limitation sentence stands unchanged where it did (the Start button is still not bound by any override)",
+      not places_problems(texts) and not package_comment_problems(texts) and not visible_problems(controls_text))
 
 print("")
 if FAILURES:

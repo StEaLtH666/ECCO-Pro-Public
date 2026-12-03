@@ -1551,8 +1551,11 @@ GCL1 = Entry(
 # gha1 (Gentle charge, Home Assistant side: plan hand-over, guarded start, alerts; Phase 2 step B; _gha1_scope.py): made on the Gentle executor branch (draft PR 82, base 8460549) after gcl1, the
 # newest entry when it was built (its fingerprint is sealed after gcl1's and is sealed again if another entry merges first). ADDED: the package home-assistant/packages/ecco_gentle_charge.yaml
 # , its suite and the two integration suites (firmware contract, plan acceptance). CHAIN-PINNED edit: the deployment manifest (one stanza with its comment block). FROZEN edit: the FB-B3 esphome-caller list in test_fallback_recovery_dashboard.py (one declared
-# reverter; acs0 amended the same suite earlier, so acs0's own round trip reads it as of acs0). Measured, not declared: no delta, no op path; ZERO firmware, registry data, Intelligence,
-# ecco_core or VERSION.yaml byte, and NO existing package edited; ZERO Modbus operation: the package writes no inverter register and no dongle number, its only
+# reverter; acs0 amended the same suite earlier, so acs0's own round trip reads it as of acs0). Owner decision 8 (3 Dec 2026: Skip tonight must clearly prevent a Gentle charge start
+# for that night) adds two FROZEN edits to this entry: the Energy Actions card README (one changed paragraph) and the card's rebuilt dist bundle (172 pairs: 16 changed texts, 156
+# minifier renames; the model's logic is not in the bundle), declared as pairs from the state epc4 and ecf1 declare. The card sources, plan-core files, the plan helpers package
+# and the Stage 3 suite that carry the new wording are epc1 / epc2 added files or lie outside every pinned set (no reverter). Measured, not declared: no delta, no op path; ZERO firmware, registry data, Intelligence,
+# ecco_core or VERSION.yaml byte, and no existing package edited except the comment-only header of home-assistant/packages/ecco_plan_helpers.yaml (an epc2 package; its wording names the Gentle start; no logic changes); ZERO Modbus operation: the package writes no inverter register and no dongle number, its only
 # device-side calls are the dongle's plan action, the dongle's own Gentle write enable and the dongle's own START button (never END). NOT INSTALLED, NOT LIVE-PROVEN, never armed.
 GHA1 = Entry(
     id="gha1", pr="GHA1", commit="unmerged",
@@ -1562,14 +1565,17 @@ GHA1 = Entry(
     },
     added_files=_gha1.ADDED_FILES,
     frozen_reverts=dict(_gha1.FROZEN_REVERTERS),
-    frozen_checkpoints={   # sha256 (LF) of the frozen suite after gha1 (FB-B3: three declared esphome-calling packages)
+    frozen_checkpoints={   # sha256 (LF) of each frozen file after gha1 (FB-B3: three declared esphome-calling packages; the card README and bundle after owner decision 8)
         _gha1.RECOVERY_DASHBOARD_TEST_REL: "8a477bfa0afca5ea3ce6f632b83910d3109d0638d1a3f149af90e336dd512ce0",
+        _gha1.README_REL: "ef3d49379631975fa342ce8e1e9f9d155c91cfef86d27cb32071f7e3dd89be81",
+        _gha1.DIST_REL: "456ef2f161726abe44336d9af61a96fce9ca10ddb7f0b1aeaaef8304a2a83417",
     },
     # _pex.fingerprint(GHA1): hashes its parent gcl1's fingerprint and every declaration above
-    fingerprint="1c5b03498194af22d70e3007aa22f8708f0b9767cb9f2908694c94a75d7caf6b",
+    fingerprint="6a1b584d7f42b8c526289fb4edc9518b19d000b1784117d44433567e348e0eab",
     note="the Gentle charge Home Assistant package (plan hand-over, guarded start, alerts, helpers): sends the plan, arms and presses the dongle's own START (never END), raises the "
-         "alerts; writes no inverter register and no dongle number; no existing package edited; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation; "
-         "not installed, not live-proven, no scheduler",
+         "alerts; writes no inverter register and no dongle number; no existing package edited except the comment-only header of ecco_plan_helpers.yaml; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation; "
+         "not installed, not live-proven, no scheduler; and (owner decision 8) the guarded start refuses while Skip tonight is active (reason SKIP_TONIGHT; it holds back a start only, the "
+         "inverter's own time-of-use charging and a running lease are untouched): the card README paragraph and the rebuilt bundle (16 texts, 156 renames) are declared",
 )
 POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1)
 

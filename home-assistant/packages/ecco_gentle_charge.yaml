@@ -38,6 +38,15 @@
 # THE LEGACY WRITER. The retired legacy writer of register 230 is a site entity this public repository cannot name. The owner confirms in
 # input_boolean.ecco_gentle_legacy_writer_ack that it is unavailable or off; the guarded start refuses while it is off.
 #
+# THE PLAN OVERRIDES. The guarded start reads sensor.ecco_plan_export_hold (ecco_plan_helpers.yaml) and presses nothing while a Hold battery or a
+# Prepare for power cut is active (OVERRIDE_ACTIVE), while a Skip tonight is active (SKIP_TONIGHT: tonight's Gentle charge start is held back; the
+# inverter's own time-of-use charging is not affected), and while the records cannot be read or name no known kind (OVERRIDE_UNREADABLE). An override
+# holds back a START only. It never stops, ends or changes a lease that is already running: nothing outside the guarded start reads the records, so a
+# Skip tonight that begins during a lease changes nothing about it (the plan hand-over goes on and the lease ends as it would have). The guard binds
+# this script only, not the dongle's own START button. KNOWN LIMITATION: the records are read ONCE, when the guarded start begins, and not again before the
+# START press. A Hold battery, Prepare for power cut or Skip tonight begun after that read, within the next 55 s at most (up to 45 s waiting for the dongle
+# to accept the plan, then up to 10 s for its write enable), does not stop that start. A recheck at the press is a tracked follow-up, not part of this release.
+#
 # Helpers use `initial:` for the stated defaults, so a Home Assistant restart returns them to the defaults (request 120, floor 120, import
 # 11000, buffer 60, normal value 185, manual target 0, manual window end 07:00). A restart in the middle of a lease therefore sends the
 # defaults at the next hand-over (and a plan on the manual source becomes WINDOW_UNDERIVABLE, which only lets the plan age out: the safe
@@ -820,12 +829,19 @@ automation:
 
 script:
   # B3: the guarded start. A refusal presses nothing, writes the last-result text and raises ONE notification; every unreadable number fails closed.
+  # The override records (sensor.ecco_plan_export_hold) are read in this order: unreadable records (OVERRIDE_UNREADABLE), then a Hold battery or a Prepare for
+  # power cut (OVERRIDE_ACTIVE), then a Skip tonight (SKIP_TONIGHT), then any other held record whose kind is none of the three (OVERRIDE_UNREADABLE).
+  # Skip tonight blocks a START only: it holds back tonight's Gentle charge start (the inverter's own time-of-use charging is not affected) and nothing here
+  # reads the records anywhere else, so no automation stops, ends or changes a lease that is already running because of it (the suite pins both).
+  # The records are read ONCE, here in the variables, and not again before the START press: an override begun in the next 55 s at most (up to 45 s for the dongle
+  # to accept the plan, then up to 10 s for its write enable) does not stop this start (a known limitation; a recheck at the press is a tracked follow-up).
   ecco_gentle_charge_start_guarded:
     alias: "ECCO - Start Gentle charge (guarded)"
     description: >-
       Sends the first plan, checks the dongle accepted it, arms and presses the dongle's own START button, then checks the lease turned active.
       Refuses (and presses nothing) when the arm or the legacy-writer acknowledgement is off, the dongle is unavailable or stale, another lease or
-      transaction is owed, a Hold battery or Prepare for power cut is active, register 230 is not at the normal value declared in its helper, or
+      transaction is owed, a Hold battery, a Prepare for power cut or a Skip tonight is active (reason SKIP_TONIGHT for Skip tonight: it holds back
+      tonight's start only and does not stop a lease that is already running), register 230 is not at the normal value declared in its helper, or
       the plan inputs are invalid. Never presses END.
     mode: single
     sequence:
@@ -865,7 +881,8 @@ script:
             {%- elif (states('sensor.ecco_clock_dongle_reg244_original_snapshot') | length) != 1 -%}REG244_OWED|The register 244 proof transaction is not clear (or cannot be read), so nothing was started.
             {%- elif plan_hold not in ['clear', 'held'] -%}OVERRIDE_UNREADABLE|The plan override records cannot be read, so nothing was started (it fails closed).
             {%- elif plan_hold == 'held' and ('hold_battery' in held_by or 'prepare_power_cut' in held_by) -%}OVERRIDE_ACTIVE|A Hold battery or Prepare for power cut is active (Hold battery withholds charge-rate edits and Prepare for power cut wants the battery filled), so nothing was started.
-            {%- elif plan_hold == 'held' and 'skip_tonight' not in held_by -%}OVERRIDE_UNREADABLE|An override is active but which one cannot be read, so nothing was started (it fails closed).
+            {%- elif plan_hold == 'held' and 'skip_tonight' in held_by -%}SKIP_TONIGHT|Skip tonight is active, so tonight's Gentle charge was not started. The inverter's own time-of-use charging is not affected. Wait until Skip tonight ends, or cancel it on the Energy Actions card, then start again.
+            {%- elif plan_hold == 'held' -%}OVERRIDE_UNREADABLE|An override is active but which one cannot be read, so nothing was started (it fails closed).
             {%- elif not (r230 >= 120 and r230 <= 185 and nrm >= 120 and nrm <= 185 and ((r230 - nrm) | abs) < 0.5) -%}NORMAL_VALUE_MISMATCH|Register 230 is not at the normal value declared in the helper (it reads {{ states('sensor.ecco_clock_dongle_ecco_grid_charge_current') }} A, the helper says {{ states('input_number.ecco_gentle_normal_current') }} A, or one of them cannot be read), so nothing was started. If 230 was changed on purpose, set the helper to the new normal value; otherwise find out why.
             {%- elif f[0] != 'OK' or (f | length) != 9 -%}{{ f[1] if (f | length) > 2 else 'INPUTS_INVALID' }}|{{ ('The plan inputs are not valid: ' ~ f[2]) if (f | length) > 2 else 'The plan inputs cannot be read' }}, so nothing was started.
             {%- endif -%}
