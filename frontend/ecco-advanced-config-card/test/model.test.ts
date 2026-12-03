@@ -419,7 +419,7 @@ describe("search and filters", () => {
 
   it("filters by status, evidence and category, combined with AND", () => {
     const f = emptyFilter();
-    assert.equal(filterItems(CATALOGUE, f).length, 165);
+    assert.equal(filterItems(CATALOGUE, f).length, 166);
     f.statuses.add("LOCKED");
     const locked = filterItems(CATALOGUE, f);
     assert.equal(locked.length, 16);

@@ -76,8 +76,8 @@ describe("configuration and rendering with mocked Home Assistant state", () => {
   it("renders the Global Power panel, every catalogue row and the summary", () => {
     const { card, root } = newCard();
     card.hass = { states: mockStates() };
-    assert.equal(rows(root), 165);
-    assert.equal(summary(root), "165 of 165 settings shown. This page is read-only.");
+    assert.equal(rows(root), 166);
+    assert.equal(summary(root), "166 of 166 settings shown. This page is read-only.");
     const gp = root.region("gp");
     assert.ok(gp.includes("Register 245"));
     assert.ok(gp.includes(`<span class="big v-ok">${GP_MOCK_W} W</span>`));
@@ -144,7 +144,7 @@ describe("search, filters and expansion", () => {
     card.hass = { states: mockStates() };
     for (const q of ["245", "r245", "export limit", "global power", "configured export power", "zzqqxx"]) {
       type(root, q);
-      assert.equal(summary(root), `${expectedCount(q)} of 165 settings shown. This page is read-only.`, q);
+      assert.equal(summary(root), `${expectedCount(q)} of 166 settings shown. This page is read-only.`, q);
       assert.equal(rows(root), expectedCount(q), q);
     }
     type(root, "245");
@@ -162,21 +162,21 @@ describe("search, filters and expansion", () => {
     root.dispatch("input", null);
     root.dispatch("input", { value: "245" });
     assert.equal(root.writesOf("results"), before);
-    assert.equal(summary(root), "165 of 165 settings shown. This page is read-only.");
+    assert.equal(summary(root), "166 of 166 settings shown. This page is read-only.");
   });
 
   it("filter chips toggle status, evidence and category; forged chips are ignored", () => {
     const { card, root } = newCard();
     card.hass = { states: mockStates() };
     click(root, { "data-action": "toggle-filter", "data-kind": "status", "data-value": "LOCKED" });
-    assert.equal(summary(root), "16 of 165 settings shown. This page is read-only.");
+    assert.equal(summary(root), "16 of 166 settings shown. This page is read-only.");
     assert.ok(root.region("filters").includes('data-value="LOCKED" aria-pressed="true"'));
     click(root, { "data-action": "toggle-filter", "data-kind": "status", "data-value": "LOCKED" });
-    assert.equal(summary(root), "165 of 165 settings shown. This page is read-only.");
+    assert.equal(summary(root), "166 of 166 settings shown. This page is read-only.");
     click(root, { "data-action": "toggle-filter", "data-kind": "evidence", "data-value": "MX" });
-    assert.equal(summary(root), "7 of 165 settings shown. This page is read-only.");
+    assert.equal(summary(root), "7 of 166 settings shown. This page is read-only.");
     click(root, { "data-action": "toggle-filter", "data-kind": "section", "data-value": "experimental" });
-    assert.equal(summary(root), "7 of 165 settings shown. This page is read-only.");
+    assert.equal(summary(root), "7 of 166 settings shown. This page is read-only.");
     const writes = root.writesOf("filters");
     for (const forged of [
       { "data-kind": "status", "data-value": "WRITABLE" },
@@ -188,9 +188,9 @@ describe("search, filters and expansion", () => {
       click(root, { "data-action": "toggle-filter", ...forged });
     }
     assert.equal(root.writesOf("filters"), writes);
-    assert.equal(summary(root), "7 of 165 settings shown. This page is read-only.");
+    assert.equal(summary(root), "7 of 166 settings shown. This page is read-only.");
     click(root, { "data-action": "clear-filters" });
-    assert.equal(summary(root), "165 of 165 settings shown. This page is read-only.");
+    assert.equal(summary(root), "166 of 166 settings shown. This page is read-only.");
   });
 
   it("clear-filters resets the search box and every filter", () => {
@@ -201,7 +201,7 @@ describe("search, filters and expansion", () => {
     assert.ok(root.region("filters").includes('data-action="clear-filters"'));
     click(root, { "data-action": "clear-filters" });
     assert.equal(root.querySelector('input[data-action="search"]')?.value, "");
-    assert.equal(summary(root), "165 of 165 settings shown. This page is read-only.");
+    assert.equal(summary(root), "166 of 166 settings shown. This page is read-only.");
     assert.ok(!root.region("filters").includes('data-action="clear-filters"'));
   });
 
@@ -261,7 +261,7 @@ describe("no write authority: every UI operation is local", () => {
     assert.deepEqual([...new Set(rec.reads)], ["states"]);
     // the card keeps the states map, never the Home Assistant object
     assert.ok(!Object.values(card).some((v) => v === hass));
-    assert.equal(rows(root), 165);
+    assert.equal(rows(root), 166);
   });
 
   it("negative control: the recorder does catch calls, writes, network use and timers", () => {

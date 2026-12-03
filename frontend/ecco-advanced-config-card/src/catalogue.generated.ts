@@ -3,7 +3,7 @@
 // entity names / steady-poll decode. Regenerate with: python tools/build_advanced_config_catalogue.py
 import type { Catalogue } from "./types.ts";
 
-export const CATALOGUE_SHA256 = "37f445d4870bf759bcad47752275b48649429fd41023373ebcdee05441c3e145";
+export const CATALOGUE_SHA256 = "6645a57d1fcd861c0365159ab2be28fa605482c6798c90a2c1ee81ef1687a13b";
 
 export const CATALOGUE: Catalogue = {
   "controller_note": "Write proofs in the registry were recorded on the reference installation with the classic ESP32 controller (H-001). On the ESP32-S3 controller (H-002) every ECCO write path is offline-only until it has been re-proven on that controller.",
@@ -1344,6 +1344,53 @@ export const CATALOGUE: Catalogue = {
       "unit": "mixed",
       "write_policy": "W2",
       "write_policy_reason": "Coordinated multi-register transaction with mandatory snapshot/restore and cross-register verification - the canonical W2 example."
+    },
+    {
+      "category": "grid_charge",
+      "current_access": "read_write",
+      "danger": "D1",
+      "datatype": "uint16",
+      "description": "Gentle Smart Charging executor (gentle_charge): a dongle-side, time-limited LEASE on register 230 (grid charge current, in amps) and on no other register. IMPLEMENTED IN SOURCE AND VALIDATED OFFLINE ONLY (host simulator, a mutation-tested pure decision core, ESPHome configuration validation and compile) - NEVER FLASHED, NEVER ARMED and NOT LIVE-PROVEN: no controller has run it and it has never written register 230 on an inverter (the live proofs recorded for register 230 belong to Free Power, see grid_charge_current and free_power_transaction; they are not evidence for this executor). START writes nothing: it reads registers 210-230 fresh, requires the original value O of register 230 to read 120 to 185 A in 5 A steps and takes a durable snapshot of O, and only if the Gentle Charge Write Enable arm was turned on no more than 60 s earlier (ecco_gentle_arm_window_ms; one arm authorises exactly one START; the switch is ALWAYS_OFF at boot and is cleared by the START whatever its outcome). Inside the lease the only inverter write is ONE FC16 of ONE word at register 230 (gentle_charge_apply for a change, gentle_charge_restore for the exact restore of O); no other register is ever written, in particular not 210, 211, 232, 244 or the TOU table. Every change is judged by the pure core (check_request) and a request outside its limits is REFUSED, never clamped: 5 A steps; a floor of 120 A (the first-commissioning default; the hard design floor in the firmware is 60 A and is reachable only through an explicit staged minimum current); a ceiling of min(staged maximum, O, register 210 read fresh, the plan ceiling), rounded down to 5 A and never above 185 A; at most 40 A per change; at least 10 minutes between ordinary changes; at most 8 ordinary and 3 forced changes per lease; no ordinary reduction in the last hour before the plan aim time and no ordinary change within 2 SOC points of the target; a plan no older than 20 minutes. The dongle itself enforces a grid import limit of 11 kW (a plan value above it is refused, never clamped): import above the limit is answered, at the first detecting 15 s tick and from dongle-local data, by a decrease of register 230 sized to the excess - never an increase and never below the floor. Evidence {original, verified, pending, owned readback} is committed durably BEFORE every write, so a power cut can leave register 230 only at one of those values. The lease is bounded in time even when the clock is not trusted (the plan window end, at most 5 h 40 min ahead, plus a hold of at most 10 minutes), and an open lease found at boot is never resumed. The owner END (RESTORE NOW) is never gated; an automatic end restores O only when the import after the restore stays within the limit and otherwise holds the lowered value until the bound. Recovery is by the operator: Force Restore Original writes the durable O (one word, exact reread) and Accept Current State performs no inverter I/O; both need the one-shot recovery arm. Mutually exclusive, in both directions, with Free Power, Dump to Grid, the register 244 transaction, the manual TOU writers and RTC correction (the shared write mutex and the obligation flags). The only Home Assistant facing input is the API action gentle_charge_set_plan, which stores a plan the core accepted and writes nothing.",
+      "entity": {
+        "domain": "switch",
+        "firmware_id": "gentle_charge_write_enable",
+        "link": "registry",
+        "name": "Gentle Charge Write Enable",
+        "object": "gentle_charge_write_enable"
+      },
+      "evidence": "M1",
+      "id": "gentle_charge_transaction",
+      "interactions": [],
+      "live_proof_status": "documented_not_live_proven",
+      "lock_reason": "A firmware write path exists but is not hardware-proven for this record. This page is read-only.",
+      "name": "Gentle Charge (time-limited register 230 lease)",
+      "notes": "NOT CLAIMED by this record: any live behaviour of this executor (it has never been flashed or armed and no register 230 write by it has ever been observed); any hardware range of register 230 beyond what is recorded for Free Power; that 120 A or 185 A are inverter limits (they are ECCO limits, and 120 A is the lowest measured point, not a verified safe minimum); that the 11 kW import limit is a verified supply limit (the electrical verification of the supply, the grid voltage range and the CT calibration are open - see docs/dev/gentle-charge-import-limit.md); that the protective import response, the restore gate, the boot recovery or the operator recovery work against a real inverter (offline fault injection only); that a Home Assistant side exists in this repository (the plan hand-over, the guarded start and the alerts are separate changes that are not part of it). This record changes the evidence of no other record: the live proofs of grid_charge_current and free_power_transaction are Free Power evidence and stay as they are. Register 230 is claimed here with the same whole-register shape as grid_charge_current and free_power_transaction (mutual shared_with on all three). To move this record to live_proven_write, a supervised live round trip of the executor itself (a START, at least one lowered write with exact reread, the owner END and an exact restore of O, then the protective responses) has to be recorded, and this record updated in its own change; until then no field here may be read as proof. recovery_implementation_status is implemented_not_live_proven for a mechanism that is implemented in source and validated offline but has not been flashed (the same use as for dump_to_grid_transaction).",
+      "options": {
+        "bounds_note": "safe_min 120 A is the first-commissioning floor (ecco_gentle::kFloorDefaultA, the lowest point measured so far on the reference installation; nothing below it has been measured). The firmware hard design floor is 60 A (kHardFloorA), reachable only through an explicit staged Gentle Charge Minimum Current, and is NOT validated on hardware. safe_max 185 A is the executor own ceiling (kOriginalMaxA: the original must read 120 to 185 A and no request exceeds the original): an ECCO operating limit, not an inverter maximum. The absolute physical range of register 230 is UNKNOWN; no value in this repository establishes it, and none is invented here. The executor only writes values between the effective floor and the original value O, so it can lower the charge current and restore it, never raise it above what the register held when the lease started.",
+        "hardware_maximum": null,
+        "safe_max": 185,
+        "safe_min": 120
+      },
+      "poll_class": "configuration",
+      "provenance": {
+        "firmware_evidence": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml scripts gentle_charge_start (a fresh read of registers 210-230, writes nothing, consumes the write enable and takes the durable snapshot), gentle_charge_apply (the only in-lease writer: fresh read of 210, durable evidence {verified, pending} committed before the write, ownership read of 230, ONE write_multiple_registers of ONE word at start_address 230, exact reread), gentle_charge_restore (ONE exact write of the original from the durable snapshot, exact reread), gentle_charge_tick (the 15 s watchdog), gentle_charge_request_end (the owner END, never gated), gentle_charge_force_restore and gentle_charge_accept_current_state (operator recovery). Decision core: firmware/include/ecco_gentle_charge.h (kOriginalMinA / kOriginalMaxA / kFloorDefaultA / kHardFloorA / kStepA / kSlewA / kDwellS, check_request, write_op, restore_gate, import_protect), whose exact Python mirror is registry/gentle_charge_model.py. Write surface mechanically confirmed by tools/analyze_write_surface.py and pinned in registry/tests/test_write_surface_invariants.py (gentle_charge_apply and gentle_charge_restore are two more writers of register 230; the set of written registers is unchanged) and in ecco_core/authority.py (feature gentle_charge). Offline evidence only: registry/tests/test_gentle_charge_core.py (shared vectors, properties, header mutants) and registry/tests/test_gentle_charge_executor.py (the firmware source executed by a simulator against an in-memory inverter, firmware mutants). None of this is hardware evidence.",
+        "ha_evidence": null,
+        "implementation_status": "implemented",
+        "registry_record": "gentle_charge_transaction"
+      },
+      "registers": [
+        {
+          "address": 230,
+          "bits": null
+        }
+      ],
+      "safety_impact": "Controls the grid-charge current of the battery for a night by LOWERING, and later restoring, the value register 230 held when the lease started; it never writes a value above that original or above 185 A. Intended effect: a slower, gentler charge that still reaches the plan target. Consequences if it goes wrong: (1) a value left lowered after a failed or blocked restore slows every later grid charge below the owner normal setting until it is restored, and a value left lowered (for example after an operator Accept Current State) would be snapshotted by Free Power as its pre-transaction cap; (2) restoring the original raises the grid import by the charger power difference, so an automatic end restores only when the measured import allows it (otherwise it holds the lowered value until the bound), while the owner END is never gated and can raise the import; (3) a charge that is too gentle can miss the target state of charge by the deadline - the executor never raises the current above the original to compensate. Guarded by: the 60 s one-START write enable, an original of 120 to 185 A, plan age and sequence, a trusted clock, fresh SOC / grid CT / register 210 reads, the enforced 11 kW import limit with a protective decrease, change budget, dwell and slew limits, durable evidence before every write, an exact reread after every write, mutual exclusion with every other inverter writer, a bounded lease that is never resumed after a reboot and a 15 s watchdog. All of these are proven by source, host simulation and mutation tests only; none has run on hardware, and the supply, grid voltage and CT calibration behind the 11 kW figure are not independently verified (docs/dev/gentle-charge-import-limit.md).",
+      "section": "battery_charging",
+      "status": "EXPERIMENTAL",
+      "status_derived": "EXPERIMENTAL",
+      "unit": "A",
+      "write_policy": "W2",
+      "write_policy_reason": "W2, not W1: although it writes one word of one register, it is a lease with a mandatory durable snapshot, an exact restore of the original, a protective response and gated end rules, coordinated with the other owners of register 230 by mutual exclusion - the W2 definition (a mandatory snapshot/restore sequence), the same reasoning as grid_charge_current. Not W3: the write path exists in the firmware source (two writers, pinned by the write-surface suite), so it cannot honestly be recorded as having none. current_access: read_write states that a write path EXISTS in the source, as for dump_to_grid_transaction; it does not say that it is enabled, installed or has ever worked, and live_proof_status stays documented_not_live_proven."
     },
     {
       "category": "grid_charge",
@@ -8790,7 +8837,7 @@ export const CATALOGUE: Catalogue = {
   ],
   "notes": "Read-only catalogue of the inverter registers ECCO knows about, generated from the capability registry. A register being listed does not make it proven, and a register being writable elsewhere in ECCO does not make it safe. This card has no write path of any kind.",
   "read_only": true,
-  "record_count": 165,
+  "record_count": 166,
   "schema": "ecco-advanced-config-catalogue/1",
   "sections": [
     {

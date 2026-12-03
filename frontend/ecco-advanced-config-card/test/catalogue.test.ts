@@ -35,9 +35,9 @@ describe("generated catalogue", () => {
     assert.equal(CATALOGUE.schema, "ecco-advanced-config-catalogue/1");
     assert.equal(CATALOGUE.read_only, true);
     assert.equal(CATALOGUE.generator, "tools/build_advanced_config_catalogue.py");
-    assert.equal(CATALOGUE.record_count, 165);
-    assert.equal(CATALOGUE.items.length, 165);
-    assert.equal(new Set(CATALOGUE.items.map((i) => i.id)).size, 165);
+    assert.equal(CATALOGUE.record_count, 166);
+    assert.equal(CATALOGUE.items.length, 166);
+    assert.equal(new Set(CATALOGUE.items.map((i) => i.id)).size, 166);
   });
 
   it("matches its embedded SHA-256 (the module was not edited by hand)", () => {
@@ -101,9 +101,9 @@ describe("status classification", () => {
     for (const i of CATALOGUE.items) assert.equal(i.evidence, EVIDENCE_BY_PROOF[i.live_proof_status], i.id);
   });
 
-  it("has the expected distribution (41 proven elsewhere, 1 experimental, 100 read-only, 16 locked, 7 unsupported)", () => {
+  it("has the expected distribution (41 proven elsewhere, 2 experimental, 100 read-only, 16 locked, 7 unsupported)", () => {
     const count = (s: Status) => CATALOGUE.items.filter((i) => i.status === s).length;
-    assert.deepEqual(LADDER.map(count), [41, 1, 100, 16, 7]);
+    assert.deepEqual(LADDER.map(count), [41, 2, 100, 16, 7]);
   });
 
   it("every record says why it is not writable here, and every locked record has a specific reason", () => {
@@ -145,7 +145,7 @@ describe("register mapping", () => {
     }
   });
 
-  it("links 158 of 165 records to an entity; the unlinked ones say so", () => {
+  it("links 159 of 166 records to an entity; the unlinked ones say so", () => {
     const unlinked = CATALOGUE.items.filter((i) => !i.entity).map((i) => i.id);
     assert.equal(unlinked.length, 7);
     assert.ok(unlinked.includes("inverter_rated_power"));
