@@ -41,11 +41,23 @@
 # THE PLAN OVERRIDES. The guarded start reads sensor.ecco_plan_export_hold (ecco_plan_helpers.yaml) and presses nothing while a Hold battery or a
 # Prepare for power cut is active (OVERRIDE_ACTIVE), while a Skip tonight is active (SKIP_TONIGHT: tonight's Gentle charge start is held back; the
 # inverter's own time-of-use charging is not affected), and while the records cannot be read or name no known kind (OVERRIDE_UNREADABLE). An override
-# holds back a START only. It never stops, ends or changes a lease that is already running: nothing outside the guarded start reads the records, so a
-# Skip tonight that begins during a lease changes nothing about it (the plan hand-over goes on and the lease ends as it would have). The guard binds
-# this script only, not the dongle's own START button. KNOWN LIMITATION: the records are read ONCE, when the guarded start begins, and not again before the
-# START press. A Hold battery, Prepare for power cut or Skip tonight begun after that read, within the next 55 s at most (up to 45 s waiting for the dongle
-# to accept the plan, then up to 10 s for its write enable), does not stop that start. A recheck at the press is a tracked follow-up, not part of this release.
+# holds back a START only. It never stops, ends or changes a lease that is already running: only the guarded start and the write-enable interlock below
+# read the records, and the interlock only turns the dongle's arm off, so a Skip tonight that begins during a lease changes nothing about it (the plan
+# hand-over goes on and the lease ends as it would have).
+#   PRESS-TIME RE-READ. The guarded start reads the records when it begins AND AGAIN from the live states immediately before the START press (after
+#   the dongle has accepted the plan and its write enable reads on). That NARROWS the stale window of the first version (an override begun in the 55 s at most
+#   between the first read and the press: up to 45 s waiting for the dongle to accept the plan, then up to 10 s for its write enable) to a fraction of a second.
+#   It is not atomic: an override begun between the second read and the press is still not seen.
+#   WRITE-ENABLE INTERLOCK, ADDITIONAL BEST-EFFORT PROTECTION for a START that does not go through the guarded start. The dongle's own START button (visible in Home Assistant)
+#   does not know about the overrides. ecco_gentle_write_enable_override_interlock turns the dongle's Gentle write enable off again, with no delay, when it turns
+#   on while the guarded start is not running and an override is active or the records cannot be read. It is meant to act within about a second (not measured) and only through Home
+#   Assistant, so it is NOT a complete interlock and NOT proof that every START route is blocked: a direct START pressed within that second after the arm, or at
+#   any time Home Assistant or the dongle's API link is down, is not stopped; it does not bind the dongle's own web page or a physical route; it does not stop a
+#   lease that is already running; it does nothing while the guarded start script itself is running (a write enable turned on and a START pressed by hand in that time are not interlocked); it does not cover the Free Power and Dump to Grid START routes (the Stage 3 limitation RG-ST3 about them stays true); and Skip
+#   tonight still does not cancel the inverter's own time-of-use charging. The complete fix is a firmware-side inhibit in the dongle: a tracked follow-up, NOT part
+#   of this change.
+#   UNATTENDED GENTLE CHARGING STAYS DISABLED (no scheduler exists, see above) until that bypass is properly addressed; supervised commissioning uses the guarded
+#   start only.
 #
 # Helpers use `initial:` for the stated defaults, so a Home Assistant restart returns them to the defaults (request 120, floor 120, import
 # 11000, buffer 60, normal value 185, manual target 0, manual window end 07:00). A restart in the middle of a lease therefore sends the
@@ -540,6 +552,59 @@ automation:
             The dongle's Gentle write enable was found on outside the guarded start and was turned off; nothing was started. If you did not
             arm the dongle by hand, check its Wi-Fi connection: the guarded start's own turn-off may not have reached it.
 
+  # THE WRITE-ENABLE INTERLOCK: ADDITIONAL, BEST-EFFORT PROTECTION (owner decision of 4 Dec 2026), NOT a complete interlock and NOT proof that every START route is
+  # blocked. The dongle's own START button (visible in Home Assistant) does not know about the plan overrides: it needs only the dongle's Gentle write enable turned
+  # on no more than 60 s earlier (one arm = one START). This automation adds a second layer for a START that goes through Home Assistant: when the write enable turns
+  # on while the guarded start is NOT running and the override record is anything but clear (held, unknown, unavailable or anything else: it fails closed), it turns the
+  # write enable off again with NO delay, writes the last-result text and raises ONE notification. It is meant to act within about a second (not measured), and only through Home Assistant:
+  # a direct START pressed within that second after the arm, or at any time Home Assistant or the dongle's API link is down, is NOT stopped; the dongle's own web
+  # page and any physical route are not bound; a lease that is already running is not stopped; nothing acts while the guarded start script itself is running (a write enable turned on and a START pressed by hand in that time are not interlocked); the Free Power and Dump to Grid START routes are not covered (the Stage 3
+  # limitation RG-ST3 about them stays true); Skip tonight still does not cancel the inverter's own time-of-use charging. The complete fix is a firmware-side inhibit in
+  # the dongle: a tracked follow-up, NOT part of this change. With no override active a deliberate manual arm is left alone (the cleanup automation above still turns
+  # it off after a minute). While the plan override package is not installed the record reads unknown, so this automation then turns every arm off, as the guarded start
+  # refuses then too (OVERRIDE_UNREADABLE). It must not fight the guarded start's own turn-on: the script-not-running condition keeps it out of the way, and the script
+  # re-reads the records itself just before its START press. It never presses START or END, never writes a register and never touches a lease.
+  - id: ecco_gentle_write_enable_override_interlock
+    alias: "ECCO - Gentle charge write enable override interlock (best effort: turns an arm off while an override is active)"
+    description: >-
+      Additional, best-effort protection, not a complete interlock: turns the dongle's Gentle write enable off again, with no delay, when it turns on while the
+      guarded start is not running and the plan override record is anything but clear (Skip tonight, Hold battery, Prepare for power cut, or unreadable). It is meant to act
+      within about a second (not measured) and only through Home Assistant: a START pressed in that second, or while Home Assistant or the dongle's API link is down, is not
+      stopped. Never presses START or END and writes no register.
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: switch.ecco_clock_dongle_gentle_charge_write_enable
+        to: "on"
+        id: armed
+    conditions:
+      # template conditions: an absent script or record reads as not running / not clear instead of raising a condition error (the record then fails closed)
+      - condition: template
+        value_template: >-
+          {{ not is_state('script.ecco_gentle_charge_start_guarded', 'on')
+             and not is_state('sensor.ecco_plan_export_hold', 'clear') }}
+    actions:
+      - action: switch.turn_off
+        continue_on_error: true
+        target:
+          entity_id: switch.ecco_clock_dongle_gentle_charge_write_enable
+      - action: input_text.set_value
+        continue_on_error: true
+        target:
+          entity_id: input_text.ecco_gentle_last_result
+        data:
+          value: "WRITE ENABLE TURNED OFF - an override (Skip tonight / Hold battery / Prepare for power cut / unreadable) is active; check the Gentle status first"
+      - action: persistent_notification.create
+        data:
+          notification_id: ecco_gentle_write_enable_interlock
+          title: "GENTLE: the dongle's write enable was turned off (an override is active)"
+          message: >-
+            The dongle's Gentle write enable was turned on outside the guarded start while an override (Skip tonight, Hold battery or Prepare for power cut) is
+            active or its records cannot be read, so it was turned off again. This is an additional, best-effort layer: it is meant to act within about a second (not measured) and only
+            through Home Assistant, so a START pressed in that same second, or while Home Assistant or the dongle's connection is down, is not stopped. Check the
+            Gentle status first. To start a Gentle charge, wait until the override ends (or cancel it on the Energy Actions card) and use the guarded start.
+
   # B4: one persistent notification per alert, stable id, dismissed when the condition clears. Notification only: no device action.
   - id: ecco_gentle_alert_notices
     alias: "ECCO - Gentle charge alerts (notifications only)"
@@ -832,9 +897,12 @@ script:
   # The override records (sensor.ecco_plan_export_hold) are read in this order: unreadable records (OVERRIDE_UNREADABLE), then a Hold battery or a Prepare for
   # power cut (OVERRIDE_ACTIVE), then a Skip tonight (SKIP_TONIGHT), then any other held record whose kind is none of the three (OVERRIDE_UNREADABLE).
   # Skip tonight blocks a START only: it holds back tonight's Gentle charge start (the inverter's own time-of-use charging is not affected) and nothing here
-  # reads the records anywhere else, so no automation stops, ends or changes a lease that is already running because of it (the suite pins both).
-  # The records are read ONCE, here in the variables, and not again before the START press: an override begun in the next 55 s at most (up to 45 s for the dongle
-  # to accept the plan, then up to 10 s for its write enable) does not stop this start (a known limitation; a recheck at the press is a tracked follow-up).
+  # reads the records anywhere else but the write-enable interlock (which only turns the arm off), so no automation stops, ends or changes a lease that is
+  # already running because of it (the suite pins both).
+  # The records are read TWICE. First here in the variables (the refusal at the top: nothing is sent to the dongle). Then AGAIN from the live states, in the same
+  # order, after the arm is confirmed and immediately before the START press (press_refusal below, never the variables of the top): an override begun while this
+  # script waited (up to 45 s for the dongle to accept the plan, then up to 10 s for its write enable: 55 s at most) is then seen, the arm is turned off and START is
+  # not pressed. That NARROWS the stale window to a fraction of a second; it is not atomic (an override begun between the second read and the press is not seen).
   ecco_gentle_charge_start_guarded:
     alias: "ECCO - Start Gentle charge (guarded)"
     description: >-
@@ -842,7 +910,8 @@ script:
       Refuses (and presses nothing) when the arm or the legacy-writer acknowledgement is off, the dongle is unavailable or stale, another lease or
       transaction is owed, a Hold battery, a Prepare for power cut or a Skip tonight is active (reason SKIP_TONIGHT for Skip tonight: it holds back
       tonight's start only and does not stop a lease that is already running), register 230 is not at the normal value declared in its helper, or
-      the plan inputs are invalid. Never presses END.
+      the plan inputs are invalid. It reads the override records again from the live states immediately before the START press and, if an override began or
+      the records became unreadable meanwhile, turns the arm off and does not press START. Never presses END.
     mode: single
     sequence:
       - variables:
@@ -967,6 +1036,39 @@ script:
                       title: "ECCO: Gentle charge was not started"
                       message: "The dongle's Gentle write enable did not turn on, so START was not pressed (reason ARM_NOT_CONFIRMED)."
                   - stop: "ARM_NOT_CONFIRMED"
+          # (3b) the press-time re-read: the override records are read AGAIN from the live states (never the variables of the top, which are up to 55 s old by now),
+          # after the arm is confirmed and immediately before the START press, with the same classification and in the same fail-closed order as the refusal at the top.
+          # A refusal here turns the arm off, writes the last-result text and the ONE refusal notification, and stops WITHOUT pressing START (END is never pressed).
+          # It narrows the stale window to a fraction of a second; it is not atomic.
+          - variables:
+              press_hold: "{{ states('sensor.ecco_plan_export_hold') }}"
+              press_held_by: "{{ state_attr('sensor.ecco_plan_export_hold', 'held_by') | string | lower }}"
+              press_refusal: >-
+                {%- if press_hold not in ['clear', 'held'] -%}OVERRIDE_UNREADABLE|Re-checked just before START: the plan override records cannot be read now, so START was not pressed (it fails closed).
+                {%- elif press_hold == 'held' and ('hold_battery' in press_held_by or 'prepare_power_cut' in press_held_by) -%}OVERRIDE_ACTIVE|Re-checked just before START: a Hold battery or Prepare for power cut is active now, so START was not pressed.
+                {%- elif press_hold == 'held' and 'skip_tonight' in press_held_by -%}SKIP_TONIGHT|Re-checked just before START: Skip tonight is active now, so START was not pressed and tonight's Gentle charge was not started. The inverter's own time-of-use charging is not affected.
+                {%- elif press_hold == 'held' -%}OVERRIDE_UNREADABLE|Re-checked just before START: an override is active now but which one cannot be read, so START was not pressed (it fails closed).
+                {%- endif -%}
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ press_refusal | trim != '' }}"
+                sequence:
+                  - action: switch.turn_off
+                    continue_on_error: true
+                    target:
+                      entity_id: switch.ecco_clock_dongle_gentle_charge_write_enable
+                  - action: input_text.set_value
+                    target:
+                      entity_id: input_text.ecco_gentle_last_result
+                    data:
+                      value: "{{ ('REFUSED ' ~ press_refusal.split('|')[0] ~ ' - ' ~ press_refusal.split('|')[1])[:250] }}"
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: ecco_gentle_start_refused
+                      title: "ECCO: Gentle charge was not started"
+                      message: "{{ press_refusal.split('|')[1] }} (reason {{ press_refusal.split('|')[0] }})"
+                  - stop: "OVERRIDE_AT_PRESS"
           - action: button.press
             target:
               entity_id: button.ecco_clock_dongle_start_gentle_charge

@@ -2057,15 +2057,19 @@ for _n in ("card controls (source)", "card bundle"):
     check(f"15: the fold 'What quick overrides do' names the guarded Gentle charge start in {_n}", flat(_w15[_n]).count(CONTROLS_WORDING[3]) == 1 and "export starts and its guarded Gentle charge start and, for Prepare for power cut" in flat(_w15[_n]))
     check(f"15: mutant caught: the fold reverted to the export-only sentence in {_n}", _m != flat(_w15[_n]) and bool(wording_problems({**_w15, _n: _m})))
 # 'An override holds back a START only ...' stands twice in the plan-core README (the table row and the prose), so a deleted or added copy is caught; limitation 14 states
-# the one-time read of the records and the reference model's gap, and the old clause is gone
+# the press-time re-read of the records, the best-effort interlock and the reference model's gap, and the old clauses are gone (4 Dec 2026: the one-time read was replaced by a second
+# read just before the press; the dongle's own START button is covered only by the additional, best-effort write-enable interlock, never claimed as a complete interlock)
 START_ONLY = "An override holds back a START only: it never stops, ends or changes a lease that is already running"
 LIMIT14_WORDING = (
     "and the card lists only that guarded Gentle charge start as what an override holds back besides export starts.",
     "The reference model shows the hold for Hold battery and Skip tonight (`discretionaryRateEdits` false) and not yet for Prepare for power cut, although the guarded start refuses under it",
-    "The start script reads the records once, when it begins, and not again before the START press",
-    "within the next 55 s at most (up to 45 s waiting for the dongle to accept the plan, then up to 10 s for its write enable), does not stop that start",
+    "The start script reads the records when it begins and again from the live states immediately before the START press",
+    "which narrows the stale window of the first version (an override begun in the 55 s at most between the two reads: up to 45 s waiting for the dongle to accept the plan, then up to 10 s for its write enable) to a fraction of a second",
+    "As additional, best-effort protection the package's `ecco_gentle_write_enable_override_interlock` turns the dongle's Gentle write enable off again, with no delay",
+    "so it is not a complete interlock and not proof that every START route is blocked: a direct START pressed within that second, or while Home Assistant or the dongle's API link is down, is not stopped",
+    "The complete fix is a firmware-side inhibit in the dongle (a tracked follow-up, not part of this change). Unattended Gentle charging stays disabled (there is no scheduler) until that bypass is properly addressed.",
 )
-LIMIT14_GONE = ("the card no longer lists the rule as an effect",)
+LIMIT14_GONE = ("the card no longer lists the rule as an effect", "reads the records once, when it begins, and not again before the START press", "a recheck at the press for the Gentle start is a tracked follow-up")
 NEWLINE = chr(10)
 
 
@@ -2080,13 +2084,16 @@ def readme_text_problems(t: dict[str, str]) -> list[str]:
     return out
 
 
-check("15: the plan-core README states 'An override holds back a START only' twice, and limitation 14 states the one-time read and the reference model's gap", not readme_text_problems(_w15), str(readme_text_problems(_w15)))
+check("15: the plan-core README states 'An override holds back a START only' twice, and limitation 14 states the press-time re-read, the best-effort interlock and the reference model's gap", not readme_text_problems(_w15), str(readme_text_problems(_w15)))
 _pc = _w15["plan-core README"]
 check("15: mutant caught: one copy of 'An override holds back a START only' deleted from the plan-core README",
       bool(readme_text_problems({**_w15, "plan-core README": re.sub(r"(?s)An override holds back a START only: it never stops, ends or\s+changes a lease that is already running", "", _pc, count=1)})))
 check("15: mutant caught: a third copy of 'An override holds back a START only' added to the plan-core README", bool(readme_text_problems({**_w15, "plan-core README": _pc + NEWLINE + START_ONLY + "." + NEWLINE})))
 check("15: mutant caught: the old limitation 14 clause restored in the plan-core README", bool(readme_text_problems({**_w15, "plan-core README": _pc + NEWLINE + "and the card no longer lists the rule as an effect." + NEWLINE})))
-check("15: mutant caught: the one-time read dropped from limitation 14", bool(readme_text_problems({**_w15, "plan-core README": re.sub(r"reads the records once, when it\s+begins", "reads the records", _pc)})))
+check("15: mutant caught: the press-time re-read dropped from limitation 14", bool(readme_text_problems({**_w15, "plan-core README": re.sub(r"when it\s+begins and again from the live states immediately before the START press", "when it begins", _pc)})))
+check("15: mutant caught: the old one-time-read clause restored in limitation 14", bool(readme_text_problems({**_w15, "plan-core README": _pc + NEWLINE + "reads the records once, when it begins, and not again before the START press" + NEWLINE})))
+check("15: mutant caught: the best-effort wording of the interlock dropped from limitation 14", bool(readme_text_problems({**_w15, "plan-core README": re.sub(r"not\s+proof\s+that\s+every\s+START\s+route\s+is\s+blocked", "a full interlock", _pc)})))
+check("15: mutant caught: the firmware-side inhibit and the disabled unattended operation dropped from limitation 14", bool(readme_text_problems({**_w15, "plan-core README": re.sub(r"Unattended\s+Gentle\s+charging\s+stays\s+disabled", "Unattended Gentle charging works", _pc)})))
 check("15: mutant caught: the plan-core README says an override stops a lease that is already running",
       bool(wording_problems({**_w15, "plan-core README": _w15["plan-core README"].replace("An override holds back a START only: it never stops, ends or changes a lease that is already running", "An override stops a lease that is already running")})))
 check("15: the Stage 3 limitation sentence stands unchanged where it did (the Start button is still not bound by any override)",

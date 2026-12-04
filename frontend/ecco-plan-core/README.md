@@ -742,16 +742,24 @@ own text, what was reproduced offline, what was only reasoned or recalled, and w
 13. **The package accepts a few input shapes the TypeScript validator refuses.** An empty length reads as the default, a numeric string such as `1e3` or
     `15.0` is accepted, and a kind with spaces or capitals is normalised. Every limit still applies and the card sends numbers only. Direction: neutral (shape
     only; no way round a limit). You would see: nothing from the card.
-14. **Hold battery's "no discretionary charge-rate edits" binds only the guarded Gentle charge start, and that start reads the records once.** The one guarded path
+14. **Hold battery's "no discretionary charge-rate edits" binds only the guarded Gentle charge start, and even that protection is best effort.** The one guarded path
     that lowers a charge rate is the Gentle charge start (`home-assistant/packages/ecco_gentle_charge.yaml`, offline, not installed): it refuses while Hold battery,
     Skip tonight or Prepare for power cut is active (stated under the table in "What is enforced where"). Nothing else is bound: a charge rate set by any other
     route (the inverter's own display, another tool, an assistant) is not stopped by an override, and the card lists only that guarded Gentle charge start as what an
     override holds back besides export starts. The reference model shows the hold for Hold battery and Skip tonight (`discretionaryRateEdits` false) and not yet for
-    Prepare for power cut, although the guarded start refuses under it (the field has no consumer outside the tests). The start script reads the records once, when it
-    begins, and not again before the START press: a Hold battery, Skip tonight or Prepare for power cut begun after that read, within the next 55 s at most (up to
-    45 s waiting for the dongle to accept the plan, then up to 10 s for its write enable), does not stop that start (the scheduled Dump to Grid start rechecks at its
-    press, item 12; a recheck at the press for the Gentle start is a tracked follow-up). Direction: fail open (for every route but that guarded start, and for those
-    55 s). You would see: nothing from an override editing a rate; or a Gentle start that goes through although an override began within the last minute.
+    Prepare for power cut, although the guarded start refuses under it (the field has no consumer outside the tests). The start script reads the records when it
+    begins and again from the live states immediately before the START press (after the dongle has accepted the plan and its write enable reads on), which narrows the
+    stale window of the first version (an override begun in the 55 s at most between the two reads: up to 45 s waiting for the dongle to accept the plan, then up to 10 s
+    for its write enable) to a fraction of a second; that second read is not atomic (item 12), so an override begun between it and the press is not seen. The dongle's own
+    START button for the Gentle charge does not know about the overrides. As additional, best-effort protection the package's
+    `ecco_gentle_write_enable_override_interlock` turns the dongle's Gentle write enable off again, with no delay, when it turns on while the guarded start is not running
+    and an override is active or the records cannot be read; it is meant to act within about a second (not measured) and only through Home Assistant, so it is not a complete interlock and not
+    proof that every START route is blocked: a direct START pressed within that second, or while Home Assistant or the dongle's API link is down, is not stopped; the
+    dongle's own web page and any physical route are not bound; a lease that is already running is not stopped; nothing acts while the guarded start script itself is running (a write enable turned on and a START pressed by hand in that time are not interlocked); the Free Power and Dump to Grid START routes are not
+    covered; and Skip tonight does not cancel the inverter's own time-of-use charging. The complete fix is a firmware-side inhibit in the dongle (a tracked follow-up, not
+    part of this change). Unattended Gentle charging stays disabled (there is no scheduler) until that bypass is properly addressed. Direction: fail open (for every
+    route but the guarded start, for a direct START inside that second or while Home Assistant or the dongle's link is down, and for the instant between the second read
+    and the press). You would see: nothing from an override editing a rate; or a Gentle start that goes through although an override began a moment before the press.
 15. **A run stopped by the press-time recheck has already staged its numbers.** The staged numbers were written and the write enable is turned off again;
     nothing was pressed, and a STARTING text shows for up to 5 s before the BLOCKED text. Direction: fail closed. You would see: the staged numbers changed on
     the dongle with no start, then a BLOCKED answer and one notification.

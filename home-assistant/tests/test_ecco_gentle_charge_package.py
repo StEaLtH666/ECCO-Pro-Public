@@ -23,6 +23,15 @@ running Home Assistant, which the earlier sections rely on) or reload the automa
 [6] mutation  single-line mutants of the package, each caught
   [7] restart   after a Home Assistant start or an automation reload: the alert notices are raised again or dismissed, the lease memory and the
                 arm are cleared when no lease is active, a stray write enable is turned off; the write-enable cleanup against the guarded start
+  [8] press     the guarded start's press-time re-read (owner decision of 4 Dec 2026): an override, or an unreadable record, that begins while the script waits for the
+                dongle to accept the plan or for its write enable is seen just before the START press (all three kinds in any order, an unknown or unavailable record,
+                a held record of another kind): the arm is turned off, START is not pressed, the text says it was re-checked; an override that began and ended meanwhile
+                lets the start through (the re-read is live, never the variables of the top)
+  [9] interlock the ADDITIONAL, BEST-EFFORT write-enable interlock: a write enable turned on while an override is active or the record is not readable is turned off
+                again with no delay (one notification, no START, no END, no register); no override: left alone; the guarded start's own turn-on is never fought; the
+                limits are pinned (a START in the same second is not stopped, nothing acts while Home Assistant is down). The static pins also forbid the words the
+                owner ruled out (closes, prevents, blocks every, guarantees, cannot be bypassed) and require the honest statements (narrows, best effort, firmware-side
+                inhibit, unattended operation stays disabled) in the package, the packages README, limitation 14 of the plan-core README and the CHANGELOG entry
 
 Test-only. No Home Assistant, no network, no hardware. I/O: reads repo files.
 """
@@ -81,6 +90,9 @@ FLAGS = ["active", "snapshot_valid", "operation_in_progress", "operator_needed",
 OTHER_FLAGS = ["free_power_active", "free_power_snapshot_valid", "free_power_operation_in_progress", "dump_to_grid_active",
                "dump_to_grid_snapshot_valid", "dump_to_grid_operation_in_progress", "manual_write_in_progress", "rtc_correction_in_progress"]
 ALERTS = ["sentinel", "not_answering", "plan_lost", "operator", "holding", "import_ceiling", "monitor_blind", "staging", "overdue"]
+IL = "ecco_gentle_write_enable_override_interlock"
+IL_NOTE = "ecco_gentle_write_enable_interlock"
+IL_RESULT = "WRITE ENABLE TURNED OFF - an override (Skip tonight / Hold battery / Prepare for power cut / unreadable) is active; check the Gentle status first"
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------
@@ -448,6 +460,7 @@ def static(text: str, raw: bytes) -> None:
     check("0 unique ids distinct", len(uids) == len(set(uids)))
     static_restart(text, pkg, head)
     static_overrides(text, pkg, head)
+    static_two_layers(text, pkg, head)
 
 
 def static_overrides(text: str, pkg: dict, head: str) -> None:
@@ -455,32 +468,42 @@ def static_overrides(text: str, pkg: dict, head: str) -> None:
     (its order, its conditions, its codes) is judged by behaviour in section [3], not by its text."""
     flat_head = re.sub(r"\s*\n#\s*", " ", head)
     for s in ("THE PLAN OVERRIDES.", "SKIP_TONIGHT", "OVERRIDE_ACTIVE", "OVERRIDE_UNREADABLE", "tonight's Gentle charge start is held back",
-              "inverter's own time-of-use charging is not affected", "It never stops, ends or changes a lease that is already running", "The guard binds this script only",
-              "KNOWN LIMITATION: the records are read ONCE, when the guarded start begins, and not again before the START press",
-              "within the next 55 s at most (up to 45 s waiting for the dongle to accept the plan, then up to 10 s for its write enable)"):
+              "inverter's own time-of-use charging is not affected", "It never stops, ends or changes a lease that is already running",
+              "PRESS-TIME RE-READ. The guarded start reads the records when it begins AND AGAIN from the live states immediately before the START press",
+              "That NARROWS the stale window of the first version (an override begun in the 55 s at most between the first read and the press: up to 45 s waiting for the dongle to accept the plan, then up to 10 s for its write enable) to a fraction of a second",
+              "It is not atomic: an override begun between the second read and the press is still not seen"):
         check(f"0 header (plan overrides): {s}", s in flat_head, s)
     script = pkg["script"]["ecco_gentle_charge_start_guarded"]
     check("0 start description names Skip tonight, its reason and that it holds back a start only",
           all(s in script["description"] for s in ("Skip tonight", "SKIP_TONIGHT", "does not stop a lease that is already running")), script["description"][:200])
     # nothing outside the guarded start reads the override records, so nothing can react to a Skip tonight (no END, no turn-off, no stop of a running lease)
     for part in ("automation", "template", "input_boolean", "input_number", "input_text", "input_datetime"):
-        dumped = yaml.safe_dump(pkg.get(part) or {})
-        check(f"0 the override records are not read by the package's {part} section", "ecco_plan_export_hold" not in dumped and "held_by" not in dumped and "skip_tonight" not in dumped)
+        sect = pkg.get(part) or {}
+        if part == "automation":
+            sect = [a for a in sect if a["id"] != IL]      # the write-enable interlock reads the STATE of the record (anything but clear counts) only to turn the arm off: pinned in static_two_layers
+        dumped = yaml.safe_dump(sect)
+        check(f"0 the override records are not read by the package's {part} section" + (" (the write-enable interlock apart)" if part == "automation" else ""),
+              "ecco_plan_export_hold" not in dumped and "held_by" not in dumped and "skip_tonight" not in dumped)
     scripts = [k for k in pkg["script"] if k != "ecco_gentle_charge_start_guarded"]
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
-    check("0 the guarded start is the only script, and the only place that reads the override records (two reads in its variables)", scripts == [] and code.count("sensor.ecco_plan_export_hold") == 2, f"{scripts} {code.count('sensor.ecco_plan_export_hold')}")
+    check("0 the guarded start is the only script, and with the write-enable interlock the only place that reads the override records (two reads in its variables, two live re-reads before the press, one read of the state in the interlock)",
+          scripts == [] and code.count("sensor.ecco_plan_export_hold") == 5 and yaml.safe_dump(script).count("sensor.ecco_plan_export_hold") == 4, f"{scripts} {code.count('sensor.ecco_plan_export_hold')}")
     check("0 no automation presses a button or turns a switch on", not any(re.search(r"button\.press|switch\.turn_on", yaml.safe_dump(a)) for a in pkg["automation"]))
-    # The override records are read once (in the variables) and the START is pressed after the plan-acceptance wait and the write-enable wait: the window the header and the
-    # README state (55 s) is the sum of those two timeouts on the happy path, so the stated number cannot drift from the code.
+    # The first read of the override records is in the variables and the START is pressed after the plan-acceptance wait and the write-enable wait: the stale window the header and the
+    # README state (55 s, which the second read just before the press narrows) is the sum of those two timeouts on the happy path, so the stated number cannot drift from the code.
     waited = waits_before_press(script["sequence"])
-    check("0 the window stated for the one-time read of the override records (55 s) is the sum of the waits before the START press (45 s plan acceptance, 10 s write enable)", waited == [45.0, 10.0], str(waited))
+    check("0 the stale window stated for the first read of the override records (55 s) is the sum of the waits before the START press (45 s plan acceptance, 10 s write enable)", waited == [45.0, 10.0], str(waited))
     check("0 the guarded start presses the START button exactly once", len(re.findall(r"button\.press", yaml.safe_dump(script))) == 1)
-    check("0 packages README: the guarded start's override wording and the one-time read of the records",
+    check("0 packages README: the guarded start's override wording, the press-time re-read and the best-effort interlock",
           not packages_readme_problems(PKGS_README), str(packages_readme_problems(PKGS_README)))
     bad = packages_readme_problems(PKGS_README.replace("SKIP_TONIGHT", "SKIP"))
     check("0 packages README: a Skip tonight reason that is gone is caught", bool(bad))
-    bad = packages_readme_problems(PKGS_README.replace("The override records are read once, when the guarded start begins", "The override records are read throughout"))
-    check("0 packages README: the one-time read of the records dropped is caught", bool(bad))
+    bad = packages_readme_problems(PKGS_README.replace("AGAIN from the live states immediately before the START press", "never again"))
+    check("0 packages README: the press-time re-read dropped is caught", bool(bad))
+    bad = packages_readme_problems(PKGS_README.replace("not a complete interlock and not proof that every START route is blocked", "a complete interlock"))
+    check("0 packages README: the best-effort wording of the interlock dropped is caught", bool(bad))
+    bad = packages_readme_problems(PKGS_README.replace("Unattended Gentle charging stays disabled", "Unattended Gentle charging is enabled"))
+    check("0 packages README: unattended operation enabled is caught", bool(bad))
     bad = packages_readme_problems(PKGS_README.replace("never stops, ends or changes a lease that is already running", "stops a lease that is already running"))
     check("0 packages README: 'an override stops a running lease' is caught", bool(bad))
 
@@ -490,8 +513,14 @@ PKGS_README_PHRASES = (
     "Its guarded start refuses, pressing nothing, while a Hold battery or a Prepare for power cut is active (`OVERRIDE_ACTIVE`) and while a Skip tonight is active "
     "(`SKIP_TONIGHT`: tonight's Gentle charge start is held back; the inverter's own time-of-use charging is not affected)",
     "an override holds back a START only and never stops, ends or changes a lease that is already running",
-    "The override records are read once, when the guarded start begins, so an override begun in the next 55 s at most (up to 45 s waiting for the dongle to accept the plan, "
-    "then up to 10 s for its write enable) does not stop that start",
+    "The override records are read when the guarded start begins and AGAIN from the live states immediately before the START press (after the dongle has accepted the plan and its write enable reads on); "
+    "that narrows the stale window of the first version (an override begun in the 55 s at most between the two reads: up to 45 s waiting for the dongle to accept the plan, then up to 10 s for its write enable) "
+    "to a fraction of a second, and it is not atomic.",
+    "As ADDITIONAL, BEST-EFFORT protection the automation `ecco_gentle_write_enable_override_interlock` turns the dongle's Gentle write enable off again, with no delay, when it turns on while the guarded start "
+    "is not running and an override is active or the records cannot be read; it is meant to act within about a second (not measured) and only through Home Assistant, so it is not a complete interlock and not proof that every START "
+    "route is blocked: a direct START pressed within that second, or while Home Assistant or the dongle's API link is down, is not stopped,",
+    "The complete fix is a firmware-side inhibit in the dongle (a tracked follow-up, not part of this change). Unattended Gentle charging stays disabled (there is no scheduler) until that bypass is properly addressed; "
+    "supervised commissioning uses the guarded start only.",
 )
 
 
@@ -537,8 +566,8 @@ def static_restart(text: str, pkg: dict, head: str) -> None:
           not any(s in text.lower() for s in ("only turn-off", "turns it off only", "no firmware timeout", "firmware has no timeout", "has no timeout")))
     auto = {a["id"]: a for a in pkg["automation"]}
     HO, BK, WC, AN = "ecco_gentle_plan_handover", "ecco_gentle_lease_bookkeeping", "ecco_gentle_write_enable_cleanup", "ecco_gentle_alert_notices"
-    check("0 automations", list(auto) == [HO, BK, WC, AN], str(list(auto)))
-    check("0 modes", {k: v.get("mode") for k, v in auto.items()} == {HO: "single", BK: "queued", WC: "single", AN: "queued"}, str({k: v.get("mode") for k, v in auto.items()}))
+    check("0 automations", list(auto) == [HO, BK, WC, IL, AN], str(list(auto)))
+    check("0 modes", {k: v.get("mode") for k, v in auto.items()} == {HO: "single", BK: "queued", WC: "single", IL: "single", AN: "queued"}, str({k: v.get("mode") for k, v in auto.items()}))
 
     def resyncs(a):
         return sorted((tr["trigger"], tr.get("event") or tr.get("event_type")) for tr in a["triggers"] if tr.get("id") == "resync")
@@ -1501,11 +1530,359 @@ def write_enable_cleanup(text: str) -> None:
     check("7 write enable used and turned off by the dongle within a minute: left alone", not hp.log("switch.") and not strays(hp))
 
 
+# ---------------------------------------------------------------------------------------------------------------------------------------
+# owner decision of 4 Dec 2026: the press-time re-read narrows the stale pre-START window and the write-enable interlock is ADDITIONAL, BEST-EFFORT protection
+# for a START that does not go through the guarded start. Neither is a complete fix: the complete fix is a firmware-side inhibit (a tracked follow-up, NOT in
+# this change), and unattended Gentle charging stays disabled (no scheduler). The static pins below also forbid the over-claiming words.
+# ---------------------------------------------------------------------------------------------------------------------------------------
+OVERCLAIM = re.compile(r"\bcloses\b|\bclos(?:e|ing) the (?:gap|bypass|hole|window|route)\b|\bprevent(?:s|ed|ing)?\b|\bblocks every\b|\bguarantee[sd]?\b|\bcannot be bypassed\b|\bremoves? the (?:stale )?window\b|\bimpossible\b", re.I)
+HEAD_NEED = ("NARROWS the stale window of the first version", "not atomic", "ADDITIONAL BEST-EFFORT PROTECTION", "within about a second", "only through Home Assistant",
+             "NOT a complete interlock and NOT proof that every START route is blocked", "is not stopped", "RG-ST3", "firmware-side inhibit",
+             "tracked follow-up, NOT part of this change", "UNATTENDED GENTLE CHARGING STAYS DISABLED", "supervised commissioning uses the guarded start only")
+IL_NEED = ("ADDITIONAL, BEST-EFFORT PROTECTION", "NOT a complete interlock and NOT proof that every START route is blocked", "NO delay", "within about a second", "is NOT stopped",
+           "RG-ST3", "firmware-side inhibit in the dongle: a tracked follow-up, NOT part of this change")
+README_NEED = ("narrows the stale window of the first version", "not atomic", "ADDITIONAL, BEST-EFFORT protection", "within about a second", "only through Home Assistant",
+               "not a complete interlock and not proof that every START route is blocked", "is not stopped", "firmware-side inhibit", "Unattended Gentle charging stays disabled",
+               "supervised commissioning uses the guarded start only")
+PLANCORE_NEED = ("narrows the stale window of the first version", "not atomic", "additional, best-effort protection", "within about a second", "only through Home Assistant",
+                 "not a complete interlock and not proof that every START route is blocked", "is not stopped", "firmware-side inhibit", "Unattended Gentle charging stays disabled")
+CHANGELOG_NEED = ("package only", "narrows the stale window", "additional, best-effort protection", "within about a second", "only through Home Assistant",
+                  "not a complete interlock and not proof that every START route is blocked", "is not stopped", "firmware-side inhibit", "Unattended Gentle charging stays disabled",
+                  "never run on a real Home Assistant")
+PLANCORE_README = (ROOT / "frontend" / "ecco-plan-core" / "README.md").read_text(encoding="utf-8")
+CHANGELOG = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+
+
+def block(text: str, start: str, end: str) -> str:
+    """The text from `start` up to (not including) the next `end`; '' when either is absent (a missing anchor then fails the 'lacks' checks)."""
+    i = text.find(start)
+    j = text.find(end, i + len(start)) if i >= 0 else -1
+    return text[i:j] if j >= 0 else ""
+
+
+def overclaim_problems(label: str, body: str, need: tuple = ()) -> list[str]:
+    """The words the owner ruled out (closes, prevents, blocks every, guarantees, cannot be bypassed, 'removes the window') and the honest statements that must stand."""
+    flat = re.sub(r"\s+", " ", re.sub(r"(?m)^\s*#", " ", body))
+    out = [f"{label}: says '{m.group(0)}'" for m in OVERCLAIM.finditer(flat)]
+    out += [f"{label}: lacks '{n}'" for n in need if n not in flat]
+    return out
+
+
+def segments(text: str, head: str) -> dict[str, tuple[str, tuple]]:
+    """The places that describe the two layers: (text, the statements that must stand)."""
+    limit14 = block(PLANCORE_README, "14. **Hold battery's", "15. **")
+    # the first CHANGELOG bullet under "### Added" of [Unreleased] is this change's: the text between its start and the next bullet
+    added = CHANGELOG[CHANGELOG.find("### Added"):] if "### Added" in CHANGELOG else ""
+    i = added.find("\n- **")
+    j = added.find("\n- **", i + 5) if i >= 0 else -1
+    entry = added[i:j] if i >= 0 and j >= 0 else ""
+    return {
+        "package header": (block(head, "#   PRESS-TIME RE-READ.", "# Helpers use"), HEAD_NEED),
+        "package script comment": (block(text, "  # The records are read TWICE.", "  ecco_gentle_charge_start_guarded:"), ("NARROWS the stale window to a fraction of a second", "not atomic")),
+        "package press-time comment": (block(text, "          # (3b) the press-time re-read", "          - variables:"), ("narrows the stale window to a fraction of a second", "not atomic")),
+        "package interlock comment and automation": (block(text, "  # THE WRITE-ENABLE INTERLOCK:", "  # B4:"), IL_NEED),
+        "packages README": (PKGS_README[PKGS_README.find("`ecco_gentle_charge.yaml` is the Home Assistant side"):], README_NEED),
+        "plan-core README limitation 14": (limit14, PLANCORE_NEED),
+        "CHANGELOG entry": (entry, CHANGELOG_NEED),
+    }
+
+
+def static_two_layers(text: str, pkg: dict, head: str) -> None:
+    """The press-time re-read of the guarded start and the write-enable interlock, judged statically (their behaviour is judged in [8] and [9])."""
+    script = pkg["script"][SCRIPT]
+    default = next((a for a in script["sequence"] if isinstance(a, dict) and "choose" in a), {}).get("default") or []
+    idx: dict[str, int] = {}
+    for i, a in enumerate(default):
+        dump = yaml.safe_dump(a)
+        if a.get("action") == "switch.turn_on":
+            idx["arm"] = i
+        elif a.get("action") == "button.press":
+            idx["press"] = i
+        elif isinstance(a.get("variables"), dict) and "press_refusal" in a["variables"]:
+            idx["vars"] = i
+        elif "wait_template" in a and "switch." in str(a["wait_template"]):
+            idx["armwait"] = i
+        elif "choose" in a and "press_refusal" in dump:
+            idx["refuse"] = i
+        elif "choose" in a and "ARM_NOT_CONFIRMED" in dump:
+            idx["armrefuse"] = i
+    check("0 press-time re-read: it sits after the arm is confirmed (arm, wait, ARM_NOT_CONFIRMED refusal) and immediately before the START press",
+          len(idx) == 6 and idx["arm"] < idx["armwait"] < idx["armrefuse"] < idx["vars"] and idx["refuse"] == idx["vars"] + 1 and idx["press"] == idx["refuse"] + 1, str(idx))
+    if len(idx) == 6:
+        vs = default[idx["vars"]]["variables"]
+        pr = str(vs.get("press_refusal", ""))
+        check("0 press-time re-read: it reads the LIVE states of the records, never the variables of the top",
+              list(vs) == ["press_hold", "press_held_by", "press_refusal"] and "states('sensor.ecco_plan_export_hold')" in str(vs["press_hold"])
+              and "state_attr('sensor.ecco_plan_export_hold', 'held_by')" in str(vs["press_held_by"]) and "plan_hold" not in str(vs["press_hold"]) + pr
+              and re.search(r"(?<![A-Za-z_'])held_by(?![A-Za-z_'])", str(vs["press_held_by"]) + pr) is None, str(vs)[:200])
+        check("0 press-time re-read: the three codes of the top, nothing else", set(re.findall(r"-%\}([A-Z_]+)\|", pr)) == {"OVERRIDE_UNREADABLE", "OVERRIDE_ACTIVE", "SKIP_TONIGHT"}, pr[:80])
+        ch = default[idx["refuse"]]
+        br = ch["choose"]
+        seq = br[0]["sequence"] if len(br) == 1 else []
+        kinds = [a.get("action") or ("stop" if "stop" in a else "?") for a in seq]
+        check("0 press-time refusal: arm off (tolerating an error), last-result text, ONE refusal notification (the id of the other start refusals), then stop; no default branch",
+              len(br) == 1 and "default" not in ch and kinds == ["switch.turn_off", "input_text.set_value", "persistent_notification.create", "stop"]
+              and seq[0].get("continue_on_error") is True and seq[0]["target"]["entity_id"] == WE and seq[1]["target"]["entity_id"] == RESULT
+              and seq[2]["data"]["notification_id"] == "ecco_gentle_start_refused", str(kinds))
+        check("0 press-time refusal: it presses no button at all (START or END)", "button." not in yaml.safe_dump(ch))
+    auto = {a["id"]: a for a in pkg["automation"]}
+    il = auto.get(IL)
+    check("0 interlock: the automation exists", il is not None)
+    if il is not None:
+        check("0 interlock: mode single, max_exceeded silent", il.get("mode") == "single" and il.get("max_exceeded") == "silent", str((il.get("mode"), il.get("max_exceeded"))))
+        check("0 interlock trigger: the write enable turning on, with NO delay (no for:, no from:)", il["triggers"] == [{"trigger": "state", "entity_id": WE, "to": "on", "id": "armed"}], str(il["triggers"]))
+        conds = il.get("conditions") or []
+        vt = str(conds[0].get("value_template", "")) if len(conds) == 1 else ""
+        check("0 interlock condition: ONE template condition, the guarded start is not running AND the record is not clear (anything else fails closed)",
+              len(conds) == 1 and conds[0].get("condition") == "template" and "not is_state('script.ecco_gentle_charge_start_guarded', 'on')" in vt
+              and "not is_state('sensor.ecco_plan_export_hold', 'clear')" in vt and "held_by" not in vt and "skip_tonight" not in vt, vt)
+        acts = il["actions"]
+        check("0 interlock actions: the turn-off, the last-result text, ONE notification, in that order and nothing else",
+              [a.get("action") for a in acts] == ["switch.turn_off", "input_text.set_value", "persistent_notification.create"], str([a.get("action") for a in acts]))
+        if len(acts) == 3:
+            check("0 interlock: both writes tolerate a Home Assistant error and the turn-off targets the Gentle write enable only",
+                  acts[0].get("continue_on_error") is True and acts[1].get("continue_on_error") is True and acts[0]["target"]["entity_id"] == WE and acts[1]["target"]["entity_id"] == RESULT)
+            check("0 interlock: the last-result text is the owner's text and does NOT say that nothing was started (a START in the same second is not stopped)",
+                  acts[1]["data"]["value"] == IL_RESULT and len(IL_RESULT) <= 255 and "nothing was started" not in IL_RESULT.lower(), acts[1]["data"]["value"])
+            nd = acts[2]["data"]
+            msg = re.sub(r"\s+", " ", str(nd.get("message")))
+            check("0 interlock: ONE notification with a stable id of its own, which says what it is and what it does not stop",
+                  nd.get("notification_id") == IL_NOTE and "best-effort" in msg and "within about a second" in msg and "only through Home Assistant" in msg and "is not stopped" in msg
+                  and "nothing was started" not in msg.lower(), str(nd)[:200])
+        dumped = yaml.safe_dump({"triggers": il["triggers"], "conditions": il["conditions"], "actions": il["actions"]})
+        check("0 interlock: no button, no plan call, no number, no helper, no delay, no wait: it never presses START or END and never writes a register",
+              not re.search(r"button\.|esphome\.|number\.|input_number|input_boolean|input_datetime|delay|wait_template|switch\.turn_on", dumped), "")
+    for label, (seg, need) in segments(text, head).items():
+        check(f"0 two layers, honest wording: {label}", not overclaim_problems(label, seg, need), str(overclaim_problems(label, seg, need))[:300])
+    seg_h, need_h = segments(text, head)["package header"]
+    check("0 over-claim guard: every ruled-out word is caught", all(overclaim_problems("x", f"it {w} the window") for w in
+          ("closes", "prevents", "blocks every", "guarantees", "cannot be bypassed", "removes the stale window")))
+    check("0 over-claim guard: the honest wording passes", not overclaim_problems("x", "it narrows the window and is not proof that every START route is blocked"))
+    check("0 two layers: the header with 'NARROWS' turned into 'REMOVES' or the best-effort wording dropped is caught",
+          bool(overclaim_problems("h", seg_h.replace("NARROWS", "REMOVES the stale window and", 1), need_h)) and bool(overclaim_problems("h", seg_h.replace("NOT proof that every START route is blocked", "a full interlock"), need_h))
+          and bool(overclaim_problems("h", seg_h.replace("UNATTENDED GENTLE CHARGING STAYS DISABLED", "UNATTENDED GENTLE CHARGING IS ENABLED"), need_h)))
+    seg_r, need_r = segments(text, head)["packages README"]
+    check("0 two layers: the packages README with 'guarantees', without the best-effort wording or with unattended operation enabled is caught",
+          bool(overclaim_problems("r", seg_r.replace("not a complete interlock and not proof that every START route is blocked", "an interlock that guarantees every START route is blocked"), need_r))
+          and bool(overclaim_problems("r", seg_r.replace("Unattended Gentle charging stays disabled", "Unattended Gentle charging is enabled"), need_r))
+          and bool(overclaim_problems("r", seg_r.replace("firmware-side inhibit", "firmware change"), need_r)))
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------
+# [8] the press-time re-read of the guarded start
+# ---------------------------------------------------------------------------------------------------------------------------------------
+PRESS_PREFIX = "Re-checked just before START: "
+
+
+def il_automation(e: "Env"):
+    return [a for a in e.ha.automations if a.id == IL][0]
+
+
+def press_recheck(text: str) -> None:
+    """[8] An override (or an unreadable record) that begins AFTER the first read, while the script waits for the dongle to accept the plan or for its write enable,
+    is seen by the re-read just before the START press: the arm is turned off, START is not pressed, the text says it was re-checked. The simulator can flip a state
+    in the middle of a run (a timer on the clock of the world), so this is judged by behaviour; the plan-acceptance suite only renders plan inputs and cannot."""
+    # (window label, seconds until the flip, arm delay, delay of the dongle's acceptance of the plan)
+    windows = (("while the dongle takes 30 s to accept the plan", 15.0, 0.0, 30.0), ("while the write enable takes 9 s to read on", 4.0, 9.0, 0.0))
+
+    def case(label: str, code: str, state: str, attrs: dict, only: int | None = None):
+        for wi, (wlabel, when, arm_delay, late) in enumerate(windows):
+            if only is not None and wi != only:
+                continue
+            v = Env(text, start="2026-12-05 01:02:00")
+            v.arm_delay = arm_delay
+            if late:
+                real = v._plan
+                v._plan = lambda data, real=real, v=v: v.w.after(late, lambda: real(data))   # the dongle accepts the plan `late` seconds after the call
+            v.ha.start_script(SCRIPT, {})
+            v.w.after(when, lambda: v.w.set(HOLD, state, attrs))
+            v.run(150)
+            res = v.result()
+            note = v.w.notifications.get("ecco_gentle_start_refused", {}).get("message", "")
+            tail = f" (reason {code})"
+            tag = f"8 {label} {wlabel}"
+            check(f"{tag}: refused with {code}, the text says it was re-checked just before START and is whole (not cut at 250)",
+                  res.startswith(f"REFUSED {code} - {PRESS_PREFIX}") and len(res) <= 250 and note.endswith(tail) and res == f"REFUSED {code} - " + note[: -len(tail)], f"{res!r} | {note!r}")
+            if code == "SKIP_TONIGHT":
+                check(f"{tag}: the text says tonight's Gentle charge was not started and that the inverter's own time-of-use charging is not affected (last result and notification)",
+                      all("tonight's Gentle charge was not started" in s and "The inverter's own time-of-use charging is not affected." in s for s in (res, note)), f"{res!r} | {note!r}")
+            check(f"{tag}: the plan was sent, the arm turned on and then OFF again, START not pressed, no lease",
+                  [s for s, _e in v.acted()] == [SET_PLAN, "switch.turn_on", "switch.turn_off"] and not v.presses and v.st(WE) == "off" and v.st(BS + "active") != "on" and len(v.accepted) == 1, str(v.acted()))
+            check(f"{tag}: ONE refusal notification, the interlock stayed out of the way (the script was running), nothing else raised",
+                  list(v.w.notifications) == ["ecco_gentle_start_refused"] and not il_automation(v).fired and not v.log("button.") and v.st("script." + SCRIPT) == "off", f"{list(v.w.notifications)} {il_automation(v).fired}")
+
+    case("skip tonight begins", "SKIP_TONIGHT", "held", {"held_by": "skip_tonight"})
+    for label, by in (("skip tonight in upper case", "SKIP_TONIGHT"), ("skip tonight with spaces and mixed case", "  Skip_Tonight  "), ("skip tonight as a list", ["skip_tonight"])):
+        case(label + " begins", "SKIP_TONIGHT", "held", {"held_by": by})
+    case("hold battery begins", "OVERRIDE_ACTIVE", "held", {"held_by": "hold_battery"})
+    case("prepare for power cut begins", "OVERRIDE_ACTIVE", "held", {"held_by": "prepare_power_cut"})
+    for by in ("skip_tonight,prepare_power_cut", "prepare_power_cut,skip_tonight", "hold_battery,skip_tonight", "skip_tonight,hold_battery", "hold_battery,skip_tonight,prepare_power_cut"):
+        case(f"{by} begin (Hold battery and Prepare for power cut come before Skip tonight)", "OVERRIDE_ACTIVE", "held", {"held_by": by})
+    for state in ("unknown", "unavailable", "", "pending"):
+        case(f"the records become unreadable ({state or 'empty'})", "OVERRIDE_UNREADABLE", state, {"held_by": ""})
+    case("the records become unreadable but still name skip tonight", "OVERRIDE_UNREADABLE", "unknown", {"held_by": "skip_tonight"})
+    for label, by in (("a held kind that is none of the three", "vacation_mode"), ("a near miss of skip tonight", "skip tonight"), ("a held record with white space only", "   ")):
+        case(label, "OVERRIDE_UNREADABLE", "held", {"held_by": by})
+    case("a held record with no held_by attribute", "OVERRIDE_UNREADABLE", "held", {"other_attribute": "x"})
+    # a record that is the live state, not a sticky one: an override that began and ENDED before the press lets the start through (one press, one turn-on, nothing turned off)
+    ok = Env(text, start="2026-12-05 01:02:00")
+    ok.arm_delay = 9.0
+    ok.ha.start_script(SCRIPT, {})
+    ok.w.after(3.0, lambda: ok.w.set(HOLD, "held", {"held_by": "skip_tonight"}))
+    ok.w.after(6.0, lambda: ok.w.set(HOLD, "clear", {"held_by": ""}))
+    ok.run(150)
+    check("8 an override that began and ended before the press: the re-read sees a clear record, the start goes ahead (one press, started, the arm never turned off)",
+          ok.result().startswith("STARTED") and len(ok.presses) == 1 and ok.log("switch.") == [("switch.turn_on", WE)] and not ok.w.notifications and not il_automation(ok).fired,
+          f"{ok.result()!r} {ok.acted()} {ok.w.notifications}")
+    # an override that was ALREADY active at the first read is refused at the top (nothing is sent), with the top's own text
+    top = Env(text, start="2026-12-05 01:02:00")
+    top.w.set(HOLD, "held", {"held_by": "skip_tonight"})
+    top.start(120)
+    check("8 an override active at the first read is refused at the top: nothing sent, nothing armed, the text of the top (not the re-read text)",
+          top.result().startswith("REFUSED SKIP_TONIGHT - Skip tonight is active") and "Re-checked" not in top.result() and not top.acted() and not top.accepted, top.result())
+    # ending the override lets the next start through and dismisses the refusal notification of the re-read
+    r = Env(text, start="2026-12-05 01:02:00")
+    r.arm_delay = 9.0
+    r.ha.start_script(SCRIPT, {})
+    r.w.after(4.0, lambda: r.w.set(HOLD, "held", {"held_by": "skip_tonight"}))
+    r.run(100)
+    check("8 retry set-up: the first start was refused at the press", r.result().startswith("REFUSED SKIP_TONIGHT - " + PRESS_PREFIX) and "ecco_gentle_start_refused" in r.w.notifications, r.result())
+    r.w.set(HOLD, "clear", {"held_by": ""})
+    r.start(150)
+    check("8 after the override ends the next start goes through (one press, lease active, no refusal text any more) and the refusal notification is dismissed",
+          r.st(BS + "active") == "on" and len(r.presses) == 1 and not r.result().startswith("REFUSED") and "ecco_gentle_start_refused" not in r.w.notifications, f"{r.result()!r} {r.w.notifications}")
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------
+# [9] the additional, best-effort write-enable interlock
+# ---------------------------------------------------------------------------------------------------------------------------------------
+def interlock(text: str) -> None:
+    """[9] The dongle's own START button does not know about the overrides. The interlock turns a write enable that turns on while an override is active or the record
+    is not readable off again with no delay, via Home Assistant only. It is ADDITIONAL, BEST-EFFORT protection: a START in the same second is not stopped (pinned)."""
+    def wcl(e):
+        return [a for a in e.ha.automations if a.id == "ecco_gentle_write_enable_cleanup"][0]
+
+    def made(e, nid):
+        return [n for _t, k, n, _x in e.w.notification_log if k == "create" and n == nid]
+
+    overrides = [
+        ("skip tonight", "held", {"held_by": "skip_tonight"}),
+        ("hold battery", "held", {"held_by": "hold_battery"}),
+        ("prepare for power cut", "held", {"held_by": "prepare_power_cut"}),
+        ("all three kinds", "held", {"held_by": "hold_battery,skip_tonight,prepare_power_cut"}),
+        ("held, the kind cannot be read", "held", {"held_by": ""}),
+        ("held, a kind that is none of the three", "held", {"held_by": "vacation_mode"}),
+        ("held, no held_by attribute", "held", {"other_attribute": "x"}),
+        ("the record is unknown", "unknown", {"held_by": ""}),
+        ("the record is unavailable", "unavailable", {"held_by": ""}),
+        ("the record is empty", "", {"held_by": ""}),
+        ("the record reads something new", "pending", {"held_by": ""}),
+        ("the record is unknown and still names skip tonight", "unknown", {"held_by": "skip_tonight"}),
+    ]
+    for label, st, at in overrides + [("the record entity is absent", None, None)]:
+        e = Env(text)
+        if st is None:
+            e.w.states.pop(HOLD, None)
+        else:
+            e.w.set(HOLD, st, at)
+        t0 = e.w.t
+        e.w.set(WE, "on")            # a write enable turned on by hand (or by any route through Home Assistant) outside the guarded start
+        e.run(0.5)
+        offs = [t for t, s, _e, _d in e.w.service_log if s == "switch.turn_off"]
+        tag = f"9 interlock ({label})"
+        check(f"{tag}: the write enable is turned off within a second of its turn-on (no delay)", e.st(WE) == "off" and len(offs) == 1 and offs[0] - t0 < 1.0, f"{e.st(WE)} {offs} {t0}")
+        check(f"{tag}: nothing but that one turn-off reached the dongle (no START, no END, no plan, no register, no number)",
+              e.acted() == [("switch.turn_off", WE)] and not e.presses and not e.log("button.") and not e.log("esphome.") and not e.log("number.") and not e.log("input_number."), str(e.acted()))
+        check(f"{tag}: the last-result text is the owner's text and ONE notification with the stable id is raised",
+              e.result() == IL_RESULT and list(e.w.notifications) == [IL_NOTE] and len(made(e, IL_NOTE)) == 1, f"{e.result()!r} {list(e.w.notifications)}")
+        e.run(150)
+        check(f"{tag}: the one-minute cleanup has nothing left to do", not wcl(e).fired and not made(e, "ecco_gentle_write_enable_stray") and len(e.log("switch.")) == 1, str(wcl(e).fired))
+    # no override: a deliberate manual arm is left alone by the interlock (the existing one-minute cleanup still applies)
+    for label, attrs in (("the record is clear", {"held_by": ""}), ("the record is clear and a leftover held_by names skip tonight (the state decides)", {"held_by": "skip_tonight"})):
+        c = Env(text)
+        c.w.set(HOLD, "clear", attrs)
+        c.w.set(WE, "on")
+        c.run(59)
+        check(f"9 interlock ({label}): a manual arm is left alone for 59 s (the interlock never fires, nothing is written, no notification)",
+              c.st(WE) == "on" and not il_automation(c).fired and not c.log("switch.") and not c.w.notifications and c.result() == "", f"{c.st(WE)} {c.log('switch.')} {c.w.notifications}")
+        c.run(2)
+        check(f"9 interlock ({label}): the existing one-minute cleanup then turns it off (its own notice), the interlock still never fired",
+              c.st(WE) == "off" and not il_automation(c).fired and len(made(c, "ecco_gentle_write_enable_stray")) == 1 and not made(c, IL_NOTE), f"{c.st(WE)} {c.w.notifications}")
+    # the guarded start's own turn-on is never fought (no override): the script is running, the record is clear
+    for delay in (0.0, 9.0):
+        g = Env(text, start="2026-12-05 01:02:00")
+        g.arm_delay = delay
+        g.start(60)
+        check(f"9 interlock: the guarded start's own turn-on (confirmed after {delay:.0f} s) is not fought: started, one turn-on, no turn-off, the interlock never fired",
+              g.result().startswith("STARTED") and g.log("switch.") == [("switch.turn_on", WE)] and not il_automation(g).fired and not made(g, IL_NOTE), f"{g.result()!r} {g.acted()}")
+    # only a turn-ON counts: a write enable that turns OFF (a START used it, or the window expired) or goes unavailable while an override is active changes nothing
+    o = Env(text)
+    o.w.set(WE, "on")
+    o.w.set(HOLD, "held", {"held_by": "skip_tonight"})
+    o.w.set(WE, "off")
+    o.run(5)
+    o.w.set(WE, "unavailable")
+    o.run(5)
+    o.w.set(WE, "off")
+    o.run(30)
+    check("9 interlock: a write enable turning off or unavailable while an override is active does nothing (only a turn-on is a trigger)",
+          not il_automation(o).fired and not o.log("switch.") and not o.w.notifications and o.result() == "", f"{il_automation(o).fired} {o.acted()}")
+    # unavailable -> on (the dongle reconnects with the arm on, a Home Assistant start) is a turn-on too
+    u = Env(text)
+    u.w.set(HOLD, "held", {"held_by": "skip_tonight"})
+    u.w.set(WE, "unavailable")
+    u.run(5)
+    u.w.set(WE, "on")
+    u.run(0.5)
+    check("9 interlock: unavailable -> on with an override active is turned off too", u.st(WE) == "off" and u.result() == IL_RESULT and list(u.w.notifications) == [IL_NOTE], f"{u.st(WE)} {u.result()!r}")
+    # repeated arms raise the same notification id again, never a second one; a later turn-on with no override is left alone
+    rp = Env(text)
+    rp.w.set(HOLD, "held", {"held_by": "hold_battery"})
+    for _ in range(3):
+        rp.w.set(WE, "on")
+        rp.run(5)
+    check("9 interlock: three arms in a row: each turned off, always the same ONE notification id", rp.st(WE) == "off" and len(made(rp, IL_NOTE)) == 3 and list(rp.w.notifications) == [IL_NOTE]
+          and len([1 for _t, s, _e, _d in rp.w.service_log if s == "switch.turn_off"]) == 3 and not rp.presses, str(rp.w.notification_log))
+    rp.w.set(HOLD, "clear", {"held_by": ""})
+    rp.w.set(WE, "on")
+    rp.run(5)
+    check("9 interlock: once the override has ended an arm by hand is left alone again", rp.st(WE) == "on" and len(made(rp, IL_NOTE)) == 3, str(rp.acted()))
+    # a lease that is already running is never touched: only the arm is turned off
+    lr = Env(text, start="2026-12-05 01:02:00")
+    lr.start(150)
+    pre = len(lr.w.service_log)
+    lr.w.set(HOLD, "held", {"held_by": "skip_tonight"})
+    lr.run(5)
+    check("9 interlock: an override that begins during a running lease changes nothing (the interlock only reacts to a write enable turning on)",
+          lr.st(BS + "active") == "on" and len(lr.w.service_log) == pre, str(lr.w.service_log[pre:]))
+    lr.w.set(WE, "on")
+    lr.run(5)
+    later = [(s, e) for _t, s, e, _d in lr.w.service_log[pre:] if s.startswith(("esphome.", "switch.", "button."))]
+    check("9 interlock: during a running lease only the stray arm is turned off: the lease stays active, no END, no second START", lr.st(BS + "active") == "on" and lr.st(WE) == "off"
+          and later == [("switch.turn_off", WE)] and len(lr.presses) == 1, str(later))
+    # the documented limit, pinned: a START pressed in the same second as the arm (before Home Assistant has acted on it) is NOT stopped
+    s = Env(text)
+    s.accept_t = s.w.t
+    s.w.set(HOLD, "held", {"held_by": "skip_tonight"})
+    s.w.set(WE, "on")
+    s._press(START_BTN)
+    s.run(60)
+    check("9 interlock: LIMIT PINNED, a START pressed in the same second as the arm is not stopped (additional, best-effort protection, not proof that every START route is blocked)",
+          s.st(BS + "active") == "on" and len(s.presses) == 1, f"{s.st(BS + 'active')} {s.presses}")
+    # Home Assistant down: nothing acts at all (the dongle's own 60 s arm window and the cleanup after a restart are the other layers)
+    d = Env(text)
+    d.w.set(HOLD, "held", {"held_by": "skip_tonight"})
+    d.ha.stop()
+    d.w.set(WE, "on")
+    d.run(30)
+    check("9 interlock: LIMIT PINNED, with Home Assistant down nothing turns the arm off", d.st(WE) == "on" and not d.log("switch."), str(d.acted()))
+
+
 def battery(text: str, raw: bytes, with_static: bool = True, stop_early: bool = False) -> list[str]:
     """Every section in turn; stop_early (the mutants) ends at the first section that fails: a mutant that fails anything is caught."""
     FAILURES.clear()
-    sections = ([lambda: static(text, raw)] if with_static else []) + [lambda: inputs(text), lambda: handover(text), lambda: start(text),
-                                                                       lambda: alerts(text), lambda: bookkeeping(text), lambda: restarts(text)]
+    sections = ([lambda: static(text, raw)] if with_static else []) + [lambda: inputs(text), lambda: handover(text), lambda: start(text), lambda: press_recheck(text),
+                                                                       lambda: interlock(text), lambda: alerts(text), lambda: bookkeeping(text), lambda: restarts(text)]
     for sec in sections:
         sec()
         if stop_early and FAILURES:
@@ -1617,8 +1994,8 @@ MUTANTS = [
     ("M86 cleanup: no resync after a reload", "      - trigger: event\n        event_type: automation_reloaded\n        id: resync\n    actions:\n      - if:",
      "      - trigger: event\n        event_type: automation_reloaded_never\n        id: resync\n    actions:\n      - if:"),
     ("M87 cleanup: the resync does not wait 60 s", "        then:\n          - delay:\n              seconds: 60", "        then:\n          - delay:\n              seconds: 5"),
-    ("M88 cleanup: turns the switch on instead of off", "      - action: switch.turn_off\n        continue_on_error: true\n        target:\n          entity_id: switch.ecco_clock_dongle_gentle_charge_write_enable\n      - action: input_text.set_value",
-     "      - action: switch.turn_on\n        continue_on_error: true\n        target:\n          entity_id: switch.ecco_clock_dongle_gentle_charge_write_enable\n      - action: input_text.set_value"),
+    ("M88 cleanup: turns the switch on instead of off", "      - action: switch.turn_off\n        continue_on_error: true\n        target:\n          entity_id: switch.ecco_clock_dongle_gentle_charge_write_enable\n      - action: input_text.set_value\n        continue_on_error: true\n        target:\n          entity_id: input_text.ecco_gentle_last_result\n        data:\n          value: \"WRITE ENABLE FOUND ON",
+     "      - action: switch.turn_on\n        continue_on_error: true\n        target:\n          entity_id: switch.ecco_clock_dongle_gentle_charge_write_enable\n      - action: input_text.set_value\n        continue_on_error: true\n        target:\n          entity_id: input_text.ecco_gentle_last_result\n        data:\n          value: \"WRITE ENABLE FOUND ON"),
     ("M89 cleanup: acts although the switch is not on", "{{ is_state('switch.ecco_clock_dongle_gentle_charge_write_enable', 'on')\n             and not", "{{ true\n             and not"),
     ("M90 cleanup: presses START after the turn-off", "      - action: input_text.set_value\n        continue_on_error: true\n        target:\n          entity_id: input_text.ecco_gentle_last_result\n        data:\n          value: \"WRITE ENABLE FOUND ON",
      "      - action: button.press\n        target:\n          entity_id: button.ecco_clock_dongle_start_gentle_charge\n      - action: input_text.set_value\n        continue_on_error: true\n        target:\n          entity_id: input_text.ecco_gentle_last_result\n        data:\n          value: \"WRITE ENABLE FOUND ON"),
@@ -1665,10 +2042,10 @@ MUTANTS += [
     ("M111 skip tonight: the refusal carries another code", "-%}SKIP_TONIGHT|Skip tonight is active", "-%}OVERRIDE_ACTIVE|Skip tonight is active"),
     ("M112 skip tonight: held OR the kind (a clear sensor with a leftover attribute refuses)", _SKIP_BRANCH, "{%- elif plan_hold == 'held' or 'skip_tonight' in held_by -%}SKIP_TONIGHT|"),
     ("M113 skip tonight: a held record of another kind is let through (the last override branch is gone)", "{%- elif plan_hold == 'held' -%}OVERRIDE_UNREADABLE|", "{%- elif false -%}OVERRIDE_UNREADABLE|"),
-    ("M114 skip tonight: the text no longer says the inverter's own charging is not affected", " The inverter's own time-of-use charging is not affected.", ""),
-    ("M115 skip tonight: held_by is not lower-cased", "'held_by') | string | lower }}", "'held_by') | string }}"),
+    ("M114 skip tonight: the text no longer says the inverter's own charging is not affected", " The inverter's own time-of-use charging is not affected. Wait until", " Wait until"),
+    ("M115 skip tonight: held_by is not lower-cased", "\n          held_by: \"{{ state_attr('sensor.ecco_plan_export_hold', 'held_by') | string | lower }}\"", "\n          held_by: \"{{ state_attr('sensor.ecco_plan_export_hold', 'held_by') | string }}\""),
     ("M116 comment: the header says a Skip tonight stops a running lease", "It never stops, ends or changes a lease that is already running:", "It stops a lease that is already running:"),
-    ("M118 comment: the header no longer states that the records are read once", "KNOWN LIMITATION: the records are read ONCE,", "The records are read again,"),
+    ("M118 comment: the header no longer states the stale window of the first read", "(an override begun in the 55 s at most", "(an override begun in no time at all"),
     ("M119 the plan-acceptance wait is stretched (the stated 55 s window is then wrong)", "timeout: \"00:00:45\"", "timeout: \"00:01:00\""),
     ("M117 skip tonight: the plan hand-over stops while an override is held", "value_template: \"{{ plan_ok and seq > 0 }}\"", "value_template: \"{{ plan_ok and seq > 0 and not is_state('sensor.ecco_plan_export_hold', 'held') }}\""),
 ]
@@ -1676,6 +2053,63 @@ _HOLD_LINE = next((l for l in TEXT.splitlines() if "{%- elif plan_hold == 'held'
 _SKIP_LINE = next((l for l in TEXT.splitlines() if "-%}SKIP_TONIGHT|" in l), None)
 if _HOLD_LINE and _SKIP_LINE:
     MUTANTS.append(("M109 skip tonight: its branch comes before the Hold battery / Prepare for power cut branch", _HOLD_LINE + "\n" + _SKIP_LINE, _SKIP_LINE + "\n" + _HOLD_LINE))
+
+# The press-time re-read of the guarded start and the additional, best-effort write-enable interlock (owner decision of 4 Dec 2026). Each mutant changes ONE place of the package
+# (or one sentence). The behavioural sections [8] and [9] catch the mutants of the logic on their own (checked once with the static section switched off); the static pins catch
+# the structure and the wording.
+_PRESS_TO_BUTTON = TEXT[TEXT.find("          # (3b) the press-time re-read"):TEXT.find("          - action: button.press\n")] if "          # (3b) the press-time re-read" in TEXT else ""
+_ARM_TO_PRESS = TEXT[TEXT.find("          - action: switch.turn_on\n"):TEXT.find("          # (3b) the press-time re-read")] if _PRESS_TO_BUTTON else ""
+_PRESS_ACTION = "          - action: button.press\n            target:\n              entity_id: button.ecco_clock_dongle_start_gentle_charge\n"
+_PRESS_HOLD_LINE = next((l for l in TEXT.splitlines() if "{%- elif press_hold == 'held' and ('hold_battery' in press_held_by" in l), None)
+_PRESS_SKIP_LINE = next((l for l in TEXT.splitlines() if "-%}SKIP_TONIGHT|Re-checked" in l), None)
+MUTANTS += [
+    ("M120 press-time re-read: the refusal is never taken (no re-check at the press)", "value_template: \"{{ press_refusal | trim != '' }}\"", "value_template: \"{{ false }}\""),
+    ("M121 press-time re-read: the state is the stale variable of the top", "press_hold: \"{{ states('sensor.ecco_plan_export_hold') }}\"", "press_hold: \"{{ plan_hold }}\""),
+    ("M122 press-time re-read: the kinds are the stale variable of the top", "press_held_by: \"{{ state_attr('sensor.ecco_plan_export_hold', 'held_by') | string | lower }}\"", "press_held_by: \"{{ held_by }}\""),
+    ("M123 press-time re-read: unreadable records are let through (no fail-closed branch)", "{%- if press_hold not in ['clear', 'held'] -%}OVERRIDE_UNREADABLE|", "{%- if false -%}OVERRIDE_UNREADABLE|"),
+    ("M124 press-time re-read: a held record of a kind that is none of the three is let through", "{%- elif press_hold == 'held' -%}OVERRIDE_UNREADABLE|", "{%- elif false -%}OVERRIDE_UNREADABLE|"),
+    ("M125 press-time re-read: Hold battery is not refused", "('hold_battery' in press_held_by or 'prepare_power_cut' in press_held_by)", "('prepare_power_cut' in press_held_by)"),
+    ("M126 press-time re-read: Prepare for power cut is not refused", "('hold_battery' in press_held_by or 'prepare_power_cut' in press_held_by)", "('hold_battery' in press_held_by)"),
+    ("M127 press-time re-read: Skip tonight is not refused (it reads as a kind of none of the three)", "{%- elif press_hold == 'held' and 'skip_tonight' in press_held_by -%}SKIP_TONIGHT|", "{%- elif false -%}SKIP_TONIGHT|"),
+    ("M128 press-time refusal: the arm is left on",
+     "                  - action: switch.turn_off\n                    continue_on_error: true\n                    target:\n                      entity_id: switch.ecco_clock_dongle_gentle_charge_write_enable\n                  - action: input_text.set_value\n                    target:\n                      entity_id: input_text.ecco_gentle_last_result\n                    data:\n                      value: \"{{ ('REFUSED ' ~ press_refusal",
+     "                  - action: input_text.set_value\n                    target:\n                      entity_id: input_text.ecco_gentle_last_result\n                    data:\n                      value: \"{{ ('REFUSED ' ~ press_refusal"),
+    ("M129 press-time refusal: START is pressed anyway (the run does not stop)", "                  - stop: \"OVERRIDE_AT_PRESS\"\n", ""),
+    ("M130 press-time refusal: no refusal notification under the id of the other start refusals", "notification_id: ecco_gentle_start_refused\n                      title: \"ECCO: Gentle charge was not started\"\n                      message: \"{{ press_refusal",
+     "notification_id: ecco_gentle_start_refused_x\n                      title: \"ECCO: Gentle charge was not started\"\n                      message: \"{{ press_refusal"),
+    ("M131 press-time refusal: the last-result text drops the explanation", "('REFUSED ' ~ press_refusal.split('|')[0] ~ ' - ' ~ press_refusal.split('|')[1])[:250]", "('REFUSED ' ~ press_refusal.split('|')[0])[:250]"),
+    ("M132 press-time refusal: the Skip tonight text no longer says it was re-checked just before START", "SKIP_TONIGHT|Re-checked just before START: Skip tonight is active now", "SKIP_TONIGHT|Skip tonight is active now"),
+    ("M133 press-time refusal: the last-result text is cut at 150 characters (the Skip tonight text is no longer whole)", "~ press_refusal.split('|')[1])[:250] }}\"", "~ press_refusal.split('|')[1])[:150] }}\""),
+    ("M134 comment: the script comment says the re-read removes the stale window", "That NARROWS the stale window to a fraction of a second; it is not atomic", "That REMOVES the stale window; it is atomic"),
+    ("M135 comment: the header no longer states that the records are read again before the press", "reads the records when it begins AND AGAIN from the live states", "reads the records when it begins and not again from the live states"),
+    ("M136 interlock: it fights the guarded start (no script-not-running condition)", "{{ not is_state('script.ecco_gentle_charge_start_guarded', 'on')\n             and not is_state('sensor.ecco_plan_export_hold', 'clear') }}", "{{ not is_state('sensor.ecco_plan_export_hold', 'clear') }}"),
+    ("M137 interlock: only 'held' counts (an unknown, unavailable or absent record fails open)", "and not is_state('sensor.ecco_plan_export_hold', 'clear') }}", "and is_state('sensor.ecco_plan_export_hold', 'held') }}"),
+    ("M138 interlock: it waits 5 s before it acts", "        to: \"on\"\n        id: armed", "        to: \"on\"\n        for: \"00:00:05\"\n        id: armed"),
+    ("M139 interlock: it presses START as well",
+     "      - action: input_text.set_value\n        continue_on_error: true\n        target:\n          entity_id: input_text.ecco_gentle_last_result\n        data:\n          value: \"WRITE ENABLE TURNED OFF",
+     "      - action: button.press\n        target:\n          entity_id: button.ecco_clock_dongle_start_gentle_charge\n      - action: input_text.set_value\n        continue_on_error: true\n        target:\n          entity_id: input_text.ecco_gentle_last_result\n        data:\n          value: \"WRITE ENABLE TURNED OFF"),
+    ("M140 interlock: it turns the write enable on instead of off", "    actions:\n      - action: switch.turn_off\n        continue_on_error: true\n", "    actions:\n      - action: switch.turn_on\n        continue_on_error: true\n"),
+    ("M141 interlock: it uses the notification id of the cleanup (two automations, one notice)", "notification_id: ecco_gentle_write_enable_interlock", "notification_id: ecco_gentle_write_enable_stray"),
+    ("M142 interlock: the last-result text claims that nothing was started", "check the Gentle status first\"", "check the Gentle status first; nothing was started\""),
+    ("M143 interlock: it reacts to any change of the write enable (a turn-off too)", "        to: \"on\"\n        id: armed", "        id: armed"),
+    ("M144 interlock: only a Skip tonight counts (Hold battery and an unreadable record are let through)", "and not is_state('sensor.ecco_plan_export_hold', 'clear') }}",
+     "and 'skip_tonight' in (state_attr('sensor.ecco_plan_export_hold', 'held_by') | string | lower) }}"),
+    ("M145 interlock: mode queued", "    mode: single\n    max_exceeded: silent\n    triggers:\n      - trigger: state\n        entity_id: switch.ecco_clock_dongle_gentle_charge_write_enable\n        to: \"on\"\n        id: armed",
+     "    mode: queued\n    max_exceeded: silent\n    triggers:\n      - trigger: state\n        entity_id: switch.ecco_clock_dongle_gentle_charge_write_enable\n        to: \"on\"\n        id: armed"),
+    ("M146 interlock: it turns off a different entity (the Free Power write enable)", "    actions:\n      - action: switch.turn_off\n        continue_on_error: true\n        target:\n          entity_id: switch.ecco_clock_dongle_gentle_charge_write_enable",
+     "    actions:\n      - action: switch.turn_off\n        continue_on_error: true\n        target:\n          entity_id: switch.ecco_clock_dongle_free_power_write_enable"),
+    ("M147 comment: the header says unattended Gentle charging is enabled", "UNATTENDED GENTLE CHARGING STAYS DISABLED", "UNATTENDED GENTLE CHARGING IS ENABLED"),
+    ("M148 comment: the header calls the interlock a complete interlock that blocks every START route", "NOT a complete interlock and NOT proof that every START route is blocked", "a complete interlock that blocks every START route"),
+    ("M149 comment: the header drops the firmware-side inhibit", "The complete fix is a firmware-side inhibit in the dongle: a tracked follow-up", "The complete fix is a Home Assistant change: a tracked follow-up"),
+    ("M150 comment: the interlock comment drops the limit of the same second", "a direct START pressed within that second after the arm, or at any time Home Assistant or the dongle's API link is down, is NOT stopped; the dongle's own web", "the dongle's own web"),
+    ("M151 comment: the interlock comment says the Free Power and Dump to Grid START routes are covered", "the Free Power and Dump to Grid START routes are not covered (the Stage 3\n  # limitation RG-ST3 about them stays true)", "the Free Power and Dump to Grid START routes are covered too"),
+    ("M155 press-time refusal: the Skip tonight text no longer says the inverter's own charging is not affected", " The inverter's own time-of-use charging is not affected.\n                {%- elif press_hold == 'held' -%}", "\n                {%- elif press_hold == 'held' -%}"),
+]
+if _PRESS_TO_BUTTON and _ARM_TO_PRESS:
+    MUTANTS.append(("M152 press-time re-read: moved BEFORE the arm and its wait (it reads the records, then the arm is turned on and START is pressed)", _ARM_TO_PRESS + _PRESS_TO_BUTTON, _PRESS_TO_BUTTON + _ARM_TO_PRESS))
+    MUTANTS.append(("M153 press-time re-read: moved AFTER the START press", _PRESS_TO_BUTTON + _PRESS_ACTION, _PRESS_ACTION + _PRESS_TO_BUTTON))
+if _PRESS_HOLD_LINE and _PRESS_SKIP_LINE:
+    MUTANTS.append(("M154 press-time re-read: Skip tonight is read before Hold battery / Prepare for power cut", _PRESS_HOLD_LINE + "\n" + _PRESS_SKIP_LINE, _PRESS_SKIP_LINE + "\n" + _PRESS_HOLD_LINE))
 
 
 def mutants() -> None:
