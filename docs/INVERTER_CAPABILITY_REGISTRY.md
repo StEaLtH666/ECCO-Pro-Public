@@ -20,7 +20,7 @@ machine-checkable register/bit-range/sharing declaration, and several
 previously-grouped records (six-slot TOU fields, battery
 configuration, PV strings, grid protection thresholds, energy
 counters) were exploded into one record per independently-addressable
-value. The registry grew from 35 to 158 records as a result (165 today) -
+value. The registry grew from 35 to 158 records as a result (166 today) -
 this was expected, not a regression; see "Grouped records" below for
 what grouping remains legitimate.
 
@@ -197,7 +197,10 @@ and even then only in one of two shapes:
   `tou_slot_2_start_time` are the same register (251) under two
   UI-facing labels, or `free_power_transaction`'s claim on register
   230 is identical to `grid_charge_current`'s (the same field, written
-  by two different mechanisms/capability "views").
+  by two different mechanisms/capability "views"). Register 230 now has
+  three such claimants, each listing the other two:
+  `grid_charge_current`, `free_power_transaction` and
+  `gentle_charge_transaction` (the Gentle charge lease).
 - **Disjoint bits** - genuinely different sub-fields of one register,
   e.g. `tou_slot_1_charge_source` (bits 0-1) and `tou_slot_1_mode`
   (bits 2-4) both live in register 274.
@@ -380,7 +383,7 @@ charge-curve values, PV strings, grid protection thresholds, and energy
 counters into single records was reviewed and found to hide distinct
 writeable-candidate/differently-addressed values; all were exploded
 into one record per independently-addressable value in schema v2 -
-this is why the registry grew from 35 to 158 records; 165 today).
+this is why the registry grew from 35 to 158 records; 166 today).
 
 The grouped records that remain, and why each still qualifies:
 
@@ -412,7 +415,10 @@ registers this firmware ever writes is:
   written by the three Free Power writers (`start_free_power_override`,
   `restore_free_power_snapshot_dispatch`,
   `free_power_recovery_force_restore_dispatch`; register 232's bit 0 is
-  also written by all six TOU slot writers)
+  also written by all six TOU slot writers). Register 230 only is also
+  written by the two Gentle charge writers (`gentle_charge_apply`,
+  `gentle_charge_restore`; draft PR 82, record `gentle_charge_transaction`,
+  never flashed or armed, so no register is written by them today)
 - **244** - Load/Export Mode (`grid_export_policy`), written by
   `apply_reg244_settings` / `restore_reg244_snapshot`. **Added
   2026-09-21** by PR #12; live-hardware-proven, see
@@ -502,13 +508,17 @@ any UI or automation ECCO ships today, except the capabilities
 (`rtc_clock`, and everything under `free_power_transaction` /
 `grid_charge_current` / the TOU slot fields, all `current_access:
 read_write`) that are the pre-existing, already-live-proven write paths
-this task explicitly was told to audit, not to newly enable, plus the two
+this task explicitly was told to audit, not to newly enable, plus the
 read_write records added since: `grid_export_policy` (register 244, W3,
 `live_proven_write` - the one W3 record with a write path, see "W3
-read/write proof consistency" above) and `dump_to_grid_transaction`
-(W2, `documented_not_live_proven`). Every other W3 record in this
-registry is `current_access: read_only` today - W3 stays the
-non-actionable class by default.
+read/write proof consistency" above), `dump_to_grid_transaction`
+(W2, `documented_not_live_proven`) and `gentle_charge_transaction`
+(W2, `documented_not_live_proven`, `recovery_implementation_status:
+implemented_not_live_proven`: register 230 only, a time-limited lease
+whose write path exists in the source and the offline simulator and has
+never been flashed or armed; it claims no live behaviour). Every other
+W3 record in this registry is `current_access: read_only` today - W3
+stays the non-actionable class by default.
 
 ## Capability lifecycle
 

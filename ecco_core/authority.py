@@ -83,13 +83,27 @@ AUTHORITIES: tuple[WriteAuthority, ...] = (
                    RESTORE_DURABLE, "registers 244 and 256-261 read back after each write",
                    gate_signals=("battery.soc", "grid.power"),
                    open_obligation_flags=frozenset({"dump_snapshot_valid", "dump_active_persisted", "dump_restore_requested"})),
+    # Gentle Smart Charging (gcl1, register 230 ONLY): the dongle executor `gentle_charge`. The START writes nothing; every change and the restore are
+    # ONE FC16 of ONE word at register 230, verified by an exact reread. The capability is the existing grid-charge one (register 230 is its charge
+    # current); 210, 211 and the TOU table are never written. Its START refuses while any other lease or restore is owed and the reverse.
+    # arm_switch None: the arm (gentle_charge_write_enable) is checked and consumed by gentle_charge_start, which writes NOTHING and so is not one of
+    # the writing scripts; the two writing scripts act only inside the lease that START opened (no per-write arm, like Dump's controller tick and
+    # every restore).
+    WriteAuthority("gentle_charge", "control.grid_charge",
+                   frozenset({"gentle_charge_apply", "gentle_charge_restore"}),
+                   frozenset({230}),
+                   frozenset({"gentle_operation_in_progress", "manual_write_in_progress"}), None,
+                   frozenset({"gentle_snapshot_valid", "gentle_active_persisted", "gentle_restore_requested"}),
+                   RESTORE_DURABLE, "register 230 read back (exact) after each write",
+                   gate_signals=("battery.soc", "grid.power"),
+                   open_obligation_flags=frozenset({"gentle_snapshot_valid", "gentle_active_persisted", "gentle_restore_requested"})),
 )
 _BY_FEATURE = {a.feature: a for a in AUTHORITIES}
 
 # Every controller ownership flag (tools/analyze_write_surface.py OWNERSHIP_FLAGS): a start is refused while ANOTHER
 # is held, or while its state is unknown.
 OWNERSHIP_FLAGS = ("manual_write_in_progress", "correction_in_progress", "free_power_operation_in_progress",
-                   "reg244_apply_in_progress", "dump_operation_in_progress")
+                   "reg244_apply_in_progress", "dump_operation_in_progress", "gentle_operation_in_progress")
 # Origins that can never hold write authority, whatever else an intent says.
 ADVISORY_ORIGINS = frozenset({"intelligence", "advisory", "dashboard", "simulation_advice"})
 

@@ -128,6 +128,9 @@ import _epc2_scope as _epc2  # noqa: E402
 import _epc3_scope as _epc3  # noqa: E402
 import _ecf1_scope as _ecf1  # noqa: E402
 import _epc4_scope as _epc4  # noqa: E402
+import _gcl1_scope as _gcl1  # noqa: E402
+import _gha1_scope as _gha1  # noqa: E402
+import _gcr1_scope as _gcr1  # noqa: E402
 import _lic0_scope as _lic0  # noqa: E402
 import _mtou1_scope as _mtou1  # noqa: E402
 import _ovw1_scope as _ovw1  # noqa: E402
@@ -1516,7 +1519,89 @@ EPC4 = Entry(
          "model's constants, which the card never calls, and 975 minifier renames); the model stays read only: ZERO firmware, Home "
          "Assistant package, deployment, registry data, Intelligence or ecco_core change, ZERO Modbus operation, no service call",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4)
+# gcl1 (Gentle Smart Charging, steps S1 and S3: the register-230 executor `gentle_charge`; _gcl1_scope.py): made on public main 3488084 after epc4,
+# the newest entry when it was built (its fingerprint is sealed after epc4's and is sealed again if another entry merges first). S1 ADDED the pure
+# decision core firmware/include/ecco_gentle_charge.h (the 16-byte durable record, its three NEW preference tags, the constants and the constexpr
+# decision functions), its Python mirror, the shared vectors, the host harness, the mutants and the suite test_gentle_charge_core.py. S3 integrates
+# it into the firmware YAML, NEVER ARMED: 42 exact (before, after) hunks (_gcl1_scope.EDITS; pre_gcl1_firmware reproduces the fcp2 firmware byte for
+# byte: every entry between fcp2 and gcl1 edits no firmware): the Gentle globals (RAM only), two request numbers, two switches (write enable and
+# recovery arm, ALWAYS_OFF; the write enable is time-bound by the ONE substitution ecco_gentle_arm_window_ms, 60 s), binary sensors, text sensors, sensors, four buttons, the API action gentle_charge_set_plan (stores a plan the core
+# accepted, writes nothing), nine scripts, ONE 15 s watchdog interval (plus, from Phase 2 step A, one 60 s TOU staging auto-load interval and the protective import response: two binary and two text sensors), the boot recovery block (load only, fail closed, an open lease is never
+# resumed) and the include of the new header; the safety census, the lock escalation and lock age and the RTC lease predicate learn the Gentle flags;
+# and the gate terms of the mutual exclusion (Free Power START, Dump START, the six manual TOU applies, the register 244 proof apply, the seven Apply
+# buttons) plus two declarations in the chain-pinned registry/transaction_state_machine.py (gentle_charge_transaction: conflict domains GRID_CHARGE + TOU_SCHEDULE, safe direction RESTORE). WRITE SURFACE: register 230 gains exactly two writers, gentle_charge_apply and gentle_charge_restore (each ONE FC16 of ONE word); the set of
+# 30 written registers is unchanged (210, 211 and the TOU table stay with none for this executor); START writes nothing. CHAIN-PINNED: the firmware YAML.
+# Not for flashing or arming without the owner's separate authorisation.
+GCL1 = Entry(
+    id="gcl1", pr="GCL1", commit="unmerged",
+    reverts={FIRMWARE: _gcl1.pre_gcl1_firmware, STATE_MACHINE: _gcl1.pre_gcl1_state_machine},
+    checkpoints={FIRMWARE: "e31735fa3c8170e80cdf0752c5dbe0908f725912466309ab8a17d582806b6f2c", STATE_MACHINE: "fe06a9b00285ee80ca3353cc11a00baa0b4ba33b6fe11f89b1c1f203d46c62ed"},
+    deltas={"scripts": 9, "globals": 78, "api_actions": 1, "intervals": 2, "sensors": 8, "binary_sensors": 8, "text_sensors": 5, "switches": 2, "buttons": 4, "numbers": 2, "substitutions": 1, "commit_record": 18, "load_record": 1, "load_record_status": 2, "modbus_writes": 2, "modbus_reads": 6, "includes": 1},
+    op_paths_changed=frozenset({"end_gentle_charge_button", "gentle_accept_current_state_button", "gentle_charge_apply", "gentle_charge_restore", "gentle_charge_start", "gentle_charge_tick", "gentle_force_restore_button", "start_gentle_charge_button"}),
+    includes_added=(_gcl1.INCLUDE_ENTRY,),
+    subst_added=dict(_gcl1.SUBSTITUTIONS),
+    added_files=_gcl1.ADDED_FILES,
+    tags_declared=_gcl1.TAGS_DECLARED,
+    # _pex.fingerprint(GCL1): hashes its parent epc4's fingerprint and every declaration above
+    fingerprint="19d53638f79f80e7ff1f4339cda8bdf490c222d6bf4c99f06a6b65bcd23d7e63",
+    note="Gentle charge executor S1+S3: the pure core and the firmware integration of the register-230 executor, never armed: 42 exact firmware hunks "
+         "(RAM globals, two request numbers, write-enable and recovery-arm switches ALWAYS_OFF, entities, buttons, the plan API action, nine scripts, one "
+         "15 s watchdog and one 60 s read-only TOU staging auto-load, the protective import response, boot recovery that never resumes, census / lock / RTC supervision, mutual-exclusion gate terms); register 230 gains two writers "
+         "(apply, restore: one FC16 of one word each), no other register is written, START writes nothing",
+)
+# gha1 (Gentle charge, Home Assistant side: plan hand-over, guarded start, alerts; Phase 2 step B; _gha1_scope.py): made on the Gentle executor branch (draft PR 82, base 8460549) after gcl1, the
+# newest entry when it was built (its fingerprint is sealed after gcl1's and is sealed again if another entry merges first). ADDED: the package home-assistant/packages/ecco_gentle_charge.yaml
+# , its suite and the two integration suites (firmware contract, plan acceptance). CHAIN-PINNED edit: the deployment manifest (one stanza with its comment block). FROZEN edit: the FB-B3 esphome-caller list in test_fallback_recovery_dashboard.py (one declared
+# reverter; acs0 amended the same suite earlier, so acs0's own round trip reads it as of acs0). Owner decision 8 (3 Dec 2026: Skip tonight must clearly prevent a Gentle charge start
+# for that night) adds two FROZEN edits to this entry: the Energy Actions card README (one changed paragraph) and the card's rebuilt dist bundle (172 pairs: 16 changed texts, 156
+# minifier renames; the model's logic is not in the bundle), declared as pairs from the state epc4 and ecf1 declare. The card sources, plan-core files, the plan helpers package
+# and the Stage 3 suite that carry the new wording are epc1 / epc2 added files or lie outside every pinned set (no reverter). Measured, not declared: no delta, no op path; ZERO firmware, registry data, Intelligence,
+# ecco_core or VERSION.yaml byte, and no existing package edited except the comment-only header of home-assistant/packages/ecco_plan_helpers.yaml (an epc2 package; its wording names the Gentle start; no logic changes); ZERO Modbus operation: the package writes no inverter register and no dongle number, its only
+# device-side calls are the dongle's plan action, the dongle's own Gentle write enable and the dongle's own START button (never END). NOT INSTALLED, NOT LIVE-PROVEN, never armed.
+GHA1 = Entry(
+    id="gha1", pr="GHA1", commit="unmerged",
+    reverts=dict(_gha1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after gha1
+        HA_MANIFEST: "de9f148c4529f385b9e1768a7cfa9442929f8b4698b09929d13155d23623a60f",
+    },
+    added_files=_gha1.ADDED_FILES,
+    frozen_reverts=dict(_gha1.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of each frozen file after gha1 (FB-B3: three declared esphome-calling packages; the card README and bundle after owner decision 8)
+        _gha1.RECOVERY_DASHBOARD_TEST_REL: "8a477bfa0afca5ea3ce6f632b83910d3109d0638d1a3f149af90e336dd512ce0",
+        _gha1.README_REL: "ef3d49379631975fa342ce8e1e9f9d155c91cfef86d27cb32071f7e3dd89be81",
+        _gha1.DIST_REL: "456ef2f161726abe44336d9af61a96fce9ca10ddb7f0b1aeaaef8304a2a83417",
+    },
+    # _pex.fingerprint(GHA1): hashes its parent gcl1's fingerprint and every declaration above
+    fingerprint="6a1b584d7f42b8c526289fb4edc9518b19d000b1784117d44433567e348e0eab",
+    note="the Gentle charge Home Assistant package (plan hand-over, guarded start, alerts, helpers): sends the plan, arms and presses the dongle's own START (never END), raises the "
+         "alerts; writes no inverter register and no dongle number; no existing package edited except the comment-only header of ecco_plan_helpers.yaml; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation; "
+         "not installed, not live-proven, no scheduler; and (owner decision 8) the guarded start refuses while Skip tonight is active (reason SKIP_TONIGHT; it holds back a start only, the "
+         "inverter's own time-of-use charging and a running lease are untouched): the card README paragraph and the rebuilt bundle (16 texts, 156 renames) are declared",
+)
+# gcr1 (the capability-registry record of the Gentle charge executor; _gcr1_scope.py): made after gcl1 (draft PR 82) and, in the merge order of the release
+# candidate, after gha1, so its parent is gha1 and the registry it edits is the pub0 registry (no entry between pub0 and gcr1 edits it). It is the capability record the schema requires for the
+# register-230 executor `gentle_charge` (owner decision 4 of 2 Dec 2026: a separate change from the lab re-record). CHAIN-PINNED edit: registry/
+# inverter_capabilities.yaml, three exact hunks (_gcr1_scope.EDITS): the new record `gentle_charge_transaction` (W2, read_write, documented_not_live_proven,
+# recovery implemented_not_live_proven; register 230 only) between dump_to_grid_transaction and battery_soc, and one `shared_with` line each on the two
+# records that already claim register 230 (grid_charge_current, free_power_transaction), which the validator requires on every claimant of a register.
+# No existing record's evidence, policy, bounds or text changes. The record claims the executor's source shape and offline validation only (it has
+# never been flashed or armed). The reverter reproduces the registry as of gcl1 byte for byte (the pub0 checkpoint). ADDED: its scope module and its
+# suite. Not frozen, not declared: the documents that state the record count, the card's generated catalogue and bundle and their suite.
+# Measured, not declared: no firmware, header, state machine or manifest byte, hence no delta, no op path, no include, no substitution, no tag; ZERO
+# Modbus operation (the write surface is gcl1's, unchanged).
+GCR1 = Entry(
+    id="gcr1", pr="GCR1", commit="unmerged",
+    reverts={CAPABILITIES: _gcr1.pre_gcr1_capabilities},
+    checkpoints={CAPABILITIES: _gcr1.NEW_SHA},
+    added_files=_gcr1.ADDED_FILES,
+    # _pex.fingerprint(GCR1): hashes its parent gha1's fingerprint and every declaration above
+    fingerprint="a1c20d11929dce714027b72418731e860104013e6a6054aeb511891f48596385",
+    note="capability-registry record of the Gentle charge executor: the new record gentle_charge_transaction (register 230 only, W2, read_write, "
+         "documented_not_live_proven, recovery implemented_not_live_proven; the executor is source-only and offline-validated, never flashed or armed) "
+         "and the shared_with line it needs on grid_charge_current and free_power_transaction; no existing record's evidence changes: ZERO firmware, "
+         "Home Assistant, dashboard, deployment, Intelligence or ecco_core change, ZERO Modbus operation",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

@@ -358,8 +358,10 @@ prod_writes = [(p.name, op) for p in prod["paths"] for op in p.writes]
 # already in Dump's write surface - the register set is unchanged).
 # fcp2 rework: +6 - the Dump restore's one-register writes of 256..261 (a FOREIGN slot is never written); registers already in
 # Dump's write surface, the register set is unchanged.
-check("production firmware has 58 modelled writes (51 + the SG-02 containment write + fcp2's six one-register restore writes)",
-      len(prod_writes) == 58,
+# gcl1 (Gentle Smart Charging, S3): +2 - gentle_charge_apply's ONE FC16 of ONE word at register 230 and gentle_charge_restore's ONE exact write of the
+# original; register 230 was already in Free Power's write surface, so the set of written registers is unchanged (registry/tests/_gcl1_scope.py).
+check("production firmware has 60 modelled writes (51 + the SG-02 containment write + fcp2's six one-register restore writes + gcl1's two register-230 writes)",
+      len(prod_writes) == 60,
       f"{len(prod_writes)}")
 check("production firmware: zero unknown-extent writes", prod["unknown_extent_writes"] == [],
       f"{prod['unknown_extent_writes']}")
@@ -393,9 +395,12 @@ EXPECTED_PER_SCRIPT = {
     "dump_controller_tick": set(range(256, 262)),
     # SG-02 corrupt-lockout export containment: 244 only (never 256-261).
     "dump_lockout_containment": {244},
+    # gcl1 (Gentle Smart Charging, S3): the register-230 executor writes register 230 and NOTHING else (one word per write).
+    "gentle_charge_apply": {230},
+    "gentle_charge_restore": {230},
 }
 actual_per_script = {p.name: p.written_addresses for p in prod["paths"] if p.kind == "script" and p.writes}
-check("production per-script write surface is exactly the pinned pre-change surface",
+check("production per-script write surface is exactly the pinned surface (the pre-change one plus gcl1's two register-230 writers)",
       actual_per_script == EXPECTED_PER_SCRIPT,
       f"diff={ {k: (sorted(actual_per_script.get(k, ())), sorted(EXPECTED_PER_SCRIPT.get(k, ()))) for k in set(actual_per_script) | set(EXPECTED_PER_SCRIPT) if actual_per_script.get(k) != EXPECTED_PER_SCRIPT.get(k)} }")
 prod_run = cli(DEFAULT_FIRMWARE)

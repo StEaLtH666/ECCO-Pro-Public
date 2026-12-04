@@ -43,7 +43,7 @@ in this card.
 
 ### Catalogue
 
-There are 165 registry records in nine sections:
+There are 166 registry records in nine sections:
 
 | Section | Contents |
 |---|---|

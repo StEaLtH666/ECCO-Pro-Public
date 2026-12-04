@@ -882,6 +882,17 @@ ECCO_CONFLICT_DECLARATIONS: dict[str, tuple[frozenset[int], frozenset[ConflictDo
         frozenset({244}) | frozenset(range(256, 262)),
         frozenset({ConflictDomain.INVERTER_POWER_POLICY, ConflictDomain.TOU_SCHEDULE}),
     ),
+    # Gentle Smart Charging (gcl1, steps S1 and S3; offline, never armed) - the dongle executor `gentle_charge`. It writes register 230
+    # (grid charge current, amps) and NOTHING else: never 210, 211, a TOU register or any other register. It declares GRID_CHARGE (230 is
+    # the charge-rate register Free Power also owns) and TOU_SCHEDULE (the lease depends on slot 1's window and target, so a manual TOU
+    # write must not move them under it - the same reasoning as `grid_export_policy` and `free_power_transaction`). This is what makes the
+    # model refuse, in both directions, the combinations the firmware refuses: gentle_charge_start / start_free_power_override /
+    # start_dump_to_grid_override / apply_reg244_settings / apply_manual_slotN all cross-check the Gentle obligation flags
+    # (gentle_active_persisted / gentle_snapshot_valid) and the Gentle START refuses while any other lease or restore is owed.
+    "gentle_charge_transaction": (
+        frozenset({230}),
+        frozenset({ConflictDomain.TOU_SCHEDULE, ConflictDomain.GRID_CHARGE}),
+    ),
 }
 
 
@@ -1107,6 +1118,11 @@ ECCO_RECOVERY_DECLARATIONS: dict[str, SafeDirection] = {
     # comms-backoff-paced retry, fail-closed operator lockout after a
     # second consecutive verify mismatch). See docs/DUMP_TO_GRID_V1.md.
     "dump_to_grid_transaction": SafeDirection.RESTORE,
+    # Gentle Smart Charging (gcl1): the 15 s watchdog ends an open lease and restores register 230 to the durable original (exactly one write),
+    # restoring at once only when the import allows it, else holding the lowered value (slot end + 10 minutes at the latest). A hold is the
+    # SAFE direction for 230 only (it limits grid-sourced charge, never raises import); it must never be copied to a register whose benign
+    # direction is higher.
+    "gentle_charge_transaction": SafeDirection.RESTORE,
 }
 
 

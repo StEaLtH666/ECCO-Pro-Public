@@ -52,7 +52,8 @@ def st_api_action(mk, ex: Exp):
     fw = _fw(mk)
     acts = fw["api"]["actions"]
     ex.row("action list")
-    ex.eq([a["action"] for a in acts], ["free_power_recovery_execute", "ha_supervision_heartbeat", "fallback_profile_execute"], "three actions, appended last")
+    # gcl1 (Gentle Smart Charging, S3): the Gentle plan action gentle_charge_set_plan is appended AFTER these three (it writes nothing); the three FB actions and their order are unchanged.
+    ex.eq([a["action"] for a in acts], ["free_power_recovery_execute", "ha_supervision_heartbeat", "fallback_profile_execute", "gentle_charge_set_plan"], "three actions, appended last (then gcl1's plan action)")
     a = acts[2]
     ex.eq(a["variables"], {"action": "string", "target_id": "string", "confirmation": "string"}, "variables")
     lam = _lambdas(a)

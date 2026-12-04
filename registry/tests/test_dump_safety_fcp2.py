@@ -67,9 +67,13 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 FW_PATH = ROOT / "firmware" / "ecco_clock_dongle_stage3_4_free_power.yaml"
-FW_TEXT = FW_PATH.read_text(encoding="utf-8")
+LIVE_TEXT = FW_PATH.read_text(encoding="utf-8")
+# gcl1: this suite proves fcp2's own firmware (its whole-file counts of Modbus writes / reads and commit sites against fcp1's, its census, lock escalation and
+# 5 s interval texts). A later entry (gcl1, the Gentle executor) legitimately adds writes, reads and commit sites and extends those scripts, so the suite reads
+# the firmware AS OF fcp2 through the chain (PEX: every later entry undone exactly, newest first), exactly as test_dump_v2_ownership_evidence.py reads fcp1's.
+FW_TEXT = chain.CHAIN.as_of(chain.FIRMWARE, "fcp2", LIVE_TEXT)
 FW = ds.load_firmware_text(FW_TEXT)
-OLD_TEXT = chain.CHAIN.as_of(chain.FIRMWARE, "fcp1", FW_TEXT)    # PEX: fcp2 undone exactly - the fcp1 firmware
+OLD_TEXT = chain.CHAIN.as_of(chain.FIRMWARE, "fcp1", LIVE_TEXT)    # PEX: fcp2 undone exactly - the fcp1 firmware
 OLD = ds.load_firmware_text(OLD_TEXT)
 SUBS = FW["_substitutions"]
 CAP = int(SUBS["ecco_dump_capability_w"])

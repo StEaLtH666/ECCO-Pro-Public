@@ -111,7 +111,7 @@ check("the module records no input hash, no absolute path and no generation time
       not any(h in COMMITTED for h in before.values()) and not re.search(r"[A-Za-z]:\\|/home/|/Users/|/tmp/", COMMITTED)
       and not re.search(r"\b20\d\d-\d\d-\d\dT\d\d:\d\d", COMMITTED))
 check("the module is the declared schema, read-only, with every registry record",
-      CAT["schema"] == "ecco-advanced-config-catalogue/1" and CAT["read_only"] is True and CAT["record_count"] == len(REGISTRY) == 165
+      CAT["schema"] == "ecco-advanced-config-catalogue/1" and CAT["read_only"] is True and CAT["record_count"] == len(REGISTRY) == 166
       and [i["id"] for i in CAT["items"]] != [] and sorted(ITEMS) == sorted(IDS))
 check("numbers are portable (an integral float becomes an int; an unportable float is refused)",
       G.portable_numbers({"a": [1.0, 0.1, 2]}) == {"a": [1, 0.1, 2]} and isinstance(G.portable_numbers(1.0), int)
@@ -132,8 +132,8 @@ check("the generator has exactly one write call, to its output module (no open()
       and ".write_bytes(" not in gen_src and "shutil" not in gen_src)
 check("the overlay is a presentation file: no write, service, entity-id or register-write key",
       not re.search(r"(?im)^\s*(write|service|action|entity_id|start_address|values)\s*:", OV_TEXT))
-check("the capability registry still has 165 records and no record the overlay invented",
-      len(REGISTRY) == 165 and set((OV_RAW.get("records") or {})) <= IDS and set((OV_RAW.get("entity_links") or {})) <= IDS)
+check("the capability registry still has 166 records and no record the overlay invented",   # gcr1: 165 -> 166 (gentle_charge_transaction)
+      len(REGISTRY) == 166 and set((OV_RAW.get("records") or {})) <= IDS and set((OV_RAW.get("entity_links") or {})) <= IDS)
 
 # ===========================================================================
 print("")
@@ -299,8 +299,8 @@ print("[4] status classification and evidence")
 # ===========================================================================
 RANK = {s: n for n, s in enumerate(G.STATUS_ORDER)}
 counts = {s: sum(1 for i in CAT["items"] if i["status"] == s) for s in G.STATUS_ORDER}
-check("distribution: 41 proven elsewhere, 1 experimental, 100 read-only, 16 locked, 7 unsupported",
-      counts == {"PROVEN": 41, "EXPERIMENTAL": 1, "READ_ONLY": 100, "LOCKED": 16, "UNSUPPORTED": 7}, str(counts))
+check("distribution: 41 proven elsewhere, 2 experimental, 100 read-only, 16 locked, 7 unsupported",   # gcr1: EXPERIMENTAL 1 -> 2 (gentle_charge_transaction: read_write, documented_not_live_proven)
+      counts == {"PROVEN": 41, "EXPERIMENTAL": 2, "READ_ONLY": 100, "LOCKED": 16, "UNSUPPORTED": 7}, str(counts))
 bad = [i["id"] for i in CAT["items"] if i["status_derived"] != G.derived_status(REG[i["id"]])
        or i["evidence"] != G.EVIDENCE_BY_PROOF[REG[i["id"]]["live_proof_status"]]
        or (i["live_proof_status"], i["write_policy"], i["current_access"])
@@ -379,7 +379,8 @@ def _walk_writes(node):
 _walk_writes(FW)
 check("no firmware write action starts at register 245 (the whole write surface is proven by registry/tests/test_write_surface_invariants.py)",
       # fcp2 rework: 52 -> 58, the Dump restore's one-register writes of 256..261 (none at 245)
-      len(writes) == 58 and all(w.isdigit() for w in writes) and "245" not in writes and "0x00F5" not in FW_TEXT, str(len(writes)))
+      # gcl1 (Gentle Smart Charging, S3): 58 -> 60, gentle_charge_apply and gentle_charge_restore, each ONE FC16 of ONE word at register 230 (none at 245)
+      len(writes) == 60 and all(w.isdigit() for w in writes) and "245" not in writes and "0x00F5" not in FW_TEXT, str(len(writes)))
 
 # ===========================================================================
 print("")
@@ -399,8 +400,8 @@ dec_bad = [i["id"] for i in CAT["items"] if "decode" in i and (
 check("every decode is the linked entity's own steady-poll decode and reads the record's registers", not dec_bad, str(dec_bad[:5]))
 check("raw-word entities are the firmware's ' Raw' / ' Raw Flags' sensors",
       all(ENTS[i["raw_entity"]["firmware_id"]]["name"].endswith((" Raw", " Raw Flags")) for i in CAT["items"] if "raw_entity" in i))
-check("158 of 165 records are linked (108 registry, 49 firmware decode, 1 overlay); the 7 unlinked have no ECCO entity",
-      len(linked) == 158 and sorted(i["entity"]["link"] for i in linked).count("registry") == 108
+check("159 of 166 records are linked (109 registry, 49 firmware decode, 1 overlay); the 7 unlinked have no ECCO entity",   # gcr1: +1 registry link (gentle_charge_transaction)
+      len(linked) == 159 and sorted(i["entity"]["link"] for i in linked).count("registry") == 109
       and sum(1 for i in linked if i["entity"]["link"] == "firmware_decode") == 49
       and sum(1 for i in linked if i["entity"]["link"] == "overlay") == 1)
 check("the steady windows and the two freshness gates are the firmware's",

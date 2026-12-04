@@ -735,9 +735,12 @@ check("written register set unchanged: 22-24, 230, 232, 244, 250-261, 268-279",
 check("no new register-244 writer (exactly the five pre-SG-01 writers)",
       surface[244] == ["apply_reg244_settings", "dump_lockout_containment", "restore_dump_to_grid_snapshot",
                        "restore_reg244_snapshot", "start_dump_to_grid_override"])
-check("no new Free Power writer: 230 is written only by START, the automatic restore and Force",
-      surface[230] == ["free_power_recovery_force_restore_dispatch", "restore_free_power_snapshot_dispatch",
-                       "start_free_power_override"])
+# gcl1 (Gentle Smart Charging, S3): register 230 gains TWO writers of the Gentle executor, gentle_charge_apply and gentle_charge_restore (each ONE FC16 of ONE word; the
+# set of written registers above is unchanged). The FREE POWER writers of 230 are still exactly START, the automatic restore and Force; the two Gentle ones are pinned
+# by name here and in test_write_surface_invariants.py / test_gentle_charge_executor.py.
+check("no new Free Power writer: 230 is written only by START, the automatic restore and Force (plus gcl1's two Gentle writers)",
+      surface[230] == ["free_power_recovery_force_restore_dispatch", "gentle_charge_apply", "gentle_charge_restore",
+                       "restore_free_power_snapshot_dispatch", "start_free_power_override"])
 check("no new Dump writer: 256-261 writers are exactly the pre-SG-01 set",
       all(surface[r] == sorted([f"apply_manual_slot{r - 255}", "dump_controller_tick", "free_power_recovery_force_restore_dispatch",
                                 "restore_dump_to_grid_snapshot", "restore_free_power_snapshot_dispatch",

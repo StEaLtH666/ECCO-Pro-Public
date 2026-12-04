@@ -7,7 +7,7 @@ repo file modified, no network / HA / dongle access. Card added by `b093aa8` (PR
 ## 1. Intended functionality and current behaviour
 
 **What it is.** `custom:ecco-advanced-config-card` (card version `0.1.0`, `frontend/ecco-advanced-config-card/`), a searchable,
-filterable catalogue of all 165 capability-registry records in nine sections, plus a dedicated **Global Power / Export Limit
+filterable catalogue of all 166 capability-registry records in nine sections, plus a dedicated **Global Power / Export Limit
 (register 245)** panel at the top. Each row: name, live value, register, status, evidence code, danger class, freshness; expand
 for register / raw / decoded value, status + "why it is not writable here", evidence (proof / write policy / access), danger,
 options (enum / ECCO bounds / firmware ceiling - never called a hardware maximum), explanation, interactions, source entity +
@@ -26,17 +26,17 @@ firmware decode window, raw-word entity, provenance.
   `_configuration_online` on and fresh) / Stale / "Freshness not verified" / "No live value". Raw word *reported* (from a firmware
   `... Raw` / `... Raw Flags` sensor, 17 records) or *derived* (exact inverse of a linear / enum / HH:MM decode), else none.
 
-**Status presentation** (card header badge `READ ONLY`; summary "N of 165 settings shown. This page is read-only."):
+**Status presentation** (card header badge `READ ONLY`; summary "N of 166 settings shown. This page is read-only."):
 
 | Status | Label | Count | Meaning |
 |---|---|---|---|
 | PROVEN | "Proven (elsewhere in ECCO)" | 41 | read_write + live_proven_write; written only by ECCO's own guarded controls, never here |
-| EXPERIMENTAL | "Experimental" | 1 | read_write, not hardware-proven (`dump_to_grid_transaction`) |
+| EXPERIMENTAL | "Experimental" | 2 | read_write, not hardware-proven (`dump_to_grid_transaction`, `gentle_charge_transaction`) |
 | READ_ONLY | "Read only" | 100 | ECCO has no write path |
 | LOCKED | "Locked" | 16 | overlay `restrict: LOCKED` (safety-critical; all D4) |
 | UNSUPPORTED | "Unsupported" | 7 | live_proof_status `unknown` or write_policy `WX`; all in Experimental / Undocumented |
 
-Evidence codes from `live_proof_status`: M3 write-proven (41), M2 read-proven (116), M1 documented (1), M0 inferred (0), MX
+Evidence codes from `live_proof_status`: M3 write-proven (41), M2 read-proven (116), M1 documented (2), M0 inferred (0), MX
 unknown (7). Danger D0 telemetry / D1 cost-tariff / D2 availability / D3 regulatory / D4 equipment-safety.
 
 **Global Power panel** (`renderGlobalPower`, overlay `global_power`): title "Global Power / Export Limit", "Register 245",
@@ -86,7 +86,7 @@ Unlinked records (no ECCO entity; card shows "Not exposed by an ECCO entity"): `
 `inverter_protocol_version`, `inverter_rated_power`, `inverter_serial_number`, `remote_lock`, `signal_island_mode`,
 `smartdeye_battery_charge_voltage_parity`.
 
-Registry totals: current_access read_only 123 / read_write 42; write_policy R0 107, W1 37, W2 4, W3 10, WX 7. Note
+Registry totals: current_access read_only 123 / read_write 43; write_policy R0 107, W1 37, W2 5, W3 10, WX 7. Note
 `grid_export_policy` (244) is W3 yet PROVEN (read_write, live_proven_write): W3 does not by itself demote.
 
 | # | Section | Label (registry name) | Catalogue key | Register(s) | Registry datatype x scale unit ; firmware decode [window] | HA entity id read (default prefix) | Raw-word entity | Firmware id "name" (fw line) | Link | Registry access / policy / proof / impl | Ev | Status derived -> shown | Danger | Overlay keys |
@@ -256,6 +256,9 @@ Registry totals: current_access read_only 123 / read_write 42; write_policy R0 1
 | 163 | Experimental / Undocumented | Remote Lock (SmartDeye parity candidate - unproven) | `remote_lock` | none | - x- | `(none - not exposed)` |  |  | - | read_only / WX / unknown / not implemented - no register/bitfield evidence found (SmartDeye read-only parity audit) | MX | UNSUPPORTED | D0 | section |
 | 164 | Experimental / Undocumented | Signal Island Mode (SmartDeye parity candidate - unproven) | `signal_island_mode` | none | - x- | `(none - not exposed)` |  |  | - | read_only / WX / unknown / not implemented - no register/bitfield evidence found (SmartDeye read-only parity audit) | MX | UNSUPPORTED | D0 | section |
 | 165 | Experimental / Undocumented | SmartDeye "Battery Charge Voltage" parity determination | `smartdeye_battery_charge_voltage_parity` | none | - x- | `(none - not exposed)` |  |  | - | read_only / WX / unknown / not implemented (SmartDeye mapping/source unproven - see description; not "already covered", see notes) | MX | UNSUPPORTED | D0 | section |
+| 166 | Battery and Charging | Gentle Charge (time-limited register 230 lease) | `gentle_charge_transaction` | 230 | uint16 x1 A | `switch.ecco_clock_dongle_gentle_charge_write_enable` |  | gentle_charge_write_enable "Gentle Charge Write Enable" (added after this audit) | registry | read_write / W2 / documented_not_live_proven / implemented | M1 | EXPERIMENTAL | D1 |  |
+
+*Row 166 was added after this audit by post-export entry `gcr1` (the capability-registry record of the Gentle charge executor, register 230 only; never flashed or armed). The card lists it in Battery and Charging, after `free_power_transaction`; the rows above are not renumbered.*
 
 ## 3. Generation pipeline and invariants a write feature must respect
 
@@ -281,12 +284,12 @@ nothing. Then `npm run build` -> deterministic `dist/ecco-advanced-config-card.j
   leave no default-slug id for a custom slug.
 
 **Pinned values / tests** (`tools/tests/test_advanced_config_catalogue.py`, runs in CI; Node suite `npm test`):
-- [1] committed module == generator output; `record_count == len(registry) == 165`; read_only true; portable numbers.
+- [1] committed module == generator output; `record_count == len(registry) == 166`; read_only true; portable numbers.
 - [2] generator has exactly one `.write_text(`; overlay must contain no `write|service|action|entity_id|start_address|values`
-  key; registry still 165 records.
+  key; registry still 166 records.
 - [3] ~30 fail-closed refusals (incl. `writable: true` top-level or record key, `write_status: enabled`, `allow_write`,
   extra future control `write_now`, HW max without evidence, promoting overlays, GP on a PROVEN record such as 244).
-- [4] distribution exactly PROVEN 41 / EXPERIMENTAL 1 / READ_ONLY 100 / LOCKED 16 / UNSUPPORTED 7 (also in Node
+- [4] distribution exactly PROVEN 41 / EXPERIMENTAL 2 / READ_ONLY 100 / LOCKED 16 / UNSUPPORTED 7 (also in Node
   `catalogue.test.ts`); status/evidence/policy fields equal registry; LOCKED == overlay LOCKED set, all D4; 287-290 LOCKED;
   every PROVEN lock_reason contains "This page is read-only"; 9 sections in fixed order.
 - [5] GP = `export_limit`/245/"Global Power / Export Limit", owner date 2026-10-08; registry export_limit pinned
@@ -294,7 +297,7 @@ nothing. Then `npm run build` -> deterministic `dist/ecco-advanced-config-card.j
   `sensor`/`ecco_export_limit`/`ecco_cfg_export_limit`/"ECCO Export Limit"/link registry; decode linear [241-293] scale 1;
   hardware max / evidence / regulatory all null, `write_status == not_implemented`, no "8000"; >= 4 blockers; 7 future controls;
   firmware has exactly **52** `modbus_client.write*` actions, none at 245 and no `0x00F5`.
-- [6] 158/165 linked = 108 registry + 49 firmware_decode + 1 overlay; steady windows and freshness gates pinned.
+- [6] 159/166 linked = 109 registry + 49 firmware_decode + 1 overlay; steady windows and freshness gates pinned.
 - [7] source/catalogue/bundle free of write vocabulary (`callService`, `callApi`, `number.set_value`, `switch.turn_on`,
   `select.select_option`, `button.press`, `hass-action`, `dispatchEvent`, `localStorage`, ...); `set hass(` once, no stored hass;
   listeners exactly {click, input}; data-actions exactly the four; `renderGlobalPower` has no `data-action`, exactly one

@@ -35,8 +35,11 @@
 #   UNTIL_NOT_ALLOWED REVISION_UNREADABLE REVISION_CONFLICT NOT_ACTIVE   (script-only)
 # The scripts write ONLY ecco_plan_* helpers and a persistent notification. They never call a charge, discharge, time-of-use,
 # inverter or dongle service. What an override DOES: it holds back ECCO's own scheduled Dump to Grid start and the card's guarded
-# manual start (sensor.ecco_plan_export_hold), and Prepare for power cut raises the reserve ECCO's plan uses (the effective reserve
-# sensor above), which the scheduled start never stages a Stop SOC below. What it does NOT do: it does not change the inverter's own
+# manual start (sensor.ecco_plan_export_hold), and ECCO's own guarded Gentle charge start (the guarded start of the Gentle charge package, which reads the
+# same sensor: a Skip tonight is refused there with the reason SKIP_TONIGHT, so tonight's Gentle charge start is held back, and the inverter's own
+# time-of-use charging is not affected), and Prepare for power cut raises the reserve ECCO's plan uses (the effective reserve
+# sensor above), which the scheduled start never stages a Stop SOC below. An override holds back a START only: it never stops, ends or changes an export or a
+# charge that is already running. What it does NOT do: it does not change the inverter's own
 # reserve or any inverter setting, it does not stop the house using the battery, it does not stop the battery charging or
 # discharging, it never starts a charge, and it does not bind the dongle's own Start button (the stated limitation below, RG-ST3).
 # Prepare for power cut is a reserve for the plan, not a charge: a battery below that reserve stays where it is, and the result text

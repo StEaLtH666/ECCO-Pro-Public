@@ -344,7 +344,7 @@ const PROPOSED_LIST: ProposedValue[] = [
   { key: "minExpiryMin", value: 15, why: "Under a quarter hour is almost certainly a mis-tap and would make the plan flicker." },
   { key: "holdDefaultMin", value: 240, why: "Covers an evening of extra use (cooking, guests) without outliving it." },
   { key: "holdCapMin", value: 1440, why: "A forgotten hold costs at most one night of export; two days needs a deliberate restart." },
-  { key: "skipUntilMin", value: 420, why: "Skips tonight's export and the overnight charge, then planning resumes before the morning sun." },
+  { key: "skipUntilMin", value: 420, why: "Skips tonight's export and Gentle charge start (the inverter's own charging is unchanged), then planning resumes before the morning sun." },
   { key: "skipCapMin", value: 1440, why: "Skip is a one-night action; a day is the most it needs." },
   { key: "cutDefaultMin", value: 1440, why: "Most warnings and outages are shorter than a day; extending is a conscious step." },
   { key: "cutCapMin", value: 4320, why: "Matches the design example of 72 h; a raised reserve only costs forgone export." },

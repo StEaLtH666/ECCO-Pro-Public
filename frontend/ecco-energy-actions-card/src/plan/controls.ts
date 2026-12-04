@@ -3,8 +3,8 @@
 // the card gives; nothing here names a service, a helper to write, a charge, a discharge or an inverter entity. The card double-checks
 // each call against the same allow-list before it sends it. Every value reaches the DOM through a Lit text binding, never innerHTML.
 //
-// What the owner sees, in order: what each override does (it holds back ECCO's own export starts and, for Prepare for power cut, sets the
-// reserve ECCO's plan uses; it never charges and never changes the inverter's own reserve),
+// What the owner sees, in order: what each override does (it holds back ECCO's own export starts and its guarded Gentle charge start and, for
+// Prepare for power cut, sets the reserve ECCO's plan uses; it never charges and never changes the inverter's own reserve),
 // the choices the owner's limits allow (their default, chips inside the shortest and longest length, "until 07:00"), the running
 // override with its expiry and a Cancel, why a start is not offered, and the guarded script's own last answer, refusals included.
 // Owner decision r15: the same Cancel is also offered for a kind that Home Assistant holds only through its absolute epoch record, or whose
@@ -19,16 +19,16 @@ import type { PlanServiceCall } from "./planActions.ts";
 import type { ControlsRenderer } from "./view.ts";
 
 const KIND_BLURB: Record<string, string> = {
-  hold_battery: "Holds back ECCO's own scheduled and guarded export starts. It does not stop the battery charging or discharging, and it does not stop the dongle's own Start button.",
-  skip_tonight: "Holds back ECCO's own scheduled and guarded export starts tonight. It does not stop the battery charging or discharging, and it does not stop the dongle's own Start button.",
-  prepare_power_cut: "Sets the reserve ECCO's plan uses to the larger of your own reserve and the power-cut reserve, and holds back ECCO's own export starts. It does not change the inverter's own reserve and does not stop the house using the battery. It does not charge the battery.",
+  hold_battery: "Holds back ECCO's own scheduled and guarded export starts and ECCO's own guarded Gentle charge start. It does not stop the battery charging or discharging, and it does not stop the dongle's own Start button.",
+  skip_tonight: "Holds back ECCO's own scheduled and guarded export starts tonight and ECCO's own guarded Gentle charge start tonight. It does not stop an export or a Gentle charge that is already running, and it does not change the inverter's own time-of-use charging. It does not stop the battery charging or discharging, and it does not stop the dongle's own Start button.",
+  prepare_power_cut: "Sets the reserve ECCO's plan uses to the larger of your own reserve and the power-cut reserve, and holds back ECCO's own export starts and ECCO's own guarded Gentle charge start. It does not change the inverter's own reserve and does not stop the house using the battery. It does not charge the battery.",
 };
 
 // One short line per kind, always visible (the longer KIND_BLURB sits behind "What it does", closed by default).
 const KIND_SHORT: Record<string, string> = {
-  hold_battery: "Holds back ECCO's own export starts.",
-  skip_tonight: "Holds back ECCO's own export starts tonight.",
-  prepare_power_cut: "Raises the reserve ECCO's plan uses and holds back its export starts. Never charges.",
+  hold_battery: "Holds back ECCO's own export starts and its Gentle charge start.",
+  skip_tonight: "Holds back ECCO's own export starts and its Gentle charge start tonight. The inverter's own charging is not changed.",
+  prepare_power_cut: "Raises the reserve ECCO's plan uses and holds back its export starts and its Gentle charge start. Never charges.",
 };
 
 // The stated limitation of Stage 3 (release gate RG-ST3), always visible beside the controls. Plain text only: it adds no button, handler or
@@ -83,7 +83,7 @@ export function controlsView(vm: ControlsVM, dispatch: (call: PlanServiceCall) =
       </div>
       <details class="plan-why plan-fold plan-intro" data-fold="overrides-intro">
         <summary>What quick overrides do</summary>
-        <p class="plan-reason">They hold back ECCO's own export starts and, for Prepare for power cut, set the reserve ECCO's plan uses. They do not change the inverter's own reserve or any inverter setting, do not stop the house using the battery and never charge it. Home Assistant checks every one against your limits again and may refuse it.</p>
+        <p class="plan-reason">They hold back ECCO's own export starts and its guarded Gentle charge start and, for Prepare for power cut, set the reserve ECCO's plan uses. They do not change the inverter's own reserve or any inverter setting, do not stop the house using the battery and never charge it. Home Assistant checks every one against your limits again and may refuse it.</p>
       </details>
       <p class="plan-reason plan-limitation" data-plan-limitation role="note">${START_BUTTON_LIMITATION}</p>
       ${vm.missingScripts.length
