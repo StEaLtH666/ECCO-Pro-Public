@@ -217,7 +217,7 @@ for line in FW.splitlines():
         slug = "ecco_clock_dongle_" + re.sub(r"[^a-z0-9]+", "_", m.group(1).lower()).strip("_")
         names[(domain, slug)] = m.group(1)
 listed = {tuple(e.split(".", 1)) for e in REC.get("entity_ha_raw") or []}
-check("entity_ha_raw is exactly the 29 Gentle entities of the firmware (domain and slugified name; Phase 3a adds ECCO Gentle Stop State)", listed == set(names) and len(names) == 29
+check("entity_ha_raw is exactly the 30 Gentle entities of the firmware (domain and slugified name; Phase 3a adds ECCO Gentle Stop State and Gentle Charge Stop Needs Owner)", listed == set(names) and len(names) == 30
       and ("text_sensor", "ecco_clock_dongle_ecco_gentle_stop_state") in names,
       f"missing {sorted(set(names) - listed)} extra {sorted(listed - set(names))}")
 script_ids = set(re.findall(r"^  - id: (gentle_charge_[a-z_]+)\s*$", FW, re.M))
@@ -311,8 +311,8 @@ rows = _pex.report()   # PEX: every post-export entry, including gcr1
 check("gcs1: the exact reverter reproduces the registry as of gcr1 and its inverse regenerates the live registry byte for byte (BASE_CAP_SHA == gcr1's NEW_SHA; NEW_CAP_SHA == the live file)",
       G3.pre_gcs1_capabilities(LIVE) == LIVE_AT_GCR1 and G3.sha(LIVE_AT_GCR1) == G3.BASE_CAP_SHA == G.NEW_SHA
       and G3.add_gcs1_capabilities(LIVE_AT_GCR1) == LIVE and G3.sha(LIVE) == G3.NEW_CAP_SHA == sc.CHAIN.entry("gcs1").checkpoints[sc.CAPABILITIES])
-check("gcs1's capability edits are ASCII only, hold no reserved token and are seven exact hunks of the one record gentle_charge_transaction",
-      len(G3.CAP_EDITS) == 7 and all(ord(ch) < 128 for e in G3.CAP_EDITS for ch in e.after) and not any(sc.BANNED.search(e.after) for e in G3.CAP_EDITS)
+check("gcs1's capability edits are ASCII only, hold no reserved token and are eight exact hunks of the one record gentle_charge_transaction",
+      len(G3.CAP_EDITS) == 8 and all(ord(ch) < 128 for e in G3.CAP_EDITS for ch in e.after) and not any(sc.BANNED.search(e.after) for e in G3.CAP_EDITS)
       and all(LIVE_AT_GCR1.count(e.before) == 1 and LIVE.count(e.after) == 1 for e in G3.CAP_EDITS))
 try:
     G3.pre_gcs1_capabilities(LIVE_AT_GCR1)

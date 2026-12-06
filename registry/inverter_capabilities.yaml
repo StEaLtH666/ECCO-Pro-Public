@@ -2838,7 +2838,14 @@ capabilities:
     otherwise the word is written back. At most 3 stop cycles per lease; an automatic resume needs 3 ticks of
     headroom and 300 s of quiet. Every end restores the source first (exact re-tick over a found 0, reread) and
     only then register 230; a source word that is neither 0 nor 1 is never written over; a stop never outlives
-    the lease (boot re-ticks or clears the record). The state is published as ecco_gentle_stop_state.
+    the lease (an end re-ticks it first; a boot READS the record and adopts a stop still in place as a suspension,
+    it never undoes one unmeasured). A suspension is re-verified on every tick (the charge above 300 W on 3 ticks
+    undoes it); a stop is never started below 20 A or without a measured charge above 300 W; the restore's import
+    test assumes the charger off for 90 s after any write of the stop surface; the manual TOU writers refuse
+    while a stop record is owed. A stop record owed while the lease is locked out (or one that could not be read
+    at boot) is never re-ticked unmeasured: it raises the standing alert Gentle Charge Stop Needs Owner and is
+    released only by the owner's Force Restore Original / Accept Current State. The state is published as
+    ecco_gentle_stop_state.
     Evidence {original, verified, pending, owned readback} is committed durably BEFORE every write, so a power cut
     can leave register 230 only at one of those values. The lease is bounded in time even when the clock is not
     trusted (the plan window end, at most 5 h 40 min ahead, plus a hold of at most 10 minutes), and an open lease
@@ -2870,6 +2877,7 @@ capabilities:
   - binary_sensor.ecco_clock_dongle_gentle_charge_holding
   - binary_sensor.ecco_clock_dongle_gentle_charge_import_above_ceiling
   - binary_sensor.ecco_clock_dongle_gentle_charge_monitor_blind
+  - binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner
   - sensor.ecco_clock_dongle_gentle_charge_commanded_current
   - sensor.ecco_clock_dongle_gentle_charge_original_current
   - sensor.ecco_clock_dongle_gentle_charge_pending_current
