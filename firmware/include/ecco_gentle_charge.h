@@ -135,6 +135,8 @@ constexpr const char *kStatusRestoredOk = "RESTORED OK - original inverter setti
 constexpr const char *kStatusOperator = "OPERATOR DECISION REQUIRED";
 constexpr const char *kStatusBlocked = "RECOVERY BLOCKED";
 constexpr const char *kStatusRejected = "REJECTED - ";
+constexpr const char *kStatusStopOwedLocked = "STOP OWED - lease locked out: press Force Restore Original (arm Gentle Charge Recovery Arm first) to re-tick the grid-charge source Gentle Charge stopped";
+constexpr const char *kStatusStopUnreadable = "STOP RECORD UNREADABLE - check the slot Grid ticks on the inverter display: a stopped grid-charge source may remain; no stop will be written";
 
 // The stop-state text vocabulary (the text sensor publishes exactly one of these).
 constexpr const char *kStopTextNone = "NONE";
@@ -192,6 +194,8 @@ enum Reason : uint8_t {
   R_START_NO_PLAN = 50,
   R_STOP_FOREIGN = 51,             // the slot's source word is neither ours nor the owner's original: nothing is written over it
   R_STOP_WRITE_FAILED = 52,        // a source write or its verifying reread failed
+  R_STOP_OWED_LOCKED = 53,         // FW5: a stop record is owed while the lease is locked out (corrupt record / operator decision): nothing is re-ticked unmeasured, the owner is told
+  R_STOP_RECORD_UNREADABLE = 54,   // FW9: the stop record could not be loaded at boot: a stopped word may remain on the inverter, no new stop is ever written
   R_PLAN_BAD_TARGET = 60,
   R_PLAN_BAD_TIME = 61,
   R_PLAN_BAD_LIMITS = 62,
@@ -266,6 +270,8 @@ constexpr const char *reason_name(uint8_t code) {
     case R_START_NO_PLAN: return "START_NO_PLAN";
     case R_STOP_FOREIGN: return "STOP_FOREIGN";
     case R_STOP_WRITE_FAILED: return "STOP_WRITE_FAILED";
+    case R_STOP_OWED_LOCKED: return "STOP_OWED_LOCKED";
+    case R_STOP_RECORD_UNREADABLE: return "STOP_RECORD_UNREADABLE";
     case R_PLAN_BAD_TARGET: return "PLAN_BAD_TARGET";
     case R_PLAN_BAD_TIME: return "PLAN_BAD_TIME";
     case R_PLAN_BAD_LIMITS: return "PLAN_BAD_LIMITS";
@@ -1067,26 +1073,48 @@ constexpr TickOut tick_decide(const TickIn &t) {
 // A suspension is claimed only when the charge is MEASURED off, it is released (exact re-tick, verified by reread) before register 230 is restored
 // and it never outlives the lease. Nothing below performs I/O.
 enum StopState : uint8_t { SS_NONE = 0, SS_PENDING = 1, SS_SUSPENDED = 2, SS_AT_MINIMUM = 3, SS_RESUMING = 4 };
-// The operation of the stop writer, also the answer of stop_decide(): 1 stop, 2 undo (an unverified stop), 3 resume, 4 restore (an end of the lease,
-// an owner END, a boot or an orphaned record). 2, 3 and 4 are the same exact re-tick; they differ in what the state becomes afterwards.
-enum StopAction : uint8_t { SA_NONE = 0, SA_STOP = 1, SA_UNDO = 2, SA_RESUME = 3, SA_RESTORE = 4 };
+// The operation of the stop writer, also the answer of stop_decide(): 1 stop, 2 undo (a stop that is not in force: unverified, or running again), 3 resume,
+// 4 restore (an end of the lease, an owner END or an orphaned record), 5 adopt (FW4: a record found at boot is READ, never undone: a word that still reads 0
+// is adopted as a suspension, a word back at 1 clears the record, any other word is left alone; nothing is written). 2, 3 and 4 are the same exact re-tick;
+// they differ in what the state becomes afterwards.
+enum StopAction : uint8_t { SA_NONE = 0, SA_STOP = 1, SA_UNDO = 2, SA_RESUME = 3, SA_RESTORE = 4, SA_ADOPT = 5 };
 enum StopRecordState : uint8_t { STR_NONE = 0, STR_PENDING = 1, STR_STOPPED = 2 };
 enum SlotPickStatus : uint8_t { SP_OK = 0, SP_NO_CLOCK = 1, SP_NO_READ = 2, SP_BAD_TABLE = 3, SP_NONE = 4, SP_AMBIGUOUS = 5 };
 enum StopBootRoute : uint8_t { SB_NONE = 0, SB_BACKOFF = 1, SB_RETICK = 2, SB_CLEAR = 3, SB_FOREIGN = 4 };
 
+// While a stop is pending, in force or being resumed (and for any state this firmware does not know) the charge is low because the DONGLE made it so:
+// it says nothing about the end of the charge. FW1: the tick keeps the two trackers of charging_over_now (a charge seen, the low frames counted since) at
+// ZERO in such a state, so a stop that ends (unverified, undone, resumed, restored) leaves nothing behind that could read as "charging over": the end then
+// needs a NEW observed charge of 300 W and three low frames after it.
+constexpr bool stop_masks_charge(uint8_t stop_state) { return stop_state != SS_NONE && stop_state != SS_AT_MINIMUM; }
+
 // charging over = MEASURED end of grid-sourced charging (the battery was seen charging and its charge power then stayed under 300 W for
 // kChargingOverFrames ticks, with fresh battery frames). It is NEVER judged when the commanded current is below kObservableMinA (a trickle of
-// 5..15 A stays under 300 W whatever the charger does: that is not "over"), and never while a stop is pending, in force or being resumed (the charge
-// is low because the dongle made it so).
+// 5..15 A stays under 300 W whatever the charger does: that is not "over"), and never while a stop is pending, in force or being resumed.
 constexpr bool charging_over_now(bool seen_charging, uint8_t low_frames, bool bp_fresh, uint16_t in_force_a, uint8_t stop_state) {
-  return seen_charging && low_frames >= kChargingOverFrames && bp_fresh && in_force_a >= kObservableMinA &&
-         (stop_state == SS_NONE || stop_state == SS_AT_MINIMUM);
+  return seen_charging && low_frames >= kChargingOverFrames && bp_fresh && in_force_a >= kObservableMinA && !stop_masks_charge(stop_state);
 }
 
-// The current the restore's import test must assume is in force: while a stop is pending or in force the charger is OFF, so the restore adds the
-// whole charger power of the original (and the re-tick comes first).
-constexpr uint16_t restore_in_force_a(uint16_t in_force_a, uint8_t stop_state) {
-  return (stop_state == SS_PENDING || stop_state == SS_SUSPENDED) ? (uint16_t) 0 : in_force_a;
+// The current the restore's import test must assume is in force. While a stop is pending, in force or being resumed the charger is OFF, and for kSettleS
+// after ANY write of the stop surface (a stop, an undo, a resume, a restore) it has not ramped yet and the 30 s mean of the grid CT does not show it:
+// FW3 - in all of those the restore adds the WHOLE charger power of the original (and the re-tick comes first), so a source re-ticked a moment ago never lets
+// register 230 return to a value the import has not been measured at.
+constexpr uint16_t restore_in_force_a(uint16_t in_force_a, uint8_t stop_state, uint32_t since_stop_write_s) {
+  return (stop_masks_charge(stop_state) || since_stop_write_s < kSettleS) ? (uint16_t) 0 : in_force_a;
+}
+
+// FW5 / FW9: the standing alert for the owner about the stop surface (0 = none). An unreadable stop record outranks (a stopped word may remain and nothing can be
+// said about it); a stop record that is owed while the lease is locked out (an unreadable lease record, an operator decision outstanding) is never re-ticked by
+// the tick (that would be an increase nothing has measured): the owner releases it with Force Restore Original / Accept Current State.
+constexpr uint8_t stop_owner_alert(uint8_t rec_state, bool record_unreadable, bool locked_out) {
+  return record_unreadable ? (uint8_t) R_STOP_RECORD_UNREADABLE : (rec_state != STR_NONE && locked_out) ? (uint8_t) R_STOP_OWED_LOCKED : (uint8_t) R_NONE;
+}
+
+// FW6: a stop, an undo or a resume is taken only inside a live Gentle lease: the durable lease record is open and trusted, no operator decision is outstanding and
+// no end is in progress (a held restore is still live: it keeps protecting). The writer asks again AFTER its asynchronous read, so an END that arrived meanwhile
+// abandons the stop before anything is committed or written.
+constexpr bool stop_lease_live(bool active_persisted, bool snapshot_valid, bool marker_required, bool corrupt, bool operator_needed, bool restore_requested, bool holding) {
+  return active_persisted && snapshot_valid && marker_required && !corrupt && !operator_needed && (!restore_requested || holding);
 }
 
 // The published text of the stop state: exactly one of NONE / SUSPENDED / AT_MINIMUM_NOT_SUSPENDED / RESUMING (idle and a pending stop read NONE).
@@ -1241,9 +1269,9 @@ constexpr bool stop_record_ok(const GentleStopData &d) {
   return d.slot >= 1 && d.slot <= kSlotCount && d.prior == kSourceGrid && d.ours == kSourceNone;
 }
 
-// A record is present: classify the slot's live source word (a FRESH read). `ours` (the stop is in place) -> re-tick the exact prior; `prior`
-// (already back, or the stop never landed) -> nothing to undo, clear the record; anything else -> a value we did not write: NOTHING is written, the
-// record is cleared and the owner is told. No answer -> back off and retry.
+// A record is present: classify the slot's live source word (a FRESH read). `ours` (the stop is in place) -> re-tick the exact prior (an end, an undo, a
+// resume) or ADOPT it as a suspension (a boot, FW4); `prior` (already back, or the stop never landed) -> nothing to undo, clear the record; anything else -> a
+// value we did not write: NOTHING is written, the record is cleared and the owner is told. No answer -> back off and retry.
 constexpr uint8_t stop_boot_route(uint8_t rec_state, bool read_ok, uint16_t live, uint16_t prior, uint16_t ours) {
   if (rec_state == STR_NONE) return SB_NONE;
   if (!read_ok) return SB_BACKOFF;
@@ -1292,6 +1320,12 @@ struct StopOut {
 // the tick owns change here; SS_PENDING -> SS_SUSPENDED needs kStopVerifyTicks consecutive ticks that show the charge OFF on two independent legs
 // (the battery's charge power and the import drop) within kStopVerifyWindowS of the write, else the stop is undone. While SS_PENDING or
 // SS_SUSPENDED an end of the lease (ending, or a lease that is not ACTIVE / HOLDING) is the restore path's business: it re-ticks the source first.
+// FW4: a pending state of UNKNOWN age (age_s == kNever: a record found at boot) is never undone unmeasured: the writer READS the slot and adopts it (SA_ADOPT).
+// FW2: a suspension is re-verified on every tick: the charge power above kStopOffW on kStopVerifyTicks consecutive ticks (an adjacent slot with a grid source, the
+// owner's re-tick, a resume whose reread was lost) is an undo (reason STOP_NOT_VERIFIED): the writer re-ticks the word if it still reads 0, or only clears the record if
+// it reads 1, and the state becomes AT_MINIMUM so the protective answer and a new stop (counted in the three cycles) can run.
+// FW3: a resume only inside an ACTIVE lease (a hold is ended by the restore gate, which re-ticks the source first). FW8: a stop is never started below
+// kObservableMinA (its verification would be vacuous: the charge leg is already under 300 W at 15 A) nor without a MEASURED charge above kStopOffW to interrupt.
 constexpr StopOut stop_decide(const StopIn &s) {
   StopOut o{};
   o.next_state = s.state;
@@ -1299,6 +1333,10 @@ constexpr StopOut stop_decide(const StopIn &s) {
   const uint8_t bt = s.breach ? sat_inc(s.breach_ticks) : (uint8_t) 0;
   if (s.state == SS_PENDING) {
     if (!lease_ok) return o;  // a pending stop: the end path owns the release
+    if (s.age_s == kNever) {  // a record found at boot: its age is unknown, it is read and adopted, never undone unmeasured
+      o.action = SA_ADOPT;
+      return o;
+    }
     const bool leg_charge = s.bp_fresh && s.charge_w <= kStopOffW;
     const bool leg_import = s.ct_ok && (int64_t) s.pre_import_w - (int64_t) s.import_w >= (int64_t) stop_drop_needed_w(s.pre_a);
     o.ok_ticks = (leg_charge && leg_import) ? sat_inc(s.ok_ticks) : (uint8_t) 0;
@@ -1316,9 +1354,13 @@ constexpr StopOut stop_decide(const StopIn &s) {
   }
   if (s.state == SS_SUSPENDED) {
     if (!lease_ok) return o;  // a suspension: the end path re-ticks the source first
+    const bool running = s.bp_fresh && s.charge_w > kStopOffW;  // the charger runs although the stop is claimed in force
+    o.breach_ticks = running ? sat_inc(s.breach_ticks) : (uint8_t) 0;
+    if (o.breach_ticks >= kStopVerifyTicks) { o.action = SA_UNDO; o.reason = R_STOP_NOT_VERIFIED; }
+    if (running) return o;
     const bool headroom = s.ct_ok && (int64_t) s.import_w + (int64_t) charger_ac_w(s.in_force_a) + (int64_t) kImportMarginW <= (int64_t) s.ceiling_w;
     o.ok_ticks = headroom ? sat_inc(s.ok_ticks) : (uint8_t) 0;
-    if (o.ok_ticks >= kResumeTicks && s.age_s >= kResumeQuietS && s.cycles < kMaxStopCycles && s.forced_writes < kMaxForcedDecreases &&
+    if (o.ok_ticks >= kResumeTicks && s.lease_state == LS_ACTIVE && s.age_s >= kResumeQuietS && s.cycles < kMaxStopCycles && s.forced_writes < kMaxForcedDecreases &&
         s.bus_ok && s.time_trusted && s.ct_ok) {
       o.action = SA_RESUME;
       o.reason = R_STOP_RESUMED;
@@ -1342,7 +1384,7 @@ constexpr StopOut stop_decide(const StopIn &s) {
     }
   }
   if (lease_ok && s.breach && bt >= kStopBreachTicks && s.bus_ok && s.ct_ok && s.bp_fresh && s.time_trusted && s.cycles < kMaxStopCycles &&
-      (s.state == SS_NONE || s.age_s >= kResumeQuietS)) {
+      s.in_force_a >= kObservableMinA && s.charge_w > kStopOffW && (s.state == SS_NONE || s.age_s >= kResumeQuietS)) {
     o.action = SA_STOP;
     o.reason = R_STOP_REQUESTED;
   }
@@ -1468,6 +1510,10 @@ static_assert(protective_floor(0) == 120 && protective_floor(5) == 5 && protecti
 static_assert(!charging_over_now(true, 3, true, 19, SS_NONE) && charging_over_now(true, 3, true, 20, SS_NONE) && !charging_over_now(true, 3, true, 120, SS_SUSPENDED) &&
                   !charging_over_now(true, 3, true, 120, SS_PENDING) && !charging_over_now(true, 3, true, 120, SS_RESUMING) && charging_over_now(true, 3, true, 120, SS_AT_MINIMUM),
               "golden: a trickle below 20 A, a pending / suspended / resuming stop is never read as charging over");
+static_assert(restore_in_force_a(150, SS_NONE, kNever) == 150 && restore_in_force_a(150, SS_NONE, kSettleS) == 150 && restore_in_force_a(150, SS_NONE, kSettleS - 1) == 0 &&
+                  restore_in_force_a(150, SS_PENDING, kNever) == 0 && restore_in_force_a(150, SS_SUSPENDED, kNever) == 0 && restore_in_force_a(150, SS_RESUMING, kNever) == 0 &&
+                  restore_in_force_a(150, SS_AT_MINIMUM, kNever) == 150 && restore_in_force_a(150, SS_AT_MINIMUM, 0) == 0,
+              "golden: the restore's import test assumes the charger OFF while a stop is pending / in force / resuming and for the 90 s settle after any stop-surface write");
 static_assert(pick_running_slot(true, true, 300, SlotTable{0, 400, 800, 1200, 1600, 2000, 0, 1, 0, 0, 0, 0}).slot == 2 &&
                   pick_running_slot(true, false, 300, SlotTable{0, 400, 800, 1200, 1600, 2000, 0, 1, 0, 0, 0, 0}).status == SP_NO_CLOCK &&
                   pick_running_slot(true, true, 300, SlotTable{0, 400, 800, 1200, 1600, 2000, 0, 3, 0, 0, 0, 0}).status == SP_NONE,

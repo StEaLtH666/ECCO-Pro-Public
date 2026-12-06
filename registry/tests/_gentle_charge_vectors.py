@@ -232,8 +232,17 @@ def model_result(name, t):
         seen, low, fr, a, st = _ints(t, "b8bh8")
         return f"charging_over {_b(M.charging_over_now(seen, low, fr, a, st))}"
     if name == "restore_in_force":
-        a, st = _ints(t, "h8")
-        return f"restore_in_force {M.restore_in_force_a(a, st)}"
+        a, st, since = _ints(t, "h8w")
+        return f"restore_in_force {M.restore_in_force_a(a, st, since)}"
+    if name == "stop_masks":
+        (st,) = _ints(t, "8")
+        return f"stop_masks {_b(M.stop_masks_charge(st))}"
+    if name == "stop_alert":
+        rec, unreadable, locked = _ints(t, "8bb")
+        return f"stop_alert {M.stop_owner_alert(rec, unreadable, locked)}"
+    if name == "stop_live":
+        ap, sv, mk, cr, op, rr, ho = _ints(t, "bbbbbbb")
+        return f"stop_live {_b(M.stop_lease_live(ap, sv, mk, cr, op, rr, ho))}"
     if name == "stop_text":
         (s,) = _ints(t, "8")
         return f"stop_text {M.stop_state_text(s)}"
@@ -1105,8 +1114,25 @@ def _golden_stop():
                                     (1, 3, 1, 19, 0, 0), (1, 3, 1, 20, 0, 1), (1, 3, 1, 5, 0, 0), (1, 3, 1, 10, 0, 0), (1, 3, 1, 15, 0, 0), (1, 3, 1, 0, 0, 0),
                                     (1, 3, 1, 120, 1, 0), (1, 3, 1, 120, 2, 0), (1, 3, 1, 120, 3, 1), (1, 3, 1, 120, 4, 0), (1, 3, 1, 120, 5, 0), (1, 3, 1, 120, 255, 0)):
         g("charging_over", [seen, low, fr, a, st], str(w))
-    for a, st, w in ((150, 0, 150), (150, 1, 0), (150, 2, 0), (150, 3, 150), (150, 4, 150), (0, 0, 0), (120, 2, 0), (120, 255, 120)):
-        g("restore_in_force", [a, st], str(w))
+    # FW3: the import test assumes the charger OFF while a stop is pending / in force / resuming (and for a state this firmware does not know), and for the 90 s
+    # settle after ANY stop-surface write (a re-tick: the charger has not ramped, the 30 s mean does not show it yet)
+    N_ = NEVER
+    for a, st, since, w in ((150, 0, N_, 150), (150, 0, 90, 150), (150, 0, 89, 0), (150, 0, 0, 0), (150, 0, 91, 150), (150, 1, N_, 0), (150, 2, N_, 0), (150, 3, N_, 150),
+                            (150, 3, 89, 0), (150, 3, 90, 150), (150, 4, N_, 0), (150, 4, 90, 0), (150, 4, 1000, 0), (0, 0, N_, 0), (120, 2, N_, 0), (120, 255, N_, 0),
+                            (120, 5, N_, 0), (5, 0, N_, 5), (5, 0, 10, 0), (185, 1, 5, 0), (185, 3, 0xFFFFFFFE, 185)):
+        g("restore_in_force", [a, st, since], str(w))
+    # FW1: the tick keeps the charging-over trackers at zero in any state but NONE / AT_MINIMUM
+    for st, w in ((0, 0), (1, 1), (2, 1), (3, 0), (4, 1), (5, 1), (6, 1), (7, 1), (255, 1)):
+        g("stop_masks", [st], str(w))
+    # FW5 / FW9: the standing owner alert (rec state, record unreadable, lease locked out)
+    for rec, un, lk, w in ((0, 0, 0, 0), (1, 0, 0, 0), (2, 0, 0, 0), (0, 0, 1, 0), (1, 0, 1, 53), (2, 0, 1, 53), (255, 0, 1, 53), (0, 1, 0, 54), (0, 1, 1, 54),
+                           (1, 1, 0, 54), (2, 1, 1, 54), (1, 1, 1, 54)):
+        g("stop_alert", [rec, un, lk], str(w))
+    # FW6: the lease is live for a stop only when it is open, trusted, not locked out and not ending (a held restore is still live)
+    for toks, w in (([1, 1, 1, 0, 0, 0, 0], 1), ([0, 1, 1, 0, 0, 0, 0], 0), ([1, 0, 1, 0, 0, 0, 0], 0), ([1, 1, 0, 0, 0, 0, 0], 0), ([1, 1, 1, 1, 0, 0, 0], 0),
+                    ([1, 1, 1, 0, 1, 0, 0], 0), ([1, 1, 1, 0, 0, 1, 0], 0), ([1, 1, 1, 0, 0, 1, 1], 1), ([1, 1, 1, 0, 0, 0, 1], 1), ([0, 1, 1, 0, 0, 1, 1], 0),
+                    ([1, 1, 1, 1, 0, 1, 1], 0), ([1, 1, 1, 0, 1, 1, 1], 0)):
+        g("stop_live", toks, str(w))
     for s_, w in ((0, "NONE"), (1, "NONE"), (2, "SUSPENDED"), (3, "AT_MINIMUM_NOT_SUSPENDED"), (4, "RESUMING"), (5, "NONE"), (255, "NONE")):
         g("stop_text", [s_], w)
     # ---- clock times and slot windows ----
@@ -1163,14 +1189,21 @@ def _golden_stop():
                   (dict(breach=True, breach_ticks=1, bp_fresh=False), "0 0 2 0 0"), (dict(breach=True, breach_ticks=1, time_trusted=False), "0 0 2 0 0"),
                   (dict(breach=True, breach_ticks=1, cycles=2), "1 0 2 0 33"), (dict(breach=True, breach_ticks=1, cycles=3), "0 0 2 0 0"),
                   (dict(breach=True, breach_ticks=1, cycles=255), "0 0 2 0 0"), (dict(breach=True, breach_ticks=1, age_s=0), "1 0 2 0 33"),
-                  (dict(breach=True, breach_ticks=1, forced_writes=3), "1 0 2 0 33")):
+                  (dict(breach=True, breach_ticks=1, forced_writes=3), "1 0 2 0 33"),
+                  # FW8: never below 20 A (the verification would be vacuous) and never without a measured charge above 300 W to interrupt
+                  (dict(breach=True, breach_ticks=1, in_force_a=19), "0 0 2 0 0"), (dict(breach=True, breach_ticks=1, in_force_a=20), "1 0 2 0 33"),
+                  (dict(breach=True, breach_ticks=1, in_force_a=5), "0 0 2 0 0"), (dict(breach=True, breach_ticks=1, in_force_a=0), "0 0 2 0 0"),
+                  (dict(breach=True, breach_ticks=1, charge_w=300), "0 0 2 0 0"), (dict(breach=True, breach_ticks=1, charge_w=301), "1 0 2 0 33"),
+                  (dict(breach=True, breach_ticks=1, charge_w=0), "0 0 2 0 0"), (dict(breach=True, breach_ticks=1, charge_w=-4000), "0 0 2 0 0")):
         g("stop_decide", _sin(**kw), w)
     # at minimum (not suspended): retried no sooner than 300 s after the last stop-surface action; three quiet ticks clear it
     for kw, w in ((dict(state=3, breach=True, breach_ticks=1, age_s=299), "0 3 2 0 0"), (dict(state=3, breach=True, breach_ticks=1, age_s=300), "1 3 2 0 33"),
                   (dict(state=3, breach=True, breach_ticks=1, age_s=N), "1 3 2 0 33"), (dict(state=3, breach=True, breach_ticks=0, age_s=300), "0 3 1 0 0"),
                   (dict(state=3, breach=True, breach_ticks=1, age_s=300, cycles=3), "0 3 2 0 0"),
                   (dict(state=3, breach=False, ok_ticks=0), "0 3 0 1 0"), (dict(state=3, breach=False, ok_ticks=1), "0 3 0 2 0"), (dict(state=3, breach=False, ok_ticks=2), "0 0 0 0 0"),
-                  (dict(state=3, breach=True, ok_ticks=2, breach_ticks=0, age_s=0), "0 3 1 0 0")):
+                  (dict(state=3, breach=True, ok_ticks=2, breach_ticks=0, age_s=0), "0 3 1 0 0"),
+                  (dict(state=3, breach=True, breach_ticks=1, age_s=300, in_force_a=15), "0 3 2 0 0"), (dict(state=3, breach=True, breach_ticks=1, age_s=300, in_force_a=20), "1 3 2 0 33"),
+                  (dict(state=3, breach=True, breach_ticks=1, age_s=300, charge_w=300), "0 3 2 0 0"), (dict(state=3, breach=True, breach_ticks=1, age_s=300, charge_w=301), "1 3 2 0 33")):
         g("stop_decide", _sin(**kw), w)
     # pending: verified only with the charge power AND the import drop on three consecutive ticks within 90 s; unverified after 90 s -> undo
     P = dict(state=1, breach=False, ok_ticks=0, age_s=30, charge_w=100, import_w=8000, pre_import_w=12000, pre_a=120)
@@ -1179,19 +1212,35 @@ def _golden_stop():
                   (dict(ok_ticks=2, charge_w=301), "0 1 0 0 0"), (dict(ok_ticks=2, charge_w=300, age_s=45), "0 2 0 0 34"), (dict(ok_ticks=2, bp_fresh=False), "0 1 0 0 0"),
                   (dict(ok_ticks=2, ct_ok=False), "0 1 0 0 0"), (dict(ok_ticks=2, import_w=9086, age_s=45), "0 2 0 0 34"), (dict(ok_ticks=2, import_w=9087), "0 1 0 0 0"),
                   (dict(ok_ticks=2, pre_a=5, pre_import_w=12000, import_w=11879, age_s=45), "0 2 0 0 34"), (dict(ok_ticks=2, pre_a=5, import_w=11880), "0 1 0 0 0"),
-                  (dict(ok_ticks=2, age_s=N), "2 1 0 3 36"), (dict(ok_ticks=2, age_s=45, lease_state=4), "0 1 0 0 0"), (dict(ok_ticks=2, age_s=45, ending=True), "0 1 0 0 0"),
+                  (dict(ok_ticks=2, age_s=0xFFFFFFFE), "2 1 0 3 36"), (dict(age_s=0xFFFFFFFE), "2 1 0 1 36"),
+                  # FW4: a pending state of UNKNOWN age (a record found at boot) is adopted (read, never undone unmeasured), whatever the measurements say
+                  (dict(ok_ticks=2, age_s=N), "5 1 0 0 0"), (dict(age_s=N), "5 1 0 0 0"), (dict(age_s=N, ok_ticks=255, ct_ok=False, bp_fresh=False, bus_ok=False, time_trusted=False), "5 1 0 0 0"),
+                  (dict(age_s=N, lease_state=3), "5 1 0 0 0"), (dict(age_s=N, lease_state=4), "0 1 0 0 0"), (dict(age_s=N, lease_state=1), "0 1 0 0 0"), (dict(age_s=N, ending=True), "0 1 0 0 0"),
+                  (dict(age_s=N, charge_w=5000, import_w=12000), "5 1 0 0 0"),
+                  (dict(ok_ticks=2, age_s=45, lease_state=4), "0 1 0 0 0"), (dict(ok_ticks=2, age_s=45, ending=True), "0 1 0 0 0"),
                   (dict(ok_ticks=2, age_s=45, lease_state=3), "0 2 0 0 34"), (dict(ok_ticks=2, age_s=200, lease_state=4), "0 1 0 0 0"),
                   (dict(ok_ticks=2, age_s=45, pre_import_w=-5000, import_w=-6000), "0 1 0 0 0"), (dict(ok_ticks=255, age_s=45), "0 2 0 0 34")):
         k = dict(P)
         k.update(kw)
         g("stop_decide", _sin(**k), w)
     # suspended: resume only after 300 s, three headroom ticks (import + the charger at the floor + 100 W <= the ceiling), fewer than 3 stops, budget not spent
-    S = dict(state=2, breach=False, ok_ticks=2, age_s=300, cycles=1, import_w=5072, pre_import_w=12000, in_force_a=120)
+    S = dict(state=2, breach=False, ok_ticks=2, age_s=300, cycles=1, import_w=5072, pre_import_w=12000, in_force_a=120, charge_w=0)
     for kw, w in ((dict(), "3 2 0 3 37"), (dict(import_w=5073), "0 2 0 0 0"), (dict(age_s=299), "0 2 0 3 0"), (dict(ok_ticks=1), "0 2 0 2 0"), (dict(ok_ticks=0), "0 2 0 1 0"),
                   (dict(cycles=3), "0 2 0 3 0"), (dict(cycles=2), "3 2 0 3 37"), (dict(forced_writes=3), "0 2 0 3 0"), (dict(forced_writes=2), "3 2 0 3 37"),
                   (dict(time_trusted=False), "0 2 0 3 0"), (dict(bus_ok=False), "0 2 0 3 0"), (dict(ct_ok=False), "0 2 0 0 0"),
                   (dict(in_force_a=5, import_w=10650), "3 2 0 3 37"), (dict(in_force_a=5, import_w=10658), "0 2 0 0 0"),
-                  (dict(lease_state=4), "0 2 0 0 0"), (dict(ending=True), "0 2 0 0 0"), (dict(lease_state=3), "3 2 0 3 37"), (dict(age_s=N), "3 2 0 3 37")):
+                  (dict(lease_state=4), "0 2 0 0 0"), (dict(ending=True), "0 2 0 0 0"), (dict(age_s=N), "3 2 0 3 37"),
+                  # FW3: a resume only inside an ACTIVE lease: a hold is ended by the restore gate, which re-ticks the source first (the headroom is still counted)
+                  (dict(lease_state=3), "0 2 0 3 0"), (dict(lease_state=3, ok_ticks=0), "0 2 0 1 0"),
+                  # FW2: a suspension is re-verified on every tick: the charger running (above 300 W with fresh battery frames) on 3 consecutive ticks is an undo
+                  (dict(charge_w=301, breach_ticks=0), "0 2 1 0 0"), (dict(charge_w=301, breach_ticks=1), "0 2 2 0 0"), (dict(charge_w=301, breach_ticks=2), "2 2 3 0 36"),
+                  (dict(charge_w=301, breach_ticks=3), "2 2 4 0 36"), (dict(charge_w=301, breach_ticks=255), "2 2 255 0 36"), (dict(charge_w=300, breach_ticks=2), "3 2 0 3 37"),
+                  (dict(charge_w=5000, breach_ticks=2), "2 2 3 0 36"), (dict(charge_w=5000, breach_ticks=2, lease_state=3), "2 2 3 0 36"),
+                  (dict(charge_w=5000, breach_ticks=2, bp_fresh=False), "3 2 0 3 37"), (dict(charge_w=5000, breach_ticks=2, ending=True), "0 2 0 0 0"),
+                  (dict(charge_w=5000, breach_ticks=2, lease_state=4), "0 2 0 0 0"), (dict(charge_w=5000, breach_ticks=2, lease_state=0), "0 2 0 0 0"),
+                  (dict(charge_w=5000, breach_ticks=2, ct_ok=False, bus_ok=False, time_trusted=False), "2 2 3 0 36"), (dict(charge_w=-400, breach_ticks=2), "3 2 0 3 37"),
+                  (dict(charge_w=5000, breach_ticks=2, age_s=0, ok_ticks=2), "2 2 3 0 36"), (dict(charge_w=5000, breach_ticks=1, ok_ticks=2), "0 2 2 0 0"),
+                  (dict(charge_w=301, breach_ticks=2, cycles=3), "2 2 3 0 36")):
         k = dict(S)
         k.update(kw)
         g("stop_decide", _sin(**k), w)
@@ -1543,8 +1592,17 @@ def _generated():
                     for st in range(0, 8):
                         add("charging_over", [seen, low, fr, a, st])
     for a in AMPS:
-        for st in range(0, 8):
-            add("restore_in_force", [a, st])
+        for st in list(range(0, 8)) + [255]:
+            for since in (0, 1, 89, 90, 91, 3600, 0xFFFFFFFE, NEVER):
+                add("restore_in_force", [a, st, since])
+    for st in list(range(0, 10)) + [127, 255]:
+        add("stop_masks", [st])
+    for rec in (0, 1, 2, 3, 255):
+        for un in BOOLS:
+            for lk in BOOLS:
+                add("stop_alert", [rec, un, lk])
+    for bits in range(128):
+        add("stop_live", [(bits >> k) & 1 for k in range(7)])
     for s_ in list(range(0, 10)) + [255]:
         add("stop_text", [s_])
     for x in list(range(0, 2500, 7)) + [59, 60, 99, 100, 159, 160, 2359, 2360, 2400, 2459, 2500, 65535]:
@@ -1601,12 +1659,14 @@ def _generated():
         "state": [0, 1, 2, 3, 4, 5, 6, 255], "lease_state": [0, 1, 3, 4, 5, 6, 7, 255], "ending": [0, 1], "bus_ok": [0, 1], "ct_ok": [0, 1], "time_trusted": [0, 1],
         "bp_fresh": [0, 1], "breach": [0, 1], "forced_writes": [0, 1, 2, 3, 4, 255], "cycles": [0, 1, 2, 3, 4, 255], "breach_ticks": [0, 1, 2, 3, 254, 255],
         "ok_ticks": [0, 1, 2, 3, 4, 254, 255], "age_s": [0, 1, 45, 89, 90, 91, 299, 300, 301, 0x7FFFFFFF, 0xFFFFFFFE, NEVER],
-        "charge_w": [-30000, -1, 0, 1, 299, 300, 301, 5000, 30000], "import_w": WATTS, "pre_import_w": WATTS, "pre_a": AMPS, "in_force_a": AMPS, "ceiling_w": CEILS,
+        "charge_w": [-30000, -1, 0, 1, 299, 300, 301, 5000, 30000], "import_w": WATTS, "pre_import_w": WATTS, "pre_a": AMPS, "in_force_a": AMPS + [19, 20], "ceiling_w": CEILS,
     }
     bases = [
         dict(state=0, breach=True, breach_ticks=1), dict(state=1, ok_ticks=2, age_s=45, charge_w=100, import_w=8000, pre_import_w=12000, pre_a=120),
         dict(state=2, ok_ticks=2, age_s=300, cycles=1, import_w=4000), dict(state=3, breach=True, breach_ticks=1, age_s=300, cycles=1),
-        dict(state=4, age_s=30, charge_w=100),
+        dict(state=4, age_s=30, charge_w=100), dict(state=1, age_s=NEVER, ok_ticks=0, charge_w=100, import_w=8000, pre_import_w=12000, pre_a=120),
+        dict(state=2, ok_ticks=2, age_s=300, cycles=1, import_w=4000, charge_w=5000, breach_ticks=2), dict(state=2, ok_ticks=2, age_s=300, cycles=1, import_w=4000, charge_w=0),
+        dict(state=2, ok_ticks=2, age_s=300, cycles=1, import_w=4000, charge_w=0, lease_state=3),
     ]
     for b in bases:
         base = _sin(**b)

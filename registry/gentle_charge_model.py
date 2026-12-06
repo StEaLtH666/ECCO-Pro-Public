@@ -88,6 +88,8 @@ kStatusRestoredOk = "RESTORED OK - original inverter settings verified"
 kStatusOperator = "OPERATOR DECISION REQUIRED"
 kStatusBlocked = "RECOVERY BLOCKED"
 kStatusRejected = "REJECTED - "
+kStatusStopOwedLocked = "STOP OWED - lease locked out: press Force Restore Original (arm Gentle Charge Recovery Arm first) to re-tick the grid-charge source Gentle Charge stopped"
+kStatusStopUnreadable = "STOP RECORD UNREADABLE - check the slot Grid ticks on the inverter display: a stopped grid-charge source may remain; no stop will be written"
 kStopTextNone = "NONE"
 kStopTextSuspended = "SUSPENDED"
 kStopTextAtMinimum = "AT_MINIMUM_NOT_SUSPENDED"
@@ -146,6 +148,8 @@ R_START_ORIGINAL_RANGE = 49
 R_START_NO_PLAN = 50
 R_STOP_FOREIGN = 51
 R_STOP_WRITE_FAILED = 52
+R_STOP_OWED_LOCKED = 53
+R_STOP_RECORD_UNREADABLE = 54
 R_PLAN_BAD_TARGET = 60
 R_PLAN_BAD_TIME = 61
 R_PLAN_BAD_LIMITS = 62
@@ -181,6 +185,7 @@ SA_STOP = 1
 SA_UNDO = 2
 SA_RESUME = 3
 SA_RESTORE = 4
+SA_ADOPT = 5
 STR_NONE = 0
 STR_PENDING = 1
 STR_STOPPED = 2
@@ -208,6 +213,7 @@ _REASON_NAMES = {
     R_STOP_REQUESTED: "STOP_REQUESTED", R_STOP_VERIFIED: "STOP_VERIFIED", R_STOP_NOT_VERIFIED: "STOP_NOT_VERIFIED",
     R_STOP_RESUMED: "STOP_RESUMED", R_STOP_SOURCE_RESTORED: "STOP_SOURCE_RESTORED", R_STOP_NO_SLOT: "STOP_NO_SLOT",
     R_STOP_FOREIGN: "STOP_FOREIGN", R_STOP_WRITE_FAILED: "STOP_WRITE_FAILED",
+    R_STOP_OWED_LOCKED: "STOP_OWED_LOCKED", R_STOP_RECORD_UNREADABLE: "STOP_RECORD_UNREADABLE",
     R_START_NOT_ARMED: "START_NOT_ARMED", R_START_OTHER_LEASE: "START_OTHER_LEASE",
     R_START_RESTORE_OWED: "START_RESTORE_OWED", R_START_TIME_UNTRUSTED: "START_TIME_UNTRUSTED",
     R_START_TELEMETRY_STALE: "START_TELEMETRY_STALE", R_START_GRID_LOST: "START_GRID_LOST",
@@ -1135,13 +1141,29 @@ def tick_decide(t):
 # ---------------------------------------------------------------------------------------------------------------
 # Phase 3a: the full 5..185 A range and the genuine suspend (the header's section of the same name)
 # ---------------------------------------------------------------------------------------------------------------
+def stop_masks_charge(stop_state):
+    return stop_state != SS_NONE and stop_state != SS_AT_MINIMUM
+
+
 def charging_over_now(seen_charging, low_frames, bp_fresh, in_force_a, stop_state):
     return bool(seen_charging and low_frames >= kChargingOverFrames and bp_fresh and in_force_a >= kObservableMinA and
-                (stop_state == SS_NONE or stop_state == SS_AT_MINIMUM))
+                not stop_masks_charge(stop_state))
 
 
-def restore_in_force_a(in_force_a, stop_state):
-    return 0 if (stop_state == SS_PENDING or stop_state == SS_SUSPENDED) else in_force_a
+def restore_in_force_a(in_force_a, stop_state, since_stop_write_s):
+    return 0 if (stop_masks_charge(stop_state) or since_stop_write_s < kSettleS) else in_force_a
+
+
+def stop_owner_alert(rec_state, record_unreadable, locked_out):
+    if record_unreadable:
+        return R_STOP_RECORD_UNREADABLE
+    if rec_state != STR_NONE and locked_out:
+        return R_STOP_OWED_LOCKED
+    return R_NONE
+
+
+def stop_lease_live(active_persisted, snapshot_valid, marker_required, corrupt, operator_needed, restore_requested, holding):
+    return bool(active_persisted and snapshot_valid and marker_required and not corrupt and not operator_needed and (not restore_requested or holding))
 
 
 def stop_state_text(state):
@@ -1273,6 +1295,9 @@ def stop_decide(s):
     if s.state == SS_PENDING:
         if not lease_ok:
             return o
+        if s.age_s == kNever:
+            o.action = SA_ADOPT
+            return o
         leg_charge = s.bp_fresh and s.charge_w <= kStopOffW
         leg_import = s.ct_ok and s.pre_import_w - s.import_w >= stop_drop_needed_w(s.pre_a)
         o.ok_ticks = sat_inc(s.ok_ticks) if (leg_charge and leg_import) else 0
@@ -1288,9 +1313,17 @@ def stop_decide(s):
     if s.state == SS_SUSPENDED:
         if not lease_ok:
             return o
+        running = s.bp_fresh and s.charge_w > kStopOffW
+        o.breach_ticks = sat_inc(s.breach_ticks) if running else 0
+        if o.breach_ticks >= kStopVerifyTicks:
+            o.action = SA_UNDO
+            o.reason = R_STOP_NOT_VERIFIED
+            return o
+        if running:
+            return o
         headroom = s.ct_ok and s.import_w + charger_ac_w(s.in_force_a) + kImportMarginW <= s.ceiling_w
         o.ok_ticks = sat_inc(s.ok_ticks) if headroom else 0
-        if (o.ok_ticks >= kResumeTicks and s.age_s >= kResumeQuietS and s.cycles < kMaxStopCycles and
+        if (o.ok_ticks >= kResumeTicks and s.lease_state == LS_ACTIVE and s.age_s >= kResumeQuietS and s.cycles < kMaxStopCycles and
                 s.forced_writes < kMaxForcedDecreases and s.bus_ok and s.time_trusted and s.ct_ok):
             o.action = SA_RESUME
             o.reason = R_STOP_RESUMED
@@ -1312,7 +1345,8 @@ def stop_decide(s):
             o.ok_ticks = 0
             return o
     if (lease_ok and s.breach and bt >= kStopBreachTicks and s.bus_ok and s.ct_ok and s.bp_fresh and s.time_trusted and
-            s.cycles < kMaxStopCycles and (s.state == SS_NONE or s.age_s >= kResumeQuietS)):
+            s.cycles < kMaxStopCycles and s.in_force_a >= kObservableMinA and s.charge_w > kStopOffW and
+            (s.state == SS_NONE or s.age_s >= kResumeQuietS)):
         o.action = SA_STOP
         o.reason = R_STOP_REQUESTED
     return o

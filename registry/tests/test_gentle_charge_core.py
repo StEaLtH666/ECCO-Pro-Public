@@ -66,7 +66,7 @@ HARNESS_TEXT = HARNESS.read_text(encoding="utf-8")
 
 # The pinned vector set: sha256 over every (input line, expected line) of golden + generated + trajectories. A change to the
 # vectors or to the model's answers on them changes this value: update it only together with a reviewed vector change.
-PINNED_VECTOR_DIGEST = "40dd6de26a6661b23a2dc59ad3415c170420ad2f18d3ecc0bce90382179c7e23"
+PINNED_VECTOR_DIGEST = "fda0953ddd4e2d59cf8a5471371e73c6365748b65152d3a514058bb1d292f9b1"
 GOLDEN_COUNT_FLOOR = 560
 
 FAILURES: list[str] = []
