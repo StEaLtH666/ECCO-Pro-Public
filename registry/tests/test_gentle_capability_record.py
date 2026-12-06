@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))
 
 import _gcr1_scope as G  # noqa: E402
+import _gcs1_scope as G3  # noqa: E402  (gcs1 edits the same record after gcr1: the floor and the genuine suspend)
 import _pex  # noqa: E402  (PEX: the post-export chain, to prove gcr1's own entry)
 import _scope_chain as sc  # noqa: E402
 import analyze_write_surface as aws  # noqa: E402
@@ -54,6 +55,8 @@ REG_PATH = ROOT / "registry" / "inverter_capabilities.yaml"
 FW_PATH = ROOT / "firmware" / "ecco_clock_dongle_stage3_4_free_power.yaml"
 HDR_PATH = ROOT / "firmware" / "include" / "ecco_gentle_charge.h"
 LIVE = REG_PATH.read_text(encoding="utf-8")
+# gcr1 sealed the registry as of ITS state; gcs1 (Phase 3a) edits the same record afterwards, so gcr1's own scope checks look at the registry as of gcr1
+LIVE_AT_GCR1 = sc.CHAIN.as_of(sc.CAPABILITIES, "gcr1", LIVE)
 FW = FW_PATH.read_text(encoding="utf-8")
 HDR = HDR_PATH.read_text(encoding="utf-8")
 DATA = yaml.safe_load(LIVE)
@@ -128,6 +131,13 @@ def record_claims(rec: dict, by_id: dict) -> list[str]:
         bad.append("the hardware maximum is stated as not established")
     if not all(w in t for w in ("NEVER FLASHED", "NEVER ARMED", "NOT LIVE-PROVEN", "NOT CLAIMED")):
         bad.append("the record states that it was never flashed, never armed and not live-proven, and what it does not claim")
+    # Phase 3a (gcs1): the genuine suspend is stated as what it is (one word of the running slot's grid-charge source, registers 274 to 279, only inside a lease,
+    # register 230 never written to 0, no live proof) and the live minimum is stated to stay 120 A
+    if not all(w in t for w in ("gentle_charge_stop_source", "registers 274 to 279", "Register 230 is never written to 0", "GENUINE SUSPEND (offline only)",
+                                "the live minimum stays 120 A", "a stop never outlives the lease", "is never written over")):
+        bad.append("the record states the stop surface: one source word of the running slot, 274 to 279, register 230 never 0, a stop never outlives the lease")
+    if "ecco_gentle_stop_state" not in t or "script.gentle_charge_stop_source" not in (rec.get("esphome_component") or []):
+        bad.append("the record lists the stop state sensor and the stop writer")
     if not all(d in by_id for d in (rec.get("dependencies") or {}).get("capabilities") or []):
         bad.append("every dependency is a registry record")
     return bad
@@ -176,8 +186,9 @@ check("original 120..185 A in 5 A steps (kOriginalMinA / kOriginalMaxA / kStepA)
       (const("kOriginalMinA"), const("kOriginalMaxA"), const("kStepA")) == (120, 185, 5)
       and (REC["transaction_limit"]["original_value_accepted"]["min"], REC["transaction_limit"]["original_value_accepted"]["max"]) == (120, 185)
       and "120 to 185 A in 5 A steps" in t)
-check("floor 120 A default and 60 A hard floor (kFloorDefaultA / kHardFloorA)",
-      (const("kFloorDefaultA"), const("kHardFloorA")) == (120, 60) and "floor of 120 A" in t and "hard design floor in the firmware is 60 A" in t)
+check("floor 120 A default (the live minimum) and 5 A hard floor (kFloorDefaultA / kHardFloorA, Phase 3a); nothing below 120 A is claimed validated",
+      (const("kFloorDefaultA"), const("kHardFloorA")) == (120, 5) and "floor of 120 A" in t and "hard design floor in the firmware is 5 A" in t
+      and "nothing below 120 A is validated on hardware" in t and "below 20 A is a trickle" in t)
 check("ceiling 185 A operating limit (kOriginalMaxA), recorded as an ECCO limit, not an inverter maximum",
       REC["limits"]["operating"]["value"] == const("kOriginalMaxA") == 185 and "not an inverter maximum" in t)
 check("slew 40 A, dwell 10 minutes, 8 ordinary + 3 forced changes, plan age 20 minutes, last hour, taper 2 points",
@@ -206,30 +217,36 @@ for line in FW.splitlines():
         slug = "ecco_clock_dongle_" + re.sub(r"[^a-z0-9]+", "_", m.group(1).lower()).strip("_")
         names[(domain, slug)] = m.group(1)
 listed = {tuple(e.split(".", 1)) for e in REC.get("entity_ha_raw") or []}
-check("entity_ha_raw is exactly the 28 Gentle entities of the firmware (domain and slugified name)", listed == set(names) and len(names) == 28,
+check("entity_ha_raw is exactly the 29 Gentle entities of the firmware (domain and slugified name; Phase 3a adds ECCO Gentle Stop State)", listed == set(names) and len(names) == 29
+      and ("text_sensor", "ecco_clock_dongle_ecco_gentle_stop_state") in names,
       f"missing {sorted(set(names) - listed)} extra {sorted(listed - set(names))}")
 script_ids = set(re.findall(r"^  - id: (gentle_charge_[a-z_]+)\s*$", FW, re.M))
 comp = [c for c in REC.get("esphome_component") or [] if c.startswith("script.")]
 check("every listed script exists in the firmware and every gentle_charge script is listed",
-      {c.split(".", 1)[1] for c in comp} == script_ids and len(script_ids) == 9, f"{sorted(script_ids ^ {c.split('.', 1)[1] for c in comp})}")
+      {c.split(".", 1)[1] for c in comp} == script_ids and len(script_ids) == 10 and "gentle_charge_stop_source" in script_ids,
+      f"{sorted(script_ids ^ {c.split('.', 1)[1] for c in comp})}")
 check("the API action gentle_charge_set_plan exists and is listed", re.search(r"^\s+- action: gentle_charge_set_plan\s*$", FW, re.M) is not None
       and "api.gentle_charge_set_plan" in (REC.get("esphome_component") or []))
 res = aws.analyze()
 writers = {p.name: p for p in res["paths"] if p.kind == "script" and p.writes}
 gentle = {n: p for n, p in writers.items() if n.startswith("gentle_charge_")}
-check("the analyzer finds exactly two Gentle writers, gentle_charge_apply and gentle_charge_restore, and each writes register 230 only",
-      sorted(gentle) == ["gentle_charge_apply", "gentle_charge_restore"] and all(set(p.written_addresses) == {230} for p in gentle.values()),
+check("the analyzer finds exactly three Gentle writers: gentle_charge_apply and gentle_charge_restore write register 230 only; (Phase 3a) gentle_charge_stop_source writes the "
+      "TOU source words 274..279 only and never register 230",
+      sorted(gentle) == ["gentle_charge_apply", "gentle_charge_restore", "gentle_charge_stop_source"]
+      and all(set(gentle[n].written_addresses) == {230} for n in ("gentle_charge_apply", "gentle_charge_restore"))
+      and set(gentle["gentle_charge_stop_source"].written_addresses) == set(range(274, 280)),
       str({n: sorted(p.written_addresses) for n, p in gentle.items()}))
 check("the analyzer is clean (no unknown extent, no unmodelled bus access), so that comparison means something",
       not res["unknown_extent_writes"] and not res["bus_access_findings"])
 from ecco_core import authority as au  # noqa: E402
-check("ecco_core's write authority for gentle_charge is register 230 only, the same as the record",
-      au.authority_for("gentle_charge").registers == frozenset({230}))
+check("ecco_core's write authority for gentle_charge is register 230 plus (Phase 3a) the source words 274..279, and the stop writer is one of its three writing scripts",
+      au.authority_for("gentle_charge").registers == frozenset({230}) | frozenset(range(274, 280))
+      and au.authority_for("gentle_charge").scripts == frozenset({"gentle_charge_apply", "gentle_charge_restore", "gentle_charge_stop_source"}))
 
 # ===========================================================================
 print("")
 print("[5] nothing else changed: the registry as of gcl1 differs by the new record and two shared_with lines")
-base_text = G.pre_gcr1_capabilities(LIVE)
+base_text = G.pre_gcr1_capabilities(LIVE_AT_GCR1)
 base = yaml.safe_load(base_text)
 base_by = {c["id"]: c for c in base["capabilities"]}
 check("the base registry has 165 records, the live one 166, and the base lacks the record",
@@ -257,14 +274,14 @@ print("")
 print("[6] the scope: gcr1's exact edits, the chain entry and its fingerprint")
 check("the reverter reproduces the registry as of gcl1 byte for byte (BASE_SHA = the pub0 checkpoint); the live file is NEW_SHA",
       G.sha(base_text) == G.BASE_SHA == sc.CHAIN.checkpoint(sc.CAPABILITIES, "gcl1") == sc.PUB0.checkpoints[sc.CAPABILITIES]
-      and G.sha(LIVE) == G.NEW_SHA)
-check("applying the edits to the base gives the live file exactly (round trip)", G.add_gcr1_capabilities(base_text) == LIVE)
-check("every edit's before is unique in the base and its after unique in the live file",
-      all(base_text.count(e.before) == 1 and LIVE.count(e.after) == 1 for e in G.EDITS) and len(G.EDITS) == 3)
+      and G.sha(LIVE_AT_GCR1) == G.NEW_SHA)
+check("applying the edits to the base gives the registry as of gcr1 exactly (round trip)", G.add_gcr1_capabilities(base_text) == LIVE_AT_GCR1)
+check("every edit's before is unique in the base and its after unique in the registry as of gcr1",
+      all(base_text.count(e.before) == 1 and LIVE_AT_GCR1.count(e.after) == 1 for e in G.EDITS) and len(G.EDITS) == 3)
 check("the new record text is the third edit and is ASCII only, with no private literal marker and no reserved token",
       all(ord(ch) < 128 for e in G.EDITS for ch in e.after) and not sc.BANNED.search(G.EDITS[2].after))
-for what, bad_text in (("an altered after-line", LIVE.replace("      - gentle_charge_transaction\n    - address: 232", "      - gentle_charge_transactionX\n    - address: 232", 1)),
-                       ("the record twice", LIVE.replace("- id: battery_soc\n", G.EDITS[2].after.split("\n", 1)[1] + "- id: battery_soc\n", 1)),
+for what, bad_text in (("an altered after-line", LIVE_AT_GCR1.replace("      - gentle_charge_transaction\n    - address: 232", "      - gentle_charge_transactionX\n    - address: 232", 1)),
+                       ("the record twice", LIVE_AT_GCR1.replace("- id: battery_soc\n", G.EDITS[2].after.split("\n", 1)[1] + "- id: battery_soc\n", 1)),
                        ("a base file (nothing to undo)", base_text)):
     try:
         G.pre_gcr1_capabilities(bad_text)
@@ -288,8 +305,20 @@ check("the fingerprint is the sha256 of the canonical record, hash-linked to the
       and _pex.record(E)["parent"] == _PREV.fingerprint and _PREV.id in POST_IDS[POST_IDS.index("gcl1"):POST_IDS.index("gcr1")])
 check("the chain's as_of undoes gcr1 exactly: the registry as of gcl1 is the base, and as of pub0 it is the pub0 export state",
       sc.CHAIN.as_of(sc.CAPABILITIES, "gcl1", LIVE) == base_text
-      and _pex.as_of_pub0(sc.CAPABILITIES, LIVE) == G.pre_gcr1_capabilities(LIVE))   # PEX: the registry as of pub0
+      and _pex.as_of_pub0(sc.CAPABILITIES, LIVE) == G.pre_gcr1_capabilities(LIVE_AT_GCR1))   # PEX: the registry as of pub0
 rows = _pex.report()   # PEX: every post-export entry, including gcr1
+# gcs1 (Phase 3a): the same record edited AFTER gcr1, in exact hunks held by _gcs1_scope.CAP_EDITS; gcr1 is not resealed, the chain looks back through gcs1's reverter
+check("gcs1: the exact reverter reproduces the registry as of gcr1 and its inverse regenerates the live registry byte for byte (BASE_CAP_SHA == gcr1's NEW_SHA; NEW_CAP_SHA == the live file)",
+      G3.pre_gcs1_capabilities(LIVE) == LIVE_AT_GCR1 and G3.sha(LIVE_AT_GCR1) == G3.BASE_CAP_SHA == G.NEW_SHA
+      and G3.add_gcs1_capabilities(LIVE_AT_GCR1) == LIVE and G3.sha(LIVE) == G3.NEW_CAP_SHA == sc.CHAIN.entry("gcs1").checkpoints[sc.CAPABILITIES])
+check("gcs1's capability edits are ASCII only, hold no reserved token and are seven exact hunks of the one record gentle_charge_transaction",
+      len(G3.CAP_EDITS) == 7 and all(ord(ch) < 128 for e in G3.CAP_EDITS for ch in e.after) and not any(sc.BANNED.search(e.after) for e in G3.CAP_EDITS)
+      and all(LIVE_AT_GCR1.count(e.before) == 1 and LIVE.count(e.after) == 1 for e in G3.CAP_EDITS))
+try:
+    G3.pre_gcs1_capabilities(LIVE_AT_GCR1)
+    check("negative control: the gcs1 reverter refuses a registry that does not carry its edits", False, "it applied")
+except AssertionError:
+    check("negative control: the gcs1 reverter refuses a registry that does not carry its edits", True)
 check("the whole post-export report passes (every entry, including gcr1)", all(ok for _n, ok, _d in rows) and any("gcr1" in n for n, _o, _d in rows),
       str([n for n, ok, _d in rows if not ok][:3]))
 one = [n for n, ok, _d in rows if n.startswith("gcr1:")]
@@ -323,6 +352,10 @@ MUTANTS = {
     "drops a sharing partner": lambda r: r["modbus"]["registers"][0].update(shared_with=["grid_charge_current"]),
     "claims a multi-register write": lambda r: r.update(multi_register_write=True),
     "lowers the floor to 60 A": lambda r: r.update(safe_min=60),
+    "claims the suspend is live-proven": lambda r: r.update(description=r["description"].replace("GENUINE SUSPEND (offline only)", "GENUINE SUSPEND (live-proven)")),
+    "claims register 230 is written to 0": lambda r: r.update(description=r["description"].replace("Register 230 is never written to 0", "Register 230 is written to 0")),
+    "drops the stop writer from the component list": lambda r: r.update(esphome_component=[c for c in r["esphome_component"] if c != "script.gentle_charge_stop_source"]),
+    "forgets that a stop never outlives the lease": lambda r: r.update(description=r["description"].replace("a stop never outlives", "a stop may outlive")),
     "raises the ceiling to 200 A": lambda r: r.update(safe_max=200),
     "claims a hardware maximum": lambda r: r["limits"]["hardware"].update(value=185),
     "needs no snapshot": lambda r: r.update(snapshot_required=False),

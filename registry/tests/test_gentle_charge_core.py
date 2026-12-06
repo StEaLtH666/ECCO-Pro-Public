@@ -66,7 +66,7 @@ HARNESS_TEXT = HARNESS.read_text(encoding="utf-8")
 
 # The pinned vector set: sha256 over every (input line, expected line) of golden + generated + trajectories. A change to the
 # vectors or to the model's answers on them changes this value: update it only together with a reviewed vector change.
-PINNED_VECTOR_DIGEST = "be245873521092b1c15d9cdddf70a5ebb4aec6890b7030653b78b461884240ad"
+PINNED_VECTOR_DIGEST = "40dd6de26a6661b23a2dc59ad3415c170420ad2f18d3ecc0bce90382179c7e23"
 GOLDEN_COUNT_FLOOR = 560
 
 FAILURES: list[str] = []
@@ -158,7 +158,7 @@ def header_consts(text: str) -> dict:
 
 
 def header_enums(text: str) -> dict:
-    return {m.group(1): int(m.group(2)) for m in re.finditer(r"\b((?:R|LS|EV|DEC|MK|LOAD|BOOT|CL|RT|SRC|PW|VF|RV|G|A)_[A-Z0-9_]+) = (\d+)", text)}
+    return {m.group(1): int(m.group(2)) for m in re.finditer(r"\b((?:R|LS|EV|DEC|MK|LOAD|BOOT|CL|RT|SRC|PW|VF|RV|G|A|SS|SA|STR|SP|SB)_[A-Z0-9_]+) = (\d+)", text)}
 
 
 def header_strings(text: str) -> dict:
@@ -225,12 +225,12 @@ def prop_request(t: list[int], reason: int, forced: int) -> str | None:
     if reason != 1:
         return "forced flag set on a refusal" if forced else None
     a, v, o = d["request_a"], d["v_a"], d["orig_a"]
-    lo = max(60, d["floor_a"] or 120, d["plan_floor_a"])
+    lo = max(5, d["floor_a"] or 120, d["plan_floor_a"])
     if d["src"] == 1:
         # the dongle's own protective answer: needs a lease that holds a value and the bus, nothing else (no clock, SOC, 210 or plan)
         if d["lease_state"] not in (2, 3, 4) or not d["bus_ok"]:
             return "an import answer applied without a lease that holds a value, or without the bus"
-        pf = max(120, d["floor_a"])      # Phase 2 fix B: the protective floor never includes the plan's floor
+        pf = max(5, d["floor_a"] or 120)  # Phase 2 fix B + Phase 3a: the protective floor is the staged minimum (0 = 120 A), never the plan's floor, never below 5 A
         if a % 5 != 0 or a < pf or a >= v:
             return f"an import answer {a} that is not a multiple of 5, below the protective floor {pf}, or not a reduction of {v}"
         if d["forced_writes"] >= 3:
@@ -267,8 +267,8 @@ def prop_request(t: list[int], reason: int, forced: int) -> str | None:
         return None
     if a > v and d["forced_writes"] >= 3:
         return "an increase accepted after the forced budget was spent"
-    if not (d["since_last_write_s"] >= 600 and d["ordinary_writes"] < 8 and abs(a - v) <= 40):
-        return "ordinary change outside dwell, budget or slew"
+    if not (d["since_last_write_s"] >= 600 and d["ordinary_writes"] < 8 and (a - v) <= 40):
+        return "ordinary change outside dwell, budget or slew (the slew limits increases only)"
     if a < v and d["now_epoch"] + 3600 >= d["aim_epoch"]:
         return "reduction in the last hour before the aim"
     if d["target_soc"] - d["soc"] <= 2:
@@ -309,7 +309,7 @@ def prop_import_protect(t: list[int], out: list[int]) -> str | None:
 def prop_prewrite(t: list[int], out: list[int]) -> str | None:
     ok, live, v, p = t
     (o,) = out
-    want = 2 if not ok else (0 if live == v else (3 if (p != v and p >= 60 and live == p) else 1))
+    want = 2 if not ok else (0 if live == v else (3 if (p != v and p >= 5 and live == p) else 1))
     return None if o == want else f"prewrite {o} want {want}"
 
 
@@ -374,9 +374,9 @@ def prop_tick(t: list[int], out: list[int]) -> str | None:
 
 def prop_write_op(v: int, o: int, out: list[int]) -> str | None:
     valid, address, count, value = out
-    ok = 60 <= v <= o <= 185 and o >= 120 and v % 5 == 0 and o % 5 == 0
+    ok = 5 <= v <= o <= 185 and o >= 120 and v % 5 == 0 and o % 5 == 0
     if bool(valid) != ok:
-        return "write_op validity disagrees with [60, O]"
+        return "write_op validity disagrees with [5, O]"
     if valid:
         return None if (address, count, value) == (230, 1, v) else "a valid write must be register 230, one word, the value"
     return None if (address, count, value) == (0, 0, 0) else "an invalid write carries an address"
@@ -473,20 +473,21 @@ def section_contract(tmp: Path) -> None:
     enums = header_enums(HEADER_TEXT)
     bad = sorted(k for k, v in enums.items() if getattr(M, k, None) != v)
     check(f"every enumerator ({len(enums)}) has the model's number", bool(enums) and not bad, str(bad))
-    names = {k for k in vars(M) if re.fullmatch(r"(?:R|LS|EV|DEC|MK|LOAD|BOOT|CL|RT|SRC|PW|VF|RV|G|A)_[A-Z0-9_]+", k)}
+    names = {k for k in vars(M) if re.fullmatch(r"(?:R|LS|EV|DEC|MK|LOAD|BOOT|CL|RT|SRC|PW|VF|RV|G|A|SS|SA|STR|SP|SB)_[A-Z0-9_]+", k)}
     check("the model defines no enumerator the header lacks", names == set(enums), str(sorted(names ^ set(enums))))
     check("kReasonMax is the highest reason code and reason_name covers exactly the defined codes",
           M.kReasonMax == max(v for k, v in enums.items() if k.startswith("R_"))
           and {c for c in range(0, 256) if M.reason_name(c) != "UNKNOWN"} == {v for k, v in enums.items() if k.startswith("R_")})
     h_str = header_strings(HEADER_TEXT)
-    py_str = {k: v for k, v in vars(M).items() if isinstance(v, str) and (k.startswith("kStatus") or k.endswith("_TAG"))}
+    py_str = {k: v for k, v in vars(M).items() if isinstance(v, str) and (k.startswith("kStatus") or k.startswith("kStopText") or k.endswith("_TAG"))}
     check("every header string (status prefixes, tags) equals the model's", h_str == py_str, str(h_str) + str(py_str))
     # structs
     problems = []
     for cname, pcls in (("StartIn", M.StartIn), ("PlanIn", M.PlanIn), ("RequestIn", M.RequestIn), ("RequestOut", M.RequestOut),
                         ("WriteOp", M.WriteOp), ("ImportStep", M.ImportStep), ("GateIn", M.GateIn), ("GateOut", M.GateOut),
                         ("TickIn", M.TickIn), ("TickOut", M.TickOut), ("BootIn", M.BootIn), ("GentleChargeData", M.GentleChargeData),
-                        ("Evidence", M.Evidence)):
+                        ("Evidence", M.Evidence), ("SlotTable", M.SlotTable), ("SlotPick", M.SlotPick), ("StopWriteOp", M.StopWriteOp),
+                        ("GentleStopData", M.GentleStopData), ("StopIn", M.StopIn), ("StopOut", M.StopOut)):
         fields = header_struct(HEADER_TEXT, cname)
         pf = list(pcls.__dataclass_fields__)
         if [f[1] for f in fields] != pf:
@@ -507,7 +508,8 @@ def section_contract(tmp: Path) -> None:
     problems = []
     for kind, cname, reader in (("StartIn", "StartIn", "read_start"), ("PlanIn", "PlanIn", "read_plan"), ("RequestIn", "RequestIn", "read_request"),
                                 ("GateIn", "GateIn", "read_gate"), ("TickIn", "TickIn", "read_tick"), ("BootIn", "BootIn", "read_boot"),
-                                ("Record", "GentleChargeData", "read_record")):
+                                ("Record", "GentleChargeData", "read_record"), ("SlotTable", "SlotTable", "read_slot_table"), ("StopIn", "StopIn", "read_stop_in"),
+                                ("StopRec", "GentleStopData", "read_stop_record")):
         fields = header_struct(HEADER_TEXT, cname)
         want = "".join(TYPE_CODE[f[0]] for f in fields)
         layout = V.LAYOUT[kind][1]
@@ -541,7 +543,7 @@ def section_contract(tmp: Path) -> None:
     # tags: new, distinct, no durable key collision (FNV-1 of ESPHome) with any other durable tag
     sys.path.insert(0, str(HERE))
     from _dump_v2_evidence_model import esphome_fnv1_hash  # noqa: E402
-    ours = {M.GENTLE_CHARGE_DATA_TAG, M.GENTLE_CHARGE_VALID_TAG, M.GENTLE_CHARGE_RETRY_TAG}
+    ours = {M.GENTLE_CHARGE_DATA_TAG, M.GENTLE_CHARGE_VALID_TAG, M.GENTLE_CHARGE_RETRY_TAG, M.GENTLE_STOP_DATA_TAG}
     others: dict = {}
     for p in sorted((ROOT / "firmware" / "include").glob("*.h")):
         if p.name == HEADER.name:
@@ -550,9 +552,9 @@ def section_contract(tmp: Path) -> None:
             others[lit] = p.name
     keys = {esphome_fnv1_hash(t) for t in ours}
     clash = sorted(t for t in others if t in ours or esphome_fnv1_hash(t) in keys)
-    check("the three tags are new strings, pairwise distinct keys, and collide with no other durable tag of firmware/include",
-          len(ours) == 3 and len(keys) == 3 and not clash and bool(others)
-          and all(re.fullmatch(r"ecco_gentle_charge_(data|valid|retry)_v1", t) for t in ours), str(clash))
+    check("the four tags (three lease tags and the Phase 3a stop record) are new strings, pairwise distinct keys, and collide with no other durable tag of firmware/include",
+          len(ours) == 4 and len(keys) == 4 and not clash and bool(others)
+          and all(re.fullmatch(r"ecco_gentle_(charge_(data|valid|retry)|stop)_v1", t) for t in ours), str(clash))
     # record layout vs an independent struct pack
     rnd = V.Lcg(99)
     ok = True
@@ -783,7 +785,7 @@ def evaluate_properties(ctx: Ctx, out: list[str]) -> dict:
                 if st == 0:
                     b = bytes(t[1:])
                     if n != 16 or struct.pack("<IBBHHHHBB", *rec) != b or not (rec[1] <= 1 and rec[2] <= 1 and 120 <= rec[3] <= 185
-                                                                               and rec[3] % 5 == 0 and 60 <= rec[4] <= rec[3] and 60 <= rec[5] <= rec[3]
+                                                                               and rec[3] % 5 == 0 and 5 <= rec[4] <= rec[3] and 5 <= rec[5] <= rec[3]
                                                                                and rec[4] % 5 == 0 and rec[5] % 5 == 0 and rec[7] <= 11 and rec[8] <= 88 and rec[0] != 0):
                         viol["decode"].append(lin)
                 elif n != 16 and (st != 1 or any(rec)):
@@ -812,7 +814,7 @@ def evaluate_properties(ctx: Ctx, out: list[str]) -> dict:
                     viol["slot_end"].append(lin)
             elif name == "prot_floor":
                 (got_b,) = parse_out(got)
-                if got_b != max(120, t[0]):
+                if got_b != max(5, t[0] or 120):
                     viol["prot_floor"].append(lin)
             elif name == "lease_bound":
                 (got_b,) = parse_out(got)
@@ -843,7 +845,7 @@ def section_properties(ctx: Ctx, exe: Path, env: dict) -> None:
                    "budget 8 + cap 3, last hour, taper, plan age and sequence); a forced plan decrease is a reduction to the ceiling and only a 210 fall, and leaves the last forced write "
                    "to the protective answer; no increase after the forced budget is spent; the import answer needs only a lease holding a value and the bus and is a forced "
                    "reduction of any size down to the protective floor (never the plan's floor), the last permitted one straight to it",
-        "write_op": "nothing but register 230, one word, a multiple of 5 within [60, O], is ever addressed (every value x every original 0..261)",
+        "write_op": "nothing but register 230, one word, a multiple of 5 within [5, O], is ever addressed (every value x every original 0..261)",
         "tick": "a hold never outlives slot end + 10 minutes (clock) or the lease's own bound (untrusted clock); the owner's END is never gated; a restore on an "
                 "automatic end carries a recognised release (import test passes, MEASURED charging over, nothing lowered, bound, owner); target reached is no release; "
                 "a restore already requested (RESTORING: a retry, or found owed at boot) is gated again on every attempt and a held one stays RESTORING",
@@ -863,7 +865,7 @@ def section_properties(ctx: Ctx, exe: Path, env: dict) -> None:
                 "the import test judges the larger of the 30 s mean and the latest sample (never restores into a step the mean has not shown yet)",
         "bound": "the cause of an automatic end is the slot end (trusted clock, or the lease's own uptime bound while untrusted) or 21000 s of uptime",
         "slot_end": "the slot end is slot end + 10 min by a trusted clock or the lease's own uptime bound while untrusted: never the 21000 s cap, never a found-open lease's missing bound",
-        "prot_floor": "the protective floor is the default 120 A raised only by the dongle's staged minimum (never the plan's floor)",
+        "prot_floor": "the protective floor is the dongle's staged minimum (0 = the 120 A default), never below the 5 A hard floor and never the plan's floor",
         "lease_bound": "a lease that started with a trusted clock is bounded at exactly end - start of uptime (never the 21000 s cap); found open at boot: no uptime bound (kNever); capped",
         "start": "a start is allowed only when every gate term holds and the original is 120..185 A in 5 A steps",
     }
@@ -956,8 +958,8 @@ def section_regressions(ctx: Ctx, exe: Path, env: dict) -> None:
     t1c = V.with_(t1, in_force_a=185)
     # FINDING 2: v 175, plan ceiling 120, request 120, aim in 60 s, SOC 99, ordinary budget spent, last write 100 s ago: refused (dwell), never forced
     r2 = V.with_(M.golden_request(), plan_ceiling_a=120, request_a=120, aim_epoch=NOW + 60, soc=99, ordinary_writes=8, since_last_write_s=100)
-    r2b = V.with_(r2, since_last_write_s=700, ordinary_writes=2, aim_epoch=NOW + 7200, soc=50)    # slew 55 A: refused
-    r2c = V.with_(r2b, plan_ceiling_a=0, reg210_a=120, v_a=185)                                      # a 210 fall: forced and exempt
+    r2b = V.with_(r2, since_last_write_s=700, ordinary_writes=2, aim_epoch=NOW + 7200, soc=50, plan_ceiling_a=0, v_a=120, request_a=175)  # slew +55 A: an increase is refused
+    r2c = V.with_(r2b, plan_ceiling_a=0, reg210_a=120, v_a=185, request_a=120)                                      # a 210 fall: forced and exempt
     # FINDING 3: untrusted clock, slot end an hour ago, 20999 s of uptime, bound 7800 s, HOLDING: restore at the bound (was: HOLD until 21000 s)
     t3 = V.with_(M.golden_tick(), state=M.LS_HOLDING, time_trusted=False, end_epoch=NOW - 3600, lease_age_s=20999, bound_s=7800, grid_mean_w=10000)
     t3b = V.with_(t3, lease_age_s=7799, end_epoch=NOW + 600)                                         # one second before the bound: still held
@@ -1012,7 +1014,7 @@ def section_power_cut() -> None:
         durable = M.ev_start(o)
         ram_v = o
         for _change in range(rnd.below(11) + 1):
-            p = 60 + 5 * rnd.below((o - 60) // 5 + 1)
+            p = 5 + 5 * rnd.below((o - 5) // 5 + 1)
             if p == ram_v:
                 continue
             previous = durable

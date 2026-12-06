@@ -132,6 +132,7 @@ import _gcl1_scope as _gcl1  # noqa: E402
 import _gha1_scope as _gha1  # noqa: E402
 import _gcr1_scope as _gcr1  # noqa: E402
 import _gcl2_scope as _gcl2  # noqa: E402
+import _gcs1_scope as _gcs1  # noqa: E402
 import _gac1_scope as _gac1  # noqa: E402
 import _lic0_scope as _lic0  # noqa: E402
 import _mtou1_scope as _mtou1  # noqa: E402
@@ -1622,8 +1623,29 @@ GCL2 = Entry(
          "is announced as FORCED_CAP, the measured end of charging needs fresh battery frames, the protective floor ignores the plan floor and the retry term follows the last-forced-write rule: "
          "four exact firmware hunks, ZERO deltas, ZERO new Modbus operation, no new entity, range and record format unchanged; not installed",
 )
+# gcs1 (Gentle Smart Charging Phase 3a: the full 5..185 A range and the genuine suspend; _gcs1_scope.py): made on the Gentle Phase 2 safety branch (dev/gentle-phase2-safety, the gcl2 state) after gcl2, the newest
+# entry when it was built (its fingerprint is sealed after gcl2's and is sealed again if another entry merges first). It edits TWO chain-pinned files in exact (before, after) hunks (_gcs1_scope.EDITS and CAP_EDITS;
+# pre_gcs1_firmware reproduces the firmware as of gcl2 and pre_gcs1_capabilities the registry as of gcr1 byte for byte; gcl1, gha1, gcr1 and gcl2 are not edited: the chain looks back at them THROUGH this entry's reverters).
+# The firmware gains ONE new script, the stop writer `gentle_charge_stop_source`: six LITERAL one-word writes (registers 274..279, the TOU slots' grid-charge source words, 0 = none, 1 = grid) and two reads of 250..279,
+# taken only inside a Gentle lease (or to undo what a lease did), with a durable 8-byte stop record (tag ecco_gentle_stop_v1) committed before the write; plus 21 RAM globals, one text sensor (ecco_gentle_stop_state), the
+# 5 A minimum of the dongle number gentle_charge_min_current_a (the live minimum stays 120 A), the tick's integration (trickle trap, stop machine, dispatch), the restore ordering (source first, then register 230), the
+# START / Accept Current State gates and the boot load of the stop record. The decisions live in the header and its mirror (added files of gcl1). Register 230 is never written to 0. NOT INSTALLED, never armed by this
+# change; not for flashing without the owner's separate authorisation.
+GCS1 = Entry(
+    id="gcs1", pr="GCS1", commit="unmerged",
+    reverts={FIRMWARE: _gcs1.pre_gcs1_firmware, CAPABILITIES: _gcs1.pre_gcs1_capabilities},
+    checkpoints={FIRMWARE: _gcs1.NEW_FW_SHA, CAPABILITIES: _gcs1.NEW_CAP_SHA},
+    deltas={"scripts": 1, "globals": 21, "text_sensors": 1, "commit_record": 4, "load_record_status": 1, "modbus_writes": 6, "modbus_reads": 2},
+    op_paths_changed=frozenset({"gentle_charge_stop_source"}),
+    added_files=_gcs1.ADDED_FILES,
+    tags_declared=frozenset({"ecco_gentle_stop_v1"}),
+    # _pex.fingerprint(GCS1): hashes its parent gcl2's fingerprint and every declaration above
+    fingerprint="cbfd4c830f494f54999ba9716842396873a4e23f9fe2734af93058b9b87650e4",
+    note="Gentle charge Phase 3a: the full 5..185 A range in code (live minimum stays 120 A) and the genuine suspend of grid charging through the running TOU slot's source word (registers 274..279): "
+         "one new script with six literal one-word writes, a durable stop record, measured verification, restore order source-then-230, no stop outside a lease; not installed",
+)
 # gac1 (Gentle charge, automatic controller: the Auto / Manual selector, the adaptive kernel and the card's Gentle charging block; _gac1_scope.py): made on the automatic-controller branch
-# (base ef8b337) after gcr1 in the merge order of the release candidate, so its parent is gcr1 (sealed after gcl2 at the merge) and it is the newest entry when built (its fingerprint is sealed after gcr1's and is sealed again
+# (base ef8b337) after gcr1 in the merge order of the release candidate, so its parent is gcr1 (sealed after gcs1 at the merge) and it is the newest entry when built (its fingerprint is sealed after gcr1's and is sealed again
 # if another entry merges first). ADDED: the card's two new modules (src/plan/gentleAuto.ts: the entities, the closed list of four settings-helper writes and the view model;
 # src/plan/gentleControls.ts: the Lit block), the card's suite (test/planGentle.test.ts), the package suite (home-assistant/tests/test_ecco_gentle_auto_controller.py) and its scope module.
 # FROZEN edit: the card's rebuilt dist bundle only (944 exact pairs from the bundle gha1 declares; the new modules and the minifier's renames of short names that the added code shifts).
@@ -1638,14 +1660,14 @@ GAC1 = Entry(
     frozen_checkpoints={   # sha256 (LF) of the frozen file after gac1: the card bundle that carries the Gentle charging block
         _gac1.DIST_REL: "2345384a1563bef1858eee0ad314f10e73260bf701176737cbe156f6d130456a",
     },
-    # _pex.fingerprint(GAC1): hashes its parent gcl2's fingerprint and every declaration above
-    fingerprint="ae4cf1ca9e70875c88ef5ef5df9b7373791edb181eb5dc4275e9b5fd4cd9e58c",
+    # _pex.fingerprint(GAC1): hashes its parent gcs1's fingerprint and every declaration above
+    fingerprint="228cf0c53eb19a94009d460613bddd53ed62380ad41b63245997f945d13c6a8c",
     note="the Gentle charge automatic controller, offline: one Auto / Manual selector (default Manual), the request-source seam, the adaptive kernel as fail-closed read-only template sensors "
          "(desired power in watts, request current in 5 A steps from 5 A to 185 A, a plain status sentence) and the card's Gentle charging block (four settings-helper writes from a closed list, no "
          "script, button, switch or inverter entity); adds no writer, no automation and no scheduler (the plan hand-over stays the only path to the dongle); ZERO firmware, registry data, "
          "deployment manifest, Intelligence or ecco_core change, ZERO Modbus operation; the card's rebuilt bundle (944 pairs) is declared; not installed, not live-proven",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GAC1)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

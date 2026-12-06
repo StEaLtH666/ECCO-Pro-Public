@@ -126,6 +126,13 @@ EXPECTED_WRITE_PATHS = {
     # so is not a write path. See registry/tests/test_gentle_charge_executor.py and registry/tests/_gcl1_scope.py.
     "gentle_charge_apply",
     "gentle_charge_restore",
+    # gcs1 (Gentle Smart Charging Phase 3a, owner directive 6 Dec 2026) - DELIBERATE PIN CHANGE, owner-visible: the genuine suspend adds ONE write path,
+    # gentle_charge_stop_source: SIX literal one-word writes (registers 274..279, the TOU slots' grid-charge source words, 0 = none, 1 = grid), one per slot,
+    # of which only the ONE running slot identified by the dongle itself from a fresh read is ever written; taken only inside a Gentle lease (or to undo what
+    # a lease did), with the Gentle and the shared write ownership flags held, a durable 8-byte stop record committed before the write and a reread after it.
+    # It never writes register 230 (0 is never written there: whether 0 stops the charger is unknown). The register set below is UNCHANGED (274..279 were
+    # already written by the TOU slot writers and Free Power). See registry/tests/test_gentle_charge_executor.py and registry/tests/_gcs1_scope.py.
+    "gentle_charge_stop_source",
 }
 
 # The complete set of registers this firmware can write. This is the
@@ -142,7 +149,7 @@ EXPECTED_WRITTEN_REGISTERS = (
     | set(range(268, 280))  # TOU slot target SOC and source/mode flags
 )
 
-print("[1] The set of write paths is exactly the fourteen that are documented")
+print("[1] The set of write paths is exactly the fifteen that are documented")
 check(
     "no write path has appeared or disappeared",
     set(by_name) == EXPECTED_WRITE_PATHS,
@@ -250,6 +257,9 @@ EXPECTED_UNARMED = {
     # reasoning as the restore paths above): neither can be re-armed per write.
     "gentle_charge_apply",
     "gentle_charge_restore",
+    # gcs1: the stop writer acts only inside the lease that gentle_charge_start opened (the arm is consumed there) or to undo what a lease did; like the
+    # restore it is the safe direction and cannot be re-armed per write.
+    "gentle_charge_stop_source",
 }
 for p in writers:
     if p.name in EXPECTED_UNARMED:
@@ -386,6 +396,7 @@ EXPECTED_BLIND = {
     # Dump, the manual TOU applies and the register 244 proof test the Gentle OBLIGATION flags).
     "gentle_charge_apply": {"free_power_operation_in_progress", "reg244_apply_in_progress", "dump_operation_in_progress"},
     "gentle_charge_restore": {"free_power_operation_in_progress", "reg244_apply_in_progress", "dump_operation_in_progress"},
+    # gcs1: gentle_charge_stop_source has NO blind spot (it checks all six OWNERSHIP_FLAGS entries and the transmit buffer in one gate) and so does not appear here.
 }
 check(
     "the ownership blind-spot map matches the audit exactly",
@@ -466,12 +477,19 @@ for addr in range(256, 262):
         len(conflicts.get(addr, ())) == 7,
         f"{sorted(conflicts.get(addr, ()))}",
     )
+# gcs1: the six source words 274..279 gain the Gentle stop writer as a FIFTH writer each (and only that one, and only the word of its own slot); 268-273 (the floors) stay at four
 for addr in range(268, 280):
     check(
-        f"register {addr} is contended between a TOU slot writer and both Free Power paths (plus Force Restore) - Dump-to-Grid does not touch it",
-        len(conflicts.get(addr, ())) == 4,
+        f"register {addr} is contended between a TOU slot writer and both Free Power paths (plus Force Restore)"
+        + (" and (gcs1) the Gentle stop writer" if addr >= 274 else "") + " - Dump-to-Grid does not touch it",
+        len(conflicts.get(addr, ())) == (5 if addr >= 274 else 4) and ("gentle_charge_stop_source" in conflicts.get(addr, ())) == (addr >= 274),
         f"{sorted(conflicts.get(addr, ()))}",
     )
+check(
+    "the Gentle stop writer writes ONLY the six source words 274..279 (never register 230, 210, 211, 232, 244 or any other TOU word)",
+    set(by_name["gentle_charge_stop_source"].written_addresses) == set(range(274, 280)),
+    f"{sorted(by_name['gentle_charge_stop_source'].written_addresses)}",
+)
 
 print("")
 print("[10] Multi-register transactions durably commit a snapshot before writing")
@@ -549,6 +567,8 @@ COMPLETION_DRIVEN_PATHS = {
     # gcl1 (Gentle Smart Charging): wait_until-driven read / write / reread with a bounded 3 s wait per step, zero fixed delays.
     "gentle_charge_apply",
     "gentle_charge_restore",
+    # gcs1: wait_until-driven read / write / reread with a bounded 3 s wait per step, zero fixed delays.
+    "gentle_charge_stop_source",
 }
 for p in writers:
     if p.name == "write_inverter_rtc":
@@ -561,6 +581,41 @@ for p in writers:
         )
     else:
         check(f"{p.name}: paces its Modbus sequence with fixed delays (known, unchanged)", bool(p.delays_ms))
+
+print("")
+print("[12] gcs1: the Gentle stop writer exists only inside a lease, and every other writer of the source words refuses while a lease or a stop is owed")
+stop = by_name["gentle_charge_stop_source"]
+first_lambda = stop.body.split("- if:", 1)[0]
+check(
+    "the stop writer's first action decides from the lease alone (healthy lease for a stop / undo / resume; an owed record for a restore) before any bus access",
+    all(t in first_lambda for t in ("gentle_active_persisted", "gentle_snapshot_valid", "gentle_recovery_metadata_corrupt", "gentle_operator_needed", "gentle_stop_rec_state"))
+    and stop.first_write_offset is not None and stop.body.find("gentle_active_persisted") < stop.first_write_offset,
+)
+check(
+    "the stop writer takes both the Gentle and the shared write ownership flags and checks all six ownership flags and the transmit buffer before it acquires them",
+    all(f in first_lambda for f in OWNERSHIP_FLAGS if f != "gentle_operation_in_progress") and "tx_buffer_empty" in first_lambda and "tx_blocked" in first_lambda
+    and set(stop.acquires) >= {"gentle_operation_in_progress", "manual_write_in_progress"},
+    f"acquires={sorted(stop.acquires)}",
+)
+# every OTHER writer that STARTS a write of 274..279 (the six TOU slot writers and Free Power's start) refuses while a Gentle lease, operation or stop is owed, so the
+# stop writer's slot cannot be written by anyone else while it holds a stop; the only other writers are Free Power's two restore paths, which run only for a Free Power
+# lease, and a Gentle lease cannot start while any Free Power lease or obligation is owed (gentle_charge_start's other_lease_or_owed)
+others = sorted({w for a in range(274, 280) for w in conflicts.get(a, ())} - {"gentle_charge_stop_source"})
+starters = [n for n in others if n.startswith("apply_manual_slot") or n == "start_free_power_override"]
+check("the other writers of the source words are the six TOU slot writers, Free Power's start and its two restore paths",
+      others == sorted([f"apply_manual_slot{n}" for n in range(1, 7)] + ["start_free_power_override", "restore_free_power_snapshot_dispatch", "free_power_recovery_force_restore_dispatch"]),
+      str(others))
+for name in starters:
+    check(
+        f"{name} refuses while a Gentle lease is owed or a Gentle operation (including the stop writer) is in progress",
+        "gentle_snapshot_valid" in by_name[name].body and "gentle_operation_in_progress" in by_name[name].body,
+        f"{name} does not consult the Gentle obligation flags",
+    )
+start_body = str(next(p for p in paths if p.name == "gentle_charge_start").body)
+check(
+    "a Gentle lease cannot start while a Free Power lease or obligation is owed (so a Free Power restore never meets a stop)",
+    all(t in start_body for t in ("free_power_active_persisted", "free_power_snapshot_valid", "free_power_operation_in_progress", "free_power_restore_requested")),
+)
 
 print("")
 if FAILURES:

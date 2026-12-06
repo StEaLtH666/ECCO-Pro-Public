@@ -429,7 +429,12 @@ def model_edges(base: dict, t_send: int) -> tuple[int, list[str]]:
         ("ceiling 183 A (not a multiple of 5)", {"ceiling_a": 183}, "PLAN_BAD_LIMITS"),
         ("ceiling 60 A and 185 A are the edges and are accepted", {"ceiling_a": 185}, "OK"),
         ("floor 122 A (not a multiple of 5)", {"floor_a": 122}, "PLAN_BAD_LIMITS"),
-        ("floor 55 A", {"floor_a": 55}, "PLAN_BAD_LIMITS"),
+        # Phase 3a (gcs1): the core's hard floor is 5 A (the LIVE minimum stays 120 A until the owner lowers it on the dongle, which refuses anything below its staged minimum),
+        # so 55 A is a valid plan floor to the core; the Home Assistant helpers keep their own 60 A bound (helper_bounds below)
+        ("floor 3 A (below the 5 A hard floor)", {"floor_a": 3}, "PLAN_BAD_LIMITS"),
+        ("floor 4 A (not a multiple of 5)", {"floor_a": 4}, "PLAN_BAD_LIMITS"),
+        ("floor 5 A is the hard floor and is accepted by the core", {"floor_a": 5}, "OK"),
+        ("floor 55 A is accepted by the core (the helper bound of 60 A is the Home Assistant side)", {"floor_a": 55}, "OK"),
         ("floor 190 A", {"floor_a": 190}, "PLAN_BAD_LIMITS"),
         ("floor above the ceiling (180 over 175)", {"floor_a": 180, "ceiling_a": 175}, "PLAN_BAD_LIMITS"),
         ("floor equal to the ceiling is accepted", {"floor_a": 150, "ceiling_a": 150}, "OK"),
@@ -463,17 +468,22 @@ def model_edges(base: dict, t_send: int) -> tuple[int, list[str]]:
 # ---------------------------------------------------------------------------------------------------------------------------------------
 # [4] the helper bounds and literals of the package against the firmware constants
 # ---------------------------------------------------------------------------------------------------------------------------------------
-PKG_LOWEST_A = 5   # the lowest current the package accepts (the full range of the automatic controller); the firmware model's kHardFloorA is still 60 A
+PKG_LOWEST_A = 5   # the lowest current the package accepts (the full range of the automatic controller); equal to the firmware model's kHardFloorA (5 A since gcs1)
 
 
 def helper_bounds() -> list[str]:
     f: list[str] = []
     inum = yaml.safe_load(T.TEXT)["input_number"]
+    # Phase 3a (gcs1) lowered the firmware's hard floor kHardFloorA to 5 A; the LIVE minimum stays 120 A until the owner lowers it on the dongle. The package's request and
+    # floor helpers accept the same full range, so the pin is the package bound, which must never lie BELOW the hard floor.
+    helper_min_a = PKG_LOWEST_A
+    if helper_min_a < M.kHardFloorA:
+        f.append(f"the helper lower bound {helper_min_a} A is below the firmware hard floor {M.kHardFloorA} A")
     exp = {
         "ecco_gentle_import_ceiling": (M.kImportCeilingMinW, M.kImportCeilingMaxW),
-        # The package accepts the FULL range 5 A to 185 A (automatic Gentle charging). The firmware model's hard floor (kHardFloorA, 60 A) is NOT lowered by this change: a plan
-        # asking for less than that is refused by plan_check ([3] pins it at 55 A), so nothing below 60 A can be acted on until the firmware branch lands. The live minimum is
-        # unchanged: both amp helpers start at 120 A (checked below to lie inside the firmware's range) and the dongle's own minimum number is 120 A.
+        # The package accepts the FULL range 5 A to 185 A (automatic Gentle charging) and the firmware model's hard floor (kHardFloorA) is 5 A since the gcs1 change: they agree.
+        # The live minimum is unchanged: both amp helpers start at 120 A (checked below to lie inside the firmware's range) and the dongle's own minimum number is 120 A, so a
+        # plan below 120 A is refused by the dongle until the owner lowers that number after the hardware validation.
         "ecco_gentle_request_manual": (PKG_LOWEST_A, M.kOriginalMaxA),
         "ecco_gentle_floor": (PKG_LOWEST_A, M.kOriginalMaxA),
     }
