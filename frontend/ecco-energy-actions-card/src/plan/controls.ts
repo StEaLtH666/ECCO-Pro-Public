@@ -10,12 +10,16 @@
 // Owner decision r15: the same Cancel is also offered for a kind that Home Assistant holds only through its absolute epoch record, or whose
 // record cannot be read ("Held by Home Assistant"), and after a Cancel the card reads back the plan revision and BOTH records and says
 // plainly whether it is confirmed, still pending, or NOT confirmed (controlsModel.ts decides; this file only draws it).
+// Below the overrides, when the Gentle charging helpers exist, the Gentle block (gentleControls.ts) is drawn: it writes only its own four settings
+// helpers, through its own closed list of calls (gentleAuto.ts), and never a script, a button or an inverter entity.
 import { css, html, nothing } from "lit";
 import type { TemplateResult } from "lit";
 import { buildControlsVM, noteCall } from "./controlsModel.ts";
 import type { CancelLedger, ControlsVM, KindControlVM } from "./controlsModel.ts";
 import { localClockContext } from "./clock.ts";
-import type { PlanServiceCall } from "./planActions.ts";
+import { buildGentleVM } from "./gentleAuto.ts";
+import { gentleStyles, gentleView } from "./gentleControls.ts";
+import type { PlanScriptCall, PlanServiceCall } from "./planActions.ts";
 import type { ControlsRenderer } from "./view.ts";
 
 const KIND_BLURB: Record<string, string> = {
@@ -37,7 +41,7 @@ const KIND_SHORT: Record<string, string> = {
 export const START_BUTTON_LIMITATION =
   "Partial protection only: the dongle's own Start button (the Dump to Grid or Free Power start entity) can still be pressed from Home Assistant or by an assistant. These overrides and the reserve protect ECCO's own starts and this card, not an administrator, an assistant or a press of the dongle's own button, and their helpers are plain helpers that an administrator or assistant can write. Binding the Start button needs a firmware gate (a flash, approved separately).";
 
-function kindView(k: KindControlVM, dispatch: (call: PlanServiceCall) => void): TemplateResult {
+function kindView(k: KindControlVM, dispatch: (call: PlanScriptCall) => void): TemplateResult {
   return html`
     <div class="plan-control" data-control=${k.kind}>
       <div class="plan-control-head">
@@ -62,7 +66,7 @@ function kindView(k: KindControlVM, dispatch: (call: PlanServiceCall) => void): 
             aria-label=${k.label + ": start for " + c.label} @click=${() => dispatch(c.call)}>${c.label}</button>`,
         )}
         ${k.cancel
-          ? html`<button type="button" class="plan-control-btn is-cancel" data-cancel aria-label=${"Cancel " + k.label} @click=${() => dispatch(k.cancel as PlanServiceCall)}>Cancel</button>`
+          ? html`<button type="button" class="plan-control-btn is-cancel" data-cancel aria-label=${"Cancel " + k.label} @click=${() => dispatch(k.cancel as PlanScriptCall)}>Cancel</button>`
           : nothing}
       </div>
       <details class="plan-why plan-fold plan-kind-more" data-fold="kind-more">
@@ -74,7 +78,7 @@ function kindView(k: KindControlVM, dispatch: (call: PlanServiceCall) => void): 
   `;
 }
 
-export function controlsView(vm: ControlsVM, dispatch: (call: PlanServiceCall) => void): TemplateResult {
+export function controlsView(vm: ControlsVM, dispatch: (call: PlanScriptCall) => void): TemplateResult {
   return html`
     <div class="plan-controls" data-block="controls">
       <div class="plan-controls-head">
@@ -104,16 +108,18 @@ const cancelLedger: CancelLedger = {};
 export function renderPlanControls(send: (call: PlanServiceCall) => void): ControlsRenderer {
   return ({ snap, states, nowMs, guardedStart }) => {
     const vm = buildControlsVM({ snap, states, nowMs, clock: localClockContext(nowMs), cancels: cancelLedger, guardedStart });
-    return vm
-      ? controlsView(vm, (call) => {
-          noteCall(cancelLedger, call, vm.lastResult);
-          send(call);
-        })
-      : nothing;
+    if (!vm) return nothing;
+    const overrides = controlsView(vm, (call) => {
+      noteCall(cancelLedger, call, vm.lastResult);
+      send(call);
+    });
+    const gentle = buildGentleVM(states);
+    return gentle ? html`${overrides}${gentleView(gentle, send)}` : overrides;
   };
 }
 
 export const controlStyles = css`
+  ${gentleStyles}
   .plan-controls {
     margin-top: 8px;
     min-width: 0;
