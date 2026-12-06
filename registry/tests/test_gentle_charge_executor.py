@@ -261,6 +261,11 @@ def block_text(script_id: str) -> str:
 for sid in ("start_free_power_override", "start_dump_to_grid_override", "apply_reg244_settings") + tuple(f"apply_manual_slot{n}" for n in range(1, 7)):
     t = block_text(sid)
     check(f"{sid}: the admission gate tests the Gentle obligation flags", all(f"!id({f}) &&" in t for f in GATE_TERMS))
+# Phase 3a FW10: these seven scripts also run under the generic simulators of the Free Power / Dump / TOU suites (_dump_sim.py), which do not model the ecco_gentle
+# namespace: the stop-owed gate compares the record state with its literal 0 (STR_NONE) and a namespace token would stop those suites at the first gate
+for sid in ("start_free_power_override", "start_dump_to_grid_override", "apply_reg244_settings") + tuple(f"apply_manual_slot{n}" for n in range(1, 7)):
+    check(f"{sid}: no ecco_gentle namespace token in a script the generic simulators execute", "ecco_gentle::" not in block_text(sid))
+check("the literal compared by those gates is the record state NONE", gm.STR_NONE == 0)
 for n in range(1, 7):
     t = block_text(f"apply_manual_slot{n}")
     check(f"apply_manual_slot{n}: the gate also tests gentle_operation_in_progress and the re-check message names Gentle",
@@ -4092,10 +4097,10 @@ MUTANTS = [
      "si.in_force_a = in_force;",
      "si.in_force_a = 185;"),
     ("FW10 Free Power start: a stop record owed does not block it",
-     "                id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&\n                id(configuration_online).state &&\n                id(ntp_synced) &&",
+     "                id(gentle_stop_rec_state) == 0 &&\n                id(configuration_online).state &&\n                id(ntp_synced) &&",
      "                id(configuration_online).state &&\n                id(ntp_synced) &&"),
     ("FW10 Free Power start: the refusal for an owed stop record is not announced",
-     "else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) id(free_power_status).publish_state(",
+     "else if (id(gentle_stop_rec_state) != 0) id(free_power_status).publish_state(",
      "else if (false) id(free_power_status).publish_state("),
 ]
 for desc, old, new in MUTANTS:
@@ -4120,8 +4125,8 @@ for n in range(1, 7):
     i = FW_TEXT.index(f"  - id: apply_manual_slot{n}\n")
     j = FW_TEXT.index("\n  - id: ", i + 10)
     seg = FW_TEXT[i:j]
-    for what, old, new in (("gate", "id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&", "true &&"),
-                           ("refusal text", "if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {", "if (false) {")):
+    for what, old, new in (("gate", "id(gentle_stop_rec_state) == 0 &&", "true &&"),
+                           ("refusal text", "if (id(gentle_stop_rec_state) != 0) {", "if (false) {")):
         if seg.count(old) != 1:
             check(f"mutant anchor present exactly once: apply_manual_slot{n} {what}", False, f"{seg.count(old)}x")
             continue

@@ -1642,7 +1642,7 @@ GCS1 = Entry(
     added_files=_gcs1.ADDED_FILES,
     tags_declared=frozenset({"ecco_gentle_stop_v1"}),
     # _pex.fingerprint(GCS1): hashes its parent gcl2's fingerprint and every declaration above
-    fingerprint="3a72e9642106b7083b13d2bd6521957000455c69974778398cb7012ec4e726d5",
+    fingerprint="455933ab2c90354ca60eb6fb621fd09fdf8fa6d6639bf1be82a071f55f871e1f",
     note="Gentle charge Phase 3a: the full 5..185 A range in code (live minimum stays 120 A) and the genuine suspend of grid charging through the running TOU slot's source word (registers 274..279): "
          "one new script with six literal one-word writes, a durable stop record, measured verification and re-verification, restore order source-then-230 with a 90 s settle, boot adoption instead of an unmeasured undo, "
          "a standing owner alert for a stop owed under a lockout, no stop outside a lease; not installed",

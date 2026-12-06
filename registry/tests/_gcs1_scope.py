@@ -37,7 +37,7 @@ FIRMWARE_REL = "firmware/ecco_clock_dongle_stage3_4_free_power.yaml"
 CAPABILITIES_REL = "registry/inverter_capabilities.yaml"
 # sha256 (LF) of the firmware YAML before gcs1 (the chain checkpoint of gcl2: what pre_gcs1_firmware() must reproduce) and after it (the chain checkpoint).
 BASE_FW_SHA = "64c823a53beebd19721e04053ffd2294073e7714b6e795ee878024b48d495009"
-NEW_FW_SHA = "51bd00d7b5a5937b654e320e77e8ab69dc122827da4a01734ccc57fd6f425a41"
+NEW_FW_SHA = "bcb901200042af1f257c1ab692eba1f5ea4d6e111d77c5985069f6d3559d388e"
 # sha256 (LF) of the capability registry before gcs1 (the chain checkpoint of gcr1) and after it.
 BASE_CAP_SHA = "a492b728d6f8180061b3878864b4ab2314b378ed1a3b04c74bbaa6bc66b3342e"
 NEW_CAP_SHA = "0fb6999f3dc8026df5b5145fd72230bebc18c5d6d1892f25b0d8850b814ac09f"
@@ -337,13 +337,13 @@ text_sensor:
                 !id(gentle_active_persisted) &&
                 !id(gentle_snapshot_valid) &&
                 !id(gentle_operation_in_progress) &&
-                // Phase 3a (FW10): a grid-charge source that Gentle Charge stopped is owed (its record is not cleared): this writer of 274-279 waits for the re-tick
-                id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&
+                // Phase 3a (FW10): a grid-charge source that Gentle Charge stopped is owed (its record is not cleared): this writer of 274-279 waits for the re-tick (0 = STR_NONE; the generic simulators of these suites do not model the ecco_gentle namespace, so the literal is compared)
+                id(gentle_stop_rec_state) == 0 &&
                 id(configuration_online).state &&
                 id(ntp_synced) &&
                 id(ntp_time).now().is_valid() &&
 """)),
-    Edit(7, 'base lines 10662-10667: else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) id(free_p',
+    Edit(7, 'base lines 10662-10667: else if (id(gentle_stop_rec_state) != 0) id(free_power_status).publish',
          _blk(r"""
                 else if (id(correction_in_progress)) id(free_power_status).publish_state("REJECTED - RTC correction currently active");
                 else if (id(reg244_snapshot_valid)) id(free_power_status).publish_state("REJECTED - Register 244 proof transaction awaiting restoration");
@@ -356,12 +356,12 @@ text_sensor:
                 else if (id(correction_in_progress)) id(free_power_status).publish_state("REJECTED - RTC correction currently active");
                 else if (id(reg244_snapshot_valid)) id(free_power_status).publish_state("REJECTED - Register 244 proof transaction awaiting restoration");
                 else if (id(dump_active_persisted) || id(dump_snapshot_valid)) id(free_power_status).publish_state("REJECTED - Dump to Grid override/recovery owns inverter settings");
-                else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) id(free_power_status).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
+                else if (id(gentle_stop_rec_state) != 0) id(free_power_status).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
                 else if (!id(configuration_online).state) id(free_power_status).publish_state("REJECTED - inverter configuration offline");
                 else if (!id(ntp_synced) || !id(ntp_time).now().is_valid()) id(free_power_status).publish_state("REJECTED - valid NTP time required for automatic end");
                 else if (!(id(ecco_battery_voltage).state >= 40.0f && id(ecco_battery_voltage).state <= 65.0f)) id(free_power_status).publish_state("REJECTED - plausible live battery voltage required for W-to-A conversion");
 """)),
-    Edit(8, 'base lines 14459-14464: id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&',
+    Edit(8, 'base lines 14459-14464: id(gentle_stop_rec_state) == 0 &&',
          _blk(r"""
                 !id(gentle_snapshot_valid) &&
                 !id(gentle_operation_in_progress) &&
@@ -374,12 +374,12 @@ text_sensor:
                 !id(gentle_snapshot_valid) &&
                 !id(gentle_operation_in_progress) &&
                 !id(gentle_recovery_metadata_corrupt) &&
-                id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&
+                id(gentle_stop_rec_state) == 0 &&
                 valid_hhmm(start) &&
                 valid_hhmm(end) &&
                 start != end &&
 """)),
-    Edit(9, 'base lines 14836-14861: if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {',
+    Edit(9, 'base lines 14836-14861: if (id(gentle_stop_rec_state) != 0) {',
          _blk(r"""
                               ESP_LOGE("manual_config", "Slot 1 verification read got a non-standard reply (on_custom_response)");
 
@@ -422,7 +422,7 @@ text_sensor:
           else:
             - lambda: |-
                 bool was_armed = id(manual_config_write_enable).state;
-                if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {
+                if (id(gentle_stop_rec_state) != 0) {
                   id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
                 } else
                 if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
@@ -439,7 +439,7 @@ text_sensor:
                   id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
                 }
 """)),
-    Edit(10, 'base lines 14952-14961: id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&',
+    Edit(10, 'base lines 14952-14961: id(gentle_stop_rec_state) == 0 &&',
          _blk(r"""
                      // gcl1 (Gentle Smart Charging): register 230 is owned by the Gentle lease or its restore.
                      !id(gentle_active_persisted) &&
@@ -458,14 +458,14 @@ text_sensor:
                      !id(gentle_snapshot_valid) &&
                      !id(gentle_operation_in_progress) &&
                      !id(gentle_recovery_metadata_corrupt) &&
-                     id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&
+                     id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
           then:
             - lambda: |-
                 int start = (int) lroundf(id(manual_slot2_start_hhmm).state);
 """)),
-    Edit(11, 'base lines 15262-15285: if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {',
+    Edit(11, 'base lines 15262-15285: if (id(gentle_stop_rec_state) != 0) {',
          _blk(r"""
                               ESP_LOGE("manual_config", "Slot 2 verification read got a non-standard reply (on_custom_response)");
                   - delay: 900ms
@@ -505,7 +505,7 @@ text_sensor:
           else:
             - lambda: |-
                 bool was_armed = id(manual_config_write_enable).state;
-                if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {
+                if (id(gentle_stop_rec_state) != 0) {
                   id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
                 } else
                 if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
@@ -521,7 +521,7 @@ text_sensor:
                 } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
                   id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
 """)),
-    Edit(12, 'base lines 15351-15360: id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&',
+    Edit(12, 'base lines 15351-15360: id(gentle_stop_rec_state) == 0 &&',
          _blk(r"""
                      // gcl1 (Gentle Smart Charging): register 230 is owned by the Gentle lease or its restore.
                      !id(gentle_active_persisted) &&
@@ -540,14 +540,14 @@ text_sensor:
                      !id(gentle_snapshot_valid) &&
                      !id(gentle_operation_in_progress) &&
                      !id(gentle_recovery_metadata_corrupt) &&
-                     id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&
+                     id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
           then:
             - lambda: |-
                 int start = (int) lroundf(id(manual_slot3_start_hhmm).state);
 """)),
-    Edit(13, 'base lines 15661-15684: if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {',
+    Edit(13, 'base lines 15661-15684: if (id(gentle_stop_rec_state) != 0) {',
          _blk(r"""
                               ESP_LOGE("manual_config", "Slot 3 verification read got a non-standard reply (on_custom_response)");
                   - delay: 900ms
@@ -587,7 +587,7 @@ text_sensor:
           else:
             - lambda: |-
                 bool was_armed = id(manual_config_write_enable).state;
-                if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {
+                if (id(gentle_stop_rec_state) != 0) {
                   id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
                 } else
                 if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
@@ -603,7 +603,7 @@ text_sensor:
                 } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
                   id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
 """)),
-    Edit(14, 'base lines 15750-15759: id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&',
+    Edit(14, 'base lines 15750-15759: id(gentle_stop_rec_state) == 0 &&',
          _blk(r"""
                      // gcl1 (Gentle Smart Charging): register 230 is owned by the Gentle lease or its restore.
                      !id(gentle_active_persisted) &&
@@ -622,14 +622,14 @@ text_sensor:
                      !id(gentle_snapshot_valid) &&
                      !id(gentle_operation_in_progress) &&
                      !id(gentle_recovery_metadata_corrupt) &&
-                     id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&
+                     id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
           then:
             - lambda: |-
                 int start = (int) lroundf(id(manual_slot4_start_hhmm).state);
 """)),
-    Edit(15, 'base lines 16060-16083: if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {',
+    Edit(15, 'base lines 16060-16083: if (id(gentle_stop_rec_state) != 0) {',
          _blk(r"""
                               ESP_LOGE("manual_config", "Slot 4 verification read got a non-standard reply (on_custom_response)");
                   - delay: 900ms
@@ -669,7 +669,7 @@ text_sensor:
           else:
             - lambda: |-
                 bool was_armed = id(manual_config_write_enable).state;
-                if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {
+                if (id(gentle_stop_rec_state) != 0) {
                   id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
                 } else
                 if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
@@ -685,7 +685,7 @@ text_sensor:
                 } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
                   id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
 """)),
-    Edit(16, 'base lines 16149-16158: id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&',
+    Edit(16, 'base lines 16149-16158: id(gentle_stop_rec_state) == 0 &&',
          _blk(r"""
                      // gcl1 (Gentle Smart Charging): register 230 is owned by the Gentle lease or its restore.
                      !id(gentle_active_persisted) &&
@@ -704,14 +704,14 @@ text_sensor:
                      !id(gentle_snapshot_valid) &&
                      !id(gentle_operation_in_progress) &&
                      !id(gentle_recovery_metadata_corrupt) &&
-                     id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&
+                     id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
           then:
             - lambda: |-
                 int start = (int) lroundf(id(manual_slot5_start_hhmm).state);
 """)),
-    Edit(17, 'base lines 16459-16482: if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {',
+    Edit(17, 'base lines 16459-16482: if (id(gentle_stop_rec_state) != 0) {',
          _blk(r"""
                               ESP_LOGE("manual_config", "Slot 5 verification read got a non-standard reply (on_custom_response)");
                   - delay: 900ms
@@ -751,7 +751,7 @@ text_sensor:
           else:
             - lambda: |-
                 bool was_armed = id(manual_config_write_enable).state;
-                if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {
+                if (id(gentle_stop_rec_state) != 0) {
                   id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
                 } else
                 if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
@@ -767,7 +767,7 @@ text_sensor:
                 } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
                   id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
 """)),
-    Edit(18, 'base lines 16548-16557: id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&',
+    Edit(18, 'base lines 16548-16557: id(gentle_stop_rec_state) == 0 &&',
          _blk(r"""
                      // gcl1 (Gentle Smart Charging): register 230 is owned by the Gentle lease or its restore.
                      !id(gentle_active_persisted) &&
@@ -786,14 +786,14 @@ text_sensor:
                      !id(gentle_snapshot_valid) &&
                      !id(gentle_operation_in_progress) &&
                      !id(gentle_recovery_metadata_corrupt) &&
-                     id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&
+                     id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
           then:
             - lambda: |-
                 int start = (int) lroundf(id(manual_slot6_start_hhmm).state);
 """)),
-    Edit(19, 'base lines 16885-16908: if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {',
+    Edit(19, 'base lines 16885-16908: if (id(gentle_stop_rec_state) != 0) {',
          _blk(r"""
                               ESP_LOGE("manual_config", "Slot 6 verification read got a non-standard reply (on_custom_response)");
                   - delay: 900ms
@@ -833,7 +833,7 @@ text_sensor:
           else:
             - lambda: |-
                 bool was_armed = id(manual_config_write_enable).state;
-                if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {
+                if (id(gentle_stop_rec_state) != 0) {
                   id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
                 } else
                 if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||

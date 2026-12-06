@@ -9732,8 +9732,8 @@ script:
                 !id(gentle_active_persisted) &&
                 !id(gentle_snapshot_valid) &&
                 !id(gentle_operation_in_progress) &&
-                // Phase 3a (FW10): a grid-charge source that Gentle Charge stopped is owed (its record is not cleared): this writer of 274-279 waits for the re-tick
-                id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&
+                // Phase 3a (FW10): a grid-charge source that Gentle Charge stopped is owed (its record is not cleared): this writer of 274-279 waits for the re-tick (0 = STR_NONE; the generic simulators of these suites do not model the ecco_gentle namespace, so the literal is compared)
+                id(gentle_stop_rec_state) == 0 &&
                 id(configuration_online).state &&
                 id(ntp_synced) &&
                 id(ntp_time).now().is_valid() &&
@@ -10814,7 +10814,7 @@ script:
                 else if (id(correction_in_progress)) id(free_power_status).publish_state("REJECTED - RTC correction currently active");
                 else if (id(reg244_snapshot_valid)) id(free_power_status).publish_state("REJECTED - Register 244 proof transaction awaiting restoration");
                 else if (id(dump_active_persisted) || id(dump_snapshot_valid)) id(free_power_status).publish_state("REJECTED - Dump to Grid override/recovery owns inverter settings");
-                else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) id(free_power_status).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
+                else if (id(gentle_stop_rec_state) != 0) id(free_power_status).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
                 else if (!id(configuration_online).state) id(free_power_status).publish_state("REJECTED - inverter configuration offline");
                 else if (!id(ntp_synced) || !id(ntp_time).now().is_valid()) id(free_power_status).publish_state("REJECTED - valid NTP time required for automatic end");
                 else if (!(id(ecco_battery_voltage).state >= 40.0f && id(ecco_battery_voltage).state <= 65.0f)) id(free_power_status).publish_state("REJECTED - plausible live battery voltage required for W-to-A conversion");
@@ -14612,7 +14612,7 @@ script:
                 !id(gentle_snapshot_valid) &&
                 !id(gentle_operation_in_progress) &&
                 !id(gentle_recovery_metadata_corrupt) &&
-                id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&
+                id(gentle_stop_rec_state) == 0 &&
                 valid_hhmm(start) &&
                 valid_hhmm(end) &&
                 start != end &&
@@ -15000,7 +15000,7 @@ script:
           else:
             - lambda: |-
                 bool was_armed = id(manual_config_write_enable).state;
-                if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {
+                if (id(gentle_stop_rec_state) != 0) {
                   id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
                 } else
                 if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
@@ -15111,7 +15111,7 @@ script:
                      !id(gentle_snapshot_valid) &&
                      !id(gentle_operation_in_progress) &&
                      !id(gentle_recovery_metadata_corrupt) &&
-                     id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&
+                     id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
           then:
@@ -15429,7 +15429,7 @@ script:
           else:
             - lambda: |-
                 bool was_armed = id(manual_config_write_enable).state;
-                if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {
+                if (id(gentle_stop_rec_state) != 0) {
                   id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
                 } else
                 if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
@@ -15514,7 +15514,7 @@ script:
                      !id(gentle_snapshot_valid) &&
                      !id(gentle_operation_in_progress) &&
                      !id(gentle_recovery_metadata_corrupt) &&
-                     id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&
+                     id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
           then:
@@ -15832,7 +15832,7 @@ script:
           else:
             - lambda: |-
                 bool was_armed = id(manual_config_write_enable).state;
-                if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {
+                if (id(gentle_stop_rec_state) != 0) {
                   id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
                 } else
                 if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
@@ -15917,7 +15917,7 @@ script:
                      !id(gentle_snapshot_valid) &&
                      !id(gentle_operation_in_progress) &&
                      !id(gentle_recovery_metadata_corrupt) &&
-                     id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&
+                     id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
           then:
@@ -16235,7 +16235,7 @@ script:
           else:
             - lambda: |-
                 bool was_armed = id(manual_config_write_enable).state;
-                if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {
+                if (id(gentle_stop_rec_state) != 0) {
                   id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
                 } else
                 if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
@@ -16320,7 +16320,7 @@ script:
                      !id(gentle_snapshot_valid) &&
                      !id(gentle_operation_in_progress) &&
                      !id(gentle_recovery_metadata_corrupt) &&
-                     id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&
+                     id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
           then:
@@ -16638,7 +16638,7 @@ script:
           else:
             - lambda: |-
                 bool was_armed = id(manual_config_write_enable).state;
-                if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {
+                if (id(gentle_stop_rec_state) != 0) {
                   id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
                 } else
                 if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
@@ -16723,7 +16723,7 @@ script:
                      !id(gentle_snapshot_valid) &&
                      !id(gentle_operation_in_progress) &&
                      !id(gentle_recovery_metadata_corrupt) &&
-                     id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&
+                     id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
           then:
@@ -17068,7 +17068,7 @@ script:
           else:
             - lambda: |-
                 bool was_armed = id(manual_config_write_enable).state;
-                if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {
+                if (id(gentle_stop_rec_state) != 0) {
                   id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
                 } else
                 if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
