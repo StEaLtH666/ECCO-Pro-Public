@@ -46,6 +46,8 @@
 #   sensor.ecco_gentle_auto_status        one plain sentence for the card (both modes)
 # The household peak is sensor.ecco_gentle_house_load_peak_15m (a statistics sensor: the 15-minute maximum of sensor.ecco_house_power). The target
 # SOC and the finish time are the existing manual pair (or the live TOU slot that contains now, exactly as the plan inputs resolve them).
+# Two guards sit in the request sensor: a RAISE never exceeds the dongle's commanded current plus its 40 A slew, and no raise (nor a first request) is taken until the
+# peak sensor's window is well populated (age_coverage_ratio at least 0.9); a decrease is never held back by either.
 # The dongle's stop state (sensor.ecco_clock_dongle_ecco_gentle_stop_state) arrives with the firmware branch; until then it reads unknown and
 # the status treats that as NONE.
 #
@@ -324,7 +326,7 @@ template:
       # whneed = battery Wh still to add; needw = grid AC watts that finish by the aim; needwe = the same by the window end; capw = grid AC watts the import
       # ceiling leaves; needa / capa = those two as register amps (needa rounded UP, capa rounded DOWN, to 5 A); wpa, eff, rstep, dwell = the constants below;
       # house = the household figure used (the larger of now and the 15-minute peak); done = 1 when the target is reached; over = 1 when the window is over.
-      # The constants of the law are HERE and nowhere else.
+      # The constants of the law are HERE and nowhere else (the request sensor adds two facts of the dongle and the statistics platform, SLEW_A and COVER_MIN, which are not constants of the law).
       - name: ECCO Gentle Auto Inputs
         unique_id: ecco_gentle_auto_inputs
         icon: mdi:calculator-variant-outline
@@ -454,7 +456,21 @@ template:
       #     two steps (rstep, 10 A) or more AND the request has not changed for the dwell (600 s). A RAISE is taken at once when the previous value cannot finish by the window
       #     end (needwe), otherwise only when it is two steps (10 A) or more AND the dwell has passed. Everything smaller keeps the previous value.
       #     The dongle's own dwell (600 s), slew (40 A) and budgets still apply: Home Assistant simply asks again at the next 5-minute hand-over.
+      #   - THE DONGLE'S SLEW (review fix HA1). While a lease is active the dongle refuses a RAISE of more than 40 A over its commanded current (R_SLEW), so every request is
+      #     bounded to floor5(commanded + 40) (never below lo, never above hi) and a big need is reached in steps, one accepted write per dwell (120 -> 160 -> 185). A decrease
+      #     is never slew-limited. The commanded current is read from sensor.ecco_clock_dongle_gentle_charge_commanded_current. With NO lease (the guarded start has not run) the
+      #     dongle's baseline is the original current and the request never exceeds it, so the law runs free (the first request of a night must not be a leftover of the last one).
+      #     With the lease active but the commanded current unreadable (or the lease flag itself unreadable) nothing is raised: the previous request is held (decreases still
+      #     go through), and with no previous request the output is unavailable and nothing is sent.
+      #   - THE HOUSE-PEAK WINDOW (review fix HA2). A raise (and the first request) is taken only while the 15-minute peak sensor's window is well populated: its attribute
+      #     age_coverage_ratio (the statistics platform: the share of max_age that lies between the oldest and the newest stored sample) is at least 0.9. After an outage of
+      #     the house power longer than 15 minutes the sensor holds only the new samples, its peak is low and the cap high: without this gate a raise would follow at once.
+      #     An unreadable or absent attribute counts as 0 (fail closed). Decreases, the range clamps and the finished state are never held back. The attribute needs source
+      #     samples closer together than 90 s (13.5 minutes of 15 must be covered): the house power sensor changes every few seconds.
       # A cap below the floor gives the floor (the dongle suspends if the import really breaches). It only computes: no write of any kind.
+      # (Review note HA4, no change: a cap-driven decrease inside the dongle's 600 s dwell is refused by the dongle (R_DWELL: nothing written, no change counted, the plan
+      #  sequence is consumed and the next plan, 5 minutes later, asks again), so it cannot burn the 8 ordinary changes or wedge the plan. It is kept immediate on purpose: a high
+      #  standing request above the cap would be a latent RAISE that the dongle accepts after its own dwell, undoing its protective step-down.)
       - name: ECCO Gentle Auto Request
         unique_id: ecco_gentle_auto_request
         unit_of_measurement: "A"
@@ -470,6 +486,10 @@ template:
           {%- if not is_state('input_select.ecco_gentle_mode', 'Auto') -%}unavailable
           {%- elif not ((k | length) == 23 and k[0] == 'OK') -%}{{ (p | int) if pok else 'unavailable' }}
           {%- else -%}
+            {#- SLEW_A: the dongle's slew (firmware kSlewA): the largest raise over its commanded current that it accepts. COVER_MIN: the least age_coverage_ratio of the peak
+                sensor's window at which a raise is taken. Both are facts about the dongle and the statistics platform, not constants of the law (those are in the inputs). -#}
+            {%- set SLEW_A = 40 -%}
+            {%- set COVER_MIN = 0.9 -%}
             {%- set lo = k[8] | int(5) -%}
             {%- set hi = k[9] | int(185) -%}
             {%- set needa = k[14] | int(0) -%}
@@ -482,15 +502,32 @@ template:
             {%- set fin = (k[20] | int(0)) == 1 or (k[21] | int(0)) == 1 -%}
             {%- set t = lo if fin else ([[[needa, capa] | min, lo] | max, hi] | min) -%}
             {%- set pc = ([[p, lo] | max, hi] | min) if pok else -1 -%}
-            {%- if fin or not pok -%}{{ t | int }}
-            {%- elif t < pc -%}{{ (t if (capa < pc or ((pc - t) >= rstep and held >= dwell)) else pc) | int }}
-            {%- elif t > pc -%}{{ (t if ((pc * wpa) < needwe or ((t - pc) >= rstep and held >= dwell)) else pc) | int }}
-            {%- else -%}{{ pc | int }}
+            {#- The dongle's commanded current and the lease flag. up = free (no lease: the baseline is the original current, a request never exceeds it), bounded (a lease with a
+                readable commanded current: raises stop at commanded + SLEW_A) or frozen (the lease flag or the commanded current cannot be read: nothing is raised). -#}
+            {%- set act = states('binary_sensor.ecco_clock_dongle_gentle_charge_active') -%}
+            {%- set cmd = states('sensor.ecco_clock_dongle_gentle_charge_commanded_current') | float(-1) -%}
+            {%- set cmd_ok = cmd >= 5 and cmd <= 185 and cmd == (cmd | int) and ((cmd | int) % 5) == 0 -%}
+            {%- set up = 'free' if act == 'off' else ('bounded' if (act == 'on' and cmd_ok) else 'frozen') -%}
+            {%- set up_max = ([[hi, cmd + SLEW_A] | min, lo] | max) if up == 'bounded' else hi -%}
+            {%- set cov = state_attr('sensor.ecco_gentle_house_load_peak_15m', 'age_coverage_ratio') | float(0) -%}
+            {%- set can_up = cov >= COVER_MIN and cov <= 10 and up != 'frozen' -%}
+            {%- set o = namespace(v=-1) -%}
+            {%- if fin -%}{%- set o.v = t -%}
+            {%- elif not pok -%}{%- set o.v = t if can_up else -1 -%}
+            {%- elif t < pc -%}{%- set o.v = (t if (capa < pc or ((pc - t) >= rstep and held >= dwell)) else pc) -%}
+            {%- elif t > pc and can_up -%}{%- set o.v = (t if ((pc * wpa) < needwe or ((t - pc) >= rstep and held >= dwell)) else pc) -%}
+            {%- else -%}{%- set o.v = pc -%}
             {%- endif -%}
+            {%- if o.v < 0 -%}unavailable{%- else -%}{{ ([o.v, up_max] | min) | int }}{%- endif -%}
           {%- endif -%}
 
       # THE AUTOMATIC LAW, part 4: one plain sentence for the card, in both modes. It reads the dongle's stop state from ONE place (stop_raw below): that entity
-      # arrives with the firmware branch; unavailable, unknown or any other text is NONE. It reads and decides nothing else.
+      # arrives with the firmware branch; unavailable, unknown or any other text is NONE. It writes and decides nothing.
+      # It only says what is known (review fix HA3): AT_MINIMUM_NOT_SUSPENDED claims neither that charging goes on nor that the limit is held; Manual mode never says it is
+      # waiting for measurements (it shows the manual current, without a forecast when an input cannot be read, and says when that current is outside the live range, which
+      # the plan inputs refuse); "Reduced to N A" also shows after an ordinary import step-down (the lease stays active at a lower current: the forced-decrease counter and the
+      # commanded current changed together, and nothing has changed the current since); a finish time more than 5 h 38 min away (a manual time of day that has passed means its
+      # NEXT occurrence, so the window never reads "over" for the manual source, and the start of a long grid slot) says when the window opens.
       - name: ECCO Gentle Auto Status
         unique_id: ecco_gentle_auto_status
         icon: mdi:text-box-outline
@@ -512,6 +549,7 @@ template:
           {%- set end_ts = k[5] | float(0) -%}
           {%- set lend = k[7] | float(0) -%}
           {%- set lo = k[8] | int(0) -%}
+          {%- set hi = k[9] | int(0) -%}
           {%- set whneed = k[10] | float(0) -%}
           {%- set needa = k[14] | int(0) -%}
           {%- set capa = k[15] | int(0) -%}
@@ -522,6 +560,12 @@ template:
           {%- set v = states('sensor.ecco_clock_dongle_gentle_charge_commanded_current') | float(-1) -%}
           {%- set rq = states('sensor.ecco_gentle_request_current') | float(-1) -%}
           {%- set man = states('input_number.ecco_gentle_request_manual') | float(-1) -%}
+          {%- set man_ok = man >= 5 and man <= 185 and man == (man | int) and ((man | int) % 5) == 0 -%}
+          {#- The dongle's protective step-down (an import above the ceiling) keeps the lease ACTIVE at a lower current; it only counts in the forced-decrease counter. The sentence
+              below needs the LAST change of the commanded current to be that step-down: both entities change at the same write (a later ordinary write moves only the current). -#}
+          {%- macro lc(o) -%}{{ as_timestamp(o.last_changed) if o is not none else 4102444800 }}{%- endmacro -%}
+          {%- set forced_n = states('sensor.ecco_clock_dongle_gentle_charge_forced_decreases') | float(0) -%}
+          {%- set stepped = forced_n >= 1 and (((lc(states['sensor.ecco_clock_dongle_gentle_charge_commanded_current']) | float(0)) - (lc(states['sensor.ecco_clock_dongle_gentle_charge_forced_decreases']) | float(0))) | abs) <= 60 -%}
           {%- set i = v if (active and v >= 5) else rq -%}
           {%- set allow = [capa, lo] | max -%}
           {%- set rate = i * wpa * eff -%}
@@ -530,21 +574,32 @@ template:
           {%- set on_track = whneed > 0 and rate > 0 and (rate * lend / 3600) >= whneed -%}
           {%- set end_txt = end_ts | timestamp_custom('%H:%M') -%}
           {%- set eta_txt = ((nw + (whneed / rate) * 3600) | timestamp_custom('%H:%M')) if (whneed > 0 and rate > 0) else end_txt -%}
+          {#- far: the finish time is more than 5 h 38 min away (20280 s, the plan inputs' WINDOW_TOO_FAR), so no plan can be sent yet. After a MANUAL finish time has passed the pair means its
+              next occurrence (a time of day, it never reads "over"), and a long grid slot is far at its start. -#}
+          {%- set far = ok and lend > 20280 -%}
+          {%- set opens_ts = (end_ts - 20280) if far else nw -%}
+          {%- set opens_txt = (opens_ts | timestamp_custom('%H:%M')) ~ (' tomorrow' if (opens_ts | timestamp_custom('%j')) != (nw | timestamp_custom('%j')) else '') -%}
           {%- if not active and not armed -%}Idle (not armed).
           {%- elif active and stop == 'SUSPENDED' -%}Charging is paused because the house import limit cannot be held; it will resume when it is safe.
-          {%- elif active and stop == 'AT_MINIMUM_NOT_SUSPENDED' -%}At the lowest current{{ (' (' ~ (v | int) ~ ' A)') if v >= 5 else '' }} but the house import is still over the limit; charging is not paused.
+          {%- elif active and stop == 'AT_MINIMUM_NOT_SUSPENDED' -%}The house import is above the ceiling at the lowest current{{ (' (' ~ (v | int) ~ ' A)') if v >= 5 else '' }} and the charge could not be paused. Reduce the house load or untick Grid on the inverter display; do not press END.
           {%- elif active and stop == 'RESUMING' -%}Resuming charging after a pause{{ (' at ' ~ (v | int) ~ ' A') if v >= 5 else '' }}.
-          {%- elif not ok -%}{{ 'No charge target or finish time is set.' if code in ['WINDOW_UNDERIVABLE', 'TARGET_INVALID'] else 'Waiting for measurements (nothing will increase).' }}
+          {%- elif not ok and code in ['WINDOW_UNDERIVABLE', 'TARGET_INVALID'] -%}No charge target or finish time is set.
+          {%- elif not ok and auto -%}Waiting for measurements (nothing will increase).
+          {%- elif not ok and active -%}Charging{{ (' at ' ~ (i | int) ~ ' A') if i >= 5 else '' }}{{ tag }}; no forecast because an input cannot be read.
+          {%- elif not ok -%}{{ ('Ready: will charge at ' ~ (man | int) ~ ' A' ~ tag ~ '; the forecast and the allowed range cannot be checked because an input cannot be read.') if man_ok else ('Ready: the manual current cannot be read' ~ tag ~ '.') }}
           {%- elif done -%}Target reached ({{ tgt }}%).
           {%- elif over -%}The charging window is over.
-          {%- elif active and holding and v >= 5 and rq >= 5 and v < rq -%}Reduced to {{ v | int }} A because the house is using more power.
+          {%- elif far and not active -%}The charging window is not open yet; it opens at {{ opens_txt }} (finish {{ end_txt }}).
+          {%- elif auto and not (rq >= 5) -%}Waiting for measurements (nothing will increase).
+          {%- elif active and v >= 5 and rq >= 5 and v < rq and (holding or stepped) -%}Reduced to {{ v | int }} A because the house is using more power.
           {%- elif auto and needa > allow -%}Not enough time: needs about {{ needa }} A but the import limit allows {{ allow }} A, will reach about {{ reach_cap }}% by {{ end_txt }}.
           {%- elif active and i >= 5 and on_track -%}Charging at {{ i | int }} A{{ tag }}, on track to reach {{ tgt }}% by {{ eta_txt }}.
           {%- elif active and i >= 5 -%}Charging at {{ i | int }} A{{ tag }}; at this rate it will reach about {{ reach_at }}% by {{ end_txt }}, not {{ tgt }}%.
           {%- elif active -%}Charging{{ tag }}.
           {%- elif auto -%}Ready: will charge to {{ tgt }}% by {{ end_txt }}{{ (', about ' ~ (rq | int) ~ ' A') if rq >= 5 else '' }}{{ tag }}.
-          {%- elif man >= 5 and man >= needa -%}Ready: will charge at {{ man | int }} A{{ tag }}, which is enough to reach {{ tgt }}% by {{ end_txt }}.
-          {%- elif man >= 5 -%}Ready: will charge at {{ man | int }} A{{ tag }}, which is not enough to reach {{ tgt }}% by {{ end_txt }}; about {{ needa }} A are needed.
+          {%- elif man_ok and man >= lo and man <= hi and man >= needa -%}Ready: will charge at {{ man | int }} A{{ tag }}, which is enough to reach {{ tgt }}% by {{ end_txt }}.
+          {%- elif man_ok and man >= lo and man <= hi -%}Ready: will charge at {{ man | int }} A{{ tag }}, which is not enough to reach {{ tgt }}% by {{ end_txt }}; about {{ needa }} A are needed.
+          {%- elif man_ok -%}The manual current {{ man | int }} A is outside the allowed {{ lo }} to {{ hi }} A; the plan is refused{{ tag }}.
           {%- else -%}Ready: the manual current cannot be read{{ tag }}.
           {%- endif -%}
 

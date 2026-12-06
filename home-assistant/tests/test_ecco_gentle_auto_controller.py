@@ -82,13 +82,20 @@ H_MW = "input_datetime.ecco_gentle_manual_window_end"
 TZ1_CHARGE = f"sensor.{D}_ecco_timezone1_charge"
 TZ1_SOC = f"sensor.{D}_ecco_timezone1_soc"
 COMMANDED = SN + "commanded_current"
+FORCED = SN + "forced_decreases"
+ACTIVE = BS + "active"
+COV = "age_coverage_ratio"       # the attribute of the statistics sensor (PEAK): the share of max_age lying between its oldest and newest stored sample
 FIELDS = ("OK", "src", "tgt", "soc", "aim", "end", "left", "lend", "lo", "hi", "whneed", "needw", "needwe", "capw", "needa", "capa", "wpa", "eff", "rstep", "house",
           "done", "over", "dwell")
 IX = {n: i for i, n in enumerate(FIELDS)}
 STATUS_WAIT = "Waiting for measurements (nothing will increase)."
+# the dongle's AT_MINIMUM_NOT_SUSPENDED: what is known (the import is above the ceiling at the lowest current and the charge could not be paused), what to do, what NOT to do
+AT_MIN_TAIL = ("The house import is above the ceiling at the lowest current{} and the charge could not be paused. "
+               "Reduce the house load or untick Grid on the inverter display; do not press END.")
 
 # The constants of the law as THIS suite states them (independently of the package; the package holds them once, in the kernel template).
 W_PER_A, EFF, MARGIN_W, HOUSE_X, RAISE_A, MIN_LEFT_S, DWELL_S = 53.5, 0.90, 500.0, 1.2, 10, 60, 600
+SLEW_A, COVER_MIN = 40, 0.9          # the dongle's slew (kSlewA) and the least coverage of the peak window at which a raise is taken
 
 
 def local_epoch(text: str) -> float:
@@ -96,21 +103,26 @@ def local_epoch(text: str) -> float:
 
 
 def put(e: "T.Env", sets: dict) -> None:
-    """Several states at once, then ONE evaluation of the self-reading sensors (so the held value never sees a half-changed world)."""
+    """Several states at once, then ONE evaluation of the self-reading sensors (so the held value never sees a half-changed world). A value may be (state, attributes)."""
     e._busy = True
     try:
         for ent, val in sets.items():
-            e.w.set(ent, val)
+            if isinstance(val, tuple):
+                e.w.set(ent, val[0], val[1])
+            else:
+                e.w.set(ent, val)
     finally:
         e._busy = False
     e._mirror("batch")
 
 
-def world(text: str = T.TEXT, start: str = "2026-12-05 01:00:00", mode: str = "Auto", soc=20.0, house=1500.0, peak=None, cap=31.7, tgt=None, full: bool = True, extra: dict | None = None, **kw) -> "T.Env":
+def world(text: str = T.TEXT, start: str = "2026-12-05 01:00:00", mode: str = "Auto", soc=20.0, house=1500.0, peak=None, cap=31.7, tgt=None, full: bool = True, extra: dict | None = None,
+          cover=1.0, **kw) -> "T.Env":
     """A healthy world in the window 00:30 to 05:30 (target 80, aim buffer 60 min, import ceiling 11000 W). full=True: the lowest current is 5 A (the floor helper and the
-    staged minimum lowered), which is what the kernel supports; full=False: the live minimum of today (floor 120, staged minimum 120)."""
+    staged minimum lowered), which is what the kernel supports; full=False: the live minimum of today (floor 120, staged minimum 120). cover: the age_coverage_ratio attribute of the
+    15-minute peak sensor (1.0: its window is full; None: the attribute is absent)."""
     e = T.Env(text, start=start, auto=True, **kw)
-    sets = {SOC: str(soc), CAP: str(cap), HOUSE: str(house), PEAK: str(house if peak is None else peak), MODE: mode}
+    sets = {SOC: str(soc), CAP: str(cap), HOUSE: str(house), PEAK: (str(house if peak is None else peak), {COV: cover}), MODE: mode}
     if full:
         sets.update({H_FLOOR: "5.0", SMIN: "5"})
     if tgt is not None:
@@ -166,18 +178,35 @@ def ref_inputs(e: "T.Env", end: str = "2026-12-05 05:30:00", tgt: float | None =
                 house=house, done=done, over=over)
 
 
-def ref_request(prev: int | None, k: dict, held: float) -> int:
+def ref_up(act: str, cmd) -> str:
+    """The raise mode of the request: free (no lease), bounded (a lease and a readable commanded current) or frozen (anything else)."""
+    if act == "off":
+        return "free"
+    ok = act == "on" and isinstance(cmd, int) and 5 <= cmd <= 185 and cmd % 5 == 0
+    return "bounded" if ok else "frozen"
+
+
+def ref_request(prev: int | None, k: dict, held: float, up: str = "free", cmd: int | None = None, cov: float | None = 1.0) -> int | None:
+    """The request the law must give (None: unavailable). up / cmd / cov: the dongle's lease, its commanded current and the peak window's coverage."""
     lo, hi = k["lo"], k["hi"]
     fin = k["done"] or k["over"]
     t = lo if fin else min(max(min(k["needa"], k["capa"]), lo), hi)
-    if fin or prev is None:
-        return t
-    pc = min(max(prev, lo), hi)
-    if t < pc:
-        return t if (k["capa"] < pc or (pc - t >= RAISE_A and held >= DWELL_S)) else pc
-    if t > pc:
-        return t if (pc * W_PER_A < k["needwe"] or (t - pc >= RAISE_A and held >= DWELL_S)) else pc
-    return pc
+    can_up = cov is not None and COVER_MIN <= cov <= 10 and up != "frozen"
+    if fin:
+        v = t
+    elif prev is None:
+        v = t if can_up else None
+    else:
+        pc = min(max(prev, lo), hi)
+        if t < pc:
+            v = t if (k["capa"] < pc or (pc - t >= RAISE_A and held >= DWELL_S)) else pc
+        elif t > pc and can_up:
+            v = t if (pc * W_PER_A < k["needwe"] or (t - pc >= RAISE_A and held >= DWELL_S)) else pc
+        else:
+            v = pc
+    if v is not None and up == "bounded":
+        v = min(v, max(min(hi, cmd + SLEW_A), lo))
+    return v
 
 
 def ref_desired(k: dict) -> int:
@@ -222,6 +251,17 @@ def static(text: str) -> None:
     check("1 the stop state is read only by the status sentence", "ecco_gentle_stop_state" in yaml.safe_dump(
         [it for it in kern if it["name"] == "ECCO Gentle Auto Status"][0]) and all("ecco_gentle_stop_state" not in yaml.safe_dump(it) for it in kern if it["name"] != "ECCO Gentle Auto Status"))
     check("1 the comment says the stop state arrives with the firmware branch", "arrives with the firmware branch" in text)
+    # review fixes HA1 / HA2 / HA3: the dongle's slew and the peak window's coverage are named once, in the request sensor, and nothing else reads those entities
+    reqs = [it for it in kern if it["name"] == "ECCO Gentle Auto Request"][0]["state"]
+    check("1 SLEW_A (40 A) and COVER_MIN (0.9) are each set once, in the request sensor (they are facts of the dongle and of the statistics platform, not constants of the law)",
+          code.count("{%- set SLEW_A = 40 -%}") == 1 and code.count("{%- set COVER_MIN = 0.9 -%}") == 1 and "SLEW_A = 40" in reqs and "COVER_MIN = 0.9" in reqs, "")
+    check("1 the peak window's coverage is read from the statistics attribute age_coverage_ratio, once, in the request sensor", code.count("state_attr('sensor.ecco_gentle_house_load_peak_15m', 'age_coverage_ratio')") == 1
+          and "age_coverage_ratio" in reqs)
+    check("1 the commanded current is read by the request sensor and the status sentence only", code.count("sensor.ecco_clock_dongle_gentle_charge_commanded_current") == 3 and "commanded_current" in reqs
+          and all("commanded_current" not in yaml.safe_dump(it) for it in kern if it["name"] in ("ECCO Gentle Auto Inputs", "ECCO Gentle Desired Power")), str(code.count("sensor.ecco_clock_dongle_gentle_charge_commanded_current")))
+    check("1 the forced-decrease counter is read by the status sentence only", code.count("sensor.ecco_clock_dongle_gentle_charge_forced_decreases") == 2 and "forced_decreases" not in reqs)
+    check("1 the comment states the raise bound, the window gate and why a cap-driven decrease stays immediate (HA1, HA2, HA4)", all(x in text for x in (
+        "THE DONGLE'S SLEW (review fix HA1)", "THE HOUSE-PEAK WINDOW (review fix HA2)", "Review note HA4", "latent RAISE")))
     check("1 the auto request reads its own previous state (this), nothing is stored in a helper", "this.state" in code and "set_value" not in
           yaml.safe_dump([it for it in kern if it["name"] == "ECCO Gentle Auto Request"]))
     inum = pkg["input_number"]
@@ -487,7 +527,13 @@ def tables(text: str) -> None:
             sets = {MODE: "Auto", SOC: f"{rnd.choice([rnd.uniform(0, 99), rnd.randint(0, 100)]):.1f}", HOUSE: f"{rnd.choice([rnd.uniform(0, 7000), 800, 6000]):.1f}",
                     CAP: f"{rnd.choice([31.7, 10.0, 62.5]):.1f}", H_IMP: f"{rnd.choice([11000, 11000, 8000, 5000, 3000]):.1f}",
                     H_BUF: f"{rnd.choice([0, 60, 60, 30, 120]):.1f}"}
-            sets[PEAK] = f"{max(float(sets[HOUSE]), rnd.choice([0.0, float(sets[HOUSE]), rnd.uniform(0, 8000)])):.1f}"
+            # the dongle's lease and commanded current, and the coverage of the peak window: free / bounded / frozen raises, a populated or an empty window
+            act = rnd.choice(["off", "off", "on", "on", "unknown"])
+            cmdv = rnd.choice([5, 60, 120, 160, 185, "unknown", "12"]) if act == "on" else rnd.choice([120, "unknown"])
+            cov = rnd.choice([1.0, 1.0, 1.0, 0.95, 0.9, 0.89, 0.5, 0.0, None])
+            sets[PEAK] = (f"{max(float(sets[HOUSE]), rnd.choice([0.0, float(sets[HOUSE]), rnd.uniform(0, 8000)])):.1f}", {COV: cov})
+            sets[ACTIVE] = act
+            sets[COMMANDED] = str(cmdv)
             sets[H_FLOOR] = f"{rnd.choice([5, 5, 120, 60, 185]):.1f}"
             sets[SMIN] = str(rnd.choice([5, 5, 120, 60]))
             sets[SMAX] = str(rnd.choice([185, 185, 160, 100, 5]))
@@ -506,9 +552,9 @@ def tables(text: str) -> None:
             n += 1
             ok = (int(k["needa"]), int(k["capa"]), int(k["lo"]), int(k["hi"]), int(k["done"]), int(k["over"])) == (r["needa"], r["capa"], r["lo"], r["hi"], int(r["done"]), int(r["over"]))
             ok = ok and all(abs(int(k[f]) - round(r[f])) <= 1 for f in ("whneed", "needw", "needwe", "capw"))
-            want = ref_request(prev, r, held)
-            ok = ok and req(e) == str(want) and abs(int(e.st(DESIRED)) - ref_desired(r)) <= 1
-            ok = ok and want % 5 == 0 and r["lo"] <= want <= r["hi"] and e.st(SEAM) == str(want)
+            want = ref_request(prev, r, held, ref_up(act, cmdv if isinstance(cmdv, int) else None), cmdv if isinstance(cmdv, int) else None, cov)
+            ok = ok and req(e) == ("unavailable" if want is None else str(want)) and abs(int(e.st(DESIRED)) - ref_desired(r)) <= 1
+            ok = ok and (want is None or (want % 5 == 0 and r["lo"] <= want <= r["hi"] and e.st(SEAM) == str(want)))
             if not ok:
                 bad += 1
                 check(f"4 random {s} #{i}", False, f"kernel {e.st(INP)} ref {r} want {want} got {req(e)} desired {e.st(DESIRED)}")
@@ -595,8 +641,8 @@ def status(text: str) -> None:
     check("6 reduced by the dongle (the lease holds below the request)", r.st(STATUS) == "Reduced to 120 A because the house is using more power.", r.st(STATUS))
     # the dongle's stop states: only while a lease is active; unavailable, unknown or any other text is NONE
     for stop, cur, want in (("SUSPENDED", "5", "Charging is paused because the house import limit cannot be held; it will resume when it is safe."),
-                            ("AT_MINIMUM_NOT_SUSPENDED", "5", "At the lowest current (5 A) but the house import is still over the limit; charging is not paused."),
-                            ("AT_MINIMUM_NOT_SUSPENDED", "unknown", "At the lowest current but the house import is still over the limit; charging is not paused."),
+                            ("AT_MINIMUM_NOT_SUSPENDED", "5", AT_MIN_TAIL.format(" (5 A)")),
+                            ("AT_MINIMUM_NOT_SUSPENDED", "unknown", AT_MIN_TAIL.format("")),
                             ("RESUMING", "10", "Resuming charging after a pause at 10 A."),
                             ("RESUMING", "unknown", "Resuming charging after a pause.")):
         s = world(text)
@@ -623,6 +669,67 @@ def status(text: str) -> None:
     s = world(text, soc="unknown")
     put(s, {**act, COMMANDED: "5", STOP: "SUSPENDED"})
     check("6 a stop state is shown even while the measurements are unreadable", s.st(STATUS).startswith("Charging is paused"), s.st(STATUS))
+    # AT_MINIMUM_NOT_SUSPENDED says only what is known, what to do and what not to do (it must not claim that charging goes on or that the limit is held)
+    am = world(text)
+    put(am, {**act, COMMANDED: "5", STOP: "AT_MINIMUM_NOT_SUSPENDED"})
+    check("6 AT_MINIMUM_NOT_SUSPENDED: no false claim, the action and the warning", all(x in am.st(STATUS) for x in ("above the ceiling at the lowest current (5 A)", "could not be paused", "untick Grid on the inverter display",
+                                                                                                                     "do not press END")) and "still over" not in am.st(STATUS), am.st(STATUS))
+
+    # --- review fix HA3: the reduction, the Manual lines, the finish time that is far away ----------------------------------------------------------------------------------
+    # (a) an ordinary protective step-down keeps the lease ACTIVE (not HOLDING): the forced-decrease counter moves with the commanded current, and the sentence says why
+    r = world(text, soc=5.0)                                    # needa 145 A, request 145 A
+    put(r, {**act, COMMANDED: "150", FORCED: "0"})
+    check("6 no reduction before the step-down (150 A in force, 145 A asked)", not r.st(STATUS).startswith("Reduced"), r.st(STATUS))
+    put(r, {COMMANDED: "120", FORCED: "1"})
+    check("6 reduced by an ordinary step-down (the lease is not holding): the same sentence", r.st(STATUS) == "Reduced to 120 A because the house is using more power." and req(r) == "145", f"{r.st(STATUS)} {req(r)}")
+    r.run(700)
+    put(r, {COMMANDED: "125"})
+    check("6 a later ordinary write (no forced step) ends the sentence: it is not a reduction any more", not r.st(STATUS).startswith("Reduced"), r.st(STATUS))
+    rr = world(text, soc=5.0)
+    put(rr, {**act, COMMANDED: "120", FORCED: "0"})
+    check("6 below the request with no step-down and no hold (a raise still pending): not a reduction", not rr.st(STATUS).startswith("Reduced"), rr.st(STATUS))
+    # (b) Manual mode never says it is waiting for measurements, and says when the manual current cannot be used
+    man_bad = world(text, mode="Manual", house="unknown", peak="unknown")
+    man_bad.w.set(H_REQ, "150.0")
+    check("6 Manual with unreadable measurements: the manual current is shown without a forecast",
+          man_bad.st(STATUS) == "Ready: will charge at 150 A (Manual); the forecast and the allowed range cannot be checked because an input cannot be read.", man_bad.st(STATUS))
+    put(man_bad, {**act, COMMANDED: "150"})
+    check("6 Manual with unreadable measurements while charging: no 'waiting', no forecast", man_bad.st(STATUS) == "Charging at 150 A (Manual); no forecast because an input cannot be read.", man_bad.st(STATUS))
+    man_bad.w.set(ACTIVE, "off")
+    man_bad.w.set(H_REQ, "nan")
+    check("6 Manual with unreadable measurements and an unreadable manual current", man_bad.st(STATUS) == "Ready: the manual current cannot be read (Manual).", man_bad.st(STATUS))
+    man_none = world(text, mode="Manual")
+    put(man_none, {TZ1_CHARGE: "None"})
+    check("6 Manual without a target or finish time still says so", man_none.st(STATUS) == "No charge target or finish time is set.", man_none.st(STATUS))
+    lowrng = world(text, mode="Manual", full=False)                # the live minimum is 120 A
+    lowrng.w.set(H_REQ, "5.0")
+    check("6 Manual current below the live range: said so (and the plan is refused)", lowrng.st(STATUS) == "The manual current 5 A is outside the allowed 120 to 185 A; the plan is refused (Manual)."
+          and lowrng.plan()[:2] == ["BAD", "REQUEST_OUT_OF_RANGE"], f"{lowrng.st(STATUS)} | {lowrng.st(T.PLAN)}")
+    put(lowrng, {C210: "150"})
+    lowrng.w.set(H_REQ, "185.0")
+    check("6 Manual current above the highest allowed (register 210): said so (and the plan is refused)", lowrng.st(STATUS) == "The manual current 185 A is outside the allowed 120 to 150 A; the plan is refused (Manual)."
+          and lowrng.plan()[:2] == ["BAD", "REQUEST_OUT_OF_RANGE"], f"{lowrng.st(STATUS)} | {lowrng.st(T.PLAN)}")
+    lowrng.w.set(H_REQ, "150.0")
+    check("6 Manual current inside the range: the forecast sentence", lowrng.st(STATUS).startswith("Ready: will charge at 150 A (Manual), which is ") and lowrng.plan()[:1] == ["OK"], lowrng.st(STATUS))
+    # (c) the finish time is more than 5 h 38 min away (a manual time of day that has passed, or the start of a long slot): when the window opens, not 'Ready'
+    gone = world(text, start="2026-12-05 08:00:00", extra={TZ1_CHARGE: "None", H_MT: "70.0", H_MW: "07:00:00"})
+    kg = kernel(gone)
+    check("6 manual finish time passed: the finish is the next 07:00, the window is not 'over' and no plan can be sent",
+          isinstance(kg, dict) and kg["over"] == "0" and kg["src"] == "manual" and gone.plan()[:2] == ["BAD", "WINDOW_TOO_FAR"], f"{gone.st(INP)} | {gone.st(T.PLAN)}")
+    check("6 manual finish time passed: the status says when the window opens", gone.st(STATUS) == "The charging window is not open yet; it opens at 01:22 tomorrow (finish 07:00).", gone.st(STATUS))
+    put(gone, {MODE: "Manual"})
+    gone.w.set(H_REQ, "150.0")
+    check("6 manual finish time passed (Manual mode): the same sentence", gone.st(STATUS) == "The charging window is not open yet; it opens at 01:22 tomorrow (finish 07:00).", gone.st(STATUS))
+    opened = world(text, start="2026-12-06 02:00:00", extra={TZ1_CHARGE: "None", H_MT: "70.0", H_MW: "07:00:00"})
+    check("6 manual finish time 5 h ahead: the window is open, a plan can be sent", opened.plan()[:1] == ["OK"] and opened.st(STATUS).startswith("Ready: will charge to 70% by 07:00"), f"{opened.st(T.PLAN)} | {opened.st(STATUS)}")
+    long_slot = world(text, start="2026-12-05 00:35:00", extra={f"sensor.{D}_ecco_timezone2_time": "07:00"})
+    check("6 a grid slot longer than 5 h 38 min: not open at its start", long_slot.st(STATUS) == "The charging window is not open yet; it opens at 01:22 (finish 07:00)." and long_slot.plan()[:2] == ["BAD", "WINDOW_TOO_FAR"],
+          f"{long_slot.st(STATUS)} | {long_slot.st(T.PLAN)}")
+    long_slot.run(3300)
+    check("6 and open from 01:22", long_slot.st(STATUS).startswith("Ready: will charge to 80% by 07:00") and long_slot.plan()[:1] == ["OK"], f"{long_slot.st(STATUS)} | {long_slot.st(T.PLAN)}")
+    # (d) Auto with no request to give (the peak window is not populated yet and there is no earlier request): waiting, not 'Ready'
+    nw = world(text, cover=0.0)
+    check("6 Auto before the peak window is populated: no request and a waiting sentence", req(nw) == "unavailable" and nw.st(STATUS) == STATUS_WAIT, f"{req(nw)} | {nw.st(STATUS)}")
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------
@@ -648,7 +755,7 @@ def feed_model(sends: list) -> list:
 def switching(text: str) -> None:
     KEYS = {"target_soc", "aim_epoch", "window_end_epoch", "ceiling_a", "floor_a", "request_current_a", "plan_seq", "import_ceiling_w"}
     e = world(text, mode="Manual", soc=5.0, full=False)            # today's minimum (120 A): needa 145 A
-    put(e, {BS + "active": "on"})
+    put(e, {BS + "active": "on", COMMANDED: "150"})                # a lease at 150 A (the commanded current is what the raises are bounded to)
     e.w.set(H_REQ, "150.0")
     sends = []
 
@@ -736,7 +843,7 @@ UP_STEPS = 5
 
 def closed_loop(text: str, full: bool, label: str, soc0: float = 20.0) -> dict:
     e = world(text, start="2026-12-05 00:35:00", soc=soc0, house=house_w(0), full=full)
-    put(e, {BS + "active": "on"})
+    put(e, {BS + "active": "on", COMMANDED: "185"})                # the lease starts at the original current (185 A): the first plan lowers it
     soc = soc0
     cap_wh = 31700.0
     hist = []
@@ -765,7 +872,7 @@ def closed_loop(text: str, full: bool, label: str, soc0: float = 20.0) -> dict:
             over_min += 1
         if reached_at is None and soc >= 80.0 - 0.5:
             reached_at = m
-        put(e, {SOC: str(round(soc)), HOUSE: f"{hw:.1f}", PEAK: f"{peak:.1f}"})
+        put(e, {SOC: str(round(soc)), HOUSE: f"{hw:.1f}", PEAK: f"{peak:.1f}", COMMANDED: str(int(current)) if current >= 5 else "185"})
         n = len(e.accepted)
         e.run(60)
         if req(e).isdigit():
@@ -807,6 +914,138 @@ def closed(text: str) -> None:
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------
+# [10] the dongle's slew and the peak window (review fixes HA1 and HA2)
+# ---------------------------------------------------------------------------------------------------------------------------------------
+def dongle_trace(text: str, steps: list, minutes: int, **world_kw) -> dict:
+    """A lease that starts at 185 A on a model of the dongle that refuses what the real one refuses: a change within 600 s of its last write (R_DWELL) and a RAISE of more than
+    40 A over its commanded current (R_SLEW); a decrease is not slew-limited. Every plan the hand-over sends is judged at its own time and the commanded current follows."""
+    e = world(text, full=False, **world_kw)
+    put(e, {ACTIVE: "on", COMMANDED: "185"})
+    v, last, log, seen = 185, None, [], len(e.accepted)
+    for m in range(minutes):
+        for when, sets in steps:
+            if when == m:
+                put(e, sets)
+        e.run(60)
+        for d in e.accepted[seen:]:
+            r = int(d["request_current_a"])
+            if r == v:
+                why = "NO_CHANGE"
+            elif last is not None and d["t"] - last < 600:
+                why = "DWELL"
+            elif r - v > SLEW_A:
+                why = "SLEW"
+            else:
+                why = "ACCEPT"
+                v, last = r, d["t"]
+                put(e, {COMMANDED: str(r)})
+            log.append((d["t"], r, why))
+        seen = len(e.accepted)
+    return dict(e=e, v=v, log=log)
+
+
+def guards(text: str) -> None:
+    # --- HA1: a raise never exceeds the dongle's commanded current plus its 40 A slew --------------------------------------------------------------------------------------
+    # 03:30, 1 h to the aim, soc 20: the need is far above every limit; the house uses 5.8 kW, so the import cap allows 65 A and the lowest allowed current (120 A) is asked
+    tr = dongle_trace(text, [(10, {HOUSE: "400.0", PEAK: "400.0"})], 40, start="2026-12-05 03:30:00", soc=20.0, house=5800.0, peak=5800.0)
+    acc = [r for _t, r, w in tr["log"] if w == "ACCEPT"]
+    check("10 120 -> 185 trace: the first plan lowers 185 to 120 (a decrease of 65 A is not slew-limited)", acc[:1] == [120], str(tr["log"]))
+    check("10 120 -> 185 trace: the load drops and the request climbs 120 -> 160 -> 185, each step accepted", acc == [120, 160, 185] and tr["v"] == 185, str(tr["log"]))
+    check("10 120 -> 185 trace: not one plan is refused for its slew (the dongle would refuse the same request every cycle)", all(w != "SLEW" for _t, _r, w in tr["log"]), str(tr["log"]))
+    check("10 120 -> 185 trace: three writes only (185 -> 120 -> 160 -> 185), every raise within 40 A", len(acc) == 3 and all(b - a <= SLEW_A for a, b in zip([185] + acc, acc)), str(acc))
+    # the request itself, state by state (the kernel's own answer, before any hand-over)
+    b = world(text, soc=1.0, start="2026-12-05 03:30:00", house=100.0, full=False)
+    check("10 no lease: the law runs free (185 A, nothing to bound it to)", req(b) == "185", req(b))
+    put(b, {ACTIVE: "on", COMMANDED: "120"})
+    check("10 lease at 120 A: a standing 185 A request is bounded to 160 A (commanded + 40)", req(b) == "160" and b.plan()[:1] == ["OK"] and b.plan()[7] == "160", f"{req(b)} {b.st(T.PLAN)}")
+    put(b, {COMMANDED: "160"})
+    check("10 lease at 160 A: 185 A", req(b) == "185", req(b))
+    put(b, {COMMANDED: "185"})
+    check("10 lease at 185 A: 185 A", req(b) == "185", req(b))
+    put(b, {COMMANDED: "5"})
+    check("10 the bound never goes below the lowest allowed current (120 A against a commanded 5 A)", req(b) == "120", req(b))
+    f = world(text, soc=1.0, start="2026-12-05 03:30:00", house=100.0)
+    put(f, {ACTIVE: "on", COMMANDED: "5"})
+    check("10 lowest current 5 A, lease at 5 A: 45 A", req(f) == "45", req(f))
+    put(f, {COMMANDED: "10"})
+    check("10 lease at 10 A: 50 A", req(f) == "50", req(f))
+    put(f, {COMMANDED: "185", H_FLOOR: "185.0", SMIN: "185"})
+    check("10 a floor above the lease's current plus 40 A: the range wins (the plan must stay inside it; the dongle judges the slew)", req(f) == "185" and f.plan()[:1] == ["OK"], f"{req(f)} {f.st(T.PLAN)}")
+    # the lower clamp is the larger of the floor helper and the dongle's own staged minimum (its R_BELOW_FLOOR): the automatic request is never below it, whatever the cap says
+    for fl, sm, want in (("120.0", "120", 120), ("5.0", "120", 120), ("120.0", "5", 120), ("5.0", "5", 5), ("125.0", "130", 130), ("135.0", "130", 135), ("5.0", "60", 60)):
+        lw = world(text, soc=20.0, house=9000.0, peak=9000.0, extra={H_FLOOR: fl, SMIN: sm})        # the import cap is gone: the lowest allowed current is asked
+        check(f"10 floor {fl} and staged minimum {sm}: the request is never below the larger ({want} A)", req(lw) == str(want) and lw.plan()[:1] == ["OK"] and kernel(lw)["lo"] == str(want), f"{req(lw)} {lw.st(INP)}")
+        put(lw, {ACTIVE: "on", COMMANDED: str(want)})
+        check(f"10 floor {fl} and staged minimum {sm}: and not on a lease either", req(lw) == str(want), req(lw))
+    # a lease whose commanded current or flag cannot be read: nothing is raised, decreases still go through, no previous request means nothing is asked
+    for label, sets in (("commanded unknown", {COMMANDED: "unknown"}), ("commanded unavailable", {COMMANDED: "unavailable"}), ("commanded 0", {COMMANDED: "0"}), ("commanded 4", {COMMANDED: "4"}),
+                        ("commanded 12 (not a multiple of 5)", {COMMANDED: "12"}), ("commanded 190", {COMMANDED: "190"}), ("commanded nan", {COMMANDED: "nan"}),
+                        ("lease flag unknown", {ACTIVE: "unknown", COMMANDED: "120"}), ("lease flag unavailable", {ACTIVE: "unavailable", COMMANDED: "120"})):
+        z = world(text, soc=1.0, start="2026-12-05 03:30:00", house=100.0, full=False)
+        check(f"10 {label}: the start is the free law", req(z) == "185", req(z))
+        put(z, {ACTIVE: "on", COMMANDED: "120", HOUSE: "6000.0", PEAK: "6000.0"})
+        check(f"10 {label}: setup (lease at 120 A, cap 60 A: the lowest allowed current)", req(z) == "120", req(z))
+        put(z, {ACTIVE: "on", **sets, HOUSE: "100.0", PEAK: "100.0"})
+        check(f"10 {label}: the load drops, but nothing is raised (the request is held)", req(z) == "120", req(z))
+        put(z, {HOUSE: "6000.0", PEAK: "6000.0", SOC: "80.0"})
+        check(f"10 {label}: the target reached still lowers the request (the lowest current)", req(z) == "120", req(z))
+        put(z, {MODE: "Manual"})
+        put(z, {MODE: "Auto", SOC: "1.0", HOUSE: "100.0", PEAK: "100.0"})
+        check(f"10 {label}: no previous request and nothing to bound it to: nothing is asked (unavailable, the plan is refused)", req(z) == "unavailable" and z.plan()[:2] == ["BAD", "REQUEST_INVALID"], f"{req(z)} {z.st(T.PLAN)}")
+        put(z, {ACTIVE: "off"})
+        check(f"10 {label}: with no lease the law is free again", req(z) == "185", req(z))
+    z = world(text, soc=1.0, start="2026-12-05 03:30:00", house=100.0, full=False)
+    put(z, {ACTIVE: "on", COMMANDED: "120"})
+    put(z, {MODE: "Manual"})
+    put(z, {MODE: "Auto"})
+    check("10 a first request on a lease with a readable commanded current is bounded too (after a restart)", req(z) == "160", req(z))
+    # a standing request above the commanded current plus 40 A (after a protective step-down) is pulled down to what the dongle can accept
+    s = world(text, soc=1.0, start="2026-12-05 03:30:00", house=100.0, full=False)
+    put(s, {ACTIVE: "on", COMMANDED: "185"})
+    check("10 lease at 185 A: the standing 185 A request stays", req(s) == "185", req(s))
+    put(s, {COMMANDED: "120"})
+    check("10 the dongle stepped down to 120 A: the request follows to 160 A (the highest the dongle accepts now)", req(s) == "160", req(s))
+
+    # --- HA2: no raise (and no first request) until the peak sensor's window is well populated; decreases never wait ------------------------------------------------------------
+    o = world(text, soc=20.0, house=6000.0, peak=6000.0)
+    check("10 outage setup: the import cap allows 60 A", req(o) == "60", req(o))
+    put(o, {HOUSE: "unavailable", PEAK: ("unknown", {COV: None})})
+    o.run(1200)
+    check("10 outage: nothing changes while the house power is unavailable (20 minutes)", req(o) == "60" and kernel(o)[0] == "BAD", f"{req(o)} {o.st(INP)}")
+    put(o, {HOUSE: "1500.0", PEAK: ("1500.0", {COV: 0.0})})
+    k = kernel(o)
+    check("10 outage: the first new sample makes the cap look high (the law wants more than 60 A)", isinstance(k, dict) and int(k["needa"]) > 60 and int(k["capa"]) >= int(k["needa"]), o.st(INP))
+    check("10 outage: no raise on the first new sample (an empty window)", req(o) == "60", req(o))
+    o.run(300)
+    for cov, want_raise in ((0.33, False), (0.5, False), (0.89, False), (0.9, True)):
+        put(o, {PEAK: ("1500.0", {COV: cov})})
+        check(f"10 outage: coverage {cov} {'raises to what the law asks' if want_raise else 'holds'}", req(o) == (kernel(o)["needa"] if want_raise else "60"), f"{req(o)} {o.st(INP)}")
+    put(o, {HOUSE: "9000.0", PEAK: ("9000.0", {COV: 0.0})})
+    check("10 a decrease never waits for the window (coverage 0, the cap is gone: the lowest current)", req(o) == "5", req(o))
+    n = world(text, cover=None)
+    check("10 no coverage attribute at all (fail closed): no first request", req(n) == "unavailable" and n.plan()[:2] == ["BAD", "REQUEST_INVALID"], f"{req(n)} {n.st(T.PLAN)}")
+    for cov in ("nan", "inf", "-1", "0.89", "abc", "11", "1e9"):          # (the simulator reads nan and inf as the default; a huge finite ratio is the same refusal in Home Assistant)
+        c = world(text, cover=cov if cov in ("abc",) else float(cov))
+        check(f"10 coverage {cov}: no first request", req(c) == "unavailable", req(c))
+    for cov in (0.9, 0.99, 1.0, 1.01):
+        c = world(text, cover=cov)
+        check(f"10 coverage {cov}: the first request is asked", req(c) == "115", req(c))
+    d = world(text, soc=80.0, cover=0.0)
+    check("10 the target reached asks for the lowest current whatever the window", req(d) == "5", req(d))
+    w = world(text, start="2026-12-05 05:29:30", cover=0.0)
+    check("10 the window over asks for the lowest current whatever the window", req(w) == "5", req(w))
+    # with a lease: the outage while charging at 60 A (commanded 60 A) and the raise after it is bounded too
+    ol = world(text, soc=20.0, house=6000.0, peak=6000.0)
+    put(ol, {ACTIVE: "on", COMMANDED: "60"})
+    put(ol, {HOUSE: "unavailable", PEAK: ("unknown", {COV: None})})
+    ol.run(1200)
+    put(ol, {HOUSE: "400.0", PEAK: ("400.0", {COV: 0.0})})
+    check("10 outage during a lease: held at 60 A on the first new sample", req(ol) == "60", req(ol))
+    put(ol, {PEAK: ("400.0", {COV: 0.95})})
+    check("10 outage during a lease: then raised, bounded to the commanded current plus 40 A", req(ol) == "100", req(ol))
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------
 # [9] mutants
 # ---------------------------------------------------------------------------------------------------------------------------------------
 MUTANTS = [
@@ -842,6 +1081,32 @@ MUTANTS = [
     # L: caught by the closed loop ALONE (the whole-percent SOC makes the undamped request flap near the aim)
     ("L01 no dwell: the closed loop sees the flapping", "{%- set DWELL_S = 600 -%}", "{%- set DWELL_S = 0 -%}"),
     ("K21 the aim ignores the buffer", "{%- set aim = end_ts - (bf * 60) -%}\n          {%- set soc = ", "{%- set aim = end_ts -%}\n          {%- set soc = "),
+    # review fixes HA1 (the dongle's slew), HA2 (the peak window) and HA3 (the sentences)
+    ("H01 a raise is not bounded to the commanded current", "{%- if o.v < 0 -%}unavailable{%- else -%}{{ ([o.v, up_max] | min) | int }}{%- endif -%}", "{%- if o.v < 0 -%}unavailable{%- else -%}{{ o.v | int }}{%- endif -%}"),
+    ("H02 the slew is taken as 60 A", "{%- set SLEW_A = 40 -%}", "{%- set SLEW_A = 60 -%}"),
+    ("H03 no lease freezes the raises (the first request of a night is the leftover of the last)", "{%- set up = 'free' if act == 'off' else ('bounded' if (act == 'on' and cmd_ok) else 'frozen') -%}",
+     "{%- set up = 'bounded' if (act == 'on' and cmd_ok) else 'frozen' -%}"),
+    ("H04 an unreadable commanded current leaves the raises free", "{%- set up = 'free' if act == 'off' else ('bounded' if (act == 'on' and cmd_ok) else 'frozen') -%}",
+     "{%- set up = 'free' if act == 'off' else ('bounded' if (act == 'on' and cmd_ok) else 'free') -%}"),
+    ("H05 a commanded current that is not a multiple of 5 is trusted", "{%- set cmd_ok = cmd >= 5 and cmd <= 185 and cmd == (cmd | int) and ((cmd | int) % 5) == 0 -%}", "{%- set cmd_ok = cmd >= 5 and cmd <= 185 -%}"),
+    ("H06 the bound may go below the lowest allowed current", "{%- set up_max = ([[hi, cmd + SLEW_A] | min, lo] | max) if up == 'bounded' else hi -%}", "{%- set up_max = ([hi, cmd + SLEW_A] | min) if up == 'bounded' else hi -%}"),
+    ("H07 no gate on the peak window", "{%- set can_up = cov >= COVER_MIN and cov <= 10 and up != 'frozen' -%}", "{%- set can_up = up != 'frozen' -%}"),
+    ("H08 the window gate at 0.5", "{%- set COVER_MIN = 0.9 -%}", "{%- set COVER_MIN = 0.5 -%}"),
+    ("H09 an unreadable lease does not freeze the raises", "{%- set can_up = cov >= COVER_MIN and cov <= 10 and up != 'frozen' -%}", "{%- set can_up = cov >= COVER_MIN and cov <= 10 -%}"),
+    ("H10 the window gate also holds a decrease", "{%- elif t < pc -%}", "{%- elif t < pc and can_up -%}"),
+    ("H11 the first request ignores the window", "{%- elif not pok -%}{%- set o.v = t if can_up else -1 -%}", "{%- elif not pok -%}{%- set o.v = t -%}"),
+    ("H12 an absent coverage attribute counts as a full window", "state_attr('sensor.ecco_gentle_house_load_peak_15m', 'age_coverage_ratio') | float(0)", "state_attr('sensor.ecco_gentle_house_load_peak_15m', 'age_coverage_ratio') | float(1)"),
+    ("H13 the finished state waits for the window", "{%- if fin -%}{%- set o.v = t -%}", "{%- if fin and can_up -%}{%- set o.v = t -%}"),
+    ("H14 a coverage above 10 (inf) is accepted", "cov >= COVER_MIN and cov <= 10 and up != 'frozen'", "cov >= COVER_MIN and up != 'frozen'"),
+    ("S01 AT_MINIMUM_NOT_SUSPENDED claims the charge is not paused again", "and the charge could not be paused. Reduce the house load", "but charging is not paused. Reduce the house load"),
+    ("S02 the reduction is only shown while HOLDING", "and v < rq and (holding or stepped) -%}", "and v < rq and holding -%}"),
+    ("S03 any forced step-down ever counts as the current reduction", " and (((lc(states['sensor.ecco_clock_dongle_gentle_charge_commanded_current']) | float(0)) - (lc(states['sensor.ecco_clock_dongle_gentle_charge_forced_decreases']) | float(0))) | abs) <= 60 -%}", " -%}"),
+    ("S04 the manual current's range is not checked", "{%- elif man_ok and man >= lo and man <= hi and man >= needa -%}", "{%- elif man_ok and man >= needa -%}"),
+    ("S05 Manual with unreadable inputs says it is waiting", "{%- elif not ok and auto -%}Waiting for measurements (nothing will increase).", "{%- elif not ok -%}Waiting for measurements (nothing will increase)."),
+    ("S06 a far finish time reads Ready", "{%- elif far and not active -%}", "{%- elif false -%}"),
+    ("S07 Auto with no request reads Ready", "{%- elif auto and not (rq >= 5) -%}Waiting for measurements (nothing will increase).", "{%- elif false -%}Waiting for measurements (nothing will increase)."),
+    ("S08 far starts at 55 h", "{%- set far = ok and lend > 20280 -%}", "{%- set far = ok and lend > 200000 -%}"),
+    ("S09 the opening day is not named", "(' tomorrow' if (opens_ts | timestamp_custom('%j')) != (nw | timestamp_custom('%j')) else '')", "''"),
 ]
 
 
@@ -849,7 +1114,7 @@ def battery(text: str, stop_early: bool = False, with_static: bool = True, extra
     """The fast sections in turn; stop_early (the mutants) ends at the first section that fails. with_static=False: the behavioural sections only (a mutant of a constant must be
     caught by what the law DOES, not only by the static pin of its value)."""
     FAILURES.clear()
-    secs = list(only) if only is not None else ([static] if with_static else []) + [values, fail_closed, tables, window, status, switching] + list(extra)
+    secs = list(only) if only is not None else ([static] if with_static else []) + [values, fail_closed, tables, window, status, switching, guards] + list(extra)
     for sec in secs:
         sec(text)
         if stop_early and FAILURES:
@@ -888,7 +1153,7 @@ def mutants() -> None:
 def main() -> int:
     t0 = time.time()
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""
-    sections = {"1": static, "2": values, "3": fail_closed, "4": tables, "5": window, "6": status, "7": switching, "8": closed}
+    sections = {"1": static, "2": values, "3": fail_closed, "4": tables, "5": window, "6": status, "7": switching, "8": closed, "10": guards}
     FAILURES.clear()
     for k, fn in sections.items():
         if only and k not in only.split(","):
