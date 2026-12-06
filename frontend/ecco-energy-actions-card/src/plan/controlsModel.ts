@@ -18,13 +18,13 @@ import { HELPER_IDS } from "./helpers.ts";
 import type { KindRecord, PlanSnapshotWithHelpers } from "./helpers.ts";
 import { PLAN_CONTROL_IDS, cancelOverrideCall, startOverrideCall } from "./planActions.ts";
 import { belowReserveSentence, heldText } from "./present.ts";
-import type { PlanServiceCall } from "./planActions.ts";
+import type { PlanScriptCall } from "./planActions.ts";
 
 export interface ChoiceVM {
   id: string;
   label: string;
   isDefault: boolean;
-  call: PlanServiceCall;
+  call: PlanScriptCall;
 }
 
 /** The card's reading of one Cancel, read back from the states: still waiting, confirmed (both records ended) or NOT confirmed. */
@@ -113,7 +113,7 @@ export interface KindControlVM {
   choices: ChoiceVM[];
   /** Why starting is not offered (the validator's reason), or null. */
   blockedReason: string | null;
-  cancel: PlanServiceCall | null;
+  cancel: PlanScriptCall | null;
   /** Prepare for power cut only: set while the battery is below the reserve it raised, in the owner's words. */
   belowReserve: string | null;
   /** Prepare for power cut only: the reserve now and the power cut target, side by side. null for the other kinds. */
@@ -150,7 +150,7 @@ const KEEPS = " Home Assistant keeps the hold, and any raised reserve, until a c
  * Note a click that is about to be sent: a Cancel is remembered with the plan revision it carries and the last answer the card had seen; a Start of the
  * same kind forgets it (the revision then moves for another reason); any other call changes nothing. Pure: it only edits the ledger it is given.
  */
-export function noteCall(ledger: CancelLedger, call: PlanServiceCall, lastAnswer: string | null): void {
+export function noteCall(ledger: CancelLedger, call: PlanScriptCall, lastAnswer: string | null): void {
   const v = (call.data.variables ?? {}) as { kind?: unknown; expected_revision?: unknown };
   const kind = OVERRIDE_KINDS.find((k) => k === v.kind);
   if (kind === undefined) return;

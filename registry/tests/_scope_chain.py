@@ -132,6 +132,7 @@ import _gcl1_scope as _gcl1  # noqa: E402
 import _gha1_scope as _gha1  # noqa: E402
 import _gcr1_scope as _gcr1  # noqa: E402
 import _gcl2_scope as _gcl2  # noqa: E402
+import _gac1_scope as _gac1  # noqa: E402
 import _lic0_scope as _lic0  # noqa: E402
 import _mtou1_scope as _mtou1  # noqa: E402
 import _ovw1_scope as _ovw1  # noqa: E402
@@ -1621,7 +1622,30 @@ GCL2 = Entry(
          "is announced as FORCED_CAP, the measured end of charging needs fresh battery frames, the protective floor ignores the plan floor and the retry term follows the last-forced-write rule: "
          "four exact firmware hunks, ZERO deltas, ZERO new Modbus operation, no new entity, range and record format unchanged; not installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2)
+# gac1 (Gentle charge, automatic controller: the Auto / Manual selector, the adaptive kernel and the card's Gentle charging block; _gac1_scope.py): made on the automatic-controller branch
+# (base ef8b337) after gcr1 in the merge order of the release candidate, so its parent is gcr1 (sealed after gcl2 at the merge) and it is the newest entry when built (its fingerprint is sealed after gcr1's and is sealed again
+# if another entry merges first). ADDED: the card's two new modules (src/plan/gentleAuto.ts: the entities, the closed list of four settings-helper writes and the view model;
+# src/plan/gentleControls.ts: the Lit block), the card's suite (test/planGentle.test.ts), the package suite (home-assistant/tests/test_ecco_gentle_auto_controller.py) and its scope module.
+# FROZEN edit: the card's rebuilt dist bundle only (944 exact pairs from the bundle gha1 declares; the new modules and the minifier's renames of short names that the added code shifts).
+# Measured, not declared: no chain-pinned artifact moves (no firmware, registry data, deployment manifest, Intelligence, ecco_core or VERSION.yaml byte); the package
+# home-assistant/packages/ecco_gentle_charge.yaml (a gha1 added file) gains one input_select, the seam, a statistics sensor and four read-only template sensors and NO automation, script,
+# switch or writer, the card edits planActions.ts, controls.ts and controlsModel.ts (not frozen) and the main card source, config.ts and README are untouched. ZERO Modbus operation.
+# NOT INSTALLED, NOT LIVE-PROVEN, never armed.
+GAC1 = Entry(
+    id="gac1", pr="GAC1", commit="unmerged",
+    added_files=_gac1.ADDED_FILES,
+    frozen_reverts=dict(_gac1.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of the frozen file after gac1: the card bundle that carries the Gentle charging block
+        _gac1.DIST_REL: "2345384a1563bef1858eee0ad314f10e73260bf701176737cbe156f6d130456a",
+    },
+    # _pex.fingerprint(GAC1): hashes its parent gcl2's fingerprint and every declaration above
+    fingerprint="ae4cf1ca9e70875c88ef5ef5df9b7373791edb181eb5dc4275e9b5fd4cd9e58c",
+    note="the Gentle charge automatic controller, offline: one Auto / Manual selector (default Manual), the request-source seam, the adaptive kernel as fail-closed read-only template sensors "
+         "(desired power in watts, request current in 5 A steps from 5 A to 185 A, a plain status sentence) and the card's Gentle charging block (four settings-helper writes from a closed list, no "
+         "script, button, switch or inverter entity); adds no writer, no automation and no scheduler (the plan hand-over stays the only path to the dongle); ZERO firmware, registry data, "
+         "deployment manifest, Intelligence or ecco_core change, ZERO Modbus operation; the card's rebuilt bundle (944 pairs) is declared; not installed, not live-proven",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GAC1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

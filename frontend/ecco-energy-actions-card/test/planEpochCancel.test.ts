@@ -741,7 +741,8 @@ test("static: the card's helper ids include the package's three absolute records
   assert.equal(ids.length, 20);
   for (const f of readdirSync(join(root, "src", "plan"))) {
     const code = plain(f);
-    assert.ok(!/set_value|set_datetime|input_number\.set|input_datetime\.set/.test(code), f + " names no helper write service");
+    // The one exception is the Gentle charging block's closed list of four settings writes (gentleAuto.ts); test/planGentle.test.ts pins what it may name.
+    if (f !== "gentleAuto.ts") assert.ok(!/set_value|set_datetime|input_number\.set|input_datetime\.set/.test(code), f + " names no helper write service");
     assert.ok(!/\bDate\b/.test(code) || ["clock.ts", "view.ts"].includes(f), f + " reads no clock");
   }
   assert.deepEqual([...new Set([...plain("planActions.ts").matchAll(/service: "([a-z_]+)"/g)].map((m) => m[1]))], ["turn_on"], "the one service the plan section names");

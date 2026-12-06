@@ -100,13 +100,23 @@ IL_RESULT = "WRITE ENABLE TURNED OFF - an override (Skip tonight / Hold battery 
 # ---------------------------------------------------------------------------------------------------------------------------------------
 def prepare(pkg: dict):
     """(package without binary_sensor templates and time_pattern triggers, the binary_sensor items, [(event type, pattern)],
-    {(automation id, trigger id): [old states]} for every state trigger with from:, {(automation id, trigger id): seconds} for every one with for:)."""
+    {(automation id, trigger id): [old states]} for every state trigger with from:, {(automation id, trigger id): seconds} for every one with for:,
+    the input_select helpers, the template sensors that read their own previous state (`this`)). The statistics-platform `sensor:` list is dropped: the
+    suites set the peak sensor's state themselves."""
     pkg = copy.deepcopy(pkg)
     bins = []
     blocks = []
+    selects = pkg.pop("input_select", None) or {}
+    pkg.pop("sensor", None)
+    thissens = []
     for blk in pkg.get("template") or []:
         if "binary_sensor" in blk:
             bins.extend(blk.pop("binary_sensor"))
+        if "sensor" in blk:
+            keep = []
+            for it in blk["sensor"]:
+                (thissens if "this." in it.get("state", "") else keep).append(it)
+            blk["sensor"] = keep
         if blk:
             blocks.append(blk)
     pkg["template"] = blocks
@@ -125,7 +135,7 @@ def prepare(pkg: dict):
             if tr["trigger"] == "state" and "for" in tr:
                 h, m, s = (float(x) for x in str(tr["for"]).split(":"))
                 fors[(a["id"], tr.get("id", str(i)))] = h * 3600 + m * 60 + s
-    return pkg, bins, tps, froms, fors
+    return pkg, bins, tps, froms, fors, selects, thissens
 
 
 def pattern_matches(spec: dict, minute: int) -> bool:
@@ -157,9 +167,12 @@ class Env:
     on...) BEFORE any trigger is armed, so no change of it is ever seen by a trigger, then the start triggers fire."""
 
     def __init__(self, text: str = TEXT, start: str = "2026-12-05 01:00:00", arm: bool = True, ack: bool = True, tou: bool = True,
-                 boot: bool = False, pre=None):
+                 boot: bool = False, pre=None, auto: bool = False):
         pkg = yaml.safe_load(text)
-        sim, self.bins, self.tps, froms, fors = prepare(pkg)
+        sim, self.bins, self.tps, froms, fors, selects, self.thissens = prepare(pkg)
+        # auto=True: the template sensors that read their own previous state (the automatic request) are evaluated into the state machine on every
+        # state change and minute (the interpreter renders a sensor on read and has no `this`); the older suites leave it off (they are in Manual mode).
+        self.auto = auto
         self.pw = P.PlanWorld(start, [sim])
         self.w = self.pw.w
         self.w.env.globals["states"] = _StatesX(self.w)
@@ -205,6 +218,8 @@ class Env:
             if wf:
                 a.fire = self._for_filter(a.fire, wf)
         self._healthy(tou)
+        for name, cfg in selects.items():
+            w.set(f"input_select.{name}", cfg.get("initial", cfg["options"][0]))
         self.pw.w.set(ARM, "on" if arm else "off")
         self.pw.w.set(ACK, "on" if ack else "off")
         if pre is not None:
@@ -268,6 +283,17 @@ class Env:
                 else:
                     val = "on" if S._truthy(w.render_native(it["state"], {})) else "off"
                 w.set(eid, val)
+            if self.auto:
+                for it in self.thissens:
+                    eid = "sensor." + it["name"].lower().replace(" ", "_")
+                    cur = w.states.get(eid)
+                    this = S._StateObj(cur[0], w.changed_at.get(eid, 0.0), w.updated_at.get(eid)) if cur is not None else None
+                    av = it.get("availability")
+                    if av is not None and not S._truthy(w.render_native(av, {"this": this})):
+                        val = "unavailable"
+                    else:
+                        val = w.render(it["state"], {"this": this}).strip()
+                    w.set(eid, val)
         finally:
             self._busy = False
 
@@ -413,7 +439,7 @@ def static(text: str, raw: bytes) -> None:
         check(f"0 header {must}", must in head)
     # helpers: ranges and defaults
     inum = pkg["input_number"]
-    exp = {"ecco_gentle_request_manual": (60, 185, 5, 120), "ecco_gentle_floor": (60, 185, 5, 120), "ecco_gentle_import_ceiling": (3000, 11000, 100, 11000),
+    exp = {"ecco_gentle_request_manual": (5, 185, 5, 120), "ecco_gentle_floor": (5, 185, 5, 120), "ecco_gentle_import_ceiling": (3000, 11000, 100, 11000),
            "ecco_gentle_aim_buffer": (0, 120, 5, 60), "ecco_gentle_normal_current": (60, 185, 5, 185), "ecco_gentle_manual_target_soc": (0, 100, 1, 0)}
     check("0 helper set", set(inum) == set(exp), str(set(inum) ^ set(exp)))
     for k, (lo, hi, st, ini) in exp.items():
@@ -434,6 +460,9 @@ def static(text: str, raw: bytes) -> None:
         body = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
         if bad == "number.ecco_clock_dongle_gentle":
             check("0 no write to the staged numbers", not re.search(r"action:\s*number\.", body))
+        elif bad == "select.":
+            # the Auto/Manual selector is a helper the OWNER sets (input_select.ecco_gentle_mode); the package never calls a select service of any kind
+            check("0 no select service (the Auto/Manual selector is set by the owner, never by the package)", not re.search(r"action:\s*(?:input_)?select\.", body))
         else:
             check(f"0 no {bad}", bad not in body.replace("END GENTLE CHARGE - RESTORE NOW", "").replace("Force Restore Original", ""))
     check("0 cap", "im > 11000" in text and "max: 11000" in text)
@@ -444,7 +473,7 @@ def static(text: str, raw: bytes) -> None:
     for dom, obj in sorted(set(re.findall(r"\b(?:binary_sensor|sensor|number|switch|button)\.(" + D + r"_[a-z0-9_]+)", text) and
                                [(m.split(".")[0], m.split(".", 1)[1]) for m in re.findall(r"\b((?:binary_sensor|sensor|number|switch|button)\." + D + r"_[a-z0-9_]+)", text)])):
         o = obj[len(D) + 1:]
-        known_other = {"telemetry_online", "configuration_online", "last_configuration_update", "ecco_supervision_heartbeat_age"} | set(OTHER_FLAGS)
+        known_other = {"telemetry_online", "configuration_online", "last_configuration_update", "ecco_supervision_heartbeat_age", "ecco_gentle_stop_state"} | set(OTHER_FLAGS)   # the stop state arrives with the firmware branch
         check(f"0 firmware entity {dom}.{o}", o in fw or o in known_other or (o.startswith("ecco_") and slug(o[5:]) in fw) or o in {slug(x) for x in fw}, o)
     check("0 api action", "gentle_charge_set_plan" in api)
     # ids defined once across the packages
@@ -669,10 +698,10 @@ def inputs(text: str) -> None:
         bad(f"original {val}", "ORIGINAL_INVALID", c230=val)
     for val in ("unknown", "nan", "inf", "59", "401"):
         bad(f"210 {val}", "REG210_INVALID", c210=val)
-    for val in ("unknown", "nan", "inf", "55", "190", "122", "200"):
+    for val in ("unknown", "nan", "inf", "0", "4", "190", "122", "200"):      # the lowest accepted floor is 5 A (vmin); 55 is a valid floor now
         bad(f"floor {val}", "FLOOR_INVALID", floor=val)
     bad("floor above ceiling", "FLOOR_INVALID", floor="170", c210="165")
-    for val in ("unknown", "nan", "inf", "40", "200"):
+    for val in ("unknown", "nan", "inf", "4", "200"):
         bad(f"staged max {val}", "STAGED_LIMITS_UNREADABLE", smax=val)
     bad("staged min unreadable", "STAGED_LIMITS_UNREADABLE", smin="unavailable")
     for val in ("unknown", "nan", "inf", "-1", "190", "121", "122.5"):
@@ -1937,8 +1966,10 @@ MUTANTS = [
     ("M11 nan allowed for 210", "{%- set c_ok = c210 >= 60 and c210 <= 400 -%}", "{%- set c_ok = not (c210 < 60 or c210 > 400) -%}"),
     ("M12 floor above ceiling allowed", "and ((fl | int) % 5) == 0 and fl <= ceil_a -%}", "and ((fl | int) % 5) == 0 -%}"),
     ("M13 staged limits ignored", "{%- set lo = [fl, smin] | max -%}", "{%- set lo = fl -%}"),
-    ("M14 manual fallback always", "{%- if ns.n == 1 -%}", "{%- if ns.n == 1 and mt <= 0 -%}"),
-    ("M15 grid slot not required", "and tc[i] == 'Grid' -%}", "-%}"),
+    # M14, M15 and M40 name a line that the automatic kernel (sensor.ecco_gentle_auto_inputs) repeats on purpose (it cannot read the plan inputs: they read the request, which is a loop;
+    # test_ecco_gentle_auto_controller.py pins that both derive the same window). The plan inputs come first in the file, so the marker "first" mutates that occurrence only.
+    ("M14 manual fallback always", "{%- if ns.n == 1 -%}", "{%- if ns.n == 1 and mt <= 0 -%}", "first"),
+    ("M15 grid slot not required", "and tc[i] == 'Grid' -%}", "-%}", "first"),
     ("M16 start does not check the arm", "{%- if not is_state('input_boolean.ecco_gentle_arm', 'on') -%}ARM_OFF", "{%- if false -%}ARM_OFF"),
     ("M17 start ignores the acknowledgement", "{%- elif not is_state('input_boolean.ecco_gentle_legacy_writer_ack', 'on') -%}", "{%- elif false -%}"),
     ("M18 heartbeat range open", "{%- elif not (hb_age >= 0 and hb_age <= 60) -%}", "{%- elif hb_age > 60 -%}"),
@@ -1972,7 +2003,7 @@ MUTANTS = [
     ("M36 arm never expires", "> 50400", "> 5040000"),
     ("M37 error not contained", "                continue_on_error: true\n                data:\n                  target_soc", "                data:\n                  target_soc"),
     ("M38 invalid inputs still sent", "value_template: \"{{ plan_ok and seq > 0 }}\"", "value_template: \"{{ seq > 0 }}\""),
-    ("M40 window end buffer ignored", "{%- set aim = end_ts - (bf * 60) -%}", "{%- set aim = end_ts -%}"),
+    ("M40 window end buffer ignored", "{%- set aim = end_ts - (bf * 60) -%}", "{%- set aim = end_ts -%}", "first"),
     # fixer round 1 (reviewer findings): staging clearing, the lease end through unavailable, the acceptance window, the unreadable-inputs refusal
     ("M41 staging alert ignores 6 of 6 (stuck on after the owner's Load All)", " and '; 6 of 6 slots in staging' not in states('sensor.ecco_clock_dongle_tou_staging_auto_load')", ""),
     ("M42 lease end only from on (misses unavailable -> off)", '        to: "off"\n        id: active_off', '        from: "on"\n        to: "off"\n        id: active_off'),
@@ -2146,14 +2177,16 @@ def mutants() -> None:
     survivors = []
     problems = []
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""      # a dev filter: the mutants whose name starts with this
-    for name, old, new in MUTANTS:
+    for entry in MUTANTS:
+        name, old, new = entry[:3]
+        first = len(entry) > 3 and entry[3] == "first"        # the pattern is repeated once by the automatic kernel: mutate the first occurrence (the plan inputs) only
         if only and not name.startswith(only):
             continue
         n = TEXT.count(old)
-        if n != 1:
+        if n != (2 if first else 1):
             problems.append(f"FAIL mutant {name}: pattern occurs {n} times")
             continue
-        mtext = TEXT.replace(old, new)
+        mtext = TEXT.replace(old, new, 1) if first else TEXT.replace(old, new)
         try:
             fails = battery(mtext, mtext.encode(), with_static=True, stop_early=True)
         except Exception as exc:  # noqa: BLE001 - an error is a kill (the mutant broke the package)

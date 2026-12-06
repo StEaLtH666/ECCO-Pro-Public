@@ -230,16 +230,19 @@ test("static: only controls.ts has click handlers; they call the callback with a
   assert.equal([...ctl.matchAll(/<button/g)].length, 2);
   for (const bad of [/callService/, /\bhass\b/, /\bDate\b/, /localStorage/, /sessionStorage/, /\bfetch\s*\(/, /\bdocument\s*[.[]/, /\bwindow\s*[.[]/, /innerHTML/, /unsafeHTML/, /\bsetInterval\b/, /\bsetTimeout\b/, /\bMath\.random\b/, /\basync\b|\bawait\b|\bPromise\b/]) assert.ok(!bad.test(ctl), "controls.ts must not contain " + bad);
   assert.ok(!/"(?:button|switch|number|select|script|input_[a-z]+|esphome)\./.test(code("plan/controls.ts")), "controls.ts names no entity or service");
-  for (const f of ["plan/view.ts", "plan/present.ts", "plan/adapter.ts", "plan/helpers.ts", "plan/controlsModel.ts", "plan/planActions.ts", "plan/clock.ts"]) {
+  // The Gentle charging block (its own tests: planGentle.test.ts) is the one other file with handlers, and it is a different kind: four settings helper writes.
+  assert.deepEqual(readdirSync(join(root, "src", "plan")).filter((f) => /@click|@change/.test(noStrings("plan/" + f))).sort(), ["controls.ts", "gentleControls.ts"], "only the two view files bind events");
+  for (const f of ["plan/view.ts", "plan/present.ts", "plan/adapter.ts", "plan/helpers.ts", "plan/controlsModel.ts", "plan/planActions.ts", "plan/clock.ts", "plan/gentleAuto.ts"]) {
     for (const bad of [/@click/, /@change/, /@input/, /<button/, /<input/, /callService/, /innerHTML/, /unsafeHTML/, /\bsetInterval\b/, /\bsetTimeout\b/]) assert.ok(!bad.test(noStrings(f)), f + " must not contain " + bad);
   }
 });
 
 test("static: the pure plan modules import only each other and the plan core; the clock is asked in one place", () => {
   const importsOf = (f: string): string[] => [...new Set([...code(f).matchAll(/^import[^;]*?from\s+"([^"]+)";/gms)].map((m) => m[1] as string))].sort();
-  assert.deepEqual(importsOf("plan/planActions.ts"), ["../../../ecco-plan-core/src/index.ts"]);
+  assert.deepEqual(importsOf("plan/planActions.ts"), ["../../../ecco-plan-core/src/index.ts", "./gentleAuto.ts"]);
+  assert.deepEqual(importsOf("plan/gentleAuto.ts"), [], "the Gentle list and model import nothing");
   assert.deepEqual(importsOf("plan/controlsModel.ts"), ["../../../ecco-plan-core/src/index.ts", "./adapter.ts", "./helpers.ts", "./planActions.ts", "./present.ts"]);
-  assert.deepEqual(importsOf("plan/controls.ts"), ["./clock.ts", "./controlsModel.ts", "./planActions.ts", "./view.ts", "lit"]);
+  assert.deepEqual(importsOf("plan/controls.ts"), ["./clock.ts", "./controlsModel.ts", "./gentleAuto.ts", "./gentleControls.ts", "./planActions.ts", "./view.ts", "lit"]);
   assert.deepEqual(importsOf("plan/clock.ts"), ["../../../ecco-plan-core/src/index.ts"]);
   for (const f of ["plan/planActions.ts", "plan/controlsModel.ts"]) for (const bad of [/\bDate\b/, /\bhass\b/, /\bdocument\b/, /\bwindow\b/, /\bfetch\b/, /localStorage/, /from "lit/]) assert.ok(!bad.test(noStrings(f)), f + " must not contain " + bad);
   const dateFiles = readdirSync(join(root, "src", "plan")).sort().filter((f) => /\bDate\b/.test(noStrings("plan/" + f)));
