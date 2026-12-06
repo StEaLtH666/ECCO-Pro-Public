@@ -25,9 +25,11 @@
 //     power cut can only leave 230 at O, V, P or Q (classify_restore()).
 //   * The restore is ONE exact write of O. The owner's END is never gated. An AUTOMATIC end restores only when
 //     the import after the step stays within the ceiling, otherwise it HOLDS the lowered value; a hold always
-//     ends at slot end + 10 minutes at the latest (bound_reached(), restore_gate()): by the trusted clock, and while the
-//     clock is untrusted by the lease's own uptime bound, lease_bound_s() = end - start counted from START. The one case no
-//     clock can bound is a reboot with an open lease and no clock: it ends kBootClockGraceS after boot.
+//     ends at slot end + 10 minutes at the latest (slot_end_reached(), restore_gate()): by the trusted clock, and while the
+//     clock is untrusted by the lease's own uptime bound, lease_bound_s() = end - start counted from START. The slot end is the
+//     ONLY ungated automatic release. A lease found open at boot has no START reading: while the clock is untrusted nothing bounds it
+//     (lease_bound_s() = kNever) and, like the kMaxLeaseS uptime cap, it ends only through the import test (HOLD while the grid CT is
+//     missing or stale, retried every tick) or the owner's END (Phase 2 fix A, G14: no uptime path restores into an unmeasured import).
 //   * Import above the ceiling is answered by a forced DECREASE sized to the excess (import_protect()), at the first tick that detects it, in
 //     every state that holds a value, from dongle-local data; never by restoring. The enforced import limit and its upgrade path: see kImportCeilingMaxW.
 
@@ -59,7 +61,6 @@ constexpr uint32_t kHoldGraceS = 600;        // slot end + 10 minutes = the end 
 constexpr uint32_t kWindowTolS = 120;        // a later plan's window end may differ from the latched one by this
 constexpr uint32_t kMaxWindowAheadS = 20400; // a plan's window end is at most 5 h 40 min ahead
 constexpr uint32_t kMaxLeaseS = 21000;       // outer cap of any lease bound: kMaxWindowAheadS + kHoldGraceS
-constexpr uint32_t kBootClockGraceS = 300;   // a lease found open at boot with no trusted clock: restore this long after boot (Free Power's 300 s invalid-clock grace)
 // ---- THE ENFORCED IMPORT LIMIT AND ITS UPGRADE PATH (owner decision 2 Dec 2026) -------------------------------------------------
 // 11,000 W is the ENFORCED grid-import limit for the initial Gentle commissioning. It is temporary, not the long-term target.
 //   * A plan's import ceiling above kImportCeilingMaxW is REFUSED by plan_check() (R_PLAN_BAD_IMPORT), never clamped; 0 means the default.
@@ -145,6 +146,7 @@ enum Reason : uint8_t {
   R_IMPORT_STEPDOWN = 30,
   R_IMPORT_AT_FLOOR = 31,
   R_FORCED_TARGET = 32,
+  R_RAISE_AFTER_FORCED_CAP = 35,   // Phase 2 fix C: the forced-decrease budget is spent: no increase (ordinary or planner) is accepted any more
   R_START_NOT_ARMED = 40,
   R_START_OTHER_LEASE = 41,
   R_START_RESTORE_OWED = 42,
@@ -210,6 +212,7 @@ constexpr const char *reason_name(uint8_t code) {
     case R_IMPORT_STEPDOWN: return "IMPORT_STEPDOWN";
     case R_IMPORT_AT_FLOOR: return "IMPORT_AT_FLOOR";
     case R_FORCED_TARGET: return "FORCED_TARGET";
+    case R_RAISE_AFTER_FORCED_CAP: return "RAISE_AFTER_FORCED_CAP";
     case R_START_NOT_ARMED: return "START_NOT_ARMED";
     case R_START_OTHER_LEASE: return "START_OTHER_LEASE";
     case R_START_RESTORE_OWED: return "START_RESTORE_OWED";
@@ -271,6 +274,11 @@ constexpr int32_t charger_ac_w(uint16_t a) { return (int32_t) (((uint32_t) a * (
 constexpr uint16_t effective_floor(uint16_t staged_a, uint16_t plan_floor_a) {
   return imax16(kHardFloorA, imax16(staged_a == 0 ? kFloorDefaultA : staged_a, plan_floor_a));
 }
+
+// The floor of the PROTECTIVE (reactive) path (Phase 2 fix B, G6): the dongle's own default floor, raised only by the dongle's own staged
+// minimum. The plan's floor (a Home Assistant helper that a restart returns to its default) is an ORDINARY-operation limit and never
+// limits what protects the system from an import above the ceiling.
+constexpr uint16_t protective_floor(uint16_t staged_a) { return imax16(kFloorDefaultA, staged_a); }
 
 // min(maximum, O, 210 read fresh, the plan's ceiling), rounded DOWN to a multiple of 5 A, never above 185 A.
 // An original that is not a valid 120..185 A value (start_check() never lets one through) leaves NO ceiling (0).
@@ -670,11 +678,14 @@ struct RequestOut {
 
 // The first failing rule wins (the order is part of the contract). PLAN source: lease ACTIVE, bus, time, telemetry, register 210,
 // plan age and sequence, multiple of 5, ceiling vs floor, floor, ceiling (min of the staged maximum, O, 210 and the plan's ceiling),
-// no-change, forced-must-reduce and forced-target (the ceiling), settle (forced) or dwell (ordinary), budget, slew, last hour, taper;
-// a plan change is FORCED only by a 210 fall below V. IMPORT source (the dongle's own protective answer, sized by import_protect()):
-// lease ACTIVE, HOLDING or RESTORING (held), bus, multiple of 5, floor, a strict reduction, the cap of forced decreases. It needs no clock,
-// no SOC, no register 210 and no plan (it must keep working from dongle-local data), and the settle is judged by import_protect() with the
-// expected drop of the write still settling. Any other source is refused.
+// no-change, forced-must-reduce and forced-target (the ceiling), settle (forced), the reserved last forced write, the cap of forced decreases,
+// then for an ordinary change: no increase once the forced budget is spent (R_RAISE_AFTER_FORCED_CAP), dwell, budget, slew, last hour, taper;
+// a plan change is FORCED only by a 210 fall below V, and it can use at most kMaxForcedDecreases - 1 of the forced writes (the last one is
+// reserved for the protective answer). IMPORT source (the dongle's own protective answer, sized by import_protect()):
+// lease ACTIVE, HOLDING or RESTORING (held), bus, multiple of 5, the PROTECTIVE floor (protective_floor(): never the plan's floor), a strict
+// reduction, the cap of forced decreases, and the LAST permitted forced decrease goes straight to the protective floor (R_FORCED_TARGET
+// otherwise). It needs no clock, no SOC, no register 210 and no plan (it must keep working from dongle-local data), and the settle is judged
+// by import_protect() with the expected drop of the write still settling. Any other source is refused.
 constexpr RequestOut check_request(const RequestIn &r) {
   RequestOut o{};
   if (r.src != SRC_PLAN && r.src != SRC_IMPORT) return o;
@@ -682,9 +693,11 @@ constexpr RequestOut check_request(const RequestIn &r) {
   if (!r.bus_ok) { o.reason = R_BUS_BUSY; return o; }
   if (r.src == SRC_IMPORT) {
     if (r.request_a % kStepA) { o.reason = R_NOT_MULTIPLE; return o; }
-    if (r.request_a < effective_floor(r.floor_a, r.plan_floor_a)) { o.reason = R_BELOW_FLOOR; return o; }
+    const uint16_t pf = protective_floor(r.floor_a);
+    if (r.request_a < pf) { o.reason = R_BELOW_FLOOR; return o; }
     if (r.request_a >= r.v_a) { o.reason = R_NOT_REDUCTION; return o; }
     if (r.forced_writes > kMaxForcedDecreases - 1) { o.reason = R_FORCED_CAP; return o; }
+    if (r.forced_writes == kMaxForcedDecreases - 1 && r.request_a != pf) { o.reason = R_FORCED_TARGET; return o; }
     o.reason = R_ACCEPT; o.forced = true; return o;
   }
   if (!r.time_trusted) { o.reason = R_TIME_UNTRUSTED; return o; }
@@ -708,11 +721,14 @@ constexpr RequestOut check_request(const RequestIn &r) {
     // A forced decrease is exempt from the slew and the dwell, but ONLY for the write it exists for: straight to the ceiling.
     if (r.request_a != hi) { o.reason = R_FORCED_TARGET; return o; }
     if (r.since_last_write_s < kSettleS) { o.reason = R_SETTLING; return o; }
-    if (r.forced_writes >= kMaxForcedDecreases) { o.reason = R_FORCED_CAP; return o; }
+    // the last permitted forced write is reserved for the protective answer, which sends it straight to the floor
+    if (r.forced_writes >= kMaxForcedDecreases - 1) { o.reason = R_FORCED_CAP; return o; }
     o.reason = R_ACCEPT;
     o.forced = true;
     return o;
   }
+  // Once the forced budget is spent nothing may raise the current any more (the protective answer has run out; the value only goes down or is restored).
+  if (r.request_a > r.v_a && r.forced_writes >= kMaxForcedDecreases) { o.reason = R_RAISE_AFTER_FORCED_CAP; return o; }
   if (r.since_last_write_s < kDwellS) { o.reason = R_DWELL; return o; }
   if (r.ordinary_writes >= kMaxOrdinaryChanges) { o.reason = R_CHANGE_BUDGET; return o; }
   const int32_t step = (int32_t) r.request_a - (int32_t) r.v_a;
@@ -812,6 +828,7 @@ struct ImportStep {
 //   settle = while the previous write is still settling (< 90 s) the CT cannot show its effect yet: the excess is corrected by that write's
 //            expected drop (drop_w) and a second decrease needs the corrected import above the ceiling by more than kImportMarginW, so the
 //            response is neither doubled nor late; after the settle the measured excess is used as it is.
+// The last permitted forced decrease (forced_writes == kMaxForcedDecreases - 1) is not sized: it goes straight to the floor (fix C).
 // At the floor, or with the forced budget spent: nothing can be written; the reason says which, and the caller raises the condition.
 constexpr ImportStep import_protect(bool ct_ok, int32_t mean_w, int32_t latest_w, uint32_t ceiling_w, uint16_t v_a, uint16_t floor_a,
                                     uint8_t forced_writes, uint32_t since_write_s, int32_t drop_w) {
@@ -825,7 +842,8 @@ constexpr ImportStep import_protect(bool ct_ok, int32_t mean_w, int32_t latest_w
   if (e <= c + (settling ? kImportMarginW : 0)) return s;
   if (v_a < floor_a + kStepA) { s.reason = R_IMPORT_AT_FLOOR; return s; }
   if (forced_writes >= kMaxForcedDecreases) { s.reason = R_FORCED_CAP; return s; }
-  s.request_a = decrease_target((int32_t) (e - c), v_a, floor_a);
+  // the LAST permitted forced decrease goes straight to the floor: a budget that ends above the floor would leave an unmanaged value
+  s.request_a = forced_writes == kMaxForcedDecreases - 1 ? floor_a : decrease_target((int32_t) (e - c), v_a, floor_a);
   s.reason = R_IMPORT_STEPDOWN;
   return s;
 }
@@ -846,20 +864,26 @@ constexpr bool restore_import_ok(bool ct_ok, int32_t mean_w, uint32_t ceiling_w,
 //   * A lease STARTED in this boot read a trusted clock at START (start_epoch): the bound is end_epoch - start_epoch, so the
 //     uptime clock ends it at the same slot end + 10 minutes the trusted clock would, whatever happens to NTP afterwards.
 //   * A lease FOUND OPEN at boot (start_epoch 0: the START reading died with the RAM) can be bounded by the clock only once the
-//     clock is trusted again; while it is not, the restriction ends kBootClockGraceS after boot.
+//     clock is trusted again; while it is not, NOTHING bounds it by uptime (kNever): it ends through the import test or the owner's END
+//     (the former 300 s boot grace restored without any measurement and is gone).
 // An end at or before the start (never produced by a valid START) gives 0: restore at once. Never more than kMaxLeaseS.
 constexpr uint32_t lease_bound_s(uint32_t start_epoch, uint32_t end_epoch) {
-  if (start_epoch == 0u) return kBootClockGraceS;
+  if (start_epoch == 0u) return kNever;
   if (end_epoch <= start_epoch) return 0u;
   const uint32_t d = end_epoch - start_epoch;
   return d < kMaxLeaseS ? d : kMaxLeaseS;
 }
 
-// The lease's own absolute timer and the end of every hold: slot end + 10 minutes by the trusted clock; while the clock is NOT
-// trusted, the lease's own uptime bound (bound_s from lease_bound_s()); and kMaxLeaseS of uptime as the outer cap whatever the
-// clock claims.
+// The slot end: slot end + 10 minutes by the trusted clock; while the clock is NOT trusted, the lease's own uptime bound (bound_s from
+// lease_bound_s()). This is the ONLY release that restore_gate() does not test against the import.
+constexpr bool slot_end_reached(bool time_trusted, uint32_t now_epoch, uint32_t end_epoch, uint32_t lease_age_s, uint32_t bound_s) {
+  return (time_trusted && now_epoch >= end_epoch) || (!time_trusted && lease_age_s >= bound_s);
+}
+
+// The lease's own timer (the cause of an automatic end): the slot end, and kMaxLeaseS of uptime as the outer cap whatever the clock claims.
+// The cap only STARTS the end: like every automatic end except the slot end it then passes the import test (restore_gate()).
 constexpr bool bound_reached(bool time_trusted, uint32_t now_epoch, uint32_t end_epoch, uint32_t lease_age_s, uint32_t bound_s) {
-  return (time_trusted && now_epoch >= end_epoch) || lease_age_s >= kMaxLeaseS || (!time_trusted && lease_age_s >= bound_s);
+  return slot_end_reached(time_trusted, now_epoch, end_epoch, lease_age_s, bound_s) || lease_age_s >= kMaxLeaseS;
 }
 
 enum GateAction : uint8_t { G_RESTORE = 0, G_HOLD = 1 };
@@ -884,15 +908,15 @@ struct GateOut {
   uint8_t reason = R_HOLD_CT_UNAVAILABLE;
 };
 
-// Owner: now. Otherwise at the FIRST of: the bounded hold end, charging is over, nothing is lowered, the import
-// test passes. Else HOLD. The bound makes a restriction impossible beyond slot end + 10 minutes.
+// Owner: now. Otherwise at the FIRST of: the slot end (slot_end_reached(): the one ungated release), charging is over, nothing is lowered,
+// the import test passes. Else HOLD (the missing or stale measurement, a missing clock and the uptime cap all hold; retried every tick).
 // The import test judges the SAME estimate the protective answer uses (import_protect): the larger of the 30 s mean and the latest sample. The
 // mean lags a sudden step by half, so a restore that the mean alone allows could raise a step the latest sample already shows (Phase 2 step A
 // review: an automatic end on the tick of a +8 kW step restored into it); a restore is never asked for while the latest sample says no.
 constexpr GateOut restore_gate(const GateIn &g) {
   GateOut o{};
   if (g.owner) { o.action = G_RESTORE; o.reason = R_RESTORE_OWNER; return o; }
-  if (bound_reached(g.time_trusted, g.now_epoch, g.end_epoch, g.lease_age_s, g.bound_s)) { o.action = G_RESTORE; o.reason = R_RESTORE_HOLD_BOUND; return o; }
+  if (slot_end_reached(g.time_trusted, g.now_epoch, g.end_epoch, g.lease_age_s, g.bound_s)) { o.action = G_RESTORE; o.reason = R_RESTORE_HOLD_BOUND; return o; }
   if (g.charging_over) { o.action = G_RESTORE; o.reason = R_RESTORE_CHARGING_OVER; return o; }
   if (g.orig_a != 0 && g.in_force_a >= g.orig_a) { o.action = G_RESTORE; o.reason = R_RESTORE_NO_RISE; return o; }
   const int32_t est_w = g.grid_latest_w > g.grid_mean_w ? g.grid_latest_w : g.grid_mean_w;
@@ -1081,12 +1105,15 @@ static_assert(tick_decide([] { TickIn t = golden_tick(); t.target_reached = true
                   tick_decide([] { TickIn t = golden_tick(); t.target_reached = true; t.grid_mean_w = 9000; t.grid_latest_w = 9000; return t; }()).action == A_RESTORE,
               "golden: an automatic end on the tick of a sudden import step holds (the latest sample is judged too), the same end without the step restores");
 static_assert(charger_ac_w(185) == 8985 && charger_ac_w(120) == 5828, "golden: charger power scale");
-static_assert(lease_bound_s(1000u, 8800u) == 7800u && lease_bound_s(0u, 8800u) == kBootClockGraceS && lease_bound_s(9000u, 8800u) == 0u &&
+static_assert(lease_bound_s(1000u, 8800u) == 7800u && lease_bound_s(0u, 8800u) == kNever && lease_bound_s(9000u, 8800u) == 0u &&
                   lease_bound_s(1u, 0xFFFFFFFFu) == kMaxLeaseS,
-              "golden: the lease bound is end - start (slot end + 10 min), the boot grace without a start reading, 0 for an end in the past, capped");
+              "golden: the lease bound is end - start (slot end + 10 min), none (kNever) without a start reading, 0 for an end in the past, capped");
 static_assert(!bound_reached(false, 0u, 1u, 7799u, 7800u) && bound_reached(false, 0u, 1u, 7800u, 7800u) &&
                   !bound_reached(true, 5u, 9u, 7800u, 7800u) && bound_reached(true, 9u, 9u, 0u, 7800u),
               "golden: untrusted -> the uptime bound; trusted -> the clock only (below the outer cap)");
+static_assert(!slot_end_reached(false, 0u, 1u, kMaxLeaseS, kNever) && bound_reached(false, 0u, 1u, kMaxLeaseS, kNever) &&
+                  slot_end_reached(false, 0u, 1u, 7800u, 7800u) && slot_end_reached(true, 9u, 9u, 0u, kNever),
+              "golden: the outer uptime cap starts an end but is not a slot end (it is gated); a found-open lease has no uptime slot end");
 static_assert(decrease_target(500, 185, 120) == 145 && decrease_target(500, 150, 120) == 135 && decrease_target(3000, 185, 120) == 120 &&
                   decrease_target(1, 125, 120) == 120 && decrease_target(0, 185, 120) == 0 && decrease_target(900, 120, 120) == 0,
               "golden: the protective target is sized to the excess from min(V, knee), a 5 A multiple, never below the floor");
@@ -1095,6 +1122,13 @@ static_assert(import_protect(true, 12000, 12000, 11000, 185, 120, 0, kNever, 0).
                   import_protect(true, 10900, 11600, 11000, 185, 120, 0, kNever, 0).request_a != 0 &&
                   import_protect(true, 10900, 11500, 11000, 185, 120, 0, kNever, 0).request_a == 0,
               "golden: a mean breach and a spike (latest above the ceiling by more than 500 W) are answered at once; 500 W exactly is not");
+static_assert(import_protect(true, 12000, 12000, 11000, 185, 120, 1, kNever, 0).request_a == 135 &&
+                  import_protect(true, 12000, 12000, 11000, 185, 120, 2, kNever, 0).request_a == 120 &&
+                  import_protect(true, 11200, 11200, 11000, 185, 120, 2, kNever, 0).request_a == 120 &&
+                  import_protect(true, 12000, 12000, 11000, 185, 120, 3, kNever, 0).reason == R_FORCED_CAP,
+              "golden: the last permitted forced decrease goes straight to the floor, whatever the excess; the next breach reports the spent budget");
+static_assert(protective_floor(0) == 120 && protective_floor(60) == 120 && protective_floor(150) == 150,
+              "golden: the protective floor is the default floor raised only by the dongle's staged minimum");
 // ---- end golden static_asserts ----
 
 // ---------------------------------------------------------------------------------------------------------

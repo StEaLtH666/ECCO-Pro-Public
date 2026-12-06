@@ -22616,7 +22616,9 @@ script:
                             e0.q = id(gentle_q_a);
                             ecco_gentle::Evidence e = ecco_gentle::ev_after_verify(e0);
                             id(gentle_v_a) = e.v;
-                            id(gentle_changes)++;
+                            // the record keeps at most kMaxChanges (11): the RAM budgets restart at a reboot while `changes` is loaded from the record, so the count
+                            // saturates instead of making the record undecodable (an image that rejects more than 11 changes would block the restore after a reboot)
+                            if (id(gentle_changes) < ecco_gentle::kMaxChanges) id(gentle_changes)++;
                             id(gentle_writes_total)++;
                             if (id(gentle_pending_forced)) id(gentle_forced_writes)++; else id(gentle_ordinary_writes)++;
                             id(gentle_last_write_ms) = millis();
@@ -22628,9 +22630,12 @@ script:
                               snprintf(msg, sizeof(msg), "%s; holding %u A", ecco_gentle::kStatusActive, (unsigned) id(gentle_v_a));
                               id(gentle_charge_status).publish_state(msg);
                             }
-                            char d[120];
-                            snprintf(d, sizeof(d), "register 230 set to %u A (was %u A, %s), verified by exact reread", (unsigned) id(gentle_v_a), (unsigned) before, id(gentle_pending_forced) ? "forced decrease" : "ordinary change");
-                            id(gentle_charge_note).execute((int) (src == ecco_gentle::SRC_IMPORT ? ecco_gentle::R_IMPORT_STEPDOWN : ecco_gentle::R_ACCEPT), std::string(d));
+                            // the LAST permitted forced decrease (it went straight to the floor): the budget is spent, the value only goes down or is restored from here on
+                            bool budget_spent = src == ecco_gentle::SRC_IMPORT && id(gentle_forced_writes) >= ecco_gentle::kMaxForcedDecreases;
+                            char d[140];
+                            snprintf(d, sizeof(d), "register 230 set to %u A (was %u A, %s), verified by exact reread", (unsigned) id(gentle_v_a), (unsigned) before,
+                                     budget_spent ? "last forced decrease: budget spent, no raise follows" : id(gentle_pending_forced) ? "forced decrease" : "ordinary change");
+                            id(gentle_charge_note).execute((int) (budget_spent ? ecco_gentle::R_FORCED_CAP : src == ecco_gentle::SRC_IMPORT ? ecco_gentle::R_IMPORT_STEPDOWN : ecco_gentle::R_ACCEPT), std::string(d));
                       else:
                         - lambda: |-
                             id(gentle_operation_in_progress) = false;
@@ -22716,7 +22721,9 @@ script:
               id(gentle_low_frames)++;
             }
           }
-          bool charging_over = id(gentle_seen_charging) && id(gentle_low_frames) >= 3;
+          // (Phase 2 fix A: a measured end of charging counts only while the battery frames are still fresh; a stale count never releases a lowered value)
+          bool charging_over = id(gentle_seen_charging) && id(gentle_low_frames) >= 3 &&
+                               ecco_gentle::fresh(ms, id(dump_bp_last_ms), ecco_gentle::kTelemetryMaxAgeMs);
           bool soc_ok = ecco_gentle::fresh(ms, id(dump_soc_last_update_ms), ecco_gentle::kTelemetryMaxAgeMs) &&
                         id(ecco_battery_soc).has_state() && !std::isnan(id(ecco_battery_soc).state);
           bool tele_ok = soc_ok && ecco_gentle::fresh(ms, id(dump_grid_last_update_ms), ecco_gentle::kTelemetryMaxAgeMs) &&
@@ -22775,7 +22782,9 @@ script:
               // without a CT), a lowered value stays lowered, the hold still ends at the first of slot end + 10 minutes or the lease timer.
               if (t.lease_age_s >= 90u) alert = ecco_gentle::R_CT_BLIND;
             } else {
-              uint16_t floor_eff = ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor));
+              // Phase 2 fix B: the protective answer never obeys the plan's floor (a Home Assistant helper that a restart returns to its default): its floor
+              // is the dongle's default raised only by the dongle's own staged minimum
+              uint16_t floor_eff = ecco_gentle::protective_floor(id(gentle_floor_a));
               uint32_t since_write_s = id(gentle_last_write_ms) == 0 ? ecco_gentle::kNever : (uint32_t) (ms - id(gentle_last_write_ms)) / 1000u;
               ecco_gentle::ImportStep st = ecco_gentle::import_protect(ct_ok, mean_w, latest_w, id(gentle_import_ceiling_w), in_force, floor_eff,
                                                                        id(gentle_forced_writes), since_write_s, id(gentle_last_drop_w));
@@ -22783,10 +22792,12 @@ script:
               bool clean = id(gentle_q_a) == 0 && id(gentle_p_a) == id(gentle_v_a);
               // An attempt of ours that did not complete (P below V: its write may have landed, its answer was lost) is finished first with the SAME value:
               // the ownership read then finds V or P, never a foreign value. Bounded; then the common end path takes over. Only while the apply can ACCEPT
-              // it: with the forced budget spent (R_FORCED_CAP), or a value now below the floor (a later plan raised it: R_BELOW_FLOOR), it would be refused at
-              // every tick and nothing would be raised, so those cases fall to the alert branch below (a breach that cannot be answered is surfaced, never silent).
+              // it: with the forced budget spent (R_FORCED_CAP), a value below the protective floor, or the LAST permitted forced decrease with an unfinished value
+              // that is not the floor (R_FORCED_TARGET: the last forced write goes straight to the floor), it would be refused at every tick and nothing would be
+              // raised, so those cases fall to the alert branch below (a breach that cannot be answered is surfaced, never silent).
               bool retry = id(gentle_q_a) == 0 && id(gentle_p_a) < id(gentle_v_a) && id(gentle_protect_fail_count) < ecco_gentle::kProtectRetryMax &&
                            id(gentle_forced_writes) < ecco_gentle::kMaxForcedDecreases && id(gentle_p_a) >= floor_eff &&
+                           (id(gentle_forced_writes) + 1 < ecco_gentle::kMaxForcedDecreases || id(gentle_p_a) == floor_eff) &&
                            (id(gentle_protect_fail_count) > 0 || breach);
               if (retry) {
                 protect_a = id(gentle_p_a);

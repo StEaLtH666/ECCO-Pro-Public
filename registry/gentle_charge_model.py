@@ -36,7 +36,6 @@ kHoldGraceS = 600
 kWindowTolS = 120
 kMaxWindowAheadS = 20400
 kMaxLeaseS = 21000
-kBootClockGraceS = 300
 kImportCeilingDefaultW = 11000
 kImportCeilingMinW = 3000
 kImportCeilingMaxW = 11000   # THE ENFORCED LIMIT (owner, 2 Dec 2026); upgrade path in the header and docs/dev/gentle-charge-import-limit.md
@@ -106,6 +105,7 @@ R_FOREIGN = 29
 R_IMPORT_STEPDOWN = 30
 R_IMPORT_AT_FLOOR = 31
 R_FORCED_TARGET = 32
+R_RAISE_AFTER_FORCED_CAP = 35
 R_START_NOT_ARMED = 40
 R_START_OTHER_LEASE = 41
 R_START_RESTORE_OWED = 42
@@ -150,7 +150,7 @@ _REASON_NAMES = {
     R_NOT_REDUCTION: "NOT_REDUCTION", R_SETTLING: "SETTLING", R_DWELL: "DWELL", R_CHANGE_BUDGET: "CHANGE_BUDGET",
     R_FORCED_CAP: "FORCED_CAP", R_SLEW: "SLEW", R_LAST_HOUR: "LAST_HOUR", R_TAPER: "TAPER", R_FOREIGN: "FOREIGN",
     R_IMPORT_STEPDOWN: "IMPORT_STEPDOWN", R_IMPORT_AT_FLOOR: "IMPORT_AT_FLOOR",
-    R_FORCED_TARGET: "FORCED_TARGET",
+    R_FORCED_TARGET: "FORCED_TARGET", R_RAISE_AFTER_FORCED_CAP: "RAISE_AFTER_FORCED_CAP",
     R_START_NOT_ARMED: "START_NOT_ARMED", R_START_OTHER_LEASE: "START_OTHER_LEASE",
     R_START_RESTORE_OWED: "START_RESTORE_OWED", R_START_TIME_UNTRUSTED: "START_TIME_UNTRUSTED",
     R_START_TELEMETRY_STALE: "START_TELEMETRY_STALE", R_START_GRID_LOST: "START_GRID_LOST",
@@ -457,6 +457,10 @@ def effective_floor(staged_a, plan_floor_a):
     return imax16(kHardFloorA, imax16(kFloorDefaultA if staged_a == 0 else staged_a, plan_floor_a))
 
 
+def protective_floor(staged_a):
+    return imax16(kFloorDefaultA, staged_a)
+
+
 def effective_ceiling(max_a, orig_a, reg210_a, plan_ceiling_a):
     if not valid_amps(orig_a, kOriginalMinA, kOriginalMaxA):
         return 0
@@ -714,14 +718,18 @@ def check_request(r):
         if r.request_a % kStepA != 0:
             o.reason = R_NOT_MULTIPLE
             return o
-        if r.request_a < effective_floor(r.floor_a, r.plan_floor_a):
+        pf = protective_floor(r.floor_a)
+        if r.request_a < pf:
             o.reason = R_BELOW_FLOOR
             return o
         if r.request_a >= r.v_a:
             o.reason = R_NOT_REDUCTION
             return o
-        if r.forced_writes >= kMaxForcedDecreases:
+        if r.forced_writes > kMaxForcedDecreases - 1:
             o.reason = R_FORCED_CAP
+            return o
+        if r.forced_writes == kMaxForcedDecreases - 1 and r.request_a != pf:
+            o.reason = R_FORCED_TARGET
             return o
         o.reason = R_ACCEPT
         o.forced = True
@@ -767,11 +775,14 @@ def check_request(r):
         if r.since_last_write_s < kSettleS:
             o.reason = R_SETTLING
             return o
-        if r.forced_writes >= kMaxForcedDecreases:
+        if r.forced_writes >= kMaxForcedDecreases - 1:
             o.reason = R_FORCED_CAP
             return o
         o.reason = R_ACCEPT
         o.forced = True
+        return o
+    if r.request_a > r.v_a and r.forced_writes >= kMaxForcedDecreases:
+        o.reason = R_RAISE_AFTER_FORCED_CAP
         return o
     if r.since_last_write_s < kDwellS:
         o.reason = R_DWELL
@@ -877,7 +888,7 @@ def import_protect(ct_ok, mean_w, latest_w, ceiling_w, v_a, floor_a, forced_writ
     if forced_writes >= kMaxForcedDecreases:
         s.reason = R_FORCED_CAP
         return s
-    s.request_a = decrease_target(e - c, v_a, floor_a)
+    s.request_a = floor_a if forced_writes == kMaxForcedDecreases - 1 else decrease_target(e - c, v_a, floor_a)
     s.reason = R_IMPORT_STEPDOWN
     return s
 
@@ -894,15 +905,19 @@ def restore_import_ok(ct_ok, mean_w, ceiling_w, orig_a, in_force_a):
 # ---------------------------------------------------------------------------------------------------------------
 def lease_bound_s(start_epoch, end_epoch):
     if start_epoch == 0:
-        return kBootClockGraceS
+        return kNever
     if end_epoch <= start_epoch:
         return 0
     d = (end_epoch - start_epoch) & M32
     return d if d < kMaxLeaseS else kMaxLeaseS
 
 
+def slot_end_reached(time_trusted, now_epoch, end_epoch, lease_age_s, bound_s):
+    return (time_trusted and now_epoch >= end_epoch) or (not time_trusted and lease_age_s >= bound_s)
+
+
 def bound_reached(time_trusted, now_epoch, end_epoch, lease_age_s, bound_s):
-    return (time_trusted and now_epoch >= end_epoch) or lease_age_s >= kMaxLeaseS or (not time_trusted and lease_age_s >= bound_s)
+    return slot_end_reached(time_trusted, now_epoch, end_epoch, lease_age_s, bound_s) or lease_age_s >= kMaxLeaseS
 
 
 def restore_gate(g):
@@ -910,7 +925,7 @@ def restore_gate(g):
     if g.owner:
         o.action, o.reason = G_RESTORE, R_RESTORE_OWNER
         return o
-    if bound_reached(g.time_trusted, g.now_epoch, g.end_epoch, g.lease_age_s, g.bound_s):
+    if slot_end_reached(g.time_trusted, g.now_epoch, g.end_epoch, g.lease_age_s, g.bound_s):
         o.action, o.reason = G_RESTORE, R_RESTORE_HOLD_BOUND
         return o
     if g.charging_over:

@@ -196,6 +196,8 @@ bool run_line(const std::string &name, Args &x) {
   } else if (is(name, "eff_floor")) {
     uint16_t s = x.U16(), p = x.U16();
     std::printf("eff_floor %u", (unsigned) effective_floor(s, p));
+  } else if (is(name, "prot_floor")) {
+    std::printf("prot_floor %u", (unsigned) protective_floor(x.U16()));
   } else if (is(name, "eff_ceiling")) {
     uint16_t m = x.U16(), o = x.U16(), r = x.U16(), p = x.U16();
     std::printf("eff_ceiling %u", (unsigned) effective_ceiling(m, o, r, p));
@@ -327,6 +329,10 @@ bool run_line(const std::string &name, Args &x) {
     bool t = x.B();
     uint32_t now = x.U32(), end = x.U32(), age = x.U32(), bound = x.U32();
     std::printf("bound %d", bound_reached(t, now, end, age, bound) ? 1 : 0);
+  } else if (is(name, "slot_end")) {
+    bool t = x.B();
+    uint32_t now = x.U32(), end = x.U32(), age = x.U32(), bound = x.U32();
+    std::printf("slot_end %d", slot_end_reached(t, now, end, age, bound) ? 1 : 0);
   } else if (is(name, "lease_bound")) {
     uint32_t start = x.U32(), end = x.U32();
     std::printf("lease_bound %u", (unsigned) lease_bound_s(start, end));

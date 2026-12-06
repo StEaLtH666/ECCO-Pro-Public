@@ -554,6 +554,10 @@ def waits_before_press(sequence: list) -> list[float]:
 def static_restart(text: str, pkg: dict, head: str) -> None:
     """The second review round: restarts and reloads, the stray write enable, the declared normal value, the corrected comments."""
     check("0 header: the manual pair has initial values", "manual target 0, manual window end 07:00" in head and "the manual pair are not initial" not in head)
+    flat_h = " ".join(re.sub(r"\s*\n#\s*", " ", head).split())
+    check("0 header (Phase 2 fix B): says what a restart or helper reset can and cannot change (the protective answer never reads the plan floor; a reset cannot change what protects the system)",
+          "WHAT A RESET CAN AND CANNOT CHANGE" in flat_h and "never reads the plan's floor" in flat_h and "cannot change what protects the system" in flat_h
+          and "can change what protects the system" not in flat_h.replace("cannot change what protects the system", ""))
     check("0 no claim that a call on an unavailable dongle cannot raise", "cannot raise" not in text)
     check("0 ServiceNotFound explained at the hand-over and at the start", text.count("ServiceNotFound") >= 2, str(text.count("ServiceNotFound")))
     # the firmware bounds the write enable to ecco_gentle_arm_window_ms (60 s, one START): that is the FIRST layer, the cleanup automation the SECOND
@@ -593,6 +597,17 @@ def static_restart(text: str, pkg: dict, head: str) -> None:
                   sorted(copies) == sorted(ALERTS) and all(s["if"] == [{"condition": "state", "entity_id": "binary_sensor.ecco_gentle_alert_" + k, "state": "on"}] for k, s in copies.items()))
             check("0 resync: the nine texts are the per-alert texts", all(len(s["then"]) == 1 and s["then"][0]["action"] == "persistent_notification.create"
                   and s["then"][0]["data"] == per.get(k) for k, s in copies.items()), "a resync text differs from its per-alert branch")
+            # Phase 2 fix D (G15): END RAISES the import (it restores the normal current); neither "import above the ceiling" notice (the per-alert one and its
+            # resync copy) may tell the owner to press it. They say what helps: reduce the house load, or untick Grid on the inverter display.
+            imp_texts = {"per-alert": str(per.get("import_ceiling", {}).get("message", "")),
+                         "resync copy": str(copies["import_ceiling"]["then"][0]["data"].get("message", "")) if "import_ceiling" in copies else ""}
+            for where, msg in imp_texts.items():
+                flat = " ".join(msg.split())
+                check(f"0 import notice ({where}): no advice to press END (END raises the import)",
+                      bool(flat) and "RESTORE NOW" not in flat and "END GENTLE CHARGE" not in flat
+                      and not re.search(r"(?<!not )press (?:the )?END\b", flat, re.I), flat[:240])
+                check(f"0 import notice ({where}): says to reduce the house load or untick Grid on the display, and not to press END while the import is high",
+                      "Reduce the house load" in flat and "untick Grid on the inverter display" in flat and "Do not press END while the import is high" in flat, flat[:240])
     if BK in auto:
         ch = auto[BK]["actions"][0]
         check("0 bookkeeping: on, off, resync branches before the default", [b["conditions"][0]["id"] for b in ch["choose"]] == ["active_on", "active_off", "resync"] and "default" in ch)
@@ -1075,6 +1090,10 @@ def alerts(text: str) -> None:
     t.run(2)
     check("4 notice texts", "ends the lease" in t.w.notifications[nid("plan_lost")]["message"] and "RESTORE NOW" in t.w.notifications[nid("plan_lost")]["message"], str(t.w.notifications))
     check("4 import text carries the dongle text", "IMPORT_AT_FLOOR" in t.w.notifications[nid("import_ceiling")]["message"], str(t.w.notifications))
+    imp_msg = " ".join(str(t.w.notifications[nid("import_ceiling")]["message"]).split())
+    check("4 import text does not advise END (it raises the import): reduce the house load or untick Grid on the display",
+          "untick Grid on the inverter display" in imp_msg and "Do not press END while the import is high" in imp_msg and "RESTORE NOW" not in imp_msg
+          and not re.search(r"(?<!not )press END\b", imp_msg), imp_msg[:240])
     # staging
     s = Env(text)
     s.w.set(f"sensor.{D}_tou_staging_auto_load", "Pending - staging not loaded since boot (attempt 3 of 10)")
@@ -2021,6 +2040,16 @@ for _n, _flag in enumerate(["gentle_charge_active", "gentle_charge_snapshot_vali
     MUTANTS.append((f"M{48 + _n} sentinel quiet term {_flag} dropped", ("{%- set quiet = " if _n == 0 else "and ") + _t, ("{%- set quiet = true" if _n == 0 else "and true")))
 
 
+# Phase 2 fix D (G15): END raises the import, so the "import above the ceiling" notices must not advise it (the two copies differ in indentation: one mutant each)
+MUTANTS += [
+    ("M156 import notice: the per-alert text advises END again", "\n                    increases). Reduce the house load, or untick Grid on the inverter display. Do not press END while the import is high: ending the lease restores the\n                    normal charge current and raises the import. Nothing else",
+     "\n                    increases). Reduce the house load, or press END GENTLE CHARGE - RESTORE NOW; nothing else"),
+    ("M157 import notice: the resync copy advises END again", "\n                        increases). Reduce the house load, or untick Grid on the inverter display. Do not press END while the import is high: ending the lease restores the\n                        normal charge current and raises the import. Nothing else",
+     "\n                        increases). Reduce the house load, or press END GENTLE CHARGE - RESTORE NOW; nothing else"),
+    ("M158 import notice: the per-alert text drops the warning not to press END", "Do not press END while the import is high: ending the lease restores the\n                    normal charge current and raises the import. Nothing else",
+     "Nothing else"),
+    ("M159 comment: the header says a helper reset can change what protects the system", "So a restart or a\n# helper reset cannot change what protects the system;", "So a restart or a\n# helper reset can change what protects the system;"),
+]
 _NV_LINE = next((l for l in TEXT.splitlines() if "NORMAL_VALUE_MISMATCH|" in l), None)
 _PLAN_LINE = next((l for l in TEXT.splitlines() if "{%- elif f[0] != 'OK' or (f | length) != 9 -%}" in l), None)
 if _NV_LINE and _PLAN_LINE:

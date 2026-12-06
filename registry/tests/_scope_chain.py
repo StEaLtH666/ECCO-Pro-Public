@@ -131,6 +131,7 @@ import _epc4_scope as _epc4  # noqa: E402
 import _gcl1_scope as _gcl1  # noqa: E402
 import _gha1_scope as _gha1  # noqa: E402
 import _gcr1_scope as _gcr1  # noqa: E402
+import _gcl2_scope as _gcl2  # noqa: E402
 import _lic0_scope as _lic0  # noqa: E402
 import _mtou1_scope as _mtou1  # noqa: E402
 import _ovw1_scope as _ovw1  # noqa: E402
@@ -1601,7 +1602,26 @@ GCR1 = Entry(
          "and the shared_with line it needs on grid_charge_current and free_power_transaction; no existing record's evidence changes: ZERO firmware, "
          "Home Assistant, dashboard, deployment, Intelligence or ecco_core change, ZERO Modbus operation",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1)
+# gcl2 (Gentle Smart Charging Phase 2: four offline safety fixes of the installed 120..185 A controller; _gcl2_scope.py): made on public main ef8b337 (the code installed live) after gcr1, the
+# newest entry when it was built (its fingerprint is sealed after gcr1's and is sealed again if another entry merges first). It edits ONE chain-pinned file, the firmware YAML, in four exact (before, after)
+# hunks (_gcl2_scope.EDITS; pre_gcl2_firmware reproduces the firmware as of gcl1 byte for byte, and gcl1's own sealed hunks are untouched: the chain looks back at gcl1 THROUGH this entry's reverter): the
+# change counter of the apply saturates at kMaxChanges and the last forced decrease is announced as FORCED_CAP (fix C), the tick's measured end of charging needs fresh battery frames (fix A), the protective
+# answer's floor is protective_floor() and never the plan floor (fix B) and the retry term follows the last-forced-write rule (fix C). The decisions live in the header and its mirror (added files of gcl1); the
+# Home Assistant notice texts (fix D) are in an added file of gha1. Measured, not declared: no global, entity, commit or load site, Modbus operation, op path, include, substitution or tag (ZERO deltas, the
+# write surface is gcl1's, unchanged); ZERO registry, Home Assistant manifest, Intelligence or ecco_core byte. The range 120..185 A, kFloorDefaultA, kHardFloorA, the 16-byte record, kMaxChanges and the record
+# format are unchanged. NOT INSTALLED, never armed by this change; not for flashing without the owner's separate authorisation.
+GCL2 = Entry(
+    id="gcl2", pr="GCL2", commit="unmerged",
+    reverts={FIRMWARE: _gcl2.pre_gcl2_firmware},
+    checkpoints={FIRMWARE: _gcl2.NEW_FW_SHA},
+    added_files=_gcl2.ADDED_FILES,
+    # _pex.fingerprint(GCL2): hashes its parent gcr1's fingerprint and every declaration above
+    fingerprint="e63c76039524ffcbc6bb44a028cbb0da5c7f91ed856475eae4657befce7d5e5c",
+    note="Gentle charge Phase 2 safety fixes (firmware wiring of four header decisions): the change counter saturates at the record's 11, the last forced decrease goes to the floor and "
+         "is announced as FORCED_CAP, the measured end of charging needs fresh battery frames, the protective floor ignores the plan floor and the retry term follows the last-forced-write rule: "
+         "four exact firmware hunks, ZERO deltas, ZERO new Modbus operation, no new entity, range and record format unchanged; not installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

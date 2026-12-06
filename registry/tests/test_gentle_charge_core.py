@@ -19,7 +19,8 @@ registry/tests/_gentle_charge_mutants.py.
   [5] explicit property tests on the C++ answers, with independent predicates (no call into the model): a request is never
       applied outside its limits, nothing but register 230 (one word) is ever addressed, a forced decrease is a reduction, the
       restore is never gated for the owner, a hold never outlives slot end + 10 minutes (by the trusted clock, or by the lease's own
-      uptime bound end - start while the clock is untrusted; a reboot with an open lease and no clock ends boot + 300 s at the latest),
+      uptime bound end - start while the clock is untrusted; the slot end is the ONLY ungated release: a reboot with an open lease and no
+      clock, and the 21000 s uptime cap, restore only through the import test),
       a restore on an automatic end passes the import test or one of the allowed releases (target reached is NOT one: only a measured
       charging_over is), a forced decrease is only a 210 fall or the import step-down, the classifier never writes over a
       foreign value, boot never trusts an unreadable record, the state machine has no way into ACTIVE except a verified START or
@@ -65,7 +66,7 @@ HARNESS_TEXT = HARNESS.read_text(encoding="utf-8")
 
 # The pinned vector set: sha256 over every (input line, expected line) of golden + generated + trajectories. A change to the
 # vectors or to the model's answers on them changes this value: update it only together with a reviewed vector change.
-PINNED_VECTOR_DIGEST = "6373778a302a9407d707ac4023fb72e02c9163dd2d4fa5956eb763103ef7d4fb"
+PINNED_VECTOR_DIGEST = "be245873521092b1c15d9cdddf70a5ebb4aec6890b7030653b78b461884240ad"
 GOLDEN_COUNT_FLOOR = 560
 
 FAILURES: list[str] = []
@@ -201,14 +202,19 @@ def indep_import_ok(ct_ok: int, mean: int, ceiling: int, orig: int, in_force: in
     return mean + rise + 100 <= ceiling
 
 
+def indep_slot_end(trusted, now: int, end: int, age: int, bound_s: int) -> bool:
+    """The ONLY ungated release: slot end + 10 min by a trusted clock, or (clock NOT trusted) the lease's own uptime bound. No outer cap here."""
+    return bool((trusted and now >= end) or ((not trusted) and age >= bound_s))
+
+
 def indep_bound(trusted, now: int, end: int, age: int, bound_s: int) -> bool:
-    """Slot end + 10 min by a trusted clock; while the clock is NOT trusted the lease's own uptime bound; kMaxLeaseS (21000 s) as an outer cap."""
-    return bool((trusted and now >= end) or age >= 21000 or ((not trusted) and age >= bound_s))
+    """The cause of an automatic end: the slot end, or kMaxLeaseS (21000 s) of uptime as an outer cap (the cap is gated by the import test)."""
+    return bool(indep_slot_end(trusted, now, end, age, bound_s) or age >= 21000)
 
 
 def indep_lease_bound(start: int, end: int) -> int:
     if start == 0:
-        return 300
+        return 0xFFFFFFFF          # found open at boot: no uptime bound (Phase 2 fix A)
     if end <= start:
         return 0
     return min(end - start, 21000)
@@ -224,10 +230,13 @@ def prop_request(t: list[int], reason: int, forced: int) -> str | None:
         # the dongle's own protective answer: needs a lease that holds a value and the bus, nothing else (no clock, SOC, 210 or plan)
         if d["lease_state"] not in (2, 3, 4) or not d["bus_ok"]:
             return "an import answer applied without a lease that holds a value, or without the bus"
-        if a % 5 != 0 or a < lo or a >= v:
-            return f"an import answer {a} that is not a multiple of 5, below the floor {lo}, or not a reduction of {v}"
+        pf = max(120, d["floor_a"])      # Phase 2 fix B: the protective floor never includes the plan's floor
+        if a % 5 != 0 or a < pf or a >= v:
+            return f"an import answer {a} that is not a multiple of 5, below the protective floor {pf}, or not a reduction of {v}"
         if d["forced_writes"] >= 3:
             return "an import answer beyond the cap of forced decreases"
+        if d["forced_writes"] == 2 and a != pf:
+            return f"the last permitted forced decrease went to {a}, not straight to the floor {pf}"
         return None if forced else "an import answer that is not flagged forced"
     if not (d["lease_state"] == 2 and d["bus_ok"] and d["time_trusted"] and d["soc_fresh"] and d["reg210_fresh"]):
         return "applied without a live lease, bus, time, telemetry or a fresh 210"
@@ -251,11 +260,13 @@ def prop_request(t: list[int], reason: int, forced: int) -> str | None:
     if not (d["plan_age_s"] <= 1200 and d["plan_seq"] > d["last_eval_seq"]):
         return "applied a request of a stale or replayed plan"
     if want_forced:
-        if not (a < v and d["since_last_write_s"] >= 90 and d["forced_writes"] < 3):
-            return "forced decrease that is not a reduction, not settled, or beyond the cap"
+        if not (a < v and d["since_last_write_s"] >= 90 and d["forced_writes"] < 2):
+            return "forced decrease that is not a reduction, not settled, or beyond the cap (the last forced write is reserved for the protective answer)"
         if a != c:
             return f"forced decrease to {a}, not to its target {c} (the ceiling)"
         return None
+    if a > v and d["forced_writes"] >= 3:
+        return "an increase accepted after the forced budget was spent"
     if not (d["since_last_write_s"] >= 600 and d["ordinary_writes"] < 8 and abs(a - v) <= 40):
         return "ordinary change outside dwell, budget or slew"
     if a < v and d["now_epoch"] + 3600 >= d["aim_epoch"]:
@@ -283,6 +294,8 @@ def prop_import_protect(t: list[int], out: list[int]) -> str | None:
         return None if (req, why) == (0, 25) else "a breach with the forced budget spent must raise the cap condition and write nothing"
     if why != 30 or req == 0:
         return "a detected breach with a free budget was not answered at this tick"
+    if fw == 2 and req != f:
+        return f"the last permitted forced decrease is {req}, not straight to the floor {f}"
     if req % 5 or req < f or req >= v:
         return f"answer {req} is not a multiple of 5, below the floor {f}, or not a reduction of {v}"
     start = min(v, 160)
@@ -323,11 +336,11 @@ def prop_tick(t: list[int], out: list[int]) -> str | None:
         return "RESTORING must be asked for a restore or held, and stays RESTORING (the restore worker reports its own end)"
     if st in (3, 4) and cause != (70 if d["owner_end"] else 0):
         return "an end already in force carries the owner's cause or none"
-    bound = indep_bound(d["time_trusted"], d["now_epoch"], d["end_epoch"], d["lease_age_s"], d["bound_s"])
+    bound = indep_slot_end(d["time_trusted"], d["now_epoch"], d["end_epoch"], d["lease_age_s"], d["bound_s"])
     # the import test judges the larger of the 30 s mean and the latest sample (the mean lags a sudden step by half; Phase 2 step A review)
     est = max(d["grid_mean_w"], d["grid_latest_w"])
     if bound and (act, nxt) != (1, 4):
-        return "the hold bound (slot end + 10 min by the clock, or the lease's own bound while untrusted) did not restore"
+        return "the slot end (slot end + 10 min by the clock, or the lease's own bound while untrusted) did not restore"
     if d["owner_end"] and (act, nxt) != (1, 4):
         return "the owner's END was gated"
     if act == 2:
@@ -351,7 +364,7 @@ def prop_tick(t: list[int], out: list[int]) -> str | None:
         if gate == 82 and not d["charging_over"]:
             return "CHARGING_OVER claimed without a measured end of grid charging (the SOC reaching the target is not one)"
         if gate == 81 and not bound:
-            return "HOLD_BOUND claimed before the bound"
+            return "HOLD_BOUND claimed before the slot end (the 21000 s cap and a found-open lease's missing clock never release by themselves)"
         if gate == 80 and not d["owner_end"]:
             return "OWNER claimed without the owner"
         if gate not in (80, 81, 82, 83, 84):
@@ -666,7 +679,8 @@ def prop_tick_grid() -> list[tuple[str, str]]:
     for state in (1, 2, 3, 4):
         for trusted in (0, 1):
             for now_off in (-1, 0, 1, 600, 90000):
-                for bound_s, age in ((21000, 0), (21000, 20999), (21000, 21000), (7800, 7799), (7800, 7800), (300, 299), (300, 300)):
+                for bound_s, age in ((21000, 0), (21000, 20999), (21000, 21000), (7800, 7799), (7800, 7800), (300, 299), (300, 300),
+                                     (0xFFFFFFFF, 300), (0xFFFFFFFF, 21000)):
                     for flags in ((0, 1, 32, 62, 63) if state == 4 else range(64) if bound_s == 21000 else (0, 1, 2, 8, 16, 32, 48, 63)):
                         for ct_ok, mean, latest in ((1, 10000, 10000), (1, 2000, 2000), (0, 0, 0), (1, 30000, 30000), (1, 5000, 13000)):
                             t = M.TickIn(**{f: getattr(base, f) for f in M.TickIn.__dataclass_fields__})
@@ -695,7 +709,7 @@ def parse_out(line: str) -> list[int]:
 def evaluate_properties(ctx: Ctx, out: list[str]) -> dict:
     """{property name: [violations]} over the answers `out` (the C++ header's, or a mutant's) for ctx.inputs."""
     viol: dict = {k: [] for k in ("request", "tick", "write_op", "import_protect", "prewrite", "decrease", "drop", "import_latest", "classify", "boot",
-                                  "transition", "decode", "gate", "start", "bound", "lease_bound")}
+                                  "transition", "decode", "gate", "start", "bound", "slot_end", "prot_floor", "lease_bound")}
     for lin, got in zip(ctx.inputs, out):
         parts = lin.split(" ")
         name = parts[0]
@@ -781,15 +795,25 @@ def evaluate_properties(ctx: Ctx, out: list[str]) -> dict:
                     viol["gate"].append(lin + " (owner END gated)")
                 if a == 0 and why == 83 and (not ctok or max(mean, latest) + (indep_charger(orig) - indep_charger(inforce) if orig > inforce else 0) + 100 > ceil):
                     viol["gate"].append(lin + " (an import-test restore although the larger of the mean and the latest sample fails it)")
-                bound = indep_bound(trusted, now, end, age, bound_s)
+                bound = indep_slot_end(trusted, now, end, age, bound_s)
                 if bound and a != 0:
-                    viol["gate"].append(lin + " (hold past the bound)")
+                    viol["gate"].append(lin + " (hold past the slot end)")
+                if a == 0 and why == 81 and not bound:
+                    viol["gate"].append(lin + " (an ungated release that is not the slot end: the 21000 s cap and a missing clock must go through the import test)")
                 if a == 0 and why == 82 and not over:
                     viol["gate"].append(lin + " (CHARGING_OVER without a measured end of grid charging)")
             elif name == "bound":
                 (got_b,) = parse_out(got)
                 if bool(got_b) != indep_bound(*t):
                     viol["bound"].append(lin)
+            elif name == "slot_end":
+                (got_b,) = parse_out(got)
+                if bool(got_b) != indep_slot_end(*t) or (got_b and indep_bound(*t) is False):
+                    viol["slot_end"].append(lin)
+            elif name == "prot_floor":
+                (got_b,) = parse_out(got)
+                if got_b != max(120, t[0]):
+                    viol["prot_floor"].append(lin)
             elif name == "lease_bound":
                 (got_b,) = parse_out(got)
                 st, en = t
@@ -816,15 +840,16 @@ def section_properties(ctx: Ctx, exe: Path, env: dict) -> None:
     counts = {k: sum(1 for a in ctx.inputs if a.startswith(k + " ")) for k in viol if k != "malformed"}
     labels = {
         "request": "a request is applied only inside every limit (floor, ceiling = min(max, O, 210, plan), step 5, slew 40, dwell 600 / settle 90, "
-                   "budget 8 + cap 3, last hour, taper, plan age and sequence); a forced plan decrease is a reduction to the ceiling and only a 210 fall; the import answer "
-                   "needs only a lease holding a value and the bus and is a forced reduction of any size down to the floor",
+                   "budget 8 + cap 3, last hour, taper, plan age and sequence); a forced plan decrease is a reduction to the ceiling and only a 210 fall, and leaves the last forced write "
+                   "to the protective answer; no increase after the forced budget is spent; the import answer needs only a lease holding a value and the bus and is a forced "
+                   "reduction of any size down to the protective floor (never the plan's floor), the last permitted one straight to it",
         "write_op": "nothing but register 230, one word, a multiple of 5 within [60, O], is ever addressed (every value x every original 0..261)",
         "tick": "a hold never outlives slot end + 10 minutes (clock) or the lease's own bound (untrusted clock); the owner's END is never gated; a restore on an "
                 "automatic end carries a recognised release (import test passes, MEASURED charging over, nothing lowered, bound, owner); target reached is no release; "
                 "a restore already requested (RESTORING: a retry, or found owed at boot) is gated again on every attempt and a held one stays RESTORING",
         "import_protect": "the protective answer is decrease-only, never below the floor, made at the FIRST tick that detects the breach (30 s mean over the ceiling, or "
                           "the latest sample over it by 500 W), sized to remove the excess, corrected by the pending write's expected drop while it settles, and at "
-                          "the floor or with the budget spent it writes nothing and says so; never a restore",
+                          "the floor or with the budget spent it writes nothing and says so; the last permitted forced decrease goes straight to the floor; never a restore",
         "prewrite": "the ownership read: write only over V, an exact earlier attempt of ours (P) is already in place, anything else is foreign, no answer aborts",
         "decrease": "the size is the largest multiple of 5 A that removes the excess, a reduction, never below the floor",
         "drop": "the expected drop of a decrease is the charger power difference counted from the plateau knee only",
@@ -833,10 +858,13 @@ def section_properties(ctx: Ctx, exe: Path, env: dict) -> None:
         "boot": "an unreadable or malformed marker or record is BLOCKED; only a valid RESTORE_REQUIRED record restores",
         "transition": "ACTIVE is reachable only by a verified START or a boot with an open lease; BLOCKED is absorbing; IDLE only after a verified restore or an accepted state",
         "decode": "a record that decodes OK is exactly a valid one and re-encodes to the same bytes; a wrong size gives a zero record",
-        "gate": "the gate restores at the bound whatever the import test says, and always for the owner; CHARGING_OVER only from a measured end of grid charging; "
+        "gate": "the gate restores at the SLOT END whatever the import test says, and always for the owner; the 21000 s uptime cap and a lease found open at boot with "
+                "no clock are released only by the import test; CHARGING_OVER only from a measured end of grid charging; "
                 "the import test judges the larger of the 30 s mean and the latest sample (never restores into a step the mean has not shown yet)",
-        "bound": "the bound is slot end + 10 min by a trusted clock, the lease's own uptime bound while the clock is untrusted, and never later than 21000 s of uptime",
-        "lease_bound": "a lease that started with a trusted clock is bounded at exactly end - start of uptime (never the 21000 s cap); found open at boot: 300 s; capped",
+        "bound": "the cause of an automatic end is the slot end (trusted clock, or the lease's own uptime bound while untrusted) or 21000 s of uptime",
+        "slot_end": "the slot end is slot end + 10 min by a trusted clock or the lease's own uptime bound while untrusted: never the 21000 s cap, never a found-open lease's missing bound",
+        "prot_floor": "the protective floor is the default 120 A raised only by the dongle's staged minimum (never the plan's floor)",
+        "lease_bound": "a lease that started with a trusted clock is bounded at exactly end - start of uptime (never the 21000 s cap); found open at boot: no uptime bound (kNever); capped",
         "start": "a start is allowed only when every gate term holds and the original is 120..185 A in 5 A steps",
     }
     for k, text in labels.items():
@@ -858,7 +886,7 @@ def section_properties(ctx: Ctx, exe: Path, env: dict) -> None:
             problems.append(f"seed {777000 + s}: restore requested at tick {f['first_restore_tick']} after the bound at {f['bound_tick']}")
         if f["first_restore_tick"] is not None and f["first_restore_tick"] * V.TICK_S > M.kMaxLeaseS + V.TICK_S:
             problems.append(f"seed {777000 + s}: restore after the lease bound")
-        if f["bound_tick"] is not None and f["bound_s"] > M.kMaxLeaseS:
+        if f["bound_tick"] is not None and f["bound_s"] > M.kMaxLeaseS and not f["found_open"]:
             problems.append(f"seed {777000 + s}: a lease bound beyond the outer cap")
     check(f"closed-loop executor trajectories (400 leases, {n_hold} of them held, {n_rhold} held again while RESTORING after a restore was already requested): "
           "every lease ends in IDLE and requests its restore no later than the bound",
@@ -866,13 +894,24 @@ def section_properties(ctx: Ctx, exe: Path, env: dict) -> None:
     # hostile leases: nothing but the lease's own bound can end them (HA gone or alive, CT unavailable or the import test failing,
     # clock trusted or not, a reboot with an open lease): the restriction must end at the FIRST tick at or after the bound, and that
     # bound is SLOT END + 10 MINUTES in every started lease whatever the clock does (FINDING 3: it used to be up to 5 h 50 after START).
-    # The one case no clock can bound is a reboot with an open lease AND no trusted clock: boot + 300 s.
+    # The one case no clock can bound is a reboot with an open lease AND no trusted clock. Phase 2 fix A (G14): it used to be restored at boot + 300 s
+    # with no measurement at all; now it is NEVER restored without the import test (here the CT is never available or the import never passes): it holds.
     problems = []
     n_trusted = n_untrusted = n_held_before = n_found_open = n_found_open_untrusted = n_started_untrusted = 0
     for s in range(240):
         ticks, f = V.trajectory(888000 + s, hostile=True)
         k = f["first_restore_tick"]
         trusted = all(t[3] for t, _ in ticks)
+        if f["found_open"] and not trusted:
+            n_untrusted += 1
+            n_found_open += 1
+            n_found_open_untrusted += 1
+            if (k is not None or f["bound_tick"] is not None or f["final_state"] != M.LS_HOLDING or any(o.action == M.A_RESTORE for _, o in ticks)
+                    or f["bound_s"] != 0xFFFFFFFF):
+                problems.append(f"seed {888000 + s}: a found-open lease with no clock and no passing import test was restored (restore tick {k}), "
+                                f"bound {f['bound_s']}, final {f['final_state']}")
+            n_held_before += any(o.next_state == M.LS_HOLDING for _, o in ticks)
+            continue
         if k is None or k != f["bound_tick"] or f["final_state"] != M.LS_IDLE:
             problems.append(f"seed {888000 + s}: restore tick {k}, bound tick {f['bound_tick']}, final {f['final_state']}")
             continue
@@ -883,12 +922,6 @@ def section_properties(ctx: Ctx, exe: Path, env: dict) -> None:
             if not ok:
                 problems.append(f"seed {888000 + s}: trusted restore tick {k} is not the first tick at or after slot end + 10 min")
             n_found_open += bool(f["found_open"])
-        elif f["found_open"]:
-            n_untrusted += 1
-            n_found_open += 1
-            n_found_open_untrusted += 1
-            if not (k * V.TICK_S >= 300 and (k - 1) * V.TICK_S < 300):
-                problems.append(f"seed {888000 + s}: found-open untrusted restore tick {k} is not the first tick at boot + 300 s")
         else:
             n_untrusted += 1
             n_started_untrusted += 1
@@ -901,7 +934,7 @@ def section_properties(ctx: Ctx, exe: Path, env: dict) -> None:
         n_held_before += any(o.next_state == M.LS_HOLDING for _, o in ticks[:k])
     check(f"hostile leases (240: {n_trusted} with a trusted clock, {n_untrusted} without [{n_started_untrusted} started in this boot, {n_found_open_untrusted} "
           f"found open at boot]; {n_found_open} found open; {n_held_before} held first): the restriction ends at the first tick at or after slot end + 10 minutes "
-          "(trusted clock, or the lease's own uptime bound end - start while untrusted), a reboot with an open lease and no clock at boot + 300 s, nothing else",
+          "(trusted clock, or the lease's own uptime bound end - start while untrusted); a reboot with an open lease and no clock is NEVER restored without a passing import test, nothing else",
           not problems and n_held_before > 40 and n_started_untrusted > 20 and n_found_open_untrusted > 5, "; ".join(problems[:3]) + f" held={n_held_before}")
     section_regressions(ctx, exe, env)
     section_power_cut()
@@ -928,8 +961,12 @@ def section_regressions(ctx: Ctx, exe: Path, env: dict) -> None:
     # FINDING 3: untrusted clock, slot end an hour ago, 20999 s of uptime, bound 7800 s, HOLDING: restore at the bound (was: HOLD until 21000 s)
     t3 = V.with_(M.golden_tick(), state=M.LS_HOLDING, time_trusted=False, end_epoch=NOW - 3600, lease_age_s=20999, bound_s=7800, grid_mean_w=10000)
     t3b = V.with_(t3, lease_age_s=7799, end_epoch=NOW + 600)                                         # one second before the bound: still held
-    t3c = V.with_(M.golden_tick(), reboot_open=True, time_trusted=False, lease_age_s=300, bound_s=300, grid_mean_w=10000)  # found open, no clock
+    t3c = V.with_(M.golden_tick(), reboot_open=True, time_trusted=False, lease_age_s=300, bound_s=0xFFFFFFFF, grid_mean_w=10000)  # found open, no clock (Phase 2 fix A)
     t3d = V.with_(t3c, time_trusted=True)                                                             # the clock came back: the clock decides, hold
+    t3e = V.with_(t3c, ct_ok=False, lease_age_s=0xFFFFFFFE)                                           # no measurement at any age: hold, never restore
+    t3f = V.with_(t3c, grid_mean_w=2000)                                                              # the import test passes: restored by the test, not a timer
+    t3g = V.with_(M.golden_tick(), time_trusted=True, lease_age_s=21000, bound_s=21000, grid_mean_w=10000)   # the 21000 s cap is gated by the import test
+    t3h = V.with_(t3g, ct_ok=False)
     # FINDING 4 (S3 review): a restore ALREADY requested (found owed at boot after a power cut, or retried after a comms failure) skipped the import
     # test: the state RESTORING answered "restore" whatever the import was. Now every attempt is gated again, the owner's END (durable cause) is not.
     t4 = V.with_(M.golden_tick(), state=M.LS_RESTORING, grid_mean_w=10000)                            # automatic end, import test fails: HOLD, stays RESTORING
@@ -945,8 +982,9 @@ def section_regressions(ctx: Ctx, exe: Path, env: dict) -> None:
     t5e = V.with_(t5, state=M.LS_RESTORING)                                                           # a restore already requested is held too
     cases = [("tick", V.tokens(t1), "tick 3 2 78 85"), ("tick", V.tokens(t1b), "tick 4 1 78 82"), ("tick", V.tokens(t1c), "tick 4 1 78 84"),
              ("request", V.tokens(r2), "request 23 0"), ("request", V.tokens(r2b), "request 26 0"), ("request", V.tokens(r2c), "request 1 1"),
-             ("tick", V.tokens(t3), "tick 4 1 0 81"), ("tick", V.tokens(t3b), "tick 3 2 0 85"), ("tick", V.tokens(t3c), "tick 4 1 71 81"),
-             ("tick", V.tokens(t3d), "tick 3 2 73 85"),
+             ("tick", V.tokens(t3), "tick 4 1 0 81"), ("tick", V.tokens(t3b), "tick 3 2 0 85"), ("tick", V.tokens(t3c), "tick 3 2 73 85"),
+             ("tick", V.tokens(t3d), "tick 3 2 73 85"), ("tick", V.tokens(t3e), "tick 3 2 71 86"), ("tick", V.tokens(t3f), "tick 4 1 73 83"),
+             ("tick", V.tokens(t3g), "tick 3 2 71 85"), ("tick", V.tokens(t3h), "tick 3 2 71 86"),
              ("tick", V.tokens(t4), "tick 4 2 0 85"), ("tick", V.tokens(t4b), "tick 4 1 70 80"), ("tick", V.tokens(t4c), "tick 4 1 0 81"),
              ("tick", V.tokens(t4d), "tick 4 1 0 83"),
              ("tick", V.tokens(t5), "tick 3 2 78 85"), ("tick", V.tokens(t5b), "tick 3 2 77 85"), ("tick", V.tokens(t5c), "tick 4 1 78 83"),
@@ -955,7 +993,7 @@ def section_regressions(ctx: Ctx, exe: Path, env: dict) -> None:
     bad = [f"{n}: got '{o}' want '{w}'" for (n, _t, w), o in zip(cases, out) if o != w]
     check("regression probes (C++ header): target reached holds on a failing import test and restores only on a measured end of charging or no rise; a "
           "plan-ceiling request is refused by the ordinary limits while a 210 fall stays forced; an untrusted clock restores at the lease's own bound; "
-          "found open without a clock restores at boot + 300 s; a restore already requested is gated again on every attempt (held on a failing import test, "
+          "found open without a clock and the 21000 s uptime cap restore only through the import test (never on a timer); a restore already requested is gated again on every attempt (held on a failing import test, "
           "released by the owner's END, the bound or a passing test); an automatic end on the tick of a sudden import step (30 s mean passes, latest sample "
           "2 kW over the ceiling) holds and never restores into the step",
           rc == 0 and len(out) == len(cases) and not bad, "; ".join(bad[:3]) or f"rc={rc} {err}")

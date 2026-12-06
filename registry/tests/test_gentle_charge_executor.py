@@ -5,7 +5,8 @@ What this suite proves about the firmware SOURCE and how it EXECUTES under regis
 with the pure core's Python mirror); it proves nothing about the compiled firmware on hardware.
 
   [0]  CHANGE SCOPE: the exact reverter (registry/tests/_gcl1_scope.py) reproduces the firmware of public main @ 3488084 byte for byte and its
-       inverse regenerates the live file; the chain entry gcl1 pins checkpoint, deltas, op paths and the include
+       inverse regenerates the firmware as of gcl1; the chain entry gcl1 pins checkpoint, deltas, op paths and the include; the Phase 2 entry gcl2
+       (registry/tests/_gcl2_scope.py) is the four exact hunks from gcl1 to the live file (no delta, no op path)
   [1]  ENTITIES: every entity of the brief exists with its id, name and shape; the arms are ALWAYS_OFF, the request numbers restore_value,
        no Gentle global is restore_value, one 15 s watchdog, the plan action takes exactly the eight arguments
   [2]  WRITE SURFACE (analyzer): register 230 gains exactly two writers; each issues exactly ONE FC16 of ONE word at 230 and nothing else;
@@ -42,6 +43,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import _dump_sim as ds  # noqa: E402
 import _gcl1_scope as g1  # noqa: E402
+import _gcl2_scope as g2  # noqa: E402
 import _gentle_sim as gs  # noqa: E402
 import _scope_chain as chain  # noqa: E402
 import analyze_write_surface as aws  # noqa: E402
@@ -61,7 +63,8 @@ def check(name: str, condition: bool, detail: str = "") -> None:
 FW_PATH = ROOT / "firmware" / "ecco_clock_dongle_stage3_4_free_power.yaml"
 FW_TEXT = FW_PATH.read_text(encoding="utf-8")
 FW = ds.load_firmware_text(FW_TEXT)
-BASE_TEXT = g1.pre_gcl1_firmware(FW_TEXT)
+GCL1_TEXT = chain.CHAIN.as_of(chain.FIRMWARE, "gcl1", FW_TEXT)   # the firmware as gcl1 sealed it: the chain looks back through gcl2's exact reverter
+BASE_TEXT = g1.pre_gcl1_firmware(GCL1_TEXT)
 
 
 def ids(section: str) -> list:
@@ -80,12 +83,19 @@ GENTLE_SCRIPTS = ("gentle_charge_note", "gentle_charge_start", "gentle_charge_ap
 print("[0] change scope: the exact reverter and the chain entry")
 # ===========================================================================
 check("gcl1 reverter reproduces the firmware of public main @ 3488084 byte for byte (BASE_FW_SHA)", g1.sha(BASE_TEXT) == g1.BASE_FW_SHA)
-check("gcl1's inverse regenerates the live firmware byte for byte (NEW_FW_SHA == sha256 of the file)",
-      g1.add_gcl1_firmware(BASE_TEXT) == FW_TEXT and g1.sha(FW_TEXT) == g1.NEW_FW_SHA)
+check("gcl1's inverse regenerates the firmware as of gcl1 byte for byte (NEW_FW_SHA == sha256 of the chain's as-of-gcl1 text)",
+      g1.add_gcl1_firmware(BASE_TEXT) == GCL1_TEXT and g1.sha(GCL1_TEXT) == g1.NEW_FW_SHA)
+gcl2 = chain.CHAIN.entry("gcl2")
+check("gcl2 (Phase 2 safety fixes): the exact reverter reproduces the firmware as of gcl1 and its inverse regenerates the live firmware byte for byte (NEW_FW_SHA == sha256 of the file)",
+      g2.pre_gcl2_firmware(FW_TEXT) == GCL1_TEXT and g2.sha(GCL1_TEXT) == g2.BASE_FW_SHA == g1.NEW_FW_SHA
+      and g2.add_gcl2_firmware(GCL1_TEXT) == FW_TEXT and g2.sha(FW_TEXT) == g2.NEW_FW_SHA)
+check("chain entry gcl2: the firmware checkpoint is the sha256 of the live file; it edits only the firmware and declares no delta, no op path, no include, no substitution and no tag",
+      gcl2.checkpoints == {chain.FIRMWARE: g1.sha(FW_TEXT)} and set(gcl2.reverts) == {chain.FIRMWARE} and not dict(gcl2.deltas) and not gcl2.op_paths_changed
+      and not gcl2.includes_added and not gcl2.subst_added and not gcl2.subst_changed and not gcl2.subst_removed and not gcl2.tags_declared)
 check("the base is the chain's fcp2 checkpoint (no entry between fcp2 and gcl1 edits the firmware)",
       g1.BASE_FW_SHA == chain.CHAIN.entry("fcp2").checkpoints[chain.FIRMWARE])
 gcl1 = chain.CHAIN.entry("gcl1")
-check("chain entry gcl1: the firmware checkpoint is the sha256 of the live file", gcl1.checkpoints[chain.FIRMWARE] == g1.sha(FW_TEXT))
+check("chain entry gcl1: the firmware checkpoint is the sha256 of the firmware as of gcl1 (sealed; gcl2 undoes itself first)", gcl1.checkpoints[chain.FIRMWARE] == g1.sha(GCL1_TEXT))
 check("chain entry gcl1: it adds the include of the new header and ONLY that include", tuple(gcl1.includes_added) == (g1.INCLUDE_ENTRY,))
 check("chain entry gcl1: it declares the three NEW Gentle tags and no other", set(gcl1.tags_declared) == set(g1.TAGS_DECLARED))
 check("chain entry gcl1: it adds exactly ONE substitution, ecco_gentle_arm_window_ms = 60000 (the START arm window), and changes or removes none",
@@ -715,32 +725,139 @@ def sc_owner_end(fw, text):
 
 
 def sc_import_breach(fw, text):
-    """Import above the ceiling, a small excess: one forced decrease per settled excess, at most 3, never a restore; the spent budget is a standing condition."""
+    """Import above the ceiling, a small excess: one forced decrease per settled excess, never a restore; the LAST permitted forced decrease goes straight to the floor and says so (Phase 2 fix C); at the floor the condition is standing."""
     v = []
     r = started(fw, text)
     r.run(30, grid=11200.0)
     if r.writes230() != [155]:
         v.append(f"first protective decrease: {r.writes230()}")
     r.run(105, grid=11200.0)
+    if r.writes230() != [155, 150] or r.g["gentle_forced_writes"] != 2:
+        v.append(f"the second forced decrease, sized to the settled excess: {r.writes230()}")
+    if r.g["gentle_alert"] != 0 or sensor_on(r, "gentle_charge_import_alert_sensor"):
+        v.append("a condition was raised before the budget was spent")
     r.run(105, grid=11200.0)
-    if r.writes230() != [155, 150, 145]:
-        v.append(f"three forced decreases expected, one per settled excess: {r.writes230()}")
+    if r.writes230() != [155, 150, 120] or r.bank_230() != 120:
+        v.append(f"the LAST permitted forced decrease must go straight to the floor, not the sized 145 A: {r.writes230()}")
     if r.g["gentle_forced_writes"] != 3:
         v.append("forced counter")
     if 185 in r.writes230() or r.g["gentle_restore_requested"] or r.status().startswith("RESTOR"):
         v.append("an import breach restored (END is the import-raising action)")
-    if r.g["gentle_alert"] != 0 or sensor_on(r, "gentle_charge_import_alert_sensor"):
-        v.append("a condition was raised before the budget was spent")
+    if "FORCED_CAP" not in r.note() or "budget spent" not in r.note():
+        v.append(f"the last forced write must be visible in last_reason (FORCED_CAP, budget spent): {r.note()!r}")
     r.run(105, grid=11200.0)
-    if r.writes230() != [155, 150, 145]:
+    if r.writes230() != [155, 150, 120]:
         v.append(f"a fourth forced decrease: {r.writes230()}")
-    if r.g["gentle_alert"] != gm.R_FORCED_CAP or not sensor_on(r, "gentle_charge_import_alert_sensor") or not alert_text(r).startswith("FORCED_CAP - "):
-        v.append(f"the spent budget is not a standing condition: alert {r.g['gentle_alert']} {alert_text(r)!r}")
+    if r.g["gentle_alert"] != gm.R_IMPORT_AT_FLOOR or not sensor_on(r, "gentle_charge_import_alert_sensor") or not alert_text(r).startswith("IMPORT_AT_FLOOR - "):
+        v.append(f"the floor is not a standing condition: alert {r.g['gentle_alert']} {alert_text(r)!r}")
     if r.status().startswith(("HOLDING", "RESTOR")) or not r.g["gentle_active_persisted"]:
         v.append(f"the lease must keep running: {r.status()!r}")
     r.run(60, grid=9000.0)
     if r.g["gentle_alert"] != 0 or sensor_on(r, "gentle_charge_import_alert_sensor") or alert_text(r) != "none":
         v.append("the condition did not clear when the import fell below the ceiling")
+    return v
+
+
+def sc_forced_budget_is_a_ratchet(fw, text):
+    """Phase 2 fix C (G5 / G7): once the forced budget is spent every INCREASE is refused with RAISE_AFTER_FORCED_CAP (nothing written, last_reason says so), a request
+    for the same or a lower value is not blamed on the budget, the owner's END and the automatic end still restore the original, and two plan-forced decreases leave
+    the third for the protective answer."""
+    v = []
+    r = started(fw, text)
+    r.run(30, grid=11200.0)
+    r.run(105, grid=11200.0)
+    r.run(105, grid=11200.0)
+    r.run(700, grid=9000.0)                      # the import is back, the dwell is long over
+    if r.writes230() != [155, 150, 120] or r.g["gentle_forced_writes"] != 3:
+        return [f"setup: {r.writes230()} forced {r.g['gentle_forced_writes']}"]
+    n = len(r.writes230())
+    r.plan(150)                                  # a raise from 120 A: refused although the dwell, slew, ceiling and plan are all fine
+    r.tick(15, grid=9000.0)
+    if len(r.writes230()) != n or r.bank_230() != 120 or "RAISE_AFTER_FORCED_CAP" not in r.note():
+        v.append(f"a raise after the budget was spent: writes {r.writes230()} bank {r.bank_230()} {r.note()!r}")
+    r.plan(130)
+    r.tick(15, grid=9000.0)
+    if len(r.writes230()) != n or r.bank_230() != 120:
+        v.append(f"another raise after the budget was spent: {r.writes230()}")
+    r.plan(120)                                  # the value it already holds: nothing to write, never a raise
+    r.tick(15, grid=9000.0)
+    if len(r.writes230()) != n or r.bank_230() != 120:
+        v.append(f"a request for the value in force wrote: {r.writes230()}")
+    if not r.g["gentle_active_persisted"] or r.status().startswith(("HOLDING", "RESTOR")):
+        v.append(f"a refused raise must not end the lease: {r.status()!r}")
+    # the restore is not a raise request: the owner's END and the automatic end still give the original back
+    r.press_end()
+    if r.writes230() != [155, 150, 120, 185] or r.status() != gm.kStatusRestoredOk or r.bank_230() != 185:
+        v.append(f"the owner's END after a spent budget: {r.writes230()} {r.status()!r}")
+    r = started(fw, text)
+    r.tele(soc=95.0)
+    r.run(30, grid=11200.0, soc=95.0)
+    r.run(105, grid=11200.0, soc=95.0)
+    r.run(105, grid=11200.0, soc=95.0)
+    r.run(700, grid=3000.0, soc=95.0)
+    r.tick(15, grid=3000.0, soc=100.0)           # the target is reached: an automatic end, the import test passes
+    r.run(60, grid=3000.0, soc=100.0)
+    if r.writes230() != [155, 150, 120, 185] or r.status() != gm.kStatusRestoredOk:
+        v.append(f"the automatic end after a spent budget: {r.writes230()} {r.status()!r}")
+    # two plan-forced decreases (register 210 fell) leave the third forced write to the protective answer, which goes straight to the floor
+    r = started(fw, text)
+    for cap, want in ((175, 175), (165, 165)):
+        r.sim.bank[210] = cap
+        r.plan(cap)
+        r.tick(15)
+        if r.bank_230() != want:
+            v.append(f"plan-forced decrease to {want} A: bank {r.bank_230()}")
+        r.run(105)
+    if r.g["gentle_forced_writes"] != 2:
+        v.append(f"plan-forced counter {r.g['gentle_forced_writes']}")
+    r.sim.bank[210] = 155
+    r.plan(155)
+    r.tick(15)
+    if r.bank_230() != 165 or r.writes230() != [175, 165] or "FORCED_CAP" not in r.note():
+        v.append(f"a third plan-forced decrease must be refused (the last forced write is reserved for the protective answer): {r.writes230()} {r.note()!r}")
+    r.run(30, grid=11200.0)
+    if r.writes230() != [175, 165, 120] or r.g["gentle_forced_writes"] != 3:
+        v.append(f"the protective answer after two plan-forced decreases must use the last forced write on the floor: {r.writes230()}")
+    return v
+
+
+def sc_protective_floor_ignores_plan_floor(fw, text):
+    """Phase 2 fix B (G6): the protective answer never obeys the plan floor (a Home Assistant helper that a restart returns to its default): its floor is the dongle's
+    default 120 A raised only by the dongle's own staged minimum; an ordinary request is still held to the plan floor."""
+    v = []
+    for plan_floor in (0, 150, 170, 185):
+        r = started(fw, text, floor_a=plan_floor)
+        r.run(30, grid=14000.0)
+        if r.writes230() != [120] or r.bank_230() != 120:
+            v.append(f"plan floor {plan_floor} A: the protective decrease must reach 120 A whatever the plan says: {r.writes230()}")
+    r = started(fw, text, floor_a=170)
+    r.plan(150, floor_a=170)
+    r.tick(15)
+    if r.writes230() or "BELOW_FLOOR" not in r.note():
+        v.append(f"an ordinary request below the plan floor must still be refused: {r.writes230()} {r.note()!r}")
+    # the dongle's own staged minimum (latched at START) does raise it; a staged value under the default does not lower it
+    for staged, want in ((150.0, 150), (130.0, 130), (100.0, 120), (60.0, 120)):
+        r = new_rig(fw, text)
+        r.sim.ent("gentle_charge_min_current_a").set(staged)
+        r.start()
+        r.run(30, grid=14000.0)
+        if r.writes230() != [want] or r.bank_230() != want:
+            v.append(f"staged minimum {staged:.0f} A: the protective floor must be {want} A: {r.writes230()}")
+    r = new_rig(fw, text)
+    r.sim.ent("gentle_charge_min_current_a").set(150.0)
+    r.start()
+    r.run(30, grid=14000.0)
+    r.run(60, grid=14000.0)
+    if r.g["gentle_alert"] != gm.R_IMPORT_AT_FLOOR or r.writes230() != [150]:
+        v.append(f"at the staged floor nothing more is written and the floor is a standing condition: {r.writes230()} alert {r.g['gentle_alert']}")
+    # a plan that arrives later with a HIGHER floor changes nothing about the answer to a breach
+    r = started(fw, text)
+    r.plan(0, floor_a=0)
+    r.tick(15)
+    r.plan(0, floor_a=175)
+    r.run(30, grid=14000.0)
+    if r.writes230() != [120]:
+        v.append(f"a plan floor raised after the START changed the protective answer: {r.writes230()}")
     return v
 
 
@@ -1072,32 +1189,52 @@ def sc_restore_not_into_a_step(fw, text):
 
 
 def sc_retry_refusal_is_surfaced(fw, text):
-    """Phase 2 step A review MAJOR 1: a retry of an unfinished attempt that the apply must refuse (the forced budget spent, or the value now below a raised
-    floor) is NOT taken: the breach raises the standing condition (reason code, sensor, text) instead of being refused silently at every tick; it clears when
-    the import is under the ceiling."""
+    """Phase 2 step A review MAJOR 1 (reworked for Phase 2 fixes B and C): a retry of an unfinished attempt that the apply must refuse (the LAST permitted forced decrease
+    with a value that is not the floor, or a value below the protective floor) is NOT taken: the breach raises the standing condition (reason code, sensor, text)
+    instead of being refused silently at every tick; it clears when the import is under the ceiling. An unfinished attempt AT the floor is still retried."""
     v = []
-    # (a) the reviewer's probe: three forced decreases spent (155, 150, 145), then an ORDINARY decrease to 140 is lost (P below V), then 12,500 W
+    # (a) two forced decreases spent (155, 150), then an ORDINARY decrease to 140 is lost (P below V), then 12,500 W: the next forced write must be the floor, 140 is
+    #     not the floor, so the retry would be refused at every tick: surfaced instead
     r = started(fw, text)
     r.run(30, grid=11200.0)
-    r.run(105, grid=11200.0)
     r.run(105, grid=11200.0)
     r.run(700, grid=9000.0)
     lose230(r)
     r.plan(140)
     r.tick(15, grid=9000.0)
     lose230(r, False)
-    if r.writes230() != [155, 150, 145, 140] or (r.g["gentle_v_a"], r.g["gentle_p_a"], r.g["gentle_forced_writes"]) != (145, 140, 3):
+    if r.writes230() != [155, 150, 140] or (r.g["gentle_v_a"], r.g["gentle_p_a"], r.g["gentle_forced_writes"]) != (150, 140, 2):
         return [f"(a) setup: {r.writes230()} V {r.g['gentle_v_a']} P {r.g['gentle_p_a']} forced {r.g['gentle_forced_writes']}"]
     r.run(60, grid=12500.0)
-    if (r.writes230() != [155, 150, 145, 140] or r.g["gentle_alert"] != gm.R_IMPORT_PROTECT_FAILED or not sensor_on(r, "gentle_charge_import_alert_sensor")
+    if (r.writes230() != [155, 150, 140] or r.g["gentle_alert"] != gm.R_IMPORT_PROTECT_FAILED or not sensor_on(r, "gentle_charge_import_alert_sensor")
             or not alert_text(r).startswith("IMPORT_PROTECT_FAILED - ")):
-        v.append(f"(a) budget spent, unfinished attempt, breach: writes {r.writes230()} alert {r.g['gentle_alert']} {alert_text(r)!r}")
+        v.append(f"(a) last forced write, unfinished attempt that is not the floor, breach: writes {r.writes230()} alert {r.g['gentle_alert']} {alert_text(r)!r}")
     if not r.status().startswith("HOLDING - ") or r.marker() != 1:
         v.append(f"(a) the lease must keep holding: {r.status()!r} marker {r.marker()}")
     r.run(60, grid=9000.0)
     if r.g["gentle_alert"] != 0 or sensor_on(r, "gentle_charge_import_alert_sensor") or alert_text(r) != "none":
         v.append("(a) the condition did not clear when the import fell below the ceiling")
-    # (b) the value of the unfinished attempt is below a floor that a later plan raised (R_BELOW_FLOOR would refuse it at every tick)
+    # (b) the same two forced decreases, then the LAST one (to the floor) is lost once: that unfinished attempt IS the floor, so it is retried with the same value
+    r = started(fw, text)
+    r.run(30, grid=11200.0)
+    r.run(105, grid=11200.0)
+    if r.writes230() != [155, 150]:
+        return v + [f"(b) setup: {r.writes230()}"]
+    lost = {"n": 0}
+
+    def lose_the_first(kind, addr, count):
+        if kind == "write" and addr == 230:
+            lost["n"] += 1
+            if lost["n"] == 1:
+                return "no_response_lost"
+        return "ok"
+
+    r.sim.outcome_fn = lose_the_first
+    r.run(105, grid=11200.0)
+    if (r.writes230() != [155, 150, 120, 120] or r.bank_230() != 120 or r.g["gentle_v_a"] != 120 or r.g["gentle_forced_writes"] != 3
+            or r.g["gentle_alert"] == gm.R_IMPORT_PROTECT_FAILED):
+        v.append(f"(b) an unfinished last forced write at the floor must be retried: writes {r.writes230()} bank {r.bank_230()} alert {r.g['gentle_alert']}")
+    # (c) a plan floor that a later plan RAISED no longer refuses the retry (Phase 2 fix B): the protective floor ignores the plan floor, so the unfinished 150 A is retried
     r = started(fw, text)
     r.plan(160)
     r.tick(15, grid=9000.0)
@@ -1108,8 +1245,73 @@ def sc_retry_refusal_is_surfaced(fw, text):
     lose230(r, False)
     r.plan(0, floor_a=155)
     r.run(60, grid=12500.0)
-    if (r.writes230() != [160, 150] or r.g["gentle_alert"] != gm.R_IMPORT_PROTECT_FAILED or not sensor_on(r, "gentle_charge_import_alert_sensor")):
-        v.append(f"(b) value below a raised floor: writes {r.writes230()} alert {r.g['gentle_alert']}")
+    if r.writes230()[:3] != [160, 150, 150] or r.bank_230() > 150 or r.g["gentle_alert"] == gm.R_IMPORT_PROTECT_FAILED:
+        v.append(f"(c) a plan floor raised after the unfinished attempt must not stop the protective retry: writes {r.writes230()} bank {r.bank_230()} alert {r.g['gentle_alert']}")
+    return v
+
+
+def sc_unreachable_states_fail_safe(fw, text):
+    """Phase 2 fix C and B, defence in depth: states the new rules make unreachable in an honest night (the forced budget spent while the value is still above the
+    floor; an unfinished ordinary decrease under a spent budget; an unfinished value below the protective floor) are INJECTED, and the answer must still be the
+    safe one: nothing is written, the standing condition is raised (reason code, sensor, text), the lease keeps its lowered value and never raises anything."""
+    v = []
+    # (a) the budget is spent with the value still above the floor: no write, FORCED_CAP is a standing condition, cleared when the import falls
+    r = started(fw, text)
+    r.sim.g["gentle_forced_writes"] = 3
+    r.run(30, grid=14000.0)
+    if (r.writes230() or r.g["gentle_alert"] != gm.R_FORCED_CAP or not sensor_on(r, "gentle_charge_import_alert_sensor")
+            or not alert_text(r).startswith("FORCED_CAP - ")):
+        v.append(f"(a) budget spent above the floor: writes {r.writes230()} alert {r.g['gentle_alert']} {alert_text(r)!r}")
+    if r.status().startswith(("HOLDING", "RESTOR")) or not r.g["gentle_active_persisted"]:
+        v.append(f"(a) the lease must keep running: {r.status()!r}")
+    r.run(60, grid=9000.0)
+    if r.g["gentle_alert"] != 0 or sensor_on(r, "gentle_charge_import_alert_sensor") or alert_text(r) != "none":
+        v.append("(a) the condition did not clear when the import fell below the ceiling")
+    # (b) the budget is spent and an ordinary decrease is lost (P below V): a retry would be refused at every tick, so it is surfaced instead
+    r = started(fw, text)
+    r.sim.g["gentle_forced_writes"] = 3
+    r.run(700, grid=9000.0)
+    lose230(r)
+    r.plan(150)
+    r.tick(15, grid=9000.0)
+    lose230(r, False)
+    if r.writes230() != [150] or (r.g["gentle_v_a"], r.g["gentle_p_a"]) != (185, 150):
+        return v + [f"(b) setup: {r.writes230()} V {r.g['gentle_v_a']} P {r.g['gentle_p_a']}"]
+    r.run(60, grid=12500.0)
+    if (r.writes230() != [150] or r.g["gentle_alert"] != gm.R_IMPORT_PROTECT_FAILED or not sensor_on(r, "gentle_charge_import_alert_sensor")):
+        v.append(f"(b) budget spent, unfinished attempt, breach: writes {r.writes230()} alert {r.g['gentle_alert']}")
+    # (c) a staged minimum under the default (100 A): an ordinary change may go below 120 A, but the protective floor stays 120 A, so an unfinished 105 A is NOT retried
+    #     (it would be refused as below the floor at every tick) and the breach is surfaced
+    r = new_rig(fw, text)
+    r.sim.ent("gentle_charge_min_current_a").set(100.0)
+    r.start()
+    r.plan(145)
+    r.tick(15)
+    r.run(615, grid=9000.0)
+    lose230(r)
+    r.plan(105)
+    r.tick(15, grid=9000.0)
+    lose230(r, False)
+    if r.writes230() != [145, 105] or (r.g["gentle_v_a"], r.g["gentle_p_a"]) != (145, 105):
+        return v + [f"(c) setup: {r.writes230()} V {r.g['gentle_v_a']} P {r.g['gentle_p_a']}"]
+    r.run(60, grid=12500.0)
+    if (r.writes230() != [145, 105] or r.g["gentle_alert"] != gm.R_IMPORT_PROTECT_FAILED or not sensor_on(r, "gentle_charge_import_alert_sensor")):
+        v.append(f"(c) an unfinished value below the protective floor: writes {r.writes230()} alert {r.g['gentle_alert']}")
+    # (d) the budget is spent and the unfinished decrease IS the floor (120 A): still not retried (the apply refuses every write once the budget is spent)
+    r = started(fw, text)
+    r.sim.g["gentle_forced_writes"] = 3
+    r.plan(145)
+    r.tick(15)
+    r.run(615, grid=9000.0)
+    lose230(r)
+    r.plan(120)
+    r.tick(15, grid=9000.0)
+    lose230(r, False)
+    if r.writes230() != [145, 120] or (r.g["gentle_v_a"], r.g["gentle_p_a"]) != (145, 120):
+        return v + [f"(d) setup: {r.writes230()} V {r.g['gentle_v_a']} P {r.g['gentle_p_a']}"]
+    r.run(60, grid=12500.0)
+    if (r.writes230() != [145, 120] or r.g["gentle_alert"] != gm.R_IMPORT_PROTECT_FAILED or not sensor_on(r, "gentle_charge_import_alert_sensor")):
+        v.append(f"(d) budget spent, unfinished decrease at the floor: writes {r.writes230()} alert {r.g['gentle_alert']}")
     return v
 
 
@@ -1398,6 +1600,142 @@ def sc_cut_after_end_commit_is_gated(fw, text):
     b.run(60, grid=10900.0, batt=0.0)
     if b.writes230() != [185]:
         v.append(f"(e) a measured end of grid charging did not release the held restore: {b.writes230()}")
+    return v
+
+
+def stale_bp(r, seconds, **tele):
+    """The battery power frames stop (their stamp stays where it was) while every other frame keeps coming."""
+    old = r.sim.g["dump_bp_last_ms"]
+    for _ in range(int(seconds // 15)):
+        r.adv(15)
+        r.tele(**tele)
+        r.sim.g["dump_bp_last_ms"] = old
+        r.sim.execute("gentle_charge_tick")
+
+
+def sc_found_open_without_clock(fw, text):
+    """Phase 2 fix A (G14): a lease found open at boot with NO trusted clock has no slot-end bound (the old 300 s boot grace is gone): every automatic release below the
+    original passes the import test, a failing test holds the lowered value for as long as the clock is missing (no write, no loop), a passing test or the owner's END
+    releases it, and a clock that comes back after the slot end restores it regardless."""
+    v = []
+
+    def boot_no_clock():
+        r = started(fw, text)
+        r.plan(150)
+        r.tick(15)
+        b = r.reboot()
+        b.sim.ntp_valid = False
+        return b
+
+    # (a) the import test keeps failing: held for hours, nothing written, the hold announced once, then a passing test restores
+    b = boot_no_clock()
+    for _ in range(4):
+        b.run(1800, grid=10900.0)
+    if b.writes230() or b.bank_230() != 150 or not b.status().startswith("HOLDING - ") or not b.g["gentle_holding"]:
+        v.append(f"(a) a lease found open with no clock must hold on a failing import test (the 300 s grace is gone): writes {b.writes230()} bank {b.bank_230()} {b.status()!r}")
+    if not ecco_never(b):
+        v.append(f"(a) setup: the found-open lease must carry no start epoch, hence no bound ({b.g['gentle_start_epoch']})")
+    b.run(60, grid=3000.0)
+    if b.writes230() != [185] or b.status() != gm.kStatusRestoredOk or b.marker() != 0:
+        v.append(f"(a) a passing import test did not restore the held lease: {b.writes230()} {b.status()!r}")
+    # (b) the owner's END is never gated, clock or not
+    b = boot_no_clock()
+    b.run(900, grid=10900.0)
+    b.press_end()
+    if b.writes230() != [185] or b.status() != gm.kStatusRestoredOk:
+        v.append(f"(b) the owner's END while held with no clock: {b.writes230()} {b.status()!r}")
+    # (c) the clock comes back after slot end + 10 minutes: restored although the import test still fails (the slot-end bound)
+    b = boot_no_clock()
+    b.run(900, grid=10900.0)
+    b.sim.ntp_valid = True
+    b.sim.epoch = b.g["gentle_end_epoch"] - 100
+    b.run(60, grid=10900.0)
+    if b.writes230():
+        v.append(f"(c) restored before the slot end: {b.writes230()}")
+    b.run(90, grid=10900.0)
+    if b.writes230() != [185] or b.status() != gm.kStatusRestoredOk:
+        v.append(f"(c) the slot-end bound did not restore with the clock back: {b.writes230()} {b.status()!r}")
+    # (d) the same for a restore found owed after an automatic end (power cut after its commit), no clock, import failing
+    r, snap = cut_at_end_commit(fw, text)
+    b = boot_from(fw, text, snap, grid=10900.0)
+    b.sim.ntp_valid = False
+    for _ in range(4):
+        b.run(1800, grid=10900.0)
+    if b.writes230() or b.bank_230() != 150 or not b.status().startswith("HOLDING - "):
+        v.append(f"(d) a restore found owed with no clock must hold on a failing import test: {b.writes230()} {b.bank_230()} {b.status()!r}")
+    b.run(60, grid=3000.0)
+    if b.writes230() != [185]:
+        v.append(f"(d) a passing import test did not restore: {b.writes230()}")
+    # (e) a missing MEASUREMENT (the CT stops answering) holds and retries on later ticks: nothing written however long, the restore at the first fresh passing test
+    b = boot_no_clock()
+    for _ in range(480):
+        b.adv(15)
+        b.tele()
+        b.sim.g["dump_grid_last_update_ms"] = 0           # the CT never answers after the boot
+        b.sim.execute("gentle_charge_tick")
+    if b.writes230() or b.bank_230() != 150 or not b.status().startswith("HOLDING - "):
+        v.append(f"(e) no measurement with no clock must hold: {b.writes230()} {b.status()!r}")
+    b.run(60, grid=3000.0)
+    if b.writes230() != [185] or b.status() != gm.kStatusRestoredOk:
+        v.append(f"(e) the restore at the first fresh, passing test: {b.writes230()} {b.status()!r}")
+    # (f) no increase on a missing clock: a request for a higher value never writes either (the lease found open is never resumed)
+    b = boot_no_clock()
+    b.plan(185)
+    b.run(300, grid=10900.0)
+    if b.writes230():
+        v.append(f"(f) a write on a missing clock while the import test fails: {b.writes230()}")
+    return v
+
+
+def ecco_never(b):
+    """True when the lease the rig holds has no start epoch (so lease_bound_s gives NEVER, the 32-bit all ones)."""
+    return gm.lease_bound_s(b.g["gentle_start_epoch"], b.g["gentle_end_epoch"]) == gm.kNever
+
+
+def sc_stale_battery_frames_never_release(fw, text):
+    """Phase 2 fix A: a measured end of charging releases a held restore only while the battery frames are FRESH; a count of low frames taken before the frames stopped
+    releases nothing (a stale count must not stand in for a measurement), and the release follows once fresh frames show it again."""
+    v = []
+    r, snap = cut_at_end_commit(fw, text)
+    b = boot_from(fw, text, snap, grid=10900.0)
+    b.run(60, grid=10900.0)
+    b.run(30, grid=10900.0, batt=-8000.0)                       # seen charging
+    b.sim.outcome_fn = lambda kind, addr, count: "no_response_lost" if kind == "write" and addr == 230 else "ok"
+    b.run(60, grid=10900.0, batt=0.0)                           # three low frames: the release is attempted, the write gets no answer
+    if len(b.writes230()) < 1 or b.bank_230() != 150:
+        return [f"setup: the release attempt did not happen or landed ({b.writes230()} bank {b.bank_230()})"]
+    stale_bp(b, 150, grid=10900.0)                              # the battery frames stop and the link stays down: every retry is lost or never attempted
+    n_lost = len(b.writes230())
+    b.sim.outcome_fn = lambda kind, addr, count: "ok"
+    stale_bp(b, 1200, grid=10900.0)
+    if len(b.writes230()) != n_lost or b.bank_230() != 150 or not b.status().startswith("HOLDING - "):
+        v.append(f"a stale count of low battery frames released the held restore: writes {b.writes230()} bank {b.bank_230()} {b.status()!r}")
+    b.run(60, grid=10900.0, batt=0.0)                           # fresh frames again: charging is measured as over
+    if b.writes230()[n_lost:] != [185] or b.bank_230() != 185 or b.status() != gm.kStatusRestoredOk:
+        v.append(f"fresh frames did not release the held restore: {b.writes230()} {b.status()!r}")
+    return v
+
+
+def sc_changes_counter_saturates(fw, text):
+    """Phase 2 fix C: the RAM budgets restart at a reboot while `changes` is loaded from the durable record, so a forced decrease in the hold of a lease found open at 11
+    changes must not make the record undecodable (the installed image rejects more than 11 changes, which would block the restore after the next reboot)."""
+    v = []
+    r = started(fw, text)
+    r.plan(150)
+    r.tick(15)
+    r.sim.nvs[KEY_DATA].changes = gm.kMaxChanges
+    b = r.reboot()
+    if b.g["gentle_changes"] != gm.kMaxChanges:
+        return [f"setup: changes {b.g['gentle_changes']}"]
+    b.run(60, grid=14000.0)                                       # protective answers in the hold of a lease found open (the RAM forced budget starts at 0)
+    if b.writes230() != [120] or b.g["gentle_changes"] != gm.kMaxChanges or b.rec().changes != gm.kMaxChanges or gm.validate(b.rec()) != gm.DEC_OK:
+        v.append(f"the change count must saturate at {gm.kMaxChanges}: writes {b.writes230()} RAM {b.g['gentle_changes']} record {b.rec().changes} valid {gm.validate(b.rec())}")
+    c = b.reboot()
+    if c.g["gentle_recovery_metadata_corrupt"] or c.status().startswith(gm.kStatusBlocked):
+        v.append(f"the record became undecodable: {c.status()!r}")
+    c.run(60, grid=2000.0)
+    if c.writes230() != [185] or c.status() != gm.kStatusRestoredOk:
+        v.append(f"the restore after the next reboot: {c.writes230()} {c.status()!r}")
     return v
 
 
@@ -1922,6 +2260,9 @@ def sc_recovery_arm_precedent(fw, text):
 
 BATTERY = (sc_start_refusals, sc_telemetry_and_soc_ends, sc_normal_night, sc_plan_lost_hold, sc_hold_then_import_ok, sc_hold_charging_over, sc_ct_unavailable_holds, sc_untrusted_clock_bound, sc_foreign,
            sc_cut_after_end_commit_is_gated, sc_restore_retry_is_gated, sc_owner_end_cause_is_durable,
+           # Phase 2 safety fixes (A: no clock / stale measurement; B: protective floor; C: forced budget and change count)
+           sc_found_open_without_clock, sc_stale_battery_frames_never_release, sc_changes_counter_saturates, sc_forced_budget_is_a_ratchet, sc_protective_floor_ignores_plan_floor,
+           sc_unreachable_states_fail_safe,
            sc_reboot_open, sc_owner_end, sc_import_breach, sc_forced_exempt_from_slew, sc_refusals_write_nothing, sc_fail_closed_boot,
            sc_q_readback, sc_evidence_commit_failure, sc_comms_failure_in_write, sc_restore_retry_and_lockout, sc_mutual_exclusion,
            sc_arm_consumed,
@@ -2173,6 +2514,25 @@ MUTANTS = [
      "id(gentle_forced_writes) < ecco_gentle::kMaxForcedDecreases && id(gentle_p_a) >= floor_eff &&", "id(gentle_forced_writes) <= ecco_gentle::kMaxForcedDecreases && id(gentle_p_a) >= floor_eff &&"),
     ("a retry is taken with the value below a raised floor (refused at every tick, nothing raised)",
      "id(gentle_forced_writes) < ecco_gentle::kMaxForcedDecreases && id(gentle_p_a) >= floor_eff &&", "id(gentle_forced_writes) < ecco_gentle::kMaxForcedDecreases &&"),
+    # Phase 2 safety fixes A, B and C: every changed line of the firmware wiring
+    ("Phase 2 B: the protective floor obeys the plan floor again (the OLD effective_floor in the reactive path)",
+     "uint16_t floor_eff = ecco_gentle::protective_floor(id(gentle_floor_a));", "uint16_t floor_eff = ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor));"),
+    ("Phase 2 B: the protective floor ignores the dongle's own staged minimum",
+     "uint16_t floor_eff = ecco_gentle::protective_floor(id(gentle_floor_a));", "uint16_t floor_eff = ecco_gentle::kFloorDefaultA;"),
+    ("Phase 2 A: a measured end of charging counts although the battery frames are stale",
+     "bool charging_over = id(gentle_seen_charging) && id(gentle_low_frames) >= 3 &&\n                               ecco_gentle::fresh(ms, id(dump_bp_last_ms), ecco_gentle::kTelemetryMaxAgeMs);",
+     "bool charging_over = id(gentle_seen_charging) && id(gentle_low_frames) >= 3;"),
+    ("Phase 2 A: a lease found open at boot gets the old 300 s grace as its bound (no clock: restored on a failing import test)",
+     "t.bound_s = ecco_gentle::lease_bound_s(id(gentle_start_epoch), id(gentle_end_epoch));\n          ecco_gentle::TickOut out",
+     "t.bound_s = id(gentle_start_epoch) == 0 ? 300u : ecco_gentle::lease_bound_s(id(gentle_start_epoch), id(gentle_end_epoch));\n          ecco_gentle::TickOut out"),
+    ("Phase 2 C: the retry of an unfinished last forced write is taken although it is not the floor (it would be refused at every tick, nothing raised)",
+     "                           (id(gentle_forced_writes) + 1 < ecco_gentle::kMaxForcedDecreases || id(gentle_p_a) == floor_eff) &&\n", ""),
+    ("Phase 2 C: the change counter does not saturate (the record becomes undecodable past 11)",
+     "if (id(gentle_changes) < ecco_gentle::kMaxChanges) id(gentle_changes)++;", "id(gentle_changes)++;"),
+    ("Phase 2 C: the last forced decrease is not announced (last_reason says an ordinary step-down)",
+     "bool budget_spent = src == ecco_gentle::SRC_IMPORT && id(gentle_forced_writes) >= ecco_gentle::kMaxForcedDecreases;", "bool budget_spent = false;"),
+    ("Phase 2 C: the last forced decrease is announced with the step-down code instead of FORCED_CAP",
+     "(int) (budget_spent ? ecco_gentle::R_FORCED_CAP : src == ecco_gentle::SRC_IMPORT", "(int) (false ? ecco_gentle::R_FORCED_CAP : src == ecco_gentle::SRC_IMPORT"),
     # Phase 2 step A3: the TOU staging auto-load
     ("A3: a staging the owner already loaded is overwritten by the auto-load",
      "                id(tou_autoload_state) = 1;\n                return false;\n", "                id(tou_autoload_state) = 1;\n"),

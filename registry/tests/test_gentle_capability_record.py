@@ -294,10 +294,11 @@ check("the whole post-export report passes (every entry, including gcr1)", all(o
       str([n for n, ok, _d in rows if not ok][:3]))
 one = [n for n, ok, _d in rows if n.startswith("gcr1:")]
 check("gcr1 has its own report rows (checkpoints, undo, fingerprint)", len(one) >= 6, str(len(one)))
-forged = sc.Chain(sc.ENTRIES + sc.EXPORT_ENTRIES + tuple(post[:-1]) + (sc.replace_fingerprint(E, "f" * 64) if hasattr(sc, "replace_fingerprint")
+# the chain truncated just before gcr1 (a later entry such as gcl2 is dropped: its fingerprint hashes gcr1's), then gcr1 forged or tampered
+forged = sc.Chain(sc.ENTRIES + sc.EXPORT_ENTRIES + tuple(post[:POST_IDS.index("gcr1")]) + (sc.replace_fingerprint(E, "f" * 64) if hasattr(sc, "replace_fingerprint")
                   else __import__("dataclasses").replace(E, fingerprint="f" * 64),))
 check("negative control: a forged fingerprint fails the report", not all(ok for _n, ok, _d in _pex.report(forged)))   # PEX: report on a forged chain
-tampered = sc.Chain(sc.ENTRIES + sc.EXPORT_ENTRIES + tuple(post[:-1]) + (__import__("dataclasses").replace(E, checkpoints={sc.CAPABILITIES: "0" * 64}),))
+tampered = sc.Chain(sc.ENTRIES + sc.EXPORT_ENTRIES + tuple(post[:POST_IDS.index("gcr1")]) + (__import__("dataclasses").replace(E, checkpoints={sc.CAPABILITIES: "0" * 64}),))
 check("negative control: a wrong checkpoint fails the report", not all(ok for _n, ok, _d in _pex.report(tampered)))   # PEX: report on a tampered chain
 
 # ===========================================================================

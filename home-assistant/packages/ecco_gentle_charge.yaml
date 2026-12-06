@@ -63,6 +63,11 @@
 # 11000, buffer 60, normal value 185, manual target 0, manual window end 07:00). A restart in the middle of a lease therefore sends the
 # defaults at the next hand-over (and a plan on the manual source becomes WINDOW_UNDERIVABLE, which only lets the plan age out: the safe
 # direction). Only the three booleans (arm, acknowledgement, lease memory) have no initial: they are restored (off the first time).
+# WHAT A RESET CAN AND CANNOT CHANGE. The floor and the import ceiling here shape the ORDINARY plan only. The dongle's protective answer to an import above the
+# ceiling never reads the plan's floor: it uses the dongle's own default floor (120 A) raised only by the dongle's staged minimum, and the import ceiling it
+# enforces is the one latched in the dongle at START, never above the enforced 11,000 W (which is also the helper's default and maximum). So a restart or a
+# helper reset cannot change what protects the system; it can only return an owner-chosen tighter plan limit (a higher floor, a lower import ceiling) to its
+# default for the NEXT start. Keeping such a choice across a restart would need these helpers restored instead of initial (an owner decision, not made here).
 #
 # THE NORMAL VALUE OF REGISTER 230. input_number.ecco_gentle_normal_current DECLARES the site's normal (unlowered) value of register 230 (185 A
 # by default: its initial). Nothing writes it automatically. The sentinel reads it, and the guarded start refuses (NORMAL_VALUE_MISMATCH) unless
@@ -706,8 +711,9 @@ automation:
                   notification_id: ecco_gentle_alert_import_ceiling
                   title: "GENTLE: import above the ceiling"
                   message: >-
-                    {{ states('sensor.ecco_clock_dongle_gentle_charge_alert') }}. The dongle has done what register 230 allows (it never goes below the floor and never
-                    increases). Reduce the house load, or press END GENTLE CHARGE - RESTORE NOW; nothing else is changed by Home Assistant.
+                    {{ states('sensor.ecco_clock_dongle_gentle_charge_alert') }}. The dongle has done what register 230 allows (it never goes below its own floor and never
+                    increases). Reduce the house load, or untick Grid on the inverter display. Do not press END while the import is high: ending the lease restores the
+                    normal charge current and raises the import. Nothing else is changed by Home Assistant.
           - conditions:
               - condition: trigger
                 id: monitor_blind_on
@@ -852,8 +858,9 @@ automation:
                       notification_id: ecco_gentle_alert_import_ceiling
                       title: "GENTLE: import above the ceiling"
                       message: >-
-                        {{ states('sensor.ecco_clock_dongle_gentle_charge_alert') }}. The dongle has done what register 230 allows (it never goes below the floor and never
-                        increases). Reduce the house load, or press END GENTLE CHARGE - RESTORE NOW; nothing else is changed by Home Assistant.
+                        {{ states('sensor.ecco_clock_dongle_gentle_charge_alert') }}. The dongle has done what register 230 allows (it never goes below its own floor and never
+                        increases). Reduce the house load, or untick Grid on the inverter display. Do not press END while the import is high: ending the lease restores the
+                        normal charge current and raises the import. Nothing else is changed by Home Assistant.
               - if:
                   - condition: state
                     entity_id: binary_sensor.ecco_gentle_alert_monitor_blind
