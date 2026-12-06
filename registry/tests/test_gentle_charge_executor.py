@@ -44,6 +44,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import _dump_sim as ds  # noqa: E402
 import _gcl1_scope as g1  # noqa: E402
 import _gcl2_scope as g2  # noqa: E402
+import _gcs1_scope as g3  # noqa: E402
 import _gentle_sim as gs  # noqa: E402
 import _scope_chain as chain  # noqa: E402
 import analyze_write_surface as aws  # noqa: E402
@@ -85,12 +86,22 @@ print("[0] change scope: the exact reverter and the chain entry")
 check("gcl1 reverter reproduces the firmware of public main @ 3488084 byte for byte (BASE_FW_SHA)", g1.sha(BASE_TEXT) == g1.BASE_FW_SHA)
 check("gcl1's inverse regenerates the firmware as of gcl1 byte for byte (NEW_FW_SHA == sha256 of the chain's as-of-gcl1 text)",
       g1.add_gcl1_firmware(BASE_TEXT) == GCL1_TEXT and g1.sha(GCL1_TEXT) == g1.NEW_FW_SHA)
+GCL2_TEXT = chain.CHAIN.as_of(chain.FIRMWARE, "gcl2", FW_TEXT)   # the firmware as gcl2 sealed it: the chain looks back through gcs1's exact reverter
+gcs1 = chain.CHAIN.entry("gcs1")
+check("gcs1 (Phase 3a: the 5..185 A range and the genuine suspend): the exact reverter reproduces the firmware as of gcl2 and its inverse regenerates the live firmware byte for byte (NEW_FW_SHA == sha256 of the file)",
+      g3.pre_gcs1_firmware(FW_TEXT) == GCL2_TEXT and g3.sha(GCL2_TEXT) == g3.BASE_FW_SHA == g2.NEW_FW_SHA
+      and g3.add_gcs1_firmware(GCL2_TEXT) == FW_TEXT and g3.sha(FW_TEXT) == g3.NEW_FW_SHA)
+check("chain entry gcs1: the checkpoints are the sha256 of the live firmware and registry; it declares ONE new script, 21 globals, one text sensor, the stop record tag and the six writes / two reads of the stop writer",
+      gcs1.checkpoints == {chain.FIRMWARE: g1.sha(FW_TEXT), chain.CAPABILITIES: g3.NEW_CAP_SHA} and set(gcs1.reverts) == {chain.FIRMWARE, chain.CAPABILITIES}
+      and dict(gcs1.deltas) == {"scripts": 1, "globals": 21, "text_sensors": 1, "commit_record": 4, "load_record_status": 1, "modbus_writes": 6, "modbus_reads": 2}
+      and set(gcs1.tags_declared) == {"ecco_gentle_stop_v1"} and set(gcs1.op_paths_changed) == {"gentle_charge_stop_source"}
+      and not gcs1.includes_added and not gcs1.subst_added and not gcs1.subst_changed and not gcs1.subst_removed)
 gcl2 = chain.CHAIN.entry("gcl2")
-check("gcl2 (Phase 2 safety fixes): the exact reverter reproduces the firmware as of gcl1 and its inverse regenerates the live firmware byte for byte (NEW_FW_SHA == sha256 of the file)",
-      g2.pre_gcl2_firmware(FW_TEXT) == GCL1_TEXT and g2.sha(GCL1_TEXT) == g2.BASE_FW_SHA == g1.NEW_FW_SHA
-      and g2.add_gcl2_firmware(GCL1_TEXT) == FW_TEXT and g2.sha(FW_TEXT) == g2.NEW_FW_SHA)
-check("chain entry gcl2: the firmware checkpoint is the sha256 of the live file; it edits only the firmware and declares no delta, no op path, no include, no substitution and no tag",
-      gcl2.checkpoints == {chain.FIRMWARE: g1.sha(FW_TEXT)} and set(gcl2.reverts) == {chain.FIRMWARE} and not dict(gcl2.deltas) and not gcl2.op_paths_changed
+check("gcl2 (Phase 2 safety fixes): the exact reverter reproduces the firmware as of gcl1 and its inverse regenerates the firmware as of gcl2 byte for byte (NEW_FW_SHA == sha256 of the as-of-gcl2 text)",
+      g2.pre_gcl2_firmware(GCL2_TEXT) == GCL1_TEXT and g2.sha(GCL1_TEXT) == g2.BASE_FW_SHA == g1.NEW_FW_SHA
+      and g2.add_gcl2_firmware(GCL1_TEXT) == GCL2_TEXT and g2.sha(GCL2_TEXT) == g2.NEW_FW_SHA)
+check("chain entry gcl2 (sealed; gcs1 undoes itself first): the firmware checkpoint is the sha256 of the firmware as of gcl2; it edits only the firmware and declares no delta, no op path, no include, no substitution and no tag",
+      gcl2.checkpoints == {chain.FIRMWARE: g1.sha(GCL2_TEXT)} and set(gcl2.reverts) == {chain.FIRMWARE} and not dict(gcl2.deltas) and not gcl2.op_paths_changed
       and not gcl2.includes_added and not gcl2.subst_added and not gcl2.subst_changed and not gcl2.subst_removed and not gcl2.tags_declared)
 check("the base is the chain's fcp2 checkpoint (no entry between fcp2 and gcl1 edits the firmware)",
       g1.BASE_FW_SHA == chain.CHAIN.entry("fcp2").checkpoints[chain.FIRMWARE])
@@ -126,9 +137,10 @@ nums = {x["id"]: x for x in FW["number"] if str(x.get("id", "")).startswith("gen
 check("two request numbers (maximum and minimum current), restore_value true, step 5 A",
       set(nums) == {"gentle_charge_max_current_a", "gentle_charge_min_current_a"}
       and all(x.get("restore_value") is True and x.get("step") == 5 for x in nums.values()))
-check("the floor default is 120 A and the maximum default 185 A; the number bounds are 60..185 A",
+check("the floor default (the LIVE minimum) is 120 A and the maximum default 185 A; the minimum number now accepts 5..185 A (Phase 3a: kHardFloorA), the maximum number stays 60..185 A",
       nums["gentle_charge_min_current_a"]["initial_value"] == 120 and nums["gentle_charge_max_current_a"]["initial_value"] == 185
-      and all(x["min_value"] == 60 and x["max_value"] == 185 for x in nums.values()))
+      and nums["gentle_charge_min_current_a"]["min_value"] == gm.kHardFloorA == 5 and nums["gentle_charge_max_current_a"]["min_value"] == 60
+      and all(x["max_value"] == 185 for x in nums.values()))
 btn = {x["id"]: x["name"] for x in FW["button"] if "gentle" in str(x.get("id", ""))}
 check("four buttons with the names of the brief", set(btn.values()) == {
     "START GENTLE CHARGE", "END GENTLE CHARGE - RESTORE NOW", "GENTLE CHARGE: ACCEPT CURRENT STATE", "GENTLE CHARGE: FORCE RESTORE ORIGINAL"})
@@ -146,6 +158,9 @@ check("sensors: commanded (V), original (O), pending (P), changes this lease, fo
              "Gentle Charge Forced Decreases", "Gentle Charge Writes Tonight", "Gentle Charge Plan Age", "Gentle Charge Import Ceiling In Force"})
 check("text sensors: status, restore due (ends at), the last reason code and (A2) the alert text",
       ts == {"Gentle Charge Status", "Gentle Charge Ends At", "Gentle Charge Last Reason", "Gentle Charge Alert"})
+check("Phase 3a: ONE new text sensor ecco_gentle_stop_state (name ECCO Gentle Stop State, so sensor.ecco_clock_dongle_ecco_gentle_stop_state): NONE / SUSPENDED / AT_MINIMUM_NOT_SUSPENDED / RESUMING",
+      [x["name"] for x in FW["text_sensor"] if x.get("id") == "ecco_gentle_stop_state"] == ["ECCO Gentle Stop State"]
+      and {gm.kStopTextNone, gm.kStopTextSuspended, gm.kStopTextAtMinimum, gm.kStopTextResuming} == {"NONE", "SUSPENDED", "AT_MINIMUM_NOT_SUSPENDED", "RESUMING"})
 check("A3: one read-only text sensor says whether the TOU staging was loaded since boot (diagnostic, polled)",
       [x["name"] for x in FW["text_sensor"] if x.get("id") == "tou_staging_autoload_status"] == ["TOU Staging Auto Load"])
 act = {a["action"]: a for a in FW["api"]["actions"]}
@@ -186,8 +201,16 @@ P_NEW = {p.name: p for p in A_NEW["paths"]}
 P_BASE = {p.name: p for p in A_BASE["paths"]}
 writers_new = {p.name for p in A_NEW["paths"] if p.written_addresses}
 writers_base = {p.name for p in A_BASE["paths"] if p.written_addresses}
-check("the analyzer finds exactly gentle_charge_apply and gentle_charge_restore as new writing scripts", writers_new - writers_base ==
-      {"gentle_charge_apply", "gentle_charge_restore"} and not (writers_base - writers_new), str(sorted(writers_new ^ writers_base)))
+check("the analyzer finds exactly gentle_charge_apply, gentle_charge_restore and (Phase 3a) gentle_charge_stop_source as new writing scripts", writers_new - writers_base ==
+      {"gentle_charge_apply", "gentle_charge_restore", "gentle_charge_stop_source"} and not (writers_base - writers_new), str(sorted(writers_new ^ writers_base)))
+_stop_ops = P_NEW["gentle_charge_stop_source"].ops
+check("gentle_charge_stop_source: exactly SIX writes, FC16 of ONE word each at the literal registers 274, 275, 276, 277, 278, 279 (one per slot); every read is of registers 250..279 (30 words); nothing else",
+      sorted((o.start_address, o.count) for o in _stop_ops if o.kind == "write") == [(a, 1) for a in range(274, 280)]
+      and all(o.start_address == 250 and o.count == 30 for o in _stop_ops if o.kind == "read") and sum(1 for o in _stop_ops if o.kind == "read") == 2,
+      str([(o.kind, o.start_address, o.count) for o in _stop_ops]))
+check("gentle_charge_stop_source: no fixed delay, every wait_until has a bounded timeout, and it addresses neither register 230, 210, 211 nor any other TOU word",
+      not P_NEW["gentle_charge_stop_source"].delays_ms and bool(P_NEW["gentle_charge_stop_source"].wait_until_offsets)
+      and not any(o.kind == "write" and (o.start_address < 274 or o.start_address > 279) for o in _stop_ops))
 for name in ("gentle_charge_apply", "gentle_charge_restore"):
     ops = [o for o in P_NEW[name].ops if o.kind == "write"]
     check(f"{name}: exactly ONE write op, an FC16 of ONE word at register 230",
@@ -202,10 +225,11 @@ WS_NEW = aws.write_surface(A_NEW["paths"])
 WS_BASE = aws.write_surface(A_BASE["paths"])
 check("the set of written registers is unchanged (30 registers); 210, 211 and every TOU register are written by nobody new",
       set(WS_NEW) == set(WS_BASE) and len(WS_NEW) == 30 and 210 not in WS_NEW and 211 not in WS_NEW)
-check("register 230's writers are the three Free Power ones plus the two Gentle ones",
+check("register 230's writers are the three Free Power ones plus the two Gentle ones (the stop writer never touches it)",
       set(WS_NEW[230]) == set(WS_BASE[230]) | {"gentle_charge_apply", "gentle_charge_restore"}, str(WS_NEW[230]))
-check("every register other than 230 has exactly the writers it had",
-      all(WS_NEW[r] == WS_BASE[r] for r in WS_BASE if r != 230))
+check("Phase 3a: the six TOU source words 274..279 each gain exactly ONE writer, gentle_charge_stop_source; every other register has exactly the writers it had",
+      all(set(WS_NEW[r]) == set(WS_BASE[r]) | {"gentle_charge_stop_source"} for r in range(274, 280))
+      and all(WS_NEW[r] == WS_BASE[r] for r in WS_BASE if r != 230 and not 274 <= r <= 279))
 check("the unguarded writer (write_inverter_rtc) and the lock-taken-without-check list are exactly as before",
       aws.unguarded_write_paths(A_NEW["paths"]) == aws.unguarded_write_paths(A_BASE["paths"])
       and aws.lock_taken_without_check(A_NEW["paths"]) == aws.lock_taken_without_check(A_BASE["paths"]))
@@ -215,6 +239,9 @@ check("every existing path keeps its op list (only the Gentle paths and their ca
 body_all = "\n".join(str(by_id("script", s)) for s in GENTLE_SCRIPTS)
 check("Gentle scripts never name another register's modbus action and never use a raw bus call",
       not re.search(r"start_address': (?!210|230)\d+", body_all) and "queue_command" not in body_all)
+_stop_body = str(by_id("script", "gentle_charge_stop_source"))
+check("the stop writer uses only the ONE new stop-record tag (and no Free Power / Dump tag); the lease record tags stay with the nine lease scripts",
+      set(re.findall(r"GENTLE_[A-Z_]*TAG", _stop_body)) == {"GENTLE_STOP_DATA_TAG"} and not re.search(r"FREE_POWER_[A-Z_]*TAG|DUMP_TO_GRID_[A-Z_0-9]*TAG|REG244_[A-Z_]*TAG", _stop_body))
 check("Gentle code uses only the three NEW Gentle tags (no Free Power / Dump tag)",
       not re.search(r"FREE_POWER_[A-Z_]*TAG|DUMP_TO_GRID_[A-Z_0-9]*TAG|REG244_[A-Z_]*TAG", body_all)
       and {"GENTLE_CHARGE_DATA_TAG", "GENTLE_CHARGE_VALID_TAG", "GENTLE_CHARGE_RETRY_TAG"} <= set(re.findall(r"GENTLE_CHARGE_[A-Z_]*TAG", body_all)))
@@ -822,8 +849,8 @@ def sc_forced_budget_is_a_ratchet(fw, text):
 
 
 def sc_protective_floor_ignores_plan_floor(fw, text):
-    """Phase 2 fix B (G6): the protective answer never obeys the plan floor (a Home Assistant helper that a restart returns to its default): its floor is the dongle's
-    default 120 A raised only by the dongle's own staged minimum; an ordinary request is still held to the plan floor."""
+    """Phase 2 fix B (G6) and Phase 3a: the protective answer never obeys the plan floor (a Home Assistant helper that a restart returns to its default): its floor is
+    the dongle's own staged minimum (0 = the live default 120 A, never below the 5 A hard floor); an ordinary request is still held to the plan floor."""
     v = []
     for plan_floor in (0, 150, 170, 185):
         r = started(fw, text, floor_a=plan_floor)
@@ -835,8 +862,9 @@ def sc_protective_floor_ignores_plan_floor(fw, text):
     r.tick(15)
     if r.writes230() or "BELOW_FLOOR" not in r.note():
         v.append(f"an ordinary request below the plan floor must still be refused: {r.writes230()} {r.note()!r}")
-    # the dongle's own staged minimum (latched at START) does raise it; a staged value under the default does not lower it
-    for staged, want in ((150.0, 150), (130.0, 130), (100.0, 120), (60.0, 120)):
+    # the dongle's own staged minimum (latched at START) IS the protective floor (Phase 3a: 5..185 A); the answer is sized to the excess and clamped up to it, so a staged
+    # 100 A clamps the sized 95 A up to 100 A while a staged 60 A or 5 A leaves the sized answer (95 A) alone
+    for staged, want in ((150.0, 150), (130.0, 130), (100.0, 100), (60.0, 95), (5.0, 95)):
         r = new_rig(fw, text)
         r.sim.ent("gentle_charge_min_current_a").set(staged)
         r.start()
@@ -1280,8 +1308,8 @@ def sc_unreachable_states_fail_safe(fw, text):
     r.run(60, grid=12500.0)
     if (r.writes230() != [150] or r.g["gentle_alert"] != gm.R_IMPORT_PROTECT_FAILED or not sensor_on(r, "gentle_charge_import_alert_sensor")):
         v.append(f"(b) budget spent, unfinished attempt, breach: writes {r.writes230()} alert {r.g['gentle_alert']}")
-    # (c) a staged minimum under the default (100 A): an ordinary change may go below 120 A, but the protective floor stays 120 A, so an unfinished 105 A is NOT retried
-    #     (it would be refused as below the floor at every tick) and the breach is surfaced
+    # (c) an unfinished value below the protective floor (the staged minimum, 100 A, is raised to 110 A behind the lease's back): the retry would be refused as below the
+    #     floor at every tick, so it is NOT retried and the breach is surfaced
     r = new_rig(fw, text)
     r.sim.ent("gentle_charge_min_current_a").set(100.0)
     r.start()
@@ -1294,6 +1322,7 @@ def sc_unreachable_states_fail_safe(fw, text):
     lose230(r, False)
     if r.writes230() != [145, 105] or (r.g["gentle_v_a"], r.g["gentle_p_a"]) != (145, 105):
         return v + [f"(c) setup: {r.writes230()} V {r.g['gentle_v_a']} P {r.g['gentle_p_a']}"]
+    r.g["gentle_floor_a"] = 110
     r.run(60, grid=12500.0)
     if (r.writes230() != [145, 105] or r.g["gentle_alert"] != gm.R_IMPORT_PROTECT_FAILED or not sensor_on(r, "gentle_charge_import_alert_sensor")):
         v.append(f"(c) an unfinished value below the protective floor: writes {r.writes230()} alert {r.g['gentle_alert']}")
@@ -1343,13 +1372,20 @@ def sc_failed_ordinary_decrease_then_breach(fw, text):
 
 
 def sc_forced_exempt_from_slew(fw, text):
-    """A forced decrease (210 fell) goes straight to the ceiling, exempt from the 40 A slew; an ordinary 65 A step is refused."""
+    """A forced decrease (210 fell) goes straight to the ceiling, exempt from the 40 A slew; Phase 3a: the slew limits INCREASES only (an ordinary 65 A decrease is
+    taken, an ordinary 45 A increase is refused)."""
     v = []
     r = started(fw, text)
     r.plan(120)
     r.tick(15)
-    if r.writes230() or "SLEW" not in r.note():
-        v.append(f"an ordinary 65 A step was not refused by the slew: {r.writes230()} {r.note()!r}")
+    if r.writes230() != [120] or (r.g["gentle_ordinary_writes"], r.g["gentle_forced_writes"]) != (1, 0):
+        v.append(f"an ordinary 65 A decrease must be taken (the slew limits increases only): {r.writes230()} {r.note()!r}")
+    r.run(615)
+    r.plan(165)
+    r.tick(15)
+    if r.writes230() != [120] or "SLEW" not in r.note():
+        v.append(f"an ordinary 45 A increase was not refused by the slew: {r.writes230()} {r.note()!r}")
+    r = started(fw, text)
     r.sim.bank[210] = 120
     r.plan(120)
     r.tick(15)
@@ -2258,6 +2294,703 @@ def sc_recovery_arm_precedent(fw, text):
     return v
 
 
+# ===========================================================================
+# Phase 3a (gcs1): the full 5..185 A range and the genuine suspend. The scenarios below drive the REAL firmware text (the stop writer, the tick, the restore and the
+# boot block) against the in-memory inverter, whose TOU table (registers 250..279) is set per scenario. Nothing here proves how the compiled firmware behaves.
+# ===========================================================================
+KEY_STOP = gm.GENTLE_STOP_DATA_TAG
+TOU_TIMES = (0, 100, 200, 600, 1200, 2000)      # HHMM decimal: slot 3 = 02:00..06:00 is the running slot at 03:00
+OWNERSHIP_FLAGS = ("manual_write_in_progress", "correction_in_progress", "free_power_operation_in_progress", "reg244_apply_in_progress",
+                   "dump_operation_in_progress", "gentle_operation_in_progress")
+
+
+def srcw(r):
+    """The writes of the TOU source words 274..279 as (register, word)."""
+    return [(a, v[0]) for k, a, v, o in r.sim.modbus_log if k == "write" and 274 <= a <= 279]
+
+
+def tou_reads(r):
+    return [e for e in r.sim.modbus_log if e[0] == "read" and e[1] == 250]
+
+
+def stop_text(r):
+    return str(r.sim.run_lambda(next(x for x in r.fw["text_sensor"] if x.get("id") == "ecco_gentle_stop_state")["lambda"]))
+
+
+def stoprec(r):
+    return r.sim.nvs.get(KEY_STOP)
+
+
+def codes(r):
+    """The reason codes of every decision-log note so far."""
+    return [p.get("code") for sid, p in r.sim.executed if sid == "gentle_charge_note"]
+
+
+def order(r):
+    """Every inverter write so far as (register, first word), oldest first."""
+    return [(a, v[0]) for k, a, v, o in r.sim.modbus_log if k == "write"]
+
+
+def set_tou(r, sources=(0, 0, 1, 0, 0, 0), times=TOU_TIMES, hour=3, minute=0):
+    for i, t in enumerate(times):
+        r.sim.bank[250 + i] = t
+    for i, s_ in enumerate(sources):
+        r.sim.bank[274 + i] = s_
+    r.sim.hour, r.sim.minute = hour, minute
+
+
+def tou_rig(fw=None, text=None, start=True, **kw):
+    r = started(fw, text) if start else new_rig(fw, text)
+    set_tou(r, **kw)
+    return r
+
+
+def probe_flags(r):
+    """Record, at every Modbus operation of the stop surface (a read of 250 or a write of 274..279), whether the Gentle and the manual-write ownership flags are held."""
+    seen = []
+    base = r.sim.outcome_fn
+
+    def fn(kind, addr, count):
+        if addr == 250 or 274 <= addr <= 279:
+            seen.append((kind, addr, bool(r.g["gentle_operation_in_progress"]), bool(r.g["manual_write_in_progress"])))
+        return base(kind, addr, count)
+
+    r.sim.outcome_fn = fn
+    return seen
+
+
+def breach_to_stop(r):
+    """The import stays above the ceiling: one protective write straight to the floor (tick 2), the standing at-floor condition (tick 3), then the second breach tick
+    requests the stop (tick 4, 60 s)."""
+    r.run(60, grid=14000.0)
+
+
+def verify_off(r):
+    """The charge is measured off on both legs (battery charge power, import drop) for three ticks."""
+    r.run(60, grid=2000.0, batt=-50.0)
+
+
+def sc_stop_verified_then_end(fw, text):
+    """Phase 3a: at the floor with the import still above the ceiling the dongle stops the RUNNING slot's grid source (slot 3 = register 276, 0 over a found 1) with the stop record committed BEFORE the write; SUSPENDED only after the charge is measured off; charging over is never read from the stopped charger; an END re-ticks the source (exact) BEFORE register 230 is restored."""
+    v = []
+    r = tou_rig(fw, text)
+    seen = probe_flags(r)
+    r.run(45, grid=14000.0)
+    if srcw(r) or r.writes230() != [120]:
+        v.append(f"the stop must wait for the protective decrease and two breach ticks at the floor: source writes {srcw(r)} 230 writes {r.writes230()}")
+    if stop_text(r) != gm.kStopTextAtMinimum or r.g["gentle_alert"] != gm.R_IMPORT_AT_FLOOR:
+        v.append(f"at the floor with the import above the ceiling and no stop in force the state reads AT_MINIMUM_NOT_SUSPENDED: {stop_text(r)!r} alert {r.g['gentle_alert']}")
+    r.run(15, grid=14000.0)
+    if srcw(r) != [(276, 0)] or r.writes230() != [120] or r.sim.bank[276] != 0:
+        return v + [f"setup: source writes {srcw(r)}, 230 writes {r.writes230()}, state {r.g['gentle_stop_state']}, notes {codes(r)[-4:]}"]
+    if len(seen) != 3 or not all(g_ and m_ for _k, _a, g_, m_ in seen) or r.g["gentle_operation_in_progress"] or r.g["manual_write_in_progress"]:
+        v.append(f"the stop surface must hold the Gentle and manual-write ownership flags for its read, its write and its reread and release both: {seen}")
+    ev = r.sim.events
+    ci = next((i for i, e in enumerate(ev) if e[0] == "commit" and e[1] == KEY_STOP and e[3] and e[2].state == gm.STR_PENDING), None)
+    wi = next((i for i, e in enumerate(ev) if e[0] == "write" and e[1] == 276), None)
+    si = next((i for i, e in enumerate(ev) if e[0] == "commit" and e[1] == KEY_STOP and e[3] and e[2].state == gm.STR_STOPPED), None)
+    if None in (ci, wi, si) or not ci < wi < si:
+        v.append(f"write-ahead order of the stop record (PENDING commit {ci}, write {wi}, STOPPED commit {si})")
+    rec = stoprec(r)
+    if rec is None or (rec.state, rec.slot, rec.prior, rec.ours) != (gm.STR_STOPPED, 3, 1, 0):
+        v.append(f"stop record after the verified write: {rec}")
+    if r.g["gentle_stop_state"] != gm.SS_PENDING or stop_text(r) != gm.kStopTextNone:
+        v.append(f"before the verification: state {r.g['gentle_stop_state']} text {stop_text(r)!r} (a pending stop is never published as SUSPENDED)")
+    if gm.R_STOP_REQUESTED not in codes(r):
+        v.append("the stop is not announced (STOP_REQUESTED)")
+    verify_off(r)
+    if r.g["gentle_stop_state"] != gm.SS_SUSPENDED or stop_text(r) != gm.kStopTextSuspended or gm.R_STOP_VERIFIED not in codes(r):
+        v.append(f"after three ticks with the charge measured off: state {r.g['gentle_stop_state']} text {stop_text(r)!r}")
+    # the battery has been quiet for minutes: that is NOT 'charging over' (the dongle made it quiet) - the lease keeps running
+    r.run(120, grid=2000.0, batt=0.0)
+    if not r.g["gentle_active_persisted"] or r.g["gentle_restore_requested"] or r.status().startswith(("RESTOR", "HOLDING")):
+        v.append(f"a stopped charger was read as charging over: {r.status()!r}")
+    if srcw(r) != [(276, 0)]:
+        v.append(f"a source write before the 300 s of quiet: {srcw(r)}")
+    r.press_end()
+    if order(r)[-2:] != [(276, 1), (230, 185)]:
+        v.append(f"the END must re-tick the source BEFORE restoring register 230: {order(r)[-3:]}")
+    if r.sim.bank[276] != 1 or r.bank_230() != 185 or r.status() != gm.kStatusRestoredOk or r.marker() != 0:
+        v.append(f"after the END: source {r.sim.bank[276]} register 230 {r.bank_230()} status {r.status()!r}")
+    rec = stoprec(r)
+    if rec is None or rec.state != gm.STR_NONE or r.g["gentle_stop_state"] != gm.SS_NONE or stop_text(r) != gm.kStopTextNone:
+        v.append(f"the stop record is not cleared after the restore: {rec} {r.g['gentle_stop_state']}")
+    return v
+
+
+def sc_stop_not_verified_is_written_back(fw, text):
+    """Phase 3a: a stop whose charge does not go off (the battery keeps charging) is NOT claimed: after 90 s the source is written back (exact re-tick), the record is cleared and the state reads AT_MINIMUM_NOT_SUSPENDED; the next stop waits 300 s."""
+    v = []
+    r = tou_rig(fw, text)
+    breach_to_stop(r)
+    if srcw(r) != [(276, 0)]:
+        return [f"setup: {srcw(r)}"]
+    r.run(120, grid=14000.0)     # the battery keeps charging at 8 kW and the import does not fall
+    if srcw(r) != [(276, 0), (276, 1)] or r.sim.bank[276] != 1:
+        v.append(f"the unverified stop was not written back: {srcw(r)}")
+    rec = stoprec(r)
+    if rec is None or rec.state != gm.STR_NONE or r.g["gentle_stop_state"] != gm.SS_AT_MINIMUM or stop_text(r) != gm.kStopTextAtMinimum:
+        v.append(f"after the undo: record {rec} state {r.g['gentle_stop_state']} text {stop_text(r)!r}")
+    if gm.R_STOP_NOT_VERIFIED not in codes(r) or gm.R_STOP_VERIFIED in codes(r):
+        v.append("the unverified stop must be reported NOT_VERIFIED and never VERIFIED")
+    if not r.g["gentle_active_persisted"] or r.status().startswith("RESTOR"):
+        v.append("the lease must keep running")
+    r.plan(0)
+    r.run(150, grid=14000.0)
+    if len(srcw(r)) != 2:
+        v.append(f"a new stop within 300 s of the undo: {srcw(r)}")
+    # the battery leg alone is not enough: the charge is measured off but the import fell by only 1 kW (less than half of the 120 A charger): not verified, written back
+    r2 = tou_rig(fw, text)
+    breach_to_stop(r2)
+    r2.run(120, grid=13000.0, batt=-50.0)
+    if srcw(r2) != [(276, 0), (276, 1)] or gm.R_STOP_VERIFIED in codes(r2) or r2.g["gentle_stop_state"] == gm.SS_SUSPENDED:
+        v.append(f"a stop whose import drop is smaller than half the charger's draw must not be verified: {srcw(r2)} {r2.g['gentle_stop_state']}")
+    r.plan(0)
+    r.run(120, grid=14000.0)
+    if srcw(r) != [(276, 0), (276, 1), (276, 0)]:
+        v.append(f"the second stop after the 300 s of quiet (cycle 2): {srcw(r)}")
+    return v
+
+
+def sc_stop_resume_and_cycles(fw, text):
+    """Phase 3a: an automatic resume needs 300 s since the stop write, 3 ticks of headroom and the forced budget unspent; it re-ticks the source and reads RESUMING until the charge is back; a second breach stops again (counted); after three cycles the suspension is kept until slot end, no plan request is applied while stopped, and the slot end re-ticks the source before register 230."""
+    v = []
+    r = tou_rig(fw, text)
+    breach_to_stop(r)
+    verify_off(r)
+    r.run(165, grid=2000.0, batt=-50.0)
+    if srcw(r) != [(276, 0)]:
+        return [f"setup / resumed before 300 s: {srcw(r)}"]
+    r.plan(0)
+    r.run(90, grid=2000.0, batt=-50.0)
+    if srcw(r) != [(276, 0), (276, 1)] or r.g["gentle_stop_state"] != gm.SS_RESUMING or stop_text(r) != gm.kStopTextResuming:
+        return [f"the resume: {srcw(r)} state {r.g['gentle_stop_state']} text {stop_text(r)!r}"]
+    r.run(30, grid=7000.0, batt=-5000.0)       # the charge is back (> 300 W)
+    if r.g["gentle_stop_state"] != gm.SS_NONE or stop_text(r) != gm.kStopTextNone or gm.R_STOP_RESUMED not in codes(r):
+        v.append(f"after the charge came back: state {r.g['gentle_stop_state']} text {stop_text(r)!r}")
+    for cycle in (2, 3):
+        r.plan(0)
+        r.run(60, grid=14000.0, batt=-8000.0)  # a second (third) breach at the floor: stopped again, counted
+        if len(srcw(r)) != 2 * cycle - 1 or srcw(r)[-1] != (276, 0) or r.g["gentle_stop_cycles"] != cycle:
+            return v + [f"cycle {cycle}: writes {srcw(r)} cycles {r.g['gentle_stop_cycles']} state {r.g['gentle_stop_state']}"]
+        verify_off(r)
+        if r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
+            return v + [f"cycle {cycle} not verified: state {r.g['gentle_stop_state']}"]
+        if cycle == 2:
+            r.run(210, grid=2000.0, batt=-50.0)
+            r.plan(0)
+            r.run(120, grid=2000.0, batt=-50.0)
+            r.run(30, grid=7000.0, batt=-5000.0)
+            if r.g["gentle_stop_state"] != gm.SS_NONE:
+                return v + [f"cycle 2 did not resume: {r.g['gentle_stop_state']} {srcw(r)}"]
+    # three cycles used: headroom for ten minutes changes nothing (the source stays stopped until the end)
+    r.plan(0)
+    r.run(300, grid=2000.0, batt=-50.0)
+    r.plan(0)
+    r.run(300, grid=2000.0, batt=-50.0)
+    if len(srcw(r)) != 5 or r.g["gentle_stop_state"] != gm.SS_SUSPENDED or r.sim.bank[276] != 0:
+        v.append(f"after three cycles the suspension must be kept: writes {srcw(r)} state {r.g['gentle_stop_state']}")
+    n230 = len(r.writes230())
+    r.plan(150)
+    r.run(60, grid=2000.0, batt=-50.0)
+    if len(r.writes230()) != n230:
+        v.append(f"a plan request was applied while the charger was stopped: {r.writes230()}")
+    r.sim.epoch = r.g["gentle_end_epoch"] - 20
+    r.run(60, grid=2000.0, batt=-50.0)
+    if order(r)[-2:] != [(276, 1), (230, 185)] or r.status() != gm.kStatusRestoredOk:
+        v.append(f"slot end with a stop in force must restore the source, then register 230: {order(r)[-3:]} {r.status()!r}")
+    # the three cycles belong to the lease: a new lease starts with none used and may stop again
+    r.run(30, grid=2000.0, batt=-8000.0)
+    r.window_end = r.sim.epoch + WINDOW_S
+    r.aim = r.window_end - 3600
+    set_tou(r)
+    r.start()
+    if r.g["gentle_stop_cycles"] != 0 or r.g["gentle_stop_state"] != gm.SS_NONE:
+        v.append(f"a new lease must start with no stop cycle used: {r.g['gentle_stop_cycles']} {r.g['gentle_stop_state']}")
+    n = len(srcw(r))
+    breach_to_stop(r)
+    if len(srcw(r)) != n + 1 or srcw(r)[-1] != (276, 0) or r.g["gentle_stop_cycles"] != 1:
+        v.append(f"a new lease must be able to stop again: {srcw(r)[-3:]} cycles {r.g['gentle_stop_cycles']} {r.status()!r}")
+    return v
+
+
+def sc_stop_resume_gates(fw, text):
+    """Phase 3a: an automatic resume is refused while the forced budget is spent, while another writer owns the bus and (once taken) a resume whose write is lost is not
+    asked again within 300 s (no hammering); the suspension itself is kept in every case."""
+    v = []
+    for label, mod in (("the forced budget is spent", lambda r: r.g.__setitem__("gentle_forced_writes", 3)),
+                       ("a Dump to Grid operation owns the bus", lambda r: r.g.__setitem__("dump_operation_in_progress", True))):
+        r = tou_rig(fw, text)
+        breach_to_stop(r)
+        verify_off(r)
+        if r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
+            return v + [f"setup ({label}): {r.g['gentle_stop_state']}"]
+        mod(r)
+        r.plan(0)
+        r.run(420, grid=2000.0, batt=-50.0)
+        if len(srcw(r)) != 1 or r.g["gentle_stop_state"] != gm.SS_SUSPENDED or r.sim.bank[276] != 0:
+            v.append(f"{label}: an automatic resume was taken or the suspension was lost: {srcw(r)} {r.g['gentle_stop_state']}")
+    # a resume whose write is lost on the bus is stamped: it is not asked again for 300 s
+    r = tou_rig(fw, text)
+    breach_to_stop(r)
+    verify_off(r)
+    r.sim.outcome_fn = lambda kind, addr, count: "no_response_lost" if kind == "write" and 274 <= addr <= 279 else "ok"
+    r.plan(0)
+    r.run(420, grid=2000.0, batt=-50.0)
+    attempts = [e for e in r.sim.modbus_log if e[0] == "write" and e[1] == 276]
+    if len(attempts) != 2 or r.sim.bank[276] != 0 or r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
+        v.append(f"a resume whose write is lost must be asked once and then wait 300 s: {len(attempts)} writes of 276, state {r.g['gentle_stop_state']}")
+    return v
+
+
+def sc_stop_inside_a_hold(fw, text):
+    """Phase 3a: a stop is also taken while the lease HOLDS (an automatic end that the failing import test holds), because the protective answer keeps protecting there;
+    the owner's END then restores the source first."""
+    v = []
+    r = tou_rig(fw, text)
+    r.run(30, grid=14000.0)                       # the protective decrease to the floor
+    r.run(60, soc=100.0, grid=14000.0)            # the target is reached: the end is held by the failing import test, and the breach at the floor goes on
+    if not r.status().startswith("HOLDING - ") or srcw(r) != [(276, 0)] or r.writes230() != [120]:
+        return [f"setup: {r.status()!r} {srcw(r)} {r.writes230()}"]
+    r.run(60, soc=100.0, grid=2000.0, batt=-50.0)
+    if r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
+        v.append(f"a stop inside a hold was not verified: state {r.g['gentle_stop_state']}")
+    r.press_end()
+    if order(r)[-2:] != [(276, 1), (230, 185)] or r.status() != gm.kStatusRestoredOk or r.marker() != 0:
+        v.append(f"the END of a held lease with a stop in force: {order(r)[-3:]} {r.status()!r}")
+    # a restore that was already requested and is HELD by the failing import test (found at boot after a power cut) is still a live lease for the protective answer: the
+    # decrease reaches the floor and the stop follows (the lease state of that hold is RESTORING with the holding flag)
+    r, snap = cut_at_end_commit(fw, text)
+    if not snap:
+        return v + ["setup: no cut state at the end commit"]
+    b = boot_from(fw, text, snap, grid=14000.0)
+    set_tou(b)
+    b.run(75, grid=14000.0)
+    if not b.g["gentle_restore_requested"] or not b.g["gentle_holding"] or b.writes230() != [120] or srcw(b) != [(276, 0)]:
+        v.append(f"a held restore (already requested) must still be protected and stopped at the floor: {b.status()!r} 230 writes {b.writes230()} source writes {srcw(b)}")
+    return v
+
+
+def sc_stop_boot_with_open_lease_undoes_the_stop(fw, text):
+    """Phase 3a: a boot that finds an open lease AND a stop record owed never keeps the charger stopped: the first tick undoes the pending stop (its age is unknown), the
+    lease is then held at the lowered current by the ordinary rules (nothing is written to register 230 while the import test fails) and the restore follows when it
+    passes."""
+    v = []
+    r = tou_rig(fw, text)
+    breach_to_stop(r)
+    verify_off(r)
+    b = r.reboot()
+    b.sim.hour, b.sim.minute = 3, 0
+    if b.g["gentle_stop_rec_state"] != gm.STR_STOPPED or b.g["gentle_stop_state"] != gm.SS_PENDING or not b.g["gentle_snapshot_valid"]:
+        return [f"setup: record {b.g['gentle_stop_rec_state']} state {b.g['gentle_stop_state']}"]
+    b.run(120, grid=10900.0, batt=-50.0)
+    rec = stoprec(b)
+    if srcw(b) != [(276, 1)] or b.sim.bank[276] != 1 or b.writes230() or not b.status().startswith("HOLDING - ") or rec is None or rec.state != gm.STR_NONE:
+        v.append(f"the boot must re-tick the source first and hold the lowered current while the import test fails: {srcw(b)} {b.writes230()} {b.status()!r} {rec}")
+    b.run(60, grid=0.0, batt=-50.0)
+    if b.writes230() != [185] or b.status() != gm.kStatusRestoredOk:
+        v.append(f"the restore follows once the import test passes: {b.writes230()} {b.status()!r}")
+    return v
+
+
+def sc_stop_refused_without_one_running_slot(fw, text):
+    """Phase 3a: nothing is written (the state reads AT_MINIMUM_NOT_SUSPENDED, the import condition stays raised, the lease runs on, the next try waits 300 s) without a trusted clock, with two candidate slots, with a running slot whose source is not exactly the grid word, with a table that is not six valid times, with a running slot that began under 2 minutes ago, when the table cannot be read or when the stop record cannot be committed."""
+    v = []
+
+    def lose_clock(r):
+        r.g["ntp_synced"] = False
+
+    def bad_read(r):
+        r.sim.outcome_fn = lambda kind, addr, count: "no_response" if kind == "read" and addr == 250 else "ok"
+
+    def no_commit(r):
+        r.sim.nvs_fail_tags.add(KEY_STOP)
+
+    cases = (
+        ("two candidate slots", dict(times=(200, 100, 600, 700, 800, 900), sources=(1, 1, 0, 0, 0, 0)), None, 1, gm.R_STOP_NO_SLOT),
+        ("the running slot's source is 0", dict(sources=(0, 0, 0, 0, 0, 0)), None, 1, gm.R_STOP_NO_SLOT),
+        ("the running slot's source word is 2", dict(sources=(0, 0, 2, 0, 0, 0)), None, 1, gm.R_STOP_NO_SLOT),
+        ("a table that is not six valid times", dict(times=(0, 100, 200, 600, 1200, 2460)), None, 1, gm.R_STOP_NO_SLOT),
+        ("the running slot began 1 minute ago", dict(hour=2, minute=1), None, 1, gm.R_STOP_NO_SLOT),
+        ("the table cannot be read", dict(), bad_read, 1, gm.R_STOP_NO_SLOT),
+        ("the stop record cannot be committed", dict(), no_commit, 1, gm.R_STOP_WRITE_FAILED),
+    )
+    for label, kw, hook, n_reads, want_code in cases:
+        r = tou_rig(fw, text, **kw)
+        if hook:
+            hook(r)
+        r.run(270, grid=14000.0)
+        if srcw(r) or other_src_writes(r):
+            v.append(f"{label}: a source write was made: {srcw(r)}")
+        if stop_text(r) != gm.kStopTextAtMinimum or r.g["gentle_alert"] != gm.R_IMPORT_AT_FLOOR:
+            v.append(f"{label}: text {stop_text(r)!r} alert {r.g['gentle_alert']}")
+        if not r.g["gentle_active_persisted"] or r.status().startswith(("RESTOR", "HOLDING")) or r.writes230() != [120]:
+            v.append(f"{label}: the lease must hold the floor and keep running: {r.status()!r} {r.writes230()}")
+        if len(tou_reads(r)) != n_reads:
+            v.append(f"{label}: {len(tou_reads(r))} reads of the TOU table (expected {n_reads})")
+        if want_code is not None and want_code not in codes(r):
+            v.append(f"{label}: the refusal is not reported (expected note {want_code}): {codes(r)[-3:]}")
+        if stoprec(r) is not None and stoprec(r).state != gm.STR_NONE:
+            v.append(f"{label}: a stop record exists: {stoprec(r)}")
+    # the stop writer itself refuses an untrusted clock (the pick), whatever asks it
+    r = tou_rig(fw, text, times=(2300, 100, 200, 600, 1200, 2000), sources=(1, 0, 0, 0, 0, 0))
+    r.g["ntp_synced"] = False
+    r.sim.execute("gentle_charge_stop_source", {"op": 1})
+    if srcw(r) or r.g["gentle_stop_state"] != gm.SS_AT_MINIMUM or r.g["gentle_stop_rec_state"] != gm.STR_NONE:
+        v.append(f"the stop writer wrote with an untrusted clock: {srcw(r)} state {r.g['gentle_stop_state']}")
+    # a clock that is lost after the protective decrease: the running slot cannot be identified without it, so the stop is not even asked for (no note, no cycle used); the
+    # lease holds the floor current to its own bound and the state reads AT_MINIMUM_NOT_SUSPENDED
+    r = tou_rig(fw, text)
+    r.run(30, grid=14000.0)
+    r.sim.ntp_valid = False
+    r.run(120, grid=14000.0)
+    if srcw(r) or other_src_writes(r) or gm.R_STOP_NO_SLOT in codes(r) or gm.R_STOP_REQUESTED in codes(r) or r.g["gentle_stop_cycles"] != 0 or r.g["gentle_stop_state"] != gm.SS_NONE \
+            or stop_text(r) != gm.kStopTextAtMinimum or r.writes230() != [120]:
+        v.append(f"a lost clock: no stop may be asked for or written: {srcw(r)} {codes(r)[-3:]} state {r.g['gentle_stop_state']} text {stop_text(r)!r} 230 writes {r.writes230()}")
+    return v
+
+
+def other_src_writes(r):
+    return [(a, w) for k, a, w, o in r.sim.modbus_log if k == "write" and a not in (230,) and not 274 <= a <= 279]
+
+
+def sc_stop_owner_changes_the_word(fw, text):
+    """Phase 3a: while the stop is in force the owner (or anything else) changes the slot's source word: a word that is neither 0 nor 1 is never written over (the record is cleared, STOP_FOREIGN is raised) and the owner's own re-tick (1) is not written over either; register 230 is restored all the same."""
+    v = []
+    for word, label in ((2, "a foreign word 2"), (1, "the owner's own re-tick")):
+        r = tou_rig(fw, text)
+        breach_to_stop(r)
+        verify_off(r)
+        if r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
+            return [f"setup ({label}): state {r.g['gentle_stop_state']}"]
+        r.sim.bank[276] = word
+        r.press_end()
+        if srcw(r) != [(276, 0)] or r.sim.bank[276] != word:
+            v.append(f"{label}: a source write over the owner's word: {srcw(r)} bank {r.sim.bank[276]}")
+        rec = stoprec(r)
+        if rec is None or rec.state != gm.STR_NONE or r.bank_230() != 185 or r.status() != gm.kStatusRestoredOk or r.marker() != 0:
+            v.append(f"{label}: record {rec} register 230 {r.bank_230()} status {r.status()!r}")
+        if (gm.R_STOP_FOREIGN in codes(r)) != (word == 2):
+            v.append(f"{label}: STOP_FOREIGN raised = {gm.R_STOP_FOREIGN in codes(r)}")
+    # the stop's write is lost on the bus: the END must NOT restore register 230 until the source is back (a failed re-tick keeps the record owed)
+    r = tou_rig(fw, text)
+    breach_to_stop(r)
+    verify_off(r)
+    r.sim.outcome_fn = lambda kind, addr, count: "no_response_lost" if kind == "write" and 274 <= addr <= 279 else "ok"
+    r.press_end()
+    if r.writes230() != [120] or r.sim.bank[276] != 0 or stoprec(r).state == gm.STR_NONE:
+        v.append(f"a failed re-tick must keep the record owed and leave register 230 alone: {r.writes230()} bank {r.sim.bank[276]} {stoprec(r)}")
+    if not r.status().startswith("END DEFERRED - the grid-charge source Gentle Charge stopped is re-ticked first"):
+        v.append(f"status {r.status()!r}")
+    r.sim.outcome_fn = lambda kind, addr, count: "ok"
+    r.run(30, grid=2000.0, batt=-50.0)
+    if order(r)[-2:] != [(276, 1), (230, 185)] or r.status() != gm.kStatusRestoredOk:
+        v.append(f"once the bus answers the restore must finish source first: {order(r)[-3:]} {r.status()!r}")
+    return v
+
+
+def sc_stop_restore_assumes_the_charger_off(fw, text):
+    """Phase 3a: while a stop is in force the restore's import test assumes the charger OFF (the restore then adds the whole original's power): an automatic end that would pass with 120 A assumed in force is HELD; once the import really allows it the source is re-ticked first, then register 230 is restored."""
+    v = []
+    r = tou_rig(fw, text)
+    breach_to_stop(r)
+    verify_off(r)
+    if r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
+        return [f"setup: {r.g['gentle_stop_state']}"]
+    r.run(30, soc=100.0, grid=3000.0, batt=-50.0)         # the target is reached: an automatic end whose import test must fail (3000 + 8985 > 11000)
+    if order(r) != [(230, 120), (276, 0)] or not r.status().startswith("HOLDING - ") or not r.g["gentle_active_persisted"]:
+        v.append(f"the end must be HELD while the charger is stopped: {order(r)} {r.status()!r}")
+    r.run(60, soc=100.0, grid=0.0, batt=-50.0)             # the house is quiet: 0 + 8985 + 100 passes
+    if order(r)[-2:] != [(276, 1), (230, 185)] or r.status() != gm.kStatusRestoredOk:
+        v.append(f"the restore after the passing import test: {order(r)[-3:]} {r.status()!r}")
+    return v
+
+
+def sc_stop_trickle_is_not_charging_over(fw, text):
+    """Phase 3a: a commanded current of 5, 10 or 15 A stays under 300 W whatever the charger does and is NEVER read as charging over (a hold of an automatic end is not
+    released by it); at 20 A the measured end releases the hold; the slew limits increases only (a decrease of 180 A is taken, an increase of 45 A is refused)."""
+    v = []
+    r = new_rig(fw, text)
+    r.sim.ent("gentle_charge_min_current_a").set(5.0)
+    r.start()
+    r.run(30)                                   # the battery is seen charging at 8 kW
+    r.plan(5)
+    r.tick(15)
+    if r.bank_230() != 5 or r.writes230() != [5]:
+        return [f"a decrease of 180 A to 5 A must be taken (slew limits increases only): {r.writes230()} {r.note()!r}"]
+    r.run(615, batt=-243.0)
+    r.plan(50)
+    r.tick(15, batt=-243.0)
+    if r.writes230() != [5] or "SLEW" not in r.note():
+        v.append(f"an increase of 45 A (> the 40 A slew) must be refused: {r.writes230()} {r.note()!r}")
+    for held in (5, 10, 15, 20, 25):
+        r = new_rig(fw, text)
+        r.sim.ent("gentle_charge_min_current_a").set(5.0)
+        r.start()
+        r.run(30)
+        r.plan(held)
+        r.tick(15)
+        r.run(1500, grid=10900.0, batt=-243.0)     # the plan is lost for 20 minutes: an automatic end that the failing import test holds unless the measured end of charging releases it
+        r.run(120, grid=10900.0, batt=-243.0)      # the battery is quiet (under 300 W) for many ticks
+        released = r.writes230() == [held, 185]
+        if released != (held >= 20) or (not released and (not r.status().startswith("HOLDING - ") or r.writes230() != [held])):
+            v.append(f"{held} A: a quiet battery {'released' if released else 'did not release'} the hold (a trickle below 20 A is never charging over): {r.writes230()} {r.status()!r}")
+    return v
+
+
+def sc_range_5_to_185(fw, text):
+    """Phase 3a: with the staged minimum lowered to 5 A every plan value 5..185 A in 5 A steps is a valid ordinary DECREASE from 185 A (the slew limits increases only), one
+    write each; 4, 7, 190 and 0 are refused; with the live default (120 A) a request below 120 A is refused as below the floor, whatever the hard floor says."""
+    v = []
+    for want in range(5, 190, 5):
+        r = new_rig(fw, text)
+        r.sim.ent("gentle_charge_min_current_a").set(5.0)
+        r.start()
+        r.plan(want)
+        r.tick(15)
+        exp = [] if want == 185 else [want]
+        if r.writes230() != exp or r.bank_230() != want and want != 185:
+            v.append(f"{want} A from 185 A with the staged minimum 5 A: {r.writes230()} {r.note()!r}")
+    for bad in (4, 7, 133, 190, 195):
+        r = new_rig(fw, text)
+        r.sim.ent("gentle_charge_min_current_a").set(5.0)
+        r.start()
+        r.plan(bad)
+        r.tick(15)
+        if r.writes230() or r.bank_230() != 185:
+            v.append(f"{bad} A must be refused: {r.writes230()}")
+    r = started(fw, text)
+    r.plan(100)
+    r.tick(15)
+    if r.writes230() or "BELOW_FLOOR" not in r.note():
+        v.append(f"with the live minimum 120 A a request of 100 A must be refused as below the floor: {r.writes230()} {r.note()!r}")
+    return v
+
+
+def sc_stop_never_outside_a_lease(fw, text):
+    """Phase 3a: the stop writer writes nothing and does not even read the TOU table without a Gentle lease, while any other writer owns the bus (every ownership flag, the Modbus bus), with an END in force, with the three cycles used, with a blocked record or with a record already owed."""
+    v = []
+    r = tou_rig(fw, text, start=False)
+    for op in (1, 2, 3, 4):
+        r.sim.execute("gentle_charge_stop_source", {"op": op})
+    r.run(300, grid=14000.0)
+    if r.sim.modbus_log or r.g["gentle_stop_state"] != gm.SS_NONE:
+        v.append(f"no lease: {r.sim.modbus_log[:3]}")
+    for flag in OWNERSHIP_FLAGS + ("bus", "end", "cycles", "blocked", "owed", "state"):
+        r = tou_rig(fw, text)
+        mark = len(r.sim.modbus_log)
+        if flag == "bus":
+            r.sim.bus_idle = False
+        elif flag == "end":
+            r.g["gentle_restore_requested"] = True
+        elif flag == "cycles":
+            r.g["gentle_stop_cycles"] = gm.kMaxStopCycles
+        elif flag == "blocked":
+            r.g["gentle_stop_blocked"] = True
+        elif flag == "owed":
+            r.g["gentle_stop_rec_state"] = gm.STR_STOPPED
+        elif flag == "state":
+            r.g["gentle_stop_state"] = gm.SS_SUSPENDED
+        else:
+            r.g[flag] = True
+        r.sim.execute("gentle_charge_stop_source", {"op": 1})
+        if len(r.sim.modbus_log) != mark or r.g["gentle_stop_state"] != (gm.SS_SUSPENDED if flag == "state" else gm.SS_NONE):
+            v.append(f"{flag}: the stop writer acted: {r.sim.modbus_log[mark:][:2]} state {r.g['gentle_stop_state']}")
+    # the tick does not even ask while another writer owns the slot (it never raises BUS_BUSY): Free Power, the TOU editor / register 244 apply, Dump to Grid
+    for flag in ("free_power_operation_in_progress", "reg244_apply_in_progress", "dump_operation_in_progress"):
+        r = tou_rig(fw, text)
+        r.g[flag] = True
+        r.run(120, grid=14000.0)
+        if srcw(r) or gm.R_BUS_BUSY in codes(r) or any(k == "read" and a == 250 for k, a, _v, _o in r.sim.modbus_log):
+            v.append(f"{flag}: the tick asked the stop writer while another writer owns the bus: {srcw(r)} {codes(r)[-3:]}")
+    # ops 2 and 3 (undo, resume) and 4 (restore) need a record owed; 2 and 3 also a lease
+    r = tou_rig(fw, text)
+    mark = len(r.sim.modbus_log)
+    for op in (2, 3, 4):
+        r.sim.execute("gentle_charge_stop_source", {"op": op})
+    if len(r.sim.modbus_log) != mark:
+        v.append("an undo, resume or restore with no record owed touched the bus")
+    r = tou_rig(fw, text)
+    r.g["gentle_stop_rec_state"] = gm.STR_STOPPED
+    r.g["gentle_stop_slot"] = 3
+    r.g["gentle_restore_requested"] = True
+    mark = len(r.sim.modbus_log)
+    for op in (2, 3):
+        r.sim.execute("gentle_charge_stop_source", {"op": op})
+    if len(r.sim.modbus_log) != mark:
+        v.append("an undo or resume with an END in force (no healthy lease) touched the bus")
+    return v
+
+
+def boot_orphan(r, word, kill_lease=True):
+    """A power cut while stopped: the lease records may or may not survive; the TOU word reads `word` at the next boot."""
+    if kill_lease:
+        r.sim.nvs.pop(KEY_VALID, None)
+        r.sim.nvs.pop(KEY_DATA, None)
+    r.sim.bank[276] = word
+    b = r.reboot()
+    b.sim.hour, b.sim.minute = r.sim.hour, r.sim.minute
+    return b
+
+
+def sc_stop_boot_and_orphans(fw, text):
+    """Phase 3a: a stop record found at boot is never forgotten: with no lease (an orphan) the word 0 is re-ticked (exact), the word 1 clears the record with no write, any other word clears it with no write and STOP_FOREIGN; START refuses while a record is owed; a record that cannot be loaded blocks every new stop (nothing is written, the text reads AT_MINIMUM_NOT_SUSPENDED)."""
+    v = []
+    for word, want_writes, foreign in ((0, [(276, 1)], False), (1, [], False), (2, [], True)):
+        r = tou_rig(fw, text)
+        breach_to_stop(r)
+        verify_off(r)
+        b = boot_orphan(r, word)
+        if b.g["gentle_stop_rec_state"] != gm.STR_STOPPED or b.g["gentle_snapshot_valid"]:
+            return v + [f"setup (word {word}): rec {b.g['gentle_stop_rec_state']} lease {b.g['gentle_snapshot_valid']}"]
+        b.start()
+        if b.g["gentle_snapshot_valid"] or not b.status().startswith("REJECTED"):
+            v.append(f"word {word}: START must refuse while a stop record is owed: {b.status()!r}")
+        b.run(45, grid=2000.0)
+        if srcw(b) != want_writes or b.sim.bank[276] != (1 if word == 0 else word):
+            v.append(f"orphan, word {word}: source writes {srcw(b)} bank {b.sim.bank[276]} (expected {want_writes})")
+        rec = stoprec(b)
+        if rec is None or rec.state != gm.STR_NONE or b.g["gentle_stop_rec_state"] != gm.STR_NONE:
+            v.append(f"orphan, word {word}: the record was not cleared: {rec}")
+        if (gm.R_STOP_FOREIGN in codes(b)) != foreign:
+            v.append(f"orphan, word {word}: STOP_FOREIGN raised = {gm.R_STOP_FOREIGN in codes(b)}")
+    # no record at all (the ordinary boot): nothing is blocked and a stop can be taken
+    r = new_rig(fw, text)
+    b = r.reboot()
+    set_tou(b)
+    b.start()
+    if b.g["gentle_stop_blocked"] or b.g["gentle_stop_rec_state"] != gm.STR_NONE or b.g["gentle_stop_state"] != gm.SS_NONE:
+        v.append("an absent stop record must block nothing")
+    breach_to_stop(b)
+    if srcw(b) != [(276, 0)]:
+        v.append(f"after an ordinary boot a stop must be possible: {srcw(b)}")
+    # a record that cannot be loaded (wrong size): no stop is ever written, whatever happens
+    r = tou_rig(fw, text)
+    breach_to_stop(r)
+    verify_off(r)
+    r.sim.nvs[KEY_STOP] = ds.Record("_WrongSizeBlob")
+    b = boot_orphan(r, 1)
+    if not b.g["gentle_stop_blocked"]:
+        v.append("a malformed stop record did not block new stops")
+    b.start()
+    set_tou(b)
+    b.run(30, grid=2000.0)
+    if stop_text(b) != gm.kStopTextAtMinimum:
+        v.append(f"a blocked stop record must read AT_MINIMUM_NOT_SUSPENDED even with no breach: {stop_text(b)!r}")
+    b.run(300, grid=14000.0)
+    if srcw(b) or stop_text(b) != gm.kStopTextAtMinimum or not b.g["gentle_active_persisted"]:
+        v.append(f"blocked: a stop was written or the text is wrong: {srcw(b)} {stop_text(b)!r}")
+    if b.g["gentle_stop_op_req"] != 0 or gm.R_STOP_REQUESTED in codes(b) or b.g["gentle_stop_cycles"] != 0:
+        v.append(f"blocked: the stop must not even be asked for: op {b.g['gentle_stop_op_req']} cycles {b.g['gentle_stop_cycles']} {codes(b)[-3:]}")
+    return v
+
+
+def sc_stop_suspended_hold_is_not_released(fw, text):
+    """Phase 3a: while the charger is stopped its quiet battery is never read as the measured end of charging: an automatic end (target reached) whose import test fails even
+    with the charger off HOLDS the stop and the lowered value (no source write, no register 230 write) until slot end + 10 minutes, which re-ticks the source first and then
+    restores register 230 whatever the import says."""
+    v = []
+    r = tou_rig(fw, text)
+    breach_to_stop(r)
+    verify_off(r)
+    if r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
+        return [f"setup: {r.g['gentle_stop_state']}"]
+    r.run(300, soc=100.0, grid=10900.0, batt=-50.0)
+    if not r.status().startswith("HOLDING - ") or order(r) != [(230, 120), (276, 0)] or r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
+        v.append(f"the held end must keep the stop and the lowered value (a quiet stopped battery is not charging over): {order(r)} {r.status()!r} state {r.g['gentle_stop_state']}")
+    r.sim.epoch = r.g["gentle_end_epoch"] - 20
+    r.run(60, soc=100.0, grid=10900.0, batt=-50.0)
+    if order(r)[-2:] != [(276, 1), (230, 185)] or r.status() != gm.kStatusRestoredOk or r.marker() != 0:
+        v.append(f"slot end + 10 minutes must re-tick the source first and then restore register 230: {order(r)[-3:]} {r.status()!r}")
+    return v
+
+
+def sc_stop_start_and_accept_refuse_while_owed(fw, text):
+    """Phase 3a: a grid-charge source the dongle stopped is an obligation like a lease: START refuses while its record is owed (and accepts once it is re-ticked), and Accept
+    Current State (which would clear the lease while the source stays stopped) refuses while it is owed."""
+    v = []
+    r = tou_rig(fw, text)
+    breach_to_stop(r)
+    verify_off(r)
+    r.g["gentle_operator_needed"] = True
+    r.sim.ent("gentle_charge_recovery_arm").set(True)
+    mark = len(r.sim.nvs_commits)
+    r.sim.execute("gentle_charge_accept_current_state")
+    if not r.status().startswith("REJECTED - a stopped grid-charge source is still owed") or r.marker() != 1 or not r.g["gentle_snapshot_valid"]:
+        v.append(f"Accept Current State with a stop record owed: {r.status()!r} marker {r.marker()}")
+    if len(r.sim.nvs_commits) != mark:
+        v.append("Accept Current State committed something while a stop record is owed")
+    r = tou_rig(fw, text)
+    breach_to_stop(r)
+    verify_off(r)
+    r.press_end()
+    r.g["gentle_stop_rec_state"] = gm.STR_STOPPED      # the record is owed again (a failed clear): START must refuse
+    r.start()
+    if r.g["gentle_snapshot_valid"] or not r.status().startswith("REJECTED"):
+        v.append(f"START with a stop record owed: {r.status()!r}")
+    r.g["gentle_stop_rec_state"] = gm.STR_NONE
+    r.start()
+    if not r.g["gentle_snapshot_valid"] or not r.status().startswith("ACTIVE"):
+        v.append(f"START with no stop record owed must be accepted: {r.status()!r}")
+    return v
+
+
+def stop_night(r):
+    set_tou(r)
+    r.start()
+    breach_to_stop(r)
+    verify_off(r)
+    r.press_end()
+
+
+def sweep_stop(fw, text, scenario):
+    """As sweep(), for the genuine suspend: a cut after every durable commit and every Modbus write of START, the stop, its verification and the END, then a boot: the
+    boot NEVER writes a source word 0 and writes the source word only as the exact re-tick 1 (over a found 0 of ours); a stop never outlives the lease; register 230 is
+    only ever written to the original."""
+    v = []
+    snaps = []
+    r = new_rig(fw, text)
+
+    def hook(event):
+        if event[0] in ("commit", "write"):
+            snaps.append((event, {k: copy.copy(x) for k, x in r.sim.nvs.items()}, dict(r.sim.bank)))
+
+    r.sim.event_hook = hook
+    scenario(r)
+    n_owed = 0
+    for event, nvs, bank in snaps:
+        b = new_rig(fw, text)
+        b.sim.nvs = {k: copy.copy(x) for k, x in nvs.items()}
+        b.sim.bank = dict(bank)
+        b.sim.hour, b.sim.minute = 3, 0
+        b.sim.epoch = E0 + 2000
+        b.sim.now_ms = 5000
+        b.sim.run_lambda(boot_text(text))
+        b.tele()
+        b.window_end = r.window_end
+        b.run(240)
+        st = nvs.get(KEY_STOP)
+        owed = (st is not None and st.state != gm.STR_NONE) or bank.get(276) == 0
+        n_owed += 1 if owed else 0
+        w = srcw(b)
+        if any(a != 276 or x != 1 for a, x in w):
+            v.append(f"cut after {event[:2]}: the boot wrote {w} (only the exact re-tick 276 = 1 may be written)")
+        if bank.get(276) == 1 and w:
+            v.append(f"cut after {event[:2]}: a source write although the word already read 1: {w}")
+        if b.sim.bank.get(276) != 1:
+            v.append(f"cut after {event[:2]}: the source is still {b.sim.bank.get(276)} 240 s after the boot (a stop outlived the lease)")
+        rec, marker = nvs.get(KEY_DATA), nvs.get(KEY_VALID)
+        if marker is not None and marker.state == 1 and rec is not None:
+            b.sim.epoch = rec.end_epoch - 20
+            b.run(60)
+        if any(x != 185 for x in b.writes230()) or (marker is not None and marker.state == 1 and rec is not None and (b.bank_230() != 185 or b.marker() != 0)):
+            v.append(f"cut after {event[:2]}: register 230 {b.bank_230()} marker {b.marker()} writes {b.writes230()}")
+        fin = stoprec(b)
+        if fin is not None and fin.state != gm.STR_NONE:
+            v.append(f"cut after {event[:2]}: the stop record is still owed at the end: {fin}")
+    return v, len(snaps), n_owed
+
+
 BATTERY = (sc_start_refusals, sc_telemetry_and_soc_ends, sc_normal_night, sc_plan_lost_hold, sc_hold_then_import_ok, sc_hold_charging_over, sc_ct_unavailable_holds, sc_untrusted_clock_bound, sc_foreign,
            sc_cut_after_end_commit_is_gated, sc_restore_retry_is_gated, sc_owner_end_cause_is_durable,
            # Phase 2 safety fixes (A: no clock / stale measurement; B: protective floor; C: forced budget and change count)
@@ -2272,7 +3005,11 @@ BATTERY = (sc_start_refusals, sc_telemetry_and_soc_ends, sc_normal_night, sc_pla
            sc_restore_not_into_a_step, sc_retry_refusal_is_surfaced, sc_failed_ordinary_decrease_then_breach,
            sc_autoload_valid_cache, sc_autoload_waits_for_lease, sc_autoload_gives_up_quietly, sc_autoload_keeps_owner_staging,
            # Phase 2 hardening: the START write enable is time-bound (a stale arm after a Home Assistant or Wi-Fi failure authorises nothing)
-           sc_arm_window, sc_arm_expires, sc_arm_window_wraps, sc_arm_restarts_window, sc_recovery_arm_precedent)
+           sc_arm_window, sc_arm_expires, sc_arm_window_wraps, sc_arm_restarts_window, sc_recovery_arm_precedent,
+           # Phase 3a (gcs1): the genuine suspend of grid charging and the full 5..185 A range
+           sc_stop_verified_then_end, sc_stop_not_verified_is_written_back, sc_stop_resume_and_cycles, sc_stop_refused_without_one_running_slot,
+           sc_stop_owner_changes_the_word, sc_stop_restore_assumes_the_charger_off, sc_stop_trickle_is_not_charging_over, sc_stop_never_outside_a_lease,
+           sc_range_5_to_185, sc_stop_resume_gates, sc_stop_inside_a_hold, sc_stop_boot_with_open_lease_undoes_the_stop, sc_stop_boot_and_orphans, sc_stop_suspended_hold_is_not_released, sc_stop_start_and_accept_refuse_while_owed)
 
 # ===========================================================================
 print("")
@@ -2406,6 +3143,11 @@ viol, n_cuts, _, n_owner = sweep_failing_import(FW, FW_TEXT, night_with_change_a
 check(f"the same after each of the {n_cuts} commits and writes of START, one change and the OWNER's END: the END is ungated once durable ({n_owner} cuts restored at once), "
       "and before it the lowered value is held", not viol and n_cuts >= 9 and n_owner >= 1, "; ".join(viol)[:600])
 
+viol, n_cuts, n_owed = sweep_stop(FW, FW_TEXT, stop_night)
+check(f"a power cut after each of the {n_cuts} commits and writes of START, the stop (record, source write, verification) and the END ({n_owed} cuts leave a stop owed): the boot never writes a source "
+      "word 0, writes only the exact re-tick 276 = 1 over a found 0, the source is back within the boot run, register 230 is only ever written to the original and a stop never outlives the lease",
+      not viol and n_cuts >= 12 and n_owed >= 3, "; ".join(viol)[:600])
+
 # ===========================================================================
 print("")
 print("[6] mutation: single-line mutants of the firmware text are caught by the simulated nights")
@@ -2520,8 +3262,8 @@ MUTANTS = [
     ("Phase 2 B: the protective floor ignores the dongle's own staged minimum",
      "uint16_t floor_eff = ecco_gentle::protective_floor(id(gentle_floor_a));", "uint16_t floor_eff = ecco_gentle::kFloorDefaultA;"),
     ("Phase 2 A: a measured end of charging counts although the battery frames are stale",
-     "bool charging_over = id(gentle_seen_charging) && id(gentle_low_frames) >= 3 &&\n                               ecco_gentle::fresh(ms, id(dump_bp_last_ms), ecco_gentle::kTelemetryMaxAgeMs);",
-     "bool charging_over = id(gentle_seen_charging) && id(gentle_low_frames) >= 3;"),
+     "ecco_gentle::charging_over_now(id(gentle_seen_charging), id(gentle_low_frames), bp_fresh, in_force, id(gentle_stop_state));",
+     "ecco_gentle::charging_over_now(id(gentle_seen_charging), id(gentle_low_frames), true, in_force, id(gentle_stop_state));"),
     ("Phase 2 A: a lease found open at boot gets the old 300 s grace as its bound (no clock: restored on a failing import test)",
      "t.bound_s = ecco_gentle::lease_bound_s(id(gentle_start_epoch), id(gentle_end_epoch));\n          ecco_gentle::TickOut out",
      "t.bound_s = id(gentle_start_epoch) == 0 ? 300u : ecco_gentle::lease_bound_s(id(gentle_start_epoch), id(gentle_end_epoch));\n          ecco_gentle::TickOut out"),
@@ -2571,6 +3313,80 @@ MUTANTS = [
      "(uint32_t) (millis() - id(gentle_arm_ms)) > ${ecco_gentle_arm_window_ms}UL) {", "(millis() - id(gentle_arm_ms)) > ${ecco_gentle_arm_window_ms}UL) {"),
     ("stale arm: the START no longer clears the write enable (one arm authorises several presses)",
      "<= ${ecco_gentle_arm_window_ms}UL;\n          id(gentle_charge_write_enable).turn_off();\n", "<= ${ecco_gentle_arm_window_ms}UL;\n"),
+    # Phase 3a (gcs1): the stop writer, its gates, the tick integration, the restore ordering, START / Accept and the boot load
+    ("stop writer: a stop is taken without a healthy lease", "? (lease_live && !owed &&", "? (!owed &&"),
+    ("stop writer: a stop is taken while a stop record is owed", "? (lease_live && !owed &&", "? (lease_live &&"),
+    ("stop writer: a stop is taken although the stop record is blocked", "!id(gentle_stop_blocked) && id(gentle_stop_cycles)", "id(gentle_stop_cycles)"),
+    ("stop writer: the cap of three stop cycles is not enforced", "id(gentle_stop_cycles) < ecco_gentle::kMaxStopCycles &&", "true &&"),
+    ("stop writer: a stop is taken from any stop state", "(id(gentle_stop_state) == ecco_gentle::SS_NONE || id(gentle_stop_state) == ecco_gentle::SS_AT_MINIMUM))\n", "true)\n"),
+    ("stop writer: a restore is taken with no record owed", "SA_RESTORE ? owed", "SA_RESTORE ? true"),
+    ("stop writer: an undo or a resume is taken without a healthy lease", "SA_RESUME) ? (lease_live && owed)", "SA_RESUME) ? owed"),
+    ("stop writer: the Gentle operation flag of another writer is ignored", "bool bus = !id(gentle_operation_in_progress) && !id(manual_write_in_progress) && !id(correction_in_progress) &&\n                     !id(free_power_operation_in_progress) && !id(reg244_apply_in_progress) && !id(dump_operation_in_progress) &&\n                     id(inverter_modbus)->tx_buffer_empty() && !id(inverter_modbus)->tx_blocked();\n          if (!want) return;",
+     "bool bus = !id(manual_write_in_progress) && !id(correction_in_progress) &&\n                     !id(free_power_operation_in_progress) && !id(reg244_apply_in_progress) && !id(dump_operation_in_progress) &&\n                     id(inverter_modbus)->tx_buffer_empty() && !id(inverter_modbus)->tx_blocked();\n          if (!want) return;"),
+    ("stop writer: the manual-write flag of another writer is ignored", "bool bus = !id(gentle_operation_in_progress) && !id(manual_write_in_progress) && !id(correction_in_progress) &&\n                     !id(free_power_operation_in_progress) && !id(reg244_apply_in_progress) && !id(dump_operation_in_progress) &&\n                     id(inverter_modbus)->tx_buffer_empty() && !id(inverter_modbus)->tx_blocked();\n          if (!want) return;",
+     "bool bus = !id(gentle_operation_in_progress) && !id(correction_in_progress) &&\n                     !id(free_power_operation_in_progress) && !id(reg244_apply_in_progress) && !id(dump_operation_in_progress) &&\n                     id(inverter_modbus)->tx_buffer_empty() && !id(inverter_modbus)->tx_blocked();\n          if (!want) return;"),
+    ("stop writer: the RTC correction flag is ignored", "bool bus = !id(gentle_operation_in_progress) && !id(manual_write_in_progress) && !id(correction_in_progress) &&\n                     !id(free_power_operation_in_progress) && !id(reg244_apply_in_progress) && !id(dump_operation_in_progress) &&\n                     id(inverter_modbus)->tx_buffer_empty() && !id(inverter_modbus)->tx_blocked();\n          if (!want) return;",
+     "bool bus = !id(gentle_operation_in_progress) && !id(manual_write_in_progress) &&\n                     !id(free_power_operation_in_progress) && !id(reg244_apply_in_progress) && !id(dump_operation_in_progress) &&\n                     id(inverter_modbus)->tx_buffer_empty() && !id(inverter_modbus)->tx_blocked();\n          if (!want) return;"),
+    ("stop writer: the Free Power flag is ignored", "!id(free_power_operation_in_progress) && !id(reg244_apply_in_progress) && !id(dump_operation_in_progress) &&\n",
+     "!id(reg244_apply_in_progress) && !id(dump_operation_in_progress) &&\n"),
+    ("stop writer: the TOU editor / register 244 apply flag is ignored", "!id(free_power_operation_in_progress) && !id(reg244_apply_in_progress) && !id(dump_operation_in_progress) &&\n",
+     "!id(free_power_operation_in_progress) && !id(dump_operation_in_progress) &&\n"),
+    ("stop writer: the Dump to Grid flag is ignored", "!id(free_power_operation_in_progress) && !id(reg244_apply_in_progress) && !id(dump_operation_in_progress) &&\n",
+     "!id(free_power_operation_in_progress) && !id(reg244_apply_in_progress) &&\n"),
+    ("stop writer: the Modbus bus test (transmit buffer and transmitter) is ignored", "id(inverter_modbus)->tx_buffer_empty() && !id(inverter_modbus)->tx_blocked();\n          if (!want) return;", "true;\n          if (!want) return;"),
+    ("stop writer: the manual-write ownership flag is not held while it runs", "          id(manual_write_in_progress) = true;\n          id(gentle_stop_run) = true;", "          id(gentle_stop_run) = true;"),
+    ("stop writer: the Gentle ownership flag is not held while it runs", "          id(gentle_operation_in_progress) = true;\n          id(manual_write_in_progress) = true;\n          id(gentle_stop_run) = true;",
+     "          id(manual_write_in_progress) = true;\n          id(gentle_stop_run) = true;"),
+    ("stop writer: the ownership flags are never released", "                id(gentle_operation_in_progress) = false;\n                id(manual_write_in_progress) = false;\n\n  # Clear-only completion",
+     "\n  # Clear-only completion"),
+    ("stop writer: a table whose running slot is not identified is accepted", "if (!read_ok || id(gentle_stop_pick_status) != ecco_gentle::SP_OK) {", "if (!read_ok) {"),
+    ("stop writer: the stop is written without its record committed first", "bool committed = w.valid && ecco_durable::commit_record(ecco_durable::key_for(ecco_gentle::GENTLE_STOP_DATA_TAG), rec);", "bool committed = w.valid;"),
+    ("stop writer: the record committed before the write already says STOPPED", "ecco_gentle::make_stop_record(ecco_gentle::STR_PENDING, id(gentle_stop_pick_slot), seq);", "ecco_gentle::make_stop_record(ecco_gentle::STR_STOPPED, id(gentle_stop_pick_slot), seq);"),
+    ("stop writer: the re-tick writes the stop value (0) instead of the grid word", "ecco_gentle::StopWriteOp w = ecco_gentle::stop_write_op(id(gentle_stop_slot), ecco_gentle::kSourceGrid, ecco_gentle::kSourceNone);", "ecco_gentle::StopWriteOp w = ecco_gentle::stop_write_op(id(gentle_stop_slot), ecco_gentle::kSourceNone, ecco_gentle::kSourceGrid);"),
+    ("stop writer: the cycle counter is not counted", "id(gentle_stop_cycles) = id(gentle_stop_cycles) + 1;", ""),
+    ("stop writer: a refused stop is not stamped (it is asked again at every tick)", "                    id(gentle_stop_state) = ecco_gentle::SS_AT_MINIMUM;\n                    id(gentle_stop_write_ms) = ms;\n                    id(gentle_stop_ok_ticks) = 0;\n                    char d[160];",
+     "                    id(gentle_stop_state) = ecco_gentle::SS_AT_MINIMUM;\n                    id(gentle_stop_ok_ticks) = 0;\n                    char d[160];"),
+    ("stop writer: the route of a record owed swaps the prior and our word (the re-tick is never taken)", "id(gentle_stop_live), ecco_gentle::kSourceGrid, ecco_gentle::kSourceNone);\n                  id(gentle_stop_route) = route;",
+     "id(gentle_stop_live), ecco_gentle::kSourceNone, ecco_gentle::kSourceGrid);\n                  id(gentle_stop_route) = route;"),
+    ("stop writer: any route re-ticks (a word that is neither 0 nor 1 is written over)", "if (route == ecco_gentle::SB_RETICK) {\n                    ecco_gentle::StopWriteOp w", "if (route != ecco_gentle::SB_NONE) {\n                    ecco_gentle::StopWriteOp w"),
+    ("stop writer: a landed stop is not recorded as STOPPED", "ecco_gentle::make_stop_record(ecco_gentle::STR_STOPPED, id(gentle_stop_slot), seq);", "ecco_gentle::make_stop_record(ecco_gentle::STR_PENDING, id(gentle_stop_slot), seq);"),
+    ("stop writer: the record is never cleared after the re-tick", "                      id(gentle_stop_rec_state) = ecco_gentle::STR_NONE;\n                      id(gentle_stop_ok_ticks) = 0;", "                      id(gentle_stop_ok_ticks) = 0;"),
+    ("stop writer: a resume does not read RESUMING", "(uint8_t) ecco_gentle::SS_AT_MINIMUM : (uint8_t) ecco_gentle::SS_RESUMING;", "(uint8_t) ecco_gentle::SS_AT_MINIMUM : (uint8_t) ecco_gentle::SS_NONE;"),
+    ("stop writer: a refused resume is not stamped", "if (op == (int) ecco_gentle::SA_RESUME) id(gentle_stop_write_ms) = ms;", ""),
+    ("stop state sensor: the standing import condition is not shown", "bool standing = id(gentle_alert) == ecco_gentle::R_IMPORT_AT_FLOOR || id(gentle_alert) == ecco_gentle::R_FORCED_CAP;", "bool standing = false;"),
+    ("stop state sensor: a blocked stop record is not shown", "if (id(gentle_stop_blocked) || (st == ecco_gentle::SS_NONE && standing)) st = ecco_gentle::SS_AT_MINIMUM;", "if (st == ecco_gentle::SS_NONE && standing) st = ecco_gentle::SS_AT_MINIMUM;"),
+    ("tick: charging over is judged for a trickle (the current in force is ignored)", "bp_fresh, in_force, id(gentle_stop_state));", "bp_fresh, 185, id(gentle_stop_state));"),
+    ("tick: charging over is judged while a stop is in force", "bp_fresh, in_force, id(gentle_stop_state));", "bp_fresh, in_force, (uint8_t) 0);"),
+    ("tick: the restore's import test assumes the charger on while a stop is in force", "t.in_force_a = ecco_gentle::restore_in_force_a(in_force, id(gentle_stop_state));", "t.in_force_a = in_force;"),
+    ("tick: a plan request is applied while a stop is pending, in force or being resumed", "(id(gentle_stop_state) == ecco_gentle::SS_NONE || id(gentle_stop_state) == ecco_gentle::SS_AT_MINIMUM)) {", "true) {"),
+    ("tick: a stop operation is never dispatched", "lambda: 'return id(gentle_stop_op_req) != 0 && id(gentle_tick_action) == 0;'", "lambda: 'return false;'"),
+    ("tick: an orphaned stop record is never restored", "lambda: 'return id(gentle_tick_action) == 5;'", "lambda: 'return false;'"),
+    ("tick: the Free Power flag is not given to the stop decision", "si.bus_ok = id(inverter_modbus)->tx_buffer_empty() && !id(inverter_modbus)->tx_blocked() && !id(free_power_operation_in_progress) &&", "si.bus_ok = id(inverter_modbus)->tx_buffer_empty() && !id(inverter_modbus)->tx_blocked() &&"),
+    ("tick: the TOU editor / register 244 apply flag is not given to the stop decision", "!id(reg244_apply_in_progress) && !id(dump_operation_in_progress) && !id(gentle_stop_blocked);", "!id(dump_operation_in_progress) && !id(gentle_stop_blocked);"),
+    ("tick: the Dump to Grid flag is not given to the stop decision", "!id(reg244_apply_in_progress) && !id(dump_operation_in_progress) && !id(gentle_stop_blocked);", "!id(reg244_apply_in_progress) && !id(gentle_stop_blocked);"),
+    ("tick: a blocked stop record is not given to the stop decision", "!id(reg244_apply_in_progress) && !id(dump_operation_in_progress) && !id(gentle_stop_blocked);", "!id(reg244_apply_in_progress) && !id(dump_operation_in_progress);"),
+    ("tick: the trusted clock is not given to the stop decision", "si.time_trusted = tt;", "si.time_trusted = true;"),
+    ("tick: the forced budget is not given to the stop decision (an automatic resume with the budget spent)", "si.forced_writes = id(gentle_forced_writes);", "si.forced_writes = 0;"),
+    ("tick: the stop count is not given to the stop decision (a fourth cycle)", "si.cycles = id(gentle_stop_cycles);", "si.cycles = 0;"),
+    ("tick: the age of the last stop write is unknown (a resume without the 300 s of quiet)", "si.age_s = id(gentle_stop_write_ms) == 0 ? ecco_gentle::kNever : (uint32_t) (ms - id(gentle_stop_write_ms)) / 1000u;", "si.age_s = ecco_gentle::kNever;"),
+    ("tick: the import before the stop is not remembered (the verification has no drop to see)", "id(gentle_stop_pre_import_w) = si.import_w;", "id(gentle_stop_pre_import_w) = 0;"),
+    ("tick: the current in force at the stop is not remembered", "id(gentle_stop_pre_a) = in_force;", "id(gentle_stop_pre_a) = 0;"),
+    ("tick: an unverified stop is not announced", "id(gentle_charge_note).execute((int) ecco_gentle::R_STOP_NOT_VERIFIED,", "id(gentle_charge_note).execute((int) ecco_gentle::R_NONE,"),
+    ("tick: a verified stop is not announced", "id(gentle_charge_note).execute((int) ecco_gentle::R_STOP_VERIFIED,", "id(gentle_charge_note).execute((int) ecco_gentle::R_NONE,"),
+    ("tick: the lease being held (RESTORING + holding) is judged as an ended lease by the stop decision", "si.lease_state = (state == ecco_gentle::LS_RESTORING && id(gentle_holding)) ? (uint8_t) ecco_gentle::LS_HOLDING : state;", "si.lease_state = state;"),
+    ("tick: an orphan's stop trackers are never reset", "            if (id(gentle_stop_rec_state) == ecco_gentle::STR_NONE) {\n              id(gentle_stop_state) = ecco_gentle::SS_NONE;", "            if (false) {\n              id(gentle_stop_state) = ecco_gentle::SS_NONE;"),
+    ("restore: the grid source is not re-ticked before register 230 is restored", "lambda: 'return id(gentle_stop_rec_state) != ecco_gentle::STR_NONE;'", "lambda: 'return false;'"),
+    ("restore: register 230 is restored while a stop record is still owed", "                     id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&\n                     !id(gentle_operation_in_progress) &&", "                     !id(gentle_operation_in_progress) &&"),
+    ("restore: the deferral by an owed stop record is not announced", "} else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {\n                  id(gentle_charge_status).publish_state(\"END DEFERRED - the grid-charge source", "} else if (false) {\n                  id(gentle_charge_status).publish_state(\"END DEFERRED - the grid-charge source"),
+    ("START: a stop record owed does not refuse a new lease", "id(gentle_operator_needed) || id(gentle_marker_state) != ecco_durable::MARKER_CLEAR ||\n                                        id(gentle_stop_rec_state) != ecco_gentle::STR_NONE;",
+     "id(gentle_operator_needed) || id(gentle_marker_state) != ecco_durable::MARKER_CLEAR;"),
+    ("Accept Current State: it clears a lease while a stop record is owed", "id(gentle_snapshot_valid) && !id(gentle_operation_in_progress) && id(gentle_stop_rec_state) == ecco_gentle::STR_NONE;", "id(gentle_snapshot_valid) && !id(gentle_operation_in_progress);"),
+    ("Accept Current State: the refusal for an owed stop record is not announced", "else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) id(gentle_charge_status).publish_state(\"REJECTED - a stopped", "else if (false) id(gentle_charge_status).publish_state(\"REJECTED - a stopped"),
+    ("boot: a stop record found at boot does not start as a pending stop", "                id(gentle_stop_state) = ecco_gentle::SS_PENDING;\n                ESP_LOGW", "                ESP_LOGW"),
+    ("boot: a stop record found at boot is forgotten", "                id(gentle_stop_rec_state) = sr.state;", "                id(gentle_stop_rec_state) = ecco_gentle::STR_NONE;"),
+    ("boot: the slot of a stop record found at boot is not loaded", "                id(gentle_stop_slot) = sr.slot;\n                id(gentle_stop_state) = ecco_gentle::SS_PENDING;", "                id(gentle_stop_state) = ecco_gentle::SS_PENDING;"),
+    ("boot: a stop record that cannot be loaded does not block new stops", "} else if (sl != ecco_durable::LOAD_ABSENT) {\n              id(gentle_stop_blocked) = true;", "} else if (sl != ecco_durable::LOAD_ABSENT) {\n              id(gentle_stop_blocked) = false;"),
+    ("boot: an absent stop record blocks new stops", "} else if (sl != ecco_durable::LOAD_ABSENT) {", "} else if (true) {"),
 ]
 for desc, old, new in MUTANTS:
     if FW_TEXT.count(old) != 1:
