@@ -145,9 +145,9 @@ btn = {x["id"]: x["name"] for x in FW["button"] if "gentle" in str(x.get("id", "
 check("four buttons with the names of the brief", set(btn.values()) == {
     "START GENTLE CHARGE", "END GENTLE CHARGE - RESTORE NOW", "GENTLE CHARGE: ACCEPT CURRENT STATE", "GENTLE CHARGE: FORCE RESTORE ORIGINAL"})
 bs = {x["name"] for x in FW["binary_sensor"] if str(x.get("name", "")).startswith("Gentle Charge")}
-check("eight binary sensors: active, operation in progress, snapshot valid, operator needed, plan lost, holding, and (A2) import above ceiling, monitor blind", bs == {
+check("nine binary sensors: active, operation in progress, snapshot valid, operator needed, plan lost, holding, (A2) import above ceiling, monitor blind, and (Phase 3a FW5 / FW9) stop needs owner", bs == {
     "Gentle Charge Active", "Gentle Charge Operation In Progress", "Gentle Charge Snapshot Valid", "Gentle Charge Operator Needed",
-    "Gentle Charge Plan Lost", "Gentle Charge Holding", "Gentle Charge Import Above Ceiling", "Gentle Charge Monitor Blind"})
+    "Gentle Charge Plan Lost", "Gentle Charge Holding", "Gentle Charge Import Above Ceiling", "Gentle Charge Monitor Blind", "Gentle Charge Stop Needs Owner"})
 # ESPHome (2026.8.2) rejects update_interval on a template BINARY sensor (it is polled by the loop): the first ESPHome validation of A2 caught it, no offline suite had
 check("the Gentle binary sensors carry only keys ESPHome accepts on a template binary sensor (no update_interval)",
       all("update_interval" not in x for x in FW["binary_sensor"] if str(x.get("name", "")).startswith("Gentle Charge")))
@@ -271,9 +271,13 @@ for nm in [f"apply_manual_slot{n}_button" for n in range(1, 7)] + ["apply_reg244
 # The Free Power and Dump START refusal CHAINS get NO new text: the Home Assistant schedule packages (FPS1 / DGS1) model those refusal texts in the firmware's own order and
 # retry only the transient ones (test_ecco_dump_to_grid_schedule_reliability.py pins 28 texts), so a refusal caused by the Gentle gate terms falls to the existing generic
 # text and is never retried. The Gentle status text carries the reason on its own side.
+# Phase 3a FW10 adds the ONE exception: the Free Power start names a stop record owed (a persistent refusal text: the Free Power schedule package retries only its seven
+# transient prefixes, test_ecco_free_power_schedule_reliability.py pins that no other text is retried); the Dump to Grid start and the register 244 apply add none.
 for sid in ("start_free_power_override", "start_dump_to_grid_override", "apply_reg244_settings"):
-    check(f"{sid}: refuses while Gentle owns register 230 through its gate terms, and adds no refusal text (the HA models of those texts are unchanged)",
-          "Gentle Charge" not in block_text(sid) and "!id(gentle_operation_in_progress) &&" in block_text(sid))
+    gentle_texts = re.findall(r'"[^"\n]*Gentle Charge[^"\n]*"', block_text(sid))
+    expected_texts = ["\"REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)\""] if sid == "start_free_power_override" else []
+    check(f"{sid}: refuses while Gentle owns register 230 through its gate terms, and adds no refusal text beyond the stop-owed one of Free Power (the HA models of those texts are unchanged)",
+          gentle_texts == expected_texts and "!id(gentle_operation_in_progress) &&" in block_text(sid), str(gentle_texts))
 start_t = block_text("gentle_charge_start")
 for f in ("free_power_active_persisted", "free_power_snapshot_valid", "free_power_operation_in_progress", "free_power_recovery_metadata_corrupt",
           "free_power_restore_requested", "dump_active_persisted", "dump_snapshot_valid", "dump_operation_in_progress", "dump_recovery_metadata_corrupt",
@@ -2865,10 +2869,10 @@ def sc_stop_boot_and_orphans(fw, text):
         v.append("a malformed stop record did not block new stops")
     b.start()
     set_tou(b)
-    b.run(30, grid=2000.0)
+    b.run(30, grid=2000.0, batt=-3000.0)
     if stop_text(b) != gm.kStopTextAtMinimum:
         v.append(f"a blocked stop record must read AT_MINIMUM_NOT_SUSPENDED even with no breach: {stop_text(b)!r}")
-    b.run(300, grid=14000.0)
+    b.run(300, grid=14000.0, batt=-3000.0)       # a measured charge: FW8 never stops a quiet charger, so without one this run could not tell a blocked record from no breach
     if srcw(b) or stop_text(b) != gm.kStopTextAtMinimum or not b.g["gentle_active_persisted"]:
         v.append(f"blocked: a stop was written or the text is wrong: {srcw(b)} {stop_text(b)!r}")
     if b.g["gentle_stop_op_req"] != 0 or gm.R_STOP_REQUESTED in codes(b) or b.g["gentle_stop_cycles"] != 0:
@@ -3911,7 +3915,8 @@ MUTANTS = [
     ("stop state sensor: the standing import condition is not shown", "bool standing = id(gentle_alert) == ecco_gentle::R_IMPORT_AT_FLOOR || id(gentle_alert) == ecco_gentle::R_FORCED_CAP;", "bool standing = false;"),
     ("stop state sensor: a blocked stop record is not shown", "if (id(gentle_stop_blocked) || (st == ecco_gentle::SS_NONE && standing)) st = ecco_gentle::SS_AT_MINIMUM;", "if (st == ecco_gentle::SS_NONE && standing) st = ecco_gentle::SS_AT_MINIMUM;"),
     ("tick: charging over is judged for a trickle (the current in force is ignored)", "bp_fresh, in_force, id(gentle_stop_state));", "bp_fresh, 185, id(gentle_stop_state));"),
-    ("tick: charging over is judged while a stop is in force", "bp_fresh, in_force, id(gentle_stop_state));", "bp_fresh, in_force, (uint8_t) 0);"),
+    # (FW1: while a stop masks the charge the trackers are held at zero, so the stop-state argument of charging_over_now in the tick is a second defence the header
+    # mutants pin: ignoring it in the tick alone changes nothing observable and is not a mutant of the tick)
     ("tick: a plan request is applied while a stop is pending, in force or being resumed", "(id(gentle_stop_state) == ecco_gentle::SS_NONE || id(gentle_stop_state) == ecco_gentle::SS_AT_MINIMUM)) {", "true) {"),
     ("tick: a stop operation is never dispatched", "lambda: 'return id(gentle_stop_op_req) != 0 && id(gentle_tick_action) == 0;'", "lambda: 'return false;'"),
     ("tick: an orphaned stop record is never restored", "lambda: 'return id(gentle_tick_action) == 5;'", "lambda: 'return false;'"),
@@ -4112,10 +4117,8 @@ for desc, old, new in MUTANTS:
 
 # FW10: the six TOU slot writers carry the same gate text, so each is mutated inside its own script (the FW10 scenario runs every slot dynamically)
 for n in range(1, 7):
-    i = FW_TEXT.index(f"  - id: apply_manual_slot{n}
-")
-    j = FW_TEXT.index("
-  - id: ", i + 10)
+    i = FW_TEXT.index(f"  - id: apply_manual_slot{n}\n")
+    j = FW_TEXT.index("\n  - id: ", i + 10)
     seg = FW_TEXT[i:j]
     for what, old, new in (("gate", "id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&", "true &&"),
                            ("refusal text", "if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {", "if (false) {")):
