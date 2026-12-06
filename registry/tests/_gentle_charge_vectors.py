@@ -32,6 +32,9 @@ LAYOUT = {
     "TickIn": (M.TickIn, "8bbbwwwwbbbbbbiiwhhw"),
     "BootIn": (M.BootIn, "8w888b"),
     "Record": (M.GentleChargeData, "w88hhhh88"),
+    "SlotTable": (M.SlotTable, "hhhhhhhhhhhh"),
+    "StopIn": (M.StopIn, "88bbbbbb8888wiiihhw"),
+    "StopRec": (M.GentleStopData, "88hh88"),
 }
 
 
@@ -225,6 +228,45 @@ def model_result(name, t):
     if name == "tick":
         o = M.tick_decide(build("TickIn", t))
         return f"tick {o.next_state} {o.action} {o.cause} {o.gate_reason}"
+    if name == "charging_over":
+        seen, low, fr, a, st = _ints(t, "b8bh8")
+        return f"charging_over {_b(M.charging_over_now(seen, low, fr, a, st))}"
+    if name == "restore_in_force":
+        a, st = _ints(t, "h8")
+        return f"restore_in_force {M.restore_in_force_a(a, st)}"
+    if name == "stop_text":
+        (s,) = _ints(t, "8")
+        return f"stop_text {M.stop_state_text(s)}"
+    if name == "hhmm":
+        (x,) = _ints(t, "h")
+        return f"hhmm {_b(M.hhmm_ok(x))} {M.hhmm_minutes(x)}"
+    if name == "slot_contains":
+        s, e, n = _ints(t, "hhh")
+        return f"slot_contains {_b(M.slot_contains(s, e, n))}"
+    if name == "pick_slot":
+        ok, tr, now = _ints(t[:3], "bbh")
+        p = M.pick_running_slot(ok, tr, now, build("SlotTable", t[3:]))
+        return f"pick_slot {p.status} {p.slot}"
+    if name == "stop_write_op":
+        slot, v, live = _ints(t, "8hh")
+        w = M.stop_write_op(slot, v, live)
+        return f"stop_write_op {_b(w.valid)} {w.slot} {w.value}"
+    if name == "stop_make":
+        st, sl, sq = _ints(t, "888")
+        d = M.make_stop_record(st, sl, sq)
+        return f"stop_make {d.state} {d.slot} {d.prior} {d.ours} {d.seq} {d.crc} {_b(M.stop_record_ok(d))}"
+    if name == "stop_ok":
+        d = build("StopRec", t)
+        return f"stop_ok {_b(M.stop_record_ok(d))} {M.stop_crc(d)}"
+    if name == "stop_boot":
+        rs, ok, live, prior, ours = _ints(t, "8bhhh")
+        return f"stop_boot {M.stop_boot_route(rs, ok, live, prior, ours)}"
+    if name == "stop_drop":
+        (a,) = _ints(t, "h")
+        return f"stop_drop {M.stop_drop_needed_w(a)}"
+    if name == "stop_decide":
+        o = M.stop_decide(build("StopIn", t))
+        return f"stop_decide {o.action} {o.next_state} {o.breach_ticks} {o.ok_ticks} {o.reason}"
     raise KeyError(name)
 
 
@@ -251,10 +293,11 @@ def _golden_scalars():
     g("fresh", [5, 6, 90000], "0")
     for a, w in ((183, 180), (185, 185), (0, 0), (4, 0), (9, 5), (60, 60)):
         g("floor5", [a], str(w))
-    for s, p, w in ((0, 0, 120), (60, 0, 60), (0, 130, 130), (50, 0, 60), (150, 130, 150), (60, 60, 60), (0, 60, 120)):
+    for s, p, w in ((0, 0, 120), (60, 0, 60), (0, 130, 130), (50, 0, 50), (150, 130, 150), (60, 60, 60), (0, 60, 120), (5, 0, 5), (4, 0, 5), (10, 0, 10), (1, 3, 5), (5, 5, 5)):
         g("eff_floor", [s, p], str(w))
     # Phase 2 fix B: the protective floor is the default 120 A raised only by the dongle's staged minimum (the plan's floor never enters it)
-    for s_, w in ((0, 120), (60, 120), (100, 120), (119, 120), (120, 120), (125, 125), (130, 130), (150, 150), (185, 185), (65535, 65535)):
+    # Phase 3a: the staged minimum is the protective floor (0 = the 120 A default), never below the 5 A hard floor
+    for s_, w in ((0, 120), (5, 5), (3, 5), (1, 5), (4, 5), (10, 10), (60, 60), (100, 100), (119, 119), (120, 120), (125, 125), (130, 130), (150, 150), (185, 185), (65535, 65535)):
         g("prot_floor", [s_], str(w))
     for m, o, r, p, w in ((185, 185, 185, 0, 185), (185, 185, 183, 0, 180), (185, 150, 185, 0, 150), (170, 185, 185, 0, 170),
                           (185, 185, 185, 165, 165), (200, 200, 200, 0, 0), (185, 185, 0, 0, 0), (185, 185, 185, 167, 165),
@@ -310,7 +353,7 @@ def _golden_records():
     g("validate", [1000100, 1, 2, 185, 175, 150, 0, 2, 1], "2")
     for o, w in ((110, 3), (115, 3), (123, 3), (190, 3), (0, 3), (120, 0), (185, 0)):
         g("validate", [1000100, 1, 0, o, 60 if o < 120 or o > 185 else o, 60 if o < 120 or o > 185 else o, 0, 2, 1], str(w))
-    for v, p, w in ((55, 150, 4), (190, 150, 4), (177, 150, 4), (175, 190, 4), (175, 0, 4), (175, 148, 4), (60, 60, 0), (185, 185, 0)):
+    for v, p, w in ((55, 150, 0), (5, 5, 0), (5, 150, 0), (0, 150, 4), (4, 150, 4), (150, 4, 4), (150, 0, 4), (190, 150, 4), (177, 150, 4), (175, 190, 4), (175, 0, 4), (175, 148, 4), (60, 60, 0), (185, 185, 0)):
         g("validate", [1000100, 1, 0, 185, v, p, 0, 2, 1], str(w))
     g("validate", [1000100, 1, 0, 120, 125, 120, 0, 2, 1], "4")  # V above O
     g("validate", [1000100, 1, 0, 185, 175, 150, 0, 11, 1], "0")
@@ -325,7 +368,7 @@ def _golden_records():
     g("decode", [16] + img, "0 1000100 1 0 185 175 150 0 2 1")
     for n in (0, 1, 15, 17, 20):
         g("decode", [n] + (img + [0] * 8)[:n], "1 0 0 0 0 0 0 0 0 0")
-    for pos, val, st in ((4, 2, 2), (5, 7, 2), (6, 110, 3), (7, 1, 3), (8, 55, 4), (10, 190, 4), (14, 12, 5), (15, 89, 6),
+    for pos, val, st in ((4, 2, 2), (5, 7, 2), (6, 110, 3), (7, 1, 3), (8, 55, 0), (8, 5, 0), (8, 0, 4), (8, 4, 4), (10, 190, 4), (14, 12, 5), (15, 89, 6),
                          (0, 0, 7), (12, 77, 0), (13, 99, 0)):
         bad = list(img)
         bad[pos] = val
@@ -428,7 +471,7 @@ def _golden_plan():
     v(63, latched_window_end=NOW + 8879)
     v(1, latched_window_end=NOW + 9120)
     v(63, latched_window_end=NOW + 9121)
-    for cl, fl, want in ((55, 0, 62), (62, 0, 62), (190, 0, 62), (60, 0, 1), (185, 0, 1), (0, 55, 62), (0, 62, 62), (0, 190, 62),
+    for cl, fl, want in ((55, 0, 1), (5, 0, 1), (4, 0, 62), (62, 0, 62), (190, 0, 62), (60, 0, 1), (185, 0, 1), (0, 55, 1), (0, 5, 1), (0, 4, 62), (0, 62, 62), (0, 190, 62),
                          (0, 60, 1), (130, 140, 62), (130, 135, 62), (130, 130, 1), (130, 125, 1), (0, 185, 1), (120, 0, 1)):
         v(want, ceiling_a=cl, floor_a=fl)
     for w, want in ((0, 1), (2999, 64), (3000, 1), (10999, 1), (11000, 1), (11001, 64), (15000, 64), (15001, 64), (65535, 64), (0xFFFFFFFF, 64)):
@@ -465,15 +508,25 @@ def _golden_request():
     q(1, 1, src=1, request_a=170, plan_age_s=NEVER, plan_seq=0, last_eval_seq=NEVER)
     q(17, request_a=152)
     q(17, request_a=152, bus_ok=True, soc=50)
-    # floor (default 120, hard 60, staged and plan floors only raise it)
+    # floor (default 120 A, hard floor 5 A, the staged and plan floors only raise it; the slew limits INCREASES only)
     q(1, v_a=140, request_a=120)
     q(19, v_a=140, request_a=115)
     q(19, v_a=140, request_a=100)
     q(1, v_a=140, request_a=100, floor_a=60)
-    q(26, v_a=140, request_a=95, floor_a=60)
+    q(1, v_a=140, request_a=95, floor_a=60)     # a 45 A DECREASE is not slew-limited (Phase 3a)
+    q(1, v_a=185, request_a=140, floor_a=60)
+    q(26, v_a=140, request_a=185, floor_a=60)   # a 45 A increase still is
+    q(1, v_a=100, request_a=5, floor_a=5)       # the full range: 5 A is a valid ordinary request when the staged minimum is 5 A
+    q(19, v_a=100, request_a=5, floor_a=10)
+    q(19, v_a=100, request_a=0, floor_a=5)
+    q(17, v_a=100, request_a=7, floor_a=5)
+    q(19, v_a=100, request_a=5)                 # the default staged minimum (0 = 120 A) still refuses it
+    q(1, v_a=100, request_a=10, plan_floor_a=10, floor_a=5)
+    q(19, v_a=100, request_a=5, plan_floor_a=10, floor_a=5)
     q(1, v_a=100, request_a=60, floor_a=60)
     q(19, v_a=100, request_a=55, floor_a=60)
-    q(19, v_a=100, request_a=55, floor_a=50)
+    q(1, v_a=100, request_a=55, floor_a=50)
+    q(19, v_a=100, request_a=45, floor_a=50)
     q(1, v_a=100, request_a=60, floor_a=50)
     q(19, v_a=140, request_a=125, plan_floor_a=130)
     q(1, v_a=140, request_a=130, plan_floor_a=130)
@@ -524,9 +577,15 @@ def _golden_request():
     q(1, 1, src=1, v_a=125, request_a=120)
     q(19, src=1, request_a=115)
     q(17, src=1, request_a=172)
-    q(19, src=1, request_a=60, floor_a=60)   # Phase 2 fix B: the protective floor is never below the default 120 A in the live range
+    q(1, 1, src=1, request_a=60, floor_a=60)   # Phase 3a: the protective floor is the staged minimum (the default 120 A only when none is staged)
+    q(1, 1, src=1, request_a=5, floor_a=5, v_a=100)
+    q(19, src=1, request_a=0, floor_a=5, v_a=100)
+    q(19, src=1, request_a=5, floor_a=10, v_a=100)
+    q(1, 1, src=1, request_a=10, floor_a=10, v_a=100)
+    q(19, src=1, request_a=5, v_a=100)
+    q(17, src=1, request_a=7, floor_a=5, v_a=100)
     q(19, src=1, request_a=55, floor_a=60)
-    q(19, src=1, request_a=115, floor_a=60)
+    q(1, 1, src=1, request_a=115, floor_a=60)
     q(1, 1, src=1, request_a=120, floor_a=60)
     # fix B: the PLAN's floor (a Home Assistant helper, reset to its default by a restart) never limits the protective answer; the dongle's staged minimum does
     q(1, 1, src=1, request_a=125, plan_floor_a=130)
@@ -571,13 +630,14 @@ def _golden_request():
     # are ordinary limits: a request that follows them is refused by dwell, budget, slew, last hour and taper, and costs no forced decrease.
     q(23, plan_ceiling_a=120, request_a=120, since_last_write_s=100, ordinary_writes=8, aim_epoch=NOW + 60, soc=99)  # the probe: was a forced R_ACCEPT
     q(24, plan_ceiling_a=120, request_a=120, ordinary_writes=8, aim_epoch=NOW + 60, soc=99)
-    q(26, plan_ceiling_a=120, request_a=120, aim_epoch=NOW + 60, soc=99)  # a 55 A step: the slew applies
+    q(27, plan_ceiling_a=120, request_a=120, aim_epoch=NOW + 60, soc=99)  # a 55 A DECREASE: the slew no longer applies, the last hour refuses it
     q(27, plan_ceiling_a=160, request_a=160, aim_epoch=NOW + 60)
     q(28, plan_ceiling_a=160, request_a=160, soc=99)
     q(1, 0, plan_ceiling_a=160, request_a=160, forced_writes=3)  # no forced decrease is used up (and none is needed)
     q(23, max_a=120, request_a=120, since_last_write_s=100)
     q(24, max_a=160, request_a=160, ordinary_writes=8)
-    q(26, max_a=120, request_a=120)
+    q(1, 0, max_a=120, request_a=120)  # a 55 A decrease is accepted (the slew limits increases only)
+    q(26, v_a=120, request_a=170, max_a=185)
     q(27, max_a=160, request_a=160, aim_epoch=NOW + 60)
     q(28, max_a=160, request_a=160, soc=99)
     # a 210 fall IS forced (plan source too): exempt from slew, dwell, budget, last hour and taper, settled, capped, straight to the ceiling
@@ -634,7 +694,8 @@ def _golden_request():
     q(12, v_a=140, request_a=145, forced_writes=3, plan_age_s=NEVER)
     q(35, v_a=120, request_a=125, forced_writes=3)
     q(1, request_a=135)
-    q(26, request_a=130)
+    q(1, request_a=130)
+    q(1, request_a=125)
     q(1, v_a=140, request_a=180)
     q(26, v_a=140, request_a=185)
     q(27, aim_epoch=NOW + 3600)
@@ -663,14 +724,15 @@ def _golden_request():
     q(18, plan_ceiling_a=100, request_a=150)
     g("request", tokens(M.RequestIn()), "10 0")
     # write descriptor
-    for v, o, want in ((150, 185, "1 230 1 150"), (60, 185, "1 230 1 60"), (55, 185, "0 0 0 0"), (185, 185, "1 230 1 185"),
+    for v, o, want in ((150, 185, "1 230 1 150"), (60, 185, "1 230 1 60"), (55, 185, "1 230 1 55"), (5, 185, "1 230 1 5"), (10, 120, "1 230 1 10"), (5, 120, "1 230 1 5"), (4, 185, "0 0 0 0"),
+                       (1, 185, "0 0 0 0"), (5, 115, "0 0 0 0"), (185, 185, "1 230 1 185"),
                        (190, 185, "0 0 0 0"), (150, 190, "0 0 0 0"), (150, 115, "0 0 0 0"), (152, 185, "0 0 0 0"),
                        (120, 120, "1 230 1 120"), (125, 120, "0 0 0 0"), (0, 185, "0 0 0 0"), (60, 0, "0 0 0 0"),
                        (65535, 185, "0 0 0 0"), (120, 123, "0 0 0 0")):
         g("write_op", [v, o], want)
     for ok, live, v, p, w in ((1, 175, 175, 175, 0), (1, 176, 175, 175, 1), (0, 175, 175, 175, 2), (1, 0, 175, 175, 1), (0, 0, 0, 0, 2),
                               (1, 150, 175, 150, 3), (1, 150, 175, 145, 1), (1, 175, 175, 150, 0), (1, 150, 150, 150, 0), (0, 150, 175, 150, 2),
-                              (1, 0, 175, 0, 1), (1, 60, 175, 60, 3), (1, 55, 175, 55, 1)):
+                              (1, 0, 175, 0, 1), (1, 60, 175, 60, 3), (1, 55, 175, 55, 3), (1, 5, 175, 5, 3), (1, 4, 175, 4, 1), (1, 5, 175, 0, 1)):
         g("prewrite", [ok, live, v, p], str(w))
     for ok, rb, p, w in ((1, 150, 150, 0), (1, 148, 150, 1), (0, 0, 150, 2), (1, 152, 150, 1), (1, 0, 150, 1)):
         g("verify", [ok, rb, p], str(w))
@@ -1026,6 +1088,125 @@ def _golden_gate_tick():
     g("tick", tokens(M.TickIn()), "0 0 0 0")
 
 
+def _sin(**kw):
+    """The tokens of a StopIn: a healthy ACTIVE lease with every gate open, then the given fields replaced."""
+    s = M.StopIn(state=0, lease_state=2, ending=False, bus_ok=True, ct_ok=True, time_trusted=True, bp_fresh=True, breach=False, forced_writes=0, cycles=0,
+                 breach_ticks=0, ok_ticks=0, age_s=NEVER, charge_w=5000, import_w=12000, pre_import_w=12000, pre_a=120, in_force_a=120, ceiling_w=11000)
+    for k, v in kw.items():
+        if k not in s.__dataclass_fields__:
+            raise KeyError(k)
+        setattr(s, k, v)
+    return tokens(s)
+
+
+def _golden_stop():
+    # ---- charging over: never at a trickle (< 20 A) and never while a stop is pending / in force / resuming ----
+    for seen, low, fr, a, st, w in ((1, 3, 1, 120, 0, 1), (1, 2, 1, 120, 0, 0), (0, 3, 1, 120, 0, 0), (1, 3, 0, 120, 0, 0), (1, 255, 1, 120, 0, 1),
+                                    (1, 3, 1, 19, 0, 0), (1, 3, 1, 20, 0, 1), (1, 3, 1, 5, 0, 0), (1, 3, 1, 10, 0, 0), (1, 3, 1, 15, 0, 0), (1, 3, 1, 0, 0, 0),
+                                    (1, 3, 1, 120, 1, 0), (1, 3, 1, 120, 2, 0), (1, 3, 1, 120, 3, 1), (1, 3, 1, 120, 4, 0), (1, 3, 1, 120, 5, 0), (1, 3, 1, 120, 255, 0)):
+        g("charging_over", [seen, low, fr, a, st], str(w))
+    for a, st, w in ((150, 0, 150), (150, 1, 0), (150, 2, 0), (150, 3, 150), (150, 4, 150), (0, 0, 0), (120, 2, 0), (120, 255, 120)):
+        g("restore_in_force", [a, st], str(w))
+    for s_, w in ((0, "NONE"), (1, "NONE"), (2, "SUSPENDED"), (3, "AT_MINIMUM_NOT_SUSPENDED"), (4, "RESUMING"), (5, "NONE"), (255, "NONE")):
+        g("stop_text", [s_], w)
+    # ---- clock times and slot windows ----
+    for x, w in ((0, "1 0"), (59, "1 59"), (60, "0 60"), (100, "1 60"), (1230, "1 750"), (1260, "0 780"), (2359, "1 1439"), (2360, "0 1440"), (2400, "0 1440"), (65535, "0 39335")):
+        g("hhmm", [x], w)
+    for s_, e, n, w in ((0, 400, 120, 1), (0, 400, 1, 0), (0, 400, 2, 1), (0, 400, 238, 1), (0, 400, 239, 0), (0, 400, 240, 0), (0, 400, 400, 0), (0, 400, 0, 0),
+                        (2200, 200, 0, 1), (2200, 200, 1319, 0), (2200, 200, 1321, 0), (2200, 200, 1322, 1), (2200, 200, 118, 1), (2200, 200, 119, 0),
+                        (600, 600, 600, 0), (600, 600, 700, 0), (100, 102, 61, 0), (100, 103, 62, 0), (100, 104, 62, 1), (100, 104, 61, 0)):
+        g("slot_contains", [s_, e, n], str(w))
+    # ---- the running slot (six times, six source words, the minute of the local day) ----
+    A = [0, 400, 800, 1200, 1600, 2000]
+    for tup, w in (((1, 1, 300, A, [0, 1, 0, 0, 0, 0]), "0 2"), ((0, 1, 300, A, [0, 1, 0, 0, 0, 0]), "2 0"), ((1, 0, 300, A, [0, 1, 0, 0, 0, 0]), "1 0"),
+                   ((1, 1, 1440, A, [0, 1, 0, 0, 0, 0]), "1 0"), ((1, 1, 65535, A, [0, 1, 0, 0, 0, 0]), "1 0"), ((1, 1, 300, A, [0, 3, 0, 0, 0, 0]), "4 0"),
+                   ((1, 1, 300, A, [0, 0, 0, 0, 0, 0]), "4 0"), ((1, 1, 300, A, [1, 0, 0, 0, 0, 0]), "4 0"), ((1, 1, 300, A, [0, 2, 0, 0, 0, 0]), "4 0"),
+                   ((1, 1, 300, A, [0, 1, 0, 0, 0, 1]), "0 2"), ((1, 1, 300, A, [0, 65535, 0, 0, 0, 0]), "4 0"),
+                   ((1, 1, 242, A, [0, 1, 0, 0, 0, 0]), "0 2"), ((1, 1, 241, A, [0, 1, 0, 0, 0, 0]), "4 0"), ((1, 1, 240, A, [0, 1, 0, 0, 0, 0]), "4 0"),
+                   ((1, 1, 478, A, [0, 1, 0, 0, 0, 0]), "0 2"), ((1, 1, 479, A, [0, 1, 0, 0, 0, 0]), "4 0"),
+                   ((1, 1, 300, [0, 600, 200, 1000, 1400, 1800], [1, 0, 1, 0, 0, 0]), "5 0"),
+                   ((1, 1, 300, [0, 400, 800, 2400, 1600, 2000], [0, 1, 0, 0, 0, 0]), "3 0"), ((1, 1, 300, [0, 400, 800, 1200, 1600, 75], [0, 1, 0, 0, 0, 0]), "3 0"),
+                   ((1, 1, 300, [0, 400, 800, 1200, 65535, 2000], [0, 1, 0, 0, 0, 0]), "3 0"),
+                   ((1, 1, 1380, [100, 500, 900, 1300, 1700, 2100], [0, 0, 0, 0, 0, 1]), "0 6"), ((1, 1, 30, [100, 500, 900, 1300, 1700, 2100], [0, 0, 0, 0, 0, 1]), "0 6"),
+                   ((1, 1, 59, [100, 500, 900, 1300, 1700, 2100], [0, 0, 0, 0, 0, 1]), "4 0"), ((1, 1, 1259, [100, 500, 900, 1300, 1700, 2100], [0, 0, 0, 0, 0, 1]), "4 0"),
+                   ((1, 1, 300, [0, 400, 800, 1200, 1600, 2000], [1, 1, 1, 1, 1, 1]), "0 2")):
+        ok, tr, now, tt, ss = tup
+        g("pick_slot", [ok, tr, now] + tt + ss, w)
+    g("pick_slot", [1, 1, 300] + [65535] * 12, "3 0")  # an unfilled table is refused
+    # ---- the source write descriptor: exactly {0 over 1, 1 over 0} on slots 1..6 ----
+    for slot, v, live, w in ((3, 0, 1, "1 3 0"), (3, 1, 0, "1 3 1"), (1, 0, 1, "1 1 0"), (6, 1, 0, "1 6 1"), (3, 0, 0, "0 0 0"), (3, 1, 1, "0 0 0"), (3, 0, 3, "0 0 0"),
+                             (3, 2, 1, "0 0 0"), (3, 0, 65535, "0 0 0"), (0, 0, 1, "0 0 0"), (7, 0, 1, "0 0 0"), (255, 1, 0, "0 0 0"), (3, 3, 0, "0 0 0")):
+        g("stop_write_op", [slot, v, live], w)
+    # ---- the durable stop record (CRC-8, polynomial 0x07: values from an independent bitwise computation, check value 0xF4 for "123456789") ----
+    for st, sl, sq, w in ((1, 3, 0, "1 3 1 0 0 198 1"), (2, 3, 0, "2 3 1 0 0 160 1"), (1, 1, 1, "1 1 1 0 1 147 1"), (2, 6, 255, "2 6 1 0 255 222 1"),
+                          (0, 0, 0, "0 0 0 0 0 0 1"), (0, 9, 7, "0 0 0 0 7 21 1"), (1, 5, 9, "1 5 1 0 9 15 1"), (1, 0, 0, "1 0 1 0 0 189 0"), (2, 7, 0, "2 7 1 0 0 4 0"),
+                          (3, 3, 0, "3 3 1 0 0 127 0")):
+        g("stop_make", [st, sl, sq], w)
+    for toks, w in (([1, 3, 1, 0, 0, 198], "1 198"), ([1, 3, 1, 0, 0, 197], "0 198"), ([2, 3, 1, 0, 0, 160], "1 160"), ([1, 3, 0, 0, 0, 0], "0 164"),
+                    ([1, 3, 1, 1, 0, 0], "0 173"), ([0, 0, 0, 0, 7, 21], "1 21"), ([0, 0, 0, 0, 7, 0], "0 21"), ([4, 3, 1, 0, 0, 0], "0 108"),
+                    ([1, 3, 257, 0, 0, 0], "0 208"), ([1, 3, 1, 256, 0, 0], "0 211")):
+        g("stop_ok", toks, w)
+    # ---- boot / restore classification of the live source word (record state, read ok, live, prior 1, ours 0) ----
+    for rs, ok, live, w in ((0, 1, 0, "0"), (0, 0, 7, "0"), (1, 0, 0, "1"), (2, 0, 1, "1"), (1, 1, 0, "2"), (2, 1, 0, "2"), (1, 1, 1, "3"), (2, 1, 1, "3"), (1, 1, 3, "4"),
+                            (2, 1, 5, "4"), (2, 1, 2, "4"), (1, 1, 65535, "4")):
+        g("stop_boot", [rs, ok, live, 1, 0], w)
+    for a, w in ((0, 100), (5, 121), (20, 485), (120, 2914), (150, 3642), (185, 4492)):
+        g("stop_drop", [a], str(w))
+    # ---- the suspend machine, one tick at a time: [action next_state breach_ticks ok_ticks reason] ----
+    N = NEVER
+    # trigger: two consecutive breach ticks at the floor, lease ACTIVE or HOLDING, bus / CT / battery / clock all good, fewer than 3 stops
+    for kw, w in ((dict(breach=True, breach_ticks=0), "0 0 1 0 0"), (dict(breach=True, breach_ticks=1), "1 0 2 0 33"), (dict(breach=True, breach_ticks=255), "1 0 255 0 33"),
+                  (dict(breach=False, breach_ticks=5), "0 0 0 0 0"), (dict(breach=True, breach_ticks=1, lease_state=3), "1 0 2 0 33"),
+                  (dict(breach=True, breach_ticks=1, lease_state=4), "0 0 2 0 0"), (dict(breach=True, breach_ticks=1, lease_state=1), "0 0 2 0 0"),
+                  (dict(breach=True, breach_ticks=1, lease_state=0), "0 0 2 0 0"), (dict(breach=True, breach_ticks=1, ending=True), "0 0 2 0 0"),
+                  (dict(breach=True, breach_ticks=1, bus_ok=False), "0 0 2 0 0"), (dict(breach=True, breach_ticks=1, ct_ok=False), "0 0 2 0 0"),
+                  (dict(breach=True, breach_ticks=1, bp_fresh=False), "0 0 2 0 0"), (dict(breach=True, breach_ticks=1, time_trusted=False), "0 0 2 0 0"),
+                  (dict(breach=True, breach_ticks=1, cycles=2), "1 0 2 0 33"), (dict(breach=True, breach_ticks=1, cycles=3), "0 0 2 0 0"),
+                  (dict(breach=True, breach_ticks=1, cycles=255), "0 0 2 0 0"), (dict(breach=True, breach_ticks=1, age_s=0), "1 0 2 0 33"),
+                  (dict(breach=True, breach_ticks=1, forced_writes=3), "1 0 2 0 33")):
+        g("stop_decide", _sin(**kw), w)
+    # at minimum (not suspended): retried no sooner than 300 s after the last stop-surface action; three quiet ticks clear it
+    for kw, w in ((dict(state=3, breach=True, breach_ticks=1, age_s=299), "0 3 2 0 0"), (dict(state=3, breach=True, breach_ticks=1, age_s=300), "1 3 2 0 33"),
+                  (dict(state=3, breach=True, breach_ticks=1, age_s=N), "1 3 2 0 33"), (dict(state=3, breach=True, breach_ticks=0, age_s=300), "0 3 1 0 0"),
+                  (dict(state=3, breach=True, breach_ticks=1, age_s=300, cycles=3), "0 3 2 0 0"),
+                  (dict(state=3, breach=False, ok_ticks=0), "0 3 0 1 0"), (dict(state=3, breach=False, ok_ticks=1), "0 3 0 2 0"), (dict(state=3, breach=False, ok_ticks=2), "0 0 0 0 0"),
+                  (dict(state=3, breach=True, ok_ticks=2, breach_ticks=0, age_s=0), "0 3 1 0 0")):
+        g("stop_decide", _sin(**kw), w)
+    # pending: verified only with the charge power AND the import drop on three consecutive ticks within 90 s; unverified after 90 s -> undo
+    P = dict(state=1, breach=False, ok_ticks=0, age_s=30, charge_w=100, import_w=8000, pre_import_w=12000, pre_a=120)
+    for kw, w in ((dict(), "0 1 0 1 0"), (dict(ok_ticks=1), "0 1 0 2 0"), (dict(ok_ticks=2, age_s=45), "0 2 0 0 34"), (dict(ok_ticks=2, age_s=90), "0 2 0 0 34"),
+                  (dict(ok_ticks=2, age_s=91), "2 1 0 3 36"), (dict(ok_ticks=0, age_s=89), "0 1 0 1 0"), (dict(ok_ticks=0, age_s=90), "2 1 0 1 36"),
+                  (dict(ok_ticks=2, charge_w=301), "0 1 0 0 0"), (dict(ok_ticks=2, charge_w=300, age_s=45), "0 2 0 0 34"), (dict(ok_ticks=2, bp_fresh=False), "0 1 0 0 0"),
+                  (dict(ok_ticks=2, ct_ok=False), "0 1 0 0 0"), (dict(ok_ticks=2, import_w=9086, age_s=45), "0 2 0 0 34"), (dict(ok_ticks=2, import_w=9087), "0 1 0 0 0"),
+                  (dict(ok_ticks=2, pre_a=5, pre_import_w=12000, import_w=11879, age_s=45), "0 2 0 0 34"), (dict(ok_ticks=2, pre_a=5, import_w=11880), "0 1 0 0 0"),
+                  (dict(ok_ticks=2, age_s=N), "2 1 0 3 36"), (dict(ok_ticks=2, age_s=45, lease_state=4), "0 1 0 0 0"), (dict(ok_ticks=2, age_s=45, ending=True), "0 1 0 0 0"),
+                  (dict(ok_ticks=2, age_s=45, lease_state=3), "0 2 0 0 34"), (dict(ok_ticks=2, age_s=200, lease_state=4), "0 1 0 0 0"),
+                  (dict(ok_ticks=2, age_s=45, pre_import_w=-5000, import_w=-6000), "0 1 0 0 0"), (dict(ok_ticks=255, age_s=45), "0 2 0 0 34")):
+        k = dict(P)
+        k.update(kw)
+        g("stop_decide", _sin(**k), w)
+    # suspended: resume only after 300 s, three headroom ticks (import + the charger at the floor + 100 W <= the ceiling), fewer than 3 stops, budget not spent
+    S = dict(state=2, breach=False, ok_ticks=2, age_s=300, cycles=1, import_w=5072, pre_import_w=12000, in_force_a=120)
+    for kw, w in ((dict(), "3 2 0 3 37"), (dict(import_w=5073), "0 2 0 0 0"), (dict(age_s=299), "0 2 0 3 0"), (dict(ok_ticks=1), "0 2 0 2 0"), (dict(ok_ticks=0), "0 2 0 1 0"),
+                  (dict(cycles=3), "0 2 0 3 0"), (dict(cycles=2), "3 2 0 3 37"), (dict(forced_writes=3), "0 2 0 3 0"), (dict(forced_writes=2), "3 2 0 3 37"),
+                  (dict(time_trusted=False), "0 2 0 3 0"), (dict(bus_ok=False), "0 2 0 3 0"), (dict(ct_ok=False), "0 2 0 0 0"),
+                  (dict(in_force_a=5, import_w=10650), "3 2 0 3 37"), (dict(in_force_a=5, import_w=10658), "0 2 0 0 0"),
+                  (dict(lease_state=4), "0 2 0 0 0"), (dict(ending=True), "0 2 0 0 0"), (dict(lease_state=3), "3 2 0 3 37"), (dict(age_s=N), "3 2 0 3 37")):
+        k = dict(S)
+        k.update(kw)
+        g("stop_decide", _sin(**k), w)
+    # resuming: back to NONE when the charge is seen (> 300 W) or after the 90 s watch; counts breaches meanwhile
+    R = dict(state=4, breach=False, age_s=30, charge_w=100)
+    for kw, w in ((dict(), "0 4 0 0 0"), (dict(charge_w=300), "0 4 0 0 0"), (dict(charge_w=301), "0 0 0 0 0"), (dict(age_s=89), "0 4 0 0 0"), (dict(age_s=90), "0 0 0 0 0"),
+                  (dict(charge_w=5000, bp_fresh=False), "0 4 0 0 0"), (dict(breach=True, breach_ticks=3), "0 4 4 0 0"), (dict(breach=True, breach_ticks=3, charge_w=400), "0 0 4 0 0"),
+                  (dict(lease_state=4, charge_w=400), "0 4 0 0 0"), (dict(ending=True, age_s=200), "0 4 0 0 0")):
+        k = dict(R)
+        k.update(kw)
+        g("stop_decide", _sin(**k), w)
+    for stt in (5, 6, 7, 255):
+        g("stop_decide", _sin(state=stt, breach=True, breach_ticks=1), f"0 {stt} 0 0 0")
+
+
 def _build_golden():
     _golden_scalars()
     _golden_states()
@@ -1037,6 +1218,7 @@ def _build_golden():
     _golden_request()
     _golden_import()
     _golden_gate_tick()
+    _golden_stop()
 
 
 _build_golden()
@@ -1353,6 +1535,94 @@ def _generated():
             if rnd.chance(1, 3):
                 t[k] = rnd.pick(PLAN_VALUES[f] + [t[k]] * 4)
         add("plan", t)
+    # ---- Phase 3a: the suspend machine, the running slot, the stop record, charging over ----
+    for seen in BOOLS:
+        for low in (0, 1, 2, 3, 4, 255):
+            for fr in BOOLS:
+                for a in (0, 5, 10, 15, 19, 20, 21, 25, 60, 119, 120, 185, 65535):
+                    for st in range(0, 8):
+                        add("charging_over", [seen, low, fr, a, st])
+    for a in AMPS:
+        for st in range(0, 8):
+            add("restore_in_force", [a, st])
+    for s_ in list(range(0, 10)) + [255]:
+        add("stop_text", [s_])
+    for x in list(range(0, 2500, 7)) + [59, 60, 99, 100, 159, 160, 2359, 2360, 2400, 2459, 2500, 65535]:
+        add("hhmm", [x])
+    HH = (0, 30, 59, 100, 159, 200, 400, 1200, 2200, 2358, 2359)
+    for s_ in HH:
+        for e in HH:
+            for n in (0, 1, 2, 3, 58, 59, 60, 61, 118, 119, 120, 121, 238, 239, 240, 241, 600, 1318, 1319, 1320, 1321, 1322, 1437, 1438, 1439):
+                add("slot_contains", [s_, e, n])
+    rnd = Lcg(20261206)
+    for _ in range(3500):
+        tt = rnd.pick([[0, 400, 800, 1200, 1600, 2000], [100, 500, 900, 1300, 1700, 2100], [2200, 200, 600, 1000, 1400, 1800], [0, 600, 200, 1000, 1400, 1800],
+                       [rnd.pick(HH) for _ in range(6)], [rnd.pick(HH + (2400, 75, 65535)) for _ in range(6)]])
+        ss = [rnd.pick([0, 1, 1, 1, 3, 2, 65535]) for _ in range(6)]
+        add("pick_slot", [rnd.pick([1, 1, 1, 1, 0]), rnd.pick([1, 1, 1, 0]), rnd.pick([0, 1, 59, 60, 119, 120, 300, 301, 479, 480, 1380, 1439, 1440, 65535] + [rnd.below(1440)] * 8)] + tt + ss)
+    for slot in range(0, 9):
+        for v in (0, 1, 2, 255, 65535):
+            for live in (0, 1, 2, 3, 65535):
+                add("stop_write_op", [slot, v, live])
+    for st in range(0, 5):
+        for sl in range(0, 9):
+            for sq in (0, 1, 255):
+                add("stop_make", [st, sl, sq])
+    img = [1, 3, 1, 0, 0, 198]
+    add("stop_ok", img)
+    # a record with a CORRECT checksum and every combination of state, slot, prior and ours: only the shape rules (a cleared record is all zero; a live record
+    # names a slot 1..6 and carries exactly the prior 1 and ours 0) can refuse it
+    for st_ in range(0, 4):
+        for sl_ in (0, 1, 2, 6, 7):
+            for pr_ in (0, 1, 2):
+                for ou_ in (0, 1, 2):
+                    t_ = [st_, sl_, pr_, ou_, 5, 0]
+                    t_[5] = M.stop_crc(build("StopRec", t_))
+                    add("stop_ok", t_)
+    for pos in range(6):
+        for val in (0, 1, 2, 3, 4, 5, 6, 7, 127, 128, 197, 198, 255):
+            bad = list(img)
+            bad[pos] = val
+            add("stop_ok", bad)
+    for _ in range(300):
+        d = M.make_stop_record(rnd.pick([0, 1, 2, 3, 255]), rnd.pick([0, 1, 3, 6, 7]), rnd.pick([0, 9, 255]))
+        t = tokens(d)
+        if rnd.chance(1, 3):
+            t[rnd.below(6)] = rnd.pick([0, 1, 2, 255, 256, 257, 512, 65535])
+        add("stop_ok", t)
+    for rs in (0, 1, 2, 3, 255):
+        for ok in BOOLS:
+            for live in (0, 1, 2, 3, 5, 65535):
+                for prior, ours in ((1, 0), (0, 1), (1, 1), (0, 0)):
+                    add("stop_boot", [rs, ok, live, prior, ours])
+    for a in AMPS:
+        add("stop_drop", [a])
+    STOP_VALUES = {
+        "state": [0, 1, 2, 3, 4, 5, 6, 255], "lease_state": [0, 1, 3, 4, 5, 6, 7, 255], "ending": [0, 1], "bus_ok": [0, 1], "ct_ok": [0, 1], "time_trusted": [0, 1],
+        "bp_fresh": [0, 1], "breach": [0, 1], "forced_writes": [0, 1, 2, 3, 4, 255], "cycles": [0, 1, 2, 3, 4, 255], "breach_ticks": [0, 1, 2, 3, 254, 255],
+        "ok_ticks": [0, 1, 2, 3, 4, 254, 255], "age_s": [0, 1, 45, 89, 90, 91, 299, 300, 301, 0x7FFFFFFF, 0xFFFFFFFE, NEVER],
+        "charge_w": [-30000, -1, 0, 1, 299, 300, 301, 5000, 30000], "import_w": WATTS, "pre_import_w": WATTS, "pre_a": AMPS, "in_force_a": AMPS, "ceiling_w": CEILS,
+    }
+    bases = [
+        dict(state=0, breach=True, breach_ticks=1), dict(state=1, ok_ticks=2, age_s=45, charge_w=100, import_w=8000, pre_import_w=12000, pre_a=120),
+        dict(state=2, ok_ticks=2, age_s=300, cycles=1, import_w=4000), dict(state=3, breach=True, breach_ticks=1, age_s=300, cycles=1),
+        dict(state=4, age_s=30, charge_w=100),
+    ]
+    for b in bases:
+        base = _sin(**b)
+        names = list(M.StopIn.__dataclass_fields__)
+        add("stop_decide", base)
+        for k, f in enumerate(names):
+            for v in STOP_VALUES[f]:
+                t = list(base)
+                t[k] = v
+                add("stop_decide", t)
+    for _ in range(9000):
+        b = _sin(**rnd.pick(bases))
+        for k, f in enumerate(M.StopIn.__dataclass_fields__):
+            if rnd.chance(1, 3):
+                b[k] = rnd.pick(STOP_VALUES[f])
+        add("stop_decide", b)
     return out
 
 

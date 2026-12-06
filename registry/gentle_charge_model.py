@@ -21,7 +21,7 @@ kRegister = 230
 kStepA = 5
 kOriginalMinA = 120
 kOriginalMaxA = 185
-kHardFloorA = 60
+kHardFloorA = 5
 kFloorDefaultA = 120
 kSlewA = 40
 kDwellS = 600
@@ -55,11 +55,28 @@ kNever = 0xFFFFFFFF
 kMarkerMagic = 0x45434356
 kRecordSize = 16
 kMaxChanges = kMaxOrdinaryChanges + kMaxForcedDecreases
+kObservableMinA = 20
+kChargingOverFrames = 3
+kSlotCount = 6
+kSourceNone = 0
+kSourceGrid = 1
+kSlotMarginMin = 2
+kMaxStopCycles = 3
+kStopOffW = 300
+kStopVerifyWindowS = 90
+kStopVerifyTicks = 3
+kStopBreachTicks = 2
+kResumeQuietS = 300
+kResumeTicks = 3
+kResumeWatchS = 90
+kStopMinDropW = 100
+kStopRecordSize = 8
 kGoldenNow = 1000000
 
 GENTLE_CHARGE_DATA_TAG = "ecco_gentle_charge_data_v1"
 GENTLE_CHARGE_VALID_TAG = "ecco_gentle_charge_valid_v1"
 GENTLE_CHARGE_RETRY_TAG = "ecco_gentle_charge_retry_v1"
+GENTLE_STOP_DATA_TAG = "ecco_gentle_stop_v1"
 
 kStatusIdle = "Inactive"
 kStatusStarting = "STARTING"
@@ -71,6 +88,10 @@ kStatusRestoredOk = "RESTORED OK - original inverter settings verified"
 kStatusOperator = "OPERATOR DECISION REQUIRED"
 kStatusBlocked = "RECOVERY BLOCKED"
 kStatusRejected = "REJECTED - "
+kStopTextNone = "NONE"
+kStopTextSuspended = "SUSPENDED"
+kStopTextAtMinimum = "AT_MINIMUM_NOT_SUSPENDED"
+kStopTextResuming = "RESUMING"
 
 M8 = 0xFF
 M16 = 0xFFFF
@@ -105,6 +126,12 @@ R_FOREIGN = 29
 R_IMPORT_STEPDOWN = 30
 R_IMPORT_AT_FLOOR = 31
 R_FORCED_TARGET = 32
+R_STOP_REQUESTED = 33
+R_STOP_VERIFIED = 34
+R_STOP_NOT_VERIFIED = 36
+R_STOP_RESUMED = 37
+R_STOP_SOURCE_RESTORED = 38
+R_STOP_NO_SLOT = 39
 R_RAISE_AFTER_FORCED_CAP = 35
 R_START_NOT_ARMED = 40
 R_START_OTHER_LEASE = 41
@@ -117,6 +144,8 @@ R_START_REG210_STALE = 47
 R_START_REG230_STALE = 48
 R_START_ORIGINAL_RANGE = 49
 R_START_NO_PLAN = 50
+R_STOP_FOREIGN = 51
+R_STOP_WRITE_FAILED = 52
 R_PLAN_BAD_TARGET = 60
 R_PLAN_BAD_TIME = 61
 R_PLAN_BAD_LIMITS = 62
@@ -142,6 +171,31 @@ R_CT_BLIND = 87
 R_IMPORT_PROTECT_FAILED = 88
 kReasonMax = 88
 
+SS_NONE = 0
+SS_PENDING = 1
+SS_SUSPENDED = 2
+SS_AT_MINIMUM = 3
+SS_RESUMING = 4
+SA_NONE = 0
+SA_STOP = 1
+SA_UNDO = 2
+SA_RESUME = 3
+SA_RESTORE = 4
+STR_NONE = 0
+STR_PENDING = 1
+STR_STOPPED = 2
+SP_OK = 0
+SP_NO_CLOCK = 1
+SP_NO_READ = 2
+SP_BAD_TABLE = 3
+SP_NONE = 4
+SP_AMBIGUOUS = 5
+SB_NONE = 0
+SB_BACKOFF = 1
+SB_RETICK = 2
+SB_CLEAR = 3
+SB_FOREIGN = 4
+
 _REASON_NAMES = {
     R_NONE: "NONE", R_ACCEPT: "OK", R_NO_CHANGE: "NO_CHANGE", R_NOT_ACTIVE: "NOT_ACTIVE", R_BUS_BUSY: "BUS_BUSY",
     R_PLAN_STALE: "PLAN_STALE", R_PLAN_SEQ: "PLAN_SEQ", R_TIME_UNTRUSTED: "TIME_UNTRUSTED",
@@ -151,6 +205,9 @@ _REASON_NAMES = {
     R_FORCED_CAP: "FORCED_CAP", R_SLEW: "SLEW", R_LAST_HOUR: "LAST_HOUR", R_TAPER: "TAPER", R_FOREIGN: "FOREIGN",
     R_IMPORT_STEPDOWN: "IMPORT_STEPDOWN", R_IMPORT_AT_FLOOR: "IMPORT_AT_FLOOR",
     R_FORCED_TARGET: "FORCED_TARGET", R_RAISE_AFTER_FORCED_CAP: "RAISE_AFTER_FORCED_CAP",
+    R_STOP_REQUESTED: "STOP_REQUESTED", R_STOP_VERIFIED: "STOP_VERIFIED", R_STOP_NOT_VERIFIED: "STOP_NOT_VERIFIED",
+    R_STOP_RESUMED: "STOP_RESUMED", R_STOP_SOURCE_RESTORED: "STOP_SOURCE_RESTORED", R_STOP_NO_SLOT: "STOP_NO_SLOT",
+    R_STOP_FOREIGN: "STOP_FOREIGN", R_STOP_WRITE_FAILED: "STOP_WRITE_FAILED",
     R_START_NOT_ARMED: "START_NOT_ARMED", R_START_OTHER_LEASE: "START_OTHER_LEASE",
     R_START_RESTORE_OWED: "START_RESTORE_OWED", R_START_TIME_UNTRUSTED: "START_TIME_UNTRUSTED",
     R_START_TELEMETRY_STALE: "START_TELEMETRY_STALE", R_START_GRID_LOST: "START_GRID_LOST",
@@ -425,6 +482,77 @@ class TickOut:
 # ---------------------------------------------------------------------------------------------------------------
 # Small arithmetic helpers
 # ---------------------------------------------------------------------------------------------------------------
+@dataclass
+class SlotTable:
+    t1: int = 0xFFFF
+    t2: int = 0xFFFF
+    t3: int = 0xFFFF
+    t4: int = 0xFFFF
+    t5: int = 0xFFFF
+    t6: int = 0xFFFF
+    s1: int = 0xFFFF
+    s2: int = 0xFFFF
+    s3: int = 0xFFFF
+    s4: int = 0xFFFF
+    s5: int = 0xFFFF
+    s6: int = 0xFFFF
+
+
+@dataclass
+class SlotPick:
+    status: int = SP_NO_READ
+    slot: int = 0
+
+
+@dataclass
+class StopWriteOp:
+    valid: bool = False
+    slot: int = 0
+    value: int = 0
+
+
+@dataclass
+class GentleStopData:
+    state: int = 0
+    slot: int = 0
+    prior: int = 0
+    ours: int = 0
+    seq: int = 0
+    crc: int = 0
+
+
+@dataclass
+class StopIn:
+    state: int = SS_NONE
+    lease_state: int = 0
+    ending: bool = False
+    bus_ok: bool = False
+    ct_ok: bool = False
+    time_trusted: bool = False
+    bp_fresh: bool = False
+    breach: bool = False
+    forced_writes: int = 0
+    cycles: int = 0
+    breach_ticks: int = 0
+    ok_ticks: int = 0
+    age_s: int = kNever
+    charge_w: int = 0
+    import_w: int = 0
+    pre_import_w: int = 0
+    pre_a: int = 0
+    in_force_a: int = 0
+    ceiling_w: int = kImportCeilingDefaultW
+
+
+@dataclass
+class StopOut:
+    action: int = SA_NONE
+    next_state: int = SS_NONE
+    breach_ticks: int = 0
+    ok_ticks: int = 0
+    reason: int = R_NONE
+
+
 def elapsed_ms(now_ms, then_ms):
     return (now_ms - then_ms) & M32
 
@@ -458,7 +586,7 @@ def effective_floor(staged_a, plan_floor_a):
 
 
 def protective_floor(staged_a):
-    return imax16(kFloorDefaultA, staged_a)
+    return imax16(kHardFloorA, kFloorDefaultA if staged_a == 0 else staged_a)
 
 
 def effective_ceiling(max_a, orig_a, reg210_a, plan_ceiling_a):
@@ -791,7 +919,7 @@ def check_request(r):
         o.reason = R_CHANGE_BUDGET
         return o
     step = r.request_a - r.v_a
-    if abs(step) > kSlewA:
+    if step > kSlewA:
         o.reason = R_SLEW
         return o
     if r.request_a < r.v_a and r.now_epoch + kLastHourS >= r.aim_epoch:
@@ -1001,6 +1129,192 @@ def tick_decide(t):
     else:
         o.next_state = LS_RESTORING if t.state == LS_RESTORING else LS_HOLDING
         o.action = A_HOLD
+    return o
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Phase 3a: the full 5..185 A range and the genuine suspend (the header's section of the same name)
+# ---------------------------------------------------------------------------------------------------------------
+def charging_over_now(seen_charging, low_frames, bp_fresh, in_force_a, stop_state):
+    return bool(seen_charging and low_frames >= kChargingOverFrames and bp_fresh and in_force_a >= kObservableMinA and
+                (stop_state == SS_NONE or stop_state == SS_AT_MINIMUM))
+
+
+def restore_in_force_a(in_force_a, stop_state):
+    return 0 if (stop_state == SS_PENDING or stop_state == SS_SUSPENDED) else in_force_a
+
+
+def stop_state_text(state):
+    if state == SS_SUSPENDED:
+        return kStopTextSuspended
+    if state == SS_AT_MINIMUM:
+        return kStopTextAtMinimum
+    if state == SS_RESUMING:
+        return kStopTextResuming
+    return kStopTextNone
+
+
+def slot_time(t, slot):
+    return {1: t.t1, 2: t.t2, 3: t.t3, 4: t.t4, 5: t.t5, 6: t.t6}.get(slot, 0xFFFF)
+
+
+def slot_source(t, slot):
+    return {1: t.s1, 2: t.s2, 3: t.s3, 4: t.s4, 5: t.s5, 6: t.s6}.get(slot, 0xFFFF)
+
+
+def hhmm_ok(t):
+    return t <= 2359 and t % 100 <= 59
+
+
+def hhmm_minutes(t):
+    return (t // 100) * 60 + (t % 100)
+
+
+def slot_contains(start_hhmm, end_hhmm, now_min):
+    ln = (hhmm_minutes(end_hhmm) - hhmm_minutes(start_hhmm) + 1440) % 1440
+    d = (now_min - hhmm_minutes(start_hhmm) + 1440) % 1440
+    return ln != 0 and d >= kSlotMarginMin and ln - d >= kSlotMarginMin
+
+
+def pick_running_slot(read_ok, time_trusted, now_min, tb):
+    p = SlotPick()
+    if not read_ok:
+        p.status = SP_NO_READ
+        return p
+    if not time_trusted or now_min >= 1440:
+        p.status = SP_NO_CLOCK
+        return p
+    for i in range(1, kSlotCount + 1):
+        if not hhmm_ok(slot_time(tb, i)):
+            p.status = SP_BAD_TABLE
+            return p
+    found = 0
+    n = 0
+    for i in range(1, kSlotCount + 1):
+        nxt = 1 if i == kSlotCount else i + 1
+        if slot_source(tb, i) == kSourceGrid and slot_contains(slot_time(tb, i), slot_time(tb, nxt), now_min):
+            found = i
+            n += 1
+    p.status = SP_NONE if n == 0 else (SP_AMBIGUOUS if n > 1 else SP_OK)
+    p.slot = found if n == 1 else 0
+    return p
+
+
+def stop_write_op(slot, value, expected_live):
+    w = StopWriteOp()
+    pair = (value == kSourceNone and expected_live == kSourceGrid) or (value == kSourceGrid and expected_live == kSourceNone)
+    if slot < 1 or slot > kSlotCount or not pair:
+        return w
+    w.valid = True
+    w.slot = slot
+    w.value = value
+    return w
+
+
+def crc8_step(crc, byte):
+    crc = (crc ^ byte) & M8
+    for _ in range(8):
+        crc = (((crc << 1) ^ 0x07) & M8) if (crc & 0x80) else ((crc << 1) & M8)
+    return crc
+
+
+def stop_crc(d):
+    c = 0
+    for b in (d.state, d.slot, d.prior & 0xFF, (d.prior >> 8) & 0xFF, d.ours & 0xFF, (d.ours >> 8) & 0xFF, d.seq):
+        c = crc8_step(c, b & M8)
+    return c
+
+
+def make_stop_record(state, slot, seq):
+    d = GentleStopData()
+    d.state = state
+    d.slot = 0 if state == STR_NONE else slot
+    d.prior = 0 if state == STR_NONE else kSourceGrid
+    d.ours = kSourceNone
+    d.seq = seq
+    d.crc = stop_crc(d)
+    return d
+
+
+def stop_record_ok(d):
+    if d.state > STR_STOPPED or d.crc != stop_crc(d):
+        return False
+    if d.state == STR_NONE:
+        return d.slot == 0 and d.prior == 0 and d.ours == 0
+    return d.slot >= 1 and d.slot <= kSlotCount and d.prior == kSourceGrid and d.ours == kSourceNone
+
+
+def stop_boot_route(rec_state, read_ok, live, prior, ours):
+    if rec_state == STR_NONE:
+        return SB_NONE
+    if not read_ok:
+        return SB_BACKOFF
+    if live == ours:
+        return SB_RETICK
+    if live == prior:
+        return SB_CLEAR
+    return SB_FOREIGN
+
+
+def sat_inc(v):
+    return v if v == 255 else v + 1
+
+
+def stop_drop_needed_w(pre_a):
+    half = charger_ac_w(pre_a) // 2
+    return half if half > kStopMinDropW else kStopMinDropW
+
+
+def stop_decide(s):
+    o = StopOut()
+    o.next_state = s.state
+    lease_ok = (s.lease_state == LS_ACTIVE or s.lease_state == LS_HOLDING) and not s.ending
+    bt = sat_inc(s.breach_ticks) if s.breach else 0
+    if s.state == SS_PENDING:
+        if not lease_ok:
+            return o
+        leg_charge = s.bp_fresh and s.charge_w <= kStopOffW
+        leg_import = s.ct_ok and s.pre_import_w - s.import_w >= stop_drop_needed_w(s.pre_a)
+        o.ok_ticks = sat_inc(s.ok_ticks) if (leg_charge and leg_import) else 0
+        if o.ok_ticks >= kStopVerifyTicks and s.age_s <= kStopVerifyWindowS:
+            o.next_state = SS_SUSPENDED
+            o.ok_ticks = 0
+            o.reason = R_STOP_VERIFIED
+            return o
+        if s.age_s >= kStopVerifyWindowS:
+            o.action = SA_UNDO
+            o.reason = R_STOP_NOT_VERIFIED
+        return o
+    if s.state == SS_SUSPENDED:
+        if not lease_ok:
+            return o
+        headroom = s.ct_ok and s.import_w + charger_ac_w(s.in_force_a) + kImportMarginW <= s.ceiling_w
+        o.ok_ticks = sat_inc(s.ok_ticks) if headroom else 0
+        if (o.ok_ticks >= kResumeTicks and s.age_s >= kResumeQuietS and s.cycles < kMaxStopCycles and
+                s.forced_writes < kMaxForcedDecreases and s.bus_ok and s.time_trusted and s.ct_ok):
+            o.action = SA_RESUME
+            o.reason = R_STOP_RESUMED
+        return o
+    if s.state == SS_RESUMING:
+        o.breach_ticks = bt
+        if not lease_ok:
+            return o
+        if (s.bp_fresh and s.charge_w > kStopOffW) or s.age_s >= kResumeWatchS:
+            o.next_state = SS_NONE
+        return o
+    if s.state != SS_NONE and s.state != SS_AT_MINIMUM:
+        return o
+    o.breach_ticks = bt
+    if s.state == SS_AT_MINIMUM:
+        o.ok_ticks = 0 if s.breach else sat_inc(s.ok_ticks)
+        if o.ok_ticks >= kResumeTicks:
+            o.next_state = SS_NONE
+            o.ok_ticks = 0
+            return o
+    if (lease_ok and s.breach and bt >= kStopBreachTicks and s.bus_ok and s.ct_ok and s.bp_fresh and s.time_trusted and
+            s.cycles < kMaxStopCycles and (s.state == SS_NONE or s.age_s >= kResumeQuietS)):
+        o.action = SA_STOP
+        o.reason = R_STOP_REQUESTED
     return o
 
 
