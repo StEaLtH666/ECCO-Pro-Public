@@ -2811,12 +2811,16 @@ capabilities:
     read 120 to 185 A in 5 A steps and takes a durable snapshot of O, and only if the Gentle Charge Write Enable
     arm was turned on no more than 60 s earlier (ecco_gentle_arm_window_ms; one arm authorises exactly one START;
     the switch is ALWAYS_OFF at boot and is cleared by the START whatever its outcome).
-    Inside the lease the only inverter write is ONE FC16 of ONE word at register 230 (gentle_charge_apply for a
-    change, gentle_charge_restore for the exact restore of O); no other register is ever written, in particular
-    not 210, 211, 232, 244 or the TOU table.
+    Inside the lease the inverter writes are ONE FC16 of ONE word at register 230 (gentle_charge_apply for a
+    change, gentle_charge_restore for the exact restore of O) and, only for a genuine suspend (below), ONE FC16 of
+    ONE word at the grid-charge source of the one running TOU slot (registers 274 to 279, gentle_charge_stop_source;
+    0 = none, 1 = grid; its exact re-tick is the same single word). Register 230 is never written to 0 (whether 0
+    stops the charger is unknown); no other register is ever written, in particular not 210, 211, 232, 244 or any
+    other word of the TOU table.
     Every change is judged by the pure core (check_request) and a request outside its limits is REFUSED, never
-    clamped: 5 A steps; a floor of 120 A (the first-commissioning default; the hard design floor in the firmware
-    is 60 A and is reachable only through an explicit staged minimum current); a ceiling of min(staged maximum, O,
+    clamped: 5 A steps; a floor of 120 A (the first-commissioning default and the live minimum; the hard design
+    floor in the firmware is 5 A and is reachable only through an explicit staged minimum current that the owner
+    sets on the dongle; nothing below 120 A is validated on hardware); a ceiling of min(staged maximum, O,
     register 210 read fresh, the plan ceiling), rounded down to 5 A and never above 185 A; at most 40 A per
     change; at least 10 minutes between ordinary changes; at most 8 ordinary and 3 forced changes per lease; no
     ordinary reduction in the last hour before the plan aim time and no ordinary change within 2 SOC points of
@@ -2824,6 +2828,17 @@ capabilities:
     The dongle itself enforces a grid import limit of 11 kW (a plan value above it is refused, never clamped):
     import above the limit is answered, at the first detecting 15 s tick and from dongle-local data, by a
     decrease of register 230 sized to the excess - never an increase and never below the floor.
+    GENUINE SUSPEND (offline only): when that answer is already at the floor (or its forced budget is spent) and
+    the import is still above the limit for two ticks, the dongle stops the charge through the running TOU slot's
+    grid-charge source word: it reads registers 250 to 279 fresh, identifies the running slot itself (the window
+    holds now on the trusted clock with a 2 minute margin, the source word is exactly 1, exactly one candidate;
+    otherwise nothing is written and the state reads AT_MINIMUM_NOT_SUSPENDED), commits an 8-byte stop record
+    durably BEFORE the write, writes 0 over a found 1, rereads, and claims SUSPENDED only when the charge is
+    measured off on two legs (battery charge power at most 300 W and an import drop) on 3 ticks within 90 s;
+    otherwise the word is written back. At most 3 stop cycles per lease; an automatic resume needs 3 ticks of
+    headroom and 300 s of quiet. Every end restores the source first (exact re-tick over a found 0, reread) and
+    only then register 230; a source word that is neither 0 nor 1 is never written over; a stop never outlives
+    the lease (boot re-ticks or clears the record). The state is published as ecco_gentle_stop_state.
     Evidence {original, verified, pending, owned readback} is committed durably BEFORE every write, so a power cut
     can leave register 230 only at one of those values. The lease is bounded in time even when the clock is not
     trusted (the plan window end, at most 5 h 40 min ahead, plus a hold of at most 10 minutes), and an open lease
@@ -2846,6 +2861,7 @@ capabilities:
   - text_sensor.ecco_clock_dongle_gentle_charge_ends_at
   - text_sensor.ecco_clock_dongle_gentle_charge_last_reason
   - text_sensor.ecco_clock_dongle_gentle_charge_alert
+  - text_sensor.ecco_clock_dongle_ecco_gentle_stop_state
   - binary_sensor.ecco_clock_dongle_gentle_charge_active
   - binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid
   - binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress
@@ -2874,6 +2890,7 @@ capabilities:
   - script.gentle_charge_clear_verified_marker
   - script.gentle_charge_force_restore
   - script.gentle_charge_accept_current_state
+  - script.gentle_charge_stop_source
   - script.gentle_charge_note
   - api.gentle_charge_set_plan
   - switch.gentle_charge_write_enable (arm)
@@ -2898,12 +2915,16 @@ capabilities:
     ownership read of 230, ONE write_multiple_registers of ONE word at start_address 230, exact reread),
     gentle_charge_restore (ONE exact write of the original from the durable snapshot, exact reread),
     gentle_charge_tick (the 15 s watchdog), gentle_charge_request_end (the owner END, never gated),
-    gentle_charge_force_restore and gentle_charge_accept_current_state (operator recovery). Decision core:
+    gentle_charge_force_restore and gentle_charge_accept_current_state (operator recovery), and (Phase 3a)
+    gentle_charge_stop_source (the genuine suspend: six literal one-word writes at 274 to 279, a durable stop
+    record committed before the write, a reread after it). Decision core:
     firmware/include/ecco_gentle_charge.h (kOriginalMinA / kOriginalMaxA / kFloorDefaultA / kHardFloorA / kStepA
-    / kSlewA / kDwellS, check_request, write_op, restore_gate, import_protect), whose exact Python mirror is
+    / kSlewA / kDwellS, check_request, write_op, restore_gate, import_protect, protective_floor, pick_running_slot,
+    stop_write_op, stop_decide), whose exact Python mirror is
     registry/gentle_charge_model.py. Write surface mechanically confirmed by tools/analyze_write_surface.py and
     pinned in registry/tests/test_write_surface_invariants.py (gentle_charge_apply and gentle_charge_restore are
-    two more writers of register 230; the set of written registers is unchanged) and in ecco_core/authority.py
+    two more writers of register 230; gentle_charge_stop_source is the one writer of the source words 274 to 279
+    inside a lease; the other claimants of those words keep their own records) and in ecco_core/authority.py
     (feature gentle_charge). Offline evidence only: registry/tests/test_gentle_charge_core.py (shared vectors,
     properties, header mutants) and registry/tests/test_gentle_charge_executor.py (the firmware source executed
     by a simulator against an in-memory inverter, firmware mutants). None of this is hardware evidence.
@@ -2911,9 +2932,11 @@ capabilities:
   safe_max: 185
   bounds_note: >-
     safe_min 120 A is the first-commissioning floor (ecco_gentle::kFloorDefaultA, the lowest point measured so
-    far on the reference installation; nothing below it has been measured). The firmware hard design floor is 60
-    A (kHardFloorA), reachable only through an explicit staged Gentle Charge Minimum Current, and is NOT
-    validated on hardware. safe_max 185 A is the executor own ceiling (kOriginalMaxA: the original must read 120
+    far on the reference installation; nothing below it has been measured). The firmware hard design floor is 5
+    A (kHardFloorA), reachable only through an explicit staged Gentle Charge Minimum Current (the live minimum
+    stays 120 A until the owner lowers it on the dongle), and is NOT validated on hardware. A commanded current
+    below 20 A is a trickle that stays under 300 W whatever the charger does, so charging is never judged over
+    there. safe_max 185 A is the executor own ceiling (kOriginalMaxA: the original must read 120
     to 185 A and no request exceeds the original): an ECCO operating limit, not an inverter maximum. The absolute
     physical range of register 230 is UNKNOWN; no value in this repository establishes it, and none is invented
     here. The executor only writes values between the effective floor and the original value O, so it can lower
@@ -2936,7 +2959,7 @@ capabilities:
       note: >-
         The effective ceiling of a request is min(staged maximum, original O, register 210 read fresh, plan
         ceiling) rounded down to 5 A (ecco_gentle::effective_ceiling) and the effective floor is the staged
-        minimum (default 120 A) raised by the plan floor, never below 60 A (ecco_gentle::effective_floor); a
+        minimum (default 120 A) raised by the plan floor, never below 5 A (ecco_gentle::effective_floor); a
         request outside them is refused, never clamped.
   transaction_limit:
     rule: >-

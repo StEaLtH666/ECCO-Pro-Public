@@ -83,18 +83,21 @@ AUTHORITIES: tuple[WriteAuthority, ...] = (
                    RESTORE_DURABLE, "registers 244 and 256-261 read back after each write",
                    gate_signals=("battery.soc", "grid.power"),
                    open_obligation_flags=frozenset({"dump_snapshot_valid", "dump_active_persisted", "dump_restore_requested"})),
-    # Gentle Smart Charging (gcl1, register 230 ONLY): the dongle executor `gentle_charge`. The START writes nothing; every change and the restore are
-    # ONE FC16 of ONE word at register 230, verified by an exact reread. The capability is the existing grid-charge one (register 230 is its charge
-    # current); 210, 211 and the TOU table are never written. Its START refuses while any other lease or restore is owed and the reverse.
+    # Gentle Smart Charging (gcl1, register 230; gcs1 adds the running TOU slot's grid-charge source word): the dongle executor `gentle_charge`. The START
+    # writes nothing; every change and the restore are ONE FC16 of ONE word at register 230, verified by an exact reread. The capability is the existing
+    # grid-charge one (register 230 is its charge current). Phase 3a (gcs1) adds ONE writer, gentle_charge_stop_source, the genuine suspend: ONE FC16 of
+    # ONE word at the source word (registers 274..279, 0 = none, 1 = grid) of the one running slot the dongle identified itself, only inside a Gentle
+    # lease (or to undo what a lease did), with a durable stop record committed before the write; register 230 is never written to 0; 210, 211 and every
+    # other TOU word are never written. Its START refuses while any other lease or restore is owed and the reverse.
     # arm_switch None: the arm (gentle_charge_write_enable) is checked and consumed by gentle_charge_start, which writes NOTHING and so is not one of
     # the writing scripts; the two writing scripts act only inside the lease that START opened (no per-write arm, like Dump's controller tick and
     # every restore).
     WriteAuthority("gentle_charge", "control.grid_charge",
-                   frozenset({"gentle_charge_apply", "gentle_charge_restore"}),
-                   frozenset({230}),
+                   frozenset({"gentle_charge_apply", "gentle_charge_restore", "gentle_charge_stop_source"}),
+                   frozenset({230}) | _r(274, 279),
                    frozenset({"gentle_operation_in_progress", "manual_write_in_progress"}), None,
                    frozenset({"gentle_snapshot_valid", "gentle_active_persisted", "gentle_restore_requested"}),
-                   RESTORE_DURABLE, "register 230 read back (exact) after each write",
+                   RESTORE_DURABLE, "register 230 and the stopped source word read back (exact) after each write",
                    gate_signals=("battery.soc", "grid.power"),
                    open_obligation_flags=frozenset({"gentle_snapshot_valid", "gentle_active_persisted", "gentle_restore_requested"})),
 )
