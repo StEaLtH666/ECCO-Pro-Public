@@ -616,6 +616,31 @@ for name in starters:
         "gentle_stop_rec_state" in by_name[name].body,
         f"{name} does not consult the Gentle stop record",
     )
+# Phase 3a review follow-up FW15: the Dump to Grid start and the register 244 apply are writers of other registers, but they run under the same stop: a stopped source is a
+# temporary overlay of the TOU table and a stop owed is re-ticked first, so they refuse while the record is owed, with or without a lease. The record is compared with its
+# literal 0 (the generic simulators of the Dump / Free Power / TOU suites do not model the ecco_gentle namespace).
+for name in ("start_dump_to_grid_override", "apply_reg244_settings"):
+    check(
+        f"{name} (FW15) refuses while a grid-charge source that Gentle Charge stopped is owed: the literal stop-record term is in its gate",
+        "id(gentle_stop_rec_state) == 0" in by_name[name].body and "ecco_gentle::" not in by_name[name].body,
+        f"{name} does not compare the Gentle stop record with its literal 0",
+    )
+# Phase 3a review follow-up FW11: the six Load buttons, Load All and the 1 s staging invalidation consult the record as well (Load is no Modbus writer, so the analyzer does
+# not list it; the pin reads the firmware text): a staging loaded while a source is stopped would carry the source None and a later Apply would write it back after the re-tick
+FW_SRC = DEFAULT_FIRMWARE.read_text(encoding="utf-8")
+for button in [f"load_manual_slot{n}_staging" for n in range(1, 7)] + ["load_all_manual_tou_staging"]:
+    start = FW_SRC.index(f"    id: {button}\n")
+    seg = FW_SRC[start:FW_SRC.index("\n  - platform: template", start)]
+    check(
+        f"{button} (FW11) refuses while a stop record is owed: the gate and the refusal both consult it by its literal 0",
+        seg.count("id(gentle_stop_rec_state) == 0 &&") == 1 and seg.count("else if (id(gentle_stop_rec_state) != 0) {") == 1 and "ecco_gentle::" not in seg,
+        f"{button} does not consult the Gentle stop record",
+    )
+owned_at = FW_SRC.index("bool fp_dump_owned =")
+check(
+    "the 1 s staging invalidation (FW11) counts an owed stop record as an owner of the TOU staging (cleared, Load fenced until a configuration poll after the release)",
+    "bool owned = fp_dump_owned || id(gentle_stop_rec_state) != 0;" in FW_SRC[owned_at:owned_at + 1500],
+)
 start_body = str(next(p for p in paths if p.name == "gentle_charge_start").body)
 check(
     "a Gentle lease cannot start while a Free Power lease or obligation is owed (so a Free Power restore never meets a stop)",

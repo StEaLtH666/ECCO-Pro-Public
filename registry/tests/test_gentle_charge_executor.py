@@ -277,12 +277,26 @@ for nm in [f"apply_manual_slot{n}_button" for n in range(1, 7)] + ["apply_reg244
 # retry only the transient ones (test_ecco_dump_to_grid_schedule_reliability.py pins 28 texts), so a refusal caused by the Gentle gate terms falls to the existing generic
 # text and is never retried. The Gentle status text carries the reason on its own side.
 # Phase 3a FW10 adds the ONE exception: the Free Power start names a stop record owed (a persistent refusal text: the Free Power schedule package retries only its seven
-# transient prefixes, test_ecco_free_power_schedule_reliability.py pins that no other text is retried); the Dump to Grid start and the register 244 apply add none.
+# transient prefixes, test_ecco_free_power_schedule_reliability.py pins that no other text is retried). FW15: the register 244 apply names it too (its own result text, which
+# no schedule package reads); the Dump to Grid start gets the literal gate term but NO text (it falls to the generic refusal the schedule package already models).
+STOP_OWED_TEXT = "\"REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)\""
 for sid in ("start_free_power_override", "start_dump_to_grid_override", "apply_reg244_settings"):
     gentle_texts = re.findall(r'"[^"\n]*Gentle Charge[^"\n]*"', block_text(sid))
-    expected_texts = ["\"REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)\""] if sid == "start_free_power_override" else []
-    check(f"{sid}: refuses while Gentle owns register 230 through its gate terms, and adds no refusal text beyond the stop-owed one of Free Power (the HA models of those texts are unchanged)",
+    expected_texts = [STOP_OWED_TEXT] if sid in ("start_free_power_override", "apply_reg244_settings") else []
+    check(f"{sid}: refuses while Gentle owns register 230 through its gate terms, and adds no refusal text beyond the stop-owed one of Free Power / the register 244 apply (the HA models of those texts are unchanged)",
           gentle_texts == expected_texts and "!id(gentle_operation_in_progress) &&" in block_text(sid), str(gentle_texts))
+    check(f"{sid} (FW15): the gate carries the literal stop-record term, never an ecco_gentle token", "id(gentle_stop_rec_state) == 0 &&" in block_text(sid) and "ecco_gentle::" not in block_text(sid), sid)
+# Phase 3a FW11: the six Load buttons, Load All and the 1 s staging invalidation consult the stop record too (the live source words read None while a source is stopped).
+# The Manual TOU suites run these through the generic simulators, so the record is compared with its literal 0 and no ecco_gentle token appears.
+for nm in [f"load_manual_slot{n}_staging" for n in range(1, 7)] + ["load_all_manual_tou_staging"]:
+    i_ = FW_TEXT.index(f"    id: {nm}\n")
+    seg_ = FW_TEXT[i_:FW_TEXT.index("\n  - platform: template", i_)]
+    check(f"{nm} (FW11): the Load gate and its refusal consult the stop record by its literal 0, no ecco_gentle token",
+          seg_.count("id(gentle_stop_rec_state) == 0 &&") == 1 and seg_.count("else if (id(gentle_stop_rec_state) != 0) {") == 1 and "ecco_gentle::" not in seg_
+          and "while a grid-charge source stopped by Gentle Charge is still owed" in seg_)
+k_ = FW_TEXT.index("bool fp_dump_owned =")
+check("the 1 s staging invalidation (FW11) counts an owed stop record as an owner of the staging, with no ecco_gentle token",
+      "bool owned = fp_dump_owned || id(gentle_stop_rec_state) != 0;" in FW_TEXT[k_:k_ + 1500] and "ecco_gentle::" not in FW_TEXT[k_:k_ + 3500])
 start_t = block_text("gentle_charge_start")
 for f in ("free_power_active_persisted", "free_power_snapshot_valid", "free_power_operation_in_progress", "free_power_recovery_metadata_corrupt",
           "free_power_restore_requested", "dump_active_persisted", "dump_snapshot_valid", "dump_operation_in_progress", "dump_recovery_metadata_corrupt",
@@ -3322,9 +3336,25 @@ def sc_stop_owed_in_a_lockout_is_the_owners(fw, text):
         return r
 
     r = lockout()
-    if r.g["gentle_stop_alert"] != gm.R_STOP_OWED_LOCKED or not sensor_on(r, "gentle_charge_stop_owner_sensor") or r.status() != gm.kStatusStopOwedLocked \
-            or not alert_text(r).startswith("STOP_OWED_LOCKED - ") or "Force Restore Original" not in alert_text(r):
-        v.append(f"(a) a stop owed under a lockout is not a standing owner alert: alert {r.g['gentle_stop_alert']} sensor {sensor_on(r, 'gentle_charge_stop_owner_sensor')} status {r.status()!r} text {alert_text(r)!r}")
+    if r.g["gentle_stop_alert"] != gm.R_STOP_OWED_LOCKED or not sensor_on(r, "gentle_charge_stop_owner_sensor") \
+            or not alert_text(r).startswith("STOP_OWED_LOCKED - ") or "Force Restore Original" not in alert_text(r) or "Accept Current State" not in alert_text(r):
+        v.append(f"(a) a stop owed under a lockout is not a standing owner alert: alert {r.g['gentle_stop_alert']} sensor {sensor_on(r, 'gentle_charge_stop_owner_sensor')} text {alert_text(r)!r}")
+    # FW14: an operator decision keeps its own reading (the foreign register 230) and the stop owed is named after it, BOTH choices explained: every tick, not once
+    want = f"{gm.kStatusOperator} - register 230 last read 185 A (ECCO set 120 A){gm.kStopOwedOperatorTail}"
+    if r.status() != want or r.g["gentle_live_a"] != 185 or "Accept Current State re-ticks it and keeps register 230" not in r.status() \
+            or "Force Restore Original re-ticks it AND restores register 230 to the original WITHOUT an import test" not in r.status():
+        v.append(f"(a2) FW14: the owed stop under an operator decision must keep the foreign reading and name both choices: {r.status()!r}")
+    r.run(30, grid=2000.0, batt=-50.0)
+    if r.status() != want:
+        v.append(f"(a2) FW14: the text must stand on every tick: {r.status()!r}")
+    r.g["gentle_live_a"] = 0
+    r.run(15, grid=2000.0, batt=-50.0)
+    if r.status() != f"{gm.kStatusOperator}{gm.kStopOwedOperatorTail}":
+        v.append(f"(a3) FW14: without a reading of register 230 the text carries none: {r.status()!r}")
+    r = lockout(corrupt=True)
+    if r.status() != gm.kStatusStopOwedLocked or "Force Restore Original or Accept Current State" not in r.status() or "stay untouched" not in r.status():
+        v.append(f"(a4) FW14: an unreadable lease record keeps the plain owed text (it releases only the source, both buttons named): {r.status()!r}")
+    r = lockout()
     if srcw(r) != [(276, 0)] or r.writes230() != [120] or r.sim.bank[276] != 0:
         v.append(f"(a) the tick must never re-tick under a lockout: {srcw(r)} {r.writes230()}")
     if codes(r).count(gm.R_STOP_OWED_LOCKED) != 1:
@@ -3422,8 +3452,8 @@ def sc_stop_owed_in_a_lockout_is_the_owners(fw, text):
     set_tou(b)
     b.start()
     b.run(300, grid=14000.0)
-    if b.g["gentle_stop_alert"] != gm.R_STOP_RECORD_UNREADABLE or srcw(b) or alert_text(b).split(" - ")[0] != "STOP_RECORD_UNREADABLE":
-        v.append(f"(h) the alert stands under a lease too: {b.g['gentle_stop_alert']} {alert_text(b)!r} {srcw(b)}")
+    if b.g["gentle_stop_alert"] != gm.R_STOP_RECORD_UNREADABLE or srcw(b) or alert_text(b).split(" - ")[0] != "IMPORT_AT_FLOOR" or "; STOP_RECORD_UNREADABLE - " not in alert_text(b):
+        v.append(f"(h) FW13: the alert stands under a lease too, after the lease's own alert (never instead of it): {b.g['gentle_stop_alert']} {alert_text(b)!r} {srcw(b)}")
     # no record, no lockout: no alert
     r = tou_rig(fw, text)
     breach_to_stop(r)
@@ -3561,6 +3591,274 @@ def sc_stop_owed_blocks_the_tou_writers(fw, text):
     return v
 
 
+# ===========================================================================
+# Phase 3a review follow-up FW11..FW15 (a second read-only look at the FW1..FW10 fixes). The scenarios below drive the real firmware text.
+# ===========================================================================
+LOAD_BUTTONS = tuple(f"load_manual_slot{n}_staging" for n in range(1, 7)) + ("load_all_manual_tou_staging",)
+
+
+def load_checks(fw, text, only=None):
+    """FW11 (a)/(b): a Load button is refused, with the Gentle text and nothing loaded, while a stop record is owed (PENDING or STOPPED); the control press with nothing owed
+    loads what it names. `only` restricts the check to one button (the per-button mutants)."""
+    v = []
+    for i, btn in enumerate(LOAD_BUTTONS):
+        if only is not None and btn != only:
+            continue
+        everything = btn == "load_all_manual_tou_staging"
+        what = "all TOU staging" if everything else f"Slot {i + 1} staging"
+        want_loaded = [True] * 6 if everything else [j == i for j in range(6)]
+        for owed in (gm.STR_PENDING, gm.STR_STOPPED):
+            r = a3_rig(fw, text)
+            r.g["gentle_stop_rec_state"] = owed
+            r.sim.run_actions([{"button.press": btn}])
+            res = str(r.sim.ent("manual_config_last_result").state)
+            if any(a3_flags(r)) or not res.startswith(f"REJECTED - cannot load {what} while a grid-charge source stopped by Gentle Charge is still owed"):
+                v.append(f"{btn} with the stop record {owed}: loaded {a3_flags(r)} {res!r}")
+        r = a3_rig(fw, text)
+        r.sim.run_actions([{"button.press": btn}])
+        if a3_flags(r) != want_loaded:
+            v.append(f"{btn} with nothing owed must load {want_loaded}: {a3_flags(r)} {str(r.sim.ent('manual_config_last_result').state)!r}")
+    return v
+
+
+def sc_stop_owed_blocks_the_staging_load(fw, text):
+    """Phase 3a review FW11: a stop record owed (the live source words read None, a temporary overlay) is a TOU overlay like Free Power / Dump: the six Load buttons and Load
+    All refuse (also the 60 s boot auto-load, which gives up quietly), the 1 s invalidation clears a staging loaded before and fences Load until a configuration poll sent
+    after the record was released, and a real stop does all of it end to end."""
+    v = load_checks(fw, text)
+    iv = ds.find_interval(fw, "fp_dump_owned")
+    # (c) the 1 s invalidation: the record becomes owed with a staging loaded -> cleared, fenced; released -> the fence stays until a poll sent after the release answered
+    r = a3_rig(fw, text)
+    r.sim.run_actions([{"button.press": "load_all_manual_tou_staging"}])
+    if not all(a3_flags(r)):
+        return v + [f"setup: Load All {a3_flags(r)}"]
+    r.g["cfg_block_b_dispatch_seq"] = 7
+    r.g["gentle_stop_rec_state"] = gm.STR_STOPPED
+    r.sim.run_actions(iv)
+    res = str(r.sim.ent("manual_config_last_result").state)
+    if any(a3_flags(r)) or not r.g["manual_tou_owner_seen"] or r.g["manual_tou_staging_min_cfg_seq"] != 9 \
+            or not res.startswith("Manual TOU staging CLEARED - Gentle Charge stopped a grid-charge source"):
+        v.append(f"(c) a stop owed must clear the staging and fence Load: {a3_flags(r)} seen {r.g['manual_tou_owner_seen']} fence {r.g['manual_tou_staging_min_cfg_seq']} {res!r}")
+    r.g["gentle_stop_rec_state"] = gm.STR_NONE
+    r.sim.run_actions(iv)
+    r.sim.run_actions([{"button.press": "load_manual_slot1_staging"}])
+    res = str(r.sim.ent("manual_config_last_result").state)
+    if r.g["manual_tou_owner_seen"] or r.g["manual_slot1_staging_loaded"] or not res.startswith("Cannot load Slot 1 staging yet - waiting for a configuration refresh read"):
+        v.append(f"(c) after the release Load must wait for a configuration poll sent after it: seen {r.g['manual_tou_owner_seen']} {a3_flags(r)} {res!r}")
+    r.g["cfg_block_b_response_dispatch_seq"] = r.g["manual_tou_staging_min_cfg_seq"]
+    r.sim.run_actions([{"button.press": "load_manual_slot1_staging"}])
+    if not r.g["manual_slot1_staging_loaded"]:
+        v.append(f"(c) Load must work once the poll after the release answered: {str(r.sim.ent('manual_config_last_result').state)!r}")
+    # (d) a real stop (the stop writer's own record), a staging loaded before it, the END that releases it
+    r = tou_rig(fw, text)
+    r.g["manual_config_raw_cache_valid"] = True
+    r.sim.ent("manual_config_write_enable").set(False)
+    r.g["manual_slot3_staging_loaded"] = True
+    breach_to_stop(r)
+    verify_off(r)
+    if stoprec(r).state != gm.STR_STOPPED:
+        return v + [f"setup: stop record {stoprec(r)}"]
+    r.sim.run_actions(iv)
+    r.sim.run_actions([{"button.press": "load_all_manual_tou_staging"}])
+    if any(a3_flags(r)) or not r.g["manual_tou_owner_seen"] or "Gentle Charge" not in str(r.sim.ent("manual_config_last_result").state):
+        v.append(f"(d) a real stop in force must clear the staging and refuse Load: {a3_flags(r)} {str(r.sim.ent('manual_config_last_result').state)!r}")
+    r.press_end()
+    if stoprec(r).state != gm.STR_NONE:
+        return v + [f"setup: the END did not release the record: {stoprec(r)}"]
+    r.sim.run_actions(iv)
+    r.sim.run_actions([{"button.press": "load_all_manual_tou_staging"}])
+    if r.g["manual_tou_owner_seen"] or any(a3_flags(r)) or not str(r.sim.ent("manual_config_last_result").state).startswith("Cannot load all TOU staging yet"):
+        v.append(f"(d) after the END Load must wait for a configuration poll: {a3_flags(r)} {str(r.sim.ent('manual_config_last_result').state)!r}")
+    # (e) the boot auto-load with a record adopted at boot: ten refusals, then it gives up quietly; nothing is written
+    r = a3_rig(fw, text)
+    r.g["gentle_stop_rec_state"] = gm.STR_STOPPED
+    for _ in range(12):
+        a3_tick(r)
+    if any(a3_flags(r)) or r.g["tou_autoload_state"] != 2 or r.g["tou_autoload_tries"] != 10 or r.sim.modbus_log or not a3_text(r).startswith("NOT auto-loaded: gave up after 10 minutes") \
+            or not str(r.sim.ent("manual_config_last_result").state).startswith("REJECTED - cannot load all TOU staging while a grid-charge source stopped by Gentle Charge"):
+        v.append(f"(e) the boot auto-load with a stop owed: {a3_flags(r)} state {r.g['tou_autoload_state']} {a3_text(r)!r}")
+    return v
+
+
+def sc_stop_hold_tick_never_resumes(fw, text):
+    """Phase 3a review FW12: on the very tick where an automatic end trigger fires and the import test fails (the tick returns A_HOLD while the state variable still reads
+    ACTIVE) the stop machine is told the lease HOLDS: the stopped source is not resumed on a lease that has started to end. A control tick without the trigger resumes
+    (the same headroom), the hold keeps the suspension, and the restore re-ticks the source first and register 230 after it once the import test passes."""
+    v = []
+    grid = 3000.0       # resume headroom (3000 + 5828 + 100 <= 11000) yet a failing restore import test (3000 + 8985 + 100 > 11000)
+
+    def build():
+        r = tou_rig(fw, text)
+        breach_to_stop(r)
+        verify_off(r)
+        return r
+
+    r = build()
+    n = None
+    for k in range(1, 40):
+        r.tick(15, grid=grid, batt=-50.0)
+        if len(srcw(r)) > 1:
+            n = k
+            break
+    if n is None or srcw(r) != [(276, 0), (276, 1)] or r.g["gentle_stop_state"] != gm.SS_RESUMING:
+        return [f"control: without an end trigger the suspension must be resumed at this import: tick {n} {srcw(r)} {r.g['gentle_stop_state']}"]
+    r = build()
+    for _ in range(n - 1):
+        r.tick(15, grid=grid, batt=-50.0)
+    if srcw(r) != [(276, 0)] or r.g["gentle_stop_state"] != gm.SS_SUSPENDED or r.g["gentle_stop_ok_ticks"] < 2:
+        return [f"setup: before the trigger tick {srcw(r)} state {r.g['gentle_stop_state']} ok ticks {r.g['gentle_stop_ok_ticks']}"]
+    r.tick(15, soc=100.0, grid=grid, batt=-50.0)        # the target is reached on the tick that would resume
+    if not r.status().startswith("HOLDING - ") or srcw(r) != [(276, 0)] or r.sim.bank[276] != 0 or r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
+        v.append(f"the end trigger tick must not resume the source: {r.status()[:70]!r} {srcw(r)} state {r.g['gentle_stop_state']}")
+    r.run(120, soc=100.0, grid=grid, batt=-50.0)
+    if srcw(r) != [(276, 0)] or r.writes230() != [120] or not r.g["gentle_holding"] or r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
+        v.append(f"the hold must keep the suspension and register 230: {srcw(r)} {r.writes230()} state {r.g['gentle_stop_state']}")
+    r.run(60, soc=100.0, grid=500.0, batt=-50.0)
+    if order(r)[-2:] != [(276, 1), (230, 185)] or r.status() != gm.kStatusRestoredOk or r.marker() != 0 or stoprec(r).state != gm.STR_NONE:
+        v.append(f"the restore once the import test passes: {order(r)[-3:]} {r.status()!r} marker {r.marker()}")
+    return v
+
+
+def sc_stop_record_blocked_is_acknowledged(fw, text):
+    """Phase 3a review FW13: a stop record that cannot be read at boot blocks every stop until the owner acknowledges it: Force Restore Original with the recovery arm and no
+    operator decision, no operation and no unreadable lease record commits a record NONE, lifts the block, clears the alert, writes nothing to the inverter and spends the
+    arm; a failed commit changes nothing; the stop alert is a SUFFIX after the lease's own alert text (never instead of it); a stop is possible again after the acknowledgement."""
+    v = []
+
+    def blocked_boot(lease=True):
+        r = tou_rig(fw, text)
+        breach_to_stop(r)
+        verify_off(r)
+        r.sim.nvs[KEY_STOP] = ds.Record("_WrongSizeBlob")
+        b = boot_orphan(r, 0)
+        b.run(30, grid=2000.0)
+        if lease:
+            set_tou(b)
+            b.start()
+            b.run(60, grid=14000.0, batt=-8000.0)      # a lease at the floor, the charger charging, the import above the ceiling: the lease alert IMPORT_AT_FLOOR; no stop may be written
+        return b
+
+    b = blocked_boot()
+    if not b.g["gentle_stop_blocked"] or b.g["gentle_stop_alert"] != gm.R_STOP_RECORD_UNREADABLE or b.g["gentle_alert"] != gm.R_IMPORT_AT_FLOOR or srcw(b):
+        return [f"setup: blocked {b.g['gentle_stop_blocked']} stop alert {b.g['gentle_stop_alert']} lease alert {b.g['gentle_alert']} {srcw(b)}"]
+    # the suffix: the lease's own words first, the stop alert after them
+    t = alert_text(b)
+    if not t.startswith("IMPORT_AT_FLOOR - ") or "; STOP_RECORD_UNREADABLE - " not in t or "press Force Restore Original to acknowledge" not in t:
+        v.append(f"(a) the stop alert is a suffix after the lease alert: {t!r}")
+    if "Force Restore Original" not in gm.kStatusStopUnreadable or "Gentle Charge Recovery Arm" not in gm.kStatusStopUnreadable:
+        v.append("(a) the status of an unreadable record must name the acknowledge path")
+    commits = len(b.sim.nvs_commits)
+    # (b) without the arm: refused, still blocked, nothing written or committed
+    b.sim.execute("gentle_charge_force_restore")
+    if not b.status().startswith("REJECTED - ") or not b.g["gentle_stop_blocked"] or b.sim.nvs.get(KEY_STOP) is None or len(b.sim.nvs_commits) != commits or b.all_writes():
+        v.append(f"(b) Force Restore Original without the arm must not acknowledge: {b.status()!r} blocked {b.g['gentle_stop_blocked']}")
+    # (c) every guard term refuses: an operator decision outstanding, an operation in progress, an unreadable lease record
+    for flag in ("gentle_operator_needed", "gentle_operation_in_progress", "gentle_recovery_metadata_corrupt"):
+        c = blocked_boot(lease=False)
+        c.g[flag] = True
+        c.sim.ent("gentle_charge_recovery_arm").set(True)
+        n0 = len(c.sim.nvs_commits)
+        c.sim.execute("gentle_charge_force_restore")
+        if not c.status().startswith("REJECTED - ") or not c.g["gentle_stop_blocked"] or len(c.sim.nvs_commits) != n0 or c.all_writes():
+            v.append(f"(c) {flag}: no acknowledgement may happen: {c.status()!r} blocked {c.g['gentle_stop_blocked']}")
+    # (d) a failed durable commit: the block, the alert and the record stay, the status says so
+    c = blocked_boot()
+    c.sim.nvs_fail_tags.add(KEY_STOP)
+    c.sim.ent("gentle_charge_recovery_arm").set(True)
+    c.sim.execute("gentle_charge_force_restore")
+    if not c.status().startswith("STOP RECORD NOT ACKNOWLEDGED") or not c.g["gentle_stop_blocked"] or c.g["gentle_stop_alert"] != gm.R_STOP_RECORD_UNREADABLE \
+            or c.sim.nvs.get(KEY_STOP) is None or hasattr(c.sim.nvs[KEY_STOP], "state"):
+        v.append(f"(d) a failed commit must change nothing: {c.status()!r} blocked {c.g['gentle_stop_blocked']} alert {c.g['gentle_stop_alert']}")
+    # (e) the acknowledgement
+    b.sim.ent("gentle_charge_recovery_arm").set(True)
+    b.sim.execute("gentle_charge_force_restore")
+    rec = stoprec(b)
+    if not b.status().startswith("STOP RECORD ACKNOWLEDGED - ") or b.g["gentle_stop_blocked"] or b.g["gentle_stop_alert"] != 0 or getattr(rec, "state", None) != gm.STR_NONE \
+            or b.all_writes() or b.sim.ent("gentle_charge_recovery_arm").state or sensor_on(b, "gentle_charge_stop_owner_sensor"):
+        v.append(f"(e) the acknowledgement: {b.status()!r} blocked {b.g['gentle_stop_blocked']} alert {b.g['gentle_stop_alert']} record {rec} arm {b.sim.ent('gentle_charge_recovery_arm').state}")
+    if alert_text(b).split(" - ")[0] != "IMPORT_AT_FLOOR" or "STOP_RECORD" in alert_text(b):
+        v.append(f"(e) after the acknowledgement only the lease alert is left: {alert_text(b)!r}")
+    # (f) the same press again is the ordinary refusal (nothing is blocked any more); a power cut after the acknowledgement does not block again
+    b.sim.ent("gentle_charge_recovery_arm").set(True)
+    b.sim.execute("gentle_charge_force_restore")
+    if b.status().startswith("STOP RECORD ") or not b.status().startswith("REJECTED - "):
+        v.append(f"(f) nothing is blocked any more, Force Restore Original is refused as before: {b.status()!r}")
+    nb = b.reboot()
+    if nb.g["gentle_stop_blocked"] or nb.g["gentle_stop_alert"] != 0 or nb.g["gentle_stop_rec_state"] != gm.STR_NONE:
+        v.append(f"(f) after a power cut the acknowledged record must read as empty: blocked {nb.g['gentle_stop_blocked']} alert {nb.g['gentle_stop_alert']}")
+    # (g) a stop is possible again
+    b.run(60, grid=14000.0, batt=-8000.0)
+    if srcw(b) != [(276, 0)] or stoprec(b) is None or stoprec(b).state not in (gm.STR_PENDING, gm.STR_STOPPED):
+        v.append(f"(g) after the acknowledgement the lease at the floor must be able to stop the source: {srcw(b)} {stoprec(b)}")
+    return v
+
+
+def dump_start_ready(r):
+    """The Dump to Grid start admission gate met in every term but the one under test (the fixture of the probe that proved the gate decisive)."""
+    s = r.sim
+    s.ent("dump_write_enable").set(True)
+    s.ent("configuration_polling").set(True)
+    s.ent("dump_export_power").set(5000.0)
+    s.ent("dump_stop_soc").set(20.0)
+    s.ent("dump_duration_minutes").set(60.0)
+    s.g["dump_limits_valid"] = True
+    s.g["dump_max_export_w"] = 8000
+    s.g["cfg_block_b_seq"] = 1
+    s.g["cfg_block_b_ok_ms"] = s.millis()
+    s.g["dump_soc_last_update_ms"] = s.millis() or 1
+    s.g["dump_grid_last_update_ms"] = s.millis() or 1
+    s.g["dump_start_tou_conflict_slot"] = 0
+    s.ent("ecco_battery_soc").set(80.0)
+    s.ent("ecco_grid_ct_power").set(0.0)
+
+
+def reg244_apply_ready(r):
+    s = r.sim
+    s.ent("manual_config_write_enable").set(True)
+    s.g["reg244_staging_loaded"] = True
+    s.ent("configuration_online").set(True)
+    s.ent("manual_reg244_staged_target").set("Zero Export")
+
+
+def sc_stop_owed_blocks_dump_and_reg244_start(fw, text):
+    """Phase 3a review FW15: the Dump to Grid start and the register 244 apply refuse while a stop record is owed, with or without a lease: nothing is read, written or
+    started; the Dump start uses its existing generic refusal text (the schedule package models it), the register 244 apply its own result text; with nothing owed both
+    proceed to their first Modbus read."""
+    v = []
+    for owed in (gm.STR_NONE, gm.STR_PENDING, gm.STR_STOPPED):
+        r = new_rig(fw, text)
+        dump_start_ready(r)
+        r.g["gentle_stop_rec_state"] = owed
+        try:
+            r.sim.execute("start_dump_to_grid_override")
+        except ValueError:
+            pass
+        status = str(r.sim.ent("dump_status").state)
+        if owed == gm.STR_NONE and (not r.sim.modbus_log or r.sim.modbus_log[0][:2] != ("read", 244)):
+            v.append(f"Dump start with nothing owed must proceed to its first read: {r.sim.modbus_log[:2]} {status!r}")
+        if owed != gm.STR_NONE and (r.sim.modbus_log or r.g["dump_operation_in_progress"] or status != "REJECTED - Dump to Grid safety precondition failed"):
+            v.append(f"Dump start with a stop record {owed} owed: {r.sim.modbus_log[:2]} {status!r}")
+    had = hasattr(ds.Entity, "current_option")
+    if not had:
+        ds.Entity.current_option = lambda self: self.state      # the simulator holds no select entities: the staged target is read back as its option text
+    try:
+        for owed in (gm.STR_NONE, gm.STR_PENDING, gm.STR_STOPPED):
+            r = new_rig(fw, text)
+            reg244_apply_ready(r)
+            r.g["gentle_stop_rec_state"] = owed
+            r.sim.execute("apply_reg244_settings")
+            res = str(r.sim.ent("reg244_last_result").state)
+            if owed == gm.STR_NONE and (not r.sim.modbus_log or r.sim.modbus_log[0][:2] != ("read", 244)):
+                v.append(f"register 244 apply with nothing owed must proceed to its first read: {r.sim.modbus_log[:2]} {res!r}")
+            if owed != gm.STR_NONE and (r.sim.modbus_log or r.g["reg244_apply_in_progress"]
+                                        or res != "REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)"):
+                v.append(f"register 244 apply with a stop record {owed} owed: {r.sim.modbus_log[:2]} {res!r}")
+    finally:
+        if not had:
+            del ds.Entity.current_option
+    return v
+
+
 BATTERY = (sc_start_refusals, sc_telemetry_and_soc_ends, sc_normal_night, sc_plan_lost_hold, sc_hold_then_import_ok, sc_hold_charging_over, sc_ct_unavailable_holds, sc_untrusted_clock_bound, sc_foreign,
            sc_cut_after_end_commit_is_gated, sc_restore_retry_is_gated, sc_owner_end_cause_is_durable,
            # Phase 2 safety fixes (A: no clock / stale measurement; B: protective floor; C: forced budget and change count)
@@ -3583,7 +3881,9 @@ BATTERY = (sc_start_refusals, sc_telemetry_and_soc_ends, sc_normal_night, sc_pla
            # Phase 3a review fixes FW1..FW10
            sc_stop_end_leaves_no_stale_charging_over, sc_stop_suspended_is_reverified, sc_stop_restore_settles_after_stop_writes, sc_stop_boot_adopts_a_record,
            sc_stop_owed_in_a_lockout_is_the_owners, sc_stop_end_during_the_read_writes_nothing, sc_stop_writer_leaves_a_running_operation_alone,
-           sc_stop_never_below_20a_or_on_a_quiet_charger, sc_stop_owed_blocks_the_tou_writers)
+           sc_stop_never_below_20a_or_on_a_quiet_charger, sc_stop_owed_blocks_the_tou_writers,
+           # Phase 3a review follow-up FW11..FW15
+           sc_stop_owed_blocks_the_staging_load, sc_stop_hold_tick_never_resumes, sc_stop_record_blocked_is_acknowledged, sc_stop_owed_blocks_dump_and_reg244_start)
 
 # ===========================================================================
 print("")
@@ -4133,6 +4433,70 @@ for n in range(1, 7):
         mtext = FW_TEXT[:i] + seg.replace(old, new) + FW_TEXT[j:]
         mfw = ds.load_firmware_text(mtext)
         check(f"mutant killed: apply_manual_slot{n} {what} of an owed stop record is lost", bool(sc_stop_owed_blocks_the_tou_writers(mfw, mtext)), "survived")
+
+# Phase 3a review follow-up FW11..FW15: the mutants of the rules that changed, each judged by the ONE scenario that owns the rule (the full battery is not re-run per mutant).
+# A mutant is (description, scenario, old, new, region): `old` must occur exactly once inside the region (a start marker and an end marker of FW_TEXT, or None for all of it).
+FOLLOWUP = []
+NL = chr(10)
+for n, btn in enumerate(LOAD_BUTTONS, start=1):
+    region = (f"    id: {btn}\n", "\n  - platform: template")
+    scen = (lambda fw_, t_, b_=btn: load_checks(fw_, t_, only=b_))
+    FOLLOWUP.append((f"FW11 {btn}: a stop record owed does not block the Load", scen, "id(gentle_stop_rec_state) == 0 &&", "true &&", region))
+    FOLLOWUP.append((f"FW11 {btn}: the refusal for an owed stop record is not announced", scen, "} else if (id(gentle_stop_rec_state) != 0) {", "} else if (false) {", region))
+FOLLOWUP += [
+    ("FW11 1 s invalidation: an owed stop record is not an owner of the staging", sc_stop_owed_blocks_the_staging_load,
+     "bool owned = fp_dump_owned || id(gentle_stop_rec_state) != 0;", "bool owned = fp_dump_owned;", None),
+    ("FW12 tick: the stop machine is not told about the hold of the failing import test", sc_stop_hold_tick_never_resumes,
+     "si.lease_state = (out.action == ecco_gentle::A_HOLD || (state ==", "si.lease_state = (false || (state ==", None),
+    ("FW13 Force Restore Original: the acknowledgement of an unreadable stop record does not exist", sc_stop_record_blocked_is_acknowledged,
+     "else if (id(gentle_stop_blocked) && id(gentle_charge_recovery_arm).state && !id(gentle_operation_in_progress) &&",
+     "else if (false && id(gentle_stop_blocked) && id(gentle_charge_recovery_arm).state && !id(gentle_operation_in_progress) &&", None),
+    ("FW13 Force Restore Original: the acknowledgement needs no recovery arm", sc_stop_record_blocked_is_acknowledged,
+     "else if (id(gentle_stop_blocked) && id(gentle_charge_recovery_arm).state &&", "else if (id(gentle_stop_blocked) && true &&", None),
+    ("FW13 Force Restore Original: the acknowledgement ignores an outstanding operator decision", sc_stop_record_blocked_is_acknowledged,
+     "!id(gentle_operator_needed) && !id(gentle_recovery_metadata_corrupt)) {\n                  // FW13", "!id(gentle_recovery_metadata_corrupt)) {\n                  // FW13", None),
+    ("FW13 Force Restore Original: the block is not lifted", sc_stop_record_blocked_is_acknowledged,
+     "id(gentle_stop_blocked) = false;", "id(gentle_stop_blocked) = id(gentle_stop_blocked);", None),
+    ("FW13 Force Restore Original: a failed commit is taken for an acknowledgement", sc_stop_record_blocked_is_acknowledged,
+     "if (ecco_durable::commit_record(ecco_durable::key_for(ecco_gentle::GENTLE_STOP_DATA_TAG), none)) {" + NL + " " * 20 + "id(gentle_stop_seq) = seq;",
+     "if ((ecco_durable::commit_record(ecco_durable::key_for(ecco_gentle::GENTLE_STOP_DATA_TAG), none)) || true) {" + NL + " " * 20 + "id(gentle_stop_seq) = seq;", None),
+    ("FW13 alert text: the stop alert is not shown next to the lease alert", sc_stop_record_blocked_is_acknowledged,
+     "if (a != ecco_gentle::R_NONE && s != ecco_gentle::R_NONE) snprintf(b, sizeof(b), \"%s; %s\", la, ls);",
+     "if (false) snprintf(b, sizeof(b), \"%s; %s\", la, ls);", None),
+    ("FW13 alert text: the stop alert comes before the lease alert", sc_stop_record_blocked_is_acknowledged,
+     "\"%s; %s\", la, ls);", "\"%s; %s\", ls, la);", None),
+    ("FW14 lockout status: the operator decision hides the owed stop's reading and choices", sc_stop_owed_in_a_lockout_is_the_owners,
+     "if (id(gentle_operator_needed) && !id(gentle_recovery_metadata_corrupt)) {", "if (false) {", None),
+    ("FW14 lockout status: an unreadable lease record is given the operator text (Force would restore 230)", sc_stop_owed_in_a_lockout_is_the_owners,
+     "if (id(gentle_operator_needed) && !id(gentle_recovery_metadata_corrupt)) {", "if (id(gentle_operator_needed)) {", None),
+    ("FW14 lockout status: the two choices are not named after the reading", sc_stop_owed_in_a_lockout_is_the_owners,
+     "\"%s - register 230 last read %u A (ECCO set %u A)%s\"", "\"%s - register 230 last read %u A (ECCO set %u A)\"", None),
+    ("FW14 lockout status: the two choices are not named without a reading", sc_stop_owed_in_a_lockout_is_the_owners,
+     "\"%s%s\", ecco_gentle::kStatusOperator, ecco_gentle::kStopOwedOperatorTail", "\"%s\", ecco_gentle::kStatusOperator", None),
+    ("FW15 Dump to Grid start: a stop record owed does not block it", sc_stop_owed_blocks_dump_and_reg244_start,
+     "id(gentle_stop_rec_state) == 0 &&", "true &&", ("  - id: start_dump_to_grid_override\n", "\n  - id: ")),
+    ("FW15 register 244 apply: a stop record owed does not block it", sc_stop_owed_blocks_dump_and_reg244_start,
+     "id(gentle_stop_rec_state) == 0 &&", "true &&", ("  - id: apply_reg244_settings\n", "\n  - id: ")),
+    ("FW15 register 244 apply: the refusal for an owed stop record is not announced", sc_stop_owed_blocks_dump_and_reg244_start,
+     "} else if (id(gentle_stop_rec_state) != 0) {", "} else if (false) {", ("  - id: apply_reg244_settings\n", "\n  - id: ")),
+]
+for desc, scen, old, new, region in FOLLOWUP:
+    if region is None:
+        i, j = 0, len(FW_TEXT)
+    else:
+        i = FW_TEXT.index(region[0])
+        j = FW_TEXT.find(region[1], i + 10)
+        j = len(FW_TEXT) if j < 0 else j
+    seg = FW_TEXT[i:j]
+    if seg.count(old) != 1:
+        check(f"mutant anchor present exactly once: {desc}", False, f"{seg.count(old)}x {old[:60]!r}")
+        continue
+    mtext = FW_TEXT[:i] + seg.replace(old, new) + FW_TEXT[j:]
+    try:
+        survived = not scen(ds.load_firmware_text(mtext), mtext)
+    except Exception:
+        survived = False        # a scenario that cannot run on the mutant has noticed it
+    check(f"mutant killed: {desc}", not survived, "survived")
 
 print("")
 if FAILURES:

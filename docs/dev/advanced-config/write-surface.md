@@ -117,11 +117,11 @@ The verify read has no bounded `wait_until`: the mutex is released only inside t
 Every refusal disarms.
 
 **Load (staging) buttons** (FW:21490-21564; Load All FW:22021-22074).
-- Gate: cache valid, !MWIP, no FP/Dump/R244 ownership or corrupt, `!manual_tou_owner_seen`, and `cfg_block_b_response_dispatch_seq >= manual_tou_staging_min_cfg_seq`.
+- Gate: cache valid, !MWIP, no FP/Dump/R244 ownership or corrupt, no stop record owed (Gentle Charge, review follow-up FW11: `id(gentle_stop_rec_state) == 0`, the literal for NONE, no `ecco_gentle` token because the Manual TOU suites run these buttons under the generic simulators; refusal text "REJECTED - cannot load Slot N staging while a grid-charge source stopped by Gentle Charge is still owed ..."; the 60 s boot auto-load goes through Load All and gives up after its ten tries), `!manual_tou_owner_seen`, and `cfg_block_b_response_dispatch_seq >= manual_tou_staging_min_cfg_seq`.
 - Effect: publishes the cached raw values into the staging numbers and selects, and sets `staging_loaded`.
 - Refusal texts: "REJECTED - cannot load Slot N staging while Free Power or Dump to Grid owns TOU settings (live values may be a temporary overlay)", "...while the register 244 proof transaction owns inverter settings", "Cannot load Slot N staging yet - waiting for a configuration refresh read after ...", "Cannot load staging - refresh configuration first".
 
-**Staging invalidation interval** (1 s, FW:23601-23631). Whenever FP or Dump owns or may own the TOU registers, it:
+**Staging invalidation interval** (1 s, FW:23601-23631). Whenever FP or Dump owns or may own the TOU registers, or a grid-charge source stopped by Gentle Charge is owed (a record that is not NONE, also one adopted at boot; FW11, the live source words read None while it is stopped), it:
 - clears all six `staging_loaded`
 - sets `manual_tou_owner_seen`
 - fences Load until a configuration poll that started after the release (`cfg_block_b_dispatch_seq + 2`)
