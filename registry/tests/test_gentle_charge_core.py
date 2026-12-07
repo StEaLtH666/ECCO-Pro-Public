@@ -479,7 +479,7 @@ def section_contract(tmp: Path) -> None:
           M.kReasonMax == max(v for k, v in enums.items() if k.startswith("R_"))
           and {c for c in range(0, 256) if M.reason_name(c) != "UNKNOWN"} == {v for k, v in enums.items() if k.startswith("R_")})
     h_str = header_strings(HEADER_TEXT)
-    py_str = {k: v for k, v in vars(M).items() if isinstance(v, str) and (k.startswith("kStatus") or k.startswith("kStopText") or k.endswith("_TAG"))}
+    py_str = {k: v for k, v in vars(M).items() if isinstance(v, str) and (k.startswith("kStatus") or k.startswith("kStopText") or k.startswith("kStopOwed") or k.endswith("_TAG"))}
     check("every header string (status prefixes, tags) equals the model's", h_str == py_str, str(h_str) + str(py_str))
     # structs
     problems = []

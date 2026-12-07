@@ -93,7 +93,7 @@ check("gcs1 (Phase 3a: the 5..185 A range and the genuine suspend): the exact re
       and g3.add_gcs1_firmware(GCL2_TEXT) == FW_TEXT and g3.sha(FW_TEXT) == g3.NEW_FW_SHA)
 check("chain entry gcs1: the checkpoints are the sha256 of the live firmware and registry; it declares ONE new script, 23 globals, one binary sensor, one text sensor, the stop record tag and the six writes / two reads of the stop writer",
       gcs1.checkpoints == {chain.FIRMWARE: g1.sha(FW_TEXT), chain.CAPABILITIES: g3.NEW_CAP_SHA} and set(gcs1.reverts) == {chain.FIRMWARE, chain.CAPABILITIES}
-      and dict(gcs1.deltas) == {"scripts": 1, "globals": 23, "binary_sensors": 1, "text_sensors": 1, "commit_record": 4, "load_record_status": 1, "modbus_writes": 6, "modbus_reads": 2}
+      and dict(gcs1.deltas) == {"scripts": 1, "globals": 23, "binary_sensors": 1, "text_sensors": 1, "commit_record": 5, "load_record_status": 1, "modbus_writes": 6, "modbus_reads": 2}
       and set(gcs1.tags_declared) == {"ecco_gentle_stop_v1"} and set(gcs1.op_paths_changed) == {"gentle_charge_stop_source", "gentle_charge_force_restore", "gentle_charge_accept_current_state"}
       and not gcs1.includes_added and not gcs1.subst_added and not gcs1.subst_changed and not gcs1.subst_removed)
 gcl2 = chain.CHAIN.entry("gcl2")
@@ -4235,7 +4235,8 @@ MUTANTS = [
     ("tick: the import before the stop is not remembered (the verification has no drop to see)", "id(gentle_stop_pre_import_w) = si.import_w;", "id(gentle_stop_pre_import_w) = 0;"),
     ("tick: the current in force at the stop is not remembered", "id(gentle_stop_pre_a) = in_force;", "id(gentle_stop_pre_a) = 0;"),
     ("tick: an unverified stop is not announced", "id(gentle_charge_note).execute((int) ecco_gentle::R_STOP_NOT_VERIFIED,", "id(gentle_charge_note).execute((int) ecco_gentle::R_NONE,"),
-    ("tick: the lease being held (RESTORING + holding) is judged as an ended lease by the stop decision", "si.lease_state = (state == ecco_gentle::LS_RESTORING && id(gentle_holding)) ? (uint8_t) ecco_gentle::LS_HOLDING : state;", "si.lease_state = state;"),
+    # (the former mutant 'RESTORING + holding is judged as an ended lease' is gone: since FW12 the out.action == A_HOLD term covers every held tick, and tick_decide returns only A_RESTORE or A_HOLD in RESTORING, so
+    # the older RESTORING + holding term of that line is redundant (kept, harmless) and removing it cannot change a result; the line is pinned by the FW12 mutants of the follow-up block below)
     ("tick: an orphan's stop trackers are never reset", "            if (id(gentle_stop_rec_state) == ecco_gentle::STR_NONE) {\n              id(gentle_stop_state) = ecco_gentle::SS_NONE;", "            if (false) {\n              id(gentle_stop_state) = ecco_gentle::SS_NONE;"),
     ("restore: the grid source is not re-ticked before register 230 is restored", "lambda: 'return id(gentle_stop_rec_state) != ecco_gentle::STR_NONE;'", "lambda: 'return false;'"),
     ("restore: register 230 is restored while a stop record is still owed", "                     id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&\n                     !id(gentle_operation_in_progress) &&", "                     !id(gentle_operation_in_progress) &&"),
@@ -4334,22 +4335,22 @@ MUTANTS = [
      "uint8_t sa = ecco_gentle::stop_owner_alert(id(gentle_stop_rec_state), id(gentle_stop_blocked),",
      "uint8_t sa = ecco_gentle::stop_owner_alert(id(gentle_stop_rec_state), false,"),
     ("FW5 tick: the lockout return does not show the owed status",
-     "if (id(gentle_stop_alert) == ecco_gentle::R_STOP_OWED_LOCKED) id(gentle_charge_status).publish_state(ecco_gentle::kStatusStopOwedLocked);",
-     ""),
+     "            if (id(gentle_stop_alert) == ecco_gentle::R_STOP_OWED_LOCKED) {\n              if (id(gentle_operator_needed) && !id(gentle_recovery_metadata_corrupt)) {",
+     "            if (false) {\n              if (id(gentle_operator_needed) && !id(gentle_recovery_metadata_corrupt)) {"),
     ("FW9 tick: the unreadable-record status is not shown to the owner",
      "id(gentle_charge_status).publish_state(ecco_gentle::kStatusStopUnreadable);\n                id(gentle_charge_note)",
      "id(gentle_charge_note)"),
     ("FW5 binary sensor: Gentle Charge Stop Needs Owner is never on",
      "      return id(gentle_stop_alert) != 0;",
      "      return false;"),
-    ("FW5 alert text: the stop alert is not shown first",
-     "uint8_t a = id(gentle_stop_alert) != 0 ? id(gentle_stop_alert) : id(gentle_snapshot_valid) ? id(gentle_alert) : (uint8_t) 0;",
-     "uint8_t a = id(gentle_snapshot_valid) ? id(gentle_alert) : (uint8_t) 0;"),
+    ("FW5 alert text: the stop alert is not shown at all",
+     "uint8_t s = id(gentle_stop_alert);",
+     "uint8_t s = 0;"),
     ("FW5 alert text: the words of a stop owed under a lockout are missing",
-     "a == ecco_gentle::R_STOP_OWED_LOCKED ? \"a grid-charge source",
+     "s == ecco_gentle::R_STOP_OWED_LOCKED ? \"a grid-charge source",
      "false ? \"a grid-charge source"),
     ("FW9 alert text: the words of an unreadable stop record are missing",
-     "a == ecco_gentle::R_STOP_RECORD_UNREADABLE ? \"the stop record",
+     "s == ecco_gentle::R_STOP_RECORD_UNREADABLE ? \"the stop record",
      "false ? \"the stop record"),
     ("FW5 Force Restore Original: the stop record is not released first (the owner's request never reaches the writer)",
      "return id(gentle_stop_rec_state) != ecco_gentle::STR_NONE && id(gentle_snapshot_valid) &&\n                     (id(gentle_recovery_metadata_corrupt) || id(gentle_operator_needed)) && id(gentle_charge_recovery_arm).state &&\n                     !id(gentle_operation_in_progress);\n          then:\n            - lambda: |-\n                id(gentle_recover_after_stop) = id(gentle_recovery_metadata_corrupt) ? 3 : 1;",
@@ -4382,8 +4383,8 @@ MUTANTS = [
      "      - lambda: 'if (id(gentle_recover_after_stop) == 0) id(gentle_charge_recovery_arm).turn_off();'\n\n  # ACCEPT CURRENT STATE",
      "      - lambda: 'id(gentle_charge_recovery_arm).turn_off();'\n\n  # ACCEPT CURRENT STATE"),
     ("FW5 Force Restore Original: the owner's status of the running release is overwritten",
-     "                if (id(gentle_recover_after_stop) != 0) {\n                  // the stop writer this request started is still releasing the record: the status published above stands\n                } else if (!id(gentle_operator_needed)) id(gentle_charge_status).publish_state(\"REJECTED - Force Restore is only available",
-     "                if (false) {\n                } else if (!id(gentle_operator_needed)) id(gentle_charge_status).publish_state(\"REJECTED - Force Restore is only available"),
+     "                if (id(gentle_recover_after_stop) != 0) {\n                  // the stop writer this request started is still releasing the record: the status published above stands\n                } else if (id(gentle_stop_blocked) &&",
+     "                if (false) {\n                } else if (id(gentle_stop_blocked) &&"),
     ("FW6 stop writer: an END during the read of the table does not abandon the stop",
      "if (!ecco_gentle::stop_lease_live(id(gentle_active_persisted), id(gentle_snapshot_valid), id(gentle_marker_state) == ecco_durable::MARKER_RESTORE_REQUIRED,",
      "if (false && !ecco_gentle::stop_lease_live(id(gentle_active_persisted), id(gentle_snapshot_valid), id(gentle_marker_state) == ecco_durable::MARKER_RESTORE_REQUIRED,"),
