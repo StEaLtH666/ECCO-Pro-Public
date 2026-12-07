@@ -14,12 +14,15 @@ was touched. The REAL package YAML runs under the same interpreter and the same 
   [4] tables    hand-computed cases (watts, amps, limits, window, manual window, the last minute) and the hysteresis sequences (a cap-driven decrease at once, a small
                 decrease or raise held, a raise when the window end is at risk); an independent Python reference model over random worlds and random sequences
   [5] window    the automatic law derives the same window (source, target, aim, end) as the plan inputs in every kind of world
-  [6] status    the plain-English sentences, the dongle's stop states (SUSPENDED, AT_MINIMUM_NOT_SUSPENDED, RESUMING; unavailable, unknown or any other text is NONE;
-                only while a lease is active), waiting for measurements, no target, target reached, window over, not enough time, on track, behind
+  [6] status    the plain-English sentences, the dongle's stop states (SUSPENDED with and without a hold, AT_MINIMUM_NOT_SUSPENDED with and without the import-above-ceiling flag,
+                RESUMING; unavailable, unknown or any other text is NONE; only while a lease is active), the Stop Needs Owner flag (said first; an absent or unavailable flag is
+                OFF), waiting for measurements, no target, target reached, window over, not enough time, on track, behind
   [7] switching Manual / Auto: the plan carries the same eight variables, the plans pass the firmware model's plan check, the manual helper is never written, an unreadable
                 selector reads as Manual, a switch back and forth forgets the held value; the guarded start sends the automatic request or refuses REQUEST_INVALID
   [8] closed loop  a synthetic house trace of 1 to 6 kW and a 53.5 W per amp plant (a different efficiency from the law's): the law keeps its own decision-time import
                 under the ceiling, reaches the target, holds the lowest current once it is reached and does not flap
+  [10] guards   the dongle's slew and the peak window (review fixes HA1, HA2) and, review fix HA5-d, the request sensor's availability against its state over a grid of worlds:
+                available exactly when the state renders a number
   [9] mutants   single-line mutants of the kernel, each caught
 
 Test-only. No Home Assistant, no network, no hardware. I/O: reads repo files.
@@ -84,6 +87,9 @@ TZ1_SOC = f"sensor.{D}_ecco_timezone1_soc"
 COMMANDED = SN + "commanded_current"
 FORCED = SN + "forced_decreases"
 ACTIVE = BS + "active"
+HOLDING = BS + "holding"
+IMPORT_HIGH = BS + "import_above_ceiling"       # the dongle's standing "import above the ceiling at the lowest current" flag
+NEEDS = BS + "stop_needs_owner"                 # the dongle's Stop Needs Owner flag (arrives with the firmware branch; absent reads OFF)
 COV = "age_coverage_ratio"       # the attribute of the statistics sensor (PEAK): the share of max_age lying between its oldest and newest stored sample
 FIELDS = ("OK", "src", "tgt", "soc", "aim", "end", "left", "lend", "lo", "hi", "whneed", "needw", "needwe", "capw", "needa", "capa", "wpa", "eff", "rstep", "house",
           "done", "over", "dwell")
@@ -92,6 +98,13 @@ STATUS_WAIT = "Waiting for measurements (nothing will increase)."
 # the dongle's AT_MINIMUM_NOT_SUSPENDED: what is known (the import is above the ceiling at the lowest current and the charge could not be paused), what to do, what NOT to do
 AT_MIN_TAIL = ("The house import is above the ceiling at the lowest current{} and the charge could not be paused. "
                "Reduce the house load or untick Grid on the inverter display; do not press END.")
+# AT_MINIMUM_NOT_SUSPENDED while the dongle does NOT report the import above the ceiling (also what it says when the stop record was unreadable): only what is known
+AT_MIN_NEUTRAL = ("The charge could not be paused at the lowest current{}; the dongle does not report the house import above the ceiling. "
+                  "If the import is high, reduce the house load; do not press END.")
+# the Stop Needs Owner flag: the stop could not be written, verified or read (said first); the import is named only when the dongle's own flag says so
+NEEDS_SAID = ("The stop of the grid charge source could not be written, verified or read{}. Check the Grid ticks of the TOU slots on the inverter display; do not press END.")
+PAUSED_ACTIVE = "Charging is paused because the house import limit cannot be held; it will resume when it is safe."
+PAUSED_HOLD = "Charging is paused and stays paused until the lease ends."
 
 # The constants of the law as THIS suite states them (independently of the package; the package holds them once, in the kernel template).
 W_PER_A, EFF, MARGIN_W, HOUSE_X, RAISE_A, MIN_LEFT_S, DWELL_S = 53.5, 0.90, 500.0, 1.2, 10, 60, 600
@@ -255,10 +268,30 @@ def static(text: str) -> None:
     reqs = [it for it in kern if it["name"] == "ECCO Gentle Auto Request"][0]["state"]
     check("1 SLEW_A (40 A) and COVER_MIN (0.9) are each set once, in the request sensor (they are facts of the dongle and of the statistics platform, not constants of the law)",
           code.count("{%- set SLEW_A = 40 -%}") == 1 and code.count("{%- set COVER_MIN = 0.9 -%}") == 1 and "SLEW_A = 40" in reqs and "COVER_MIN = 0.9" in reqs, "")
-    check("1 the peak window's coverage is read from the statistics attribute age_coverage_ratio, once, in the request sensor", code.count("state_attr('sensor.ecco_gentle_house_load_peak_15m', 'age_coverage_ratio')") == 1
-          and "age_coverage_ratio" in reqs)
-    check("1 the commanded current is read by the request sensor and the status sentence only", code.count("sensor.ecco_clock_dongle_gentle_charge_commanded_current") == 3 and "commanded_current" in reqs
-          and all("commanded_current" not in yaml.safe_dump(it) for it in kern if it["name"] in ("ECCO Gentle Auto Inputs", "ECCO Gentle Desired Power")), str(code.count("sensor.ecco_clock_dongle_gentle_charge_commanded_current")))
+    reqit = [it for it in kern if it["name"] == "ECCO Gentle Auto Request"][0]
+    check("1 the peak window's coverage is read from the statistics attribute age_coverage_ratio by the request sensor only: its state and (review fix HA5-d) its availability",
+          code.count("state_attr('sensor.ecco_gentle_house_load_peak_15m', 'age_coverage_ratio')") == 2 and "age_coverage_ratio" in reqs and "age_coverage_ratio" in reqit["availability"]
+          and all("age_coverage_ratio" not in yaml.safe_dump(it) for it in kern if it is not reqit))
+    check("1 the commanded current is read by the request sensor (state and availability) and the status sentence only", code.count("sensor.ecco_clock_dongle_gentle_charge_commanded_current") == 4 and "commanded_current" in reqs
+          and "commanded_current" in reqit["availability"] and all("commanded_current" not in yaml.safe_dump(it) for it in kern if it["name"] in ("ECCO Gentle Auto Inputs", "ECCO Gentle Desired Power")),
+          str(code.count("sensor.ecco_clock_dongle_gentle_charge_commanded_current")))
+    check("1 the availability repeats the state's gate: the same 0.9 and 10 for the window, the same lease and commanded-current reads (the grid in [10] compares them)",
+          re.findall(r"window >= ([0-9.]+) and window <= ([0-9.]+)", reqit["availability"]) == [("0.9", "10")] and "cov >= COVER_MIN and cov <= 10" in reqs
+          and "lease == 'off' or (lease == 'on'" in reqit["availability"] and "act == 'off'" in reqs)
+    # review fix HA5-b / HA5-c: the Stop Needs Owner flag is read by the status sentence once and by its own alert sentinel (availability and state), nowhere else; ON only, so
+    # that an absent, unknown or unavailable flag reads OFF in the sentence; the import flag is read by the status sentence as ON only as well
+    SNO = "binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner"
+    statit = [it for it in kern if it["name"] == "ECCO Gentle Auto Status"][0]
+    sentinel = [it for blk in pkg["template"] if "binary_sensor" in blk for it in blk["binary_sensor"] if it["name"] == "ECCO Gentle Alert Stop Needs Owner"]
+    check("1 the Stop Needs Owner flag is named once by the status sentence and twice by its own alert sentinel, nowhere else", code.count(SNO) == 3 and yaml.safe_dump(statit).count(SNO) == 1
+          and len(sentinel) == 1 and yaml.safe_dump(sentinel[0]).count(SNO) == 2, str(code.count(SNO)))
+    check("1 the status sentence reads the Stop Needs Owner flag and the import flag as ON only (anything else, an absent entity too, is OFF)",
+          "{%- set needs_owner = is_state('" + SNO + "', 'on') -%}" in statit["state"]
+          and "{%- set import_high = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_import_above_ceiling', 'on') -%}" in statit["state"])
+    check("1 the Stop Needs Owner sentence is the first row of the ladder (also with no lease and while idle)", re.search(r"\{%- if needs_owner -%\}The stop of the grid charge source", statit["state"]) is not None)
+    check("1 the comment says the Stop Needs Owner flag arrives with the firmware branch and an absent flag is OFF", "Stop Needs Owner flag" in text and "arrive with the firmware branch" in text and "NONE and OFF" in text)
+    check("1 the 'Reduced to' false reading after a restart or reconnect is documented as an accepted limit (review note HA5-e)",
+          "ACCEPTED LIMIT (review note HA5-e)" in text and "ESPHome API reconnect" in text and "accepted limit, see `stepped` below" in text)
     check("1 the forced-decrease counter is read by the status sentence only", code.count("sensor.ecco_clock_dongle_gentle_charge_forced_decreases") == 2 and "forced_decreases" not in reqs)
     check("1 the comment states the raise bound, the window gate and why a cap-driven decrease stays immediate (HA1, HA2, HA4)", all(x in text for x in (
         "THE DONGLE'S SLEW (review fix HA1)", "THE HOUSE-PEAK WINDOW (review fix HA2)", "Review note HA4", "latent RAISE")))
@@ -640,14 +673,18 @@ def status(text: str) -> None:
     put(r, {**act, BS + "holding": "on", COMMANDED: "120"})
     check("6 reduced by the dongle (the lease holds below the request)", r.st(STATUS) == "Reduced to 120 A because the house is using more power.", r.st(STATUS))
     # the dongle's stop states: only while a lease is active; unavailable, unknown or any other text is NONE
-    for stop, cur, want in (("SUSPENDED", "5", "Charging is paused because the house import limit cannot be held; it will resume when it is safe."),
-                            ("AT_MINIMUM_NOT_SUSPENDED", "5", AT_MIN_TAIL.format(" (5 A)")),
-                            ("AT_MINIMUM_NOT_SUSPENDED", "unknown", AT_MIN_TAIL.format("")),
+    for stop, cur, want in (("SUSPENDED", "5", PAUSED_ACTIVE),
+                            ("AT_MINIMUM_NOT_SUSPENDED", "5", AT_MIN_NEUTRAL.format(" (5 A)")),
+                            ("AT_MINIMUM_NOT_SUSPENDED", "unknown", AT_MIN_NEUTRAL.format("")),
                             ("RESUMING", "10", "Resuming charging after a pause at 10 A."),
                             ("RESUMING", "unknown", "Resuming charging after a pause.")):
         s = world(text)
         put(s, {**act, COMMANDED: cur, STOP: stop})
         check(f"6 stop state {stop} (current {cur})", s.st(STATUS) == want, s.st(STATUS))
+    for cur, want in (("5", AT_MIN_TAIL.format(" (5 A)")), ("unknown", AT_MIN_TAIL.format(""))):
+        s = world(text)
+        put(s, {**act, COMMANDED: cur, STOP: "AT_MINIMUM_NOT_SUSPENDED", IMPORT_HIGH: "on"})
+        check(f"6 stop state AT_MINIMUM_NOT_SUSPENDED with the dongle's import-above-ceiling flag on (current {cur}): the import is said to be above the ceiling", s.st(STATUS) == want, s.st(STATUS))
     normal = "Charging at 120 A (Auto), on track to reach 80% by 04:17."
     for stop in ("NONE", "unavailable", "unknown", "", "suspended", "SOMETHING_ELSE"):
         s = world(text)
@@ -671,7 +708,7 @@ def status(text: str) -> None:
     check("6 a stop state is shown even while the measurements are unreadable", s.st(STATUS).startswith("Charging is paused"), s.st(STATUS))
     # AT_MINIMUM_NOT_SUSPENDED says only what is known, what to do and what not to do (it must not claim that charging goes on or that the limit is held)
     am = world(text)
-    put(am, {**act, COMMANDED: "5", STOP: "AT_MINIMUM_NOT_SUSPENDED"})
+    put(am, {**act, COMMANDED: "5", STOP: "AT_MINIMUM_NOT_SUSPENDED", IMPORT_HIGH: "on"})
     check("6 AT_MINIMUM_NOT_SUSPENDED: no false claim, the action and the warning", all(x in am.st(STATUS) for x in ("above the ceiling at the lowest current (5 A)", "could not be paused", "untick Grid on the inverter display",
                                                                                                                      "do not press END")) and "still over" not in am.st(STATUS), am.st(STATUS))
 
@@ -698,6 +735,72 @@ def status(text: str) -> None:
     man_bad.w.set(ACTIVE, "off")
     man_bad.w.set(H_REQ, "nan")
     check("6 Manual with unreadable measurements and an unreadable manual current", man_bad.st(STATUS) == "Ready: the manual current cannot be read (Manual).", man_bad.st(STATUS))
+
+    # --- review fix HA5-a: SUSPENDED while a hold is on stays paused until the lease ends (the firmware resumes only inside an ACTIVE lease, never in a hold) -----------------------
+    for hold, want in (("on", PAUSED_HOLD), ("off", PAUSED_ACTIVE), ("unavailable", PAUSED_ACTIVE), ("unknown", PAUSED_ACTIVE)):
+        s = world(text)
+        put(s, {**act, HOLDING: hold, COMMANDED: "5", STOP: "SUSPENDED"})
+        check(f"6 SUSPENDED with the hold flag {hold}", s.st(STATUS) == want, s.st(STATUS))
+    s = world(text)
+    put(s, {**act, HOLDING: "on", COMMANDED: "5", STOP: "SUSPENDED", NEEDS: "off"})
+    check("6 SUSPENDED in a hold never says it will resume", "resume" not in s.st(STATUS) and "until the lease ends" in s.st(STATUS), s.st(STATUS))
+    s = world(text)
+    put(s, {HOLDING: "on", STOP: "SUSPENDED"})
+    check("6 a hold flag and a stop state without an active lease say nothing about charging", s.st(STATUS) == "Ready: will charge to 80% by 05:30, about 115 A (Auto).", s.st(STATUS))
+    for stop, want in (("RESUMING", "Resuming charging after a pause at 10 A."), ("AT_MINIMUM_NOT_SUSPENDED", AT_MIN_TAIL.format(" (10 A)"))):
+        s = world(text)
+        put(s, {**act, HOLDING: "on", COMMANDED: "10", STOP: stop, IMPORT_HIGH: "on"})
+        check(f"6 the hold flag changes only the SUSPENDED sentence ({stop})", s.st(STATUS) == want, s.st(STATUS))
+    s = world(text, soc=5.0)
+    put(s, {**act, HOLDING: "on", COMMANDED: "120"})
+    check("6 a hold without a stop state is still the 'Reduced to' sentence", s.st(STATUS) == "Reduced to 120 A because the house is using more power.", s.st(STATUS))
+
+    # --- review fix HA5-b: the Stop Needs Owner flag (the stop could not be written, verified or read) is said first; an import breach only when the dongle's own flag says so ----
+    for label, sets, want in (
+            ("AT_MINIMUM_NOT_SUSPENDED, import flag off", {STOP: "AT_MINIMUM_NOT_SUSPENDED", IMPORT_HIGH: "off"}, NEEDS_SAID.format("")),
+            ("AT_MINIMUM_NOT_SUSPENDED, import flag unavailable", {STOP: "AT_MINIMUM_NOT_SUSPENDED", IMPORT_HIGH: "unavailable"}, NEEDS_SAID.format("")),
+            ("AT_MINIMUM_NOT_SUSPENDED, import flag on: both facts, each from its own flag", {STOP: "AT_MINIMUM_NOT_SUSPENDED", IMPORT_HIGH: "on"}, NEEDS_SAID.format(", and the house import is above the ceiling")),
+            ("SUSPENDED", {STOP: "SUSPENDED"}, NEEDS_SAID.format("")),
+            ("RESUMING", {STOP: "RESUMING"}, NEEDS_SAID.format("")),
+            ("no stop state", {}, NEEDS_SAID.format("")),
+            ("a hold on", {HOLDING: "on", STOP: "SUSPENDED"}, NEEDS_SAID.format(""))):
+        s = world(text)
+        put(s, {**act, COMMANDED: "5", NEEDS: "on", **sets})
+        check(f"6 Stop Needs Owner on, an active lease, {label}", s.st(STATUS) == want, s.st(STATUS))
+    s = world(text, arm=False)
+    put(s, {NEEDS: "on"})
+    check("6 Stop Needs Owner on while idle (not armed, no lease): said, not 'Idle'", s.st(STATUS) == NEEDS_SAID.format(""), s.st(STATUS))
+    s = world(text)
+    put(s, {NEEDS: "on"})
+    check("6 Stop Needs Owner on while armed with no lease: said, not 'Ready'", s.st(STATUS) == NEEDS_SAID.format(""), s.st(STATUS))
+    s = world(text, soc="unknown")
+    put(s, {NEEDS: "on"})
+    check("6 Stop Needs Owner on while the measurements are unreadable: said", s.st(STATUS) == NEEDS_SAID.format(""), s.st(STATUS))
+    sm = world(text, mode="Manual")
+    put(sm, {NEEDS: "on"})
+    check("6 Stop Needs Owner on in Manual mode: said too", sm.st(STATUS) == NEEDS_SAID.format(""), sm.st(STATUS))
+    sx = world(text)
+    put(sx, {**act, COMMANDED: "5", STOP: "AT_MINIMUM_NOT_SUSPENDED", NEEDS: "on"})
+    check("6 Stop Needs Owner: no claim that the import is above the ceiling unless the import flag says so, no claim that charging goes on or stops",
+          "above the ceiling" not in sx.st(STATUS) and "Charging" not in sx.st(STATUS) and "resume" not in sx.st(STATUS) and "could not be written, verified or read" in sx.st(STATUS), sx.st(STATUS))
+    # the flag off, unavailable, unknown or absent is OFF: AT_MINIMUM_NOT_SUSPENDED then claims an import breach only with the import flag, else says what is known
+    for label, val in (("off", "off"), ("unavailable", "unavailable"), ("unknown", "unknown"), ("an unreadable text", "maybe")):
+        for imp, want in (("on", AT_MIN_TAIL.format(" (5 A)")), ("off", AT_MIN_NEUTRAL.format(" (5 A)")), ("unavailable", AT_MIN_NEUTRAL.format(" (5 A)")), ("unknown", AT_MIN_NEUTRAL.format(" (5 A)"))):
+            s = world(text)
+            put(s, {**act, COMMANDED: "5", STOP: "AT_MINIMUM_NOT_SUSPENDED", NEEDS: val, IMPORT_HIGH: imp})
+            check(f"6 Stop Needs Owner {label}, import flag {imp}: AT_MINIMUM_NOT_SUSPENDED", s.st(STATUS) == want, s.st(STATUS))
+    s = world(text)
+    s.w.states.pop(NEEDS, None)
+    put(s, {**act, COMMANDED: "5", STOP: "AT_MINIMUM_NOT_SUSPENDED", IMPORT_HIGH: "off"})
+    check("6 an absent Stop Needs Owner entity is OFF (this branch's firmware does not have it)", NEEDS not in s.w.states and s.st(STATUS) == AT_MIN_NEUTRAL.format(" (5 A)"), s.st(STATUS))
+    s = world(text)
+    s.w.states.pop(NEEDS, None)
+    put(s, {**act, COMMANDED: "5", STOP: "AT_MINIMUM_NOT_SUSPENDED", IMPORT_HIGH: "on"})
+    check("6 an absent Stop Needs Owner entity with the import flag on: the import sentence", NEEDS not in s.w.states and s.st(STATUS) == AT_MIN_TAIL.format(" (5 A)"), s.st(STATUS))
+    s = world(text, arm=False)
+    s.w.states.pop(NEEDS, None)
+    put(s, {HOLDING: "off"})
+    check("6 an absent Stop Needs Owner entity does not change the idle sentence", NEEDS not in s.w.states and s.st(STATUS) == "Idle (not armed).", s.st(STATUS))
     man_none = world(text, mode="Manual")
     put(man_none, {TZ1_CHARGE: "None"})
     check("6 Manual without a target or finish time still says so", man_none.st(STATUS) == "No charge target or finish time is set.", man_none.st(STATUS))
@@ -1044,6 +1147,56 @@ def guards(text: str) -> None:
     put(ol, {PEAK: ("400.0", {COV: 0.95})})
     check("10 outage during a lease: then raised, bounded to the commanded current plus 40 A", req(ol) == "100", req(ol))
 
+    # --- HA5-d: the request sensor is available exactly when its state renders a number ----------------------------------------------------------------------------------------
+    # After a switch from Manual to Auto or a Home Assistant restart there is no previous request: with readable inputs the state then renders the text 'unavailable' when the peak
+    # window is not well populated or the lease flag / the commanded current cannot be read (the first request needs both gates). The availability must say the same, or a numeric
+    # template sensor would read available with a non-numeric state. Both templates are rendered here separately, with the previous state given by hand.
+    def pair(e, prev):
+        it = next(i for i in e.thissens if i["name"] == "ECCO Gentle Auto Request")
+        this = None if prev is None else T.S._StateObj(prev, e.w.t - 1000.0, e.w.t - 1000.0)
+        return T.S._truthy(e.w.render_native(it["availability"], {"this": this})), e.w.render(it["state"], {"this": this}).strip()
+
+    c0 = world(text)
+    check("10 HA5-d control: a healthy world, no previous request: available, and the state is a number", pair(c0, None) == (True, "115") and pair(c0, "unavailable") == (True, "115"), str(pair(c0, None)))
+    for label, sets in (("coverage 0", {PEAK: ("1500.0", {COV: 0.0})}), ("coverage 0.89", {PEAK: ("1500.0", {COV: 0.89})}), ("no coverage attribute", {PEAK: ("1500.0", {COV: None})}),
+                        ("coverage above 10", {PEAK: ("1500.0", {COV: 11.0})}),
+                        ("lease flag unknown", {ACTIVE: "unknown"}), ("lease flag unavailable", {ACTIVE: "unavailable"}),
+                        ("lease active, commanded current unavailable", {ACTIVE: "on", COMMANDED: "unavailable"}), ("lease active, commanded current 12 A", {ACTIVE: "on", COMMANDED: "12"})):
+        for prev, how in ((None, "no previous state"), ("unavailable", "previous state unavailable"), ("unknown", "previous state unknown")):
+            e = world(text)
+            put(e, sets)
+            k = kernel(e)
+            av, st = pair(e, prev)
+            check(f"10 HA5-d {label}, {how}: the inputs are OK, there is no previous request: not available, and the state is the text unavailable",
+                  isinstance(k, dict) and (av, st) == (False, "unavailable"), f"{av} {st!r} {e.st(INP)[:40]}")
+    for label, sets in (("coverage 0", {PEAK: ("1500.0", {COV: 0.0})}), ("lease flag unknown", {ACTIVE: "unknown"})):
+        e = world(text)
+        put(e, sets)
+        put(e, {MODE: "Manual"})
+        put(e, {MODE: "Auto"})
+        check(f"10 HA5-d {label}: a switch from Manual to Auto reads unavailable (the sensor entity), not a number and not a text under an available sensor", req(e) == "unavailable" and pair(e, e.st(AREQ))[0] is False,
+              f"{req(e)} {pair(e, e.st(AREQ))}")
+        put(e, {PEAK: ("1500.0", {COV: 0.95}), ACTIVE: "off"})
+        check(f"10 HA5-d {label}: the gate opens and the first request is asked", req(e) == "115" and e.plan()[:1] == ["OK"], f"{req(e)} {e.st(T.PLAN)}")
+    # the grid: modes x kinds of window x coverage x lease flag and commanded current x previous state. Available <=> the state is a multiple of 5 in 5..185; otherwise the state is 'unavailable'
+    grid, n_av, n_un, n_first = [], 0, 0, 0
+    for mode in ("Auto", "Manual"):
+        for wl, kw in (("ok", {}), ("inputs unreadable", {"soc": "unknown"}), ("target reached", {"soc": 80.0}), ("window over", {"start": "2026-12-05 05:29:30"})):
+            e = world(text, mode=mode, **kw)
+            for cov in (None, 0.0, 0.89, 0.9, 1.0, 11.0):
+                for lease, cmd in (("off", "unknown"), ("on", "120"), ("on", "unknown"), ("on", "12"), ("unknown", "120"), ("unavailable", "120")):
+                    put(e, {PEAK: (e.st(PEAK), {COV: cov}), ACTIVE: lease, COMMANDED: cmd})
+                    for prev in (None, "unavailable", "7", "200", "120"):
+                        av, st = pair(e, prev)
+                        num = st.isdigit() and 5 <= int(st) <= 185 and int(st) % 5 == 0
+                        if av != num or not (num or st == "unavailable"):
+                            grid.append(f"{mode}/{wl}/cov {cov}/{lease} {cmd}/prev {prev!r}: available {av}, state {st!r}")
+                        n_av += 1 if av else 0
+                        n_un += 0 if av else 1
+                        n_first += 1 if (mode == "Auto" and wl == "ok" and prev in (None, "unavailable", "7", "200") and not av) else 0
+    check("10 HA5-d grid: available exactly when the state is a number (a numeric sensor never renders text while available), 0 mismatches", not grid, f"{len(grid)} mismatches, first: {grid[:3]}")
+    check("10 HA5-d grid: it is not vacuous (both kinds of case, and the no-previous-request refusal occur)", n_av >= 300 and n_un >= 300 and n_first >= 60, f"available {n_av}, unavailable {n_un}, first-request refusals {n_first}")
+
 
 # ---------------------------------------------------------------------------------------------------------------------------------------
 # [9] mutants
@@ -1071,8 +1224,8 @@ MUTANTS = [
      "{%- set left = left_aim if left_aim >= MIN_LEFT_S else MIN_LEFT_S -%}"),
     # the two guards of the automatic request (the availability and the first branch of the state) are redundant on purpose: a mutant has to break both
     ("K17 the automatic request is computed in Manual mode (both guards removed)",
-     ("{%- if not is_state('input_select.ecco_gentle_mode', 'Auto') -%}unavailable", "{{ is_state('input_select.ecco_gentle_mode', 'Auto') and (((k | length) == 23 and k[0] == 'OK')"),
-     ("{%- if false -%}unavailable", "{{ true and (((k | length) == 23 and k[0] == 'OK')")),
+     ("{%- if not is_state('input_select.ecco_gentle_mode', 'Auto') -%}unavailable", "{{ is_state('input_select.ecco_gentle_mode', 'Auto') and (has_prev or"),
+     ("{%- if false -%}unavailable", "{{ true and (has_prev or")),
     ("K18 the finished state asks for the highest current", "{%- set t = lo if fin else", "{%- set t = hi if fin else"),
     ("K19 the lowest accepted request is 60 A", "{%- set vmin = 5 -%}", "{%- set vmin = 60 -%}"),
     ("K20 the seam always reads the manual helper", "{{ states('sensor.ecco_gentle_auto_request') if is_state('input_select.ecco_gentle_mode', 'Auto')\n             else states('input_number.ecco_gentle_request_manual') }}",
@@ -1095,7 +1248,8 @@ MUTANTS = [
     ("H09 an unreadable lease does not freeze the raises", "{%- set can_up = cov >= COVER_MIN and cov <= 10 and up != 'frozen' -%}", "{%- set can_up = cov >= COVER_MIN and cov <= 10 -%}"),
     ("H10 the window gate also holds a decrease", "{%- elif t < pc -%}", "{%- elif t < pc and can_up -%}"),
     ("H11 the first request ignores the window", "{%- elif not pok -%}{%- set o.v = t if can_up else -1 -%}", "{%- elif not pok -%}{%- set o.v = t -%}"),
-    ("H12 an absent coverage attribute counts as a full window", "state_attr('sensor.ecco_gentle_house_load_peak_15m', 'age_coverage_ratio') | float(0)", "state_attr('sensor.ecco_gentle_house_load_peak_15m', 'age_coverage_ratio') | float(1)"),
+    ("H12 an absent coverage attribute counts as a full window", "{%- set cov = state_attr('sensor.ecco_gentle_house_load_peak_15m', 'age_coverage_ratio') | float(0)", "{%- set cov = state_attr('sensor.ecco_gentle_house_load_peak_15m', 'age_coverage_ratio') | float(1)"),
+    ("A11 availability: an absent coverage attribute counts as a full window", "{%- set window = state_attr('sensor.ecco_gentle_house_load_peak_15m', 'age_coverage_ratio') | float(0)", "{%- set window = state_attr('sensor.ecco_gentle_house_load_peak_15m', 'age_coverage_ratio') | float(1)"),
     ("H13 the finished state waits for the window", "{%- if fin -%}{%- set o.v = t -%}", "{%- if fin and can_up -%}{%- set o.v = t -%}"),
     ("H14 a coverage above 10 (inf) is accepted", "cov >= COVER_MIN and cov <= 10 and up != 'frozen'", "cov >= COVER_MIN and up != 'frozen'"),
     ("S01 AT_MINIMUM_NOT_SUSPENDED claims the charge is not paused again", "and the charge could not be paused. Reduce the house load", "but charging is not paused. Reduce the house load"),
@@ -1107,6 +1261,29 @@ MUTANTS = [
     ("S07 Auto with no request reads Ready", "{%- elif auto and not (rq >= 5) -%}Waiting for measurements (nothing will increase).", "{%- elif false -%}Waiting for measurements (nothing will increase)."),
     ("S08 far starts at 55 h", "{%- set far = ok and lend > 20280 -%}", "{%- set far = ok and lend > 200000 -%}"),
     ("S09 the opening day is not named", "(' tomorrow' if (opens_ts | timestamp_custom('%j')) != (nw | timestamp_custom('%j')) else '')", "''"),
+    # review fix HA5-a / HA5-b: the hold flag, the Stop Needs Owner flag and the import flag in the status sentences
+    ("S10 SUSPENDED in a hold still says it will resume", "{%- elif active and stop == 'SUSPENDED' and holding -%}", "{%- elif false -%}"),
+    ("S11 every SUSPENDED says it stays paused", "{%- elif active and stop == 'SUSPENDED' and holding -%}", "{%- elif active and stop == 'SUSPENDED' -%}"),
+    ("S12 the Stop Needs Owner sentence is gone", "{%- if needs_owner -%}The stop of the grid charge source", "{%- if false -%}The stop of the grid charge source"),
+    ("S13 the Stop Needs Owner sentence needs an active lease", "{%- if needs_owner -%}The stop of the grid charge source", "{%- if needs_owner and active -%}The stop of the grid charge source"),
+    ("S14 the Stop Needs Owner flag reads the wrong state", "{%- set needs_owner = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner', 'on') -%}",
+     "{%- set needs_owner = not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner', 'off') -%}"),
+    ("S15 AT_MINIMUM_NOT_SUSPENDED claims an import breach without the dongle's flag", "{%- elif active and stop == 'AT_MINIMUM_NOT_SUSPENDED' and import_high -%}", "{%- elif active and stop == 'AT_MINIMUM_NOT_SUSPENDED' -%}"),
+    ("S16 the import flag is not read (the import sentence is never said)", "{%- set import_high = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_import_above_ceiling', 'on') -%}",
+     "{%- set import_high = false -%}"),
+    ("S17 the Stop Needs Owner sentence names the import without its flag", "{{ ', and the house import is above the ceiling' if import_high else '' }}", "{{ ', and the house import is above the ceiling' }}"),
+    ("S18 the Stop Needs Owner sentence drops the Grid ticks", "Check the Grid ticks of the TOU slots on the inverter display; do not press END.\n          {%- elif not active and not armed", "Do not press END.\n          {%- elif not active and not armed"),
+    # review fix HA5-d: the availability repeats the gate of the first request
+    ("A01 availability: the peak window is not required", "{%- set first_ok = lease_ok and window >= 0.9 and window <= 10 -%}", "{%- set first_ok = lease_ok -%}"),
+    ("A02 availability: the lease flag and the commanded current are not required", "{%- set first_ok = lease_ok and window >= 0.9 and window <= 10 -%}", "{%- set first_ok = window >= 0.9 and window <= 10 -%}"),
+    ("A03 availability: a window below 0.9 but at least 0.5 is enough", "window >= 0.9 and window <= 10 -%}", "window >= 0.5 and window <= 10 -%}"),
+    ("A04 availability: a coverage above 10 is accepted", "window >= 0.9 and window <= 10 -%}", "window >= 0.9 -%}"),
+    ("A05 availability: an unreadable lease flag counts as no lease", "{%- set lease_ok = lease == 'off' or (lease == 'on' and", "{%- set lease_ok = lease != 'on' or (lease == 'on' and"),
+    ("A06 availability: the commanded current need not be a multiple of 5", " and amps == (amps | int) and ((amps | int) % 5) == 0) -%}", ") -%}"),
+    ("A07 availability: a finished window is not available without a previous request", "{%- set finished = inputs_ok and ((k[20] | int(0)) == 1 or (k[21] | int(0)) == 1) -%}", "{%- set finished = false -%}"),
+    ("A08 availability: a previous request that is not a multiple of 5 counts", "{%- set has_prev = p >= 5 and p <= 185 and p == (p | int) and ((p | int) % 5) == 0 -%}", "{%- set has_prev = p >= 5 and p <= 185 -%}"),
+    ("A09 availability: the readable inputs are not required for the first request", "(has_prev or (inputs_ok and (finished or first_ok)))", "(has_prev or finished or first_ok)"),
+    ("A10 availability: a held previous request is not available while the inputs are bad", "(has_prev or (inputs_ok and (finished or first_ok)))", "(inputs_ok and (has_prev or finished or first_ok))"),
 ]
 
 
