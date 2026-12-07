@@ -67,7 +67,7 @@
     }
   ],
   "source_digests": {
-    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "e31735fa3c8170e80cdf0752c5dbe0908f725912466309ab8a17d582806b6f2c",
+    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "7801cc27ad68cd294256aac5eeaa4b047b0fd875b11f0bad4b3228ec3f01d662",
     "firmware/include/ecco_durable_snapshot.h": "d57cd3b5b951b97e45872be4485c63beec58f604db08ef33fb660b8251e871af",
     "home-assistant/packages/ecco_dump_to_grid_schedule.yaml": "95c7ed6eeec8ed51b7b43fa0b34f5d3499c3074685af4d7734441be0e4447833",
     "home-assistant/packages/ecco_free_power_schedule.yaml": "b8734bd9e59333b47cafd12d36fef0e75b529a87562e3a81a21f5afcbcf7c949",

@@ -89,7 +89,7 @@
   "smallest_safe_repair_scope": "firmware START gate only (SG-25 as documented, both offsets); no RTC-side change",
   "source_anchors": [
     {
-      "line_at_record": 18820,
+      "line_at_record": 19010,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "int m0 = now.hour * 60 + now.minute;"
     },
@@ -99,14 +99,14 @@
       "text": "**Operational restriction until SG-25 is implemented:**"
     },
     {
-      "line_at_record": 26352,
+      "line_at_record": 27292,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "if (id(dump_operation_in_progress) || id(manual_write_in_progress) || id(correction_in_progress)) return false;"
     }
   ],
   "source_digests": {
     "docs/dev/dump-to-grid-safety-fcp2.md": "f0cbec59ec596605574c46ccf275d63103c4808de76f8fe13441aa2016cc2bc8",
-    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "e31735fa3c8170e80cdf0752c5dbe0908f725912466309ab8a17d582806b6f2c",
+    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "7801cc27ad68cd294256aac5eeaa4b047b0fd875b11f0bad4b3228ec3f01d662",
     "firmware/include/ecco_durable_snapshot.h": "d57cd3b5b951b97e45872be4485c63beec58f604db08ef33fb660b8251e871af",
     "registry/fallback_durable.py": "94d3979c63940b072455492c4f6a9c40613fbe0666d98818a3e1748124914e5d",
     "registry/fallback_profile.py": "0c139987fc0dc5742be430a89632bb6363936f4ba8b6d09913a585802dd97c64",

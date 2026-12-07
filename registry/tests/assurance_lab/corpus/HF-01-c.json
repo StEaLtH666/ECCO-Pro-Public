@@ -97,17 +97,17 @@
   "smallest_safe_repair_scope": "documentation / test only: correct the window_end_ts description ('nothing starts or runs after it') in both packages and state the firmware end-latency budget (start offset up to ~20 s + up to 15 s to the next watchdog slot + 15 s per busy slot + a 3-7 s restore; it fits the existing 2-minute arm buffer) in the incident docs; label the HA suites' +30 s check as model-only or add the latency to the models; no firmware change",
   "source_anchors": [
     {
-      "line_at_record": 19265,
+      "line_at_record": 19459,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "id(dump_end_epoch) = (uint32_t) id(ntp_time).now().timestamp + duration_s;"
     },
     {
-      "line_at_record": 26359,
+      "line_at_record": 27299,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "return (uint32_t) now.timestamp >= id(dump_end_epoch);"
     },
     {
-      "line_at_record": 21349,
+      "line_at_record": 21543,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "id(dump_status).publish_state(\"END DEFERRED - Modbus bus busy with another transaction; watchdog will retry\");"
     },
@@ -118,7 +118,7 @@
     }
   ],
   "source_digests": {
-    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "e31735fa3c8170e80cdf0752c5dbe0908f725912466309ab8a17d582806b6f2c",
+    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "7801cc27ad68cd294256aac5eeaa4b047b0fd875b11f0bad4b3228ec3f01d662",
     "firmware/include/ecco_durable_snapshot.h": "d57cd3b5b951b97e45872be4485c63beec58f604db08ef33fb660b8251e871af",
     "home-assistant/packages/ecco_dump_to_grid_schedule.yaml": "95c7ed6eeec8ed51b7b43fa0b34f5d3499c3074685af4d7734441be0e4447833",
     "home-assistant/packages/ecco_free_power_schedule.yaml": "b8734bd9e59333b47cafd12d36fef0e75b529a87562e3a81a21f5afcbcf7c949",

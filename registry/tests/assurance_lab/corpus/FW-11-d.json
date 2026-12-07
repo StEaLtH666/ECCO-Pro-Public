@@ -121,13 +121,13 @@
       "text": "ESP_LOGE(\"free_power\", \"RECOVERY BLOCKED - durable recovery marker is malformed (bad magic or unrecognised state); inverter writes locked\");"
     },
     {
-      "line_at_record": 26245,
+      "line_at_record": 27185,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "if (id(free_power_recovery_metadata_corrupt)) return false;"
     }
   ],
   "source_digests": {
-    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "e31735fa3c8170e80cdf0752c5dbe0908f725912466309ab8a17d582806b6f2c",
+    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "7801cc27ad68cd294256aac5eeaa4b047b0fd875b11f0bad4b3228ec3f01d662",
     "firmware/include/ecco_durable_snapshot.h": "d57cd3b5b951b97e45872be4485c63beec58f604db08ef33fb660b8251e871af",
     "registry/fallback_durable.py": "94d3979c63940b072455492c4f6a9c40613fbe0666d98818a3e1748124914e5d",
     "registry/fallback_profile.py": "0c139987fc0dc5742be430a89632bb6363936f4ba8b6d09913a585802dd97c64",

@@ -149,22 +149,22 @@
   "smallest_safe_repair_scope": "description only (= F-FW01-1): the two START scripts only - when the Phase-B marker commit returns false after the data record committed, fill the RAM mirror exactly as the success branch does (snapshot_valid, marker_state RESTORE_REQUIRED, end epoch and intended targets, restore_requested), the pattern of the existing 'snapshot committed, start aborted' path; the other domain's existing gates then refuse and the domain's own watchdog performs the verified no-op restore that commits CLEAR (a true negative then costs availability only); no new write path, no NVS read-back, every gate stricter; PR41 / S4 stay the boot backstop",
   "source_anchors": [
     {
-      "line_at_record": 19683,
+      "line_at_record": 19877,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "else if (id(free_power_active_persisted) || id(free_power_snapshot_valid) || id(free_power_operation_in_progress)) id(dump_status).publish_state(\"REJECTED - Free Power override/recovery owns inverter settings\");"
     },
     {
-      "line_at_record": 10664,
+      "line_at_record": 10825,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "else if (id(dump_active_persisted) || id(dump_snapshot_valid)) id(free_power_status).publish_state(\"REJECTED - Dump to Grid override/recovery owns inverter settings\");"
     },
     {
-      "line_at_record": 9983,
+      "line_at_record": 10144,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "\"START FAILED - could not durably commit the recovery snapshot; nothing written\""
     },
     {
-      "line_at_record": 1183,
+      "line_at_record": 1207,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "domain's admission gate before the next reboot."
     },
@@ -181,7 +181,7 @@
   ],
   "source_digests": {
     "docs/architecture/fallback/design/S4_domains_decisions_final.md": "06263342ae40c6af72f05c77520d3214789417c4261e028ac345fa98a635b220",
-    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "e31735fa3c8170e80cdf0752c5dbe0908f725912466309ab8a17d582806b6f2c",
+    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "7801cc27ad68cd294256aac5eeaa4b047b0fd875b11f0bad4b3228ec3f01d662",
     "firmware/include/ecco_durable_snapshot.h": "d57cd3b5b951b97e45872be4485c63beec58f604db08ef33fb660b8251e871af",
     "registry/fallback_durable.py": "94d3979c63940b072455492c4f6a9c40613fbe0666d98818a3e1748124914e5d",
     "registry/fallback_profile.py": "0c139987fc0dc5742be430a89632bb6363936f4ba8b6d09913a585802dd97c64",
