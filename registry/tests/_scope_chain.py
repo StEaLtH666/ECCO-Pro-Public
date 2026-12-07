@@ -1665,7 +1665,7 @@ GAC1 = Entry(
         _gac1.DIST_REL: "2345384a1563bef1858eee0ad314f10e73260bf701176737cbe156f6d130456a",
     },
     # _pex.fingerprint(GAC1): hashes its parent gcs1's fingerprint and every declaration above
-    fingerprint="228cf0c53eb19a94009d460613bddd53ed62380ad41b63245997f945d13c6a8c",
+    fingerprint="b2dfd9b5992f9fef3b38944f63371fcf011401fa04ea91e1201390b04c1e7679",
     note="the Gentle charge automatic controller, offline: one Auto / Manual selector (default Manual), the request-source seam, the adaptive kernel as fail-closed read-only template sensors "
          "(desired power in watts, request current in 5 A steps from 5 A to 185 A, a plain status sentence) and the card's Gentle charging block (four settings-helper writes from a closed list, no "
          "script, button, switch or inverter entity); adds no writer, no automation and no scheduler (the plan hand-over stays the only path to the dongle); ZERO firmware, registry data, "
