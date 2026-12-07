@@ -10,10 +10,11 @@ import {
   H_LOCK,
   H_OWNER_EDIT,
   H_PLAN,
-  H_RESERVE,
   H_RESULT,
   SCRIPT_APPLY,
   SCRIPT_REVIEW,
+  SOC_MAX,
+  SOC_MIN,
   activeSlot,
   applyCall,
   acknowledgeCall,
@@ -49,7 +50,7 @@ import {
   validateDraft,
 } from "../src/model.ts";
 import type { Plan, SlotView, StatesLike } from "../src/types.ts";
-import { ALL_SLOT_IDS, APPLIED_TEXT, NOW, OWNER_EDIT_TEXT, PREFIX, applied, baseStates, config, ent, frontendLike, iso, reviewed, wall, withEntity, withState } from "./fixtures.ts";
+import { ALL_SLOT_IDS, APPLIED_TEXT, NOW, OWNER_EDIT_TEXT, PREFIX, RESERVE_ID, SHUTDOWN_ID, applied, baseStates, config, ent, frontendLike, iso, reviewed, wall, withEntity, withState } from "./fixtures.ts";
 
 const CFG = config();
 const D = dongleIds(PREFIX);
@@ -224,10 +225,10 @@ describe("clock-change nights and the active slot", () => {
 });
 
 describe("blockers, eligibility and draft validation", () => {
-  it("the idle, healthy world has no blocker and every editable field is editable; the SOC floor is max(shutdown, reserve)", () => {
+  it("the idle, healthy world has no blocker and every editable field is editable; the card holds no SOC floor (tsr1)", () => {
     const { ctx, slots } = views(baseStates());
     assert.deepEqual(ctx.blockers, []);
-    assert.equal(ctx.socFloor, 20);
+    assert.deepEqual(Object.keys(ctx).sort(), ["blockers", "configCurrent", "resultProblem"], "the context carries no shutdown SOC, reserve or floor");
     for (const v of slots) {
       assert.ok(v.fresh, `slot ${v.slot} fresh`);
       assert.ok(v.eligibility.target_soc.allowed);
@@ -310,9 +311,16 @@ describe("blockers, eligibility and draft validation", () => {
     assert.ok(v.eligibility.target_soc.allowed, "a SOC edit on that slot is unaffected");
     v = views(withState(baseStates(), s3.charge, "Generator", 20_000)).slots[2]!;
     assert.ok(!v.eligibility.charge_source.allowed && /only None and Grid/.test(v.eligibility.charge_source.reason));
-    v = views(withEntity(baseStates(), H_RESERVE, undefined)).slots[2]!;
-    assert.ok(!v.eligibility.target_soc.allowed && /reserve/.test(v.eligibility.target_soc.reason));
-    assert.ok(v.eligibility.power.allowed);
+    // tsr1: a missing, unavailable or non-numeric shutdown SOC or reserve no longer closes a SOC edit (the card does not read them)
+    for (const id of [RESERVE_ID, SHUTDOWN_ID]) {
+      for (const w of [withEntity(baseStates(), id, undefined), withState(baseStates(), id, "unavailable"), withState(baseStates(), id, "unknown"), withState(baseStates(), id, "high")]) {
+        const r = views(w);
+        assert.deepEqual(r.ctx.blockers, [], id);
+        v = r.slots[2]!;
+        assert.ok(v.eligibility.target_soc.allowed && v.eligibility.power.allowed && v.eligibility.charge_source.allowed, id);
+        assert.ok(validateDraft({ slot: 3, setting: "target_soc", value: "0" }, v, r.ctx).allowed, `${id}: 0 % is not blocked by it`);
+      }
+    }
     v = views(withState(baseStates(), s3.flags, "unavailable", 20_000)).slots[2]!;
     assert.ok(!v.eligibility.power.allowed && /raw flags/.test(v.eligibility.power.reason));
     v = views(withState(withState(baseStates(), s3.soc, "20", 400_000), D.configUpdate, wall(400_000), 400_000)).slots[2]!;
@@ -328,8 +336,8 @@ describe("blockers, eligibility and draft validation", () => {
     const { ctx, slots } = views(baseStates());
     const v3 = slots[2]!;
     assert.ok(validateDraft({ slot: 3, setting: "target_soc", value: "90" }, v3, ctx).allowed);
-    assert.match(validateDraft({ slot: 3, setting: "target_soc", value: "19" }, v3, ctx).reason, /20-100 %/);
-    assert.match(validateDraft({ slot: 3, setting: "target_soc", value: "101" }, v3, ctx).reason, /20-100 %/);
+    assert.match(validateDraft({ slot: 3, setting: "target_soc", value: "-1" }, v3, ctx).reason, /0-100 % \(whole numbers\)/);
+    assert.match(validateDraft({ slot: 3, setting: "target_soc", value: "101" }, v3, ctx).reason, /0-100 % \(whole numbers\)/);
     assert.match(validateDraft({ slot: 3, setting: "target_soc", value: "20" }, v3, ctx).reason, /No change/);
     assert.match(validateDraft({ slot: 3, setting: "target_soc", value: "9x" }, v3, ctx).reason, /whole number/);
     assert.ok(validateDraft({ slot: 3, setting: "power", value: "7900" }, v3, ctx).allowed);
@@ -342,6 +350,95 @@ describe("blockers, eligibility and draft validation", () => {
     assert.ok(planMatchesDraft({ slot: 3, setting: "target_soc", want: "90", code: "1", reviewedAt: 1, before: "20" }, { slot: 3, setting: "target_soc", value: " 90" }));
     assert.ok(!planMatchesDraft({ slot: 3, setting: "target_soc", want: "90", code: "1", reviewedAt: 1, before: "20" }, { slot: 3, setting: "power", value: "90" }));
     assert.ok(!planMatchesDraft({ slot: 3, setting: "charge_source", want: "Grid", code: "1", reviewedAt: 1, before: "None" }, { slot: 3, setting: "charge_source", value: "None" }));
+  });
+
+  it("tsr1: the target SOC range is the complete 0-100 % in whole numbers on all six slots (5 % is a default, never a minimum)", () => {
+    assert.equal(SOC_MIN, 0);
+    assert.equal(SOC_MAX, 100);
+    const { ctx, slots } = views(baseStates());
+    for (const v of slots) {
+      for (const want of ["0", "1", "5", "99", "100"]) {
+        const live = String(v.soc.numeric);
+        const r = validateDraft({ slot: v.slot, setting: "target_soc", value: want }, v, ctx);
+        if (want === live) assert.match(r.reason, /No change/, `slot ${v.slot} ${want} is the live value`);
+        else assert.ok(r.allowed, `slot ${v.slot}: ${want} % is allowed (${r.reason})`);
+      }
+      for (const bad of ["-1", "101", "1000", "-100"]) {
+        const r = validateDraft({ slot: v.slot, setting: "target_soc", value: bad }, v, ctx);
+        assert.ok(!r.allowed && /Target SOC must be 0-100 % \(whole numbers\)/.test(r.reason), `slot ${v.slot}: ${bad} refused (${r.reason})`);
+      }
+      for (const bad of ["", "  ", "x", "9x", "1.5", "0.4", "-0.5", "100.0", "5 %", "1e1", "0x10", "+5", "NaN", "null"]) {
+        const r = validateDraft({ slot: v.slot, setting: "target_soc", value: bad }, v, ctx);
+        assert.ok(!r.allowed && /Enter a whole number/.test(r.reason), `slot ${v.slot}: '${bad}' refused (${r.reason})`);
+      }
+    }
+    // the bound is a pure constant: no input of the card changes it
+    const v3 = slots[2]!;
+    for (const id of [RESERVE_ID, SHUTDOWN_ID]) {
+      for (const val of ["0", "5", "20", "99", "100"]) {
+        const s = withState(baseStates(), id, val);
+        const r = views(s);
+        for (const want of ["0", "1", "100"]) assert.ok(validateDraft({ slot: 3, setting: "target_soc", value: want }, r.slots[2]!, r.ctx).allowed, `${id}=${val}: ${want} %`);
+        assert.match(validateDraft({ slot: 3, setting: "target_soc", value: "101" }, r.slots[2]!, r.ctx).reason, /0-100 %/);
+      }
+    }
+    assert.ok(v3.eligibility.target_soc.allowed);
+  });
+
+  it("tsr1: 0 % is readable, displayed, staged, confirmed and planned like any other value, and a live 0 % is a value, not a missing one", () => {
+    const s3 = slotIds(PREFIX, 3);
+    // a live 0 % reads as 0 (not unavailable) and the slot stays editable
+    const s0 = withState(baseStates(), s3.soc, "0", 20_000, { unit_of_measurement: "%" });
+    const { ctx, slots } = views(s0);
+    const v = slots[2]!;
+    assert.equal(v.soc.numeric, 0);
+    assert.equal(v.soc.raw, "0");
+    assert.equal(v.soc.text, "0 %");
+    assert.ok(v.eligibility.target_soc.allowed, "a slot already at 0 % is editable");
+    assert.match(validateDraft({ slot: 3, setting: "target_soc", value: "0" }, v, ctx).reason, /No change \(slot 3 is already 0 %\)/);
+    assert.ok(validateDraft({ slot: 3, setting: "target_soc", value: "5" }, v, ctx).allowed, "0 -> 5 is a normal edit");
+    // staged: the exact call the Review script receives carries the number 0 (not an empty or missing value)
+    assert.deepEqual(reviewCall({ slot: 3, setting: "target_soc", value: "0" }).data.variables, { slot: 3, setting: "target_soc", value: 0 });
+    assert.deepEqual(reviewCall({ slot: 3, setting: "target_soc", value: " 0 " }).data.variables, { slot: 3, setting: "target_soc", value: 0 });
+    // the plan record, the display forms and the confirmation phrase
+    const plan = parsePlan("3|target_soc|0|4321|1761400000|20");
+    assert.deepEqual(plan, { slot: 3, setting: "target_soc", want: "0", code: "4321", reviewedAt: 1761400000, before: "20" });
+    assert.equal(parsePlan("3|target_soc|5|4321|1761400000|0")?.before, "0", "a plan whose before value is 0");
+    assert.equal(displayValue("target_soc", "0"), "0 %");
+    assert.equal(rawFromDisplay("target_soc", "0 %"), "0");
+    assert.equal(phraseFor(plan!), "SET SLOT 3 TARGET SOC 0 REVIEW 4321");
+    assert.ok(phraseMatches("SET SLOT 3 TARGET SOC 0 REVIEW 4321", plan!));
+    assert.ok(!phraseMatches("SET SLOT 3 TARGET SOC 5 REVIEW 4321", plan!));
+    assert.ok(planMatchesDraft(plan!, { slot: 3, setting: "target_soc", value: "0" }));
+    assert.ok(!planMatchesDraft(plan!, { slot: 3, setting: "target_soc", value: "5" }));
+    // the reviewed world: the editor is REVIEWED for a 0 % plan, with a live plan
+    const e = views(reviewed(baseStates(), 3, "target_soc", "0", "20", "4321", 20)).editor;
+    assert.equal(e.state, "REVIEWED");
+    assert.deepEqual(e.plan, { slot: 3, setting: "target_soc", want: "0", code: "4321", reviewedAt: Math.floor(NOW / 1000) - 20, before: "20" });
+  });
+
+  it("tsr1: the 5 -> 0 -> 5 round trip on slot 3, and an undo of an edit that went to or came from 0 %", () => {
+    const rec = (before: string, after: string, over: Record<string, string> = {}): StatesLike => {
+      let s = withState(baseStates(), H_RESULT, `APPLIED AND VERIFIED - slot 3 target SOC ${before} % -> ${after} %: firmware readback and an independent later read of every written register agree`, 3_600_000);
+      s = withState(s, H_OWNER_EDIT, `2026-10-25 13:55:10 slot 3 target SOC (register 270) ${before} % -> ${after} % (owner, Advanced Configuration)`, 3_600_000);
+      return withState(s, slotIds(PREFIX, 3).soc, over.live ?? after, 20_000, { unit_of_measurement: "%" });
+    };
+    // 5 -> 0: the undo goes back to 5; 0 -> 5: the undo goes back to 0 (a restore of an original 0 % configuration)
+    assert.deepEqual(views(rec("5", "0")).editor.undo, { slot: 3, setting: "target_soc", value: "5", from: "0" });
+    assert.deepEqual(views(rec("0", "5")).editor.undo, { slot: 3, setting: "target_soc", value: "0", from: "5" });
+    assert.deepEqual(views(rec("0", "100")).editor.undo, { slot: 3, setting: "target_soc", value: "0", from: "100" });
+    assert.equal(views(rec("5", "0", { live: "5" })).editor.undo, null, "the live value no longer matches the applied one");
+    // the parsers carry a 0
+    assert.deepEqual(parseApplied("APPLIED AND VERIFIED - slot 3 target SOC 5 % -> 0 %: x"), { slot: 3, setting: "target_soc", before: "5", after: "0" });
+    assert.deepEqual(parseOwnerEdit("2026-10-25 13:55:10 slot 3 target SOC (register 270) 0 % -> 5 % (owner, Advanced Configuration)"), { slot: 3, setting: "target_soc", before: "0", after: "5" });
+    // the whole round trip, as drafts against the live values
+    let s = withState(baseStates(), slotIds(PREFIX, 3).soc, "5", 20_000, { unit_of_measurement: "%" });
+    let r = views(s);
+    assert.ok(validateDraft({ slot: 3, setting: "target_soc", value: "0" }, r.slots[2]!, r.ctx).allowed, "5 -> 0");
+    s = withState(s, slotIds(PREFIX, 3).soc, "0", 20_000, { unit_of_measurement: "%" });
+    r = views(s);
+    assert.equal(r.slots[2]!.soc.text, "0 %");
+    assert.ok(validateDraft({ slot: 3, setting: "target_soc", value: "5" }, r.slots[2]!, r.ctx).allowed, "0 -> 5");
   });
 });
 
@@ -511,7 +608,7 @@ describe("Window B findings: B1 freshness by poll, S1 spacing after FAILED / UNC
     assert.equal(views(withState(ok, D.fpActive, "on")).editor.undo, null, "Free Power owns the settings");
     assert.equal(views(withState(ok, D.writeEnable, "on")).editor.undo, null, "an arm is on");
     assert.equal(views(withState(ok, S3.flags, "unavailable")).editor.undo, null, "raw flags unreadable");
-    assert.equal(views(withEntity(ok, H_RESERVE, undefined)).editor.undo, null, "the SOC bound's inputs are missing");
+    assert.ok(views(withEntity(withEntity(ok, RESERVE_ID, undefined), SHUTDOWN_ID, undefined)).editor.undo, "tsr1: the SOC bound has no inputs, so a missing reserve or shutdown SOC does not withdraw the undo");
     const pw = withState(withState(withState(baseStates(), H_RESULT, "APPLIED AND VERIFIED - slot 3 power 2550 W -> 7900 W: x"), H_OWNER_EDIT, "2026-10-25 13:55:10 slot 3 power (register 258) 2550 W -> 7900 W (owner, Advanced Configuration)"), S3.power, "7900", 20_000);
     assert.equal(views(pw).editor.undo, null, "an undo to a value the Review would refuse (2550 W is not a multiple of 100) is not offered");
   });

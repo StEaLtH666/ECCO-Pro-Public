@@ -8,7 +8,7 @@ import { esc, renderBadges, renderPanel, renderShell, renderSlots, renderStatus 
 import type { PanelInput } from "../src/render.ts";
 import { STYLES, TOUCH_TARGET_PX } from "../src/styles.ts";
 import type { Draft, SlotView, StatesLike } from "../src/types.ts";
-import { ALL_SLOT_IDS, APPLIED_TEXT, NOW, PREFIX, applied, baseStates, config, frontendLike, reviewed, wall, withEntity, withState } from "./fixtures.ts";
+import { ALL_SLOT_IDS, APPLIED_TEXT, NOW, PREFIX, RESERVE_ID, SHUTDOWN_ID, applied, baseStates, config, frontendLike, reviewed, wall, withEntity, withState } from "./fixtures.ts";
 
 const CFG = config();
 const D = dongleIds(PREFIX);
@@ -164,6 +164,25 @@ describe("the panel per state", () => {
     assert.ok(!enabledActions(html).includes("review"));
   });
 
+  it("tsr1: a target SOC draft of 0 % is a valid, displayed, reviewable change; the range line is 0-100 %; -1 and 101 are refused with that range", () => {
+    const d: Draft = { slot: 3, setting: "target_soc", value: "0" };
+    let html = renderPanel(input(baseStates(), { draft: d }));
+    assert.deepEqual(enabledActions(html), ["step", "step", "review", "cancel"]);
+    assert.match(html, /20 % &rarr; 0 %/);
+    assert.match(html, /<span class="small">0-100 %<\/span>/);
+    assert.ok(!/20-100|Enter a whole number|Target SOC must be/.test(html));
+    for (const bad of ["-1", "101"]) {
+      html = renderPanel(input(baseStates(), { draft: { ...d, value: bad } }));
+      assert.ok(!enabledActions(html).includes("review"), bad);
+      assert.match(html, /Target SOC must be 0-100 % \(whole numbers\)/);
+    }
+    // the reserve and the shutdown SOC are not read: with both missing the same panel renders
+    const bare = withEntity(withEntity(baseStates(), RESERVE_ID, undefined), SHUTDOWN_ID, undefined);
+    assert.equal(renderPanel(input(bare, { draft: d })), renderPanel(input(baseStates(), { draft: d })));
+    // a live 0 % slot is shown as 0 %, not as a missing value
+    assert.match(renderSlots(input(withState(baseStates(), slotIds(PREFIX, 3).soc, "0", 20_000))), /0 %/);
+  });
+
   it("REVIEWED: Apply is enabled only for this card's own plan, the exact phrase and no spacing wait", () => {
     const states = reviewed(baseStates(), 3, "target_soc", "90", "20", "4321", 30);
     const mine: Draft = { slot: 3, setting: "target_soc", value: "90" };
@@ -261,9 +280,10 @@ describe("the panel per state", () => {
     assert.ok(!a.includes("SET SLOT 3 TAR\""));
     const c = renderPanel(input(states, { draft: mine, typed: "SET SLOT 3 TARGET SOC 90 REVIEW 4321" }), true);
     assert.notEqual(a, c, "the gate flip is a change");
-    const e1 = renderPanel(input(baseStates(), { draft: { ...mine, value: "9" } }), true);
-    const e2 = renderPanel(input(baseStates(), { draft: { ...mine, value: "1" } }), true);
-    assert.equal(e1, e2, "two invalid values with the same reason");
+    const e1 = renderPanel(input(baseStates(), { draft: { ...mine, value: "101" } }), true);
+    const e2 = renderPanel(input(baseStates(), { draft: { ...mine, value: "-1" } }), true);
+    assert.equal(e1, e2, "two invalid values with the same reason (tsr1: the range is 0-100 %, so 9 and 1 are valid now)");
+    assert.equal(renderPanel(input(baseStates(), { draft: { ...mine, value: "9" } }), true), renderPanel(input(baseStates(), { draft: { ...mine, value: "0" } }), true), "valid values share one key, 0 included");
     const e3 = renderPanel(input(baseStates(), { draft: { ...mine, value: "90" } }), true);
     assert.notEqual(e1, e3);
     assert.ok(renderPanel(input(states, { draft: mine, typed: "SET" }), false).includes('value="SET"'), "the unmasked form carries the typed text");

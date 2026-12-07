@@ -11,7 +11,6 @@ import {
   H_LOCK,
   H_OWNER_EDIT,
   H_PLAN,
-  H_RESERVE,
   H_RESULT,
   H_WRITE_SEEN,
   SCRIPT_ACK,
@@ -27,6 +26,10 @@ import type { CardConfig, HassEntityLike, StatesLike } from "../src/types.ts";
 /** Sunday 25 October 2026, 14:00 UTC (the UK is on GMT from 01:00 that day). */
 export const NOW = Date.parse("2026-10-25T14:00:00Z");
 export const PREFIX = DEFAULT_ENTITY_PREFIX;
+/** The two entities the card read for its former SOC floor (literal ids, spelled here only): since tsr1 the card reads neither, and the tests
+ * set, remove and break them to prove that a target SOC edit does not depend on them. */
+export const SHUTDOWN_ID = `sensor.${PREFIX}_ecco_battery_shutdown`;
+export const RESERVE_ID = "input_number.ecco_minimum_reserve_soc";
 
 export const STARTS = ["00:30", "05:30", "12:00", "16:35", "22:00", "00:25"];
 export const POWERS = ["8000", "8000", "8000", "8000", "8000", "8000"];
@@ -74,7 +77,7 @@ export function baseStates(prefix = PREFIX, now = NOW): StatesLike {
   s[d.cacheValid] = ent("on", 20_000, {}, now);
   for (const id of [d.fpActive, d.fpOp, d.fpSnapshot, d.dgActive, d.dgOp, d.dgSnapshot, d.writeInProgress, d.rtcInProgress]) s[id] = ent("off", 60_000, {}, now);
   for (const id of [d.writeEnable, d.fpWriteEnable, d.fpRecoveryArm, d.dgWriteEnable, d.dgRecoveryArm]) s[id] = ent("off", 60_000, {}, now);
-  s[d.shutdownSoc] = ent("20", 20_000, { unit_of_measurement: "%" }, now);
+  s[SHUTDOWN_ID] = ent("20", 20_000, { unit_of_measurement: "%" }, now);
   s[d.heartbeatAge] = ent("4.2", 2000, { unit_of_measurement: "s" }, now);
   s[d.supervisionStable] = ent("on", 60_000, {}, now);
   s[d.manualLastResult] = ent("Manual staging loaded from current inverter Slot 1 (reference)", 3_600_000, {}, now);
@@ -91,7 +94,7 @@ export function baseStates(prefix = PREFIX, now = NOW): StatesLike {
   s[H_LOCK] = ent("off", 7_200_000, {}, now);
   s[H_IN_FLIGHT] = ent("off", 7_200_000, {}, now);
   s[H_WRITE_SEEN] = ent("on", 7_200_000, {}, now);
-  s[H_RESERVE] = ent("5", 86_400_000, {}, now);
+  s[RESERVE_ID] = ent("5", 86_400_000, {}, now);
   s[H_FP_ARMED] = ent("off", 86_400_000, {}, now);
   s[H_FP_START] = ent("2026-10-26 02:00:00", 86_400_000, {}, now);
   s[H_DG_ARMED] = ent("off", 86_400_000, {}, now);
