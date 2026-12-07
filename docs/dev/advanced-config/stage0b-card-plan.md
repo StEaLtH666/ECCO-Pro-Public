@@ -13,8 +13,9 @@ SOC. It calls only the Stage 0 scripts. The card itself never writes or arms any
 
 1. **Edit** (local only):
    - pick a slot (1-6) and a value;
-   - show the live value, the allowed range (the greater of the inverter shutdown SOC and the ECCO reserve) and the register
-     (267+N);
+   - show the live value, the allowed range (0-100 %, whole numbers: the slot's own target, separate from the ECCO reserve, the inverter
+     shutdown SOC and the battery's own protections; originally planned as the greater of the shutdown SOC and the reserve, changed by
+     `tsr1`) and the register (267+N);
    - out-of-range values cannot be submitted;
    - no service call.
 2. **Review** (one service call: `script.ecco_cfg_review_tou_slot_soc`):

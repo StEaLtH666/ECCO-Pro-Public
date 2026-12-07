@@ -22,7 +22,7 @@
 3. **Fallback profile.** The live match shows MATCH. Note `dx` and `obl`.
 4. **Slot 3 baseline.** Record start, end (slot 4 start), power, charge source, mode, raw flags, SOC (expected 40 %) and the
    grid-charge bit. Also record slots 1, 2, 4, 5 and 6 (all fields).
-5. **Bounds.** Record the inverter shutdown SOC and the ECCO minimum reserve. The allowed range must include 40 and 41.
+5. **Bounds.** Record the inverter shutdown SOC and the ECCO minimum reserve. The allowed range must include 40 and 41. (Since `tsr1`, 7 Dec 2026, the editor's range is 0-100 % and it no longer reads either value; they are recorded here for the record only. This procedure was written for the Stage 0 package.)
 6. **Counters.** Record the manual configuration write counters (attempts / successes / failures).
 6a. **Fresh evidence.** ECCO Supervision Valid Heartbeat Count rises between two readings 60 s apart; Heartbeat Age is at most
    60 s; Last Configuration Update is within 2 minutes of Home Assistant's clock and advances every minute. In Home Assistant's

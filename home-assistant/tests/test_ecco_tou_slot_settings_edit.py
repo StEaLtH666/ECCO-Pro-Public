@@ -105,6 +105,7 @@ import _manual_tou_sim as M  # noqa: E402
 import acs_stage1_transform as X  # noqa: E402
 import acs1c_transform as C  # noqa: E402
 import acs1x_transform as XW  # noqa: E402
+import tsr1_transform as TS  # noqa: E402
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Home-Assistant-faithful template result parsing, installed in THIS test process only (the sim modules are not edited).
@@ -164,11 +165,13 @@ T_START = time.time()
 TRANSFORM_PATH = ROOT / "home-assistant" / "prototypes" / "acs-stage1" / "acs_stage1_transform.py"
 CYCLIC_PATH = ROOT / "home-assistant" / "prototypes" / "acs-stage1" / "acs1c_transform.py"
 CROSSING_PATH = ROOT / "home-assistant" / "prototypes" / "acs-stage1" / "acs1x_transform.py"
+TSR1_PATH = ROOT / "home-assistant" / "prototypes" / "acs-stage1" / "tsr1_transform.py"
 PKG_PATH = ROOT / X.ACS0_REL
-S1 = PKG_PATH.read_text(encoding="utf-8")                  # the INSTALLED package (the Stage 1 editor with the acs1c cyclic correction and the acs1x crossing hold)
-S1C = XW.unrender_crossing(S1)                             # the acs1c text of public main e97ba36c it was derived from (provenance; NOT an installed rollback while the hold stands)
+S1 = PKG_PATH.read_text(encoding="utf-8")                  # the INSTALLED package (the Stage 1 editor with the acs1c cyclic correction, the acs1x crossing hold and the tsr1 full 0-100 % target SOC range)
+S1X = TS.unrender_tsr1(S1)                                 # the acs1x text (the package before tsr1: target SOC bound max(shutdown, reserve) .. 100; provenance, NOT an installed rollback)
+S1C = XW.unrender_crossing(S1X)                            # the acs1c text of public main e97ba36c it was derived from (provenance; NOT an installed rollback while the hold stands)
 S1B = C.unrender_cyclic(S1C)                               # the Stage 1 text of 2026-10-25 (the acs1c rollback file)
-PKG0 = X.unrender_stage1(S1B)                              # the Stage 0 text, reconstructed from the installed file alone through all three layers
+PKG0 = X.unrender_stage1(S1B)                              # the Stage 0 text, reconstructed from the installed file alone through all four layers
 HELPERS_TEXT = (ROOT / "home-assistant/packages/ecco_manual_controls_helpers.yaml").read_text(encoding="utf-8")
 FW_TEXT = (ROOT / "firmware" / "ecco_clock_dongle_stage3_4_free_power.yaml").read_text(encoding="utf-8")
 ACS0_SHA = "9fa32b9bb843cfc7b42bae9ed7c06a50f461e564d7f0609e2536c28968d6affe"   # the Stage 0 package that PAIRS apply to, LF line ends
@@ -176,8 +179,11 @@ S1_SHA = "2e8813973d133b7bd25fe273af16403af4cea0b8e64b338a015f35412346e9de"     
 PAIRS_SHA = "9924673e2c512edb4048b897aa073c779727d88aa453c345eac0934f29d75a37"   # the canonical serialisation of the 62 pairs (40 reviewed + 22 follow-up)
 S1C_SHA = "4ee898311a6abe7a7b0bc1874bff2cd10027d14f4122b341f5145833e3d90405"      # the acs1c text (public main e97ba36c, the acs1x base): the Stage 1 text with the cyclic correction, LF line ends
 CPAIRS_SHA = "6cb46976e90d4c7a7e24206d562ee532e4b4246c3595100e10de514075f4d761"   # the canonical serialisation of the 21 acs1c pairs
-S1X_SHA = "850f10fda78071220521ab04d2ca46c43bbbed2649090502a0e9e82a02b71262"      # the INSTALLED package: the acs1c text with the acs1x crossing hold, LF line ends
+S1X_SHA = "850f10fda78071220521ab04d2ca46c43bbbed2649090502a0e9e82a02b71262"      # the acs1x text (the package before tsr1): the acs1c text with the acs1x crossing hold, LF line ends
 XPAIRS_SHA = "13e6b93c7336f786cad82bb0ba0fd1dd60c6dae02423299f26e185b5a4b5b719"   # the canonical serialisation of the 12 acs1x pairs
+S1T_SHA = "f52c77f3cfac7442b86dbe71c22f476c33e8ec2b8e029800ac423ee92ee9a35c"      # the INSTALLED package: the acs1x text with the tsr1 full 0-100 % target SOC range, LF line ends
+TPAIRS_SHA = "6fc54db937bd1eec749a697e88d940e4d12495135c86023b8920b57bf1abf1d1"   # the canonical serialisation of the 13 tsr1 pairs
+TSR1_FINGERPRINT = "1a874727afaa968be7e8af73180e44eeef438009b18738bd5bbc3b956b74008e"   # the tsr1 chain entry's fingerprint (registry/tests/_scope_chain.py)
 
 REVIEW, APPLY, ACK = "ecco_cfg_review_tou_slot_setting", "ecco_cfg_apply_tou_slot_setting", "ecco_cfg_acknowledge_edit_review"
 REVIEW0, APPLY0 = "ecco_cfg_review_tou_slot_soc", "ecco_cfg_apply_tou_slot_soc"
@@ -580,30 +586,36 @@ for i, (before, after, count) in enumerate(X.PAIRS):
         bad.append((i, text.count(before), count))
     text = text.replace(before, after)
 check(f"every one of the {len(X.PAIRS)} pairs applies exactly its declared count, in order, to the Stage 0 text (unrendered from the installed "
-      "package through both layers), and changes it, and the result is the Stage 1 text", not bad and text == S1B, str(bad))
+      "package through all four layers), and changes it, and the result is the Stage 1 text", not bad and text == S1B, str(bad))
 raw_pkg = PKG_PATH.read_bytes()
 check("PROVENANCE (forward): render_stage1(Stage 0) IS the Stage 1 text byte for byte (sha256 pinned), render_cyclic of that IS the acs1c text "
-      "byte for byte (sha256 pinned) and render_crossing of that IS the installed package byte for byte (sha256 pinned); the file has consistent "
-      "line ends (LF in the repository)",
+      "byte for byte (sha256 pinned), render_crossing of that IS the acs1x text byte for byte (sha256 pinned) and render_tsr1 of that IS the "
+      "installed package byte for byte (sha256 pinned); the file has consistent line ends (LF in the repository)",
       X.render_stage1(PKG0) == S1B and hashlib.sha256(S1B.encode()).hexdigest() == S1_SHA
       and C.render_cyclic(S1B) == S1C and hashlib.sha256(S1C.encode()).hexdigest() == S1C_SHA
-      and XW.render_crossing(S1C) == S1 and hashlib.sha256(S1.encode()).hexdigest() == S1X_SHA and b"\r" not in raw_pkg.replace(b"\r\n", b""))
-check("PROVENANCE (backward): unrender_crossing(installed) hashes to the pinned acs1c sha256, unrender_cyclic of it to the pinned Stage 1 sha256 and "
-      "unrender_stage1 of that to the pinned Stage 0 sha256 (suite pins == the transforms' constants); render(unrender(text)) == text for all three "
-      "layers, from the LF text and from a CRLF copy",
+      and XW.render_crossing(S1C) == S1X and hashlib.sha256(S1X.encode()).hexdigest() == S1X_SHA
+      and TS.render_tsr1(S1X) == S1 and hashlib.sha256(S1.encode()).hexdigest() == S1T_SHA and b"\r" not in raw_pkg.replace(b"\r\n", b""))
+check("PROVENANCE (backward): unrender_tsr1(installed) hashes to the pinned acs1x sha256, unrender_crossing of it to the pinned acs1c sha256, "
+      "unrender_cyclic of that to the pinned Stage 1 sha256 and unrender_stage1 of that to the pinned Stage 0 sha256 (suite pins == the transforms' "
+      "constants); render(unrender(text)) == text for all four layers, from the LF text and from a CRLF copy",
       hashlib.sha256(PKG0.encode()).hexdigest() == ACS0_SHA == X.ACS0_BASE_SHA256 and X.render_stage1(X.unrender_stage1(S1B)) == S1B
       and X.unrender_stage1(S1B.replace("\n", "\r\n")) == PKG0 and X.render_stage1(X.unrender_stage1(S1B.replace("\n", "\r\n"))) == S1B
       and C.render_cyclic(C.unrender_cyclic(S1C)) == S1C and C.unrender_cyclic(S1C.replace("\n", "\r\n")) == S1B
       and C.render_cyclic(C.unrender_cyclic(S1C.replace("\n", "\r\n"))) == S1C
-      and XW.render_crossing(XW.unrender_crossing(S1)) == S1 and XW.unrender_crossing(S1.replace("\n", "\r\n")) == S1C
-      and XW.render_crossing(XW.unrender_crossing(S1.replace("\n", "\r\n"))) == S1)
+      and XW.render_crossing(XW.unrender_crossing(S1X)) == S1X and XW.unrender_crossing(S1X.replace("\n", "\r\n")) == S1C
+      and XW.render_crossing(XW.unrender_crossing(S1X.replace("\n", "\r\n"))) == S1X
+      and TS.render_tsr1(TS.unrender_tsr1(S1)) == S1 and TS.unrender_tsr1(S1.replace("\n", "\r\n")) == S1X
+      and TS.render_tsr1(TS.unrender_tsr1(S1.replace("\n", "\r\n"))) == S1)
 check("the pins are asserted, not printed: the Stage 1 text's sha256 == the suite's == the acs1 transform's STAGE1_SHA256 == the acs1c transform's "
       "STAGE1_BASE_SHA256; the acs1c text's sha256 == the suite's == the acs1c transform's STAGE1C_SHA256 == the acs1x transform's STAGE1C_BASE_SHA256; "
-      "the installed package's sha256 == the suite's == the acs1x transform's STAGE1X_SHA256; the 62 acs1 pairs, the 21 acs1c pairs and the 12 acs1x "
-      "pairs hash (canonical serialisation) to their pinned values, so a silent edit of any pair is caught",
+      "the acs1x text's sha256 == the suite's == the acs1x transform's STAGE1X_SHA256 == the tsr1 transform's STAGE1X_BASE_SHA256; the installed "
+      "package's sha256 == the suite's == the tsr1 transform's STAGE1T_SHA256; the 62 acs1 pairs, the 21 acs1c pairs, the 12 acs1x pairs and the 13 "
+      "tsr1 pairs hash (canonical serialisation) to their pinned values, so a silent edit of any pair is caught",
       hashlib.sha256(S1B.encode()).hexdigest() == S1_SHA == X.STAGE1_SHA256 == C.STAGE1_BASE_SHA256
       and hashlib.sha256(S1C.encode()).hexdigest() == S1C_SHA == C.STAGE1C_SHA256 == XW.STAGE1C_BASE_SHA256
-      and hashlib.sha256(S1.encode()).hexdigest() == S1X_SHA == XW.STAGE1X_SHA256
+      and hashlib.sha256(S1X.encode()).hexdigest() == S1X_SHA == XW.STAGE1X_SHA256 == TS.STAGE1X_BASE_SHA256
+      and hashlib.sha256(S1.encode()).hexdigest() == S1T_SHA == TS.STAGE1T_SHA256
+      and len(TS.TSR_PAIRS) == 13 and TS.tsr_pairs_sha256() == TPAIRS_SHA == TS.TSR_PAIRS_SHA256
       and len(XW.CROSSING_PAIRS) == 12 and XW.crossing_pairs_sha256() == XPAIRS_SHA == XW.CROSSING_PAIRS_SHA256
       and len(X.PAIRS) == 62 and X.BASE_PAIR_COUNT == 40 and X.pairs_sha256() == PAIRS_SHA == X.PAIRS_SHA256
       and len(C.CYCLIC_PAIRS) == 21 and C.cyclic_pairs_sha256() == CPAIRS_SHA == C.CYCLIC_PAIRS_SHA256)
@@ -686,19 +698,21 @@ c0, c1 = Counter(tok_lines0), Counter(tok_lines1)
 check(f"the gate lines that carry a reserved token ({len(tok_lines0)} lines, {len(c0)} distinct) appear in the result byte for byte, exactly "
       "as many times as in Stage 0, and the result has no other such line", c0 == c1 and len(tok_lines0) == len(tok_lines1) == 20,
       f"{len(tok_lines0)} {len(tok_lines1)}")
-check("no pair's `before` or `after`, in any of the three layers, contains a line that carries a reserved token (so no pair can touch one)",
-      not [i for i, (b, a, _c) in enumerate(X.PAIRS + C.CYCLIC_PAIRS + XW.CROSSING_PAIRS) if any(t in b or t in a for t in RES_TOKENS)])
-own = {p.name: p.read_text(encoding="utf-8") for p in (Path(__file__).resolve(), TRANSFORM_PATH, CYCLIC_PATH, CROSSING_PATH)}
-check("none of the four files (this suite, the acs1, acs1c and acs1x transforms) contains any reserved token or fragment (ecco + fallback / "
+check("no pair's `before` or `after`, in any of the four layers, contains a line that carries a reserved token (so no pair can touch one)",
+      not [i for i, (b, a, _c) in enumerate(X.PAIRS + C.CYCLIC_PAIRS + XW.CROSSING_PAIRS + TS.TSR_PAIRS) if any(t in b or t in a for t in RES_TOKENS)])
+own = {p.name: p.read_text(encoding="utf-8") for p in (Path(__file__).resolve(), TRANSFORM_PATH, CYCLIC_PATH, CROSSING_PATH, TSR1_PATH)}
+check("none of the five files (this suite, the acs1, acs1c, acs1x and tsr1 transforms) contains any reserved token or fragment (ecco + fallback / "
       "failback, FALLBACK + PROFILE, FAILBACK + STATE, fallback + profile ids, fbc + raw)", all(not any(t in txt for t in RES_TOKENS) for txt in own.values()),
       str({k: [t for t in RES_TOKENS if t in v] for k, v in own.items()}))
-check("deterministic: rendering twice, and from a CRLF copy, gives identical text in all three layers (sha256 pinned above)",
+check("deterministic: rendering twice, and from a CRLF copy, gives identical text in all four layers (sha256 pinned above)",
       X.render_stage1(PKG0) == S1B == X.render_stage1(PKG0.replace("\n", "\r\n")) == X.render_stage1(X.unrender_stage1(S1B))
       and C.render_cyclic(S1B) == S1C == C.render_cyclic(S1B.replace("\n", "\r\n")) == C.render_cyclic(C.unrender_cyclic(S1C))
-      and XW.render_crossing(S1C) == S1 == XW.render_crossing(S1C.replace("\n", "\r\n")) == XW.render_crossing(XW.unrender_crossing(S1)))
+      and XW.render_crossing(S1C) == S1X == XW.render_crossing(S1C.replace("\n", "\r\n")) == XW.render_crossing(XW.unrender_crossing(S1X))
+      and TS.render_tsr1(S1X) == S1 == TS.render_tsr1(S1X.replace("\n", "\r\n")) == TS.render_tsr1(TS.unrender_tsr1(S1)))
 print(f"        Stage 1 text sha256 {hashlib.sha256(S1B.encode()).hexdigest()}  ({len(S1B.splitlines())} lines, {len(X.PAIRS)} pairs)")
 print(f"        acs1c text sha256 {hashlib.sha256(S1C.encode()).hexdigest()}  ({len(S1C.splitlines())} lines, {len(C.CYCLIC_PAIRS)} more pairs)")
-print(f"        installed (acs1x) sha256 {hashlib.sha256(S1.encode()).hexdigest()}  ({len(S1.splitlines())} lines, {len(XW.CROSSING_PAIRS)} more pairs)")
+print(f"        acs1x text sha256 {hashlib.sha256(S1X.encode()).hexdigest()}  ({len(S1X.splitlines())} lines, {len(XW.CROSSING_PAIRS)} more pairs)")
+print(f"        installed (tsr1) sha256 {hashlib.sha256(S1.encode()).hexdigest()}  ({len(S1.splitlines())} lines, {len(TS.TSR_PAIRS)} more pairs)")
 check("the Stage 0 text reconstructed from the installed package is the pinned file (sha256 of its LF text)",
       hashlib.sha256(PKG0.replace("\r\n", "\n").encode()).hexdigest() == ACS0_SHA)
 fail_to_raise = []
@@ -911,15 +925,15 @@ check("the acs1c transform's model constants are the firmware's TOU facts: 5-min
       C.GRID_MINUTES == 5 and C.DAY_MINUTES == 1440 and C.MIN_SLOT_MINUTES == 5 and C.PACKAGE_REL == X.ACS0_REL and C.GATE_COPIES == ((12, 2), (16, 1), (24, 1)))
 
 
-# ---- [0x] the acs1x layer: the acs1c text -> the installed package --------------------------------------------------------------
-print("[0x] the acs1x layer (the midnight-crossing hold): the acs1c text -> the installed package")
+# ---- [0x] the acs1x layer: the acs1c text -> the acs1x text (the package before tsr1) --------------------------------------------------------------
+print("[0x] the acs1x layer (the midnight-crossing hold): the acs1c text -> the acs1x text (the package before tsr1)")
 text, bad = S1C, []
 for i, (before, after, count) in enumerate(XW.CROSSING_PAIRS):
     if text.count(before) != count or count < 1 or before == after:
         bad.append((i, text.count(before), count))
     text = text.replace(before, after)
 check(f"every one of the {len(XW.CROSSING_PAIRS)} acs1x pairs applies exactly its declared count, in order, to the acs1c text, changes it, and the "
-      "result is the installed package", not bad and text == S1, str(bad))
+      "result is the acs1x text (the package before tsr1)", not bad and text == S1X, str(bad))
 x_fail = []
 
 
@@ -942,9 +956,9 @@ for i, (before, after, count) in enumerate(XW.CROSSING_PAIRS):
             if f"pair {i}:" not in str(exc):
                 x_fail.append((i, label, str(exc)[:60]))
     state = state.replace(before, after)
-assert state == S1
+assert state == S1X
 for i, (before, after, count) in enumerate(XW.CROSSING_PAIRS):
-    for label, variant in (("after removed", S1.replace(after, "", 1)), ("after added", S1 + "\n" + after)):
+    for label, variant in (("after removed", S1X.replace(after, "", 1)), ("after added", S1X + "\n" + after)):
         try:
             XW.unrender_crossing(variant)
             x_fail.append((i, label))
@@ -952,8 +966,8 @@ for i, (before, after, count) in enumerate(XW.CROSSING_PAIRS):
             if "pair" not in str(exc):
                 x_fail.append((i, label, str(exc)[:60]))
 for fn, t_, label in ((XW.render_crossing, S1C.replace("{% elif near %}", "{% elif  near %}", 1), "an acs1c anchor altered"),
-                      (XW.unrender_crossing, S1.replace("{% elif setting == 'start_time' and not xw %}", "{% elif setting == 'start_time' and not  xw %}", 1),
-                       "an installed line altered")):
+                      (XW.unrender_crossing, S1X.replace("{% elif setting == 'start_time' and not xw %}", "{% elif setting == 'start_time' and not  xw %}", 1),
+                       "an acs1x line altered")):
     try:
         fn(t_)
         x_fail.append((label,))
@@ -976,7 +990,7 @@ def outside_crossing(installed):
     return a == b, sum(1 for ln in b.split("\n") if SENT not in ln)
 
 
-OUTX = outside_crossing(S1)
+OUTX = outside_crossing(S1X)
 check(f"EVERY part of the acs1c text that no acs1x pair touches is byte-identical in the installed package, in the same place and the same number "
       f"of times: {OUTX[1] if OUTX else '?'} of its {len(S1C.splitlines())} lines are wholly outside the 12 pairs (only the header's two notes, the "
       "proposed-layout test's first line, the proposed-layout refusal with the 15-minute guard's line start and the four rewritten refusals with "
@@ -986,9 +1000,9 @@ for name, anchor, repl in OUT_MUTANTS + [("the clock-change-night guard", "{% el
                                          ("the cycle rule", "{% elif setting == 'start_time' and not cyc %}", "{% elif false %}"),
                                          ("the active-slot guard", "{% elif mid %}", "{% elif false %}"),
                                          ("the neighbour rule", "{% elif setting == 'start_time' and not (uw > 0 and uw < arc) %}", "{% elif false %}")]:
-    mut = S1.replace(anchor, repl, 1)
+    mut = S1X.replace(anchor, repl, 1)
     got = outside_crossing(mut)
-    if mut == S1 or got is None or got[0] is not False:
+    if mut == S1X or got is None or got[0] is not False:
         bad.append((name, got))
 check("that check kills in-memory mutants that alter one line the acs1x layer does not touch (the press delay, the telemetry period bound, the gate-pass "
       "counter condition, the final disarm, the clock-change-night guard, the cycle rule, the active-slot guard, the neighbour rule)", not bad, str(bad))
@@ -998,13 +1012,13 @@ x_blocks, x_bad = [], []
 for marker in ("refusal: >-", "refusal2: >-", "refusal3: >-"):
     pos = 0
     while True:
-        i_ = S1.find(marker, pos)
+        i_ = S1X.find(marker, pos)
         if i_ < 0:
             break
-        j_ = S1.index("{% endif %}", i_)
-        blk = S1[i_:j_]
+        j_ = S1X.index("{% endif %}", i_)
+        blk = S1X[i_:j_]
         ind = len(blk.split("\n")[1]) - len(blk.split("\n")[1].lstrip(" "))
-        x_blocks.append((S1.count("\n", 0, i_) + 1, marker.split(":")[0], ind, blk))
+        x_blocks.append((S1X.count("\n", 0, i_) + 1, marker.split(":")[0], ind, blk))
         pos = j_
 x_blocks.sort()
 for line_no, key, ind, blk in x_blocks:
@@ -1018,8 +1032,8 @@ check("the hold is in all four copies of the gate (the Review, the Apply's gate,
       "12 / 12 / 16 / 24, in document order), once each, at its place: the `xc` / `xw` lines right before acs1c's proposed-layout test (`h`, then "
       "`cyc2`), the refusal right after the proposed-layout refusal and right before the 15-minute guard",
       [(k, i) for _l, k, i, _b in x_blocks] == [("refusal", 12), ("refusal", 12), ("refusal2", 16), ("refusal3", 24)] and not x_bad
-      and S1.count(XW_SET_LINE) == 4 and S1.count(XW_REFUSE_LINE) == 4 and S1.count("{% set xc = namespace(") == 4
-      and S1.count("{% elif setting == 'start_time' and not xw %}") == 4 and " xw " not in S1C and "xc." not in S1C,
+      and S1X.count(XW_SET_LINE) == 4 and S1X.count(XW_REFUSE_LINE) == 4 and S1X.count("{% set xc = namespace(") == 4
+      and S1X.count("{% elif setting == 'start_time' and not xw %}") == 4 and " xw " not in S1C and "xc." not in S1C,
       str(x_bad) + " " + str([(l_, k, i) for l_, k, i, _b in x_blocks]))
 check("the hold's refusal is one of the gate's literal refusal texts, in plain words (no policy identifier), short enough for every frame whole (at "
       "most 165 characters: 255 less the last check's 90-character frame), and names none of the other refusal classes (a result is never ambiguous)",
@@ -1027,6 +1041,137 @@ check("the hold's refusal is one of the gate's literal refusal texts, in plain w
       and not re.search(r"\b(R1|R2|P3c?)\b", XW.REFUSE_XW)
       and not any(t in XW.REFUSE_XW for t in ("24-hour cycle", "strictly after the previous slot", "within 15 minutes", "between the old and the new boundary",
                                               "no change", "unavailable", "5-minute grid")))
+
+
+# ---- [0t] the tsr1 layer: the acs1x text -> the installed package ---------------------------------------------------------------
+print("[0t] the tsr1 layer (the full 0-100 % target SOC range): the acs1x text -> the installed package")
+text, bad = S1X, []
+for i, (before, after, count) in enumerate(TS.TSR_PAIRS):
+    if text.count(before) != count or count < 1 or before == after:
+        bad.append((i, text.count(before), count))
+    text = text.replace(before, after)
+check(f"every one of the {len(TS.TSR_PAIRS)} tsr1 pairs applies exactly its declared count, in order, to the acs1x text, changes it, and the "
+      "result is the installed package", not bad and text == S1, str(bad))
+t_fail = []
+
+
+def render_tsr1_from(text, start):
+    for j in range(start, len(TS.TSR_PAIRS)):
+        b, a, c = TS.TSR_PAIRS[j]
+        if text.count(b) != c:
+            raise ValueError(f"tsr1 pair {j}: expected {c} occurrence(s), found {text.count(b)}")
+        text = text.replace(b, a)
+    return text
+
+
+state = S1X
+for i, (before, after, count) in enumerate(TS.TSR_PAIRS):
+    for label, variant in (("one occurrence removed", state.replace(before, "", 1)), ("one occurrence added", state + "\n" + before)):
+        try:
+            render_tsr1_from(variant, i)
+            t_fail.append((i, label))
+        except ValueError as exc:
+            if f"pair {i}:" not in str(exc):
+                t_fail.append((i, label, str(exc)[:60]))
+    state = state.replace(before, after)
+assert state == S1
+for i, (before, after, count) in enumerate(TS.TSR_PAIRS):
+    for label, variant in (("after removed", S1.replace(after, "", 1)), ("after added", S1 + "\n" + after)):
+        try:
+            TS.unrender_tsr1(variant)
+            t_fail.append((i, label))
+        except ValueError as exc:
+            if "pair" not in str(exc):
+                t_fail.append((i, label, str(exc)[:60]))
+for fn, t_, label in ((TS.render_tsr1, S1X.replace("{% set lo = [shutdown, reserve] | max %}", "{% set lo = [shutdown, reserve]  | max %}", 1), "an acs1x anchor altered"),
+                      (TS.unrender_tsr1, S1.replace("{% elif setting == 'target_soc' and (want < 0 or want > 100) %}",
+                                                    "{% elif setting == 'target_soc' and (want < 0  or want > 100) %}", 1), "an installed gate line altered")):
+    try:
+        fn(t_)
+        t_fail.append((label,))
+    except ValueError as exc:
+        if "pair" not in str(exc):
+            t_fail.append((label, str(exc)[:60]))
+check("tsr1: a text with ANY pair's anchor removed, duplicated or altered (taken at the state right before that pair, or the installed text) is "
+      "refused with ValueError naming the pair, in both directions; every pair is tested for removal, the three gate-copy pairs of each kind included",
+      not t_fail, str(t_fail[:5]))
+check("no direction can be confused: the installed package is not an acs1x text (render_tsr1 refuses it), the acs1x text is not an installed package "
+      "(unrender_tsr1 refuses it), and neither the acs1c text nor the Stage 1 text nor the Stage 0 text is either",
+      all(_raises(lambda f=f, t=t: f(t)) for f, t in ((TS.render_tsr1, S1), (TS.unrender_tsr1, S1X), (TS.render_tsr1, S1C), (TS.unrender_tsr1, S1C),
+                                                      (TS.render_tsr1, S1B), (TS.unrender_tsr1, S1B), (TS.render_tsr1, PKG0), (TS.unrender_tsr1, PKG0),
+                                                      (XW.render_crossing, S1), (XW.unrender_crossing, S1))))
+
+
+def outside_tsr(installed):
+    """(identical, untouched): the installed package with every tsr1 pair's `after` region replaced by a sentinel must EQUAL the acs1x text with
+    every `before` region replaced by the same sentinel; `untouched` counts the acs1x lines no tsr1 pair touches."""
+    a, b = installed, S1X
+    for bef, aft, c in reversed(TS.TSR_PAIRS):
+        if a.count(aft) != c or b.count(bef) != c:
+            return None
+        a, b = a.replace(aft, SENT), b.replace(bef, SENT)
+    return a == b, sum(1 for ln in b.split("\n") if SENT not in ln)
+
+
+OUTT = outside_tsr(S1)
+check(f"EVERY part of the acs1x text that no tsr1 pair touches is byte-identical in the installed package, in the same place and the same number of "
+      f"times: {OUTT[1] if OUTT else '?'} of its {len(S1X.splitlines())} lines are wholly outside the 13 pairs (only the header's four notes, the "
+      "Review's target SOC parse, the three variable lines and three refusal lines of each of the four gate copies, the Review plan's `lo` variable and "
+      "the plan notice change)", OUTT is not None and OUTT[0] is True and OUTT[1] == len(S1X.splitlines()) - 57, str(OUTT))
+bad = []
+for name, anchor, repl in OUT_MUTANTS + [("the clock-change-night guard", "{% elif cc %}", "{% elif false %}"),
+                                         ("the cycle rule", "{% elif setting == 'start_time' and not cyc %}", "{% elif false %}"),
+                                         ("the power range", "(want < 500 or want > 8000 or want % 100 != 0)", "(want < 500 or want > 8001 or want % 100 != 0)"),
+                                         ("the no-change refusal", "{% elif (cur | string) == (want | string) %}", "{% elif false %}"),
+                                         ("the live-unavailable refusal", "{% elif setting != 'charge_source' and cur < 0 %}", "{% elif false %}"),
+                                         ("the hold", "{% elif setting == 'start_time' and not xw %}", "{% elif false %}")]:
+    mut = S1.replace(anchor, repl, 1)
+    got = outside_tsr(mut)
+    if mut == S1 or got is None or got[0] is not False:
+        bad.append((name, got))
+check("that check kills in-memory mutants that alter one line the tsr1 layer does not touch (the press delay, the telemetry period bound, the gate-pass "
+      "counter condition, the final disarm, the clock-change-night guard, the cycle rule, the power range, the no-change refusal, the live-unavailable "
+      "refusal, the hold)", not bad, str(bad))
+RANGE_LINE = "{% elif setting == 'target_soc' and (want < 0 or want > 100) %}" + TS.REFUSE_RANGE
+r_blocks, r_bad = [], []
+for marker in ("refusal: >-", "refusal2: >-", "refusal3: >-"):
+    pos = 0
+    while True:
+        i_ = S1.find(marker, pos)
+        if i_ < 0:
+            break
+        j_ = S1.index("{% endif %}", i_)
+        blk = S1[i_:j_]
+        ind = len(blk.split("\n")[1]) - len(blk.split("\n")[1].lstrip(" "))
+        r_blocks.append((S1.count("\n", 0, i_) + 1, marker.split(":")[0], ind, blk))
+        pos = j_
+r_blocks.sort()
+for line_no, key, ind, blk in r_blocks:
+    sp = " " * ind
+    if not (blk.count(RANGE_LINE) == 1 and ("\n" + sp + "{% elif setting not in ['target_soc', 'power', 'start_time', 'charge_source'] %}unknown setting (target_soc, "
+                                           "power, start_time or charge_source)\n" + sp + RANGE_LINE + "\n" + sp + "{% elif setting == 'power' and (want < 500") in blk
+            and "shutdown" not in blk and "reserve" not in blk and "{% set lo" not in blk and "lo }}" not in blk):
+        r_bad.append((line_no, key, ind))
+check("the range rule is in all four copies of the gate (the Review, the Apply's gate, its fresh-read re-check, its last check before the press: indents "
+      "12 / 12 / 16 / 24, in document order), once each, right after the unknown-setting refusal and right before the power refusal, and no copy reads "
+      "or names the shutdown SOC or the reserve (no variable, no unavailable refusal, no greater-of text)",
+      [(k, i) for _l, k, i, _b in r_blocks] == [("refusal", 12), ("refusal", 12), ("refusal2", 16), ("refusal3", 24)] and not r_bad
+      and S1.count(RANGE_LINE) == 4 and S1.count("(want < 0 or want > 100)") == 4 and S1.count("want < lo") == 0 and S1.count("shutdown < 0") == 0
+      and S1.count("reserve < 0") == 0, str(r_bad) + " " + str([(l_, k, i) for l_, k, i, _b in r_blocks]))
+check("the package reads neither the inverter shutdown SOC sensor nor the ECCO reserve helper any more (the acs1x text read each four times in the gate and "
+      "once in the Review's plan) - and, as before, writes neither: their ids, the shutdown / reserve / lo variables and the old texts are gone",
+      all(S1X.count(s_) >= 4 and s_ not in S1 for s_ in ("sensor.ecco_clock_dongle_ecco_battery_shutdown", "input_number.ecco_minimum_reserve_soc"))
+      and not re.search(r"\blo\b|\bshutdown\b|\breserve\b", re.sub(r"(?m)^\s*#.*$", "", S1).replace("ECCO's battery reserve", "").replace("inverter's shutdown SOC", ""))
+      and "greater of" not in S1 and "re-read before applying" not in S1 and "inverter shutdown SOC unavailable" not in S1
+      and "ECCO minimum battery reserve unavailable" not in S1 and "input_number.set_value" not in S1,
+      str(re.findall(r"\blo\b|\bshutdown\b|\breserve\b", re.sub(r"(?m)^\s*#.*$", "", S1))[:5]))
+check("the Review's plan notice for a target SOC is exactly the one sentence pair the owner decided, once, followed by the DRIFT sentence; the setting's "
+      "header lines say 0..100 in whole 1 % steps and that the reserve, the shutdown SOC and the BMS are separate",
+      S1.count("Allowed range " + TS.NOTICE_NEW) == 1 and "Allowed range 0-100 %. This is the slot's own target; ECCO's battery reserve, the inverter's "
+      "shutdown SOC and the battery's own protections are separate and still apply. The fallback profile will then differ (DRIFT) until you Review "
+      "and Save it." in S1 and "0..100 in whole 1 % steps" in S1 and "bound max(inverter shutdown SOC" not in S1)
+check("the refusal is one of the gate's literal refusal texts, short enough for every frame (at most 221 characters), and names none of the other classes",
+      TS.REFUSE_RANGE in REFUSALS and len(TS.REFUSE_RANGE) <= 221 and not any(t in TS.REFUSE_RANGE for t in ("no change", "unavailable", "reserve", "shutdown", "greater")))
 # --- every value written to the three input_text helpers (255 characters each) at its longest (review finding X1) ---------------------------
 # A value longer than the helper's 255 characters is not stored (the helper keeps its old text): a refusal by the last copy of the gate then
 # leaves no FAILED result, so its notice and the F2 re-Load do not run. Each substitution below is bounded by the longest text it can produce
@@ -1059,9 +1204,6 @@ SUB_MAX = {
     "w_att": (13, "the same counter as a float"),
     "att0 | int(-1)": (11, "the same counter as an int"),
     "att_now | int(-1)": (11, "the same counter as an int"),
-    "lo": (5, "the greater of the inverter shutdown SOC (a 16-bit register) and the reserve (0-100)"),
-    "shutdown": (5, "the inverter shutdown SOC, a 16-bit register"),
-    "reserve": (5, "the ECCO reserve input_number, 0-100"),
     "states(e.live_pw)": (11, "a numeric sensor of a 16-bit register ('65535.0'), or 'unavailable'"),
     "cur": (16, "the live charge-source word: the firmware's None, Grid, Generator or 'Grid + Generator', or 'unavailable'"),
 }
@@ -1323,8 +1465,10 @@ check("button.press ONLY slot N's Load (the pre-Apply Load and the F2 re-Load), 
       sorted(t for a, t in acts1 if a == "button.press") == ["{{ e.apply }}", "{{ e.load }}", "{{ e.load }}", "{{ e.p_load }}"]
       and {t for a, t in acts1 if a == "switch.turn_on"} == {M.ARM} and {t for a, t in acts1 if a == "switch.turn_off"} == {M.ARM})
 check("never the grid-charge staging switch, the end number or the mode select as a target, never an ESPHome / Modbus service, the reserve "
-      "helper never written", not re.search(r"esphome\.|modbus|write_register|input_number\.set_value", S1)
-      and not any(M.GC_STAGED in t or "e.en" in t or "e.mode" in t or "reserve" in t for _a, t in acts1) and RESERVE in S1)
+      "helper never written (and, since tsr1, not read: neither its id nor the inverter shutdown SOC sensor's appears in the package)",
+      not re.search(r"esphome\.|modbus|write_register|input_number\.set_value", S1)
+      and not any(M.GC_STAGED in t or "e.en" in t or "e.mode" in t or "reserve" in t for _a, t in acts1) and RESERVE not in S1
+      and RESERVE in S1X and "ecco_battery_shutdown" not in S1 and "ecco_battery_shutdown" in S1X)
 INDIRECT = re.compile(r"\b(?:is_)?state_attr\(|\bhas_value\(|\bstate_translated\(|\bstates\b(?!\()|\bexpand\(|_entities\("
                       r"|\b(?:device|area|floor|label)_[a-z_]+\(|\b(?:device_id|area_id|floor_id|labels|areas|floors)\(|\bthis\.")
 ARG = re.compile(r"\b(?:states|is_state)\(([^,)]*)")
@@ -1448,8 +1592,11 @@ check("the charge-source review text: register 276, None -> Grid, mode and reser
       and "charge source" not in n_.split("Unchanged and rewritten", 1)[1].split(" A slot with a charge source set", 1)[0].split(" Do not use SmartDeye", 1)[0], n_)
 r = Run().review(3, "target_soc", 41)
 n_ = r.note("ecco_cfg_edit_review")
-check("the SOC review text is Stage 0's: register 270, 40 % -> 41 %, allowed range 20-100 %, DRIFT", "register 270" in n_
-      and "40 % -> 41 %" in n_ and "Allowed range 20-100 %" in n_ and "DRIFT" in n_ and f"SET SLOT 3 TARGET SOC 41 REVIEW {r.code()}" in n_, n_)
+check("the SOC review text (tsr1): register 270, 40 % -> 41 %, 'Allowed range 0-100 %. This is the slot's own target; ECCO's battery reserve, the "
+      "inverter's shutdown SOC and the battery's own protections are separate and still apply.' (no 20-100, no 'greater of', no 're-read before "
+      "applying'), then the DRIFT sentence",
+      "register 270" in n_ and "40 % -> 41 %" in n_ and TS.NOTICE_NEW in n_ and "Allowed range 0-100 %. This is the slot's own target; ECCO's battery reserve, the inverter's shutdown SOC and the battery's own protections are separate and still apply. The fallback profile will then differ (DRIFT) until you Review and Save it" in n_
+      and "20-100" not in n_ and "greater of" not in n_ and "re-read before applying" not in n_ and f"SET SLOT 3 TARGET SOC 41 REVIEW {r.code()}" in n_, n_)
 
 # reserved bits (5+) of the flags register survive a charge-source edit, and the expected raw flags are (pre & ~3) | bit
 def reserved_bits(d):
@@ -1549,7 +1696,7 @@ PARITY += [
     ("gate refusal at Review (Free Power transaction)", lambda: parity(3, 41, setup=lambda x: x.d.set_flag("fp_op", True), review_only=True)),
     ("gate refusal at Review (fallback Review in progress)", lambda: parity(3, 41, setup=lambda x: x.w.set(FB_REVIEW, "st=SAVING;id=AB12"),
                                                                            review_only=True)),
-    ("target SOC below the reserve", lambda: parity(3, 19, review_only=True)),
+    ("target SOC below zero", lambda: parity(3, -1, review_only=True)),   # tsr1: 19 is no longer below any floor (Stage 0 refused it); the intended difference is proved in [14]
     ("target SOC above 100", lambda: parity(3, 101, review_only=True)),
     ("no change", lambda: parity(3, 40, review_only=True)),
     ("invalid slot 7", lambda: parity(7, 41, review_only=True)),
@@ -2413,7 +2560,7 @@ x_bad = []
 for lay_name, lay, slots in (("owner", OWNER_LAYOUT, range(1, 7)), ("crossing at slot 4 -> 5", MOVED, (4, 5, 6))):
     for n in slots:
         for setting in ("target_soc", "power", "charge_source"):
-            r = Run(layout=lay, t0=NOON).review(n, setting, value_for(n, setting))
+            r = Run(S1X, layout=lay, t0=NOON).review(n, setting, value_for(n, setting))   # the acs1x text: the hold's own effect (tsr1 changes the SOC notice, covered in [14])
             r_c = Run(S1C, layout=lay, t0=NOON).review(n, setting, value_for(n, setting))
             if not (accepts(r) and r.res() == r_c.res() and r.note("ecco_cfg_edit_review") == r_c.note("ecco_cfg_edit_review")):
                 x_bad.append((lay_name, n, setting, r.res()[:60]))
@@ -2558,33 +2705,135 @@ for slot, a, b in ((1, "Grid", "None"), (3, "None", "Grid")):
           r.res().startswith("APPLIED") and r.changed() == {(slot, "src"): (a, b)} and r.d.regs["slots"][slot]["mode"] == "General"
           and r2.res().startswith("APPLIED") and r2.changed() == {(slot, "src"): (b, a)}, f"{r.res()} {r2.res()}")
 
-# --- target SOC (Stage 0's bounds)
-for shutdown, reserve, low_ok, low_bad in ((10, 20, 20, 19), (25, 20, 25, 24), (15, 15, 15, 14)):
-    r1 = Run(shutdown=shutdown, reserve=reserve).review(3, "target_soc", low_bad)
-    r2 = Run(shutdown=shutdown, reserve=reserve).edit(3, "target_soc", low_ok)
-    check(f"target SOC, shutdown {shutdown} %, reserve {reserve} %: {low_bad} % refused at Review, {low_ok} % applied", rejects(r1)
-          and "target SOC must be" in r1.res() and r2.res().startswith("APPLIED"), f"{r1.res()} | {r2.res()}")
-r = Run().review(3, "target_soc", 101)
-check("target SOC 101 % refused; 100 % accepted from 40 %", rejects(r) and accepts(Run().review(3, "target_soc", 100)), r.res())
-r = Run().review(3, "target_soc", 25)
-r.w.set(RESERVE, "30.0")
-r.apply()
-check("the reserve raised above the reviewed value before the Apply: refused at the Apply, nothing written",
-      r.res().startswith("REFUSED - target SOC must be 30-100") and r.d.presses == [] and r.changed() == {}, r.res())
-r = Run(setup=lambda x: x.w.at(T0 + 100, lambda: x.w.set(M.SHUTDOWN, "30.0"))).review(3, "target_soc", 25).apply()
-check("the shutdown SOC rises to 30 % in the fresh read the Apply waits for: FAILED before the Load, nothing written",
-      r.res().startswith("FAILED - target SOC must be 30-100") and r.applies() == [] and r.changed() == {}, r.res())
+# --- target SOC (tsr1: the complete 0-100 % range in whole numbers on every slot; the bound reads neither the inverter shutdown SOC nor the ECCO reserve)
+SOC_LIVE = {n: DEF[n]["soc"] for n in range(1, 7)}      # the dongle model's live target SOC by slot: 100, 100, 40, 40, 40, 40
+RANGE_VALUES = (0, 1, 5, 99, 100)
+
+
+def no_helper_write(r):
+    """True when no service call of the run targets or mentions the ECCO reserve helper (the editor never writes it; the Manual Controls helpers'
+    own mirror writes other input_number entities and are not the reserve)."""
+    return not any(RESERVE in str(c[2]) or RESERVE in str(c[3]) for c in r.w.service_log)
+
+
+bad = []
+for n in range(1, 7):
+    for v in RANGE_VALUES:
+        live = SOC_LIVE[n]
+        r = Run().review(n, "target_soc", v) if v == live else Run().edit(n, "target_soc", v)
+        if v == live:
+            ok = (r.res().startswith("REVIEW REFUSED") and f"no change (slot {n} is already {v} %)" in r.res() and r.d.presses == [] and r.changed() == {})
+        else:
+            ok = (r.res().startswith("APPLIED AND VERIFIED") and f"slot {n} target SOC {live} % -> {v} %" in r.res()
+                  and r.changed() == {(n, "soc"): (live, v)} and len(r.applies()) == 1 and not r.arm_on() and not r.locked()
+                  and f"slot {n} target SOC (register {267 + n}) {live} % -> {v} % (owner" in r.w.state(EDIT)
+                  and r.w.state(f"sensor.{D}ecco_timezone{n}_soc") == f"{float(v)}"
+                  and r.w.state(f"input_number.ecco_manual_slot_{n}_soc_staged") == f"{float(v)}"
+                  and r.w.state(RESERVE) == "20.0" and no_helper_write(r))
+        if not ok:
+            bad.append((n, v, r.res()[:90]))
+check("target SOC 0, 1, 5, 99 and 100 % on every one of the six slots goes Review -> confirm -> Apply -> verify (APPLIED AND VERIFIED, exactly that one "
+      "register changed, one press, disarmed, not locked, the owner-edit record and the live sensor and the Manual Controls staging mirror show the value, the "
+      "reserve helper untouched and no number helper written); a value equal to the slot's own live value is refused as no change (30 cases)",
+      not bad, str(bad[:3]))
+bad = []
+for v in (0, "0", 0.0, "0.0", " 0 "):
+    r = Run().edit(3, "target_soc", v)
+    if not (r.res().startswith("APPLIED AND VERIFIED") and r.changed() == {(3, "soc"): (40, 0)} and r.rec() == ["used"]):
+        bad.append((v, r.res()[:70], r.rec()))
+check("a request for 0 % is read as the number 0 whether it arrives as 0, '0', 0.0, '0.0' or ' 0 ': reviewed, applied and verified as 0 (zero is a value, "
+      "never a missing one)", not bad, str(bad[:3]))
+bad = []
+for v in (-1, 101, 1000, -100, "-1", "101", 100.5, 1.5, 0.4, -0.5, 99.9, "1.5", "0.4", "-0.5", "abc", "five", "5 %", "", " ", None, True, False):
+    r = Run().review(3, "target_soc", v)
+    if not (rejects(r) and r.res() == "REVIEW REFUSED - " + TS.REFUSE_RANGE + "; nothing written" and r.changed() == {}):
+        bad.append((v, r.res()[:90]))
+check("a target SOC outside 0-100 or not a whole number is refused at the Review with 'target SOC must be 0-100 % (whole numbers)': -1, 101, 1000, -100, a "
+      "fraction (100.5, 1.5, 0.4, -0.5, 99.9, as number or text), a word, a blank, no value (None) and a boolean (false would read as 0) - a blank, None or "
+      "false never becomes 0; no plan is stored, nothing pressed or written", not bad, str(bad[:3]))
+bad = []
+for shutdown, reserve in ((10, 20), (25, 20), (15, 15), (0, 0), (60, 50), (100, 100), (99, 5)):
+    r1 = Run(shutdown=shutdown, reserve=reserve).review(3, "target_soc", -1)
+    r2 = Run(shutdown=shutdown, reserve=reserve).edit(3, "target_soc", 0)
+    r3 = Run(shutdown=shutdown, reserve=reserve).edit(3, "target_soc", 19)
+    r4 = Run(shutdown=shutdown, reserve=reserve).edit(3, "target_soc", 100)
+    if not (rejects(r1) and TS.REFUSE_RANGE in r1.res() and r2.res().startswith("APPLIED AND VERIFIED") and r2.changed() == {(3, "soc"): (40, 0)}
+            and r3.res().startswith("APPLIED AND VERIFIED") and r3.changed() == {(3, "soc"): (40, 19)}
+            and r4.res().startswith("APPLIED AND VERIFIED") and r4.changed() == {(3, "soc"): (40, 100)}
+            and all(x.w.state(RESERVE) == f"{float(reserve)}" and no_helper_write(x) for x in (r1, r2, r3, r4))):
+        bad.append((shutdown, reserve, r1.res()[:60], r2.res()[:50], r3.res()[:50], r4.res()[:50]))
+check("the bound does not depend on the inverter shutdown SOC or on the ECCO reserve: with shutdown / reserve 10/20, 25/20, 15/15, 0/0, 60/50, 100/100 and "
+      "99/5 % alike, -1 is refused and 0, 19 and 100 % are applied and verified; the reserve helper keeps its value and is never written", not bad, str(bad[:3]))
 bad = []
 for ent in (RESERVE, M.SHUTDOWN):
-    r = Run(setup=lambda x, e_=ent: x.w.set(e_, "unavailable")).review(3, "target_soc", 41)
-    if not (rejects(r) and "unavailable" in r.res()):
-        bad.append((ent, r.res()))
+    for state in ("unavailable", "unknown", "", "high", "-5", "250"):
+        r = Run(setup=lambda x, e_=ent, s_=state: x.w.set(e_, s_)).edit(3, "target_soc", 0)
+        if not (r.res().startswith("APPLIED AND VERIFIED") and r.changed() == {(3, "soc"): (40, 0)} and r.w.state(ent) == state and no_helper_write(r)):
+            bad.append((ent.split(".")[1][-24:], state, r.res()[:70]))
     r = Run(setup=lambda x, e_=ent: x.w.set(e_, "unavailable")).review(3, "power", 3000)
     if not accepts(r):
         bad.append((ent, "power", r.res()))
-check("the reserve or the shutdown SOC unavailable refuses a SOC edit (fail-closed) but not a power edit", not bad, str(bad))
-r = Run().edit(3, "target_soc", 41)
-check("the reserve helper is never changed by an edit", r.w.state(RESERVE) == "20.0")
+check("the reserve or the inverter shutdown SOC unavailable, unknown, empty, non-numeric or absurd (-5, 250) does NOT block or change a target SOC edit "
+      "(0 % applied and verified, the entity left exactly as it was) and does not affect a power edit either (the package no longer reads either)",
+      not bad, str(bad[:3]))
+bad = []
+for ent, val in ((RESERVE, "99.0"), (RESERVE, "0.0"), (RESERVE, "unavailable"), (M.SHUTDOWN, "100.0"), (M.SHUTDOWN, "unavailable")):
+    r = Run(setup=late_flip(ent, val)).edit(3, "target_soc", 0)
+    if not (r.res().startswith("APPLIED AND VERIFIED") and r.changed() == {(3, "soc"): (40, 0)} and r.w.state(ent) == val and no_helper_write(r)
+            and len(r.loads()) == 1 and len(r.applies()) == 1):
+        bad.append((ent.split(".")[1][-24:], val, r.res()[:70]))
+r = Run().review(3, "target_soc", 0)
+r.w.set(RESERVE, "99.0")
+r.w.set(M.SHUTDOWN, "99.0")
+r.apply()
+if not (r.res().startswith("APPLIED AND VERIFIED") and r.changed() == {(3, "soc"): (40, 0)} and r.w.state(RESERVE) == "99.0"):
+    bad.append(("after the review", r.res()[:70]))
+r = Run(setup=lambda x: x.w.at(T0 + 100, lambda: x.w.set(M.SHUTDOWN, "99.0"))).review(3, "target_soc", 0).apply()
+if not (r.res().startswith("APPLIED AND VERIFIED") and r.changed() == {(3, "soc"): (40, 0)}):
+    bad.append(("in the fresh read", r.res()[:70]))
+check("the reserve or the shutdown SOC changing after the Review, in the fresh read, or after the Load (raised to 99 / 100, lowered to 0, unavailable) does "
+      "not stop a target SOC edit: applied and verified, one Load, one press", not bad, str(bad[:3]))
+bad = []
+for want in (101, -1, 1000, 100.5):
+    r = Run().review(3, "target_soc", 41)
+    rec = r.rec()
+    rec[2] = str(want)
+    r.w.set(PLAN, "|".join(rec))
+    r.apply(phrase=f"SET SLOT 3 TARGET SOC {want} REVIEW {rec[3]}", run=120)
+    if not (r.res().startswith("REFUSED") and r.d.presses == [] and r.changed() == {} and not r.arm_on()
+            and (want == 100.5 or r.res() == "REFUSED - " + TS.REFUSE_RANGE + "; nothing written")):
+        bad.append((want, r.res()[:90]))
+check("the Apply re-runs the range gate on the stored record: a hand-edited plan whose value is 101, -1, 1000 or a fraction is refused (REFUSED, nothing "
+      "pressed or written, disarmed) even with the matching phrase", not bad, str(bad[:3]))
+r = Run(layout=slot_set(3, soc=5))
+r.edit(3, "target_soc", 0)
+mid = (r.res()[:20], r.d.regs["slots"][3]["soc"], r.w.state(f"sensor.{D}ecco_timezone3_soc"), r.w.state(f"input_number.ecco_manual_slot_3_soc_staged"))
+r.edit(3, "target_soc", 5)
+check("the round trip 5 -> 0 -> 5 on slot 3: each leg APPLIED AND VERIFIED, the live sensor and the staging mirror read 0.0 in between, and the registers "
+      "are exactly the original ones afterwards", mid == ("APPLIED AND VERIFIED", 0, "0.0", "0.0") and r.res().startswith("APPLIED AND VERIFIED")
+      and r.changed() == {} and r.d.regs["slots"][3]["soc"] == 5 and r.w.state(RESERVE) == "20.0" and no_helper_write(r), f"{mid} {r.res()[:70]}")
+r = Run(layout=lambda d: [d.regs["slots"][n].update(soc=0) for n in range(1, 7)])
+bad = []
+for n in range(1, 7):
+    r.edit(n, "target_soc", 5)
+    a = r.res().startswith("APPLIED AND VERIFIED") and r.d.regs["slots"][n]["soc"] == 5
+    r.edit(n, "target_soc", 0)
+    b = r.res().startswith("APPLIED AND VERIFIED") and r.d.regs["slots"][n]["soc"] == 0
+    if not (a and b):
+        bad.append((n, a, b, r.res()[:70]))
+check("an original configuration with 0 % on all six slots is readable and restorable: every slot goes 0 -> 5 -> 0 through the editor, and the registers "
+      "equal the original afterwards", not bad and r.changed() == {} and no_helper_write(r), str(bad[:3]) + str(r.changed()))
+# the reference model of the rule agrees with the installed package for a spread of requests (accepted exactly when the model says so)
+bad = []
+MODEL_VALUES = (-100, -1, 0, 1, 4, 5, 19, 20, 50, 99, 100, 101, 1000, "0", "5", "100", "101", "-1", 0.0, 5.0, "5.0", "0.0", 100.0, 100.5, 0.4, -0.5, 1.5,
+                "1.5", "abc", "", " ", None, True, False, " 7 ")
+for v in MODEL_VALUES:
+    m_ = TS.allowed(TS.parse_request(v)) and TS.parse_request(v) != 40
+    r = Run().review(3, "target_soc", v)
+    if m_ != accepts(r):
+        bad.append((v, m_, r.res()[:70]))
+check(f"the reference model of the rule (parse_request / allowed in the transform) agrees with the installed package on {len(MODEL_VALUES)} requests: a request "
+      "is reviewed exactly when it is a whole number 0..100 (and not the slot's own 40 %)", not bad, str(bad[:3]))
 
 # --- unknown settings and slots
 bad = []
@@ -2816,9 +3065,7 @@ for setting in SETTINGS:
             bad.append((ent.split(".")[1][-30:], val[:12], r.res()[:60]))
     check(f"{setting}: RTC, supervision, Free Power or the live match going unsafe after the Load, before the press: the last check stops it - "
           "nothing pressed, nothing written, disarmed", not bad, str(bad))
-r = Run(setup=late_flip(RESERVE, "50.0")).edit(3, "target_soc", 41)
-check("target SOC: the reserve raised after the Load, before the press: the last check stops it", r.applies() == [] and r.changed() == {}
-      and r.res().startswith("FAILED"), r.res())
+# (tsr1: the reserve is no longer a condition of a SOC edit, so it cannot stop the last check any more: proved the other way round in [4])
 
 # ======================================================================================================================
 print("\n[7] staged == live for every field except the edited one; the helper mirror")
@@ -3449,16 +3696,13 @@ check("F2(a): every FAILED branch that ends after the editor staged the value an
       "no quiet window, a late arm) re-Loads slot N once: staging equals the live slot again, nothing pressed, nothing written, not locked, the notice says "
       "so (4 branches x 4 settings)", not bad, str(bad[:3]))
 bad = []
-r = Run(setup=late_flip(RESERVE, "50.0")).edit(3, "target_soc", 41)
-if not (r.res().startswith("FAILED") and f2_ok_case(r)):
-    bad.append(("reserve", r.res()[:70], load_seq(r)))
 for setting in SETTINGS:
     # another actor changes a staged field between the Load and the press: the re-Load puts the live values back
     r = Run(setup=poke_after_load("soc" if setting == "power" else "power")).edit(3, setting, value_for(3, setting))
     if not (r.res().startswith("FAILED") and r.applies() == [] and len(r.loads()) == 2 and F2_NOTE_OK in r.note() and not r.locked()):
         bad.append((setting, "poke", r.res()[:60], load_seq(r), r.note()[-100:]))
-check("F2(a): the reserve rises after the Load (SOC edit) and another actor changes a staged field between the Load and the press: FAILED, re-Loaded once "
-      "(a poked field is overwritten by the Load), not locked", not bad, str(bad[:3]))
+check("F2(a): another actor changes a staged field between the Load and the press: FAILED, re-Loaded once (a poked field is overwritten by the Load), "
+      "not locked", not bad, str(bad[:3]))
 bad = []
 for setting in SETTINGS:
     r = Run(setup=lambda x: x.d.fault.__setitem__("refuse_bus", True)).edit(3, setting, value_for(3, setting))
@@ -4059,6 +4303,34 @@ def happy(setting):
     return f
 
 
+def soc_range_check(text):
+    """tsr1: the whole 0-100 % range is accepted at the Review (0, 1, 5, 99, 100 on a slot at 40 %, and 0 and 99 on a slot at 100 %) and everything outside
+    it or not a whole number is refused (-1, 101, a fraction, a word, a blank, None, false)."""
+    return (all(accepts(rv(text, 3, "target_soc", v)) for v in (0, 1, 5, 99, 100)) and all(accepts(rv(text, 1, "target_soc", v)) for v in (0, 99))
+            and all(rejects(rv(text, 3, "target_soc", v)) for v in (-1, 101, 1.5, 0.4, "abc", "", None, False)))
+
+
+def soc_zero_e2e(text):
+    """tsr1: a 0 % edit goes end to end (Review, confirm, Apply, verify) and is then restored: zero is a value at every step."""
+    x = Run(text, layout=slot_set(3, soc=5)).edit(3, "target_soc", 0)
+    ok = x.res().startswith("APPLIED AND VERIFIED") and x.d.regs["slots"][3]["soc"] == 0 and not x.arm_on() and not x.locked()
+    x.edit(3, "target_soc", 5)
+    return ok and x.res().startswith("APPLIED AND VERIFIED") and x.changed() == {}
+
+
+def soc_tamper(text):
+    """tsr1: the Apply's own copy of the range gate refuses a hand-edited plan whose value is 101 or -1 (even with the matching phrase)."""
+    for want in (101, -1):
+        x = Run(text).review(3, "target_soc", 41)
+        rec = x.rec()
+        rec[2] = str(want)
+        x.w.set(PLAN, "|".join(rec))
+        x.apply(phrase=f"SET SLOT 3 TARGET SOC {want} REVIEW {rec[3]}", run=120)
+        if not (x.res().startswith("REFUSED") and x.d.presses == [] and x.changed() == {}):
+            return False
+    return True
+
+
 def phrase_check(text):
     x = Run(text).review(3, "power", 3000)
     code = x.code()
@@ -4247,7 +4519,7 @@ CHECKS = {
     "lock": lambda t: (lambda x: x.locked() and len(x.applies()) == 1)(
         Run(t, setup=lambda y: y.d.fault.__setitem__("verify_fail", True)).edit(3, "power", 3000)),
     "arm_off": lambda t: not Run(t, setup=drop_apply).edit(3, "power", 3000).arm_on(),
-    "reserve": lambda t: rejects(rv(t, 3, "target_soc", 19)),
+    "soc_range": soc_range_check, "soc_zero_e2e": soc_zero_e2e, "soc_tamper": soc_tamper,
     "fallback": lambda t: rejects(rv(t, 3, "power", 3000, setup=lambda y: y.w.set(FB_REVIEW, "st=SAVING;id=AB12"))),
     "failclosed": lambda t: rejects(rv(t, 3, "power", 3000, setup=lambda y: y.w.set(f"binary_sensor.{D}rtc_correction_in_progress", "unavailable"))),
     "fresh": external,
@@ -4356,7 +4628,28 @@ MUTANTS = [
                                      "      # The write enable always ends off (it only permits an Apply) - and must be SEEN off.\n      - action: switch.turn_on\n"],
      "arm_off"),
     ("an uncertain outcome that does not lock", [("- action: input_boolean.turn_on\n", "- action: input_boolean.turn_off\n")], "lock"),
-    ("the reserve ignored", [("{% set lo = [shutdown, reserve] | max %}", "{% set lo = shutdown %}")], "reserve"),
+    # --- tsr1: the range rule, in all four copies of the gate at once (the Review's copy is the one the battery reaches)
+    ("tsr1: the old floor of 5 % again (want < 5)", [("(want < 0 or want > 100)", "(want < 5 or want > 100)")], "soc_range"),
+    ("tsr1: 0 refused as an off-by-one (want < 1)", [("(want < 0 or want > 100)", "(want < 1 or want > 100)")], "soc_range"),
+    ("tsr1: 0 refused as an off-by-one (want <= 0)", [("(want < 0 or want > 100)", "(want <= 0 or want > 100)")], "soc_range"),
+    ("tsr1: -1 accepted (want < -1)", [("(want < 0 or want > 100)", "(want < -1 or want > 100)")], "soc_range"),
+    ("tsr1: the top at 99 (want > 99)", [("(want < 0 or want > 100)", "(want < 0 or want > 99)")], "soc_range"),
+    ("tsr1: the top at 100 refused (want >= 100)", [("(want < 0 or want > 100)", "(want < 0 or want >= 100)")], "soc_range"),
+    ("tsr1: the top at 101 (want > 101)", [("(want < 0 or want > 100)", "(want < 0 or want > 101)")], "soc_range"),
+    ("tsr1: zero treated as missing in the Review's request parser (truthiness)",
+     [("{{ (value | int(-1)) if (value is not boolean and", "{{ ((value | int(-1)) or -1) if (value is not boolean and")], "soc_range"),
+    ("tsr1: a fraction read as its integer part again (the parser of Stage 0)",
+     [("{{ (value | int(-1)) if (value is not boolean and (value | float(-1)) == (value | int(-1))) else -1 }}{% elif setting == 'power' %}",
+       "{{ value | int(-1) }}{% elif setting == 'power' %}")], "soc_range"),
+    ("tsr1: a boolean read as a number (false becomes 0 %)",
+     [("{{ (value | int(-1)) if (value is not boolean and (value | float(-1)) == (value | int(-1))) else -1 }}{% elif setting == 'power' %}",
+       "{{ (value | int(-1)) if ((value | float(-1)) == (value | int(-1))) else -1 }}{% elif setting == 'power' %}")], "soc_range"),
+    ("tsr1: zero treated as missing where the Apply reads the reviewed value back from the plan record (truthiness)",
+     [("{% else %}{{ rv[2] | int(-1) }}{% endif %}", "{% else %}{{ (rv[2] | int(-1)) or -1 }}{% endif %}")], "soc_zero_e2e"),
+    ("tsr1: the Apply's own copy of the gate loses the upper bound (want > 100 removed there only)", lambda t: _soc_bound_copy(t, 1, "(want < 0)"),
+     "soc_tamper"),
+    ("tsr1: the Apply's own copy of the gate loses the lower bound (want < 0 removed there only)", lambda t: _soc_bound_copy(t, 1, "(want > 100)"),
+     "soc_tamper"),
     ("the fallback Review / Save not checked", [("{% elif R.count(';st=') != 1 or ';st=IDLE;' not in R %}", "{% elif false %}")], "fallback"),
     ("a refusal that lets 'unavailable' through (RTC)", [("not is_state('binary_sensor.ecco_clock_dongle_rtc_correction_in_progress', 'off')",
                                                           "is_state('binary_sensor.ecco_clock_dongle_rtc_correction_in_progress', 'on')")], "failclosed"),
@@ -4379,6 +4672,16 @@ MUTANTS = [
         (" and states(e.src) in " + X.SRC_WORDS, ""), (" and states(e.live_src) in " + X.SRC_WORDS, ""),
         (" and states(e.mode) in " + X.MODE_WORDS, ""), (" and states(e.live_mode) in " + X.MODE_WORDS, "")], "words"),
 ]
+def _soc_bound_copy(t, k, repl):
+    """`t` with the range test of ONE copy of the gate replaced (k: 0 the Review, 1 the Apply's gate, 2 the fresh-read re-check, 3 the last check)."""
+    anchor = "(want < 0 or want > 100)"
+    pos = -1
+    for _ in range(k + 1):
+        pos = t.index(anchor, pos + 1)
+    assert t.count(anchor) == 4
+    return t[:pos] + repl + t[pos + len(anchor):]
+
+
 def _drop_f1_load(t):
     i = t.index('entity_id: "{{ e.p_load }}"')
     j = t.rindex("- action: button.press", 0, i)
@@ -4548,7 +4851,7 @@ for name, pairs, key in MUTANTS:
     check(f"mutant '{name}' is KILLED by the failing check '{key}'", res.get(key) is False and "crash" not in res, str(res))
 
 # ======================================================================================================================
-print("\n[13] the post-export declarations (PEX entries acs1, acs1c and acs1x)")
+print("\n[13] the post-export declarations (PEX entries acs1, acs1c, acs1x and tsr1)")
 # ======================================================================================================================
 sys.path.insert(0, str(ROOT / "registry" / "tests"))
 import _scope_chain as sc  # noqa: E402
@@ -4651,6 +4954,34 @@ check("the acs1x scope module's pins are the suite's and the transforms': the ac
       F1X.STAGE1C_PACKAGE_SHA256 == S1C_SHA == C.STAGE1C_SHA256 == XW.STAGE1C_BASE_SHA256 and F1X.STAGE1X_PACKAGE_SHA256 == S1X_SHA == XW.STAGE1X_SHA256
       and F1X.CROSSING_PAIRS_SHA256 == XPAIRS_SHA == XW.CROSSING_PAIRS_SHA256 and F1X.BASE_COMMIT == "e97ba36cdc19796d0d1b136b6da27c0212dd6bef"
       and F1X.CROSSING_PAIR_COUNT == len(XW.CROSSING_PAIRS) == 12)
+# tsr1: the full 0-100 % target SOC range, appended LAST (right after gac1): declares only the files it adds and its fingerprint; every earlier record is unchanged
+import _tsr1_scope as F1T  # noqa: E402
+E4 = sc.CHAIN.entry("tsr1")
+check("tsr1 is the LAST post-export entry, appended right after gac1, and the earlier entries keep their positions (acs1x is still followed by ovw3)",
+      ids1[-1] == "tsr1" and ids1[-2] == "gac1" and sc.CHAIN.prev_id("tsr1") == "gac1" and ids1.index("acs1x") == 23 and ids1[24] == "ovw3", str(ids1[-3:]))
+check("tsr1 declares NO reverter and NO checkpoint (chain-pinned or frozen), no reserved-token holder, no delta, op path, include, substitution, "
+      "firmware banned token or tag: like acs1, acs1c and acs1x, its exact record is its invertible transform, proved in [0t]; the package is still an "
+      "added file of acs0, neither chain-pinned nor frozen, and the earlier declarations and files (scope modules, transforms, pins) are unchanged",
+      not E4.reverts and not E4.checkpoints and not E4.frozen_reverts and not E4.frozen_checkpoints and not E4.banned_files
+      and not E4.deltas and not E4.op_paths_changed and not E4.includes_added and not E4.subst_added and not E4.subst_changed
+      and not E4.subst_removed and not E4.banned_fw_added and not E4.fbh_includers and not E4.tags_declared and not E4.tags_promoted
+      and PKG_REL not in sc.PINNED and PKG_REL not in _pex.FROZEN and PKG_REL in F0.ADDED_FILES and PKG_REL == F1T.PACKAGE_REL == TS.PACKAGE_REL
+      and E3.added_files == F1X.ADDED_FILES and E3.fingerprint == ACS1X_FINGERPRINT)
+check("tsr1 declares the files it adds (the tsr1 transform and its scope module), each exists, none is deny-listed, none is an acs1, acs1c or acs1x "
+      "file, and its scope module spells no reserved token",
+      E4.added_files == F1T.ADDED_FILES and all((ROOT / f).is_file() for f in E4.added_files) and not (E4.added_files & _pex.DENY)
+      and not (E4.added_files & (E1.added_files | E2.added_files | E3.added_files)) and "registry/tests/_tsr1_scope.py" in E4.added_files
+      and "home-assistant/prototypes/acs-stage1/tsr1_transform.py" in E4.added_files
+      and not any(t in Path(F1T.__file__).read_text(encoding="utf-8") for t in RES_TOKENS))
+check("tsr1's fingerprint is the pinned value, the sha256 of its record, linked to gac1's (its parent)",
+      E4.fingerprint == TSR1_FINGERPRINT == F1T.FINGERPRINT == _pex.fingerprint(E4)   # PEX: tsr1's own fingerprint
+      and _pex.record(E4)["parent"] == sc.CHAIN.entry("gac1").fingerprint)   # PEX: hash link to gac1
+check("the deployment manifest is unchanged by tsr1 (its checkpoint is its parent gac1's: same package path as source and destination)",
+      _pex.checkpoint(sc.HA_MANIFEST, "tsr1") == _pex.checkpoint(sc.HA_MANIFEST, "gac1"))   # PEX: no manifest edit by tsr1
+check("the tsr1 scope module's pins are the suite's and the transforms': the acs1x text (the base), the installed package and the 13 pairs; its base "
+      "commit is the gac1 state of dev/gentle-full-range",
+      F1T.STAGE1X_PACKAGE_SHA256 == S1X_SHA == XW.STAGE1X_SHA256 == TS.STAGE1X_BASE_SHA256 and F1T.STAGE1T_PACKAGE_SHA256 == S1T_SHA == TS.STAGE1T_SHA256
+      and F1T.TSR_PAIRS_SHA256 == TPAIRS_SHA == TS.TSR_PAIRS_SHA256 and F1T.BASE_COMMIT == "1f0e52b1" and F1T.TSR_PAIR_COUNT == len(TS.TSR_PAIRS) == 13)
 
 print("")
 dt = time.time() - T_START

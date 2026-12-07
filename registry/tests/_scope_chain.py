@@ -134,6 +134,7 @@ import _gcr1_scope as _gcr1  # noqa: E402
 import _gcl2_scope as _gcl2  # noqa: E402
 import _gcs1_scope as _gcs1  # noqa: E402
 import _gac1_scope as _gac1  # noqa: E402
+import _tsr1_scope as _tsr1  # noqa: E402
 import _lic0_scope as _lic0  # noqa: E402
 import _mtou1_scope as _mtou1  # noqa: E402
 import _ovw1_scope as _ovw1  # noqa: E402
@@ -1676,7 +1677,26 @@ GAC1 = Entry(
          "script, button, switch or inverter entity); adds no writer, no automation and no scheduler (the plan hand-over stays the only path to the dongle); ZERO firmware, registry data, "
          "deployment manifest, Intelligence or ecco_core change, ZERO Modbus operation; the card's rebuilt bundle (944 pairs) is declared; not installed, not live-proven",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1)
+# tsr1 (the complete 0 to 100 % target SOC range of the guarded TOU editor and the TOU Settings card; _tsr1_scope.py): made on the Gentle full-range branch (dev/gentle-full-range at 1f0e52b1, the gac1 state) after
+# gac1, the newest entry when it was built (its fingerprint is sealed after gac1's and is sealed again if another entry merges first). OWNER REQUIREMENT of 7 Dec 2026: the editor supports 0..100 % in 1 % steps on all six slots
+# (5 % is a default, never a minimum), so that 0 % can be read, displayed, staged, applied and restored; the slot's target SOC stays SEPARATE from ECCO's battery reserve, the inverter's shutdown SOC and the battery's own protections.
+# The floor (the greater of the shutdown SOC and the reserve) lived only in the editor package and in the card's model; the firmware numbers (0..100, step 1), the firmware apply gate (0 <= soc <= 100), the Manual Controls helpers,
+# the capability registry and the fallback profile's domain already allow 0..100 and are NOT changed. The package edit is a FOURTH invertible transform on the acs1x text (home-assistant/prototypes/acs-stage1/tsr1_transform.py, 13
+# pairs; unrender_tsr1(installed) is the acs1x text, sha256 pinned), proven both ways by the Stage 1 suite and used by the Stage 0 suite to reach its baseline; the acs1, acs1c and acs1x records are unchanged. NO reverter and NO
+# checkpoint (acs1's reasons: the package and the card sources are added files of acs0 and acu1, neither chain-pinned nor frozen); no frozen file, no reserved-token allowlist and no reserved id is edited; banned_files is empty.
+# Measured, not declared: ZERO firmware, registry data, deployment manifest, dashboard, Intelligence or ecco_core byte; the write surface is unchanged. OWNER STATUS: offline implementation; NOT installed, NOT live-proven.
+TSR1 = Entry(
+    id="tsr1", pr="TSR1", commit="unmerged",
+    added_files=_tsr1.ADDED_FILES,
+    # _pex.fingerprint(TSR1): hashes its parent gac1's fingerprint and every declaration above
+    fingerprint="1a874727afaa968be7e8af73180e44eeef438009b18738bd5bbc3b956b74008e",
+    note="the complete 0 to 100 % target SOC range of the guarded TOU editor and its card (offline, not installed, not live-proven; owner requirement of 7 Dec 2026): a target SOC edit is "
+         "allowed for any whole number 0..100 on all six slots (5 % is a default, not a minimum), the bound no longer reads the inverter shutdown SOC or the ECCO reserve (separate settings that "
+         "still apply elsewhere; the reserve helper stays unwritten), a fraction or false can never become an accepted 0, every other setting, gate, proof, press, readback and lock unchanged; recorded by a "
+         "fourth invertible transform on the acs1x text (13 pairs), the acs1, acs1c and acs1x records unchanged: ZERO firmware, registry data, deployment, dashboard, frozen-file or "
+         "reserved-token-allowlist change, unchanged write surface",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
