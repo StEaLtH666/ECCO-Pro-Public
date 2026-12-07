@@ -76,7 +76,7 @@ def check(name: str, condition: bool, detail: str = "") -> None:
 ds.Entity.current_option = lambda self: self.state
 
 FW_TEXT = FIRMWARE_PATH.read_text(encoding="utf-8")
-BASE_TEXT = mtou1.pre_mtou1_text(FW_TEXT)
+BASE_TEXT = chain.pre_mtou1_live(FW_TEXT)    # gcs1's stop-record extension of the same sites (FW11) is taken out first
 FW = ds.load_firmware_text(FW_TEXT)
 BASE_FW = ds.load_firmware_text(BASE_TEXT)
 SCRIPTS = {s["id"]: s for s in FW["script"]}

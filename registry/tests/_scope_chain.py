@@ -1642,12 +1642,12 @@ GCS1 = Entry(
     id="gcs1", pr="GCS1", commit="unmerged",
     reverts={FIRMWARE: _gcs1.pre_gcs1_firmware, CAPABILITIES: _gcs1.pre_gcs1_capabilities},
     checkpoints={FIRMWARE: _gcs1.NEW_FW_SHA, CAPABILITIES: _gcs1.NEW_CAP_SHA},
-    deltas={"scripts": 1, "globals": 23, "binary_sensors": 1, "text_sensors": 1, "commit_record": 4, "load_record_status": 1, "modbus_writes": 6, "modbus_reads": 2},
+    deltas={"scripts": 1, "globals": 23, "binary_sensors": 1, "text_sensors": 1, "commit_record": 5, "load_record_status": 1, "modbus_writes": 6, "modbus_reads": 2},
     op_paths_changed=frozenset({"gentle_charge_stop_source", "gentle_charge_force_restore", "gentle_charge_accept_current_state"}),
     added_files=_gcs1.ADDED_FILES,
     tags_declared=frozenset({"ecco_gentle_stop_v1"}),
     # _pex.fingerprint(GCS1): hashes its parent gcl2's fingerprint and every declaration above
-    fingerprint="e5ebb46e1f2385ddb494641a54c44a95c33ce99992de1af9a4c891c83a72cb89",
+    fingerprint="80891578ca5f0750c711a1a7e30e7f58b8a7f7abec292c553f095608d627fed9",
     note="Gentle charge Phase 3a: the full 5..185 A range in code (live minimum stays 120 A) and the genuine suspend of grid charging through the running TOU slot's source word (registers 274..279): "
          "one new script with six literal one-word writes, a durable stop record, measured verification and re-verification, restore order source-then-230 with a 90 s settle, boot adoption instead of an unmeasured undo, "
          "a standing owner alert for a stop owed under a lockout, no stop outside a lease; not installed",
@@ -1659,6 +1659,57 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 class ChainError(AssertionError):
     pass
+
+
+# ---- gcs1's stop-record extension of Manual TOU Phase 1's sites, for the suites that revert mtou1 on the LIVE text ------------------------------------------------------------
+# While a grid-charge source that Gentle Charge stopped is owed, the live source words read None (a temporary overlay like Free Power's / Dump's), so gcs1 (the Phase 3a review
+# follow-up FW11) adds a stop-record term to the seven Manual TOU Load gates, a matching refusal to their else bodies and the same owner to the 1 s staging invalidation tick.
+# _mtou1_scope.py (a pinned file: it is byte-identical to the public export) finds mtou1's own edits as contiguous line runs, so a text that still carries gcs1's extension
+# (the RELATIVE checks of the suites that revert mtou1 on the live text) is first stripped of it here: exactly once per site, or not at all. The chain-reverted text that every
+# ABSOLUTE pin hashes never carries it (gcs1's own reverter has already taken it out). The extension's proofs: test_gentle_charge_executor.py, test_write_surface_invariants.py.
+_GCS1_STOP_GATE = "id(gentle_stop_rec_state) == 0 &&"
+_GCS1_STOP_REFUSAL = "} else if (id(gentle_stop_rec_state) != 0) {"
+_GCS1_TICK_START = "bool fp_dump_owned ="
+_GCS1_TICK_LAST = 'ESP_LOGI("manual_config", "TOU ownership ended'
+
+
+def strip_gcs1_stop_record(text: str) -> str:
+    """`text` without gcs1's stop-record extension of the Manual TOU Load gates, the Load refusals and the invalidation tick; unchanged if it carries none."""
+    lines = text.split("\n")
+    starts = [i for i, l in enumerate(lines) if l.strip() == _GCS1_TICK_START]
+    if starts:
+        if len(starts) != 1:
+            raise ChainError(f"gcs1 invalidation tick found {len(starts)}x")
+        a = starts[0]
+        last = [i for i in range(a, len(lines)) if lines[i].strip().startswith(_GCS1_TICK_LAST)]
+        if len(last) < 1 or lines[last[0] + 1].strip() != "}":
+            raise ChainError("gcs1 invalidation tick end not found")
+        lines[a:last[0] + 2] = _mtou1.NEW_INTERVAL[_mtou1.NEW_INTERVAL.index("          bool owned ="):]
+    for bid in _mtou1.LOAD_BUTTONS:
+        bi = lines.index(f"    id: {bid}")
+        end = bi + 1
+        while end < len(lines) and not lines[end].startswith("  - platform:"):
+            end += 1
+        refusals = [i for i in range(bi, end) if lines[i].strip() == _GCS1_STOP_REFUSAL]
+        if refusals:
+            if len(refusals) != 1:
+                raise ChainError(f"{bid}: gcs1 refusal found {len(refusals)}x")
+            del lines[refusals[0]:refusals[0] + 2]
+            end -= 2
+        gates = [i for i in range(bi, end) if lines[i].strip() == _GCS1_STOP_GATE]
+        if gates:
+            if len(gates) != 1:
+                raise ChainError(f"{bid}: gcs1 gate found {len(gates)}x")
+            s = gates[0]
+            while s > bi and lines[s - 1].strip().startswith("//"):
+                s -= 1
+            del lines[s:gates[0] + 1]
+    return "\n".join(lines)
+
+
+def pre_mtou1_live(text: str) -> str:
+    """Manual TOU Phase 1's exact reverter on the LIVE firmware text (gcs1's stop-record extension of the same sites is taken out first)."""
+    return _mtou1.pre_mtou1_text(strip_gcs1_stop_record(text))
 
 
 def _posix_relative_exact(p: str) -> bool:
