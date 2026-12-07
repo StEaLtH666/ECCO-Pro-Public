@@ -611,6 +611,11 @@ for name in starters:
         "gentle_snapshot_valid" in by_name[name].body and "gentle_operation_in_progress" in by_name[name].body,
         f"{name} does not consult the Gentle obligation flags",
     )
+    check(
+        f"{name} also refuses while a grid-charge source that Gentle Charge stopped is owed (its stop record is not cleared)",
+        "gentle_stop_rec_state" in by_name[name].body,
+        f"{name} does not consult the Gentle stop record",
+    )
 start_body = str(next(p for p in paths if p.name == "gentle_charge_start").body)
 check(
     "a Gentle lease cannot start while a Free Power lease or obligation is owed (so a Free Power restore never meets a stop)",

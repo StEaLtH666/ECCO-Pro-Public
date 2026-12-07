@@ -1627,22 +1627,26 @@ GCL2 = Entry(
 # entry when it was built (its fingerprint is sealed after gcl2's and is sealed again if another entry merges first). It edits TWO chain-pinned files in exact (before, after) hunks (_gcs1_scope.EDITS and CAP_EDITS;
 # pre_gcs1_firmware reproduces the firmware as of gcl2 and pre_gcs1_capabilities the registry as of gcr1 byte for byte; gcl1, gha1, gcr1 and gcl2 are not edited: the chain looks back at them THROUGH this entry's reverters).
 # The firmware gains ONE new script, the stop writer `gentle_charge_stop_source`: six LITERAL one-word writes (registers 274..279, the TOU slots' grid-charge source words, 0 = none, 1 = grid) and two reads of 250..279,
-# taken only inside a Gentle lease (or to undo what a lease did), with a durable 8-byte stop record (tag ecco_gentle_stop_v1) committed before the write; plus 21 RAM globals, one text sensor (ecco_gentle_stop_state), the
+# taken only inside a Gentle lease (or to undo what a lease did), with a durable 8-byte stop record (tag ecco_gentle_stop_v1) committed before the write; plus 23 RAM globals, one text sensor (ecco_gentle_stop_state), one binary sensor (Gentle Charge Stop Needs Owner: the standing owner alert of a stop record owed under a lockout or unreadable at boot), the
 # 5 A minimum of the dongle number gentle_charge_min_current_a (the live minimum stays 120 A), the tick's integration (trickle trap, stop machine, dispatch), the restore ordering (source first, then register 230), the
 # START / Accept Current State gates and the boot load of the stop record. The decisions live in the header and its mirror (added files of gcl1). Register 230 is never written to 0. NOT INSTALLED, never armed by this
-# change; not for flashing without the owner's separate authorisation.
+# change; not for flashing without the owner's separate authorisation. Phase 3a review fixes (FW1..FW10, same unmerged entry, recomputed in place): the charge trackers are held at zero while a stop masks the charge, a suspension is
+# re-verified every tick, the restore settles 90 s after any write of the stop surface and never resumes inside a hold, a boot ADOPTS a stop record instead of undoing it, a stop owed under a lockout or unreadable at boot raises the standing
+# owner alert and Force Restore Original / Accept Current State release it first (so those two scripts, which start the stop writer, are changed op paths), an END during the writer's read abandons the stop, the writer leaves a
+# running Gentle operation's flags alone, no stop below 20 A or without a measured charge, and the other writers of the source words refuse while a stop is owed.
 GCS1 = Entry(
     id="gcs1", pr="GCS1", commit="unmerged",
     reverts={FIRMWARE: _gcs1.pre_gcs1_firmware, CAPABILITIES: _gcs1.pre_gcs1_capabilities},
     checkpoints={FIRMWARE: _gcs1.NEW_FW_SHA, CAPABILITIES: _gcs1.NEW_CAP_SHA},
-    deltas={"scripts": 1, "globals": 21, "text_sensors": 1, "commit_record": 4, "load_record_status": 1, "modbus_writes": 6, "modbus_reads": 2},
-    op_paths_changed=frozenset({"gentle_charge_stop_source"}),
+    deltas={"scripts": 1, "globals": 23, "binary_sensors": 1, "text_sensors": 1, "commit_record": 4, "load_record_status": 1, "modbus_writes": 6, "modbus_reads": 2},
+    op_paths_changed=frozenset({"gentle_charge_stop_source", "gentle_charge_force_restore", "gentle_charge_accept_current_state"}),
     added_files=_gcs1.ADDED_FILES,
     tags_declared=frozenset({"ecco_gentle_stop_v1"}),
     # _pex.fingerprint(GCS1): hashes its parent gcl2's fingerprint and every declaration above
-    fingerprint="cbfd4c830f494f54999ba9716842396873a4e23f9fe2734af93058b9b87650e4",
+    fingerprint="455933ab2c90354ca60eb6fb621fd09fdf8fa6d6639bf1be82a071f55f871e1f",
     note="Gentle charge Phase 3a: the full 5..185 A range in code (live minimum stays 120 A) and the genuine suspend of grid charging through the running TOU slot's source word (registers 274..279): "
-         "one new script with six literal one-word writes, a durable stop record, measured verification, restore order source-then-230, no stop outside a lease; not installed",
+         "one new script with six literal one-word writes, a durable stop record, measured verification and re-verification, restore order source-then-230 with a 90 s settle, boot adoption instead of an unmeasured undo, "
+         "a standing owner alert for a stop owed under a lockout, no stop outside a lease; not installed",
 )
 # gac1 (Gentle charge, automatic controller: the Auto / Manual selector, the adaptive kernel and the card's Gentle charging block; _gac1_scope.py): made on the automatic-controller branch
 # (base ef8b337) after gcr1 in the merge order of the release candidate, so its parent is gcr1 (sealed after gcs1 at the merge) and it is the newest entry when built (its fingerprint is sealed after gcr1's and is sealed again

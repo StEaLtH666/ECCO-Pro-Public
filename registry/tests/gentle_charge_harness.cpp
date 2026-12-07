@@ -406,7 +406,17 @@ bool run_line(const std::string &name, Args &x) {
   } else if (is(name, "restore_in_force")) {
     uint16_t a = x.U16();
     uint8_t st = x.U8();
-    std::printf("restore_in_force %u", (unsigned) restore_in_force_a(a, st));
+    uint32_t since = x.U32();
+    std::printf("restore_in_force %u", (unsigned) restore_in_force_a(a, st, since));
+  } else if (is(name, "stop_masks")) {
+    std::printf("stop_masks %d", stop_masks_charge(x.U8()) ? 1 : 0);
+  } else if (is(name, "stop_alert")) {
+    uint8_t rec = x.U8();
+    bool un = x.B(), lk = x.B();
+    std::printf("stop_alert %u", (unsigned) stop_owner_alert(rec, un, lk));
+  } else if (is(name, "stop_live")) {
+    bool ap = x.B(), sv = x.B(), mk = x.B(), cr = x.B(), op = x.B(), rr = x.B(), ho = x.B();
+    std::printf("stop_live %d", stop_lease_live(ap, sv, mk, cr, op, rr, ho) ? 1 : 0);
   } else if (is(name, "stop_text")) {
     std::printf("stop_text %s", stop_state_text(x.U8()));
   } else if (is(name, "hhmm")) {

@@ -13,13 +13,14 @@ WHAT gcs1 IS (owner directive of 6 Dec 2026; the decisions live in the pure core
      lowers it: initial 120, restored), the tick's trickle trap (charging over is never judged below 20 A and never while a stop is pending or in force) and the
      restore's import test, which assumes the charger OFF while a stop is pending or in force
   2  the genuine suspend: a NEW write surface, the running TOU slot's grid-charge SOURCE word (registers 274..279, six literal one-word writes, 0 = none, 1 = grid)
-     in ONE script `gentle_stop_source_write`, taken only inside a Gentle lease, only when the protective answer is at its floor and the import is still above the
+     in ONE script `gentle_charge_stop_source`, taken only inside a Gentle lease, only when the protective answer is at its floor and the import is still above the
      ceiling, only to the one slot the dongle identified itself from a fresh read, with a durable 8-byte STOP RECORD (tag ecco_gentle_stop_v1) committed BEFORE the
      write; verified by measurement (3 ticks within 90 s on two legs) or written back; restored first (source, then register 230) by every end; a stop never
      outlives the lease; boot loads the record and re-ticks or clears it; plus the globals, the one text sensor `ecco_gentle_stop_state` and the gates (START and
      Accept Current State refuse while a stop record is owed; no plan request while a stop is pending, in force or being resumed)
-  3  the capability record: the register-230-only claim of `gentle_charge_transaction` becomes register 230 plus the source words 274..279, with the floor
-     (5 A hard floor, 120 A live minimum) and the new write surface stated, and the shared_with lines the registry validator requires on the six words
+  3  the capability record text of `gentle_charge_transaction` (its modbus.registers list stays register 230 alone; the other claimants of the source words keep their own
+     records): the floor (5 A hard floor, 120 A live minimum), the trickle trap, the genuine suspend and the new write surface, the stop writer and the stop state
+     sensor in the component and entity lists
 
 Register 230 is NEVER written to 0 and nothing assumes that 0 stops the charger. NOT INSTALLED, never armed by this change; not for flashing without the
 owner's separate authorisation.
@@ -36,10 +37,10 @@ FIRMWARE_REL = "firmware/ecco_clock_dongle_stage3_4_free_power.yaml"
 CAPABILITIES_REL = "registry/inverter_capabilities.yaml"
 # sha256 (LF) of the firmware YAML before gcs1 (the chain checkpoint of gcl2: what pre_gcs1_firmware() must reproduce) and after it (the chain checkpoint).
 BASE_FW_SHA = "64c823a53beebd19721e04053ffd2294073e7714b6e795ee878024b48d495009"
-NEW_FW_SHA = "62d6aa924bac15422e82679a34df7bdb419cffd7fcb245c532de3dc9944f4e1a"
+NEW_FW_SHA = "bcb901200042af1f257c1ab692eba1f5ea4d6e111d77c5985069f6d3559d388e"
 # sha256 (LF) of the capability registry before gcs1 (the chain checkpoint of gcr1) and after it.
 BASE_CAP_SHA = "a492b728d6f8180061b3878864b4ab2314b378ed1a3b04c74bbaa6bc66b3342e"
-NEW_CAP_SHA = "9718e27288cc9eb87c84ae26bceab2ddd0e18fe9a75fc50b52e3759000f825b5"
+NEW_CAP_SHA = "0fb6999f3dc8026df5b5145fd72230bebc18c5d6d1892f25b0d8850b814ac09f"
 
 ADDED_FILES = frozenset({
     "registry/tests/_gcs1_scope.py",
@@ -64,7 +65,7 @@ class Edit:
     after: str
 
 
-# 22 exact (before, after) firmware pairs, in firmware order. Every `before` is unique in the base text and every `after` is unique in the new text.
+# 39 exact (before, after) firmware pairs, in firmware order. Every `before` is unique in the base text and every `after` is unique in the new text.
 EDITS = (
     Edit(1, 'base lines 1037-1042: }',
          _blk(r"""
@@ -83,8 +84,11 @@ EDITS = (
           }
 
           // Phase 3a: the durable STOP record (LOAD ONLY: boot writes nothing). A record that says a stop may be in force is never forgotten: the state starts as a
-          // pending stop (its age is unknown, so the first tick undoes it) and the stop writer re-ticks the exact slot, whatever the lease does. A record that cannot
-          // be loaded, or is not exactly what this firmware writes, blocks every new stop (never a guess about which slot to touch).
+          // pending stop of UNKNOWN age (age = never) and the first tick has the stop writer READ the slot's source word (action 5, adopt): a word still 0 is adopted as a
+          // SUSPENSION (nothing is written; the charge re-verification and the resume rules take over, the resume quiet period counts from the adoption), a word back at 1
+          // clears the record, any other word is left alone. A boot NEVER undoes a stop on its own (that would restart the charger unmeasured); every END path (the owner's
+          // END, slot end + 10 minutes, the lease timer) still re-ticks the source first and register 230 after it. A record that cannot be loaded, or is not exactly what
+          // this firmware writes, blocks every new stop (never a guess about which slot to touch) and raises the standing owner alert (FW9).
           {
             ecco_gentle::GentleStopData sr{};
             uint8_t sl = ecco_durable::load_record_status(
@@ -95,7 +99,7 @@ EDITS = (
                 id(gentle_stop_rec_state) = sr.state;
                 id(gentle_stop_slot) = sr.slot;
                 id(gentle_stop_state) = ecco_gentle::SS_PENDING;
-                ESP_LOGW("gentle_charge", "A stop record of the grid-charge source of slot %u was found at boot - it is re-ticked first", (unsigned) sr.slot);
+                ESP_LOGW("gentle_charge", "A stop record of the grid-charge source of slot %u was found at boot - the slot is read first (adopted if the stop is still in place)", (unsigned) sr.slot);
               }
             } else if (sl != ecco_durable::LOAD_ABSENT) {
               id(gentle_stop_blocked) = true;
@@ -204,6 +208,18 @@ EDITS = (
     type: uint8_t
     restore_value: no
     initial_value: '0'
+  # Phase 3a review fixes FW5 / FW9. gentle_stop_alert = the standing owner alert about the stop surface (an ecco_gentle::stop_owner_alert code, 0 = none; RAM only, raised
+  # by the 15 s tick before any lockout return). gentle_recover_after_stop = the one-shot request of Force Restore Original (1) / Accept Current State (2) to carry on once the
+  # stop writer THEY started has released the stop record (script.execute is asynchronous: the restore of register 230 follows from the writer's last step); cleared by that run.
+  # 1 = Force Restore Original carries on, 2 = Accept Current State carries on, 3 = the re-tick only (an unreadable lease record: deliberate recovery stays the owner's).
+  - id: gentle_stop_alert
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: gentle_recover_after_stop
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
   # Phase 2 step A3: the TOU staging auto-load after a boot (0 pending, 1 loaded, 2 gave up). RAM only: nothing loads staging at boot by itself.
   - id: tou_autoload_state
     type: uint8_t
@@ -227,8 +243,44 @@ EDITS = (
     step: 5
     unit_of_measurement: "A"
 """)),
-    Edit(4, 'base lines 7113-7118: # Phase 3a: the genuine suspend in ONE word: NONE / SUSPENDED / AT_MIN',
+    Edit(4, 'base lines 6856-6861: # Phase 3a review fixes FW5 / FW9: ON = a grid-charge source that Gent',
          _blk(r"""
+    lambda: |-
+      return id(gentle_snapshot_valid) && id(gentle_alert) == ecco_gentle::R_CT_BLIND;
+
+text_sensor:
+  - platform: template
+    name: "NTP Time"
+"""),
+         _blk(r"""
+    lambda: |-
+      return id(gentle_snapshot_valid) && id(gentle_alert) == ecco_gentle::R_CT_BLIND;
+
+  # Phase 3a review fixes FW5 / FW9: ON = a grid-charge source that Gentle Charge stopped needs the OWNER (the stop record is owed while the lease is locked out: press Force
+  # Restore Original; or the stop record could not be read at boot: check the slot Grid ticks on the inverter display). The words are in the Gentle Charge Alert text.
+  - platform: template
+    name: "Gentle Charge Stop Needs Owner"
+    id: gentle_charge_stop_owner_sensor
+    icon: "mdi:account-alert-outline"
+    lambda: |-
+      return id(gentle_stop_alert) != 0;
+
+text_sensor:
+  - platform: template
+    name: "NTP Time"
+""")),
+    Edit(5, 'base lines 7103-7118: uint8_t a = id(gentle_snapshot_valid) ? id(gentle_alert) : (uint8_t) 0',
+         _blk(r"""
+    entity_category: diagnostic
+    icon: "mdi:alert-outline"
+    lambda: |-
+      uint8_t a = id(gentle_snapshot_valid) ? id(gentle_alert) : (uint8_t) 0;
+      if (a == ecco_gentle::R_NONE) return std::string("none");
+      char b[200];
+      snprintf(b, sizeof(b), "%s - %s", ecco_gentle::reason_name(a),
+               a == ecco_gentle::R_IMPORT_AT_FLOOR ? "import above the ceiling at the floor current; register 230 cannot reduce it further" :
+               a == ecco_gentle::R_FORCED_CAP ? "import above the ceiling and the budget of forced decreases is spent" :
+               a == ecco_gentle::R_IMPORT_PROTECT_FAILED ? "a protective decrease failed or cannot be made safely; import may stay above the ceiling" :
                a == ecco_gentle::R_CT_BLIND ? "the grid CT has been stale for more than 90 s while the lease holds a value; import is not monitored" :
                "unknown condition");
       return std::string(b);
@@ -237,7 +289,19 @@ EDITS = (
   - platform: template
 """),
          _blk(r"""
+    entity_category: diagnostic
+    icon: "mdi:alert-outline"
+    lambda: |-
+      uint8_t a = id(gentle_stop_alert) != 0 ? id(gentle_stop_alert) : id(gentle_snapshot_valid) ? id(gentle_alert) : (uint8_t) 0;
+      if (a == ecco_gentle::R_NONE) return std::string("none");
+      char b[260];
+      snprintf(b, sizeof(b), "%s - %s", ecco_gentle::reason_name(a),
+               a == ecco_gentle::R_IMPORT_AT_FLOOR ? "import above the ceiling at the floor current; register 230 cannot reduce it further" :
+               a == ecco_gentle::R_FORCED_CAP ? "import above the ceiling and the budget of forced decreases is spent" :
+               a == ecco_gentle::R_IMPORT_PROTECT_FAILED ? "a protective decrease failed or cannot be made safely; import may stay above the ceiling" :
                a == ecco_gentle::R_CT_BLIND ? "the grid CT has been stale for more than 90 s while the lease holds a value; import is not monitored" :
+               a == ecco_gentle::R_STOP_OWED_LOCKED ? "a grid-charge source Gentle Charge stopped is still owed while the lease is locked out: arm the recovery arm and press Force Restore Original" :
+               a == ecco_gentle::R_STOP_RECORD_UNREADABLE ? "the stop record could not be read at boot: a stopped grid-charge source may remain; check the slot Grid ticks on the inverter display" :
                "unknown condition");
       return std::string(b);
 
@@ -260,7 +324,532 @@ EDITS = (
   # Phase 2 step A3: whether the TOU staging was loaded after this boot (read-only; the Apply guard is unchanged: it needs a Load first).
   - platform: template
 """)),
-    Edit(5, 'base lines 22170-22176: id(gentle_operator_needed) || id(gentle_marker_state) != ecco_durable:',
+    Edit(6, 'base lines 9582-9587: // Phase 3a (FW10): a grid-charge source that Gentle Charge stopped is',
+         _blk(r"""
+                !id(gentle_active_persisted) &&
+                !id(gentle_snapshot_valid) &&
+                !id(gentle_operation_in_progress) &&
+                id(configuration_online).state &&
+                id(ntp_synced) &&
+                id(ntp_time).now().is_valid() &&
+"""),
+         _blk(r"""
+                !id(gentle_active_persisted) &&
+                !id(gentle_snapshot_valid) &&
+                !id(gentle_operation_in_progress) &&
+                // Phase 3a (FW10): a grid-charge source that Gentle Charge stopped is owed (its record is not cleared): this writer of 274-279 waits for the re-tick (0 = STR_NONE; the generic simulators of these suites do not model the ecco_gentle namespace, so the literal is compared)
+                id(gentle_stop_rec_state) == 0 &&
+                id(configuration_online).state &&
+                id(ntp_synced) &&
+                id(ntp_time).now().is_valid() &&
+""")),
+    Edit(7, 'base lines 10662-10667: else if (id(gentle_stop_rec_state) != 0) id(free_power_status).publish',
+         _blk(r"""
+                else if (id(correction_in_progress)) id(free_power_status).publish_state("REJECTED - RTC correction currently active");
+                else if (id(reg244_snapshot_valid)) id(free_power_status).publish_state("REJECTED - Register 244 proof transaction awaiting restoration");
+                else if (id(dump_active_persisted) || id(dump_snapshot_valid)) id(free_power_status).publish_state("REJECTED - Dump to Grid override/recovery owns inverter settings");
+                else if (!id(configuration_online).state) id(free_power_status).publish_state("REJECTED - inverter configuration offline");
+                else if (!id(ntp_synced) || !id(ntp_time).now().is_valid()) id(free_power_status).publish_state("REJECTED - valid NTP time required for automatic end");
+                else if (!(id(ecco_battery_voltage).state >= 40.0f && id(ecco_battery_voltage).state <= 65.0f)) id(free_power_status).publish_state("REJECTED - plausible live battery voltage required for W-to-A conversion");
+"""),
+         _blk(r"""
+                else if (id(correction_in_progress)) id(free_power_status).publish_state("REJECTED - RTC correction currently active");
+                else if (id(reg244_snapshot_valid)) id(free_power_status).publish_state("REJECTED - Register 244 proof transaction awaiting restoration");
+                else if (id(dump_active_persisted) || id(dump_snapshot_valid)) id(free_power_status).publish_state("REJECTED - Dump to Grid override/recovery owns inverter settings");
+                else if (id(gentle_stop_rec_state) != 0) id(free_power_status).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
+                else if (!id(configuration_online).state) id(free_power_status).publish_state("REJECTED - inverter configuration offline");
+                else if (!id(ntp_synced) || !id(ntp_time).now().is_valid()) id(free_power_status).publish_state("REJECTED - valid NTP time required for automatic end");
+                else if (!(id(ecco_battery_voltage).state >= 40.0f && id(ecco_battery_voltage).state <= 65.0f)) id(free_power_status).publish_state("REJECTED - plausible live battery voltage required for W-to-A conversion");
+""")),
+    Edit(8, 'base lines 14459-14464: id(gentle_stop_rec_state) == 0 &&',
+         _blk(r"""
+                !id(gentle_snapshot_valid) &&
+                !id(gentle_operation_in_progress) &&
+                !id(gentle_recovery_metadata_corrupt) &&
+                valid_hhmm(start) &&
+                valid_hhmm(end) &&
+                start != end &&
+"""),
+         _blk(r"""
+                !id(gentle_snapshot_valid) &&
+                !id(gentle_operation_in_progress) &&
+                !id(gentle_recovery_metadata_corrupt) &&
+                id(gentle_stop_rec_state) == 0 &&
+                valid_hhmm(start) &&
+                valid_hhmm(end) &&
+                start != end &&
+""")),
+    Edit(9, 'base lines 14836-14861: if (id(gentle_stop_rec_state) != 0) {',
+         _blk(r"""
+                              ESP_LOGE("manual_config", "Slot 1 verification read got a non-standard reply (on_custom_response)");
+
+                  - delay: 900ms
+                  - if:
+                      condition:
+                        lambda: |-
+                          return !id(manual_write_in_progress);
+                      then:
+                        - script.execute:
+                            id: poll_inverter_configuration
+          else:
+            - lambda: |-
+                bool was_armed = id(manual_config_write_enable).state;
+                if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
+                    id(gentle_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Gentle Charge lease/recovery owns inverter register 230");
+                } else
+                if (id(free_power_active_persisted) || id(free_power_snapshot_valid) || id(free_power_operation_in_progress) ||
+                    id(dump_active_persisted) || id(dump_snapshot_valid) || id(dump_operation_in_progress) ||
+                    id(dump_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Free Power or Dump to Grid override/recovery owns TOU settings");
+                } else if (id(reg244_apply_in_progress)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction in progress");
+                } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
+                  id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
+                }
+"""),
+         _blk(r"""
+                              ESP_LOGE("manual_config", "Slot 1 verification read got a non-standard reply (on_custom_response)");
+
+                  - delay: 900ms
+                  - if:
+                      condition:
+                        lambda: |-
+                          return !id(manual_write_in_progress);
+                      then:
+                        - script.execute:
+                            id: poll_inverter_configuration
+          else:
+            - lambda: |-
+                bool was_armed = id(manual_config_write_enable).state;
+                if (id(gentle_stop_rec_state) != 0) {
+                  id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
+                } else
+                if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
+                    id(gentle_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Gentle Charge lease/recovery owns inverter register 230");
+                } else
+                if (id(free_power_active_persisted) || id(free_power_snapshot_valid) || id(free_power_operation_in_progress) ||
+                    id(dump_active_persisted) || id(dump_snapshot_valid) || id(dump_operation_in_progress) ||
+                    id(dump_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Free Power or Dump to Grid override/recovery owns TOU settings");
+                } else if (id(reg244_apply_in_progress)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction in progress");
+                } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
+                  id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
+                }
+""")),
+    Edit(10, 'base lines 14952-14961: id(gentle_stop_rec_state) == 0 &&',
+         _blk(r"""
+                     // gcl1 (Gentle Smart Charging): register 230 is owned by the Gentle lease or its restore.
+                     !id(gentle_active_persisted) &&
+                     !id(gentle_snapshot_valid) &&
+                     !id(gentle_operation_in_progress) &&
+                     !id(gentle_recovery_metadata_corrupt) &&
+                     valid_hhmm(start) && valid_hhmm(end) && start != end &&
+                     power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
+          then:
+            - lambda: |-
+                int start = (int) lroundf(id(manual_slot2_start_hhmm).state);
+"""),
+         _blk(r"""
+                     // gcl1 (Gentle Smart Charging): register 230 is owned by the Gentle lease or its restore.
+                     !id(gentle_active_persisted) &&
+                     !id(gentle_snapshot_valid) &&
+                     !id(gentle_operation_in_progress) &&
+                     !id(gentle_recovery_metadata_corrupt) &&
+                     id(gentle_stop_rec_state) == 0 &&
+                     valid_hhmm(start) && valid_hhmm(end) && start != end &&
+                     power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
+          then:
+            - lambda: |-
+                int start = (int) lroundf(id(manual_slot2_start_hhmm).state);
+""")),
+    Edit(11, 'base lines 15262-15285: if (id(gentle_stop_rec_state) != 0) {',
+         _blk(r"""
+                              ESP_LOGE("manual_config", "Slot 2 verification read got a non-standard reply (on_custom_response)");
+                  - delay: 900ms
+                  - if:
+                      condition:
+                        lambda: |-
+                          return !id(manual_write_in_progress);
+                      then:
+                        - script.execute:
+                            id: poll_inverter_configuration
+          else:
+            - lambda: |-
+                bool was_armed = id(manual_config_write_enable).state;
+                if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
+                    id(gentle_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Gentle Charge lease/recovery owns inverter register 230");
+                } else
+                if (id(free_power_active_persisted) || id(free_power_snapshot_valid) || id(free_power_operation_in_progress) ||
+                    id(dump_active_persisted) || id(dump_snapshot_valid) || id(dump_operation_in_progress) ||
+                    id(dump_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Free Power or Dump to Grid override/recovery owns TOU settings");
+                } else if (id(reg244_apply_in_progress)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction in progress");
+                } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
+                  id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
+"""),
+         _blk(r"""
+                              ESP_LOGE("manual_config", "Slot 2 verification read got a non-standard reply (on_custom_response)");
+                  - delay: 900ms
+                  - if:
+                      condition:
+                        lambda: |-
+                          return !id(manual_write_in_progress);
+                      then:
+                        - script.execute:
+                            id: poll_inverter_configuration
+          else:
+            - lambda: |-
+                bool was_armed = id(manual_config_write_enable).state;
+                if (id(gentle_stop_rec_state) != 0) {
+                  id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
+                } else
+                if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
+                    id(gentle_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Gentle Charge lease/recovery owns inverter register 230");
+                } else
+                if (id(free_power_active_persisted) || id(free_power_snapshot_valid) || id(free_power_operation_in_progress) ||
+                    id(dump_active_persisted) || id(dump_snapshot_valid) || id(dump_operation_in_progress) ||
+                    id(dump_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Free Power or Dump to Grid override/recovery owns TOU settings");
+                } else if (id(reg244_apply_in_progress)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction in progress");
+                } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
+                  id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
+""")),
+    Edit(12, 'base lines 15351-15360: id(gentle_stop_rec_state) == 0 &&',
+         _blk(r"""
+                     // gcl1 (Gentle Smart Charging): register 230 is owned by the Gentle lease or its restore.
+                     !id(gentle_active_persisted) &&
+                     !id(gentle_snapshot_valid) &&
+                     !id(gentle_operation_in_progress) &&
+                     !id(gentle_recovery_metadata_corrupt) &&
+                     valid_hhmm(start) && valid_hhmm(end) && start != end &&
+                     power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
+          then:
+            - lambda: |-
+                int start = (int) lroundf(id(manual_slot3_start_hhmm).state);
+"""),
+         _blk(r"""
+                     // gcl1 (Gentle Smart Charging): register 230 is owned by the Gentle lease or its restore.
+                     !id(gentle_active_persisted) &&
+                     !id(gentle_snapshot_valid) &&
+                     !id(gentle_operation_in_progress) &&
+                     !id(gentle_recovery_metadata_corrupt) &&
+                     id(gentle_stop_rec_state) == 0 &&
+                     valid_hhmm(start) && valid_hhmm(end) && start != end &&
+                     power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
+          then:
+            - lambda: |-
+                int start = (int) lroundf(id(manual_slot3_start_hhmm).state);
+""")),
+    Edit(13, 'base lines 15661-15684: if (id(gentle_stop_rec_state) != 0) {',
+         _blk(r"""
+                              ESP_LOGE("manual_config", "Slot 3 verification read got a non-standard reply (on_custom_response)");
+                  - delay: 900ms
+                  - if:
+                      condition:
+                        lambda: |-
+                          return !id(manual_write_in_progress);
+                      then:
+                        - script.execute:
+                            id: poll_inverter_configuration
+          else:
+            - lambda: |-
+                bool was_armed = id(manual_config_write_enable).state;
+                if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
+                    id(gentle_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Gentle Charge lease/recovery owns inverter register 230");
+                } else
+                if (id(free_power_active_persisted) || id(free_power_snapshot_valid) || id(free_power_operation_in_progress) ||
+                    id(dump_active_persisted) || id(dump_snapshot_valid) || id(dump_operation_in_progress) ||
+                    id(dump_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Free Power or Dump to Grid override/recovery owns TOU settings");
+                } else if (id(reg244_apply_in_progress)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction in progress");
+                } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
+                  id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
+"""),
+         _blk(r"""
+                              ESP_LOGE("manual_config", "Slot 3 verification read got a non-standard reply (on_custom_response)");
+                  - delay: 900ms
+                  - if:
+                      condition:
+                        lambda: |-
+                          return !id(manual_write_in_progress);
+                      then:
+                        - script.execute:
+                            id: poll_inverter_configuration
+          else:
+            - lambda: |-
+                bool was_armed = id(manual_config_write_enable).state;
+                if (id(gentle_stop_rec_state) != 0) {
+                  id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
+                } else
+                if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
+                    id(gentle_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Gentle Charge lease/recovery owns inverter register 230");
+                } else
+                if (id(free_power_active_persisted) || id(free_power_snapshot_valid) || id(free_power_operation_in_progress) ||
+                    id(dump_active_persisted) || id(dump_snapshot_valid) || id(dump_operation_in_progress) ||
+                    id(dump_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Free Power or Dump to Grid override/recovery owns TOU settings");
+                } else if (id(reg244_apply_in_progress)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction in progress");
+                } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
+                  id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
+""")),
+    Edit(14, 'base lines 15750-15759: id(gentle_stop_rec_state) == 0 &&',
+         _blk(r"""
+                     // gcl1 (Gentle Smart Charging): register 230 is owned by the Gentle lease or its restore.
+                     !id(gentle_active_persisted) &&
+                     !id(gentle_snapshot_valid) &&
+                     !id(gentle_operation_in_progress) &&
+                     !id(gentle_recovery_metadata_corrupt) &&
+                     valid_hhmm(start) && valid_hhmm(end) && start != end &&
+                     power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
+          then:
+            - lambda: |-
+                int start = (int) lroundf(id(manual_slot4_start_hhmm).state);
+"""),
+         _blk(r"""
+                     // gcl1 (Gentle Smart Charging): register 230 is owned by the Gentle lease or its restore.
+                     !id(gentle_active_persisted) &&
+                     !id(gentle_snapshot_valid) &&
+                     !id(gentle_operation_in_progress) &&
+                     !id(gentle_recovery_metadata_corrupt) &&
+                     id(gentle_stop_rec_state) == 0 &&
+                     valid_hhmm(start) && valid_hhmm(end) && start != end &&
+                     power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
+          then:
+            - lambda: |-
+                int start = (int) lroundf(id(manual_slot4_start_hhmm).state);
+""")),
+    Edit(15, 'base lines 16060-16083: if (id(gentle_stop_rec_state) != 0) {',
+         _blk(r"""
+                              ESP_LOGE("manual_config", "Slot 4 verification read got a non-standard reply (on_custom_response)");
+                  - delay: 900ms
+                  - if:
+                      condition:
+                        lambda: |-
+                          return !id(manual_write_in_progress);
+                      then:
+                        - script.execute:
+                            id: poll_inverter_configuration
+          else:
+            - lambda: |-
+                bool was_armed = id(manual_config_write_enable).state;
+                if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
+                    id(gentle_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Gentle Charge lease/recovery owns inverter register 230");
+                } else
+                if (id(free_power_active_persisted) || id(free_power_snapshot_valid) || id(free_power_operation_in_progress) ||
+                    id(dump_active_persisted) || id(dump_snapshot_valid) || id(dump_operation_in_progress) ||
+                    id(dump_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Free Power or Dump to Grid override/recovery owns TOU settings");
+                } else if (id(reg244_apply_in_progress)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction in progress");
+                } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
+                  id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
+"""),
+         _blk(r"""
+                              ESP_LOGE("manual_config", "Slot 4 verification read got a non-standard reply (on_custom_response)");
+                  - delay: 900ms
+                  - if:
+                      condition:
+                        lambda: |-
+                          return !id(manual_write_in_progress);
+                      then:
+                        - script.execute:
+                            id: poll_inverter_configuration
+          else:
+            - lambda: |-
+                bool was_armed = id(manual_config_write_enable).state;
+                if (id(gentle_stop_rec_state) != 0) {
+                  id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
+                } else
+                if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
+                    id(gentle_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Gentle Charge lease/recovery owns inverter register 230");
+                } else
+                if (id(free_power_active_persisted) || id(free_power_snapshot_valid) || id(free_power_operation_in_progress) ||
+                    id(dump_active_persisted) || id(dump_snapshot_valid) || id(dump_operation_in_progress) ||
+                    id(dump_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Free Power or Dump to Grid override/recovery owns TOU settings");
+                } else if (id(reg244_apply_in_progress)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction in progress");
+                } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
+                  id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
+""")),
+    Edit(16, 'base lines 16149-16158: id(gentle_stop_rec_state) == 0 &&',
+         _blk(r"""
+                     // gcl1 (Gentle Smart Charging): register 230 is owned by the Gentle lease or its restore.
+                     !id(gentle_active_persisted) &&
+                     !id(gentle_snapshot_valid) &&
+                     !id(gentle_operation_in_progress) &&
+                     !id(gentle_recovery_metadata_corrupt) &&
+                     valid_hhmm(start) && valid_hhmm(end) && start != end &&
+                     power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
+          then:
+            - lambda: |-
+                int start = (int) lroundf(id(manual_slot5_start_hhmm).state);
+"""),
+         _blk(r"""
+                     // gcl1 (Gentle Smart Charging): register 230 is owned by the Gentle lease or its restore.
+                     !id(gentle_active_persisted) &&
+                     !id(gentle_snapshot_valid) &&
+                     !id(gentle_operation_in_progress) &&
+                     !id(gentle_recovery_metadata_corrupt) &&
+                     id(gentle_stop_rec_state) == 0 &&
+                     valid_hhmm(start) && valid_hhmm(end) && start != end &&
+                     power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
+          then:
+            - lambda: |-
+                int start = (int) lroundf(id(manual_slot5_start_hhmm).state);
+""")),
+    Edit(17, 'base lines 16459-16482: if (id(gentle_stop_rec_state) != 0) {',
+         _blk(r"""
+                              ESP_LOGE("manual_config", "Slot 5 verification read got a non-standard reply (on_custom_response)");
+                  - delay: 900ms
+                  - if:
+                      condition:
+                        lambda: |-
+                          return !id(manual_write_in_progress);
+                      then:
+                        - script.execute:
+                            id: poll_inverter_configuration
+          else:
+            - lambda: |-
+                bool was_armed = id(manual_config_write_enable).state;
+                if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
+                    id(gentle_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Gentle Charge lease/recovery owns inverter register 230");
+                } else
+                if (id(free_power_active_persisted) || id(free_power_snapshot_valid) || id(free_power_operation_in_progress) ||
+                    id(dump_active_persisted) || id(dump_snapshot_valid) || id(dump_operation_in_progress) ||
+                    id(dump_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Free Power or Dump to Grid override/recovery owns TOU settings");
+                } else if (id(reg244_apply_in_progress)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction in progress");
+                } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
+                  id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
+"""),
+         _blk(r"""
+                              ESP_LOGE("manual_config", "Slot 5 verification read got a non-standard reply (on_custom_response)");
+                  - delay: 900ms
+                  - if:
+                      condition:
+                        lambda: |-
+                          return !id(manual_write_in_progress);
+                      then:
+                        - script.execute:
+                            id: poll_inverter_configuration
+          else:
+            - lambda: |-
+                bool was_armed = id(manual_config_write_enable).state;
+                if (id(gentle_stop_rec_state) != 0) {
+                  id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
+                } else
+                if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
+                    id(gentle_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Gentle Charge lease/recovery owns inverter register 230");
+                } else
+                if (id(free_power_active_persisted) || id(free_power_snapshot_valid) || id(free_power_operation_in_progress) ||
+                    id(dump_active_persisted) || id(dump_snapshot_valid) || id(dump_operation_in_progress) ||
+                    id(dump_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Free Power or Dump to Grid override/recovery owns TOU settings");
+                } else if (id(reg244_apply_in_progress)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction in progress");
+                } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
+                  id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
+""")),
+    Edit(18, 'base lines 16548-16557: id(gentle_stop_rec_state) == 0 &&',
+         _blk(r"""
+                     // gcl1 (Gentle Smart Charging): register 230 is owned by the Gentle lease or its restore.
+                     !id(gentle_active_persisted) &&
+                     !id(gentle_snapshot_valid) &&
+                     !id(gentle_operation_in_progress) &&
+                     !id(gentle_recovery_metadata_corrupt) &&
+                     valid_hhmm(start) && valid_hhmm(end) && start != end &&
+                     power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
+          then:
+            - lambda: |-
+                int start = (int) lroundf(id(manual_slot6_start_hhmm).state);
+"""),
+         _blk(r"""
+                     // gcl1 (Gentle Smart Charging): register 230 is owned by the Gentle lease or its restore.
+                     !id(gentle_active_persisted) &&
+                     !id(gentle_snapshot_valid) &&
+                     !id(gentle_operation_in_progress) &&
+                     !id(gentle_recovery_metadata_corrupt) &&
+                     id(gentle_stop_rec_state) == 0 &&
+                     valid_hhmm(start) && valid_hhmm(end) && start != end &&
+                     power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode;
+          then:
+            - lambda: |-
+                int start = (int) lroundf(id(manual_slot6_start_hhmm).state);
+""")),
+    Edit(19, 'base lines 16885-16908: if (id(gentle_stop_rec_state) != 0) {',
+         _blk(r"""
+                              ESP_LOGE("manual_config", "Slot 6 verification read got a non-standard reply (on_custom_response)");
+                  - delay: 900ms
+                  - if:
+                      condition:
+                        lambda: |-
+                          return !id(manual_write_in_progress);
+                      then:
+                        - script.execute:
+                            id: poll_inverter_configuration
+          else:
+            - lambda: |-
+                bool was_armed = id(manual_config_write_enable).state;
+                if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
+                    id(gentle_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Gentle Charge lease/recovery owns inverter register 230");
+                } else
+                if (id(free_power_active_persisted) || id(free_power_snapshot_valid) || id(free_power_operation_in_progress) ||
+                    id(dump_active_persisted) || id(dump_snapshot_valid) || id(dump_operation_in_progress) ||
+                    id(dump_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Free Power or Dump to Grid override/recovery owns TOU settings");
+                } else if (id(reg244_apply_in_progress)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction in progress");
+                } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
+                  id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
+"""),
+         _blk(r"""
+                              ESP_LOGE("manual_config", "Slot 6 verification read got a non-standard reply (on_custom_response)");
+                  - delay: 900ms
+                  - if:
+                      condition:
+                        lambda: |-
+                          return !id(manual_write_in_progress);
+                      then:
+                        - script.execute:
+                            id: poll_inverter_configuration
+          else:
+            - lambda: |-
+                bool was_armed = id(manual_config_write_enable).state;
+                if (id(gentle_stop_rec_state) != 0) {
+                  id(manual_config_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
+                } else
+                if (id(gentle_active_persisted) || id(gentle_snapshot_valid) || id(gentle_operation_in_progress) ||
+                    id(gentle_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Gentle Charge lease/recovery owns inverter register 230");
+                } else
+                if (id(free_power_active_persisted) || id(free_power_snapshot_valid) || id(free_power_operation_in_progress) ||
+                    id(dump_active_persisted) || id(dump_snapshot_valid) || id(dump_operation_in_progress) ||
+                    id(dump_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Free Power or Dump to Grid override/recovery owns TOU settings");
+                } else if (id(reg244_apply_in_progress)) {
+                  id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction in progress");
+                } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
+                  id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
+""")),
+    Edit(20, 'base lines 22170-22176: id(gentle_operator_needed) || id(gentle_marker_state) != ecco_durable:',
          _blk(r"""
                     id(reg244_snapshot_valid) || id(reg244_apply_in_progress) || id(reg244_recovery_metadata_corrupt) ||
                     id(correction_in_progress);
@@ -280,7 +869,7 @@ EDITS = (
                 s.telemetry_fresh = tele;
                 s.grid_connected = id(ecco_grid_connected).has_state() && id(ecco_grid_connected).state;
 """)),
-    Edit(6, 'base lines 22676-22681: id(gentle_stop_op_req) = 0;',
+    Edit(21, 'base lines 22676-22681: id(gentle_stop_op_req) = 0;',
          _blk(r"""
     then:
       - lambda: |-
@@ -294,11 +883,27 @@ EDITS = (
       - lambda: |-
           id(gentle_tick_action) = 0;
           id(gentle_stop_op_req) = 0;
+          // FW5 / FW9: the standing owner alert about the stop surface, judged FIRST (before any lockout return and with or without a lease). A stop record owed while the
+          // lease is locked out (an unreadable lease record, an operator decision outstanding) is NEVER re-ticked from here (that would be an increase nothing has measured):
+          // the owner releases it with Force Restore Original / Accept Current State. An unreadable stop record at boot leaves a stopped word nobody can vouch for.
+          {
+            uint8_t sa = ecco_gentle::stop_owner_alert(id(gentle_stop_rec_state), id(gentle_stop_blocked),
+                                                       id(gentle_snapshot_valid) && (id(gentle_recovery_metadata_corrupt) || id(gentle_operator_needed)));
+            if (sa != id(gentle_stop_alert)) {
+              id(gentle_stop_alert) = sa;
+              if (sa == ecco_gentle::R_STOP_OWED_LOCKED) {
+                id(gentle_charge_note).execute((int) sa, std::string("a stopped grid-charge source is still owed and the lease is locked out; Force Restore Original re-ticks it"));
+              } else if (sa == ecco_gentle::R_STOP_RECORD_UNREADABLE) {
+                id(gentle_charge_status).publish_state(ecco_gentle::kStatusStopUnreadable);
+                id(gentle_charge_note).execute((int) sa, std::string("the stop record could not be read at boot; check the slot Grid ticks on the inverter display"));
+              }
+            }
+          }
           if (!id(gentle_snapshot_valid)) {
             // nothing owed: the trackers rest
             id(gentle_ct0_ms) = 0;
 """)),
-    Edit(7, 'base lines 22686-22691: // Phase 3a: a stop never outlives the lease. With no lease the stop t',
+    Edit(22, 'base lines 22686-22694: return;',
          _blk(r"""
             id(gentle_alert) = 0;
             id(gentle_protect_fail_count) = 0;
@@ -306,6 +911,9 @@ EDITS = (
             return;
           }
           uint32_t ms = millis();
+          bool tt = id(ntp_synced) && id(ntp_time).now().is_valid();
+          uint32_t now_ep = tt ? (uint32_t) id(ntp_time).now().timestamp : 0u;
+          // 30 s mean of the grid CT: the last two samples, one per tick (15 s apart); both must be recent, else the mean is unavailable.
 """),
          _blk(r"""
             id(gentle_alert) = 0;
@@ -324,8 +932,13 @@ EDITS = (
             return;
           }
           uint32_t ms = millis();
+          // seconds since the last write of the stop surface (a stop, an undo, a resume, a refusal stamp, an adoption); never = none
+          uint32_t stop_age_s = id(gentle_stop_write_ms) == 0 ? ecco_gentle::kNever : (uint32_t) (ms - id(gentle_stop_write_ms)) / 1000u;
+          bool tt = id(ntp_synced) && id(ntp_time).now().is_valid();
+          uint32_t now_ep = tt ? (uint32_t) id(ntp_time).now().timestamp : 0u;
+          // 30 s mean of the grid CT: the last two samples, one per tick (15 s apart); both must be recent, else the mean is unavailable.
 """)),
-    Edit(8, 'base lines 22711-22716: uint16_t in_force = std::min(id(gentle_v_a), id(gentle_p_a));',
+    Edit(23, 'base lines 22711-22718: // charging over = MEASURED: the battery was seen charging and its cha',
          _blk(r"""
                         id(ecco_grid_external_current_l2).has_state() && !std::isnan(id(ecco_grid_external_current_l2).state);
           int32_t cur_ca = cur_ok ? (int32_t) lroundf(std::max(id(ecco_grid_external_current_l1).state, id(ecco_grid_external_current_l2).state) * 100.0f) : 0;
@@ -333,6 +946,8 @@ EDITS = (
           // charging over = MEASURED: the battery was seen charging and its charge power has stayed under 300 W for 3 ticks
           if (ecco_gentle::fresh(ms, id(dump_bp_last_ms), ecco_gentle::kTelemetryMaxAgeMs) && id(ecco_battery_power).has_state() &&
               !std::isnan(id(ecco_battery_power).state)) {
+            if (-id(ecco_battery_power).state >= 300.0f) {
+              id(gentle_seen_charging) = true;
 """),
          _blk(r"""
                         id(ecco_grid_external_current_l2).has_state() && !std::isnan(id(ecco_grid_external_current_l2).state);
@@ -340,11 +955,18 @@ EDITS = (
           int32_t latest_w = ct_fresh ? ecco_gentle::import_latest_w((int32_t) lroundf(id(gentle_ct0)), cur_ok, cur_ca) : 0;
           uint16_t in_force = std::min(id(gentle_v_a), id(gentle_p_a));
           if (id(gentle_q_a) != 0) in_force = std::min(in_force, id(gentle_q_a));
-          // charging over = MEASURED: the battery was seen charging and its charge power has stayed under 300 W for 3 ticks
-          if (ecco_gentle::fresh(ms, id(dump_bp_last_ms), ecco_gentle::kTelemetryMaxAgeMs) && id(ecco_battery_power).has_state() &&
+          // charging over = MEASURED: the battery was seen charging and its charge power has stayed under 300 W for 3 ticks. FW1: while a stop is pending, in force or being
+          // resumed the trackers are held at ZERO (the charge is low because the DONGLE made it so), so a stop that ends (unverified, undone, resumed, restored) leaves no
+          // stale "charge seen + low frames" behind: charging over then needs a NEW observed charge of 300 W and three low frames after it
+          if (ecco_gentle::stop_masks_charge(id(gentle_stop_state))) {
+            id(gentle_seen_charging) = false;
+            id(gentle_low_frames) = 0;
+          } else if (ecco_gentle::fresh(ms, id(dump_bp_last_ms), ecco_gentle::kTelemetryMaxAgeMs) && id(ecco_battery_power).has_state() &&
               !std::isnan(id(ecco_battery_power).state)) {
+            if (-id(ecco_battery_power).state >= 300.0f) {
+              id(gentle_seen_charging) = true;
 """)),
-    Edit(9, 'base lines 22722-22729: bool charging_over = id(gentle_seen_charging) && id(gentle_low_frames)',
+    Edit(24, 'base lines 22722-22729: bool charging_over = id(gentle_seen_charging) && id(gentle_low_frames)',
          _blk(r"""
             }
           }
@@ -367,7 +989,30 @@ EDITS = (
                         id(ecco_battery_soc).has_state() && !std::isnan(id(ecco_battery_soc).state);
           bool tele_ok = soc_ok && ecco_gentle::fresh(ms, id(dump_grid_last_update_ms), ecco_gentle::kTelemetryMaxAgeMs) &&
 """)),
-    Edit(10, 'base lines 22742-22749: uint16_t in_force = std::min(id(gentle_v_a), id(gentle_p_a));',
+    Edit(25, 'base lines 22732-22738: if (id(gentle_recovery_metadata_corrupt) || id(gentle_operator_needed)',
+         _blk(r"""
+          bool jump = soc_ok && id(gentle_prev_soc) != 255 && ecco_gentle::soc_jump(id(gentle_prev_soc), soc);
+          if (soc_ok) id(gentle_prev_soc) = soc;
+          // An operator lockout, an unreadable record or a transaction in flight: no decision this tick.
+          if (id(gentle_recovery_metadata_corrupt) || id(gentle_operator_needed)) return;
+          if (id(gentle_operation_in_progress) || id(manual_write_in_progress) || id(correction_in_progress)) return;
+          if (id(gentle_marker_state) == ecco_durable::MARKER_RESTORE_VERIFIED_PENDING_CLEAR) {
+            id(gentle_tick_action) = 4;
+"""),
+         _blk(r"""
+          bool jump = soc_ok && id(gentle_prev_soc) != 255 && ecco_gentle::soc_jump(id(gentle_prev_soc), soc);
+          if (soc_ok) id(gentle_prev_soc) = soc;
+          // An operator lockout, an unreadable record or a transaction in flight: no decision this tick.
+          if (id(gentle_recovery_metadata_corrupt) || id(gentle_operator_needed)) {
+            // FW5: a stop record owed under a lockout is not re-ticked here; the status keeps telling the owner what to press
+            if (id(gentle_stop_alert) == ecco_gentle::R_STOP_OWED_LOCKED) id(gentle_charge_status).publish_state(ecco_gentle::kStatusStopOwedLocked);
+            return;
+          }
+          if (id(gentle_operation_in_progress) || id(manual_write_in_progress) || id(correction_in_progress)) return;
+          if (id(gentle_marker_state) == ecco_durable::MARKER_RESTORE_VERIFIED_PENDING_CLEAR) {
+            id(gentle_tick_action) = 4;
+""")),
+    Edit(26, 'base lines 22742-22749: uint16_t in_force = std::min(id(gentle_v_a), id(gentle_p_a));',
          _blk(r"""
           uint8_t state = id(gentle_restore_requested) ? ecco_gentle::LS_RESTORING
                           : id(gentle_holding) ? ecco_gentle::LS_HOLDING
@@ -386,7 +1031,7 @@ EDITS = (
           t.state = state;
           // an end already requested (RESTORING): owner_end = its durable cause is the owner's END (kept in last_reason, loaded at boot); the owner's END is
 """)),
-    Edit(11, 'base lines 22765-22771: t.in_force_a = in_force;',
+    Edit(27, 'base lines 22765-22771: t.in_force_a = in_force;',
          _blk(r"""
           t.grid_latest_w = latest_w;
           t.ceiling_w = id(gentle_import_ceiling_w);
@@ -400,13 +1045,14 @@ EDITS = (
           t.grid_latest_w = latest_w;
           t.ceiling_w = id(gentle_import_ceiling_w);
           t.orig_a = id(gentle_orig_a);
-          // the restore's import test assumes the charger OFF while a stop is pending or in force (the source is re-ticked first, then register 230)
-          t.in_force_a = ecco_gentle::restore_in_force_a(in_force, id(gentle_stop_state));
+          // the restore's import test assumes the charger OFF while a stop is pending, in force or being resumed AND for 90 s after any write of the stop surface (a
+          // re-ticked charger has not ramped yet and the 30 s mean does not show it): the source is re-ticked first, then register 230 (FW3)
+          t.in_force_a = ecco_gentle::restore_in_force_a(in_force, id(gentle_stop_state), stop_age_s);
           t.bound_s = ecco_gentle::lease_bound_s(id(gentle_start_epoch), id(gentle_end_epoch));
           ecco_gentle::TickOut out = ecco_gentle::tick_decide(t);
           // A2 - the protective answer to an import above the ceiling, and the standing conditions. Judged EVERY tick in every state that holds a value
 """)),
-    Edit(12, 'base lines 22776-22781: bool stop_breach = false;',
+    Edit(28, 'base lines 22776-22781: bool stop_breach = false;',
          _blk(r"""
           // act, the reason is raised as a standing condition (gentle_alert) instead of staying silent.
           uint8_t alert = ecco_gentle::R_NONE;
@@ -424,7 +1070,7 @@ EDITS = (
             if (!ct_fresh) {
               // blind monitor: the CT is older than 90 s while the lease owns a value. Never an increase (the restore stays held: its import test fails
 """)),
-    Edit(13, 'base lines 22790-22795: // Phase 3a: the protective answer is at the floor (or its forced budg',
+    Edit(29, 'base lines 22790-22795: // Phase 3a: the protective answer is at the floor (or its forced budg',
          _blk(r"""
                                                                        id(gentle_forced_writes), since_write_s, id(gentle_last_drop_w));
               bool breach = st.request_a != 0 || st.reason == ecco_gentle::R_IMPORT_AT_FLOOR || st.reason == ecco_gentle::R_FORCED_CAP;
@@ -443,7 +1089,7 @@ EDITS = (
               // the ownership read then finds V or P, never a foreign value. Bounded; then the common end path takes over. Only while the apply can ACCEPT
               // it: with the forced budget spent (R_FORCED_CAP), a value below the protective floor, or the LAST permitted forced decrease with an unfinished value
 """)),
-    Edit(14, 'base lines 22826-22831: }',
+    Edit(30, 'base lines 22826-22831: }',
          _blk(r"""
               snprintf(am, sizeof(am), "import is above the %u W ceiling at the floor current: nothing more can be reduced through register 230; holding %u A", (unsigned) id(gentle_import_ceiling_w), (unsigned) in_force);
             }
@@ -475,7 +1121,7 @@ EDITS = (
             si.cycles = id(gentle_stop_cycles);
             si.breach_ticks = id(gentle_stop_breach_ticks);
             si.ok_ticks = id(gentle_stop_ok_ticks);
-            si.age_s = id(gentle_stop_write_ms) == 0 ? ecco_gentle::kNever : (uint32_t) (ms - id(gentle_stop_write_ms)) / 1000u;
+            si.age_s = stop_age_s;
             si.charge_w = bp_ok ? (int32_t) lroundf(-id(ecco_battery_power).state) : 0;
             si.import_w = ct_ok ? std::max(mean_w, latest_w) : 0;
             si.pre_import_w = id(gentle_stop_pre_import_w);
@@ -498,7 +1144,9 @@ EDITS = (
                 id(gentle_stop_pre_import_w) = si.import_w;
                 id(gentle_stop_pre_a) = in_force;
               } else if (so.action == ecco_gentle::SA_UNDO) {
-                id(gentle_charge_note).execute((int) ecco_gentle::R_STOP_NOT_VERIFIED, std::string("the stop could not be verified within 90 s (the charge is not measured off on both legs); the grid source is written back"));
+                id(gentle_charge_note).execute((int) ecco_gentle::R_STOP_NOT_VERIFIED, si.state == ecco_gentle::SS_SUSPENDED
+                    ? std::string("the battery charges above 300 W on 3 ticks although the stop is in force (another slot, a re-tick or a lost resume); the grid source is checked and written back")
+                    : std::string("the stop could not be verified within 90 s (the charge is not measured off on both legs); the grid source is written back"));
               }
               id(gentle_stop_op_req) = so.action;
             }
@@ -506,7 +1154,7 @@ EDITS = (
           if (out.action == ecco_gentle::A_RESTORE) {
             if (state == ecco_gentle::LS_RESTORING) {
 """)),
-    Edit(15, 'base lines 22872-22878: if (id(gentle_plan_request) != 0 && id(gentle_plan_seq) > id(gentle_pl',
+    Edit(31, 'base lines 22872-22878: if (id(gentle_plan_request) != 0 && id(gentle_plan_seq) > id(gentle_pl',
          _blk(r"""
             id(gentle_tick_src) = ecco_gentle::SRC_IMPORT;
             return;
@@ -526,7 +1174,7 @@ EDITS = (
             id(gentle_tick_req) = id(gentle_plan_request);
             id(gentle_tick_src) = ecco_gentle::SRC_PLAN;
 """)),
-    Edit(16, 'base lines 22902-22907: - if:',
+    Edit(32, 'base lines 22902-22907: - if:',
          _blk(r"""
             lambda: 'return id(gentle_tick_action) == 4;'
           then:
@@ -557,7 +1205,7 @@ EDITS = (
   - id: gentle_charge_request_end
     mode: single
 """)),
-    Edit(17, 'base lines 22952-22957: # Phase 3a: a grid-charge source the dongle stopped is re-ticked FIRST',
+    Edit(33, 'base lines 22952-22957: # Phase 3a: a grid-charge source the dongle stopped is re-ticked FIRST',
          _blk(r"""
       - lambda: |-
           id(gentle_force_this_call) = id(gentle_force_bypass);
@@ -582,7 +1230,7 @@ EDITS = (
           condition:
             lambda: |-
 """)),
-    Edit(18, 'base lines 22959-22964: id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&',
+    Edit(34, 'base lines 22959-22964: id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&',
          _blk(r"""
                      id(gentle_marker_state) == ecco_durable::MARKER_RESTORE_REQUIRED &&
                      !id(gentle_recovery_metadata_corrupt) &&
@@ -600,7 +1248,7 @@ EDITS = (
                      !id(manual_write_in_progress) &&
                      !id(correction_in_progress) &&
 """)),
-    Edit(19, 'base lines 23218-23223: } else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {',
+    Edit(35, 'base lines 23218-23223: } else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {',
          _blk(r"""
                   id(gentle_charge_status).publish_state("RESTORE VERIFIED - durable clear pending; will retry automatically");
                 } else if (id(gentle_operator_needed) && !id(gentle_force_this_call)) {
@@ -619,16 +1267,17 @@ EDITS = (
                   id(gentle_charge_status).publish_state("END DEFERRED - another inverter write is active; the watchdog will retry");
                 } else if (id(correction_in_progress)) {
 """)),
-    Edit(20, 'base lines 23229-23234: # ====================================================================',
+    Edit(36, 'base lines 23228-23233: }',
          _blk(r"""
+                  id(gentle_charge_status).publish_state("END IGNORED - no saved Gentle Charge snapshot");
                 } else {
                   id(gentle_charge_status).publish_state("END DEFERRED - previous restore attempt failed; waiting out the retry backoff; the watchdog will retry automatically");
                 }
 
   # Clear-only completion of an already-verified restore (Phase D). ZERO Modbus I/O, one synchronous lambda.
-  - id: gentle_charge_clear_verified_marker
 """),
          _blk(r"""
+                  id(gentle_charge_status).publish_state("END IGNORED - no saved Gentle Charge snapshot");
                 } else {
                   id(gentle_charge_status).publish_state("END DEFERRED - previous restore attempt failed; waiting out the retry backoff; the watchdog will retry automatically");
                 }
@@ -651,32 +1300,37 @@ EDITS = (
       - lambda: |-
           id(gentle_stop_run) = false;
           id(gentle_stop_go) = false;
-          id(gentle_write_failed) = false;
-          id(gentle_op_terminal) = false;
-          id(gentle_read_ok) = false;
           id(gentle_stop_route) = ecco_gentle::SB_NONE;
           id(gentle_stop_pick_status) = ecco_gentle::SP_NO_READ;
           id(gentle_stop_pick_slot) = 0;
           id(gentle_stop_live) = 0xFFFF;
           // A stop or its undo / resume is taken only inside a healthy Gentle lease (ACTIVE or HOLDING); a restore of an owed record needs no lease (it is the safe direction).
-          bool lease_live = id(gentle_active_persisted) && id(gentle_snapshot_valid) && id(gentle_marker_state) == ecco_durable::MARKER_RESTORE_REQUIRED &&
-                            !id(gentle_recovery_metadata_corrupt) && !id(gentle_operator_needed) && (!id(gentle_restore_requested) || id(gentle_holding));
+          bool lease_live = ecco_gentle::stop_lease_live(id(gentle_active_persisted), id(gentle_snapshot_valid), id(gentle_marker_state) == ecco_durable::MARKER_RESTORE_REQUIRED,
+                                                         id(gentle_recovery_metadata_corrupt), id(gentle_operator_needed), id(gentle_restore_requested), id(gentle_holding));
           bool owed = id(gentle_stop_rec_state) != ecco_gentle::STR_NONE;
           bool want = op == (int) ecco_gentle::SA_STOP
                           ? (lease_live && !owed && !id(gentle_stop_blocked) && id(gentle_stop_cycles) < ecco_gentle::kMaxStopCycles &&
                              (id(gentle_stop_state) == ecco_gentle::SS_NONE || id(gentle_stop_state) == ecco_gentle::SS_AT_MINIMUM))
                       : op == (int) ecco_gentle::SA_RESTORE ? owed
                       : (op == (int) ecco_gentle::SA_UNDO || op == (int) ecco_gentle::SA_RESUME) ? (lease_live && owed)
+                      : op == (int) ecco_gentle::SA_ADOPT ? (lease_live && owed && id(gentle_stop_state) == ecco_gentle::SS_PENDING)
                       : false;
-          // every writer's ownership flag must be clear (Free Power, Dump to Grid, the TOU editor / register 244 apply, the RTC correction, another Gentle operation)
-          bool bus = !id(gentle_operation_in_progress) && !id(manual_write_in_progress) && !id(correction_in_progress) &&
+          // every other writer's ownership flag must be clear (Free Power, Dump to Grid, the TOU editor / register 244 apply, the RTC correction, a manual write)
+          bool bus = !id(manual_write_in_progress) && !id(correction_in_progress) &&
                      !id(free_power_operation_in_progress) && !id(reg244_apply_in_progress) && !id(dump_operation_in_progress) &&
                      id(inverter_modbus)->tx_buffer_empty() && !id(inverter_modbus)->tx_blocked();
-          if (!want) return;
+          // FW7: a request that will not run, or that meets another Gentle operation, touches NOTHING: the result flags (write failed, terminal, read ok) belong to whoever
+          // holds the Gentle operation (an apply that waits for its reread must not see its result cleared by an owner END that reached this script). A pending Force /
+          // Accept follow-up dies with the request.
+          if (!want || id(gentle_operation_in_progress)) { id(gentle_recover_after_stop) = 0; return; }
           if (!bus) {
+            id(gentle_recover_after_stop) = 0;
             id(gentle_charge_note).execute((int) ecco_gentle::R_BUS_BUSY, std::string("the inverter bus or a write lock is busy; the stop surface will ask again"));
             return;
           }
+          id(gentle_write_failed) = false;
+          id(gentle_op_terminal) = false;
+          id(gentle_read_ok) = false;
           id(gentle_operation_in_progress) = true;
           id(manual_write_in_progress) = true;
           id(gentle_stop_run) = true;
@@ -750,7 +1404,11 @@ EDITS = (
                 id(gentle_op_terminal) = false;
                 id(gentle_stop_go) = false;
                 if (op == (int) ecco_gentle::SA_STOP) {
-                  if (!read_ok || id(gentle_stop_pick_status) != ecco_gentle::SP_OK) {
+                  if (!ecco_gentle::stop_lease_live(id(gentle_active_persisted), id(gentle_snapshot_valid), id(gentle_marker_state) == ecco_durable::MARKER_RESTORE_REQUIRED,
+                                                    id(gentle_recovery_metadata_corrupt), id(gentle_operator_needed), id(gentle_restore_requested), id(gentle_holding))) {
+                    // FW6: an END (or a lockout) arrived while the table was being read: nothing is committed and nothing is written; the state stays as it was
+                    id(gentle_charge_note).execute((int) ecco_gentle::R_NOT_ACTIVE, std::string("no stop written: the lease ended while the running slot was being identified"));
+                  } else if (!read_ok || id(gentle_stop_pick_status) != ecco_gentle::SP_OK) {
                     id(gentle_stop_state) = ecco_gentle::SS_AT_MINIMUM;
                     id(gentle_stop_write_ms) = ms;
                     id(gentle_stop_ok_ticks) = 0;
@@ -785,7 +1443,7 @@ EDITS = (
                 } else {
                   uint8_t route = ecco_gentle::stop_boot_route(id(gentle_stop_rec_state), read_ok, id(gentle_stop_live), ecco_gentle::kSourceGrid, ecco_gentle::kSourceNone);
                   id(gentle_stop_route) = route;
-                  if (route == ecco_gentle::SB_RETICK) {
+                  if (route == ecco_gentle::SB_RETICK && op != (int) ecco_gentle::SA_ADOPT) {  // an adoption only READS the word: a stop still in place is kept, never written
                     ecco_gentle::StopWriteOp w = ecco_gentle::stop_write_op(id(gentle_stop_slot), ecco_gentle::kSourceGrid, ecco_gentle::kSourceNone);
                     if (w.valid) {
                       id(gentle_stop_wslot) = w.slot;
@@ -1079,7 +1737,15 @@ EDITS = (
                     }
                   }
                 } else {
-                  if (route == ecco_gentle::SB_CLEAR || route == ecco_gentle::SB_FOREIGN) {
+                  if (op == (int) ecco_gentle::SA_ADOPT && route == ecco_gentle::SB_RETICK) {
+                    // FW4: the record found at boot names a word that still reads 0: the stop is in place and is ADOPTED as a suspension (nothing is written). The charge
+                    // re-verification (3 ticks above 300 W = undo) and the resume rules take over; the resume quiet period counts from here.
+                    id(gentle_stop_state) = ecco_gentle::SS_SUSPENDED;
+                    id(gentle_stop_ok_ticks) = 0;
+                    id(gentle_stop_breach_ticks) = 0;
+                    id(gentle_stop_write_ms) = ms == 0 ? 1u : ms;
+                    id(gentle_charge_note).execute((int) ecco_gentle::R_STOP_VERIFIED, std::string("a stop record found at boot: the grid source of the slot still reads 0; adopted as a suspension (nothing written; re-verified by the charge power)"));
+                  } else if (route == ecco_gentle::SB_CLEAR || route == ecco_gentle::SB_FOREIGN) {
                     // back in place (our re-tick, or the owner's) or a word we did not write: the record is done, nothing more is written over it
                     ecco_gentle::GentleStopData none = ecco_gentle::make_stop_record(ecco_gentle::STR_NONE, 0, id(gentle_stop_seq));
                     if (ecco_durable::commit_record(ecco_durable::key_for(ecco_gentle::GENTLE_STOP_DATA_TAG), none)) {
@@ -1088,7 +1754,7 @@ EDITS = (
                       id(gentle_stop_breach_ticks) = 0;
                       id(gentle_stop_write_ms) = ms;
                       bool foreign = route == ecco_gentle::SB_FOREIGN;
-                      id(gentle_stop_state) = op == (int) ecco_gentle::SA_RESTORE ? (uint8_t) ecco_gentle::SS_NONE
+                      id(gentle_stop_state) = (op == (int) ecco_gentle::SA_RESTORE || op == (int) ecco_gentle::SA_ADOPT) ? (uint8_t) ecco_gentle::SS_NONE
                                               : op == (int) ecco_gentle::SA_UNDO || foreign ? (uint8_t) ecco_gentle::SS_AT_MINIMUM : (uint8_t) ecco_gentle::SS_RESUMING;
                       id(gentle_charge_note).execute(foreign ? (int) ecco_gentle::R_STOP_FOREIGN : op == (int) ecco_gentle::SA_RESUME ? (int) ecco_gentle::R_STOP_RESUMED : (int) ecco_gentle::R_STOP_SOURCE_RESTORED,
                                                      std::string(foreign ? "the source word is neither 0 nor 1: left alone, the stop record is cleared"
@@ -1096,21 +1762,95 @@ EDITS = (
                                                                          : "the grid source is back on"));
                     }
                   } else {
-                    // still 0 after the write, or no answer: the obligation stays (the next tick / restore asks again); a refused resume is stamped so it is not hammered
+                    // still 0 after the write, or no answer: the obligation stays (the next tick / restore asks again); a refused resume is stamped so it is not hammered;
+                    // an adoption that got no answer is asked again at the next tick (its age stays unknown, so nothing is ever undone meanwhile)
                     if (op == (int) ecco_gentle::SA_RESUME) id(gentle_stop_write_ms) = ms;
-                    id(gentle_charge_note).execute((int) ecco_gentle::R_STOP_WRITE_FAILED, std::string("the grid source could not be re-ticked yet; the stop record stays owed"));
+                    if (op != (int) ecco_gentle::SA_ADOPT) id(gentle_charge_note).execute((int) ecco_gentle::R_STOP_WRITE_FAILED, std::string("the grid source could not be re-ticked yet; the stop record stays owed"));
                   }
                 }
                 id(gentle_stop_go) = false;
                 id(gentle_stop_run) = false;
                 id(gentle_operation_in_progress) = false;
                 id(manual_write_in_progress) = false;
+                // FW5: a Force Restore Original / Accept Current State that started this run carries on once the record is released (the writer is asynchronous: its caller
+                // returned long ago); a run that did not release the record ends the request and the recovery arm (one attempt)
+                uint8_t after = id(gentle_recover_after_stop);
+                id(gentle_recover_after_stop) = 0;
+                if (after != 0) {
+                  if (after != 3 && id(gentle_stop_rec_state) == ecco_gentle::STR_NONE) {
+                    if (after == 1) id(gentle_charge_force_restore).execute(); else id(gentle_charge_accept_current_state).execute();
+                  } else {
+                    id(gentle_charge_recovery_arm).turn_off();
+                  }
+                }
 
   # Clear-only completion of an already-verified restore (Phase D). ZERO Modbus I/O, one synchronous lambda.
-  - id: gentle_charge_clear_verified_marker
 """)),
-    Edit(21, 'base lines 23303-23309: id(gentle_snapshot_valid) && !id(gentle_operation_in_progress);',
+    Edit(37, 'base lines 23274-23284: - if:',
          _blk(r"""
+  - id: gentle_charge_force_restore
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(gentle_operator_needed) && id(gentle_charge_recovery_arm).state && id(gentle_snapshot_valid) &&
+                     !id(gentle_recovery_metadata_corrupt) && !id(gentle_operation_in_progress);
+          then:
+            - lambda: |-
+                id(gentle_force_bypass) = true;
+"""),
+         _blk(r"""
+  - id: gentle_charge_force_restore
+    mode: single
+    then:
+      # FW5: a stop record owed while the lease is locked out (corrupt record or operator decision) is released FIRST by the owner's deliberate act: the exact re-tick of the
+      # grid-charge source, verified by reread, record cleared. With a corrupt lease record that is all this does (register 230 stays untouched: deliberate recovery required);
+      # otherwise the writer's last step re-runs this script once the record is released (the writer is asynchronous), and the restore of register 230 follows.
+      - if:
+          condition:
+            lambda: |-
+              return id(gentle_stop_rec_state) != ecco_gentle::STR_NONE && id(gentle_snapshot_valid) &&
+                     (id(gentle_recovery_metadata_corrupt) || id(gentle_operator_needed)) && id(gentle_charge_recovery_arm).state &&
+                     !id(gentle_operation_in_progress);
+          then:
+            - lambda: |-
+                id(gentle_recover_after_stop) = id(gentle_recovery_metadata_corrupt) ? 3 : 1;
+                id(gentle_charge_status).publish_state(id(gentle_recovery_metadata_corrupt)
+                    ? "FORCE RESTORE - the stopped grid-charge source is re-ticked (exact, verified by reread); the lease record is unreadable, so register 230 is NOT restored: deliberate recovery is still required"
+                    : "FORCE RESTORE - the stopped grid-charge source is re-ticked first (exact, verified by reread); the restore of register 230 follows");
+                ESP_LOGW("gentle_charge", "Force Restore Original: releasing the stopped grid-charge source first");
+            - script.execute:
+                id: gentle_charge_stop_source
+                op: 4
+      - if:
+          condition:
+            lambda: |-
+              return id(gentle_operator_needed) && id(gentle_charge_recovery_arm).state && id(gentle_snapshot_valid) &&
+                     !id(gentle_recovery_metadata_corrupt) && !id(gentle_operation_in_progress) && id(gentle_stop_rec_state) == ecco_gentle::STR_NONE;
+          then:
+            - lambda: |-
+                id(gentle_force_bypass) = true;
+""")),
+    Edit(38, 'base lines 23286-23309: if (!id(gentle_operator_needed)) id(gentle_charge_status).publish_stat',
+         _blk(r"""
+            - script.execute: gentle_charge_restore
+          else:
+            - lambda: |-
+                if (!id(gentle_operator_needed)) id(gentle_charge_status).publish_state("REJECTED - Force Restore is only available while an operator decision is required");
+                else if (id(gentle_recovery_metadata_corrupt)) id(gentle_charge_status).publish_state("REJECTED - RECOVERY BLOCKED: the durable record cannot be trusted; deliberate recovery required");
+                else if (!id(gentle_snapshot_valid)) id(gentle_charge_status).publish_state("REJECTED - no Gentle Charge snapshot to restore");
+                else if (id(gentle_operation_in_progress)) id(gentle_charge_status).publish_state("REJECTED - a Gentle Charge operation is in progress; wait for it to finish");
+                else id(gentle_charge_status).publish_state("REJECTED - arm Gentle Charge Recovery Arm first");
+                ESP_LOGW("gentle_charge", "Force Restore Original refused - preconditions not met");
+      - lambda: 'id(gentle_charge_recovery_arm).turn_off();'
+
+  # ACCEPT CURRENT STATE: ZERO Modbus I/O. Durably clears the obligation and accepts whatever register 230 holds as the new normal
+  # (the owner's explicit, informed choice). Recovery arm required, one attempt.
+  - id: gentle_charge_accept_current_state
+    mode: single
+    then:
+      - if:
           condition:
             lambda: |-
               return id(gentle_operator_needed) && !id(gentle_recovery_metadata_corrupt) && id(gentle_charge_recovery_arm).state &&
@@ -1120,6 +1860,45 @@ EDITS = (
                 ecco_durable::ValidMarker clear{};
 """),
          _blk(r"""
+            - script.execute: gentle_charge_restore
+          else:
+            - lambda: |-
+                if (id(gentle_recover_after_stop) != 0) {
+                  // the stop writer this request started is still releasing the record: the status published above stands
+                } else if (!id(gentle_operator_needed)) id(gentle_charge_status).publish_state("REJECTED - Force Restore is only available while an operator decision is required");
+                else if (id(gentle_recovery_metadata_corrupt)) id(gentle_charge_status).publish_state("REJECTED - RECOVERY BLOCKED: the durable record cannot be trusted; deliberate recovery required");
+                else if (!id(gentle_snapshot_valid)) id(gentle_charge_status).publish_state("REJECTED - no Gentle Charge snapshot to restore");
+                else if (id(gentle_operation_in_progress)) id(gentle_charge_status).publish_state("REJECTED - a Gentle Charge operation is in progress; wait for it to finish");
+                else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) id(gentle_charge_status).publish_state("REJECTED - a stopped grid-charge source is still owed and could not be re-ticked: arm Gentle Charge Recovery Arm and try again");
+                else id(gentle_charge_status).publish_state("REJECTED - arm Gentle Charge Recovery Arm first");
+                ESP_LOGW("gentle_charge", "Force Restore Original refused - preconditions not met");
+      # the arm is spent after one attempt; it stays on only while the stop writer this request started is still releasing the record (its last step re-runs this script)
+      - lambda: 'if (id(gentle_recover_after_stop) == 0) id(gentle_charge_recovery_arm).turn_off();'
+
+  # ACCEPT CURRENT STATE: ZERO Modbus I/O. Durably clears the obligation and accepts whatever register 230 holds as the new normal
+  # (the owner's explicit, informed choice). Recovery arm required, one attempt.
+  - id: gentle_charge_accept_current_state
+    mode: single
+    then:
+      # FW5: a stop record owed is released FIRST by the owner's deliberate act (exact re-tick, verified by reread, record cleared), in a lockout too; with a corrupt lease record
+      # that is all this does, otherwise the writer's last step re-runs this script once the record is released and the obligation is then cleared.
+      - if:
+          condition:
+            lambda: |-
+              return id(gentle_stop_rec_state) != ecco_gentle::STR_NONE && id(gentle_snapshot_valid) &&
+                     (id(gentle_recovery_metadata_corrupt) || id(gentle_operator_needed)) && id(gentle_charge_recovery_arm).state &&
+                     !id(gentle_operation_in_progress);
+          then:
+            - lambda: |-
+                id(gentle_recover_after_stop) = id(gentle_recovery_metadata_corrupt) ? 3 : 2;
+                id(gentle_charge_status).publish_state(id(gentle_recovery_metadata_corrupt)
+                    ? "ACCEPT CURRENT STATE - the stopped grid-charge source is re-ticked (exact, verified by reread); the lease record is unreadable, so the obligation is NOT cleared: deliberate recovery is still required"
+                    : "ACCEPT CURRENT STATE - the stopped grid-charge source is re-ticked first (exact, verified by reread); the obligation is cleared after it");
+                ESP_LOGW("gentle_charge", "Accept Current State: releasing the stopped grid-charge source first");
+            - script.execute:
+                id: gentle_charge_stop_source
+                op: 4
+      - if:
           condition:
             lambda: |-
               return id(gentle_operator_needed) && !id(gentle_recovery_metadata_corrupt) && id(gentle_charge_recovery_arm).state &&
@@ -1128,28 +1907,44 @@ EDITS = (
             - lambda: |-
                 ecco_durable::ValidMarker clear{};
 """)),
-    Edit(22, 'base lines 23340-23345: else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) id(gentle',
+    Edit(39, 'base lines 23336-23348: if (id(gentle_recovery_metadata_corrupt)) id(gentle_charge_status).pub',
          _blk(r"""
+                }
+          else:
+            - lambda: |-
+                if (id(gentle_recovery_metadata_corrupt)) id(gentle_charge_status).publish_state("REJECTED - RECOVERY BLOCKED: the durable record cannot be trusted; Accept Current State cannot clear it");
                 else if (!id(gentle_operator_needed)) id(gentle_charge_status).publish_state("REJECTED - Accept Current State is only available while an operator decision is required");
                 else if (!id(gentle_snapshot_valid)) id(gentle_charge_status).publish_state("REJECTED - no Gentle Charge snapshot to clear");
                 else if (id(gentle_operation_in_progress)) id(gentle_charge_status).publish_state("REJECTED - a Gentle Charge operation is in progress; wait for it to finish");
                 else id(gentle_charge_status).publish_state("REJECTED - arm Gentle Charge Recovery Arm first");
                 ESP_LOGW("gentle_charge", "Accept Current State refused - preconditions not met");
       - lambda: 'id(gentle_charge_recovery_arm).turn_off();'
+
+  # =====================================================================
+  # Fallback Profile REVIEW (FB-B1) - read-only "Review Current Configuration"
 """),
          _blk(r"""
+                }
+          else:
+            - lambda: |-
+                if (id(gentle_recover_after_stop) != 0) {
+                  // the stop writer this request started is still releasing the record: the status published above stands
+                } else if (id(gentle_recovery_metadata_corrupt)) id(gentle_charge_status).publish_state("REJECTED - RECOVERY BLOCKED: the durable record cannot be trusted; Accept Current State cannot clear it");
                 else if (!id(gentle_operator_needed)) id(gentle_charge_status).publish_state("REJECTED - Accept Current State is only available while an operator decision is required");
                 else if (!id(gentle_snapshot_valid)) id(gentle_charge_status).publish_state("REJECTED - no Gentle Charge snapshot to clear");
                 else if (id(gentle_operation_in_progress)) id(gentle_charge_status).publish_state("REJECTED - a Gentle Charge operation is in progress; wait for it to finish");
-                else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) id(gentle_charge_status).publish_state("REJECTED - a stopped grid-charge source is still owed (it is re-ticked first); wait for it");
+                else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) id(gentle_charge_status).publish_state("REJECTED - a stopped grid-charge source is still owed and could not be re-ticked: arm Gentle Charge Recovery Arm and try again");
                 else id(gentle_charge_status).publish_state("REJECTED - arm Gentle Charge Recovery Arm first");
                 ESP_LOGW("gentle_charge", "Accept Current State refused - preconditions not met");
-      - lambda: 'id(gentle_charge_recovery_arm).turn_off();'
+      - lambda: 'if (id(gentle_recover_after_stop) == 0) id(gentle_charge_recovery_arm).turn_off();'
+
+  # =====================================================================
+  # Fallback Profile REVIEW (FB-B1) - read-only "Review Current Configuration"
 """)),
 )
-assert len(EDITS) == 22 and [e.n for e in EDITS] == list(range(1, 22 + 1))
+assert len(EDITS) == 39 and [e.n for e in EDITS] == list(range(1, 39 + 1))
 
-# 7 exact (before, after) capability-registry pairs (the floor statement of the gentle_charge_transaction record and the new write surface).
+# 8 exact (before, after) capability-registry pairs (the floor statement of the gentle_charge_transaction record and the new write surface).
 CAP_EDITS = (
     Edit(1, 'base lines 2811-2822: Inside the lease the only inverter write is ONE FC16 of ONE word at re',
          _blk(r"""
@@ -1207,7 +2002,14 @@ CAP_EDITS = (
     otherwise the word is written back. At most 3 stop cycles per lease; an automatic resume needs 3 ticks of
     headroom and 300 s of quiet. Every end restores the source first (exact re-tick over a found 0, reread) and
     only then register 230; a source word that is neither 0 nor 1 is never written over; a stop never outlives
-    the lease (boot re-ticks or clears the record). The state is published as ecco_gentle_stop_state.
+    the lease (an end re-ticks it first; a boot READS the record and adopts a stop still in place as a suspension,
+    it never undoes one unmeasured). A suspension is re-verified on every tick (the charge above 300 W on 3 ticks
+    undoes it); a stop is never started below 20 A or without a measured charge above 300 W; the restore's import
+    test assumes the charger off for 90 s after any write of the stop surface; the manual TOU writers refuse
+    while a stop record is owed. A stop record owed while the lease is locked out (or one that could not be read
+    at boot) is never re-ticked unmeasured: it raises the standing alert Gentle Charge Stop Needs Owner and is
+    released only by the owner's Force Restore Original / Accept Current State. The state is published as
+    ecco_gentle_stop_state.
     Evidence {original, verified, pending, owned readback} is committed durably BEFORE every write, so a power cut
     can leave register 230 only at one of those values. The lease is bounded in time even when the clock is not
     trusted (the plan window end, at most 5 h 40 min ahead, plus a hold of at most 10 minutes), and an open lease
@@ -1230,7 +2032,25 @@ CAP_EDITS = (
   - binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid
   - binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress
 """)),
-    Edit(4, 'base lines 2874-2879: - script.gentle_charge_stop_source',
+    Edit(4, 'base lines 2854-2859: - binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner',
+         _blk(r"""
+  - binary_sensor.ecco_clock_dongle_gentle_charge_holding
+  - binary_sensor.ecco_clock_dongle_gentle_charge_import_above_ceiling
+  - binary_sensor.ecco_clock_dongle_gentle_charge_monitor_blind
+  - sensor.ecco_clock_dongle_gentle_charge_commanded_current
+  - sensor.ecco_clock_dongle_gentle_charge_original_current
+  - sensor.ecco_clock_dongle_gentle_charge_pending_current
+"""),
+         _blk(r"""
+  - binary_sensor.ecco_clock_dongle_gentle_charge_holding
+  - binary_sensor.ecco_clock_dongle_gentle_charge_import_above_ceiling
+  - binary_sensor.ecco_clock_dongle_gentle_charge_monitor_blind
+  - binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner
+  - sensor.ecco_clock_dongle_gentle_charge_commanded_current
+  - sensor.ecco_clock_dongle_gentle_charge_original_current
+  - sensor.ecco_clock_dongle_gentle_charge_pending_current
+""")),
+    Edit(5, 'base lines 2874-2879: - script.gentle_charge_stop_source',
          _blk(r"""
   - script.gentle_charge_clear_verified_marker
   - script.gentle_charge_force_restore
@@ -1248,7 +2068,7 @@ CAP_EDITS = (
   - api.gentle_charge_set_plan
   - switch.gentle_charge_write_enable (arm)
 """)),
-    Edit(5, 'base lines 2898-2909: gentle_charge_force_restore and gentle_charge_accept_current_state (op',
+    Edit(6, 'base lines 2898-2909: gentle_charge_force_restore and gentle_charge_accept_current_state (op',
          _blk(r"""
     ownership read of 230, ONE write_multiple_registers of ONE word at start_address 230, exact reread),
     gentle_charge_restore (ONE exact write of the original from the durable snapshot, exact reread),
@@ -1281,7 +2101,7 @@ CAP_EDITS = (
     properties, header mutants) and registry/tests/test_gentle_charge_executor.py (the firmware source executed
     by a simulator against an in-memory inverter, firmware mutants). None of this is hardware evidence.
 """)),
-    Edit(6, 'base lines 2911-2919: far on the reference installation; nothing below it has been measured)',
+    Edit(7, 'base lines 2911-2919: far on the reference installation; nothing below it has been measured)',
          _blk(r"""
   safe_max: 185
   bounds_note: >-
@@ -1306,7 +2126,7 @@ CAP_EDITS = (
     physical range of register 230 is UNKNOWN; no value in this repository establishes it, and none is invented
     here. The executor only writes values between the effective floor and the original value O, so it can lower
 """)),
-    Edit(7, 'base lines 2936-2942: minimum (default 120 A) raised by the plan floor, never below 60 A (ec',
+    Edit(8, 'base lines 2936-2942: minimum (default 120 A) raised by the plan floor, never below 60 A (ec',
          _blk(r"""
       note: >-
         The effective ceiling of a request is min(staged maximum, original O, register 210 read fresh, plan
