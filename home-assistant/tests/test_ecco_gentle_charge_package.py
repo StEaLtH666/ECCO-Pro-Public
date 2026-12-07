@@ -86,10 +86,10 @@ NRM = "input_number.ecco_gentle_normal_current"
 SEEN = "input_boolean.ecco_gentle_lease_seen_active"
 HOLD = "sensor.ecco_plan_export_hold"
 FW_GIVE_UP = "NOT auto-loaded: gave up after 10 minutes (see Manual Config Last Result); %u of 6 slots in staging - press Load All Current TOU Slots To Manual Staging"
-FLAGS = ["active", "snapshot_valid", "operation_in_progress", "operator_needed", "plan_lost", "holding", "import_above_ceiling", "monitor_blind"]
+FLAGS = ["active", "snapshot_valid", "operation_in_progress", "operator_needed", "plan_lost", "holding", "import_above_ceiling", "monitor_blind", "stop_needs_owner"]
 OTHER_FLAGS = ["free_power_active", "free_power_snapshot_valid", "free_power_operation_in_progress", "dump_to_grid_active",
                "dump_to_grid_snapshot_valid", "dump_to_grid_operation_in_progress", "manual_write_in_progress", "rtc_correction_in_progress"]
-ALERTS = ["sentinel", "not_answering", "plan_lost", "operator", "holding", "import_ceiling", "monitor_blind", "staging", "overdue"]
+ALERTS = ["sentinel", "not_answering", "plan_lost", "operator", "holding", "import_ceiling", "monitor_blind", "staging", "overdue", "stop_needs_owner"]
 IL = "ecco_gentle_write_enable_override_interlock"
 IL_NOTE = "ecco_gentle_write_enable_interlock"
 IL_RESULT = "WRITE ENABLE TURNED OFF - an override (Skip tonight / Hold battery / Prepare for power cut / unreadable) is active; check the Gentle status first"
@@ -473,7 +473,7 @@ def static(text: str, raw: bytes) -> None:
     for dom, obj in sorted(set(re.findall(r"\b(?:binary_sensor|sensor|number|switch|button)\.(" + D + r"_[a-z0-9_]+)", text) and
                                [(m.split(".")[0], m.split(".", 1)[1]) for m in re.findall(r"\b((?:binary_sensor|sensor|number|switch|button)\." + D + r"_[a-z0-9_]+)", text)])):
         o = obj[len(D) + 1:]
-        known_other = {"telemetry_online", "configuration_online", "last_configuration_update", "ecco_supervision_heartbeat_age", "ecco_gentle_stop_state"} | set(OTHER_FLAGS)   # the stop state arrives with the firmware branch
+        known_other = {"telemetry_online", "configuration_online", "last_configuration_update", "ecco_supervision_heartbeat_age", "ecco_gentle_stop_state", "gentle_charge_stop_needs_owner"} | set(OTHER_FLAGS)   # the stop state and its Stop Needs Owner flag arrive with the firmware branch
         check(f"0 firmware entity {dom}.{o}", o in fw or o in known_other or (o.startswith("ecco_") and slug(o[5:]) in fw) or o in {slug(x) for x in fw}, o)
     check("0 api action", "gentle_charge_set_plan" in api)
     # ids defined once across the packages
@@ -611,16 +611,16 @@ def static_restart(text: str, pkg: dict, head: str) -> None:
                 rs = br["sequence"]
             elif c.get("condition") == "trigger" and c["id"].endswith("_on"):
                 per[c["id"][:-3]] = br["sequence"][0]["data"]
-        check("0 nine per-alert notices", sorted(per) == sorted(ALERTS), str(sorted(per)))
+        check("0 ten per-alert notices", sorted(per) == sorted(ALERTS), str(sorted(per)))
         check("0 notices: a resync branch", rs is not None)
         if rs is not None:
             ifs = [s for s in rs if "if" in s]
             copies = {s["if"][0]["entity_id"].split("_alert_", 1)[1]: s for s in ifs}
             check("0 resync: first a 60 s delay", rs[0] == {"delay": {"seconds": 60}}, str(rs[0]))
-            check("0 resync: the dismiss loop runs over all nine alerts", rs[1].get("repeat", {}).get("for_each") == ALERTS, str(rs[1])[:200])
+            check("0 resync: the dismiss loop runs over all ten alerts", rs[1].get("repeat", {}).get("for_each") == ALERTS, str(rs[1])[:200])
             check("0 resync: one raise per alert, only while the alert reads on",
                   sorted(copies) == sorted(ALERTS) and all(s["if"] == [{"condition": "state", "entity_id": "binary_sensor.ecco_gentle_alert_" + k, "state": "on"}] for k, s in copies.items()))
-            check("0 resync: the nine texts are the per-alert texts", all(len(s["then"]) == 1 and s["then"][0]["action"] == "persistent_notification.create"
+            check("0 resync: the ten texts are the per-alert texts", all(len(s["then"]) == 1 and s["then"][0]["action"] == "persistent_notification.create"
                   and s["then"][0]["data"] == per.get(k) for k, s in copies.items()), "a resync text differs from its per-alert branch")
     if BK in auto:
         ch = auto[BK]["actions"][0]
@@ -1077,7 +1077,7 @@ def alerts(text: str) -> None:
 
     # simple mirrors: each flag raises one notification with its id and clears it
     for key, flag in (("plan_lost", "plan_lost"), ("operator", "operator_needed"), ("holding", "holding"),
-                      ("import_ceiling", "import_above_ceiling"), ("monitor_blind", "monitor_blind")):
+                      ("import_ceiling", "import_above_ceiling"), ("monitor_blind", "monitor_blind"), ("stop_needs_owner", "stop_needs_owner")):
         e = Env(text)
         check(f"4 {key} quiet at rest", e.st(bs(key)) == "off" and not e.w.notifications)
         e.w.set(BS + flag, "on")
@@ -1104,6 +1104,23 @@ def alerts(text: str) -> None:
     t.run(2)
     check("4 notice texts", "ends the lease" in t.w.notifications[nid("plan_lost")]["message"] and "RESTORE NOW" in t.w.notifications[nid("plan_lost")]["message"], str(t.w.notifications))
     check("4 import text carries the dongle text", "IMPORT_AT_FLOOR" in t.w.notifications[nid("import_ceiling")]["message"], str(t.w.notifications))
+    # review fix HA5-c: Stop Needs Owner says what the sensor means and what the owner does (check the Grid ticks on the display, acknowledge an unreadable record with Force Restore Original
+    # and its recovery arm after that check, and never press END while the import is high); it carries the dongle's own alert text and names no inverter action of its own
+    n = Env(text)
+    n.w.set(SN + "alert", "STOP_RECORD_UNREADABLE - the stop record could not be read at boot")
+    n.w.set(BS + "stop_needs_owner", "on")
+    n.run(2)
+    nn = n.w.notifications.get(nid("stop_needs_owner"), {})
+    check("4 stop needs owner: one notice with its own title", list(n.w.notifications) == [nid("stop_needs_owner")] and nn.get("title") == "GENTLE: a stopped grid charge source needs you", str(n.w.notifications))
+    check("4 stop needs owner: the notice carries the dongle's alert text and what the flag means",
+          nn.get("message", "").startswith("STOP_RECORD_UNREADABLE - the stop record could not be read at boot. ") and "could not write, verify or read the stop" in nn.get("message", "")
+          and "locked out" in nn.get("message", "") and "could not be read at boot" in nn.get("message", ""), nn.get("message", ""))
+    check("4 stop needs owner: what the owner does (the Grid ticks on the display, Force Restore Original with the recovery arm after that check)",
+          all(x in nn.get("message", "") for x in ("Check the Grid ticks of the TOU slots on the inverter display", "Force Restore Original", "recovery arm", "after that check")), nn.get("message", ""))
+    check("4 stop needs owner: never press END while the import is high", "Do not press END GENTLE CHARGE - RESTORE NOW while the house import is high." in nn.get("message", ""), nn.get("message", ""))
+    n.w.set(BS + "stop_needs_owner", "off")
+    n.run(2)
+    check("4 stop needs owner: dismissed when the flag clears", not n.w.notifications, str(n.w.notifications))
     # staging
     s = Env(text)
     s.w.set(f"sensor.{D}_tou_staging_auto_load", "Pending - staging not loaded since boot (attempt 3 of 10)")
@@ -1340,7 +1357,7 @@ def resync_notices(text: str) -> None:
     def alert_on(key):
         def f(e):
             w = e.w
-            if key in ("plan_lost", "holding", "monitor_blind"):
+            if key in ("plan_lost", "holding", "monitor_blind", "stop_needs_owner"):
                 w.set(BS + key, "on")
             elif key == "operator":
                 w.set(BS + "operator_needed", "on")
@@ -1385,12 +1402,12 @@ def resync_notices(text: str) -> None:
         d.w.notifications[nid(k)] = {"title": "old", "message": "old"}
     d.reload()
     d.run(30)
-    check("7 reload: nothing is dismissed before 60 s", len(d.w.notifications) == 9, str(list(d.w.notifications)))
+    check("7 reload: nothing is dismissed before 60 s", len(d.w.notifications) == len(ALERTS) == 10, str(list(d.w.notifications)))
     d.run(31)
     check("7 reload: every alert that reads off has its notice dismissed", not d.w.notifications, str(list(d.w.notifications)))
     # an unavailable alert is left as it is: its notice stays, and none is raised
     def gone(v):
-        for fl in ("plan_lost", "operator_needed", "holding", "import_above_ceiling", "monitor_blind"):
+        for fl in ("plan_lost", "operator_needed", "holding", "import_above_ceiling", "monitor_blind", "stop_needs_owner"):
             v.w.set(BS + fl, "unavailable")
         v.w.set(f"sensor.{D}_tou_staging_auto_load", "unavailable")
         v.w.set(BS + "active", "unavailable")
@@ -2141,6 +2158,22 @@ if _PRESS_TO_BUTTON and _ARM_TO_PRESS:
     MUTANTS.append(("M153 press-time re-read: moved AFTER the START press", _PRESS_TO_BUTTON + _PRESS_ACTION, _PRESS_ACTION + _PRESS_TO_BUTTON))
 if _PRESS_HOLD_LINE and _PRESS_SKIP_LINE:
     MUTANTS.append(("M154 press-time re-read: Skip tonight is read before Hold battery / Prepare for power cut", _PRESS_HOLD_LINE + "\n" + _PRESS_SKIP_LINE, _PRESS_SKIP_LINE + "\n" + _PRESS_HOLD_LINE))
+
+
+# Review fix HA5-c: the tenth alert, Stop Needs Owner. The text of the notice is written twice (the per-alert branch and the resync copy): the "first" mutants change the branch only.
+_SNO = "binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner"
+MUTANTS += [
+    ("M156 stop needs owner: the sentinel reads the import-above-ceiling flag", "state: \"{{ is_state('" + _SNO + "', 'on') }}\"", "state: \"{{ is_state('binary_sensor.ecco_clock_dongle_gentle_charge_import_above_ceiling', 'on') }}\""),
+    ("M157 stop needs owner: the sentinel stays on or off while the flag is unavailable (the notice would be dismissed)", "availability: \"{{ states('" + _SNO + "') in ['on', 'off'] }}\"", "availability: \"{{ true }}\""),
+    ("M158 stop needs owner: the notice is never raised (the trigger id is wrong)", "to: \"on\", id: stop_needs_owner_on}", "to: \"on\", id: stop_needs_owner_never}"),
+    ("M159 stop needs owner: the notice is never dismissed (the trigger id is wrong)", "to: \"off\", id: stop_needs_owner_off}", "to: \"off\", id: stop_needs_owner_never_off}"),
+    ("M160 stop needs owner: the resync does not dismiss it", "                    - overdue\n                    - stop_needs_owner\n", "                    - overdue\n"),
+    ("M161 stop needs owner: the resync text differs from its per-alert text", "\n                      title: \"GENTLE: a stopped grid charge source needs you\"", "\n                      title: \"GENTLE: a stopped grid charge source needs you!\""),
+    ("M162 stop needs owner: the resync does not raise it", "                    entity_id: binary_sensor.ecco_gentle_alert_stop_needs_owner\n                    state: \"on\"", "                    entity_id: binary_sensor.ecco_gentle_alert_stop_needs_owner\n                    state: \"off\""),
+    ("M163 stop needs owner: the notice drops the warning about END", " Do not press END GENTLE CHARGE - RESTORE NOW while the house import is high.", "", "first"),
+    ("M164 stop needs owner: the notice no longer sends the owner to the Grid ticks", "Check the Grid ticks of the TOU slots on the inverter display. If the record", "Check the inverter display. If the record", "first"),
+    ("M165 stop needs owner: the notice drops the dongle's alert text", "                    {{ states('sensor.ecco_clock_dongle_gentle_charge_alert') }}. The dongle could not write, verify or read", "                    The dongle could not write, verify or read", "first"),
+]
 
 
 def mutants() -> None:

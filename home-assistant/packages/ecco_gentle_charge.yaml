@@ -48,8 +48,9 @@
 # SOC and the finish time are the existing manual pair (or the live TOU slot that contains now, exactly as the plan inputs resolve them).
 # Two guards sit in the request sensor: a RAISE never exceeds the dongle's commanded current plus its 40 A slew, and no raise (nor a first request) is taken until the
 # peak sensor's window is well populated (age_coverage_ratio at least 0.9); a decrease is never held back by either.
-# The dongle's stop state (sensor.ecco_clock_dongle_ecco_gentle_stop_state) arrives with the firmware branch; until then it reads unknown and
-# the status treats that as NONE.
+# The dongle's stop state (sensor.ecco_clock_dongle_ecco_gentle_stop_state) and its Stop Needs Owner flag (binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner)
+# arrive with the firmware branch; until then they read unknown, and the status treats that as NONE and OFF (the flag also feeds the tenth alert, ECCO Gentle Alert Stop
+# Needs Owner, which is then unavailable and raises nothing).
 #
 # THE LEGACY WRITER. The retired legacy writer of register 230 is a site entity this public repository cannot name. The owner confirms in
 # input_boolean.ecco_gentle_legacy_writer_ack that it is unavailable or off; the guarded start refuses while it is off.
@@ -462,6 +463,9 @@ template:
       #     the house power longer than 15 minutes the sensor holds only the new samples, its peak is low and the cap high: without this gate a raise would follow at once.
       #     An unreadable or absent attribute counts as 0 (fail closed). Decreases, the range clamps and the finished state are never held back. The attribute needs source
       #     samples closer together than 90 s (13.5 minutes of 15 must be covered): the house power sensor changes every few seconds.
+      #   - AVAILABILITY (review fix HA5-d). The sensor is available exactly when its state renders a number: the same two gates (the peak window; the lease flag and the commanded
+      #     current) are repeated in the availability template for the case of no previous request (after a switch from Manual to Auto or a Home Assistant restart), so that a
+      #     numeric sensor never renders the text unavailable while it reads available.
       # A cap below the floor gives the floor (the dongle suspends if the import really breaches). It only computes: no write of any kind.
       # (Review note HA4, no change: a cap-driven decrease inside the dongle's 600 s dwell is refused by the dongle (R_DWELL: nothing written, no change counted, the plan
       #  sequence is consumed and the next plan, 5 minutes later, asks again), so it cannot burn the 8 ordinary changes or wedge the plan. It is kept immediate on purpose: a high
@@ -471,9 +475,21 @@ template:
         unit_of_measurement: "A"
         icon: mdi:current-ac
         availability: >-
+          {#- Review fix HA5-d: the sensor is available exactly when its state below renders a number, never a text under an available sensor. In Auto mode that is a held previous
+              request, or readable inputs and either a finished window (the lowest current) or a request that may be taken for the first time: the peak sensor's window well populated
+              (0.9 is the state's COVER_MIN) and the lease flag and the commanded current readable (the state's can_up). After a Manual to Auto switch or a Home Assistant restart
+              there is no previous request, so without that gate the sensor would read available with the text unavailable. The suite renders both templates over a grid and compares. -#}
           {%- set k = states('sensor.ecco_gentle_auto_inputs').split(';') -%}
           {%- set p = (this.state if (this is defined and this is not none) else '') | float(-1) -%}
-          {{ is_state('input_select.ecco_gentle_mode', 'Auto') and (((k | length) == 23 and k[0] == 'OK') or (p >= 5 and p <= 185)) }}
+          {%- set has_prev = p >= 5 and p <= 185 and p == (p | int) and ((p | int) % 5) == 0 -%}
+          {%- set inputs_ok = (k | length) == 23 and k[0] == 'OK' -%}
+          {%- set finished = inputs_ok and ((k[20] | int(0)) == 1 or (k[21] | int(0)) == 1) -%}
+          {%- set lease = states('binary_sensor.ecco_clock_dongle_gentle_charge_active') -%}
+          {%- set amps = states('sensor.ecco_clock_dongle_gentle_charge_commanded_current') | float(-1) -%}
+          {%- set lease_ok = lease == 'off' or (lease == 'on' and amps >= 5 and amps <= 185 and amps == (amps | int) and ((amps | int) % 5) == 0) -%}
+          {%- set window = state_attr('sensor.ecco_gentle_house_load_peak_15m', 'age_coverage_ratio') | float(0) -%}
+          {%- set first_ok = lease_ok and window >= 0.9 and window <= 10 -%}
+          {{ is_state('input_select.ecco_gentle_mode', 'Auto') and (has_prev or (inputs_ok and (finished or first_ok))) }}
         state: >-
           {%- set k = states('sensor.ecco_gentle_auto_inputs').split(';') -%}
           {%- set p = (this.state if (this is defined and this is not none) else '') | float(-1) -%}
@@ -517,11 +533,18 @@ template:
           {%- endif -%}
 
       # THE AUTOMATIC LAW, part 4: one plain sentence for the card, in both modes. It reads the dongle's stop state from ONE place (stop_raw below): that entity
-      # arrives with the firmware branch; unavailable, unknown or any other text is NONE. It writes and decides nothing.
+      # arrives with the firmware branch; unavailable, unknown or any other text is NONE. It also reads the dongle's Stop Needs Owner flag and its import-above-ceiling flag
+      # (needs_owner and import_high below): an absent or unavailable flag is OFF. It writes and decides nothing.
+      # Review fix HA5-a/b: SUSPENDED while a hold is on says charging stays paused until the lease ends (the firmware resumes only inside an ACTIVE lease, never in a hold);
+      # while the lease is active and not holding it keeps the resume wording, which is the ordinary case (a lease that has used its 3 stop cycles or its forced-decrease budget
+      # does not resume either: accepted, this package reads no stop-cycle count and cannot tell it apart). Stop Needs Owner ON is said first, before every other sentence (also
+      # with no lease and while idle): the stop could not be written, verified or read. The dongle also reports AT_MINIMUM_NOT_SUSPENDED when the stop record was unreadable at
+      # boot, so that state says "import above the ceiling" only when the import-above-ceiling flag says so; otherwise it says what is known and no more.
       # It only says what is known (review fix HA3): AT_MINIMUM_NOT_SUSPENDED claims neither that charging goes on nor that the limit is held; Manual mode never says it is
       # waiting for measurements (it shows the manual current, without a forecast when an input cannot be read, and says when that current is outside the live range, which
       # the plan inputs refuse); "Reduced to N A" also shows after an ordinary import step-down (the lease stays active at a lower current: the forced-decrease counter and the
-      # commanded current changed together, and nothing has changed the current since); a finish time more than 5 h 38 min away (a manual time of day that has passed means its
+      # commanded current changed together, and nothing has changed the current since; after a Home Assistant restart or an ESPHome reconnect both are rewritten at once and a
+      # plain pending raise can read the same, an accepted limit, see `stepped` below); a finish time more than 5 h 38 min away (a manual time of day that has passed means its
       # NEXT occurrence, so the window never reads "over" for the manual source, and the start of a long grid slot) says when the window opens.
       - name: ECCO Gentle Auto Status
         unique_id: ecco_gentle_auto_status
@@ -534,6 +557,8 @@ template:
           {%- set armed = is_state('input_boolean.ecco_gentle_arm', 'on') -%}
           {%- set active = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') -%}
           {%- set holding = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_holding', 'on') -%}
+          {%- set needs_owner = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner', 'on') -%}
+          {%- set import_high = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_import_above_ceiling', 'on') -%}
           {%- set raw = states('sensor.ecco_gentle_auto_inputs').split(';') -%}
           {%- set ok = (raw | length) == 23 and raw[0] == 'OK' -%}
           {%- set code = raw[1] if (raw | length) > 1 else '' -%}
@@ -557,7 +582,9 @@ template:
           {%- set man = states('input_number.ecco_gentle_request_manual') | float(-1) -%}
           {%- set man_ok = man >= 5 and man <= 185 and man == (man | int) and ((man | int) % 5) == 0 -%}
           {#- The dongle's protective step-down (an import above the ceiling) keeps the lease ACTIVE at a lower current; it only counts in the forced-decrease counter. The sentence
-              below needs the LAST change of the commanded current to be that step-down: both entities change at the same write (a later ordinary write moves only the current). -#}
+              below needs the LAST change of the commanded current to be that step-down: both entities change at the same write (a later ordinary write moves only the current).
+              ACCEPTED LIMIT (review note HA5-e): after a Home Assistant restart or an ESPHome API reconnect both entities are rewritten at the same instant, so with the forced counter
+              at 1 or more a plain pending raise (the request above the commanded current) can read "Reduced to N A" until either entity changes again. Not told apart here. -#}
           {%- macro lc(o) -%}{{ as_timestamp(o.last_changed) if o is not none else 4102444800 }}{%- endmacro -%}
           {%- set forced_n = states('sensor.ecco_clock_dongle_gentle_charge_forced_decreases') | float(0) -%}
           {%- set stepped = forced_n >= 1 and (((lc(states['sensor.ecco_clock_dongle_gentle_charge_commanded_current']) | float(0)) - (lc(states['sensor.ecco_clock_dongle_gentle_charge_forced_decreases']) | float(0))) | abs) <= 60 -%}
@@ -574,9 +601,12 @@ template:
           {%- set far = ok and lend > 20280 -%}
           {%- set opens_ts = (end_ts - 20280) if far else nw -%}
           {%- set opens_txt = (opens_ts | timestamp_custom('%H:%M')) ~ (' tomorrow' if (opens_ts | timestamp_custom('%j')) != (nw | timestamp_custom('%j')) else '') -%}
-          {%- if not active and not armed -%}Idle (not armed).
+          {%- if needs_owner -%}The stop of the grid charge source could not be written, verified or read{{ ', and the house import is above the ceiling' if import_high else '' }}. Check the Grid ticks of the TOU slots on the inverter display; do not press END.
+          {%- elif not active and not armed -%}Idle (not armed).
+          {%- elif active and stop == 'SUSPENDED' and holding -%}Charging is paused and stays paused until the lease ends.
           {%- elif active and stop == 'SUSPENDED' -%}Charging is paused because the house import limit cannot be held; it will resume when it is safe.
-          {%- elif active and stop == 'AT_MINIMUM_NOT_SUSPENDED' -%}The house import is above the ceiling at the lowest current{{ (' (' ~ (v | int) ~ ' A)') if v >= 5 else '' }} and the charge could not be paused. Reduce the house load or untick Grid on the inverter display; do not press END.
+          {%- elif active and stop == 'AT_MINIMUM_NOT_SUSPENDED' and import_high -%}The house import is above the ceiling at the lowest current{{ (' (' ~ (v | int) ~ ' A)') if v >= 5 else '' }} and the charge could not be paused. Reduce the house load or untick Grid on the inverter display; do not press END.
+          {%- elif active and stop == 'AT_MINIMUM_NOT_SUSPENDED' -%}The charge could not be paused at the lowest current{{ (' (' ~ (v | int) ~ ' A)') if v >= 5 else '' }}; the dongle does not report the house import above the ceiling. If the import is high, reduce the house load; do not press END.
           {%- elif active and stop == 'RESUMING' -%}Resuming charging after a pause{{ (' at ' ~ (v | int) ~ ' A') if v >= 5 else '' }}.
           {%- elif not ok and code in ['WINDOW_UNDERIVABLE', 'TARGET_INVALID'] -%}No charge target or finish time is set.
           {%- elif not ok and auto -%}Waiting for measurements (nothing will increase).
@@ -692,6 +722,15 @@ template:
           {%- set e = as_timestamp(states('sensor.ecco_clock_dongle_gentle_charge_ends_at'), 0) -%}
           {{ (is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'on'))
              and e > 0 and (as_timestamp(now()) - e) > 300 }}
+
+      # (h) Stop Needs Owner (review fix HA5-c): the dongle stopped a grid charge source (the Gentle import protection) and cannot finish the job without the owner: the stop is
+      # owed while the lease is locked out, or its record could not be read at boot. The flag arrives with the firmware branch: until then it reads unknown, this sensor is
+      # unavailable (like every alert of an absent or silent dongle: nothing is raised and nothing is dismissed) and the status sentence treats the flag as OFF.
+      - name: ECCO Gentle Alert Stop Needs Owner
+        unique_id: ecco_gentle_alert_stop_needs_owner
+        device_class: problem
+        availability: "{{ states('binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner') in ['on', 'off'] }}"
+        state: "{{ is_state('binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner', 'on') }}"
 
 automation:
   # B2: the plan hand-over. Sends nothing when the inputs are invalid (the dongle's plan then ages to plan-lost and the lease ends by its
@@ -969,6 +1008,8 @@ automation:
       - {trigger: state, entity_id: binary_sensor.ecco_gentle_alert_staging, to: "off", id: staging_off}
       - {trigger: state, entity_id: binary_sensor.ecco_gentle_alert_overdue, to: "on", id: overdue_on}
       - {trigger: state, entity_id: binary_sensor.ecco_gentle_alert_overdue, to: "off", id: overdue_off}
+      - {trigger: state, entity_id: binary_sensor.ecco_gentle_alert_stop_needs_owner, to: "on", id: stop_needs_owner_on}
+      - {trigger: state, entity_id: binary_sensor.ecco_gentle_alert_stop_needs_owner, to: "off", id: stop_needs_owner_off}
       # An alert that is already on when a restart or an automation reload has armed the triggers raises no transition: look again 60 s later (see the
       # last branch below).
       - {trigger: homeassistant, event: start, id: resync}
@@ -1080,6 +1121,19 @@ automation:
                     The dongle keeps retrying the restore by itself. Press END GENTLE CHARGE - RESTORE NOW; if that does not clear it, use Force Restore Original on the
                     card, or set Grid Charge A on the inverter display back to the normal value.
           - conditions:
+              - condition: trigger
+                id: stop_needs_owner_on
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: ecco_gentle_alert_stop_needs_owner
+                  title: "GENTLE: a stopped grid charge source needs you"
+                  message: >-
+                    {{ states('sensor.ecco_clock_dongle_gentle_charge_alert') }}. The dongle could not write, verify or read the stop of a grid charge source (Stop Needs Owner):
+                    a stop is owed while the lease is locked out, or the stop record could not be read at boot. Home Assistant knows no more than that; the house import may or may
+                    not be too high. Check the Grid ticks of the TOU slots on the inverter display. If the record was unreadable, press Force Restore Original on the card after that
+                    check (it needs its recovery arm on the dongle) to acknowledge it. Do not press END GENTLE CHARGE - RESTORE NOW while the house import is high.
+          - conditions:
               - condition: template
                 value_template: "{{ trigger.id.endswith('_off') }}"
             sequence:
@@ -1107,6 +1161,7 @@ automation:
                     - monitor_blind
                     - staging
                     - overdue
+                    - stop_needs_owner
                   sequence:
                     - if:
                         - condition: template
@@ -1228,6 +1283,20 @@ automation:
                         A Gentle lease is still active or a restore is owed 15 minutes after the window end (the dongle's own timer is the window end plus 10 minutes).
                         The dongle keeps retrying the restore by itself. Press END GENTLE CHARGE - RESTORE NOW; if that does not clear it, use Force Restore Original on the
                         card, or set Grid Charge A on the inverter display back to the normal value.
+              - if:
+                  - condition: state
+                    entity_id: binary_sensor.ecco_gentle_alert_stop_needs_owner
+                    state: "on"
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: ecco_gentle_alert_stop_needs_owner
+                      title: "GENTLE: a stopped grid charge source needs you"
+                      message: >-
+                        {{ states('sensor.ecco_clock_dongle_gentle_charge_alert') }}. The dongle could not write, verify or read the stop of a grid charge source (Stop Needs Owner):
+                        a stop is owed while the lease is locked out, or the stop record could not be read at boot. Home Assistant knows no more than that; the house import may or may
+                        not be too high. Check the Grid ticks of the TOU slots on the inverter display. If the record was unreadable, press Force Restore Original on the card after that
+                        check (it needs its recovery arm on the dongle) to acknowledge it. Do not press END GENTLE CHARGE - RESTORE NOW while the house import is high.
 
 script:
   # B3: the guarded start. A refusal presses nothing, writes the last-result text and raises ONE notification; every unreadable number fails closed.

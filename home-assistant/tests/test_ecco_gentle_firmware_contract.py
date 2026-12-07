@@ -328,11 +328,13 @@ def contract(fw_text: str, pkg_text: str) -> list[tuple[str, bool, str]]:
     refs = sorted(set(re.findall(r"\b(binary_sensor|sensor|number|switch|button|select|text)\." + NODE + r"_([a-z0-9_]+)", body)))
     chk("the package names at least 40 dongle entities (a blind scan must not pass vacuously)", len(refs) >= 40, str(len(refs)))
     # PENDING_FIRMWARE: entities the package already reads that arrive with the firmware branch of the full-range Gentle work (the dongle's Gentle stop state, read in
-    # ONE place by the automatic-mode status sentence; unavailable / unknown read as NONE). They are exempt from "exists in the firmware" until that branch merges; the
-    # package suites pin that each is named once and treated as optional. Delete the entry when the firmware declares the entity.
-    pending = {("sensor", "ecco_gentle_stop_state")}
+    # ONE place by the automatic-mode status sentence, unavailable / unknown reading as NONE; and its Stop Needs Owner flag, read by the status sentence and by the tenth
+    # alert sentinel, unavailable / unknown / absent reading as OFF). They are exempt from "exists in the firmware" until that branch merges; the package suites pin where each
+    # is named and that it is treated as optional. Delete an entry when the firmware declares the entity (the integration branch has both).
+    pending = {("sensor", "ecco_gentle_stop_state"), ("binary_sensor", "gentle_charge_stop_needs_owner")}
     missing = [f"{d}.{o}" for d, o in refs if (d, o) not in ents and (d, o) not in pending]
-    chk("every dongle entity the package names exists in the firmware with the same Home Assistant domain (the pending stop state apart)", not missing, str(missing[:6]))
+    chk("every dongle entity the package names exists in the firmware with the same Home Assistant domain (the pending stop state and Stop Needs Owner flag apart)", not missing, str(missing[:6]))
+    chk("every pending entity is still named by the package (a stale exemption is deleted, a typo is not hidden by it)", all(e in set(refs) for e in pending), str(sorted(pending - set(refs))))
     twice = [f"{d}.{o}" for d, o in refs if len(ents.get((d, o), [])) > 1]
     chk("no named dongle entity is declared twice in the firmware (one object id, one entity)", not twice, str(twice[:6]))
     hidden = [f"{d}.{o}" for d, o in refs for it in ents.get((d, o), []) if it.get("internal") is True]
@@ -454,6 +456,10 @@ MUTATIONS = [
      "exists in the firmware"),
     ("pkg: a binary sensor is read as a sensor (domain mismatch, all uses)", "pkg", "binary_sensor.ecco_clock_dongle_gentle_charge_holding",
      "sensor.ecco_clock_dongle_gentle_charge_holding", 0, "same Home Assistant domain"),
+    ("pkg: the pending Stop Needs Owner flag is misspelled (the exemption covers only its exact name, all uses)", "pkg", "binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner",
+     "binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owne", 0, "exists in the firmware"),
+    ("pkg: the pending Stop Needs Owner flag is read as a sensor (the exemption covers only its domain, all uses)", "pkg", "binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner",
+     "sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner", 0, "same Home Assistant domain"),
     # --- the plan action ------------------------------------------------------------------------------------------------------------------
     ("fw: a plan variable is renamed", "fw", "        aim_epoch: int", "        aim_ts: int", 1, "plan call 1 sends exactly"),
     ("fw: a plan variable becomes float", "fw", "        plan_seq: int", "        plan_seq: float", 1, "eight variables, all int"),
