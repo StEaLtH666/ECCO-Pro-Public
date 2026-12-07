@@ -1349,7 +1349,11 @@ def main() -> int:
     for f in fails + mf:
         print("  " + f)
     print(f"RESULT: {'PASS' if not (fails or mf) else 'FAIL'} in {time.time() - t0:.1f} s")
-    return 1 if (fails or mf) else 0
+    # The repo's exit gate (registry/tests/test_offline_suite_exit_codes.py) wants a literal `if FAILURES:` returning non-zero after the last check.
+    FAILURES[:] = fails + mf
+    if FAILURES:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
