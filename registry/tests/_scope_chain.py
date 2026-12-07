@@ -1632,7 +1632,12 @@ GCL2 = Entry(
 # change; not for flashing without the owner's separate authorisation. Phase 3a review fixes (FW1..FW10, same unmerged entry, recomputed in place): the charge trackers are held at zero while a stop masks the charge, a suspension is
 # re-verified every tick, the restore settles 90 s after any write of the stop surface and never resumes inside a hold, a boot ADOPTS a stop record instead of undoing it, a stop owed under a lockout or unreadable at boot raises the standing
 # owner alert and Force Restore Original / Accept Current State release it first (so those two scripts, which start the stop writer, are changed op paths), an END during the writer's read abandons the stop, the writer leaves a
-# running Gentle operation's flags alone, no stop below 20 A or without a measured charge, and the other writers of the source words refuse while a stop is owed.
+# running Gentle operation's flags alone, no stop below 20 A or without a measured charge, and the other writers of the source words refuse while a stop is owed. Review follow-up (FW11..FW15, the same entry, recomputed
+# in place again): the six TOU staging Load buttons, Load All (and so the boot auto-load) refuse while a stop record is owed and the 1 s invalidation clears a staging loaded before and fences Load (the live source words read None
+# while a source is stopped); the tick that fires an automatic end whose import test fails counts as a hold for the stop machine (no resume on it); an unreadable stop record is acknowledged by Force Restore Original with the
+# recovery arm (a record NONE is committed, nothing is written to the inverter) and the stop alert is a suffix of the alert text; the lockout status keeps the foreign reading of register 230 and names both choices; the
+# Dump to Grid start and the register 244 apply refuse while a stop record is owed. Accepted rare limit (BO4): the stop record holds only the slot, the prior word 1 and our word 0, so a slot Grid word that the owner
+# un-ticks or re-times on the inverter display while a stop is owed cannot be told from our own stop and the re-tick that follows restores Grid over it; the record format is unchanged.
 GCS1 = Entry(
     id="gcs1", pr="GCS1", commit="unmerged",
     reverts={FIRMWARE: _gcs1.pre_gcs1_firmware, CAPABILITIES: _gcs1.pre_gcs1_capabilities},
@@ -1642,7 +1647,7 @@ GCS1 = Entry(
     added_files=_gcs1.ADDED_FILES,
     tags_declared=frozenset({"ecco_gentle_stop_v1"}),
     # _pex.fingerprint(GCS1): hashes its parent gcl2's fingerprint and every declaration above
-    fingerprint="455933ab2c90354ca60eb6fb621fd09fdf8fa6d6639bf1be82a071f55f871e1f",
+    fingerprint="e5ebb46e1f2385ddb494641a54c44a95c33ce99992de1af9a4c891c83a72cb89",
     note="Gentle charge Phase 3a: the full 5..185 A range in code (live minimum stays 120 A) and the genuine suspend of grid charging through the running TOU slot's source word (registers 274..279): "
          "one new script with six literal one-word writes, a durable stop record, measured verification and re-verification, restore order source-then-230 with a 90 s settle, boot adoption instead of an unmeasured undo, "
          "a standing owner alert for a stop owed under a lockout, no stop outside a lease; not installed",

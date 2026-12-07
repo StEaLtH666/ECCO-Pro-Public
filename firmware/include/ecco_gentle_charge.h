@@ -135,8 +135,9 @@ constexpr const char *kStatusRestoredOk = "RESTORED OK - original inverter setti
 constexpr const char *kStatusOperator = "OPERATOR DECISION REQUIRED";
 constexpr const char *kStatusBlocked = "RECOVERY BLOCKED";
 constexpr const char *kStatusRejected = "REJECTED - ";
-constexpr const char *kStatusStopOwedLocked = "STOP OWED - lease locked out: press Force Restore Original (arm Gentle Charge Recovery Arm first) to re-tick the grid-charge source Gentle Charge stopped";
-constexpr const char *kStatusStopUnreadable = "STOP RECORD UNREADABLE - check the slot Grid ticks on the inverter display: a stopped grid-charge source may remain; no stop will be written";
+constexpr const char *kStatusStopOwedLocked = "STOP OWED - lease locked out: Force Restore Original or Accept Current State (arm Gentle Charge Recovery Arm first) re-ticks only the grid-charge source Gentle Charge stopped; register 230 and the lease record stay untouched";
+constexpr const char *kStopOwedOperatorTail = "; a grid-charge source Gentle Charge stopped is ALSO owed (arm Gentle Charge Recovery Arm first): Accept Current State re-ticks it and keeps register 230 as it is; Force Restore Original re-ticks it AND restores register 230 to the original WITHOUT an import test";
+constexpr const char *kStatusStopUnreadable = "STOP RECORD UNREADABLE - check the slot Grid ticks on the inverter display: a stopped grid-charge source may remain; no stop is written until you arm Gentle Charge Recovery Arm and press Force Restore Original (it writes nothing to the inverter)";
 
 // The stop-state text vocabulary (the text sensor publishes exactly one of these).
 constexpr const char *kStopTextNone = "NONE";

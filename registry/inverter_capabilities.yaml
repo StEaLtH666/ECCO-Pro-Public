@@ -2841,11 +2841,13 @@ capabilities:
     the lease (an end re-ticks it first; a boot READS the record and adopts a stop still in place as a suspension,
     it never undoes one unmeasured). A suspension is re-verified on every tick (the charge above 300 W on 3 ticks
     undoes it); a stop is never started below 20 A or without a measured charge above 300 W; the restore's import
-    test assumes the charger off for 90 s after any write of the stop surface; the manual TOU writers refuse
-    while a stop record is owed. A stop record owed while the lease is locked out (or one that could not be read
-    at boot) is never re-ticked unmeasured: it raises the standing alert Gentle Charge Stop Needs Owner and is
-    released only by the owner's Force Restore Original / Accept Current State. The state is published as
-    ecco_gentle_stop_state.
+    test assumes the charger off for 90 s after any write of the stop surface; the manual TOU writers, the TOU
+    staging Load buttons (the staging is cleared and Load fenced), the Dump to Grid start and the register 244
+    apply refuse while a stop record is owed. A stop record owed while the lease is locked out (or one that could
+    not be read at boot) is never re-ticked unmeasured: it raises the standing alert Gentle Charge Stop Needs
+    Owner and is released only by the owner's Force Restore Original / Accept Current State (an unreadable record
+    is acknowledged by Force Restore Original with the recovery arm, which writes nothing to the inverter). The
+    state is published as ecco_gentle_stop_state.
     Evidence {original, verified, pending, owned readback} is committed durably BEFORE every write, so a power cut
     can leave register 230 only at one of those values. The lease is bounded in time even when the clock is not
     trusted (the plan window end, at most 5 h 40 min ahead, plus a hold of at most 10 minutes), and an open lease

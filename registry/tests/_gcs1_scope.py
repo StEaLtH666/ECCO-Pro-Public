@@ -37,10 +37,10 @@ FIRMWARE_REL = "firmware/ecco_clock_dongle_stage3_4_free_power.yaml"
 CAPABILITIES_REL = "registry/inverter_capabilities.yaml"
 # sha256 (LF) of the firmware YAML before gcs1 (the chain checkpoint of gcl2: what pre_gcs1_firmware() must reproduce) and after it (the chain checkpoint).
 BASE_FW_SHA = "64c823a53beebd19721e04053ffd2294073e7714b6e795ee878024b48d495009"
-NEW_FW_SHA = "bcb901200042af1f257c1ab692eba1f5ea4d6e111d77c5985069f6d3559d388e"
+NEW_FW_SHA = "7801cc27ad68cd294256aac5eeaa4b047b0fd875b11f0bad4b3228ec3f01d662"
 # sha256 (LF) of the capability registry before gcs1 (the chain checkpoint of gcr1) and after it.
 BASE_CAP_SHA = "a492b728d6f8180061b3878864b4ab2314b378ed1a3b04c74bbaa6bc66b3342e"
-NEW_CAP_SHA = "0fb6999f3dc8026df5b5145fd72230bebc18c5d6d1892f25b0d8850b814ac09f"
+NEW_CAP_SHA = "dd628d016561272a1187965d9cf6decfe03317958bca87f355032b04b9d70d58"
 
 ADDED_FILES = frozenset({
     "registry/tests/_gcs1_scope.py",
@@ -65,7 +65,7 @@ class Edit:
     after: str
 
 
-# 39 exact (before, after) firmware pairs, in firmware order. Every `before` is unique in the base text and every `after` is unique in the new text.
+# 58 exact (before, after) firmware pairs, in firmware order. Every `before` is unique in the base text and every `after` is unique in the new text.
 EDITS = (
     Edit(1, 'base lines 1037-1042: }',
          _blk(r"""
@@ -292,17 +292,26 @@ text_sensor:
     entity_category: diagnostic
     icon: "mdi:alert-outline"
     lambda: |-
-      uint8_t a = id(gentle_stop_alert) != 0 ? id(gentle_stop_alert) : id(gentle_snapshot_valid) ? id(gentle_alert) : (uint8_t) 0;
-      if (a == ecco_gentle::R_NONE) return std::string("none");
-      char b[260];
-      snprintf(b, sizeof(b), "%s - %s", ecco_gentle::reason_name(a),
+      // FW13: the lease's own standing condition keeps its words; the stop alert (owed while locked out / record unreadable) is shown after it as a suffix, never instead of it
+      uint8_t a = id(gentle_snapshot_valid) ? id(gentle_alert) : (uint8_t) 0;
+      uint8_t s = id(gentle_stop_alert);
+      if (a == ecco_gentle::R_NONE && s == ecco_gentle::R_NONE) return std::string("none");
+      char la[260];
+      char ls[260];
+      snprintf(la, sizeof(la), "%s - %s", ecco_gentle::reason_name(a),
                a == ecco_gentle::R_IMPORT_AT_FLOOR ? "import above the ceiling at the floor current; register 230 cannot reduce it further" :
                a == ecco_gentle::R_FORCED_CAP ? "import above the ceiling and the budget of forced decreases is spent" :
                a == ecco_gentle::R_IMPORT_PROTECT_FAILED ? "a protective decrease failed or cannot be made safely; import may stay above the ceiling" :
                a == ecco_gentle::R_CT_BLIND ? "the grid CT has been stale for more than 90 s while the lease holds a value; import is not monitored" :
-               a == ecco_gentle::R_STOP_OWED_LOCKED ? "a grid-charge source Gentle Charge stopped is still owed while the lease is locked out: arm the recovery arm and press Force Restore Original" :
-               a == ecco_gentle::R_STOP_RECORD_UNREADABLE ? "the stop record could not be read at boot: a stopped grid-charge source may remain; check the slot Grid ticks on the inverter display" :
                "unknown condition");
+      snprintf(ls, sizeof(ls), "%s - %s", ecco_gentle::reason_name(s),
+               s == ecco_gentle::R_STOP_OWED_LOCKED ? "a grid-charge source Gentle Charge stopped is still owed while the lease is locked out: arm the recovery arm and press Accept Current State or Force Restore Original (the Gentle Charge Status text says what each does)" :
+               s == ecco_gentle::R_STOP_RECORD_UNREADABLE ? "the stop record could not be read at boot: a stopped grid-charge source may remain; check the slot Grid ticks on the inverter display, then arm the recovery arm and press Force Restore Original to acknowledge" :
+               "unknown condition");
+      char b[560];
+      if (a != ecco_gentle::R_NONE && s != ecco_gentle::R_NONE) snprintf(b, sizeof(b), "%s; %s", la, ls);
+      else if (a != ecco_gentle::R_NONE) snprintf(b, sizeof(b), "%s", la);
+      else snprintf(b, sizeof(b), "%s", ls);
       return std::string(b);
 
   # Phase 3a: the genuine suspend in ONE word: NONE / SUSPENDED / AT_MINIMUM_NOT_SUSPENDED / RESUMING (NONE while idle and while a stop is only pending
@@ -849,7 +858,66 @@ text_sensor:
                 } else if (!id(inverter_modbus)->tx_buffer_empty() || id(inverter_modbus)->tx_blocked()) {
                   id(manual_config_last_result).publish_state("REJECTED - Modbus bus busy with another transaction; try again shortly");
 """)),
-    Edit(20, 'base lines 22170-22176: id(gentle_operator_needed) || id(gentle_marker_state) != ecco_durable:',
+    Edit(20, 'base lines 17828-17833: // Phase 3a (FW15): nor while a grid-charge source that Gentle Charge ',
+         _blk(r"""
+                !id(gentle_active_persisted) &&
+                !id(gentle_snapshot_valid) &&
+                !id(gentle_operation_in_progress) &&
+                // Bus quiescence gate: refuse to start a fresh transaction
+                // while anything else is still in-flight on the shared
+                // Modbus bus, so a late callback belonging to that other
+"""),
+         _blk(r"""
+                !id(gentle_active_persisted) &&
+                !id(gentle_snapshot_valid) &&
+                !id(gentle_operation_in_progress) &&
+                // Phase 3a (FW15): nor while a grid-charge source that Gentle Charge stopped is owed, with or without a lease (the literal 0 is the record state NONE)
+                id(gentle_stop_rec_state) == 0 &&
+                // Bus quiescence gate: refuse to start a fresh transaction
+                // while anything else is still in-flight on the shared
+                // Modbus bus, so a late callback belonging to that other
+""")),
+    Edit(21, 'base lines 18218-18223: } else if (id(gentle_stop_rec_state) != 0) {',
+         _blk(r"""
+                  id(reg244_last_result).publish_state("REJECTED - Free Power override/recovery owns inverter settings");
+                } else if (id(dump_active_persisted) || id(dump_snapshot_valid)) {
+                  id(reg244_last_result).publish_state("REJECTED - Dump to Grid override/recovery owns inverter settings");
+                } else if (!id(configuration_online).state) {
+                  id(reg244_last_result).publish_state("REJECTED - inverter configuration is offline");
+                } else if (id(correction_in_progress)) {
+"""),
+         _blk(r"""
+                  id(reg244_last_result).publish_state("REJECTED - Free Power override/recovery owns inverter settings");
+                } else if (id(dump_active_persisted) || id(dump_snapshot_valid)) {
+                  id(reg244_last_result).publish_state("REJECTED - Dump to Grid override/recovery owns inverter settings");
+                } else if (id(gentle_stop_rec_state) != 0) {
+                  id(reg244_last_result).publish_state("REJECTED - a grid-charge source stopped by Gentle Charge is still owed (it is re-ticked first)");
+                } else if (!id(configuration_online).state) {
+                  id(reg244_last_result).publish_state("REJECTED - inverter configuration is offline");
+                } else if (id(correction_in_progress)) {
+""")),
+    Edit(22, 'base lines 18844-18849: // Phase 3a (FW15): nor while a grid-charge source that Gentle Charge ',
+         _blk(r"""
+                !id(gentle_active_persisted) &&
+                !id(gentle_snapshot_valid) &&
+                !id(gentle_operation_in_progress) &&
+                !id(manual_write_in_progress) &&
+                !id(correction_in_progress) &&
+                // Free Power owns 256-261 during its own lease and reads
+"""),
+         _blk(r"""
+                !id(gentle_active_persisted) &&
+                !id(gentle_snapshot_valid) &&
+                !id(gentle_operation_in_progress) &&
+                // Phase 3a (FW15): nor while a grid-charge source that Gentle Charge stopped is owed, with or without a lease (its re-tick writes the source words; the literal 0
+                // is the record state NONE: this script also runs under the generic simulators, which do not model ecco_gentle). The refusal falls to the generic text
+                // below, like the Gentle lease terms (the Home Assistant schedule package models the texts of this chain).
+                id(gentle_stop_rec_state) == 0 &&
+                !id(manual_write_in_progress) &&
+                !id(correction_in_progress) &&
+                // Free Power owns 256-261 during its own lease and reads
+""")),
+    Edit(23, 'base lines 22170-22176: id(gentle_operator_needed) || id(gentle_marker_state) != ecco_durable:',
          _blk(r"""
                     id(reg244_snapshot_valid) || id(reg244_apply_in_progress) || id(reg244_recovery_metadata_corrupt) ||
                     id(correction_in_progress);
@@ -869,7 +937,7 @@ text_sensor:
                 s.telemetry_fresh = tele;
                 s.grid_connected = id(ecco_grid_connected).has_state() && id(ecco_grid_connected).state;
 """)),
-    Edit(21, 'base lines 22676-22681: id(gentle_stop_op_req) = 0;',
+    Edit(24, 'base lines 22676-22681: id(gentle_stop_op_req) = 0;',
          _blk(r"""
     then:
       - lambda: |-
@@ -892,7 +960,7 @@ text_sensor:
             if (sa != id(gentle_stop_alert)) {
               id(gentle_stop_alert) = sa;
               if (sa == ecco_gentle::R_STOP_OWED_LOCKED) {
-                id(gentle_charge_note).execute((int) sa, std::string("a stopped grid-charge source is still owed and the lease is locked out; Force Restore Original re-ticks it"));
+                id(gentle_charge_note).execute((int) sa, std::string("a stopped grid-charge source is still owed and the lease is locked out; Accept Current State or Force Restore Original re-ticks it"));
               } else if (sa == ecco_gentle::R_STOP_RECORD_UNREADABLE) {
                 id(gentle_charge_status).publish_state(ecco_gentle::kStatusStopUnreadable);
                 id(gentle_charge_note).execute((int) sa, std::string("the stop record could not be read at boot; check the slot Grid ticks on the inverter display"));
@@ -903,7 +971,7 @@ text_sensor:
             // nothing owed: the trackers rest
             id(gentle_ct0_ms) = 0;
 """)),
-    Edit(22, 'base lines 22686-22694: return;',
+    Edit(25, 'base lines 22686-22694: return;',
          _blk(r"""
             id(gentle_alert) = 0;
             id(gentle_protect_fail_count) = 0;
@@ -938,7 +1006,7 @@ text_sensor:
           uint32_t now_ep = tt ? (uint32_t) id(ntp_time).now().timestamp : 0u;
           // 30 s mean of the grid CT: the last two samples, one per tick (15 s apart); both must be recent, else the mean is unavailable.
 """)),
-    Edit(23, 'base lines 22711-22718: // charging over = MEASURED: the battery was seen charging and its cha',
+    Edit(26, 'base lines 22711-22718: // charging over = MEASURED: the battery was seen charging and its cha',
          _blk(r"""
                         id(ecco_grid_external_current_l2).has_state() && !std::isnan(id(ecco_grid_external_current_l2).state);
           int32_t cur_ca = cur_ok ? (int32_t) lroundf(std::max(id(ecco_grid_external_current_l1).state, id(ecco_grid_external_current_l2).state) * 100.0f) : 0;
@@ -966,7 +1034,7 @@ text_sensor:
             if (-id(ecco_battery_power).state >= 300.0f) {
               id(gentle_seen_charging) = true;
 """)),
-    Edit(24, 'base lines 22722-22729: bool charging_over = id(gentle_seen_charging) && id(gentle_low_frames)',
+    Edit(27, 'base lines 22722-22729: bool charging_over = id(gentle_seen_charging) && id(gentle_low_frames)',
          _blk(r"""
             }
           }
@@ -989,7 +1057,7 @@ text_sensor:
                         id(ecco_battery_soc).has_state() && !std::isnan(id(ecco_battery_soc).state);
           bool tele_ok = soc_ok && ecco_gentle::fresh(ms, id(dump_grid_last_update_ms), ecco_gentle::kTelemetryMaxAgeMs) &&
 """)),
-    Edit(25, 'base lines 22732-22738: if (id(gentle_recovery_metadata_corrupt) || id(gentle_operator_needed)',
+    Edit(28, 'base lines 22732-22738: if (id(gentle_recovery_metadata_corrupt) || id(gentle_operator_needed)',
          _blk(r"""
           bool jump = soc_ok && id(gentle_prev_soc) != 255 && ecco_gentle::soc_jump(id(gentle_prev_soc), soc);
           if (soc_ok) id(gentle_prev_soc) = soc;
@@ -1004,15 +1072,30 @@ text_sensor:
           if (soc_ok) id(gentle_prev_soc) = soc;
           // An operator lockout, an unreadable record or a transaction in flight: no decision this tick.
           if (id(gentle_recovery_metadata_corrupt) || id(gentle_operator_needed)) {
-            // FW5: a stop record owed under a lockout is not re-ticked here; the status keeps telling the owner what to press
-            if (id(gentle_stop_alert) == ecco_gentle::R_STOP_OWED_LOCKED) id(gentle_charge_status).publish_state(ecco_gentle::kStatusStopOwedLocked);
+            // FW5 / FW14: a stop record owed under a lockout is not re-ticked here; the status keeps telling the owner what each button does. An operator decision
+            // (a foreign register 230, a failed restore) keeps its own reading and the stop owed is named after it: Accept Current State releases only the source and
+            // keeps register 230, Force Restore Original also restores register 230 WITHOUT an import test. An unreadable lease record releases only the source.
+            if (id(gentle_stop_alert) == ecco_gentle::R_STOP_OWED_LOCKED) {
+              if (id(gentle_operator_needed) && !id(gentle_recovery_metadata_corrupt)) {
+                char sm[512];
+                if (id(gentle_live_a) != 0) {
+                  snprintf(sm, sizeof(sm), "%s - register 230 last read %u A (ECCO set %u A)%s", ecco_gentle::kStatusOperator, (unsigned) id(gentle_live_a), (unsigned) id(gentle_v_a),
+                           ecco_gentle::kStopOwedOperatorTail);
+                } else {
+                  snprintf(sm, sizeof(sm), "%s%s", ecco_gentle::kStatusOperator, ecco_gentle::kStopOwedOperatorTail);
+                }
+                id(gentle_charge_status).publish_state(sm);
+              } else {
+                id(gentle_charge_status).publish_state(ecco_gentle::kStatusStopOwedLocked);
+              }
+            }
             return;
           }
           if (id(gentle_operation_in_progress) || id(manual_write_in_progress) || id(correction_in_progress)) return;
           if (id(gentle_marker_state) == ecco_durable::MARKER_RESTORE_VERIFIED_PENDING_CLEAR) {
             id(gentle_tick_action) = 4;
 """)),
-    Edit(26, 'base lines 22742-22749: uint16_t in_force = std::min(id(gentle_v_a), id(gentle_p_a));',
+    Edit(29, 'base lines 22742-22749: uint16_t in_force = std::min(id(gentle_v_a), id(gentle_p_a));',
          _blk(r"""
           uint8_t state = id(gentle_restore_requested) ? ecco_gentle::LS_RESTORING
                           : id(gentle_holding) ? ecco_gentle::LS_HOLDING
@@ -1031,7 +1114,7 @@ text_sensor:
           t.state = state;
           // an end already requested (RESTORING): owner_end = its durable cause is the owner's END (kept in last_reason, loaded at boot); the owner's END is
 """)),
-    Edit(27, 'base lines 22765-22771: t.in_force_a = in_force;',
+    Edit(30, 'base lines 22765-22771: t.in_force_a = in_force;',
          _blk(r"""
           t.grid_latest_w = latest_w;
           t.ceiling_w = id(gentle_import_ceiling_w);
@@ -1052,7 +1135,7 @@ text_sensor:
           ecco_gentle::TickOut out = ecco_gentle::tick_decide(t);
           // A2 - the protective answer to an import above the ceiling, and the standing conditions. Judged EVERY tick in every state that holds a value
 """)),
-    Edit(28, 'base lines 22776-22781: bool stop_breach = false;',
+    Edit(31, 'base lines 22776-22781: bool stop_breach = false;',
          _blk(r"""
           // act, the reason is raised as a standing condition (gentle_alert) instead of staying silent.
           uint8_t alert = ecco_gentle::R_NONE;
@@ -1070,7 +1153,7 @@ text_sensor:
             if (!ct_fresh) {
               // blind monitor: the CT is older than 90 s while the lease owns a value. Never an increase (the restore stays held: its import test fails
 """)),
-    Edit(29, 'base lines 22790-22795: // Phase 3a: the protective answer is at the floor (or its forced budg',
+    Edit(32, 'base lines 22790-22795: // Phase 3a: the protective answer is at the floor (or its forced budg',
          _blk(r"""
                                                                        id(gentle_forced_writes), since_write_s, id(gentle_last_drop_w));
               bool breach = st.request_a != 0 || st.reason == ecco_gentle::R_IMPORT_AT_FLOOR || st.reason == ecco_gentle::R_FORCED_CAP;
@@ -1089,7 +1172,7 @@ text_sensor:
               // the ownership read then finds V or P, never a foreign value. Bounded; then the common end path takes over. Only while the apply can ACCEPT
               // it: with the forced budget spent (R_FORCED_CAP), a value below the protective floor, or the LAST permitted forced decrease with an unfinished value
 """)),
-    Edit(30, 'base lines 22826-22831: }',
+    Edit(33, 'base lines 22826-22831: }',
          _blk(r"""
               snprintf(am, sizeof(am), "import is above the %u W ceiling at the floor current: nothing more can be reduced through register 230; holding %u A", (unsigned) id(gentle_import_ceiling_w), (unsigned) in_force);
             }
@@ -1109,7 +1192,9 @@ text_sensor:
             bool bp_ok = bp_fresh && id(ecco_battery_power).has_state() && !std::isnan(id(ecco_battery_power).state);
             ecco_gentle::StopIn si{};
             si.state = id(gentle_stop_state);
-            si.lease_state = (state == ecco_gentle::LS_RESTORING && id(gentle_holding)) ? (uint8_t) ecco_gentle::LS_HOLDING : state;
+            // FW12: an automatic end whose import test fails is a HOLD from this very tick (the state variable still reads ACTIVE until the hold block below sets it):
+            // the stop machine must not resume the source on a lease that has started to end (a stop is still protected and verified in a hold)
+            si.lease_state = (out.action == ecco_gentle::A_HOLD || (state == ecco_gentle::LS_RESTORING && id(gentle_holding))) ? (uint8_t) ecco_gentle::LS_HOLDING : state;
             si.ending = out.action == ecco_gentle::A_RESTORE;
             si.bus_ok = id(inverter_modbus)->tx_buffer_empty() && !id(inverter_modbus)->tx_blocked() && !id(free_power_operation_in_progress) &&
                         !id(reg244_apply_in_progress) && !id(dump_operation_in_progress) && !id(gentle_stop_blocked);
@@ -1154,7 +1239,7 @@ text_sensor:
           if (out.action == ecco_gentle::A_RESTORE) {
             if (state == ecco_gentle::LS_RESTORING) {
 """)),
-    Edit(31, 'base lines 22872-22878: if (id(gentle_plan_request) != 0 && id(gentle_plan_seq) > id(gentle_pl',
+    Edit(34, 'base lines 22872-22878: if (id(gentle_plan_request) != 0 && id(gentle_plan_seq) > id(gentle_pl',
          _blk(r"""
             id(gentle_tick_src) = ecco_gentle::SRC_IMPORT;
             return;
@@ -1174,7 +1259,7 @@ text_sensor:
             id(gentle_tick_req) = id(gentle_plan_request);
             id(gentle_tick_src) = ecco_gentle::SRC_PLAN;
 """)),
-    Edit(32, 'base lines 22902-22907: - if:',
+    Edit(35, 'base lines 22902-22907: - if:',
          _blk(r"""
             lambda: 'return id(gentle_tick_action) == 4;'
           then:
@@ -1205,7 +1290,7 @@ text_sensor:
   - id: gentle_charge_request_end
     mode: single
 """)),
-    Edit(33, 'base lines 22952-22957: # Phase 3a: a grid-charge source the dongle stopped is re-ticked FIRST',
+    Edit(36, 'base lines 22952-22957: # Phase 3a: a grid-charge source the dongle stopped is re-ticked FIRST',
          _blk(r"""
       - lambda: |-
           id(gentle_force_this_call) = id(gentle_force_bypass);
@@ -1230,7 +1315,7 @@ text_sensor:
           condition:
             lambda: |-
 """)),
-    Edit(34, 'base lines 22959-22964: id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&',
+    Edit(37, 'base lines 22959-22964: id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&',
          _blk(r"""
                      id(gentle_marker_state) == ecco_durable::MARKER_RESTORE_REQUIRED &&
                      !id(gentle_recovery_metadata_corrupt) &&
@@ -1248,7 +1333,7 @@ text_sensor:
                      !id(manual_write_in_progress) &&
                      !id(correction_in_progress) &&
 """)),
-    Edit(35, 'base lines 23218-23223: } else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {',
+    Edit(38, 'base lines 23218-23223: } else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {',
          _blk(r"""
                   id(gentle_charge_status).publish_state("RESTORE VERIFIED - durable clear pending; will retry automatically");
                 } else if (id(gentle_operator_needed) && !id(gentle_force_this_call)) {
@@ -1267,7 +1352,7 @@ text_sensor:
                   id(gentle_charge_status).publish_state("END DEFERRED - another inverter write is active; the watchdog will retry");
                 } else if (id(correction_in_progress)) {
 """)),
-    Edit(36, 'base lines 23228-23233: }',
+    Edit(39, 'base lines 23228-23233: }',
          _blk(r"""
                   id(gentle_charge_status).publish_state("END IGNORED - no saved Gentle Charge snapshot");
                 } else {
@@ -1786,7 +1871,7 @@ text_sensor:
 
   # Clear-only completion of an already-verified restore (Phase D). ZERO Modbus I/O, one synchronous lambda.
 """)),
-    Edit(37, 'base lines 23274-23284: - if:',
+    Edit(40, 'base lines 23274-23284: - if:',
          _blk(r"""
   - id: gentle_charge_force_restore
     mode: single
@@ -1832,7 +1917,7 @@ text_sensor:
             - lambda: |-
                 id(gentle_force_bypass) = true;
 """)),
-    Edit(38, 'base lines 23286-23309: if (!id(gentle_operator_needed)) id(gentle_charge_status).publish_stat',
+    Edit(41, 'base lines 23286-23309: if (!id(gentle_operator_needed)) id(gentle_charge_status).publish_stat',
          _blk(r"""
             - script.execute: gentle_charge_restore
           else:
@@ -1865,6 +1950,23 @@ text_sensor:
             - lambda: |-
                 if (id(gentle_recover_after_stop) != 0) {
                   // the stop writer this request started is still releasing the record: the status published above stands
+                } else if (id(gentle_stop_blocked) && id(gentle_charge_recovery_arm).state && !id(gentle_operation_in_progress) &&
+                           !id(gentle_operator_needed) && !id(gentle_recovery_metadata_corrupt)) {
+                  // FW13: the owner's deliberate acknowledgement of an UNREADABLE stop record (blocked at boot: no stop can ever be written until then). It writes NOTHING to the
+                  // inverter: the owner has checked the slot Grid ticks on the inverter display; a well-formed record NONE replaces the unreadable one, the block is lifted and the
+                  // standing alert goes. Only here, where Force Restore Original would otherwise be refused (no operator decision outstanding): a lockout comes first.
+                  uint8_t seq = (uint8_t) (id(gentle_stop_seq) + 1);
+                  ecco_gentle::GentleStopData none = ecco_gentle::make_stop_record(ecco_gentle::STR_NONE, 0, seq);
+                  if (ecco_durable::commit_record(ecco_durable::key_for(ecco_gentle::GENTLE_STOP_DATA_TAG), none)) {
+                    id(gentle_stop_seq) = seq;
+                    id(gentle_stop_blocked) = false;
+                    if (id(gentle_stop_alert) == ecco_gentle::R_STOP_RECORD_UNREADABLE) id(gentle_stop_alert) = 0;
+                    id(gentle_charge_status).publish_state("STOP RECORD ACKNOWLEDGED - the unreadable stop record is replaced by an empty one (nothing written to the inverter); Gentle Charge may stop a grid-charge source again");
+                    ESP_LOGW("gentle_charge", "Force Restore Original: the unreadable stop record was acknowledged by the owner; no stop block remains");
+                  } else {
+                    id(gentle_charge_status).publish_state("STOP RECORD NOT ACKNOWLEDGED - the durable commit failed; the record stays blocked, try again");
+                    ESP_LOGE("gentle_charge", "Force Restore Original: the stop record acknowledgement could not be committed");
+                  }
                 } else if (!id(gentle_operator_needed)) id(gentle_charge_status).publish_state("REJECTED - Force Restore is only available while an operator decision is required");
                 else if (id(gentle_recovery_metadata_corrupt)) id(gentle_charge_status).publish_state("REJECTED - RECOVERY BLOCKED: the durable record cannot be trusted; deliberate recovery required");
                 else if (!id(gentle_snapshot_valid)) id(gentle_charge_status).publish_state("REJECTED - no Gentle Charge snapshot to restore");
@@ -1907,7 +2009,7 @@ text_sensor:
             - lambda: |-
                 ecco_durable::ValidMarker clear{};
 """)),
-    Edit(39, 'base lines 23336-23348: if (id(gentle_recovery_metadata_corrupt)) id(gentle_charge_status).pub',
+    Edit(42, 'base lines 23336-23348: if (id(gentle_recovery_metadata_corrupt)) id(gentle_charge_status).pub',
          _blk(r"""
                 }
           else:
@@ -1941,8 +2043,502 @@ text_sensor:
   # =====================================================================
   # Fallback Profile REVIEW (FB-B1) - read-only "Review Current Configuration"
 """)),
+    Edit(43, 'base lines 25417-25434: // Phase 3a (FW11): nor while a grid-charge source that Gentle Charge ',
+         _blk(r"""
+                     !id(free_power_operation_in_progress) &&
+                     !id(free_power_recovery_metadata_corrupt) &&
+                     !id(dump_active_persisted) &&
+                     !id(dump_snapshot_valid) &&
+                     !id(dump_operation_in_progress) &&
+                     !id(dump_recovery_metadata_corrupt) &&
+                     !id(reg244_apply_in_progress) &&
+                     !id(reg244_snapshot_valid) &&
+                     !id(reg244_recovery_metadata_corrupt) &&
+                     // ...and not until the staging invalidation interval has seen
+                     // that ownership end AND the configuration cache has been
+                     // refreshed by reads sent after it ended (see
+                     // manual_tou_staging_min_cfg_seq).
+                     !id(manual_tou_owner_seen) &&
+                     id(cfg_block_b_response_dispatch_seq) >= id(manual_tou_staging_min_cfg_seq);
+          then:
+            - lambda: |-
+                id(manual_slot1_start_hhmm).publish_state(id(manual_cfg_reg250_raw));
+"""),
+         _blk(r"""
+                     !id(free_power_operation_in_progress) &&
+                     !id(free_power_recovery_metadata_corrupt) &&
+                     !id(dump_active_persisted) &&
+                     !id(dump_snapshot_valid) &&
+                     !id(dump_operation_in_progress) &&
+                     !id(dump_recovery_metadata_corrupt) &&
+                     !id(reg244_apply_in_progress) &&
+                     !id(reg244_snapshot_valid) &&
+                     !id(reg244_recovery_metadata_corrupt) &&
+                     // Phase 3a (FW11): nor while a grid-charge source that Gentle Charge stopped is owed (its record is not cleared): the cached source words read None, a
+                     // temporary overlay (the literal 0 is the record state NONE; these scripts also run under the generic simulators, which do not model ecco_gentle)
+                     id(gentle_stop_rec_state) == 0 &&
+                     // ...and not until the staging invalidation interval has seen
+                     // that ownership end AND the configuration cache has been
+                     // refreshed by reads sent after it ended (see
+                     // manual_tou_staging_min_cfg_seq).
+                     !id(manual_tou_owner_seen) &&
+                     id(cfg_block_b_response_dispatch_seq) >= id(manual_tou_staging_min_cfg_seq);
+          then:
+            - lambda: |-
+                id(manual_slot1_start_hhmm).publish_state(id(manual_cfg_reg250_raw));
+""")),
+    Edit(44, 'base lines 25468-25473: } else if (id(gentle_stop_rec_state) != 0) {',
+         _blk(r"""
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 1 staging while Free Power or Dump to Grid owns TOU settings (live values may be a temporary overlay)");
+                } else if (id(reg244_apply_in_progress) || id(reg244_snapshot_valid) || id(reg244_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 1 staging while the register 244 proof transaction owns inverter settings");
+                } else if (id(manual_tou_owner_seen) || id(cfg_block_b_response_dispatch_seq) < id(manual_tou_staging_min_cfg_seq)) {
+                  id(manual_config_last_result).publish_state("Cannot load Slot 1 staging yet - waiting for a configuration refresh read after Free Power / Dump to Grid released TOU settings");
+                } else {
+"""),
+         _blk(r"""
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 1 staging while Free Power or Dump to Grid owns TOU settings (live values may be a temporary overlay)");
+                } else if (id(reg244_apply_in_progress) || id(reg244_snapshot_valid) || id(reg244_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 1 staging while the register 244 proof transaction owns inverter settings");
+                } else if (id(gentle_stop_rec_state) != 0) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 1 staging while a grid-charge source stopped by Gentle Charge is still owed (live values are a temporary overlay)");
+                } else if (id(manual_tou_owner_seen) || id(cfg_block_b_response_dispatch_seq) < id(manual_tou_staging_min_cfg_seq)) {
+                  id(manual_config_last_result).publish_state("Cannot load Slot 1 staging yet - waiting for a configuration refresh read after Free Power / Dump to Grid released TOU settings");
+                } else {
+""")),
+    Edit(45, 'base lines 25513-25530: // Phase 3a (FW11): nor while a grid-charge source that Gentle Charge ',
+         _blk(r"""
+                     !id(free_power_operation_in_progress) &&
+                     !id(free_power_recovery_metadata_corrupt) &&
+                     !id(dump_active_persisted) &&
+                     !id(dump_snapshot_valid) &&
+                     !id(dump_operation_in_progress) &&
+                     !id(dump_recovery_metadata_corrupt) &&
+                     !id(reg244_apply_in_progress) &&
+                     !id(reg244_snapshot_valid) &&
+                     !id(reg244_recovery_metadata_corrupt) &&
+                     // ...and not until the staging invalidation interval has seen
+                     // that ownership end AND the configuration cache has been
+                     // refreshed by reads sent after it ended (see
+                     // manual_tou_staging_min_cfg_seq).
+                     !id(manual_tou_owner_seen) &&
+                     id(cfg_block_b_response_dispatch_seq) >= id(manual_tou_staging_min_cfg_seq);
+          then:
+            - lambda: |-
+                id(manual_slot2_start_hhmm).publish_state(id(manual_cfg_reg251_raw));
+"""),
+         _blk(r"""
+                     !id(free_power_operation_in_progress) &&
+                     !id(free_power_recovery_metadata_corrupt) &&
+                     !id(dump_active_persisted) &&
+                     !id(dump_snapshot_valid) &&
+                     !id(dump_operation_in_progress) &&
+                     !id(dump_recovery_metadata_corrupt) &&
+                     !id(reg244_apply_in_progress) &&
+                     !id(reg244_snapshot_valid) &&
+                     !id(reg244_recovery_metadata_corrupt) &&
+                     // Phase 3a (FW11): nor while a grid-charge source that Gentle Charge stopped is owed (its record is not cleared): the cached source words read None, a
+                     // temporary overlay (the literal 0 is the record state NONE; these scripts also run under the generic simulators, which do not model ecco_gentle)
+                     id(gentle_stop_rec_state) == 0 &&
+                     // ...and not until the staging invalidation interval has seen
+                     // that ownership end AND the configuration cache has been
+                     // refreshed by reads sent after it ended (see
+                     // manual_tou_staging_min_cfg_seq).
+                     !id(manual_tou_owner_seen) &&
+                     id(cfg_block_b_response_dispatch_seq) >= id(manual_tou_staging_min_cfg_seq);
+          then:
+            - lambda: |-
+                id(manual_slot2_start_hhmm).publish_state(id(manual_cfg_reg251_raw));
+""")),
+    Edit(46, 'base lines 25557-25562: } else if (id(gentle_stop_rec_state) != 0) {',
+         _blk(r"""
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 2 staging while Free Power or Dump to Grid owns TOU settings (live values may be a temporary overlay)");
+                } else if (id(reg244_apply_in_progress) || id(reg244_snapshot_valid) || id(reg244_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 2 staging while the register 244 proof transaction owns inverter settings");
+                } else if (id(manual_tou_owner_seen) || id(cfg_block_b_response_dispatch_seq) < id(manual_tou_staging_min_cfg_seq)) {
+                  id(manual_config_last_result).publish_state("Cannot load Slot 2 staging yet - waiting for a configuration refresh read after Free Power / Dump to Grid released TOU settings");
+                } else {
+"""),
+         _blk(r"""
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 2 staging while Free Power or Dump to Grid owns TOU settings (live values may be a temporary overlay)");
+                } else if (id(reg244_apply_in_progress) || id(reg244_snapshot_valid) || id(reg244_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 2 staging while the register 244 proof transaction owns inverter settings");
+                } else if (id(gentle_stop_rec_state) != 0) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 2 staging while a grid-charge source stopped by Gentle Charge is still owed (live values are a temporary overlay)");
+                } else if (id(manual_tou_owner_seen) || id(cfg_block_b_response_dispatch_seq) < id(manual_tou_staging_min_cfg_seq)) {
+                  id(manual_config_last_result).publish_state("Cannot load Slot 2 staging yet - waiting for a configuration refresh read after Free Power / Dump to Grid released TOU settings");
+                } else {
+""")),
+    Edit(47, 'base lines 25601-25618: // Phase 3a (FW11): nor while a grid-charge source that Gentle Charge ',
+         _blk(r"""
+                     !id(free_power_operation_in_progress) &&
+                     !id(free_power_recovery_metadata_corrupt) &&
+                     !id(dump_active_persisted) &&
+                     !id(dump_snapshot_valid) &&
+                     !id(dump_operation_in_progress) &&
+                     !id(dump_recovery_metadata_corrupt) &&
+                     !id(reg244_apply_in_progress) &&
+                     !id(reg244_snapshot_valid) &&
+                     !id(reg244_recovery_metadata_corrupt) &&
+                     // ...and not until the staging invalidation interval has seen
+                     // that ownership end AND the configuration cache has been
+                     // refreshed by reads sent after it ended (see
+                     // manual_tou_staging_min_cfg_seq).
+                     !id(manual_tou_owner_seen) &&
+                     id(cfg_block_b_response_dispatch_seq) >= id(manual_tou_staging_min_cfg_seq);
+          then:
+            - lambda: |-
+                id(manual_slot3_start_hhmm).publish_state(id(manual_cfg_reg252_raw));
+"""),
+         _blk(r"""
+                     !id(free_power_operation_in_progress) &&
+                     !id(free_power_recovery_metadata_corrupt) &&
+                     !id(dump_active_persisted) &&
+                     !id(dump_snapshot_valid) &&
+                     !id(dump_operation_in_progress) &&
+                     !id(dump_recovery_metadata_corrupt) &&
+                     !id(reg244_apply_in_progress) &&
+                     !id(reg244_snapshot_valid) &&
+                     !id(reg244_recovery_metadata_corrupt) &&
+                     // Phase 3a (FW11): nor while a grid-charge source that Gentle Charge stopped is owed (its record is not cleared): the cached source words read None, a
+                     // temporary overlay (the literal 0 is the record state NONE; these scripts also run under the generic simulators, which do not model ecco_gentle)
+                     id(gentle_stop_rec_state) == 0 &&
+                     // ...and not until the staging invalidation interval has seen
+                     // that ownership end AND the configuration cache has been
+                     // refreshed by reads sent after it ended (see
+                     // manual_tou_staging_min_cfg_seq).
+                     !id(manual_tou_owner_seen) &&
+                     id(cfg_block_b_response_dispatch_seq) >= id(manual_tou_staging_min_cfg_seq);
+          then:
+            - lambda: |-
+                id(manual_slot3_start_hhmm).publish_state(id(manual_cfg_reg252_raw));
+""")),
+    Edit(48, 'base lines 25645-25650: } else if (id(gentle_stop_rec_state) != 0) {',
+         _blk(r"""
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 3 staging while Free Power or Dump to Grid owns TOU settings (live values may be a temporary overlay)");
+                } else if (id(reg244_apply_in_progress) || id(reg244_snapshot_valid) || id(reg244_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 3 staging while the register 244 proof transaction owns inverter settings");
+                } else if (id(manual_tou_owner_seen) || id(cfg_block_b_response_dispatch_seq) < id(manual_tou_staging_min_cfg_seq)) {
+                  id(manual_config_last_result).publish_state("Cannot load Slot 3 staging yet - waiting for a configuration refresh read after Free Power / Dump to Grid released TOU settings");
+                } else {
+"""),
+         _blk(r"""
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 3 staging while Free Power or Dump to Grid owns TOU settings (live values may be a temporary overlay)");
+                } else if (id(reg244_apply_in_progress) || id(reg244_snapshot_valid) || id(reg244_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 3 staging while the register 244 proof transaction owns inverter settings");
+                } else if (id(gentle_stop_rec_state) != 0) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 3 staging while a grid-charge source stopped by Gentle Charge is still owed (live values are a temporary overlay)");
+                } else if (id(manual_tou_owner_seen) || id(cfg_block_b_response_dispatch_seq) < id(manual_tou_staging_min_cfg_seq)) {
+                  id(manual_config_last_result).publish_state("Cannot load Slot 3 staging yet - waiting for a configuration refresh read after Free Power / Dump to Grid released TOU settings");
+                } else {
+""")),
+    Edit(49, 'base lines 25689-25706: // Phase 3a (FW11): nor while a grid-charge source that Gentle Charge ',
+         _blk(r"""
+                     !id(free_power_operation_in_progress) &&
+                     !id(free_power_recovery_metadata_corrupt) &&
+                     !id(dump_active_persisted) &&
+                     !id(dump_snapshot_valid) &&
+                     !id(dump_operation_in_progress) &&
+                     !id(dump_recovery_metadata_corrupt) &&
+                     !id(reg244_apply_in_progress) &&
+                     !id(reg244_snapshot_valid) &&
+                     !id(reg244_recovery_metadata_corrupt) &&
+                     // ...and not until the staging invalidation interval has seen
+                     // that ownership end AND the configuration cache has been
+                     // refreshed by reads sent after it ended (see
+                     // manual_tou_staging_min_cfg_seq).
+                     !id(manual_tou_owner_seen) &&
+                     id(cfg_block_b_response_dispatch_seq) >= id(manual_tou_staging_min_cfg_seq);
+          then:
+            - lambda: |-
+                id(manual_slot4_start_hhmm).publish_state(id(manual_cfg_reg253_raw));
+"""),
+         _blk(r"""
+                     !id(free_power_operation_in_progress) &&
+                     !id(free_power_recovery_metadata_corrupt) &&
+                     !id(dump_active_persisted) &&
+                     !id(dump_snapshot_valid) &&
+                     !id(dump_operation_in_progress) &&
+                     !id(dump_recovery_metadata_corrupt) &&
+                     !id(reg244_apply_in_progress) &&
+                     !id(reg244_snapshot_valid) &&
+                     !id(reg244_recovery_metadata_corrupt) &&
+                     // Phase 3a (FW11): nor while a grid-charge source that Gentle Charge stopped is owed (its record is not cleared): the cached source words read None, a
+                     // temporary overlay (the literal 0 is the record state NONE; these scripts also run under the generic simulators, which do not model ecco_gentle)
+                     id(gentle_stop_rec_state) == 0 &&
+                     // ...and not until the staging invalidation interval has seen
+                     // that ownership end AND the configuration cache has been
+                     // refreshed by reads sent after it ended (see
+                     // manual_tou_staging_min_cfg_seq).
+                     !id(manual_tou_owner_seen) &&
+                     id(cfg_block_b_response_dispatch_seq) >= id(manual_tou_staging_min_cfg_seq);
+          then:
+            - lambda: |-
+                id(manual_slot4_start_hhmm).publish_state(id(manual_cfg_reg253_raw));
+""")),
+    Edit(50, 'base lines 25733-25738: } else if (id(gentle_stop_rec_state) != 0) {',
+         _blk(r"""
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 4 staging while Free Power or Dump to Grid owns TOU settings (live values may be a temporary overlay)");
+                } else if (id(reg244_apply_in_progress) || id(reg244_snapshot_valid) || id(reg244_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 4 staging while the register 244 proof transaction owns inverter settings");
+                } else if (id(manual_tou_owner_seen) || id(cfg_block_b_response_dispatch_seq) < id(manual_tou_staging_min_cfg_seq)) {
+                  id(manual_config_last_result).publish_state("Cannot load Slot 4 staging yet - waiting for a configuration refresh read after Free Power / Dump to Grid released TOU settings");
+                } else {
+"""),
+         _blk(r"""
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 4 staging while Free Power or Dump to Grid owns TOU settings (live values may be a temporary overlay)");
+                } else if (id(reg244_apply_in_progress) || id(reg244_snapshot_valid) || id(reg244_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 4 staging while the register 244 proof transaction owns inverter settings");
+                } else if (id(gentle_stop_rec_state) != 0) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 4 staging while a grid-charge source stopped by Gentle Charge is still owed (live values are a temporary overlay)");
+                } else if (id(manual_tou_owner_seen) || id(cfg_block_b_response_dispatch_seq) < id(manual_tou_staging_min_cfg_seq)) {
+                  id(manual_config_last_result).publish_state("Cannot load Slot 4 staging yet - waiting for a configuration refresh read after Free Power / Dump to Grid released TOU settings");
+                } else {
+""")),
+    Edit(51, 'base lines 25777-25794: // Phase 3a (FW11): nor while a grid-charge source that Gentle Charge ',
+         _blk(r"""
+                     !id(free_power_operation_in_progress) &&
+                     !id(free_power_recovery_metadata_corrupt) &&
+                     !id(dump_active_persisted) &&
+                     !id(dump_snapshot_valid) &&
+                     !id(dump_operation_in_progress) &&
+                     !id(dump_recovery_metadata_corrupt) &&
+                     !id(reg244_apply_in_progress) &&
+                     !id(reg244_snapshot_valid) &&
+                     !id(reg244_recovery_metadata_corrupt) &&
+                     // ...and not until the staging invalidation interval has seen
+                     // that ownership end AND the configuration cache has been
+                     // refreshed by reads sent after it ended (see
+                     // manual_tou_staging_min_cfg_seq).
+                     !id(manual_tou_owner_seen) &&
+                     id(cfg_block_b_response_dispatch_seq) >= id(manual_tou_staging_min_cfg_seq);
+          then:
+            - lambda: |-
+                id(manual_slot5_start_hhmm).publish_state(id(manual_cfg_reg254_raw));
+"""),
+         _blk(r"""
+                     !id(free_power_operation_in_progress) &&
+                     !id(free_power_recovery_metadata_corrupt) &&
+                     !id(dump_active_persisted) &&
+                     !id(dump_snapshot_valid) &&
+                     !id(dump_operation_in_progress) &&
+                     !id(dump_recovery_metadata_corrupt) &&
+                     !id(reg244_apply_in_progress) &&
+                     !id(reg244_snapshot_valid) &&
+                     !id(reg244_recovery_metadata_corrupt) &&
+                     // Phase 3a (FW11): nor while a grid-charge source that Gentle Charge stopped is owed (its record is not cleared): the cached source words read None, a
+                     // temporary overlay (the literal 0 is the record state NONE; these scripts also run under the generic simulators, which do not model ecco_gentle)
+                     id(gentle_stop_rec_state) == 0 &&
+                     // ...and not until the staging invalidation interval has seen
+                     // that ownership end AND the configuration cache has been
+                     // refreshed by reads sent after it ended (see
+                     // manual_tou_staging_min_cfg_seq).
+                     !id(manual_tou_owner_seen) &&
+                     id(cfg_block_b_response_dispatch_seq) >= id(manual_tou_staging_min_cfg_seq);
+          then:
+            - lambda: |-
+                id(manual_slot5_start_hhmm).publish_state(id(manual_cfg_reg254_raw));
+""")),
+    Edit(52, 'base lines 25821-25826: } else if (id(gentle_stop_rec_state) != 0) {',
+         _blk(r"""
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 5 staging while Free Power or Dump to Grid owns TOU settings (live values may be a temporary overlay)");
+                } else if (id(reg244_apply_in_progress) || id(reg244_snapshot_valid) || id(reg244_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 5 staging while the register 244 proof transaction owns inverter settings");
+                } else if (id(manual_tou_owner_seen) || id(cfg_block_b_response_dispatch_seq) < id(manual_tou_staging_min_cfg_seq)) {
+                  id(manual_config_last_result).publish_state("Cannot load Slot 5 staging yet - waiting for a configuration refresh read after Free Power / Dump to Grid released TOU settings");
+                } else {
+"""),
+         _blk(r"""
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 5 staging while Free Power or Dump to Grid owns TOU settings (live values may be a temporary overlay)");
+                } else if (id(reg244_apply_in_progress) || id(reg244_snapshot_valid) || id(reg244_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 5 staging while the register 244 proof transaction owns inverter settings");
+                } else if (id(gentle_stop_rec_state) != 0) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 5 staging while a grid-charge source stopped by Gentle Charge is still owed (live values are a temporary overlay)");
+                } else if (id(manual_tou_owner_seen) || id(cfg_block_b_response_dispatch_seq) < id(manual_tou_staging_min_cfg_seq)) {
+                  id(manual_config_last_result).publish_state("Cannot load Slot 5 staging yet - waiting for a configuration refresh read after Free Power / Dump to Grid released TOU settings");
+                } else {
+""")),
+    Edit(53, 'base lines 25865-25882: // Phase 3a (FW11): nor while a grid-charge source that Gentle Charge ',
+         _blk(r"""
+                     !id(free_power_operation_in_progress) &&
+                     !id(free_power_recovery_metadata_corrupt) &&
+                     !id(dump_active_persisted) &&
+                     !id(dump_snapshot_valid) &&
+                     !id(dump_operation_in_progress) &&
+                     !id(dump_recovery_metadata_corrupt) &&
+                     !id(reg244_apply_in_progress) &&
+                     !id(reg244_snapshot_valid) &&
+                     !id(reg244_recovery_metadata_corrupt) &&
+                     // ...and not until the staging invalidation interval has seen
+                     // that ownership end AND the configuration cache has been
+                     // refreshed by reads sent after it ended (see
+                     // manual_tou_staging_min_cfg_seq).
+                     !id(manual_tou_owner_seen) &&
+                     id(cfg_block_b_response_dispatch_seq) >= id(manual_tou_staging_min_cfg_seq);
+          then:
+            - lambda: |-
+                id(manual_slot6_start_hhmm).publish_state(id(manual_cfg_reg255_raw));
+"""),
+         _blk(r"""
+                     !id(free_power_operation_in_progress) &&
+                     !id(free_power_recovery_metadata_corrupt) &&
+                     !id(dump_active_persisted) &&
+                     !id(dump_snapshot_valid) &&
+                     !id(dump_operation_in_progress) &&
+                     !id(dump_recovery_metadata_corrupt) &&
+                     !id(reg244_apply_in_progress) &&
+                     !id(reg244_snapshot_valid) &&
+                     !id(reg244_recovery_metadata_corrupt) &&
+                     // Phase 3a (FW11): nor while a grid-charge source that Gentle Charge stopped is owed (its record is not cleared): the cached source words read None, a
+                     // temporary overlay (the literal 0 is the record state NONE; these scripts also run under the generic simulators, which do not model ecco_gentle)
+                     id(gentle_stop_rec_state) == 0 &&
+                     // ...and not until the staging invalidation interval has seen
+                     // that ownership end AND the configuration cache has been
+                     // refreshed by reads sent after it ended (see
+                     // manual_tou_staging_min_cfg_seq).
+                     !id(manual_tou_owner_seen) &&
+                     id(cfg_block_b_response_dispatch_seq) >= id(manual_tou_staging_min_cfg_seq);
+          then:
+            - lambda: |-
+                id(manual_slot6_start_hhmm).publish_state(id(manual_cfg_reg255_raw));
+""")),
+    Edit(54, 'base lines 25909-25914: } else if (id(gentle_stop_rec_state) != 0) {',
+         _blk(r"""
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 6 staging while Free Power or Dump to Grid owns TOU settings (live values may be a temporary overlay)");
+                } else if (id(reg244_apply_in_progress) || id(reg244_snapshot_valid) || id(reg244_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 6 staging while the register 244 proof transaction owns inverter settings");
+                } else if (id(manual_tou_owner_seen) || id(cfg_block_b_response_dispatch_seq) < id(manual_tou_staging_min_cfg_seq)) {
+                  id(manual_config_last_result).publish_state("Cannot load Slot 6 staging yet - waiting for a configuration refresh read after Free Power / Dump to Grid released TOU settings");
+                } else {
+"""),
+         _blk(r"""
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 6 staging while Free Power or Dump to Grid owns TOU settings (live values may be a temporary overlay)");
+                } else if (id(reg244_apply_in_progress) || id(reg244_snapshot_valid) || id(reg244_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 6 staging while the register 244 proof transaction owns inverter settings");
+                } else if (id(gentle_stop_rec_state) != 0) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load Slot 6 staging while a grid-charge source stopped by Gentle Charge is still owed (live values are a temporary overlay)");
+                } else if (id(manual_tou_owner_seen) || id(cfg_block_b_response_dispatch_seq) < id(manual_tou_staging_min_cfg_seq)) {
+                  id(manual_config_last_result).publish_state("Cannot load Slot 6 staging yet - waiting for a configuration refresh read after Free Power / Dump to Grid released TOU settings");
+                } else {
+""")),
+    Edit(55, 'base lines 25955-25970: // Phase 3a (FW11): nor while a grid-charge source that Gentle Charge ',
+         _blk(r"""
+                     !id(free_power_recovery_metadata_corrupt) &&
+                     !id(dump_active_persisted) &&
+                     !id(dump_snapshot_valid) &&
+                     !id(dump_operation_in_progress) &&
+                     !id(dump_recovery_metadata_corrupt) &&
+                     !id(reg244_apply_in_progress) &&
+                     !id(reg244_snapshot_valid) &&
+                     !id(reg244_recovery_metadata_corrupt) &&
+                     // ...and not until the staging invalidation interval has seen
+                     // that ownership end AND the configuration cache has been
+                     // refreshed by reads sent after it ended (see
+                     // manual_tou_staging_min_cfg_seq).
+                     !id(manual_tou_owner_seen) &&
+                     id(cfg_block_b_response_dispatch_seq) >= id(manual_tou_staging_min_cfg_seq);
+          then:
+            - button.press: load_manual_slot1_staging
+"""),
+         _blk(r"""
+                     !id(free_power_recovery_metadata_corrupt) &&
+                     !id(dump_active_persisted) &&
+                     !id(dump_snapshot_valid) &&
+                     !id(dump_operation_in_progress) &&
+                     !id(dump_recovery_metadata_corrupt) &&
+                     !id(reg244_apply_in_progress) &&
+                     !id(reg244_snapshot_valid) &&
+                     !id(reg244_recovery_metadata_corrupt) &&
+                     // Phase 3a (FW11): nor while a grid-charge source that Gentle Charge stopped is owed (its record is not cleared): the cached source words read None, a
+                     // temporary overlay (the literal 0 is the record state NONE; these scripts also run under the generic simulators, which do not model ecco_gentle)
+                     id(gentle_stop_rec_state) == 0 &&
+                     // ...and not until the staging invalidation interval has seen
+                     // that ownership end AND the configuration cache has been
+                     // refreshed by reads sent after it ended (see
+                     // manual_tou_staging_min_cfg_seq).
+                     !id(manual_tou_owner_seen) &&
+                     id(cfg_block_b_response_dispatch_seq) >= id(manual_tou_staging_min_cfg_seq);
+          then:
+            - button.press: load_manual_slot1_staging
+""")),
+    Edit(56, 'base lines 25984-25989: } else if (id(gentle_stop_rec_state) != 0) {',
+         _blk(r"""
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load all TOU staging while Free Power or Dump to Grid owns TOU settings (live values may be a temporary overlay)");
+                } else if (id(reg244_apply_in_progress) || id(reg244_snapshot_valid) || id(reg244_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load all TOU staging while the register 244 proof transaction owns inverter settings");
+                } else if (id(manual_tou_owner_seen) || id(cfg_block_b_response_dispatch_seq) < id(manual_tou_staging_min_cfg_seq)) {
+                  id(manual_config_last_result).publish_state("Cannot load all TOU staging yet - waiting for a configuration refresh read after Free Power / Dump to Grid released TOU settings");
+                } else {
+"""),
+         _blk(r"""
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load all TOU staging while Free Power or Dump to Grid owns TOU settings (live values may be a temporary overlay)");
+                } else if (id(reg244_apply_in_progress) || id(reg244_snapshot_valid) || id(reg244_recovery_metadata_corrupt)) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load all TOU staging while the register 244 proof transaction owns inverter settings");
+                } else if (id(gentle_stop_rec_state) != 0) {
+                  id(manual_config_last_result).publish_state("REJECTED - cannot load all TOU staging while a grid-charge source stopped by Gentle Charge is still owed (live values are a temporary overlay)");
+                } else if (id(manual_tou_owner_seen) || id(cfg_block_b_response_dispatch_seq) < id(manual_tou_staging_min_cfg_seq)) {
+                  id(manual_config_last_result).publish_state("Cannot load all TOU staging yet - waiting for a configuration refresh read after Free Power / Dump to Grid released TOU settings");
+                } else {
+""")),
+    Edit(57, 'base lines 27779-27788: bool owned =',
+         _blk(r"""
+  - interval: 1s
+    then:
+      - lambda: |-
+          bool owned =
+            id(free_power_active_persisted) || id(free_power_snapshot_valid) || id(free_power_operation_in_progress) ||
+            id(dump_active_persisted) || id(dump_snapshot_valid) || id(dump_operation_in_progress) ||
+            id(dump_recovery_metadata_corrupt);
+          if (!owned && !id(manual_tou_owner_seen)) return;
+          bool had_staging =
+            id(manual_slot1_staging_loaded) || id(manual_slot2_staging_loaded) || id(manual_slot3_staging_loaded) ||
+"""),
+         _blk(r"""
+  - interval: 1s
+    then:
+      - lambda: |-
+          bool fp_dump_owned =
+            id(free_power_active_persisted) || id(free_power_snapshot_valid) || id(free_power_operation_in_progress) ||
+            id(dump_active_persisted) || id(dump_snapshot_valid) || id(dump_operation_in_progress) ||
+            id(dump_recovery_metadata_corrupt);
+          // Phase 3a (FW11): a grid-charge source that Gentle Charge stopped (its record is owed, also one adopted at boot) is a temporary overlay of the TOU source words
+          // too: a staging loaded now would carry the source None and a later Apply would write it back after the re-tick (the literal 0 is the record state NONE)
+          bool owned = fp_dump_owned || id(gentle_stop_rec_state) != 0;
+          if (!owned && !id(manual_tou_owner_seen)) return;
+          bool had_staging =
+            id(manual_slot1_staging_loaded) || id(manual_slot2_staging_loaded) || id(manual_slot3_staging_loaded) ||
+""")),
+    Edit(58, 'base lines 27796-27806: ESP_LOGW("manual_config", "Free Power / Dump to Grid owns TOU settings',
+         _blk(r"""
+          id(manual_tou_staging_min_cfg_seq) = id(cfg_block_b_dispatch_seq) + 2;
+          if (owned) {
+            if (!id(manual_tou_owner_seen)) {
+              ESP_LOGW("manual_config", "Free Power / Dump to Grid owns TOU settings - Manual TOU staging invalidated, Load refused");
+            }
+            id(manual_tou_owner_seen) = true;
+            if (had_staging) {
+              id(manual_config_last_result).publish_state("Manual TOU staging CLEARED - Free Power / Dump to Grid took temporary ownership of TOU settings; Load again after it ends");
+            }
+          } else {
+            id(manual_tou_owner_seen) = false;
+"""),
+         _blk(r"""
+          id(manual_tou_staging_min_cfg_seq) = id(cfg_block_b_dispatch_seq) + 2;
+          if (owned) {
+            if (!id(manual_tou_owner_seen)) {
+              if (fp_dump_owned) ESP_LOGW("manual_config", "Free Power / Dump to Grid owns TOU settings - Manual TOU staging invalidated, Load refused");
+              else ESP_LOGW("manual_config", "Gentle Charge holds a stop on a grid-charge source - Manual TOU staging invalidated, Load refused");
+            }
+            id(manual_tou_owner_seen) = true;
+            if (had_staging) {
+              if (fp_dump_owned) id(manual_config_last_result).publish_state("Manual TOU staging CLEARED - Free Power / Dump to Grid took temporary ownership of TOU settings; Load again after it ends");
+              else id(manual_config_last_result).publish_state("Manual TOU staging CLEARED - Gentle Charge stopped a grid-charge source (a temporary overlay of the TOU source words); Load again after it is re-ticked");
+            }
+          } else {
+            id(manual_tou_owner_seen) = false;
+""")),
 )
-assert len(EDITS) == 39 and [e.n for e in EDITS] == list(range(1, 39 + 1))
+assert len(EDITS) == 58 and [e.n for e in EDITS] == list(range(1, 58 + 1))
 
 # 8 exact (before, after) capability-registry pairs (the floor statement of the gentle_charge_transaction record and the new write surface).
 CAP_EDITS = (
@@ -2005,11 +2601,13 @@ CAP_EDITS = (
     the lease (an end re-ticks it first; a boot READS the record and adopts a stop still in place as a suspension,
     it never undoes one unmeasured). A suspension is re-verified on every tick (the charge above 300 W on 3 ticks
     undoes it); a stop is never started below 20 A or without a measured charge above 300 W; the restore's import
-    test assumes the charger off for 90 s after any write of the stop surface; the manual TOU writers refuse
-    while a stop record is owed. A stop record owed while the lease is locked out (or one that could not be read
-    at boot) is never re-ticked unmeasured: it raises the standing alert Gentle Charge Stop Needs Owner and is
-    released only by the owner's Force Restore Original / Accept Current State. The state is published as
-    ecco_gentle_stop_state.
+    test assumes the charger off for 90 s after any write of the stop surface; the manual TOU writers, the TOU
+    staging Load buttons (the staging is cleared and Load fenced), the Dump to Grid start and the register 244
+    apply refuse while a stop record is owed. A stop record owed while the lease is locked out (or one that could
+    not be read at boot) is never re-ticked unmeasured: it raises the standing alert Gentle Charge Stop Needs
+    Owner and is released only by the owner's Force Restore Original / Accept Current State (an unreadable record
+    is acknowledged by Force Restore Original with the recovery arm, which writes nothing to the inverter). The
+    state is published as ecco_gentle_stop_state.
     Evidence {original, verified, pending, owned readback} is committed durably BEFORE every write, so a power cut
     can leave register 230 only at one of those values. The lease is bounded in time even when the clock is not
     trusted (the plan window end, at most 5 h 40 min ahead, plus a hold of at most 10 minutes), and an open lease
