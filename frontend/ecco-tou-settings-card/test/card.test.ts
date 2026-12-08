@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import { ACK_PHRASE, H_LOCK, H_RESULT, SCRIPT_ACK, SCRIPT_APPLY, SCRIPT_REVIEW, dongleIds, slotIds } from "../src/model.ts";
 import type { StatesLike } from "../src/types.ts";
 import { FakeRoot, elementsIn, installDomShim, makeEl } from "./dom-shim.ts";
-import { ALL_SLOT_IDS, APPLIED_TEXT, NOW, POWERS, PREFIX, SOCS, SOURCES, applied, baseStates, frontendLike, reviewed, withEntity, withState } from "./fixtures.ts";
+import { ALL_SLOT_IDS, APPLIED_TEXT, NOW, POWERS, PREFIX, RESERVE_ID, SHUTDOWN_ID, SOCS, SOURCES, applied, baseStates, frontendLike, reviewed, withEntity, withState } from "./fixtures.ts";
 
 const shim = installDomShim();
 const mod = await import("../src/ecco-tou-settings-card.ts");
@@ -129,6 +129,44 @@ describe("Review: one call, exactly the proposal, only when allowed", () => {
     assert.match(root.region("panel"), /Review sent/);
     click(root, { "data-action": "review" });
     assert.equal(calls.length, 1, "no second Review while the first is outstanding");
+  });
+
+  it("tsr1: a 0 % target SOC can be typed, stepped to and reviewed (the call carries the number 0), and -1 and 101 cannot", () => {
+    const calls: Call[] = [];
+    const { card, root } = newCard();
+    card.hass = hassWith(baseStates(), calls);
+    click(root, { "data-action": "edit", "data-slot": "3", "data-setting": "target_soc" });
+    assert.match(root.region("panel"), /0-100 %/, "the range line is the complete 0-100 % range");
+    assert.ok(!/20-100/.test(root.region("panel")));
+    typeInto(root, "value", "0", true);
+    assert.match(root.region("panel"), /20 % &rarr; 0 %/);
+    assert.ok(enabled(root, "panel").includes("review"), "0 % is stageable");
+    // stepping down through the bottom: 1 -> 0 is allowed, 0 -> -1 is refused with the range message
+    typeInto(root, "value", "1", true);
+    click(root, { "data-action": "step", "data-delta": "-1" });
+    assert.match(root.region("panel"), /20 % &rarr; 0 %/);
+    assert.ok(enabled(root, "panel").includes("review"));
+    click(root, { "data-action": "step", "data-delta": "-1" });
+    assert.match(root.region("panel"), /0-100 % \(whole numbers\)/);
+    assert.ok(!enabled(root, "panel").includes("review"), "-1 is refused");
+    typeInto(root, "value", "100", true);
+    click(root, { "data-action": "step", "data-delta": "1" });
+    assert.ok(!enabled(root, "panel").includes("review"), "101 is refused");
+    typeInto(root, "value", "0", true);
+    click(root, { "data-action": "review" });
+    assert.deepEqual(calls, [{ domain: "script", service: "turn_on", data: { entity_id: SCRIPT_REVIEW, variables: { slot: 3, setting: "target_soc", value: 0 } } }]);
+  });
+
+  it("tsr1: the card does not depend on the shutdown SOC or the reserve: removing both leaves a SOC edit reviewable", () => {
+    const calls: Call[] = [];
+    const { card, root } = newCard();
+    card.hass = hassWith(withEntity(withEntity(baseStates(), RESERVE_ID, undefined), SHUTDOWN_ID, undefined), calls);
+    click(root, { "data-action": "edit", "data-slot": "3", "data-setting": "target_soc" });
+    typeInto(root, "value", "0", true);
+    assert.ok(enabled(root, "panel").includes("review"));
+    click(root, { "data-action": "review" });
+    assert.equal(calls.length, 1);
+    assert.deepEqual((calls[0]?.data as { variables: unknown }).variables, { slot: 3, setting: "target_soc", value: 0 });
   });
 
   it("Review is refused locally for an invalid value, a blocked world, a wrong setting, read-only hass, or no draft", () => {

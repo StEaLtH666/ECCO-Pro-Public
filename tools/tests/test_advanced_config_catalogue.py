@@ -380,7 +380,9 @@ _walk_writes(FW)
 check("no firmware write action starts at register 245 (the whole write surface is proven by registry/tests/test_write_surface_invariants.py)",
       # fcp2 rework: 52 -> 58, the Dump restore's one-register writes of 256..261 (none at 245)
       # gcl1 (Gentle Smart Charging, S3): 58 -> 60, gentle_charge_apply and gentle_charge_restore, each ONE FC16 of ONE word at register 230 (none at 245)
-      len(writes) == 60 and all(w.isdigit() for w in writes) and "245" not in writes and "0x00F5" not in FW_TEXT, str(len(writes)))
+      # gcs1 (Gentle Phase 3a, the genuine stop): 60 -> 66, the stop writer's six literal one-word writes of the running slot's grid-charge SOURCE word (registers 274..279, one per slot,
+      # 0 = none, 1 = grid); none at 245
+      len(writes) == 66 and all(w.isdigit() for w in writes) and "245" not in writes and "0x00F5" not in FW_TEXT, str(len(writes)))
 
 # ===========================================================================
 print("")

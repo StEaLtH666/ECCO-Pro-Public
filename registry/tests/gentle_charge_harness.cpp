@@ -184,6 +184,58 @@ BootIn read_boot(Args &x) {
   return b;
 }
 
+SlotTable read_slot_table(Args &x) {
+  SlotTable t{};
+  t.t1 = x.U16();
+  t.t2 = x.U16();
+  t.t3 = x.U16();
+  t.t4 = x.U16();
+  t.t5 = x.U16();
+  t.t6 = x.U16();
+  t.s1 = x.U16();
+  t.s2 = x.U16();
+  t.s3 = x.U16();
+  t.s4 = x.U16();
+  t.s5 = x.U16();
+  t.s6 = x.U16();
+  return t;
+}
+
+GentleStopData read_stop_record(Args &x) {
+  GentleStopData d{};
+  d.state = x.U8();
+  d.slot = x.U8();
+  d.prior = x.U16();
+  d.ours = x.U16();
+  d.seq = x.U8();
+  d.crc = x.U8();
+  return d;
+}
+
+StopIn read_stop_in(Args &x) {
+  StopIn s{};
+  s.state = x.U8();
+  s.lease_state = x.U8();
+  s.ending = x.B();
+  s.bus_ok = x.B();
+  s.ct_ok = x.B();
+  s.time_trusted = x.B();
+  s.bp_fresh = x.B();
+  s.breach = x.B();
+  s.forced_writes = x.U8();
+  s.cycles = x.U8();
+  s.breach_ticks = x.U8();
+  s.ok_ticks = x.U8();
+  s.age_s = x.U32();
+  s.charge_w = x.I32();
+  s.import_w = x.I32();
+  s.pre_import_w = x.I32();
+  s.pre_a = x.U16();
+  s.in_force_a = x.U16();
+  s.ceiling_w = x.U32();
+  return s;
+}
+
 bool is(const std::string &name, const char *want) { return name == want; }
 
 // Returns false when the line is not understood or has the wrong number of integers.
@@ -196,6 +248,8 @@ bool run_line(const std::string &name, Args &x) {
   } else if (is(name, "eff_floor")) {
     uint16_t s = x.U16(), p = x.U16();
     std::printf("eff_floor %u", (unsigned) effective_floor(s, p));
+  } else if (is(name, "prot_floor")) {
+    std::printf("prot_floor %u", (unsigned) protective_floor(x.U16()));
   } else if (is(name, "eff_ceiling")) {
     uint16_t m = x.U16(), o = x.U16(), r = x.U16(), p = x.U16();
     std::printf("eff_ceiling %u", (unsigned) effective_ceiling(m, o, r, p));
@@ -327,6 +381,10 @@ bool run_line(const std::string &name, Args &x) {
     bool t = x.B();
     uint32_t now = x.U32(), end = x.U32(), age = x.U32(), bound = x.U32();
     std::printf("bound %d", bound_reached(t, now, end, age, bound) ? 1 : 0);
+  } else if (is(name, "slot_end")) {
+    bool t = x.B();
+    uint32_t now = x.U32(), end = x.U32(), age = x.U32(), bound = x.U32();
+    std::printf("slot_end %d", slot_end_reached(t, now, end, age, bound) ? 1 : 0);
   } else if (is(name, "lease_bound")) {
     uint32_t start = x.U32(), end = x.U32();
     std::printf("lease_bound %u", (unsigned) lease_bound_s(start, end));
@@ -338,6 +396,64 @@ bool run_line(const std::string &name, Args &x) {
   } else if (is(name, "tick")) {
     TickOut o = tick_decide(read_tick(x));
     std::printf("tick %u %u %u %u", (unsigned) o.next_state, (unsigned) o.action, (unsigned) o.cause, (unsigned) o.gate_reason);
+  } else if (is(name, "charging_over")) {
+    bool seen = x.B();
+    uint8_t low = x.U8();
+    bool fr = x.B();
+    uint16_t a = x.U16();
+    uint8_t st = x.U8();
+    std::printf("charging_over %d", charging_over_now(seen, low, fr, a, st) ? 1 : 0);
+  } else if (is(name, "restore_in_force")) {
+    uint16_t a = x.U16();
+    uint8_t st = x.U8();
+    uint32_t since = x.U32();
+    std::printf("restore_in_force %u", (unsigned) restore_in_force_a(a, st, since));
+  } else if (is(name, "stop_masks")) {
+    std::printf("stop_masks %d", stop_masks_charge(x.U8()) ? 1 : 0);
+  } else if (is(name, "stop_alert")) {
+    uint8_t rec = x.U8();
+    bool un = x.B(), lk = x.B();
+    std::printf("stop_alert %u", (unsigned) stop_owner_alert(rec, un, lk));
+  } else if (is(name, "stop_live")) {
+    bool ap = x.B(), sv = x.B(), mk = x.B(), cr = x.B(), op = x.B(), rr = x.B(), ho = x.B();
+    std::printf("stop_live %d", stop_lease_live(ap, sv, mk, cr, op, rr, ho) ? 1 : 0);
+  } else if (is(name, "stop_text")) {
+    std::printf("stop_text %s", stop_state_text(x.U8()));
+  } else if (is(name, "hhmm")) {
+    uint16_t t = x.U16();
+    std::printf("hhmm %d %d", hhmm_ok(t) ? 1 : 0, (int) hhmm_minutes(t));
+  } else if (is(name, "slot_contains")) {
+    uint16_t s = x.U16(), e = x.U16(), n = x.U16();
+    std::printf("slot_contains %d", slot_contains(s, e, n) ? 1 : 0);
+  } else if (is(name, "pick_slot")) {
+    bool ok = x.B(), tr = x.B();
+    uint16_t now = x.U16();
+    SlotTable tb = read_slot_table(x);
+    SlotPick p = pick_running_slot(ok, tr, now, tb);
+    std::printf("pick_slot %u %u", (unsigned) p.status, (unsigned) p.slot);
+  } else if (is(name, "stop_write_op")) {
+    uint8_t slot = x.U8();
+    uint16_t v = x.U16(), live = x.U16();
+    StopWriteOp w = stop_write_op(slot, v, live);
+    std::printf("stop_write_op %d %u %u", w.valid ? 1 : 0, (unsigned) w.slot, (unsigned) w.value);
+  } else if (is(name, "stop_make")) {
+    uint8_t st = x.U8(), slot = x.U8(), seq = x.U8();
+    GentleStopData d = make_stop_record(st, slot, seq);
+    std::printf("stop_make %u %u %u %u %u %u %d", (unsigned) d.state, (unsigned) d.slot, (unsigned) d.prior, (unsigned) d.ours,
+                (unsigned) d.seq, (unsigned) d.crc, stop_record_ok(d) ? 1 : 0);
+  } else if (is(name, "stop_ok")) {
+    GentleStopData d = read_stop_record(x);
+    std::printf("stop_ok %d %u", stop_record_ok(d) ? 1 : 0, (unsigned) stop_crc(d));
+  } else if (is(name, "stop_boot")) {
+    uint8_t rs = x.U8();
+    bool ok = x.B();
+    uint16_t live = x.U16(), prior = x.U16(), ours = x.U16();
+    std::printf("stop_boot %u", (unsigned) stop_boot_route(rs, ok, live, prior, ours));
+  } else if (is(name, "stop_drop")) {
+    std::printf("stop_drop %d", (int) stop_drop_needed_w(x.U16()));
+  } else if (is(name, "stop_decide")) {
+    StopOut o = stop_decide(read_stop_in(x));
+    std::printf("stop_decide %u %u %u %u %u", (unsigned) o.action, (unsigned) o.next_state, (unsigned) o.breach_ticks, (unsigned) o.ok_ticks, (unsigned) o.reason);
   } else {
     return false;
   }

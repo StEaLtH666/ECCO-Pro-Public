@@ -105,7 +105,7 @@
       "text": "unconfirmed, not retried (last status: {{ status_now }})"
     },
     {
-      "line_at_record": 6353,
+      "line_at_record": 6476,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "# and auto-disarms as soon as Start Free Power is pressed. Ending/restoring never"
     },
@@ -127,7 +127,7 @@
   ],
   "source_digests": {
     "docs/incidents/2026-10-11-scheduled-free-power-start.md": "3d6ebbc0140603797e76091cadee9834b3213baed3ff8d8fa0af24667b967628",
-    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "e31735fa3c8170e80cdf0752c5dbe0908f725912466309ab8a17d582806b6f2c",
+    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "7801cc27ad68cd294256aac5eeaa4b047b0fd875b11f0bad4b3228ec3f01d662",
     "firmware/include/ecco_durable_snapshot.h": "d57cd3b5b951b97e45872be4485c63beec58f604db08ef33fb660b8251e871af",
     "home-assistant/packages/ecco_dump_to_grid_schedule.yaml": "1af5c0a51f540a7de4dcaa9effeb1cff95b789bc1219e06a36699309c4bdc2a6",
     "home-assistant/packages/ecco_free_power_schedule.yaml": "e0917a5d43bdf68ab8a90aadc0bae0394d4c59f8181a5ad61858a4e002438249",

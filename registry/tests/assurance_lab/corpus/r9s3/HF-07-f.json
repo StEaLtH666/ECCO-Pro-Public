@@ -148,23 +148,23 @@
   "smallest_safe_repair_scope": "firmware text-only, reusing the designed S4 FB-B1 retention (RAM-only *_lockout_cause, cause 6 DUAL_FP_DUMP): key the FP boot / START / END BLOCKED texts, the Dump Recovery State, the Dump End refusal and the SG-02 containment text on the cause; PR41 also publishes a dual-obligation free_power_status; the Force refusal tests the corrupt flag first (text only). Keep the 'RECOVERY BLOCKED' prefix and phrases the card relies on. No gate change, no Modbus or durable write; the reconciliation path itself is FW-01 scope.",
   "source_anchors": [
     {
-      "line_at_record": 10883,
+      "line_at_record": 11045,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "if (id(free_power_recovery_metadata_corrupt)) id(free_power_status).publish_state(\"END BLOCKED - RECOVERY BLOCKED: durable recovery marker exists but its snapshot data cannot be trusted (unreadable or invalid); deliberate recovery required\");"
     },
     {
-      "line_at_record": 21319,
+      "line_at_record": 21513,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "if (id(dump_recovery_metadata_corrupt)) {\n                  id(dump_status).publish_state(\n                    \"RECOVERY BLOCKED - durable recovery marker exists but its snapshot data cannot be trusted\"\n                  );"
     },
     {
-      "line_at_record": 21608,
+      "line_at_record": 21802,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "if (!id(dump_operator_needed)) id(dump_status).publish_state(\"REJECTED - Force Restore is only available while an operator decision is required\");"
     }
   ],
   "source_digests": {
-    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "e31735fa3c8170e80cdf0752c5dbe0908f725912466309ab8a17d582806b6f2c",
+    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "7801cc27ad68cd294256aac5eeaa4b047b0fd875b11f0bad4b3228ec3f01d662",
     "firmware/include/ecco_durable_snapshot.h": "d57cd3b5b951b97e45872be4485c63beec58f604db08ef33fb660b8251e871af",
     "home-assistant/packages/ecco_dump_to_grid_schedule.yaml": "1af5c0a51f540a7de4dcaa9effeb1cff95b789bc1219e06a36699309c4bdc2a6",
     "home-assistant/packages/ecco_free_power_schedule.yaml": "e0917a5d43bdf68ab8a90aadc0bae0394d4c59f8181a5ad61858a4e002438249",

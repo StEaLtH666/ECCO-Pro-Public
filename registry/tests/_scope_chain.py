@@ -131,6 +131,10 @@ import _epc4_scope as _epc4  # noqa: E402
 import _gcl1_scope as _gcl1  # noqa: E402
 import _gha1_scope as _gha1  # noqa: E402
 import _gcr1_scope as _gcr1  # noqa: E402
+import _gcl2_scope as _gcl2  # noqa: E402
+import _gcs1_scope as _gcs1  # noqa: E402
+import _gac1_scope as _gac1  # noqa: E402
+import _tsr1_scope as _tsr1  # noqa: E402
 import _lic0_scope as _lic0  # noqa: E402
 import _mtou1_scope as _mtou1  # noqa: E402
 import _ovw1_scope as _ovw1  # noqa: E402
@@ -1601,13 +1605,155 @@ GCR1 = Entry(
          "and the shared_with line it needs on grid_charge_current and free_power_transaction; no existing record's evidence changes: ZERO firmware, "
          "Home Assistant, dashboard, deployment, Intelligence or ecco_core change, ZERO Modbus operation",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1)
+# gcl2 (Gentle Smart Charging Phase 2: four offline safety fixes of the installed 120..185 A controller; _gcl2_scope.py): made on public main ef8b337 (the code installed live) after gcr1, the
+# newest entry when it was built (its fingerprint is sealed after gcr1's and is sealed again if another entry merges first). It edits ONE chain-pinned file, the firmware YAML, in four exact (before, after)
+# hunks (_gcl2_scope.EDITS; pre_gcl2_firmware reproduces the firmware as of gcl1 byte for byte, and gcl1's own sealed hunks are untouched: the chain looks back at gcl1 THROUGH this entry's reverter): the
+# change counter of the apply saturates at kMaxChanges and the last forced decrease is announced as FORCED_CAP (fix C), the tick's measured end of charging needs fresh battery frames (fix A), the protective
+# answer's floor is protective_floor() and never the plan floor (fix B) and the retry term follows the last-forced-write rule (fix C). The decisions live in the header and its mirror (added files of gcl1); the
+# Home Assistant notice texts (fix D) are in an added file of gha1. Measured, not declared: no global, entity, commit or load site, Modbus operation, op path, include, substitution or tag (ZERO deltas, the
+# write surface is gcl1's, unchanged); ZERO registry, Home Assistant manifest, Intelligence or ecco_core byte. The range 120..185 A, kFloorDefaultA, kHardFloorA, the 16-byte record, kMaxChanges and the record
+# format are unchanged. NOT INSTALLED, never armed by this change; not for flashing without the owner's separate authorisation.
+GCL2 = Entry(
+    id="gcl2", pr="GCL2", commit="unmerged",
+    reverts={FIRMWARE: _gcl2.pre_gcl2_firmware},
+    checkpoints={FIRMWARE: _gcl2.NEW_FW_SHA},
+    added_files=_gcl2.ADDED_FILES,
+    # _pex.fingerprint(GCL2): hashes its parent gcr1's fingerprint and every declaration above
+    fingerprint="e63c76039524ffcbc6bb44a028cbb0da5c7f91ed856475eae4657befce7d5e5c",
+    note="Gentle charge Phase 2 safety fixes (firmware wiring of four header decisions): the change counter saturates at the record's 11, the last forced decrease goes to the floor and "
+         "is announced as FORCED_CAP, the measured end of charging needs fresh battery frames, the protective floor ignores the plan floor and the retry term follows the last-forced-write rule: "
+         "four exact firmware hunks, ZERO deltas, ZERO new Modbus operation, no new entity, range and record format unchanged; not installed",
+)
+# gcs1 (Gentle Smart Charging Phase 3a: the full 5..185 A range and the genuine suspend; _gcs1_scope.py): made on the Gentle Phase 2 safety branch (dev/gentle-phase2-safety, the gcl2 state) after gcl2, the newest
+# entry when it was built (its fingerprint is sealed after gcl2's and is sealed again if another entry merges first). It edits TWO chain-pinned files in exact (before, after) hunks (_gcs1_scope.EDITS and CAP_EDITS;
+# pre_gcs1_firmware reproduces the firmware as of gcl2 and pre_gcs1_capabilities the registry as of gcr1 byte for byte; gcl1, gha1, gcr1 and gcl2 are not edited: the chain looks back at them THROUGH this entry's reverters).
+# The firmware gains ONE new script, the stop writer `gentle_charge_stop_source`: six LITERAL one-word writes (registers 274..279, the TOU slots' grid-charge source words, 0 = none, 1 = grid) and two reads of 250..279,
+# taken only inside a Gentle lease (or to undo what a lease did), with a durable 8-byte stop record (tag ecco_gentle_stop_v1) committed before the write; plus 23 RAM globals, one text sensor (ecco_gentle_stop_state), one binary sensor (Gentle Charge Stop Needs Owner: the standing owner alert of a stop record owed under a lockout or unreadable at boot), the
+# 5 A minimum of the dongle number gentle_charge_min_current_a (the live minimum stays 120 A), the tick's integration (trickle trap, stop machine, dispatch), the restore ordering (source first, then register 230), the
+# START / Accept Current State gates and the boot load of the stop record. The decisions live in the header and its mirror (added files of gcl1). Register 230 is never written to 0. NOT INSTALLED, never armed by this
+# change; not for flashing without the owner's separate authorisation. Phase 3a review fixes (FW1..FW10, same unmerged entry, recomputed in place): the charge trackers are held at zero while a stop masks the charge, a suspension is
+# re-verified every tick, the restore settles 90 s after any write of the stop surface and never resumes inside a hold, a boot ADOPTS a stop record instead of undoing it, a stop owed under a lockout or unreadable at boot raises the standing
+# owner alert and Force Restore Original / Accept Current State release it first (so those two scripts, which start the stop writer, are changed op paths), an END during the writer's read abandons the stop, the writer leaves a
+# running Gentle operation's flags alone, no stop below 20 A or without a measured charge, and the other writers of the source words refuse while a stop is owed. Review follow-up (FW11..FW15, the same entry, recomputed
+# in place again): the six TOU staging Load buttons, Load All (and so the boot auto-load) refuse while a stop record is owed and the 1 s invalidation clears a staging loaded before and fences Load (the live source words read None
+# while a source is stopped); the tick that fires an automatic end whose import test fails counts as a hold for the stop machine (no resume on it); an unreadable stop record is acknowledged by Force Restore Original with the
+# recovery arm (a record NONE is committed, nothing is written to the inverter) and the stop alert is a suffix of the alert text; the lockout status keeps the foreign reading of register 230 and names both choices; the
+# Dump to Grid start and the register 244 apply refuse while a stop record is owed. Accepted rare limit (BO4): the stop record holds only the slot, the prior word 1 and our word 0, so a slot Grid word that the owner
+# un-ticks or re-times on the inverter display while a stop is owed cannot be told from our own stop and the re-tick that follows restores Grid over it; the record format is unchanged.
+GCS1 = Entry(
+    id="gcs1", pr="GCS1", commit="unmerged",
+    reverts={FIRMWARE: _gcs1.pre_gcs1_firmware, CAPABILITIES: _gcs1.pre_gcs1_capabilities},
+    checkpoints={FIRMWARE: _gcs1.NEW_FW_SHA, CAPABILITIES: _gcs1.NEW_CAP_SHA},
+    deltas={"scripts": 1, "globals": 23, "binary_sensors": 1, "text_sensors": 1, "commit_record": 5, "load_record_status": 1, "modbus_writes": 6, "modbus_reads": 2},
+    op_paths_changed=frozenset({"gentle_charge_stop_source", "gentle_charge_force_restore", "gentle_charge_accept_current_state"}),
+    added_files=_gcs1.ADDED_FILES,
+    tags_declared=frozenset({"ecco_gentle_stop_v1"}),
+    # _pex.fingerprint(GCS1): hashes its parent gcl2's fingerprint and every declaration above
+    fingerprint="80891578ca5f0750c711a1a7e30e7f58b8a7f7abec292c553f095608d627fed9",
+    note="Gentle charge Phase 3a: the full 5..185 A range in code (live minimum stays 120 A) and the genuine suspend of grid charging through the running TOU slot's source word (registers 274..279): "
+         "one new script with six literal one-word writes, a durable stop record, measured verification and re-verification, restore order source-then-230 with a 90 s settle, boot adoption instead of an unmeasured undo, "
+         "a standing owner alert for a stop owed under a lockout, no stop outside a lease; not installed",
+)
+# gac1 (Gentle charge, automatic controller: the Auto / Manual selector, the adaptive kernel and the card's Gentle charging block; _gac1_scope.py): made on the automatic-controller branch
+# (base ef8b337) after gcr1 in the merge order of the release candidate, so its parent is gcr1 (sealed after gcs1 at the merge) and it is the newest entry when built (its fingerprint is sealed after gcr1's and is sealed again
+# if another entry merges first). ADDED: the card's two new modules (src/plan/gentleAuto.ts: the entities, the closed list of four settings-helper writes and the view model;
+# src/plan/gentleControls.ts: the Lit block), the card's suite (test/planGentle.test.ts), the package suite (home-assistant/tests/test_ecco_gentle_auto_controller.py) and its scope module.
+# FROZEN edit: the card's rebuilt dist bundle only (944 exact pairs from the bundle gha1 declares; the new modules and the minifier's renames of short names that the added code shifts).
+# Measured, not declared: no chain-pinned artifact moves (no firmware, registry data, deployment manifest, Intelligence, ecco_core or VERSION.yaml byte); the package
+# home-assistant/packages/ecco_gentle_charge.yaml (a gha1 added file) gains one input_select, the seam, a statistics sensor and four read-only template sensors and NO automation, script,
+# switch or writer, the card edits planActions.ts, controls.ts and controlsModel.ts (not frozen) and the main card source, config.ts and README are untouched. ZERO Modbus operation.
+# NOT INSTALLED, NOT LIVE-PROVEN, never armed.
+GAC1 = Entry(
+    id="gac1", pr="GAC1", commit="unmerged",
+    added_files=_gac1.ADDED_FILES,
+    frozen_reverts=dict(_gac1.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of the frozen file after gac1: the card bundle that carries the Gentle charging block
+        _gac1.DIST_REL: "2345384a1563bef1858eee0ad314f10e73260bf701176737cbe156f6d130456a",
+    },
+    # _pex.fingerprint(GAC1): hashes its parent gcs1's fingerprint and every declaration above
+    fingerprint="1f51084bcba2c0f61f74987836a361045a0f4f49ca2ba948182eaebe22fd727d",
+    note="the Gentle charge automatic controller, offline: one Auto / Manual selector (default Manual), the request-source seam, the adaptive kernel as fail-closed read-only template sensors "
+         "(desired power in watts, request current in 5 A steps from 5 A to 185 A, a plain status sentence) and the card's Gentle charging block (four settings-helper writes from a closed list, no "
+         "script, button, switch or inverter entity); adds no writer, no automation and no scheduler (the plan hand-over stays the only path to the dongle); ZERO firmware, registry data, "
+         "deployment manifest, Intelligence or ecco_core change, ZERO Modbus operation; the card's rebuilt bundle (944 pairs) is declared; not installed, not live-proven",
+)
+# tsr1 (the complete 0 to 100 % target SOC range of the guarded TOU editor and the TOU Settings card; _tsr1_scope.py): made on the Gentle full-range branch (dev/gentle-full-range at 1f0e52b1, the gac1 state) after
+# gac1, the newest entry when it was built (its fingerprint is sealed after gac1's and is sealed again if another entry merges first). OWNER REQUIREMENT of 7 Dec 2026: the editor supports 0..100 % in 1 % steps on all six slots
+# (5 % is a default, never a minimum), so that 0 % can be read, displayed, staged, applied and restored; the slot's target SOC stays SEPARATE from ECCO's battery reserve, the inverter's shutdown SOC and the battery's own protections.
+# The floor (the greater of the shutdown SOC and the reserve) lived only in the editor package and in the card's model; the firmware numbers (0..100, step 1), the firmware apply gate (0 <= soc <= 100), the Manual Controls helpers,
+# the capability registry and the fallback profile's domain already allow 0..100 and are NOT changed. The package edit is a FOURTH invertible transform on the acs1x text (home-assistant/prototypes/acs-stage1/tsr1_transform.py, 13
+# pairs; unrender_tsr1(installed) is the acs1x text, sha256 pinned), proven both ways by the Stage 1 suite and used by the Stage 0 suite to reach its baseline; the acs1, acs1c and acs1x records are unchanged. NO reverter and NO
+# checkpoint (acs1's reasons: the package and the card sources are added files of acs0 and acu1, neither chain-pinned nor frozen); no frozen file, no reserved-token allowlist and no reserved id is edited; banned_files is empty.
+# Measured, not declared: ZERO firmware, registry data, deployment manifest, dashboard, Intelligence or ecco_core byte; the write surface is unchanged. OWNER STATUS: offline implementation; NOT installed, NOT live-proven.
+TSR1 = Entry(
+    id="tsr1", pr="TSR1", commit="unmerged",
+    added_files=_tsr1.ADDED_FILES,
+    # _pex.fingerprint(TSR1): hashes its parent gac1's fingerprint and every declaration above
+    fingerprint="1a874727afaa968be7e8af73180e44eeef438009b18738bd5bbc3b956b74008e",
+    note="the complete 0 to 100 % target SOC range of the guarded TOU editor and its card (offline, not installed, not live-proven; owner requirement of 7 Dec 2026): a target SOC edit is "
+         "allowed for any whole number 0..100 on all six slots (5 % is a default, not a minimum), the bound no longer reads the inverter shutdown SOC or the ECCO reserve (separate settings that "
+         "still apply elsewhere; the reserve helper stays unwritten), a fraction or false can never become an accepted 0, every other setting, gate, proof, press, readback and lock unchanged; recorded by a "
+         "fourth invertible transform on the acs1x text (13 pairs), the acs1, acs1c and acs1x records unchanged: ZERO firmware, registry data, deployment, dashboard, frozen-file or "
+         "reserved-token-allowlist change, unchanged write surface",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class ChainError(AssertionError):
     pass
+
+
+# ---- gcs1's stop-record extension of Manual TOU Phase 1's sites, for the suites that revert mtou1 on the LIVE text ------------------------------------------------------------
+# While a grid-charge source that Gentle Charge stopped is owed, the live source words read None (a temporary overlay like Free Power's / Dump's), so gcs1 (the Phase 3a review
+# follow-up FW11) adds a stop-record term to the seven Manual TOU Load gates, a matching refusal to their else bodies and the same owner to the 1 s staging invalidation tick.
+# _mtou1_scope.py (a pinned file: it is byte-identical to the public export) finds mtou1's own edits as contiguous line runs, so a text that still carries gcs1's extension
+# (the RELATIVE checks of the suites that revert mtou1 on the live text) is first stripped of it here: exactly once per site, or not at all. The chain-reverted text that every
+# ABSOLUTE pin hashes never carries it (gcs1's own reverter has already taken it out). The extension's proofs: test_gentle_charge_executor.py, test_write_surface_invariants.py.
+_GCS1_STOP_GATE = "id(gentle_stop_rec_state) == 0 &&"
+_GCS1_STOP_REFUSAL = "} else if (id(gentle_stop_rec_state) != 0) {"
+_GCS1_TICK_START = "bool fp_dump_owned ="
+_GCS1_TICK_LAST = 'ESP_LOGI("manual_config", "TOU ownership ended'
+
+
+def strip_gcs1_stop_record(text: str) -> str:
+    """`text` without gcs1's stop-record extension of the Manual TOU Load gates, the Load refusals and the invalidation tick; unchanged if it carries none."""
+    lines = text.split("\n")
+    starts = [i for i, l in enumerate(lines) if l.strip() == _GCS1_TICK_START]
+    if starts:
+        if len(starts) != 1:
+            raise ChainError(f"gcs1 invalidation tick found {len(starts)}x")
+        a = starts[0]
+        last = [i for i in range(a, len(lines)) if lines[i].strip().startswith(_GCS1_TICK_LAST)]
+        if len(last) < 1 or lines[last[0] + 1].strip() != "}":
+            raise ChainError("gcs1 invalidation tick end not found")
+        lines[a:last[0] + 2] = _mtou1.NEW_INTERVAL[_mtou1.NEW_INTERVAL.index("          bool owned ="):]
+    for bid in _mtou1.LOAD_BUTTONS:
+        bi = lines.index(f"    id: {bid}")
+        end = bi + 1
+        while end < len(lines) and not lines[end].startswith("  - platform:"):
+            end += 1
+        refusals = [i for i in range(bi, end) if lines[i].strip() == _GCS1_STOP_REFUSAL]
+        if refusals:
+            if len(refusals) != 1:
+                raise ChainError(f"{bid}: gcs1 refusal found {len(refusals)}x")
+            del lines[refusals[0]:refusals[0] + 2]
+            end -= 2
+        gates = [i for i in range(bi, end) if lines[i].strip() == _GCS1_STOP_GATE]
+        if gates:
+            if len(gates) != 1:
+                raise ChainError(f"{bid}: gcs1 gate found {len(gates)}x")
+            s = gates[0]
+            while s > bi and lines[s - 1].strip().startswith("//"):
+                s -= 1
+            del lines[s:gates[0] + 1]
+    return "\n".join(lines)
+
+
+def pre_mtou1_live(text: str) -> str:
+    """Manual TOU Phase 1's exact reverter on the LIVE firmware text (gcs1's stop-record extension of the same sites is taken out first)."""
+    return _mtou1.pre_mtou1_text(strip_gcs1_stop_record(text))
 
 
 def _posix_relative_exact(p: str) -> bool:

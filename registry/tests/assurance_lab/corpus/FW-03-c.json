@@ -252,33 +252,33 @@
   "smallest_safe_repair_scope": "status text only for the reg244 text (the F-FW01-3 pattern in the S4 branch and the reg244 status block, or the planned reg244_lockout_cause); the N17 overlay is the documented accepted residual, root cause F-FW01-1",
   "source_anchors": [
     {
-      "line_at_record": 1138,
+      "line_at_record": 1162,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "            !id(dump_recovery_metadata_corrupt) &&\n            !id(reg244_recovery_metadata_corrupt) &&\n            id(dump_marker_state) == ecco_durable::MARKER_RESTORE_REQUIRED &&\n            id(reg244_marker_state) == ecco_durable::MARKER_RESTORE_REQUIRED"
     },
     {
-      "line_at_record": 1227,
+      "line_at_record": 1251,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "            !id(free_power_recovery_metadata_corrupt) &&\n            !id(dump_recovery_metadata_corrupt) &&\n            id(free_power_marker_state) =="
     },
     {
-      "line_at_record": 1160,
+      "line_at_record": 1184,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "\"RECOVERY BLOCKED - dual durable obligation (S4)"
     },
     {
-      "line_at_record": 1159,
+      "line_at_record": 1183,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "// reg244_recovery_metadata_corrupt correctly."
     },
     {
-      "line_at_record": 1356,
+      "line_at_record": 1380,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "snapshot data is unreadable; inverter writes locked"
     }
   ],
   "source_digests": {
-    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "e31735fa3c8170e80cdf0752c5dbe0908f725912466309ab8a17d582806b6f2c",
+    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "7801cc27ad68cd294256aac5eeaa4b047b0fd875b11f0bad4b3228ec3f01d662",
     "firmware/include/ecco_durable_snapshot.h": "d57cd3b5b951b97e45872be4485c63beec58f604db08ef33fb660b8251e871af",
     "registry/fallback_durable.py": "94d3979c63940b072455492c4f6a9c40613fbe0666d98818a3e1748124914e5d",
     "registry/fallback_profile.py": "0c139987fc0dc5742be430a89632bb6363936f4ba8b6d09913a585802dd97c64",

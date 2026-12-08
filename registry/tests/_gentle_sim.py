@@ -63,7 +63,8 @@ class GentleDurable(ds.Durable):
 
     @staticmethod
     def _is_gentle(record) -> bool:
-        return isinstance(record, gm.GentleChargeData)
+        # the 16-byte lease record and (Phase 3a) the 8-byte stop record: both are model dataclasses stored by copy under their own key
+        return isinstance(record, (gm.GentleChargeData, gm.GentleStopData))
 
     def commit_record(self, key, record):
         if not self._is_gentle(record):
@@ -95,7 +96,10 @@ class GentleDurable(ds.Durable):
         if stored is None or not self._is_gentle(stored):
             sim._log_event(("load", key, False))
             return False
-        for f in gm.GentleChargeData.__dataclass_fields__:
+        if type(stored) is not type(record):
+            sim._log_event(("load", key, False))
+            return False
+        for f in type(record).__dataclass_fields__:
             setattr(record, f, getattr(stored, f))
         sim._log_event(("load", key, True))
         return True

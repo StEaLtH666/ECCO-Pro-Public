@@ -231,12 +231,12 @@
   "smallest_safe_repair_scope": "firmware text-only, the F-FW06-1 locus: make the START commit-failure branch terminal (no activation else, no second failure count, no 'ACTIVATION WRITE FAILED'); run restore_free_power_snapshot only when free_power_snapshot_valid is true; the final text says the commit outcome is unconfirmed and a durable marker may exist. Root-cause fix: F-HF07-4's fail-closed RAM mirror. HA needs no change.",
   "source_anchors": [
     {
-      "line_at_record": 10646,
+      "line_at_record": 10807,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "id(free_power_status).publish_state(\"ACTIVATION WRITE FAILED - restoring saved snapshot\");"
     },
     {
-      "line_at_record": 10884,
+      "line_at_record": 11046,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "else if (!id(free_power_snapshot_valid)) id(free_power_status).publish_state(\"END IGNORED - no saved Free Power snapshot\");"
     },
@@ -252,7 +252,7 @@
     }
   ],
   "source_digests": {
-    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "e31735fa3c8170e80cdf0752c5dbe0908f725912466309ab8a17d582806b6f2c",
+    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "7801cc27ad68cd294256aac5eeaa4b047b0fd875b11f0bad4b3228ec3f01d662",
     "firmware/include/ecco_durable_snapshot.h": "d57cd3b5b951b97e45872be4485c63beec58f604db08ef33fb660b8251e871af",
     "home-assistant/packages/ecco_dump_to_grid_schedule.yaml": "95c7ed6eeec8ed51b7b43fa0b34f5d3499c3074685af4d7734441be0e4447833",
     "home-assistant/packages/ecco_free_power_schedule.yaml": "b8734bd9e59333b47cafd12d36fef0e75b529a87562e3a81a21f5afcbcf7c949",

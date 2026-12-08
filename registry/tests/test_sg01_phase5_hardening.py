@@ -240,7 +240,7 @@ SCOPE_SCRIPT_IDS = [s["id"] for s in SCOPE_FW["script"]]
 # Load buttons, and added two RAM globals and one RAM-only interval; its exact
 # edits are reverted first, so this still proves byte-identity everywhere
 # else - see _mtou1_scope.py.
-PRE_MTOU1_TEXT = mtou1.pre_mtou1_text(FW_TEXT)
+PRE_MTOU1_TEXT = chain.pre_mtou1_live(FW_TEXT)    # gcs1's stop-record extension of the same sites (FW11) is taken out first
 PRE_MTOU1_FW = ds.load_firmware_text(PRE_MTOU1_TEXT)
 BODIES = {sid: fpsim.script_body(PRE_MTOU1_TEXT, sid) for sid in SCRIPT_IDS}
 SCOPE_PRE_MTOU1_TEXT = mtou1.pre_mtou1_text(SCOPE_FW_TEXT)

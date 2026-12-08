@@ -16,7 +16,7 @@ inputs the firmware gives it (trusted clock, last accepted sequence, latched win
   [3] model    the model refuses a field set ONE STEP outside the firmware range with the specific reason (import 11001 and 2999, ceiling or floor
                not a multiple of 5 or outside 60 to 185 A, floor above ceiling, target 0 and 101, window end before the aim, window end not in the future or
                more than 20400 s ahead, a repeated or older sequence, a window that moved more than 120 s, an untrusted clock) and accepts the edges
-  [4] helpers  the helper bounds and literals of the package equal the firmware constants (import 3000 to 11000, amps 60 to 185 in steps of 5)
+  [4] helpers  the helper bounds and literals of the package equal the firmware constants (import 3000 to 11000, amps up to 185 in steps of 5; the package's lowest accepted current is 5 A, the firmware's hard floor stays 60 A and the live minimum 120 A)
   [5] negative the same pipeline run on mutated copies of the package (in memory) detects: an import cap above the firmware's, an aim after the window end,
                an end epoch an hour off, a floor that need not be a multiple of 5, a sequence that does not increase, a missing window-too-far guard,
                and the repeated-hour rule of [F] lost, ungated, with a wrong shift or a too wide tolerance
@@ -324,7 +324,7 @@ BAD_SCENARIOS: list[Sc] = [
     Sc("import ceiling above the enforced limit (11100 W)", f"{GMT} 01:00:00", imp=11100, expect="IMPORT_ABOVE_LIMIT"),
     Sc("import ceiling below the minimum (2999 W)", f"{GMT} 01:00:00", imp=2999, expect="IMPORT_INVALID"),
     Sc("floor not a multiple of 5 A (122)", f"{GMT} 01:00:00", floor=122, expect="FLOOR_INVALID"),
-    Sc("floor below the hard floor (55)", f"{GMT} 01:00:00", floor=55, expect="FLOOR_INVALID"),
+    Sc("floor below the lowest current the package accepts (0 A; the full range starts at 5 A)", f"{GMT} 01:00:00", floor=0, expect="FLOOR_INVALID"),
     Sc("floor above the original (190)", f"{GMT} 01:00:00", floor=190, expect="FLOOR_INVALID"),
     Sc("request not a multiple of 5 A (122)", f"{GMT} 01:00:00", req=122, expect="REQUEST_INVALID"),
     Sc("request below the floor (100)", f"{GMT} 01:00:00", req=100, expect="REQUEST_OUT_OF_RANGE"),
@@ -429,7 +429,12 @@ def model_edges(base: dict, t_send: int) -> tuple[int, list[str]]:
         ("ceiling 183 A (not a multiple of 5)", {"ceiling_a": 183}, "PLAN_BAD_LIMITS"),
         ("ceiling 60 A and 185 A are the edges and are accepted", {"ceiling_a": 185}, "OK"),
         ("floor 122 A (not a multiple of 5)", {"floor_a": 122}, "PLAN_BAD_LIMITS"),
-        ("floor 55 A", {"floor_a": 55}, "PLAN_BAD_LIMITS"),
+        # Phase 3a (gcs1): the core's hard floor is 5 A (the LIVE minimum stays 120 A until the owner lowers it on the dongle, which refuses anything below its staged minimum),
+        # so 55 A is a valid plan floor to the core; the Home Assistant helpers keep their own 60 A bound (helper_bounds below)
+        ("floor 3 A (below the 5 A hard floor)", {"floor_a": 3}, "PLAN_BAD_LIMITS"),
+        ("floor 4 A (not a multiple of 5)", {"floor_a": 4}, "PLAN_BAD_LIMITS"),
+        ("floor 5 A is the hard floor and is accepted by the core", {"floor_a": 5}, "OK"),
+        ("floor 55 A is accepted by the core (the helper bound of 60 A is the Home Assistant side)", {"floor_a": 55}, "OK"),
         ("floor 190 A", {"floor_a": 190}, "PLAN_BAD_LIMITS"),
         ("floor above the ceiling (180 over 175)", {"floor_a": 180, "ceiling_a": 175}, "PLAN_BAD_LIMITS"),
         ("floor equal to the ceiling is accepted", {"floor_a": 150, "ceiling_a": 150}, "OK"),
@@ -463,13 +468,24 @@ def model_edges(base: dict, t_send: int) -> tuple[int, list[str]]:
 # ---------------------------------------------------------------------------------------------------------------------------------------
 # [4] the helper bounds and literals of the package against the firmware constants
 # ---------------------------------------------------------------------------------------------------------------------------------------
+PKG_LOWEST_A = 5   # the lowest current the package accepts (the full range of the automatic controller); equal to the firmware model's kHardFloorA (5 A since gcs1)
+
+
 def helper_bounds() -> list[str]:
     f: list[str] = []
     inum = yaml.safe_load(T.TEXT)["input_number"]
+    # Phase 3a (gcs1) lowered the firmware's hard floor kHardFloorA to 5 A; the LIVE minimum stays 120 A until the owner lowers it on the dongle. The package's request and
+    # floor helpers accept the same full range, so the pin is the package bound, which must never lie BELOW the hard floor.
+    helper_min_a = PKG_LOWEST_A
+    if helper_min_a < M.kHardFloorA:
+        f.append(f"the helper lower bound {helper_min_a} A is below the firmware hard floor {M.kHardFloorA} A")
     exp = {
         "ecco_gentle_import_ceiling": (M.kImportCeilingMinW, M.kImportCeilingMaxW),
-        "ecco_gentle_request_manual": (M.kHardFloorA, M.kOriginalMaxA),
-        "ecco_gentle_floor": (M.kHardFloorA, M.kOriginalMaxA),
+        # The package accepts the FULL range 5 A to 185 A (automatic Gentle charging) and the firmware model's hard floor (kHardFloorA) is 5 A since the gcs1 change: they agree.
+        # The live minimum is unchanged: both amp helpers start at 120 A (checked below to lie inside the firmware's range) and the dongle's own minimum number is 120 A, so a
+        # plan below 120 A is refused by the dongle until the owner lowers that number after the hardware validation.
+        "ecco_gentle_request_manual": (PKG_LOWEST_A, M.kOriginalMaxA),
+        "ecco_gentle_floor": (PKG_LOWEST_A, M.kOriginalMaxA),
     }
     for k, (lo, hi) in exp.items():
         h = inum.get(k, {})
@@ -478,6 +494,8 @@ def helper_bounds() -> list[str]:
     for k in ("ecco_gentle_request_manual", "ecco_gentle_floor"):
         if inum.get(k, {}).get("step") != M.kStepA:
             f.append(f"helper {k}: step {inum.get(k, {}).get('step')} is not the firmware's {M.kStepA} A")
+        if not (M.kHardFloorA <= inum.get(k, {}).get("initial", 0) <= M.kOriginalMaxA):
+            f.append(f"helper {k}: the initial value {inum.get(k, {}).get('initial')} is outside the firmware's {M.kHardFloorA}..{M.kOriginalMaxA} A (the live minimum must stay inside it)")
     if inum["ecco_gentle_import_ceiling"].get("initial") != M.kImportCeilingDefaultW:
         f.append("the import ceiling helper's initial value is not the firmware default")
     if "im > %d" % M.kImportCeilingMaxW not in T.TEXT:
@@ -496,9 +514,9 @@ def helper_bounds() -> list[str]:
 # ---------------------------------------------------------------------------------------------------------------------------------------
 MUTANTS = [
     ("an import cap above the firmware's (12000 W)", [("im > 11000", "im > 12000")], Sc("import 12000", f"{GMT} 01:00:00", imp=12000), "REFUSES with PLAN_BAD_IMPORT"),
-    ("the aim is the window end PLUS the buffer", [("{%- set aim = end_ts - (bf * 60) -%}", "{%- set aim = end_ts + (bf * 60) -%}")], Sc("aim", f"{GMT} 01:00:00"),
+    ("the aim is the window end PLUS the buffer", [("{%- set aim = end_ts - (bf * 60) -%}\n          {%- set r = namespace(code='', text='') -%}", "{%- set aim = end_ts + (bf * 60) -%}\n          {%- set r = namespace(code='', text='') -%}")], Sc("aim", f"{GMT} 01:00:00"),
      "REFUSES with PLAN_BAD_TIME"),
-    ("the window end epoch is an hour off", [("{{ end_ts | int }}", "{{ (end_ts + 3600) | int }}")], Sc("end an hour off", f"{GMT} 01:00:00"), "window end epoch"),
+    ("the window end epoch is an hour off", [("{{ tgt | int }};{{ aim | int }};{{ end_ts | int }};{{ ceil_a }}", "{{ tgt | int }};{{ aim | int }};{{ (end_ts + 3600) | int }};{{ ceil_a }}")], Sc("end an hour off", f"{GMT} 01:00:00"), "window end epoch"),
     ("the floor need not be a multiple of 5", [("fl == (fl | int) and ((fl | int) % 5) == 0 and fl <= ceil_a", "fl == (fl | int) and fl <= ceil_a")],
      Sc("floor 122", f"{GMT} 01:00:00", floor=122, expect="OK", fields={"floor_a": 122}, req=125), "REFUSES with PLAN_BAD_LIMITS"),
     ("the sequence does not increase", [('\n          seq: "{{ as_timestamp(now()) | int(0) }}"', '\n          seq: "{{ 1 }}"')], Sc("seq", f"{GMT} 01:00:00"), "sequence"),

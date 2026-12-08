@@ -985,7 +985,8 @@ def epoch_reader_problems(sources: dict[str, str], bundle: str, readme_text: str
     helpers = code_of(sources.get("src/plan/helpers.ts", ""))
     out.extend(f"src/plan/helpers.ts does not name {e}" for e in EPOCH_IDS if e not in helpers)
     out.extend(f"the card bundle does not name {e}" for e in EPOCH_IDS if e not in bundle)
-    plan_code = " ".join(code_of(v) for k, v in sources.items() if k.startswith("src/plan/"))
+    # The one exception: the Gentle charging block's closed list of four settings writes (src/plan/gentleAuto.ts; the card suite test/planGentle.test.ts pins what it may name; it names no epoch record).
+    plan_code = " ".join(code_of(v) for k, v in sources.items() if k.startswith("src/plan/") and k != "src/plan/gentleAuto.ts")
     if re.search(r"set_value|set_datetime|input_number\.set|input_datetime\.set", plan_code):
         out.append("a source under src/plan/ names a helper write service")
     if "expires_epoch" in readme_text:

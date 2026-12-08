@@ -185,8 +185,8 @@ there first; otherwise it stops at T with a higher SOC, or earlier on any protec
 **New protected HA scripting**
 
 - A read-only Smart Export planner. Its floor is **max(10 %, the live inverter shutdown SOC)** (`ECCO Battery Shutdown`,
-  FW:8329-8330), and it refuses to plan when the shutdown SOC is unreadable, as the slot editor does for target SOC
-  (TSE:241); it warns, without refusing, below the reserve helper `input_number.ecco_minimum_reserve_soc`, in line with
+  FW:8329-8330), and it refuses to plan when the shutdown SOC is unreadable (the slot editor itself no longer reads the shutdown SOC or
+  the reserve: its target SOC range is 0 to 100 %, TSE:240); it warns, without refusing, below the reserve helper `input_number.ecco_minimum_reserve_soc`, in line with
   SAFETY:123-124. It computes the energy above the target, the required average battery power, the net export rate that
   implies, capped at the configured maximum export minus max(100 W, 3 %) and at the hardware-tested battery ceiling minus
   the house load; the ETA, allowing for a late scheduled start and early protective ends; the end SOC if a cap binds; and a
@@ -253,7 +253,9 @@ margin before the next charge-source slot; DST-aware slot arithmetic; measured r
     (TSE:270-273); no edit while a scheduled start script runs or an armed schedule starts within 15 minutes (TSE:285-287);
     no edit on clock-change nights 00:00-03:00 (TSE:29, TSE:256); no edit while an earlier outcome awaits the owner's review
     (TSE:236);
-  - target SOC: at least the greater of the inverter shutdown SOC and the ECCO reserve (TSE:241);
+  - target SOC: any whole number from 0 to 100 % (TSE:240; since 7 Dec 2026 the former floor, the greater of the inverter shutdown SOC and
+    the ECCO reserve, is gone: the slot's target SOC is separate from the reserve, the shutdown SOC and the battery's own protections,
+    none of which the editor reads or changes);
   - start time only: the 5-minute grid; one 24-hour cycle in slot order with exactly one wrap past midnight and every slot at
     least 5 minutes (TSE:16-21, TSE:212, TSE:243-249); the midnight-crossing hold (TSE:22-24, refusal TSE:252); no edit
     within 15 minutes of the old or new boundary (TSE:220) or while the inverter clock is more than 120 s from Home

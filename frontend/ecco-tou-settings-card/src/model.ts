@@ -41,7 +41,6 @@ export const H_OWNER_EDIT = "input_text.ecco_cfg_last_owner_edit";
 export const H_LOCK = "input_boolean.ecco_cfg_edit_review_required";
 export const H_IN_FLIGHT = "input_boolean.ecco_cfg_edit_in_flight";
 export const H_WRITE_SEEN = "input_boolean.ecco_cfg_edit_write_seen";
-export const H_RESERVE = "input_number.ecco_minimum_reserve_soc";
 export const H_FP_ARMED = "input_boolean.ecco_free_power_schedule_armed";
 export const H_FP_START = "input_datetime.ecco_free_power_schedule_start";
 export const H_DG_ARMED = "input_boolean.ecco_dump_to_grid_schedule_armed";
@@ -66,6 +65,10 @@ export const EDIT_FRESH_S = 300;
 export const SCHEDULE_SOON_S = 900;
 /** How long the card shows "sent" for a request whose result has not changed yet. */
 export const REQUEST_TIMEOUT_S = 30;
+/** The target SOC range of a slot: 0-100 % in whole 1 % steps (tsr1). It is the slot's own target: ECCO's battery reserve, the inverter's shutdown SOC and the
+ *  battery's own protections are separate settings, enforced elsewhere, and this card reads none of them for the bound. */
+export const SOC_MIN = 0;
+export const SOC_MAX = 100;
 export const POWER_MIN_W = 500;
 export const POWER_MAX_W = 8000;
 export const POWER_STEP_W = 100;
@@ -135,7 +138,6 @@ export interface DongleIds {
   fpRecoveryArm: string;
   dgWriteEnable: string;
   dgRecoveryArm: string;
-  shutdownSoc: string;
   heartbeatAge: string;
   supervisionStable: string;
   manualLastResult: string;
@@ -165,7 +167,6 @@ export function dongleIds(prefix: string): DongleIds {
     fpRecoveryArm: `switch.${p}_free_power_recovery_arm`,
     dgWriteEnable: `switch.${p}_dump_to_grid_write_enable`,
     dgRecoveryArm: `switch.${p}_dump_to_grid_recovery_arm`,
-    shutdownSoc: `sensor.${p}_ecco_battery_shutdown`,
     heartbeatAge: `sensor.${p}_ecco_supervision_heartbeat_age`,
     supervisionStable: `binary_sensor.${p}_ecco_supervision_stable`,
     manualLastResult: `sensor.${p}_manual_configuration_last_result`,
@@ -193,7 +194,7 @@ export function slotIds(prefix: string, slot: number): SlotIds {
 /** Every entity id the card reads, for the element's change signature. */
 export function referencedIds(prefix: string): string[] {
   const out: string[] = [
-    SCRIPT_REVIEW, SCRIPT_APPLY, SCRIPT_ACK, H_PLAN, H_RESULT, H_OWNER_EDIT, H_LOCK, H_IN_FLIGHT, H_WRITE_SEEN, H_RESERVE,
+    SCRIPT_REVIEW, SCRIPT_APPLY, SCRIPT_ACK, H_PLAN, H_RESULT, H_OWNER_EDIT, H_LOCK, H_IN_FLIGHT, H_WRITE_SEEN,
     H_FP_ARMED, H_FP_START, H_DG_ARMED, H_DG_START,
     ...Object.values(dongleIds(prefix)),
   ];
@@ -551,9 +552,6 @@ export interface Context {
   /** Set when the editor's last result text is one the card does not recognise (or a stale IN PROGRESS): every edit path is closed (O2). */
   resultProblem: string | null;
   configCurrent: boolean;
-  shutdownSoc: number | null;
-  reserveSoc: number | null;
-  socFloor: number | null;
 }
 
 export function context(states: StatesLike, config: CardConfig, nowMs: number, now: Date): Context {
@@ -596,14 +594,11 @@ export function context(states: StatesLike, config: CardConfig, nowMs: number, n
       if (t === null || t < soonMs) blockers.push({ code: "scheduled", text: `A scheduled ${name} starts within 15 minutes (or its start time is unreadable)` });
     }
   }
-  const shutdownSoc = stateNumber(states, d.shutdownSoc);
-  const reserveSoc = stateNumber(states, H_RESERVE);
-  const socFloor = shutdownSoc !== null && reserveSoc !== null ? Math.max(shutdownSoc, reserveSoc) : null;
   const rk = classifyResult(stateText(states, H_RESULT)).kind;
   const resultProblem = rk === "unknown" || rk === "in_progress"
     ? "The editor's last result text is not one this card recognises (or an IN PROGRESS text with no Apply running): use the ECCO scripts directly, or wait for the editor"
     : null;
-  return { blockers, resultProblem, configCurrent, shutdownSoc, reserveSoc, socFloor };
+  return { blockers, resultProblem, configCurrent };
 }
 
 /** Why a refusal that names supervision or a failback episode means a supervised dongle reboot, shown beside the verbatim text. */
@@ -655,7 +650,6 @@ export function slotView(states: StatesLike, config: CardConfig, slot: number, n
     if (c) return c;
     if (setting === "target_soc") {
       if (soc.numeric === null) return { allowed: false, reason: "Live target SOC unavailable" };
-      if (ctx.socFloor === null) return { allowed: false, reason: "Inverter shutdown SOC or ECCO reserve unavailable (the SOC bound's inputs)" };
       return { allowed: true, reason: "" };
     }
     if (setting === "power") {
@@ -692,8 +686,7 @@ export function validateDraft(draft: Draft, view: SlotView, ctx: Context): Eligi
     if (n === view.power.numeric) return { allowed: false, reason: `No change (slot ${view.slot} is already ${n} W)` };
     return { allowed: true, reason: "" };
   }
-  const lo = ctx.socFloor ?? 100;
-  if (n < lo || n > 100) return { allowed: false, reason: `Target SOC must be ${lo}-100 % (the greater of the inverter shutdown SOC ${ctx.shutdownSoc ?? "?"} % and the ECCO reserve ${ctx.reserveSoc ?? "?"} %)` };
+  if (n < SOC_MIN || n > SOC_MAX) return { allowed: false, reason: `Target SOC must be ${SOC_MIN}-${SOC_MAX} % (whole numbers)` };
   if (n === view.soc.numeric) return { allowed: false, reason: `No change (slot ${view.slot} is already ${n} %)` };
   return { allowed: true, reason: "" };
 }

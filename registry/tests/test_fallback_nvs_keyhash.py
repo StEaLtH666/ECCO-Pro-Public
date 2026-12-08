@@ -146,10 +146,12 @@ for k in TAGS:
 # gcl1 (Gentle charge core, S1): ONE added header, ecco_gentle_charge.h, declares three NEW tags (data, valid, retry; chain entry gcl1
 # tags_declared). They are named here on purpose: the key-collision universe below (TAG_STRINGS) already includes them, and an
 # unexpected extra tag in any header must still fail this pin.
+# gcs1 (Gentle Phase 3a, the genuine stop): the same header declares ONE more tag, GENTLE_STOP_DATA_TAG = "ecco_gentle_stop_v1" (the 8-byte durable stop
+# record); it is in TAG_STRINGS below like the other three, so the 32-bit key and 24-bit item-hash collision checks cover it.
 check("independent tag inventory: 13 durable tags, the evidence fingerprint domain, the two FB-A tags, the FB-B0 "
-      "witness tag and (gcl1) the three Gentle charge tags (20 declarations across 5 headers) - all included",
+      "witness tag and the four Gentle charge tags (gcl1: data, valid, retry; gcs1: the stop record) (21 declarations across 5 headers) - all included",
       by_header == {"ecco_durable_snapshot.h": 13, "ecco_recovery_evidence.h": 1, "ecco_fallback_profile.h": 2,
-                    "ecco_fallback_durable_model.h": 1, "ecco_gentle_charge.h": 3}, str(by_header))
+                    "ecco_fallback_durable_model.h": 1, "ecco_gentle_charge.h": 4}, str(by_header))
 TAG_STRINGS = sorted(set(TAGS.values()) | set(fp.PROSPECTIVE_TAGS))
 FB_TAG_KEYS = {fp.FALLBACK_PROFILE_TAG: fd.FALLBACK_PROFILE_KEY, fd.FAILBACK_PROVISION_TAG: fd.FAILBACK_PROVISION_KEY,
                fp.FAILBACK_STATE_TAG: fd.FAILBACK_STATE_KEY}

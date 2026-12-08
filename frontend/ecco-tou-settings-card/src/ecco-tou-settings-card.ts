@@ -298,6 +298,8 @@ export class EccoTouSettingsCard extends HTMLElement {
       const step = this._draft.setting === "power" ? POWER_STEP_W : 1;
       if (Math.abs(delta) !== step) return;
       this._draft = { ...this._draft, value: String(cur + delta) };
+      // the panel key reduces a numeric draft to its validity, so a step between two valid values (for example 1 -> 0) would leave the old number in the box: rewrite it
+      this._shown.panel = "";
     } else if (action === "set-value" && this._draft && this._draft.setting === "charge_source") {
       const value = el.getAttribute("data-value");
       if (value !== "None" && value !== "Grid") return;

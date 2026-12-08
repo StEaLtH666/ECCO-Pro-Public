@@ -327,6 +327,8 @@ def contract(fw_text: str, pkg_text: str) -> list[tuple[str, bool, str]]:
     # ---- [1] entities ---------------------------------------------------------------------------------------------------------------------
     refs = sorted(set(re.findall(r"\b(binary_sensor|sensor|number|switch|button|select|text)\." + NODE + r"_([a-z0-9_]+)", body)))
     chk("the package names at least 40 dongle entities (a blind scan must not pass vacuously)", len(refs) >= 40, str(len(refs)))
+    # Every entity the package names must be declared by the firmware (the dongle's Gentle stop state and its Stop Needs Owner flag are declared by the full-range
+    # firmware; the package reads both as optional and treats unavailable / unknown / absent as NONE / OFF).
     missing = [f"{d}.{o}" for d, o in refs if (d, o) not in ents]
     chk("every dongle entity the package names exists in the firmware with the same Home Assistant domain", not missing, str(missing[:6]))
     twice = [f"{d}.{o}" for d, o in refs if len(ents.get((d, o), [])) > 1]
@@ -450,6 +452,10 @@ MUTATIONS = [
      "exists in the firmware"),
     ("pkg: a binary sensor is read as a sensor (domain mismatch, all uses)", "pkg", "binary_sensor.ecco_clock_dongle_gentle_charge_holding",
      "sensor.ecco_clock_dongle_gentle_charge_holding", 0, "same Home Assistant domain"),
+    ("pkg: the Stop Needs Owner flag is misspelled (all uses)", "pkg", "binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner",
+     "binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owne", 0, "exists in the firmware"),
+    ("pkg: the Stop Needs Owner flag is read as a sensor (domain mismatch, all uses)", "pkg", "binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner",
+     "sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner", 0, "same Home Assistant domain"),
     # --- the plan action ------------------------------------------------------------------------------------------------------------------
     ("fw: a plan variable is renamed", "fw", "        aim_epoch: int", "        aim_ts: int", 1, "plan call 1 sends exactly"),
     ("fw: a plan variable becomes float", "fw", "        plan_seq: int", "        plan_seq: float", 1, "eight variables, all int"),

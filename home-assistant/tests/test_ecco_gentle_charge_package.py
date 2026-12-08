@@ -86,10 +86,10 @@ NRM = "input_number.ecco_gentle_normal_current"
 SEEN = "input_boolean.ecco_gentle_lease_seen_active"
 HOLD = "sensor.ecco_plan_export_hold"
 FW_GIVE_UP = "NOT auto-loaded: gave up after 10 minutes (see Manual Config Last Result); %u of 6 slots in staging - press Load All Current TOU Slots To Manual Staging"
-FLAGS = ["active", "snapshot_valid", "operation_in_progress", "operator_needed", "plan_lost", "holding", "import_above_ceiling", "monitor_blind"]
+FLAGS = ["active", "snapshot_valid", "operation_in_progress", "operator_needed", "plan_lost", "holding", "import_above_ceiling", "monitor_blind", "stop_needs_owner"]
 OTHER_FLAGS = ["free_power_active", "free_power_snapshot_valid", "free_power_operation_in_progress", "dump_to_grid_active",
                "dump_to_grid_snapshot_valid", "dump_to_grid_operation_in_progress", "manual_write_in_progress", "rtc_correction_in_progress"]
-ALERTS = ["sentinel", "not_answering", "plan_lost", "operator", "holding", "import_ceiling", "monitor_blind", "staging", "overdue"]
+ALERTS = ["sentinel", "not_answering", "plan_lost", "operator", "holding", "import_ceiling", "monitor_blind", "staging", "overdue", "stop_needs_owner"]
 IL = "ecco_gentle_write_enable_override_interlock"
 IL_NOTE = "ecco_gentle_write_enable_interlock"
 IL_RESULT = "WRITE ENABLE TURNED OFF - an override (Skip tonight / Hold battery / Prepare for power cut / unreadable) is active; check the Gentle status first"
@@ -100,13 +100,23 @@ IL_RESULT = "WRITE ENABLE TURNED OFF - an override (Skip tonight / Hold battery 
 # ---------------------------------------------------------------------------------------------------------------------------------------
 def prepare(pkg: dict):
     """(package without binary_sensor templates and time_pattern triggers, the binary_sensor items, [(event type, pattern)],
-    {(automation id, trigger id): [old states]} for every state trigger with from:, {(automation id, trigger id): seconds} for every one with for:)."""
+    {(automation id, trigger id): [old states]} for every state trigger with from:, {(automation id, trigger id): seconds} for every one with for:,
+    the input_select helpers, the template sensors that read their own previous state (`this`)). The statistics-platform `sensor:` list is dropped: the
+    suites set the peak sensor's state themselves."""
     pkg = copy.deepcopy(pkg)
     bins = []
     blocks = []
+    selects = pkg.pop("input_select", None) or {}
+    pkg.pop("sensor", None)
+    thissens = []
     for blk in pkg.get("template") or []:
         if "binary_sensor" in blk:
             bins.extend(blk.pop("binary_sensor"))
+        if "sensor" in blk:
+            keep = []
+            for it in blk["sensor"]:
+                (thissens if "this." in it.get("state", "") else keep).append(it)
+            blk["sensor"] = keep
         if blk:
             blocks.append(blk)
     pkg["template"] = blocks
@@ -125,7 +135,7 @@ def prepare(pkg: dict):
             if tr["trigger"] == "state" and "for" in tr:
                 h, m, s = (float(x) for x in str(tr["for"]).split(":"))
                 fors[(a["id"], tr.get("id", str(i)))] = h * 3600 + m * 60 + s
-    return pkg, bins, tps, froms, fors
+    return pkg, bins, tps, froms, fors, selects, thissens
 
 
 def pattern_matches(spec: dict, minute: int) -> bool:
@@ -157,9 +167,12 @@ class Env:
     on...) BEFORE any trigger is armed, so no change of it is ever seen by a trigger, then the start triggers fire."""
 
     def __init__(self, text: str = TEXT, start: str = "2026-12-05 01:00:00", arm: bool = True, ack: bool = True, tou: bool = True,
-                 boot: bool = False, pre=None):
+                 boot: bool = False, pre=None, auto: bool = False):
         pkg = yaml.safe_load(text)
-        sim, self.bins, self.tps, froms, fors = prepare(pkg)
+        sim, self.bins, self.tps, froms, fors, selects, self.thissens = prepare(pkg)
+        # auto=True: the template sensors that read their own previous state (the automatic request) are evaluated into the state machine on every
+        # state change and minute (the interpreter renders a sensor on read and has no `this`); the older suites leave it off (they are in Manual mode).
+        self.auto = auto
         self.pw = P.PlanWorld(start, [sim])
         self.w = self.pw.w
         self.w.env.globals["states"] = _StatesX(self.w)
@@ -205,6 +218,8 @@ class Env:
             if wf:
                 a.fire = self._for_filter(a.fire, wf)
         self._healthy(tou)
+        for name, cfg in selects.items():
+            w.set(f"input_select.{name}", cfg.get("initial", cfg["options"][0]))
         self.pw.w.set(ARM, "on" if arm else "off")
         self.pw.w.set(ACK, "on" if ack else "off")
         if pre is not None:
@@ -268,6 +283,17 @@ class Env:
                 else:
                     val = "on" if S._truthy(w.render_native(it["state"], {})) else "off"
                 w.set(eid, val)
+            if self.auto:
+                for it in self.thissens:
+                    eid = "sensor." + it["name"].lower().replace(" ", "_")
+                    cur = w.states.get(eid)
+                    this = S._StateObj(cur[0], w.changed_at.get(eid, 0.0), w.updated_at.get(eid)) if cur is not None else None
+                    av = it.get("availability")
+                    if av is not None and not S._truthy(w.render_native(av, {"this": this})):
+                        val = "unavailable"
+                    else:
+                        val = w.render(it["state"], {"this": this}).strip()
+                    w.set(eid, val)
         finally:
             self._busy = False
 
@@ -413,7 +439,7 @@ def static(text: str, raw: bytes) -> None:
         check(f"0 header {must}", must in head)
     # helpers: ranges and defaults
     inum = pkg["input_number"]
-    exp = {"ecco_gentle_request_manual": (60, 185, 5, 120), "ecco_gentle_floor": (60, 185, 5, 120), "ecco_gentle_import_ceiling": (3000, 11000, 100, 11000),
+    exp = {"ecco_gentle_request_manual": (5, 185, 5, 120), "ecco_gentle_floor": (5, 185, 5, 120), "ecco_gentle_import_ceiling": (3000, 11000, 100, 11000),
            "ecco_gentle_aim_buffer": (0, 120, 5, 60), "ecco_gentle_normal_current": (60, 185, 5, 185), "ecco_gentle_manual_target_soc": (0, 100, 1, 0)}
     check("0 helper set", set(inum) == set(exp), str(set(inum) ^ set(exp)))
     for k, (lo, hi, st, ini) in exp.items():
@@ -434,6 +460,9 @@ def static(text: str, raw: bytes) -> None:
         body = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
         if bad == "number.ecco_clock_dongle_gentle":
             check("0 no write to the staged numbers", not re.search(r"action:\s*number\.", body))
+        elif bad == "select.":
+            # the Auto/Manual selector is a helper the OWNER sets (input_select.ecco_gentle_mode); the package never calls a select service of any kind
+            check("0 no select service (the Auto/Manual selector is set by the owner, never by the package)", not re.search(r"action:\s*(?:input_)?select\.", body))
         else:
             check(f"0 no {bad}", bad not in body.replace("END GENTLE CHARGE - RESTORE NOW", "").replace("Force Restore Original", ""))
     check("0 cap", "im > 11000" in text and "max: 11000" in text)
@@ -444,7 +473,7 @@ def static(text: str, raw: bytes) -> None:
     for dom, obj in sorted(set(re.findall(r"\b(?:binary_sensor|sensor|number|switch|button)\.(" + D + r"_[a-z0-9_]+)", text) and
                                [(m.split(".")[0], m.split(".", 1)[1]) for m in re.findall(r"\b((?:binary_sensor|sensor|number|switch|button)\." + D + r"_[a-z0-9_]+)", text)])):
         o = obj[len(D) + 1:]
-        known_other = {"telemetry_online", "configuration_online", "last_configuration_update", "ecco_supervision_heartbeat_age"} | set(OTHER_FLAGS)
+        known_other = {"telemetry_online", "configuration_online", "last_configuration_update", "ecco_supervision_heartbeat_age", "ecco_gentle_stop_state", "gentle_charge_stop_needs_owner"} | set(OTHER_FLAGS)   # the stop state and its Stop Needs Owner flag arrive with the firmware branch
         check(f"0 firmware entity {dom}.{o}", o in fw or o in known_other or (o.startswith("ecco_") and slug(o[5:]) in fw) or o in {slug(x) for x in fw}, o)
     check("0 api action", "gentle_charge_set_plan" in api)
     # ids defined once across the packages
@@ -554,6 +583,10 @@ def waits_before_press(sequence: list) -> list[float]:
 def static_restart(text: str, pkg: dict, head: str) -> None:
     """The second review round: restarts and reloads, the stray write enable, the declared normal value, the corrected comments."""
     check("0 header: the manual pair has initial values", "manual target 0, manual window end 07:00" in head and "the manual pair are not initial" not in head)
+    flat_h = " ".join(re.sub(r"\s*\n#\s*", " ", head).split())
+    check("0 header (Phase 2 fix B): says what a restart or helper reset can and cannot change (the protective answer never reads the plan floor; a reset cannot change what protects the system)",
+          "WHAT A RESET CAN AND CANNOT CHANGE" in flat_h and "never reads the plan's floor" in flat_h and "cannot change what protects the system" in flat_h
+          and "can change what protects the system" not in flat_h.replace("cannot change what protects the system", ""))
     check("0 no claim that a call on an unavailable dongle cannot raise", "cannot raise" not in text)
     check("0 ServiceNotFound explained at the hand-over and at the start", text.count("ServiceNotFound") >= 2, str(text.count("ServiceNotFound")))
     # the firmware bounds the write enable to ecco_gentle_arm_window_ms (60 s, one START): that is the FIRST layer, the cleanup automation the SECOND
@@ -582,17 +615,28 @@ def static_restart(text: str, pkg: dict, head: str) -> None:
                 rs = br["sequence"]
             elif c.get("condition") == "trigger" and c["id"].endswith("_on"):
                 per[c["id"][:-3]] = br["sequence"][0]["data"]
-        check("0 nine per-alert notices", sorted(per) == sorted(ALERTS), str(sorted(per)))
+        check("0 ten per-alert notices", sorted(per) == sorted(ALERTS), str(sorted(per)))
         check("0 notices: a resync branch", rs is not None)
         if rs is not None:
             ifs = [s for s in rs if "if" in s]
             copies = {s["if"][0]["entity_id"].split("_alert_", 1)[1]: s for s in ifs}
             check("0 resync: first a 60 s delay", rs[0] == {"delay": {"seconds": 60}}, str(rs[0]))
-            check("0 resync: the dismiss loop runs over all nine alerts", rs[1].get("repeat", {}).get("for_each") == ALERTS, str(rs[1])[:200])
+            check("0 resync: the dismiss loop runs over all ten alerts", rs[1].get("repeat", {}).get("for_each") == ALERTS, str(rs[1])[:200])
             check("0 resync: one raise per alert, only while the alert reads on",
                   sorted(copies) == sorted(ALERTS) and all(s["if"] == [{"condition": "state", "entity_id": "binary_sensor.ecco_gentle_alert_" + k, "state": "on"}] for k, s in copies.items()))
-            check("0 resync: the nine texts are the per-alert texts", all(len(s["then"]) == 1 and s["then"][0]["action"] == "persistent_notification.create"
+            check("0 resync: the ten texts are the per-alert texts", all(len(s["then"]) == 1 and s["then"][0]["action"] == "persistent_notification.create"
                   and s["then"][0]["data"] == per.get(k) for k, s in copies.items()), "a resync text differs from its per-alert branch")
+            # Phase 2 fix D (G15): END RAISES the import (it restores the normal current); neither "import above the ceiling" notice (the per-alert one and its
+            # resync copy) may tell the owner to press it. They say what helps: reduce the house load, or untick Grid on the inverter display.
+            imp_texts = {"per-alert": str(per.get("import_ceiling", {}).get("message", "")),
+                         "resync copy": str(copies["import_ceiling"]["then"][0]["data"].get("message", "")) if "import_ceiling" in copies else ""}
+            for where, msg in imp_texts.items():
+                flat = " ".join(msg.split())
+                check(f"0 import notice ({where}): no advice to press END (END raises the import)",
+                      bool(flat) and "RESTORE NOW" not in flat and "END GENTLE CHARGE" not in flat
+                      and not re.search(r"(?<!not )press (?:the )?END\b", flat, re.I), flat[:240])
+                check(f"0 import notice ({where}): says to reduce the house load or untick Grid on the display, and not to press END while the import is high",
+                      "Reduce the house load" in flat and "untick Grid on the inverter display" in flat and "Do not press END while the import is high" in flat, flat[:240])
     if BK in auto:
         ch = auto[BK]["actions"][0]
         check("0 bookkeeping: on, off, resync branches before the default", [b["conditions"][0]["id"] for b in ch["choose"]] == ["active_on", "active_off", "resync"] and "default" in ch)
@@ -654,10 +698,10 @@ def inputs(text: str) -> None:
         bad(f"original {val}", "ORIGINAL_INVALID", c230=val)
     for val in ("unknown", "nan", "inf", "59", "401"):
         bad(f"210 {val}", "REG210_INVALID", c210=val)
-    for val in ("unknown", "nan", "inf", "55", "190", "122", "200"):
+    for val in ("unknown", "nan", "inf", "0", "4", "190", "122", "200"):      # the lowest accepted floor is 5 A (vmin); 55 is a valid floor now
         bad(f"floor {val}", "FLOOR_INVALID", floor=val)
     bad("floor above ceiling", "FLOOR_INVALID", floor="170", c210="165")
-    for val in ("unknown", "nan", "inf", "40", "200"):
+    for val in ("unknown", "nan", "inf", "4", "200"):
         bad(f"staged max {val}", "STAGED_LIMITS_UNREADABLE", smax=val)
     bad("staged min unreadable", "STAGED_LIMITS_UNREADABLE", smin="unavailable")
     for val in ("unknown", "nan", "inf", "-1", "190", "121", "122.5"):
@@ -1048,7 +1092,7 @@ def alerts(text: str) -> None:
 
     # simple mirrors: each flag raises one notification with its id and clears it
     for key, flag in (("plan_lost", "plan_lost"), ("operator", "operator_needed"), ("holding", "holding"),
-                      ("import_ceiling", "import_above_ceiling"), ("monitor_blind", "monitor_blind")):
+                      ("import_ceiling", "import_above_ceiling"), ("monitor_blind", "monitor_blind"), ("stop_needs_owner", "stop_needs_owner")):
         e = Env(text)
         check(f"4 {key} quiet at rest", e.st(bs(key)) == "off" and not e.w.notifications)
         e.w.set(BS + flag, "on")
@@ -1075,6 +1119,27 @@ def alerts(text: str) -> None:
     t.run(2)
     check("4 notice texts", "ends the lease" in t.w.notifications[nid("plan_lost")]["message"] and "RESTORE NOW" in t.w.notifications[nid("plan_lost")]["message"], str(t.w.notifications))
     check("4 import text carries the dongle text", "IMPORT_AT_FLOOR" in t.w.notifications[nid("import_ceiling")]["message"], str(t.w.notifications))
+    imp_msg = " ".join(str(t.w.notifications[nid("import_ceiling")]["message"]).split())
+    check("4 import text does not advise END (it raises the import): reduce the house load or untick Grid on the display",
+          "untick Grid on the inverter display" in imp_msg and "Do not press END while the import is high" in imp_msg and "RESTORE NOW" not in imp_msg
+          and not re.search(r"(?<!not )press END\b", imp_msg), imp_msg[:240])
+    # review fix HA5-c: Stop Needs Owner says what the sensor means and what the owner does (check the Grid ticks on the display, acknowledge an unreadable record with Force Restore Original
+    # and its recovery arm after that check, and never press END while the import is high); it carries the dongle's own alert text and names no inverter action of its own
+    n = Env(text)
+    n.w.set(SN + "alert", "STOP_RECORD_UNREADABLE - the stop record could not be read at boot")
+    n.w.set(BS + "stop_needs_owner", "on")
+    n.run(2)
+    nn = n.w.notifications.get(nid("stop_needs_owner"), {})
+    check("4 stop needs owner: one notice with its own title", list(n.w.notifications) == [nid("stop_needs_owner")] and nn.get("title") == "GENTLE: a stopped grid charge source needs you", str(n.w.notifications))
+    check("4 stop needs owner: the notice carries the dongle's alert text and what the flag means",
+          nn.get("message", "").startswith("STOP_RECORD_UNREADABLE - the stop record could not be read at boot. ") and "could not write, verify or read the stop" in nn.get("message", "")
+          and "locked out" in nn.get("message", "") and "could not be read at boot" in nn.get("message", ""), nn.get("message", ""))
+    check("4 stop needs owner: what the owner does (the Grid ticks on the display, Force Restore Original with the recovery arm after that check)",
+          all(x in nn.get("message", "") for x in ("Check the Grid ticks of the TOU slots on the inverter display", "Force Restore Original", "recovery arm", "after that check")), nn.get("message", ""))
+    check("4 stop needs owner: never press END while the import is high", "Do not press END GENTLE CHARGE - RESTORE NOW while the house import is high." in nn.get("message", ""), nn.get("message", ""))
+    n.w.set(BS + "stop_needs_owner", "off")
+    n.run(2)
+    check("4 stop needs owner: dismissed when the flag clears", not n.w.notifications, str(n.w.notifications))
     # staging
     s = Env(text)
     s.w.set(f"sensor.{D}_tou_staging_auto_load", "Pending - staging not loaded since boot (attempt 3 of 10)")
@@ -1311,7 +1376,7 @@ def resync_notices(text: str) -> None:
     def alert_on(key):
         def f(e):
             w = e.w
-            if key in ("plan_lost", "holding", "monitor_blind"):
+            if key in ("plan_lost", "holding", "monitor_blind", "stop_needs_owner"):
                 w.set(BS + key, "on")
             elif key == "operator":
                 w.set(BS + "operator_needed", "on")
@@ -1356,12 +1421,12 @@ def resync_notices(text: str) -> None:
         d.w.notifications[nid(k)] = {"title": "old", "message": "old"}
     d.reload()
     d.run(30)
-    check("7 reload: nothing is dismissed before 60 s", len(d.w.notifications) == 9, str(list(d.w.notifications)))
+    check("7 reload: nothing is dismissed before 60 s", len(d.w.notifications) == len(ALERTS) == 10, str(list(d.w.notifications)))
     d.run(31)
     check("7 reload: every alert that reads off has its notice dismissed", not d.w.notifications, str(list(d.w.notifications)))
     # an unavailable alert is left as it is: its notice stays, and none is raised
     def gone(v):
-        for fl in ("plan_lost", "operator_needed", "holding", "import_above_ceiling", "monitor_blind"):
+        for fl in ("plan_lost", "operator_needed", "holding", "import_above_ceiling", "monitor_blind", "stop_needs_owner"):
             v.w.set(BS + fl, "unavailable")
         v.w.set(f"sensor.{D}_tou_staging_auto_load", "unavailable")
         v.w.set(BS + "active", "unavailable")
@@ -1918,8 +1983,10 @@ MUTANTS = [
     ("M11 nan allowed for 210", "{%- set c_ok = c210 >= 60 and c210 <= 400 -%}", "{%- set c_ok = not (c210 < 60 or c210 > 400) -%}"),
     ("M12 floor above ceiling allowed", "and ((fl | int) % 5) == 0 and fl <= ceil_a -%}", "and ((fl | int) % 5) == 0 -%}"),
     ("M13 staged limits ignored", "{%- set lo = [fl, smin] | max -%}", "{%- set lo = fl -%}"),
-    ("M14 manual fallback always", "{%- if ns.n == 1 -%}", "{%- if ns.n == 1 and mt <= 0 -%}"),
-    ("M15 grid slot not required", "and tc[i] == 'Grid' -%}", "-%}"),
+    # M14, M15 and M40 name a line that the automatic kernel (sensor.ecco_gentle_auto_inputs) repeats on purpose (it cannot read the plan inputs: they read the request, which is a loop;
+    # test_ecco_gentle_auto_controller.py pins that both derive the same window). The plan inputs come first in the file, so the marker "first" mutates that occurrence only.
+    ("M14 manual fallback always", "{%- if ns.n == 1 -%}", "{%- if ns.n == 1 and mt <= 0 -%}", "first"),
+    ("M15 grid slot not required", "and tc[i] == 'Grid' -%}", "-%}", "first"),
     ("M16 start does not check the arm", "{%- if not is_state('input_boolean.ecco_gentle_arm', 'on') -%}ARM_OFF", "{%- if false -%}ARM_OFF"),
     ("M17 start ignores the acknowledgement", "{%- elif not is_state('input_boolean.ecco_gentle_legacy_writer_ack', 'on') -%}", "{%- elif false -%}"),
     ("M18 heartbeat range open", "{%- elif not (hb_age >= 0 and hb_age <= 60) -%}", "{%- elif hb_age > 60 -%}"),
@@ -1953,7 +2020,7 @@ MUTANTS = [
     ("M36 arm never expires", "> 50400", "> 5040000"),
     ("M37 error not contained", "                continue_on_error: true\n                data:\n                  target_soc", "                data:\n                  target_soc"),
     ("M38 invalid inputs still sent", "value_template: \"{{ plan_ok and seq > 0 }}\"", "value_template: \"{{ seq > 0 }}\""),
-    ("M40 window end buffer ignored", "{%- set aim = end_ts - (bf * 60) -%}", "{%- set aim = end_ts -%}"),
+    ("M40 window end buffer ignored", "{%- set aim = end_ts - (bf * 60) -%}", "{%- set aim = end_ts -%}", "first"),
     # fixer round 1 (reviewer findings): staging clearing, the lease end through unavailable, the acceptance window, the unreadable-inputs refusal
     ("M41 staging alert ignores 6 of 6 (stuck on after the owner's Load All)", " and '; 6 of 6 slots in staging' not in states('sensor.ecco_clock_dongle_tou_staging_auto_load')", ""),
     ("M42 lease end only from on (misses unavailable -> off)", '        to: "off"\n        id: active_off', '        from: "on"\n        to: "off"\n        id: active_off'),
@@ -2021,6 +2088,16 @@ for _n, _flag in enumerate(["gentle_charge_active", "gentle_charge_snapshot_vali
     MUTANTS.append((f"M{48 + _n} sentinel quiet term {_flag} dropped", ("{%- set quiet = " if _n == 0 else "and ") + _t, ("{%- set quiet = true" if _n == 0 else "and true")))
 
 
+# Phase 2 fix D (G15): END raises the import, so the "import above the ceiling" notices must not advise it (the two copies differ in indentation: one mutant each)
+MUTANTS += [
+    ("M156 import notice: the per-alert text advises END again", "\n                    increases). Reduce the house load, or untick Grid on the inverter display. Do not press END while the import is high: ending the lease restores the\n                    normal charge current and raises the import. Nothing else",
+     "\n                    increases). Reduce the house load, or press END GENTLE CHARGE - RESTORE NOW; nothing else"),
+    ("M157 import notice: the resync copy advises END again", "\n                        increases). Reduce the house load, or untick Grid on the inverter display. Do not press END while the import is high: ending the lease restores the\n                        normal charge current and raises the import. Nothing else",
+     "\n                        increases). Reduce the house load, or press END GENTLE CHARGE - RESTORE NOW; nothing else"),
+    ("M158 import notice: the per-alert text drops the warning not to press END", "Do not press END while the import is high: ending the lease restores the\n                    normal charge current and raises the import. Nothing else",
+     "Nothing else"),
+    ("M159 comment: the header says a helper reset can change what protects the system", "So a restart or a\n# helper reset cannot change what protects the system;", "So a restart or a\n# helper reset can change what protects the system;"),
+]
 _NV_LINE = next((l for l in TEXT.splitlines() if "NORMAL_VALUE_MISMATCH|" in l), None)
 _PLAN_LINE = next((l for l in TEXT.splitlines() if "{%- elif f[0] != 'OK' or (f | length) != 9 -%}" in l), None)
 if _NV_LINE and _PLAN_LINE:
@@ -2112,19 +2189,37 @@ if _PRESS_HOLD_LINE and _PRESS_SKIP_LINE:
     MUTANTS.append(("M154 press-time re-read: Skip tonight is read before Hold battery / Prepare for power cut", _PRESS_HOLD_LINE + "\n" + _PRESS_SKIP_LINE, _PRESS_SKIP_LINE + "\n" + _PRESS_HOLD_LINE))
 
 
+# Review fix HA5-c: the tenth alert, Stop Needs Owner. The text of the notice is written twice (the per-alert branch and the resync copy): the "first" mutants change the branch only.
+_SNO = "binary_sensor.ecco_clock_dongle_gentle_charge_stop_needs_owner"
+MUTANTS += [
+    ("M156 stop needs owner: the sentinel reads the import-above-ceiling flag", "state: \"{{ is_state('" + _SNO + "', 'on') }}\"", "state: \"{{ is_state('binary_sensor.ecco_clock_dongle_gentle_charge_import_above_ceiling', 'on') }}\""),
+    ("M157 stop needs owner: the sentinel stays on or off while the flag is unavailable (the notice would be dismissed)", "availability: \"{{ states('" + _SNO + "') in ['on', 'off'] }}\"", "availability: \"{{ true }}\""),
+    ("M158 stop needs owner: the notice is never raised (the trigger id is wrong)", "to: \"on\", id: stop_needs_owner_on}", "to: \"on\", id: stop_needs_owner_never}"),
+    ("M159 stop needs owner: the notice is never dismissed (the trigger id is wrong)", "to: \"off\", id: stop_needs_owner_off}", "to: \"off\", id: stop_needs_owner_never_off}"),
+    ("M160 stop needs owner: the resync does not dismiss it", "                    - overdue\n                    - stop_needs_owner\n", "                    - overdue\n"),
+    ("M161 stop needs owner: the resync text differs from its per-alert text", "\n                      title: \"GENTLE: a stopped grid charge source needs you\"", "\n                      title: \"GENTLE: a stopped grid charge source needs you!\""),
+    ("M162 stop needs owner: the resync does not raise it", "                    entity_id: binary_sensor.ecco_gentle_alert_stop_needs_owner\n                    state: \"on\"", "                    entity_id: binary_sensor.ecco_gentle_alert_stop_needs_owner\n                    state: \"off\""),
+    ("M163 stop needs owner: the notice drops the warning about END", " Do not press END GENTLE CHARGE - RESTORE NOW while the house import is high.", "", "first"),
+    ("M164 stop needs owner: the notice no longer sends the owner to the Grid ticks", "Check the Grid ticks of the TOU slots on the inverter display. If the record", "Check the inverter display. If the record", "first"),
+    ("M165 stop needs owner: the notice drops the dongle's alert text", "                    {{ states('sensor.ecco_clock_dongle_gentle_charge_alert') }}. The dongle could not write, verify or read", "                    The dongle could not write, verify or read", "first"),
+]
+
+
 def mutants() -> None:
     caught = 0
     survivors = []
     problems = []
     only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else ""      # a dev filter: the mutants whose name starts with this
-    for name, old, new in MUTANTS:
+    for entry in MUTANTS:
+        name, old, new = entry[:3]
+        first = len(entry) > 3 and entry[3] == "first"        # the pattern is repeated once by the automatic kernel: mutate the first occurrence (the plan inputs) only
         if only and not name.startswith(only):
             continue
         n = TEXT.count(old)
-        if n != 1:
+        if n != (2 if first else 1):
             problems.append(f"FAIL mutant {name}: pattern occurs {n} times")
             continue
-        mtext = TEXT.replace(old, new)
+        mtext = TEXT.replace(old, new, 1) if first else TEXT.replace(old, new)
         try:
             fails = battery(mtext, mtext.encode(), with_static=True, stop_early=True)
         except Exception as exc:  # noqa: BLE001 - an error is a kill (the mutant broke the package)

@@ -8,9 +8,12 @@
 # as one 24-hour cycle in slot order (the same technique, its own pins): the installed text is render_cyclic(render_stage1(Stage 0)).
 # acs1x (2026-10-27): home-assistant/prototypes/acs-stage1/acs1x_transform.py then adds the midnight-crossing hold to that text (the
 # same technique, its own pins): the installed text is render_crossing(render_cyclic(render_stage1(Stage 0))).
+# tsr1 (2026-12-07): home-assistant/prototypes/acs-stage1/tsr1_transform.py then opens the target SOC range to 0..100 on that text (the
+# same technique, its own pins): the installed text is render_tsr1(render_crossing(render_cyclic(render_stage1(Stage 0)))).
 #
 # Scope: exactly one value of one slot per request, and nothing else is staged. The settings:
-#   target_soc     TOU slot N target SOC (inverter register 267+N, %), bound max(inverter shutdown SOC, ECCO reserve)..100
+#   target_soc     TOU slot N target SOC (inverter register 267+N, %), 0..100 in whole 1 % steps (tsr1: no lower bound from the
+#                  ECCO reserve or the inverter shutdown SOC; those and the battery's own protections are separate)
 #   power          slot N power (register 255+N, W): a multiple of 100, 500..8000. The firmware accepts 0..8000; below 500 W the live
 #                  slot would leave the saved fallback profile's domain and every further edit, an undo included, would be refused
 #   start_time     slot N start (register 249+N, HH:MM on the 5-minute grid). It is ALSO slot N-1's end, and slot 1's start is slot 6's
@@ -39,8 +42,8 @@
 #            old -> new) with a one-time review code (valid 10 minutes)
 #   CONFIRM  the exact phrase "SET SLOT <n> TARGET SOC <x> REVIEW <code>", "SET SLOT <n> POWER <w> W REVIEW <code>",
 #            "SET SLOT <n> START <HH:MM> REVIEW <code>" or "SET SLOT <n> CHARGE SOURCE <GRID|NONE> REVIEW <code>"
-#   APPLY    script.ecco_cfg_apply_tou_slot_setting - re-runs the gate; waits for a fresh configuration read; re-reads the shutdown SOC
-#            and the reserve; Loads; waits until the Manual Controls helper sync is at a fixed point; stages only the edited field;
+#   APPLY    script.ecco_cfg_apply_tou_slot_setting - re-runs the gate; waits for a fresh configuration read; Loads; waits until the
+#            Manual Controls helper sync is at a fixed point; stages only the edited field;
 #            proves staged == live for every other field; waits for a quiet gap of the dongle's Modbus poll cycle (acs0r1: 1.5 s after
 #            an observed telemetry poll completion, clear of the inverter clock read, at most 25 s after the fresh read); arms;
 #            re-checks; presses Apply ONCE
@@ -52,8 +55,9 @@
 # An Apply holds input_boolean.ecco_cfg_edit_in_flight from before its first press until its outcome is judged; a run that
 # stops while it is still on (a Home Assistant restart, a script reload) is caught by the watchdog automation below, which
 # locks and alerts at once and then disarms. Review and Acknowledge refuse while an Apply runs or is in flight.
-# The target SOC range is max(inverter shutdown SOC, ECCO minimum battery reserve) .. 100, read fresh before the Apply; the
-# reserve helper is only read, never changed.
+# The target SOC range is 0..100 in whole 1 % steps (tsr1): the slot's own target, separate from ECCO's battery reserve, the
+# inverter's shutdown SOC and the battery's own protections, which still apply and are neither read nor changed here (the
+# reserve helper is never written).
 
 input_text:
   ecco_cfg_edit_last_result:
@@ -109,7 +113,7 @@ script:
       - variables:
           n: "{{ slot | int(0) }}"
           want: >-
-            {% if setting == 'target_soc' %}{{ value | int(-1) }}{% elif setting == 'power' %}{{ (value | int(-1)) if (value | float(-1)) == (value | int(-1)) else -1 }}{% elif setting == 'start_time' %}{% set s = (value | string) %}{% set s = s[:5] if (s | length == 8 and s[5:] == ':00') else s %}{{ ((s[:2] | int(99)) * 100 + (s[3:] | int(99))) if (s | length == 5 and s[2] == ':' and s[:2].isdigit() and s[3:].isdigit() and (s[:2] | int(99)) <= 23 and (s[3:] | int(99)) <= 59 and (s[3:] | int(1)) % 5 == 0) else -1 }}{% elif setting == 'charge_source' %}{{ value | string }}{% else %}-1{% endif %}
+            {% if setting == 'target_soc' %}{{ (value | int(-1)) if (value is not boolean and (value | float(-1)) == (value | int(-1))) else -1 }}{% elif setting == 'power' %}{{ (value | int(-1)) if (value | float(-1)) == (value | int(-1)) else -1 }}{% elif setting == 'start_time' %}{% set s = (value | string) %}{% set s = s[:5] if (s | length == 8 and s[5:] == ':00') else s %}{{ ((s[:2] | int(99)) * 100 + (s[3:] | int(99))) if (s | length == 5 and s[2] == ':' and s[:2].isdigit() and s[3:].isdigit() and (s[:2] | int(99)) <= 23 and (s[3:] | int(99)) <= 59 and (s[3:] | int(1)) % 5 == 0) else -1 }}{% elif setting == 'charge_source' %}{{ value | string }}{% else %}-1{% endif %}
           reg: "{{ {'target_soc': 267, 'power': 255, 'start_time': 249, 'charge_source': 273}.get(setting, 0) + n }}"
           label: "{{ {'target_soc': 'target SOC', 'power': 'power', 'start_time': 'start time', 'charge_source': 'charge source'}.get(setting, 'setting') }}"
           wdisp: >-
@@ -201,9 +205,6 @@ script:
             {{ m.get(n, {}) }}
       - variables:
           refusal: >-
-            {% set shutdown = states('sensor.ecco_clock_dongle_ecco_battery_shutdown') | int(-1) %}
-            {% set reserve = states('input_number.ecco_minimum_reserve_soc') | int(-1) %}
-            {% set lo = [shutdown, reserve] | max %}
             {% set cur = ((states(e.live_soc) | int(-1) if setting == 'target_soc' else (states(e.live_pw) | float(-1) | int(-1) if setting == 'power' else ((states(e.live_t) | replace(':', '')) | int(-1) if setting == 'start_time' else states(e.live_src))))) if e else -1 %}
             {% set tz = [states('sensor.ecco_clock_dongle_ecco_timezone1_time'), states('sensor.ecco_clock_dongle_ecco_timezone2_time'), states('sensor.ecco_clock_dongle_ecco_timezone3_time'),
                 states('sensor.ecco_clock_dongle_ecco_timezone4_time'), states('sensor.ecco_clock_dongle_ecco_timezone5_time'), states('sensor.ecco_clock_dongle_ecco_timezone6_time')] %}
@@ -236,9 +237,7 @@ script:
             {% if not is_state('input_boolean.ecco_cfg_edit_review_required', 'off') %}an earlier edit's outcome needs manual review first
             {% elif not e %}invalid slot (1-6)
             {% elif setting not in ['target_soc', 'power', 'start_time', 'charge_source'] %}unknown setting (target_soc, power, start_time or charge_source)
-            {% elif setting == 'target_soc' and shutdown < 0 %}inverter shutdown SOC unavailable
-            {% elif setting == 'target_soc' and reserve < 0 %}ECCO minimum battery reserve unavailable
-            {% elif setting == 'target_soc' and (want < lo or want > 100) %}target SOC must be {{ lo }}-100 % (the greater of the inverter shutdown SOC {{ shutdown }} % and the ECCO reserve {{ reserve }} %)
+            {% elif setting == 'target_soc' and (want < 0 or want > 100) %}target SOC must be 0-100 % (whole numbers)
             {% elif setting == 'power' and (want < 500 or want > 8000 or want % 100 != 0) %}power must be a multiple of 100 W, 500 to 8000 W (below 500 W the slot leaves the saved fallback profile's domain and later edits, the undo included, are refused)
             {% elif setting == 'start_time' and (want < 0 or want >= 2400 or want % 100 >= 60 or want % 5 != 0) %}start time must be HH:MM on the 5-minute grid, 00:00-23:55
             {% elif setting == 'charge_source' and (want | string) not in ['Grid', 'None'] %}charge source must be exactly Grid or None (no generator is evidenced and the fallback domain is None or Grid)
@@ -303,8 +302,6 @@ script:
               before: "{{ (states(e.live_soc) | int(-1) if setting == 'target_soc' else (states(e.live_pw) | float(-1) | int(-1) if setting == 'power' else ((states(e.live_t) | replace(':', '')) | int(-1) if setting == 'start_time' else states(e.live_src)))) }}"
               bdisp: >-
                 {% if setting == 'target_soc' %}{{ before }} %{% elif setting == 'power' %}{{ before }} W{% elif setting == 'start_time' %}{{ '%02d:%02d' | format(before // 100, before % 100) }}{% else %}{{ before }}{% endif %}
-              lo: >-
-                {{ [states('sensor.ecco_clock_dongle_ecco_battery_shutdown') | int(-1), states('input_number.ecco_minimum_reserve_soc') | int(-1)] | max }}
           - action: input_text.set_value
             target:
               entity_id: input_text.ecco_cfg_edit_review
@@ -322,7 +319,7 @@ script:
               title: "ECCO: review TOU slot {{ n }} {{ label }} {{ bdisp }} -> {{ wdisp }}"
               message: >-
                 Change: register {{ reg }} (slot {{ n }} {{ label }}) {{ bdisp }} -> {{ wdisp }}.
-                {% if setting == 'target_soc' %}Allowed range {{ lo }}-100 % (inverter shutdown SOC and ECCO reserve, re-read before applying). The fallback profile will then differ (DRIFT) until you Review and Save it.
+                {% if setting == 'target_soc' %}Allowed range 0-100 %. This is the slot's own target; ECCO's battery reserve, the inverter's shutdown SOC and the battery's own protections are separate and still apply. The fallback profile will then differ (DRIFT) until you Review and Save it.
                 {% elif setting == 'power' %}Slot power is the per-slot battery charge/discharge power ceiling, 500-8000 W in steps of 100 W; its meaning depends on register 244 (load/export mode), and Dump to Grid and Free Power temporarily own it. The fallback profile will then differ (DRIFT) until you Review and Save it.
                 {% elif setting == 'start_time' %}Register {{ reg }} is also the end of slot {{ 6 if n == 1 else n - 1 }}, which now ends at {{ wdisp }} too (slot 1's start is slot 6's end). Slot {{ n }} will then run {{ wdisp }}-{{ states(e.live_t_next) }} and slot {{ 6 if n == 1 else n - 1 }} {{ states(e.live_t_prev) }}-{{ wdisp }} (the six starts stay one 24-hour cycle in slot order; slot 6 runs into slot 1). The fallback profile will show CONTEXT (slot times are context) until you Review and Save it. Slot {{ 6 if n == 1 else n - 1 }}'s Manual Controls staging keeps the old end until you Load it again.
                 {% else %}Only None and Grid can be set (no generator is evidenced); the mode bits and the reserved bits are kept. The fallback profile will then differ (DRIFT) until you Review and Save it.
@@ -451,9 +448,6 @@ script:
             {{ m.get(n, {}) }}
       - variables:
           refusal: >-
-            {% set shutdown = states('sensor.ecco_clock_dongle_ecco_battery_shutdown') | int(-1) %}
-            {% set reserve = states('input_number.ecco_minimum_reserve_soc') | int(-1) %}
-            {% set lo = [shutdown, reserve] | max %}
             {% set cur = ((states(e.live_soc) | int(-1) if setting == 'target_soc' else (states(e.live_pw) | float(-1) | int(-1) if setting == 'power' else ((states(e.live_t) | replace(':', '')) | int(-1) if setting == 'start_time' else states(e.live_src))))) if e else -1 %}
             {% set tz = [states('sensor.ecco_clock_dongle_ecco_timezone1_time'), states('sensor.ecco_clock_dongle_ecco_timezone2_time'), states('sensor.ecco_clock_dongle_ecco_timezone3_time'),
                 states('sensor.ecco_clock_dongle_ecco_timezone4_time'), states('sensor.ecco_clock_dongle_ecco_timezone5_time'), states('sensor.ecco_clock_dongle_ecco_timezone6_time')] %}
@@ -486,9 +480,7 @@ script:
             {% if not is_state('input_boolean.ecco_cfg_edit_review_required', 'off') %}an earlier edit's outcome needs manual review first
             {% elif not e %}invalid slot (1-6)
             {% elif setting not in ['target_soc', 'power', 'start_time', 'charge_source'] %}unknown setting (target_soc, power, start_time or charge_source)
-            {% elif setting == 'target_soc' and shutdown < 0 %}inverter shutdown SOC unavailable
-            {% elif setting == 'target_soc' and reserve < 0 %}ECCO minimum battery reserve unavailable
-            {% elif setting == 'target_soc' and (want < lo or want > 100) %}target SOC must be {{ lo }}-100 % (the greater of the inverter shutdown SOC {{ shutdown }} % and the ECCO reserve {{ reserve }} %)
+            {% elif setting == 'target_soc' and (want < 0 or want > 100) %}target SOC must be 0-100 % (whole numbers)
             {% elif setting == 'power' and (want < 500 or want > 8000 or want % 100 != 0) %}power must be a multiple of 100 W, 500 to 8000 W (below 500 W the slot leaves the saved fallback profile's domain and later edits, the undo included, are refused)
             {% elif setting == 'start_time' and (want < 0 or want >= 2400 or want % 100 >= 60 or want % 5 != 0) %}start time must be HH:MM on the 5-minute grid, 00:00-23:55
             {% elif setting == 'charge_source' and (want | string) not in ['Grid', 'None'] %}charge source must be exactly Grid or None (no generator is evidenced and the fallback domain is None or Grid)
@@ -630,9 +622,6 @@ script:
                    else 'the telemetry poll period could not be measured or is under 8 s, so no quiet Modbus window can be predicted'))) }}
               fresh_at: "{{ as_timestamp(now()) }}"
               refusal2: >-
-                {% set shutdown = states('sensor.ecco_clock_dongle_ecco_battery_shutdown') | int(-1) %}
-                {% set reserve = states('input_number.ecco_minimum_reserve_soc') | int(-1) %}
-                {% set lo = [shutdown, reserve] | max %}
                 {% set cur = ((states(e.live_soc) | int(-1) if setting == 'target_soc' else (states(e.live_pw) | float(-1) | int(-1) if setting == 'power' else ((states(e.live_t) | replace(':', '')) | int(-1) if setting == 'start_time' else states(e.live_src))))) if e else -1 %}
                 {% set tz = [states('sensor.ecco_clock_dongle_ecco_timezone1_time'), states('sensor.ecco_clock_dongle_ecco_timezone2_time'), states('sensor.ecco_clock_dongle_ecco_timezone3_time'),
                     states('sensor.ecco_clock_dongle_ecco_timezone4_time'), states('sensor.ecco_clock_dongle_ecco_timezone5_time'), states('sensor.ecco_clock_dongle_ecco_timezone6_time')] %}
@@ -665,9 +654,7 @@ script:
                 {% if not is_state('input_boolean.ecco_cfg_edit_review_required', 'off') %}an earlier edit's outcome needs manual review first
                 {% elif not e %}invalid slot (1-6)
                 {% elif setting not in ['target_soc', 'power', 'start_time', 'charge_source'] %}unknown setting (target_soc, power, start_time or charge_source)
-                {% elif setting == 'target_soc' and shutdown < 0 %}inverter shutdown SOC unavailable
-                {% elif setting == 'target_soc' and reserve < 0 %}ECCO minimum battery reserve unavailable
-                {% elif setting == 'target_soc' and (want < lo or want > 100) %}target SOC must be {{ lo }}-100 % (the greater of the inverter shutdown SOC {{ shutdown }} % and the ECCO reserve {{ reserve }} %)
+                {% elif setting == 'target_soc' and (want < 0 or want > 100) %}target SOC must be 0-100 % (whole numbers)
                 {% elif setting == 'power' and (want < 500 or want > 8000 or want % 100 != 0) %}power must be a multiple of 100 W, 500 to 8000 W (below 500 W the slot leaves the saved fallback profile's domain and later edits, the undo included, are refused)
                 {% elif setting == 'start_time' and (want < 0 or want >= 2400 or want % 100 >= 60 or want % 5 != 0) %}start time must be HH:MM on the 5-minute grid, 00:00-23:55
                 {% elif setting == 'charge_source' and (want | string) not in ['Grid', 'None'] %}charge source must be exactly Grid or None (no generator is evidenced and the fallback domain is None or Grid)
@@ -890,9 +877,6 @@ script:
                   - variables:
                       armed_by_us: true
                       refusal3: >-
-                        {% set shutdown = states('sensor.ecco_clock_dongle_ecco_battery_shutdown') | int(-1) %}
-                        {% set reserve = states('input_number.ecco_minimum_reserve_soc') | int(-1) %}
-                        {% set lo = [shutdown, reserve] | max %}
                         {% set cur = ((states(e.live_soc) | int(-1) if setting == 'target_soc' else (states(e.live_pw) | float(-1) | int(-1) if setting == 'power' else ((states(e.live_t) | replace(':', '')) | int(-1) if setting == 'start_time' else states(e.live_src))))) if e else -1 %}
                         {% set tz = [states('sensor.ecco_clock_dongle_ecco_timezone1_time'), states('sensor.ecco_clock_dongle_ecco_timezone2_time'), states('sensor.ecco_clock_dongle_ecco_timezone3_time'),
                             states('sensor.ecco_clock_dongle_ecco_timezone4_time'), states('sensor.ecco_clock_dongle_ecco_timezone5_time'), states('sensor.ecco_clock_dongle_ecco_timezone6_time')] %}
@@ -925,9 +909,7 @@ script:
                         {% if not is_state('input_boolean.ecco_cfg_edit_review_required', 'off') %}an earlier edit's outcome needs manual review first
                         {% elif not e %}invalid slot (1-6)
                         {% elif setting not in ['target_soc', 'power', 'start_time', 'charge_source'] %}unknown setting (target_soc, power, start_time or charge_source)
-                        {% elif setting == 'target_soc' and shutdown < 0 %}inverter shutdown SOC unavailable
-                        {% elif setting == 'target_soc' and reserve < 0 %}ECCO minimum battery reserve unavailable
-                        {% elif setting == 'target_soc' and (want < lo or want > 100) %}target SOC must be {{ lo }}-100 % (the greater of the inverter shutdown SOC {{ shutdown }} % and the ECCO reserve {{ reserve }} %)
+                        {% elif setting == 'target_soc' and (want < 0 or want > 100) %}target SOC must be 0-100 % (whole numbers)
                         {% elif setting == 'power' and (want < 500 or want > 8000 or want % 100 != 0) %}power must be a multiple of 100 W, 500 to 8000 W (below 500 W the slot leaves the saved fallback profile's domain and later edits, the undo included, are refused)
                         {% elif setting == 'start_time' and (want < 0 or want >= 2400 or want % 100 >= 60 or want % 5 != 0) %}start time must be HH:MM on the 5-minute grid, 00:00-23:55
                         {% elif setting == 'charge_source' and (want | string) not in ['Grid', 'None'] %}charge source must be exactly Grid or None (no generator is evidenced and the fallback domain is None or Grid)

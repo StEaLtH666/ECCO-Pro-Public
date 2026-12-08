@@ -64,9 +64,10 @@ Assistant, not live-proven**. It replaces the read-only TOU table in section 7 o
    `YYYY-MM-DD HH:MM:SS` Europe/London wall time; the card parses it explicitly as Europe/London (so it reads the same in every
    browser zone and across GMT/BST), cross-checks it with the entity's own UTC `last_changed` (the larger age counts) and fails
    closed on an unparsable, impossible or future text ("Configuration read time unreadable", every pen off).
-2. **Edit and Review.** Bounded inputs (power 500-8000 W in 100 W steps; target SOC from the greater of the inverter shutdown SOC
-   and the ECCO reserve to 100 %; None / Grid). An effect line names the register, the change and every value rewritten
-   unchanged. **Review** sends one `script.turn_on`; the card then waits for the editor's result text.
+2. **Edit and Review.** Bounded inputs (power 500-8000 W in 100 W steps; target SOC 0-100 % in whole 1 % steps on every slot, 5 %
+   being a default and never a minimum; None / Grid). The target SOC is the slot's own setting: ECCO's battery reserve, the inverter's
+   shutdown SOC and the battery's own protections are separate, still apply where they always did, and are not read by this card. An
+   effect line names the register, the change and every value rewritten unchanged. **Review** sends one `script.turn_on`; the card then waits for the editor's result text.
 3. **Confirm and Apply.** The confirm panel shows the plan from the live record, its one-time code and the expiry countdown, and
    the exact phrase to type (`SET SLOT n TARGET SOC x REVIEW cccc`, `SET SLOT n POWER w W REVIEW cccc`, `SET SLOT n CHARGE
    SOURCE GRID|NONE REVIEW cccc`). The input is never pre-filled. **Apply** sends one `script.turn_on` with the typed phrase.
@@ -87,8 +88,7 @@ max_age_configuration_s: 300          # optional, 5-86400: display only ("live" 
 ```
 
 Unknown options are refused. Dongle entity ids are built at run time as `<domain>.<entity_prefix>_<object id>`; the editor's
-helper ids (`input_text.ecco_cfg_*`, `input_boolean.ecco_cfg_*`, `script.ecco_cfg_*`) and `input_number.ecco_minimum_reserve_soc`
-are fixed. `tools/ecco_site_render.py` renders the quoted slug in the example and the bundle for your site.
+helper ids (`input_text.ecco_cfg_*`, `input_boolean.ecco_cfg_*`, `script.ecco_cfg_*`) are fixed. `tools/ecco_site_render.py` renders the quoted slug in the example and the bundle for your site.
 
 ## Install (each step is the owner's, in order; nothing here deploys anything)
 

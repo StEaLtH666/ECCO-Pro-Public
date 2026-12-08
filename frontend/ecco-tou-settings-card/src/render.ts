@@ -12,6 +12,8 @@ import {
   POWER_STEP_W,
   SETTING_LABEL,
   SETTING_REGISTER_BASE,
+  SOC_MAX,
+  SOC_MIN,
   START_TIME_LOCKED_TEXT,
   displayValue,
   formatAge,
@@ -216,7 +218,7 @@ function renderEditor(input: PanelInput, d: Draft): string {
       .join("");
   } else {
     const step = d.setting === "power" ? POWER_STEP_W : 1;
-    const range = d.setting === "power" ? `${POWER_MIN_W}-${POWER_MAX_W} W, steps of ${POWER_STEP_W} W` : `${input.ctx.socFloor ?? "?"}-100 %`;
+    const range = d.setting === "power" ? `${POWER_MIN_W}-${POWER_MAX_W} W, steps of ${POWER_STEP_W} W` : `${SOC_MIN}-${SOC_MAX} %`;
     control = `<button type="button" class="btn" data-action="step" data-delta="-${step}" aria-label="decrease">&minus;</button><input class="in num" type="text" inputmode="numeric" data-action="value" value="${esc(d.value)}" aria-label="New ${esc(SETTING_LABEL[d.setting])}" maxlength="6"><button type="button" class="btn" data-action="step" data-delta="${step}" aria-label="increase">+</button><span class="small">${esc(range)}</span>`;
   }
   return `<div class="panel editor">

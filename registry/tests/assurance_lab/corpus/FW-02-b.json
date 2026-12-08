@@ -132,17 +132,17 @@
   "smallest_safe_repair_scope": "START Phase B fail-closed RAM mirror (F-FW01-1); the ownership classifier stays unchanged",
   "source_anchors": [
     {
-      "line_at_record": 14925,
+      "line_at_record": 15091,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "return id(manual_config_write_enable).state &&\n                     id(manual_slot2_staging_loaded) &&"
     },
     {
-      "line_at_record": 19340,
+      "line_at_record": 19534,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "bool marker_committed = data_committed && ecco_durable::commit_record(\n                        ecco_durable::key_for(ecco_durable::DUMP_TO_GRID_VALID_TAG), marker);"
     },
     {
-      "line_at_record": 20652,
+      "line_at_record": 20846,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "bool ecco_value = live == id(dump_target_power) || live == id(dump_evidence_pending_ceiling) || live == floor_v;"
     },
@@ -154,7 +154,7 @@
   ],
   "source_digests": {
     "docs/dev/dump-to-grid-safety-fcp2.md": "f0cbec59ec596605574c46ccf275d63103c4808de76f8fe13441aa2016cc2bc8",
-    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "e31735fa3c8170e80cdf0752c5dbe0908f725912466309ab8a17d582806b6f2c",
+    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "7801cc27ad68cd294256aac5eeaa4b047b0fd875b11f0bad4b3228ec3f01d662",
     "firmware/include/ecco_durable_snapshot.h": "d57cd3b5b951b97e45872be4485c63beec58f604db08ef33fb660b8251e871af",
     "registry/fallback_durable.py": "94d3979c63940b072455492c4f6a9c40613fbe0666d98818a3e1748124914e5d",
     "registry/fallback_profile.py": "0c139987fc0dc5742be430a89632bb6363936f4ba8b6d09913a585802dd97c64",
