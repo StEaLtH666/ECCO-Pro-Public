@@ -154,6 +154,7 @@ import _wpc1_scope as _wpc1  # noqa: E402
 import _wpc2_scope as _wpc2  # noqa: E402
 import _sdp1_scope as _sdp1  # noqa: E402
 import _int1_scope as _int1  # noqa: E402
+import _int2_scope as _int2  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _sgt1_scope as _sgt1  # noqa: E402
@@ -2001,7 +2002,24 @@ R1FW1 = Entry(
          "three API actions, two pump-driven scripts, one 1 s tick; D4c: the renamed and safe END, no re-tick, the gate at the Gentle raise sites, the START inhibits in the Gentle START, terminate-in-place for "
          "Gentle; D4j: the Profile V2 sidecar of the V1 Review and Save flow (script r1_profile_v2_sync, tag ecco_fallback_profile_v2, the live compare); the Free Power and Dump paths and the reboot policy are NOT YET wired; ZERO registry data or Intelligence change here",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1)
+# int2 (the coordinator's integration entry, part B of the v1 release candidate; _int2_scope.py): made after r1fw1 (the firmware work package merged last), so its parent is r1fw1. FROZEN edits: the
+# two registry suites whose exact lists the merge made stale (FW-043 as a firmware entity Home Assistant reads: test_fallback_ha_contract.py check [4]; the schedule gate as a declared third writer of
+# the two schedule result helpers: test_failback_shadow_evaluator.py Z11 clause (vii)); nothing is weakened (new checks and controls added). ADDED: the scope module. Measured, not declared: no
+# delta, no op path; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, nothing is installed.
+INT2 = Entry(
+    id="int2", pr="INT2", commit="unmerged",
+    added_files=_int2.ADDED_FILES,
+    frozen_reverts=dict(_int2.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of each frozen file after int2; as of pub0 each is its pub0 state (manifest result / enrolled hash)
+        _int2.FHC_REL: "e66772a16bc7fd5d3e8d5812ba1af5e66caa94e2ec996b490d07712033e0125d",
+        _int2.FBS_REL: "44afe7902d606237b98235e9d766a446cf6a0ecd89d88842c5bec6a9646373ff",
+    },
+    # _pex.fingerprint(INT2): hashes its parent r1fw1's fingerprint and every declaration above
+    fingerprint="fa26762e5d21f6e9836d91764642ee148acc518f761234acfc020d5d779943c6",
+    note="the integration entry of part B: the merge of the firmware work package; two frozen registry suites gain the exact declarations the merge needs (FW-043 as a firmware entity that Home "
+         "Assistant reads; the schedule gate as the third declared writer of the schedule result helpers); ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

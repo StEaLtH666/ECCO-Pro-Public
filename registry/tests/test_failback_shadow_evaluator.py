@@ -959,8 +959,9 @@ def fbc_raw_negative_controls() -> list[tuple[str, list[str]]]:
 #   (v)    no card code builds or mutates a `last_result`: its only literal values are the two schedule helpers (stub defaults);
 #   (vi)   every committed dashboard's Energy Actions card configures `last_result` only as those two helpers and names no shadow
 #          entity or HA shadow decoder;
-#   (vii)  the only Home Assistant files that name the two helpers are the two schedule packages (their only writers) and the
-#          dashboards, and the schedule packages name no shadow entity or decoder - so no shipped automation can route a shadow
+#   (vii)  the only Home Assistant files that name the two helpers are the two schedule packages and the DECLARED third writer (wpc2: the
+#          schedule gate, which writes the `BLOCKED - ...` refusal text when it disarms a schedule and nothing else) - their only writers -
+#          and the dashboards, and the writers name no shadow entity or decoder - so no shipped automation can route a shadow
 #          string into the helpers; the one other file allowed to name them is a DECLARED READ-ONLY READER (bpd1: the start bypass
 #          detector reads a helper's state inside Jinja templates to see whether ECCO's own run recorded a start): reader_problems()
 #          requires every occurrence of a helper id to be a states('<id>') / states.<id> read, no helper name to be partial or
@@ -969,6 +970,9 @@ def fbc_raw_negative_controls() -> list[tuple[str, list[str]]]:
 # ===========================================================================
 SCHEDULE_RESULT_HELPERS = ("input_text.ecco_free_power_schedule_last_result", "input_text.ecco_dump_to_grid_schedule_last_result")
 SCHEDULE_PACKAGES = ("home-assistant/packages/ecco_free_power_schedule.yaml", "home-assistant/packages/ecco_dump_to_grid_schedule.yaml")
+# DECLARED THIRD WRITER of the two result helpers (integration part B, entry int2; WP5 wpc2): the schedule gate writes the `BLOCKED - ...` refusal text of a schedule it disarms, and
+# nothing else. It gets the same shadow-token test as the two schedule packages; a stale declaration (the file no longer names a helper) is a failure.
+SCHEDULE_GATE_WRITERS = ("home-assistant/packages/ecco_schedule_gate.yaml",)
 # DECLARED READ-ONLY READERS of the two result helpers (any other file that names a helper and is not a schedule package or a dashboard is an
 # undeclared writer / reader). bpd1: the start bypass detector. Declare a reader here only with reader_problems() clean and its own suite.
 SCHEDULE_RESULT_READERS = ("home-assistant/packages/ecco_start_bypass_detector.yaml",)
@@ -1134,7 +1138,7 @@ def z11_card_scope(card: dict[str, str], ha: dict[str, str]) -> list[str]:
     for rel, text in ha.items():
         if not any(hid in text for hid in SCHEDULE_RESULT_HELPERS):
             continue
-        if rel in SCHEDULE_PACKAGES:
+        if rel in SCHEDULE_PACKAGES or rel in SCHEDULE_GATE_WRITERS:
             low = text.lower()
             hit = [t for t in SHADOW_TOKENS if t in low]
             if hit:
@@ -1145,6 +1149,9 @@ def z11_card_scope(card: dict[str, str], ha: dict[str, str]) -> list[str]:
             bad.append(f"(vii) {rel} names a schedule result helper: an undeclared writer / reader")
     if not all(p in ha for p in SCHEDULE_PACKAGES):
         bad.append("(vii) a schedule package is missing from the scan")
+    for wr in SCHEDULE_GATE_WRITERS:
+        if wr in ha and not any(hid in ha[wr] for hid in SCHEDULE_RESULT_HELPERS):
+            bad.append(f"(vii) {wr} is declared a writer of the schedule result helpers but names none: remove the stale declaration")
     for rdr in SCHEDULE_RESULT_READERS:
         if rdr in ha and not any(hid in ha[rdr] for hid in SCHEDULE_RESULT_HELPERS):
             bad.append(f"(vii) {rdr} is declared a reader of the schedule result helpers but names none: remove the stale declaration")
@@ -1184,6 +1191,13 @@ def z11_negative_controls() -> list[tuple[str, list[str]]]:
     run("an undeclared package writes a schedule result helper",
         h=dict(ha, **{"home-assistant/packages/zz_probe.yaml": "script:\n  zz:\n    sequence:\n      - action: input_text.set_value\n"
                                                               "        target:\n          entity_id: " + SCHEDULE_RESULT_HELPERS[0] + "\n"}))
+    gate = SCHEDULE_GATE_WRITERS[0]
+    run("the schedule gate (a declared writer of the result helpers) names the HA shadow decoder",
+        h=dict(ha, **{gate: ha[gate] + "\n# value: \"{{ states('sensor.ecco_shadow_check') }}\"\n"}))
+    run("the schedule gate names the Failback Shadow Verdict entity",
+        h=dict(ha, **{gate: ha[gate] + "\n# value: \"{{ states('" + shadow + "') }}\"\n"}))
+    run("the schedule gate is declared a writer of the result helpers but names none",
+        h=dict(ha, **{gate: "script: {}\n"}))
     rdr = SCHEDULE_RESULT_READERS[0]
     run("an undeclared package only READS a schedule result helper (not a declared reader)",
         h=dict(ha, **{"home-assistant/packages/zz_probe_reader.yaml": READER_CLEAN}))
@@ -1271,13 +1285,16 @@ def section_static() -> None:
     z11 = z11_card_scope(card_sources(), ha_texts())
     check("Z11: the only card regex a Verdict name matches is schedule.ts /^BLOCKED/i in isScheduleBlocked(); its only callers are the two "
           "schedule LATER panels with lastResult = this._entityState(schedule.last_result); every configured last_result (card defaults "
-          "and every committed dashboard) is one of the two schedule result helpers; their only writers are the two schedule packages "
-          "(the one other file naming them is a declared read-only reader: states() reads only, no shadow token); "
+          "and every committed dashboard) is one of the two schedule result helpers; their only writers are the two schedule packages and the "
+          "schedule gate (a declared writer of the refusal text, no shadow token; the one other file naming them is a declared read-only reader: states() reads only, no shadow token); "
           "no card source, card config or writer names a Failback Shadow entity or the HA shadow decoder", not z11, "; ".join(z11[:4]))
     for what, found in z11_negative_controls():
         check(f"Z11 negative control caught: {what}", bool(found), "NOT DETECTED")
     check("Z11 positive control: a declared reader that only reads the helpers (states() forms) is accepted",
           not z11_card_scope(card_sources(), dict(ha_texts(), **{SCHEDULE_RESULT_READERS[0]: READER_CLEAN})))
+    check("Z11 positive control: the declared third writer (the schedule gate) writing a plain `BLOCKED - ...` refusal text into a result helper is accepted",
+          not z11_card_scope(card_sources(), dict(ha_texts(), **{SCHEDULE_GATE_WRITERS[0]: "script:\n  zz:\n    sequence:\n      - action: input_text.set_value\n        target:\n"
+                                                                                         "          entity_id: " + SCHEDULE_RESULT_HELPERS[0] + "\n        data:\n          value: BLOCKED - probe\n"})))
     outside = [l for l in LIVE_TEXT.splitlines() if "ecco_failback_shadow::" in l]
     inside = [l for l in yaml.dump(ivs[0]["then"]).splitlines() if "ecco_failback_shadow::" in l]
     check("ecco_failback_shadow:: is referenced only by lines of the FB-C tick lambda (every such YAML line sits inside the interval)",
