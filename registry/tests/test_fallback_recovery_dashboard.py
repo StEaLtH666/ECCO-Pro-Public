@@ -1424,7 +1424,11 @@ def main() -> int:
     ha_root = ROOT / "home-assistant"
     holders = {q.relative_to(ROOT).as_posix(): read(q) for q in sorted(ha_root.rglob("*")) if q.is_file() and q.suffix in (".yaml", ".yml", ".json", ".jinja", ".md", ".txt", ".j2")}
     dash_rel = "home-assistant/dashboards/ecco_pro.yaml"
-    check("home-assistant/ files were read", len(holders) > 5 and dash_rel in holders, str(len(holders)))
+    # R1 integration (WP7 CCR-3): the two GENERATED dashboards (home-assistant/dashboards/build_product_dashboards.py) carry the legacy Overview's cards byte for byte,
+    # so they hold the same reserved tokens as ecco_pro.yaml; they are declared here as exact holders (never a pattern) and the chain entry int1 declares them as banned_files.
+    GEEK_DASH_REL = "home-assistant/dashboards/ecco_geek.yaml"
+    PROD_DASH_REL = "home-assistant/dashboards/ecco_production.yaml"
+    check("home-assistant/ files were read", len(holders) > 5 and dash_rel in holders and GEEK_DASH_REL in holders and PROD_DASH_REL in holders, str(len(holders)))
     # FB-B3: exact, counted allowlists. HA reads the arm state (status package: the save-available gates) and a human may toggle it from the
     # dashboard; nothing under home-assistant/ may turn, toggle or script it, and ONLY the operator actions package may call the device action.
     STATUS_PKG = "home-assistant/packages/ecco_fallback_status.yaml"
@@ -1432,12 +1436,16 @@ def main() -> int:
     HEALTH_PKG = "home-assistant/packages/ecco_system_health.yaml"
     HB_PKG = "home-assistant/packages/ecco_supervision_heartbeat.yaml"
     arm_files = {rel: text.count("fallback_profile_arm") for rel, text in holders.items() if "fallback_profile_arm" in text}
-    check("only the dashboard (3: the card config value, the Safety read, the Safety entities row) and the status package (3: reads) name the arm switch",
-          arm_files == {dash_rel: 3, STATUS_PKG: 3}, str(arm_files))
+    check("only the dashboard (3: the card config value, the Safety read, the Safety entities row), its generated Geek copy (the same 3, R1 integration, WP7 CCR-3) and "
+          "the status package (3: reads) name the arm switch; the generated Production dashboard names it not at all",
+          arm_files == {dash_rel: 3, GEEK_DASH_REL: 3, STATUS_PKG: 3}, str(arm_files))
     arm_ctx = [m.group(0) for m in re.finditer(r"[^\n]*fallback_profile_arm[^\n]*", holders[dash_rel])]
     check("the dashboard's three arm references are exactly: the card's entities.arm value, an is_state read, and one entities-card row (no action key on them)",
           len(arm_ctx) == 3 and sum(1 for c in arm_ctx if c.strip().startswith("arm: switch.")) == 1
           and sum(1 for c in arm_ctx if "is_state(" in c) == 1 and sum(1 for c in arm_ctx if c.strip().startswith("- entity: switch.")) == 1, str(arm_ctx))
+    arm_ctx_geek = [m.group(0) for m in re.finditer(r"[^\n]*fallback_profile_arm[^\n]*", holders[GEEK_DASH_REL])]
+    check("R1 integration (WP7 CCR-3): the Geek dashboard's three arm references are the legacy dashboard's three lines, line for line (no action key on them)",
+          arm_ctx_geek == arm_ctx, str(arm_ctx_geek))
     status_arm = [m.group(0).strip() for m in re.finditer(r"[^\n]*fallback_profile_arm[^\n]*", holders[STATUS_PKG])]
     check("the status package only READS the arm state (every reference is inside states('switch....') == 'on')",
           len(status_arm) == 3 and all("states('switch." in c and "== 'on'" in c for c in status_arm), str(status_arm))
@@ -1471,14 +1479,19 @@ def main() -> int:
           and BANNED.search(acs0_view(HB_PKG, "binary_sensor.ecco_fallback_save_available")),
           str(sorted(set(ACS0_IDS_RE.findall(holders[ACS0_PKG])))))
     banned_holders = sorted(rel for rel, text in holders.items() if BANNED.search(acs0_view(rel, text)))
-    check("FB-B3: the reserved entity-id tokens live only in the five declared HA files (dashboard, status / actions / system-health packages)",
-          banned_holders == sorted([dash_rel, STATUS_PKG, ACTIONS_PKG, HEALTH_PKG]), str(banned_holders))
+    check("FB-B3: the reserved entity-id tokens live only in the declared HA files (the dashboard and, R1 integration, its two generated copies Geek and Production; "
+          "the status / actions / system-health packages)",
+          banned_holders == sorted([dash_rel, GEEK_DASH_REL, PROD_DASH_REL, STATUS_PKG, ACTIONS_PKG, HEALTH_PKG]), str(banned_holders))
     packages_calling_esphome = sorted(rel for rel, text in holders.items() if rel.startswith("home-assistant/packages/") and re.search(r"\besphome\.", text))
     GENTLE_PKG = "home-assistant/packages/ecco_gentle_charge.yaml"   # gha1: the Gentle charge package's ONE esphome call is the plan action; it carries no fallback logic
-    check("FB-B3: exactly three packages call an esphome action: the supervision heartbeat (unchanged), the operator actions package and (gha1) the Gentle charge package, "
-          "which carries no fallback token",
-          packages_calling_esphome == sorted([HB_PKG, ACTIONS_PKG, GENTLE_PKG])
-          and not re.search(r"fallback_profile|ecco_fallback|failback_shadow", holders[GENTLE_PKG], re.I), str(packages_calling_esphome))
+    INHIBIT_PKG = "home-assistant/packages/ecco_start_inhibit_sync.yaml"   # R1 integration (WP5, contract SV-003 / OP-14, safety-critical choice SC-7): its ONLY esphome call is the restrictive set_start_inhibit
+    check("FB-B3: exactly four packages call an esphome action: the supervision heartbeat (unchanged), the operator actions package, (gha1) the Gentle charge package and "
+          "(R1 integration, SC-7) the start-inhibit sync, none of the last two carrying a fallback token",
+          packages_calling_esphome == sorted([HB_PKG, ACTIONS_PKG, GENTLE_PKG, INHIBIT_PKG])
+          and not re.search(r"fallback_profile|ecco_fallback|failback_shadow", holders[GENTLE_PKG], re.I)
+          and not re.search(r"fallback_profile|ecco_fallback|failback_shadow", holders[INHIBIT_PKG], re.I), str(packages_calling_esphome))
+    check("R1 integration (SC-7): the start-inhibit sync names exactly one esphome action, esphome.ecco_clock_dongle_set_start_inhibit (no END, Force, Accept, recovery or plan call)",
+          set(re.findall(r"esphome\.[a-z0-9_]+", holders[INHIBIT_PKG])) == {"esphome.ecco_clock_dongle_set_start_inhibit"}, str(set(re.findall(r"esphome\.[a-z0-9_]+", holders[INHIBIT_PKG]))))
     hb_private = _pub0.private_view(HB_PKG, holders[HB_PKG])   # PUB0: the pin is the private package's
     check("FB-B3: the supervision heartbeat package is byte-identical to main and carries no fallback logic",
           ha3.sha(hb_private) == HEARTBEAT_PKG_SHA256 and not re.search(r"fallback_profile|ecco_fallback|failback_shadow|fallback_profile_execute", holders[HB_PKG], re.I), ha3.sha(hb_private))
