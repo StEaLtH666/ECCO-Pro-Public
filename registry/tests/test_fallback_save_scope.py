@@ -1157,8 +1157,10 @@ def main() -> int:
           # editor's package, dongle model and suite, which read six reserved ids), nothing else
           and set(CH.entry("acs0").banned_files) == {"home-assistant/packages/ecco_tou_target_soc_edit.yaml", "home-assistant/tests/_manual_tou_sim.py",
                                                      "home-assistant/tests/test_ecco_tou_target_soc_edit.py"}
+          # int1 (R1 integration, WP7 CCR-3): its entry declares exactly the two generated dashboards (Geek, Production), nothing else
+          and set(CH.entry("int1").banned_files) == {"home-assistant/dashboards/ecco_geek.yaml", "home-assistant/dashboards/ecco_production.yaml"}
           and set(leaks) == set(CH.entry("fbb1").banned_files) | set(CH.entry("fbb3").banned_files) | set(CH.entry("fbc3").banned_files)
-          | set(CH.entry("acs0").banned_files), str(leaks))
+          | set(CH.entry("acs0").banned_files) | set(CH.entry("int1").banned_files), str(leaks))
     scan_dirs = ("firmware", "registry", "tools", "home-assistant", "frontend", "deployment", "health", "influxdb", ".github")
     suffixes = {".h", ".hpp", ".c", ".cpp", ".yaml", ".yml", ".py", ".ts", ".js", ".json", ".ps1", ".psm1", ".sh", ".jinja"}
     fb_a_tests = {"registry/tests/test_fallback_profile_schema.py", "registry/tests/test_fallback_profile_host_compile.py"}

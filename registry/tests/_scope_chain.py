@@ -153,6 +153,7 @@ import _rpn1_scope as _rpn1  # noqa: E402
 import _wpc1_scope as _wpc1  # noqa: E402
 import _wpc2_scope as _wpc2  # noqa: E402
 import _sdp1_scope as _sdp1  # noqa: E402
+import _int1_scope as _int1  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _sgt1_scope as _sgt1  # noqa: E402
@@ -1943,7 +1944,32 @@ SDP1 = Entry(
          "SmartDeye inventory tool for Home Assistant exports and the InfluxDB include plan (v1.4 is v1.3 minus the six legacy helper includes; v1.3 stays the rollback); ZERO firmware, registry data, "
          "Intelligence or ecco_core change, ZERO Modbus operation, no service call",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1)
+# int1 (the coordinator's integration entry, part A of the v1 release candidate; _int1_scope.py): made after sdp1 (the last work-package entry merged), so its parent is sdp1. CHAIN-PINNED edit: the
+# deployment manifest (the WP6 intent package stanza, the three WP7 card resources and the two WP7 generated dashboards: contract change requests WP6 section 4 and WP7 CCR-2). BANNED_FILES: the
+# two GENERATED dashboards (home-assistant/dashboards/ecco_geek.yaml, ecco_production.yaml), which reuse the legacy Overview's cards byte for byte and so spell the same reserved fall-back ids as ecco_pro.yaml
+# (WP7 CCR-3). FROZEN edits: the four registry suites whose exact allow-lists carry those holders, the esphome callers and the two Gentle recovery button ids (WP7 CCR-1, CCR-3; WP5 SV-003). ADDED: the scope module. Measured, not declared: no delta, no op path; ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation; nothing
+# is installed. When another entry merges before it (WP1's, in part B) its fingerprint and manifest checkpoint are sealed again (the tool reseal2.py of the integration notes).
+INT1 = Entry(
+    id="int1", pr="INT1", commit="unmerged",
+    reverts=dict(_int1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after int1
+        HA_MANIFEST: "3a84ddf66d549fa0fb822576aed1e8b469fff465bb6ff0ec0844f3a1291defc6",
+    },
+    banned_files=_int1.BANNED_FILES,
+    added_files=_int1.ADDED_FILES,
+    frozen_reverts=dict(_int1.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of each frozen file after int1; as of pub0 each is its pub0 state (manifest result / enrolled hash)
+        _int1.FPRE_REL: "ef199ab0796e7e7b082e158ff2c5b47b4cf410a11da35f73243976c5ca7d72f3",
+        _int1.FRD_REL: "067415f4e8d54ba17a21285c705418616d3566d5d5c48b519427e9f557e69252",
+        _int1.FPS_REL: "632ecff01099b3133c5fd950d26db1b8b394d53a191b9367e0e8f9a204cb9443",
+        _int1.FSS_REL: "6d3ff19ba0e17282f6dd3a3e0dd69f282f0d3761b780df6c00da69d859faa063",
+    },
+    # _pex.fingerprint(INT1): hashes its parent sdp1's fingerprint and every declaration above
+    fingerprint="fdf643de51f735ccbb4d118a1c7d9b48670d691cdf5bafda5ece4ef14411fbbc",
+    note="the integration entry of part A: the deployment manifest stanzas of the Intent package, the status strip, Power Flow chart and Recovery panel cards and the Production and Geek dashboards, "
+         "and the two generated dashboards declared as holders of the reserved fall-back words; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

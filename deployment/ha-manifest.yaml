@@ -338,6 +338,16 @@ home_assistant_packages:
     method: ssh_file_copy
     restart_required: false
 
+  # Intent layer - int1 (WP6, contract ids HA-120 to HA-124; READ-ONLY; NOT installed, NOT LIVE-PROVEN). Five display and advice template sensors that hand
+  # Intelligence's tonight target, latest finish, status, Dump window and PV dampening factor to the control side (the Gentle nightly scheduler reads the target and
+  # falls back to the configured target when they are unavailable or STALE). Template sensors only: no helper, script, automation, service call or write of any kind,
+  # and no dongle entity is read. Install = copy the file and reload Template entities; no restart. The v1 Intelligence integration (custom_components/ecco_intelligence,
+  # the 61-file kit with the scoring block of the diagnostics download) installs by its own kit route, as the SHADOW, Ghost and power-balance kits did, and is not listed here.
+  - source: home-assistant/packages/ecco_intent.yaml
+    destination: /config/packages/ecco_intent.yaml
+    method: ssh_file_copy
+    restart_required: false
+
 
 dashboard:
   source: home-assistant/dashboards/ecco_pro.yaml
@@ -353,6 +363,23 @@ intelligence_dashboard:
   source: home-assistant/dashboards/ecco_intelligence.yaml
   destination: /config/ecco/dashboards/ecco_intelligence.yaml
   method: ssh_file_copy
+  restart_required: false
+  activation_required: true
+
+# Production and Geek dashboards - int1 (WP7; NOT installed, NOT LIVE-PROVEN). Both are GENERATED from ecco_pro.yaml by home-assistant/dashboards/build_product_dashboards.py
+# (run it with --write after any change to ecco_pro.yaml), so every existing card is reused byte for byte; ecco_pro.yaml itself is not edited. Production is the everyday
+# view (Overview, Intelligence, Settings and Scheduling, System Health); Geek is registered with "Require admin". Each destination needs its own host dashboard-guard policy
+# entry (tools/ecco_dashboard_guard.py make-policy) and the three new card resources registered first; neither dashboard replaces the live one.
+production_dashboard:
+  source: home-assistant/dashboards/ecco_production.yaml
+  destination: /config/ecco/dashboards/ecco_production.yaml
+  method: ssh_file_copy_staged
+  restart_required: false
+  activation_required: true
+geek_dashboard:
+  source: home-assistant/dashboards/ecco_geek.yaml
+  destination: /config/ecco/dashboards/ecco_geek.yaml
+  method: ssh_file_copy_staged
   restart_required: false
   activation_required: true
 
@@ -403,6 +430,33 @@ frontend_assets:
     restart_required: false
     resource_registration: manual
     resource_url: /local/ecco/ecco-intelligence-card.js
+  # Status strip card - int1 (WP7; NOT installed, NOT LIVE-PROVEN): one plain-language state, tonight's plan, the recovery banner while the latch is on and, only while a
+  # lease, an owed stop, the dead-man or the latch is on, the one F4 stop control. A single dependency-free ES module (no dist build step). Copying the file and
+  # registering the resource stay deliberate manual steps.
+  - source: frontend/ecco-status-strip-card/ecco-status-strip-card.js
+    destination: /config/www/ecco/ecco-status-strip-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-status-strip-card.js
+  # Power Flow chart card - int1 (WP7; NOT installed, NOT LIVE-PROVEN; read-only): ONE chart definition with six periods (Today, Yesterday, This week, This month, This year,
+  # Last year), previous / next navigation, recorder history for the day views and long-term statistics of the energy counters for the long periods. Replaces the three
+  # ApexCharts copies in the new dashboards. A single dependency-free ES module (no dist build step). Resource registration stays a manual step.
+  - source: frontend/ecco-power-flow-chart-card/ecco-power-flow-chart-card.js
+    destination: /config/www/ecco/ecco-power-flow-chart-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-power-flow-chart-card.js
+  # Recovery panel card - int1 (WP7; NOT installed, NOT LIVE-PROVEN): the Universal Recovery state, record, journal and readiness checks, and the operator controls (restore
+  # the saved profile, re-activate, accept, set mode, END, the two Gentle recovery buttons) which act ONLY through the contract's guarded scripts and buttons and always behind
+  # a confirmation naming the event or profile generation. Admin Geek dashboard only. A single dependency-free ES module (no dist build step). Resource registration stays manual.
+  - source: frontend/ecco-recovery-panel-card/ecco-recovery-panel-card.js
+    destination: /config/www/ecco/ecco-recovery-panel-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-recovery-panel-card.js
 
 firmware:
   source: firmware/ecco_clock_dongle_stage3_4_free_power.yaml
