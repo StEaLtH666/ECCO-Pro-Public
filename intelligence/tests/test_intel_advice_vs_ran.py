@@ -266,7 +266,7 @@ check("history-only records still compare the level the night ended at", combine
 
 # ---------------------------------------------------------------- [5] nothing leaks, nothing is applied
 print("[5] nothing leaks and nothing is applied")
-hostile = ran(80.0, 80.0, night="2030-02-01", target_basis="sensor.some_entity_id 192.168.1.5", extra_field="token abc")
+hostile = ran(80.0, 80.0, night="2030-02-01", target_basis="sensor.some_entity_id 192.0.2.5", extra_field="token abc")
 out = av.compare_night(adv_rows[:1], hostile)
 check("a hostile basis text and extra fields never reach the output", "sensor" not in json.dumps(out) and "192" not in json.dumps(out) and "token" not in json.dumps(out))
 before = (copy.deepcopy(adv_rows), copy.deepcopy(ran_recs))
