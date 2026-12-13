@@ -897,8 +897,11 @@ check("the event name appears nowhere else in home-assistant/ (no automation tri
               for p in yaml_files if p.parent.name == "dashboards"))
 hw_users = sorted(p.relative_to(ROOT).as_posix() for p in yaml_files
                   if "ecco_fallback_generation_high_water" in code_text(p))
-check("the high-water sensor is read only by display templates (status package, dashboard warning/technical panel), never by a script, automation, gate or health sensor",
-      hw_users == ["home-assistant/dashboards/ecco_pro.yaml", "home-assistant/packages/ecco_fallback_status.yaml"], str(hw_users))
+check("the high-water sensor is read only by display templates (status package, dashboard warning/technical panel, and the R1 integration's generated Geek copy of it), never by a script, automation, gate or health sensor",
+      hw_users == ["home-assistant/dashboards/ecco_geek.yaml", "home-assistant/dashboards/ecco_pro.yaml", "home-assistant/packages/ecco_fallback_status.yaml"], str(hw_users))
+check("R1 integration (WP7 CCR-3): the generated Geek dashboard names the high-water sensor on exactly the lines ecco_pro.yaml does (the cards are reused byte for byte)",
+      [l for l in (ROOT / "home-assistant/dashboards/ecco_geek.yaml").read_text(encoding="utf-8").splitlines() if "ecco_fallback_generation_high_water" in l]
+      == [l for l in (ROOT / "home-assistant/dashboards/ecco_pro.yaml").read_text(encoding="utf-8").splitlines() if "ecco_fallback_generation_high_water" in l])
 check("no script or action wrapper reads the high-water sensor (detection only; never gates the firmware action)",
       all("high_water" not in str(scripts[s]["sequence"][1:]) for s in scripts if s != ev_name)
       and all("high_water" not in str(scripts[s]["sequence"][0]) for s in scripts if s != ev_name))

@@ -5131,7 +5131,10 @@ check("acs1 declares NO reverter and NO checkpoint (chain-pinned or frozen), no 
 check("the reserved-token holders are exactly those declared before acs1 (acs1 adds none and amends no allowlist; acs0's three files are among "
       "them and the package is one of those), and the package still names exactly the six ids acs0's amendment authorises (read from the "
       "installed text, spelled nowhere in this suite)",
-      sc.CHAIN.declared_banned_files() == frozenset().union(*(e.banned_files for e in sc.CHAIN.upto("hd1"))) >= F0.BANNED_FILES
+      # R1 integration: the one later entry that declares holders is int1 (the two GENERATED dashboards, exactly: pinned in registry/tests/test_fallback_profile_schema.py);
+      # every other later entry adds none, so the declared set minus int1's is still exactly the set declared up to hd1
+      sc.CHAIN.declared_banned_files() - sc.CHAIN.entry("int1").banned_files == frozenset().union(*(e.banned_files for e in sc.CHAIN.upto("hd1"))) >= F0.BANNED_FILES
+      and sc.CHAIN.entry("int1").banned_files == frozenset({"home-assistant/dashboards/ecco_geek.yaml", "home-assistant/dashboards/ecco_production.yaml"})
       and PKG_REL in F0.BANNED_FILES
       and sorted(set(re.findall(r"[a-z_]+\.[a-z0-9_]*(?:" + RES_TOKENS[0] + "|" + RES_TOKENS[4] + r")[a-z0-9_]*", S1))) == sorted(F0.RESERVED_IDS)
       and sorted(set(re.findall(r"[a-z_]+\.[a-z0-9_]*(?:" + RES_TOKENS[0] + "|" + RES_TOKENS[4] + r")[a-z0-9_]*", PKG0))) == sorted(F0.RESERVED_IDS))

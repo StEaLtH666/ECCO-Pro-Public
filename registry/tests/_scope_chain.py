@@ -1947,7 +1947,7 @@ SDP1 = Entry(
 # int1 (the coordinator's integration entry, part A of the v1 release candidate; _int1_scope.py): made after sdp1 (the last work-package entry merged), so its parent is sdp1. CHAIN-PINNED edit: the
 # deployment manifest (the WP6 intent package stanza, the three WP7 card resources and the two WP7 generated dashboards: contract change requests WP6 section 4 and WP7 CCR-2). BANNED_FILES: the
 # two GENERATED dashboards (home-assistant/dashboards/ecco_geek.yaml, ecco_production.yaml), which reuse the legacy Overview's cards byte for byte and so spell the same reserved fall-back ids as ecco_pro.yaml
-# (WP7 CCR-3). FROZEN edits: the four registry suites whose exact allow-lists carry those holders, the esphome callers and the two Gentle recovery button ids (WP7 CCR-1, CCR-3; WP5 SV-003). ADDED: the scope module. Measured, not declared: no delta, no op path; ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation; nothing
+# (WP7 CCR-3). FROZEN edits: the registry and Home Assistant suites whose exact allow-lists carry those holders, the esphome callers and the two Gentle recovery button ids (WP7 CCR-1, CCR-3; WP5 SV-003). ADDED: the scope module. Measured, not declared: no delta, no op path; ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation; nothing
 # is installed. When another entry merges before it (WP1's, in part B) its fingerprint and manifest checkpoint are sealed again (the tool reseal2.py of the integration notes).
 INT1 = Entry(
     id="int1", pr="INT1", commit="unmerged",
@@ -1963,9 +1963,10 @@ INT1 = Entry(
         _int1.FRD_REL: "067415f4e8d54ba17a21285c705418616d3566d5d5c48b519427e9f557e69252",
         _int1.FPS_REL: "632ecff01099b3133c5fd950d26db1b8b394d53a191b9367e0e8f9a204cb9443",
         _int1.FSS_REL: "6d3ff19ba0e17282f6dd3a3e0dd69f282f0d3761b780df6c00da69d859faa063",
+        _int1.FFP_REL: "0006dedb454814cf14971e5b9dd47feb98953c37f0ca02a685be9256937d01e1",
     },
     # _pex.fingerprint(INT1): hashes its parent sdp1's fingerprint and every declaration above
-    fingerprint="7f2313a0ebc9cdceb809346df119ef0b9641cf393ee303fa80302f727b06c5b1",
+    fingerprint="4928b56c282f331abda98c48be12ef47e3251cb7a8a5da2a58b519f29cefdd59",
     note="the integration entry of part A: the deployment manifest stanzas of the Intent package, the status strip, Power Flow chart and Recovery panel cards and the Production and Geek dashboards, "
          "and the two generated dashboards declared as holders of the reserved fall-back words; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
 )

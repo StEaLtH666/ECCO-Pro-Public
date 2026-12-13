@@ -364,10 +364,35 @@ def pre_int1_fss(text: str) -> str:
 
 pre_int1_fss.edits = FSS_EDITS
 
+# ---- (PEX frozen edit) home-assistant/tests/test_ecco_fallback_packages.py (WP7 CCR-3: the high-water sensor is read by the generated Geek dashboard too) ----
+FFP_REL = 'home-assistant/tests/test_ecco_fallback_packages.py'
+FFP_EDITS = (
+    (_blk(r"""
+check("the high-water sensor is read only by display templates (status package, dashboard warning/technical panel), never by a script, automation, gate or health sensor",
+      hw_users == ["home-assistant/dashboards/ecco_pro.yaml", "home-assistant/packages/ecco_fallback_status.yaml"], str(hw_users))
+"""),
+     _blk(r"""
+check("the high-water sensor is read only by display templates (status package, dashboard warning/technical panel, and the R1 integration's generated Geek copy of it), never by a script, automation, gate or health sensor",
+      hw_users == ["home-assistant/dashboards/ecco_geek.yaml", "home-assistant/dashboards/ecco_pro.yaml", "home-assistant/packages/ecco_fallback_status.yaml"], str(hw_users))
+check("R1 integration (WP7 CCR-3): the generated Geek dashboard names the high-water sensor on exactly the lines ecco_pro.yaml does (the cards are reused byte for byte)",
+      [l for l in (ROOT / "home-assistant/dashboards/ecco_geek.yaml").read_text(encoding="utf-8").splitlines() if "ecco_fallback_generation_high_water" in l]
+      == [l for l in (ROOT / "home-assistant/dashboards/ecco_pro.yaml").read_text(encoding="utf-8").splitlines() if "ecco_fallback_generation_high_water" in l])
+""")),
+)
+
+
+def pre_int1_ffp(text: str) -> str:
+    """test_ecco_fallback_packages.py with exactly int1's holder-list edit undone: its text as of the entry before."""
+    return _revert(text, FFP_EDITS, FFP_REL)
+
+
+pre_int1_ffp.edits = FFP_EDITS
+
 # The frozen files this entry edits, with their reverters (the chain entry's frozen_reverts).
 FROZEN_REVERTERS = {
     FPRE_REL: pre_int1_fpre,
     FRD_REL: pre_int1_frd,
     FPS_REL: pre_int1_fps,
     FSS_REL: pre_int1_fss,
+    FFP_REL: pre_int1_ffp,
 }
