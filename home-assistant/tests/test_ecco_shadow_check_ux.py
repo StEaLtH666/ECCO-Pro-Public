@@ -201,7 +201,8 @@ check("the only input helper is still the technical-detail toggle (no new helper
 check("the C3 change adds exactly two template entities (a sensor and a binary sensor), nothing else",
       set(STATUS_ENT) == {"ecco_supervision_status", "ecco_fallback_status_code", "ecco_fallback_status", "ecco_shadow_check",
                           "ecco_fallback_save_available", "ecco_fallback_replace_corrupt_available",
-                          "ecco_fallback_invalidate_available", "ecco_shadow_episode_open", "ecco_fallback_generation_high_water"}
+                          "ecco_fallback_invalidate_available", "ecco_shadow_episode_open", "ecco_fallback_generation_high_water",
+                          "ecco_readiness_profile_valid", "ecco_readiness_live_match"}   # CHANGED DELIBERATELY (R1, WP2): the two readiness mirrors are defined here too
       and SHADOW["_platform"] == "sensor" and STATUS_ENT["ecco_shadow_episode_open"]["_platform"] == "binary_sensor")
 check("the new entities are state-based (no trigger block, no `this`, no `trigger`)",
       not SHADOW["_triggers"] and not STATUS_ENT["ecco_shadow_episode_open"]["_triggers"]
@@ -358,7 +359,7 @@ check("10: display word is exactly 'Shadow Recovery'", DISP({CODE: "shadow_episo
 b3_words = {"not_reporting": "Unknown", "unexpected_state": "Unknown", "live_unknown": "Unknown", "lease_unreadable": "Blocked",
             "lease_lockout": "Blocked", "lease_restoring": "Blocked", "save_unconfirmed": "Blocked", "profile_regressed": "Blocked",
             "profile_unusable": "Blocked", "live_out_of_domain": "Blocked", "not_captured": "Not Captured", "invalidated": "Invalidated",
-            "drift_export": "Drifted", "drift_context": "Drifted", "drift_values": "Drifted", "match": "Ready", "paused": "Ready",
+            "drift_export": "Drifted", "drift_context": "Drifted", "drift_values": "Drifted", "match": "Ready", "paused": "Unknown",   # CHANGED DELIBERATELY (R1, L6): paused no longer reads Ready
             "something_else": "Unknown", "unknown": "Unknown", "unavailable": "Unknown", "shadow_block": "Unknown"}
 check("every FB-B3 display word is unchanged (and the deleted shadow_block cause is Unknown)", all(DISP({CODE: c}) == w for c, w in b3_words.items()))
 EXPECT_SUBLINE = "ECCO recorded a loss of Home Assistant supervision. Shadow mode: nothing was written."
@@ -380,7 +381,7 @@ fb_state, fb_codes = T(FB_H["state"]), T(FB_H["attributes"]["reason_codes"])
 check("health: shadow_episode -> WARNING with exactly ['FAILBACK_SHADOW_EPISODE']",
       fb_state({CODE: "shadow_episode"}) == "WARNING" and literal(fb_codes({CODE: "shadow_episode"})) == ["FAILBACK_SHADOW_EPISODE"])
 fb_expect = {
-    "match": ("HEALTHY", []), "paused": ("HEALTHY", []), "not_captured": ("DEGRADED", ["FALLBACK_NOT_CAPTURED"]),
+    "match": ("HEALTHY", []), "paused": ("UNKNOWN", ["FALLBACK_LIVE_UNKNOWN"]), "not_captured": ("DEGRADED", ["FALLBACK_NOT_CAPTURED"]),   # CHANGED DELIBERATELY (R1, L6): paused was HEALTHY (fail open)
     "invalidated": ("DEGRADED", ["FALLBACK_INVALIDATED"]), "drift_values": ("DEGRADED", ["FALLBACK_DRIFTED"]),
     "drift_context": ("WARNING", ["FALLBACK_CONTEXT_CHANGED"]), "drift_export": ("WARNING", ["FALLBACK_EXPORT_ENABLED"]),
     "profile_unusable": ("WARNING", ["FALLBACK_UNUSABLE"]), "save_unconfirmed": ("WARNING", ["FALLBACK_SAVE_UNCONFIRMED"]),
@@ -776,7 +777,7 @@ check("14: no new HA control surface: the per-package count of every non-templat
       PKG_SURFACE == {
           "ecco_battery_outlook_influx.yaml": {"sensor": 1}, "ecco_canonical_telemetry.yaml": {},
           "ecco_dump_to_grid_schedule.yaml": {"input_boolean": 1, "input_datetime": 2, "input_number": 3, "input_text": 1, "script": 2, "automation": 4},   # r9: +1 captured-start helper, +1 capture automation
-          "ecco_fallback_profile_actions.yaml": {"script": 4}, "ecco_fallback_status.yaml": {"input_boolean": 1},
+          "ecco_fallback_profile_actions.yaml": {"script": 8}, "ecco_fallback_status.yaml": {"input_boolean": 1},   # CHANGED DELIBERATELY (R1, WP2): +4 operator-only recovery scripts (HA-013..HA-016)
           "ecco_free_power_schedule.yaml": {"input_boolean": 1, "input_datetime": 2, "input_number": 2, "input_text": 1, "script": 2, "automation": 4},   # r9: +1 captured-start helper, +1 capture automation
           "ecco_manual_controls_helpers.yaml": {"input_datetime": 6, "input_number": 12, "automation": 8, "script": 1},
           "ecco_pro.yaml": {"input_select": 2, "input_boolean": 8, "input_number": 25, "input_datetime": 2, "automation": 3},

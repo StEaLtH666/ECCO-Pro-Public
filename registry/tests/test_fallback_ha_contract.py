@@ -236,9 +236,10 @@ check("with clear legs a VALID profile maps m=MATCH match, DRIFT drift_values, C
       sub == {"MATCH": "match", "DRIFT": "drift_values", "CONTEXT": "drift_context", "EXPORT": "drift_export", "OUT_OF_DOMAIN": "live_out_of_domain",
               "UNKNOWN": "live_unknown", "NO_PROFILE": "live_unknown"}, str(sub))
 paused = {render_code("VALID", t) for t in sample if t.split(";")[0] in ("m=PAUSED", "m=PAUSED_IO") and not re.search(r":(UR|MC|CT|ML|ON|DV|LK|RR|PC|EN|IF)", t.split("obl=")[1].split(";")[0])}
-check("m=PAUSED and m=PAUSED_IO (no recovery code in obl) both map to `paused`, the Ready / HEALTHY display row 21", paused == {"paused"}, str(paused))
-check("the code -> display word table keeps paused -> Ready and has no shadow_block row",
-      "'paused': 'Ready'" in ents["ecco_fallback_status"]["state"] and "shadow_block" not in yaml.dump(status_doc))
+check("m=PAUSED and m=PAUSED_IO (no recovery code in obl) both map to `paused`, display row 21 (Unknown / UNKNOWN since R1, L6)", paused == {"paused"}, str(paused))
+# CHANGED DELIBERATELY (R1, WP2, L6): a paused comparison says nothing about the saved profile, so the word table maps paused -> Unknown (it was Ready: fail open)
+check("the code -> display word table maps paused -> Unknown and has no shadow_block row",
+      "'paused': 'Unknown'" in ents["ecco_fallback_status"]["state"] and "'paused': 'Ready'" not in ents["ecco_fallback_status"]["state"] and "shadow_block" not in yaml.dump(status_doc))
 check("a stale-looking MATCH can never be Ready under an unusable B1: every non-VALID class maps to a non-match, non-paused code whatever B10 says",
       all(render_code(P, t) not in ("match", "paused") for P in CLASSES if P != "VALID" for t in rng.sample(sample, 40)))
 check("lockout precedence over a matching m: obl :UR beats everything, :ON / :DV / :LK / R4:PC next, RR / PC / EN / IF only for VALID",

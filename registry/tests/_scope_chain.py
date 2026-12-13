@@ -150,6 +150,7 @@ import _rrb1_scope as _rrb1  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _sgt1_scope as _sgt1  # noqa: E402
+import _wp2a_scope as _wp2a  # noqa: E402
 import _exc1_scope as _exc1  # noqa: E402
 import _csm1_scope as _csm1  # noqa: E402
 import _tag_inventory as _tags  # noqa: E402
@@ -1795,7 +1796,31 @@ RRB1 = Entry(
          "plan's effective reserve; a register is not behaviour, so no claim of enforcement, and no behavioural check), and a notice that no firmware guard may be running when the dongle is "
          "lost while a lease, or the restore a half-made start owes, is reported; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, no inverter, dongle or helper write",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1)
+# wp2a (WP2, round 1; _wp2a_scope.py): made on the export after rrb1 (the newest entry of the v1 release-candidate base), so its parent is rrb1; the integrator re-links and re-seals it in merge order
+# (reseal.py of the merge sequence: the fingerprint and the manifest checkpoint). ADDED: five Home Assistant packages, the test model and four suites, the scope module. CHAIN-PINNED edit: the
+# deployment manifest (five stanzas). FROZEN edits: the profile actions package (header comment and four operator-only recovery scripts), the system health package (L6 paused is UNKNOWN, L8 an
+# ordinary manual write under 30 s is not a WARNING) and the fallback status package (L6 paused reads Unknown). Nothing is installed.
+WP2A = Entry(
+    id="wp2a", pr="WP2A", commit="unmerged",
+    reverts=dict(_wp2a.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after wp2a
+        HA_MANIFEST: "8263008d7499db50fe9455a1f3aa44d115df40359a5b43a68f041d3acd304941",
+    },
+    added_files=_wp2a.ADDED_FILES,
+    frozen_reverts=dict(_wp2a.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of each frozen file after wp2a; as of pub0 each is its pub0 manifest result
+        _wp2a.ACTIONS_REL: "c6e0de711a02c97d5cf56e82e25dc8858dc49de9203ca93338aa6dc3c9816385",
+        _wp2a.HEALTH_REL: "d165cc4c3a2c3f9b2d4280c5b905aad7ea614869ac6dd64c22b25136a4b05e4b",
+        _wp2a.FBSTATUS_REL: "68af027e9667872783f88dba880203397bfac4f98e03928f8af88c0eae3391ff",
+        _wp2a.FBTEST_REL: "4fac8bb7ee566292fee569b483081a53dbf9ecb9d6edb9e894e019906939b4f5",
+        _wp2a.SHADOWUX_REL: "8d86ed8a952718d742bab2e21a02df262f89da31de5b2a14114032814d3c5769",
+        _wp2a.HACONTRACT_REL: "eeaaea9f72f8f3dc64f1ca24eccfe81cc6854d4ef1f1bf3c23bd6e5f5ed0dee8",
+    },
+    # _pex.fingerprint(WP2A): hashes its parent rrb1's fingerprint and every declaration above
+    fingerprint="6ebf5a3daf0d9712225f48fa6c5815a2d3dd50979eea1572cdabc14b697d6e9f",
+    note="the WP2 Home Assistant safety and notification package, round 1: the recovery latch gate (binary_sensor.ecco_recovery_latch, the one Home Assistant input for the dongle's latch, unavailable means blocked), the status banner, the dongle event relay, the alert path (conditions, escalation, channels, drill, runner dead-man), the Gentle readiness and legacy-writer stage that replace the arm and the acknowledgement as the START precondition, and four operator-only recovery scripts in the profile actions package; ZERO firmware, registry data, Intelligence or ecco_core change, no inverter, dongle or helper write from any new package except the operator scripts, which no automation calls",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

@@ -1,0 +1,544 @@
+# ECCO Pro - Alert path scripts: raise, escalation, channels, reset, drill (WP2, R1; offline, source / simulator only)
+#
+# *** NOT INSTALLED, NOT LIVE-PROVEN. The phone channel names a PLACEHOLDER notify target (notify.mobile_app_OWNER_PHONE): the owner has not named
+# the phone, and a reviewed installer substitutes it from a secret at install time. Until then the call fails INSIDE its own channel script
+# (one broken channel never silences another). The audible device and the second contact are named by nobody yet: those two channels are inert. ***
+#
+# NOTHING IN THIS FILE WRITES THE INVERTER, THE DONGLE OR ANY ECCO CONTROL ENTITY. It calls no esphome service, no button, no switch and no
+# number. It writes helpers (the latches, the last alert, the drill record), persistent notifications, companion-app notifications and the bus
+# events ecco_alert (EV-001). It never clears the dongle's recovery latch and no alert text advises END, Force, Accept, START or raising anything
+# (the first action offered is always to look at, or untick, the Grid tick at the inverter display): pinned by test_ecco_alert_scripts.py.
+#
+# script.ecco_alert_raise is the ONLY entry to the alert channels (HA-020). Fields: key (ALR_...), level (INFO WARN ALARM CRITICAL), text (ASCII,
+# at most 200 characters, anything else is replaced), source (the entity or feature that caused it) and the optional event (RAISE, the default;
+# REPEAT; CLEAR; DRILL), producer (default HA_ECCO). Behaviour by level:
+#   INFO      one normal push.
+#   WARN      one high-priority push and a persistent notification; the alert automations repeat it every 5 minutes while the condition holds.
+#   ALARM and CRITICAL   a CRITICAL push (iOS critical alert, Android alarm stream) plus the audible channel plus a persistent notification,
+#             repeated every 30 s (ALERT_REPEAT_S) by script.ecco_alert_escalation until the owner ACKNOWLEDGES, the second contact from +60 s, a
+#             decision text from +180 s; the latch of its family is set and stays on until script.ecco_alert_reset (owner, after verifying at
+#             the display). An acknowledgement stops the repeat only; the latch stays.
+# A RAISE of a key that is already listed in input_text.ecco_alert_keys is ignored (the duplicate guard: an event and an entity edge may both
+# report the same fact); a REPEAT is never ignored (the start-up resync and the WARN repeat use it); a CLEAR removes the key, fires the CLEAR event
+# and dismisses the persistent notification, and changes no latch. Every call fires ONE ecco_alert event (schema ecco_alert/1).
+# Latch families: SUPERVISOR_LOST and BRIDGE_LOST -> deadman; SUPERVISOR_ALARM -> supervisor; every RECOVERY_*, BASELINE_TICK_OVERDUE and
+# LEASE_OVERDUE -> recovery; everything else -> hazard.
+#
+# Latency target 30 s from a dongle event to the phone (A3 estimates 10-12 s while Home Assistant is up): the drill measures M1 (detection) and
+# M2 (raised to acknowledged); the drill passes only inside DRILL_M1_MAX_S 30 and DRILL_M2_MAX_S 20 (PROVISIONAL, the owner has not answered)
+# and stays valid for DRILL_VALID_DAYS 30 (binary_sensor.ecco_alert_path_ready).
+
+script:
+  ecco_alert_raise:
+    alias: "ECCO ALERT - raise, repeat or clear one alert (the only entry to the alert channels)"
+    icon: mdi:alarm-light
+    mode: queued
+    max: 20
+    fields:
+      key:
+        description: "Alert key, ALR_ followed by upper case letters, digits and underscores (at most 40 characters)."
+        example: ALR_F4_FIRED
+      level:
+        description: "INFO, WARN, ALARM or CRITICAL."
+        example: ALARM
+      text:
+        description: "Alert text, plain ASCII, at most 200 characters. It never advises END, Force, Accept, START or raising anything."
+      source:
+        description: "The entity or feature that caused the alert."
+      event:
+        description: "RAISE (default), REPEAT, CLEAR or DRILL."
+      producer:
+        description: "SUPERVISOR, WATCHDOG, BRIDGE, HA_DEADMAN, PC_OBSERVER, DRILL or HA_ECCO (default)."
+    sequence:
+      - variables:
+          k: "{{ key | default('') | string | upper }}"
+          lv: "{{ level | default('') | string | upper }}"
+          ev: "{{ event | default('RAISE') | string | upper }}"
+          prod: "{{ producer | default('HA_ECCO') | string | upper }}"
+          src: "{{ source | default('') | string }}"
+          txt: "{{ (text | default('') | string | regex_replace('[^ -~]', '?'))[:200] }}"
+          short: "{{ k[4:] if k.startswith('ALR_') else k }}"
+          valid: >-
+            {{ k.startswith('ALR_') and (k | length) <= 40 and (k | regex_replace('[A-Z0-9_]', '') | length) == 0
+               and lv in ['INFO', 'WARN', 'ALARM', 'CRITICAL'] and ev in ['RAISE', 'REPEAT', 'CLEAR', 'DRILL'] }}
+          drill: "{{ ev == 'DRILL' or is_state('input_boolean.ecco_alert_drill_mode', 'on') }}"
+          listed: "{{ (';' ~ states('input_text.ecco_alert_keys') ~ ';') }}"
+          known: "{{ (';' ~ short ~ ';') in listed }}"
+          nid: "ecco_alert_{{ k | lower }}"
+          aid: "{{ '%012x' | format((as_timestamp(now()) * 1000) | int(0)) }}"
+          fam: >-
+            {%- if short in ['SUPERVISOR_LOST', 'BRIDGE_LOST'] -%}deadman
+            {%- elif short == 'SUPERVISOR_ALARM' -%}supervisor
+            {%- elif short.startswith('RECOVERY') or short in ['BASELINE_TICK_OVERDUE', 'LEASE_OVERDUE'] -%}recovery
+            {%- else -%}hazard{%- endif -%}
+          new_keys: >-
+            {%- set cur = states('input_text.ecco_alert_keys').split(';') | reject('equalto', '') | reject('equalto', short) | list -%}
+            {%- set s = namespace(v=((cur + [short]) | join(';'))) -%}
+            {%- for i in range(24) -%}{%- if (s.v | length) > 250 -%}{%- set s.v = (s.v.split(';')[1:]) | join(';') -%}{%- endif -%}{%- endfor -%}
+            {{- s.v -}}
+          old_keys: >-
+            {{ states('input_text.ecco_alert_keys').split(';') | reject('equalto', '') | reject('equalto', short) | join(';') }}
+      - if:
+          - condition: template
+            value_template: "{{ not valid }}"
+        then:
+          - action: persistent_notification.create
+            data:
+              notification_id: ecco_alert_refused
+              title: "ECCO alert call refused"
+              message: "script.ecco_alert_raise was called with an unknown key, level or event and raised nothing."
+          - stop: "invalid alert call"
+      # CLEAR: the condition ended. Fires the CLEAR event, forgets the key, dismisses its notice. Changes no latch (only the owner's reset does).
+      - if:
+          - condition: template
+            value_template: "{{ ev == 'CLEAR' }}"
+        then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_alert_keys
+            data:
+              value: "{{ old_keys }}"
+          - event: ecco_alert
+            event_data:
+              alert_id: "{{ aid }}"
+              key: "{{ k }}"
+              event: CLEAR
+              level: "{{ lv }}"
+              t: "{{ as_timestamp(now()) | int(0) }}"
+              text: "{{ txt }}"
+              age_s: 0
+              escalation: 0
+              producer: "{{ prod }}"
+              drill: "{{ drill }}"
+              run_id: null
+              source: "{{ src }}"
+          - action: script.turn_on
+            target:
+              entity_id: script.ecco_alert_channel_persistent
+            data:
+              variables:
+                key: "{{ k }}"
+                dismiss: true
+          - stop: "cleared"
+      # The duplicate guard.
+      - if:
+          - condition: template
+            value_template: "{{ ev == 'RAISE' and known }}"
+        then:
+          - stop: "already raised"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_alert_keys
+        data:
+          value: "{{ new_keys }}"
+      - event: ecco_alert
+        event_data:
+          alert_id: "{{ aid }}"
+          key: "{{ k }}"
+          event: "{{ 'DRILL' if drill and ev in ['RAISE', 'DRILL'] else ('RAISE' if (ev == 'REPEAT' and not known) else ev) }}"
+          level: "{{ lv }}"
+          t: "{{ as_timestamp(now()) | int(0) }}"
+          text: "{{ txt }}"
+          age_s: 0
+          escalation: 0
+          producer: "{{ prod }}"
+          drill: "{{ drill }}"
+          run_id: null
+          source: "{{ src }}"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ lv == 'INFO' }}"
+            sequence:
+              - action: script.turn_on
+                target:
+                  entity_id: script.ecco_alert_channel_phone
+                data:
+                  variables:
+                    level: info
+                    title: "{{ '[DRILL] ' if drill else '' }}ECCO {{ short }}"
+                    text: "{{ txt }}"
+                    tag: ecco_alert_info
+          - conditions:
+              - condition: template
+                value_template: "{{ lv == 'WARN' }}"
+            sequence:
+              - action: script.turn_on
+                target:
+                  entity_id: script.ecco_alert_channel_phone
+                data:
+                  variables:
+                    level: high
+                    title: "{{ '[DRILL] ' if drill else '' }}ECCO {{ short }}"
+                    text: "{{ txt }}"
+                    tag: ecco_alert_info
+              - action: script.turn_on
+                target:
+                  entity_id: script.ecco_alert_channel_persistent
+                data:
+                  variables:
+                    key: "{{ k }}"
+                    title: "ECCO {{ short }}"
+                    text: "{{ txt }}"
+        default:
+          # ALARM and CRITICAL: record the latest alert for the escalation loop, set the latch of its family, start the loop.
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_alert_cause
+            data:
+              value: "{{ k }}"
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_alert_text
+            data:
+              value: "{{ txt }}"
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_alert_level
+            data:
+              value: "{{ lv }}"
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_alert_id
+            data:
+              value: "{{ aid }}"
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: input_datetime.ecco_alert_raised_at
+            data:
+              timestamp: "{{ as_timestamp(now()) | int(0) }}"
+          - action: input_boolean.turn_on
+            target:
+              entity_id: "input_boolean.ecco_alert_{{ fam }}_latched"
+          - action: script.turn_on
+            target:
+              entity_id: script.ecco_alert_escalation
+
+  # The escalation loop: every 30 s (ALERT_REPEAT_S) until the owner acknowledges (or the latches are gone, or after 240 repeats = 2 h, or 3 repeats
+  # in drill mode). Each pass sends the latest ALARM or CRITICAL alert on the phone (critical push), the audible channel and the persistent notice;
+  # from +60 s also the second contact; from +180 s the decision text. Restarts when a new alert is raised (its time and text replace the old ones).
+  ecco_alert_escalation:
+    alias: "ECCO ALERT - escalation loop (repeat every 30 s until acknowledged)"
+    icon: mdi:bell-ring-outline
+    mode: restart
+    sequence:
+      - variables:
+          drill: "{{ is_state('input_boolean.ecco_alert_drill_mode', 'on') }}"
+      - repeat:
+          sequence:
+            - variables:
+                el: "{{ (as_timestamp(now()) - as_timestamp(states('input_datetime.ecco_alert_raised_at'), 0)) | int(0) }}"
+                cause: "{{ states('input_text.ecco_alert_cause') }}"
+                body: "{{ states('input_text.ecco_alert_text') }}"
+                esc: "{{ 2 if el >= 180 else (1 if el >= 60 else 0) }}"
+                decision: "3 MIN: decide on the last-resort isolation if import is above 11 kW or charging continues. Life safety first: leave and call emergency services if there is smoke, heat, smell or noise."
+                msg: "{{ ((body ~ (' ' ~ decision if el >= 180 else '')) | string)[:900] }}"
+            - action: script.turn_on
+              target:
+                entity_id: script.ecco_alert_channel_phone
+              data:
+                variables:
+                  level: critical
+                  title: "{{ '[DRILL] ' if drill else '' }}ECCO ALERT {{ cause[4:] }} +{{ el }}s"
+                  text: "{{ msg }}"
+                  tag: ecco_alert
+            - action: script.turn_on
+              target:
+                entity_id: script.ecco_alert_channel_audible
+              data:
+                variables:
+                  text: "{{ 'Drill. ' if drill else '' }}E C C O alert. {{ cause[4:] | replace('_', ' ') | lower }}. Look at the inverter display."
+            # the notice is re-posted only while the alert is still listed: a CLEAR dismisses it and the loop must not bring it back
+            - if:
+                - condition: template
+                  value_template: "{{ (';' ~ cause[4:] ~ ';') in (';' ~ states('input_text.ecco_alert_keys') ~ ';') }}"
+              then:
+                - action: script.turn_on
+                  target:
+                    entity_id: script.ecco_alert_channel_persistent
+                  data:
+                    variables:
+                      key: "{{ cause }}"
+                      title: "ECCO ALERT {{ cause[4:] }}"
+                      text: "{{ msg }}"
+            - if:
+                - condition: template
+                  value_template: "{{ el >= 60 }}"
+              then:
+                - action: script.turn_on
+                  target:
+                    entity_id: script.ecco_alert_channel_second
+                  data:
+                    variables:
+                      level: critical
+                      text: "ECCO ALERT {{ cause[4:] }} +{{ el }}s {{ msg }}"
+            - event: ecco_alert
+              event_data:
+                alert_id: "{{ states('input_text.ecco_alert_id') }}"
+                key: "{{ cause }}"
+                event: "{{ 'ESCALATE' if ((el >= 60 and el < 90) or (el >= 180 and el < 210)) else 'REPEAT' }}"
+                level: "{{ states('input_text.ecco_alert_level') }}"
+                t: "{{ as_timestamp(now()) | int(0) }}"
+                text: "{{ body }}"
+                age_s: "{{ el }}"
+                escalation: "{{ esc }}"
+                producer: HA_ECCO
+                drill: "{{ drill }}"
+                run_id: null
+                source: script.ecco_alert_escalation
+            - delay:
+                seconds: 30
+          until: >-
+            {{ (as_timestamp(states('input_datetime.ecco_alert_acked_at'), 0) >= as_timestamp(states('input_datetime.ecco_alert_raised_at'), 0)
+                and as_timestamp(states('input_datetime.ecco_alert_raised_at'), 0) > 0)
+               or is_state('binary_sensor.ecco_alert_active', 'off')
+               or (drill and repeat.index >= 3)
+               or repeat.index >= 240 }}
+
+  # The phone channel. level critical = iOS critical alert and the Android alarm stream (INFERRED payload keys of the companion app, PROVEN ONLY BY THE
+  # DRILL); high = time-sensitive push; info = a quiet push. PLACEHOLDER target.
+  ecco_alert_channel_phone:
+    alias: "ECCO ALERT - phone channel (placeholder target)"
+    mode: parallel
+    max: 10
+    fields:
+      level:
+        description: "critical, high or info."
+      title:
+        description: "Notification title."
+      text:
+        description: "Notification text, plain ASCII."
+      tag:
+        description: "Notification tag (ecco_alert replaces the previous critical notice)."
+    sequence:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ level | default('') == 'critical' }}"
+            sequence:
+              - action: notify.mobile_app_OWNER_PHONE
+                data:
+                  title: "{{ title }}"
+                  message: "{{ text }}"
+                  data:
+                    tag: ecco_alert
+                    ttl: 0
+                    priority: high
+                    channel: alarm_stream
+                    push:
+                      interruption-level: critical
+                      sound:
+                        name: default
+                        critical: 1
+                        volume: 1.0
+                    actions:
+                      - action: ECCO_ACK
+                        title: "ACK"
+          - conditions:
+              - condition: template
+                value_template: "{{ level | default('') == 'high' }}"
+            sequence:
+              - action: notify.mobile_app_OWNER_PHONE
+                data:
+                  title: "{{ title }}"
+                  message: "{{ text }}"
+                  data:
+                    tag: "{{ tag | default('ecco_alert_info') }}"
+                    ttl: 0
+                    priority: high
+                    push:
+                      interruption-level: time-sensitive
+        default:
+          - action: notify.mobile_app_OWNER_PHONE
+            data:
+              title: "{{ title }}"
+              message: "{{ text }}"
+              data:
+                tag: "{{ tag | default('ecco_alert_info') }}"
+
+  # The audible channel. The phone's alarm stream above is the base audible leg; this script is the place for an extra speaker or siren once the
+  # owner names one. INERT until then.
+  ecco_alert_channel_audible:
+    alias: "ECCO ALERT - audible channel (inert placeholder)"
+    mode: parallel
+    max: 10
+    fields:
+      text:
+        description: "Short ASCII phrase to speak."
+    sequence:
+      - stop: "no audible device named by the owner yet (placeholder)"
+
+  # The persistent notification: a record in the Home Assistant UI, not an alarm. dismiss true removes it.
+  ecco_alert_channel_persistent:
+    alias: "ECCO ALERT - persistent notification"
+    mode: parallel
+    max: 10
+    fields:
+      key:
+        description: "Alert key; the notification id is ecco_alert_<key in lower case>."
+      title:
+        description: "Title."
+      text:
+        description: "Text."
+      dismiss:
+        description: "true removes the notification."
+    sequence:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ dismiss | default(false) | bool(false) }}"
+            sequence:
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: "ecco_alert_{{ key | default('') | lower }}"
+        default:
+          - action: persistent_notification.create
+            data:
+              notification_id: "ecco_alert_{{ key | default('') | lower }}"
+              title: "{{ title | default('ECCO alert') }}"
+              message: "{{ text | default('') }}"
+
+  # The second emergency contact. The owner has NOT named one: INERT.
+  ecco_alert_channel_second:
+    alias: "ECCO ALERT - second contact (inert placeholder)"
+    mode: parallel
+    max: 10
+    fields:
+      level:
+        description: "critical or high."
+      text:
+        description: "Text."
+    sequence:
+      - stop: "second contact not named by the owner yet (placeholder)"
+
+  # The owner's reset: the ONLY way an alert latch is cleared. It needs the owner's statement that the display was checked and that nothing is charging
+  # that should not be, and it refuses while a condition that means "still dangerous" holds. It never clears, touches or calls anything of the dongle.
+  ecco_alert_reset:
+    alias: "ECCO ALERT - owner reset after verification (clears the alert latches only)"
+    icon: mdi:alarm-light-off-outline
+    mode: single
+    fields:
+      verified_at_display:
+        description: "I verified at the inverter display: nothing is charging and there is no unexpected Grid tick."
+        required: true
+        selector:
+          boolean: {}
+    sequence:
+      - condition: template
+        value_template: "{{ verified_at_display | default(false) | bool(false) }}"
+      - condition: template
+        value_template: >-
+          {{ is_state('sensor.ecco_clock_dongle_ecco_f4_state', 'UNCONFIRMED') == false
+             and is_state('binary_sensor.ecco_clock_dongle_ecco_recovery_unresolved_fault', 'on') == false
+             and is_state('binary_sensor.ecco_alert_h1_import_high', 'off')
+             and is_state('binary_sensor.ecco_alert_h4_dongle_flags', 'off')
+             and is_state('binary_sensor.ecco_alert_h5_charging_without_lease', 'off') }}
+      - if:
+          - condition: or
+            conditions:
+              - condition: state
+                entity_id: timer.ecco_supervisor_deadman
+                state: "active"
+              - condition: state
+                entity_id: input_boolean.ecco_commissioning_session
+                state: "off"
+        then:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: input_boolean.ecco_alert_deadman_latched
+      - action: input_boolean.turn_off
+        target:
+          entity_id:
+            - input_boolean.ecco_alert_hazard_latched
+            - input_boolean.ecco_alert_supervisor_latched
+            - input_boolean.ecco_alert_recovery_latched
+            - input_boolean.ecco_alert_drill_mode
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_alert_keys
+        data:
+          value: ""
+      - repeat:
+          for_each:
+            - ALR_F4_FIRED
+            - ALR_F4_UNCONFIRMED
+            - ALR_RECOVERY_REQUIRED
+            - ALR_RECOVERY_PROTECTIVE_HOLD
+            - ALR_RECOVERY_RECOVERED
+            - ALR_DEADMAN_PRE
+            - ALR_GRID_RETICKED_WHILE_LATCHED
+            - ALR_LEASE_OVERDUE
+            - ALR_PROTECTION_DATA_UNTRUSTED
+            - ALR_IMPORT_HIGH
+            - ALR_DONGLE_UNAVAILABLE
+            - ALR_INVERTER_LINK_LOST
+            - ALR_UNEXPLAINED_CHANGE
+            - ALR_BASELINE_TICK_OVERDUE
+            - ALR_SUPERVISOR_LOST
+            - ALR_SUPERVISOR_ALARM
+            - ALR_DRILL_STALE
+            - ALR_DONGLE_FLAGS
+            - ALR_CHARGE_NO_LEASE
+            - ALR_DRILL
+          sequence:
+            - action: persistent_notification.dismiss
+              data:
+                notification_id: "ecco_alert_{{ repeat.item | lower }}"
+
+  # Drill: exercises the real escalation chain (phone, audible, persistent, repeat, ACK, latch) with a test alert and measures M1 (inject to raised).
+  # Dead-man drills use the real runner stop. Mode: the drill repeats only 3 times and prefixes every title with [DRILL].
+  ecco_alert_drill_inject:
+    alias: "ECCO ALERT - drill: raise a test alert through the real chain"
+    mode: single
+    sequence:
+      - variables:
+          t0: "{{ as_timestamp(now()) }}"
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.ecco_alert_drill_mode
+      - action: script.ecco_alert_raise
+        data:
+          key: ALR_DRILL
+          level: CRITICAL
+          text: "[DRILL] This is a drill of the ECCO alert path. Tap ACK on the phone, then walk to the inverter display and check it. Nothing is wrong."
+          source: script.ecco_alert_drill_inject
+          event: DRILL
+          producer: DRILL
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.ecco_drill_m1_s
+        data:
+          value: "{{ [(as_timestamp(now()) - t0) | round(1), 3600] | min }}"
+
+  # Drill result: sets the pass time ONLY when the drill alert was acknowledged and the measured M1 and M2 are inside the limits (30 s and 20 s).
+  # The owner presses it after every other line of the drill record is yes, then presses the alert reset (the path is ready only when nothing is latched).
+  ecco_alert_drill_pass:
+    alias: "ECCO ALERT - drill: record PASS when M1 and M2 are inside the limits"
+    mode: single
+    sequence:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {{ is_state('input_boolean.ecco_alert_drill_mode', 'on')
+                     and as_timestamp(states('input_datetime.ecco_alert_raised_at'), 0) > 0
+                     and as_timestamp(states('input_datetime.ecco_alert_acked_at'), 0) >= as_timestamp(states('input_datetime.ecco_alert_raised_at'), 0)
+                     and (states('input_number.ecco_drill_m1_s') | float(9999)) <= 30
+                     and (states('input_number.ecco_drill_m2_s') | float(9999)) <= 20 }}
+            sequence:
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.ecco_alert_drill_passed_at
+                data:
+                  timestamp: "{{ as_timestamp(now()) | int(0) }}"
+              - action: persistent_notification.create
+                data:
+                  notification_id: ecco_alert_drill_result
+                  title: "ECCO alert drill: PASS recorded"
+                  message: "M1 {{ states('input_number.ecco_drill_m1_s') }} s, M2 {{ states('input_number.ecco_drill_m2_s') }} s. Valid for 30 days. Press the alert reset now: the path is ready only when no alert is latched."
+        default:
+          - action: persistent_notification.create
+            data:
+              notification_id: ecco_alert_drill_result
+              title: "ECCO alert drill: NOT PASSED"
+              message: "M1 {{ states('input_number.ecco_drill_m1_s') }} s (limit 30), M2 {{ states('input_number.ecco_drill_m2_s') }} s (limit 20), or the drill alert was not acknowledged. Find the cause and repeat."

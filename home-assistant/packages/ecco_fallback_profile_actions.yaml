@@ -17,8 +17,15 @@
 # separately. The firmware re-validates arm, id, phrase, TTL, heartbeat and
 # every precondition; a refused call is reported through the Last Action-Result
 # entity. SAVE / REPLACE CORRUPT / INVALIDATE never write an inverter register.
-# There is no RESTORE or ACKNOWLEDGE wrapper yet (reserved for FB-E / FB-F; they
-# are added to THIS file and nowhere else).
+# RECOVERY SCRIPTS (R1, WP2; the place reserved by the lines this block replaces). Four more OPERATOR-ONLY scripts call the dongle's
+# recovery action esphome.<node>_recovery_execute, each from ONE press on the admin Geek view: ecco_recovery_restore_profile (RESTORE_PROFILE,
+# confirmation "RESTORE <profile generation>"), ecco_recovery_reactivate (REACTIVATE, "REACTIVATE <event_seq>", one tap, refused HERE unless the
+# dongle's own readiness reads ready), ecco_recovery_accept (arms, then ACCEPT "ACCEPT <event_seq>") and ecco_recovery_set_mode (arms, then
+# SET_MODE "MODE <mode>"). They are NEVER called from an automation, a schedule, a blueprint or another script (the pin of this file's tests
+# extends to them; a runner package may name them one by one). Each refuses without a call, in Home Assistant, when its own precondition cannot
+# be read; the firmware re-validates everything and publishes every refusal in its request acknowledgement and its recovery step. None of them
+# writes an inverter register from here, none re-ticks a source and none raises anything: the dongle's recovery manager restores toward the SAVED
+# profile through its own safe-release gate, exactly as saved (never a generated interpretation, never a default).
 #
 # script.ecco_fallback_reset_high_water is a helper-only script: it fires a
 # Home Assistant event that re-baselines the detection-only generation
@@ -81,3 +88,120 @@ script:
     max_exceeded: silent
     sequence:
       - event: ecco_fallback_reset_high_water
+
+  # ---- R1 recovery scripts (operator only; see the header) ----------------------------------------------------------------------------------
+  # RESTORE FALLBACK PROFILE: runs the dongle's restore once from a terminal state. The confirmation carries the profile generation of the
+  # summary (g=<n>); the saved profile must read VALID.
+  ecco_recovery_restore_profile:
+    alias: "ECCO - Recovery: Restore Fallback Profile"
+    icon: mdi:backup-restore
+    mode: single
+    max_exceeded: silent
+    sequence:
+      - variables:
+          summ: "{{ ';' ~ states('sensor.ecco_clock_dongle_ecco_fallback_profile_summary') ~ ';' }}"
+          gen: "{{ (summ.split(';g=')[1].split(';')[0] if ';g=' in summ else '') | string }}"
+          ready: "{{ is_state('sensor.ecco_clock_dongle_ecco_fallback_profile_state', 'VALID') and ((gen | string) | regex_match('^[0-9]+$')) }}"
+      - condition: template
+        value_template: "{{ ready }}"
+      - action: esphome.ecco_clock_dongle_recovery_execute
+        data:
+          action: RESTORE_PROFILE
+          target_id: "{{ gen | string }}"
+          confirmation: "RESTORE {{ gen }}"
+      - delay:
+          seconds: 3
+
+  # RE-ACTIVATE: the one-tap clear of the latch. Refused here unless the dongle's own readiness is on; the firmware checks it again.
+  ecco_recovery_reactivate:
+    alias: "ECCO - Recovery: Re-activate"
+    icon: mdi:shield-check
+    mode: single
+    max_exceeded: silent
+    sequence:
+      - variables:
+          seq: "{{ states('sensor.ecco_clock_dongle_ecco_recovery_event_seq') | string }}"
+          ready: "{{ is_state('binary_sensor.ecco_clock_dongle_ecco_recovery_ready', 'on') and ((seq | string) | regex_match('^[0-9]+$')) }}"
+      - condition: template
+        value_template: "{{ ready }}"
+      - action: esphome.ecco_clock_dongle_recovery_execute
+        data:
+          action: REACTIVATE
+          target_id: "{{ seq | string }}"
+          confirmation: "REACTIVATE {{ seq }}"
+      - delay:
+          seconds: 3
+
+  # ACCEPT: keep a state that does not match the profile (clears the latch WITHOUT restoring; the live match then shows the difference). Needs the
+  # dongle's recovery arm, which this script turns on, waits for (10 s) and turns off again if it never reads on.
+  ecco_recovery_accept:
+    alias: "ECCO - Recovery: Accept Current State"
+    icon: mdi:check-circle-outline
+    mode: single
+    max_exceeded: silent
+    sequence:
+      - variables:
+          seq: "{{ states('sensor.ecco_clock_dongle_ecco_recovery_event_seq') | string }}"
+          ready: "{{ (not is_state('binary_sensor.ecco_clock_dongle_ecco_recovery_required', 'off')) and ((seq | string) | regex_match('^[0-9]+$')) }}"
+      - condition: template
+        value_template: "{{ ready }}"
+      - action: switch.turn_on
+        target:
+          entity_id: switch.ecco_clock_dongle_ecco_recovery_arm
+      - wait_template: "{{ is_state('switch.ecco_clock_dongle_ecco_recovery_arm', 'on') }}"
+        timeout: "00:00:10"
+        continue_on_timeout: true
+      - if:
+          - condition: state
+            entity_id: switch.ecco_clock_dongle_ecco_recovery_arm
+            state: "on"
+        then:
+          - action: esphome.ecco_clock_dongle_recovery_execute
+            data:
+              action: ACCEPT
+              target_id: "{{ seq | string }}"
+              confirmation: "ACCEPT {{ seq }}"
+          - delay:
+              seconds: 3
+        else:
+          - action: switch.turn_off
+            target:
+              entity_id: switch.ecco_clock_dongle_ecco_recovery_arm
+
+  # SET MODE: PROTECT_ONLY (the factory default) or FULL (the recovery manager also restores by itself). Arms first, like ACCEPT.
+  ecco_recovery_set_mode:
+    alias: "ECCO - Recovery: Set Recovery Mode"
+    icon: mdi:cog-outline
+    mode: single
+    max_exceeded: silent
+    fields:
+      mode:
+        description: "PROTECT_ONLY or FULL."
+        example: PROTECT_ONLY
+    sequence:
+      - variables:
+          wanted: "{{ mode | default('') | string }}"
+      - condition: template
+        value_template: "{{ wanted in ['PROTECT_ONLY', 'FULL'] }}"
+      - action: switch.turn_on
+        target:
+          entity_id: switch.ecco_clock_dongle_ecco_recovery_arm
+      - wait_template: "{{ is_state('switch.ecco_clock_dongle_ecco_recovery_arm', 'on') }}"
+        timeout: "00:00:10"
+        continue_on_timeout: true
+      - if:
+          - condition: state
+            entity_id: switch.ecco_clock_dongle_ecco_recovery_arm
+            state: "on"
+        then:
+          - action: esphome.ecco_clock_dongle_recovery_execute
+            data:
+              action: SET_MODE
+              target_id: "{{ wanted | string }}"
+              confirmation: "MODE {{ wanted }}"
+          - delay:
+              seconds: 3
+        else:
+          - action: switch.turn_off
+            target:
+              entity_id: switch.ecco_clock_dongle_ecco_recovery_arm

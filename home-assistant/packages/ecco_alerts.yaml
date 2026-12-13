@@ -1,0 +1,943 @@
+# ECCO Pro - Alert path: conditions, automations, runner dead-man, acknowledgement, start-up resync (WP2, R1; offline, source / simulator only)
+#
+# *** NOT INSTALLED, NOT LIVE-PROVEN. Reads dongle entities that only the R1 firmware publishes (an absent entity reads unknown, which raises
+# nothing here: the dongle's own absence is the alert ALR_DONGLE_UNAVAILABLE). Writes only helpers, persistent notifications, companion-app
+# notifications and bus events through script.ecco_alert_raise (ecco_alert_scripts.yaml). It calls no esphome service, no button and no
+# switch, and it never presses, ends, restores or raises anything. ***
+#
+# DESIGN (contract 7.2, A3 minimal set). Every alert whose condition is a LEVEL (a state that stays true) is one template binary sensor
+# `binary_sensor.ecco_alert_cond_*` that carries its own key, level and text as attributes. One generic script
+# (script.ecco_alert_from_condition) turns "this condition is on" into a raise and "it went off" into a CLEAR from those attributes, so the trigger
+# and the text can never disagree. An alert whose cause is an EVENT (a counter rising, a timer finishing, a webhook) has its own trigger.
+# The group automations trigger on the condition entities (to on: raise; on to off: clear) AND on the relayed dongle event ecco_safety_event
+# (re-check the group's conditions: a missed state edge cannot hide a latch; the duplicate guard of the raise script makes a second report of the
+# same fact harmless).
+#
+# THE CONDITIONS (the keys, levels and drafted texts are the contract's; the texts are DRAFTS for the owner's sign-off at Phase 3):
+#   ALARM / CRITICAL alerts are repeated every 30 s until acknowledged and latch until the owner's reset; WARN once plus every 5 minutes while true;
+#   INFO once. No text advises END, Force, Accept, START or raising anything; the first action is to look at the inverter display.
+# Two keys are additions of this package to the contract's catalogue (append-only, a MINOR addition): ALR_DONGLE_FLAGS (the four conditions the dongle
+# evaluates itself: stop needs owner, operator decision, import above ceiling, blind monitor) and ALR_CHARGE_NO_LEASE (the optional net: the battery
+# charging above 300 W at night with no ECCO lease, only during a commissioning session). ALR_DRILL is the drill's own key.
+#
+# NOT SESSION-GATED: ALR_IMPORT_HIGH (10500 W for 10 s) and every dongle-state alert. SESSION-GATED: the runner dead-man and the charging net.
+# The webhook id of the runner receiver is a SECRET (secrets.yaml, key ecco_alert_webhook_id), never in this repository.
+
+template:
+  - binary_sensor:
+      # ---- the hazard sensors named by the contract (HA-039, HA-040, HA-049) ----------------------------------------------------------------
+      - name: ECCO Alert H1 Import High
+        unique_id: ecco_alert_h1_import_high
+        device_class: problem
+        delay_on: "00:00:10"
+        delay_off: "00:00:10"
+        state: "{{ (states('sensor.ecco_grid_power') | float(0)) > 10500 }}"
+        attributes:
+          key: ALR_IMPORT_HIGH
+          level: ALARM
+          text: "Grid import is above 10.5 kW. Switch off large loads. ECCO only ever lowers its own charging."
+
+      - name: ECCO Alert H4 Dongle Flags
+        unique_id: ecco_alert_h4_dongle_flags
+        device_class: problem
+        state: >-
+          {{ is_state('binary_sensor.ecco_gentle_alert_stop_needs_owner', 'on')
+             or is_state('binary_sensor.ecco_gentle_alert_operator', 'on')
+             or is_state('binary_sensor.ecco_gentle_alert_import_ceiling', 'on')
+             or is_state('binary_sensor.ecco_gentle_alert_monitor_blind', 'on') }}
+        attributes:
+          key: ALR_DONGLE_FLAGS
+          level: ALARM
+          text: "The dongle reports a protective condition (stop needs owner, operator decision, import above ceiling or blind monitor). Check the Grid ticks at the inverter display. ECCO changes nothing here."
+
+      # The optional net: the battery charging above 300 W with no ECCO lease, at night only (battery output power is positive = discharge; PV below 100 W
+      # so that solar charging never reads as a fault), only during a commissioning session.
+      - name: ECCO Alert H5 Charging Without Lease
+        unique_id: ecco_alert_h5_charging_without_lease
+        device_class: problem
+        delay_on: "00:00:10"
+        delay_off: "00:00:10"
+        state: >-
+          {{ is_state('input_boolean.ecco_commissioning_session', 'on')
+             and (states('sensor.ecco_clock_dongle_ecco_battery_output_power') | float(0)) < -300
+             and (states('sensor.ecco_pv_power') | float(9999)) < 100
+             and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'off')
+             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off')
+             and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') }}
+        attributes:
+          key: ALR_CHARGE_NO_LEASE
+          level: ALARM
+          text: "The battery is charging above 300 W with no ECCO lease. Check the Grid ticks at the inverter display. ECCO changes nothing here."
+
+      # ---- the dongle-state conditions -------------------------------------------------------------------------------------------------------
+      - name: ECCO Alert Cond F4 Fired
+        unique_id: ecco_alert_cond_f4_fired
+        device_class: problem
+        state: >-
+          {{ states('sensor.ecco_clock_dongle_ecco_f4_state') in ['PENDING', 'VERIFIED']
+             and states('sensor.ecco_clock_dongle_ecco_f4_last_reason') not in ['TARGET_REACHED', 'WINDOW_END', 'NONE', 'unknown', 'unavailable', ''] }}
+        attributes:
+          key: ALR_F4_FIRED
+          level: ALARM
+          text: >-
+            {{ ('ECCO stopped grid charging (reason ' ~ (states('sensor.ecco_clock_dongle_ecco_f4_last_reason') | regex_replace('[^A-Za-z0-9_]', '?'))
+               ~ '). Check the inverter display: Grid ticks should be off. Do not change settings.')[:200] }}
+
+      - name: ECCO Alert Cond F4 Unconfirmed
+        unique_id: ecco_alert_cond_f4_unconfirmed
+        device_class: problem
+        state: "{{ is_state('sensor.ecco_clock_dongle_ecco_f4_state', 'UNCONFIRMED') }}"
+        attributes:
+          key: ALR_F4_UNCONFIRMED
+          level: CRITICAL
+          text: "ECCO could NOT confirm that grid charging stopped. At the inverter display untick Grid on every slot now."
+
+      - name: ECCO Alert Cond Recovery Required
+        unique_id: ecco_alert_cond_recovery_required
+        device_class: problem
+        state: >-
+          {{ is_state('binary_sensor.ecco_clock_dongle_ecco_recovery_required', 'on')
+             and states('sensor.ecco_clock_dongle_ecco_recovery_state') in ['PROTECTING', 'PROTECTED'] }}
+        attributes:
+          key: ALR_RECOVERY_REQUIRED
+          level: ALARM
+          text: >-
+            {{ ('ECCO is protected and waiting (reason ' ~ (states('sensor.ecco_clock_dongle_ecco_recovery_reason') | regex_replace('[^A-Za-z0-9_]', '?'))
+               ~ '). Automation is blocked until recovery is checked. Open the Recovery panel.')[:200] }}
+
+      - name: ECCO Alert Cond Recovery Hold
+        unique_id: ecco_alert_cond_recovery_hold
+        device_class: problem
+        state: "{{ is_state('binary_sensor.ecco_clock_dongle_ecco_recovery_unresolved_fault', 'on') }}"
+        attributes:
+          key: ALR_RECOVERY_PROTECTIVE_HOLD
+          level: CRITICAL
+          text: >-
+            {{ ('ECCO could not restore everything: ' ~ (states('sensor.ecco_clock_dongle_ecco_recovery_held_back') | regex_replace('[^A-Za-z0-9_:;,. -]', '?'))[:60]
+               ~ '. The inverter is held in a protective state. Compare the display with the saved profile.')[:200] }}
+
+      - name: ECCO Alert Cond Recovery Recovered
+        unique_id: ecco_alert_cond_recovery_recovered
+        state: "{{ is_state('sensor.ecco_clock_dongle_ecco_recovery_state', 'RECOVERED') }}"
+        attributes:
+          key: ALR_RECOVERY_RECOVERED
+          level: INFO
+          text: "ECCO recovered to the saved profile and verified it by readback. Re-activate from the Recovery panel when you are ready."
+
+      - name: ECCO Alert Cond Deadman Pre
+        unique_id: ecco_alert_cond_deadman_pre
+        device_class: problem
+        state: >-
+          {{ is_state('sensor.ecco_clock_dongle_ecco_supervision_state', 'SUSPECT')
+             and is_state('binary_sensor.ecco_clock_dongle_ecco_deadman_armed', 'on') }}
+        attributes:
+          key: ALR_DEADMAN_PRE
+          level: WARN
+          text: "Home Assistant has not answered the dongle for 90 s while ECCO controls charging. The dongle stops grid charging by itself at 300 s."
+
+      - name: ECCO Alert Cond Lease Overdue
+        unique_id: ecco_alert_cond_lease_overdue
+        device_class: problem
+        state: "{{ is_state('binary_sensor.ecco_gentle_alert_overdue', 'on') }}"
+        attributes:
+          key: ALR_LEASE_OVERDUE
+          level: ALARM
+          text: "A Gentle lease has run past its window with a Grid tick still on. Check the display. ECCO holds and changes nothing."
+
+      - name: ECCO Alert Cond Protection Data
+        unique_id: ecco_alert_cond_protection_data
+        device_class: problem
+        state: >-
+          {{ is_state('binary_sensor.ecco_clock_dongle_ecco_import_data_trusted', 'off')
+             and is_state('binary_sensor.ecco_clock_dongle_ecco_deadman_armed', 'on') }}
+        attributes:
+          key: ALR_PROTECTION_DATA_UNTRUSTED
+          level: CRITICAL
+          text: "Grid import data is not trusted while ECCO is charging from the grid. ECCO has lowered the charge current and stops grid charging within 30 s. Change nothing."
+
+      - name: ECCO Alert Cond Dongle Unavailable
+        unique_id: ecco_alert_cond_dongle_unavailable
+        device_class: problem
+        delay_on: "00:01:00"
+        delay_off: "00:00:10"
+        state: >-
+          {{ states('binary_sensor.ecco_clock_dongle_telemetry_online') != 'on'
+             or states('sensor.ecco_clock_dongle_ecco_supervision_state') in ['unknown', 'unavailable'] }}
+        attributes:
+          key: ALR_DONGLE_UNAVAILABLE
+          level: ALARM
+          text: "The ECCO dongle has not reported for 60 s. Its own protection keeps running. If charging, look at the inverter display."
+
+      - name: ECCO Alert Cond Inverter Link
+        unique_id: ecco_alert_cond_inverter_link
+        device_class: problem
+        state: >-
+          {{ is_state('binary_sensor.ecco_clock_dongle_ecco_inverter_link_ok', 'off')
+             and is_state('binary_sensor.ecco_clock_dongle_ecco_deadman_armed', 'on') }}
+        attributes:
+          key: ALR_INVERTER_LINK_LOST
+          level: CRITICAL
+          text: "The dongle cannot talk to the inverter, so it cannot stop grid charging. At the display untick Grid on every slot."
+
+      - name: ECCO Alert Cond Baseline Overdue
+        unique_id: ecco_alert_cond_baseline_overdue
+        device_class: problem
+        state: "{{ is_state('binary_sensor.ecco_clock_dongle_ecco_baseline_tick_overdue', 'on') }}"
+        attributes:
+          key: ALR_BASELINE_TICK_OVERDUE
+          level: ALARM
+          text: "A planned stop left a cheap-rate Grid tick off and ECCO could not restore it. Tomorrow's cheap charge will not run. Open the Recovery panel."
+
+      # The drill is stale when it was never run, lies in the future (a clock error) or is 30 days old (DRILL_VALID_DAYS).
+      - name: ECCO Alert Cond Drill Stale
+        unique_id: ecco_alert_cond_drill_stale
+        state: >-
+          {%- set age = as_timestamp(now()) - as_timestamp(states('input_datetime.ecco_alert_drill_passed_at'), 0) -%}
+          {{ age < 0 or age >= 2592000 }}
+        attributes:
+          key: ALR_DRILL_STALE
+          level: INFO
+          text: "The alert drill has not been run for 30 days. Run it before the next session."
+
+      # ---- the two summary sensors of the contract (HA-028, HA-029) --------------------------------------------------------------------------
+      - name: ECCO Alert Active
+        unique_id: ecco_alert_active
+        device_class: problem
+        state: >-
+          {{ is_state('input_boolean.ecco_alert_deadman_latched', 'on')
+             or is_state('input_boolean.ecco_alert_hazard_latched', 'on')
+             or is_state('input_boolean.ecco_alert_supervisor_latched', 'on')
+             or is_state('input_boolean.ecco_alert_recovery_latched', 'on') }}
+
+      # Ready = the drill passed within 30 days (never in the future) and nothing is latched. Any unreadable input reads not ready.
+      - name: ECCO Alert Path Ready
+        unique_id: ecco_alert_path_ready
+        device_class: running
+        state: >-
+          {%- set age = as_timestamp(now()) - as_timestamp(states('input_datetime.ecco_alert_drill_passed_at'), 0) -%}
+          {{ age >= 0 and age < 2592000 and is_state('binary_sensor.ecco_alert_active', 'off') }}
+
+script:
+  # Turns one condition sensor into a raise (event RAISE or REPEAT) or a CLEAR, from its own attributes. A raise needs the sensor to read on.
+  ecco_alert_from_condition:
+    alias: "ECCO ALERT - raise or clear the alert of one condition sensor"
+    mode: queued
+    max: 30
+    fields:
+      entity:
+        description: "A binary_sensor.ecco_alert_cond_* sensor, or one of the hazard sensors HA-039 / HA-040 / HA-049."
+      mode:
+        description: "RAISE, REPEAT or CLEAR."
+    sequence:
+      - variables:
+          md: "{{ mode | default('RAISE') | string | upper }}"
+          ak: "{{ state_attr(entity, 'key') }}"
+          al: "{{ state_attr(entity, 'level') }}"
+          at: "{{ state_attr(entity, 'text') }}"
+          usable: "{{ ak is not none and al is not none and (md == 'CLEAR' or is_state(entity, 'on')) }}"
+      - condition: template
+        value_template: "{{ usable }}"
+      - action: script.ecco_alert_raise
+        data:
+          key: "{{ ak }}"
+          level: "{{ al }}"
+          text: "{{ at | default('') }}"
+          source: "{{ entity }}"
+          event: "{{ md }}"
+
+automation:
+  # ---- HA-262: the F4 stop alerts -----------------------------------------------------------------------------------------------------------------
+  - id: ecco_alert_f4_events
+    alias: "ECCO ALERT - F4 stop alerts (fired, not confirmed)"
+    mode: queued
+    max: 10
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: &f4_conditions
+          - binary_sensor.ecco_alert_cond_f4_fired
+          - binary_sensor.ecco_alert_cond_f4_unconfirmed
+        to: "on"
+        id: raise
+      - trigger: state
+        entity_id: *f4_conditions
+        from: "on"
+        to: "off"
+        id: clear
+      - trigger: event
+        event_type: ecco_safety_event
+        id: event
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: raise
+            sequence:
+              - action: script.ecco_alert_from_condition
+                data:
+                  entity: "{{ trigger.entity_id }}"
+                  mode: RAISE
+          - conditions:
+              - condition: trigger
+                id: clear
+            sequence:
+              - action: script.ecco_alert_from_condition
+                data:
+                  entity: "{{ trigger.entity_id }}"
+                  mode: CLEAR
+        default:
+          - repeat:
+              for_each: *f4_conditions
+              sequence:
+                - action: script.ecco_alert_from_condition
+                  data:
+                    entity: "{{ repeat.item }}"
+                    mode: RAISE
+
+  # ---- HA-263: recovery alerts, and a Grid tick that changed while latched ---------------------------------------------------------------------------
+  - id: ecco_alert_recovery_events
+    alias: "ECCO ALERT - recovery alerts (required, protective hold, recovered, lease overdue, tick while latched)"
+    mode: queued
+    max: 10
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: &recovery_conditions
+          - binary_sensor.ecco_alert_cond_recovery_required
+          - binary_sensor.ecco_alert_cond_recovery_hold
+          - binary_sensor.ecco_alert_cond_recovery_recovered
+          - binary_sensor.ecco_alert_cond_lease_overdue
+        to: "on"
+        id: raise
+      - trigger: state
+        entity_id: *recovery_conditions
+        from: "on"
+        to: "off"
+        id: clear
+      - trigger: event
+        event_type: ecco_safety_event
+        id: event
+      - trigger: state
+        entity_id: sensor.ecco_clock_dongle_ecco_counter_unexplained_changes
+        id: tick_changed
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: raise
+            sequence:
+              - action: script.ecco_alert_from_condition
+                data:
+                  entity: "{{ trigger.entity_id }}"
+                  mode: RAISE
+          - conditions:
+              - condition: trigger
+                id: clear
+            sequence:
+              - action: script.ecco_alert_from_condition
+                data:
+                  entity: "{{ trigger.entity_id }}"
+                  mode: CLEAR
+          # The counter ROSE while the dongle's latch is on (or unreadable): a Grid tick or another setting changed while ECCO is latched.
+          - conditions:
+              - condition: trigger
+                id: tick_changed
+            sequence:
+              - condition: template
+                value_template: >-
+                  {{ trigger.from_state is not none and trigger.to_state is not none
+                     and (trigger.from_state.state | float(-1)) >= 0
+                     and (trigger.to_state.state | float(-1)) > (trigger.from_state.state | float(-1))
+                     and not is_state('binary_sensor.ecco_clock_dongle_ecco_recovery_required', 'off') }}
+              - action: script.ecco_alert_raise
+                data:
+                  key: ALR_GRID_RETICKED_WHILE_LATCHED
+                  level: CRITICAL
+                  text: "A Grid charge tick changed while ECCO is latched (display, SmartDeye or another writer). If you did not do it, untick it at the display."
+                  source: sensor.ecco_clock_dongle_ecco_counter_unexplained_changes
+                  event: REPEAT
+        default:
+          - repeat:
+              for_each: *recovery_conditions
+              sequence:
+                - action: script.ecco_alert_from_condition
+                  data:
+                    entity: "{{ repeat.item }}"
+                    mode: RAISE
+
+  # ---- HA-264: protection data, inverter link, dead-man pre-alert ---------------------------------------------------------------------------------
+  - id: ecco_alert_protection_data
+    alias: "ECCO ALERT - protection data, inverter link and dead-man pre-alert"
+    mode: queued
+    max: 10
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: &protection_conditions
+          - binary_sensor.ecco_alert_cond_protection_data
+          - binary_sensor.ecco_alert_cond_inverter_link
+          - binary_sensor.ecco_alert_cond_deadman_pre
+        to: "on"
+        id: raise
+      - trigger: state
+        entity_id: *protection_conditions
+        from: "on"
+        to: "off"
+        id: clear
+      - trigger: event
+        event_type: ecco_safety_event
+        id: event
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: raise
+            sequence:
+              - action: script.ecco_alert_from_condition
+                data:
+                  entity: "{{ trigger.entity_id }}"
+                  mode: RAISE
+          - conditions:
+              - condition: trigger
+                id: clear
+            sequence:
+              - action: script.ecco_alert_from_condition
+                data:
+                  entity: "{{ trigger.entity_id }}"
+                  mode: CLEAR
+        default:
+          - repeat:
+              for_each: *protection_conditions
+              sequence:
+                - action: script.ecco_alert_from_condition
+                  data:
+                    entity: "{{ repeat.item }}"
+                    mode: RAISE
+
+  # ---- HA-265: import above 10.5 kW for 10 s -------------------------------------------------------------------------------------------------------
+  - id: ecco_alert_import_high
+    alias: "ECCO ALERT - import above 10.5 kW"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.ecco_alert_h1_import_high
+        to: "on"
+        id: raise
+      - trigger: state
+        entity_id: binary_sensor.ecco_alert_h1_import_high
+        from: "on"
+        to: "off"
+        id: clear
+    actions:
+      - action: script.ecco_alert_from_condition
+        data:
+          entity: binary_sensor.ecco_alert_h1_import_high
+          mode: "{{ 'RAISE' if trigger.id == 'raise' else 'CLEAR' }}"
+
+  # ---- HA-266: the dongle is unavailable for 60 s --------------------------------------------------------------------------------------------------
+  - id: ecco_alert_dongle_unavailable
+    alias: "ECCO ALERT - dongle unavailable"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.ecco_alert_cond_dongle_unavailable
+        to: "on"
+        id: raise
+      - trigger: state
+        entity_id: binary_sensor.ecco_alert_cond_dongle_unavailable
+        from: "on"
+        to: "off"
+        id: clear
+    actions:
+      - action: script.ecco_alert_from_condition
+        data:
+          entity: binary_sensor.ecco_alert_cond_dongle_unavailable
+          mode: "{{ 'RAISE' if trigger.id == 'raise' else 'CLEAR' }}"
+
+  # ---- HA-267: an unexplained change while the latch is off, and the overdue baseline tick ------------------------------------------------------------
+  - id: ecco_alert_unexplained_change
+    alias: "ECCO ALERT - unexplained inverter change and overdue baseline tick"
+    mode: queued
+    max: 10
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: sensor.ecco_clock_dongle_ecco_counter_unexplained_changes
+        id: counter
+      - trigger: state
+        entity_id: binary_sensor.ecco_alert_cond_baseline_overdue
+        to: "on"
+        id: raise
+      - trigger: state
+        entity_id: binary_sensor.ecco_alert_cond_baseline_overdue
+        from: "on"
+        to: "off"
+        id: clear
+      - trigger: event
+        event_type: ecco_safety_event
+        id: event
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: counter
+            sequence:
+              - condition: template
+                value_template: >-
+                  {{ trigger.from_state is not none and trigger.to_state is not none
+                     and (trigger.from_state.state | float(-1)) >= 0
+                     and (trigger.to_state.state | float(-1)) > (trigger.from_state.state | float(-1))
+                     and is_state('binary_sensor.ecco_clock_dongle_ecco_recovery_required', 'off') }}
+              - action: script.ecco_alert_raise
+                data:
+                  key: ALR_UNEXPLAINED_CHANGE
+                  level: WARN
+                  text: "The inverter configuration changed outside ECCO (display, SmartDeye or another writer). Check Settings if you did not do it."
+                  source: sensor.ecco_clock_dongle_ecco_counter_unexplained_changes
+                  event: REPEAT
+          - conditions:
+              - condition: trigger
+                id: raise
+            sequence:
+              - action: script.ecco_alert_from_condition
+                data:
+                  entity: binary_sensor.ecco_alert_cond_baseline_overdue
+                  mode: RAISE
+          - conditions:
+              - condition: trigger
+                id: clear
+            sequence:
+              - action: script.ecco_alert_from_condition
+                data:
+                  entity: binary_sensor.ecco_alert_cond_baseline_overdue
+                  mode: CLEAR
+        default:
+          - action: script.ecco_alert_from_condition
+            data:
+              entity: binary_sensor.ecco_alert_cond_baseline_overdue
+              mode: RAISE
+
+  # ---- the drill-staleness reminder (INFO) --------------------------------------------------------------------------------------------------------
+  - id: ecco_alert_drill_stale
+    alias: "ECCO ALERT - the alert drill is stale"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.ecco_alert_cond_drill_stale
+        to: "on"
+        id: raise
+      - trigger: state
+        entity_id: binary_sensor.ecco_alert_cond_drill_stale
+        from: "on"
+        to: "off"
+        id: clear
+    actions:
+      - action: script.ecco_alert_from_condition
+        data:
+          entity: binary_sensor.ecco_alert_cond_drill_stale
+          mode: "{{ 'RAISE' if trigger.id == 'raise' else 'CLEAR' }}"
+
+  # ---- HA-272: the dongle's own flags and the charging net ------------------------------------------------------------------------------------------
+  - id: ecco_alert_hazard_latch
+    alias: "ECCO ALERT - dongle flags and charging without a lease (hazard latch)"
+    mode: queued
+    max: 10
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: &hazard_conditions
+          - binary_sensor.ecco_alert_h4_dongle_flags
+          - binary_sensor.ecco_alert_h5_charging_without_lease
+        to: "on"
+        id: raise
+      - trigger: state
+        entity_id: *hazard_conditions
+        from: "on"
+        to: "off"
+        id: clear
+    actions:
+      - action: script.ecco_alert_from_condition
+        data:
+          entity: "{{ trigger.entity_id }}"
+          mode: "{{ 'RAISE' if trigger.id == 'raise' else 'CLEAR' }}"
+
+  # ---- WARN repeat: every 5 minutes while a WARN condition still holds -------------------------------------------------------------------------------
+  - id: ecco_alert_warn_repeat
+    alias: "ECCO ALERT - repeat WARN alerts every 5 minutes while the condition holds"
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: time_pattern
+        minutes: "/5"
+    actions:
+      - repeat:
+          for_each:
+            - binary_sensor.ecco_alert_cond_deadman_pre
+          sequence:
+            - condition: template
+              value_template: "{{ is_state(repeat.item, 'on') and state_attr(repeat.item, 'level') == 'WARN' }}"
+            - action: script.ecco_alert_from_condition
+              data:
+                entity: "{{ repeat.item }}"
+                mode: REPEAT
+
+  # ---- HA-268: the runner heartbeat and relayed alarm receiver (webhook; the id is a secret) ---------------------------------------------------------------
+  - id: ecco_alert_deadman_receive
+    alias: "ECCO ALERT - runner heartbeat and alarm receiver (webhook)"
+    description: >-
+      Accepts only strictly advancing counters (replays and duplicates are ignored), restarts the supervisor and bridge dead-man timers, stores the
+      last accepted heartbeat and raises a relayed ALARM or CRITICAL of the runner. Writes helpers and timers, and raises through the alert script only.
+    mode: queued
+    max: 20
+    max_exceeded: silent
+    triggers:
+      - trigger: webhook
+        webhook_id: !secret ecco_alert_webhook_id
+        allowed_methods:
+          - POST
+        local_only: true
+    variables:
+      j: "{{ trigger.json if (trigger.json is defined and trigger.json is mapping) else {} }}"
+      shape_ok: "{{ (j.v | int(0)) == 1 and j.kind is defined and j.bseq is defined and j.bnonce is defined }}"
+      kind: "{{ j.kind | default('') | string }}"
+      prev: "{{ states('input_text.ecco_supervisor_heartbeat_info').split('|') }}"
+      has_prev: "{{ (prev | length) >= 8 }}"
+      p_run: "{{ prev[0] if has_prev else '' }}"
+      p_seq: "{{ (prev[1] | int(-1)) if has_prev else -1 }}"
+      p_bseq: "{{ (prev[6] | int(-1)) if has_prev else -1 }}"
+      p_bnonce: "{{ prev[7] if has_prev else '' }}"
+      bridge_adv: "{{ shape_ok and ((j.bnonce | string) != p_bnonce or (j.bseq | int(-1)) > p_bseq) }}"
+      sup_adv: >-
+        {{ bridge_adv and kind == 'hb' and (j.seq | int(-1)) >= 0 and ((j.run | string) != p_run or (j.seq | int(-1)) > p_seq) }}
+      news: "{{ (sup_adv and p_run != '' and (j.run | string) != p_run) or (bridge_adv and p_bnonce != '' and (j.bnonce | string) != p_bnonce) }}"
+      new_info: >-
+        {%- if sup_adv -%}{{ j.run }}|{{ j.seq }}|{{ j.state }}|{{ j.charge }}|{{ j.snap_age }}|{{ j.root }}|{{ j.bseq }}|{{ j.bnonce }}
+        {%- elif has_prev -%}{{ prev[0] }}|{{ prev[1] }}|{{ prev[2] }}|{{ prev[3] }}|{{ prev[4] }}|{{ prev[5] }}|{{ j.bseq }}|{{ j.bnonce }}
+        {%- else -%}||||||{{ j.bseq }}|{{ j.bnonce }}{%- endif -%}
+      stamp: "{{ as_timestamp(now()) | int(0) }}"
+    conditions:
+      - condition: template
+        value_template: "{{ shape_ok }}"
+    actions:
+      - if:
+          - condition: template
+            value_template: "{{ bridge_adv }}"
+        then:
+          - action: timer.start
+            target:
+              entity_id: timer.ecco_bridge_deadman
+            data:
+              duration: "00:00:20"
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: input_datetime.ecco_bridge_heartbeat
+            data:
+              timestamp: "{{ stamp }}"
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_supervisor_heartbeat_info
+            data:
+              value: "{{ new_info[:250] }}"
+      - if:
+          - condition: template
+            value_template: "{{ sup_adv }}"
+        then:
+          - action: timer.start
+            target:
+              entity_id: timer.ecco_supervisor_deadman
+            data:
+              duration: "{{ '00:02:00' if (j.state | string) == 'DONE' else '00:00:25' }}"
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: input_datetime.ecco_supervisor_heartbeat
+            data:
+              timestamp: "{{ stamp }}"
+          # a heartbeat that arrives after the dead-man fired ends that alert (only when it is listed: no CLEAR event per heartbeat)
+          - if:
+              - condition: template
+                value_template: "{{ ';SUPERVISOR_LOST;' in (';' ~ states('input_text.ecco_alert_keys') ~ ';') }}"
+            then:
+              - action: script.ecco_alert_raise
+                data:
+                  key: ALR_SUPERVISOR_LOST
+                  level: WARN
+                  text: "The commissioning runner reports again."
+                  source: automation.ecco_alert_deadman_receive
+                  event: CLEAR
+      - if:
+          - condition: template
+            value_template: "{{ news }}"
+        then:
+          - action: script.turn_on
+            target:
+              entity_id: script.ecco_alert_channel_phone
+            data:
+              variables:
+                level: info
+                title: "ECCO: runner or bridge restarted"
+                text: "A new runner run or a new bridge start was seen. Verify at the inverter display that nothing is charging before relying on supervision."
+                tag: ecco_alert_info
+      - if:
+          - condition: template
+            value_template: "{{ bridge_adv and kind == 'alarm' and (j.level | string) in ['ALARM', 'CRITICAL'] }}"
+        then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_alert_supervisor_text
+            data:
+              value: "{{ ((j.key | string) ~ ' ' ~ (j.level | string) ~ ': ' ~ (j.text | string))[:250] }}"
+          - action: script.ecco_alert_raise
+            data:
+              key: ALR_SUPERVISOR_ALARM
+              level: "{{ j.level | string }}"
+              text: "{{ (j.text | default('') | string) }}"
+              source: automation.ecco_alert_deadman_receive
+              producer: BRIDGE
+              event: REPEAT
+
+  # ---- HA-269: arm and disarm the runner dead-man with the commissioning session ------------------------------------------------------------------------
+  - id: ecco_alert_session_arm
+    alias: "ECCO ALERT - arm and disarm the runner dead-man with the commissioning session"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: input_boolean.ecco_commissioning_session
+        to: "on"
+        id: armed
+      - trigger: state
+        entity_id: input_boolean.ecco_commissioning_session
+        to: "off"
+        id: disarmed
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: armed
+            sequence:
+              - action: timer.start
+                target:
+                  entity_id: timer.ecco_supervisor_deadman
+                data:
+                  duration: "00:01:00"
+              - action: timer.start
+                target:
+                  entity_id: timer.ecco_bridge_deadman
+                data:
+                  duration: "00:01:00"
+        default:
+          - action: timer.cancel
+            target:
+              entity_id:
+                - timer.ecco_supervisor_deadman
+                - timer.ecco_bridge_deadman
+
+  # ---- HA-270 / HA-271: the runner dead-man and the bridge dead-man fired ----------------------------------------------------------------------------------
+  - id: ecco_alert_deadman_supervisor_fire
+    alias: "ECCO ALERT - runner dead-man expired"
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: event
+        event_type: timer.finished
+        event_data:
+          entity_id: timer.ecco_supervisor_deadman
+    conditions:
+      - condition: state
+        entity_id: input_boolean.ecco_commissioning_session
+        state: "on"
+    actions:
+      - variables:
+          m1: "{{ [((as_timestamp(now()) - as_timestamp(states('input_datetime.ecco_supervisor_heartbeat'), 0)) | round(1)), 3600] | min }}"
+          charging: >-
+            {{ is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')
+               or is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on')
+               or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on')
+               or (states('sensor.ecco_clock_dongle_ecco_battery_output_power') | float(0)) < -300 }}
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.ecco_drill_m1_s
+        data:
+          value: "{{ m1 }}"
+      - action: script.ecco_alert_raise
+        data:
+          key: ALR_SUPERVISOR_LOST
+          level: "{{ 'CRITICAL' if charging else 'WARN' }}"
+          text: "The commissioning runner stopped reporting. Check the inverter display and the PC."
+          source: timer.ecco_supervisor_deadman
+          producer: HA_DEADMAN
+      # a runner that stays silent for 90 s more while ECCO is charging becomes CRITICAL
+      - if:
+          - condition: template
+            value_template: "{{ not charging }}"
+        then:
+          - delay:
+              seconds: 90
+          - if:
+              - condition: state
+                entity_id: timer.ecco_supervisor_deadman
+                state: "idle"
+              - condition: state
+                entity_id: input_boolean.ecco_commissioning_session
+                state: "on"
+              - condition: template
+                value_template: >-
+                  {{ is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')
+                     or is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on')
+                     or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on')
+                     or (states('sensor.ecco_clock_dongle_ecco_battery_output_power') | float(0)) < -300 }}
+            then:
+              - action: script.ecco_alert_raise
+                data:
+                  key: ALR_SUPERVISOR_LOST
+                  level: CRITICAL
+                  text: "The commissioning runner stopped reporting. Check the inverter display and the PC."
+                  source: timer.ecco_supervisor_deadman
+                  producer: HA_DEADMAN
+                  event: REPEAT
+
+  - id: ecco_alert_deadman_bridge_fire
+    alias: "ECCO ALERT - alert bridge dead-man expired"
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: event
+        event_type: timer.finished
+        event_data:
+          entity_id: timer.ecco_bridge_deadman
+    conditions:
+      - condition: state
+        entity_id: input_boolean.ecco_commissioning_session
+        state: "on"
+    actions:
+      - action: script.ecco_alert_raise
+        data:
+          key: ALR_SUPERVISOR_LOST
+          level: CRITICAL
+          text: "The alert bridge stopped reporting, so the runner state is unknown. Check the inverter display and the PC."
+          source: timer.ecco_bridge_deadman
+          producer: HA_DEADMAN
+
+  # ---- HA-273: the phone acknowledgement ----------------------------------------------------------------------------------------------------------------
+  # It stops the 30 s repeat and records M2 (drill); it clears no latch and calls nothing of the dongle.
+  - id: ecco_alert_ack
+    alias: "ECCO ALERT - acknowledge from the phone"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: event
+        event_type: mobile_app_notification_action
+        event_data:
+          action: ECCO_ACK
+    actions:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.ecco_alert_acked_at
+        data:
+          timestamp: "{{ as_timestamp(now()) | int(0) }}"
+      - if:
+          - condition: state
+            entity_id: input_boolean.ecco_alert_drill_mode
+            state: "on"
+        then:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.ecco_drill_m2_s
+            data:
+              value: "{{ [((as_timestamp(now()) - as_timestamp(states('input_datetime.ecco_alert_raised_at'), 0)) | round(1)), 3600] | min }}"
+      - event: ecco_alert_ack
+        event_data:
+          alert_id: "{{ states('input_text.ecco_alert_id') }}"
+          t: "{{ as_timestamp(now()) | int(0) }}"
+          by: "{{ trigger.event.data.get('device_id', 'phone') if trigger.event.data is mapping else 'phone' }}"
+
+  # ---- HA-274: look again 60 s after Home Assistant starts and after an automation reload ------------------------------------------------------------------
+  # Persistent notifications live in memory and an edge can be missed while Home Assistant is down: re-raise every alert whose condition is on,
+  # dismiss the notices of those that are off, and re-arm the runner timers with the 60 s grace when a session is open.
+  - id: ecco_alert_ha_start_resync
+    alias: "ECCO ALERT - resync 60 s after Home Assistant starts or automations reload"
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: event
+        event_type: automation_reloaded
+    actions:
+      - delay:
+          seconds: 60
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_alert_keys
+        data:
+          value: ""
+      - repeat:
+          for_each:
+            - binary_sensor.ecco_alert_cond_f4_fired
+            - binary_sensor.ecco_alert_cond_f4_unconfirmed
+            - binary_sensor.ecco_alert_cond_recovery_required
+            - binary_sensor.ecco_alert_cond_recovery_hold
+            - binary_sensor.ecco_alert_cond_recovery_recovered
+            - binary_sensor.ecco_alert_cond_deadman_pre
+            - binary_sensor.ecco_alert_cond_lease_overdue
+            - binary_sensor.ecco_alert_cond_protection_data
+            - binary_sensor.ecco_alert_cond_dongle_unavailable
+            - binary_sensor.ecco_alert_cond_inverter_link
+            - binary_sensor.ecco_alert_cond_baseline_overdue
+            - binary_sensor.ecco_alert_cond_drill_stale
+            - binary_sensor.ecco_alert_h1_import_high
+            - binary_sensor.ecco_alert_h4_dongle_flags
+            - binary_sensor.ecco_alert_h5_charging_without_lease
+          sequence:
+            - choose:
+                - conditions:
+                    - condition: template
+                      value_template: "{{ is_state(repeat.item, 'on') and state_attr(repeat.item, 'level') != 'INFO' }}"
+                  sequence:
+                    - action: script.ecco_alert_from_condition
+                      data:
+                        entity: "{{ repeat.item }}"
+                        mode: REPEAT
+                - conditions:
+                    - condition: template
+                      value_template: "{{ is_state(repeat.item, 'off') }}"
+                  sequence:
+                    - action: script.turn_on
+                      target:
+                        entity_id: script.ecco_alert_channel_persistent
+                      data:
+                        variables:
+                          key: "{{ state_attr(repeat.item, 'key') | default('') }}"
+                          dismiss: true
+      - if:
+          - condition: state
+            entity_id: input_boolean.ecco_commissioning_session
+            state: "on"
+        then:
+          - action: timer.start
+            target:
+              entity_id: timer.ecco_supervisor_deadman
+            data:
+              duration: "00:01:00"
+          - action: timer.start
+            target:
+              entity_id: timer.ecco_bridge_deadman
+            data:
+              duration: "00:01:00"
+          - action: script.turn_on
+            target:
+              entity_id: script.ecco_alert_channel_phone
+            data:
+              variables:
+                level: high
+                title: "ECCO: Home Assistant restarted or reloaded during a session"
+                text: "The runner dead-man was re-armed with a 60 s grace. Look at the inverter display before relying on supervision."
+                tag: ecco_alert_info

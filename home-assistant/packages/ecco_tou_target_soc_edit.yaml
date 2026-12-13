@@ -10,6 +10,9 @@
 # same technique, its own pins): the installed text is render_crossing(render_cyclic(render_stage1(Stage 0))).
 # tsr1 (2026-12-07): home-assistant/prototypes/acs-stage1/tsr1_transform.py then opens the target SOC range to 0..100 on that text (the
 # same technique, its own pins): the installed text is render_tsr1(render_crossing(render_cyclic(render_stage1(Stage 0)))).
+# wp2l (2026-12-13): home-assistant/prototypes/acs-stage1/wp2l_transform.py then adds the recovery latch refusal to every copy of
+# the gate (the same technique, its own pins): the installed text is
+# render_wp2l(render_tsr1(render_crossing(render_cyclic(render_stage1(Stage 0))))).
 #
 # Scope: exactly one value of one slot per request, and nothing else is staged. The settings:
 #   target_soc     TOU slot N target SOC (inverter register 267+N, %), 0..100 in whole 1 % steps (tsr1: no lower bound from the
@@ -30,6 +33,8 @@
 #                  staged with select.select_first (None is the select's first option) and Grid with select.select_option, because
 #                  Home Assistant result-parses even static service data and would turn a static "None" into Python None
 # Refused on every setting: 00:00-03:00 local on the last Sunday of March and of October (UK clock change nights).
+# Refused on every setting while ECCO is latched (wp2l): binary_sensor.ecco_recovery_latch (the one latch input of Home Assistant
+# code) is not off, so on, unknown and unavailable all refuse; the firmware refuses a TOU write under the latch on its own as well.
 # This package writes NO register itself: it drives the existing, live-proven firmware path once per request (Load Current Slot N To
 # Manual Staging -> Manual Configuration Write Enable -> Apply Manual Slot N Settings). That path rewrites the whole slot (232 bit0, the
 # slot's start/end pair, power, SOC, flags) from staging, verifies by exact readback, and has NO durable snapshot and NO rollback; this
@@ -234,7 +239,8 @@ script:
             {% set fp_start = as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) %}
             {% set dg_start = as_timestamp(states('input_datetime.ecco_dump_to_grid_schedule_start'), 0) %}
             {% set soon = as_timestamp(now()) + 900 %}
-            {% if not is_state('input_boolean.ecco_cfg_edit_review_required', 'off') %}an earlier edit's outcome needs manual review first
+            {% if not is_state('binary_sensor.ecco_recovery_latch', 'off') %}ECCO is latched (the Recovery panel shows why): no TOU edit now
+            {% elif not is_state('input_boolean.ecco_cfg_edit_review_required', 'off') %}an earlier edit's outcome needs manual review first
             {% elif not e %}invalid slot (1-6)
             {% elif setting not in ['target_soc', 'power', 'start_time', 'charge_source'] %}unknown setting (target_soc, power, start_time or charge_source)
             {% elif setting == 'target_soc' and (want < 0 or want > 100) %}target SOC must be 0-100 % (whole numbers)
@@ -477,7 +483,8 @@ script:
             {% set fp_start = as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) %}
             {% set dg_start = as_timestamp(states('input_datetime.ecco_dump_to_grid_schedule_start'), 0) %}
             {% set soon = as_timestamp(now()) + 900 %}
-            {% if not is_state('input_boolean.ecco_cfg_edit_review_required', 'off') %}an earlier edit's outcome needs manual review first
+            {% if not is_state('binary_sensor.ecco_recovery_latch', 'off') %}ECCO is latched (the Recovery panel shows why): no TOU edit now
+            {% elif not is_state('input_boolean.ecco_cfg_edit_review_required', 'off') %}an earlier edit's outcome needs manual review first
             {% elif not e %}invalid slot (1-6)
             {% elif setting not in ['target_soc', 'power', 'start_time', 'charge_source'] %}unknown setting (target_soc, power, start_time or charge_source)
             {% elif setting == 'target_soc' and (want < 0 or want > 100) %}target SOC must be 0-100 % (whole numbers)
@@ -651,7 +658,8 @@ script:
                 {% set fp_start = as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) %}
                 {% set dg_start = as_timestamp(states('input_datetime.ecco_dump_to_grid_schedule_start'), 0) %}
                 {% set soon = as_timestamp(now()) + 900 %}
-                {% if not is_state('input_boolean.ecco_cfg_edit_review_required', 'off') %}an earlier edit's outcome needs manual review first
+                {% if not is_state('binary_sensor.ecco_recovery_latch', 'off') %}ECCO is latched (the Recovery panel shows why): no TOU edit now
+                {% elif not is_state('input_boolean.ecco_cfg_edit_review_required', 'off') %}an earlier edit's outcome needs manual review first
                 {% elif not e %}invalid slot (1-6)
                 {% elif setting not in ['target_soc', 'power', 'start_time', 'charge_source'] %}unknown setting (target_soc, power, start_time or charge_source)
                 {% elif setting == 'target_soc' and (want < 0 or want > 100) %}target SOC must be 0-100 % (whole numbers)
@@ -906,7 +914,8 @@ script:
                         {% set fp_start = as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) %}
                         {% set dg_start = as_timestamp(states('input_datetime.ecco_dump_to_grid_schedule_start'), 0) %}
                         {% set soon = as_timestamp(now()) + 900 %}
-                        {% if not is_state('input_boolean.ecco_cfg_edit_review_required', 'off') %}an earlier edit's outcome needs manual review first
+                        {% if not is_state('binary_sensor.ecco_recovery_latch', 'off') %}ECCO is latched (the Recovery panel shows why): no TOU edit now
+                        {% elif not is_state('input_boolean.ecco_cfg_edit_review_required', 'off') %}an earlier edit's outcome needs manual review first
                         {% elif not e %}invalid slot (1-6)
                         {% elif setting not in ['target_soc', 'power', 'start_time', 'charge_source'] %}unknown setting (target_soc, power, start_time or charge_source)
                         {% elif setting == 'target_soc' and (want < 0 or want > 100) %}target SOC must be 0-100 % (whole numbers)
@@ -1140,7 +1149,7 @@ script:
                                       title: "ECCO: TOU slot {{ n }} {{ label }} changed to {{ wdisp }}"
                                       message: >-
                                         Verified on the inverter (was {{ bdisp }}); every other value written with slot {{ n }} is unchanged{% if setting == 'start_time' %} (register {{ reg }} is also the end of slot {{ 6 if n == 1 else n - 1 }}, which now ends at {{ wdisp }}){% endif %}.
-                                        {% if setting == 'start_time' %}The fallback profile now shows CONTEXT (slot times are context): if this is the new normal, Review and Save the fallback profile. {% if f1_ok %}Slot {{ pn }}'s Manual Controls staging was refreshed by the editor (one Load Current Slot {{ pn }} press, no register written): its staged end now holds {{ wdisp }}.{% else %}Slot {{ pn }}'s Manual Controls staging could NOT be refreshed by the editor. Before any Manual Controls Apply of slot {{ pn }}, press Load Current Slot {{ pn }} (or Load All): its staged end still holds the old {{ bdisp }}.{% endif %}{% else %}The fallback profile now differs from the inverter (Fallback status DRIFT): if this is the new normal, Review and Save the fallback profile.{% endif %}
+                                        {% if setting == 'start_time' %}The fallback profile now shows CONTEXT (slot times are context): if this is the new normal, Review and Save the fallback profile (admin Geek view); until you do, the saved profile, which a recovery restores, is unchanged. {% if f1_ok %}Slot {{ pn }}'s Manual Controls staging was refreshed by the editor (one Load Current Slot {{ pn }} press, no register written): its staged end now holds {{ wdisp }}.{% else %}Slot {{ pn }}'s Manual Controls staging could NOT be refreshed by the editor. Before any Manual Controls Apply of slot {{ pn }}, press Load Current Slot {{ pn }} (or Load All): its staged end still holds the old {{ bdisp }}.{% endif %}{% else %}The fallback profile now differs from the inverter (Fallback status DRIFT): if this is the new normal, Review and Save the fallback profile (admin Geek view); until you do, the saved profile, which a recovery restores, is unchanged.{% endif %}
                                         To undo, review slot {{ n }} {{ label }} back to {{ bdisp }} (setting {{ setting }}) and confirm with: SET SLOT {{ n }} {{ uphr }} REVIEW <the new review code>
                             default:
                               - action: input_text.set_value

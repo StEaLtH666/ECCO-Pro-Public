@@ -264,6 +264,37 @@ home_assistant_packages:
     method: ssh_file_copy
     restart_required: false
 
+  # Recovery latch gate - wp2a (R1; NOT installed, NOT LIVE-PROVEN; needs the R1 firmware): binary_sensor.ecco_recovery_latch, the ONE Home Assistant input for the dongle's recovery latch (unavailable means
+  # blocked), the status-strip banner, the relay of the dongle's last-event line to the ecco_safety_event bus event and the unexplained-change time stamp. Writes one helper only. Install the whole wp2a set in ONE
+  # window with ONE full Home Assistant restart (new helpers, timers and a webhook trigger).
+  - source: home-assistant/packages/ecco_recovery_gate.yaml
+    destination: /config/packages/ecco_recovery_gate.yaml
+    method: ssh_file_copy
+    restart_required: true
+  # Alert path helpers and timers - wp2a (helpers only; the latches, the drill record and the runner dead-man timers; no initial values).
+  - source: home-assistant/packages/ecco_alert_helpers.yaml
+    destination: /config/packages/ecco_alert_helpers.yaml
+    method: ssh_file_copy
+    restart_required: true
+  # Alert path scripts - wp2a: script.ecco_alert_raise (the ONLY entry to the alert channels), the escalation loop, the phone / audible / persistent / second-contact channels, the owner's reset and the drill. The
+  # phone channel names the PLACEHOLDER target notify.mobile_app_OWNER_PHONE: the reviewed installer substitutes the owner's phone from a secret; until then the phone channel fails inside its own script only.
+  # The audible device and the second contact are inert until the owner names them. Calls no dongle service.
+  - source: home-assistant/packages/ecco_alert_scripts.yaml
+    destination: /config/packages/ecco_alert_scripts.yaml
+    method: ssh_file_copy
+    restart_required: true
+  # Alerts - wp2a: the condition sensors and the automations of the 20 alert keys, the runner dead-man receiver (webhook id from secrets.yaml key ecco_alert_webhook_id, never in a repository), the phone
+  # acknowledgement and the 60 s resync. Calls no dongle service.
+  - source: home-assistant/packages/ecco_alerts.yaml
+    destination: /config/packages/ecco_alerts.yaml
+    method: ssh_file_copy
+    restart_required: true
+  # Gentle readiness and LEGACY_WRITERS_RETIRED - wp2a: replaces the per-session arm and the legacy-writer acknowledgement as the START precondition (the old helpers stay, deprecated). Read-only.
+  - source: home-assistant/packages/ecco_readiness.yaml
+    destination: /config/packages/ecco_readiness.yaml
+    method: ssh_file_copy
+    restart_required: true
+
 dashboard:
   source: home-assistant/dashboards/ecco_pro.yaml
   destination: /config/ecco/dashboards/ecco_pro.yaml

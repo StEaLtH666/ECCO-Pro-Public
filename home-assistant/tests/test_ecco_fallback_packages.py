@@ -196,6 +196,9 @@ expected_status = {
     # FB-C3: the diagnostic decoder of the five dongle shadow strings and its banner flag (test_ecco_shadow_check_ux.py owns their behaviour)
     "ecco_shadow_check": ("sensor", "ECCO Shadow Check"),
     "ecco_shadow_episode_open": ("binary_sensor", "ECCO Shadow Episode Open"),
+    # R1 (WP2): the two readiness mirrors (this package is the one place that names the dongle's profile entities; ecco_readiness.yaml reads the mirrors)
+    "ecco_readiness_profile_valid": ("binary_sensor", "ECCO Readiness Profile Valid"),
+    "ecco_readiness_live_match": ("binary_sensor", "ECCO Readiness Live Match"),
 }
 check("status package defines exactly the locked unique ids",
       sorted(STATUS_ENT) == sorted(expected_status), str(sorted(STATUS_ENT)))
@@ -203,6 +206,13 @@ for uid, (platform, name) in expected_status.items():
     ent = STATUS_ENT.get(uid, {})
     check(f"{uid}: platform {platform} and name {name!r}",
           ent.get("_platform") == platform and ent.get("name") == name)
+# R1 (WP2): the two readiness mirrors read ONE dongle flag each and read off for anything but on
+for uid, src in (("ecco_readiness_profile_valid", f"binary_sensor.{DEV}_ecco_fallback_profile_valid"), ("ecco_readiness_live_match", f"binary_sensor.{DEV}_ecco_fallback_live_match")):
+    ent = STATUS_ENT[uid]
+    got = {val: render(tpl(ent), {src: val}, extra={"is_state": (lambda e, s, V={src: val}: V.get(e, "unknown") == s)}) for val in ("on", "off", "unknown", "unavailable", "", "ON")}
+    check(f"{uid}: reads on only for on (off, unknown, unavailable, empty and any other text read off)",
+          got == {"on": "True", "off": "False", "unknown": "False", "unavailable": "False", "": "False", "ON": "False"}, str(got))
+    check(f"{uid}: names exactly its one dongle entity and nothing else", re.findall(r"(?:binary_sensor|sensor)\.[a-z0-9_]+", tpl(ent)) == [src], tpl(ent))
 hw_ent = STATUS_ENT["ecco_fallback_generation_high_water"]
 check("only the high-water sensor is trigger-based", [u for u, e in STATUS_ENT.items() if e["_triggers"]] ==
       ["ecco_fallback_generation_high_water"])
@@ -343,7 +353,7 @@ display_expect = {
     "save_unconfirmed": "Blocked", "profile_regressed": "Blocked", "profile_unusable": "Blocked",
     "live_out_of_domain": "Blocked", "not_captured": "Not Captured", "invalidated": "Invalidated",
     "drift_export": "Drifted", "drift_context": "Drifted", "drift_values": "Drifted",
-    "match": "Ready", "paused": "Ready",
+    "match": "Ready", "paused": "Unknown",   # CHANGED DELIBERATELY (R1, L6): a paused comparison says nothing about the saved profile, so it no longer reads Ready
     "shadow_episode": "Shadow Recovery",   # FB-C3
     "something_else": "Unknown", "unknown": "Unknown", "unavailable": "Unknown",
 }
@@ -374,7 +384,7 @@ check("export hazard eh=1 is appended to a lockout subline",
 check("export hazard eh=U with a Dump obligation says state unknown",
       "Export state unknown - check the inverter." in render(
           SUBLINE, {CODE: "lease_lockout", B10: lm(obl="FP:CR,DP:ON,R4:CR,BUS:OK", eh="U")}))
-check("paused subline names the running feature (Ready, with subline)",
+check("paused subline names the running feature (Unknown, with subline; L6)",
       render(SUBLINE, {CODE: "paused", B10: lm(m="PAUSED", obl="FP:AC,DP:CR,R4:CR,BUS:OK")}) ==
       "Free Power is running - a restore would first end it")
 
@@ -552,11 +562,14 @@ print("")
 print("[9] Actions package: exactly the operator scripts, with the locked shape")
 scripts = actions_doc["script"]
 check("actions package top-level key is script only", list(actions_doc) == ["script"])
-check("actions package defines exactly save / replace_corrupt / invalidate / reset_high_water",
-      sorted(scripts) == sorted(["ecco_fallback_profile_save", "ecco_fallback_profile_replace_corrupt",
-                                 "ecco_fallback_profile_invalidate", "ecco_fallback_reset_high_water"]), str(sorted(scripts)))
-check("no RESTORE / ACKNOWLEDGE wrapper yet",
-      not any(("restore" in s or "acknowledge" in s) for s in scripts))
+# CHANGED DELIBERATELY (R1, WP2): the place this block reserved for the FB-E / FB-F wrappers now holds the four OPERATOR-ONLY recovery scripts of the integration contract
+# (HA-013 restore, HA-014 reactivate, HA-015 accept, HA-016 set mode); no automation calls them (section [10] and test_ecco_recovery_scripts.py pin that)
+FB_B3 = ["ecco_fallback_profile_save", "ecco_fallback_profile_replace_corrupt", "ecco_fallback_profile_invalidate", "ecco_fallback_reset_high_water"]
+RECOVERY = ["ecco_recovery_restore_profile", "ecco_recovery_reactivate", "ecco_recovery_accept", "ecco_recovery_set_mode"]
+check("actions package defines exactly the four FB-B3 scripts and the four operator-only recovery scripts",
+      sorted(scripts) == sorted(FB_B3 + RECOVERY), str(sorted(scripts)))
+check("the only RESTORE wrapper is the operator-only ecco_recovery_restore_profile; there is no ACKNOWLEDGE wrapper",
+      sorted(s for s in scripts if ("restore" in s or "acknowledge" in s)) == ["ecco_recovery_restore_profile"])
 EXEC_ACTION = "esphome.ecco_clock_dongle_" + EXECUTE
 for sid in ["ecco_fallback_profile_save", "ecco_fallback_profile_replace_corrupt", "ecco_fallback_profile_invalidate"]:
     s = scripts[sid]
@@ -611,9 +624,15 @@ reset = scripts["ecco_fallback_reset_high_water"]
 check("reset script only fires the high-water event (no device call)",
       reset["sequence"] == [{"event": "ecco_fallback_reset_high_water"}] and reset.get("mode") == "single")
 actions_code = code_text(ACTIONS_PKG)
-check("no wrapper references the arm entity or turns anything on",
-      ARM_ENTITY not in actions_code and "turn_on" not in actions_code and "toggle" not in actions_code
-      and "switch." not in actions_code and "button." not in actions_code)
+fb_b3_text = yaml.safe_dump({k: scripts[k] for k in FB_B3})
+check("no FB-B3 wrapper references the arm entity or turns anything on",
+      ARM_ENTITY not in fb_b3_text and "turn_on" not in fb_b3_text and "toggle" not in fb_b3_text and "switch." not in fb_b3_text and "button." not in fb_b3_text)
+# CHANGED DELIBERATELY (R1): across the whole file the profile's own arm is never named, nothing toggles and no button is pressed; the only switch is the RECOVERY arm, turned on
+# only by the two operator scripts that need it (accept and set mode), never by restore or reactivate
+check("whole file: the profile arm is never named, nothing toggles, no button, and the only switch is the recovery arm (turned on by accept and set mode only)",
+      ARM_ENTITY not in actions_code and "toggle" not in actions_code and "button." not in actions_code
+      and set(re.findall(r"switch\.[a-z0-9_]+", actions_code)) <= {"switch.turn_on", "switch.turn_off", "switch.ecco_clock_dongle_ecco_recovery_arm"}
+      and all("turn_on" not in yaml.safe_dump(scripts[k]) for k in scripts if k not in ("ecco_recovery_accept", "ecco_recovery_set_mode")))
 check("actions package has no automation / service / recorder block",
       all(t not in actions_code for t in ["automation:", "service:", "recorder:", "modbus_client"]))
 check("actions package is the only file naming the execute action under home-assistant/",
@@ -737,7 +756,7 @@ for disp, want_state, want_codes in [
 
 FB_H = HEALTH_ENT["ecco_health_fallback"]
 fb_expect = {
-    "match": ("HEALTHY", []), "paused": ("HEALTHY", []),
+    "match": ("HEALTHY", []), "paused": ("UNKNOWN", ["FALLBACK_LIVE_UNKNOWN"]),   # CHANGED DELIBERATELY (R1, L6): paused was HEALTHY (fail open); the registered code says the live comparison is not available
     "not_captured": ("DEGRADED", ["FALLBACK_NOT_CAPTURED"]), "invalidated": ("DEGRADED", ["FALLBACK_INVALIDATED"]),
     "drift_values": ("DEGRADED", ["FALLBACK_DRIFTED"]),
     "drift_context": ("WARNING", ["FALLBACK_CONTEXT_CHANGED"]), "drift_export": ("WARNING", ["FALLBACK_EXPORT_ENABLED"]),
@@ -764,8 +783,8 @@ for age, want in [(0, "DEGRADED"), (599, "DEGRADED"), (600, "WARNING"), (3600, "
     check(f"health fallback lease_restoring held {age}s -> {want}", got == want, f"got {got!r}")
 check("lease_restoring reason code is FALLBACK_BLOCKED_BY_LEASE",
       eval(render(tpl(FB_H, "reason_codes"), {CODE: "lease_restoring"})) == ["FALLBACK_BLOCKED_BY_LEASE"])  # noqa: S307
-check("MATCH and PAUSED are HEALTHY, drift values DEGRADED, context WARNING (brief)",
-      render(FB_H["state"], {CODE: "match"}) == "HEALTHY" and render(FB_H["state"], {CODE: "paused"}) == "HEALTHY"
+check("MATCH is HEALTHY, PAUSED is UNKNOWN (L6: never HEALTHY), drift values DEGRADED, context WARNING (brief)",
+      render(FB_H["state"], {CODE: "match"}) == "HEALTHY" and render(FB_H["state"], {CODE: "paused"}) == "UNKNOWN"
       and render(FB_H["state"], {CODE: "drift_values"}) == "DEGRADED"
       and render(FB_H["state"], {CODE: "drift_context"}) == "WARNING")
 

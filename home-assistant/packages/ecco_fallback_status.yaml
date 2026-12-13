@@ -182,7 +182,7 @@ template:
             'live_out_of_domain': 'Blocked',
             'not_captured': 'Not Captured', 'invalidated': 'Invalidated',
             'drift_export': 'Drifted', 'drift_context': 'Drifted', 'drift_values': 'Drifted',
-            'match': 'Ready', 'paused': 'Ready', 'shadow_episode': 'Shadow Recovery'} -%}
+            'match': 'Ready', 'paused': 'Unknown', 'shadow_episode': 'Shadow Recovery'} -%}{#- L6 (WP2, R1): paused reads Unknown, not Ready (same line: pub0 records line numbers) -#}
           {{ words.get(c, 'Unknown') }}
         attributes:
           code: "{{ states('sensor.ecco_fallback_status_code') }}"
@@ -764,6 +764,17 @@ template:
             Detection only. Compared with the device generation by
             sensor.ecco_fallback_status_code (profile_regressed); never gates
             any action. Reset only via script.ecco_fallback_reset_high_water.
+
+  # R1 (WP2, contract FW-043 and FW-044): two plain mirrors for the Gentle readiness (ecco_readiness.yaml). This package is the ONE place that names the dongle's profile
+  # entities (the FB-B3 token pin), so the readiness reads these two and not the dongle's own. Anything but on (unknown, unavailable, empty) reads OFF: a gate that cannot
+  # read its input is blocked. They write nothing. (They sit after the last line pub0 records, so no recorded line number moves.)
+  - binary_sensor:
+      - name: "ECCO Readiness Profile Valid"
+        unique_id: ecco_readiness_profile_valid
+        state: "{{ is_state('binary_sensor.ecco_clock_dongle_ecco_fallback_profile_valid', 'on') }}"
+      - name: "ECCO Readiness Live Match"
+        unique_id: ecco_readiness_live_match
+        state: "{{ is_state('binary_sensor.ecco_clock_dongle_ecco_fallback_live_match', 'on') }}"
 
 input_boolean:
   ecco_safety_show_technical_detail:
