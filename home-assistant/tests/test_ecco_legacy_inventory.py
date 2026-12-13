@@ -6,7 +6,9 @@
       synthetic export the package's live counts equal the tool's
   [3] HA-054 the inventory status: NOT_RUN, OK, INCOMPLETE, STALE, and the record line the tool prints is read back exactly
   [4] HA-050 stage 1 input: live AND record, the 10-minute hold, the 50-state and automation-visible fail-closed rules
-  [5] HA-051 stage 2 input: 24 h of unavailable, an unknown state or any report is not silent, an empty set is silent
+  [5] HA-051 stage 2 input: 24 h of unavailable, an unknown state or any report is not silent, an empty set is silent; F-HA051: only the entities of the SmartDeye ESPHome
+      entry count (template sensors, helpers and a tracker that carry the name do not), the connectivity status sensor reading off is silent, a re-plug turns it off at once,
+      and the package and the tool agree on a battery of synthetic worlds and on a world built from the masked real export of 13 Dec 2026
   [6] HA-052 stage 3 input: live absence AND a record that saw the registry, helpers and legacy automations each keep it off
   [7] HA-053 the owner's statement: a restored helper with no initial value, and nothing in the package reads or writes it
   [8] stability: no moving time in an attribute, no template error, a long idle run changes nothing
@@ -102,6 +104,7 @@ def build(start=START, filler=60, connected=True, writers=True, legacy_on=True, 
         off = (not connected) if not writable else (not writers)
         w.put(eid, "unavailable" if off else val)
         w.age(eid, age_s if not off else 26 * DAY)
+        w.register(eid, "esphome")
     w.put("automation.ecco_gentle_charge_stop", "on", {"friendly_name": "ECCO Gentle stop charge", "id": "1"})
     w.put("automation.ecco_other", "on", {"friendly_name": "ECCO other", "id": "2"})
     w.put("automation.porch_light", "on", {"friendly_name": "Porch light", "id": "3"})
@@ -128,6 +131,11 @@ def export_of(w) -> list:
     return out
 
 
+def registry_of(w) -> dict:
+    """The entity registry of the world as the tool reads it: one entry (with its platform) per registered entity, none for a template."""
+    return T.normalise_registry([{"entity_id": e, "platform": p, "disabled_by": None} for e, p in sorted(w.platforms.items())])
+
+
 def tool_report(w, registry=None):
     now = datetime.fromtimestamp(w.w.t + w.w.clock_offset, timezone.utc).isoformat()
     return T.inventory(T.normalise_states(export_of(w)), registry, None, None, None, T.DEFAULT_MARKERS, now)
@@ -147,6 +155,10 @@ for label, kw in (("connected and writing", {}), ("writers unavailable", {"write
             "live_writers": len(rep["writable_controls"]["can_write_now"]), "legacy_automations": len(rep["automations"]["legacy"]),
             "legacy_on": len(rep["automations"]["legacy_on"]), "helpers": sum(1 for h in rep["helpers"]["legacy_timezone"] if h["present"])}
     check(f"{label}: the package's live counts equal the tool's on the same export", got == want, f"{got} vs {want}")
+    rep2 = tool_report(w, registry_of(w))
+    check(f"{label}: the package's ESPHome silence counts equal the tool's (with the registry, and without it: every entity here is an ESPHome entity)",
+          (m["esphome_entities"], m["esphome_silent"]) == (rep2["silence"]["esphome_entities"], rep2["silence"]["esphome_silent"]) == (rep["silence"]["esphome_entities"], rep["silence"]["esphome_silent"]),
+          f"{(m['esphome_entities'], m['esphome_silent'])} vs {rep2['silence']} / {rep['silence']}")
     check(f"{label}: the automation total counts every automation, ECCO's included", m["automations"] == sum(1 for e in w.w.states if e.startswith("automation.")))
     check(f"{label}: no template error", not w.errors, str(w.errors[:2]))
 
@@ -235,6 +247,146 @@ for e in [e for e in list(w.w.states) if "deyeinvertermaster" in e]:
     w.put(e, None)
 check("no SmartDeye entity at all (removed): silent is vacuously ON; stage 3 decides absence", w.state(E_051) == "on")
 check("ECCO's own unavailable entities are not counted", build(connected=False, writers=False, legacy_on=False).attr(E_051, "entities") == 8)
+
+# ---------------------------------------------------------------------------------------------------------------------------
+print("[5b] F-HA051: only the SmartDeye ESPHome entry is the device (the package and the tool agree)")
+FX = json.loads((ROOT / "tools" / "tests" / "fixtures" / "smartdeye_export_20261213_masked.json").read_text(encoding="utf-8"))
+STATUS = "binary_sensor.deyeinvertermaster_status_deyeinvertermaster"
+HA_SIDE = (("sensor.deyeinvertermaster_ha_time", "2612121200", None), ("sensor.deyeinvertermaster_solar_power_used", "0.0", None),
+           ("input_number.deyeinvertermaster_discharge_reserve", "0", "input_number"), ("device_tracker.smartdeyedongle", "not_home", "device_tracker"))
+
+
+def agree(w, label):
+    """The package's HA-051 and the tool's stage 2 on the same world (the tool reads the world's registry): same verdict, same counts."""
+    rep = tool_report(w, registry_of(w))
+    m = model(w)
+    ok = (w.state(E_051) == "on") == rep["stages"]["2"]["met"] and (m["esphome_entities"], m["esphome_silent"]) == (rep["silence"]["esphome_entities"], rep["silence"]["esphome_silent"])
+    check(f"{label}: the package and the tool agree (HA-051 {w.state(E_051)}, tool stage 2 {'met' if rep['stages']['2']['met'] else 'not met'}, ESPHome entities {m['esphome_entities']}/{m['esphome_silent']})", ok,
+          f"{w.state(E_051)} {rep['stages']['2']} {rep['silence']} {m}")
+    return rep
+
+
+def gone_world(**kw):
+    """SmartDeye unplugged: the entry's entities unavailable for 26 days, its status sensor off, and the Home Assistant-side objects that carry the name still reading."""
+    w = build(connected=False, writers=False, legacy_on=False, **kw)
+    w.put(STATUS, "off")
+    w.age(STATUS, 26 * DAY)
+    w.register(STATUS, "esphome")
+    for eid, val, plat in HA_SIDE:
+        w.put(eid, val)
+        w.age(eid, 5 if plat is None else 26 * DAY)
+        if plat:
+            w.register(eid, plat)
+    return w
+
+
+w = gone_world()
+rep = agree(w, "unplugged, template sensors, a helper and a tracker still reading")
+check("the Home Assistant-side objects are not part of the entry: input ON, nine ESPHome entities (eight and the status sensor), all silent", w.state(E_051) == "on" and model(w)["esphome_entities"] == 9 and model(w)["esphome_silent"] == 9, str(model(w)))
+check("they are still SmartDeye-named entities for the existence test (stage 3 sees all thirteen)", model(w)["entities"] == 13 and w.attr(E_051, "esphome_entities") == 9 and w.attr(E_051, "esphome_silent") == 9, str(model(w)))
+check("the tool marks the same four as not ESPHome (and the nine as ESPHome)", sorted(i["entity_id"] for i in rep["entities"]["items"] if not i["esphome"]) == sorted(e for e, _v, _p in HA_SIDE)
+      and sum(1 for i in rep["entities"]["items"] if i["esphome"]) == 9)
+w = gone_world()
+w.put(STATUS, "on")
+agree(w, "the status sensor reads on (the device answers again)")
+check("a status sensor that reads on is not silent: OFF at once", w.state(E_051) == "off")
+w = gone_world()
+w.put("binary_sensor.deyeinvertermaster_grid_connected_status", "off")
+w.register("binary_sensor.deyeinvertermaster_grid_connected_status", "esphome")
+w.age("binary_sensor.deyeinvertermaster_grid_connected_status", 26 * DAY)
+agree(w, "the inverter's own grid_connected_status reads off")
+check("the inverter's grid-connected status is not the device's link: reading off it is not silence (OFF)", w.state(E_051) == "off")
+w = gone_world()
+w.put("binary_sensor.deyeinvertermaster_link", "off", {"device_class": "connectivity"})
+w.register("binary_sensor.deyeinvertermaster_link", "esphome")
+w.age("binary_sensor.deyeinvertermaster_link", 26 * DAY)
+agree(w, "a connectivity-class binary sensor reads off")
+check("a binary sensor of device class connectivity reading off is silent (ON)", w.state(E_051) == "on")
+w = gone_world()
+w.put("sensor.deyeinvertermaster_battery_soc", "55")
+agree(w, "re-plug: one ESPHome sensor reports a value again")
+check("a re-plug turns the input OFF at once", w.state(E_051) == "off")
+w = gone_world()
+w.put(STATUS, "off")
+w.age(STATUS, 5)
+agree(w, "the status sensor changed to off five seconds ago")
+check("the plug was pulled seconds ago: OFF now, ON 24 hours after the last stamp by the passing of time alone", w.state(E_051) == "off")
+w.advance(24 * 3600 - 60)
+check("23 h 59 min: still OFF", w.state(E_051) == "off")
+w.advance(120)
+check("24 h 1 min: ON", w.state(E_051) == "on")
+agree(w, "24 hours after the status sensor changed")
+w = gone_world()
+w.unregister("sensor.deyeinvertermaster_battery_soc")
+agree(w, "one SmartDeye-named sensor with no registry entry (a template) is unavailable and fresh")
+check("an unavailable SmartDeye-named template with a fresh stamp does not move the 24 hours (it is not in the entry)", w.state(E_051) == "on")
+w = gone_world()
+for e in [e for e, p in list(w.platforms.items()) if p == "esphome"]:
+    w.unregister(e)
+agree(w, "the ESPHome entry removed (its entities no longer in the registry)")
+check("no entity of the entry at all (the integration removed): silent is vacuously ON, stage 3 decides absence", w.state(E_051) == "on" and model(w)["esphome_entities"] == 0 and model(w)["entities"] == 13, str(model(w)))
+
+print("   F-HA051 writers: a helper that carries the name is not a pressable writer")
+okr = "inv1|d=20261212|e=13|w=0|u=9/13|a=0/2|h=6|c=1"
+w = gone_world(record=okr)
+w.advance(15 * 60)
+check("stage 1 input ON: no ESPHome control can be pressed; the discharge-reserve helper (input_number, available) has no inverter path and does not count", w.state(E_050) == "on" and model(w)["live_writers"] == 0, str(model(w)))
+rep = tool_report(w, registry_of(w))
+check("the tool agrees: no pressable writer, the helper is in the list of writable controls but cannot write now", rep["writable_controls"]["can_write_now"] == []
+      and any(i["entity_id"] == "input_number.deyeinvertermaster_discharge_reserve" and i["writable"] and not i["can_write_now"] for i in rep["entities"]["items"]))
+w.put("switch.deyeinvertermaster_time_of_use", "on")
+w.age("switch.deyeinvertermaster_time_of_use", 5)
+check("an ESPHome switch that reads on can still be pressed: OFF and named", w.state(E_050) == "off" and w.attr(E_050, "live_writers") == ["switch.deyeinvertermaster_time_of_use"], str(w.attr(E_050, "live_writers")))
+
+print("   F-HA051 on a world built from the masked real export of 13 Dec 2026 (13:48:55 UTC; unplugged at 13:38:10)")
+
+
+def real_world(autos_on: bool = False):
+    fx_now = datetime.strptime(FX["now"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    w = SIM.LegacyWorld(PKG_TEXT, start=fx_now.strftime("%Y-%m-%d %H:%M:%S"))
+    stamp = lambda t: datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    for eid, state, changed, reported, in_reg in FX["entities"]:
+        w.put(eid, state)
+        w.age(eid, max(0.0, (fx_now - max(stamp(changed), stamp(reported))).total_seconds()))
+        if in_reg:
+            w.register(eid, "esphome" if eid.split(".")[0] not in ("device_tracker", "input_number") else eid.split(".")[0])
+    for eid, alias, state in FX["legacy_automations"]:
+        w.put(eid, state if autos_on else "off", {"friendly_name": alias, "id": eid})
+    for n in range(1, 7):
+        w.put(f"input_datetime.timezone{n}_time", "00:30:00")
+    for i in range(10):
+        w.put(f"sensor.filler_{i}", str(i))
+    return w
+
+
+w = real_world()
+rep = agree(w, "real export at 13:48:55 (10 minutes after the plug was pulled)")
+check("the real export: 198 SmartDeye-named entities, 176 of them in the ESPHome entry, all silent; 13 'available' ones were never part of it", model(w)["entities"] == 198 and model(w)["esphome_entities"] == 176 == model(w)["esphome_silent"], str(model(w)))
+check("stage 2 is NOT MET for the first 24 hours after 13:38:10 UTC (10 minutes in)", w.state(E_051) == "off" and rep["stages"]["2"]["met"] is False and rep["silence"]["youngest_quiet_s"] == 645, str(rep["silence"]))
+for k in range(1, 145):                                       # the clock template restamps every minute; ten-minute steps are enough to prove it moves nothing
+    w.advance(600)
+    w.put("sensor.deyeinvertermaster_ha_time", str(k))
+    if k == 143:
+        check("one minute before 24 hours after 13:38:10: still OFF", w.state(E_051) == "off", str(w.attr(E_051, "esphome_entities")))
+w.advance(60 - 1)
+rep = agree(w, "24 hours and a few minutes after the plug was pulled (the clock template kept restamping)")
+check("stage 2 is MET afterwards (the restamping clock template and the other Home Assistant-side objects do not hold it back)", w.state(E_051) == "on" and rep["stages"]["2"]["met"] is True, str(rep["silence"]))
+w.put("sensor.deyeinvertermaster_inverter_time", "2026-12-14 14:00:01")
+agree(w, "re-plug on the real-export world: the inverter time sensor reports again")
+check("a synthetic re-plug turns stage 2 false at once", w.state(E_051) == "off")
+w = real_world()
+w.put(STATUS, "on")
+agree(w, "real export, status sensor reads on")
+check("the status sensor reading on is not silent: OFF", w.state(E_051) == "off")
+wr = real_world(autos_on=True)
+wr.put(E_REC, tool_report(wr, registry_of(wr))["record_line"])
+wr.advance(15 * 60)
+check("stage 1 on the export as taken (the InverterConfig automation still on): OFF, and it is named", wr.state(E_050) == "off" and "automation.inverterconfig_update_times" in model(wr)["legacy_on_ids"], str(model(wr)["legacy_on_ids"]))
+w1 = real_world()
+w1.put(E_REC, tool_report(w1, registry_of(w1))["record_line"])
+w1.advance(15 * 60)
+check("stage 1 after the owner switched that automation off: ON (the discharge-reserve helper does not count; nothing of the entry can be pressed)", w1.state(E_050) == "on" and model(w1)["live_writers"] == 0, str(model(w1)))
+check("no template error over the real-export world", not w.errors and not w1.errors and not wr.errors, str((w.errors + w1.errors + wr.errors)[:3]))
 
 # ---------------------------------------------------------------------------------------------------------------------------
 print("[6] HA-052 stage 3 input")

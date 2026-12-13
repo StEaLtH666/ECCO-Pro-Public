@@ -28,6 +28,14 @@ or UNCLASSIFIED), the three stage conditions, and one compact record line for th
 
 PRIVACY. Output never carries the site's device prefix or an IPv4 address (both are masked), and a --scan reports positions only.
 
+THE SILENCE RULE (F-HA051, owner 13 Dec 2026). Stage 2 asks whether the legacy DEVICE is gone, not whether every Home Assistant object that carries its name is quiet. Only the
+entities of the SmartDeye ESPHome config entry count for the silence test and for "a writable control that could still be pressed": registry platform `esphome` (an entity with no
+registry entry, and the platforms template, input_number, input_datetime, input_boolean, input_select and device_tracker, are Home Assistant-side objects: they stay in the stage 3
+existence test only). An ESPHome entity is silent when it is unavailable (or disabled, or absent) or when it is the connectivity status sensor reading off; anything else is not
+silent (an unknown state is not silent). "Younger than 24 h" is the newest change, update or report of the ESPHome entities only. A re-plug (any ESPHome entity reporting again)
+turns stage 2 false at once. Without a registry the platform is unknown: every entity of a domain that can be an ESPHome entity counts (fail closed). The Home Assistant twin
+(`ecco_legacy_inventory.yaml`) uses integration_entities('esphome') for the same membership, and the two are pinned equal by their suites.
+
 Exit codes: 0 report written; 2 an input could not be read; 3 --require-stage not met; 4 --fail-on-unclassified and something is
 UNCLASSIFIED. Standard library (PyYAML only to read a YAML automation file). No network, no subprocess, no write except --out.
 """
@@ -50,7 +58,10 @@ LEGACY_AUTOMATION_NAMES = ("inverterconfig", "update times", "energy start charg
                            "update charge current", "update discharge rates")
 ECCO_AUTOMATION_PREFIX = "automation.ecco_"
 ECCO_OBJECT_PREFIX = "ecco_"
-SILENT_S = 24 * 3600          # stage 2: no SmartDeye entity has been anything but unavailable for this long (HA-051)
+SILENT_S = 24 * 3600          # stage 2: no SmartDeye ESPHome entity has been anything but silent for this long (HA-051)
+ESPHOME_PLATFORM = "esphome"
+# domains whose entities are Home Assistant helpers or trackers, never part of the SmartDeye ESPHome config entry (used when no registry is supplied; with a registry the platform decides)
+NOT_ESPHOME_DOMAINS = frozenset({"input_number", "input_datetime", "input_boolean", "input_select", "input_text", "input_button", "device_tracker"})
 WRITABLE_DOMAINS = frozenset({
     "switch", "number", "select", "button", "text", "time", "date", "datetime", "input_boolean", "input_number", "input_select",
     "input_text", "input_datetime", "input_button", "light", "climate", "cover", "fan", "lock", "valve", "siren", "humidifier",
@@ -70,19 +81,27 @@ AREAS = (
     ("P08", r"time_?of_?use|timezone|tou|time_?zone|slot", "TOU table (times, power, source, SOC, master enable)"),
     ("P15", r"peak_?shav", "peak shaving"),
     ("P14", r"grid_?(max|min)_?(volt|freq)|grid_?protect|over_?(volt|freq)|under_?(volt|freq)", "grid protection thresholds"),
-    ("P13", r"export_?limit|max_?sell|solar_?sell|sell|energy_?manage|work_?mode|zero_?export|aux|smart_?load|load_?first|battery_?first", "export limit, work mode, AUX, smart load"),
-    ("P12", r"gen(erator)?_?(run|down|start|charge|time)", "generator settings"),
+    ("P13", r"export_?limit|max_?sell|solar_?sell|sell|energy_?manage|work_?mode|zero_?export|aux|smart_?load|load_?first|battery_?first|export_?solar|load_?limit|on_?grid_?always|priority_?(charge|load)", "export limit, work mode, AUX, smart load"),
+    ("P12", r"gen(erator)?_?(run|down|start|charge|time)|force_?gen|generator_?signal", "generator settings"),
     ("P11", r"shutdown|restart_?soc|batt\w*_?restart|low_?warn|cut_?off|reserve", "battery SOC thresholds"),
     ("P10", r"equaliz|absorp|float_?v|capacity_?ah|max_?(dis)?charge|batt\w*_?type|charge_?curve|bms|lithium|wake_?up|batt\w*_?mode", "battery charge-curve configuration"),
     ("P20", r"time_?sync|sync_?time|beep|clock|inverter_?time|(^|_)time$", "time sync, beep, inverter clock"),
     ("P16", r"fault|warning|alarm|error|system_?state|inverter_?state|status", "inverter state, warning and fault text"),
-    ("P06", r"daily|today|day_?(pv|load|batt|grid|energy)|total_?(pv|load|batt|grid|energy)|lifetime|_kwh|energy", "energy counters"),
+    ("P06", r"daily|today|day_?(pv|load|batt|grid|energy)|total_?(pv|load|batt|grid|energy)|lifetime|_kwh|energy|summary_(month|year)", "energy counters"),
     ("P03", r"pv_?[1-4]|pv_?string|mppt", "PV strings"),
     ("P07", r"dc_?temp|ac_?temp|transformer|heat_?sink|radiator|inverter_?temp|gen\w*_?port", "transformer temperatures, generator port"),
     ("P02", r"batt\w*_?(volt|curr|power|temp)|bat_?(v|i|p|t)\b|battery_?(control|status)", "battery voltage, current, power, temperature"),
-    ("P05", r"inverter_?(out|power|volt|curr|freq)|output_?(power|volt|curr|freq)|load_?(volt|curr|freq)|ac_?out", "inverter output and load"),
-    ("P04", r"grid_?(volt|curr|freq|power|load|ct)|frequency|ct_?(power|clamp)|meter", "grid voltage, current, frequency, CT"),
-    ("P01", r"soc|state_of_charge|house|load_?power|pv_?power|grid_?power|battery", "core live values"),
+    ("P05", r"inverter_?(out|power|volt|curr|freq)|output_?(power|volt|curr|freq)|load_?(volt|curr|freq)|ac_?out|(non_)?essential_?load|mid_?relay", "inverter output and load"),
+    ("P04", r"grid_?(volt|curr|freq|power|load|ct)|frequency|ct_?(power|clamp)|meter|grid_?external", "grid voltage, current, frequency, CT"),
+    ("P01", r"soc|state_of_charge|house|load_?power|pv_?power|grid_?power|battery|solar_?power", "core live values"),
+    # rows for the entities the real export of 13 Dec 2026 left UNCLASSIFIED (F-HA051 part 2): P23 to P26 are the matrix's own "anything else" and candidate rows, matched by the exact
+    # name of what the export showed (never a catch-all, so an unknown new entity is still UNCLASSIFIED); P30 and P31 are NEW rows for the coordinator to add to the parity matrix
+    ("P23", r"(^|_)10x_?fix$", "other SmartDeye option with no ECCO equivalent (10X fix)"),
+    ("P24", r"protocol", "protocol version (no register identified)"),
+    ("P25", r"rated_?power|serial_?number", "rated power, serial number (no register identified)"),
+    ("P26", r"remote_?lock|island|grid_?signal", "remote lock, island mode and grid signal (research)"),
+    ("P30", r"wifi_?(logger|ip|mdns)", "Wi-Fi logger details and restart (the legacy dongle's own network module)"),
+    ("P31", r"^smartdeye_?dongle$", "presence tracker of the legacy dongle (network presence only)"),
 )
 _AREA_RE = tuple((i, re.compile(p, re.I), label) for i, p, label in AREAS)
 UNCLASSIFIED = "UNCLASSIFIED"
@@ -202,6 +221,21 @@ def area_label(aid: str) -> str:
     return next((label for i, _rx, label in _AREA_RE if i == aid), "no parity matrix row yet")
 
 
+def is_esphome(domain: str, reg: dict, registry_supplied: bool) -> bool:
+    """True when the entity belongs to the SmartDeye ESPHome config entry (F-HA051). With a registry: platform esphome (no entry = a template or other Home Assistant-side object).
+    Without one the platform is unknown, so every entity of a domain that can be an ESPHome entity counts (fail closed)."""
+    if registry_supplied:
+        return str(reg.get("platform") or "").lower() == ESPHOME_PLATFORM
+    return domain not in NOT_ESPHOME_DOMAINS
+
+
+def is_status_sensor(domain: str, obj: str, attrs: dict) -> bool:
+    """The ESPHome connectivity status sensor: a binary sensor whose device class is connectivity, or whose object id has the word status and not the word connected (the inverter's own
+    `grid_connected_status` and `generator_connected_status` are not the device's link). Reading off it is silence."""
+    toks = obj.split("_")
+    return domain == "binary_sensor" and (attrs.get("device_class") == "connectivity" or ("status" in toks and "connected" not in toks))
+
+
 def matches_marker(entity_id: str, name: str, markers) -> str | None:
     hay = f"{entity_id} {name}".lower()
     return next((m for m in markers if m in hay), None)
@@ -272,9 +306,13 @@ def inventory(states, registry=None, automations=None, energy_prefs=None, scan_h
         newest = max([t for t in (changed, reported, updated) if t is not None], default=None)
         aid = classify(eid, name)
         seen.add(eid)
+        esp = is_esphome(domain, reg, bool(registry))
+        status = is_status_sensor(domain, eid.split(".", 1)[1], (st or {}).get("attributes") or {})
+        avail = "disabled" if disabled else ("absent" if st is None else ("unavailable" if state == "unavailable" else ("unknown" if state == "unknown" else "available")))
         items.append({
             "entity_id": eid, "domain": domain, "name": name, "state": ("disabled" if (st is None and disabled) else ("absent" if st is None else state)),
-            "availability": "disabled" if disabled else ("absent" if st is None else ("unavailable" if state == "unavailable" else ("unknown" if state == "unknown" else "available"))),
+            "availability": avail, "esphome": esp, "status_sensor": status,
+            "silent": avail in ("unavailable", "disabled", "absent") or (status and state == "off"),
             "disabled": disabled, "in_registry": eid in registry, "in_states": st is not None, "marker": marker,
             "last_changed": _iso(changed), "last_reported": _iso(reported),
             "unchanged_for_s": None if changed is None else max(0, int(now_t - changed)),
@@ -282,7 +320,7 @@ def inventory(states, registry=None, automations=None, energy_prefs=None, scan_h
             "writable": domain in WRITABLE_DOMAINS, "function": aid, "function_label": area_label(aid),
         })
     for it in items:
-        it["can_write_now"] = it["writable"] and it["availability"] in ("available", "unknown")
+        it["can_write_now"] = it["writable"] and it["esphome"] and it["availability"] in ("available", "unknown")
     writable = [i for i in items if i["writable"]]
     live_writers = [i for i in writable if i["can_write_now"]]
     time_sensors = [i for i in items if i["domain"] in ("sensor", "text") and re.search(r"(^|_)(inverter_)?time($|_)|clock", i["entity_id"].split(".", 1)[1])]
@@ -345,17 +383,19 @@ def inventory(states, registry=None, automations=None, energy_prefs=None, scan_h
 
     # --- the three stage conditions (the same rules as HA-050, HA-051, HA-052) ---
     unavailable = [i for i in items if i["availability"] in ("unavailable", "disabled", "absent")]
-    youngest = min([i["quiet_for_s"] for i in items if i["quiet_for_s"] is not None], default=None)   # age of the newest stamp (changed, updated, reported) of any SmartDeye entity
+    members = [i for i in items if i["esphome"]]
+    not_silent = [i for i in members if not i["silent"]]
+    youngest = min([i["quiet_for_s"] for i in members if i["quiet_for_s"] is not None], default=None)   # age of the newest stamp (changed, updated, reported) of any SmartDeye ESPHome entity
     stage1_why = []
     if legacy_on:
         stage1_why.append(f"{len(legacy_on)} legacy automation(s) are on")
     if live_writers:
-        stage1_why.append(f"{len(live_writers)} writable SmartDeye control(s) are not unavailable or disabled")
+        stage1_why.append(f"{len(live_writers)} writable SmartDeye ESPHome control(s) are not unavailable or disabled")
     stage2_why = []
-    if len(unavailable) != len(items):
-        stage2_why.append(f"{len(items) - len(unavailable)} SmartDeye entity(ies) are not unavailable")
+    if not_silent:
+        stage2_why.append(f"{len(not_silent)} SmartDeye ESPHome entity(ies) are not unavailable (the connectivity status sensor counts as silent while it reads off)")
     elif youngest is not None and youngest < SILENT_S:
-        stage2_why.append("the newest SmartDeye state change is less than 24 h old")
+        stage2_why.append("the newest SmartDeye ESPHome state change is less than 24 h old")
     stage3_why = []
     if items:
         stage3_why.append(f"{len(items)} SmartDeye entity(ies) still exist")
@@ -392,6 +432,7 @@ def inventory(states, registry=None, automations=None, energy_prefs=None, scan_h
         "energy_dashboard": {"supplied": energy_prefs is not None, "legacy_references": legacy_energy},
         "scan": scan_hits or [],
         "classification": {"by_function": dict(sorted(by_function.items())), "unclassified": unclassified},
+        "silence": {"esphome_entities": len(members), "esphome_silent": len(members) - len(not_silent), "youngest_quiet_s": youngest},
         "stages": stages, "complete": complete, "incomplete_reasons": missing, "record_line": record,
     }
     return _masked(report)

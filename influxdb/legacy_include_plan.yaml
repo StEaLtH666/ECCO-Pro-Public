@@ -2,9 +2,10 @@
 # PLAN ONLY. Nothing here is applied, installed or live; no file in this repository is changed by it except by the owner's later, separate decision.
 # Read by influxdb/tests/test_legacy_include_plan.py, which pins every statement below against the files it names.
 #
-# WHY. SmartDeye (the legacy DeyeInverterMaster entry) is still connected and running. Its Home Assistant package defined six input_datetime helpers
-# (timezone1_time .. timezone6_time) that the InfluxDB export still includes, and the Home Assistant Energy dashboard still reads legacy energy totals
-# that have been unavailable since 16 Nov 2026. Before SmartDeye is disconnected both must be decided, so that nothing silently loses its data.
+# WHY. SmartDeye (the legacy DeyeInverterMaster entry) was still connected and running when this plan was written (12 Dec); the owner unplugged it on 13 Dec 2026. Its Home Assistant
+# package defined six input_datetime helpers (timezone1_time .. timezone6_time) that the InfluxDB export still includes, and the Home Assistant Energy dashboard read legacy energy
+# totals that had been unavailable since 16 Nov 2026; the owner REPOINTED the Energy dashboard sources live on 13 Dec 2026 (see energy_dashboard.status). The helper include is
+# still to be decided, so that nothing silently loses its data when the legacy configuration is removed.
 
 schema: ecco-influx-include-plan/1
 status: PLAN_ONLY
@@ -44,7 +45,7 @@ helper_export:
 energy_dashboard:
   # The Energy dashboard preferences are stored by Home Assistant (not in any repository). The legacy sources are found by the inventory tool
   # (--energy-prefs). The ECCO counters below replace them one for one; the daily counters are for the Power Flow chart, not for the Energy dashboard.
-  status: "legacy totals unavailable since 16 Nov 2026 (REPORTED, master record 1.16.0)"
+  status: "REPOINTED on 13 Dec 2026 (owner, live, REPORTED): the grid and battery sources now read the dongle's own energy total counters (ecco_total_* raw entities) and the SmartDeye solar source was removed because the ECCO PV total was already a solar source; before that the legacy totals had been unavailable since 16 Nov 2026 (master record 1.16.0). The five sensor.ecco_energy_* targets below are the canonical aliases of the same counters; this plan is kept as the record of the options and the rollback."
   repoint:
     grid_consumption: sensor.ecco_energy_grid_import_total
     grid_return: sensor.ecco_energy_grid_export_total
@@ -57,7 +58,7 @@ energy_dashboard:
     - "all five are state_class total_increasing, kWh, device class energy (long-term statistics exist for them)"
     - "the statistics of an ECCO counter start on the day the package is installed; the legacy history stays under the legacy ids"
   decision:
-    - "The owner chooses the option (the ledger rows P06 and F-17): leave the legacy sources, move them to the ECCO counters, or remove them."
+    - "The owner chooses the option (the ledger rows P06 and F-17): leave the legacy sources, move them to the ECCO counters, or remove them. DONE on 13 Dec 2026: moved to the ECCO counters (status above)."
     - "Nothing is changed automatically. The change itself is an Energy dashboard edit by the owner or an approved package step; it is reversible by selecting the old sources again."
   preconditions:
     - "the canonical parity telemetry (sensor.ecco_energy_*) is installed and its raw dongle sources read plausible values for at least one full day"

@@ -5,6 +5,9 @@
   [2] one synthetic export, SmartDeye CONNECTED with its writers on: entities, writable controls, the time sensor, the legacy automations
       (by name and by the entities their configuration names), the six legacy helpers, the ECCO automations left alone
   [3] the three stage conditions on four synthetic worlds: connected and writing, writers disabled, silent for 24 h, removed
+  [3b] F-HA051: only the SmartDeye ESPHome entry is the device (platform esphome); the connectivity status sensor reading off is silent; the masked real export of 13 Dec 2026
+      (stage 2 not met for 24 hours after 13:38:10 UTC and met afterwards, stage 1 met once the one automation is off, the 38 formerly UNCLASSIFIED entities classified),
+      re-plug cases and the command line
   [4] a registry-only (disabled) entity is found; an export without a registry is INCOMPLETE; the Energy dashboard sources are found
   [5] privacy: the site prefix and any IPv4 address never reach the text or the JSON, and a scan reports positions only
   [6] the command line: exit codes, --out is the only file written, the YAML automation file, bad input is exit 2
@@ -165,6 +168,106 @@ gone = [x for x in world(False, False, helpers=False, legacy_auto_on=False) if "
 m, r = stages(gone, registry=[e for e in REG if "deyeinvertermaster" not in e["entity_id"] and "timezone" not in e["entity_id"]], autos=[AUTOS[2]])
 check("everything removed: all three stage inputs met", m == {"1": True, "2": True, "3": True}, str(m))
 check("an unknown (not unavailable) SmartDeye state is NOT silent", stages([*world(False, False, legacy_auto_on=False)[:2], st("sensor.deyeinvertermaster_battery_soc", "unknown", OLD)])[0]["2"] is False)
+
+# ---------------------------------------------------------------------------------------------------------------------------
+print("[3b] F-HA051: only the SmartDeye ESPHome entry is the device; the masked real export of 13 Dec 2026")
+FXP = ROOT / "tools" / "tests" / "fixtures" / "smartdeye_export_20261213_masked.json"
+FX = json.loads(FXP.read_text(encoding="utf-8"))
+HELPERS6 = [st(f"input_datetime.timezone{n}_time", "00:30:00", "2026-12-12T00:00:00Z") for n in range(1, 7)]
+
+
+def fx_states(autos_on: bool = False):
+    s = [{"entity_id": e, "state": state, "attributes": {}, "last_changed": ch, "last_updated": ch, "last_reported": rep} for e, state, ch, rep, _r in FX["entities"]]
+    s += [{"entity_id": e, "state": state if autos_on else "off", "attributes": {"friendly_name": alias}, "last_changed": FX["now"], "last_updated": FX["now"], "last_reported": FX["now"]}
+          for e, alias, state in FX["legacy_automations"]]
+    return s + HELPERS6
+
+
+def fx_registry():
+    """The masked report has no platform: an entity with a registry entry is an ESPHome entity except the tracker and the helper; one without is a YAML template (no entry)."""
+    return [{"entity_id": e, "platform": p if (p := e.split(".")[0]) in ("device_tracker", "input_number") else "esphome", "disabled_by": None} for e, _s, _c, _r, reg in FX["entities"] if reg]
+
+
+def fx_report(now, autos_on=False, registry=True, states=None):
+    return T.inventory(T.normalise_states(states if states is not None else fx_states(autos_on)), T.normalise_registry(fx_registry()) if registry else None, [], None, None, T.DEFAULT_MARKERS, now)
+
+
+rep = fx_report("2026-12-13T13:48:55Z")
+check("the fixture is the real export: 198 SmartDeye-named entities, 185 unavailable, 13 available, 10 legacy automations", rep["entities"]["count"] == 198 and rep["entities"]["by_availability"] == {"available": 13, "unavailable": 185}
+      and len(FX["legacy_automations"]) == 10, str(rep["entities"]["by_availability"]))
+check("176 of them belong to the ESPHome entry (registry platform esphome); 22 do not: ten template sensors that read 0 / 1 / on, ten that read unavailable, a helper, a tracker",
+      rep["silence"]["esphome_entities"] == 176 and sum(1 for i in rep["entities"]["items"] if not i["esphome"]) == 22, str(rep["silence"]))
+check("every one of the 176 is silent (185 unavailable minus the 10 unavailable templates, plus the status sensor reading off)", rep["silence"]["esphome_silent"] == 176)
+check("the ESPHome status sensor is found and reads off", [i["entity_id"] for i in rep["entities"]["items"] if i["status_sensor"] and i["esphome"]] == ["binary_sensor.deyeinvertermaster_status_deyeinvertermaster"])
+for now, want, why in (("2026-12-13T13:48:55Z", False, "10 minutes after the plug was pulled"), ("2026-12-14T13:38:09Z", False, "one second before 24 hours after 13:38:10"),
+                       ("2026-12-14T13:38:10Z", True, "exactly 24 hours after 13:38:10"), ("2026-12-15T09:00:00Z", True, "later")):
+    r = fx_report(now, autos_on=False)
+    check(f"stage 2 is {'MET' if want else 'NOT MET'} {why} ({now}); the clock template that restamps every minute does not hold it back", r["stages"]["2"]["met"] is want, str(r["stages"]["2"]))
+r = fx_report("2026-12-13T13:48:55Z")
+check("stage 2 says why while it is not met: the newest ESPHome change is under 24 h old (nothing about the thirteen Home Assistant-side entities)", r["stages"]["2"]["reasons"] == ["the newest SmartDeye ESPHome state change is less than 24 h old"], str(r["stages"]["2"]))
+check("stage 1 as exported (InverterConfig Update Times on): NOT MET, one automation", fx_report("2026-12-13T13:48:55Z", autos_on=True)["stages"]["1"]["reasons"] == ["1 legacy automation(s) are on"])
+r = fx_report("2026-12-13T15:30:00Z", autos_on=False)
+check("stage 1 after the owner switched it off: MET; the helper discharge_reserve (input_number, no inverter path) is a writable control but cannot write now",
+      r["stages"]["1"]["met"] is True and r["writable_controls"]["can_write_now"] == []
+      and any(i["entity_id"] == "input_number.deyeinvertermaster_discharge_reserve" and i["writable"] and not i["esphome"] and not i["can_write_now"] for i in r["entities"]["items"]))
+check("stage 3 is NOT MET (198 entities, the helpers and 10 legacy automations still exist)", r["stages"]["3"]["met"] is False and len(r["stages"]["3"]["reasons"]) == 3)
+check("the record line keeps its meaning: all 198 entities, no pressable writer, 185 unavailable (all of them, ESPHome or not), the six legacy helpers (the real run supplied the automation "
+      "configurations and read a=0/10; here only the names that say so are found)", r["record_line"] == "inv1|d=20261213|e=198|w=0|u=185/198|a=0/6|h=6|c=1", r["record_line"])
+# the 38 UNCLASSIFIED entities of the export now have a matrix row each
+check("--fail-on-unclassified would pass on the real export: nothing is UNCLASSIFIED", r["classification"]["unclassified"] == [], str(r["classification"]["unclassified"]))
+check("the classes of the real export (every entity that had a row keeps it; the 38 new ones are in P01, P04, P05, P06, P12, P13, P23, P24, P25, P26, P30, P31)",
+      r["classification"]["by_function"] == {"P01": 8, "P02": 6, "P03": 12, "P04": 14, "P05": 18, "P06": 30, "P07": 3, "P08": 29, "P09": 6, "P10": 9, "P11": 4, "P12": 6, "P13": 15, "P14": 4, "P15": 4, "P16": 6,
+                                             "P17": 1, "P18": 1, "P19": 1, "P20": 5, "P23": 1, "P24": 1, "P25": 2, "P26": 3, "P30": 8, "P31": 1}, str(r["classification"]["by_function"]))
+check("the new rows have labels; P30 and P31 are new matrix rows", all(T.area_label(a) != "no parity matrix row yet" for a in ("P23", "P24", "P25", "P26", "P30", "P31")))
+check("an entity that matches no row is still UNCLASSIFIED (the new patterns are not catch-alls)", T.classify("sensor.deyeinvertermaster_mystery_widget") == T.UNCLASSIFIED and T.classify("select.deyeinvertermaster_brand_new_option") == T.UNCLASSIFIED)
+# re-plug and other synthetic cases on the same export
+base = fx_states(autos_on=False)
+replug = [dict(s, state="55", last_changed="2026-12-14T14:00:00Z", last_updated="2026-12-14T14:00:00Z", last_reported="2026-12-14T14:00:00Z") if s["entity_id"] == "sensor.deyeinvertermaster_battery_voltage" else s for s in base]
+r = fx_report("2026-12-14T14:00:05Z", states=replug)
+check("re-plug: one ESPHome sensor reports a value again two days after the plug was pulled: stage 2 false at once, and it says why", r["stages"]["2"]["met"] is False and "not unavailable" in r["stages"]["2"]["reasons"][0], str(r["stages"]["2"]))
+replug2 = [dict(s, state="on") if s["entity_id"] == "binary_sensor.deyeinvertermaster_status_deyeinvertermaster" else s for s in base]
+check("re-plug: the status sensor reads on again: stage 2 false", fx_report("2026-12-15T09:00:00Z", states=replug2)["stages"]["2"]["met"] is False)
+reported = [dict(s, last_reported="2026-12-15T08:59:00Z") if s["entity_id"] == "sensor.deyeinvertermaster_battery_voltage" else s for s in base]
+check("a report from an unavailable ESPHome entity moves the 24 hours (false a minute later, true 24 hours after that report)", fx_report("2026-12-15T09:00:00Z", states=reported)["stages"]["2"]["met"] is False
+      and fx_report("2026-12-16T08:59:00Z", states=reported)["stages"]["2"]["met"] is True)
+unknown = [dict(s, state="unknown") if s["entity_id"] == "sensor.deyeinvertermaster_battery_voltage" else s for s in base]
+check("an unknown state of an ESPHome entity is not silent", fx_report("2026-12-16T08:59:00Z", states=unknown)["stages"]["2"]["met"] is False)
+templ = [dict(s, state="3", last_changed="2026-12-15T08:59:00Z", last_updated="2026-12-15T08:59:00Z", last_reported="2026-12-15T08:59:00Z") if s["entity_id"] == "sensor.deyeinvertermaster_ha_time" else s for s in base]
+check("a template sensor that restamps a minute ago is not part of the entry: stage 2 stays met", fx_report("2026-12-15T09:00:00Z", states=templ)["stages"]["2"]["met"] is True)
+# the status sensor rules
+mini = [st("sensor.deyeinvertermaster_battery_soc", "unavailable", OLD)]
+reg_mini = [{"entity_id": "sensor.deyeinvertermaster_battery_soc", "platform": "esphome"}]
+
+
+def mini_stage2(extra_state, platform="esphome"):
+    reg = reg_mini + [{"entity_id": extra_state["entity_id"], "platform": platform}]
+    return T.inventory(T.normalise_states(mini + [extra_state]), T.normalise_registry(reg), [], None, None, T.DEFAULT_MARKERS, NOW)["stages"]["2"]["met"]
+
+
+check("a binary sensor with device class connectivity reading off is silent", mini_stage2(st("binary_sensor.deyeinvertermaster_link", "off", OLD, device_class="connectivity")) is True)
+check("the same binary sensor reading on is not silent", mini_stage2(st("binary_sensor.deyeinvertermaster_link", "on", OLD, device_class="connectivity")) is False)
+check("an object id with the word status reading off is silent; the inverter's grid_connected_status reading off is NOT (it is the inverter's, not the device's link)",
+      mini_stage2(st("binary_sensor.deyeinvertermaster_status_x", "off", OLD)) is True and mini_stage2(st("binary_sensor.deyeinvertermaster_grid_connected_status", "off", OLD)) is False)
+check("a plain binary sensor reading off is not silent", mini_stage2(st("binary_sensor.deyeinvertermaster_something", "off", OLD)) is False)
+check("an entity registered by another platform (template) is not part of the entry, an ESPHome one with the same state is", mini_stage2(st("sensor.deyeinvertermaster_x", "5", FRESH), "template") is True
+      and mini_stage2(st("sensor.deyeinvertermaster_x", "5", FRESH), "esphome") is False)
+check("without a registry the platform is unknown: a template-looking sensor counts (fail closed), a helper or a tracker by its domain does not",
+      T.inventory(T.normalise_states(mini + [st("sensor.deyeinvertermaster_x", "5", FRESH)]), None, [], None, None, T.DEFAULT_MARKERS, NOW)["stages"]["2"]["met"] is False
+      and T.inventory(T.normalise_states(mini + [st("input_number.deyeinvertermaster_reserve", "5", FRESH), st("device_tracker.smartdeyedongle", "home", FRESH)]), None, [], None, None, T.DEFAULT_MARKERS, NOW)["stages"]["2"]["met"] is True)
+check("the helper and tracker domains are the declared set", T.NOT_ESPHOME_DOMAINS == frozenset({"input_number", "input_datetime", "input_boolean", "input_select", "input_text", "input_button", "device_tracker"}) and T.ESPHOME_PLATFORM == "esphome")
+with tempfile.TemporaryDirectory() as d:
+    d = Path(d)
+    (d / "states.json").write_text(json.dumps(fx_states(autos_on=False)), encoding="utf-8")
+    (d / "registry.json").write_text(json.dumps({"data": {"entities": fx_registry()}}), encoding="utf-8")
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = T.main(["--states", str(d / "states.json"), "--registry", str(d / "registry.json"), "--now", "2026-12-14T13:38:10Z", "--fail-on-unclassified", "--require-stage", "2"])
+    check("the command line on the real export: --fail-on-unclassified and --require-stage 2 (24 hours after the plug was pulled) both pass, exit 0", code == 0, f"{code} {err.getvalue()[:200]}")
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = T.main(["--states", str(d / "states.json"), "--registry", str(d / "registry.json"), "--now", "2026-12-13T13:48:55Z", "--require-stage", "2"])
+    check("and --require-stage 2 is exit 3 ten minutes after the plug was pulled", code == 3, str(code))
+check("the fixture carries no address, device prefix or friendly name", not re.search(r"\d+\.\d+\.\d+\.\d+|ecco_clock_dongle|friendly", FXP.read_text(encoding="utf-8").replace("no friendly name", "")), "")
 
 # ---------------------------------------------------------------------------------------------------------------------------
 print("[4] registry, completeness, Energy dashboard")

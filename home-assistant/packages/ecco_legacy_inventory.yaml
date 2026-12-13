@@ -16,9 +16,10 @@
 # to agree; stage 2 is a statement about live silence and needs only the live half.
 #
 # Entities (ids are final; one owner, WP4):
-#   binary_sensor.ecco_legacy_writers_disabled        HA-050 stage 1 input: no legacy automation is on, no writable SmartDeye control can be
-#                                                     pressed (each is unavailable, disabled or absent), AND the inventory record agrees
-#   binary_sensor.ecco_legacy_smartdeye_silent_24h    HA-051 stage 2 input: every SmartDeye entity reads unavailable and none has had any
+#   binary_sensor.ecco_legacy_writers_disabled        HA-050 stage 1 input: no legacy automation is on, no writable SmartDeye ESPHome control can
+#                                                     be pressed (each is unavailable, disabled or absent), AND the inventory record agrees
+#   binary_sensor.ecco_legacy_smartdeye_silent_24h    HA-051 stage 2 input: every entity of the SmartDeye ESPHome config entry is silent
+#                                                     (unavailable, or the connectivity status sensor reading off) and none has had any
 #                                                     state change, update or report for 24 hours (an unknown state is not silent)
 #   binary_sensor.ecco_legacy_integration_absent      HA-052 stage 3 input: no SmartDeye entity, legacy helper or legacy automation exists
 #                                                     in the live state machine AND the inventory record (which sees disabled entities) says
@@ -28,6 +29,15 @@
 #   sensor.ecco_legacy_inventory_status               HA-054 NOT_RUN | OK | INCOMPLETE | STALE: what the last inventory record says
 #   input_text.ecco_legacy_inventory_record           the record line of the last read-only inventory run (one line, at most 200 characters)
 #   sensor.ecco_legacy_inventory_model                the live facts the three binary sensors and the status are built from
+#
+# THE SILENCE RULE (F-HA051, owner 13 Dec 2026). SmartDeye's Home Assistant objects are not all its device: on the first export after the device was unplugged, 13 of 198
+# SmartDeye-named entities still read "available" (YAML template sensors that compute 0, 1 or the clock from unavailable inputs, a helper, a presence tracker and the ESPHome status
+# sensor reading off), so a rule of "every SmartDeye-named entity unavailable" could never be met. Stage 2 therefore counts only the entities that belong to the SmartDeye ESPHome
+# config entry (the model asks integration_entities('esphome') and keeps the marker matches): an entity of another platform (template, input_number, input_datetime, input_boolean,
+# input_select, device_tracker) is excluded from the silence test and from the pressable-writer test and stays in the stage 3 existence test. An ESPHome entity is silent when it is
+# unavailable, or when it is the connectivity status sensor (device class connectivity, or an object id with the word status and not the word connected) reading off; anything else is
+# not silent. The 24 hours are the newest change, update or report of the silent ESPHome entities (a device that reports again is not silent at all, so a re-plug turns the input off at
+# once). tools/smartdeye_inventory.py applies the same rule to an export and the suite pins the two equal.
 #
 # FAIL CLOSED. A stage input is OFF (or unavailable) whenever the facts cannot be read: fewer than 50 states in the state machine (Home
 # Assistant is still starting), no automation visible, a record that is missing, unreadable, incomplete or older than 30 days. A
@@ -68,7 +78,8 @@ template:
             {%- set legacy_names = ['inverterconfig', 'update times', 'energy start charge', 'energy start export', 'stop charge', 'stop export', 'update charge current', 'update discharge rates'] -%}
             {%- set writable = ['switch', 'number', 'select', 'button', 'text', 'time', 'date', 'datetime', 'input_boolean', 'input_number', 'input_select', 'input_text', 'input_datetime', 'input_button', 'light', 'climate', 'cover', 'fan', 'lock', 'valve', 'siren', 'humidifier', 'water_heater', 'vacuum', 'media_player', 'remote', 'scene', 'script', 'update', 'alarm_control_panel', 'lawn_mower'] -%}
             {%- set helpers = ['input_datetime.timezone1_time', 'input_datetime.timezone2_time', 'input_datetime.timezone3_time', 'input_datetime.timezone4_time', 'input_datetime.timezone5_time', 'input_datetime.timezone6_time'] -%}
-            {%- set ns = namespace(total=0, ents=0, unavail=0, live=[], newest=none, autos=0, legacy=0, legacy_on=[], helpers=0) -%}
+            {%- set esp = integration_entities('esphome') -%}
+            {%- set ns = namespace(total=0, ents=0, unavail=0, live=[], newest=none, autos=0, legacy=0, legacy_on=[], helpers=0, esp_ents=0, esp_silent=0) -%}
             {%- for s in states -%}
               {%- set ns.total = ns.total + 1 -%}
               {%- set eid = s.entity_id -%}
@@ -91,15 +102,23 @@ template:
                 {%- set ns.ents = ns.ents + 1 -%}
                 {%- if s.state == 'unavailable' -%}
                   {%- set ns.unavail = ns.unavail + 1 -%}
-                  {#- only an unavailable entity's stamp matters (the 24 hours are asked only when all are unavailable), so a polling device does not churn this attribute -#}
-                  {%- set stamps = [as_timestamp(s.last_changed, 0), as_timestamp(s.last_updated, 0)] + ([as_timestamp(s.last_reported, 0)] if s.last_reported is defined and s.last_reported is not none else []) -%}
-                  {%- set newest = stamps | max -%}
-                  {%- if ns.newest is none or newest > ns.newest -%}
-                    {%- set ns.newest = newest -%}
-                  {%- endif -%}
                 {%- endif -%}
-                {%- if s.domain in writable and s.state != 'unavailable' -%}
-                  {%- set ns.live = ns.live + [eid] -%}
+                {%- if eid in esp -%}
+                  {%- set toks = s.object_id.split('_') -%}
+                  {%- set is_status = s.domain == 'binary_sensor' and (s.attributes.get('device_class') == 'connectivity' or ('status' in toks and 'connected' not in toks)) -%}
+                  {%- set ns.esp_ents = ns.esp_ents + 1 -%}
+                  {%- if s.state == 'unavailable' or (is_status and s.state == 'off') -%}
+                    {%- set ns.esp_silent = ns.esp_silent + 1 -%}
+                    {#- only a silent ESPHome entity's stamp matters (the 24 hours are asked only when all are silent), so a polling device does not churn this attribute -#}
+                    {%- set stamps = [as_timestamp(s.last_changed, 0), as_timestamp(s.last_updated, 0)] + ([as_timestamp(s.last_reported, 0)] if s.last_reported is defined and s.last_reported is not none else []) -%}
+                    {%- set newest = stamps | max -%}
+                    {%- if ns.newest is none or newest > ns.newest -%}
+                      {%- set ns.newest = newest -%}
+                    {%- endif -%}
+                  {%- endif -%}
+                  {%- if s.domain in writable and s.state != 'unavailable' -%}
+                    {%- set ns.live = ns.live + [eid] -%}
+                  {%- endif -%}
                 {%- endif -%}
               {%- endif -%}
             {%- endfor -%}
@@ -109,7 +128,9 @@ template:
                  'unavailable': ns.unavail,
                  'live_writers': ns.live | count,
                  'live_writer_ids': ns.live[:10],
-                 'newest_change': ns.newest | round(0) if ns.newest is not none else none,
+                 'esphome_entities': ns.esp_ents,
+                 'esphome_silent': ns.esp_silent,
+                 'esphome_newest': ns.newest | round(0) if ns.newest is not none else none,
                  'automations': ns.autos,
                  'legacy_automations': ns.legacy,
                  'legacy_automations_on': ns.legacy_on | count,
@@ -194,7 +215,7 @@ template:
             {%- set m = state_attr('sensor.ecco_legacy_inventory_model', 'model') -%}
             {{ m.get('legacy_on_ids') if m is mapping else [] }}
           inventory_status: "{{ states('sensor.ecco_legacy_inventory_status') }}"
-          note: "Stage 1 input. ON only when no legacy automation is on and no writable SmartDeye control can be pressed (live), and the last inventory record (which sees disabled entities and automation configurations) agrees. Held 10 minutes after any change to ON."
+          note: "Stage 1 input. ON only when no legacy automation is on and no writable control of the SmartDeye ESPHome entry can be pressed (live; a Home Assistant helper that carries the name, such as the discharge reserve number, has no inverter path and does not count), and the last inventory record (which sees disabled entities and automation configurations) agrees. Held 10 minutes after any change to ON."
 
       # HA-051 (stage 2 input). Live silence only: the device is gone or off, not merely quiet.
       - name: ECCO Legacy SmartDeye Silent 24h
@@ -205,8 +226,8 @@ template:
           {{ m is mapping and m.get('states_seen') is number and m.get('states_seen') >= 50 }}
         state: >-
           {%- set m = state_attr('sensor.ecco_legacy_inventory_model', 'model') -%}
-          {{ m is mapping and m.get('unavailable') == m.get('entities')
-             and (m.get('entities') == 0 or (m.get('newest_change') is number and (as_timestamp(now()) - m.get('newest_change')) >= 86400)) }}
+          {{ m is mapping and m.get('esphome_silent') == m.get('esphome_entities')
+             and (m.get('esphome_entities') == 0 or (m.get('esphome_newest') is number and (as_timestamp(now()) - m.get('esphome_newest')) >= 86400)) }}
         attributes:
           entities: >-
             {%- set m = state_attr('sensor.ecco_legacy_inventory_model', 'model') -%}
@@ -214,7 +235,13 @@ template:
           unavailable: >-
             {%- set m = state_attr('sensor.ecco_legacy_inventory_model', 'model') -%}
             {{ m.get('unavailable') if m is mapping else none }}
-          note: "Stage 2 input. ON when every SmartDeye entity reads unavailable and none has changed, updated or reported for 24 hours (a restart of Home Assistant restarts the 24 hours: conservative). An unknown state is not silent. It does not say SmartDeye is disconnected: only the owner's statement (input_boolean.ecco_legacy_smartdeye_disconnected) does."
+          esphome_entities: >-
+            {%- set m = state_attr('sensor.ecco_legacy_inventory_model', 'model') -%}
+            {{ m.get('esphome_entities') if m is mapping else none }}
+          esphome_silent: >-
+            {%- set m = state_attr('sensor.ecco_legacy_inventory_model', 'model') -%}
+            {{ m.get('esphome_silent') if m is mapping else none }}
+          note: "Stage 2 input. ON when every entity of the SmartDeye ESPHome entry is silent (unavailable, or the connectivity status sensor reading off) and none has changed, updated or reported for 24 hours (a restart of Home Assistant restarts the 24 hours: conservative). Template sensors, helpers and trackers that only carry the SmartDeye name are not part of the entry and are not counted. An unknown state is not silent, and any ESPHome entity that reports again (a re-plug) turns it off at once. It does not say SmartDeye is disconnected: only the owner's statement (input_boolean.ecco_legacy_smartdeye_disconnected) does."
 
       # HA-052 (stage 3 input). Absence in the live state machine AND in the registry and automation configuration (the record).
       - name: ECCO Legacy Integration Absent

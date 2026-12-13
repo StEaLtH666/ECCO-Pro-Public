@@ -10,6 +10,9 @@ As RECALLED from Home Assistant core (not verified against a live instance):
   - `last_reported` is the time of the newest write of the state (even an unchanged one); this model keeps it separately from last_updated
     (`report(eid)`), and it is never older than last_updated.
 
+  - integration_entities('<integration>') returns the entity ids whose REGISTRY platform is that integration (the entity registry, not the state machine): the world keeps a
+    platform per entity (`register(eid, platform)`, `unregister(eid)`); an entity with no registry entry (a YAML template, which has no unique id) is in no integration's list.
+
 There is no service, no action and no write here: the model cannot call anything. No I/O, no network, no hardware.
 """
 from __future__ import annotations
@@ -27,7 +30,17 @@ class _Attrs(dict):
 class LegacyWorld(TT.TrustWorld):
     def __init__(self, package_text: str, **kw):
         self.reported: dict = {}
+        self.platforms: dict = {}
         super().__init__(package_text, **kw)
+
+    # --- the entity registry (platform per entity) --------------------------------------------------------------------
+    def register(self, eid: str, platform: str = "esphome") -> None:
+        self.platforms[eid] = platform
+        self.force()
+
+    def unregister(self, eid: str) -> None:
+        self.platforms.pop(eid, None)
+        self.force()
 
     # --- reporting (an unchanged write that still counts as "the device spoke") -------------------------------------
     def report(self, eid: str) -> None:
@@ -91,3 +104,4 @@ class LegacyWorld(TT.TrustWorld):
             __getitem__ = __getattr__
 
         w.env.globals["states"] = _All()
+        w.env.globals["integration_entities"] = lambda name: sorted(e for e, p in tw.platforms.items() if p == name)
