@@ -1,0 +1,69 @@
+# ECCO InfluxDB include plan: the six legacy TOU time helpers and the Energy dashboard sources (WP4, sdp1).
+# PLAN ONLY. Nothing here is applied, installed or live; no file in this repository is changed by it except by the owner's later, separate decision.
+# Read by influxdb/tests/test_legacy_include_plan.py, which pins every statement below against the files it names.
+#
+# WHY. SmartDeye (the legacy DeyeInverterMaster entry) is still connected and running. Its Home Assistant package defined six input_datetime helpers
+# (timezone1_time .. timezone6_time) that the InfluxDB export still includes, and the Home Assistant Energy dashboard still reads legacy energy totals
+# that have been unavailable since 16 Nov 2026. Before SmartDeye is disconnected both must be decided, so that nothing silently loses its data.
+
+schema: ecco-influx-include-plan/1
+status: PLAN_ONLY
+applied: false
+
+helper_export:
+  # The include in influxdb/ecco_influxdb_options_v1_3.yaml (the current export configuration) that only the legacy package feeds.
+  include: "input_datetime.timezone*_time"
+  entities:
+    - input_datetime.timezone1_time
+    - input_datetime.timezone2_time
+    - input_datetime.timezone3_time
+    - input_datetime.timezone4_time
+    - input_datetime.timezone5_time
+    - input_datetime.timezone6_time
+  current_file: influxdb/ecco_influxdb_options_v1_3.yaml
+  planned_file: influxdb/ecco_influxdb_options_v1_4.yaml        # v1.3 minus that one include; every other line identical
+  rollback_file: influxdb/ecco_influxdb_options_v1_3.yaml       # unchanged, never edited
+  decision:
+    # The choice follows the read-only inventory (tools/smartdeye_inventory.py run on exports), never a guess.
+    - when: "the inventory (with the registry, automation configurations and a --scan of the exported configuration) finds the six helpers only in the legacy package and in this include"
+      do: "remove the include (v1.4). The helpers stop being exported; history already stored stays in InfluxDB."
+    - when: "any other automation, template, dashboard or script reads one of the six helpers"
+      do: "keep v1.3 and recreate the six helpers under ECCO ownership first (same entity ids), then decide again"
+    - when: "the inventory is INCOMPLETE (no registry, no automation configuration)"
+      do: "keep v1.3; nothing is decided from an incomplete inventory"
+  preconditions:
+    - "binary_sensor.ecco_legacy_writers_disabled is on (stage 1 input) or the owner has recorded why not"
+    - "sensor.ecco_legacy_inventory_status is OK (a complete inventory not older than 30 days)"
+    - "the owner approves the change as its own step (the export configuration is applied by hand: the manifest lists it as reference_only)"
+  verification_after:
+    - "the six helpers are not in the exported measurements any more (influxdb/diagnostics, read only)"
+    - "every ECCO sensor, including the 46 parity entities (30 of the contract and 16 extras), is still exported by the sensor.ecco_* glob"
+  rollback:
+    - "put influxdb/ecco_influxdb_options_v1_3.yaml back as the export configuration"
+
+energy_dashboard:
+  # The Energy dashboard preferences are stored by Home Assistant (not in any repository). The legacy sources are found by the inventory tool
+  # (--energy-prefs). The ECCO counters below replace them one for one; the daily counters are for the Power Flow chart, not for the Energy dashboard.
+  status: "legacy totals unavailable since 16 Nov 2026 (REPORTED, master record 1.16.0)"
+  repoint:
+    grid_consumption: sensor.ecco_energy_grid_import_total
+    grid_return: sensor.ecco_energy_grid_export_total
+    solar_production: sensor.ecco_energy_pv_total
+    battery_charge: sensor.ecco_energy_battery_charge_total
+    battery_discharge: sensor.ecco_energy_battery_discharge_total
+  also_available:
+    home_consumption: sensor.ecco_energy_load_total
+  properties:
+    - "all five are state_class total_increasing, kWh, device class energy (long-term statistics exist for them)"
+    - "the statistics of an ECCO counter start on the day the package is installed; the legacy history stays under the legacy ids"
+  decision:
+    - "The owner chooses the option (the ledger rows P06 and F-17): leave the legacy sources, move them to the ECCO counters, or remove them."
+    - "Nothing is changed automatically. The change itself is an Energy dashboard edit by the owner or an approved package step; it is reversible by selecting the old sources again."
+  preconditions:
+    - "the canonical parity telemetry (sensor.ecco_energy_*) is installed and its raw dongle sources read plausible values for at least one full day"
+
+other_consumers_to_check:
+  # What the inventory must look at before the legacy configuration is removed (architecture 9): nothing here is assumed absent.
+  - "the 12 legacy automations (one on: InverterConfig Update Times)"
+  - "the Solar and Solar Import/Export dashboards and the four template sensors that read legacy entities"
+  - "any setting the owner still changes in SmartDeye (docs/dev/acs-stage1-local-candidate.md, Appendix A.5)"

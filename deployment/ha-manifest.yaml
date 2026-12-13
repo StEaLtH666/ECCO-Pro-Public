@@ -332,6 +332,13 @@ home_assistant_packages:
     method: ssh_file_copy
     restart_required: true
 
+  # Legacy inventory - sdp1 (READ-ONLY; NOT installed, NOT LIVE-PROVEN). The stage inputs of the legacy-writer readiness (WP4): three template binary sensors (writers disabled, SmartDeye silent for 24 hours, integration absent), the inventory status, the model they are built from, the owner's one-time statement that SmartDeye is physically disconnected (a restored helper, no initial value) and the helper that holds the one-line result of the read-only inventory (tools/smartdeye_inventory.py). It reads Home Assistant's own state machine only; a stage input is off or unavailable whenever the facts cannot be read, and a record that is missing, incomplete or older than 30 days keeps stages 1 and 3 off. It writes nothing: no service, no automation, no script. Install = copy the file, check the configuration and RELOAD three domains (Developer tools, YAML): Template entities, Input booleans and Input texts; no restart, which is why restart_required is false here. Rollback = delete the file and reload.
+  - source: home-assistant/packages/ecco_legacy_inventory.yaml
+    destination: /config/packages/ecco_legacy_inventory.yaml
+    method: ssh_file_copy
+    restart_required: false
+
+
 dashboard:
   source: home-assistant/dashboards/ecco_pro.yaml
   destination: /config/ecco/dashboards/ecco_pro.yaml

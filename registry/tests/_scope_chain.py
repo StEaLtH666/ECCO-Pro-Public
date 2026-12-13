@@ -152,6 +152,7 @@ import _rsg1_scope as _rsg1  # noqa: E402
 import _rpn1_scope as _rpn1  # noqa: E402
 import _wpc1_scope as _wpc1  # noqa: E402
 import _wpc2_scope as _wpc2  # noqa: E402
+import _sdp1_scope as _sdp1  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _sgt1_scope as _sgt1  # noqa: E402
@@ -1917,7 +1918,32 @@ WPC2 = Entry(
          "cap of the owner's proven level and the firmware headroom turn the armed helper off); the two schedule packages and their suites are NOT edited; ZERO firmware, Intelligence or ecco_core change, "
          "ZERO Modbus operation, nothing is pressed, staged or written to the inverter or the dongle",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2)
+# sdp1 (SmartDeye parity, WP4: the legacy inventory package, the canonical parity telemetry and the InfluxDB include plan; read only, offline, nothing installed; _sdp1_scope.py): made on the export after rrb1
+# (the newest entry of the v1 release-candidate base when it was written, so its parent is rrb1; the integrator re-links and seals it again in merge order if another entry merges first). ADDED: the legacy
+# inventory package, the SmartDeye inventory tool, the package's simulator, the InfluxDB v1.4 options file and include plan, and the suites of all of them. CHAIN-PINNED edit: the deployment manifest (one
+# stanza with its comment block). FROZEN edit: home-assistant/packages/ecco_canonical_telemetry.yaml gains ONE block at its end (forty-six alias template sensors: the SmartDeye parity telemetry); everything before
+# it is the file as hd1 left it, byte for byte (sha256 pinned by home-assistant/tests/test_ecco_canonical_parity_telemetry.py). Measured, not declared: no delta, no op path; ZERO firmware, registry data,
+# Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation; nothing here writes an inverter, a dongle, a TOU slot, a register or a helper (the two helpers of the inventory package are the owner's
+# statement and a record line, written only by the owner or an approved package step).
+SDP1 = Entry(
+    id="sdp1", pr="SDP1", commit="unmerged",
+    reverts=dict(_sdp1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after sdp1
+        HA_MANIFEST: "a0f7fdbdd1f5f44312b06faf9a83381bcedcb05de8fb92c8c01aa839d6062a8d",
+    },
+    added_files=_sdp1.ADDED_FILES,
+    frozen_reverts=dict(_sdp1.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of the canonical telemetry package after sdp1; as of pub0 it is its pub0 state (manifest result hash)
+        _sdp1.CANONICAL_REL: "b67df0abcca0067436cd26034b97eb7b55dd64844b2386b4425489c427edd232",
+    },
+    # _pex.fingerprint(SDP1): hashes its parent rrb1's fingerprint and every declaration above
+    fingerprint="ad5ca56b439c0c323dc23ca44eb77e2f2859a2d0fbe5c5e2d7a65b1180ccb21d",
+    note="SmartDeye parity (read only): the stage inputs of the legacy-writer readiness (writers disabled, silent for 24 hours, integration absent, the owner's disconnected statement and the "
+         "inventory record), the forty-six canonical parity sensors (battery, PV strings, grid, inverter, inverter output per phase, load port, generator port, fault and warning text, twelve energy counters) as aliases of raw dongle entities, a read-only "
+         "SmartDeye inventory tool for Home Assistant exports and the InfluxDB include plan (v1.4 is v1.3 minus the six legacy helper includes; v1.3 stays the rollback); ZERO firmware, registry data, "
+         "Intelligence or ecco_core change, ZERO Modbus operation, no service call",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
