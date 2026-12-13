@@ -1,0 +1,955 @@
+#!/usr/bin/env python3
+"""R1 D3c, T-003 (part 2): the Universal Recovery Manager MACHINE: C++ header and Python model in lockstep, with fault injection and safety properties.
+
+Header firmware/include/ecco_urm.h, model registry/urm_model.py, interactive host harness registry/tests/urm_harness.cpp. Every command goes to BOTH and every
+reply (action, all counters, the whole recovery record as bytes) must be identical. A simulated inverter answers the actions, with injected faults.
+
+  [1] the header compiles under three standards with -Werror and the harness builds;
+  [2] DIRECTED scenarios (A4 S1-S9 style, expectations written here): supervision lost in PROTECT_ONLY then the owner's RESTORE_PROFILE through the gate, FULL mode
+      restoring by itself, no profile, a held restore (CT not fresh, no headroom) that ends BLOCKED at the bound, a foreign write, a write that does not take,
+      a commit failure that never blocks F4, F4 UNCONFIRMED then verified, an emergency in the middle of a restore, REACTIVATE and ACCEPT refusals, the proportional
+      latch, a returning heartbeat that clears nothing, GRID_LOSS that stops nothing when nothing is open;
+  [3] FAULT INJECTION: a reboot after every step of a reference run (reboot in every stage), a lost durable store at boot, a defective record at boot, each
+      non-CLEAR record state at boot, an interrupted restore that resumes only between FROM and the profile;
+  [4] RANDOM lockstep scenarios with injected read, write and commit failures, silent write loss, foreign writers, reboots and owner actions, and SAFETY PROPERTIES
+      checked at every step: only E1 registers are written; no write goes above the saved profile; a Grid bit is set only by a gated re-tick of a profile Grid slot
+      with the gate's inequality true at that moment; a restore never starts without the committed APPLY_IN_PROGRESS record; every record the machine commits is valid
+      (no defect); a non-CLEAR record is a latch; RECOVERED is only published for an inverter that equals the profile; nothing is written while the store is lost
+      except F4's single-word clears;
+  [5] MUTATION: single-line mutants of the header are each killed.
+
+Writes only below the temporary directory. No hardware, no network.
+"""
+
+from __future__ import annotations
+
+import random
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(ROOT / "registry"))
+import _r1_host as H  # noqa: E402
+import ecco_r1_contract as K  # noqa: E402
+import f4_model as F  # noqa: E402
+import fallback_profile_v2 as P  # noqa: E402
+import safe_release_model as G  # noqa: E402
+import urm_model as U  # noqa: E402
+
+CHK = H.Checker()
+check = CHK.check
+PRINT = True
+
+
+def say(text: str) -> None:
+    if PRINT:
+        print(text)
+
+
+class Quiet:
+    """Collects the failed checks of one run of the directed scenarios against a mutant (nothing is printed)."""
+
+    def __init__(self) -> None:
+        self.failures: list[str] = []
+
+    def check(self, name: str, condition: bool, detail: str = "") -> None:
+        if not condition:
+            self.failures.append(name)
+
+
+RE, R, RS, RR, PS, F4R = U.RE, U.R, U.RS, U.RR, U.PS, U.F4R
+NOW0 = 1_000_000
+
+
+def make_profile(sources=(1, 0, 0, 1, 0, 0), targets=(100, 5, 5, 5, 5, 5), powers=(3000,) * 6, r230=185, generation=3) -> P.FallbackProfileV2:
+    p = P.FallbackProfileV2(magic=P.PROFILE_V2_MAGIC, schema=2, size=112, generation=generation, captured_epoch=1797000000, flags=0, reg244=2, reg256_261=list(powers),
+                            reg268_273=list(targets), reg274_279=list(sources), reg232=1, reg243=0, reg248=1, reg250_255=[30, 530, 1130, 1430, 1830, 2230], reg230=r230,
+                            reg245=8000, reg247=1, reg210=185, reg211=185, save_nonce=0xA1B2C3D4)
+    return P.seal_profile_v2(p)
+
+
+def live_of(p: P.FallbackProfileV2) -> U.UrmLive:
+    return U.UrmLive(r230=p.reg230, r232=p.reg232, r243=p.reg243, r244=p.reg244, r248=p.reg248, power=list(p.reg256_261), target=list(p.reg268_273),
+                     source=list(p.reg274_279), times=list(p.reg250_255))
+
+
+def live_args(l: U.UrmLive) -> str:
+    return " ".join(str(x) for x in [l.r230, l.r232, l.r243, l.r244, l.r248] + l.power + l.target + l.source + l.times)
+
+
+class Duo:
+    """The C++ harness and the model driven with the same commands; every reply is compared."""
+
+    def __init__(self, exe: Path) -> None:
+        self.cpp = H.Interactive(exe)
+        self.m = U.UrmMachine()
+        self.e = U.UrmEnv()
+        self.diffs: list = []
+
+    def close(self) -> None:
+        self.cpp.close()
+
+    def expect(self, ret: int, a: int, b: int) -> str:
+        return f"{ret} {a} {b} |" + "".join(f" {x}" for x in U.urm_snapshot(self.m)) + " " + P.encode_recovery_v2(self.m.rec).hex()
+
+    def cmp(self, cmd: str, ret: int = 0, a: int = 0, b: int = 0) -> None:
+        got = self.cpp.ask(cmd)
+        want = self.expect(ret, a, b)
+        if got != want and len(self.diffs) < 5:
+            gs, ws = got.split(), want.split()
+            idx = next((i for i, (x, y) in enumerate(zip(gs, ws)) if x != y), -1)
+            self.diffs.append((cmd[:60], idx, gs[idx] if idx >= 0 and idx < len(gs) else "", ws[idx] if idx >= 0 and idx < len(ws) else ""))
+
+    def env(self, **kw) -> None:
+        for k, v in kw.items():
+            setattr(self.e, k, v)
+        e = self.e
+        self.cpp_env_cmd = (f"ENV {e.now_ms} {int(e.bus_free)} {int(e.obligation_open)} {e.profile_class} {int(e.ct_fresh)} {int(e.ownership_ok)} {e.import_latest_w} "
+                            f"{e.import_mean30_w} {e.tickable_mask} {e.secs_to_slot_end} {e.epoch} {e.feature_mask} {e.ceiling_latched_w} {int(e.ready)} {int(e.attest)}")
+        self.cmp(self.cpp_env_cmd)
+
+    def prof(self, p: P.FallbackProfileV2) -> None:
+        self.e.profile = p
+        self.cmp("PROF " + P.encode_profile_v2(p).hex())
+
+    def mode(self, n: int) -> None:
+        U.urm_set_mode(self.m, n)
+        self.cmp(f"MODE {n}")
+
+    def reset(self) -> None:
+        mode = self.m.mode
+        self.m = U.UrmMachine()
+        self.cmp("RESET")
+        self.mode(mode)
+
+    def boot(self, load: int, rec: P.RecoveryRecordV2 | None, obl: bool) -> None:
+        U.urm_boot(self.m, load, rec if rec is not None else P.recovery_v2_clear_record(0, 0), obl, self.e)
+        self.cmp(f"BOOT {load} {P.encode_recovery_v2(rec).hex() if rec is not None else '-'} {int(obl)}")
+
+    def trig(self, f4r: int, rr: int) -> None:
+        U.urm_trigger(self.m, f4r, rr, self.e)
+        self.cmp(f"TRIG {f4r} {rr}")
+
+    def step(self) -> U.UrmAction:
+        act = U.urm_step(self.m, self.e)
+        self.cmp("STEP", act.kind, act.reg, act.value)
+        return act
+
+    def commit(self, ok: bool) -> None:
+        U.urm_on_commit(self.m, ok, self.e)
+        self.cmp(f"COMMIT {int(ok)}")
+
+    def f4read(self, ok: bool, words) -> None:
+        U.urm_on_f4_read(self.m, ok, list(words), self.e)
+        self.cmp(f"F4READ {int(ok)} " + " ".join(str(w) for w in words))
+
+    def f4write(self, ok: bool) -> None:
+        U.urm_on_f4_write(self.m, ok, self.e)
+        self.cmp(f"F4WRITE {int(ok)}")
+
+    def read(self, ok: bool, live: U.UrmLive) -> None:
+        U.urm_on_read(self.m, ok, live, self.e)
+        self.cmp(f"READ {int(ok)} {live_args(live)}")
+
+    def write(self, ok: bool) -> None:
+        U.urm_on_write(self.m, ok, self.e)
+        self.cmp(f"WRITE {int(ok)}")
+
+    def term(self, any_changed: bool) -> None:
+        U.urm_on_terminated(self.m, any_changed, self.e)
+        self.cmp(f"TERM {int(any_changed)}")
+
+    def own(self, what: str) -> int:
+        fn = {"restore": U.urm_owner_restore, "reactivate": U.urm_owner_reactivate, "accept": U.urm_owner_accept}[what]
+        r = fn(self.m, self.e)
+        self.cmp(f"OWN {what}", r)
+        return r
+
+    def drest(self) -> None:
+        U.urm_durable_restored(self.m, self.e)
+        self.cmp("DREST")
+
+    def note(self) -> None:
+        U.urm_note_unexplained(self.m)
+        self.cmp("NOTE")
+
+
+class Sim:
+    """A simulated inverter, a durable store and the fault injection. Faults are decided by the scenario's rng, identically for both machines."""
+
+    def __init__(self, profile: P.FallbackProfileV2, rng: random.Random, faults: dict | None = None) -> None:
+        self.p = profile
+        self.live = live_of(profile)
+        self.rng = rng
+        self.f = faults or {}
+        self.store: bytes | None = None
+        self.writes: list = []          # (reg, value, f4: bool) every write the inverter received
+        self.violations: list[str] = []
+        self.terminated = False
+
+    def chance(self, name: str) -> bool:
+        return self.rng.random() < self.f.get(name, 0.0)
+
+    def apply(self, reg: int, value: int) -> None:
+        l = self.live
+        if reg == 230:
+            l.r230 = value
+        elif reg == 244:
+            l.r244 = value
+        elif 256 <= reg <= 261:
+            l.power[reg - 256] = value
+        elif 268 <= reg <= 273:
+            l.target[reg - 268] = value
+        elif 274 <= reg <= 279:
+            l.source[reg - 274] = value
+        else:
+            self.violations.append(f"write to a register outside the E1 set: {reg}")
+
+    def foreign(self) -> None:
+        i = self.rng.randrange(6)
+        which = self.rng.randrange(4)
+        if which == 0:
+            self.live.source[i] |= 1
+        elif which == 1:
+            self.live.power[i] = self.rng.choice((500, 3000, 8000))
+        elif which == 2:
+            self.live.target[i] = self.rng.choice((0, 5, 100))
+        else:
+            self.live.r230 = self.rng.choice((60, 120, 185))
+
+
+def import_ok_for(sim: Sim, e: U.UrmEnv, step: U.UrmStep, live_before: U.UrmLive) -> bool:
+    """Independent check of the gate inequality of a gated raise at the moment of the write (est + delta AC + 500 W <= 11000 W)."""
+    est = max(e.import_latest_w, e.import_mean30_w)
+    cap = K.effective_ceiling_w(0)
+    grid = any(w & 1 for w in live_before.source)
+    if step.raise_kind == G.RK_RAISE_230:
+        d = max(0, K.charger_ac_w(step.value) - K.charger_ac_w(live_before.r230)) if grid else 0
+    elif step.raise_kind == G.RK_RETICK_SOURCE:
+        d = K.charger_ac_w(live_before.r230)
+    elif step.raise_kind == G.RK_RAISE_POWER:
+        ac = K.charger_ac_w(live_before.r230)
+        d = max(0, min(step.value, ac) - min(step.power_old, ac)) if grid else 0
+    elif step.raise_kind == G.RK_RAISE_TARGET_GRID:
+        d = K.charger_ac_w(live_before.r230) if grid else 0
+    else:
+        d = 0
+    return est + d + K.kGateMarginW <= cap
+
+
+class Runner:
+    def __init__(self, duo: Duo, sim: Sim, profile: P.FallbackProfileV2 | None = None, mode: int = 0) -> None:
+        self.d = duo
+        self.s = sim
+        self.now = NOW0
+        self.owner_restored = False
+        self.max_stage_seen = 0
+        self.committed: list[bytes] = []
+        self.prev_published = 0
+        self.d.env(now_ms=self.now, bus_free=True, obligation_open=False, profile_class=U.PC_VALID if profile is not None else U.PC_NOT_CAPTURED, ct_fresh=True,
+                   ownership_ok=True, import_latest_w=1500, import_mean30_w=1400, tickable_mask=63, secs_to_slot_end=600, epoch=1797000000, feature_mask=1, ceiling_latched_w=0,
+                   ready=True, attest=True)
+        if profile is not None:
+            self.d.prof(profile)
+        self.d.mode(mode)
+
+    # one engine tick: advance the clock, ask the machine for an action, perform it on the simulated inverter, report the result
+    def tick(self, dt_ms: int = 1000) -> U.UrmAction:
+        d, s = self.d, self.s
+        self.now += dt_ms
+        prev_stage = d.m.stage
+        d.env(now_ms=self.now)
+        act = d.step()
+        m = d.m
+        if act.kind == U.UA_COMMIT:
+            ok = not s.chance("commit_fail")
+            if ok:
+                s.store = P.encode_recovery_v2(m.rec)
+                self.committed.append(s.store)
+                if P.recovery_v2_defect(m.rec) != P.RV2_DEFECT_NONE:
+                    s.violations.append(f"committed a defective record (defect {P.recovery_v2_defect(m.rec)}, state {m.rec.state})")
+            d.commit(ok)
+        elif act.kind == U.UA_F4_READ:
+            ok = not s.chance("read_fail")
+            d.f4read(ok, s.live.source)
+        elif act.kind == U.UA_F4_WRITE:
+            f4_words = s.live.source
+            idx = act.reg - 274
+            if not (0 <= idx < 6) or (f4_words[idx] & 1) == 0 or act.value != (f4_words[idx] & 0xFFFE):
+                s.violations.append(f"F4 wrote {act.reg}={act.value} that is not a single-word clear of a Grid bit")
+            ok = not s.chance("write_fail")
+            if ok and not s.chance("write_lost"):
+                s.apply(act.reg, act.value)
+            s.writes.append((act.reg, act.value, True))
+            d.f4write(ok)
+        elif act.kind == U.UA_READ_FULL:
+            d.read(not s.chance("read_fail"), s.live)
+        elif act.kind == U.UA_WRITE:
+            self.check_write(act)
+            ok = not s.chance("write_fail")
+            if ok and not s.chance("write_lost"):
+                s.apply(act.reg, act.value)
+            s.writes.append((act.reg, act.value, False))
+            d.write(ok)
+        elif act.kind == U.UA_TERMINATE:
+            changed = d.e.obligation_open and not s.terminated
+            s.terminated = True
+            d.term(changed)
+        self.check_state(prev_stage)
+        return act
+
+    def check_write(self, act: U.UrmAction) -> None:
+        d, s = self.d, self.s
+        m = d.m
+        v = s.violations
+        p = d.e.profile
+        reg, val = act.reg, act.value
+        if m.durable_lost:
+            v.append(f"a URM write while the durable store is lost: {reg}")
+        if not (reg in (230, 244) or 256 <= reg <= 261 or 268 <= reg <= 273 or 274 <= reg <= 279):
+            v.append(f"write outside E1: {reg}")
+            return
+        if d.e.profile_class != U.PC_VALID:
+            v.append(f"a URM write without a valid profile: {reg}")
+            return
+        if m.stage in (U.UST_R3_WRITE,) and not (m.rec.state == RS["APPLY_IN_PROGRESS"] and (m.rec.flags & K.kFlagApplyCommitted)):
+            v.append("an R3 write without the APPLY_IN_PROGRESS record")
+        if m.stage == U.UST_R3_WRITE and not self.owner_restored and m.mode != U.MODE_FULL and m.rec.reason != RR["OWNER_RESTORE"]:
+            v.append("an R3 write in PROTECT_ONLY without the owner's RESTORE_PROFILE")
+        if reg == 230 and val > p.reg230:
+            v.append("230 written above the saved normal current")
+        if 256 <= reg <= 261 and val > p.reg256_261[reg - 256]:
+            v.append("a power written above the profile")
+        if 268 <= reg <= 273 and val > p.reg268_273[reg - 268]:
+            v.append("a target written above the profile")
+        if reg == 244 and not (m.live.r244 == 0 and val == 2):
+            v.append("244 written other than 0 to 2")
+        if 274 <= reg <= 279:
+            i = reg - 274
+            if val & 1:
+                if not (m.step.gated and m.step.raise_kind == G.RK_RETICK_SOURCE and p.reg274_279[i] == 1 and (d.e.tickable_mask >> i) & 1 and (m.live.source[i] & 1) == 0):
+                    v.append("a Grid bit set outside an allowed gated re-tick")
+                if F.f4_pending(m.f4):
+                    v.append("a re-tick while F4 is pending")
+            elif (val ^ m.live.source[i]) != (m.live.source[i] & 1):
+                v.append("a source clear that changed bits other than bit 0")
+        if m.step.gated and m.stage == U.UST_R3_WRITE:
+            if not (d.e.ct_fresh and d.e.ownership_ok and d.e.bus_free) or not import_ok_for(s, d.e, m.step, m.live):
+                v.append("a gated raise written without the gate's conditions true")
+
+    def check_state(self, prev_stage: int) -> None:
+        d, s = self.d, self.s
+        m = d.m
+        v = s.violations
+        if m.stage == U.UST_IDLE and not m.durable_lost and m.rec.state != RS["CLEAR"]:
+            v.append("stage IDLE with a record that is not CLEAR")
+        if m.rec.state != RS["CLEAR"] and not U.urm_latch(m):
+            v.append("a non-CLEAR record that is not a latch")
+        pub = U.urm_published_state(m)
+        if (pub == PS["RECOVERED"] and m.stage == U.UST_HOLD and prev_stage in (U.UST_R3_READ, U.UST_R3_CONFIRM, U.UST_R3_WAIT, U.UST_R3_WRITE, U.UST_FINAL_READ)
+                and d.e.profile_class == U.PC_VALID):
+            # the episode was FINISHED on this very tick (not a settle back into HOLD after a later trigger): the inverter must equal the profile now
+            lv = s.live
+            if not (U.urm_e1_equal(d.e.profile, lv) and U.urm_ctx_equal(d.e.profile, lv)):
+                v.append("RECOVERED published for an inverter that does not equal the profile")
+        self.prev_published = pub
+
+    def run(self, max_ticks: int = 400, until_hold: bool = True) -> int:
+        for n in range(max_ticks):
+            self.tick()
+            m = self.d.m
+            if until_hold and m.stage in (U.UST_IDLE, U.UST_HOLD) and not m.commit_owed and not F.f4_pending(m.f4):
+                return n + 1
+        return -1
+
+
+def new_duo(exe: Path, profile: P.FallbackProfileV2 | None, mode: int = 0, seed: int = 1, faults: dict | None = None, live_mut=None) -> tuple[Duo, Sim, Runner]:
+    duo = Duo(exe)
+    sim = Sim(profile if profile is not None else make_profile(), random.Random(seed), faults)
+    if live_mut:
+        live_mut(sim.live)
+    run = Runner(duo, sim, profile, mode)
+    return duo, sim, run
+
+
+def done(duo: Duo) -> list:
+    return duo.diffs
+
+
+def lockstep_clean(duo: Duo, sim: Sim) -> bool:
+    return not duo.diffs and not sim.violations
+
+
+trig_pool = [(F4R["SUPERVISION_LOST"], RR["SUPERVISION_LOST"]), (F4R["OWNER_STOP"], RR["OWNER_STOP"]), (F4R["BOOT_OPEN_OBLIGATION"], RR["BOOT_OPEN_OBLIGATION"]),
+             (F4R["PROTECTION_DATA_UNTRUSTED"], RR["PROTECTION_DATA_UNTRUSTED"]), (F4R["GRID_LOSS"], RR["GRID_LOSS"]), (F4R["HA_HAZARD"], RR["HA_HAZARD"]),
+             (F4R["BREACH_AT_FLOOR"], RR["BREACH_AT_FLOOR"]), (F4R["OWNER_END_KEEP"], RR["OWNER_END_KEEP"])]
+
+
+
+def random_scenario(seed: int, exe_path: Path) -> tuple[Duo, Sim, Runner, dict]:
+    rg = random.Random(seed)
+    pr = make_profile(sources=[rg.choice((0, 1)) for _ in range(6)], targets=[rg.choice((0, 5, 80, 100)) for _ in range(6)], powers=[rg.choice((1500, 3000, 8000)) for _ in range(6)],
+                      r230=rg.choice((120, 150, 185)))
+    have_profile = rg.random() < 0.9
+    faults = {"read_fail": rg.choice((0, 0, 0.1, 0.3)), "write_fail": rg.choice((0, 0, 0.1, 0.3)), "write_lost": rg.choice((0, 0, 0.05, 0.2)), "commit_fail": rg.choice((0, 0, 0.2, 0.5))}
+    duo, sim, run = new_duo(exe_path, pr if have_profile else None, mode=rg.choice((0, 1)), seed=seed * 7 + 1, faults=faults)
+    sim.p = pr
+    sim.live = live_of(pr)
+    for i in range(6):
+        if rg.random() < 0.4:
+            sim.live.source[i] = rg.choice((0, 1))
+        if rg.random() < 0.2:
+            sim.live.power[i] = rg.choice((1500, 3000, 8000))
+        if rg.random() < 0.2:
+            sim.live.target[i] = rg.choice((0, 5, 80, 100))
+    if rg.random() < 0.5:
+        sim.live.r230 = rg.choice((5, 60, 120, 150, 185))
+    if rg.random() < 0.15:
+        sim.live.r244 = 0
+    if rg.random() < 0.08:
+        sim.live.r232 ^= 1  # a CTX difference
+    return duo, sim, run, {"rg": rg, "have_profile": have_profile}
+
+
+def directed(exe: Path) -> None:
+    prof = make_profile()
+    SUP, OWN = F4R["SUPERVISION_LOST"], F4R["OWNER_STOP"]
+
+    say("[2] directed scenarios")
+
+    def scenario(name: str, mode: int = 0, profile=prof, faults=None, seed: int = 1, live_mut=None):
+        duo, sim, run = new_duo(exe, profile, mode, seed, faults, live_mut)
+        return name, duo, sim, run
+
+    # S1: supervision lost, an F4-able lease open, PROTECT_ONLY
+    name, duo, sim, run = scenario("S1")
+    sim.live.source = [1, 0, 0, 1, 0, 0]
+    sim.live.r230 = 60
+    duo.env(obligation_open=True, feature_mask=1, ceiling_latched_w=11000)
+    duo.trig(SUP, RR["SUPERVISION_LOST"])
+    check("S1 a trigger sets the RAM latch and PREEMPT_REQUIRED at once (published PROTECTING), the record carries the latched ceiling 11000 and the profile generation",
+          U.urm_latch(duo.m) and duo.m.rec.state == RS["PREEMPT_REQUIRED"] and U.urm_published_state(duo.m) == PS["PROTECTING"] and duo.m.rec.latched_ceiling_w == 11000
+          and duo.m.rec.profile_generation == 3 and duo.m.rec.event_seq == 1)
+    n = run.run()
+    m = duo.m
+    check("S1 PROTECT_ONLY: F4 clears both Grid bits (words 274 and 277 now 0), the lease is terminated, the episode ends HOLD with PROTECTED_ONLY_BLOCKED_RAISE (nothing is restored)",
+          n > 0 and m.stage == U.UST_HOLD and m.rec.result == RE["PROTECTED_ONLY_BLOCKED_RAISE"] and sim.live.source == [0] * 6 and m.rec.f4_slots == 0b1001 and sim.terminated)
+    check("S1 published PROTECTIVE_HOLD, the record is valid, 230 stays at 60 (never raised by PROTECT_ONLY), no write other than F4's two clears",
+          U.urm_published_state(m) == PS["PROTECTIVE_HOLD"] and P.recovery_v2_defect(m.rec) == 0 and sim.live.r230 == 60 and [w for w in sim.writes] == [(274, 0, True), (277, 0, True)])
+    for _ in range(60):  # a returning heartbeat is not an input: nothing changes, nothing clears
+        run.tick()
+    check("S1 sixty more ticks (HA back, readiness true): still HOLD, latched", duo.m.stage == U.UST_HOLD and U.urm_latch(duo.m) and duo.m.rec.state == RS["LATCHED_COMPLETE"])
+    duo.env(ready=False)
+    check("S1 REACTIVATE is refused while readiness is false (not ready)", duo.own("reactivate") == U.URF_NOT_READY)
+    duo.env(ready=True, profile_class=U.PC_NOT_CAPTURED)
+    check("S1 RESTORE_PROFILE is refused without a valid profile", duo.own("restore") == U.URF_NO_PROFILE)
+    duo.env(profile_class=U.PC_VALID)
+    run.owner_restored = True
+    check("S1 RESTORE_PROFILE from the terminal state is accepted", duo.own("restore") == U.URF_OK and duo.m.stage == U.UST_R3_READ)
+    n = run.run(300)
+    check("S1 R3: 230 raised through the gate (sized to a multiple of 5 A), slot 1 and slot 4 re-ticked one per step, the run ends APPLIED_VERIFIED and the inverter EQUALS the profile",
+          n > 0 and m.rec.result == RE["APPLIED_VERIFIED"] and U.urm_e1_equal(prof, sim.live) and U.urm_ctx_equal(prof, sim.live) and m.rec.state == RS["LATCHED_COMPLETE"])
+    check("S1 published RECOVERED, the step journal is committed (last step the second re-tick, index 43), FROM was stored by the APPLY_IN_PROGRESS commit",
+          U.urm_published_state(m) == PS["RECOVERED"] and m.rec.last_step == 43 and m.rec.flags & 2 and m.rec.from_230 == 60 and m.raises >= 3)
+    check("S1 the restore wrote only after the committed APPLY_IN_PROGRESS record (a record with FROM 60 A was stored before the first R3 write)",
+          any(P.decode_recovery_v2(b).state == RS["APPLY_IN_PROGRESS"] and P.decode_recovery_v2(b).from_230 == 60 for b in run.committed))
+    duo.env(ready=False)
+    check("S1 ACCEPT without the attestation is refused", (duo.env(attest=False), duo.own("accept"))[1] == U.URF_NO_ATTEST)
+    duo.env(ready=True, attest=True)
+    check("S1 REACTIVATE clears the latch: CLEAR record, event_seq kept, IDLE, ring entry written",
+          duo.own("reactivate") == U.URF_OK and duo.m.stage == U.UST_IDLE and duo.m.rec.state == RS["CLEAR"] and duo.m.rec.event_seq == 1 and duo.m.ring_ready and not U.urm_latch(duo.m))
+    check("S1 lockstep C++ == model and no property violation", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+
+    # S2: FULL mode restores by itself after the slot has ended
+    name, duo, sim, run = scenario("S2", mode=1)
+    sim.live.source = [1, 0, 0, 1, 0, 0]
+    duo.env(obligation_open=True)
+    duo.trig(F4R["PROTECTION_DATA_UNTRUSTED"], RR["PROTECTION_DATA_UNTRUSTED"])
+    duo.env(ct_fresh=False)
+    n = run.run(120)
+    m = duo.m
+    check("S2 FULL, CT not fresh: F4 and terminate run, the restore HOLDS (nothing raised, gate says R_RAISE_CT_UNTRUSTED), the Grid bits stay cleared",
+          m.stage in (U.UST_R3_WAIT, U.UST_R3_READ) and sim.live.source == [0] * 6 and m.last_hold_reason == R["R_RAISE_CT_UNTRUSTED"] and m.holds >= 2)
+    duo.env(ct_fresh=True)
+    n = run.run(400)
+    check("S2 FULL, CT back: the restore completes by itself and verifies (APPLIED_VERIFIED); inverter equals the profile", n > 0 and m.rec.result == RE["APPLIED_VERIFIED"] and U.urm_e1_equal(prof, sim.live))
+    check("S2 lockstep and properties", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+
+    # S3: no profile
+    name, duo, sim, run = scenario("S3", profile=None)
+    sim.live.source = [1, 0, 0, 0, 0, 0]
+    duo.env(obligation_open=True)
+    duo.trig(OWN, RR["OWNER_STOP"])
+    run.run(120)
+    m = duo.m
+    check("S3 no profile: F4 still clears the Grid bit, the result is PREEMPTED_NO_PROFILE (protect and hold), nothing but F4's clear is written",
+          m.stage == U.UST_HOLD and m.rec.result == RE["PREEMPTED_NO_PROFILE"] and sim.live.source == [0] * 6 and [w for w in sim.writes] == [(274, 0, True)])
+    check("S3 lockstep and properties", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+
+    # S4: the restore cannot get headroom: BLOCKED_HEADROOM at the bound, with the held-back mask
+    name, duo, sim, run = scenario("S4", mode=1)
+    sim.live.source = [1, 0, 0, 1, 0, 0]
+    sim.live.r230 = 60
+    duo.env(obligation_open=True, import_latest_w=10200, import_mean30_w=10100, secs_to_slot_end=0)
+    duo.trig(SUP, RR["SUPERVISION_LOST"])
+    n = 0
+    while n < 40000 and duo.m.stage != U.UST_HOLD:
+        run.tick(5000)
+        n += 1
+    m = duo.m
+    check("S4 the house import is near the ceiling: no Grid bit is ever re-ticked, the run ends at the bound (slot end + 1800 s, the last backoff 300 s) as BLOCKED_HEADROOM with the Grid bits still off",
+          m.stage == U.UST_HOLD and m.rec.result == RE["BLOCKED_HEADROOM"] and m.rec.state == RS["BLOCKED"] and sim.live.source == [0] * 6 and 1800 <= n * 5 <= 2150,
+          f"ticks={n} result={m.rec.result}")
+    check("S4 held-back mask names exactly the two source slots, fault code R_RAISE_NO_HEADROOM",
+          m.rec.held_back_mask == (1 << 2 | 1 << 5) and m.rec.fault_code == R["R_RAISE_NO_HEADROOM"])
+    check("S4 published PROTECTIVE_HOLD; 230 was raised only while NO Grid bit was set (neutral: 10100 W + 500 W fits), never a re-tick",
+          U.urm_published_state(m) == PS["PROTECTIVE_HOLD"] and sim.live.r230 == 185 and all(not (w[0] in range(274, 280) and w[1] & 1) for w in sim.writes))
+    check("S4 lockstep and properties", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+
+    # S4b: the ceiling latched at the lease start (9000 W) is honoured by the restore: 1500 + 8985 + 500 = 10985 W does not fit
+    name, duo, sim, run = scenario("S4b", mode=1)
+    sim.live.source = [1, 0, 0, 1, 0, 0]
+    duo.env(obligation_open=True, import_latest_w=1500, import_mean30_w=1400, secs_to_slot_end=0, ceiling_latched_w=9000)
+    duo.trig(SUP, RR["SUPERVISION_LOST"])
+    n = 0
+    while n < 40000 and duo.m.stage != U.UST_HOLD:
+        run.tick(5000)
+        n += 1
+    m = duo.m
+    check("S4b the latched ceiling 9000 W is recorded and honoured: the re-tick never fits, BLOCKED_HEADROOM, no Grid bit written",
+          m.rec.latched_ceiling_w == 9000 and m.rec.result == RE["BLOCKED_HEADROOM"] and sim.live.source == [0] * 6 and lockstep_clean(duo, sim), str(duo.diffs[:1]) + str(sim.violations[:2]))
+    duo.close()
+
+    # S5: a foreign writer: ownership read fails -> REFUSE FOREIGN -> hold; a silently lost write twice -> BLOCKED_APPLY_FAILED
+    name, duo, sim, run = scenario("S5", mode=1)
+    sim.live.source = [1, 0, 0, 0, 0, 0]
+    duo.env(obligation_open=True, ownership_ok=False)
+    duo.trig(SUP, RR["SUPERVISION_LOST"])
+    for _ in range(200):
+        run.tick()
+    m = duo.m
+    check("S5 foreign (ownership mismatch): no raise is written and the hold reason is FOREIGN", m.last_hold_reason == K.kReasonForeign and sim.live.source == [0] * 6 and m.stage in (U.UST_R3_WAIT, U.UST_R3_READ))
+    duo.close()
+    name, duo, sim, run = scenario("S5b", mode=0, faults={"write_lost": 1.0})
+    sim.live.source = [1, 0, 0, 0, 0, 0]
+    duo.env(obligation_open=True)
+    duo.trig(SUP, RR["SUPERVISION_LOST"])
+    # F4's own clear is lost too: F4 keeps trying (UNCONFIRMED after five), the machine never gives up silently
+    for _ in range(120):
+        run.tick()
+    m = duo.m
+    check("S5b F4 whose writes are all lost goes UNCONFIRMED, the record is BLOCKED_PROTECT_UNCONFIRMED (published PROTECTIVE_HOLD) and F4 keeps trying every 15 s",
+          m.f4.state == F.F4_UNCONFIRMED and m.rec.result == RE["BLOCKED_PROTECT_UNCONFIRMED"] and U.urm_published_state(m) == PS["PROTECTIVE_HOLD"] and F.f4_pending(m.f4) and m.f4.unconfirmed >= 1)
+    sim.f["write_lost"] = 0.0
+    run.run(80)
+    check("S5b the write works again: F4 verifies, the record returns to an ordinary open episode and the machine goes on to HOLD", m.stage == U.UST_HOLD and m.f4.state == F.F4_VERIFIED and sim.live.source == [0] * 6)
+    check("S5b lockstep and properties", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+    # a write that does not take during R3 (not F4): after F4 verified, lose the 230 write twice
+    name, duo, sim, run = scenario("S5c", mode=1)
+    sim.live.r230 = 60
+    duo.env(obligation_open=False)
+    duo.trig(F4R["GRID_LOSS"], RR["GRID_LOSS"])
+    sim.f["write_lost"] = 1.0
+    run.run(100)
+    m = duo.m
+    check("S5c GRID_LOSS with nothing open and the live state equal to the profile except a lower 230: F4 is NOT started (deferred, nothing to stop), R3 raises 230 through the gate, the write is lost twice: BLOCKED_APPLY_FAILED",
+          m.f4.runs == 0 and m.stage == U.UST_HOLD and m.rec.result == RE["BLOCKED_APPLY_FAILED"] and m.rec.verify_mismatches == 2 and sim.live.r230 == 60, f"stage={m.stage} res={m.rec.result} runs={m.f4.runs}")
+    check("S5c lockstep and properties", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+
+    # S6: a commit failure never blocks F4; the record is committed later
+    name, duo, sim, run = scenario("S6", faults={"commit_fail": 1.0})
+    sim.live.source = [1, 0, 0, 1, 0, 0]
+    duo.env(obligation_open=True)
+    duo.trig(OWN, RR["OWNER_STOP"])
+    for _ in range(60):
+        run.tick()
+    check("S6 every commit fails: F4 still verifies (both Grid bits cleared) and the machine reaches HOLD; the commit stays owed", sim.live.source == [0] * 6 and duo.m.stage == U.UST_HOLD and duo.m.commit_owed)
+    sim.f["commit_fail"] = 0.0
+    for _ in range(40):
+        run.tick()
+    check("S6 when the store works the record is committed and valid", not duo.m.commit_owed and sim.store is not None and P.recovery_v2_defect(P.decode_recovery_v2(sim.store)) == 0)
+    check("S6 lockstep and properties", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+
+    # S7: an emergency in the middle of a restore stops restoring
+    name, duo, sim, run = scenario("S7", mode=1)
+    sim.live.source = [1, 0, 0, 1, 0, 0]
+    sim.live.r230 = 60
+    duo.env(obligation_open=True)
+    duo.trig(SUP, RR["SUPERVISION_LOST"])
+    for _ in range(400):
+        run.tick()
+        if duo.m.stage in (U.UST_R3_WRITE, U.UST_R3_CONFIRM):
+            break
+    stage_before = duo.m.stage
+    sim.live.source[1] |= 1  # somebody ticks a Grid bit at the display: the owner's emergency stop
+    duo.trig(OWN, RR["OWNER_STOP"])
+    run.run(200)
+    check("S7 an emergency during R3: the machine returns to protect (F4 clears ALL Grid bits again), then goes on as the mode says; the latch never dropped",
+          stage_before in (U.UST_R3_WRITE, U.UST_R3_CONFIRM) and U.urm_latch(duo.m) and duo.m.f4.runs >= 2 and duo.m.stage in (U.UST_HOLD, U.UST_R3_READ, U.UST_R3_WAIT, U.UST_R3_WRITE, U.UST_R3_CONFIRM))
+    check("S7 lockstep and properties", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+
+    # S8: the proportional latch: nothing to stop, nothing written, equal to the profile: the latch clears itself
+    name, duo, sim, run = scenario("S8")
+    duo.env(obligation_open=False)
+    duo.trig(F4R["GRID_LOSS"], RR["GRID_LOSS"])
+    run.run(60)
+    check("S8 GRID_LOSS with nothing open and the inverter at the profile: nothing is written, F4 never runs, the latch SELF-CLEARS (IDLE, ring entry ALREADY_AT_PROFILE)",
+          duo.m.stage == U.UST_IDLE and duo.m.f4.runs == 0 and not sim.writes and duo.m.ring_ready and duo.m.ring.result == RE["ALREADY_AT_PROFILE"] and not U.urm_latch(duo.m))
+    check("S8 lockstep and properties", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+
+    # S9b: a live state that is only LOWER than the profile is not a reason for F4
+    name, duo, sim, run = scenario("S9b")
+    sim.live.power = [1000, 3000, 3000, 3000, 3000, 3000]
+    duo.env(obligation_open=False)
+    duo.trig(F4R["GRID_LOSS"], RR["GRID_LOSS"])
+    run.run(80)
+    check("S9b GRID_LOSS with a live power BELOW the profile and nothing open: no F4, nothing written, the owed raise waits for the owner (PROTECTED_ONLY_BLOCKED_RAISE)",
+          duo.m.f4.runs == 0 and not sim.writes and duo.m.rec.result == RE["PROTECTED_ONLY_BLOCKED_RAISE"] and duo.m.stage == U.UST_HOLD and lockstep_clean(duo, sim))
+    duo.close()
+
+    # S9: R1 lowering with a valid profile: 244 = 0 and a power above the profile are lowered by PROTECT (no restore), F4 not needed
+    name, duo, sim, run = scenario("S9")
+    sim.live.r244 = 0
+    sim.live.power = [3000, 6000, 3000, 3000, 3000, 3000]
+    duo.env(obligation_open=False)
+    duo.trig(F4R["GRID_LOSS"], RR["GRID_LOSS"])
+    run.run(80)
+    check("S9 live more permissive than the profile (244 = 0, a power above it): F4 runs (the contract's condition), PROTECT lowers 244 to 2 and the power (register 257) to the profile; the owed re-ticks wait for the owner (PROTECTED_ONLY_BLOCKED_RAISE)",
+          [w for w in sim.writes] == [(274, 0, True), (277, 0, True), (244, 2, False), (257, 3000, False)] and duo.m.f4.runs == 1 and duo.m.rec.result == RE["PROTECTED_ONLY_BLOCKED_RAISE"])
+    check("S9 lockstep and properties", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+
+    say("[3] fault injection: reboot in every stage, a lost store, a defective record, each record state at boot")
+    # a reference run to count its ticks, then a reboot after every tick
+    def reference(rebo: int | None, faults=None):
+        duo, sim, run = new_duo(exe, prof, mode=1, seed=5, faults=faults)
+        sim.live.source = [1, 0, 0, 1, 0, 0]
+        sim.live.r230 = 60
+        duo.env(obligation_open=True)
+        duo.trig(SUP, RR["SUPERVISION_LOST"])
+        ticks = 0
+        rebooted = False
+        while ticks < 600:
+            run.tick()
+            ticks += 1
+            if rebo is not None and ticks == rebo and not rebooted:
+                rebooted = True
+                stage_at = duo.m.stage
+                duo.reset()
+                store = sim.store
+                if store is None:
+                    duo.boot(P.LOAD_ABSENT, None, not sim.terminated)
+                else:
+                    duo.boot(P.LOAD_OK, P.decode_recovery_v2(store), not sim.terminated)
+                sim.stage_at_reboot = stage_at
+            if duo.m.stage in (U.UST_HOLD, U.UST_IDLE) and not duo.m.commit_owed and not F.f4_pending(duo.m.f4) and (rebo is None or rebooted):
+                break
+        return duo, sim, run, ticks
+
+    d0, s0, r0, total = reference(None)
+    check("reference run (FULL, a lease open, 230 at 60 A): reaches HOLD with the inverter equal to the profile", d0.m.rec.result == RE["APPLIED_VERIFIED"] and U.urm_e1_equal(prof, s0.live) and lockstep_clean(d0, s0))
+    d0.close()
+    bad_reboot = []
+    stages_seen = set()
+    for rebo in range(1, total, 1):
+        d1, s1, r1, _ = reference(rebo)
+        stages_seen.add(getattr(s1, "stage_at_reboot", -1))
+        ok_end = (d1.m.stage in (U.UST_HOLD, U.UST_IDLE) and U.urm_latch(d1.m) is not None)
+        safe_end = (s1.live.source == [0] * 6 or U.urm_e1_equal(prof, s1.live) or d1.m.stage in (U.UST_HOLD,)) and not s1.violations
+        if d1.diffs or not ok_end or not safe_end:
+            bad_reboot.append((rebo, d1.diffs[:1], s1.violations[:1], d1.m.stage))
+        d1.close()
+    check(f"a power cycle after each of the {total - 1} ticks of the run (every stage: {sorted(stages_seen)}): C++ equals the model, no violation, the episode always ends protected (HOLD or restored)", not bad_reboot, str(bad_reboot[:2]))
+
+    # boot with each record state
+    def boot_with(rec: P.RecoveryRecordV2 | None, load: int, live_mut=None, mode: int = 0, obl: bool = False):
+        duo, sim, run = new_duo(exe, prof, mode, 9)
+        if live_mut:
+            live_mut(sim.live)
+        duo.boot(load, rec, obl)
+        return duo, sim, run
+
+    def mkrec(state, result, reason="SUPERVISION_LOST", committed=False, **kw) -> P.RecoveryRecordV2:
+        s = P.RecoveryRecordV2(magic=P.RECOVERY_V2_MAGIC, schema=2, size=128, state=RS[state], reason=RR[reason], result=RE[result], event_seq=5, event_epoch=1, profile_generation=3,
+                               profile_binding=prof.binding, mode_at_event=0, latched_ceiling_w=11000)
+        if committed:
+            s.flags |= 0x02
+            s.from_244 = 2
+            s.from_256_261 = [3000] * 6
+            s.from_268_279 = [5] * 6 + [0] * 6
+            s.from_230 = 60
+            s.from_232 = 1
+        for k, v in kw.items():
+            setattr(s, k, v)
+        return P.seal_recovery_v2(s)
+
+    d, s, r = boot_with(None, P.LOAD_ABSENT)
+    check("boot, record proven absent: IDLE, no latch, nothing to do", d.m.stage == U.UST_IDLE and not U.urm_latch(d.m))
+    d.close()
+    d, s, r = boot_with(P.recovery_v2_clear_record(7, 2), P.LOAD_OK, obl=True)
+    r.run(80)
+    check("boot, CLEAR record but a lease open: BOOT_OPEN_OBLIGATION episode, F4 first, event_seq continues (8), unexplained counter kept (2)",
+          d.m.rec.event_seq == 8 and d.m.rec.unexplained_changes == 2 and d.m.rec.reason == RR["BOOT_OPEN_OBLIGATION"] and d.m.f4.runs == 1 and lockstep_clean(d, s))
+    d.close()
+    for state, result, committed in (("PREEMPT_REQUIRED", "NONE", False), ("LATCHED_COMPLETE", "PROTECTED_ONLY_BLOCKED_RAISE", False), ("LATCHED_COMPLETE", "PROTECTED_COMPLETE", False),
+                                     ("BLOCKED", "BLOCKED_HEADROOM", True), ("BLOCKED", "BLOCKED_CONTEXT_MISMATCH", False)):
+        rec = mkrec(state, result, committed=committed)
+        d, s, r = boot_with(rec, P.LOAD_OK, live_mut=lambda l: l.source.__setitem__(1, 1))
+        check(f"boot with a {state}/{result} record: the latch holds from the first instant, R1 re-asserted (a stray Grid bit is cleared), the machine settles and nothing is raised",
+              U.urm_latch(d.m) and (r.run(100) > 0 or d.m.stage == U.UST_HOLD) and s.live.source[1] == 0 and d.m.f4.runs == 1 and lockstep_clean(d, s) and all(w[2] for w in s.writes if w[0] in range(274, 280)),
+              str(d.diffs[:1]) + str(s.violations[:2]))
+        d.close()
+    # APPLY_IN_PROGRESS interrupted
+    frm = mkrec("APPLY_IN_PROGRESS", "NONE", committed=True)
+    d, s, r = boot_with(frm, P.LOAD_OK, live_mut=lambda l: (setattr(l, "r230", 120), l.source.__setitem__(0, 1)), mode=1)
+    r.run(300)
+    check("boot with an interrupted restore (FULL) and a live state between FROM and the profile: F4 first (it clears the ticked slot 1), then the restore RESUMES and completes",
+          d.m.rec.result == RE["APPLIED_VERIFIED"] and U.urm_e1_equal(prof, s.live) and lockstep_clean(d, s), f"{d.m.rec.result} {d.diffs[:1]} {s.violations[:2]}")
+    d.close()
+    d, s, r = boot_with(frm, P.LOAD_OK, live_mut=lambda l: (setattr(l, "r230", 120), l.target.__setitem__(1, 1)), mode=1)
+    r.run(300)
+    check("boot with an interrupted restore and a foreign target (outside FROM and the profile): PROTECTIVE_HOLD, BLOCKED_MARKER_DIVERGENCE, nothing written by the restore",
+          d.m.rec.result == RE["BLOCKED_MARKER_DIVERGENCE"] and d.m.stage == U.UST_HOLD and lockstep_clean(d, s) and not [w for w in s.writes if not w[2]], f"{d.m.rec.result} {d.diffs[:1]} {s.violations[:2]}")
+    d.close()
+    d, s, r = boot_with(frm, P.LOAD_OK, live_mut=lambda l: setattr(l, "r230", 120), mode=0)
+    r.run(300)
+    check("boot with an interrupted restore in PROTECT_ONLY: the restore does NOT resume (the owner presses RESTORE_PROFILE again); result protected, no raise written",
+          d.m.stage == U.UST_HOLD and d.m.rec.result in (RE["PROTECTED_ONLY_BLOCKED_RAISE"], RE["PROTECTED_COMPLETE"], RE["ALREADY_AT_PROFILE"]) and not [w for w in s.writes if not w[2]] and lockstep_clean(d, s),
+          f"{d.m.rec.result} {d.diffs[:1]} {s.violations[:2]}")
+    d.close()
+    # NVS lost
+    for load in (P.LOAD_READ_ERROR, P.LOAD_STORAGE_UNAVAILABLE):
+        d, s, r = boot_with(None, load, live_mut=lambda l: l.source.__setitem__(0, 1), obl=False)
+        for _ in range(60):
+            r.tick()
+        check(f"boot with the store unreadable (load {load}): DURABLE_LOST, published PROTECTIVE_HOLD, the latch is set, NO write of any kind (nothing open to stop)",
+              d.m.durable_lost and d.m.rec.result == RE["DURABLE_LOST"] and U.urm_published_state(d.m) == PS["PROTECTIVE_HOLD"] and U.urm_latch(d.m) and not s.writes and lockstep_clean(d, s))
+        check("DURABLE_LOST refuses RESTORE, REACTIVATE and ACCEPT until the owner saves the profile again; then the latch clears",
+              d.own("restore") == U.URF_DURABLE_LOST and d.own("reactivate") == U.URF_DURABLE_LOST and d.own("accept") == U.URF_DURABLE_LOST and (d.drest(), not d.m.durable_lost and d.m.stage == U.UST_IDLE)[1])
+        d.close()
+    d, s, r = boot_with(None, P.LOAD_STORAGE_UNAVAILABLE, live_mut=lambda l: l.source.__setitem__(0, 1), obl=True)
+    for _ in range(60):
+        r.tick()
+    check("DURABLE_LOST with an obligation open at boot: F4 still stops grid charging (single-word clear), still no restore write", s.live.source == [0] * 6 and len(s.writes) == 2 and all(w[2] for w in s.writes) and lockstep_clean(d, s))
+    d.close()
+    # defective records
+    good = mkrec("LATCHED_COMPLETE", "PROTECTED_COMPLETE")
+    bad = P.RecoveryRecordV2(**{**good.__dict__}) if False else None
+    raw = bytearray(P.encode_recovery_v2(good))
+    raw[30] ^= 0x10  # a flipped byte inside the bound bytes: the binding no longer matches
+    bad = P.decode_recovery_v2(bytes(raw))
+    d, s, r = boot_with(bad, P.LOAD_OK)
+    r.run(100)
+    check("boot with a record whose binding is wrong: fail closed, BLOCKED_MARKER_DIVERGENCE, PROTECTIVE_HOLD, latched", d.m.rec.result == RE["BLOCKED_MARKER_DIVERGENCE"] and U.urm_latch(d.m) and lockstep_clean(d, s))
+    d.close()
+    d, s, r = boot_with(None, P.LOAD_WRONG_SIZE)
+    r.run(100)
+    check("boot with a wrong-size record: the same", d.m.rec.result == RE["BLOCKED_MARKER_DIVERGENCE"] and U.urm_latch(d.m) and lockstep_clean(d, s))
+    d.close()
+
+
+def main() -> None:
+    cxx = H.find_cxx()
+    tmp = H.tmpdir("urm_core_")
+    try:
+        print("[1] the header compiles")
+        for std in ("c++14", "gnu++17", "c++20"):
+            r = H.syntax_only(cxx, "ecco_urm.h", H.INCLUDE, std, tmp)
+            check(f"ecco_urm.h compiles under {std} with -Werror", r.returncode == 0, r.stderr.decode("utf-8", "replace")[:400])
+        exe = tmp / "urm_harness.exe"
+        r = H.build(cxx, HERE / "urm_harness.cpp", [H.INCLUDE], exe)
+        check("the host harness builds with -Wall -Wextra -Wpedantic -Werror", r.returncode == 0, r.stderr.decode("utf-8", "replace")[:800])
+        if r.returncode != 0:
+            CHK.finish("urm core")
+
+        directed(exe)
+
+        print("[4] 120 random lockstep scenarios with injected faults, reboots and owner actions")
+        problems: list = []
+        counts = {"hold": 0, "idle": 0, "reboots": 0, "owner": 0}
+        for seed in range(120):
+            duo, sim, run, ctx = random_scenario(seed, exe)
+            rg: random.Random = ctx["rg"]
+            duo.env(obligation_open=rg.random() < 0.7, ct_fresh=rg.random() < 0.85, import_latest_w=rg.choice((800, 1500, 4000, 9000, 10400)), import_mean30_w=rg.choice((800, 1500, 4000, 9000)),
+                    tickable_mask=rg.choice((0, 63, 9)), secs_to_slot_end=rg.choice((0, 600, 5000)), ceiling_latched_w=rg.choice((0, 9000, 11000)))
+            if rg.random() < 0.7:
+                f4r, rr = rg.choice(trig_pool)
+                duo.trig(f4r, rr)
+            for t in range(160):
+                if rg.random() < 0.03:
+                    sim.foreign()
+                if rg.random() < 0.05:
+                    duo.env(ct_fresh=rg.random() < 0.8, bus_free=rg.random() < 0.8, ownership_ok=rg.random() < 0.9, tickable_mask=rg.choice((0, 63, 9)),
+                            import_latest_w=rg.choice((800, 1500, 4000, 9000, 10400)), obligation_open=rg.random() < 0.3)
+                elif rg.random() < 0.3:
+                    duo.env(bus_free=True)
+                r = rg.random()
+                if r < 0.015:
+                    f4r, rr = rg.choice(trig_pool)
+                    duo.trig(f4r, rr)
+                elif r < 0.03 and duo.m.stage == U.UST_HOLD:
+                    what = rg.choice(("restore", "reactivate", "accept"))
+                    if what == "restore" and ctx["have_profile"]:
+                        run.owner_restored = True
+                    duo.env(ready=rg.random() < 0.7, attest=rg.random() < 0.7)
+                    duo.own(what)
+                    counts["owner"] += 1
+                elif r < 0.04:
+                    duo.mode(rg.choice((0, 1)))
+                elif r < 0.05:
+                    counts["reboots"] += 1
+                    duo.reset()
+                    store = sim.store
+                    load = rg.choice((P.LOAD_OK, P.LOAD_OK, P.LOAD_OK, P.LOAD_READ_ERROR)) if store is not None else rg.choice((P.LOAD_ABSENT, P.LOAD_ABSENT, P.LOAD_STORAGE_UNAVAILABLE))
+                    obl = duo.e.obligation_open and not sim.terminated
+                    run.owner_restored = False
+                    duo.boot(load, P.decode_recovery_v2(store) if (store is not None and load == P.LOAD_OK) else None, obl)
+                run.tick(rg.choice((1000, 1000, 5000, 15000)))
+            if duo.m.stage == U.UST_HOLD:
+                counts["hold"] += 1
+            if duo.m.stage == U.UST_IDLE:
+                counts["idle"] += 1
+            if duo.diffs or sim.violations:
+                problems.append((seed, duo.diffs[:1], sim.violations[:2]))
+            duo.close()
+        check("120 random scenarios (read, write and commit failures, silent write loss, foreign writers, reboots, owner actions, mode changes, CT and bus changes): C++ == model at every step",
+              not any(p[1] for p in problems), str([p for p in problems if p[1]][:2]))
+        check("the same 120 scenarios: every safety property held at every step (E1 only, never above the profile, gated raises with the inequality true, valid committed records, latch)",
+              not any(p[2] for p in problems), str([p for p in problems if p[2]][:2]))
+        check("the random scenarios covered terminal HOLD, IDLE, reboots and owner actions", counts["hold"] > 10 and counts["idle"] > 3 and counts["reboots"] > 50 and counts["owner"] > 20, str(counts))
+
+        print("[5] mutation")
+        mutants = [
+            ("F4 not started for an urgent trigger", "if (!deferred) f4_trigger(m.f4, f4_reason, e.now_ms);\n    else m.f4.latch_ram = true;", "m.f4.latch_ram = true;"),
+            ("deferred reason defers everything", "constexpr bool urm_reason_deferred(uint8_t f4_reason) { return f4_reason == F4R_GRID_LOSS; }",
+             "constexpr bool urm_reason_deferred(uint8_t f4_reason) { return f4_reason == F4R_GRID_LOSS || f4_reason == F4R_OWNER_STOP; }"),
+            ("a new episode keeps no event_seq", "const uint32_t seq = m.rec.event_seq + 1;", "const uint32_t seq = 1;"),
+            ("the profile generation is not bound", "    s.profile_generation = e.profile.generation;\n    s.profile_binding = e.profile.binding;\n  }\n  s.feature_mask", "  }\n  s.feature_mask"),
+            ("the ceiling is reset to 11000", "s.latched_ceiling_w = (uint16_t) effective_ceiling_w(e.ceiling_latched_w);\n  s.unexplained_changes = unexplained;", "s.latched_ceiling_w = (uint16_t) effective_ceiling_w(0);\n  s.unexplained_changes = unexplained;"),
+            ("the unexplained counter is dropped", "s.unexplained_changes = unexplained;\n  s.mode_at_event", "s.mode_at_event"),
+            ("latch only while the record is open", "inline bool urm_latch(const UrmMachine &m) { return m.stage != UST_IDLE || m.durable_lost || m.f4.latch_ram; }",
+             "inline bool urm_latch(const UrmMachine &m) { return m.stage != UST_IDLE || m.durable_lost; }"),
+            ("a commit failure blocks the machine", "return m.commit_owed && (!m.commit_failed || elapsed_ms(e.now_ms, m.commit_fail_ms) >= kF4RetryTickS * 1000u);", "return m.commit_owed;"),
+            ("commit retried every tick after a failure is never retried", "elapsed_ms(e.now_ms, m.commit_fail_ms) >= kF4RetryTickS * 1000u);", "elapsed_ms(e.now_ms, m.commit_fail_ms) >= kF4RetryTickS * 100000u);"),
+            ("the deferred read does not decide on an open obligation", "if (e.obligation_open || (urm_profile_valid(e) && urm_differs_raising(e.profile, live))) {", "if (urm_profile_valid(e) && urm_differs_raising(e.profile, live)) {"),
+            ("F4 UNCONFIRMED is not recorded", "if (m.f4.state == F4_UNCONFIRMED && !m.f4_unconfirmed_recorded) {", "if (false) {"),
+            ("an UNCONFIRMED record is not restored", "if (m.rec.state == RS_BLOCKED && m.rec.result == RE_BLOCKED_PROTECT_UNCONFIRMED) {", "if (false) {"),
+            ("TERMINATE before the lowering decision is skipped", "case UST_TERMINATE:\n      a.kind = UA_TERMINATE;\n      return a;", "case UST_TERMINATE:\n      urm_on_terminated(m, false, e);\n      return urm_wait();"),
+            ("FULL mode ignored", "  } else if (m.mode == MODE_FULL) {\n    m.stage = UST_R3_READ;", "  } else if (false) {\n    m.stage = UST_R3_READ;"),
+            ("PROTECT_ONLY restores too", "  } else {\n    m.stage = UST_FINAL_READ;\n  }\n  m.stage_ms = e.now_ms;\n}", "  } else {\n    m.stage = UST_R3_READ;\n  }\n  m.stage_ms = e.now_ms;\n}"),
+            ("the restore skips the commit before the first write", "        urm_mark_commit(m);\n        m.stage = UST_R3_BEGIN;", "        m.commit_owed = false;\n        m.stage = UST_R3_BEGIN;"),
+            ("FROM is not stored", "  s.from_244 = m.live.r244;\n", "  s.from_244 = 0;\n"),
+            ("the gate is skipped at the plan", "  if (s.gated) {\n    const GateOut o = urm_gate_eval(m, s, e);", "  if (false) {\n    const GateOut o = urm_gate_eval(m, s, e);"),
+            ("the gate is not re-checked at the write", "      if (m.step.gated) {  // the raise is re-checked at the moment of the write", "      if (false) {  // the raise is re-checked at the moment of the write"),
+            ("the re-tick slot is not re-checked at the write", "if (m.step.raise_kind == RK_RETICK_SOURCE && ((e.tickable_mask >> (m.step.slot - 1)) & 1u) == 0) {", "if (false) {"),
+            ("the gate does not size the 230 raise", "if (s.raise_kind == RK_RAISE_230) m.step.value = o.allowed_a;", ""),
+            ("the gate sees no CT", "g.ct_fresh = e.ct_fresh;", "g.ct_fresh = true;"),
+            ("the gate ignores ownership", "g.ownership_ok = e.ownership_ok;", "g.ownership_ok = true;"),
+            ("the gate sees a quiet bus always", "g.bus_quiet = e.bus_free;", "g.bus_quiet = true;"),
+            ("the gate sees no import", "g.import_latest_w = e.import_latest_w;", "g.import_latest_w = 0;"),
+            ("the gate uses the 11 kW default for the latched ceiling", "g.ceiling_latched_w = m.rec.latched_ceiling_w;", "g.ceiling_latched_w = 0;"),
+            ("a held step does not back off", "if (m.holds < 255) m.holds = (uint8_t) (m.holds + 1);", ""),
+            ("the confirm read is not compared", "if (got == m.step.value) {", "if (true) {"),
+            ("one mismatch is already BLOCKED", "if (m.mismatch >= 2) {", "if (m.mismatch >= 1) {"),
+            ("the restore bound is ignored", "if (s.kind != US_DONE && s.kind != US_BLOCKED && elapsed_ms(e.now_ms, m.r3_start_ms) >= m.r3_bound_s * 1000u) {", "if (false) {"),
+            ("DONE is not verified", "    if (r == RE_NONE) urm_finish(m, RE_BLOCKED_APPLY_FAILED, R_URM_VERIFY_FAILED, e);\n    else urm_finish(m, r, 0, e);", "    urm_finish(m, RE_APPLIED_VERIFIED, 0, e);"),
+            ("the interrupted restore resumes without the interval test", "!urm_resume_allowed(e.profile, m.rec, live)) {", "false) {"),
+            ("self-clear without the proportional test", "&& !m.wrote_lower && !m.wrote_any && !m.terminated_any && m.f4.episode_slots == 0) urm_end_episode(m, r, e);", ") urm_end_episode(m, r, e);"),
+            ("an emergency in R3 does not stop restoring", "if (m.stage >= UST_R3_READ && m.stage <= UST_R3_WAIT) {", "if (false) {"),
+            ("REACTIVATE without readiness", "  if (!e.ready) return URF_NOT_READY;\n", ""),
+            ("ACCEPT without attestation", "  if (!e.attest) return URF_NO_ATTEST;\n", ""),
+            ("RESTORE from any stage", "  if (m.stage != UST_HOLD) return URF_NOT_TERMINAL;\n  if (!urm_profile_valid(e)) return URF_NO_PROFILE;", "  if (!urm_profile_valid(e)) return URF_NO_PROFILE;"),
+            ("a lost store is not a latch", "if (rec_load == RL_READ_ERROR || rec_load == RL_STORAGE_UNAVAILABLE) {  // the store cannot be read: DURABLE_LOST, no restore writes, the owner saves again\n    m.durable_lost = true;",
+             "if (rec_load == RL_READ_ERROR || rec_load == RL_STORAGE_UNAVAILABLE) {  // the store cannot be read: DURABLE_LOST, no restore writes, the owner saves again\n    m.durable_lost = false;"),
+            ("a defective record at boot is trusted", "const bool bad = rec_load == RL_WRONG_SIZE || recovery_v2_defect(rec) != RV2_DEFECT_NONE;", "const bool bad = rec_load == RL_WRONG_SIZE;"),
+            ("a non-CLEAR boot record does not re-assert F4", "  f4_trigger(m.f4, F4R_BOOT_OPEN_OBLIGATION, e.now_ms);\n  m.stage_ms = e.now_ms;\n  m.settle_hold", "  m.stage_ms = e.now_ms;\n  m.settle_hold"),
+            ("the lowering write is not bounded", "if (s.kind == US_WRITE && m.lower_tries < 6) {", "if (s.kind == US_WRITE) {"),
+            ("F4 slots are recorded for four slots only", "m.rec.f4_slots = (uint8_t) (m.f4.episode_slots & 0x3Fu);\n  m.rec.held_back_mask", "m.rec.f4_slots = (uint8_t) (m.f4.episode_slots & 0x0Fu);\n  m.rec.held_back_mask"),
+        ]
+        survivors = []
+        suite = [3, 11, 17, 29, 40, 55, 71, 88]
+        for i, (desc, old, new) in enumerate(mutants):
+            inc = H.private_copy(tmp, f"mut{i}")
+            if not H.mutate(inc, "ecco_urm.h", old, new):
+                survivors.append(f"{desc}: the mutation text does not occur exactly once (stale test)")
+                continue
+            mexe = tmp / f"mut{i}.exe"
+            r = H.build(cxx, HERE / "urm_harness.cpp", [inc], mexe)
+            if r.returncode != 0:
+                H.cleanup(inc)
+                continue
+            killed = False
+            try:
+                for sd in suite:
+                    duo, sim, run, ctx = random_scenario(sd, mexe)
+                    rg = ctx["rg"]
+                    duo.env(obligation_open=True, ct_fresh=True, import_latest_w=1500, import_mean30_w=1500, tickable_mask=63, secs_to_slot_end=600, ceiling_latched_w=9000, ready=True, attest=True)
+                    if sd % 3 == 0:
+                        duo.env(ct_fresh=False)
+                    duo.trig(*trig_pool[sd % len(trig_pool)])
+                    for t in range(140):
+                        if t == 40 and sd % 2 == 0:
+                            duo.trig(F4R["OWNER_STOP"], RR["OWNER_STOP"])
+                        if t == 70 and duo.m.stage == U.UST_HOLD:
+                            duo.own("restore" if sd % 2 else "reactivate")
+                        if t == 90 and sd % 4 == 1:
+                            duo.reset()
+                            st = sim.store
+                            duo.boot(P.LOAD_OK if st else P.LOAD_ABSENT, P.decode_recovery_v2(st) if st else None, not sim.terminated)
+                        if t == 100 and sd % 5 == 0:
+                            duo.reset()
+                            duo.boot(P.LOAD_STORAGE_UNAVAILABLE, None, True)
+                        run.tick(1000)
+                    if duo.diffs or sim.violations:
+                        killed = True
+                    duo.close()
+                    if killed:
+                        break
+                if not killed:
+                    q = Quiet()
+                    saved_check, saved_print = globals()["check"], globals()["PRINT"]
+                    globals()["check"], globals()["PRINT"] = q.check, False
+                    try:
+                        directed(mexe)
+                    finally:
+                        globals()["check"], globals()["PRINT"] = saved_check, saved_print
+                    if q.failures:
+                        killed = True
+                if not killed:
+                    # the directed refusal paths
+                    duo, sim, run = new_duo(mexe, prof, 0, 1)
+                    duo.env(ready=False, attest=False)
+                    duo.trig(OWN, RR["OWNER_STOP"])
+                    run.run(100)
+                    for what in ("reactivate", "accept"):
+                        want = {"reactivate": U.URF_NOT_READY, "accept": U.URF_NO_ATTEST}[what]
+                        if duo.own(what) != want:
+                            killed = True
+                    duo.env(profile_class=U.PC_NOT_CAPTURED)
+                    duo.own("restore")
+                    killed = killed or bool(duo.diffs)
+                    duo.close()
+            except Exception:  # noqa: BLE001
+                killed = True
+            H.cleanup(inc)
+            if not killed:
+                survivors.append(desc)
+        check(f"every one of {len(mutants)} single-line mutants is killed by the compiler or the lockstep and property scenarios", not survivors, "survivors: " + "; ".join(survivors))
+    finally:
+        H.cleanup(tmp)
+    CHK.finish("the URM machine: the C++ header and the model agree step by step and every safety property holds under fault injection")
+
+
+if __name__ == "__main__":
+    main()

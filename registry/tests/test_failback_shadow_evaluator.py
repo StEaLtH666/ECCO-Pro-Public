@@ -832,7 +832,8 @@ def chain_tree(fw: dict) -> dict:
 RAW_CACHE_IDS = ("fbc_raw_230", "fbc_raw_243", "fbc_raw_245", "fbc_raw_247", "fbc_raw_248", "fbc_raw_filled")
 RAW_POLL_SCRIPT = "poll_inverter_configuration_dispatch"
 RAW_B10_SCRIPT = "fallback_profile_live_refresh"
-RAW_TOTAL = 6 + 7 + 6 + 6  # declarations + poll (6 assignments + the filled RHS) + B10 reads + FB-C reads (= FB-B3's 19 + 6)
+RAW_R1_WORDS = ("fbc_raw_230", "fbc_raw_243", "fbc_raw_248", "fbc_raw_filled")  # R1 (WP1 round 5, D4j): the 1 s interval of the R1 runtime reads these four for the FW-044 live compare
+RAW_TOTAL = 6 + 7 + 6 + 6 + 4  # declarations + poll (6 assignments + the filled RHS) + B10 reads + FB-C reads (= FB-B3's 19 + 6) + the R1 live compare (4 reads, no assignment)
 
 
 def _strings_of(node):
@@ -890,10 +891,15 @@ def fbc_raw_live_pin(fw: dict) -> list[str]:
                     bad.append(f"{label} (the FB-C tick): want one read of each of the six words in lambda 1 only and no assignment, "
                                f"got lambda 0 {l0}, lambda 1 {sorted(l1)}")
                 continue
+            if section == "interval" and isinstance(item, dict) and "r1_profile_v2_sync" in yaml.dump(item.get("then")):
+                # D4j (FW-044): the R1 runtime tick compares the poll cache with the saved profile for the START inhibits and the readiness text: four READS, no assignment, no write basis
+                if sorted(toks) != sorted(RAW_R1_WORDS) or _raw_assigns(item):
+                    bad.append(f"{label} (the R1 runtime tick): want exactly one read of each of {RAW_R1_WORDS} and no assignment, got {sorted(toks)}")
+                continue
             bad.append(f"{label} references {sorted(set(toks))}: an undeclared fbc_raw_* consumer")
     if total != RAW_TOTAL:
         bad.append(f"fbc_raw_* occurs {total} times in the firmware code, want exactly {RAW_TOTAL} "
-                   "(6 declarations + 7 poll + 6 B10 Live Match + 6 FB-C tick)")
+                   "(6 declarations + 7 poll + 6 B10 Live Match + 6 FB-C tick + 4 R1 live compare)")
     return bad
 
 

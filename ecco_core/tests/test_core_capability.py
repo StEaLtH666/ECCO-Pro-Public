@@ -34,7 +34,7 @@ print("[1] statuses on the real registry")
 expect = {"telemetry.battery_soc": cap.SUPPORTED, "telemetry.battery_power": cap.SUPPORTED, "telemetry.house_power": cap.SUPPORTED,
           "telemetry.pv_power": cap.SUPPORTED, "telemetry.grid_power": cap.SUPPORTED, "telemetry.inverter_state": cap.SUPPORTED,
           "control.clock": cap.SUPPORTED, "control.tou_schedule": cap.SUPPORTED, "control.grid_charge": cap.SUPPORTED,
-          "control.export_mode": cap.SUPPORTED,
+          "control.export_mode": cap.SUPPORTED, "control.universal_recovery": cap.SUPPORTED,
           "control.dump_to_grid": cap.UNKNOWN,          # registry record: documented_not_live_proven
           "control.export_limit": cap.UNSUPPORTED,      # register 245 is read-only in this firmware
           "control.battery_protection": cap.UNSUPPORTED}

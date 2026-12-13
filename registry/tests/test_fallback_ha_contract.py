@@ -96,18 +96,21 @@ FB_ENTITIES = [
     ("B12", "ECCO Fallback Profile Arm", "switch", "fallback_profile_arm"),
 ]
 FB_IDS = {f"{dom}.{DEV}_{slug(name)}": (letter, name) for letter, name, dom, _fid in FB_ENTITIES}
+# r1fw1 (ECCO R1, contract FW-040..FW-043): four R1 firmware entities carry the "ECCO Fallback Profile" display prefix but are NOT FB-B entities (the Profile V2 summary: valid, normal current, targets,
+# version); they belong to the R1 contract and are pinned by test_r1_firmware_wiring.py. The FB-B selections below skip them by their firmware ids.
+R1_PROFILE_IDS = frozenset({"ecco_fallback_profile_valid", "ecco_fallback_profile_normal_current", "ecco_fallback_profile_targets", "ecco_fallback_profile_version"})
 
 # ===========================================================================
 print("[1] the twelve FB-B firmware entities")
 found = []
 for section, dom in (("text_sensor", "sensor"), ("button", "button"), ("switch", "switch")):
     for e in fw.get(section) or []:
-        if isinstance(e, dict) and str(e.get("name", "")).startswith("ECCO Fallback Profile"):
+        if isinstance(e, dict) and str(e.get("name", "")).startswith("ECCO Fallback Profile") and e.get("id") not in R1_PROFILE_IDS:
             found.append((e["name"], dom, e.get("id"), e.get("platform")))
 check("the firmware declares exactly the twelve FB-B entities, in the locked order, with the locked ids and platforms (template)",
       found == [(n, d, i, "template") for _l, n, d, i in FB_ENTITIES], str(found))
 for section in ("binary_sensor", "number", "select", "sensor", "text", "light", "fan", "climate", "lock", "cover", "valve"):
-    names = [e.get("name") for e in (fw.get(section) or []) if isinstance(e, dict) and str(e.get("name", "")).startswith("ECCO Fallback Profile")]
+    names = [e.get("name") for e in (fw.get(section) or []) if isinstance(e, dict) and str(e.get("name", "")).startswith("ECCO Fallback Profile") and e.get("id") not in R1_PROFILE_IDS]
     check(f"no FB firmware entity of type {section}", not names, str(names))
 check("the nine text sensors are all update_interval: never template sensors with no lambda / filter (published only by firmware code)",
       all(str(e.get("update_interval")) == "never" and not ({"lambda", "filters", "on_value", "set_action"} & set(e))

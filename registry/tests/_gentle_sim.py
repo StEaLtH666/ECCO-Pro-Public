@@ -22,6 +22,7 @@ stamps, SOC, battery power and grid CT directly). Nothing here proves how the co
 from __future__ import annotations
 
 import copy
+import re
 import sys
 from pathlib import Path
 
@@ -50,6 +51,10 @@ class GentleDurable(ds.Durable):
 
     def __getattr__(self, name):
         # only reached for names the base class does not define: the Gentle core (constants, functions, struct types)
+        if name == "r1":
+            raise AttributeError(name)
+        if name in ds._R1_NAMES:
+            return getattr(self.r1, name)
         if name == "GentleChargeRetryState":
             return GentleRetryRecord
         if name == "reason_name":
@@ -125,6 +130,7 @@ class GentleSim(ds.Sim):
     def __init__(self, firmware: dict, **kw):
         super().__init__(firmware, **kw)
         self.D = GentleDurable(self)
+        self.D.r1 = ds.R1PassThrough()  # the transparent ecco_r1 runtime of the legacy scenarios (see R1PassThrough)
         self.api_actions = {a["action"]: a for a in firmware.get("api", {}).get("actions", [])}
         self.buttons = {b["id"]: b for b in firmware.get("button", []) if b.get("id")}
         self.switches = {s["id"]: s for s in firmware.get("switch", []) if s.get("id")}
@@ -141,6 +147,7 @@ class GentleSim(ds.Sim):
         return self.entities[name]
 
     def compile(self, code, params=()):
+        # the `ecco_r1::` side (reference declarations, the namespace) is handled by the base class (_dump_sim.Sim.compile, R1PassThrough)
         return super().compile(code.replace("ecco_gentle::", "ecco_durable::"), params)
 
     def execute(self, script_id, params=None):

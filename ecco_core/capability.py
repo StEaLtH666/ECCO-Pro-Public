@@ -80,6 +80,10 @@ CAPABILITIES: tuple[CapabilitySpec, ...] = (
                                                      "tou_global_grid_charge_enable"), "temporary grid charging (Free Power)"),
     CapabilitySpec("control.export_mode", CONTROL, ("grid_export_policy",), "load / export mode (register 244 policy)"),
     CapabilitySpec("control.dump_to_grid", CONTROL, ("dump_to_grid_transaction",), "timed closed-loop export (Dump-to-Grid)"),
+    # R1 (r1fw1): the Universal Recovery Manager and F4 (stop grid charging) write the registers they PROTECT and RESTORE: the grid charge current and the TOU words of the grid-charge
+    # record and the load / export mode of the export-mode record. It rests on those two records and on nothing else (Dump-to-Grid's documentary record is not among them).
+    CapabilitySpec("control.universal_recovery", CONTROL, ("free_power_transaction", "grid_export_policy"),
+                   "stop grid charging (F4) and the protect / restore of the saved profile (Universal Recovery Manager)"),
     # ... and two that look like controls but are read-only in this firmware, so a request for them fails closed
     CapabilitySpec("control.export_limit", CONTROL, ("export_limit",), "export power limit"),
     CapabilitySpec("control.battery_protection", CONTROL, ("battery_shutdown_soc", "battery_restart_soc",

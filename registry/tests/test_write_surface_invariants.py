@@ -133,6 +133,13 @@ EXPECTED_WRITE_PATHS = {
     # It never writes register 230 (0 is never written there: whether 0 stops the charger is unknown). The register set below is UNCHANGED (274..279 were
     # already written by the TOU slot writers and Free Power). See registry/tests/test_gentle_charge_executor.py and registry/tests/_gcs1_scope.py.
     "gentle_charge_stop_source",
+    # r1fw1 (ECCO R1, the dongle is the sole authority) - DELIBERATE PIN CHANGE, owner-visible: the PUMP `r1_pump` performs whatever the R1 runtime asks, ONE operation per run:
+    # F4 STOP GRID CHARGING (single-word clears of the Grid bit of 274..279), the Universal Recovery Manager's lowering and restore steps (230, 244, 256..261, 268..273, 274..279; every
+    # raise passes the safe-release gate inside the runtime), the decrease-only protective step-down of 230 and the durable commits of the R1 records. Twenty LITERAL single-register
+    # writes, four read shapes the firmware already uses, its own ownership flag r1_op_in_progress, a bounded 3 s wait per step. It is the ONE writer that does not take the shared write
+    # mutex and does not check the other writers' flags in its own body: an emergency stop must not queue behind another transaction (the 3 s bus wait is inside the F4 core, the free-bus
+    # fact is computed by the 1 s interval from every ownership flag). The register set below is UNCHANGED. See registry/tests/test_r1_firmware_wiring.py and test_r1_runtime.py.
+    "r1_pump",
 }
 
 # The complete set of registers this firmware can write. This is the
@@ -149,7 +156,7 @@ EXPECTED_WRITTEN_REGISTERS = (
     | set(range(268, 280))  # TOU slot target SOC and source/mode flags
 )
 
-print("[1] The set of write paths is exactly the fifteen that are documented")
+print("[1] The set of write paths is exactly the sixteen that are documented")
 check(
     "no write path has appeared or disappeared",
     set(by_name) == EXPECTED_WRITE_PATHS,
@@ -260,6 +267,9 @@ EXPECTED_UNARMED = {
     # gcs1: the stop writer acts only inside the lease that gentle_charge_start opened (the arm is consumed there) or to undo what a lease did; like the
     # restore it is the safe direction and cannot be re-armed per write.
     "gentle_charge_stop_source",
+    # r1fw1: F4 needs no arm by design (one press, never refused); the recovery manager's steps are driven by the durable episode record and the owner's typed actions (recovery_execute
+    # has its own arm), the restore direction is the safe direction and nothing it raises passes without the gate: none of its writes can be armed per write.
+    "r1_pump",
 }
 for p in writers:
     if p.name in EXPECTED_UNARMED:
@@ -275,7 +285,8 @@ unguarded = {row["script"]: row["reason"] for row in unguarded_write_paths(paths
 # arbitration every other path participates in. Pinned as a KNOWN,
 # documented deviation so that (a) it cannot be forgotten and (b) fixing
 # it fails this test, forcing the fix to be acknowledged.
-KNOWN_UNGUARDED = {"write_inverter_rtc"}
+# r1_pump (r1fw1): F4 must not wait for, set or release the shared write mutex (it would stomp or queue behind another transaction): it uses its OWN flag r1_op_in_progress.
+KNOWN_UNGUARDED = {"write_inverter_rtc", "r1_pump"}
 check(
     "the set of write paths outside the shared mutex is exactly the known one",
     set(unguarded) == KNOWN_UNGUARDED,
@@ -396,6 +407,11 @@ EXPECTED_BLIND = {
     # Dump, the manual TOU applies and the register 244 proof test the Gentle OBLIGATION flags).
     "gentle_charge_apply": {"free_power_operation_in_progress", "reg244_apply_in_progress", "dump_operation_in_progress"},
     "gentle_charge_restore": {"free_power_operation_in_progress", "reg244_apply_in_progress", "dump_operation_in_progress"},
+    # r1fw1: the pump's own body checks no other writer's flag (the free-bus fact comes from the 1 s interval, which checks all six, and the F4 core waits at most 3 s for it): a
+    # DELIBERATE, pinned blind spot of all six flags. The other writers do not check r1_op_in_progress yet (the next wiring step routes them through the gate: PENDING).
+    # D4h: the pump's R2 terminate branch DECLINES (it retires nothing and does not report) while a Free Power or Dump transaction is on the bus, so it now consults those two flags:
+    # the blind spot is the other four (the bus-arbitration flags the F4 core deliberately does not wait for).
+    "r1_pump": set(OWNERSHIP_FLAGS) - {"free_power_operation_in_progress", "dump_operation_in_progress"},
     # gcs1: gentle_charge_stop_source has NO blind spot (it checks all six OWNERSHIP_FLAGS entries and the transmit buffer in one gate) and so does not appear here.
 }
 check(
@@ -455,6 +471,7 @@ check(
         "start_dump_to_grid_override",
         "restore_dump_to_grid_snapshot",
         "dump_lockout_containment",
+        "r1_pump",
     },
     f"{sorted(conflicts.get(244, ()))}",
 )
@@ -474,7 +491,7 @@ check(
 for addr in range(256, 262):
     check(
         f"register {addr} is contended between a TOU slot writer, both Free Power paths, Force Restore, and all three Dump-to-Grid paths",
-        len(conflicts.get(addr, ())) == 7,
+        len(conflicts.get(addr, ())) == 8 and "r1_pump" in conflicts.get(addr, ()),   # r1fw1: the R1 pump is the EIGHTH writer of 256-261
         f"{sorted(conflicts.get(addr, ()))}",
     )
 # gcs1: the six source words 274..279 gain the Gentle stop writer as a FIFTH writer each (and only that one, and only the word of its own slot); 268-273 (the floors) stay at four
@@ -482,7 +499,7 @@ for addr in range(268, 280):
     check(
         f"register {addr} is contended between a TOU slot writer and both Free Power paths (plus Force Restore)"
         + (" and (gcs1) the Gentle stop writer" if addr >= 274 else "") + " - Dump-to-Grid does not touch it",
-        len(conflicts.get(addr, ())) == (5 if addr >= 274 else 4) and ("gentle_charge_stop_source" in conflicts.get(addr, ())) == (addr >= 274),
+        len(conflicts.get(addr, ())) == (6 if addr >= 274 else 5) and ("gentle_charge_stop_source" in conflicts.get(addr, ())) == (addr >= 274) and "r1_pump" in conflicts.get(addr, ()),  # r1fw1: +1 (the R1 pump)
         f"{sorted(conflicts.get(addr, ()))}",
     )
 check(
@@ -569,6 +586,8 @@ COMPLETION_DRIVEN_PATHS = {
     "gentle_charge_restore",
     # gcs1: wait_until-driven read / write / reread with a bounded 3 s wait per step, zero fixed delays.
     "gentle_charge_stop_source",
+    # r1fw1: one operation per run, a wait_until on the operation's own terminal flag bounded to 3 s, zero fixed delays.
+    "r1_pump",
 }
 for p in writers:
     if p.name == "write_inverter_rtc":
@@ -602,8 +621,8 @@ check(
 # lease, and a Gentle lease cannot start while any Free Power lease or obligation is owed (gentle_charge_start's other_lease_or_owed)
 others = sorted({w for a in range(274, 280) for w in conflicts.get(a, ())} - {"gentle_charge_stop_source"})
 starters = [n for n in others if n.startswith("apply_manual_slot") or n == "start_free_power_override"]
-check("the other writers of the source words are the six TOU slot writers, Free Power's start and its two restore paths",
-      others == sorted([f"apply_manual_slot{n}" for n in range(1, 7)] + ["start_free_power_override", "restore_free_power_snapshot_dispatch", "free_power_recovery_force_restore_dispatch"]),
+check("the other writers of the source words are the six TOU slot writers, Free Power's start and its two restore paths, and (r1fw1) the R1 pump",
+      others == sorted([f"apply_manual_slot{n}" for n in range(1, 7)] + ["start_free_power_override", "restore_free_power_snapshot_dispatch", "free_power_recovery_force_restore_dispatch", "r1_pump"]),   # r1fw1: F4 only CLEARS the Grid bit
       str(others))
 for name in starters:
     check(

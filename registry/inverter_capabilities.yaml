@@ -2863,7 +2863,7 @@ capabilities:
   entity_ha_raw:
   - switch.ecco_clock_dongle_gentle_charge_write_enable
   - button.ecco_clock_dongle_start_gentle_charge
-  - button.ecco_clock_dongle_end_gentle_charge_restore_now
+  - button.ecco_clock_dongle_end_gentle_lease_restore_when_safe
   - number.ecco_clock_dongle_gentle_charge_maximum_current
   - number.ecco_clock_dongle_gentle_charge_minimum_current
   - text_sensor.ecco_clock_dongle_gentle_charge_status

@@ -160,6 +160,7 @@ import _sgt1_scope as _sgt1  # noqa: E402
 import _wp2a_scope as _wp2a  # noqa: E402
 import _exc1_scope as _exc1  # noqa: E402
 import _csm1_scope as _csm1  # noqa: E402
+import _r1fw1_scope as _r1fw1  # noqa: E402
 import _tag_inventory as _tags  # noqa: E402
 import _ttr1_scope as _ttr1  # noqa: E402
 import _wsc1_scope as _wsc1  # noqa: E402
@@ -1970,7 +1971,37 @@ INT1 = Entry(
     note="the integration entry of part A: the deployment manifest stanzas of the Intent package, the status strip, Power Flow chart and Recovery panel cards and the Production and Geek dashboards, "
          "and the two generated dashboards declared as holders of the reserved fall-back words; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1)
+# r1fw1 (ECCO R1 firmware wiring, step D4a: the runtime that binds the pure cores of the firmware release R1 (F4, the safe-release gate, the Universal Recovery Manager, the protection-data trust,
+# the start inhibits) into the firmware; _r1fw1_scope.py): made on the release-candidate branch dev/v1-wp1-firmware (base dev/v1-rc-base) after rrb1, the newest entry when it was built (its fingerprint is sealed
+# after rrb1's and is sealed again if another entry merges first, and every later round of this work package that edits the firmware extends THIS entry's EDITS and recomputes its checkpoint,
+# deltas and fingerprint in place). ADDED: eight headers (the contract constants, F4, the gate and the trust rules, the URM records, planner and machine, the small records and the runtime), their Python
+# models, host harnesses and suites (registry/, not chain-pinned) and the scope module. CHAIN-PINNED edit: the firmware YAML (13 exact (before, after) hunks). The firmware gains ONE script, the pump `r1_pump`:
+# twenty LITERAL single-register writes (230, 244, 256..261, 268..273, 274..279; F4's single-word clears of the Grid bit of 274..279 are four of its callers' decisions, the rest are the recovery
+# manager's lowering and restore steps and the decrease-only step-down of 230) and four read shapes the firmware already uses; it holds its own ownership flag and never the shared write mutex. D4c adds the Gentle lease engine: the renamed END (FW-006) and END AND KEEP GRID STOPPED (FW-007), no re-tick by END, Force, Accept, undo, resume or the orphan restore (the owed stop is handed to the
+# recovery manager), the safe-release gate at the Gentle restore and plan raises, the START inhibits in the Gentle START, terminate-in-place for a Gentle lease, the request acknowledgements. NOT YET WIRED
+# (docs/dev/R1_WIRING.md): the Profile V2 Review and Save flow, terminate-in-place and the gate at the Free Power and Dump raise paths, the reboot policy. NOT INSTALLED, never armed, not for flashing
+# without the owner's separate authorisation.
+R1FW1 = Entry(
+    id="r1fw1", pr="R1FW1", commit="unmerged",
+    reverts={FIRMWARE: _r1fw1.pre_r1fw1_firmware, CAPABILITIES: _r1fw1.pre_r1fw1_capabilities},
+    checkpoints={FIRMWARE: _r1fw1.NEW_FW_SHA, CAPABILITIES: _r1fw1.NEW_CAPS_SHA},
+    frozen_reverts=dict(_r1fw1.FROZEN_REVERTERS),   # one FROZEN suite (the Z4b allowlist of the failback shadow evaluator suite names the R1 live compare as a reader of four poll-cache words)
+    frozen_checkpoints={_r1fw1.FBS_EVALUATOR_REL: _r1fw1.FBS_EVALUATOR_NEW_SHA, _r1fw1.SUP_OBSERVE_REL: _r1fw1.SUP_OBSERVE_NEW_SHA, _r1fw1.FHC_REL: _r1fw1.FHC_NEW_SHA, _r1fw1.FRD_REL: _r1fw1.FRD_NEW_SHA, _r1fw1.FSS_REL: _r1fw1.FSS_NEW_SHA},
+    deltas={"scripts": 5, "globals": 18, "api_actions": 3, "intervals": 1, "sensors": 18, "binary_sensors": 13, "text_sensors": 24, "switches": 1, "buttons": 2, "commit_record": 10, "load_record_status": 9, "modbus_writes": 20, "modbus_reads": 4, "includes": 8},
+    op_paths_changed=frozenset({"r1_pump", "gentle_charge_force_restore", "gentle_charge_accept_current_state"}),
+    includes_added=("include/ecco_r1_contract.h", "include/ecco_f4.h", "include/ecco_safe_release.h", "include/ecco_urm_records.h", "include/ecco_urm_plan.h", "include/ecco_urm.h",
+                    "include/ecco_r1_small.h", "include/ecco_r1_runtime.h"),
+    banned_fw_added=17,
+    added_files=_r1fw1.ADDED_FILES,
+    tags_declared=frozenset({"ecco_fallback_profile_v2", "ecco_failback_state_v2", "ecco_gentle_lease_v2", "ecco_inhibit_v1", "ecco_recovery_ring_v2", "ecco_urm_settings_v1", "ecco_planned_stop_v1"}),
+    # _pex.fingerprint(R1FW1): hashes its parent rrb1's fingerprint and every declaration above
+    fingerprint="418e5971c74e4954ea749dad38053825480947c305d7c529718d799c84d9b367",
+    note="ECCO R1 firmware wiring D4a (offline, not installed): the runtime binds F4 (STOP GRID CHARGING), the Universal Recovery Manager (PROTECT_ONLY first release), the safe-release gate, the "
+         "protection-data trust (a stale, implausible or frozen CT acts at once, independent of the 300 s dead-man) and the start inhibits into the firmware: 55 template entities, one switch, one button, "
+         "three API actions, two pump-driven scripts, one 1 s tick; D4c: the renamed and safe END, no re-tick, the gate at the Gentle raise sites, the START inhibits in the Gentle START, terminate-in-place for "
+         "Gentle; D4j: the Profile V2 sidecar of the V1 Review and Save flow (script r1_profile_v2_sync, tag ecco_fallback_profile_v2, the live compare); the Free Power and Dump paths and the reboot policy are NOT YET wired; ZERO registry data or Intelligence change here",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

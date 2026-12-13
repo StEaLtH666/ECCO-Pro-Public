@@ -992,6 +992,8 @@ def main() -> int:
     # FB-B3 Slice A: the firmware also declares the Live Match text sensor (B10). The card does not consume it yet (the HA / dashboard
     # slices do), so it is the ONE named firmware-only extra; any other extra name still fails.
     fb_names -= {"ECCO Fallback Profile Live Match"}
+    # r1fw1 (ECCO R1, contract FW-040..FW-043): four more firmware-only entities carry this display prefix (the Profile V2 summary); they are not FB-B entities and not consumed by the card
+    fb_names -= {"ECCO Fallback Profile Valid", "ECCO Fallback Profile Normal Current", "ECCO Fallback Profile Targets", "ECCO Fallback Profile Version"}
     check("firmware FB-B names are exactly the contract names: none extra, none missing (the ten FB-B1 names and the arm)", fb_names == expected_fb, str(sorted(fb_names ^ expected_fb)))
     check("all ten FB-B1 names are declared by the firmware", fb_b1_names <= fb_names, str(sorted(fb_b1_names - fb_names)))
     check("the firmware declares the arm switch name", ENTITIES["arm"][1] in fw_names)
@@ -1413,7 +1415,7 @@ def main() -> int:
     for label, old, new in (
         ("the real action renamed (the arm stays)", act_line + "\n", no_act + "\n"),
         ("the real arm switch renamed (the action stays)", arm_line + "\n", no_arm + "\n"),
-        ("the real action's target_id variable renamed", "        target_id: string\n", "        id: string\n"),
+        ("the real action's target_id variable renamed", "    - action: fallback_profile_execute\n      variables:\n        action: string\n        target_id: string\n", "    - action: fallback_profile_execute\n      variables:\n        action: string\n        id: string\n"),   # r1fw1: the R1 action recovery_execute has the same three variables, so the anchor names the action
         ("the real arm switch id changed", "    id: fallback_profile_arm\n", "    id: fallback_profile_other\n"),
     ):
         check(f"the real-text mutant edits the firmware text exactly once: {label}", fw_text.count(old) == 1, str(fw_text.count(old)))

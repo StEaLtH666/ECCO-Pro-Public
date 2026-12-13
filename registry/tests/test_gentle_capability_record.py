@@ -57,6 +57,7 @@ HDR_PATH = ROOT / "firmware" / "include" / "ecco_gentle_charge.h"
 LIVE = REG_PATH.read_text(encoding="utf-8")
 # gcr1 sealed the registry as of ITS state; gcs1 (Phase 3a) edits the same record afterwards, so gcr1's own scope checks look at the registry as of gcr1
 LIVE_AT_GCR1 = sc.CHAIN.as_of(sc.CAPABILITIES, "gcr1", LIVE)
+LIVE_AT_GCS1 = sc.CHAIN.as_of(sc.CAPABILITIES, "gcs1", LIVE)   # r1fw1 edits the registry AFTER gcs1 (the renamed END entity): gcs1's checkpoint is the registry as of gcs1
 FW = FW_PATH.read_text(encoding="utf-8")
 HDR = HDR_PATH.read_text(encoding="utf-8")
 DATA = yaml.safe_load(LIVE)
@@ -309,11 +310,11 @@ check("the chain's as_of undoes gcr1 exactly: the registry as of gcl1 is the bas
 rows = _pex.report()   # PEX: every post-export entry, including gcr1
 # gcs1 (Phase 3a): the same record edited AFTER gcr1, in exact hunks held by _gcs1_scope.CAP_EDITS; gcr1 is not resealed, the chain looks back through gcs1's reverter
 check("gcs1: the exact reverter reproduces the registry as of gcr1 and its inverse regenerates the live registry byte for byte (BASE_CAP_SHA == gcr1's NEW_SHA; NEW_CAP_SHA == the live file)",
-      G3.pre_gcs1_capabilities(LIVE) == LIVE_AT_GCR1 and G3.sha(LIVE_AT_GCR1) == G3.BASE_CAP_SHA == G.NEW_SHA
-      and G3.add_gcs1_capabilities(LIVE_AT_GCR1) == LIVE and G3.sha(LIVE) == G3.NEW_CAP_SHA == sc.CHAIN.entry("gcs1").checkpoints[sc.CAPABILITIES])
+      G3.pre_gcs1_capabilities(LIVE_AT_GCS1) == LIVE_AT_GCR1 and G3.sha(LIVE_AT_GCR1) == G3.BASE_CAP_SHA == G.NEW_SHA
+      and G3.add_gcs1_capabilities(LIVE_AT_GCR1) == LIVE_AT_GCS1 and G3.sha(LIVE_AT_GCS1) == G3.NEW_CAP_SHA == sc.CHAIN.entry("gcs1").checkpoints[sc.CAPABILITIES])
 check("gcs1's capability edits are ASCII only, hold no reserved token and are eight exact hunks of the one record gentle_charge_transaction",
       len(G3.CAP_EDITS) == 8 and all(ord(ch) < 128 for e in G3.CAP_EDITS for ch in e.after) and not any(sc.BANNED.search(e.after) for e in G3.CAP_EDITS)
-      and all(LIVE_AT_GCR1.count(e.before) == 1 and LIVE.count(e.after) == 1 for e in G3.CAP_EDITS))
+      and all(LIVE_AT_GCR1.count(e.before) == 1 and LIVE_AT_GCS1.count(e.after) == 1 for e in G3.CAP_EDITS))
 try:
     G3.pre_gcs1_capabilities(LIVE_AT_GCR1)
     check("negative control: the gcs1 reverter refuses a registry that does not carry its edits", False, "it applied")

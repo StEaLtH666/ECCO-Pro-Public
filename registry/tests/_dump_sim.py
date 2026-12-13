@@ -245,6 +245,134 @@ class Record:
         object.__setattr__(self, name, value)
 
 
+class R1PassThrough:
+    """The `ecco_r1::` namespace as the LEGACY Gentle scenarios see it (R1, WP1 round 4).
+
+    The firmware's Gentle scripts call the R1 runtime (firmware/include/ecco_r1_runtime.h) at their raise sites, their START and their stop hand-over. The runtime
+    itself is proven by its own host harness (registry/tests/r1_runtime_harness.cpp, test_r1_runtime.py) with the real gate, the real START inhibits and the real
+    hand-over. This suite proves the LEGACY lease engine (the plan, the window, the stop, the restore, the crash points) and so models the runtime as TRANSPARENT:
+    the gate always allows the raise, no START inhibit applies, the hand-over is ready at once and every report is a no-op. What R1 changed IN the scripts themselves
+    (no re-tick, the restore ends with the stop record cleared WITHOUT a write) is not modelled here: it is the real script text, run by this simulator."""
+
+    kReasonNone = 0
+    HO_READY = 2
+    HO_WAIT = 1
+    HO_NONE = 0
+
+    class _Bag:
+        """Attribute bag: the facts and the runtime handles are written and read field by field by the scripts."""
+
+        def __setattr__(self, key, value):
+            object.__setattr__(self, key, value)
+
+        def __getattr__(self, key):
+            return 0
+
+    def __init__(self):
+        self.calls = []  # (function name, first argument) of every R1 call, for the scenarios that want to see them
+        self._rt = self._Bag()
+        self._rt.booted = True  # the runtime is booted (the R1 interval's pump start and reboot supervisor wait for it)
+        self.handover_ready = True  # the recovery record is durable: a scenario sets False to model "the hand-over has to wait" (HO_WAIT)
+
+    def _note(self, name, *args):
+        self.calls.append((name,) + tuple(args))
+
+    def r1_facts(self):
+        return self._Bag()
+
+    def r1_rt(self):
+        return self._rt
+
+    # D4h: the reboot supervisor (never due in the legacy scenarios; the wiring test sets reboot_due to see the condition of the real interval)
+    reboot_due = False
+
+    def r1_reboot_due(self, rt, f, comms_ok, census_clear):
+        self._note("r1_reboot_due", bool(comms_ok), bool(census_clear))
+        return self.reboot_due
+
+    # D4l (N8): the manual Sync Inverter Clock refusal (never blocked in the legacy scenarios; the wiring test sets sync_blocked to see the button's condition)
+    sync_blocked = False
+
+    def r1_sync_blocked(self, rt, f):
+        self._note("r1_sync_blocked")
+        return self.sync_blocked
+
+    def r1_start_safe_a(self, rt, f):
+        return 0
+
+    def r1_start_check(self, rt, f, other_lease, safe_a, need_live_match=True):
+        self._note("r1_start_check", bool(other_lease), bool(need_live_match))
+        bag = self._Bag()
+        bag.reason = self.kReasonNone
+        return bag
+
+    def r1_legacy_raise_230(self, rt, f, live_a, target_a, restore_path, grid_active=True):
+        self._note("r1_legacy_raise_230", int(live_a), int(target_a), bool(restore_path))
+        bag = self._Bag()
+        bag.allowed = True
+        bag.reason = self.kReasonNone
+        return bag
+
+    # D4h: the raises of a Free Power or Dump restore. Transparent by default; a scenario sets restore_allowed False (and restore_reason) to see the HOLD path of the real lambdas.
+    restore_allowed = True
+    restore_reason = 99  # R_RAISE_NO_HEADROOM in the contract reason table
+
+    def r1_legacy_restore_gate(self, rt, f, live_a, target_a, overlay_power_w, saved_power, sources_now, grid_running_after):
+        self._note("r1_legacy_restore_gate", int(live_a), int(target_a), int(overlay_power_w), tuple(int(x) for x in saved_power), bool(sources_now), bool(grid_running_after))
+        bag = self._Bag()
+        bag.allowed = bool(self.restore_allowed)
+        bag.reason = self.kReasonNone if self.restore_allowed else self.restore_reason
+        return bag
+
+    def r1_grid_slot_running(self, clock_ok, minute_of_day, times, flags):
+        self._note("r1_grid_slot_running", bool(clock_ok), int(minute_of_day))
+        return False
+
+    kMaxCurrentA = 185
+
+    def r1_stop_handover(self, rt, f, stop_owed):
+        self._note("r1_stop_handover", bool(stop_owed))
+        return self.HO_READY if self.handover_ready else self.HO_WAIT
+
+    def r1_set_request_ack(self, rt, f, seq, feature, accepted, reason):
+        self._note("r1_set_request_ack", int(seq), str(feature), bool(accepted), int(reason))
+
+    def r1_hold_text(self, reason, buf, cap):
+        return None
+
+    def reason_name_r1(self, code):
+        return CStr("")
+
+    def r1_terminated(self, rt, f, changed):
+        self._note("r1_terminated", bool(changed))
+
+    def r1_ct_sample(self, rt, now_ms, w):
+        pass  # the CT feed of the runtime (RAM only): no legacy scenario depends on it
+
+    def r1_heartbeat(self, rt, now_ms):
+        pass
+
+    def r1_note_write(self, rt, now_ms):
+        self._note("r1_note_write")
+
+    def r1_note_raise(self, rt, now_ms):
+        self._note("r1_note_raise")
+
+    def r1_legacy_raise_done(self, rt, now_ms):
+        self._note("r1_legacy_raise_done")
+
+    def r1_lease_cleared(self, rt):
+        self._note("r1_lease_cleared")
+
+
+_R1_NAMES = frozenset({"kReasonNone", "HO_READY", "HO_WAIT", "HO_NONE", "r1_facts", "r1_rt", "r1_start_safe_a", "r1_start_check", "r1_legacy_raise_230",
+                       "r1_stop_handover", "r1_set_request_ack", "r1_hold_text", "reason_name_r1", "r1_note_write", "r1_note_raise",
+                       "r1_legacy_raise_done", "r1_lease_cleared", "r1_ct_sample", "r1_heartbeat", "r1_terminated", "r1_legacy_restore_gate", "r1_grid_slot_running", "kMaxCurrentA", "r1_reboot_due", "r1_sync_blocked"})
+
+
+_R1_REF_DECL = re.compile(r"ecco_r1::(R1Facts|R1Runtime)\s*&\s*")
+
+
 class Durable:
     MARKER_CLEAR = 0
     MARKER_RESTORE_REQUIRED = 1
@@ -277,6 +405,14 @@ class Durable:
 
     def __init__(self, sim: "Sim"):
         self.sim = sim
+
+    def __getattr__(self, name):
+        # reached only for names this class does not define: the `ecco_r1::` runtime of the R1 firmware wiring (transparent in the legacy scenarios, see R1PassThrough)
+        if name == "r1":
+            raise AttributeError(name)
+        if name in _R1_NAMES:
+            return getattr(self.r1, name)
+        raise AttributeError(name)
 
     def key_for(self, tag):
         return tag
@@ -1288,6 +1424,7 @@ class Sim:
                 self.on_value[s["id"]] = s["on_value"]["then"]
         self.entities: dict = {"ntp_time": Clock(self, "ntp_time")}
         self.D = Durable(self)
+        self.D.r1 = R1PassThrough()  # the transparent ecco_r1 runtime of the legacy scenarios (see R1PassThrough)
         self.nvs: dict = {}
         self.nvs_commits: list = []
         self.nvs_fail_tags: set = set()
@@ -1484,6 +1621,8 @@ class Sim:
         if self.STRIP_GENTLE_BOOT and "Gentle Smart Charging (gentle_charge): the same fail-closed" in code:
             code = self._GENTLE_BOOT.sub("", code, count=1)
         code = substitute(code, self.subs)
+        # R1: `ecco_r1::R1Facts &f = ...;` (a reference declaration) loses its `&` (the locals are plain Python objects), then the namespace is the durable object's
+        code = _R1_REF_DECL.sub(r"ecco_r1::\1 ", code).replace("ecco_r1::", "ecco_durable::")
         key = (code, tuple(params))
         fn = self._fn_cache.get(key)
         if fn is None:

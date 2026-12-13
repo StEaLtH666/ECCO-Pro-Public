@@ -355,8 +355,11 @@ def main() -> int:
     _sup_scripts = {s["id"]: yaml.dump(s).count("supervision") for s in FW["script"] if "supervision" in yaml.dump(s)}
     check("no supervision logic lives in a script (FB-B2: except the single commit-time re-check of fallback_profile_capture_dispatch)",
           _sup_scripts in ({}, {"fallback_profile_capture_dispatch": 2}), str(_sup_scripts))
-    check("api: still has NO reboot_timeout (ESPHome default 15 min unchanged)", "reboot_timeout" not in FW["api"])
-    check("wifi: still has NO reboot_timeout (ESPHome default 15 min unchanged)", "reboot_timeout" not in FW["wifi"])
+    # R1 (WP1 round 5, D4h; contract 4.5, architecture A4 O4-O8): the firmware NEVER relies on ESPHome's 15 minute reboot timers any more - both are switched off (reboot_timeout: 0s) and the
+    # quiescent reboot supervisor of the R1 1 s tick (ecco_r1::r1_reboot_due: 900 s without an API client, nothing owed, a 5 s re-check) is the only unattended reboot. Pinned in
+    # test_r1_firmware_wiring.py [12]. Before R1 these two checks pinned the ABSENCE of the key (PR A changed no reboot behaviour); they now pin the deliberate value.
+    check("api: reboot_timeout is 0s (R1 reboot policy: ESPHome's 15 min timer is off)", str(FW["api"].get("reboot_timeout")) in ("0s", "0"))
+    check("wifi: reboot_timeout is 0s (R1 reboot policy: ESPHome's 15 min timer is off)", str(FW["wifi"].get("reboot_timeout")) in ("0s", "0"))
     check("no on_client_connected / on_client_disconnected / api.connected hooks added",
           not any(k in FW["api"] for k in ("on_client_connected", "on_client_disconnected"))
           and "api.connected" not in FW_TEXT)

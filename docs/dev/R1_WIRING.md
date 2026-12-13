@@ -1,0 +1,150 @@
+# ECCO R1 firmware wiring: status and how to extend it
+
+Scope: the dongle firmware release R1 (integration contract `ecco-r1/1.0`, `registry/ecco_entity_contract.json`). Everything here is offline: NOTHING is flashed, installed or armed, and
+nothing here is for flashing without the owner's separate authorisation. Evidence classes: CODE-DERIVED unless stated.
+
+## Layers
+
+| Layer | Files | What it is |
+|---|---|---|
+| Pure cores | `firmware/include/ecco_f4.h`, `ecco_safe_release.h`, `ecco_urm_records.h`, `ecco_urm_plan.h`, `ecco_urm.h`, `ecco_r1_small.h`, `ecco_r1_contract.h` | The decisions: F4 (stop grid charging), the gate T_cur, CT trust, the Universal Recovery Manager, the records. No ESPHome, no I/O, no clock. Each has a Python model and a host test. |
+| Runtime | `firmware/include/ecco_r1_runtime.h` | Binds the cores into ONE object (`ecco_r1::r1_rt()`), asks for one operation at a time (`r1_next_io`), takes the result (`r1_io_result`), publishes every value (`r1_publish`), and offers the legacy writers the gate (`r1_legacy_raise_230`), the stop hand-over (`r1_stop_handover`) and the END AND KEEP request (`r1_end_keep_stopped`, `r1_end_keep_due`). Tested over a simulated inverter by `registry/tests/r1_runtime_harness.cpp` and `test_r1_runtime.py` (scenarios, fault injection, mutants). |
+| Firmware glue | `firmware/ecco_clock_dongle_stage3_4_free_power.yaml` (chain entry `r1fw1`, `registry/tests/_r1fw1_scope.py`) | The 1 s interval gathers the facts and publishes; the pump script `r1_pump` performs ONE bus or storage operation per run; the Gentle scripts call the runtime at their raise sites. Pinned by `test_r1_firmware_wiring.py` and the write-surface pins. |
+
+## Wired in step D4a
+
+- The URM boot (the four stored records, with the load STATUS: an unreadable store is never read as absent), the dead-man (300 s, only while an obligation is open), the protection-data trust
+  (a stale, implausible or frozen CT, an offline telemetry link or an unknown grid state blocks raises at once; one decrease-only step of register 230; F4 30 s after the onset),
+  the post-raise watch, grid loss (60 s), the planned stop record, the start inhibits (SV-003) and the unexplained-change detector (disabled until every legacy writer reports its writes).
+- F4: the button `STOP GRID CHARGING` and the API action `stop_grid_charging`; one single-word clear per ticked slot, two verifying reads at least 2 s apart; no clock, lease, arm or Home Assistant.
+- `recovery_execute` (RESTORE_PROFILE, REACTIVATE, ACCEPT, SET_MODE) with typed phrases and the arm switch `ECCO Recovery Arm` (60 s, one use). PROTECT_ONLY is the first-release mode.
+- 55 template entities of the contract, published from `R1Pub` only when changed.
+
+## Wired in step D4c (Gentle only)
+
+- FW-006 `END GENTLE LEASE - RESTORE WHEN SAFE` (the renamed END): HELD while a source Gentle stopped is still stopped; otherwise the owner's END (cause 70). FW-007 `END AND KEEP GRID STOPPED`:
+  F4 first (reason OWNER_END_KEEP, the recovery latch is set), then the 1 s interval ends the lease once F4 is VERIFIED (`r1_end_keep_due`); register 230 goes back to the original as a neutral gated step
+  that may pass the latch for 10 minutes after the verified F4 (never while F4 runs).
+- No re-tick (L1, D02, D03, D09, D10, D22): `gentle_charge_stop_source` takes no restore, undo or resume (its re-tick write is dead by construction); the restore, the tick's orphan action, Force and
+  Accept call `r1_stop_handover` instead: it opens the recovery record (the same F4 run, a no-op on a source that is already off), and once that record is durable clears the lease engine's own stop
+  record WITHOUT writing the inverter. The profile's Grid slots are re-ticked later by the gated restore (the owner's Restore fallback profile).
+- The raises of register 230 pass T_cur (D01, D04, D08): the restore (also Force) is ALL OR NOTHING (it verifies the exact original); a refusal is a HOLD, asked again every 15 s, not a comms failure.
+  The plan write of `gentle_charge_apply` passes the gate too (a refusal cancels the write; the request is asked again). Verified writes are reported (`r1_note_write`, `r1_note_raise`: the 10 minute watch).
+- START inhibits: `gentle_charge_start` calls `r1_start_check` after the legacy decision (latch, other lease, Skip tonight, Hold battery, Prepare for a power cut, no valid or matching profile,
+  supervision, CT, no headroom): the Start-button bypass is closed and Skip tonight is firmware-enforced for the Gentle START.
+- Terminate in place (R2): a live Gentle lease goes to HOLDING under the latch (no plan input, no raise, the protective step-down continues); nothing is written, END, Force and Accept are never called.
+- An owed stopped source counts as an open obligation for the recovery manager (boot, dead-man, protection response).
+
+## Wired in step D4j (the Profile V2 sidecar)
+
+- The V1 Review and Save flow (arm, review, `SAVE <review id>`, two-pass read, V1 transaction) is UNCHANGED and is still the only way an owner saves a profile; no V1 fallback script names `ecco_r1` (the
+  legacy fallback harnesses transpile and compile their lambdas and cannot model it).
+- The script `r1_profile_v2_sync` (the 1 s interval runs it) is the sidecar: a V1 Save or Invalidate that commits during THIS boot raises the V1 generation; the sidecar then stores the V2 record
+  (`ecco_fallback_profile_v2`, 112 bytes) built from the 31 words the owner reviewed, or invalidates the V2 record when the V1 profile was invalidated. The first look of a boot only records the V1
+  generation: an older V1 record is NEVER converted (it stays PROFILE_STALE until the owner saves). A Save the V2 domain cannot hold (register 230 outside 120..185 A in steps of 5, a power outside
+  500..8000 W, a target above 100, a source word above 1, register 244 not 2) stores nothing new, invalidates the previous V2 profile and says why in the event line (`PROFILE`, `V2_NOT_STORED`).
+- The boot (`r1_boot`) loads the V2 record with its load status into `ecco_r1::r1_profile_cache()`; the 1 s interval gives the runtime the class and the profile (`f.profile_class`, `f.profile`) and the live
+  compare (FW-044: valid poll cache, at most 90 s old, not being polled, every E1 and CTX register equal). Until a profile is saved the class is NOT_CAPTURED: the URM only protects and every START refuses with PROFILE_NOT_VALID.
+- CONTRACT CHANGE REQUEST (clarification): the contract's "only fallback_profile_save and fallback_profile_invalidate write the profile" is read as "the V2 record is written only as the consequence of
+  those two owner actions" (the sidecar commits it right after the V1 commit of the same boot); registers 210 and 211 (information only) are stored as 0.
+
+## Wired in step D4h, part 1 (Free Power and Dump)
+
+- START inhibits (OP-11, FW-081, FW-096): `start_free_power_override` and `start_dump_to_grid_override` compute the firmware inhibit in a lambda that runs BEFORE the legacy admission (only for an armed START; the
+  Dump one is the tail of its zero-I/O first lambda): `r1_start_check(..., need_live_match = false)` (a Free Power or Dump START needs a VALID saved profile but not the live match). The legacy admission stays ONE
+  pure && conjunction and ends with the pure term `id(r1_start_refusal) == 0`; a refusal is acknowledged (FW-080) and the refusal text names the inhibit. A verified Free Power activation calls
+  `r1_legacy_raise_done` (an ECCO write; the 10 minute post-raise watch). A Dump activation is not a raise.
+- Terminate in place (R2) for Free Power and Dump: the pump's IO_TERMINATE lambda commits the durable marker CLEAR first (the same record the legacy clear paths commit), then clears the RAM flags, turns the START arm
+  off and publishes `ENDED IN PLACE ...`. It writes nothing to the inverter and calls no END, Force, Accept or restore. A Free Power or Dump transaction on the bus is not interrupted and a failed durable clear is not
+  reported: the lambda declines and the runtime asks again after its 8 s result timeout. An untrusted marker (`*_recovery_metadata_corrupt`) is left to the owner's recovery path.
+- The safe-release gate at the RESTORE raise paths (architecture 6.3 D15, D17; D08 for the Free Power Force Restore): `r1_legacy_restore_gate` (runtime header; harness scenario `s_restore_gate`, 15 mutants) asks the gate
+  BEFORE the first write, because the legacy restore is all or nothing (its classifier and final verify know no partial state): the Free Power restore wrapper (`restore_free_power_snapshot`, after its backoff and
+  lockout tests), the Free Power Force Restore (one more refusal rung after the evidence and phrase checks) and the Dump restore (`restore_dump_to_grid_snapshot`: its first lambda computes the hold, its admission ends
+  with the pure term `id(r1_dump_hold) == 0`). A restore that raises nothing is not gated and nothing is counted. A raise is register 230 back to the saved original (Free Power; asked with the grid-slot model:
+  `r1_grid_slot_running` from the slot table and the clock, fail closed) and any saved slot power above the lease's overlay power (the largest of the six is asked). A refusal HOLDS the attempt: no write, no comms failure,
+  no lockout, the status names the hold, the next attempt asks again. The recovery latch and a stale CT refuse every raise. Known limit (CODE-DERIVED, owner-visible): a HELD Free Power restore keeps the whole overlay
+  (including the restrictive part) until there is headroom; a finer split needs a classifier state for "restored except register 230", which the legacy machine does not have (it would read it as NEITHER and lock out).
+- The reboot policy (D4h part 3; contract 4.5, architecture A4 O4-O8): the `api:` and `wifi:` blocks carry `reboot_timeout: 0s` (ESPHome's own 15 minute timers are OFF; the safe-mode timeout is untouched) and the last action of
+  the 1 s R1 tick is the quiescent reboot supervisor: `ecco_r1::r1_reboot_due(rt, facts, api client connected, census clear)` is true only after 900 s without an API client AND quiescence (no lease, obligation, owed planned stop or recovery
+  record, no latch, no F4, no operation in flight, the bus free, `ecco_safety_census` clear) that still holds after a 5 s re-check; the action is the existing internal restart primitive (the boot path re-opens everything from
+  the durable markers). Any open obligation keeps the device running; a client that returns resets everything. Harness scenario `s_reboot_policy` (13 checks, 9 mutants), wiring pins [12] with the real condition lambda.
+- Pins changed deliberately (continued): the FROZEN suite test_supervision_heartbeat_observe_only.py pinned the ABSENCE of an api / wifi `reboot_timeout` (PR A changed no reboot behaviour); it now pins `0s` (second frozen edit of chain
+  entry r1fw1); the fallback capture harness (registry/tests/_fbb_harness.py) drops the R1 CT hook statement from the lambdas it transpiles (it does not model the ecco_r1 runtime).
+- Pins changed deliberately: the pump now consults the Free Power and Dump transaction flags (write-surface blind-spot map), the registered obligation flags of `universal_recovery` (ecco_core/authority.py), the
+  Dump-v1 count of clearing sites of `dump_snapshot_valid` (five, the fifth pinned to `r1_pump`), the fbc_raw_* allowlist of the FROZEN suite test_failback_shadow_evaluator.py (the R1 tick reads four poll-cache words;
+  declared as a frozen edit of chain entry r1fw1), and the Manual TOU ownership suite reads the firmware as of rrb1.
+
+## Wired in step D4k (detector, slot facts, stop at target, baseline re-tick, V2 verdict, N9)
+
+- The unexplained-change counter (FW-095) reads the POLL CACHE the dongle already keeps (`manual_cfg_reg*_raw`, `fbc_raw_230/243/248`), not the bus: the runtime's own idle watch (`idle_watch_enabled`) stays OFF,
+  so nothing needs to coordinate with the other writers for it. The 1 s interval reports every ECCO writer from its ownership flag (the six legacy flags, for as long as one is set), then
+  `r1_observe_poll` compares each NEW poll (`cfg_block_b_seq` rose, cache valid and at most 90 s old) with the previous one: a difference with no ECCO write since the previous poll and none in the preceding 30 s is counted
+  (and in an open recovery episode fails the verify with UNEXPLAINED_CHANGE). It never causes a write. Over-reporting writers (a flag set by a read-only capture) hides a foreign change for that window; a writer that
+  finishes between two ticks is reported by its own `r1_note_write` (Gentle, the URM, F4, the baseline re-tick) or is missed (the detector then counts a change that was ECCO's own: it errs towards counting).
+- The slot facts (`r1_slot_facts_apply`): from the same cache and the local time the interval derives `tickable_mask` (slots that do not run and do not start within 300 s), `secs_to_slot_end`, `slot_end_epoch` and
+  `grid_slot_target`. An untrusted clock, a stale or incomplete cache or an unreadable slot time gives nothing (fail closed). These were never wired before: without them the URM's FULL mode and the owner's RESTORE_PROFILE
+  could not re-tick a Grid source (tickable_mask stayed 0).
+- STOP AT TARGET (OP-09, `r1_target_stop_tick`): while a Gentle lease is ACTIVE and the battery has met the plan target for 20 s, F4 is asked ONCE for this lease with the PLANNED reason TARGET_REACHED (no latch, no
+  episode) when the plan target is below the target of the running Grid slot (else the lease ends normally and the slot reaches its own target). The legacy Gentle scripts are NOT edited: the lease ends through its own
+  gated end, and the safe-release gate refuses the register 230 raise while F4 runs (asked again every 15 s). The stop owes the baseline re-tick: `not_before` = the end of the slot that was running when the stop was asked + 300 s.
+  The WINDOW_END planned reason exists but no automatic path asks it: at the window end the lease ends normally (architecture D04) and the native slot goes on (owner decision needed if cutting the charge at the window end is wanted).
+- The BASELINE RE-TICK (OP-10, SC-4, `r1_bt_next`): after the not-before time, on a trusted clock, with no lease, no latch, no F4, no recovery episode, the profile VALID, the CT trusted and the bus free, the runtime reads
+  register 230 (230x3 shape), reads the source words (274x6), asks the gate (`RK_RETICK_SOURCE`, the charger resumes at the live current: worst case), writes ONE source word with bit 0 set (the other bits are kept) through
+  the pump's existing literal write and confirms it by a SEPARATE read at least 2 s later; then the post-raise watch runs (a re-tick is a raise). A hold (no headroom) is asked again after 60 s and is not a failure; a failed
+  attempt is retried every 60 s and after five in a row the machine gives up (the overdue alert FW-084 and the owner's RESTORE_PROFILE remain). An owed slot the owner re-ticked meanwhile, or the saved profile no longer ticks,
+  is retired without a write. Emergency stops are never re-ticked here.
+- The V2 verdict on the review candidate (owner amendment b): the interval gives the runtime the candidate of the V1 Review and Save flow; the verdict (`OK`, `NOT_ELIGIBLE`, `REFUSED:<why>`) is appended to the profile version text
+  (FW-047) as `;cand=<verdict>`, so the owner reads it BEFORE typing SAVE. Decision: publish only; the V1 gate that clears `cand_saveable` is not touched (the V1 scripts stay byte-identical); a Save the V2 domain cannot hold still stores nothing
+  new and invalidates the previous V2 profile (D4j).
+- N9: the slot-conflict window of the Dump START ends 5 minutes later (`k <= dur + 5`): the inverter's clock may run ahead. The refusal text is the existing overlap text (the reason R_DUMP_START_CLOCK_MARGIN is not published).
+
+## Wired in step D4l (arms, the import governor, the Sync button) and D4m (the lease record V2)
+
+- N4: the TOU editor arm, the Free Power and Dump START arms and the three legacy recovery arms (Free Power, Gentle, Dump) expire 60 s after they were turned on (`r1_arm_expired`, one watch per arm in the 1 s interval,
+  `turn_off()` only; the arm switches and the recovery scripts are untouched). The Gentle START arm, the Dump limits arm and the restart arm keep their own expiry, the profile SAVE arm its V1 window. All of them are one-shot.
+  The executor suite's pinned "the precedent recovery arms have no window" scenario was changed deliberately to "only the runtime's 60 s watch touches them".
+- N3, N6 (C8 "protection never pauses"): the runtime's import governor (the post-raise watch) is kept alive (`r1_note_raise` every second) while a Free Power lease is open and while a Gentle lease sits in a lockout (operator decision or
+  unreadable lease record: the legacy tick returns before its own protective answer). A breach steps register 230 down to the protective floor and, at the floor, asks F4 (at most twice); only raises are blocked there.
+- N8: the manual Sync Inverter Clock button is refused (and says so in the last correction result) during a lease, an open obligation (an owed planned stop or a recovery record too) and while the recovery latch is set (`r1_sync_blocked`).
+- D4m, S-004, N1, L2: the Gentle lease engine reset its latched import ceiling to 11,000 W at every boot (RAM only). The sidecar script `r1_lease_sync` keeps a 32-byte LeaseRecordV2 (tag `ecco_gentle_lease_v2`, codec in
+  `ecco_r1_small.h`, model in `registry/r1_small_model.py`) NEXT TO the lease engine's own 16-byte record (not replaced): the latched ceiling, the forced-decrease budget used, the staged floor and maximum, the lease bound, the epochs and the
+  adjusted and planned-owed masks. Once per second the wanted record is built from the lease engine's globals and committed, read back, when it differs (not for the change counter alone; one attempt per 10 s; six failures in a row stop the
+  attempts of this boot). `r1_boot` loads it WITH its load status and, for an open Gentle lease with the SAME original current and an undamaged ACTIVE record, puts the ceiling back (never above 11,000 W), and the boot episode records it.
+  Free Power and Dump keep their own records; their extras (S-004 says they gain the ceiling, bound and adjusted mask) are not stored.
+
+## Wired in step D4n (the recovery ring, S-003)
+
+- When an episode ends (the owner's REACTIVATE or ACCEPT, or the self-clear when nothing was written) the URM leaves an entry (`urm.ring_ready`); the runtime puts it in front of the ring of the last 8 episodes
+  (`RecoveryRingV2`, 8 entries of 16 bytes {event_seq, epoch, reason, result, state, f4_slots, held_back_low, a 16-bit check}, codec in `ecco_r1_small.h`, model in `registry/r1_small_model.py`, tag `ecco_recovery_ring_v2`) and
+  commits it as the fourth small record (the pump's commit branch, `SMALL_RING`); `r1_boot` loads it WITH its load status (an unreadable ring is an empty one: it is only history). A damaged entry reads as empty and hides no other.
+  There is no published entity for the ring (the contract lists none): it feeds the recovery view of the Geek dashboard (WP7) through the record view S-007 and survives a cleared and repeated failure.
+
+## Wired in round 7 (D7: the STALE rule of the Profile V2 record) and tested (T-006)
+
+- D7 (contract 8.1, FW-040: the generation rises strictly across V1 and V2; a V2 record carries the generation of the V1 Save it was built from): the sidecar `r1_profile_v2_sync` already reads the stored V1 record every second. It now
+  also marks the V2 cache STALE (`r1_profile_stale`) when the V2 record is VALID and its generation differs from the V1 record's (a Save whose sidecar commit never happened, or a V1 Save by an older firmware after a rollback to
+  `66421633` or `d1c9a3e1`): the facts then carry class INVALIDATED (`r1_profile_class`), so no START, no restore and no live match use it, and ONE event line says so ("V2_STALE"). A V1 record that cannot be read gives nothing to compare.
+  The cache keeps the record; the next owner Save replaces the whole cache with the fresh record (never stale). `r1_profile_v1_only` (no V2 record while the V1 record is VALID) is the contract's "a V1 record is reported PROFILE_STALE until
+  the owner saves V2" in words: it is displayed through the version text (FW-047 shows `NONE;STALE`, display only); the V1 sensor FW-040 itself is not changed (the V1 scripts stay byte-identical). No new global, no new durable record.
+- T-006: `registry/tests/r1_runtime_harness.cpp` runs the nine offline scenarios of the reboot-policy design (A4 section 5) by name at the runtime level ("A4 S1" .. "A4 S9"; a reboot loses the RAM runtime and keeps the durable
+  recovery record, the inverter registers and the lease engine's own obligation). `test_r1_runtime.py` pins that each scenario ran and passed. The URM-level fault injection (reboot in every stage, HA loss, N96 loss, foreign write, NVS lost)
+  stays in `test_urm_core.py`.
+
+## NOT wired yet (the honest list)
+
+1. (done in D4j, see above.)
+2. (done in D4h part 1, see above: terminate-in-place and the START inhibits for Free Power and Dump.)
+3. (done in D4h part 2, see above: the gate at the Free Power and Dump restore raise paths and the Free Power Force Restore.) Still ungated: the Dump Force Restore Original (it runs the Dump restore, so it IS gated through that wrapper), the display tick (D12, an owner action) and SmartDeye (D20, retired).
+4. `r1_op_in_progress` in the other writers' bus checks (and in `OWNERSHIP_FLAGS` of the analyser): NOT built (decision of round 6: the detector reads the poll cache and needs no bus coordination; the Modbus client serialises frames and F4 never waits; a legacy writer that starts while an R1 operation is in flight can still see a changed register in its own read-back, which its own failure handling covers). Adding the term to the 19 admission conjunctions is a robustness step for the RC review.
+5. (the reboot policy and the planned stop at the target are done, see above.) The planned stop at the WINDOW END is not asked by any automatic path (see D4k).
+6. The registrations `universal_recovery` and `f4_stop` in `ecco_core/authority.py` exist (one entry); T-008 (the ESP32-S3 compile) is run by the coordinator if this PC cannot.
+7. (S-003 is done, see D4n.) The profile witness record (S-001 witness tag `ecco_failback_provision_v2`) is the only declared-in-the-contract tag no code uses (CCR-19: the V1 witness and the D7 generation rule cover its purpose; nothing reads or writes it).
+9. The readiness facts `records_readable` and `lease_marker_witness` of FW-033 (URM ready) are never set by the glue and read true (CCR-18): URM ready reflects the profile VALID, the live match, the store not lost and a known mode only.
+8. S-004 for Free Power and Dump (the latched ceiling, bound and adjusted mask in their own records) is not built; only the Gentle lease is covered.
+
+## Extending the firmware wiring (the chain rule)
+
+The firmware YAML is chain-pinned. Every edit is an exact `(before, after)` pair in `_r1fw1_scope.EDITS`; `pre_r1fw1_firmware` undoes them byte for byte. To add an edit: append a pair (an
+insertion before a unique anchor), apply it, recompute `NEW_FW_SHA`, the entry's `deltas` (`_scope_chain.measure` shows them, `includes` counts), `banned_fw_added` and the fingerprint (`_pex.sealed`), and run
+`test_scope_chain.py`, `test_pex_transition.py`, `test_write_surface_invariants.py` and `test_r1_firmware_wiring.py`. Every new `.py` scope module must be `git add`ed before the pex suite runs (it lists tracked files).
+NEVER hand a Gentle reason code of 89 or more to `gentle_charge_note`: the lease record's decoder rejects codes above `kReasonMax` (88) and the lease would become unreadable after a reboot; R1 texts go in the detail.
