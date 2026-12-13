@@ -3,6 +3,8 @@ FROZEN edits (PEX), each an exact edit made by the integrator and nothing else (
 registry/tests/test_fallback_ha_contract.py (check [4]: the R1 profile entities FW-040..FW-043 are firmware entities too; Home Assistant's readiness mirror reads FW-043 and the check
 derives the id from the firmware instead of refusing it) and registry/tests/test_failback_shadow_evaluator.py (Z11 clause (vii): the schedule gate of WP5 is a DECLARED third writer of the
 two schedule result helpers, with the same shadow-token test as the two schedule packages, a stale-declaration check, three negative controls and a positive control).
+CHAIN-PINNED edit: the firmware YAML (WP2 contract change request CCR-WP2-1: ONE new read-only template sensor, "Gentle Charge Latched Minimum", the minimum current latched at the lease START,
+NaN while no lease is owed; no write, no register, no script, no behaviour change). The T-008 compile of the firmware must be regenerated after this edit (the generated source holds the YAML).
 ADDED: this module. ZERO Modbus operation; nothing is installed.
 
 Same technique as the earlier post-export scope modules: every verbatim edit is held HERE as an exact (before, after) pair, generated from the real diff and round-trip checked; each
@@ -60,6 +62,60 @@ def _apply(text: str, edits: tuple, what: str) -> str:
             raise AssertionError(f"{ID} scope: {what} edit {k} is already present")
         out = _swap(out, before, after, f"{what} anchor {k}", "found")
     return out
+
+
+# ---- (chain-pinned edit) firmware/ecco_clock_dongle_stage3_4_free_power.yaml (CCR-WP2-1: the Gentle Charge Latched Minimum sensor) ----
+FIRMWARE_REL = 'firmware/ecco_clock_dongle_stage3_4_free_power.yaml'
+FIRMWARE_EDITS = (
+    (_blk(r"""
+      return (float) id(gentle_import_ceiling_w);
+"""),
+     _blk(r"""
+      return (float) id(gentle_import_ceiling_w);
+
+  # CCR-WP2-1 (integration part B): the minimum current latched at the lease START (gentle_floor_a: the value of "Gentle Charge Minimum Current" at that moment), NaN while no lease is
+  # owed. Read only. Home Assistant reads it only while a lease is open, to check a plan request against the minimum the lease runs with; absent or NaN it uses the live staged minimum.
+  # The latched window end is not published: a float32 cannot carry an epoch second, and "Gentle Charge Ends At" already carries the end (the latched window end plus the 600 s hold).
+  - platform: template
+    name: "Gentle Charge Latched Minimum"
+    id: gentle_charge_latched_minimum_sensor
+    unit_of_measurement: "A"
+    accuracy_decimals: 0
+    update_interval: 10s
+    entity_category: diagnostic
+    lambda: |-
+      if (!id(gentle_snapshot_valid) || id(gentle_floor_a) == 0) return NAN;
+      return (float) id(gentle_floor_a);
+""")),
+)
+
+
+def pre_int2_firmware(text: str) -> str:
+    """firmware/ecco_clock_dongle_stage3_4_free_power.yaml with exactly int2's edits undone (a reverter of chain entry int2): its text as of the entry before."""
+    return _revert(text, FIRMWARE_EDITS, FIRMWARE_REL)
+
+
+pre_int2_firmware.edits = FIRMWARE_EDITS
+
+# ---- (chain-pinned edit) registry/inverter_capabilities.yaml (CCR-WP2-1: the capability record lists the new Gentle entity) ----
+CAPABILITIES_REL = 'registry/inverter_capabilities.yaml'
+CAPABILITIES_EDITS = (
+    (_blk(r"""
+  - sensor.ecco_clock_dongle_gentle_charge_import_ceiling_in_force
+"""),
+     _blk(r"""
+  - sensor.ecco_clock_dongle_gentle_charge_import_ceiling_in_force
+  - sensor.ecco_clock_dongle_gentle_charge_latched_minimum
+""")),
+)
+
+
+def pre_int2_capabilities(text: str) -> str:
+    """registry/inverter_capabilities.yaml with exactly int2's edits undone (a reverter of chain entry int2): its text as of the entry before."""
+    return _revert(text, CAPABILITIES_EDITS, CAPABILITIES_REL)
+
+
+pre_int2_capabilities.edits = CAPABILITIES_EDITS
 
 
 # ---- (PEX frozen edit) registry/tests/test_fallback_ha_contract.py (check [4]: the R1 profile entities (FW-040..FW-043) are firmware entities too; their ids are derived from the firmware) ----
@@ -183,6 +239,12 @@ def pre_int2_fbs(text: str) -> str:
 
 
 pre_int2_fbs.edits = FBS_EDITS   # the PEX contract: a reverter exposes its exact (before, after) pairs
+
+# The chain-pinned files this entry edits, with their reverters (the chain entry's reverts).
+PINNED_REVERTERS = {
+    FIRMWARE_REL: pre_int2_firmware,
+    CAPABILITIES_REL: pre_int2_capabilities,
+}
 
 # The frozen files this entry edits, with their reverters (the chain entry's frozen_reverts).
 FROZEN_REVERTERS = {

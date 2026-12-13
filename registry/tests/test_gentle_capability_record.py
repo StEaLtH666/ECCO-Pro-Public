@@ -218,7 +218,7 @@ for line in FW.splitlines():
         slug = "ecco_clock_dongle_" + re.sub(r"[^a-z0-9]+", "_", m.group(1).lower()).strip("_")
         names[(domain, slug)] = m.group(1)
 listed = {tuple(e.split(".", 1)) for e in REC.get("entity_ha_raw") or []}
-check("entity_ha_raw is exactly the 30 Gentle entities of the firmware (domain and slugified name; Phase 3a adds ECCO Gentle Stop State and Gentle Charge Stop Needs Owner)", listed == set(names) and len(names) == 30
+check("entity_ha_raw is exactly the 31 Gentle entities of the firmware (domain and slugified name; Phase 3a adds ECCO Gentle Stop State and Gentle Charge Stop Needs Owner; integration part B adds Gentle Charge Latched Minimum, WP2 CCR-WP2-1)", listed == set(names) and len(names) == 31
       and ("text_sensor", "ecco_clock_dongle_ecco_gentle_stop_state") in names,
       f"missing {sorted(set(names) - listed)} extra {sorted(listed - set(names))}")
 script_ids = set(re.findall(r"^  - id: (gentle_charge_[a-z_]+)\s*$", FW, re.M))

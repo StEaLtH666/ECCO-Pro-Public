@@ -2888,6 +2888,7 @@ capabilities:
   - sensor.ecco_clock_dongle_gentle_charge_writes_tonight
   - sensor.ecco_clock_dongle_gentle_charge_plan_age
   - sensor.ecco_clock_dongle_gentle_charge_import_ceiling_in_force
+  - sensor.ecco_clock_dongle_gentle_charge_latched_minimum
   - switch.ecco_clock_dongle_gentle_charge_recovery_arm
   - button.ecco_clock_dongle_gentle_charge_force_restore_original
   - button.ecco_clock_dongle_gentle_charge_accept_current_state
