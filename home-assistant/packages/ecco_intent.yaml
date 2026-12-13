@@ -1,0 +1,329 @@
+# ECCO Intent (WP6, contract ids HA-120..HA-124): what Intelligence wants for tonight, as five small display and advice entities.
+#
+# ADVICE AND DISPLAY ONLY. This package defines template sensors and nothing else: no helper, no script, no automation, no service
+# call, no write of any kind, and it reads no dongle entity. Intelligence never writes a register and the dongle never plans
+# (architecture 7.1). The owner's acceptance of a suggested target (input_select.ecco_gentle_target_source and the accept bounds,
+# HA-103..HA-105) and the effective target (HA-107) are WP5's; the Gentle plan hand-over reads ONLY HA-107 (contract OP-17).
+#
+#   sensor.ecco_intent_tonight_target_soc     HA-120  percent 0..100, or unavailable. The suggested target of tonight's Gentle charge.
+#   sensor.ecco_intent_tonight_latest_finish  HA-121  timestamp: the configured window end minus the Gentle aim buffer (display).
+#   sensor.ecco_intent_tonight_status         HA-122  VALID | STALE | BLOCKED | NO_ADVICE | STARTING: the validity of HA-120.
+#   sensor.ecco_intent_dump_window            HA-123  NONE or "start;end;power_w" (display; Dump stays owner-initiated or scheduled).
+#   sensor.ecco_intent_pv_dampening           HA-124  the forecast correction factor in use, 0.00..1.00, or unavailable.
+#   sensor.ecco_intent_core                   internal: renders the arithmetic ONCE as the native dict attribute `v`; the five above
+#                                             read it (a missing or unreadable core reads STALE and unavailable: fail closed).
+#
+# THE ARITHMETIC lives in intelligence/intent.py (the pure reference) and is rendered here in Jinja. home-assistant/tests/
+# test_ecco_intent_package.py renders this file over a grid of scenarios and requires every output to equal the reference, so the two
+# cannot drift apart. Read that module's docstring for the rules; in short:
+#   * a number is shown only while VALID: the charge-target item is OK and inside its own validity (LIVE), or Intelligence's status is
+#     exactly STALE and its last_good target is at most INTENT_MAX_AGE_S = 3600 s old (LAST_GOOD, the hourly slot cadence). Older, the
+#     intent is STALE and WP5 falls back to the configured target. BLOCKED, NO_ADVICE and INSUFFICIENT_DATA never fall back to an
+#     older number; PAUSED and SELF_TEST_FAILED never show one.
+#   * Prepare for power cut (the owner's running override, read from sensor.ecco_plan_export_hold) makes the intent 100 percent.
+#   * the target is never below sensor.ecco_plan_effective_reserve and never above 100.
+#   * the factor of HA-124 is the correction the advisor already applies to the forecast (Solcast with the owner-enabled
+#     auto-dampening is the primary PV input; the trailing median of actual over forecast corrects the rest), capped at 1.00.
+#
+# Reads: sensor.ecco_intel_status, sensor.ecco_intel_charge_target, sensor.ecco_intel_export_event, sensor.ecco_intel_pv_tomorrow
+# (contract ecco-intel-entities/1), sensor.ecco_plan_export_hold, sensor.ecco_plan_effective_reserve (ecco_plan_helpers.yaml),
+# sensor.ecco_gentle_window_end (HA-102, WP5), input_number.ecco_gentle_aim_buffer (ecco_gentle_charge.yaml),
+# input_number.ecco_dump_supervised_proven_w (ecco_dump_limits.yaml). An absent entity reads as unreadable, never as zero.
+#
+# Install: a package file; it needs a template reload (or a restart) like any package. Rollback: delete the file and reload; nothing
+# else reads it except WP5's effective target, which falls back to the configured target when these are unavailable or STALE.
+
+template:
+  - sensor:
+      - name: "ECCO Intent Core"
+        unique_id: ecco_intent_core
+        icon: mdi:head-cog-outline
+        # constant state: HA writes the entity whenever `v` changes. `v` holds no per-minute value, so a minute's re-render (now())
+        # that changes nothing writes nothing.
+        state: "ok"
+        attributes:
+          v: >-
+            {%- set n = as_timestamp(now()) -%}
+            {%- set rx = '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?(Z|[+-][0-9]{2}:?[0-9]{2})$' -%}
+            {%- set fmt = '%Y-%m-%dT%H:%M:%S+00:00' -%}
+            {%- set comp = ['OK', 'NO_ADVICE', 'BLOCKED', 'INSUFFICIENT_DATA'] -%}
+            {%- set sys = states('sensor.ecco_intel_status') | string | trim -%}
+            {%- set cst = state_attr('sensor.ecco_intel_charge_target', 'status') -%}
+            {%- set g = state_attr('sensor.ecco_intel_charge_target', 'generated_at') -%}
+            {%- set gt = as_timestamp(g, none) if (g is string and g | regex_match(rx)) else none -%}
+            {%- set g = (gt | int) if gt is not none else none -%}
+            {%- set u = state_attr('sensor.ecco_intel_charge_target', 'valid_until') -%}
+            {%- set ut = as_timestamp(u, none) if (u is string and u | regex_match(rx)) else none -%}
+            {%- set u = (ut | int) if ut is not none else none -%}
+            {%- set cv = states('sensor.ecco_intel_charge_target') | float(none) -%}
+            {%- set cv = cv if (cv is not none and cv == cv and (cv - cv) == 0 and cv >= 0 and cv <= 100) else none -%}
+            {%- set live = (sys in comp) and cst == 'OK' and g is not none and u is not none and n <= u and (g - n) <= 120 -%}
+            {%- set ns = namespace(value=none, basis=none, gen=none) -%}
+            {%- if live and cv is not none -%}
+              {%- set ns.value = cv -%}{%- set ns.basis = 'INTELLIGENCE_LIVE' -%}{%- set ns.gen = g -%}
+            {%- elif sys == 'STALE' -%}
+              {%- set lg = state_attr('sensor.ecco_intel_status', 'last_good') -%}
+              {%- if lg is mapping -%}
+                {%- set lgg = lg.get('generated_at') -%}
+                {%- set lgt = as_timestamp(lgg, none) if (lgg is string and lgg | regex_match(rx)) else none -%}
+                {%- set lgg = (lgt | int) if lgt is not none else none -%}
+                {%- set vals = lg.get('values') -%}
+                {%- set lv = (vals.get('charge_target') | float(none)) if vals is mapping else none -%}
+                {%- set lv = lv if (lv is not none and lv == lv and (lv - lv) == 0 and lv >= 0 and lv <= 100) else none -%}
+                {%- if lgg is not none and lv is not none and (lgg - n) <= 120 and (n - lgg) <= 3600 -%}
+                  {%- set ns.value = lv -%}{%- set ns.basis = 'INTELLIGENCE_LAST_GOOD' -%}{%- set ns.gen = lgg -%}
+                {%- endif -%}
+              {%- endif -%}
+            {%- endif -%}
+            {%- if ns.basis == 'INTELLIGENCE_LIVE' and (n - ns.gen) > 3600 -%}
+              {%- set ns.value = none -%}{%- set ns.basis = none -%}{%- set ns.gen = none -%}
+            {%- endif -%}
+            {%- set hold = states('sensor.ecco_plan_export_hold') | string | trim | lower -%}
+            {%- set hb = state_attr('sensor.ecco_plan_export_hold', 'held_by') if hold == 'held' else none -%}
+            {%- set hl = (hb if hb is not string else (hb | string).split(',')) if hb is not none else [] -%}
+            {%- set held = hl | map('string') | map('trim') | reject('equalto', '') | list -%}
+            {%- set cut = 'prepare_power_cut' in held -%}
+            {%- set item = (cst | string) if cst is not none else '' -%}
+            {%- if cut or ns.value is not none -%}
+              {%- set status = 'VALID' -%}
+            {%- elif sys == 'STARTING' -%}
+              {%- set status = 'STARTING' -%}
+            {%- elif sys in comp -%}
+              {%- if item == 'BLOCKED' or (sys == 'BLOCKED' and item != 'OK') -%}
+                {%- set status = 'BLOCKED' -%}
+              {%- elif item in ['NO_ADVICE', 'INSUFFICIENT_DATA'] or sys in ['NO_ADVICE', 'INSUFFICIENT_DATA'] -%}
+                {%- set status = 'NO_ADVICE' -%}
+              {%- else -%}
+                {%- set status = 'STALE' -%}
+              {%- endif -%}
+            {%- else -%}
+              {%- set status = 'STALE' -%}
+            {%- endif -%}
+            {%- set rs = states('sensor.ecco_plan_effective_reserve') | float(none) -%}
+            {%- set reserve = rs if (rs is not none and rs == rs and (rs - rs) == 0 and rs >= 0 and rs <= 100) else none -%}
+            {%- set t = namespace(v=none, clamped=false, basis=ns.basis) -%}
+            {%- if cut -%}
+              {%- set t.v = 100.0 -%}{%- set t.basis = 'POWER_CUT_PREPARE' -%}
+            {%- elif ns.value is not none -%}
+              {%- set t.v = ns.value -%}
+            {%- endif -%}
+            {%- if t.v is not none -%}
+              {%- if reserve is not none and t.v < reserve -%}{%- set t.v = reserve -%}{%- set t.clamped = true -%}{%- endif -%}
+              {%- set t.v = ([100.0, ([0.0, t.v] | max)] | min) | round(1) -%}
+            {%- endif -%}
+            {%- set adv = state_attr('sensor.ecco_intel_charge_target', 'advice') -%}
+            {%- set adv = adv if adv is mapping else {} -%}
+            {%- set bc = adv.get('binding_constraint') -%}
+            {%- set binding = (bc | string) if (ns.basis == 'INTELLIGENCE_LIVE' and bc is not none) else '' -%}
+            {%- set wc = states('sensor.ecco_gentle_window_end') -%}
+            {%- set wct = as_timestamp(wc, none) if (wc is string and wc | regex_match(rx)) else none -%}
+            {%- set wcfg = (wct | int) if wct is not none else none -%}
+            {%- set wl = adv.get('window') if ns.basis == 'INTELLIGENCE_LIVE' else none -%}
+            {%- set wi = wl[1] if (wl is sequence and wl is not string and wl | length == 2) else none -%}
+            {%- set wit = as_timestamp(wi, none) if (wi is string and wi | regex_match(rx)) else none -%}
+            {%- set wint = (wit | int) if wit is not none else none -%}
+            {%- set wend = wcfg if wcfg is not none else wint -%}
+            {%- set wbasis = 'CONFIGURED_WINDOW' if wcfg is not none else 'INTELLIGENCE_WINDOW' -%}
+            {%- set bf = states('input_number.ecco_gentle_aim_buffer') | float(none) -%}
+            {%- set bf = bf if (bf is not none and bf == bf and (bf - bf) == 0 and bf >= 0 and bf <= 120) else none -%}
+            {%- set finish = ((wend - bf * 60) | int) if (wend is not none and bf is not none) else none -%}
+            {%- set ev = 'sensor.ecco_intel_export_event' -%}
+            {%- set eg = state_attr(ev, 'generated_at') -%}
+            {%- set egt = as_timestamp(eg, none) if (eg is string and eg | regex_match(rx)) else none -%}
+            {%- set eu = state_attr(ev, 'valid_until') -%}
+            {%- set eut = as_timestamp(eu, none) if (eu is string and eu | regex_match(rx)) else none -%}
+            {%- set ev_ok = (sys in comp) and state_attr(ev, 'status') == 'OK' and egt is not none and eut is not none and n <= (eut | int) and ((egt | int) - n) <= 120 -%}
+            {%- set ea = state_attr(ev, 'advice') -%}
+            {%- set ea = ea if ea is mapping else {} -%}
+            {%- set eo = ea.get('event') -%}
+            {%- set eo = eo if eo is mapping else {} -%}
+            {%- set es0 = eo.get('start') -%}
+            {%- set est = as_timestamp(es0, none) if (es0 is string and es0 | regex_match(rx)) else none -%}
+            {%- set ee0 = eo.get('end') -%}
+            {%- set eet = as_timestamp(ee0, none) if (ee0 is string and ee0 | regex_match(rx)) else none -%}
+            {%- set es = (est | int) if est is not none else none -%}
+            {%- set ee = (eet | int) if eet is not none else none -%}
+            {%- set ekwh = ea.get('export_kwh') | float(none) if ea.get('export_kwh') is not none and ea.get('export_kwh') is not boolean else none -%}
+            {%- set ekwh = ekwh if (ekwh is not none and ekwh == ekwh and (ekwh - ekwh) == 0) else none -%}
+            {%- set dumpd = namespace(state='NONE', basis='NO_EVENT', kwh=none, power=none, cap=none) -%}
+            {%- if ev_ok and ea.get('export_advised') is sameas true and ekwh is not none and ekwh > 0 and es is not none and ee is not none and ee > es and ee > n -%}
+              {%- set pr = states('input_number.ecco_dump_supervised_proven_w') | float(none) -%}
+              {%- set cap = pr if (pr is not none and pr == pr and (pr - pr) == 0 and pr >= 3000 and pr <= 8000) else 3000.0 -%}
+              {%- set hours = (ee - ([es, n] | max)) / 3600.0 -%}
+              {%- set kwr = ea.get('export_kw_avg') -%}
+              {%- set kw = (kwr | float(none)) if (kwr is not none and kwr is not boolean) else none -%}
+              {%- set kw = kw if (kw is not none and kw == kw and (kw - kw) == 0) else none -%}
+              {%- set want = (kw * 1000.0) if (kw is not none and kw > 0) else (ekwh * 1000.0 / hours) -%}
+              {%- set pw = [cap, (((want / 100.0) - 0.000000001) | round(0, 'ceil')) * 100.0] | min -%}
+              {%- set pw = [100.0, pw] | max -%}
+              {%- set dumpd.state = (es | timestamp_custom(fmt, false)) ~ ';' ~ (ee | timestamp_custom(fmt, false)) ~ ';' ~ (pw | int) -%}
+              {%- set dumpd.basis = 'SAVING_SESSION' -%}{%- set dumpd.kwh = ekwh -%}{%- set dumpd.power = pw | int -%}{%- set dumpd.cap = cap | int -%}
+            {%- endif -%}
+            {%- set pva = state_attr('sensor.ecco_intel_pv_tomorrow', 'advice') -%}
+            {%- set pva = pva if pva is mapping else {} -%}
+            {%- set pg = state_attr('sensor.ecco_intel_pv_tomorrow', 'generated_at') -%}
+            {%- set pgt = as_timestamp(pg, none) if (pg is string and pg | regex_match(rx)) else none -%}
+            {%- set pu = state_attr('sensor.ecco_intel_pv_tomorrow', 'valid_until') -%}
+            {%- set put = as_timestamp(pu, none) if (pu is string and pu | regex_match(rx)) else none -%}
+            {%- set pv_ok = (sys in comp) and state_attr('sensor.ecco_intel_pv_tomorrow', 'status') == 'OK' and pgt is not none and put is not none and n <= (put | int) and ((pgt | int) - n) <= 120 -%}
+            {%- set rr = pva.get('ratio') -%}
+            {%- set ratio = (rr | float(none)) if (rr is not none and rr is not boolean) else none -%}
+            {%- set ratio = ratio if (ratio is not none and ratio == ratio and (ratio - ratio) == 0 and ratio >= 0) else none -%}
+            {%- set npr = pva.get('n_pairs') -%}
+            {%- set npf = (npr | float(0)) if (npr is not none and npr is not boolean) else 0 -%}
+            {%- set npf = npf if (npf == npf and (npf - npf) == 0) else 0 -%}
+            {%- set pvd = namespace(ok=false, state=none, basis='NO_CURRENT_FORECAST', ratio=none, source='', n=0, label='') -%}
+            {%- if pv_ok and ratio is not none -%}
+              {%- set pvd.ok = true -%}
+              {%- set pvd.state = ([1.0, ([0.0, ratio] | max)] | min) | round(2) -%}
+              {%- set pvd.basis = 'NO_DAMPENING_NEEDED' if ratio >= 1.0 else 'FORECAST_CORRECTION_IN_USE' -%}
+              {%- set pvd.ratio = ratio | round(3) -%}
+              {%- set pvd.source = (pva.get('source') | string) if pva.get('source') is not none else '' -%}
+              {%- set pvd.n = npf | int -%}
+              {%- set pvd.label = (pva.get('label') | string) if pva.get('label') is not none else '' -%}
+            {%- endif -%}
+            {{ {'version': 'ecco-intent/1', 'status': status, 'target': t.v, 'basis': t.basis, 'clamped': t.clamped,
+                'reserve_used': ((reserve | round(0)) | int) if reserve is not none else 'unknown',
+                'gen': ns.gen, 'valid_until': (ns.gen + 3600) if ns.gen is not none else none,
+                'intel_status': sys if sys != '' else 'unknown', 'binding': binding, 'override': held | join(','),
+                'finish': finish, 'finish_basis': wbasis, 'window_end': wend, 'aim_buffer_min': (bf | int) if bf is not none else none,
+                'dump': {'available': (sys | lower) not in ['unknown', 'unavailable', 'none', ''], 'state': dumpd.state, 'basis': dumpd.basis,
+                         'energy_kwh': dumpd.kwh, 'power_w': dumpd.power, 'power_cap_w': dumpd.cap},
+                'pv': {'available': pvd.ok, 'state': pvd.state, 'basis': pvd.basis, 'ratio': pvd.ratio, 'source': pvd.source,
+                       'n_pairs': pvd.n, 'label': pvd.label}} }}
+
+      - name: "ECCO Intent Tonight Status"
+        unique_id: ecco_intent_tonight_status
+        icon: mdi:clipboard-text-clock-outline
+        # HA-122. Always available: a missing, unreadable or unknown core reads STALE (fail closed).
+        state: >-
+          {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+          {{ v.get('status') if (v is mapping and v.get('status') in ['VALID', 'STALE', 'BLOCKED', 'NO_ADVICE', 'STARTING']) else 'STALE' }}
+        attributes:
+          basis: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ (v.get('basis') if v.get('basis') is not none else '') if v is mapping else '' }}
+          intel_status: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('intel_status') if v is mapping else 'unknown' }}
+          override: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('override') if v is mapping else '' }}
+          generated_at: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ (v.get('gen') | timestamp_custom('%Y-%m-%dT%H:%M:%S+00:00', false)) if (v is mapping and v.get('gen') is not none) else none }}
+
+      - name: "ECCO Intent Tonight Target SOC"
+        unique_id: ecco_intent_tonight_target_soc
+        icon: mdi:battery-charging-high
+        unit_of_measurement: "%"
+        state_class: measurement
+        # HA-120. Unavailable unless the intent is VALID and carries a number (never zero, never a default).
+        availability: >-
+          {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+          {{ v is mapping and v.get('target') is number and v.get('target') >= 0 and v.get('target') <= 100 }}
+        state: >-
+          {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+          {{ v.get('target') if (v is mapping and v.get('target') is number) else none }}
+        attributes:
+          basis: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ (v.get('basis') if v.get('basis') is not none else '') if v is mapping else '' }}
+          valid_until: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('valid_until') if v is mapping else none }}
+          reserve_used: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('reserve_used') if v is mapping else 'unknown' }}
+          clamped: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('clamped') if v is mapping else false }}
+          binding: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('binding') if v is mapping else '' }}
+          override: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('override') if v is mapping else '' }}
+          summary: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {%- if v is mapping and v.get('target') is number -%}
+              {{ 'Intelligence suggests ' ~ ('%g' | format(v.get('target'))) ~ ' % tonight (reserve ' ~ v.get('reserve_used') ~ ', ' ~ v.get('basis') ~ ')'
+                 ~ ((' by ' ~ (v.get('finish') | timestamp_custom('%H:%M', false)) ~ ' UTC') if v.get('finish') is not none else '') }}
+            {%- endif -%}
+
+      - name: "ECCO Intent Tonight Latest Finish"
+        unique_id: ecco_intent_tonight_latest_finish
+        icon: mdi:clock-end
+        device_class: timestamp
+        # HA-121. The window end minus the aim buffer; unavailable when either is unreadable. Display only.
+        availability: >-
+          {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+          {{ v is mapping and v.get('finish') is number }}
+        state: >-
+          {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+          {{ (v.get('finish') | timestamp_custom('%Y-%m-%dT%H:%M:%S+00:00', false)) if (v is mapping and v.get('finish') is number) else none }}
+        attributes:
+          window_end: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ (v.get('window_end') | timestamp_custom('%Y-%m-%dT%H:%M:%S+00:00', false)) if (v is mapping and v.get('window_end') is number) else none }}
+          aim_buffer_min: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('aim_buffer_min') if v is mapping else none }}
+          basis: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('finish_basis') if v is mapping else '' }}
+          intent_status: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('status') if v is mapping else 'STALE' }}
+
+      - name: "ECCO Intent Dump Window"
+        unique_id: ecco_intent_dump_window
+        icon: mdi:transmission-tower-export
+        # HA-123. NONE or "start;end;power_w" (UTC). Display only: Dump stays owner-initiated or owner-scheduled.
+        availability: >-
+          {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+          {{ v is mapping and v.get('dump') is mapping and v.get('dump').get('available') is sameas true }}
+        state: >-
+          {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+          {{ v.get('dump').get('state') if (v is mapping and v.get('dump') is mapping) else none }}
+        attributes:
+          basis: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('dump').get('basis') if (v is mapping and v.get('dump') is mapping) else '' }}
+          energy_kwh: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('dump').get('energy_kwh') if (v is mapping and v.get('dump') is mapping) else none }}
+          power_w: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('dump').get('power_w') if (v is mapping and v.get('dump') is mapping) else none }}
+          power_cap_w: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('dump').get('power_cap_w') if (v is mapping and v.get('dump') is mapping) else none }}
+
+      - name: "ECCO Intent PV Dampening"
+        unique_id: ecco_intent_pv_dampening
+        icon: mdi:weather-sunny-alert
+        state_class: measurement
+        # HA-124. The forecast correction factor in use, capped at 1.00; unavailable without a current forecast item.
+        availability: >-
+          {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+          {{ v is mapping and v.get('pv') is mapping and v.get('pv').get('available') is sameas true and v.get('pv').get('state') is number }}
+        state: >-
+          {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+          {{ v.get('pv').get('state') if (v is mapping and v.get('pv') is mapping and v.get('pv').get('state') is number) else none }}
+        attributes:
+          basis: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('pv').get('basis') if (v is mapping and v.get('pv') is mapping) else '' }}
+          ratio: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('pv').get('ratio') if (v is mapping and v.get('pv') is mapping) else none }}
+          source: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('pv').get('source') if (v is mapping and v.get('pv') is mapping) else '' }}
+          n_pairs: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('pv').get('n_pairs') if (v is mapping and v.get('pv') is mapping) else 0 }}
+          label: >-
+            {%- set v = state_attr('sensor.ecco_intent_core', 'v') -%}
+            {{ v.get('pv').get('label') if (v is mapping and v.get('pv') is mapping) else '' }}

@@ -12,6 +12,7 @@ Design: `docs/intelligence/ECCO_INTELLIGENCE_V1_ARCHITECTURE.md`. Evidence: `doc
 | `history.py` | HA statistics → canonical hourly table (counters → kWh, gaps/stalls/flags, source merge), audit |
 | `usage.py` | per-slot robust EWMA, window forecasts, intervals, nowcast, weekday test, expert promotion |
 | `pv.py` | forecast-source correction, hour shape, useful-PV time |
+| `shade.py` | offline shade learning: NOAA sun, per-array clear-sky, azimuth x elevation transmission atlas, hour factors, learned useful-PV start, calibration (`docs/intelligence/SHADE_LEARNING.md`; suite `tests/test_intel_shade.py`) |
 | `battery.py`, `advisor.py` | SOC simulation; overnight target, safe export, session cover, reasons |
 | `anomaly.py` | load anomalies, recurring signatures (neutral labels) |
 | `engine.py`, `replay.py`, `backtest.py` | orchestration, leak-free replay, walk-forward backtest |
@@ -27,6 +28,12 @@ Design: `docs/intelligence/ECCO_INTELLIGENCE_V1_ARCHITECTURE.md`. Evidence: `doc
 | `ghost_feed.py` | pure: builds the Ghost's input from the runtime's hourly `History`, the advice log (`Scorecard.advice_records`), the tariff (`TariffResult`: no verified tariff means no money, behaviour comparison only) and the `SiteConfig`, runs `run_ghost` at 60-minute slots and returns a JSON-safe summary of at most about 8 KB: last 14 days, actual vs ghost, deltas, advice followed or not, `ready_for_assisted_evidence`, uncertainty (stock rules, model baseline, efficiency +/- 3 points); a simulation, Intelligence controlled nothing |
 | `ghost_compare.py`, `tools/ghost_diag_report.py` | pure: the Ghost's diagnostics-only block (the existing schedule against Intelligence's logged advice: money only with a verified tariff, SOC, reserve margin and breach, uncertainty and a within-noise verdict, bounded to 12 KB, failures as small blocks with a constant reason) and its plain-text report on a downloaded diagnostics file; read-only, see the section below |
 | `scorecard.py` `advice_log`, `tools/advice_export.py` | durable advice log (an additive table created by the first advice write, not when the scorecard is opened; one row per kind per slot cycle, about 52 rows a day at most, 400-day retention, failure-isolated `record_advice`, each write read back by its row ids on the writing connection (not a durability proof); closed incidents of its failures in a small `advice_incident` table created only after a verified write; see "What is written" below) and a read-only (`mode=ro`) exporter printing the Ghost export's `advice` list (or, with `--incidents`, the incidents); the host calls `Scorecard.record_advice(to_entity_payloads(env), dump_duration_min=...)` after publishing |
+| `intent.py`, `tools/intent_replay.py` | WP6: the intent layer's pure reference (contract ids HA-120..HA-124: tonight's target and latest finish, Dump window, PV dampening factor; advice and display only) and its replay over recorded entity-state snapshots (T-020); the Home Assistant package `home-assistant/packages/ecco_intent.yaml` renders the same arithmetic and a differential suite compares them |
+| `solar_input.py` | WP6: the PV forecast scored against the roof's actual output every day, the factor in use beside the scored ratio (never a boost), the shade model's season call as a diagnostic; the PV skill gate stays HELD (suite `tests/test_intel_solar_input.py`) |
+| `advice_vs_ran.py` | WP6: the SHADOW comparison of the charge-target advice that was current when a night's window opened with the target that ran and the level the night ended at (suite `tests/test_intel_advice_vs_ran.py`) |
+| `regrade.py` | WP6: the owner's acceptance rulings of 19-20 Nov 2026 as data laid over an acceptance grade (an open question is shown with both readings, never answered), and the T11 grader for after PR-7 (suite `tests/test_intel_regrade.py`) |
+| `quality.py` `confirm_clock_offset` | WP6: the two-read confirmation of a beyond-bound inverter clock offset (the last in-bound reading is held for at most 300 s until a second read confirms; suites `tests/test_intel_clock_offset.py`, `custom_components/ecco_intelligence/tests/test_runtime_clock_offset.py`) |
+| `tariff.py` `coverage_limit` | WP6, PR-7: a rate table that still covers the next 900 s is fresh for up to 1980 s (see `docs/intelligence/DATA_QUALITY_METHOD.md`; suite `tests/test_intel_tariff_coverage.py`) |
 
 The V1.1 modules are a foundation: nothing consumes them yet and the V1 report is unchanged. See
 `docs/intelligence/INTELLIGENCE_V1_1_FOUNDATION.md`; their suites are `tests/test_intelligence_v11_*.py`.
@@ -144,3 +151,31 @@ SHADOW runtime boundary root `custom_components/ecco_intelligence/tests`; see `d
 **Data policy:** no real household consumption, occupancy or entity-account data is committed. Examples and fixtures are
 synthetic (`intelligence/synthetic.py`, fictional year 2030). Real exports, quality-report output and site profiles stay local
 (`*.local.json`, `hist_stats*.csv*` are git-ignored).
+
+## Scoring block, diagnostics-only (WP6)
+
+A second read-only block in the diagnostics download, under the top-level key `scoring` (a sibling of `ghost`; the Ghost block itself is
+unchanged). It scores two things and applies nothing: Intelligence controlled nothing, writes no register and adds no entity.
+
+- `solar_input` (`solar_input.py`): the PV forecast the plan rests on against what the roof made, for each of the last 14 local days: forecast,
+  actual, error, ratio, whether the day was held (within 20 percent), and the factor in use (the model's correction ratio, capped at 1.00: the
+  plan only ever dampens), set beside the scored median ratio. Solcast with the owner-enabled auto-dampening is the primary input; the
+  advisor's own small correction is shown, not hidden. The forecast sources are labelled by position (`FORECAST_1`, `FORECAST_2`, ...),
+  never by the site file's name. Two limits are stated in the block: `curtailment_known` is `false` (the hourly recorder history carries no
+  curtailment flag, so a day the inverter held output back can read as an over-forecast), and the winter tree-shade model's season call is
+  not available inside Home Assistant (it needs per-array samples that only the offline tools hold), so the season check reads
+  `NOT_ASSESSED`. The PV skill gate stays `HELD`.
+- `advice_vs_ran` (`advice_vs_ran.py`): for each finished night the advice log names (its charge window), the charge-target advice that was
+  current when the window opened, against the level the night ended at (the highest SOC of the window's last hour, from the hourly history).
+  The target that actually ran is not recorded anywhere the link can read for a past night, so the target verdict is `TARGET_UNKNOWN` (never
+  guessed) and only the level reached is compared (`ADVICE_REACHED`, `ENDED_ABOVE_ADVICE`, `ENDED_BELOW_ADVICE`, `END_UNKNOWN`). A night with no
+  logged advice at all is not listed (the log is the only source of the window).
+
+It is computed lazily, only when the diagnostics are downloaded, in the executor, by `custom_components/ecco_intelligence/runtime/scoring_link.py`,
+from the same data the Ghost block uses (the last cycle's job, the cached recorder rows through a throw-away `HistoryReuse`, the advice log read
+with `RuntimeStateStore.advice_rows`, SQLite `mode=ro`): it adds nothing to the poll, refresh or slot cycles and writes nothing. One job at a time,
+a 20 s budget (then `TIME_BUDGET`). Each sub-block has its own schema, status and bound (8 KB) and fails on its own into a small block with a
+constant reason code; the whole block fails into a small block with the exception class name only, and the rest of the download is unchanged.
+It carries dates, kWh, ratios, percentages, position labels and constant words only (no entity id, source name, advice id, coordinate or
+message). Its numbers ARE site-derived behaviour (daily PV, SOC) and the redaction set does not remove them: review a downloaded file before
+sharing it. Offline readers: `solar_input.render_text` and `advice_vs_ran.render_text` print a block read back from a download.

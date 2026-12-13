@@ -129,7 +129,10 @@ uid_re = re.compile(r"unique_id\s*:\s*['\"]?([A-Za-z0-9_]+)")
 # they are the contract's consumers, not an overlap. Every other file under home-assistant/ (the prototypes included) must
 # neither define nor mention any ecco_intel_* id.
 UI_OWNED = {"home-assistant/packages/ecco_intelligence.yaml", "home-assistant/dashboards/ecco_intelligence.yaml",
-            "home-assistant/tests/test_ecco_intelligence_package.py"}
+            "home-assistant/tests/test_ecco_intelligence_package.py",
+            # WP6 (12 Dec 2026): the intent layer (contract ids HA-120..HA-124) is a deliberate, read-only consumer of four advisory
+            # entities; the design changed (architecture 7.1, 7.3), so this list grows by exactly this one file (checked below)
+            "home-assistant/packages/ecco_intent.yaml"}
 files = [p for p in (ROOT / "home-assistant").rglob("*") if p.is_file() and p.suffix in (".yaml", ".yml", ".json", ".py", ".md", ".js", ".ts")]
 scanned = [p for p in files if p.relative_to(ROOT).as_posix() not in UI_OWNED]
 mentions = []
@@ -148,6 +151,13 @@ check("no ecco_intel entity id or unique_id overlaps any id or unique_id under h
       str({*ac.ENTITY_IDS.values(), *ac.UNIQUE_IDS.values()} & (ha_ids | ha_uids)))
 check("only the ui-owned package, dashboard and package test mention any contract entity id (as a whole word)",
       mentions == [], str(mentions[:5]))
+check("the ui-owned list is exactly the three ui files plus the WP6 intent package (no other file may be added without a deliberate edit here)",
+      len(UI_OWNED) == 4 and "home-assistant/packages/ecco_intent.yaml" in UI_OWNED)
+_intent_text = (ROOT / "home-assistant/packages/ecco_intent.yaml").read_text(encoding="utf-8")
+_intent_uids = {m.group(1) for m in uid_re.finditer(_intent_text)}
+check("the intent package only READS contract ids: it defines six entities, all ecco_intent_*, none of them a contract id, and no other top-level key",
+      len(_intent_uids) == 6 and all(u.startswith("ecco_intent_") for u in _intent_uids) and not (_intent_uids & set(ac.UNIQUE_IDS.values()))
+      and [l for l in _intent_text.splitlines() if l[:1].isalpha()] == ["template:"])
 check("the prototype keeps its own ecco_intelligence_* ids (no ecco_intel_* prefix collision)",
       all(not u.startswith("ecco_intel_") for u in ha_uids) and "ecco_intelligence_status" in ha_uids)
 

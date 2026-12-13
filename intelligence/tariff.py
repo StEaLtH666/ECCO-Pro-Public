@@ -55,7 +55,7 @@ from datetime import datetime, timedelta
 from typing import Mapping
 
 from .explain import finite_number
-from .site_decisions import BLOCK, INFO, WARN, Finding, InputState, finding
+from .site_decisions import BLOCK, INFO, PROPOSED_FRESHNESS_CEILING_S, WARN, Finding, InputState, finding
 from .timeutil import UTC, local_wall
 
 TARIFF_VERSION = "intel-tariff-0.1.0"
@@ -292,6 +292,59 @@ def assess_rates(state: InputState | None, now: datetime, *, kind: str = "import
         return res
     except Exception:  # noqa: BLE001 - a malformed payload is a refused payload, never a crash
         return TariffResult(kind, BLOCK, (), (_f("TARIFF_SHAPE_UNKNOWN", BLOCK, subject),))
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# PR-7: tariff-only coverage freshness (WP6, v1)
+# ---------------------------------------------------------------------------------------------------------------------------------
+# THE PROBLEM (MEASURED by the owner's read-only cadence read of 7 Nov 2026, and by the acceptance run of 9-19 Nov): the tariff
+# integration's day-rates events re-fire every 960 s, but the rate table is a PUBLISHED SCHEDULE: its rows say what the price will be,
+# and they do not change at the re-fire. The I-D6 freshness ceiling for the tariff class is 900 s, so a table aged 900-960 s was "not
+# fresh" and, through the item validity (limit minus age, less the 125 s refresh margin), the charge items were withheld at table ages
+# of 775-900 s: about one cycle in eight, with no wrong number but a gap in the advice.
+#
+# THE RULE. For the two RATE tables only (never the event table, never a dongle or bridged reading), a table counts as fresh for up to
+# PROPOSED_COVERAGE_LIMIT_S, at any age, while ALL of these hold (COVERAGE FRESHNESS). The extended limit applies from age 0, not only
+# once the table is older than 900 s, because the ITEM VALIDITY is the limit minus the age: a limit that only grew after 900 s would
+# leave the items withheld at ages 775-900 s, which is the measured problem:
+#   * its I-D6 limit is resolved and is the 900 s class ceiling itself (a tighter limit the owner chose is respected, and an
+#     UNRESOLVED limit stays unresolved: never fresh);
+#   * it was observed no later than PROPOSED_COVERAGE_LIMIT_S ago (two re-fire periods and a minute: one missed re-fire is
+#     tolerated, a dead integration is not) and not in the future;
+#   * it parses as a verified rate table (shape, unit, offsets, contiguity) with no problem at all;
+#   * its contiguous rows cover [now, now + PROPOSED_COVERAGE_AHEAD_S): the table still prices the whole period an advice item built
+#     on it can stay valid for (the 900 s advice validity), so the rows themselves, not their age, vouch for the period.
+# The effective limit is then PROPOSED_COVERAGE_LIMIT_S, which is what the item validity (limit minus age) uses: an item resting on
+# such a table is no longer shortened to the tariff's own age, only by what is left of that limit. Anything that fails a condition keeps
+# the resolved limit exactly as before. The ceiling for an I-D6 OVERRIDE is untouched (PROPOSED_FRESHNESS_CEILING_S, 900 s).
+PROPOSED_TARIFF_REFIRE_S = 960.0                                   # the day-rates events' re-fire period (MEASURED, 7 Nov 2026)
+PROPOSED_COVERAGE_LIMIT_S = 2 * PROPOSED_TARIFF_REFIRE_S + 60.0    # 1980 s
+PROPOSED_COVERAGE_AHEAD_S = 900.0                                  # the longest an advice item stays valid
+COVERAGE_FRESH_KEYS = ("tariff.import_rates", "tariff.export_rates")
+
+
+def coverage_limit(key: str, value: object, observed_at: datetime | None, now: datetime, base_limit_s: float | None) -> float | None:
+    """The freshness limit to use for a rate table: `base_limit_s` unless coverage freshness (the rule above) extends it to
+    PROPOSED_COVERAGE_LIMIT_S. Never lowers the limit, never creates one (None stays None), never raises."""
+    try:
+        if key not in COVERAGE_FRESH_KEYS or not isinstance(base_limit_s, (int, float)) or isinstance(base_limit_s, bool):
+            return base_limit_s
+        base = float(base_limit_s)
+        if not (PROPOSED_FRESHNESS_CEILING_S <= base <= PROPOSED_COVERAGE_LIMIT_S) or not _aware(observed_at) or not _aware(now):
+            return base_limit_s                      # only the class ceiling is extended: a tighter owner limit is respected
+        age = (now - observed_at).total_seconds()
+        if age < 0 or age > PROPOSED_COVERAGE_LIMIT_S:
+            return base_limit_s                      # a future time, or too old even for coverage freshness
+        kind = "import" if key.endswith("import_rates") else "export"
+        slots, bad = parse_rates(value, kind)
+        if bad or not slots:
+            return base_limit_s
+        res = TariffResult(kind, VERIFIED_FROM_INTEGRATION, slots)
+        if not res.covers(now, now + timedelta(seconds=PROPOSED_COVERAGE_AHEAD_S)):
+            return base_limit_s
+        return max(base, PROPOSED_COVERAGE_LIMIT_S)
+    except Exception:  # noqa: BLE001 - a malformed table keeps the resolved limit (the old behaviour)
+        return base_limit_s
 
 
 @dataclass(frozen=True)

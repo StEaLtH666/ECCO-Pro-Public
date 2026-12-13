@@ -53,7 +53,7 @@ from ecco_core.state import spec_for
 from intelligence.advisory_contract import MODE, AdvisoryEnvelope, CycleInputs, OutcomeMetrics, SiteFacts, Versions
 from intelligence.config import SiteConfig
 from intelligence.history import History
-from intelligence.quality import DQ_PROPOSED
+from intelligence.quality import DQ_PROPOSED, ClockTracker
 from intelligence.site_decisions import DONGLE_SIGNALS, DecisionSet, freshness_limits
 
 from . import history_source, sources
@@ -80,6 +80,12 @@ class EngineJob:
     versions: Versions
     config_liveness_at: datetime | None = None   # when the configuration-poll text last changed (None: not seen)
     history_reuse: "HistoryReuse | None" = None   # the coordinator's parsed history (None: parse and build every cycle)
+    clock_offset: "ClockTracker | None" = None     # the coordinator's clock-offset two-read memory (None: every reading stands)
+
+
+def new_clock_offset_tracker() -> ClockTracker:
+    """The two-read memory a coordinator keeps between its cycles: the quality layer's own beyond-bound limit for the offset."""
+    return ClockTracker(float(DQ_PROPOSED.clock_offset_block_s))
 
 
 class HistoryReuse:
@@ -199,7 +205,7 @@ def compute(job: EngineJob, run_cycle: Callable | None = None) -> tuple[Advisory
     t0, cpu0 = time.perf_counter(), time.thread_time()
     n_rows, truncated, history, newest_end, pv_history, parsed, reused = _history_inputs(job)
     src = sources.build_sources(job.now, job.states, job.entity_map, job.liveness_at, newest_end,
-                                config_liveness_at=job.config_liveness_at)
+                                config_liveness_at=job.config_liveness_at, clock_offset=job.clock_offset)
     fn = run_cycle if run_cycle is not None else default_run_cycle()
     env = fn(cycle_inputs(job, src.snapshot, src.site_readings, history, pv_history))
     if not isinstance(env, AdvisoryEnvelope) or env.mode != MODE or env.applies_nothing is not True:
@@ -211,7 +217,7 @@ def compute(job: EngineJob, run_cycle: Callable | None = None) -> tuple[Advisory
             "history_newest_end": None if newest_end is None else newest_end.isoformat(),
             "history_parsed": parsed, "history_reused": reused,
             "skipped_statistic_ids": len(job.plan.skipped), "source_notes": notes,
-            "source_notes_withheld": notes_withheld,
+            "source_notes_withheld": notes_withheld, "clock_offset": src.clock_offset,
             "site_readings": sorted(r.key for r in src.site_readings),
             "signals": signals, "signals_withheld": signals_withheld,
             "engine_s": round(max(time.perf_counter() - t0, 0.0), 6), "cpu_s": round(max(time.thread_time() - cpu0, 0.0), 6)}

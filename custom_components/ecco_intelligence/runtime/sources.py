@@ -716,6 +716,7 @@ class SourceResult:
     snapshot: Snapshot
     site_readings: tuple[SiteReading, ...]
     notes: tuple[tuple[str, str], ...]            # (signal or reading key, code): diagnostics only, never published
+    clock_offset: str | None = None               # the two-read verdict word for the clock offset (quality.CLOCK_OFFSET_VERDICTS), or None
 
 
 # A42 (RT4-1 (b)): the closed vocabulary of the notes' codes. A note is (a contract key: one of SIGNAL_KEYS or
@@ -973,8 +974,12 @@ def _config_liveness(now: datetime, states: Mapping[str, Mapping], emap: EntityM
                                            config_liveness_at, _src(spec["entity"]))
 
 
+CLOCK_OFFSET_KEY = "inverter.clock_offset_s"
+
+
 def build_sources(now: datetime, states: Mapping[str, Mapping], emap: EntityMap, liveness_at: datetime | None,
-                  history_end: datetime | None = None, *, config_liveness_at: datetime | None = None) -> SourceResult:
+                  history_end: datetime | None = None, *, config_liveness_at: datetime | None = None,
+                  clock_offset: Any = None) -> SourceResult:
     """The Snapshot (as_of = now) and the SiteReadings for one cycle. Nothing here judges freshness: the bridge and the
     quality layer do, from the observation times set here.
 
@@ -982,8 +987,14 @@ def build_sources(now: datetime, states: Mapping[str, Mapping], emap: EntityMap,
     texts last changed, from the coordinator's two liveness memories. The configuration-poll liveness reading
     (site_decisions.CONFIG_LIVENESS_KEY) is published only from `config_liveness_at`, and only while the mapped
     configuration-online entity is exactly 'on'; every configuration-poll reading is observed at the older of the two
-    times, and is withheld without either (INTELLIGENCE_FOUNDATION_CONTRACT.md section 13.3)."""
+    times, and is withheld without either (INTELLIGENCE_FOUNDATION_CONTRACT.md section 13.3).
+
+    `clock_offset` (keyword only) is the coordinator's two-read memory (an intelligence.quality.ClockTracker or None): a first beyond-bound read of
+    the inverter clock difference is replaced by the last in-bound reading (held for at most quality.CLOCK_HOLD_MAX_S) until a second
+    read confirms it; without it every reading stands as read (the diagnostics job passes none). The verdict word is returned in
+    SourceResult.clock_offset."""
     notes: list[tuple[str, str]] = []
+    offset_verdict: str | None = None
     obs: list[Observation] = []
     readings: list[SiteReading] = []
     live_ok = _aware(liveness_at) and (now - liveness_at).total_seconds() >= 0
@@ -1023,6 +1034,11 @@ def build_sources(now: datetime, states: Mapping[str, Mapping], emap: EntityMap,
         if value is None or at is None:
             notes.append((key, note if value is None else no_time))
             continue
+        if key == CLOCK_OFFSET_KEY and clock_offset is not None:
+            c = clock_offset.step(value, at, now)
+            offset_verdict = c.verdict
+            if c.held:
+                value, at = c.use.value, c.use.at     # the last in-bound reading, with its own time, until a second read confirms
         if key == TOU_SLOT_TABLE_KEY and note != "OK":
             notes.append((key, note))                 # published with its unknown fields null
         if key == "battery.soc_raw_pct":
@@ -1082,4 +1098,4 @@ def build_sources(now: datetime, states: Mapping[str, Mapping], emap: EntityMap,
         times = [observed_time(states.get(eid)) for eid in srcs.values()]
         known = [t for t in times if t is not None]
         obs += forecast_observations(day, raw_vals, max(known) if known else None)
-    return SourceResult(Snapshot.of(now, obs), tuple(readings), tuple(notes))
+    return SourceResult(Snapshot.of(now, obs), tuple(readings), tuple(notes), offset_verdict)

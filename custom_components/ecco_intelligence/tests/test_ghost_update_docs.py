@@ -133,6 +133,13 @@ GHOST_KIT_SUMS = {"nosha": "ec9f31955ef635e8bf3f02c690f26b86cfecb5982f5b49779608
 # the only other kit this tree may build. A kit change is a deliberate edit of these two pins and of the documents' pins.
 STACKED_KIT_SUMS = {"nosha": "c0a22729441156ead482d5d03ac566146f281309d27297c10e65bbc598fba64b",
                     "fixed": "4e3cb4bb6a4dc152eb56861734dbe64a0934732fcb30ae3be1dcef44dcb98208"}
+# The kit of the integrated release's Intelligence (WP6 round 3: the scoring block of the diagnostics download, PR-7, the clock-offset
+# two-read): the stacked kit plus V1_ADDED_FILES, and changed sources. The two documents describe the Ghost update as installed, so
+# when the tree builds THIS kit the documents are checked against the kit without the added files (the facts of the kit they describe);
+# the pin below keeps every later change of the kit a deliberate edit, as for the other two.
+V1_KIT_SUMS = {"nosha": "d109e26cbe7654ba267ebc2b177b05fe98146c3b13629b5f522bb90a117977a2",
+               "fixed": "c89c66beccda22962a83796f26a69948bf06dee7bf2c623bb12d7a8db1d68599"}
+V1_ADDED_FILES = ("_vendor/intelligence/solar_input.py", "_vendor/intelligence/advice_vs_ran.py", "runtime/scoring_link.py")
 OPEN_AT_WRITING = ("P1", "P4", "P5", "P7", "P9")
 CLOSED_AT_WRITING = ("P2", "P3", "P6", "P8")
 OPEN_LIST_TEXT = "P1, P4, P5, P7 and P9"
@@ -1004,7 +1011,30 @@ def kit_facts(base: Path) -> dict:
             out["root_py"] = {p[len(PKG) + 1:-3] for p in out["pkg"] if "/" not in p[len(PKG) + 1:] and p.endswith(".py")}
     out["dir"] = base / "kit_fixed"
     out["tree"] = tree
+    if tree == V1_KIT_SUMS:       # the documents describe the kit WITHOUT the v1 additions (the Ghost update as installed): their facts
+        out = doc_view_without_additions(out)
     out.update(GHOST_KIT_SUMS)
+    return out
+
+
+def doc_view_without_additions(out: dict) -> dict:
+    """The kit facts the documents describe when the tree builds the v1 kit: the file set, the package file list and the build line's counts
+    with V1_ADDED_FILES taken away (the build line's SHA256SUMS segment is dropped: it is the v1 kit's, not the documents' kit's)."""
+    added = {PKG + "/" + rel for rel in V1_ADDED_FILES}
+    check("every file the v1 kit adds to the documented kit is in the kit this tree builds", added <= out["all"],
+          str(sorted(added - out["all"])))
+    m = re.search(r"with (\d+) vendored modules and (\d+) integration files; (\d+) files", out["line"])
+    n_vendor = sum(1 for rel in V1_ADDED_FILES if rel.startswith("_vendor/"))
+    n_integration = len(V1_ADDED_FILES) - n_vendor
+    check("the v1 additions are exactly the difference in the build line's counts (vendored modules, integration files, files)",
+          m is not None and int(m.group(1)) >= n_vendor and int(m.group(2)) >= n_integration and int(m.group(3)) >= len(V1_ADDED_FILES))
+    if m is None:
+        return out
+    out = dict(out)
+    out["all"] = out["all"] - added
+    out["pkg"] = [p for p in out["pkg"] if p not in added]
+    out["line"] = (out["line"][:m.start()] + f"with {int(m.group(1)) - n_vendor} vendored modules and "
+                   f"{int(m.group(2)) - n_integration} integration files; {int(m.group(3)) - len(V1_ADDED_FILES)} files")
     return out
 
 
@@ -1372,13 +1402,14 @@ base = H.mktemp(PREFIX)
 try:
     print("== the kit, built by the repository's own tool into temporary directories")
     F = {"kit": kit_facts(base), "facts": real_facts(), "ghost_feed_src": S0["ghost_feed"]}
-    check("the kit this tree builds is one of the two pinned kits: the Ghost-as-installed kit, or the power-balance update stacked on it "
-          "(both reference builds, no commit and the fixed reference)",
-          F["kit"]["tree"] in (GHOST_KIT_SUMS, STACKED_KIT_SUMS),
+    check("the kit this tree builds is one of the three pinned kits: the Ghost-as-installed kit, the power-balance update stacked on it, "
+          "or the integrated release's v1 kit (all reference builds, no commit and the fixed reference)",
+          F["kit"]["tree"] in (GHOST_KIT_SUMS, STACKED_KIT_SUMS, V1_KIT_SUMS),
           f"{F['kit']['tree']['nosha'][:8]} / {F['kit']['tree']['fixed'][:8]}")
-    check("the two pinned kits are different, and each pin is a sha256 and differs between the build without and with the fixed commit",
-          GHOST_KIT_SUMS != STACKED_KIT_SUMS and all(re.fullmatch(r"[0-9a-f]{64}", v) for p in (GHOST_KIT_SUMS, STACKED_KIT_SUMS) for v in p.values())
-          and all(p["nosha"] != p["fixed"] for p in (GHOST_KIT_SUMS, STACKED_KIT_SUMS)))
+    check("the three pinned kits are different, and each pin is a sha256 and differs between the build without and with the fixed commit",
+          len({tuple(p.values()) for p in (GHOST_KIT_SUMS, STACKED_KIT_SUMS, V1_KIT_SUMS)}) == 3
+          and all(re.fullmatch(r"[0-9a-f]{64}", v) for p in (GHOST_KIT_SUMS, STACKED_KIT_SUMS, V1_KIT_SUMS) for v in p.values())
+          and all(p["nosha"] != p["fixed"] for p in (GHOST_KIT_SUMS, STACKED_KIT_SUMS, V1_KIT_SUMS)))
     print("== the Ghost-as-installed kit, rebuilt from the tree just before the power-balance update, where this checkout holds the history")
     ghost_built = ghost_kit_from_history(base)
     if ghost_built is None:
