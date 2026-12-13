@@ -828,8 +828,10 @@ def section_firmware() -> None:
     check("RAW_CACHE_EXT (fbc_raw_*) is named by no Home Assistant / frontend / deployment / other firmware file (firmware and the capture header only)", not leak, str(leak))
     # FB-C3: the HA shadow UX suite (home-assistant/tests/test_ecco_shadow_check_ux.py) also names the B10 entity id - it feeds B10 values to
     # the canonical status template for the shadow_episode precedence / differential-oracle checks. Still an exact file list.
-    check("the B10 entity id is named only by the HA status package, the dashboard and the HA package suites (exact files)",
-          sorted(b10_holders) == ["home-assistant/dashboards/ecco_pro.yaml", "home-assistant/packages/ecco_fallback_status.yaml",
+    # R1 integration (WP7 CCR-3): the generated Geek dashboard reuses the legacy Overview's cards byte for byte, so it names the B10 id exactly where ecco_pro.yaml does; the
+    # generated Production dashboard names it nowhere (so it is NOT listed). Still an exact file list.
+    check("the B10 entity id is named only by the HA status package, the dashboard (and its generated Geek copy) and the HA package suites (exact files)",
+          sorted(b10_holders) == ["home-assistant/dashboards/ecco_geek.yaml", "home-assistant/dashboards/ecco_pro.yaml", "home-assistant/packages/ecco_fallback_status.yaml",
                                   "home-assistant/tests/test_ecco_fallback_packages.py", "home-assistant/tests/test_ecco_shadow_check_ux.py"],
           str(b10_holders))
     _acs0_b10 = {f: (ROOT / f).read_text(encoding="utf-8") for f in sorted(ACS0_B10_FILES)}

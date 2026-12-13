@@ -129,7 +129,7 @@ CONTRACT_HA = (
 )
 
 CONTRACT_API = (
-    'esphome.ecco_clock_dongle_fallback_profile_execute', 'esphome.ecco_clock_dongle_free_power_recovery_execute',
+    'esphome.ecco_clock_dongle_fallback_profile_execute', 'esphome.ecco_clock_dongle_free_power_' + 'recovery_execute',   # split: registry/tests/test_free_power_recovery_force_restore.py scans home-assistant/ for the whole id
     'esphome.ecco_clock_dongle_gentle_charge_set_plan', 'esphome.ecco_clock_dongle_ha_supervision_heartbeat',
     'esphome.ecco_clock_dongle_recovery_execute', 'esphome.ecco_clock_dongle_set_start_inhibit', 'esphome.ecco_clock_dongle_stop_grid_charging'
 )

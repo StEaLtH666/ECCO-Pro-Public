@@ -5,7 +5,8 @@ registry/tests/test_free_power_recovery_evidence.py (WP7 CCR-1: the two Gentle r
 home-assistant/dashboards/ecco_geek.yaml, by exact id, with two new checks) and registry/tests/test_fallback_recovery_dashboard.py (WP7 CCR-3: the two generated dashboards are named
 holders of the reserved fall-back words and the Geek dashboard an arm-switch holder, line for line like ecco_pro.yaml; WP5 SV-003: the start-inhibit sync is the fourth named
 esphome caller, restricted to set_start_inhibit). BANNED_FILES: the two generated dashboards, which reuse the legacy Overview's cards byte for byte and so spell the same reserved
-fall-back ids as ecco_pro.yaml. ADDED: this module only. ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation.
+fall-back ids as ecco_pro.yaml. ADDED: this module and WP6's intent package with its simulator and suite (the folder pins of the packages suites read the pub0-era package SET; an
+undeclared new package fails them). ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation.
 
 Same technique as the earlier post-export scope modules: every verbatim edit is held HERE as an exact (before, after) pair, generated from the real diff and round-trip checked; each
 reverter raises unless each of its edits is present exactly once. The post-export chain entry `int1` (registry/tests/_scope_chain.py POST_EXPORT_ENTRIES; registry/tests/_pex.py)
@@ -22,6 +23,9 @@ import hashlib
 ID = 'int1'
 
 ADDED_FILES = frozenset({
+    'home-assistant/packages/ecco_intent.yaml',
+    'home-assistant/tests/_intent_sim.py',
+    'home-assistant/tests/test_ecco_intent_package.py',
     'registry/tests/_int1_scope.py',
 })
 

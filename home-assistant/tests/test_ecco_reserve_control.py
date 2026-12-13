@@ -1188,7 +1188,7 @@ check("a harmless rewrite (a comment) survives the battery, and a rewrite of a r
 print("[7] callers: nothing calls the script except the ONE allowed file (the Energy Actions card's reserve panel, added to the allow-list deliberately)")
 # ===========================================================================================================================
 # The script is pinned, by test_ecco_reserve_default.py, as one of the two named WRITERS of the reserve helper. That does not limit who CALLS the script. This section does: no file under home-assistant/ (packages,
-# dashboards, prototypes and the tests, except the three that name the script as their subject) and no file under frontend/*/src may call it, in any spelling, unless the file is on ALLOWED_CALLERS. That list was EMPTY
+# dashboards, prototypes and the tests, except the six on TEST_NAMERS that name the script as their subject or as contract data) and no file under frontend/*/src may call it, in any spelling, unless the file is on ALLOWED_CALLERS. That list was EMPTY
 # while there was no caller. The reserve panel PR (the Energy Actions card's editable reserve) adds EXACTLY ONE file to it, deliberately and loudly: src/plan/reserveActions.ts, the only file of the card that names the script, with a
 # `confirm_from` text saying how the confirm field is obtained from a person (a second, separate Confirm press after the lowering text), and a caller may never pass a literal confirm true, allowed or not. Any second
 # file, or any other path, fails this suite. This is a tripwire over text and parsed YAML / JSON, not a proof: a card that takes the script id from its own runtime configuration is out of its reach (each card's own suite pins the
@@ -1197,7 +1197,13 @@ import functools  # noqa: E402
 
 SET_ID = "ecco_reserve" + "_set"
 DEFINING_REL = PKG_REL
-TEST_NAMERS = frozenset({"home-assistant/tests/_reserve_control_sim.py", "home-assistant/tests/test_ecco_reserve_control.py", "home-assistant/tests/test_ecco_reserve_default.py"})
+TEST_NAMERS = frozenset({"home-assistant/tests/_reserve_control_sim.py", "home-assistant/tests/test_ecco_reserve_control.py", "home-assistant/tests/test_ecco_reserve_default.py",
+                         # R1 integration (the v1 release candidate): three more files that NAME the script id as DATA, never as a call. The contract-id list of the
+                         # Home Assistant conformance suite (WP2, T-010), the Production and Geek dashboard conformance suite (WP7, T-023: it lists the id among the
+                         # ids a bare dashboard button must not use) and that suite's contract-id fixture. Exact paths, no pattern; every package, dashboard and card
+                         # source is still scanned, and the one allowed caller remains the panel's reserveActions.ts.
+                         "home-assistant/tests/test_ecco_wp2_contract.py", "home-assistant/tests/test_ecco_product_dashboards.py",
+                         "home-assistant/tests/fixtures/ecco_wp7_contract_ids.json"})
 PANEL_REL = "frontend/ecco-energy-actions-card/src/plan/reserveActions.ts"
 # path -> {"confirm_from": "how a person gives the confirmation"}. Exactly the panel card's one caller file (the panel PR's deliberate widening of this pin).
 ALLOWED_CALLERS: dict = {PANEL_REL: {"confirm_from": "the owner presses a second, separate Confirm button after the card has shown the lowering text; the first press of a lowering builds no call"}}

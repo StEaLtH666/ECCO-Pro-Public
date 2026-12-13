@@ -1965,7 +1965,7 @@ INT1 = Entry(
         _int1.FSS_REL: "6d3ff19ba0e17282f6dd3a3e0dd69f282f0d3761b780df6c00da69d859faa063",
     },
     # _pex.fingerprint(INT1): hashes its parent sdp1's fingerprint and every declaration above
-    fingerprint="fdf643de51f735ccbb4d118a1c7d9b48670d691cdf5bafda5ece4ef14411fbbc",
+    fingerprint="7f2313a0ebc9cdceb809346df119ef0b9641cf393ee303fa80302f727b06c5b1",
     note="the integration entry of part A: the deployment manifest stanzas of the Intent package, the status strip, Power Flow chart and Recovery panel cards and the Production and Geek dashboards, "
          "and the two generated dashboards declared as holders of the reserved fall-back words; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
 )
