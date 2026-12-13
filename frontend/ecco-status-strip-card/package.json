@@ -1,0 +1,17 @@
+{
+  "name": "ecco-status-strip-card",
+  "version": "0.1.0",
+  "description": "A dependency-free Home Assistant Lovelace card: one plain-language ECCO state, tonight's plan, the recovery banner and the F4 stop button. Its only control is F4, which can only stop grid charging.",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "custom-card",
+    "ecco"
+  ],
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
+  }
+}

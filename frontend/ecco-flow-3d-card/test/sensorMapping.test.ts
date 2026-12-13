@@ -29,6 +29,8 @@ function walk(dir: string, out: string[] = []): string[] {
 }
 
 const DASHBOARD = join(repo, "home-assistant", "dashboards", "ecco_pro.yaml");
+// WP7: the generated Production dashboard carries the very same card block (copied byte for byte from the Overview above), so the corpus leaves out TWO copies
+const PRODUCTION_DASHBOARD = join(repo, "home-assistant", "dashboards", "ecco_production.yaml");
 
 /**
  * The text without each block-style YAML list item whose first line is
@@ -70,7 +72,8 @@ test("every entity id in the ECCO example exists elsewhere in the repository", (
       return stripped.text;
     })
     .join("\n");
-  assert.deepEqual(removed, { [DASHBOARD]: 1 }, "exactly the production dashboard's one copy of the card's configuration is left out");
+  assert.deepEqual(removed, { [DASHBOARD]: 1, [PRODUCTION_DASHBOARD]: 1 }, "exactly the two dashboards' one copy each of the card's configuration is left out");
+  assert.equal(withoutCardBlocks(readFileSync(PRODUCTION_DASHBOARD, "utf-8")).text.includes("custom:ecco-flow-3d-card"), false, "the Production dashboard's copy is left out whole");
   const dashboardText = readFileSync(DASHBOARD, "utf-8");
   assert.equal([...dashboardText.matchAll(/type:\s*["']?custom:ecco-flow-3d-card["']?/g)].length, 1, "the dashboard names the card exactly once, in any quoting");
   const strippedDashboard = withoutCardBlocks(dashboardText).text;
