@@ -732,6 +732,10 @@ EXPECTED_FAMILY = {
     "RECOVERY OBLIGATION RESOLVED - durable clear pending (will retry automatically)": "ENDING", "ACTIVATION WRITE FAILED - restoring saved snapshot": "ENDING",
     "ACTIVATION VERIFY FAILED - restoring saved snapshot": "ENDING", "FORCE RESTORE ORIGINAL SUCCESS - hardware restored and verified; durable recovery-marker clear pending, will retry": "ENDING",
     "ACCEPT CURRENT STATE SUCCESS - accepted; durable recovery-marker clear pending, will retry": "ENDING",
+    # R1 (integration part B): a restore the safe-release gate holds keeps the lease and is asked again (ENDING); a lease the recovery manager ends in place is closed (DONE)
+    "END HELD by the safe-release gate - not enough import headroom for this raise; the lease is held and the restore is asked again every 15 s": "ENDING",
+    "RESTORE HELD by the safe-release gate - the inverter bus is busy; the lease is held and the restore is asked again": "ENDING",
+    "ENDED IN PLACE by the recovery manager - the Free Power lease is closed and nothing was raised; the inverter values are kept until the saved profile is restored": "DONE",
     "RESTORED OK - original inverter settings verified, but ECCO could not durably record it; snapshot RETAINED": "ENDING",
     "STARTING - taking fresh inverter snapshot": "STARTING", "Snapshot durably committed - writing export power ceiling": "STARTING", "SNAPSHOT DURABLY COMMITTED - 4000W at 52.0V -> 77A grid charge target": "STARTING",
     "Inactive": "DONE", "RESTORED OK - original inverter settings verified": "DONE", "RECOVERY RESOLVED OK - durable recovery marker cleared": "DONE",

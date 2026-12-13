@@ -31,8 +31,9 @@
 # One limit follows from it: the notice comes 5 minutes after the FIRST loss trigger of a run, and if a lease flag stays stuck unavailable or unknown while telemetry reads on, the wait holds
 # to that mark, so a short telemetry dip that spans it (for example off at 295 s and on again at 305 s) creates the notice during the dip and the clear automation dismisses it when telemetry returns.
 # Why 5 minutes: it is longer than the Dump's own fail-closed bound (90 s) and than the longest dip measured on a real Home Assistant core for template and
-# dongle reconnects (about 70 s), so a reconnect, a reload or a dongle reboot never raises it; and it is well inside the 15 minutes after which ESPHome restarts a dongle that has
-# no Home Assistant client (and the dongle's boot ends and restores an open lease), so the owner is told while there is still something to do. A Dump moves at most about
+# dongle reconnects (about 70 s), so a reconnect, a reload or a dongle reboot never raises it; and it is well inside the 15 minutes (900 s) after which the quiescent reboot supervisor of the
+# R1 firmware would restart a dongle that has no Home Assistant client (ESPHome's own 15 minute restart is switched off, and the supervisor never restarts a dongle that has a lease or any
+# other obligation open), so the owner is told while there is still something to do. A Dump moves at most about
 # 8 kW, so 5 minutes is at most about 0.7 kWh of battery.
 #
 # WHAT IT NEVER DOES BY ITSELF. A restart, a reload, an unavailable-to-on transition, an entity that did not exist before, a flag that is unknown, a lease flag that reads off, or a
@@ -41,8 +42,9 @@
 # (C20-L02, MEASURED in a lab run on a real core: a reload does not re-create an automation whose text is unchanged, and its countdown ended in the notice as usual).
 #
 # THE WORDS TO THE OWNER (the manual fallback). In the inverter's vendor app: for a Dump to Grid, set the export policy back to Zero Export (this stops the forced
-# export); for Free Power, put your usual time-of-use table back (this ends the forced charge). A dongle that is alive but has lost Home Assistant restarts itself about 15 minutes after
-# it last had a client and ends the lease when it boots. The notification clears itself when the dongle's telemetry returns.
+# export); for Free Power, put your usual time-of-use table back (this ends the forced charge). With the R1 firmware a dongle that is alive but has lost Home Assistant does NOT restart
+# itself while a lease is open (ESPHome's 15 minute restart is switched off): after 5 minutes without Home Assistant it stops grid charging by itself (the dead-man), and the lease's
+# own guards keep running. The notification clears itself when the dongle's telemetry returns.
 #
 # HARD RULES (each is a static check in home-assistant/tests/test_ecco_dongle_lost_alert.py).
 #   - READ-ONLY. The ONLY service calls are persistent_notification.create and persistent_notification.dismiss. It never presses a button, never writes a number, switch,
@@ -148,7 +150,8 @@ automation:
             watchdog and, for a Dump to Grid, the Stop SOC check every 15 seconds) run on the dongle: if it is dead, cut off or cannot read the inverter, NO FIRMWARE GUARD MAY BE RUNNING.
             For a Dump to Grid the export then continues with no Stop SOC: only the inverter's own shutdown SOC remains. For Free Power the grid charge to 100 percent continues in every slot
             until the lease ends. What you can do: open the inverter's vendor app and set the export policy back to Zero Export (this stops a forced export) or put your usual time-of-use table back
-            (this ends a forced charge). A dongle that is alive but has lost Home Assistant restarts itself about 15 minutes after it last had a client, and its boot ends the lease. This notice is
+            (this ends a forced charge). With the R1 firmware a dongle that is alive but has lost Home Assistant does not restart itself while a lease is open (the old restart after 15 minutes is switched off):
+            after 5 minutes without Home Assistant it stops grid charging by itself, and the lease's own guards keep running. This notice is
             informational: it changed nothing, and it clears itself when the dongle's telemetry returns.
 
   - id: ecco_dongle_lost_alert_clear

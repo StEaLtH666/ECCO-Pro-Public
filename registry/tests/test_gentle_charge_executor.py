@@ -160,9 +160,10 @@ check("the Gentle binary sensors carry only keys ESPHome accepts on a template b
       all("update_interval" not in x for x in FW["binary_sensor"] if str(x.get("name", "")).startswith("Gentle Charge")))
 ss ={x["name"] for x in FW["sensor"] if str(x.get("name", "")).startswith("Gentle Charge")}
 ts = {x["name"] for x in FW["text_sensor"] if str(x.get("name", "")).startswith("Gentle Charge")}
-check("sensors: commanded (V), original (O), pending (P), changes this lease, forced decreases, writes tonight, plan age, import ceiling",
+check("sensors: commanded (V), original (O), pending (P), changes this lease, forced decreases, writes tonight, plan age, import ceiling and (integration part B, WP2 CCR-WP2-1) the latched minimum",
       ss == {"Gentle Charge Commanded Current", "Gentle Charge Original Current", "Gentle Charge Pending Current", "Gentle Charge Changes This Lease",
-             "Gentle Charge Forced Decreases", "Gentle Charge Writes Tonight", "Gentle Charge Plan Age", "Gentle Charge Import Ceiling In Force"})
+             "Gentle Charge Forced Decreases", "Gentle Charge Writes Tonight", "Gentle Charge Plan Age", "Gentle Charge Import Ceiling In Force",
+             "Gentle Charge Latched Minimum"})
 check("text sensors: status, restore due (ends at), the last reason code and (A2) the alert text",
       ts == {"Gentle Charge Status", "Gentle Charge Ends At", "Gentle Charge Last Reason", "Gentle Charge Alert"})
 check("Phase 3a: ONE new text sensor ecco_gentle_stop_state (name ECCO Gentle Stop State, so sensor.ecco_clock_dongle_ecco_gentle_stop_state): NONE / SUSPENDED / AT_MINIMUM_NOT_SUSPENDED / RESUMING",

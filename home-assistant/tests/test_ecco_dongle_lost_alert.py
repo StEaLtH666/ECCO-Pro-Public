@@ -1160,11 +1160,15 @@ check(f"every id the package defines ({sum(len(x) for x in _mine)}: entities, un
 
 _stale = re.search(r'ecco_dump_soc_stale_ms: "(\d+)"', FW_TEXT)
 _reboot = re.search(r'ecco_' r'failback_shadow_assumed_reboot_timeout_ms: "(\d+)"', FW_TEXT)
-check("the 5 minutes sit between the firmware's two bounds, both pinned: a Dump lease ends (fail closed) when its SOC telemetry is older than 90 s, and ESPHome restarts a dongle with no Home Assistant "
-      "client after its default 15 minutes (the firmware relies on that default and models it as 900000 ms)",
-      _stale is not None and _reboot is not None and int(_stale.group(1)) == 90000 and int(_reboot.group(1)) == 900000
-      and int(_stale.group(1)) < 5 * 60 * 1000 < int(_reboot.group(1)) and "relies on ESPHome's default reboot_timeout (15 min with no API client)" in FW_TEXT
-      and "(fail closed)" in FW_TEXT and 'timeout: "00:05:00"' in PKG_TEXT)
+# r1fw1 (integration part B): the R1 reboot policy replaced ESPHome's default 15 minute restart: api and wifi reboot_timeout are 0s and the quiescent reboot supervisor of the 1 s R1 tick restarts a
+# dongle with no Home Assistant client only after 900 s (kRebootLossMs) and only when nothing is owed. The two bounds (90 s and 900 s) and the 5 minutes between them are unchanged.
+_R1_HDR = (ROOT / "firmware" / "include" / "ecco_r1_runtime.h").read_text(encoding="utf-8")
+_kr = re.search(r"constexpr uint32_t kRebootLossMs = (\d+);", _R1_HDR)
+check("the 5 minutes sit between the firmware's two bounds, both pinned: a Dump lease ends (fail closed) when its SOC telemetry is older than 90 s, and the R1 reboot supervisor restarts a dongle with no "
+      "Home Assistant client only after 900 s and only when nothing is owed (ESPHome's own 15 minute timer is off; the firmware models the assumed timeout as 900000 ms)",
+      _stale is not None and _reboot is not None and _kr is not None and int(_stale.group(1)) == 90000 and int(_reboot.group(1)) == 900000 and int(_kr.group(1)) == 900000
+      and int(_stale.group(1)) < 5 * 60 * 1000 < int(_reboot.group(1)) and "Reboot policy (R1, contract 4.5): this api: block no longer relies on" in FW_TEXT
+      and FW_TEXT.count("reboot_timeout: 0s") >= 2 and "(fail closed)" in FW_TEXT and 'timeout: "00:05:00"' in PKG_TEXT)
 site = render.parse_site({"schema": "ecco-site/1", "device_slug": "site_dongle"})
 slug_spots = [m.start() for m in re.finditer(DONGLE, PKG_TEXT)]
 try:
