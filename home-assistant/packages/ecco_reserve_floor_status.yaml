@@ -73,6 +73,11 @@
 # never claims DRIFT; BELOW and ABOVE are the mismatch states (attribute mismatch is true for both). A real DRIFT needs a durable record of the
 # last value ECCO wrote, which is a later build (the assisted floor writer).
 #
+# BELOW IS INFORMATION, NOT A FAULT (owner decision of 12 Dec 2026, final TOU decision; work package WP5, contract HA-110). A target of 0 percent on a non-charging slot is the owner's own,
+# legitimate configuration (all six slot targets are freely configurable from 0 to 100 percent; 5 percent is only a DEFAULT, never an enforced minimum), and ECCO never writes a slot
+# target from the reserve. So BELOW, and the binary sensor that follows it, tell the owner what the registers read: they are not a problem class, and the binary sensor carries no device
+# class (it used to be `problem`). Nothing in this package asks the owner to change a slot, writes a slot, or treats a mismatch as a defect; mirroring the reserve into slots 2 to 6 is
+# the owner's own TOU edit followed by Review and Save, never an ECCO action (contract OP-18).
 # THE BINARY SENSOR. "ECCO Reserve Floor Registers Below Reserve" is on only for BELOW (the registers read lower than the reserve) and UNREADABLE (they
 # cannot be read, so nothing can be said). It is off for MATCH, ABOVE and PENDING: off means "no warning now" and nothing more, not that the
 # battery stops at the floor: no check of the battery's behaviour exists (NOT BUILT above). The friendly name stops at "Reserve" because Home
@@ -294,8 +299,7 @@ template:
   - binary_sensor:
       - name: ECCO Reserve Floor Registers Below Reserve
         unique_id: ecco_reserve_floor_registers_below_reserve
-        icon: mdi:battery-alert-variant-outline
-        device_class: problem
+        icon: mdi:battery-outline
         # On only for BELOW and UNREADABLE (an allow-list); off for MATCH, ABOVE and PENDING (no warning now, which is not proof of anything: NOT BUILT, the behavioural check);
         # unavailable while the status sensor cannot be read.
         availability: >-

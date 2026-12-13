@@ -8,6 +8,8 @@ import { buildPlanSnapshotWithHelpers } from "./helpers.ts";
 import type { PlanSnapshotWithHelpers } from "./helpers.ts";
 import { compactSummaries, presentPlan } from "./present.ts";
 import type { Chip, CompactVM, FigureVM, HeldRowVM, OverrideBlockVM, OverrideRowVM, PlanVM, SettingRowVM, SlotVM } from "./present.ts";
+import { reserveStyles } from "./reservePanel.ts";
+import type { ReserveRenderer } from "./reservePanel.ts";
 import type { EccoEnergyActionsCardConfig } from "../config";
 
 function chip(c: Chip): TemplateResult {
@@ -203,10 +205,16 @@ function planBody(vm: PlanVM, controls: TemplateResult | typeof nothing, guarded
 }
 
 /** The whole section for a plan view model; `controls` is only passed when the plan helpers are configured and the card supplied them. */
-export function renderPlanVM(vm: PlanVM, controls: TemplateResult | typeof nothing = nothing): TemplateResult {
+export function renderPlanVM(vm: PlanVM, controls: TemplateResult | typeof nothing = nothing, panel: TemplateResult | typeof nothing = nothing): TemplateResult {
   if (controls !== nothing) {
     return html`
-    <section class="plan-section plan-compact" aria-label="Plan, with guarded controls">${planBodyCompact(vm, controls, compactSummaries(vm))}</section>
+    <section class="plan-section plan-compact" aria-label="Plan, with guarded controls">${planBodyCompact(vm, controls, compactSummaries(vm))}${panel}</section>
+  `;
+  }
+  // The reserve panel (opt-in, reservePanel.ts) is a guarded control of its own: with it the section is no longer read only. Without it the markup is what it was.
+  if (panel !== nothing) {
+    return html`
+    <section class="plan-section" aria-label="Plan, with guarded controls">${planBody(vm, nothing, true)}${panel}</section>
   `;
   }
   return html`
@@ -218,14 +226,18 @@ export function renderPlanVM(vm: PlanVM, controls: TemplateResult | typeof nothi
  * The card's entry point. Returns `nothing` unless the config flag is exactly `true`; in that case it does not touch hass at all,
  * so a card with the flag off reads no extra entity and renders exactly as before.
  */
-export function renderPlanSection(config: EccoEnergyActionsCardConfig | undefined, states: StatesLike | undefined, nowMs?: number, controls?: ControlsRenderer): TemplateResult | typeof nothing {
+export function renderPlanSection(config: EccoEnergyActionsCardConfig | undefined, states: StatesLike | undefined, nowMs?: number, controls?: ControlsRenderer, reserve?: ReserveRenderer): TemplateResult | typeof nothing {
   if (!config || config.show_plan !== true) return nothing;
   // The clock is read only here, in the entry point, to judge stored override expiries; the card passes nothing, tests pass a moment.
   const at = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
   const snap = buildPlanSnapshotWithHelpers(config, states ?? {}, Math.floor(at / 60000));
   const vm = presentPlan(snap);
   const guardedStart = config.dump_to_grid?.guarded_start;
-  return renderPlanVM(vm, controls ? controls({ snap, states: states ?? {}, nowMs: at, guardedStart: typeof guardedStart === "string" ? guardedStart : null }) : nothing);
+  return renderPlanVM(
+    vm,
+    controls ? controls({ snap, states: states ?? {}, nowMs: at, guardedStart: typeof guardedStart === "string" ? guardedStart : null }) : nothing,
+    reserve ? reserve({ config, states: states ?? {}, nowMs: at }) : nothing,
+  );
 }
 
 export const planStyles = css`
@@ -514,4 +526,5 @@ export const planStyles = css`
     color: var(--eaa-fault);
     overflow-wrap: anywhere;
   }
+  ${reserveStyles}
 `;

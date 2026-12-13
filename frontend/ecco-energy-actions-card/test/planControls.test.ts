@@ -231,7 +231,8 @@ test("static: only controls.ts has click handlers; they call the callback with a
   for (const bad of [/callService/, /\bhass\b/, /\bDate\b/, /localStorage/, /sessionStorage/, /\bfetch\s*\(/, /\bdocument\s*[.[]/, /\bwindow\s*[.[]/, /innerHTML/, /unsafeHTML/, /\bsetInterval\b/, /\bsetTimeout\b/, /\bMath\.random\b/, /\basync\b|\bawait\b|\bPromise\b/]) assert.ok(!bad.test(ctl), "controls.ts must not contain " + bad);
   assert.ok(!/"(?:button|switch|number|select|script|input_[a-z]+|esphome)\./.test(code("plan/controls.ts")), "controls.ts names no entity or service");
   // The Gentle charging block (its own tests: planGentle.test.ts) is the one other file with handlers, and it is a different kind: four settings helper writes.
-  assert.deepEqual(readdirSync(join(root, "src", "plan")).filter((f) => /@click|@change/.test(noStrings("plan/" + f))).sort(), ["controls.ts", "gentleControls.ts"], "only the two view files bind events");
+  // The reserve panel (rpn1; its own tests: reservePanel.test.ts) is the third view file with handlers: a different kind again (one number input, one confirm, one call to the reserve set script).
+  assert.deepEqual(readdirSync(join(root, "src", "plan")).filter((f) => /@click|@change/.test(noStrings("plan/" + f))).sort(), ["controls.ts", "gentleControls.ts", "reservePanel.ts"], "only the three view files bind events");
   for (const f of ["plan/view.ts", "plan/present.ts", "plan/adapter.ts", "plan/helpers.ts", "plan/controlsModel.ts", "plan/planActions.ts", "plan/clock.ts", "plan/gentleAuto.ts"]) {
     for (const bad of [/@click/, /@change/, /@input/, /<button/, /<input/, /callService/, /innerHTML/, /unsafeHTML/, /\bsetInterval\b/, /\bsetTimeout\b/]) assert.ok(!bad.test(noStrings(f)), f + " must not contain " + bad);
   }

@@ -189,17 +189,24 @@ OTHER_TEXT = {n: p.read_text(encoding="utf-8") for n, p in OTHER_PKGS.items()}
 # added, each for the LEASES consumer ONLY. The schedules and the slot-edit consumers keep exactly their current readers (the start gate alone reads the schedules consumer, nobody reads the
 # slot-edit consumer), and the per-clock sensors, the overall sensor and the internal helpers stay unread by anyone. Both copies of the list change together, and the mutants below prove the new
 # entries are pinned: a further reader, a wider entry or a dropped entry fails.
+# DELIBERATE WIDENING (WP5 of the v1 release candidate, 13 Dec 2026, an engineering decision inside the approved architecture 7.1 and contract HA-112): the nightly Gentle scheduler
+# (ecco_gentle_nightly.yaml) is added for the SCHEDULES consumer ONLY. A Home Assistant schedule that presses the guarded dongle START must not fire on an untrusted clock, so the scheduler
+# reads binary_sensor.ecco_time_trusted_for_ha_schedules (on only; unknown and unavailable block) as one of its preconditions, exactly as the start gate does. It reads no other consumer, no
+# per-clock sensor, not the overall sensor and no internal helper. Both copies of the list change together, and the mutants below prove the entry is pinned: a wider entry, a further
+# consumer read by the scheduler and a dropped entry fail.
 READERS = {
     "ecco_start_gate.yaml": frozenset({K["LEASES"], K["SCHED"]}),
     "ecco_lease_guard_free_power_time.yaml": frozenset({K["LEASES"]}),
     "ecco_export_coordinator.yaml": frozenset({K["LEASES"]}),
     "ecco_control_state.yaml": frozenset({K["LEASES"]}),
+    "ecco_gentle_nightly.yaml": frozenset({K["SCHED"]}),
 }
 PINNED_READERS = {
     "ecco_start_gate.yaml": ("binary_sensor.ecco_time_trusted_for_ha_schedules", "binary_sensor.ecco_time_trusted_for_leases"),
     "ecco_lease_guard_free_power_time.yaml": ("binary_sensor.ecco_time_trusted_for_leases",),
     "ecco_export_coordinator.yaml": ("binary_sensor.ecco_time_trusted_for_leases",),
     "ecco_control_state.yaml": ("binary_sensor.ecco_time_trusted_for_leases",),
+    "ecco_gentle_nightly.yaml": ("binary_sensor.ecco_time_trusted_for_ha_schedules",),
 }
 MENTION_RE = re.compile(r"(?<![A-Za-z0-9_.])((?:binary_)?sensor\.ecco_time_trust[a-z0-9_]*)")
 
@@ -341,7 +348,7 @@ check("its eleven entity ids and unique ids are defined nowhere else in the repo
       own_ids == OWN and not (own_ids & repo_other))
 _rp = readers_problems(OTHER_TEXT, READERS) + readers_pin_problems(READERS)
 check("only the packages of the READERS allow-list mention this package (the start gate and the Free Power time guard of sgt1, the export coordinator and the control state read model for the leases "
-      "consumer only, each only the consumer ids it is listed with: never a per-clock sensor, the overall sensor, an internal helper or the slot-edit consumer); every other package of the repository "
+      "consumer only, the nightly Gentle scheduler for the schedules consumer only, each only the consumer ids it is listed with: never a per-clock sensor, the overall sensor, an internal helper or the slot-edit consumer); every other package of the repository "
       "fails the check, and the allow-list is the pinned one", _rp == [], str(_rp[:3]))
 seen_u: dict = {}
 dup: list = []
@@ -2147,7 +2154,9 @@ check(f"{total} mutants (every threshold on both sides, every unreadable-input b
 # with, a widened or emptied allow-list, a missing allow-list entry all fail it.
 _gate_like = "# reads binary_sensor.ecco_time_trusted_for_leases and binary_sensor.ecco_time_trusted_for_ha_schedules (ecco_time_trust.yaml)\n"
 _guard_like = "# reads binary_sensor.ecco_time_trusted_for_leases (ecco_time_trust.yaml)\n"
-_readers_world = {**OTHER_TEXT, "ecco_start_gate.yaml": _gate_like, "ecco_lease_guard_free_power_time.yaml": _guard_like, "ecco_export_coordinator.yaml": _guard_like, "ecco_control_state.yaml": _guard_like}
+_sched_like = "# reads binary_sensor.ecco_time_trusted_for_ha_schedules (ecco_time_trust.yaml)\n"
+_readers_world = {**OTHER_TEXT, "ecco_start_gate.yaml": _gate_like, "ecco_lease_guard_free_power_time.yaml": _guard_like, "ecco_export_coordinator.yaml": _guard_like, "ecco_control_state.yaml": _guard_like,
+                  "ecco_gentle_nightly.yaml": _sched_like}
 READER_MUTANTS = [
     ("a third package reads the leases consumer", {**_readers_world, "ecco_third.yaml": "state: \"{{ is_state('binary_sensor.ecco_time_trusted_for_leases', 'on') }}\"\n"}, READERS),
     ("a third package reads the schedules consumer", {**_readers_world, "ecco_third.yaml": "state: \"{{ is_state('binary_sensor.ecco_time_trusted_for_ha_schedules', 'on') }}\"\n"}, READERS),
@@ -2176,6 +2185,15 @@ READER_MUTANTS = [
     ("the allow-list drops the export coordinator", _readers_world, {k: v for k, v in READERS.items() if k != "ecco_export_coordinator.yaml"}),
     ("the allow-list drops the control state package", _readers_world, {k: v for k, v in READERS.items() if k != "ecco_control_state.yaml"}),
     ("a package that is not listed reads the leases consumer next to the new readers", {**_readers_world, "ecco_fourth.yaml": "state: \"{{ is_state('binary_sensor.ecco_time_trusted_for_leases', 'on') }}\"\n"}, READERS),
+    ("the nightly scheduler also reads the leases consumer", {**_readers_world, "ecco_gentle_nightly.yaml": _sched_like + "# binary_sensor.ecco_time_trusted_for_leases\n"}, READERS),
+    ("the nightly scheduler also reads the slot-edit consumer", {**_readers_world, "ecco_gentle_nightly.yaml": _sched_like + "# binary_sensor.ecco_time_trusted_for_slot_edits\n"}, READERS),
+    ("the nightly scheduler reads the overall sensor", {**_readers_world, "ecco_gentle_nightly.yaml": _sched_like + "# sensor.ecco_time_trust\n"}, READERS),
+    ("the nightly scheduler reads an internal helper", {**_readers_world, "ecco_gentle_nightly.yaml": _sched_like + "# binary_sensor.ecco_time_trust_rtc_stall_sustained\n"}, READERS),
+    ("the nightly scheduler names a consumer without its domain", {**_readers_world, "ecco_gentle_nightly.yaml": _sched_like + "# ecco_time_trusted_for_slot_edits\n"}, READERS),
+    ("the allow-list gives the nightly scheduler the leases consumer", _readers_world, {**READERS, "ecco_gentle_nightly.yaml": frozenset({K["SCHED"], K["LEASES"]})}),
+    ("the allow-list gives the nightly scheduler the slot-edit consumer", _readers_world, {**READERS, "ecco_gentle_nightly.yaml": frozenset({K["SCHED"], K["SLOT"]})}),
+    ("the allow-list drops the nightly scheduler", _readers_world, {k: v for k, v in READERS.items() if k != "ecco_gentle_nightly.yaml"}),
+    ("the allow-list gives the schedule gate the schedules consumer", _readers_world, {**READERS, "ecco_schedule_gate.yaml": frozenset({K["SCHED"]})}),
 ]
 _reader_survivors = []
 for _label, _world, _allow in READER_MUTANTS:
@@ -2186,7 +2204,7 @@ for _label, _world, _allow in READER_MUTANTS:
         _reader_survivors.append(_label)
         FAILURES.append(f"mutant survived: {_label}")
         print(f"  FAIL  mutant survived: {_label}")
-check(f"the READERS allow-list is pinned: the four listed readers alone pass, and all {len(READER_MUTANTS)} mutants (a third reader, a reader that reads more than it is listed with, a widened, emptied or "
+check(f"the READERS allow-list is pinned: the five listed readers alone pass, and all {len(READER_MUTANTS)} mutants (a third reader, a reader that reads more than it is listed with, a widened, emptied or "
       "shortened allow-list) are caught", readers_problems(_readers_world, READERS) + readers_pin_problems(READERS) == [] and not _reader_survivors, str(_reader_survivors[:3]))
 _harmless = PKG_TEXT.replace("# WHY. ECCO acts on time in three places", "# WHY, restated. ECCO acts on time in three places")
 check("a harmless rewrite (a comment) survives the battery, and a rewrite of a rule does not",

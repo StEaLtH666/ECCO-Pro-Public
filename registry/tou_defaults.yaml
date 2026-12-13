@@ -1,0 +1,21 @@
+# ECCO TOU target SOC defaults (contract S-015, owner decision of 12 Dec 2026, message 3 FINAL).
+#
+# DATA FOR DISPLAY ONLY. A default is the value ECCO SUGGESTS when the owner has configured nothing. It is used for exactly three things:
+#   1. display (sensor.ecco_tou_defaults, home-assistant/packages/ecco_gentle_nightly.yaml, contract HA-109);
+#   2. the TOU editor's "reset this slot to its default" button, which the owner presses himself (the editor then applies the value through its
+#      own reviewed, guarded flow like any other edit of his);
+#   3. the Review annotation ("your setting" versus "default").
+# A default is NEVER written to the inverter by ECCO, NEVER a recovery value (the saved fallback profile is restored exactly as the owner saved it,
+# including a deliberate 0 percent target), NEVER substituted for a saved value, and NEVER an enforced minimum. A live value that differs from a
+# default is not a fault. With no valid saved profile recovery protects and holds; it never "restores defaults".
+#
+# Slot 1 is the preconfigured cheap-rate charging window (100 percent). Slots 2 to 6 default to 5 percent (the architect's original proposal,
+# accepted by the owner's final decision). All six slots stay fully owner-configurable over the whole range 0 to 100 percent, subject only to the
+# inverter's own native protection.
+schema: ecco-tou-defaults/1
+slot_target_soc: [100, 5, 5, 5, 5, 5]
+min: 0
+max: 100
+no_minimum: true
+applies_to: display, editor reset button, review annotation only
+never: [written_to_inverter, recovery_value, enforced_minimum, substituted_for_a_saved_value]

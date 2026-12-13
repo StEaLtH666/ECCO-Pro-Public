@@ -295,6 +295,43 @@ home_assistant_packages:
     method: ssh_file_copy
     restart_required: true
 
+  # Reserve control - rrs1 (NOT installed, NOT LIVE-PROVEN). ONE guarded script (script.ecco_reserve_set) that sets the owner's battery reserve: it validates the value (0 to 80, and inside the helper's own min and max), asks for a
+  # confirmation when the value is below the reserve the plan uses or below the owner's own (a real lowering, or a raise that stays below the plan reserve while a Prepare for power cut reserve runs), writes only
+  # input_number.ecco_minimum_reserve_soc after a stamped WRITING text, reads it back and leaves a result text (one new input_text). It never writes an inverter, dongle, TOU, number, switch or button entity. It is a SECOND
+  # writer of the reserve helper: the suite test_ecco_reserve_default.py pinned one writer and now names exactly the two writers, by the owner decision of 29 Nov 2026 (approved as code only; the pin widening is the last, separate commit of its branch). Needs ecco_pro.yaml WITH the
+  # seed's reserve guard (rsg1: install that file FIRST, so the first-run seed cannot overwrite a reserve this script wrote) and ecco_plan_helpers.yaml. Install = copy the file, check the configuration and RELOAD Input texts and Scripts (never while the script runs); no restart, which is why restart_required is false here.
+  - source: home-assistant/packages/ecco_reserve_control.yaml
+    destination: /config/packages/ecco_reserve_control.yaml
+    method: ssh_file_copy
+    restart_required: false
+
+  # Gentle nightly scheduler - wpc1 (NOT installed, NOT LIVE-PROVEN). The configured Gentle target and window from the live TOU table (HA-100 to HA-102), the effective target that is never above the configured target (HA-107, HA-108),
+  # the display-only TOU defaults entity 100,5,5,5,5,5 (HA-109: never written, never a recovery value, never an enforced minimum) and the nightly start request (HA-112): ONE request per window to the guarded Gentle start script, refused by the
+  # recovery latch, readiness, an override, an open lease, a missed run (R9) and a clock change. It REQUESTS only: no register, no dongle button, no END, Force, Accept or recovery call. Needs the Gentle package, ecco_plan_helpers.yaml,
+  # ecco_time_trust.yaml and the safety package of work package WP2 (latch HA-001, readiness HA-005, the automation switch and the commissioning session switch); without them every condition reads unavailable and nothing is asked. Install with a FULL
+  # Home Assistant restart: the R9 capture of the start time runs on the start event only.
+  - source: home-assistant/packages/ecco_gentle_nightly.yaml
+    destination: /config/packages/ecco_gentle_nightly.yaml
+    method: ssh_file_copy
+    restart_required: true
+
+  # Start-inhibit sync - wpc1 (NOT installed, NOT LIVE-PROVEN; safety-critical choice SC-7). Tells the dongle which start overrides (Hold battery, Prepare for power cut, Skip tonight) are running, through the restrictive-only ESPHome action
+  # set_start_inhibit(kind, until_epoch) that the firmware package adds; the dongle then refuses a START from any caller while the inhibit holds and never ends a lease that is already running. Needs ecco_plan_helpers.yaml and a firmware that declares
+  # that action (until then every call fails, the sync age grows and nothing else happens). Install with a Home Assistant restart.
+  - source: home-assistant/packages/ecco_start_inhibit_sync.yaml
+    destination: /config/packages/ecco_start_inhibit_sync.yaml
+    method: ssh_file_copy
+    restart_required: true
+
+  # Schedule gate - wpc2 (NOT installed, NOT LIVE-PROVEN). One restrictive layer IN FRONT of the Free Power and Dump to Grid schedules, which are not edited: while a schedule is ARMED, a set, unknown or unavailable ECCO recovery latch (HA-001),
+  # another open lease, or (Dump only) a scheduled power above the cap (the lower of the owner's supervised proven level and the firmware's headroom below its power ceiling: 7760 W at 8000 W) turns the armed helper OFF and writes why; the schedule scripts
+  # treat that as a cancel, also in the middle of a retry. It never presses, stages, writes a register or turns anything on. The firmware's own refusal stays final. Needs ecco_free_power_schedule.yaml, ecco_dump_to_grid_schedule.yaml, ecco_dump_limits.yaml and the
+  # safety package of work package WP2 (the latch); without the latch every armed schedule is disarmed (fail closed). Install with a Home Assistant restart.
+  - source: home-assistant/packages/ecco_schedule_gate.yaml
+    destination: /config/packages/ecco_schedule_gate.yaml
+    method: ssh_file_copy
+    restart_required: true
+
 dashboard:
   source: home-assistant/dashboards/ecco_pro.yaml
   destination: /config/ecco/dashboards/ecco_pro.yaml
