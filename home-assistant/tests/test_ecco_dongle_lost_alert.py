@@ -119,6 +119,12 @@ LEGACY_DATA_SHA256 = "a6ebd587ac2733c375835c5652990fea68401646781be48f7c16e19504
 _TEL_ON = "is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'on')"
 _LOST_COUNT = "{%- if states(e) in ['unavailable', 'unknown'] -%}{%- set n.lost = n.lost + 1 -%}{%- endif -%}"
 _WAIT_END = "{{ (" + _TEL_ON + " and n.lost == 0) or n.off == 6 }}"
+# r1fw1 (integration part B): the notification's one sentence about a restart of a dongle that has lost Home Assistant, as the legacy package (tip 20b1f3a) had it and as the R1 reboot policy now
+# words it (ESPHome's 15 minute restart is off; the dongle stops grid charging by itself after 5 minutes without Home Assistant). legacy_text() undoes this exact sentence, so the proof that
+# the rest of the package parses to exactly the legacy data is unchanged.
+_RESTART_NEW = ("With the R1 firmware a dongle that is alive but has lost Home Assistant does not restart itself while a lease is open (the old restart after 15 minutes is switched off):\n"
+                "            after 5 minutes without Home Assistant it stops grid charging by itself, and the lease's own guards keep running. This notice is\n")
+_RESTART_OLD = ("A dongle that is alive but has lost Home Assistant restarts itself about 15 minutes after it last had a client, and its boot ends the lease. This notice is\n")
 
 
 def legacy_text(text: str) -> str:
@@ -126,7 +132,7 @@ def legacy_text(text: str) -> str:
     cannot silently turn this into the new text."""
     out = text
     for find, put, n in (("namespace(fp_on=false, dg_on=false, off=0, lost=0)", "namespace(fp_on=false, dg_on=false, off=0)", 1), (_LOST_COUNT, "", 2),
-                         (_WAIT_END, "{{ " + _TEL_ON + " or n.off == 6 }}", 1)):
+                         (_WAIT_END, "{{ " + _TEL_ON + " or n.off == 6 }}", 1), (_RESTART_NEW, _RESTART_OLD, 1)):
         if out.count(find) != n:
             raise AssertionError(f"legacy_text: {find[:60]!r} found {out.count(find)}x, wanted {n}x")
         out = out.replace(find, put)

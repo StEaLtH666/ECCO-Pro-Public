@@ -1631,6 +1631,14 @@ def end_class(w) -> str:
     return "visible:" + ",".join(sorted(set(vis) | {f"{d}.opn" for d in opn}))
 
 
+# r1fw1 (ECCO R1 firmware, integration part B): commit groups of the firmware text that NO lab flow reaches, each with its reason. The R1 pump's terminate-in-place (R2) retires a Free Power or Dump
+# obligation by committing the durable marker CLEAR (the same record the legacy clear paths commit); the lab does not execute the pump (the ecco_r1:: runtime does not transpile), the behaviour is
+# run by registry/tests/test_r1_firmware_wiring.py (14 behaviour checks on the real lambda in the simulator) and registry/tests/test_r1_runtime.py (the host harness). A declaration that no longer
+# matches a text group is a failure below (no stale entry), and any OTHER unreached group still fails.
+NOT_FLOWN = {("r1_pump", "fp.valid"): "R1 terminate-in-place of a Free Power lease: durable marker CLEAR (not executed by the lab: ecco_r1:: does not transpile)",
+             ("r1_pump", "dump.valid"): "R1 terminate-in-place of a Dump lease: durable marker CLEAR (not executed by the lab: ecco_r1:: does not transpile)"}
+
+
 def sec_fw06() -> None:
     sites = static_commit_sites()
     n_text = sum(len(v) for v in sites.values())
@@ -1655,10 +1663,14 @@ def sec_fw06() -> None:
           sorted(clear_only) == ["dump", "fp"] and all(h["bm"] == [] and h["nso"] == [] and ob["nvs"][d] == "PENDING_CLEAR"
                                                       and ob[d]["snap"] for d, (h, ob) in clear_only.items()),
           str({d: (h["bm"], h["nso"], ob["nvs"]) for d, (h, ob) in clear_only.items()}))
-    missing = sorted(set(sites) - covered)
+    missing = sorted(set(sites) - covered - set(NOT_FLOWN))
     extra = sorted(covered - set(sites))
-    check(f"FW-06: every (component, tag) commit group of the firmware text is reached by a flow ({len(sites)} groups); "
-          f"every dynamic commit maps to a text group", not missing and not extra, f"missing {missing} extra {extra}")
+    stale = sorted(set(NOT_FLOWN) - set(sites))
+    for g, why in sorted(NOT_FLOWN.items()):
+        print(f"  info  FW-06 group not flown by the lab: {g[0]} {g[1]}: {why}")
+    check(f"FW-06: every (component, tag) commit group of the firmware text is reached by a flow or declared not flown with its reason ({len(sites)} groups, {len(NOT_FLOWN)} declared); "
+          f"every dynamic commit maps to a text group; no declaration is stale", not missing and not extra and not stale and not (set(NOT_FLOWN) & covered),
+          f"missing {missing} extra {extra} stale {stale} flown-but-declared {sorted(set(NOT_FLOWN) & covered)}")
     print(f"  info  FW-06 distinct commit signatures reached: {len({s for v in nominal.values() for s in v})} (a group "
           f"with several text sites is driven through the signatures its records carry; text sites inside one group are "
           f"not distinguished one by one)")

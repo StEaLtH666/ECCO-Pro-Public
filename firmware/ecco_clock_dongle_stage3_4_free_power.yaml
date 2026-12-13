@@ -11652,7 +11652,7 @@ script:
                           id(free_power_restore_gate_ok) = false;
                           char hm[200];
                           ecco_r1::r1_hold_text(lr.reason, hm, sizeof(hm));
-                          id(free_power_status).publish_state(std::string("END ") + hm + "; the lease is held and the restore is asked again every 15 s");
+                          id(free_power_status).publish_state(std::string("END DEFERRED - ") + hm + "; the lease is held and the restore is asked again every 15 s");
                           ESP_LOGW("free_power", "Restore held by the safe-release gate (reason %u): nothing written, asked again at the next attempt", (unsigned) lr.reason);
                         }
                       }
@@ -21420,7 +21420,7 @@ script:
               id(r1_dump_hold) = lr.reason;
               char hm[200];
               ecco_r1::r1_hold_text(lr.reason, hm, sizeof(hm));
-              id(dump_status).publish_state(std::string("RESTORE ") + hm + "; the lease is held and the restore is asked again");
+              id(dump_status).publish_state(std::string("RESTORE DEFERRED - ") + hm + "; the lease is held and the restore is asked again");
               ESP_LOGW("dump_to_grid", "Restore held by the safe-release gate (reason %u): nothing written, asked again", (unsigned) lr.reason);
             }
           }

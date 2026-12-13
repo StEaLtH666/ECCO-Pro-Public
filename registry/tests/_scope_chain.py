@@ -2010,7 +2010,7 @@ R1FW1 = Entry(
 INT2 = Entry(
     id="int2", pr="INT2", commit="unmerged",
     reverts=dict(_int2.PINNED_REVERTERS),
-    checkpoints={FIRMWARE: "2ca839f2cb757d4b96e6f88051fad0904e6336de98f5579569c7fb1f5fe4875f", CAPABILITIES: "605d1f9e42cbc6fe4797b7e27602f8e0bba1feb7aa9a957fd194b67a747c8b4c"},   # sha256 (LF) of the firmware YAML and of the capability record after int2
+    checkpoints={FIRMWARE: "6bf67a030f669765615b7096c449b7207e02b8da27b8b8e2d1019cccffe882ea", CAPABILITIES: "605d1f9e42cbc6fe4797b7e27602f8e0bba1feb7aa9a957fd194b67a747c8b4c"},   # sha256 (LF) of the firmware YAML and of the capability record after int2
     deltas={"sensors": 1},
     added_files=_int2.ADDED_FILES,
     frozen_reverts=dict(_int2.FROZEN_REVERTERS),
@@ -2019,7 +2019,7 @@ INT2 = Entry(
         _int2.FBS_REL: "44afe7902d606237b98235e9d766a446cf6a0ecd89d88842c5bec6a9646373ff",
     },
     # _pex.fingerprint(INT2): hashes its parent r1fw1's fingerprint and every declaration above
-    fingerprint="e23bbd73cd3357e7ead59bf2331fae9f6952de78a0411cdc6e0335e6082cec3e",
+    fingerprint="a04a97b0af5d14545179b1b0ffe8954395fbeeaa2cc4d1c140b9def45e394878",
     note="the integration entry of part B: the merge of the firmware work package; two frozen registry suites gain the exact declarations the merge needs (FW-043 as a firmware entity that Home "
          "Assistant reads; the schedule gate as the third declared writer of the schedule result helpers); the firmware gains one read-only sensor (the minimum latched at the lease START, WP2 CCR-WP2-1); "
          "ZERO registry data, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",

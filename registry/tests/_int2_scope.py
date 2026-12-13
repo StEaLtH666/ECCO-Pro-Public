@@ -68,11 +68,9 @@ def _apply(text: str, edits: tuple, what: str) -> str:
 FIRMWARE_REL = 'firmware/ecco_clock_dongle_stage3_4_free_power.yaml'
 FIRMWARE_EDITS = (
     (_blk(r"""
-      return (float) id(gentle_import_ceiling_w);
+  # Battery
 """),
      _blk(r"""
-      return (float) id(gentle_import_ceiling_w);
-
   # CCR-WP2-1 (integration part B): the minimum current latched at the lease START (gentle_floor_a: the value of "Gentle Charge Minimum Current" at that moment), NaN while no lease is
   # owed. Read only. Home Assistant reads it only while a lease is open, to check a plan request against the minimum the lease runs with; absent or NaN it uses the live staged minimum.
   # The latched window end is not published: a float32 cannot carry an epoch second, and "Gentle Charge Ends At" already carries the end (the latched window end plus the 600 s hold).
@@ -86,6 +84,20 @@ FIRMWARE_EDITS = (
     lambda: |-
       if (!id(gentle_snapshot_valid) || id(gentle_floor_a) == 0) return NAN;
       return (float) id(gentle_floor_a);
+
+  # Battery
+""")),
+    (_blk(r"""
+                          id(free_power_status).publish_state(std::string("END ") + hm + "; the lease is held and the restore is asked again every 15 s");
+"""),
+     _blk(r"""
+                          id(free_power_status).publish_state(std::string("END DEFERRED - ") + hm + "; the lease is held and the restore is asked again every 15 s");
+""")),
+    (_blk(r"""
+              id(dump_status).publish_state(std::string("RESTORE ") + hm + "; the lease is held and the restore is asked again");
+"""),
+     _blk(r"""
+              id(dump_status).publish_state(std::string("RESTORE DEFERRED - ") + hm + "; the lease is held and the restore is asked again");
 """)),
 )
 
