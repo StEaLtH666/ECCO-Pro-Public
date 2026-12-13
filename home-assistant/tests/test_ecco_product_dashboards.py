@@ -85,6 +85,7 @@ all_new = prod_text + "\n" + geek_text
 def norm(lines):
     return [ln for ln in lines if ln.strip() and not ln.strip().startswith("#") and not re.match(r"^\s*columns: \d+$", ln)]
 kept, dropped, replaced, renamed = [], [], [], []
+reserve_edited = []
 missing = []
 for vi in range(len(src.views)):
     for si in range(len(src.sections(vi))):
@@ -101,6 +102,10 @@ for vi in range(len(src.views)):
                     missing.append(key)
             elif blk in all_new:
                 kept.append(key)
+            elif (B.RESERVE_PANEL_EDIT[0].rstrip("\n") in blk
+                  and blk.replace(B.RESERVE_PANEL_EDIT[0].rstrip("\n"), B.RESERVE_PANEL_EDIT[1].rstrip("\n"), 1) in all_new):
+                kept.append(key)            # R1 integration: reused with ONE added line (the reserve panel flag), checked below
+                reserve_edited.append(key)
             else:
                 missing.append(key)
 total = len(kept) + len(dropped) + len(replaced) + len(renamed)
@@ -117,6 +122,9 @@ for key, (kept_at, reason) in B.DROPPED.items():
 check("every dropped card has an identical twin (apart from comments, blank lines and the grid column width) that IS kept", not bad, str(bad))
 check("every dropped card has a stated reason of at least 10 characters", all(len(r[1]) >= 10 for r in B.DROPPED.values()))
 check("the only renamed headings are the two named ones, each by one text edit", sorted(renamed) == sorted(B.RENAMED_HEADINGS) and len(renamed) == 2)
+check("R1 integration: exactly ONE reused card carries an added line, the Energy Actions card's `reserve_panel: true`, once, in Production only",
+      len(reserve_edited) == 1 and prod_text.count(B.RESERVE_PANEL_EDIT[1]) == 1 and geek_text.count("reserve_panel") == 0
+      and B.RESERVE_PANEL_EDIT[1] == B.RESERVE_PANEL_EDIT[0] + "              reserve_panel: true\n", str(reserve_edited))
 check("the legacy ecco_pro.yaml text itself is unchanged by this work (its sha256 is read by the builder, not rewritten)", legacy_text == (REPO / "home-assistant" / "dashboards" / "ecco_pro.yaml").read_bytes().decode("utf-8"))
 
 # ------------------------------------------------------------------------------------------------------------------------------
