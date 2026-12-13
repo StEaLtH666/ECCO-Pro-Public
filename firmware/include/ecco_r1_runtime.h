@@ -1809,8 +1809,9 @@ inline void r1_publish(const R1Runtime &rt, const R1Facts &f, R1Pub &p) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Glue helpers: publish only a CHANGED value. Duck-typed on the ESPHome entity (has_state(), state, publish_state()) so this header needs no ESPHome include. The entity is passed as
-// the lambda's id(name) gives it: a reference to the object.
+// Glue helpers: publish only a CHANGED value. Duck-typed on the ESPHome entity (has_state(), state, publish_state()) so this header needs no ESPHome include. ESPHome (2026.8) hands a
+// lambda's id(name) over as the entity POINTER, so the firmware calls the pointer overloads below; the reference overloads are the working form and serve host code that holds the object
+// itself (the harness). Found by the full compile of 13 Dec (T-008): the lambda stub compile had passed a reference, so only the real generated source could show it.
 // ---------------------------------------------------------------------------------------------------------------------
 template<typename T> inline void pub_text(T &ent, const char *v) {
   if (!ent.has_state() || !r1_streq(ent.state.c_str(), v)) ent.publish_state(std::string(v));
@@ -1824,6 +1825,16 @@ template<typename T> inline void pub_num(T &ent, int32_t v) {
     return;
   }
   if (!ent.has_state() || ent.state != (float) v) ent.publish_state((float) v);
+}
+// The pointer forms (what the generated main.cpp passes): each forwards to the reference form, so the two can never differ.
+template<typename T> inline void pub_text(T *ent, const char *v) {
+  pub_text(*ent, v);
+}
+template<typename T> inline void pub_bool(T *ent, bool v) {
+  pub_bool(*ent, v);
+}
+template<typename T> inline void pub_num(T *ent, int32_t v) {
+  pub_num(*ent, v);
 }
 
 // The one runtime, its facts and its published values (function-local statics: the header is emitted after the ESPHome globals, so a global of these types is not possible).

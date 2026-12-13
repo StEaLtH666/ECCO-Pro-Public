@@ -888,6 +888,36 @@ static void s_dedup_helpers() {
   check("dedup helpers: an unknown number is published once as NaN", n.publishes == 3 && n.state != n.state);
   pub_num(n, 0);
   check("dedup helpers: a value after unknown is published (0 is not unknown)", n.publishes == 4 && n.state == 0.0f);
+  // ESPHome 2026.8 passes a lambda's id(name) as the entity POINTER (T-008, 13 Dec): the same helpers must accept a pointer, a const pointer and a pointer held in a variable.
+  FakeText pt;
+  FakeBool pb;
+  FakeNum pn;
+  FakeText *ptp = &pt;
+  FakeText *const ptc = &pt;
+  pub_text(ptp, "A");
+  pub_text(ptc, "A");
+  pub_text(&pt, "B");
+  check("dedup helpers by pointer: text is published once per change", pt.publishes == 2 && pt.state == "B");
+  FakeBool *const pbc = &pb;
+  pub_bool(pbc, true);
+  pub_bool(&pb, true);
+  pub_bool(&pb, false);
+  check("dedup helpers by pointer: bool is published once per change", pb.publishes == 2 && !pb.state);
+  FakeNum *const pnc = &pn;
+  pub_num(pnc, 5);
+  pub_num(&pn, 5);
+  pub_num(&pn, 6);
+  check("dedup helpers by pointer: number is published once per change", pn.publishes == 2 && pn.state == 6.0f);
+  pub_num(&pn, kUnknownNum);
+  pub_num(pnc, kUnknownNum);
+  check("dedup helpers by pointer: an unknown number is published once as NaN", pn.publishes == 3 && pn.state != pn.state);
+  pub_num(&pn, 0);
+  check("dedup helpers by pointer: a value after unknown is published (0 is not unknown)", pn.publishes == 4 && pn.state == 0.0f);
+  // the pointer and the reference form act on the same object
+  pub_text(&t, "B");
+  pub_bool(&b, false);
+  pub_num(&n, 0);
+  check("dedup helpers: the pointer form dedups against a state published through the reference form", t.publishes == 2 && b.publishes == 2 && n.publishes == 4);
 }
 
 static void s_f4_does_not_wait_for_flags() {

@@ -31,7 +31,7 @@ import _r1_host as H  # noqa: E402
 CHK = H.Checker()
 check = CHK.check
 
-MIN_PASS = 415  # the number of PASS lines the unmutated harness must print (a scenario silently dropped lowers it)
+MIN_PASS = 421  # the number of PASS lines the unmutated harness must print (a scenario silently dropped lowers it)
 
 MUTANTS = [
     ("profile v2: targets copied from the source words", "    p.reg268_273[i] = w[7 + i];\n    p.reg274_279[i] = w[13 + i];\n    p.reg250_255[i] = w[22 + i];\n  }\n  p.reg232 = w[19];", "    p.reg268_273[i] = w[13 + i];\n    p.reg274_279[i] = w[13 + i];\n    p.reg250_255[i] = w[22 + i];\n  }\n  p.reg232 = w[19];"),
@@ -218,6 +218,10 @@ MUTANTS = [
     ("profile stale: a V1-only profile is shown without a VALID V1 record", "  return c.cls == PC_NOT_CAPTURED && v1_valid;", "  return c.cls == PC_NOT_CAPTURED;"),
     ("profile stale: the display ignores the V1-only state", "  return (c.cls == PC_VALID && c.stale) || c.v1_only;", "  return c.cls == PC_VALID && c.stale;"),
     ("profile stale: the version text lacks the marker", '    if (f.profile_stale) v.add(";STALE");\n', ""),
+    ("pub helpers: the pointer form of the text helper publishes every call", "template<typename T> inline void pub_text(T *ent, const char *v) {\n  pub_text(*ent, v);\n}", "template<typename T> inline void pub_text(T *ent, const char *v) {\n  ent->publish_state(std::string(v));\n}"),
+    ("pub helpers: the pointer form of the bool helper publishes every call", "template<typename T> inline void pub_bool(T *ent, bool v) {\n  pub_bool(*ent, v);\n}", "template<typename T> inline void pub_bool(T *ent, bool v) {\n  ent->publish_state(v);\n}"),
+    ("pub helpers: the pointer form of the number helper publishes every call", "template<typename T> inline void pub_num(T *ent, int32_t v) {\n  pub_num(*ent, v);\n}", "template<typename T> inline void pub_num(T *ent, int32_t v) {\n  ent->publish_state((float) v);\n}"),
+    ("pub helpers: the pointer form of the number helper maps the unknown to a number", "template<typename T> inline void pub_num(T *ent, int32_t v) {\n  pub_num(*ent, v);\n}", "template<typename T> inline void pub_num(T *ent, int32_t v) {\n  pub_num(*ent, v == kUnknownNum ? 0 : v);\n}"),
 ]
 
 
