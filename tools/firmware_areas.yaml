@@ -120,7 +120,7 @@ runs:
   - {section: sensor, first: manual_write_attempts_sensor, last: manual_write_failures_sensor, area: tou, n: 3}
   - {section: sensor, first: free_power_start_attempts_sensor, last: free_power_failures_sensor, area: free_power, n: 4}
   - {section: sensor, first: dump_start_attempts_sensor, last: dump_active_stop_soc_sensor, area: dump, n: 7}
-  - {section: sensor, first: free_power_recovery_evidence_age_sensor, last: gentle_charge_import_ceiling_sensor, area: free_power, n: 17}  # why: includes the 8 Gentle Charge lease sensors
+  - {section: sensor, first: free_power_recovery_evidence_age_sensor, last: gentle_charge_latched_minimum_sensor, area: free_power, n: 18}  # why: includes the 9 Gentle Charge lease sensors (the ninth, the minimum latched at the START, is WP2 CCR-WP2-1)
   - {section: sensor, first: ecco_battery_soc, last: ecco_battery_soc, area: dump, n: 1}  # why: Dump-coupled; its on_value writes 3 Dump guard globals
   - {section: sensor, first: ecco_battery_voltage, last: ecco_battery_current, area: telemetry, n: 2}
   - {section: sensor, first: ecco_battery_power, last: ecco_battery_power, area: dump, n: 1}  # why: Dump-coupled; its on_value writes 30 Dump guard globals
