@@ -72,8 +72,10 @@ test("every entity id in the ECCO example exists elsewhere in the repository", (
       return stripped.text;
     })
     .join("\n");
-  assert.deepEqual(removed, { [DASHBOARD]: 1, [PRODUCTION_DASHBOARD]: 1 }, "exactly the two dashboards' one copy each of the card's configuration is left out");
-  assert.equal(withoutCardBlocks(readFileSync(PRODUCTION_DASHBOARD, "utf-8")).text.includes("custom:ecco-flow-3d-card"), false, "the Production dashboard's copy is left out whole");
+  // UI3 (dashboard phase 2): the new Production dashboard no longer carries this card (the scene shell replaces it there); only the installed dashboard's one copy is left out.
+  // Before: "exactly the two dashboards' one copy each". The card and its sources are untouched.
+  assert.deepEqual(removed, { [DASHBOARD]: 1 }, "exactly the installed dashboard's one copy of the card's configuration is left out");
+  assert.equal(readFileSync(PRODUCTION_DASHBOARD, "utf-8").includes("custom:ecco-flow-3d-card"), false, "the Production dashboard carries no copy of the card");
   const dashboardText = readFileSync(DASHBOARD, "utf-8");
   assert.equal([...dashboardText.matchAll(/type:\s*["']?custom:ecco-flow-3d-card["']?/g)].length, 1, "the dashboard names the card exactly once, in any quoting");
   const strippedDashboard = withoutCardBlocks(dashboardText).text;

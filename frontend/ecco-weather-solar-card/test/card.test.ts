@@ -802,7 +802,8 @@ describe("daily_compact: a day's hourly breakdown in the same card", () => {
     assert.ok(!held.includes(r.conn));
     assert.deepEqual(r.rec.calls, []);
     assert.deepEqual([...new Set(r.rec.messages.map((m) => m.type))], ["weather/subscribe_forecast"]);
-    assert.deepEqual([...new Set(r.rec.reads)].sort(), ["config", "connection", "states"]);
+    // UI3: `themes` joins the read list: the flat card follows Home Assistant's light or dark mode (one boolean is kept; the themes object is not)
+    assert.deepEqual([...new Set(r.rec.reads)].sort(), ["config", "connection", "states", "themes"]);
   });
 });
 
@@ -817,6 +818,6 @@ describe("read-only by construction", () => {
     assert.ok(!held.includes(r.conn), "the connection is not a field of the card");
     assert.ok(!held.includes(HA_CONFIG), "hass.config is copied, not kept");
     assert.deepEqual(r.rec.calls, []);
-    assert.deepEqual([...new Set(r.rec.reads)].sort(), ["config", "connection", "states"], "reads only states, config and connection");
+    assert.deepEqual([...new Set(r.rec.reads)].sort(), ["config", "connection", "states", "themes"], "reads only states, config, connection and the theme flag (UI3)");
   });
 });

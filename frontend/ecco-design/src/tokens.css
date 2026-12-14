@@ -1,0 +1,406 @@
+/*
+ * ECCO design tokens - v0.2 SPEC (UI specifier, 14 Dec 2026). Plain CSS, no build step, ASCII only.
+ * v0.2 = v0.1 plus section 5 at the foot of this file (scene and dock tokens, the measured glass values, feature-button and
+ * wall-density tokens). Nothing in sections 1 to 4 changed value, so every v0.1 contrast result still holds. Where v0.2 and
+ * UI_SPEC.md disagree, UI_SPEC.md wins; where UI_SPEC.md and a contrast result disagree, the contrast result wins.
+ *
+ * SCENE SURFACES ARE NIGHT ONLY (owner decision D-UI-1, UI_SPEC section 2.4): a card or shell with surface "scene" or "dock"
+ * never sets data-ecco-theme="light", whatever Home Assistant is set to, exactly as the Real House card ignores the HA theme.
+ * Flat surfaces (surface "flat": Settings, System Health, Geek, standalone use) follow hass.themes.darkMode as before.
+ *
+ * What this file is: every colour, size, radius, shadow, type and motion value the new ECCO cards use, derived from the
+ * owner's Real House card (custom:ecco-flow-3d-card) and its 2D sibling. components.css only ever reads these tokens.
+ *
+ * Where it goes: concatenate it in front of components.css and put the result in the card's shadow DOM, either as the
+ * first rule block of `static styles = css\`...\`` (Lit) or in the STYLE string of a plain card. It works in a normal
+ * document too (the styleguide does exactly that): `:host` matches a card host, `:root` matches a page.
+ *
+ * Theme: dark ("Night") is the default and the identity. Light ("Day") is selected with an ATTRIBUTE, never with the
+ * Home Assistant theme variables: a card that paints its own surface must also set its own text colour (the 14 Dec
+ * Energy Actions light render shows what happens otherwise: navy panel, dark theme text, unreadable).
+ *   host.setAttribute('data-ecco-theme', hass.themes && hass.themes.darkMode === false ? 'light' : 'dark');
+ * A nested element with its own data-ecco-theme re-themes its subtree (a dark "ink" panel inside a light dashboard).
+ *
+ * Naming: --ecco-<token>. Three optional INHERITED knobs exist for a theme or card-mod to set; everything else is fixed
+ * on purpose (identity and contrast are tested, see DESIGN_SYSTEM.md section 12):
+ *   --ecco-theme-font          font-family override
+ *   --ecco-theme-accent        interactive accent colour (default ECCO blue)
+ *   --ecco-theme-radius-card   outer card radius (default 24px)
+ * Safety colours (alert, warn, ok) are deliberately NOT knobs.
+ *
+ * Browser baseline (already the baseline of the shipped cards): color-mix(), container queries, :focus-visible.
+ * No nesting, no :has(), no light-dark(), no relative colour syntax, no @layer, so older WebViews on a wall tablet
+ * are not asked for more than the shipped cards already ask.
+ */
+
+/* ==========================================================================
+   1. Theme-independent tokens (scale, shape, type, motion)
+   ========================================================================== */
+:host,
+:root {
+  /* spacing: 4 px grid */
+  --ecco-s-1: 4px;
+  --ecco-s-2: 8px;
+  --ecco-s-3: 12px;
+  --ecco-s-4: 16px;
+  --ecco-s-5: 20px;
+  --ecco-s-6: 24px;
+  --ecco-s-8: 32px;
+  --ecco-s-10: 40px;
+  --ecco-s-12: 48px;
+
+  /* radii (Real House: card 24, scene/panel 20, sub-panel 16, tile 14, metric 11) */
+  --ecco-r-card: var(--ecco-theme-radius-card, 24px);
+  --ecco-r-panel: 20px;
+  --ecco-r-sub: 16px;
+  --ecco-r-tile: 14px;
+  --ecco-r-field: 12px;
+  --ecco-r-bar: 6px;
+  --ecco-r-chip: 999px;
+
+  /* touch and icon sizes */
+  --ecco-tap: 44px;
+  --ecco-tap-lg: 56px;
+  --ecco-icon: 22px;
+  --ecco-icon-sm: 16px;
+  --ecco-icon-lg: 28px;
+  --ecco-badge: 36px;
+  --ecco-stroke: 1.9;
+
+  /* type */
+  --ecco-font: var(--ecco-theme-font, var(--ha-font-family-body, var(--paper-font-body1_-_font-family, "Inter", "Segoe UI", Roboto, system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif)));
+  --ecco-font-mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+  --ecco-fs-eyebrow: 11px; /* uppercase, tracked, weight 700+ only */
+  --ecco-fs-caption: 12px;
+  --ecco-fs-sm: 13px;
+  --ecco-fs-base: 14px;
+  --ecco-fs-md: 16px;
+  --ecco-fs-lg: 19px;
+  --ecco-fs-xl: 24px;
+  --ecco-fs-2xl: 32px;
+  --ecco-fs-display: clamp(40px, 7cqi + 16px, 68px);
+  --ecco-fw-body: 500;
+  --ecco-fw-label: 600;
+  --ecco-fw-strong: 700;
+  --ecco-fw-num: 800;
+  --ecco-fw-brand: 900;
+  --ecco-ls-tight: -0.02em;
+  --ecco-ls-num: -0.01em;
+  --ecco-ls-eyebrow: 0.08em;
+  --ecco-ls-wordmark: 0.34em;
+  --ecco-lh-tight: 1.1;
+  --ecco-lh-snug: 1.25;
+  --ecco-lh-body: 1.4;
+  --ecco-lh-loose: 1.55;
+
+  /* motion */
+  --ecco-dur-fast: 160ms;
+  --ecco-dur: 280ms;
+  --ecco-dur-slow: 600ms;
+  --ecco-dur-fade: 900ms;
+  --ecco-breathe: 4.5s; /* the Real House link/border breath period */
+  --ecco-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ecco-ease-inout: cubic-bezier(0.45, 0, 0.25, 1);
+
+  /* shared constants */
+  --ecco-glass-blur: 6px;
+}
+
+/* ==========================================================================
+   2. Dark theme: "Night" (default; the Real House identity)
+   ========================================================================== */
+/* @theme-dark */
+:host,
+:root,
+[data-ecco-theme="dark"] {
+  color-scheme: dark;
+
+  /* page / card gradient stops (Real House: radial from the top left) */
+  --ecco-bg-top: #14213a;
+  --ecco-bg-mid: #0a1220;
+  --ecco-bg-low: #0d1626;
+
+  /* glass: translucent white over the page, so every surface inherits the navy depth */
+  --ecco-panel: rgba(255, 255, 255, 0.045);
+  --ecco-panel-2: rgba(255, 255, 255, 0.07);
+  --ecco-tile: rgba(255, 255, 255, 0.035);
+  --ecco-border: rgba(255, 255, 255, 0.09);
+  --ecco-border-strong: rgba(255, 255, 255, 0.16);
+  --ecco-hairline: rgba(255, 255, 255, 0.05);
+  --ecco-track: rgba(255, 255, 255, 0.1);
+  --ecco-glass: rgba(9, 14, 26, 0.84);
+  --ecco-scrim: rgba(3, 7, 16, 0.62);
+  --ecco-sheen: rgba(255, 255, 255, 0.07);
+
+  /* text */
+  --ecco-text: #e9eefb;
+  --ecco-text-2: #9aa7c2;
+  --ecco-text-3: #6b7894; /* decorative or disabled only, never essential information */
+  --ecco-on-solid: #07101d;
+  --ecco-focus: #7fe3ff;
+
+  /* elevation */
+  --ecco-shadow-card: 0 18px 50px rgba(0, 0, 0, 0.45);
+  --ecco-shadow-raised: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --ecco-shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.55);
+  --ecco-edge: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  /* mix strengths used by the derived tokens below */
+  --ecco-tint: 22%;
+  --ecco-tint-soft: 14%;
+  --ecco-line-mix: 45%;
+  --ecco-glow-mix: 42%;
+
+  /* energy accents: base = strokes, fills, glows, rings; ink = text on a surface (>= 4.5:1) */
+  --ecco-solar: #f7c948;
+  --ecco-solar-ink: #ffd96b;
+  --ecco-battery: #35e08a;
+  --ecco-battery-ink: #62eaa6;
+  --ecco-house: #22d3ee;
+  --ecco-house-ink: #5de2f5;
+  --ecco-import: #3ea6ff;
+  --ecco-import-ink: #7cc0ff;
+  --ecco-export: #f472b6;
+  --ecco-export-ink: #f79bc9;
+  --ecco-gentle: #b8a4ff;
+  --ecco-gentle-ink: #cdbfff;
+  --ecco-free: #5eead4;
+  --ecco-free-ink: #8ff2e1;
+  --ecco-dump: #ff8a3d;
+  --ecco-dump-ink: #ffa66b;
+
+  /* interactive accent and status tones */
+  --ecco-accent: var(--ecco-theme-accent, #5aa9ff);
+  --ecco-accent-ink: #8cc2ff;
+  --ecco-accent-2: #7a6bff; /* second stop of the primary gradient (Power Flow "Today" pill) */
+  --ecco-ok: #35e08a;
+  --ecco-ok-ink: #62eaa6;
+  --ecco-info: var(--ecco-theme-accent, #5aa9ff);
+  --ecco-info-ink: #8cc2ff;
+  --ecco-warn: #f5b942;
+  --ecco-warn-ink: #ffcf70;
+  --ecco-alert: #ff6b6b;
+  --ecco-alert-ink: #ff9a9a;
+  --ecco-alert-solid: #ff5c6c; /* the emergency button fill (matches the shipped status strip) */
+  --ecco-neutral: #8e9bb7;
+  --ecco-neutral-ink: #aab6cf;
+
+  /* data states (same values and meaning as the mode shell PALETTE, already tested there) */
+  --ecco-state-live: #6fdca0;
+  --ecco-state-stale: #f2bd5c;
+  --ecco-state-unavailable: #ff9d94;
+  --ecco-state-unknown: #b4bfce;
+  --ecco-state-simulated: #c9b0ff;
+  --ecco-state-unverified: #f2bd5c;
+}
+/* @end */
+
+/* ==========================================================================
+   3. Light theme: "Day"
+   ========================================================================== */
+/* @theme-light */
+:host([data-ecco-theme="light"]),
+[data-ecco-theme="light"] {
+  color-scheme: light;
+
+  --ecco-bg-top: #ffffff;
+  --ecco-bg-mid: #edf2fa;
+  --ecco-bg-low: #e2eaf5;
+
+  --ecco-panel: rgba(255, 255, 255, 0.78);
+  --ecco-panel-2: rgba(255, 255, 255, 0.96);
+  --ecco-tile: rgba(255, 255, 255, 0.62);
+  --ecco-border: rgba(16, 38, 78, 0.13);
+  --ecco-border-strong: rgba(16, 38, 78, 0.26);
+  --ecco-hairline: rgba(16, 38, 78, 0.08);
+  --ecco-track: rgba(16, 38, 78, 0.1);
+  --ecco-glass: rgba(255, 255, 255, 0.9);
+  --ecco-scrim: rgba(13, 26, 51, 0.38);
+  --ecco-sheen: rgba(255, 255, 255, 0.85);
+
+  --ecco-text: #0d1a33;
+  --ecco-text-2: #475877;
+  --ecco-text-3: #7a88a6;
+  --ecco-on-solid: #ffffff;
+  --ecco-focus: #0b57d0;
+
+  --ecco-shadow-card: 0 14px 40px rgba(25, 50, 100, 0.14);
+  --ecco-shadow-raised: 0 6px 18px rgba(25, 50, 100, 0.12);
+  --ecco-shadow-pop: 0 12px 32px rgba(25, 50, 100, 0.2);
+  --ecco-edge: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+
+  --ecco-tint: 14%;
+  --ecco-tint-soft: 11%;
+  --ecco-line-mix: 55%;
+  --ecco-glow-mix: 30%;
+
+  --ecco-solar: #b58000;
+  --ecco-solar-ink: #7a5200;
+  --ecco-battery: #0f9a53;
+  --ecco-battery-ink: #0a7340;
+  --ecco-house: #0891b2;
+  --ecco-house-ink: #0e6f8a;
+  --ecco-import: #2477e0;
+  --ecco-import-ink: #1a5fb8;
+  --ecco-export: #db2777;
+  --ecco-export-ink: #b0195f;
+  --ecco-gentle: #7c5cf0;
+  --ecco-gentle-ink: #5b3fd0;
+  --ecco-free: #0d9488;
+  --ecco-free-ink: #0d6b64;
+  --ecco-dump: #c2410c;
+  --ecco-dump-ink: #9a3412;
+
+  --ecco-accent: var(--ecco-theme-accent, #1a66e6);
+  --ecco-accent-ink: #1a5fb8;
+  --ecco-accent-2: #5b3fd0;
+  --ecco-ok: #0f9a53;
+  --ecco-ok-ink: #0a7340;
+  --ecco-info: var(--ecco-theme-accent, #1a66e6);
+  --ecco-info-ink: #1a5fb8;
+  --ecco-warn: #b58000;
+  --ecco-warn-ink: #8a4b00;
+  --ecco-alert: #d92d3a;
+  --ecco-alert-ink: #b3261e;
+  --ecco-alert-solid: #d92d3a;
+  --ecco-neutral: #5b6c8a;
+  --ecco-neutral-ink: #475877;
+
+  --ecco-state-live: #13693b;
+  --ecco-state-stale: #8a4b00;
+  --ecco-state-unavailable: #a8201a;
+  --ecco-state-unknown: #515c6b;
+  --ecco-state-simulated: #5b32a8;
+  --ecco-state-unverified: #7a4d00;
+}
+/* @end */
+
+/* ==========================================================================
+   4. Derived tokens (soft tint, line, glow) and the default local accent.
+   Declared on the same scopes as the theme blocks so that a nested theme island
+   recomputes them from ITS OWN base colours (a derived token declared only on
+   the host would be inherited stale into an island).
+   ========================================================================== */
+:host,
+:root,
+[data-ecco-theme] {
+  --ecco-solar-soft: color-mix(in srgb, var(--ecco-solar) var(--ecco-tint-soft), transparent);
+  --ecco-solar-line: color-mix(in srgb, var(--ecco-solar) var(--ecco-line-mix), transparent);
+  --ecco-solar-glow: color-mix(in srgb, var(--ecco-solar) var(--ecco-glow-mix), transparent);
+  --ecco-battery-soft: color-mix(in srgb, var(--ecco-battery) var(--ecco-tint-soft), transparent);
+  --ecco-battery-line: color-mix(in srgb, var(--ecco-battery) var(--ecco-line-mix), transparent);
+  --ecco-battery-glow: color-mix(in srgb, var(--ecco-battery) var(--ecco-glow-mix), transparent);
+  --ecco-house-soft: color-mix(in srgb, var(--ecco-house) var(--ecco-tint-soft), transparent);
+  --ecco-house-line: color-mix(in srgb, var(--ecco-house) var(--ecco-line-mix), transparent);
+  --ecco-house-glow: color-mix(in srgb, var(--ecco-house) var(--ecco-glow-mix), transparent);
+  --ecco-import-soft: color-mix(in srgb, var(--ecco-import) var(--ecco-tint-soft), transparent);
+  --ecco-import-line: color-mix(in srgb, var(--ecco-import) var(--ecco-line-mix), transparent);
+  --ecco-import-glow: color-mix(in srgb, var(--ecco-import) var(--ecco-glow-mix), transparent);
+  --ecco-export-soft: color-mix(in srgb, var(--ecco-export) var(--ecco-tint-soft), transparent);
+  --ecco-export-line: color-mix(in srgb, var(--ecco-export) var(--ecco-line-mix), transparent);
+  --ecco-export-glow: color-mix(in srgb, var(--ecco-export) var(--ecco-glow-mix), transparent);
+  --ecco-gentle-soft: color-mix(in srgb, var(--ecco-gentle) var(--ecco-tint-soft), transparent);
+  --ecco-gentle-line: color-mix(in srgb, var(--ecco-gentle) var(--ecco-line-mix), transparent);
+  --ecco-gentle-glow: color-mix(in srgb, var(--ecco-gentle) var(--ecco-glow-mix), transparent);
+  --ecco-free-soft: color-mix(in srgb, var(--ecco-free) var(--ecco-tint-soft), transparent);
+  --ecco-free-line: color-mix(in srgb, var(--ecco-free) var(--ecco-line-mix), transparent);
+  --ecco-free-glow: color-mix(in srgb, var(--ecco-free) var(--ecco-glow-mix), transparent);
+  --ecco-dump-soft: color-mix(in srgb, var(--ecco-dump) var(--ecco-tint-soft), transparent);
+  --ecco-dump-line: color-mix(in srgb, var(--ecco-dump) var(--ecco-line-mix), transparent);
+  --ecco-dump-glow: color-mix(in srgb, var(--ecco-dump) var(--ecco-glow-mix), transparent);
+  --ecco-accent-soft: color-mix(in srgb, var(--ecco-accent) var(--ecco-tint-soft), transparent);
+  --ecco-accent-line: color-mix(in srgb, var(--ecco-accent) var(--ecco-line-mix), transparent);
+  --ecco-accent-glow: color-mix(in srgb, var(--ecco-accent) var(--ecco-glow-mix), transparent);
+
+  --ecco-ok-soft: color-mix(in srgb, var(--ecco-ok) var(--ecco-tint-soft), transparent);
+  --ecco-ok-line: color-mix(in srgb, var(--ecco-ok) var(--ecco-line-mix), transparent);
+  --ecco-ok-glow: color-mix(in srgb, var(--ecco-ok) var(--ecco-glow-mix), transparent);
+  --ecco-info-soft: color-mix(in srgb, var(--ecco-info) var(--ecco-tint-soft), transparent);
+  --ecco-info-line: color-mix(in srgb, var(--ecco-info) var(--ecco-line-mix), transparent);
+  --ecco-info-glow: color-mix(in srgb, var(--ecco-info) var(--ecco-glow-mix), transparent);
+  --ecco-warn-soft: color-mix(in srgb, var(--ecco-warn) var(--ecco-tint-soft), transparent);
+  --ecco-warn-line: color-mix(in srgb, var(--ecco-warn) var(--ecco-line-mix), transparent);
+  --ecco-warn-glow: color-mix(in srgb, var(--ecco-warn) var(--ecco-glow-mix), transparent);
+  --ecco-alert-soft: color-mix(in srgb, var(--ecco-alert) var(--ecco-tint-soft), transparent);
+  --ecco-alert-line: color-mix(in srgb, var(--ecco-alert) var(--ecco-line-mix), transparent);
+  --ecco-alert-glow: color-mix(in srgb, var(--ecco-alert) var(--ecco-glow-mix), transparent);
+  --ecco-neutral-soft: color-mix(in srgb, var(--ecco-neutral) var(--ecco-tint-soft), transparent);
+  --ecco-neutral-line: color-mix(in srgb, var(--ecco-neutral) var(--ecco-line-mix), transparent);
+  --ecco-neutral-glow: color-mix(in srgb, var(--ecco-neutral) var(--ecco-glow-mix), transparent);
+
+  /* primary button and active-segment gradient (accent to violet) */
+  --ecco-gradient-accent: linear-gradient(135deg, var(--ecco-accent), var(--ecco-accent-2));
+
+  /* page and card background: the Real House radial, top-left light */
+  --ecco-page: radial-gradient(120% 90% at 20% 0%, var(--ecco-bg-top) 0%, var(--ecco-bg-mid) 48%, var(--ecco-bg-low) 100%);
+
+  /* default local accent: components read --ecco-a*, a modifier class (.ecco-a-solar, .ecco-t-warn ...) re-points them */
+  --ecco-a: var(--ecco-accent);
+  --ecco-a-ink: var(--ecco-accent-ink);
+  --ecco-a-soft: var(--ecco-accent-soft);
+  --ecco-a-line: var(--ecco-accent-line);
+  --ecco-a-glow: var(--ecco-accent-glow);
+}
+
+/* ==========================================================================
+   5. v0.2 additions: scene, glass dock, feature buttons, wall density
+   Measured basis (UI_SPEC 2.3, spec/tools/contrast_dock.py and contrast_dock2.py, five Real House plates, the brightest
+   veiled backdrop is the winter-snow plate at the stage foot, 99.5th percentile rgb 96,101,115):
+     - v0.1 / concept C dock (fill 0.74 and 0.68, accent tint 20 %, text-2 #9aa7c2): secondary text only 3.4 to 4.1 : 1 (FAILS 4.5),
+       alert-ink 4.0 : 1; primary text #e9eefb passes (7.0 to 8.4 : 1). On an UNVEILED plate it falls to 2.2 to 3.0 : 1.
+     - v0.2 dock (fill 0.92 and 0.90, accent tint 8 %, lamp leak 8 %, secondary text --ecco-dock-text-2 #b4c0d8):
+       secondary text 6.98 : 1, primary 11.0 : 1, every ink >= 6.3 : 1 at the worst corner (tint stacked on the lightest backdrop).
+     - opaque fallback --ecco-dock-solid #0f1830: secondary 7.33 : 1, primary 11.55 : 1.
+   Rule: a dock overlaps the scene ONLY inside the veiled lip zone (UI_SPEC 3.1), never over the bare plate.
+   ========================================================================== */
+:host,
+:root,
+[data-ecco-theme] {
+  /* scene constants (the plate's own colours: light leaks and scrims only, never text) */
+  --ecco-scene-lamp: 255, 178, 86;
+  --ecco-scene-shadow: 5, 10, 22;
+  --ecco-scene-bg: #050a14;
+  --ecco-lip: 52px;            /* how far a dock overlaps the foot of the stage on mid and narrow layouts (44px on phone) */
+  --ecco-lip-narrow: 44px;
+  --ecco-blur-dock: 16px;
+  --ecco-blur-chrome: 46px;    /* shell only: the blurred plate copy behind the card chrome; replaced by a pre-blurred 200 px crop when perf is low */
+  --ecco-wall-k: 1;            /* density multiplier; the scene shell sets 1.25 at a card width of 1600 px or more */
+  --ecco-feature-fill: linear-gradient(135deg, var(--ecco-a), color-mix(in srgb, var(--ecco-a) 70%, var(--ecco-bg-top)));
+}
+
+/* dark values (the only values a scene or dock surface ever uses) */
+:host,
+:root,
+[data-ecco-theme="dark"] {
+  --ecco-dock-fill-1: rgba(20, 30, 58, 0.92);
+  --ecco-dock-fill-2: rgba(9, 14, 27, 0.90);
+  --ecco-dock-solid: #0f1830;                      /* opaque fallback: no backdrop-filter, perf low, wall tablet */
+  --ecco-dock-tint: 8%;                            /* accent corner light; at most 8 % so secondary text keeps >= 6.9 : 1 */
+  --ecco-dock-leak: 8%;                            /* garden-lamp light leak along the foot of a dock */
+  --ecco-dock-border: rgba(255, 255, 255, 0.14);
+  --ecco-dock-text-2: #b4c0d8;                     /* secondary text ON a dock or on the scene chrome; --ecco-text-2 is not used there */
+  --ecco-pin-fill: rgba(9, 14, 26, 0.84);          /* = --ecco-glass: the Real House pill plate */
+  --ecco-chip-glass: rgba(9, 14, 26, 0.74);        /* title chip, shelf */
+  --ecco-strip-fill-1: rgba(26, 38, 70, 0.80);     /* status strip, calm to working */
+  --ecco-strip-fill-2: rgba(9, 14, 27, 0.78);
+}
+
+/* light values: flat surfaces only. A dock never renders in the light theme, but a flat card that borrows the dock look gets these. */
+:host([data-ecco-theme="light"]),
+[data-ecco-theme="light"] {
+  --ecco-dock-fill-1: rgba(255, 255, 255, 0.94);
+  --ecco-dock-fill-2: rgba(244, 248, 255, 0.92);
+  --ecco-dock-solid: #ffffff;
+  --ecco-dock-tint: 8%;
+  --ecco-dock-leak: 0%;
+  --ecco-dock-border: rgba(16, 38, 78, 0.16);
+  --ecco-dock-text-2: #475877;
+  --ecco-pin-fill: rgba(255, 255, 255, 0.9);
+  --ecco-chip-glass: rgba(255, 255, 255, 0.82);
+  --ecco-strip-fill-1: rgba(255, 255, 255, 0.92);
+  --ecco-strip-fill-2: rgba(244, 248, 255, 0.9);
+}
+
+/* Perf switch (UI_SPEC 2.5): set data-ecco-perf="low" on the card host. The shell sets it from config (perf: low) or automatically
+   when matchMedia("(prefers-reduced-transparency: reduce)") matches, deviceMemory <= 2 or hardwareConcurrency <= 4.
+   Effects are in components.css and scene.css: no backdrop-filter, solid docks, no 46 px blur layer, packets become static dashes. */

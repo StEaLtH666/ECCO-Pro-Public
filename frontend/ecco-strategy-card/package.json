@@ -1,0 +1,30 @@
+{
+  "name": "ecco-strategy-card",
+  "version": "0.1.0",
+  "description": "A read-only Home Assistant Lovelace card that presents today's and tomorrow's ECCO strategies side by side: confidence, the reasons in plain words, the planned actions on 24 hour lanes, the estimated energy and the cost bounds. It shows ECCO Intelligence advice and applies nothing.",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "custom-card",
+    "hacs",
+    "energy",
+    "strategy",
+    "read-only"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test --test-concurrency=1 \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "lit": "^3.1.4"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.1",
+    "typescript": "^5.5.4"
+  }
+}

@@ -11,7 +11,7 @@ import { MDocument, parseHtml } from './minidom.mjs';
 
 const {
   renderAll, fillTime, timeTexts, timeView, makeAnchor, deriveModel, resolveSummaryView, planPatch,
-  RECOVERY_TILES, RAW_ROWS, SENTENCE, WARNING_TEXT, KIND_TEXT, LD_TEXT, DF_TEXT, W_TEXT, STYLE, CARD_DEFS,
+  RAW_ROWS, SENTENCE, WARNING_TEXT, KIND_TEXT, LD_TEXT, DF_TEXT, W_TEXT, STYLE, CARD_DEFS,
   blockerText, unusableSentence, priorBlockerText, priorReplaceNote, FALLBACK_BLOCKER, moreBlockers, REGS,
 } = card;
 
@@ -65,7 +65,7 @@ function allStaticStrings() {
     else if (Array.isArray(o)) o.forEach(push);
     else if (o && typeof o === 'object') Object.values(o).forEach(push);
   };
-  push(SENTENCE); push(WARNING_TEXT); push(KIND_TEXT); push(LD_TEXT); push(DF_TEXT); push(W_TEXT); push(RECOVERY_TILES); push(RAW_ROWS);
+  push(SENTENCE); push(WARNING_TEXT); push(KIND_TEXT); push(LD_TEXT); push(DF_TEXT); push(W_TEXT); push(RAW_ROWS);
   push(card.FLOW_TEXT); push(card.GATE_LABEL); // FB-B2: the Save / Invalidate flow tables
   push(REGS.map((r) => r.name));
   for (const b1 of card.CLASS_NAMES) push(unusableSentence(b1, 7));
@@ -177,20 +177,14 @@ test('FB-B2: the inert Save placeholder is gone; Restore and Acknowledge control
   }
 });
 
-test('recovery tiles are three ghosted, inert tiles with stage chips (FB-B2: the arm tile became the live Arm controls)', () => {
+test('UI3 (COPY_AUDIT PC-05, PC-06): card 8 has no ghost tiles, no Reserved chip and no stage tags; it says where the recovery controls are, and carries no control', () => {
   const c8 = renderScenario('idle_saved').out.cards.c8.inner;
-  // FB-B2: the Suspend / Arm ghost tile is gone (the arm is live in cards 1 and 4): three ghost tiles remain
-  assert.equal(count(c8, /class="ghost"/g), 3);
-  assert.equal(count(c8, /aria-disabled="true"/g), 3);
-  assert.doesNotMatch(c8, /data-act|<button|tabindex/);
-  for (const t of RECOVERY_TILES) assert.match(c8, new RegExp(`>${t.stage}<`));
-  assert.deepEqual(RECOVERY_TILES.map((t) => [t.label, t.stage]), [
-    ['Restore Saved Profile', 'FB-E'], ['Recovery Hold', 'FB-E'], ['Validated Resume', 'FB-F'],
-  ]);
-  assert.match(c8, /Reserved/);
-  assert.match(STYLE, /\.ghost \{[^}]*opacity: \.45/);
-  assert.match(STYLE, /\.ghost \{[^}]*dashed/);
-  assert.match(STYLE, /#c8 \{ min-height: 140px/);
+  assert.match(c8, /Recovery controls: Recovery panel above\./);
+  assert.doesNotMatch(c8, /class="ghost"|Reserved|FB-E|FB-F|later stages|data-act|<button|tabindex|aria-disabled/);
+  assert.equal(card.RECOVERY_TILES, undefined, 'the ghost tile table is gone');
+  assert.doesNotMatch(STYLE, /\.ghosts?\b|#c8 \{ min-height/, 'and so is its stylesheet');
+  assert.equal(SENTENCE.recoveryReserved, undefined);
+  assert.equal(SENTENCE.futureRecovery, undefined);
 });
 
 test('review button states render with aria-disabled and a reason (still focusable)', () => {
@@ -215,7 +209,7 @@ test('review sentences follow design 5.3 headline table', () => {
   assert.deepEqual(head('reading'), ['READING INVERTER', 'Read-only. Two passes, four reads, then a compare. Usually 2–3 s.']);
   assert.equal(head('ready_match')[0], 'CANDIDATE READY');
   assert.match(head('ready_match')[1], /^Both passes agree on all 31 registers\. Candidate expires in 1:2[0-9]\.$/);
-  assert.deepEqual(head('not_saveable'), ['NOT SAVEABLE', 'Values read cleanly but cannot be saved in Fallback V1. See the candidate card.']);
+  assert.deepEqual(head('not_saveable'), ['NOT SAVEABLE', 'Values read cleanly but cannot be saved in a profile. See the candidate card.']);
   assert.equal(head('mismatch')[0], 'CONFIGURATION CHANGED DURING READ');
   assert.equal(head('mismatch')[1], 'live configuration changed during the read (register 257: 8000 then 5000); another controller may be editing - review again');
   assert.deepEqual(head('read_error'), ['REVIEW NOT COMPLETED', 'no response reading registers 241/53']);
@@ -372,7 +366,7 @@ test('card 1 headline, colour and rows per profile state', () => {
   const t = textNodes(c1('idle_saved').inner);
   // FB-B2: the Invalidate control follows the rows. FB-B2 (AW-6): the tail is pinned EXACTLY - the six row texts, then the Arm Invalidate
   // button and its caption, and nothing else (the earlier prefix-only form let any extra text after the ID pass)
-  assert.deepEqual(t.slice(t.indexOf('Generation')), ['Generation', '7', 'Saved', t[t.indexOf('Saved') + 1], 'ID', /id=([0-9A-F]{8})/.exec(scenarios.idle_saved.summary)[1], 'Arm Invalidate', card.FLOW_TEXT.armCaption]);
+  assert.deepEqual(t.slice(t.indexOf('Generation')), ['Generation', '7', 'Saved', t[t.indexOf('Saved') + 1], 'ID', /id=([0-9A-F]{8})/.exec(scenarios.idle_saved.summary)[1], 'Arm invalidate', card.FLOW_TEXT.armCaption]);
   assert.match(t[t.indexOf('Saved') + 1], /2026/);
   assert.match(renderScenario('unusable').out.cards.c1.inner, /witness: valid/);
   assert.match(renderScenario('unusable').out.cards.c1.inner, /defect: integrity check mismatch/);
@@ -411,7 +405,7 @@ test('card 2 colour, icon and chips', () => {
 test('card 5: footer sentences and tone', () => {
   const c5 = (n, s = 0) => renderScenario(n, { elapsedS: s }).out.cards.c5;
   // FB-B2: with the arm entity configured and off, a clean candidate says the save is allowed once the arm is on
-  assert.match(c5('ready_match').inner, /<div class="foot ok">Save is allowed once the arm is on: use Arm Save in the candidate card\.<\/div>/);
+  assert.match(c5('ready_match').inner, /<div class="foot ok">Save is allowed once the arm is on: use Arm save in the candidate card\.<\/div>/);
   // FB-B2 (CARD-08), before: `c5('arm_on_ready')` (no intent) said "Save is armed: confirm it in the candidate card". The candidate card opens its confirmation
   // only for an arm this card switched on for a save, so card 5 says "armed" only then; any other arm that is on gets its own sentence and a warning tone
   const armedFor = (intent) => renderScenario('arm_on_ready', { armOnS: 3, elapsedS: 10, ui: { intent } }).out.cards.c5;
@@ -424,7 +418,7 @@ test('card 5: footer sentences and tone', () => {
     assert.equal(c.state, 'var(--warn)', String(intent));
   }
   assert.equal(c5('ready_match').state, 'var(--ok)');
-  assert.match(c5('not_saveable').inner, /<div class="foot bad">Save would be refused: Profile values valid for Fallback V1\.<\/div>/);
+  assert.match(c5('not_saveable').inner, /<div class="foot bad">Save would be refused: Profile values can be saved\.<\/div>/);
   assert.equal(c5('not_saveable').state, 'var(--bad)');
   assert.match(c5('ready_nosup').inner, /Save would be refused: Supervision stable\./);
   assert.match(c5('ready_nosup').inner, /No stable heartbeat \(SUSPECT\)/);
@@ -503,7 +497,7 @@ test('summary: settings strip, slot table, diff markers only in the candidate vi
   assert.doesNotMatch(match, /legend/);
   const tiles = textNodes(match);
   assert.deepEqual(tiles.slice(tiles.indexOf('Export mode'), tiles.indexOf('Export mode') + 8), ['Export mode', 'Zero Export', 'Energy model', 'Load First', 'Grid charging', 'On', 'TOU schedule', 'On']);
-  assert.match(match, /Not restored by Fallback V1: grid-charge current 150 A · export limit 8000 \(not evidence of export limitation\) · solar export on/);
+  assert.match(match, /Not restored from the saved profile: grid-charge current 150 A · export limit 8000 \(not evidence of export limitation\) · solar export on/);
   assert.match(match, /Slot times form a valid 24 h ring ✓/);
   assert.match(renderScenario('ready_w6').out.cards.c6.inner, /Slot times are not a valid 24 h ring/);
   assert.equal(count(renderScenario('ready_ctx_diff').out.cards.c6.inner, /class="diff"/g), 1);
@@ -850,9 +844,9 @@ test('FB-B2 candidate card: Arm Save is offered with a candidate and says why wh
   const arm = tagOf(ready, 'arm');
   assert.match(arm, /type="button" class="btn" data-act="arm" data-fk="arm" aria-disabled="false"/);
   assert.doesNotMatch(arm, /\stitle=/);
-  assert.match(ready, /Arm Save<\/button>/);
-  assert.match(ready, /Arm turns off by itself after 2 min, and whenever you press Review, Save or Invalidate\./);
-  assert.doesNotMatch(ready, /data-act="save"|class="confirm"|Save Fallback Profile/, 'no Save button before the arm is on');
+  assert.match(ready, /Arm save<\/button>/);
+  assert.match(ready, /The arm turns off by itself after 2 minutes, and whenever you press Review, Save or Invalidate\./);
+  assert.doesNotMatch(ready, /data-act="save"|class="confirm"|Save profile</, 'no Save button before the arm is on');
   assert.match(ready, /Candidate ready for save/);
   // disabled with the reason, still focusable (aria-disabled, never the disabled attribute), reason visible AND in the title
   for (const [name, reason, extra] of [
@@ -916,7 +910,7 @@ test('FB-B2 confirmation panel: the candidate ID being confirmed, what the save 
   const save = tagOf(html, 'save');
   assert.match(save, /class="btn go" data-act="save" data-fk="save" data-id="5F3A9C21B04E7D18" data-variant="save" aria-disabled="false"/);
   assert.doesNotMatch(save, /\stitle=|\sdisabled(\s|>)/);
-  assert.match(html, /Save Fallback Profile<\/button>/);
+  assert.match(html, /Save profile<\/button>/);
   assert.match(tagOf(html, 'arm-cancel'), /class="btn quiet" data-act="arm-cancel" data-fk="arm-cancel"/);
   assert.match(html, /Cancel<\/button>/);
   assert.match(html, /Every attempt turns the arm off and uses up the candidate, even when it is refused\./);
@@ -975,7 +969,7 @@ test('FB-B2 confirmation panel: REPLACE CORRUPT, first save and replacing a lost
   assert.match(rc, /<span class="v mono phrase">SAVE C0FFEE00C0FFEE01 REPLACE CORRUPT<\/span>/);
   assert.match(tagOf(rc, 'save'), /data-id="C0FFEE00C0FFEE01" data-variant="replace_corrupt"/);
   assert.match(rc, /Replace damaged profile<\/button>/);
-  assert.doesNotMatch(rc, />\s*Save Fallback Profile</);
+  assert.doesNotMatch(rc, />\s*Save profile</);
   assert.match(rc, /Replaces a damaged stored profile\. Expected result: generation 8\./);
   const first = c4of('arm_on_first', { armOnS: 3, elapsedS: 20, ui: SAVE_UI });
   assert.match(first, /First save: no profile is stored yet\. Expected result: generation 1\./);
@@ -1052,7 +1046,7 @@ test('FB-B2 outcome panels: each result from the dongle is shown in the candidat
   assert.equal(ok[1], 'SAVED');
   assert.equal(ok[2], 'Saved and verified this boot: generation 8, 12 Sept 2026, 14:23.');
   assert.deepEqual(ok.slice(3), ['Generation', '8', 'Saved', '12 Sept 2026, 14:23', 'ID', '7C5A0E91']);
-  assert.match(c1of('saved_ok'), /Known-good profile generation 8, saved 12 Sept 2026, 14:23\./);
+  assert.match(c1of('saved_ok'), /Saved profile \(generation 8\), saved 12 Sept 2026, 14:23\./);
   // the first save
   assert.match(textNodes(c4of('saved_first')).join(' '), /Saved and verified this boot: generation 1, /);
   // SAVE_UNCONFIRMED: B1 is unusable and says restart; the outcome says do not press Save again and when not to restart
@@ -1078,14 +1072,14 @@ test('FB-B2 Saved profile card: the guarded Invalidate control, only for a VALID
   const idle = c1of('idle_saved');
   const arm = tagOf(idle, 'arm-invalidate');
   assert.match(arm, /type="button" class="btn quiet" data-act="arm-invalidate" data-fk="arm-invalidate" aria-disabled="false"/);
-  assert.match(idle, /Arm Invalidate<\/button>/);
-  assert.match(idle, /Arm turns off by itself after 2 min, and whenever you press Review, Save or Invalidate\./);
+  assert.match(idle, /Arm invalidate<\/button>/);
+  assert.match(idle, /The arm turns off by itself after 2 minutes, and whenever you press Review, Save or Invalidate\./);
   assert.match(idle, /<div class="actblock" data-act="stay">/, 'a click on the control block never opens the more-info dialog');
   // no other class, no unavailable profile, no arm entity: no control
   for (const n of ['not_captured', 'invalidated', 'unusable', 'unreadable', 'profile_lost', 'profile_stale', 'corrupt_domain', 'save_unconfirmed', 'unavailable']) {
-    assert.doesNotMatch(c1of(n), /data-act="arm-invalidate"|Arm Invalidate/, n);
+    assert.doesNotMatch(c1of(n), /data-act="arm-invalidate"|Arm invalidate/, n);
   }
-  assert.doesNotMatch(c1of('idle_saved', { ids: NOARM }), /Arm Invalidate|data-act="arm-invalidate"/);
+  assert.doesNotMatch(c1of('idle_saved', { ids: NOARM }), /Arm invalidate|data-act="arm-invalidate"/);
   // VALID with a lagging witness can still be invalidated
   assert.match(tagOf(c1of('witness_lag'), 'arm-invalidate'), /aria-disabled="false"/);
   // reasons it cannot be armed now
@@ -1104,7 +1098,7 @@ test('FB-B2 Saved profile card: the guarded Invalidate control, only for a VALID
   assert.match(tagOf(c1of('idle_saved', { E: { ...scenarios.idle_saved, supervision_stable: 'off', supervision_state: 'LOST', ntp_synced: 'off', free_power_arm: 'on' } }), 'arm-invalidate'), /aria-disabled="false"/);
   // the arm press that has not been echoed yet
   assert.match(c1of('idle_saved', { ui: { intent: 'invalidate', armPending: true } }), /Arming…<\/button>/);
-  assert.match(c1of('idle_saved', { ui: { intent: 'save', armPending: true } }), /Arm Invalidate<\/button>/, 'a pending save arm does not relabel the invalidate button');
+  assert.match(c1of('idle_saved', { ui: { intent: 'save', armPending: true } }), /Arm invalidate<\/button>/, 'a pending save arm does not relabel the invalidate button');
 });
 
 test('FB-B2 invalidate confirmation: the stored profile\'s full 16-hex binding, the phrase, every prerequisite, the candidate note', () => {
@@ -1121,7 +1115,7 @@ test('FB-B2 invalidate confirmation: the stored profile\'s full 16-hex binding, 
   assert.deepEqual([...html.matchAll(/<div class="l">([^<]*)<span class="sr"> - (passed|not met|unknown)<\/span>/g)].map((m) => m[1]),
     ['Arm on', 'No other Fallback Profile operation running', 'Saved profile is VALID', 'Generation can advance', 'Profile ID matches the saved values', 'Inverter bus idle']);
   assert.match(tagOf(html, 'invalidate'), /class="btn go" data-act="invalidate" data-fk="invalidate" data-id="2BAEBFE97F4E04BC" aria-disabled="false"/);
-  assert.match(html, /Invalidate Profile<\/button>/);
+  assert.match(html, /Invalidate profile<\/button>/);
   assert.match(tagOf(html, 'arm-cancel'), /data-fk="arm-cancel-inv"/);
   assert.match(html, /Every attempt turns the arm off, even when it is refused\./);
   assert.doesNotMatch(html, /This also discards the current candidate/);
@@ -1202,8 +1196,6 @@ test('FB-B2 CSS: the new controls keep the 44 px target, wrap long phrases, and 
   assert.match(rule('.actres').body, /cursor:\s*default/);
   // dark tokens only: no light-theme or viewport rule was added for the new blocks
   assert.doesNotMatch(STYLE, /@media \(max-width|prefers-color-scheme/);
-  // the Recovery area keeps three ghost tiles in a three-column grid
-  assert.match(rule('.ghosts').body, /repeat\(3, minmax\(0, 1fr\)\)/);
 });
 
 test('FB-B2 source guards: the arm and execute calls are built in exactly the click handlers; trusted clicks only', () => {
@@ -1438,7 +1430,7 @@ test('FB-B2 CARD-08: an arm that is on without an Arm click of this card shows t
         assert.doesNotMatch(html, /class="armstrip"/, label);
         continue;
       }
-      assert.doesNotMatch(html, /class="confirm"|data-act="save"|Save Fallback Profile|Replace damaged profile/, `${label}: no confirmation, no Save button`);
+      assert.doesNotMatch(html, /class="confirm"|data-act="save"|Save profile<|Replace damaged profile/, `${label}: no confirmation, no Save button`);
       assert.match(html, /<div class="armstrip" data-act="stay">/, label);
       assert.ok(html.includes(`${STRIP[intent]} Arm timer: <span data-t="arm"></span>`), `${label}: ${STRIP[intent]}`);
       assert.match(tagOf(html, 'arm-cancel'), /data-fk="arm-cancel-strip"/, `${label}: a way to turn the arm off`);
@@ -1524,4 +1516,20 @@ test('FB-B2 CARD-02: entity text in the top bar, in the review sentences and in 
     assert.ok(u.out.cards.c1.inner.includes(`<div>witness: ${card.esc(short)}</div>`), 'the witness word is printed, escaped');
     assert.ok(u.out.cards.c1.inner.includes(`title="${card.esc(`ld=${short} df=${short} w=${short}`)}"`), 'and the tooltip');
   }
+});
+
+test('UI3 (render-rig finding): secondary text is 62 % white (46 % measured 4.45 to 1) and no rule of the stylesheet sets text under 11 px, nor under 12 px unless it is tracked capitals', () => {
+  assert.match(STYLE, /--text-3: rgba\(255,255,255,0\.62\);/);
+  for (const m of STYLE.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const fs = /font-size:\s*(\d*\.?\d+)px/.exec(m[2]);
+    if (!fs) continue;
+    const size = Number(fs[1]);
+    const caps = /text-transform:\s*uppercase/.test(m[2]) && /letter-spacing:\s*\.?\d/.test(m[2]);
+    assert.ok(size >= 12 || (size >= 11 && caps), `${m[1].trim()} sets ${size} px`);
+  }
+});
+
+test('UI3 render-rig finding: the card eyebrows are tracked capitals with at least 0.06 em of tracking (11 px capitals are allowed only so)', () => {
+  const m = /\.eyebrow \{[^}]*font-size: 11px;[^}]*letter-spacing: \.(\d+)em;[^}]*text-transform: uppercase/.exec(STYLE);
+  assert.ok(m && Number(`0.${m[1]}`) >= 0.06, m ? m[0] : 'no eyebrow rule');
 });

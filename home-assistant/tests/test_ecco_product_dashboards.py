@@ -5,13 +5,16 @@ The two dashboards (home-assistant/dashboards/ecco_production.yaml and ecco_geek
 cards by home-assistant/dashboards/build_product_dashboards.py. This suite proves:
 
   1. REPRODUCIBLE: both files equal a fresh build of the builder, byte for byte; LF only, ASCII, no tab, no trailing space on a new line.
-  2. SHAPE: Production has exactly the views Overview, Intelligence, Settings and Scheduling, System Health; Geek has Geek Mode, Inverter /
-     Advanced, Safety, Manual Controls; view paths are unique; the legacy ecco_pro.yaml is untouched by this work (it still has its eleven views).
-  3. NO FUNCTION LOST: every card of the legacy dashboard is reused byte for byte, or is on the builder's DROPPED list and then has an identical
-     (apart from comments, blank lines and the grid column width) twin that IS kept, or is one of the three Power Flow chart copies replaced
-     by the one chart card, or is a heading renamed by exactly one text edit. The counts add up.
-  4. ONE CHART DEFINITION: exactly one `custom:ecco-power-flow-chart-card` mapping and the aliases that reuse it; no ApexCharts Power Flow
-     chart is left in either new dashboard; the chart reads the energy counters of the contract for the long periods.
+  2. SHAPE: Production has exactly the seven views Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System
+     Health; Geek has Geek Mode, Inverter / Advanced, Safety, Manual Controls; view paths are unique; the legacy ecco_pro.yaml is untouched by this
+     work (it still has its eleven views); every view starts with the status strip (STOP GRID CHARGING always visible) and every Production view
+     has exactly one scene shell with the dock cards of its mode (UI3, phase 2).
+  3. NO FUNCTION LOST: every card of the legacy dashboard is reused byte for byte (or with the builder's declared TEXT_EDITS), or is on the
+     builder's DROPPED list and then has an identical (apart from comments, blank lines and the grid column width) twin that IS kept, or is one
+     of the three Power Flow chart copies replaced by the one chart card, or is a heading renamed by exactly one text edit, or is RETIRED with a
+     stated reason and a replacement that exists in the generated text. The counts add up.
+  4. ONE CHART DEFINITION: exactly one `custom:ecco-power-flow-chart-card` mapping; no ApexCharts Power Flow chart is left in either new
+     dashboard; the chart reads the long-term statistics of the dongle's own lifetime counters for the long periods.
   5. CONTRACT CONFORMANCE (T-023): every entity id the new text uses that the legacy dashboard does not already use is in the integration
      contract (section 12 panels and the lists of existing entities); every entity key of a new card is a key that card understands, and its
      required keys are present.
@@ -73,7 +76,9 @@ for nm, t in (("production", prod_text), ("geek", geek_text)):
 
 # ------------------------------------------------------------------------------------------------------------------------------
 print("[2] shape")
-check("Production views", [v["title"] for v in prod["views"]] == ["Overview", "Intelligence", "Settings and Scheduling", "System Health"], str([v["title"] for v in prod["views"]]))
+# UI3 (owner direction 14 Dec, UI_SPEC 4.2): seven Production views; before: Overview, Intelligence, Settings and Scheduling, System Health
+check("Production views", [v["title"] for v in prod["views"]] == ["Overview", "Gentle", "Charge and export", "Intelligence", "Power flow", "Settings and Scheduling", "System Health"], str([v["title"] for v in prod["views"]]))
+check("Production view paths are the ones the shell's navigation and the cards' links name", [v["path"] for v in prod["views"]] == ["ecco-overview", "ecco-gentle", "ecco-charge-export", "ecco-intelligence", "ecco-power-flow", "ecco-settings", "ecco-system-health"])
 check("Geek views", [v["title"] for v in geek["views"]] == ["Geek Mode", "Inverter / Advanced", "Safety", "Manual Controls"], str([v["title"] for v in geek["views"]]))
 paths = [v["path"] for v in prod["views"]] + [v["path"] for v in geek["views"]]
 check("view paths are unique across both dashboards", len(paths) == len(set(paths)), str(paths))
@@ -86,9 +91,8 @@ print("[3] no function lost")
 src = B.Legacy()
 all_new = prod_text + "\n" + geek_text
 def norm(lines):
-    return [ln for ln in lines if ln.strip() and not ln.strip().startswith("#") and not re.match(r"^\s*columns: \d+$", ln)]
-kept, dropped, replaced, renamed = [], [], [], []
-reserve_edited = []
+    return [ln for ln in lines if ln.strip() and not ln.strip().startswith("#") and not re.match(r"^\s*columns: (\d+|full)$", ln)]
+kept, dropped, replaced, renamed, retired, edited = [], [], [], [], [], []
 missing = []
 for vi in range(len(src.views)):
     for si in range(len(src.sections(vi))):
@@ -97,23 +101,25 @@ for vi in range(len(src.views)):
             blk = "\n".join(src.card(vi, si, ci))
             if key in B.REPLACED_BY_CHART:
                 replaced.append(key)
-            elif key in B.DROPPED:
-                dropped.append(key)
             elif key in B.RENAMED_HEADINGS:
                 renamed.append(key)
                 if "\n".join(src.heading_card(vi, si, ci)) not in all_new:
                     missing.append(key)
+            elif key in B.TEXT_EDITS:
+                edited.append(key)           # reused with exactly the declared edits (the edit table is applied to the legacy text here too)
+                if "\n".join(B.edited(src, vi, si, ci)) not in all_new:
+                    missing.append(key)
             elif blk in all_new:
                 kept.append(key)
-            elif (B.RESERVE_PANEL_EDIT[0].rstrip("\n") in blk
-                  and blk.replace(B.RESERVE_PANEL_EDIT[0].rstrip("\n"), B.RESERVE_PANEL_EDIT[1].rstrip("\n"), 1) in all_new):
-                kept.append(key)            # R1 integration: reused with ONE added line (the reserve panel flag), checked below
-                reserve_edited.append(key)
+            elif key in B.RETIRED:
+                retired.append(key)
+            elif key in B.DROPPED:
+                dropped.append(key)
             else:
                 missing.append(key)
-total = len(kept) + len(dropped) + len(replaced) + len(renamed)
+total = len(kept) + len(dropped) + len(replaced) + len(renamed) + len(retired) + len(edited)
 legacy_total = sum(len(src.cards(vi, si)) for vi in range(len(src.views)) for si in range(len(src.sections(vi))))
-check("every legacy card is reused byte for byte, renamed by one edit, replaced by the chart, or on the DROPPED list", not missing, str(missing))
+check("every legacy card is reused byte for byte, reused with its declared text edits, renamed by one edit, replaced by the chart, RETIRED with a reason, or on the DROPPED list", not missing, str(missing))
 check("the counts add up to every legacy card", total == legacy_total, f"{total} vs {legacy_total}")
 check("exactly the three ApexCharts Power Flow copies are replaced", sorted(replaced) == sorted(B.REPLACED_BY_CHART) and len(replaced) == 3)
 bad = []
@@ -125,9 +131,15 @@ for key, (kept_at, reason) in B.DROPPED.items():
 check("every dropped card has an identical twin (apart from comments, blank lines and the grid column width) that IS kept", not bad, str(bad))
 check("every dropped card has a stated reason of at least 10 characters", all(len(r[1]) >= 10 for r in B.DROPPED.values()))
 check("the only renamed headings are the two named ones, each by one text edit", sorted(renamed) == sorted(B.RENAMED_HEADINGS) and len(renamed) == 2)
-check("R1 integration: exactly ONE reused card carries an added line, the Energy Actions card's `reserve_panel: true`, once, in Production only",
-      len(reserve_edited) == 1 and prod_text.count(B.RESERVE_PANEL_EDIT[1]) == 1 and geek_text.count("reserve_panel") == 0
-      and B.RESERVE_PANEL_EDIT[1] == B.RESERVE_PANEL_EDIT[0] + "              reserve_panel: true\n", str(reserve_edited))
+# UI3: the retired cards. Each has a reason and a marker that must appear in a generated file, so the replacement is proven to exist.
+bad_ret = [k for k, (marker, reason) in B.RETIRED.items() if len(reason) < 25 or not marker or (marker not in all_new and marker not in "\n".join(B.HEADER_PRODUCTION.splitlines() + B.HEADER_GEEK.splitlines()))]
+check("every RETIRED legacy card has a reason of at least 25 characters and its replacement (the marker) exists in the generated text or its header", not bad_ret, str(bad_ret))
+check("no RETIRED card is also kept (the two tables cannot disagree)", not [k for k in B.RETIRED if k in kept], str([k for k in B.RETIRED if k in kept]))
+check("the declared text edits are exactly the V1 wording of the Manual Controls view (COPY_AUDIT GK rows) and each applies the stated number of times", sorted(B.TEXT_EDITS) == [(10, 0, 0), (10, 0, 1), (10, 0, 2)] and all(len(B.edited(src, *k)) > 0 for k in B.TEXT_EDITS))
+def v1_lines(k):
+    return [ln for ln in B.edited(src, *k) if not ln.strip().startswith("#") and ("Fallback V1" in ln or "(V1)" in ln or "known-good" in ln)]
+check("after the edits the Manual Controls cards carry no V1 wording in any text they show (comment lines are not shown)", not [v1_lines(k) for k in B.TEXT_EDITS if v1_lines(k)], str([v1_lines(k) for k in B.TEXT_EDITS]))
+check("the Energy Actions card is gone from Production and with it the reserve_panel edit (the Controls card owns the reserve panel)", "custom:ecco-energy-actions-card" not in prod_text and "reserve_panel" not in prod_text and not hasattr(B, "RESERVE_PANEL_EDIT"))
 check("the legacy ecco_pro.yaml text itself is unchanged by this work (its sha256 is read by the builder, not rewritten)", legacy_text == (REPO / "home-assistant" / "dashboards" / "ecco_pro.yaml").read_bytes().decode("utf-8"))
 
 # ------------------------------------------------------------------------------------------------------------------------------
@@ -149,12 +161,15 @@ for nm, d in (("production", prod), ("geek", geek)):
         if m.get("type") == "custom:apexcharts-card" and "Power Flow" in str((m.get("header") or {}).get("title", "")):
             apex_power[nm] += 1
     walk(d["views"], f)
-check("Production uses the chart card three times (Overview, Intelligence, System Health) through ONE definition", len(charts["production"]) == 3 and all(c is charts["production"][0] for c in charts["production"]))
-check("the definition is written once and reused by two aliases", prod_text.count("&ecco_power_flow_chart") == 1 and prod_text.count("*ecco_power_flow_chart") == 2)
+# UI3: the chart sits once, in the Power flow view (inside its scene shell as a dock); the three ApexCharts copies it replaced are gone
+check("Production uses the chart card ONCE, in the Power flow view, as a dock of its scene shell", len(charts["production"]) == 1 and prod["views"][4]["sections"][1]["cards"][0]["docks"][0] is charts["production"][0], str(len(charts["production"])))
+check("the definition is written once (one anchor, no alias needed)", prod_text.count("&ecco_power_flow_chart") == 1 and prod_text.count("*ecco_power_flow_chart") == 0)
 check("no ApexCharts Power Flow chart is left in either new dashboard", apex_power == {"production": 0, "geek": 0}, str(apex_power))
 c0 = charts["production"][0]
 check("the chart reads the five power series and the six energy counters (total) and the six running daily counters", set(c0["entities"]) == {"solar", "house", "battery", "grid", "soc"} and set(c0["energy"]) == set(c0["today"]) == {"solar", "house", "import", "export", "charge", "discharge"})
-check("every energy counter id is a contract counter (_total) and every running counter a _today", all(v.endswith("_total") for v in c0["energy"].values()) and all(v.endswith("_today") for v in c0["today"].values()))
+RAW_LIFETIME = {"sensor.ecco_clock_dongle_ecco_total_pv_energy", "sensor.ecco_clock_dongle_ecco_total_load_energy", "sensor.ecco_clock_dongle_ecco_total_grid_import",
+                "sensor.ecco_clock_dongle_ecco_total_grid_export", "sensor.ecco_clock_dongle_ecco_total_battery_charge", "sensor.ecco_clock_dongle_ecco_total_battery_discharge"}
+check("every energy counter id is one of the dongle's six lifetime counters (the ids the Energy dashboard uses, statistics since the dongle was added; the alias _total ids start empty) and every running counter a _today alias", set(c0["energy"].values()) == RAW_LIFETIME and all(v.endswith("_today") for v in c0["today"].values()))
 check("the Geek dashboard has no Power Flow chart (it is a Production instrument)", charts["geek"] == [])
 check("UI-03: the chart flips the dongle's battery sensor, which reports DISCHARGE as positive (battery_charge_positive: false), so above zero means charging in the day and the long views alike; the grid sensor already reads import as positive and is not flipped",
       c0.get("battery_charge_positive") is False and "grid_import_positive" not in c0 and c0["entities"]["battery"].endswith("_ecco_battery_output_power"), str({k: c0.get(k) for k in ("battery_charge_positive", "grid_import_positive")}))
@@ -194,8 +209,26 @@ check("the card sources expose their key lists", len(strip_keys) >= 20 and len(r
 strips = []
 panels = []
 walk(prod["views"], lambda m: strips.append(m) if m.get("type") == "custom:ecco-status-strip-card" else None)
+geek_strips = []
+walk(geek["views"], lambda m: geek_strips.append(m) if m.get("type") == "custom:ecco-status-strip-card" else None)
 walk(geek["views"], lambda m: panels.append(m) if m.get("type") == "custom:ecco-recovery-panel-card" else None)
-check("one status strip (Production) and one Recovery panel (Geek)", len(strips) == 1 and len(panels) == 1)
+# UI3: the strip is the first block of EVERY view (UI_SPEC 1.3, 4.2, 4.3); before: one strip on the Production Overview only
+check("one status strip per view (7 in Production, 4 in Geek, all the same mapping) and one Recovery panel (Geek)", len(strips) == 7 and len(geek_strips) == 4 and len(panels) == 1
+      and all(x["entities"] == strips[0]["entities"] for x in strips + geek_strips))
+check("every view starts with the status strip, in the first section, with STOP GRID CHARGING always visible (f4_always) and the strip's one control the same button",
+      all(v["sections"][0]["cards"][0]["type"] == "custom:ecco-status-strip-card" and v["sections"][0]["cards"][0].get("f4_always") is True for v in prod["views"] + geek["views"]))
+def f4_holders(view):
+    held = []
+    def f(m):
+        for k, v in m.items():
+            if isinstance(v, dict) and v.get("f4_button") == "button.ecco_clock_dongle_stop_grid_charging":
+                held.append((m.get("type"), k))
+    walk(view, f)
+    return held
+# the strip is the only CONTROL; the shell reads the same mapping (an alias of it) only to colour the scene when ECCO has stopped, and presses nothing
+check("exactly one STOP GRID CHARGING control (the strip) per Production view: the f4 button id is configured on the strip, and otherwise only as the shell's read-only strip_entities alias",
+      all(sorted(f4_holders(v)) in ([("custom:ecco-status-strip-card", "entities")], [("custom:ecco-scene-shell", "strip_entities"), ("custom:ecco-status-strip-card", "entities")]) for v in prod["views"]),
+      str([f4_holders(v) for v in prod["views"]]))
 check("status strip: only keys the card knows, and both required keys", set(strips[0]["entities"]) <= set(strip_keys) and {"recovery_latch", "f4_button"} <= set(strips[0]["entities"]))
 check("status strip: configures every key the card understands (nothing silently missing)", set(strips[0]["entities"]) == set(strip_keys), str(set(strip_keys) ^ set(strips[0]["entities"])))
 check("recovery panel: only keys the card knows, with the three required keys", set(panels[0]["entities"]) <= set(rec_keys) and {"recovery_state", "recovery_required", "f4_button"} <= set(panels[0]["entities"]))
@@ -207,13 +240,20 @@ check("the contract ids list of the fixture carries the 12 panels' entities (a s
 print("[6] separation of the stop from the end and restore controls")
 FORBIDDEN_IN_PRODUCTION = ["end_gentle_lease_restore_when_safe", "end_and_keep_grid_stopped", "gentle_charge_force_" + "restore_original", "gentle_charge_accept_" + "current_state",
                            "script.ecco_recovery_restore_profile", "script.ecco_recovery_reactivate", "script.ecco_recovery_accept", "script.ecco_recovery_set_mode",
-                           "gentle_charge_recovery_arm", "ecco_recovery_arm", "custom:ecco-recovery-panel-card"]
-check("Production carries none of the Gentle END buttons, the Gentle Force or Accept buttons, the URM recovery scripts or the recovery-arm switches, and no Recovery panel (the reused Energy Actions card keeps its own Free Power and Dump to Grid controls: next check)", not [t for t in FORBIDDEN_IN_PRODUCTION if t in prod_text], str([t for t in FORBIDDEN_IN_PRODUCTION if t in prod_text]))
-eacs = []
-walk(prod["views"], lambda m: eacs.append(m) if m.get("type") == "custom:ecco-energy-actions-card" else None)
-check("UI-11: the Free Power and Dump to Grid END, Dump Force-restore and Dump Accept buttons are on Production ONLY through the reused Energy Actions card, as on the legacy Overview (that is the stated exception)",
-      len(eacs) == 1 and eacs[0]["free_power"].get("end_restore", "").endswith("end_free_power_restore_now") and eacs[0]["dump_to_grid"].get("end_restore", "").endswith("end_dump_to_grid_restore_now")
-      and eacs[0]["dump_to_grid"].get("recovery_force_restore", "").endswith("dump_to_grid_force_" + "restore_original") and eacs[0]["dump_to_grid"].get("recovery_accept", "").endswith("dump_to_grid_accept_" + "current_state"), str(len(eacs)))
+                           "gentle_charge_recovery_arm", "ecco_recovery_arm", "custom:ecco-recovery-panel-card",
+                           # UI3 (UI_SPEC S13): the reused Energy Actions card was the only Production holder of these; with it gone Production has no recovery control at all
+                           "dump_to_grid_force_" + "restore_original", "dump_to_grid_accept_" + "current_state", "dump_to_grid_recovery_arm", "custom:ecco-energy-actions-card"]
+check("Production carries none of the Gentle END buttons, the Force or Accept buttons of any feature, the URM recovery scripts or the recovery-arm switches, no Recovery panel and no Energy Actions card", not [t for t in FORBIDDEN_IN_PRODUCTION if t in prod_text], str([t for t in FORBIDDEN_IN_PRODUCTION if t in prod_text]))
+# UI-11 before UI3: the Free Power and Dump to Grid END, the Dump Force-restore and Accept buttons were on Production only through the reused Energy Actions card (a stated exception).
+# Now: the Charging card holds the Free Power START and END and the Exporting card the Dump END (a two-tap End and restore of a RUNNING session, kit allow-list); Force restore and Accept are NOT configured at all.
+charging_cards, exporting_cards = [], []
+walk(prod["views"], lambda m: charging_cards.append(m) if m.get("type") == "custom:ecco-charging-card" else None)
+walk(prod["views"], lambda m: exporting_cards.append(m) if m.get("type") == "custom:ecco-exporting-card" else None)
+check("UI-11 (UI3): the Free Power END is on the Charging master card and the Dump to Grid END on the Exporting card; Dump to Grid has a guarded start script; no Force restore, Accept or recovery arm is configured",
+      len([c for c in charging_cards if "free_power" in c]) == 1 and [c for c in charging_cards if "free_power" in c][0]["free_power"]["end_restore"].endswith("end_free_power_restore_now")
+      and len(exporting_cards) == 1 and exporting_cards[0]["dump_to_grid"]["end_restore"].endswith("end_dump_to_grid_restore_now")
+      and exporting_cards[0]["dump_to_grid"]["guarded_start"] == "script.ecco_dump_to_grid_start_guarded"
+      and not any(k.startswith("recovery_") for k in exporting_cards[0]["dump_to_grid"]), str(len(exporting_cards)))
 check("Geek carries the recovery panel with the four scripts and the END buttons", all(t in geek_text for t in ("script.ecco_recovery_restore_profile", "script.ecco_recovery_reactivate", "script.ecco_recovery_accept", "script.ecco_recovery_set_mode", "end_and_keep_grid_stopped", "end_gentle_lease_restore_when_safe")))
 check("the Recovery panel is configured with the two Gentle recovery buttons and the arm switch (contract FW-008, FW-009, FW-034)",
       panels[0]["entities"].get("gentle_force_restore") == GENTLE_FORCE and panels[0]["entities"].get("gentle_accept") == GENTLE_ACCEPT
@@ -226,9 +266,10 @@ left = [w for w in ("FORCE_" "RESTORE_ORIGINAL", "force_" "restore_original", "A
         if w in scan_text.replace("button.ecco_clock_dongle_dump_to_grid_force_" + "restore_original", "").replace("button.ecco_clock_dongle_dump_to_grid_accept_" + "current_state", "")]
 check("CCR-1: removing only the two Gentle button ids leaves no recovery-execute word in the Geek dashboard", not left, str(left))
 check("F4 is the same button on the status strip and on the Recovery panel", strips[0]["entities"]["f4_button"] == panels[0]["entities"]["f4_button"] == "button.ecco_clock_dongle_stop_grid_charging")
-check("the Production status strip is the first section of the Overview", prod["views"][0]["sections"][0]["cards"][0]["type"] == "custom:ecco-status-strip-card")
+check("the Production status strip is the first section of every view", all(v["sections"][0]["cards"][0]["type"] == "custom:ecco-status-strip-card" for v in prod["views"]))
 check("the status strip is not wrapped by the mode shell (the shell refuses a control in its always-visible list)", "custom:ecco-mode-shell" not in prod_text and "custom:ecco-mode-shell" not in geek_text)
-check("the F4 region is not configured always-on in Production, the Recovery panel always shows it", "f4_always" not in prod_text)
+# UI3 (owner direction of 14 Dec 2026, item 4): STOP GRID CHARGING is consistently accessible in Production, so every strip is configured f4_always. Before: "not configured always-on in Production" (UI-12).
+check("the F4 region is configured always-on in Production (owner direction 14 Dec, item 4): every strip carries f4_always: true", all(x.get("f4_always") is True for x in strips) and prod_text.count("f4_always: true") == 7)
 
 # ------------------------------------------------------------------------------------------------------------------------------
 geek_mode_text = json.dumps(geek["views"][0])
@@ -249,6 +290,12 @@ NOT_PLACED = {
     "sensor.ecco_battery_power": "the canonical battery power (WP4); the Power Flow chart reads the raw dongle sensor until it exists (contract note)",
     "sensor.ecco_clock_dongle_ecco_supervision_challenge": "an internal challenge value of the heartbeat; not an instrument",
     "switch.ecco_clock_dongle_ecco_recovery_arm": "the deprecated arm; the Recovery panel uses the Gentle recovery arm and the guarded scripts",
+    "sensor.ecco_energy_pv_total": "the alias lifetime counter; the chart reads the dongle's own counter instead (statistics since the dongle was added, not from the alias's first compile)",
+    "sensor.ecco_energy_load_total": "same: the chart reads the dongle's own load counter",
+    "sensor.ecco_energy_grid_import_total": "same: the chart reads the dongle's own grid import counter",
+    "sensor.ecco_energy_grid_export_total": "same: the chart reads the dongle's own grid export counter",
+    "sensor.ecco_energy_battery_charge_total": "same: the chart reads the dongle's own battery charge counter",
+    "sensor.ecco_energy_battery_discharge_total": "same: the chart reads the dongle's own battery discharge counter",
 }
 TZ_ROWS = tuple(f"sensor.ecco_clock_dongle_ecco_timezone1_{k}{n}" for k in ("time", "charge", "soc") for n in range(1, 7))
 used_somewhere = {i for i in contract_ids if i in prod_text or i in geek_text}
@@ -279,13 +326,16 @@ for nm, t in (("production", prod_text), ("geek", geek_text)):
     check(f"{nm}: new text has no trailing space", not any(ln != ln.rstrip() for ln in new_lines(t, legacy_text)))
 KNOWN = {"custom:button-card", "custom:apexcharts-card", "custom:sunsynk-power-flow-card", "custom:flex-horseshoe-card", "custom:ecco-weather-solar-card", "custom:ecco-flow-3d-card",
          "custom:ecco-energy-actions-card", "custom:ecco-tou-settings-card", "custom:ecco-advanced-config-card", "custom:ecco-fallback-recovery-card", "custom:ecco-energy-flow-card",
-         "custom:ecco-status-strip-card", "custom:ecco-power-flow-chart-card", "custom:ecco-recovery-panel-card"}
+         "custom:ecco-status-strip-card", "custom:ecco-power-flow-chart-card", "custom:ecco-recovery-panel-card",
+         "custom:ecco-scene-shell", "custom:ecco-charging-card", "custom:ecco-exporting-card", "custom:ecco-controls-card", "custom:ecco-strategy-card"}
 used = set()
 for d in (prod, geek):
     walk(d["views"], lambda m: used.add(m["type"]) if isinstance(m.get("type"), str) and m["type"].startswith("custom:") else None)
 check("every custom card type is known", used <= KNOWN, str(used - KNOWN))
 for t in ("ecco-status-strip-card", "ecco-power-flow-chart-card", "ecco-recovery-panel-card"):
     check(f"{t}: the card file exists in frontend/", (REPO / "frontend" / t / f"{t}.js").is_file())
+for t in ("ecco-scene-shell", "ecco-charging-card", "ecco-exporting-card", "ecco-controls-card", "ecco-strategy-card"):
+    check(f"{t}: the built card bundle exists in frontend/", (REPO / "frontend" / t / "dist" / f"{t}.js").is_file())
 sys.path.insert(0, str(REPO / "tools"))
 import ecco_site_render as R  # noqa: E402
 site = R.Site(device_slug="my_dongle")
@@ -337,16 +387,61 @@ check("UI-04 (the check itself can fail): a date-time input row of an instrument
 
 DEVB = re.compile(r"button\.ecco_clock_dongle_([a-z0-9_]+)")
 SLOTS = range(1, 7)
-PROD_RAW = {"stop_grid_charging", "start_free_power_charge_now", "end_free_power_restore_now", "start_dump_to_grid_now", "end_dump_to_grid_restore_now",
-            "dump_to_grid_force_" + "restore_original", "dump_to_grid_accept_" + "current_state"}
+# UI3: Force restore and Accept of Dump to Grid left Production with the Energy Actions card (UI_SPEC S13). start_dump_to_grid_now is CONFIGURED (the Exporting card needs the id) but never pressed by it: Dump to Grid starts only through its guarded script.
+PROD_RAW = {"stop_grid_charging", "start_free_power_charge_now", "end_free_power_restore_now", "start_dump_to_grid_now", "end_dump_to_grid_restore_now"}
 GEEK_RAW = ({"stop_grid_charging", "end_gentle_lease_restore_when_safe", "end_and_keep_grid_stopped", "gentle_charge_force_" + "restore_original", "gentle_charge_accept_" + "current_state",
              "ecco_fall" + "back_profile_review_current_configuration", "load_all_current_tou_slots_to_manual_staging", "load_current_reg244_to_staging", "apply_staged_reg244_settings",
              "restore_original_" + "reg244", "sync_inverter_clock"}
             | {f"load_current_slot_{n}_to_manual_staging" for n in SLOTS} | {f"apply_manual_slot_{n}_settings" for n in SLOTS})
-check("WS-08 (dashboards): the raw dongle buttons the Production dashboard presses are exactly this list (F4, the Free Power and Dump to Grid controls of the reused Energy Actions card); a new one needs a deliberate edit",
+check("WS-08 (dashboards): the raw dongle buttons the Production dashboard names are exactly this list (F4, the Free Power start and end, the Dump to Grid end, and the configured but never pressed Dump start); a new one needs a deliberate edit",
       set(DEVB.findall(prod_text)) == PROD_RAW, str(set(DEVB.findall(prod_text)) ^ PROD_RAW))
 check("WS-08 (dashboards): the raw dongle buttons the Geek dashboard presses are exactly this list (F4 and the Recovery panel's END and Gentle buttons, the profile Review, the TOU staging and apply rows, the register 244 rows, the clock sync); a new one needs a deliberate edit",
       set(DEVB.findall(geek_text)) == GEEK_RAW, str(set(DEVB.findall(geek_text)) ^ GEEK_RAW))
+
+# ------------------------------------------------------------------------------------------------------------------------------
+print("[9] the seven views and their cards (UI3): every new card is configured with keys it knows, in the shape its own validator wants")
+def ts_list(rel: str, const: str) -> list[str]:
+    t = (REPO / "frontend" / rel).read_text(encoding="utf-8")
+    m = re.search(r"(?:export )?const " + const + r"(?:: [^=]+)? = \[(.*?)\]", t, re.S)
+    return re.findall(r'"([a-z0-9_-]+)"', m.group(1)) if m else []
+SHELL_CFG = "ecco-scene-shell/src/config.ts"
+node_keys, today_keys, prot_keys, nav_keys = (ts_list(SHELL_CFG, c) for c in ("NODE_KEYS", "TODAY_KEYS", "PROTECTION_KEYS", "NAV_KEYS"))
+check("the card sources expose their key lists", len(node_keys) == 8 and len(today_keys) == 9 and len(prot_keys) == 2 and len(nav_keys) == 4, f"{len(node_keys)} {len(today_keys)} {len(prot_keys)} {len(nav_keys)}")
+shells = []
+walk(prod["views"], lambda m: shells.append(m) if m.get("type") == "custom:ecco-scene-shell" else None)
+check("five Production views carry one scene shell each, as the second block after the strip", len(shells) == 5)
+modes = [v["sections"][1]["cards"][0].get("mode") for v in prod["views"] if v["sections"][1]["cards"][0].get("type") == "custom:ecco-scene-shell"]
+check("the five shell modes are used in their views: home, gentle, masters, strategy, history (Settings and System Health have no scene)", modes == ["home", "gentle", "masters", "strategy", "history"], str(modes))
+check("every shell node, today, protections and nav key is one the shell knows, and its strip_entities is the strip's mapping",
+      all(set(c["nodes"]) <= set(node_keys) and set(c.get("today", {})) <= set(today_keys) and set(c["protections"]) <= set(prot_keys) and set(c.get("nav", {})) - {"paths"} <= set(nav_keys)
+          and c["strip_entities"] == strips[0]["entities"] for c in shells))
+check("every shell has the five live nodes the pins need and the mains flag that decides GRID OUTAGE", all({"solar", "house", "battery_power", "battery_soc", "grid_power", "grid_outage"} <= set(c["nodes"]) for c in shells))
+check("the mains flag of the shell and of the strip is the one entity (exactly off is an outage, anything else is unknown)", all(c["nodes"]["grid_outage"] == strips[0]["entities"]["grid_connected"] for c in shells))
+check("the shell's battery node is the dongle's own sensor (discharge positive), the sign the pins' words expect, never the chart-flipped one", all(c["nodes"]["battery_power"].endswith("_ecco_battery_output_power") for c in shells))
+docks = [d for c in shells for d in c["docks"]]
+check("the docks are exactly: Tonight and Tomorrow (Overview), Gentle, the two masters, Today and Tomorrow strategy, the chart", [d["type"].split(":")[1] + ":" + str(d.get("view", "")) for d in docks] ==
+      ["ecco-charging-card:tonight", "ecco-strategy-card:tomorrow-dock", "ecco-charging-card:gentle", "ecco-charging-card:master", "ecco-exporting-card:", "ecco-strategy-card:today", "ecco-strategy-card:tomorrow", "ecco-power-flow-chart-card:"], str([d["type"] for d in docks]))
+charging_views = ts_list("ecco-charging-card/src/config.ts", "VIEWS")
+strategy_views = ts_list("ecco-strategy-card/src/config.ts", "VIEWS")
+check("every charging and strategy card names a view its card knows; the charging cards name the device and the plan helpers", charging_views == ["tonight", "gentle", "master", "settings", "full"] and strategy_views == ["both", "today", "tomorrow", "tomorrow-dock"]
+      and all(c["view"] in charging_views and c["device"] == "ecco_clock_dongle" and set(c["plan"]) <= {"entity_prefix", "reserve", "battery_soc", "control_lock"} for c in charging_cards)
+      and all(c["view"] in strategy_views for c in [d for d in docks if d["type"] == "custom:ecco-strategy-card"]))
+dump_required = ts_list("ecco-exporting-card/src/config.ts", "REQUIRED")   # a non-exported const of the card's config.ts
+check("the Exporting card has every key its validator requires", dump_required and set(dump_required) <= set(exporting_cards[0]["dump_to_grid"]), str(set(dump_required) - set(exporting_cards[0]["dump_to_grid"])))
+controls = []
+walk(prod["views"], lambda m: controls.append(m) if m.get("type") == "custom:ecco-controls-card" else None)
+check("one Controls card on the Overview, with the reserve helper the guarded reserve script writes", len(controls) == 1 and controls[0]["plan"]["reserve"] == "input_number.ecco_minimum_reserve_soc" and prod["views"][0]["sections"][2]["cards"][0] is controls[0])
+check("the two cards that link to another view use the dashboard's registered path (ecco-production)", all(d.get("link", "/ecco-production/x").startswith("/ecco-production/") for d in docks) and all(c.get(k, "/ecco-production/x").startswith("/ecco-production/") for c in charging_cards for k in ("gentle_path", "settings_path")))
+check("no card of the new set carries the Intelligence ids, a plate, an address or a token (the shell's scene block names only the sun and the weather)", all(set(c["scene"]) <= {"sun", "weather"} for c in shells))
+check("the Production Settings view carries the Charging settings card (flat) and the guarded TOU card; the Intelligence view carries both strategy docks and the compact weather card",
+      [c["type"] for c in prod["views"][5]["sections"][1]["cards"]] == ["heading", "custom:ecco-charging-card", "custom:ecco-tou-settings-card", "markdown"]
+      and any(c["type"] == "custom:ecco-weather-solar-card" for c in prod["views"][3]["sections"][2]["cards"]))
+check("the generator flag include_real_house_view is off (the shell replaces the Real House card; the installed Overview keeps it)", B.INCLUDE_REAL_HOUSE_VIEW is False and "custom:ecco-flow-3d-card" not in prod_text)
+# the Production wording of the NEW text (the legacy cards keep theirs): titles, headings and markdown bodies written by the builder
+FORBIDDEN_WORDS = re.compile(r"\b(?:known-good|fallback|failback|SHADOW|V1|register|lease|dead-man|watchdog)\b", re.I)
+legacy_lines = set(legacy_text.split("\n"))
+new_prose = [ln for ln in prod_text.split("\n") if ln not in legacy_lines and re.match(r"\s*(?:- )?(?:title|heading|name|content):", ln) or (ln not in legacy_lines and ln.startswith("# ") is False and re.match(r"^\s{14,}[A-Z][a-z]+ .*[a-z]\.$", ln))]
+check("the text the builder writes into Production carries none of the words Production forbids", not [ln for ln in new_prose if FORBIDDEN_WORDS.search(ln)], str([ln for ln in new_prose if FORBIDDEN_WORDS.search(ln)][:3]))
 
 print("")
 if FAILURES:

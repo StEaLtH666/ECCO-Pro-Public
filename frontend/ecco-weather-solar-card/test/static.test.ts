@@ -54,13 +54,15 @@ describe("the source", () => {
     assert.equal((reader.match(/\btype:/g) ?? []).length, 2, "no other message object");
   });
 
-  it("the card reads only states, config and connection from the hass object, and keeps none of them as such", () => {
+  it("the card reads only states, config, connection and the theme flag from the hass object, and keeps none of them as such (UI3: `themes` joins the list, only its darkMode boolean is kept)", () => {
     const card = read(join(SRC, "ecco-weather-solar-card.ts"));
     assert.equal((card.match(/set hass\(/g) ?? []).length, 1);
     assert.ok(!/get hass\(/.test(card));
     assert.ok(!/this\.(?:_?hass|_?connection|_?conn)\s*=/.test(card), "the hass object / connection are never assigned to the card");
     const props = [...card.matchAll(/\bh\.([A-Za-z_]+)/g)].map((m) => m[1]);
-    assert.deepEqual([...new Set(props)].sort(), ["config", "connection", "states"]);
+    assert.deepEqual([...new Set(props)].sort(), ["config", "connection", "states", "themes"]);
+    assert.ok(!/this\._themes\b/.test(card), "the themes object itself is never kept");
+    assert.equal((card.match(/\.darkMode/g) ?? []).length, 1, "the one thing read of hass.themes is darkMode, once");
   });
 
   it("listens only for click and handles exactly the three local view actions", () => {

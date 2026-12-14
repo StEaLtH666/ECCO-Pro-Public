@@ -9,7 +9,11 @@ real dashboard texts with a FICTIONAL site layer and proves, for each of `ecco_p
   [1] the tools/deploy-ha.ps1 classifier gates all three destinations (exit 0);
   [2] a generic render over a site that customised the 3D card is BLOCKED (exit 3), exactly as the gate is meant to;
   [3] make-policy builds the site policy from the real file, `apply` writes the site layer back into a fresh render and the result
-      PASSES `check` and `verify-live` (the card sits at a pointer the gate can protect in the new dashboard too);
+      PASSES `check` and `verify-live` (the card sits at a pointer the gate can protect). UI3: this is proved over the legacy Overview
+      (the Real House 3D card). The new Production dashboard no longer carries the 3D card (the scene shell replaces it; the card, its
+      private bundle and plates stay untouched in ecco_pro.yaml), so it has no 3D-card policy entry; the shell's own site layer (the
+      plate pack and routing, one anchored `scene:` block shared by five views) is NOT covered by make-policy, which builds one pointer
+      and refuses the alias-shared copies (see NEEDS COORDINATOR of the UI3 handover);
   [4] a card type that exists live and not in the candidate is BLOCKED (R4) for the new dashboards (nothing is dropped silently);
   [5] the legacy file is not touched by the builder (the builder's output set is exactly the two new files) and the 3D card block of
       `ecco_production.yaml` is byte-identical to the legacy Overview's card block.
@@ -74,13 +78,13 @@ def first_line(out: str) -> str:
     return out.splitlines()[0] if out.strip() else ""
 
 
-def card_pointers(doc):
-    """RFC 6901 pointers of every card of CARD in a parsed dashboard."""
+def card_pointers(doc, ctype=CARD):
+    """RFC 6901 pointers of every card of type `ctype` in a parsed dashboard."""
     found = []
 
     def walk(o, path):
         if isinstance(o, dict):
-            if o.get("type") == CARD:
+            if o.get("type") == ctype:
                 found.append("/" + "/".join(str(p).replace("~", "~0").replace("/", "~1") for p in path))
             for k, v in o.items():
                 walk(v, path + [k])
@@ -123,7 +127,7 @@ for fn, dest in DEST.items():
     check(f"{fn}: classify says gated (exit 0)", code == 0, out[:120])
 
 print("[2] and [3] the Real House card layer, over the real files with a fictional site layer")
-for fn in ("ecco_pro.yaml", "ecco_production.yaml"):
+for fn in ("ecco_pro.yaml",):
     dest = DEST[fn]
     base_text = (DASH / fn).read_bytes().decode("utf-8")
     check(f"{fn}: LF text and exactly one 3D card on the Overview", "\r" not in base_text and base_text.count(f"type: {CARD}") == 1, str(base_text.count(f"type: {CARD}")))
@@ -174,9 +178,9 @@ check("the builder's output set is exactly the two new files", sorted(p.name for
 check("the builder's legacy input is ecco_pro.yaml and it is not an output", B.LEGACY.name == "ecco_pro.yaml" and B.LEGACY not in B.OUT.values())
 
 
-def card_block(text: str) -> list[str]:
+def card_block(text: str, ctype: str = CARD) -> list[str]:
     lines = text.split("\n")
-    i = next(k for k, ln in enumerate(lines) if ln.strip() == f"- type: {CARD}")
+    i = next(k for k, ln in enumerate(lines) if ln.strip() == f"- type: {ctype}")
     ind = len(lines[i]) - len(lines[i].lstrip())
     j = i + 1
     while j < len(lines) and (not lines[j].strip() or len(lines[j]) - len(lines[j].lstrip()) > ind):
@@ -186,9 +190,13 @@ def card_block(text: str) -> list[str]:
     return lines[i:j]
 
 
-legacy_block = card_block((DASH / "ecco_pro.yaml").read_bytes().decode("utf-8"))
-prod_block = card_block((DASH / "ecco_production.yaml").read_bytes().decode("utf-8"))
-check("the Real House card block of ecco_production.yaml equals the legacy Overview's block line for line", legacy_block == prod_block, f"{len(legacy_block)} vs {len(prod_block)}")
+# UI3: the Real House 3D card is not in the new Production dashboard (the scene shell replaces it); it stays, byte for byte, in the installed Overview
+# (ecco_pro.yaml, which this suite and the builder never write). Before: "the Real House card block of ecco_production.yaml equals the legacy Overview's block".
+prod_text_now = (DASH / "ecco_production.yaml").read_bytes().decode("utf-8")
+check("the Real House 3D card is not in the new Production dashboard (the scene shell replaces it) and is untouched in the installed Overview",
+      CARD not in prod_text_now and card_block((DASH / "ecco_pro.yaml").read_bytes().decode("utf-8"))[0].strip() == f"- type: {CARD}")
+check("the generator flag include_real_house_view is off, and when on the unchanged legacy block is the card of the eighth view",
+      B.INCLUDE_REAL_HOUSE_VIEW is False and "Real House" in __import__("inspect").getsource(B.production_views))
 
 shutil.rmtree(TMP, ignore_errors=True)
 print()

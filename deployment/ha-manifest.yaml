@@ -367,9 +367,12 @@ intelligence_dashboard:
   activation_required: true
 
 # Production and Geek dashboards - int1 (WP7; NOT installed, NOT LIVE-PROVEN). Both are GENERATED from ecco_pro.yaml by home-assistant/dashboards/build_product_dashboards.py
-# (run it with --write after any change to ecco_pro.yaml), so every existing card is reused byte for byte; ecco_pro.yaml itself is not edited. Production is the everyday
-# view (Overview, Intelligence, Settings and Scheduling, System Health); Geek is registered with "Require admin". Each destination needs its own host dashboard-guard policy
-# entry (tools/ecco_dashboard_guard.py make-policy) and the three new card resources registered first; neither dashboard replaces the live one.
+# (run it with --write after any change to ecco_pro.yaml), so every kept card is reused byte for byte; ecco_pro.yaml itself is not edited. Production is the everyday
+# dashboard (seven views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health; register it with the URL path ecco-production);
+# Geek is registered with "Require admin". The new card resources (the frontend_assets below: status strip, scene shell, Charging, Exporting, Controls, Strategy, Power Flow
+# chart, Recovery panel) are registered first; neither dashboard replaces the live one. Production has no Real House 3D card (the scene shell replaces it; the installed
+# Overview keeps the card): the host dashboard-guard policy (tools/ecco_dashboard_guard.py make-policy) is made for the Overview file only, and any site layer of the shell's
+# scene block (plate pack and routing) is a decision recorded in the UI3 handover.
 production_dashboard:
   source: home-assistant/dashboards/ecco_production.yaml
   destination: /config/ecco/dashboards/ecco_production.yaml
@@ -448,6 +451,40 @@ frontend_assets:
     restart_required: false
     resource_registration: manual
     resource_url: /local/ecco/ecco-power-flow-chart-card.js
+  # Scene shell, Charging, Exporting, Controls and Strategy cards - UI3 (dashboard phase 2; NOT installed, NOT LIVE-PROVEN). Each is a built, dependency-free ES module
+  # (esbuild bundle, committed dist) that registers one custom element. The scene shell hosts the others by tag name inside its own shadow root (Home Assistant's
+  # loadCardHelpers), so all five must be registered as module resources before the Production dashboard is applied. Copying the files and registering the
+  # resources stay deliberate manual steps (content-addressed names are the deploy tooling's).
+  - source: frontend/ecco-scene-shell/dist/ecco-scene-shell.js
+    destination: /config/www/ecco/ecco-scene-shell.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-scene-shell.js
+  - source: frontend/ecco-charging-card/dist/ecco-charging-card.js
+    destination: /config/www/ecco/ecco-charging-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-charging-card.js
+  - source: frontend/ecco-exporting-card/dist/ecco-exporting-card.js
+    destination: /config/www/ecco/ecco-exporting-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-exporting-card.js
+  - source: frontend/ecco-controls-card/dist/ecco-controls-card.js
+    destination: /config/www/ecco/ecco-controls-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-controls-card.js
+  - source: frontend/ecco-strategy-card/dist/ecco-strategy-card.js
+    destination: /config/www/ecco/ecco-strategy-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-strategy-card.js
   # Recovery panel card - int1 (WP7; NOT installed, NOT LIVE-PROVEN): the Universal Recovery state, record, journal and readiness checks, and the operator controls (restore
   # the saved profile, re-activate, accept, set mode, END, the two Gentle recovery buttons) which act ONLY through the contract's guarded scripts and buttons and always behind
   # a confirmation naming the event or profile generation. Admin Geek dashboard only. A single dependency-free ES module (no dist build step). Resource registration stays manual.

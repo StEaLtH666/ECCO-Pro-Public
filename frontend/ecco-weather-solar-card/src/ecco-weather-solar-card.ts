@@ -164,6 +164,23 @@ export class EccoWeatherSolarCard extends HTMLElement {
   private _openDay: string | null = null;
   private _signature = "";
   private _version = 0;
+  /** only the dark-mode flag of hass.themes is kept (the look); null until Home Assistant says */
+  private _darkMode: boolean | null = null;
+
+  /** The look: theme, surface, motion and perf as attributes on the host (written only when they changed); a dock or a scene is always Night. */
+  private _look(): void {
+    const c = this._config;
+    if (!c || typeof this.setAttribute !== "function") return;
+    const theme = c.surface !== "flat" ? "dark" : c.theme !== "auto" ? c.theme : this._darkMode === false ? "light" : "dark";
+    const set = (k: string, v: string | null): void => {
+      const cur = this.getAttribute(k);
+      if (v === null) { if (cur !== null) this.removeAttribute(k); } else if (cur !== v) this.setAttribute(k, v);
+    };
+    set("data-ecco-theme", theme);
+    set("data-surface", c.surface);
+    set("data-ecco-motion", c.motion === "off" ? "off" : null);
+    set("data-ecco-perf", c.perf === "low" ? "low" : null);
+  }
 
   setConfig(config: unknown): void {
     const next = normalizeConfig(config);
@@ -171,6 +188,7 @@ export class EccoWeatherSolarCard extends HTMLElement {
     const layoutChanged = !this._config || this._config.layout !== next.layout;
     this._config = next;
     if (weatherChanged || layoutChanged) this._openDay = null;
+    this._look();
     this._buildShell();
     if (weatherChanged || layoutChanged) this._resubscribe();
     if (this._statsFor !== next.entities.pv_energy_statistic) this._statsAt = 0;
@@ -181,7 +199,7 @@ export class EccoWeatherSolarCard extends HTMLElement {
   }
 
   set hass(hass: unknown) {
-    const h = hass !== null && typeof hass === "object" ? (hass as { states?: unknown; config?: unknown; connection?: unknown }) : {};
+    const h = hass !== null && typeof hass === "object" ? (hass as { states?: unknown; config?: unknown; connection?: unknown; themes?: unknown }) : {};
     // Keep ONLY the states map, the time zone / location and a two-message reader; never the Home Assistant object.
     this._states = h.states !== null && typeof h.states === "object" ? (h.states as StatesLike) : {};
     const cfg = h.config !== null && typeof h.config === "object" ? (h.config as Record<string, unknown>) : null;
@@ -191,6 +209,10 @@ export class EccoWeatherSolarCard extends HTMLElement {
       longitude: typeof cfg.longitude === "number" ? cfg.longitude : undefined,
     } : null;
     this._hassSeen = true;
+    // the ONE thing kept of hass.themes is whether Home Assistant is in its dark mode (a boolean): the flat card follows the theme
+    const dm = h.themes !== null && typeof h.themes === "object" ? (h.themes as { darkMode?: unknown }).darkMode : undefined;
+    this._darkMode = typeof dm === "boolean" ? dm : null;
+    this._look();
     const reader = readerFor(h.connection);
     if (reader !== this._reader) {
       this._reader = reader;

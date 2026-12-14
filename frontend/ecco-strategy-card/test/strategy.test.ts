@@ -1,0 +1,406 @@
+// The strategy model: the seven states of the deck on both days, the lowest-of confidence, "Not rated" for Today, the reasoning, the honest fallbacks
+// and the rule that advice is never described as something ECCO has done.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { COPY } from "../src/copy.ts";
+import { DAY_STATES } from "../src/model/state.ts";
+import type { DayModel, StrategyModel } from "../src/model/strategy.ts";
+import { attention } from "../../ecco-design/src/attention.ts";
+import { strategyOpens } from "../src/model/why.ts";
+import { buildStrategy, safeStrategy } from "../src/model/strategy.ts";
+import { ENTITIES, NOW, TZ, baseStates, config, model, richAdvice, retime, s, statesWith, withAttr } from "./support.ts";
+import type { States } from "../../ecco-design/src/types.ts";
+
+const STATUS = "sensor.ecco_intel_status";
+const day = (m: StrategyModel, which: "today" | "tomorrow"): DayModel => (m[which] as DayModel);
+
+// ---- the seven states of the deck, built from the golden contract fixtures ----------------------------------------------------------------
+
+interface Scenario {
+  name: string;
+  states: States;
+  state: "idle" | "planned" | "running" | "paused" | "stale" | "blocked" | "nodata";
+  /** The headline of each day (a string or a pattern). */
+  today: string | RegExp;
+  tomorrow: string | RegExp;
+}
+
+const rich = (st: States): States => richAdvice(st, { grid_charge_kwh: 3.8 });
+const noAdvice = withAttr(baseStates(NOW), STATUS, { status: "NO_ADVICE" }, "NO_ADVICE");
+
+const SCENARIOS: Scenario[] = [
+  { name: "idle (no advice needed)", states: noAdvice, state: "idle", today: "No change planned for today.", tomorrow: "No change planned for tomorrow." },
+  { name: "planned", states: rich(baseStates(NOW)), state: "planned", today: "Today: nothing is running.", tomorrow: "Tomorrow: charge to 80 % in 00:30 to 05:30." },
+  { name: "running (Today)", states: rich(baseStates(NOW, { [ENTITIES.gentle_active]: s("on") })), state: "running", today: "Today: Gentle charging is running.", tomorrow: "Tomorrow: charge to 80 % in 00:30 to 05:30." },
+  { name: "paused", states: statesWith("paused", NOW), state: "paused", today: "Advice is paused (you paused ECCO Intelligence).", tomorrow: "Advice is paused (you paused ECCO Intelligence)." },
+  { name: "stale", states: statesWith("stale", NOW), state: "stale", today: /^Advice is out of date \(last result \d\d:\d\d\)\.$/, tomorrow: /^Advice is out of date \(last result \d\d:\d\d\)\.$/ },
+  { name: "blocked", states: statesWith("all_open_blocked", NOW), state: "blocked", today: /^Advice is blocked: .+\.$/, tomorrow: /^Advice is blocked: .+\.$/ },
+  { name: "not enough data", states: statesWith("starting", NOW), state: "nodata", today: "Not enough data yet to advise.", tomorrow: "Not enough data yet to advise." },
+];
+
+test("the deck's seven states appear, each on both days, with the deck's headline", () => {
+  const seen = new Set<string>();
+  for (const sc of SCENARIOS) {
+    const m = model(sc.states);
+    assert.equal(m.ready, true, sc.name);
+    const t = day(m, "today");
+    const tm = day(m, "tomorrow");
+    const expectToday = sc.name === "planned" ? "running" : sc.name === "idle (no advice needed)" ? "idle" : sc.state;
+    assert.equal(t.state, expectToday, `${sc.name}: today state`);
+    assert.equal(tm.state, sc.state === "running" ? "planned" : sc.state, `${sc.name}: tomorrow state (a day that is not today is never 'running')`);
+    for (const [d, want] of [[t, sc.today], [tm, sc.tomorrow]] as const) {
+      if (typeof want === "string") assert.equal(d.headline, want, `${sc.name}: ${d.which} headline`);
+      else assert.match(d.headline, want, `${sc.name}: ${d.which} headline`);
+      assert.ok(d.pills.some((p) => p.text === "Advice only"), `${sc.name}: ${d.which} carries the Advice only pill`);
+      assert.ok(d.detail.length >= 1, `${sc.name}: ${d.which} has detail`);
+    }
+    seen.add(t.state);
+    seen.add(tm.state);
+  }
+  for (const k of DAY_STATES) assert.ok(seen.has(k), `state ${k} was exercised`);
+});
+
+test("the deck's detail lines for the states that carry no figure", () => {
+  const by = (name: string) => model((SCENARIOS.find((x) => x.name === name) as Scenario).states);
+  assert.deepEqual(day(by("paused"), "tomorrow").detail, ["No new advice until you switch it back on."]);
+  assert.deepEqual(day(by("blocked"), "tomorrow").detail, ["Nothing is applied either way."]);
+  assert.deepEqual(day(by("idle (no advice needed)"), "tomorrow").detail, ["ECCO Intelligence has nothing to advise for this period."]);
+  const stale = day(by("stale"), "tomorrow").detail;
+  assert.equal(stale[0], "No advice figures are shown until a fresh result arrives.");
+  const nodata = day(by("not enough data"), "tomorrow").detail;
+  assert.ok(nodata.includes("ECCO Intelligence is starting."));
+  const run = day(by("running (Today)"), "today");
+  assert.deepEqual(run.detail, ["This is what ECCO is doing now. Intelligence advice does not control it."]);
+});
+
+test("a state that is not planned shows no advice figure: no confidence level, no morning level, no grid energy, no price", () => {
+  for (const sc of SCENARIOS.filter((x) => ["paused", "stale", "blocked", "not enough data", "idle (no advice needed)"].includes(x.name))) {
+    const tm = day(model(sc.states), "tomorrow");
+    assert.equal(tm.confidence.n, 0, sc.name);
+    assert.equal(tm.confidence.word, "Not rated", sc.name);
+    assert.equal(tm.cost.between, null, sc.name);
+    for (const k of ["morning", "grid"]) {
+      const t = tm.tiles.find((x) => x.key === k);
+      assert.equal(t?.figure.hasValue, false, `${sc.name}: ${k}`);
+      assert.equal(t?.figure.n, "Not available", `${sc.name}: ${k}`);
+    }
+  }
+});
+
+// ---- confidence -----------------------------------------------------------------------------------------------------------------------
+
+test("Tomorrow's confidence is the lowest of the charge target, solar and overnight use, in the spec's words; Today is Not rated whatever Intelligence says", () => {
+  const m = model(rich(baseStates(NOW)));
+  const tm = day(m, "tomorrow");
+  assert.equal(tm.confidence.word, "Low", "charge target Medium, solar Low, overnight use High");
+  assert.equal(tm.confidenceCaption, "Lowest of 3: charge target Medium, solar Low, overnight use High.");
+  assert.equal(tm.confidence.n, 2);
+  assert.equal(tm.why.open, true, "a Low confidence opens the reasoning by itself");
+  const t = day(m, "today");
+  assert.equal(t.confidence.word, "Not rated");
+  assert.equal(t.confidence.n, 0);
+  assert.equal(t.confidenceCaption, COPY.confidence.todayCaption);
+
+  const medium = model(rich(withAttr(baseStates(NOW), "sensor.ecco_intel_pv_tomorrow", { confidence: "MEDIUM" })));
+  const mm = day(medium, "tomorrow");
+  assert.equal(mm.confidence.word, "Medium");
+  assert.equal(mm.confidenceCaption, "Lowest of 3: charge target Medium, solar Medium, overnight use High.");
+  assert.equal(mm.why.open, false, "Medium confidence and current advice: the box stays closed");
+  assert.equal(day(medium, "today").confidence.word, "Not rated", "Not rated is never replaced by a level");
+
+  const high = model(rich(withAttr(withAttr(withAttr(baseStates(NOW), "sensor.ecco_intel_pv_tomorrow", { confidence: "HIGH" }), "sensor.ecco_intel_charge_target", { confidence: "HIGH" }), "sensor.ecco_intel_overnight_demand", { confidence: "HIGH" })));
+  assert.equal(day(high, "tomorrow").confidence.word, "High");
+  assert.equal(day(high, "tomorrow").confidence.n, 5);
+  assert.equal(day(high, "today").confidence.word, "Not rated");
+});
+
+test("an item without a confidence makes the whole 'Not rated', and the caption names the item", () => {
+  const states = rich(withAttr(baseStates(NOW), "sensor.ecco_intel_overnight_demand", { confidence: null }));
+  const tm = day(model(states), "tomorrow");
+  assert.equal(tm.confidence.word, "Not rated");
+  assert.equal(tm.confidence.level, null);
+  assert.equal(tm.confidenceCaption, "Not rated because no confidence is stated for: overnight use.");
+  assert.equal(tm.why.open, true, "not rated opens the reasoning");
+});
+
+// ---- the reasoning ---------------------------------------------------------------------------------------------------------------------
+
+test("the 'Why this advice?' box: binding constraint, the need, solar, the reserve, and an unknown code is shown, not hidden", () => {
+  const states = rich(withAttr(baseStates(NOW), "sensor.ecco_intel_charge_target", { reason_codes: ["TARGET", "SHORTFALL", "NEW_CODE_FROM_A_LATER_RELEASE"] }));
+  const w = day(model(states), "tomorrow").why;
+  assert.equal(w.summary, "Why this advice?");
+  assert.equal(w.clauses[0], "The advised level is set by tomorrow's use.");
+  assert.equal(w.clauses[1], "Planned use overnight is 6.4 kWh, with no solar counted on, so the battery needs about 6.4 kWh.");
+  assert.ok(w.clauses.includes("Even a full charge may not cover the period, so some import is likely."));
+  assert.ok(w.clauses.includes("ECCO Intelligence gave a reason this card does not know (NEW_CODE_FROM_A_LATER_RELEASE)."), "the honest fallback");
+  assert.ok(!w.clauses.some((c) => c.includes("covers the planned use plus a margin")), "TARGET is not repeated when the binding and need clauses say it");
+  assert.ok(w.clauses.length >= 2 && w.clauses.length <= 4);
+  assert.equal(w.statement, "Nothing in this list is applied by ECCO.");
+  assert.equal(w.neverProposes, COPY.why.neverProposes);
+  assert.ok(w.codes.some((c) => c.code === "NEW_CODE_FROM_A_LATER_RELEASE" && c.known === false));
+  assert.ok(w.codes.some((c) => c.code === "SHORTFALL" && c.known && c.tier === 1));
+});
+
+test("tier 2 data limits share one clause; more than four clauses leave a note instead of growing the list", () => {
+  const states = rich(withAttr(baseStates(NOW), "sensor.ecco_intel_charge_target", { reason_codes: ["TARIFF_GAP", "HISTORY_GAP", "OUTLIERS_CLIPPED", "SHORTFALL", "CHARGE_WINDOW_LIMIT", "RETAIN_BATTERY"] }));
+  const w = day(model(states), "tomorrow").why;
+  assert.equal(w.clauses.length, 4);
+  assert.equal(w.moreNote, COPY.why.more);
+  assert.ok(!w.clauses.some((c) => /TARIFF_GAP|HISTORY_GAP/.test(c)), "a tier 2 code is a topic, never its code, on Production");
+  // with nothing else to say, the three data limits are one clause that names their topics
+  let lone = withAttr(baseStates(NOW), "sensor.ecco_intel_charge_target", { advice: { target_soc_pct: 80 }, reason_codes: ["TARIFF_GAP", "HISTORY_GAP", "OUTLIERS_CLIPPED"] });
+  for (const k of ["overnight_demand", "pv_tomorrow", "predicted_morning_soc"]) lone = withAttr(lone, `sensor.ecco_intel_${k}`, { reason_codes: [] });
+  lone = withAttr(lone, STATUS, { reason_codes: [] });
+  const bg = day(model(lone), "tomorrow").why;
+  assert.deepEqual(bg.clauses, ["Some background data is limited: the tariff rates, your usage history, unusual nights."]);
+});
+
+test("Today's reasoning comes from what is running: the Gentle sentence, an override, the tariff band and the battery outlook", () => {
+  const states = rich(baseStates(NOW, { [ENTITIES.gentle_active]: s("on") }));
+  const w = day(model(states), "today").why;
+  assert.equal(w.summary, "Why this current?");
+  assert.equal(w.clauses[0], "The Gentle plan: Charging at 60 A towards 80 %.");
+  assert.ok(w.clauses.includes("The tariff now is cheap, 7.50p per kWh."));
+  assert.ok(w.clauses.includes("8 h 20 min to your reserve at today's use (estimate)."));
+  assert.equal(w.open, false);
+  assert.equal(w.neverProposes, null);
+  const idle = day(model(baseStates(NOW)), "today").why;
+  assert.equal(idle.summary, "What this is based on");
+  const bare = day(model(baseStates(NOW, { [ENTITIES.tariff_band]: s("unavailable"), [ENTITIES.import_rate]: s("unknown"), [ENTITIES.battery_time_to_reserve]: s("unknown") })), "today").why;
+  assert.deepEqual(bare.clauses, [COPY.why.todayNone], "nothing readable: said, not invented");
+});
+
+test("a Gentle sentence with a technical word is swapped to Production words, and one that still breaks the rules is dropped", () => {
+  const swapped = day(model(rich(baseStates(NOW, { [ENTITIES.gentle_active]: s("on"), [ENTITIES.gentle_status]: s("Lease is active; charging to 80%.") }))), "today").why;
+  assert.equal(swapped.clauses[0], "The Gentle plan: A charge session is open; charging to 80 %.");
+  const bad = day(model(rich(baseStates(NOW, { [ENTITIES.gentle_active]: s("on"), [ENTITIES.gentle_status]: s("The SOC is 57 percent via register 230") }))), "today").why;
+  assert.equal(bad.clauses[0], COPY.why.todayRunning);
+});
+
+// ---- Tomorrow's headline and the Gentle target -----------------------------------------------------------------------------------------------
+
+test("planned: the headline, the target line, the expected energy and the pointer to the Gentle card", () => {
+  const tm = day(model(rich(baseStates(NOW))), "tomorrow");
+  assert.equal(tm.headline, "Tomorrow: charge to 80 % in 00:30 to 05:30.");
+  assert.equal(tm.dock.headline, "Charge to 80 % in 00:30 to 05:30");
+  assert.deepEqual(tm.detail, ["Intelligence suggests 80 %. Your Gentle target is 80 %, so they agree.", "Expected: grid import 3.8 kWh, solar 4.4 kWh.", "The Gentle card shows what will actually run."]);
+  assert.equal(tm.eyebrow, "Tomorrow, Thu 17 Jan");
+  assert.equal(day(model(rich(baseStates(NOW))), "today").eyebrow, "Today, Wed 16 Jan");
+});
+
+test("planned: the line says which target runs when the advice and the Gentle target differ, from the basis sensor only", () => {
+  const advice85 = (st: States): States => withAttr(rich(st), "sensor.ecco_intel_charge_target", {}, "85.0");
+  const detail = (over: States): string => day(model(advice85(baseStates(NOW, over))), "tomorrow").detail[0] as string;
+  assert.equal(detail({ [ENTITIES.gentle_target]: s("80"), [ENTITIES.gentle_target_basis]: s("CONFIGURED") }), "Intelligence suggests 85 %. Gentle will use your 80 %.");
+  assert.equal(detail({ [ENTITIES.gentle_target]: s("85"), [ENTITIES.gentle_target_basis]: s("INTENT_ACCEPTED") }), "Intelligence suggests 85 %. Gentle will use the advice, 85 %.");
+  assert.equal(detail({ [ENTITIES.gentle_target]: s("82"), [ENTITIES.gentle_target_basis]: s("INTENT_CLAMPED") }), "Intelligence suggests 85 %. Gentle will use 82 %, the advice kept inside your limits.");
+  assert.equal(detail({ [ENTITIES.gentle_target]: s("80"), [ENTITIES.gentle_target_basis]: s("INTENT_INVALID_FALLBACK") }), "Intelligence suggests 85 %. The advice cannot be used now, so Gentle will use your 80 %.");
+  // the window sensors are unavailable for part of every day: the basis cannot be read, so the line states both and points at the Gentle card
+  assert.equal(detail({ [ENTITIES.gentle_target]: s("unavailable"), [ENTITIES.gentle_target_basis]: s("unavailable") }), "Intelligence suggests 85 %. Your Gentle target is 80 %. The Gentle card shows which one will run.");
+  const nothing = baseStates(NOW);
+  delete nothing[ENTITIES.gentle_target];
+  delete nothing[ENTITIES.gentle_target_basis];
+  for (let i = 1; i <= 6; i += 1) delete nothing[`sensor.ecco_clock_dongle_ecco_timezone${i}_charge`];
+  assert.equal(day(model(advice85(nothing)), "tomorrow").detail.find((d) => d.startsWith("Intelligence suggests")), "Intelligence suggests 85 %. The Gentle card shows which target will run.");
+  const differs = day(model(advice85(baseStates(NOW, { [ENTITIES.gentle_target]: s("80"), [ENTITIES.gentle_target_basis]: s("CONFIGURED") }))), "tomorrow");
+  assert.equal(differs.why.open, true, "advice that differs from what is applied opens the reasoning");
+});
+
+test("planned without a readable window: the headline drops the times and the detail says so (never a made-up window)", () => {
+  const st = rich(baseStates(NOW));
+  delete st["sensor.ecco_clock_dongle_ecco_timezone2_time"];
+  const tm = day(model(st), "tomorrow");
+  assert.equal(tm.headline, "Tomorrow: charge to 80 %.");
+  assert.equal(tm.dock.headline, "Charge to 80 %");
+  assert.ok(tm.detail.includes(COPY.state.planned.detailNoWindow));
+  assert.equal(tm.lanes.lanes.find((l) => l.key === "cheap")?.note, COPY.plan.cannotRead);
+});
+
+// ---- Today ----------------------------------------------------------------------------------------------------------------------------------
+
+test("Today: what is running comes from the three flags; unreadable is not 'nothing is running'", () => {
+  const run = (over: States) => day(model(rich(baseStates(NOW, over))), "today");
+  assert.equal(run({ [ENTITIES.free_power_active]: s("on") }).headline, "Today: Free Power is running.");
+  assert.equal(run({ [ENTITIES.dump_active]: s("on") }).headline, "Today: Dump to Grid is running.");
+  assert.equal(run({ [ENTITIES.dump_active]: s("on") }).accent, "dump");
+  assert.equal(run({ [ENTITIES.free_power_active]: s("on") }).accent, "free");
+  assert.equal(run({ [ENTITIES.gentle_active]: s("on"), [ENTITIES.dump_active]: s("on") }).headline, COPY.state.running.several);
+  const unk = run({ [ENTITIES.free_power_active]: s("unknown") });
+  assert.equal(unk.headline, COPY.state.running.unknown);
+  assert.equal(unk.state, "running");
+  assert.equal(unk.pills.some((p) => p.text === COPY.pill.running), false, "nothing is claimed to be running when it cannot be read");
+  const live = run({ [ENTITIES.gentle_active]: s("on") });
+  assert.deepEqual(live.pills.map((p) => [p.text, p.live]), [[COPY.pill.running, true], [COPY.pill.advice, false]]);
+});
+
+test("Today: something armed later today is the headline when nothing runs; an advice problem outranks it, a running session outranks both", () => {
+  const late = Date.parse("2030-01-16T10:00:00Z");
+  const armed = { [ENTITIES.free_power_armed]: s("on") };
+  const planned = day(model(rich(baseStates(late, armed)), config(), late), "today");
+  assert.equal(planned.state, "planned");
+  assert.equal(planned.headline, "Today: Free Power starts at 12:00.");
+  assert.equal(planned.detail[0], COPY.state.planned.todayDetail);
+  const paused = day(model(statesWith("paused", late, armed), config(), late), "today");
+  assert.equal(paused.state, "paused");
+  assert.ok(paused.steps.some((x) => x.id === "free"), "the armed run is still in the list");
+  const running = day(model(rich(baseStates(late, { ...armed, [ENTITIES.dump_active]: s("on") })), config(), late), "today");
+  assert.equal(running.state, "running");
+});
+
+test("Today's energy so far and a cost of tonight's charge from the day's own rates, or the honest reason", () => {
+  const night = day(model(rich(baseStates(NOW))), "today");
+  assert.deepEqual(night.tiles.map((t) => t.key), ["charged", "to-add", "import", "solar"]);
+  assert.equal(night.cost.label, COPY.cost.labelToday);
+  // 02:10 and the window runs to 05:30 today: tonight's charge falls on today's date, so today's own lowest and highest rate price it
+  // 7.3 kWh in the battery / 0.9 efficiency = 8.11 kWh from the grid; x 7.5p and x 29.8p
+  assert.equal(night.cost.between, "between GBP 0.61 and GBP 2.42");
+  const evening = Date.parse("2030-01-16T20:00:00Z");
+  const e = day(model(rich(baseStates(evening, {})), config(), evening), "today");
+  assert.equal(e.cost.between, "between GBP 0.61 and GBP 2.42", "in the evening the next window is on tomorrow's date: the next-day pair applies (same figures in this fixture)");
+  const noTariff = day(model(rich(baseStates(evening, { [ENTITIES.tariff_ready]: s("off") })), config(), evening), "today");
+  assert.equal(noTariff.cost.between, null, "tomorrow's rates are not ready: no price");
+  assert.equal(noTariff.cost.reason, COPY.cost.noTariffToday);
+});
+
+// ---- the honest inputs --------------------------------------------------------------------------------------------------------------------
+
+test("BAD auto_inputs, no Grid slot, a telemetry gap and Intelligence out of date print no invented figure anywhere", () => {
+  const states = rich(baseStates(NOW, { [ENTITIES.gentle_auto_inputs]: s("BAD;TELEMETRY_OFFLINE;telemetry is offline") }));
+  for (let i = 1; i <= 6; i += 1) states[`sensor.ecco_clock_dongle_ecco_timezone${i}_charge`] = s("None");
+  states[ENTITIES.energy_grid_import_today] = s("unavailable");
+  const m = model(states);
+  const t = day(m, "today");
+  const add = t.tiles.find((x) => x.key === "to-add");
+  assert.equal(add?.figure.n, "Not available");
+  assert.equal(t.tiles.find((x) => x.key === "import")?.figure.hasValue, false);
+  assert.equal(t.cost.between, null);
+  const gentle = t.lanes.lanes.find((l) => l.key === "gentle");
+  assert.equal(gentle?.note, COPY.plan.nothingPlanned, "a readable table with no Grid slot says so");
+  assert.equal(day(m, "tomorrow").headline, "Tomorrow: charge to 80 %.", "no window to name: the times are dropped, the advice stays advice");
+});
+
+test("without a time zone or a clock the card says so and places nothing", () => {
+  const states = baseStates(NOW);
+  for (const tz of [null, undefined, "", "Not/A_Zone"]) {
+    const m = buildStrategy({ states, cfg: config(), nowMs: NOW, tz, weather: null });
+    assert.equal(m.ready, false, String(tz));
+    assert.equal(m.notice, COPY.notes.noTimeZone);
+    assert.equal(m.today, null);
+    assert.equal(m.tomorrow, null);
+    assert.equal(m.todayKey, null);
+  }
+  const noClock = buildStrategy({ states, cfg: config(), nowMs: Number.NaN, tz: TZ, weather: null });
+  assert.equal(noClock.ready, false);
+  assert.equal(noClock.notice, COPY.notes.noClock);
+});
+
+// ---- the status line, and the rule that advice is never an action -------------------------------------------------------------------------------
+
+test("the status line: Intelligence word, data quality and the updated time; out of date says so", () => {
+  const ok = model(rich(baseStates(NOW))).status;
+  assert.deepEqual([ok.intelligence, ok.quality, ok.updated, ok.tone, ok.stale], ["OK", "OK", "Updated 02:08", "ok", false]);
+  const stale = model(statesWith("stale", NOW)).status;
+  assert.equal(stale.intelligence, "Out of date");
+  assert.equal(stale.stale, true);
+  assert.match(stale.updated, /^Last result \d\d:\d\d, out of date$/);
+  assert.equal(stale.tone, "warn");
+  assert.equal(model(statesWith("paused", NOW)).status.intelligence, "Paused");
+  assert.equal(model(statesWith("self_test_failed", NOW)).status.tone, "alert");
+  assert.equal(model(statesWith("starting", NOW)).status.intelligence, "Starting");
+  assert.equal(model(noAdvice).status.intelligence, "OK, nothing to advise");
+  const gone = baseStates(NOW);
+  delete gone[STATUS];
+  const g = model(gone);
+  assert.deepEqual([g.status.intelligence, g.status.quality, g.status.tone], ["Not publishing", "Unknown", "alert"]);
+  assert.equal(g.status.updated, COPY.status.noResult);
+  assert.equal(g.intelOk, false);
+  assert.equal(day(g, "tomorrow").headline, "Advice is unavailable: ECCO Intelligence is not publishing.");
+});
+
+test("Intelligence out of date by the clock (expired, ahead of this device, watchdog off) withholds every advice figure", () => {
+  const later = NOW + 3600000;
+  const expired = model(baseStates(NOW), config(), later);
+  assert.equal(day(expired, "tomorrow").state, "stale");
+  assert.equal(expired.intelOk, false);
+  const ahead = model(retimeAhead(baseStates(NOW)));
+  assert.equal(day(ahead, "tomorrow").state, "stale");
+  assert.ok(day(ahead, "tomorrow").detail.includes(COPY.state.stale.clockAhead));
+  const dog = model(statesWith("synthetic_ok", NOW, {}, { watchdog: "off" }));
+  assert.equal(day(dog, "tomorrow").state, "stale");
+  assert.ok(day(dog, "tomorrow").detail.includes(COPY.state.stale.watchdog));
+  for (const m of [expired, ahead, dog]) assert.equal(day(m, "tomorrow").tiles.find((t) => t.key === "morning")?.figure.hasValue, false);
+});
+
+function retimeAhead(st: States): States {
+  // the result is stamped 10 minutes after this device's clock: the device's clock lags
+  return retime(st, 600000 + 120000);
+}
+
+test("an unrecognised Intelligence output shows nothing from it, and a blocked output names the first blocker in words", () => {
+  const wrong = withAttr(baseStates(NOW), STATUS, { contract_version: "ecco-intel-entities/9" });
+  const m = model(wrong);
+  assert.equal(day(m, "tomorrow").headline, COPY.state.blocked.notRecognised);
+  assert.equal(m.status.intelligence, "Not recognised");
+  const blocked = model(withAttr(statesWith("all_open_blocked", NOW), STATUS, { blockers: [{ code: "DECISION_D1_OPEN", text: "x" }] }));
+  assert.equal(day(blocked, "tomorrow").headline, "Advice is blocked: a site decision has not been recorded yet, so battery advice is withheld.");
+  const fixtureCode = model(statesWith("all_open_blocked", NOW));
+  assert.equal(day(fixtureCode, "tomorrow").headline, "Advice is blocked: ECCO Intelligence gave a condition this card does not know (DECISIONS_OPEN).");
+  const failed = model(statesWith("self_test_failed", NOW));
+  assert.equal(day(failed, "tomorrow").headline, COPY.state.blocked.failed);
+});
+
+test("advice is never described as an action ECCO has taken: no Tomorrow text claims a start, a charge or an applied change", () => {
+  const strings = (d: DayModel): string[] => [d.headline, ...d.detail, d.why.statement, ...d.why.clauses, ...d.steps.map((x) => `${x.title} ${x.detail}`), d.confidenceCaption];
+  for (const sc of SCENARIOS) {
+    const tm = day(model(sc.states), "tomorrow");
+    for (const text of strings(tm)) {
+      assert.ok(!/\b(has (started|charged|applied|changed|begun)|is charging|was charged|ECCO (has|is) (charging|exporting|holding))\b/i.test(text), `${sc.name}: ${text}`);
+    }
+    assert.ok(!tm.pills.some((p) => p.live), `${sc.name}: tomorrow never carries a live pill`);
+  }
+});
+
+test("a pause helper that is on reads as paused even while the last result is still current", () => {
+  const m = model(statesWith("synthetic_ok", NOW, {}, { paused: "on" }));
+  assert.equal(day(m, "tomorrow").state, "paused");
+  assert.equal(m.status.intelligence, "Paused");
+  assert.equal(day(m, "tomorrow").tiles.find((t) => t.key === "morning")?.figure.hasValue, false);
+});
+
+test("the Geek model carries the codes, the status and the entity ids; Production views never print them (see view.test.ts)", () => {
+  const m = model(rich(baseStates(NOW)));
+  assert.equal(m.geek.status, "OK");
+  assert.ok(m.geek.ids.includes("sensor.ecco_intel_status"));
+  assert.ok(m.geek.ids.includes(ENTITIES.solar_tomorrow));
+  assert.equal(m.geek.pause, "off");
+  assert.equal(m.geek.items.find((i) => i.key === "charge_target")?.confidence, "Medium");
+});
+
+test("the open rule is the strategy rule of the design package's attention(), over the whole input matrix", () => {
+  const confidences = [null, "high", "medium", "low", "LOW", " Low ", "insufficient", "garbage"];
+  const flags = [true, false, null];
+  let n = 0;
+  for (const confidence of confidences) {
+    for (const intelligenceOk of flags) {
+      for (const adviceDiffers of flags) {
+        const ctx = { strategy: { confidence, intelligenceOk, adviceDiffers } };
+        const want = attention({}, { ids: {}, ctx }).open.strategy;
+        assert.equal(strategyOpens({ confidence, intelligenceOk, adviceDiffers }), want, JSON.stringify(ctx));
+        n += 1;
+      }
+    }
+  }
+  assert.equal(n, 72);
+});
+
+test("safeStrategy never throws: an input that breaks the model gives the not-ready model with one plain line", () => {
+  const hostile = new Proxy({}, { get: () => { throw new Error("boom"); }, has: () => { throw new Error("boom"); } }) as States;
+  const m = safeStrategy({ states: hostile, cfg: config(), nowMs: NOW, tz: TZ, weather: null });
+  assert.equal(m.ready, false);
+  assert.equal(m.notice, COPY.notes.failed);
+  assert.equal(m.today, null);
+  assert.equal(m.tomorrow, null);
+  const fine = safeStrategy({ states: baseStates(NOW), cfg: config(), nowMs: NOW, tz: TZ, weather: null });
+  assert.equal(fine.ready, true);
+  assert.throws(() => buildStrategy({ states: hostile, cfg: config(), nowMs: NOW, tz: TZ, weather: null }), /boom/);
+});

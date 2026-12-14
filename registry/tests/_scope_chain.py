@@ -157,6 +157,7 @@ import _int1_scope as _int1  # noqa: E402
 import _int2_scope as _int2  # noqa: E402
 import _fixfw1_scope as _fixfw1  # noqa: E402
 import _fixfw2_scope as _fixfw2  # noqa: E402
+import _ui3_scope as _ui3  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _sgt1_scope as _sgt1  # noqa: E402
@@ -2062,7 +2063,24 @@ FIXFW2 = Entry(
          "for a change that would start or raise grid charging on a running slot and the register 244 apply is refused while a Grid charge slot runs (WS-02, owner direction 6), the Gentle START counts the native "
          "charge that already runs (HA-05, firmware half); ZERO registry data, Intelligence or ecco_core change, nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2)
+# ui3 (the dashboard phase 2 of the v1 release candidate, lane UI3; _ui3_scope.py): made after fixfw1 on its lane; re-linked behind fixfw2 at the part E integration, so its parent is fixfw2. CHAIN-PINNED edit: the HA deployment manifest only (the
+# dashboards comment now describes the seven Production views and the registration path, and five frontend_assets entries register the new card bundles: scene shell, Charging, Exporting,
+# Controls, Strategy; resource registration stays manual); FROZEN edit: test_fallback_recovery_dashboard.py (the generated Production dashboard leaves its declared token holders). No global, script, sensor, interval, durable commit or Modbus operation is touched: the deltas are empty. ZERO registry data,
+# Intelligence or ecco_core change; nothing is installed.
+UI3 = Entry(
+    id="ui3", pr="UI3", commit="unmerged",
+    reverts=dict(_ui3.PINNED_REVERTERS),
+    checkpoints={HA_MANIFEST: "ba98865aaa16b4858da5b13c0629becb6f57ed272247cb1dc29d49b171d062c4"},   # sha256 (LF) of the manifest after ui3
+    deltas={},
+    added_files=_ui3.ADDED_FILES,
+    frozen_reverts=dict(_ui3.FROZEN_REVERTERS),
+    frozen_checkpoints={_ui3.FRD_REL: "b15c85646e888838e32aff953e23b5b83a7bc078418db0c8e341598443ba4943"},   # sha256 (LF) of the frozen suite after ui3
+    # _pex.fingerprint(UI3): hashes its parent fixfw2's fingerprint and every declaration above
+    fingerprint="228e156f3360bbc3d174ff577ec9fd6aac9e5eeb6023057336df134ae3496bf3",
+    note="the dashboard phase 2 of the release candidate (offline, not installed): the HA manifest registers the scene shell, the Charging, Exporting, Controls and Strategy card bundles and describes "
+         "the seven Production views; no entity, global, script or Modbus operation is added; ZERO registry data, Intelligence or ecco_core change, nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

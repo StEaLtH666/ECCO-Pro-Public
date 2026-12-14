@@ -20,20 +20,20 @@ const unit = (v: unknown, fallback: string): string => (typeof v === "string" &&
  *  only the regions their sections need (strip: totals / curve / fresh; next days: fresh / daily). */
 export function renderShell(title: string, styles: string, layout: Layout = "full"): string {
   if (layout === "solar_strip") {
-    return `<style>${styles}</style><ha-card><div class="wrap strip"><div class="srow">` +
+    return `<style>${styles}</style><div class="ecco-scope"><div class="ecco-card wsc"><div class="wrap strip"><div class="srow">` +
       (title ? `<div class="stitle">${esc(title)}</div>` : "") +
       `<div class="stotals" data-region="totals"></div>` +
       `<div class="scurve" data-region="curve"></div>` +
       `<div class="fresh sfresh" data-region="fresh"></div>` +
-      `</div></div></ha-card>`;
+      `</div></div></div></div>`;
   }
   if (layout === "daily_compact") {
-    return `<style>${styles}</style><ha-card><div class="wrap compact">` +
+    return `<style>${styles}</style><div class="ecco-scope"><div class="ecco-card wsc"><div class="wrap compact">` +
       `<div class="head">${title ? `<div class="title">${esc(title)}</div>` : ""}<div class="fresh" data-region="fresh"></div></div>` +
       `<section class="days" data-region="daily"></section>` +
-      `</div></ha-card>`;
+      `</div></div></div>`;
   }
-  return `<style>${styles}</style><ha-card><div class="wrap">` +
+  return `<style>${styles}</style><div class="ecco-scope"><div class="ecco-card wsc"><div class="wrap">` +
     `<div class="head"><div class="title">${esc(title)}</div><div class="fresh" data-region="fresh"></div></div>` +
     `<div class="grid top"><section class="panel" data-region="now"></section><section class="panel" data-region="sun"></section></div>` +
     `<section class="panel" data-region="solar"></section>` +
@@ -43,7 +43,7 @@ export function renderShell(title: string, styles: string, layout: Layout = "ful
     `<section class="panel" data-region="accuracy"></section>` +
     `<section class="panel" data-region="insights"></section>` +
     `<div class="foot">Read-only: this card displays forecasts and sends no command to Home Assistant or the inverter.</div>` +
-    `</div></ha-card>`;
+    `</div></div></div>`;
 }
 
 export function renderFreshness(items: FreshnessView[]): string {

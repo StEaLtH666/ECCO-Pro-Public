@@ -1,0 +1,30 @@
+{
+  "name": "ecco-exporting-card",
+  "version": "0.1.0",
+  "description": "The master Exporting card of the ECCO dashboards: Dump to Grid, down to a stop level the owner chooses, with the read-only reserve mark and the guarded start. Compact, expanded and running states.",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "custom-card",
+    "hacs",
+    "energy",
+    "battery",
+    "dump-to-grid"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test --test-concurrency=1 \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "lit": "^3.1.4"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.1",
+    "typescript": "^5.5.4"
+  }
+}

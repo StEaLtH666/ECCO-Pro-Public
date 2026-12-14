@@ -58,7 +58,7 @@ test('F4: no call when the button is unavailable or missing, and the button is d
   // UI-01: 'unknown' was in this list. A never-pressed button reads unknown and must be pressable (next test).
   for (const f4 of ['unavailable', null]) {
     const { el, root, calls } = makeCard({ gentle_active: 'on', f4_button: f4 });
-    assert.match(root.innerHTML, /<button class="f4btn" type="button" data-act="f4" disabled aria-disabled="true">/);
+    assert.match(root.innerHTML, /<button class="ecco-btn ecco-btn--emergency" type="button" data-act="f4" disabled aria-disabled="true">/);
     assert.equal(el.pressF4(), false);
     root.click(actTarget('f4'), true);
     assert.equal(calls.length, 0, String(f4));
@@ -68,7 +68,7 @@ test('F4: no call when the button is unavailable or missing, and the button is d
 test('UI-01: a never-pressed F4 button (state unknown) is drawn enabled and one trusted tap presses it once', () => {
   for (const over of [{ gentle_active: 'on' }, { free_power_active: 'on' }, { dump_active: 'on' }, { recovery_latch: 'on' }, { planned_stop_owed: 'on' }, { deadman_armed: 'on' }]) {
     const { el, root, calls } = makeCard({ ...over, f4_button: 'unknown' });
-    assert.match(root.innerHTML, /<button class="f4btn" type="button" data-act="f4">STOP GRID CHARGING<\/button>/, JSON.stringify(over));
+    assert.match(root.innerHTML, /<button class="ecco-btn ecco-btn--emergency" type="button" data-act="f4">STOP GRID CHARGING<\/button>/, JSON.stringify(over));
     assert.doesNotMatch(root.innerHTML, /<button[^>]*disabled/, JSON.stringify(over));
     root.click(actTarget('f4'), false);
     assert.equal(calls.length, 0, 'an untrusted click still does nothing');

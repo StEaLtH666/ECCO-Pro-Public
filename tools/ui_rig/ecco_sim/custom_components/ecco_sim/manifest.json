@@ -1,0 +1,12 @@
+{
+  "domain": "ecco_sim",
+  "name": "ECCO render rig simulator",
+  "version": "0.2.0",
+  "documentation": "https://example.invalid/ecco-ui-rig",
+  "codeowners": [],
+  "requirements": [],
+  "dependencies": [],
+  "after_dependencies": ["button", "script", "number", "input_number", "input_select", "input_boolean", "input_datetime", "input_text"],
+  "iot_class": "calculated",
+  "integration_type": "service"
+}

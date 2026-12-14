@@ -62,7 +62,7 @@ test('F4: nothing when the button is unavailable or missing', () => {
 
 test('UI-01: a never-pressed F4 button (state unknown) is drawn enabled and one trusted tap presses it', () => {
   const { el, calls, root } = make({ f4_button: 'unknown' });
-  assert.match(root.innerHTML, /<button class="f4btn" type="button" data-act="f4">STOP GRID CHARGING<\/button>/);
+  assert.match(root.innerHTML, /<button class="f4btn ecco-btn ecco-btn--emergency" type="button" data-act="f4">STOP GRID CHARGING<\/button>/);
   root.click(target('f4'), false);
   assert.equal(calls.length, 0, 'untrusted click');
   root.click(target('f4'), true);

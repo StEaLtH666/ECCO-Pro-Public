@@ -17,7 +17,8 @@ test('idle: clear level, state pill, latch off, mode chip, recovery-ready chip',
 
 test('F4 has its own region at the top with exactly one control, away from every END and RESTORE control', () => {
   const h = html();
-  const em = h.slice(h.indexOf('data-part="emergency"'), h.indexOf('data-part="record"'));
+  // UI3: the recovery controls now sit directly under the top (UI_SPEC 4.3: controls above the record), so the F4 region ends where the controls begin
+  const em = h.slice(h.indexOf('data-part="emergency"'), h.indexOf('data-part="controls"'));
   assert.equal((em.match(/<button/g) || []).length, 1);
   assert.match(em, /data-act="f4"/);
   assert.doesNotMatch(em, /data-act="ask"/);
@@ -56,7 +57,8 @@ test('profile: slots exactly as saved (including a deliberate 0), the honest foo
   assert.match(h, /Generation<\/span><b>7 \(saved 3 times\)/);
   assert.match(h, /Normal charge current<\/span><b>185 A/);
   assert.match(html({ profile_targets: 'x' }), /Saved targets cannot be read\./);
-  assert.match(h, /Fallback \/ Recovery card next to this panel/);
+  assert.match(h, /Review and save a new profile on the Saved profile card below\./);   // UI3 RP-13 (was: the Fallback / Recovery card next to this panel)
+  assert.doesNotMatch(h, /[Ff]allback/, 'no V1 name on the panel');
 });
 
 test('journal text and the planned or emergency label of the last stop', () => {
@@ -71,9 +73,13 @@ test('journal text and the planned or emergency label of the last stop', () => {
 test('controls: disabled ones say why; enabled ones say what they do; nothing is a link', () => {
   const idle = html();
   assert.match(idle, /data-act="ask" data-id="reactivate" disabled aria-disabled="true"><b>Re-activate ECCO<\/b><small>Nothing is latched\./);
-  assert.match(idle, /data-act="ask" data-id="restore"><b>Restore fallback profile<\/b><small>Puts your saved settings back/);
+  assert.match(idle, /data-act="ask" data-id="restore"><b>Restore saved profile<\/b><small>Puts your saved settings back/);   // UI3 RP-07 (was: Restore fallback profile)
   assert.doesNotMatch(idle, /<a /);
-  assert.match(idle, /<details><summary>Gentle recovery tools \(arm lasts 60 seconds\)/);
+  // UI3 RP-12: one group, named by what it does to the inverter (was: Gentle recovery tools (arm lasts 60 seconds)); the arm time is still said
+  assert.match(idle, /<summary><span class="fold-h"><b>Lease recovery tools \(rarely needed\)<\/b><small>The arm lasts 60 seconds\./);
+  assert.match(idle, /<b>Put the original charging current back \(Gentle\)<\/b>/);
+  assert.match(idle, /<b>Keep the current state and close the Gentle session<\/b>/);
+  assert.doesNotMatch(idle, /force restore original|accept current state/i);
 });
 
 test('the confirmation names the event or generation, says what the control does and does not do, and has Cancel', () => {
@@ -85,7 +91,7 @@ test('the confirmation names the event or generation, says what the control does
   assert.match(r, /data-act="go" data-id="reactivate">Confirm: Re-activate ECCO</);
   assert.match(r, /data-act="cancel">Cancel</);
   const rest = html({}, { confirm: 'restore' });
-  assert.match(rest, /Restore the saved fallback profile \(generation 7\)\?/);
+  assert.match(rest, /Restore the saved profile \(generation 7\)\?/);   // UI3 RP-07 (was: the saved fallback profile)
   assert.match(rest, /never writes over the saved profile and never writes protection limits/);
   const acc = html(RECOVERED, { confirm: 'accept' });
   assert.match(acc, /It does NOT restore your saved profile\./);
@@ -133,8 +139,11 @@ test('latch unreadable is said as latched, in red', () => {
   assert.match(h, /Latch unreadable \(treated as latched\)/);
 });
 
-test('style: text tints follow the theme text colour, so they stay readable on a light theme (no fixed pale text colours)', () => {
+test('style: the card reads no Home Assistant text or surface variable and has no raw colour of its own, so the tints stay readable in both themes (UI3 restyle: the first version mixed its tints with --primary-text-color; the design tokens own every colour now)', () => {
   const css = card.STYLE;
-  assert.match(css, /color-mix\(in srgb,#3ddc97 50%,var\(--primary-text-color/, 'the good tint is mixed with the theme text colour');
-  for (const pale of ['#8ff0c3', '#ffd88a', '#9fd2ff', '#ff8d98', '#ff9aa5', '#ffb3bb']) assert.ok(!css.includes(pale), `${pale} was a fixed pale text colour`);
+  for (const v of ['--primary-text-color', '--card-background-color', '--ha-card-background', '--secondary-text-color']) assert.ok(!css.includes(v), `${v} is a Home Assistant variable`);
+  assert.match(css, /\[data-ecco-theme="light"\]/, 'the light theme is in the tokens');
+  const own = css.slice(css.lastIndexOf(':host{display:block}'));
+  assert.doesNotMatch(own, /#[0-9a-fA-F]{3,8}\b|rgba?\(/, 'the card-specific rules use tokens only');
+  for (const pale of ['#8ff0c3', '#ffd88a', '#9fd2ff', '#ff8d98', '#ff9aa5', '#ffb3bb', '#3ddc97', '#ff5c6c']) assert.ok(!own.includes(pale), `${pale} was a fixed colour`);
 });

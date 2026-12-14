@@ -1287,7 +1287,7 @@ test('FB-B2 CARD-04: after a timeout the confirmation does not come back; a new 
     mock.timers.tick(31_000);
     assert.equal(c.el._ui.flow.state, 'timeout');
     // the first request may still be in flight: no confirmation, no Save button; the arm is a strip with a way to turn it off
-    assert.doesNotMatch(c4(c), /class="confirm"|data-act="save"|Save Fallback Profile/);
+    assert.doesNotMatch(c4(c), /class="confirm"|data-act="save"|Save profile</);
     assert.match(c4(c), /No result yet\. Check Last action before trying again; do not press Save twice\./);
     assert.match(c4(c), /This arm was already used by your request\. Arm timer:/);
     assert.match(c4(c), /Turn arm off<\/button>/);
@@ -1350,7 +1350,7 @@ test('FB-B2 CARD-04: a rejected call (the request may have reached the dongle) l
     await new Promise((r) => setTimeout(r, 5));
     assert.equal(c.el._ui.flow.state, 'unsure');
     assert.equal(c.el._ui.intent, 'sent');
-    assert.doesNotMatch(c4(c), /class="confirm"|data-act="save"|Save Fallback Profile/);
+    assert.doesNotMatch(c4(c), /class="confirm"|data-act="save"|Save profile</);
     assert.match(c4(c), /may not have reached the dongle/);
     assert.deepEqual(press(c.el, 'save', SAVE), { sent: false, why: 'The arm was used by your request. Turn it off and arm again.' });
     assert.deepEqual(press(c.el, 'arm', click), { sent: false, why: 'The arm is already on' });
@@ -1412,7 +1412,7 @@ test('FB-B2 CARD-08: an arm turned on elsewhere (another tab, a reload) never op
       const c = armedCard('arm_on_ready');
       c.el._ui.intent = intent;
       c.el._renderCards();
-      assert.doesNotMatch(c4(c), /class="confirm"|data-act="save"|Save Fallback Profile/, `intent ${intent}`);
+      assert.doesNotMatch(c4(c), /class="confirm"|data-act="save"|Save profile</, `intent ${intent}`);
       assert.deepEqual(press(c.el, 'save', SAVE), { sent: false, why: expected }, `intent ${intent}`);
       assert.equal(c.calls().length, 0, `intent ${intent}`);
       c.el.disconnectedCallback();

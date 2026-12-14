@@ -1,0 +1,40 @@
+# The complete configuration: the two days side by side on a flat page (the card that holds both days prints the advice bar and the status line).
+# The Intelligence entities are not named here on purpose: their ids are the contract's own and are held in the card (data map F-5).
+type: custom:ecco-strategy-card
+view: both
+plan:
+  entity_prefix: "ecco_clock_dongle"
+entities:
+  gentle_active: binary_sensor.ecco_clock_dongle_gentle_charge_active
+  free_power_active: binary_sensor.ecco_clock_dongle_free_power_active
+  dump_active: binary_sensor.ecco_clock_dongle_dump_to_grid_active
+  gentle_status: sensor.ecco_gentle_auto_status
+  gentle_auto_inputs: sensor.ecco_gentle_auto_inputs
+  gentle_target: sensor.ecco_gentle_effective_target_soc
+  gentle_target_basis: sensor.ecco_gentle_target_basis
+  plan_export_hold: sensor.ecco_plan_export_hold
+  free_power_armed: input_boolean.ecco_free_power_schedule_armed
+  free_power_start: input_datetime.ecco_free_power_schedule_start
+  free_power_duration: input_number.ecco_free_power_schedule_duration
+  free_power_power: input_number.ecco_free_power_schedule_power
+  dump_armed: input_boolean.ecco_dump_to_grid_schedule_armed
+  dump_start: input_datetime.ecco_dump_to_grid_schedule_start
+  dump_duration: input_number.ecco_dump_to_grid_schedule_duration
+  dump_power: input_number.ecco_dump_to_grid_schedule_power
+  dump_stop_soc: input_number.ecco_dump_to_grid_schedule_stop_soc
+  solar_today: sensor.ecco_solar_forecast_today
+  solar_tomorrow: sensor.ecco_solar_forecast_tomorrow
+  solcast_today: sensor.solcast_pv_forecast_forecast_today
+  solcast_tomorrow: sensor.solcast_pv_forecast_forecast_tomorrow
+  weather: weather.forecast_home
+  energy_battery_charge_today: sensor.ecco_energy_battery_charge_today
+  energy_grid_import_today: sensor.ecco_energy_grid_import_today
+  energy_pv_today: sensor.ecco_energy_pv_today
+  battery_time_to_reserve: sensor.ecco_battery_time_to_reserve
+  tariff_band: sensor.ecco_tariff_band
+  import_rate: sensor.ecco_import_rate
+  tariff_ready: binary_sensor.ecco_next_day_tariff_ready
+  next_day_min_rate: sensor.ecco_next_day_minimum_import_rate
+  next_day_max_rate: sensor.ecco_next_day_maximum_import_rate
+  today_cheap_rate: sensor.ecco_today_cheap_import_rate
+  today_peak_rate: sensor.ecco_today_peak_import_rate

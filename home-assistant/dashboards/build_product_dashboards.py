@@ -12,8 +12,11 @@ Intelligence, Settings and Scheduling, System Health, Geek Mode) is built as TWO
 either present here or on the DROPPED list with its reason. New cards (the status strip, the ONE Power Flow chart, the Recovery panel)
 and the contract's instrument panels are written below.
 
-  ecco_production.yaml  views: Overview, Intelligence, Settings and Scheduling, System Health   (everyday, phone and wall)
+  ecco_production.yaml  views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health   (everyday, phone and wall)
   ecco_geek.yaml        views: Geek Mode, Inverter / Advanced, Safety, Manual Controls          (admin-only registration at install)
+
+Phase 2 (UI3, 14 Dec 2026): the Production views are the scene shell with its dock cards (Charging, Exporting, Controls, Strategy, Power Flow chart); the legacy cards that
+are not placed are each RETIRED below with what replaces them, and a test proves that every legacy card is accounted for. Every view starts with the status strip.
 
 Standard library plus PyYAML (as the repository's other generators). No network. Writes only the two named files.
 """
@@ -22,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import sys
 from pathlib import Path
 
@@ -39,13 +43,9 @@ TITLES = ["Overview", "Weather & Solar", "Intelligence", "Tariffs", "Control", "
 # Legacy cards that are NOT copied, each with its reason. (view, section, card) -> (kept at, reason). Everything else is reused.
 DROPPED = {
     (V_TARIFFS, 0, 1): ("Intelligence view, Octopus Tariff Intelligence", "identical apart from two comment lines"),
-    (V_TARIFFS, 0, 2): ("Intelligence view, Smart Charge Strategy", "identical text"),
-    (V_TARIFFS, 0, 5): ("Intelligence view, Current Plan", "identical text"),
     (V_TARIFFS, 0, 6): ("System Health view, Daily Energy Totals", "identical apart from the grid column width (24 against 32)"),
-    (V_CONTROL, 0, 6): ("Intelligence view, Current Plan", "identical text"),
-    (V_CONTROL, 0, 7): ("Intelligence view, Smart Charge Strategy", "identical apart from the grid column width (24 against 32)"),
-    (V_RECOMMENDED, 0, 11): ("Intelligence view, Current Plan", "identical text"),
-    (V_RECOMMENDED, 0, 12): ("Intelligence view, Smart Charge Strategy", "identical apart from the grid column width (24 against 32)"),
+    (V_INTEL, 0, 9): ("Power flow view, the chart data status line", "identical apart from the grid column width word"),
+    (V_SYSTEM, 0, 6): ("Power flow view, the chart data status line", "identical apart from the grid column width word"),
     (V_INTEL, 0, 10): ("Power Flow chart (one definition)", "ApexCharts Power Flow copy 2: replaced by the one chart card"),
     (V_SYSTEM, 0, 7): ("Power Flow chart (one definition)", "ApexCharts Power Flow copy 3: replaced by the one chart card"),
 }
@@ -56,13 +56,8 @@ RENAMED_HEADINGS = {
 }
 # the Power Flow copy 1 (Overview, section 6, card 1) is replaced in place; recorded separately
 REPLACED_BY_CHART = {(V_OVERVIEW, 6, 1), (V_INTEL, 0, 10), (V_SYSTEM, 0, 7)}
-# R1 integration (WP7 integration note 2; the reserve panel merged from WP5, PR 79): the Production Overview's Energy Actions card gains ONE line, `reserve_panel: true`, right after its
-# `reserve:` line. The panel is opt-in in the card source (without the line the card renders exactly as before); it shows your reserve, the reserve the plan uses and what the inverter's
-# floor registers read, and its one control can ask ONLY the guarded reserve set script. It is the only edit of a reused card besides the two renamed headings. (before, after), once.
-RESERVE_PANEL_EDIT = (
-    "              reserve: input_number.ecco_minimum_reserve_soc\n",
-    "              reserve: input_number.ecco_minimum_reserve_soc\n              reserve_panel: true\n",
-)
+# The reserve-panel edit of the earlier builder (`reserve_panel: true` on the reused Energy Actions card) is gone with that card: the Production Overview now carries
+# the Controls card, which owns the reserve panel (UI_SPEC 8.4).
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -168,6 +163,8 @@ STRIP_ENTITIES = [
     ("plan_export_hold", "sensor.ecco_plan_export_hold"), ("intent_status", "sensor.ecco_intent_tonight_status"),
     ("intent_target", "sensor.ecco_intent_tonight_target_soc"), ("planned_stop_owed", dev("binary_sensor", "ecco_planned_stop_owed")),
     ("baseline_tick_overdue", dev("binary_sensor", "ecco_baseline_tick_overdue")),
+    # the mains flag (ON = present): the strip says GRID OUTAGE only when it reads exactly OFF (owner direction of 14 Dec 2026)
+    ("grid_connected", dev("binary_sensor", "ecco_grid_connected")),
 ]
 
 
@@ -181,48 +178,23 @@ def kv_lines(pairs, indent):
     return [f"{' ' * indent}{k}: {v}" for k, v in pairs]
 
 
-def strip_section(always_f4: bool = False):
-    out = ["      # ================= STATUS STRIP (WP7): one plain-language state, tonight's plan, the recovery banner, F4 =================",
-           "      # Read-only except ONE control: a single tap on STOP GRID CHARGING (button press, only ever stops grid charging). It is shown while a",
-           "      # lease, an owed stop, the dead-man or the recovery latch is open (and when any of those cannot be read). Nothing here ends, restores",
-           "      # or raises anything. The card is outside the mode shell on purpose: the shell refuses a control in the always-visible region.",
-           "      - type: grid", "        column_span: 4", "        cards:",
-           "          - type: custom:ecco-status-strip-card",
-           "            grid_options:", "              columns: full", "              rows: auto"]
-    if always_f4:
-        out.append("            f4_always: true")
-    out.append("            entities:")
-    out += kv_lines(STRIP_ENTITIES, 14)
-    return out
-
-
 CHART_ENTITIES = [
     ("solar", dev("sensor", "ecco_pv_power")), ("house", "sensor.ecco_house_power"), ("battery", dev("sensor", "ecco_battery_output_power")),
     ("grid", dev("sensor", "ecco_grid_power_ct_clamp")), ("soc", dev("sensor", "ecco_battery_soc")),
 ]
-CHART_ENERGY = [("solar", "ecco_energy_pv_total"), ("house", "ecco_energy_load_total"), ("import", "ecco_energy_grid_import_total"),
-                ("export", "ecco_energy_grid_export_total"), ("charge", "ecco_energy_battery_charge_total"),
-                ("discharge", "ecco_energy_battery_discharge_total")]
-CHART_TODAY = [(k, o.replace("_total", "_today")) for k, o in CHART_ENERGY]
+# The long periods read the long-term statistics of the dongle's own lifetime counters (the ids the Energy dashboard already uses, which
+# hold history since the dongle was added), NOT of the new ecco_energy_*_total aliases (a statistic exists only from the alias's first
+# compile, so every long period would start empty). The running daily counters (Today totals) stay the alias states: states only.
+# PRECONDITION (a live read-only check, never assumed): each of the six ids has recorder statistics with a sum. The firmware declares all
+# six with device class energy and state class total_increasing, but the 14 Dec inventory listed only five; if the load counter has none,
+# keep ("house", "sensor.ecco_energy_load_total") for that ONE key until the owner decides on the alias import (tools/ha_stats).
+CHART_ENERGY = [("solar", dev("sensor", "ecco_total_pv_energy")), ("house", dev("sensor", "ecco_total_load_energy")),
+                ("import", dev("sensor", "ecco_total_grid_import")), ("export", dev("sensor", "ecco_total_grid_export")),
+                ("charge", dev("sensor", "ecco_total_battery_charge")), ("discharge", dev("sensor", "ecco_total_battery_discharge"))]
+CHART_TODAY = [("solar", "sensor.ecco_energy_pv_today"), ("house", "sensor.ecco_energy_load_today"), ("import", "sensor.ecco_energy_grid_import_today"),
+               ("export", "sensor.ecco_energy_grid_export_today"), ("charge", "sensor.ecco_energy_battery_charge_today"),
+               ("discharge", "sensor.ecco_energy_battery_discharge_today")]
 ANCHOR = "ecco_power_flow_chart"
-
-
-def chart_card(first: bool):
-    if not first:
-        return [f"          - *{ANCHOR}"]
-    out = [f"          # ---- POWER FLOW (WP7): the ONE chart definition. Today and Yesterday read the recorder history of the power series; the long",
-           "          # periods read the long-term statistics of the energy counters. Other views reuse this card through the YAML alias below. ----",
-           f"          - &{ANCHOR}",
-           "            type: custom:ecco-power-flow-chart-card", "            title: Power Flow",
-           "            # the dongle's battery sensor (and its alias) report DISCHARGE as positive: the card flips it so that above zero means charging in every period (UI-03)",
-           "            battery_charge_positive: false",
-           "            grid_options:", "              columns: full", "              rows: 7", "            entities:"]
-    out += kv_lines(CHART_ENTITIES, 14)
-    out.append("            energy:")
-    out += [f"              {k}: sensor.{o}" for k, o in CHART_ENERGY]
-    out.append("            today:")
-    out += [f"              {k}: sensor.{o}" for k, o in CHART_TODAY]
-    return out
 
 
 def friendly(entity_id: str) -> str:
@@ -294,7 +266,8 @@ RECOVERY_SCRIPTS = [("restore_profile", "script.ecco_recovery_restore_profile"),
 
 
 def recovery_panel_card():
-    out = ["          - type: custom:ecco-recovery-panel-card", "            grid_options:", "              columns: full", "              rows: auto", "            entities:"]
+    # show_f4: false (UI3): the Geek strip above carries the page's one STOP GRID CHARGING (f4_always); the panel starts with its recovery controls (UI_SPEC 4.3)
+    out = ["          - type: custom:ecco-recovery-panel-card", "            show_f4: false", "            grid_options:", "              columns: full", "              rows: auto", "            entities:"]
     out += kv_lines(RECOVERY_ENTITIES, 14)
     out.append("            scripts:")
     out += kv_lines(RECOVERY_SCRIPTS, 14)
@@ -344,7 +317,10 @@ GENTLE_DONGLE = [dev("sensor", "gentle_charge_status"), dev("sensor", "gentle_ch
                  dev("number", "gentle_charge_minimum_current"), dev("number", "gentle_charge_maximum_current")]
 GENTLE_HA = ["input_select.ecco_gentle_mode", "input_number.ecco_gentle_floor", "input_number.ecco_gentle_aim_buffer", "input_number.ecco_gentle_import_ceiling",
              "input_number.ecco_gentle_normal_current", "input_number.ecco_gentle_request_manual", "sensor.ecco_gentle_auto_request", "sensor.ecco_gentle_desired_power",
-             "sensor.ecco_gentle_request_current", "sensor.ecco_gentle_plan_inputs", "input_text.ecco_gentle_last_result"]
+             "sensor.ecco_gentle_request_current", "sensor.ecco_gentle_plan_inputs", "input_text.ecco_gentle_last_result",
+             # UI3: the target and window helpers that the Production Settings view no longer lists one by one (the Charging card's settings view owns them)
+             "input_select.ecco_gentle_target_source", "input_number.ecco_gentle_accept_min_soc", "input_number.ecco_gentle_accept_max_soc",
+             "input_number.ecco_gentle_start_offset_min", "sensor.ecco_gentle_configured_target_soc", "sensor.ecco_tou_defaults"]
 FORECAST = ["sensor.ecco_intent_pv_dampening", "sensor.ecco_intent_tonight_latest_finish", "sensor.ecco_intent_dump_window"]
 FORECAST_READONLY = tuple(FORECAST)
 RESERVE = ["input_number.ecco_minimum_reserve_soc", "sensor.ecco_plan_effective_reserve", "sensor.ecco_reserve_floor_status"]
@@ -368,8 +344,9 @@ def geek_new_sections():
                                       "The panel is new; the Review / Arm / Save card beside it is the existing card, unchanged. F4 has its own region on the panel."]))
     secs.append(grid_section(heading("Safety instruments", "mdi:gauge") + entities_card("Safe-release gate", GATE) + entities_card("Grid measurement and protection", PROT)
                              + entities_card("Supervision and last event", SUPV) + entities_card("Gentle charge: dongle side (read-only)", GENTLE_DONGLE, readonly=tuple(GENTLE_DONGLE))
-                             + entities_card("Gentle charge: settings and request (read-only copy; change them on the Energy Actions card)", GENTLE_HA, readonly=tuple(GENTLE_HA))
-                             + entities_card("Planned stop and saved profile record", PLANNED) + entities_card("Counters (write, unexplained change and stop counts)", COUNT, readonly=COUNT_READONLY),
+                             + entities_card("Gentle charge: settings and request (read-only copy; change them on the Settings and Scheduling view of the Production dashboard)", GENTLE_HA, readonly=tuple(GENTLE_HA))
+                             + entities_card("Planned stop and saved profile record", PLANNED) + entities_card("Counters (write, unexplained change and stop counts)", COUNT, readonly=COUNT_READONLY)
+                             + entities_card("Reserve (read-only copy; change it on the Controls card of the Production Overview)", RESERVE, readonly=RESERVE_READONLY),
                              comment=["================= SAFETY INSTRUMENTS (WP7, read-only) ================="]))
     secs.append(grid_section(heading("Alerts and the commissioning runner", "mdi:bell-alert-outline")
                              + entities_card("Alert latches and causes", ALERT_LATCHES, readonly=tuple(ALERT_LATCHES)) + alert_controls_card()
@@ -390,98 +367,446 @@ def geek_new_sections():
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
+# UI3 (phase 2 of the dashboard redevelopment): a small YAML writer, the shared blocks (one anchor each) and the seven Production views
+# ---------------------------------------------------------------------------------------------------------------------------
+# The dashboards are text, written line by line like the legacy slices they sit beside, so the output stays byte-deterministic.
+class Anchor:
+    """A mapping or list written once with `&name` (the first use) ..."""
+
+    def __init__(self, name, value):
+        self.name, self.value = name, value
+
+
+class Quoted(str):
+    """A string that is always written in double quotes (the site renderer replaces the device slug only in quoted form)."""
+
+
+class Alias:
+    """... and every later use as `*name`."""
+
+    def __init__(self, name):
+        self.name = name
+
+
+_PLAIN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./:-]*[A-Za-z0-9_./-]$|^[A-Za-z0-9_]$")
+_RESERVED = {"true", "false", "null", "yes", "no", "on", "off", "y", "n", "~"}
+
+
+def scalar(v) -> str:
+    if isinstance(v, Quoted):
+        return q(str(v))
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    t = str(v)
+    if _PLAIN.match(t) and t.lower() not in _RESERVED and not re.fullmatch(r"[0-9.+-]+(e[0-9+-]+)?", t, re.I):
+        return t
+    return q(t)
+
+
+def emit(value, indent: int) -> list[str]:
+    """A dict or a list of dicts / scalars / Anchors / Aliases as YAML lines at `indent` (the first line is already at `indent`)."""
+    sp = " " * indent
+    out: list[str] = []
+    if isinstance(value, dict):
+        for k, v in value.items():
+            out += emit_kv(k, v, indent)
+    elif isinstance(value, list):
+        for item in value:
+            if isinstance(item, Alias):
+                out.append(f"{sp}- *{item.name}")
+            elif isinstance(item, Anchor):
+                out.append(f"{sp}- &{item.name}")
+                out += emit(item.value, indent + 2)
+            elif isinstance(item, dict):
+                sub = emit(item, indent + 2)
+                sub[0] = f"{sp}- " + sub[0][indent + 2:]
+                out += sub
+            else:
+                out.append(f"{sp}- {scalar(item)}")
+    else:
+        raise TypeError(type(value))
+    return out
+
+
+def emit_kv(k: str, v, indent: int) -> list[str]:
+    sp = " " * indent
+    if isinstance(v, Alias):
+        return [f"{sp}{k}: *{v.name}"]
+    anchor = ""
+    if isinstance(v, Anchor):
+        anchor = f" &{v.name}"
+        v = v.value
+    if isinstance(v, (dict, list)):
+        if not v:
+            return [f"{sp}{k}:{anchor} " + ("{}" if isinstance(v, dict) else "[]")]
+        return [f"{sp}{k}:{anchor}"] + emit(v, indent + 2)
+    return [f"{sp}{k}:{anchor} {scalar(v)}"]
+
+
+def card_lines(card) -> list[str]:
+    """One card as it sits in a section: a dict is written at the card indent (10), raw legacy lines are kept as they are."""
+    if isinstance(card, dict):
+        return emit([card], 10)
+    return list(card)
+
+
+FULL = {"columns": "full", "rows": "auto"}
+
+# the dashboard's own URL path at registration (home-assistant/dashboards/README.md): the two cards that link to another view need a full path
+DASH_URL = "ecco-production"
+
+
+def view_path(path: str) -> str:
+    return f"/{DASH_URL}/{path}"
+
+
+# ---- the shared blocks: written once as YAML anchors (UI_SPEC 8.4) ----
+STRIP_MAP = dict(STRIP_ENTITIES)
+PLAN_RESERVE = "input_number.ecco_minimum_reserve_soc"
+BATTERY_SOC = "sensor.ecco_battery_soc"
+SLUG = Quoted(D)
+
+FREE_POWER = {
+    "active": dev("binary_sensor", "free_power_active"), "operation_in_progress": dev("binary_sensor", "free_power_operation_in_progress"),
+    "snapshot_valid": dev("binary_sensor", "free_power_snapshot_valid"), "status": dev("sensor", "free_power_status"),
+    "ends_at": dev("sensor", "free_power_ends_at"), "failures": dev("sensor", "free_power_failures_since_boot"),
+    "start_attempts": dev("sensor", "free_power_start_attempts_since_boot"), "start_successes": dev("sensor", "free_power_start_successes_since_boot"),
+    "restore_successes": dev("sensor", "free_power_restore_successes_since_boot"), "write_enable": dev("switch", "free_power_write_enable"),
+    "max_charge_power": dev("number", "free_power_max_charge_power"), "duration": dev("number", "free_power_duration"),
+    "start": dev("button", "start_free_power_charge_now"), "end_restore": dev("button", "end_free_power_restore_now"),
+}
+FREE_POWER_SCHEDULE = {
+    "armed": "input_boolean.ecco_free_power_schedule_armed", "start": "input_datetime.ecco_free_power_schedule_start",
+    "duration": "input_number.ecco_free_power_schedule_duration", "power": "input_number.ecco_free_power_schedule_power",
+    "last_result": "input_text.ecco_free_power_schedule_last_result", "status": "sensor.ecco_free_power_schedule_status",
+    "cancel": "script.ecco_free_power_cancel_schedule",
+}
+# Dump to Grid for the Production Exporting card: the Start button is never pressed by the card (the guarded script is the only start). The two Dump to Grid
+# recovery buttons (Force restore, Accept) are NOT configured: Production has no recovery control of any kind (UI_SPEC S13).
+DUMP_TO_GRID = {
+    "active": dev("binary_sensor", "dump_to_grid_active"), "operation_in_progress": dev("binary_sensor", "dump_to_grid_operation_in_progress"),
+    "snapshot_valid": dev("binary_sensor", "dump_to_grid_snapshot_valid"), "status": dev("sensor", "dump_to_grid_status"),
+    "ends_at": dev("sensor", "dump_to_grid_ends_at"), "battery_soc": dev("sensor", "ecco_battery_soc"),
+    "write_enable": dev("switch", "dump_to_grid_write_enable"), "export_power": dev("number", "dump_to_grid_export_power"),
+    "stop_soc": dev("number", "dump_to_grid_stop_soc"), "duration": dev("number", "dump_to_grid_duration"),
+    "start": dev("button", "start_dump_to_grid_now"), "end_restore": dev("button", "end_dump_to_grid_restore_now"),
+    "active_export_power": dev("sensor", "dump_to_grid_active_export_power"), "active_stop_soc": dev("sensor", "dump_to_grid_active_stop_soc"),
+    "last_end_reason": dev("sensor", "dump_to_grid_last_end_reason"),
+    "guarded_start": "script.ecco_dump_to_grid_start_guarded",
+    "schedule": {
+        "armed": "input_boolean.ecco_dump_to_grid_schedule_armed", "start": "input_datetime.ecco_dump_to_grid_schedule_start",
+        "duration": "input_number.ecco_dump_to_grid_schedule_duration", "power": "input_number.ecco_dump_to_grid_schedule_power",
+        "stop_soc": "input_number.ecco_dump_to_grid_schedule_stop_soc", "last_result": "input_text.ecco_dump_to_grid_schedule_last_result",
+        "status": "sensor.ecco_dump_to_grid_schedule_status", "cancel": "script.ecco_dump_to_grid_cancel_schedule",
+    },
+}
+GENTLE_FLAGS = {"active": dev("binary_sensor", "gentle_charge_active"), "snapshot_valid": dev("binary_sensor", "gentle_charge_snapshot_valid"),
+                "operation_in_progress": dev("binary_sensor", "gentle_charge_operation_in_progress")}
+SESSION_SOURCES = {"start_inhibit": dev("sensor", "ecco_start_inhibit"), "request_ack": dev("sensor", "ecco_request_ack")}
+
+NODES = {
+    "solar": "sensor.ecco_pv_power", "house": "sensor.ecco_house_power",
+    # the dongle's own battery sensor reports DISCHARGE as positive; the shell shows a magnitude and the word Charging, Discharging or Holding
+    "battery_power": dev("sensor", "ecco_battery_output_power"), "battery_soc": BATTERY_SOC, "grid_power": "sensor.ecco_grid_power",
+    # the mains flag: GRID OUTAGE only when it reads exactly OFF; unknown or unavailable is shown as unknown (owner direction 14 Dec 2026)
+    "grid_outage": dev("binary_sensor", "ecco_grid_connected"),
+    "solar_forecast_today": "sensor.ecco_solar_forecast_today", "solar_forecast_tomorrow": "sensor.ecco_solar_forecast_tomorrow",
+}
+SHELL_TODAY = {
+    "pv": "sensor.ecco_energy_pv_today", "load": "sensor.ecco_energy_load_today", "grid_import": "sensor.ecco_energy_grid_import_today",
+    "grid_export": "sensor.ecco_energy_grid_export_today", "battery_charge": "sensor.ecco_energy_battery_charge_today",
+    "battery_discharge": "sensor.ecco_energy_battery_discharge_today", "solar_forecast": "sensor.ecco_solar_forecast_today",
+    "tariff_band": "sensor.ecco_tariff_band", "import_rate": "sensor.ecco_import_rate",
+}
+SHELL_PROTECTIONS = {"import_trusted": dev("binary_sensor", "ecco_import_data_trusted"), "reserve": "sensor.ecco_plan_effective_reserve"}
+SHELL_NAV = {
+    "paths": {"masters": "ecco-charge-export", "strategy": "ecco-intelligence", "history": "ecco-power-flow", "health": "ecco-system-health"},
+    "free_power_ends_at": dev("sensor", "free_power_ends_at"), "dump_armed": "input_boolean.ecco_dump_to_grid_schedule_armed",
+    "dump_start": "input_datetime.ecco_dump_to_grid_schedule_start",
+}
+# the strategy cards read their entities through the card; the Intelligence ids are NOT named here (the card holds them: data map F-5)
+STRATEGY_ENTITIES = {
+    "gentle_active": dev("binary_sensor", "gentle_charge_active"), "free_power_active": dev("binary_sensor", "free_power_active"),
+    "dump_active": dev("binary_sensor", "dump_to_grid_active"), "gentle_status": "sensor.ecco_gentle_auto_status",
+    "gentle_auto_inputs": "sensor.ecco_gentle_auto_inputs", "gentle_target": "sensor.ecco_gentle_effective_target_soc",
+    "gentle_target_basis": "sensor.ecco_gentle_target_basis", "plan_export_hold": "sensor.ecco_plan_export_hold",
+    "free_power_armed": FREE_POWER_SCHEDULE["armed"], "free_power_start": FREE_POWER_SCHEDULE["start"],
+    "free_power_duration": FREE_POWER_SCHEDULE["duration"], "free_power_power": FREE_POWER_SCHEDULE["power"],
+    "dump_armed": DUMP_TO_GRID["schedule"]["armed"], "dump_start": DUMP_TO_GRID["schedule"]["start"], "dump_duration": DUMP_TO_GRID["schedule"]["duration"],
+    "dump_power": DUMP_TO_GRID["schedule"]["power"], "dump_stop_soc": DUMP_TO_GRID["schedule"]["stop_soc"],
+    "solar_today": "sensor.ecco_solar_forecast_today", "solar_tomorrow": "sensor.ecco_solar_forecast_tomorrow", "weather": "weather.forecast_home",
+    "energy_battery_charge_today": "sensor.ecco_energy_battery_charge_today", "energy_grid_import_today": "sensor.ecco_energy_grid_import_today",
+    "energy_pv_today": "sensor.ecco_energy_pv_today", "battery_time_to_reserve": "sensor.ecco_battery_time_to_reserve",
+    "tariff_band": "sensor.ecco_tariff_band", "import_rate": "sensor.ecco_import_rate",
+    "today_cheap_rate": "sensor.ecco_today_cheap_import_rate", "today_peak_rate": "sensor.ecco_today_peak_import_rate",
+}
+
+
+def shell_card(mode: str, title: str, docks: list, first: bool = False, extra: dict | None = None) -> dict:
+    """One `custom:ecco-scene-shell` card of a Production view. Only the first (Overview) one writes the shared blocks; the others alias them."""
+    c: dict = {"type": "custom:ecco-scene-shell", "mode": mode, "title": title, "grid_options": dict(FULL)}
+    c["scene"] = Anchor("scene", {"sun": "sun.sun", "weather": "weather.forecast_home"}) if first else Alias("scene")
+    c["strip_entities"] = Alias("strip_entities")
+    c["nodes"] = Anchor("nodes", NODES) if first else Alias("nodes")
+    if mode == "home":
+        c["today"] = SHELL_TODAY
+    c["protections"] = Anchor("protections", SHELL_PROTECTIONS) if first else Alias("protections")
+    if mode == "home":
+        c["nav"] = SHELL_NAV
+    if extra:
+        c.update(extra)
+    c["docks"] = docks
+    return c
+
+
+def charging_card(view: str, first_plan: bool = False, **more) -> dict:
+    c: dict = {"type": "custom:ecco-charging-card", "view": view}
+    c.update(more)
+    c["device"] = SLUG
+    plan = {"reserve": PLAN_RESERVE, "battery_soc": BATTERY_SOC}
+    c["plan"] = Anchor("plan", plan) if first_plan else Alias("plan")
+    if view in ("tonight", "gentle", "master", "full"):
+        c["gentle_path"] = view_path("ecco-gentle")
+    if view in ("tonight", "gentle", "master", "settings", "full"):
+        c["settings_path"] = view_path("ecco-settings")
+    return c
+
+
+def strategy_card(view: str, first: bool = False, **more) -> dict:
+    c: dict = {"type": "custom:ecco-strategy-card", "view": view}
+    c.update(more)
+    c["plan"] = {"entity_prefix": SLUG}
+    c["entities"] = Anchor("strategy_entities", STRATEGY_ENTITIES) if first else Alias("strategy_entities")
+    return c
+
+
+def strip_card(first: bool) -> dict:
+    return {"type": "custom:ecco-status-strip-card", "grid_options": dict(FULL), "f4_always": True,
+            "entities": Anchor("strip_entities", dict(STRIP_ENTITIES)) if first else Alias("strip_entities")}
+
+
+def view_head(title: str, path: str, icon: str) -> list[str]:
+    return [f"  - title: {title}", f"    path: {path}", f"    icon: {icon}", "    type: sections", "    max_columns: 4", "    dense_section_placement: true", "    sections:"]
+
+
+def one_section(cards: list, comment: list[str] | None = None, span: int = 4) -> list[str]:
+    out = [f"      # {c}" for c in (comment or [])]
+    out += ["      - type: grid", f"        column_span: {span}", "        cards:"]
+    for c in cards:
+        out += card_lines(c)
+    return out
+
+
+STRIP_COMMENT = ["================= STATUS STRIP: the first block of every view. One plain-language state, tonight's plan, the recovery banner and ONE control:",
+                 "STOP GRID CHARGING (button press, only ever stops grid charging). It is configured always visible here (owner direction of 14 Dec 2026) in its own",
+                 "bordered emergency region. Nothing here ends, restores or raises anything; the strip is outside every shell on purpose ================="]
+
+
+def strip_section(first: bool = False) -> list[str]:
+    return one_section([strip_card(first)], comment=STRIP_COMMENT)
+
+
+PRODUCTION_VIEWS = [("Overview", "ecco-overview", "mdi:home-lightning-bolt-outline"), ("Gentle", "ecco-gentle", "mdi:weather-night"),
+                    ("Charge and export", "ecco-charge-export", "mdi:swap-vertical-bold"), ("Intelligence", "ecco-intelligence", "mdi:brain"),
+                    ("Power flow", "ecco-power-flow", "mdi:chart-line"), ("Settings and Scheduling", "ecco-settings", "mdi:cog-outline"),
+                    ("System Health", "ecco-system-health", "mdi:heart-pulse")]
+
+
+# ---- what happens to every legacy card (UI_SPEC 4.2 and 4.3): kept byte for byte where the assembly below places it, DROPPED when an identical
+# twin is kept, REPLACED_BY_CHART, a RENAMED heading, or RETIRED here with the thing that replaces it. A test proves the counts add up. ----
+# (view, section, card) -> (marker that must appear in a generated file, reason). The marker proves the replacement exists.
+RETIRED = {
+    (0, 0, 0): ("custom:ecco-status-strip-card", "the ECCO Pro hero with eight pills: its state is the status strip; its health ladder is the System health navigation line"),
+    (0, 1, 0): ("custom:ecco-weather-solar-card", "the Solar forecast strip: the forecast chip of the Today dock and the compact daily Weather card of Intelligence"),
+    (0, 2, 0): ("include_real_house_view", "the Real House 3D card: replaced here by the scene shell; the card, its private bundle and its plates stay untouched on the installed Overview (ecco_pro.yaml)"),
+    (0, 3, 0): ("grid_outage", "Grid Status: the Grid pin of the shell and the strip's grid chip, which say GRID OUTAGE only when the grid-connected flag reads exactly off"),
+    (0, 3, 1): ("custom:ecco-strategy-card", "Current Plan: folded into the two strategy docks (Today and Tomorrow)"),
+    (0, 4, 0): ("custom:ecco-exporting-card", "the Energy Actions card (2,900 lines): replaced by the Charging, Exporting and Controls cards"),
+    (0, 4, 1): ("custom:ecco-status-strip-card", "the Known-Good Profile bar: the strip says when the saved profile is not valid; the saved profile card is on the Geek dashboard"),
+    (0, 5, 0): ("custom:ecco-strategy-card", "ECCO Today: folded into the two strategy docks"),
+    (0, 5, 1): ("custom:ecco-scene-shell", "Today so far: the Today dock of the Overview scene"),
+    (0, 5, 2): ("custom:ecco-strategy-card", "Battery outlook: folded into the strategy docks (the Intelligence copy moves to the Geek dashboard)"),
+    (0, 5, 3): ("custom:ecco-charging-card", "Scheduled sessions: the Charging and Exporting master cards show the armed Free Power and Dump to Grid schedules"),
+    (0, 8, 0): ("System Health", "the second System Health tile: the System Health view keeps one (the subsystem tile) and the navigation tile says the health word"),
+    (2, 0, 1): ("custom:ecco-strategy-card", "ECCO Today (Intelligence copy): folded into the strategy docks"),
+    (2, 0, 2): ("custom:ecco-strategy-card", "Current Plan (Intelligence copy): folded into the strategy docks"),
+    (2, 0, 3): ("custom:ecco-weather-solar-card", "Solar Forecast tile: the Weather card and the Tomorrow dock carry the forecast"),
+    (2, 0, 5): ("custom:ecco-scene-shell", "Rest of Today: the Today dock and the strategy docks"),
+    (2, 0, 7): ("custom:ecco-strategy-card", "Smart Charge Strategy: replaced by the strategy docks (confidence, reasons in plain words, lanes, energy and cost)"),
+    (3, 0, 2): ("custom:ecco-strategy-card", "Smart Charge Strategy (Tariffs copy): replaced by the strategy docks"),
+    (3, 0, 4): ("custom:ecco-controls-card", "Overrides & Maintenance: a read-only display of free-price slots; the Controls card owns the overrides (decision D4, to be confirmed by the owner)"),
+    (3, 0, 5): ("custom:ecco-strategy-card", "Current Plan (Tariffs copy): folded into the strategy docks"),
+    (4, 0, 1): ("custom:ecco-controls-card", "Control Centre: a read-only placeholder tile (COPY_AUDIT PS-01); the Controls and Charging cards are the controls"),
+    (4, 0, 2): ("custom:ecco-tou-settings-card", "Smart TOU Controls: a read-only placeholder tile (PS-02); the TOU card is the editor"),
+    (4, 0, 3): ("custom:ecco-controls-card", "Battery Policy: a read-only placeholder tile (PS-03); the reserve is on the Controls card"),
+    (4, 0, 4): ("custom:ecco-strategy-card", "Tariff Policy: a read-only placeholder tile (PS-04); tariffs are in Intelligence"),
+    (4, 0, 5): ("custom:ecco-controls-card", "Maintenance & Overrides: a read-only display (PS-05); the Controls card owns the overrides"),
+    (4, 0, 6): ("custom:ecco-strategy-card", "Current Plan (Control copy): folded into the strategy docks"),
+    (4, 0, 7): ("custom:ecco-strategy-card", "Smart Charge Strategy (Control copy): replaced by the strategy docks"),
+    (5, 0, 0): ("docs/", "the Recommended view heading: the ten design-history cards are not shown (COPY_AUDIT PI-09, PI-10); they stay in docs/ and in ecco_pro.yaml"),
+    (5, 0, 1): ("docs/", "Recommended Configuration: design history, kept in docs/ and in ecco_pro.yaml"),
+    (5, 0, 2): ("docs/", "Strategy Defaults: design history, kept in docs/ and in ecco_pro.yaml"),
+    (5, 0, 3): ("docs/", "ECCO Site Profile: design history, kept in docs/ and in ecco_pro.yaml"),
+    (5, 0, 4): ("docs/", "Recommended Data Inputs: design history, kept in docs/ and in ecco_pro.yaml"),
+    (5, 0, 5): ("docs/", "What ECCO Should Learn: design history, kept in docs/ and in ecco_pro.yaml"),
+    (5, 0, 6): ("docs/", "Automatic Write Safety: design history, kept in docs/ and in ecco_pro.yaml"),
+    (5, 0, 7): ("docs/", "Recommended Automation Roadmap: design history, kept in docs/ and in ecco_pro.yaml"),
+    (5, 0, 8): ("docs/", "Planned Home Assistant Helpers: design history, kept in docs/ and in ecco_pro.yaml"),
+    (5, 0, 9): ("docs/", "Long-Term Data & Learning: design history, kept in docs/ and in ecco_pro.yaml"),
+    (5, 0, 10): ("docs/", "Target ECCO Architecture: design history, kept in docs/ and in ecco_pro.yaml"),
+    (5, 0, 11): ("custom:ecco-strategy-card", "Current Plan (Recommended copy): folded into the strategy docks"),
+    (5, 0, 12): ("custom:ecco-strategy-card", "Smart Charge Strategy (Recommended copy): replaced by the strategy docks"),
+    (1, 0, 0): ("custom:ecco-weather-solar-card", "the full Weather and Solar view card: Production shows the compact daily layout in Intelligence (UI_SPEC 3.8); the full card stays on the installed Overview"),
+    (6, 0, 3): ("custom:ecco-tou-settings-card", "the Time of Use Schedule note of System: the TOU editor card is the one home (Settings and Scheduling and Geek Inverter / Advanced)"),
+    (6, 0, 5): ("custom:ecco-scene-shell", "Live Energy Flow (Sunsynk power flow card): the scene shell shows the live flow; the third-party card stays on the installed Overview"),
+}
+# The legacy ids a RETIRED marker may name even though no new text spells them: the text of this module's own header
+MARKER_HEADER = "ecco_pro.yaml"
+
+# Exact text edits of KEPT legacy cards (Production words and the V1 wording of COPY_AUDIT GK rows): (view, section, card) -> [(old, new, times)].
+# A card with an edit is reused with exactly these replacements and nothing else; the test applies the same table to the legacy text.
+TEXT_EDITS = {
+    (10, 0, 0): [("heading: ECCO Manual Controls (V1)", "heading: ECCO Manual Controls", 1)],
+    (10, 0, 1): [("saved known-good profile", "saved profile", 3), ("outside what Fallback V1 can save or restore", "outside what the saved profile can store or restore", 1)],
+    (10, 0, 2): [("is outside what Fallback V1 can save or restore.", "is outside what the saved profile can store or restore.", 2)],
+}
+# D-UI-2: the Real House 3D card as an eighth Production view (the generator flag; off by default, the shell replaces it)
+INCLUDE_REAL_HOUSE_VIEW = False
+
+
+def edited(S, vi, si, ci) -> list[str]:
+    """A kept legacy card with its declared text edits applied (and counted: a drifting legacy text fails the build)."""
+    text = "\n".join(S.card(vi, si, ci))
+    for old, new, times in TEXT_EDITS.get((vi, si, ci), []):
+        if text.count(old) != times:
+            raise SystemExit(f"text edit of {(vi, si, ci)}: {old!r} found {text.count(old)} times, expected {times}")
+        text = text.replace(old, new)
+    return text.split("\n")
+
+
+def production_views(S) -> list[str]:
+    out: list[str] = []
+    # ---- 1 Overview ----
+    out += view_head(*PRODUCTION_VIEWS[0])
+    out += strip_section(first=True)
+    out += one_section([shell_card("home", "Tonight at home", [
+        charging_card("tonight", first_plan=True),
+        strategy_card("tomorrow-dock", first=True, link=view_path("ecco-intelligence")),
+    ], first=True)], comment=["================= HOME: the Real House scene with the live figures as pins, the Tonight and Tomorrow docks, today's totals, the protections and the four",
+                              "navigation tiles. The shell hosts the two docks; every control is on a card, never on the scene ================="])
+    out += one_section([{"type": "custom:ecco-controls-card", "grid_options": dict(FULL), "plan": Alias("plan"),
+                         "sources": {"start_inhibit": dev("sensor", "ecco_start_inhibit"), "r1_contract": dev("sensor", "ecco_r1_contract")}}],
+                       comment=["================= CONTROL: Overrides (Hold battery, Prepare for power cut, Skip tonight status) and Your reserve, each through its one guarded script ================="])
+    # ---- 2 Gentle ----
+    out += view_head(*PRODUCTION_VIEWS[1])
+    out += strip_section()
+    out += one_section([shell_card("gentle", "Gentle Charging", [charging_card("gentle")])],
+                       comment=["================= GENTLE: the scene with the 270 degree gauge on the cabinet, and the Gentle Charging dock (progress, actual power, target, expected finish,",
+                                "the charging window, the explanation). Its controls are Change target and Skip tonight; STOP GRID CHARGING is the strip above ================="])
+    # ---- 3 Charge and export ----
+    out += view_head(*PRODUCTION_VIEWS[2])
+    out += strip_section()
+    fp = {"free_power": Anchor("free_power", FREE_POWER), "schedule": Anchor("free_power_schedule", FREE_POWER_SCHEDULE),
+          "sources": Anchor("session_sources", {**SESSION_SOURCES, "gentle": GENTLE_FLAGS})}
+    exporting = {"type": "custom:ecco-exporting-card", "dump_to_grid": Anchor("dump_to_grid", DUMP_TO_GRID), "free_power": Alias("free_power"),
+                 "gentle": GENTLE_FLAGS,
+                 "sources": {**SESSION_SOURCES, "export_control_state": "sensor.ecco_export_control_state", "dump_recovery_state": dev("sensor", "dump_to_grid_recovery_state"),
+                             "recovery_latch": STRIP_MAP["recovery_latch"], "grid_power": "sensor.ecco_grid_power", "telemetry_online": dev("binary_sensor", "telemetry_online"),
+                             "battery_capacity": "input_number.ecco_battery_model_capacity", "round_trip": "input_number.ecco_round_trip_efficiency",
+                             "export_rate": "sensor.ecco_export_rate"}}
+    out += one_section([shell_card("masters", "Charge and export", [charging_card("master", **fp), exporting])],
+                       comment=["================= CHARGE AND EXPORT: the two master cards. Charging (Gentle summary and Free Power) and Exporting (Dump to Grid); each is a 76 px head that opens by itself",
+                                "while something is armed, scheduled, running or held. Dump to Grid starts only through its guarded script. No recovery control is on this view ================="])
+    # ---- 4 Intelligence ----
+    out += view_head(*PRODUCTION_VIEWS[3])
+    out += strip_section()
+    out += one_section([shell_card("strategy", "Intelligence", [strategy_card("today"), strategy_card("tomorrow")])],
+                       comment=["================= STRATEGY: today and tomorrow as two docks with confidence, reasons in plain words, lanes, energy and cost. Advice only: nothing here applies anything ================="])
+    out += one_section([S.card(V_OVERVIEW, 3, 2), entities_card("Forecast dampening in use and the advised windows", FORECAST, readonly=FORECAST_READONLY)],
+                       comment=["================= FORECAST: the Weather card (compact daily) and the dampening factor in use, read-only ================="])
+    out += one_section([S.heading_card(V_TARIFFS, 0, 0), S.card(V_TARIFFS, 0, 3), S.card(V_INTEL, 0, 8), S.card(V_OVERVIEW, 3, 3), S.card(V_OVERVIEW, 3, 4), S.card(V_OVERVIEW, 7, 1)],
+                       comment=["================= TARIFFS: the legacy tariff cards, kept as they are (Coming up twice: the wide-screen and the narrow-screen variant of one card) ================="])
+    # ---- 5 Power flow ----
+    out += view_head(*PRODUCTION_VIEWS[4])
+    out += strip_section()
+    chart = chart_dict()
+    out += one_section([shell_card("history", "Power flow", [Anchor(ANCHOR, chart)]), S.card(V_OVERVIEW, 6, 0)],
+                       comment=["================= POWER FLOW: ONE chart definition. Today and Yesterday read the recorder history of the power series; the long periods read the long-term statistics",
+                                "of the dongle's own lifetime counters (no recorder write). Above zero is charging and importing in every period ================="])
+    # ---- 6 Settings and Scheduling ----
+    out += view_head(*PRODUCTION_VIEWS[5])
+    out += strip_section()
+    out += one_section([S.heading_card(V_CONTROL, 0, 0), charging_card("settings", surface="flat"), S.card(V_ADVANCED, 6, 1),
+                        markdown("TOU defaults", "A new slot starts at 100 % (slot 1) or 5 % (slots 2 to 6). These are defaults only: every slot can be set to any value from\n0 to 100 %, and the saved profile keeps your values exactly as you saved them.")],
+                       comment=["================= SETTINGS AND SCHEDULING: the Gentle settings (four helper writes and nothing else) and the guarded time-slot editor ================="])
+    # ---- 7 System Health ----
+    out += view_head(*PRODUCTION_VIEWS[6])
+    out += strip_section()
+    out += one_section([S.heading_card(V_SYSTEM, 0, 0), S.card(V_SYSTEM, 0, 4), S.card(V_OVERVIEW, 7, 0), S.card(V_SYSTEM, 0, 2)],
+                       comment=["================= SYSTEM HEALTH: the legacy health and diagnostic tiles, kept as they are (the inverter temperatures moved to the Geek dashboard) ================="])
+    if INCLUDE_REAL_HOUSE_VIEW:
+        out += view_head("Real House", "ecco-real-house", "mdi:home-lightning-bolt")
+        out += strip_section()
+        out += one_section([S.card(V_OVERVIEW, 2, 0)], comment=["================= REAL HOUSE (include_real_house_view): the unchanged 3D card ================="])
+    return out
+
+
+def chart_dict() -> dict:
+    return {"type": "custom:ecco-power-flow-chart-card", "title": "Power Flow", "battery_charge_positive": False, "grid_options": {"columns": "full", "rows": 7},
+            "entities": dict(CHART_ENTITIES), "energy": {k: o for k, o in CHART_ENERGY}, "today": {k: o for k, o in CHART_TODAY}}
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
 # assembly
 # ---------------------------------------------------------------------------------------------------------------------------
-HEADER_PRODUCTION = """# ECCO Production dashboard v8.0.0 (WP7, STAGED / NOT LIVE-PROVEN) - the everyday dashboard for phone and wall.
+HEADER_PRODUCTION = """# ECCO Production dashboard v9.0.0 (UI3 phase 2, STAGED / NOT LIVE-PROVEN) - the everyday dashboard for phone, tablet and wall.
 # GENERATED by home-assistant/dashboards/build_product_dashboards.py from ecco_pro.yaml plus the new cards. Do not edit by hand: change the builder.
-# Views: Overview, Intelligence, Settings and Scheduling, System Health. Every legacy card that is reused is copied byte for byte (the Energy Actions card carries
-# one added line, reserve_panel: true, which switches on its opt-in reserve panel); the cards that
-# are not reused are listed (with the reason) in the builder's DROPPED table and proven by a test. ecco_pro.yaml itself is untouched.
-# New here: the status strip (one plain-language state, tonight's plan, the recovery banner, the F4 stop button) and the ONE Power Flow chart
-# card (Today, Yesterday, This week, This month, This year, Last year, previous and next). The Real House 3D card keeps its configuration
-# exactly as in ecco_pro.yaml; the site's preservation policy gets ONE entry for THIS file, built from the Overview's entry (the same overlay, re-pointed to this file's own
-# card pointer) and applied to the render BEFORE the first deploy (tools/ecco_dashboard_guard.py): a render that was not applied is blocked.
-# Display and guarded helper controls only; no firmware, package or automation change.
+# Views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health. Every view starts with the status strip, which carries the one
+# STOP GRID CHARGING control (always visible, in its own emergency region). Each view is one scene shell (the Real House scene, drawn in the public build) that hosts the dock cards:
+# Charging (Gentle and Free Power), Exporting (Dump to Grid), Controls, Strategy and the Power Flow chart. Legacy cards that are kept are copied byte for byte (or with the declared text
+# edits); the ones that are not placed are listed with their replacement in the builder's RETIRED table and proven by a test. ecco_pro.yaml itself is untouched; the Real House 3D card,
+# its private bundle and its plates stay on that installed Overview (the generator flag include_real_house_view adds the unchanged 3D card as an eighth view here).
+# The dashboard URL path at registration must be ecco-production (two cards link to other views by full path). Display and guarded helper controls only; no firmware, package or
+# automation change. The site's preservation policy for this file is made at install (tools/ecco_dashboard_guard.py make-policy).
 """
-HEADER_GEEK = """# ECCO Geek dashboard v8.0.0 (WP7, STAGED / NOT LIVE-PROVEN) - the administrator dashboard (register it with "Require admin").
+HEADER_GEEK = """# ECCO Geek dashboard v9.0.0 (UI3 phase 2, STAGED / NOT LIVE-PROVEN) - the administrator dashboard (register it with "Require admin").
 # GENERATED by home-assistant/dashboards/build_product_dashboards.py from ecco_pro.yaml plus the new cards. Do not edit by hand: change the builder.
-# Views: Geek Mode (Recovery panel and Review / Save card, safety instruments, readiness and legacy writers, registers and telemetry),
-# Inverter / Advanced (the TOU editor, the register notes, the advanced configuration card), Safety, Manual Controls. Legacy cards are copied byte for byte.
+# Views: Geek Mode (Recovery panel and Review / Save card, safety instruments, readiness and legacy writers, learning, registers and telemetry),
+# Inverter / Advanced (the TOU editor, the register notes, the advanced configuration card), Safety, Manual Controls. Every view starts with the status strip with
+# STOP GRID CHARGING always visible. Legacy cards are copied byte for byte (a few carry declared text edits that remove the V1 wording).
 # This dashboard has no Real House 3D card at all, so it needs no host preservation policy entry.
 """
 
 
 def assemble(src: Legacy, which: str) -> str:
-    out: list[str] = [HEADER_PRODUCTION if which == "production" else HEADER_GEEK]
-    out = [out[0].rstrip("\n")]
+    out: list[str] = [(HEADER_PRODUCTION if which == "production" else HEADER_GEEK).rstrip("\n")]
     out += src.templates()
     out.append("views:")
     S = src
 
-    def view(vi: int, title=None, path=None, icon=None):
-        h = list(S.view_header(vi))
-        if title:
-            h[0] = f"  - title: {title}"
-        for i, ln in enumerate(h):
-            if path and ln.startswith("    path:"):
-                h[i] = f"    path: {path}"
-            if icon and ln.startswith("    icon:"):
-                h[i] = f"    icon: {icon}"
-        return h
+    def view(vi: int):
+        return list(S.view_header(vi))
+
+    def section_edited(vi: int, si: int) -> list[str]:
+        """A legacy section with the declared text edits of its cards applied."""
+        lines = list(S.section(vi, si))
+        for ci in range(len(S.cards(vi, si))):
+            if (vi, si, ci) in TEXT_EDITS:
+                old_blk, new_blk = "\n".join(S.card(vi, si, ci)), "\n".join(edited(S, vi, si, ci))
+                text = "\n".join(lines)
+                if text.count(old_blk) != 1:
+                    raise SystemExit(f"section {(vi, si)}: the edited card {ci} is not found exactly once")
+                lines = text.replace(old_blk, new_blk).split("\n")
+        return lines
 
     if which == "production":
-        # ---- Overview ----
-        out += view(V_OVERVIEW)
-        out += strip_section()
-        for si in range(len(S.sections(V_OVERVIEW))):
-            if si == 6:
-                out += S.section_head(V_OVERVIEW, 6)
-                out += S.card(V_OVERVIEW, 6, 0)              # the chart data-status strip (legacy, unchanged)
-                out += chart_card(first=True)
-            else:
-                out += S.section(V_OVERVIEW, si)
-        # ---- Intelligence ----
-        out += view(V_INTEL)
-        out += S.section_head(V_INTEL, 0)
-        for ci in range(len(S.cards(V_INTEL, 0))):
-            if ci == 10:
-                out += chart_card(first=False)
-            else:
-                out += S.card(V_INTEL, 0, ci)
-        out += grid_section(heading("Solar forecast and the Intelligence outlook", "mdi:weather-partly-cloudy")
-                            + entities_card("Forecast dampening in use and the advised windows", FORECAST, readonly=FORECAST_READONLY),
-                            comment=["================= FORECAST (WP7, read-only): the dampening factor in use sits beside the Weather and Solar card ================="])
-        out += S.section(V_WEATHER, 0)                       # Weather & Solar (the full card)
-        out += S.section_head(V_TARIFFS, 0)
-        out += S.heading_card(V_TARIFFS, 0, 0)
-        out += S.card(V_TARIFFS, 0, 3)                      # the tariff chart
-        out += S.card(V_TARIFFS, 0, 4)                      # Overrides & Maintenance (legacy control card, unchanged)
-        out += S.section_head(V_RECOMMENDED, 0)
-        out += S.heading_card(V_RECOMMENDED, 0, 0)
-        for ci in range(1, 11):
-            out += S.card(V_RECOMMENDED, 0, ci)
-        # ---- Settings and Scheduling ----
-        out += view(V_CONTROL, title="Settings and Scheduling", path="ecco-settings", icon="mdi:cog-outline")
-        out += S.section_head(V_CONTROL, 0)
-        out += S.heading_card(V_CONTROL, 0, 0)
-        for ci in range(1, 6):
-            out += S.card(V_CONTROL, 0, ci)
-        out += grid_section(entities_card("Gentle charging: target and window", GENTLE_SCHED, readonly=GENTLE_READONLY)
-                            + entities_card("Reserve (the reserve panel from the control work package is placed here)", RESERVE, readonly=RESERVE_READONLY)
-                            + markdown("TOU defaults", "A new slot starts at 100 % (slot 1) or 5 % (slots 2 to 6). These are defaults only: every slot can be set to any value from\n0 to 100 %, and the saved fallback profile keeps your values exactly as you saved them."),
-                            comment=["================= GENTLE AND SCHEDULING (WP7): helpers of the control work package, shown read-only except the owner's own settings ================="])
-        out += S.section(V_ADVANCED, 6)                      # the guarded TOU editor card (also kept in the Geek dashboard)
-        # ---- System Health ----
-        out += view(V_SYSTEM, title="System Health", path="ecco-system-health", icon="mdi:heart-pulse")
-        out += S.section_head(V_SYSTEM, 0)
-        out += S.heading_card(V_SYSTEM, 0, 0)
-        for ci in range(1, 7):
-            out += S.card(V_SYSTEM, 0, ci)
-        out += chart_card(first=False)
-        # keep the legacy Tariffs "Daily Energy Totals"? the System copy is kept (near-duplicate)
+        out += production_views(S)
     else:
         # Order matters: YAML anchors (ecco_card_mod ...) are defined in the Inverter / Advanced view and used again in the Safety view, as in the legacy file.
-        out += view(V_SAFETY, title="Geek Mode", path="ecco-geek", icon="mdi:console")      # header lines only: a NEW view
+        out += view_head("Geek Mode", "ecco-geek", "mdi:console")      # a NEW view
+        out += strip_section(first=True)
         head_card = S.card(V_FALLBACK, 0, 0)
         fb_card = S.card(V_FALLBACK, 0, 1)
         for sec in geek_new_sections():
@@ -492,15 +817,13 @@ def assemble(src: Legacy, which: str) -> str:
                     out += fb_card
                 else:
                     out.append(ln)
-        out += view(V_ADVANCED)
-        for si in range(len(S.sections(V_ADVANCED))):
-            out += S.section(V_ADVANCED, si)
-        out += view(V_SAFETY)
-        for si in range(len(S.sections(V_SAFETY))):
-            out += S.section(V_SAFETY, si)
-        out += view(V_MANUAL)
-        for si in range(len(S.sections(V_MANUAL))):
-            out += S.section(V_MANUAL, si)
+        out += one_section([S.heading_card(V_INTEL, 0, 0), S.card(V_INTEL, 0, 6), S.card(V_INTEL, 0, 4), S.card(V_SYSTEM, 0, 1)],
+                           comment=["================= LEARN AND TEMPERATURES (moved here from Production): forecast learning, the battery outlook and the inverter temperatures, kept as they were ================="])
+        for vi in (V_ADVANCED, V_SAFETY, V_MANUAL):
+            out += view(vi)
+            out += strip_section()
+            for si in range(len(S.sections(vi))):
+                out += section_edited(vi, si)
     text = "\n".join(out)
     if not text.endswith("\n"):
         text += "\n"
@@ -509,12 +832,7 @@ def assemble(src: Legacy, which: str) -> str:
 
 def build() -> dict[str, str]:
     src = Legacy()
-    built = {k: assemble(src, k) for k in OUT}
-    old, new = RESERVE_PANEL_EDIT
-    if built["production"].count(old) != 1 or built["geek"].count(old) != 0:
-        raise SystemExit("reserve panel edit: the Energy Actions card must appear exactly once, in the Production dashboard")
-    built["production"] = built["production"].replace(old, new)
-    return built
+    return {k: assemble(src, k) for k in OUT}
 
 
 def main(argv=None) -> int:

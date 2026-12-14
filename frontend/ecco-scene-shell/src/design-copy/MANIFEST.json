@@ -1,0 +1,17 @@
+{
+  "note": "TEMPORARY copies of the three specification stylesheets (UI_SPEC 2.1). Hashes are sha256 over LF-normalised content.",
+  "files": {
+    "tokens.css": {
+      "sha256": "5679b3d1c92d39c1151d2b020470efc4f8f7d2afb651a5ea91029620b33fbc13",
+      "bytes": 19468
+    },
+    "components.css": {
+      "sha256": "40074b40e9f2f09e1c4619abf0476d764f8bc79d14918169e7f674a2da36923f",
+      "bytes": 91515
+    },
+    "scene.css": {
+      "sha256": "c500849a008ffdfc4f346181c33e4c3b804e3ca3e175f2b2505b221e60ee3f93",
+      "bytes": 13025
+    }
+  }
+}

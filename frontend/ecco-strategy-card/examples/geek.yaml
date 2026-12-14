@@ -1,0 +1,8 @@
+# Geek mode: the technical words, the reason codes and the entity ids (administrator dashboard only).
+type: custom:ecco-strategy-card
+view: both
+mode: geek
+plan:
+  entity_prefix: "ecco_clock_dongle"
+entities:
+  solar_tomorrow: sensor.ecco_solar_forecast_tomorrow

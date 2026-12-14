@@ -1,0 +1,63 @@
+# Example: the master Exporting card (Dump to Grid). Entity ids use the repository's placeholder device slug `ecco_clock_dongle`; replace it with
+# your own device's. The `dump_to_grid:` block is the Energy Actions card's own (the dashboard generator emits it once as a YAML anchor).
+type: custom:ecco-exporting-card
+surface: flat            # flat (own card) | dock (hosted by the scene shell, always Night)
+open: auto               # auto | true | false
+grid_options: { columns: full, rows: auto }
+
+dump_to_grid:
+  active: binary_sensor.ecco_clock_dongle_dump_to_grid_active
+  operation_in_progress: binary_sensor.ecco_clock_dongle_dump_to_grid_operation_in_progress
+  snapshot_valid: binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid
+  status: sensor.ecco_clock_dongle_dump_to_grid_status
+  ends_at: sensor.ecco_clock_dongle_dump_to_grid_ends_at
+  battery_soc: sensor.ecco_battery_soc
+  write_enable: switch.ecco_clock_dongle_dump_to_grid_write_enable
+  export_power: number.ecco_clock_dongle_dump_to_grid_export_power
+  stop_soc: number.ecco_clock_dongle_dump_to_grid_stop_soc
+  duration: number.ecco_clock_dongle_dump_to_grid_duration
+  start: button.ecco_clock_dongle_start_dump_to_grid_now
+  end_restore: button.ecco_clock_dongle_end_dump_to_grid_restore_now
+  active_export_power: sensor.ecco_clock_dongle_dump_to_grid_active_export_power
+  active_stop_soc: sensor.ecco_clock_dongle_dump_to_grid_active_stop_soc
+  last_end_reason: sensor.ecco_clock_dongle_dump_to_grid_last_end_reason
+  guarded_start: script.ecco_dump_to_grid_start_guarded   # without it there is no Start now
+  schedule:
+    armed: input_boolean.ecco_dump_to_grid_schedule_armed
+    start: input_datetime.ecco_dump_to_grid_schedule_start
+    duration: input_number.ecco_dump_to_grid_schedule_duration
+    power: input_number.ecco_dump_to_grid_schedule_power
+    stop_soc: input_number.ecco_dump_to_grid_schedule_stop_soc
+    last_result: input_text.ecco_dump_to_grid_schedule_last_result
+    status: sensor.ecco_dump_to_grid_schedule_status
+    cancel: script.ecco_dump_to_grid_cancel_schedule
+
+# Only for the interlock: Free Power's own state, and the three Gentle flags
+free_power:
+  active: binary_sensor.ecco_clock_dongle_free_power_active
+  operation_in_progress: binary_sensor.ecco_clock_dongle_free_power_operation_in_progress
+  snapshot_valid: binary_sensor.ecco_clock_dongle_free_power_snapshot_valid
+  status: sensor.ecco_clock_dongle_free_power_status
+  ends_at: sensor.ecco_clock_dongle_free_power_ends_at
+  write_enable: switch.ecco_clock_dongle_free_power_write_enable
+  max_charge_power: number.ecco_clock_dongle_free_power_max_charge_power
+  duration: number.ecco_clock_dongle_free_power_duration
+  start: button.ecco_clock_dongle_start_free_power_charge_now
+  end_restore: button.ecco_clock_dongle_end_free_power_restore_now
+gentle:
+  active: binary_sensor.ecco_clock_dongle_gentle_charge_active
+  snapshot_valid: binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid
+  operation_in_progress: binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress
+
+# Optional readings (each can be left out; what is left out is simply not evaluated)
+sources:
+  start_inhibit: sensor.ecco_clock_dongle_ecco_start_inhibit      # names what holds a start before one is tried
+  request_ack: sensor.ecco_clock_dongle_ecco_request_ack          # the dongle's answer to a Start, in plain words
+  export_control_state: sensor.ecco_export_control_state          # opens the card by the shared attention rule
+  dump_recovery_state: sensor.ecco_clock_dongle_dump_to_grid_recovery_state
+  recovery_latch: binary_sensor.ecco_recovery_latch
+  grid_power: sensor.ecco_grid_power                              # the meter: actual export = max(0, -grid)
+  telemetry_online: binary_sensor.ecco_clock_dongle_telemetry_online
+  battery_capacity: input_number.ecco_battery_model_capacity
+  round_trip: input_number.ecco_round_trip_efficiency
+  export_rate: sensor.ecco_export_rate

@@ -90,15 +90,21 @@ test('every number written into the drawing is finite and inside the viewBox', (
   assert.doesNotMatch(h, /NaN|Infinity|undefined/);
 });
 
-test('style: reduced-motion safe, focus ring, tap targets of at least 38 px', () => {
-  assert.match(card.STYLE, /button:focus-visible/);
-  assert.match(card.STYLE, /width:38px;height:38px/);
+test('style: reduced-motion safe, focus ring, tap targets of at least 44 px (UI3 restyle: from the design stylesheet, was a 38 px card rule)', () => {
+  assert.match(card.STYLE, /\.ecco-scope :focus-visible \{\s*outline: 3px solid var\(--ecco-focus\)/);
+  assert.match(card.STYLE, /--ecco-tap: 44px/);
+  assert.match(card.STYLE, /\.ecco-nav > \.ecco-btn \{\s*min-width: var\(--ecco-tap\);/);
+  assert.match(card.STYLE, /prefers-reduced-motion/);
 });
 
-test('style: text tints follow the theme text colour, so they stay readable on a light theme (no fixed pale text colours)', () => {
+test('style: the card reads no Home Assistant text or surface variable and has no raw colour of its own (UI_SPEC I14); the light theme is in the tokens', () => {
+  // UI3 restyle: the first version mixed its warning tint with --primary-text-color; the design tokens own every colour now, in both themes
   const css = card.STYLE;
-  assert.match(css, /\.status\.warn\{color:color-mix\(in srgb,#ffbd3d 50%,var\(--primary-text-color/, 'the warning tint is mixed with the theme text colour');
-  for (const pale of ['#ffd88a']) assert.ok(!css.includes(pale), `${pale} was a fixed pale text colour`);
+  for (const v of ['--primary-text-color', '--card-background-color', '--ha-card-background', '--secondary-text-color']) assert.ok(!css.includes(v), `${v} is a Home Assistant variable`);
+  assert.match(css, /\[data-ecco-theme="light"\]/);
+  const own = css.slice(css.lastIndexOf(':host{display:block}'));
+  assert.doesNotMatch(own, /#[0-9a-fA-F]{3,8}\b|rgba?\(/, 'the card-specific rules use tokens only');
+  for (const pale of ['#ffd88a', '#ffbd3d', '#ff6376', '#b36cff']) assert.ok(!own.includes(pale), pale);
 });
 
 test('UI-03: the card says which way the battery and the grid are drawn, once, in every period, and only for the series it draws', () => {

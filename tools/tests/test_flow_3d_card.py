@@ -199,15 +199,13 @@ prod = yaml.safe_load(prod_text)
 prod_cards = [c for v in prod.get("views", []) for s in (v.get("sections", []) or []) for c in (s.get("cards", []) or [])
               if isinstance(c, dict) and c.get("type") == f"custom:{TAG}"]
 prod_stripped, prod_blocks = without_card_blocks(prod_text)
-check("the corpus leaves out exactly the two dashboards' one copy each of the card's configuration, and all of it (fails closed): one block each, from "
-      "the legacy and the Production dashboard only, each parsing back to exactly that dashboard's own card, the two blocks identical, and no "
-      "`type: custom:` use of the card left in either stripped dashboard",
-      set(REMOVED) == {DASH_REL, PROD_REL} and len(REMOVED[DASH_REL]) == 1 and len(REMOVED[PROD_REL]) == 1
-      and dash_blocks == REMOVED[DASH_REL] and prod_blocks == REMOVED[PROD_REL] and len(dash_cards) == 1 and len(prod_cards) == 1
-      and yaml.safe_load(textwrap.dedent(dash_blocks[0])) == dash_cards and yaml.safe_load(textwrap.dedent(prod_blocks[0])) == prod_cards
-      and dash_cards == prod_cards and prod_blocks == dash_blocks
-      and f"type: custom:{TAG}" not in dash_stripped and f"type: custom:{TAG}" not in prod_stripped
-      and f"type: custom:{TAG}" in dash_text and f"type: custom:{TAG}" in prod_text, str({k: len(v) for k, v in REMOVED.items()}))
+# UI3 (dashboard phase 2, owner direction of 14 Dec 2026): the new Production dashboard no longer carries the Real House 3D card (the scene shell replaces it; the card, its private bundle
+# and its plates are untouched and stay in the installed Overview, ecco_pro.yaml). Before: "exactly TWO copies, the legacy dashboard's and the Production dashboard's, identical".
+check("the corpus leaves out exactly the installed dashboard's one copy of the card's configuration, and all of it (fails closed): one block, from the legacy dashboard only, "
+      "parsing back to exactly its own card, and no `type: custom:` use of the card left in the stripped dashboard; the Production dashboard carries none (the scene shell replaces it there)",
+      set(REMOVED) == {DASH_REL} and len(REMOVED[DASH_REL]) == 1 and dash_blocks == REMOVED[DASH_REL] and len(dash_cards) == 1 and len(prod_cards) == 0 and prod_blocks == []
+      and yaml.safe_load(textwrap.dedent(dash_blocks[0])) == dash_cards
+      and f"type: custom:{TAG}" not in dash_stripped and f"type: custom:{TAG}" in dash_text and f"type: custom:{TAG}" not in prod_text, str({k: len(v) for k, v in REMOVED.items()}))
 firmware = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in (ROOT / "firmware").glob("*.yaml"))
 slugs = {"ecco_clock_dongle_" + re.sub(r"_+$", "", re.sub(r"^_+", "", re.sub(r"[^a-z0-9]+", "_", m.lower())))
          for m in re.findall(r"^\s+name:\s*\"?([^\"\n]+?)\"?\s*$", firmware, re.M)}

@@ -28,7 +28,7 @@ test('idle house: clear, nothing held, controls limited to what makes sense', ()
   assert.equal(m.actions.reactivate.enabled, false, 'nothing is latched');
   assert.equal(m.actions.accept.enabled, false);
   assert.equal(m.actions.restore.enabled, true);
-  assert.equal(m.actions.restore.phrase, 'Restore the saved fallback profile (generation 7)');
+  assert.equal(m.actions.restore.phrase, 'Restore the saved profile (generation 7)');
   assert.equal(m.actions.mode_full.enabled, true);
   assert.equal(m.actions.mode_protect.enabled, false, 'already PROTECT_ONLY');
   assert.equal(m.actions.end_lease.enabled, true);

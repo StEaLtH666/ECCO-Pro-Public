@@ -67,7 +67,9 @@ test('F4 progress: pending is attention, unconfirmed is critical, verified is qu
   assert.match(m.f4.stateText, /in progress/);
   m = derive({ f4_state: 'UNCONFIRMED' });
   assert.equal(m.level, 'critical');
-  assert.match(m.headline, /could not be confirmed/);
+  // UI3 (copy deck 5.1.1, SS-03): the headline is the honest 'may NOT have stopped' and the text names the inverter display action
+  assert.equal(m.headline, 'Grid charging may NOT have stopped. ECCO is retrying.');
+  assert.equal(m.detail, 'At the inverter display, untick Grid on every slot now.');
   m = derive({ f4_state: 'VERIFIED' });
   assert.equal(m.level, 'ok');
   assert.equal(m.f4.visible, false);
@@ -92,7 +94,8 @@ test('leases make the F4 region visible and the sentence says what is running', 
 
 test('the dead-man, an owed stop and unreadable flags each keep F4 visible', () => {
   assert.equal(derive({ deadman_armed: 'on' }).f4.visible, true);
-  assert.equal(derive({ deadman_armed: 'on' }).f4.why, 'The dead-man timer is armed.');
+  // UI3 (Production words, copy deck 5.1.1 SS-23): 'dead-man' is the 5-minute safety timer
+  assert.equal(derive({ deadman_armed: 'on' }).f4.why, 'The 5-minute safety timer is armed. It stops grid charging by itself if Home Assistant is lost.');
   assert.equal(derive({ planned_stop_owed: 'on' }).f4.visible, true);
   for (const k of ['deadman_armed', 'gentle_active', 'free_power_active', 'dump_active']) {
     for (const v of ['unknown', 'unavailable', null]) {
@@ -215,7 +218,7 @@ test('UI-02: while readiness lists a profile, recovery or data-trust blocker the
     assert.doesNotMatch(m.headline, /nothing needs you/);
   }
   let m = derive({ readiness: 'NOT_READY', readiness_blockers: 'OUTSIDE_WINDOW,PROFILE_NOT_VALID,URM_NOT_READY' });
-  assert.equal(m.headline, 'ECCO is watching, but Gentle charging is not ready: the saved fallback profile is not valid.');
+  assert.equal(m.headline, 'ECCO is watching, but Gentle charging is not ready: the saved profile is not valid.');
   assert.equal(m.detail, '1 more reason are on the Geek dashboard.');
   // ordinary blockers (outside the window, automation switched off, an older writer) do not turn the card from green
   for (const b of ['OUTSIDE_WINDOW', 'AUTOMATION_DISABLED', 'LEGACY_NOT_RETIRED', 'OWNER_NOT_PRESENT', 'UNATTENDED_NOT_ALLOWED', 'ALERT_DRILL_STALE']) {

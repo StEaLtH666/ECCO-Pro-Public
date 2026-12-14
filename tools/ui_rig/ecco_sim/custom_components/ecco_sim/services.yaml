@@ -1,0 +1,25 @@
+set_scenario:
+  name: Set scenario
+  description: Replace every simulated entity with the states of one scenario of the render rig (synthetic data).
+  fields:
+    scenario:
+      name: Scenario
+      description: A scenario id of data/scenarios.json
+      required: true
+      example: gentle_running
+      selector:
+        text:
+reset:
+  name: Reset
+  description: Remove every simulated entity.
+
+set_states:
+  name: Set states
+  description: Patch single states of the simulation (used by the render rig probes). Attributes are kept when none are given.
+  fields:
+    states:
+      name: States
+      description: A map of entity id to an object with state and optionally attributes
+      required: true
+      selector:
+        object:

@@ -720,7 +720,7 @@ def cross_check_review_masks(fc, fixtures) -> None:
     check("FW0 end to end: the same candidate over a trusted profile is compared (DIFFERS (CONTEXT), markers, differing deltas)",
           tr["cmp"]["comparable"] and tr["word"] == "DIFFERS (CONTEXT)" and tr["markers"] >= 3 and "ne" in tr["deltas"] and tr["note"] == "", json.dumps(tr)[:300])
     check("ACCEPT0 end to end: only information-only registers differ -> MATCHES SAVED PROFILE, never '31 of 31', and it says info-only values differ",
-          inf["word"] == "MATCHES SAVED PROFILE" and "31 of 31" not in inf["c2"] and "Info-only values differ (not restored by Fallback V1)." in inf["c2"]
+          inf["word"] == "MATCHES SAVED PROFILE" and "31 of 31" not in inf["c2"] and "Info-only values differ (not restored from the saved profile)." in inf["c2"]
           and "All compared settings and context matched" in inf["c2"] and inf["markers"] == 3, json.dumps(inf)[:300])
     check("ACCEPT0 end to end: nothing differs -> the design sentence '31 of 31 registers matched at the review <age> ago.'",
           eq["word"] == "MATCHES SAVED PROFILE" and re.search(r"31 of 31 registers matched at the review .+ ago\.", eq["c2"]) and "Info-only" not in eq["c2"] and eq["markers"] == 0,
@@ -1483,7 +1483,9 @@ def main() -> int:
     banned_holders = sorted(rel for rel, text in holders.items() if BANNED.search(acs0_view(rel, text)))
     check("FB-B3: the reserved entity-id tokens live only in the declared HA files (the dashboard and, R1 integration, its two generated copies Geek and Production; "
           "the status / actions / system-health packages)",
-          banned_holders == sorted([dash_rel, GEEK_DASH_REL, PROD_DASH_REL, STATUS_PKG, ACTIONS_PKG, HEALTH_PKG]), str(banned_holders))
+          # UI3 (dashboard phase 2): the generated Production dashboard no longer carries the legacy Overview cards that held these tokens (the Known-Good Profile bar and the
+          # Energy Actions card are retired there; the scene shell and the new cards name none), so it leaves the declared holders; ecco_pro.yaml and the generated Geek dashboard stay
+          banned_holders == sorted([dash_rel, GEEK_DASH_REL, STATUS_PKG, ACTIONS_PKG, HEALTH_PKG]), str(banned_holders))
     packages_calling_esphome = sorted(rel for rel, text in holders.items() if rel.startswith("home-assistant/packages/") and re.search(r"\besphome\.", text))
     GENTLE_PKG = "home-assistant/packages/ecco_gentle_charge.yaml"   # gha1: the Gentle charge package's ONE esphome call is the plan action; it carries no fallback logic
     INHIBIT_PKG = "home-assistant/packages/ecco_start_inhibit_sync.yaml"   # R1 integration (WP5, contract SV-003 / OP-14, safety-critical choice SC-7): its ONLY esphome call is the restrictive set_start_inhibit
