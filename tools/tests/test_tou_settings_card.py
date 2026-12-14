@@ -102,6 +102,9 @@ EXPECTED = {
     "src/actions.ts", f"src/{TAG}.ts", "src/model.ts", "src/render.ts", "src/styles.ts", "src/types.ts",
     "test/actions.test.ts", "test/build.test.ts", "test/card.test.ts", "test/dom-shim.ts", "test/fixtures.ts", "test/model.test.ts",
     "test/render.test.ts", "test/static.test.ts",
+    # CHANGED DELIBERATELY (part E integration; the UI3 lane added this suite without updating this pin): the container-query suite the Production dashboards
+    # rely on (the card is hosted in a narrow section). It reads and writes nothing outside the card folder.
+    "test/container.test.ts",
 }
 files = card_files()
 check("the card folder holds exactly the expected files (sources, tests, dist, example, metadata)", set(files) == EXPECTED,
