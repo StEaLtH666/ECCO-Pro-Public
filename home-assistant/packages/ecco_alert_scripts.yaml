@@ -481,8 +481,10 @@ script:
       verified_at_display:
         description: "I verified at the inverter display: nothing is charging and there is no unexpected Grid tick."
         required: true
+        # HA-ISO-01: the selector type is written with NO value on purpose. Home Assistant's package merge skips an empty mapping, so an empty-mapping type arrived as an empty selector and the
+        # script was refused at load (test_ha_package_merge_safe.py scans every package for that class).
         selector:
-          boolean: {}
+          boolean:
     sequence:
       - condition: template
         value_template: "{{ verified_at_display | default(false) | bool(false) }}"
