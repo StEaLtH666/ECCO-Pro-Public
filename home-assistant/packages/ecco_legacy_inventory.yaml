@@ -39,6 +39,12 @@
 # not silent. The 24 hours are the newest change, update or report of the silent ESPHome entities (a device that reports again is not silent at all, so a re-plug turns the input off at
 # once). tools/smartdeye_inventory.py applies the same rule to an export and the suite pins the two equal.
 #
+# THE 30-DAY EXPIRY IS NOT SILENT (HA-08, review RC d61ffb4). The record is the half of stages 1 and 3 that sees disabled entities; it is part of the owner's
+# unattended-Gentle conditions, so a record older than 30 days stops every Gentle start (stage 0). The owner is told: the alert package raises WARN ALR_INVENTORY_EXPIRING
+# from day 23 and when the record has expired (sensor.ecco_legacy_inventory_status attribute age_days), and WARN ALR_READINESS_LOST when unattended Gentle has been
+# allowed and is not ready for 10 minutes (that also covers the 24 hours of SmartDeye silence that every Home Assistant restart starts again). The record has to be
+# renewed by running the read-only inventory tool on a fresh export and storing the line (about every 4 weeks) for as long as the legacy entry exists in the registry.
+#
 # FAIL CLOSED. A stage input is OFF (or unavailable) whenever the facts cannot be read: fewer than 50 states in the state machine (Home
 # Assistant is still starting), no automation visible, a record that is missing, unreadable, incomplete or older than 30 days. A
 # marker that matches nothing is NEVER evidence of absence by itself: stages 1 and 3 also need the record. After a restart the two
@@ -170,6 +176,16 @@ template:
             {%- endif -%}
           {%- endif -%}
         attributes:
+          # HA-08: the age of the record in whole days (none when there is no readable record); the alert package warns from day 23 and again when it has expired
+          age_days: >-
+            {%- set r = states('input_text.ecco_legacy_inventory_record') | trim -%}
+            {%- set p = r.split('|') if r not in ['', 'unknown', 'unavailable', 'none'] else [] -%}
+            {%- set ns = namespace(d='') -%}
+            {%- if p | length >= 8 and p[0] == 'inv1' -%}
+              {%- for f in p[1:] -%}{%- if f.split('=')[0] == 'd' and f.split('=') | length > 1 -%}{%- set ns.d = f.split('=')[1] -%}{%- endif -%}{%- endfor -%}
+            {%- endif -%}
+            {%- set run_ts = as_timestamp(strptime(ns.d, '%Y%m%d', none), 0) if ns.d | length == 8 else 0 -%}
+            {{ (((as_timestamp(now()) - run_ts) / 86400) | round(0)) if run_ts > 0 else none }}
           record: >-
             {%- set r = states('input_text.ecco_legacy_inventory_record') | trim -%}
             {%- set p = r.split('|') if r not in ['', 'unknown', 'unavailable', 'none'] else [] -%}

@@ -19,7 +19,7 @@
 #   sensor.ecco_gentle_effective_target_soc   HA-107: the target sent in the plan (below)
 #   sensor.ecco_gentle_target_basis           HA-108: why HA-107 has its value
 #   sensor.ecco_tou_defaults                  HA-109: the TOU target defaults, 100,5,5,5,5,5 (DISPLAY ONLY, see below)
-#   automation.ecco_gentle_nightly_start      HA-112: the nightly start request
+#   automation.ecco_gentle_nightly_start      HA-112: the nightly start request (waits for readiness, tells the owner every outcome that is not a normal start)
 #   (internal) sensor.ecco_nightly_target_core, sensor.ecco_nightly_next_start, the nightly helpers and the capture of the Home Assistant start
 #
 # THE CONFIGURED TARGET AND WINDOW (HA-100, HA-101, HA-102). Owner decision of 12 Dec 2026: Gentle Charging uses the CONFIGURED charging target and
@@ -57,7 +57,14 @@
 #   AUTOMATION      input_boolean.ecco_gentle_automation_enabled is on (the owner's standing switch);
 #   LATCH           binary_sensor.ecco_recovery_latch is off (HA-001; unknown or unavailable counts as ON: it blocks);
 #   TIME            binary_sensor.ecco_time_trusted_for_ha_schedules is on (the time-trust package; unreadable blocks);
-#   READINESS       sensor.ecco_readiness_gentle (HA-005) is UNATTENDED_READY, or ATTENDED_READY while the owner's commissioning session is on;
+#   READINESS       sensor.ecco_readiness_gentle (HA-005) is UNATTENDED_READY, or ATTENDED_READY while the owner's commissioning session is on. The check is made after a
+#                   bounded WAIT (HA-07, review RC d61ffb4): the minute that opens the window is also the minute that makes the plan inputs valid and the readiness ready, and
+#                   Home Assistant re-renders the chain of template sensors (window rule, plan inputs, readiness core, readiness) in no promised order relative to this
+#                   trigger. The automation therefore waits up to 5 minutes for readiness (a valid plan is part of it: token PLAN_INVALID) and only then reads the verdict, so
+#                   it never reads the previous minute's chain. An ATTENDED_READY night (the commissioning test T6, the owner present and the session switch on) is started
+#                   through the same guarded start, which accepts ATTENDED_READY for this source only while the session switch is on (HA-06); the session switch is therefore
+#                   the permission for an attended scheduled night and must be switched OFF when the owner leaves (RN-15). Every outcome that is not a normal start is told
+#                   to the owner on the phone as one quiet INFO alert, ALR_GENTLE_NIGHT (HA-19), besides the persistent notification;
 #   OVERRIDE        sensor.ecco_plan_export_hold reads clear (a Hold battery, a Prepare for power cut or a Skip tonight, or a record that cannot be read,
 #                   blocks the start; an override never stops a lease that is already running);
 #   ALREADY         no Gentle lease, restore or operator decision is open and no other lease is active (the guarded start checks the rest);
@@ -384,6 +391,13 @@ automation:
       # (1) a window this automation already attempted is not attempted again (one lease per night; a second trigger, a reload or a duplicate does nothing).
       - condition: template
         value_template: "{{ not already }}"
+      # (1b) HA-07: wait (at most 5 minutes) until readiness reads ready for this request, so that the chain of template sensors of the new minute has been rendered before the
+      # verdict is read; a readiness that never comes ends the wait and the verdict then names the blockers (NOT_READY).
+      - wait_template: >-
+          {%- set r = states('sensor.ecco_readiness_gentle') -%}
+          {{ r == 'UNATTENDED_READY' or (r == 'ATTENDED_READY' and is_state('input_boolean.ecco_commissioning_session', 'on')) }}
+        timeout: "00:05:00"
+        continue_on_timeout: true
       - variables:
           # The first condition that fails, as `CODE|text`; empty when every one holds. Read in the order of the header.
           verdict: >-
@@ -412,6 +426,8 @@ automation:
             {%- elif not is_state('script.ecco_gentle_charge_start_guarded', 'off') -%}START_SCRIPT_UNAVAILABLE|The guarded Gentle start script is not available or is already running, so tonight's Gentle charge was not requested.
             {%- endif -%}
       # (2) the attempt is recorded BEFORE anything is asked, so the window is never attempted twice, whatever the outcome.
+      - variables:
+          rd_at_request: "{{ states('sensor.ecco_readiness_gentle') }}"
       - action: input_text.set_value
         target:
           entity_id: input_text.ecco_nightly_last_attempt
@@ -432,6 +448,21 @@ automation:
                   notification_id: ecco_gentle_nightly
                   title: "ECCO: tonight's Gentle charge was not requested"
                   message: "{{ (verdict | trim).split('|')[1] }} (reason {{ (verdict | trim).split('|')[0] }})"
+              # HA-19: the owner is told on the phone (INFO, quiet, never ignored by the duplicate guard: REPEAT), after every write above so that a missing alert script cannot undo them
+              # not for the owner's own choices (Skip tonight, a Hold battery or Prepare for power cut: the override record reads held; the automation switch he turned off): read from
+              # the live states and not from the verdict code, because with the real readiness an override reads as NOT_READY (token OVERRIDE_ACTIVE) before the override's own
+              # verdict is reached
+              - if:
+                  - condition: template
+                    value_template: "{{ not is_state('input_boolean.ecco_gentle_automation_enabled', 'off') and not is_state('sensor.ecco_plan_export_hold', 'held') }}"
+                then:
+                  - action: script.ecco_alert_raise
+                    data:
+                      key: ALR_GENTLE_NIGHT
+                      level: INFO
+                      event: REPEAT
+                      source: automation.ecco_gentle_nightly_start
+                      text: "Tonight's Gentle charge was not requested (reason {{ (verdict | trim).split('|')[0][:40] }}). The inverter's own cheap-rate charge is not affected."
         default:
           - action: script.ecco_gentle_charge_start_guarded
             continue_on_error: true
@@ -439,6 +470,7 @@ automation:
               source: NIGHTLY_SCHEDULE
           - variables:
               started: "{{ is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') }}"
+              ready_at_start: "{{ rd_at_request }}"
               result: "{{ states('input_text.ecco_gentle_last_result') }}"
               reason: >-
                 {%- set w = (result.split(' ')[1] if (result.startswith('REFUSED ') and (result.split(' ') | length) > 1) else ('START_FAILED' if result.startswith('START FAILED') else 'UNKNOWN')) -%}{{ w }}
@@ -460,6 +492,17 @@ automation:
                   - action: persistent_notification.dismiss
                     data:
                       notification_id: ecco_gentle_nightly
+                  - if:
+                      - condition: template
+                        value_template: "{{ ready_at_start == 'ATTENDED_READY' }}"
+                    then:
+                      - action: script.ecco_alert_raise
+                        data:
+                          key: ALR_GENTLE_NIGHT
+                          level: INFO
+                          event: REPEAT
+                          source: automation.ecco_gentle_nightly_start
+                          text: "Tonight's Gentle charge was started as an ATTENDED night because the commissioning session switch is on. Switch the session off when you leave."
               - conditions:
                   - condition: template
                     value_template: "{{ reason_class == 'WAIT' }}"
@@ -501,6 +544,13 @@ automation:
                           notification_id: ecco_gentle_nightly
                           title: "ECCO: tonight's Gentle charge did not start"
                           message: "The dongle refused the nightly request ({{ reason }}) and a second request 5 minutes later did not start it. Nothing was changed. The inverter's own cheap-rate charge is not affected."
+                      - action: script.ecco_alert_raise
+                        data:
+                          key: ALR_GENTLE_NIGHT
+                          level: INFO
+                          event: REPEAT
+                          source: automation.ecco_gentle_nightly_start
+                          text: "Tonight's Gentle charge did not start: the dongle refused the request (reason {{ reason[:40] }}) and one retry failed. The inverter's own cheap-rate charge is not affected."
               - conditions:
                   - condition: template
                     value_template: "{{ reason_class == 'SKIP' }}"
@@ -524,6 +574,13 @@ automation:
                       notification_id: ecco_gentle_nightly
                       title: "ECCO: tonight's Gentle charge plan was refused"
                       message: "The plan or its inputs were refused ({{ reason }}). Nothing was started and there is no retry tonight. Check the Gentle status and the TOU table."
+                  - action: script.ecco_alert_raise
+                    data:
+                      key: ALR_GENTLE_NIGHT
+                      level: INFO
+                      event: REPEAT
+                      source: automation.ecco_gentle_nightly_start
+                      text: "Tonight's Gentle charge plan was refused (reason {{ reason[:40] }}). Check the Gentle status and the TOU table."
             default:
               - action: input_text.set_value
                 target:
@@ -535,3 +592,10 @@ automation:
                   notification_id: ecco_gentle_nightly
                   title: "ECCO: tonight's Gentle charge is blocked"
                   message: "The nightly request was refused ({{ reason }}) and needs the owner: see the Gentle status and the recovery panel. There is no retry tonight."
+              - action: script.ecco_alert_raise
+                data:
+                  key: ALR_GENTLE_NIGHT
+                  level: INFO
+                  event: REPEAT
+                  source: automation.ecco_gentle_nightly_start
+                  text: "Tonight's Gentle charge is blocked (reason {{ reason[:40] }}) and needs the owner: see the Gentle status and the Recovery panel."

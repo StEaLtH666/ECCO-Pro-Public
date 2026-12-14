@@ -17,7 +17,8 @@
 # one write that changes anything), input_text.set_value on the result text, and persistent_notification.create / dismiss. It never writes an
 # inverter, dongle, TOU, number, select, switch or button entity, never starts or ends a lease, never touches a plan override or the plan helpers,
 # and never writes a register: the inverter's own floor registers are NOT changed by this script (the reserve floor read-back package only reads them).
-# Changing the owner's reserve changes what ECCO's own plan uses (the effective reserve below) and the lower bound of the TOU editor; nothing else.
+# Changing the owner's reserve changes what ECCO's own plan and exports use (the effective reserve below); nothing else. It is NOT the lower bound of the TOU editor any more (the editor takes 0 to 100 percent, tsr1:
+# a slot's target is the owner's own number), and it does not hold the battery overnight: the native discharge floor is the slot target (HA-27, review RC d61ffb4).
 #
 # KNOWN CONFLICT, STATED HERE AND NOT HIDDEN, AND DECIDED BY THE OWNER ON 29 NOV 2026. This script is a SECOND writer of the owner's reserve helper (the first is the first-run seed automation of ecco_pro.yaml). The
 # suite home-assistant/tests/test_ecco_reserve_default.py had pinned "exactly one writer of the reserve exists" (its section [4], the owner's earlier decision that no card, script or other
@@ -88,8 +89,7 @@
 #   - Every template is total: any value, of any type, ends in a result text and never in a template error. The result text is always shorter than the helper's 255 characters.
 #
 # LIMITS, stated plainly.
-#   - It does not coordinate with a TOU editor Apply in flight: the editor re-reads the reserve for its own bound each time, so a change in the middle of an Apply can make
-#     that Apply stop and lock (the safe outcome). It does not coordinate with a running lease either (a lease latches its Stop SOC at its start).
+#   - It does not coordinate with a TOU editor Apply in flight (the editor no longer reads the reserve: its range is 0 to 100 percent, tsr1). It does not coordinate with a running lease either (a lease latches its Stop SOC at its start).
 #   - The helper is a plain helper: anyone with Home Assistant access can write it directly. This script is the panel's guarded path, not a lock.
 #   - A script reload while the script is running stops it if its definition changed (measured on a real core): do not reload scripts while a request runs.
 #   - THE ONE CASE THE SEED'S RESERVE GUARD CANNOT PREVENT: a reserve of exactly 0 (the helper's own minimum) reads like a new installation, because Home Assistant gives a helper with nothing to restore that same value. If the

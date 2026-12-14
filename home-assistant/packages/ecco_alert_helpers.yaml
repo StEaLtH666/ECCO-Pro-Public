@@ -4,7 +4,11 @@
 # control entity (design requirement R-9 of the alert path). The decision basis of every alert is an entity state or a timer event, never
 # a helper text. ***
 #
-# NO `initial:` ANYWHERE (contract 1.3): every helper is restored across a Home Assistant restart and reads off, empty or 1970 the first time.
+# NO `initial:` ANYWHERE (contract 1.3): every helper is restored across a Home Assistant restart and reads off or empty the first time. A date-and-time
+# helper reads a DEFAULT the first time that Home Assistant is recalled to choose (today at 00:00:00; older models of it assumed 1970) and this package must
+# be right under either: it NEVER treats such a default as a real time stamp. Whether a stamp was ever written is the job of a marker helper that only the
+# writer turns on (input_boolean.ecco_alert_drill_recorded for the drill; ecco_recovery_gate.yaml has the one of the unexplained-change time). T-013 on the
+# L3 instance must show which default a fresh helper really reads (review RC d61ffb4, HA-02).
 # That is deliberate: a restart must not clear a latched alert, a commissioning session, a drill result or the legacy-writer evidence.
 #
 # The helpers, by owner of the value:
@@ -14,12 +18,15 @@
 #                                                                set by script.ecco_alert_raise for ALARM and CRITICAL alerts, cleared ONLY by
 #                                                                script.ecco_alert_reset after the owner verified at the display; independent of
 #                                                                the dongle's recovery latch (which they never clear)
-#   DRILL             input_boolean.ecco_alert_drill_mode, input_datetime.ecco_alert_drill_passed_at, input_number.ecco_drill_m1_s / _m2_s
-#                                                                written by the drill scripts and automations, never typed
+#   DRILL             input_boolean.ecco_alert_drill_mode, input_boolean.ecco_alert_drill_recorded, input_datetime.ecco_alert_drill_passed_at,
+#                     input_number.ecco_drill_m1_s / _m2_s         written by the drill scripts and automations, never typed. The drill mode flag only
+#                                                                labels the drill alert ALR_DRILL: it never changes how a real alert is sent (HA-01), it is
+#                                                                cleared when the drill alert is acknowledged, 15 minutes after it was set, at every start
+#                                                                and by the owner's reset. The recorded flag says that a drill pass was ever written
 #   LAST ALERT        input_text.ecco_alert_cause (key), ecco_alert_text, ecco_alert_level, ecco_alert_id, ecco_alert_keys (the keys raised and not
 #                     yet cleared, without the ALR_ prefix, ';' separated: the duplicate guard of script.ecco_alert_raise)
 #   RUNNER            input_text.ecco_supervisor_heartbeat_info / ecco_alert_supervisor_text, input_datetime.ecco_supervisor_heartbeat /
-#                     ecco_bridge_heartbeat (HA's own receive times), timer.ecco_supervisor_deadman (25 s) and timer.ecco_bridge_deadman (20 s)
+#                     ecco_bridge_heartbeat (HA's own receive times), timer.ecco_supervisor_deadman (25 s) and timer.ecco_bridge_deadman (30 s)
 #   TIMES             input_datetime.ecco_alert_raised_at / ecco_alert_acked_at (the drill's M2 is acked minus raised)
 
 input_boolean:
@@ -41,9 +48,14 @@ input_boolean:
   ecco_alert_drill_mode:
     name: ECCO Alert Drill Mode
     icon: mdi:school-outline
+  # Turned on ONLY by script.ecco_alert_drill_pass together with the pass time stamp (HA-02): the drill-passed time stamp is a real time only while this reads on.
+  ecco_alert_drill_recorded:
+    name: ECCO Alert Drill Recorded
+    icon: mdi:clipboard-check-outline
 
 input_text:
-  # The last accepted runner heartbeat, run|seq|state|charge|snap_age|root8|bseq|bnonce (at most 100 characters).
+  # The last accepted runner heartbeat as the compact line of contract 7.6, hb1|r=<run>|n=<seq>|st=<state>|c=<1|0|U>|s=<K|L|S|B|E>|a=<age>|v=<version>|k=<root8>|p=<1|0>|t=<epoch>
+  # (at most 200 characters; derived by the receiver from the ecco_hb/1 body, never taken from it).
   ecco_supervisor_heartbeat_info:
     name: ECCO Supervisor Heartbeat Info
     max: 255
@@ -117,5 +129,5 @@ timer:
     restore: true
   ecco_bridge_deadman:
     name: ECCO Bridge Deadman
-    duration: "00:00:20"
+    duration: "00:00:30"
     restore: true

@@ -107,10 +107,11 @@ check("two gate sensors, the cap sensor and one automation (the slug of the alia
       and [a["id"] for a in PKG["automation"]] == ["ecco_schedule_gate_enforce"]
       and re.sub(r"[^a-z0-9]+", "_", PKG["automation"][0]["alias"].lower()).strip("_") == "ecco_schedule_gate_enforce")
 SERVICES = sorted({n["action"] for n in walk(PKG) if isinstance(n, dict) and "action" in n})
-check("the only services are the armed helpers' turn_off, the last-result text and the persistent notification", SERVICES == ["input_boolean.turn_off", "input_text.set_value", "persistent_notification.create"], str(SERVICES))
+# changed deliberately (HA-18): the gate also asks the alert script for ONE quiet INFO notice per disarm, after the persistent notice
+check("the only services are the armed helpers' turn_off, the last-result text, the persistent notification and the INFO alert script", SERVICES == ["input_boolean.turn_off", "input_text.set_value", "persistent_notification.create", "script.ecco_alert_raise"], str(SERVICES))
 targets = sorted({n["target"]["entity_id"] for n in walk(PKG) if isinstance(n, dict) and "action" in n and "target" in n})
 check("it writes only the two armed helpers and the two last-result texts", targets == sorted([FP_ARMED, D_ARMED, FP_LAST, D_LAST]), str(targets))
-low = re.sub(r"(?m)^\s*#.*$", "", PKG_TEXT).lower().replace("input_text.set_value", "input_text_set_value")
+low = re.sub(r"(?m)^\s*#.*$", "", PKG_TEXT).lower().replace("input_text.set_value", "input_text_set_value").replace("script.ecco_alert_raise", "alert_raise_script")   # HA-18: the one INFO alert call
 bad = [t for t in ("button.press", "number.set_value", "switch.turn_", "select.select_option", "esphome.", "input_boolean.turn_on", "script.", "start_free_power", "start_dump", "text.set_value") if t in low]
 check("no button, number, switch, select, ESPHome call, no turn_on and no script call outside comments", not bad, str(bad))
 check("the gate never turns a schedule ON and never stages a value (restrictive only)", "turn_on" not in low and "set_datetime" not in low)
@@ -141,9 +142,16 @@ except render.RenderError as exc:
 START = "2026-12-14 10:00:00"
 
 
+# the alert raise script of the alert package, stubbed (HA-18, review RC d61ffb4: a disarmed schedule is also told to the owner on the phone): the stub only records what was asked
+STUB_ALERT = {"input_text": {"stub_alerts": {"name": "stub alerts", "max": 255}},
+              "script": {"ecco_alert_raise": {"alias": "stub of the alert raise script", "mode": "single", "sequence": [
+                  {"action": "input_text.set_value", "target": {"entity_id": "input_text.stub_alerts"},
+                   "data": {"value": "{{ (states('input_text.stub_alerts') ~ (key | default('')) ~ '|' ~ (level | default('')) ~ '|' ~ (event | default('')) ~ '|' ~ (text | default('')) ~ '#')[-250:] }}"}}]}}}
+
+
 def world(pk: dict | None = None, start: str = START, extra_packages=()) -> tuple["S.World", "S.HA"]:
     w = S.World(S.parse_local(start))
-    ha = S.HA(w, [pk if pk is not None else PKG, *extra_packages])
+    ha = S.HA(w, [pk if pk is not None else PKG, *extra_packages, STUB_ALERT])
     for e in GENTLE + DUMP_FL + FP_FL:
         w.set(e, "off")
     w.set(LATCH, "off")
@@ -308,6 +316,9 @@ def _e1(pk):
         return f"{w.state(FP_ARMED)} {w.state(FP_LAST)!r}"
     if len(created(w, "ecco_schedule_gate_free_power")) != 1 or w.state(D_ARMED) != "off" or w.state(D_LAST) != "":
         return "notification or the other schedule touched"
+    a = [x for x in w.state("input_text.stub_alerts").split("#") if x]
+    if len(a) != 1 or not a[0].startswith("ALR_SCHEDULE_DISARMED|INFO|REPEAT|Scheduled Free Power was disarmed (reason RECOVERY_LATCH)"):
+        return f"the owner was not told on the phone (HA-18): {a}"
 
 
 @scenario("enforce", "the latch unknown or unavailable blocks exactly like on (unavailable = blocked), for both schedules")
@@ -383,7 +394,7 @@ def _e6(pk):
     w.set(D_ARMED, "off")
     w.set(FP_LAST, "")
     w.set(D_LAST, "")
-    ha = S.HA(w, [pk])
+    ha = S.HA(w, [pk, STUB_ALERT])
     ha.start()
     run(w, 30)
     if w.state(FP_ARMED) != "on":
@@ -406,7 +417,7 @@ def _e7(pk):
     w.set(D_POWER, "3000.0")
     w.set(FP_LAST, "")
     w.set(D_LAST, "")
-    ha = S.HA(w, [pk])
+    ha = S.HA(w, [pk, STUB_ALERT])
     ha.start()
     run(w, 20)
     w.set(LATCH, "off")
@@ -594,14 +605,14 @@ def _e12(pk):
             w.set(D_ARMED, "on")
         run(w, rng.choice([5, 40, 200]))
     run(w, 200)
-    allowed = {"input_boolean.turn_off", "input_text.set_value", "persistent_notification.create"}
+    allowed = {"input_boolean.turn_off", "input_text.set_value", "persistent_notification.create"}      # (the stub of the alert script writes input_text.stub_alerts: HA-18)
     bad = [c for c in w.service_log if c[1] not in allowed]
     if bad:
         return str(bad[:2])
     for t, s, e, d in w.service_log:
         if s == "input_boolean.turn_off" and e not in (FP_ARMED, D_ARMED):
             return f"turn_off of {e}"
-        if s == "input_text.set_value" and e not in (FP_LAST, D_LAST):
+        if s == "input_text.set_value" and e not in (FP_LAST, D_LAST, "input_text.stub_alerts"):
             return f"text write to {e}"
     if any("already running" not in x for x in w.warnings):
         return str(w.warnings[:2])
@@ -638,7 +649,7 @@ FP_PKG = yaml.safe_load((PKGS / "ecco_free_power_schedule.yaml").read_text(encod
 
 def fp_world(latch_rises_at=None, latch="off"):
     w = S.World(S.parse_local("2026-10-11 10:50:00"))
-    ha = S.HA(w, [FP_PKG, PKG])
+    ha = S.HA(w, [FP_PKG, PKG, STUB_ALERT])
     d = S.Dongle(w, phase=0.0, handle_delays=(0.6, 0.1), outcome="ok")
     d.limit = 8000
     w.set("sensor.ecco_config_maximum_grid_charge_power", "8000")

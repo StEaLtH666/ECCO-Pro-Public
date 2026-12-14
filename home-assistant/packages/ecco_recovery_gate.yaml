@@ -2,7 +2,7 @@
 #
 # *** NOT INSTALLED, NOT LIVE-PROVEN. Every dongle entity read here is published by the R1 firmware, which is NOT flashed: until it runs
 # the entities read unknown and this package reads that as LATCHED (fail closed). Nothing here writes an inverter, a dongle or a helper
-# that gates a start; the only writes are one helper time stamp and one bus event. ***
+# that gates a start; the only writes are the three helpers of the unexplained-change stamp (time, recorded marker, last counter value seen) and one bus event. ***
 #
 # THE LATCH GATE (contract section 7.1, OP-03). binary_sensor.ecco_recovery_latch is the ONLY latch input for Home Assistant code. It is ON
 # unless the dongle's own latch binary_sensor.ecco_clock_dongle_ecco_recovery_required reads exactly OFF: ON, unknown, unavailable, missing
@@ -23,9 +23,14 @@
 # underlying entities, so a missed event cannot hide a latch.
 #
 # THE UNEXPLAINED-CHANGE STAMP (HA-250, HA-261). Every RISE of the dongle's persistent unexplained-change counter (a live configuration change
-# with no ECCO transaction in the preceding 30 s: the display, SmartDeye or another writer) writes input_datetime.ecco_unexplained_change_last.
-# The helper is restored across restarts (no `initial:`), so the quiet tests of the legacy-writer stages survive an HA restart. A counter that
-# was unavailable and comes back is not a rise.
+# with no ECCO transaction in the preceding 30 s: the display, SmartDeye or another writer; ANY such change, the owner's own edit at the inverter display
+# included, HA-09) writes input_datetime.ecco_unexplained_change_last and turns input_boolean.ecco_unexplained_change_recorded on (in that order).
+# The helpers are restored across restarts (no `initial:`), so the quiet tests of the legacy-writer stages survive an HA restart.
+# HA-02 (review RC d61ffb4): a date-and-time helper that was never written reads whatever Home Assistant's default is (recalled: today at 00:00:00, not 1970),
+# so the stamp counts as a time only while the recorded marker reads on; the readiness package reads "never recorded" from the marker and not from the stamp.
+# HA-17: a rise is a RISE OF THE VALUE over the last value this package saw (input_number.ecco_unexplained_counter_seen), not a state edge, so a counter that
+# rose while Home Assistant was down or the dongle was reconnecting (it arrives from unavailable) is stamped too. A counter that goes back down (a firmware
+# reinstall) only moves the saved value. On the very first read after the install the saved value is 0: a persistent counter above 0 then counts as a rise.
 
 input_datetime:
   ecco_unexplained_change_last:
@@ -33,6 +38,22 @@ input_datetime:
     has_date: true
     has_time: true
     icon: mdi:alert-circle-check-outline
+
+# Turned on ONLY by the stamp automation below, together with the time stamp (HA-02). Off = no unexplained change was ever recorded: the stamp is a default, not a time.
+input_boolean:
+  ecco_unexplained_change_recorded:
+    name: ECCO Unexplained Change Recorded
+    icon: mdi:clipboard-alert-outline
+
+# The last value of the dongle's unexplained-change counter that the stamp automation saw (HA-17). Written by that automation only.
+input_number:
+  ecco_unexplained_counter_seen:
+    name: ECCO Unexplained Counter Seen
+    icon: mdi:counter
+    min: 0
+    max: 100000000
+    step: 1
+    mode: box
 
 template:
   - binary_sensor:
@@ -97,8 +118,9 @@ automation:
   - id: ecco_unexplained_change_stamp
     alias: "ECCO - Stamp the time of the last unexplained inverter configuration change"
     description: >-
-      Writes input_datetime.ecco_unexplained_change_last on every RISE of the dongle's unexplained-change counter (both readings numeric).
-      The counter becoming available again after an outage is not a rise. Writes only that helper.
+      Writes input_datetime.ecco_unexplained_change_last (and turns input_boolean.ecco_unexplained_change_recorded on) whenever the dongle's unexplained-change counter reads
+      a value above the last one this automation saw, including a value that arrives after an outage. Saves the value it saw in input_number.ecco_unexplained_counter_seen.
+      Writes only those three helpers.
     mode: queued
     max: 10
     max_exceeded: silent
@@ -108,13 +130,29 @@ automation:
     conditions:
       - condition: template
         value_template: >-
-          {{ trigger.from_state is not none and trigger.to_state is not none
+          {{ trigger.to_state is not none
              and has_value('sensor.ecco_clock_dongle_ecco_counter_unexplained_changes')
-             and (trigger.from_state.state | float(-1)) >= 0
-             and (trigger.to_state.state | float(-1)) > (trigger.from_state.state | float(-1)) }}
+             and (trigger.to_state.state | float(-1)) >= 0 }}
     actions:
-      - action: input_datetime.set_datetime
+      - variables:
+          cur: "{{ trigger.to_state.state | float(-1) }}"
+          rose: "{{ (trigger.to_state.state | float(-1)) > (states('input_number.ecco_unexplained_counter_seen') | float(0)) }}"
+          # the stamp is never exactly 00:00:00 (the time of day a never-written helper is recalled to read)
+          ts: "{{ (as_timestamp(now()) | int(0)) + (1 if (now().hour == 0 and now().minute == 0 and now().second == 0) else 0) }}"
+      - if:
+          - condition: template
+            value_template: "{{ rose }}"
+        then:
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: input_datetime.ecco_unexplained_change_last
+            data:
+              timestamp: "{{ ts }}"
+          - action: input_boolean.turn_on
+            target:
+              entity_id: input_boolean.ecco_unexplained_change_recorded
+      - action: input_number.set_value
         target:
-          entity_id: input_datetime.ecco_unexplained_change_last
+          entity_id: input_number.ecco_unexplained_counter_seen
         data:
-          timestamp: "{{ as_timestamp(now()) | int(0) }}"
+          value: "{{ [cur, 100000000] | min }}"

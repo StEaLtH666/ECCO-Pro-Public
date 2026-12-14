@@ -103,7 +103,9 @@ AT_MIN_NEUTRAL = ("The charge could not be paused at the lowest current{}; the d
                   "If the import is high, reduce the house load; do not press END.")
 # the Stop Needs Owner flag: the stop could not be written, verified or read (said first); the import is named only when the dongle's own flag says so
 NEEDS_SAID = ("The stop of the grid charge source could not be written, verified or read{}. Check the Grid ticks of the TOU slots on the inverter display; do not press END.")
-PAUSED_ACTIVE = "Charging is paused because the house import limit cannot be held; it will resume when it is safe."
+# CHANGED DELIBERATELY (HA-13, review RC d61ffb4): R1 never resumes or re-ticks a stopped grid source (the stop writer ignores SA_RESUME), the stop stays owed to the recovery manager,
+# so the old "it will resume when it is safe" promised a charge that does not come
+PAUSED_ACTIVE = "Charging is stopped because the house import limit cannot be held; it stays stopped for the rest of this lease and passes to recovery when the lease ends."
 PAUSED_HOLD = "Charging is paused and stays paused until the lease ends."
 
 # The constants of the law as THIS suite states them (independently of the package; the package holds them once, in the kernel template).
@@ -712,7 +714,7 @@ def status(text: str) -> None:
     # the stop sentences win over the unreadable inputs only while a lease is active (the dongle's word is the safer thing to show)
     s = world(text, soc="unknown")
     put(s, {**act, COMMANDED: "5", STOP: "SUSPENDED"})
-    check("6 a stop state is shown even while the measurements are unreadable", s.st(STATUS).startswith("Charging is paused"), s.st(STATUS))
+    check("6 a stop state is shown even while the measurements are unreadable", s.st(STATUS).startswith(("Charging is paused", "Charging is stopped")), s.st(STATUS))
     # AT_MINIMUM_NOT_SUSPENDED says only what is known, what to do and what not to do (it must not claim that charging goes on or that the limit is held)
     am = world(text)
     put(am, {**act, COMMANDED: "5", STOP: "AT_MINIMUM_NOT_SUSPENDED", IMPORT_HIGH: "on"})

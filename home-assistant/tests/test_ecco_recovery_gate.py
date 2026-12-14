@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -45,21 +46,36 @@ def world(**kw):
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------- [0] static
 T.section("0 static")
-check("the package has exactly the parts the header names", sorted(DOC) == ["automation", "input_datetime", "template"], str(sorted(DOC)))
+check("the package has exactly the parts the header names", sorted(DOC) == ["automation", "input_boolean", "input_datetime", "input_number", "template"], str(sorted(DOC)))
 check("one date-and-time helper, restored across restarts (no initial)", list(DOC["input_datetime"]) == ["ecco_unexplained_change_last"]
         and "initial" not in DOC["input_datetime"]["ecco_unexplained_change_last"])
+check("HA-02 and HA-17: the recorded marker and the last counter value seen are helpers without initial (restored)", list(DOC["input_boolean"]) == ["ecco_unexplained_change_recorded"]
+        and list(DOC["input_number"]) == ["ecco_unexplained_counter_seen"] and "initial" not in DOC["input_boolean"]["ecco_unexplained_change_recorded"]
+        and "initial" not in DOC["input_number"]["ecco_unexplained_counter_seen"])
 tpl = {e["name"]: e for blk in DOC["template"] for kind in blk.values() for e in kind}
 check("two template entities: the latch and the banner", sorted(tpl) == ["ECCO Recovery Banner", "ECCO Recovery Latch"], str(sorted(tpl)))
 check("unique_id equals the object id of the name (the contract's rule)", all(e["unique_id"] == W.slug(n) for n, e in tpl.items()))
 check("the entity ids are the contract's HA-001 and HA-002", LATCH.endswith(tpl["ECCO Recovery Latch"]["unique_id"]) and BANNER.endswith(tpl["ECCO Recovery Banner"]["unique_id"]))
 autos = {a["id"]: a for a in DOC["automation"]}
 check("two automations: the event relay and the stamp", sorted(autos) == ["ecco_safety_event_relay", "ecco_unexplained_change_stamp"], str(sorted(autos)))
-services = sorted({act.get("action") for a in DOC["automation"] for act in a["actions"] if "action" in act})
-check("the only service call is the helper time stamp", services == ["input_datetime.set_datetime"], str(services))
+def _walk(node):
+    yield node
+    if isinstance(node, dict):
+        for v in node.values():
+            yield from _walk(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _walk(v)
+
+
+services = sorted({n["action"] for a in DOC["automation"] for n in _walk(a["actions"]) if isinstance(n, dict) and "action" in n})
+# changed deliberately (HA-02, HA-17): the stamp automation also turns the recorded marker on and saves the last counter value (two more HELPER writes, still no dongle write)
+check("the only service calls are the three helper writes of the stamp", services == ["input_boolean.turn_on", "input_datetime.set_datetime", "input_number.set_value"], str(services))
 events = sorted({act["event"] for a in DOC["automation"] for act in a["actions"] if "event" in act})
 check("the only bus event is ecco_safety_event", events == ["ecco_safety_event"], str(events))
-for forbidden in ("esphome.", "button.press", "switch.turn", "number.set_value", "recovery_execute", "homeassistant.restart"):
+for forbidden in ("esphome.", "button.press", "switch.turn", "recovery_execute", "homeassistant.restart"):
     check(f"no {forbidden} in the package", forbidden not in TEXT)
+check("no number.set_value of a dongle number in the package (input_number.set_value is a helper)", not re.search(r"(?<![a-z_])number\.set_value", TEXT))
 check("ASCII only", all(ord(c) < 128 for c in TEXT))
 check("LF line endings", "\r" not in TEXT)
 check("no IP address, token, webhook id or phone target", "http" not in TEXT and "OWNER_PHONE" not in TEXT and "token" not in TEXT.lower())
@@ -139,27 +155,38 @@ check("a burst of 30 changes relays every one (queued, none dropped)", len(s.eve
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------- [4] stamp
 T.section("4 unexplained-change stamp")
 s = world()
-check("the helper starts at the 1970 default (never set)", s.state(STAMP).startswith("1970-01-01"))
+check("a never-written helper reads a default (today 00:00:00 as recalled for Home Assistant) and the marker says nothing was recorded",
+      s.state(STAMP).endswith(" 00:00:00") and s.state("input_boolean.ecco_unexplained_change_recorded") == "off")
 s.advance(120)
 s.set_state(CNT, "1")
 stamped = s.state(STAMP)
-check("a rise 0 to 1 writes the time", not stamped.startswith("1970") and stamped.startswith("2026-11-27"), stamped)
+check("a rise 0 to 1 writes the time and turns the marker on", stamped.startswith("2026-11-27") and not stamped.endswith(" 00:00:00")
+      and s.state("input_boolean.ecco_unexplained_change_recorded") == "on", stamped)
 s.advance(600)
 s.set_state(CNT, "unavailable")
 s.set_state(CNT, "1")
 check("back from unavailable at the same value is not a rise", s.state(STAMP) == stamped)
+s.advance(60)
 s.set_state(CNT, "unavailable")
 s.set_state(CNT, "5")
-check("unavailable to a higher number is not a rise either", s.state(STAMP) == stamped)
+# changed deliberately (HA-17, review RC d61ffb4): the old rule asked for a numeric FROM state and so missed a counter that rose while Home Assistant or the dongle was
+# away; a rise is now a rise of the VALUE over the last value this package saw
+check("HA-17: unavailable then a HIGHER number is a rise (the counter rose while it was away)", s.state(STAMP) != stamped and s.state(STAMP) == W.S.local_str(s.t), s.state(STAMP))
+stamped = s.state(STAMP)
+s.advance(60)
 s.set_state(CNT, "4")
 check("a fall is not a rise", s.state(STAMP) == stamped)
 s.set_state(CNT, "6")
 check("a real rise 4 to 6 writes a new time", s.state(STAMP) != stamped)
 stamped = s.state(STAMP)
+s.advance(60)
+s.set_state(CNT, "junk")
+s.set_state(CNT, "6")
+check("junk then the SAME number is not a rise", s.state(STAMP) == stamped)
 s.set_state(CNT, "junk")
 s.set_state(CNT, "7")
-check("junk then a number is not a rise", s.state(STAMP) == stamped)
-check("no service was called except the stamp", {c[1] for c in s.service_log} <= {"input_datetime.set_datetime"}, str({c[1] for c in s.service_log}))
+check("junk then a higher number is a rise of the value", s.state(STAMP) != stamped)
+check("no service was called except the three helper writes of the stamp", {c[1] for c in s.service_log} <= {"input_datetime.set_datetime", "input_boolean.turn_on", "input_number.set_value"}, str({c[1] for c in s.service_log}))
 
 T.finish()
 if FAILURES:

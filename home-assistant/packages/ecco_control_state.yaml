@@ -343,7 +343,7 @@ template:
             {#- RULES END -#}
             {%- if st == 'UNKNOWN' -%}Wait for the unreadable inputs to return; nothing can be shown as ready until then.
             {%- elif refused and not conflict -%}Check the status and the recovery controls of the dongle: End and Restore stops a healthy lease; do not press Start again.
-            {%- elif st == 'FAULT' -%}Needs you: read the dongle status text and recover with its End and recovery controls; do not start anything.
+            {%- elif st == 'FAULT' -%}Needs you: first look at the inverter display and open the Recovery panel; STOP GRID CHARGING stops a grid charge that is running; do not start anything.
             {%- elif st == 'ENDING' -%}Wait for the restore to finish; do not start anything.
             {%- elif st == 'RUNNING' -%}Let it run, or press End and Restore to stop it.
             {%- elif st == 'ARMED' -%}Wait for the start to finish, or switch the write enable off.
@@ -751,7 +751,7 @@ template:
             {#- RULES END -#}
             {%- if st == 'UNKNOWN' -%}Wait for the unreadable inputs to return; nothing can be shown as ready until then.
             {%- elif refused and not conflict -%}Check the status and the recovery controls of the dongle: End and Restore stops a healthy lease; do not press Start again.
-            {%- elif st == 'FAULT' -%}Needs you: read the dongle status text and recover with its End and recovery controls; do not start anything.
+            {%- elif st == 'FAULT' -%}Needs you: first look at the inverter display and open the Recovery panel; STOP GRID CHARGING stops a grid charge that is running; do not start anything.
             {%- elif st == 'ENDING' -%}Wait for the restore to finish; do not start anything.
             {%- elif st == 'RUNNING' -%}Let it run, or press End and Restore to stop it.
             {%- elif st == 'ARMED' -%}Wait for the start to finish, or switch the write enable off.

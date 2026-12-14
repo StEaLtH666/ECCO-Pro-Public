@@ -12,6 +12,13 @@ state store and the Jinja environment). What it adds to the older FPS1 interpret
   - the actions condition, stop, variables, choose, if, repeat (count / while / until / for_each), delay, wait_template, event, service calls with
     continue_on_error; a service nobody registered raises ServiceNotFound and ends the run (continue_on_error does not cover it, as the Gentle package header says).
 Anything outside this subset raises Unsupported. Home Assistant's behaviour is MODELLED as recalled, never verified on a real instance. No network, no hardware.
+
+Two fidelity switches (review RC d61ffb4, HA-02 and HA-07; both are RECALLED behaviour, T-013 must prove them on a real instance):
+  - `datetime_default`: what a date-and-time helper reads when it has no `initial` and nothing to restore. "today" (the default of this model since 14 Dec 2026) is today at
+    00:00:00 local, which is what Home Assistant core is recalled to do; "1970" is the old assumption of this model (1970-01-01 00:00:00). Suites that depend on a
+    never-set stamp must pass under BOTH.
+  - `minute_refresh_delay`: seconds by which the template entities re-render AFTER the automations have looked at the new minute (0 = they render first, the old model;
+    a positive value is the WORST ORDER Home Assistant may use, a template trigger or its first actions seeing the previous minute's chain of template states).
 """
 from __future__ import annotations
 
@@ -75,12 +82,32 @@ class _TemplateEntity:
         self.token = 0
 
 
+class _StatesPlus(S._States):
+    """`states('x')`, `states.domain.object` and `states['domain.object']` (the last one is what Home Assistant allows for a full entity id; None when it does not exist)."""
+
+    def __getattr__(self, name: str):
+        if "." in name and not name.startswith("_"):
+            w = self._w
+            if name not in w.states:
+                return None
+            return S._StateObj(w.states[name][0], w.changed_at.get(name, 0.0), w.updated_at.get(name))
+        return super().__getattr__(name)
+
+
 class Sim(S.World):
     """One virtual Home Assistant with the loaded packages."""
 
-    def __init__(self, t0: float = START):
+    DATETIME_DEFAULT = "today"                  # class default of the switch described in the module docstring: "today" or "1970"
+    MINUTE_REFRESH_DELAY = 0.0
+
+    def __init__(self, t0: float = START, datetime_default: str | None = None, minute_refresh_delay: float | None = None):
         super().__init__(t0)
+        self.datetime_default = datetime_default or self.DATETIME_DEFAULT
+        if self.datetime_default not in ("today", "1970"):
+            raise Unsupported(f"datetime_default {self.datetime_default}")
+        self.minute_refresh_delay = self.MINUTE_REFRESH_DELAY if minute_refresh_delay is None else float(minute_refresh_delay)
         env = self.env
+        env.globals["states"] = _StatesPlus(self)
         env.globals.update(has_value=self._has_value, is_number=self._is_number, iif=self._iif, today_at=self._today_at, timedelta=timedelta,
                            as_datetime=self._as_datetime)
         env.filters.update({
@@ -173,12 +200,13 @@ class Sim(S.World):
             self.states.setdefault(f"input_text.{k}", (str(v.get("initial", "")), {}))
         for k, v in (pk.get("input_datetime") or {}).items():
             v = v or {}
+            day = S.local_str(self.t)[:10] if self.datetime_default == "today" else "1970-01-01"
             if v.get("has_date") and v.get("has_time"):
-                init = str(v.get("initial", "1970-01-01 00:00:00"))
+                init = str(v.get("initial", f"{day} 00:00:00"))
             elif v.get("has_time"):
                 init = str(v.get("initial", "00:00:00"))
             else:
-                init = str(v.get("initial", "1970-01-01"))
+                init = str(v.get("initial", day))
             self.states.setdefault(f"input_datetime.{k}", (init, {}))
         for k, v in (pk.get("input_select") or {}).items():
             self.selects[f"input_select.{k}"] = list(v["options"])
@@ -287,9 +315,18 @@ class Sim(S.World):
         if old is None or old[0] != new or old[1] != attrs:
             self._dirty = True
             self.set(te.eid, new, attrs)
+            if not attrs and self.states.get(te.eid, (None, {}))[1]:
+                # a template entity that turns unavailable (or has no attributes) keeps NO attributes; World.set keeps the old ones for an empty dict
+                self.states[te.eid] = (new, {})
 
     def _on_change(self, kind):
         if self.dead:
+            return
+        if kind == "minute" and self.minute_refresh_delay > 0:
+            # the worst order: the automations see the new minute first, the template entities re-render a moment later
+            for a in list(self.automations):
+                a.poll(kind)
+            self.after(self.minute_refresh_delay, self.refresh)
             return
         self.refresh()
         for a in list(self.automations):
@@ -309,6 +346,8 @@ class Sim(S.World):
         return [d for (_t, et, d) in self.events if et == event_type]
 
     def webhook(self, webhook_id: str, payload: dict):
+        # Home Assistant hands the automation the body AFTER a JSON decode: only JSON types arrive (an integer stays an int, 1.0 stays a float, a tuple is a list, a key is text)
+        payload = __import__("json").loads(__import__("json").dumps(payload))
         for a in list(self.automations):
             a.on_webhook("SECRET:" + webhook_id if not webhook_id.startswith("SECRET:") else webhook_id, payload)
 
@@ -813,8 +852,8 @@ class _Automation:
         _drive(sim, run, _seq(sim, run, self.cfg["actions"], variables), done)
 
 
-def new_world(*packages, t0: float = START, start: bool = True) -> Sim:
-    sim = Sim(t0)
+def new_world(*packages, t0: float = START, start: bool = True, datetime_default: str | None = None, minute_refresh_delay: float | None = None) -> Sim:
+    sim = Sim(t0, datetime_default, minute_refresh_delay)
     sim.load(*packages)
     if start:
         sim.start()
@@ -845,6 +884,7 @@ NORMAL = {
     d("sensor", "ecco_recovery_event_seq"): "7",
     d("sensor", "ecco_f4_state"): "NONE",
     d("sensor", "ecco_f4_last_reason"): "NONE",
+    d("sensor", "ecco_gentle_stop_state"): "NONE",
     d("sensor", "ecco_supervision_state"): "SUPERVISED",
     d("sensor", "ecco_supervision_supervised_s"): "3600",
     d("binary_sensor", "ecco_deadman_armed"): "off",
@@ -858,6 +898,9 @@ NORMAL = {
     d("sensor", "ecco_fall" "back_profile_state"): "VALID",
     d("sensor", "ecco_fall" "back_profile_summary"): "g=12;id=00ff00ff00ff00ff;hw=12",
     d("sensor", "ecco_gate_safe_current_a"): "185",
+    d("sensor", "ecco_gate_import_estimate_w"): "500",           # the readiness headroom sensor (HA-05) reads the estimate and the owner's import ceiling
+    d("sensor", "ecco_grid_charge_current"): "185",
+    "input_number.ecco_gentle_import_ceiling": "11000.0",
     d("sensor", "ecco_counter_unexplained_changes"): "0",
     d("binary_sensor", "ecco_baseline_tick_overdue"): "off",
     d("sensor", "ecco_last_event"): "EV/1;seq=1;up=100;k=BOOT;r=NONE;x=OK;d=none",
@@ -896,13 +939,14 @@ def load_pack(sim: "Sim", pack: dict | None = None, **overrides) -> "Sim":
     return sim
 
 
-def wp2_world(*names: str, root: str | None = None, pack: dict | None = None, notify: bool = True, **overrides) -> "Sim":
+def wp2_world(*names: str, root: str | None = None, pack: dict | None = None, notify: bool = True, datetime_default: str | None = None,
+              minute_refresh_delay: float | None = None, **overrides) -> "Sim":
     """A started world with the named WP2 packages (default: gate, helpers, scripts, alerts, readiness), the NORMAL pack, and the placeholder phone service registered
     (as it is after the installer substitutes the owner's phone) unless notify=False."""
     import pathlib
     base = pathlib.Path(root) if root else pathlib.Path(__file__).resolve().parents[1] / "packages"
     names = names or ("ecco_recovery_gate", "ecco_alert_helpers", "ecco_alert_scripts", "ecco_alerts", "ecco_readiness")
-    sim = Sim()
+    sim = Sim(datetime_default=datetime_default, minute_refresh_delay=minute_refresh_delay)
     sim.load(*[str(base / f"{n}.yaml") for n in names])
     for eid, val in (NORMAL if pack is None else pack).items():
         sim.states.setdefault(eid, (val, {}))

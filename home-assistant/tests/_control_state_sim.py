@@ -184,7 +184,7 @@ RUNNING_SENTENCES = {
 }
 NEXT_SENTENCES = {
     "UNKNOWN": "Wait for the unreadable inputs to return; nothing can be shown as ready until then.",
-    "FAULT": "Needs you: read the dongle status text and recover with its End and recovery controls; do not start anything.",
+    "FAULT": "Needs you: first look at the inverter display and open the Recovery panel; STOP GRID CHARGING stops a grid charge that is running; do not start anything.",
     "ENDING": "Wait for the restore to finish; do not start anything.",
     "RUNNING": "Let it run, or press End and Restore to stop it.",
     "REFUSED": "Check the status and the recovery controls of the dongle: End and Restore stops a healthy lease; do not press Start again.",

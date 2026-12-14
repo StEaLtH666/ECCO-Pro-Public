@@ -664,7 +664,7 @@ template:
           {%- if needs_owner -%}The stop of the grid charge source could not be written, verified or read{{ ', and the house import is above the ceiling' if import_high else '' }}. Check the Grid ticks of the TOU slots on the inverter display; do not press END.
           {%- elif not active and not enabled -%}Idle (Gentle automation is off).
           {%- elif active and stop == 'SUSPENDED' and holding -%}Charging is paused and stays paused until the lease ends.
-          {%- elif active and stop == 'SUSPENDED' -%}Charging is paused because the house import limit cannot be held; it will resume when it is safe.
+          {%- elif active and stop == 'SUSPENDED' -%}Charging is stopped because the house import limit cannot be held; it stays stopped for the rest of this lease and passes to recovery when the lease ends.
           {%- elif active and stop == 'AT_MINIMUM_NOT_SUSPENDED' and import_high -%}The house import is above the ceiling at the lowest current{{ (' (' ~ (v | int) ~ ' A)') if v >= 5 else '' }} and the charge could not be paused. Reduce the house load or untick Grid on the inverter display; do not press END.
           {%- elif active and stop == 'AT_MINIMUM_NOT_SUSPENDED' -%}The charge could not be paused at the lowest current{{ (' (' ~ (v | int) ~ ' A)') if v >= 5 else '' }}; the dongle does not report the house import above the ceiling. If the import is high, reduce the house load; do not press END.
           {%- elif active and stop == 'RESUMING' -%}Resuming charging after a pause{{ (' at ' ~ (v | int) ~ ' A') if v >= 5 else '' }}.
@@ -1462,14 +1462,16 @@ script:
     description: >-
       Sends the first plan, waits for the dongle's acknowledgement of it (its request acknowledgement line, or the plan age as the fallback), arms and presses the dongle's
       own START button, then checks the lease turned active, and fires the bus event ecco_lease_request (metadata only). Refuses (and presses nothing) when the recovery
-      latch is on or unreadable, the Gentle readiness does not allow this source (ATTENDED_READY, or UNATTENDED_READY for a scheduled start), the dongle is unavailable or
+      latch is on or unreadable, the Gentle readiness does not allow this source (ATTENDED_READY, or UNATTENDED_READY for a scheduled start, or ATTENDED_READY for a scheduled start while the commissioning session switch is on), the dongle is unavailable or
       stale, another lease or transaction is owed, a Hold battery, a Prepare for power cut or a Skip tonight is active (reason SKIP_TONIGHT for Skip tonight: it holds back
       tonight's start only and does not stop a lease that is already running), register 230 is not at the normal value declared in its helper, or
       the plan inputs are invalid. It reads the override records again from the live states immediately before the START press and, if an override began or
       the records became unreadable meanwhile, turns the arm off and does not press START. Never presses END.
     mode: single
     # The optional field `source` is HA metadata only (contract 10.1): MANUAL (the default), NIGHTLY_SCHEDULE, RUNNER or ASSISTED_ACCEPT. A scheduled start needs
-    # UNATTENDED_READY and a live TOU window; any other source needs ATTENDED_READY or UNATTENDED_READY. The dongle never reads it.
+    # UNATTENDED_READY and a live TOU window, OR ATTENDED_READY while the owner's commissioning session switch is on (HA-06, review RC d61ffb4: the nightly scheduler already
+    # accepted that case and could not run the first attended night T6 through this refusal; each suite passed against a stub of the other); any other source needs
+    # ATTENDED_READY or UNATTENDED_READY. The dongle never reads it.
     fields:
       source:
         name: Source
@@ -1490,7 +1492,7 @@ script:
           src: "{{ (source | default('MANUAL') | string | upper) }}"
           ready: "{{ states('sensor.ecco_readiness_gentle') }}"
           blockers: >-
-            {{ state_attr('sensor.ecco_readiness_gentle', 'unattended_blockers' if (source | default('MANUAL') | string | upper) == 'NIGHTLY_SCHEDULE' else 'attended_blockers') | default('READINESS_UNREADABLE', true) }}
+            {{ state_attr('sensor.ecco_readiness_gentle', 'unattended_blockers' if ((source | default('MANUAL') | string | upper) == 'NIGHTLY_SCHEDULE' and not is_state('input_boolean.ecco_commissioning_session', 'on')) else 'attended_blockers') | default('READINESS_UNREADABLE', true) }}
           plan_hold: "{{ states('sensor.ecco_plan_export_hold') }}"
           held_by: "{{ state_attr('sensor.ecco_plan_export_hold', 'held_by') | string | lower }}"
           # tested as a positive range INSIDE the template: a variable holding nan or inf would be text and break every comparison
@@ -1516,7 +1518,7 @@ script:
             {%- endfor -%}
             {%- if src not in ['MANUAL', 'NIGHTLY_SCHEDULE', 'RUNNER', 'ASSISTED_ACCEPT'] -%}SOURCE_UNKNOWN|The start source is not one of MANUAL, NIGHTLY_SCHEDULE, RUNNER or ASSISTED_ACCEPT, so nothing was started.
             {%- elif not is_state('binary_sensor.ecco_recovery_latch', 'off') -%}RECOVERY_LATCH|The recovery latch is on or cannot be read, so nothing was started. The Recovery panel shows why.
-            {%- elif not ((ready == 'UNATTENDED_READY') or (ready == 'ATTENDED_READY' and src != 'NIGHTLY_SCHEDULE')) -%}NOT_READY|Gentle is not ready for this start (blocked by {{ blockers }}), so nothing was started.
+            {%- elif not ((ready == 'UNATTENDED_READY') or (ready == 'ATTENDED_READY' and (src != 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_commissioning_session', 'on')))) -%}NOT_READY|Gentle is not ready for this start (blocked by {{ blockers }}), so nothing was started.
             {%- elif src == 'NIGHTLY_SCHEDULE' and f[0] == 'OK' and (f | length) == 9 and f[1] != 'tou' -%}OUTSIDE_WINDOW|No grid-charge window of the live TOU table contains now, so the scheduled start was not made.
             {%- elif not is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'on') or not is_state('binary_sensor.ecco_clock_dongle_configuration_online', 'on') or states('sensor.ecco_clock_dongle_gentle_charge_status') in ['unknown', 'unavailable', ''] -%}DONGLE_UNAVAILABLE|The dongle or its telemetry is unavailable (or the Gentle firmware is not running), so nothing was started.
             {%- elif not (hb_age >= 0 and hb_age <= 60) -%}DONGLE_STALE|The dongle's supervision heartbeat is not current, so nothing was started.

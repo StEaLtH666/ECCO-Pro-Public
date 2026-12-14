@@ -113,8 +113,9 @@ AUTOS = {a["id"]: a for a in PKG["automation"]}
 check("two automations: the R9 capture of the Home Assistant start and the nightly start request (HA-112)",
       set(AUTOS) == {"ecco_nightly_ha_start_capture", "ecco_gentle_nightly_start"})
 SERVICES = sorted({n["action"] for n in walk(PKG) if isinstance(n, dict) and "action" in n})
-ALLOWED = ["input_datetime.set_datetime", "input_text.set_value", "persistent_notification.create", "persistent_notification.dismiss", "script.ecco_gentle_charge_start_guarded"]
-check("the only services the package calls are the helper writes, the persistent notification and the ONE guarded start script", SERVICES == ALLOWED, str(SERVICES))
+# changed deliberately (HA-19, review RC d61ffb4): the package also asks the alert script for ONE quiet INFO notice (key ALR_GENTLE_NIGHT) for every outcome that is not a normal start
+ALLOWED = ["input_datetime.set_datetime", "input_text.set_value", "persistent_notification.create", "persistent_notification.dismiss", "script.ecco_alert_raise", "script.ecco_gentle_charge_start_guarded"]
+check("the only services the package calls are the helper writes, the persistent notification, the INFO alert script and the ONE guarded start script", SERVICES == ALLOWED, str(SERVICES))
 WRITE_TOKENS = ["number.set_value", "button.press", "switch.turn_", "select.select_option", "esphome.", "climate.", "modbus", "mqtt.", "ecco_clock_dongle_set_",
                 "end_gentle", "restore_now", "force_restore", "accept_current", "f4_", "stop_grid"]
 low = re.sub(r"(?m)^\s*#.*$", "", PKG_TEXT).lower()
@@ -525,6 +526,93 @@ def _n5(pk):
             return f"session {v!r}: {calls(r)} calls"
 
 
+def alerts(r) -> list[str]:
+    return [x for x in r.state("input_text.stub_alerts").split("#") if x]
+
+
+@scenario("nightly", "HA-07: a readiness that is not ready at the due minute (the chain of template sensors renders late) but reads ready 2 minutes later still starts that night, once, after the wait")
+def _n5a(pk):
+    r = rig("2026-12-14 20:00:00", pk)
+    r.w.set("sensor.ecco_readiness_gentle", "NOT_READY")
+    r.run_to("2026-12-15 00:32:00")
+    if calls(r) != 0 or r.state("input_text.ecco_nightly_last_attempt") == str(int(r.at("2026-12-15 00:30:00"))):
+        return f"decided before the wait ended: {calls(r)} calls, attempt {r.state('input_text.ecco_nightly_last_attempt')!r}"
+    r.w.set("sensor.ecco_readiness_gentle", "UNATTENDED_READY")
+    r.run_to("2026-12-15 01:30:00")
+    if calls(r) != 1 or not result(r).startswith("STARTED") or not (120 <= r.start_calls[0] - r.at("2026-12-15 00:30:00") <= 135):
+        return f"{calls(r)} calls, {result(r)!r}, at {r.local(r.start_calls[0]) if r.start_calls else None}"
+
+
+@scenario("nightly", "HA-07: a readiness that never comes: the verdict is read after the 5 minute wait (not before) and says NOT_READY with the blockers, with one INFO alert")
+def _n5b(pk):
+    r = rig("2026-12-14 20:00:00", pk)
+    r.w.set("sensor.ecco_readiness_gentle", "NOT_READY")
+    r.w.set("sensor.ecco_readiness_gentle_blockers", "PLAN_INVALID")
+    r.run_to("2026-12-15 00:34:30")
+    if result(r).startswith("SKIPPED"):
+        return f"verdict before the wait ended: {result(r)!r}"
+    r.run_to("2026-12-15 00:36:00")
+    if calls(r) != 0 or not result(r).startswith("SKIPPED NOT_READY - ") or "PLAN_INVALID" not in result(r):
+        return f"{calls(r)} calls, {result(r)!r}"
+    a = alerts(r)
+    if len(a) != 1 or not a[0].startswith("ALR_GENTLE_NIGHT|INFO|REPEAT|") or "NOT_READY" not in a[0]:
+        return f"alerts {a}"
+
+
+@scenario("nightly", "HA-19: a night that is skipped for a reason that is not the owner's own choice tells the owner on the phone (INFO); Skip tonight, a Hold battery, a Prepare for power cut and a switched-off automation do not")
+def _n5c(pk):
+    for name, mut, want in (("recovery latch", lambda r: r.w.set("binary_sensor.ecco_recovery_latch", "on"), True), ("time not trusted", lambda r: r.w.set("binary_sensor.ecco_time_trusted_for_ha_schedules", "off"), True),
+                            ("a lease already open", lambda r: r.w.set(f"binary_sensor.{DEV}_gentle_charge_active", "on"), True), ("target 0", lambda r: r.w.set(f"sensor.{DEV}_ecco_timezone1_soc", "0"), True),
+                            ("skip tonight", lambda r: r.w.set("sensor.ecco_plan_export_hold", "held", {"held_by": "skip_tonight"}), False),
+                            ("hold battery", lambda r: r.w.set("sensor.ecco_plan_export_hold", "held", {"held_by": "hold_battery"}), False),
+                            ("automation off", lambda r: r.w.set("input_boolean.ecco_gentle_automation_enabled", "off"), False)):
+        r = rig("2026-12-14 20:00:00", pk)
+        mut(r)
+        r.run_to("2026-12-15 01:00:00")
+        a = alerts(r)
+        if want and not (len(a) == 1 and a[0].startswith("ALR_GENTLE_NIGHT|INFO|REPEAT|Tonight's Gentle charge was not requested (reason ")):
+            return f"{name}: alerts {a}"
+        if not want and a:
+            return f"{name}: an alert for the owner's own choice: {a}"
+    # with the REAL readiness an override reads NOT_READY (token OVERRIDE_ACTIVE) before the override's own verdict: still the owner's own choice, no alert
+    r = rig("2026-12-14 20:00:00", pk)
+    r.w.set("sensor.ecco_plan_export_hold", "held", {"held_by": "skip_tonight"})
+    r.w.set("sensor.ecco_readiness_gentle", "NOT_READY")
+    r.w.set("sensor.ecco_readiness_gentle_blockers", "OVERRIDE_ACTIVE")
+    r.run_to("2026-12-15 01:00:00")
+    if alerts(r) or not result(r).startswith("SKIPPED NOT_READY"):
+        return f"skip tonight seen through the real readiness: {result(r)!r} alerts {alerts(r)}"
+
+
+@scenario("nightly", "HA-06 and HA-19: an ATTENDED night (ATTENDED_READY with the session on) starts through the scheduler and tells the owner so once; an UNATTENDED night tells nothing")
+def _n5d(pk):
+    r = rig("2026-12-14 20:00:00", pk)
+    r.w.set("sensor.ecco_readiness_gentle", "ATTENDED_READY")
+    r.w.set("input_boolean.ecco_commissioning_session", "on")
+    r.run_to("2026-12-15 01:00:00")
+    a = alerts(r)
+    if calls(r) != 1 or sources(r) != "NIGHTLY_SCHEDULE," or len(a) != 1 or "ATTENDED night" not in a[0] or "Switch the session off" not in a[0]:
+        return f"{calls(r)} calls {sources(r)!r} alerts {a}"
+    r = rig("2026-12-14 20:00:00", pk)
+    r.run_to("2026-12-15 01:00:00")
+    if calls(r) != 1 or alerts(r):
+        return f"unattended: {calls(r)} calls, alerts {alerts(r)}"
+
+
+@scenario("nightly", "HA-19: the retry classes tell the owner too: GAVE UP, BLOCKED and FIX INPUT each raise one INFO alert; a skip by design (Skip tonight at the dongle) raises none")
+def _n5e(pk):
+    for code, head in (("R_BUS_BUSY", "did not start"), ("R_START_RECOVERY_REQUIRED", "is blocked"), ("R_PLAN_BAD_TARGET", "plan was refused")):
+        r = _refuse_world(pk, code)
+        r.run_to("2026-12-15 02:00:00")
+        a = alerts(r)
+        if len(a) != 1 or head not in a[0] or not a[0].startswith("ALR_GENTLE_NIGHT|INFO|REPEAT|"):
+            return f"{code}: alerts {a}"
+    r = _refuse_world(pk, "R_START_SKIP_TONIGHT")
+    r.run_to("2026-12-15 02:00:00")
+    if alerts(r):
+        return f"skip by design: alerts {alerts(r)}"
+
+
 @scenario("nightly", "the readiness check is made at the due time: a latch that comes on at 00:20 stops the 00:30 request, one that goes off at 00:31 does not rescue it (one attempt per window)")
 def _n6(pk):
     r = rig("2026-12-14 20:00:00", pk)
@@ -921,6 +1009,11 @@ MUTANTS = [
     ("nightly: the capture does not wait for trusted time", "timeout: \"00:10:00\"\n        continue_on_timeout: true", "timeout: \"00:00:01\"\n        continue_on_timeout: false", 0),
     ("nightly: the capture records a fixed time", "timestamp: \"{{ as_timestamp(now()) | int }}\"", "timestamp: 1000000001", 0),
     ("defaults: the annotation default of slot 1 changed", "{%- set defaults = [100, 5, 5, 5, 5, 5] -%}", "{%- set defaults = [100, 0, 5, 5, 5, 5] -%}", 0),
+    # review RC d61ffb4 (HA-06, HA-07, HA-19)
+    ("nightly: the wait for readiness is one second (the verdict reads the previous minute's chain)", "timeout: \"00:05:00\"\n        continue_on_timeout: true", "timeout: \"00:00:01\"\n        continue_on_timeout: true", 0),
+    ("nightly: an owner's own choice is also alerted", "value_template: \"{{ not is_state('input_boolean.ecco_gentle_automation_enabled', 'off') and not is_state('sensor.ecco_plan_export_hold', 'held') }}\"", "value_template: \"{{ true }}\"", 0),
+    ("nightly: an attended night is not told", "{{ ready_at_start == 'ATTENDED_READY' }}", "{{ false }}", 0),
+    ("nightly: a skipped night is not told (the alert key is another)", "key: ALR_GENTLE_NIGHT\n                      level: INFO\n                      event: REPEAT\n                      source: automation.ecco_gentle_nightly_start\n                      text: \"Tonight's Gentle charge was not requested", "key: ALR_OTHER_NIGHT\n                      level: INFO\n                      event: REPEAT\n                      source: automation.ecco_gentle_nightly_start\n                      text: \"Tonight's Gentle charge was not requested", 0),
 ]
 killed = 0
 survivors = []

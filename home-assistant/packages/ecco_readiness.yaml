@@ -14,10 +14,18 @@
 # unexplained-change counter (with the time stamp of its last rise, ecco_recovery_gate.yaml). Every unreadable input reads as "not established".
 #   0  not established                                                                                                      sufficient for nothing
 #   1  SmartDeye connected, every listed writer disabled (HA-050 on) AND the unexplained-change counter has not risen for 7 days   attended tests only
+#      (a counter that never rose since the install counts as quiet, contract 7.3 "or never set": that is read from the marker
+#       input_boolean.ecco_unexplained_change_recorded, NEVER from the date-and-time helper, which reads a default until it is written, HA-02)
 #   2  1 AND the owner states SmartDeye is physically disconnected (HA-053, a fact only the owner can attest) AND HA-051 on          unattended operation
 #   3  2 AND no legacy integration or device is present (HA-052 on)                                                                unattended operation
 # "ON means no legacy writer is a known risk at this stage, never proved absent." Runtime enforcement stays in the dongle (ownership reads, foreign-write
 # detection, recovery). Any unexplained change stamps the helper and drops the stage to 0 at once (and raises ALR_UNEXPLAINED_CHANGE).
+#
+# THE OWNER'S OWN EDIT AT THE INVERTER DISPLAY IS AN UNEXPLAINED CHANGE (HA-09, review RC d61ffb4). The firmware counts every configuration change that has no ECCO
+# transaction before it, and it cannot tell who made it: a slot set at the display, the untick an alert asks for and the physical stop all count. Each one stamps the
+# helper, and the legacy stage then reads 0 for 7 days, so ATTENDED_READY and UNATTENDED_READY are lost for a week. That is the approved stage-1 rule and it stays. What
+# the owner must know is said where he looks: the attribute `explain` of sensor.ecco_readiness_legacy_stage and of sensor.ecco_readiness_gentle_blockers names the
+# cause (the time of the change) and the way out (the time the 7 days end), and says to SET COMMISSIONING SLOTS WITH THE ECCO TOU EDITOR, not at the inverter display.
 #
 # GENTLE READINESS (sensor.ecco_readiness_gentle: NOT_READY / ATTENDED_READY / UNATTENDED_READY; sensor.ecco_readiness_gentle_blockers). The sixteen
 # standing tokens, in this fixed order, each failing as the contract's table says (an unreadable input FAILS its token):
@@ -32,6 +40,15 @@
 # ,MORE (never in practice: that needs nearly every token failing at once). READINESS_UNREADABLE stands for an evaluation that cannot be read.
 # The firmware identity token compares the dongle's contract text (ecco-r1/<major>.<minor>) with the version this package was written for:
 # the MAJOR must be equal and the MINOR at least as high (a higher minor only adds entities).
+#
+# NO_HEADROOM (token 12) counts the running native charge (HA-05, review RC d61ffb4). The firmware's i_safe (FW-053) is computed from zero: est + AC(i) + 500 W within
+# the ceiling, est being the raw grid import, which already contains the native slot-1 charge (about 8985 W) once it runs, so the published value falls to 0-25 A and the
+# 120 A floor could never be met while the slot charges. A Gentle start writes nothing and the plan only LOWERS register 230 from its normal value, so the charge that
+# already runs is not new import. sensor.ecco_readiness_start_headroom therefore evaluates the same arithmetic as the gate (registry/safe_release_model.py safe_current_a:
+# the largest multiple of 5 A i, at most 185, with est + AC(i) - AC(live) + 500 W within min(11000, the owner's ceiling)), with live = the register 230 current while a
+# Grid slot contains now, the battery measures a charge above 300 W and PV is below 100 W, bounded by the measured charge power divided by 0.95 (the charger draws about
+# 1.1 times the battery power, MEASURED 8985 W AC for about 8200 W DC at 185 A, so the bound under-counts the live charge by a little and never over-counts it). The constants are those of firmware/include/ecco_r1_contract.h (53.5 W per A, plateau 8985 W, margin 500 W); a suite pins them. The frozen gate
+# constants are NOT touched and the firmware enforces the real gate at every raise.
 #
 # The firmware's own START preconditions and its 60 s START arm stay; the guarded start (ecco_gentle_charge.yaml) is the first layer, not the only one.
 #
@@ -61,13 +78,61 @@ template:
           {%- set owner_says = is_state('input_boolean.ecco_legacy_smartdeye_disconnected', 'on') -%}
           {%- set cnt = states('sensor.ecco_clock_dongle_ecco_counter_unexplained_changes') | float(-1) -%}
           {%- set last = states('input_datetime.ecco_unexplained_change_last') -%}
-          {#- never set (unknown) counts as quiet; unavailable and a stamp in the future (a clock error) do not -#}
+          {%- set rec = states('input_boolean.ecco_unexplained_change_recorded') -%}
+          {#- HA-02: never recorded (the marker reads off) counts as quiet, whatever the date-and-time helper reads; a marker that cannot be read, an unreadable stamp
+              and a stamp in the future (a clock error) do not -#}
           {%- set age = as_timestamp(now()) - as_timestamp(last, 0) -%}
-          {%- set quiet = cnt >= 0 and last != 'unavailable' and age >= 604800 -%}
+          {%- set quiet = cnt >= 0 and (rec == 'off' or (rec == 'on' and last not in ['unknown', 'unavailable', ''] and age >= 604800)) -%}
           {%- set s1 = disabled and quiet -%}
           {%- set s2 = s1 and owner_says and silent -%}
           {%- set s3 = s2 and absent -%}
           {{ 3 if s3 else (2 if s2 else (1 if s1 else 0)) }}
+        attributes:
+          # HA-09: the cause of a low stage and the way out, in plain words
+          explain: >-
+            {%- set disabled = is_state('binary_sensor.ecco_legacy_writers_disabled', 'on') -%}
+            {%- set cnt = states('sensor.ecco_clock_dongle_ecco_counter_unexplained_changes') | float(-1) -%}
+            {%- set last = states('input_datetime.ecco_unexplained_change_last') -%}
+            {%- set rec = states('input_boolean.ecco_unexplained_change_recorded') -%}
+            {%- set age = as_timestamp(now()) - as_timestamp(last, 0) -%}
+            {%- set back = (as_timestamp(last, 0) + 604800) | timestamp_custom('%Y-%m-%d %H:%M', true, '?') -%}
+            {%- if cnt < 0 -%}The unexplained-change counter of the dongle cannot be read, so the legacy stage is 0.
+            {%- elif rec not in ['on', 'off'] or (rec == 'on' and last in ['unknown', 'unavailable', '']) -%}The time of the last unexplained change cannot be read, so the legacy stage is 0.
+            {%- elif rec == 'on' and age < 604800 -%}The inverter configuration changed outside ECCO at {{ last[:16] }} (the inverter display, SmartDeye or another writer; your own edit at the display counts too). Gentle starts resume 7 days after the last such change, at {{ back }}. Set commissioning slots with the ECCO TOU editor, not at the inverter display.
+            {%- elif not disabled -%}A legacy writer is not retired, or the legacy inventory record is missing, incomplete or older than 30 days (see the legacy inventory status), so the legacy stage is 0.
+            {%- else -%}No unexplained change in the last 7 days{{ ' (none ever recorded)' if rec == 'off' else '' }}; the legacy stage is held back only by the stage 2 and 3 conditions.
+            {%- endif -%}
+
+      # HA-05: the largest current the gate would allow for the START, counting the charge that already runs (see the header). Unavailable when the import estimate cannot
+      # be read as a number. The ceiling is min(11000, the owner's import ceiling); the live charge is zero unless a Grid slot contains now, the battery measures a
+      # charge above 300 W and PV is below 100 W, and never more than the measured charge power divided by 0.95.
+      - name: ECCO Readiness Start Headroom
+        unique_id: ecco_readiness_start_headroom
+        icon: mdi:flash-triangle-outline
+        unit_of_measurement: "A"
+        availability: "{{ is_number(states('sensor.ecco_clock_dongle_ecco_gate_import_estimate_w')) and is_number(states('input_number.ecco_gentle_import_ceiling')) }}"
+        state: >-
+          {%- macro ac(a) -%}{{ [(((a | int(0)) * 53500 + 999) // 1000), 8985] | min }}{%- endmacro -%}
+          {%- set est = states('sensor.ecco_clock_dongle_ecco_gate_import_estimate_w') | float(0) | round(0) | int -%}
+          {%- set ceiling = [11000, states('input_number.ecco_gentle_import_ceiling') | float(11000) | int] | min -%}
+          {%- set core = states('sensor.ecco_nightly_window_core').split(';') -%}
+          {%- set in_slot = core[0] == 'OK' and (core | length) == 7 and core[5] == '1' -%}
+          {%- set bp = states('sensor.ecco_clock_dongle_ecco_battery_output_power') | float(0) -%}
+          {%- set pv = states('sensor.ecco_pv_power') | float(9999) -%}
+          {%- set r230 = states('sensor.ecco_clock_dongle_ecco_grid_charge_current') | float(0) | int -%}
+          {%- set charging = in_slot and bp < -300 and pv < 100 and r230 >= 5 and r230 <= 185 -%}
+          {%- set live_ac = ([ac(r230) | int, (((0 - bp) / 0.95) | round(0) | int)] | min) if charging else 0 -%}
+          {%- set ns = namespace(v=0) -%}
+          {%- for i in range(185, 0, -5) -%}
+            {%- if ns.v == 0 and (est + (ac(i) | int) - live_ac + 500) <= ceiling -%}{%- set ns.v = i -%}{%- endif -%}
+          {%- endfor -%}
+          {{ ns.v }}
+        attributes:
+          import_estimate_w: "{{ states('sensor.ecco_clock_dongle_ecco_gate_import_estimate_w') }}"
+          basis: >-
+            {%- set core = states('sensor.ecco_nightly_window_core').split(';') -%}
+            {%- set in_slot = core[0] == 'OK' and (core | length) == 7 and core[5] == '1' -%}
+            {{ 'LIVE_CHARGE_COUNTED' if (in_slot and (states('sensor.ecco_clock_dongle_ecco_battery_output_power') | float(0)) < -300 and (states('sensor.ecco_pv_power') | float(9999)) < 100) else 'NO_LIVE_CHARGE' }}
 
       # The raw readiness facts: one attribute mapping, true = the token FAILS. Nothing else should read it.
       - name: ECCO Readiness Gentle Core
@@ -86,7 +151,7 @@ template:
             {%- set r1_ok = maj == want_major and mnr >= want_minor -%}
             {%- set plan = states('sensor.ecco_gentle_plan_inputs') -%}
             {%- set plan_ok = plan.startswith('OK;') and (plan.split(';') | length) == 9 and (states('sensor.ecco_gentle_effective_target_soc') | float(-1)) >= 0 -%}
-            {%- set safe = states('sensor.ecco_clock_dongle_ecco_gate_safe_current_a') | float(-1) -%}
+            {%- set safe = states('sensor.ecco_readiness_start_headroom') | float(-1) -%}
             {%- set floor = states('input_number.ecco_gentle_floor') | float(-1) -%}
             {%- set sup = states('sensor.ecco_clock_dongle_ecco_supervision_supervised_s') | float(-1) -%}
             {{ {
@@ -157,6 +222,11 @@ template:
       - name: ECCO Readiness Gentle Blockers
         unique_id: ecco_readiness_gentle_blockers
         icon: mdi:format-list-bulleted
+        attributes:
+          # HA-09: when the list says LEGACY_NOT_RETIRED, the cause and the way out in plain words (the time of the last unexplained change, when the 7 days end)
+          explain: >-
+            {%- set b = states('sensor.ecco_readiness_gentle_blockers') -%}
+            {{ state_attr('sensor.ecco_readiness_legacy_stage', 'explain') if 'LEGACY_NOT_RETIRED' in b else '' }}
         state: >-
           {%- set mode_attended = is_state('input_boolean.ecco_commissioning_session', 'on') or not is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') -%}
           {%- set raw = state_attr('sensor.ecco_readiness_gentle', 'attended_blockers' if mode_attended else 'unattended_blockers') -%}

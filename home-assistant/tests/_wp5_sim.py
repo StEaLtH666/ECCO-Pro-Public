@@ -125,8 +125,18 @@ def runnable(package: dict) -> dict:
 
 STUB_START_SCRIPT = {
     "input_text": {"ecco_gentle_last_result": {"name": "stub last result", "max": 255},
-                   "stub_start_sources": {"name": "stub sources", "max": 255}},
+                   "stub_start_sources": {"name": "stub sources", "max": 255},
+                   "stub_alerts": {"name": "stub alerts", "max": 255}},
     "script": {
+        # the alert raise script of the alert package (HA-19: the nightly scheduler tells the owner every outcome that is not a normal start): the stub only records key, level, event and text
+        "ecco_alert_raise": {
+            "alias": "stub of the alert raise script (the test reads what the nightly scheduler asked for)",
+            "mode": "single",
+            "sequence": [
+                {"action": "input_text.set_value", "target": {"entity_id": "input_text.stub_alerts"},
+                 "data": {"value": "{{ (states('input_text.stub_alerts') ~ (key | default('')) ~ '|' ~ (level | default('')) ~ '|' ~ (event | default('')) ~ '|' ~ (text | default('')) ~ '#')[-250:] }}"}},
+            ],
+        },
         "ecco_gentle_charge_start_guarded": {
             "alias": "stub of the guarded Gentle start (the test decides what the dongle does)",
             "mode": "single",

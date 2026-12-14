@@ -23,6 +23,11 @@
 # and dismisses the persistent notification, and changes no latch. Every call fires ONE ecco_alert event (schema ecco_alert/1).
 # Latch families: SUPERVISOR_LOST and BRIDGE_LOST -> deadman; SUPERVISOR_ALARM -> supervisor; every RECOVERY_*, BASELINE_TICK_OVERDUE and
 # LEASE_OVERDUE -> recovery; everything else -> hazard.
+# A DRILL IS ONLY WHAT THE CALL SAYS IT IS (HA-01, review RC d61ffb4): the alert is a drill when the event is DRILL or the key is ALR_DRILL, never because a
+# helper happens to be on. A real CRITICAL is therefore never labelled [DRILL] and never stops after 3 repeats, whatever state the drill helper was left in
+# (drill mode is only a label of the drill alert; it is cleared by the drill alert's acknowledgement, 15 minutes after it was set, at every start and by the reset).
+# ONE LOOP, THE HIGHEST LEVEL (HA-11): while the loop is repeating (not yet acknowledged) a higher level alert whose key is still listed, a milder ALARM or CRITICAL of another
+# key does not replace the loop's text: it gets one high-priority push, its persistent notice and its latch, and the loop keeps repeating the higher instruction.
 #
 # Latency target 30 s from a dongle event to the phone (A3 estimates 10-12 s while Home Assistant is up): the drill measures M1 (detection) and
 # M2 (raised to acknowledged); the drill passes only inside DRILL_M1_MAX_S 30 and DRILL_M2_MAX_S 20 (PROVISIONAL, the owner has not answered)
@@ -49,21 +54,34 @@ script:
         description: "RAISE (default), REPEAT, CLEAR or DRILL."
       producer:
         description: "SUPERVISOR, WATCHDOG, BRIDGE, HA_DEADMAN, PC_OBSERVER, DRILL or HA_ECCO (default)."
+      quiet:
+        description: "true re-lists the key and re-posts its persistent notice only (no push, no loop): used by the start-up resync for an alert the owner had already acknowledged (HA-12)."
     sequence:
       - variables:
           k: "{{ key | default('') | string | upper }}"
           lv: "{{ level | default('') | string | upper }}"
           ev: "{{ event | default('RAISE') | string | upper }}"
           prod: "{{ producer | default('HA_ECCO') | string | upper }}"
+          qt: "{{ quiet | default(false) | bool(false) }}"
           src: "{{ source | default('') | string }}"
           txt: "{{ (text | default('') | string | regex_replace('[^ -~]', '?'))[:200] }}"
           short: "{{ k[4:] if k.startswith('ALR_') else k }}"
           valid: >-
             {{ k.startswith('ALR_') and (k | length) <= 40 and (k | regex_replace('[A-Z0-9_]', '') | length) == 0
                and lv in ['INFO', 'WARN', 'ALARM', 'CRITICAL'] and ev in ['RAISE', 'REPEAT', 'CLEAR', 'DRILL'] }}
-          drill: "{{ ev == 'DRILL' or is_state('input_boolean.ecco_alert_drill_mode', 'on') }}"
+          drill: "{{ ev == 'DRILL' or k == 'ALR_DRILL' }}"
           listed: "{{ (';' ~ states('input_text.ecco_alert_keys') ~ ';') }}"
           known: "{{ (';' ~ short ~ ';') in listed }}"
+          # HA-11: the loop's current alert (key and level) and whether a HIGHER level alert of another key is still being repeated
+          cur_cause: "{{ states('input_text.ecco_alert_cause') }}"
+          ranks: "{{ {'INFO': 0, 'WARN': 1, 'ALARM': 2, 'CRITICAL': 3} }}"
+          # the loop of the current alert is still repeating only while it is not acknowledged; the drill alert never protects its place (a forgotten reset leaves its key listed)
+          loop_running: >-
+            {{ not (as_timestamp(states('input_datetime.ecco_alert_acked_at'), 0) >= as_timestamp(states('input_datetime.ecco_alert_raised_at'), 0)
+                    and as_timestamp(states('input_datetime.ecco_alert_raised_at'), 0) > 0) }}
+          keeps: >-
+            {{ loop_running and cur_cause != k and cur_cause != 'ALR_DRILL' and cur_cause.startswith('ALR_') and (';' ~ cur_cause[4:] ~ ';') in listed
+               and (ranks.get(states('input_text.ecco_alert_level'), 0)) > (ranks.get(lv, 0)) }}
           nid: "ecco_alert_{{ k | lower }}"
           aid: "{{ '%012x' | format((as_timestamp(now()) * 1000) | int(0)) }}"
           fam: >-
@@ -145,6 +163,20 @@ script:
           drill: "{{ drill }}"
           run_id: null
           source: "{{ src }}"
+      # HA-12: an alert the owner had already acknowledged before Home Assistant restarted comes back as its notice and its key, without ringing again
+      - if:
+          - condition: template
+            value_template: "{{ qt and lv != 'INFO' }}"
+        then:
+          - action: script.turn_on
+            target:
+              entity_id: script.ecco_alert_channel_persistent
+            data:
+              variables:
+                key: "{{ k }}"
+                title: "ECCO ALERT {{ short }}"
+                text: "{{ txt }}"
+          - stop: "quiet re-list"
       - choose:
           - conditions:
               - condition: template
@@ -181,41 +213,68 @@ script:
                     title: "ECCO {{ short }}"
                     text: "{{ txt }}"
         default:
-          # ALARM and CRITICAL: record the latest alert for the escalation loop, set the latch of its family, start the loop.
-          - action: input_text.set_value
-            target:
-              entity_id: input_text.ecco_alert_cause
-            data:
-              value: "{{ k }}"
-          - action: input_text.set_value
-            target:
-              entity_id: input_text.ecco_alert_text
-            data:
-              value: "{{ txt }}"
-          - action: input_text.set_value
-            target:
-              entity_id: input_text.ecco_alert_level
-            data:
-              value: "{{ lv }}"
-          - action: input_text.set_value
-            target:
-              entity_id: input_text.ecco_alert_id
-            data:
-              value: "{{ aid }}"
-          - action: input_datetime.set_datetime
-            target:
-              entity_id: input_datetime.ecco_alert_raised_at
-            data:
-              timestamp: "{{ as_timestamp(now()) | int(0) }}"
-          - action: input_boolean.turn_on
-            target:
-              entity_id: "input_boolean.ecco_alert_{{ fam }}_latched"
-          - action: script.turn_on
-            target:
-              entity_id: script.ecco_alert_escalation
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ keeps }}"
+                sequence:
+                  # HA-11: a higher level alert is still being repeated: this one gets one high push, its notice and its latch, and the loop is left alone
+                  - action: script.turn_on
+                    target:
+                      entity_id: script.ecco_alert_channel_phone
+                    data:
+                      variables:
+                        level: high
+                        title: "{{ '[DRILL] ' if drill else '' }}ECCO {{ short }}"
+                        text: "{{ txt }}"
+                        tag: ecco_alert_info
+                  - action: script.turn_on
+                    target:
+                      entity_id: script.ecco_alert_channel_persistent
+                    data:
+                      variables:
+                        key: "{{ k }}"
+                        title: "ECCO ALERT {{ short }}"
+                        text: "{{ txt }}"
+                  - action: input_boolean.turn_on
+                    target:
+                      entity_id: "input_boolean.ecco_alert_{{ fam }}_latched"
+            default:
+              # ALARM and CRITICAL: record the latest alert for the escalation loop, set the latch of its family, start the loop.
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_alert_cause
+                data:
+                  value: "{{ k }}"
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_alert_text
+                data:
+                  value: "{{ txt }}"
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_alert_level
+                data:
+                  value: "{{ lv }}"
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_alert_id
+                data:
+                  value: "{{ aid }}"
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.ecco_alert_raised_at
+                data:
+                  timestamp: "{{ as_timestamp(now()) | int(0) }}"
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: "input_boolean.ecco_alert_{{ fam }}_latched"
+              - action: script.turn_on
+                target:
+                  entity_id: script.ecco_alert_escalation
 
   # The escalation loop: every 30 s (ALERT_REPEAT_S) until the owner acknowledges (or the latches are gone, or after 240 repeats = 2 h, or 3 repeats
-  # in drill mode). Each pass sends the latest ALARM or CRITICAL alert on the phone (critical push), the audible channel and the persistent notice;
+  # for the drill alert ALR_DRILL only). Each pass sends the latest ALARM or CRITICAL alert on the phone (critical push), the audible channel and the persistent notice;
   # from +60 s also the second contact; from +180 s the decision text. Restarts when a new alert is raised (its time and text replace the old ones).
   ecco_alert_escalation:
     alias: "ECCO ALERT - escalation loop (repeat every 30 s until acknowledged)"
@@ -223,7 +282,8 @@ script:
     mode: restart
     sequence:
       - variables:
-          drill: "{{ is_state('input_boolean.ecco_alert_drill_mode', 'on') }}"
+          # HA-01: a drill is the drill alert ALR_DRILL and nothing else; a real alert is never capped at 3 repeats
+          drill: "{{ states('input_text.ecco_alert_cause') == 'ALR_DRILL' }}"
       - repeat:
           sequence:
             - variables:
@@ -475,8 +535,14 @@ script:
             - ALR_UNEXPLAINED_CHANGE
             - ALR_BASELINE_TICK_OVERDUE
             - ALR_SUPERVISOR_LOST
+            - ALR_BRIDGE_LOST
             - ALR_SUPERVISOR_ALARM
             - ALR_DRILL_STALE
+            - ALR_READINESS_LOST
+            - ALR_INVENTORY_EXPIRING
+            - ALR_GENTLE_STOPPED
+            - ALR_GENTLE_NIGHT
+            - ALR_SCHEDULE_DISARMED
             - ALR_DONGLE_FLAGS
             - ALR_CHARGE_NO_LEASE
             - ALR_DRILL
@@ -485,11 +551,17 @@ script:
               data:
                 notification_id: "ecco_alert_{{ repeat.item | lower }}"
 
-  # Drill: exercises the real escalation chain (phone, audible, persistent, repeat, ACK, latch) with a test alert and measures M1 (inject to raised).
-  # Dead-man drills use the real runner stop. Mode: the drill repeats only 3 times and prefixes every title with [DRILL].
+  # Drill: exercises the real escalation chain (phone, audible, persistent, repeat, ACK, latch) with a test alert and measures the time of the call into the
+  # raise script (M1 as built: the model of the dongle event path is NOT exercised, see the note below). The drill alert is ALR_DRILL and only that alert is a
+  # drill: it repeats 3 times and its titles carry [DRILL]; a real alert raised while the helper is still on is sent as a real one (HA-01). The helper
+  # input_boolean.ecco_alert_drill_mode is a LABEL of a drill in progress: it is cleared by the acknowledgement of the drill alert (automation ecco_alert_ack),
+  # 15 minutes after it was set (the delay at the end of this script), at every Home Assistant start (the resync) and by the owner's reset.
+  # HA-21 (review RC d61ffb4): M1 here times the CALL into script.ecco_alert_raise (about 0 s), so its 30 s limit cannot fail and it is NOT the dongle-event-to-phone
+  # latency of the contract (EV/1 relay, condition sensors, group automations are not exercised). That latency is measured by the first alert of a real or a
+  # commissioning-session alert on the phone (the runner's drill record), never by this number alone.
   ecco_alert_drill_inject:
     alias: "ECCO ALERT - drill: raise a test alert through the real chain"
-    mode: single
+    mode: restart
     sequence:
       - variables:
           t0: "{{ as_timestamp(now()) }}"
@@ -509,9 +581,17 @@ script:
           entity_id: input_number.ecco_drill_m1_s
         data:
           value: "{{ [(as_timestamp(now()) - t0) | round(1), 3600] | min }}"
+      # the label never outlives the drill (HA-01)
+      - delay:
+          minutes: 15
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.ecco_alert_drill_mode
 
-  # Drill result: sets the pass time ONLY when the drill alert was acknowledged and the measured M1 and M2 are inside the limits (30 s and 20 s).
-  # The owner presses it after every other line of the drill record is yes, then presses the alert reset (the path is ready only when nothing is latched).
+  # Drill result: sets the pass time ONLY when the drill alert (the latest ALARM or CRITICAL raised) was acknowledged and the measured M1 and M2 are inside the
+  # limits (30 s and 20 s). The owner presses it after every other line of the drill record is yes, then presses the alert reset (the path is ready only when
+  # nothing is latched). The pass writes the time stamp AND turns input_boolean.ecco_alert_drill_recorded on, in that order (HA-02: a time stamp that was never
+  # written reads whatever Home Assistant's default is and must never count as a drill that passed). The stamp is never exactly 00:00:00.
   ecco_alert_drill_pass:
     alias: "ECCO ALERT - drill: record PASS when M1 and M2 are inside the limits"
     mode: single
@@ -520,7 +600,7 @@ script:
           - conditions:
               - condition: template
                 value_template: >-
-                  {{ is_state('input_boolean.ecco_alert_drill_mode', 'on')
+                  {{ states('input_text.ecco_alert_cause') == 'ALR_DRILL'
                      and as_timestamp(states('input_datetime.ecco_alert_raised_at'), 0) > 0
                      and as_timestamp(states('input_datetime.ecco_alert_acked_at'), 0) >= as_timestamp(states('input_datetime.ecco_alert_raised_at'), 0)
                      and (states('input_number.ecco_drill_m1_s') | float(9999)) <= 30
@@ -530,7 +610,10 @@ script:
                 target:
                   entity_id: input_datetime.ecco_alert_drill_passed_at
                 data:
-                  timestamp: "{{ as_timestamp(now()) | int(0) }}"
+                  timestamp: "{{ (as_timestamp(now()) | int(0)) + (1 if (now().hour == 0 and now().minute == 0 and now().second == 0) else 0) }}"
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: input_boolean.ecco_alert_drill_recorded
               - action: persistent_notification.create
                 data:
                   notification_id: ecco_alert_drill_result

@@ -972,7 +972,7 @@ def start(text: str) -> None:
     refused("readiness unavailable", "NOT_READY", lambda v: v.w.set("sensor.ecco_readiness_gentle", "unavailable"))
     refused("readiness unknown", "NOT_READY", lambda v: v.w.set("sensor.ecco_readiness_gentle", "unknown"))
     refused("readiness a state nobody defined", "NOT_READY", lambda v: v.w.set("sensor.ecco_readiness_gentle", "READY"))
-    refused("a scheduled start needs UNATTENDED_READY (attended is not enough)", "NOT_READY", lambda v: v.w.set("sensor.ecco_readiness_gentle", "ATTENDED_READY", {"attended_blockers": "NONE", "unattended_blockers": "LEGACY_NOT_RETIRED"}), src="NIGHTLY_SCHEDULE")
+    refused("a scheduled start needs UNATTENDED_READY (attended is not enough unless the owner's session switch is on, HA-06)", "NOT_READY", lambda v: v.w.set("sensor.ecco_readiness_gentle", "ATTENDED_READY", {"attended_blockers": "NONE", "unattended_blockers": "LEGACY_NOT_RETIRED"}), src="NIGHTLY_SCHEDULE")
     refused("the start source is not one of the four", "SOURCE_UNKNOWN", lambda v: None, src="VOICE")
     refused("the start source is empty", "SOURCE_UNKNOWN", lambda v: None, src="")
     refused("a scheduled start outside every grid-charge window", "OUTSIDE_WINDOW", lambda v: v.w.set("sensor.ecco_readiness_gentle", "UNATTENDED_READY", {"attended_blockers": "NONE", "unattended_blockers": "NONE"}) or (
@@ -2147,6 +2147,21 @@ def release_r1(text: str) -> None:
     v.w.set("sensor.ecco_readiness_gentle", "UNATTENDED_READY", {"attended_blockers": "NONE", "unattended_blockers": "NONE"})
     v.start(150, source="MANUAL")
     check("10 UNATTENDED_READY also lets a manual start through", v.result().startswith("STARTED"), v.result())
+    # HA-06 (review RC d61ffb4): the first attended night T6 runs through the scheduler, whose own verdict accepts ATTENDED_READY while the session switch is on; this script refused it
+    # (each suite passed against a stub of the other). A scheduled start accepts ATTENDED_READY exactly when the session switch is ON.
+    for sess, ok_ in (("on", True), ("off", False), ("unknown", False), ("unavailable", False)):
+        v = Env(text, start="2026-12-05 01:02:00")
+        v.w.set("sensor.ecco_readiness_gentle", "ATTENDED_READY", {"attended_blockers": "NONE", "unattended_blockers": "LEGACY_NOT_RETIRED"})
+        v.w.set("input_boolean.ecco_commissioning_session", sess)
+        v.start(150, source="NIGHTLY_SCHEDULE")
+        ev = [d for _t, k, d in v.events if k == "ecco_lease_request"]
+        check(f"10 HA-06 a scheduled start with ATTENDED_READY and the session {sess}: {'STARTED, source NIGHTLY_SCHEDULE' if ok_ else 'refused NOT_READY, nothing pressed'}",
+              (v.result().startswith("STARTED") and len(ev) == 1 and ev[0]["source"] == "NIGHTLY_SCHEDULE") if ok_ else (v.result().startswith("REFUSED NOT_READY") and not v.acted()), f"{v.result()} {ev}")
+    v = Env(text, start="2026-12-05 01:02:00")
+    v.w.set("sensor.ecco_readiness_gentle", "NOT_READY", {"attended_blockers": "LIVE_NOT_MATCH", "unattended_blockers": "UNATTENDED_NOT_ALLOWED"})
+    v.w.set("input_boolean.ecco_commissioning_session", "on")
+    v.start(120, source="NIGHTLY_SCHEDULE")
+    check("10 HA-06 a refused scheduled start with the session ON names the ATTENDED blockers (the owner is present)", "LIVE_NOT_MATCH" in v.w.notifications.get("ecco_gentle_start_refused", {}).get("message", ""), str(v.w.notifications))
     v = Env(text, start="2026-12-05 01:02:00")
     v.w.set("sensor.ecco_readiness_gentle", "NOT_READY", {"attended_blockers": "NONE", "unattended_blockers": "UNATTENDED_NOT_ALLOWED,ALERT_DRILL_STALE"})
     v.start(120, source="NIGHTLY_SCHEDULE")
@@ -2401,10 +2416,12 @@ MUTANTS = [
     ("M15 grid slot not required", "and tc[i] == 'Grid' -%}", "-%}", "first"),
     ("M16 start does not check the recovery latch", "{%- elif not is_state('binary_sensor.ecco_recovery_latch', 'off') -%}RECOVERY_LATCH", "{%- elif false -%}RECOVERY_LATCH"),
     ("M16b start accepts a start source nobody defined", "{%- if src not in ['MANUAL', 'NIGHTLY_SCHEDULE', 'RUNNER', 'ASSISTED_ACCEPT'] -%}SOURCE_UNKNOWN", "{%- if false -%}SOURCE_UNKNOWN"),
-    ("M17 start ignores the readiness", "{%- elif not ((ready == 'UNATTENDED_READY') or (ready == 'ATTENDED_READY' and src != 'NIGHTLY_SCHEDULE')) -%}NOT_READY", "{%- elif false -%}NOT_READY"),
-    ("M17b a scheduled start accepts ATTENDED_READY", "(ready == 'ATTENDED_READY' and src != 'NIGHTLY_SCHEDULE')", "(ready == 'ATTENDED_READY' and true)"),
+    ("M17 start ignores the readiness", "{%- elif not ((ready == 'UNATTENDED_READY') or (ready == 'ATTENDED_READY' and (src != 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_commissioning_session', 'on')))) -%}NOT_READY", "{%- elif false -%}NOT_READY"),
+    # HA-06: a scheduled start accepts ATTENDED_READY only while the owner's commissioning session switch is on
+    ("M17b a scheduled start accepts ATTENDED_READY with the session off", "(src != 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_commissioning_session', 'on'))", "true"),
+    ("M17f a scheduled start never accepts ATTENDED_READY (the pre-review rule: the attended night through the scheduler cannot start)", "(src != 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_commissioning_session', 'on'))", "(src != 'NIGHTLY_SCHEDULE')"),
     ("M17c a scheduled start outside every window goes ahead", "{%- elif src == 'NIGHTLY_SCHEDULE' and f[0] == 'OK' and (f | length) == 9 and f[1] != 'tou' -%}OUTSIDE_WINDOW", "{%- elif false -%}OUTSIDE_WINDOW"),
-    ("M17d a refused scheduled start names the attended blockers", "'unattended_blockers' if (source | default('MANUAL') | string | upper) == 'NIGHTLY_SCHEDULE' else 'attended_blockers'", "'attended_blockers' if (source | default('MANUAL') | string | upper) == 'NIGHTLY_SCHEDULE' else 'unattended_blockers'"),
+    ("M17d a refused scheduled start names the attended blockers", "'unattended_blockers' if ((source | default('MANUAL') | string | upper) == 'NIGHTLY_SCHEDULE' and not is_state('input_boolean.ecco_commissioning_session', 'on')) else 'attended_blockers'", "'attended_blockers' if ((source | default('MANUAL') | string | upper) == 'NIGHTLY_SCHEDULE' and not is_state('input_boolean.ecco_commissioning_session', 'on')) else 'unattended_blockers'"),
     ("M17e the source is not upper-cased", "src: \"{{ (source | default('MANUAL') | string | upper) }}\"", "src: \"{{ (source | default('MANUAL') | string) }}\""),
     ("M18 heartbeat range open", "{%- elif not (hb_age >= 0 and hb_age <= 60) -%}", "{%- elif hb_age > 60 -%}"),
     ("M19 other leases ignored", "{%- elif ns.other > 0 -%}", "{%- elif false -%}"),

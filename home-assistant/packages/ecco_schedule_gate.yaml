@@ -162,6 +162,15 @@ automation:
               notification_id: ecco_schedule_gate_free_power
               title: "ECCO: scheduled Free Power was disarmed"
               message: "{{ fp_text }}. Nothing was started and nothing was changed on the inverter; arm it again when the cause is gone."
+          # HA-18 (review RC d61ffb4): an armed schedule is cancelled by a latch reading of unavailable (a dongle reboot, an update or a Wi-Fi drop of over 30 s) hours before its start; the
+          # owner is told on the phone too (one quiet INFO), not only in the persistent notice
+          - action: script.ecco_alert_raise
+            data:
+              key: ALR_SCHEDULE_DISARMED
+              level: INFO
+              event: REPEAT
+              source: automation.ecco_schedule_gate_enforce
+              text: "Scheduled Free Power was disarmed (reason {{ fp_block[:40] }}). Nothing was started. Arm it again when the cause is gone."
       - if:
           - condition: template
             value_template: "{{ dump_block != 'CLEAR' }}"
@@ -186,3 +195,10 @@ automation:
               notification_id: ecco_schedule_gate_dump
               title: "ECCO: the scheduled Dump to Grid was disarmed"
               message: "{{ dump_text }}. The cap is the lower of your supervised proven level (Dump limits) and the firmware's headroom below its power ceiling. Nothing was started and nothing was changed on the inverter; arm it again when the cause is gone."
+          - action: script.ecco_alert_raise
+            data:
+              key: ALR_SCHEDULE_DISARMED
+              level: INFO
+              event: REPEAT
+              source: automation.ecco_schedule_gate_enforce
+              text: "The scheduled Dump to Grid was disarmed (reason {{ dump_block[:40] }}). Nothing was started. Arm it again when the cause is gone."
