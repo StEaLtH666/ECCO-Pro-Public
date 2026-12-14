@@ -9,5 +9,6 @@ health/tests
 influxdb
 intelligence/tests
 tools/tests
+tools/ha_stats/tests
 ecco_core/tests
 custom_components/ecco_intelligence/tests
