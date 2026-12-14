@@ -2038,7 +2038,7 @@ FIXFW1 = Entry(
     frozen_reverts=dict(_fixfw1.FROZEN_REVERTERS),
     frozen_checkpoints={},
     # _pex.fingerprint(FIXFW1): hashes its parent int2's fingerprint and every declaration above
-    fingerprint="237b3be60bb82dc21b6ea1b454503431a5cbad353b2178404626a297a14e5977",
+    fingerprint="64b5f5df7ba46f596841a7a3d2e9eab8d77cfb4c460e7a13b334f6b4fdd34372",
     note="the release-candidate review fixes of the firmware lane (round 1): the TOU editor and the register 244 harness refuse under the R1 latch (WS-01), the Free Power START is sized to the overlay (F-01), "
          "a reviewed candidate is not saveable under a lease or latch (F-08), DURABLE_LOST clears on a verified re-save (F-14), the pump binds every reply to its operation (F-06); no entity, global, script or "
          "Modbus operation is added; ZERO registry data, Intelligence or ecco_core change, nothing installed",
