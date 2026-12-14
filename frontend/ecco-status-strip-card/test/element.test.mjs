@@ -55,13 +55,31 @@ test('F4: an untrusted click and a click elsewhere do nothing; a trusted click p
 });
 
 test('F4: no call when the button is unavailable or missing, and the button is drawn disabled', () => {
-  for (const f4 of ['unavailable', 'unknown', null]) {
+  // UI-01: 'unknown' was in this list. A never-pressed button reads unknown and must be pressable (next test).
+  for (const f4 of ['unavailable', null]) {
     const { el, root, calls } = makeCard({ gentle_active: 'on', f4_button: f4 });
     assert.match(root.innerHTML, /<button class="f4btn" type="button" data-act="f4" disabled aria-disabled="true">/);
     assert.equal(el.pressF4(), false);
     root.click(actTarget('f4'), true);
     assert.equal(calls.length, 0, String(f4));
   }
+});
+
+test('UI-01: a never-pressed F4 button (state unknown) is drawn enabled and one trusted tap presses it once', () => {
+  for (const over of [{ gentle_active: 'on' }, { free_power_active: 'on' }, { dump_active: 'on' }, { recovery_latch: 'on' }, { planned_stop_owed: 'on' }, { deadman_armed: 'on' }]) {
+    const { el, root, calls } = makeCard({ ...over, f4_button: 'unknown' });
+    assert.match(root.innerHTML, /<button class="f4btn" type="button" data-act="f4">STOP GRID CHARGING<\/button>/, JSON.stringify(over));
+    assert.doesNotMatch(root.innerHTML, /<button[^>]*disabled/, JSON.stringify(over));
+    root.click(actTarget('f4'), false);
+    assert.equal(calls.length, 0, 'an untrusted click still does nothing');
+    root.click(actTarget('f4'), true);
+    assert.deepEqual(calls, [['button', 'press', { entity_id: IDS.f4_button }]], JSON.stringify(over));
+    el.disconnectedCallback();
+  }
+  // always-on region on a calm evening (f4_always) with the same never-pressed button
+  const { root, calls } = makeCard({ f4_button: 'unknown' }, { ...CFG, f4_always: true });
+  root.click(actTarget('f4'), true);
+  assert.equal(calls.length, 1);
 });
 
 test('F4: hidden on a calm evening, shown while latched, with no END or RESTORE wording in the strip', () => {

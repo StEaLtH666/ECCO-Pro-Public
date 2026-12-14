@@ -51,11 +51,47 @@ test('F4: one trusted tap presses the button, untrusted does nothing, no dialog,
   el.disconnectedCallback();
 });
 
-test('F4: nothing when the button is unavailable', () => {
-  const { el, calls, root } = make({ f4_button: 'unavailable' });
-  assert.equal(el.pressF4(), false);
+test('F4: nothing when the button is unavailable or missing', () => {
+  for (const v of ['unavailable', null]) {
+    const { el, calls, root } = make({ f4_button: v });
+    assert.equal(el.pressF4(), false);
+    root.click(target('f4'), true);
+    assert.equal(calls.length, 0, String(v));
+  }
+});
+
+test('UI-01: a never-pressed F4 button (state unknown) is drawn enabled and one trusted tap presses it', () => {
+  const { el, calls, root } = make({ f4_button: 'unknown' });
+  assert.match(root.innerHTML, /<button class="f4btn" type="button" data-act="f4">STOP GRID CHARGING<\/button>/);
+  root.click(target('f4'), false);
+  assert.equal(calls.length, 0, 'untrusted click');
   root.click(target('f4'), true);
-  assert.equal(calls.length, 0);
+  assert.deepEqual(calls, [['button', 'press', { entity_id: IDS.f4_button }]]);
+  el.disconnectedCallback();
+});
+
+test('UI-01: the END buttons and the Gentle recovery buttons work while they read unknown (never pressed)', () => {
+  const fresh = { end_lease: 'unknown', end_keep_stopped: 'unknown', gentle_force_restore: 'unknown', gentle_accept: 'unknown' };
+  const { calls, root, push, advance } = make(fresh);
+  for (const [id, entity] of [['end_lease', IDS.end_lease], ['end_keep', IDS.end_keep_stopped]]) {
+    root.click(target('ask', id), true);
+    assert.match(root.innerHTML, /data-part="confirm"/, `${id} offers its confirmation`);
+    assert.equal(calls.length, 0, 'asking never calls');
+    root.click(target('go', id), true);
+    assert.deepEqual(calls.pop(), ['button', 'press', { entity_id: entity }], id);
+    advance(2000);
+  }
+  push({ ...fresh, gentle_recovery_arm: 'on' });
+  for (const [id, entity] of [['gentle_force', IDS.gentle_force_restore], ['gentle_accept', IDS.gentle_accept]]) {
+    root.click(target('ask', id), true);
+    root.click(target('go', id), true);
+    assert.deepEqual(calls.pop(), ['button', 'press', { entity_id: entity }], id);
+    advance(2000);
+  }
+  // an unavailable END button still cannot even ask
+  push({ ...fresh, end_lease: 'unavailable' });
+  root.click(target('ask', 'end_lease'), true);
+  assert.doesNotMatch(root.innerHTML, /data-part="confirm"/);
 });
 
 test('a recovery control asks first, then calls its one service on the confirming trusted click', () => {

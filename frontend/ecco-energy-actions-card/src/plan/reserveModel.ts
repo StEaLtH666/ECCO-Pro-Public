@@ -239,6 +239,12 @@ export interface EditVM {
 }
 
 export interface ReserveVM {
+  /**
+   * The standing sentence of the panel, drawn in EVERY state of it (owner decision of 14 Dec 2026): what your reserve is, and is not, in this version.
+   * It is a setting inside ECCO's plan; ordinary use of the house can still take the battery below it; it does nothing if Home Assistant is down; an
+   * independent reserve is planned for a later version. It is a property of the model, not of any state: it never depends on a read.
+   */
+  standing: string;
   ownerText: string;
   ownerKnown: boolean;
   planText: string;
@@ -393,6 +399,7 @@ export function buildReserveVM(inp: ReserveInputs): ReserveVM {
   }
   const edit: EditVM = { enabled, disabledWhy, lo, hi, fieldText, value, problem, action, setText, confirm };
   return {
+    standing: "Your reserve is a setting inside ECCO's plan. Ordinary use of the house can still take the battery below it, and it does nothing if Home Assistant is down. An independent reserve is planned for a later version.",
     ownerText: pctText(ownerNow),
     ownerKnown: ownerNow !== null,
     planText: pctText(plan.known ? plan.value : null),

@@ -14,6 +14,14 @@ charge from the grid is open. A dependency-free ES module (no build step); statu
   grid charging; it never raises anything. The card has no END, RESTORE or ACCEPT control, so F4 is never beside one.
 - **Unknown is never off.** An unknown, unavailable or missing recovery latch counts as latched. An unreadable dead-man or lease flag keeps
   the F4 region visible. Texts never advise END, Force, Accept, START or any raise.
+- **No green while a safety input cannot be read.** A configured alert flag, stop state, owed-stop or overdue-stop flag, start inhibit,
+  override hold, lease flag or dead-man flag that is missing, unknown or unavailable turns an otherwise green card amber ("ECCO cannot read
+  ..., so it cannot say that all is clear") and, when something else is already being said, adds a note naming it. While the readiness
+  blockers include the saved profile, recovery, supervision, firmware or grid-measurement conditions, the card says Gentle charging is not
+  ready instead of "nothing needs you".
+- **The F4 button is the one entity where unknown is fine.** Home Assistant reports a button that has never been pressed as `unknown`, so
+  the new STOP GRID CHARGING button reads unknown from the flash until its first press. It is enabled then; only a missing or unavailable
+  button is drawn disabled (with the text that points to the inverter display).
 
 ## Configuration (every id comes from the dashboard; the card spells none)
 

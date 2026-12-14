@@ -44,6 +44,7 @@ export function reserveView(vm: ReserveVM, a: Actions): TemplateResult {
       <div class="plan-block reserve-panel" data-block="reserve">
         <h3 class="plan-heading">Your reserve</h3>
         <p class="plan-reason reserve-effect" data-reserve-effect>${EFFECT_LINE}</p>
+        <p class="plan-reason reserve-standing" data-reserve-standing role="note">${vm.standing}</p>
         <dl class="plan-figures reserve-figures">
           <div class="plan-figure ${vm.ownerKnown ? "" : "is-unknown"}" data-figure="reserve-own">
             <dt>Your reserve</dt>

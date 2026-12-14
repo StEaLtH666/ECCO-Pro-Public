@@ -12,8 +12,12 @@ own SVG drawing: no third-party chart library, no build step. Status: source and
 
 Previous and next page any period; next stops at the present. Tapping a legend chip hides a series (view state only; nothing is stored).
 Hover or touch shows a tooltip kept inside the card. Gaps stay gaps: a break of more than 20 minutes, or an unavailable reading, is never
-interpolated. Sign convention (contract HA-202): battery positive = charging, grid positive = import; `battery_charge_positive: false` and
-`grid_import_positive: false` flip a sensor that reports the other way.
+interpolated. **Sign convention, the same in EVERY period:** above zero means the battery is charging and the grid is importing. The long
+periods are charge minus discharge and import minus export; the day views draw the power sensor as it is unless `battery_charge_positive: false`
+or `grid_import_positive: false` flips a sensor that reports the other way. The dongle's battery sensor and its alias `sensor.ecco_battery_power`
+report DISCHARGE as positive, so the Production dashboard sets `battery_charge_positive: false` (the grid sensor already reports import as
+positive). The card prints one line under the legend that says which way each drawn series reads. (The contract's wording for the battery
+alias, HA-201 and HA-202, describes the sign the other way round; this README states what the built entities report.)
 
 ## Configuration
 
@@ -21,6 +25,8 @@ interpolated. Sign convention (contract HA-202): battery positive = charging, gr
 type: custom:ecco-power-flow-chart-card
 title: Power Flow
 default_period: today          # today | yesterday | week | month | year | lastyear
+battery_charge_positive: false # optional: set false for a sensor that reports DISCHARGE as positive (the dongle's battery sensor does)
+grid_import_positive: true     # optional: set false for a sensor that reports EXPORT as positive
 entities:                      # at least one of: solar, house, battery, grid, soc
   solar: sensor.<id>
   house: sensor.<id>

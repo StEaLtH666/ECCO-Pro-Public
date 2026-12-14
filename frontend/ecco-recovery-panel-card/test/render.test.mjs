@@ -102,6 +102,32 @@ test('pending note and escaping of entity text', () => {
   assert.match(card.renderConfigError(['a<b']), /role="alert">ECCO recovery panel: a&lt;b/);
 });
 
+test('UI-05: every sink of entity text is escaped: the journal event, the held-back list, the record cells and the profile cells', () => {
+  const evil = '<img src=x onerror=alert(1)>';
+  const bare = (h) => assert.doesNotMatch(h, /<img|<script|<i>|<u>|<s>|<b>k|<b>z/, 'no markup from an entity survives');
+  // the journal event line: every field of EV/1 (the kind was printed raw by a mutant that passed every test)
+  let h = html({ last_event: `EV/1;seq=<i>1</i>;up=2;k=${evil};r=<u>r</u>;x=<s>x</s>;d=<b>z</b>` });
+  assert.match(part(h, 'event'), /Last safety event: <b>&lt;img src=x onerror=alert\(1\)&gt;<\/b>/);
+  assert.match(part(h, 'event'), /reason &lt;u&gt;r&lt;\/u&gt;/);
+  assert.match(part(h, 'event'), /result &lt;s&gt;x&lt;\/s&gt;/);
+  assert.match(part(h, 'event'), /\(&lt;b&gt;z&lt;\/b&gt;\)/);
+  assert.match(part(h, 'event'), /number &lt;i&gt;1&lt;\/i&gt;/);
+  bare(h);
+  // the held-back list: an unknown key and a markup reason
+  h = html({ ...HOLD, recovery_held_back: '<b>k</b>:<i>why</i>;r230:<u>x</u>' });
+  assert.match(part(h, 'held'), /setting &lt;b&gt;k&lt;\/b&gt;: &lt;i&gt;why&lt;\/i&gt;/);
+  assert.match(part(h, 'held'), /grid charge current: &lt;u&gt;x&lt;\/u&gt;/);
+  bare(h);
+  // the record, the last stop and the profile cells (state tokens are upper-cased by the card before they are shown)
+  h = html({ recovery_reason: '<i>why</i>', recovery_result: '<u>res</u>', recovery_fault_code: '<s>f</s>', f4_last_reason: '<b>z</b>', f4_last_slots: '<i>1</i>',
+    profile_state: '<u>p</u>', profile_live_match: 'm=<s>q</s>;u=<i>1</i>;t=1' });
+  for (const frag of ['&lt;I&gt;WHY&lt;/I&gt;', '&lt;U&gt;RES&lt;/U&gt;', '&lt;S&gt;F&lt;/S&gt;', '&lt;B&gt;Z&lt;/B&gt;', '&lt;i&gt;1&lt;/i&gt;', '&lt;U&gt;P&lt;/U&gt;', '&lt;s&gt;q&lt;/s&gt;']) {
+    assert.ok(h.includes(frag), frag);
+  }
+  assert.doesNotMatch(h, /<[ius]>/i, 'no italic, underline or strike tag can come from an entity');
+  assert.doesNotMatch(h, /<B>Z/, 'no bold tag can come from an entity');
+});
+
 test('latch unreadable is said as latched, in red', () => {
   const h = html({ recovery_required: 'unavailable' });
   assert.match(h, /Latch unreadable \(treated as latched\)/);

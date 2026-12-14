@@ -45,6 +45,61 @@ test('unknown is never off: an unreadable latch is latched', () => {
   assert.equal(derive({ recovery_state: 'unavailable', recovery_required: 'off' }).level, 'unknown');
 });
 
+test('UI-05: a latched or unreadable latch is never a clear card, whatever the state sensor says', () => {
+  // the mutant "level clear when the state reads NONE, whatever the latch" passed every earlier test
+  assert.equal(derive().level, 'clear', 'the idle house is clear');
+  for (const v of ['unknown', 'unavailable', null, 'on']) {
+    const m = derive({ recovery_state: 'NONE', recovery_required: v });
+    assert.equal(m.level, 'hold', `state NONE with latch ${v}`);
+    assert.equal(m.latched, true, String(v));
+  }
+  assert.match(card.renderPanel(derive({ recovery_state: 'NONE', recovery_required: 'unavailable' })), /data-level="hold"/);
+  assert.doesNotMatch(card.renderPanel(derive({ recovery_state: 'NONE', recovery_required: 'unknown' })), /data-level="clear"/);
+});
+
+test('UI-01: a never-pressed button reads unknown and is pressable; only a missing or unavailable button is not', () => {
+  const one = (key, state) => card.readEntity(CFG, getter(pack({ [key]: state })), key);
+  assert.equal(card.buttonAvailable(one('f4_button', 'unknown')), true, 'never pressed');
+  assert.equal(card.buttonAvailable(one('f4_button', '2026-12-12T19:00:00+00:00')), true, 'pressed before');
+  assert.equal(card.buttonAvailable(one('f4_button', 'unavailable')), false);
+  assert.equal(card.buttonAvailable(one('f4_button', null)), false, 'missing entity');
+  assert.equal(card.buttonAvailable(card.readEntity({ entities: {} }, getter({}), 'end_lease')), false, 'not configured');
+  assert.equal(card.buttonAvailable(null), false);
+  assert.equal(card.buttonStatePressable({ state: 'unknown' }), true);
+  assert.equal(card.buttonStatePressable({ state: 'unavailable' }), false);
+  assert.equal(card.buttonStatePressable({ state: null }), false);
+  assert.equal(card.buttonStatePressable({ state: undefined }), false);
+  assert.equal(card.buttonStatePressable(undefined), false);
+});
+
+test('UI-01: STOP GRID CHARGING, both END buttons and the two Gentle recovery buttons are enabled while they read unknown (install day)', () => {
+  // the install-day house: every new button entity has never been pressed
+  const fresh = { f4_button: 'unknown', end_lease: 'unknown', end_keep_stopped: 'unknown', gentle_force_restore: 'unknown', gentle_accept: 'unknown' };
+  const m = derive(fresh);
+  assert.equal(m.f4.enabled, true, 'F4');
+  assert.equal(m.actions.end_lease.enabled, true, 'END lease');
+  assert.equal(m.actions.end_keep.enabled, true, 'END and keep grid stopped');
+  assert.equal(m.actions.gentle_force.enabled, false, 'force needs the arm first');
+  assert.equal(m.actions.gentle_accept.enabled, false, 'accept needs the arm first');
+  const armed = derive({ ...fresh, gentle_recovery_arm: 'on' });
+  assert.equal(armed.actions.gentle_force.enabled, true, 'force, armed, never pressed');
+  assert.equal(armed.actions.gentle_accept.enabled, true, 'accept, armed, never pressed');
+  // unavailable and missing stay disabled, each with its own reason
+  for (const [key, id, arm] of [['f4_button', null, false], ['end_lease', 'end_lease', false], ['end_keep_stopped', 'end_keep', false], ['gentle_force_restore', 'gentle_force', true], ['gentle_accept', 'gentle_accept', true]]) {
+    for (const v of ['unavailable', null]) {
+      const d = derive({ [key]: v, ...(arm ? { gentle_recovery_arm: 'on' } : {}) });
+      if (id === null) assert.equal(d.f4.enabled, false, `${key}=${v}`);
+      else {
+        assert.equal(d.actions[id].enabled, false, `${key}=${v}`);
+        assert.match(d.actions[id].why, /not available/, `${key}=${v}`);
+      }
+    }
+  }
+  // the arm is a SWITCH: unknown there is still an unreadable value, so the arm and the tools behind it stay off
+  assert.equal(derive({ gentle_recovery_arm: 'unknown' }).actions.gentle_arm.enabled, false);
+  assert.equal(derive({ gentle_recovery_arm: 'unknown', gentle_force_restore: 'unknown' }).actions.gentle_force.enabled, false);
+});
+
 test('states map to levels and plain sentences', () => {
   assert.equal(derive({ recovery_state: 'PROTECTING', recovery_required: 'on', recovery_step: 'R1 step 2 of 3' }).level, 'active');
   assert.equal(derive({ recovery_state: 'RESTORING', recovery_required: 'on' }).level, 'active');

@@ -14,7 +14,7 @@ import { flatten, loadCardClass } from "./support/loadCard.ts";
 import { handlersOf, scriptStates } from "./support/controlsProbe.ts";
 import { NOW_MS, helperStates } from "./support/overrideFixtures.ts";
 import { BANNED, reserveCall, reservePanelProblems } from "./support/reservePanelProbe.ts";
-import { EFFECTIVE_ID, FLAG_ID, OWNER_ID, RESULT_ID, SCRIPT_ID, STATUS_ID, TEXT, panelConfig, reserveStates } from "./support/reserveFixtures.ts";
+import { EFFECTIVE_ID, FLAG_ID, OWNER_ID, RESULT_ID, SCRIPT_ID, STANDING, STATUS_ID, TEXT, panelConfig, reserveStates } from "./support/reserveFixtures.ts";
 
 // The reserve panel (PR on top of the reserve set script): what it shows, when its control is offered, what it can send and what it never can.
 // The panel calls ONE guarded script, whose own suite proves the script; what is proved here is that the card says nothing else, never claims a
@@ -131,6 +131,39 @@ test("every state of the read-back is said in words with its figures, and none o
     assert.ok(t.includes("because of a reason"), status + " shows the sensor's own reason");
   }
   assert.deepEqual([...FLOOR_STATUSES], ["MATCH", "BELOW", "ABOVE", "PENDING", "UNREADABLE"]);
+});
+
+test("the standing line (owner decision of 14 Dec 2026): in every status, word for word, saying what your reserve is and is not in this version", () => {
+  const statuses: [string, Record<string, unknown>][] = [
+    ["MATCH", reserveStates({ status: "MATCH", floor: 5 })],
+    ["BELOW", reserveStates()],
+    ["ABOVE", reserveStates({ status: "ABOVE", floor: 10 })],
+    ["PENDING", reserveStates({ status: "PENDING", floor: null })],
+    ["UNREADABLE", reserveStates({ status: "UNREADABLE", floor: null })],
+    ["no read-back", reserveStates({ status: null })],
+    ["no script", reserveStates({ script: false })],
+    ["your reserve unreadable", reserveStates({ owner: "unavailable", effective: null })],
+  ];
+  for (const [name, states] of statuses) {
+    const t = panel(states).text();
+    assert.equal(t.split(STANDING).length - 1, 1, name + ": the sentence is drawn exactly once, word for word");
+    assert.ok(t.includes("data-reserve-standing"), name + ": marked");
+    const vm = buildReserveVM({ states: states as never, ownerEntity: OWNER_ID, scriptPresent: states[SCRIPT_ID] !== undefined, ui: emptyReserveUi(), nowMs: NOW_MS });
+    assert.equal(vm.standing, STANDING, name + ": the model carries it, whatever it can read");
+  }
+  // what it says, in the owner's own terms
+  assert.ok(STANDING.includes("is a setting inside ECCO's plan"), "a setting inside ECCO's plan");
+  assert.ok(STANDING.includes("Ordinary use of the house can still take the battery below it"), "ordinary house use can still take the battery below it");
+  assert.ok(STANDING.includes("it does nothing if Home Assistant is down"), "nothing happens if Home Assistant is down");
+  assert.ok(STANDING.includes("An independent reserve is planned for a later version"), "an independent reserve is planned");
+  // and it never claims the opposite: none of the words the panel must not use
+  assert.ok(!BANNED.test(STANDING), "the standing line says " + (BANNED.exec(STANDING)?.[0] ?? ""));
+  // the existing lines stay: the effect line and, for BELOW, the statement that the inverter has not been set to it
+  const below = panel(reserveStates()).text();
+  assert.ok(below.includes("Changing your reserve changes what ECCO's plan uses. It does not change the inverter."), "the effect line stays");
+  assert.ok(below.includes("the inverter has not been set to it"), "the BELOW sentence stays");
+  // with the panel off the card says none of it
+  assert.ok(!panel(reserveStates(), { config: panelConfig({}, { reserve_panel: false }) }).text().includes("data-reserve-standing"));
 });
 
 test("the figures: your reserve, the plan reserve now and the inverter's floor registers, each with the honest word when it is unknown", () => {

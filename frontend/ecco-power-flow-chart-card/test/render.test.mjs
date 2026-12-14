@@ -100,3 +100,29 @@ test('style: text tints follow the theme text colour, so they stay readable on a
   assert.match(css, /\.status\.warn\{color:color-mix\(in srgb,#ffbd3d 50%,var\(--primary-text-color/, 'the warning tint is mixed with the theme text colour');
   for (const pale of ['#ffd88a']) assert.ok(!css.includes(pale), `${pale} was a fixed pale text colour`);
 });
+
+test('UI-03: the card says which way the battery and the grid are drawn, once, in every period, and only for the series it draws', () => {
+  const h = card.renderCard(dayModel(), { width: 640 });
+  assert.equal((h.match(/data-part="signs"/g) || []).length, 1);
+  assert.match(h, /Battery: above zero is charging, below zero is discharging\./);
+  assert.match(h, /Grid: above zero is import, below zero is export\./);
+  assert.ok(h.indexOf('data-part="legend"') < h.indexOf('data-part="signs"') && h.indexOf('data-part="signs"') < h.indexOf('data-part="totals"'), 'between the legend and the totals');
+  // the long views draw net charge and net import: the same sentence
+  const p = day('week', 0);
+  const starts = p.edges.slice(0, 7);
+  const mk = (f) => stats(starts, (t) => t + 86400000, 'change', f);
+  const week = card.buildModel(CFG, p, { change: { [ENERGY.charge]: mk(() => 3), [ENERGY.discharge]: mk(() => 1), [ENERGY.import]: mk(() => 4), [ENERGY.export]: mk(() => 1) } }, { nowMs: NOW, tz: TZ });
+  assert.match(card.renderCard(week, { width: 640 }), /Battery: above zero is charging, below zero is discharging\./);
+  // a series that is not drawn is not described
+  const noBattery = dayModel();
+  delete noBattery.series.battery;
+  const t1 = card.renderCard(noBattery, {});
+  assert.doesNotMatch(t1, /Battery: above zero/);
+  assert.match(t1, /Grid: above zero is import/);
+  const solarOnly = dayModel();
+  delete solarOnly.series.battery;
+  delete solarOnly.series.grid;
+  assert.doesNotMatch(card.renderCard(solarOnly, {}), /data-part="signs"/);
+  assert.equal(card.renderSigns({ series: {} }), '');
+  assert.match(card.STYLE, /\.signs\{/);
+});

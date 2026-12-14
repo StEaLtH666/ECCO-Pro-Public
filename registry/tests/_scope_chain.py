@@ -1884,10 +1884,10 @@ RPN1 = Entry(
         _rpn1.README_REL: "b730b98ede5172a84b2f3f0e85366d8e5d3ca49f5e1cafdf400111ff668310a2",
         _rpn1.CONFIG_REL: "b69b5024e48b6e1ef01e72d6150ebf5c3737db87105209043e932a1d9e73dfe1",
         _rpn1.SRC_REL: "b75dcf4eb3301567caf6410687dd038e181228d5f9b443fbb642bcf1b9711e40",
-        _rpn1.DIST_REL: "d3e0fc796eca6e212f4bcabb54c31e95d4baa31178adcebafb326d29921bd062",
+        _rpn1.DIST_REL: "ea855c276fd4b81bf9e9f8a065f420ae774bde9287138797a9a3c1db626891dd",
     },
     # _pex.fingerprint(RPN1): hashes its parent rrs1's fingerprint and every declaration above
-    fingerprint="36eab8269b8f9277dc892c0dcd239c788e210968678005f5005c9b8651514891",
+    fingerprint="e2ce2b6ad0f232b4583470abea1d8fc3ae902013f1358106f3cdd3b7063dfcc8",
     note="the Energy Actions card's reserve panel, opt-in (plan.reserve_panel): your reserve, the reserve the plan uses and what the inverter's floor registers read, in words that never say the inverter keeps the reserve, "
          "and one control that calls ONLY the guarded reserve set script (a closed allow-list of one call; the plan allow-list refuses it); a lowering needs a second, separate Confirm; the control is off, with the reason, "
          "when the script, your reserve or its range, the result text or the read-back cannot be read; ZERO firmware, Home Assistant package, deployment, registry data, Intelligence or ecco_core change, ZERO Modbus operation",
@@ -1902,7 +1902,7 @@ WPC1 = Entry(
     },
     added_files=_wpc1.ADDED_FILES,
     # _pex.fingerprint(WPC1): hashes its parent's fingerprint and every declaration above
-    fingerprint="01ecbad9d7e892629be88b0d9cef36e191339e07cbc68f7fe8ea2a06c03b58dd",
+    fingerprint="ac764921c1ac93adfb03deacc47c8ff74f3fc1c25129bfe9e0d7ba1cb6ef6726",
     note="the Gentle nightly scheduler and the configured target and window from the live TOU table, the effective target that is never above the configured one, the display-only TOU defaults "
          "(slot 1 = 100, slots 2 to 6 = 5: never written, never a recovery value, never an enforced minimum) and the start-inhibit sync that tells the dongle which start overrides run (restrictive only); "
          "the packages REQUEST only; ZERO firmware, Intelligence or ecco_core change, ZERO Modbus operation, no inverter register, slot target or dongle control written",
@@ -1917,7 +1917,7 @@ WPC2 = Entry(
     },
     added_files=_wpc2.ADDED_FILES,
     # _pex.fingerprint(WPC2): hashes its parent's fingerprint and every declaration above
-    fingerprint="89b12a297f72daf98ec34c4d4ba94668f58a483319b2543b5bbbaa4945a6c2b5",
+    fingerprint="f531848c690c3f99e1c034b966a43547057cb418dbbb01c5c5e0b2e316ac8645",
     note="the schedule gate: one restrictive layer in front of the scheduled Free Power and Dump to Grid starts (a set or unreadable recovery latch, another open lease, and for Dump a scheduled power above the "
          "cap of the owner's proven level and the firmware headroom turn the armed helper off); the two schedule packages and their suites are NOT edited; ZERO firmware, Intelligence or ecco_core change, "
          "ZERO Modbus operation, nothing is pressed, staged or written to the inverter or the dongle",
@@ -1941,7 +1941,7 @@ SDP1 = Entry(
         _sdp1.CANONICAL_REL: "b67df0abcca0067436cd26034b97eb7b55dd64844b2386b4425489c427edd232",
     },
     # _pex.fingerprint(SDP1): hashes its parent rrb1's fingerprint and every declaration above
-    fingerprint="ad5ca56b439c0c323dc23ca44eb77e2f2859a2d0fbe5c5e2d7a65b1180ccb21d",
+    fingerprint="1edfc8b84d1a4b58b903c30b1f0e2ca6cb17ff45aadae9e0a630fe9eb99a9bda",
     note="SmartDeye parity (read only): the stage inputs of the legacy-writer readiness (writers disabled, silent for 24 hours, integration absent, the owner's disconnected statement and the "
          "inventory record), the forty-six canonical parity sensors (battery, PV strings, grid, inverter, inverter output per phase, load port, generator port, fault and warning text, twelve energy counters) as aliases of raw dongle entities, a read-only "
          "SmartDeye inventory tool for Home Assistant exports and the InfluxDB include plan (v1.4 is v1.3 minus the six legacy helper includes; v1.3 stays the rollback); ZERO firmware, registry data, "
@@ -1969,7 +1969,7 @@ INT1 = Entry(
         _int1.FFP_REL: "0006dedb454814cf14971e5b9dd47feb98953c37f0ca02a685be9256937d01e1",
     },
     # _pex.fingerprint(INT1): hashes its parent sdp1's fingerprint and every declaration above
-    fingerprint="4928b56c282f331abda98c48be12ef47e3251cb7a8a5da2a58b519f29cefdd59",
+    fingerprint="7416b9ba96a3d5e7888038c312925245fe7d7497a32d9b52aba178f8ee22d6c6",
     note="the integration entry of part A: the deployment manifest stanzas of the Intent package, the status strip, Power Flow chart and Recovery panel cards and the Production and Geek dashboards, "
          "and the two generated dashboards declared as holders of the reserved fall-back words; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
 )
@@ -1997,7 +1997,7 @@ R1FW1 = Entry(
     added_files=_r1fw1.ADDED_FILES,
     tags_declared=frozenset({"ecco_fallback_profile_v2", "ecco_failback_state_v2", "ecco_gentle_lease_v2", "ecco_inhibit_v1", "ecco_recovery_ring_v2", "ecco_urm_settings_v1", "ecco_planned_stop_v1"}),
     # _pex.fingerprint(R1FW1): hashes its parent rrb1's fingerprint and every declaration above
-    fingerprint="418e5971c74e4954ea749dad38053825480947c305d7c529718d799c84d9b367",
+    fingerprint="9554a3b7c6bf18a9302bc451bd8d1ab301a7deaafb3cc78a882d42f490884978",
     note="ECCO R1 firmware wiring D4a (offline, not installed): the runtime binds F4 (STOP GRID CHARGING), the Universal Recovery Manager (PROTECT_ONLY first release), the safe-release gate, the "
          "protection-data trust (a stale, implausible or frozen CT acts at once, independent of the 300 s dead-man) and the start inhibits into the firmware: 55 template entities, one switch, one button, "
          "three API actions, two pump-driven scripts, one 1 s tick; D4c: the renamed and safe END, no re-tick, the gate at the Gentle raise sites, the START inhibits in the Gentle START, terminate-in-place for "
@@ -2020,7 +2020,7 @@ INT2 = Entry(
         _int2.FBS_REL: "44afe7902d606237b98235e9d766a446cf6a0ecd89d88842c5bec6a9646373ff",
     },
     # _pex.fingerprint(INT2): hashes its parent r1fw1's fingerprint and every declaration above
-    fingerprint="a04a97b0af5d14545179b1b0ffe8954395fbeeaa2cc4d1c140b9def45e394878",
+    fingerprint="2eec0648c12d2ff16a69663ff53f547f4b9ca8429bd275a63126fd3bedada7af",
     note="the integration entry of part B: the merge of the firmware work package; two frozen registry suites gain the exact declarations the merge needs (FW-043 as a firmware entity that Home "
          "Assistant reads; the schedule gate as the third declared writer of the schedule result helpers); the firmware gains one read-only sensor (the minimum latched at the lease START, WP2 CCR-WP2-1); "
          "ZERO registry data, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",

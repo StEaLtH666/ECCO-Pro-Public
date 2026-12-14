@@ -353,3 +353,32 @@ test('long views: the tooltip says "(so far)" only for the bucket that holds now
   assert.equal((svg.match(/class="live"/g) || []).length, 1);
   assert.match(svg, /<circle class="live"[^>]*fill="none"/);
 });
+
+test('UI-03: with a discharge-positive battery sensor flipped, the same physical state is drawn the same way in the day view and the long views', () => {
+  // The dongle's battery sensor (and its alias) report DISCHARGE as positive. Production flips it (battery_charge_positive: false), so that
+  // "above zero" means charging in Today and in This week alike. d61ffb4 did not flip it: 2000 W discharging was +2000 in Today while a net-charging
+  // week was +8 in This week.
+  const cfg = { ...CFG, battery_charge_positive: false };
+  const dayP = day('day', 0);
+  const discharging = { history: { [IDS.battery]: hist(dayP.startMs, NOW, 30, () => 2000), [IDS.grid]: hist(dayP.startMs, NOW, 30, () => 500) } };
+  const dayM = card.buildModel(cfg, dayP, discharging, { nowMs: NOW, tz: TZ });
+  assert.equal(dayM.series.battery[0].v, -2000, 'discharging 2000 W is below zero in the day view');
+  assert.equal(dayM.series.grid[0].v, 500, 'importing 500 W is above zero in the day view');
+  const dayCharging = card.buildModel(cfg, dayP, { history: { [IDS.battery]: hist(dayP.startMs, NOW, 30, () => -3000) } }, { nowMs: NOW, tz: TZ });
+  assert.equal(dayCharging.series.battery[0].v, 3000, 'charging 3000 W (the raw sensor reads -3000) is above zero');
+  const wp = day('week', 0);
+  const starts = wp.edges.slice(0, 7);
+  const mk = (f) => stats(starts, (t) => t + 86400000, 'change', f);
+  const week = (charge, discharge) => card.buildModel(cfg, wp, { change: { [ENERGY.charge]: mk(() => charge), [ENERGY.discharge]: mk(() => discharge) } }, { nowMs: NOW, tz: TZ });
+  assert.equal(week(10, 2).series.battery[0].v, 8, 'a net-charging day is above zero in the long views');
+  assert.equal(week(1, 5).series.battery[0].v, -4, 'a net-discharging day is below zero in the long views');
+  // the two modes agree on the direction of every physical state
+  for (const [what, raw, charge, discharge] of [['charging', -3000, 10, 2], ['discharging', 2000, 1, 5]]) {
+    const d = card.buildModel(cfg, dayP, { history: { [IDS.battery]: hist(dayP.startMs, NOW, 30, () => raw) } }, { nowMs: NOW, tz: TZ }).series.battery[0].v;
+    const w = week(charge, discharge).series.battery[0].v;
+    assert.equal(Math.sign(d), Math.sign(w), `${what}: day and week have the same sign`);
+  }
+  // without the flip the two modes disagree (this is why the dashboards must set it)
+  const raw = card.buildModel(CFG, dayP, discharging, { nowMs: NOW, tz: TZ });
+  assert.equal(raw.series.battery[0].v, 2000);
+});

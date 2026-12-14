@@ -16,8 +16,10 @@
  *   - It has no other service call, no websocket message, no fetch, no storage and no eval.
  *
  * Fail closed (contract 1.4): an unknown, unavailable or missing LATCH reads as "latched", never as "off". An unknown
- * dead-man or lease flag shows the F4 region rather than hiding it. A text never advises END, Force, Accept, START or any
- * raise of current.
+ * dead-man or lease flag shows the F4 region rather than hiding it. A configured safety input (alert, owed stop, overdue stop,
+ * start inhibit, override hold, stop state, lease and dead-man flags) that cannot be read withholds the green "All clear"
+ * (review UI-02). The F4 BUTTON entity is the one exception to unknown-is-down: Home Assistant reports a button that was never
+ * pressed as unknown, and it is pressable (review UI-01). A text never advises END, Force, Accept, START or any raise of current.
  *
  * Every entity id comes from the card configuration. No id is spelled in this file.
  *
@@ -92,6 +94,20 @@ export function readEntity(cfg, getState, key) {
   return { id, configured: true, missing: false, down, state, attrs: o.attributes || {}, on: !down && state === 'on' };
 }
 
+/**
+ * Can a BUTTON entity be pressed? Yes unless it is missing or unavailable. Home Assistant reports a button that has never been
+ * pressed as "unknown" (its state is the time of the last press), so unknown means "pressable, never pressed yet" and must NOT be
+ * treated as down: the new STOP GRID CHARGING button is exactly such an entity from the flash until it is first pressed. This is
+ * for button entities only; a sensor or switch that reads unknown is still an unreadable value.
+ */
+export function buttonAvailable(ent) {
+  return !!ent && ent.configured === true && ent.missing !== true && ent.state !== 'unavailable';
+}
+/** The same rule on a raw state object (what hass.states[id] holds), for the press path. */
+export function buttonStatePressable(o) {
+  return !!o && o.state !== undefined && o.state !== null && String(o.state) !== 'unavailable';
+}
+
 export const tokens = (s) => String(s || '').split(/[,;]/).map((t) => t.trim()).filter(Boolean);
 
 export function parseTime(s) {
@@ -151,6 +167,20 @@ export const BLOCKER_TEXT = Object.freeze({
   OUTSIDE_WINDOW: 'it is outside the charging window',
 });
 export const blockerText = (t) => BLOCKER_TEXT[t] || `condition ${clean(t, 40)}`;
+/** Readiness blockers about the safety footing (profile, recovery, data trust, supervision): while one is listed the strip does not say that nothing needs the owner (UI-02). */
+export const SAFETY_BLOCKERS = Object.freeze(['PROFILE_NOT_VALID', 'LIVE_NOT_MATCH', 'URM_NOT_READY', 'IMPORT_DATA_UNTRUSTED', 'DONGLE_UNAVAILABLE', 'FIRMWARE_NOT_R1', 'SUPERVISION_UNSTABLE']);
+/** The configured safety inputs whose loss withholds the green "All clear", with the words used to name them (UI-02). The latch has its own, stronger rule. */
+export const WATCHED_INPUTS = Object.freeze([
+  ['alert_active', 'the alert flag'], ['f4_state', 'the stop state'], ['planned_stop_owed', 'the owed-stop flag'], ['baseline_tick_overdue', 'the overdue-stop flag'],
+  ['start_inhibit', 'the start inhibits'], ['plan_export_hold', 'the override hold'], ['gentle_active', 'the Gentle flag'], ['free_power_active', 'the Free Power flag'],
+  ['dump_active', 'the Dump to Grid flag'], ['deadman_armed', 'the dead-man flag'],
+]);
+export function listText(items) {
+  const shown = items.slice(0, 3);
+  const more = items.length - shown.length;
+  if (more > 0) return `${shown.join(', ')} and ${more} more`;
+  return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}` : shown[0] || '';
+}
 
 export const INHIBIT_TEXT = Object.freeze({
   RECOVERY_LATCH: 'A recovery is waiting to be cleared, so no charge will start.',
@@ -217,6 +247,11 @@ export function deriveStatus(cfg, getState, nowMs, opts = {}) {
   // --- tonight's plan ---
   const tonight = deriveTonight(E, nowMs, timeZone);
 
+  // --- safety inputs that cannot be read (UI-02): a configured entity that is missing, unknown or unavailable ---
+  const unreadable = WATCHED_INPUTS.filter(([k]) => E[k].configured && E[k].down).map(([, label]) => label);
+  const safetyBlockers = tonight.readiness === 'NOT_READY' ? tonight.blockers.filter((b) => SAFETY_BLOCKERS.includes(String(b).toUpperCase())).map((b) => String(b).toUpperCase()) : [];
+  let unreadableSaid = false;
+
   // --- inhibits ---
   const inhibitTokens = E.start_inhibit.down ? [] : tokens(E.start_inhibit.state).filter((t) => t.toUpperCase() !== 'NONE');
   const hold = E.plan_export_hold.configured && !E.plan_export_hold.down && E.plan_export_hold.state !== 'clear';
@@ -264,10 +299,21 @@ export function deriveStatus(cfg, getState, nowMs, opts = {}) {
     headline = inhibitTokens.length ? inhibitText(inhibitTokens[0]) : holdText(heldBy);
     const more = inhibitTokens.length - 1;
     if (more > 0) detail = `${more} more reason${more === 1 ? '' : 's'} are on the Geek dashboard.`;
+  } else if (unreadable.length) {
+    level = 'attention';
+    headline = `ECCO cannot read ${listText(unreadable)}, so it cannot say that all is clear.`;
+    detail = 'The Geek dashboard shows which sensor is missing or unavailable.';
+    unreadableSaid = true;
+  } else if (safetyBlockers.length) {
+    level = 'notice';
+    headline = `ECCO is watching, but Gentle charging is not ready: ${blockerText(safetyBlockers[0])}.`;
+    const more = safetyBlockers.length - 1;
+    if (more > 0) detail = `${more} more reason${more === 1 ? '' : 's'} are on the Geek dashboard.`;
   } else {
     level = 'ok';
     headline = 'All clear. ECCO is watching and nothing needs you.';
   }
+  if (!latched && unreadable.length && !unreadableSaid) notes.push(`Cannot be read right now: ${listText(unreadable)}.`);
   if (!latched && !f4Pending && !f4Unconfirmed) {
     if (leaseUnknown.length) notes.push('One of the charging flags cannot be read, so the stop button stays visible.');
     if (deadmanUnknown) notes.push('The dead-man flag cannot be read, so the stop button stays visible.');
@@ -285,7 +331,7 @@ export function deriveStatus(cfg, getState, nowMs, opts = {}) {
   const f4Visible = f4always || latched || leases.length > 0 || deadman || deadmanUnknown || leaseUnknown.length > 0
     || f4Pending || f4Unconfirmed || owed;
   const btn = E.f4_button;
-  const f4Enabled = btn.configured && !btn.down;
+  const f4Enabled = buttonAvailable(btn); // unknown = never pressed = pressable (UI-01); only missing or unavailable is disabled
   const f4 = {
     visible: f4Visible,
     enabled: f4Enabled,
@@ -530,7 +576,7 @@ export class EccoStatusStripCard extends Base {
     if (now - this._lastPress < F4_DEBOUNCE_MS) return false;
     const id = this._cfg.entities.f4_button;
     const o = this._hass.states && this._hass.states[id];
-    if (!o || DOWN.includes(String(o.state))) return false;
+    if (!buttonStatePressable(o)) return false; // missing or unavailable; unknown (never pressed) is pressable
     this._lastPress = now;
     this._pressedAt = now;
     this._hass.callService('button', 'press', { entity_id: id });

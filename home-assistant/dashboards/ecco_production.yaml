@@ -5,7 +5,8 @@
 # are not reused are listed (with the reason) in the builder's DROPPED table and proven by a test. ecco_pro.yaml itself is untouched.
 # New here: the status strip (one plain-language state, tonight's plan, the recovery banner, the F4 stop button) and the ONE Power Flow chart
 # card (Today, Yesterday, This week, This month, This year, Last year, previous and next). The Real House 3D card keeps its configuration
-# exactly as in ecco_pro.yaml; the site's preservation policy for THIS file is made at install (tools/ecco_dashboard_guard.py make-policy).
+# exactly as in ecco_pro.yaml; the site's preservation policy gets ONE entry for THIS file, built from the Overview's entry (the same overlay, re-pointed to this file's own
+# card pointer) and applied to the render BEFORE the first deploy (tools/ecco_dashboard_guard.py): a render that was not applied is blocked.
 # Display and guarded helper controls only; no firmware, package or automation change.
 button_card_templates:
   ecco_stat:
@@ -1758,6 +1759,8 @@ views:
           - &ecco_power_flow_chart
             type: custom:ecco-power-flow-chart-card
             title: Power Flow
+            # the dongle's battery sensor (and its alias) report DISCHARGE as positive: the card flips it so that above zero means charging in every period (UI-03)
+            battery_charge_positive: false
             grid_options:
               columns: full
               rows: 7

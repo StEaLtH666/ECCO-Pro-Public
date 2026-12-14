@@ -184,6 +184,10 @@ function bucketsFor(startMs, endMs, period) {
 const ENERGY_BY_ID = {}; for (const [k, id] of Object.entries(SC.chart ? SC.chart.energy : {})) ENERGY_BY_ID[id] = k;
 const POWER_BY_ID = {}; if (SC.chart) for (const [k, id] of Object.entries(SC.chart.entities)) POWER_BY_ID[id] = k;
 const POWER_FIELD = { solar: 'pv', house: 'house', battery: 'bat', grid: 'grid', soc: 'soc' };
+// What the synthetic SENSOR reports. The simulation keeps charging positive; the dongle's real battery sensor reports DISCHARGE as positive, which the
+// dashboards declare with battery_charge_positive: false on the chart (UI-03). The stand-in sensor follows that declaration, so the page shows what the
+// card does with the real sensor's sign.
+const rawOf = (k, r) => (k === 'battery' && SC.chart && SC.chart.battery_charge_positive === false ? -r.bat : r[POWER_FIELD[k]]);
 async function callWS(msg) {
   const st = Date.parse(msg.start_time), en = Date.parse(msg.end_time), now = SC.nowMs;
   if (SC.noData) return {};
@@ -192,7 +196,7 @@ async function callWS(msg) {
     for (const id of msg.entity_ids) {
       const k = POWER_BY_ID[id]; if (!k) continue;
       const rows = [];
-      for (let d = midnight(st); d < Math.min(en, now); d += DAY) for (const r of simCached(d)) { if (r.t >= st && r.t <= Math.min(en, now)) rows.push({ s: String(Math.round(r[POWER_FIELD[k]] * (k === 'soc' ? 10 : 1)) / (k === 'soc' ? 10 : 1)), lu: r.t / 1000 }); }
+      for (let d = midnight(st); d < Math.min(en, now); d += DAY) for (const r of simCached(d)) { if (r.t >= st && r.t <= Math.min(en, now)) rows.push({ s: String(Math.round(rawOf(k, r) * (k === 'soc' ? 10 : 1)) / (k === 'soc' ? 10 : 1)), lu: r.t / 1000 }); }
       out[id] = rows;
     }
     return out;
@@ -207,7 +211,7 @@ async function callWS(msg) {
         let days = []; for (let d = midnight(b0); d < b1; d += DAY) if (d <= now) days.push(d);
         if (msg.period === 'hour') continue;
         if (ENERGY_BY_ID[id]) { let v = 0; for (const d of days) v += kwhOf(simCached(d), ENERGY_BY_ID[id], d + DAY - 1); rows.push({ start: b0, end: b1, change: Math.round(v * 100) / 100 }); }
-        else { const k = POWER_BY_ID[id]; if (!k) continue; let v = 0, n = 0; for (const d of days) for (const r of simCached(d)) { v += r[POWER_FIELD[k]]; n++; } rows.push({ start: b0, end: b1, mean: n ? v / n : null }); }
+        else { const k = POWER_BY_ID[id]; if (!k) continue; let v = 0, n = 0; for (const d of days) for (const r of simCached(d)) { v += rawOf(k, r); n++; } rows.push({ start: b0, end: b1, mean: n ? v / n : null }); }
       }
       out[id] = rows;
     }
@@ -220,7 +224,7 @@ function todayStates() {
   if (SC.chart) {
     for (const [k, id] of Object.entries(SC.chart.today)) out[id] = { state: String(Math.round(kwhOf(rows, k, SC.nowMs) * 100) / 100), attributes: { unit_of_measurement: 'kWh' } };
     const last = rows.filter((r) => r.t <= SC.nowMs).pop();
-    for (const [k, id] of Object.entries(SC.chart.entities)) out[id] = { state: String(Math.round(last[POWER_FIELD[k]])), attributes: {} };
+    for (const [k, id] of Object.entries(SC.chart.entities)) out[id] = { state: String(Math.round(rawOf(k, last))), attributes: {} };
   }
   return out;
 }

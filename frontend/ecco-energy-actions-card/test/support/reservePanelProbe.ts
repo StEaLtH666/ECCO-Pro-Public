@@ -4,7 +4,7 @@ import { handlersOf } from "./controlsProbe.ts";
 import type { Handler } from "./controlsProbe.ts";
 import { flatten } from "./loadCard.ts";
 import { NOW_MS } from "./overrideFixtures.ts";
-import { EFFECTIVE_ID, OWNER_ID, RESULT_ID, SCRIPT_ID, STATUS_ID, TEXT, panelConfig, reserveStates } from "./reserveFixtures.ts";
+import { EFFECTIVE_ID, OWNER_ID, RESULT_ID, SCRIPT_ID, STANDING, STATUS_ID, TEXT, panelConfig, reserveStates } from "./reserveFixtures.ts";
 import type { ReserveOpts } from "./reserveFixtures.ts";
 import type { States } from "./fixtures.ts";
 
@@ -205,6 +205,31 @@ export function reservePanelProblems(Card: Ctor): string[] {
       if (a.calls.length) bad.push("the plan path carried the reserve call");
       sendR(reserveCall(5, false));
       if (a.calls.length !== 1) bad.push("the allowed reserve call was dropped");
+    }
+    // 10. the standing line (owner decision of 14 Dec 2026): in EVERY state of the panel, exactly once, word for word, and with its marker
+    {
+      const every: [string, ReserveOpts][] = [
+        ["the registers match", { status: "MATCH", floor: 5 }],
+        ["the registers read below", {}],
+        ["the registers read above", { status: "ABOVE", floor: 10 }],
+        ["the comparison is pending", { status: "PENDING", floor: null }],
+        ["the registers cannot be read", { status: "UNREADABLE", floor: null }],
+        ["the read-back is missing", { status: null }],
+        ["the script is missing", { script: false }],
+        ["your reserve cannot be read", { owner: "unavailable" }],
+        ["the plan reserve cannot be read", { effective: null }],
+        ["the warning sensor is missing", { flag: null }],
+        ["the result text is missing", { result: null }],
+      ];
+      for (const [why, opts] of every) {
+        const t = mk(reserveStates(opts)).text();
+        const own = t.slice(t.indexOf(BLOCK));
+        if (own.split(STANDING).length - 1 !== 1) bad.push("the standing line is not drawn exactly once, word for word, while " + why);
+        if (!own.includes("data-reserve-standing")) bad.push("the standing line has no marker while " + why);
+      }
+      // it is drawn before the figures and the control, so it is read first
+      const t = mk(reserveStates()).text();
+      if (!(t.indexOf("data-reserve-standing") > 0 && t.indexOf("data-reserve-standing") < t.indexOf("data-figure=\"reserve-own\""))) bad.push("the standing line is not drawn above the figures");
     }
   } catch (e) {
     bad.push("threw " + (e instanceof Error ? e.message : String(e)).slice(0, 160));

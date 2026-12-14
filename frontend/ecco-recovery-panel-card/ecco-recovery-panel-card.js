@@ -98,6 +98,21 @@ export function readEntity(cfg, getState, key) {
   return { id, configured: true, missing: false, down, state, attrs: o.attributes || {}, on: !down && state === 'on' };
 }
 
+/**
+ * Can a BUTTON entity be pressed? Yes unless it is missing or unavailable. Home Assistant reports a button that has never been
+ * pressed as "unknown" (its state is the time of the last press), so unknown means "pressable, never pressed yet" and must NOT be
+ * treated as down: STOP GRID CHARGING, both END buttons and the two Gentle recovery buttons are new entities that read unknown from
+ * the flash until each is first pressed (review UI-01). Only for button entities; the arm SWITCH and every sensor keep the
+ * unknown-is-unreadable rule.
+ */
+export function buttonAvailable(ent) {
+  return !!ent && ent.configured === true && ent.missing !== true && ent.state !== 'unavailable';
+}
+/** The same rule on a raw state object (what hass.states[id] holds), for the press path. */
+export function buttonStatePressable(o) {
+  return !!o && o.state !== undefined && o.state !== null && String(o.state) !== 'unavailable';
+}
+
 /** "k=v;k=v" text -> {k: v}; unknown keys are kept and ignored by callers (contract 1.4). */
 export function parseKv(s) {
   const out = {};
@@ -330,7 +345,7 @@ export function deriveRecovery(cfg, getState, nowMs, opts = {}) {
     step: up('recovery_step') ? clean(up('recovery_step')) : '', status: up('recovery_status') ? clean(up('recovery_status')) : '',
     readiness: { ok: rdOk, known: rdRaw !== null, failing: rdTokens || [], checks, extra, ready: E.recovery_ready.on, urmReady: E.urm_ready.on, urmReadyKnown: !E.urm_ready.down },
     profile, journal,
-    f4: { enabled: E.f4_button.configured && !E.f4_button.down },
+    f4: { enabled: buttonAvailable(E.f4_button) },
   };
   model.actions = deriveActions(cfg, E, model);
   return model;
@@ -351,12 +366,12 @@ export function deriveActions(cfg, E, m) {
     m.seq !== null ? `Accept the inverter as it is after event ${m.seq}` : '');
   mk('mode_full', hasScript('set_mode') && m.mode !== 'FULL', !hasScript('set_mode') ? 'The set-mode script is not configured.' : 'Already FULL.', 'Set recovery mode FULL');
   mk('mode_protect', hasScript('set_mode') && m.mode !== 'PROTECT_ONLY', !hasScript('set_mode') ? 'The set-mode script is not configured.' : 'Already PROTECT ONLY.', 'Set recovery mode PROTECT ONLY');
-  mk('end_lease', E.end_lease.configured && !E.end_lease.down, 'The END button is not available.', 'End the lease and restore normal current when safe');
-  mk('end_keep', E.end_keep_stopped.configured && !E.end_keep_stopped.down, 'The button is not available.', 'End the lease and keep grid charging stopped');
+  mk('end_lease', buttonAvailable(E.end_lease), 'The END button is not available.', 'End the lease and restore normal current when safe');
+  mk('end_keep', buttonAvailable(E.end_keep_stopped), 'The button is not available.', 'End the lease and keep grid charging stopped');
   const armOn = E.gentle_recovery_arm.on;
   mk('gentle_arm', E.gentle_recovery_arm.configured && !E.gentle_recovery_arm.down && !armOn, !E.gentle_recovery_arm.configured ? 'The arm switch is not configured.' : E.gentle_recovery_arm.down ? 'The arm switch is not available.' : 'Already armed.', 'Arm the Gentle recovery tools for 60 seconds');
-  mk('gentle_force', E.gentle_force_restore.configured && !E.gentle_force_restore.down && armOn, !armOn ? 'Arm first (the arm lasts 60 seconds).' : 'The button is not available.', 'Gentle: force restore the original current');
-  mk('gentle_accept', E.gentle_accept.configured && !E.gentle_accept.down && armOn, !armOn ? 'Arm first (the arm lasts 60 seconds).' : 'The button is not available.', 'Gentle: accept the current state');
+  mk('gentle_force', buttonAvailable(E.gentle_force_restore) && armOn, !armOn ? 'Arm first (the arm lasts 60 seconds).' : 'The button is not available.', 'Gentle: force restore the original current');
+  mk('gentle_accept', buttonAvailable(E.gentle_accept) && armOn, !armOn ? 'Arm first (the arm lasts 60 seconds).' : 'The button is not available.', 'Gentle: accept the current state');
   return a;
 }
 
@@ -589,7 +604,7 @@ export class EccoRecoveryPanelCard extends Base {
     if (now - this._f4At < 1000) return false;
     const id = this._cfg.entities.f4_button;
     const o = this._hass.states && this._hass.states[id];
-    if (!o || DOWN.includes(String(o.state))) return false;
+    if (!buttonStatePressable(o)) return false; // missing or unavailable; unknown (never pressed) is pressable
     this._f4At = now;
     this._hass.callService('button', 'press', { entity_id: id });
     this._schedule();

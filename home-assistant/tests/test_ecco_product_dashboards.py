@@ -19,6 +19,9 @@ cards by home-assistant/dashboards/build_product_dashboards.py. This suite prove
      in the Geek dashboard; F4 is configured on the status strip (Production) and on the Recovery panel (Geek) with the same button.
   7. FIT FOR A SITE: no IP address, URL host, token or private prefix in the new text; no Intelligence entity id; the site renderer accepts both
      files with a test slug; every custom card type is known (existing, third-party or one of the three new cards with a file in frontend/).
+  8. READ-ONLY INSTRUMENTS AND RAW CONTROLS (release-candidate review UI-04 and the dashboard half of WS-08): every helper that can be edited sits as a
+     simple-entity row (not editable) inside the Geek panels that are called read-only, except the three owner switches of the readiness panel; and the raw
+     dongle buttons each dashboard presses are an explicit list, so a new one needs a deliberate edit here.
 """
 from __future__ import annotations
 
@@ -153,6 +156,8 @@ c0 = charts["production"][0]
 check("the chart reads the five power series and the six energy counters (total) and the six running daily counters", set(c0["entities"]) == {"solar", "house", "battery", "grid", "soc"} and set(c0["energy"]) == set(c0["today"]) == {"solar", "house", "import", "export", "charge", "discharge"})
 check("every energy counter id is a contract counter (_total) and every running counter a _today", all(v.endswith("_total") for v in c0["energy"].values()) and all(v.endswith("_today") for v in c0["today"].values()))
 check("the Geek dashboard has no Power Flow chart (it is a Production instrument)", charts["geek"] == [])
+check("UI-03: the chart flips the dongle's battery sensor, which reports DISCHARGE as positive (battery_charge_positive: false), so above zero means charging in the day and the long views alike; the grid sensor already reads import as positive and is not flipped",
+      c0.get("battery_charge_positive") is False and "grid_import_positive" not in c0 and c0["entities"]["battery"].endswith("_ecco_battery_output_power"), str({k: c0.get(k) for k in ("battery_charge_positive", "grid_import_positive")}))
 
 # ------------------------------------------------------------------------------------------------------------------------------
 print("[5] contract conformance (T-023)")
@@ -203,7 +208,12 @@ print("[6] separation of the stop from the end and restore controls")
 FORBIDDEN_IN_PRODUCTION = ["end_gentle_lease_restore_when_safe", "end_and_keep_grid_stopped", "gentle_charge_force_" + "restore_original", "gentle_charge_accept_" + "current_state",
                            "script.ecco_recovery_restore_profile", "script.ecco_recovery_reactivate", "script.ecco_recovery_accept", "script.ecco_recovery_set_mode",
                            "gentle_charge_recovery_arm", "ecco_recovery_arm", "custom:ecco-recovery-panel-card"]
-check("Production carries no END, RESTORE, ACCEPT, RE-ACTIVATE, Force or recovery-arm control and no recovery panel", not [t for t in FORBIDDEN_IN_PRODUCTION if t in prod_text], str([t for t in FORBIDDEN_IN_PRODUCTION if t in prod_text]))
+check("Production carries none of the Gentle END buttons, the Gentle Force or Accept buttons, the URM recovery scripts or the recovery-arm switches, and no Recovery panel (the reused Energy Actions card keeps its own Free Power and Dump to Grid controls: next check)", not [t for t in FORBIDDEN_IN_PRODUCTION if t in prod_text], str([t for t in FORBIDDEN_IN_PRODUCTION if t in prod_text]))
+eacs = []
+walk(prod["views"], lambda m: eacs.append(m) if m.get("type") == "custom:ecco-energy-actions-card" else None)
+check("UI-11: the Free Power and Dump to Grid END, Dump Force-restore and Dump Accept buttons are on Production ONLY through the reused Energy Actions card, as on the legacy Overview (that is the stated exception)",
+      len(eacs) == 1 and eacs[0]["free_power"].get("end_restore", "").endswith("end_free_power_restore_now") and eacs[0]["dump_to_grid"].get("end_restore", "").endswith("end_dump_to_grid_restore_now")
+      and eacs[0]["dump_to_grid"].get("recovery_force_restore", "").endswith("dump_to_grid_force_" + "restore_original") and eacs[0]["dump_to_grid"].get("recovery_accept", "").endswith("dump_to_grid_accept_" + "current_state"), str(len(eacs)))
 check("Geek carries the recovery panel with the four scripts and the END buttons", all(t in geek_text for t in ("script.ecco_recovery_restore_profile", "script.ecco_recovery_reactivate", "script.ecco_recovery_accept", "script.ecco_recovery_set_mode", "end_and_keep_grid_stopped", "end_gentle_lease_restore_when_safe")))
 check("the Recovery panel is configured with the two Gentle recovery buttons and the arm switch (contract FW-008, FW-009, FW-034)",
       panels[0]["entities"].get("gentle_force_restore") == GENTLE_FORCE and panels[0]["entities"].get("gentle_accept") == GENTLE_ACCEPT
@@ -289,6 +299,54 @@ for nm, rel, t in (("production", "home-assistant/dashboards/ecco_production.yam
         check(f"{nm}: the site renderer accepts the file with a test slug and leaves no default slug behind (beyond the legacy file's own)", ok and bare <= legacy_bare, f"rendered={ok} extra={sorted(bare - legacy_bare)[:3]}")
     except Exception as exc:  # noqa: BLE001
         check(f"{nm}: the site renderer accepts the file with a test slug", False, f"{type(exc).__name__}: {exc}")
+
+# ------------------------------------------------------------------------------------------------------------------------------
+print("[8] read-only instruments and raw controls (UI-04, WS-08 dashboard half)")
+EDITABLE_DOMAINS = {"input_boolean", "input_number", "input_select", "input_text", "input_datetime", "switch", "number", "select", "button", "script", "automation", "text", "light", "fan", "cover", "climate", "lock", "siren"}
+OWNER_SWITCHES = {"input_boolean.ecco_legacy_smartdeye_disconnected", "input_boolean.ecco_gentle_automation_enabled", "input_boolean.ecco_gentle_unattended_allowed"}   # HA-008, HA-009, HA-053
+def sections_by_heading(view):
+    out = {}
+    for sec in view.get("sections", []):
+        cards = sec.get("cards", [])
+        head = next((c.get("heading") for c in cards if c.get("type") == "heading"), None)
+        if head:
+            out[head] = cards
+    return out
+def editable_rows(cards):
+    rows = []
+    for c in cards:
+        if c.get("type") == "entities":
+            for r in c.get("entities", []):
+                eid = r if isinstance(r, str) else r.get("entity", "")
+                kind = "" if isinstance(r, str) else r.get("type", "")
+                if eid.split(".", 1)[0] in EDITABLE_DOMAINS:
+                    rows.append((c.get("title", ""), eid, kind))
+    return rows
+geek_secs = sections_by_heading(geek["views"][0])
+for head in ("Safety instruments", "Clock and time", "Registers and telemetry (SmartDeye parity)"):
+    rows = editable_rows(geek_secs.get(head, []))
+    check(f"UI-04: every editable helper in the read-only Geek panel '{head}' is a simple-entity row (not editable)", head in geek_secs and all(k == "simple-entity" for _t, _e, k in rows), str([r for r in rows if r[2] != "simple-entity"]))
+check("UI-04: the last-unexplained-change stamp sits in the Safety instruments as a simple-entity row (a tap cannot backdate it, which would end the seven-day quiet rule)",
+      ("Counters (write, unexplained change and stop counts)", "input_datetime.ecco_unexplained_change_last", "simple-entity") in editable_rows(geek_secs.get("Safety instruments", [])))
+alert_cards = [c for c in geek_secs.get("Alerts and the commissioning runner", []) if c.get("title") == "Alert latches and causes"]
+check("UI-04: the alert latches and causes are simple-entity rows", len(alert_cards) == 1 and all(k == "simple-entity" for _t, _e, k in editable_rows(alert_cards)))
+ready_rows = editable_rows(geek_secs.get("Readiness and legacy writers", []))
+check("UI-04: in the readiness panel exactly the three owner switches (HA-008, HA-009, HA-053) are editable rows", {e for _t, e, k in ready_rows if k != "simple-entity"} == OWNER_SWITCHES, str([r for r in ready_rows if r[2] != "simple-entity"]))
+check("UI-04 (the check itself can fail): a date-time input row of an instruments panel that is NOT a simple-entity row is found",
+      editable_rows([{"type": "entities", "title": "t", "entities": [{"entity": "input_datetime.x", "name": "x"}]}]) == [("t", "input_datetime.x", "")])
+
+DEVB = re.compile(r"button\.ecco_clock_dongle_([a-z0-9_]+)")
+SLOTS = range(1, 7)
+PROD_RAW = {"stop_grid_charging", "start_free_power_charge_now", "end_free_power_restore_now", "start_dump_to_grid_now", "end_dump_to_grid_restore_now",
+            "dump_to_grid_force_" + "restore_original", "dump_to_grid_accept_" + "current_state"}
+GEEK_RAW = ({"stop_grid_charging", "end_gentle_lease_restore_when_safe", "end_and_keep_grid_stopped", "gentle_charge_force_" + "restore_original", "gentle_charge_accept_" + "current_state",
+             "ecco_fall" + "back_profile_review_current_configuration", "load_all_current_tou_slots_to_manual_staging", "load_current_reg244_to_staging", "apply_staged_reg244_settings",
+             "restore_original_" + "reg244", "sync_inverter_clock"}
+            | {f"load_current_slot_{n}_to_manual_staging" for n in SLOTS} | {f"apply_manual_slot_{n}_settings" for n in SLOTS})
+check("WS-08 (dashboards): the raw dongle buttons the Production dashboard presses are exactly this list (F4, the Free Power and Dump to Grid controls of the reused Energy Actions card); a new one needs a deliberate edit",
+      set(DEVB.findall(prod_text)) == PROD_RAW, str(set(DEVB.findall(prod_text)) ^ PROD_RAW))
+check("WS-08 (dashboards): the raw dongle buttons the Geek dashboard presses are exactly this list (F4 and the Recovery panel's END and Gentle buttons, the profile Review, the TOU staging and apply rows, the register 244 rows, the clock sync); a new one needs a deliberate edit",
+      set(DEVB.findall(geek_text)) == GEEK_RAW, str(set(DEVB.findall(geek_text)) ^ GEEK_RAW))
 
 print("")
 if FAILURES:

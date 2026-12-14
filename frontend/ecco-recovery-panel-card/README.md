@@ -21,6 +21,10 @@ unchanged.
 Every call is trusted-click only and goes through one function (`serviceFor`); the card never types the firmware's confirmation phrases
 (the scripts do) and never writes the profile. A refused request is the firmware's answer. Unreadable latch counts as latched.
 
+A button entity that has never been pressed reads `unknown` in Home Assistant, and that is pressable: STOP GRID CHARGING, both END buttons and
+the two Gentle recovery buttons are new entities that read unknown from the flash until each is first pressed, so only a missing or
+unavailable button is drawn disabled. The arm SWITCH and every sensor keep the rule that unknown is an unreadable value.
+
 ## Configuration
 
 ```yaml

@@ -411,6 +411,7 @@ svg{display:block;width:100%;height:auto;touch-action:pan-y}
 .tip b{display:block;margin-bottom:2px}
 .tip i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
 .legend{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+.signs{font-size:11px;line-height:1.4;opacity:.7;margin:0 0 4px}
 button.lg{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.04);font-size:12px}
 button.lg i{width:10px;height:10px;border-radius:50%}
 button.lg[aria-pressed="false"]{opacity:.4;text-decoration:line-through}
@@ -463,6 +464,18 @@ export function renderLegend(model) {
     `<button class="lg" type="button" data-act="legend" data-key="${s.key}" aria-pressed="${model.hidden.has(s.key) ? 'false' : 'true'}"><i style="background:${s.color}"></i>${esc(s.name)}</button>`).join('')}</div>`;
 }
 
+/**
+ * One line that says which way the battery and the grid are drawn, in EVERY period (review UI-03). The two modes are normalised to one convention
+ * before drawing: the day views flip a sensor that reports the other way (battery_charge_positive: false for a discharge-positive sensor), and the long
+ * views are charge minus discharge and import minus export. So "above zero" means the same thing in Today and in This week.
+ */
+export function renderSigns(model) {
+  const parts = [];
+  if (model.series.battery && model.series.battery.length) parts.push('Battery: above zero is charging, below zero is discharging.');
+  if (model.series.grid && model.series.grid.length) parts.push('Grid: above zero is import, below zero is export.');
+  return parts.length ? `<div class="signs" data-part="signs">${parts.join(' ')}</div>` : '';
+}
+
 export function renderTotals(model) {
   const t = model.totals;
   if (!t) return '';
@@ -491,7 +504,7 @@ export function renderCard(model, ui = {}) {
   let body;
   if (model.loading && !model.hasData) body = '<div class="empty" data-part="loading" role="status">Loading the chart...</div>';
   else if (!model.hasData) body = `<div class="empty" data-part="empty" role="status">${esc(model.emptyText || 'No data for this period.')}</div>`;
-  else body = `<div class="chartwrap" data-part="chartwrap">${renderSvg(model, width, height)}<div class="tip" data-part="tip" style="display:none" role="presentation"></div></div>${renderLegend(model)}${renderTotals(model)}`;
+  else body = `<div class="chartwrap" data-part="chartwrap">${renderSvg(model, width, height)}<div class="tip" data-part="tip" style="display:none" role="presentation"></div></div>${renderLegend(model)}${renderSigns(model)}${renderTotals(model)}`;
   const notes = (model.notes || []).map((n) => `<div class="status warn" data-part="note">${esc(clean(n))}</div>`).join('');
   const stamp = model.updatedMs ? `<div class="status" data-part="stamp">${model.loading ? 'Updating... ' : ''}Updated ${esc(hhmm(model.updatedMs, model.tz))}. ${esc(model.sourceText || '')}</div>` : '';
   return `<div class="card">${renderHead(model, ui)}${renderPresets(model.period)}${body}${notes}${stamp}</div>`;

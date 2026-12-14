@@ -103,16 +103,45 @@ test('the dead-man, an owed stop and unreadable flags each keep F4 visible', () 
   }
 });
 
-test('F4 stays visible when always is configured, and is disabled when the button is down', () => {
+test('F4 stays visible when always is configured; the button is enabled unless it is missing or unavailable', () => {
+  // UI-01: this test used to pin "unknown = disabled", which greyed STOP GRID CHARGING from the flash until its first press.
   const m = derive({}, { ...CFG, f4_always: true });
   assert.equal(m.f4.visible, true);
   assert.equal(m.f4.why, 'Always available.');
-  assert.equal(m.f4.enabled, false, 'fixture button state is unknown');
+  assert.equal(m.f4.enabled, true, 'the fixture button reads unknown (never pressed): pressable');
+  assert.equal(m.f4.disabledText, '');
   const up = card.deriveStatus(CFG, getter(pack({ gentle_active: 'on', f4_button: '2026-12-12T19:00:00+00:00' })), NOW);
   assert.equal(up.f4.enabled, true);
-  const missing = card.deriveStatus(CFG, getter(pack({ gentle_active: 'on', f4_button: null })), NOW);
-  assert.equal(missing.f4.enabled, false);
-  assert.match(missing.f4.disabledText, /not available/);
+  for (const v of ['unavailable', null]) {
+    const down = card.deriveStatus(CFG, getter(pack({ gentle_active: 'on', f4_button: v })), NOW);
+    assert.equal(down.f4.enabled, false, String(v));
+    assert.match(down.f4.disabledText, /not available/);
+  }
+});
+
+test('UI-01: a button that was never pressed reads unknown and is pressable; only missing and unavailable are not', () => {
+  const one = (state) => card.readEntity(CFG, getter(pack({ f4_button: state })), 'f4_button');
+  assert.equal(card.buttonAvailable(one('unknown')), true, 'never pressed');
+  assert.equal(card.buttonAvailable(one('2026-12-12T19:00:00+00:00')), true, 'pressed before');
+  assert.equal(card.buttonAvailable(one('unavailable')), false);
+  assert.equal(card.buttonAvailable(one(null)), false, 'missing entity');
+  assert.equal(card.buttonAvailable(card.readEntity({ entities: {} }, getter({}), 'f4_button')), false, 'not configured');
+  assert.equal(card.buttonAvailable(null), false);
+  assert.equal(card.buttonStatePressable({ state: 'unknown' }), true);
+  assert.equal(card.buttonStatePressable({ state: 'unavailable' }), false);
+  assert.equal(card.buttonStatePressable({ state: undefined }), false);
+  assert.equal(card.buttonStatePressable({ state: null }), false);
+  assert.equal(card.buttonStatePressable(undefined), false);
+  // the rule is for the button only: an unreadable LATCH is still latched, an unknown sensor is still down
+  assert.equal(derive({ recovery_latch: 'unknown' }).latched, true);
+  assert.equal(card.readEntity(CFG, getter(pack({ f4_state: 'unknown' })), 'f4_state').down, true);
+  // an install-day house: every lease off, the F4 button never pressed, a lease opens -> the stop is enabled at once
+  for (const lease of ['gentle_active', 'free_power_active', 'dump_active']) {
+    const m = derive({ [lease]: 'on', f4_button: 'unknown' });
+    assert.equal(m.f4.visible, true, lease);
+    assert.equal(m.f4.enabled, true, lease);
+  }
+  assert.equal(derive({ recovery_latch: 'on', f4_button: 'unknown' }).f4.enabled, true);
 });
 
 test('alerts, owed and overdue stops, inhibits and overrides', () => {
@@ -134,6 +163,71 @@ test('alerts, owed and overdue stops, inhibits and overrides', () => {
   assert.equal(m.headline, 'Override on: Skip tonight, Hold battery.');
   m = derive({ plan_export_hold: { state: 'held', attributes: {} } });
   assert.equal(m.headline, 'An override is on.');
+});
+
+test('UI-02: a configured safety input that cannot be read withholds the green All clear and says what it cannot read', () => {
+  const keys = ['alert_active', 'f4_state', 'planned_stop_owed', 'baseline_tick_overdue', 'start_inhibit', 'plan_export_hold',
+    'gentle_active', 'free_power_active', 'dump_active', 'deadman_armed'];
+  assert.deepEqual(card.WATCHED_INPUTS.map((w) => w[0]).sort(), [...keys].sort(), 'the watched list is exactly the ten inputs');
+  for (const key of keys) {
+    for (const v of ['unknown', 'unavailable', null]) {
+      const m = derive({ [key]: v });
+      assert.equal(m.level, 'attention', `${key}=${v}`);
+      assert.match(m.headline, /^ECCO cannot read /, `${key}=${v}`);
+      assert.match(m.headline, /so it cannot say that all is clear\.$/);
+      assert.doesNotMatch(m.headline, /All clear|nothing needs you/, `${key}=${v}`);
+      assert.match(m.detail, /Geek dashboard shows which sensor/);
+    }
+  }
+  // several at once are listed, at most three named
+  let m = derive({ alert_active: 'unavailable', planned_stop_owed: null });
+  assert.equal(m.headline, 'ECCO cannot read the alert flag and the owed-stop flag, so it cannot say that all is clear.');
+  m = derive({ alert_active: null, planned_stop_owed: null, baseline_tick_overdue: null, start_inhibit: null, plan_export_hold: null });
+  assert.equal(m.headline, 'ECCO cannot read the alert flag, the owed-stop flag, the overdue-stop flag and 2 more, so it cannot say that all is clear.');
+  // an input that is not configured is not an input the strip depends on
+  const bare = card.deriveStatus({ entities: { recovery_latch: IDS.recovery_latch, f4_button: IDS.f4_button } }, getter(pack()), NOW, { timeZone: 'UTC' });
+  assert.equal(bare.level, 'ok');
+  // a real state still wins over the unreadable-input sentence, which then only adds a note
+  m = derive({ gentle_active: 'on', alert_active: 'unavailable' });
+  assert.equal(m.level, 'active');
+  assert.equal(m.headline, 'Gentle charging is running.');
+  assert.ok(m.notes.includes('Cannot be read right now: the alert flag.'), m.notes.join('|'));
+  m = derive({ alert_active: 'on', planned_stop_owed: 'unknown' });
+  assert.equal(m.level, 'attention');
+  assert.match(m.headline, /alert is active/);
+  assert.ok(m.notes.some((n) => /owed-stop flag/.test(n)));
+  m = derive({ start_inhibit: 'SKIP_TONIGHT', baseline_tick_overdue: 'unavailable' });
+  assert.equal(m.level, 'notice');
+  assert.ok(m.notes.some((n) => /overdue-stop flag/.test(n)));
+  // the latch rule above all: a latched strip stays critical and says its own sentence
+  m = derive({ recovery_latch: 'on', alert_active: 'unavailable' });
+  assert.equal(m.level, 'critical');
+  assert.equal(m.notes.length, 0);
+  // everything readable again: the calm evening is green again
+  assert.equal(derive().level, 'ok');
+});
+
+test('UI-02: while readiness lists a profile, recovery or data-trust blocker the strip does not say nothing needs you', () => {
+  for (const b of card.SAFETY_BLOCKERS) {
+    const m = derive({ readiness: 'NOT_READY', readiness_blockers: b });
+    assert.equal(m.level, 'notice', b);
+    assert.equal(m.headline, `ECCO is watching, but Gentle charging is not ready: ${card.BLOCKER_TEXT[b]}.`, b);
+    assert.doesNotMatch(m.headline, /nothing needs you/);
+  }
+  let m = derive({ readiness: 'NOT_READY', readiness_blockers: 'OUTSIDE_WINDOW,PROFILE_NOT_VALID,URM_NOT_READY' });
+  assert.equal(m.headline, 'ECCO is watching, but Gentle charging is not ready: the saved fallback profile is not valid.');
+  assert.equal(m.detail, '1 more reason are on the Geek dashboard.');
+  // ordinary blockers (outside the window, automation switched off, an older writer) do not turn the card from green
+  for (const b of ['OUTSIDE_WINDOW', 'AUTOMATION_DISABLED', 'LEGACY_NOT_RETIRED', 'OWNER_NOT_PRESENT', 'UNATTENDED_NOT_ALLOWED', 'ALERT_DRILL_STALE']) {
+    assert.equal(derive({ readiness: 'NOT_READY', readiness_blockers: b }).level, 'ok', b);
+  }
+  // a ready house, and a blocker token that is only listed while READY (never), stay green
+  assert.equal(derive({ readiness: 'UNATTENDED_READY', readiness_blockers: 'PROFILE_NOT_VALID' }).level, 'ok');
+  // unreadable inputs come first when both apply
+  m = derive({ readiness: 'NOT_READY', readiness_blockers: 'PROFILE_NOT_VALID', alert_active: 'unavailable' });
+  assert.match(m.headline, /^ECCO cannot read the alert flag/);
+  // a real lease or inhibit sentence is not replaced
+  assert.match(derive({ readiness: 'NOT_READY', readiness_blockers: 'PROFILE_NOT_VALID', start_inhibit: 'SKIP_TONIGHT' }).headline, /Skip tonight/);
 });
 
 test('priority: latch beats F4 beats alert beats lease beats inhibit', () => {
@@ -201,6 +295,8 @@ test('text hygiene: sentences are plain ASCII, bounded, and never advise END, Fo
     { alert_active: 'on' }, { planned_stop_owed: 'on' }, { planned_stop_owed: 'on', baseline_tick_overdue: 'on' },
     { start_inhibit: 'RECOVERY_LATCH,SKIP_TONIGHT' }, { readiness: 'NOT_READY', readiness_blockers: Object.keys(card.BLOCKER_TEXT).join(',') },
     { plan_export_hold: { state: 'held', attributes: { held_by: ['Skip tonight'] } } },
+    { alert_active: 'unavailable' }, { gentle_active: 'on', alert_active: null, planned_stop_owed: 'unknown' },
+    { readiness: 'NOT_READY', readiness_blockers: 'PROFILE_NOT_VALID,URM_NOT_READY,IMPORT_DATA_UNTRUSTED' },
   ];
   const advice = /\b(END|Force|Accept|START|raise|increase)\b/;
   for (const s of scenarios) {

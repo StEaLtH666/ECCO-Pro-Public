@@ -12,6 +12,14 @@ export const FLAG_ID = "binary_sensor.ecco_reserve_floor_registers_below_reserve
 export const EFFECTIVE_ID = "sensor.ecco_plan_effective_reserve";
 export const FIRST_RUN_ID = "input_boolean.ecco_defaults_initialized";
 
+/**
+ * The standing sentence of the reserve panel, word for word (owner decision of 14 Dec 2026: the software reserve must not be represented as a guaranteed
+ * emergency reserve during ordinary household consumption or Home Assistant failure; an independent reserve is a v1.1 priority). Restated here, not read
+ * from the card, so a test that compares against it pins the wording itself.
+ */
+export const STANDING =
+  "Your reserve is a setting inside ECCO's plan. Ordinary use of the house can still take the battery below it, and it does nothing if Home Assistant is down. An independent reserve is planned for a later version.";
+
 export interface ReserveOpts {
   /** Your reserve: a number, a raw state text, or null (the entity does not exist). */
   owner?: number | string | null;
