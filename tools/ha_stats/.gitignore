@@ -1,0 +1,6 @@
+# run output of the isolated-instance suite and backups of a real run never belong in the repository
+runs/
+*.log
+*.db
+.iso_token
+__pycache__/
