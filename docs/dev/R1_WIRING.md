@@ -142,6 +142,27 @@ nothing here is for flashing without the owner's separate authorisation. Evidenc
 9. The readiness facts `records_readable` and `lease_marker_witness` of FW-033 (URM ready) are never set by the glue and read true (CCR-18): URM ready reflects the profile VALID, the live match, the store not lost and a known mode only.
 8. S-004 for Free Power and Dump (the latched ceiling, bound and adjusted mask in their own records) is not built; only the Gentle lease is covered.
 
+## Release-candidate review fixes of the firmware lane (round 1; chain entry `fixfw1`, `registry/tests/_fixfw1_scope.py`)
+
+What changed after the independent review of d61ffb4 (review ids in brackets; every change has a test that failed on d61ffb4):
+
+- **The TOU editor and the register 244 harness refuse under the R1 state** [WS-01, contract FW-021]. `ecco_r1::r1_editor_blocked(rt, f)` is a conjunct of the six `apply_manual_slotN` conditions and of `apply_reg244_settings` and
+  `restore_reg244_snapshot`: the recovery latch (an open episode, an unreadable store, the RAM latch), an F4 run that is pending or UNCONFIRMED, an owed planned stop and an open recovery record refuse. A VERIFIED planned F4 owes the
+  baseline re-tick, which the owed stop covers; a VERIFIED emergency F4 sits behind the latch. The leases are refused by the legacy terms of each script. The TOU editor stays an owner configuration path and is NOT under T_cur
+  (the review's WS-02: an owner decision; only the refusals above were added). The register 244 obligation is not retired by R2 terminate (review F-16: a later round): with the latch set its restore is refused until the owner's ACCEPT.
+- **The Free Power START is sized to its overlay** [F-01, WS-04]. `r1_fp_start_safe_a(rt, f, requested_w, amps_max)` refuses unless est + min(requested W, AC(amps)) + 500 W fits under min(latched ceiling, 11,000 W); the inputs are
+  `r1_fp_start_w` and `r1_fp_start_amps` (the legacy START's own current: requested W / battery V, at most 185 A, 185 A when the voltage is unusable). The Gentle and Dump STARTs keep the generic check.
+- **The recovery record is durable before R2 and before any R3 write** [F-02]. `ecco_urm.h`: `UST_TERMINATE`, `UST_R3_BEGIN` and `UST_R3_WRITE` wait while `commit_owed`; the R3 bound also ends a held write.
+- **A Grid bit that is back after F4 verified is stopped again** [WS-05]. `urm_refire_f4`: a fresh read of an emergency episode at the lowering or the final step that shows a Grid bit re-runs F4 (at most `kF4RefireMax` = 3 per episode).
+- **The import governor is served before storage commits; a failing small commit backs off 15 s** [F-04].
+- **The post-raise watch acts under the latch** [F-05]: F4 re-runs (coalescing) on a breach; it escalates to F4 when the step-down attempts are spent [F-10]. [WS-03] Under an ACTIVE Gentle lease R1 writes nothing to register 230 (the
+  lease's own governor owns it); a breach that lasts 90 s calls F4. Under a Free Power lease a breach calls F4 at once (the lease ends restrictive-first; no floored 230 behind its restore). The protective step-down of the
+  protection response is written only under a lease that owns register 230 (Gentle, Free Power), and when the data returns before the grace ran out that lease is ended with F4 (never a floored 230 behind a lease engine).
+- **Replies are bound to the operation that waits for them** [F-06]: `R1IoWait` (shape, order of the requests of a class, exact register count); the pump waits 7000 ms.
+- **A profile Save is refused under a lease, an owed stop, an open record or the latch** [F-08, RN-03]: the Profile V2 sidecar makes a reviewed candidate not saveable (the V1 Save gate then refuses it).
+- **DURABLE_LOST clears on the owner's verified re-save** [F-14]; **a verified restore pays an owed planned stop** [F-11]; **the Force restore gate takes the lower of the overlay and the reviewed register 230** [WS-06].
+- OPEN ITEM (WS-05 / WS-V1): no legacy writer names `r1_op_in_progress` in its admission; the recovery manager re-runs F4 instead. Pinned by `test_r1_firmware_wiring.py` (`OPEN_ITEMS`).
+
 ## Extending the firmware wiring (the chain rule)
 
 The firmware YAML is chain-pinned. Every edit is an exact `(before, after)` pair in `_r1fw1_scope.EDITS`; `pre_r1fw1_firmware` undoes them byte for byte. To add an edit: append a pair (an

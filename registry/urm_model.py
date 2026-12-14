@@ -310,6 +310,7 @@ class UrmEnv:
     ceiling_latched_w: int = 0
     ready: bool = False
     attest: bool = False
+    grid_lost: bool = False
 
 
 @dataclass
@@ -346,6 +347,11 @@ class UrmMachine:
     last_raise_ms: int = 0
     ring_ready: bool = False
     ring: RingEntryV2 = field(default_factory=RingEntryV2)
+    f4_asked: bool = False   # WS-05: F4 was asked in this episode
+    refires: int = 0         # WS-05: F4 runs repeated because a fresh read showed a Grid bit again after F4 verified (bounded)
+
+
+kF4RefireMax = 3
 
 
 def urm_latch(m: UrmMachine) -> bool:
@@ -413,6 +419,8 @@ def urm_end_episode(m: UrmMachine, ring_result: int, e: UrmEnv) -> None:
     m.holds = m.mismatch = m.lower_tries = m.final_fails = 0
     m.r3_started = m.resuming = m.wrote_any = m.wrote_lower = m.terminated_any = False
     m.f4_unconfirmed_recorded = m.deferred_f4 = m.settle_hold = False
+    m.f4_asked = False
+    m.refires = 0
 
 
 def urm_trigger(m: UrmMachine, f4_reason: int, recovery_reason: int, e: UrmEnv) -> None:
@@ -431,8 +439,11 @@ def urm_trigger(m: UrmMachine, f4_reason: int, recovery_reason: int, e: UrmEnv) 
         m.r3_started = m.resuming = m.wrote_any = m.wrote_lower = m.terminated_any = False
         m.f4_unconfirmed_recorded = m.settle_hold = False
         m.live_valid = False
+        m.f4_asked = not deferred
+        m.refires = 0
         return
     F.f4_trigger(m.f4, f4_reason, e.now_ms)
+    m.f4_asked = True
     if UST_R3_READ <= m.stage <= UST_R3_WAIT:
         m.stage = UST_P_F4
         m.stage_ms = e.now_ms
@@ -496,7 +507,7 @@ def urm_gate_eval(m: UrmMachine, s: UrmStep, e: UrmEnv) -> G.GateOut:
 
 def urm_step(m: UrmMachine, e: UrmEnv) -> UrmAction:
     a = UrmAction()
-    if m.stage == UST_R3_BEGIN and m.r3_started and elapsed_ms(e.now_ms, m.r3_start_ms) >= m.r3_bound_s * 1000:
+    if (m.stage == UST_R3_BEGIN or (m.stage == UST_R3_WRITE and m.commit_owed)) and m.r3_started and elapsed_ms(e.now_ms, m.r3_start_ms) >= m.r3_bound_s * 1000:
         urm_finish(m, RE["BLOCKED_APPLY_FAILED"], R["R_URM_RESTORE_STEP_HELD"], e)
         return UrmAction(UA_WAIT)
     if urm_commit_due(m, e):
@@ -514,6 +525,8 @@ def urm_step(m: UrmMachine, e: UrmEnv) -> UrmAction:
         m.stage_ms = e.now_ms
         return UrmAction(UA_WAIT)
     if st in (UST_P_READ, UST_P_LOWER_READ, UST_FINAL_READ, UST_R3_READ, UST_R3_CONFIRM):
+        if st == UST_R3_READ and e.grid_lost:
+            return UrmAction(UA_WAIT)
         if st == UST_P_LOWER_READ and not urm_profile_valid(e):
             m.stage = UST_TERMINATE
             return UrmAction(UA_WAIT)
@@ -531,6 +544,11 @@ def urm_step(m: UrmMachine, e: UrmEnv) -> UrmAction:
     if st in (UST_P_LOWER_WRITE, UST_R3_WRITE):
         if not e.bus_free:
             return UrmAction(UA_WAIT)
+        if st == UST_R3_WRITE and m.commit_owed:
+            return UrmAction(UA_WAIT)
+        if st == UST_R3_WRITE and m.step.gated and e.grid_lost:
+            urm_hold_step(m, R["R_RAISE_CT_UNTRUSTED"], e)
+            return UrmAction(UA_WAIT)
         if st == UST_R3_WRITE and m.step.gated:
             if m.step.raise_kind == G.RK_RETICK_SOURCE and ((e.tickable_mask >> (m.step.slot - 1)) & 1) == 0:
                 urm_hold_step(m, R["R_BASELINE_TICK_HELD"], e)
@@ -543,8 +561,12 @@ def urm_step(m: UrmMachine, e: UrmEnv) -> UrmAction:
                 m.step.value = o.allowed_a
         return UrmAction(UA_WRITE, m.step.reg, m.step.value)
     if st == UST_TERMINATE:
+        if m.commit_owed:
+            return UrmAction(UA_WAIT)
         return UrmAction(UA_TERMINATE)
     if st == UST_R3_BEGIN:
+        if m.commit_owed:
+            return UrmAction(UA_WAIT)
         m.stage = UST_R3_READ
         m.stage_ms = e.now_ms
         return UrmAction(UA_WAIT)
@@ -646,6 +668,16 @@ def urm_lower_decide(m: UrmMachine, e: UrmEnv) -> None:
         m.stage = UST_TERMINATE
 
 
+def urm_refire_f4(m: UrmMachine, live: UrmLive, e: UrmEnv) -> bool:
+    if not m.f4_asked or m.refires >= kF4RefireMax or not urm_any_grid_bit(live):
+        return False
+    m.refires += 1
+    F.f4_trigger(m.f4, m.f4_reason, e.now_ms)
+    m.stage = UST_P_F4
+    m.stage_ms = e.now_ms
+    return True
+
+
 def urm_on_read(m: UrmMachine, ok: bool, live: UrmLive, e: UrmEnv) -> None:
     st = m.stage
     if st == UST_P_READ:
@@ -655,6 +687,7 @@ def urm_on_read(m: UrmMachine, ok: bool, live: UrmLive, e: UrmEnv) -> None:
         m.live_valid = True
         if e.obligation_open or (urm_profile_valid(e) and urm_differs_raising(e.profile, live)):
             F.f4_trigger(m.f4, m.f4_reason, e.now_ms)
+            m.f4_asked = True
             m.stage = UST_P_F4
             m.stage_ms = e.now_ms
             return
@@ -665,6 +698,8 @@ def urm_on_read(m: UrmMachine, ok: bool, live: UrmLive, e: UrmEnv) -> None:
             return
         m.live = live.copy()
         m.live_valid = True
+        if urm_refire_f4(m, live, e):
+            return
         urm_lower_decide(m, e)
         return
     if st == UST_FINAL_READ:
@@ -675,6 +710,8 @@ def urm_on_read(m: UrmMachine, ok: bool, live: UrmLive, e: UrmEnv) -> None:
             return
         m.live = live.copy()
         m.live_valid = True
+        if urm_refire_f4(m, live, e):
+            return
         if urm_profile_valid(e):
             r = urm_protect_only_result(e.profile, live)
             fault = R["R_URM_PROTECT_ONLY_HOLD"] if r == RE["PROTECTED_ONLY_BLOCKED_RAISE"] else R["R_URM_RESTORE_STEP_HELD"] if r == RE["PROTECTED_PARTIAL"] else 0
@@ -806,6 +843,8 @@ def urm_boot(m: UrmMachine, rec_load: int, rec: P.RecoveryRecordV2, obligation_o
     m.resuming = False
     m.live_valid = False
     m.holds = 0
+    m.f4_asked = False
+    m.refires = 0
     if rec_load == P.LOAD_ABSENT:
         m.rec = P.recovery_v2_clear_record(0, 0)
         if obligation_open:
@@ -818,12 +857,14 @@ def urm_boot(m: UrmMachine, rec_load: int, rec: P.RecoveryRecordV2, obligation_o
         m.stage_ms = e.now_ms
         if obligation_open:
             F.f4_trigger(m.f4, F4R["BOOT_OPEN_OBLIGATION"], e.now_ms)
+            m.f4_asked = True
         return
     bad = rec_load == P.LOAD_WRONG_SIZE or P.recovery_v2_defect(rec) != P.RV2_DEFECT_NONE
     if bad:
         m.rec = _lost_record(e, RE["BLOCKED_MARKER_DIVERGENCE"], R["R_UNEXPLAINED_CHANGE"])
         m.commit_owed = True
         F.f4_trigger(m.f4, F4R["BOOT_OPEN_OBLIGATION"], e.now_ms)
+        m.f4_asked = True
         m.settle_hold = True
         m.stage = UST_P_F4
         m.stage_ms = e.now_ms
@@ -837,6 +878,7 @@ def urm_boot(m: UrmMachine, rec_load: int, rec: P.RecoveryRecordV2, obligation_o
     m.f4.episode_slots = rec.f4_slots & 0x3F
     m.f4_reason = F4R["BOOT_OPEN_OBLIGATION"]
     F.f4_trigger(m.f4, F4R["BOOT_OPEN_OBLIGATION"], e.now_ms)
+    m.f4_asked = True
     m.stage_ms = e.now_ms
     m.settle_hold = rec.state in (RS["LATCHED_COMPLETE"], RS["BLOCKED"])
     m.wrote_any = (rec.flags & K.kFlagApplyCommitted) != 0
@@ -932,4 +974,4 @@ def urm_snapshot(m: UrmMachine) -> list:
             m.mode, int(urm_latch(m)), urm_published_state(m), int(m.ring_ready), *m.ring.key(), f.phase, f.state, f.reason, f.attempts, f.write_index, int(f.latch_ram),
             f.episode_slots, f.runs, f.unconfirmed, m.step.reg, m.step.value, m.step.index, m.rec.state, m.rec.result, m.rec.reason, m.rec.event_seq, m.rec.f4_slots,
             m.rec.fault_code, m.rec.held_back_mask, m.rec.last_step, m.rec.apply_attempts, m.rec.verify_mismatches, m.rec.flags, m.rec.latched_ceiling_w,
-            m.rec.unexplained_changes, m.rec.profile_generation, m.rec.mode_at_event, P.recovery_v2_defect(m.rec)]
+            m.rec.unexplained_changes, m.rec.profile_generation, m.rec.mode_at_event, P.recovery_v2_defect(m.rec), int(m.f4_asked), m.refires]

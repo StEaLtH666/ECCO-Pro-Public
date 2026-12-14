@@ -155,6 +155,7 @@ import _wpc2_scope as _wpc2  # noqa: E402
 import _sdp1_scope as _sdp1  # noqa: E402
 import _int1_scope as _int1  # noqa: E402
 import _int2_scope as _int2  # noqa: E402
+import _fixfw1_scope as _fixfw1  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _sgt1_scope as _sgt1  # noqa: E402
@@ -2024,7 +2025,25 @@ INT2 = Entry(
          "Assistant reads; the schedule gate as the third declared writer of the schedule result helpers); the firmware gains one read-only sensor (the minimum latched at the lease START, WP2 CCR-WP2-1); "
          "ZERO registry data, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2)
+# fixfw1 (the release-candidate review fixes of the firmware lane, round 1; _fixfw1_scope.py): made after int2, so its parent is int2. CHAIN-PINNED edit: the firmware YAML only (no global, script, sensor,
+# interval, durable commit or Modbus operation is added or removed: the deltas are empty). WS-01 (BLOCKER): the six TOU editor apply scripts and both register 244 scripts refuse under the R1 recovery latch,
+# a pending F4, an owed planned stop and an open recovery record; F-01 / WS-04: the Free Power START check is sized to the overlay; WS-06: the Force restore gate's live register 230; F-08 / RN-03: a reviewed
+# profile candidate is not saveable while a lease, an owed stop or the latch exists; F-14: a verified Profile V2 commit clears DURABLE_LOST; F-06: the pump binds every Modbus reply to its operation.
+FIXFW1 = Entry(
+    id="fixfw1", pr="FIXFW1", commit="unmerged",
+    reverts=dict(_fixfw1.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "a92d48ee7496a1677ba12d43075f955ecf135dafd0612ad63980abff3a99f0e8"},   # sha256 (LF) of the firmware YAML after fixfw1
+    deltas={},
+    added_files=_fixfw1.ADDED_FILES,
+    frozen_reverts=dict(_fixfw1.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FIXFW1): hashes its parent int2's fingerprint and every declaration above
+    fingerprint="237b3be60bb82dc21b6ea1b454503431a5cbad353b2178404626a297a14e5977",
+    note="the release-candidate review fixes of the firmware lane (round 1): the TOU editor and the register 244 harness refuse under the R1 latch (WS-01), the Free Power START is sized to the overlay (F-01), "
+         "a reviewed candidate is not saveable under a lease or latch (F-08), DURABLE_LOST clears on a verified re-save (F-14), the pump binds every reply to its operation (F-06); no entity, global, script or "
+         "Modbus operation is added; ZERO registry data, Intelligence or ecco_core change, nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

@@ -300,6 +300,31 @@ class R1PassThrough:
     def r1_start_safe_a(self, rt, f):
         return 0
 
+    # fixfw1 (WS-01, F-01, WS-06): the TOU editor / register 244 refusal, the Free Power START sizing inputs and the gate's live register 230. Transparent in the legacy scenarios (nothing is blocked,
+    # the sizing returns 0 like r1_start_safe_a, which the pass-through r1_start_check ignores); the wiring test sets editor_blocked to see the refusal of the real conditions.
+    editor_blocked = False
+
+    def r1_editor_blocked(self, rt, f):
+        self._note("r1_editor_blocked")
+        return self.editor_blocked
+
+    def r1_fp_start_safe_a(self, rt, f, watts, amps):
+        self._note("r1_fp_start_safe_a", int(watts), int(amps))
+        return 0
+
+    def r1_fp_start_w(self, watts):
+        w = float(watts)
+        return 0 if math.isnan(w) or w < 0 or w > 65000 else int(math.floor(w + 0.5))
+
+    def r1_fp_start_amps(self, watts, volts):
+        w, v = float(watts), float(volts)
+        if math.isnan(w) or math.isnan(v) or not v > 0 or w < 0:
+            return 185
+        return max(1, min(185, int(math.floor(w / v + 0.5))))
+
+    def r1_gate_live_a(self, reviewed_live, overlay_a):
+        return reviewed_live if reviewed_live != 0 and reviewed_live < overlay_a else overlay_a
+
     def r1_start_check(self, rt, f, other_lease, safe_a, need_live_match=True):
         self._note("r1_start_check", bool(other_lease), bool(need_live_match))
         bag = self._Bag()
@@ -367,7 +392,8 @@ class R1PassThrough:
 
 _R1_NAMES = frozenset({"kReasonNone", "HO_READY", "HO_WAIT", "HO_NONE", "r1_facts", "r1_rt", "r1_start_safe_a", "r1_start_check", "r1_legacy_raise_230",
                        "r1_stop_handover", "r1_set_request_ack", "r1_hold_text", "reason_name_r1", "r1_note_write", "r1_note_raise",
-                       "r1_legacy_raise_done", "r1_lease_cleared", "r1_ct_sample", "r1_heartbeat", "r1_terminated", "r1_legacy_restore_gate", "r1_grid_slot_running", "kMaxCurrentA", "r1_reboot_due", "r1_sync_blocked"})
+                       "r1_legacy_raise_done", "r1_lease_cleared", "r1_ct_sample", "r1_heartbeat", "r1_terminated", "r1_legacy_restore_gate", "r1_grid_slot_running", "kMaxCurrentA", "r1_reboot_due", "r1_sync_blocked",
+                       "r1_editor_blocked", "r1_fp_start_safe_a", "r1_fp_start_w", "r1_fp_start_amps", "r1_gate_live_a"})
 
 
 _R1_REF_DECL = re.compile(r"ecco_r1::(R1Facts|R1Runtime)\s*&\s*")

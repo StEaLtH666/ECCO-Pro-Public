@@ -45,6 +45,9 @@ constexpr uint32_t kLinkOkWindowS = 30;                // FW-075: a Modbus answe
 constexpr uint32_t kInflightTimeoutMs = 8000;          // a result that never arrives is a failed operation
 constexpr uint32_t kStepDownGapMs = 2000;              // between two step-down operations
 constexpr uint8_t kStepDownTries = 6;                  // per onset
+constexpr uint32_t kSmallRetryMs = 15000;              // F-04: a failed small-record commit is asked again after this long (like the 128-byte recovery record), never at once
+constexpr uint32_t kWatchYieldBreachS = 90;            // WS-03 / F-10: a watch breach that lasts this long calls F4: under an ACTIVE Gentle lease the lease's own governor owns register 230 (it did not cure the breach), and when the step-down cannot be made (a busy bus, an inverter that ignores the writes) nothing else would
+constexpr uint32_t kWaitStaleMs = 20000;               // F-06: a Modbus request whose terminal never came stops blocking the pump's reply binding after this long
 constexpr uint32_t kBusyHoldMs = 120000;               // a gate refusal is logged at most once per this interval
 constexpr uint32_t kRebootLossMs = 900000;             // contract 4.5: the quiescent reboot supervisor acts only after this long without an API client
 constexpr uint32_t kRebootRecheckMs = 5000;            // ... and only when quiescence holds again after this re-check
@@ -104,7 +107,8 @@ struct R1Io {
 enum SmallWhich : uint8_t { SMALL_PLANNED = 1, SMALL_INHIBIT = 2, SMALL_SETTINGS = 3, SMALL_RING = 4 };
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The facts the glue supplies (all current; every field has a fail-closed default)
+// The facts the glue supplies (all current; the defaults are fail-closed EXCEPT three that default to true and that the glue never sets: ownership_ok, records_readable and lease_marker_witness - review F-12 / WP1
+// CCR-18; the gate's FOREIGN refusal is therefore never produced by the firmware today, and FW-033 'URM ready' does not depend on the two record facts. The legacy raise sites state their own ownership read)
 // ---------------------------------------------------------------------------------------------------------------------
 struct R1Facts {
   uint32_t now_ms = 0;              // monotonic uptime
@@ -144,6 +148,7 @@ struct R1Facts {
   int16_t grid_slot_target = -1;                           // derived: the target of the RUNNING slot whose Grid bit is set (-1 = none or not known)
   // D4k: the Gentle lease and plan the stop at target watches (OP-09)
   bool gentle_active = false;                              // a Gentle lease is ACTIVE (not ending, not holding)
+  bool gentle_locked = false;                              // WS-03: ... but its engine takes NO decision (an operator lockout or an unreadable lease record): then R1 governs register 230 itself
   bool soc_ok = false;                                     // the battery SOC reading is fresh
   uint8_t soc = 0;
   uint8_t plan_target = 0;                                 // the Gentle plan's target SOC (0 = none)
@@ -333,6 +338,10 @@ struct R1Runtime {
   uint32_t planned_slot_end_epoch = 0;  // the end of the running Grid slot when the planned stop was asked (F4 verifies seconds later, the poll cache may have changed by then)
   BaselineTick bt;
   ArmWatch arm_watch[kArmWatchCount];  // N4
+  bool small_failed = false;           // F-04: the last small-record commit failed: the next one waits kSmallRetryMs
+  uint32_t small_fail_ms = 0;
+  bool breach_on = false;              // F-10 / WS-03: the watch's breach has lasted since breach_since_ms
+  uint32_t breach_since_ms = 0;
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -384,6 +393,22 @@ inline bool r1_obligation_any(const R1Runtime &rt, const R1Facts &f) { return f.
 // The obligation the URM and the protection response care about (a record in flight is the URM's own business).
 inline bool r1_obligation_for_urm(const R1Runtime &rt, const R1Facts &f) { return f.obligation_open || r1_planned_owed(rt); }
 
+// WS-03: the leases that OWN register 230 (Gentle and Free Power write it and restore it from their own evidence). A step-down of 230 behind such a lease would leave its evidence stale (a Gentle lockout, a
+// Free Power restore blocked with the overlay left on); a Dump lease, an owed planned stop or a register 244 transaction never write 230, so a floored 230 would have no owner at all.
+inline bool r1_owns_230(const R1Facts &f) { return (f.feature_mask & (kFeatureGentle | kFeatureFreePower)) != 0; }
+
+// WS-01 / F-08 / RN-03: the R1 states in which the firmware's own TOU editor apply and the register 244 harness are REFUSED (contract FW-021: while the recovery latch is on, every editor apply and raise is refused
+// by the firmware): the recovery latch (an open episode, an unreadable store, the RAM latch), an F4 run that is pending or UNCONFIRMED (a VERIFIED planned run leaves nothing owed: the owed planned stop below
+// covers it), an owed planned stop (its baseline re-tick must not be undone or hidden) and an open recovery record. The leases themselves are refused by the legacy conditions of each script.
+inline bool r1_editor_blocked(const R1Runtime &rt, const R1Facts &f) {
+  (void) f;
+  return urm_latch(rt.urm) || f4_pending(rt.urm.f4) || r1_planned_owed(rt) || r1_record_open(rt);
+}
+
+// F-08 / RN-03: the profile SAVE is refused in the editor's states and while ANY lease is open (Gentle, Free Power, Dump, register 244): a Save during a lease would store the lease's value as the normal
+// current, a Save during an owed planned stop would store the stopped source word (the owed re-tick would then be retired as "no longer backed"), a Save during an episode would store the protective state.
+inline bool r1_save_blocked(const R1Runtime &rt, const R1Facts &f) { return r1_editor_blocked(rt, f) || f.obligation_open; }
+
 inline uint8_t r1_profile_grid_mask(const R1Facts &f) {
   uint8_t m = 0;
   if (f.profile_class != PC_VALID) return 0;
@@ -411,6 +436,7 @@ inline UrmEnv r1_env(const R1Runtime &rt, const R1Facts &f) {
   e.ceiling_latched_w = f.ceiling_latched_w;
   e.ready = rt.ready_now;
   e.attest = f.arm_on;
+  e.grid_lost = f.grid_known && !f.grid_connected;
   return e;
 }
 
@@ -991,6 +1017,29 @@ inline uint16_t r1_start_safe_a(const R1Runtime &rt, const R1Facts &f) {
   return rt.import_trusted ? safe_current_a(r1_import_est(f), f.ceiling_latched_w, 0, kMaxCurrentA) : (uint16_t) 0;
 }
 
+// F-01 / WS-04: the Free Power START check sized to the OVERLAY. START sets the Grid bit on all six slots, the slot powers up to requested_w and register 230 to amps_max AT ONCE, so the charge it can add to
+// the house import is the smaller of the charger's AC power at that current and the slot power. The START is refused (0) unless est + that charge + the 500 W margin fits under min(latched ceiling, 11,000 W);
+// otherwise the largest current the overlay may use (amps_max, the current the legacy START would write at most) comes back. amps_max is the START's own current limit: min(requested W / battery V, the original
+// register 230 when it is known, 185 A); 185 A when the voltage is not usable (the worst case). The generic "some headroom exists" test (r1_start_safe_a, i_safe from zero) stays the Gentle and Dump check.
+inline uint16_t r1_fp_start_safe_a(const R1Runtime &rt, const R1Facts &f, uint16_t requested_w, uint16_t amps_max) {
+  if (!rt.import_trusted || amps_max == 0 || requested_w == 0) return 0;
+  const uint16_t amps = amps_max > kMaxCurrentA ? (uint16_t) kMaxCurrentA : amps_max;
+  const int32_t add = imin32((int32_t) requested_w, charger_ac_w(amps));
+  return (r1_import_est(f) + add + kGateMarginW <= effective_ceiling_w(f.ceiling_latched_w)) ? amps : (uint16_t) 0;
+}
+
+// The glue's two inputs of the Free Power START sizing: the requested power in whole watts (the number entity is bounded 500..8000 W; a NaN or negative reads as 0 = refused) and the current the legacy START
+// writes at most (requested watts / battery voltage rounded, at least 1 A, never above 185 A; 185 A, the worst case, when the voltage is not usable).
+inline uint16_t r1_fp_start_w(float watts) { return (std::isnan(watts) || watts < 0.0f || watts > 65000.0f) ? (uint16_t) 0 : (uint16_t) std::lround(watts); }
+inline uint16_t r1_fp_start_amps(float watts, float volts) {
+  if (std::isnan(watts) || std::isnan(volts) || !(volts > 0.0f) || watts < 0.0f) return (uint16_t) kMaxCurrentA;
+  const long a = std::lround(watts / volts);
+  return a < 1 ? (uint16_t) 1 : a > (long) kMaxCurrentA ? (uint16_t) kMaxCurrentA : (uint16_t) a;
+}
+// WS-06: the register 230 value a restore gate takes as LIVE: the overlay value the lease wrote, or the LOWER value that a review just read (after a protective step-down the register is below the overlay, so a
+// raise back to the original is bigger than the overlay suggests). Never higher than the overlay; a review that read nothing (0) changes nothing.
+inline uint16_t r1_gate_live_a(uint16_t reviewed_live, uint16_t overlay_a) { return (reviewed_live != 0 && reviewed_live < overlay_a) ? reviewed_live : overlay_a; }
+
 inline bool r1_breach(const R1Facts &f) {
   const int32_t cap = effective_ceiling_w(f.ceiling_latched_w);
   return f.import_mean30_w > cap || f.import_latest_w > cap + kGateMarginW;  // the Gentle governor's own test: the mean above, or the latest sample above by more than the margin
@@ -1109,15 +1158,41 @@ inline void r1_tick(R1Runtime &rt, const R1Facts &f) {
     r1_event(rt, now, "PROTECT", "PROTECTION_DATA_UNTRUSTED", protection_response_text(rt.prot_out.response), "raises blocked");
   }
   if (rt.prot_out.request_f4) r1_trigger(rt, f, F4R_PROTECTION_DATA_UNTRUSTED, RR_PROTECTION_DATA_UNTRUSTED);
-  // the post-raise watch: a breach steps 230 down and, at the floor, calls F4
-  bool sd_want = rt.prot_out.step_down;
-  if (rt.import_trusted && !urm_latch(rt.urm) && watch_active(rt.watch, now)) {
-    const uint8_t wa = watch_decide(rt.watch, now, r1_breach(f), rt.sd.at_floor);
-    if (wa == WA_STEP_DOWN) sd_want = true;
-    else if (wa == WA_F4) r1_trigger(rt, f, F4R_BREACH_AT_FLOOR, RR_BREACH_AT_FLOOR);
+  // the post-raise watch (FW-055): a breach steps 230 down and, at the floor, calls F4. It follows ANY raise and acts also while the recovery latch is set (F-05: the URM's own raises, the restore
+  // of an episode and END AND KEEP are raises too; under the latch the URM owns every write, so a breach there is answered by F4 again, which coalesces into the open episode).
+  //   WS-03: register 230 belongs to the lease that owns it. Under an ACTIVE Gentle lease its own governor (import_protect) writes the decrease and keeps its evidence, so R1 writes nothing and calls F4 when the
+  //   breach lasts kWatchYieldBreachS; under a Free Power lease (no governor of its own) the lease ends restrictive-first: F4 at the breach, never a floored 230 behind its restore.
+  //   F-10: when the step-down cannot be completed (its attempts are spent, the inverter ignores the writes) the watch escalates to F4 instead of waiting for a verified floor.
+  bool sd_want = rt.prot_out.step_down && r1_owns_230(f);
+  const bool latched_now = urm_latch(rt.urm);
+  const bool breach_now = r1_breach(f);
+  if (breach_now) {
+    if (!rt.breach_on) {
+      rt.breach_on = true;
+      rt.breach_since_ms = now;
+    }
+  } else {
+    rt.breach_on = false;
+  }
+  if (rt.import_trusted && watch_active(rt.watch, now)) {
+    const uint32_t breach_s = rt.breach_on ? elapsed_ms(now, rt.breach_since_ms) / 1000u : 0u;
+    const bool lease_governs = f.gentle_active && !f.gentle_locked && !latched_now;
+    const bool fp_lease = (f.feature_mask & kFeatureFreePower) != 0 && !latched_now;
+    const bool step_down_spent = rt.sd.tries >= kStepDownTries && !rt.sd.done;
+    const bool at_floor = rt.sd.at_floor || latched_now || fp_lease || step_down_spent || (breach_s >= kWatchYieldBreachS);  // a breach that lasts calls F4 whoever should have cured it: the governing Gentle lease, a busy bus that blocks the step-down, an inverter that ignores the writes
+    const uint8_t wa = watch_decide(rt.watch, now, breach_now, at_floor);
+    if (wa == WA_STEP_DOWN) {
+      if (!lease_governs) sd_want = true;
+    } else if (wa == WA_F4) {
+      r1_trigger(rt, f, F4R_BREACH_AT_FLOOR, RR_BREACH_AT_FLOOR);
+    }
   } else {
     watch_expire(rt.watch, now);
   }
+  // WS-03: R1 lowered register 230 under a lease that owns it (the protection response) and the protection data came back before the grace ran out (without this the grace's own F4 would have ended the lease):
+  // the lease's evidence no longer matches the register (Gentle would lock out at its next write, Free Power could not restore), so the lease is ended the clean way NOW: F4, then R2 retires it in place and the
+  // recovery manager owns the way back. The grace is never lengthened: F4 comes at the recovery of the data or at the end of the grace, whichever is first.
+  if (was_onset && !rt.prot.onset && rt.sd.done && r1_owns_230(f) && !urm_latch(rt.urm)) r1_trigger(rt, f, F4R_PROTECTION_DATA_UNTRUSTED, RR_PROTECTION_DATA_UNTRUSTED);
   if (sd_want && !rt.sd.wanted) {  // a new request starts a fresh bounded attempt
     rt.sd.tries = 0;
     rt.sd.done = false;
@@ -1141,6 +1216,15 @@ inline void r1_tick(R1Runtime &rt, const R1Facts &f) {
     rt.recovery_ring = ring_push(rt.recovery_ring, re);
     rt.urm.ring_ready = false;
     rt.ring_commit_owed = true;
+  }
+
+  // ---- F-11: the owner's RESTORE_PROFILE (or the FULL mode) that VERIFIED the whole saved profile has re-ticked every Grid slot the profile ticks: a planned stop that was owed before the emergency is paid.
+  // Without this the baseline re-tick (which does not run under the latch) kept OBLIGATION_OPEN for ever and REACTIVATE stayed NOT_READY.
+  if (r1_planned_owed(rt) && !rt.planned_commit_owed && rt.urm.stage == UST_HOLD && !rt.urm.commit_owed &&
+      (rt.urm.rec.result == RE_APPLIED_VERIFIED || rt.urm.rec.result == RE_ALREADY_AT_PROFILE)) {
+    rt.planned = seal_planned(PlannedStopRecordV1{});
+    rt.planned_commit_owed = true;
+    r1_event(rt, now, "BASELINE", "CLEARED", "PROFILE_VERIFIED", "the verified restore paid the owed planned stop");
   }
 
   // ---- re-activation readiness (computed before any owner action looks at it)
@@ -1396,31 +1480,33 @@ inline R1Io r1_next_io(R1Runtime &rt, const R1Facts &f) {
     default: break;
   }
   if (f4_pending(rt.urm.f4) || (urm_active(rt.urm) && rt.urm.stage != UST_HOLD)) return r1_make_io(IO_WAIT, IP_NONE, 0, 0, 0);  // the URM owns the bus until it is idle or holding
-  // the URM is idle or holding: the small records (storage only) first
-  if (rt.planned_commit_owed) {
-    rt.small_inflight = SMALL_PLANNED;
-    return r1_begin(rt, f, IP_COMMIT_SMALL, IO_COMMIT_SMALL, SMALL_PLANNED, 0, 0);
-  }
-  if (rt.inhibit_commit_owed) {
-    rt.small_inflight = SMALL_INHIBIT;
-    return r1_begin(rt, f, IP_COMMIT_SMALL, IO_COMMIT_SMALL, SMALL_INHIBIT, 0, 0);
-  }
-  if (rt.settings_commit_owed) {
-    rt.small_inflight = SMALL_SETTINGS;
-    return r1_begin(rt, f, IP_COMMIT_SMALL, IO_COMMIT_SMALL, SMALL_SETTINGS, 0, 0);
-  }
-  if (rt.ring_commit_owed) {
-    rt.small_inflight = SMALL_RING;
-    return r1_begin(rt, f, IP_COMMIT_SMALL, IO_COMMIT_SMALL, SMALL_RING, 0, 0);
-  }
-  if (urm_active(rt.urm)) return r1_make_io(IO_NONE, IP_NONE, 0, 0, 0);  // a held episode needs no step-down and no watch read: F4 already stopped the charge
-  if (rt.sd.wanted && !rt.sd.done && rt.sd.tries < kStepDownTries && f.bus_free && (!rt.sd.have_last || elapsed_ms(f.now_ms, rt.sd.last_ms) >= kStepDownGapMs)) {
+  // F-04: the PROTECTIVE step-down of register 230 is served BEFORE any storage commit: a commit that keeps failing (a full or faulty store) must never starve the import governor (priority inversion)
+  if (!urm_active(rt.urm) && rt.sd.wanted && !rt.sd.done && rt.sd.tries < kStepDownTries && f.bus_free && (!rt.sd.have_last || elapsed_ms(f.now_ms, rt.sd.last_ms) >= kStepDownGapMs)) {
     rt.sd.last_ms = f.now_ms;
     rt.sd.have_last = true;
     if (rt.sd.phase == SD_WRITE) return r1_begin(rt, f, IP_SD_WRITE, IO_WRITE, kRegCurrent, f.protective_floor_a, 1);
     rt.sd.phase = rt.sd.phase == SD_VERIFY ? (uint8_t) SD_VERIFY : (uint8_t) SD_READ;
     return r1_begin(rt, f, IP_SD_READ, IO_READ, kRegCurrent, 0, 1);
   }
+  // the URM is idle or holding: the small records (storage only); a failed one is asked again only after kSmallRetryMs (F-04)
+  const bool small_due = !rt.small_failed || elapsed_ms(f.now_ms, rt.small_fail_ms) >= kSmallRetryMs;
+  if (small_due && rt.planned_commit_owed) {
+    rt.small_inflight = SMALL_PLANNED;
+    return r1_begin(rt, f, IP_COMMIT_SMALL, IO_COMMIT_SMALL, SMALL_PLANNED, 0, 0);
+  }
+  if (small_due && rt.inhibit_commit_owed) {
+    rt.small_inflight = SMALL_INHIBIT;
+    return r1_begin(rt, f, IP_COMMIT_SMALL, IO_COMMIT_SMALL, SMALL_INHIBIT, 0, 0);
+  }
+  if (small_due && rt.settings_commit_owed) {
+    rt.small_inflight = SMALL_SETTINGS;
+    return r1_begin(rt, f, IP_COMMIT_SMALL, IO_COMMIT_SMALL, SMALL_SETTINGS, 0, 0);
+  }
+  if (small_due && rt.ring_commit_owed) {
+    rt.small_inflight = SMALL_RING;
+    return r1_begin(rt, f, IP_COMMIT_SMALL, IO_COMMIT_SMALL, SMALL_RING, 0, 0);
+  }
+  if (urm_active(rt.urm)) return r1_make_io(IO_NONE, IP_NONE, 0, 0, 0);  // a held episode needs no step-down and no watch read: F4 already stopped the charge
   {
     const R1Io bt = r1_bt_next(rt, f);  // D4k: the baseline re-tick of a planned stop
     if (bt.kind != IO_NONE) return bt;
@@ -1443,13 +1529,15 @@ inline void r1_io_result(R1Runtime &rt, const R1Facts &f, bool ok, const uint16_
   const uint16_t count = rt.inflight_count;
   rt.inflight = IP_NONE;
   const UrmEnv e = r1_env(rt, f);
-  if (ok && (p == IP_F4_READ || p == IP_FULL_A || p == IP_FULL_B || p == IP_SD_READ || p == IP_BT_READ_A || p == IP_BT_READ_SRC || p == IP_BT_VERIFY) && (v == nullptr || n < count)) ok = false;
+  if (ok && (p == IP_F4_READ || p == IP_FULL_A || p == IP_FULL_B || p == IP_SD_READ || p == IP_BT_READ_A || p == IP_BT_READ_SRC || p == IP_BT_VERIFY) && (v == nullptr || n != count)) ok = false;  // F-06: EXACTLY the registers asked for
   if (ok) r1_modbus_ok(rt, f.now_ms);
   switch (p) {
     case IP_COMMIT:
       urm_on_commit(rt.urm, ok, e);
       break;
     case IP_COMMIT_SMALL:
+      rt.small_failed = !ok;  // F-04: a failure backs the small commits off for kSmallRetryMs
+      rt.small_fail_ms = f.now_ms;
       if (ok) {
         if (rt.small_inflight == SMALL_PLANNED) rt.planned_commit_owed = false;
         else if (rt.small_inflight == SMALL_INHIBIT) rt.inhibit_commit_owed = false;
@@ -1854,6 +1942,81 @@ inline R1Pub &r1_pub() {
 inline uint16_t *r1_io_buf() {
   static uint16_t b[64];
   return b;
+}
+constexpr size_t kIoBufWords = 64;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// F-06: the binding of a Modbus reply to the operation that waits for it
+// ---------------------------------------------------------------------------------------------------------------------
+// The pump issues ONE operation per run and waits for its terminal. Each literal action is its own hub device and the hub gives every accepted request exactly ONE terminal (a response, an error, no response at the
+// send-wait watchdog, or not sent). A terminal can arrive AFTER the pump gave up (the request sat in the hub's queue behind others), when the next operation is already waiting; the shared result buffer and flags of
+// the first design then took a foreign reply for the waiting operation's own (a 53-word reply read as the six source words: F4 could write undecoded bits into the source words and report VERIFIED).
+// The binder accepts a terminal ONLY when it is the terminal of the operation that waits: the pump is still waiting, the shape (read or write, register, count) equals the operation asked for, no earlier request of
+// the same class is still outstanding (the terminals of one class come in the order of the requests), and a read carries EXACTLY the registers asked for. Anything else is counted and ignored, and a stale reply
+// never touches the result buffer.
+struct R1IoWait {
+  bool await = false;      // the pump waits for the terminal of the operation it issued last
+  bool done = false;       // that terminal arrived
+  bool ok = false;
+  uint8_t kind = IO_NONE;  // IO_READ or IO_WRITE
+  uint16_t reg = 0;
+  uint16_t count = 0;      // registers asked for (a write is one word)
+  uint16_t rx = 0;         // registers the accepted reply delivered (a read)
+  uint8_t pend_rd = 0;     // requests issued and not yet terminated, per class
+  uint8_t pend_wr = 0;
+  uint32_t pend_ms = 0;    // when both counters last were zero and rose (self-heal of a terminal that never came)
+  uint32_t ignored = 0;    // terminals that were not the awaited one
+};
+inline R1IoWait &r1_io_wait() {
+  static R1IoWait w;
+  return w;
+}
+// The pump issues an operation (called by the first lambda of the pump, before the action runs).
+inline void r1_wait_issue(R1IoWait &w, uint8_t kind, uint16_t reg, uint16_t count, uint32_t now_ms) {
+  if ((w.pend_rd > 0 || w.pend_wr > 0) && elapsed_ms(now_ms, w.pend_ms) > kWaitStaleMs) {  // a terminal that never came must not blind the binding for ever
+    w.pend_rd = 0;
+    w.pend_wr = 0;
+  }
+  if (w.pend_rd == 0 && w.pend_wr == 0) w.pend_ms = now_ms;
+  uint8_t &pend = kind == IO_READ ? w.pend_rd : w.pend_wr;
+  if (pend < 255) pend = (uint8_t) (pend + 1);
+  w.await = true;
+  w.done = false;
+  w.ok = false;
+  w.kind = kind;
+  w.reg = reg;
+  w.count = count;
+  w.rx = 0;
+}
+// A terminal of the action for (kind, reg, count): ok_reply = a response (true) or an error, no response or not sent (false); values / n = the registers of a read response; dest = the result buffer.
+inline void r1_wait_terminal(R1IoWait &w, uint8_t kind, uint16_t reg, uint16_t count, bool ok_reply, const uint16_t *values, size_t n, uint16_t *dest, size_t dest_cap) {
+  uint8_t &pend = kind == IO_READ ? w.pend_rd : w.pend_wr;
+  const bool last_of_class = pend == 1;
+  if (pend > 0) pend = (uint8_t) (pend - 1);
+  const bool mine = w.await && !w.done && last_of_class && w.kind == kind && w.reg == reg && w.count == count;
+  if (!mine) {
+    w.ignored = w.ignored + 1;
+    return;
+  }
+  bool ok = ok_reply;
+  if (kind == IO_READ) {
+    w.rx = (uint16_t) (n > 0xFFFFu ? 0xFFFFu : n);
+    if (ok) {
+      if (values == nullptr || dest == nullptr || n != (size_t) count || n > dest_cap) {
+        ok = false;  // EXACTLY the registers asked for
+      } else {
+        for (size_t i = 0; i < n; i++) dest[i] = values[i];
+      }
+    }
+  }
+  w.ok = ok;
+  w.done = true;
+}
+// The pump's end of the wait: the verdict of the accepted terminal (false when none arrived within the wait). The operation is no longer awaited: a late terminal is counted as ignored.
+inline bool r1_wait_finish(R1IoWait &w) {
+  const bool ok = w.done && w.ok;
+  w.await = false;
+  return ok;
 }
 
 

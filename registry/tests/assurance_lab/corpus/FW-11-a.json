@@ -125,14 +125,14 @@
     }
   ],
   "source_digests": {
-    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "6bf67a030f669765615b7096c449b7207e02b8da27b8b8e2d1019cccffe882ea",
+    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "a92d48ee7496a1677ba12d43075f955ecf135dafd0612ad63980abff3a99f0e8",
     "firmware/include/ecco_durable_snapshot.h": "d57cd3b5b951b97e45872be4485c63beec58f604db08ef33fb660b8251e871af",
     "registry/fallback_durable.py": "94d3979c63940b072455492c4f6a9c40613fbe0666d98818a3e1748124914e5d",
     "registry/fallback_profile.py": "0c139987fc0dc5742be430a89632bb6363936f4ba8b6d09913a585802dd97c64",
     "registry/free_power_recovery_evidence.py": "45217f3688629ed0cb2737a7075e5ecebaf041e3761263ef2f391f89de86a2c0",
     "registry/free_power_self_partial.py": "2c9cf3e4b52ea9a908b4956b5e960d390d46c7811c232f8b47d3ae4324b1266f",
     "registry/rtc_policy.py": "641c18554973be5450c6447e59f33fb0fbe5a86cc98bd322e25e629126755c85",
-    "registry/tests/_dump_sim.py": "9dab06271d527e1e42817f3415bae189f7a8b49683249853ceec02edb9377e93",
+    "registry/tests/_dump_sim.py": "01ea0ce46a10de64a0193913a76a8a5c7a01fdf598d24d56b3478bab50c186b3",
     "registry/tests/_dump_v2_evidence_model.py": "a1b873565abe2877f72ef0045296f5ace737506dbec51ef169db4272ac5d2c6c",
     "registry/tests/_fbb1_engine.py": "563df0575d85c17af3420f837e3eb9a11ba6ee43e66eca7bac65eb01b2ce9d5e",
     "registry/tests/_fbb1_fbcap.py": "b0083b368a13cd2eb3f7b10dfd592ea740053f73b34176ffb6c5e879796816aa",

@@ -146,7 +146,9 @@ shapes = sorted(set(re.findall(r'"start_address": (\d+), "count": (\d+)', ptxt))
 check("only the four proven read shapes (274x6, 230x3, 230x1, 241x53)", shapes == [("230", "1"), ("230", "3"), ("241", "53"), ("274", "6")], str(shapes))
 check("the pump never takes or checks the shared write mutex (F4 must not wait for another transaction)", "manual_write_in_progress" not in ptxt)
 check("the pump has its own ownership flag", "r1_op_in_progress" in ptxt)
-check("the pump's wait is bounded (3000 ms)", '"timeout": "3000ms"' in ptxt)
+# CHANGED DELIBERATELY (fixfw1, F-06): the wait was 3000 ms, SHORTER than the hub's queue plus its 2000 ms send-wait for the request, so a reply that came later reached the NEXT operation; it is 7000 ms now
+# (still bounded, and shorter than the runtime's own 8000 ms result timeout) and every reply is bound to its operation (section 18)
+check("the pump's wait is bounded (7000 ms: longer than the hub's queue plus its send-wait, shorter than the runtime's 8 s result timeout)", '"timeout": "7000ms"' in ptxt and '"timeout": "3000ms"' not in ptxt)
 check("the pump never mentions END, Force, Accept or a restore script", not re.search(r"gentle_charge_(request_end|force_restore|accept_current_state)|restore_(free_power|dump)", ptxt))
 check("the write-set registers equal the contract's F4 constants (274..279 are the source words)", all(r in WRITE_SET for r in range(274, 280)))
 
@@ -245,8 +247,15 @@ for feat, body, status, enable in (("FREE_POWER", fp_start, "free_power_status",
     check(f"{feat}: a leading lambda computes the firmware START inhibit (only for an armed START) BEFORE the legacy admission, which stays ONE pure && conjunction that ends with the inhibit reason",
           flat.index("id(r1_start_refusal) = 0;") < flat.index("r1_start_check") < flat.index('"if": {"condition": {"lambda"') if '"if": {"condition": {"lambda"' in flat else flat.index("id(r1_start_refusal) = 0;") < flat.index("r1_start_check"))
     check(f"{feat}: the inhibit is evaluated only when the START is armed (nothing is counted for an unarmed press)", f"if (id({enable}).state) {{" in flat)
-    check(f"{feat}: the START check does NOT need the live match (it snapshots and restores its own changes; OP-11)",
-          "r1_start_check(ecco_r1::r1_rt(), r1f, false, ecco_r1::r1_start_safe_a(ecco_r1::r1_rt(), r1f), false)" in flat)
+    # CHANGED DELIBERATELY (fixfw1, F-01 / WS-04): the Free Power START is sized to its overlay (ecco_r1::r1_fp_start_safe_a with the requested watts and the current); the Dump START keeps the generic check.
+    # Both still pass need_live_match false (OP-11) and the other-lease flag false.
+    if feat == "FREE_POWER":
+        check(f"{feat}: the START check does NOT need the live match (it snapshots and restores its own changes; OP-11) and its headroom argument is the overlay-sized check",
+              "r1_start_check(ecco_r1::r1_rt(), r1f, false," in flat and "ecco_r1::r1_fp_start_safe_a(ecco_r1::r1_rt(), r1f, ecco_r1::r1_fp_start_w(id(free_power_max_power).state)" in flat
+              and "ecco_r1::r1_fp_start_amps(id(free_power_max_power).state, id(ecco_battery_voltage).state)), false);" in flat and "r1_start_safe_a(" not in flat)
+    else:
+        check(f"{feat}: the START check does NOT need the live match (it snapshots and restores its own changes; OP-11)",
+              "r1_start_check(ecco_r1::r1_rt(), r1f, false, ecco_r1::r1_start_safe_a(ecco_r1::r1_rt(), r1f), false)" in flat)
     check(f"{feat}: a refusal is acknowledged (FW-080, feature {feat}, not accepted, with the reason) and remembered for the refusal text", f'r1_set_request_ack(ecco_r1::r1_rt(), r1f, 0, "{feat}", false, r1o.reason)' in flat and "id(r1_start_refusal) = r1o.reason" in flat)
     check(f"{feat}: the legacy admission ends with the pure term id(r1_start_refusal) == 0, right after the bus quiescence terms", "!id(inverter_modbus)->tx_blocked() &&" in flat and flat.count("id(r1_start_refusal) == 0;") == 1 and 0 < flat.index("id(r1_start_refusal) == 0;") - flat.index("!id(inverter_modbus)->tx_blocked() &&") < 200)
     check(f"{feat}: the refusal text names the firmware inhibit and says nothing was written; the legacy refusal texts keep their order",
@@ -332,7 +341,9 @@ check("the Free Power restore gate comes AFTER the backoff and lockout tests and
       fp_gate.index("free_power_restore_next_attempt_ms") < fp_gate.index("r1_legacy_restore_gate") and "free_power_comms_restore_attempts)++" not in fp_gate and "free_power_operator_needed = true" not in fp_gate.split("r1_legacy_restore_gate")[1])
 check("the Dump restore admission ends with the pure term id(r1_dump_hold) == 0", "id(r1_dump_hold) == 0;" in json.dumps(scripts["restore_dump_to_grid_snapshot"]) and "id(r1_dump_hold) = lr.reason;" in dump_gate)
 check("the Dump gate asks only for a RAISE of the slot powers: register 230 is passed twice (the live maximum, no 230 raise) and the overlay is the controller floor, the worst case", "ecco_r1::kMaxCurrentA, ecco_r1::kMaxCurrentA, (uint16_t) 500" in dump_gate.replace("${ecco_dump_controller_min_ceiling_w}", "500") or "ecco_r1::kMaxCurrentA, ecco_r1::kMaxCurrentA, (uint16_t) ${ecco_dump_controller_min_ceiling_w}" in dump_gate)
-check("the Free Power gates use the lease's own intended values as the live state (the overlay: target register 230 and TOU power) and the saved originals as the target", "id(free_power_target_reg230), id(free_power_snapshot_reg230), id(free_power_target_tou_power), saved_p, true, running" in fp_gate and "id(free_power_target_reg230), id(free_power_snapshot_reg230), id(free_power_target_tou_power), saved_p, true, running" in force_gate)
+check("the Free Power gates use the lease's own intended values as the live state (the overlay: target register 230 and TOU power) and the saved originals as the target", "id(free_power_target_reg230), id(free_power_snapshot_reg230), id(free_power_target_tou_power), saved_p, true, running" in fp_gate
+      # CHANGED DELIBERATELY (fixfw1, WS-06): the Force gate's live register 230 is the LOWER of the overlay and the value the review just read (the old pin restated the implementation: the overlay as live)
+      and "ecco_r1::r1_gate_live_a(id(free_power_recovery_live_reg230), id(free_power_target_reg230)), id(free_power_snapshot_reg230), id(free_power_target_tou_power), saved_p, true, running" in force_gate)
 check("the Force Restore refusal is a refusal rung (the arm is spent, the text names the hold) and the gate runs only after every evidence and phrase check", force_gate.index("confirmation phrase mismatch") < force_gate.index("r1_legacy_restore_gate") and "refusal = std::string(\"refused: \") + hm" in force_gate)
 
 
@@ -490,6 +501,83 @@ pump_commit_small = [a for a in pump["then"] if "if" in a and "IO_COMMIT_SMALL" 
 check("the pump commits the ring as the fourth small record: the ring tag, the encoded ring of the runtime, and the result goes through the same io result as the others", "id(r1_io_reg) == ecco_r1::SMALL_RING) ok = ecco_durable::commit_record(ecco_durable::key_for(ecco_r1::kTagRecoveryRingV2), ecco_r1::encode_ring(rt.recovery_ring));" in pump_commit_small and "r1_io_result(rt, f, ok, nullptr, 0)" in pump_commit_small)
 check("the boot loads the ring WITH its load status into the boot input (history only: an unreadable ring is an empty one, the runtime decides)", "b.ring_load = (uint8_t) ecco_durable::load_record_status(ecco_durable::key_for(ecco_r1::kTagRecoveryRingV2), b.ring);" in boot_lam)
 check("the ring adds no Modbus read shape and no register to the pump (storage only)", "modbus" not in pump_commit_small)
+
+print("[18] fixfw1: WS-01 the editor and the register 244 harness refuse under the R1 state, F-01 the Free Power START sizing, F-06 the pump binds every reply, F-08 the Save refusal, F-14, WS-06, the open item")
+EDITOR_TERM = "!ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())"
+for name in [f"apply_manual_slot{n}" for n in range(1, 7)] + ["apply_reg244_settings", "restore_reg244_snapshot"]:
+    cl = scripts[name]["then"][0]["if"]["condition"]["lambda"]
+    check(f"{name}: the first condition names the R1 refusal exactly once, after the arm term and before the bus terms (FW-021: no editor apply or register 244 write under the latch, a pending F4, an owed stop or an open record)",
+          cl.count(EDITOR_TERM) == 1 and cl.index("id(manual_config_write_enable).state") < cl.index(EDITOR_TERM) < cl.index("tx_buffer_empty()") and cl.count("r1_editor_blocked") == 1)
+    check(f"{name}: the term is a conjunct of the one return expression (nothing else in the script names it)", "r1_editor_blocked" not in json.dumps(scripts[name]["then"][1:]) if len(scripts[name]["then"]) > 1 else True)
+fp_first = scripts["start_free_power_override"]["then"][0]["lambda"]
+for watts, volts, want_amps in ((8000.0, 51.2, 156), (500.0, 51.2, 10), (3000.0, 0.0, 185)):
+    sim = _gsim()
+    sim.ent("free_power_write_enable").state = True
+    sim.ent("free_power_max_power").state = watts
+    sim.ent("ecco_battery_voltage").state = volts
+    sim.run_lambda(fp_first)
+    got = _calls(sim, "r1_fp_start_safe_a")
+    check(f"F-01: the Free Power START check is sized with the requested {int(watts)} W and {want_amps} A (voltage {volts}) of the REAL lambda", got == [("r1_fp_start_safe_a", int(watts), want_amps)], str(got))
+sim = _gsim()
+sim.ent("free_power_write_enable").state = False
+sim.run_lambda(fp_first)
+check("F-01: an unarmed Free Power press is not sized or counted", not _calls(sim, "r1_fp_start_safe_a") and not _calls(sim, "r1_start_check"))
+sim = _gsim(manual_cfg_reg250_raw=2330, manual_cfg_reg251_raw=530, manual_cfg_reg252_raw=600, manual_cfg_reg253_raw=700, manual_cfg_reg254_raw=800, manual_cfg_reg255_raw=900)
+sim.ent("dump_duration_minutes").state = 30.0
+sim.ent("dump_write_enable").state = True
+sim.run_lambda(dump_first)
+check("F-01: the Dump START keeps the generic headroom check (it exports; nothing charges)", not _calls(sim, "r1_fp_start_safe_a") and len(_calls(sim, "r1_start_check")) == 1)
+
+def _walk_actions(node, out):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k in ("modbus_client.read_holding_registers", "modbus_client.write_multiple_registers") and isinstance(v, dict):
+                out.append((k, v))
+            _walk_actions(v, out)
+    elif isinstance(node, list):
+        for v in node:
+            _walk_actions(v, out)
+
+acts = []
+_walk_actions(pump, acts)
+check("the pump has 24 literal actions (4 read shapes and 20 single-register writes)", len(acts) == 24, str(len(acts)))
+bad = []
+for kind, a in acts:
+    start = int(a["start_address"])
+    count = int(a.get("count", 1))
+    io = "IO_READ" if kind.endswith("read_holding_registers") else "IO_WRITE"
+    for trig, ok_word in (("on_response", "true"), ("on_error", "false"), ("on_no_response", "false"), ("on_not_sent", "false")):
+        body = a[trig]["then"][0]["lambda"]
+        want = f"ecco_r1::r1_wait_terminal(ecco_r1::r1_io_wait(), ecco_r1::{io}, {start}, {count}, {ok_word}, "
+        if want not in body or body.count("r1_wait_terminal") != 1 or "r1_io_done" in body or "r1_io_ok" in body:
+            bad.append((start, count, trig))
+    if io == "IO_READ" and "values.data(), values.size(), ecco_r1::r1_io_buf(), ecco_r1::kIoBufWords" not in a["on_response"]["then"][0]["lambda"]:
+        bad.append((start, count, "values"))
+check("F-06: every terminal of every pump action (response, error, no response, not sent) reports to the reply binder with ITS OWN shape (register and count) and a read response passes its values, size and the result buffer",
+      not bad, str(bad[:4]))
+check("F-06: no pump action touches the old shared done and ok flags any more", ptxt.count("id(r1_io_done) = true") == 0 and ptxt.count("id(r1_io_ok) = true") == 0 and "id(r1_io_ok) = values.size()" not in ptxt)
+first = pump["then"][0]["lambda"]
+check("F-06: the pump's first lambda announces the operation to the binder (shape and the 1-register count of a write) right after it sets its flags, before any action runs",
+      "ecco_r1::r1_wait_issue(ecco_r1::r1_io_wait(), io.kind, io.reg, io.kind == ecco_r1::IO_READ ? io.count : (uint16_t) 1, f.now_ms);" in first and first.index("r1_op_in_progress") < first.index("r1_wait_issue"))
+last = pump["then"][-1]["lambda"]
+check("F-06: the pump's last lambda takes the verdict of the binder and hands the runtime the number of registers the ACCEPTED reply carried (never the count it asked for)",
+      "bool ok = ecco_r1::r1_wait_finish(wt);" in last and "(size_t) rx" in last and "id(r1_io_count));" not in last and "wt.done ? wt.rx : (uint16_t) 0" in last)
+wait = [a for a in pump["then"] if "wait_until" in a][0]["wait_until"]
+check("F-06: the pump waits on the binder's flag (not the shared flag)", "ecco_r1::r1_io_wait().done" in wait["condition"]["lambda"] and "r1_io_done" not in wait["condition"]["lambda"])
+check("F-08 / RN-03: the Profile V2 sidecar makes a reviewed candidate NOT saveable while a lease, an owed stop, an open record or the latch exists, BEFORE it computes the verdict (so the verdict reads NOT_ELIGIBLE), and says so in the event line",
+      "ecco_r1::r1_save_blocked(ecco_r1::r1_rt(), vf)" in scripts["r1_profile_v2_sync"]["then"][0]["lambda"] and "id(fallback_profile_cand_saveable) = false;" in scripts["r1_profile_v2_sync"]["then"][0]["lambda"]
+      and scripts["r1_profile_v2_sync"]["then"][0]["lambda"].index("r1_save_blocked") < scripts["r1_profile_v2_sync"]["then"][0]["lambda"].index("r1_candidate_verdict") and "SAVE_REFUSED" in scripts["r1_profile_v2_sync"]["then"][0]["lambda"])
+sync_l = scripts["r1_profile_v2_sync"]["then"][0]["lambda"]
+check("F-08: the V1 Save and invalidate scripts and their lambdas are still byte-identical to the V1 flow (nothing of R1 in them)", "ecco_r1" not in json.dumps(scripts["fallback_profile_save"]) and "ecco_r1" not in json.dumps(scripts["fallback_profile_invalidate"]))
+check("F-14: a verified Profile V2 commit (a VALID record, read back) clears DURABLE_LOST (the owner's re-save after a lost store); an INVALIDATED record does not",
+      "if (want_valid && rt.urm.durable_lost) ecco_r1::r1_durable_restored(rt, ecco_r1::r1_facts());" in sync_l and sync_l.index("pc = fresh;") < sync_l.index("r1_durable_restored"))
+# OPEN ITEM (review WS-05 / WS-V1), recorded honestly instead of the old PENDING list: no legacy writer names the R1 operation flag in its admission; the recovery manager re-runs F4 instead (urm_refire_f4)
+OPEN_ITEMS = {"r1_op_in_progress is named by no legacy writer's bus checks (a transaction admitted before F4 started can still land after F4 verified; urm_refire_f4 stops it again)": ["r1_pump"]}
+named_by = sorted(n for n, s in scr_text.items() if "r1_op_in_progress" in s)
+check("the OPEN ITEM is exactly as recorded: only the pump names r1_op_in_progress among the scripts (a writer that starts naming it closes the item and must update this pin deliberately)", named_by == OPEN_ITEMS[list(OPEN_ITEMS)[0]], str(named_by))
+check("WS-03: the 1 s tick tells the runtime when the Gentle lease engine decides nothing (an operator lockout or an unreadable lease record): R1's step-down then keeps governing register 230",
+      "f.gentle_locked = id(gentle_operator_needed) || id(gentle_recovery_metadata_corrupt);" in lam and lam.index("f.gentle_active = ") < lam.index("f.gentle_locked = "))
+check("WS-06: the Force Restore gate reads the review's own register 230 evidence global (the lower of it and the overlay is the gate's live value)", "free_power_recovery_live_reg230" in json.dumps(scripts["free_power_recovery_force_restore"]))
 
 print("")
 if FAILURES:

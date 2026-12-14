@@ -83,7 +83,7 @@ static void print_snapshot(int ret, unsigned a, unsigned b) {
                          M.ring.f4_slots, M.ring.held_back_low, f.phase, f.state, f.reason, f.attempts, f.write_index, f.latch_ram, f.episode_slots, (long long) f.runs,
                          (long long) f.unconfirmed, M.step.reg, M.step.value, M.step.index, r.state, r.result, r.reason, (long long) r.event_seq, r.f4_slots, r.fault_code,
                          (long long) r.held_back_mask, r.last_step, r.apply_attempts, r.verify_mismatches, r.flags, r.latched_ceiling_w, r.unexplained_changes,
-                         (long long) r.profile_generation, r.mode_at_event, recovery_v2_defect(r)};
+                         (long long) r.profile_generation, r.mode_at_event, recovery_v2_defect(r), M.f4_asked, M.refires};
   for (long long x : v) std::printf(" %lld", x);
   std::printf(" %s\n", to_hex(encode_recovery_v2(r)).c_str());
 }
@@ -98,9 +98,9 @@ int main() {
     unsigned a = 0, b = 0;
     if (cmd == "ENV") {
       unsigned long long now = 0;
-      int bus, obl, pc, ct, own, latest, mean30, tick, ready, attest, feat, ceil;
+      int bus, obl, pc, ct, own, latest, mean30, tick, ready, attest, feat, ceil, gl = 0;
       unsigned long long secs, epoch;
-      in >> now >> bus >> obl >> pc >> ct >> own >> latest >> mean30 >> tick >> secs >> epoch >> feat >> ceil >> ready >> attest;
+      in >> now >> bus >> obl >> pc >> ct >> own >> latest >> mean30 >> tick >> secs >> epoch >> feat >> ceil >> ready >> attest >> gl;
       E.now_ms = (uint32_t) now;
       E.bus_free = bus != 0;
       E.obligation_open = obl != 0;
@@ -116,6 +116,7 @@ int main() {
       E.ceiling_latched_w = ceil;
       E.ready = ready != 0;
       E.attest = attest != 0;
+      E.grid_lost = gl != 0;
     } else if (cmd == "PROF") {
       std::string hx;
       in >> hx;

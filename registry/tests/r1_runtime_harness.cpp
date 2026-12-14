@@ -12,9 +12,17 @@
 #include <string>
 #include <vector>
 
+#include "ecco_gentle_charge.h"
 #include "ecco_r1_runtime.h"
 
 using namespace ecco_r1;
+
+// F-21: the safety constants that the R1 headers and the Gentle header each carry are tied together here, at compile time (a drift in one header fails this build, and so every suite that builds this harness):
+// the 11 kW import ceiling (its default and its maximum), the 500 W margin, the 30 kW CT plausibility bound and the 21,000 s lease bound.
+static_assert(ecco_r1::kImportCeilingMaxW == (int32_t) ecco_gentle::kImportCeilingMaxW && ecco_r1::kImportCeilingMaxW == (int32_t) ecco_gentle::kImportCeilingDefaultW, "the 11,000 W import ceiling is the same in R1 and in Gentle");
+static_assert(ecco_r1::kGateMarginW == ecco_gentle::kImportSpikeMarginW, "the 500 W margin is the same in R1 and in Gentle");
+static_assert(ecco_r1::kGridPlausibleW == ecco_gentle::kGridPlausibleW, "the CT plausibility bound is the same in R1 and in Gentle");
+static_assert(ecco_r1::kLeaseBoundS == ecco_gentle::kMaxLeaseS, "the 21,000 s lease bound is the same in R1 and in Gentle");
 
 static int g_fail = 0;
 static int g_pass = 0;
@@ -58,6 +66,8 @@ struct World {
   int reads = 0;
   int record_commits = 0;
   int small_commits[5] = {0, 0, 0, 0, 0};
+  int fail_small = 0;     // small-record commits that fail (-1 = every one)
+  int small_attempts = 0;
   int terminates = 0;
   RecoveryRecordV2 stored{};
   bool stored_valid = false;
@@ -129,6 +139,8 @@ static void init(World &w, bool valid_profile, bool obligation, uint16_t r230, u
   w.reads = 0;
   w.record_commits = 0;
   for (int i = 0; i < 5; i++) w.small_commits[i] = 0;
+  w.fail_small = 0;
+  w.small_attempts = 0;
   w.terminates = 0;
   w.stored_valid = false;
   w.fail_reads = w.fail_writes = w.fail_commits = 0;
@@ -170,6 +182,12 @@ static void drive_io(World &w) {
         break;
       }
       case IO_COMMIT_SMALL:
+        w.small_attempts++;
+        if (w.fail_small != 0) {
+          if (w.fail_small > 0) w.fail_small--;
+          r1_io_result(w.rt, w.f, false, nullptr, 0);
+          break;
+        }
         if (io.reg < 5) w.small_commits[io.reg]++;
         r1_io_result(w.rt, w.f, true, nullptr, 0);
         break;
@@ -2185,7 +2203,568 @@ static void s_profile_stale() {
   check("profile stale: an INVALIDATED profile that is not stale publishes plain NONE", r1_streq(pub.profile_version, "NONE"));
 }
 
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+// Release-candidate review fixes (round 1): F-01/WS-04 Free Power START sizing, F-02 durable record before R2 and R3, F-04 governor before storage, F-05 watch under the latch, F-06 reply binding,
+// F-09 readiness and governor thresholds, F-10 watch escalation, F-11 owed stop paid by a verified restore, WS-01/F-08 editor and Save refusals, WS-03 lease ownership of register 230
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+static bool readiness_has(const World &w, const char *token) {
+  R1Pub p;
+  r1_publish(w.rt, w.f, p);
+  return std::strstr(p.recovery_readiness, token) != nullptr;
+}
+
+static void make_ready(World &w) {
+  init(w, true, true, 185, 0x0001);
+  tick(w, 3);
+  r1_stop_grid_charging(w.rt, w.f, "OWNER_STOP");
+  tick(w, 25);
+  w.f.obligation_open = false;
+  tick(w, 700);
+}
+
+static void s_fix_fp_start_sizing() {
+  static World w;
+  init(w, true, false, 185, 0x0000);
+  tick(w, 45);
+  check("F-01: the CT is trusted for the sizing tests", w.rt.import_trusted);
+  auto safe = [&](int32_t est, uint16_t watts, uint16_t amps, int32_t latched = 0) {
+    w.f.import_latest_w = est;
+    w.f.import_mean30_w = est;
+    w.f.ceiling_latched_w = latched;
+    return r1_fp_start_safe_a(w.rt, w.f, watts, amps);
+  };
+  check("F-01 golden: house 9000 W, Free Power 8000 W at 150 A: REFUSED (it would add 8000 W: 9000 + 8000 + 500 > 11000; d61ffb4 accepted it)", safe(9000, 8000, 150) == 0);
+  check("F-01 golden: house 2000 W, 8000 W at 150 A: 2000 + 8000 + 500 = 10500 fits, the current comes back", safe(2000, 8000, 150) == 150);
+  check("F-01 golden: house 2500 W, 8000 W: 11000 exactly fits (the boundary is inclusive)", safe(2500, 8000, 150) == 150);
+  check("F-01 golden: house 2501 W, 8000 W: one watt over, refused", safe(2501, 8000, 150) == 0);
+  check("F-01 golden: house 9000 W, 1000 W at 19 A: the overlay adds only 1000 W (9000 + 1000 + 500 = 10500): accepted", safe(9000, 1000, 19) == 19);
+  check("F-01 golden: house 10000 W, 500 W at 10 A: 10000 + 500 + 500 = 11000 fits", safe(10000, 500, 10) == 10);
+  check("F-01 golden: house 10001 W, 500 W: refused", safe(10001, 500, 10) == 0);
+  check("F-01 golden: the charger AC power, not the slot power, bounds the overlay when it is smaller (8000 W requested but 40 A = 2140 W: 8000 + 2140 + 500 = 10640 fits)", safe(8000, 8000, 40) == 40);
+  check("F-01 golden: ... and 8400 W house with that overlay does not fit (8400 + 2140 + 500 = 11040)", safe(8400, 8000, 40) == 0);
+  check("F-01 golden: a latched ceiling of 9000 W is honoured (2000 + 8000 + 500 > 9000)", safe(2000, 8000, 150, 9000) == 0);
+  check("F-01 golden: a current above 185 A is clamped to 185 A (the largest the charger can use): the overlay adds min(8000, 8985)", safe(2000, 8000, 300) == 185);
+  check("F-01 golden: no current, or no power, is refused", safe(1000, 8000, 0) == 0 && safe(1000, 0, 150) == 0);
+  w.f.import_latest_w = 1000;
+  w.f.import_mean30_w = 1000;
+  w.f.ceiling_latched_w = 0;
+  w.ct_on = false;
+  tick(w, 55);
+  check("F-01: with the import data not trusted the START is refused whatever the headroom", !w.rt.import_trusted && r1_fp_start_safe_a(w.rt, w.f, 500, 10) == 0);
+  // through the START check: 0 is the refusal R_START_NO_HEADROOM, a current is no refusal
+  static World v;
+  init(v, true, false, 185, 0x0000);
+  tick(v, 45);
+  v.f.import_latest_w = 9000;
+  v.f.import_mean30_w = 9000;
+  StartOut s = r1_start_check(v.rt, v.f, false, r1_fp_start_safe_a(v.rt, v.f, 8000, 150), false);
+  check("F-01: the Free Power START check refuses the 8 kW overlay at 9 kW house load (R_START_NO_HEADROOM)", s.reason == R_START_NO_HEADROOM);
+  v.f.import_latest_w = 1500;
+  v.f.import_mean30_w = 1500;
+  s = r1_start_check(v.rt, v.f, false, r1_fp_start_safe_a(v.rt, v.f, 8000, 150), false);
+  check("F-01: ... and accepts it at 1.5 kW", s.reason == kReasonNone);
+}
+
+static void s_fix_fp_start_inputs() {
+  check("F-01 inputs: 8000 W at 51.2 V is 156 A (156.25 rounded)", r1_fp_start_amps(8000.0f, 51.2f) == 156);
+  check("F-01 inputs: 500 W at 51.2 V is 10 A (9.77 rounded)", r1_fp_start_amps(500.0f, 51.2f) == 10);
+  check("F-01 inputs: a tiny power is at least 1 A", r1_fp_start_amps(10.0f, 51.2f) == 1);
+  check("F-01 inputs: a huge power or a tiny voltage is clamped to 185 A", r1_fp_start_amps(8000.0f, 20.0f) == 185 && r1_fp_start_amps(60000.0f, 51.2f) == 185);
+  check("F-01 inputs: a voltage that is zero, negative or NaN, or a NaN power, is the worst case (185 A)", r1_fp_start_amps(8000.0f, 0.0f) == 185 && r1_fp_start_amps(8000.0f, -5.0f) == 185 && r1_fp_start_amps(8000.0f, NAN) == 185 && r1_fp_start_amps(NAN, 51.2f) == 185);
+  check("F-01 inputs: the requested power is the rounded whole watts; a NaN, negative or absurd value reads 0 (refused)", r1_fp_start_w(8000.4f) == 8000 && r1_fp_start_w(8000.6f) == 8001 && r1_fp_start_w(NAN) == 0 && r1_fp_start_w(-1.0f) == 0 && r1_fp_start_w(70000.0f) == 0);
+  check("WS-06: the gate's live register 230 is the LOWER of the review's reading and the overlay", r1_gate_live_a(120, 154) == 120 && r1_gate_live_a(154, 154) == 154 && r1_gate_live_a(185, 154) == 154);
+  check("WS-06: a review that read nothing (0) changes nothing", r1_gate_live_a(0, 154) == 154);
+}
+
+static void s_fix_grid_loss_full() {
+  // F-13 (contract 4.2): in FULL mode a GRID_LOSS episode restores AFTER the grid returns, never during the island (the islanded CT reads about 0 and the gate would allow every raise)
+  static World w;
+  init(w, true, true, 60, 0x0001);
+  w.rt.urm.mode = MODE_FULL;
+  w.f.tickable_mask = 63;
+  w.f.grid_connected = false;
+  tick(w, 100);
+  check("F-13: the grid has been lost for 100 s: the GRID_LOSS episode ran (F4 cleared the Grid bit)", w.rt.urm.rec.reason == RR_GRID_LOSS && w.reg[274] == 0);
+  check("F-13: ... but the FULL restore does not start while the grid is lost: register 230 is not raised, no Grid bit is re-ticked", w.reg[230] == 60 && w.reg[274] == 0);
+  w.f.obligation_open = false;
+  w.f.grid_connected = true;
+  tick(w, 400);
+  check("F-13: the grid is back: the FULL restore runs and verifies", w.reg[230] == 185 && w.reg[274] == 1 && w.rt.urm.rec.result == RE_APPLIED_VERIFIED);
+}
+
+static void s_fix_urm_durable_order() {
+  // D5: R2 terminate-in-place must not run (and so must not retire a lease) while the recovery record is not in the store
+  static World w;
+  init(w, true, true, 60, 0x0001);
+  w.fail_commits = 100000;
+  tick(w, 3);
+  r1_stop_grid_charging(w.rt, w.f, "OWNER_STOP");
+  tick(w, 120);
+  check("F-02 (D5): every commit fails: F4 still clears the Grid bit (R1 is never blocked by the store)", w.reg[274] == 0 && w.rt.urm.f4.state == F4_VERIFIED);
+  check("F-02 (D5): ... but R2 terminate-in-place is NOT asked while the recovery record is not durable (a lease would be retired with no latch in the store)", w.terminates == 0 && !w.stored_valid);
+  w.fail_commits = 0;
+  tick(w, 40);
+  check("F-02 (D5): the store works again: the record is committed first, then R2 runs once", w.stored_valid && w.terminates == 1);
+  // D3: an R3 write must not be made while the APPLY_IN_PROGRESS record is not durable
+  static World v;
+  init(v, true, true, 60, 0x0001);
+  v.f.tickable_mask = 63;
+  tick(v, 3);
+  r1_stop_grid_charging(v.rt, v.f, "OWNER_STOP");
+  tick(v, 40);
+  v.f.obligation_open = false;
+  check("F-02 (D3): the owner's episode is held, nothing raised yet", v.rt.urm.stage == UST_HOLD && v.reg[230] == 60);
+  v.fail_commits = 100000;
+  uint8_t refusal = 0;
+  const uint8_t r = r1_recovery_execute(v.rt, v.f, "RESTORE_PROFILE", "", "RESTORE 1", &refusal);
+  check("F-02 (D3): RESTORE_PROFILE is accepted", r == EX_OK);
+  const size_t writes_before = v.writes.size();
+  tick(v, 200);
+  check("F-02 (D3): the restore's first commit (FROM and APPLY_IN_PROGRESS) keeps failing: NOT ONE restore write is made (d61ffb4 wrote 230 and re-ticked slot 1 while the store held LATCHED_COMPLETE)",
+        v.writes.size() == writes_before && v.reg[230] == 60 && v.reg[274] == 0, "writes after the restore started");
+  v.fail_commits = 0;
+  tick(v, 200);
+  check("F-02 (D3): the store works again: the restore proceeds and verifies", v.reg[230] == 185 && v.reg[274] == 1 && v.rt.urm.rec.result == RE_APPLIED_VERIFIED);
+}
+
+static void s_fix_small_commit_priority() {
+  // D7: a failing small-record commit must not starve the import governor; and it backs off
+  static World w;
+  init(w, false, true, 185, 0x0001);
+  w.fail_small = -1;
+  tick(w, 5);
+  r1_set_inhibit(w.rt, w.f, "SKIP_TONIGHT", w.f.epoch + 86400);  // a hand-over from Home Assistant: its commit fails from now on
+  r1_note_raise(w.rt, w.now);
+  w.f.import_latest_w = 12500;
+  w.f.import_mean30_w = 12500;
+  tick(w, 180);
+  check("F-04 (D7): a failing small commit and a 12.5 kW breach: 230 IS stepped down to the protective floor", count_writes_to(w, 230) >= 1 && w.reg[230] == 120);
+  check("F-04 (D7): ... and the watch escalates: F4 cleared the Grid bit", w.reg[274] == 0 && w.rt.urm.rec.reason == RR_BREACH_AT_FLOOR);
+  static World v;
+  init(v, false, false, 185, 0x0000);
+  v.fail_small = -1;
+  tick(v, 3);
+  r1_set_inhibit(v.rt, v.f, "SKIP_TONIGHT", v.f.epoch + 86400);
+  tick(v, 120);
+  check("F-04: a failing small commit is asked again only every 15 s (at most 9 attempts in 120 s; d61ffb4 asked on every run)", v.small_attempts >= 2 && v.small_attempts <= 9, "attempts");
+  v.fail_small = 0;
+  tick(v, 20);
+  check("F-04: when the store works the owed record is committed", v.small_commits[SMALL_INHIBIT] >= 1);
+}
+
+static void s_fix_watch_latched() {
+  // D1: the post-raise watch acts while the recovery latch is set (the URM's own restore raises)
+  static World w;
+  init(w, true, true, 60, 0x0001);
+  w.f.tickable_mask = 63;
+  tick(w, 3);
+  r1_stop_grid_charging(w.rt, w.f, "OWNER_STOP");
+  tick(w, 40);
+  w.f.obligation_open = false;
+  uint8_t refusal = 0;
+  const uint8_t r = r1_recovery_execute(w.rt, w.f, "RESTORE_PROFILE", "", "RESTORE 1", &refusal);
+  tick(w, 120);
+  check("F-05 (D1): the restore ran: 230 raised, slot 1 re-ticked, the episode is held (latched) with the watch ON", r == EX_OK && w.reg[230] == 185 && w.reg[274] == 1 && urm_latch(w.rt.urm) && watch_active(w.rt.watch, w.now));
+  R1Pub p;
+  r1_publish(w.rt, w.f, p);
+  check("F-05: FW-055 is published ON while the watch is active under the latch", p.post_raise_watch);
+  const uint32_t runs = w.rt.urm.f4.runs;
+  w.f.import_latest_w = 12500;
+  w.f.import_mean30_w = 12500;
+  tick(w, 60);
+  check("F-05 (D1): a 12.5 kW breach for 60 s under the latch is answered: F4 runs again and clears the re-ticked Grid bit (d61ffb4: no step-down, no F4)", w.reg[274] == 0 && w.rt.urm.f4.runs > runs && urm_latch(w.rt.urm));
+  check("F-05: the episode returns to its held state (HOLD), the latch stays", w.rt.urm.stage == UST_HOLD && w.rt.urm.rec.state != RS_CLEAR);
+}
+
+static void s_fix_watch_escalation() {
+  // D6: 230 writes that do not take effect: the watch escalates to F4 when the step-down attempts are spent
+  static World w;
+  init(w, false, true, 185, 0x0001);
+  w.stuck_reg = 230;
+  tick(w, 5);
+  r1_note_raise(w.rt, w.now);
+  w.f.import_latest_w = 12500;
+  w.f.import_mean30_w = 12500;
+  tick(w, 180);
+  check("F-10 (D6): the inverter ignores the 230 writes: the step-down is tried a bounded number of times", count_writes_to(w, 230) >= 1 && count_writes_to(w, 230) <= kStepDownTries);
+  check("F-10 (D6): ... and the watch then calls F4 (BREACH_AT_FLOOR) although 230 never read the floor", w.reg[274] == 0 && w.rt.urm.rec.reason == RR_BREACH_AT_FLOOR);
+}
+
+static void s_fix_watch_busy_bus() {
+  // F-10: the bus never frees (another writer's flag stays set): no step-down can be made, so no attempt is spent; a breach that lasts 90 s still calls F4 (it does not need a free bus)
+  static World w;
+  init(w, false, true, 185, 0x0001);
+  w.f.bus_free = false;
+  tick(w, 5);
+  r1_note_raise(w.rt, w.now);
+  w.f.import_latest_w = 12500;
+  w.f.import_mean30_w = 12500;
+  tick(w, 80);
+  check("F-10: 80 s of breach on a busy bus: nothing was written yet (no step-down is possible, no F4 before the bound)", count_writes_to(w, 230) == 0 && w.reg[274] == 1 && !urm_latch(w.rt.urm));
+  tick(w, 30);
+  check("F-10: after 90 s of breach F4 runs (BREACH_AT_FLOOR) although no step-down could ever be made", w.reg[274] == 0 && w.rt.urm.rec.reason == RR_BREACH_AT_FLOOR);
+}
+
+static void s_fix_lease_owns_230() {
+  // WS-03: an ACTIVE Gentle lease governs register 230 itself: R1 does not write it on a watch breach; the breach that lasts calls F4
+  static World g;
+  init(g, false, true, 150, 0x0001);
+  g.f.gentle_active = true;
+  tick(g, 5);
+  r1_note_raise(g.rt, g.now);
+  g.f.import_latest_w = 12500;
+  g.f.import_mean30_w = 12500;
+  tick(g, 60);
+  check("WS-03: a watch breach under an ACTIVE Gentle lease: R1 writes NOTHING to register 230 (the lease's own governor owns it and keeps its evidence)", count_writes_to(g, 230) == 0 && g.reg[230] == 150 && !urm_latch(g.rt.urm));
+  tick(g, 50);
+  check("WS-03: the breach lasted kWatchYieldBreachS: F4 (BREACH_AT_FLOOR) ends the lease cleanly instead", g.reg[274] == 0 && g.rt.urm.rec.reason == RR_BREACH_AT_FLOOR && count_writes_to(g, 230) == 0);
+  // an ACTIVE Gentle lease whose engine decides NOTHING (an operator lockout, an unreadable lease record) does not govern register 230: R1's own step-down keeps the import governor alive there
+  static World k;
+  init(k, false, true, 150, 0x0001);
+  k.f.gentle_active = true;
+  k.f.gentle_locked = true;
+  tick(k, 5);
+  r1_note_raise(k.rt, k.now);
+  k.f.import_latest_w = 12500;
+  k.f.import_mean30_w = 12500;
+  tick(k, 15);
+  check("WS-03: a Gentle lease in an operator lockout does not govern register 230: R1 steps it down to the floor", k.reg[230] == 120 && count_writes_to(k, 230) == 1);
+  // a Free Power lease has no governor of its own: it ends restrictive-first, at once, never a floored 230 behind its restore
+  static World f;
+  init(f, false, true, 150, 0x0001);
+  f.f.feature_mask = kFeatureFreePower;
+  tick(f, 5);
+  r1_note_raise(f.rt, f.now);
+  f.f.import_latest_w = 12500;
+  f.f.import_mean30_w = 12500;
+  tick(f, 12);
+  check("WS-03: a watch breach under a Free Power lease: F4 at once, register 230 is never written (the restore of the lease keeps its evidence)", f.reg[274] == 0 && count_writes_to(f, 230) == 0 && f.rt.urm.rec.reason == RR_BREACH_AT_FLOOR);
+  // a lease that does not own 230 (Dump) gets no step-down from the protection response (a floored 230 would have no owner)
+  static World d;
+  init(d, false, true, 185, 0x0001);
+  d.f.feature_mask = kFeatureDump;
+  tick(d, 30);
+  d.ct_on = false;
+  tick(d, 62);
+  check("WS-03: CT silence under a Dump lease: raises are blocked but register 230 is not written (a Dump lease never owns it)", count_writes_to(d, 230) == 0 && d.reg[230] == 185);
+  // the protection response under a Gentle lease: the step-down is written, then the data comes back before the grace ran out: the lease is ended the clean way at once
+  static World p;
+  init(p, false, true, 150, 0x0001);
+  tick(p, 30);
+  p.ct_on = false;
+  tick(p, 62);
+  check("WS-03: CT silence 62 s under a Gentle lease: 230 stepped down to the floor and no F4 yet (the grace is kept)", p.reg[230] == 120 && p.reg[274] == 1 && !urm_latch(p.rt.urm));
+  p.ct_on = true;
+  tick(p, 12);
+  check("WS-03: the data returns inside the grace: the lease is ended (F4, PROTECTION_DATA_UNTRUSTED) instead of continuing behind a floored register 230", p.reg[274] == 0 && p.rt.urm.rec.reason == RR_PROTECTION_DATA_UNTRUSTED && urm_latch(p.rt.urm));
+  // the data comes back BEFORE the step-down was made: R1 never touched register 230, the lease is not ended (nothing diverged)
+  static World r;
+  init(r, false, true, 150, 0x0001);
+  tick(r, 30);
+  r.ct_on = false;
+  tick(r, 46);
+  check("WS-03: CT silence 46 s under a Gentle lease: the protection response has started but register 230 is not written yet", r.rt.prot.onset && count_writes_to(r, 230) == 0);
+  r.ct_on = true;
+  tick(r, 6);
+  check("WS-03: the data returns before the step-down was written: no write to 230, the lease is NOT ended (nothing diverged)", count_writes_to(r, 230) == 0 && r.reg[230] == 150 && !urm_latch(r.rt.urm) && r.reg[274] == 1);
+  // no lease at all (a URM raise or a baseline re-tick): the step-down is unchanged
+  static World n;
+  init(n, false, false, 185, 0x0000);
+  tick(n, 5);
+  r1_note_raise(n.rt, n.now);
+  n.f.import_latest_w = 12500;
+  n.f.import_mean30_w = 12500;
+  tick(n, 15);
+  check("WS-03: with no lease at all the post-raise watch steps 230 down as before", n.reg[230] == 120);
+}
+
+static void s_fix_owed_stop_paid() {
+  // D2: a planned stop owed before an emergency is paid by the owner's verified RESTORE_PROFILE: REACTIVATE becomes available
+  static World w;
+  init(w, true, true, 185, 0x0001);
+  w.f.slot_end_epoch = w.f.epoch + 600;
+  w.f.tickable_mask = 63;
+  tick(w, 3);
+  r1_planned_stop(w.rt, w.f, F4R_TARGET_REACHED);
+  tick(w, 15);
+  check("F-11 (D2): a planned stop is owed for slot 1", r1_planned_owed(w.rt) && w.reg[274] == 0);
+  r1_stop_grid_charging(w.rt, w.f, "OWNER_STOP");
+  tick(w, 40);
+  w.f.obligation_open = false;
+  check("F-11: the emergency episode is held, the planned stop is still owed (the restore has not verified anything yet)", w.rt.urm.stage == UST_HOLD && r1_planned_owed(w.rt));
+  uint8_t refusal = 0;
+  const uint8_t r = r1_recovery_execute(w.rt, w.f, "RESTORE_PROFILE", "", "RESTORE 1", &refusal);
+  tick(w, 120);
+  check("F-11 (D2): RESTORE_PROFILE verified the whole profile (slot 1 re-ticked)", r == EX_OK && w.reg[274] == 1 && w.rt.urm.rec.result == RE_APPLIED_VERIFIED);
+  check("F-11 (D2): the owed planned stop is retired by the verified restore (and committed)", !r1_planned_owed(w.rt) && !w.rt.planned_commit_owed);
+  tick(w, 700);
+  check("F-11 (D2): OBLIGATION_OPEN is gone from the readiness", !readiness_has(w, "OBLIGATION_OPEN"));
+  check("F-11 (D2): REACTIVATE is accepted after the supervised minutes", r1_recovery_execute(w.rt, w.f, "REACTIVATE", "", "REACTIVATE 1", &refusal) == EX_OK && !urm_latch(w.rt.urm), "readiness");
+}
+
+static void s_fix_editor_and_save_blocked() {
+  static World w;
+  init(w, true, false, 185, 0x0000);
+  tick(w, 5);
+  check("WS-01: nothing is open: the TOU editor, the register 244 harness and the profile Save are not refused by R1", !r1_editor_blocked(w.rt, w.f) && !r1_save_blocked(w.rt, w.f));
+  static World q;
+  init(q, true, false, 185, 0x0001);
+  tick(q, 3);
+  r1_planned_stop(q.rt, q.f, F4R_TARGET_REACHED);
+  check("WS-01: a planned F4 that is pending (no latch, no record yet) refuses the editor and the Save", f4_pending(q.rt.urm.f4) && !urm_latch(q.rt.urm) && r1_editor_blocked(q.rt, q.f) && r1_save_blocked(q.rt, q.f));
+  w.f.obligation_open = true;
+  check("F-08: an open lease refuses the profile Save (a Save would store the lease's value), the editor's own terms refuse the leases they know", !r1_editor_blocked(w.rt, w.f) && r1_save_blocked(w.rt, w.f));
+  w.f.obligation_open = false;
+  r1_stop_grid_charging(w.rt, w.f, "OWNER_STOP");
+  check("WS-01: F4 pending and the recovery latch (the owner's stop) refuse the editor and the Save at once", r1_editor_blocked(w.rt, w.f) && r1_save_blocked(w.rt, w.f));
+  tick(w, 40);
+  check("WS-01: a held episode (VERIFIED F4, latch on) still refuses both", w.rt.urm.stage == UST_HOLD && r1_editor_blocked(w.rt, w.f) && r1_save_blocked(w.rt, w.f));
+  uint8_t refusal = 0;
+  w.f.arm_on = true;
+  r1_recovery_execute(w.rt, w.f, "ACCEPT", "", "ACCEPT 1", &refusal);
+  check("WS-01: the latch cleared by the owner: no refusal remains", !urm_latch(w.rt.urm) && !r1_editor_blocked(w.rt, w.f) && !r1_save_blocked(w.rt, w.f));
+  static World p;
+  init(p, true, false, 185, 0x0001);
+  p.f.slot_end_epoch = p.f.epoch + 600;
+  tick(p, 3);
+  r1_planned_stop(p.rt, p.f, F4R_TARGET_REACHED);
+  tick(p, 15);
+  check("F-08 / RN-03: an owed planned stop refuses the editor and the Save (a Save would store the stopped source word and the owed re-tick would be retired as 'no longer backed')", r1_planned_owed(p.rt) && r1_editor_blocked(p.rt, p.f) && r1_save_blocked(p.rt, p.f));
+  static World s;
+  init(s, false, false, 185, 0x0000);
+  tick(s, 3);
+  s.rt.urm.durable_lost = true;
+  check("WS-01: an unreadable store (DURABLE_LOST) is a latch for the editor too", r1_editor_blocked(s.rt, s.f));
+}
+
+static void s_fix_readiness_tokens() {
+  static World w;
+  make_ready(w);
+  check("F-09: the base state is READY (positive control for the negative cases below)", readiness_has(w, "READY"));
+  make_ready(w);
+  w.ct_on = false;
+  tick(w, 25);
+  check("F-09: a CT that is not fresh (AGING, still trusted for protection) reads CT_NOT_FRESH and nothing else", readiness_has(w, "CT_NOT_FRESH") && !readiness_has(w, "PROTECTION_UNTRUSTED") && !readiness_has(w, "READY"));
+  make_ready(w);
+  w.f.grid_connected = false;
+  tick(w, 3);
+  check("F-09: a disconnected grid reads GRID_DISCONNECTED", readiness_has(w, "GRID_DISCONNECTED") && !readiness_has(w, "READY"));
+  make_ready(w);
+  w.f.grid_known = false;
+  tick(w, 3);
+  check("F-09: an unknown grid state reads GRID_DISCONNECTED too (fail closed)", readiness_has(w, "GRID_DISCONNECTED"));
+  make_ready(w);
+  w.f.profile.generation = 2;
+  tick(w, 2);
+  check("F-09: a profile saved after the episode began (another generation) reads PROFILE_GENERATION_CHANGED", readiness_has(w, "PROFILE_GENERATION_CHANGED") && !readiness_has(w, "READY"));
+  make_ready(w);
+  urm_note_unexplained(w.rt.urm);
+  tick(w, 2);
+  check("F-09: a foreign change counted after the episode began reads UNEXPLAINED_CHANGE", readiness_has(w, "UNEXPLAINED_CHANGE") && !readiness_has(w, "READY"));
+  make_ready(w);
+  w.f.clock_trusted = false;
+  tick(w, 2);
+  check("F-09: an untrusted clock reads CLOCK_NOT_TRUSTED", readiness_has(w, "CLOCK_NOT_TRUSTED"));
+  make_ready(w);
+  w.f.telemetry_online = false;
+  tick(w, 2);
+  check("F-09: telemetry offline reads PROTECTION_UNTRUSTED", readiness_has(w, "PROTECTION_UNTRUSTED"));
+  make_ready(w);
+  w.f.obligation_open = true;
+  tick(w, 2);
+  check("F-09: an open lease reads OBLIGATION_OPEN", readiness_has(w, "OBLIGATION_OPEN"));
+  make_ready(w);
+  w.f.profile_live_match = false;
+  tick(w, 2);
+  check("F-09: a live state that does not match the profile (the result is not verified) reads RESULT_NOT_VERIFIED", readiness_has(w, "RESULT_NOT_VERIFIED"));
+  make_ready(w);
+  w.f.profile_class = PC_NOT_CAPTURED;
+  tick(w, 2);
+  check("F-09: no valid profile reads PROFILE_NOT_VALID", readiness_has(w, "PROFILE_NOT_VALID"));
+  make_ready(w);
+  w.ha_on = false;
+  tick(w, 100);
+  check("F-09: Home Assistant silent for 100 s reads SUPERVISION_NOT_STABLE", readiness_has(w, "SUPERVISION_NOT_STABLE"));
+}
+
+static void s_fix_governor_thresholds() {
+  R1Facts f;
+  f.import_mean30_w = 11000;
+  f.import_latest_w = 11000;
+  check("F-09: the 30 s mean exactly at the 11,000 W ceiling is not a breach", !r1_breach(f));
+  f.import_mean30_w = 11001;
+  check("F-09: the mean 1 W above the ceiling is a breach", r1_breach(f));
+  f.import_mean30_w = 11200;
+  f.import_latest_w = 5000;
+  check("F-09: the mean 200 W above the ceiling is a breach (the margin applies to the latest sample only)", r1_breach(f));
+  f.import_mean30_w = 5000;
+  f.import_latest_w = 11500;
+  check("F-09: the latest sample exactly the margin (500 W) above the ceiling is not a breach", !r1_breach(f));
+  f.import_latest_w = 11501;
+  check("F-09: the latest sample 501 W above the ceiling is a breach", r1_breach(f));
+  f.ceiling_latched_w = 9000;
+  f.import_mean30_w = 9000;
+  f.import_latest_w = 9000;
+  check("F-09: a ceiling latched at 9000 W: the mean at 9000 W is not a breach", !r1_breach(f));
+  f.import_mean30_w = 9001;
+  check("F-09: ... 9001 W is", r1_breach(f));
+  f.import_mean30_w = 5000;
+  f.import_latest_w = 9500;
+  check("F-09: ... the latest sample at 9500 W is not", !r1_breach(f));
+  f.import_latest_w = 9501;
+  check("F-09: ... 9501 W is", r1_breach(f));
+  f.ceiling_latched_w = 15000;
+  f.import_mean30_w = 11001;
+  f.import_latest_w = 0;
+  check("F-09: a latched value above 11,000 W never raises the ceiling (11,000 W stays the cap)", r1_breach(f));
+}
+
+static void s_fix_start_ct_and_window() {
+  static World w;
+  init(w, true, false, 185, 0x0000);
+  tick(w, 45);
+  StartOut s = r1_start_check(w.rt, w.f, false, 185);
+  check("F-09: a START with a fresh CT is not refused for the CT", s.reason == kReasonNone);
+  w.ct_on = false;
+  tick(w, 25);
+  s = r1_start_check(w.rt, w.f, false, 185);
+  check("F-09: a CT that is not fresh (silent 25 s) refuses the START (R_START_CT_UNTRUSTED), although the import data is still trusted for protection", w.rt.import_trusted && s.reason == R_START_CT_UNTRUSTED);
+  // the 30 s window of the unexplained-change detector: a change within 30 s of an ECCO write is the write's own; later it is foreign
+  static World v;
+  init(v, false, false, 185, 0x0000);
+  v.f.unexplained_enabled = true;
+  r1_observe_poll(v.rt, v.f, live_of(v), 1, true);
+  r1_note_write(v.rt, v.now);
+  r1_observe_poll(v.rt, v.f, live_of(v), 2, true);  // consumes the write report; nothing changed
+  tick(v, 10);
+  v.reg[250] = 130;
+  r1_observe_poll(v.rt, v.f, live_of(v), 3, true);
+  check("F-09: a change 10 s after an ECCO write (seen by a later poll) is explained by the 30 s window", v.rt.urm.rec.unexplained_changes == 0);
+  tick(v, 40);
+  v.reg[251] = 230;
+  r1_observe_poll(v.rt, v.f, live_of(v), 4, true);
+  check("F-09: a change 50 s after the last ECCO write is foreign: the 30 s window is a window", v.rt.urm.rec.unexplained_changes == 1);
+}
+
+static void s_fix_reply_binding() {
+  R1IoWait w;
+  uint16_t buf[64];
+  std::memset(buf, 0, sizeof(buf));
+  uint16_t big[53];
+  for (int i = 0; i < 53; i++) big[i] = (uint16_t) (1000 + i);
+  uint16_t six[6] = {1, 0, 0, 1, 0, 0};
+  // D: a 241x53 read times out; its reply lands while F4 waits for 274x6
+  r1_wait_issue(w, IO_READ, 241, 53, 1000);
+  check("F-06: an operation is awaited", w.await && !w.done);
+  check("F-06: the pump gives up (no terminal in time): the verdict is a failure and the operation is no longer awaited", !r1_wait_finish(w) && !w.await);
+  r1_wait_issue(w, IO_READ, 274, 6, 4000);
+  r1_wait_terminal(w, IO_READ, 241, 53, true, big, 53, buf, 64);
+  check("F-06: the stale 241x53 reply arrives while 274x6 is awaited: IGNORED (the shape differs), the result buffer is untouched, nothing is done", !w.done && buf[0] == 0 && w.ignored == 1);
+  r1_wait_terminal(w, IO_READ, 274, 6, true, six, 6, buf, 64);
+  check("F-06: the awaited reply is accepted: exactly its six words are in the buffer", w.done && w.ok && w.rx == 6 && buf[0] == 1 && buf[3] == 1 && buf[6] == 0);
+  check("F-06: the pump's finish reports success once", r1_wait_finish(w));
+  // the same shape twice: a late terminal of the first request must not complete the second
+  std::memset(buf, 0, sizeof(buf));
+  R1IoWait x;
+  uint16_t old6[6] = {7, 7, 7, 7, 7, 7};
+  r1_wait_issue(x, IO_READ, 274, 6, 10000);
+  r1_wait_finish(x);  // timed out
+  r1_wait_issue(x, IO_READ, 274, 6, 14000);
+  r1_wait_terminal(x, IO_READ, 274, 6, true, old6, 6, buf, 64);
+  check("F-06: the LATE terminal of the first 274x6 read arrives while the second 274x6 read is awaited: ignored (an earlier request of the class was still outstanding)", !x.done && buf[0] == 0 && x.ignored == 1);
+  r1_wait_terminal(x, IO_READ, 274, 6, true, six, 6, buf, 64);
+  check("F-06: the second request's own terminal is then accepted", x.done && x.ok && buf[0] == 1 && buf[1] == 0);
+  // exact value count
+  R1IoWait y;
+  uint16_t five[5] = {1, 0, 0, 0, 0};
+  uint16_t seven[7] = {1, 0, 0, 0, 0, 0, 0};
+  std::memset(buf, 0, sizeof(buf));
+  r1_wait_issue(y, IO_READ, 274, 6, 20000);
+  r1_wait_terminal(y, IO_READ, 274, 6, true, five, 5, buf, 64);
+  check("F-06: a reply with 5 words for a 6-word read is a failure (never padded)", y.done && !y.ok && buf[0] == 0);
+  r1_wait_finish(y);
+  r1_wait_issue(y, IO_READ, 274, 6, 30000);
+  r1_wait_terminal(y, IO_READ, 274, 6, true, seven, 7, buf, 64);
+  check("F-06: a reply with 7 words for a 6-word read is a failure too", y.done && !y.ok && buf[0] == 0);
+  // an error terminal of the awaited operation finishes it as a failure; a write is bound by its register
+  R1IoWait z;
+  r1_wait_issue(z, IO_WRITE, 275, 1, 40000);  // an earlier write to ANOTHER register whose terminal is still to come
+  r1_wait_finish(z);
+  r1_wait_issue(z, IO_WRITE, 274, 1, 43000);
+  r1_wait_terminal(z, IO_WRITE, 275, 1, true, nullptr, 0, buf, 64);
+  check("F-06: the late terminal of the earlier write to ANOTHER register is ignored", !z.done && z.ignored == 1);
+  r1_wait_terminal(z, IO_WRITE, 274, 1, true, nullptr, 0, buf, 64);
+  check("F-06: the awaited write's own terminal completes it", z.done && z.ok && r1_wait_finish(z));
+  R1IoWait z2;
+  r1_wait_issue(z2, IO_WRITE, 274, 1, 46000);
+  r1_wait_finish(z2);
+  r1_wait_issue(z2, IO_WRITE, 274, 1, 49000);
+  r1_wait_terminal(z2, IO_WRITE, 274, 1, true, nullptr, 0, buf, 64);
+  check("F-06: with two writes to the same register outstanding the first terminal is the earlier request's", !z2.done);
+  r1_wait_terminal(z2, IO_WRITE, 274, 1, true, nullptr, 0, buf, 64);
+  check("F-06: the last terminal completes the awaited write", z2.done && z2.ok && r1_wait_finish(z2));
+  R1IoWait e;
+  r1_wait_issue(e, IO_READ, 230, 1, 50000);
+  r1_wait_terminal(e, IO_READ, 230, 1, false, nullptr, 0, buf, 64);
+  check("F-06: an error or no-response terminal of the awaited read is a failure verdict", e.done && !e.ok && !r1_wait_finish(e));
+  // a terminal that arrives after the pump stopped waiting (or after the awaited terminal was taken) is never used
+  R1IoWait q;
+  std::memset(buf, 0, sizeof(buf));
+  r1_wait_issue(q, IO_READ, 274, 6, 70000);
+  r1_wait_finish(q);  // the pump gave up
+  r1_wait_terminal(q, IO_READ, 274, 6, true, six, 6, buf, 64);
+  check("F-06: a terminal that arrives after the pump stopped waiting is ignored and does not touch the buffer", !q.done && buf[0] == 0 && q.ignored == 1);
+  r1_wait_issue(q, IO_READ, 274, 6, 80000);
+  r1_wait_terminal(q, IO_READ, 274, 6, true, six, 6, buf, 64);
+  std::memset(buf, 0, sizeof(buf));
+  r1_wait_terminal(q, IO_READ, 274, 6, true, six, 6, buf, 64);
+  check("F-06: a second terminal after the awaited one was taken is ignored too", q.done && buf[0] == 0 && q.ignored == 2);
+  q.pend_rd = 1;  // even when the request counter would allow it (defence in depth: the verdict of an operation is never replaced)
+  r1_wait_terminal(q, IO_READ, 274, 6, true, old6, 6, buf, 64);
+  check("F-06: a terminal that finds the operation already done never replaces its verdict or its buffer", q.done && q.ok && buf[0] == 0 && q.ignored == 3);
+  // a terminal that never came does not blind the binding for ever
+  R1IoWait h;
+  r1_wait_issue(h, IO_READ, 274, 6, 60000);
+  r1_wait_finish(h);
+  r1_wait_issue(h, IO_READ, 274, 6, 60000 + kWaitStaleMs + 1000);
+  r1_wait_terminal(h, IO_READ, 274, 6, true, six, 6, buf, 64);
+  check("F-06: an outstanding request whose terminal never came is forgotten after kWaitStaleMs: the next operation binds again", h.done && h.ok);
+  // the runtime refuses a read result that does not carry exactly the registers asked for
+  static World w2;
+  init(w2, true, true, 60, 0x0001);
+  tick(w2, 3);
+  r1_stop_grid_charging(w2.rt, w2.f, "OWNER_STOP");
+  w2.f.now_ms = w2.now;
+  r1_tick(w2.rt, w2.f);
+  R1Io io = r1_next_io(w2.rt, w2.f);
+  if (io.kind == IO_COMMIT_RECORD) {
+    w2.stored = w2.rt.urm.rec;
+    w2.stored_valid = true;
+    r1_io_result(w2.rt, w2.f, true, nullptr, 0);
+    io = r1_next_io(w2.rt, w2.f);
+  }
+  check("F-06: the first bus operation of F4 is the read of 274..279", io.kind == IO_READ && io.reg == 274 && io.count == 6);
+  uint16_t seven_words[7] = {1, 0, 0, 0, 0, 0, 0};
+  r1_io_result(w2.rt, w2.f, true, seven_words, 7);
+  check("F-06: the runtime takes a 7-word result for a 6-word read as a failed read (F4 counts a failed attempt, never decodes it)", w2.rt.urm.f4.attempts >= 1 && w2.rt.urm.f4.write_index == 0 && w2.rt.urm.f4.phase != F4P_IDLE);
+}
+
 int main() {
+  s_fix_fp_start_sizing();
+  s_fix_fp_start_inputs();
+  s_fix_grid_loss_full();
+  s_fix_urm_durable_order();
+  s_fix_small_commit_priority();
+  s_fix_watch_latched();
+  s_fix_watch_escalation();
+  s_fix_lease_owns_230();
+  s_fix_watch_busy_bus();
+  s_fix_owed_stop_paid();
+  s_fix_editor_and_save_blocked();
+  s_fix_readiness_tokens();
+  s_fix_governor_thresholds();
+  s_fix_start_ct_and_window();
+  s_fix_reply_binding();
   s_profile_stale();
   s_a4_s1();
   s_a4_s2();

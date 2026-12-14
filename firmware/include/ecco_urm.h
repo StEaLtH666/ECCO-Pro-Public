@@ -103,6 +103,7 @@ struct UrmEnv {
   int32_t ceiling_latched_w = 0;  // the import ceiling latched by the open lease (0 = none: the 11,000 W default); recorded at the trigger, never reset by a boot
   bool ready = false;             // FW-032 readiness for REACTIVATE
   bool attest = false;            // FW-035
+  bool grid_lost = false;         // F-13: the grid state is known and the grid is NOT connected (islanded): the CT then reads about 0 and says nothing about the house, so no restore raise may be made
 };
 
 struct UrmMachine {
@@ -138,7 +139,13 @@ struct UrmMachine {
   uint32_t last_raise_ms = 0;
   bool ring_ready = false;
   RingEntryV2 ring;
+  bool f4_asked = false;         // WS-05: F4 was asked in this episode (a GRID_LOSS episode that found nothing to stop never asked it)
+  uint8_t refires = 0;           // WS-05: F4 runs repeated because a fresh read showed a Grid bit again after F4 verified (bounded by kF4RefireMax)
 };
+
+// WS-05: after F4 verified, a fresh read of an emergency episode that shows a Grid bit again means a transaction that was already in flight when F4 started (a Free Power START, a TOU
+// apply) or a foreign writer put it back. F4 runs again (coalescing); the number of repeats per episode is bounded, then the existing classification (PROTECTED_PARTIAL, held, alert) stands.
+constexpr uint8_t kF4RefireMax = 3;
 
 constexpr bool urm_active(const UrmMachine &m) { return m.stage != UST_IDLE; }
 // Every raise path refuses while this is true (R_F4_LATCHED): the RAM latch of F4, an open episode, a lost durable store.
@@ -234,6 +241,8 @@ inline void urm_end_episode(UrmMachine &m, uint8_t ring_result, const UrmEnv &e)
   m.f4_unconfirmed_recorded = false;
   m.deferred_f4 = false;
   m.settle_hold = false;
+  m.f4_asked = false;
+  m.refires = 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -264,10 +273,13 @@ inline void urm_trigger(UrmMachine &m, uint8_t f4_reason, uint8_t recovery_reaso
     m.f4_unconfirmed_recorded = false;
     m.settle_hold = false;
     m.live_valid = false;
+    m.f4_asked = !deferred;
+    m.refires = 0;
     return;
   }
   // an open episode (or a lost store): coalesce
   f4_trigger(m.f4, f4_reason, e.now_ms);
+  m.f4_asked = true;
   if (m.stage >= UST_R3_READ && m.stage <= UST_R3_WAIT) {  // an emergency during a restore: stop restoring, protect again (the episode then ends as protected)
     m.stage = UST_P_F4;
     m.stage_ms = e.now_ms;
@@ -352,8 +364,8 @@ inline GateOut urm_gate_eval(const UrmMachine &m, const UrmStep &s, const UrmEnv
 
 inline UrmAction urm_step(UrmMachine &m, const UrmEnv &e) {
   UrmAction a;
-  // a restore that cannot even commit its APPLY_IN_PROGRESS record ends at the bound
-  if (m.stage == UST_R3_BEGIN && m.r3_started && elapsed_ms(e.now_ms, m.r3_start_ms) >= m.r3_bound_s * 1000u) {
+  // a restore that cannot even commit its APPLY_IN_PROGRESS record (or a journal record behind a step it already wrote) ends at the bound (F-02: R3 writes wait for the durable record)
+  if ((m.stage == UST_R3_BEGIN || (m.stage == UST_R3_WRITE && m.commit_owed)) && m.r3_started && elapsed_ms(e.now_ms, m.r3_start_ms) >= m.r3_bound_s * 1000u) {
     urm_finish(m, RE_BLOCKED_APPLY_FAILED, R_URM_RESTORE_STEP_HELD, e);
     return urm_wait();
   }
@@ -386,6 +398,7 @@ inline UrmAction urm_step(UrmMachine &m, const UrmEnv &e) {
     case UST_FINAL_READ:
     case UST_R3_READ:
     case UST_R3_CONFIRM:
+      if (m.stage == UST_R3_READ && e.grid_lost) return urm_wait();  // F-13 (contract 4.2: GRID_LOSS restores after the grid returns): no restore starts, and no restore read is made, while the grid is lost
       if (m.stage == UST_P_LOWER_READ && !urm_profile_valid(e)) {
         m.stage = UST_TERMINATE;
         return urm_wait();
@@ -409,14 +422,21 @@ inline UrmAction urm_step(UrmMachine &m, const UrmEnv &e) {
       a.value = m.step.value;
       return a;
     case UST_TERMINATE:
+      if (m.commit_owed) return urm_wait();  // F-02: R2 retires the leases (their durable markers are cleared): the recovery record must be durable first, else a reboot would find no obligation and no latch
       a.kind = UA_TERMINATE;
       return a;
     case UST_R3_BEGIN:  // the APPLY_IN_PROGRESS record is committed (the commit was served above): every decision and the final verify use a FRESH read
+      if (m.commit_owed) return urm_wait();  // F-02: a failed commit never lets the restore start (FROM and APPLY_IN_PROGRESS are durable BEFORE the first R3 write); the bound above ends it
       m.stage = UST_R3_READ;
       m.stage_ms = e.now_ms;
       return urm_wait();
     case UST_R3_WRITE:
       if (!e.bus_free) return urm_wait();
+      if (m.commit_owed) return urm_wait();  // F-02: no R3 write while the recovery record is not durable (the bound above ends a restore that never commits)
+      if (m.step.gated && e.grid_lost) {  // F-13: a raise planned before the grid was lost is held (the islanded CT reads about 0 and would pass every raise)
+        urm_hold_step(m, R_RAISE_CT_UNTRUSTED, e);
+        return urm_wait();
+      }
       if (m.step.gated) {  // the raise is re-checked at the moment of the write: the CT, the bus, the ownership and the slot may have changed since the plan
         if (m.step.raise_kind == RK_RETICK_SOURCE && ((e.tickable_mask >> (m.step.slot - 1)) & 1u) == 0) {
           urm_hold_step(m, R_BASELINE_TICK_HELD, e);
@@ -543,6 +563,16 @@ inline void urm_lower_decide(UrmMachine &m, const UrmEnv &e) {
   }
 }
 
+// WS-05: true (and F4 asked again) when this fresh read of an emergency episode shows a Grid bit after F4 has run in it.
+inline bool urm_refire_f4(UrmMachine &m, const UrmLive &live, const UrmEnv &e) {
+  if (!m.f4_asked || m.refires >= kF4RefireMax || !urm_any_grid_bit(live)) return false;
+  m.refires = (uint8_t) (m.refires + 1);
+  f4_trigger(m.f4, m.f4_reason, e.now_ms);
+  m.stage = UST_P_F4;
+  m.stage_ms = e.now_ms;
+  return true;
+}
+
 inline void urm_on_read(UrmMachine &m, bool ok, const UrmLive &live, const UrmEnv &e) {
   switch (m.stage) {
     case UST_P_READ:
@@ -551,6 +581,7 @@ inline void urm_on_read(UrmMachine &m, bool ok, const UrmLive &live, const UrmEn
       m.live_valid = true;
       if (e.obligation_open || (urm_profile_valid(e) && urm_differs_raising(e.profile, live))) {
         f4_trigger(m.f4, m.f4_reason, e.now_ms);
+        m.f4_asked = true;
         m.stage = UST_P_F4;
         m.stage_ms = e.now_ms;
         return;
@@ -561,6 +592,7 @@ inline void urm_on_read(UrmMachine &m, bool ok, const UrmLive &live, const UrmEn
       if (!ok) return;
       m.live = live;
       m.live_valid = true;
+      if (urm_refire_f4(m, live, e)) return;
       urm_lower_decide(m, e);
       return;
     case UST_FINAL_READ: {
@@ -571,6 +603,7 @@ inline void urm_on_read(UrmMachine &m, bool ok, const UrmLive &live, const UrmEn
       }
       m.live = live;
       m.live_valid = true;
+      if (urm_refire_f4(m, live, e)) return;
       if (urm_profile_valid(e)) {
         const uint8_t r = urm_protect_only_result(e.profile, live);
         const uint8_t fault = r == RE_PROTECTED_ONLY_BLOCKED_RAISE ? (uint8_t) R_URM_PROTECT_ONLY_HOLD : r == RE_PROTECTED_PARTIAL ? (uint8_t) R_URM_RESTORE_STEP_HELD : (uint8_t) 0;
@@ -711,6 +744,8 @@ inline void urm_boot(UrmMachine &m, uint8_t rec_load, const RecoveryRecordV2 &re
   m.resuming = false;
   m.live_valid = false;
   m.holds = 0;
+  m.f4_asked = false;
+  m.refires = 0;
   if (rec_load == RL_ABSENT) {
     m.rec = recovery_v2_clear_record(0, 0);
     if (obligation_open) urm_trigger(m, F4R_BOOT_OPEN_OBLIGATION, RR_BOOT_OPEN_OBLIGATION, e);
@@ -730,7 +765,10 @@ inline void urm_boot(UrmMachine &m, uint8_t rec_load, const RecoveryRecordV2 &re
     m.rec = seal_recovery_v2(s);
     m.stage = UST_HOLD;
     m.stage_ms = e.now_ms;
-    if (obligation_open) f4_trigger(m.f4, F4R_BOOT_OPEN_OBLIGATION, e.now_ms);
+    if (obligation_open) {
+      f4_trigger(m.f4, F4R_BOOT_OPEN_OBLIGATION, e.now_ms);
+      m.f4_asked = true;
+    }
     return;
   }
   const bool bad = rec_load == RL_WRONG_SIZE || recovery_v2_defect(rec) != RV2_DEFECT_NONE;
@@ -747,6 +785,7 @@ inline void urm_boot(UrmMachine &m, uint8_t rec_load, const RecoveryRecordV2 &re
     m.rec = seal_recovery_v2(s);
     urm_mark_commit(m);
     f4_trigger(m.f4, F4R_BOOT_OPEN_OBLIGATION, e.now_ms);
+    m.f4_asked = true;
     m.settle_hold = true;  // protect (F4) and hold: only the owner's RESTORE_PROFILE or ACCEPT moves a defective record on
     m.stage = UST_P_F4;
     m.stage_ms = e.now_ms;
@@ -761,6 +800,7 @@ inline void urm_boot(UrmMachine &m, uint8_t rec_load, const RecoveryRecordV2 &re
   m.f4.episode_slots = (uint8_t) (rec.f4_slots & 0x3Fu);
   m.f4_reason = F4R_BOOT_OPEN_OBLIGATION;
   f4_trigger(m.f4, F4R_BOOT_OPEN_OBLIGATION, e.now_ms);
+  m.f4_asked = true;
   m.stage_ms = e.now_ms;
   m.settle_hold = rec.state == RS_LATCHED_COMPLETE || rec.state == RS_BLOCKED;
   m.wrote_any = (rec.flags & kFlagApplyCommitted) != 0;
