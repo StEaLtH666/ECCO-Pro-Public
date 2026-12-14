@@ -5,6 +5,9 @@ CHAIN-PINNED edit: deployment/ha-manifest.yaml (registry/tests/_scope_chain.py H
 FROZEN edit (PEX): registry/tests/test_fallback_recovery_dashboard.py, two declarations: the generated Production dashboard leaves the declared holders of the reserved entity-id tokens (it no longer
 carries the retired legacy Overview cards that held them; nothing is weakened: the list only shrinks to the files that really hold them, and the holder scan itself is untouched); and the one sentence the
 suite pins about the Saved profile card follows the card's PC-03 wording (the same check, the same card, the V1 name removed).
+PART E (integration round 2) adds two further FROZEN edits for the same reason as the first: registry/tests/test_fallback_profile_schema.py and registry/tests/test_fallback_save_scope.py pin the
+declared holders of the reserved words and int1's declaration of the generated Production dashboard (a holder only while it reused the legacy cards); the regenerated dashboard holds none, so the
+pins follow (the list shrinks to the files that really hold them; the live-equals-declared leak equality is untouched). int1's own banned_files shrinks with them (_int1_scope.py).
 No global, script, sensor, interval, durable commit or Modbus operation is touched: every metric of the chain is unchanged (the deltas are empty). ZERO Modbus operation is
 performed by this module; nothing is installed. The firmware, the capability record and the three registry data files are untouched.
 
@@ -21,7 +24,6 @@ ID = 'ui3'
 ADDED_FILES = frozenset({
     'registry/tests/_ui3_scope.py',
 })
-
 
 def _blk(s: str) -> str:
     """A raw triple-quoted literal that starts on the line after the opening quotes: drops that first newline."""
@@ -172,6 +174,83 @@ def add_ui3_frd(text: str) -> str:
     return _apply(text, FRD_EDITS, FRD_REL)
 
 
+# ---- (PEX frozen edit, part E) registry/tests/test_fallback_profile_schema.py ----
+FPS_REL = 'registry/tests/test_fallback_profile_schema.py'
+FPS_EDITS = (
+    (_blk(r"""
+check("FB-B3 / FB-C3 / acs0 / int1: frontend/ carries no reserved token at all, and the declared allowlist is exactly the thirteen named files (exact paths, no directory "
+      "exemption; the eighth is FB-C3's HA suite, which spells ecco_fallback entity ids; the next three are acs0's editor package, model and suite, "
+      "which read six reserved ids; the last two are int1's generated Geek and Production dashboards, which reuse the legacy Overview's cards byte for byte)",
+      not [l for l in leaks if l.startswith("frontend/")] and sorted(CH.declared_banned_files()) == sorted([
+          "deployment/ha-manifest.yaml", "home-assistant/dashboards/ecco_pro.yaml",
+          "home-assistant/packages/ecco_fallback_profile_actions.yaml", "home-assistant/packages/ecco_fallback_status.yaml",
+          "home-assistant/packages/ecco_system_health.yaml", "home-assistant/tests/test_ecco_fallback_packages.py",
+          "home-assistant/tests/test_ecco_system_health_package.py", "home-assistant/tests/test_ecco_shadow_check_ux.py",
+          "home-assistant/packages/ecco_tou_target_soc_edit.yaml", "home-assistant/tests/_manual_tou_sim.py",
+          "home-assistant/tests/test_ecco_tou_target_soc_edit.py",
+          "home-assistant/dashboards/ecco_geek.yaml", "home-assistant/dashboards/ecco_production.yaml"])
+      and CH.entry("acs0").banned_files == ACS0_FILES
+      and CH.entry("int1").banned_files == {"home-assistant/dashboards/ecco_geek.yaml", "home-assistant/dashboards/ecco_production.yaml"}, str(sorted(CH.declared_banned_files())))
+"""),
+     _blk(r"""
+# UI3 (dashboard phase 2, part E): the generated Production dashboard no longer carries the legacy Overview cards that spelled the reserved words, so int1's declaration of it is retired and the
+# list shrinks to the files that really hold them (the live-equals-declared leak check [9] is unchanged and still exact).
+check("FB-B3 / FB-C3 / acs0 / int1: frontend/ carries no reserved token at all, and the declared allowlist is exactly the twelve named files (exact paths, no directory "
+      "exemption; the eighth is FB-C3's HA suite, which spells ecco_fallback entity ids; the next three are acs0's editor package, model and suite, "
+      "which read six reserved ids; the last is int1's generated Geek dashboard, which reuses the legacy Overview's cards byte for byte; the generated Production dashboard of the dashboard phase 2 holds no token and is not declared)",
+      not [l for l in leaks if l.startswith("frontend/")] and sorted(CH.declared_banned_files()) == sorted([
+          "deployment/ha-manifest.yaml", "home-assistant/dashboards/ecco_pro.yaml",
+          "home-assistant/packages/ecco_fallback_profile_actions.yaml", "home-assistant/packages/ecco_fallback_status.yaml",
+          "home-assistant/packages/ecco_system_health.yaml", "home-assistant/tests/test_ecco_fallback_packages.py",
+          "home-assistant/tests/test_ecco_system_health_package.py", "home-assistant/tests/test_ecco_shadow_check_ux.py",
+          "home-assistant/packages/ecco_tou_target_soc_edit.yaml", "home-assistant/tests/_manual_tou_sim.py",
+          "home-assistant/tests/test_ecco_tou_target_soc_edit.py",
+          "home-assistant/dashboards/ecco_geek.yaml"])
+      and CH.entry("acs0").banned_files == ACS0_FILES
+      and CH.entry("int1").banned_files == {"home-assistant/dashboards/ecco_geek.yaml"}, str(sorted(CH.declared_banned_files())))
+""")),
+)
+
+
+def pre_ui3_fps(text: str) -> str:
+    """registry/tests/test_fallback_profile_schema.py with exactly ui3's edit undone (the exact-match reverter of the frozen edit)."""
+    return _revert(text, FPS_EDITS, FPS_REL)
+
+
+pre_ui3_fps.edits = FPS_EDITS
+
+
+def add_ui3_fps(text: str) -> str:
+    return _apply(text, FPS_EDITS, FPS_REL)
+
+
+# ---- (PEX frozen edit, part E) registry/tests/test_fallback_save_scope.py ----
+FSS_REL = 'registry/tests/test_fallback_save_scope.py'
+FSS_EDITS = (
+    (_blk(r"""
+          # int1 (R1 integration, WP7 CCR-3): its entry declares exactly the two generated dashboards (Geek, Production), nothing else
+          and set(CH.entry("int1").banned_files) == {"home-assistant/dashboards/ecco_geek.yaml", "home-assistant/dashboards/ecco_production.yaml"}
+"""),
+     _blk(r"""
+          # int1 (R1 integration, WP7 CCR-3): its entry declares exactly the generated Geek dashboard, nothing else (UI3, part E: the generated Production dashboard of the dashboard phase 2 holds
+          # no reserved word, so its declaration is retired; the equality with the live scan below is unchanged)
+          and set(CH.entry("int1").banned_files) == {"home-assistant/dashboards/ecco_geek.yaml"}
+""")),
+)
+
+
+def pre_ui3_fss(text: str) -> str:
+    """registry/tests/test_fallback_save_scope.py with exactly ui3's edit undone (the exact-match reverter of the frozen edit)."""
+    return _revert(text, FSS_EDITS, FSS_REL)
+
+
+pre_ui3_fss.edits = FSS_EDITS
+
+
+def add_ui3_fss(text: str) -> str:
+    return _apply(text, FSS_EDITS, FSS_REL)
+
+
 # The chain-pinned files this entry edits, with their reverters (the chain entry's reverts).
 PINNED_REVERTERS = {
     MANIFEST_REL: pre_ui3_manifest,
@@ -180,4 +259,6 @@ PINNED_REVERTERS = {
 # The frozen files this entry edits, with their reverters (the chain entry's frozen_reverts).
 FROZEN_REVERTERS = {
     FRD_REL: pre_ui3_frd,
+    FPS_REL: pre_ui3_fps,
+    FSS_REL: pre_ui3_fss,
 }

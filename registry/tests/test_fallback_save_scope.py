@@ -1157,8 +1157,9 @@ def main() -> int:
           # editor's package, dongle model and suite, which read six reserved ids), nothing else
           and set(CH.entry("acs0").banned_files) == {"home-assistant/packages/ecco_tou_target_soc_edit.yaml", "home-assistant/tests/_manual_tou_sim.py",
                                                      "home-assistant/tests/test_ecco_tou_target_soc_edit.py"}
-          # int1 (R1 integration, WP7 CCR-3): its entry declares exactly the two generated dashboards (Geek, Production), nothing else
-          and set(CH.entry("int1").banned_files) == {"home-assistant/dashboards/ecco_geek.yaml", "home-assistant/dashboards/ecco_production.yaml"}
+          # int1 (R1 integration, WP7 CCR-3): its entry declares exactly the generated Geek dashboard, nothing else (UI3, part E: the generated Production dashboard of the dashboard phase 2 holds
+          # no reserved word, so its declaration is retired; the equality with the live scan below is unchanged)
+          and set(CH.entry("int1").banned_files) == {"home-assistant/dashboards/ecco_geek.yaml"}
           and set(leaks) == set(CH.entry("fbb1").banned_files) | set(CH.entry("fbb3").banned_files) | set(CH.entry("fbc3").banned_files)
           | set(CH.entry("acs0").banned_files) | set(CH.entry("int1").banned_files), str(leaks))
     scan_dirs = ("firmware", "registry", "tools", "home-assistant", "frontend", "deployment", "health", "influxdb", ".github")

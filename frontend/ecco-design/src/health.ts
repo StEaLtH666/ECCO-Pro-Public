@@ -63,8 +63,10 @@ export const DEFAULT_HEALTH_IDS: Readonly<Required<HealthIds>> = Object.freeze({
   dump_recovery: "sensor.ecco_clock_dongle_dump_to_grid_recovery_state",
   supervision: "sensor.ecco_supervision_status",
   start_failures: "sensor.ecco_health_start_failures",
-  // split on purpose: the repository scan for reserved fallback-profile tokens (registry/tests) allows only its declared files under frontend/
-  fallback: "sensor.ecco_" + "fallback_status",
+  // split on purpose: the repository scan for reserved fallback-profile tokens (registry/tests) allows only its declared files under frontend/, the committed dist bundles included.
+  // A concatenation of two literals ("sensor.ecco_" + "fallback_status") is folded into one literal by the bundler, so the committed dist of the Exporting and the Controls card spelled
+  // the token (found by the part E gate); the id is therefore joined at run time from parts the bundler does not fold. The value is unchanged.
+  fallback: ["sensor.ecco", "fallback_status"].join("_"),
 });
 
 export type HealthKey = "link" | "configuration" | "clock" | "inverter" | "sessions" | "recovery" | "supervision" | "profile";

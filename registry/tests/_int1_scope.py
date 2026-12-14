@@ -32,8 +32,12 @@ ADDED_FILES = frozenset({
 # The files that may carry the reserved fall-back / fail-back tokens in addition to those the earlier entries declare.
 BANNED_FILES = frozenset({
     'home-assistant/dashboards/ecco_geek.yaml',
-    'home-assistant/dashboards/ecco_production.yaml',
 })
+# PART E (release-candidate integration, round 2): 'home-assistant/dashboards/ecco_production.yaml' was declared here (int1 declared the two generated dashboards because both reused the legacy
+# Overview's cards byte for byte). The UI3 lane regenerated the Production dashboard from the new views (the status strip, the scene shell and the new cards) and it no longer spells any reserved
+# fall-back word, so it is no longer a holder; the FB-A leak equality (live holders == declared holders) fails on a declared file that no longer carries a token, so the declaration is removed. The
+# Geek dashboard still carries the legacy cards and stays declared. Nothing is added to the set of files that may carry the tokens by this change. The suites that pin this declaration
+# (test_fallback_profile_schema, test_fallback_save_scope) follow through the FROZEN edits of the chain entry ui3 (_ui3_scope.py).
 
 
 def _blk(s: str) -> str:

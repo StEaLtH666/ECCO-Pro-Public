@@ -1971,7 +1971,7 @@ INT1 = Entry(
         _int1.FFP_REL: "0006dedb454814cf14971e5b9dd47feb98953c37f0ca02a685be9256937d01e1",
     },
     # _pex.fingerprint(INT1): hashes its parent sdp1's fingerprint and every declaration above
-    fingerprint="7416b9ba96a3d5e7888038c312925245fe7d7497a32d9b52aba178f8ee22d6c6",
+    fingerprint="02c8c1d763c4a5b0585b07660a3468d1da46bda8d4a14c48721d82dee0f5d7a7",
     note="the integration entry of part A: the deployment manifest stanzas of the Intent package, the status strip, Power Flow chart and Recovery panel cards and the Production and Geek dashboards, "
          "and the two generated dashboards declared as holders of the reserved fall-back words; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
 )
@@ -1999,7 +1999,7 @@ R1FW1 = Entry(
     added_files=_r1fw1.ADDED_FILES,
     tags_declared=frozenset({"ecco_fallback_profile_v2", "ecco_failback_state_v2", "ecco_gentle_lease_v2", "ecco_inhibit_v1", "ecco_recovery_ring_v2", "ecco_urm_settings_v1", "ecco_planned_stop_v1"}),
     # _pex.fingerprint(R1FW1): hashes its parent rrb1's fingerprint and every declaration above
-    fingerprint="9554a3b7c6bf18a9302bc451bd8d1ab301a7deaafb3cc78a882d42f490884978",
+    fingerprint="26eb91787ec8d9cab072b70755cbca707f92166e01934b25862cef45fefaafa0",
     note="ECCO R1 firmware wiring D4a (offline, not installed): the runtime binds F4 (STOP GRID CHARGING), the Universal Recovery Manager (PROTECT_ONLY first release), the safe-release gate, the "
          "protection-data trust (a stale, implausible or frozen CT acts at once, independent of the 300 s dead-man) and the start inhibits into the firmware: 55 template entities, one switch, one button, "
          "three API actions, two pump-driven scripts, one 1 s tick; D4c: the renamed and safe END, no re-tick, the gate at the Gentle raise sites, the START inhibits in the Gentle START, terminate-in-place for "
@@ -2022,7 +2022,7 @@ INT2 = Entry(
         _int2.FBS_REL: "44afe7902d606237b98235e9d766a446cf6a0ecd89d88842c5bec6a9646373ff",
     },
     # _pex.fingerprint(INT2): hashes its parent r1fw1's fingerprint and every declaration above
-    fingerprint="2eec0648c12d2ff16a69663ff53f547f4b9ca8429bd275a63126fd3bedada7af",
+    fingerprint="1bbd3cbc7f1931aa7014acf13a8645ef8df4caccc900a4356407313cee1b4ab0",
     note="the integration entry of part B: the merge of the firmware work package; two frozen registry suites gain the exact declarations the merge needs (FW-043 as a firmware entity that Home "
          "Assistant reads; the schedule gate as the third declared writer of the schedule result helpers); the firmware gains one read-only sensor (the minimum latched at the lease START, WP2 CCR-WP2-1); "
          "ZERO registry data, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
@@ -2040,7 +2040,7 @@ FIXFW1 = Entry(
     frozen_reverts=dict(_fixfw1.FROZEN_REVERTERS),
     frozen_checkpoints={},
     # _pex.fingerprint(FIXFW1): hashes its parent int2's fingerprint and every declaration above
-    fingerprint="64b5f5df7ba46f596841a7a3d2e9eab8d77cfb4c460e7a13b334f6b4fdd34372",
+    fingerprint="88ff83da1c5594f513c1936bb4b5db135a5d999de6092768ac911251680ac01d",
     note="the release-candidate review fixes of the firmware lane (round 1): the TOU editor and the register 244 harness refuse under the R1 latch (WS-01), the Free Power START is sized to the overlay (F-01), "
          "a reviewed candidate is not saveable under a lease or latch (F-08), DURABLE_LOST clears on a verified re-save (F-14), the pump binds every reply to its operation (F-06); no entity, global, script or "
          "Modbus operation is added; ZERO registry data, Intelligence or ecco_core change, nothing installed",
@@ -2058,7 +2058,7 @@ FIXFW2 = Entry(
     frozen_reverts=dict(_fixfw2.FROZEN_REVERTERS),
     frozen_checkpoints={},
     # _pex.fingerprint(FIXFW2): hashes its parent fixfw1's fingerprint and every declaration above
-    fingerprint="661b93d7d043722a7bc34d134c43826a9523e9b530d8f32a101b5178c038c45f",
+    fingerprint="80bf92c8e5b292d8017315aec3e6205aadcc9be1ea6441b97e8954f415aa9130",
     note="the release-candidate fixes of the firmware lane (round 2): the Free Power START runs at the largest power that fits the import headroom (owner direction 5), the TOU editor is guarded like a guarded start "
          "for a change that would start or raise grid charging on a running slot and the register 244 apply is refused while a Grid charge slot runs (WS-02, owner direction 6), the Gentle START counts the native "
          "charge that already runs (HA-05, firmware half); ZERO registry data, Intelligence or ecco_core change, nothing installed",
@@ -2074,9 +2074,13 @@ UI3 = Entry(
     deltas={},
     added_files=_ui3.ADDED_FILES,
     frozen_reverts=dict(_ui3.FROZEN_REVERTERS),
-    frozen_checkpoints={_ui3.FRD_REL: "b15c85646e888838e32aff953e23b5b83a7bc078418db0c8e341598443ba4943"},   # sha256 (LF) of the frozen suite after ui3
+    frozen_checkpoints={   # sha256 (LF) of each frozen suite after ui3
+        _ui3.FRD_REL: "b15c85646e888838e32aff953e23b5b83a7bc078418db0c8e341598443ba4943",
+        _ui3.FPS_REL: "4180a959c5e0b1822f0d98df949c8b34f84b652f1019614619aaf8e178cf1e2f",
+        _ui3.FSS_REL: "6bf8de00472106ad696813914bd7acac324138a8e85e0ea649b28b4aa447f929",
+    },
     # _pex.fingerprint(UI3): hashes its parent fixfw2's fingerprint and every declaration above
-    fingerprint="228e156f3360bbc3d174ff577ec9fd6aac9e5eeb6023057336df134ae3496bf3",
+    fingerprint="7ed54d9526ce8ac48b2917ceb4b17f5f755528faded12911bc6fda3cd2e7bb5e",
     note="the dashboard phase 2 of the release candidate (offline, not installed): the HA manifest registers the scene shell, the Charging, Exporting, Controls and Strategy card bundles and describes "
          "the seven Production views; no entity, global, script or Modbus operation is added; ZERO registry data, Intelligence or ecco_core change, nothing installed",
 )
