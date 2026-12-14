@@ -163,6 +163,28 @@ What changed after the independent review of d61ffb4 (review ids in brackets; ev
 - **DURABLE_LOST clears on the owner's verified re-save** [F-14]; **a verified restore pays an owed planned stop** [F-11]; **the Force restore gate takes the lower of the overlay and the reviewed register 230** [WS-06].
 - OPEN ITEM (WS-05 / WS-V1): no legacy writer names `r1_op_in_progress` in its admission; the recovery manager re-runs F4 instead. Pinned by `test_r1_firmware_wiring.py` (`OPEN_ITEMS`).
 
+## Release-candidate fixes of the firmware lane (round 2; chain entry `fixfw2`, `registry/tests/_fixfw2_scope.py`)
+
+Owner directions of 14 Dec 2026 (the review ids in brackets; every change has a test that fails on a0a55b7). Two sentences of the round 1 section above are SUPERSEDED by this one: the TOU editor is no longer outside T_cur for a change
+that starts or raises grid charging on a running slot (WS-02), and R2 terminate now retires an open register 244 obligation (F-16).
+
+- **The Free Power START runs at the largest power that fits the import headroom** [owner direction 5]. `ecco_r1::r1_fp_start_check(rt, f, watts, volts)` (the Free Power START calls it instead of the F-01 sizing): the plan
+  `r1_fp_start_plan` grants the requested power when `est + min(P, AC(amps)) + 500 W <= min(latched ceiling, 11,000 W)`; otherwise the largest whole 100 W below the request that fits, not below the 1,000 W floor
+  (`kFpReduceFloorW`; a usefulness limit, not a safety limit), else the START is refused with R_START_NO_HEADROOM. The same trusted and fresh import data as F-01; the ceiling is never raised, the margin never lowered.
+  The grant stays in the runtime (`rt.fp_granted_w`, `rt.fp_requested_w`); the START lambda's commit uses the lower of the request and the grant for the six slot powers, register 230 and the intended values of the durable
+  snapshot, so the restore and the gates see the reduced lease as the lease. `free_power_status` reads "... REDUCED to <P>W (requested <W>W) for import headroom ..." (the prefixes the dashboards classify by are kept) and the event
+  line carries `FREE_POWER_REDUCED`. The texts of a START that is not reduced are unchanged.
+- **The TOU editor is guarded like a guarded start** [WS-02, owner direction 6]. `r1_editor_hold(rt, f, slot, start, end, power, soc, src_grid, grid_enable)` is the LAST conjunct of the six `apply_manual_slotN` admissions
+  (evaluated once per press): it compares the staged values with the live table of the poll cache (`R1Facts.slot_power`, `reg232`, `reg230` join the slot facts of the 1 s tick) and, for a Grid charge slot that runs now or starts
+  within 5 minutes (`r1_live_slot_mask`; every slot when the table or the clock is not trusted) that did not charge before (RK_RETICK_SOURCE), whose target rises (RK_RAISE_TARGET_GRID) or whose power rises (RK_RAISE_POWER), asks the
+  safe-release gate. Allowed: the apply goes on and `r1_editor_commit` (the first statement of the apply) starts the 10 minute post-raise watch. Refused: nothing is written and `r1_editor_hold_text` tells the owner why and to use
+  the guarded Gentle or Free Power start. A lowering, a Grid-off edit and an edit of a slot that does not run are free. The WS-01 refusal has its own owner text. `apply_reg244_settings` is refused while `r1_grid_charge_live`.
+  The inverter's own display, the inverter's own schedule at a slot start and the manual clock sync (which moves the schedule) are the residual paths.
+- **The Gentle START counts the native charge that already runs** [HA-05, the firmware half]. `r1_gentle_start_safe_a(rt, f, reg230, battery_output_w, pv_w, staged_min_a)`: the same arithmetic and the same acceptance rule as
+  the Home Assistant readiness (a running Grid slot, a measured charge above 300 W, PV below 100 W, at most measured / 0.95, the largest fitting current must reach the lease's minimum current).
+- **R2 terminate-in-place retires an open register 244 proof transaction** [F-16]: the marker is committed CLEAR first, then `reg244_snapshot_valid` and `reg244_last_applied_valid` follow; it declines while the proof is on the bus.
+- **The plan hand-over is refused under the latch** [WS-10, FW-021] (`rc=R_F4_LATCHED`); **the contract text of FW-006 and SV-003 and four comments are corrected** [WS-09, WS-11] (CONTRACT_TEXT_PATCH_fw2.md).
+
 ## Extending the firmware wiring (the chain rule)
 
 The firmware YAML is chain-pinned. Every edit is an exact `(before, after)` pair in `_r1fw1_scope.EDITS`; `pre_r1fw1_firmware` undoes them byte for byte. To add an edit: append a pair (an

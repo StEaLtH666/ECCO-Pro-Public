@@ -325,6 +325,55 @@ class R1PassThrough:
     def r1_gate_live_a(self, reviewed_live, overlay_a):
         return reviewed_live if reviewed_live != 0 and reviewed_live < overlay_a else overlay_a
 
+    # fixfw2 (round 2): the Free Power START check that reduces the power to the headroom, the Gentle START sizing that counts the native charge, the TOU editor guard (WS-02) and the
+    # grid-charge-live refusal of the register 244 apply. Transparent in the legacy scenarios (nothing is refused, nothing is held, the sizing returns 0 like r1_start_safe_a, which the pass-through
+    # r1_start_check ignores); the wiring test sets fp_start_reason, editor_hold, editor_take and grid_live to see the refusals and the owner texts of the real lambdas.
+    fp_start_reason = 0
+    fp_grant = None  # a scenario sets the power (W) the START check grants (below the request = REDUCED): the stub then fills the runtime's granted and requested power like the real check
+    editor_hold = False
+    editor_take = False
+    grid_live = False
+    latch = False  # a scenario sets it to see the plan hand-over refused under the recovery latch (WS-10)
+    R_F4_LATCHED = 91
+
+    def urm_latch(self, urm):
+        self._note("urm_latch")
+        return self.latch
+
+    def r1_fp_start_check(self, rt, f, watts, volts):
+        # the request is the raw dongle state: a scenario that never sets the Free Power power hands NaN to the START (the real check refuses it); the stub notes it as 0 W like the old r1_fp_start_w did
+        w = float(watts)
+        w_noted = 0 if math.isnan(w) else int(w)
+        self._note("r1_fp_start_check", w_noted, round(float(volts), 3))
+        bag = self._Bag()
+        bag.reason = self.fp_start_reason
+        if self.fp_start_reason == 0 and self.fp_grant is not None:
+            self._rt.fp_granted_w = int(self.fp_grant)
+            self._rt.fp_requested_w = 0 if math.isnan(w) else int(math.floor(w + 0.5))
+        return bag
+
+    def r1_gentle_start_safe_a(self, rt, f, live_a, battery_output_w, pv_w, staged_min_a):
+        self._note("r1_gentle_start_safe_a", int(live_a), float(battery_output_w), None if math.isnan(float(pv_w)) else float(pv_w), float(staged_min_a))
+        return 0
+
+    def r1_editor_hold(self, rt, f, slot, start, end, power, soc, src_grid, grid_enable):
+        self._note("r1_editor_hold", int(slot), int(start), int(end), int(power), int(soc), bool(src_grid), bool(grid_enable))
+        return self.editor_hold
+
+    def r1_editor_commit(self, rt, now_ms):
+        self._note("r1_editor_commit")
+
+    def r1_editor_take_hold(self, rt):
+        self._note("r1_editor_take_hold")
+        return self.editor_take
+
+    def r1_editor_hold_text(self, reason, buf, cap):
+        self._note("r1_editor_hold_text", int(reason))
+
+    def r1_grid_charge_live(self, f):
+        self._note("r1_grid_charge_live")
+        return self.grid_live
+
     def r1_start_check(self, rt, f, other_lease, safe_a, need_live_match=True):
         self._note("r1_start_check", bool(other_lease), bool(need_live_match))
         bag = self._Bag()
@@ -393,7 +442,8 @@ class R1PassThrough:
 _R1_NAMES = frozenset({"kReasonNone", "HO_READY", "HO_WAIT", "HO_NONE", "r1_facts", "r1_rt", "r1_start_safe_a", "r1_start_check", "r1_legacy_raise_230",
                        "r1_stop_handover", "r1_set_request_ack", "r1_hold_text", "reason_name_r1", "r1_note_write", "r1_note_raise",
                        "r1_legacy_raise_done", "r1_lease_cleared", "r1_ct_sample", "r1_heartbeat", "r1_terminated", "r1_legacy_restore_gate", "r1_grid_slot_running", "kMaxCurrentA", "r1_reboot_due", "r1_sync_blocked",
-                       "r1_editor_blocked", "r1_fp_start_safe_a", "r1_fp_start_w", "r1_fp_start_amps", "r1_gate_live_a"})
+                       "r1_editor_blocked", "r1_fp_start_safe_a", "r1_fp_start_w", "r1_fp_start_amps", "r1_gate_live_a",
+                       "r1_fp_start_check", "r1_gentle_start_safe_a", "r1_editor_hold", "r1_editor_commit", "r1_editor_take_hold", "r1_editor_hold_text", "r1_grid_charge_live", "urm_latch", "R_F4_LATCHED"})
 
 
 _R1_REF_DECL = re.compile(r"ecco_r1::(R1Facts|R1Runtime)\s*&\s*")

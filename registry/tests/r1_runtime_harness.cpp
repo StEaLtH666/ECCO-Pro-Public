@@ -2749,7 +2749,433 @@ static void s_fix_reply_binding() {
   check("F-06: the runtime takes a 7-word result for a 6-word read as a failed read (F4 counts a failed attempt, never decodes it)", w2.rt.urm.f4.attempts >= 1 && w2.rt.urm.f4.write_index == 0 && w2.rt.urm.f4.phase != F4P_IDLE);
 }
 
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+// Release-candidate review fixes (round 2, FW2): owner direction 5 (the Free Power START reduces the power to the import headroom), owner direction 6 / WS-02 (the TOU editor is not an unguarded route
+// to grid charging) and HA-05, the firmware half (the Gentle START counts the native charge that already runs)
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+static void set_est(World &w, int32_t est) {
+  w.f.import_latest_w = est;
+  w.f.import_mean30_w = est;
+}
+
+static void s_fw2_fp_reduce() {
+  static World w;
+  init(w, true, false, 185, 0x0000);
+  tick(w, 45);
+  check("FW2 (a): the CT is trusted for the reduction tests", w.rt.import_trusted && w.rt.ct_fresh);
+  set_est(w, 2000);
+  FpStartPlan p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
+  check("FW2 (a) golden: house 2000 W, 8000 W asked: it fits as asked (2000 + 8000 + 500 = 10500): NOT reduced, 156 A", p.watts == 8000 && p.amps == 156 && !p.reduced && p.requested_w == 8000);
+  set_est(w, 2500);
+  p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
+  check("FW2 (a) golden: house 2500 W: 11000 exactly fits, not reduced (the boundary is inclusive)", p.watts == 8000 && !p.reduced);
+  set_est(w, 2501);
+  p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
+  check("FW2 (a) golden: house 2501 W: one watt over, the START runs at 7900 W (the largest whole 100 W below 8000 that fits), 154 A, reduced (on a0a55b7 this was a refusal)", p.watts == 7900 && p.amps == 154 && p.reduced && p.requested_w == 8000);
+  set_est(w, 9000);
+  p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
+  check("FW2 (a) golden: house 9000 W: 1500 W of room: reduced to 1500 W, 29 A (9000 + 1500 + 500 = 11000)", p.watts == 1500 && p.amps == 29 && p.reduced);
+  set_est(w, 9500);
+  p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
+  check("FW2 (a) golden: house 9500 W: exactly the 1000 W floor fits: reduced to 1000 W, 20 A (inclusive)", p.watts == 1000 && p.amps == 20 && p.reduced);
+  set_est(w, 9501);
+  p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
+  check("FW2 (a) golden: house 9501 W: 999 W of room is below the floor: refused (0 W, 0 A), never a smaller session", p.watts == 0 && p.amps == 0 && !p.reduced);
+  set_est(w, 10000);
+  p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
+  check("FW2 (a) golden: house 10000 W: refused", p.watts == 0 && p.amps == 0);
+  set_est(w, 10000);
+  p = r1_fp_start_plan(w.rt, w.f, 800.0f, 51.2f);
+  check("FW2 (a) golden: 800 W asked (below the floor) with 10000 W of house load does not fit and is NOT reduced (there is nothing below the floor): refused", p.watts == 0 && !p.reduced);
+  set_est(w, 5000);
+  p = r1_fp_start_plan(w.rt, w.f, 800.0f, 51.2f);
+  check("FW2 (a) golden: 800 W asked and it fits: granted as asked, not reduced (the floor limits a REDUCTION, never a request)", p.watts == 800 && !p.reduced);
+  set_est(w, 2501);
+  p = r1_fp_start_plan(w.rt, w.f, 8050.0f, 51.2f);
+  check("FW2 (a) golden: 8050 W asked at 2501 W: 8000 does not fit either (11001), so 7900 W (never above the request, whole 100 W steps)", p.watts == 7900 && p.reduced && p.requested_w == 8050);
+  set_est(w, 2000);
+  w.f.ceiling_latched_w = 9000;
+  p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
+  check("FW2 (a) golden: a latched ceiling of 9000 W is honoured by the reduction (2000 + 6500 + 500 = 9000): 6500 W, 127 A", p.watts == 6500 && p.amps == 127 && p.reduced);
+  w.f.ceiling_latched_w = 20000;
+  set_est(w, 6000);
+  p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
+  check("FW2 (a) golden: a latched ceiling above 11000 W is the 11000 W ceiling (never raised): 6000 + 4500 + 500 = 11000 -> 4500 W", p.watts == 4500 && p.reduced);
+  w.f.ceiling_latched_w = 0;
+  set_est(w, 2501);
+  p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 0.0f);
+  check("FW2 (a) golden: an unusable battery voltage is the worst case (185 A) and the slot power bounds the overlay: 7900 W", p.watts == 7900 && p.amps == 185);
+  check("FW2 (a) golden: NaN, negative and absurd requests grant nothing", r1_fp_start_plan(w.rt, w.f, NAN, 51.2f).watts == 0 && r1_fp_start_plan(w.rt, w.f, -5.0f, 51.2f).watts == 0 && r1_fp_start_plan(w.rt, w.f, 70000.0f, 51.2f).watts == 0);
+  // the property over the whole range: never above the request or the 100 W-rounded request, always inside the ceiling and the margin, maximal, never below the floor when reduced
+  int bad_cap = 0, bad_max = 0, bad_floor = 0, bad_req = 0, n_red = 0, n_ref = 0, n_ok = 0;
+  const float reqs[] = {500.0f, 1000.0f, 1050.0f, 1700.0f, 3000.0f, 5555.0f, 8000.0f};
+  for (int32_t est = -2000; est <= 12000; est += 37) {
+    set_est(w, est);
+    for (float rq : reqs) {
+      p = r1_fp_start_plan(w.rt, w.f, rq, 51.2f);
+      const int32_t room = 11000 - 500 - est;
+      if (p.watts != 0) {
+        if (p.watts > p.requested_w) bad_req++;
+        if (est + imin32((int32_t) p.watts, charger_ac_w(p.amps)) + 500 > 11000) bad_cap++;
+        if (p.reduced) {
+          n_red++;
+          if (p.watts < kFpReduceFloorW) bad_floor++;
+          const uint16_t up = (uint16_t) (p.watts + kFpReduceStepW);
+          if (up < p.requested_w && est + imin32((int32_t) up, charger_ac_w(r1_fp_start_amps((float) up, 51.2f))) + 500 <= 11000) bad_max++;  // a larger 100 W step would have fitted
+        } else {
+          n_ok++;
+          if (p.watts != p.requested_w) bad_req++;
+        }
+      } else {
+        n_ref++;
+        if (room >= (int32_t) p.requested_w && p.requested_w != 0) bad_max++;  // refused although the request itself fit
+      }
+    }
+  }
+  check("FW2 (a) property: a granted power is never above the request, and est + the overlay + 500 W never exceeds 11000 W", bad_req == 0 && bad_cap == 0);
+  check("FW2 (a) property: a reduction is the LARGEST whole 100 W step that fits, never below the floor, and nothing is refused that fits", bad_max == 0 && bad_floor == 0);
+  check("FW2 (a) property: the sweep exercised every outcome (as asked, reduced, refused)", n_red > 20 && n_ref > 20 && n_ok > 20);
+  // through the START check: a reduction is an accepted START with the granted power kept in the runtime and logged
+  static World v;
+  init(v, true, false, 185, 0x0000);
+  tick(v, 45);
+  set_est(v, 9000);
+  StartOut s = r1_fp_start_check(v.rt, v.f, 8000.0f, 51.2f);
+  check("FW2 (a): at 9 kW house load the Free Power START is ACCEPTED (it was refused on a0a55b7) with 1500 W granted", s.reason == kReasonNone && v.rt.fp_granted_w == 1500 && v.rt.fp_requested_w == 8000 && v.rt.c_start_inhibits == 0);
+  check("FW2 (a): the reduction is logged once, with both powers, in the event line", std::strstr(v.rt.last_event, "FREE_POWER_REDUCED") != nullptr && std::strstr(v.rt.last_event, "1500") != nullptr && std::strstr(v.rt.last_event, "8000") != nullptr);
+  set_est(v, 1000);
+  s = r1_fp_start_check(v.rt, v.f, 8000.0f, 51.2f);
+  check("FW2 (a): a START that fits as asked is granted as asked (no reduction)", s.reason == kReasonNone && v.rt.fp_granted_w == 8000 && v.rt.fp_requested_w == 8000);
+  set_est(v, 9600);
+  const uint32_t before = v.rt.c_start_inhibits;
+  s = r1_fp_start_check(v.rt, v.f, 8000.0f, 51.2f);
+  check("FW2 (a): below the floor the START is refused with the plain reason R_START_NO_HEADROOM, counted, and nothing is granted", s.reason == R_START_NO_HEADROOM && v.rt.fp_granted_w == 0 && v.rt.c_start_inhibits == before + 1);
+  set_est(v, 9000);
+  v.f.profile_live_match = false;
+  s = r1_fp_start_check(v.rt, v.f, 8000.0f, 51.2f);
+  check("FW2 (a): the live profile match is NOT needed by this START (OP-11): a mismatch is shown, not a refusal", s.reason == kReasonNone && v.rt.fp_granted_w == 1500);
+  v.f.profile_live_match = true;
+  r1_set_inhibit(v.rt, v.f, "SKIP_TONIGHT", v.f.epoch + 3600);
+  s = r1_fp_start_check(v.rt, v.f, 8000.0f, 51.2f);
+  check("FW2 (a): Skip tonight still refuses a reducible START and grants nothing, and no reduction is logged for a START that did not happen", s.reason == R_START_SKIP_TONIGHT && v.rt.fp_granted_w == 0 && std::strstr(v.rt.last_event, "FREE_POWER_REDUCED") == nullptr);
+  r1_set_inhibit(v.rt, v.f, "SKIP_TONIGHT", 0);
+  r1_stop_grid_charging(v.rt, v.f, "OWNER_STOP");
+  s = r1_fp_start_check(v.rt, v.f, 8000.0f, 51.2f);
+  check("FW2 (a): the recovery latch still refuses a reducible START and grants nothing", s.reason == R_START_RECOVERY_REQUIRED && v.rt.fp_granted_w == 0);
+  static World u;
+  init(u, true, false, 185, 0x0000);
+  tick(u, 45);
+  set_est(u, 9000);
+  u.ct_on = false;
+  tick(u, 55);
+  s = r1_fp_start_check(u.rt, u.f, 8000.0f, 51.2f);
+  check("FW2 (a): with the CT not trusted nothing is granted, however much room the stale estimate shows (the same data rule as F-01)", s.reason != kReasonNone && u.rt.fp_granted_w == 0 && r1_fp_start_plan(u.rt, u.f, 8000.0f, 51.2f).watts == 0);
+}
+
+static void s_fw2_gentle_start() {
+  static World w;
+  init(w, true, false, 185, 0x0001);
+  tick(w, 45);
+  fill_slot_table(w, 90, 10);  // 01:30:10: slot 1 (Grid) runs
+  check("FW2 (c): a Grid slot runs for the native charge tests", w.f.slot_table_ok && w.f.grid_slot_target >= 0);
+  check("FW2 (c): the staged minimum reads like the Gentle protective floor (parity with ecco_gentle::protective_floor)",
+        r1_start_floor_a(0.0f) == ecco_gentle::protective_floor(0) && r1_start_floor_a(NAN) == 120 && r1_start_floor_a(3.0f) == ecco_gentle::protective_floor(3) && r1_start_floor_a(5.0f) == ecco_gentle::protective_floor(5) &&
+            r1_start_floor_a(60.0f) == ecco_gentle::protective_floor(60) && r1_start_floor_a(120.0f) == ecco_gentle::protective_floor(120) && r1_start_floor_a(185.0f) == 185 && r1_start_floor_a(190.0f) == 185 && r1_start_floor_a(-4.0f) == 120);
+  static_assert(kStartFloorDefaultA == ecco_gentle::kFloorDefaultA && kStartFloorHardA == ecco_gentle::kHardFloorA, "the START floor constants are the Gentle ones");
+  check("FW2 (c): the native charge counts when a Grid slot runs, the battery measures it and PV is low: min(AC(185 A) = 8985 W, 8200 W / 0.95 = 8632 W)", r1_native_charge_w(w.f, 185, -8200.0f, 0.0f) == 8632);
+  check("FW2 (c): the charger's own AC power bounds it when the measurement is higher", r1_native_charge_w(w.f, 100, -9000.0f, 0.0f) == charger_ac_w(100));
+  check("FW2 (c): a small measured charge is bounded by the measurement (3000 W / 0.95 = 3158 W)", r1_native_charge_w(w.f, 185, -3000.0f, 0.0f) == 3158);
+  check("FW2 (c): below 300 W of measured charge nothing counts (noise)", r1_native_charge_w(w.f, 185, -299.0f, 0.0f) == 0 && r1_native_charge_w(w.f, 185, -300.0f, 0.0f) == 0 && r1_native_charge_w(w.f, 185, -301.0f, 0.0f) > 0);
+  check("FW2 (c): PV of 100 W or more means the charge may be solar: nothing counts (99 W still counts)", r1_native_charge_w(w.f, 185, -8200.0f, 100.0f) == 0 && r1_native_charge_w(w.f, 185, -8200.0f, 99.0f) > 0);
+  check("FW2 (c): a discharging or missing battery reading, or a missing PV reading, counts nothing (fail closed)", r1_native_charge_w(w.f, 185, 500.0f, 0.0f) == 0 && r1_native_charge_w(w.f, 185, NAN, 0.0f) == 0 && r1_native_charge_w(w.f, 185, -8200.0f, NAN) == 0);
+  check("FW2 (c): a register 230 outside 5..185 A counts nothing", r1_native_charge_w(w.f, 4, -8200.0f, 0.0f) == 0 && r1_native_charge_w(w.f, 186, -8200.0f, 0.0f) == 0 && r1_native_charge_w(w.f, 5, -8200.0f, 0.0f) > 0);
+  // the START sizing: the nightly case that d61ffb4 and a0a55b7 refused
+  set_est(w, 10185);  // 1.2 kW of house load plus the native 185 A charge
+  check("FW2 (c) golden: house 1.2 kW + the native 185 A charge (est 10185 W): the Gentle START is accepted: 165 A fits once the charge that runs (8632 W, bounded by the measurement) is counted (10185 - 8632 + 8828 + 500 = 10881), which is above the lease's 120 A minimum; the old sizing from zero gave 5 A",
+        r1_gentle_start_safe_a(w.rt, w.f, 185, -8200.0f, 0.0f, 120.0f) == 165 && r1_start_safe_a(w.rt, w.f) == 5);
+  set_est(w, 12500);  // 3.5 kW house + native
+  check("FW2 (c) golden: house 3.5 kW + the native charge (est 12500 W): 120 A is the largest that fits and equals the lease's minimum: accepted (inclusive)", r1_gentle_start_safe_a(w.rt, w.f, 185, -8200.0f, 0.0f, 120.0f) == 120);
+  set_est(w, 12900);
+  check("FW2 (c) golden: est 12900 W: the largest fitting current is below the lease's minimum of 120 A: REFUSED (the lease could not hold its own floor under the ceiling)", r1_gentle_start_safe_a(w.rt, w.f, 185, -8200.0f, 0.0f, 120.0f) == 0);
+  check("FW2 (c) golden: ... but accepted when the lease's minimum is 60 A (the full range of the owner's number)", r1_gentle_start_safe_a(w.rt, w.f, 185, -8200.0f, 0.0f, 60.0f) >= 60);
+  set_est(w, 10185);
+  check("FW2 (c): without a measured charge (PV 500 W) nothing is counted and the same house load refuses: never relies on a charge that is not measured", r1_gentle_start_safe_a(w.rt, w.f, 185, -8200.0f, 500.0f, 120.0f) == 0);
+  check("FW2 (c): with the battery reading missing nothing is counted either", r1_gentle_start_safe_a(w.rt, w.f, 185, NAN, 0.0f, 120.0f) == 0);
+  w.f.slot_table_ok = false;
+  check("FW2 (c): an untrusted slot table (stale poll cache, no clock) counts nothing", r1_gentle_start_safe_a(w.rt, w.f, 185, -8200.0f, 0.0f, 120.0f) == 0);
+  fill_slot_table(w, 30, 0);  // 00:30: slot 6 runs, no Grid source
+  check("FW2 (c): no Grid slot running now counts nothing (the charge may be somebody else's)", r1_gentle_start_safe_a(w.rt, w.f, 185, -8200.0f, 0.0f, 120.0f) == 0);
+  fill_slot_table(w, 90, 10);
+  set_est(w, 1500);
+  check("FW2 (c): a quiet house with nothing charging: 185 A fits, accepted", r1_gentle_start_safe_a(w.rt, w.f, 185, 0.0f, 0.0f, 120.0f) == 185);
+  set_est(w, 4080);
+  check("FW2 (c) golden: nothing charging, house 4080 W: 120 A fits exactly (4080 + 6420 + 500 = 11000): accepted", r1_gentle_start_safe_a(w.rt, w.f, 185, 0.0f, 0.0f, 120.0f) == 120);
+  set_est(w, 4081);
+  check("FW2 (c) golden: nothing charging, house 4081 W: 115 A is the best, below the minimum: refused (the same rule as the readiness token NO_HEADROOM)", r1_gentle_start_safe_a(w.rt, w.f, 185, 0.0f, 0.0f, 120.0f) == 0);
+  static World u;
+  init(u, true, false, 185, 0x0001);
+  tick(u, 45);
+  fill_slot_table(u, 90, 10);
+  set_est(u, 10185);
+  u.ct_on = false;
+  tick(u, 55);
+  check("FW2 (c): with the import data not trusted nothing starts, whatever is counted", !u.rt.import_trusted && r1_gentle_start_safe_a(u.rt, u.f, 185, -8200.0f, 0.0f, 5.0f) == 0);
+  // through the START check
+  static World v;
+  init(v, true, false, 185, 0x0001);
+  tick(v, 45);
+  fill_slot_table(v, 90, 10);
+  set_est(v, 10185);
+  StartOut s = r1_start_check(v.rt, v.f, false, r1_gentle_start_safe_a(v.rt, v.f, 185, -8200.0f, 0.0f, 120.0f));
+  check("FW2 (c): through the START check the nightly Gentle START at 1.2 kW of house load is no longer refused (R_START_NO_HEADROOM)", s.reason == kReasonNone);
+  set_est(v, 12900);
+  s = r1_start_check(v.rt, v.f, false, r1_gentle_start_safe_a(v.rt, v.f, 185, -8200.0f, 0.0f, 120.0f));
+  check("FW2 (c): ... and a start that could not hold the lease's own minimum under the ceiling still is", s.reason == R_START_NO_HEADROOM);
+}
+
+// a slot table of the editor tests: the six slots start at 01:00, 02:00 .. 06:00 (the World's profile); slot 1 has the Grid source, target 80 and 3000 W; register 232 bit 0 set; register 230 = 185 A
+static void editor_world(World &w, uint16_t minute, uint8_t second = 0) {
+  init(w, true, false, 185, 0x0001);
+  w.reg[268] = 80;
+  for (int i = 0; i < 6; i++) w.reg[256 + i] = 3000;
+  w.reg[232] = 1;
+  tick(w, 45);
+  fill_slot_table(w, minute, second);
+  for (int i = 0; i < 6; i++) w.f.slot_power[i] = w.reg[256 + i];
+  w.f.reg232 = w.reg[232];
+  w.f.reg230 = w.reg[230];
+}
+
+static bool ed_hold(World &w, uint8_t slot, int start, int end, int power, int soc, bool src_grid, bool grid_enable = true) {
+  return r1_editor_hold(w.rt, w.f, slot, start, end, power, soc, src_grid, grid_enable);
+}
+
+static void s_fw2_editor_guard() {
+  static World w;
+  editor_world(w, 90);  // 01:30: slot 1 (01:00-02:00) runs with Grid
+  check("FW2 (b): the table of the tests: slot 1 runs, charges from the grid (target 80, 3000 W), register 232 bit 0 set", w.f.grid_slot_target == 80 && r1_grid_charge_live(w.f));
+  set_est(w, 500);
+  uint32_t allowed0 = w.rt.c_gate_allowed;
+  check("FW2 (b): editing a slot that does not run now (slot 4 at 04:00, Grid, 8000 W, 100 %) is free: no gate, nothing held, no watch", !ed_hold(w, 3, 400, 500, 8000, 100, true) && !w.rt.editor_raise_pending && w.rt.c_gate_allowed == allowed0 && !w.rt.editor_held);
+  check("FW2 (b): ... also a slot that starts in 30 minutes (slot 2 at 02:00 ticked Grid)", !ed_hold(w, 1, 200, 300, 8000, 100, true) && !w.rt.editor_raise_pending && w.rt.c_gate_allowed == allowed0);
+  check("FW2 (b): lowering the running Grid slot's target and its power, or changing nothing, is free", !ed_hold(w, 0, 100, 200, 3000, 60, true) && !ed_hold(w, 0, 100, 200, 2000, 80, true) && !ed_hold(w, 0, 100, 200, 3000, 80, true) && w.rt.c_gate_allowed == allowed0);
+  check("FW2 (b): switching the running slot's Grid source off, or the global enable off, is free (a stop is never held)", !ed_hold(w, 0, 100, 200, 3000, 80, false) && !ed_hold(w, 0, 100, 200, 8000, 100, true, false) && w.rt.c_gate_allowed == allowed0);
+  // a raise of the target of the running Grid slot: charging may resume at the live current: AC(185 A) = 8985 W
+  set_est(w, 1515);
+  check("FW2 (b) golden: raising the running Grid slot's target 80 -> 100 % at a house import of 1515 W: 1515 + 8985 + 500 = 11000 fits: ALLOWED, the watch is owed", !ed_hold(w, 0, 100, 200, 3000, 100, true) && w.rt.editor_raise_pending && w.rt.c_gate_allowed == allowed0 + 1);
+  set_est(w, 1516);
+  check("FW2 (b) golden: ... at 1516 W it is HELD with R_RAISE_NO_HEADROOM, nothing may be written (on a0a55b7 this apply started charging with no test at all)", ed_hold(w, 0, 100, 200, 3000, 100, true) && w.rt.editor_held && w.rt.editor_reason == R_RAISE_NO_HEADROOM && !w.rt.editor_raise_pending);
+  check("FW2 (b): a refusal is counted by the gate and the pending mark of the allowed press was cleared by the next press", w.rt.c_gate_held >= 1 && !w.rt.editor_raise_pending);
+  // a raise of the power: min(new, AC) - min(old, AC)
+  set_est(w, 5500);
+  check("FW2 (b) golden: raising the running slot's power 3000 -> 8000 W at 5500 W: 5500 + 5000 + 500 = 11000: ALLOWED", !ed_hold(w, 0, 100, 200, 8000, 80, true) && w.rt.editor_raise_pending);
+  set_est(w, 5501);
+  check("FW2 (b) golden: ... at 5501 W it is HELD", ed_hold(w, 0, 100, 200, 8000, 80, true) && w.rt.editor_reason == R_RAISE_NO_HEADROOM);
+  set_est(w, 9000);
+  check("FW2 (b) golden: a small power raise 3000 -> 3500 W adds only 500 W: 9000 + 500 + 500 fits: ALLOWED", !ed_hold(w, 0, 100, 200, 3500, 80, true));
+  // a start: ticking Grid on the slot that runs now, enabling register 232 while a Grid slot runs, a slot that starts within 300 s
+  set_est(w, 1515);
+  check("FW2 (b) golden: ticking Grid on slot 1 while it runs and is NOT ticked (a slot that did not charge starts): AC(185 A) = 8985 W: ALLOWED at 1515 W", [&]() {
+    static World x;
+    editor_world(x, 90);
+    x.reg[274] = 0;
+    x.f.slot_source[0] = 0;
+    r1_slot_facts_apply(x.f);
+    set_est(x, 1515);
+    const bool ok = !ed_hold(x, 0, 100, 200, 3000, 80, true) && x.rt.editor_raise_pending;
+    set_est(x, 1516);
+    return ok && ed_hold(x, 0, 100, 200, 3000, 80, true) && x.rt.editor_reason == R_RAISE_NO_HEADROOM;
+  }());
+  {
+    static World x;
+    editor_world(x, 118);  // 01:58: slot 2 starts in 120 s
+    set_est(x, 2000);
+    check("FW2 (b): ticking Grid on a slot that starts within 300 s counts as a start (2000 + 8985 + 500 > 11000: HELD)", ed_hold(x, 1, 200, 300, 3000, 80, true) && x.rt.editor_reason == R_RAISE_NO_HEADROOM);
+    editor_world(x, 115);  // 01:55:00: slot 2 starts in exactly 300 s: live (the margin is inclusive)
+    set_est(x, 2000);
+    check("FW2 (b): ... exactly 300 s before the start it is still live (inclusive)", ed_hold(x, 1, 200, 300, 3000, 80, true));
+    editor_world(x, 114, 59);  // 301 s
+    set_est(x, 2000);
+    check("FW2 (b): ... 301 s before the start it is not: free", !ed_hold(x, 1, 200, 300, 3000, 80, true) && !x.rt.editor_raise_pending);
+    editor_world(x, 90);
+    x.reg[232] = 0;
+    x.f.reg232 = 0;
+    set_est(x, 2000);
+    check("FW2 (b): enabling register 232 while a Grid slot runs is a start: HELD at 2000 W", ed_hold(x, 0, 100, 200, 3000, 80, true, true) && x.rt.editor_reason == R_RAISE_NO_HEADROOM);
+    check("FW2 (b): ... while register 232 stays off nothing can charge: free", !ed_hold(x, 0, 100, 200, 8000, 100, true, false));
+    editor_world(x, 90);
+    set_est(x, 2000);
+    check("FW2 (b): moving the start of slot 3 and so the end of slot 2 so that a Grid slot now covers the present time is a start: slot 2 (Grid, stretched over 01:30) HELD", [&]() {
+      x.reg[275] = 1;
+      x.f.slot_source[1] = 1;
+      r1_slot_facts_apply(x.f);
+      // slot 2 currently 02:00-03:00; moving its START to 01:30 makes it run now
+      return ed_hold(x, 1, 130, 300, 3000, 80, true) && x.rt.editor_reason == R_RAISE_NO_HEADROOM;
+    }());
+  }
+  // the unknown table (stale poll cache, no clock): every slot counts as running
+  {
+    static World x;
+    editor_world(x, 90);
+    x.f.slot_table_ok = false;
+    set_est(x, 5600);
+    check("FW2 (b): with an untrusted slot table, ticking Grid on ANY slot is a start (held at 5600 W)", ed_hold(x, 3, 400, 500, 3000, 80, true) && x.rt.editor_reason == R_RAISE_NO_HEADROOM);
+    check("FW2 (b): ... a power raise of the Grid slot is a raise (held), the target raise is a raise (held)", ed_hold(x, 0, 100, 200, 8000, 80, true) && ed_hold(x, 0, 100, 200, 3000, 100, true));
+    check("FW2 (b): ... but a non-raising edit, a non-Grid edit and a Grid-off edit are free", !ed_hold(x, 0, 100, 200, 3000, 80, true) && !ed_hold(x, 3, 400, 500, 3000, 80, false) && !ed_hold(x, 0, 100, 200, 3000, 80, false));
+    check("FW2 (b): ... and the register 244 guard counts a Grid slot as live", r1_grid_charge_live(x.f));
+    x.f.reg232 = 0;
+    check("FW2 (b): ... and register 232 = 0 of an UNTRUSTED table is not believed either (fail closed)", r1_grid_charge_live(x.f));
+    x.f.slot_table_ok = true;
+    check("FW2 (b): ... but with a trusted table register 232 bit 0 off means nothing can charge", !r1_grid_charge_live(x.f));
+  }
+  // the gate's own refusals reach the owner: stale CT, the latch
+  {
+    static World x;
+    editor_world(x, 90);
+    set_est(x, 100);
+    x.ct_on = false;
+    tick(x, 25);
+    fill_slot_table(x, 90, 0);
+    for (int i = 0; i < 6; i++) x.f.slot_power[i] = x.reg[256 + i];
+    x.f.reg232 = 1;
+    x.f.reg230 = 185;
+    check("FW2 (b): an AGING CT holds a raise (R_RAISE_CT_UNTRUSTED): the apply is refused even with plenty of room", ed_hold(x, 0, 100, 200, 3000, 100, true) && x.rt.editor_reason == R_RAISE_CT_UNTRUSTED);
+    check("FW2 (b): the refusal mark is handed to the owner text ONCE", r1_editor_take_hold(x.rt) && !r1_editor_take_hold(x.rt));
+    ed_hold(x, 0, 100, 200, 3000, 100, true);  // refused again: the mark is set
+    ed_hold(x, 0, 100, 200, 3000, 80, true);   // a later press that raises nothing
+    check("FW2 (b): a held mark never outlives the next evaluation: a later free press leaves nothing for the refusal text", !r1_editor_take_hold(x.rt));
+    static World y;
+    editor_world(y, 90);
+    set_est(y, 100);
+    r1_stop_grid_charging(y.rt, y.f, "OWNER_STOP");
+    check("FW2 (b): under the recovery latch the gate refuses a raise (R_F4_LATCHED) even if a caller forgot the WS-01 term", ed_hold(y, 0, 100, 200, 3000, 100, true) && y.rt.editor_reason == R_F4_LATCHED);
+  }
+  // the owner texts
+  {
+    char buf[201];
+    bool all_ok = true;
+    const uint8_t reasons[] = {R_RAISE_CT_UNTRUSTED, R_RAISE_NO_HEADROOM, R_F4_LATCHED, kReasonBusBusy};
+    for (uint8_t rs : reasons) {
+      r1_editor_hold_text(rs, buf, sizeof(buf));
+      const size_t n = std::strlen(buf);
+      all_ok = all_ok && n > 60 && n <= 200 && std::strstr(buf, "REJECTED") == buf && std::strstr(buf, "nothing written") != nullptr && std::strstr(buf, "guarded Gentle or Free Power start") != nullptr;
+      for (size_t i = 0; i < n; i++) all_ok = all_ok && (unsigned char) buf[i] >= 32 && (unsigned char) buf[i] <= 126;
+    }
+    check("FW2 (b): every owner text is plain ASCII, at most 200 characters, starts with REJECTED, says nothing was written and names the guarded Gentle or Free Power start", all_ok);
+    r1_editor_hold_text(R_RAISE_NO_HEADROOM, buf, sizeof(buf));
+    check("FW2 (b): the no-headroom text says so", std::strstr(buf, "no import headroom") != nullptr);
+    r1_editor_hold_text(R_RAISE_CT_UNTRUSTED, buf, sizeof(buf));
+    check("FW2 (b): the stale-reading text says so", std::strstr(buf, "not fresh") != nullptr);
+  }
+  // an allowed raise starts the watch; a refusal or a later free press does not
+  {
+    static World x;
+    editor_world(x, 90);
+    set_est(x, 1000);
+    check("FW2 (b): before any raise the post-raise watch is off", !watch_active(x.rt.watch, x.now) && x.rt.legacy_raises == 0);
+    check("FW2 (b): an allowed raise is pending, and the commit (the apply script's first lambda) starts the 10 minute watch and counts the raise", !ed_hold(x, 0, 100, 200, 3000, 100, true) && x.rt.editor_raise_pending);
+    r1_editor_commit(x.rt, x.now);
+    check("FW2 (b): ... the watch is on, the pending mark is cleared, one raise is counted", watch_active(x.rt.watch, x.now) && !x.rt.editor_raise_pending && x.rt.legacy_raises == 1);
+    r1_editor_commit(x.rt, x.now);
+    check("FW2 (b): a commit with nothing pending changes nothing", x.rt.legacy_raises == 1);
+    static World y;
+    editor_world(y, 90);
+    set_est(y, 1000);
+    ed_hold(y, 0, 100, 200, 3000, 100, true);  // allowed: pending
+    ed_hold(y, 0, 100, 200, 3000, 80, true);   // a later press that raises nothing clears the mark
+    r1_editor_commit(y.rt, y.now);
+    check("FW2 (b): a pending mark never outlives the next evaluation: a later free press starts no watch", !watch_active(y.rt.watch, y.now) && y.rt.legacy_raises == 0);
+    static World z;
+    editor_world(z, 90);
+    set_est(z, 3000);
+    check("FW2 (b): a refused raise leaves no watch and no pending mark", ed_hold(z, 0, 100, 200, 3000, 100, true) && !z.rt.editor_raise_pending);
+    r1_editor_commit(z.rt, z.now);
+    check("FW2 (b): ... and a commit after a refusal starts nothing", !watch_active(z.rt.watch, z.now));
+  }
+  // the whole path: an allowed editor raise, the load rises, the watch steps register 230 down and at the floor calls F4 (with no lease and no obligation)
+  {
+    static World x;
+    editor_world(x, 90);
+    set_est(x, 1000);
+    const bool allowed = !ed_hold(x, 0, 100, 200, 3000, 100, true);
+    r1_editor_commit(x.rt, x.now);
+    set_est(x, 12600);
+    tick_slots(x, 12, 90);
+    check("FW2 (b): after an allowed editor raise a breach is answered: the import governor steps register 230 down to the protective floor", allowed && x.reg[230] == 120 && count_writes_to(x, 230) == 1);
+    tick_slots(x, 20, 90);
+    check("FW2 (b): ... and at the floor it calls F4 (the Grid bit is cleared and the recovery latch is set): the post-raise watch with F4 on a breach", x.reg[274] == 0 && x.rt.urm.rec.reason == RR_BREACH_AT_FLOOR);
+  }
+  // property: the guard never lets a raise through that the gate would refuse (est + delta + 500 within 11000 W), over a sweep of the house import
+  {
+    static World x;
+    editor_world(x, 90);
+    int viol = 0, n_allow = 0, n_hold = 0;
+    for (int32_t est = 0; est <= 12000; est += 53) {
+      set_est(x, est);
+      const bool h1 = ed_hold(x, 0, 100, 200, 3000, 100, true);     // target raise: delta 8985
+      if (!h1) {
+        n_allow++;
+        if (est + 8985 + 500 > 11000) viol++;
+      } else {
+        n_hold++;
+        if (est + 8985 + 500 <= 11000) viol++;
+      }
+      const bool h2 = ed_hold(x, 0, 100, 200, 6000, 80, true);      // power raise 3000 -> 6000: delta 3000
+      if (!h2 && est + 3000 + 500 > 11000) viol++;
+      if (h2 && est + 3000 + 500 <= 11000) viol++;
+    }
+    check("FW2 (b) property: over 12 kW of house import the guard allows exactly what est + delta + 500 W <= 11000 W allows (target raise 8985 W, power raise 3000 W)", viol == 0 && n_allow > 10 && n_hold > 10);
+  }
+  // the charge current the guard sizes with: the live register 230 (100 A = 5350 W), the worst case (185 A) when it is not known
+  {
+    static World x;
+    editor_world(x, 90);
+    x.reg[230] = 100;
+    x.f.reg230 = 100;
+    set_est(x, 5150);
+    check("FW2 (b): the guard sizes a target raise with the LIVE register 230 (100 A = 5350 W): 5150 + 5350 + 500 = 11000 fits", !ed_hold(x, 0, 100, 200, 3000, 100, true) && x.rt.editor_raise_pending);
+    set_est(x, 5151);
+    check("FW2 (b): ... and 5151 W does not", ed_hold(x, 0, 100, 200, 3000, 100, true));
+    x.f.reg230 = 0;
+    set_est(x, 2000);
+    check("FW2 (b): a register 230 that is not known (0) is the worst case, 185 A: a target raise at 2000 W is held", ed_hold(x, 0, 100, 200, 3000, 100, true) && x.rt.editor_reason == R_RAISE_NO_HEADROOM);
+    x.f.reg230 = 400;
+    check("FW2 (b): a register 230 above 185 A is not believed either (worst case)", ed_hold(x, 0, 100, 200, 3000, 100, true));
+  }
+  // the register 244 guard: live Grid slots only
+  {
+    static World x;
+    editor_world(x, 210);  // 03:30: slot 3 (03:00-04:00) runs and has no Grid source; slot 1 is not live
+    check("FW2 (b): a live slot WITHOUT a Grid source is no Grid charge: the register 244 guard is off at 03:30", !r1_grid_charge_live(x.f));
+    editor_world(x, 56);   // 00:56: slot 1 starts in 240 s (due within 300 s)
+    check("FW2 (b): a Grid slot due within 5 minutes is live (00:56)", r1_grid_charge_live(x.f));
+    editor_world(x, 50);   // 00:50: slot 1 starts in 600 s
+    check("FW2 (b): ... 10 minutes before it is not (00:50)", !r1_grid_charge_live(x.f));
+    editor_world(x, 90);
+    x.f.slot_source[0] = 2;  // Generator only: no Grid bit
+    check("FW2 (b): a slot whose source is Generator only is not a Grid charge", !r1_grid_charge_live(x.f));
+  }
+  // the live-slot mask and the not-a-slot case
+  {
+    static World x;
+    editor_world(x, 90);
+    check("FW2 (b): an index that is not a slot is the worst case (a start)", [&]() { set_est(x, 5000); return ed_hold(x, 6, 100, 200, 3000, 80, true) && x.rt.editor_reason == R_RAISE_NO_HEADROOM; }());
+    const uint16_t tm[6] = {100, 200, 300, 400, 500, 600};
+    check("FW2 (b): the live mask: at 01:30 slot 1 runs; slot 2 starts in 1800 s: not live", r1_live_slot_mask(true, 90, 0, tm) == 0x01);
+    check("FW2 (b): ... at 01:55:00 slot 2 is live (300 s) and slot 1 still runs", r1_live_slot_mask(true, 115, 0, tm) == 0x03);
+    check("FW2 (b): ... at 00:55:00 slot 1 is due within 300 s and slot 6 (06:00 to 01:00 over midnight) runs", r1_live_slot_mask(true, 55, 0, tm) == 0x21);
+    check("FW2 (b): ... an untrusted table, a minute out of range, a second out of range or a time that is not HHMM gives all six slots (fail closed)",
+          r1_live_slot_mask(false, 90, 0, tm) == 0x3F && r1_live_slot_mask(true, 1440, 0, tm) == 0x3F && r1_live_slot_mask(true, 90, 60, tm) == 0x3F && [&]() { uint16_t bad[6] = {100, 200, 300, 400, 2500, 600}; return r1_live_slot_mask(true, 90, 0, bad) == 0x3F; }());
+    const uint16_t zl[6] = {100, 100, 300, 400, 500, 600};
+    check("FW2 (b): a zero-length slot 1 (01:00 = slot 2's start) is due within 300 s like any slot, but covers nothing once its start has come: at 00:58 slots 1, 2 and 6 are live, at 01:00 only slot 2",
+          r1_live_slot_mask(true, 58, 0, zl) == 0x23 && r1_live_slot_mask(true, 60, 0, zl) == 0x02);
+  }
+}
+
 int main() {
+  s_fw2_fp_reduce();
+  s_fw2_gentle_start();
+  s_fw2_editor_guard();
   s_fix_fp_start_sizing();
   s_fix_fp_start_inputs();
   s_fix_grid_loss_full();

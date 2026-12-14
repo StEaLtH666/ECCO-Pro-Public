@@ -146,6 +146,11 @@ struct R1Facts {
   uint16_t minute_of_day = 0;                              // local time of the inverter's slot table
   uint8_t second_of_minute = 0;
   int16_t grid_slot_target = -1;                           // derived: the target of the RUNNING slot whose Grid bit is set (-1 = none or not known)
+  // round 2 (WS-02, owner direction 6): the rest of the live TOU table of the same poll cache, for the guard of the TOU editor (r1_editor_hold): the six slot powers (registers 256..261), register 232
+  // (bit 0 = the global grid charge enable) and register 230 (the charge current; 0 = not known, the guard then assumes 185 A). Fail closed defaults: nothing known.
+  uint16_t slot_power[kSlotCount] = {0, 0, 0, 0, 0, 0};
+  uint16_t reg232 = 0;
+  uint16_t reg230 = 0;
   // D4k: the Gentle lease and plan the stop at target watches (OP-09)
   bool gentle_active = false;                              // a Gentle lease is ACTIVE (not ending, not holding)
   bool gentle_locked = false;                              // WS-03: ... but its engine takes NO decision (an operator lockout or an unreadable lease record): then R1 governs register 230 itself
@@ -342,6 +347,11 @@ struct R1Runtime {
   uint32_t small_fail_ms = 0;
   bool breach_on = false;              // F-10 / WS-03: the watch's breach has lasted since breach_since_ms
   uint32_t breach_since_ms = 0;
+  bool editor_held = false;            // round 2 (WS-02): the TOU editor guard refused the last apply (r1_editor_take_hold hands the mark to the refusal text once)
+  bool editor_raise_pending = false;   // ... or let a raise through and the apply has not reported it yet (r1_editor_commit starts the post-raise watch)
+  uint8_t editor_reason = kReasonNone; // ... and the reason of the last refusal of the guard (the owner text)
+  uint16_t fp_granted_w = 0;           // round 2 (direction 5): the power the last Free Power START check granted (0 = refused or none): the requested power, or the largest that fits when it was REDUCED
+  uint16_t fp_requested_w = 0;         // ... and the power the owner had asked for (granted below requested = REDUCED)
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -748,6 +758,202 @@ inline void r1_slot_facts_apply(R1Facts &f) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Round 2 (WS-02, owner direction 6): the TOU editor is NOT an unguarded route to grid charging
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Until round 2 an editor apply (the six apply_manual_slotN scripts) that ticked Grid on the slot that runs now, set register 232 bit 0 while a Grid slot runs, or raised the power or the target of a running Grid slot
+// started or raised grid charging AT ONCE with no import test and no 10 minute watch (review WS-02; round 1 recorded it and only added the refusals of WS-01). Now such an apply passes the SAME guard as a guarded start:
+// the safe-release gate T_cur on trusted, fresh import data (RK_RETICK_SOURCE for a start, RK_RAISE_TARGET_GRID for a target raise, RK_RAISE_POWER for a power raise: the kinds the recovery manager and the baseline
+// re-tick already use), and after a verified allowed raise the post-raise watch runs for 10 minutes (a breach steps register 230 down and, at the floor, calls F4). A refused apply writes NOTHING and the owner is
+// told why (r1_editor_hold_text) and to wait for the slot to end or to use the guarded Gentle or Free Power start. What does NOT change: editing a slot that does not run now (and does not start within 5 minutes) is
+// free (it takes effect at the slot start under the inverter's own behaviour, outside ECCO), a change that only lowers or leaves the charge as it is is free, and the R1 latch refusals of WS-01 stay in front of this.
+// The inverter's own display is not an ECCO route: it stays the residual path (the unexplained-change detector reports it afterwards).
+//
+// "Runs now" is the slot model of the rest of R1 (a slot runs from its start time to the start of the next slot, slot 6 wraps to slot 1, a zero-length slot covers nothing) plus the 300 s margin the baseline
+// re-tick uses (kSlotDueSoonS: the inverter's clock may run ahead of this one). FAIL CLOSED: when the poll cache is stale or the clock is not trusted, EVERY slot counts as running.
+struct EditorChange {
+  uint8_t slot = 0;          // 0..5: the slot the apply writes (registers 250 + slot = its start, 250 + (slot + 1) % 6 = its end, 256 + slot, 268 + slot, 274 + slot)
+  uint16_t start_hhmm = 0;
+  uint16_t end_hhmm = 0;
+  uint16_t power_w = 0;
+  uint16_t soc = 0;
+  bool src_grid = false;     // the staged charge source includes Grid (bit 0 of the source word)
+  bool grid_enable = false;  // register 232 bit 0 after the apply (the staged global grid charge enable)
+};
+
+// The slots (bit i) that run now or start within kSlotDueSoonS, from the six start times; 0x3F (all of them) when the time cannot be used.
+inline uint8_t r1_live_slot_mask(bool table_ok, uint16_t minute_of_day, uint8_t second_of_minute, const uint16_t *times) {
+  if (!table_ok || minute_of_day >= 1440 || second_of_minute > 59) return 0x3F;
+  int start[kSlotCount];
+  for (uint8_t i = 0; i < kSlotCount; i++) {
+    start[i] = r1_slot_start_min(times[i]);
+    if (start[i] < 0) return 0x3F;
+  }
+  const int t = (int) minute_of_day;
+  uint8_t m = 0;
+  for (uint8_t i = 0; i < kSlotCount; i++) {
+    const int s = start[i];
+    const int e = start[(i + 1) % kSlotCount];
+    bool live = false;
+    if (e > s) live = t >= s && t < e;
+    else if (e < s) live = t >= s || t < e;
+    if (!live) {
+      int until_start_min = (s - t + 1440) % 1440;
+      if (until_start_min == 0) until_start_min = 1440;  // a zero-length slot never runs: its start is a day away for this purpose
+      live = (uint32_t) until_start_min * 60u - second_of_minute <= kSlotDueSoonS;
+    }
+    if (live) m = (uint8_t) (m | (1u << i));
+  }
+  return m;
+}
+
+// True while a Grid charge slot runs now or starts within 5 minutes (register 232 bit 0 set, a source word with the Grid bit, the slot live). FAIL CLOSED: when the table is not trusted (a stale poll cache, an untrusted
+// clock) register 232 is not believed to be off either, and every slot counts as live, so any Grid slot counts.
+inline bool r1_grid_charge_live(const R1Facts &f) {
+  if (f.slot_table_ok && (f.reg232 & 1u) == 0) return false;
+  const uint8_t live = r1_live_slot_mask(f.slot_table_ok, f.minute_of_day, f.second_of_minute, f.slot_time);
+  for (uint8_t i = 0; i < kSlotCount; i++) {
+    if ((live & (1u << i)) != 0 && (f.slot_source[i] & 1u) != 0) return true;
+  }
+  return false;
+}
+
+enum EditorKind : uint8_t { ED_NONE = 0, ED_START = 1, ED_TARGET = 2, ED_POWER = 3 };
+struct EditorPlan {
+  uint8_t kind = ED_NONE;     // what the apply does to a Grid charge that runs now: nothing, a START (a Grid slot that did not run begins to), a target raise, a power raise
+  uint16_t live_a = kMaxCurrentA;
+  uint8_t slot = 0;
+  int32_t power_old_w = 0;
+  int32_t power_new_w = 0;
+};
+
+inline EditorPlan r1_editor_plan(const R1Facts &f, const EditorChange &c) {
+  EditorPlan p;
+  p.live_a = (f.reg230 >= kStepA && f.reg230 <= kMaxCurrentA) ? f.reg230 : (uint16_t) kMaxCurrentA;  // the charge current as the poll cache holds it; unknown = the worst case
+  if (c.slot >= kSlotCount) {  // not a slot: the worst case the model knows
+    p.kind = ED_START;
+    return p;
+  }
+  uint16_t time_a[kSlotCount], src_a[kSlotCount], tgt_a[kSlotCount], pow_a[kSlotCount];
+  for (uint8_t i = 0; i < kSlotCount; i++) {
+    time_a[i] = f.slot_time[i];
+    src_a[i] = f.slot_source[i];
+    tgt_a[i] = f.slot_target[i];
+    pow_a[i] = f.slot_power[i];
+  }
+  time_a[c.slot] = c.start_hhmm;
+  time_a[(c.slot + 1) % kSlotCount] = c.end_hhmm;
+  pow_a[c.slot] = c.power_w;
+  tgt_a[c.slot] = c.soc;
+  src_a[c.slot] = (uint16_t) ((src_a[c.slot] & 0xFFFEu) | (c.src_grid ? 1u : 0u));
+  const uint8_t live_b = r1_live_slot_mask(f.slot_table_ok, f.minute_of_day, f.second_of_minute, f.slot_time);
+  const uint8_t live_a = r1_live_slot_mask(f.slot_table_ok, f.minute_of_day, f.second_of_minute, time_a);
+  uint8_t run_b = 0, run_a = 0;
+  for (uint8_t i = 0; i < kSlotCount; i++) {
+    if ((f.slot_source[i] & 1u) != 0 && (live_b & (1u << i)) != 0 && (f.reg232 & 1u) != 0) run_b = (uint8_t) (run_b | (1u << i));
+    if ((src_a[i] & 1u) != 0 && (live_a & (1u << i)) != 0 && c.grid_enable) run_a = (uint8_t) (run_a | (1u << i));
+  }
+  if (run_a == 0) return p;  // no Grid charge can run now after the apply: nothing starts or rises (a lowering, a slot that does not run now, Grid off)
+  const uint8_t fresh = (uint8_t) (run_a & (uint8_t) ~run_b);
+  if (fresh != 0) {  // a Grid slot that did not charge before (not ticked, not live, or the global enable was off) can now
+    p.kind = ED_START;
+    for (uint8_t i = 0; i < kSlotCount; i++) {
+      if ((fresh & (1u << i)) != 0) {
+        p.slot = i;
+        break;
+      }
+    }
+    return p;
+  }
+  for (uint8_t i = 0; i < kSlotCount; i++) {  // the same Grid slots charge before and after: a raise of a target (charging can resume at the live current) or of a power
+    if ((run_a & (1u << i)) == 0) continue;
+    if (tgt_a[i] > f.slot_target[i]) {
+      p.kind = ED_TARGET;
+      p.slot = i;
+      return p;
+    }
+  }
+  for (uint8_t i = 0; i < kSlotCount; i++) {
+    if ((run_a & (1u << i)) != 0 && pow_a[i] > f.slot_power[i] && (int32_t) pow_a[i] - (int32_t) f.slot_power[i] > (int32_t) p.power_new_w - (int32_t) p.power_old_w) {
+      p.kind = ED_POWER;
+      p.slot = i;
+      p.power_old_w = (int32_t) f.slot_power[i];
+      p.power_new_w = (int32_t) pow_a[i];
+    }
+  }
+  return p;
+}
+
+// The guard: true = the apply is REFUSED (nothing may be written; rt.editor_held is set and rt.editor_reason says why), false = it may go on (rt.editor_raise_pending tells the apply to start the watch). Evaluated
+// by the apply script's admission, last of its conjunction, once per press.
+inline bool r1_editor_hold(R1Runtime &rt, const R1Facts &f, uint8_t slot, int start_hhmm, int end_hhmm, int power_w, int soc, bool src_grid, bool grid_enable) {
+  rt.editor_raise_pending = false;
+  rt.editor_held = false;
+  EditorChange c;
+  c.slot = slot;
+  c.start_hhmm = (uint16_t) start_hhmm;
+  c.end_hhmm = (uint16_t) end_hhmm;
+  c.power_w = (uint16_t) power_w;
+  c.soc = (uint16_t) soc;
+  c.src_grid = src_grid;
+  c.grid_enable = grid_enable;
+  const EditorPlan p = r1_editor_plan(f, c);
+  if (p.kind == ED_NONE) return false;
+  GateIn g;
+  g.live_a = p.live_a;
+  g.grid_active = true;
+  g.bus_quiet = true;
+  g.ownership_ok = true;
+  if (p.kind == ED_START) {
+    g.kind = RK_RETICK_SOURCE;
+  } else if (p.kind == ED_TARGET) {
+    g.kind = RK_RAISE_TARGET_GRID;
+  } else {
+    g.kind = RK_RAISE_POWER;
+    g.power_old_w = p.power_old_w;
+    g.power_new_w = p.power_new_w;
+  }
+  const GateOut o = r1_gate_core(rt, f, g);
+  if (o.decision == GD_ALLOW) {
+    rt.editor_raise_pending = true;
+    r1_event(rt, f.now_ms, "EDITOR", "RAISE_ALLOWED", p.kind == ED_START ? "START" : p.kind == ED_TARGET ? "TARGET" : "POWER", "a TOU apply raises grid charging on a running slot: the 10 minute watch follows");
+    return false;
+  }
+  rt.editor_held = true;
+  rt.editor_reason = o.reason != kReasonNone ? o.reason : (uint8_t) R_RAISE_NO_HEADROOM;
+  char rn[40];
+  r1_reason_name(rt.editor_reason, rn, sizeof(rn));
+  r1_event(rt, f.now_ms, "EDITOR", "RAISE_HELD", rn, "a TOU apply that would start or raise grid charging on a running slot was refused; nothing written");
+  return true;
+}
+
+// The apply script's first lambda after the admission: an allowed raise starts the post-raise watch (r1_legacy_raise_done also reports the writes to the unexplained-change detector).
+inline void r1_editor_commit(R1Runtime &rt, uint32_t now_ms) {
+  if (!rt.editor_raise_pending) return;
+  rt.editor_raise_pending = false;
+  r1_legacy_raise_done(rt, now_ms);
+}
+
+// The apply script's refusal branch: true once after the guard refused (and clears the mark), so the owner text is the guard's and not the generic one.
+inline bool r1_editor_take_hold(R1Runtime &rt) {
+  const bool h = rt.editor_held;
+  rt.editor_held = false;
+  return h;
+}
+
+// The owner text of a refusal (plain ASCII, at most 200 characters): why, that nothing was written, and the two ways on.
+inline void r1_editor_hold_text(uint8_t reason, char *buf, size_t cap) {
+  TextOut t(buf, cap > 200 ? 200 : cap);
+  t.add("REJECTED - this would start or raise grid charging on a running slot (");
+  switch (reason) {
+    case R_RAISE_CT_UNTRUSTED: t.add("the import reading is not fresh"); break;
+    case R_RAISE_NO_HEADROOM: t.add("no import headroom"); break;
+    case R_F4_LATCHED: t.add("the recovery latch is set"); break;
+    default: t.add("held by the safe-release gate"); break;
+  }
+  t.add("); nothing written. Edit it when it is not running, or use the guarded Gentle or Free Power start");
+}
+
 // The telemetry freshness rule of the lease engine (a reading was taken at most 90 s ago; 0 = never taken), restated in this namespace so that the glue of the R1 tick names no ecco_gentle symbol
 // (the fallback harness compiles the interval, and that harness models no ecco_gentle).
 constexpr uint32_t kReadingFreshMs = 90000;
@@ -1017,6 +1223,41 @@ inline uint16_t r1_start_safe_a(const R1Runtime &rt, const R1Facts &f) {
   return rt.import_trusted ? safe_current_a(r1_import_est(f), f.ceiling_latched_w, 0, kMaxCurrentA) : (uint16_t) 0;
 }
 
+// Round 2 (HA-05, the firmware half; INTERFACES.md section 2): a Gentle START writes NOTHING and the plan only LOWERS register 230 from its normal value, so the charge that ALREADY runs (the inverter's own slot,
+// about 8,985 W at 185 A) is not new import: it is already inside the CT estimate. Sized from zero, the START refused every night as soon as the house drew more than about 1.2 kW while that charge ran.
+// This counts it exactly as the Home Assistant readiness does (ecco_readiness.yaml, sensor ecco_readiness_start_headroom: a Grid slot runs now, the battery measures a charge above 300 W, PV is below 100 W,
+// register 230 is 5..185 A), bounded by the measured charge power divided by 0.95 (the charger draws about 1.1 times the battery power, so the bound can only under-count the subtraction and never over-count it),
+// and takes the same acceptance rule as the readiness token NO_HEADROOM: the largest current that fits must reach the lease's own minimum current (the protective floor: the lowest current the lease can step
+// down to). Any fact that is missing, stale or NaN counts NO charge (the safe direction: the estimate then carries no relief). A START never relies on a charge that is not measured.
+constexpr int32_t kNativeChargeMinW = 300;  // the battery must measure at least this much charge (a smaller reading is noise)
+constexpr int32_t kNativePvMaxW = 100;      // above this much PV the battery charge may be solar, which is NOT grid import: nothing is counted
+constexpr uint16_t kStartFloorDefaultA = 120;  // ecco_gentle::kFloorDefaultA: the staged minimum current reads 0 when it is not set (pinned equal by the host harness)
+constexpr uint16_t kStartFloorHardA = 5;       // ecco_gentle::kHardFloorA
+
+inline int32_t r1_native_charge_w(const R1Facts &f, uint16_t reg230_a, float battery_output_w, float pv_w) {
+  if (!f.slot_table_ok || f.grid_slot_target < 0) return 0;      // no Grid slot is known to run now (stale poll cache, untrusted clock, nothing running)
+  if (reg230_a < kStepA || reg230_a > kMaxCurrentA) return 0;
+  if (std::isnan(battery_output_w) || std::isnan(pv_w)) return 0;
+  if (!(battery_output_w < -(float) kNativeChargeMinW) || !(pv_w < (float) kNativePvMaxW)) return 0;
+  const int32_t measured = (int32_t) std::lround((double) (-battery_output_w) / 0.95);
+  return imin32(charger_ac_w(reg230_a), measured);
+}
+
+// The lease's own minimum current: the staged Gentle minimum (the owner's number, 5..185 A), 0 or unusable = the default 120 A, never below the hard floor of 5 A.
+inline uint16_t r1_start_floor_a(float staged_a) {
+  if (std::isnan(staged_a) || staged_a < 1.0f || staged_a > 65000.0f) return kStartFloorDefaultA;
+  const long a = std::lround(staged_a);
+  return a < (long) kStartFloorHardA ? kStartFloorHardA : a > (long) kMaxCurrentA ? (uint16_t) kMaxCurrentA : (uint16_t) a;
+}
+
+// The Gentle START's i_safe (0 = refused): the import data trusted, the native charge that runs counted, the largest fitting current at least the lease's minimum current.
+inline uint16_t r1_gentle_start_safe_a(const R1Runtime &rt, const R1Facts &f, uint16_t reg230_a, float battery_output_w, float pv_w, float staged_min_a) {
+  if (!rt.import_trusted) return 0;
+  const int32_t native = r1_native_charge_w(f, reg230_a, battery_output_w, pv_w);
+  const uint16_t i = safe_current_a(r1_import_est(f) - native, f.ceiling_latched_w, 0, kMaxCurrentA);
+  return i >= r1_start_floor_a(staged_min_a) ? i : (uint16_t) 0;
+}
+
 // F-01 / WS-04: the Free Power START check sized to the OVERLAY. START sets the Grid bit on all six slots, the slot powers up to requested_w and register 230 to amps_max AT ONCE, so the charge it can add to
 // the house import is the smaller of the charger's AC power at that current and the slot power. The START is refused (0) unless est + that charge + the 500 W margin fits under min(latched ceiling, 11,000 W);
 // otherwise the largest current the overlay may use (amps_max, the current the legacy START would write at most) comes back. amps_max is the START's own current limit: min(requested W / battery V, the original
@@ -1039,6 +1280,68 @@ inline uint16_t r1_fp_start_amps(float watts, float volts) {
 // WS-06: the register 230 value a restore gate takes as LIVE: the overlay value the lease wrote, or the LOWER value that a review just read (after a protective step-down the register is below the overlay, so a
 // raise back to the original is bigger than the overlay suggests). Never higher than the overlay; a review that read nothing (0) changes nothing.
 inline uint16_t r1_gate_live_a(uint16_t reviewed_live, uint16_t overlay_a) { return (reviewed_live != 0 && reviewed_live < overlay_a) ? reviewed_live : overlay_a; }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Round 2 (owner direction 5): the Free Power START REDUCES the power to the import headroom instead of refusing the whole session
+// ---------------------------------------------------------------------------------------------------------------------
+// F-01 refused a START whose overlay does not fit under the latched ceiling (an 8 kW overlay needs a house load of 2.5 kW or less). Where it can be done SAFELY the START now runs at the LARGEST power that
+// fits: whole 100 W steps below the request, never above the requested power (and so never above the charger's AC rating: the sizing already takes the smaller of the slot power and the AC power of the
+// current), with the SAME trusted and fresh import data as F-01 (a CT that is not trusted grants nothing), the SAME ceiling min(latched, 11,000 W) (never raised) and the SAME 500 W margin. Below the floor
+// the START is refused with the plain reason (R_START_NO_HEADROOM). The floor is a usefulness limit, NOT a safety limit (the ceiling and the margin are the safety limits): a session below 1 kW would still take
+// the whole overlay (six Grid slots, a durable snapshot, a restore) for under 1 kWh an hour. The reduced power is the power the whole lease runs at: the six slot powers, the current of register 230 and the
+// intended values of the durable snapshot all follow it, so the restore, the evidence and the gate see the reduced lease as the lease.
+constexpr uint16_t kFpReduceFloorW = 1000;
+constexpr uint16_t kFpReduceStepW = 100;
+
+struct FpStartPlan {
+  uint16_t watts = 0;        // the power the START may use (0 = refused)
+  uint16_t amps = 0;         // the START's own current limit for that power (0 = refused): what the START check takes as its i_safe
+  uint16_t requested_w = 0;  // what the owner asked for (0 = nothing usable)
+  bool reduced = false;      // watts < requested_w
+};
+
+inline FpStartPlan r1_fp_start_plan(const R1Runtime &rt, const R1Facts &f, float watts, float volts) {
+  FpStartPlan p;
+  p.requested_w = r1_fp_start_w(watts);
+  if (p.requested_w == 0) return p;
+  const uint16_t a_req = r1_fp_start_amps(watts, volts);
+  if (r1_fp_start_safe_a(rt, f, p.requested_w, a_req) != 0) {  // it fits as asked: nothing is reduced
+    p.watts = p.requested_w;
+    p.amps = a_req;
+    return p;
+  }
+  // it does not fit: the largest whole 100 W below the request that does, not below the floor (the sizing is monotone in the power, so the first fit downwards is the largest)
+  for (uint32_t w = ((uint32_t) p.requested_w - 1u) / kFpReduceStepW * kFpReduceStepW; w >= kFpReduceFloorW; w -= kFpReduceStepW) {
+    const uint16_t a = r1_fp_start_amps((float) w, volts);
+    if (r1_fp_start_safe_a(rt, f, (uint16_t) w, a) != 0) {
+      p.watts = (uint16_t) w;
+      p.amps = a;
+      p.reduced = true;
+      return p;
+    }
+  }
+  return p;
+}
+
+// The Free Power START check: the plan, then the ordinary START inhibits (the latch, Skip tonight, Hold battery, ...) with the plan's current as the headroom argument (0 = refused). The granted power is kept in
+// the runtime for the START lambda (rt.fp_granted_w; 0 after a refusal) and a reduction is logged ONCE, when the START is accepted. need_live_match is false (OP-11).
+inline StartOut r1_fp_start_check(R1Runtime &rt, const R1Facts &f, float watts, float volts) {
+  const FpStartPlan p = r1_fp_start_plan(rt, f, watts, volts);
+  const StartOut o = r1_start_check(rt, f, false, p.amps, false);
+  rt.fp_requested_w = p.requested_w;
+  rt.fp_granted_w = o.reason == kReasonNone ? p.watts : (uint16_t) 0;
+  if (o.reason == kReasonNone && p.reduced) {
+    char d[120];
+    TextOut t(d, sizeof(d));
+    t.add("Free Power START reduced to ");
+    t.add_uint(p.watts);
+    t.add(" W of the ");
+    t.add_uint(p.requested_w);
+    t.add(" W asked for: the house import leaves no room for more");
+    r1_event(rt, f.now_ms, "START", "FREE_POWER_REDUCED", "REDUCED", d);
+  }
+  return o;
+}
 
 inline bool r1_breach(const R1Facts &f) {
   const int32_t cap = effective_ceiling_w(f.ceiling_latched_w);

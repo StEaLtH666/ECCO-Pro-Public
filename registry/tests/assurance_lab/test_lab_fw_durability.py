@@ -1636,7 +1636,9 @@ def end_class(w) -> str:
 # run by registry/tests/test_r1_firmware_wiring.py (14 behaviour checks on the real lambda in the simulator) and registry/tests/test_r1_runtime.py (the host harness). A declaration that no longer
 # matches a text group is a failure below (no stale entry), and any OTHER unreached group still fails.
 NOT_FLOWN = {("r1_pump", "fp.valid"): "R1 terminate-in-place of a Free Power lease: durable marker CLEAR (not executed by the lab: ecco_r1:: does not transpile)",
-             ("r1_pump", "dump.valid"): "R1 terminate-in-place of a Dump lease: durable marker CLEAR (not executed by the lab: ecco_r1:: does not transpile)"}
+             ("r1_pump", "dump.valid"): "R1 terminate-in-place of a Dump lease: durable marker CLEAR (not executed by the lab: ecco_r1:: does not transpile)",
+             # fixfw2 (F-16, round 2): the same terminate-in-place retires an open register 244 proof transaction; its behaviour checks run in registry/tests/test_fixfw2_behaviour.py section [4]
+             ("r1_pump", "r244.valid"): "R1 terminate-in-place of a register 244 proof transaction: durable marker CLEAR (not executed by the lab: ecco_r1:: does not transpile)"}
 
 
 def sec_fw06() -> None:

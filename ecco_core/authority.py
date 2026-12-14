@@ -108,11 +108,13 @@ AUTHORITIES: tuple[WriteAuthority, ...] = (
     # no arm switch (F4 needs none; the owner's recovery actions have their own arm) and opens none of the table's obligation flags: its durable record is the recovery record V2.
     # D4h (R2 terminate-in-place): it CLOSES the Free Power and Dump lease obligations as "ended by recovery" (the durable marker is committed CLEAR first, then these flags follow; nothing is written to
     # the inverter by it); a transaction on the bus is never interrupted (the terminate branch declines and the runtime asks again). It never opens one.
+    # fixfw2 (F-16): the same branch also retires an open register 244 proof transaction (the marker is committed CLEAR first, then reg244_snapshot_valid and reg244_last_applied_valid follow).
     WriteAuthority("universal_recovery", "control.universal_recovery", frozenset({"r1_pump"}),
                    frozenset({230, 244}) | _r(256, 261) | _r(268, 279),
                    frozenset(), None,
                    frozenset({"free_power_snapshot_valid", "free_power_active_persisted", "free_power_restore_requested",
-                              "dump_snapshot_valid", "dump_active_persisted", "dump_restore_requested"}), RESTORE_SAVED_PROFILE,
+                              "dump_snapshot_valid", "dump_active_persisted", "dump_restore_requested",
+                              "reg244_snapshot_valid", "reg244_last_applied_valid"}), RESTORE_SAVED_PROFILE,
                    "registers 274..279 read twice at least 2 s apart after F4; every manager step read back by a SEPARATE fresh read"),
 )
 _BY_FEATURE = {a.feature: a for a in AUTHORITIES}

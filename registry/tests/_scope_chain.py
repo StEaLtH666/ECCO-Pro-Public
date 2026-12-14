@@ -156,6 +156,7 @@ import _sdp1_scope as _sdp1  # noqa: E402
 import _int1_scope as _int1  # noqa: E402
 import _int2_scope as _int2  # noqa: E402
 import _fixfw1_scope as _fixfw1  # noqa: E402
+import _fixfw2_scope as _fixfw2  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _sgt1_scope as _sgt1  # noqa: E402
@@ -2043,7 +2044,25 @@ FIXFW1 = Entry(
          "a reviewed candidate is not saveable under a lease or latch (F-08), DURABLE_LOST clears on a verified re-save (F-14), the pump binds every reply to its operation (F-06); no entity, global, script or "
          "Modbus operation is added; ZERO registry data, Intelligence or ecco_core change, nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1)
+# fixfw2 (the release-candidate fixes of the firmware lane, round 2; _fixfw2_scope.py): made after fixfw1, so its parent is fixfw1. CHAIN-PINNED edit: the firmware YAML only. (a) Owner direction 5: the Free Power START
+# runs at the largest power that fits the import headroom instead of being refused (the commit follows the power the check granted); (b) WS-02 / owner direction 6: an apply of the TOU editor that would start or raise
+# grid charging on a slot that runs now passes the safe-release gate and starts the 10 minute watch, or is refused with an owner text, and the register 244 apply is refused while a Grid charge slot runs; (c) HA-05, the
+# firmware half: the Gentle START counts the native charge that already runs. No global, script, sensor, interval or Modbus operation is added: the deltas are measured by the seal helper.
+FIXFW2 = Entry(
+    id="fixfw2", pr="FIXFW2", commit="unmerged",
+    reverts=dict(_fixfw2.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "de56fc6c8473275fee672dd8982fd8924f505b7f173de2a5f13713c4240ec6ac"},   # sha256 (LF) of the firmware YAML after fixfw2
+    deltas={"commit_record": 1},
+    added_files=_fixfw2.ADDED_FILES,
+    frozen_reverts=dict(_fixfw2.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FIXFW2): hashes its parent fixfw1's fingerprint and every declaration above
+    fingerprint="661b93d7d043722a7bc34d134c43826a9523e9b530d8f32a101b5178c038c45f",
+    note="the release-candidate fixes of the firmware lane (round 2): the Free Power START runs at the largest power that fits the import headroom (owner direction 5), the TOU editor is guarded like a guarded start "
+         "for a change that would start or raise grid charging on a running slot and the register 244 apply is refused while a Grid charge slot runs (WS-02, owner direction 6), the Gentle START counts the native "
+         "charge that already runs (HA-05, firmware half); ZERO registry data, Intelligence or ecco_core change, nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

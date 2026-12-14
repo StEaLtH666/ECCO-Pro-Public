@@ -411,7 +411,9 @@ EXPECTED_BLIND = {
     # DELIBERATE, pinned blind spot of all six flags. The other writers do not check r1_op_in_progress yet (the next wiring step routes them through the gate: PENDING).
     # D4h: the pump's R2 terminate branch DECLINES (it retires nothing and does not report) while a Free Power or Dump transaction is on the bus, so it now consults those two flags:
     # the blind spot is the other four (the bus-arbitration flags the F4 core deliberately does not wait for).
-    "r1_pump": set(OWNERSHIP_FLAGS) - {"free_power_operation_in_progress", "dump_operation_in_progress"},
+    # fixfw2 (F-16, DELIBERATE PIN CHANGE): the terminate branch now also retires an open register 244 proof transaction, so it also DECLINES while that transaction is on the bus and consults reg244_apply_in_progress:
+    # the blind spot is the other three.
+    "r1_pump": set(OWNERSHIP_FLAGS) - {"free_power_operation_in_progress", "dump_operation_in_progress", "reg244_apply_in_progress"},
     # gcs1: gentle_charge_stop_source has NO blind spot (it checks all six OWNERSHIP_FLAGS entries and the transmit buffer in one gate) and so does not appear here.
 }
 check(

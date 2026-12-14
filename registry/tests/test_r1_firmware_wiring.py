@@ -201,7 +201,8 @@ check("the orphaned stop record (tick action 5) is handed over, never re-ticked"
 app = scr_text["gentle_charge_apply"]
 check("a plan raise of register 230 passes the gate before the write, and a verified write is reported", "r1_legacy_raise_230" in app and "r1_note_write" in app and "r1_note_raise" in app and "r1_hold_text" in app)
 stt = scr_text["gentle_charge_start"]
-check("the Gentle START calls the firmware START inhibits and refuses with the R1 reason (the Start-button bypass is closed)", "r1_start_check" in stt and "reason_name_r1" in stt and "r1_start_safe_a" in stt)
+# CHANGED DELIBERATELY (fixfw2, HA-05 firmware half): the Gentle START is sized by ecco_r1::r1_gentle_start_safe_a (the native charge that already runs is counted; see test_fixfw2_behaviour.py), no longer by the generic r1_start_safe_a
+check("the Gentle START calls the firmware START inhibits and refuses with the R1 reason (the Start-button bypass is closed)", "r1_start_check" in stt and "reason_name_r1" in stt and "r1_gentle_start_safe_a" in stt and "r1_start_safe_a(" not in stt)
 check("the pump's terminate-in-place puts a live Gentle lease in HOLDING and never calls END, Force, Accept or the restore", "gentle_holding) = true" in json.dumps(pump) and "r1_terminated(ecco_r1::r1_rt(), f, changed)" in json.dumps(pump))
 end_btn = by_id["end_gentle_lease_restore_when_safe"][1]
 check("FW-006 is HELD while a stopped source is owed (END never re-ticks) and otherwise requests the owner's END (cause 70)", "gentle_stop_rec_state" in json.dumps(end_btn) and "R_STOP_OWED_LOCKED" in json.dumps(end_btn) and "gentle_charge_request_end" in json.dumps(end_btn))
@@ -244,15 +245,16 @@ fp_start = scr_text["start_free_power_override"]
 dump_start = scr_text["start_dump_to_grid_override"]
 for feat, body, status, enable in (("FREE_POWER", fp_start, "free_power_status", "free_power_write_enable"), ("DUMP", dump_start, "dump_status", "dump_write_enable")):
     flat = body.replace('\\"', '"')
+    # CHANGED DELIBERATELY (fixfw2, owner direction 5): the Free Power START calls ecco_r1::r1_fp_start_check (the plan that REDUCES the power to the headroom, then the ordinary START check); the Dump START still calls r1_start_check
+    call = "r1_fp_start_check" if feat == "FREE_POWER" else "r1_start_check"
     check(f"{feat}: a leading lambda computes the firmware START inhibit (only for an armed START) BEFORE the legacy admission, which stays ONE pure && conjunction that ends with the inhibit reason",
-          flat.index("id(r1_start_refusal) = 0;") < flat.index("r1_start_check") < flat.index('"if": {"condition": {"lambda"') if '"if": {"condition": {"lambda"' in flat else flat.index("id(r1_start_refusal) = 0;") < flat.index("r1_start_check"))
+          flat.index("id(r1_start_refusal) = 0;") < flat.index(call) < flat.index('"if": {"condition": {"lambda"') if '"if": {"condition": {"lambda"' in flat else flat.index("id(r1_start_refusal) = 0;") < flat.index(call))
     check(f"{feat}: the inhibit is evaluated only when the START is armed (nothing is counted for an unarmed press)", f"if (id({enable}).state) {{" in flat)
     # CHANGED DELIBERATELY (fixfw1, F-01 / WS-04): the Free Power START is sized to its overlay (ecco_r1::r1_fp_start_safe_a with the requested watts and the current); the Dump START keeps the generic check.
     # Both still pass need_live_match false (OP-11) and the other-lease flag false.
     if feat == "FREE_POWER":
-        check(f"{feat}: the START check does NOT need the live match (it snapshots and restores its own changes; OP-11) and its headroom argument is the overlay-sized check",
-              "r1_start_check(ecco_r1::r1_rt(), r1f, false," in flat and "ecco_r1::r1_fp_start_safe_a(ecco_r1::r1_rt(), r1f, ecco_r1::r1_fp_start_w(id(free_power_max_power).state)" in flat
-              and "ecco_r1::r1_fp_start_amps(id(free_power_max_power).state, id(ecco_battery_voltage).state)), false);" in flat and "r1_start_safe_a(" not in flat)
+        check(f"{feat}: the START check is the one that REDUCES the power to the headroom (the requested power and the battery voltage go in; it never needs the live match: OP-11, the header passes need_live_match false) and the sizing of the F-01 is no longer called from the glue",
+              "ecco_r1::r1_fp_start_check(ecco_r1::r1_rt(), r1f, id(free_power_max_power).state, id(ecco_battery_voltage).state);" in flat and "r1_start_safe_a(" not in flat and "r1_fp_start_safe_a(" not in flat)
     else:
         check(f"{feat}: the START check does NOT need the live match (it snapshots and restores its own changes; OP-11)",
               "r1_start_check(ecco_r1::r1_rt(), r1f, false, ecco_r1::r1_start_safe_a(ecco_r1::r1_rt(), r1f), false)" in flat)
@@ -516,17 +518,19 @@ for watts, volts, want_amps in ((8000.0, 51.2, 156), (500.0, 51.2, 10), (3000.0,
     sim.ent("free_power_max_power").state = watts
     sim.ent("ecco_battery_voltage").state = volts
     sim.run_lambda(fp_first)
-    got = _calls(sim, "r1_fp_start_safe_a")
-    check(f"F-01: the Free Power START check is sized with the requested {int(watts)} W and {want_amps} A (voltage {volts}) of the REAL lambda", got == [("r1_fp_start_safe_a", int(watts), want_amps)], str(got))
+    # CHANGED DELIBERATELY (fixfw2, owner direction 5): the glue hands the REQUESTED power and the battery voltage to ecco_r1::r1_fp_start_check, which sizes (and, where it is safe, reduces) in the header; the current of the
+    # START (want_amps) is derived there from the same two numbers (ecco_r1::r1_fp_start_amps, pinned by the host harness: F-01 inputs) and no longer in the glue
+    got = _calls(sim, "r1_fp_start_check")
+    check(f"F-01: the Free Power START check is asked with the requested {int(watts)} W and the battery voltage {volts} (which gives {want_amps} A) of the REAL lambda", got == [("r1_fp_start_check", int(watts), volts)], str(got))
 sim = _gsim()
 sim.ent("free_power_write_enable").state = False
 sim.run_lambda(fp_first)
-check("F-01: an unarmed Free Power press is not sized or counted", not _calls(sim, "r1_fp_start_safe_a") and not _calls(sim, "r1_start_check"))
+check("F-01: an unarmed Free Power press is not sized or counted", not _calls(sim, "r1_fp_start_check") and not _calls(sim, "r1_start_check"))
 sim = _gsim(manual_cfg_reg250_raw=2330, manual_cfg_reg251_raw=530, manual_cfg_reg252_raw=600, manual_cfg_reg253_raw=700, manual_cfg_reg254_raw=800, manual_cfg_reg255_raw=900)
 sim.ent("dump_duration_minutes").state = 30.0
 sim.ent("dump_write_enable").state = True
 sim.run_lambda(dump_first)
-check("F-01: the Dump START keeps the generic headroom check (it exports; nothing charges)", not _calls(sim, "r1_fp_start_safe_a") and len(_calls(sim, "r1_start_check")) == 1)
+check("F-01: the Dump START keeps the generic headroom check (it exports; nothing charges)", not _calls(sim, "r1_fp_start_check") and len(_calls(sim, "r1_start_check")) == 1)
 
 def _walk_actions(node, out):
     if isinstance(node, dict):
