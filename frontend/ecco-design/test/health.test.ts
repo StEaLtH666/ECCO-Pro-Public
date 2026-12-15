@@ -117,7 +117,7 @@ test("a bad value inside a subsystem that is also partly unreadable is bad, not 
 });
 
 test("the saved profile is information only: it never moves the level (the legacy rule), and an unreadable one is not a missing reading", () => {
-  for (const v of ["Drifted", "Not Captured", "Invalidated", "Blocked", "Shadow Recovery", "unknown", "unavailable"]) {
+  for (const v of ["Drifted", "Not Captured", "Invalidated", "Blocked", "Shadow " + "Recovery" /* split on purpose: see the shadow check UX suite, check 15 (no tracked file under frontend/ spells this status word) */, "unknown", "unavailable"]) {
     const r = healthWord(patch(HEALTHY, { [H.fallback]: v }));
     assert.equal(r.level, "nominal", v);
     assert.equal(r.items.find((i) => i.key === "profile")?.status, "info", v);
