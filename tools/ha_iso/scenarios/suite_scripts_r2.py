@@ -112,7 +112,7 @@ def s_fallback(x: Sx) -> None:
 
 def s_fpreduce(x: Sx) -> None:
     lab, rec = x.lab, x.rec
-    rec.section("11 script.ecco_free_power_start_guarded when the request does not fit the import headroom: the firmware REDUCES it (FW2, owner direction 5; oracle FIXES_fw2.md golden vectors)")
+    rec.section("11 script.ecco_free_power_start_guarded when the request does not fit the import headroom: the firmware REDUCES it (FW2, owner direction 5; round 4 FW4-04 / FW4-05: the larger of slot power and AC draw, 1,000 W more room for a reduced grant; oracle FIXES_fw4.md, CONTRACT_TEXT_PATCH_fw4.md section 2)")
     from . import suite_scripts_more as more
 
     LAST = "input_text.ecco_plan_last_result"
@@ -120,7 +120,9 @@ def s_fpreduce(x: Sx) -> None:
     STAT = dz("sensor", "free_power_status")
     LIM = "sensor.ecco_config_maximum_grid_charge_power"
     rows = []
-    for house, ask, want_w in ((450, 3000, 3000), (2501, 8000, 7900), (9000, 8000, 1500), (9800, 3000, 0)):
+    # the vectors are for the simulated dongle's battery voltage of 52.4 V (the HA script reads it); changed deliberately from the FW2 ones (2501 W: 7900 W, 9000 W: 1500 W) by FW4-04 / FW4-05, computed with the same rule as
+    # tools/ha_iso/tests/test_dongle_fw4.py (est + max(P, AC(round(P / 52.4))) + 500 W (+ 1,000 W when reduced) <= 11,000 W)
+    for house, ask, want_w in ((450, 3000, 3000), (2501, 8000, 6800), (5000, 8000, 4400), (9000, 8000, 0), (9800, 3000, 0)):
         more._plan_world(x, more.BASE_POLICY, 5)
         lab.engine(house_w=house)
         time.sleep(4.0)
@@ -134,12 +136,12 @@ def s_fpreduce(x: Sx) -> None:
         pressed = len(x.last_press("start_free_power_charge_now"))
         rows.append((house, ask, res[:70], st[:120], on, pressed))
         if want_w == 0:
-            rec.check(f"fpr.{house}", f"house {house} W, {ask} W asked: no room even for 1,000 W: refused by the firmware (R_START_NO_HEADROOM) or by the HA gate, nothing active", not on, (res[:90], st[:90]), "oracle: FIXES_fw2.md (a) 9501 W refused")
+            rec.check(f"fpr.{house}", f"house {house} W, {ask} W asked: no room even for 1,000 W: refused by the firmware (R_START_NO_HEADROOM) or by the HA gate, nothing active", not on, (res[:90], st[:90]), "oracle: FIXES_fw4.md (a) 8431 W refused at 51.2 V: the floor of 1,000 W needs room for the 1,000 W allowance")
         elif want_w == ask:
-            rec.check(f"fpr.{house}", f"house {house} W, {ask} W asked: started as asked, the status does not say REDUCED", on and "REDUCED" not in st, (res[:90], st[:120]), "oracle: FIXES_fw2.md (a) 2500 W as asked")
+            rec.check(f"fpr.{house}", f"house {house} W, {ask} W asked: started as asked, the status does not say REDUCED", on and "REDUCED" not in st, (res[:90], st[:120]), "oracle: FIXES_fw4.md (a) as asked up to the headroom")
         else:
             rec.check(f"fpr.{house}", f"house {house} W, {ask} W asked: started REDUCED to {want_w} W of {ask} W (the status says so; the HA gate may refuse first)",
-                      (on and f"REDUCED to {want_w}W (requested {ask}W)" in st) or (not on and bool(res)), (res[:90], st[:140]), "oracle: FIXES_fw2.md (a) golden vectors")
+                      (on and f"REDUCED to {want_w}W (requested {ask}W)" in st) or (not on and bool(res)), (res[:90], st[:140]), "oracle: FIXES_fw4.md (a) golden vectors (battery 52.4 V of the simulated dongle)")
         lab.try_call("button", "press", {"entity_id": "button.ecco_clock_dongle_end_free_power_restore_now"})
         time.sleep(5.0)
     rec.note("rows (house W, asked W, HA result, dongle status, active, presses): " + json.dumps(rows))

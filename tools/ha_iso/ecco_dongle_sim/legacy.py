@@ -12,7 +12,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from ._models import F, G, K, S, U
-from .r1 import fp_start_amps, fp_start_w
+from .r1 import MODE_BITS, SYNC_DIFF_MAX_S, fp_start_amps, fp_start_w
 
 # --- [CODE fw] idle and boot texts (publish_state literals and template sensors) -----------------------------------------------------
 IDLE_TEXT = {
@@ -26,7 +26,8 @@ IDLE_TEXT = {
     "restart_status": "RESTARTING - nothing owed or in progress", "dump_power_limits_status": "No limits change since boot",
     "ecco_fallback_profile_last_action_result": "No Fallback Profile action since boot", "dump_to_grid_last_end_reason": "None since boot",
     "gentle_charge_alert": "NONE", "gentle_charge_last_reason": "NONE",
-    "ecco_build_identity": "ecco-r1 simulated", "inverter_capability_profile": "SUNSYNK-8K-SG01LP1-EU (simulated)", "ecco_flash_readiness": "NOT_APPLICABLE (simulated)",
+    "ecco_build_identity": "ecco-r1 simulated", "inverter_capability_profile": "SUNSYNK-8K-SG01LP1-EU (simulated)",
+    # ecco_flash_readiness and ecco_safe_to_flash are computed by the census (r1.py, FW4-07)
     "ecco_failback_shadow_state": "SHADOW_IDLE", "ecco_failback_shadow_verdict": "NONE", "ecco_failback_shadow_episode": "NONE", "ecco_failback_shadow_inputs": "NONE",
     "ecco_failback_shadow_soak": "NONE",
     "ecco_aux_port_function": "Generator input", "ecco_battery_control_mode": "Lithium", "ecco_battery_operation_mode": "Capacity",
@@ -123,6 +124,11 @@ class LegacyMixin:
         if not self.inverter_frozen and not self.rtc_correction and (c["inv"] is None or now - c["inv"] >= self.time_pub_s):
             c["inv"] = now
             P_("inverter_time", self.clock_text(self.clock_diff_s))
+            # [CODE the RTC read lambda, FW3] the runtime keeps the last VALID read of the inverter clock (the guard of the manual clock sync needs the offset); a read that is not valid (no NTP) withdraws it
+            if self.ntp_synced:
+                self.note_inverter_clock((self.clock_diff_s + SYNC_DIFF_MAX_S) % 86400 - SYNC_DIFF_MAX_S)      # the glue wraps the offset of the time of day to -43200..43199 s
+            else:
+                self.note_inverter_clock_invalid()
         if self.telemetry_online and (c["tel"] is None or now - c["tel"] >= self.telemetry_pub_s):
             c["tel"] = now
             P_("last_telemetry_update", self.clock_text())
@@ -209,8 +215,8 @@ class LegacyMixin:
         tokens, reason = S.start_decide(si)
         return K.reason_name_r1(reason) if reason else None
 
-    def start_inputs_for_legacy(self):
-        si = self.start_inputs()
+    def start_inputs_for_legacy(self, need_batt: bool = False):
+        si = self.start_inputs(need_batt)
         si.other_lease = self.lease is not None
         return si
 
@@ -265,9 +271,9 @@ class LegacyMixin:
             watts = float(self.fp_granted_w)
         minutes = int(round(self._num("free_power_duration", 60.0)))
         amps = max(1, min(int(round(watts / max(1.0, self._bat_v()))), snap.r230))
-        g = G.gate_decide(G.GateIn(kind=G.RK_RAISE_230, live_a=self.live.r230, target_a=amps, ct_fresh=self.ct_fresh, bus_quiet=True, ownership_ok=True,
-                                   import_latest_w=self.latest_w, import_mean30_w=self.mean30_w, ceiling_latched_w=0, f4_pending=F.f4_pending(self.urm.f4),
-                                   latch_set=U.urm_latch(self.urm), grid_active=True))
+        g = G.gate_decide(self.gate_in(kind=G.RK_RAISE_230, live_a=self.live.r230, target_a=amps, ct_fresh=self.ct_fresh, bus_quiet=True, ownership_ok=True,
+                                       import_latest_w=self.latest_w, import_mean30_w=self.mean30_w, ceiling_latched_w=0, f4_pending=F.f4_pending(self.urm.f4),
+                                       latch_set=U.urm_latch(self.urm), grid_active=True))
         self.gate_decision, self.gate_reason = g.decision, g.reason
         if g.decision not in (G.GD_ALLOW, G.GD_SIZED) and amps > self.live.r230:
             self.counters["gate_held"] += 1
@@ -280,6 +286,7 @@ class LegacyMixin:
         self.live.power = [int(round(watts))] * 6
         self.live.source = [w | 1 for w in self.live.source]
         self.live.r232 |= 1
+        self.note_write()
         self.fp.update(phase="ACTIVE", amps=amps, tou_w=int(round(watts)), end_epoch=self.epoch() + minutes * 60)
         self.fp_active = True
         self.native_a = 0
@@ -304,6 +311,7 @@ class LegacyMixin:
         if snap is not None:
             self.live.r230, self.live.r232 = snap.r230, snap.r232
             self.live.power, self.live.target, self.live.source = list(snap.power), list(snap.target), list(snap.source)
+            self.note_write()
         self.fp.update(phase="IDLE", snap=None)
         self.fp_active = False
         self.set("free_power_status", "RESTORED OK - original inverter settings verified")
@@ -367,6 +375,7 @@ class LegacyMixin:
         minutes = int(self._num("dump_to_grid_duration", 60.0))
         ceiling = int(self._num("dump_to_grid_power_ceiling", 8000.0))
         self.live.r244 = 0                                              # Allow Export for the lease [ASSUMED mapping of the lease's export mode]
+        self.note_write()
         self.dp.update(phase="ACTIVE", t0=self.clock(), export_w=export_w, stop_soc=stop_soc, ceiling_w=ceiling, end_epoch=self.epoch() + minutes * 60)
         self.dump_active = True
         self.native_a = 0
@@ -397,6 +406,7 @@ class LegacyMixin:
         if snap is not None:
             self.live.r244 = snap.r244
             self.live.power, self.live.target, self.live.source = list(snap.power), list(snap.target), list(snap.source)
+            self.note_write()
         self.dp.update(phase="IDLE", snap=None)
         self.dump_active = False
         self.set("dump_to_grid_controller_state", "IDLE")
@@ -551,7 +561,9 @@ class LegacyMixin:
         # import data (the guard r1_editor_hold, evaluated LAST in the apply condition, once per press); an allowed raise starts the 10 minute post-raise watch; otherwise it is refused and
         # NOTHING is written. An edit of a slot that does not run, a lowering and a change that leaves the charge as it is are free (they were free before too).
         grid_src = s["src"] in ("Grid", "Grid + Generator")
-        held, reason, raise_pending = self.editor_hold(i, s["start"], s["end"], s["power"], s["soc"], grid_src, bool(self.stage_grid_charge))
+        # round 4 (FW4-03, FW4-10, FW4-11): the guard judges EVERY state of the apply's write order, both sides of the 300 s slot margin, register 230 of the cache only two polls after an ECCO write, and the staged
+        # mode bits (a mode change on a slot that could be running is refused); the staged mode word is 0x04 General, 0x08 Backup, 0x10 Charge, else 0 [CODE the six apply scripts]
+        held, reason, raise_pending = self.editor_hold(i, s["start"], s["end"], s["power"], s["soc"], grid_src, bool(self.stage_grid_charge), MODE_BITS.get(s["mode"], 0))
         if held:
             txt = self.editor_hold_text(reason)
             self.set("manual_configuration_last_result", txt)
@@ -564,6 +576,7 @@ class LegacyMixin:
         self.live.times[(i + 1) % 6] = s["end"]                              # [CODE fw] the end of slot n is the start register of slot n + 1
         self.live.source[i] = (self.live.source[i] & ~3) | (src & 3)
         self.slot_mode[i] = s["mode"]
+        self.note_write()
         self.manual_write_in_progress = True
         self.mw_t0 = self.clock()
         self.mw_slot = n
@@ -574,3 +587,4 @@ class LegacyMixin:
     def manual_tick(self) -> None:
         if self.manual_write_in_progress and self.clock() - self.mw_t0 >= 2:
             self.manual_write_in_progress = False
+            self.poll_now()                                   # [CODE the post-write refresh: every apply script ends with poll_inverter_configuration] one more completed poll

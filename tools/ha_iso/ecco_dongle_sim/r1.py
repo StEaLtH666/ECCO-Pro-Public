@@ -12,6 +12,19 @@ What is ported (and where it is only an outline):
   * publication of the recovery, F4, supervision, profile and counter entities. [CODE r1_publish]
   * the planned stop and the baseline re-tick are an OUTLINE: the owed mask, the timing record and the gate decision are the models', the write and
     verify sequencing is simplified. [ASSUMED sequencing]
+
+Round 3 and 4 of the firmware lane (FW3 and FW4, merged in dev/v1-rc 1ac5070; ported by lane SIMPORT, 15 Dec 2026; every item names the header and function it follows):
+  * FW3 [CODE ecco_r1_runtime.h r1_sync_plan / r1_sync_hold / r1_sync_hold_text / r1_note_inverter_clock]: the MANUAL clock sync is refused when the new time would make a Grid charge slot run
+    that is not running now (the automatic corrector is not changed and is not modelled as a guarded route).
+  * FW4-01 [CODE r1_readiness_text, r1_tick match_wait; urm_model hold_reclass]: readiness needs the live match; after an F4 run in a held episode the match is believed from the second poll after it.
+  * FW4-02 [CODE r1_gate_core, r1_env, r1_fp_start_safe_a; safe_release raise_counts_discharge]: the fresh battery discharge is counted by every step that starts or resumes grid charging; a missing or stale
+    reading holds the step.
+  * FW4-03 / FW4-10 / FW4-11 [CODE r1_editor_plan_chain, r1_slot_view, r1_slot_model_mask, r1_editor_hold, r1_editor_hold_text, r1_slot_facts_apply]: the TOU editor guard judges every state of the write order,
+    both sides of the 300 s slot margin, the union with the inverter's own clock view, register 230 of the cache only two polls after an ECCO write, and refuses a mode change on a live slot.
+  * FW4-04 / FW4-05 [CODE r1_fp_start_safe_a, kFpReduceAllowanceW]: Free Power sizing by the larger of slot power and AC draw, a reduced grant keeps 1,000 W more room.
+  * FW4-06 [CODE r1_tick watch_open / watch_blind, r1_gate_core, r1_start_in]: the post-raise watch is an obligation for the CT rules and the protection response; FROZEN applies to every raise admission.
+  * FW4-07 [CODE r1_census_is_busy / r1_census_busy / r1_census_is_owed / r1_census_owed, the YAML script ecco_safety_census and ecco_restart_request]: the safety census (Safe To Flash, Flash Readiness, Restart).
+  * FW4-08 / FW4-13 [CODE r1_durable_lost_only, r1_save_blocked, rt.unowned_floor]: DURABLE_LOST alone does not refuse Review and Save; an unowned protective floor of register 230 does.
 """
 from __future__ import annotations
 
@@ -19,6 +32,15 @@ from ._models import CAP, F, G, K, P, S, U
 
 SECS_UNKNOWN = 0xFFFFFFFF
 SLOT_DUE_SOON_S = 300            # [CODE kSlotDueSoonS]
+BATTERY_FRESH_MS = 20000         # [CODE kBatteryFreshMs, FW4-02] the battery output power reading a start counts is at most this old
+READING_FRESH_MS = 90000         # [CODE kReadingFreshMs] the inverter clock reading the sync guard and the slot view use is at most this old
+SYNC_CLOCK_AHEAD_MS = 5000       # [CODE kSyncClockAheadMs]
+SYNC_DIFF_MAX_S = 43200          # [CODE kSyncDiffMaxS = kSlotViewDiffMaxS] an inverter clock offset beyond +-12 hours is not a clock reading
+EDITOR_MODE_CHANGE = 127         # [CODE kEditorModeChange] the editor's own refusal reason: a mode change on a live slot (bit 7 of the coded reason = a refused STEP of the write order)
+FP_REDUCE_ALLOWANCE_W = 1000     # [CODE kFpReduceAllowanceW, FW4-04] a REDUCED Free Power grant keeps this much room above the 500 W margin
+CONFIG_POLL_S = 60               # [CODE interval 60s of poll_inverter_configuration] one completed configuration poll per minute (cfg_block_b_seq)
+SH_NONE, SH_TABLE_UNKNOWN, SH_CLOCK_UNKNOWN, SH_WOULD_RUN = 0, 1, 2, 3     # [CODE enum SyncHold]
+MODE_BITS = {"General": 0x04, "Backup": 0x08, "Charge": 0x10}            # [CODE the six apply scripts: staged mode -> bits 2..4 of the source word]
 PROTECTIVE_FLOOR_A = 120         # [CODE R1Facts::protective_floor_a default]
 STEPDOWN_TRIES = 6               # [CODE kStepDownTries]
 STEPDOWN_GAP_MS = 2000           # [CODE kStepDownGapMs]
@@ -137,10 +159,26 @@ class R1Mixin:
         self.step_text_cache = ""
         self.fp_granted_w = 0                        # [CODE R1Runtime::fp_granted_w, round 2] the power the last Free Power START check granted (0 = refused or none)
         self.fp_requested_w = 0                      # [CODE R1Runtime::fp_requested_w] ... and the power the owner had asked for (granted below requested = REDUCED)
+        # round 3 and 4 (FW3, FW4): the state of the runtime that the new behaviours need
+        self.ct_fresh_raise = False                  # [CODE ct_fresh_for_raise(rt.ct, now, true), FW4-06] FW-070 with the FROZEN rule for ANY raise admission, with or without an open charge
+        self.watch_blind = False                     # [CODE R1Runtime::watch_blind, FW4-06]
+        self.match_wait = False                      # [CODE R1Runtime::match_wait / match_wait_seq / seen_reclass, FW4-01]
+        self.match_wait_seq = 0
+        self.seen_reclass = 0
+        self.unowned_floor = False                   # [CODE R1Runtime::unowned_floor, FW4-13]
+        self.poll_seq = 0                            # [CODE cfg_block_b_seq] completed configuration polls ([ASSUMED] one per CONFIG_POLL_S while the configuration is online)
+        self.poll_t = self.clock()
+        self.poll_seq_seen = 0                       # [CODE R1Runtime::poll_seq_seen, cache_dirty, dirty_poll_seq, FW4-10]
+        self.cache_dirty = False
+        self.dirty_poll_seq = 0
+        self.inv_clock = {"have": False, "ms": 0, "diff_s": 0}   # [CODE R1Runtime::inv_clock_have / inv_clock_ms / inv_clock_diff_s, FW3] the last VALID read of the inverter clock
+        self.sync = {"held": False, "reason": SH_NONE, "slots": 0}   # [CODE R1Runtime::sync_held / sync_reason / sync_slots, FW3]
+        self.editor = {"held": False, "reason": 0, "prefix": False, "raise_pending": False}   # [CODE R1Runtime::editor_held / editor_reason / editor_prefix / editor_raise_pending]
 
     # -- the simulated register file ---------------------------------------------------------------------------------------------------
     def reg_write(self, reg: int, value: int) -> None:
         L = self.live
+        self.note_write()                              # [CODE r1_begin, FW4-10] every write the runtime itself makes reports it: register 230 of the poll cache is not believed until two polls later
         if reg == 230:
             L.r230 = value
         elif reg == 232:
@@ -360,10 +398,12 @@ class R1Mixin:
             if hh > 23 or mm > 59:
                 return
             start.append(hh * 60 + mm)
+        any_runs = False
         for i in range(K.kSlotCount):
             s, e = start[i], start[(i + 1) % K.kSlotCount]
             inside = (s <= minute_of_day < e) if e > s else ((minute_of_day >= s or minute_of_day < e) if e < s else False)
             if inside:
+                any_runs = True
                 until_end_min = (e - minute_of_day + 1440) % 1440
                 if (self.live.source[i] & 3) != 0 and self.secs_to_slot_end == SECS_UNKNOWN:
                     self.secs_to_slot_end = until_end_min * 60 - second
@@ -376,6 +416,15 @@ class R1Mixin:
                     until_start_min = 1440
                 if until_start_min * 60 - second > SLOT_DUE_SOON_S:
                     self.tickable_mask |= 1 << i
+                # [CODE r1_slot_facts_apply, FW4-10] a slot that ENDED within the margin may still run on a lagging inverter clock: it is not re-ticked yet
+                secs_since_end = ((minute_of_day * 60 + second - e * 60) % 86400 + 86400) % 86400
+                if e != s and secs_since_end <= SLOT_DUE_SOON_S:
+                    self.tickable_mask &= ~(1 << i)
+        if not any_runs:      # [CODE FW4-10] six equal start times cover nothing: the table is not believed
+            self.tickable_mask = 0
+            self.secs_to_slot_end = SECS_UNKNOWN
+            self.slot_end_epoch = 0
+            self.grid_slot_target = -1
 
     def profile_grid_mask(self) -> int:
         if not self.profile_valid():
@@ -388,21 +437,80 @@ class R1Mixin:
 
     def r1_env(self) -> "U.UrmEnv":
         e = U.UrmEnv(now_ms=self.up_ms(), bus_free=self.bus_free, obligation_open=self.r1_obligation_for_urm(), profile_class=self.profile_cls,
-                     profile=self.profile if self.profile is not None else P.FallbackProfileV2(), ct_fresh=self.ct_fresh, ownership_ok=True,
+                     profile=self.profile if self.profile is not None else P.FallbackProfileV2(), ct_fresh=self.ct_fresh_raise, ownership_ok=True,
                      import_latest_w=self.latest_w, import_mean30_w=self.mean30_w, tickable_mask=self.tickable_mask, secs_to_slot_end=self.secs_to_slot_end,
                      epoch=self.epoch() if self.clock_trusted else 0, feature_mask=self.feature_mask(), ceiling_latched_w=self.latched_ceiling_w(),
                      ready=self.ready_now, attest=self.arm_on)
         # [CODE r1_env, F-13] the grid state is known and the grid is NOT connected (islanded): no restore raise, no restore read. A source whose urm_model has no such field ignores it.
         e.grid_lost = bool(self.telemetry_online and not self.grid_connected)
+        # [CODE r1_env, FW4-02 / FW4-06] ct_fresh is FW-070 WITH the FROZEN rule for any raise of the recovery manager (above); the battery discharge that stops when a restore step starts or resumes charging
+        # is import afterwards (the model's UrmEnv defaults say "known, none", the firmware's facts say "not known" until a fresh reading arrives)
+        e.batt_ok = self.batt_ok()
+        e.batt_discharge_w = self.batt_discharge_w()
         return e
+
+    # -- the battery output power reading and the gate input [CODE r1_gate_core, r1_env, r1_fp_start_safe_a; FW4-02 / FW4-06] ------------------------------------------------------
+    def battery_output_w(self) -> int:
+        """[ASSUMED physics] the battery output power in watts, positive = discharge: the Dump export, the islanded house load and the part of the house load the battery covers (batt_cover_w)."""
+        return int(self.dump_w - self.charge_w + (max(0, self.house_w - self.pv_w) if not self.grid_connected else 0) + self.battery_cover_w())
+
+    def battery_cover_w(self) -> int:
+        """[ASSUMED physics] the house load the battery covers while no grid charge runs (the evening case of FW4-02: the CT reads about 0 while the battery supplies the house). It stops when a charge starts."""
+        if self.charge_w or not self.grid_connected:
+            return 0
+        return int(max(0, min(self.batt_cover_w, self.house_w - self.pv_w - self.dump_w)))
+
+    def batt_ok(self) -> bool:
+        """[CODE f.batt_ok = r1_battery_fresh(ms, dump_bp_last_ms) && has_state && !isnan] the battery output power reading is valid and at most 20 s old. [ASSUMED mechanism] fresh while the telemetry is online
+        and the reading is not simulated as stale or unknown (batt_mode)."""
+        return bool(self.telemetry_online and self.batt_mode == "normal")
+
+    def batt_discharge_w(self) -> int:
+        """[CODE f.batt_discharge_w] the output power above zero, at most 30,000 W; 0 while the battery charges or idles or the reading is not known."""
+        if not self.batt_ok():
+            return 0
+        return int(min(max(0, self.battery_output_w()), 30000))
+
+    def gate_in(self, **kw) -> "G.GateIn":
+        """[CODE r1_gate_core] every gate decision of the runtime: FW-070 with the FROZEN rule (ct_fresh_raise) for EVERY raise admission, and for the kinds that START or RESUME grid charging (or raise a discharge floor)
+        the fresh battery discharge is added to the mean AND the latest sample; a missing or stale battery reading holds the step (ct_fresh false). Lowering and stopping are never asked here."""
+        g = G.GateIn(**kw)
+        g.ct_fresh = self.ct_fresh_raise
+        if G.raise_counts_discharge(g.kind):
+            if not self.batt_ok():
+                g.ct_fresh = False
+            else:
+                g.import_latest_w += self.batt_discharge_w()
+                g.import_mean30_w += self.batt_discharge_w()
+        return g
+
+    def note_write(self) -> None:
+        """[CODE r1_note_write, FW4-10] an ECCO write was made: register 230 of the poll cache is not believed until two polls completed after it."""
+        self.cache_dirty = True
+        self.dirty_poll_seq = self.poll_seq_seen
+
+    def reg230_cache_ok(self) -> bool:
+        """[CODE r1_reg230_cache_ok]"""
+        return not self.cache_dirty
 
     # -- the states in which the firmware refuses the TOU editor, register 244 and the profile Save [CODE r1_editor_blocked / r1_save_blocked, WS-01, F-08, RN-03] ----------------------
     def r1_editor_blocked(self) -> bool:
         """the recovery latch (an open episode, a lost store, the RAM latch), an F4 run pending or UNCONFIRMED, an owed planned stop, an open recovery record."""
         return U.urm_latch(self.urm) or F.f4_pending(self.urm.f4) or self.planned.state == S.PSS_OWED or self.r1_record_open()
 
+    def r1_durable_lost_only(self) -> bool:
+        """[CODE r1_durable_lost_only, FW4-08] a DURABLE_LOST latch ALONE: the store could not be read at boot, nothing is leased, nothing is owed, no F4 run belongs to it, the lost-store record is the only open thing."""
+        m = self.urm
+        return bool(m.durable_lost and m.stage == U.UST_HOLD and m.rec.result == RE["DURABLE_LOST"] and not self.r1_obligation_for_urm() and not F.f4_pending(m.f4) and not m.f4_asked)
+
     def r1_save_blocked(self) -> bool:
-        """the editor's states and ANY open lease (Gentle, Free Power, Dump): a Save then would store a lease value or the protective state."""
+        """[CODE r1_save_blocked, FW4-08 / FW4-13] the editor's states and ANY open lease (Gentle, Free Power, Dump): a Save then would store a lease value or the protective state. Round 4: while the protective
+        step-down of register 230 stands with no lease that owns it the live current is ECCO's own floor and a Save would store it; a DURABLE_LOST latch ALONE does not refuse the Save that is meant to clear it
+        (contract 4.5, F-14), every other term of the refusal still holds and the editor stays blocked under DURABLE_LOST."""
+        if self.unowned_floor:
+            return True
+        if self.r1_durable_lost_only():
+            return False
         return self.r1_editor_blocked() or self.lease is not None or self.fp_active or self.dump_active
 
     def gentle_locked(self) -> bool:
@@ -487,11 +595,18 @@ class R1Mixin:
 
     def r1_tick(self) -> None:
         now = self.up_ms()
+        self.config_poll_tick()                      # [CODE r1_tick: rt.poll_seq_seen, cache_dirty, FW4-10] and the legacy writers report their writes while their ownership flag is set
+        self.legacy_writers_report()
         self.slot_facts()
-        charge_open = self.r1_obligation_for_urm()
         self.ct_feed(now)
+        # [CODE r1_tick, FW4-06] an ACTIVE post-raise watch is a charge that may be running (an editor raise, a restore and a baseline re-tick start it with no lease open): for the CT rules (FROZEN) and for
+        # the protection response (FW-074) it counts like an obligation. A watch whose data went untrusted stays open until the data is back (watch_blind).
+        obligation_now = self.r1_obligation_for_urm()
+        watch_open = self.watch.active and (G.watch_active(self.watch, now) or self.watch_blind)
+        charge_open = obligation_now or watch_open
         self.ct_state = G.ct_classify(self.ct, now, charge_open)
         self.ct_fresh = G.ct_fresh_for_raise(self.ct, now, charge_open)
+        self.ct_fresh_raise = G.ct_fresh_for_raise(self.ct, now, True)     # [CODE FW4-06] the gates, the STARTs and the URM environment: a CT frozen for 90 s is no measurement for ANY raise admission
         self.import_trusted = G.import_data_trusted(self.ct_state, self.telemetry_online, True)
         # the recovery arm: self-off after 60 s [DOC FW-035, kArmWindowMs]
         if self.get("ecco_recovery_arm") == "on":
@@ -540,6 +655,14 @@ class R1Mixin:
                 self.breach_on, self.breach_since_ms = True, now
         else:
             self.breach_on = False
+        # [CODE r1_tick, FW4-06] the data went untrusted while a watch was open (or ran out unseen): the watch is HELD open (the protection response above then stops the charge when the data does not come
+        # back), and when the data is trusted again it watches a full 10 minutes from that moment
+        if self.watch.active and not self.import_trusted:
+            self.watch_blind = True
+        if self.import_trusted and self.watch_blind:
+            self.watch_blind = False
+            if self.watch.active:
+                G.watch_on_raise(self.watch, now)
         if self.import_trusted and G.watch_active(self.watch, now):
             breach_s = (K.elapsed_ms(now, self.breach_since_ms) // 1000) if self.breach_on else 0
             lease_governs = self.lease is not None and not self.gentle_locked() and not latched_now
@@ -552,7 +675,7 @@ class R1Mixin:
                     sd_want = True
             elif wa == G.WA_F4:
                 self.r1_trigger("BREACH_AT_FLOOR", "BREACH_AT_FLOOR")
-        else:
+        elif not self.watch_blind:
             G.watch_expire(self.watch, now)
         # WS-03: R1 lowered register 230 under a lease that owns it and the protection data came back before the grace ran out: the lease's evidence no longer matches the register, so
         # the lease ends the clean way NOW (F4, then R2 retires it in place).
@@ -581,6 +704,18 @@ class R1Mixin:
                 and self.urm.rec.result in (RE["APPLIED_VERIFIED"], RE["ALREADY_AT_PROFILE"])):
             self.planned = S.seal_planned(S.PlannedStopRecordV1())
             self.r1_event("BASELINE", "CLEARED", "PROFILE_VERIFIED", "the verified restore paid the owed planned stop")
+        # [CODE r1_tick, FW4-01] an F4 run in a terminal HOLD cleared a Grid bit and sent the machine to ONE fresh classifying read: the poll cache is not believed to MATCH the profile until two polls completed after it
+        hr = getattr(self.urm, "hold_reclass", 0)
+        if hr != self.seen_reclass:
+            self.seen_reclass = hr
+            self.match_wait = True
+            self.match_wait_seq = self.poll_seq + 2
+        if self.match_wait and self.urm.stage == U.UST_IDLE:
+            self.match_wait = False
+        # [CODE r1_tick, FW4-13] the protective step-down floored register 230 behind no lease; the flag ends when the poll cache (believed: no ECCO write since two polls) shows the register above the floor again
+        if self.unowned_floor and self.slot_table_ok() and self.reg230_cache_ok() and self.live.r230 > PROTECTIVE_FLOOR_A:
+            self.unowned_floor = False
+            self.r1_event("WATCH", "FLOOR_RELEASED", "RESTORED", "register 230 is above the protective floor again: the profile Save is possible")
         # readiness (FW-031) before any owner action looks at it
         self.ready_now = (self.r1_readiness_text() == "READY") and U.urm_latch(self.urm)
         # the planned stop's baseline re-tick [ASSUMED sequencing]
@@ -604,9 +739,14 @@ class R1Mixin:
         sd["tries"] += 1
         if not self.fault["write_fail"]:
             self.live.r230 = PROTECTIVE_FLOOR_A                         # decrease-only: written only after a read that showed a higher value
+            self.note_write()
             if self.lease is not None:
                 self.lease["forced_dec"] += 1
                 self.lease_adjust = f"230:{self.original_a}>{PROTECTIVE_FLOOR_A}"
+            # [CODE r1_io_result IP_SD_WRITE, FW4-13] the step-down WRITE succeeded while no Gentle or Free Power lease owns register 230: nothing will put it back, so the profile Save is refused until it is restored
+            if (self.feature_mask() & (K.kFeatureGentle | K.kFeatureFreePower)) == 0 and not self.unowned_floor:
+                self.unowned_floor = True
+                self.r1_event("WATCH", "FLOOR_UNOWNED", "STEPPED_DOWN", "register 230 was lowered with no lease that owns it; the profile Save is refused until it is restored (Stop grid charging, then Restore the saved profile)")
             sd["at_floor"] = True
             sd["done"] = True
 
@@ -645,13 +785,14 @@ class R1Mixin:
         cands = self.planned.owed_mask & self.profile_grid_mask() & self.tickable_mask & 0x3F
         for i in range(K.kSlotCount):
             if (cands >> i) & 1 and (self.live.source[i] & 1) == 0:
-                g = G.gate_decide(G.GateIn(kind=G.RK_RETICK_SOURCE, live_a=self.live.r230, target_a=self.live.r230, ct_fresh=self.ct_fresh, bus_quiet=True,
-                                           ownership_ok=True, import_latest_w=self.latest_w, import_mean30_w=self.mean30_w,
-                                           ceiling_latched_w=self.latched_ceiling_w(), f4_pending=F.f4_pending(self.urm.f4),
-                                           latch_set=U.urm_latch(self.urm), grid_active=True))
+                g = G.gate_decide(self.gate_in(kind=G.RK_RETICK_SOURCE, live_a=self.live.r230, target_a=self.live.r230, ct_fresh=self.ct_fresh, bus_quiet=True,
+                                               ownership_ok=True, import_latest_w=self.latest_w, import_mean30_w=self.mean30_w,
+                                               ceiling_latched_w=self.latched_ceiling_w(), f4_pending=F.f4_pending(self.urm.f4),
+                                               latch_set=U.urm_latch(self.urm), grid_active=True))
                 self.gate_decision, self.gate_reason = g.decision, g.reason
                 if g.decision in (G.GD_ALLOW, G.GD_SIZED):
                     self.live.source[i] |= 1
+                    self.note_write()
                     self.counters["gate_allowed"] += 1
                 else:
                     self.counters["gate_held"] += 1
@@ -763,7 +904,10 @@ class R1Mixin:
             fails.append("PROFILE_NOT_VALID")
         elif self.profile is not None and self.urm.rec.profile_generation != self.profile.generation:
             fails.append("PROFILE_GENERATION_CHANGED")
-        if not (self.urm.rec.result in (RE["ALREADY_AT_PROFILE"], RE["APPLIED_VERIFIED"]) or (self.profile_cls == U.PC_VALID and self.live_match_ok())):
+        # [CODE r1_readiness_text, FW4-01] the verdict of the record is NOT enough on its own: a later F4 in HOLD (a reboot, a breach caught by the post-raise watch, a second owner stop) can have cleared the Grid
+        # ticks a verified restore put back. Re-activation needs the live registers to MATCH the saved profile, and after such an F4 run the match is believed only from the second poll that completed after it.
+        live_matches = self.profile_cls == U.PC_VALID and self.live_match_ok() and not (self.match_wait and self.poll_seq < self.match_wait_seq)
+        if not live_matches:
             fails.append("RESULT_NOT_VERIFIED")
         if self.r1_obligation_for_urm():
             fails.append("OBLIGATION_OPEN")
@@ -860,14 +1004,18 @@ class R1Mixin:
     # ------------------------------------------------------------------------------------------------------------------------------------
     # start inputs
     # ------------------------------------------------------------------------------------------------------------------------------------
-    def fp_start_safe_a(self, requested_w: int, amps_max: int) -> int:
-        """[CODE r1_fp_start_safe_a, F-01 / WS-04, cfe3643] the Free Power START check sized to the OVERLAY: the charge it can add (the smaller of the charger's AC power at that current and the slot power)
-        plus the house import plus the 500 W margin must fit under min(latched ceiling, 11,000 W); 0 = refused, else the current the overlay may use."""
+    def fp_start_safe_a(self, requested_w: int, amps_max: int, allowance_w: int = 0) -> int:
+        """[CODE r1_fp_start_safe_a, F-01 / WS-04 at cfe3643; FW4-02 / FW4-05 / FW4-04 at round 4] the Free Power START check sized to the OVERLAY: the charge it can add plus the house import plus the fresh measured
+        battery discharge plus the 500 W margin (plus allowance_w, the extra room of a REDUCED grant) must fit under min(latched ceiling, 11,000 W); 0 = refused, else the current the overlay may use.
+        Round 4: (1) the START stops the battery's cover of the house load, so the battery discharge is counted on top of the CT estimate and a missing or stale battery reading refuses the START; (2) the charge
+        the overlay adds is the LARGER of the slot power and the charger's AC draw at the current it commands (whether the slot power caps the AC draw is an open measurement: it is not assumed)."""
         if not self.import_trusted or amps_max == 0 or requested_w == 0:
             return 0
+        if not self.batt_ok():
+            return 0
         amps = min(amps_max, 185)
-        add = min(requested_w, K.charger_ac_w(amps))
-        return amps if self.est_w() + add + K.kGateMarginW <= K.effective_ceiling_w(self.latched_ceiling_w()) else 0
+        add = max(requested_w, K.charger_ac_w(amps))
+        return amps if self.est_w() + self.batt_discharge_w() + add + K.kGateMarginW + allowance_w <= K.effective_ceiling_w(self.latched_ceiling_w()) else 0
 
     # ------------------------------------------------------------------------------------------------------------------------------------
     # FW2 (dev/v1-fw2 4b9952c, in dev/v1-rc 419a49e): lane H2 round 2 port of ecco_r1_runtime.h round 2
@@ -886,7 +1034,7 @@ class R1Mixin:
         w = (requested - 1) // FP_REDUCE_STEP_W * FP_REDUCE_STEP_W
         while w >= FP_REDUCE_FLOOR_W:
             a = fp_start_amps(float(w), volts)
-            if self.fp_start_safe_a(w, a) != 0:
+            if self.fp_start_safe_a(w, a, FP_REDUCE_ALLOWANCE_W) != 0:     # [CODE FW4-04] a reduced grant keeps 1,000 W more room above the margin
                 plan.update(watts=w, amps=a, reduced=True)
                 return plan
             w -= FP_REDUCE_STEP_W
@@ -896,13 +1044,13 @@ class R1Mixin:
         """[CODE r1_fp_start_check] the plan, then the ordinary START inhibits with the plan's current as the headroom argument (0 = refused). The granted power is kept (fp_granted_w; 0 after a
         refusal); a reduction is logged ONCE, when the START is accepted. Returns (refusal name or None, the plan)."""
         plan = self.fp_start_plan(watts, volts)
-        si = self.start_inputs_for_legacy()
+        si = self.start_inputs_for_legacy(need_batt=True)       # [CODE r1_fp_start_check, FW4-02] this START counts the battery discharge: a missing or stale reading refuses it (CT_UNTRUSTED)
         si.safe_start_a = plan["amps"]
         _tokens, reason = S.start_decide(si)
         self.fp_requested_w = plan["requested_w"]
         self.fp_granted_w = plan["watts"] if not reason else 0
         if not reason and plan["reduced"]:
-            self.r1_event("START", "FREE_POWER_REDUCED", "REDUCED", f"Free Power START reduced to {plan['watts']} W of the {plan['requested_w']} W asked for: the house import leaves no room for more")
+            self.r1_event("START", "FREE_POWER_REDUCED", "REDUCED", f"Free Power START reduced to {plan['watts']} W of the {plan['requested_w']} W asked for: the house import leaves no room for more; 1500 W of room is kept for a load rise")
         return (K.reason_name_r1(reason) if reason else None), plan
 
     def slot_table_ok(self) -> bool:
@@ -940,20 +1088,70 @@ class R1Mixin:
                 m |= 1 << i
         return m
 
+    # -- the slot model of round 4 [CODE r1_slot_view, r1_slot_model_mask, FW4-10] ----------------------------------------------------------------------------------
+    @staticmethod
+    def slot_view(start_min, t: int, margin_s: int) -> "tuple[int, bool]":
+        """[CODE r1_slot_view] ONE view of the six slots at the time of day t (seconds, 0..86399) of ONE clock: bit i = slot i runs, starts within margin_s or ENDED at most margin_s ago (a zero-length slot
+        covers nothing, starts nothing and ended nothing). Also returns whether at least one slot has a length (the table covers the day)."""
+        m, any_covers = 0, False
+        for i in range(K.kSlotCount):
+            s = start_min[i] * 60
+            e = start_min[(i + 1) % K.kSlotCount] * 60
+            if e == s:
+                continue
+            any_covers = True
+            length = ((e - s) % 86400 + 86400) % 86400
+            since_start = ((t - s) % 86400 + 86400) % 86400
+            if since_start < length:
+                m |= 1 << i
+                continue
+            until_start = ((s - t) % 86400 + 86400) % 86400
+            since_end = ((t - e) % 86400 + 86400) % 86400
+            if until_start <= margin_s or since_end <= margin_s:
+                m |= 1 << i
+        return m, any_covers
+
+    def slot_model_mask(self, table_ok: bool, minute_of_day: int, second: int, times, inv_ok: bool = False, inv_diff_s: int = 0) -> int:
+        """[CODE r1_slot_model_mask, FW4-10] the slots (bit i) that could be running now: the NTP view, and the inverter-clock view when that clock was read at most 90 s ago, both with the 300 s margin on BOTH
+        sides. FAIL CLOSED: 0x3F (every slot) when the table is not trusted, a time is not an HHMM, or no slot covers any time (six equal start times)."""
+        if not table_ok or minute_of_day >= 1440 or second > 59:
+            return 0x3F
+        start = [self.slot_start_min(t) for t in times]
+        if any(s < 0 for s in start):
+            return 0x3F
+        t = minute_of_day * 60 + second
+        m, any_covers = self.slot_view(start, t, SLOT_DUE_SOON_S)
+        if not any_covers:
+            return 0x3F
+        if inv_ok and -SYNC_DIFF_MAX_S <= inv_diff_s <= SYNC_DIFF_MAX_S:
+            m |= self.slot_view(start, (((t + inv_diff_s) % 86400) + 86400) % 86400, SLOT_DUE_SOON_S)[0]
+        return m
+
+    def slot_model_mask_now(self, times=None) -> int:
+        """the model above for this dongle's own facts: the live table of the poll cache, the NTP time of day and the inverter-clock view."""
+        minute, second = self.local_minute_second()
+        return self.slot_model_mask(self.slot_table_ok(), minute, second, self.live.times if times is None else times, self.inverter_clock_fresh(), self.inv_clock["diff_s"])
+
+    def live_mode_bits(self, i: int) -> int:
+        """[ASSUMED representation] the mode bits (2..4) of slot i's source word. The simulator keeps the displayed mode NAME apart from the source words (slot_mode), so the mode bits are derived from it; the
+        firmware compares the staged bits with `slot_source & 0x1C` of the poll cache."""
+        return MODE_BITS.get(self.slot_mode[i], 0)
+
     def grid_charge_live(self) -> bool:
-        """[CODE r1_grid_charge_live, round 2] a Grid charge slot runs now or starts within 5 minutes (register 232 bit 0, a source word with the Grid bit, the slot live). FAIL CLOSED."""
+        """[CODE r1_grid_charge_live, round 2 WS-02, round 4 FW4-10] a Grid charge slot could be running now (register 232 bit 0, a source word with the Grid bit, the slot live in the slot model: runs, starts within
+        5 minutes or ended at most 5 minutes ago, also from the inverter's own clock when it was read at most 90 s ago). FAIL CLOSED."""
         ok = self.slot_table_ok()
         if ok and (self.live.r232 & 1) == 0:
             return False
-        minute, second = self.local_minute_second()
-        live = self.live_slot_mask(ok, minute, second, self.live.times)
+        live = self.slot_model_mask_now()
         return any((live >> i) & 1 and (self.live.source[i] & 1) for i in range(K.kSlotCount))
 
-    def editor_plan(self, slot: int, start_hhmm: int, end_hhmm: int, power_w: int, soc: int, src_grid: bool, grid_enable: bool) -> dict:
-        """[CODE r1_editor_plan, round 2 WS-02] what an apply does to a Grid charge that runs now: nothing, a START (a Grid slot that did not run begins to), a target raise, a power raise."""
+    def editor_plan(self, slot: int, start_hhmm: int, end_hhmm: int, power_w: int, soc: int, src_grid: bool, grid_enable: bool, reg230_ok: bool = True) -> dict:
+        """[CODE r1_editor_plan, round 2 WS-02 / round 4 FW4-10] what an apply does to a Grid charge that could run now: nothing, a START (a Grid slot that did not run begins to), a target raise, a power raise.
+        Register 230 of the poll cache is believed only when reg230_ok (no ECCO write since two polls ago); otherwise the worst case 185 A."""
         L = self.live
         reg230 = L.r230
-        live_a = reg230 if (G.kStepA <= reg230 <= G.kMaxCurrentA) else G.kMaxCurrentA
+        live_a = reg230 if (reg230_ok and G.kStepA <= reg230 <= G.kMaxCurrentA) else G.kMaxCurrentA
         p = {"kind": "NONE", "live_a": live_a, "slot": 0, "power_old_w": 0, "power_new_w": 0}
         if slot >= K.kSlotCount:
             p["kind"] = "START"
@@ -964,10 +1162,8 @@ class R1Mixin:
         pow_a[slot] = power_w
         tgt_a[slot] = soc
         src_a[slot] = (src_a[slot] & 0xFFFE) | (1 if src_grid else 0)
-        ok = self.slot_table_ok()
-        minute, second = self.local_minute_second()
-        live_b = self.live_slot_mask(ok, minute, second, L.times)
-        live_n = self.live_slot_mask(ok, minute, second, time_a)
+        live_b = self.slot_model_mask_now(L.times)
+        live_n = self.slot_model_mask_now(time_a)
         run_b = run_a = 0
         for i in range(K.kSlotCount):
             if (L.source[i] & 1) and (live_b >> i) & 1 and (L.r232 & 1):
@@ -990,32 +1186,210 @@ class R1Mixin:
                 p.update(kind="POWER", slot=i, power_old_w=L.power[i], power_new_w=pow_a[i])
         return p
 
-    def editor_hold(self, slot: int, start_hhmm: int, end_hhmm: int, power_w: int, soc: int, src_grid: bool, grid_enable: bool) -> "tuple[bool, int, bool]":
-        """[CODE r1_editor_hold, round 2 WS-02] the guard of the TOU editor, evaluated last in the apply condition, once per press. Returns (held, reason code, raise_pending): held = REFUSED
-        (nothing may be written), raise_pending = an allowed raise whose 10 minute watch the apply starts (r1_editor_commit)."""
-        p = self.editor_plan(slot, start_hhmm, end_hhmm, power_w, soc, src_grid, grid_enable)
+    @staticmethod
+    def editor_plan_delta_w(p: dict) -> int:
+        """[CODE r1_editor_plan_delta_w] the AC power a plan adds to the grid import."""
+        if p["kind"] in ("START", "TARGET"):
+            return K.charger_ac_w(p["live_a"])
+        if p["kind"] == "POWER":
+            return G.delta_ac_w(G.RK_RAISE_POWER, p["live_a"], 0, p["power_old_w"], p["power_new_w"], True)
+        return 0
+
+    def editor_plan_chain(self, slot: int, start_hhmm: int, end_hhmm: int, power_w: int, soc: int, src_grid: bool, grid_enable: bool, reg230_ok: bool = True) -> "tuple[dict, bool]":
+        """[CODE r1_editor_plan_chain, FW4-03] the worst state of the apply's WRITE ORDER: register 232, then the times (slots 1..5: start and end in one write; slot 6: its start, register 255, then its end,
+        register 250), then the power, then the target, then the source word last; the apply stops at the first failed write, so every one of those states is a real state of the inverter. Returns the plan of
+        the worst state and whether it is a step BEFORE the last (on a tie the final state wins)."""
+        worst = self.editor_plan(slot, start_hhmm, end_hhmm, power_w, soc, src_grid, grid_enable, reg230_ok)
+        if slot >= K.kSlotCount:
+            return worst, False
+        L = self.live
+        worst_d = self.editor_plan_delta_w(worst)
+        cur = {"start": L.times[slot], "end": L.times[(slot + 1) % K.kSlotCount], "power": L.power[slot], "soc": L.target[slot], "src_grid": bool(L.source[slot] & 1), "grid_enable": bool(L.r232 & 1)}
+        state = {"worst": worst, "d": worst_d, "prefix": False}
+
+        def consider() -> None:
+            q = self.editor_plan(slot, cur["start"], cur["end"], cur["power"], cur["soc"], cur["src_grid"], cur["grid_enable"], reg230_ok)
+            d = self.editor_plan_delta_w(q)
+            if q["kind"] != "NONE" and (state["worst"]["kind"] == "NONE" or d > state["d"]):
+                state.update(worst=q, d=d, prefix=True)
+
+        cur["grid_enable"] = grid_enable      # 1: register 232
+        consider()
+        cur["start"] = start_hhmm             # 2: the times
+        if slot != K.kSlotCount - 1:
+            cur["end"] = end_hhmm
+        else:
+            consider()
+            cur["end"] = end_hhmm
+        cur["power"] = power_w                # 3: the power
+        cur["soc"] = soc                      # 4: the target
+        consider()                            # the state before the source word stands for the times, the power and the target steps
+        return state["worst"], state["prefix"]  # 5: the source word is the final state, already the first candidate
+
+    def editor_hold(self, slot: int, start_hhmm: int, end_hhmm: int, power_w: int, soc: int, src_grid: bool, grid_enable: bool, mode_bits: int = -1) -> "tuple[bool, int, bool]":
+        """[CODE r1_editor_hold, round 2 WS-02, round 4 FW4-03 / FW4-10 / FW4-11] the guard of the TOU editor, evaluated last in the apply condition, once per press. Returns (held, coded reason, raise_pending): held =
+        REFUSED (nothing may be written), raise_pending = an allowed raise whose 10 minute watch the apply starts BEFORE its first write (r1_editor_commit). Bit 7 of the coded reason says that a STEP of the write
+        order was refused, not the final state (editor_hold_text reads both). mode_bits is the staged mode word (0x04 General, 0x08 Backup, 0x10 Charge, 0 none); -1 = not stated."""
+        ed = self.editor
+        ed.update(raise_pending=False, held=False, prefix=False)
+        if mode_bits >= 0 and slot < K.kSlotCount:      # FW4-11: a mode change on a slot that could be running is refused until its effect on grid charging has been characterised
+            live_slots = self.slot_model_mask_now()
+            if (live_slots >> slot) & 1 and (mode_bits & 0x1C) != self.live_mode_bits(slot):
+                ed.update(held=True, reason=EDITOR_MODE_CHANGE)
+                self.r1_event("EDITOR", "MODE_CHANGE_ON_LIVE_SLOT", "HELD", "a TOU apply that changes the mode bits of a slot that could be running was refused; nothing written")
+                return True, EDITOR_MODE_CHANGE, False
+        p, prefix = self.editor_plan_chain(slot, start_hhmm, end_hhmm, power_w, soc, src_grid, grid_enable, self.reg230_cache_ok())
         if p["kind"] == "NONE":
             return False, 0, False
         kind = {"START": G.RK_RETICK_SOURCE, "TARGET": G.RK_RAISE_TARGET_GRID, "POWER": G.RK_RAISE_POWER}[p["kind"]]
-        g = G.gate_decide(G.GateIn(kind=kind, live_a=p["live_a"], target_a=p["live_a"], power_old_w=p["power_old_w"], power_new_w=p["power_new_w"], ct_fresh=self.ct_fresh,
-                                   bus_quiet=True, ownership_ok=True, import_latest_w=self.latest_w, import_mean30_w=self.mean30_w, ceiling_latched_w=self.latched_ceiling_w(),
-                                   f4_pending=F.f4_pending(self.urm.f4), latch_set=U.urm_latch(self.urm), grid_active=True))
+        g = G.gate_decide(self.gate_in(kind=kind, live_a=p["live_a"], target_a=p["live_a"], power_old_w=p["power_old_w"], power_new_w=p["power_new_w"], ct_fresh=self.ct_fresh,
+                                       bus_quiet=True, ownership_ok=True, import_latest_w=self.latest_w, import_mean30_w=self.mean30_w, ceiling_latched_w=self.latched_ceiling_w(),
+                                       f4_pending=F.f4_pending(self.urm.f4), latch_set=U.urm_latch(self.urm), grid_active=True))
         self.gate_decision, self.gate_reason = g.decision, g.reason
         if g.decision in (G.GD_ALLOW, G.GD_SIZED):
             self.counters["gate_allowed"] += 1
-            self.r1_event("EDITOR", "RAISE_ALLOWED", p["kind"], "a TOU apply raises grid charging on a running slot: the 10 minute watch follows")
+            ed["raise_pending"] = True
+            self.r1_event("EDITOR", "RAISE_ALLOWED", p["kind"], ("a step of a TOU apply raises grid charging on a running slot: the 10 minute watch follows" if prefix
+                                                                 else "a TOU apply raises grid charging on a running slot: the 10 minute watch follows"))
             return False, 0, True
         self.counters["gate_held"] += 1
-        reason = g.reason if g.reason else G.R_RAISE_NO_HEADROOM
-        self.r1_event("EDITOR", "RAISE_HELD", K.reason_name_r1(reason), "a TOU apply that would start or raise grid charging on a running slot was refused; nothing written")
+        reason = (g.reason if g.reason else G.R_RAISE_NO_HEADROOM) | (0x80 if prefix else 0)
+        ed.update(held=True, reason=reason, prefix=prefix)
+        self.r1_event("EDITOR", "RAISE_HELD", K.reason_name_r1(reason & 0x7F), ("a step of a TOU apply would start or raise grid charging on a running slot; the apply was refused; nothing written" if prefix
+                                                                               else "a TOU apply that would start or raise grid charging on a running slot was refused; nothing written"))
         return True, reason, False
 
     @staticmethod
-    def editor_hold_text(reason: int) -> str:
-        """[CODE r1_editor_hold_text, part F ED-01] plain ASCII, at most 119 characters (the Home Assistant TOU editor keeps the first 120): what was refused, why, that nothing was written, the way on.
-        The firmware's refused-STEP and mode-change texts (FW4) are not ported (the port basis is FW2)."""
+    def editor_hold_text(reason_coded: int) -> str:
+        """[CODE r1_editor_hold_text, ED-01 and FW4] plain ASCII, at most 119 characters (the Home Assistant TOU editor keeps the first 120): what was refused, why, that nothing was written and (except for a refused
+        STEP) the way on. reason_coded is the guard's reason with bit 7 = a step of the write order; kEditorModeChange (127) = a mode change on a live slot."""
+        prefix = bool(reason_coded & 0x80)
+        reason = reason_coded & 0x7F
+        if reason == EDITOR_MODE_CHANGE:
+            return "REJECTED - would change the mode of a running slot (effect on charging unknown); nothing written. Use the guarded start"
         why = {G.R_RAISE_CT_UNTRUSTED: "import/battery not fresh", G.R_RAISE_NO_HEADROOM: "no import headroom", G.R_F4_LATCHED: "recovery latch set"}.get(reason, "safe-release gate")
-        return ("REJECTED - raises grid charging on a running slot (" + why + "); nothing written. Use the guarded start")[:119]
+        head = "REJECTED - a step of this apply raises grid charging on a running slot (" if prefix else "REJECTED - raises grid charging on a running slot ("
+        return head + why + ("); nothing written" if prefix else "); nothing written. Use the guarded start")
+
+    # -- the MANUAL clock sync guard [CODE r1_sync_*, round 3 FW3, decision D4, owner direction 6] ----------------------------------------------------------------------
+    def note_inverter_clock(self, diff_s: int) -> None:
+        """[CODE r1_note_inverter_clock] every VALID read of the inverter clock (registers 22..24): diff_s = the inverter's time of day minus the NTP one, seconds."""
+        self.inv_clock.update(have=True, ms=self.up_ms(), diff_s=int(diff_s))
+
+    def note_inverter_clock_invalid(self) -> None:
+        """[CODE r1_note_inverter_clock_invalid] a read that was not valid (an invalid register image, no NTP) withdraws the reading."""
+        self.inv_clock["have"] = False
+
+    def inverter_clock_fresh(self) -> bool:
+        """[CODE r1_inverter_clock_fresh] the last read is valid, plausible (+-12 hours) and at most 90 s old (a read taken after the last tick is not old: up to 5 s ahead is fine)."""
+        c = self.inv_clock
+        if not c["have"] or c["ms"] == 0:
+            return False
+        if c["diff_s"] < -SYNC_DIFF_MAX_S or c["diff_s"] > SYNC_DIFF_MAX_S:
+            return False
+        age = ((self.up_ms() - c["ms"] + 2 ** 31) % 2 ** 32) - 2 ** 31         # the firmware's signed 32 bit age
+        return -SYNC_CLOCK_AHEAD_MS <= age <= READING_FRESH_MS
+
+    def grid_live_mask_at(self, sod: int) -> int:
+        """[CODE r1_grid_live_mask_at] bit i: slot i has a Grid source (bit 0) and is live (runs, or starts within 300 s) at the time of day sod (seconds)."""
+        live = self.live_slot_mask(True, sod // 60, sod % 60, self.live.times)
+        return sum(1 << i for i in range(K.kSlotCount) if (live >> i) & 1 and (self.live.source[i] & 1))
+
+    def sync_plan(self, clock_ok: bool, diff_s: int) -> "tuple[int, int]":
+        """[CODE r1_sync_plan] (reason, slots): a manual sync is REFUSED when a Grid charge slot is live after it (at the NTP time) and was not live before it (at the inverter's own time). FAIL CLOSED: an
+        untrusted slot table refuses; when a Grid slot would be live after the sync and the inverter clock was not read within 90 s the sync is refused too; register 232 bit 0 off, or no Grid slot live after
+        the sync, allows it whatever the inverter clock reads."""
+        times_ok = all(self.slot_start_min(t) >= 0 for t in self.live.times)
+        minute, second = self.local_minute_second()
+        if not self.slot_table_ok() or not times_ok or minute >= 1440 or second > 59:
+            return SH_TABLE_UNKNOWN, 0
+        if (self.live.r232 & 1) == 0:
+            return SH_NONE, 0
+        sod = minute * 60 + second
+        after = self.grid_live_mask_at(sod)
+        if after == 0:
+            return SH_NONE, 0
+        if not clock_ok or diff_s < -SYNC_DIFF_MAX_S or diff_s > SYNC_DIFF_MAX_S:
+            return SH_CLOCK_UNKNOWN, after
+        before = self.grid_live_mask_at((((sod + diff_s) % 86400) + 86400) % 86400)
+        fresh = after & ~before & 0x3F
+        return (SH_WOULD_RUN, fresh) if fresh else (SH_NONE, 0)
+
+    def manual_clock_sync_blocked(self) -> bool:
+        """[CODE r1_sync_blocked, N8 / R_SYNC_REFUSED_LEASE] a clock change moves every TOU slot window: refused during any lease, any open obligation (an owed planned stop or a recovery record too) and while
+        the recovery latch is set."""
+        return self.r1_obligation_any() or U.urm_latch(self.urm)
+
+    def manual_clock_sync_hold(self) -> bool:
+        """[CODE r1_sync_hold, FW3] True = the sync is REFUSED (rt.sync_* say why). Asked last of the button's admission, once per press. Every refusal is one event line (kind SYNC, result REFUSED)."""
+        sy = self.sync
+        sy.update(held=False, reason=SH_NONE, slots=0)
+        reason, slots = self.sync_plan(self.inverter_clock_fresh(), self.inv_clock["diff_s"])
+        if reason == SH_NONE:
+            return False
+        sy.update(held=True, reason=reason, slots=slots)
+        if reason == SH_WOULD_RUN:
+            d = f"a manual clock sync that would make Grid slot {S.slots_text(slots, 24)} run was refused (offset {self.inv_clock['diff_s']} s); nothing written"
+        else:
+            d = "a manual clock sync was refused: the state of the Grid slots after it cannot be shown; nothing written"
+        self.r1_event("SYNC", "GRID_SLOT_WOULD_RUN" if reason == SH_WOULD_RUN else "INVERTER_CLOCK_UNKNOWN" if reason == SH_CLOCK_UNKNOWN else "SLOT_TABLE_UNKNOWN", "REFUSED", d[:119])
+        return True
+
+    def manual_clock_sync_take_hold(self) -> bool:
+        """[CODE r1_sync_take_hold] true once after the guard refused (and clears the mark), so the owner text is the guard's and not the legacy one."""
+        h = self.sync["held"]
+        self.sync["held"] = False
+        return h
+
+    @staticmethod
+    def manual_clock_sync_hold_text(reason: int, slots: int) -> str:
+        """[CODE r1_sync_hold_text] plain ASCII, at most 200 characters: what was refused, why, that nothing was written, and the way on."""
+        t = "Manual sync REFUSED - "
+        if reason == SH_WOULD_RUN:
+            t += ("the new time would make grid charge slot " + S.slots_text(slots, 24) + " run that is not running now; nothing written. Let it start by its own time, or use the guarded Gentle or Free Power start")
+        elif reason == SH_CLOCK_UNKNOWN:
+            t += "the inverter clock was not read in the last 90 s, so ECCO cannot tell whether the new time would start grid charging; nothing written; try again in a minute"
+        else:
+            t += "the inverter's charge schedule was not read in the last 90 s, so ECCO cannot tell whether the new time would start grid charging; nothing written; try again in a minute"
+        return t[:200]
+
+    # -- the safety census [CODE the YAML script ecco_safety_census and ecco_restart_request, r1_census_*; FW4-07] ---------------------------------------------------------
+    def census(self) -> "tuple[str, bool]":
+        """(reason, busy): the first term that applies, '' = nothing owed or in flight. BUSY terms are never overridable (a transaction or an F4 run or an R1 bus operation is writing now); OWED terms can be overridden
+        by the owner's armed Restart but keep Safe To Flash OFF. Terms the simulator has no state for (a stuck lock, a register 244 transaction, a fallback profile operation, an operator decision, a durable
+        marker on its own, a not yet stored settings, inhibit or ring record) are never true here."""
+        m = self.urm
+        if self.dp["phase"] in ("STARTING", "ENDING", "RESTORING"):
+            return "a Dump to Grid transaction is in progress", True
+        if self.fp["phase"] in ("STARTING", "ENDING", "RESTORING"):
+            return "a Free Power transaction is in progress", True
+        if self.manual_write_in_progress:
+            return "an inverter write is in progress", True
+        if self.rtc_correction:
+            return "an RTC correction is in progress", True
+        if F.f4_pending(m.f4):                                  # [CODE r1_census_is_busy / r1_census_busy, FW4-07]
+            return "an F4 stop of grid charging is in progress", True
+        if self.inflight_r1_operation():
+            return "an R1 inverter or storage operation is in progress", True
+        if self.dp["snap"] is not None:
+            return ("a Dump to Grid lease is active" if (self.dump_active and self.dp["phase"] == "ACTIVE") else "a Dump to Grid restore is owed"), False
+        if self.fp["snap"] is not None:
+            return "a Free Power lease or restore is owed", False
+        if self.lease is not None:
+            return ("a Gentle Charge restore is owed" if self.lease_end_pending else "a Gentle Charge lease is active"), False
+        if U.urm_latch(m) or self.r1_record_open():             # [CODE r1_census_is_owed / r1_census_owed, FW4-07]
+            return "a recovery episode is open (the recovery latch is set)", False
+        if self.planned.state == S.PSS_OWED:
+            return "a planned stop still owes its baseline re-tick", False
+        if m.commit_owed:
+            return "an R1 record is not stored yet", False
+        if self.end_keep["pending"]:
+            return "an END AND KEEP GRID STOPPED request is waiting for its F4 run", False
+        return "", False
+
+    def inflight_r1_operation(self) -> bool:
+        """[ASSUMED] the simulator's R1 bus operations complete inside one tick, so none is ever in flight between two ticks."""
+        return False
 
     def native_charge_w(self, reg230_a: int, battery_output_w, pv_w) -> int:
         """[CODE r1_native_charge_w, round 2 HA-05] the native slot charge that already runs (inside the CT estimate, NOT new import): needs a Grid slot running now with a usable table, register 230
@@ -1054,13 +1428,44 @@ class R1Mixin:
         i = G.safe_current_a(self.est_w() - native, self.latched_ceiling_w(), 0, G.kMaxCurrentA)
         return i if i >= self.start_floor_a(staged_min_a) else 0
 
-    def start_inputs(self) -> "S.StartIn":
+    def start_inputs(self, need_batt: bool = False) -> "S.StartIn":
+        """[CODE r1_start_in] the START gate's inputs. FW4-06: the CT counts as trusted for a START only when it also passes FW-070 WITH the FROZEN rule (a CT that has held one value for 90 s is no measurement for ANY
+        start, with or without an open charge); the simulator keeps its own stricter term (the import data trusted: telemetry online) next to it. FW4-02: a START that starts grid charging counts the battery
+        discharge (need_batt): a missing or stale battery reading refuses it (CT_UNTRUSTED)."""
         est = self.est_w()
         safe = G.safe_current_a(est, self.latched_ceiling_w(), 0, 185) if self.import_trusted else 0
+        ct_trusted = bool(self.import_trusted and self.ct_fresh_raise)
+        if need_batt and not self.batt_ok():
+            ct_trusted = False
         return S.StartIn(latch=U.urm_latch(self.urm), other_lease=self.other_lease or self.fp_active or self.dump_active, skip_active=self.inhibit_active("SKIP_TONIGHT"),
                          hold_active=self.inhibit_active("HOLD_BATTERY"), cut_active=self.inhibit_active("PREPARE_POWER_CUT"),
                          profile_valid=self.profile_valid(), live_match=self.live_match_ok(), supervision=self.sup_state(),
-                         supervision_stable=self.sup_stable(), ct_trusted=self.import_trusted, safe_start_a=safe)
+                         supervision_stable=self.sup_stable(), ct_trusted=ct_trusted, safe_start_a=safe)
+
+    # ------------------------------------------------------------------------------------------------------------------------------------
+    # the 1 s tick helpers of round 3 and 4
+    # ------------------------------------------------------------------------------------------------------------------------------------
+    def config_poll_tick(self) -> None:
+        """[CODE r1_tick, FW4-10; cfg_block_b_seq] one completed configuration poll per minute while the configuration is online ([ASSUMED] the cadence follows the firmware's 60 s poll interval); the poll counter
+        of the last tick is remembered, and two polls after an ECCO write the register 230 of the poll cache is believed again."""
+        now = self.clock()
+        if self.config_online and now - self.poll_t >= CONFIG_POLL_S:
+            self.poll_t = now
+            self.poll_seq += 1
+        self.poll_seq_seen = self.poll_seq
+        if self.cache_dirty and self.poll_seq >= self.dirty_poll_seq + 2:
+            self.cache_dirty = False
+
+    def poll_now(self) -> None:
+        """[CODE poll_inverter_configuration called by the post-write refresh of every apply] one more completed poll."""
+        self.poll_seq += 1
+        self.poll_t = self.clock()
+
+    def legacy_writers_report(self) -> None:
+        """[CODE the interval at r1_note_write: every ECCO writer is reported for as long as its ownership flag is set] a manual write, a clock correction, a Free Power or a Dump transaction in progress."""
+        if (self.manual_write_in_progress or self.rtc_correction or self.fp["phase"] in ("STARTING", "ENDING", "RESTORING")
+                or self.dp["phase"] in ("STARTING", "ENDING", "RESTORING")):
+            self.note_write()
 
     # ------------------------------------------------------------------------------------------------------------------------------------
     # publication [CODE r1_publish]
@@ -1134,6 +1539,10 @@ class R1Mixin:
         P_("ecco_gate_last_reason", K.reason_name_r1(self.gate_reason) if self.gate_reason else "NONE")
         P_("ecco_post_raise_watch", "on" if G.watch_active(self.watch, now) else "off")
         P_("ecco_protection_response", K.PROTECTION_RESPONSE[self.prot_out.response])
+        # the safety census behind Safe To Flash and the gated Restart [CODE ecco_safety_census, ecco_safe_to_flash, ecco_flash_readiness, FW4-07]
+        unsafe, _busy = self.census()
+        P_("ecco_safe_to_flash", "on" if not unsafe else "off")
+        P_("ecco_flash_readiness", "SAFE - no lease, restore, recovery decision or transaction; every durable marker CLEAR" if not unsafe else "NOT SAFE - " + unsafe)
         # requests, inhibits, planned stop
         P_("ecco_request_ack", self.ack_text or "NONE")
         tokens, _reason = S.start_decide(self.start_inputs())

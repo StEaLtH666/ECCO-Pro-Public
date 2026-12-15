@@ -118,6 +118,8 @@ class Dongle(R1Mixin, LegacyMixin, GentleMixin):
         self.other_lease = False
         self.house_w = 450
         self.pv_w = 0
+        self.batt_cover_w = 0               # [ASSUMED physics, FW4-02] the house load the battery covers while no grid charge runs (the evening case: the CT reads about 0 while the battery supplies the house)
+        self.batt_mode = "normal"           # the battery output power reading the runtime counts at a START: normal | stale (older than 20 s) | unknown (no reading) [ASSUMED mechanism]
         self.native_a = 0                   # the running native Grid charge (register 230 while a Grid slot contains now), 0 when none
         self.grid_w = 450                   # signed: import positive, export negative
         self.mean30_w = 450
@@ -238,7 +240,20 @@ class Dongle(R1Mixin, LegacyMixin, GentleMixin):
 
     def _apply_flag(self, k: str, v) -> None:
         if k == "house_w":
-            self.house_w = self.mean30_w = self.latest_w = self.grid_w = v
+            self.house_w = v
+            self.mean30_w = self.latest_w = self.grid_w = max(0, v - self.batt_cover_w)         # [ASSUMED physics, FW4-02] the CT reads the house load less what the battery covers
+        elif k == "battery_cover_w":                 # the house load the battery covers while no grid charge runs: the CT then reads (house - cover) and a START that stops the cover counts it (FW4-02)
+            self.batt_cover_w = max(0, int(v))
+            self.mean30_w = self.latest_w = self.grid_w = max(0, self.house_w - self.batt_cover_w)
+        elif k == "battery_state":                   # normal | stale | unknown: the battery output power reading (FW4-02: missing or older than 20 s holds every START that counts it)
+            if v not in ("normal", "stale", "unknown"):
+                raise KeyError(f"unknown battery_state {v}")
+            self.batt_mode = v
+        elif k == "inverter_clock_frozen":           # no read of the inverter clock arrives (the last read ages past 90 s: the manual clock sync guard then cannot tell, FW3)
+            self.inverter_frozen = bool(v)
+        elif k == "durable_lost":                    # a boot that could not read the recovery store: the DURABLE_LOST latch (contract 4.5, F-14)
+            if v:
+                U.urm_boot(self.urm, P.LOAD_READ_ERROR, P.recovery_v2_clear_record(0, 0), self.r1_obligation_for_urm(), self.r1_env())
         elif k == "pv_w":
             self.pv_w = v
         elif k == "soc":
@@ -378,13 +393,14 @@ class Dongle(R1Mixin, LegacyMixin, GentleMixin):
         asked again every tick (the watchdog)."""
         if self.lease is None or not self.lease_end_pending:
             return
-        g = G.gate_decide(G.GateIn(kind=G.RK_RAISE_230, live_a=self.live.r230, target_a=self.original_a, ct_fresh=self.ct_fresh, bus_quiet=self.bus_free,
-                                   ownership_ok=True, import_latest_w=self.latest_w, import_mean30_w=self.mean30_w, ceiling_latched_w=self.lease["ceiling_w"],
-                                   f4_pending=F.f4_pending(self.urm.f4), latch_set=U.urm_latch(self.urm), grid_active=True))
+        g = G.gate_decide(self.gate_in(kind=G.RK_RAISE_230, live_a=self.live.r230, target_a=self.original_a, ct_fresh=self.ct_fresh, bus_quiet=self.bus_free,
+                                       ownership_ok=True, import_latest_w=self.latest_w, import_mean30_w=self.mean30_w, ceiling_latched_w=self.lease["ceiling_w"],
+                                       f4_pending=F.f4_pending(self.urm.f4), latch_set=U.urm_latch(self.urm), grid_active=True))
         self.gate_decision, self.gate_reason = g.decision, g.reason
         if g.decision in (G.GD_ALLOW, G.GD_SIZED):
             self.counters["gate_allowed"] += 1
             self.live.r230 = g.allowed_a
+            self.note_write()
             if g.allowed_a >= self.original_a:
                 self.lease = None
                 self.lease_end_pending = False
@@ -415,6 +431,7 @@ class Dongle(R1Mixin, LegacyMixin, GentleMixin):
             if safe < self.live.r230 and safe > 0:
                 self.lease_adjust = f"230:{self.live.r230}>{safe}"
                 self.live.r230 = safe
+                self.note_write()                                                  # [CODE the Gentle writer reports r1_note_write]
                 self.lease["forced_dec"] += 1
         if self.lease_end_pending and (now_ms - getattr(self, "end_retry_ms", -10**9)) >= 15_000:     # the watchdog asks again every 15 s
             self.end_retry_ms = now_ms
@@ -443,7 +460,7 @@ class Dongle(R1Mixin, LegacyMixin, GentleMixin):
         self.dump_w = 0
         if self.dump_active and not stopped and self.grid_connected:
             self.dump_w = min(self.dp["ceiling_w"], self.dp["export_w"] + max(0, self.house_w - self.pv_w))
-        net = self.house_w + self.charge_w - self.pv_w - self.dump_w
+        net = self.house_w + self.charge_w - self.pv_w - self.dump_w - self.battery_cover_w()      # [ASSUMED physics] the battery's cover of the house load stops when a charge starts
         self.grid_w = net if self.grid_connected else 0
         self.latest_w = max(0, self.grid_w)
         self.mean30_w = int(self.mean30_w + (self.latest_w - self.mean30_w) * min(1.0, dt / 30.0))
@@ -456,9 +473,11 @@ class Dongle(R1Mixin, LegacyMixin, GentleMixin):
         self.r1_publish()
         self.legacy_publish()
         self.stage_publish()
-        cw, dw = self.charge_w, self.dump_w
         P_("ecco_battery_soc", round(self.soc, 1))
-        P_("ecco_battery_output_power", dw - cw + (max(0, self.house_w - self.pv_w) if not self.grid_connected else 0))   # positive = discharge (INTERFACES s3)
+        if self.batt_mode == "normal":
+            P_("ecco_battery_output_power", self.battery_output_w())                       # positive = discharge (INTERFACES s3)
+        elif self.batt_mode == "unknown":
+            P_("ecco_battery_output_power", None)                                         # no reading (FW4-02: a start that counts the discharge is held)
         P_("ecco_load_power", self.house_w)
         P_("ecco_pv_power", self.pv_w)
         P_("ecco_grid_power_ct_clamp", self.grid_w)
@@ -551,11 +570,17 @@ class Dongle(R1Mixin, LegacyMixin, GentleMixin):
             res["effect"] = self.profile_review()
             label = "CODE-DERIVED"
         elif key == "sync_inverter_clock":
-            self.clock_diff_s = 0
-            self.verified_corrections += 1
-            self.set("last_correction", self.clock_text())
-            self.set("last_correction_result", "Verified - inverter clock matches NTP")
-            res["effect"] = "inverter clock corrected"
+            res["effect"] = self.manual_clock_sync()
+            label = "CODE-DERIVED"
+        elif key == "restart":
+            res["effect"] = self.restart_press()
+            label = "CODE-DERIVED"
+        elif key == "read_inverter_clock":      # [CODE the Read Inverter Clock button, FW3] one read of registers 22..24 NOW: the inverter time is published and the runtime is told the offset (the 60 s interval presses the same button)
+            self._clk["inv"] = None
+            self.clocks_tick()
+            self.flush()
+            res["effect"] = "inverter clock read"
+            label = "CODE-DERIVED"
         else:
             self.set(f"_pressed_{key}", self.clock())   # [ASSUMED] every other button is recorded and has no effect
             res["effect"] = "recorded only (ASSUMED: no behaviour modelled)"
@@ -563,6 +588,44 @@ class Dongle(R1Mixin, LegacyMixin, GentleMixin):
         self._publish()
         self.flush()
         return res
+
+    def manual_clock_sync(self) -> str:
+        """[CODE the Sync Inverter Clock button, round 3 FW3 / decision D4 / owner direction 6] the admission, in the firmware's order: no correction or manual write in progress, NTP synced, not blocked by a lease, an open
+        obligation or the recovery latch (N8), and, asked LAST and once per press, the guard: a sync that would make a Grid charge slot run that is not running now is REFUSED (r1_sync_hold). A refusal writes nothing, takes
+        no lock, counts no failure and publishes its own text in Last Correction Result. The accepted path is the simulator's one-step correction ([ASSUMED] no write, verify or retry sequencing; no queued retry of a manual
+        correction is modelled, so the guard the 1 s tick asks before a retry has nothing to guard). The AUTOMATIC corrector is not changed and never asks the guard: it is not a route of this button."""
+        if (not self.rtc_correction and not self.manual_write_in_progress and self.ntp_synced and not self.manual_clock_sync_blocked() and not self.manual_clock_sync_hold()):
+            self.clock_diff_s = 0
+            self.verified_corrections += 1
+            self.set("last_correction", self.clock_text())
+            self.set("last_correction_result", "Verified - inverter clock matches NTP")
+            return "inverter clock corrected"
+        if self.manual_clock_sync_blocked():
+            self.set("last_correction_result", "Manual sync REFUSED - a lease, an open obligation or the recovery latch is active (a clock change moves every slot window); try again when ECCO is idle")
+            return "refused (lease, obligation or latch)"
+        if self.manual_clock_sync_take_hold():
+            self.set("last_correction_result", self.manual_clock_sync_hold_text(self.sync["reason"], self.sync["slots"]))
+            return "refused (the new time would make a Grid slot run, or it cannot be shown)"
+        return "not started (a correction is in progress, or NTP is not ready)"
+
+    def restart_press(self) -> str:
+        """[CODE ecco_restart_request, FW4-07] the gated Restart: the census first; nothing owed restarts, an OWED term restarts only with the armed Restart Override Arm (pressed within 60 s of arming), a BUSY term
+        is never overridable; the arm is spent by the press. The status texts are the firmware's. [ASSUMED] the simulated dongle does not reboot: only the status text and the arm change."""
+        reason, busy = self.census()
+        armed = self.get("restart_override_arm") == "on" and (self.clock() - self.arm_t.get("restart_override_arm", -1e9)) <= 60
+        if self.get("restart_override_arm") == "on":
+            self.set("restart_override_arm", "off")
+        if not reason:
+            self.set("restart_status", "RESTARTING - nothing owed or in progress")
+            return "restarting (not simulated)"
+        if armed and not busy:
+            self.set("restart_status", "RESTARTING (override) - " + reason + "; the boot path re-opens it from the durable markers")
+            return "restarting by override (not simulated)"
+        if busy:
+            self.set("restart_status", "REFUSED - " + reason + " (never overridable); try again when it has finished")
+        else:
+            self.set("restart_status", "REFUSED - " + reason + "; wait for it to finish, or turn on Restart Override Arm and press Restart within 60 s")
+        return "refused"
 
     def set_number(self, key: str, value: float) -> None:
         self.set(key, value)             # a number stores its value; range checks are the Home Assistant number entity's
@@ -733,9 +796,15 @@ BEHAVIOURS = [
     ("Dead-man", "CODE-DERIVED", "safe_release_model.dead_man_due / deadman_remaining_s: armed while any obligation or record is open; due after 300 s without a valid heartbeat triggers F4 SUPERVISION_LOST"),
     ("CT trust, import trusted, protection response, step-down to 120 A, post-raise watch", "CODE-DERIVED", "safe_release_model ct_*, protection_tick, watch_*; the CT samples are the simulated grid power with a small ripple (ASSUMED source). The watch follows ecco_r1_runtime.h at cfe3643 (WS-03 / F-10): it acts also under the recovery latch; register 230 is stepped down only behind a lease that owns it; under an ACTIVE Gentle lease the lease's own governor writes the decrease and F4 comes when the breach lasts 90 s; under a Free Power lease F4 comes at the breach"),
     ("TOU editor, register 244 and profile Save refused under the R1 latch, a pending F4, an owed planned stop or an open recovery record", "CODE-DERIVED", "r1_editor_blocked / r1_save_blocked (cfe3643, WS-01, F-08, RN-03). Since round 2 (FW2, 419a49e) the apply refusal chain has a branch of its own for it (the owner is told why: HA-ISO-12 CLOSED); register 244 apply is not modelled"),
-    ("Free Power START sized to the overlay (house import + min(requested W, charger AC power at the START current) + 500 W under min(latched ceiling, 11 kW))", "CODE-DERIVED", "r1_fp_start_safe_a, r1_fp_start_w, r1_fp_start_amps (cfe3643, F-01 / WS-04); Gentle and Dump keep the generic headroom test"),
-    ("Free Power START REDUCED to the import headroom: the largest whole 100 W below the request that fits, never above it, floor 1,000 W (below it R_START_NO_HEADROOM); the status says REDUCED to <W> (requested <W>); one event line", "CODE-DERIVED", "r1_fp_start_plan, r1_fp_start_check, kFpReduceFloorW / kFpReduceStepW (round 2 / FW2, owner direction 5; golden vectors of FIXES_fw2.md reproduced by tests/test_dongle_fw2.py). The intermediate status SNAPSHOT DURABLY COMMITTED - REDUCED is not modelled"),
-    ("TOU editor guard: an apply that would start or raise grid charging on a slot that runs now or starts within 300 s passes the safe-release gate (RK_RETICK_SOURCE / RK_RAISE_TARGET_GRID / RK_RAISE_POWER) on trusted import data, an allowed raise starts the 10 minute watch, a refusal writes nothing and the owner text says why; an untrusted clock counts every slot as running", "CODE-DERIVED", "r1_editor_plan, r1_editor_hold, r1_editor_hold_text, r1_live_slot_mask (round 2 / FW2, WS-02, owner direction 6; tests/test_dongle_fw2.py). Editing a slot that does not run is free; register 244 apply is not modelled"),
+    ("Free Power START sized to the overlay (house import + the fresh measured battery discharge + the LARGER of the requested W and the charger AC power at the START current + 500 W under min(latched ceiling, 11 kW)); a missing or stale battery reading refuses it", "CODE-DERIVED", "r1_fp_start_safe_a, r1_fp_start_w, r1_fp_start_amps (cfe3643, F-01 / WS-04; round 4 FW4-02 and FW4-05: tests/test_dongle_fw4.py); Gentle and Dump keep the generic headroom test"),
+    ("Free Power START REDUCED to the import headroom: the largest whole 100 W below the request that fits WITH 1,000 W of extra room (kFpReduceAllowanceW), never above it, floor 1,000 W (below it R_START_NO_HEADROOM); the status says REDUCED to <W> (requested <W>); one event line that ends '1500 W of room is kept for a load rise'", "CODE-DERIVED", "r1_fp_start_plan, r1_fp_start_check, kFpReduceFloorW / kFpReduceStepW / kFpReduceAllowanceW (round 2 / FW2, owner direction 5; round 4 / FW4-04: the golden vectors of FIXES_fw4.md are reproduced by tests/test_dongle_fw4.py, the FW2 ones changed deliberately). The intermediate status SNAPSHOT DURABLY COMMITTED - REDUCED is not modelled"),
+    ("TOU editor guard: an apply that would start or raise grid charging on a slot that could be running (runs, starts within 300 s or ended at most 300 s ago, from the NTP time and, when the inverter clock was read at most 90 s ago, from the inverter's own time of day) passes the safe-release gate (RK_RETICK_SOURCE / RK_RAISE_TARGET_GRID / RK_RAISE_POWER) on trusted import data INCLUDING the battery discharge, in EVERY state of the apply's write order (register 232, the times, the power, the target, the source word last); an allowed raise starts the 10 minute watch before the first write, a refusal writes nothing and the owner text (at most 119 characters) says why and whether a STEP of the apply was refused; a mode change on a slot that could be running is refused; register 230 of the poll cache counts only two polls after an ECCO write (else 185 A); an untrusted clock, or a table in which no slot covers any time, counts every slot as running", "CODE-DERIVED", "r1_editor_plan, r1_editor_plan_chain, r1_editor_hold, r1_editor_hold_text, r1_live_slot_mask, r1_slot_view, r1_slot_model_mask, r1_reg230_cache_ok (round 2 / FW2, WS-02, owner direction 6; round 4 / FW4-03, FW4-10, FW4-11, ED-01; tests/test_dongle_fw2.py and tests/test_dongle_fw4.py). The write order is judged, not executed: the simulator applies the slot in one step and models no failed write of the apply (FW4-03's partial-apply result is not ported). Editing a slot that does not run is free; register 244 apply is not modelled. The mode bits are derived from the displayed mode name (ASSUMED representation)"),
+    ("MANUAL Sync Inverter Clock guard: refused (Last Correction Result 'Manual sync REFUSED - ...', one event line SYNC / REFUSED, nothing written) when the new time would make a Grid charge slot run that is not running now; refused when the inverter clock or the slot table was not read in the last 90 s and a Grid slot would be live after the sync; refused during a lease, an open obligation or the recovery latch (N8). The AUTOMATIC corrector is not changed", "CODE-DERIVED", "r1_sync_plan, r1_sync_hold, r1_sync_take_hold, r1_sync_hold_text, r1_sync_blocked, r1_note_inverter_clock, r1_inverter_clock_fresh (round 3 / FW3, decision D4, owner direction 6; tests/test_dongle_fw4.py). The accepted correction is the simulator's one-step stand-in (ASSUMED); no queued retry of a manual correction is modelled"),
+    ("Battery discharge counted by every step that starts or resumes grid charging (the editor's START and target raise, the baseline and URM restore re-tick, the Free Power START): the fresh measured battery output power above zero (at most 20 s old) is added to the 30 s mean and to the latest sample; a missing, NaN or older reading holds the step (R_RAISE_CT_UNTRUSTED, a START R_START_CT_UNTRUSTED); a CT that has held one value for 90 s is no measurement for ANY raise admission", "CODE-DERIVED", "r1_gate_core, r1_env, r1_start_in, r1_fp_start_check, safe_release_model.raise_counts_discharge, urm_model.urm_gate_eval (round 4 / FW4-02, FW4-06). The battery that covers the house load (batt_cover_w, the evening case) is ASSUMED physics: it stops when a charge starts"),
+    ("Readiness reads RESULT_NOT_VERIFIED unless the live registers MATCH the saved profile (whatever the record's verdict says); after an F4 run in a held episode that cleared a Grid bit the match is believed only from the second completed configuration poll after it (the machine classifies the result again from one fresh read, so RESTORE_PROFILE is accepted again); FIRMWARE_IDENTITY is no readiness token", "CODE-DERIVED", "r1_readiness_text, r1_tick match_wait, urm_model (hold_reclass, resuming) (round 4 / FW4-01, FW4-12, FW4-16). One configuration poll per minute is ASSUMED from the firmware's 60 s interval"),
+    ("Post-raise watch: an active watch counts as an obligation for the CT FROZEN rule and the protection response; a watch whose data went untrusted is held open until the data is back and then watches a full 10 minutes; a step-down of register 230 with no lease that owns it sets the unowned floor (event WATCH / FLOOR_UNOWNED) and the profile Save is refused until the register is above the floor again (WATCH / FLOOR_RELEASED)", "CODE-DERIVED", "r1_tick (watch_open, watch_blind, unowned_floor), r1_io_result IP_SD_WRITE, r1_save_blocked (round 4 / FW4-06, FW4-13)"),
+    ("DURABLE_LOST alone no longer refuses Review and Save (the Save that clears it); the editor stays refused; a lease, an owed stop or an F4 run keep the Save refused", "CODE-DERIVED", "r1_durable_lost_only, r1_save_blocked (round 4 / FW4-08)"),
+    ("Safety census: Safe To Flash and Flash Readiness read the legacy terms and the R1 terms (an F4 run or an R1 operation: BUSY, never overridable; the recovery latch or an open record, an owed planned stop, a record not stored yet, an END AND KEEP waiting for its F4 run: OWED); the gated Restart refuses, overrides (OWED only, armed within 60 s) or restarts with the firmware's status texts", "CODE-DERIVED", "the YAML scripts ecco_safety_census and ecco_restart_request, r1_census_is_busy / r1_census_busy / r1_census_is_owed / r1_census_owed (round 4 / FW4-07). The simulated dongle does not reboot (ASSUMED); the terms it has no state for (a stuck lock, a register 244 transaction, a fallback profile operation, operator decisions, durable markers on their own) are never true"),
     ("Gentle START counts the native slot charge that already runs (a Grid slot running, the battery charging above 300 W, PV below 100 W, register 230 5..185 A) and needs the largest fitting current to reach the lease's own minimum current; the plan hand-over is refused while the recovery latch is set (R_F4_LATCHED in the ack, R_NOT_ACTIVE in the note)", "CODE-DERIVED", "r1_native_charge_w, r1_start_floor_a, r1_gentle_start_safe_a, the gentle_charge_set_plan latch branch (round 2 / FW2, HA-05 and WS-10; tests/test_dongle_fw2.py)"),
     ("Grid lost: no restore read, no restore raise (islanded CT reads about 0); F4 re-fired when a fresh read of an emergency episode shows a Grid bit after F4 verified; a verified restore pays an owed planned stop; a re-save after a lost store clears DURABLE_LOST", "CODE-DERIVED", "urm_model (grid_lost, f4_asked, refires: followed from the source's registry/) and r1_tick F-11 / F-14 at cfe3643"),
     ("Start gate tokens and reasons", "CODE-DERIVED", "r1_small_model.start_decide and start_tokens_text over the simulated state"),

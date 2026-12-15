@@ -3,8 +3,10 @@
 Golden vectors are the ones the firmware lane recorded in FIXES_fw2.md (host harness s_fw2_fp_reduce, s_fw2_gentle_start, s_fw2_editor_guard); the simulator is a PORT of
 firmware/include/ecco_r1_runtime.h, so every check here compares the port with a number or a text the firmware lane measured on the real C++:
 
-  * the Free Power START reduces the power to the import headroom (owner direction 5): as asked up to a house import of 2,500 W at 8,000 W, 7,900 W (154 A) at 2,501 W, 1,500 W (29 A) at
-    9,000 W, 1,000 W (20 A, the floor, inclusive) at 9,500 W, refused at 9,501 W
+  * the Free Power START reduces the power to the import headroom (owner direction 5): FW2 numbers (as asked up to a house import of 2,500 W at 8,000 W, 7,900 W (154 A) at 2,501 W, 1,500 W (29 A)
+    at 9,000 W, 1,000 W (20 A, the floor, inclusive) at 9,500 W, refused at 9,501 W) CHANGED DELIBERATELY in round 4 (FW4-04 / FW4-05, ported by lane SIMPORT, 15 Dec 2026): the overlay adds the LARGER of the slot
+    power and the AC draw of the current, a reduced grant keeps 1,000 W more room; the vectors below are the ones of FIXES_fw4.md / CONTRACT_TEXT_PATCH_fw4.md section 2 (battery 51.2 V, 8000 W asked): as asked up to
+    2,154 W (156 A), 7,000 W (137 A) at 2,155 W, 4,300 W (84 A) at 5,000 W, 1,400 W (27 A) at 8,000 W, 1,000 W (20 A, the floor, inclusive) at 8,430 W, refused at 8,431 W
   * the TOU editor is guarded like a guarded start (WS-02, owner direction 6): a Grid tick or a target raise on a running slot needs the house import at most 1,515 W at 185 A
   * the Gentle START counts the native charge that already runs (HA-05): house 1.2 kW + the native 185 A charge accepted (165 A), house 3.5 kW accepted at the minimum 120 A, nothing
     charging 4,080 W accepted and 4,081 W refused
@@ -77,7 +79,8 @@ def est(d, w):
 
 # -- the Free Power START REDUCES the power to the headroom (owner direction 5) ---------------------------------------------------------------------
 d, c = mk()
-vec = [(2500, 8000, 156, False), (2501, 7900, 154, True), (9000, 1500, 29, True), (9500, 1000, 20, True), (9501, 0, 0, False)]
+# changed deliberately (FW4-04 / FW4-05): the FW2 vectors were (2500, 8000, 156, False), (2501, 7900, 154, True), (9000, 1500, 29, True), (9500, 1000, 20, True), (9501, 0, 0, False)
+vec = [(2154, 8000, 156, False), (2155, 7000, 137, True), (5000, 4300, 84, True), (8000, 1400, 27, True), (8430, 1000, 20, True), (8431, 0, 0, False)]
 for e, w, a, red in vec:
     est(d, e)
     p = d.fp_start_plan(8000.0, 51.2)
@@ -88,18 +91,19 @@ check(d.fp_start_plan(float("nan"), 51.2)["watts"] == 0 and d.fp_start_plan(-5, 
 est(d, 9000)
 check(d.fp_start_plan(900.0, 51.2)["watts"] == 0 or d.fp_start_plan(900.0, 51.2)["watts"] == 900,
       "FP plan: a request below the 1,000 W floor is never raised (granted at most as asked)")
-for e in (0, 2500, 5000, 6000, 9000, 9500, 9501, 12000):                                    # the property sweep of the firmware lane, coarse
+for e in (0, 2500, 5000, 6000, 8430, 8431, 9000, 9500, 9501, 12000):                       # the property sweep of the firmware lane, coarse
     est(d, e)
     for req in (1000, 1500, 3000, 8000):
         p = d.fp_start_plan(float(req), 51.2)
+        extra = 1000 if p["reduced"] else 0                                                   # FW4-04: a reduced grant keeps 1,000 W more room above the margin
         if p["watts"]:
             ok = (p["watts"] <= req and p["watts"] >= 1000 and (p["watts"] % 100 == 0 or p["watts"] == req)
-                  and e + min(p["watts"], K.charger_ac_w(p["amps"])) + K.kGateMarginW <= K.effective_ceiling_w(0))
+                  and e + max(p["watts"], K.charger_ac_w(p["amps"])) + K.kGateMarginW + extra <= K.effective_ceiling_w(0))                  # FW4-05: the LARGER of the slot power and the AC draw
         else:
-            ok = req < 1000 or e + min(1000, K.charger_ac_w(r1m.fp_start_amps(1000.0, 51.2))) + K.kGateMarginW > K.effective_ceiling_w(0) or req == 0
+            ok = req < 1000 or e + max(1000, K.charger_ac_w(r1m.fp_start_amps(1000.0, 51.2))) + K.kGateMarginW + 1000 > K.effective_ceiling_w(0) or req == 0
         if not ok:
             check(False, "FP plan property: house %d W, request %d W -> %r" % (e, req, p))
-check(True, "FP plan property sweep done (never above the request, never below 1,000 W, est + overlay + 500 W never above 11,000 W)")
+check(True, "FP plan property sweep done (never above the request, never below 1,000 W, est + overlay + 500 W (+ 1,000 W when reduced) never above 11,000 W)")
 
 # through the START press and the status text
 dd, cc = mk()
@@ -235,6 +239,8 @@ check(txt.startswith("VERIFIED OK"), "ticking Grid on slot 2 while it does not r
 # the 300 s margin: slot 2 starts at 05:30; at 05:25:30 it starts within 5 minutes -> guarded; at 05:24:30 it is free
 for sec_before, guarded in ((270, True), (300, True), (301, False), (330, False)):          # the margin is inclusive: 300 s live, 301 s free (FIXES_fw2.md)
     d, c = mk(T_0300 + 9000 - sec_before - 130)                  # the 130 s of the start-up run end at 05:30:00 minus sec_before
+    d.clock_diff_s = 0                                           # round 4 (FW4-10): the slot model is also looked at from the inverter's own clock when it was read at most 90 s ago; the default scenario's inverter
+    d.publish_clocks_now()                                       # runs 3 s ahead, which would make 301 s read 298 s there. This section pins the NTP-only margin: the inverter agrees (the union is tested in test_dongle_fw4.py)
     est(d, 6000)
     stage(d, 2, src="Grid", soc=100)
     est(d, 6000)

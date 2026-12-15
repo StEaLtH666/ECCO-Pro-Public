@@ -179,9 +179,9 @@ class GentleMixin:
         self.gentle_last_reason = f"{GM.reason_name(o.reason)}: plan request {pl['request']} A evaluated"
         if o.reason == GM.R_ACCEPT:
             if pl["request"] > self.live.r230:                                   # a raise goes through the safe-release gate [CODE gate_decide]
-                g = G.gate_decide(G.GateIn(kind=G.RK_RAISE_230, live_a=self.live.r230, target_a=pl["request"], ct_fresh=self.ct_fresh, bus_quiet=self.bus_free, ownership_ok=True,
-                                           import_latest_w=self.latest_w, import_mean30_w=self.mean30_w, ceiling_latched_w=L["ceiling_w"], f4_pending=F.f4_pending(self.urm.f4),
-                                           latch_set=U.urm_latch(self.urm), grid_active=True))
+                g = G.gate_decide(self.gate_in(kind=G.RK_RAISE_230, live_a=self.live.r230, target_a=pl["request"], ct_fresh=self.ct_fresh, bus_quiet=self.bus_free, ownership_ok=True,
+                                               import_latest_w=self.latest_w, import_mean30_w=self.mean30_w, ceiling_latched_w=L["ceiling_w"], f4_pending=F.f4_pending(self.urm.f4),
+                                               latch_set=U.urm_latch(self.urm), grid_active=True))
                 self.gate_decision, self.gate_reason = g.decision, g.reason
                 if g.decision not in (G.GD_ALLOW, G.GD_SIZED):
                     self.counters["gate_held"] += 1
@@ -193,6 +193,7 @@ class GentleMixin:
             else:
                 new = pl["request"]
             self.live.r230 = new
+            self.note_write()                                                    # [CODE the Gentle writer reports r1_note_write]
             L["last_write_t"] = self.clock()
             L["changes"] += 1
             L["ordinary" if not o.forced else "forced_dec"] += 1
