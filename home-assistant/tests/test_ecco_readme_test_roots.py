@@ -70,7 +70,7 @@ drop = text.replace("`tools/ha_stats/tests`, ", "", 1)
 check("the checker rejects a README with one root dropped", drop != text and bool(readme_problems(drop, roots)))
 invent = text.replace("`ecco_core/tests`", "`ecco_core/tests`, `tools/not_a_root`", 1)
 check("the checker rejects a README with an invented root", invent != text and bool(readme_problems(invent, roots)))
-renum = text.replace("ten directories", "eight directories", 1)
+renum = text.replace(f"{WORDS[len(roots)]} directories", "eight directories", 1)   # the number the file holds now (eleven since the isolated Home Assistant harness root joined; it was the literal "ten")
 check("the checker rejects a README that gives the wrong number", renum != text and bool(readme_problems(renum, roots)))
 check("the checker rejects the OLD README sentence (eight roots, no count)", bool(readme_problems(text.replace(line, "- Test suites are plain `test_*.py` scripts. The directories to run are listed in one file, "
       "`tools/offline_test_roots.txt` (`registry/tests`, `home-assistant/tests`, `health/tests`, `influxdb`, `intelligence/tests`, `tools/tests`, `ecco_core/tests`, "

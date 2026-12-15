@@ -102,6 +102,10 @@ to agree (commit cfe3643). `check-sim --src <source>` names every file that diff
 may lag, so read `git diff <basis commit> <commit> -- firmware/include firmware/*.yaml` before treating a simulated result as evidence about that firmware. The models of `registry/` are NOT ported: they are copied from the source at build.
 Tests: `tests/test_dongle_model.py`, `tests/test_dongle_legacy.py` and `tests/test_dongle_cfe.py` (the model, no Home Assistant; `ECCO_SIM_REGISTRY=<exported tree>/registry` runs them against another source's models: the checks that need
 the cfe3643 urm_model are SKIPPED, never failed, on an older registry), `selftest-sim [--deep]` (inside a booted instance).
+Offline root: `tools/ha_iso/tests` is listed in `tools/offline_test_roots.txt` (since the part F integration of the release candidate), so `python tools/run_offline_tests.py --root tools/ha_iso/tests` and CI run its six
+suites (no Home Assistant, no WSL, no network; the harness commands above are NOT run by CI). Two scanners of the same class exist: the repository suite `home-assistant/tests/test_ha_package_merge_safe.py` (HA-ISO-01, part D)
+scans every package of `home-assistant/packages` in CI with a model of Home Assistant's package merge recalled from the lane H1 measurement, and `ecco_iso/yamlscan.py` here is the harness's own copy of that class (it also
+reports a scalar key defined twice across packages, which the repository suite does not) that `validate-merge` proves against the REAL merge of a booted instance; the two are not shared code and must agree on the class.
 
 ## External inputs (ecco_ext_stubs) and owner profiles
 

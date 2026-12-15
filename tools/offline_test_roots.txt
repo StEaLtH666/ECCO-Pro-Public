@@ -13,3 +13,4 @@ tools/ha_stats/tests
 ecco_core/tests
 custom_components/ecco_intelligence/tests
 tools/ui_rig/ecco_sim/tests
+tools/ha_iso/tests
