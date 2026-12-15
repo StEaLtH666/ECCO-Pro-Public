@@ -186,8 +186,8 @@ S1X_SHA = "850f10fda78071220521ab04d2ca46c43bbbed2649090502a0e9e82a02b71262"    
 XPAIRS_SHA = "13e6b93c7336f786cad82bb0ba0fd1dd60c6dae02423299f26e185b5a4b5b719"   # the canonical serialisation of the 12 acs1x pairs
 S1T_SHA = "f52c77f3cfac7442b86dbe71c22f476c33e8ec2b8e029800ac423ee92ee9a35c"      # the tsr1 text (the package before wp2l): the acs1x text with the tsr1 full 0-100 % target SOC range, LF line ends
 TPAIRS_SHA = "6fc54db937bd1eec749a697e88d940e4d12495135c86023b8920b57bf1abf1d1"   # the canonical serialisation of the 13 tsr1 pairs
-S1L_SHA = "4f7a916438883cdd3a2d5cb991733a042c14ed0bab5ee4b2e3d2ef55fd638703"      # the INSTALLED package: the tsr1 text with the wp2l recovery latch refusal, LF line ends
-LPAIRS_SHA = "6441b367baf47ec5448be276079e4784b3993d2ccc68c760a0d7d17b246e2241"   # the canonical serialisation of the 7 wp2l pairs
+S1L_SHA = "713633b88cf6ed580c28ca39547fc03c379f31c24358c1290af5e04227acc5bc"      # the INSTALLED package: the tsr1 text with the wp2l recovery latch refusal, LF line ends
+LPAIRS_SHA = "5859bcc7f0b674128943765cf304b553d264823c1fa8f720368460aacdd1d512"   # the canonical serialisation of the 7 wp2l pairs
 TSR1_FINGERPRINT = "1a874727afaa968be7e8af73180e44eeef438009b18738bd5bbc3b956b74008e"   # the tsr1 chain entry's fingerprint (registry/tests/_scope_chain.py)
 
 REVIEW, APPLY, ACK = "ecco_cfg_review_tou_slot_setting", "ecco_cfg_apply_tou_slot_setting", "ecco_cfg_acknowledge_edit_review"
@@ -603,6 +603,19 @@ check("PROVENANCE (forward): render_stage1(Stage 0) IS the Stage 1 text byte for
       and XW.render_crossing(S1C) == S1X and hashlib.sha256(S1X.encode()).hexdigest() == S1X_SHA
       and TS.render_tsr1(S1X) == S1T and hashlib.sha256(S1T.encode()).hexdigest() == S1T_SHA
       and WL.render_wp2l(S1T) == S1 and hashlib.sha256(S1.encode()).hexdigest() == S1L_SHA and b"\r" not in raw_pkg.replace(b"\r\n", b""))
+# hafix round 3 (CONTRACT_TEXT_PATCH_fw2.md section 7.1): the header says what the FIRMWARE refuses and gates on its own now (FW2, WS-01 and WS-02), not only "under the latch". The sentence lives in the
+# wp2l pair that adds the latch line to the header (HDR_REFUSED_AFTER), so the pins of that pair, the installed package and the two hashes above moved with it, deliberately (the pair count stays 7).
+# FAILS on 419a49e (the header still said "the firmware refuses a TOU write under the latch on its own as well"); the header stays free of every reserved fall-back word (the FB-A suites scan the file).
+_hdr_flat = re.sub(r"\s*\n#\s*", " ", S1.split("\ninput_text:")[0])
+check("hafix: the header says the firmware refuses an apply under the latch, a pending F4, an owed planned stop or an open recovery record, asks the safe-release gate about a start or raise on a slot that runs "
+      "now or starts within 5 minutes (then the 10 minute post-raise watch, or a refusal with a reason and nothing written), leaves an edit of a slot that is not running free, and says the inverter's own display is "
+      "not an ECCO route; the old one-clause sentence is gone and no reserved fall-back word entered the header",
+      all(w in _hdr_flat for w in ("Firmware guard: the firmware refuses an apply while the recovery latch is set, F4 is pending, a planned stop is owed or a recovery record is open",
+                                   "a slot that runs now or starts within 5 minutes", "a Grid tick, register 232 bit 0 while a Grid slot runs, a higher power or target of a running Grid slot",
+                                   "asked of the safe-release gate on trusted import data and followed by the 10 minute post-raise watch, or refused with a reason (nothing written)",
+                                   "An edit of a slot that is not running now is free: it takes effect at the slot start under the inverter's own behaviour and ECCO does not gate that start",
+                                   "The inverter's own display is not an ECCO route"))
+      and "on its own as well" not in S1 and not any(tk in _hdr_flat for tk in RES_TOKENS) and len(WL.WPL_PAIRS) == 7)
 check("PROVENANCE (backward): unrender_wp2l(installed) hashes to the pinned tsr1 sha256, unrender_tsr1 of it to the pinned acs1x sha256, "
       "unrender_crossing of that to the pinned acs1c sha256, unrender_cyclic of that to the pinned Stage 1 sha256 and unrender_stage1 of that to "
       "the pinned Stage 0 sha256 (suite pins == the transforms' constants); render(unrender(text)) == text for all five layers, from the LF text "

@@ -235,6 +235,24 @@ def problems(dump_text: str, guard_text: str) -> list[str]:
         manual(pw, d, staged=30)
         if d.press_log or not pw.state(PLAN_LAST).startswith("REFUSED STOP_SOC_BELOW_RESERVE") or pw.state(D.D_SOC) != "30.0":
             bad.append("a staged Stop SOC below the effective reserve is not refused (or was changed)")
+        # HA-ISO-15 (isolated real Home Assistant run of lane H1, applied in hafix round 3; the three checks below FAIL on 419a49e): a press of an UNAVAILABLE start button is silently ignored by
+        # Home Assistant, so the script refuses it with a word; a start leaves a word too, so the last-result helper never keeps an OLDER refusal after a later start
+        pw, d = world(dump_text, guard=guard_text, owner=20)
+        pw.w.set(START_BTN, "unavailable")
+        manual(pw, d)
+        if d.press_log or not pw.state(PLAN_LAST).startswith("REFUSED START_BUTTON_UNAVAILABLE - ") or GNOTE not in pw.w.notifications or "unavailable" not in pw.w.notifications[GNOTE]["message"]:
+            bad.append(f"an unavailable start button is not refused with its own word: {pw.state(PLAN_LAST)[:70]!r} presses={d.press_log}")
+        pw, d = world(dump_text, guard=guard_text, owner=40)
+        manual(pw, d, staged=30)
+        refused_first = pw.state(PLAN_LAST)
+        manual(pw, d, staged=40)
+        if not refused_first.startswith("REFUSED STOP_SOC_BELOW_RESERVE") or len(d.press_log) != 1 or not pw.state(PLAN_LAST).startswith("PRESSED the Dump to Grid start (guarded: no override active, staged Stop SOC 40 % is at or above the reserve 40 %). "):
+            bad.append(f"a later start does not replace the older refusal with its own word: first {refused_first[:40]!r}, now {pw.state(PLAN_LAST)[:90]!r}, presses={d.press_log}")
+        pw, d = world(dump_text, guard=guard_text, owner=20)
+        pw.w.set(START_BTN, "unknown")
+        manual(pw, d)
+        if len(d.press_log) != 1 or not pw.state(PLAN_LAST).startswith("PRESSED "):
+            bad.append("an unknown start button (the normal state of a button that was never pressed) must not block the start")
         pw, d = world(dump_text, guard=guard_text, owner=40)
         manual(pw, d, staged=40)
         if len(d.press_log) != 1:
@@ -307,8 +325,10 @@ def static_problems(dump_text: str, guard_text: str) -> list[str]:
 print("[1] static")
 sp = static_problems(DUMP_TEXT, GUARD_TEXT)
 check("the four plan branches only write the result text and sit ahead of the existing checks; the guarded start presses exactly the start button", sp == [], str(sp))
-check("the guarded start reads only the two plan sensors and the staged Stop SOC number",
-      sorted(set(re.findall(r"states\('([a-z_.]+)'\)", GUARD_TEXT))) == ["number.ecco_clock_dongle_dump_to_grid_stop_soc", EFF, HOLD])
+# changed deliberately (HA-ISO-15, hafix round 3): the guarded start now also reads the AVAILABILITY of the dongle's own start button (an unavailable button is refused with a word); before: the two plan sensors
+# and the staged Stop SOC number only. The button is still pressed exactly once (static_problems) and nothing else is read.
+check("the guarded start reads only the two plan sensors, the staged Stop SOC number and the start button's own availability",
+      sorted(set(re.findall(r"states\('([a-z_.]+)'\)", GUARD_TEXT))) == [START_BTN, "number.ecco_clock_dongle_dump_to_grid_stop_soc", EFF, HOLD])
 check("the scheduled start reads the plan through the same two sensors",
       sorted(set(re.findall(r"states\('(sensor\.ecco_plan[a-z_]*)'\)", DUMP_TEXT))) == [EFF, HOLD])
 
@@ -328,13 +348,16 @@ MUTANTS = [
     ("dump", "a reserve above the Stop SOC limit is not refused", "{{ (requested_stop_soc | int(0)) > 90 and (requested_stop_soc_raw | int(0)) <= 90 }}", "{{ false }}"),
     ("dump", "the hold reads a sensor that does not exist (so every start is refused)", "plan_hold: \"{{ states('sensor.ecco_plan_export_hold') }}\"", "plan_hold: \"{{ states('sensor.ecco_plan_export_holdx') }}\""),
     ("dump", "a held start leaves a result that is not a refusal (no alert)", "BLOCKED - a Hold battery, Skip tonight or Prepare for power cut is active", "STARTED - a Hold battery, Skip tonight or Prepare for power cut is active"),
-    ("guard", "the guarded start presses while an override is active", "{%- if plan_hold == 'held' -%}", "{%- if false -%}"),
+    ("guard", "the guarded start presses while an override is active", "{%- elif plan_hold == 'held' -%}", "{%- elif false -%}"),                    # HA-ISO-15: the override test is the second branch now
     ("guard", "the guarded start presses while the records are unreadable", "{%- elif plan_hold != 'clear' -%}", "{%- elif false -%}"),
     ("guard", "the guarded start presses with an unknown effective reserve", "{%- elif plan_reserve < 0 -%}", "{%- elif false -%}"),
     ("guard", "the guarded start presses a staged Stop SOC below the reserve", "{%- elif staged_stop_soc < plan_reserve -%}", "{%- elif false -%}"),
     ("guard", "the guarded start refuses a staged Stop SOC equal to the reserve", "{%- elif staged_stop_soc < plan_reserve -%}", "{%- elif staged_stop_soc <= plan_reserve -%}"),
     ("guard", "the guarded start also writes the staged Stop SOC", "          - action: button.press\n            target:", "          - action: number.set_value\n            target:\n              entity_id: number.ecco_clock_dongle_dump_to_grid_stop_soc\n            data:\n              value: 90\n          - action: button.press\n            target:"),
-    ("guard", "the guarded start presses a different button", "button.ecco_clock_dongle_start_dump_to_grid_now", "button.ecco_clock_dongle_start_free_power_charge_now"),
+    ("guard", "the guarded start presses a different button", "entity_id: button.ecco_clock_dongle_start_dump_to_grid_now", "entity_id: button.ecco_clock_dongle_start_free_power_charge_now"),   # HA-ISO-15: the anchor is the press target (the availability read names the button too)
+    # HA-ISO-15 (hafix round 3): the two new behaviours each have a mutant that must be caught
+    ("guard", "the guarded start presses an unavailable start button (no word)", "{%- if start_button == 'unavailable' -%}", "{%- if false -%}"),
+    ("guard", "the guarded start leaves no word after a press", "PRESSED the Dump to Grid start", "STARTED the Dump to Grid start"),
 ]
 killed = 0
 for which, label, old, new in MUTANTS:
@@ -460,9 +483,10 @@ def reserve_cases(dump_text: str, guard_text: str, first_only: bool = False, par
                 def g_pressed(txt=txt, staged=staged):
                     pw, d, n0 = guard(txt, str(staged), staged)
                     presses = [(s, e) for s, e, _d in pw.services(n0) if s == "button.press"]
-                    ok = presses == [("button.press", START_BTN)] and len(d.press_log) == 1 and pw.state(PLAN_LAST) == "" and GNOTE not in pw.w.notifications
+                    ok = presses == [("button.press", START_BTN)] and len(d.press_log) == 1 and pw.state(PLAN_LAST).startswith("PRESSED the Dump to Grid start (guarded: ") and GNOTE not in pw.w.notifications
                     return ok, f"{pw.state(PLAN_LAST)[:90]!r} presses={presses}"
-                attempt(f"guarded start, reserve {txt!r}, staged {staged}: the one start-button press, nothing refused (unchanged behaviour)", g_pressed)
+                # changed deliberately (HA-ISO-15, hafix round 3): a press now leaves the PRESSED word (the last result used to stay empty); nothing is refused, no notification, one press as before
+                attempt(f"guarded start, reserve {txt!r}, staged {staged}: the one start-button press, nothing refused, the start leaves its PRESSED word (HA-ISO-15)", g_pressed)
         if "staged" in parts:
             for stxt in STAGED_REFUSED:
                 def s_refused(stxt=stxt):
@@ -925,7 +949,7 @@ def frac_problems(plan_text: str, stop_early: bool = False) -> list[str]:
         for owner, staged, pressed in ((62.4, 62, False), (62.4, 63, True), (62.5, 62, False), (62.5, 63, True), (62.0, 62, True), (62.0, 61, False), (0.2, 0, False), (0.2, 1, True)):
             pw, d = guard_run(owner, staged)
             last = pw.state(PLAN_LAST)
-            ok = (len(d.press_log) == 1 and last == "") if pressed else (d.press_log == [] and last.startswith("REFUSED STOP_SOC_BELOW_RESERVE"))
+            ok = (len(d.press_log) == 1 and last.startswith("PRESSED the Dump to Grid start (guarded: ")) if pressed else (d.press_log == [] and last.startswith("REFUSED STOP_SOC_BELOW_RESERVE"))   # HA-ISO-15: the press leaves its word
             if not ok and add(f"guarded start, owner reserve {owner}, staged Stop SOC {staged}: {'wanted one press' if pressed else 'wanted STOP_SOC_BELOW_RESERVE'}, got {last[:60]!r} presses={d.press_log}"):
                 return bad
         # scheduled start: the Stop SOC staged is the owner's reserve rounded UP

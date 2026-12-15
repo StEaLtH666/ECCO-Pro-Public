@@ -107,17 +107,17 @@ DONGLE = "ecco_clock_dongle"
 FMT = "%Y-%m-%d %H:%M:%S"
 ZONE = ZoneInfo(G.ZONE)
 BAD = ("unknown", "unavailable", "none", "")
-COMMON_CODES = ["TIME_LEASES", "TIME_SCHEDULES", "TELEMETRY_OFFLINE", "CONFIGURATION_OFFLINE", "TELEMETRY_STALE", "FREE_POWER_ACTIVE", "FREE_POWER_OPERATION", "FREE_POWER_SNAPSHOT",
+COMMON_CODES = ["TIME_LEASES", "TIME_SCHEDULES", "TELEMETRY_OFFLINE", "CONFIGURATION_OFFLINE", "TELEMETRY_STALE", "RECOVERY_LATCH", "FREE_POWER_ACTIVE", "FREE_POWER_OPERATION", "FREE_POWER_SNAPSHOT",
                 "DUMP_ACTIVE", "DUMP_OPERATION", "DUMP_SNAPSHOT", "MANUAL_WRITE"]
 EXPORT_CODES = ["OVERRIDE_ACTIVE", "OVERRIDE_UNREADABLE", "RESERVE_INVALID", "RESERVE_UNKNOWN", "STOP_SOC_UNREADABLE", "STOP_SOC_BELOW_RESERVE", "REVISION_UNREADABLE"]
 CHARGE_CODES = ["IMPORT_CEILING_UNREADABLE", "IMPORT_CEILING_INVALID", "IMPORT_UNREADABLE", "REQUEST_UNREADABLE", "IMPORT_HEADROOM"]
-FACT_ENT = {"tl": G.TL, "ts": G.TS, "tel": G.TEL, "cfg": G.CFG, "poll": G.POLL, "fp_active": G.FP_ACTIVE, "fp_op": G.FP_OP, "fp_snap": G.FP_SNAP, "dg_active": G.DG_ACTIVE,
+FACT_ENT = {"tl": G.TL, "ts": G.TS, "tel": G.TEL, "cfg": G.CFG, "poll": G.POLL, "rl": G.RL, "fp_active": G.FP_ACTIVE, "fp_op": G.FP_OP, "fp_snap": G.FP_SNAP, "dg_active": G.DG_ACTIVE,
             "dg_op": G.DG_OP, "dg_snap": G.DG_SNAP, "manual": G.MANUAL, "hold": G.HOLD, "eff": G.EFF, "stop": G.STOP, "rev": G.REV, "ceil": G.CEIL, "grid": G.GRID, "req": G.REQ}
 BUSY = [("fp_active", "FREE_POWER_ACTIVE"), ("fp_op", "FREE_POWER_OPERATION"), ("fp_snap", "FREE_POWER_SNAPSHOT"), ("dg_active", "DUMP_ACTIVE"), ("dg_op", "DUMP_OPERATION"),
         ("dg_snap", "DUMP_SNAPSHOT"), ("manual", "MANUAL_WRITE")]
-HEALTHY_F = {"tl": "on", "ts": "on", "tel": "on", "cfg": "on", "poll": ("age", 0), "fp_active": "off", "fp_op": "off", "fp_snap": "off", "dg_active": "off", "dg_op": "off",
+HEALTHY_F = {"tl": "on", "ts": "on", "tel": "on", "cfg": "on", "poll": ("age", 0), "rl": "off", "fp_active": "off", "fp_op": "off", "fp_snap": "off", "dg_active": "off", "dg_op": "off",
              "dg_snap": "off", "manual": "off", "hold": "clear", "eff": "40", "stop": "40.0", "rev": "12.0", "ceil": "0.0", "grid": "1500.0", "req": "4000.0"}
-CODE_ENTITY = {"TIME_LEASES": G.TL, "TIME_SCHEDULES": G.TS, "TELEMETRY_OFFLINE": G.TEL, "CONFIGURATION_OFFLINE": G.CFG, "TELEMETRY_STALE": G.POLL, "FREE_POWER_ACTIVE": G.FP_ACTIVE,
+CODE_ENTITY = {"TIME_LEASES": G.TL, "TIME_SCHEDULES": G.TS, "TELEMETRY_OFFLINE": G.TEL, "CONFIGURATION_OFFLINE": G.CFG, "TELEMETRY_STALE": G.POLL, "RECOVERY_LATCH": G.RL, "FREE_POWER_ACTIVE": G.FP_ACTIVE,
                "FREE_POWER_OPERATION": G.FP_OP, "FREE_POWER_SNAPSHOT": G.FP_SNAP, "DUMP_ACTIVE": G.DG_ACTIVE, "DUMP_OPERATION": G.DG_OP, "DUMP_SNAPSHOT": G.DG_SNAP, "MANUAL_WRITE": G.MANUAL,
                "OVERRIDE_ACTIVE": G.HOLD, "OVERRIDE_UNREADABLE": G.HOLD, "RESERVE_INVALID": G.EFF, "RESERVE_UNKNOWN": G.EFF, "STOP_SOC_UNREADABLE": G.STOP, "STOP_SOC_BELOW_RESERVE": "Stop SOC",
                "REVISION_UNREADABLE": G.REV, "IMPORT_CEILING_UNREADABLE": G.CEIL, "IMPORT_CEILING_INVALID": G.CEIL, "IMPORT_UNREADABLE": G.GRID, "REQUEST_UNREADABLE": G.REQ, "IMPORT_HEADROOM": "grid-import ceiling"}
@@ -224,7 +224,7 @@ for _p in OTHER_PKGS.values():
     REPO_IDS |= package_ids(_p)
 
 GATE_OWN = {G.CHARGE_GATE, G.EXPORT_GATE, G.CEIL, "script.ecco_free_power_start_guarded"}
-GATE_READS = {G.TL, G.TS, G.TEL, G.CFG, G.POLL, G.FP_ACTIVE, G.FP_OP, G.FP_SNAP, G.DG_ACTIVE, G.DG_OP, G.DG_SNAP, G.MANUAL, G.HOLD, G.EFF, G.STOP, G.REV, G.GRID, G.REQ, G.DUR, G.ARM,
+GATE_READS = {G.TL, G.TS, G.TEL, G.CFG, G.POLL, G.RL, G.FP_ACTIVE, G.FP_OP, G.FP_SNAP, G.DG_ACTIVE, G.DG_OP, G.DG_SNAP, G.MANUAL, G.HOLD, G.EFF, G.STOP, G.REV, G.GRID, G.REQ, G.DUR, G.ARM,
               G.START_FP, G.STATUS, G.LIMIT, G.SCHED, G.LAST}
 # THE GATE READERS LIST (S-A1 of the shared control integration, design decision D-PIN). Until now NO other package may mention the two gate entities. That is widened, deliberately and exactly
 # as the design names it, to a list of the packages that may READ them and for each the gate ids it may read: the export coordinator (the export gate only: its `actionable` flag and its
@@ -590,6 +590,8 @@ def oracle(kind: str, f: dict, now_ts: float):
             skew = None
     if skew is None or abs(skew) > 300:
         codes.append("TELEMETRY_STALE")
+    if st(f["rl"]) != "off":                                                 # HA-ISO-11 (hafix round 3): the recovery latch; unknown, unavailable and missing count as ON
+        codes.append("RECOVERY_LATCH")
     for key, code in BUSY:
         if st(f[key]) != "off":
             codes.append(code)
@@ -692,7 +694,7 @@ ODD = {
     "cfg": ["off", "unavailable", "unknown", None, "", "ON", "true"],
     "poll": [("age", 299), ("age", 300), ("age", 301), ("age", -299), ("age", -300), ("age", -301), ("age", 3600), ("age", 86400), None, "unknown", "unavailable", "", "Waiting for NTP",
              "NTP time invalid", "2026-11-26", "2026-11-26T12:00:00", "12:00:00", "2026-11-26 25:00:00", "garbage", "2026-11-26 12:00:00.5", " 2026-11-26 12:00:00"],
-    **{k: ["on", "unavailable", "unknown", None, "", "OFF", "false", "0"] for k in ("fp_active", "fp_op", "fp_snap", "dg_active", "dg_op", "dg_snap", "manual")},
+    **{k: ["on", "unavailable", "unknown", None, "", "OFF", "false", "0"] for k in ("rl", "fp_active", "fp_op", "fp_snap", "dg_active", "dg_op", "dg_snap", "manual")},
     "hold": ["held", "unknown", "unavailable", None, "", "weird", "CLEAR", "held,skip_tonight"],
     "eff": ["unknown", "unavailable", None, "", "-1", "-0.5", "abc", "nan", "inf", "-inf", "101", "100.5", "0", "100", "40.0", "41", "62.4", "63", "1e9", "NaN"],
     "stop": ["unknown", "unavailable", None, "", "-1", "nan", "101", "abc", "0", "10", "39", "39.9", "40", "41", "100", "90"],
@@ -719,6 +721,11 @@ NAMED = [
     ({"poll": ("age", 301)}, ["TELEMETRY_STALE"], ["TELEMETRY_STALE"]),
     ({"poll": None}, ["TELEMETRY_STALE"], ["TELEMETRY_STALE"]),
     ({"poll": "Waiting for NTP"}, ["TELEMETRY_STALE"], ["TELEMETRY_STALE"]),
+    # HA-ISO-11 (hafix round 3): after STOP GRID CHARGING the dongle's recovery manager holds the latch and the dongle itself refuses every start: both gates must say so (they read allowed on 419a49e)
+    ({"rl": "on"}, ["RECOVERY_LATCH"], ["RECOVERY_LATCH"]),
+    ({"rl": "unavailable"}, ["RECOVERY_LATCH"], ["RECOVERY_LATCH"]),
+    ({"rl": "unknown"}, ["RECOVERY_LATCH"], ["RECOVERY_LATCH"]),
+    ({"rl": None}, ["RECOVERY_LATCH"], ["RECOVERY_LATCH"]),
     ({"fp_active": "on"}, ["FREE_POWER_ACTIVE"], ["FREE_POWER_ACTIVE"]),
     ({"fp_op": "on"}, ["FREE_POWER_OPERATION"], ["FREE_POWER_OPERATION"]),
     ({"fp_snap": "on"}, ["FREE_POWER_SNAPSHOT"], ["FREE_POWER_SNAPSHOT"]),
@@ -804,7 +811,7 @@ def gate_problems(gate_text: str, pb: Problems) -> None:
     # everything unreadable at once, and everything bad at once
     for label, val in (("unavailable", "unavailable"), ("missing", None), ("unknown", "unknown")):
         gate_case(gw, {k: val for k in FACT_ENT}, f"every fact {label}", pb)
-    gate_case(gw, {k: "on" for k in ("tl", "ts", "tel", "cfg")} | {k: "on" for k in ("fp_active", "fp_op", "fp_snap", "dg_active", "dg_op", "dg_snap", "manual")} | {"hold": "held", "eff": "99", "stop": "10",
+    gate_case(gw, {k: "on" for k in ("tl", "ts", "tel", "cfg", "rl")} | {k: "on" for k in ("fp_active", "fp_op", "fp_snap", "dg_active", "dg_op", "dg_snap", "manual")} | {"hold": "held", "eff": "99", "stop": "10",
               "ceil": "5000", "grid": "4900", "req": "3000", "poll": ("age", 5000), "rev": "abc"}, "everything wrong", pb)
     # the seeded random sample
     rng = random.Random(20261126)
@@ -2392,6 +2399,10 @@ GATE_MUTANTS = [
     ("TIME_SCHEDULES: unavailable and unknown no longer close the gate", "ts != 'on'", "ts == 'off'", "all"),
     ("TIME_SCHEDULES never closes the gate", "ts != 'on'", "false", "all"),
     ("TIME_SCHEDULES reads the leases sensor", "ts != 'on'", "tl != 'on'", "all"),
+    ("RECOVERY_LATCH never closes the gate (HA-ISO-11)", "rl != 'off'", "false", "all"),
+    ("RECOVERY_LATCH: unavailable and unknown no longer close the gate (HA-ISO-11)", "rl != 'off'", "rl == 'on'", "all"),
+    ("RECOVERY_LATCH is inverted (HA-ISO-11)", "rl != 'off'", "rl == 'off'", "all"),
+    ("RECOVERY_LATCH reads the leases sensor (HA-ISO-11)", "rl = states('binary_sensor.ecco_recovery_latch')", "rl = states('binary_sensor.ecco_time_trusted_for_leases')", "all"),
     ("TELEMETRY_OFFLINE: unavailable no longer closes the gate", "tel != 'on'", "tel == 'off'", "all"),
     ("TELEMETRY_OFFLINE reads the configuration flag", "tel != 'on'", "cfg != 'on'", "all"),
     ("CONFIGURATION_OFFLINE: unknown no longer closes the gate", "cfg != 'on'", "cfg == 'off'", "all"),

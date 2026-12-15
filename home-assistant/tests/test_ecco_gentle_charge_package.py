@@ -972,6 +972,20 @@ def start(text: str) -> None:
     refused("readiness unavailable", "NOT_READY", lambda v: v.w.set("sensor.ecco_readiness_gentle", "unavailable"))
     refused("readiness unknown", "NOT_READY", lambda v: v.w.set("sensor.ecco_readiness_gentle", "unknown"))
     refused("readiness a state nobody defined", "NOT_READY", lambda v: v.w.set("sensor.ecco_readiness_gentle", "READY"))
+    # H2-GS-01 (isolated real Home Assistant run, hafix round 3): with the REAL readiness an override is its own blocker (token OVERRIDE_ACTIVE), so the NOT_READY branch answered first and the
+    # override sentences below were unreachable (the integrated suite test_ecco_gentle_night_integrated.py section 5 runs it end to end). When the override is the ONLY blocker and the hold
+    # sensor does not read clear the chain goes on to those sentences; anything else stays NOT_READY, and a readiness that is stale against a hold that now reads clear is NOT a way through.
+    def ovr(blockers, hold, held_by=""):
+        return lambda v: (v.w.set("sensor.ecco_readiness_gentle", "NOT_READY", {"attended_blockers": blockers, "unattended_blockers": blockers}),
+                          v.w.set("sensor.ecco_plan_export_hold", hold, {"held_by": held_by}))
+    refused("H2-GS-01: a readiness blocked only by the override, Skip tonight held: the Skip tonight sentence", "SKIP_TONIGHT", ovr("OVERRIDE_ACTIVE", "held", "skip_tonight"))
+    refused("H2-GS-01: ... Hold battery held", "OVERRIDE_ACTIVE", ovr("OVERRIDE_ACTIVE", "held", "hold_battery"))
+    refused("H2-GS-01: ... Prepare for power cut held", "OVERRIDE_ACTIVE", ovr("OVERRIDE_ACTIVE", "held", "prepare_power_cut"))
+    refused("H2-GS-01: ... the hold record cannot be read", "OVERRIDE_UNREADABLE", ovr("OVERRIDE_ACTIVE", "unknown"))
+    refused("H2-GS-01: ... held with no reason the record can name", "OVERRIDE_UNREADABLE", ovr("OVERRIDE_ACTIVE", "held", ""))
+    refused("H2-GS-01: the override TOGETHER with another blocker stays NOT_READY", "NOT_READY", ovr("OVERRIDE_ACTIVE,NO_HEADROOM", "held", "skip_tonight"))
+    refused("H2-GS-01: another blocker alone stays NOT_READY", "NOT_READY", ovr("NO_HEADROOM", "clear"))
+    refused("H2-GS-01: a stale readiness (the override the only blocker) against a hold that now reads CLEAR stays NOT_READY: nothing is started", "NOT_READY", ovr("OVERRIDE_ACTIVE", "clear"))
     refused("a scheduled start needs UNATTENDED_READY (attended is not enough unless the owner's session switch is on, HA-06)", "NOT_READY", lambda v: v.w.set("sensor.ecco_readiness_gentle", "ATTENDED_READY", {"attended_blockers": "NONE", "unattended_blockers": "LEGACY_NOT_RETIRED"}), src="NIGHTLY_SCHEDULE")
     refused("the start source is not one of the four", "SOURCE_UNKNOWN", lambda v: None, src="VOICE")
     refused("the start source is empty", "SOURCE_UNKNOWN", lambda v: None, src="")
@@ -2416,7 +2430,11 @@ MUTANTS = [
     ("M15 grid slot not required", "and tc[i] == 'Grid' -%}", "-%}", "first"),
     ("M16 start does not check the recovery latch", "{%- elif not is_state('binary_sensor.ecco_recovery_latch', 'off') -%}RECOVERY_LATCH", "{%- elif false -%}RECOVERY_LATCH"),
     ("M16b start accepts a start source nobody defined", "{%- if src not in ['MANUAL', 'NIGHTLY_SCHEDULE', 'RUNNER', 'ASSISTED_ACCEPT'] -%}SOURCE_UNKNOWN", "{%- if false -%}SOURCE_UNKNOWN"),
-    ("M17 start ignores the readiness", "{%- elif not ((ready == 'UNATTENDED_READY') or (ready == 'ATTENDED_READY' and (src != 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_commissioning_session', 'on')))) -%}NOT_READY", "{%- elif false -%}NOT_READY"),
+    # M17: the anchor moved deliberately (H2-GS-01, hafix round 3): the branch now ends `and not override_explains -%}NOT_READY`; the mutation is the same, the readiness branch never fires
+    ("M17 start ignores the readiness", "{%- elif not ((ready == 'UNATTENDED_READY') or (ready == 'ATTENDED_READY' and (src != 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_commissioning_session', 'on')))) and not override_explains -%}NOT_READY", "{%- elif false -%}NOT_READY"),
+    ("M17g H2-GS-01: an override explains EVERY blocker (not only when it is the only one)", "{{ (blockers | string | trim) == 'OVERRIDE_ACTIVE' and plan_hold != 'clear' }}", "{{ plan_hold != 'clear' }}"),
+    ("M17h H2-GS-01: the override rule goes on although the hold reads clear (a stale readiness lets a start through)", "{{ (blockers | string | trim) == 'OVERRIDE_ACTIVE' and plan_hold != 'clear' }}", "{{ (blockers | string | trim) == 'OVERRIDE_ACTIVE' }}"),
+    ("M17i H2-GS-01: the override sentences are always reachable (the NOT_READY branch never fires for the override)", "{{ (blockers | string | trim) == 'OVERRIDE_ACTIVE' and plan_hold != 'clear' }}", "{{ true }}"),
     # HA-06: a scheduled start accepts ATTENDED_READY only while the owner's commissioning session switch is on
     ("M17b a scheduled start accepts ATTENDED_READY with the session off", "(src != 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_commissioning_session', 'on'))", "true"),
     ("M17f a scheduled start never accepts ATTENDED_READY (the pre-review rule: the attended night through the scheduler cannot start)", "(src != 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_commissioning_session', 'on'))", "(src != 'NIGHTLY_SCHEDULE')"),

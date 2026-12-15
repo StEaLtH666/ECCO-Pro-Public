@@ -110,8 +110,15 @@ check("HA-104 and HA-105 are input_numbers 0..100 step 1, HA-106 is 0..60 step 5
       and "initial" not in PKG["input_number"]["ecco_gentle_start_offset_min"])
 check("no helper of the package carries `initial` anywhere", not any(isinstance(n, dict) and "initial" in n for n in walk(PKG)))
 AUTOS = {a["id"]: a for a in PKG["automation"]}
-check("two automations: the R9 capture of the Home Assistant start and the nightly start request (HA-112)",
-      set(AUTOS) == {"ecco_nightly_ha_start_capture", "ecco_gentle_nightly_start"})
+# changed deliberately (hafix round 3, H2-NS-01 of the isolated Home Assistant run): a THIRD automation tells a night that was missed because Home Assistant was not running at the due
+# minute (it asks for nothing and calls only the services this package already calls; test_ecco_gentle_night_integrated.py section 6 proves it). Before: exactly two automations.
+check("three automations: the R9 capture of the Home Assistant start, the nightly start request (HA-112) and the told missed night at a Home Assistant start (H2-NS-01)",
+      set(AUTOS) == {"ecco_nightly_ha_start_capture", "ecco_gentle_nightly_start", "ecco_nightly_missed_told"})
+told_a = AUTOS["ecco_nightly_missed_told"]
+check("H2-NS-01: the told-missed automation has only the Home Assistant start trigger, writes only the three helpers and notices the nightly start writes, and calls no start script",
+      [tr.get("trigger") for tr in told_a["triggers"]] == ["homeassistant"] and told_a["triggers"][0].get("event") == "start"
+      and sorted({n["action"] for n in walk(told_a) if isinstance(n, dict) and "action" in n}) == ["input_text.set_value", "persistent_notification.create", "script.ecco_alert_raise"]
+      and "script.ecco_gentle_charge_start_guarded" not in str(told_a))
 SERVICES = sorted({n["action"] for n in walk(PKG) if isinstance(n, dict) and "action" in n})
 # changed deliberately (HA-19, review RC d61ffb4): the package also asks the alert script for ONE quiet INFO notice (key ALR_GENTLE_NIGHT) for every outcome that is not a normal start
 ALLOWED = ["input_datetime.set_datetime", "input_text.set_value", "persistent_notification.create", "persistent_notification.dismiss", "script.ecco_alert_raise", "script.ecco_gentle_charge_start_guarded"]

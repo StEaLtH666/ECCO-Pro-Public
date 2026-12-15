@@ -68,8 +68,9 @@ def at_local(hhmm: str, day_offset: int = 1) -> float:
 class Night:
     """One world: the real packages, a fake dongle, helpers to move entities."""
 
-    def __init__(self, delay: float = 0.0, session: bool = True, unattended: bool = False, dt: str = "today", house_w: float = 500.0, native: bool = False):
-        sim = W.Sim(datetime_default=dt, minute_refresh_delay=delay)
+    def __init__(self, delay: float = 0.0, session: bool = True, unattended: bool = False, dt: str = "today", house_w: float = 500.0, native: bool = False, t0: float | None = None):
+        # t0: the instant Home Assistant starts (the default is the model's START, 13:00 local); H2-NS-01 starts it INSIDE the night window
+        sim = W.Sim(**({"t0": t0} if t0 is not None else {}), datetime_default=dt, minute_refresh_delay=delay)
         # the alert package's own conditions and receiver are NOT loaded (the alert suite covers them and every state change would be re-rendered across them): the alert helpers and
         # scripts are, because the scheduler asks script.ecco_alert_raise for its INFO notices; the one input of the readiness that comes from them is set by hand
         sim.load(*[str(PK / f"{n}.yaml") for n in ("ecco_recovery_gate", "ecco_alert_helpers", "ecco_alert_scripts", "ecco_readiness")])
@@ -248,6 +249,167 @@ n.s.set("sensor.ecco_plan_export_hold", "held", {"held_by": "skip_tonight"})
 ready_for_night(n)
 n.run_to("00:40")
 check("Skip tonight: no attended night either (OVERRIDE_ACTIVE blocks readiness first), and the owner's own choice raises no alert", n.press == [] and n.alerts() == [], n.result())
+
+# ======================================================================================================================================================
+T.section("5 hafix round 3: H2-GS-01, the Skip tonight sentence of the guarded start was unreachable")
+# H2-GS-01 (isolated real Home Assistant run, 15 Dec 2026): with the REAL readiness an override is its own blocker (token OVERRIDE_ACTIVE), so the guarded start refused a Skip tonight
+# (and a Hold battery and a Prepare for power cut) with "NOT_READY ... blocked by OVERRIDE_ACTIVE" and the sentences written for them (SKIP_TONIGHT, OVERRIDE_ACTIVE) never reached the
+# owner: each package passed its own suite against a stub of the other. These checks FAIL on 419a49e (the first word of the result is NOT_READY) and pass with the override_explains rule.
+GUARD = "ecco_gentle_charge_start_guarded"
+LASTR = "input_text.ecco_gentle_last_result"
+
+
+def guarded(hold: str, held_by: str = "", source: str = "MANUAL", extra=None, **kw):
+    """A world inside the window (the readiness has its plan), the nightly attempt already recorded, then ONE direct call of the guarded start under the override."""
+    n = Night(delay=0.0, **kw)
+    ready_for_night(n)
+    # the nightly scheduler is kept out of this world (its attempt for the night is recorded, so it asks for nothing): these checks are about the guarded start itself
+    n.s.set("input_text.ecco_nightly_last_attempt", str(int(at_local("00:30"))))
+    n.s.set("sensor.ecco_plan_export_hold", hold, {"held_by": held_by} if held_by else {})
+    if extra:
+        extra(n)
+    n.run_to("00:35")
+    before = (len(n.plan_calls), len(n.press))
+    n.s.run_script(GUARD, {"source": source}, wait=2.0)
+    return n, before
+
+
+n, before = guarded("held", "skip_tonight")
+rd = n.s.state("sensor.ecco_readiness_gentle")
+check("H2-GS-01 setup: inside the window the readiness is NOT_READY with OVERRIDE_ACTIVE as its ONLY blocker (the real readiness, as on the real instance)",
+      rd == "NOT_READY" and n.s.state("sensor.ecco_readiness_gentle").startswith("NOT_READY") and n.s.states["sensor.ecco_readiness_gentle"][1].get("attended_blockers") == "OVERRIDE_ACTIVE",
+      f"{rd} {n.s.states['sensor.ecco_readiness_gentle'][1]}")
+check("H2-GS-01: a Skip tonight is refused with SKIP_TONIGHT and its own sentence (tonight's charge was not started, the inverter's own charging is not affected)",
+      n.s.state(LASTR).startswith("REFUSED SKIP_TONIGHT - ") and "tonight's Gentle charge was not started" in n.s.state(LASTR) and "inverter's own time-of-use charging is not affected" in n.s.state(LASTR),
+      n.s.state(LASTR))
+note = n.s.notifications.get("ecco_gentle_start_refused")
+check("H2-GS-01: the persistent notice says the same and names the reason", note is not None and "reason SKIP_TONIGHT" in str(note), str(note))
+check("H2-GS-01: and nothing was asked of the dongle (no plan, no arm, no press)", (len(n.plan_calls), len(n.press)) == before and not n.started() and n.s.state(f"switch.{D}_gentle_charge_write_enable") == "off")
+check("H2-GS-01: the same, as a scheduled request (NIGHTLY_SCHEDULE with the session on)", guarded("held", "skip_tonight", source="NIGHTLY_SCHEDULE")[0].s.state(LASTR).startswith("REFUSED SKIP_TONIGHT - "))
+for held_by, want in (("hold_battery", "OVERRIDE_ACTIVE"), ("prepare_power_cut", "OVERRIDE_ACTIVE"), ("skip_tonight,hold_battery", "OVERRIDE_ACTIVE"), ("", "OVERRIDE_UNREADABLE")):
+    n, before = guarded("held", held_by)
+    check(f"H2-GS-01: an override held by {held_by or 'nobody the record can name'!r} reads {want}, not NOT_READY", n.s.state(LASTR).startswith(f"REFUSED {want} - ") and (len(n.plan_calls), len(n.press)) == before
+          and not n.started(), n.s.state(LASTR))
+n, before = guarded("unknown")
+check("H2-GS-01: an override record that cannot be read (the hold sensor reads unknown) is refused with its own sentence OVERRIDE_UNREADABLE (it fails closed)",
+      n.s.state(LASTR).startswith("REFUSED OVERRIDE_UNREADABLE - ") and (len(n.plan_calls), len(n.press)) == before and not n.started(), n.s.state(LASTR))
+# any OTHER blocker, alone or together with the override, still ends in NOT_READY and names both
+n, before = guarded("held", "skip_tonight", extra=lambda w: w.s.set(f"sensor.{D}_ecco_supervision_supervised_s", "300"))
+check("H2-GS-01: an override TOGETHER with another blocker (supervision not stable) is still NOT_READY and names both blockers",
+      n.s.state(LASTR).startswith("REFUSED NOT_READY - ") and "OVERRIDE_ACTIVE" in n.s.state(LASTR) and "SUPERVISION_UNSTABLE" in n.s.state(LASTR), n.s.state(LASTR))
+n, before = guarded("clear", extra=lambda w: w.s.set(f"sensor.{D}_ecco_supervision_supervised_s", "300"))
+check("H2-GS-01: no override and another blocker: NOT_READY exactly as before", n.s.state(LASTR).startswith("REFUSED NOT_READY - ") and "SUPERVISION_UNSTABLE" in n.s.state(LASTR)
+      and "OVERRIDE_ACTIVE" not in n.s.state(LASTR), n.s.state(LASTR))
+n, before = guarded("clear")
+check("H2-GS-01: no override and nothing else blocking: the guarded start still STARTS (the new branch refuses nothing that started before)", n.started() and len(n.plan_calls) == before[0] + 1
+      and len(n.press) == before[1] + 1, f"{n.s.state(LASTR)!r} {n.plan_calls}")
+n, before = guarded("held", "skip_tonight", extra=lambda w: w.s.set("input_boolean.ecco_gentle_automation_enabled", "off"))
+check("H2-GS-01: with the Gentle automation switch off the readiness blocks on it as well, so the override sentence is not offered (NOT_READY names both)",
+      n.s.state(LASTR).startswith("REFUSED NOT_READY - ") and "AUTOMATION_DISABLED" in n.s.state(LASTR), n.s.state(LASTR))
+
+# ======================================================================================================================================================
+T.section("6 hafix round 3: H2-NS-01, a Home Assistant that starts AFTER the window opened tells the missed night")
+# H2-NS-01 (isolated real Home Assistant run, 15 Dec 2026, MEASURED on clocks 00:30:09 / 00:30:44): when Home Assistant was not running at the due minute the nightly start did not run (no
+# trace), nothing started (R9, correct) and NOTHING told the owner. The new automation ecco_nightly_missed_told tells it once, after the nightly start's own run can no longer be in flight.
+# Every check of "told" FAILS on 419a49e (no such automation, no result text, no alert) and passes now; every check of "not told" holds on both.
+TOLD_ID = "ecco_nightly_missed_told"
+
+
+def night_started_at(hhmm: str, sec: int = 0, **kw):
+    """Home Assistant STARTS at the local time `hhmm:sec` of the night (the window 00:30 to 05:30 is already open or about to open); the guarded chain is the real one."""
+    n = Night(delay=0.0, t0=at_local(hhmm) + sec, **kw)
+    n.s.set(f"sensor.{D}_ecco_supervision_supervised_s", "3600")
+    n.s.settle()
+    return n
+
+
+def told(n) -> bool:
+    return n.result().startswith("SKIPPED MISSED - ")
+
+
+def missed_told_runs(n) -> int:
+    return len([a for a in n.s.automations if a.id == TOLD_ID for _ in a.fired])
+
+
+WIN = str(int(at_local("00:30")))
+n = night_started_at("00:30", 25)
+check("H2-NS-01: the model starts Home Assistant 25 s AFTER the due minute (the real run's edge_c clock): the nightly start did not run, nothing started, nothing is told yet",
+      n.press == [] and n.plan_calls == [] and not n.started() and n.result() == "" and n.s.state("input_text.ecco_nightly_last_attempt") == "" and n.alerts() == [], f"{n.result()!r}")
+n.run_to("00:40")
+check("H2-NS-01: still silent at 00:40 (the nightly start's own run could still be in flight until 660 s after the due time)", n.result() == "" and n.alerts() == [])
+n.run_to("00:42")
+a = n.alerts()
+check("H2-NS-01: at 00:41 the owner is told ONCE: the MISSED result text, the persistent notice and ONE quiet INFO alert (the same three writes as the nightly start's missed run)",
+      told(n) and "was NOT started late" in n.result() and len(a) == 1 and a[0]["level"] == "INFO" and a[0]["event"] in ("RAISE", "REPEAT") and "reason MISSED" in a[0]["text"] and W.text_problems(a[0]["text"]) == []
+      and "reason MISSED" in str(n.s.notifications.get("ecco_gentle_nightly")) and a[0]["source"] == f"automation.{TOLD_ID}", f"{n.result()!r} {a}")
+check("H2-NS-01: the window is recorded as attempted (so nothing is told twice) and NOTHING was asked of the dongle (no plan, no arm, no press), no lease", n.s.state("input_text.ecco_nightly_last_attempt") == WIN
+      and n.press == [] and n.plan_calls == [] and not n.started() and n.s.state(f"switch.{D}_gentle_charge_write_enable") == "off", n.s.state("input_text.ecco_nightly_last_attempt"))
+n.run_to("05:00")
+check("H2-NS-01: and it stays told once for the rest of the window", len(n.alerts()) == 1 and n.press == [])
+check("H2-NS-01: no template error and no warning of the model", n.s.template_errors == [] and n.s.warnings == [], str((n.s.template_errors[:2], n.s.warnings[:2])))
+n = night_started_at("00:36", 0)
+n.run_to("00:40")
+check("H2-NS-01: Home Assistant starts at 00:36 (six minutes after the due time): not told before the nightly start's run can be over", n.result() == "" and n.alerts() == [])
+n.run_to("00:42")
+check("H2-NS-01: ... and told at 00:41", told(n) and len(n.alerts()) == 1 and n.press == [], n.result())
+n = night_started_at("02:00", 0)
+n.run_to("02:01")
+check("H2-NS-01: Home Assistant starts at 02:00, inside the window and long after the due time: told at once, once", told(n) and len(n.alerts()) == 1 and n.press == [] and n.plan_calls == [], n.result())
+n = night_started_at("00:30", 25, unattended=False)
+n.s.set("input_number.ecco_gentle_start_offset_min", "30")
+n.s.settle()
+n.run_to("01:00")
+check("H2-NS-01: with the owner's 30 minute offset the due time is 01:00: Home Assistant started at 00:30:25, the due time is still AHEAD, so nothing is told yet and the nightly start asks at 01:00",
+      n.result().startswith("STARTED") or n.started(), f"{n.result()!r}")
+# a Home Assistant that starts BEFORE the due minute leaves the night to the nightly start, which starts it normally and tells nothing more
+n = night_started_at("00:29", 50)
+n.run_to("00:50")
+check("H2-NS-01: Home Assistant started at 00:29:50 (before the due minute): the nightly start starts the night normally and the new automation tells nothing (one attended-night INFO only)",
+      n.started() and n.result().startswith("STARTED") and len(n.alerts()) == 1 and "ATTENDED night" in n.alerts()[0]["text"] and not told(n), f"{n.result()!r} {n.alerts()}")
+# the nightly start fires on a LATE edge itself (the TOU table of the dongle arrives 45 s after the start): it tells the missed run, and the new automation adds nothing
+n = night_started_at("00:30", 25)
+for i in range(1, 7):
+    n.s.set(f"sensor.{D}_ecco_timezone{i}_time", "unavailable")
+n.s.settle()
+n.s.advance(40)
+for i, (tm, c, soc) in enumerate(TOU, 1):
+    n.s.set(f"sensor.{D}_ecco_timezone{i}_time", tm)
+n.s.settle()
+n.run_to("00:35")
+first = n.result()
+check("H2-NS-01: the dongle's TOU table arrives 45 s after the start: the nightly start sees the edge and tells the missed run ITSELF (R9)", first.startswith("SKIPPED MISSED - ") and len(n.alerts()) == 1 and n.press == [], f"{first!r} {n.alerts()}")
+n.run_to("00:50")
+check("H2-NS-01: and the new automation tells NOTHING more (one result, one alert: never twice)", n.result() == first and len(n.alerts()) == 1 and n.press == [], f"{n.result()!r} {len(n.alerts())}")
+# what is NOT told
+for label, setup in (("the Gentle automation switch is off (the owner's own choice)", lambda w: w.s.set("input_boolean.ecco_gentle_automation_enabled", "off")),
+                     ("a Skip tonight is held (the owner's own choice)", lambda w: w.s.set("sensor.ecco_plan_export_hold", "held", {"held_by": "skip_tonight"})),
+                     ("a Gentle lease is already open", lambda w: w.s.set(f"binary_sensor.{D}_gentle_charge_active", "on")),
+                     ("a Free Power lease is open", lambda w: w.s.set(f"binary_sensor.{D}_free_power_active", "on")),
+                     ("this window was already attempted (the nightly start ran before the restart)", lambda w: w.s.set("input_text.ecco_nightly_last_attempt", WIN)),
+                     ("the clock is not trusted for Home Assistant schedules", lambda w: w.s.set("binary_sensor.ecco_time_trusted_for_ha_schedules", "off"))):
+    n = night_started_at("00:30", 25)
+    setup(n)
+    n.s.settle()
+    n.run_to("01:00")
+    check(f"H2-NS-01: nothing is told when {label}", n.result() == "" and n.alerts() == [] and n.press == [] and n.plan_calls == [] and n.s.notifications.get("ecco_gentle_nightly") is None
+          and (n.s.state("input_text.ecco_nightly_last_attempt") in ("", WIN)), f"{n.result()!r} {n.alerts()}")
+for label, hhmm, sec in (("after the window ended (05:40)", "05:40", 0), ("long before the window (22:00)", "22:00", 0), ("a due time still ahead (00:10)", "00:10", 0)):
+    n = night_started_at(hhmm, sec)
+    n.run_to("23:59" if hhmm == "22:00" else ("00:29" if hhmm == "00:10" else "06:30"), 1 if hhmm == "22:00" else 1)
+    check(f"H2-NS-01: Home Assistant starting {label} tells nothing", n.result() == "" and n.alerts() == [] and n.press == [], f"{n.result()!r} {n.alerts()}")
+# the clock never becomes trusted: the bounded wait ends and nothing is told or written
+n = night_started_at("00:30", 25)
+n.s.set("binary_sensor.ecco_time_trusted_for_ha_schedules", "off")
+n.s.settle()
+n.run_to("01:30")
+check("H2-NS-01: a clock that is never trusted ends the bounded 10 minute wait quietly: nothing told, nothing written, no warning", n.result() == "" and n.alerts() == [] and n.s.warnings == [], f"{n.s.warnings[:2]}")
+# the automation only ever writes the three things and asks nothing of the dongle
+n = night_started_at("00:30", 25)
+n.run_to("00:45")
+svc = sorted({c[1] for c in n.s.service_log if c[0] >= at_local("00:30")})
+check("H2-NS-01: in a told night the only services called are the helper writes, the persistent notice and the alert script (no dongle service, no button, no switch)",
+      all(s_.startswith(("input_text.", "persistent_notification.", "script.ecco_alert_raise", "input_datetime.", "notify.", "script.turn_on", "timer.", "input_boolean.", "input_number.")) for s_ in svc)
+      and not [s_ for s_ in svc if s_.startswith(("esphome", "button", "switch", "number", "select"))], str(svc))
 
 # ======================================================================================================================================================
 T.section("5 what this suite cannot prove")

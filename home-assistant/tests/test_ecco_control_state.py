@@ -1516,7 +1516,7 @@ def main() -> int:
     check(f"every status text the firmware can publish for the two functions ({len(lits)} literals and {len(FILLED)} formatted ones) lands in exactly one family, the families through the lifecycle are "
           "the reference's, a FAULT text is never ready, and a stale DONE or STARTING text with every flag off is IDLE; the {n} hand-written expectations hold".format(n=len(EXPECTED_FAMILY)), vb == [], str(vb[:3]))
     check("the gate package's codes are exactly the sentences' (every code the gate can name has a plain sentence, and no sentence is left without a code)",
-          set(X.GATE_SENTENCES) - {"GATE_INCONSISTENT"} == GATE_PACKAGE_CODES and len(GATE_PACKAGE_CODES) == 24, str(sorted(GATE_PACKAGE_CODES))[:200])
+          set(X.GATE_SENTENCES) - {"GATE_INCONSISTENT"} == GATE_PACKAGE_CODES and len(GATE_PACKAGE_CODES) == 25, str(sorted(GATE_PACKAGE_CODES))[:200])
 
     print("[7] real gate")
     rg = real_gate_problems()

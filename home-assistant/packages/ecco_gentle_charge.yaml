@@ -1495,6 +1495,13 @@ script:
             {{ state_attr('sensor.ecco_readiness_gentle', 'unattended_blockers' if ((source | default('MANUAL') | string | upper) == 'NIGHTLY_SCHEDULE' and not is_state('input_boolean.ecco_commissioning_session', 'on')) else 'attended_blockers') | default('READINESS_UNREADABLE', true) }}
           plan_hold: "{{ states('sensor.ecco_plan_export_hold') }}"
           held_by: "{{ state_attr('sensor.ecco_plan_export_hold', 'held_by') | string | lower }}"
+          # H2-GS-01 (isolated Home Assistant run, 15 Dec 2026; hafix round 3): the readiness counts an override as its own blocker (blocker code OVERRIDE_ACTIVE: the hold sensor reads anything
+          # but clear), so a Skip tonight, a Hold battery or a Prepare for power cut made the NOT_READY branch below answer first and the override sentences further down (SKIP_TONIGHT,
+          # OVERRIDE_ACTIVE, OVERRIDE_UNREADABLE) could never be reached: the owner read "blocked by OVERRIDE_ACTIVE" and never the sentence that says tonight's charge was skipped and the
+          # inverter's own charging is not affected. When the override is the ONLY blocker and the hold sensor does not read clear, the chain now goes on to those branches, each of
+          # which refuses (a hold that is not clear is held or unreadable, and both are refused below); any other blocker, alone or together with the override, still ends in NOT_READY.
+          # Nothing is started in either case.
+          override_explains: "{{ (blockers | string | trim) == 'OVERRIDE_ACTIVE' and plan_hold != 'clear' }}"
           # tested as a positive range INSIDE the template: a variable holding nan or inf would be text and break every comparison
           hb_age: >-
             {%- set h = states('sensor.ecco_clock_dongle_ecco_supervision_heartbeat_age') | float(-1) -%}
@@ -1518,7 +1525,7 @@ script:
             {%- endfor -%}
             {%- if src not in ['MANUAL', 'NIGHTLY_SCHEDULE', 'RUNNER', 'ASSISTED_ACCEPT'] -%}SOURCE_UNKNOWN|The start source is not one of MANUAL, NIGHTLY_SCHEDULE, RUNNER or ASSISTED_ACCEPT, so nothing was started.
             {%- elif not is_state('binary_sensor.ecco_recovery_latch', 'off') -%}RECOVERY_LATCH|The recovery latch is on or cannot be read, so nothing was started. The Recovery panel shows why.
-            {%- elif not ((ready == 'UNATTENDED_READY') or (ready == 'ATTENDED_READY' and (src != 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_commissioning_session', 'on')))) -%}NOT_READY|Gentle is not ready for this start (blocked by {{ blockers }}), so nothing was started.
+            {%- elif not ((ready == 'UNATTENDED_READY') or (ready == 'ATTENDED_READY' and (src != 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_commissioning_session', 'on')))) and not override_explains -%}NOT_READY|Gentle is not ready for this start (blocked by {{ blockers }}), so nothing was started.
             {%- elif src == 'NIGHTLY_SCHEDULE' and f[0] == 'OK' and (f | length) == 9 and f[1] != 'tou' -%}OUTSIDE_WINDOW|No grid-charge window of the live TOU table contains now, so the scheduled start was not made.
             {%- elif not is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'on') or not is_state('binary_sensor.ecco_clock_dongle_configuration_online', 'on') or states('sensor.ecco_clock_dongle_gentle_charge_status') in ['unknown', 'unavailable', ''] -%}DONGLE_UNAVAILABLE|The dongle or its telemetry is unavailable (or the Gentle firmware is not running), so nothing was started.
             {%- elif not (hb_age >= 0 and hb_age <= 60) -%}DONGLE_STALE|The dongle's supervision heartbeat is not current, so nothing was started.

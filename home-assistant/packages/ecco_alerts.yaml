@@ -878,7 +878,12 @@ automation:
   # ---- HA-270 / HA-271: the runner dead-man and the bridge dead-man fired ----------------------------------------------------------------------------------
   - id: ecco_alert_deadman_supervisor_fire
     alias: "ECCO ALERT - runner dead-man expired"
-    mode: single
+    # H2-DM-01 (isolated Home Assistant run, 15 Dec 2026; hafix round 3): this run lasts 90 s when nothing is charging (the delay below). In mode single a SECOND expiry of the supervisor
+    # timer inside those 90 s (the runner reported once, ended the first alert and fell silent again) was dropped without a trace (max_exceeded silent) and raised no second WARN.
+    # A second run is independent of the first (its own variables, its own tail), so the runs may overlap. The runner restarts a 25 s timer with every heartbeat, so two expiries are at
+    # least 25 s apart and at most FOUR runs can be alive inside one 90 s tail (starts at 0, 25, 50 and 75 s); five leaves a margin and the silent drop only ever applies to a sixth.
+    mode: parallel
+    max: 5
     max_exceeded: silent
     triggers:
       - trigger: event

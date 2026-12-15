@@ -435,7 +435,7 @@
    "value": "3600"
   }
  ],
- "content_sha256": "83b06abe6f9cbe588023c0d6e8e95af5ceb03f145e678edf52f727eb8046654e",
+ "content_sha256": "a950389a101a84f1ad5a3bfcd5a237c0935f8ef1e51622720982ddff4f60e0d6",
  "contract_id": "ecco-contract/1",
  "contract_version": "1.0.0",
  "device_slug": "ecco_clock_dongle",
@@ -1982,7 +1982,7 @@
    "owner": "WP2",
    "type": "script",
    "unit": "",
-   "values": "no fields"
+   "values": "fields: verified_at_display (boolean, required: the owner's statement that the inverter display was checked)"
   },
   {
    "consumers": [

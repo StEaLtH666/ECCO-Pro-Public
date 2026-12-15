@@ -112,6 +112,33 @@ for a in ("ecco_alert_f4_events", "ecco_alert_recovery_events", "ecco_alert_prot
           "ecco_alert_unexplained_change", "ecco_alert_deadman_receive", "ecco_alert_session_arm", "ecco_alert_deadman_supervisor_fire", "ecco_alert_deadman_bridge_fire",
           "ecco_alert_hazard_latch", "ecco_alert_ack", "ecco_alert_ha_start_resync"):
     check(f"contract automation {a} exists", a in autos)
+# HA-025 (review of d61ffb4, found again by the part E integration, fixed in hafix round 3): registry/ecco_entity_contract.json described script.ecco_alert_reset as having "no fields", but the script has
+# the required field verified_at_display (the owner's statement that the display was checked). FAILS on 419a49e for HA-025 and for nothing else: every script row of the contract is read against the
+# package that defines it (a script with a declared field is never "no fields", "no fields" means none declared, every field a row names is declared by the script; the contract's own content hash is verified).
+sys.path.insert(0, str(PK.parents[1] / "registry"))
+import ecco_r1_contract as _C  # noqa: E402
+
+_contract = _C.load_contract()
+_pkg_scripts = {}
+for _f in sorted(PK.glob("*.yaml")):
+    for _k, _v in ((yaml.load(_f.read_text(encoding="utf-8"), Loader=W._Loader) or {}).get("script") or {}).items():
+        _pkg_scripts[_k] = (_v or {}).get("fields") or {}
+_rows = [r for r in _contract["ha_entities"] if r.get("type") == "script" and r["entity_id"].split(".", 1)[1] in _pkg_scripts]
+_bad = []
+for _r in _rows:
+    _declared = set(_pkg_scripts[_r["entity_id"].split(".", 1)[1]])
+    _vals = str(_r["values"])
+    if _vals == "no fields":
+        if _declared:
+            _bad.append(f"{_r['id']} {_r['entity_id']} is described as having no fields but declares {sorted(_declared)}")
+    elif _vals.startswith("fields: "):
+        _named = {item.strip().split(" ")[0].strip() for item in _re0.sub(r"\([^)]*\)", "", _vals[len("fields: "):]).split(",")}
+        if not _named <= _declared:
+            _bad.append(f"{_r['id']} {_r['entity_id']} names {sorted(_named - _declared)} which the script does not declare")
+    else:
+        _bad.append(f"{_r['id']} {_r['entity_id']}: values {_vals!r} is neither 'no fields' nor 'fields: ...'")
+check("HA-025: every script row of registry/ecco_entity_contract.json agrees with the package that defines it (script.ecco_alert_reset names its required field verified_at_display, not 'no fields')",
+      len(_rows) >= 12 and not _bad and "verified_at_display" in next(r for r in _rows if r["id"] == "HA-025")["values"], str(_bad))
 check("the channel scripts are separate scripts started with script.turn_on (one broken channel cannot silence another)",
         "script.turn_on" in FILES["ecco_alert_scripts"] and all(DOCS["ecco_alert_scripts"]["script"][c]["mode"] == "parallel" for c in
                                                                  ("ecco_alert_channel_phone", "ecco_alert_channel_audible", "ecco_alert_channel_persistent", "ecco_alert_channel_second")))
@@ -1074,6 +1101,58 @@ check("ALR_PROTECTION_DATA_UNTRUSTED: is lowering, is set to stop, Change nothin
 check("ALR_IMPORT_HIGH no longer claims that ECCO only ever lowers its own charging (the integrated build has gated raises and ungated owner paths)", "only ever" not in by_key["ALR_IMPORT_HIGH"] and "lowers its own charging where it can" in by_key["ALR_IMPORT_HIGH"])
 check("no alert text guarantees a protection: none says always, guaranteed, cannot fail or keeps running", not [k for k, t in by_key.items() if _re0.search(r"\b(always|guarantee[d]?|cannot fail|keeps running)\b", t, _re0.I)], str([k for k, t in by_key.items() if _re0.search(r"\b(always|guarantee[d]?|cannot fail|keeps running)\b", t, _re0.I)]))
 done(nz)
+done(s)
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [11] round 3 (hafix)
+T.section("11 hafix round 3 (H2-DM-01 of the isolated Home Assistant run: a second dead-man expiry inside the 90 s tail)")
+# H2-DM-01 (MEASURED on a real Home Assistant 2026.12.2, traces `failed_single`): the runner dead-man automation was mode single and its run lasts 90 s when nothing is charging, so a runner
+# that reported once, ended the first alert and fell silent again within those 90 s raised NO second WARN. FAILS on 419a49e (one RAISE, the second expiry dropped), passes with mode parallel.
+dm = {a["id"]: a for a in DOCS["ecco_alerts"]["automation"]}["ecco_alert_deadman_supervisor_fire"]
+check("H2-DM-01: the runner dead-man automation runs in parallel (mode parallel, max 5: two expiries are at least 25 s apart, so at most four runs overlap inside one 90 s tail)",
+      dm.get("mode") == "parallel" and dm.get("max") == 5 and 4 <= dm.get("max") <= 10, str((dm.get("mode"), dm.get("max"))))
+s = aws()
+s.set_state(SES, "on")
+s.advance(30)
+s.webhook(WH, hb(s, seq=1))
+keepalive(s, 30)                                                                   # the 25 s timer finishes: the first WARN and the first run's 90 s tail (the bridge stays alive)
+check("H2-DM-01: the first expiry raises the WARN (nothing is charging)", [e["level"] for e in ev(s, "ALR_SUPERVISOR_LOST", "RAISE")] == ["WARN"], str(ev(s, "ALR_SUPERVISOR_LOST")))
+s.webhook(WH, hb(s, seq=2))                                                        # the runner is back: the alert ends
+s.settle()
+check("H2-DM-01: a heartbeat ends it (CLEAR once)", len(ev(s, "ALR_SUPERVISOR_LOST", "CLEAR")) == 1)
+keepalive(s, 30)                                                                   # silent again: the second expiry lands 30 s after the first, INSIDE its 90 s tail
+check("H2-DM-01: a second expiry inside the first run's 90 s tail raises a SECOND WARN (it was dropped in mode single)",
+      [e["level"] for e in ev(s, "ALR_SUPERVISOR_LOST", "RAISE")] == ["WARN", "WARN"] and not [w for w in s.warnings if "deadman_supervisor_fire" in w],
+      f"{[e['level'] for e in ev(s, 'ALR_SUPERVISOR_LOST', 'RAISE')]} {[w for w in s.warnings if 'deadman_supervisor_fire' in w]}")
+keepalive(s, 200)                                                                  # the bridge stays alive (its own 30 s dead-man is a different alert); the runner stays silent
+check("H2-DM-01: with nothing charging no CRITICAL follows either tail", [e["level"] for e in ev(s, "ALR_SUPERVISOR_LOST", "RAISE")] == ["WARN", "WARN"] and latches(s)["deadman"] == "off",
+      str([e["level"] for e in ev(s, "ALR_SUPERVISOR_LOST", "RAISE")]) + " " + str(latches(s)))
+done(s)
+# the tail still does its job when the second expiry has overlapped it: charging starts, the runner stays silent, the CRITICAL comes at the end of the tail
+s = aws()
+s.set_state(SES, "on")
+s.advance(30)
+s.webhook(WH, hb(s, seq=1))
+keepalive(s, 30)
+s.webhook(WH, hb(s, seq=2))
+s.settle()
+keepalive(s, 30)                                                                   # second WARN while the first tail runs
+s.set_state(f"binary_sensor.{D}_gentle_charge_active", "on")
+keepalive(s, 120)
+check("H2-DM-01: a charge that starts while two tails overlap and a runner that stays silent end in a CRITICAL with its latch and critical push",
+      any(e["level"] == "CRITICAL" for e in ev(s, "ALR_SUPERVISOR_LOST")) and latches(s)["deadman"] == "on" and pushes(s, "critical"), str([e["level"] for e in ev(s, "ALR_SUPERVISOR_LOST")]))
+done(s)
+# the bound: four expiries 25 s apart inside one tail are all raised, none dropped
+s = aws()
+s.set_state(SES, "on")
+s.advance(30)
+s.webhook(WH, hb(s, seq=1))
+for i in range(4):
+    s.advance(26)                                                                  # expiry number i + 1
+    s.webhook(WH, hb(s, seq=2 + i))                                                # the runner reports again for a second
+    s.settle()
+check("H2-DM-01: four expiries 26 s apart (the fastest a flapping runner can produce) are all raised and each is ended by its heartbeat; none is dropped",
+      len(ev(s, "ALR_SUPERVISOR_LOST", "RAISE")) == 4 and len(ev(s, "ALR_SUPERVISOR_LOST", "CLEAR")) == 4 and not [w for w in s.warnings if "deadman_supervisor_fire" in w],
+      f"{len(ev(s, 'ALR_SUPERVISOR_LOST', 'RAISE'))} {len(ev(s, 'ALR_SUPERVISOR_LOST', 'CLEAR'))} {[w for w in s.warnings if 'deadman_supervisor_fire' in w]}")
 done(s)
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------- [9] never

@@ -40,9 +40,9 @@ PACKAGE_REL = "home-assistant/packages/ecco_tou_target_soc_edit.yaml"
 # sha256 (LF text) of the tsr1 package the pairs apply to: tsr1_transform.STAGE1T_SHA256 (the package before this layer).
 STAGE1T_BASE_SHA256 = "f52c77f3cfac7442b86dbe71c22f476c33e8ec2b8e029800ac423ee92ee9a35c"
 # sha256 (LF text) of the installed package with the recovery latch refusal: render_wp2l(<the tsr1 text>).
-STAGE1L_SHA256 = "4f7a916438883cdd3a2d5cb991733a042c14ed0bab5ee4b2e3d2ef55fd638703"
+STAGE1L_SHA256 = "713633b88cf6ed580c28ca39547fc03c379f31c24358c1290af5e04227acc5bc"
 # sha256 of the canonical serialisation of WPL_PAIRS (wpl_pairs_sha256()): a silent edit of any pair changes it.
-WPL_PAIRS_SHA256 = "6441b367baf47ec5448be276079e4784b3993d2ccc68c760a0d7d17b246e2241"
+WPL_PAIRS_SHA256 = "5859bcc7f0b674128943765cf304b553d264823c1fa8f720368460aacdd1d512"
 
 LATCH_ENTITY = "binary_sensor.ecco_recovery_latch"
 GATE_COPIES = ((12, 2), (16, 1), (24, 1))   # the four copies of the gate: Review and Apply (12 spaces), fresh read (16), last check (24)
@@ -81,7 +81,12 @@ HDR_GEN_AFTER = ("# tsr1 (2026-12-07): home-assistant/prototypes/acs-stage1/tsr1
 HDR_REFUSED_BEFORE = "# Refused on every setting: 00:00-03:00 local on the last Sunday of March and of October (UK clock change nights).\n"
 HDR_REFUSED_AFTER = (HDR_REFUSED_BEFORE
                      + "# Refused on every setting while ECCO is latched (wp2l): " + LATCH_ENTITY + " (the one latch input of Home Assistant\n"
-                     "# code) is not off, so on, unknown and unavailable all refuse; the firmware refuses a TOU write under the latch on its own as well.\n")
+                     "# code) is not off, so on, unknown and unavailable all refuse. Firmware guard: the firmware refuses an apply while the recovery latch is set,\n"
+                     "# F4 is pending, a planned stop is owed or a recovery record is open; and an apply that would START or RAISE grid charging on a slot that runs\n"
+                     "# now or starts within 5 minutes (a Grid tick, register 232 bit 0 while a Grid slot runs, a higher power or target of a running Grid slot) is\n"
+                     "# asked of the safe-release gate on trusted import data and followed by the 10 minute post-raise watch, or refused with a reason (nothing\n"
+                     "# written). An edit of a slot that is not running now is free: it takes effect at the slot start under the inverter's own behaviour and ECCO\n"
+                     "# does not gate that start. The inverter's own display is not an ECCO route. (hafix round 3: the text of CONTRACT_TEXT_PATCH_fw2.md section 7.1)\n")
 
 
 def _pairs() -> "list[tuple[str, str, int]]":

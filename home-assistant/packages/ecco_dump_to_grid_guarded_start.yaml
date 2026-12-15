@@ -17,6 +17,11 @@
 # A refusal presses nothing, writes the last-result text (input_text.ecco_plan_last_result) and raises ONE persistent notification.
 # It calls exactly one dongle service: the same start button press the card made before. The firmware still owns every start
 # interlock (two-step arm, snapshot, bus, limits), so this script adds checks and removes none.
+# HA-ISO-15 (isolated Home Assistant run of lane H1, 14 Dec 2026; applied in hafix round 3): a press of an UNAVAILABLE start button is silently
+# ignored by Home Assistant (a warning in its log and no error to the script), so the script reads the button first and refuses an
+# unavailable one with a word (START_BUTTON_UNAVAILABLE), like the guarded Free Power start does; `unknown` is the normal state of a button
+# that was never pressed and does not block. A press now leaves a word too (PRESSED ..., the dongle's own status decides whether it started),
+# so the last-result text never keeps an OLDER refusal after a later start.
 #
 # RESIDUAL (not hidden): the dongle's own Start button entity can still be pressed from the Home Assistant UI, another card or an
 # assistant, and that press is not bound by any override. Binding it needs a firmware gate (a flash, a separate approval).
@@ -32,6 +37,7 @@ script:
     mode: single
     sequence:
       - variables:
+          start_button: "{{ states('button.ecco_clock_dongle_start_dump_to_grid_now') }}"
           plan_hold: "{{ states('sensor.ecco_plan_export_hold') }}"
           # The reserve and the staged Stop SOC must each be a finite number from 0 to 100, tested as a positive range: a comparison with nan
           # is always false, and float() also accepts nan, inf and -inf (inf cannot be rounded, and the offline interpreter keeps nan and inf
@@ -49,7 +55,8 @@ script:
             {%- set s = states('number.ecco_clock_dongle_dump_to_grid_stop_soc') | float(-1) -%}
             {{ s if (s >= 0 and s <= 100) else -1 }}
           refusal: >-
-            {%- if plan_hold == 'held' -%}OVERRIDE_ACTIVE|A Hold battery, Skip tonight or Prepare for power cut is active, so Dump to Grid was not started.
+            {%- if start_button == 'unavailable' -%}START_BUTTON_UNAVAILABLE|The dongle's Dump to Grid start button is unavailable (the dongle is not answering), so nothing was pressed and Dump to Grid was not started.
+            {%- elif plan_hold == 'held' -%}OVERRIDE_ACTIVE|A Hold battery, Skip tonight or Prepare for power cut is active, so Dump to Grid was not started.
             {%- elif plan_hold != 'clear' -%}OVERRIDE_UNREADABLE|The override records cannot be read, so Dump to Grid was not started (it fails closed).
             {%- elif plan_reserve == -2 -%}RESERVE_INVALID|The effective reserve is not a number from 0 to 100, so Dump to Grid was not started (it fails closed).
             {%- elif plan_reserve < 0 -%}RESERVE_UNKNOWN|The effective reserve cannot be read, so Dump to Grid was not started (it fails closed).
@@ -78,3 +85,9 @@ script:
           - action: button.press
             target:
               entity_id: button.ecco_clock_dongle_start_dump_to_grid_now
+          # HA-ISO-15: a start leaves a word too, so the last-result helper never keeps an OLDER refusal after a later start
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_plan_last_result
+            data:
+              value: "{{ ('PRESSED the Dump to Grid start (guarded: no override active, staged Stop SOC ' ~ (staged_stop_soc | round(0) | int) ~ ' % is at or above the reserve ' ~ (plan_reserve | round(0) | int) ~ ' %). The dongle status decides whether it started.')[:250] }}"

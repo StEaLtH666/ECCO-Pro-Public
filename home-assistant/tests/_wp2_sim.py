@@ -827,6 +827,11 @@ class _Automation:
             if len(self.queue) < int(self.cfg.get("max", 10)):
                 self.queue.append(trigger)
             return
+        if self.runs and self.mode == "parallel" and len(self.runs) >= int(self.cfg.get("max", 10)):
+            # hafix round 3: Home Assistant drops a trigger beyond `max` parallel runs (its own default is 10); until now the model let any number run
+            self.dropped.append((sim.t, str(trigger["id"])))
+            sim.warnings.append(f"{sim.t:.3f} automation {self.id} maximum number of runs exceeded (trigger {trigger['id']} dropped)")
+            return
         if self.runs and self.mode == "restart":
             for r in self.runs:
                 r.alive = False

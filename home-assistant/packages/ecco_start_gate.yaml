@@ -32,6 +32,10 @@
 #                                   form YYYY-MM-DD HH:MM:SS, within 300 s of Home Assistant's clock. The proof is the VALUE of the text, never its arrival: Home Assistant resets a state's
 #                                   last_changed on a restart and on every reconnect of the dongle's API, so a copy of any age arrives "now". 300 s is thirty missed 10 s polls and equals the
 #                                   largest skew the time trust package still calls DEGRADED; a Home Assistant clock that far out can block here as well, which fails safe
+#     RECOVERY_LATCH                binary_sensor.ecco_recovery_latch (the one latch input of Home Assistant code, ecco_recovery_gate.yaml) must read off; unknown and unavailable count as on.
+#                                   While the dongle's recovery manager holds an emergency episode (after STOP GRID CHARGING or any protective stop) the DONGLE ITSELF refuses every start until the owner
+#                                   restores the saved profile or re-activates; the gate says so, where it used to read allowed for a start that would be refused (HA-ISO-11, isolated Home Assistant
+#                                   run of 14 Dec 2026, applied in hafix round 3). Nothing here lifts the latch and nothing unsafe was ever started on the strength of the old reading
 #     FREE_POWER_ACTIVE, FREE_POWER_OPERATION, FREE_POWER_SNAPSHOT   the three Free Power flags (a lease, a start or restore in progress, a saved snapshot waiting to be restored: the
 #                                   open recovery obligation; no separate lock entity exists today, the durable R12 lock is a firmware item not yet built) must each read off. For Charge Battery
 #                                   that is "already running or owed"; for Export to Grid it is "the other function"
@@ -132,6 +136,7 @@ template:
           {%- set ts = states('binary_sensor.ecco_time_trusted_for_ha_schedules') -%}
           {%- set tel = states('binary_sensor.ecco_clock_dongle_telemetry_online') -%}
           {%- set cfg = states('binary_sensor.ecco_clock_dongle_configuration_online') -%}
+          {%- set rl = states('binary_sensor.ecco_recovery_latch') -%}
           {%- set pt = states('sensor.ecco_clock_dongle_last_telemetry_update') -%}
           {%- set pdt = strptime(pt, '%Y-%m-%d %H:%M:%S', none) if pt not in bad else none -%}
           {%- set pskew = ((as_timestamp(now()) - as_timestamp(pdt)) | round(0)) if pdt is not none else none -%}
@@ -141,7 +146,8 @@ template:
           ('TIME_SCHEDULES', ts != 'on', 'binary_sensor.ecco_time_trusted_for_ha_schedules reads ' ~ ts ~ ' (it must read on): the Home Assistant clock is not shown to be right'),
           ('TELEMETRY_OFFLINE', tel != 'on', 'binary_sensor.ecco_clock_dongle_telemetry_online reads ' ~ tel ~ ' (it must read on): the inverter telemetry is not arriving'),
           ('CONFIGURATION_OFFLINE', cfg != 'on', 'binary_sensor.ecco_clock_dongle_configuration_online reads ' ~ cfg ~ ' (it must read on): the inverter configuration readback is not arriving'),
-          ('TELEMETRY_STALE', pskew is none or (pskew | abs) > 300, 'sensor.ecco_clock_dongle_last_telemetry_update ' ~ ('cannot be read (' ~ pt ~ ')' if pt in bad else ('is not a time (' ~ pt ~ ')' if pdt is none else 'is ' ~ ((pskew | abs) | int(0)) ~ ' s from the Home Assistant clock (limit 300 s)')) ~ ': the inverter data are not shown to be fresh')
+          ('TELEMETRY_STALE', pskew is none or (pskew | abs) > 300, 'sensor.ecco_clock_dongle_last_telemetry_update ' ~ ('cannot be read (' ~ pt ~ ')' if pt in bad else ('is not a time (' ~ pt ~ ')' if pdt is none else 'is ' ~ ((pskew | abs) | int(0)) ~ ' s from the Home Assistant clock (limit 300 s)')) ~ ': the inverter data are not shown to be fresh'),
+          ('RECOVERY_LATCH', rl != 'off', 'binary_sensor.ecco_recovery_latch reads ' ~ rl ~ ' (it must read off): the dongle recovery manager holds an emergency episode, so the dongle itself refuses every start until the owner restores the saved profile or re-activates')
           ] if hit -%}
           {%- set ns.c = ns.c + [code] -%}
           {%- set ns.b = ns.b + [code ~ ': ' ~ text] -%}
@@ -194,6 +200,7 @@ template:
             {%- set ts = states('binary_sensor.ecco_time_trusted_for_ha_schedules') -%}
             {%- set tel = states('binary_sensor.ecco_clock_dongle_telemetry_online') -%}
             {%- set cfg = states('binary_sensor.ecco_clock_dongle_configuration_online') -%}
+            {%- set rl = states('binary_sensor.ecco_recovery_latch') -%}
             {%- set pt = states('sensor.ecco_clock_dongle_last_telemetry_update') -%}
             {%- set pdt = strptime(pt, '%Y-%m-%d %H:%M:%S', none) if pt not in bad else none -%}
             {%- set pskew = ((as_timestamp(now()) - as_timestamp(pdt)) | round(0)) if pdt is not none else none -%}
@@ -203,7 +210,8 @@ template:
             ('TIME_SCHEDULES', ts != 'on', 'binary_sensor.ecco_time_trusted_for_ha_schedules reads ' ~ ts ~ ' (it must read on): the Home Assistant clock is not shown to be right'),
             ('TELEMETRY_OFFLINE', tel != 'on', 'binary_sensor.ecco_clock_dongle_telemetry_online reads ' ~ tel ~ ' (it must read on): the inverter telemetry is not arriving'),
             ('CONFIGURATION_OFFLINE', cfg != 'on', 'binary_sensor.ecco_clock_dongle_configuration_online reads ' ~ cfg ~ ' (it must read on): the inverter configuration readback is not arriving'),
-            ('TELEMETRY_STALE', pskew is none or (pskew | abs) > 300, 'sensor.ecco_clock_dongle_last_telemetry_update ' ~ ('cannot be read (' ~ pt ~ ')' if pt in bad else ('is not a time (' ~ pt ~ ')' if pdt is none else 'is ' ~ ((pskew | abs) | int(0)) ~ ' s from the Home Assistant clock (limit 300 s)')) ~ ': the inverter data are not shown to be fresh')
+            ('TELEMETRY_STALE', pskew is none or (pskew | abs) > 300, 'sensor.ecco_clock_dongle_last_telemetry_update ' ~ ('cannot be read (' ~ pt ~ ')' if pt in bad else ('is not a time (' ~ pt ~ ')' if pdt is none else 'is ' ~ ((pskew | abs) | int(0)) ~ ' s from the Home Assistant clock (limit 300 s)')) ~ ': the inverter data are not shown to be fresh'),
+            ('RECOVERY_LATCH', rl != 'off', 'binary_sensor.ecco_recovery_latch reads ' ~ rl ~ ' (it must read off): the dongle recovery manager holds an emergency episode, so the dongle itself refuses every start until the owner restores the saved profile or re-activates')
             ] if hit -%}
             {%- set ns.c = ns.c + [code] -%}
             {%- set ns.b = ns.b + [code ~ ': ' ~ text] -%}
@@ -255,6 +263,7 @@ template:
             {%- set ts = states('binary_sensor.ecco_time_trusted_for_ha_schedules') -%}
             {%- set tel = states('binary_sensor.ecco_clock_dongle_telemetry_online') -%}
             {%- set cfg = states('binary_sensor.ecco_clock_dongle_configuration_online') -%}
+            {%- set rl = states('binary_sensor.ecco_recovery_latch') -%}
             {%- set pt = states('sensor.ecco_clock_dongle_last_telemetry_update') -%}
             {%- set pdt = strptime(pt, '%Y-%m-%d %H:%M:%S', none) if pt not in bad else none -%}
             {%- set pskew = ((as_timestamp(now()) - as_timestamp(pdt)) | round(0)) if pdt is not none else none -%}
@@ -264,7 +273,8 @@ template:
             ('TIME_SCHEDULES', ts != 'on', 'binary_sensor.ecco_time_trusted_for_ha_schedules reads ' ~ ts ~ ' (it must read on): the Home Assistant clock is not shown to be right'),
             ('TELEMETRY_OFFLINE', tel != 'on', 'binary_sensor.ecco_clock_dongle_telemetry_online reads ' ~ tel ~ ' (it must read on): the inverter telemetry is not arriving'),
             ('CONFIGURATION_OFFLINE', cfg != 'on', 'binary_sensor.ecco_clock_dongle_configuration_online reads ' ~ cfg ~ ' (it must read on): the inverter configuration readback is not arriving'),
-            ('TELEMETRY_STALE', pskew is none or (pskew | abs) > 300, 'sensor.ecco_clock_dongle_last_telemetry_update ' ~ ('cannot be read (' ~ pt ~ ')' if pt in bad else ('is not a time (' ~ pt ~ ')' if pdt is none else 'is ' ~ ((pskew | abs) | int(0)) ~ ' s from the Home Assistant clock (limit 300 s)')) ~ ': the inverter data are not shown to be fresh')
+            ('TELEMETRY_STALE', pskew is none or (pskew | abs) > 300, 'sensor.ecco_clock_dongle_last_telemetry_update ' ~ ('cannot be read (' ~ pt ~ ')' if pt in bad else ('is not a time (' ~ pt ~ ')' if pdt is none else 'is ' ~ ((pskew | abs) | int(0)) ~ ' s from the Home Assistant clock (limit 300 s)')) ~ ': the inverter data are not shown to be fresh'),
+            ('RECOVERY_LATCH', rl != 'off', 'binary_sensor.ecco_recovery_latch reads ' ~ rl ~ ' (it must read off): the dongle recovery manager holds an emergency episode, so the dongle itself refuses every start until the owner restores the saved profile or re-activates')
             ] if hit -%}
             {%- set ns.c = ns.c + [code] -%}
             {%- set ns.b = ns.b + [code ~ ': ' ~ text] -%}
@@ -321,6 +331,7 @@ template:
           {%- set ts = states('binary_sensor.ecco_time_trusted_for_ha_schedules') -%}
           {%- set tel = states('binary_sensor.ecco_clock_dongle_telemetry_online') -%}
           {%- set cfg = states('binary_sensor.ecco_clock_dongle_configuration_online') -%}
+          {%- set rl = states('binary_sensor.ecco_recovery_latch') -%}
           {%- set pt = states('sensor.ecco_clock_dongle_last_telemetry_update') -%}
           {%- set pdt = strptime(pt, '%Y-%m-%d %H:%M:%S', none) if pt not in bad else none -%}
           {%- set pskew = ((as_timestamp(now()) - as_timestamp(pdt)) | round(0)) if pdt is not none else none -%}
@@ -330,7 +341,8 @@ template:
           ('TIME_SCHEDULES', ts != 'on', 'binary_sensor.ecco_time_trusted_for_ha_schedules reads ' ~ ts ~ ' (it must read on): the Home Assistant clock is not shown to be right'),
           ('TELEMETRY_OFFLINE', tel != 'on', 'binary_sensor.ecco_clock_dongle_telemetry_online reads ' ~ tel ~ ' (it must read on): the inverter telemetry is not arriving'),
           ('CONFIGURATION_OFFLINE', cfg != 'on', 'binary_sensor.ecco_clock_dongle_configuration_online reads ' ~ cfg ~ ' (it must read on): the inverter configuration readback is not arriving'),
-          ('TELEMETRY_STALE', pskew is none or (pskew | abs) > 300, 'sensor.ecco_clock_dongle_last_telemetry_update ' ~ ('cannot be read (' ~ pt ~ ')' if pt in bad else ('is not a time (' ~ pt ~ ')' if pdt is none else 'is ' ~ ((pskew | abs) | int(0)) ~ ' s from the Home Assistant clock (limit 300 s)')) ~ ': the inverter data are not shown to be fresh')
+          ('TELEMETRY_STALE', pskew is none or (pskew | abs) > 300, 'sensor.ecco_clock_dongle_last_telemetry_update ' ~ ('cannot be read (' ~ pt ~ ')' if pt in bad else ('is not a time (' ~ pt ~ ')' if pdt is none else 'is ' ~ ((pskew | abs) | int(0)) ~ ' s from the Home Assistant clock (limit 300 s)')) ~ ': the inverter data are not shown to be fresh'),
+          ('RECOVERY_LATCH', rl != 'off', 'binary_sensor.ecco_recovery_latch reads ' ~ rl ~ ' (it must read off): the dongle recovery manager holds an emergency episode, so the dongle itself refuses every start until the owner restores the saved profile or re-activates')
           ] if hit -%}
           {%- set ns.c = ns.c + [code] -%}
           {%- set ns.b = ns.b + [code ~ ': ' ~ text] -%}
@@ -381,6 +393,7 @@ template:
             {%- set ts = states('binary_sensor.ecco_time_trusted_for_ha_schedules') -%}
             {%- set tel = states('binary_sensor.ecco_clock_dongle_telemetry_online') -%}
             {%- set cfg = states('binary_sensor.ecco_clock_dongle_configuration_online') -%}
+            {%- set rl = states('binary_sensor.ecco_recovery_latch') -%}
             {%- set pt = states('sensor.ecco_clock_dongle_last_telemetry_update') -%}
             {%- set pdt = strptime(pt, '%Y-%m-%d %H:%M:%S', none) if pt not in bad else none -%}
             {%- set pskew = ((as_timestamp(now()) - as_timestamp(pdt)) | round(0)) if pdt is not none else none -%}
@@ -390,7 +403,8 @@ template:
             ('TIME_SCHEDULES', ts != 'on', 'binary_sensor.ecco_time_trusted_for_ha_schedules reads ' ~ ts ~ ' (it must read on): the Home Assistant clock is not shown to be right'),
             ('TELEMETRY_OFFLINE', tel != 'on', 'binary_sensor.ecco_clock_dongle_telemetry_online reads ' ~ tel ~ ' (it must read on): the inverter telemetry is not arriving'),
             ('CONFIGURATION_OFFLINE', cfg != 'on', 'binary_sensor.ecco_clock_dongle_configuration_online reads ' ~ cfg ~ ' (it must read on): the inverter configuration readback is not arriving'),
-            ('TELEMETRY_STALE', pskew is none or (pskew | abs) > 300, 'sensor.ecco_clock_dongle_last_telemetry_update ' ~ ('cannot be read (' ~ pt ~ ')' if pt in bad else ('is not a time (' ~ pt ~ ')' if pdt is none else 'is ' ~ ((pskew | abs) | int(0)) ~ ' s from the Home Assistant clock (limit 300 s)')) ~ ': the inverter data are not shown to be fresh')
+            ('TELEMETRY_STALE', pskew is none or (pskew | abs) > 300, 'sensor.ecco_clock_dongle_last_telemetry_update ' ~ ('cannot be read (' ~ pt ~ ')' if pt in bad else ('is not a time (' ~ pt ~ ')' if pdt is none else 'is ' ~ ((pskew | abs) | int(0)) ~ ' s from the Home Assistant clock (limit 300 s)')) ~ ': the inverter data are not shown to be fresh'),
+            ('RECOVERY_LATCH', rl != 'off', 'binary_sensor.ecco_recovery_latch reads ' ~ rl ~ ' (it must read off): the dongle recovery manager holds an emergency episode, so the dongle itself refuses every start until the owner restores the saved profile or re-activates')
             ] if hit -%}
             {%- set ns.c = ns.c + [code] -%}
             {%- set ns.b = ns.b + [code ~ ': ' ~ text] -%}
@@ -440,6 +454,7 @@ template:
             {%- set ts = states('binary_sensor.ecco_time_trusted_for_ha_schedules') -%}
             {%- set tel = states('binary_sensor.ecco_clock_dongle_telemetry_online') -%}
             {%- set cfg = states('binary_sensor.ecco_clock_dongle_configuration_online') -%}
+            {%- set rl = states('binary_sensor.ecco_recovery_latch') -%}
             {%- set pt = states('sensor.ecco_clock_dongle_last_telemetry_update') -%}
             {%- set pdt = strptime(pt, '%Y-%m-%d %H:%M:%S', none) if pt not in bad else none -%}
             {%- set pskew = ((as_timestamp(now()) - as_timestamp(pdt)) | round(0)) if pdt is not none else none -%}
@@ -449,7 +464,8 @@ template:
             ('TIME_SCHEDULES', ts != 'on', 'binary_sensor.ecco_time_trusted_for_ha_schedules reads ' ~ ts ~ ' (it must read on): the Home Assistant clock is not shown to be right'),
             ('TELEMETRY_OFFLINE', tel != 'on', 'binary_sensor.ecco_clock_dongle_telemetry_online reads ' ~ tel ~ ' (it must read on): the inverter telemetry is not arriving'),
             ('CONFIGURATION_OFFLINE', cfg != 'on', 'binary_sensor.ecco_clock_dongle_configuration_online reads ' ~ cfg ~ ' (it must read on): the inverter configuration readback is not arriving'),
-            ('TELEMETRY_STALE', pskew is none or (pskew | abs) > 300, 'sensor.ecco_clock_dongle_last_telemetry_update ' ~ ('cannot be read (' ~ pt ~ ')' if pt in bad else ('is not a time (' ~ pt ~ ')' if pdt is none else 'is ' ~ ((pskew | abs) | int(0)) ~ ' s from the Home Assistant clock (limit 300 s)')) ~ ': the inverter data are not shown to be fresh')
+            ('TELEMETRY_STALE', pskew is none or (pskew | abs) > 300, 'sensor.ecco_clock_dongle_last_telemetry_update ' ~ ('cannot be read (' ~ pt ~ ')' if pt in bad else ('is not a time (' ~ pt ~ ')' if pdt is none else 'is ' ~ ((pskew | abs) | int(0)) ~ ' s from the Home Assistant clock (limit 300 s)')) ~ ': the inverter data are not shown to be fresh'),
+            ('RECOVERY_LATCH', rl != 'off', 'binary_sensor.ecco_recovery_latch reads ' ~ rl ~ ' (it must read off): the dongle recovery manager holds an emergency episode, so the dongle itself refuses every start until the owner restores the saved profile or re-activates')
             ] if hit -%}
             {%- set ns.c = ns.c + [code] -%}
             {%- set ns.b = ns.b + [code ~ ': ' ~ text] -%}

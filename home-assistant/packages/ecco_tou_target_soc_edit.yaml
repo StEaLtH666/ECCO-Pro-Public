@@ -34,7 +34,12 @@
 #                  Home Assistant result-parses even static service data and would turn a static "None" into Python None
 # Refused on every setting: 00:00-03:00 local on the last Sunday of March and of October (UK clock change nights).
 # Refused on every setting while ECCO is latched (wp2l): binary_sensor.ecco_recovery_latch (the one latch input of Home Assistant
-# code) is not off, so on, unknown and unavailable all refuse; the firmware refuses a TOU write under the latch on its own as well.
+# code) is not off, so on, unknown and unavailable all refuse. Firmware guard: the firmware refuses an apply while the recovery latch is set,
+# F4 is pending, a planned stop is owed or a recovery record is open; and an apply that would START or RAISE grid charging on a slot that runs
+# now or starts within 5 minutes (a Grid tick, register 232 bit 0 while a Grid slot runs, a higher power or target of a running Grid slot) is
+# asked of the safe-release gate on trusted import data and followed by the 10 minute post-raise watch, or refused with a reason (nothing
+# written). An edit of a slot that is not running now is free: it takes effect at the slot start under the inverter's own behaviour and ECCO
+# does not gate that start. The inverter's own display is not an ECCO route. (hafix round 3: the text of CONTRACT_TEXT_PATCH_fw2.md section 7.1)
 # This package writes NO register itself: it drives the existing, live-proven firmware path once per request (Load Current Slot N To
 # Manual Staging -> Manual Configuration Write Enable -> Apply Manual Slot N Settings). That path rewrites the whole slot (232 bit0, the
 # slot's start/end pair, power, SOC, flags) from staging, verifies by exact readback, and has NO durable snapshot and NO rollback; this

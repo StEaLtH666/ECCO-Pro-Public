@@ -45,6 +45,7 @@ DG_ACTIVE = f"binary_sensor.{DONGLE}_dump_to_grid_active"
 DG_OP = f"binary_sensor.{DONGLE}_dump_to_grid_operation_in_progress"
 DG_SNAP = f"binary_sensor.{DONGLE}_dump_to_grid_snapshot_valid"
 MANUAL = f"binary_sensor.{DONGLE}_manual_write_in_progress"
+RL = "binary_sensor.ecco_recovery_latch"          # the recovery latch (ecco_recovery_gate.yaml): off = no emergency episode (HA-ISO-11, hafix round 3)
 HOLD = "sensor.ecco_plan_export_hold"
 EFF = "sensor.ecco_plan_effective_reserve"
 STOP = f"number.{DONGLE}_dump_to_grid_stop_soc"
@@ -79,7 +80,7 @@ FP_RESTORED = "RESTORED OK - original inverter settings verified"
 
 # every fact the gate reads, with its healthy value
 HEALTHY = {
-    TL: "on", TS: "on", TEL: "on", CFG: "on",
+    TL: "on", TS: "on", TEL: "on", CFG: "on", RL: "off",
     FP_ACTIVE: "off", FP_OP: "off", FP_SNAP: "off", DG_ACTIVE: "off", DG_OP: "off", DG_SNAP: "off", MANUAL: "off",
     HOLD: "clear", EFF: "40", STOP: "40.0", REV: "12.0", GRID: "1500.0", LIMIT: "8000", SCHED: "off",
 }
