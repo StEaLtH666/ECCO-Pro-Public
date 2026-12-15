@@ -7,7 +7,7 @@ For each suite it builds ONE instance from the source (the simulator, the stubs,
 suite inside the distribution, stops the instance (always, by its pid file), and records the exit code. The egress suite runs BESIDE the first other suite so that the
 instance it watches is loaded. Before anything it runs the offline checks of this folder and `check-sim` (does the simulator still match the firmware of the source).
 Exit code 0: every check of every suite held. 1: a check failed. 2: a suite could not run. 3: the simulator's port basis is stale (read SIMCHECK first).
-PY is C:/Users/StEaLtH/AppData/Local/Programs/Python/Python312/python.exe -I -B -X utf8. Set TEMP and TMP to your scratch folder first. Everything observed is SIMULATED.
+PY is C:/Users/<WINDOWS_USER>/AppData/Local/Programs/Python/Python312/python.exe -I -B -X utf8. Set TEMP and TMP to your scratch folder first. Everything observed is SIMULATED.
 """
 from __future__ import annotations
 

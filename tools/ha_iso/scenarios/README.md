@@ -6,7 +6,7 @@ reads back what the REAL engine did. Every result is class SIMULATED: a real Hom
 
 ## One command per run
 
-    PY = C:/Users/StEaLtH/AppData/Local/Programs/Python/Python312/python.exe -I -B -X utf8      (set TEMP and TMP to your scratch folder first)
+    PY = C:/Users/<WINDOWS_USER>/AppData/Local/Programs/Python/Python312/python.exe -I -B -X utf8      (set TEMP and TMP to your scratch folder first)
     PY tools/ha_iso/scenarios/run_suites.py --src rev:<repo>@<commit> --label L --out DIR [--suites alerts,scripts,restart,recorder,egress] [--only sec,sec] [--seed permissive_cfe3643]
     PY tools/ha_iso/scenarios/run_mutations.py --src rev:<repo>@<commit> --label L --out DIR [--only M1_wording,...]      (does a check FAIL when the package is wrong? M1..M9)
     PY tools/ha_iso/scenarios/run_patchproof.py --src rev:<repo>@<commit> --file packages/<name>.yaml=<patched file> --suite scripts --only gentle --label L --out DIR      (a proposed patch on a PATCHED COPY)

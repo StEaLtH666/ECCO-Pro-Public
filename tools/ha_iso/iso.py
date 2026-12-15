@@ -1,6 +1,6 @@
 """iso.py: the Windows-side driver of the isolated Home Assistant harness (standard library only).
 
-Run it with   C:/Users/StEaLtH/AppData/Local/Programs/Python/Python312/python.exe -I -B -X utf8 tools/ha_iso/iso.py <command> [args]
+Run it with   C:/Users/<WINDOWS_USER>/AppData/Local/Programs/Python/Python312/python.exe -I -B -X utf8 tools/ha_iso/iso.py <command> [args]
 
 It forwards the command into the ecco-l3 distribution (wsl.exe --exec, no shell quoting involved), translating Windows paths
 (C:/x or C:\\x) in any argument into /mnt/c/x. Two conveniences happen on THIS side because they need the repository's git:

@@ -31,7 +31,7 @@ to it). Home Assistant is always started with `--skip-pip` (no run-time installs
 
 ## Commands
 
-Run from anywhere (the driver finds itself). `PY` is `C:/Users/StEaLtH/AppData/Local/Programs/Python/Python312/python.exe -I -B -X utf8`.
+Run from anywhere (the driver finds itself). `PY` is `C:/Users/<WINDOWS_USER>/AppData/Local/Programs/Python/Python312/python.exe -I -B -X utf8`.
 Set `TEMP` and `TMP` to your lane's scratch folder first.
 
     PY tools/ha_iso/iso.py build --name inst --port 18131 --src <worktree> [--sim --scenario normal_night] [--dashboards]
