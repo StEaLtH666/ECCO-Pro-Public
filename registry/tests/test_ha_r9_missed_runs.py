@@ -755,6 +755,10 @@ check("exactly three calls per package (the watchdog's guarded start, the on-tim
       calls_found == 4, f"calls found: {calls_found}")
 
 # any other file that could start either script (cards, integration, tools): none may mention the script entity ids
+# part F (the isolated Home Assistant harness joined at 73e4475): ONE scenario file of the harness (a test driver that runs only against the isolated, simulated-dongle instance, never against a live system)
+# calls the two scheduled start scripts with empty, malformed and out-of-range fields to prove that they refuse and write nothing; it is named by exact path (a second file of the harness that names either
+# script still fails this check).
+ISO_HARNESS_DRIVERS = {"tools/ha_iso/scenarios/suite_scripts_more.py"}
 other_hits = []
 for base, globs in ((ROOT / "frontend", ("*/src/**/*.ts", "*/src/**/*.js")), (ROOT / "custom_components", ("**/*.py",)),
                     (ROOT / "tools", ("**/*.py",)), (ROOT / "intelligence", ("**/*.py",))):
@@ -769,6 +773,8 @@ for base, globs in ((ROOT / "frontend", ("*/src/**/*.ts", "*/src/**/*.js")), (RO
             except (OSError, UnicodeDecodeError):
                 continue
             if any(s in t for s in SCRIPTS) or any(v["script"] in t for v in KINDS.values()):
+                if f.relative_to(ROOT).as_posix() in ISO_HARNESS_DRIVERS:
+                    continue
                 other_hits.append(f.relative_to(ROOT).as_posix())
 check("no card, integration or tool source calls either start script (the cards arm the helper; only the packages start)",
       other_hits == [], str(other_hits))

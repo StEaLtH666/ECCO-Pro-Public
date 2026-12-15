@@ -1610,6 +1610,10 @@ def main() -> int:
         check(label, not v, "; ".join(v))
     # FB-T0: a file a LATER chain entry declares (added_files / banned_files, exact paths) is that entry's; none today.
     later_files = {f for e in CH.after("fbc1") for f in (*e.added_files, *e.banned_files)}
+    # part F (the isolated Home Assistant harness joined at 73e4475): the harness's SIMULATED dongle DEFINES the dongle's own failback_shadow diagnostic text sensors (its entity list and its legacy port) and its
+    # port-basis record names them; none of the three files reads the shadow as an authority (it is the same set of diagnostics the firmware publishes). Named by exact path, so a fourth file of the harness (or any
+    # other tools file) that names the shadow still fails this check.
+    later_files |= {"tools/ha_iso/ecco_dongle_sim/entities.json", "tools/ha_iso/ecco_dongle_sim/legacy.py", "tools/ha_iso/ecco_dongle_sim/PORT_BASIS.json"}
     other = []
     for sub in ("home-assistant", "frontend", "deployment", "influxdb", "health", "tools"):
         for p in (ROOT / sub).rglob("*"):
