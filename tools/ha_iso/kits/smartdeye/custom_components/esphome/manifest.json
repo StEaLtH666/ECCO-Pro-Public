@@ -1,0 +1,12 @@
+{
+  "domain": "esphome",
+  "name": "ECCO test stub standing in for the ESPHome integration: three UNAVAILABLE SmartDeye-marked entities of the esphome platform",
+  "version": "0.0.1",
+  "documentation": "https://example.invalid/esphome_stub",
+  "codeowners": [],
+  "config_flow": false,
+  "dependencies": [],
+  "requirements": [],
+  "iot_class": "calculated",
+  "integration_type": "hub"
+}

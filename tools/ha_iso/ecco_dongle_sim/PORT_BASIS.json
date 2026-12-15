@@ -1,0 +1,44 @@
+{
+ "commit": "419a49ed7fea63bcad1dadd677f521533b24023d",
+ "made": "2026-12-15",
+ "note": "The simulator's behaviours were last made to agree with the firmware of this commit (dev/v1-rc after INT-E: FW2 and UI3 merged). cfe3643 (INT-D) was the basis before. The entity list is regenerated from the source's firmware YAML at every build.",
+ "ported": {
+  "firmware/include/ecco_r1_runtime.h": "r1.py (r1_tick incl. the post-raise watch WS-03/F-10, F-11, r1_env grid_lost F-13, r1_editor_blocked/r1_save_blocked WS-01/F-08, r1_fp_start_* F-01, round 2 (FW2): r1_fp_start_plan / r1_fp_start_check (reduce to the headroom, floor 1,000 W), r1_editor_plan / r1_editor_hold / r1_editor_hold_text / r1_live_slot_mask / r1_grid_charge_live (WS-02), r1_native_charge_w / r1_start_floor_a / r1_gentle_start_safe_a (HA-05), readiness, recovery_execute, publication)",
+  "firmware/include/ecco_urm.h": "NOT ported: registry/urm_model.py is executed directly (it follows the source's registry/ at build)",
+  "firmware/include/ecco_f4.h": "NOT ported: registry/f4_model.py is executed directly",
+  "firmware/include/ecco_safe_release.h": "NOT ported: registry/safe_release_model.py is executed directly",
+  "firmware/include/ecco_r1_small.h": "NOT ported: registry/r1_small_model.py is executed directly",
+  "firmware/include/ecco_gentle_charge.h": "gentle.py over registry/gentle_charge_model.py",
+  "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "entities.json (generated); legacy.py (Free Power incl. the REDUCED status, Dump to Grid, manual TOU apply chain incl. the editor guard and the latch text of round 2, clock and Gentle texts, profile texts); gentle.py (plan refused under the latch WS-10, START with the native charge counted); model.py (Review, Save, Invalidate)"
+ },
+ "not_ported": [
+  "F-04 small-record retry back-off (no storage latency)",
+  "F-06 reply binding (no Modbus bus)",
+  "durable two-phase commit of Free Power and Dump",
+  "gentle_locked (no operator lockout state)",
+  "register 244 apply and restore scripts, including the round 2 guard r1_grid_charge_live on the apply and F-16 (the open register 244 obligation retired by R2); r1_grid_charge_live itself IS ported",
+  "the intermediate Free Power status SNAPSHOT DURABLY COMMITTED - REDUCED ... (the simulator goes from STARTING to ACTIVE)"
+ ],
+ "files": {
+  "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "de56fc6c8473275fee672dd8982fd8924f505b7f173de2a5f13713c4240ec6ac",
+  "firmware/include/ecco_durable_snapshot.h": "d57cd3b5b951b97e45872be4485c63beec58f604db08ef33fb660b8251e871af",
+  "firmware/include/ecco_f4.h": "d431b073e6537adc849abea38b96c356ed3369d501d1acf124e695be215fa9e9",
+  "firmware/include/ecco_failback_shadow.h": "1196a53b53ce5126079f61cf625406f504029b4823d9ea7b92a5663c8efaf998",
+  "firmware/include/ecco_fallback_capture.h": "755551a9ae2046141c83c72efc592550a6fa39ff6c845254a487670fc5432ba8",
+  "firmware/include/ecco_fallback_durable.h": "95c6fde7c63287f07d789285afdda79fd1edfb7eec7ad9b65979ac42b57bc657",
+  "firmware/include/ecco_fallback_durable_model.h": "096c15aa8ae9f59863ecd62dbb88c2d9fe5b7beaee8e96cd21e3fe1c49068bfa",
+  "firmware/include/ecco_fallback_profile.h": "dc9de036dd4b8da658ab3d1649e032e8bf9714b2b5f858946a05540c2fd8f94f",
+  "firmware/include/ecco_fallback_save.h": "40499ca1bc1b4d9c33fb4476b07a2bca24e7c5ad6c26fbcae41d74cc2f49aa26",
+  "firmware/include/ecco_fallback_version_pins.h": "2d698dfebc602a94212134f339155cd560985b85f00e196e4559cfe7b0531a83",
+  "firmware/include/ecco_gentle_charge.h": "9d5d0600090cbaab50c3badbadd9bb0992ee2c276c3da50e52729cb4cf56abaf",
+  "firmware/include/ecco_r1_contract.h": "c30e0b4c0995747c924a116503839325e866455a5b80620a676b8c53d82c6646",
+  "firmware/include/ecco_r1_runtime.h": "c59fc25d91f23a570d6084e4f1afd6ccdbdcf04128188f6d7a92cbc5bc875bd0",
+  "firmware/include/ecco_r1_small.h": "2a34534d1d080248f9f423a263e9f67de5013a6d0bb2607ed6fa811f3ad3474f",
+  "firmware/include/ecco_recovery_evidence.h": "c9b9b1d670ce8ef8ec33c5c1208326abd0213f042e8a69b1115b4ea85620875e",
+  "firmware/include/ecco_rtc_policy.h": "464ac9cd243db51c94dc4ae8175c3eb2aa520458620cb464df5d3fb049234766",
+  "firmware/include/ecco_safe_release.h": "92b283b4bd319979396061f772906e58183da3c9d9999162910d7e10fb8b148b",
+  "firmware/include/ecco_urm.h": "75962fd1c60595112c6b7b41f596e8e20b613062e39dce3c486b504833ea2d1a",
+  "firmware/include/ecco_urm_plan.h": "344122fced5b7c7b98bf20688c484fba6ada385b08561472f1feab7c5f642e17",
+  "firmware/include/ecco_urm_records.h": "dff65d555a3d1a0f37b91ee9af9e7ca10bec98b3e045aa3641545940235ae449"
+ }
+}

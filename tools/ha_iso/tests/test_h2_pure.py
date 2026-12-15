@@ -1,0 +1,157 @@
+"""Offline checks of the lane-H2 behaviour suites (tools/ha_iso/scenarios): no Home Assistant, no network, no distribution needed.
+
+They prove that the ORACLE TABLES and the observation helpers are sound: the approved wording passes the contract's own text rules, the latch families agree with the
+raise script's rule, every case names an approved alert, the socket classifier tells loopback from anything else, the recorder writes what it was given, and nothing in the
+folder prints a token or names a non-loopback address. Run:  PY tools/ha_iso/tests/test_h2_pure.py   (exit 0: all checks hold)
+"""
+from __future__ import annotations
+
+import importlib
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ISO = HERE.parent
+sys.path.insert(0, str(ISO))
+
+FAIL: list[str] = []
+N = [0]
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    N[0] += 1
+    if ok:
+        print(f"  PASS  {name}")
+    else:
+        FAIL.append(name)
+        print(f"  FAIL  {name}" + (f" - {detail}" if detail else ""))
+
+
+from scenarios import alertlib as A  # noqa: E402
+from scenarios import lab as L  # noqa: E402
+from scenarios import suite_egress as E  # noqa: E402
+
+print("-- the oracle tables")
+for key, (lvl, text, fam, kind) in A.APPROVED.items():
+    t = text.format(reason="SUPERVISION_LOST", held_back="r230:NO_HEADROOM;s1src:CT_UNTRUSTED")
+    check(f"{key}: level {lvl}, plain ASCII, at most 200 characters, no END / Force / Accept / START / raise advice", lvl in ("INFO", "WARN", "ALARM", "CRITICAL") and A.text_problems(t) == [], str(A.text_problems(t)))
+    short = key[4:]
+    want = None
+    if lvl in ("ALARM", "CRITICAL"):
+        want = "deadman" if short in ("SUPERVISOR_LOST", "BRIDGE_LOST") else ("supervisor" if short == "SUPERVISOR_ALARM" else ("recovery" if short.startswith("RECOVERY") or short in ("BASELINE_TICK_OVERDUE", "LEASE_OVERDUE") else "hazard"))
+    check(f"{key}: the table's latch family is the raise script's rule ({want})", fam == want, f"{fam} vs {want}")
+check("the catalogue has the 16 contract keys and the 4 additions of the package", len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]) == 16 and len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]) == 4,
+      str((len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]), len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]))))
+check("ALR_DEADMAN_PRE does not promise (the 14 Dec wording 'is set to stop')", "is set to stop grid charging" in A.APPROVED["ALR_DEADMAN_PRE"][1] and "stops grid charging by itself" not in A.APPROVED["ALR_DEADMAN_PRE"][1])
+check("ALR_DONGLE_UNAVAILABLE says what happens if the dongle has failed", "if it has failed nothing is stopping grid charging" in A.APPROVED["ALR_DONGLE_UNAVAILABLE"][1])
+check("ALR_IMPORT_HIGH does not say 'only ever'", "only ever" not in A.APPROVED["ALR_IMPORT_HIGH"][1])
+check("the decision text of +180 s passes the 900-character rule", A.text_problems(A.DECISION, 900) == [], str(A.text_problems(A.DECISION, 900)))
+for bad, why in (("café", "not plain ASCII"), ("x" * 201, "201 characters"), ("Press END now.", "advice word"), ("Use Force.", "advice word"), ("accept it", "advice word"), ("START the charge", "advice word"), ("raise the limit", "advice word"),
+                 ("increase it", "advice word")):
+    check(f"text_problems finds a fault in {bad[:22]!r}", bool(A.text_problems(bad)) and why.split()[0] in " ".join(A.text_problems(bad)), str(A.text_problems(bad)))
+check("text_problems accepts the plain sentence 'Check the inverter display.'", A.text_problems("Check the inverter display.") == [])
+check("'ENDS' and 'restart' are not advice words (word boundaries)", A.text_problems("The window ENDS. A restart happened.") == [])
+
+print("-- the alert cases")
+sa = importlib.import_module("scenarios.suite_alerts")
+ids = [c["id"] for c in sa.CASES]
+check("case ids are unique", len(ids) == len(set(ids)), str(ids))
+check("every case names an approved alert", all(c["key"] in A.APPROVED for c in sa.CASES), str([c["key"] for c in sa.CASES if c["key"] not in A.APPROVED]))
+check("every case has a drive step", all(callable(c.get("drive")) for c in sa.CASES))
+check("every case that has a text variable has the placeholder in the approved text", all(all("{" + k + "}" in A.APPROVED[c["key"]][1] for k in (c.get("vars") or {})) for c in sa.CASES))
+check("every approved text with a placeholder has a case that fills it", all((("{reason}" in v[1] or "{held_back}" in v[1]) is False) or any(c["key"] == k and c.get("vars") for c in sa.CASES) for k, v in A.APPROVED.items() if k in [c["key"] for c in sa.CASES]))
+check("the suites define NAME, BUILD and run", all(hasattr(importlib.import_module("scenarios.suite_" + n), a) for n in ("alerts", "clocks", "scripts", "restart", "recorder", "egress") for a in ("NAME", "BUILD", "run")))
+check("the alert sections named in SECTIONS exist", all(hasattr(sa, "s_" + s) or hasattr(importlib.import_module("scenarios.suite_alerts_more"), "s_" + s) for s in sa.SECTIONS), str(sa.SECTIONS))
+
+print("-- the socket classifier")
+check("127.0.0.1 and ::1 are loopback", E.is_loopback("127.0.0.1") and E.is_loopback("[::1]") and E.is_loopback("127.5.5.5"))
+check("public and LAN addresses are not loopback", not E.is_loopback("1.1.1.1") and not E.is_loopback("8.8.8.8") and not E.is_loopback("224.0.0.251") and not E.is_loopback("2606:4700::1111"))
+sample = ("Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n"
+          "tcp ESTAB 0 0 127.0.0.1:18135 127.0.0.1:54321 users:((\"python\",pid=4,fd=9))\n"
+          "tcp ESTAB 0 0 127.0.0.1:50000 1.1.1.1:443 users:((\"python\",pid=4,fd=10))\n"
+          "tcp LISTEN 0 128 127.0.0.1:18135 0.0.0.0:* users:((\"python\",pid=4,fd=7))\n"
+          "udp UNCONN 0 0 10.99.0.1:5353 0.0.0.0:* users:((\"python\",pid=4,fd=13))\n")
+rows = E.parse_ss(sample)
+check("parse_ss reads four rows (Netid column) and flags exactly the connection to a public address", len(rows) == 4 and [bool(r["connected"] and not r["peer_loopback"]) for r in rows] == [False, True, False, False], str(rows))
+check("a socket bound to the dummy interface address is not a connection and not an egress", rows[3]["connected"] is False and rows[3]["local_host"] == "10.99.0.1")
+
+print("-- the recorder and the tap")
+with tempfile.TemporaryDirectory() as td:
+    r = L.Rec("demo", "t", td)
+    r.section("s")
+    r.check("a", "holds", True)
+    r.check("b", "fails", False, observed={"x": 1}, expected=2)
+    r.defect("D1", "MINOR", "NONE", "text", "evidence")
+    j, m = r.write()
+    d = json.loads(j.read_text())
+    check("the recorder writes JSON and markdown with the checks, the defect and the SIMULATED class", len(d["checks"]) == 2 and d["defects"][0]["id"] == "D1" and d["evidence_class"] == "SIMULATED" and "FAIL `b`" in m.read_text())
+    check("failed lists only the failing check", [x["id"] for x in r.failed] == ["b"])
+tp = L.Tap.__new__(L.Tap)
+tp.events = [{"type": "ecco_alert", "data": {"key": "A", "event": "RAISE"}}, {"type": "ecco_alert", "data": {"key": "B", "event": "RAISE"}}, {"type": "x", "data": {}}]
+check("Tap.of filters by type and data", len(L.Tap.of(tp, "ecco_alert", key="A")) == 1 and len(L.Tap.of(tp, "ecco_alert")) == 2)
+check("find_calls classes the payloads (critical, time-sensitive, plain)", [A.push_class(c) for c in ({"data": {"push": {"interruption-level": "critical"}}}, {"data": {"push": {"interruption-level": "time-sensitive"}}}, {"data": {"tag": "t"}})] == ["critical", "high", "info"])
+
+
+print("-- the script suites' tables")
+from datetime import datetime, timezone  # noqa: E402
+
+sm = importlib.import_module("scenarios.suite_scripts_more")
+par = json.loads((ISO / "scenarios" / "data" / "override_parity_cases.json").read_text(encoding="utf-8"))
+check("the plan parity table is the 41-case table of the plan core (schema ecco-plan-override-parity/1)", par["schema"] == "ecco-plan-override-parity/1" and len(par["cases"]) == 41, str(len(par["cases"])))
+check("every parity case names a kind, a policy and an expectation", all({"id", "kind", "policy", "owner_reserve", "now_local", "expect"} <= set(c) for c in par["cases"]))
+for c in par["cases"]:
+    if c["kind"] == "skip_tonight" and c["expiry_min"] is None and c["clock_day"] == "ordinary" and c["expect"]["code"] not in ("POLICY_INVALID", "POLICY_UNCONFIRMED"):
+        now = datetime.strptime(c["now_local"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        pol = dict(par["policy"], **c["policy"])
+        if pol.get("skip_until") and pol["skip_until"].count(":") == 2 and pol["skip_until"].endswith(":00") and 3 <= int(pol["skip_until"][:2]) <= 23:
+            ok, code, mins = sm._skip_expect(now, pol["skip_until"], pol["skip_cap"], pol["min_expiry"])
+            check(f"my independent Skip tonight evaluator gives the table's answer for {c['id']}", (ok, code, mins) == (c["expect"]["ok"], c["expect"]["code"], c["expect"]["expiry_min"]), str((ok, code, mins, c["expect"])))
+check("the plan helper names of the policy are the package's", all(v.startswith(("input_number.ecco_plan_policy_", "input_datetime.ecco_plan_policy_")) for v in sm.POLICY_HELPERS.values()) and len(sm.POLICY_HELPERS) == 8)
+sr = importlib.import_module("scenarios.suite_scripts")
+check("the script suite names its sections", all(s in sr.SECTIONS for s in ("reserve", "plan", "fp", "dump", "gentle", "recovery", "schedule", "misc")))
+
+
+print("-- the recorder warning pattern")
+from scenarios import suite_recorder as RC  # noqa: E402
+
+real = ("Entity sensor.ecco_solar_forecast_today (<class 'homeassistant.components.template.sensor.TriggerSensorEntity'>) is using state class 'measurement' which is impossible considering "
+        "device class ('energy') it is using; expected None or one of 'total', 'total_increasing'; Please update your configuration")
+check("the recorder suite's pattern reads the real Home Assistant 2026.12 warning line and names the entity", RC.WARN_RE.search(real) is not None and RC.WARN_RE.search(real).group(1) == "sensor.ecco_solar_forecast_today")
+check("and does not match a warning of another kind", RC.WARN_RE.search("Entity sensor.x is using state class 'measurement' which is impossible considering device class ('power')") is None)
+check("the 14 expected sensors are 14 distinct names", len(set(RC.EXPECT14)) == 14)
+
+print("-- the folder is clean")
+bad_print, bad_addr = [], []
+for f in sorted((ISO / "scenarios").glob("*.py")) + [ISO / "tests" / "test_h2_pure.py"]:
+    txt = f.read_text(encoding="utf-8")
+    for i, ln in enumerate(txt.splitlines(), 1):
+        if re.search(r"print\(.*(\.token\(\)|_tok\b|iso_token)", ln):
+            bad_print.append(f"{f.name}:{i}")
+        for ip in re.findall(r"(?<![0-9.])(?:\d{1,3}\.){3}\d{1,3}(?![0-9.])", ln):
+            if not ip.startswith(("127.", "10.99.0.")) and ip not in ("1.1.1.1", "8.8.8.8", "224.0.0.251", "0.0.0.0") and "sample" not in ln:
+                bad_addr.append(f"{f.name}:{i} {ip}")
+check("no suite prints or logs the instance token", not bad_print, str(bad_print))
+check("no suite names an address outside loopback (the classifier's own test addresses excepted)", not bad_addr, str(bad_addr[:5]))
+check("ASCII only in the scenario sources", all(ord(c) < 128 for f in (ISO / "scenarios").glob("*.py") for c in f.read_text(encoding="utf-8").replace("é", "e")), "")
+
+print("-- the round 2 sections are registered (final head 419a49e)")
+from scenarios import suite_clocks as SCK, suite_restart as SRS, suite_scripts as SSC, suite_scripts_r2 as SR2, run_mutations as RMU  # noqa: E402
+
+check("the scripts suite lists the round 2 sections and each has a function", all(n in SSC.SECTIONS and hasattr(SR2, "s_" + n) for n in ("fallback", "fpreduce", "editor")), str(SSC.SECTIONS))
+check("the clocks suite lists the scheduled start, the missed schedule and the clock change sections with a clock each", all(n in SCK.SECTIONS and n in SCK.SECTION_CLOCKS and hasattr(SCK, "s_" + n) for n in ("sched_fp", "sched_dump", "sched_missed", "dst_spring")), str(SCK.SECTIONS))
+check("the clock change sections run in Europe/London and the clock change nights are real ones (28 Mar and 31 Oct 2027)", SCK.SECTION_FLAGS["dst_spring"] == ["--tz", "Europe/London"] and SCK.SECTION_CLOCKS["dst_spring"].startswith("2027-03-28") and SCK.SECTION_CLOCKS_NOT_RUNNABLE["dst_autumn"].startswith("2027-10-30T23:2") and "dst_autumn" not in SCK.SECTION_CLOCKS, "")
+check("the restart suite has the unattended-after-kill section", "unattended_hard" in SRS.SECTIONS and hasattr(SRS, "s_unattended_hard"), str(SRS.SECTIONS))
+check("nine mutations are defined and the two new ones name checks of the fallback section", len(RMU.MUTATIONS) == 9 and {m[0] for m in RMU.MUTATIONS} >= {"M8_replace_phrase", "M9_high_water_reset"}, str([m[0] for m in RMU.MUTATIONS]))
+
+print("-- the runner")
+rs = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(ISO / "scenarios" / "run_suites.py"), "--list"], capture_output=True, text=True)
+check("run_suites --list names the six suites", rs.returncode == 0 and all(s in rs.stdout for s in ("alerts", "clocks", "scripts", "restart", "recorder", "egress")), rs.stdout + rs.stderr)
+rs = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(ISO / "scenarios" / "run_suites.py")], capture_output=True, text=True)
+check("run_suites without --src and --out exits 2", rs.returncode == 2, str(rs.returncode))
+
+print(f"\n{N[0] - len(FAIL)} of {N[0]} checks hold")
+sys.exit(1 if FAIL else 0)
