@@ -157,6 +157,8 @@ import _int1_scope as _int1  # noqa: E402
 import _int2_scope as _int2  # noqa: E402
 import _fixfw1_scope as _fixfw1  # noqa: E402
 import _fixfw2_scope as _fixfw2  # noqa: E402
+import _fixfw3_scope as _fixfw3  # noqa: E402
+import _fixfw4_scope as _fixfw4  # noqa: E402
 import _ui3_scope as _ui3  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
@@ -2084,7 +2086,40 @@ UI3 = Entry(
     note="the dashboard phase 2 of the release candidate (offline, not installed): the HA manifest registers the scene shell, the Charging, Exporting, Controls and Strategy card bundles and describes "
          "the seven Production views; no entity, global, script or Modbus operation is added; ZERO registry data, Intelligence or ecco_core change, nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3)
+# fixfw4 (the firmware lane, round 4; _fixfw4_scope.py): made after fixfw3 on its lane; appended at the end of the merged chain, so its parent is fixfw3. CHAIN-PINNED edit: the firmware YAML only.
+# fixfw3 (the release-candidate fixes of the firmware lane, round 3; _fixfw3_scope.py): made after fixfw2 and ui3 on their lanes; appended at the end of the merged chain, so its parent is ui3. CHAIN-PINNED edit: the firmware YAML only.
+# Coordinator decision D4 of 15 Dec 2026 (owner direction 6): the MANUAL Sync Inverter Clock is not an unguarded route to grid charging: a manual sync that would make a Grid charge slot run (or start within 5 minutes) that is not
+# running now is refused (the button's admission and the 1 s tick's dispatch of a queued retry of a manual correction ask ecco_r1::r1_sync_hold; the owner text is in Last Correction Result, one event line is logged); the RTC read
+# reports every valid read of the inverter clock to the runtime. The AUTOMATIC corrector is not changed. No global, script, sensor, interval, durable commit or Modbus operation is added or removed: the deltas are empty.
+FIXFW3 = Entry(
+    id="fixfw3", pr="FIXFW3", commit="unmerged",
+    reverts=dict(_fixfw3.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "0dcaf657b12cfdbb084fa628795e2c62624b2e3dc4933b9c93d61cb52fcaa529"},   # sha256 (LF) of the firmware YAML after fixfw3
+    deltas={},
+    added_files=_fixfw3.ADDED_FILES,
+    frozen_reverts=dict(_fixfw3.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FIXFW3): hashes its parent ui3's fingerprint and every declaration above
+    fingerprint="472f9260441dd03c712f4909ac3c1ef05a9d87c2a7066fe96d1205b14c6356f2",
+    note="the release-candidate fixes of the firmware lane (round 3): the MANUAL Sync Inverter Clock is refused when the new time would make a Grid charge slot run (or start within 5 minutes) that is not running now (decision D4, "
+         "owner direction 6); the AUTOMATIC clock corrector is unchanged; the RTC read reports the offset of the inverter clock to the runtime; no entity, global, script or Modbus operation is added; ZERO registry data, "
+         "Intelligence or ecco_core change, nothing installed",
+)
+FIXFW4 = Entry(
+    id="fixfw4", pr="FIXFW4", commit="unmerged",
+    reverts=dict(_fixfw4.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "cb7d04d4f36a7d50b66b237d01d7675c0e43dc669cb8f9dc8f7ec5178dcdd01b"},   # sha256 (LF) of the firmware YAML after fixfw4
+    deltas={},
+    added_files=_fixfw4.ADDED_FILES,
+    frozen_reverts=dict(_fixfw4.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FIXFW4): hashes its parent fixfw3's fingerprint and every declaration above
+    fingerprint="e080cc5566aba5f16cd94077dc78232b6109cb13891df3b506e2797e928fd0b9",
+    note="the firmware lane, round 4 (the independent verification findings of 15 Dec 2026): the 1 s tick states the battery discharge, the poll counter and the inverter-clock view; the boot fills the profile facts before the runtime "
+         "boots; the six editor applies pass the staged mode bits to the guard; the safety census reads the R1 runtime (Safe To Flash and the gated Restart); a comment of the register 244 retire; no entity, global, script or Modbus "
+         "operation is added; registry data changed only by the removal of the never-emitted readiness token FIRMWARE_IDENTITY; nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

@@ -33,6 +33,11 @@ kStepA = 5
 kMaxCurrentA = 185
 
 
+def raise_counts_discharge(kind: int) -> bool:
+    """FW4-02: the raise kinds that start or resume grid charging, or raise a discharge floor: the battery stops discharging, so its discharge is import afterwards (the caller adds the fresh measured discharge)."""
+    return kind in (RK_RETICK_SOURCE, RK_RAISE_TARGET_GRID, RK_RAISE_TARGET_FLOOR)
+
+
 def delta_ac_w(kind: int, live_a: int, target_a: int, power_old_w: int, power_new_w: int, grid_active: bool) -> int:
     if kind == RK_RAISE_230:
         return max(0, charger_ac_w(target_a) - charger_ac_w(live_a)) if grid_active else 0

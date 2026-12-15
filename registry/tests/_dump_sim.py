@@ -356,8 +356,12 @@ class R1PassThrough:
         self._note("r1_gentle_start_safe_a", int(live_a), float(battery_output_w), None if math.isnan(float(pv_w)) else float(pv_w), float(staged_min_a))
         return 0
 
-    def r1_editor_hold(self, rt, f, slot, start, end, power, soc, src_grid, grid_enable):
-        self._note("r1_editor_hold", int(slot), int(start), int(end), int(power), int(soc), bool(src_grid), bool(grid_enable))
+    def r1_editor_hold(self, rt, f, slot, start, end, power, soc, src_grid, grid_enable, mode_bits=-1):
+        # round 4 (FW4-11): the staged mode bits are the tenth argument; a call that does not state them is noted exactly as before
+        if mode_bits == -1:
+            self._note("r1_editor_hold", int(slot), int(start), int(end), int(power), int(soc), bool(src_grid), bool(grid_enable))
+        else:
+            self._note("r1_editor_hold", int(slot), int(start), int(end), int(power), int(soc), bool(src_grid), bool(grid_enable), int(mode_bits))
         return self.editor_hold
 
     def r1_editor_commit(self, rt, now_ms):
@@ -373,6 +377,63 @@ class R1PassThrough:
     def r1_grid_charge_live(self, f):
         self._note("r1_grid_charge_live")
         return self.grid_live
+
+    # fixfw3 (round 3, decision D4): the guard of the MANUAL Sync Inverter Clock and the runtime's record of the last valid read of the inverter clock. Transparent in the legacy scenarios (a sync is never held,
+    # the record is a no-op); the FW3 suite sets sync_hold and sync_take to see the refusals and the owner texts of the real lambdas.
+    sync_hold = False
+    sync_take = False
+
+    def r1_sync_hold(self, rt, f):
+        self._note("r1_sync_hold")
+        return self.sync_hold
+
+    def r1_sync_take_hold(self, rt):
+        self._note("r1_sync_take_hold")
+        return self.sync_take
+
+    def r1_sync_hold_text(self, reason, slots, buf, cap):
+        self._note("r1_sync_hold_text", int(reason), int(slots))
+
+    def r1_note_inverter_clock(self, rt, now_ms, diff_s):
+        self._note("r1_note_inverter_clock", int(now_ms), int(diff_s))
+
+    def r1_note_inverter_clock_invalid(self, rt):
+        self._note("r1_note_inverter_clock_invalid")
+
+    # fixfw4 (round 4): the R1 terms of the safety census (FW4-07), the profile facts of the boot (FW4-09), the battery and inverter-clock facts of the 1 s tick (FW4-02, FW4-10). Transparent in the legacy
+    # scenarios: the census finds nothing from the R1 runtime, the battery reading is fresh, the inverter clock was never read; the FW4 suite sets census_busy / census_owed to see the census.
+    census_busy = ""
+    census_owed = ""
+
+    def r1_census_is_busy(self, rt):
+        self._note("r1_census_is_busy")
+        return self.census_busy != ""
+
+    def r1_census_busy(self, rt):
+        self._note("r1_census_busy")
+        return CStr(self.census_busy)
+
+    def r1_census_is_owed(self, rt):
+        self._note("r1_census_is_owed")
+        return self.census_owed != ""
+
+    def r1_census_owed(self, rt):
+        self._note("r1_census_owed")
+        return CStr(self.census_owed)
+
+    def r1_battery_fresh(self, now_ms, last_ms):
+        return last_ms != 0
+
+    def r1_inverter_clock_fresh(self, rt, now_ms):
+        return False
+
+    def r1_profile_class(self, cache):
+        self._note("r1_profile_class")
+        return 0
+
+    def r1_profile_cache(self):
+        self._note("r1_profile_cache")
+        return self._Bag()
 
     def r1_start_check(self, rt, f, other_lease, safe_a, need_live_match=True):
         self._note("r1_start_check", bool(other_lease), bool(need_live_match))
@@ -443,7 +504,9 @@ _R1_NAMES = frozenset({"kReasonNone", "HO_READY", "HO_WAIT", "HO_NONE", "r1_fact
                        "r1_stop_handover", "r1_set_request_ack", "r1_hold_text", "reason_name_r1", "r1_note_write", "r1_note_raise",
                        "r1_legacy_raise_done", "r1_lease_cleared", "r1_ct_sample", "r1_heartbeat", "r1_terminated", "r1_legacy_restore_gate", "r1_grid_slot_running", "kMaxCurrentA", "r1_reboot_due", "r1_sync_blocked",
                        "r1_editor_blocked", "r1_fp_start_safe_a", "r1_fp_start_w", "r1_fp_start_amps", "r1_gate_live_a",
-                       "r1_fp_start_check", "r1_gentle_start_safe_a", "r1_editor_hold", "r1_editor_commit", "r1_editor_take_hold", "r1_editor_hold_text", "r1_grid_charge_live", "urm_latch", "R_F4_LATCHED"})
+                       "r1_fp_start_check", "r1_gentle_start_safe_a", "r1_editor_hold", "r1_editor_commit", "r1_editor_take_hold", "r1_editor_hold_text", "r1_grid_charge_live", "urm_latch", "R_F4_LATCHED",
+                       "r1_sync_hold", "r1_sync_take_hold", "r1_sync_hold_text", "r1_note_inverter_clock", "r1_note_inverter_clock_invalid",
+                       "r1_census_is_busy", "r1_census_busy", "r1_census_is_owed", "r1_census_owed", "r1_battery_fresh", "r1_inverter_clock_fresh", "r1_profile_class", "r1_profile_cache"})
 
 
 _R1_REF_DECL = re.compile(r"ecco_r1::(R1Facts|R1Runtime)\s*&\s*")

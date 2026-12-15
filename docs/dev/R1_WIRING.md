@@ -179,11 +179,52 @@ that starts or raises grid charging on a running slot (WS-02), and R2 terminate 
   within 5 minutes (`r1_live_slot_mask`; every slot when the table or the clock is not trusted) that did not charge before (RK_RETICK_SOURCE), whose target rises (RK_RAISE_TARGET_GRID) or whose power rises (RK_RAISE_POWER), asks the
   safe-release gate. Allowed: the apply goes on and `r1_editor_commit` (the first statement of the apply) starts the 10 minute post-raise watch. Refused: nothing is written and `r1_editor_hold_text` tells the owner why and to use
   the guarded Gentle or Free Power start. A lowering, a Grid-off edit and an edit of a slot that does not run are free. The WS-01 refusal has its own owner text. `apply_reg244_settings` is refused while `r1_grid_charge_live`.
-  The inverter's own display, the inverter's own schedule at a slot start and the manual clock sync (which moves the schedule) are the residual paths.
+  The inverter's own display and the inverter's own schedule at a slot start are the residual paths (the manual clock sync, which moves the schedule, was a third one until round 3, below).
 - **The Gentle START counts the native charge that already runs** [HA-05, the firmware half]. `r1_gentle_start_safe_a(rt, f, reg230, battery_output_w, pv_w, staged_min_a)`: the same arithmetic and the same acceptance rule as
   the Home Assistant readiness (a running Grid slot, a measured charge above 300 W, PV below 100 W, at most measured / 0.95, the largest fitting current must reach the lease's minimum current).
 - **R2 terminate-in-place retires an open register 244 proof transaction** [F-16]: the marker is committed CLEAR first, then `reg244_snapshot_valid` and `reg244_last_applied_valid` follow; it declines while the proof is on the bus.
 - **The plan hand-over is refused under the latch** [WS-10, FW-021] (`rc=R_F4_LATCHED`); **the contract text of FW-006 and SV-003 and four comments are corrected** [WS-09, WS-11] (CONTRACT_TEXT_PATCH_fw2.md).
+
+## Wired in round 3 (FW3): the MANUAL clock sync is closed as a route to grid charging
+
+Coordinator decision D4 of 15 Dec 2026 (owner direction 6: ECCO must not offer an unguarded route around its charging protection). The Sync Inverter Clock button writes the NTP time into the inverter's clock (registers 22..24);
+the inverter decides which TOU slot runs from ITS clock, so a sync could make a Grid charge slot run that was not running (a clock hours out; the RTC stalls are a known inverter characteristic) with none of the tests of a guarded start.
+FW2 found it and recorded it; this closes it for the MANUAL route.
+
+- **The guard** (`ecco_r1::r1_sync_hold(rt, f)`, helpers `r1_sync_plan`, `r1_grid_live_mask_at`, `r1_inverter_clock_fresh`, `r1_sync_take_hold`, `r1_sync_hold_text`): the same slot model as the TOU editor guard (`r1_live_slot_mask`: a slot runs from
+  its start to the start of the next, slot 6 wraps to slot 1, a zero-length slot covers nothing, and a slot that starts within `kSlotDueSoonS` = 300 s counts as live), Grid bit 0 of the source word, register 232 bit 0. With the time of day
+  the clock will have AFTER the sync (the NTP time) and the time of day it has NOW (the NTP time plus the offset of the last read of the inverter clock), a sync is REFUSED when a Grid charge slot is live after it and was not live before it.
+  A sync that changes no Grid slot state, or that only stops a running Grid slot, stays allowed. No constant is added to the gate or changed; nothing is gated on import headroom: the manual sync is REFUSED, not admitted.
+- **Fail closed**: an untrusted slot table (a stale poll cache, no trusted clock, a slot time that is not an HHMM, a minute or second out of range) refuses (`SH_TABLE_UNKNOWN`); when a Grid slot would be live after the sync and the inverter clock was
+  not read within `kReadingFreshMs` (90 s), or its offset is not a clock reading (beyond 12 hours), the sync is refused too (`SH_CLOCK_UNKNOWN`). When no Grid slot is live after the sync, or register 232 bit 0 is off, nothing can start and
+  the sync is allowed whatever the inverter clock reads. The leases, an owed stop and the latch keep their own refusal (`r1_sync_blocked`, N8), asked first.
+- **Where it is asked**: the LAST term of the button's admission (once per press), and the dispatch condition of the 1 s tick for a queued RETRY of a MANUAL correction (`correction_is_manual`): a retry that the guard now refuses is
+  cancelled with the owner text. The AUTOMATIC corrector is not changed (it corrects towards true time, the same class as the inverter's own schedule; a recorded residual path) and never asks the guard.
+- **The inverter clock reading**: the RTC read lambda reports every valid read to the runtime (`r1_note_inverter_clock(rt, millis(), difference)`, difference = inverter minus NTP time of day, seconds) and withdraws the previous one at the start of
+  each read (`r1_note_inverter_clock_invalid`): no new global, the record lives in the runtime (`inv_clock_have`, `inv_clock_ms`, `inv_clock_diff_s`).
+- **What the owner sees**: `Last Correction Result` (the existing text, prefix "Manual sync REFUSED - ") says why, that nothing was written and what to do; ONE event line (`k=SYNC;r=GRID_SLOT_WOULD_RUN|INVERTER_CLOCK_UNKNOWN|SLOT_TABLE_UNKNOWN;x=REFUSED`,
+  with the offset and the slots in the detail) is in `ECCO Last Event`; no lock is taken, no failure counted, no cooldown armed. No new reason code (the contract's table is unchanged), entity, global, script, interval or Modbus operation.
+- **HA-ISO-12** (the refusal text of a TOU apply under the latch) was already closed by round 2 (the six slot scripts and the register 244 apply carry their own owner text); round 3 pins it (`test_fixfw3_behaviour.py` [6]).
+
+## Wired in round 4 (FW4): the independent verification of the firmware and recovery fixes (15 Dec 2026)
+
+Four independent reviewers examined the round 2 and round 3 firmware on 419a49e and reproduced defects with host probes; round 4 reproduces each claim first (a test of the lane that fails on 534374d) and then fixes it.
+Constants are untouched: the 11,000 W ceiling, the 500 W margin, the 1,000 W Free Power floor, the 300 s margins, the 90 s and 20 s freshness bounds.
+
+- **FW4-01 a later F4 in HOLD no longer leaves a verified result standing** (`ecco_urm.h` `urm_step`, UST_P_F4): an F4 run in a terminal HOLD (a reboot, a breach caught by the post-raise watch, a second owner stop) that CLEARED a Grid bit sends the machine to ONE fresh
+  classifying read (the R4 classification of a protect-only episode), so APPLIED_VERIFIED or ALREADY_AT_PROFILE becomes PROTECTED_ONLY_BLOCKED_RAISE (or what the live words say) and RESTORE_PROFILE stays the way back. A run that cleared nothing changes nothing.
+  The readiness (`r1_readiness_text`) now needs the live match against the saved profile (the poll cache) whatever the verdict of the record says, and after such an F4 run the match is believed only from the second poll that completed after it (`R1Facts.poll_seq`).
+- **FW4-02 the battery discharge is counted by every step that starts or resumes charging** (`raise_counts_discharge` in `ecco_safe_release.h`: a re-tick of a source, a target raise of a Grid slot, a raise of a discharge floor): the gate adds the fresh measured battery discharge
+  (`R1Facts.batt_discharge_w`, register 190 output power above zero, at most 20 s old) to the estimate; a missing, NaN or stale reading HOLDS the step (`R_RAISE_CT_UNTRUSTED`; a START says `R_START_CT_UNTRUSTED`). The Free Power START counts it too. Stopping and lowering are never asked.
+  The URM's own gate takes both from `UrmEnv.batt_ok` and `batt_discharge_w` (the facts through `r1_env`). The Gentle START is unchanged (decision D8: it writes nothing; the lease only lowers register 230).
+- **FW4-03 the editor guard judges every state of the write order** (`r1_editor_plan_chain`): register 232, then the times (slots 1..5 start and end in one write; slot 6 its start 255, then its end 250), the power, the target, the source word last. The worst state is gated; an allowed raise starts the 10 minute
+  watch BEFORE the first write (`r1_editor_commit` is the first action of the apply). Bit 7 of `rt.editor_reason` says that a STEP was refused (the owner text then says "a step of this apply"). The YAML order is pinned by `test_fixfw4_behaviour.py` [3].
+- **FW4-04 / FW4-05 Free Power sizing**: the overlay adds the LARGER of the slot power and the AC draw of the commanded current (at 48 .. 51.2 V the current alone is 8,300 .. 8,900 W AC); a REDUCED grant also keeps `kFpReduceAllowanceW` = 1,000 W above the 500 W margin, so a house load rise of about 1.5 kW does not end the session with an emergency F4 and the latch.
+- **FW4-06 the watch is an obligation for the CT rules and the protection response**: an active post-raise watch counts as an open charge for FROZEN and for the FW-074 response; a watch whose data went untrusted is held open (`watch_blind`) and restarts for a full 10 minutes when the data is back; the FROZEN rule applies to EVERY raise admission (gate, START, URM environment), with or without a lease.
+- **FW4-07 the safety census** (`ecco_safety_census`) reads the R1 runtime: `r1_census_is_busy` (an F4 run or an R1 bus operation: never overridable) and `r1_census_is_owed` (the recovery latch or an open record, an owed planned stop, a record not stored yet, an END AND KEEP request waiting for F4: overridable, Safe To Flash off).
+- **FW4-08** a DURABLE_LOST latch alone (`r1_durable_lost_only`) no longer refuses the Save that clears it. **FW4-09** the boot fills the profile facts from the V2 cache before `r1_boot`. **FW4-12** no stale `resuming` flag after a run or at an owner restore.
+- **FW4-10 one slot model** (`r1_slot_view`, `r1_slot_model_mask`): both sides of the 300 s margin, the union with the inverter-clock view (`inv_view_ok`, `inv_view_diff_s`), six equal start times cover nothing (every slot live), used by the editor, the register 244 guard and the Free Power and Dump restores (`r1_grid_slot_running`); the cached register 230 is believed only two polls after any ECCO write.
+- **FW4-11** a mode change on a live slot is refused (`kEditorModeChange`; the six apply scripts pass the staged mode bits). **FW4-13** a protective step-down of register 230 with no lease that owns it sets `unowned_floor`: the Save is refused until the believed poll cache shows the register above the floor again.
 
 ## Extending the firmware wiring (the chain rule)
 

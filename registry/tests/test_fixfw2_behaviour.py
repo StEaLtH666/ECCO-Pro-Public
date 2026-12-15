@@ -182,7 +182,7 @@ SLOT_REGS = {n: {"start": 249 + n, "end": 250 + n if n < 6 else 250, "power": 25
 R1_BLOCKED_TEXT = "REJECTED - ECCO holds a recovery latch, a pending stop, an owed planned stop or an open recovery record: restore the saved profile or clear it first; nothing written"
 
 
-def apply_sim(n, source="Grid", grid_enable=True, armed=True, **knobs):
+def apply_sim(n, source="Grid", grid_enable=True, armed=True, mode="General", **knobs):
     sim = ds.Sim(FW)
     sim.scripts["poll_inverter_configuration"] = {"id": "poll_inverter_configuration", "then": []}
     sim.bank = dict(BANK_A)
@@ -197,7 +197,7 @@ def apply_sim(n, source="Grid", grid_enable=True, armed=True, **knobs):
     sim.ent(f"manual_slot{n}_power").set(power)
     sim.ent(f"manual_slot{n}_soc").set(soc)
     sim.ent(f"manual_slot{n}_charge_source").set(ds.CStr(source))
-    sim.ent(f"manual_slot{n}_mode").set(ds.CStr("General"))
+    sim.ent(f"manual_slot{n}_mode").set(ds.CStr(mode))
     sim.ent("manual_stage_grid_charge_enabled").set(grid_enable)
     sim.ent("manual_config_write_enable").set(armed)
     for k, v in knobs.items():
@@ -219,8 +219,8 @@ for n in range(1, 7):
     start, end, power, soc = STAGED[n]
     s = apply_sim(n)
     calls = [c for c in s.D.r1.calls if c[0] in ("r1_editor_hold", "r1_editor_commit", "r1_editor_take_hold")]
-    check(f"slot {n}: the guard is asked ONCE, with slot index {n - 1}, the staged start, end, power and target, the staged source (Grid: True) and the global enable (True), and the allowed press commits ONCE",
-          calls == [("r1_editor_hold", n - 1, start, end, power, soc, True, True), ("r1_editor_commit",)], str(calls))
+    check(f"slot {n}: the guard is asked ONCE, with slot index {n - 1}, the staged start, end, power and target, the staged source (Grid: True), the global enable (True) and (round 4, FW4-11) the staged mode bits (General = 0x04), and the allowed press commits ONCE",
+          calls == [("r1_editor_hold", n - 1, start, end, power, soc, True, True, 4), ("r1_editor_commit",)], str(calls))
     check(f"slot {n}: the allowed apply writes the slot (232, the times, the power, the target, the source word) and ends VERIFIED OK", result(s).startswith("VERIFIED OK") and len(real_writes(s)) == (6 if n == 6 else 5), result(s))
     held = apply_sim(n, editor_hold=True, editor_take=True)
     check(f"slot {n}: a refusal of the guard writes NOTHING, spends the arm and tells the owner why (the guard's own text is built from the runtime's reason)",
@@ -235,6 +235,14 @@ for n in range(1, 7):
 check("the guard reads the staged source: 'Grid + Generator' is a Grid source, 'Generator' and 'None' are not", all(
     [c for c in apply_sim(4, source=src).D.r1.calls if c[0] == "r1_editor_hold"][0][6] is want for src, want in (("Grid", True), ("Grid + Generator", True), ("Generator", False), ("None", False))))
 check("the guard reads the staged global grid charge enable", [c for c in apply_sim(4, grid_enable=False).D.r1.calls if c[0] == "r1_editor_hold"][0][7] is False)
+
+
+def mode_sim(n, option):
+    return [c for c in apply_sim(n, mode=option).D.r1.calls if c[0] == "r1_editor_hold"][0][8]
+
+
+check("round 4 (FW4-11): the guard reads the staged MODE of every slot: General 0x04, Backup 0x08, Charge 0x10, anything else 0", all(
+    mode_sim(n, opt) == bits for n in range(1, 7) for opt, bits in (("General", 4), ("Backup", 8), ("Charge", 16), ("None", 0), ("", 0))))
 
 # the register 244 apply: not while a Grid charge slot runs or starts within 5 minutes
 a244 = ds.Sim(FW)
@@ -354,7 +362,23 @@ GRID_REGS = {230, 232} | set(range(274, 280))
 writers = sorted(name for name, pp in spaths.items() if set(pp.written_addresses) & GRID_REGS)
 KNOWN = sorted([f"apply_manual_slot{n}" for n in range(1, 7)] + ["start_free_power_override", "restore_free_power_snapshot_dispatch", "free_power_recovery_force_restore_dispatch",
                                                              "gentle_charge_apply", "gentle_charge_restore", "gentle_charge_stop_source", "r1_pump"])
-check("the writers of register 230, 232 and 274..279 are exactly the fourteen reviewed scripts (a new one fails here until its guard is reviewed)", writers == KNOWN, str(sorted(set(writers) ^ set(KNOWN))))
+check("the writers of register 230, 232 and 274..279 are exactly the thirteen reviewed scripts (a new one fails here until its guard is reviewed; round 4 fixed the count in this text: it said fourteen and listed thirteen)", writers == KNOWN and len(KNOWN) == 13, str(sorted(set(writers) ^ set(KNOWN))))
+# round 4 (FW4-14, review VB-10 / VA-spec F9): the editor guard itself treats start times, powers and targets as raises, so the inventory covers registers 244 and 250..279 too (the Dump scripts write 256..261);
+# every extra writer is on a REVIEWED allow-list with the reason it is not a route to grid charging
+WIDE_REGS = {230, 232, 244} | set(range(250, 280))
+wide_writers = sorted(name for name, pp in spaths.items() if set(pp.written_addresses) & WIDE_REGS)
+EXTRA_REVIEWED = {
+    "apply_reg244_settings": "register 244 (export mode) only: refused while a Grid charge slot runs or starts within 5 minutes and under the R1 latch (WS-01, WS-02)",
+    "restore_reg244_snapshot": "returns register 244 to the owner's original value; never a Grid charge register",
+    "dump_lockout_containment": "register 244 only (the containment of a failed Dump restore: a restrictive write toward zero export)",
+    "start_dump_to_grid_override": "writes the slot POWERS as export ceilings and register 244; it refuses a window that overlaps any charge slot (+5 minutes), writes no Grid bit and no register 230 or 232",
+    "dump_controller_tick": "adjusts the slot powers (export ceilings) inside an open Dump lease whose window overlaps no charge slot; a Grid slot that becomes live during the lease is an OPEN residual (NEEDS COORDINATOR in FIXES_fw4)",
+    "restore_dump_to_grid_snapshot": "restores the saved slot powers and register 244 through the safe-release gate (r1_legacy_restore_gate) before the first write",
+}
+check("round 4 (FW4-14): the writers of registers 230, 232, 244 and 250..279 are exactly the thirteen reviewed Grid-charge writers plus the six reviewed Dump and register 244 writers (a new one fails here until it is reviewed)",
+      wide_writers == sorted(KNOWN + list(EXTRA_REVIEWED)) and len(wide_writers) == 19, str(sorted(set(wide_writers) ^ set(KNOWN + list(EXTRA_REVIEWED)))))
+check("round 4 (FW4-14): every extra writer is a Dump or a register 244 script and writes no Grid bit (274..279) and no register 230 or 232", all(
+    not (set(spaths[n].written_addresses) & ({230, 232} | set(range(274, 280)))) for n in EXTRA_REVIEWED))
 blocks = {s["id"]: json_text for s in FW["script"] for json_text in [__import__("json").dumps(s)]}
 GUARD = {
     **{f"apply_manual_slot{n}": "r1_editor_hold" for n in range(1, 7)},

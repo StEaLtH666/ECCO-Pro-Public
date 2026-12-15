@@ -66,6 +66,11 @@ constexpr int32_t delta_ac_w(uint8_t kind, uint16_t live_a, uint16_t target_a, i
   }
 }
 
+// FW4-02 (round 4): the raise kinds that START or RESUME grid charging, or raise a discharge floor, take away the battery's cover of the house load: the battery STOPS discharging, so the discharge that the CT could not
+// show (it read about 0 while the battery covered the load) is import afterwards. The caller adds the fresh measured discharge to the estimate for these kinds (and holds the step when it is not known). A raise of
+// register 230 or of a slot power on a charge that already runs finds the battery charging: nothing to add.
+constexpr bool raise_counts_discharge(uint8_t kind) { return kind == RK_RETICK_SOURCE || kind == RK_RAISE_TARGET_GRID || kind == RK_RAISE_TARGET_FLOOR; }
+
 // The import estimate of the gate: the larger of the 30 s mean and the latest sample (the mean lags a sudden step by half).
 constexpr int32_t import_estimate_w(int32_t mean30_w, int32_t latest_w) { return imax32(mean30_w, latest_w); }
 

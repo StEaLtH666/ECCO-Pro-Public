@@ -462,7 +462,10 @@ check("the import governor is kept alive while a Free Power lease is open and wh
       "if (fp_open || (gentle_open && (id(gentle_operator_needed) || id(gentle_recovery_metadata_corrupt)))) ecco_r1::r1_note_raise(rt, ms);" in lam and lam.index("r1_note_raise(rt, ms)") < lam.index("r1_tick(rt, f)"))
 sync = [b for b in fw["button"] if b.get("id") == "sync_inverter_clock"][0]
 cond = sync["on_press"][0]["if"]["condition"]["lambda"]
-check("the Sync Inverter Clock condition keeps its legacy terms and adds the firmware refusal as the last term", "!id(correction_in_progress)" in cond and "id(ntp_time).now().is_valid() &&" in cond and cond.rstrip().endswith("!ecco_r1::r1_sync_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts());"))
+# fixfw3 (round 3, decision D4): the N8 refusal is no longer the LAST term: the guard of the manual sync (a sync that would make a Grid charge slot run) is asked after it, last of the conjunction
+check("the Sync Inverter Clock condition keeps its legacy terms and the firmware refusal of N8 (r1_sync_blocked), and the guard of the manual sync (r1_sync_hold, round 3) is the last term, asked after it",
+      "!id(correction_in_progress)" in cond and "id(ntp_time).now().is_valid() &&" in cond and "!ecco_r1::r1_sync_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts()) &&" in cond
+      and cond.rstrip().endswith("!ecco_r1::r1_sync_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts());") and cond.index("r1_sync_blocked") < cond.index("r1_sync_hold"))
 else_acts = sync["on_press"][0]["if"]["else"]
 check("a refused sync tells the owner why (R_SYNC_REFUSED_LEASE) in the last correction result, then keeps the legacy log line", "REFUSED" in json.dumps(else_acts[0]) and "logger.log" in else_acts[1])
 for blocked in (False, True):

@@ -104,6 +104,10 @@ struct UrmEnv {
   bool ready = false;             // FW-032 readiness for REACTIVATE
   bool attest = false;            // FW-035
   bool grid_lost = false;         // F-13: the grid state is known and the grid is NOT connected (islanded): the CT then reads about 0 and says nothing about the house, so no restore raise may be made
+  // FW4-02 (round 4): the battery discharge that STOPS when a step starts or resumes charging (or raises a discharge floor) and then falls on the grid. The default says "known, none" so the lockstep harness and the model need
+  // not state it; the firmware's r1_env always takes both from the facts, which default to "not known" (fail closed).
+  bool batt_ok = true;
+  int32_t batt_discharge_w = 0;
 };
 
 struct UrmMachine {
@@ -141,6 +145,7 @@ struct UrmMachine {
   RingEntryV2 ring;
   bool f4_asked = false;         // WS-05: F4 was asked in this episode (a GRID_LOSS episode that found nothing to stop never asked it)
   uint8_t refires = 0;           // WS-05: F4 runs repeated because a fresh read showed a Grid bit again after F4 verified (bounded by kF4RefireMax)
+  uint32_t hold_reclass = 0;     // FW4-01: how many times an F4 run in a terminal HOLD sent the machine back to ONE fresh classifying read (the runtime keeps the live match unbelieved for two polls after each)
 };
 
 // WS-05: after F4 verified, a fresh read of an emergency episode that shows a Grid bit again means a transaction that was already in flight when F4 started (a Free Power START, a TOU
@@ -210,6 +215,7 @@ inline void urm_finish(UrmMachine &m, uint8_t result, uint8_t fault, const UrmEn
   if (result == RE_ALREADY_AT_PROFILE || result == RE_APPLIED_VERIFIED || result == RE_PREEMPTED_NO_PROFILE || result == RE_PREEMPTED_ONLY) m.rec.held_back_mask = 0;
   urm_seal(m);
   urm_mark_commit(m);
+  m.resuming = false;  // FW4-12 (VA-spec F4): a resume decision belongs to the run that found APPLY_IN_PROGRESS at boot; once the run is finished no stale flag may steer the next owner restore (PROTECT_ONLY never resumes a restore)
   m.stage = UST_HOLD;
   m.stage_ms = e.now_ms;
 }
@@ -359,6 +365,14 @@ inline GateOut urm_gate_eval(const UrmMachine &m, const UrmStep &s, const UrmEnv
   g.import_latest_w = e.import_latest_w;
   g.import_mean30_w = e.import_mean30_w;
   g.ceiling_latched_w = m.rec.latched_ceiling_w;
+  if (raise_counts_discharge(g.kind)) {  // FW4-02: the battery that covers the house load stops discharging when this step starts or resumes charging (or raises a floor): the discharge is import afterwards; an unknown or stale reading holds the step
+    if (!e.batt_ok) {
+      g.ct_fresh = false;
+    } else {
+      g.import_latest_w = g.import_latest_w + e.batt_discharge_w;
+      g.import_mean30_w = g.import_mean30_w + e.batt_discharge_w;
+    }
+  }
   return gate_decide(g);
 }
 
@@ -407,7 +421,17 @@ inline UrmAction urm_step(UrmMachine &m, const UrmEnv &e) {
     case UST_P_F4:  // F4 is idle: it verified (an UNCONFIRMED run is still pending and never reaches here)
       if (m.settle_hold && (m.rec.state == RS_LATCHED_COMPLETE || m.rec.state == RS_BLOCKED)) {
         m.settle_hold = false;
-        m.stage = UST_HOLD;
+        // FW4-01 (round 4, review VA-spec F1 / VA-break F1): an F4 that ran in a terminal HOLD (a reboot, a breach caught by the post-raise watch, a second owner stop) and CLEARED a Grid bit has undone what a verified
+        // result (APPLIED_VERIFIED, ALREADY_AT_PROFILE) said: the live words no longer equal the saved profile, yet the record would keep the old result and readiness would read READY. The result is classified again
+        // from ONE fresh read (the same R4 classification as a protect-only episode: PROTECTED_ONLY_BLOCKED_RAISE and so on), so the owner's RESTORE_PROFILE stays the way back and REACTIVATE is refused until it ran.
+        // An F4 run that cleared nothing changes no register: the verified result stands. Without a VALID profile nothing can be classified: the record stays as it was.
+        if (m.f4.run_slots != 0 && (m.rec.result == RE_APPLIED_VERIFIED || m.rec.result == RE_ALREADY_AT_PROFILE) && urm_profile_valid(e)) {
+          m.final_fails = 0;
+          m.hold_reclass = m.hold_reclass + 1;
+          m.stage = UST_FINAL_READ;
+        } else {
+          m.stage = UST_HOLD;
+        }
       } else {
         m.settle_hold = false;
         m.stage = UST_P_LOWER_READ;
@@ -827,6 +851,7 @@ inline uint8_t urm_owner_restore(UrmMachine &m, const UrmEnv &e) {
   urm_seal(m);
   urm_mark_commit(m);
   m.r3_started = false;
+  m.resuming = false;  // FW4-12: an owner restore starts from the record it just rewrote (RS_PREEMPT_REQUIRED): never from a resume flag a reboot left behind
   m.holds = 0;
   m.mismatch = 0;
   m.last_hold_reason = 0;

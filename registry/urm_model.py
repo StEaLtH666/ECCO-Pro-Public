@@ -311,6 +311,8 @@ class UrmEnv:
     ready: bool = False
     attest: bool = False
     grid_lost: bool = False
+    batt_ok: bool = True           # FW4-02: the battery discharge reading is known (the default says known and none, like the C++ default)
+    batt_discharge_w: int = 0
 
 
 @dataclass
@@ -349,6 +351,7 @@ class UrmMachine:
     ring: RingEntryV2 = field(default_factory=RingEntryV2)
     f4_asked: bool = False   # WS-05: F4 was asked in this episode
     refires: int = 0         # WS-05: F4 runs repeated because a fresh read showed a Grid bit again after F4 verified (bounded)
+    hold_reclass: int = 0    # FW4-01: how many times an F4 run in a terminal HOLD sent the machine back to one fresh classifying read
 
 
 kF4RefireMax = 3
@@ -403,6 +406,7 @@ def urm_finish(m: UrmMachine, result: int, fault: int, e: UrmEnv) -> None:
         m.rec.held_back_mask = 0
     _seal(m)
     m.commit_owed = True
+    m.resuming = False  # FW4-12: no stale resume flag after a finished run
     m.stage = UST_HOLD
     m.stage_ms = e.now_ms
 
@@ -502,6 +506,12 @@ def urm_gate_eval(m: UrmMachine, s: UrmStep, e: UrmEnv) -> G.GateOut:
     g.import_latest_w = e.import_latest_w
     g.import_mean30_w = e.import_mean30_w
     g.ceiling_latched_w = m.rec.latched_ceiling_w
+    if G.raise_counts_discharge(g.kind):  # FW4-02: the battery discharge that stops when this step starts or resumes charging (or raises a floor) is import afterwards; an unknown reading holds the step
+        if not e.batt_ok:
+            g.ct_fresh = False
+        else:
+            g.import_latest_w += e.batt_discharge_w
+            g.import_mean30_w += e.batt_discharge_w
     return G.gate_decide(g)
 
 
@@ -534,7 +544,13 @@ def urm_step(m: UrmMachine, e: UrmEnv) -> UrmAction:
     if st == UST_P_F4:
         if m.settle_hold and m.rec.state in (RS["LATCHED_COMPLETE"], RS["BLOCKED"]):
             m.settle_hold = False
-            m.stage = UST_HOLD
+            # FW4-01: an F4 run in a terminal HOLD that cleared a Grid bit undoes a verified result: classify it again from one fresh read (see ecco_urm.h)
+            if m.f4.run_slots != 0 and m.rec.result in (RE["APPLIED_VERIFIED"], RE["ALREADY_AT_PROFILE"]) and urm_profile_valid(e):
+                m.final_fails = 0
+                m.hold_reclass += 1
+                m.stage = UST_FINAL_READ
+            else:
+                m.stage = UST_HOLD
         else:
             m.settle_hold = False
             m.stage = UST_P_LOWER_READ
@@ -904,6 +920,7 @@ def urm_owner_restore(m: UrmMachine, e: UrmEnv) -> int:
     _seal(m)
     m.commit_owed = True
     m.r3_started = False
+    m.resuming = False  # FW4-12
     m.holds = 0
     m.mismatch = 0
     m.last_hold_reason = 0

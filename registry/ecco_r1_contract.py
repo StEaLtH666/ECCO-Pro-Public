@@ -92,8 +92,10 @@ RECOVERY_RESULT = ("NONE", "PREEMPTED_ONLY", "PREEMPTED_NO_PROFILE", "ALREADY_AT
                    "BLOCKED_HEADROOM", "BLOCKED_CT", "BLOCKED_PROTECT_UNCONFIRMED", "BLOCKED_DUAL_OBLIGATION", "DURABLE_LOST", "ACCEPTED_BY_OWNER")
 URM_MODE = ("PROTECT_ONLY", "FULL")
 RECOVERY_EXECUTE_ACTIONS = ("RESTORE_PROFILE", "REACTIVATE", "ACCEPT", "SET_MODE")
+# round 4 (FW4-16): the token FIRMWARE_IDENTITY of the first design was never emitted by the firmware and is gone (a firmware change between an episode and REACTIVATE is covered by the record's profile generation and binding, and by
+# Home Assistant's own FIRMWARE_NOT_R1 check); the reason PLAN_LOST below stays in the closed vocabulary because its code (4) is part of the stored record format, but NO trigger emits it (the Gentle lease ends itself on a lost plan)
 READINESS_FAIL_TOKENS = ("SUPERVISION_NOT_STABLE", "PROFILE_NOT_VALID", "PROFILE_GENERATION_CHANGED", "RESULT_NOT_VERIFIED", "OBLIGATION_OPEN",
-                         "UNEXPLAINED_CHANGE", "CT_NOT_FRESH", "CLOCK_NOT_TRUSTED", "GRID_DISCONNECTED", "FIRMWARE_IDENTITY", "PROTECTION_UNTRUSTED")
+                         "UNEXPLAINED_CHANGE", "CT_NOT_FRESH", "CLOCK_NOT_TRUSTED", "GRID_DISCONNECTED", "PROTECTION_UNTRUSTED")
 START_INHIBIT_TOKENS = ("RECOVERY_LATCH", "SKIP_TONIGHT", "HOLD_BATTERY", "PREPARE_POWER_CUT", "PROFILE_NOT_VALID", "PROFILE_MISMATCH",
                         "SUPERVISION_NOT_STABLE", "CT_UNTRUSTED", "OTHER_LEASE", "DEADMAN_SUSPECT")
 SUPERVISION_STATE = ("STARTUP", "SUPERVISED", "SUSPECT", "LOST")

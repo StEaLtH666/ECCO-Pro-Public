@@ -435,7 +435,7 @@
    "value": "3600"
   }
  ],
- "content_sha256": "5eb36be3e47d8c03fad86114ab3e9d665949447e70410cfe2174a1deb0390984",
+ "content_sha256": "83b06abe6f9cbe588023c0d6e8e95af5ceb03f145e678edf52f727eb8046654e",
  "contract_id": "ecco-contract/1",
  "contract_version": "1.0.0",
  "device_slug": "ecco_clock_dongle",
@@ -925,7 +925,7 @@
    "object_id": "ecco_recovery_readiness",
    "owner": "WP1",
    "unit": "",
-   "values": "READY or comma list of failing check tokens: SUPERVISION_NOT_STABLE|PROFILE_NOT_VALID|PROFILE_GENERATION_CHANGED|RESULT_NOT_VERIFIED|OBLIGATION_OPEN|UNEXPLAINED_CHANGE|CT_NOT_FRESH|CLOCK_NOT_TRUSTED|GRID_DISCONNECTED|FIRMWARE_IDENTITY|PROTECTION_UNTRUSTED"
+   "values": "READY or comma list of failing check tokens: SUPERVISION_NOT_STABLE|PROFILE_NOT_VALID|PROFILE_GENERATION_CHANGED|RESULT_NOT_VERIFIED|OBLIGATION_OPEN|UNEXPLAINED_CHANGE|CT_NOT_FRESH|CLOCK_NOT_TRUSTED|GRID_DISCONNECTED|PROTECTION_UNTRUSTED"
   },
   {
    "consumers": [
@@ -1559,7 +1559,7 @@
    "exists_in_base": false,
    "ha_domain": "sensor",
    "id": "FW-087",
-   "meaning": "Contract version implemented by the firmware. Readiness check FIRMWARE_IDENTITY compares it with the version in registry/ecco_entity_contract.json.",
+   "meaning": "Contract version implemented by the firmware. Home Assistant's readiness (token FIRMWARE_NOT_R1) compares it with the version in registry/ecco_entity_contract.json; the dongle's own readiness has no such token (round 4 removed FIRMWARE_IDENTITY: the firmware never emitted it).",
    "name": "ECCO R1 Contract",
    "object_id": "ecco_r1_contract",
    "owner": "WP1",

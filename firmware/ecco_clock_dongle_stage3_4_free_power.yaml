@@ -15300,7 +15300,7 @@ script:
                  (id(manual_cfg_reg274_raw) & 0x001C) == 0x08 ||
                  (id(manual_cfg_reg274_raw) & 0x001C) == 0x10) &&
                 // WS-02 (round 2, owner direction 6): an apply that would start or raise grid charging on a slot that runs now (or starts within 5 minutes) passes the safe-release gate on trusted import data, and an allowed raise starts the 10 minute post-raise watch; otherwise it is refused and nothing is written. Evaluated last, once per press (it counts and logs).
-                !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 0, start, end, power, soc, (id(manual_slot1_charge_source).current_option() == "Grid" || id(manual_slot1_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state);
+                !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 0, start, end, power, soc, (id(manual_slot1_charge_source).current_option() == "Grid" || id(manual_slot1_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot1_mode).current_option() == "General" ? 0x04 : id(manual_slot1_mode).current_option() == "Backup" ? 0x08 : id(manual_slot1_mode).current_option() == "Charge" ? 0x10 : 0));  // round 4 (FW4-11): the staged mode bits go to the guard too: a mode change on a live slot is refused
           then:
             - lambda: |-
                 ecco_r1::r1_editor_commit(ecco_r1::r1_rt(), millis());  // WS-02: an allowed raise starts the 10 minute post-raise watch
@@ -15801,7 +15801,7 @@ script:
                      id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode &&
-                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 1, start, end, power, soc, (id(manual_slot2_charge_source).current_option() == "Grid" || id(manual_slot2_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state);  // WS-02: see apply_manual_slot1
+                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 1, start, end, power, soc, (id(manual_slot2_charge_source).current_option() == "Grid" || id(manual_slot2_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot2_mode).current_option() == "General" ? 0x04 : id(manual_slot2_mode).current_option() == "Backup" ? 0x08 : id(manual_slot2_mode).current_option() == "Charge" ? 0x10 : 0));  // WS-02: see apply_manual_slot1
           then:
             - lambda: |-
                 ecco_r1::r1_editor_commit(ecco_r1::r1_rt(), millis());  // WS-02: an allowed raise starts the 10 minute post-raise watch
@@ -16213,7 +16213,7 @@ script:
                      id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode &&
-                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 2, start, end, power, soc, (id(manual_slot3_charge_source).current_option() == "Grid" || id(manual_slot3_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state);  // WS-02: see apply_manual_slot1
+                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 2, start, end, power, soc, (id(manual_slot3_charge_source).current_option() == "Grid" || id(manual_slot3_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot3_mode).current_option() == "General" ? 0x04 : id(manual_slot3_mode).current_option() == "Backup" ? 0x08 : id(manual_slot3_mode).current_option() == "Charge" ? 0x10 : 0));  // WS-02: see apply_manual_slot1
           then:
             - lambda: |-
                 ecco_r1::r1_editor_commit(ecco_r1::r1_rt(), millis());  // WS-02: an allowed raise starts the 10 minute post-raise watch
@@ -16625,7 +16625,7 @@ script:
                      id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode &&
-                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 3, start, end, power, soc, (id(manual_slot4_charge_source).current_option() == "Grid" || id(manual_slot4_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state);  // WS-02: see apply_manual_slot1
+                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 3, start, end, power, soc, (id(manual_slot4_charge_source).current_option() == "Grid" || id(manual_slot4_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot4_mode).current_option() == "General" ? 0x04 : id(manual_slot4_mode).current_option() == "Backup" ? 0x08 : id(manual_slot4_mode).current_option() == "Charge" ? 0x10 : 0));  // WS-02: see apply_manual_slot1
           then:
             - lambda: |-
                 ecco_r1::r1_editor_commit(ecco_r1::r1_rt(), millis());  // WS-02: an allowed raise starts the 10 minute post-raise watch
@@ -17037,7 +17037,7 @@ script:
                      id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode &&
-                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 4, start, end, power, soc, (id(manual_slot5_charge_source).current_option() == "Grid" || id(manual_slot5_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state);  // WS-02: see apply_manual_slot1
+                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 4, start, end, power, soc, (id(manual_slot5_charge_source).current_option() == "Grid" || id(manual_slot5_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot5_mode).current_option() == "General" ? 0x04 : id(manual_slot5_mode).current_option() == "Backup" ? 0x08 : id(manual_slot5_mode).current_option() == "Charge" ? 0x10 : 0));  // WS-02: see apply_manual_slot1
           then:
             - lambda: |-
                 ecco_r1::r1_editor_commit(ecco_r1::r1_rt(), millis());  // WS-02: an allowed raise starts the 10 minute post-raise watch
@@ -17449,7 +17449,7 @@ script:
                      id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode &&
-                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 5, start, end, power, soc, (id(manual_slot6_charge_source).current_option() == "Grid" || id(manual_slot6_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state);  // WS-02: see apply_manual_slot1
+                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 5, start, end, power, soc, (id(manual_slot6_charge_source).current_option() == "Grid" || id(manual_slot6_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot6_mode).current_option() == "General" ? 0x04 : id(manual_slot6_mode).current_option() == "Backup" ? 0x08 : id(manual_slot6_mode).current_option() == "Charge" ? 0x10 : 0));  // WS-02: see apply_manual_slot1
           then:
             - lambda: |-
                 ecco_r1::r1_editor_commit(ecco_r1::r1_rt(), millis());  // WS-02: an allowed raise starts the 10 minute post-raise watch
@@ -22421,6 +22421,8 @@ script:
             r = "an RTC correction is in progress";
           } else if (id(fallback_profile_op_in_progress)) {
             r = "a fallback profile operation is in progress";
+          } else if (ecco_r1::r1_census_is_busy(ecco_r1::r1_rt())) {
+            r = ecco_r1::r1_census_busy(ecco_r1::r1_rt());  // round 4 (FW4-07): an F4 run or an R1 bus operation is writing now: never overridable
           } else {
             busy = false;
             if (id(dump_snapshot_valid) || id(dump_marker_state) != ecco_durable::MARKER_CLEAR) {
@@ -22437,6 +22439,8 @@ script:
               r = "a Gentle Charge recovery decision is outstanding";
             } else if (id(reg244_snapshot_valid) || id(reg244_marker_state) != ecco_durable::MARKER_CLEAR) {
               r = "a register 244 restore is owed";
+            } else if (ecco_r1::r1_census_is_owed(ecco_r1::r1_rt())) {
+              r = ecco_r1::r1_census_owed(ecco_r1::r1_rt());  // round 4 (FW4-07): the recovery latch, an owed planned stop, an open recovery record, a record commit owed: a restart or a flash would lose them
             }
           }
           id(ecco_unsafe_reason) = r;
@@ -25150,6 +25154,10 @@ script:
           b.ring_load = (uint8_t) ecco_durable::load_record_status(ecco_durable::key_for(ecco_r1::kTagRecoveryRingV2), b.ring);  // D4n (S-003): the ring of the last 8 episodes (history only)
           ecco_r1::ProfileV2Bytes v2b{};
           ecco_r1::r1_profile_set_loaded(ecco_r1::r1_profile_cache(), (uint8_t) ecco_durable::load_record_status(ecco_durable::key_for(ecco_r1::kTagProfileV2), v2b), v2b);
+          // round 4 (FW4-09, review VA-break F4): the episode a boot opens (a lease open at the boot) records the generation and the binding of the SAVED PROFILE it was opened under, so the facts of the profile are filled from the
+          // V2 cache BEFORE the runtime boots (they were filled only at the first full tick: the record carried generation 0 and the readiness read PROFILE_GENERATION_CHANGED for ever)
+          f.profile_class = ecco_r1::r1_profile_class(ecco_r1::r1_profile_cache());
+          f.profile = ecco_r1::r1_profile_cache().p;
           // D4m (N1, L2): the lease record V2 puts the latched import ceiling of an open Gentle lease back (the legacy boot reset it to 11,000 W): only the SAME lease (the original current equals),
           // only a readable undamaged record, never above 11,000 W
           ecco_r1::LeaseBytes lb{};
@@ -25417,8 +25425,10 @@ script:
                     declined = true;
                   }
                 }
-                // F-16 (round 2): an open register 244 proof transaction is retired the same way (the recovery manager has set register 244 to zero export; its restore to the snapshot is a raise of export that
-                // the latch must not allow, and an open obligation would keep the re-activation readiness at OBLIGATION_OPEN while the latch refuses its restore)
+                // F-16 (round 2): an open register 244 proof transaction is retired the same way (its restore to the snapshot is a raise of export that the latch must not allow, and an open obligation would keep the
+                // re-activation readiness at OBLIGATION_OPEN while the latch refuses its restore). Round 4 (FW4-17, review VA-spec F5): the recovery manager lowers register 244 to zero export ONLY when the saved profile
+                // says zero export and the live value is 0 (allow export); in every other case it leaves register 244 as it is. The snapshot is deleted here, so ECCO keeps NO path back to the owner's earlier value (Allow
+                // Export stays the owner's own decision: Review and Save on the Recovery panel); the saved profile is what a restore returns to.
                 if ((id(reg244_snapshot_valid) || id(reg244_marker_state) != ecco_durable::MARKER_CLEAR) && !id(reg244_recovery_metadata_corrupt)) {
                   ecco_durable::ValidMarker cleared{ecco_durable::VALID_MARKER_MAGIC, ecco_durable::MARKER_CLEAR};
                   if (ecco_durable::commit_record(ecco_durable::key_for(ecco_durable::REG244_VALID_TAG), cleared)) {
@@ -27531,6 +27541,8 @@ button:
             then:
               - lambda: |-
                   id(clock_difference_valid) = false;
+                  // round 3 (FW3, decision D4): the runtime keeps the last VALID read of the inverter clock (the guard of the manual Sync Inverter Clock needs the offset); a read that is not valid withdraws it
+                  ecco_r1::r1_note_inverter_clock_invalid(ecco_r1::r1_rt());
 
                   int year = 2000 + ((values[0] >> 8) & 0xFF);
                   int month = values[0] & 0xFF;
@@ -27605,6 +27617,7 @@ button:
 
                   id(latest_clock_difference) = difference;
                   id(clock_difference_valid) = true;
+                  ecco_r1::r1_note_inverter_clock(ecco_r1::r1_rt(), millis(), difference);
                   id(clock_difference).publish_state(difference);
 
                   if (abs_difference > id(max_clock_error)) {
@@ -27890,7 +27903,10 @@ button:
                 id(ntp_time).now().is_valid() &&
                 // R1 (N8, R_SYNC_REFUSED_LEASE): a clock change moves every TOU slot window, so the manual sync is refused during any lease, any open obligation (an owed planned stop or a
                 // recovery record too) and while the recovery latch is set
-                !ecco_r1::r1_sync_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts());
+                !ecco_r1::r1_sync_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts()) &&
+                // round 3 (FW3, decision D4, owner direction 6): a manual sync that would make a Grid charge slot run (or start within 5 minutes) that is not running now is REFUSED: the inverter decides which slot runs from
+                // ITS clock, so this write could start grid charging with none of the tests of a guarded start. Asked LAST, once per press. The AUTOMATIC corrector is not changed (it corrects towards true time).
+                !ecco_r1::r1_sync_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts());
           then:
             - lambda: |-
                 id(cooldown_until_ms) = 0;
@@ -27904,9 +27920,14 @@ button:
           else:
             - lambda: |-
                 if (ecco_r1::r1_sync_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(last_correction_result).publish_state("Manual sync REFUSED - a lease, an open obligation or the recovery latch is active (a clock change moves every slot window); try again when ECCO is idle");
+                else if (ecco_r1::r1_sync_take_hold(ecco_r1::r1_rt())) {
+                  char hb[201];
+                  ecco_r1::r1_sync_hold_text(ecco_r1::r1_rt().sync_reason, ecco_r1::r1_rt().sync_slots, hb, sizeof(hb));
+                  id(last_correction_result).publish_state(hb);
+                }
             - logger.log:
                 level: WARN
-                format: "Manual RTC sync unavailable - correction already active, NTP not ready or a lease, obligation or latch is open"
+                format: "Manual RTC sync unavailable - correction already active, NTP not ready, a lease, obligation or latch is open, or the new time would make a grid charge slot run"
 
   - platform: template
     name: "START FREE POWER - CHARGE NOW"
@@ -29515,7 +29536,10 @@ interval:
                     return
                       id(ntp_synced) &&
                       id(ntp_time).now().is_valid() &&
-                      (id(correction_is_manual) || id(automatic_clock_sync).state);
+                      (id(correction_is_manual) || id(automatic_clock_sync).state) &&
+                      // round 3 (FW3, decision D4): a queued retry of a MANUAL correction passes the guard of the manual sync again (the time, the table or the inverter clock may have moved since the press); the AUTOMATIC
+                      // corrector is not asked (it corrects towards true time and is not changed)
+                      (!id(correction_is_manual) || !ecco_r1::r1_sync_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts()));
                 then:
                   - logger.log:
                       level: INFO
@@ -29528,7 +29552,13 @@ interval:
                       id(correction_is_manual) = false;
                       id(correction_attempt) = 0;
                       id(verification_pending) = false;
-                      id(last_correction_result).publish_state("Correction cancelled");
+                      if (ecco_r1::r1_sync_take_hold(ecco_r1::r1_rt())) {
+                        char hb[201];
+                        ecco_r1::r1_sync_hold_text(ecco_r1::r1_rt().sync_reason, ecco_r1::r1_rt().sync_slots, hb, sizeof(hb));
+                        id(last_correction_result).publish_state(hb);
+                      } else {
+                        id(last_correction_result).publish_state("Correction cancelled");
+                      }
                   - logger.log:
                       level: WARN
                       format: "Queued RTC correction cancelled"
@@ -30552,6 +30582,10 @@ interval:
           f.import_latest_w = rt.ct.have ? rt.ct.last_w : 0;
           f.import_mean30_w = mean_ok ? mean : f.import_latest_w;
           f.protective_floor_a = ecco_gentle::protective_floor(id(gentle_floor_a));
+          // round 4 (FW4-02): the battery output power (register 190, positive = discharge) is the reading of the same telemetry frame as the grid CT. A step that starts or resumes grid charging counts the discharge that STOPS when the
+          // charge starts (the CT reads about 0 while the battery covers the house load); a reading that is missing, NaN or older than 20 s is not known, and those steps are held
+          f.batt_ok = ecco_r1::r1_battery_fresh(ms, id(dump_bp_last_ms)) && id(ecco_battery_power).has_state() && !std::isnan(id(ecco_battery_power).state);
+          f.batt_discharge_w = (f.batt_ok && id(ecco_battery_power).state > 0.0f) ? (int32_t) lroundf(std::min(id(ecco_battery_power).state, 30000.0f)) : 0;
           f.supervision_stable = id(supervision_stable);
           f.arm_on = id(ecco_recovery_arm).state;
           // D4j: the saved profile is the V2 record (loaded at the boot, written only by the sidecar of an owner Save): no valid V2 profile means the URM only protects (it never restores)
@@ -30606,6 +30640,11 @@ interval:
             }
             f.reg232 = lv.r232;
             f.reg230 = lv.r230;
+            // round 4: the completed-poll counter (FW4-01: the live match is believed again two polls after an F4 run in HOLD; FW4-10: so is register 230 after an ECCO write) and the offset of the last fresh read of the inverter
+            // clock (FW4-10: the slot model also looks at the slots from the inverter's own time of day)
+            f.poll_seq = (uint32_t) id(cfg_block_b_seq);
+            f.inv_view_ok = ecco_r1::r1_inverter_clock_fresh(rt, ms);
+            f.inv_view_diff_s = rt.inv_clock_diff_s;
             f.minute_of_day = wall.is_valid() ? (uint16_t) (wall.hour * 60 + wall.minute) : (uint16_t) 0;
             f.second_of_minute = wall.is_valid() ? (uint8_t) wall.second : (uint8_t) 0;
             ecco_r1::r1_slot_facts_apply(f);

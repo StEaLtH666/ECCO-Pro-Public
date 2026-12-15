@@ -475,6 +475,29 @@ def directed(exe: Path) -> None:
     check("S1 lockstep C++ == model and no property violation", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
     duo.close()
 
+    # S1b (FW4-01, round 4): a trigger in a HELD episode whose F4 run CLEARS a Grid tick that a verified restore put back classifies the result again from one fresh read (lockstep C++ == model)
+    name, duo, sim, run = scenario("S1b")
+    sim.live.source = [1, 0, 0, 1, 0, 0]
+    sim.live.r230 = 60
+    duo.env(obligation_open=True, feature_mask=1, ceiling_latched_w=11000)
+    duo.trig(SUP, RR["SUPERVISION_LOST"])
+    run.run()
+    duo.env(ready=True, profile_class=U.PC_VALID)
+    run.owner_restored = True
+    duo.own("restore")
+    run.run(300)
+    m = duo.m
+    check("S1b the restore verified (APPLIED_VERIFIED) and the inverter equals the profile, the episode is held", m.rec.result == RE["APPLIED_VERIFIED"] and U.urm_e1_equal(prof, sim.live) and m.stage == U.UST_HOLD and m.hold_reclass == 0)
+    duo.trig(OWN, RR["OWNER_STOP"])
+    run.run(300)
+    check("S1b an F4 run in the held episode cleared the restored Grid ticks and the result is CLASSIFIED AGAIN (PROTECTED_ONLY_BLOCKED_RAISE, one fresh read), the stage is HOLD again; on 534374d the record kept APPLIED_VERIFIED",
+          m.stage == U.UST_HOLD and m.rec.result == RE["PROTECTED_ONLY_BLOCKED_RAISE"] and m.hold_reclass == 1 and sim.live.source == [0] * 6 and not U.urm_e1_equal(prof, sim.live))
+    duo.trig(OWN, RR["OWNER_STOP"])
+    run.run(300)
+    check("S1b a second trigger that finds every Grid bit already clear changes nothing more (the result stays, no new classification)", m.stage == U.UST_HOLD and m.rec.result == RE["PROTECTED_ONLY_BLOCKED_RAISE"] and m.hold_reclass == 1)
+    check("S1b lockstep C++ == model and no property violation", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+
     # S2: FULL mode restores by itself after the slot has ended
     name, duo, sim, run = scenario("S2", mode=1)
     sim.live.source = [1, 0, 0, 1, 0, 0]

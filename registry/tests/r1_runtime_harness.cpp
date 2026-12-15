@@ -127,6 +127,8 @@ static void init(World &w, bool valid_profile, bool obligation, uint16_t r230, u
   w.f.feature_mask = obligation ? kFeatureGentle : 0;
   w.f.import_latest_w = 1500;
   w.f.import_mean30_w = 1500;
+  w.f.batt_ok = true;  // round 4 (FW4-02): the base world has a fresh battery output reading that says the battery idles (0 W discharge); the scenarios of round 4 change it
+  w.f.batt_discharge_w = 0;
   w.f.supervision_stable = true;
   w.f.secs_to_slot_end = 3600;
   if (valid_profile) {
@@ -1079,8 +1081,8 @@ static void s_restore_gate() {
   check("slot model: 23:50 is inside slot 6 without a charge source", !r1_grid_slot_running(true, 1430, times, flags1));
   const uint16_t flags6[6] = {0, 0, 0, 0, 0, 2};
   check("slot model: slot 6 (22:00 to 00:30) with a charge source runs at 23:50 and, wrapping, at 00:10", r1_grid_slot_running(true, 1430, times, flags6) && r1_grid_slot_running(true, 10, times, flags6));
-  check("slot model: slot 6 stops where slot 1 starts (00:30)", !r1_grid_slot_running(true, 30, times, flags6));
-  check("slot model: slot 1 (00:30 to 05:30) stops where slot 2 starts: 05:29 runs, 05:30 does not", r1_grid_slot_running(true, 329, times, flags1) && !r1_grid_slot_running(true, 330, times, flags1) && r1_grid_slot_running(true, 30, times, flags1));
+  check("slot model (FW4-10): slot 6 ended where slot 1 starts (00:30): its end counts for 300 s (a lagging inverter clock may still run it): 00:30 and 00:35 count, 00:36 does not (it was a clean stop at 00:30 before round 4)", r1_grid_slot_running(true, 30, times, flags6) && r1_grid_slot_running(true, 35, times, flags6) && !r1_grid_slot_running(true, 36, times, flags6));
+  check("slot model (FW4-10): slot 1 (00:30 to 05:30) stops where slot 2 starts: 05:29 runs; 05:30 .. 05:35 still count (it ended at most 300 s ago); 05:36 does not; 00:30 runs", r1_grid_slot_running(true, 329, times, flags1) && r1_grid_slot_running(true, 330, times, flags1) && r1_grid_slot_running(true, 335, times, flags1) && !r1_grid_slot_running(true, 336, times, flags1) && r1_grid_slot_running(true, 30, times, flags1));
   const uint16_t none[6] = {0, 0, 0, 0, 0, 0};
   check("slot model: no charge source anywhere: never running", !r1_grid_slot_running(true, 60, times, none) && !r1_grid_slot_running(true, 1430, times, none));
   check("slot model: no trusted clock fails closed (running)", r1_grid_slot_running(false, 360, times, none));
@@ -2235,15 +2237,17 @@ static void s_fix_fp_start_sizing() {
   };
   check("F-01 golden: house 9000 W, Free Power 8000 W at 150 A: REFUSED (it would add 8000 W: 9000 + 8000 + 500 > 11000; d61ffb4 accepted it)", safe(9000, 8000, 150) == 0);
   check("F-01 golden: house 2000 W, 8000 W at 150 A: 2000 + 8000 + 500 = 10500 fits, the current comes back", safe(2000, 8000, 150) == 150);
-  check("F-01 golden: house 2500 W, 8000 W: 11000 exactly fits (the boundary is inclusive)", safe(2500, 8000, 150) == 150);
+  check("F-01 golden: house 2500 W, 8000 W at 149 A (7972 W of AC, below the slot power): 11000 exactly fits (the boundary is inclusive)", safe(2500, 8000, 149) == 149);
+  check("F-01 golden (FW4-05): ... at 150 A the AC draw of the current (8025 W) is the larger and counts: 2500 + 8025 + 500 = 11025 is refused, 2475 W fits", safe(2500, 8000, 150) == 0 && safe(2475, 8000, 150) == 150);
   check("F-01 golden: house 2501 W, 8000 W: one watt over, refused", safe(2501, 8000, 150) == 0);
   check("F-01 golden: house 9000 W, 1000 W at 19 A: the overlay adds only 1000 W (9000 + 1000 + 500 = 10500): accepted", safe(9000, 1000, 19) == 19);
-  check("F-01 golden: house 10000 W, 500 W at 10 A: 10000 + 500 + 500 = 11000 fits", safe(10000, 500, 10) == 10);
+  check("F-01 golden: house 10000 W, 500 W at 9 A (482 W of AC): 10000 + 500 + 500 = 11000 fits", safe(10000, 500, 9) == 9);
+  check("F-01 golden (FW4-05): ... at 10 A the AC draw (535 W) is the larger and counts: 10000 + 535 + 500 = 11035 is refused", safe(10000, 500, 10) == 0);
   check("F-01 golden: house 10001 W, 500 W: refused", safe(10001, 500, 10) == 0);
-  check("F-01 golden: the charger AC power, not the slot power, bounds the overlay when it is smaller (8000 W requested but 40 A = 2140 W: 8000 + 2140 + 500 = 10640 fits)", safe(8000, 8000, 40) == 40);
-  check("F-01 golden: ... and 8400 W house with that overlay does not fit (8400 + 2140 + 500 = 11040)", safe(8400, 8000, 40) == 0);
+  check("F-01 golden (FW4-05): the slot power is NOT assumed to cap the charger: the overlay adds the LARGER of the slot power and the AC draw of the current (8000 W requested with 40 A = 2140 W of AC: 8000 counts), 2500 W fits", safe(2500, 8000, 40) == 40);
+  check("F-01 golden (FW4-05): ... and 2501 W of house import does not (2501 + 8000 + 500 = 11001)", safe(2501, 8000, 40) == 0);
   check("F-01 golden: a latched ceiling of 9000 W is honoured (2000 + 8000 + 500 > 9000)", safe(2000, 8000, 150, 9000) == 0);
-  check("F-01 golden: a current above 185 A is clamped to 185 A (the largest the charger can use): the overlay adds min(8000, 8985)", safe(2000, 8000, 300) == 185);
+  check("F-01 golden (FW4-05): a current above 185 A is clamped to 185 A (the largest the charger can use): the overlay adds max(8000, 8985) = 8985 W (1515 W of house import fits, 1516 does not)", safe(1515, 8000, 300) == 185 && safe(1516, 8000, 300) == 0);
   check("F-01 golden: no current, or no power, is refused", safe(1000, 8000, 0) == 0 && safe(1000, 0, 150) == 0);
   w.f.import_latest_w = 1000;
   w.f.import_mean30_w = 1000;
@@ -2766,21 +2770,23 @@ static void s_fw2_fp_reduce() {
   set_est(w, 2000);
   FpStartPlan p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
   check("FW2 (a) golden: house 2000 W, 8000 W asked: it fits as asked (2000 + 8000 + 500 = 10500): NOT reduced, 156 A", p.watts == 8000 && p.amps == 156 && !p.reduced && p.requested_w == 8000);
-  set_est(w, 2500);
+  // round 4 (FW4-05): the charge the overlay adds is the LARGER of the slot power and the AC draw of the commanded current (156 A at 51.2 V = 8346 W AC, above the 8000 W slot power), so the boundary of "as asked" is
+  // 11000 - 500 - 8346 = 2154 W of house import (it was 2500 W when the slot power alone was counted)
+  set_est(w, 2154);
   p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
-  check("FW2 (a) golden: house 2500 W: 11000 exactly fits, not reduced (the boundary is inclusive)", p.watts == 8000 && !p.reduced);
-  set_est(w, 2501);
+  check("FW2 (a) golden (FW4-05): house 2154 W: 2154 + 8346 (AC of 156 A) + 500 = 11000 exactly fits, not reduced (the boundary is inclusive; it was 2500 W when only the slot power counted)", p.watts == 8000 && !p.reduced);
+  set_est(w, 2155);
   p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
-  check("FW2 (a) golden: house 2501 W: one watt over, the START runs at 7900 W (the largest whole 100 W below 8000 that fits), 154 A, reduced (on a0a55b7 this was a refusal)", p.watts == 7900 && p.amps == 154 && p.reduced && p.requested_w == 8000);
-  set_est(w, 9000);
+  check("FW2 (a) golden (FW4-04, FW4-05): house 2155 W: one watt over, the START runs at 7000 W, 137 A, reduced: 2155 + 7330 (AC of 137 A) + 500 + the 1000 W allowance = 10985; 7100 W would need 11092", p.watts == 7000 && p.amps == 137 && p.reduced && p.requested_w == 8000);
+  set_est(w, 8000);
   p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
-  check("FW2 (a) golden: house 9000 W: 1500 W of room: reduced to 1500 W, 29 A (9000 + 1500 + 500 = 11000)", p.watts == 1500 && p.amps == 29 && p.reduced);
-  set_est(w, 9500);
+  check("FW2 (a) golden (FW4-04): house 8000 W: reduced to 1400 W, 27 A (8000 + 1445 + 500 + 1000 = 10945; 1500 W needs 11052)", p.watts == 1400 && p.amps == 27 && p.reduced);
+  set_est(w, 8430);
   p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
-  check("FW2 (a) golden: house 9500 W: exactly the 1000 W floor fits: reduced to 1000 W, 20 A (inclusive)", p.watts == 1000 && p.amps == 20 && p.reduced);
-  set_est(w, 9501);
+  check("FW2 (a) golden (FW4-04): house 8430 W: exactly the 1000 W floor fits with the allowance (8430 + 1070 + 500 + 1000 = 11000): reduced to 1000 W, 20 A (inclusive)", p.watts == 1000 && p.amps == 20 && p.reduced);
+  set_est(w, 8431);
   p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
-  check("FW2 (a) golden: house 9501 W: 999 W of room is below the floor: refused (0 W, 0 A), never a smaller session", p.watts == 0 && p.amps == 0 && !p.reduced);
+  check("FW2 (a) golden (FW4-04): house 8431 W: one watt below the floor's room: refused (0 W, 0 A), never a smaller session (it was 9501 W before the allowance)", p.watts == 0 && p.amps == 0 && !p.reduced);
   set_est(w, 10000);
   p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
   check("FW2 (a) golden: house 10000 W: refused", p.watts == 0 && p.amps == 0);
@@ -2792,68 +2798,99 @@ static void s_fw2_fp_reduce() {
   check("FW2 (a) golden: 800 W asked and it fits: granted as asked, not reduced (the floor limits a REDUCTION, never a request)", p.watts == 800 && !p.reduced);
   set_est(w, 2501);
   p = r1_fp_start_plan(w.rt, w.f, 8050.0f, 51.2f);
-  check("FW2 (a) golden: 8050 W asked at 2501 W: 8000 does not fit either (11001), so 7900 W (never above the request, whole 100 W steps)", p.watts == 7900 && p.reduced && p.requested_w == 8050);
+  check("FW2 (a) golden: 8050 W asked at 2501 W: it does not fit as asked, so 6600 W, 129 A (never above the request, whole 100 W steps; 6700 W needs 11,001 with the allowance)", p.watts == 6600 && p.amps == 129 && p.reduced && p.requested_w == 8050);
   set_est(w, 2000);
   w.f.ceiling_latched_w = 9000;
   p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
-  check("FW2 (a) golden: a latched ceiling of 9000 W is honoured by the reduction (2000 + 6500 + 500 = 9000): 6500 W, 127 A", p.watts == 6500 && p.amps == 127 && p.reduced);
+  check("FW2 (a) golden: a latched ceiling of 9000 W is honoured by the reduction (2000 + 5457 (AC of 102 A) + 500 + 1000 = 8957 <= 9000; 5300 W needs 9064): 5200 W, 102 A", p.watts == 5200 && p.amps == 102 && p.reduced);
   w.f.ceiling_latched_w = 20000;
   set_est(w, 6000);
   p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
-  check("FW2 (a) golden: a latched ceiling above 11000 W is the 11000 W ceiling (never raised): 6000 + 4500 + 500 = 11000 -> 4500 W", p.watts == 4500 && p.reduced);
+  check("FW2 (a) golden: a latched ceiling above 11000 W is the 11000 W ceiling (never raised): 6000 + 3424 (AC of 64 A) + 500 + 1000 = 10924 -> 3300 W, 64 A", p.watts == 3300 && p.amps == 64 && p.reduced);
   w.f.ceiling_latched_w = 0;
-  set_est(w, 2501);
+  set_est(w, 1515);
   p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 0.0f);
-  check("FW2 (a) golden: an unusable battery voltage is the worst case (185 A) and the slot power bounds the overlay: 7900 W", p.watts == 7900 && p.amps == 185);
+  check("FW2 (a) golden (FW4-05): an unusable battery voltage is the worst case (185 A = 8985 W AC counts whatever the slot power): 1515 + 8985 + 500 = 11000 fits as asked", p.watts == 8000 && p.amps == 185 && !p.reduced);
+  set_est(w, 1516);
+  p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 0.0f);
+  check("FW2 (a) golden (FW4-05): ... one watt more and nothing fits (a smaller power does not lower the 185 A that the worst case commands): refused", p.watts == 0 && p.amps == 0);
+  // FW4-05: low battery voltages. The commanded current alone is 8300 .. 8900 W of AC at 48 .. 51.2 V, above the 8000 W slot power; the golden vectors of each voltage (independent model: C:/ECCO/workstreams/_tmp/r3/fw4/fpmodel.py)
+  {
+    struct V { float volts; uint16_t amps8000; int32_t as_asked_max_est; int32_t est; uint16_t watts; uint16_t amps; };
+    const V vs[] = {
+        {48.0f, 167, 1565, 2500, 6200, 129}, {48.0f, 167, 1565, 5000, 4000, 83}, {49.0f, 163, 1779, 2500, 6300, 129}, {49.0f, 163, 1779, 5000, 4100, 84},
+        {50.0f, 160, 1940, 2500, 6500, 130}, {50.0f, 160, 1940, 5000, 4200, 84}, {51.2f, 156, 2154, 2500, 6600, 129}, {51.2f, 156, 2154, 5000, 4300, 84},
+    };
+    bool ok_asked = true, ok_over = true, ok_red = true;
+    for (const V &v : vs) {
+      set_est(w, v.as_asked_max_est);
+      p = r1_fp_start_plan(w.rt, w.f, 8000.0f, v.volts);
+      ok_asked = ok_asked && p.watts == 8000 && p.amps == v.amps8000 && !p.reduced;
+      set_est(w, v.as_asked_max_est + 1);
+      p = r1_fp_start_plan(w.rt, w.f, 8000.0f, v.volts);
+      ok_over = ok_over && p.reduced && p.watts < 8000;
+      set_est(w, v.est);
+      p = r1_fp_start_plan(w.rt, w.f, 8000.0f, v.volts);
+      ok_red = ok_red && p.reduced && p.watts == v.watts && p.amps == v.amps;
+    }
+    check("FW2 (a) golden (FW4-05): at 48, 49, 50 and 51.2 V the 8000 W request fits as asked only up to 1565, 1779, 1940 and 2154 W of house import (8935, 8721, 8560 and 8346 W of AC of the commanded current count, not 8000 W)", ok_asked);
+    check("FW2 (a) golden (FW4-05): ... and one watt more is reduced at every one of the four voltages", ok_over);
+    check("FW2 (a) golden (FW4-04, FW4-05): ... and the reduced grants at 2500 W and 5000 W of house import are the independent model's (6200/6300/6500/6600 W and 4000/4100/4200/4300 W)", ok_red);
+  }
   check("FW2 (a) golden: NaN, negative and absurd requests grant nothing", r1_fp_start_plan(w.rt, w.f, NAN, 51.2f).watts == 0 && r1_fp_start_plan(w.rt, w.f, -5.0f, 51.2f).watts == 0 && r1_fp_start_plan(w.rt, w.f, 70000.0f, 51.2f).watts == 0);
   // the property over the whole range: never above the request or the 100 W-rounded request, always inside the ceiling and the margin, maximal, never below the floor when reduced
   int bad_cap = 0, bad_max = 0, bad_floor = 0, bad_req = 0, n_red = 0, n_ref = 0, n_ok = 0;
   const float reqs[] = {500.0f, 1000.0f, 1050.0f, 1700.0f, 3000.0f, 5555.0f, 8000.0f};
-  for (int32_t est = -2000; est <= 12000; est += 37) {
-    set_est(w, est);
-    for (float rq : reqs) {
-      p = r1_fp_start_plan(w.rt, w.f, rq, 51.2f);
-      const int32_t room = 11000 - 500 - est;
-      if (p.watts != 0) {
-        if (p.watts > p.requested_w) bad_req++;
-        if (est + imin32((int32_t) p.watts, charger_ac_w(p.amps)) + 500 > 11000) bad_cap++;
-        if (p.reduced) {
-          n_red++;
-          if (p.watts < kFpReduceFloorW) bad_floor++;
-          const uint16_t up = (uint16_t) (p.watts + kFpReduceStepW);
-          if (up < p.requested_w && est + imin32((int32_t) up, charger_ac_w(r1_fp_start_amps((float) up, 51.2f))) + 500 <= 11000) bad_max++;  // a larger 100 W step would have fitted
+  const float vlist[] = {48.0f, 49.0f, 50.0f, 51.2f, 53.5f, 56.0f};  // FW4-05: the sweep runs at every voltage that matters (it ran at 51.2 V only)
+  auto add_w = [](uint16_t watts, uint16_t amps) { return imax32((int32_t) watts, charger_ac_w(amps)); };  // the overlay adds the LARGER of the slot power and the AC draw of the commanded current
+  for (float vv : vlist) {
+    for (int32_t est = -2000; est <= 12000; est += 37) {
+      set_est(w, est);
+      for (float rq : reqs) {
+        p = r1_fp_start_plan(w.rt, w.f, rq, vv);
+        if (p.watts != 0) {
+          if (p.watts > p.requested_w) bad_req++;
+          if (est + add_w(p.watts, p.amps) + 500 > 11000) bad_cap++;
+          if (p.reduced) {
+            n_red++;
+            if (est + add_w(p.watts, p.amps) + 500 + kFpReduceAllowanceW > 11000) bad_cap++;  // FW4-04: a reduced grant keeps the allowance above the margin
+            if (p.watts < kFpReduceFloorW) bad_floor++;
+            const uint16_t up = (uint16_t) (p.watts + kFpReduceStepW);
+            if (up < p.requested_w && est + add_w(up, r1_fp_start_amps((float) up, vv)) + 500 + kFpReduceAllowanceW <= 11000) bad_max++;  // a larger 100 W step would have fitted
+          } else {
+            n_ok++;
+            if (p.watts != p.requested_w) bad_req++;
+          }
         } else {
-          n_ok++;
-          if (p.watts != p.requested_w) bad_req++;
+          n_ref++;
+          if (p.requested_w != 0 && est + add_w(p.requested_w, r1_fp_start_amps(rq, vv)) + 500 <= 11000) bad_max++;  // refused although the request itself fit
+          if (p.requested_w > kFpReduceFloorW && est + add_w(kFpReduceFloorW, r1_fp_start_amps((float) kFpReduceFloorW, vv)) + 500 + kFpReduceAllowanceW <= 11000) bad_max++;  // refused although the floor fits
         }
-      } else {
-        n_ref++;
-        if (room >= (int32_t) p.requested_w && p.requested_w != 0) bad_max++;  // refused although the request itself fit
       }
     }
   }
-  check("FW2 (a) property: a granted power is never above the request, and est + the overlay + 500 W never exceeds 11000 W", bad_req == 0 && bad_cap == 0);
+  check("FW2 (a) property: a granted power is never above the request, and est + the overlay (the larger of the slot power and the AC draw of its current) + 500 W never exceeds 11000 W (a reduced grant: + 1000 W more)", bad_req == 0 && bad_cap == 0);
   check("FW2 (a) property: a reduction is the LARGEST whole 100 W step that fits, never below the floor, and nothing is refused that fits", bad_max == 0 && bad_floor == 0);
   check("FW2 (a) property: the sweep exercised every outcome (as asked, reduced, refused)", n_red > 20 && n_ref > 20 && n_ok > 20);
   // through the START check: a reduction is an accepted START with the granted power kept in the runtime and logged
   static World v;
   init(v, true, false, 185, 0x0000);
   tick(v, 45);
-  set_est(v, 9000);
+  set_est(v, 5000);
   StartOut s = r1_fp_start_check(v.rt, v.f, 8000.0f, 51.2f);
-  check("FW2 (a): at 9 kW house load the Free Power START is ACCEPTED (it was refused on a0a55b7) with 1500 W granted", s.reason == kReasonNone && v.rt.fp_granted_w == 1500 && v.rt.fp_requested_w == 8000 && v.rt.c_start_inhibits == 0);
-  check("FW2 (a): the reduction is logged once, with both powers, in the event line", std::strstr(v.rt.last_event, "FREE_POWER_REDUCED") != nullptr && std::strstr(v.rt.last_event, "1500") != nullptr && std::strstr(v.rt.last_event, "8000") != nullptr);
+  check("FW2 (a): at 5 kW house load the Free Power START is ACCEPTED (it was refused on a0a55b7) with 4300 W granted", s.reason == kReasonNone && v.rt.fp_granted_w == 4300 && v.rt.fp_requested_w == 8000 && v.rt.c_start_inhibits == 0);
+  check("FW2 (a): the reduction is logged once, with both powers, in the event line (and says that 1500 W of room is kept for a load rise: FW4-04)", std::strstr(v.rt.last_event, "FREE_POWER_REDUCED") != nullptr && std::strstr(v.rt.last_event, "4300") != nullptr && std::strstr(v.rt.last_event, "8000") != nullptr && std::strstr(v.rt.last_event, "1500 W of room") != nullptr);
   set_est(v, 1000);
   s = r1_fp_start_check(v.rt, v.f, 8000.0f, 51.2f);
   check("FW2 (a): a START that fits as asked is granted as asked (no reduction)", s.reason == kReasonNone && v.rt.fp_granted_w == 8000 && v.rt.fp_requested_w == 8000);
-  set_est(v, 9600);
+  set_est(v, 8600);
   const uint32_t before = v.rt.c_start_inhibits;
   s = r1_fp_start_check(v.rt, v.f, 8000.0f, 51.2f);
   check("FW2 (a): below the floor the START is refused with the plain reason R_START_NO_HEADROOM, counted, and nothing is granted", s.reason == R_START_NO_HEADROOM && v.rt.fp_granted_w == 0 && v.rt.c_start_inhibits == before + 1);
-  set_est(v, 9000);
+  set_est(v, 5000);
   v.f.profile_live_match = false;
   s = r1_fp_start_check(v.rt, v.f, 8000.0f, 51.2f);
-  check("FW2 (a): the live profile match is NOT needed by this START (OP-11): a mismatch is shown, not a refusal", s.reason == kReasonNone && v.rt.fp_granted_w == 1500);
+  check("FW2 (a): the live profile match is NOT needed by this START (OP-11): a mismatch is shown, not a refusal", s.reason == kReasonNone && v.rt.fp_granted_w == 4300);
   v.f.profile_live_match = true;
   r1_set_inhibit(v.rt, v.f, "SKIP_TONIGHT", v.f.epoch + 3600);
   s = r1_fp_start_check(v.rt, v.f, 8000.0f, 51.2f);
@@ -2865,7 +2902,7 @@ static void s_fw2_fp_reduce() {
   static World u;
   init(u, true, false, 185, 0x0000);
   tick(u, 45);
-  set_est(u, 9000);
+  set_est(u, 5000);
   u.ct_on = false;
   tick(u, 55);
   s = r1_fp_start_check(u.rt, u.f, 8000.0f, 51.2f);
@@ -3172,7 +3209,1029 @@ static void s_fw2_editor_guard() {
   }
 }
 
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+// Round 3 (FW3, coordinator decision D4, owner direction 6): the MANUAL Sync Inverter Clock is not an unguarded route to grid charging. The sync writes the NTP time into the inverter, whose clock decides
+// which TOU slot runs: refused when it would make a Grid charge slot live (runs, or starts within 300 s) that is not live now; a sync that changes no Grid slot state or only stops one stays allowed.
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+// a sync evaluated on the world's table: the NTP time of day is minute:second, the inverter clock was read with the offset diff_s a moment ago (read = false: it was never read)
+static bool sync_at(World &w, uint16_t minute, uint8_t second, int32_t diff_s, bool read = true) {
+  fill_slot_table(w, minute, second);
+  w.rt.inv_clock_have = false;
+  if (read) r1_note_inverter_clock(w.rt, w.now, diff_s);
+  return r1_sync_hold(w.rt, w.f);
+}
+
+// an independent model of "slot i is live at the time of day t_sec": the slot runs from its start to the start of the next slot (the last wraps to the first, a zero-length slot covers nothing), and a slot
+// that starts within 300 s counts too
+static bool model_live(const uint16_t *times, int i, int t_sec) {
+  const int s = ((times[i] / 100) * 60 + times[i] % 100) * 60;
+  const int e = ((times[(i + 1) % 6] / 100) * 60 + times[(i + 1) % 6] % 100) * 60;
+  bool running = false;
+  if (e > s) running = t_sec >= s && t_sec < e;
+  else if (e < s) running = t_sec >= s || t_sec < e;
+  if (running) return true;
+  const int d = ((s - t_sec) % 86400 + 86400) % 86400;
+  return d != 0 && d <= 300;
+}
+
+// the mask of the Grid slots the sync would make live (independent model)
+static int model_sync_fresh(const uint16_t *times, const uint16_t *src, int t_after, int diff_s) {
+  const int t_before = (((t_after + diff_s) % 86400) + 86400) % 86400;
+  int m = 0;
+  for (int i = 0; i < 6; i++) {
+    if ((src[i] & 1u) != 0 && model_live(times, i, t_after) && !model_live(times, i, t_before)) m |= 1 << i;
+  }
+  return m;
+}
+
+static void s_fw3_sync_guard() {
+  static World w;
+  editor_world(w, 90);  // slots start 01:00, 02:00 .. 06:00; only slot 1 has a Grid source; register 232 bit 0 set
+  check("FW3 (a): the table of the tests: slot 1 (01:00 to 02:00) is the only Grid slot", w.f.slot_table_ok && w.f.slot_source[0] == 1 && w.f.slot_source[1] == 0 && w.f.slot_time[0] == 100 && (w.f.reg232 & 1u) != 0);
+  // the NTP time is 01:30:00, slot 1 runs at the corrected time
+  const uint32_t ev0 = w.rt.ev_seq;
+  check("FW3 (a): an inverter that agrees (offset 0) and one a few seconds out: the same Grid slot runs before and after: ALLOWED, no event", !sync_at(w, 90, 0, 0) && !sync_at(w, 90, 0, 20) && !sync_at(w, 90, 0, -20) && w.rt.ev_seq == ev0 && !w.rt.sync_held);
+  check("FW3 (a) golden: the inverter is an hour BEHIND (00:30; slot 1 starts in 30 min): the sync would make slot 1 run: REFUSED, reason SH_WOULD_RUN, slot 1 named", sync_at(w, 90, 0, -3600) && w.rt.sync_held && w.rt.sync_reason == SH_WOULD_RUN && w.rt.sync_slots == 0x01);
+  check("FW3 (a): ... the refusal is ONE event line: kind SYNC, reason GRID_SLOT_WOULD_RUN, result REFUSED, the offset and 'nothing written'", w.rt.ev_seq == ev0 + 1 && std::strstr(w.rt.last_event, ";k=SYNC;r=GRID_SLOT_WOULD_RUN;x=REFUSED;d=") != nullptr && std::strstr(w.rt.last_event, "offset -3600 s") != nullptr && std::strstr(w.rt.last_event, "nothing written") != nullptr && std::strstr(w.rt.last_event, "slot 1 ") != nullptr);
+  // the start margin: 300 s inclusive, on the inverter's side (before)
+  check("FW3 (a) golden: the inverter at 01:00:00 (offset -1800 s: slot 1 has just started) is live before: ALLOWED", !sync_at(w, 90, 0, -1800));
+  check("FW3 (a) golden: the inverter at 00:59:59 (offset -1801 s: slot 1 starts in 1 s) is live before (the margin): ALLOWED", !sync_at(w, 90, 0, -1801));
+  check("FW3 (a) golden: the inverter at 00:55:00 (offset -2100 s: slot 1 starts in exactly 300 s) is live before (inclusive): ALLOWED", !sync_at(w, 90, 0, -2100));
+  check("FW3 (a) golden: the inverter at 00:54:59 (offset -2101 s: 301 s before the start) is not live before: REFUSED", sync_at(w, 90, 0, -2101) && w.rt.sync_reason == SH_WOULD_RUN && w.rt.sync_slots == 0x01);
+  // the end of the slot on the inverter's side: a clock that is AHEAD
+  check("FW3 (a) golden: the inverter at 01:59:59 (offset +1799 s) still runs slot 1 before: ALLOWED", !sync_at(w, 90, 0, 1799));
+  check("FW3 (a) golden: the inverter at 02:00:00 (offset +1800 s): slot 1 is over, slot 2 (no Grid source) runs: the sync would make slot 1 run: REFUSED", sync_at(w, 90, 0, 1800) && w.rt.sync_reason == SH_WOULD_RUN && w.rt.sync_slots == 0x01);
+  check("FW3 (a): ... an inverter hours ahead (+2 h) or hours behind (-12 h) is refused too", sync_at(w, 90, 0, 7200) && sync_at(w, 90, 0, -43200) && sync_at(w, 90, 0, 43200));
+  // the NTP time is 12:00: no Grid slot is live after the sync: nothing can start
+  check("FW3 (b): the corrected time 12:00 has no Grid slot: ALLOWED whatever the inverter shows, also an inverter INSIDE the Grid slot (the sync only STOPS it) and an inverter clock that was never read", !sync_at(w, 720, 0, -39000) && !sync_at(w, 720, 0, -39000, false) && !sync_at(w, 720, 0, 0, false) && !sync_at(w, 720, 0, 5000));
+  check("FW3 (b): ... the same for the corrected time 02:30 (slot 2 is not a Grid slot) with the inverter inside slot 1, and no event line for an allowed sync", [&]() {
+    const uint32_t before = w.rt.ev_seq;
+    return !sync_at(w, 150, 0, -4200) && w.rt.ev_seq == before;
+  }());
+  // the start margin on the NTP side (after)
+  check("FW3 (b) golden: the corrected time 00:54:59 (slot 1 starts in 301 s) is not live after: ALLOWED even with an inverter clock never read", !sync_at(w, 54, 59, 0, false) && !sync_at(w, 54, 59, -3000, false));
+  check("FW3 (b) golden: the corrected time 00:55:00 (exactly 300 s) is live after: an inverter clock NEVER read refuses (SH_CLOCK_UNKNOWN, the slot named)", sync_at(w, 55, 0, 0, false) && w.rt.sync_reason == SH_CLOCK_UNKNOWN && w.rt.sync_slots == 0x01 && std::strstr(w.rt.last_event, ";k=SYNC;r=INVERTER_CLOCK_UNKNOWN;x=REFUSED;") != nullptr);
+  check("FW3 (b): ... with an inverter that agrees (offset 0) the same time is ALLOWED (nothing changes), with one an hour behind it is REFUSED", !sync_at(w, 55, 0, 0) && sync_at(w, 55, 0, -3600) && w.rt.sync_reason == SH_WOULD_RUN);
+  // the freshness of the inverter clock reading
+  w.rt.inv_clock_have = false;
+  r1_note_inverter_clock(w.rt, 100000, 0);
+  check("FW3 (c): a reading is fresh for 90 s (inclusive), 90.001 s old it is not", r1_inverter_clock_fresh(w.rt, 190000) && !r1_inverter_clock_fresh(w.rt, 190001));
+  check("FW3 (c): a reading taken after the last 1 s tick (the tick's clock trails it) is not old: up to 5 s ahead (inclusive), not 5.001 s", r1_inverter_clock_fresh(w.rt, 99500) && r1_inverter_clock_fresh(w.rt, 100000) && r1_inverter_clock_fresh(w.rt, 95000) && !r1_inverter_clock_fresh(w.rt, 94999));
+  check("FW3 (c): a reading 30 days old (the signed age wrapped negative) is NOT fresh, nor is one 25 days old; across the uptime wrap the age is still exact (90.000 s fresh, 90.001 s not)", [&]() {
+    static R1Runtime x;
+    x = R1Runtime{};
+    r1_note_inverter_clock(x, 1000, 0);
+    const uint32_t d30 = 30u * 86400u * 1000u;
+    const uint32_t d25 = 25u * 86400u * 1000u;
+    const bool stale30 = !r1_inverter_clock_fresh(x, 1000u + d30);
+    const bool stale25 = !r1_inverter_clock_fresh(x, 1000u + d25);
+    r1_note_inverter_clock(x, 0xFFFFFFFFu - 40000u, 0);
+    return stale30 && stale25 && r1_inverter_clock_fresh(x, 49999u) && !r1_inverter_clock_fresh(x, 50000u);
+  }());
+  check("FW3 (c): a reading never taken (uptime 0) or reported invalid is not usable, and an invalid report after a valid one withdraws it", [&]() {
+    static R1Runtime x;
+    x = R1Runtime{};
+    const bool none = !r1_inverter_clock_fresh(x, 5000);
+    r1_note_inverter_clock(x, 0, 0);
+    const bool zero = !r1_inverter_clock_fresh(x, 5000);
+    r1_note_inverter_clock(x, 4000, 10);
+    const bool ok = r1_inverter_clock_fresh(x, 5000);
+    r1_note_inverter_clock_invalid(x);
+    return none && zero && ok && !r1_inverter_clock_fresh(x, 5000);
+  }());
+  check("FW3 (c): an offset beyond 12 hours is not a clock reading (43200 s is the largest), at the reading and in the decision", [&]() {
+    static R1Runtime x;
+    x = R1Runtime{};
+    r1_note_inverter_clock(x, 4000, 43200);
+    const bool in43200 = r1_inverter_clock_fresh(x, 5000);
+    r1_note_inverter_clock(x, 4000, 43201);
+    const bool out_hi = !r1_inverter_clock_fresh(x, 5000);
+    r1_note_inverter_clock(x, 4000, -43200);
+    const bool in_lo = r1_inverter_clock_fresh(x, 5000);
+    r1_note_inverter_clock(x, 4000, -43201);
+    const bool out_lo = !r1_inverter_clock_fresh(x, 5000);
+    fill_slot_table(w, 90, 0);
+    return in43200 && out_hi && in_lo && out_lo && r1_sync_plan(w.f, true, 43201).reason == SH_CLOCK_UNKNOWN && r1_sync_plan(w.f, true, -43201).reason == SH_CLOCK_UNKNOWN && r1_sync_plan(w.f, true, 43200).reason == SH_WOULD_RUN;
+  }());
+  // a reading that is 91 s old at the press: the same as never read
+  fill_slot_table(w, 90, 0);
+  w.rt.inv_clock_have = false;
+  r1_note_inverter_clock(w.rt, w.now - 91000, 0);
+  check("FW3 (c): a reading 91 s old does not allow a sync that would be live after (REFUSED, SH_CLOCK_UNKNOWN), one 90 s old does (offset 0: nothing changes)", r1_sync_hold(w.rt, w.f) && w.rt.sync_reason == SH_CLOCK_UNKNOWN && [&]() {
+    w.rt.inv_clock_have = false;
+    r1_note_inverter_clock(w.rt, w.now - 90000, 0);
+    return !r1_sync_hold(w.rt, w.f);
+  }());
+  // the midnight wrap: slot 1 runs 23:30 to 00:30 (Grid), slot 4 runs 04:00 to 05:00 (Grid)
+  static World m;
+  editor_world(m, 0);
+  const uint16_t mt[6] = {2330, 30, 100, 400, 500, 600};
+  const uint16_t ms[6] = {1, 0, 0, 1, 0, 0};
+  for (int i = 0; i < 6; i++) {
+    m.reg[250 + i] = mt[i];
+    m.reg[274 + i] = ms[i];
+  }
+  check("FW3 (d) golden (midnight wrap): NTP 00:03, the inverter at 23:58 of the day before (offset -300 s): slot 1 runs before and after: ALLOWED", !sync_at(m, 3, 0, -300));
+  check("FW3 (d) golden: ... the inverter at 23:03 (offset -3600 s: slot 1 starts in 27 min): REFUSED, slot 1", sync_at(m, 3, 0, -3600) && m.rt.sync_reason == SH_WOULD_RUN && m.rt.sync_slots == 0x01);
+  check("FW3 (d) golden: NTP 23:58, the inverter at 00:03 of the day after (offset +300 s): slot 1 runs before and after: ALLOWED", !sync_at(m, 23 * 60 + 58, 0, 300));
+  check("FW3 (d) golden: ... the inverter at 00:58 (offset +3600 s: slot 1 is over, slot 2 runs): REFUSED", sync_at(m, 23 * 60 + 58, 0, 3600) && m.rt.sync_reason == SH_WOULD_RUN && m.rt.sync_slots == 0x01);
+  check("FW3 (d) golden: NTP 00:02, the inverter 12 hours out (offset +43200 s and -43200 s: 12:02): REFUSED both ways (the offset wraps over midnight)", sync_at(m, 2, 0, 43200) && sync_at(m, 2, 0, -43200));
+  check("FW3 (d) golden: NTP 00:40 (slot 2 runs, no Grid source; slot 1 ended 10 minutes ago): nothing can start: ALLOWED with the inverter inside slot 1 or never read", !sync_at(m, 40, 0, -1800) && !sync_at(m, 40, 0, 0, false));
+  check("FW3 (d) golden: NTP 23:25:00 (slot 1 starts in exactly 300 s: live after), the inverter at 22:00 (offset -5100 s): REFUSED; the inverter at 23:25 (offset 0): ALLOWED", sync_at(m, 23 * 60 + 25, 0, -5100) && !sync_at(m, 23 * 60 + 25, 0, 0));
+  check("FW3 (d) golden: NTP 23:25:00, the inverter at 23:24:59 (offset -1 s; 301 s before the start, not live): the sync would make slot 1 live: REFUSED; at 23:25:01 (offset +1 s) ALLOWED", sync_at(m, 23 * 60 + 25, 0, -1) && m.rt.sync_reason == SH_WOULD_RUN && !sync_at(m, 23 * 60 + 25, 0, 1));
+  check("FW3 (d) golden: NTP 04:30 (inside slot 4, the second Grid slot), the inverter at 23:40 inside slot 1 (offset -17400 s): the sync moves it from one Grid slot INTO ANOTHER: REFUSED, slot 4 named; the inverter at 04:40 inside slot 4 (offset +600 s): ALLOWED", sync_at(m, 270, 0, -17400) && m.rt.sync_slots == 0x08 && !sync_at(m, 270, 0, 600));
+  // a stop and a change of one Grid slot into another
+  check("FW3 (d): a sync that only STOPS a running Grid slot is allowed (NTP 05:30, the inverter at 04:30 inside slot 4: slot 4 is over after the sync)", !sync_at(m, 330, 0, -3600));
+  // facts that cannot be trusted
+  static World u;
+  editor_world(u, 90);
+  u.f.slot_table_ok = false;
+  check("FW3 (e): an untrusted slot table (a stale poll cache, no trusted clock) REFUSES (SH_TABLE_UNKNOWN), whatever the inverter shows, even when register 232 reads off", [&]() {
+    r1_note_inverter_clock(u.rt, u.now, 0);
+    const bool a = r1_sync_hold(u.rt, u.f) && u.rt.sync_reason == SH_TABLE_UNKNOWN && u.rt.sync_slots == 0 && std::strstr(u.rt.last_event, ";k=SYNC;r=SLOT_TABLE_UNKNOWN;x=REFUSED;") != nullptr;
+    u.f.reg232 = 0;
+    const bool b = r1_sync_hold(u.rt, u.f) && u.rt.sync_reason == SH_TABLE_UNKNOWN;
+    u.f.reg232 = 1;
+    return a && b;
+  }());
+  u.f.slot_table_ok = true;
+  check("FW3 (e): a slot time that is not an HHMM (2500, 1260) or a minute 1440 or a second 60 REFUSES (the live mask would count every slot live before AND after: it must not read as 'nothing changes')", [&]() {
+    bool ok = true;
+    const uint16_t bad[2] = {2500, 1260};
+    for (uint16_t b : bad) {
+      u.f.slot_time[4] = b;
+      ok = ok && r1_sync_plan(u.f, true, 0).reason == SH_TABLE_UNKNOWN;
+    }
+    u.f.slot_time[4] = 500;
+    u.f.minute_of_day = 1440;
+    ok = ok && r1_sync_plan(u.f, true, 0).reason == SH_TABLE_UNKNOWN;
+    u.f.minute_of_day = 90;
+    u.f.second_of_minute = 60;
+    ok = ok && r1_sync_plan(u.f, true, 0).reason == SH_TABLE_UNKNOWN;
+    u.f.second_of_minute = 0;
+    return ok && r1_sync_plan(u.f, true, 0).reason == SH_NONE;
+  }());
+  u.f.reg232 = 0;
+  check("FW3 (e): register 232 bit 0 off (a trusted table): no grid charge can run before or after: ALLOWED even into a Grid slot and with the clock never read", r1_sync_plan(u.f, true, -3600).reason == SH_NONE && r1_sync_plan(u.f, false, 0).reason == SH_NONE);
+  u.f.reg232 = 0x0002;
+  check("FW3 (e): ... only bit 0 is the global grid charge enable (bit 1 alone does not enable it)", r1_sync_plan(u.f, true, -3600).reason == SH_NONE);
+  u.f.reg232 = 3;
+  check("FW3 (e): ... and with bit 0 set (232 = 3) the same sync is refused", r1_sync_plan(u.f, true, -3600).reason == SH_WOULD_RUN);
+  u.f.reg232 = 1;
+  u.f.slot_source[0] = 2;  // Generator only
+  check("FW3 (e): a slot whose source is Generator only (bit 1, no Grid bit) is no grid charge: ALLOWED", r1_sync_plan(u.f, true, -3600).reason == SH_NONE);
+  u.f.slot_source[0] = 3;  // Grid + Generator
+  check("FW3 (e): a slot whose source is Grid + Generator is a Grid slot: REFUSED", r1_sync_plan(u.f, true, -3600).reason == SH_WOULD_RUN);
+  u.f.slot_source[0] = 0;
+  check("FW3 (e): a slot with no source at all is no grid charge: ALLOWED", r1_sync_plan(u.f, true, -3600).reason == SH_NONE);
+  // the mark and the counters
+  static World h;
+  editor_world(h, 90);
+  const uint32_t e0 = h.rt.ev_seq;
+  check("FW3 (f): a refusal sets the mark once (take_hold hands it over ONCE and clears it)", sync_at(h, 90, 0, -3600) && r1_sync_take_hold(h.rt) && !r1_sync_take_hold(h.rt));
+  sync_at(h, 90, 0, -3600);
+  check("FW3 (f): a later allowed evaluation clears the mark, the reason and the slots: a stale mark never reaches the refusal text", !sync_at(h, 90, 0, 0) && !h.rt.sync_held && h.rt.sync_reason == SH_NONE && h.rt.sync_slots == 0 && !r1_sync_take_hold(h.rt));
+  check("FW3 (f): two refusals are two event lines (no event for the allowed ones)", h.rt.ev_seq == e0 + 2);
+  // the owner texts
+  {
+    char buf[201];
+    bool all_ok = true;
+    const uint8_t reasons[] = {SH_WOULD_RUN, SH_CLOCK_UNKNOWN, SH_TABLE_UNKNOWN};
+    const uint8_t masks[] = {0x01, 0x3F, 0x24};
+    for (uint8_t rs : reasons) {
+      for (uint8_t mk : masks) {
+        r1_sync_hold_text(rs, mk, buf, sizeof(buf));
+        const size_t n = std::strlen(buf);
+        all_ok = all_ok && n > 80 && n <= 200 && std::strstr(buf, "Manual sync REFUSED - ") == buf && std::strstr(buf, "nothing written") != nullptr;
+        for (size_t i = 0; i < n; i++) all_ok = all_ok && (unsigned char) buf[i] >= 32 && (unsigned char) buf[i] <= 126;
+      }
+    }
+    check("FW3 (g): every owner text is plain ASCII, at most 200 characters (with all six slots named), starts with the legacy prefix 'Manual sync REFUSED - ' and says nothing was written", all_ok);
+    r1_sync_hold_text(SH_WOULD_RUN, 0x05, buf, sizeof(buf));
+    check("FW3 (g): the would-run text names the slots and the guarded Gentle or Free Power start", std::strstr(buf, "grid charge slot 1,3 run that is not running now") != nullptr && std::strstr(buf, "guarded Gentle or Free Power start") != nullptr);
+    r1_sync_hold_text(SH_CLOCK_UNKNOWN, 0x01, buf, sizeof(buf));
+    check("FW3 (g): the clock text says the inverter clock was not read in the last 90 s and to try again", std::strstr(buf, "inverter clock was not read in the last 90 s") != nullptr && std::strstr(buf, "try again in a minute") != nullptr);
+    r1_sync_hold_text(SH_TABLE_UNKNOWN, 0x00, buf, sizeof(buf));
+    check("FW3 (g): the schedule text says the inverter's charge schedule was not read in the last 90 s and to try again", std::strstr(buf, "charge schedule was not read in the last 90 s") != nullptr && std::strstr(buf, "try again in a minute") != nullptr);
+    char tiny[40];
+    r1_sync_hold_text(SH_WOULD_RUN, 0x3F, tiny, sizeof(tiny));
+    check("FW3 (g): a small buffer is cut, never overrun (the text always ends in a NUL inside it)", std::strlen(tiny) < sizeof(tiny));
+  }
+  // property: the decision equals an independent model over three tables, times of day in 331 s steps plus every slot boundary (+-301, +-300, +-299, +-61, +-60, +-1, 0 and +59 s) and offsets in 601 s steps plus the boundary offsets
+  {
+    static World p;
+    editor_world(p, 90);
+    const uint16_t tables[3][6] = {{100, 200, 300, 400, 500, 600}, {2330, 30, 100, 400, 500, 600}, {100, 100, 300, 2200, 500, 600}};
+    const uint16_t sources[3][6] = {{1, 0, 0, 0, 0, 0}, {1, 0, 0, 1, 0, 0}, {1, 1, 0, 1, 0, 2}};
+    long evaluated = 0, refused = 0, bad = 0;
+    for (int tb = 0; tb < 3; tb++) {
+      for (int i = 0; i < 6; i++) {
+        p.reg[250 + i] = tables[tb][i];
+        p.reg[274 + i] = sources[tb][i];
+      }
+      std::vector<int> times;
+      for (int t = 0; t < 86400; t += 331) times.push_back(t);
+      for (int i = 0; i < 6; i++) {
+        const int s = ((tables[tb][i] / 100) * 60 + tables[tb][i] % 100) * 60;
+        for (int dt : {-301, -300, -299, -61, -60, -1, 0, 1, 59, 60, 61}) times.push_back(((s + dt) % 86400 + 86400) % 86400);
+      }
+      std::vector<int> diffs;
+      for (int d = -43200; d <= 43200; d += 601) diffs.push_back(d);
+      for (int d : {-43200, -43199, -3600, -2101, -2100, -2099, -301, -300, -299, -1, 0, 1, 299, 300, 301, 1799, 1800, 1801, 3600, 43199, 43200}) diffs.push_back(d);
+      for (int t : times) {
+        fill_slot_table(p, (uint16_t) (t / 60), (uint8_t) (t % 60));
+        for (int d : diffs) {
+          const SyncPlan pl = r1_sync_plan(p.f, true, d);
+          const int want = model_sync_fresh(tables[tb], sources[tb], t, d);
+          evaluated++;
+          if (pl.reason == SH_WOULD_RUN) refused++;
+          if ((want != 0) != (pl.reason == SH_WOULD_RUN) || (want != 0 && pl.slots != (uint8_t) want) || (want == 0 && pl.reason != SH_NONE)) bad++;
+          // with the clock never read the decision is SH_CLOCK_UNKNOWN exactly when a Grid slot is live after, else SH_NONE
+          const SyncPlan pu = r1_sync_plan(p.f, false, d);
+          int after = 0;
+          for (int i = 0; i < 6; i++) {
+            if ((sources[tb][i] & 1u) != 0 && model_live(tables[tb], i, t)) after |= 1 << i;
+          }
+          if ((after != 0) != (pu.reason == SH_CLOCK_UNKNOWN) || (after == 0 && pu.reason != SH_NONE) || (after != 0 && pu.slots != (uint8_t) after)) bad++;
+          // an offset of 0 changes nothing: never refused
+          if (d == 0 && pl.reason != SH_NONE) bad++;
+        }
+      }
+    }
+    check("FW3 (h) property: the decision equals the independent model on every (time, offset) of three tables (a normal one, one with a Grid slot over midnight and two Grid slots, one with a zero-length slot and a Generator-only slot): zero differences", bad == 0 && evaluated > 100000 && refused > 3000);
+  }
+  // the pure decision ignores the runtime's own state: a refusal needs no lease, and the legacy N8 refusal (a lease, an owed stop, the latch) is a separate question asked first
+  {
+    static World x;
+    editor_world(x, 90);
+    check("FW3 (i): the guard is independent of r1_sync_blocked (N8): with nothing open and no latch the legacy question is 'not blocked' while the new guard refuses", !r1_sync_blocked(x.rt, x.f) && sync_at(x, 90, 0, -3600));
+    x.f.obligation_open = true;
+    check("FW3 (i): ... and with a lease open the legacy refusal holds (the guard is then never asked by the button)", r1_sync_blocked(x.rt, x.f));
+  }
+}
+
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+// Round 4 (FW4, independent verification of 15 Dec 2026, VERIFY_FW_419a49e_opus.md): the scenarios of FW4-01 .. FW4-13
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+static bool readiness_token_is(const World &w, const char *token) { return readiness_has(w, token); }
+
+// FW4-01 (VA-spec F1, VA-break F1): an F4 run in a terminal HOLD that clears a Grid tick which a verified restore put back must not leave the verified result standing
+static void s_fw4_hold_reclass() {
+  static World w;
+  init(w, true, true, 60, 0x0001);
+  w.f.tickable_mask = 63;
+  tick(w, 3);
+  r1_stop_grid_charging(w.rt, w.f, "OWNER_STOP");
+  tick(w, 40);
+  w.f.obligation_open = false;
+  uint8_t refusal = 0;
+  uint8_t r = r1_recovery_execute(w.rt, w.f, "RESTORE_PROFILE", "", "RESTORE 1", &refusal);
+  tick(w, 120);
+  check("FW4-01 (watch path): the owner's restore verified: APPLIED_VERIFIED, slot 1 ticked again, 230 back at 185 A, the episode held", r == EX_OK && w.rt.urm.rec.result == RE_APPLIED_VERIFIED && w.reg[274] == 1 && w.reg[230] == 185 && w.rt.urm.stage == UST_HOLD);
+  w.f.import_latest_w = 12500;
+  w.f.import_mean30_w = 12500;
+  tick(w, 60);
+  w.f.import_latest_w = 1500;
+  w.f.import_mean30_w = 1500;
+  tick(w, 30);
+  check("FW4-01 (watch path): a breach caught by the post-raise watch ran F4 in HOLD and cleared the restored Grid tick again", w.reg[274] == 0 && w.rt.urm.f4.runs >= 2 && w.rt.urm.stage == UST_HOLD);
+  check("FW4-01 (watch path): the result is CLASSIFIED AGAIN from a fresh read (only a raise is owed: PROTECTED_ONLY_BLOCKED_RAISE), it no longer says APPLIED_VERIFIED (419a49e kept it)", w.rt.urm.rec.result == RE_PROTECTED_ONLY_BLOCKED_RAISE && w.rt.urm.hold_reclass == 1);
+  tick(w, 700);
+  check("FW4-01: readiness does NOT read READY while the poll cache (still saying MATCH: it is older than the F4 run) has not completed two polls since it", readiness_token_is(w, "RESULT_NOT_VERIFIED") && !readiness_token_is(w, "READY"));
+  r = r1_recovery_execute(w.rt, w.f, "REACTIVATE", "", "REACTIVATE 1", &refusal);
+  check("FW4-01: ... and REACTIVATE is refused (NOT_READY) while the live registers are not known to match the saved profile (419a49e accepted it and cleared the latch with slot 1 off)", r == EX_REFUSED && refusal == URF_NOT_READY && urm_latch(w.rt.urm));
+  w.f.poll_seq = 1;
+  tick(w, 2);
+  check("FW4-01: ... one completed poll is not enough (the poll in flight when F4 wrote may still carry the old words): still not ready", readiness_token_is(w, "RESULT_NOT_VERIFIED") && w.rt.match_wait);
+  w.f.poll_seq = 2;
+  w.f.profile_live_match = false;  // two polls later the cache shows the truth: slot 1 is not ticked
+  tick(w, 3);
+  check("FW4-01: ... and after the polls it still reads RESULT_NOT_VERIFIED: the live registers do NOT match the profile", readiness_token_is(w, "RESULT_NOT_VERIFIED"));
+  r = r1_recovery_execute(w.rt, w.f, "RESTORE_PROFILE", "", "RESTORE 1", &refusal);
+  check("FW4-01: RESTORE_PROFILE is accepted again from the held episode (the way back)", r == EX_OK);
+  tick(w, 120);
+  check("FW4-01: ... it re-ticks slot 1 through the gate and verifies: APPLIED_VERIFIED again", w.reg[274] == 1 && w.rt.urm.rec.result == RE_APPLIED_VERIFIED && w.rt.urm.stage == UST_HOLD);
+  w.f.poll_seq = 4;
+  w.f.profile_live_match = true;
+  tick(w, 700);
+  check("FW4-01: ... the cache then matches and the readiness is READY", readiness_token_is(w, "READY"));
+  r = r1_recovery_execute(w.rt, w.f, "REACTIVATE", "", "REACTIVATE 1", &refusal);
+  check("FW4-01: ... and REACTIVATE clears the latch", r == EX_OK && !urm_latch(w.rt.urm));
+  tick(w, 3);
+  check("FW4-01: ... and the barrier of the episode ends with it (a later episode starts without one)", !w.rt.match_wait);
+
+  // the reboot path: the record says APPLIED_VERIFIED, slot 1 is ticked as the restore left it; the boot re-asserts R1 and clears it
+  static World b;
+  init(b, true, false, 185, 0x0001);
+  RecoveryRecordV2 rec = recovery_v2_clear_record(4, 0);
+  rec.state = RS_LATCHED_COMPLETE;
+  rec.reason = RR_OWNER_STOP;
+  rec.result = RE_APPLIED_VERIFIED;
+  rec.flags = (uint8_t) kFlagApplyCommitted;
+  rec.f4_slots = 1;
+  rec.profile_generation = 1;
+  rec.profile_binding = make_profile(1).binding;
+  rec.from_244 = 2;
+  rec.from_230 = 185;
+  rec.from_232 = 1;
+  for (int i = 0; i < 6; i++) {
+    rec.from_256_261[i] = 4000;
+    rec.from_268_279[i] = (uint16_t) (i == 0 ? 100 : 5);
+    rec.from_268_279[6 + i] = (uint16_t) (i == 0 ? 1 : 0);
+  }
+  rec = seal_recovery_v2(rec);
+  b.rt = R1Runtime{};
+  R1BootIn bi;
+  bi.rec_load = RL_OK;
+  bi.rec = rec;
+  r1_boot(b.rt, b.f, bi);
+  check("FW4-01 (boot path): the verified record is accepted at boot (APPLIED_VERIFIED, latch held)", b.rt.urm.rec.result == RE_APPLIED_VERIFIED && urm_latch(b.rt.urm));
+  tick(b, 30);
+  check("FW4-01 (boot path): the boot re-asserted R1 and cleared the restored tick, and the result is classified again (PROTECTED_ONLY_BLOCKED_RAISE), the stage is HOLD", b.reg[274] == 0 && b.rt.urm.rec.result == RE_PROTECTED_ONLY_BLOCKED_RAISE && b.rt.urm.stage == UST_HOLD && b.rt.urm.hold_reclass == 1);
+  b.f.profile_live_match = false;
+  tick(b, 700);
+  check("FW4-01 (boot path): a verified RESULT with a live state that does not match is NOT ready (the readiness needs the live match, not the verdict of the record alone)", readiness_token_is(b, "RESULT_NOT_VERIFIED"));
+
+  // an F4 run that clears nothing leaves the verified result standing
+  static World c;
+  init(c, true, false, 185, 0x0000);
+  c.rt = R1Runtime{};
+  R1BootIn ci;
+  ci.rec_load = RL_OK;
+  ci.rec = rec;
+  r1_boot(c.rt, c.f, ci);
+  tick(c, 30);
+  check("FW4-01: an F4 run in HOLD that cleared no Grid bit changes no register: the verified result stands and nothing is read again", c.rt.urm.rec.result == RE_APPLIED_VERIFIED && c.rt.urm.stage == UST_HOLD && c.rt.urm.hold_reclass == 0 && c.rt.urm.f4.run_slots == 0);
+  c.f.profile_live_match = false;
+  tick(c, 700);
+  check("FW4-01: ... but even then the readiness needs the live match (RESULT_NOT_VERIFIED while the cache does not match)", readiness_token_is(c, "RESULT_NOT_VERIFIED"));
+  c.f.profile_live_match = true;
+  tick(c, 2);
+  check("FW4-01: ... and with the match, no barrier and the verified result it does not read RESULT_NOT_VERIFIED", !readiness_token_is(c, "RESULT_NOT_VERIFIED"));
+}
+
+// FW4-12 (VA-spec F4): no stale resume flag after a run, and none at an owner restore
+static void s_fw4_resuming_flag() {
+  UrmMachine m;
+  UrmEnv e;
+  m.resuming = true;
+  m.stage = UST_FINAL_READ;
+  urm_finish(m, RE_PROTECTED_COMPLETE, 0, e);
+  check("FW4-12: a run that finished (urm_finish) leaves no resume flag behind (PROTECT_ONLY never resumes a restore)", !m.resuming && m.stage == UST_HOLD);
+  static World w;
+  init(w, true, true, 60, 0x0001);
+  tick(w, 3);
+  r1_stop_grid_charging(w.rt, w.f, "OWNER_STOP");
+  tick(w, 40);
+  w.f.obligation_open = false;
+  check("FW4-12: the episode is held (positive control)", w.rt.urm.stage == UST_HOLD);
+  w.rt.urm.resuming = true;  // what a reboot in PROTECT_ONLY used to leave behind
+  uint8_t refusal = 0;
+  const uint8_t r = r1_recovery_execute(w.rt, w.f, "RESTORE_PROFILE", "", "RESTORE 1", &refusal);
+  check("FW4-12: an owner restore starts clean: the stale resume flag is cleared (the resume test would otherwise run against the FROM it just captured)", r == EX_OK && !w.rt.urm.resuming);
+}
+
+// FW4-02 (VB-break-01, VB-spec-02): the battery that covers the house load stops discharging when a step starts or resumes charging
+static void s_fw4_battery_discharge() {
+  static World w;
+  editor_world(w, 90);
+  w.reg[274] = 0;
+  w.f.slot_source[0] = 0;
+  r1_slot_facts_apply(w.f);
+  set_est(w, 0);
+  w.f.batt_discharge_w = 4000;  // evening: the battery covers a 4 kW house, the CT reads about 0
+  check("FW4-02: ticking Grid on the running slot with the CT at 0 W and the battery covering 4 kW is HELD (the real import would be 4000 + 8985): on 419a49e this was allowed at an estimate of 0 W", ed_hold(w, 0, 100, 200, 3000, 80, true) && w.rt.editor_reason == R_RAISE_NO_HEADROOM && !w.rt.editor_raise_pending);
+  w.f.batt_discharge_w = 1515;
+  check("FW4-02 golden: ... at a discharge of 1515 W (0 + 1515 + 8985 + 500 = 11000) it is ALLOWED, the watch is owed", !ed_hold(w, 0, 100, 200, 3000, 80, true) && w.rt.editor_raise_pending);
+  w.f.batt_discharge_w = 1516;
+  check("FW4-02 golden: ... at 1516 W it is HELD", ed_hold(w, 0, 100, 200, 3000, 80, true) && w.rt.editor_reason == R_RAISE_NO_HEADROOM);
+  w.f.import_mean30_w = 0;       // the discharge is added to the mean AND to the latest sample (the estimate is the larger of the two): a latest sample above the mean counts the discharge too
+  w.f.import_latest_w = 1100;
+  w.f.batt_discharge_w = 500;
+  check("FW4-02: the discharge is added to the latest sample as well as to the 30 s mean: latest 1100 + 500 + 8985 + 500 = 11085 is HELD (the mean alone, 500 + 8985 + 500, would fit)", ed_hold(w, 0, 100, 200, 3000, 80, true));
+  w.f.import_mean30_w = 1100;
+  w.f.import_latest_w = 0;
+  check("FW4-02: ... and to the mean: mean 1100 + 500 + 8985 + 500 = 11085 is HELD", ed_hold(w, 0, 100, 200, 3000, 80, true));
+  w.f.batt_discharge_w = 500;
+  set_est(w, 1015);
+  check("FW4-02 golden: the discharge ADDS to the CT estimate: 1015 W import + 500 W discharge + 8985 + 500 = 11000 fits", !ed_hold(w, 0, 100, 200, 3000, 80, true));
+  set_est(w, 1016);
+  check("FW4-02 golden: ... one more watt of import does not", ed_hold(w, 0, 100, 200, 3000, 80, true));
+  set_est(w, 0);
+  w.f.batt_discharge_w = 0;
+  w.f.batt_ok = false;
+  check("FW4-02: a missing or stale battery reading HOLDS the start (fail closed, R_RAISE_CT_UNTRUSTED) even with plenty of room", ed_hold(w, 0, 100, 200, 3000, 80, true) && w.rt.editor_reason == R_RAISE_CT_UNTRUSTED);
+  check("FW4-02: ... a stop and a lowering are never held for it (Grid off, global enable off, nothing raised)", !ed_hold(w, 0, 100, 200, 3000, 80, false) && !ed_hold(w, 0, 100, 200, 3000, 80, true, false));
+  char hb[201];
+  r1_editor_hold_text(R_RAISE_CT_UNTRUSTED, hb, sizeof(hb));
+  check("FW4-02: the owner text names the battery reading as well as the import reading", std::strstr(hb, "battery") != nullptr && std::strstr(hb, "not fresh") != nullptr && std::strlen(hb) <= 200);
+  w.f.batt_ok = true;
+  // a target raise on the running Grid slot also resumes charging
+  static World t;
+  editor_world(t, 90);
+  set_est(t, 0);
+  t.f.batt_discharge_w = 4000;
+  check("FW4-02: raising the target of the running Grid slot (charging may resume at the live current) counts the discharge too: HELD", ed_hold(t, 0, 100, 200, 3000, 100, true) && t.rt.editor_reason == R_RAISE_NO_HEADROOM);
+  t.f.batt_discharge_w = 0;
+  check("FW4-02: ... and with the battery idle it is allowed at the same estimate", !ed_hold(t, 0, 100, 200, 3000, 100, true));
+  t.f.batt_discharge_w = 4000;
+  set_est(t, 5500);
+  check("FW4-02: a POWER raise on a charge that already runs adds only its own difference (the battery is charging, not discharging): 5500 + 5000 + 500 = 11000 is ALLOWED with a battery reading that says 4000 W of discharge", !ed_hold(t, 0, 100, 200, 8000, 80, true));
+  t.f.batt_ok = false;
+  check("FW4-02: ... and a stale battery reading does not hold a power raise (the discharge is not part of its arithmetic)", !ed_hold(t, 0, 100, 200, 8000, 80, true));
+  t.f.batt_ok = true;
+
+  // the gate wrapper: the kinds that count the discharge, and the ones that do not
+  static World g;
+  init(g, true, false, 185, 0x0000);
+  tick(g, 45);
+  set_est(g, 1000);
+  g.f.batt_discharge_w = 3000;
+  GateIn gi;
+  gi.kind = RK_RETICK_SOURCE;
+  gi.live_a = 185;
+  gi.grid_active = true;
+  GateOut go = r1_gate(g.rt, g.f, gi);
+  check("FW4-02: the gate holds a re-tick of a Grid source: 1000 + 3000 (battery) + 8985 + 500 > 11000", go.decision == GD_HOLD && go.reason == R_RAISE_NO_HEADROOM);
+  g.f.batt_discharge_w = 0;
+  go = r1_gate(g.rt, g.f, gi);
+  check("FW4-02: ... and allows it when the battery does not discharge (1000 + 8985 + 500)", go.decision == GD_ALLOW);
+  g.f.batt_discharge_w = 2000;
+  set_est(g, 9000);
+  gi.kind = RK_RAISE_TARGET_FLOOR;
+  go = r1_gate(g.rt, g.f, gi);
+  check("FW4-02: raising a discharge FLOOR takes the battery's cover away too (MEASURED 11 Dec: 20 W to 1.5 kW): 9000 + 2000 + 500 > 11000 is HELD", go.decision == GD_HOLD);
+  g.f.batt_discharge_w = 0;
+  go = r1_gate(g.rt, g.f, gi);
+  check("FW4-02: ... and allowed with no discharge (9000 + 500)", go.decision == GD_ALLOW);
+  g.f.batt_discharge_w = 5000;
+  gi.kind = RK_RAISE_230;
+  gi.live_a = 100;
+  gi.target_a = 185;
+  gi.grid_active = false;
+  go = r1_gate(g.rt, g.f, gi);
+  check("FW4-02: a raise of register 230 with every source off is neutral and does not count the discharge", go.decision == GD_ALLOW);
+  g.f.batt_ok = false;
+  gi.kind = RK_RETICK_SOURCE;
+  gi.live_a = 185;
+  gi.grid_active = true;
+  set_est(g, 100);
+  go = r1_gate(g.rt, g.f, gi);
+  check("FW4-02: ... and with no battery reading a re-tick is HELD with R_RAISE_CT_UNTRUSTED", go.decision == GD_HOLD && go.reason == R_RAISE_CT_UNTRUSTED);
+  g.f.batt_ok = true;
+  g.f.batt_discharge_w = 0;
+
+  // the Free Power START
+  static World v;
+  init(v, true, false, 185, 0x0000);
+  tick(v, 45);
+  set_est(v, 0);
+  v.f.batt_discharge_w = 4000;
+  FpStartPlan p = r1_fp_start_plan(v.rt, v.f, 8000.0f, 51.2f);
+  check("FW4-02: a Free Power START at a CT estimate of 0 W with the battery covering 4 kW is REDUCED to 5200 W (8000 W as asked was granted on 419a49e: the real import would be 4000 + 8346 W)", p.reduced && p.watts == 5200 && p.amps == 102);
+  v.f.batt_discharge_w = 0;
+  p = r1_fp_start_plan(v.rt, v.f, 8000.0f, 51.2f);
+  check("FW4-02: ... and as asked when the battery idles", !p.reduced && p.watts == 8000);
+  v.f.batt_ok = false;
+  p = r1_fp_start_plan(v.rt, v.f, 8000.0f, 51.2f);
+  const StartOut so = r1_fp_start_check(v.rt, v.f, 8000.0f, 51.2f);
+  check("FW4-02: ... a missing or stale battery reading grants NOTHING and the START is refused with R_START_CT_UNTRUSTED (the told reason), nothing granted", p.watts == 0 && so.reason == R_START_CT_UNTRUSTED && v.rt.fp_granted_w == 0);
+  v.f.batt_ok = true;
+
+  // the URM restore: the re-tick of the owner's RESTORE_PROFILE waits for the battery
+  static World u;
+  init(u, true, true, 60, 0x0001);
+  u.f.tickable_mask = 63;
+  tick(u, 3);
+  r1_stop_grid_charging(u.rt, u.f, "OWNER_STOP");
+  tick(u, 40);
+  u.f.obligation_open = false;
+  u.f.batt_discharge_w = 4000;
+  set_est(u, 500);
+  uint8_t refusal = 0;
+  r1_recovery_execute(u.rt, u.f, "RESTORE_PROFILE", "", "RESTORE 1", &refusal);
+  tick(u, 200);
+  check("FW4-02: the restore does NOT re-tick slot 1 while the battery covers 4 kW (500 + 4000 + 8985 + 500 > 11000): the step is held (the backoff holds count up), nothing written to 274 but F4's own clear", count_writes_to(u, 274) == 1 && u.reg[274] == 0 && u.rt.urm.holds >= 1 && urm_latch(u.rt.urm));
+  u.f.batt_discharge_w = 0;
+  tick(u, 400);
+  check("FW4-02: ... and it re-ticks and verifies once the battery stops covering the load", u.reg[274] == 1 && u.rt.urm.rec.result == RE_APPLIED_VERIFIED);
+  // no battery reading at all: the restore re-tick waits too (fail closed); a frozen CT holds it as well (FW4-06)
+  static World n;
+  init(n, true, true, 60, 0x0001);
+  n.f.tickable_mask = 63;
+  tick(n, 3);
+  r1_stop_grid_charging(n.rt, n.f, "OWNER_STOP");
+  tick(n, 40);
+  n.f.obligation_open = false;
+  n.f.batt_ok = false;
+  r1_recovery_execute(n.rt, n.f, "RESTORE_PROFILE", "", "RESTORE 1", &refusal);
+  tick(n, 200);
+  check("FW4-02: with NO battery reading the restore does not re-tick slot 1 (held: R_RAISE_CT_UNTRUSTED), and it proceeds when the reading is back", n.reg[274] == 0 && n.rt.urm.holds >= 1 && n.rt.urm.last_hold_reason == R_RAISE_CT_UNTRUSTED);
+  n.f.batt_ok = true;
+  tick(n, 400);
+  check("FW4-02: ... (the same restore, the reading back)", n.reg[274] == 1);
+  static World q;
+  init(q, true, true, 60, 0x0001);
+  q.f.tickable_mask = 63;
+  tick(q, 3);
+  r1_stop_grid_charging(q.rt, q.f, "OWNER_STOP");
+  tick(q, 40);
+  q.f.obligation_open = false;
+  q.ct_vary = false;
+  tick(q, 120);
+  r1_recovery_execute(q.rt, q.f, "RESTORE_PROFILE", "", "RESTORE 1", &refusal);
+  tick(q, 100);
+  check("FW4-06: a restore on a CT that has held one value for 90 s does not re-tick the Grid source (the URM's gate asks the FROZEN rule too: no charge was open, so the tick's own rule was off)", q.reg[274] == 0 && q.rt.urm.holds >= 1);
+  q.ct_vary = true;
+  tick(q, 400);
+  check("FW4-06: ... and it proceeds when the CT moves", q.reg[274] == 1);
+}
+
+// FW4-03 (VB-break-02, VB-spec-01): the guard judges EVERY state of the apply's write order, not only the last
+static void s_fw4_editor_chain() {
+  static World w;
+  editor_world(w, 90);  // 01:30: slot 1 runs with Grid; register 232 bit 0 is set
+  w.reg[232] = 0;
+  w.f.reg232 = 0;
+  set_est(w, 5000);
+  check("FW4-03 (1): slot 1 runs with Grid ticked and register 232 OFF; the owner stages source None with the grid charge enable ON: the FINAL state charges nothing, but the first write (232 on) starts a 185 A charge: HELD as a STEP (on 419a49e: free, no gate, no watch)",
+        ed_hold(w, 0, 100, 200, 3000, 80, false, true) && w.rt.editor_reason == (uint8_t) (R_RAISE_NO_HEADROOM | 0x80) && w.rt.editor_prefix && !w.rt.editor_raise_pending);
+  char hb[201];
+  r1_editor_hold_text(w.rt.editor_reason, hb, sizeof(hb));
+  const size_t hn = std::strlen(hb);
+  check("FW4-03 (1): the owner text names the STEP of the apply, says nothing was written and names the guarded start (ASCII, at most 200 characters)", hn > 60 && hn <= 200 && std::strstr(hb, "a step of this apply") != nullptr && std::strstr(hb, "nothing written") != nullptr && std::strstr(hb, "guarded Gentle or Free Power start") != nullptr && std::strstr(hb, "no import headroom") != nullptr);
+  check("FW4-03 (1): the refusal mark is handed to the owner text once", r1_editor_take_hold(w.rt) && !r1_editor_take_hold(w.rt));
+  set_est(w, 1515);
+  check("FW4-03 (1) golden: ... at 1515 W of house import the worst step (AC(185 A) = 8985 W) fits: ALLOWED and the 10 minute watch is owed BEFORE the first write", !ed_hold(w, 0, 100, 200, 3000, 80, false, true) && w.rt.editor_raise_pending);
+  r1_editor_commit(w.rt, w.now);
+  check("FW4-03 (1): ... the commit starts the watch before any register is written, so a partial apply (a later write fails, the apply stops) can never leave a raise without its watch", watch_active(w.rt.watch, w.now));
+  set_est(w, 1516);
+  check("FW4-03 (1) golden: ... at 1516 W it is HELD as a step", ed_hold(w, 0, 100, 200, 3000, 80, false, true) && w.rt.editor_prefix);
+  set_est(w, 5000);
+  check("FW4-03: the same stage with register 232 staying OFF is free (no step charges)", !ed_hold(w, 0, 100, 200, 3000, 80, false, false));
+
+  // slot 4 runs with Grid (target reached): source None and target 100 % -> the 268 write resumes the charge with the Grid bit still set
+  static World s;
+  editor_world(s, 270);  // 04:30: slot 4 (04:00-05:00)
+  s.reg[277] = 1;
+  s.reg[271] = 80;
+  fill_slot_table(s, 270, 0);
+  s.f.slot_power[3] = s.reg[259];
+  set_est(s, 5000);
+  check("FW4-03 (2): slot 4 runs with Grid; source None AND target 100 %: the final state charges nothing, the target write (268, before the source write 274) resumes the charge: HELD as a step", ed_hold(s, 3, 400, 500, 3000, 100, false, true) && s.rt.editor_prefix);
+  check("FW4-03 (2): ... on its own the target raise (Grid kept) is held too (the FW2 behaviour) and the final-state hold is NOT marked as a step", ed_hold(s, 3, 400, 500, 3000, 100, true, true) && !s.rt.editor_prefix);
+  set_est(s, 1515);
+  check("FW4-03 (2) golden: ... at 1515 W the worst step fits: ALLOWED, the watch is owed", !ed_hold(s, 3, 400, 500, 3000, 100, false, true) && s.rt.editor_raise_pending);
+  set_est(s, 5000);
+  check("FW4-03: a pure lowering stays free: source None with the target kept, or the target lowered", !ed_hold(s, 3, 400, 500, 3000, 80, false, true) && !ed_hold(s, 3, 400, 500, 3000, 60, false, true));
+
+  // the times step: a slot that is ticked but does not run is moved over now while its source is switched off in the same apply
+  static World tm;
+  editor_world(tm, 90);
+  tm.reg[275] = 1;  // slot 2 (02:00-03:00) is ticked Grid but does not run
+  fill_slot_table(tm, 90, 0);
+  set_est(tm, 5000);
+  check("FW4-03 (times): moving the start of the ticked slot 2 to 01:30 (so it covers now) while switching its Grid source off: the final state charges nothing, the TIMES write makes a Grid slot run: HELD as a step", ed_hold(tm, 1, 130, 300, 3000, 5, false, true) && tm.rt.editor_prefix && tm.rt.editor_reason == (uint8_t) (R_RAISE_NO_HEADROOM | 0x80));
+  // the power step: a power raise on the running Grid slot together with a Grid-off source
+  static World pw;
+  editor_world(pw, 90);
+  set_est(pw, 5501);
+  check("FW4-03 (power): raising the running Grid slot's power 3000 -> 8000 W while switching its Grid source off: the final state charges nothing, the POWER write is a raise that does not fit (5501 + 5000 + 500 = 11001): HELD as a step", ed_hold(pw, 0, 100, 200, 8000, 80, false, true) && pw.rt.editor_prefix);
+  set_est(pw, 5500);
+  check("FW4-03 (power): ... at 5500 W it is allowed (11000 exactly)", !ed_hold(pw, 0, 100, 200, 8000, 80, false, true) && pw.rt.editor_raise_pending);
+  // the register 232 step: the Grid slot that runs is ticked, register 232 is OFF, and the apply switches 232 ON while it moves the slot away (so the FINAL state charges nothing)
+  static World e2;
+  editor_world(e2, 90);
+  e2.reg[232] = 0;
+  e2.f.reg232 = 0;
+  set_est(e2, 5000);
+  check("FW4-03 (232 step): register 232 ON while the Grid slot 1 is moved to 02:50-03:00 (it no longer covers 01:30): the final state charges nothing, the FIRST write (232 on, the slot still running) starts a 185 A charge: HELD as a step", ed_hold(e2, 0, 250, 300, 3000, 80, true, true) && e2.rt.editor_prefix);
+  // slot 6 writes its start (register 255) and its end (register 250) as two writes: the state in between is real
+  static World s6;
+  editor_world(s6, 330);  // 05:30: slot 5 (05:00-06:00) runs
+  s6.reg[274] = 0;
+  s6.reg[279] = 1;       // slot 6 (06:00-01:00) is ticked Grid and does not run yet
+  fill_slot_table(s6, 330, 0);
+  set_est(s6, 5000);
+  check("FW4-03 (slot 6): slot 6 is moved to 05:15-05:20 (its end is register 250, the start of slot 1): the final state does not cover 05:30, but after the start write (255) alone it is 05:15-01:00 and runs with Grid: HELD as a step", ed_hold(s6, 5, 515, 520, 3000, 5, true, true) && s6.rt.editor_prefix);
+  check("FW4-03 (slot 6): the same slot with the end write that keeps it running (05:15-05:45) is the final state's own hold, not a step's", ed_hold(s6, 5, 515, 545, 3000, 5, true, true) && !s6.rt.editor_prefix);
+  // a power raise in one step and a start in another: the larger one is asked
+  static World x;
+  editor_world(x, 90);
+  x.reg[274] = 0;
+  x.f.slot_source[0] = 0;
+  r1_slot_facts_apply(x.f);
+  set_est(x, 2000);
+  check("FW4-03: a START step (AC(185 A) = 8985 W) is the worst step of an apply that also raises the power: HELD at 2000 W with the reason of the start", ed_hold(x, 0, 100, 200, 8000, 80, true, true) && x.rt.editor_reason == R_RAISE_NO_HEADROOM && !x.rt.editor_prefix);
+
+  // the order is the YAML's: slots 1..5 write start and end together, slot 6 writes its start (255) and then its end (250)
+  static World y;
+  editor_world(y, 90);
+  EditorChange c;
+  c.slot = 5;
+  c.start_hhmm = 600;  // slot 6 as it is: 06:00 to 01:00 (its end is register 250, the start of slot 1) ...
+  c.end_hhmm = 100;
+  c.power_w = 3000;
+  c.soc = 5;
+  c.src_grid = false;
+  c.grid_enable = true;
+  bool prefix = false;
+  const EditorPlan pl = r1_editor_plan_chain(y.f, c, true, &prefix);
+  check("FW4-03: the chain handles slot 6's split time write (start register 255, then end register 250): the plan of a state that is already running is none", pl.kind == ED_NONE && !prefix);
+}
+
+// FW4-04 (VB-break-03, VB-spec-06): a reduced Free Power session survives an ordinary load rise
+static void s_fw4_fp_allowance() {
+  static World w;
+  init(w, true, false, 185, 0x0000);
+  tick(w, 45);
+  set_est(w, 5000);
+  const StartOut so = r1_fp_start_check(w.rt, w.f, 8000.0f, 51.2f);
+  check("FW4-04: at a house import of 5000 W the START is REDUCED to 4300 W (84 A: AC 4494 W): modelled import 5000 + 4494 = 9494 W, 1506 W under the ceiling after the margin and the allowance", so.reason == kReasonNone && w.rt.fp_granted_w == 4300);
+  w.f.obligation_open = true;  // the lease is open
+  w.f.feature_mask = kFeatureFreePower;
+  w.f.ceiling_latched_w = 0;
+  r1_note_raise(w.rt, w.now);
+  set_est(w, 9494);
+  tick(w, 120);
+  const uint32_t runs = w.rt.urm.f4.runs;
+  set_est(w, 9494 + 1500);
+  tick(w, 120);
+  check("FW4-04: a house load rise of 1500 W (a kettle and more) after the START leaves the import at 10994 W: no breach, no F4, no latch, the session goes on (a reduced session of 419a49e had 500 W: a rise of 600 W latched it)", w.rt.urm.f4.runs == runs && !urm_latch(w.rt.urm));
+  set_est(w, 9494 + 2600);
+  tick(w, 120);
+  check("FW4-04: ... a rise that carries the import over 11000 W is still an emergency (BREACH_AT_FLOOR, latch): the ceiling is untouched", urm_latch(w.rt.urm) && w.rt.urm.f4.runs > runs && w.rt.f4_last_reason == F4R_BREACH_AT_FLOOR);
+}
+
+// FW4-06 (VB-break-05, VB-spec-03, VA-break F6): an active watch is an obligation for the CT rules and for the protection response
+static void s_fw4_watch_blind() {
+  static World w;
+  editor_world(w, 90);
+  w.reg[274] = 0;
+  w.f.slot_source[0] = 0;
+  r1_slot_facts_apply(w.f);
+  set_est(w, 1000);
+  check("FW4-06: an editor START is allowed at 1000 W (the positive control)", !ed_hold(w, 0, 100, 200, 3000, 80, true) && w.rt.editor_raise_pending);
+  r1_editor_commit(w.rt, w.now);
+  w.reg[274] = 1;  // the apply wrote the source word: grid charging runs, no lease, no obligation
+  check("FW4-06: the post-raise watch runs and no lease or obligation is open", watch_active(w.rt.watch, w.now) && !w.f.obligation_open && !r1_obligation_for_urm(w.rt, w.f));
+  w.ct_on = false;
+  tick(w, 110);
+  check("FW4-06: the CT goes silent after the raise: the protection response runs although nothing but the watch is open: F4 clears the source word and the latch is set (on 419a49e: no step-down, no F4, the watch expired unobserved)", w.reg[274] == 0 && urm_latch(w.rt.urm) && w.rt.urm.f4.runs >= 1 && w.rt.f4_last_reason == F4R_PROTECTION_DATA_UNTRUSTED);
+
+  // the data goes untrusted just before the end of the 10 minutes: the watch is held open and the response still comes
+  static World h;
+  editor_world(h, 90);
+  h.reg[274] = 0;
+  h.f.slot_source[0] = 0;
+  r1_slot_facts_apply(h.f);
+  set_est(h, 1000);
+  ed_hold(h, 0, 100, 200, 3000, 80, true);
+  r1_editor_commit(h.rt, h.now);
+  h.reg[274] = 1;
+  tick(h, 550);
+  h.ct_on = false;
+  tick(h, 50);
+  check("FW4-06: the CT stales at minute 9:50 of the watch: the watch is HELD OPEN (blind), it does not run out at minute 10", h.rt.watch_blind && h.rt.watch.active);
+  tick(h, 60);
+  check("FW4-06: ... and the response comes after the 30 s grace although the 10 minutes are over: F4 cleared the source word", h.reg[274] == 0 && urm_latch(h.rt.urm) && h.rt.urm.f4.runs >= 1);
+
+  // the watch is restarted when the data is back
+  static World r;
+  editor_world(r, 90);
+  r.reg[274] = 0;
+  r.f.slot_source[0] = 0;
+  r1_slot_facts_apply(r.f);
+  set_est(r, 1000);
+  ed_hold(r, 0, 100, 200, 3000, 80, true);
+  r1_editor_commit(r.rt, r.now);
+  r.ct_on = false;
+  tick(r, 50);
+  check("FW4-06: untrusted data inside the watch marks it blind", r.rt.watch_blind);
+  r.ct_on = true;
+  tick(r, 3);
+  check("FW4-06: ... and the first trusted samples end the blindness and give the watch a fresh 10 minutes", !r.rt.watch_blind && r.rt.watch.active && watch_active(r.rt.watch, r.now) && elapsed_ms(r.now, r.rt.watch.start_ms) < 10000u);
+
+  // FROZEN: a CT stuck at one value for 90 s is no measurement for a raise, with or without an open charge
+  static World z;
+  editor_world(z, 90);
+  z.reg[274] = 0;
+  z.f.slot_source[0] = 0;
+  r1_slot_facts_apply(z.f);
+  z.ct_vary = false;
+  tick(z, 120);
+  set_est(z, 100);
+  check("FW4-06: the CT held one value for 120 s and nothing is open: the FROZEN rule applies to the raise admission: the editor START is HELD with R_RAISE_CT_UNTRUSTED (on 419a49e: allowed on a CT stuck at one value)", ed_hold(z, 0, 100, 200, 3000, 80, true) && z.rt.editor_reason == R_RAISE_CT_UNTRUSTED && z.rt.ct_state == CT_FRESH);
+  z.ct_vary = true;
+  tick(z, 5);
+  check("FW4-06: ... and with a CT that moves it is allowed again", !ed_hold(z, 0, 100, 200, 3000, 80, true));
+  z.ct_vary = false;
+  tick(z, 120);
+  const StartOut fo = r1_fp_start_check(z.rt, z.f, 3000.0f, 51.2f);
+  check("FW4-06: a Free Power START on a frozen CT is refused too (R_START_CT_UNTRUSTED)", fo.reason == R_START_CT_UNTRUSTED && z.rt.fp_granted_w == 0);
+}
+
+// FW4-08 (VA-spec F2, VA-break F2): a DURABLE_LOST latch alone does not refuse the Save that clears it
+static void s_fw4_durable_lost_save() {
+  static World w;
+  init(w, true, false, 185, 0x0000);
+  w.rt = R1Runtime{};
+  R1BootIn b;
+  b.rec_load = RL_READ_ERROR;
+  r1_boot(w.rt, w.f, b);
+  check("FW4-08: the unreadable recovery record at boot is DURABLE_LOST (a latch, held)", w.rt.urm.durable_lost && urm_latch(w.rt.urm) && w.rt.urm.stage == UST_HOLD);
+  check("FW4-08: the profile Save is NOT refused for it alone (419a49e refused it, so contract 4.5's way out was unreachable)", !r1_save_blocked(w.rt, w.f) && r1_durable_lost_only(w.rt, w.f));
+  check("FW4-08: the editor stays blocked under DURABLE_LOST", r1_editor_blocked(w.rt, w.f));
+  uint8_t refusal = 0;
+  w.f.arm_on = true;
+  r1_recovery_execute(w.rt, w.f, "RESTORE_PROFILE", "", "RESTORE 1", &refusal);
+  check("FW4-08: the owner actions still refuse (URF_DURABLE_LOST)", refusal == URF_DURABLE_LOST);
+  w.f.obligation_open = true;
+  w.f.feature_mask = kFeatureGentle;
+  check("FW4-08: an open lease keeps the Save refused", r1_save_blocked(w.rt, w.f) && !r1_durable_lost_only(w.rt, w.f));
+  w.f.obligation_open = false;
+  w.f.feature_mask = 0;
+  w.rt.planned = planned_stop_make(1, 1, F4R_TARGET_REACHED, true, w.f.epoch + 100u);
+  check("FW4-08: an owed planned stop keeps the Save refused", r1_save_blocked(w.rt, w.f));
+  w.rt.planned = seal_planned(PlannedStopRecordV1{});
+  check("FW4-08: ... and with nothing owed the Save is possible again", !r1_save_blocked(w.rt, w.f));
+  r1_durable_restored(w.rt, w.f);
+  check("FW4-08: the sidecar's r1_durable_restored (the Save proved the store works) clears the latch", !w.rt.urm.durable_lost && !urm_latch(w.rt.urm) && w.rt.urm.stage == UST_IDLE);
+
+  // a lost store that comes with a lease at boot opened an F4 run and an episode: the Save stays refused
+  static World v;
+  init(v, true, true, 60, 0x0001);
+  v.rt = R1Runtime{};
+  v.f.obligation_open = true;
+  v.f.feature_mask = kFeatureGentle;
+  R1BootIn b2;
+  b2.rec_load = RL_READ_ERROR;
+  r1_boot(v.rt, v.f, b2);
+  check("FW4-08: a lost store WITH an open lease (F4 asked) keeps the Save refused", v.rt.urm.durable_lost && r1_save_blocked(v.rt, v.f) && !r1_durable_lost_only(v.rt, v.f));
+  v.f.obligation_open = false;
+  v.f.feature_mask = 0;
+  tick(v, 30);
+  check("FW4-08: ... and so does the same lost store after the lease is gone: an F4 run was asked for this episode (it stays an episode)", v.rt.urm.durable_lost && v.rt.urm.f4_asked && r1_save_blocked(v.rt, v.f));
+}
+
+// FW4-09 (VA-break F4): the episode a boot opens records the generation of the profile it was opened under
+static void s_fw4_boot_profile_order() {
+  static World w;
+  init(w, true, false, 60, 0x0001);
+  w.f.obligation_open = true;
+  w.f.feature_mask = kFeatureGentle;
+  w.rt = R1Runtime{};
+  R1BootIn b;
+  r1_boot(w.rt, w.f, b);  // the profile facts are filled BEFORE the boot (the firmware's own order from round 4: r1_boot script)
+  check("FW4-09: an episode opened at boot with the profile facts filled records the generation of the saved profile (1) and its binding", w.rt.urm.rec.profile_generation == 1 && w.rt.urm.rec.profile_binding == make_profile(1).binding);
+  static World v;
+  init(v, true, false, 60, 0x0001);
+  v.f.obligation_open = true;
+  v.f.feature_mask = kFeatureGentle;
+  v.f.profile_class = PC_NOT_CAPTURED;  // the facts of 419a49e at the boot (the tick had not filled them yet)
+  v.rt = R1Runtime{};
+  r1_boot(v.rt, v.f, b);
+  check("FW4-09 (the cause): with the facts NOT filled at the boot the same episode records generation 0 (the harness of 419a49e booted in a different order than the firmware, so no suite could see it)", v.rt.urm.rec.profile_generation == 0);
+}
+
+// FW4-10 (VB-break-06/07, VB-spec-05/13, VA-break F9, VA-spec F6): ONE slot model, both sides of the margin, no trust in a table that covers nothing, no trust in register 230 right after a write
+static void s_fw4_slot_model() {
+  static World w;
+  editor_world(w, 121);  // 02:01: slot 1 (01:00-02:00) ended 60 s ago by the dongle's clock
+  w.reg[274] = 0;
+  w.f.slot_source[0] = 0;
+  r1_slot_facts_apply(w.f);
+  set_est(w, 5000);
+  check("FW4-10: ticking Grid on slot 1 60 s after it ended by NTP is a START (the lagging inverter clock may still run it): HELD at 5000 W (on 419a49e: free, no gate, no watch)", ed_hold(w, 0, 100, 200, 3000, 80, true) && w.rt.editor_reason == R_RAISE_NO_HEADROOM);
+  editor_world(w, 125, 0);  // 02:05:00: exactly 300 s: live (inclusive, the same margin as ahead of a start)
+  w.reg[274] = 0;
+  w.f.slot_source[0] = 0;
+  r1_slot_facts_apply(w.f);
+  set_est(w, 5000);
+  check("FW4-10 golden: ... exactly 300 s after the end it still counts", ed_hold(w, 0, 100, 200, 3000, 80, true));
+  editor_world(w, 125, 1);  // 301 s
+  w.reg[274] = 0;
+  w.f.slot_source[0] = 0;
+  r1_slot_facts_apply(w.f);
+  set_est(w, 5000);
+  check("FW4-10 golden: ... 301 s after the end it does not: free", !ed_hold(w, 0, 100, 200, 3000, 80, true) && !w.rt.editor_raise_pending);
+  // the inverter clock view
+  editor_world(w, 140, 0);  // 02:20 by NTP; the inverter lags by 25 minutes: 01:55 there
+  w.reg[274] = 0;
+  w.f.slot_source[0] = 0;
+  r1_slot_facts_apply(w.f);
+  set_est(w, 5000);
+  check("FW4-10: without a reading of the inverter clock slot 1 (ended 20 minutes ago by NTP) is free", !ed_hold(w, 0, 100, 200, 3000, 80, true));
+  w.f.inv_view_ok = true;
+  w.f.inv_view_diff_s = -1500;
+  check("FW4-10: with a fresh reading that the inverter runs 25 minutes behind (01:55 there) slot 1 still runs: HELD", ed_hold(w, 0, 100, 200, 3000, 80, true));
+  w.f.inv_view_diff_s = 84900;  // would put the inverter at 01:55 too (02:20 + 84900 s wraps), but it is beyond 12 hours: not a clock reading
+  check("FW4-10: an implausible offset (beyond 12 hours) is no reading: free again", !ed_hold(w, 0, 100, 200, 3000, 80, true));
+  w.f.inv_view_ok = false;
+  w.f.inv_view_diff_s = -1500;
+  check("FW4-10: ... and a reading that is not fresh (inv_view_ok false) is not used whatever its offset", !ed_hold(w, 0, 100, 200, 3000, 80, true));
+  w.f.slot_source[0] = 0x0001;  // slot 1 is ticked Grid (the START tests above had it unticked)
+  check("FW4-10: the register 244 guard sees a Grid slot that the inverter still runs only with the fresh inverter-clock view", !r1_grid_charge_live(w.f) && ([&]() { R1Facts g = w.f; g.inv_view_ok = true; return r1_grid_charge_live(g); }()));
+  w.f.slot_source[0] = 0;
+  w.f.inv_view_diff_s = 0;
+  // a table with six equal start times covers nothing: not believed, every slot is live
+  static World e;
+  editor_world(e, 90);
+  for (int i = 0; i < 6; i++) e.f.slot_time[i] = 100;
+  r1_slot_facts_apply(e.f);
+  set_est(e, 5600);
+  check("FW4-10: six equal start times: no slot covers any time, the table is not believed: ticking Grid on ANY slot is a start (held at 5600 W)", ed_hold(e, 3, 100, 200, 3000, 80, true) && e.rt.editor_reason == R_RAISE_NO_HEADROOM);
+  check("FW4-10: ... the slot facts give nothing (no tickable slot, no end, no target)", e.f.tickable_mask == 0 && e.f.secs_to_slot_end == kSecsUnknown && e.f.grid_slot_target < 0);
+  uint16_t same[6] = {100, 100, 100, 100, 100, 100};
+  uint16_t flg[6] = {1, 1, 1, 1, 1, 1};
+  check("FW4-10: ... and the Free Power and Dump restores read it as 'a charge slot is running'", r1_grid_slot_running(true, 600, same, flg));
+  check("FW4-10: the live mask of the shared model: an untrusted table, and a table that covers nothing, are 0x3F", r1_slot_model_mask(false, 90, 0, same) == 0x3F && r1_slot_model_mask(true, 90, 0, same) == 0x3F);
+  const uint16_t tm[6] = {100, 200, 300, 400, 500, 600};
+  check("FW4-10: the shared model at 02:01: slot 1 ended 60 s ago and slot 2 runs: 0x03; at 02:06 only slot 2: 0x02; at 01:55 slots 1 and 2 (slot 2 starts in 300 s): 0x03", r1_slot_model_mask(true, 121, 0, tm) == 0x03 && r1_slot_model_mask(true, 126, 0, tm) == 0x02 && r1_slot_model_mask(true, 115, 0, tm) == 0x03);
+  check("FW4-10: the last second of a running slot is still the slot (01:59:59: slot 1 runs, slot 2 starts in 1 s)", r1_slot_model_mask(true, 119, 59, tm) == 0x03);
+  check("FW4-10: the inverter-clock view is a UNION (02:20 NTP, inverter 25 minutes behind = 01:55: slots 1 and 2 as at 01:55, and slot 3 runs by NTP)", r1_slot_model_mask(true, 140, 0, tm, true, -1500) == 0x03 && r1_slot_model_mask(true, 140, 0, tm, false, -1500) == 0x02);
+  check("FW4-10: a zero-length slot (slot 2 here: 02:00 to 02:00) covers nothing, starts nothing and ended nothing: at 02:00 and at 02:01 only slots 1 (just ended) and 3 (runs) are live", [&]() { uint16_t zl[6] = {100, 200, 200, 400, 500, 600}; return r1_slot_model_mask(true, 120, 0, zl) == 0x05 && r1_slot_model_mask(true, 121, 0, zl) == 0x05 && r1_slot_model_mask(true, 119, 0, zl) == 0x05; }());
+
+  // tickable: a slot that ended within the margin is not re-ticked yet
+  static World f;
+  init(f, true, false, 185, 0x0000);
+  tick(f, 3);
+  fill_slot_table(f, 123, 0);
+  const uint8_t m1 = f.f.tickable_mask;
+  fill_slot_table(f, 126, 0);
+  const uint8_t m2 = f.f.tickable_mask;
+  check("FW4-10: slot 1 ended at 02:00: it is not tickable at 02:03 (300 s margin), and it is at 02:06", (m1 & 0x01) == 0 && (m2 & 0x01) != 0);
+
+  // register 230 of the poll cache is not believed after an ECCO write
+  static World c;
+  editor_world(c, 90);
+  c.reg[274] = 0;
+  c.f.slot_source[0] = 0;
+  r1_slot_facts_apply(c.f);
+  c.reg[230] = 60;
+  c.f.reg230 = 60;
+  set_est(c, 7000);
+  check("FW4-10: the poll cache says register 230 is 60 A (AC 3210 W): a start at 7000 W of import is allowed (7000 + 3210 + 500)", !ed_hold(c, 0, 100, 200, 3000, 80, true));
+  r1_note_write(c.rt, c.now);  // an ECCO writer wrote since the poll (the END of a Gentle lease restored 185 A, say)
+  check("FW4-10: after an ECCO write the cached 230 is NOT believed: the guard sizes with 185 A and HOLDS the same start (it sized with AC(60) on 419a49e)", ed_hold(c, 0, 100, 200, 3000, 80, true));
+  c.f.poll_seq = 1;
+  tick(c, 2);
+  check("FW4-10: ... one poll later the cache is still not believed (the poll in flight may carry the old word)", ed_hold(c, 0, 100, 200, 3000, 80, true));
+  c.f.poll_seq = 2;
+  tick(c, 2);
+  fill_slot_table(c, 90, 0);
+  c.f.reg230 = 60;
+  for (int i = 0; i < 6; i++) c.f.slot_power[i] = c.reg[256 + i];
+  c.f.reg232 = c.reg[232];
+  c.reg[274] = 0;
+  c.f.slot_source[0] = 0;
+  r1_slot_facts_apply(c.f);
+  set_est(c, 7000);
+  check("FW4-10: ... two completed polls after the write it is believed again", !ed_hold(c, 0, 100, 200, 3000, 80, true));
+}
+
+// FW4-11 (VB-09, VB-break-09): a mode change on a live slot is refused
+static void s_fw4_mode_bits() {
+  static World w;
+  editor_world(w, 90);
+  set_est(w, 100);
+  check("FW4-11: staging the mode General (0x04) on the running slot 1 (live mode 0) is REFUSED with its own reason, nothing written", r1_editor_hold(w.rt, w.f, 0, 100, 200, 3000, 80, true, true, 0x04) && w.rt.editor_reason == kEditorModeChange && w.rt.editor_held);
+  char hb[201];
+  r1_editor_hold_text(w.rt.editor_reason, hb, sizeof(hb));
+  const size_t n = std::strlen(hb);
+  bool ascii = true;
+  for (size_t i = 0; i < n; i++) ascii = ascii && (unsigned char) hb[i] >= 32 && (unsigned char) hb[i] <= 126;
+  check("FW4-11: ... the owner text says it is the MODE of a running slot, that nothing was written and names the guarded start (ASCII, at most 200)", ascii && n > 60 && n <= 200 && std::strstr(hb, "mode") != nullptr && std::strstr(hb, "nothing written") != nullptr && std::strstr(hb, "guarded Gentle or Free Power start") != nullptr);
+  check("FW4-11: the same mode as the live one is free", !r1_editor_hold(w.rt, w.f, 0, 100, 200, 3000, 80, true, true, 0x00) && !w.rt.editor_held);
+  w.f.slot_source[0] = 0x0004 | 0x0001;
+  check("FW4-11: a live slot with the mode General: changing it to Charge (0x10) is refused, keeping it is free", r1_editor_hold(w.rt, w.f, 0, 100, 200, 3000, 80, true, true, 0x10) && !r1_editor_hold(w.rt, w.f, 0, 100, 200, 3000, 80, true, true, 0x04));
+  w.f.slot_source[0] = 0x0001;
+  check("FW4-11: a mode change on a slot that does not run (slot 4, 04:00, at 01:30) is free", !r1_editor_hold(w.rt, w.f, 3, 400, 500, 3000, 80, true, true, 0x08));
+  w.f.slot_table_ok = false;
+  check("FW4-11: with an untrusted table every slot may run: a mode change is refused (fail closed)", r1_editor_hold(w.rt, w.f, 3, 400, 500, 3000, 80, true, true, 0x08));
+  w.f.slot_table_ok = true;
+  check("FW4-11: a call that does not state the mode bits (-1) asks nothing about them", !r1_editor_hold(w.rt, w.f, 0, 100, 200, 3000, 80, true, true));
+}
+
+// FW4-13 (VB-break-08): the protective step-down with no lease that owns register 230
+static void s_fw4_unowned_floor() {
+  static World w;
+  editor_world(w, 90);
+  w.reg[274] = 0;
+  w.f.slot_source[0] = 0;
+  r1_slot_facts_apply(w.f);
+  set_est(w, 1000);
+  ed_hold(w, 0, 100, 200, 3000, 80, true);
+  r1_editor_commit(w.rt, w.now);
+  w.reg[274] = 1;
+  w.f.protective_floor_a = 120;
+  check("FW4-13: before any step-down the Save is not refused for it", !w.rt.unowned_floor && !r1_save_blocked(w.rt, w.f));
+  set_est(w, 11800);
+  for (int s = 0; s < 40; s++) {  // the breach ends when the step-down has landed (the harness does not model the effect of the lower current on the house import)
+    tick(w, 1);
+    if (w.reg[230] == 120) set_est(w, 1000);
+  }
+  set_est(w, 1000);
+  tick(w, 30);
+  check("FW4-13: a breach inside the watch with no lease stepped register 230 down to the floor (the existing WS-03 behaviour) and no F4 was needed", w.reg[230] == 120 && !urm_latch(w.rt.urm) && w.rt.urm.f4.runs == 0);
+  check("FW4-13: ... and nothing will put it back: the Save is REFUSED (the next Review and Save would store 120 A as the normal current: on 419a49e it did)", w.rt.unowned_floor && r1_save_blocked(w.rt, w.f));
+  check("FW4-10: the runtime's own write (the step-down) leaves the poll cache not believed until two polls completed after it", w.rt.cache_dirty && !r1_reg230_cache_ok(w.rt));
+  fill_slot_table(w, 90, 0);
+  w.f.reg230 = 185;  // a cache that already shows the register high is NOT believed yet (no poll has completed since the write)
+  tick(w, 3);
+  check("FW4-13: ... a cache that shows the register above the floor right after the write does not release the refusal (it is not believed yet)", w.rt.unowned_floor && r1_save_blocked(w.rt, w.f));
+  check("FW4-13: ... the event line says so", std::strstr(w.rt.last_event, "FLOOR_UNOWNED") != nullptr);
+  // the poll cache still shows 120 A: not released
+  w.f.poll_seq = 4;
+  w.f.reg230 = 120;
+  tick(w, 3);
+  check("FW4-13: while the cache shows the floor the refusal stands", r1_save_blocked(w.rt, w.f));
+  w.f.reg230 = 185;  // the owner's Stop and RESTORE_PROFILE raised it
+  tick(w, 3);
+  check("FW4-13: when the believed poll cache shows the register above the floor again the refusal ends", !w.rt.unowned_floor && !r1_save_blocked(w.rt, w.f));
+
+  // a lease that owns register 230 (Gentle) writes its own evidence: no flag
+  static World g;
+  init(g, true, true, 185, 0x0001);
+  tick(g, 45);
+  g.ct_on = false;
+  tick(g, 60);
+  check("FW4-13: under a Gentle lease the protection step-down (it happened: register 230 is at the floor) is the lease's business: the flag stays off", g.reg[230] == 120 && !g.rt.unowned_floor);
+}
+
+
+// FW4-07 (VA-spec F3, VA-break F3): the R1 terms of the safety census
+// the boolean forms (what the firmware's census script asks) and the text forms (what it says) must agree
+static bool census_consistent(const World &w) {
+  return r1_census_is_busy(w.rt) == (r1_census_busy(w.rt)[0] != '\0') && r1_census_is_owed(w.rt) == (r1_census_owed(w.rt)[0] != '\0');
+}
+
+static void s_fw4_census() {
+  static World w;
+  init(w, true, false, 185, 0x0000);
+  tick(w, 45);
+  check("FW4-07: at rest the census finds nothing from the R1 runtime (positive control)", r1_census_busy(w.rt)[0] == '\0' && r1_census_owed(w.rt)[0] == '\0' && !r1_census_is_busy(w.rt) && !r1_census_is_owed(w.rt));
+  w.rt.inhibit_commit_owed = true;
+  check("FW4-07: a small record that is not stored yet is owed (a restart would lose the owner's Skip tonight)", std::strstr(r1_census_owed(w.rt), "record is not stored yet") != nullptr && r1_census_is_owed(w.rt) && census_consistent(w));
+  w.rt.inhibit_commit_owed = false;
+  w.rt.settings_commit_owed = true;
+  const bool s1 = r1_census_is_owed(w.rt);
+  w.rt.settings_commit_owed = false;
+  w.rt.ring_commit_owed = true;
+  const bool s2 = r1_census_is_owed(w.rt);
+  w.rt.ring_commit_owed = false;
+  w.rt.planned_commit_owed = true;
+  const bool s3 = r1_census_is_owed(w.rt);
+  w.rt.planned_commit_owed = false;
+  w.rt.urm.commit_owed = true;
+  const bool s4 = r1_census_is_owed(w.rt);
+  w.rt.urm.commit_owed = false;
+  check("FW4-07: every record that is not stored yet is owed (the mode, the ring, the planned stop, the recovery record)", s1 && s2 && s3 && s4 && !r1_census_is_owed(w.rt));
+  static World v;
+  init(v, true, true, 60, 0x0001);
+  tick(v, 3);
+  r1_stop_grid_charging(v.rt, v.f, "OWNER_STOP");
+  check("FW4-07: with the stop just triggered F4 is pending: BUSY (never overridable)", r1_census_busy(v.rt)[0] != '\0' && std::strstr(r1_census_busy(v.rt), "F4") != nullptr && r1_census_is_busy(v.rt) && census_consistent(v));
+  tick(v, 40);
+  v.f.obligation_open = false;
+  check("FW4-10: the runtime's own writes (F4 cleared the Grid tick) leave the poll cache not believed until two polls completed after them", v.rt.cache_dirty && !r1_reg230_cache_ok(v.rt));
+  check("FW4-07: the held episode is OWED, not busy: the recovery latch is set (419a49e read it as nothing owed: Safe To Flash on, Restart answered RESTARTING)", r1_census_busy(v.rt)[0] == '\0' && std::strstr(r1_census_owed(v.rt), "recovery episode is open") != nullptr && !r1_census_is_busy(v.rt) && r1_census_is_owed(v.rt) && census_consistent(v));
+  uint8_t refusal = 0;
+  v.f.arm_on = true;
+  r1_recovery_execute(v.rt, v.f, "ACCEPT", "", "ACCEPT 1", &refusal);
+  tick(v, 5);
+  check("FW4-07: after the owner's ACCEPT the episode is closed and the census finds nothing again", r1_census_busy(v.rt)[0] == '\0' && r1_census_owed(v.rt)[0] == '\0' && !r1_census_is_owed(v.rt) && census_consistent(v));
+  static World p;
+  init(p, true, false, 185, 0x0001);
+  p.f.slot_end_epoch = p.f.epoch + 600;
+  tick(p, 3);
+  r1_planned_stop(p.rt, p.f, F4R_TARGET_REACHED);
+  tick(p, 15);
+  check("FW4-07: an owed planned stop is owed (its baseline re-tick would be reopened as a latched emergency by a restart: VA-break F5)", r1_planned_owed(p.rt) && !urm_latch(p.rt.urm) && std::strstr(r1_census_owed(p.rt), "baseline re-tick") != nullptr && r1_census_is_owed(p.rt) && census_consistent(p));
+  static World k;
+  init(k, true, false, 185, 0x0000);
+  tick(k, 45);
+  k.rt.inflight = IP_FULL_A;
+  check("FW4-07: an R1 operation in flight is BUSY", std::strstr(r1_census_busy(k.rt), "operation") != nullptr && r1_census_is_busy(k.rt) && census_consistent(k));
+  k.rt.inflight = IP_NONE;
+  k.rt.end_keep_pending = true;
+  check("FW4-07: an END AND KEEP request waiting for F4 is owed", std::strstr(r1_census_owed(k.rt), "END AND KEEP") != nullptr && r1_census_is_owed(k.rt) && census_consistent(k));
+}
+
 int main() {
+  s_fw4_hold_reclass();
+  s_fw4_resuming_flag();
+  s_fw4_battery_discharge();
+  s_fw4_editor_chain();
+  s_fw4_fp_allowance();
+  s_fw4_watch_blind();
+  s_fw4_durable_lost_save();
+  s_fw4_boot_profile_order();
+  s_fw4_slot_model();
+  s_fw4_mode_bits();
+  s_fw4_unowned_floor();
+  s_fw4_census();
+  s_fw3_sync_guard();
   s_fw2_fp_reduce();
   s_fw2_gentle_start();
   s_fw2_editor_guard();

@@ -53,6 +53,8 @@ constexpr uint32_t kRebootLossMs = 900000;             // contract 4.5: the quie
 constexpr uint32_t kRebootRecheckMs = 5000;            // ... and only when quiescence holds again after this re-check
 constexpr uint32_t kEndKeepWindowMs = 600000;          // END AND KEEP GRID STOPPED: F4 must be VERIFIED within this time, and the neutral register 230 step may pass the latch for this long
 constexpr size_t kTextCap = 201;                       // 200 characters plus NUL
+constexpr uint32_t kBatteryFreshMs = 20000;            // FW4-02: the battery output power reading that a step which starts or resumes grid charging counts must be at most this old (the same bound as the newest CT sample: both come from one telemetry frame)
+constexpr uint8_t kEditorModeChange = 127;             // FW4-11: the editor's own refusal reason (not a contract reason code, below 128 so that bit 7 of rt.editor_reason can mean 'a step of the write order'): a mode change on a live slot
 
 // The durable tags the firmware glue commits and loads (S-002, S-005, S-006, S-017). The preference key is ESPHome's FNV-1 32 of the string (ecco_durable::key_for); the keys
 // are pinned in registry/fallback_profile_v2.py and collide with no existing tag. The profile V2 tag is declared with the Review and Save sidecar (D4j); the other three R1 tags
@@ -159,6 +161,12 @@ struct R1Facts {
   uint8_t plan_target = 0;                                 // the Gentle plan's target SOC (0 = none)
   // 9.4 (owner amendment b): the V2 verdict on the current review candidate, appended to the profile version text
   char cand_verdict[128] = {0};
+  // round 4 (FW4, independent verification of 15 Dec 2026). Fail closed defaults: nothing known.
+  bool batt_ok = false;             // FW4-02: the battery output power reading is valid and at most kBatteryFreshMs old
+  int32_t batt_discharge_w = 0;     // FW4-02: the battery discharge in watts (the output power above zero; 0 while it charges or idles). Counted by every step that starts or resumes grid charging: the battery STOPS discharging when charging starts and the house load then falls on the grid
+  uint32_t poll_seq = 0;            // FW4-01 / FW4-10: the completed-poll counter of the configuration cache (it rises once per poll)
+  bool inv_view_ok = false;         // FW4-10: the inverter clock was read at most 90 s ago (the FW3 reading): the slot model then also looks at the slots from the inverter's own time of day
+  int32_t inv_view_diff_s = 0;      // ... the inverter's time of day minus the NTP one, seconds (wrapped to +-12 hours)
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -247,6 +255,9 @@ struct ArmWatch {
   uint32_t since_ms = 0;
 };
 constexpr uint8_t kArmWatchCount = 6;  // the TOU editor arm, the Free Power and Dump START arms and the three legacy recovery arms
+
+// Round 3 (FW3, coordinator decision D4 of 15 Dec 2026, owner direction 6): why the guard of the MANUAL clock sync refused (r1_sync_hold). Not contract reason codes: the owner text and the event line name them.
+enum SyncHold : uint8_t { SH_NONE = 0, SH_TABLE_UNKNOWN = 1, SH_CLOCK_UNKNOWN = 2, SH_WOULD_RUN = 3 };
 
 struct R1Runtime {
   UrmMachine urm;
@@ -352,6 +363,22 @@ struct R1Runtime {
   uint8_t editor_reason = kReasonNone; // ... and the reason of the last refusal of the guard (the owner text)
   uint16_t fp_granted_w = 0;           // round 2 (direction 5): the power the last Free Power START check granted (0 = refused or none): the requested power, or the largest that fits when it was REDUCED
   uint16_t fp_requested_w = 0;         // ... and the power the owner had asked for (granted below requested = REDUCED)
+  bool inv_clock_have = false;         // round 3 (D4): the last read of the inverter clock (registers 22..24) was valid (the RTC read reports it: r1_note_inverter_clock) ...
+  uint32_t inv_clock_ms = 0;           // ... was taken at this uptime (0 = never) ...
+  int32_t inv_clock_diff_s = 0;        // ... and read the inverter's time of day minus the NTP one (seconds, wrapped to -43200..43200)
+  bool sync_held = false;              // round 3 (D4): the guard of the manual clock sync refused the last press (r1_sync_take_hold hands the mark to the refusal text once)
+  uint8_t sync_reason = SH_NONE;       // ... why (SyncHold) ...
+  uint8_t sync_slots = 0;              // ... and which Grid charge slots the new time would have made run (bit i = slot i + 1)
+  // round 4 (FW4)
+  uint32_t poll_seq_seen = 0;          // the poll counter of the last tick (the facts carry it)
+  bool cache_dirty = false;            // FW4-10: an ECCO write was made: the register 230 of the poll cache is not believed (185 A) until two polls completed after it
+  uint32_t dirty_poll_seq = 0;
+  bool watch_blind = false;            // FW4-06: the protection data went untrusted while the post-raise watch ran: the watch stays open and counts as an obligation until the data is back
+  bool match_wait = false;             // FW4-01: an F4 run in a terminal HOLD cleared a Grid bit: the live match is not believed until two polls completed after it
+  uint32_t match_wait_seq = 0;
+  uint32_t seen_reclass = 0;
+  bool unowned_floor = false;          // FW4-13: the protective step-down lowered register 230 with NO lease that owns it: nothing restores it, so a Save is refused until it is back
+  bool editor_prefix = false;          // FW4-03: the editor guard refused because a STEP of the write sequence (not the final state) would start or raise grid charging
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -417,7 +444,18 @@ inline bool r1_editor_blocked(const R1Runtime &rt, const R1Facts &f) {
 
 // F-08 / RN-03: the profile SAVE is refused in the editor's states and while ANY lease is open (Gentle, Free Power, Dump, register 244): a Save during a lease would store the lease's value as the normal
 // current, a Save during an owed planned stop would store the stopped source word (the owed re-tick would then be retired as "no longer backed"), a Save during an episode would store the protective state.
-inline bool r1_save_blocked(const R1Runtime &rt, const R1Facts &f) { return r1_editor_blocked(rt, f) || f.obligation_open; }
+// FW4-08 (round 4, review VA-spec F2 / VA-break F2): a DURABLE_LOST latch ALONE (the store could not be read at boot, nothing is leased, nothing is owed, no F4 run belongs to it, the only open thing is the lost-store record
+// itself) must NOT refuse the Save that is meant to clear it (contract 4.5, F-14: the owner Reviews and Saves again, the sidecar proves the store works and r1_durable_restored clears the latch). Every other term
+// of the Save refusal still holds, and the editor stays blocked under DURABLE_LOST.
+inline bool r1_durable_lost_only(const R1Runtime &rt, const R1Facts &f) {
+  return rt.urm.durable_lost && rt.urm.stage == UST_HOLD && rt.urm.rec.result == RE_DURABLE_LOST && !f.obligation_open && !r1_planned_owed(rt) && !f4_pending(rt.urm.f4) && !rt.urm.f4_asked;
+}
+// FW4-13: while the protective step-down of register 230 stands with no lease that owns the register (rt.unowned_floor) the live current is ECCO's own floor, not the owner's normal current: a Save would store it.
+inline bool r1_save_blocked(const R1Runtime &rt, const R1Facts &f) {
+  if (rt.unowned_floor) return true;
+  if (r1_durable_lost_only(rt, f)) return false;
+  return r1_editor_blocked(rt, f) || f.obligation_open;
+}
 
 inline uint8_t r1_profile_grid_mask(const R1Facts &f) {
   uint8_t m = 0;
@@ -435,7 +473,7 @@ inline UrmEnv r1_env(const R1Runtime &rt, const R1Facts &f) {
   e.obligation_open = r1_obligation_for_urm(rt, f);
   e.profile_class = f.profile_class;
   e.profile = f.profile;
-  e.ct_fresh = rt.ct_fresh;
+  e.ct_fresh = ct_fresh_for_raise(rt.ct, f.now_ms, true);  // FW4-06: FW-070 with the FROZEN rule for ANY raise of the recovery manager, whether or not a charge is open (a CT that has held one value for kCtFrozenS is no measurement)
   e.ownership_ok = f.ownership_ok;
   e.import_latest_w = f.import_latest_w;
   e.import_mean30_w = f.import_mean30_w;
@@ -447,6 +485,8 @@ inline UrmEnv r1_env(const R1Runtime &rt, const R1Facts &f) {
   e.ready = rt.ready_now;
   e.attest = f.arm_on;
   e.grid_lost = f.grid_known && !f.grid_connected;
+  e.batt_ok = f.batt_ok;                                                  // FW4-02: the battery discharge that stops when a step starts or resumes charging
+  e.batt_discharge_w = f.batt_discharge_w;
   return e;
 }
 
@@ -497,6 +537,8 @@ inline void r1_note_write(R1Runtime &rt, uint32_t now_ms) {
   rt.have_write = true;
   rt.last_write_ms = now_ms;
   rt.write_since_read = true;
+  rt.cache_dirty = true;  // FW4-10: the poll cache no longer shows register 230 as ECCO left it; it is not believed until two polls completed after this write
+  rt.dirty_poll_seq = rt.poll_seq_seen;
 }
 // A raise was confirmed on the inverter (any path): the post-raise watch runs for 10 minutes.
 inline void r1_note_raise(R1Runtime &rt, uint32_t now_ms) { watch_on_raise(rt.watch, now_ms); }
@@ -546,10 +588,18 @@ inline void r1_planned_stop(R1Runtime &rt, const R1Facts &f, uint8_t reason) {
 inline GateOut r1_gate_core(R1Runtime &rt, const R1Facts &f, GateIn g) {
   g.latch_set = urm_latch(rt.urm);
   g.f4_pending = f4_pending(rt.urm.f4);
-  g.ct_fresh = rt.ct_fresh;
+  g.ct_fresh = ct_fresh_for_raise(rt.ct, f.now_ms, true);  // FW4-06: the FW-070 freshness WITH the FROZEN rule, for EVERY raise admission, with or without an open charge (a CT stuck at one value for 90 s is not a measurement)
   g.import_latest_w = f.import_latest_w;
   g.import_mean30_w = f.import_mean30_w;
   g.ceiling_latched_w = f.ceiling_latched_w;
+  if (raise_counts_discharge(g.kind)) {  // FW4-02: the battery that covers the house load stops discharging when this step starts or resumes charging (or raises a floor): the discharge is import afterwards
+    if (!f.batt_ok) {                    // ... and a missing or stale reading holds the step (fail closed; lowering and stopping are never asked here)
+      g.ct_fresh = false;
+    } else {
+      g.import_latest_w = g.import_latest_w + f.batt_discharge_w;
+      g.import_mean30_w = g.import_mean30_w + f.batt_discharge_w;
+    }
+  }
   const GateOut o = gate_decide(g);
   rt.gate_decision = o.decision;
   rt.gate_reason = o.reason;
@@ -681,28 +731,71 @@ inline void r1_legacy_raise_done(R1Runtime &rt, uint32_t now_ms) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-// D4h: the raises of a Free Power or Dump RESTORE (architecture 6.3: D15 "Free Power end with a Grid slot running", D17 "Dump end raising slot powers")
+// D4k and round 4 (FW4-10): THE SLOT MODEL (one model for every route that asks "could a charge slot be running?": the TOU editor, the register 244 guard, the Free Power and Dump restores, the re-ticks)
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-// Does a slot with a charge source RUN now? Slot i runs from its start time (HHMM, register 250 + i) to the start of slot i + 1; slot 6 wraps to slot 1; a zero-length slot covers
-// nothing; the slot counts when its source word has bit 0 or bit 1 set (the slot model of the Dump START). FAIL CLOSED: no trusted clock, or a time that is not an HHMM (hours above
-// 23, minutes above 59), is "a charge slot is running".
-inline bool r1_grid_slot_running(bool clock_ok, uint16_t minute_of_day, const uint16_t *times, const uint16_t *flags) {
-  if (!clock_ok || minute_of_day >= 1440) return true;
+// Slot i runs from its start time (HHMM, register 250 + i) to the start of slot i + 1; slot 6 wraps to slot 1; a zero-length slot covers nothing. The inverter decides which slot runs from ITS OWN clock, and the
+// dongle only knows the NTP time (and, FW3, the offset of the last read of the inverter clock): that clock can lag by seconds to minutes (the documented RTC stalls), so a slot that ENDED a moment ago by the NTP
+// time may still run, as one that starts in a moment may already run. Round 2 counted only the second case (kSlotDueSoonS, 300 s ahead); round 4 counts BOTH sides with the same margin, and takes the union with the
+// view from the inverter's own time of day when that clock was read at most 90 s ago. A table in which NO slot covers any time (six equal start times) is not a schedule the model can believe: every slot is live.
+constexpr int32_t kSlotViewDiffMaxS = 43200;  // an inverter clock offset beyond +-12 hours is not a clock reading (the glue wraps it)
+
+inline int r1_slot_start_min(uint16_t hhmm) {
+  const uint16_t hh = (uint16_t) (hhmm / 100u);
+  const uint16_t mm = (uint16_t) (hhmm % 100u);
+  if (hh > 23 || mm > 59) return -1;
+  return (int) (hh * 60u + mm);
+}
+
+// ONE view of the six slots at the time of day t (seconds, 0..86399) of ONE clock: bit i = slot i runs, starts within margin_s or ended at most margin_s ago (a zero-length slot covers nothing, starts nothing and
+// ended nothing). *any_covers is set when at least one slot has a length (the table covers the day).
+inline uint8_t r1_slot_view(const int *start_min, int32_t t, uint32_t margin_s, bool *any_covers) {
+  uint8_t m = 0;
+  for (uint8_t i = 0; i < kSlotCount; i++) {
+    const int32_t s = start_min[i] * 60;
+    const int32_t e = start_min[(i + 1) % kSlotCount] * 60;
+    if (e == s) continue;
+    if (any_covers != nullptr) *any_covers = true;
+    const int32_t len = ((e - s) % 86400 + 86400) % 86400;
+    const int32_t since_start = ((t - s) % 86400 + 86400) % 86400;
+    if (since_start < len) {
+      m = (uint8_t) (m | (1u << i));
+      continue;
+    }
+    const int32_t until_start = ((s - t) % 86400 + 86400) % 86400;
+    const int32_t since_end = ((t - e) % 86400 + 86400) % 86400;
+    if (until_start <= (int32_t) margin_s || since_end <= (int32_t) margin_s) m = (uint8_t) (m | (1u << i));
+  }
+  return m;
+}
+
+// The slots (bit i) that could be running now: the NTP view, and the inverter-clock view when it is known. FAIL CLOSED: 0x3F (every slot) when the table is not trusted (a stale poll cache, an untrusted clock), a time is not
+// an HHMM, or no slot covers any time.
+inline uint8_t r1_slot_model_mask(bool table_ok, uint16_t minute_of_day, uint8_t second_of_minute, const uint16_t *times, bool inv_ok = false, int32_t inv_diff_s = 0) {
+  if (!table_ok || minute_of_day >= 1440 || second_of_minute > 59) return 0x3F;
   int start[kSlotCount];
   for (uint8_t i = 0; i < kSlotCount; i++) {
-    const uint16_t hh = (uint16_t) (times[i] / 100u);
-    const uint16_t mm = (uint16_t) (times[i] % 100u);
-    if (hh > 23 || mm > 59) return true;
-    start[i] = (int) (hh * 60u + mm);
+    start[i] = r1_slot_start_min(times[i]);
+    if (start[i] < 0) return 0x3F;
   }
-  const int t = (int) minute_of_day;
+  const int32_t t = (int32_t) minute_of_day * 60 + (int32_t) second_of_minute;
+  bool any = false;
+  uint8_t m = r1_slot_view(start, t, kSlotDueSoonS, &any);
+  if (!any) return 0x3F;
+  if (inv_ok && inv_diff_s >= -kSlotViewDiffMaxS && inv_diff_s <= kSlotViewDiffMaxS) m = (uint8_t) (m | r1_slot_view(start, (((t + inv_diff_s) % 86400) + 86400) % 86400, kSlotDueSoonS, nullptr));
+  return m;
+}
+
+// Does a slot with a charge source RUN now (the model above, so a slot that ended up to 300 s ago or starts within 300 s counts: the Free Power and Dump restores gate their raises on it)? The slot counts when its
+// source word has bit 0 or bit 1 set (the slot model of the Dump START). FAIL CLOSED: no trusted clock, or a time that is not an HHMM (hours above 23, minutes above 59), or a table that covers no time, is "a charge slot
+// is running". The seconds and the inverter-clock view are optional: the restore sites state the minute only (the margin is five minutes, the minute resolution costs at most 59 s of it).
+inline bool r1_grid_slot_running(bool clock_ok, uint16_t minute_of_day, const uint16_t *times, const uint16_t *flags, uint8_t second_of_minute = 0, bool inv_ok = false, int32_t inv_diff_s = 0) {
+  if (!clock_ok || minute_of_day >= 1440) return true;
   for (uint8_t i = 0; i < kSlotCount; i++) {
-    const int s = start[i];
-    const int e = start[(i + 1) % kSlotCount];
-    bool in = false;
-    if (e > s) in = t >= s && t < e;
-    else if (e < s) in = t >= s || t < e;
-    if (in && (flags[i] & 0x0003u) != 0) return true;
+    if (r1_slot_start_min(times[i]) < 0) return true;
+  }
+  const uint8_t live = r1_slot_model_mask(true, minute_of_day, second_of_minute, times, inv_ok, inv_diff_s);
+  for (uint8_t i = 0; i < kSlotCount; i++) {
+    if ((live & (1u << i)) != 0 && (flags[i] & 0x0003u) != 0) return true;
   }
   return false;
 }
@@ -712,17 +805,11 @@ inline bool r1_grid_slot_running(bool clock_ok, uint16_t minute_of_day, const ui
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // The glue fills the live table of the poll cache (slot_time, slot_source, slot_target) and the local time, and sets slot_table_ok only for a fresh, complete cache on a trusted clock. This
 // derives, FAIL CLOSED (an unreadable table or an untrusted clock gives nothing):
-//   tickable_mask      slot i may be re-ticked now: it does not run and does not start within kSlotDueSoonS (bit i);
+//   tickable_mask      slot i may be re-ticked now: it does not run, does not start within kSlotDueSoonS and (round 4) did not end within kSlotDueSoonS (bit i);
 //   secs_to_slot_end   seconds until the running slot that has a charge source (bit 0 or 1) ends (kSecsUnknown when none);
 //   slot_end_epoch     the same as an epoch (0 when unknown);
 //   grid_slot_target   the target of the running slot whose Grid bit (bit 0) is set (-1 when none).
-// A slot runs from its start time to the start of the next slot; slot 6 wraps to slot 1; a zero-length slot covers nothing (the model of r1_grid_slot_running).
-inline int r1_slot_start_min(uint16_t hhmm) {
-  const uint16_t hh = (uint16_t) (hhmm / 100u);
-  const uint16_t mm = (uint16_t) (hhmm % 100u);
-  if (hh > 23 || mm > 59) return -1;
-  return (int) (hh * 60u + mm);
-}
+// A slot runs from its start time to the start of the next slot; slot 6 wraps to slot 1; a zero-length slot covers nothing (the model of r1_grid_slot_running). A table that covers no time gives nothing (FW4-10).
 
 inline void r1_slot_facts_apply(R1Facts &f) {
   f.tickable_mask = 0;
@@ -736,6 +823,7 @@ inline void r1_slot_facts_apply(R1Facts &f) {
     if (start[i] < 0) return;
   }
   const int t = (int) f.minute_of_day;
+  bool any_runs = false;
   for (uint8_t i = 0; i < kSlotCount; i++) {
     const int s = start[i];
     const int e = start[(i + 1) % kSlotCount];
@@ -743,6 +831,7 @@ inline void r1_slot_facts_apply(R1Facts &f) {
     if (e > s) in = t >= s && t < e;
     else if (e < s) in = t >= s || t < e;
     if (in) {
+      any_runs = true;
       const int until_end_min = (e - t + 1440) % 1440;  // 1..1439 while the slot runs
       if ((f.slot_source[i] & 0x0003u) != 0 && f.secs_to_slot_end == kSecsUnknown) {
         f.secs_to_slot_end = (uint32_t) until_end_min * 60u - f.second_of_minute;
@@ -754,7 +843,15 @@ inline void r1_slot_facts_apply(R1Facts &f) {
       if (until_start_min == 0) until_start_min = 1440;  // a zero-length slot never runs: its start is a day away for this purpose
       const uint32_t secs_to_start = (uint32_t) until_start_min * 60u - f.second_of_minute;
       if (secs_to_start > kSlotDueSoonS) f.tickable_mask = (uint8_t) (f.tickable_mask | (1u << i));
+      const int32_t secs_since_end = (((int32_t) t * 60 + (int32_t) f.second_of_minute - (int32_t) e * 60) % 86400 + 86400) % 86400;  // FW4-10: a slot that ended within the margin may still run on a lagging inverter clock: not re-ticked yet
+      if (e != s && secs_since_end <= (int32_t) kSlotDueSoonS) f.tickable_mask = (uint8_t) (f.tickable_mask & ~(1u << i));
     }
+  }
+  if (!any_runs) {  // FW4-10: six equal start times cover nothing: the table is not believed
+    f.tickable_mask = 0;
+    f.secs_to_slot_end = kSecsUnknown;
+    f.slot_end_epoch = 0;
+    f.grid_slot_target = -1;
   }
 }
 
@@ -771,6 +868,12 @@ inline void r1_slot_facts_apply(R1Facts &f) {
 //
 // "Runs now" is the slot model of the rest of R1 (a slot runs from its start time to the start of the next slot, slot 6 wraps to slot 1, a zero-length slot covers nothing) plus the 300 s margin the baseline
 // re-tick uses (kSlotDueSoonS: the inverter's clock may run ahead of this one). FAIL CLOSED: when the poll cache is stale or the clock is not trusted, EVERY slot counts as running.
+//
+// Round 4 (FW4-03, FW4-10, FW4-11; independent verification of 15 Dec 2026). (1) The apply writes FIELD BY FIELD (register 232, the times, the power, the target, the source word last) and stops at the first failed write,
+// so the states in between are real states of the inverter: the guard judges EVERY state of that order (r1_editor_plan_chain) and refuses when the WORST of them would start or raise grid charging without headroom, and an
+// allowed worst state starts the watch before the first write (a partial apply can therefore never leave a raise without its watch). (2) "Runs now" is the shared model r1_slot_model_mask: both sides of the 300 s margin
+// and the union with the inverter's own time of day. (3) A slot's mode bits (0x04 General, 0x08 Backup, 0x10 Charge) are written by the apply and their effect on grid charging is not characterised: a mode change on a
+// live slot is refused. (4) Register 230 of the poll cache is believed only when no ECCO write has happened since two polls ago; otherwise the guard sizes with 185 A.
 struct EditorChange {
   uint8_t slot = 0;          // 0..5: the slot the apply writes (registers 250 + slot = its start, 250 + (slot + 1) % 6 = its end, 256 + slot, 268 + slot, 274 + slot)
   uint16_t start_hhmm = 0;
@@ -811,12 +914,16 @@ inline uint8_t r1_live_slot_mask(bool table_ok, uint16_t minute_of_day, uint8_t 
 // clock) register 232 is not believed to be off either, and every slot counts as live, so any Grid slot counts.
 inline bool r1_grid_charge_live(const R1Facts &f) {
   if (f.slot_table_ok && (f.reg232 & 1u) == 0) return false;
-  const uint8_t live = r1_live_slot_mask(f.slot_table_ok, f.minute_of_day, f.second_of_minute, f.slot_time);
+  const uint8_t live = r1_slot_model_mask(f.slot_table_ok, f.minute_of_day, f.second_of_minute, f.slot_time, f.inv_view_ok, f.inv_view_diff_s);
   for (uint8_t i = 0; i < kSlotCount; i++) {
     if ((live & (1u << i)) != 0 && (f.slot_source[i] & 1u) != 0) return true;
   }
   return false;
 }
+
+// FW4-10: register 230 of the poll cache is believed only when no ECCO write (any writer: the runtime's own, the legacy ones that report r1_note_write) was made since two polls completed (a poll in flight when the write
+// landed may still carry the old word); otherwise the guard takes the worst case, 185 A.
+inline bool r1_reg230_cache_ok(const R1Runtime &rt) { return !rt.cache_dirty; }
 
 enum EditorKind : uint8_t { ED_NONE = 0, ED_START = 1, ED_TARGET = 2, ED_POWER = 3 };
 struct EditorPlan {
@@ -827,9 +934,9 @@ struct EditorPlan {
   int32_t power_new_w = 0;
 };
 
-inline EditorPlan r1_editor_plan(const R1Facts &f, const EditorChange &c) {
+inline EditorPlan r1_editor_plan(const R1Facts &f, const EditorChange &c, bool reg230_ok = true) {
   EditorPlan p;
-  p.live_a = (f.reg230 >= kStepA && f.reg230 <= kMaxCurrentA) ? f.reg230 : (uint16_t) kMaxCurrentA;  // the charge current as the poll cache holds it; unknown = the worst case
+  p.live_a = (reg230_ok && f.reg230 >= kStepA && f.reg230 <= kMaxCurrentA) ? f.reg230 : (uint16_t) kMaxCurrentA;  // the charge current as the poll cache holds it; unknown (or not believed after an ECCO write) = the worst case
   if (c.slot >= kSlotCount) {  // not a slot: the worst case the model knows
     p.kind = ED_START;
     return p;
@@ -846,8 +953,8 @@ inline EditorPlan r1_editor_plan(const R1Facts &f, const EditorChange &c) {
   pow_a[c.slot] = c.power_w;
   tgt_a[c.slot] = c.soc;
   src_a[c.slot] = (uint16_t) ((src_a[c.slot] & 0xFFFEu) | (c.src_grid ? 1u : 0u));
-  const uint8_t live_b = r1_live_slot_mask(f.slot_table_ok, f.minute_of_day, f.second_of_minute, f.slot_time);
-  const uint8_t live_a = r1_live_slot_mask(f.slot_table_ok, f.minute_of_day, f.second_of_minute, time_a);
+  const uint8_t live_b = r1_slot_model_mask(f.slot_table_ok, f.minute_of_day, f.second_of_minute, f.slot_time, f.inv_view_ok, f.inv_view_diff_s);
+  const uint8_t live_a = r1_slot_model_mask(f.slot_table_ok, f.minute_of_day, f.second_of_minute, time_a, f.inv_view_ok, f.inv_view_diff_s);
   uint8_t run_b = 0, run_a = 0;
   for (uint8_t i = 0; i < kSlotCount; i++) {
     if ((f.slot_source[i] & 1u) != 0 && (live_b & (1u << i)) != 0 && (f.reg232 & 1u) != 0) run_b = (uint8_t) (run_b | (1u << i));
@@ -884,11 +991,69 @@ inline EditorPlan r1_editor_plan(const R1Facts &f, const EditorChange &c) {
   return p;
 }
 
+// FW4-03: the worst state of the apply's WRITE ORDER. The apply writes register 232, then the times (slots 1..5: start and end in one write; slot 6: its start register 255, then register 250), then the power, then the
+// target, then the source word. Every one of those states is a real state of the inverter until the next write lands (or for ever when a later write fails: the apply stops at the first failure and does not retry).
+// This evaluates the plan of EACH state against the live table and returns the one that would add the most grid import; *from_prefix says that it is a step before the last. A state in which nothing starts or rises
+// is ED_NONE; the final state is always one of the candidates, and on a tie it wins (a refusal then names the apply itself, not a step of it).
+inline int32_t r1_editor_plan_delta_w(const EditorPlan &p) {
+  if (p.kind == ED_START || p.kind == ED_TARGET) return charger_ac_w(p.live_a);
+  if (p.kind == ED_POWER) return delta_ac_w(RK_RAISE_POWER, p.live_a, 0, p.power_old_w, p.power_new_w, true);
+  return 0;
+}
+
+inline EditorPlan r1_editor_plan_chain(const R1Facts &f, const EditorChange &c, bool reg230_ok, bool *from_prefix) {
+  if (from_prefix != nullptr) *from_prefix = false;
+  EditorPlan worst = r1_editor_plan(f, c, reg230_ok);
+  if (c.slot >= kSlotCount) return worst;
+  int32_t worst_d = r1_editor_plan_delta_w(worst);
+  EditorChange cur;
+  cur.slot = c.slot;
+  cur.start_hhmm = f.slot_time[c.slot];
+  cur.end_hhmm = f.slot_time[(c.slot + 1) % kSlotCount];
+  cur.power_w = f.slot_power[c.slot];
+  cur.soc = f.slot_target[c.slot];
+  cur.src_grid = (f.slot_source[c.slot] & 1u) != 0;
+  cur.grid_enable = (f.reg232 & 1u) != 0;
+  auto consider = [&]() {
+    const EditorPlan q = r1_editor_plan(f, cur, reg230_ok);
+    const int32_t d = r1_editor_plan_delta_w(q);
+    if (q.kind != ED_NONE && (worst.kind == ED_NONE || d > worst_d)) {
+      worst = q;
+      worst_d = d;
+      if (from_prefix != nullptr) *from_prefix = true;
+    }
+  };
+  cur.grid_enable = c.grid_enable;  // 1: register 232
+  consider();                       // the only write that can start a charge BEFORE the times, and the times (or the source word) may take it away again
+  cur.start_hhmm = c.start_hhmm;    // 2: the times
+  if (c.slot != kSlotCount - 1) {
+    cur.end_hhmm = c.end_hhmm;      // slots 1..5 write the start and the end in one write
+  } else {
+    consider();                     // slot 6 writes its own start (register 255) first and its end (register 250) after it: the state in between is real
+    cur.end_hhmm = c.end_hhmm;
+  }
+  cur.power_w = c.power_w;          // 3: the power
+  cur.soc = c.soc;                  // 4: the target
+  consider();                       // the state before the source word: a power or a target write can only ADD to what the writes before made (it cannot undo a raise), so this one state stands for the times, the power and the target steps
+  return worst;                     // 5: the source word is the final state, already the first candidate
+}
+
 // The guard: true = the apply is REFUSED (nothing may be written; rt.editor_held is set and rt.editor_reason says why), false = it may go on (rt.editor_raise_pending tells the apply to start the watch). Evaluated
-// by the apply script's admission, last of its conjunction, once per press.
-inline bool r1_editor_hold(R1Runtime &rt, const R1Facts &f, uint8_t slot, int start_hhmm, int end_hhmm, int power_w, int soc, bool src_grid, bool grid_enable) {
+// by the apply script's admission, last of its conjunction, once per press. mode_bits is the staged mode word (bits 2..4 of the source word: 0x04 General, 0x08 Backup, 0x10 Charge, 0 none); -1 = not stated. The reason
+// is the gate's (or kEditorModeChange); bit 7 of rt.editor_reason says that a STEP of the write order was refused, not the final state (r1_editor_hold_text reads both).
+inline bool r1_editor_hold(R1Runtime &rt, const R1Facts &f, uint8_t slot, int start_hhmm, int end_hhmm, int power_w, int soc, bool src_grid, bool grid_enable, int mode_bits = -1) {
   rt.editor_raise_pending = false;
   rt.editor_held = false;
+  rt.editor_prefix = false;
+  if (mode_bits >= 0 && slot < kSlotCount) {  // FW4-11: a mode change on a slot that could be running is refused until its effect on grid charging has been characterised
+    const uint8_t live_slots = r1_slot_model_mask(f.slot_table_ok, f.minute_of_day, f.second_of_minute, f.slot_time, f.inv_view_ok, f.inv_view_diff_s);
+    if ((live_slots & (1u << slot)) != 0 && ((uint16_t) mode_bits & 0x001Cu) != (f.slot_source[slot] & 0x001Cu)) {
+      rt.editor_held = true;
+      rt.editor_reason = kEditorModeChange;
+      r1_event(rt, f.now_ms, "EDITOR", "MODE_CHANGE_ON_LIVE_SLOT", "HELD", "a TOU apply that changes the mode bits of a slot that could be running was refused; nothing written");
+      return true;
+    }
+  }
   EditorChange c;
   c.slot = slot;
   c.start_hhmm = (uint16_t) start_hhmm;
@@ -897,7 +1062,8 @@ inline bool r1_editor_hold(R1Runtime &rt, const R1Facts &f, uint8_t slot, int st
   c.soc = (uint16_t) soc;
   c.src_grid = src_grid;
   c.grid_enable = grid_enable;
-  const EditorPlan p = r1_editor_plan(f, c);
+  bool prefix = false;
+  const EditorPlan p = r1_editor_plan_chain(f, c, r1_reg230_cache_ok(rt), &prefix);
   if (p.kind == ED_NONE) return false;
   GateIn g;
   g.live_a = p.live_a;
@@ -915,15 +1081,18 @@ inline bool r1_editor_hold(R1Runtime &rt, const R1Facts &f, uint8_t slot, int st
   }
   const GateOut o = r1_gate_core(rt, f, g);
   if (o.decision == GD_ALLOW) {
-    rt.editor_raise_pending = true;
-    r1_event(rt, f.now_ms, "EDITOR", "RAISE_ALLOWED", p.kind == ED_START ? "START" : p.kind == ED_TARGET ? "TARGET" : "POWER", "a TOU apply raises grid charging on a running slot: the 10 minute watch follows");
+    rt.editor_raise_pending = true;  // the watch starts BEFORE the first write (r1_editor_commit), so a partial apply can never leave a raise without it
+    r1_event(rt, f.now_ms, "EDITOR", "RAISE_ALLOWED", p.kind == ED_START ? "START" : p.kind == ED_TARGET ? "TARGET" : "POWER",
+             prefix ? "a step of a TOU apply raises grid charging on a running slot: the 10 minute watch follows" : "a TOU apply raises grid charging on a running slot: the 10 minute watch follows");
     return false;
   }
   rt.editor_held = true;
-  rt.editor_reason = o.reason != kReasonNone ? o.reason : (uint8_t) R_RAISE_NO_HEADROOM;
+  rt.editor_prefix = prefix;
+  rt.editor_reason = (uint8_t) ((o.reason != kReasonNone ? o.reason : (uint8_t) R_RAISE_NO_HEADROOM) | (prefix ? 0x80u : 0u));
   char rn[40];
-  r1_reason_name(rt.editor_reason, rn, sizeof(rn));
-  r1_event(rt, f.now_ms, "EDITOR", "RAISE_HELD", rn, "a TOU apply that would start or raise grid charging on a running slot was refused; nothing written");
+  r1_reason_name((uint8_t) (rt.editor_reason & 0x7Fu), rn, sizeof(rn));
+  r1_event(rt, f.now_ms, "EDITOR", "RAISE_HELD", rn,
+           prefix ? "a step of a TOU apply would start or raise grid charging on a running slot; the apply was refused; nothing written" : "a TOU apply that would start or raise grid charging on a running slot was refused; nothing written");
   return true;
 }
 
@@ -941,23 +1110,31 @@ inline bool r1_editor_take_hold(R1Runtime &rt) {
   return h;
 }
 
-// The owner text of a refusal (plain ASCII, at most 200 characters): why, that nothing was written, and the two ways on.
-inline void r1_editor_hold_text(uint8_t reason, char *buf, size_t cap) {
+// The owner text of a refusal (plain ASCII, at most 200 characters): why, that nothing was written, and the two ways on. reason is rt.editor_reason (bit 7 = a step of the write order).
+inline void r1_editor_hold_text(uint8_t reason_coded, char *buf, size_t cap) {
+  const bool prefix = (reason_coded & 0x80u) != 0;
+  const uint8_t reason = (uint8_t) (reason_coded & 0x7Fu);
   TextOut t(buf, cap > 200 ? 200 : cap);
-  t.add("REJECTED - this would start or raise grid charging on a running slot (");
+  if (reason == kEditorModeChange) {
+    t.add("REJECTED - this would change the mode of a running slot (its effect on grid charging is not known); nothing written. Edit it when it is not running, or use the guarded Gentle or Free Power start");
+    return;
+  }
+  t.add(prefix ? "REJECTED - a step of this apply would start or raise grid charging on a running slot (" : "REJECTED - this would start or raise grid charging on a running slot (");
   switch (reason) {
-    case R_RAISE_CT_UNTRUSTED: t.add("the import reading is not fresh"); break;
+    case R_RAISE_CT_UNTRUSTED: t.add("import/battery reading not fresh"); break;
     case R_RAISE_NO_HEADROOM: t.add("no import headroom"); break;
     case R_F4_LATCHED: t.add("the recovery latch is set"); break;
     default: t.add("held by the safe-release gate"); break;
   }
-  t.add("); nothing written. Edit it when it is not running, or use the guarded Gentle or Free Power start");
+  t.add(prefix ? "); nothing written. Use the guarded Gentle or Free Power start" : "); nothing written. Edit it when it is not running, or use the guarded Gentle or Free Power start");
 }
 
 // The telemetry freshness rule of the lease engine (a reading was taken at most 90 s ago; 0 = never taken), restated in this namespace so that the glue of the R1 tick names no ecco_gentle symbol
 // (the fallback harness compiles the interval, and that harness models no ecco_gentle).
 constexpr uint32_t kReadingFreshMs = 90000;
 inline bool r1_reading_fresh(uint32_t now_ms, uint32_t last_ms) { return last_ms != 0u && elapsed_ms(now_ms, last_ms) <= kReadingFreshMs; }
+// FW4-02: the battery output power reading that a start counts must be young (kBatteryFreshMs: it comes from the same telemetry frame as the grid CT, whose newest sample may be at most 20 s old for a raise).
+inline bool r1_battery_fresh(uint32_t now_ms, uint32_t last_ms) { return last_ms != 0u && elapsed_ms(now_ms, last_ms) <= kBatteryFreshMs; }
 
 // OP-09 (contract 4.3): a PLANNED stop at the plan target applies only when the plan target is BELOW the running Grid slot's own target (else the slot itself ends the charge at the
 // target and the lease ends normally). Fail closed: an unknown slot (no table, no clock, nothing running with a Grid bit) is "does not apply" and the lease ends normally.
@@ -1063,7 +1240,7 @@ inline void r1_hold_text(uint8_t reason, char *buf, size_t cap) {
   }
 }
 
-inline StartIn r1_start_in(const R1Runtime &rt, const R1Facts &f, bool other_lease, uint16_t safe_start_a, bool need_live_match = true) {
+inline StartIn r1_start_in(const R1Runtime &rt, const R1Facts &f, bool other_lease, uint16_t safe_start_a, bool need_live_match = true, bool need_batt = false) {
   StartIn s;
   s.latch = urm_latch(rt.urm);
   s.other_lease = other_lease || r1_planned_owed(rt);
@@ -1078,7 +1255,8 @@ inline StartIn r1_start_in(const R1Runtime &rt, const R1Facts &f, bool other_lea
   s.live_match = f.profile_live_match || !need_live_match;  // OP-11: Free Power and Dump snapshot and restore their own changes and do not need the live match (a mismatch is shown, not a refusal)
   s.supervision = rt.supervision;
   s.supervision_stable = f.supervision_stable;
-  s.ct_trusted = rt.ct_fresh;
+  s.ct_trusted = ct_fresh_for_raise(rt.ct, f.now_ms, true);  // FW4-06: FW-070 with the FROZEN rule: a CT frozen for kCtFrozenS is no measurement for ANY start, with or without an open charge
+  if (need_batt && !f.batt_ok) s.ct_trusted = false;                           // FW4-02: a start that starts grid charging counts the battery discharge: a missing or stale reading refuses it (CT_UNTRUSTED)
   s.safe_start_a = safe_start_a;
   return s;
 }
@@ -1086,8 +1264,8 @@ inline StartIn r1_start_in(const R1Runtime &rt, const R1Facts &f, bool other_lea
 // The START gate (FW-081, FW-096): every START path calls this first and refuses when reason != kReasonNone. safe_start_a is the gate's i_safe for the start
 // current (0 = none). Counts and logs a refusal. need_live_match is true for Gentle (its START requires the live registers to equal the saved profile, SC-5) and false
 // for Free Power and Dump (OP-11: they need a VALID profile but not the live match).
-inline StartOut r1_start_check(R1Runtime &rt, const R1Facts &f, bool other_lease, uint16_t safe_start_a, bool need_live_match = true) {
-  const StartOut o = start_decide(r1_start_in(rt, f, other_lease, safe_start_a, need_live_match));
+inline StartOut r1_start_check(R1Runtime &rt, const R1Facts &f, bool other_lease, uint16_t safe_start_a, bool need_live_match = true, bool need_batt = false) {
+  const StartOut o = start_decide(r1_start_in(rt, f, other_lease, safe_start_a, need_live_match, need_batt));
   rt.start_tokens = o.tokens;
   if (o.reason != kReasonNone) {
     rt.c_start_inhibits = rt.c_start_inhibits + 1;
@@ -1262,11 +1440,17 @@ inline uint16_t r1_gentle_start_safe_a(const R1Runtime &rt, const R1Facts &f, ui
 // the house import is the smaller of the charger's AC power at that current and the slot power. The START is refused (0) unless est + that charge + the 500 W margin fits under min(latched ceiling, 11,000 W);
 // otherwise the largest current the overlay may use (amps_max, the current the legacy START would write at most) comes back. amps_max is the START's own current limit: min(requested W / battery V, the original
 // register 230 when it is known, 185 A); 185 A when the voltage is not usable (the worst case). The generic "some headroom exists" test (r1_start_safe_a, i_safe from zero) stays the Gentle and Dump check.
-inline uint16_t r1_fp_start_safe_a(const R1Runtime &rt, const R1Facts &f, uint16_t requested_w, uint16_t amps_max) {
+//
+// Round 4 (FW4-02, FW4-05; independent verification of 15 Dec 2026): (1) the START stops the battery's cover of the house load, so the fresh measured battery discharge is counted on top of the CT estimate (the CT reads
+// about 0 while the battery covers the load; without it a 4 kW house in the evening was granted the full 8 kW overlay and the real import became 12 kW); a missing or stale battery reading refuses the START (fail
+// closed). (2) The charge the overlay adds is the LARGER of the slot power and the charger's AC draw at the current it commands: at a low battery voltage (48..51 V) the commanded current alone is 8,300..8,900 W AC, and
+// whether the slot power caps the AC draw is an open measurement (docs/product-ui/ROADMAP.md), so the model must not assume it. allowance_w is extra room that the REDUCED sessions keep (FW4-04).
+inline uint16_t r1_fp_start_safe_a(const R1Runtime &rt, const R1Facts &f, uint16_t requested_w, uint16_t amps_max, int32_t allowance_w = 0) {
   if (!rt.import_trusted || amps_max == 0 || requested_w == 0) return 0;
+  if (!f.batt_ok) return 0;
   const uint16_t amps = amps_max > kMaxCurrentA ? (uint16_t) kMaxCurrentA : amps_max;
-  const int32_t add = imin32((int32_t) requested_w, charger_ac_w(amps));
-  return (r1_import_est(f) + add + kGateMarginW <= effective_ceiling_w(f.ceiling_latched_w)) ? amps : (uint16_t) 0;
+  const int32_t add = imax32((int32_t) requested_w, charger_ac_w(amps));
+  return (r1_import_est(f) + f.batt_discharge_w + add + kGateMarginW + allowance_w <= effective_ceiling_w(f.ceiling_latched_w)) ? amps : (uint16_t) 0;
 }
 
 // The glue's two inputs of the Free Power START sizing: the requested power in whole watts (the number entity is bounded 500..8000 W; a NaN or negative reads as 0 = refused) and the current the legacy START
@@ -1292,6 +1476,11 @@ inline uint16_t r1_gate_live_a(uint16_t reviewed_live, uint16_t overlay_a) { ret
 // intended values of the durable snapshot all follow it, so the restore, the evidence and the gate see the reduced lease as the lease.
 constexpr uint16_t kFpReduceFloorW = 1000;
 constexpr uint16_t kFpReduceStepW = 100;
+// FW4-04 (round 4): a REDUCED session sat exactly 500 W under the ceiling (every reduced grant leaves modelled headroom of exactly the margin), and under a Free Power lease any breach is an immediate emergency F4 with the
+// latch (the lease owns register 230 and its restore, so no graceful step-down exists): an ordinary load rise of 600 W (a kettle) latched the system and the owner had to restore and reactivate. A reduced grant now keeps
+// this much room ABOVE the 500 W margin, 1,500 W in all, so a house load rise of about 1.5 kW does not end the session. The 11,000 W ceiling, the 500 W margin and the 1,000 W floor are untouched; a request that fits
+// as asked is not reduced and not changed (it keeps the margin only).
+constexpr int32_t kFpReduceAllowanceW = 1000;
 
 struct FpStartPlan {
   uint16_t watts = 0;        // the power the START may use (0 = refused)
@@ -1313,7 +1502,7 @@ inline FpStartPlan r1_fp_start_plan(const R1Runtime &rt, const R1Facts &f, float
   // it does not fit: the largest whole 100 W below the request that does, not below the floor (the sizing is monotone in the power, so the first fit downwards is the largest)
   for (uint32_t w = ((uint32_t) p.requested_w - 1u) / kFpReduceStepW * kFpReduceStepW; w >= kFpReduceFloorW; w -= kFpReduceStepW) {
     const uint16_t a = r1_fp_start_amps((float) w, volts);
-    if (r1_fp_start_safe_a(rt, f, (uint16_t) w, a) != 0) {
+    if (r1_fp_start_safe_a(rt, f, (uint16_t) w, a, kFpReduceAllowanceW) != 0) {
       p.watts = (uint16_t) w;
       p.amps = a;
       p.reduced = true;
@@ -1327,17 +1516,17 @@ inline FpStartPlan r1_fp_start_plan(const R1Runtime &rt, const R1Facts &f, float
 // the runtime for the START lambda (rt.fp_granted_w; 0 after a refusal) and a reduction is logged ONCE, when the START is accepted. need_live_match is false (OP-11).
 inline StartOut r1_fp_start_check(R1Runtime &rt, const R1Facts &f, float watts, float volts) {
   const FpStartPlan p = r1_fp_start_plan(rt, f, watts, volts);
-  const StartOut o = r1_start_check(rt, f, false, p.amps, false);
+  const StartOut o = r1_start_check(rt, f, false, p.amps, false, true);  // FW4-02: this START counts the battery discharge: a missing or stale reading refuses it
   rt.fp_requested_w = p.requested_w;
   rt.fp_granted_w = o.reason == kReasonNone ? p.watts : (uint16_t) 0;
   if (o.reason == kReasonNone && p.reduced) {
-    char d[120];
+    char d[160];
     TextOut t(d, sizeof(d));
     t.add("Free Power START reduced to ");
     t.add_uint(p.watts);
     t.add(" W of the ");
     t.add_uint(p.requested_w);
-    t.add(" W asked for: the house import leaves no room for more");
+    t.add(" W asked for: the house import leaves no room for more; 1500 W of room is kept for a load rise");
     r1_event(rt, f.now_ms, "START", "FREE_POWER_REDUCED", "REDUCED", d);
   }
   return o;
@@ -1393,7 +1582,11 @@ inline size_t r1_readiness_text(const R1Runtime &rt, const R1Facts &f, char *buf
   if (!(rt.sup_tracking && elapsed_ms(f.now_ms, rt.sup_since_ms) >= kReadinessSupervisedS * 1000u)) fail("SUPERVISION_NOT_STABLE");
   if (f.profile_class != PC_VALID) fail("PROFILE_NOT_VALID");
   else if (rt.urm.rec.profile_generation != f.profile.generation) fail("PROFILE_GENERATION_CHANGED");
-  if (!(rt.urm.rec.result == RE_ALREADY_AT_PROFILE || rt.urm.rec.result == RE_APPLIED_VERIFIED || (f.profile_class == PC_VALID && f.profile_live_match)))
+  // FW4-01 (round 4, review VA-spec F1 / VA-break F1): the verdict of the record (APPLIED_VERIFIED, ALREADY_AT_PROFILE) is not enough on its own: a later F4 in HOLD (a reboot, a breach caught by the post-raise watch, a second
+  // owner stop) can have cleared the Grid ticks a verified restore put back. Re-activation needs the live registers to MATCH the saved profile (the poll cache, fresh), and after such an F4 the match is believed only from
+  // the second poll that completed after it (a poll in flight when F4 wrote may still carry the old words).
+  const bool live_matches = f.profile_class == PC_VALID && f.profile_live_match && !(rt.match_wait && f.poll_seq < rt.match_wait_seq);
+  if (!live_matches)
     fail("RESULT_NOT_VERIFIED");
   if (r1_obligation_for_urm(rt, f)) fail("OBLIGATION_OPEN");
   if (rt.urm.rec.unexplained_changes != rt.unexplained_at_episode) fail("UNEXPLAINED_CHANGE");
@@ -1410,8 +1603,15 @@ inline void r1_tick(R1Runtime &rt, const R1Facts &f) {
   // ---- the in-flight guard: a result that never arrives is a failed operation (the glue reports through r1_io_result; this is the safety net)
   // (handled in r1_next_io, which has the facts it needs)
 
+  rt.poll_seq_seen = f.poll_seq;  // FW4-10: the poll counter of this tick; two polls after an ECCO write the cache is believed again
+  if (rt.cache_dirty && f.poll_seq >= rt.dirty_poll_seq + 2u) rt.cache_dirty = false;
+
   // ---- protection-data trust (SC-1): acts at once, independent of the 300 s supervision timer
-  const bool charge_open = r1_obligation_for_urm(rt, f);
+  // FW4-06 (round 4, review VB-break-05 / VB-spec-03 / VA-break F6): an ACTIVE post-raise watch is a charge that may be running (an editor raise, a restore and a baseline re-tick start it with no lease open): for the CT
+  // rules (FROZEN) and for the protection response (FW-074: untrusted data stops the charge after the grace) it counts like an obligation. A watch whose data went untrusted stays open until the data is back (watch_blind).
+  const bool obligation_now = r1_obligation_for_urm(rt, f);
+  const bool watch_open = rt.watch.active && (watch_active(rt.watch, now) || rt.watch_blind);
+  const bool charge_open = obligation_now || watch_open;
   rt.ct_state = ct_classify(rt.ct, now, charge_open);
   rt.ct_fresh = ct_fresh_for_raise(rt.ct, now, charge_open);
   rt.import_trusted = import_data_trusted(rt.ct_state, f.telemetry_online, f.grid_known);
@@ -1477,6 +1677,13 @@ inline void r1_tick(R1Runtime &rt, const R1Facts &f) {
   } else {
     rt.breach_on = false;
   }
+  // FW4-06: the data went untrusted while a watch was open (or ran out unseen): the watch is HELD open (the protection response above then stops the charge when the data does not come back), and when the data is trusted
+  // again it watches a full 10 minutes from that moment.
+  if (rt.watch.active && !rt.import_trusted) rt.watch_blind = true;
+  if (rt.import_trusted && rt.watch_blind) {
+    rt.watch_blind = false;
+    if (rt.watch.active) watch_on_raise(rt.watch, now);
+  }
   if (rt.import_trusted && watch_active(rt.watch, now)) {
     const uint32_t breach_s = rt.breach_on ? elapsed_ms(now, rt.breach_since_ms) / 1000u : 0u;
     const bool lease_governs = f.gentle_active && !f.gentle_locked && !latched_now;
@@ -1489,7 +1696,7 @@ inline void r1_tick(R1Runtime &rt, const R1Facts &f) {
     } else if (wa == WA_F4) {
       r1_trigger(rt, f, F4R_BREACH_AT_FLOOR, RR_BREACH_AT_FLOOR);
     }
-  } else {
+  } else if (!rt.watch_blind) {
     watch_expire(rt.watch, now);
   }
   // WS-03: R1 lowered register 230 under a lease that owns it (the protection response) and the protection data came back before the grace ran out (without this the grace's own F4 would have ended the lease):
@@ -1530,6 +1737,20 @@ inline void r1_tick(R1Runtime &rt, const R1Facts &f) {
     r1_event(rt, now, "BASELINE", "CLEARED", "PROFILE_VERIFIED", "the verified restore paid the owed planned stop");
   }
 
+  // ---- FW4-01: an F4 run in a terminal HOLD cleared a Grid bit and sent the machine to ONE fresh classifying read: the poll cache is not believed to MATCH the profile until two polls completed after it
+  if (rt.urm.hold_reclass != rt.seen_reclass) {
+    rt.seen_reclass = rt.urm.hold_reclass;
+    rt.match_wait = true;
+    rt.match_wait_seq = f.poll_seq + 2u;
+  }
+  if (rt.match_wait && rt.urm.stage == UST_IDLE) rt.match_wait = false;
+  // ---- FW4-13: the protective step-down floored register 230 behind no lease; the flag ends when the poll cache (believed: no ECCO write since two polls) shows the register above the floor again (the owner's stop and
+  // RESTORE_PROFILE raise it through the gate), never before
+  if (rt.unowned_floor && f.slot_table_ok && r1_reg230_cache_ok(rt) && f.reg230 > f.protective_floor_a) {
+    rt.unowned_floor = false;
+    r1_event(rt, now, "WATCH", "FLOOR_RELEASED", "RESTORED", "register 230 is above the protective floor again: the profile Save is possible");
+  }
+
   // ---- re-activation readiness (computed before any owner action looks at it)
   {
     char rd[kTextCap];
@@ -1565,6 +1786,8 @@ inline R1Io r1_begin(R1Runtime &rt, const R1Facts &f, uint8_t purpose, uint8_t k
     rt.have_write = true;
     rt.last_write_ms = f.now_ms;
     rt.write_since_read = true;
+    rt.cache_dirty = true;  // FW4-10
+    rt.dirty_poll_seq = rt.poll_seq_seen;
   }
   return r1_make_io(kind, purpose, reg, value, count);
 }
@@ -1598,6 +1821,137 @@ inline bool r1_arm_expired(ArmWatch &w, bool state, uint32_t now_ms) {
 // N8: the manual Sync Inverter Clock button changes the inverter's clock, which moves every TOU slot window: refused during any lease, any open obligation (also an owed planned stop or a
 // recovery record) and while the recovery latch is set (reason R_SYNC_REFUSED_LEASE). The legacy button text carries the owner-facing sentence.
 inline bool r1_sync_blocked(const R1Runtime &rt, const R1Facts &f) { return r1_obligation_any(rt, f) || urm_latch(rt.urm); }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Round 3 (FW3, coordinator decision D4 of 15 Dec 2026, owner direction 6): the MANUAL Sync Inverter Clock is NOT an unguarded route to grid charging
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// The sync writes the NTP time into the inverter's clock (registers 22..24). The inverter decides which TOU slot runs from ITS clock, so a sync can make a Grid charge slot run that was not running (a clock that
+// was behind or ahead by hours; the RTC stalls are a known inverter characteristic) with none of the tests of a guarded start (import headroom on trusted data, the 10 minute watch). Round 2 (FW2) found it and
+// recorded it as a residual path; the owner's direction 6 and decision D4 close it for the MANUAL route. The AUTOMATIC corrector is NOT changed: it corrects towards true time, the same class as the inverter's
+// own schedule, and is recorded as a residual path.
+//
+// The rule (one shared model with the TOU editor guard: the slot model of r1_live_slot_mask, the 300 s start margin kSlotDueSoonS, the Grid bit 0 of the source word, register 232 bit 0): with the time of day
+// the clock will have AFTER the sync (the NTP time) and the time of day it has NOW (the NTP time plus the offset of the last read of the inverter clock), a sync is REFUSED when a Grid charge slot is live
+// (runs, or starts within 300 s) after it and was not live before it. A sync that changes no Grid slot state, or that only stops a running Grid slot, stays allowed. FAIL CLOSED: an untrusted slot table (a
+// stale poll cache, no trusted clock, a time that is not an HHMM) refuses; when a Grid slot would be live after the sync and the inverter clock was not read within kReadingFreshMs (or the offset is not
+// plausible) the sync is refused too (it cannot be shown to change nothing). When no Grid slot is live after the sync, or register 232 bit 0 is off, nothing can start and the sync is allowed whatever the
+// inverter clock reads. Nothing is gated on import headroom: the manual sync is REFUSED, not admitted (decision D4). The leases, an owed stop and the latch keep their own refusal (r1_sync_blocked, N8), asked first.
+constexpr int32_t kSyncDiffMaxS = 43200;  // the offset of the inverter clock is wrapped to +-12 hours by the glue (a larger one is not a clock reading)
+constexpr int32_t kSyncClockAheadMs = 5000;  // a reading taken after the last 1 s tick is not old (now_ms may trail it); one that claims to be further ahead than this is not a reading of now (an uptime that wrapped)
+
+// The glue reports every valid read of the inverter clock (diff_s = the inverter's time of day minus the NTP one, seconds) and every read that was not valid (an invalid register image, no NTP).
+inline void r1_note_inverter_clock(R1Runtime &rt, uint32_t now_ms, int32_t diff_s) {
+  rt.inv_clock_have = true;
+  rt.inv_clock_ms = now_ms;
+  rt.inv_clock_diff_s = diff_s;
+}
+inline void r1_note_inverter_clock_invalid(R1Runtime &rt) { rt.inv_clock_have = false; }
+
+// The last read is valid, plausible and at most kReadingFreshMs old (a read taken after the last 1 s tick is not old: now_ms may trail it by up to kSyncClockAheadMs; a reading so old that its signed age
+// wrapped negative, after more than 24 days without a read, is not fresh either).
+inline bool r1_inverter_clock_fresh(const R1Runtime &rt, uint32_t now_ms) {
+  if (!rt.inv_clock_have || rt.inv_clock_ms == 0u) return false;
+  if (rt.inv_clock_diff_s < -kSyncDiffMaxS || rt.inv_clock_diff_s > kSyncDiffMaxS) return false;
+  const int32_t age = (int32_t) (now_ms - rt.inv_clock_ms);
+  return age >= -kSyncClockAheadMs && age <= (int32_t) kReadingFreshMs;
+}
+
+// Bit i of the result: slot i has a Grid source (bit 0 of its source word) and is live (runs, or starts within kSlotDueSoonS) at the time of day sod (seconds, 0..86399). The times must be usable HHMM words.
+inline uint8_t r1_grid_live_mask_at(const R1Facts &f, int32_t sod) {
+  const uint8_t live = r1_live_slot_mask(true, (uint16_t) (sod / 60), (uint8_t) (sod % 60), f.slot_time);
+  uint8_t m = 0;
+  for (uint8_t i = 0; i < kSlotCount; i++) {
+    if ((live & (1u << i)) != 0 && (f.slot_source[i] & 1u) != 0) m = (uint8_t) (m | (1u << i));
+  }
+  return m;
+}
+
+struct SyncPlan {
+  uint8_t reason = SH_NONE;  // SH_NONE = the sync may go on
+  uint8_t slots = 0;         // the Grid slots (bit i = slot i + 1) that the new time would make live (SH_WOULD_RUN) or that are live after it (SH_CLOCK_UNKNOWN)
+};
+
+// The decision, pure: the facts of the 1 s tick (the live table of the poll cache and the NTP time of day), whether the last read of the inverter clock is usable and its offset.
+inline SyncPlan r1_sync_plan(const R1Facts &f, bool clock_ok, int32_t diff_s) {
+  SyncPlan p;
+  bool times_ok = true;
+  for (uint8_t i = 0; i < kSlotCount; i++) {
+    if (r1_slot_start_min(f.slot_time[i]) < 0) times_ok = false;
+  }
+  if (!f.slot_table_ok || !times_ok || f.minute_of_day >= 1440 || f.second_of_minute > 59) {
+    p.reason = SH_TABLE_UNKNOWN;
+    return p;
+  }
+  if ((f.reg232 & 1u) == 0) return p;  // the global grid charge enable is off: nothing can charge from the grid, before or after
+  const int32_t sod = (int32_t) f.minute_of_day * 60 + (int32_t) f.second_of_minute;
+  const uint8_t after = r1_grid_live_mask_at(f, sod);
+  if (after == 0) return p;  // no Grid slot is live at the corrected time: a sync can start nothing (it may stop one)
+  if (!clock_ok || diff_s < -kSyncDiffMaxS || diff_s > kSyncDiffMaxS) {
+    p.reason = SH_CLOCK_UNKNOWN;
+    p.slots = after;
+    return p;
+  }
+  const int32_t inv = (((sod + diff_s) % 86400) + 86400) % 86400;  // the time of day of the inverter now
+  const uint8_t before = r1_grid_live_mask_at(f, inv);
+  const uint8_t fresh = (uint8_t) (after & (uint8_t) ~before);
+  if (fresh != 0) {
+    p.reason = SH_WOULD_RUN;
+    p.slots = fresh;
+  }
+  return p;
+}
+
+// The guard: true = the sync is REFUSED (nothing may be written; rt.sync_held, rt.sync_reason and rt.sync_slots say why), false = it may go on. Asked by the button's admission, last of its conjunction,
+// once per press, and again by the 1 s tick before it dispatches a queued RETRY of a manual correction. Every refusal is one event line (kind SYNC, result REFUSED).
+inline bool r1_sync_hold(R1Runtime &rt, const R1Facts &f) {
+  rt.sync_held = false;
+  rt.sync_reason = SH_NONE;
+  rt.sync_slots = 0;
+  const SyncPlan p = r1_sync_plan(f, r1_inverter_clock_fresh(rt, f.now_ms), rt.inv_clock_diff_s);
+  if (p.reason == SH_NONE) return false;
+  rt.sync_held = true;
+  rt.sync_reason = p.reason;
+  rt.sync_slots = p.slots;
+  char d[120];
+  TextOut t(d, sizeof(d));
+  if (p.reason == SH_WOULD_RUN) {
+    char sl[24];
+    slots_text(p.slots, sl, sizeof(sl));
+    t.add("a manual clock sync that would make Grid slot ");
+    t.add(sl);
+    t.add(" run was refused (offset ");
+    r1_add_int(t, rt.inv_clock_diff_s);
+    t.add(" s); nothing written");
+  } else {
+    t.add("a manual clock sync was refused: the state of the Grid slots after it cannot be shown; nothing written");
+  }
+  r1_event(rt, f.now_ms, "SYNC", p.reason == SH_WOULD_RUN ? "GRID_SLOT_WOULD_RUN" : p.reason == SH_CLOCK_UNKNOWN ? "INVERTER_CLOCK_UNKNOWN" : "SLOT_TABLE_UNKNOWN", "REFUSED", d);
+  return true;
+}
+
+// The button's refusal branch: true once after the guard refused (and clears the mark), so the owner text is the guard's and not the legacy one.
+inline bool r1_sync_take_hold(R1Runtime &rt) {
+  const bool h = rt.sync_held;
+  rt.sync_held = false;
+  return h;
+}
+
+// The owner text of a refusal (plain ASCII, at most 200 characters): what was refused, why, that nothing was written, and the way on.
+inline void r1_sync_hold_text(uint8_t reason, uint8_t slots, char *buf, size_t cap) {
+  TextOut t(buf, cap > 200 ? 200 : cap);
+  t.add("Manual sync REFUSED - ");
+  if (reason == SH_WOULD_RUN) {
+    char sl[24];
+    slots_text(slots, sl, sizeof(sl));
+    t.add("the new time would make grid charge slot ");
+    t.add(sl);
+    t.add(" run that is not running now; nothing written. Let it start by its own time, or use the guarded Gentle or Free Power start");
+  } else if (reason == SH_CLOCK_UNKNOWN) {
+    t.add("the inverter clock was not read in the last 90 s, so ECCO cannot tell whether the new time would start grid charging; nothing written; try again in a minute");
+  } else {
+    t.add("the inverter's charge schedule was not read in the last 90 s, so ECCO cannot tell whether the new time would start grid charging; nothing written; try again in a minute");
+  }
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // D4k: the baseline re-tick of a PLANNED stop (OP-10, SC-4: the only automatic Grid re-enable besides the URM's FULL mode)
@@ -1901,6 +2255,10 @@ inline void r1_io_result(R1Runtime &rt, const R1Facts &f, bool ok, const uint16_
     case IP_SD_WRITE:
       rt.sd.tries = (uint8_t) (rt.sd.tries + 1);
       rt.sd.phase = ok ? (uint8_t) SD_VERIFY : (uint8_t) SD_READ;
+      if (ok && !r1_owns_230(f) && !rt.unowned_floor) {  // FW4-13: no Gentle or Free Power lease owns register 230 and nothing will put it back: the Save must not store ECCO's own floor as the normal current
+        rt.unowned_floor = true;
+        r1_event(rt, f.now_ms, "WATCH", "FLOOR_UNOWNED", "STEPPED_DOWN", "register 230 was lowered with no lease that owns it; the profile Save is refused until it is restored (Stop grid charging, then Restore the saved profile)");
+      }
       break;
     case IP_BT_READ_A:
     case IP_BT_READ_SRC:
@@ -1952,6 +2310,31 @@ inline bool r1_reboot_due(R1Runtime &rt, const R1Facts &f, bool comms_ok, bool c
     return false;
   }
   return elapsed_ms(f.now_ms, s.pending_ms) >= kRebootRecheckMs;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// FW4-07 (round 4, review VA-spec F3 / VA-break F3): the R1 terms of the SAFETY CENSUS behind Safe To Flash and the gated Restart
+// ---------------------------------------------------------------------------------------------------------------------
+// The census of the firmware (ecco_safety_census) knew only the legacy leases and flags. A restart or a flash with the recovery latch set, a planned stop owed, a recovery record open, an F4 run pending, a record
+// commit owed or an R1 bus operation in flight LOSES state: an owed planned stop would be reopened as a latched emergency at the boot, a held episode would settle again (and could undo a verified restore), an
+// episode whose record commit is still owed would not exist. These two give the plain text of the first R1 term that applies ("" = none): BUSY terms are never overridable (a bus operation or an F4 run is writing now),
+// OWED terms can be overridden by the owner's armed Restart (the boot path re-opens them from the durable markers) but keep Safe To Flash OFF.
+inline bool r1_census_is_busy(const R1Runtime &rt) { return f4_pending(rt.urm.f4) || rt.inflight != IP_NONE; }
+inline const char *r1_census_busy(const R1Runtime &rt) {
+  if (f4_pending(rt.urm.f4)) return "an F4 stop of grid charging is in progress";
+  if (rt.inflight != IP_NONE) return "an R1 inverter or storage operation is in progress";
+  return "";
+}
+inline bool r1_census_is_owed(const R1Runtime &rt) {
+  return urm_latch(rt.urm) || r1_record_open(rt) || r1_planned_owed(rt) || rt.urm.commit_owed || rt.planned_commit_owed || rt.inhibit_commit_owed || rt.settings_commit_owed || rt.ring_commit_owed ||
+         rt.end_keep_pending;
+}
+inline const char *r1_census_owed(const R1Runtime &rt) {
+  if (urm_latch(rt.urm) || r1_record_open(rt)) return "a recovery episode is open (the recovery latch is set)";
+  if (r1_planned_owed(rt)) return "a planned stop still owes its baseline re-tick";
+  if (rt.urm.commit_owed || rt.planned_commit_owed || rt.inhibit_commit_owed || rt.settings_commit_owed || rt.ring_commit_owed) return "an R1 record is not stored yet";
+  if (rt.end_keep_pending) return "an END AND KEEP GRID STOPPED request is waiting for its F4 run";
+  return "";
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
