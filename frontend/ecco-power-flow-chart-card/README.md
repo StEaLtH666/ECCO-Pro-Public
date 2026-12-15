@@ -11,8 +11,10 @@ own SVG drawing: no third-party chart library, no build step. Status: source and
 | This week (Mon to Sun), This month, This year, Last year | Energy per day (week, month) or per month (year): Solar, House, Battery net, Grid net, SOC mean, with totals and "Self-powered" beneath | `recorder/statistics_during_period`, statistic `change` of the energy counters (state_class total_increasing) |
 
 Previous and next page any period; next stops at the present. Tapping a legend chip hides a series (view state only; nothing is stored).
-Hover or touch shows a tooltip kept inside the card. Gaps stay gaps: a break of more than 20 minutes, or an unavailable reading, is never
-interpolated. **Sign convention, the same in EVERY period:** above zero means the battery is charging and the grid is importing. The long
+Hover or touch shows a tooltip kept inside the card. Gaps stay gaps: an unavailable or unknown reading is never
+interpolated. A silence of the recorder is NOT a gap: Home Assistant stores a state only when it CHANGES, so a reading that holds for hours (the battery at exactly
+3 kW through a whole charge, a solar sensor at 0 W all night) has one row; the card holds that last VALUE across the silence, as Home Assistant's own history graph does, and
+never invents a value (UIFIX, isolated Home Assistant finding D2-10). **Sign convention, the same in EVERY period:** above zero means the battery is charging and the grid is importing. The long
 periods are charge minus discharge and import minus export; the day views draw the power sensor as it is unless `battery_charge_positive: false`
 or `grid_import_positive: false` flips a sensor that reports the other way. The dongle's battery sensor and its alias `sensor.ecco_battery_power`
 report DISCHARGE as positive, so the Production dashboard sets `battery_charge_positive: false` (the grid sensor already reports import as

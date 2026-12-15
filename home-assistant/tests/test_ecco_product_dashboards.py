@@ -25,6 +25,10 @@ cards by home-assistant/dashboards/build_product_dashboards.py. This suite prove
   8. READ-ONLY INSTRUMENTS AND RAW CONTROLS (release-candidate review UI-04 and the dashboard half of WS-08): every helper that can be edited sits as a
      simple-entity row (not editable) inside the Geek panels that are called read-only, except the three owner switches of the readiness panel; and the raw
      dongle buttons each dashboard presses are an explicit list, so a new one needs a deliberate edit here.
+ 10. THE FOLDS (UI4, phone page height): only READ-ONLY legacy display tiles are folded, two groups in Production (the Intelligence tariff tiles; the System Health
+     electrical detail and daily totals), none in Geek; each folded tile is semantically identical to its legacy card; no tile that carries a control, a health
+     state or an alert is folded; the Fold card's own guard (run here under node) accepts every folded tile and refuses a control; the two Coming up variants are
+     complementary at every width; the Fold card is registered in the manifest.
 """
 from __future__ import annotations
 
@@ -92,7 +96,7 @@ src = B.Legacy()
 all_new = prod_text + "\n" + geek_text
 def norm(lines):
     return [ln for ln in lines if ln.strip() and not ln.strip().startswith("#") and not re.match(r"^\s*columns: (\d+|full)$", ln)]
-kept, dropped, replaced, renamed, retired, edited = [], [], [], [], [], []
+kept, dropped, replaced, renamed, retired, edited, folded = [], [], [], [], [], [], []
 missing = []
 for vi in range(len(src.views)):
     for si in range(len(src.sections(vi))):
@@ -109,6 +113,11 @@ for vi in range(len(src.views)):
                 edited.append(key)           # reused with exactly the declared edits (the edit table is applied to the legacy text here too)
                 if "\n".join(B.edited(src, vi, si, ci)) not in all_new:
                     missing.append(key)
+            elif key in B.FOLDED:
+                # UI4: a read-only display tile folded behind the Fold card: the legacy text reused byte for byte, B.FOLD_SHIFT spaces deeper (it sits inside the fold's `cards:` list)
+                folded.append(key)
+                if "\n".join(B.shifted(src.card(*key))) not in all_new:
+                    missing.append(key)
             elif blk in all_new:
                 kept.append(key)
             elif key in B.RETIRED:
@@ -117,18 +126,18 @@ for vi in range(len(src.views)):
                 dropped.append(key)
             else:
                 missing.append(key)
-total = len(kept) + len(dropped) + len(replaced) + len(renamed) + len(retired) + len(edited)
+total = len(kept) + len(dropped) + len(replaced) + len(renamed) + len(retired) + len(edited) + len(folded)
 legacy_total = sum(len(src.cards(vi, si)) for vi in range(len(src.views)) for si in range(len(src.sections(vi))))
-check("every legacy card is reused byte for byte, reused with its declared text edits, renamed by one edit, replaced by the chart, RETIRED with a reason, or on the DROPPED list", not missing, str(missing))
+check("every legacy card is reused byte for byte (or folded, four spaces deeper), reused with its declared text edits, renamed by one edit, replaced by the chart, RETIRED with a reason, or on the DROPPED list", not missing, str(missing))
 check("the counts add up to every legacy card", total == legacy_total, f"{total} vs {legacy_total}")
 check("exactly the three ApexCharts Power Flow copies are replaced", sorted(replaced) == sorted(B.REPLACED_BY_CHART) and len(replaced) == 3)
 bad = []
 for key, (kept_at, reason) in B.DROPPED.items():
     twin = norm(src.card(*key))
-    ok = any(norm(src.card(vi, si, ci)) == twin for (vi, si, ci) in kept if (vi, si, ci) != key and norm(src.card(vi, si, ci)))
+    ok = any(norm(src.card(vi, si, ci)) == twin for (vi, si, ci) in kept + folded if (vi, si, ci) != key and norm(src.card(vi, si, ci)))   # UI4: a twin that is folded is still present
     if not ok and key not in B.REPLACED_BY_CHART:
         bad.append((key, kept_at))
-check("every dropped card has an identical twin (apart from comments, blank lines and the grid column width) that IS kept", not bad, str(bad))
+check("every dropped card has an identical twin (apart from comments, blank lines and the grid column width) that IS kept (or folded: present all the same)", not bad, str(bad))
 check("every dropped card has a stated reason of at least 10 characters", all(len(r[1]) >= 10 for r in B.DROPPED.values()))
 check("the only renamed headings are the two named ones, each by one text edit", sorted(renamed) == sorted(B.RENAMED_HEADINGS) and len(renamed) == 2)
 # UI3: the retired cards. Each has a reason and a marker that must appear in a generated file, so the replacement is proven to exist.
@@ -318,7 +327,14 @@ check("CCR-3: the profile arm switch is named in the Geek dashboard exactly as o
       geek_text.count(ARM) == legacy_text.count(ARM) == 3 and prod_text.count(ARM) == 0, f"{geek_text.count(ARM)} {legacy_text.count(ARM)} {prod_text.count(ARM)}")
 
 print("[7] fit for a site")
-new_lines = lambda t, ref: [ln for ln in t.split("\n") if ln not in set(ref.split("\n"))]
+# UI4: the folded legacy tiles are the legacy text B.FOLD_SHIFT spaces deeper: they are reused text, not new text (exactly those blocks, nothing else is excused)
+FOLD_LEGACY = {ln for key in B.FOLDED for ln in B.shifted(src.card(*key))}
+_ref_sets = {}
+def new_lines(t, ref):
+    if id(ref) not in _ref_sets:
+        _ref_sets[id(ref)] = set(ref.split("\n")) | FOLD_LEGACY
+    known = _ref_sets[id(ref)]
+    return [ln for ln in t.split("\n") if ln not in known]
 for nm, t in (("production", prod_text), ("geek", geek_text)):
     nl = "\n".join(new_lines(t, legacy_text))
     check(f"{nm}: no IP address, URL or token in the new text", not re.search(r"(?<![0-9.])(?:\d{1,3}\.){3}\d{1,3}(?![0-9.])|[A-Za-z][A-Za-z0-9+.-]*://|\bghp_|eyJ[A-Za-z0-9_-]{8,}\.", nl))
@@ -327,7 +343,7 @@ for nm, t in (("production", prod_text), ("geek", geek_text)):
 KNOWN = {"custom:button-card", "custom:apexcharts-card", "custom:sunsynk-power-flow-card", "custom:flex-horseshoe-card", "custom:ecco-weather-solar-card", "custom:ecco-flow-3d-card",
          "custom:ecco-energy-actions-card", "custom:ecco-tou-settings-card", "custom:ecco-advanced-config-card", "custom:ecco-fallback-recovery-card", "custom:ecco-energy-flow-card",
          "custom:ecco-status-strip-card", "custom:ecco-power-flow-chart-card", "custom:ecco-recovery-panel-card",
-         "custom:ecco-scene-shell", "custom:ecco-charging-card", "custom:ecco-exporting-card", "custom:ecco-controls-card", "custom:ecco-strategy-card"}
+         "custom:ecco-scene-shell", "custom:ecco-charging-card", "custom:ecco-exporting-card", "custom:ecco-controls-card", "custom:ecco-strategy-card", "custom:ecco-fold-card"}
 used = set()
 for d in (prod, geek):
     walk(d["views"], lambda m: used.add(m["type"]) if isinstance(m.get("type"), str) and m["type"].startswith("custom:") else None)
@@ -442,6 +458,112 @@ FORBIDDEN_WORDS = re.compile(r"\b(?:known-good|fallback|failback|SHADOW|V1|regis
 legacy_lines = set(legacy_text.split("\n"))
 new_prose = [ln for ln in prod_text.split("\n") if ln not in legacy_lines and re.match(r"\s*(?:- )?(?:title|heading|name|content):", ln) or (ln not in legacy_lines and ln.startswith("# ") is False and re.match(r"^\s{14,}[A-Z][a-z]+ .*[a-z]\.$", ln))]
 check("the text the builder writes into Production carries none of the words Production forbids", not [ln for ln in new_prose if FORBIDDEN_WORDS.search(ln)], str([ln for ln in new_prose if FORBIDDEN_WORDS.search(ln)][:3]))
+
+# ------------------------------------------------------------------------------------------------------------------------------
+print("[10] the folds (UI4): only read-only legacy display tiles, one group per page, and the Fold card's own guard agrees")
+import shutil
+import subprocess
+folds = []
+walk(prod["views"], lambda m: folds.append(m) if m.get("type") == "custom:ecco-fold-card" else None)
+in_view = {v["path"]: [c for sec in v["sections"] for c in sec["cards"] if c.get("type") == "custom:ecco-fold-card"] for v in prod["views"]}
+check("Production has exactly two folds, one in Intelligence and one in System Health; no other Production view and no Geek view has one",
+      len(folds) == 2 and [len(in_view[p]) for p in ("ecco-intelligence", "ecco-system-health")] == [1, 1] and sum(len(x) for x in in_view.values()) == 2 and "custom:ecco-fold-card" not in geek_text,
+      str({k: len(v) for k, v in in_view.items()}))
+check("each fold names only options the card knows, is full width, and carries a plain ASCII title (at most 80 characters) and a contents line (at most 200)",
+      all(set(f) <= {"type", "title", "contents", "grid_options", "cards"} and f["grid_options"] == {"columns": "full", "rows": "auto"} and f["title"].isascii() and 0 < len(f["title"]) <= 80
+          and f["contents"].isascii() and 0 < len(f["contents"]) <= 200 and len(f["cards"]) >= 1 for f in folds))
+legacy_card = lambda vi, si, ci: legacy["views"][vi]["sections"][si]["cards"][ci]
+for fid, (ftitle, fcontents, fkeys) in B.FOLDS.items():
+    got = [f for f in folds if f["title"] == ftitle]
+    check(f"fold '{fid}': its cards are, in order, semantically identical to the legacy cards {fkeys} (not re-typed)", len(got) == 1 and got[0]["cards"] == [legacy_card(*k) for k in fkeys] and got[0]["contents"] == fcontents,
+          str(len(got)))
+check("the builder's FOLDED table is exactly the cards inside the two folds (nothing else is folded, no legacy card is in two places)",
+      sorted(B.FOLDED) == sorted(k for _t, _c, keys in B.FOLDS.values() for k in keys) and len(B.FOLDED) == sum(len(keys) for _t, _c, keys in B.FOLDS.values()) == sum(len(f["cards"]) for f in folds))
+# what stays OUT of the folds: the legacy tiles that carry a health state, an alert or a data-honesty statement stay top-level, exactly as before
+def top_level_cards(view_path):
+    v = next(x for x in prod["views"] if x["path"] == view_path)
+    return [c for sec in v["sections"] for c in sec["cards"]]
+sh_top = top_level_cards("ecco-system-health")
+check("System Health: the heading with its three health badges and the System Health tile (the red and green rows ARE the page) stay open, before the fold, exactly as before",
+      [c.get("type") for c in sh_top] == ["custom:ecco-status-strip-card", "heading", "custom:button-card", "custom:ecco-fold-card"] and len(sh_top[1].get("badges") or []) == 3
+      and sh_top[2].get("name") == "System Health" and sh_top[2] == legacy_card(B.V_SYSTEM, 0, 4))
+in_top = top_level_cards("ecco-intelligence")
+check("Intelligence: the Tariffs heading stays open and directly above the fold; the strategy docks, the weather card and the dampening card are not folded",
+      [c.get("type") for c in in_top] == ["custom:ecco-status-strip-card", "custom:ecco-scene-shell", "custom:ecco-weather-solar-card", "entities", "heading", "custom:ecco-fold-card"])
+pf_top = top_level_cards("ecco-power-flow")
+check("Power flow: the chart's data-status line (a data-honesty statement) stays open, exactly as before",
+      [c.get("type") for c in pf_top] == ["custom:ecco-status-strip-card", "custom:ecco-scene-shell", "custom:button-card"] and pf_top[2] == legacy_card(B.V_OVERVIEW, 6, 0))
+never_folded = ("custom:ecco-status-strip-card", "custom:ecco-scene-shell", "custom:ecco-charging-card", "custom:ecco-exporting-card", "custom:ecco-controls-card", "custom:ecco-strategy-card",
+                "custom:ecco-tou-settings-card", "custom:ecco-recovery-panel-card", "custom:ecco-fallback-recovery-card", "custom:ecco-power-flow-chart-card", "custom:ecco-weather-solar-card")
+inner = [c for f in folds for c in f["cards"]]
+check("no ECCO card of any kind (STOP GRID CHARGING, the guarded TOU editor, the Exporting start panel, the Gentle WHY panel, the recovery panel) is inside a fold",
+      not [c["type"] for c in inner if c["type"] in never_folded or c["type"].startswith("custom:ecco-")], str([c["type"] for c in inner]))
+# an independent, Python-side proof that every folded tile is a plain display: type, explicit none or more-info actions everywhere, no template, no service key, no screen-less visibility kind, no script that acts
+ACT_OK = {"none", "more-info"}
+def py_blockers(c):
+    why = []
+    if c.get("type") not in ("heading", "markdown", "custom:apexcharts-card", "custom:button-card"):
+        why.append("type")
+    if c.get("type") == "custom:button-card" and (c.get("tap_action") or {}).get("action") not in ACT_OK:
+        why.append("tap_action")
+    def w(o, path=""):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if k in ("perform_action", "service", "service_data", "call-service", "navigation_path", "url_path", "confirmation", "template"):
+                    why.append(path + k)
+                if k == "action" and v not in ACT_OK:
+                    why.append(path + k)
+                if k.endswith("_action") and not isinstance(v, dict):
+                    why.append(path + k)
+                w(v, path + k + ".")
+        elif isinstance(o, list):
+            for i, v in enumerate(o):
+                w(v, path)
+        elif isinstance(o, str) and re.search(r"callService|call-service|perform-action|perform_action|hass\s*\.\s*call|callApi|fetch\s*\(|XMLHttpRequest|navigate\s*\(|window\s*\.\s*open|location\s*\.|localStorage|sessionStorage|toggle", o, re.I):
+            why.append(path + "script")
+    w(c)
+    for cond in c.get("visibility") or []:
+        if not (isinstance(cond, dict) and cond.get("condition") == "screen"):
+            why.append("visibility kind")
+    return why
+check("every folded tile passes the independent Python check: a display type, tap and hold actions only none or more-info, no template, no service, navigation or confirmation key, no script that acts, only screen visibility",
+      not [(c.get("name") or c["type"], py_blockers(c)) for c in inner if py_blockers(c)], str([(c.get("name") or c["type"], py_blockers(c)) for c in inner if py_blockers(c)][:3]))
+check("the check can fail: a copy of a folded tile that toggles, calls a service or names a template is found by it",
+      all(py_blockers(m) for m in ({**inner[1], "tap_action": {"action": "toggle"}}, {**inner[1], "tap_action": {"action": "call-service", "service": "button.press"}}, {**inner[1], "template": "ecco_stat"},
+                                   {k: v for k, v in inner[1].items() if k != "tap_action"}, {"type": "custom:ecco-controls-card"})))
+# the Fold card's own guard, run under node over the very same cards (the card refuses by itself what it must not fold)
+NODE = shutil.which("node")
+check("node is available (required, never skipped)", NODE is not None, "install Node 20 or newer")
+if NODE:
+    FOLD_JS = (REPO / "frontend" / "ecco-fold-card" / "ecco-fold-card.js").as_uri()
+    RUNNER = "const {partition, validateConfig} = await import(process.argv[1]); let s=''; for await (const c of process.stdin) s+=c; const j=JSON.parse(s); " \
+             "console.log(JSON.stringify({parts: j.folds.map(f=>{const p=partition(f.cards); return {folded:p.folded.length, kept:p.kept.map(k=>k.reasons)}}), valid: j.folds.map(f=>validateConfig(f).ok), " \
+             "neg: j.neg.map(c=>partition([c]).kept.length)}))"
+    neg = [{**inner[1], "tap_action": {"action": "toggle"}}, {**inner[1], "tap_action": {"action": "call-service", "service": "button.press"}}, {"type": "custom:ecco-controls-card"},
+           {k: v for k, v in inner[1].items() if k != "tap_action"}, {"type": "entities", "entities": ["switch.example"]}]
+    p = subprocess.run([NODE, "--input-type=module", "-e", RUNNER, FOLD_JS], input=json.dumps({"folds": folds, "neg": neg}).encode("utf-8"), capture_output=True, timeout=60)
+    check("the Fold card's guard runs under node over the generated folds without an error", p.returncode == 0, p.stderr.decode("utf-8", "replace")[:300])
+    r = json.loads(p.stdout.decode("utf-8")) if p.returncode == 0 else {"parts": [], "valid": [], "neg": []}
+    check("the Fold card's own guard folds EVERY tile of both generated folds and keeps none open (its validator accepts both configurations)",
+          [x["folded"] for x in r["parts"]] == [len(f["cards"]) for f in folds] and all(x["kept"] == [] for x in r["parts"]) and r["valid"] == [True, True], str(r))
+    check("the guard is not vacuous: a toggle, a service call, an ECCO card, a button-card with no tap_action and an entities card are all kept open (refused for folding)", r["neg"] == [1, 1, 1, 1, 1], str(r["neg"]))
+# the two Coming up variants: Home Assistant's wrapper does not apply a hosted tile's visibility, so the Fold card does; exactly one variant must be visible at every width
+def mq(q, w):
+    m = re.fullmatch(r"\((min|max)-width:\s*(\d+)px\)", q.strip())
+    return w >= int(m.group(2)) if m.group(1) == "min" else w <= int(m.group(2))
+variants = [c for c in inner if c.get("visibility")]
+check("exactly two tiles carry a visibility rule (the two Coming up variants) and for every width from 320 to 2560 px exactly one of them is visible",
+      len(variants) == 2 and all(v["visibility"] and v["visibility"][0]["condition"] == "screen" for v in variants)
+      and all(sum(all(mq(c["media_query"], w) for c in v["visibility"]) for v in variants) == 1 for w in (320, 390, 768, 1280, 1599, 1600, 1695, 1696, 1920, 2560)))
+for fid, f in zip(("intelligence", "system health"), folds):
+    n_phone = sum(1 for c in f["cards"] if all(mq(x["media_query"], 390) for x in (c.get("visibility") or [])))
+    check(f"the {fid} fold has {len(f['cards'])} cards, of which {n_phone} are visible on a phone (the count the heading shows)", n_phone == (4 if fid == "intelligence" else 2), str(n_phone))
+man = yaml.safe_load((REPO / "deployment" / "ha-manifest.yaml").read_text(encoding="utf-8"))
+asset = [a for a in man["frontend_assets"] if a["source"] == "frontend/ecco-fold-card/ecco-fold-card.js"]
+check("the Fold card is registered in the deployment manifest (without its resource the folded tiles would not be drawn) and its file exists",
+      len(asset) == 1 and asset[0]["resource_url"] == "/local/ecco/ecco-fold-card.js" and asset[0]["destination"] == "/config/www/ecco/ecco-fold-card.js" and asset[0]["resource_registration"] == "manual"
+      and (REPO / asset[0]["source"]).is_file())
+check("the fold's header comment is in the Production dashboard and names the card", "custom:ecco-fold-card (UI4)" in prod_text.split("button_card_templates:")[0])
 
 print("")
 if FAILURES:

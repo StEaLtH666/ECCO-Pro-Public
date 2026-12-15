@@ -86,6 +86,10 @@ export function resolveDensity(wall: unknown, widthPx: number | null | undefined
 
 /** data-ecco-density="wall" or no attribute. Returns the resolved density. */
 export function applyDensity(host: AttrHost, wall: unknown, widthPx: number | null | undefined): "wall" | "normal" {
+  // A DOCK is owned by the scene shell: the shell sets (and removes) data-ecco-density on it from the SHELL's width. A dock is only about 520 px wide on a wall screen, so deciding from its
+  // own width would clear the attribute the shell just set on every update (measured in the isolated Home Assistant, lane D2: at 1920 px the Tonight, Strategy, Exporting and Controls
+  // docks all lost the wall density after their first update). An explicit `wall: true|false` in the dock's own config still wins.
+  if (wall !== true && wall !== false && host.getAttribute("data-surface") === "dock") return host.getAttribute("data-ecco-density") === "wall" ? "wall" : "normal";
   const d = resolveDensity(wall, widthPx);
   setAttr(host, "data-ecco-density", d === "wall" ? "wall" : null);
   return d;

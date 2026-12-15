@@ -5,7 +5,8 @@
 # Charging (Gentle and Free Power), Exporting (Dump to Grid), Controls, Strategy and the Power Flow chart. Legacy cards that are kept are copied byte for byte (or with the declared text
 # edits); the ones that are not placed are listed with their replacement in the builder's RETIRED table and proven by a test. ecco_pro.yaml itself is untouched; the Real House 3D card,
 # its private bundle and its plates stay on that installed Overview (the generator flag include_real_house_view adds the unchanged 3D card as an eighth view here).
-# The dashboard URL path at registration must be ecco-production (two cards link to other views by full path). Display and guarded helper controls only; no firmware, package or
+# Two groups of read-only legacy display tiles (the Intelligence tariff tiles; the System Health electrical detail and daily totals) are folded behind one heading each by custom:ecco-fold-card (UI4),
+# a card resource like the others; a tile with any control is never folded. The dashboard URL path at registration must be ecco-production (two cards link to other views by full path). Display and guarded helper controls only; no firmware, package or
 # automation change. The site's preservation policy for this file is made at install (tools/ecco_dashboard_guard.py make-policy).
 button_card_templates:
   ecco_stat:
@@ -461,7 +462,7 @@ views:
               - type: simple-entity
                 entity: sensor.ecco_intent_dump_window
                 name: "Intent dump window"
-      # ================= TARIFFS: the legacy tariff cards, kept as they are (Coming up twice: the wide-screen and the narrow-screen variant of one card) =================
+      # ================= TARIFFS: the legacy tariff cards, kept as they are and FOLDED behind one heading (UI4; Coming up twice: the wide-screen and the narrow-screen variant of one card) =================
       - type: grid
         column_span: 4
         cards:
@@ -472,618 +473,625 @@ views:
             grid_options:
               columns: 48
               rows: auto
-          - type: custom:apexcharts-card
-            section_mode: true
+          - type: custom:ecco-fold-card
+            title: "Tariff details"
+            contents: "Rates, tariff intelligence, tariff now, coming up"
             grid_options:
-              columns: 48
-              rows: 6
-            header:
-              show: true
-              title: Octopus Rates Today
-              show_states: false
-            graph_span: 24h
-            span:
-              start: day
-            yaxis:
-              - decimals: 1
-                min: 0
+              columns: full
+              rows: auto
+            cards:
+              - type: custom:apexcharts-card
+                section_mode: true
+                grid_options:
+                  columns: 48
+                  rows: 6
+                header:
+                  show: true
+                  title: Octopus Rates Today
+                  show_states: false
+                graph_span: 24h
+                span:
+                  start: day
+                yaxis:
+                  - decimals: 1
+                    min: 0
+                    apex_config:
+                      title:
+                        text: p/kWh
+                series:
+                  - entity: sensor.ecco_clock_dongle_ecco_battery_soc
+                    name: Import
+                    unit: p/kWh
+                    float_precision: 2
+                    type: line
+                    color: '#7ab8ff'
+                    stroke_width: 3
+                    show:
+                      in_header: false
+                    data_generator: |
+                      const friendly=(s)=>String(s?.attributes?.friendly_name??s?.entity_id??'').toLowerCase();
+                      const ev=Object.values(hass.states).filter(s=>s.entity_id.startsWith('event.') &&
+                        s.entity_id.includes('octopus_energy_electricity') &&
+                        s.entity_id.includes('current_day_rates') &&
+                        !(s.entity_id.includes('export')||friendly(s).includes('export')))[0];
+                      let rates=Array.isArray(ev?.attributes?.rates)?ev.attributes.rates:[];
+                      let out=rates.map(r=>[new Date(r.start).getTime(),Number(r.value_inc_vat)*100])
+                        .filter(x=>Number.isFinite(x[1]));
+                      if(rates.length){
+                        const last=rates[rates.length-1];
+                        out.push([new Date(last.end).getTime(),Number(last.value_inc_vat)*100]);
+                      }
+                      return out;
+                  - entity: sensor.ecco_clock_dongle_ecco_battery_soc
+                    name: Export
+                    unit: p/kWh
+                    float_precision: 2
+                    type: line
+                    color: '#ffbd3d'
+                    stroke_width: 3
+                    show:
+                      in_header: false
+                    data_generator: |
+                      const friendly=(s)=>String(s?.attributes?.friendly_name??s?.entity_id??'').toLowerCase();
+                      const events=Object.values(hass.states).filter(s=>s.entity_id.startsWith('event.') &&
+                        s.entity_id.includes('octopus_energy_electricity') &&
+                        s.entity_id.includes('current_day_rates') &&
+                        (s.entity_id.includes('export')||friendly(s).includes('export')));
+                      const ev=events[0];
+                      let rates=Array.isArray(ev?.attributes?.rates)?ev.attributes.rates:[];
+                      if(rates.length){
+                        let out=rates.map(r=>[new Date(r.start).getTime(),Number(r.value_inc_vat)*100])
+                          .filter(x=>Number.isFinite(x[1]));
+                        const last=rates[rates.length-1];
+                        out.push([new Date(last.end).getTime(),Number(last.value_inc_vat)*100]);
+                        return out;
+                      }
+                      const sensors=Object.values(hass.states).filter(s=>s.entity_id.startsWith('sensor.') &&
+                        s.entity_id.includes('octopus_energy_electricity') && s.entity_id.includes('current_rate') &&
+                        (s.entity_id.includes('export')||friendly(s).includes('export')));
+                      const v=Number(sensors[0]?.state)*100;
+                      if(!Number.isFinite(v)) return [];
+                      return [[start.getTime(),v],[end.getTime(),v]];
+                now:
+                  show: true
+                  color: '#6d7b91'
+                  label: Now
                 apex_config:
-                  title:
-                    text: p/kWh
-            series:
-              - entity: sensor.ecco_clock_dongle_ecco_battery_soc
-                name: Import
-                unit: p/kWh
-                float_precision: 2
-                type: line
-                color: '#7ab8ff'
-                stroke_width: 3
-                show:
-                  in_header: false
-                data_generator: |
-                  const friendly=(s)=>String(s?.attributes?.friendly_name??s?.entity_id??'').toLowerCase();
-                  const ev=Object.values(hass.states).filter(s=>s.entity_id.startsWith('event.') &&
-                    s.entity_id.includes('octopus_energy_electricity') &&
-                    s.entity_id.includes('current_day_rates') &&
-                    !(s.entity_id.includes('export')||friendly(s).includes('export')))[0];
-                  let rates=Array.isArray(ev?.attributes?.rates)?ev.attributes.rates:[];
-                  let out=rates.map(r=>[new Date(r.start).getTime(),Number(r.value_inc_vat)*100])
-                    .filter(x=>Number.isFinite(x[1]));
-                  if(rates.length){
-                    const last=rates[rates.length-1];
-                    out.push([new Date(last.end).getTime(),Number(last.value_inc_vat)*100]);
-                  }
-                  return out;
-              - entity: sensor.ecco_clock_dongle_ecco_battery_soc
-                name: Export
-                unit: p/kWh
-                float_precision: 2
-                type: line
-                color: '#ffbd3d'
-                stroke_width: 3
-                show:
-                  in_header: false
-                data_generator: |
-                  const friendly=(s)=>String(s?.attributes?.friendly_name??s?.entity_id??'').toLowerCase();
-                  const events=Object.values(hass.states).filter(s=>s.entity_id.startsWith('event.') &&
-                    s.entity_id.includes('octopus_energy_electricity') &&
-                    s.entity_id.includes('current_day_rates') &&
-                    (s.entity_id.includes('export')||friendly(s).includes('export')));
-                  const ev=events[0];
-                  let rates=Array.isArray(ev?.attributes?.rates)?ev.attributes.rates:[];
-                  if(rates.length){
-                    let out=rates.map(r=>[new Date(r.start).getTime(),Number(r.value_inc_vat)*100])
-                      .filter(x=>Number.isFinite(x[1]));
-                    const last=rates[rates.length-1];
-                    out.push([new Date(last.end).getTime(),Number(last.value_inc_vat)*100]);
-                    return out;
-                  }
-                  const sensors=Object.values(hass.states).filter(s=>s.entity_id.startsWith('sensor.') &&
-                    s.entity_id.includes('octopus_energy_electricity') && s.entity_id.includes('current_rate') &&
-                    (s.entity_id.includes('export')||friendly(s).includes('export')));
-                  const v=Number(sensors[0]?.state)*100;
-                  if(!Number.isFinite(v)) return [];
-                  return [[start.getTime(),v],[end.getTime(),v]];
-            now:
-              show: true
-              color: '#6d7b91'
-              label: Now
-            apex_config:
-              chart:
-                height: 245
-                toolbar:
-                  show: false
-              stroke:
-                curve: stepline
-              grid:
-                borderColor: rgba(255,255,255,0.08)
-              legend:
-                show: true
-                position: top
-                horizontalAlign: left
-              tooltip:
-                shared: true
-                intersect: false
-            card_mod:
-              style: |
-                :host {
-                  background: transparent !important;
-                  background-color: transparent !important;
-                }
-                ha-card {
-                  font-family: "Roboto", "Segoe UI", Arial, sans-serif !important;
-                  --ha-card-background: #0d1728 !important;
-                  --card-background-color: #0d1728 !important;
-                  border-radius: 18px;
-                  border: 1px solid rgba(255,255,255,0.08);
-                  background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98));
-                  box-shadow: 0 10px 30px rgba(0,0,0,0.22);
-                  overflow: hidden;
-                }
-                #header__title {
-                  color: rgba(255,255,255,0.92) !important;
-                  font-family: "Roboto", "Segoe UI", Arial, sans-serif !important;
-                  font-size: 20px !important;
-                  font-weight: 700 !important;
-                }
-
-          # ---- DEYE / SUNSYNK INVERTER-CENTRIC LIVE FLOW (v2.8 forced blue) ----
-          - type: custom:button-card
-            section_mode: true
-            name: Octopus Tariff Intelligence
-            icon: mdi:octopus
-            show_name: true
-            show_icon: true
-            show_state: false
-            tap_action:
-              action: none
-            custom_fields:
-              body: >
-                [[[
-                  const sensors=Object.values(states).filter(s=>s.entity_id.startsWith('sensor.'));
-                  const events=Object.values(states).filter(s=>s.entity_id.startsWith('event.'));
-                  const friendly=(s)=>String(s?.attributes?.friendly_name??s?.entity_id??'').toLowerCase();
-                  const num=(s)=>{const v=Number(s?.state);return Number.isFinite(v)?v:null;};
-                  const isExport=(s)=>s.entity_id.includes('export')||friendly(s).includes('export');
-                  const tf=(d)=>d?d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'--';
-                  const money=(p)=>p!==null&&Number.isFinite(p)?`${p.toFixed(2)}p`:'--';
-
-                  const rateSensors=sensors.filter(s=>
-                    s.entity_id.includes('octopus_energy_electricity') &&
-                    s.entity_id.includes('current_rate')
-                  );
-                  const imp=rateSensors.find(s=>!isExport(s));
-                  const exp=rateSensors.find(s=>isExport(s));
-                  const importP=num(imp)!==null?num(imp)*100:null;
-                  const exportP=num(exp)!==null?num(exp)*100:null;
-
-                  const parseEvent=(needle)=>{
-                    const ev=events.find(s=>
-                      s.entity_id.includes('octopus_energy_electricity') &&
-                      s.entity_id.includes(needle) &&
-                      !isExport(s)
-                    );
-                    const rs=Array.isArray(ev?.attributes?.rates)?ev.attributes.rates:[];
-                    return rs.map(r=>({
-                      start:new Date(r.start),
-                      end:new Date(r.end),
-                      p:Number(r.value_inc_vat)*100
-                    })).filter(r=>Number.isFinite(r.p)&&!isNaN(r.start)&&!isNaN(r.end))
-                      .sort((a,b)=>a.start-b.start);
-                  };
-
-                  const todayRates=parseEvent('current_day_rates');
-                  const nextRates=parseEvent('next_day_rates');
-                  const nextRateCoverageHours=nextRates.reduce((sum,r)=>sum+Math.max((r.end-r.start)/3600000,0),0);
-                  const nextRatesReady=nextRates.length>=6 && nextRateCoverageHours>=3;
-                  const todayMin=todayRates.length?Math.min(...todayRates.map(r=>r.p)):
-                    (imp?.attributes?.current_day_min_rate!=null?Number(imp.attributes.current_day_min_rate)*100:null);
-                  const todayMax=todayRates.length?Math.max(...todayRates.map(r=>r.p)):
-                    (imp?.attributes?.current_day_max_rate!=null?Number(imp.attributes.current_day_max_rate)*100:null);
-
-                  // Current band is classified against the FULL current tariff day.
-                  let band='Unknown',bandColour='#7ab8ff';
-                  const eps=.35;
-                  if(importP!==null&&todayMin!==null&&Math.abs(importP-todayMin)<=eps){
-                    band='Cheap';bandColour='#55e58e';
-                  }else if(importP!==null&&todayMax!==null&&Math.abs(importP-todayMax)<=eps){
-                    band='Peak';bandColour='#ff6376';
-                  }else if(importP!==null){
-                    band='Standard';bandColour='#ffbd3d';
-                  }
-
-                  const contiguousWindow=(rates,target,after)=>{
-                    if(!rates.length||target===null)return null;
-                    const hits=rates.filter(r=>r.end>after&&Math.abs(r.p-target)<=eps);
-                    if(!hits.length)return null;
-                    const first=hits[0];
-                    let end=first.end;
-                    for(const r of hits.slice(1)){
-                      if(Math.abs(r.start-end)<60000) end=r.end;
-                      else break;
+                  chart:
+                    height: 245
+                    toolbar:
+                      show: false
+                  stroke:
+                    curve: stepline
+                  grid:
+                    borderColor: rgba(255,255,255,0.08)
+                  legend:
+                    show: true
+                    position: top
+                    horizontalAlign: left
+                  tooltip:
+                    shared: true
+                    intersect: false
+                card_mod:
+                  style: |
+                    :host {
+                      background: transparent !important;
+                      background-color: transparent !important;
                     }
-                    return {start:first.start,end,p:target};
-                  };
+                    ha-card {
+                      font-family: "Roboto", "Segoe UI", Arial, sans-serif !important;
+                      --ha-card-background: #0d1728 !important;
+                      --card-background-color: #0d1728 !important;
+                      border-radius: 18px;
+                      border: 1px solid rgba(255,255,255,0.08);
+                      background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98));
+                      box-shadow: 0 10px 30px rgba(0,0,0,0.22);
+                      overflow: hidden;
+                    }
+                    #header__title {
+                      color: rgba(255,255,255,0.92) !important;
+                      font-family: "Roboto", "Segoe UI", Arial, sans-serif !important;
+                      font-size: 20px !important;
+                      font-weight: 700 !important;
+                    }
 
-                  const now=new Date();
-                  // Next cheap: use the rest of today only if today's actual minimum
-                  // is still ahead; otherwise use published next-day rates. Never call
-                  // 31p 'cheap' merely because it is the only remaining rate.
-                  let nextCheap=null;
-                  if(todayMin!==null){
-                    nextCheap=contiguousWindow(todayRates,todayMin,now);
-                  }
-                  let nextDayPublished=nextRatesReady;
-                  if(!nextCheap&&nextDayPublished){
-                    const nextMin=Math.min(...nextRates.map(r=>r.p));
-                    nextCheap=contiguousWindow(nextRates,nextMin,now);
-                  }
+              # ---- DEYE / SUNSYNK INVERTER-CENTRIC LIVE FLOW (v2.8 forced blue) ----
+              - type: custom:button-card
+                section_mode: true
+                name: Octopus Tariff Intelligence
+                icon: mdi:octopus
+                show_name: true
+                show_icon: true
+                show_state: false
+                tap_action:
+                  action: none
+                custom_fields:
+                  body: >
+                    [[[
+                      const sensors=Object.values(states).filter(s=>s.entity_id.startsWith('sensor.'));
+                      const events=Object.values(states).filter(s=>s.entity_id.startsWith('event.'));
+                      const friendly=(s)=>String(s?.attributes?.friendly_name??s?.entity_id??'').toLowerCase();
+                      const num=(s)=>{const v=Number(s?.state);return Number.isFinite(v)?v:null;};
+                      const isExport=(s)=>s.entity_id.includes('export')||friendly(s).includes('export');
+                      const tf=(d)=>d?d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'--';
+                      const money=(p)=>p!==null&&Number.isFinite(p)?`${p.toFixed(2)}p`:'--';
 
-                  const todayCheapWindow=todayMin!==null?contiguousWindow(todayRates,todayMin,new Date(0)):null;
-                  const todayPeakWindow=todayMax!==null?contiguousWindow(todayRates,todayMax,new Date(0)):null;
+                      const rateSensors=sensors.filter(s=>
+                        s.entity_id.includes('octopus_energy_electricity') &&
+                        s.entity_id.includes('current_rate')
+                      );
+                      const imp=rateSensors.find(s=>!isExport(s));
+                      const exp=rateSensors.find(s=>isExport(s));
+                      const importP=num(imp)!==null?num(imp)*100:null;
+                      const exportP=num(exp)!==null?num(exp)*100:null;
 
-                  const spread=importP!==null&&exportP!==null?importP-exportP:null;
-                  const delivered=todayMin!==null?todayMin/.90:null;
-                  const avoid=todayMax!==null&&delivered!==null?todayMax-delivered:null;
+                      const parseEvent=(needle)=>{
+                        const ev=events.find(s=>
+                          s.entity_id.includes('octopus_energy_electricity') &&
+                          s.entity_id.includes(needle) &&
+                          !isExport(s)
+                        );
+                        const rs=Array.isArray(ev?.attributes?.rates)?ev.attributes.rates:[];
+                        return rs.map(r=>({
+                          start:new Date(r.start),
+                          end:new Date(r.end),
+                          p:Number(r.value_inc_vat)*100
+                        })).filter(r=>Number.isFinite(r.p)&&!isNaN(r.start)&&!isNaN(r.end))
+                          .sort((a,b)=>a.start-b.start);
+                      };
 
-                  const stat=(label,value,colour,sub='')=>`
-                    <div style="padding:10px 12px;border-radius:11px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.065);">
-                      <div style="font-size:10px;color:rgba(255,255,255,.48);">${label}</div>
-                      <div style="font-size:21px;font-weight:800;color:${colour};margin-top:2px;">${value}</div>
-                      ${sub?`<div style="font-size:9px;color:rgba(255,255,255,.40);margin-top:2px;">${sub}</div>`:''}
-                    </div>`;
+                      const todayRates=parseEvent('current_day_rates');
+                      const nextRates=parseEvent('next_day_rates');
+                      const nextRateCoverageHours=nextRates.reduce((sum,r)=>sum+Math.max((r.end-r.start)/3600000,0),0);
+                      const nextRatesReady=nextRates.length>=6 && nextRateCoverageHours>=3;
+                      const todayMin=todayRates.length?Math.min(...todayRates.map(r=>r.p)):
+                        (imp?.attributes?.current_day_min_rate!=null?Number(imp.attributes.current_day_min_rate)*100:null);
+                      const todayMax=todayRates.length?Math.max(...todayRates.map(r=>r.p)):
+                        (imp?.attributes?.current_day_max_rate!=null?Number(imp.attributes.current_day_max_rate)*100:null);
 
-                  return `<div>
-                    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:9px;">
-                      ${stat('Import now',money(importP),'#7ab8ff','per kWh')}
-                      ${stat('Export now',money(exportP),'#ffbd3d','per kWh')}
-                      ${stat('Tariff band',band,bandColour,'vs full tariff day')}
-                      ${stat('Import − export',spread!==null?money(spread):'--',spread!==null&&spread>0?'#b8adff':'#55e58e','self-use value')}
-                    </div>
+                      // Current band is classified against the FULL current tariff day.
+                      let band='Unknown',bandColour='#7ab8ff';
+                      const eps=.35;
+                      if(importP!==null&&todayMin!==null&&Math.abs(importP-todayMin)<=eps){
+                        band='Cheap';bandColour='#55e58e';
+                      }else if(importP!==null&&todayMax!==null&&Math.abs(importP-todayMax)<=eps){
+                        band='Peak';bandColour='#ff6376';
+                      }else if(importP!==null){
+                        band='Standard';bandColour='#ffbd3d';
+                      }
 
-                    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:9px;margin-top:9px;">
-                      <div style="padding:10px 12px;border-radius:11px;background:rgba(85,229,142,.045);border:1px solid rgba(85,229,142,.14);">
-                        <div style="font-size:10px;color:rgba(255,255,255,.48);">Today's cheap rate</div>
-                        <div style="font-size:18px;font-weight:800;color:#55e58e;margin-top:2px;">${money(todayMin)}</div>
-                        <div style="font-size:10px;color:rgba(255,255,255,.52);margin-top:2px;">${todayCheapWindow?`${tf(todayCheapWindow.start)}–${tf(todayCheapWindow.end)}`:'--'}</div>
-                      </div>
+                      const contiguousWindow=(rates,target,after)=>{
+                        if(!rates.length||target===null)return null;
+                        const hits=rates.filter(r=>r.end>after&&Math.abs(r.p-target)<=eps);
+                        if(!hits.length)return null;
+                        const first=hits[0];
+                        let end=first.end;
+                        for(const r of hits.slice(1)){
+                          if(Math.abs(r.start-end)<60000) end=r.end;
+                          else break;
+                        }
+                        return {start:first.start,end,p:target};
+                      };
 
-                      <div style="padding:10px 12px;border-radius:11px;background:rgba(255,99,118,.04);border:1px solid rgba(255,99,118,.13);">
-                        <div style="font-size:10px;color:rgba(255,255,255,.48);">Today's peak rate</div>
-                        <div style="font-size:18px;font-weight:800;color:#ff6376;margin-top:2px;">${money(todayMax)}</div>
-                        <div style="font-size:10px;color:rgba(255,255,255,.52);margin-top:2px;">${todayPeakWindow?`${tf(todayPeakWindow.start)}–${tf(todayPeakWindow.end)}`:'--'}</div>
-                      </div>
+                      const now=new Date();
+                      // Next cheap: use the rest of today only if today's actual minimum
+                      // is still ahead; otherwise use published next-day rates. Never call
+                      // 31p 'cheap' merely because it is the only remaining rate.
+                      let nextCheap=null;
+                      if(todayMin!==null){
+                        nextCheap=contiguousWindow(todayRates,todayMin,now);
+                      }
+                      let nextDayPublished=nextRatesReady;
+                      if(!nextCheap&&nextDayPublished){
+                        const nextMin=Math.min(...nextRates.map(r=>r.p));
+                        nextCheap=contiguousWindow(nextRates,nextMin,now);
+                      }
 
-                      <div style="padding:10px 12px;border-radius:11px;background:rgba(143,124,255,.05);border:1px solid rgba(143,124,255,.16);">
-                        <div style="font-size:10px;color:rgba(255,255,255,.48);">Next cheap window</div>
-                        <div style="font-size:18px;font-weight:800;color:#b8adff;margin-top:2px;">${nextCheap?money(nextCheap.p):'Pending'}</div>
-                        <div style="font-size:10px;color:rgba(255,255,255,.52);margin-top:2px;">
-                          ${nextCheap?`${tf(nextCheap.start)}–${tf(nextCheap.end)}`:(nextDayPublished?'No future cheap slot found':'Awaiting next-day rates')}
+                      const todayCheapWindow=todayMin!==null?contiguousWindow(todayRates,todayMin,new Date(0)):null;
+                      const todayPeakWindow=todayMax!==null?contiguousWindow(todayRates,todayMax,new Date(0)):null;
+
+                      const spread=importP!==null&&exportP!==null?importP-exportP:null;
+                      const delivered=todayMin!==null?todayMin/.90:null;
+                      const avoid=todayMax!==null&&delivered!==null?todayMax-delivered:null;
+
+                      const stat=(label,value,colour,sub='')=>`
+                        <div style="padding:10px 12px;border-radius:11px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.065);">
+                          <div style="font-size:10px;color:rgba(255,255,255,.48);">${label}</div>
+                          <div style="font-size:21px;font-weight:800;color:${colour};margin-top:2px;">${value}</div>
+                          ${sub?`<div style="font-size:9px;color:rgba(255,255,255,.40);margin-top:2px;">${sub}</div>`:''}
+                        </div>`;
+
+                      return `<div>
+                        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:9px;">
+                          ${stat('Import now',money(importP),'#7ab8ff','per kWh')}
+                          ${stat('Export now',money(exportP),'#ffbd3d','per kWh')}
+                          ${stat('Tariff band',band,bandColour,'vs full tariff day')}
+                          ${stat('Import − export',spread!==null?money(spread):'--',spread!==null&&spread>0?'#b8adff':'#55e58e','self-use value')}
                         </div>
-                      </div>
-                    </div>
 
-                    <div style="margin-top:9px;font-size:10px;line-height:1.45;color:rgba(255,255,255,.46);">
-                      At 90% round-trip efficiency, today's ${money(todayMin)} cheap electricity costs about
-                      <b style="color:#fff;">${money(delivered)}</b> per delivered battery kWh
-                      ${avoid!==null&&avoid>0?` • potential avoided peak-import value <b style="color:#55e58e">${money(avoid)}/kWh</b>`:''}.
-                    </div>
-                  </div>`;
-                ]]]
-            styles:
-              card:
-                - border-radius: 20px
-                - padding: 16px 18px
-                - background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98))
-                - border: 1px solid rgba(255,255,255,0.08)
-                - box-shadow: 0 12px 32px rgba(0,0,0,0.22)
-              grid:
-                - grid-template-areas: '"i n" "body body"'
-                - grid-template-columns: 32px 1fr
-                - grid-template-rows: min-content 1fr
-                - row-gap: 12px
-              icon:
-                - width: 24px
-                - color: '#b8adff'
-              name:
-                - justify-self: start
-                - font-size: 20px
-                - font-weight: 700
-                - color: rgba(255,255,255,0.92)
-              custom_fields:
-                body:
-                  - width: 100%
-                  - white-space: normal
-                  - overflow: visible
-                  - text-overflow: unset
-                  - word-break: normal
-                  - line-height: 1.45
-            grid_options:
-              columns: 24
-              rows: 6
+                        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:9px;margin-top:9px;">
+                          <div style="padding:10px 12px;border-radius:11px;background:rgba(85,229,142,.045);border:1px solid rgba(85,229,142,.14);">
+                            <div style="font-size:10px;color:rgba(255,255,255,.48);">Today's cheap rate</div>
+                            <div style="font-size:18px;font-weight:800;color:#55e58e;margin-top:2px;">${money(todayMin)}</div>
+                            <div style="font-size:10px;color:rgba(255,255,255,.52);margin-top:2px;">${todayCheapWindow?`${tf(todayCheapWindow.start)}–${tf(todayCheapWindow.end)}`:'--'}</div>
+                          </div>
 
-          # ---- CHART DATA STATUS (V2.1): tells a quiet new day apart from a sensor that is not reporting ----
-          # Shown only when it has something to say; display only.
-          - type: custom:button-card
-            section_mode: true
-            name: Tariff now
-            icon: mdi:cash-clock
-            show_name: true
-            show_icon: true
-            show_state: false
-            tap_action:
-              action: none
-            custom_fields:
-              band: >
-                [[[
-                  const raw = states['sensor.ecco_tariff_band']?.state;
-                  const unknown = raw === undefined || ['unknown','unavailable','none',''].includes(String(raw).toLowerCase());
-                  const band = unknown ? '--' : String(raw);
-                  const key = band.toLowerCase();
-                  const t = key === 'peak' ? ['#ff5f6d','rgba(255,95,109,.12)','rgba(255,95,109,.40)']
-                    : key === 'cheap' ? ['#55e58e','rgba(85,229,142,.08)','rgba(85,229,142,.22)']
-                    : key === 'standard' ? ['#66b3ff','rgba(102,179,255,.08)','rgba(102,179,255,.22)']
-                    : ['#aab4c3','rgba(170,180,195,.06)','rgba(170,180,195,.15)'];
-                  return `<span style="display:inline-flex;align-items:center;padding:4px 9px;border-radius:999px;font-size:10px;font-weight:800;letter-spacing:.45px;white-space:nowrap;color:${t[0]};background:${t[1]};border:1px solid ${t[2]};">${band.toUpperCase()}</span>`;
-                ]]]
-              body: >
-                [[[
-                  const n = id => {
-                    const v = Number(states[id]?.state);
-                    return Number.isFinite(v) ? v : null;
-                  };
-                  const p = (v, d=1) => v === null ? '--' : v.toFixed(d);
-                  const imp = n('sensor.ecco_import_rate');
-                  const exp = n('sensor.ecco_export_rate');
-                  const cheap = n('sensor.ecco_today_cheap_import_rate');
-                  const peak = n('sensor.ecco_today_peak_import_rate');
-                  const spread = n('sensor.ecco_import_export_spread');
-                  const next = n('sensor.ecco_next_import_rate');
-                  const tile = (label, value, colour) => `<div style="padding:8px 10px;border-radius:11px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.07);min-width:0;">
-                    <div style="font-size:10px;font-weight:700;letter-spacing:.45px;color:rgba(255,255,255,.46);">${label}</div>
-                    <div style="font-size:17px;font-weight:800;color:${colour};margin-top:1px;">${value} <span style="font-size:11px;color:rgba(255,255,255,.62);font-weight:700;">p/kWh</span></div>
-                  </div>`;
-                  return `<div>
-                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-                      ${tile('IMPORT', p(imp), '#7ab8ff')}
-                      ${tile('EXPORT', p(exp), '#b36cff')}
-                    </div>
-                    <div style="font-size:12px;color:rgba(255,255,255,.62);margin-top:6px;white-space:normal;">Today ${p(cheap)}–${p(peak)} p/kWh • spread ${p(spread)} p • next rate ${p(next)} p</div>
-                  </div>`;
-                ]]]
-            styles:
-              card:
-                - border-radius: 16px
-                - padding: 12px 14px
-                - background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98))
-                - border: 1px solid rgba(255,255,255,0.08)
-                - box-shadow: 0 10px 30px rgba(0,0,0,0.22)
-              grid:
-                - grid-template-areas: '"i n band" "body body body"'
-                - grid-template-columns: 30px 1fr auto
-                - grid-template-rows: min-content 1fr
-                - row-gap: 8px
-                - column-gap: 8px
-              icon:
-                - width: 20px
-                - color: '#b36cff'
-              name:
-                - justify-self: start
-                - align-self: center
-                - font-size: 15px
-                - font-weight: 700
-                - color: rgba(255,255,255,0.92)
-              custom_fields:
-                band:
-                  - justify-self: end
-                  - align-self: center
-                body:
-                  - justify-self: stretch
-                  - width: 100%
-            grid_options:
-              columns: full
-              rows: auto
+                          <div style="padding:10px 12px;border-radius:11px;background:rgba(255,99,118,.04);border:1px solid rgba(255,99,118,.13);">
+                            <div style="font-size:10px;color:rgba(255,255,255,.48);">Today's peak rate</div>
+                            <div style="font-size:18px;font-weight:800;color:#ff6376;margin-top:2px;">${money(todayMax)}</div>
+                            <div style="font-size:10px;color:rgba(255,255,255,.52);margin-top:2px;">${todayPeakWindow?`${tf(todayPeakWindow.start)}–${tf(todayPeakWindow.end)}`:'--'}</div>
+                          </div>
 
-          # ---- COMING UP (V2.1: the next 24 hours from existing data only - sun, grid-charge window, tariff changes, armed sessions; display only) ----
-          # The Current Plan card above shows the slot that is active now. Nothing here can act; no tap action, no service.
-          - type: custom:button-card
-            section_mode: true
-            name: Coming up
-            show_icon: false
-            show_state: false
-            tap_action:
-              action: none
-            custom_fields:
-              body: >
-                [[[
-                  const now = new Date();
-                  const horizon = now.getTime() + 24 * 3600000;
-                  const evs = [];
-                  const addEv = (t, label, tone) => {
-                    const d = t instanceof Date ? t : new Date(t);
-                    const ms = d.getTime();
-                    if (Number.isFinite(ms) && ms > now.getTime() && ms <= horizon) evs.push({ t: d, label, tone });
-                  };
-                  const sun = states['sun.sun'];
-                  if (sun?.attributes?.next_rising) addEv(sun.attributes.next_rising, 'Sunrise', '#ffbd3d');
-                  if (sun?.attributes?.next_setting) addEv(sun.attributes.next_setting, 'Sunset', '#ff9a5c');
-                  const slotRead = (i, kind) => states[`sensor.ecco_clock_dongle_ecco_timezone${i}_${kind}`]?.state;
-                  const toMin = t => {
-                    const m = String(t ?? '').match(/^(\d{1,2}):(\d{2})$/);
-                    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
-                  };
-                  const nextAt = mins => {
-                    const d = new Date(now);
-                    d.setHours(Math.floor(mins / 60), mins % 60, 0, 0);
-                    if (d <= now) d.setDate(d.getDate() + 1);
-                    return d;
-                  };
-                  for (let i = 1; i <= 6; i++) {
-                    const start = toMin(slotRead(i, 'time')), end = toMin(slotRead(i === 6 ? 1 : i + 1, 'time'));
-                    const charge = slotRead(i, 'charge'), soc = Number(slotRead(i, 'soc'));
-                    if (start === null || end === null || !charge || ['None', 'none', 'unknown', 'unavailable'].includes(charge)) continue;
-                    addEv(nextAt(start), `${charge} charge starts${Number.isFinite(soc) ? ` · ${soc.toFixed(0)} % target` : ''}`, '#b8adff');
-                    addEv(nextAt(end), `${charge} charge ends`, '#b8adff');
-                  }
-                  const events = Object.values(states).filter(s => s.entity_id.startsWith('event.'));
-                  const isExport = s => s.entity_id.includes('export') || String(s?.attributes?.friendly_name ?? '').toLowerCase().includes('export');
-                  const rates = [];
-                  ['current_day_rates', 'next_day_rates'].forEach(needle => {
-                    const ev = events.find(s => s.entity_id.includes('octopus_energy_electricity') && s.entity_id.includes(needle) && !isExport(s));
-                    (Array.isArray(ev?.attributes?.rates) ? ev.attributes.rates : []).forEach(r => {
-                      const p = Number(r.value_inc_vat) * 100, s0 = new Date(r.start), e0 = new Date(r.end);
-                      if (Number.isFinite(p) && !isNaN(s0) && !isNaN(e0)) rates.push({ s: s0, e: e0, p });
-                    });
-                  });
-                  rates.sort((a, b) => a.s - b.s);
-                  if (rates.length) {
-                    const lo = Math.min(...rates.map(r => r.p)), hi = Math.max(...rates.map(r => r.p));
-                    let prev = null;
-                    rates.forEach(r => {
-                      if (prev && Math.abs(r.p - prev.p) > 0.35 && Math.abs(r.s - prev.e) < 60000) {
-                        const peak = hi - lo > 1 && Math.abs(r.p - hi) <= 0.35;
-                        const cheap = hi - lo > 1 && Math.abs(r.p - lo) <= 0.35;
-                        addEv(r.s, `${peak ? 'Peak rate' : cheap ? 'Cheap rate' : 'Standard rate'} · ${r.p.toFixed(1)} p/kWh`, peak ? '#ff5f6d' : cheap ? '#55e58e' : '#66b3ff');
+                          <div style="padding:10px 12px;border-radius:11px;background:rgba(143,124,255,.05);border:1px solid rgba(143,124,255,.16);">
+                            <div style="font-size:10px;color:rgba(255,255,255,.48);">Next cheap window</div>
+                            <div style="font-size:18px;font-weight:800;color:#b8adff;margin-top:2px;">${nextCheap?money(nextCheap.p):'Pending'}</div>
+                            <div style="font-size:10px;color:rgba(255,255,255,.52);margin-top:2px;">
+                              ${nextCheap?`${tf(nextCheap.start)}–${tf(nextCheap.end)}`:(nextDayPublished?'No future cheap slot found':'Awaiting next-day rates')}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div style="margin-top:9px;font-size:10px;line-height:1.45;color:rgba(255,255,255,.46);">
+                          At 90% round-trip efficiency, today's ${money(todayMin)} cheap electricity costs about
+                          <b style="color:#fff;">${money(delivered)}</b> per delivered battery kWh
+                          ${avoid!==null&&avoid>0?` • potential avoided peak-import value <b style="color:#55e58e">${money(avoid)}/kWh</b>`:''}.
+                        </div>
+                      </div>`;
+                    ]]]
+                styles:
+                  card:
+                    - border-radius: 20px
+                    - padding: 16px 18px
+                    - background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98))
+                    - border: 1px solid rgba(255,255,255,0.08)
+                    - box-shadow: 0 12px 32px rgba(0,0,0,0.22)
+                  grid:
+                    - grid-template-areas: '"i n" "body body"'
+                    - grid-template-columns: 32px 1fr
+                    - grid-template-rows: min-content 1fr
+                    - row-gap: 12px
+                  icon:
+                    - width: 24px
+                    - color: '#b8adff'
+                  name:
+                    - justify-self: start
+                    - font-size: 20px
+                    - font-weight: 700
+                    - color: rgba(255,255,255,0.92)
+                  custom_fields:
+                    body:
+                      - width: 100%
+                      - white-space: normal
+                      - overflow: visible
+                      - text-overflow: unset
+                      - word-break: normal
+                      - line-height: 1.45
+                grid_options:
+                  columns: 24
+                  rows: 6
+
+              # ---- CHART DATA STATUS (V2.1): tells a quiet new day apart from a sensor that is not reporting ----
+              # Shown only when it has something to say; display only.
+              - type: custom:button-card
+                section_mode: true
+                name: Tariff now
+                icon: mdi:cash-clock
+                show_name: true
+                show_icon: true
+                show_state: false
+                tap_action:
+                  action: none
+                custom_fields:
+                  band: >
+                    [[[
+                      const raw = states['sensor.ecco_tariff_band']?.state;
+                      const unknown = raw === undefined || ['unknown','unavailable','none',''].includes(String(raw).toLowerCase());
+                      const band = unknown ? '--' : String(raw);
+                      const key = band.toLowerCase();
+                      const t = key === 'peak' ? ['#ff5f6d','rgba(255,95,109,.12)','rgba(255,95,109,.40)']
+                        : key === 'cheap' ? ['#55e58e','rgba(85,229,142,.08)','rgba(85,229,142,.22)']
+                        : key === 'standard' ? ['#66b3ff','rgba(102,179,255,.08)','rgba(102,179,255,.22)']
+                        : ['#aab4c3','rgba(170,180,195,.06)','rgba(170,180,195,.15)'];
+                      return `<span style="display:inline-flex;align-items:center;padding:4px 9px;border-radius:999px;font-size:10px;font-weight:800;letter-spacing:.45px;white-space:nowrap;color:${t[0]};background:${t[1]};border:1px solid ${t[2]};">${band.toUpperCase()}</span>`;
+                    ]]]
+                  body: >
+                    [[[
+                      const n = id => {
+                        const v = Number(states[id]?.state);
+                        return Number.isFinite(v) ? v : null;
+                      };
+                      const p = (v, d=1) => v === null ? '--' : v.toFixed(d);
+                      const imp = n('sensor.ecco_import_rate');
+                      const exp = n('sensor.ecco_export_rate');
+                      const cheap = n('sensor.ecco_today_cheap_import_rate');
+                      const peak = n('sensor.ecco_today_peak_import_rate');
+                      const spread = n('sensor.ecco_import_export_spread');
+                      const next = n('sensor.ecco_next_import_rate');
+                      const tile = (label, value, colour) => `<div style="padding:8px 10px;border-radius:11px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.07);min-width:0;">
+                        <div style="font-size:10px;font-weight:700;letter-spacing:.45px;color:rgba(255,255,255,.46);">${label}</div>
+                        <div style="font-size:17px;font-weight:800;color:${colour};margin-top:1px;">${value} <span style="font-size:11px;color:rgba(255,255,255,.62);font-weight:700;">p/kWh</span></div>
+                      </div>`;
+                      return `<div>
+                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                          ${tile('IMPORT', p(imp), '#7ab8ff')}
+                          ${tile('EXPORT', p(exp), '#b36cff')}
+                        </div>
+                        <div style="font-size:12px;color:rgba(255,255,255,.62);margin-top:6px;white-space:normal;">Today ${p(cheap)}–${p(peak)} p/kWh • spread ${p(spread)} p • next rate ${p(next)} p</div>
+                      </div>`;
+                    ]]]
+                styles:
+                  card:
+                    - border-radius: 16px
+                    - padding: 12px 14px
+                    - background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98))
+                    - border: 1px solid rgba(255,255,255,0.08)
+                    - box-shadow: 0 10px 30px rgba(0,0,0,0.22)
+                  grid:
+                    - grid-template-areas: '"i n band" "body body body"'
+                    - grid-template-columns: 30px 1fr auto
+                    - grid-template-rows: min-content 1fr
+                    - row-gap: 8px
+                    - column-gap: 8px
+                  icon:
+                    - width: 20px
+                    - color: '#b36cff'
+                  name:
+                    - justify-self: start
+                    - align-self: center
+                    - font-size: 15px
+                    - font-weight: 700
+                    - color: rgba(255,255,255,0.92)
+                  custom_fields:
+                    band:
+                      - justify-self: end
+                      - align-self: center
+                    body:
+                      - justify-self: stretch
+                      - width: 100%
+                grid_options:
+                  columns: full
+                  rows: auto
+
+              # ---- COMING UP (V2.1: the next 24 hours from existing data only - sun, grid-charge window, tariff changes, armed sessions; display only) ----
+              # The Current Plan card above shows the slot that is active now. Nothing here can act; no tap action, no service.
+              - type: custom:button-card
+                section_mode: true
+                name: Coming up
+                show_icon: false
+                show_state: false
+                tap_action:
+                  action: none
+                custom_fields:
+                  body: >
+                    [[[
+                      const now = new Date();
+                      const horizon = now.getTime() + 24 * 3600000;
+                      const evs = [];
+                      const addEv = (t, label, tone) => {
+                        const d = t instanceof Date ? t : new Date(t);
+                        const ms = d.getTime();
+                        if (Number.isFinite(ms) && ms > now.getTime() && ms <= horizon) evs.push({ t: d, label, tone });
+                      };
+                      const sun = states['sun.sun'];
+                      if (sun?.attributes?.next_rising) addEv(sun.attributes.next_rising, 'Sunrise', '#ffbd3d');
+                      if (sun?.attributes?.next_setting) addEv(sun.attributes.next_setting, 'Sunset', '#ff9a5c');
+                      const slotRead = (i, kind) => states[`sensor.ecco_clock_dongle_ecco_timezone${i}_${kind}`]?.state;
+                      const toMin = t => {
+                        const m = String(t ?? '').match(/^(\d{1,2}):(\d{2})$/);
+                        return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+                      };
+                      const nextAt = mins => {
+                        const d = new Date(now);
+                        d.setHours(Math.floor(mins / 60), mins % 60, 0, 0);
+                        if (d <= now) d.setDate(d.getDate() + 1);
+                        return d;
+                      };
+                      for (let i = 1; i <= 6; i++) {
+                        const start = toMin(slotRead(i, 'time')), end = toMin(slotRead(i === 6 ? 1 : i + 1, 'time'));
+                        const charge = slotRead(i, 'charge'), soc = Number(slotRead(i, 'soc'));
+                        if (start === null || end === null || !charge || ['None', 'none', 'unknown', 'unavailable'].includes(charge)) continue;
+                        addEv(nextAt(start), `${charge} charge starts${Number.isFinite(soc) ? ` · ${soc.toFixed(0)} % target` : ''}`, '#b8adff');
+                        addEv(nextAt(end), `${charge} charge ends`, '#b8adff');
                       }
-                      prev = r;
-                    });
-                  }
-                  [['Free Power', 'input_boolean.ecco_free_power_schedule_armed', 'input_datetime.ecco_free_power_schedule_start'],
-                   ['Dump to Grid', 'input_boolean.ecco_dump_to_grid_schedule_armed', 'input_datetime.ecco_dump_to_grid_schedule_start']].forEach(([label, armed, start]) => {
-                    const when = String(states[start]?.state ?? '');
-                    if (states[armed]?.state === 'on' && when.length === 19) addEv(new Date(when.replace(' ', 'T')), `${label} session · armed`, '#c07cff');
-                  });
-                  evs.sort((a, b) => a.t - b.t);
-                  if (!evs.length) return `<div style="font-size:12px;color:rgba(255,255,255,.55);">No sun, tariff or session events found for the next 24 hours.</div>`;
-                  const hhmm = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-                  const left = d => {
-                    const m = Math.round((d - now) / 60000);
-                    return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
-                  };
-                  const dayTag = d => d.toDateString() === now.toDateString() ? '' : ' tomorrow';
-                  return `<div style="display:grid;gap:2px;">${evs.slice(0, 8).map(e => `<div style="display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:8px;align-items:baseline;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.05);">
-                    <span style="width:7px;height:7px;border-radius:50%;background:${e.tone};align-self:center;"></span>
-                    <span style="font-size:12px;color:rgba(255,255,255,.80);text-align:left;"><b style="font-size:13px;color:#fff;">${hhmm(e.t)}</b><span style="font-size:10px;color:rgba(255,255,255,.45);">${dayTag(e.t)}</span> &nbsp;${e.label}</span>
-                    <span style="font-size:11px;color:rgba(255,255,255,.46);white-space:nowrap;">in ${left(e.t)}</span>
-                  </div>`).join('')}</div>`;
-                ]]]
-            styles:
-              card:
-                - border-radius: 16px
-                - padding: 12px 14px
-                - background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98))
-                - border: 1px solid rgba(255,255,255,0.08)
-                - box-shadow: 0 10px 30px rgba(0,0,0,0.22)
-              grid:
-                - grid-template-areas: '"n" "body"'
-                - grid-template-columns: 1fr
-                - grid-template-rows: min-content 1fr
-                - row-gap: 6px
-              name:
-                - justify-self: start
-                - align-self: center
-                - font-size: 11px
-                - font-weight: 800
-                - text-transform: uppercase
-                - letter-spacing: 0.05em
-                - color: rgba(255,255,255,0.5)
-              custom_fields:
-                body:
-                  - justify-self: stretch
-                  - width: 100%
-                  - white-space: normal
-            # Home Assistant screen condition: this copy is for four columns (1440 px of content + the 256 px sidebar). Narrower pages
-            # show the identical copy under Electrical detail instead, so the right-hand column does not become taller than the section beside it.
-            visibility:
-              - condition: screen
-                media_query: '(min-width: 1696px)'
-            grid_options:
-              columns: full
-              rows: auto
-
-      # ================= S5 ENERGY ACTIONS (tabbed) + KNOWN-GOOD PROFILE (span 2) =================
-      # OVW1: the Known-Good Profile tile (directly after the Energy Actions card, behind its FB-B3 marker) renders as
-      # one slim bar: label · state word · subline and saved summary · OPEN THE SAFETY TAB.
-          - type: custom:button-card
-            section_mode: true
-            name: Coming up
-            show_icon: false
-            show_state: false
-            tap_action:
-              action: none
-            custom_fields:
-              body: >
-                [[[
-                  const now = new Date();
-                  const horizon = now.getTime() + 24 * 3600000;
-                  const evs = [];
-                  const addEv = (t, label, tone) => {
-                    const d = t instanceof Date ? t : new Date(t);
-                    const ms = d.getTime();
-                    if (Number.isFinite(ms) && ms > now.getTime() && ms <= horizon) evs.push({ t: d, label, tone });
-                  };
-                  const sun = states['sun.sun'];
-                  if (sun?.attributes?.next_rising) addEv(sun.attributes.next_rising, 'Sunrise', '#ffbd3d');
-                  if (sun?.attributes?.next_setting) addEv(sun.attributes.next_setting, 'Sunset', '#ff9a5c');
-                  const slotRead = (i, kind) => states[`sensor.ecco_clock_dongle_ecco_timezone${i}_${kind}`]?.state;
-                  const toMin = t => {
-                    const m = String(t ?? '').match(/^(\d{1,2}):(\d{2})$/);
-                    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
-                  };
-                  const nextAt = mins => {
-                    const d = new Date(now);
-                    d.setHours(Math.floor(mins / 60), mins % 60, 0, 0);
-                    if (d <= now) d.setDate(d.getDate() + 1);
-                    return d;
-                  };
-                  for (let i = 1; i <= 6; i++) {
-                    const start = toMin(slotRead(i, 'time')), end = toMin(slotRead(i === 6 ? 1 : i + 1, 'time'));
-                    const charge = slotRead(i, 'charge'), soc = Number(slotRead(i, 'soc'));
-                    if (start === null || end === null || !charge || ['None', 'none', 'unknown', 'unavailable'].includes(charge)) continue;
-                    addEv(nextAt(start), `${charge} charge starts${Number.isFinite(soc) ? ` · ${soc.toFixed(0)} % target` : ''}`, '#b8adff');
-                    addEv(nextAt(end), `${charge} charge ends`, '#b8adff');
-                  }
-                  const events = Object.values(states).filter(s => s.entity_id.startsWith('event.'));
-                  const isExport = s => s.entity_id.includes('export') || String(s?.attributes?.friendly_name ?? '').toLowerCase().includes('export');
-                  const rates = [];
-                  ['current_day_rates', 'next_day_rates'].forEach(needle => {
-                    const ev = events.find(s => s.entity_id.includes('octopus_energy_electricity') && s.entity_id.includes(needle) && !isExport(s));
-                    (Array.isArray(ev?.attributes?.rates) ? ev.attributes.rates : []).forEach(r => {
-                      const p = Number(r.value_inc_vat) * 100, s0 = new Date(r.start), e0 = new Date(r.end);
-                      if (Number.isFinite(p) && !isNaN(s0) && !isNaN(e0)) rates.push({ s: s0, e: e0, p });
-                    });
-                  });
-                  rates.sort((a, b) => a.s - b.s);
-                  if (rates.length) {
-                    const lo = Math.min(...rates.map(r => r.p)), hi = Math.max(...rates.map(r => r.p));
-                    let prev = null;
-                    rates.forEach(r => {
-                      if (prev && Math.abs(r.p - prev.p) > 0.35 && Math.abs(r.s - prev.e) < 60000) {
-                        const peak = hi - lo > 1 && Math.abs(r.p - hi) <= 0.35;
-                        const cheap = hi - lo > 1 && Math.abs(r.p - lo) <= 0.35;
-                        addEv(r.s, `${peak ? 'Peak rate' : cheap ? 'Cheap rate' : 'Standard rate'} · ${r.p.toFixed(1)} p/kWh`, peak ? '#ff5f6d' : cheap ? '#55e58e' : '#66b3ff');
+                      const events = Object.values(states).filter(s => s.entity_id.startsWith('event.'));
+                      const isExport = s => s.entity_id.includes('export') || String(s?.attributes?.friendly_name ?? '').toLowerCase().includes('export');
+                      const rates = [];
+                      ['current_day_rates', 'next_day_rates'].forEach(needle => {
+                        const ev = events.find(s => s.entity_id.includes('octopus_energy_electricity') && s.entity_id.includes(needle) && !isExport(s));
+                        (Array.isArray(ev?.attributes?.rates) ? ev.attributes.rates : []).forEach(r => {
+                          const p = Number(r.value_inc_vat) * 100, s0 = new Date(r.start), e0 = new Date(r.end);
+                          if (Number.isFinite(p) && !isNaN(s0) && !isNaN(e0)) rates.push({ s: s0, e: e0, p });
+                        });
+                      });
+                      rates.sort((a, b) => a.s - b.s);
+                      if (rates.length) {
+                        const lo = Math.min(...rates.map(r => r.p)), hi = Math.max(...rates.map(r => r.p));
+                        let prev = null;
+                        rates.forEach(r => {
+                          if (prev && Math.abs(r.p - prev.p) > 0.35 && Math.abs(r.s - prev.e) < 60000) {
+                            const peak = hi - lo > 1 && Math.abs(r.p - hi) <= 0.35;
+                            const cheap = hi - lo > 1 && Math.abs(r.p - lo) <= 0.35;
+                            addEv(r.s, `${peak ? 'Peak rate' : cheap ? 'Cheap rate' : 'Standard rate'} · ${r.p.toFixed(1)} p/kWh`, peak ? '#ff5f6d' : cheap ? '#55e58e' : '#66b3ff');
+                          }
+                          prev = r;
+                        });
                       }
-                      prev = r;
-                    });
-                  }
-                  [['Free Power', 'input_boolean.ecco_free_power_schedule_armed', 'input_datetime.ecco_free_power_schedule_start'],
-                   ['Dump to Grid', 'input_boolean.ecco_dump_to_grid_schedule_armed', 'input_datetime.ecco_dump_to_grid_schedule_start']].forEach(([label, armed, start]) => {
-                    const when = String(states[start]?.state ?? '');
-                    if (states[armed]?.state === 'on' && when.length === 19) addEv(new Date(when.replace(' ', 'T')), `${label} session · armed`, '#c07cff');
-                  });
-                  evs.sort((a, b) => a.t - b.t);
-                  if (!evs.length) return `<div style="font-size:12px;color:rgba(255,255,255,.55);">No sun, tariff or session events found for the next 24 hours.</div>`;
-                  const hhmm = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-                  const left = d => {
-                    const m = Math.round((d - now) / 60000);
-                    return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
-                  };
-                  const dayTag = d => d.toDateString() === now.toDateString() ? '' : ' tomorrow';
-                  return `<div style="display:grid;gap:2px;">${evs.slice(0, 8).map(e => `<div style="display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:8px;align-items:baseline;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.05);">
-                    <span style="width:7px;height:7px;border-radius:50%;background:${e.tone};align-self:center;"></span>
-                    <span style="font-size:12px;color:rgba(255,255,255,.80);text-align:left;"><b style="font-size:13px;color:#fff;">${hhmm(e.t)}</b><span style="font-size:10px;color:rgba(255,255,255,.45);">${dayTag(e.t)}</span> &nbsp;${e.label}</span>
-                    <span style="font-size:11px;color:rgba(255,255,255,.46);white-space:nowrap;">in ${left(e.t)}</span>
-                  </div>`).join('')}</div>`;
-                ]]]
-            styles:
-              card:
-                - border-radius: 16px
-                - padding: 12px 14px
-                - background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98))
-                - border: 1px solid rgba(255,255,255,0.08)
-                - box-shadow: 0 10px 30px rgba(0,0,0,0.22)
-              grid:
-                - grid-template-areas: '"n" "body"'
-                - grid-template-columns: 1fr
-                - grid-template-rows: min-content 1fr
-                - row-gap: 6px
-              name:
-                - justify-self: start
-                - align-self: center
-                - font-size: 11px
-                - font-weight: 800
-                - text-transform: uppercase
-                - letter-spacing: 0.05em
-                - color: rgba(255,255,255,0.5)
-              custom_fields:
-                body:
-                  - justify-self: stretch
-                  - width: 100%
-                  - white-space: normal
-            # Home Assistant screen condition: this copy is for pages narrower than four columns; wider pages show the identical copy in the right-hand
-            # column beside the Energy Flow.
-            visibility:
-              - condition: screen
-                media_query: '(max-width: 1695px)'
-            grid_options:
-              columns: full
-              rows: auto
+                      [['Free Power', 'input_boolean.ecco_free_power_schedule_armed', 'input_datetime.ecco_free_power_schedule_start'],
+                       ['Dump to Grid', 'input_boolean.ecco_dump_to_grid_schedule_armed', 'input_datetime.ecco_dump_to_grid_schedule_start']].forEach(([label, armed, start]) => {
+                        const when = String(states[start]?.state ?? '');
+                        if (states[armed]?.state === 'on' && when.length === 19) addEv(new Date(when.replace(' ', 'T')), `${label} session · armed`, '#c07cff');
+                      });
+                      evs.sort((a, b) => a.t - b.t);
+                      if (!evs.length) return `<div style="font-size:12px;color:rgba(255,255,255,.55);">No sun, tariff or session events found for the next 24 hours.</div>`;
+                      const hhmm = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+                      const left = d => {
+                        const m = Math.round((d - now) / 60000);
+                        return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+                      };
+                      const dayTag = d => d.toDateString() === now.toDateString() ? '' : ' tomorrow';
+                      return `<div style="display:grid;gap:2px;">${evs.slice(0, 8).map(e => `<div style="display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:8px;align-items:baseline;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.05);">
+                        <span style="width:7px;height:7px;border-radius:50%;background:${e.tone};align-self:center;"></span>
+                        <span style="font-size:12px;color:rgba(255,255,255,.80);text-align:left;"><b style="font-size:13px;color:#fff;">${hhmm(e.t)}</b><span style="font-size:10px;color:rgba(255,255,255,.45);">${dayTag(e.t)}</span> &nbsp;${e.label}</span>
+                        <span style="font-size:11px;color:rgba(255,255,255,.46);white-space:nowrap;">in ${left(e.t)}</span>
+                      </div>`).join('')}</div>`;
+                    ]]]
+                styles:
+                  card:
+                    - border-radius: 16px
+                    - padding: 12px 14px
+                    - background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98))
+                    - border: 1px solid rgba(255,255,255,0.08)
+                    - box-shadow: 0 10px 30px rgba(0,0,0,0.22)
+                  grid:
+                    - grid-template-areas: '"n" "body"'
+                    - grid-template-columns: 1fr
+                    - grid-template-rows: min-content 1fr
+                    - row-gap: 6px
+                  name:
+                    - justify-self: start
+                    - align-self: center
+                    - font-size: 11px
+                    - font-weight: 800
+                    - text-transform: uppercase
+                    - letter-spacing: 0.05em
+                    - color: rgba(255,255,255,0.5)
+                  custom_fields:
+                    body:
+                      - justify-self: stretch
+                      - width: 100%
+                      - white-space: normal
+                # Home Assistant screen condition: this copy is for four columns (1440 px of content + the 256 px sidebar). Narrower pages
+                # show the identical copy under Electrical detail instead, so the right-hand column does not become taller than the section beside it.
+                visibility:
+                  - condition: screen
+                    media_query: '(min-width: 1696px)'
+                grid_options:
+                  columns: full
+                  rows: auto
 
-      # ================= S9 SYSTEM HEALTH (span 4) =================
-      # OVW1: ONE System Health card. Column (a) is the former compact summary (the seven subsystem sensors, with the
-      # reason codes of any row that is not HEALTHY); column (b) is the former raw diagnostics card (the dongle
-      # entities) plus the correction-failures counter; column (c) holds the notes and the last update times.
-      # Monitoring only: nothing here gates a control.
+          # ================= S5 ENERGY ACTIONS (tabbed) + KNOWN-GOOD PROFILE (span 2) =================
+          # OVW1: the Known-Good Profile tile (directly after the Energy Actions card, behind its FB-B3 marker) renders as
+          # one slim bar: label · state word · subline and saved summary · OPEN THE SAFETY TAB.
+              - type: custom:button-card
+                section_mode: true
+                name: Coming up
+                show_icon: false
+                show_state: false
+                tap_action:
+                  action: none
+                custom_fields:
+                  body: >
+                    [[[
+                      const now = new Date();
+                      const horizon = now.getTime() + 24 * 3600000;
+                      const evs = [];
+                      const addEv = (t, label, tone) => {
+                        const d = t instanceof Date ? t : new Date(t);
+                        const ms = d.getTime();
+                        if (Number.isFinite(ms) && ms > now.getTime() && ms <= horizon) evs.push({ t: d, label, tone });
+                      };
+                      const sun = states['sun.sun'];
+                      if (sun?.attributes?.next_rising) addEv(sun.attributes.next_rising, 'Sunrise', '#ffbd3d');
+                      if (sun?.attributes?.next_setting) addEv(sun.attributes.next_setting, 'Sunset', '#ff9a5c');
+                      const slotRead = (i, kind) => states[`sensor.ecco_clock_dongle_ecco_timezone${i}_${kind}`]?.state;
+                      const toMin = t => {
+                        const m = String(t ?? '').match(/^(\d{1,2}):(\d{2})$/);
+                        return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+                      };
+                      const nextAt = mins => {
+                        const d = new Date(now);
+                        d.setHours(Math.floor(mins / 60), mins % 60, 0, 0);
+                        if (d <= now) d.setDate(d.getDate() + 1);
+                        return d;
+                      };
+                      for (let i = 1; i <= 6; i++) {
+                        const start = toMin(slotRead(i, 'time')), end = toMin(slotRead(i === 6 ? 1 : i + 1, 'time'));
+                        const charge = slotRead(i, 'charge'), soc = Number(slotRead(i, 'soc'));
+                        if (start === null || end === null || !charge || ['None', 'none', 'unknown', 'unavailable'].includes(charge)) continue;
+                        addEv(nextAt(start), `${charge} charge starts${Number.isFinite(soc) ? ` · ${soc.toFixed(0)} % target` : ''}`, '#b8adff');
+                        addEv(nextAt(end), `${charge} charge ends`, '#b8adff');
+                      }
+                      const events = Object.values(states).filter(s => s.entity_id.startsWith('event.'));
+                      const isExport = s => s.entity_id.includes('export') || String(s?.attributes?.friendly_name ?? '').toLowerCase().includes('export');
+                      const rates = [];
+                      ['current_day_rates', 'next_day_rates'].forEach(needle => {
+                        const ev = events.find(s => s.entity_id.includes('octopus_energy_electricity') && s.entity_id.includes(needle) && !isExport(s));
+                        (Array.isArray(ev?.attributes?.rates) ? ev.attributes.rates : []).forEach(r => {
+                          const p = Number(r.value_inc_vat) * 100, s0 = new Date(r.start), e0 = new Date(r.end);
+                          if (Number.isFinite(p) && !isNaN(s0) && !isNaN(e0)) rates.push({ s: s0, e: e0, p });
+                        });
+                      });
+                      rates.sort((a, b) => a.s - b.s);
+                      if (rates.length) {
+                        const lo = Math.min(...rates.map(r => r.p)), hi = Math.max(...rates.map(r => r.p));
+                        let prev = null;
+                        rates.forEach(r => {
+                          if (prev && Math.abs(r.p - prev.p) > 0.35 && Math.abs(r.s - prev.e) < 60000) {
+                            const peak = hi - lo > 1 && Math.abs(r.p - hi) <= 0.35;
+                            const cheap = hi - lo > 1 && Math.abs(r.p - lo) <= 0.35;
+                            addEv(r.s, `${peak ? 'Peak rate' : cheap ? 'Cheap rate' : 'Standard rate'} · ${r.p.toFixed(1)} p/kWh`, peak ? '#ff5f6d' : cheap ? '#55e58e' : '#66b3ff');
+                          }
+                          prev = r;
+                        });
+                      }
+                      [['Free Power', 'input_boolean.ecco_free_power_schedule_armed', 'input_datetime.ecco_free_power_schedule_start'],
+                       ['Dump to Grid', 'input_boolean.ecco_dump_to_grid_schedule_armed', 'input_datetime.ecco_dump_to_grid_schedule_start']].forEach(([label, armed, start]) => {
+                        const when = String(states[start]?.state ?? '');
+                        if (states[armed]?.state === 'on' && when.length === 19) addEv(new Date(when.replace(' ', 'T')), `${label} session · armed`, '#c07cff');
+                      });
+                      evs.sort((a, b) => a.t - b.t);
+                      if (!evs.length) return `<div style="font-size:12px;color:rgba(255,255,255,.55);">No sun, tariff or session events found for the next 24 hours.</div>`;
+                      const hhmm = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+                      const left = d => {
+                        const m = Math.round((d - now) / 60000);
+                        return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+                      };
+                      const dayTag = d => d.toDateString() === now.toDateString() ? '' : ' tomorrow';
+                      return `<div style="display:grid;gap:2px;">${evs.slice(0, 8).map(e => `<div style="display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:8px;align-items:baseline;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.05);">
+                        <span style="width:7px;height:7px;border-radius:50%;background:${e.tone};align-self:center;"></span>
+                        <span style="font-size:12px;color:rgba(255,255,255,.80);text-align:left;"><b style="font-size:13px;color:#fff;">${hhmm(e.t)}</b><span style="font-size:10px;color:rgba(255,255,255,.45);">${dayTag(e.t)}</span> &nbsp;${e.label}</span>
+                        <span style="font-size:11px;color:rgba(255,255,255,.46);white-space:nowrap;">in ${left(e.t)}</span>
+                      </div>`).join('')}</div>`;
+                    ]]]
+                styles:
+                  card:
+                    - border-radius: 16px
+                    - padding: 12px 14px
+                    - background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98))
+                    - border: 1px solid rgba(255,255,255,0.08)
+                    - box-shadow: 0 10px 30px rgba(0,0,0,0.22)
+                  grid:
+                    - grid-template-areas: '"n" "body"'
+                    - grid-template-columns: 1fr
+                    - grid-template-rows: min-content 1fr
+                    - row-gap: 6px
+                  name:
+                    - justify-self: start
+                    - align-self: center
+                    - font-size: 11px
+                    - font-weight: 800
+                    - text-transform: uppercase
+                    - letter-spacing: 0.05em
+                    - color: rgba(255,255,255,0.5)
+                  custom_fields:
+                    body:
+                      - justify-self: stretch
+                      - width: 100%
+                      - white-space: normal
+                # Home Assistant screen condition: this copy is for pages narrower than four columns; wider pages show the identical copy in the right-hand
+                # column beside the Energy Flow.
+                visibility:
+                  - condition: screen
+                    media_query: '(max-width: 1695px)'
+                grid_options:
+                  columns: full
+                  rows: auto
+
+          # ================= S9 SYSTEM HEALTH (span 4) =================
+          # OVW1: ONE System Health card. Column (a) is the former compact summary (the seven subsystem sensors, with the
+          # reason codes of any row that is not HEALTHY); column (b) is the former raw diagnostics card (the dongle
+          # entities) plus the correction-failures counter; column (c) holds the notes and the last update times.
+          # Monitoring only: nothing here gates a control.
   - title: Power flow
     path: ecco-power-flow
     icon: mdi:chart-line
@@ -1263,7 +1271,8 @@ views:
               rows: auto
             f4_always: true
             entities: *strip_entities
-      # ================= SYSTEM HEALTH: the legacy health and diagnostic tiles, kept as they are (the inverter temperatures moved to the Geek dashboard) =================
+      # ================= SYSTEM HEALTH: the legacy health tile stays open (its rows are the page); the read-only electrical detail and daily totals are FOLDED behind one heading (UI4);
+      # the inverter temperatures moved to the Geek dashboard =================
       - type: grid
         column_span: 4
         cards:
@@ -1349,142 +1358,149 @@ views:
               columns: 20
               rows: 6
 
-          - type: custom:button-card
-            section_mode: true
-            name: Electrical detail
-            icon: mdi:sine-wave
-            show_name: true
-            show_icon: true
-            show_state: false
-            tap_action:
-              action: none
-            custom_fields:
-              body: >
-                [[[
-                  const n = id => {
-                    const v = Number(states[id]?.state);
-                    return Number.isFinite(v) ? v : null;
-                  };
-                  const s = id => {
-                    const v = states[id]?.state;
-                    return v === undefined || ['unknown','unavailable','none',''].includes(String(v).toLowerCase()) ? '--' : String(v);
-                  };
-                  const f = (v, d=0, unit='') => v === null ? '--' : `${v.toFixed(d)}${unit}`;
-                  const battW = n('sensor.ecco_clock_dongle_ecco_battery_output_power');
-                  const battWord = battW === null ? '--' : `${Math.abs(battW).toFixed(0)} W ${battW > 0 ? 'discharging' : battW < 0 ? 'charging' : 'idle'}`;
-                  const rows = [
-                    ['Battery voltage', f(n('sensor.ecco_clock_dongle_ecco_battery_voltage'), 1, ' V'), '#39d27a'],
-                    ['Battery current', f(n('sensor.ecco_clock_dongle_ecco_battery_output_current'), 1, ' A'), '#39d27a'],
-                    ['Battery power', battWord, '#39d27a'],
-                    ['Load voltage L1 / frequency', `${f(n('sensor.ecco_clock_dongle_ecco_load_voltage_l1'), 1, ' V')} · ${f(n('sensor.ecco_clock_dongle_ecco_load_frequency'), 2, ' Hz')}`, '#42aaff'],
-                    ['Inverter output current L1', f(n('sensor.ecco_clock_dongle_ecco_inverter_output_current_l1'), 1, ' A'), '#42aaff'],
-                    ['PV1 / PV2', `${f(n('sensor.ecco_clock_dongle_ecco_pv1_power'), 0, ' W')} · ${f(n('sensor.ecco_clock_dongle_ecco_pv2_power'), 0, ' W')}`, '#ffbd3d'],
-                    ['Inverter output / state', `${f(n('sensor.ecco_clock_dongle_ecco_inverter_output_power'), 0, ' W')} · ${s('sensor.ecco_clock_dongle_ecco_inverter_system_state')}`, '#66b3ff'],
-                    ['Inverter output frequency', f(n('sensor.ecco_clock_dongle_ecco_inverter_output_frequency'), 2, ' Hz'), '#66b3ff'],
-                    ['AC / DC transformer', `${f(n('sensor.ecco_clock_dongle_ecco_temperature_ac_transformer'), 1, ' °C')} · ${f(n('sensor.ecco_clock_dongle_ecco_temperature_dc_transformer'), 1, ' °C')}`, '#ffbd3d'],
-                    ['Generator port', f(n('sensor.ecco_clock_dongle_ecco_generator_port_power'), 0, ' W'), '#aab4c3'],
-                    ['Dongle Wi-Fi', f(n('sensor.ecco_clock_dongle_wifi_signal'), 0, ' dBm'), '#55e58e'],
-                    ['Battery capacity', f(n('sensor.ecco_clock_dongle_ecco_battery_capacity_ah'), 0, ' Ah'), '#55e58e']
-                  ];
-                  return `<div style="display:grid;gap:3px;">
-                    ${rows.map(r => `<div style="display:grid;grid-template-columns:8px minmax(0,1fr) auto;align-items:center;gap:7px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.05);">
-                      <span style="width:7px;height:7px;border-radius:50%;background:${r[2]};"></span>
-                      <span style="font-size:12px;color:rgba(255,255,255,.62);white-space:normal;">${r[0]}</span>
-                      <span style="font-size:12px;font-weight:700;color:rgba(255,255,255,.92);text-align:right;">${r[1]}</span>
-                    </div>`).join('')}
-                  </div>`;
-                ]]]
-            styles:
-              card:
-                - border-radius: 16px
-                - padding: 12px 14px
-                - background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98))
-                - border: 1px solid rgba(255,255,255,0.08)
-                - box-shadow: 0 10px 30px rgba(0,0,0,0.22)
-              grid:
-                - grid-template-areas: '"i n" "body body"'
-                - grid-template-columns: 30px 1fr
-                - grid-template-rows: min-content 1fr
-                - row-gap: 8px
-              icon:
-                - width: 20px
-                - color: '#8f7cff'
-              name:
-                - justify-self: start
-                - align-self: center
-                - font-size: 15px
-                - font-weight: 700
-                - color: rgba(255,255,255,0.92)
-              custom_fields:
-                body:
-                  - justify-self: stretch
-                  - width: 100%
+          - type: custom:ecco-fold-card
+            title: "Detail and totals"
+            contents: "Electrical detail and daily energy totals"
             grid_options:
               columns: full
               rows: auto
-
-          # ---- COMING UP for pages narrower than four columns (V2.1: the same card as the right-hand column's, shown here instead; display only) ----
-          # See the right-hand column's copy: a Home Assistant screen condition shows exactly one of the two.
-          - type: custom:button-card
-            section_mode: true
-            name: Daily Energy Totals
-            show_icon: false
-            show_state: false
-            show_label: false
-            tap_action:
-              action: none
-            custom_fields:
-              bars: >
-                [[[
-                  const defs = [
-                    ['PV', 'sensor.ecco_clock_dongle_ecco_day_pv_energy', '#ffbd3d', 'rgba(255,189,61,.28)'],
-                    ['Load', 'sensor.ecco_clock_dongle_ecco_day_load_energy', '#42aaff', 'rgba(66,170,255,.28)'],
-                    ['Import', 'sensor.ecco_clock_dongle_ecco_day_grid_import', '#ff6376', 'rgba(255,99,118,.25)'],
-                    ['Export', 'sensor.ecco_clock_dongle_ecco_day_grid_export', '#b36cff', 'rgba(179,108,255,.25)'],
-                    ['Batt<br>Charge', 'sensor.ecco_clock_dongle_ecco_day_battery_charge', '#39d27a', 'rgba(57,210,122,.25)'],
-                    ['Batt<br>Discharge', 'sensor.ecco_clock_dongle_ecco_day_battery_discharge', '#65e39a', 'rgba(101,227,154,.25)']
-                  ];
-                  const vals = defs.map(d => {
-                    const v = Number(states[d[1]]?.state);
-                    return Number.isFinite(v) ? Math.max(v, 0) : 0;
-                  });
-                  const maxVal = Math.max(...vals, 1);
-                  return `<div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;align-items:end;height:225px;padding:4px 4px 0 4px;">
-                    ${defs.map((d,i) => {
-                      const v = vals[i];
-                      const pct = v <= 0 ? 1 : Math.max(6, Math.round((v / maxVal) * 100));
-                      const opacity = v <= 0 ? 0.25 : 1;
-                      return `<div style="height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;min-width:0;">
-                        <div style="font-size:15px;font-weight:700;color:rgba(255,255,255,.92);margin-bottom:2px;">${v.toFixed(1)}</div>
-                        <div style="font-size:10px;color:rgba(255,255,255,.52);margin-bottom:7px;">kWh</div>
-                        <div style="width:62%;height:${pct}%;min-height:3px;max-height:145px;border-radius:9px 9px 3px 3px;background:${d[2]};opacity:${opacity};box-shadow:0 0 18px ${d[3]};"></div>
-                        <div style="font-size:11px;font-weight:600;text-align:center;line-height:1.15;color:rgba(255,255,255,.68);margin-top:8px;min-height:27px;">${d[0]}</div>
+            cards:
+              - type: custom:button-card
+                section_mode: true
+                name: Electrical detail
+                icon: mdi:sine-wave
+                show_name: true
+                show_icon: true
+                show_state: false
+                tap_action:
+                  action: none
+                custom_fields:
+                  body: >
+                    [[[
+                      const n = id => {
+                        const v = Number(states[id]?.state);
+                        return Number.isFinite(v) ? v : null;
+                      };
+                      const s = id => {
+                        const v = states[id]?.state;
+                        return v === undefined || ['unknown','unavailable','none',''].includes(String(v).toLowerCase()) ? '--' : String(v);
+                      };
+                      const f = (v, d=0, unit='') => v === null ? '--' : `${v.toFixed(d)}${unit}`;
+                      const battW = n('sensor.ecco_clock_dongle_ecco_battery_output_power');
+                      const battWord = battW === null ? '--' : `${Math.abs(battW).toFixed(0)} W ${battW > 0 ? 'discharging' : battW < 0 ? 'charging' : 'idle'}`;
+                      const rows = [
+                        ['Battery voltage', f(n('sensor.ecco_clock_dongle_ecco_battery_voltage'), 1, ' V'), '#39d27a'],
+                        ['Battery current', f(n('sensor.ecco_clock_dongle_ecco_battery_output_current'), 1, ' A'), '#39d27a'],
+                        ['Battery power', battWord, '#39d27a'],
+                        ['Load voltage L1 / frequency', `${f(n('sensor.ecco_clock_dongle_ecco_load_voltage_l1'), 1, ' V')} · ${f(n('sensor.ecco_clock_dongle_ecco_load_frequency'), 2, ' Hz')}`, '#42aaff'],
+                        ['Inverter output current L1', f(n('sensor.ecco_clock_dongle_ecco_inverter_output_current_l1'), 1, ' A'), '#42aaff'],
+                        ['PV1 / PV2', `${f(n('sensor.ecco_clock_dongle_ecco_pv1_power'), 0, ' W')} · ${f(n('sensor.ecco_clock_dongle_ecco_pv2_power'), 0, ' W')}`, '#ffbd3d'],
+                        ['Inverter output / state', `${f(n('sensor.ecco_clock_dongle_ecco_inverter_output_power'), 0, ' W')} · ${s('sensor.ecco_clock_dongle_ecco_inverter_system_state')}`, '#66b3ff'],
+                        ['Inverter output frequency', f(n('sensor.ecco_clock_dongle_ecco_inverter_output_frequency'), 2, ' Hz'), '#66b3ff'],
+                        ['AC / DC transformer', `${f(n('sensor.ecco_clock_dongle_ecco_temperature_ac_transformer'), 1, ' °C')} · ${f(n('sensor.ecco_clock_dongle_ecco_temperature_dc_transformer'), 1, ' °C')}`, '#ffbd3d'],
+                        ['Generator port', f(n('sensor.ecco_clock_dongle_ecco_generator_port_power'), 0, ' W'), '#aab4c3'],
+                        ['Dongle Wi-Fi', f(n('sensor.ecco_clock_dongle_wifi_signal'), 0, ' dBm'), '#55e58e'],
+                        ['Battery capacity', f(n('sensor.ecco_clock_dongle_ecco_battery_capacity_ah'), 0, ' Ah'), '#55e58e']
+                      ];
+                      return `<div style="display:grid;gap:3px;">
+                        ${rows.map(r => `<div style="display:grid;grid-template-columns:8px minmax(0,1fr) auto;align-items:center;gap:7px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.05);">
+                          <span style="width:7px;height:7px;border-radius:50%;background:${r[2]};"></span>
+                          <span style="font-size:12px;color:rgba(255,255,255,.62);white-space:normal;">${r[0]}</span>
+                          <span style="font-size:12px;font-weight:700;color:rgba(255,255,255,.92);text-align:right;">${r[1]}</span>
+                        </div>`).join('')}
                       </div>`;
-                    }).join('')}
-                  </div>`;
-                ]]]
-            styles:
-              card:
-                - border-radius: 18px
-                - padding: 16px 18px 12px 18px
-                - background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98))
-                - border: 1px solid rgba(255,255,255,0.08)
-                - box-shadow: 0 10px 30px rgba(0,0,0,0.22)
-              grid:
-                - grid-template-areas: '"n" "bars"'
-                - grid-template-columns: 1fr
-                - grid-template-rows: min-content 1fr
-              name:
-                - justify-self: start
-                - font-size: 20px
-                - font-weight: 700
-                - color: rgba(255,255,255,0.92)
-                - padding-bottom: 4px
-              custom_fields:
-                bars:
-                  - width: 100%
-            grid_options:
-              columns: 24
-              rows: 5
+                    ]]]
+                styles:
+                  card:
+                    - border-radius: 16px
+                    - padding: 12px 14px
+                    - background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98))
+                    - border: 1px solid rgba(255,255,255,0.08)
+                    - box-shadow: 0 10px 30px rgba(0,0,0,0.22)
+                  grid:
+                    - grid-template-areas: '"i n" "body body"'
+                    - grid-template-columns: 30px 1fr
+                    - grid-template-rows: min-content 1fr
+                    - row-gap: 8px
+                  icon:
+                    - width: 20px
+                    - color: '#8f7cff'
+                  name:
+                    - justify-self: start
+                    - align-self: center
+                    - font-size: 15px
+                    - font-weight: 700
+                    - color: rgba(255,255,255,0.92)
+                  custom_fields:
+                    body:
+                      - justify-self: stretch
+                      - width: 100%
+                grid_options:
+                  columns: full
+                  rows: auto
 
-          # ---- TIME OF USE TABLE ----
+              # ---- COMING UP for pages narrower than four columns (V2.1: the same card as the right-hand column's, shown here instead; display only) ----
+              # See the right-hand column's copy: a Home Assistant screen condition shows exactly one of the two.
+              - type: custom:button-card
+                section_mode: true
+                name: Daily Energy Totals
+                show_icon: false
+                show_state: false
+                show_label: false
+                tap_action:
+                  action: none
+                custom_fields:
+                  bars: >
+                    [[[
+                      const defs = [
+                        ['PV', 'sensor.ecco_clock_dongle_ecco_day_pv_energy', '#ffbd3d', 'rgba(255,189,61,.28)'],
+                        ['Load', 'sensor.ecco_clock_dongle_ecco_day_load_energy', '#42aaff', 'rgba(66,170,255,.28)'],
+                        ['Import', 'sensor.ecco_clock_dongle_ecco_day_grid_import', '#ff6376', 'rgba(255,99,118,.25)'],
+                        ['Export', 'sensor.ecco_clock_dongle_ecco_day_grid_export', '#b36cff', 'rgba(179,108,255,.25)'],
+                        ['Batt<br>Charge', 'sensor.ecco_clock_dongle_ecco_day_battery_charge', '#39d27a', 'rgba(57,210,122,.25)'],
+                        ['Batt<br>Discharge', 'sensor.ecco_clock_dongle_ecco_day_battery_discharge', '#65e39a', 'rgba(101,227,154,.25)']
+                      ];
+                      const vals = defs.map(d => {
+                        const v = Number(states[d[1]]?.state);
+                        return Number.isFinite(v) ? Math.max(v, 0) : 0;
+                      });
+                      const maxVal = Math.max(...vals, 1);
+                      return `<div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;align-items:end;height:225px;padding:4px 4px 0 4px;">
+                        ${defs.map((d,i) => {
+                          const v = vals[i];
+                          const pct = v <= 0 ? 1 : Math.max(6, Math.round((v / maxVal) * 100));
+                          const opacity = v <= 0 ? 0.25 : 1;
+                          return `<div style="height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;min-width:0;">
+                            <div style="font-size:15px;font-weight:700;color:rgba(255,255,255,.92);margin-bottom:2px;">${v.toFixed(1)}</div>
+                            <div style="font-size:10px;color:rgba(255,255,255,.52);margin-bottom:7px;">kWh</div>
+                            <div style="width:62%;height:${pct}%;min-height:3px;max-height:145px;border-radius:9px 9px 3px 3px;background:${d[2]};opacity:${opacity};box-shadow:0 0 18px ${d[3]};"></div>
+                            <div style="font-size:11px;font-weight:600;text-align:center;line-height:1.15;color:rgba(255,255,255,.68);margin-top:8px;min-height:27px;">${d[0]}</div>
+                          </div>`;
+                        }).join('')}
+                      </div>`;
+                    ]]]
+                styles:
+                  card:
+                    - border-radius: 18px
+                    - padding: 16px 18px 12px 18px
+                    - background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98))
+                    - border: 1px solid rgba(255,255,255,0.08)
+                    - box-shadow: 0 10px 30px rgba(0,0,0,0.22)
+                  grid:
+                    - grid-template-areas: '"n" "bars"'
+                    - grid-template-columns: 1fr
+                    - grid-template-rows: min-content 1fr
+                  name:
+                    - justify-self: start
+                    - font-size: 20px
+                    - font-weight: 700
+                    - color: rgba(255,255,255,0.92)
+                    - padding-bottom: 4px
+                  custom_fields:
+                    bars:
+                      - width: 100%
+                grid_options:
+                  columns: 24
+                  rows: 5
+
+              # ---- TIME OF USE TABLE ----

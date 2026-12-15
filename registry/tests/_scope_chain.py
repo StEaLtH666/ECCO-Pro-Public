@@ -160,6 +160,8 @@ import _fixfw2_scope as _fixfw2  # noqa: E402
 import _fixfw3_scope as _fixfw3  # noqa: E402
 import _fixfw4_scope as _fixfw4  # noqa: E402
 import _ui3_scope as _ui3  # noqa: E402
+import _uifix_scope as _uifix  # noqa: E402
+import _ui4_scope as _ui4  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _sgt1_scope as _sgt1  # noqa: E402
@@ -2119,7 +2121,37 @@ FIXFW4 = Entry(
          "boots; the six editor applies pass the staged mode bits to the guard; the safety census reads the R1 runtime (Safe To Flash and the gated Restart); a comment of the register 244 retire; no entity, global, script or Modbus "
          "operation is added; registry data changed only by the removal of the never-emitted readiness token FIRMWARE_IDENTITY; nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4)
+# uifix (the dashboard fix lane of the v1 release candidate, round 3; _uifix_scope.py): made after ui3 on its lane; re-linked behind fixfw4 at the part F integration, so its parent is fixfw4. FROZEN edit (PEX): home-assistant/dashboards/ecco_pro.yaml, the installed Overview: ONE card, the Grid Status button-card, which
+# read any state other than "on" of the grid-connection flag as an outage and so showed a false GRID OUTAGE when the flag was unavailable or unknown (owner direction 1 of 14 Dec 2026, isolated Home Assistant finding D2-28); it now says GRID STATUS UNKNOWN in
+# amber for such a reading and GRID OUTAGE only for an exact "off". The rest of the file is byte-identical. Deploying a changed Overview is a separate, gated deployment (nothing is installed). No chain-pinned artifact, global, script, sensor, interval,
+# durable commit or Modbus operation is touched: the deltas are empty. ZERO registry data, Intelligence or ecco_core change.
+UIFIX = Entry(
+    id="uifix", pr="UIFIX", commit="unmerged",
+    added_files=_uifix.ADDED_FILES,
+    frozen_reverts=dict(_uifix.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of the file after uifix
+        _uifix.DASHBOARD_REL: "cca3080a8f57267ab52c5337a9871f2d9f95ceb2ee4b7a113ac28c6e7d31ceb8",
+    },
+    # _pex.fingerprint(UIFIX): hashes its parent fixfw4's fingerprint and every declaration above
+    fingerprint="4ffe759bae157bead5b85da904f0f4a3c2f3ac7b2d9b97b8788da6fabcb9f6dd",
+    note="the installed Overview's Grid Status card says GRID STATUS UNKNOWN (amber) for an unavailable or unknown grid-connection reading and GRID OUTAGE only for an exact off (owner direction 1, 14 Dec 2026; "
+         "finding D2-28); display configuration only: ZERO firmware, Home Assistant package, deployment, registry, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
+)
+# ui4 (the dashboard phone-height lane of the v1 release candidate, round 4; _ui4_scope.py): made after uifix, so its parent is uifix. CHAIN-PINNED edit: the HA deployment manifest only (one frontend_assets entry registers the Fold card,
+# frontend/ecco-fold-card/ecco-fold-card.js, a single dependency-free ES module with no build step that folds the READ-ONLY legacy display tiles of the Production dashboard behind one heading each; resource registration stays manual;
+# the dashboards comment names it). No global, script, sensor, interval, durable commit or Modbus operation is touched: the deltas are empty. ZERO registry data, Intelligence or ecco_core change; nothing is installed.
+UI4 = Entry(
+    id="ui4", pr="UI4", commit="unmerged",
+    reverts=dict(_ui4.PINNED_REVERTERS),
+    checkpoints={HA_MANIFEST: "9e6f077d39c7cb2f4512efca0c71614c05db9cf8e517b43cd7145ad25c455810"},   # sha256 (LF) of the manifest after ui4
+    deltas={},
+    added_files=_ui4.ADDED_FILES,
+    # _pex.fingerprint(UI4): hashes its parent uifix's fingerprint and every declaration above
+    fingerprint="047c28a9fc6ae3d708db20e3137cad8164a4949de4d41678ea1d698f3cfd5b23",
+    note="the Fold card (offline, not installed): the HA manifest registers frontend/ecco-fold-card, which folds the read-only legacy display tiles of the Production dashboard behind one heading each "
+         "(a tile with any control is never folded); display only: ZERO firmware, Home Assistant package, registry, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

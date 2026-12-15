@@ -50,9 +50,18 @@ export interface SharedChildState {
   motion: "auto" | "off";
 }
 
-/** What the child is created with: its own entry, forced onto the dock surface in the dark theme (UI_SPEC 2.4). */
+/**
+ * Home Assistant's own card options belong to its hui-card wrapper, which createCardElement does NOT create: a hosted child never gets them applied (a `visibility` rule is ignored, `card_mod`
+ * and `grid_options` do nothing), and a child with a strict configuration (ecco-strategy-card: "card_mod is not a known option") refuses the whole entry, so its dock becomes a placeholder.
+ * They are therefore not forwarded: put them on the shell card itself, which Home Assistant does wrap. (Found in the isolated Home Assistant run, lane D2, 14 Dec 2026.)
+ */
+export const HUI_CARD_OPTIONS: readonly string[] = ["visibility", "grid_options", "layout_options", "view_layout", "card_mod"];
+
+/** What the child is created with: its own entry (without the options above), forced onto the dock surface in the dark theme (UI_SPEC 2.4). */
 export function childConfig(entry: DockEntry, shared: SharedChildState): Record<string, unknown> {
-  return { ...entry, surface: "dock", theme: "dark", perf: shared.perf, motion: shared.motion };
+  const own: Record<string, unknown> = { ...entry };
+  for (const k of HUI_CARD_OPTIONS) delete own[k];
+  return { ...own, surface: "dock", theme: "dark", perf: shared.perf, motion: shared.motion };
 }
 
 /** A stable key of an entry: a changed entry rebuilds that child, nothing else does. */

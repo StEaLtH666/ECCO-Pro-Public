@@ -672,6 +672,39 @@ TEXT_EDITS = {
     (10, 0, 1): [("saved known-good profile", "saved profile", 3), ("outside what Fallback V1 can save or restore", "outside what the saved profile can store or restore", 1)],
     (10, 0, 2): [("is outside what Fallback V1 can save or restore.", "is outside what the saved profile can store or restore.", 2)],
 }
+# UI4 (phone page height, 15 Dec 2026): the READ-ONLY legacy display tiles are folded, one group per page, behind one heading that says what is inside and how many tiles there are
+# (custom:ecco-fold-card; frontend/ecco-fold-card). A folded tile is the legacy card text reused byte for byte, indented by FOLD_SHIFT spaces because it now sits one level down, inside the
+# fold's `cards:` list. NEVER folded (they stay top-level cards exactly as before): any tile that carries a control, a guarded action, STOP GRID CHARGING, a recovery state, an alert or a
+# health state: the System Health subsystem tile (its red and green rows ARE the page), the headings with their health badges, the Power flow chart's data-status line, the Gentle WHY
+# panel, the guarded TOU editor, the Exporting start panel. The fold card refuses to fold a tile that is not a plain display (see its README), and a repository test runs that very code over
+# every folded tile: so the two lists below cannot hide a control even by a mistake here.
+FOLD_SHIFT = 4
+FOLD_TAG = "custom:ecco-fold-card"
+# fold id -> (title, what is inside, the legacy cards in the order they are shown). Text is plain ASCII, Production words.
+FOLDS = {
+    "intelligence_tariffs": ("Tariff details", "Rates, tariff intelligence, tariff now, coming up",
+                             [(V_TARIFFS, 0, 3), (V_INTEL, 0, 8), (V_OVERVIEW, 3, 3), (V_OVERVIEW, 3, 4), (V_OVERVIEW, 7, 1)]),
+    "system_health_details": ("Detail and totals", "Electrical detail and daily energy totals",
+                              [(V_OVERVIEW, 7, 0), (V_SYSTEM, 0, 2)]),
+}
+# legacy card key -> fold id (derived: one place to edit)
+FOLDED = {key: fid for fid, (_t, _c, keys) in FOLDS.items() for key in keys}
+
+
+def shifted(lines) -> list[str]:
+    """A legacy card's lines as they sit inside a fold: every non-blank line indented by FOLD_SHIFT spaces (a blank line stays as it is; the YAML meaning is unchanged)."""
+    return [(" " * FOLD_SHIFT + ln) if ln.strip() else ln for ln in lines]
+
+
+def fold_card(S, fid: str) -> list[str]:
+    title, contents, keys = FOLDS[fid]
+    out = [f"          - type: {FOLD_TAG}", f"            title: {q(title)}", f"            contents: {q(contents)}",
+           "            grid_options:", "              columns: full", "              rows: auto", "            cards:"]
+    for key in keys:
+        out += shifted(S.card(*key))
+    return out
+
+
 # D-UI-2: the Real House 3D card as an eighth Production view (the generator flag; off by default, the shell replaces it)
 INCLUDE_REAL_HOUSE_VIEW = False
 
@@ -726,8 +759,8 @@ def production_views(S) -> list[str]:
                        comment=["================= STRATEGY: today and tomorrow as two docks with confidence, reasons in plain words, lanes, energy and cost. Advice only: nothing here applies anything ================="])
     out += one_section([S.card(V_OVERVIEW, 3, 2), entities_card("Forecast dampening in use and the advised windows", FORECAST, readonly=FORECAST_READONLY)],
                        comment=["================= FORECAST: the Weather card (compact daily) and the dampening factor in use, read-only ================="])
-    out += one_section([S.heading_card(V_TARIFFS, 0, 0), S.card(V_TARIFFS, 0, 3), S.card(V_INTEL, 0, 8), S.card(V_OVERVIEW, 3, 3), S.card(V_OVERVIEW, 3, 4), S.card(V_OVERVIEW, 7, 1)],
-                       comment=["================= TARIFFS: the legacy tariff cards, kept as they are (Coming up twice: the wide-screen and the narrow-screen variant of one card) ================="])
+    out += one_section([S.heading_card(V_TARIFFS, 0, 0), fold_card(S, "intelligence_tariffs")],
+                       comment=["================= TARIFFS: the legacy tariff cards, kept as they are and FOLDED behind one heading (UI4; Coming up twice: the wide-screen and the narrow-screen variant of one card) ================="])
     # ---- 5 Power flow ----
     out += view_head(*PRODUCTION_VIEWS[4])
     out += strip_section()
@@ -744,8 +777,9 @@ def production_views(S) -> list[str]:
     # ---- 7 System Health ----
     out += view_head(*PRODUCTION_VIEWS[6])
     out += strip_section()
-    out += one_section([S.heading_card(V_SYSTEM, 0, 0), S.card(V_SYSTEM, 0, 4), S.card(V_OVERVIEW, 7, 0), S.card(V_SYSTEM, 0, 2)],
-                       comment=["================= SYSTEM HEALTH: the legacy health and diagnostic tiles, kept as they are (the inverter temperatures moved to the Geek dashboard) ================="])
+    out += one_section([S.heading_card(V_SYSTEM, 0, 0), S.card(V_SYSTEM, 0, 4), fold_card(S, "system_health_details")],
+                       comment=["================= SYSTEM HEALTH: the legacy health tile stays open (its rows are the page); the read-only electrical detail and daily totals are FOLDED behind one heading (UI4);",
+                                "the inverter temperatures moved to the Geek dashboard ================="])
     if INCLUDE_REAL_HOUSE_VIEW:
         out += view_head("Real House", "ecco-real-house", "mdi:home-lightning-bolt")
         out += strip_section()
@@ -768,7 +802,8 @@ HEADER_PRODUCTION = """# ECCO Production dashboard v9.0.0 (UI3 phase 2, STAGED /
 # Charging (Gentle and Free Power), Exporting (Dump to Grid), Controls, Strategy and the Power Flow chart. Legacy cards that are kept are copied byte for byte (or with the declared text
 # edits); the ones that are not placed are listed with their replacement in the builder's RETIRED table and proven by a test. ecco_pro.yaml itself is untouched; the Real House 3D card,
 # its private bundle and its plates stay on that installed Overview (the generator flag include_real_house_view adds the unchanged 3D card as an eighth view here).
-# The dashboard URL path at registration must be ecco-production (two cards link to other views by full path). Display and guarded helper controls only; no firmware, package or
+# Two groups of read-only legacy display tiles (the Intelligence tariff tiles; the System Health electrical detail and daily totals) are folded behind one heading each by custom:ecco-fold-card (UI4),
+# a card resource like the others; a tile with any control is never folded. The dashboard URL path at registration must be ecco-production (two cards link to other views by full path). Display and guarded helper controls only; no firmware, package or
 # automation change. The site's preservation policy for this file is made at install (tools/ecco_dashboard_guard.py make-policy).
 """
 HEADER_GEEK = """# ECCO Geek dashboard v9.0.0 (UI3 phase 2, STAGED / NOT LIVE-PROVEN) - the administrator dashboard (register it with "Require admin").

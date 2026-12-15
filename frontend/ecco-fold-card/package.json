@@ -1,0 +1,17 @@
+{
+  "name": "ecco-fold-card",
+  "version": "0.1.0",
+  "description": "A dependency-free Home Assistant Lovelace card: folds read-only display tiles under one heading that says what is inside and how many tiles there are. A tile with any control is never folded.",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "custom-card",
+    "ecco"
+  ],
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
+  }
+}

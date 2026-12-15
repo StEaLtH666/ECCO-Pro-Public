@@ -370,7 +370,7 @@ intelligence_dashboard:
 # (run it with --write after any change to ecco_pro.yaml), so every kept card is reused byte for byte; ecco_pro.yaml itself is not edited. Production is the everyday
 # dashboard (seven views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health; register it with the URL path ecco-production);
 # Geek is registered with "Require admin". The new card resources (the frontend_assets below: status strip, scene shell, Charging, Exporting, Controls, Strategy, Power Flow
-# chart, Recovery panel) are registered first; neither dashboard replaces the live one. Production has no Real House 3D card (the scene shell replaces it; the installed
+# chart, Recovery panel, Fold) are registered first; neither dashboard replaces the live one. Production has no Real House 3D card (the scene shell replaces it; the installed
 # Overview keeps the card): the host dashboard-guard policy (tools/ecco_dashboard_guard.py make-policy) is made for the Overview file only, and any site layer of the shell's
 # scene block (plate pack and routing) is a decision recorded in the UI3 handover.
 production_dashboard:
@@ -494,6 +494,16 @@ frontend_assets:
     restart_required: false
     resource_registration: manual
     resource_url: /local/ecco/ecco-recovery-panel-card.js
+  # Fold card - UI4 (dashboard phone-height lane; NOT installed, NOT LIVE-PROVEN; read-only): folds the READ-ONLY legacy display tiles of the Production dashboard (the Intelligence tariff tiles,
+  # the System Health electrical detail and daily totals) behind one heading each, closed by default on a phone and a tablet. It hosts the tiles through Home Assistant's own card helper and so must be
+  # registered as a module resource before the Production dashboard is applied; without it those tiles are not drawn. It reads no entity, calls no service and stores nothing; a tile with any control is
+  # never folded. A single dependency-free ES module (no dist build step). Resource registration stays a manual step.
+  - source: frontend/ecco-fold-card/ecco-fold-card.js
+    destination: /config/www/ecco/ecco-fold-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-fold-card.js
 
 firmware:
   source: firmware/ecco_clock_dongle_stage3_4_free_power.yaml

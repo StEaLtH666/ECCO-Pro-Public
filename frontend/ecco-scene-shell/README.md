@@ -64,6 +64,10 @@ changes). A custom tag that is not registered yet is waited for (3 s); if it nev
 not installed: tag") and picks the card up when it does register. Without `loadCardHelpers` the fallback is `customElements.whenDefined` with a
 3 s timeout, then `document.createElement` and `setConfig`. If Home Assistant answers with its error card, the placeholder says the card could not be built.
 
+Options of Home Assistant's own card wrapper (`visibility`, `card_mod`, `grid_options`, `layout_options`, `view_layout`) are **not forwarded** to a docked child: `createCardElement` does not
+create the `hui-card` wrapper that applies them (measured in the isolated Home Assistant 2026.12.2, lane D2), a `visibility` rule on a dock would be ignored and a child with a strict
+configuration would refuse the entry. Put them on the shell card itself. The shell's own `visibility` and `grid_options` work.
+
 ### Handshake with child cards (for lanes A, B and C)
 
 Attributes the shell sets on every child element: `data-ecco-theme="dark"`, `data-ecco-perf="low|full"`, `data-ecco-motion="off"` (absent when

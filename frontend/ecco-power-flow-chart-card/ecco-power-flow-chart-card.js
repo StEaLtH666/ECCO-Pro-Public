@@ -207,6 +207,28 @@ export function parseHistory(rows) {
   return out;
 }
 
+/**
+ * Home Assistant's recorder stores a state only when it CHANGES, so a reading that holds for hours (the battery at exactly 3,000 W for a whole Gentle charge, a solar sensor at 0 W all
+ * night) has ONE row, and runs() would treat the silence as a break of more than GAP_MS and draw a hole with a "no data" tooltip in the middle of an unbroken charge. History graphs
+ * of Home Assistant itself hold a value until the next change; so does this step: across a silence longer than gapMs the last VALUE is repeated every half gap (so that a tooltip
+ * finds a point under the pointer) and once more just before the next row, or just before `endMs` after the last row. A null row (unknown or unavailable) still breaks the line:
+ * only a held VALUE is carried forward, never an unreadable one.
+ */
+export function holdSteps(points, endMs, gapMs = GAP_MS) {
+  const out = [];
+  const step = Math.max(60000, Math.floor(gapMs / 2));
+  for (let i = 0; i < points.length; i += 1) {
+    const p = points[i];
+    out.push(p);
+    if (p.v === null) continue;
+    const nextT = i + 1 < points.length ? points[i + 1].t : endMs;
+    if (!Number.isFinite(nextT) || nextT - p.t <= gapMs) continue;
+    for (let t = p.t + step; t < nextT - 1; t += step) out.push({ t, v: p.v });
+    out.push({ t: nextT - 1, v: p.v });
+  }
+  return out;
+}
+
 /** recorder/statistics_during_period rows -> [{t, v}] for one field ('change' or 'mean'); null where the field is absent. */
 export function parseStatistics(rows, field) {
   const out = [];
@@ -3696,7 +3718,7 @@ export function buildModel(cfg, period, results, { nowMs, tz, states = {}, hidde
     for (const k of POWER_KEYS) {
       const id = cfg.entities[k];
       if (!id) continue;
-      let pts = parseHistory(hist[id]);
+      let pts = holdSteps(parseHistory(hist[id]), tEnd);
       if (!pts.length || pts.every((p) => p.v === null)) {
         const hs = parseStatistics(hourly[id], 'mean').map((p) => ({ t: p.t + 30 * 60000, v: p.v }));
         if (hs.some((p) => p.v !== null)) { pts = hs; fromStats += 1; }

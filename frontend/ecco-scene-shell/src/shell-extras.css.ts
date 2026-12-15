@@ -104,4 +104,24 @@ export const SHELL_EXTRA_CSS = `
 .ecco-gauge__tick {
   stroke: var(--ecco-text-2);
 }
+/* UIFIX (round 3, mobile scrolling): on a phone the four navigation tiles are a 2 x 2 grid of compact tiles (30 px badge, no chevron, 44 px or more high) instead of four full-width rows; every
+   title and live line is kept in full (the line wraps instead of being cut) */
+@container (max-width: 479px) {
+  .ecco-nav-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ecco-nav-tile {
+    grid-template-columns: 30px minmax(0, 1fr);
+    align-items: start;
+    gap: 8px;
+    min-height: var(--ecco-tap);
+    padding: 8px 10px;
+  }
+  .ecco-nav-tile .ecco-icon-badge {
+    --ecco-badge: 30px;
+  }
+  .ecco-nav-tile > .ecco-icon:last-child {
+    display: none;
+  }
+}
 `;

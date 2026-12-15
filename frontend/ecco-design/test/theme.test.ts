@@ -21,6 +21,25 @@ class FakeHost implements AttrHost {
 const DARK = { themes: { darkMode: true } };
 const LIGHT = { themes: { darkMode: false } };
 
+test("a dock keeps the density its shell gave it: the dock's own width never clears it (an explicit wall in its config still wins)", () => {
+  const dock = new FakeHost();
+  dock.setAttribute("data-surface", "dock");
+  dock.setAttribute("data-ecco-density", "wall");
+  assert.equal(applyDensity(dock, undefined, 520), "wall", "auto: the shell's value stays, whatever the dock's own width");
+  assert.equal(dock.getAttribute("data-ecco-density"), "wall");
+  assert.equal(applyDensity(dock, "auto", null), "wall");
+  assert.equal(applyDensity(dock, false, 520), "normal", "wall: false in the dock's own config wins");
+  assert.equal(dock.getAttribute("data-ecco-density"), null);
+  assert.equal(applyDensity(dock, true, 520), "wall", "wall: true wins too");
+  const plain = new FakeHost();
+  plain.setAttribute("data-surface", "dock");
+  assert.equal(applyDensity(plain, undefined, 1700), "normal", "a dock the shell left at normal density stays normal");
+  const flat = new FakeHost();
+  flat.setAttribute("data-ecco-density", "wall");
+  assert.equal(applyDensity(flat, undefined, 800), "normal", "a flat card still decides from its own width");
+  assert.equal(flat.getAttribute("data-ecco-density"), null);
+});
+
 test("scene and dock surfaces are always dark, whatever Home Assistant or the config say (D-UI-1)", () => {
   for (const surface of ["scene", "dock"] as const) {
     for (const hass of [DARK, LIGHT, null, undefined, {}]) {

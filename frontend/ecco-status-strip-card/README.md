@@ -23,6 +23,13 @@ charge from the grid is open. A dependency-free ES module (no build step); statu
   the new STOP GRID CHARGING button reads unknown from the flash until its first press. It is enabled then; only a missing or unavailable
   button is drawn disabled (with the text that points to the inverter display).
 
+## The emergency region: a compact bar at rest, the full region when something is open (UIFIX, round 3)
+
+With `f4_always` the region is always there, so it is a compact bar when nothing needs it (`data-f4mode="rest"` on the strip frame): one bordered red row with the sentence as a caption beside the 56 px
+STOP GRID CHARGING button (the "Emergency stop" eyebrow is dropped; the group keeps its label). It is the full region (`data-f4mode="open"`) while a charge, an export, a recovery, a stop in progress,
+an owed stop or an unreadable charging flag is open, and whenever the button is not available (its refusal text keeps the whole region). The button markup is the same in both modes, so a press or a focus
+survives a change of mode; a button that has never been pressed (`unknown`) works at rest. The region spans the strip below 860 px and is the third column of the one row from 860 px.
+
 ## Configuration (every id comes from the dashboard; the card spells none)
 
 ```yaml

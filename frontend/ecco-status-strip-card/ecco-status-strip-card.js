@@ -346,13 +346,16 @@ export function deriveStatus(cfg, getState, nowMs, opts = {}) {
 
   // --- the F4 region ---
   const f4always = !!cfg.f4_always;
-  const f4Visible = f4always || latched || leases.length > 0 || deadman || deadmanUnknown || leaseUnknown.length > 0
-    || f4Pending || f4Unconfirmed || owed;
+  const f4Open = latched || leases.length > 0 || deadman || deadmanUnknown || leaseUnknown.length > 0 || f4Pending || f4Unconfirmed || owed;
+  const f4Visible = f4always || f4Open;
   const btn = E.f4_button;
   const f4Enabled = buttonAvailable(btn); // unknown = never pressed = pressable (UI-01); only missing or unavailable is disabled
   const f4 = {
     visible: f4Visible,
     enabled: f4Enabled,
+    // UIFIX (owner direction 4, coordinator decision D2): the region is a compact bar AT REST (visible only because it is always on: nothing is charging or owed, no stop is in progress, no flag
+    // is unreadable, and the button can be pressed) and the full region as soon as a charge, an export, a recovery, a stop in progress or an unreadable flag is open, or the button is unavailable.
+    mode: f4Open || !f4Enabled ? 'open' : 'rest',
     why: f4Visible ? f4Why({ latched, leases, deadman, owed, f4Pending, f4Unconfirmed, deadmanUnknown, leaseUnknown }) : '',
     state: f4s,
     stateText: f4s ? f4StateText(f4s) : 'stop state unknown',
@@ -3512,6 +3515,42 @@ const CARD_CSS = `
 .ecco-emergency__ctl,.ecco-emergency__txt{min-width:0;display:grid;gap:var(--ecco-s-2)}
 .ecco-emergency__txt:empty,.ecco-emergency__ctl:empty{display:none}
 .ecco-chip{overflow-wrap:anywhere}
+/* UIFIX (round 3; owner direction 4 and coordinator decision D2): the always-visible STOP GRID CHARGING is a COMPACT BAR at rest and the full region as soon as something is open.
+   AT REST (data-f4mode="rest": visible only because it is always on): one bordered red row, the sentence as a caption beside a 56 px button that is never smaller (the label of the group is its
+   aria-label, the "Emergency stop" eyebrow is dropped). OPEN (a charge, an export, a recovery, a stop in progress, an unreadable flag, or a button that is not available): the full region,
+   its why-line and its refusal text in full. The region spans the strip at rest and whenever the strip is calm (a calm strip has only two columns, so from 640 px the region used to land in
+   the orb column and squeezed the text into a 290 px column: the strip was 400 px high at 768 px); an open region of a busy strip keeps the design's third column from 640 px, as before;
+   from 860 px it is the third column of the one row in every state. */
+.ecco-scope .ecco-strip--calm .ecco-emergency,.ecco-scope .ecco-strip[data-f4mode="rest"] .ecco-emergency{grid-column:1/-1}
+.ecco-scope .ecco-strip[data-f4mode="rest"]{grid-template-columns:auto minmax(0,1fr)}
+.ecco-scope .ecco-strip[data-f4mode="rest"] .ecco-emergency{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 12px;padding:8px 8px 8px 14px;border-radius:var(--ecco-r-tile)}
+.ecco-scope .ecco-strip[data-f4mode="rest"] .ecco-emergency__label{display:none}
+.ecco-scope .ecco-strip[data-f4mode="rest"] .ecco-emergency__why{font-size:var(--ecco-fs-caption);line-height:1.3}
+.ecco-scope .ecco-strip[data-f4mode="rest"] .ecco-btn--emergency{min-width:132px;max-width:220px;padding:0 14px;font-size:14px;line-height:1.15;white-space:normal;letter-spacing:.02em}
+@container (max-width: 439px){
+  .ecco-scope .ecco-strip[data-f4mode="rest"] .ecco-btn--emergency{width:132px}
+}
+@container (min-width: 520px) and (max-width: 639px){
+  .ecco-scope .ecco-strip[data-f4mode="open"] .ecco-emergency{grid-template-columns:minmax(0,1fr) minmax(200px,280px);align-items:center}
+}
+@container (min-width: 640px) and (max-width: 859px){
+  .ecco-scope .ecco-strip--calm[data-f4mode="open"] .ecco-emergency{grid-template-columns:minmax(0,1fr) minmax(200px,280px);align-items:center}
+}
+@container (min-width: 860px){
+  .ecco-scope .ecco-strip,.ecco-scope .ecco-strip--calm,.ecco-scope .ecco-strip[data-f4mode]{grid-template-columns:auto minmax(0,1fr) minmax(320px,400px);align-items:center}
+  .ecco-scope .ecco-strip .ecco-emergency,.ecco-scope .ecco-strip[data-f4mode] .ecco-emergency{grid-column:3;grid-row:1}
+}
+/* a phone: the orb stands beside the three text lines only, and the chips use the whole width under them (they were stacked one per row in the narrow text column) */
+@container (max-width: 639px){
+  .ecco-scope .ecco-strip{row-gap:3px;column-gap:12px;padding:8px 12px}
+  .ecco-scope .ecco-strip[data-f4mode="rest"] .ecco-emergency{padding:6px 6px 6px 12px}
+  .ecco-scope .ecco-strip__body{display:contents}
+  .ecco-scope .ecco-strip .ecco-orb{grid-column:1;grid-row:1/span 3;align-self:start}
+  .ecco-scope .ecco-strip__level,.ecco-scope .ecco-strip__title,.ecco-scope .ecco-strip__text{grid-column:2}
+  .ecco-scope .ecco-strip__chips{grid-column:1/-1;margin-top:5px;gap:4px}
+  .ecco-scope .ecco-strip__chips .ecco-chip{padding:2px 8px;min-height:26px}
+  .ecco-scope .ecco-strip .ecco-emergency{margin-top:5px}
+}
 .ecco-cfgerr{margin:0;padding:var(--ecco-s-3) var(--ecco-s-4);border-radius:var(--ecco-r-sub);border:1px solid var(--ecco-a-line);background:var(--ecco-a-soft);color:var(--ecco-a-ink);font-size:var(--ecco-fs-sm)}
 `;
 export const STYLE = `${DESIGN_CSS}\n${CARD_CSS}`;
@@ -3588,7 +3627,7 @@ export function renderF4(f4, ui = {}) {
 
 export function renderStatus(model, ui = {}) {
   const live = stripRole(model) === 'alert' ? 'role="alert"' : 'role="status" aria-live="polite"';
-  return `<div class="ecco-scope"><div class="${stripClass(model, ui)}" data-level="${esc(model.level)}"${ui.surface ? ` data-surface="${esc(ui.surface)}"` : ''} ${live}>`
+  return `<div class="ecco-scope"><div class="${stripClass(model, ui)}" data-level="${esc(model.level)}"${ui.surface ? ` data-surface="${esc(ui.surface)}"` : ''} ${live} data-f4mode="${model.f4.mode}">`
     + `<span class="ecco-orb" aria-hidden="true">${renderOrb(model.level)}</span>`
     + `<div class="ecco-strip__body">${renderBody(model, ui)}</div>${renderF4(model.f4, ui)}</div></div>`;
 }
@@ -3611,7 +3650,7 @@ export function regionPlan(model, ui = {}) {
   return {
     attrs: {
       class: stripClass(model, ui), 'data-level': model.level, 'data-surface': ui.surface || 'flat',
-      role: stripRole(model), 'aria-live': stripRole(model) === 'alert' ? null : 'polite',
+      role: stripRole(model), 'aria-live': stripRole(model) === 'alert' ? null : 'polite', 'data-f4mode': model.f4.mode,
     },
     f4Visible: model.f4.visible,
     html: { orb: renderOrb(model.level), body: renderBody(model, ui), f4text: renderF4Text(model.f4, ui), f4btn: renderF4Button(model.f4) },
