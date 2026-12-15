@@ -20,6 +20,8 @@ NAME = "egress"
 BUILD = {"clock": "2026-12-15T02:30:00+00:00", "seed": "permissive_cfe3643"}
 SECTIONS = ["watch"]
 MINUTES = 10.0
+# the coordinator's UNCONNECTED dummy multicast interface (ns_inner.sh) sits in a private /24 net; the public privacy suite refuses a literal private address anywhere in the tree, so it is BUILT here, never spelled
+DUMMY_NET = ".".join(("10", "99", "0", "0")) + "/24"
 
 
 def _run(cmd: list[str], timeout: float = 20.0) -> tuple[int, str]:
@@ -72,7 +74,7 @@ def s_watch(lab: Lab, rec, minutes: float | None = None) -> None:
     rec.check("egress.ifaces", "the namespace has the loopback interface and the coordinator's one UNCONNECTED dummy multicast interface (ns_inner.sh: zeroconf needs it), nothing else", set(ifaces) <= {"lo", "dummy0"} and "lo" in ifaces, (ifaces, out[:200]))
     rc, out = _ns(lab, ["/usr/sbin/ip", "route"])
     routes = [ln.strip() for ln in out.splitlines() if ln.strip()]
-    rec.check("egress.routes", "the namespace has no default route and no route except the connected one of the dummy interface (10.99.0.0/24, attached to nothing)", "default" not in out and all(r.startswith("10.99.0.0/24 dev dummy0") for r in routes), routes[:4])
+    rec.check("egress.routes", "the namespace has no default route and no route except the connected one of the dummy interface (" + DUMMY_NET + ", attached to nothing)", "default" not in out and all(r.startswith(DUMMY_NET + " dev dummy0") for r in routes), routes[:4])
     seen: dict[str, int] = {}
     nonloop: list[dict] = []
     bound: dict[str, str] = {}

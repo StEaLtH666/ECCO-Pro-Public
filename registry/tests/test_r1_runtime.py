@@ -31,7 +31,7 @@ import _r1_host as H  # noqa: E402
 CHK = H.Checker()
 check = CHK.check
 
-MIN_PASS = 839  # the number of PASS lines the unmutated harness must print (a scenario silently dropped lowers it; round 3: +51 for the manual clock sync guard; round 4: +147 for the verification fixes)
+MIN_PASS = 842  # the number of PASS lines the unmutated harness must print (a scenario silently dropped lowers it; round 3: +51 for the manual clock sync guard; round 4: +147 for the verification fixes; part F: +3 for ED-01, the refusal texts fit the editor's 120 characters)
 
 MUTANTS = [
     ("profile v2: targets copied from the source words", "    p.reg268_273[i] = w[7 + i];\n    p.reg274_279[i] = w[13 + i];\n    p.reg250_255[i] = w[22 + i];\n  }\n  p.reg232 = w[19];", "    p.reg268_273[i] = w[13 + i];\n    p.reg274_279[i] = w[13 + i];\n    p.reg250_255[i] = w[22 + i];\n  }\n  p.reg232 = w[19];"),
@@ -350,9 +350,14 @@ MUTANTS = [
     ('FW2 (b): the held mark is not handed over once', '  const bool h = rt.editor_held;\n  rt.editor_held = false;\n  return h;', '  const bool h = rt.editor_held;\n  return h;'),
     ('FW2 (b): a second out of range is accepted', 'inline uint8_t r1_live_slot_mask(bool table_ok, uint16_t minute_of_day, uint8_t second_of_minute, const uint16_t *times) {\n  if (!table_ok || minute_of_day >= 1440 || second_of_minute > 59) return 0x3F;', 'inline uint8_t r1_live_slot_mask(bool table_ok, uint16_t minute_of_day, uint8_t second_of_minute, const uint16_t *times) {\n  if (!table_ok || minute_of_day >= 1440 || second_of_minute > 99) return 0x3F;'),
     ('FW2 (b): the 244 guard believes register 232 of an untrusted table', '  if (f.slot_table_ok && (f.reg232 & 1u) == 0) return false;\n  const uint8_t live', '  if ((f.reg232 & 1u) == 0) return false;\n  const uint8_t live'),
-    ('FW2 (b): the owner text does not say nothing was written', ': "); nothing written. Edit it when it is not running, or use the guarded Gentle or Free Power start");', ': "); Edit it when it is not running, or use the guarded Gentle or Free Power start");'),
-    ('FW2 (b): the owner text does not name the guarded start', 'or use the guarded Gentle or Free Power start");\n}', '");\n}'),
-    ('FW2 (b): the stale-reading text is the headroom text', '    case R_RAISE_CT_UNTRUSTED: t.add("import/battery reading not fresh"); break;', '    case R_RAISE_CT_UNTRUSTED: t.add("no import headroom"); break;'),
+    ('FW2 (b): the owner text does not say nothing was written', ': "); nothing written. Use the guarded start");', ': "); Use the guarded start");'),   # ED-01: anchor follows the text of at most 119 characters
+    ('FW2 (b): the owner text does not name the guarded start', 'Use the guarded start");\n}', '");\n}'),   # ED-01: anchor follows the text of at most 119 characters
+    ('FW2 (b): the stale-reading text is the headroom text', '    case R_RAISE_CT_UNTRUSTED: t.add("import/battery not fresh"); break;', '    case R_RAISE_CT_UNTRUSTED: t.add("no import headroom"); break;'),
+    # ED-01 (part F): the refusal texts fit the 120 characters the Home Assistant TOU editor keeps (the harness check "every refusal text ... at most 119 characters")
+    ('ED-01: the whole-apply refusal text grows past the editor cut', 'prefix ? "REJECTED - a step of this apply raises grid charging on a running slot (" : "REJECTED - raises grid charging on a running slot ("', 'prefix ? "REJECTED - a step of this apply raises grid charging on a running slot (" : "REJECTED - this would start or raise grid charging on a running slot ("'),
+    ('ED-01: the mode-change refusal text grows past the editor cut', 'REJECTED - would change the mode of a running slot (effect on charging unknown); nothing written. Use the guarded start', 'REJECTED - this would change the mode of a running slot (its effect on grid charging is not known); nothing written. Use the guarded start'),
+    ('ED-01: the refused-step text takes the pointer back (and grows past the editor cut)', 't.add(prefix ? "); nothing written" : "); nothing written. Use the guarded start");', 't.add("); nothing written. Use the guarded Gentle or Free Power start");'),
+    ('ED-01: the stale-reading reason is the long 534374d wording', '    case R_RAISE_CT_UNTRUSTED: t.add("import/battery not fresh"); break;', '    case R_RAISE_CT_UNTRUSTED: t.add("import/battery reading not fresh, wait for the next poll"); break;'),
     # ---- round 3 (FW3, decision D4, owner direction 6): the MANUAL Sync Inverter Clock guard (r1_sync_hold and its helpers)
     ('FW3 (a): the offset of the inverter clock has the wrong sign', 'const int32_t inv = (((sod + diff_s) % 86400) + 86400) % 86400;', 'const int32_t inv = (((sod - diff_s) % 86400) + 86400) % 86400;'),
     ('FW3 (d): the offset does not wrap below midnight', 'const int32_t inv = (((sod + diff_s) % 86400) + 86400) % 86400;', 'const int32_t inv = (sod + diff_s) % 86400;'),
@@ -453,8 +458,10 @@ MUTANTS = [
     ('FW4-03: a step is never the worst one', '    if (q.kind != ED_NONE && (worst.kind == ED_NONE || d > worst_d)) {', '    if (false) {'),
     ('FW4-03: a refused step is not marked', '  rt.editor_prefix = prefix;\n  rt.editor_reason', '  rt.editor_prefix = false;\n  rt.editor_reason'),
     ('FW4-03: the reason does not say it was a step', '(prefix ? 0x80u : 0u));', '0u);'),
-    ('FW4-03: the owner text does not say it was a step', '  t.add(prefix ? "REJECTED - a step of this apply would start or raise grid charging on a running slot (" : "REJECTED - this would start or raise grid charging on a running slot (");', '  t.add("REJECTED - this would start or raise grid charging on a running slot (");'),
-    ('FW4-03: the step text does not name the guarded start', '"); nothing written. Use the guarded Gentle or Free Power start"', '"); nothing written"'),
+    ('FW4-03: the owner text does not say it was a step', '  t.add(prefix ? "REJECTED - a step of this apply raises grid charging on a running slot (" : "REJECTED - raises grid charging on a running slot (");', '  t.add("REJECTED - raises grid charging on a running slot (");'),   # ED-01: anchor follows the shorter text
+    # ED-01 (part F): the step text carries no pointer any more (the 119 characters have no room for it), so the FW4-03 mutant "the step text does not name the guarded start" has nothing to remove; its place is taken by
+    # the mutant that matters for the text that is left: the step text does not say that nothing was written
+    ('FW4-03: the step text does not say nothing was written', 't.add(prefix ? "); nothing written" : "); nothing written. Use the guarded start");', 't.add(prefix ? ")" : "); nothing written. Use the guarded start");'),
     ('FW4-04: a reduced session keeps no allowance', 'constexpr int32_t kFpReduceAllowanceW = 1000;', 'constexpr int32_t kFpReduceAllowanceW = 0;'),
     ('FW4-04: the reduction search ignores the allowance', '    if (r1_fp_start_safe_a(rt, f, (uint16_t) w, a, kFpReduceAllowanceW) != 0) {', '    if (r1_fp_start_safe_a(rt, f, (uint16_t) w, a, 0) != 0) {'),
     ('FW4-04: a request that fits as asked is held to the allowance too', '  if (r1_fp_start_safe_a(rt, f, p.requested_w, a_req) != 0) {  // it fits as asked: nothing is reduced', '  if (r1_fp_start_safe_a(rt, f, p.requested_w, a_req, kFpReduceAllowanceW) != 0) {  // it fits as asked: nothing is reduced'),
@@ -505,7 +512,7 @@ MUTANTS = [
     ('FW4-11: a mode change on a slot that does not run is refused', '    if ((live_slots & (1u << slot)) != 0 && ((uint16_t) mode_bits', '    if ((live_slots | 0xFFu) != 0 && ((uint16_t) mode_bits'),
     ('FW4-11: a call without mode bits is checked', '  if (mode_bits >= 0 && slot < kSlotCount) {', '  if (slot < kSlotCount) {'),
     ('FW4-11: the mode refusal has no reason of its own', '      rt.editor_reason = kEditorModeChange;', '      rt.editor_reason = R_RAISE_NO_HEADROOM;'),
-    ('FW4-11: the mode text does not say nothing was written', '(its effect on grid charging is not known); nothing written. Edit it when it is not running, or use', '(its effect on grid charging is not known). Edit it when it is not running, or use'),
+    ('FW4-11: the mode text does not say nothing was written', '(effect on charging unknown); nothing written. Use the guarded start', '(effect on charging unknown). Use the guarded start'),   # ED-01: anchor follows the shorter text
     ('FW4-13: the step-down of an unowned register is not remembered', '  if (ok && !r1_owns_230(f) && !rt.unowned_floor) {', '  if (false) {'),
     ('FW4-13: a leased register is marked as unowned', '  if (ok && !r1_owns_230(f) && !rt.unowned_floor) {', '  if (ok && !rt.unowned_floor) {'),
     ('FW4-13: the Save is not refused after an unowned step-down', '  if (rt.unowned_floor) return true;\n  if (r1_durable_lost_only', '  if (r1_durable_lost_only'),

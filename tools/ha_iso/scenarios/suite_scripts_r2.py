@@ -191,11 +191,11 @@ def s_editor(x: Sx) -> None:
     lab.engine(house_w=4000)
     time.sleep(4.0)
     o = _editor_apply(x, 1, "target_soc", 100)
-    rec.check("ed.guard.fw", "the simulated dongle refuses the raise of the running Grid slot's target at 4,000 W with the firmware's guard text (WS-02)", o["fw"].startswith("REJECTED - this would start or raise grid charging on a running slot (no import headroom); nothing written."), o["fw"][:140], "oracle: r1_editor_hold_text")
+    rec.check("ed.guard.fw", "the simulated dongle refuses the raise of the running Grid slot's target at 4,000 W with the firmware's guard text (WS-02)", o["fw"].startswith("REJECTED - raises grid charging on a running slot (no import headroom); nothing written."), o["fw"][:140], "oracle: r1_editor_hold_text")
     rec.check("ed.guard.nowrite", "nothing was written: the live target stays 60, the apply was pressed ONCE, the arm is off", soc(1) == "60" and len(applies(o)) == 1 and lab.state(dz("switch", "manual_configuration_write_enable")) == "off", (soc(1), len(applies(o))), "oracle: FIXES_fw2.md (b)")
-    rec.check("ed.guard.ha", "the editor reports the refusal as FAILED with the firmware text and 'nothing written' and does NOT lock further edits", o["result"].startswith("FAILED - the firmware refused the Apply (REJECTED - this would start or raise grid charging on a running slot") and "nothing written" in o["result"]
+    rec.check("ed.guard.ha", "the editor reports the refusal as FAILED with the firmware text and 'nothing written' and does NOT lock further edits", o["result"].startswith("FAILED - the firmware refused the Apply (REJECTED - raises grid charging on a running slot") and "nothing written" in o["result"]
               and lab.state("input_boolean.ecco_cfg_edit_review_required") == "off", (o["result"][:200], lab.state("input_boolean.ecco_cfg_edit_review_required")), "oracle: the package header")
-    cut = "guarded Gentle or Free Power start" not in o["result"]
+    cut = "guarded start" not in o["result"]   # part F, ED-01: the firmware text is at most 119 characters now, so the editor keeps all of it
     rec.note(f"MEASURED text the owner reads: {o['result'][:250]!r}")
     if cut:
         rec.defect("H2-ED-01", "MINOR", "COMMISSION", "The TOU editor copies only the first 120 characters of the firmware's refusal into its own result (fw_result[:120] in ecco_tou_target_soc_edit.yaml), and the new guard text of the firmware (r1_editor_hold_text, up to 200 characters) is longer: the owner reads '... nothing written. Edit it when' and never sees the useful half 'it is not running, or use the guarded Gentle or Free Power start'. Nothing unsafe: the refusal, the reason and 'nothing written' are in the first half. A longer cut does not fit the 255 character helper together with the editor's own words; a design choice of the package owner.",

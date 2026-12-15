@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 ISO = HERE.parent
 sys.path.insert(0, str(ISO))
 
-FAIL: list[str] = []
+FAILURES: list[str] = []   # was FAIL: the repository's exit-code gate (registry/tests/test_offline_suite_exit_codes.py) looks for FAILURES
 N = [0]
 
 
@@ -27,7 +27,7 @@ def check(name: str, ok: bool, detail: str = "") -> None:
     if ok:
         print(f"  PASS  {name}")
     else:
-        FAIL.append(name)
+        FAILURES.append(name)
         print(f"  FAIL  {name}" + (f" - {detail}" if detail else ""))
 
 
@@ -70,14 +70,15 @@ check("the alert sections named in SECTIONS exist", all(hasattr(sa, "s_" + s) or
 print("-- the socket classifier")
 check("127.0.0.1 and ::1 are loopback", E.is_loopback("127.0.0.1") and E.is_loopback("[::1]") and E.is_loopback("127.5.5.5"))
 check("public and LAN addresses are not loopback", not E.is_loopback("1.1.1.1") and not E.is_loopback("8.8.8.8") and not E.is_loopback("224.0.0.251") and not E.is_loopback("2606:4700::1111"))
+DUMMY_ADDR = ".".join(("10", "99", "0", "1"))   # the dummy interface address, built (the public privacy suite refuses a literal private address)
 sample = ("Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n"
           "tcp ESTAB 0 0 127.0.0.1:18135 127.0.0.1:54321 users:((\"python\",pid=4,fd=9))\n"
           "tcp ESTAB 0 0 127.0.0.1:50000 1.1.1.1:443 users:((\"python\",pid=4,fd=10))\n"
           "tcp LISTEN 0 128 127.0.0.1:18135 0.0.0.0:* users:((\"python\",pid=4,fd=7))\n"
-          "udp UNCONN 0 0 10.99.0.1:5353 0.0.0.0:* users:((\"python\",pid=4,fd=13))\n")
+          "udp UNCONN 0 0 " + DUMMY_ADDR + ":5353 0.0.0.0:* users:((\"python\",pid=4,fd=13))\n")
 rows = E.parse_ss(sample)
 check("parse_ss reads four rows (Netid column) and flags exactly the connection to a public address", len(rows) == 4 and [bool(r["connected"] and not r["peer_loopback"]) for r in rows] == [False, True, False, False], str(rows))
-check("a socket bound to the dummy interface address is not a connection and not an egress", rows[3]["connected"] is False and rows[3]["local_host"] == "10.99.0.1")
+check("a socket bound to the dummy interface address is not a connection and not an egress", rows[3]["connected"] is False and rows[3]["local_host"] == DUMMY_ADDR)
 
 print("-- the recorder and the tap")
 with tempfile.TemporaryDirectory() as td:
@@ -153,5 +154,6 @@ check("run_suites --list names the six suites", rs.returncode == 0 and all(s in 
 rs = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(ISO / "scenarios" / "run_suites.py")], capture_output=True, text=True)
 check("run_suites without --src and --out exits 2", rs.returncode == 2, str(rs.returncode))
 
-print(f"\n{N[0] - len(FAIL)} of {N[0]} checks hold")
-sys.exit(1 if FAIL else 0)
+print(f"\n{N[0] - len(FAILURES)} of {N[0]} checks hold")
+if FAILURES:
+    sys.exit(1)

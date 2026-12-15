@@ -240,8 +240,12 @@ def scan(roots, needle, skip_dirs=("node_modules", "tests", "test", "__pycache__
 
 named = scan(["home-assistant", "frontend", "custom_components", "intelligence", "ecco_core", "health", "influxdb", "deployment", "tools", "registry"], "sync_inverter_clock")
 named = [h for h in named if not h.startswith(("registry/tests/", "tools/fbd1_soak", "tools/tests/", "tools/ui_rig/"))]
-check("outside the tests, the only files that name the manual sync button are the capability registry, the firmware areas map and the two reviewed dashboards that list it (the Overview and the Geek view); NO Home Assistant package, script, automation, card, integration or tool presses it",
-      named == ["home-assistant/dashboards/ecco_geek.yaml", "home-assistant/dashboards/ecco_pro.yaml", "registry/inverter_capabilities.yaml", "tools/firmware_areas.yaml"], str(named))
+# part F (the isolated Home Assistant harness joined at 73e4475): the harness's SIMULATED dongle defines the entity (its entity list) and implements the button's simulated press (its model); it presses nothing on a
+# real Home Assistant (its only press is the in-process unit test tools/ha_iso/tests/test_dongle_legacy.py, a tests folder). The two files are named exactly, so a third file of the harness that names the button
+# (a scenario that presses it on a booted instance, for example) still fails this check.
+check("outside the tests, the only files that name the manual sync button are the capability registry, the firmware areas map, the two reviewed dashboards that list it (the Overview and the Geek view) and the two files of the isolated-HA harness that define the SIMULATED button; NO Home Assistant package, script, automation, card, integration or tool presses it",
+      named == ["home-assistant/dashboards/ecco_geek.yaml", "home-assistant/dashboards/ecco_pro.yaml", "registry/inverter_capabilities.yaml", "tools/firmware_areas.yaml",
+                "tools/ha_iso/ecco_dongle_sim/entities.json", "tools/ha_iso/ecco_dongle_sim/model.py"], str(named))
 presses = [h for h in scan(["home-assistant/packages", "frontend", "custom_components", "intelligence"], "button.press") if "sync" in (ROOT / h).read_text(encoding="utf-8", errors="replace").lower() and "ecco_clock_dongle_sync" in (ROOT / h).read_text(encoding="utf-8", errors="replace")]
 check("no package, card or integration calls button.press on the sync entity (the only press is the owner's, from the two dashboards)", presses == [], str(presses))
 docs = (ROOT / "docs" / "user" / "firmware.md").read_text(encoding="utf-8")

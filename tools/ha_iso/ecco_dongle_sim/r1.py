@@ -1012,9 +1012,10 @@ class R1Mixin:
 
     @staticmethod
     def editor_hold_text(reason: int) -> str:
-        """[CODE r1_editor_hold_text] plain ASCII, at most 200 characters: why, that nothing was written, the two ways on."""
-        why = {G.R_RAISE_CT_UNTRUSTED: "the import reading is not fresh", G.R_RAISE_NO_HEADROOM: "no import headroom", G.R_F4_LATCHED: "the recovery latch is set"}.get(reason, "held by the safe-release gate")
-        return ("REJECTED - this would start or raise grid charging on a running slot (" + why + "); nothing written. Edit it when it is not running, or use the guarded Gentle or Free Power start")[:200]
+        """[CODE r1_editor_hold_text, part F ED-01] plain ASCII, at most 119 characters (the Home Assistant TOU editor keeps the first 120): what was refused, why, that nothing was written, the way on.
+        The firmware's refused-STEP and mode-change texts (FW4) are not ported (the port basis is FW2)."""
+        why = {G.R_RAISE_CT_UNTRUSTED: "import/battery not fresh", G.R_RAISE_NO_HEADROOM: "no import headroom", G.R_F4_LATCHED: "recovery latch set"}.get(reason, "safe-release gate")
+        return ("REJECTED - raises grid charging on a running slot (" + why + "); nothing written. Use the guarded start")[:119]
 
     def native_charge_w(self, reg230_a: int, battery_output_w, pv_w) -> int:
         """[CODE r1_native_charge_w, round 2 HA-05] the native slot charge that already runs (inside the CT estimate, NOT new import): needs a Grid slot running now with a usable table, register 230

@@ -197,7 +197,7 @@ def apply(dd, n):
     return dd.get("manual_configuration_last_result")
 
 
-HOLD_START = "REJECTED - this would start or raise grid charging on a running slot ("
+HOLD_START = "REJECTED - raises grid charging on a running slot ("   # part F, ED-01: the text of ecco_r1::r1_editor_hold_text (at most 119 characters; it was "REJECTED - this would start or raise grid charging on a running slot (")
 # slot 1 runs (03:00) with the Grid bit; a lowering and an edit that leaves the charge as it is are free
 d, c = mk()
 est(d, 3000)
@@ -210,7 +210,7 @@ stage(d, 1, target_soc=80)
 est(d, 4000)
 before = list(d.live.target)
 txt = apply(d, 1)
-check(txt.startswith(HOLD_START) and "no import headroom" in txt and d.live.target == before and len(txt) <= 200 and txt.isascii(),
+check(txt.startswith(HOLD_START) and "no import headroom" in txt and d.live.target == before and len(txt) <= 119 and txt.isascii(),   # ED-01: at most 119 (the editor keeps 120); was <= 200
       "a target raise on the running Grid slot at 4,000 W is refused with the guard's text, nothing written (got %r)" % txt)
 check(d.get("manual_configuration_write_enable") == "off", "the arm is spent by the refusal")
 # the gate boundary of the firmware lane: at most 1,515 W at 185 A
@@ -312,4 +312,5 @@ check(txt.startswith(HOLD_START) and d.get("manual_configuration_write_attempts_
 
 print()
 print("FAILED %d" % len(FAILURES) if FAILURES else "ALL PASS")
-sys.exit(1 if FAILURES else 0)
+if FAILURES:   # the shape registry/tests/test_offline_suite_exit_codes.py proves (was: sys.exit(1 if FAILURES else 0))
+    sys.exit(1)

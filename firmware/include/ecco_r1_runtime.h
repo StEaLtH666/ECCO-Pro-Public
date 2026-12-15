@@ -862,7 +862,7 @@ inline void r1_slot_facts_apply(R1Facts &f) {
 // started or raised grid charging AT ONCE with no import test and no 10 minute watch (review WS-02; round 1 recorded it and only added the refusals of WS-01). Now such an apply passes the SAME guard as a guarded start:
 // the safe-release gate T_cur on trusted, fresh import data (RK_RETICK_SOURCE for a start, RK_RAISE_TARGET_GRID for a target raise, RK_RAISE_POWER for a power raise: the kinds the recovery manager and the baseline
 // re-tick already use), and after a verified allowed raise the post-raise watch runs for 10 minutes (a breach steps register 230 down and, at the floor, calls F4). A refused apply writes NOTHING and the owner is
-// told why (r1_editor_hold_text) and to wait for the slot to end or to use the guarded Gentle or Free Power start. What does NOT change: editing a slot that does not run now (and does not start within 5 minutes) is
+// told why (r1_editor_hold_text: at most 119 characters, ED-01) and, except for a refused step, to use the guarded start. What does NOT change: editing a slot that does not run now (and does not start within 5 minutes) is
 // free (it takes effect at the slot start under the inverter's own behaviour, outside ECCO), a change that only lowers or leaves the charge as it is is free, and the R1 latch refusals of WS-01 stay in front of this.
 // The inverter's own display is not an ECCO route: it stays the residual path (the unexplained-change detector reports it afterwards).
 //
@@ -1110,23 +1110,28 @@ inline bool r1_editor_take_hold(R1Runtime &rt) {
   return h;
 }
 
-// The owner text of a refusal (plain ASCII, at most 200 characters): why, that nothing was written, and the two ways on. reason is rt.editor_reason (bit 7 = a step of the write order).
+// The owner text of a refusal (plain ASCII): what was refused, why, that nothing was written and (except for a refused STEP) the way on. reason is rt.editor_reason (bit 7 = a step of the write order).
+// ED-01 (isolated Home Assistant, lane H2): the Home Assistant TOU editor copies only the FIRST 120 CHARACTERS of this text into its result (fw_result[:120]); the sentences of FW2 and FW4 were 166 to 199
+// characters long, so the owner read a cut-off fragment. Every text is now AT MOST 119 CHARACTERS (a harness check pins it for all four reasons, both kinds and the mode change, and that the HA cut keeps the
+// whole sentence). What stays in the 119: REJECTED, that it raises grid charging on a running slot (or changes the mode of one), the reason, "nothing written" and, except for a refused STEP, "Use the guarded
+// start". What was shortened or dropped (the room does not exist: even refusal + what it raises + the shortest reason + "nothing written" + the full "Use the guarded Gentle or Free Power start" is 136 characters):
+// "start or raise" reads "raises", "Edit it when it is not running, or use the guarded Gentle or Free Power start" reads "Use the guarded start", a refused step carries no pointer, and the reasons lost their articles.
 inline void r1_editor_hold_text(uint8_t reason_coded, char *buf, size_t cap) {
   const bool prefix = (reason_coded & 0x80u) != 0;
   const uint8_t reason = (uint8_t) (reason_coded & 0x7Fu);
   TextOut t(buf, cap > 200 ? 200 : cap);
   if (reason == kEditorModeChange) {
-    t.add("REJECTED - this would change the mode of a running slot (its effect on grid charging is not known); nothing written. Edit it when it is not running, or use the guarded Gentle or Free Power start");
+    t.add("REJECTED - would change the mode of a running slot (effect on charging unknown); nothing written. Use the guarded start");
     return;
   }
-  t.add(prefix ? "REJECTED - a step of this apply would start or raise grid charging on a running slot (" : "REJECTED - this would start or raise grid charging on a running slot (");
+  t.add(prefix ? "REJECTED - a step of this apply raises grid charging on a running slot (" : "REJECTED - raises grid charging on a running slot (");
   switch (reason) {
-    case R_RAISE_CT_UNTRUSTED: t.add("import/battery reading not fresh"); break;
+    case R_RAISE_CT_UNTRUSTED: t.add("import/battery not fresh"); break;
     case R_RAISE_NO_HEADROOM: t.add("no import headroom"); break;
-    case R_F4_LATCHED: t.add("the recovery latch is set"); break;
-    default: t.add("held by the safe-release gate"); break;
+    case R_F4_LATCHED: t.add("recovery latch set"); break;
+    default: t.add("safe-release gate"); break;
   }
-  t.add(prefix ? "); nothing written. Use the guarded Gentle or Free Power start" : "); nothing written. Edit it when it is not running, or use the guarded Gentle or Free Power start");
+  t.add(prefix ? "); nothing written" : "); nothing written. Use the guarded start");
 }
 
 // The telemetry freshness rule of the lease engine (a reading was taken at most 90 s ago; 0 = never taken), restated in this namespace so that the glue of the R1 tick names no ecco_gentle symbol

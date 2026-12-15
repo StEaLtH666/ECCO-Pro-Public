@@ -3095,10 +3095,37 @@ static void s_fw2_editor_guard() {
     for (uint8_t rs : reasons) {
       r1_editor_hold_text(rs, buf, sizeof(buf));
       const size_t n = std::strlen(buf);
-      all_ok = all_ok && n > 60 && n <= 200 && std::strstr(buf, "REJECTED") == buf && std::strstr(buf, "nothing written") != nullptr && std::strstr(buf, "guarded Gentle or Free Power start") != nullptr;
+      all_ok = all_ok && n > 60 && n <= 200 && std::strstr(buf, "REJECTED") == buf && std::strstr(buf, "nothing written") != nullptr && std::strstr(buf, "guarded start") != nullptr;   // ED-01: the pointer reads "guarded start" (was "guarded Gentle or Free Power start": no room in 119 characters)
       for (size_t i = 0; i < n; i++) all_ok = all_ok && (unsigned char) buf[i] >= 32 && (unsigned char) buf[i] <= 126;
     }
-    check("FW2 (b): every owner text is plain ASCII, at most 200 characters, starts with REJECTED, says nothing was written and names the guarded Gentle or Free Power start", all_ok);
+    check("FW2 (b): every owner text is plain ASCII, at most 200 characters, starts with REJECTED, says nothing was written and names the guarded start", all_ok);
+    // ED-01 (part F, H2-ED-01): the Home Assistant TOU editor keeps only the FIRST 120 characters of the firmware's result (fw_result[:120]); a sentence of 166 to 199 characters (the FW2 and FW4 texts) was read cut off
+    // mid-word. Every text of every reason, of the whole apply and of a refused step (bit 7), and the mode change, must fit: at most 119 characters, so the cut keeps ALL of it.
+    {
+      const uint8_t rs[] = {R_RAISE_CT_UNTRUSTED, R_RAISE_NO_HEADROOM, R_F4_LATCHED, kReasonBusBusy, kEditorModeChange};
+      bool fits = true, whole = true, ends_ok = true, step_ok = true, plain_ok = true;
+      size_t longest = 0;
+      for (uint8_t r0 : rs) {
+        for (int st = 0; st < 2; st++) {
+          const uint8_t coded = (uint8_t) (r0 | (st ? 0x80u : 0u));
+          r1_editor_hold_text(coded, buf, sizeof(buf));
+          const size_t n = std::strlen(buf);
+          if (n > longest) longest = n;
+          fits = fits && n >= 60 && n <= 119;
+          whole = whole && std::strlen(std::string(buf).substr(0, 120).c_str()) == n;
+          ends_ok = ends_ok && buf[n - 1] != ' ' && buf[n - 1] != ';' && buf[n - 1] != '(';
+          if (r0 != kEditorModeChange) {
+            step_ok = step_ok && ((std::strstr(buf, "a step of this apply") != nullptr) == (st == 1));
+            plain_ok = plain_ok && std::strstr(buf, "raises grid charging on a running slot (") != nullptr && std::strstr(buf, "); nothing written") != nullptr;
+          } else {
+            plain_ok = plain_ok && std::strstr(buf, "mode of a running slot") != nullptr;
+          }
+        }
+      }
+      check("ED-01: every refusal text (four reasons, the whole apply and a refused step, and the mode change) is at most 119 characters, so the editor's first-120-characters copy keeps ALL of it (166 to 199 characters on 534374d: the harness FAILS this check there)", fits && whole);
+      check("ED-01: ... none ends in the middle of a phrase, a refused step says so and the others do not, and every text keeps what it raises (or the mode), the reason in brackets and nothing written", ends_ok && step_ok && plain_ok);
+      check("ED-01: ... the longest of the ten texts is the mode change, at most 119 characters (measured 119)", longest <= 119 && longest >= 110);
+    }
     r1_editor_hold_text(R_RAISE_NO_HEADROOM, buf, sizeof(buf));
     check("FW2 (b): the no-headroom text says so", std::strstr(buf, "no import headroom") != nullptr);
     r1_editor_hold_text(R_RAISE_CT_UNTRUSTED, buf, sizeof(buf));
@@ -3759,7 +3786,7 @@ static void s_fw4_editor_chain() {
   char hb[201];
   r1_editor_hold_text(w.rt.editor_reason, hb, sizeof(hb));
   const size_t hn = std::strlen(hb);
-  check("FW4-03 (1): the owner text names the STEP of the apply, says nothing was written and names the guarded start (ASCII, at most 200 characters)", hn > 60 && hn <= 200 && std::strstr(hb, "a step of this apply") != nullptr && std::strstr(hb, "nothing written") != nullptr && std::strstr(hb, "guarded Gentle or Free Power start") != nullptr && std::strstr(hb, "no import headroom") != nullptr);
+  check("FW4-03 (1): the owner text names the STEP of the apply, says nothing was written and gives the reason (ASCII, at most 119 characters since ED-01: a refused step carries no pointer, the room is the reason's)", hn > 60 && hn <= 119 && std::strstr(hb, "a step of this apply") != nullptr && std::strstr(hb, "nothing written") != nullptr && std::strstr(hb, "no import headroom") != nullptr);
   check("FW4-03 (1): the refusal mark is handed to the owner text once", r1_editor_take_hold(w.rt) && !r1_editor_take_hold(w.rt));
   set_est(w, 1515);
   check("FW4-03 (1) golden: ... at 1515 W of house import the worst step (AC(185 A) = 8985 W) fits: ALLOWED and the 10 minute watch is owed BEFORE the first write", !ed_hold(w, 0, 100, 200, 3000, 80, false, true) && w.rt.editor_raise_pending);
@@ -4101,7 +4128,7 @@ static void s_fw4_mode_bits() {
   const size_t n = std::strlen(hb);
   bool ascii = true;
   for (size_t i = 0; i < n; i++) ascii = ascii && (unsigned char) hb[i] >= 32 && (unsigned char) hb[i] <= 126;
-  check("FW4-11: ... the owner text says it is the MODE of a running slot, that nothing was written and names the guarded start (ASCII, at most 200)", ascii && n > 60 && n <= 200 && std::strstr(hb, "mode") != nullptr && std::strstr(hb, "nothing written") != nullptr && std::strstr(hb, "guarded Gentle or Free Power start") != nullptr);
+  check("FW4-11: ... the owner text says it is the MODE of a running slot, that nothing was written and names the guarded start (ASCII, at most 119 since ED-01; the pointer reads \"guarded start\", it read \"guarded Gentle or Free Power start\")", ascii && n > 60 && n <= 119 && std::strstr(hb, "mode") != nullptr && std::strstr(hb, "nothing written") != nullptr && std::strstr(hb, "guarded start") != nullptr);
   check("FW4-11: the same mode as the live one is free", !r1_editor_hold(w.rt, w.f, 0, 100, 200, 3000, 80, true, true, 0x00) && !w.rt.editor_held);
   w.f.slot_source[0] = 0x0004 | 0x0001;
   check("FW4-11: a live slot with the mode General: changing it to Charge (0x10) is refused, keeping it is free", r1_editor_hold(w.rt, w.f, 0, 100, 200, 3000, 80, true, true, 0x10) && !r1_editor_hold(w.rt, w.f, 0, 100, 200, 3000, 80, true, true, 0x04));
