@@ -3,9 +3,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   TAG, WIDE_OPEN_FROM, FOLDABLE_TYPES, SAFE_ACTIONS, WORDS, validateConfig, foldability, foldBlockers, partition, childConfig, screenQueries,
-  isVisible, defaultOpen, resolveOpen, countText, renderSkeleton, esc,
+  isVisible, defaultOpen, resolveOpen, countText, renderSkeleton, esc, moreInfoReadOnly,
 } from '../ecco-fold-card.js';
-import { tile, chart, heading, markdown, good, controls } from './helpers.mjs';
+import { tile, chart, heading, markdown, good, controls, hiddenControls } from './helpers.mjs';
 
 test('the tag, the wide-open width and the lists the card works from', () => {
   assert.equal(TAG, 'ecco-fold-card');
@@ -63,6 +63,47 @@ test('a tile that carries any control, action or script that could act is NEVER 
     assert.equal(f.foldable, false, `${what} must not be foldable`);
     assert.match(f.reasons.join(' | '), why, `${what}: ${f.reasons.join(' | ')}`);
   }
+});
+
+test('VD-02: a control EMBEDDED in a tile, or behind a more-info dialog, is never folded (each of these folded on 9a8ef71)', () => {
+  const list = hiddenControls();
+  assert.ok(list.length >= 16);
+  for (const [what, c, why] of list) {
+    const f = foldability(c);
+    assert.equal(f.foldable, false, `${what} must not be foldable`);
+    assert.match(f.reasons.join(' | '), why, `${what}: ${f.reasons.join(' | ')}`);
+  }
+  // and through partition: every one of them is drawn open, above the heading, never folded
+  const p = partition(list.map(([, c]) => c));
+  assert.equal(p.folded.length, 0);
+  assert.equal(p.kept.length, list.length);
+});
+
+test('VD-02: what stays foldable: a more-info on a read-only entity, a display of a control entity with tap none, nested display cards, ApexCharts series kinds', () => {
+  const ok = (what, c) => { const f = foldability(c); assert.equal(f.foldable, true, `${what}: ${f.reasons.join('; ')}`); };
+  for (const eid of ['sensor.example', 'binary_sensor.example', 'weather.example', 'sun.sun', 'person.example', 'calendar.example']) {
+    ok(`more-info on ${eid} in the action`, tile('X', { tap_action: { action: 'more-info', entity: eid } }));
+    ok(`more-info on ${eid} as the card entity`, tile('X', { entity: eid, tap_action: { action: 'more-info' } }));
+  }
+  ok('a tile that SHOWS a switch state but has tap none (a display, no dialog)', tile('X', { entity: 'switch.example', tap_action: { action: 'none' }, hold_action: { action: 'none' } }));
+  ok('a tile whose more-info has no entity at all opens nothing', tile('X', { tap_action: { action: 'more-info' } }));
+  ok('a nested markdown card (a foldable type)', tile('X', { custom_fields: { note: { card: { type: 'markdown', content: 'A note.' } } } }));
+  ok('a nested button-card that says tap_action none', tile('X', { custom_fields: { a: { card: tile('inner') } } }));
+  ok('ApexCharts series kinds and option blocks that carry a type of their own are not cards', {
+    ...chart(),
+    series: [{ entity: 'sensor.ecco_clock_dongle_ecco_battery_soc', type: 'area', name: 'A' }, { entity: 'sensor.example', type: 'column', name: 'B' }, { entity: 'sensor.example2', type: 'line' }],
+    all_series_config: { type: 'line' },
+    apex_config: { chart: { type: 'area' }, stroke: { curve: 'smooth' } },
+    yaxis: [{ decimals: 1, apex_config: { title: { text: 'p/kWh' } } }],
+  });
+  ok('a heading with no badges', heading());
+});
+
+test('VD-02: the entity rule is exported and reads only the domain: read-only kinds pass, a control kind or an unreadable id does not', () => {
+  for (const eid of ['sensor.a', 'binary_sensor.a', 'weather.home', 'sun.sun', 'person.x', 'zone.home', 'device_tracker.x', 'calendar.x', 'event.x', 'image.x', 'proximity.x']) assert.equal(moreInfoReadOnly(eid), true, eid);
+  for (const eid of ['button.a', 'switch.a', 'script.a', 'input_boolean.a', 'input_button.a', 'input_number.a', 'input_select.a', 'input_text.a', 'input_datetime.a', 'number.a', 'select.a', 'text.a', 'light.a', 'fan.a', 'cover.a',
+    'climate.a', 'lock.a', 'siren.a', 'valve.a', 'automation.a', 'scene.a', 'update.a', 'media_player.a', 'vacuum.a', 'alarm_control_panel.a', 'todo.a', 'humidifier.a']) assert.equal(moreInfoReadOnly(eid), false, eid);
+  for (const bad of [undefined, null, '', 'sensor', 'sensor.', '.sensor', 'Sensor.A', 'sensor.a b', 'sensor.a.b', ['sensor.a'], { entity: 'sensor.a' }, 7]) assert.equal(moreInfoReadOnly(bad), false, JSON.stringify(bad));
 });
 
 test('the guard fails closed on what it cannot read: no type, not an object, an unknown action word', () => {

@@ -85,6 +85,8 @@ export const START_OFF = {
 
 /** The refusals of the guarded start script (home-assistant/packages/ecco_dump_to_grid_guarded_start.yaml), in plain words. */
 export const SCRIPT_REFUSALS: Record<string, string> = {
+  // VD-05 (HA-ISO-15): the guarded start refuses BEFORE the press when the dongle's start button is unavailable, so the dongle is not answering and nothing was sent
+  START_BUTTON_UNAVAILABLE: "Not started: the dongle is not answering, so nothing was pressed.",
   OVERRIDE_ACTIVE: "Not started: Hold battery, Skip tonight or Prepare for power cut is on.",
   OVERRIDE_UNREADABLE: "Not started: the overrides cannot be read, so ECCO will not start an export.",
   RESERVE_INVALID: "Not started: your reserve cannot be read.",

@@ -49,3 +49,26 @@ export const controls = () => [
   ['the status strip (STOP GRID CHARGING)', { type: 'custom:ecco-status-strip-card', entities: {} }, /not a display type/],
   ['a conditional card', { type: 'conditional', conditions: [], card: { type: 'button', entity: 'button.example' } }, /not a display type/],
 ];
+
+/**
+ * VD-02 (review of 15 Dec 2026): the controls the guard used to MISS. Every one of these folded on 9a8ef71 (the guard read only the top-level type and the action keys); each is now kept open,
+ * with the reason a person can read. The first six are the reviewer's own probe cases.
+ */
+export const hiddenControls = () => [
+  ['a button-card whose custom field embeds an entities card (rows can carry controls)', tile('X', { custom_fields: { ctl: { card: { type: 'entities', entities: ['switch.example'] } } } }), /custom_fields\.ctl\.card is a nested entities card/],
+  ['a button-card whose custom field embeds a tile card of the STOP button', tile('X', { custom_fields: { ctl: { card: { type: 'tile', entity: 'button.example' } } } }), /custom_fields\.ctl\.card is a nested tile card/],
+  ['a button-card whose tap opens the more-info dialog of a button entity (the card entity)', tile('X', { entity: 'button.example', tap_action: { action: 'more-info' } }), /tap_action opens the more-info dialog.*button\.example/],
+  ['a heading whose badge shows a switch entity', { type: 'heading', heading: 'X', badges: [{ type: 'entity', entity: 'switch.example' }] }, /badges\[0\] is a nested entity card/],
+  ['a button-card whose more-info action names a switch', tile('X', { tap_action: { action: 'more-info', entity: 'switch.example' } }), /more-info dialog.*switch\.example/],
+  ['a button-card whose hold action opens a script entity', tile('X', { hold_action: { action: 'more-info', entity: 'script.example' } }), /hold_action opens the more-info dialog.*script\.example/],
+  ['a double tap that opens an input_boolean', tile('X', { double_tap_action: { action: 'more-info', entity: 'input_boolean.example' } }), /double_tap_action opens the more-info dialog/],
+  ['a more-info on an input_number, a number, a select, a light and a lock (each dialog carries a control)', tile('X', { entity: 'input_number.example', tap_action: { action: 'more-info' }, hold_action: { action: 'more-info', entity: 'select.example' }, double_tap_action: { action: 'more-info', entity: 'lock.example' } }), /more-info dialog/],
+  ['a more-info on an entity the guard cannot read (not an id)', tile('X', { tap_action: { action: 'more-info', entity: 'not an id' } }), /more-info dialog.*not an id/],
+  ['a more-info whose entity is not text', tile('X', { tap_action: { action: 'more-info', entity: ['sensor.a'] } }), /more-info dialog.*unreadable/],
+  ['a more-info on a template the guard cannot resolve', tile('X', { tap_action: { action: 'more-info', entity: '[[[ return "button.x"; ]]]' } }), /more-info dialog|script text/],
+  ['an embedded card two levels down, not in a card slot', tile('X', { custom_fields: { a: { b: { type: 'button', entity: 'button.example' } } } }), /custom_fields\.a\.b is a nested button card/],
+  ['an embedded ECCO card (any custom card, wherever it sits)', tile('X', { custom_fields: { a: { b: { c: { type: 'custom:ecco-controls-card' } } } } }), /nested custom:ecco-controls-card card/],
+  ['an embedded button-card that does not say tap_action (its default tap toggles)', tile('X', { custom_fields: { a: { card: { type: 'custom:button-card', name: 'n' } } } }), /custom_fields\.a\.card: a button-card must say tap_action/],
+  ['an embedded card in a list of cards', tile('X', { custom_fields: { a: { cards: [{ type: 'markdown', content: 'x' }, { type: 'entities', entities: [] }] } } }), /cards\[1\] is a nested entities card/],
+  ['a markdown tile that embeds a conditional card', { type: 'markdown', content: 'x', card: { type: 'conditional', conditions: [], card: { type: 'button', entity: 'button.example' } } }, /nested conditional card/],
+];

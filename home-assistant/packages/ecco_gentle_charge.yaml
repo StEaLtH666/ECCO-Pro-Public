@@ -1491,8 +1491,14 @@ script:
           f: "{{ states('sensor.ecco_gentle_plan_inputs').split(';') }}"
           src: "{{ (source | default('MANUAL') | string | upper) }}"
           ready: "{{ states('sensor.ecco_readiness_gentle') }}"
+          # VD-01 (independent review of 15 Dec 2026, ha5 round 5): the blockers are those of the readiness this start NEEDS. A scheduled start with the commissioning session off needs UNATTENDED readiness (as
+          # before). So does any other start in the normal unattended state: session off AND the owner's unattended switch on (UNATTENDED_READY admits it, so ATTENDED_READY is not needed and the attended list's
+          # OWNER_NOT_PRESENT is not a blocker of this start). Only with the session on, or with the session off and unattended running not allowed (or its switch unreadable), is the attended list the right one:
+          # then the session itself is what lets the start through. Before, a MANUAL start read the attended list in every case, so under a Skip tonight with the session off the owner read
+          # "blocked by OVERRIDE_ACTIVE,OWNER_NOT_PRESENT" (the override was never the ONLY blocker, so its own sentence below was unreachable) although the same start with no override was accepted.
           blockers: >-
-            {{ state_attr('sensor.ecco_readiness_gentle', 'unattended_blockers' if ((source | default('MANUAL') | string | upper) == 'NIGHTLY_SCHEDULE' and not is_state('input_boolean.ecco_commissioning_session', 'on')) else 'attended_blockers') | default('READINESS_UNREADABLE', true) }}
+            {%- set unattended_path = (not is_state('input_boolean.ecco_commissioning_session', 'on')) and ((source | default('MANUAL') | string | upper) == 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_gentle_unattended_allowed', 'on')) -%}
+            {{ state_attr('sensor.ecco_readiness_gentle', 'unattended_blockers' if unattended_path else 'attended_blockers') | default('READINESS_UNREADABLE', true) }}
           plan_hold: "{{ states('sensor.ecco_plan_export_hold') }}"
           held_by: "{{ state_attr('sensor.ecco_plan_export_hold', 'held_by') | string | lower }}"
           # H2-GS-01 (isolated Home Assistant run, 15 Dec 2026; hafix round 3): the readiness counts an override as its own blocker (blocker code OVERRIDE_ACTIVE: the hold sensor reads anything

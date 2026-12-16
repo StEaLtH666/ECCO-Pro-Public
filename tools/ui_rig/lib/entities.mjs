@@ -94,7 +94,7 @@ export function buildStates(m) {
   tel(d('sensor', 'ecco_pv_power'), num(pv), 'W', { device_class: 'power' });
   tel(d('sensor', 'ecco_pv1_power'), num(pv * 0.62), 'W'); tel(d('sensor', 'ecco_pv2_power'), num(pv - Math.round(pv * 0.62)), 'W');
   tel(d('sensor', 'ecco_inverter_output_power'), num(Math.max(0, row.house - Math.max(0, row.grid))), 'W');
-  put(d('sensor', 'ecco_inverter_system_state'), 'Normal'); put(d('binary_sensor', 'ecco_grid_connected'), 'on');
+  put(d('sensor', 'ecco_inverter_system_state'), 'Normal'); put(d('sensor', 'ecco_inverter_warning'), '00000000'); put(d('sensor', 'ecco_inverter_fault'), '0000000000000000'); put(d('binary_sensor', 'ecco_grid_connected'), 'on');
   put(d('sensor', 'ecco_grid_voltage_l1'), '241.3', { unit_of_measurement: 'V' }); put(d('sensor', 'ecco_grid_frequency'), '50.02', { unit_of_measurement: 'Hz' });
   put(d('binary_sensor', 'telemetry_online'), tOk ? 'on' : 'off'); put(d('binary_sensor', 'configuration_online'), 'on');
   put(d('sensor', 'last_telemetry_update'), ts(now - m.telemetry.ageS * 1000), { device_class: 'timestamp' }); put(d('sensor', 'last_configuration_update'), ts(now - 40000), { device_class: 'timestamp' });

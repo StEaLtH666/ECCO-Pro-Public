@@ -1,6 +1,7 @@
 // The Exporting card as a whole, without a DOM: the template of every state, what it offers, what each control sends, and what it never draws.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { lintCopy, productionViolations } from "../../ecco-design/src/wording.ts";
 import { isSessionCall } from "../../ecco-session-kit/src/calls.ts";
 import type { StatesLike } from "../../ecco-session-kit/src/types.ts";
@@ -155,6 +156,20 @@ test("the dongle's refusal is shown as the answer to THIS page's Start, in plain
   // an old refusal that was there before the press is never shown
   const old = open(withStates(SCENES.armed!, [[EXTRA.request_ack!, "seq=1;feat=DUMP;res=REFUSED;rc=R_START_SKIP_TONIGHT;up=5"]]));
   assert.doesNotMatch(text(old.tree()), /Not started/);
+});
+
+test("VD-05: the guarded script's START_BUTTON_UNAVAILABLE refusal has its own sentence (it fell back to the unknown-refusal text on 9a8ef71)", () => {
+  const u = open(SCENES.armed!);
+  fire(byAct(u.tree(), "start")!, "click");
+  u.host.state.states = withStates(SCENES.armed!, [["input_text.ecco_plan_last_result", "REFUSED START_BUTTON_UNAVAILABLE - The dongle's Dump to Grid start button is unavailable (the dongle is not answering), so nothing was pressed and Dump to Grid was not started."], [DUMP.write_enable, "off"]]);
+  assert.match(text(u.tree()), /Not started: the dongle is not answering, so nothing was pressed\./);
+  assert.doesNotMatch(text(u.tree()), /Not started: refused, retry later/, "not the generic unknown-refusal text");
+  // every refusal code the guarded script can write has a sentence in the card (the list of codes is read from the package, so a new code cannot be forgotten again)
+  const pkg = readFileSync(new URL("../../../home-assistant/packages/ecco_dump_to_grid_guarded_start.yaml", import.meta.url), "utf8");
+  const codes = [...pkg.matchAll(/-%\}([A-Z][A-Z0-9_]+)\|/g)].map((m) => m[1]!);
+  assert.ok(codes.length >= 7, `the package names its refusal codes (${codes.join(", ")})`);
+  for (const c of codes) assert.ok(copy.SCRIPT_REFUSALS[c], `${c} has a sentence`);
+  assert.ok(Object.keys(copy.SCRIPT_REFUSALS).every((c) => codes.includes(c)), "and the card names no code the script does not write");
 });
 
 test("every handler the card draws, in every state and mode, reaches the controller and every call passes the allow-list", () => {

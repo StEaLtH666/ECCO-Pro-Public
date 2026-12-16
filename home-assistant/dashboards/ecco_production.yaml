@@ -1271,8 +1271,8 @@ views:
               rows: auto
             f4_always: true
             entities: *strip_entities
-      # ================= SYSTEM HEALTH: the legacy health tile stays open (its rows are the page); the read-only electrical detail and daily totals are FOLDED behind one heading (UI4);
-      # the inverter temperatures moved to the Geek dashboard =================
+      # ================= SYSTEM HEALTH: the legacy health tile and the inverter's state, warning and fault stay open (their rows are the page: no health state sits in a fold, VD-03);
+      # the read-only electrical detail and daily totals are FOLDED behind one heading (UI4); the inverter temperatures moved to the Geek dashboard =================
       - type: grid
         column_span: 4
         cards:
@@ -1358,6 +1358,61 @@ views:
               columns: 20
               rows: 6
 
+          - type: custom:button-card
+            section_mode: true
+            name: Inverter
+            show_icon: false
+            show_state: false
+            tap_action:
+              action: none
+            custom_fields:
+              inverter: >
+                [[[
+                  const val = id => { const o = states[id]; return o === undefined || o === null ? undefined : o.state; };
+                  const unreadable = v => v === undefined || ['unknown', 'unavailable', ''].includes(String(v).toLowerCase());
+                  const safe = v => String(v).replace(/[^0-9A-Za-z ._-]/g, '?').slice(0, 24);
+                  const GREEN = ['#39d27a', '#7ceaa6'];
+                  const RED = ['#ff6376', '#ff8b98'];
+                  const AMBER = ['#ffbd3d', '#ffd27a'];
+                  const st = val('sensor.ecco_clock_dongle_ecco_inverter_system_state');
+                  const warn = val('sensor.ecco_clock_dongle_ecco_inverter_warning');
+                  const fault = val('sensor.ecco_clock_dongle_ecco_inverter_fault');
+                  const stLow = String(st).toLowerCase();
+                  const stateRow = unreadable(st) ? ['State', 'Unknown', AMBER] : stLow === 'normal' ? ['State', 'Normal', GREEN] : (stLow === 'alarm' || stLow === 'fault') ? ['State', safe(st), RED] : ['State', safe(st), AMBER];
+                  const warnRow = unreadable(warn) ? ['Warning', 'Unknown', AMBER] : /^0+$/.test(String(warn)) ? ['Warning', 'None', GREEN] : ['Warning', 'Code ' + safe(warn), RED];
+                  const faultRow = unreadable(fault) ? ['Fault', 'Unknown', AMBER] : /^0+$/.test(String(fault)) ? ['Fault', 'None', GREEN] : ['Fault', 'Code ' + safe(fault), RED];
+                  const rows = [stateRow, warnRow, faultRow];
+                  return `<div style="display:grid;gap:10px;padding-top:6px;">
+                    ${rows.map(r => `<div style="display:grid;grid-template-columns:18px 1fr auto;align-items:center;gap:8px;padding:4px 2px;border-bottom:1px solid rgba(255,255,255,.05);">
+                      <span style="width:10px;height:10px;border-radius:50%;background:${r[2][0]};box-shadow:0 0 10px ${r[2][0]}66;"></span>
+                      <span style="font-size:13px;color:rgba(255,255,255,.68);">${r[0]}</span>
+                      <span style="font-size:13px;font-weight:700;color:${r[2][1]};">${r[1]}</span>
+                    </div>`).join('')}
+                  </div>`;
+                ]]]
+            styles:
+              card:
+                - border-radius: 18px
+                - padding: 16px 18px 14px 18px
+                - background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98))
+                - border: 1px solid rgba(255,255,255,0.08)
+                - box-shadow: 0 10px 30px rgba(0,0,0,0.22)
+              grid:
+                - grid-template-areas: '"n" "inverter"'
+                - grid-template-columns: 1fr
+                - grid-template-rows: min-content 1fr
+              name:
+                - justify-self: start
+                - font-size: 20px
+                - font-weight: 700
+                - color: rgba(255,255,255,0.92)
+                - padding-bottom: 4px
+              custom_fields:
+                inverter:
+                  - width: 100%
+            grid_options:
+              columns: 20
+              rows: auto
           - type: custom:ecco-fold-card
             title: "Detail and totals"
             contents: "Electrical detail and daily energy totals"
@@ -1395,7 +1450,7 @@ views:
                         ['Load voltage L1 / frequency', `${f(n('sensor.ecco_clock_dongle_ecco_load_voltage_l1'), 1, ' V')} · ${f(n('sensor.ecco_clock_dongle_ecco_load_frequency'), 2, ' Hz')}`, '#42aaff'],
                         ['Inverter output current L1', f(n('sensor.ecco_clock_dongle_ecco_inverter_output_current_l1'), 1, ' A'), '#42aaff'],
                         ['PV1 / PV2', `${f(n('sensor.ecco_clock_dongle_ecco_pv1_power'), 0, ' W')} · ${f(n('sensor.ecco_clock_dongle_ecco_pv2_power'), 0, ' W')}`, '#ffbd3d'],
-                        ['Inverter output / state', `${f(n('sensor.ecco_clock_dongle_ecco_inverter_output_power'), 0, ' W')} · ${s('sensor.ecco_clock_dongle_ecco_inverter_system_state')}`, '#66b3ff'],
+                        ['Inverter output', `${f(n('sensor.ecco_clock_dongle_ecco_inverter_output_power'), 0, ' W')}`, '#66b3ff'],
                         ['Inverter output frequency', f(n('sensor.ecco_clock_dongle_ecco_inverter_output_frequency'), 2, ' Hz'), '#66b3ff'],
                         ['AC / DC transformer', `${f(n('sensor.ecco_clock_dongle_ecco_temperature_ac_transformer'), 1, ' °C')} · ${f(n('sensor.ecco_clock_dongle_ecco_temperature_dc_transformer'), 1, ' °C')}`, '#ffbd3d'],
                         ['Generator port', f(n('sensor.ecco_clock_dongle_ecco_generator_port_power'), 0, ' W'), '#aab4c3'],

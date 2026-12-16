@@ -138,6 +138,18 @@
     "friendly_name": "Inverter system state"
    }
   },
+  "sensor.ecco_clock_dongle_ecco_inverter_warning": {
+   "state": "00000000",
+   "attributes": {
+    "friendly_name": "Inverter warning"
+   }
+  },
+  "sensor.ecco_clock_dongle_ecco_inverter_fault": {
+   "state": "0000000000000000",
+   "attributes": {
+    "friendly_name": "Inverter fault"
+   }
+  },
   "binary_sensor.ecco_clock_dongle_ecco_grid_connected": {
    "state": "on",
    "attributes": {

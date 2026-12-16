@@ -103,6 +103,7 @@ class Night:
                          (f"binary_sensor.{D}_free_power_snapshot_valid", "off"), (f"binary_sensor.{D}_free_power_operation_in_progress", "off"),
                          (f"binary_sensor.{D}_dump_to_grid_snapshot_valid", "off"), (f"binary_sensor.{D}_dump_to_grid_operation_in_progress", "off"),
                          (f"binary_sensor.{D}_manual_write_in_progress", "off"), (f"binary_sensor.{D}_rtc_correction_in_progress", "off"),
+                         (f"binary_sensor.{D}_ecco_planned_stop_owed", "off"),          # VD-07: the missed-night notice reads it (the firmware publishes it; off in a normal night)
                          (f"sensor.{D}_reg244_original_snapshot", "X"), (f"sensor.{D}_gentle_charge_status", "IDLE"), (f"sensor.{D}_ecco_supervision_heartbeat_age", "5"),
                          (f"sensor.{D}_gentle_charge_plan_age", "unknown"), (f"sensor.{D}_ecco_request_ack", "seq=0;feat=NONE;res=ACCEPTED;rc=NONE;up=1"),
                          (f"sensor.{D}_ecco_grid_charge_current", "185"), (f"sensor.{D}_ecco_battery_max_charge", "300"), (f"sensor.{D}_gentle_charge_original_current", "185"),
@@ -308,6 +309,68 @@ check("H2-GS-01: with the Gentle automation switch off the readiness blocks on i
       n.s.state(LASTR).startswith("REFUSED NOT_READY - ") and "AUTOMATION_DISABLED" in n.s.state(LASTR), n.s.state(LASTR))
 
 # ======================================================================================================================================================
+T.section("5b ha5 round 5: VD-01, the override sentences of the guarded start in the normal UNATTENDED state (session off, unattended allowed)")
+# VD-01 (independent review of dev/v1-rc 1ac5070, 15 Dec 2026): the H2-GS-01 rule above reads the blocker list the start NEEDS. A MANUAL start used the ATTENDED list, which always carries
+# OWNER_NOT_PRESENT while the commissioning session is off, so in the normal unattended state (session off, unattended allowed, the readiness UNATTENDED_READY when nothing is held) a Skip tonight
+# read "blocked by OVERRIDE_ACTIVE,OWNER_NOT_PRESENT" although the SAME start with no override is accepted (the override_explains rule needs the override to be the ONLY blocker). The start now
+# reads the UNATTENDED list when the session is off and the start can go through unattended (a scheduled start always; any other source when the owner allows unattended running); with the
+# session on, or off and unattended running not allowed, it reads the attended list exactly as before. Every check marked FAILS-BEFORE fails on 9a8ef71 (REFUSED NOT_READY ...).
+
+
+def unattended_world(w):
+    """Stage 2 of the legacy retirement (SmartDeye silent and disconnected), the owner's unattended switch on and the alert drill recorded: UNATTENDED_READY when nothing is held."""
+    w.s.set("binary_sensor.ecco_legacy_smartdeye_silent_24h", "on")
+    w.s.set("input_boolean.ecco_legacy_smartdeye_disconnected", "on")
+
+
+def guarded_off(hold: str, held_by: str = "", source: str = "MANUAL", extra=None, unattended: bool = True):
+    def both(w):
+        if unattended:
+            unattended_world(w)
+        if extra:
+            extra(w)
+    return guarded(hold, held_by, source=source, extra=both, session=False, unattended=unattended)
+
+
+n, before = guarded_off("clear")
+check("VD-01 baseline: session off, unattended allowed, nothing held: the readiness is UNATTENDED_READY and a MANUAL start is accepted", n.s.state("sensor.ecco_readiness_gentle") == "UNATTENDED_READY" and n.started()
+      and n.s.state(LASTR).startswith("STARTED"), f"{n.s.state('sensor.ecco_readiness_gentle')} {n.s.state(LASTR)!r}")
+n, before = guarded_off("held", "skip_tonight")
+attrs = n.s.states["sensor.ecco_readiness_gentle"][1]
+check("VD-01 setup: with Skip tonight held the readiness is NOT_READY, the ATTENDED list says OVERRIDE_ACTIVE,OWNER_NOT_PRESENT and the UNATTENDED list says OVERRIDE_ACTIVE only (the real readiness)",
+      n.s.state("sensor.ecco_readiness_gentle") == "NOT_READY" and attrs.get("attended_blockers") == "OVERRIDE_ACTIVE,OWNER_NOT_PRESENT" and attrs.get("unattended_blockers") == "OVERRIDE_ACTIVE", str(attrs))
+check("VD-01 FAILS-BEFORE: a MANUAL start under Skip tonight with the session off reads the Skip tonight sentence, not NOT_READY and not OWNER_NOT_PRESENT",
+      n.s.state(LASTR).startswith("REFUSED SKIP_TONIGHT - ") and "tonight's Gentle charge was not started" in n.s.state(LASTR) and "OWNER_NOT_PRESENT" not in n.s.state(LASTR), n.s.state(LASTR))
+note = n.s.notifications.get("ecco_gentle_start_refused")
+check("VD-01: the persistent notice names the reason SKIP_TONIGHT and not the session", note is not None and "reason SKIP_TONIGHT" in str(note) and "OWNER_NOT_PRESENT" not in str(note), str(note))
+check("VD-01: nothing was asked of the dongle (no plan, no arm, no press)", (len(n.plan_calls), len(n.press)) == before and not n.started() and n.s.state(f"switch.{D}_gentle_charge_write_enable") == "off")
+for held_by, want in (("hold_battery", "OVERRIDE_ACTIVE"), ("prepare_power_cut", "OVERRIDE_ACTIVE"), ("", "OVERRIDE_UNREADABLE")):
+    n, before = guarded_off("held", held_by)
+    check(f"VD-01 FAILS-BEFORE: session off, an override held by {held_by or 'nobody the record can name'!r} reads {want}, not NOT_READY", n.s.state(LASTR).startswith(f"REFUSED {want} - ")
+          and (len(n.plan_calls), len(n.press)) == before and not n.started(), n.s.state(LASTR))
+n, before = guarded_off("unknown")
+check("VD-01 FAILS-BEFORE: session off, the hold record cannot be read: OVERRIDE_UNREADABLE (it fails closed)", n.s.state(LASTR).startswith("REFUSED OVERRIDE_UNREADABLE - ") and not n.started(), n.s.state(LASTR))
+# any OTHER blocker still ends in NOT_READY, and the owner reads the blockers of the readiness the start needs: no OWNER_NOT_PRESENT on the unattended path
+n, before = guarded_off("held", "skip_tonight", extra=lambda w: w.s.set(f"sensor.{D}_ecco_supervision_supervised_s", "300"))
+check("VD-01: session off, the override TOGETHER with another blocker: NOT_READY, both named, the session is not named (the unattended start does not need it)",
+      n.s.state(LASTR).startswith("REFUSED NOT_READY - ") and "OVERRIDE_ACTIVE" in n.s.state(LASTR) and "SUPERVISION_UNSTABLE" in n.s.state(LASTR) and "OWNER_NOT_PRESENT" not in n.s.state(LASTR), n.s.state(LASTR))
+n, before = guarded_off("clear", extra=lambda w: w.s.set(f"sensor.{D}_ecco_supervision_supervised_s", "300"))
+check("VD-01 FAILS-BEFORE: session off, no override and another blocker: NOT_READY names that blocker and not OWNER_NOT_PRESENT", n.s.state(LASTR).startswith("REFUSED NOT_READY - ")
+      and "SUPERVISION_UNSTABLE" in n.s.state(LASTR) and "OWNER_NOT_PRESENT" not in n.s.state(LASTR), n.s.state(LASTR))
+n, before = guarded_off("held", "skip_tonight", source="NIGHTLY_SCHEDULE")
+check("VD-01: a scheduled start with the session off still reads the Skip tonight sentence (it always read the unattended list)", n.s.state(LASTR).startswith("REFUSED SKIP_TONIGHT - "), n.s.state(LASTR))
+# unattended running NOT allowed: the only way through is the owner's session, so OWNER_NOT_PRESENT is the true blocker and stays named
+n, before = guarded_off("held", "skip_tonight", unattended=False)
+check("VD-01: session off AND unattended running not allowed: NOT_READY, OWNER_NOT_PRESENT named (unchanged: only the session can make the start possible)",
+      n.s.state(LASTR).startswith("REFUSED NOT_READY - ") and "OWNER_NOT_PRESENT" in n.s.state(LASTR) and "UNATTENDED_NOT_ALLOWED" not in n.s.state(LASTR), n.s.state(LASTR))
+n, before = guarded_off("held", "skip_tonight", unattended=False, extra=lambda w: w.s.set("input_boolean.ecco_gentle_unattended_allowed", "unknown"))
+check("VD-01: session off and the unattended switch unreadable: the attended list (an unreadable switch is not permission)", n.s.state(LASTR).startswith("REFUSED NOT_READY - ") and "OWNER_NOT_PRESENT" in n.s.state(LASTR), n.s.state(LASTR))
+# the session ON: the attended list, as before (the same sentence for the same override)
+n, before = guarded("held", "skip_tonight")
+check("VD-01: session on: the attended list, the Skip tonight sentence, unchanged", n.s.state(LASTR).startswith("REFUSED SKIP_TONIGHT - "), n.s.state(LASTR))
+check("VD-01: no template error and no warning of the model in the session-off worlds", n.s.template_errors == [] and n.s.warnings == [], str((n.s.template_errors[:2], n.s.warnings[:2])))
+
+# ======================================================================================================================================================
 T.section("6 hafix round 3: H2-NS-01, a Home Assistant that starts AFTER the window opened tells the missed night")
 # H2-NS-01 (isolated real Home Assistant run, 15 Dec 2026, MEASURED on clocks 00:30:09 / 00:30:44): when Home Assistant was not running at the due minute the nightly start did not run (no
 # trace), nothing started (R9, correct) and NOTHING told the owner. The new automation ecco_nightly_missed_told tells it once, after the nightly start's own run can no longer be in flight.
@@ -386,13 +449,28 @@ for label, setup in (("the Gentle automation switch is off (the owner's own choi
                      ("a Gentle lease is already open", lambda w: w.s.set(f"binary_sensor.{D}_gentle_charge_active", "on")),
                      ("a Free Power lease is open", lambda w: w.s.set(f"binary_sensor.{D}_free_power_active", "on")),
                      ("this window was already attempted (the nightly start ran before the restart)", lambda w: w.s.set("input_text.ecco_nightly_last_attempt", WIN)),
-                     ("the clock is not trusted for Home Assistant schedules", lambda w: w.s.set("binary_sensor.ecco_time_trusted_for_ha_schedules", "off"))):
+                     ("the clock is not trusted for Home Assistant schedules", lambda w: w.s.set("binary_sensor.ecco_time_trusted_for_ha_schedules", "off")),
+                     # VD-07 (independent review of 15 Dec 2026): the night DID run and the dongle's own safety timer ended it; Home Assistant lost power at 00:40 and restored its helpers to the 00:25 save (H2-RS-01),
+                     # so no attempt is recorded and every lease flag reads off, but the latch is set and the planned stop is owed. "Was NOT started late" would be false: each of these told it on 9a8ef71.
+                     ("the recovery latch is set (the dongle's recovery state is required)", lambda w: w.s.set(f"binary_sensor.{D}_ecco_recovery_required", "on")),
+                     ("the recovery latch cannot be read (unavailable counts as set)", lambda w: w.s.set(f"binary_sensor.{D}_ecco_recovery_required", "unavailable")),
+                     ("a planned stop is owed", lambda w: w.s.set(f"binary_sensor.{D}_ecco_planned_stop_owed", "on")),
+                     ("the planned-stop flag cannot be read (unavailable counts as owed)", lambda w: w.s.set(f"binary_sensor.{D}_ecco_planned_stop_owed", "unavailable")),
+                     ("the planned-stop flag is unknown", lambda w: w.s.set(f"binary_sensor.{D}_ecco_planned_stop_owed", "unknown")),
+                     ("the night that ran was ended by the dead-man: latch set AND a planned stop owed AND no attempt recorded", lambda w: (w.s.set(f"binary_sensor.{D}_ecco_recovery_required", "on"),
+                                                                                                                                              w.s.set(f"binary_sensor.{D}_ecco_planned_stop_owed", "on")))):
     n = night_started_at("00:30", 25)
     setup(n)
     n.s.settle()
     n.run_to("01:00")
     check(f"H2-NS-01: nothing is told when {label}", n.result() == "" and n.alerts() == [] and n.press == [] and n.plan_calls == [] and n.s.notifications.get("ecco_gentle_nightly") is None
           and (n.s.state("input_text.ecco_nightly_last_attempt") in ("", WIN)), f"{n.result()!r} {n.alerts()}")
+n = night_started_at("00:30", 25)
+n.s.set(f"binary_sensor.{D}_ecco_recovery_required", "off")
+n.s.set(f"binary_sensor.{D}_ecco_planned_stop_owed", "off")
+n.s.settle()
+n.run_to("01:00")
+check("VD-07: with the latch off and no planned stop owed (both read and off) the missed night is still told, once (the two new conditions refuse nothing that was told before)", told(n) and len(n.alerts()) == 1, f"{n.result()!r}")
 for label, hhmm, sec in (("after the window ended (05:40)", "05:40", 0), ("long before the window (22:00)", "22:00", 0), ("a due time still ahead (00:10)", "00:10", 0)):
     n = night_started_at(hhmm, sec)
     n.run_to("23:59" if hhmm == "22:00" else ("00:29" if hhmm == "00:10" else "06:30"), 1 if hhmm == "22:00" else 1)

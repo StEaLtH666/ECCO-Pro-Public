@@ -41,10 +41,14 @@ per view and width, against the budgets of the specification: the UIFIX handover
 
 Two groups of READ-ONLY legacy display tiles are folded behind one heading each by `custom:ecco-fold-card` (`frontend/ecco-fold-card`; closed by default on a phone, a tablet and a laptop, open from a card width
 of 1600 px, one tap to open, nothing deleted, the choice kept for the page view only): the Intelligence tariff tiles (the Octopus rates chart, Octopus Tariff Intelligence, Tariff now, Coming up: the heading
-"ECCO Pro - Tariffs" stays open above the fold) and the System Health electrical detail and daily energy totals (the heading with its three health badges and the System Health tile, whose red and green rows ARE
-the page, stay open). Never folded: a tile with any control, a guarded action, STOP GRID CHARGING, a recovery state, an alert or a health state; the Fold card refuses such a tile by itself (it draws it open above its
-heading) and `test_ecco_product_dashboards.py` section [10] runs that code over the generated dashboards. The folded text is the legacy card byte for byte, four spaces deeper (`FOLD_SHIFT` in the builder). The Fold
-card is a card resource like the others (`deployment/ha-manifest.yaml`, `/local/ecco/ecco-fold-card.js`); without it the folded tiles are not drawn.
+"ECCO Pro - Tariffs" stays open above the fold) and the System Health electrical detail and daily energy totals (the heading with its three health badges, the System Health tile, whose red and green rows ARE
+the page, and the Inverter tile, which shows the inverter's state, warning and fault, stay open). Never folded: a tile with any control, a guarded action, STOP GRID CHARGING, a recovery state, an alert or a health state;
+the Fold card refuses such a tile by itself (it draws it open above its heading; it also refuses a tile that EMBEDS a card or a badge that is not itself a display, and a more-info on a button, switch, script or input
+entity, VD-02) and `test_ecco_product_dashboards.py` section [10] runs that code over the generated dashboards. The folded text is the legacy card byte for byte, four spaces deeper (`FOLD_SHIFT` in the builder), with ONE
+declared exception (`FOLD_EDITS`, VD-03): the folded Electrical detail tile no longer prints the inverter's system state next to the output power, because an alarm or a fault must never be shown only inside a fold that is
+closed by default; the open Inverter tile carries it (green Normal, red Alarm or Fault or a code that is not zero, amber for anything else, and Unknown, never a fault, for a reading that cannot be read), and
+section [10b] proves that no entity that carries a health, alarm, fault, warning or alert state sits in any fold. The Fold card is a card resource like the others (`deployment/ha-manifest.yaml`,
+`/local/ecco/ecco-fold-card.js`); without it the folded tiles are not drawn.
 
 ### Legacy style debt (UI3; the specification's LEGACY_STYLE_DEBT list, measured in the offline render rig)
 

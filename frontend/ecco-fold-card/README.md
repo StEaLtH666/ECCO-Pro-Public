@@ -37,6 +37,14 @@ A tile is folded only when it is a plain display: type `heading`, `markdown`, `c
 - no `template` (a template could add a control the card cannot see),
 - no action other than `none` or `more-info` in any `*_action` anywhere in its configuration; a `custom:button-card` must say `tap_action` explicitly
   (its default tap toggles the entity),
+- a `more-info` only on an entity that has nothing to operate (a sensor, a binary sensor, the weather, the sun, a person, a zone, a calendar and the like):
+  the more-info dialog of a button, switch, script, input helper, number, select, light, lock and so on carries the control. The entity is the action's own
+  `entity`, else the entity of the card or badge that holds the action; an entity the guard cannot read is refused. A tile that only SHOWS such an entity
+  with tap `none` is a display and may be folded (VD-02),
+- no card or badge EMBEDDED in the tile (under `card`, `cards`, `badges`, `elements`, `entities`, `header` or `footer`, or any nested object whose `type` is a
+  custom card or a Home Assistant card) unless it is itself a foldable type (and an embedded `custom:button-card` says `tap_action` too): the same rule is
+  applied again at every depth, so a button-card that embeds an entities card or the STOP button is never folded (VD-02). ApexCharts series kinds (`line`,
+  `area`, `column`) are options, not cards. A heading with badges is therefore not folded (a badge is an embedded card),
 - no `service`, `perform_action`, `service_data`, `call-service`, `navigation_path`, `url_path` or `confirmation` key,
 - no script text that calls a service, the API or the network.
 
@@ -70,7 +78,7 @@ The card calls no service, reads no entity, opens no connection and stores nothi
 
 ## Tests
 
-`npm test` (node, no DOM needed: a small fake DOM and a fake card helper): the configuration, 17 kinds of tile that must never be folded, the
-open and closed rules, the element's behaviour (lazy creation, order, hass, memory, media queries, placeholders), and source guards.
+`npm test` (node, no DOM needed: a small fake DOM and a fake card helper): the configuration, 17 kinds of tile that must never be folded and 16 more that
+used to slip through (VD-02: embedded cards, more-info on a control entity), the open and closed rules, the element's behaviour (lazy creation, order, hass, memory, media queries, placeholders), and source guards.
 The real DOM (a real heading button, a keyboard, a real height) is proven in the offline Chrome rig (`tools/ui_rig/test/fold.test.mjs`).
 The generated design block between the `ecco-design` markers is written by `node frontend/ecco-design/tools/sync_design.mjs --write`.

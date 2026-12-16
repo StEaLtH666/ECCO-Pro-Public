@@ -691,9 +691,33 @@ FOLDS = {
 FOLDED = {key: fid for fid, (_t, _c, keys) in FOLDS.items() for key in keys}
 
 
+# VD-03 (independent review of 15 Dec 2026, owner direction: no health, alarm, fault, warning or alert state may sit in a closed fold). The folded Electrical detail tile printed the inverter's
+# system state (Normal, Alarm, Fault) next to the output power, so an inverter alarm was shown only inside a fold that is closed by default. The state is taken OUT of the folded copy of the
+# tile (the output power stays) and the inverter's state, warning and fault are shown by their own OPEN tile on the same page (inverter_card below). Exact text edits of the folded copy
+# only: (legacy card key) -> [(old text, new text, times)]; the legacy file is untouched and the Geek dashboard has no fold. A test proves that no entity that carries a health state sits in any fold.
+FOLD_EDITS = {
+    (V_OVERVIEW, 7, 0): [("'Inverter output / state'", "'Inverter output'", 1),
+                         (" \u00b7 ${s('sensor.ecco_clock_dongle_ecco_inverter_system_state')}", "", 1)],
+}
+
+
 def shifted(lines) -> list[str]:
     """A legacy card's lines as they sit inside a fold: every non-blank line indented by FOLD_SHIFT spaces (a blank line stays as it is; the YAML meaning is unchanged)."""
     return [(" " * FOLD_SHIFT + ln) if ln.strip() else ln for ln in lines]
+
+
+def fold_lines(S, key) -> list[str]:
+    """The folded copy of one legacy card: the legacy text with its declared FOLD_EDITS (each counted: a drifting legacy text fails the build), FOLD_SHIFT spaces deeper."""
+    lines = S.card(*key)
+    edits = FOLD_EDITS.get(key)
+    if edits:
+        text = "\n".join(lines)
+        for old, new, times in edits:
+            if text.count(old) != times:
+                raise SystemExit(f"fold edit of {key}: {old!r} found {text.count(old)} times, expected {times}")
+            text = text.replace(old, new)
+        lines = text.split("\n")
+    return shifted(lines)
 
 
 def fold_card(S, fid: str) -> list[str]:
@@ -701,7 +725,57 @@ def fold_card(S, fid: str) -> list[str]:
     out = [f"          - type: {FOLD_TAG}", f"            title: {q(title)}", f"            contents: {q(contents)}",
            "            grid_options:", "              columns: full", "              rows: auto", "            cards:"]
     for key in keys:
-        out += shifted(S.card(*key))
+        out += fold_lines(S, key)
+    return out
+
+
+# VD-03: the inverter's state, warning and fault, ALWAYS OPEN on the System Health page (next to the legacy System Health tile, drawn in the same way). Display only (tap none). Green is a
+# normal state, red an alarm or fault (or a warning or fault code that is not zero), amber is anything else, INCLUDING a reading that cannot be read: an unavailable or unknown reading
+# says Unknown and is never drawn as a fault (owner direction 1 of 14 Dec 2026: unknown is shown as unknown). The same words as the status strip's health word (the inverter is normal,
+# the warning code is all zeros, the fault code is all zeros). The script text carries no comment line and ends every statement with a semicolon, because Home Assistant folds the lines of a
+# `>` block scalar into one line.
+INVERTER_STATE = dev("sensor", "ecco_inverter_system_state")
+INVERTER_WARNING = dev("sensor", "ecco_inverter_warning")
+INVERTER_FAULT = dev("sensor", "ecco_inverter_fault")
+INVERTER_JS = """[[[
+  const val = id => { const o = states[id]; return o === undefined || o === null ? undefined : o.state; };
+  const unreadable = v => v === undefined || ['unknown', 'unavailable', ''].includes(String(v).toLowerCase());
+  const safe = v => String(v).replace(/[^0-9A-Za-z ._-]/g, '?').slice(0, 24);
+  const GREEN = ['#39d27a', '#7ceaa6'];
+  const RED = ['#ff6376', '#ff8b98'];
+  const AMBER = ['#ffbd3d', '#ffd27a'];
+  const st = val('%(state)s');
+  const warn = val('%(warning)s');
+  const fault = val('%(fault)s');
+  const stLow = String(st).toLowerCase();
+  const stateRow = unreadable(st) ? ['State', 'Unknown', AMBER] : stLow === 'normal' ? ['State', 'Normal', GREEN] : (stLow === 'alarm' || stLow === 'fault') ? ['State', safe(st), RED] : ['State', safe(st), AMBER];
+  const warnRow = unreadable(warn) ? ['Warning', 'Unknown', AMBER] : /^0+$/.test(String(warn)) ? ['Warning', 'None', GREEN] : ['Warning', 'Code ' + safe(warn), RED];
+  const faultRow = unreadable(fault) ? ['Fault', 'Unknown', AMBER] : /^0+$/.test(String(fault)) ? ['Fault', 'None', GREEN] : ['Fault', 'Code ' + safe(fault), RED];
+  const rows = [stateRow, warnRow, faultRow];
+  return `<div style="display:grid;gap:10px;padding-top:6px;">
+    ${rows.map(r => `<div style="display:grid;grid-template-columns:18px 1fr auto;align-items:center;gap:8px;padding:4px 2px;border-bottom:1px solid rgba(255,255,255,.05);">
+      <span style="width:10px;height:10px;border-radius:50%%;background:${r[2][0]};box-shadow:0 0 10px ${r[2][0]}66;"></span>
+      <span style="font-size:13px;color:rgba(255,255,255,.68);">${r[0]}</span>
+      <span style="font-size:13px;font-weight:700;color:${r[2][1]};">${r[1]}</span>
+    </div>`).join('')}
+  </div>`;
+]]]""" % {"state": INVERTER_STATE, "warning": INVERTER_WARNING, "fault": INVERTER_FAULT}
+
+
+def inverter_card(indent: int = 10) -> list[str]:
+    sp = " " * indent
+    out = [f"{sp}- type: custom:button-card", f"{sp}  section_mode: true", f"{sp}  name: Inverter", f"{sp}  show_icon: false", f"{sp}  show_state: false",
+           f"{sp}  tap_action:", f"{sp}    action: none", f"{sp}  custom_fields:", f"{sp}    inverter: >"]
+    out += [f"{sp}      {ln}" for ln in INVERTER_JS.split("\n")]
+    out += [f"{sp}  styles:", f"{sp}    card:",
+            f"{sp}      - border-radius: 18px", f"{sp}      - padding: 16px 18px 14px 18px",
+            f"{sp}      - background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98))",
+            f"{sp}      - border: 1px solid rgba(255,255,255,0.08)", f"{sp}      - box-shadow: 0 10px 30px rgba(0,0,0,0.22)",
+            f"{sp}    grid:", f"{sp}      - grid-template-areas: '\"n\" \"inverter\"'", f"{sp}      - grid-template-columns: 1fr", f"{sp}      - grid-template-rows: min-content 1fr",
+            f"{sp}    name:", f"{sp}      - justify-self: start", f"{sp}      - font-size: 20px", f"{sp}      - font-weight: 700", f"{sp}      - color: rgba(255,255,255,0.92)",
+            f"{sp}      - padding-bottom: 4px",
+            f"{sp}    custom_fields:", f"{sp}      inverter:", f"{sp}        - width: 100%",
+            f"{sp}  grid_options:", f"{sp}    columns: 20", f"{sp}    rows: auto"]
     return out
 
 
@@ -777,9 +851,9 @@ def production_views(S) -> list[str]:
     # ---- 7 System Health ----
     out += view_head(*PRODUCTION_VIEWS[6])
     out += strip_section()
-    out += one_section([S.heading_card(V_SYSTEM, 0, 0), S.card(V_SYSTEM, 0, 4), fold_card(S, "system_health_details")],
-                       comment=["================= SYSTEM HEALTH: the legacy health tile stays open (its rows are the page); the read-only electrical detail and daily totals are FOLDED behind one heading (UI4);",
-                                "the inverter temperatures moved to the Geek dashboard ================="])
+    out += one_section([S.heading_card(V_SYSTEM, 0, 0), S.card(V_SYSTEM, 0, 4), inverter_card(), fold_card(S, "system_health_details")],
+                       comment=["================= SYSTEM HEALTH: the legacy health tile and the inverter's state, warning and fault stay open (their rows are the page: no health state sits in a fold, VD-03);",
+                                "the read-only electrical detail and daily totals are FOLDED behind one heading (UI4); the inverter temperatures moved to the Geek dashboard ================="])
     if INCLUDE_REAL_HOUSE_VIEW:
         out += view_head("Real House", "ecco-real-house", "mdi:home-lightning-bolt")
         out += strip_section()

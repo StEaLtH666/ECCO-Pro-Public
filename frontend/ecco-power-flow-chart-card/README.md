@@ -12,9 +12,14 @@ own SVG drawing: no third-party chart library, no build step. Status: source and
 
 Previous and next page any period; next stops at the present. Tapping a legend chip hides a series (view state only; nothing is stored).
 Hover or touch shows a tooltip kept inside the card. Gaps stay gaps: an unavailable or unknown reading is never
-interpolated. A silence of the recorder is NOT a gap: Home Assistant stores a state only when it CHANGES, so a reading that holds for hours (the battery at exactly
-3 kW through a whole charge, a solar sensor at 0 W all night) has one row; the card holds that last VALUE across the silence, as Home Assistant's own history graph does, and
-never invents a value (UIFIX, isolated Home Assistant finding D2-10). **Sign convention, the same in EVERY period:** above zero means the battery is charging and the grid is importing. The long
+interpolated. A quiet series is NOT a gap: Home Assistant stores a state only when it CHANGES, so a reading that holds for hours (the battery at exactly
+3 kW through a whole charge, a solar sensor at 0 W all night) has one row; the card holds that last VALUE across the quiet, as Home Assistant's own history graph does
+(UIFIX, isolated Home Assistant finding D2-10), **but only while the recorder was running**: when not one of the drawn series recorded anything for more than 15 minutes
+(Home Assistant was not running, for example during a restart or a power cut), no value is held through that stretch (VD-04). The line runs to the last moment anything was
+recorded and stops there, the tooltip reads "no data" inside the stretch, and a note under the chart says from when to when nothing was recorded. A chart with one series cannot
+compare, so a quiet stretch of that one series is shown as a gap. The same note appears when every series was perfectly still for 15 minutes: that cannot be told apart from a
+Home Assistant that was not running, and the card prefers to say "nothing was recorded" over drawing a charge that may already have ended. The card holds a value; it never invents
+a new one. **Sign convention, the same in EVERY period:** above zero means the battery is charging and the grid is importing. The long
 periods are charge minus discharge and import minus export; the day views draw the power sensor as it is unless `battery_charge_positive: false`
 or `grid_import_positive: false` flips a sensor that reports the other way. The dongle's battery sensor and its alias `sensor.ecco_battery_power`
 report DISCHARGE as positive, so the Production dashboard sets `battery_charge_positive: false` (the grid sensor already reports import as

@@ -138,9 +138,15 @@ for need in ("NOT INSTALLED, NOT LIVE-PROVEN", "REQUESTS", "NEVER above the conf
     check(f"the header states: {need!r}", need in PKG_TEXT)
 ENTS = sorted(set(re.findall(r"\b(?:sensor|binary_sensor|button|number|switch|select|text)\.ecco_clock_dongle_[a-z0-9_]+", PKG_TEXT)))
 FWTEXT = (ROOT / "firmware" / "ecco_clock_dongle_stage3_4_free_power.yaml").read_text(encoding="utf-8")
-check("every dongle entity the package reads is a TOU table field or a Gentle lease state of the existing Gentle package (nothing new, nothing written)",
-      all(re.fullmatch(r"sensor\.ecco_clock_dongle_ecco_timezone([1-6]_(time|charge|soc))?|binary_sensor\.ecco_clock_dongle_(gentle_charge_(active|snapshot_valid|operation_in_progress|operator_needed)|free_power_active|dump_to_grid_active)", e)
+# CHANGED DELIBERATELY (VD-07, ha5 round 5, review of 15 Dec 2026): the told-missed-night automation also reads the dongle's read-only planned-stop-owed flag (a night that ran and was ended by the
+# dongle's own safety timer leaves it set, and "was NOT started late" would be false for it). Before: "nothing new". The flag is read once, in that automation only, and nothing is written.
+check("every dongle entity the package reads is a TOU table field, a Gentle lease state of the existing Gentle package, or (VD-07) the read-only planned-stop-owed flag (nothing written)",
+      all(re.fullmatch(r"sensor\.ecco_clock_dongle_ecco_timezone([1-6]_(time|charge|soc))?|binary_sensor\.ecco_clock_dongle_(gentle_charge_(active|snapshot_valid|operation_in_progress|operator_needed)|free_power_active|dump_to_grid_active|ecco_planned_stop_owed)", e)
           for e in ENTS), str(ENTS))
+check("VD-07: the planned-stop-owed flag and the recovery latch are read by the told-missed-night automation and by no other automation of the package, each as a condition that must read off",
+      PKG_TEXT.count("binary_sensor.ecco_clock_dongle_ecco_planned_stop_owed") == 1 and "is_state('binary_sensor.ecco_clock_dongle_ecco_planned_stop_owed', 'off')" in str(AUTOS["ecco_nightly_missed_told"])
+      and "is_state('binary_sensor.ecco_recovery_latch', 'off')" in str(AUTOS["ecco_nightly_missed_told"])
+      and "planned_stop_owed" not in str(AUTOS["ecco_gentle_nightly_start"]) and "planned_stop_owed" not in str(AUTOS["ecco_nightly_ha_start_capture"]))
 try:
     acts = render.firmware_actions(ROOT)
     site = render.parse_site({"schema": "ecco-site/1", "device_slug": "site_dongle"})

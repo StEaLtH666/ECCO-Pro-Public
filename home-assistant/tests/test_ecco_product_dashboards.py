@@ -115,8 +115,9 @@ for vi in range(len(src.views)):
                     missing.append(key)
             elif key in B.FOLDED:
                 # UI4: a read-only display tile folded behind the Fold card: the legacy text reused byte for byte, B.FOLD_SHIFT spaces deeper (it sits inside the fold's `cards:` list)
+                # VD-03: with the declared FOLD_EDITS applied (B.fold_lines: the one tile that printed a health state loses that cell; every other folded tile is still byte for byte)
                 folded.append(key)
-                if "\n".join(B.shifted(src.card(*key))) not in all_new:
+                if "\n".join(B.fold_lines(src, key)) not in all_new:
                     missing.append(key)
             elif blk in all_new:
                 kept.append(key)
@@ -328,6 +329,7 @@ check("CCR-3: the profile arm switch is named in the Geek dashboard exactly as o
 
 print("[7] fit for a site")
 # UI4: the folded legacy tiles are the legacy text B.FOLD_SHIFT spaces deeper: they are reused text, not new text (exactly those blocks, nothing else is excused)
+# VD-03: the legacy text is the UNEDITED text: the lines a declared fold edit changes are NEW text and are held to the new-text checks below
 FOLD_LEGACY = {ln for key in B.FOLDED for ln in B.shifted(src.card(*key))}
 _ref_sets = {}
 def new_lines(t, ref):
@@ -473,10 +475,27 @@ check("each fold names only options the card knows, is full width, and carries a
       all(set(f) <= {"type", "title", "contents", "grid_options", "cards"} and f["grid_options"] == {"columns": "full", "rows": "auto"} and f["title"].isascii() and 0 < len(f["title"]) <= 80
           and f["contents"].isascii() and 0 < len(f["contents"]) <= 200 and len(f["cards"]) >= 1 for f in folds))
 legacy_card = lambda vi, si, ci: legacy["views"][vi]["sections"][si]["cards"][ci]
+def with_fold_edits(obj, key):
+    """The legacy card as the fold shows it (VD-03): every declared fold edit applied to every string of the parsed card (the same replacements B.fold_lines makes on the text)."""
+    edits = B.FOLD_EDITS.get(key, [])
+    if isinstance(obj, str):
+        for o, n, _times in edits:
+            obj = obj.replace(o, n)
+        return obj
+    if isinstance(obj, list):
+        return [with_fold_edits(x, key) for x in obj]
+    if isinstance(obj, dict):
+        return {k: with_fold_edits(v, key) for k, v in obj.items()}
+    return obj
 for fid, (ftitle, fcontents, fkeys) in B.FOLDS.items():
     got = [f for f in folds if f["title"] == ftitle]
-    check(f"fold '{fid}': its cards are, in order, semantically identical to the legacy cards {fkeys} (not re-typed)", len(got) == 1 and got[0]["cards"] == [legacy_card(*k) for k in fkeys] and got[0]["contents"] == fcontents,
-          str(len(got)))
+    check(f"fold '{fid}': its cards are, in order, semantically identical to the legacy cards {fkeys} (not re-typed), apart from the declared fold edits (VD-03)",
+          len(got) == 1 and got[0]["cards"] == [with_fold_edits(legacy_card(*k), k) for k in fkeys] and got[0]["contents"] == fcontents, str(len(got)))
+check("VD-03: the declared fold edits are exactly one, on the folded Electrical detail tile, each applies the stated number of times to the legacy text, and no legacy card that is not folded has one",
+      sorted(B.FOLD_EDITS) == [(B.V_OVERVIEW, 7, 0)] and all(k in B.FOLDED for k in B.FOLD_EDITS)
+      and all("\n".join(src.card(*k)).count(o) == n for k, es in B.FOLD_EDITS.items() for o, _nw, n in es)
+      and not (set(B.FOLD_EDITS) & set(B.TEXT_EDITS)), str(sorted(B.FOLD_EDITS)))
+check("VD-03: every folded tile except that one is still byte for byte the legacy text (four spaces deeper)", all(B.fold_lines(src, k) == B.shifted(src.card(*k)) for k in B.FOLDED if k not in B.FOLD_EDITS))
 check("the builder's FOLDED table is exactly the cards inside the two folds (nothing else is folded, no legacy card is in two places)",
       sorted(B.FOLDED) == sorted(k for _t, _c, keys in B.FOLDS.values() for k in keys) and len(B.FOLDED) == sum(len(keys) for _t, _c, keys in B.FOLDS.values()) == sum(len(f["cards"]) for f in folds))
 # what stays OUT of the folds: the legacy tiles that carry a health state, an alert or a data-honesty statement stay top-level, exactly as before
@@ -484,9 +503,11 @@ def top_level_cards(view_path):
     v = next(x for x in prod["views"] if x["path"] == view_path)
     return [c for sec in v["sections"] for c in sec["cards"]]
 sh_top = top_level_cards("ecco-system-health")
-check("System Health: the heading with its three health badges and the System Health tile (the red and green rows ARE the page) stay open, before the fold, exactly as before",
-      [c.get("type") for c in sh_top] == ["custom:ecco-status-strip-card", "heading", "custom:button-card", "custom:ecco-fold-card"] and len(sh_top[1].get("badges") or []) == 3
-      and sh_top[2].get("name") == "System Health" and sh_top[2] == legacy_card(B.V_SYSTEM, 0, 4))
+# CHANGED DELIBERATELY (VD-03, review of 15 Dec 2026): the page gains ONE open tile, "Inverter" (its state, warning and fault), between the System Health tile and the fold: the inverter's alarm or
+# fault was shown only inside the closed fold. The heading, the System Health tile (byte for byte the legacy card) and the fold keep their places; the list of top-level types gains one button-card.
+check("System Health: the heading with its three health badges, the System Health tile (the red and green rows ARE the page) and the open Inverter tile stay open, before the fold; the tile is the legacy card exactly as before",
+      [c.get("type") for c in sh_top] == ["custom:ecco-status-strip-card", "heading", "custom:button-card", "custom:button-card", "custom:ecco-fold-card"] and len(sh_top[1].get("badges") or []) == 3
+      and sh_top[2].get("name") == "System Health" and sh_top[2] == legacy_card(B.V_SYSTEM, 0, 4) and sh_top[3].get("name") == "Inverter")
 in_top = top_level_cards("ecco-intelligence")
 check("Intelligence: the Tariffs heading stays open and directly above the fold; the strategy docks, the weather card and the dampening card are not folded",
       [c.get("type") for c in in_top] == ["custom:ecco-status-strip-card", "custom:ecco-scene-shell", "custom:ecco-weather-solar-card", "entities", "heading", "custom:ecco-fold-card"])
@@ -564,6 +585,63 @@ check("the Fold card is registered in the deployment manifest (without its resou
       len(asset) == 1 and asset[0]["resource_url"] == "/local/ecco/ecco-fold-card.js" and asset[0]["destination"] == "/config/www/ecco/ecco-fold-card.js" and asset[0]["resource_registration"] == "manual"
       and (REPO / asset[0]["source"]).is_file())
 check("the fold's header comment is in the Production dashboard and names the card", "custom:ecco-fold-card (UI4)" in prod_text.split("button_card_templates:")[0])
+
+# ------------------------------------------------------------------------------------------------------------------------------
+print("[10b] VD-03: no health state sits in a fold; the inverter's state, warning and fault are shown by an OPEN tile (independent review of 15 Dec 2026)")
+# Owner direction: no health or alert state may sit in a closed fold. Before: the folded Electrical detail tile printed the inverter's system state (Normal, Alarm, Fault) and it was the ONLY place on the
+# Production dashboard that did. The state is out of the folded copy, and the System Health page has its own open Inverter tile (state, warning, fault).
+HEALTH_ID = re.compile(r"\b(?:binary_sensor|sensor|input_boolean|input_text|switch|event|update)\.[a-z0-9_]*(?:inverter_system_state|inverter_warning|inverter_fault|alarm|fault|warning|alert|health|latch|recovery|"
+                       r"rtc_stall|ntp_synced|telemetry_online|configuration_online|read_failures|grid_connected|deadman|supervision|stop_owed|problem|error)[a-z0-9_]*")
+def health_ids(card) -> set:
+    return set(HEALTH_ID.findall(yaml.safe_dump(card)))
+fold_health = {f["title"]: sorted(set().union(*[health_ids(c) for c in f["cards"]])) for f in folds}
+check("VD-03 FAILS-BEFORE: no entity that carries a health, alarm, fault, warning or alert state sits inside any fold of any Production view", all(not ids for ids in fold_health.values()), str(fold_health))
+check("VD-03: the Geek dashboard has no fold at all, so no health state can sit in one there either", "custom:ecco-fold-card" not in geek_text and not [c for v in geek["views"] for sec in v["sections"] for c in sec["cards"] if c.get("type") == "custom:ecco-fold-card"])
+legacy_electrical = "\n".join(src.card(B.V_OVERVIEW, 7, 0))
+check("VD-03: the check can fail: the UNEDITED legacy Electrical detail tile carries the inverter system state (the very thing 9a8ef71 folded), and a synthetic fold with a fault, a latch, an alert or a recovery entity is caught",
+      "sensor.ecco_clock_dongle_ecco_inverter_system_state" in HEALTH_ID.findall(legacy_electrical)
+      and all(health_ids({"type": "custom:button-card", "custom_fields": {"x": f"states['{e}']"}}) == {e} for e in ("sensor.ecco_clock_dongle_ecco_inverter_fault", "sensor.ecco_clock_dongle_ecco_inverter_warning", "binary_sensor.ecco_recovery_latch", "binary_sensor.ecco_alert_active", "sensor.ecco_recovery_banner")))
+fold_electrical = next(c for f in folds for c in f["cards"] if c.get("name") == "Electrical detail")
+check("VD-03: the folded Electrical detail tile still shows the inverter OUTPUT (its power), without the state", "ecco_inverter_output_power" in yaml.safe_dump(fold_electrical) and "inverter_system_state" not in yaml.safe_dump(fold_electrical)
+      and "'Inverter output'" in fold_electrical["custom_fields"]["body"] and "Inverter output / state" not in fold_electrical["custom_fields"]["body"])
+inv = sh_top[3]
+INV_IDS = ("sensor.ecco_clock_dongle_ecco_inverter_system_state", "sensor.ecco_clock_dongle_ecco_inverter_warning", "sensor.ecco_clock_dongle_ecco_inverter_fault")
+check("VD-03: the Inverter tile is OPEN (a top-level card of the System Health view, before the fold), display only (tap none), reads the three inverter entities and nothing else",
+      inv["type"] == "custom:button-card" and inv["name"] == "Inverter" and inv["tap_action"] == {"action": "none"} and "hold_action" not in inv and "double_tap_action" not in inv
+      and all(i in inv["custom_fields"]["inverter"] for i in INV_IDS) and sorted(set(re.findall(r"(?:sensor|binary_sensor)\.[a-z0-9_]+", inv["custom_fields"]["inverter"]))) == sorted(INV_IDS)
+      and [c.get("name") for c in sh_top if c.get("type") == "custom:button-card"] == ["System Health", "Inverter"])
+check("VD-03: the Inverter tile is nowhere inside a fold and no other Production view repeats it", "Inverter" not in [c.get("name") for f in folds for c in f["cards"]]
+      and sum(1 for v in prod["views"] for sec in v["sections"] for c in sec["cards"] if c.get("name") == "Inverter") == 1)
+check("VD-03: the Inverter tile text carries no comment line (Home Assistant folds the lines of a block scalar into one line, so a // comment would swallow the code) and no service, navigation or script that acts",
+      not re.search(r"(?m)^\s*//", inv["custom_fields"]["inverter"]) and "//" not in inv["custom_fields"]["inverter"].replace("://", "") and not py_blockers(inv))
+if NODE:
+    JS_RUN = ("let s=''; for await (const c of process.stdin) s+=c; const j=JSON.parse(s); const f=new Function('states', j.body); "
+              "console.log(JSON.stringify(j.cases.map(c=>f(Object.fromEntries(Object.entries(c).map(([k,v])=>[k,{state:v}]))))))")
+    body = inv["custom_fields"]["inverter"].strip()
+    assert body.startswith("[[[") and body.endswith("]]]")
+    S_, W_, F_ = INV_IDS
+    cases = [
+        {S_: "Normal", W_: "00000000", F_: "0000000000000000"},                 # 0 normal, no warning, no fault
+        {S_: "Alarm", W_: "00000000", F_: "0000000000000000"},                  # 1 alarm
+        {S_: "Fault", W_: "00000000", F_: "0000000000000000"},                  # 2 fault
+        {S_: "Normal", W_: "00000004", F_: "0000000000000000"},                 # 3 a warning code
+        {S_: "Normal", W_: "00000000", F_: "0000000000000010"},                 # 4 a fault code
+        {S_: "unavailable", W_: "unknown", F_: "unavailable"},                  # 5 nothing can be read
+        {},                                                                      # 6 the entities do not exist
+        {S_: "Standby", W_: "00000000", F_: "0000000000000000"},                # 7 another state
+        {S_: "Normal", W_: "<script>x</script>", F_: "0000000000000000"},       # 8 hostile text
+    ]
+    pr = subprocess.run([NODE, "--input-type=module", "-e", JS_RUN], input=json.dumps({"body": body[3:-3], "cases": cases}).encode("utf-8"), capture_output=True, timeout=60)
+    check("VD-03: the Inverter tile's script runs under node for every case without an error", pr.returncode == 0, pr.stderr.decode("utf-8", "replace")[:300])
+    out = json.loads(pr.stdout.decode("utf-8")) if pr.returncode == 0 else [""] * len(cases)
+    G_, R_, A_ = "background:#39d27a", "background:#ff6376", "background:#ffbd3d"
+    cnt = lambda s, c: s.count(c)
+    check("VD-03: normal, no warning, no fault: three green rows reading Normal, None, None", cnt(out[0], G_) == 3 and cnt(out[0], R_) == 0 and cnt(out[0], A_) == 0 and ">Normal<" in out[0] and out[0].count(">None<") == 2, out[0][:200])
+    check("VD-03: an Alarm and a Fault state are red and say so", all(cnt(out[i], R_) == 1 and cnt(out[i], G_) == 2 for i in (1, 2)) and ">Alarm<" in out[1] and ">Fault<" in out[2], str([cnt(out[i], R_) for i in (1, 2)]))
+    check("VD-03: a warning code that is not zero is red with the code, and so is a fault code", cnt(out[3], R_) == 1 and ">Code 00000004<" in out[3] and cnt(out[4], R_) == 1 and ">Code 0000000000000010<" in out[4])
+    check("VD-03: an unreadable inverter (unavailable, unknown or absent) reads Unknown in amber on all three rows and is NEVER drawn as a fault (owner direction 1 of 14 Dec 2026)",
+          all(cnt(out[i], A_) == 3 and cnt(out[i], R_) == 0 and cnt(out[i], G_) == 0 and out[i].count(">Unknown<") == 3 for i in (5, 6)), out[5][:200])
+    check("VD-03: another state word (Standby) is amber, not red and not green; hostile text is neutralised", cnt(out[7], A_) == 1 and cnt(out[7], R_) == 0 and ">Standby<" in out[7] and "<script" not in out[8] and "Code" in out[8] and cnt(out[8], R_) == 1, out[8][:260])
 
 print("")
 if FAILURES:

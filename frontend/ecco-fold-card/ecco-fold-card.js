@@ -92,32 +92,75 @@ export function validateConfig(cfg) {
 const UNSAFE_TEXT = /callService|call-service|perform-action|perform_action|\bhass\s*\.\s*call|callApi|fetch\s*\(|XMLHttpRequest|navigate\s*\(|window\s*\.\s*open|location\s*\.|localStorage|sessionStorage|toggle/i;
 const CONTROL_KEYS = Object.freeze(['perform_action', 'service', 'service_data', 'call-service', 'navigation_path', 'url_path', 'confirmation', 'template']);
 
+/**
+ * VD-02 (review of 15 Dec 2026). The guard looked only at the top-level type and action keys, so a folded button-card that EMBEDS a card (custom_fields.<name>.card holding an
+ * entities card or a tile card with the STOP button) or opens the more-info dialog of a button, switch or script entity hid a control. Two rules close it:
+ *  - A card or badge nested ANYWHERE inside a tile (an object under a card slot key, or any nested object whose type is a custom card or a Home Assistant card) must itself be
+ *    a foldable type, and a nested button-card must say tap_action none or more-info: the same rule as the tile's own, applied again at every depth.
+ *  - more-info is a read only for an entity that has nothing to operate. The dialog of a button, switch, script, input helper, number, select, light, lock and so on carries
+ *    the control, so a more-info action is accepted only when the entity it opens (its own `entity`, else the entity of the card or badge that holds the action) is of a
+ *    read-only kind, and a more-info on an entity this guard cannot read is refused (it fails closed). A more-info with no entity opens nothing.
+ */
+/** Where a card or a badge can sit inside another card's configuration (a nested object with a type under one of these keys is a card). */
+const CARD_SLOTS = Object.freeze(['card', 'cards', 'badges', 'elements', 'entities', 'header', 'footer']);
+/** The ApexCharts option blocks: their objects carry a `type` of their own (line, area, column ...), which is a series kind and not a card. */
+const APEX_OPTION_KEYS = Object.freeze(['series', 'all_series_config', 'apex_config', 'yaxis']);
+/** Home Assistant's own card types: an object that carries one of them as its `type` is a card wherever it sits. (ApexCharts series types such as line or area are not in the list.) */
+const HA_CARD_TYPES = Object.freeze(['alarm-panel', 'area', 'button', 'calendar', 'conditional', 'distribution', 'entities', 'entity', 'entity-filter', 'gauge', 'glance', 'grid',
+  'heading', 'history-graph', 'horizontal-stack', 'humidifier', 'iframe', 'light', 'logbook', 'map', 'markdown', 'media-control', 'picture', 'picture-elements', 'picture-entity',
+  'picture-glance', 'plant-status', 'sensor', 'shopping-list', 'statistic', 'statistics-graph', 'thermostat', 'tile', 'todo-list', 'vertical-stack', 'weather-forecast', 'clock',
+  'simple-entity', 'section', 'call-service', 'perform-action', 'button-row', 'attribute', 'buttons', 'divider', 'weblink', 'select', 'toggle']);
+/** The entity kinds whose more-info dialog is a display only. Everything else (button, switch, script, input helpers, number, select, light, lock, cover, ...) can carry a control. */
+const READ_ONLY_DOMAINS = Object.freeze(['sensor', 'binary_sensor', 'weather', 'sun', 'person', 'zone', 'device_tracker', 'calendar', 'event', 'image', 'proximity', 'air_quality', 'geo_location']);
+const ENTITY_ID = /^[a-z0-9_]+\.[a-z0-9_]+$/;
+
+/** True when the more-info dialog of this entity id is a display only. An id this guard cannot read is not. */
+export function moreInfoReadOnly(entityId) {
+  return typeof entityId === 'string' && ENTITY_ID.test(entityId) && READ_ONLY_DOMAINS.includes(entityId.split('.')[0]);
+}
+
 /** The reasons a tile may not be folded, from the tile's own configuration. Empty means it is a plain display. */
 export function foldBlockers(cfg) {
   const why = [];
   if (!isObj(cfg) || typeof cfg.type !== 'string') return ['it is not a card configuration'];
   if (!FOLDABLE_TYPES.includes(cfg.type)) why.push(`${cfg.type} is not a display type that may be folded`);
-  if (cfg.type === 'custom:button-card') {
-    const t = cfg.tap_action;
-    if (!isObj(t) || !SAFE_ACTIONS.includes(t.action)) why.push('a button-card must say tap_action none or more-info (its default tap is a toggle)');
-  }
-  (function walk(v, path) {
+  const tapRule = (card, where) => {
+    const t = card.tap_action;
+    if (!isObj(t) || !SAFE_ACTIONS.includes(t.action)) why.push(`${where}a button-card must say tap_action none or more-info (its default tap is a toggle)`);
+  };
+  if (cfg.type === 'custom:button-card') tapRule(cfg, '');
+  // a nested object is a card (or a badge) when it sits in a card slot, or carries a custom card type or one of Home Assistant's own card types
+  const isNestedCard = (v, slot) => isObj(v) && typeof v.type === 'string' && (slot || v.type.startsWith('custom:') || HA_CARD_TYPES.includes(v.type));
+  const nested = (v, here) => {
+    if (!FOLDABLE_TYPES.includes(v.type)) why.push(`${here} is a nested ${v.type} card, which is not a display type that may be folded`);
+    if (v.type === 'custom:button-card') tapRule(v, `${here}: `);
+  };
+  // walk(value, path, entity of the nearest card or badge above, sits in a card slot, inside an ApexCharts option block)
+  (function walk(v, path, entity, slot, apex) {
     if (typeof v === 'string') {
       if (UNSAFE_TEXT.test(v)) why.push(`${path} holds script text that could act`);
     } else if (Array.isArray(v)) {
-      v.forEach((x, i) => walk(x, `${path}[${i}]`));
+      v.forEach((x, i) => walk(x, `${path}[${i}]`, entity, slot, apex));
     } else if (isObj(v)) {
+      const own = v.entity !== undefined ? v.entity : entity;
       for (const [k, x] of Object.entries(v)) {
         const here = path ? `${path}.${k}` : k;
         if (CONTROL_KEYS.includes(k)) why.push(`${here} is a control option`);
         else if (k === 'action' || /(^|_)action$/.test(k)) {
           if (k === 'action') { if (typeof x !== 'string' || !SAFE_ACTIONS.includes(x)) why.push(`${here} is an action other than none or more-info`); }
           else if (!isObj(x)) why.push(`${here} is not a recognised action`);
-          else walk(x, here);
-        } else walk(x, here);
+          else {
+            if (x.action === 'more-info') {
+              const target = x.entity !== undefined ? x.entity : own;
+              if (target !== undefined && !moreInfoReadOnly(target)) why.push(`${here} opens the more-info dialog of an entity that can carry a control (${typeof target === 'string' ? target : 'unreadable'})`);
+            }
+            walk(x, here, own, false, apex);
+          }
+        } else walk(x, here, own, CARD_SLOTS.includes(k), apex || APEX_OPTION_KEYS.includes(k));
       }
+      if (path && !apex && isNestedCard(v, slot)) nested(v, path);
     }
-  })(cfg, '');
+  })(cfg, '', undefined, false, false);
   return why;
 }
 

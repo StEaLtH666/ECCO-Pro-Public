@@ -31,6 +31,7 @@ export const DEFAULT_TITLE = 'Power Flow';
 export const REFRESH_S = 300;
 export const MAX_POINTS = 480; // per series after bucketing
 export const GAP_MS = 20 * 60 * 1000; // a break longer than this is a gap in the line, never an interpolation
+export const SILENCE_MS = 15 * 60 * 1000; // a stretch longer than this in which NONE of the drawn series recorded anything is a silence of the recorder: no value is held across it (VD-04)
 export const CACHE_MAX = 16;
 export const SERIES = Object.freeze([
   { key: 'solar', name: 'Solar', color: 'var(--ecco-solar)', tone: 'ecco-a-solar', kind: 'area', axis: 'power', width: 2, opacity: 0.22 },
@@ -208,23 +209,51 @@ export function parseHistory(rows) {
 }
 
 /**
+ * The stretches in which the recorder wrote NOTHING for ANY of the drawn series (VD-04, review of 15 Dec 2026). `seriesRows` is one parsed history ([{t, v}], null rows
+ * included) per drawn series. A single series can stay at one value for hours (the recorder stores a state only when it CHANGES), but the house power, the grid clamp and the
+ * level of the battery do not all stay still at once: when not one of them recorded a change for more than `silenceMs`, nothing was recorded at all, which is what a Home
+ * Assistant that was not running looks like (and it cannot be told from a perfectly still house; the card says so). Returns [{from, to}]: `from` is the last time something was
+ * recorded, `to` the next time (or `endMs` after the last row). A stretch before the first row is not a silence (nothing was drawn there).
+ */
+export function recorderSilences(seriesRows, endMs, silenceMs = SILENCE_MS) {
+  const times = [];
+  for (const rows of seriesRows) for (const p of rows) if (Number.isFinite(p.t)) times.push(p.t);
+  times.sort((x, y) => x - y);
+  const out = [];
+  for (let i = 0; i + 1 < times.length; i += 1) if (times[i + 1] - times[i] > silenceMs) out.push({ from: times[i], to: times[i + 1] });
+  if (times.length && Number.isFinite(endMs) && endMs - times[times.length - 1] > silenceMs) out.push({ from: times[times.length - 1], to: endMs });
+  return out;
+}
+
+/**
  * Home Assistant's recorder stores a state only when it CHANGES, so a reading that holds for hours (the battery at exactly 3,000 W for a whole Gentle charge, a solar sensor at 0 W all
  * night) has ONE row, and runs() would treat the silence as a break of more than GAP_MS and draw a hole with a "no data" tooltip in the middle of an unbroken charge. History graphs
  * of Home Assistant itself hold a value until the next change; so does this step: across a silence longer than gapMs the last VALUE is repeated every half gap (so that a tooltip
  * finds a point under the pointer) and once more just before the next row, or just before `endMs` after the last row. A null row (unknown or unavailable) still breaks the line:
  * only a held VALUE is carried forward, never an unreadable one.
+ *
+ * VD-04: a value is NOT held through a stretch in which the recorder wrote nothing at all (`silences`, from recorderSilences): a Home Assistant that was not running during a charge
+ * recorded no change of any series, and holding the last value across it drew an unbroken charge over the hours in which the dongle's own dead-man had already ended it. The held
+ * points that would fall inside such a stretch are left out, so the line breaks there (runs() breaks on the gap) and the tooltip reads no data. Without `silences` (the default) nothing
+ * is cut: this is the earlier behaviour, for a caller that has no other series to compare with.
  */
-export function holdSteps(points, endMs, gapMs = GAP_MS) {
+export function holdSteps(points, endMs, gapMs = GAP_MS, silences = []) {
   const out = [];
   const step = Math.max(60000, Math.floor(gapMs / 2));
+  const silent = (t) => silences.some((s) => t > s.from && t < s.to);
   for (let i = 0; i < points.length; i += 1) {
     const p = points[i];
     out.push(p);
     if (p.v === null) continue;
     const nextT = i + 1 < points.length ? points[i + 1].t : endMs;
     if (!Number.isFinite(nextT) || nextT - p.t <= gapMs) continue;
-    for (let t = p.t + step; t < nextT - 1; t += step) out.push({ t, v: p.v });
-    out.push({ t: nextT - 1, v: p.v });
+    // the held points: every half gap, the last moment anything was recorded before a silence (so the line runs to it and stops), and just before the next row
+    const at = [];
+    for (let t = p.t + step; t < nextT - 1; t += step) at.push(t);
+    for (const s of silences) if (s.from > p.t && s.from < nextT - 1) at.push(s.from);
+    at.push(nextT - 1);
+    let last = -Infinity;
+    for (const t of at.sort((x, y) => x - y)) if (t > last && !silent(t)) { out.push({ t, v: p.v }); last = t; }
   }
   return out;
 }
@@ -3618,6 +3647,16 @@ export function renderConfigError(errors) {
   return `<div class="ecco-scope"><div class="ecco-t-warn"><p class="ecco-cfgerr" role="alert">ECCO Power Flow chart: ${errors.map(esc).join(' ')}</p></div></div>`;
 }
 
+/** True when t lies strictly between two neighbouring points more than gapMs apart (a break of the line: nothing is drawn there). Hourly statistics are not tested (their points are an hour apart by design). */
+export function insideBreak(points, t, gapMs = GAP_MS) {
+  let lo = 0; let hi = points.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (points[mid].t <= t) lo = mid + 1; else hi = mid; }
+  const a = lo > 0 ? points[lo - 1] : null;      // the last point at or before t
+  const b = lo < points.length ? points[lo] : null; // the first point after t
+  if (!a || !b || a.t === t) return false;
+  return b.t - a.t > gapMs;
+}
+
 /** The tooltip body for the instant t (day views) or the bucket under t (long views). */
 export function tooltipFor(model, t) {
   const rows = [];
@@ -3626,7 +3665,8 @@ export function tooltipFor(model, t) {
     const pts = model.series[s.key];
     if (!pts || !pts.length || model.hidden.has(s.key)) continue;
     const p = nearestAt(pts, t, limit);
-    const val = !p || p.v === null ? 'no data' : s.axis === 'soc' ? `${Math.round(p.v)} %` : model.mode === 'energy' ? fmtEnergy(p.v, model.unit) : fmtPower(p.v);
+    // VD-04: inside a stretch where the line is not drawn (two points more than GAP_MS apart) the tooltip reads no data, however near the nearest point is
+    const val = !p || p.v === null || (model.mode === 'power' && !model.fromStats && insideBreak(pts, t)) ? 'no data' : s.axis === 'soc' ? `${Math.round(p.v)} %` : model.mode === 'energy' ? fmtEnergy(p.v, model.unit) : fmtPower(p.v);
     rows.push({ color: s.color, name: s.name, value: val });
   }
   let title;
@@ -3709,16 +3749,20 @@ export function buildModel(cfg, period, results, { nowMs, tz, states = {}, hidde
   const series = {};
   let sourceText = '';
   let totals = null;
+  let fromStats = 0;
   const unit = cfg.energy_unit || 'kWh';
   if (plan.mode === 'power') {
     const hist = results.history || {};
     const hourly = results.hourly || {};
     const tEnd = Math.min(period.endMs, nowMs);
-    let fromStats = 0;
+    // VD-04: what the recorder wrote for ALL the drawn series decides where no value may be held (a Home Assistant that was not running wrote nothing for any of them)
+    const parsed = {};
+    for (const k of POWER_KEYS) if (cfg.entities[k]) parsed[k] = parseHistory(hist[cfg.entities[k]]);
+    const silences = recorderSilences(Object.values(parsed).filter((rows) => rows.length), tEnd).filter((s) => s.to > period.startMs);
     for (const k of POWER_KEYS) {
       const id = cfg.entities[k];
       if (!id) continue;
-      let pts = holdSteps(parseHistory(hist[id]), tEnd);
+      let pts = holdSteps(parsed[k], tEnd, GAP_MS, silences);
       if (!pts.length || pts.every((p) => p.v === null)) {
         const hs = parseStatistics(hourly[id], 'mean').map((p) => ({ t: p.t + 30 * 60000, v: p.v }));
         if (hs.some((p) => p.v !== null)) { pts = hs; fromStats += 1; }
@@ -3728,7 +3772,13 @@ export function buildModel(cfg, period, results, { nowMs, tz, states = {}, hidde
       if (pts.length) series[k] = pts;
     }
     if (fromStats) { notes.push('The recorder no longer holds this day in full, so hourly averages are shown.'); sourceText = 'Hourly averages.'; }
-    else sourceText = 'Recorder history.';
+    else {
+      sourceText = 'Recorder history.';
+      // VD-04: say where the lines stop, so a stretch with nothing recorded is not read as a steady value
+      const shown = Object.keys(series).length ? silences.slice(0, 3) : [];
+      for (const s of shown) notes.push(`Nothing was recorded from ${hhmm(Math.max(s.from, period.startMs), tz)} to ${hhmm(Math.min(s.to, tEnd), tz)} (Home Assistant was probably not running, or the house was perfectly still), so the lines stop there and are not drawn through it.`);
+      if (shown.length && silences.length > shown.length) notes.push(`Nothing was recorded for ${silences.length - shown.length} more stretches of this day.`);
+    }
     totals = dayTotals(cfg, period, results, states, nowMs);
   } else {
     const change = results.change || {};
@@ -3761,7 +3811,7 @@ export function buildModel(cfg, period, results, { nowMs, tz, states = {}, hidde
   }
   const hasData = Object.keys(series).length > 0;
   return {
-    mode: plan.mode, period, series, hidden, tz, nowMs, notes, totals, unit, hasData, loading, sourceText,
+    mode: plan.mode, period, series, hidden, tz, nowMs, notes, totals, unit, hasData, loading, sourceText, fromStats: plan.mode === 'power' ? fromStats : 0,
     updatedMs: nowMs, emptyText: hasData ? '' : emptyTextFor(plan.mode, period),
     ariaLabel: `Power flow, ${period.label}`,
   };

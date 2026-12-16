@@ -986,6 +986,26 @@ def start(text: str) -> None:
     refused("H2-GS-01: the override TOGETHER with another blocker stays NOT_READY", "NOT_READY", ovr("OVERRIDE_ACTIVE,NO_HEADROOM", "held", "skip_tonight"))
     refused("H2-GS-01: another blocker alone stays NOT_READY", "NOT_READY", ovr("NO_HEADROOM", "clear"))
     refused("H2-GS-01: a stale readiness (the override the only blocker) against a hold that now reads CLEAR stays NOT_READY: nothing is started", "NOT_READY", ovr("OVERRIDE_ACTIVE", "clear"))
+    # VD-01 (independent review of 15 Dec 2026, ha5 round 5): with the commissioning session OFF and the owner's unattended switch ON a MANUAL start needs UNATTENDED readiness, so the blockers it reads are the
+    # UNATTENDED list (the attended list always carries OWNER_NOT_PRESENT while the session is off, so the override was never the only blocker and its sentence was unreachable). The integrated suite
+    # test_ecco_gentle_night_integrated.py section 5b runs it end to end with the real readiness; here the readiness is a stub whose two lists differ the way the real ones do.
+    def unatt(blockers_att, blockers_un, hold, held_by="", session="off", allowed="on"):
+        return lambda v: (v.w.set("sensor.ecco_readiness_gentle", "NOT_READY", {"attended_blockers": blockers_att, "unattended_blockers": blockers_un}),
+                          v.w.set("sensor.ecco_plan_export_hold", hold, {"held_by": held_by}),
+                          v.w.set("input_boolean.ecco_commissioning_session", session), v.w.set("input_boolean.ecco_gentle_unattended_allowed", allowed))
+    refused("VD-01: session off, unattended allowed, the override the only blocker of the UNATTENDED readiness (the attended list adds OWNER_NOT_PRESENT): the Skip tonight sentence", "SKIP_TONIGHT",
+            unatt("OVERRIDE_ACTIVE,OWNER_NOT_PRESENT", "OVERRIDE_ACTIVE", "held", "skip_tonight"))
+    refused("VD-01: ... Hold battery held", "OVERRIDE_ACTIVE", unatt("OVERRIDE_ACTIVE,OWNER_NOT_PRESENT", "OVERRIDE_ACTIVE", "held", "hold_battery"))
+    refused("VD-01: ... the hold record cannot be read", "OVERRIDE_UNREADABLE", unatt("OVERRIDE_ACTIVE,OWNER_NOT_PRESENT", "OVERRIDE_ACTIVE", "unknown"))
+    refused("VD-01: ... the override with another blocker of the unattended readiness stays NOT_READY", "NOT_READY", unatt("OVERRIDE_ACTIVE,NO_HEADROOM,OWNER_NOT_PRESENT", "OVERRIDE_ACTIVE,NO_HEADROOM", "held", "skip_tonight"))
+    refused("VD-01: session off, unattended NOT allowed: the attended list says the override is not the only blocker (OWNER_NOT_PRESENT): NOT_READY, nothing started", "NOT_READY",
+            unatt("OVERRIDE_ACTIVE,OWNER_NOT_PRESENT", "OVERRIDE_ACTIVE,UNATTENDED_NOT_ALLOWED", "held", "skip_tonight", allowed="off"))
+    refused("VD-01: session off and the unattended switch unreadable: the attended list is read (an unreadable switch is not permission): NOT_READY", "NOT_READY",
+            unatt("OVERRIDE_ACTIVE,OWNER_NOT_PRESENT", "OVERRIDE_ACTIVE", "held", "skip_tonight", allowed="unknown"))
+    refused("VD-01: session ON, unattended allowed: the attended list is read: the override the only blocker: the Skip tonight sentence (unchanged)", "SKIP_TONIGHT",
+            unatt("OVERRIDE_ACTIVE", "OVERRIDE_ACTIVE,UNATTENDED_NOT_ALLOWED", "held", "skip_tonight", session="on"))
+    refused("VD-01: session ON: a stale-looking unattended list that says only the override does not explain a hold with another blocker on the ATTENDED list: NOT_READY", "NOT_READY",
+            unatt("OVERRIDE_ACTIVE,LIVE_NOT_MATCH", "OVERRIDE_ACTIVE", "held", "skip_tonight", session="on"))
     refused("a scheduled start needs UNATTENDED_READY (attended is not enough unless the owner's session switch is on, HA-06)", "NOT_READY", lambda v: v.w.set("sensor.ecco_readiness_gentle", "ATTENDED_READY", {"attended_blockers": "NONE", "unattended_blockers": "LEGACY_NOT_RETIRED"}), src="NIGHTLY_SCHEDULE")
     refused("the start source is not one of the four", "SOURCE_UNKNOWN", lambda v: None, src="VOICE")
     refused("the start source is empty", "SOURCE_UNKNOWN", lambda v: None, src="")
@@ -2180,6 +2200,19 @@ def release_r1(text: str) -> None:
     v.w.set("sensor.ecco_readiness_gentle", "NOT_READY", {"attended_blockers": "NONE", "unattended_blockers": "UNATTENDED_NOT_ALLOWED,ALERT_DRILL_STALE"})
     v.start(120, source="NIGHTLY_SCHEDULE")
     check("10 a refused scheduled start names the UNATTENDED blockers", "UNATTENDED_NOT_ALLOWED,ALERT_DRILL_STALE" in v.w.notifications.get("ecco_gentle_start_refused", {}).get("message", ""), str(v.w.notifications))
+    # VD-01: the blocker list a refused start names is the list of the readiness it NEEDS (session off AND unattended allowed: the unattended list for ANY source; otherwise the attended list for a
+    # manual start and, for a scheduled start with the session off, the unattended list as before)
+    for src_, sess_, allowed_, want_, not_want_ in (("MANUAL", "off", "on", "UNATTENDED_NOT_ALLOWED", "LIVE_NOT_MATCH"), ("MANUAL", "on", "on", "LIVE_NOT_MATCH", "UNATTENDED_NOT_ALLOWED"),
+                                                     ("MANUAL", "off", "off", "LIVE_NOT_MATCH", "UNATTENDED_NOT_ALLOWED"), ("MANUAL", "off", "unknown", "LIVE_NOT_MATCH", "UNATTENDED_NOT_ALLOWED"),
+                                                     ("RUNNER", "off", "on", "UNATTENDED_NOT_ALLOWED", "LIVE_NOT_MATCH"), ("NIGHTLY_SCHEDULE", "off", "off", "UNATTENDED_NOT_ALLOWED", "LIVE_NOT_MATCH"),
+                                                     ("NIGHTLY_SCHEDULE", "on", "on", "LIVE_NOT_MATCH", "UNATTENDED_NOT_ALLOWED")):
+        v = Env(text, start="2026-12-05 01:02:00")
+        v.w.set("sensor.ecco_readiness_gentle", "NOT_READY", {"attended_blockers": "LIVE_NOT_MATCH", "unattended_blockers": "UNATTENDED_NOT_ALLOWED"})
+        v.w.set("input_boolean.ecco_commissioning_session", sess_)
+        v.w.set("input_boolean.ecco_gentle_unattended_allowed", allowed_)
+        v.start(120, source=src_)
+        msg_ = v.w.notifications.get("ecco_gentle_start_refused", {}).get("message", "")
+        check(f"10 VD-01 a refused {src_} start with the session {sess_} and unattended running {allowed_} names the {want_} list and not {not_want_}", want_ in msg_ and not_want_ not in msg_, msg_)
     v = Env(text, start="2026-12-05 01:02:00")
     v.w.set("sensor.ecco_readiness_gentle", "NOT_READY", {"attended_blockers": "LIVE_NOT_MATCH", "unattended_blockers": "UNATTENDED_NOT_ALLOWED"})
     v.start(120)
@@ -2439,7 +2472,11 @@ MUTANTS = [
     ("M17b a scheduled start accepts ATTENDED_READY with the session off", "(src != 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_commissioning_session', 'on'))", "true"),
     ("M17f a scheduled start never accepts ATTENDED_READY (the pre-review rule: the attended night through the scheduler cannot start)", "(src != 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_commissioning_session', 'on'))", "(src != 'NIGHTLY_SCHEDULE')"),
     ("M17c a scheduled start outside every window goes ahead", "{%- elif src == 'NIGHTLY_SCHEDULE' and f[0] == 'OK' and (f | length) == 9 and f[1] != 'tou' -%}OUTSIDE_WINDOW", "{%- elif false -%}OUTSIDE_WINDOW"),
-    ("M17d a refused scheduled start names the attended blockers", "'unattended_blockers' if ((source | default('MANUAL') | string | upper) == 'NIGHTLY_SCHEDULE' and not is_state('input_boolean.ecco_commissioning_session', 'on')) else 'attended_blockers'", "'attended_blockers' if ((source | default('MANUAL') | string | upper) == 'NIGHTLY_SCHEDULE' and not is_state('input_boolean.ecco_commissioning_session', 'on')) else 'unattended_blockers'"),
+    # M17d: the anchor moved deliberately (VD-01, ha5 round 5): the list is chosen by `unattended_path` now; the mutation is the same (the refused start names the other list)
+    ("M17d a refused scheduled start names the attended blockers", "'unattended_blockers' if unattended_path else 'attended_blockers'", "'attended_blockers' if unattended_path else 'unattended_blockers'"),
+    ("M17j VD-01: the unattended list is read whatever the owner's unattended switch says (a manual start with unattended running not allowed names the wrong list)", "or is_state('input_boolean.ecco_gentle_unattended_allowed', 'on')", "or true"),
+    ("M17k VD-01: the unattended list is read although the commissioning session is on (the owner is present: the attended list is the right one)", "(not is_state('input_boolean.ecco_commissioning_session', 'on')) and (", "true and ("),
+    ("M17l VD-01: only a scheduled start ever reads the unattended list (the earlier rule: a manual start names OWNER_NOT_PRESENT and the override sentence stays unreachable)", "== 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_gentle_unattended_allowed', 'on')", "== 'NIGHTLY_SCHEDULE'"),
     ("M17e the source is not upper-cased", "src: \"{{ (source | default('MANUAL') | string | upper) }}\"", "src: \"{{ (source | default('MANUAL') | string) }}\""),
     ("M18 heartbeat range open", "{%- elif not (hb_age >= 0 and hb_age <= 60) -%}", "{%- elif hb_age > 60 -%}"),
     ("M19 other leases ignored", "{%- elif ns.other > 0 -%}", "{%- elif false -%}"),
