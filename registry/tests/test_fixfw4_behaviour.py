@@ -98,7 +98,7 @@ check("the battery facts come from the telemetry frame of the CT (register 190 o
       and "f.batt_discharge_w = (f.batt_ok && id(ecco_battery_power).state > 0.0f) ? (int32_t) lroundf(std::min(id(ecco_battery_power).state, 30000.0f)) : 0;" in tick)
 check("the poll counter is the configuration cache's (it rises once per completed poll) and the inverter-clock view is the FW3 reading (fresh within 90 s), both before the tick", all(
     s in tick and tick.index(s) < tick.index("ecco_r1::r1_tick(rt, f);") for s in (
-        "f.poll_seq = (uint32_t) id(cfg_block_b_seq);", "f.inv_view_ok = ecco_r1::r1_inverter_clock_fresh(rt, ms);", "f.inv_view_diff_s = rt.inv_clock_diff_s;", "f.batt_ok = ")))
+        "f.poll_seq = (uint32_t) id(cfg_block_b_seq);", "f.inv_view_ok = ecco_r1::r1_inverter_clock_fresh(rt, ms, f.utc_offset_s);", "f.inv_view_diff_s = rt.inv_clock_diff_s;", "f.batt_ok = ")))
 check("the facts are filled before the runtime ticks and the slot facts are derived after the live table", tick.index("f.poll_seq =") < tick.index("ecco_r1::r1_slot_facts_apply(f);") < tick.index("ecco_r1::r1_tick(rt, f);"))
 check("the battery output power is stamped by its own sensor callback (dump_bp_last_ms), the reading the freshness rule judges", TEXT.count("id(dump_bp_last_ms) = bp_now;") == 1)
 

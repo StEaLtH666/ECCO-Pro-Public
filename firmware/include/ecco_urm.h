@@ -110,6 +110,8 @@ struct UrmEnv {
   int32_t batt_discharge_w = 0;
   // FW6-01 (round 6, part H review VF-01): the inverter's own clock was read at most 90 s ago and is plausible, so tickable_mask was derived from the NTP time AND from the inverter's own time of day. The default says "known" like batt_ok;
   // the firmware's r1_env always takes it from the facts (default: not known, fail closed). Without it the step is not proven idle and keeps the whole gate test.
+  // FW7-03 (round 7, part I review F2-03): the firmware's r1_env states it only when, besides the clock having been read, the slot times of the poll cache the mask came from are the saved profile's: a restore step is planned only after
+  // urm_ctx_equal, so the times of the fresh read of that very step ARE the profile's; a cache that is behind the registers (up to 90 s) gives the whole gate test.
   bool clock_view_ok = true;
 };
 

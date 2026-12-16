@@ -396,8 +396,20 @@ class R1PassThrough:
     def r1_sync_hold_text(self, reason, slots, buf, cap):
         self._note("r1_sync_hold_text", int(reason), int(slots))
 
-    def r1_note_inverter_clock(self, rt, now_ms, diff_s):
+    inv_clock_off_s = 0  # fixfw7 (FW7-04): the UTC offset the last read of the inverter clock was reported under (the note below keeps its older two-argument shape)
+
+    def r1_note_inverter_clock(self, rt, now_ms, diff_s, off_s=0):
+        self.inv_clock_off_s = int(off_s)
         self._note("r1_note_inverter_clock", int(now_ms), int(diff_s))
+
+    def r1_utc_offset_s(self, local_sod, epoch_s):
+        """fixfw7 (FW7-04): the header's r1_utc_offset_s: the dongle's local time of day minus the UTC time of day of the same instant, wrapped to +-12 hours."""
+        off = int(local_sod) - (int(epoch_s) % 86400)
+        if off > 43200:
+            off -= 86400
+        if off < -43200:
+            off += 86400
+        return off
 
     def r1_note_inverter_clock_invalid(self, rt):
         self._note("r1_note_inverter_clock_invalid")
@@ -531,7 +543,7 @@ _R1_NAMES = frozenset({"kReasonNone", "HO_READY", "HO_WAIT", "HO_NONE", "r1_fact
                        "r1_fp_start_check", "r1_gentle_start_safe_a", "r1_editor_hold", "r1_editor_commit", "r1_editor_take_hold", "r1_editor_hold_text", "r1_grid_charge_live", "urm_latch", "R_F4_LATCHED",
                        "r1_sync_hold", "r1_sync_take_hold", "r1_sync_hold_text", "r1_note_inverter_clock", "r1_note_inverter_clock_invalid",
                        "r1_census_is_busy", "r1_census_busy", "r1_census_is_owed", "r1_census_owed", "r1_battery_fresh", "r1_inverter_clock_fresh", "r1_profile_class", "r1_profile_cache",
-                       "r1_battery_frozen", "r1_census_loses", "r1_census_reason_names_loss"})
+                       "r1_battery_frozen", "r1_census_loses", "r1_census_reason_names_loss", "r1_utc_offset_s"})
 
 
 _R1_REF_DECL = re.compile(r"ecco_r1::(R1Facts|R1Runtime)\s*&\s*")

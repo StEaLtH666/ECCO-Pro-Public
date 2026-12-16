@@ -31,7 +31,7 @@ import _r1_host as H  # noqa: E402
 CHK = H.Checker()
 check = CHK.check
 
-MIN_PASS = 1012  # the number of PASS lines the unmutated harness must print (a scenario silently dropped lowers it; round 3: +51 for the manual clock sync guard; round 4: +147 for the verification fixes; part F: +3 for ED-01, the refusal texts fit the editor's 120 characters; round 5: +96 for the part G review fixes FW5-01 .. FW5-13; round 6: +74 for the part H review fixes FW6-01 .. FW6-07)
+MIN_PASS = 1035  # the number of PASS lines the unmutated harness must print (a scenario silently dropped lowers it; round 3: +51 for the manual clock sync guard; round 4: +147 for the verification fixes; part F: +3 for ED-01, the refusal texts fit the editor's 120 characters; round 5: +96 for the part G review fixes FW5-01 .. FW5-13; round 6: +74 for the part H review fixes FW6-01 .. FW6-07; round 7: +23 for the part I review fixes FW7-03 and FW7-04)
 
 MUTANTS = [
     ("profile v2: targets copied from the source words", "    p.reg268_273[i] = w[7 + i];\n    p.reg274_279[i] = w[13 + i];\n    p.reg250_255[i] = w[22 + i];\n  }\n  p.reg232 = w[19];", "    p.reg268_273[i] = w[13 + i];\n    p.reg274_279[i] = w[13 + i];\n    p.reg250_255[i] = w[22 + i];\n  }\n  p.reg232 = w[19];"),
@@ -387,7 +387,7 @@ MUTANTS = [
     ('FW3 (c): the freshness window is 30 s', '  return age >= -kSyncClockAheadMs && age <= (int32_t) kReadingFreshMs;', '  return age >= -kSyncClockAheadMs && age <= 30000;'),
     ('FW3 (c): an invalid read does not withdraw the reading', 'inline void r1_note_inverter_clock_invalid(R1Runtime &rt) { rt.inv_clock_have = false; }', 'inline void r1_note_inverter_clock_invalid(R1Runtime &rt) { (void) rt; }'),
     ('FW3 (c): the time of the reading is not kept', '  rt.inv_clock_ms = now_ms;\n  rt.inv_clock_diff_s = diff_s;', '  rt.inv_clock_diff_s = diff_s;'),
-    ('FW3 (c): the offset of the reading is not kept', '  rt.inv_clock_diff_s = diff_s;\n}\ninline void r1_note_inverter_clock_invalid', '}\ninline void r1_note_inverter_clock_invalid'),
+    ('FW3 (c): the offset of the reading is not kept', '  rt.inv_clock_diff_s = diff_s;\n  rt.inv_clock_off_s = off_s;\n}\ninline void r1_note_inverter_clock_invalid', '  rt.inv_clock_off_s = off_s;\n}\ninline void r1_note_inverter_clock_invalid'),
     ('FW3 (c): a reading is not marked valid', '  rt.inv_clock_have = true;\n  rt.inv_clock_ms = now_ms;', '  rt.inv_clock_ms = now_ms;'),
     ('FW3 (e): an untrusted slot table is trusted', '  if (!f.slot_table_ok || !times_ok || f.minute_of_day >= 1440 || f.second_of_minute > 59) {\n    p.reason = SH_TABLE_UNKNOWN;', '  if (!times_ok || f.minute_of_day >= 1440 || f.second_of_minute > 59) {\n    p.reason = SH_TABLE_UNKNOWN;'),
     ('FW3 (e): slot times that are not an HHMM are trusted', '  if (!f.slot_table_ok || !times_ok || f.minute_of_day >= 1440 || f.second_of_minute > 59) {\n    p.reason = SH_TABLE_UNKNOWN;', '  if (!f.slot_table_ok || f.minute_of_day >= 1440 || f.second_of_minute > 59) {\n    p.reason = SH_TABLE_UNKNOWN;'),
@@ -417,9 +417,9 @@ MUTANTS = [
     ("FW3 (f): the event reason of a clock refusal is the table's", 'p.reason == SH_CLOCK_UNKNOWN ? "INVERTER_CLOCK_UNKNOWN" : "SLOT_TABLE_UNKNOWN"', 'p.reason == SH_CLOCK_UNKNOWN ? "SLOT_TABLE_UNKNOWN" : "SLOT_TABLE_UNKNOWN"'),
     ('FW3 (f): the event does not carry the offset', '    r1_add_int(t, rt.inv_clock_diff_s);\n    t.add(" s); nothing written");', '    t.add("0");\n    t.add(" s); nothing written");'),
     ('FW3 (f): the event does not name the slots', '    t.add("a manual clock sync that would make Grid slot ");\n    t.add(sl);', '    t.add("a manual clock sync that would make Grid slot ");\n    t.add("0");'),
-    ('FW3 (f): the hold judges freshness at uptime 0', 'r1_sync_plan(f, r1_inverter_clock_fresh(rt, f.now_ms), rt.inv_clock_diff_s)', 'r1_sync_plan(f, r1_inverter_clock_fresh(rt, 0), rt.inv_clock_diff_s)'),
-    ('FW3 (f): the hold ignores the age of the reading', 'r1_sync_plan(f, r1_inverter_clock_fresh(rt, f.now_ms), rt.inv_clock_diff_s)', 'r1_sync_plan(f, rt.inv_clock_have, rt.inv_clock_diff_s)'),
-    ('FW3 (f): the hold passes the offset with the wrong sign', 'r1_sync_plan(f, r1_inverter_clock_fresh(rt, f.now_ms), rt.inv_clock_diff_s)', 'r1_sync_plan(f, r1_inverter_clock_fresh(rt, f.now_ms), -rt.inv_clock_diff_s)'),
+    ('FW3 (f): the hold judges freshness at uptime 0', 'r1_sync_plan(f, r1_inverter_clock_fresh(rt, f.now_ms, f.utc_offset_s), rt.inv_clock_diff_s)', 'r1_sync_plan(f, r1_inverter_clock_fresh(rt, 0, f.utc_offset_s), rt.inv_clock_diff_s)'),
+    ('FW3 (f): the hold ignores the age of the reading', 'r1_sync_plan(f, r1_inverter_clock_fresh(rt, f.now_ms, f.utc_offset_s), rt.inv_clock_diff_s)', 'r1_sync_plan(f, rt.inv_clock_have, rt.inv_clock_diff_s)'),
+    ('FW3 (f): the hold passes the offset with the wrong sign', 'r1_sync_plan(f, r1_inverter_clock_fresh(rt, f.now_ms, f.utc_offset_s), rt.inv_clock_diff_s)', 'r1_sync_plan(f, r1_inverter_clock_fresh(rt, f.now_ms, f.utc_offset_s), -rt.inv_clock_diff_s)'),
     ('FW3 (g): the refusal text lacks the legacy prefix', '  t.add("Manual sync REFUSED - ");', '  t.add("Sync ");'),
     ('FW3 (g): the would-run text does not say nothing was written', ', not running now; nothing written. Automatic clock correction can still change it. Wait for its own start or use the guarded start");', ', not running now. Automatic clock correction can still change it. Wait for its own start or use the guarded start");'),
     ('FW3 (g): the would-run text does not name the guarded start', ' Wait for its own start or use the guarded start");', ' Wait for its own start");'),
@@ -569,13 +569,13 @@ MUTANTS = [
     ('FW5-13: the inverter view has no margin', '    f.tickable_mask = (uint8_t) (f.tickable_mask & ~r1_slot_view(start, t_inv, kSlotDueSoonS, nullptr));', '    f.tickable_mask = (uint8_t) (f.tickable_mask & ~r1_slot_view(start, t_inv, 0u, nullptr));'),
     ('FW5-13: the inverter view uses the NTP time of day', '    f.tickable_mask = (uint8_t) (f.tickable_mask & ~r1_slot_view(start, t_inv, kSlotDueSoonS, nullptr));', '    f.tickable_mask = (uint8_t) (f.tickable_mask & ~r1_slot_view(start, (int32_t) f.minute_of_day * 60 + (int32_t) f.second_of_minute, kSlotDueSoonS, nullptr));'),
     # round 6 (FW6): the part H review fixes. VF-01: the idle re-tick (the planned charge is not judged against the house load of this moment, only with the inverter's own clock read)
-    ('FW6-01: the baseline re-tick is stated idle without the inverter clock having been read', '        g.idle_slot = f.inv_view_ok;', '        g.idle_slot = true;'),
-    ('FW6-01: the baseline re-tick is never stated idle', '        g.idle_slot = f.inv_view_ok;', '        g.idle_slot = false;'),
+    ('FW6-01: the baseline re-tick is stated idle without the inverter clock having been read', '        g.idle_slot = f.inv_view_ok && r1_times_equal(b.times, f.slot_time);', '        g.idle_slot = true;'),
+    ('FW6-01: the baseline re-tick is never stated idle', '        g.idle_slot = f.inv_view_ok && r1_times_equal(b.times, f.slot_time);', '        g.idle_slot = false;'),
     ('FW6-01 (URM): the re-tick is stated idle without the inverter clock having been read', '    g.idle_slot = e.clock_view_ok;', '    g.idle_slot = true;', 'ecco_urm.h'),
     ('FW6-01 (URM): the re-tick is never stated idle', '    g.idle_slot = e.clock_view_ok;', '    g.idle_slot = false;', 'ecco_urm.h'),
     ('FW6-01 (URM): an idle re-tick is stated for a slot that is not tickable too', '((e.tickable_mask >> (s.slot - 1)) & 1u) != 0) {\n    g.discharge_rule = DR_NEVER;', '(true) {\n    g.discharge_rule = DR_NEVER;', 'ecco_urm.h'),
-    ('FW6-01: the environment does not carry the inverter clock view', '  e.clock_view_ok = f.inv_view_ok;', '  e.clock_view_ok = true;'),
-    ('FW6-01: the environment says the inverter clock was never read', '  e.clock_view_ok = f.inv_view_ok;', '  e.clock_view_ok = false;'),
+    ('FW6-01: the environment does not carry the inverter clock view', '  e.clock_view_ok = f.inv_view_ok && f.profile_class == PC_VALID && r1_times_equal(f.profile.reg250_255, f.slot_time);', '  e.clock_view_ok = true;'),
+    ('FW6-01: the environment says the inverter clock was never read', '  e.clock_view_ok = f.inv_view_ok && f.profile_class == PC_VALID && r1_times_equal(f.profile.reg250_255, f.slot_time);', '  e.clock_view_ok = false;'),
     ('FW6-01: the baseline re-tick gate is stated idle for a slot that is not tickable', '      if (((f.tickable_mask >> b.slot) & 1u) != 0) {\n        g.discharge_rule = DR_NEVER;', '      if (true) {\n        g.discharge_rule = DR_NEVER;'),
     # VF-02: a small record that the manager does not serve (a restore run is active) is owed, not busy
     ('FW6-02: a small record is served in every stage', 'inline bool r1_small_commit_servable(const R1Runtime &rt) { return !f4_pending(rt.urm.f4) && (!urm_active(rt.urm) || rt.urm.stage == UST_HOLD); }', 'inline bool r1_small_commit_servable(const R1Runtime &rt) { return true; }'),
@@ -605,6 +605,31 @@ MUTANTS = [
     ('FW6-07: only the unstored record names it', '  return r1_streq(reason, "an R1 record is not stored yet") || r1_streq(reason, "an END AND KEEP GRID STOPPED request is waiting for its F4 run");', '  return r1_streq(reason, "an R1 record is not stored yet");'),
     ('FW6-07: only the waiting request names it', '  return r1_streq(reason, "an R1 record is not stored yet") || r1_streq(reason, "an END AND KEEP GRID STOPPED request is waiting for its F4 run");', '  return r1_streq(reason, "an END AND KEEP GRID STOPPED request is waiting for its F4 run");'),
     ('FW6-07: every reason names it', '  return r1_streq(reason, "an R1 record is not stored yet") || r1_streq(reason, "an END AND KEEP GRID STOPPED request is waiting for its F4 run");', '  return true;'),
+    # FW7-03: the idle shortcut needs the slot times of the step's own fresh read (the baseline) and a cache that shows the saved profile's times (the recovery manager)
+    ('FW7-03: the baseline re-tick is stated idle whatever the slot times of the cache', '        g.idle_slot = f.inv_view_ok && r1_times_equal(b.times, f.slot_time);', '        g.idle_slot = f.inv_view_ok;'),
+    ('FW7-03: the baseline re-tick is stated idle without the inverter clock having been read (times equal)', '        g.idle_slot = f.inv_view_ok && r1_times_equal(b.times, f.slot_time);', '        g.idle_slot = r1_times_equal(b.times, f.slot_time);'),
+    ('FW7-03: the baseline takes the times of the cache for the fresh ones', '        b.times[i] = v[kRegTimeFirst - kRegFullBFirst + i];', '        b.times[i] = f.slot_time[i];'),
+    ('FW7-03: the baseline takes the times from the wrong offset of read B', '        b.times[i] = v[kRegTimeFirst - kRegFullBFirst + i];', '        b.times[i] = v[kRegTimeFirst - kRegFullBFirst + i + 1];'),
+    ('FW7-03: the baseline takes the source words from the wrong offset of read B', '        b.src[i] = v[kRegSourceFirst - kRegFullBFirst + i];', '        b.src[i] = v[kRegSourceFirst - kRegFullBFirst + i + 1];'),
+    ('FW7-03: the baseline reads only the source words again', 'IO_READ, kRegFullBFirst, 0, kRegFullBCount);  // FW7-03', 'IO_READ, kRegSourceFirst, 0, kF4ReadCount);  // FW7-03'),
+    ('FW7-03: the baseline reads read B at the wrong start', 'IO_READ, kRegFullBFirst, 0, kRegFullBCount);  // FW7-03', 'IO_READ, kRegFullBFirst + 1, 0, kRegFullBCount);  // FW7-03'),
+    ('FW7-03: two sets of times agree whatever they hold', '    if (a[i] != b[i]) return false;\n  }\n  return true;\n}\n\ninline UrmEnv r1_env', '    if (a[i] != b[i] && false) return false;\n  }\n  return true;\n}\n\ninline UrmEnv r1_env'),
+    ('FW7-03: the times agree when the fresh ones are the smaller', '    if (a[i] != b[i]) return false;\n  }\n  return true;\n}\n\ninline UrmEnv r1_env', '    if (a[i] > b[i]) return false;\n  }\n  return true;\n}\n\ninline UrmEnv r1_env'),
+    ('FW7-03: the times agree when the fresh ones are the larger', '    if (a[i] != b[i]) return false;\n  }\n  return true;\n}\n\ninline UrmEnv r1_env', '    if (a[i] < b[i]) return false;\n  }\n  return true;\n}\n\ninline UrmEnv r1_env'),
+    ('FW7-03: the comparison leaves the last slot out', '  for (uint8_t i = 0; i < kSlotCount; i++) {\n    if (a[i] != b[i]) return false;', '  for (uint8_t i = 0; i + 1 < kSlotCount; i++) {\n    if (a[i] != b[i]) return false;'),
+    ('FW7-03: the comparison leaves the first slot out', '  for (uint8_t i = 0; i < kSlotCount; i++) {\n    if (a[i] != b[i]) return false;', '  for (uint8_t i = 1; i < kSlotCount; i++) {\n    if (a[i] != b[i]) return false;'),
+    ('FW7-03: the environment states the view without a valid profile', 'e.clock_view_ok = f.inv_view_ok && f.profile_class == PC_VALID && r1_times_equal(', 'e.clock_view_ok = f.inv_view_ok && r1_times_equal('),
+    ('FW7-03: the environment states the view whatever the slot times of the cache', 'e.clock_view_ok = f.inv_view_ok && f.profile_class == PC_VALID && r1_times_equal(f.profile.reg250_255, f.slot_time);', 'e.clock_view_ok = f.inv_view_ok && f.profile_class == PC_VALID;'),
+    ('FW7-03: the environment compares the cache with the wrong times', 'r1_times_equal(f.profile.reg250_255, f.slot_time);', 'r1_times_equal(f.profile.reg250_255, f.profile.reg250_255);'),
+    # FW7-04: the dongle's UTC offset behind the inverter-clock view
+    ('FW7-04: a read stays fresh across a step of the dongle\'s UTC offset', '  if (rt.inv_clock_off_s != off_s) return false;', '  if (rt.inv_clock_off_s != off_s && false) return false;'),
+    ('FW7-04: a read is fresh only under offset 0', '  if (rt.inv_clock_off_s != off_s) return false;', '  if (rt.inv_clock_off_s != 0 || off_s != 0) return false;'),
+    ('FW7-04: the offset of the read is not stored', '  rt.inv_clock_off_s = off_s;', '  rt.inv_clock_off_s = off_s & 0;'),
+    ('FW7-04: the sync guard does not take the offset from the facts', 'r1_sync_plan(f, r1_inverter_clock_fresh(rt, f.now_ms, f.utc_offset_s), rt.inv_clock_diff_s);', 'r1_sync_plan(f, r1_inverter_clock_fresh(rt, f.now_ms, rt.inv_clock_off_s), rt.inv_clock_diff_s);'),
+    ('FW7-04: the UTC offset keeps the whole day (no wrap down)', '  if (off > 43200) off -= 86400;', '  if (false) off -= 86400;'),
+    ('FW7-04: the UTC offset keeps the whole day (no wrap up)', '  if (off < -43200) off += 86400;', '  if (false) off += 86400;'),
+    ('FW7-04: the UTC offset takes the epoch whole', '  int32_t off = local_sod - (int32_t) (epoch_s % 86400u);', '  int32_t off = local_sod - (int32_t) (epoch_s % 3600u);'),
+    ('FW7-04: the UTC offset has the wrong sign', '  int32_t off = local_sod - (int32_t) (epoch_s % 86400u);', '  int32_t off = (int32_t) (epoch_s % 86400u) - local_sod;'),
 ]
 
 

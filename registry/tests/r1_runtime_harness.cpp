@@ -5324,6 +5324,191 @@ static void s_fw6_census_text() {
   check("FW6-07 (b): ... and so is the one for a waiting END AND KEEP request", r1_census_reason_names_loss(r1_census_owed(w.rt)) && r1_census_loses(w.rt));
 }
 
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+// Round 7 (FW7): the part I review findings F2-03 (stale slot times behind the idle re-tick) and F2-04 (a DST step behind the inverter-clock view); F2-01 and F2-02 are the Dump restore script (test_fixfw7_behaviour.py)
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+// the poll cache shows `cache` as the six slot start times while the registers of the inverter (w.reg) may hold others (the display moved a slot less than 90 s ago): the slot facts follow the CACHE
+static void tick_cache(World &w, int seconds, uint16_t minute, uint8_t second, const uint16_t *cache) {
+  for (int s = 0; s < seconds; s++) {
+    fill_slot_table(w, minute, second);
+    for (int i = 0; i < 6; i++) w.f.slot_time[i] = cache[i];
+    r1_slot_facts_apply(w.f);
+    tick(w, 1);
+  }
+}
+
+// the baseline re-tick of a planned stop owed for slot 1 at minute:30 with the house importing est_w, the cache showing `cache`, the registers `live`, the inverter clock read or not
+static void fw7_bt(World &c, const uint16_t *cache, const uint16_t *live, uint16_t minute, int32_t est_w, bool clock, int seconds = 40) {
+  bt_setup(c, true, 1, 0);
+  if (clock) clock_read(c);
+  set_est(c, est_w);
+  for (int i = 0; i < 6; i++) c.reg[250 + i] = live[i];
+  tick_cache(c, seconds, minute, 30, cache);
+}
+
+static void s_fw7_stale_slot_times() {
+  const uint16_t old_t[6] = {100, 200, 300, 400, 500, 600};  // the cache: slot 1 01:00-02:00, so at 02:30 it ended 30 minutes ago and is tickable
+  const uint16_t new_t[6] = {230, 300, 400, 500, 600, 700};  // the registers: the display moved slot 1 to 02:30-03:00, so it starts NOW (it runs at 02:30:30)
+  // (a) the baseline re-tick with a cache that is behind the registers (the reviewer's bt_cache cases): the shortcut is not used, the whole old test applies
+  static World a;
+  fw7_bt(a, old_t, new_t, 150, 2000, true);
+  check("FW7-03 (a): the cache is tickable for slot 1 but the registers say it starts NOW (display change): the slot facts of the cache say tickable (the premise of the finding)", (a.f.tickable_mask & 1u) != 0);
+  check("FW7-03 (a): ... the baseline re-tick at 2000 W of house import is HELD (2000 + 8985 + 500 > 11000): slot 1 is NOT ticked, the stop stays owed, no watch (on e58d858: ticked at once, charging started)",
+        a.reg[274] == 0 && count_writes_to(a, 274) == 0 && r1_planned_owed(a.rt) && !a.rt.watch.active && a.rt.bt.have_fail && !a.rt.bt.gave_up);
+  static World a8;
+  fw7_bt(a8, old_t, new_t, 150, 8000, true);
+  check("FW7-03 (a): ... and at 8000 W of house import (on e58d858: ticked, about 17 kW of import)", a8.reg[274] == 0 && count_writes_to(a8, 274) == 0 && r1_planned_owed(a8.rt) && !a8.rt.watch.active);
+  static World a15;
+  fw7_bt(a15, old_t, new_t, 150, 1515, true);
+  static World a16;
+  fw7_bt(a16, old_t, new_t, 150, 1516, true, 120);
+  check("FW7-03 (a): ... golden: with the stale cache the old test is exactly as before FW6: 1515 W completes (1515 + 8985 + 500 = 11000), 1516 W is held",
+        a15.reg[274] == 1 && count_writes_to(a15, 274) == 1 && !r1_planned_owed(a15.rt) && a16.reg[274] == 0 && count_writes_to(a16, 274) == 0 && r1_planned_owed(a16.rt));
+  static World an;
+  fw7_bt(an, old_t, new_t, 150, 2000, false);
+  check("FW7-03 (a): ... with the inverter clock not read it is held too (the FW6 path that stays)", an.reg[274] == 0 && r1_planned_owed(an.rt));
+  // the read that the baseline now makes: read B (241..293), 53 registers: the source words at offset 33 and the six times at offset 9, ONE read for both
+  static World r;
+  bt_setup(r, true, 1, 0);
+  clock_read(r);
+  set_est(r, 2000);
+  r.f.bus_free = false;
+  tick_slots(r, 45, 150);
+  r.f.bus_free = true;
+  fill_slot_table(r, 150, 0);
+  tick_noio(r, 1);
+  R1Io io = r1_next_io(r.rt, r.f);
+  const bool read_a = io.kind == IO_READ && io.purpose == IP_BT_READ_A;
+  feed_read(r, io);
+  io = r1_next_io(r.rt, r.f);
+  check("FW7-03 (b): the baseline reads register 230 and then read B (241, 53 registers: the shape of the recovery manager's full read, no new shape for the glue)", read_a && io.kind == IO_READ && io.purpose == IP_BT_READ_SRC && io.reg == 241 && io.count == 53);
+  feed_read(r, io);
+  bool same_times = true;
+  for (int i = 0; i < 6; i++) same_times = same_times && r.rt.bt.times[i] == r.reg[250 + i] && r.rt.bt.src[i] == r.reg[274 + i];
+  check("FW7-03 (b): ... the six times and the six source words were taken from that one read", same_times && r.rt.bt.times[0] == 100 && r.rt.bt.times[5] == 600);
+  tick_noio(r, 1);
+  io = r1_next_io(r.rt, r.f);
+  check("FW7-03 (b): ... with the cache showing the times just read the idle shortcut is used: slot 1 (7 h from its start) is written at 2000 W (positive control)", io.kind == IO_WRITE && io.reg == 274 && io.value == 0x0001);
+  // (c) the cache changes between the read and the gate (a poll with other times): the stored fresh times no longer equal it: the whole test
+  static World g;
+  bt_setup(g, true, 1, 0);
+  clock_read(g);
+  set_est(g, 2000);
+  g.f.bus_free = false;
+  tick_slots(g, 45, 150);
+  g.f.bus_free = true;
+  fill_slot_table(g, 150, 0);
+  tick_noio(g, 1);
+  io = r1_next_io(g.rt, g.f);
+  feed_read(g, io);
+  io = r1_next_io(g.rt, g.f);
+  feed_read(g, io);
+  g.f.slot_time[5] = 610;  // a poll lands between the read and the gate with another time for slot 6
+  r1_slot_facts_apply(g.f);
+  tick_noio(g, 1);
+  io = r1_next_io(g.rt, g.f);
+  check("FW7-03 (c): the cache changed after the read (slot 6 now 06:10): the times are no longer the ones just read: HELD at 2000 W, nothing written, asked again later", io.kind == IO_NONE && count_writes_to(g, 274) == 0 && g.rt.bt.have_fail && r1_planned_owed(g.rt) && (g.f.tickable_mask & 1u) != 0);
+  // (d) VF-01 stays fixed: a fresh cache equal to the registers, slot 1 hours away, completes at 2000 W and 3000 W; the boundary of the slot model is the one of every route (301 s completes, 300 s and 299 s hold)
+  static World f2;
+  fw7_bt(f2, new_t, new_t, 1080, 2000, true);
+  static World f3;
+  fw7_bt(f3, old_t, old_t, 1080, 3000, true);
+  check("FW7-03 (d): a cache equal to the registers (slot 1 starts in 7 h or more): the baseline re-tick completes at 2000 W and at 3000 W (VF-01 stays fixed)", f2.reg[274] == 1 && !r1_planned_owed(f2.rt) && f3.reg[274] == 1 && !r1_planned_owed(f3.rt) && f3.rt.watch.active);
+  static World b1, b2, b3;
+  bt_setup(b1, true, 1, 0);
+  clock_read(b1);
+  set_est(b1, 2000);
+  tick_at(b1, 40, 54, 59);
+  bt_setup(b2, true, 1, 0);
+  clock_read(b2);
+  set_est(b2, 2000);
+  tick_at(b2, 40, 55, 0);
+  bt_setup(b3, true, 1, 0);
+  clock_read(b3);
+  set_est(b3, 2000);
+  tick_at(b3, 40, 55, 1);
+  check("FW7-03 (d): slot 1 starts in 301 s (00:54:59): the baseline re-tick completes; in 300 s (00:55:00) and in 299 s (00:55:01) it is not tickable and nothing is read or written", b1.reg[274] == 1 && !r1_planned_owed(b1.rt) && b2.reg[274] == 0 && b2.reads == 0 && b3.reg[274] == 0 && b3.reads == 0);
+  static World rn;
+  bt_setup(rn, true, 1, 0);
+  clock_read(rn);
+  set_est(rn, 2000);
+  tick_slots(rn, 40, 90);
+  check("FW7-03 (d): a slot that RUNS (01:30) is not re-ticked at all (no read is spent on it)", rn.reg[274] == 0 && rn.reads == 0);
+
+  // (e) the recovery manager: the idle shortcut needs the cache to show the saved profile's times (the fresh read of the step equals the profile: urm_ctx_equal)
+  static World u;
+  fw6_episode(u, 1080, 2000, true);
+  const uint16_t drift[6] = {130, 200, 300, 400, 500, 600};  // the cache is behind the profile (slot 1 01:30 instead of 01:00): slot 1 is still hours away, tickable
+  tick_cache(u, 200, 1080, 0, drift);
+  check("FW7-03 (e): the restore step at 18:00 with the house importing 2000 W and a cache that does not show the saved profile's times: HELD (R_RAISE_NO_HEADROOM: the whole old test), nothing ticked (on e58d858: completed)",
+        u.reg[274] == 0 && u.rt.urm.holds >= 1 && u.rt.urm.last_hold_reason == R_RAISE_NO_HEADROOM && u.rt.urm.stage == UST_R3_WAIT);
+  tick_slots(u, 400, 1080);
+  check("FW7-03 (e): ... and it completes once the cache shows the profile's times (the next poll)", u.reg[274] == 1 && u.rt.urm.rec.result == RE_APPLIED_VERIFIED);
+  static World u15;
+  fw6_episode(u15, 1080, 1500, true);
+  tick_cache(u15, 200, 1080, 0, drift);
+  check("FW7-03 (e): ... with the cache behind the profile the old test is as before FW6: 1500 W completes (1500 + 8985 + 500 = 10985)", u15.reg[274] == 1 && u15.rt.urm.rec.result == RE_APPLIED_VERIFIED);
+  {
+    R1Facts ef;
+    ef.profile_class = PC_VALID;
+    ef.profile = make_profile(1);
+    for (int i = 0; i < 6; i++) ef.slot_time[i] = ef.profile.reg250_255[i];
+    ef.inv_view_ok = true;
+    R1Runtime er;
+    const bool all_ok = r1_env(er, ef).clock_view_ok;
+    R1Facts f2x = ef;
+    f2x.slot_time[3] = 415;
+    const bool differs = r1_env(er, f2x).clock_view_ok;
+    R1Facts f3x = ef;
+    f3x.inv_view_ok = false;
+    const bool no_clock = r1_env(er, f3x).clock_view_ok;
+    R1Facts f4x = ef;
+    f4x.profile_class = PC_NOT_CAPTURED;
+    const bool no_profile = r1_env(er, f4x).clock_view_ok;
+    check("FW7-03 (e): the environment states the clock view only with the inverter clock read AND a valid profile AND the cache showing exactly the profile's six times", all_ok && !differs && !no_clock && !no_profile);
+  }
+}
+
+// FW7-04 (part I review F2-04): a DST step makes the stored difference of the inverter clock wrong by an hour for the rest of the 90 s: the view is not fresh when the dongle's UTC offset is not the one it was read under
+static void s_fw7_dst() {
+  check("FW7-04 (c): the UTC offset of the dongle's clock from its local time of day and the epoch: 3600 s in British summer time, 0 in winter, across midnight and at both DST steps of 2026 (25 Oct: 00:30 UTC is 01:30 BST, 01:30 UTC is 01:30 GMT; 29 Mar: 00:30 UTC is 00:30 GMT, 01:30 UTC is 02:30 BST)",
+        r1_utc_offset_s(5400, 1792888200u) == 3600 && r1_utc_offset_s(5400, 1792891800u) == 0 && r1_utc_offset_s(1800, 1774744200u) == 0 && r1_utc_offset_s(9000, 1774747800u) == 3600 && r1_utc_offset_s(1800, 1792884600u) == 3600 &&
+            r1_utc_offset_s(43200, 1797422400u) == 0 && r1_utc_offset_s(84600, 1792888200u) == -3600);
+  R1Runtime rt;
+  r1_note_inverter_clock(rt, 100000, 0, 3600);  // read at 01:59 BST (UTC offset 3600 s)
+  check("FW7-04 (a): a read is fresh under the offset it was read under (50 s old)", r1_inverter_clock_fresh(rt, 150000, 3600));
+  check("FW7-04 (a): ... and NOT fresh once the dongle's offset has stepped to 0 (the autumn step), although it is only 50 s old (on e58d858: fresh for the rest of the 90 s)", !r1_inverter_clock_fresh(rt, 150000, 0));
+  check("FW7-04 (a): ... nor after the spring step (0 to 3600) for a read taken at offset 0", [&]() {
+    R1Runtime x;
+    r1_note_inverter_clock(x, 100000, 0, 0);
+    return r1_inverter_clock_fresh(x, 150000, 0) && !r1_inverter_clock_fresh(x, 150000, 3600);
+  }());
+  r1_note_inverter_clock(rt, 160000, 3600, 0);  // the next read after the step: the inverter is an hour ahead of the new local time
+  check("FW7-04 (a): the next read (taken under the new offset) is fresh again; the 90 s bound and the plausibility bound are unchanged", r1_inverter_clock_fresh(rt, 200000, 0) && !r1_inverter_clock_fresh(rt, 250001, 0) && [&]() {
+    R1Runtime x;
+    r1_note_inverter_clock(x, 100000, 43201, 0);
+    return !r1_inverter_clock_fresh(x, 100000, 0);
+  }());
+  check("FW7-04 (a): the two-argument call (offset 0) of the older callers keeps its meaning for a read taken at offset 0", [&]() {
+    R1Runtime x;
+    r1_note_inverter_clock(x, 100000, 5);
+    return r1_inverter_clock_fresh(x, 150000) && r1_inverter_clock_fresh(x, 150000, 0) && !r1_inverter_clock_fresh(x, 150000, 3600);
+  }());
+  // the manual clock sync guard takes the offset from the facts: after a step it cannot show that the sync changes nothing, so it refuses while a Grid slot is live after it
+  static World w;
+  editor_world(w, 90);  // slots start 01:00, 02:00 .. 06:00; only slot 1 has a Grid source; register 232 bit 0 set (the table of the FW3 guard tests)
+  fill_slot_table(w, 90, 0);  // 01:30:00, slot 1 (Grid) runs at the corrected time
+  w.rt.inv_clock_have = false;
+  r1_note_inverter_clock(w.rt, w.now, 0, 0);
+  w.f.utc_offset_s = 0;
+  const bool same = r1_sync_hold(w.rt, w.f);
+  const uint8_t same_reason = w.rt.sync_reason;
+  w.f.utc_offset_s = 3600;  // the dongle's clock stepped since the read
+  const bool stepped = r1_sync_hold(w.rt, w.f);
+  const uint8_t stepped_reason = w.rt.sync_reason;
+  check("FW7-04 (b): the manual Sync guard: under the offset of the read a sync that changes nothing is allowed; after a step of the dongle's offset it is REFUSED (SH_CLOCK_UNKNOWN: the clock cannot be shown to agree)", !same && same_reason == SH_NONE && stepped && stepped_reason == SH_CLOCK_UNKNOWN);
+}
+
 int main() {
   s_fw4_hold_reclass();
   s_fw4_resuming_flag();
@@ -5352,6 +5537,8 @@ int main() {
   s_fw6_dump_end_battery();
   s_fw6_source_guard();
   s_fw6_census_text();
+  s_fw7_stale_slot_times();
+  s_fw7_dst();
   s_fw3_sync_guard();
   s_fw2_fp_reduce();
   s_fw2_gentle_start();

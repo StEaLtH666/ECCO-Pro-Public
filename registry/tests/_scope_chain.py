@@ -164,6 +164,7 @@ import _uifix_scope as _uifix  # noqa: E402
 import _ui4_scope as _ui4  # noqa: E402
 import _fixfw5_scope as _fixfw5  # noqa: E402
 import _fixfw6_scope as _fixfw6  # noqa: E402
+import _fixfw7_scope as _fixfw7  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _sgt1_scope as _sgt1  # noqa: E402
@@ -2188,7 +2189,24 @@ FIXFW6 = Entry(
          "staged Generator source bit to the editor guard; the Dump restore held only for the unknown battery reading restores register 244 and contains the powers; the armed Restart override does not repeat the clause; "
          "one RAM global is added; no script, sensor, interval, durable commit or Modbus operation is added or removed; nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6)
+# fixfw7 (the firmware lane, round 7, the part I review findings; _fixfw7_scope.py): made on its lane from dev/v1-rc e58d858; appended at the end of the merged chain, so its parent is fixfw6. CHAIN-PINNED edit: the firmware YAML only (the
+# partial Dump restore says "register 244 is restored" only when it is true and decides no FOREIGN value while its raise is held for the unknown battery reading; the read of the inverter clock states the dongle's UTC offset and the 1 s tick
+# asks the view with it). No global, script, sensor, interval, durable commit or Modbus operation is added or removed (measured by the seal helper). The headers, the models, the harness and the registry tests are not chain-pinned.
+# Nothing installed; ZERO Modbus operation.
+FIXFW7 = Entry(
+    id="fixfw7", pr="FIXFW7", commit="unmerged",
+    reverts=dict(_fixfw7.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "3a649cb903c793a9f8cb0725fbfab42ec3f4f0151837498bcab0417bef29d63c"},   # sha256 (LF) of the firmware YAML after fixfw7
+    deltas={},
+    added_files=_fixfw7.ADDED_FILES,
+    frozen_reverts=dict(_fixfw7.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FIXFW7): hashes its parent fixfw6's fingerprint and every declaration above
+    fingerprint="f48446b96beafabbe15d0be0922abf8e610c48e9a6d98a16267abf5c4e2d2768",
+    note="the firmware lane, round 7 (the part I review findings of 16 Dec 2026): the partial Dump restore says register 244 is restored only when it is true and decides no FOREIGN value while its raise is held for the unknown battery "
+         "reading; the read of the inverter clock states the UTC offset of the dongle's clock and the 1 s tick asks the view with it; no global, script, sensor, interval, durable commit or Modbus operation is added or removed; nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

@@ -22152,7 +22152,8 @@ script:
             # verified and nothing is FOREIGN; the FOREIGN lockout only in that same case.
             - lambda: |-
                 if (id(dump_restore_contain) && !id(dump_restore_block_failed)) id(dump_restore_contained) = true;
-                if (id(dump_restore_pre_ok) && !id(dump_write_failed) &&
+                // round 7 (FW7-02, part I review F2-02): a restore whose raise is held for the unknown battery reading is a PARTIAL one and decides no FOREIGN value (no lockout, no "restored and verified"): the powers stay contained, the retries go on, and the full attempt that follows decides
+                if (id(dump_restore_pre_ok) && !id(dump_write_failed) && !id(r1_dump_raise_held) &&
                     (id(dump_restore_foreign_mask) != 0 || id(dump_restore_244_action) == 2)) {
                   id(dump_restore_foreign_this_attempt) = true;
                   id(dump_write_failed) = true;
@@ -22297,9 +22298,15 @@ script:
                         id(dump_restore_failed_ms) =
                           (id(dump_soc_last_update_ms) == 0 ||
                            (uint32_t) (millis() - id(dump_soc_last_update_ms)) > ${ecco_dump_link_down_ms}UL) ? millis() : 0;
+                        // round 7 (FW7-01, part I review F2-01): the DEFERRED text says what it says only when it is true: the pre-read succeeded, register 244 is proven out of Allow Export (export_unverified false) and no block write failed;
+                        // every other failure keeps the WRITE FAILED text with its containment suffix. FW7-02: an external value found on the way is named, not hidden (it is decided by the full attempt that follows)
+                        const bool deferred_ok = id(r1_dump_raise_held) && id(dump_restore_pre_ok) && !id(dump_export_unverified) && !id(dump_restore_block_failed);
+                        const bool external = id(dump_restore_foreign_mask) != 0 || id(dump_restore_244_action) == 2;
                         id(dump_status).publish_state(
-                          id(r1_dump_raise_held) ?
-                            std::string("RESTORE DEFERRED - register 244 is restored (no export); the slot powers stay at the 500 W floor until the battery reading is known; will retry automatically") :
+                          deferred_ok ?
+                            (external ?
+                              std::string("RESTORE DEFERRED - an external change was found and is NOT overwritten; ECCO's own slot powers stay at the 500 W floor until the battery reading is known; will retry automatically") :
+                              std::string("RESTORE DEFERRED - register 244 is restored (no export); the slot powers stay at the 500 W floor until the battery reading is known; will retry automatically")) :
                             std::string("RESTORE WRITE FAILED - inverter did not respond or refused; snapshot retained; will retry automatically with backoff") + contained
                         );
                         ESP_LOGW("dump_to_grid", "Restore attempt failed (comms) - watchdog will retry with backoff");
@@ -27641,7 +27648,8 @@ button:
 
                   id(latest_clock_difference) = difference;
                   id(clock_difference_valid) = true;
-                  ecco_r1::r1_note_inverter_clock(ecco_r1::r1_rt(), millis(), difference);
+                  // round 7 (FW7-04, part I review F2-04): the read is a view only under the UTC offset of the dongle's clock it was taken under (a DST step moves the local time by an hour; the inverter does not follow)
+                  ecco_r1::r1_note_inverter_clock(ecco_r1::r1_rt(), millis(), difference, ecco_r1::r1_utc_offset_s(ntp_seconds, (uint32_t) now.timestamp));
                   id(clock_difference).publish_state(difference);
 
                   if (abs_difference > id(max_clock_error)) {
@@ -30670,7 +30678,8 @@ interval:
             // round 4: the completed-poll counter (FW4-01: the live match is believed again two polls after an F4 run in HOLD; FW4-10: so is register 230 after an ECCO write) and the offset of the last fresh read of the inverter
             // clock (FW4-10: the slot model also looks at the slots from the inverter's own time of day)
             f.poll_seq = (uint32_t) id(cfg_block_b_seq);
-            f.inv_view_ok = ecco_r1::r1_inverter_clock_fresh(rt, ms);
+            f.utc_offset_s = wall.is_valid() ? ecco_r1::r1_utc_offset_s((int32_t) (wall.hour * 3600 + wall.minute * 60 + wall.second), (uint32_t) wall.timestamp) : 0;  // round 7 (FW7-04): the dongle's UTC offset now
+            f.inv_view_ok = ecco_r1::r1_inverter_clock_fresh(rt, ms, f.utc_offset_s);  // ... a read of the inverter clock is a view only under the offset it was taken under (a DST step)
             f.inv_view_diff_s = rt.inv_clock_diff_s;
             f.minute_of_day = wall.is_valid() ? (uint16_t) (wall.hour * 60 + wall.minute) : (uint16_t) 0;
             f.second_of_minute = wall.is_valid() ? (uint8_t) wall.second : (uint8_t) 0;

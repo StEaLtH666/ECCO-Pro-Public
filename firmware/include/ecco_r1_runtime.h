@@ -96,7 +96,7 @@ enum R1Purpose : uint8_t {
   IP_FULL_B = 9,
   IP_TERMINATE = 10,
   IP_BT_READ_A = 11,    // D4k: the baseline re-tick reads register 230 (read A)
-  IP_BT_READ_SRC = 12,  // ... then the six source words (274..279)
+  IP_BT_READ_SRC = 12,  // ... then the source words (274..279) AND the six slot times (250..255) in ONE read: read B, the 53-register shape the full read already uses (FW7-03)
   IP_BT_WRITE = 13,     // ... writes ONE source word with bit 0 set
   IP_BT_VERIFY = 14,    // ... and reads the source words again (a separate fresh read)
 };
@@ -170,6 +170,7 @@ struct R1Facts {
   uint32_t poll_seq = 0;            // FW4-01 / FW4-10: the completed-poll counter of the configuration cache (it rises once per poll)
   bool inv_view_ok = false;         // FW4-10: the inverter clock was read at most 90 s ago (the FW3 reading): the slot model then also looks at the slots from the inverter's own time of day
   int32_t inv_view_diff_s = 0;      // ... the inverter's time of day minus the NTP one, seconds (wrapped to +-12 hours)
+  int32_t utc_offset_s = 0;         // FW7-04 (round 7, part I review F2-04): the dongle's UTC offset NOW (its local time of day minus the UTC one, seconds, wrapped to +-12 hours): a read of the inverter clock is a view only while the offset it was read under is this one (a DST step makes the stored difference wrong by an hour)
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -251,6 +252,7 @@ struct BaselineTick {
   uint8_t slot = 0;          // the slot (0-based) being re-ticked
   uint16_t live_a = 0;       // register 230 as read for the gate
   uint16_t src[kSlotCount] = {0, 0, 0, 0, 0, 0};
+  uint16_t times[kSlotCount] = {0, 0, 0, 0, 0, 0};  // FW7-03: the six slot start times (registers 250..255) of the SAME fresh read as src: the idle shortcut of the gate is used only when the poll cache the tickable mask came from shows these times
   uint16_t written = 0;      // the source word written
   uint32_t write_ms = 0;
   uint8_t fails = 0;         // failed attempts in a row
@@ -378,6 +380,7 @@ struct R1Runtime {
   bool inv_clock_have = false;         // round 3 (D4): the last read of the inverter clock (registers 22..24) was valid (the RTC read reports it: r1_note_inverter_clock) ...
   uint32_t inv_clock_ms = 0;           // ... was taken at this uptime (0 = never) ...
   int32_t inv_clock_diff_s = 0;        // ... and read the inverter's time of day minus the NTP one (seconds, wrapped to -43200..43200)
+  int32_t inv_clock_off_s = 0;         // FW7-04: ... under this UTC offset of the dongle's clock (a DST step changes it: the difference above then no longer holds)
   bool sync_held = false;              // round 3 (D4): the guard of the manual clock sync refused the last press (r1_sync_take_hold hands the mark to the refusal text once)
   uint8_t sync_reason = SH_NONE;       // ... why (SyncHold) ...
   uint8_t sync_slots = 0;              // ... and which Grid charge slots the new time would have made run (bit i = slot i + 1)
@@ -513,6 +516,14 @@ inline int32_t r1_batt_discharge_est(const R1Runtime &rt, const R1Facts &f) {
   return ok ? imax32(f.batt_discharge_w, mean) : f.batt_discharge_w;
 }
 
+// FW7-03 (round 7, part I review F2-03): do two sets of six slot start times agree?
+inline bool r1_times_equal(const uint16_t *a, const uint16_t *b) {
+  for (uint8_t i = 0; i < kSlotCount; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
 inline UrmEnv r1_env(const R1Runtime &rt, const R1Facts &f) {
   UrmEnv e;
   e.now_ms = f.now_ms;
@@ -534,7 +545,9 @@ inline UrmEnv r1_env(const R1Runtime &rt, const R1Facts &f) {
   e.grid_lost = f.grid_known && !f.grid_connected;
   e.batt_ok = f.batt_ok;                                                  // FW4-02: the battery discharge that stops when a step starts or resumes charging
   e.batt_discharge_w = r1_batt_discharge_est(rt, f);                     // FW5-07: the larger of the latest sample and the 30 s mean
-  e.clock_view_ok = f.inv_view_ok;                                       // FW6-01: the inverter's own clock was read at most 90 s ago: the tickable mask is then proven on both clocks
+  // FW6-01: the inverter's own clock was read at most 90 s ago: the tickable mask is then proven on both clocks. FW7-03: ... and on the slot times of the fresh read: a restore step is planned only after urm_ctx_equal, so the six times of
+  // the fresh full read of that very step ARE the saved profile's times; the mask came from the poll cache (up to 90 s old), so it counts only when the cache shows those same times
+  e.clock_view_ok = f.inv_view_ok && f.profile_class == PC_VALID && r1_times_equal(f.profile.reg250_255, f.slot_time);
   return e;
 }
 
@@ -1958,18 +1971,31 @@ constexpr int32_t kSyncDiffMaxS = 43200;  // the offset of the inverter clock is
 constexpr int32_t kSyncClockAheadMs = 5000;  // a reading taken after the last 1 s tick is not old (now_ms may trail it); one that claims to be further ahead than this is not a reading of now (an uptime that wrapped)
 
 // The glue reports every valid read of the inverter clock (diff_s = the inverter's time of day minus the NTP one, seconds) and every read that was not valid (an invalid register image, no NTP).
-inline void r1_note_inverter_clock(R1Runtime &rt, uint32_t now_ms, int32_t diff_s) {
+// FW7-04: the UTC offset of the dongle's clock (seconds, wrapped to -43200..43200): its local time of day minus the UTC time of day of the same instant (0 in winter, 3600 in British summer time). The glue states it with the
+// inverter clock read and with every 1 s tick; a DST step changes it by an hour.
+inline constexpr int32_t r1_utc_offset_s(int32_t local_sod, uint32_t epoch_s) {
+  int32_t off = local_sod - (int32_t) (epoch_s % 86400u);
+  if (off > 43200) off -= 86400;
+  if (off < -43200) off += 86400;
+  return off;
+}
+
+// FW7-04 (round 7, part I review F2-04): off_s is the UTC offset of the dongle's clock at the read (its local time of day minus the UTC one, seconds): the difference is the inverter's time of day minus the LOCAL one, so after a DST step
+// (the offset changes by an hour, the inverter does not follow) the stored difference is wrong by that hour until the next read: r1_inverter_clock_fresh then says "not fresh" for the rest of the 90 s.
+inline void r1_note_inverter_clock(R1Runtime &rt, uint32_t now_ms, int32_t diff_s, int32_t off_s = 0) {
   rt.inv_clock_have = true;
   rt.inv_clock_ms = now_ms;
   rt.inv_clock_diff_s = diff_s;
+  rt.inv_clock_off_s = off_s;
 }
 inline void r1_note_inverter_clock_invalid(R1Runtime &rt) { rt.inv_clock_have = false; }
 
 // The last read is valid, plausible and at most kReadingFreshMs old (a read taken after the last 1 s tick is not old: now_ms may trail it by up to kSyncClockAheadMs; a reading so old that its signed age
 // wrapped negative, after more than 24 days without a read, is not fresh either).
-inline bool r1_inverter_clock_fresh(const R1Runtime &rt, uint32_t now_ms) {
+inline bool r1_inverter_clock_fresh(const R1Runtime &rt, uint32_t now_ms, int32_t off_s = 0) {
   if (!rt.inv_clock_have || rt.inv_clock_ms == 0u) return false;
   if (rt.inv_clock_diff_s < -kSyncDiffMaxS || rt.inv_clock_diff_s > kSyncDiffMaxS) return false;
+  if (rt.inv_clock_off_s != off_s) return false;  // FW7-04: the dongle's UTC offset stepped (DST) since the read: the stored difference no longer holds
   const int32_t age = (int32_t) (now_ms - rt.inv_clock_ms);
   return age >= -kSyncClockAheadMs && age <= (int32_t) kReadingFreshMs;
 }
@@ -2025,7 +2051,7 @@ inline bool r1_sync_hold(R1Runtime &rt, const R1Facts &f) {
   rt.sync_held = false;
   rt.sync_reason = SH_NONE;
   rt.sync_slots = 0;
-  const SyncPlan p = r1_sync_plan(f, r1_inverter_clock_fresh(rt, f.now_ms), rt.inv_clock_diff_s);
+  const SyncPlan p = r1_sync_plan(f, r1_inverter_clock_fresh(rt, f.now_ms, f.utc_offset_s), rt.inv_clock_diff_s);
   if (p.reason == SH_NONE) return false;
   rt.sync_held = true;
   rt.sync_reason = p.reason;
@@ -2140,7 +2166,7 @@ inline R1Io r1_bt_next(R1Runtime &rt, const R1Facts &f) {
       return r1_begin(rt, f, IP_BT_READ_A, IO_READ, kRegFullAFirst, 0, kRegFullACount);
     }
     case BT_READ_SRC:
-      return r1_begin(rt, f, IP_BT_READ_SRC, IO_READ, kRegSourceFirst, 0, kF4ReadCount);
+      return r1_begin(rt, f, IP_BT_READ_SRC, IO_READ, kRegFullBFirst, 0, kRegFullBCount);  // FW7-03: read B (241..293): the source words AND the six slot times, in one fresh read
     case BT_GATE: {
       GateIn g;
       g.kind = RK_RETICK_SOURCE;
@@ -2150,7 +2176,10 @@ inline R1Io r1_bt_next(R1Runtime &rt, const R1Facts &f) {
       g.ownership_ok = true;  // the source word was read a moment ago and is still OFF
       if (((f.tickable_mask >> b.slot) & 1u) != 0) {
         g.discharge_rule = DR_NEVER;  // FW5-01: the slot is not running (a tickable slot, asked again NOW: it may have become due since the read), so this re-tick cannot stop the battery: its discharge is not counted (the evening baseline re-tick with the battery covering the house was held and kept the planned stop owed)
-        g.idle_slot = f.inv_view_ok;  // FW6-01: ... and cannot start the charger either, so the planned charge is not judged against the house load of this moment (the evening baseline re-tick with 2 kW on the grid was held and kept the planned stop owed); the inverter's own clock must have been read (else the whole test stays)
+        // FW6-01: ... and cannot start the charger either, so the planned charge is not judged against the house load of this moment (the evening baseline re-tick with 2 kW on the grid was held and kept the planned stop owed); the inverter's
+        // own clock must have been read (else the whole test stays). FW7-03 (part I review F2-03): ... and the slot times must be those of this step's own fresh read (b.times: registers 250..255 read a moment ago), not only the poll cache's
+        // (up to 90 s old: the display may have moved the slot to start now): the mask came from the cache, so it counts only when the cache shows the very times just read; otherwise the whole old test applies to this tick
+        g.idle_slot = f.inv_view_ok && r1_times_equal(b.times, f.slot_time);
       }
       const GateOut o = r1_gate_core(rt, f, g);
       if (o.decision != GD_ALLOW) {  // HOLD is a normal outcome: asked again after kBtRetryS, not a failure
@@ -2184,7 +2213,10 @@ inline void r1_bt_result(R1Runtime &rt, const R1Facts &f, uint8_t purpose, bool 
       else b.phase = BT_READ_SRC;
       break;
     case IP_BT_READ_SRC: {
-      for (uint8_t i = 0; i < kSlotCount; i++) b.src[i] = v[i];
+      for (uint8_t i = 0; i < kSlotCount; i++) {
+        b.src[i] = v[kRegSourceFirst - kRegFullBFirst + i];  // FW7-03: read B: the source words at offset 33 ...
+        b.times[i] = v[kRegTimeFirst - kRegFullBFirst + i];  // ... and the six slot times at offset 9
+      }
       const uint8_t grid = r1_profile_grid_mask(f);
       uint8_t already = 0;
       for (uint8_t i = 0; i < kSlotCount; i++) {

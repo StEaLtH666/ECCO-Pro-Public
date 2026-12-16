@@ -25,6 +25,12 @@ Round 3 and 4 of the firmware lane (FW3 and FW4, merged in dev/v1-rc 1ac5070; po
   * FW4-06 [CODE r1_tick watch_open / watch_blind, r1_gate_core, r1_start_in]: the post-raise watch is an obligation for the CT rules and the protection response; FROZEN applies to every raise admission.
   * FW4-07 [CODE r1_census_is_busy / r1_census_busy / r1_census_is_owed / r1_census_owed, the YAML script ecco_safety_census and ecco_restart_request]: the safety census (Safe To Flash, Flash Readiness, Restart).
   * FW4-08 / FW4-13 [CODE r1_durable_lost_only, r1_save_blocked, rt.unowned_floor]: DURABLE_LOST alone does not refuse Review and Save; an unowned protective floor of register 230 does.
+
+Round 7 of the firmware lane (FW7, the part I review of dev/v1-rc e58d858, REVIEW_I_FIRMWARE.md):
+  * FW7-03 [CODE r1_bt_next, r1_bt_result, r1_env, r1_times_equal]: the idle shortcut of the re-tick (the planned charge is not judged against the house load of this moment) needs the slot start times of the step's own fresh read
+    (the baseline: read B) to be the ones the poll cache showed, and, for the recovery manager, the cache to show the saved profile's times; the simulator has no poll lag, so a test states a cache that is behind (cache_times).
+  * FW7-04 [CODE r1_note_inverter_clock, r1_inverter_clock_fresh, r1_utc_offset_s]: a read of the inverter clock is a view only under the UTC offset of the dongle's clock it was taken under (a DST step: utc_offset_s).
+  Not ported: FW7-01 and FW7-02 are branches of the Dump restore script, which the simulator does not run (see PORT_BASIS.json not_ported).
 """
 from __future__ import annotations
 
@@ -174,7 +180,9 @@ class R1Mixin:
         self.cache_dirty = False
         self.dirty_poll_seq = 0
         self.batt_ring: "list[tuple[int, int]]" = []     # [CODE R1Runtime::batt, FW5-07] (uptime ms, discharge W) of the last 32 ticks with a known battery reading
-        self.inv_clock = {"have": False, "ms": 0, "diff_s": 0}   # [CODE R1Runtime::inv_clock_have / inv_clock_ms / inv_clock_diff_s, FW3] the last VALID read of the inverter clock
+        self.inv_clock = {"have": False, "ms": 0, "diff_s": 0, "off_s": 0}   # [CODE R1Runtime::inv_clock_have / inv_clock_ms / inv_clock_diff_s / inv_clock_off_s, FW3, FW7-04] the last VALID read of the inverter clock and the UTC offset it was taken under
+        self.utc_offset_s = 0                        # [CODE R1Facts::utc_offset_s, FW7-04] the dongle's UTC offset NOW (its local time of day minus the UTC one, seconds: 0 in winter, 3600 in British summer time); a scenario or test steps it like a DST step
+        self.cache_times = None                      # [CODE R1Facts::slot_time, FW7-03] the six slot start times of the poll cache the tickable mask is derived from; None = the register image (the simulator has no poll lag: a test sets it to show a cache that is behind the inverter)
         self.sync = {"held": False, "reason": SH_NONE, "slots": 0}   # [CODE R1Runtime::sync_held / sync_reason / sync_slots, FW3]
         self.editor = {"held": False, "reason": 0, "prefix": False, "raise_pending": False}   # [CODE R1Runtime::editor_held / editor_reason / editor_prefix / editor_raise_pending]
 
@@ -396,7 +404,7 @@ class R1Mixin:
         minute_of_day, second = self.local_minute_second()
         start = []
         for i in range(K.kSlotCount):
-            t = self.live.times[i]
+            t = self.slot_times_cache()[i]
             hh, mm = t // 100, t % 100
             if hh > 23 or mm > 59:
                 return
@@ -434,6 +442,10 @@ class R1Mixin:
             t_inv = ((minute_of_day * 60 + second + self.inv_clock["diff_s"]) % 86400 + 86400) % 86400
             self.tickable_mask &= ~self.slot_view(start, t_inv, SLOT_DUE_SOON_S)[0] & 0x3F
 
+    def slot_times_cache(self) -> "list[int]":
+        """[CODE R1Facts::slot_time, FW7-03] the slot start times the tickable mask is derived from: the poll cache (up to 90 s old in the firmware), here the register image unless a test states another cache."""
+        return list(self.cache_times) if self.cache_times is not None else list(self.live.times)
+
     def profile_grid_mask(self) -> int:
         if not self.profile_valid():
             return 0
@@ -455,7 +467,9 @@ class R1Mixin:
         # is import afterwards (the model's UrmEnv defaults say "known, none", the firmware's facts say "not known" until a fresh reading arrives)
         e.batt_ok = self.batt_ok()
         e.batt_discharge_w = self.batt_discharge_est()          # [CODE FW5-07] the larger of the latest sample and the 30 s mean
-        e.clock_view_ok = self.inverter_clock_fresh()           # [CODE r1_env, FW6-01] the inverter's own clock was read at most 90 s ago: the tickable mask is then proven on both clocks (the model's default says "known")
+        # [CODE r1_env, FW6-01, FW7-03] the inverter's own clock was read at most 90 s ago: the tickable mask is then proven on both clocks; and the poll cache shows the saved profile's slot times (a restore step is planned only after
+        # urm_ctx_equal, so the times of the step's fresh read ARE the profile's: the mask came from the cache). The model's default says "known"
+        e.clock_view_ok = bool(self.inverter_clock_fresh() and self.profile_valid() and list(self.profile.reg250_255) == self.slot_times_cache())
         return e
 
     # -- the battery output power reading and the gate input [CODE r1_gate_core, r1_env, r1_fp_start_safe_a; FW4-02 / FW4-06] ------------------------------------------------------
@@ -804,8 +818,9 @@ class R1Mixin:
         cands = self.planned.owed_mask & self.profile_grid_mask() & self.tickable_mask & 0x3F
         for i in range(K.kSlotCount):
             if (cands >> i) & 1 and (self.live.source[i] & 1) == 0:
-                # [CODE r1_bt_next, FW5-01 / FW6-01] a tickable slot: its discharge is not counted (DR_NEVER) and, when the inverter's own clock was read too (idle_slot), its planned charge is not judged against the house load of this moment
-                g = G.gate_decide(self.gate_in(kind=G.RK_RETICK_SOURCE, discharge_rule=G.DR_NEVER, idle_slot=self.inverter_clock_fresh(), live_a=self.live.r230, target_a=self.live.r230, ct_fresh=self.ct_fresh, bus_quiet=True,
+                # [CODE r1_bt_next, FW5-01 / FW6-01 / FW7-03] a tickable slot: its discharge is not counted (DR_NEVER) and, when the inverter's own clock was read too AND the slot times of this step's own fresh read (read B: the
+                # registers 250..255, here the register image) are the ones the poll cache showed (idle_slot), its planned charge is not judged against the house load of this moment
+                g = G.gate_decide(self.gate_in(kind=G.RK_RETICK_SOURCE, discharge_rule=G.DR_NEVER, idle_slot=bool(self.inverter_clock_fresh() and list(self.live.times) == self.slot_times_cache()), live_a=self.live.r230, target_a=self.live.r230, ct_fresh=self.ct_fresh, bus_quiet=True,
                                                ownership_ok=True, import_latest_w=self.latest_w, import_mean30_w=self.mean30_w,
                                                ceiling_latched_w=self.latched_ceiling_w(), f4_pending=F.f4_pending(self.urm.f4),
                                                latch_set=U.urm_latch(self.urm), grid_active=True))
@@ -1315,7 +1330,7 @@ class R1Mixin:
     # -- the MANUAL clock sync guard [CODE r1_sync_*, round 3 FW3, decision D4, owner direction 6] ----------------------------------------------------------------------
     def note_inverter_clock(self, diff_s: int) -> None:
         """[CODE r1_note_inverter_clock] every VALID read of the inverter clock (registers 22..24): diff_s = the inverter's time of day minus the NTP one, seconds."""
-        self.inv_clock.update(have=True, ms=self.up_ms(), diff_s=int(diff_s))
+        self.inv_clock.update(have=True, ms=self.up_ms(), diff_s=int(diff_s), off_s=int(self.utc_offset_s))     # [CODE FW7-04] under the dongle's UTC offset of the moment
 
     def note_inverter_clock_invalid(self) -> None:
         """[CODE r1_note_inverter_clock_invalid] a read that was not valid (an invalid register image, no NTP) withdraws the reading."""
@@ -1327,6 +1342,8 @@ class R1Mixin:
         if not c["have"] or c["ms"] == 0:
             return False
         if c["diff_s"] < -SYNC_DIFF_MAX_S or c["diff_s"] > SYNC_DIFF_MAX_S:
+            return False
+        if c["off_s"] != self.utc_offset_s:       # [CODE FW7-04] the dongle's UTC offset stepped (DST) since the read: the stored difference no longer holds
             return False
         age = ((self.up_ms() - c["ms"] + 2 ** 31) % 2 ** 32) - 2 ** 31         # the firmware's signed 32 bit age
         return -SYNC_CLOCK_AHEAD_MS <= age <= READING_FRESH_MS
