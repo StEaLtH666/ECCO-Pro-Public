@@ -186,8 +186,8 @@ S1X_SHA = "850f10fda78071220521ab04d2ca46c43bbbed2649090502a0e9e82a02b71262"    
 XPAIRS_SHA = "13e6b93c7336f786cad82bb0ba0fd1dd60c6dae02423299f26e185b5a4b5b719"   # the canonical serialisation of the 12 acs1x pairs
 S1T_SHA = "f52c77f3cfac7442b86dbe71c22f476c33e8ec2b8e029800ac423ee92ee9a35c"      # the tsr1 text (the package before wp2l): the acs1x text with the tsr1 full 0-100 % target SOC range, LF line ends
 TPAIRS_SHA = "6fc54db937bd1eec749a697e88d940e4d12495135c86023b8920b57bf1abf1d1"   # the canonical serialisation of the 13 tsr1 pairs
-S1L_SHA = "e8ae6c0aa4dccb5d6f93272083096c9d308aa0ae5589fbf706a064ed125d8f06"      # the INSTALLED package: the tsr1 text with the wp2l recovery latch refusal, LF line ends
-LPAIRS_SHA = "d34a135eb87ddacac7fd02ab8dc8b7de49c093b7cd3acb20fdb91eda2d19eec2"   # the canonical serialisation of the 7 wp2l pairs
+S1L_SHA = "e0b49e129ee0c6c4068f7545dd2b2282de664d2dc5bee075cc2493c15d1ca8da"      # the INSTALLED package: the tsr1 text with the wp2l recovery latch refusal, LF line ends
+LPAIRS_SHA = "92720f47e65b1745b042a192415444e50a4e9218372d9e3ddb0a4278c3114d5c"   # the canonical serialisation of the 7 wp2l pairs
 TSR1_FINGERPRINT = "1a874727afaa968be7e8af73180e44eeef438009b18738bd5bbc3b956b74008e"   # the tsr1 chain entry's fingerprint (registry/tests/_scope_chain.py)
 
 REVIEW, APPLY, ACK = "ecco_cfg_review_tou_slot_setting", "ecco_cfg_apply_tou_slot_setting", "ecco_cfg_acknowledge_edit_review"

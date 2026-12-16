@@ -3,6 +3,7 @@
 //
 //   GATE kind live target pold pnew grid latch exempt f4pend ctfresh bus own latest mean ceil
 //        -> decision reason allowed estimate headroom headroom_valid safe
+//   GATEB the GATE fields, then discharge_rule batt_ok batt_w idle_slot   (FW5-09 the battery composition, FW6-01 the idle re-tick)
 //   SAFE est ceil live target                      -> i_safe
 //   DELTA kind live target pold pnew grid          -> delta_ac_w
 //   AC amps                                        -> charger_ac_w
@@ -29,9 +30,9 @@ int main() {
   char line[640];
   while (std::fgets(line, sizeof(line), stdin) != nullptr) {
     char cmd[32] = {0};
-    long long a[18] = {0};
-    int n = std::sscanf(line, "%31s %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld", cmd, &a[0], &a[1], &a[2], &a[3], &a[4], &a[5], &a[6], &a[7], &a[8],
-                        &a[9], &a[10], &a[11], &a[12], &a[13], &a[14], &a[15], &a[16], &a[17]);
+    long long a[19] = {0};
+    int n = std::sscanf(line, "%31s %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld", cmd, &a[0], &a[1], &a[2], &a[3], &a[4], &a[5], &a[6], &a[7], &a[8],
+                        &a[9], &a[10], &a[11], &a[12], &a[13], &a[14], &a[15], &a[16], &a[17], &a[18]);
     if (n <= 0) continue;
     const std::string c(cmd);
     if (c == "GATE") {
@@ -72,6 +73,7 @@ int main() {
       g.import_mean30_w = (int32_t) a[13];
       g.ceiling_latched_w = (int32_t) a[14];
       g.discharge_rule = (uint8_t) a[15];
+      g.idle_slot = a[18] != 0;  // FW6-01: the re-tick of a slot that cannot start charging now (the planned charge is not added)
       const GateOut o = gate_decide(gate_with_battery(g, a[16] != 0, (int32_t) a[17]));
       std::printf("%d %d %d %d %d %d %d\n", (int) o.decision, (int) o.reason, (int) o.allowed_a, (int) o.estimate_w, (int) o.headroom_w, o.headroom_valid ? 1 : 0, (int) o.safe_a);
     } else if (c == "SAFE") {

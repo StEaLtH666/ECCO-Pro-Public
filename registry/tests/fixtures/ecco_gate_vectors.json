@@ -2857,6 +2857,601 @@
     "estimate_w": 1600,
     "headroom_w": 8900
    }
+  },
+  {
+   "name": "I01 the re-tick of a slot that cannot start charging now (idle, DR_NEVER), house 2000 W, battery at reserve: the planned charge is not added",
+   "why": "idle: delta 0; est 2000; 2000+0+500=2500<=11000 -> ALLOW; headroom 11000-2500=8500 (FW6-01: the evening restore with 2 kW on the grid)",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 2000,
+    "import_mean30_w": 2000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 1,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 2000,
+    "headroom_w": 8500
+   }
+  },
+  {
+   "name": "I02 the same at 3000 W with the battery covering 4000 W (not counted for DR_NEVER)",
+   "why": "est 3000 (the discharge is not added); 3000+0+500=3500<=11000 -> ALLOW; headroom 7500",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 3000,
+    "import_mean30_w": 3000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 1,
+    "batt_ok": true,
+    "batt_discharge_w": 4000,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 3000,
+    "headroom_w": 7500
+   }
+  },
+  {
+   "name": "I03 the same step NOT proven idle (the inverter clock not read): the planned charge counts again",
+   "why": "est 2000; 2000+8985+500=11485>11000 -> HOLD NO_HEADROOM; headroom 8500 (the FW5 behaviour, the kept path)",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 2000,
+    "import_mean30_w": 2000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 1,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": false
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 99,
+    "allowed_a": 185,
+    "estimate_w": 2000,
+    "headroom_w": 8500
+   }
+  },
+  {
+   "name": "I04 idle at the house import where the margin is exactly used: 10500 W",
+   "why": "10500+0+500=11000<=11000 (inclusive) -> ALLOW; headroom 0",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 10500,
+    "import_mean30_w": 10500,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 1,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 10500,
+    "headroom_w": 0
+   }
+  },
+  {
+   "name": "I05 idle at 10501 W: the house alone leaves less than the margin",
+   "why": "10501+0+500=11001>11000 -> HOLD NO_HEADROOM; headroom -1 (nothing is ticked into a breach the watch would answer with F4)",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 10501,
+    "import_mean30_w": 10501,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 1,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 99,
+    "allowed_a": 185,
+    "estimate_w": 10501,
+    "headroom_w": -1
+   }
+  },
+  {
+   "name": "I06 idle with the mean above the latest sample: the larger of the two is the estimate",
+   "why": "est=max(10600,2000)=10600; 10600+0+500=11100>11000 -> HOLD NO_HEADROOM; headroom -100",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 2000,
+    "import_mean30_w": 10600,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 1,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 99,
+    "allowed_a": 185,
+    "estimate_w": 10600,
+    "headroom_w": -100
+   }
+  },
+  {
+   "name": "I07 idle but the CT is not fresh: the stale CT still holds (the CT test is not the headroom test)",
+   "why": "ct_fresh false -> HOLD R_RAISE_CT_UNTRUSTED whatever the idle flag says",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": false,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 2000,
+    "import_mean30_w": 2000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 1,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 100,
+    "allowed_a": 185
+   }
+  },
+  {
+   "name": "I08 idle but the bus is not quiet: HOLD",
+   "why": "bus_quiet false -> HOLD BUS_BUSY (11)",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": false,
+    "ownership_ok": true,
+    "import_latest_w": 2000,
+    "import_mean30_w": 2000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 1,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 11,
+    "allowed_a": 185
+   }
+  },
+  {
+   "name": "I09 idle but the ownership read differs: REFUSE foreign",
+   "why": "ownership_ok false -> REFUSE FOREIGN (29)",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": false,
+    "import_latest_w": 2000,
+    "import_mean30_w": 2000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 1,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 4,
+    "reason": 29,
+    "allowed_a": 185
+   }
+  },
+  {
+   "name": "I10 idle with the latch set and not exempt: REFUSE R_F4_LATCHED",
+   "why": "latch_set and not latch_exempt -> REFUSE (91)",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": true,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 2000,
+    "import_mean30_w": 2000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 1,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 4,
+    "reason": 91,
+    "allowed_a": 185
+   }
+  },
+  {
+   "name": "I11 idle with the latch exempt (a URM restore step) but F4 pending: REFUSE R_F4_LATCHED",
+   "why": "f4_pending refuses even an exempt step (91)",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": true,
+    "latch_exempt": true,
+    "f4_pending": true,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 2000,
+    "import_mean30_w": 2000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 1,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 4,
+    "reason": 91,
+    "allowed_a": 185
+   }
+  },
+  {
+   "name": "I12 idle with the latch exempt and no F4: ALLOW (a restore step may pass the latch)",
+   "why": "latch_exempt, no F4; est 2000 -> 2500<=11000 ALLOW",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": true,
+    "latch_exempt": true,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 2000,
+    "import_mean30_w": 2000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 1,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 2000,
+    "headroom_w": 8500
+   }
+  },
+  {
+   "name": "I13 idle is ignored for a slot power raise: 1000 W -> 8000 W at live 185 A with the house at 4000 W",
+   "why": "power raise delta=min(8000,8985)-min(1000,8985)=7000; 4000+7000+500=11500>11000 -> HOLD NO_HEADROOM; headroom 6500",
+   "in": {
+    "kind": 2,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 1000,
+    "power_new_w": 8000,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 4000,
+    "import_mean30_w": 4000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 99,
+    "allowed_a": 185,
+    "estimate_w": 4000,
+    "headroom_w": 6500
+   }
+  },
+  {
+   "name": "I14 idle is ignored for a Grid slot target raise: the charge can resume at the live current",
+   "why": "delta=AC(185)=8985; 4000+8985+500=13485>11000 -> HOLD NO_HEADROOM; headroom 6500",
+   "in": {
+    "kind": 3,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 4000,
+    "import_mean30_w": 4000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 99,
+    "allowed_a": 185,
+    "estimate_w": 4000,
+    "headroom_w": 6500
+   }
+  },
+  {
+   "name": "I15 idle is ignored for a register 230 raise (live 60 A to 185 A, house 4600 W)",
+   "why": "AC(185)-AC(60)=8985-3210=5775; 4600+5775+500=10875<=11000 -> ALLOW at the full target; idle does not change a 230 raise (the control for the sized branch)",
+   "in": {
+    "kind": 0,
+    "live_a": 60,
+    "target_a": 185,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 4600,
+    "import_mean30_w": 4600,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 4600
+   }
+  },
+  {
+   "name": "I16 idle with the ceiling latched at 5000 W: 4500 W of house is the largest that fits",
+   "why": "cap 5000; 4500+0+500=5000<=5000 -> ALLOW; headroom 0",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 4500,
+    "import_mean30_w": 4500,
+    "ceiling_latched_w": 5000,
+    "discharge_rule": 1,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 4500,
+    "headroom_w": 0
+   }
+  },
+  {
+   "name": "I17 idle with the ceiling latched at 5000 W and the house at 4600 W: held",
+   "why": "4600+0+500=5100>5000 -> HOLD NO_HEADROOM; headroom -100",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 4600,
+    "import_mean30_w": 4600,
+    "ceiling_latched_w": 5000,
+    "discharge_rule": 1,
+    "batt_ok": true,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 99,
+    "allowed_a": 185,
+    "estimate_w": 4600,
+    "headroom_w": -100
+   }
+  },
+  {
+   "name": "I18 idle with the rule by kind: the discharge of the battery still counts into the estimate (the rule is separate from the idle flag)",
+   "why": "RETICK by kind counts: est 1000+4000=5000; 5000+0+500=5500<=11000 -> ALLOW; headroom 5500",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 1000,
+    "import_mean30_w": 1000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": true,
+    "batt_discharge_w": 4000,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 5000,
+    "headroom_w": 5500
+   }
+  },
+  {
+   "name": "I19 idle with the rule by kind and NO battery reading: the step is held (the reading is part of the rule, not of the idle flag)",
+   "why": "RETICK by kind counts the discharge; batt_ok false -> ct_fresh false -> HOLD R_RAISE_CT_UNTRUSTED (100)",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 1000,
+    "import_mean30_w": 1000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": false,
+    "batt_discharge_w": 0,
+    "idle_slot": true
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 100,
+    "allowed_a": 185
+   }
   }
  ]
 }

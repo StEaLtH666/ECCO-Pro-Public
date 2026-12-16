@@ -44,11 +44,12 @@ def gate_line(i: dict) -> str:
     return "GATE " + " ".join(str(int(i[f]) if isinstance(i[f], bool) else i[f]) for f in GATE_FIELDS)
 
 
-GATEB_FIELDS = GATE_FIELDS + ["discharge_rule", "batt_ok", "batt_discharge_w"]
+GATEB_FIELDS = GATE_FIELDS + ["discharge_rule", "batt_ok", "batt_discharge_w", "idle_slot"]
 
 
 def gateb_line(i: dict) -> str:
-    return "GATEB " + " ".join(str(int(i[f]) if isinstance(i[f], bool) else i[f]) for f in GATEB_FIELDS)
+    # FW6-01: idle_slot is the last field (the rows of FW5 do not state it: false)
+    return "GATEB " + " ".join(str(int(i.get(f, False)) if isinstance(i.get(f, False), bool) else i[f]) for f in GATEB_FIELDS)
 
 
 def model_gateb(i: dict) -> list[int]:
@@ -62,6 +63,7 @@ def gate_in(i: dict) -> M.GateIn:
     g = M.GateIn(**{f: (bool(i[f]) if isinstance(getattr(M.GateIn(), f), bool) else i[f]) for f in GATE_FIELDS})
     if "discharge_rule" in i:
         g.discharge_rule = i["discharge_rule"]
+    g.idle_slot = bool(i.get("idle_slot", False))  # FW6-01
     return g
 
 
@@ -267,7 +269,8 @@ def main() -> None:
         rows = []
         for _ in range(3000):
             r = random_gate(rng)
-            r.update({"discharge_rule": rng.choice([0, 0, 1, 2, 9]), "batt_ok": rng.random() < 0.85, "batt_discharge_w": rng.choice([0, 500, 1515, 1516, 4000, rng.randrange(0, 12000)])})
+            r.update({"discharge_rule": rng.choice([0, 0, 1, 2, 9]), "batt_ok": rng.random() < 0.85, "batt_discharge_w": rng.choice([0, 500, 1515, 1516, 4000, rng.randrange(0, 12000)]),
+                      "idle_slot": rng.random() < 0.4})  # FW6-01: the idle flag (honoured for the re-tick kind only: the C++ and the model must agree on every kind)
             rows.append(r)
         out = H.drive(exe, [gateb_line(r) for r in rows])
         diff = [(r, o) for r, o in zip(rows, out) if ints(o) != model_gateb(r)]
@@ -437,6 +440,17 @@ def main() -> None:
             ("FW5-09: the discharge is not added to the mean", "ecco_safe_release.h", "      g.import_mean30_w = g.import_mean30_w + discharge_w;", "      (void) 0;"),
             ("FW5-09: the discharge is subtracted from the latest sample (a credit)", "ecco_safe_release.h", "      g.import_latest_w = g.import_latest_w + discharge_w;", "      g.import_latest_w = g.import_latest_w - discharge_w;"),
             ("FW5-09: the discharge is subtracted from the mean (a credit)", "ecco_safe_release.h", "      g.import_mean30_w = g.import_mean30_w + discharge_w;", "      g.import_mean30_w = g.import_mean30_w - discharge_w;"),
+            # FW6-01: the idle re-tick (rows I01..I19 and the random comparison with the idle flag)
+            ("FW6-01: an idle re-tick still adds the planned charge", "ecco_safe_release.h", "(g.idle_slot && g.kind == RK_RETICK_SOURCE) ? 0 :", "false ? 0 :"),
+            ("FW6-01: the idle flag is honoured for every kind", "ecco_safe_release.h", "(g.idle_slot && g.kind == RK_RETICK_SOURCE) ? 0 :", "g.idle_slot ? 0 :"),
+            ("FW6-01: the idle flag is honoured for the re-tick of a slot whether or not it is stated", "ecco_safe_release.h", "(g.idle_slot && g.kind == RK_RETICK_SOURCE) ? 0 :", "g.kind == RK_RETICK_SOURCE ? 0 :"),
+            ("FW6-01: an idle re-tick is not judged against the house import at all", "ecco_safe_release.h", "(g.idle_slot && g.kind == RK_RETICK_SOURCE) ? 0 : delta_ac_w(g.kind, g.live_a, g.target_a, g.power_old_w, g.power_new_w, g.grid_active);  // FW6-01: a tick that cannot start a charge now adds nothing\n  if (est + d + kGateMarginW <= cap) {", "(g.idle_slot && g.kind == RK_RETICK_SOURCE) ? 0 : delta_ac_w(g.kind, g.live_a, g.target_a, g.power_old_w, g.power_new_w, g.grid_active);  // FW6-01: a tick that cannot start a charge now adds nothing\n  if (est + d + kGateMarginW <= cap || (g.idle_slot && g.kind == RK_RETICK_SOURCE)) {"),
+            ("FW6-01: an idle re-tick is judged without the margin", "ecco_safe_release.h", "(g.idle_slot && g.kind == RK_RETICK_SOURCE) ? 0 : delta_ac_w(g.kind, g.live_a, g.target_a, g.power_old_w, g.power_new_w, g.grid_active);  // FW6-01: a tick that cannot start a charge now adds nothing\n  if (est + d + kGateMarginW <= cap) {", "(g.idle_slot && g.kind == RK_RETICK_SOURCE) ? 0 : delta_ac_w(g.kind, g.live_a, g.target_a, g.power_old_w, g.power_new_w, g.grid_active);  // FW6-01: a tick that cannot start a charge now adds nothing\n  if (est + d + (g.idle_slot ? 0 : kGateMarginW) <= cap) {"),
+            ("FW6-01: an idle re-tick skips the CT freshness test", "ecco_safe_release.h", "  if (!g.ct_fresh) {\n    o.decision = GD_HOLD;", "  if (!g.ct_fresh && !g.idle_slot) {\n    o.decision = GD_HOLD;"),
+            ("FW6-01: an idle re-tick skips the bus test", "ecco_safe_release.h", "  if (!g.bus_quiet) {\n    o.decision = GD_HOLD;", "  if (!g.bus_quiet && !g.idle_slot) {\n    o.decision = GD_HOLD;"),
+            ("FW6-01: an idle re-tick skips the ownership test", "ecco_safe_release.h", "  if (!g.ownership_ok) {\n    o.decision = GD_REFUSE;", "  if (!g.ownership_ok && !g.idle_slot) {\n    o.decision = GD_REFUSE;"),
+            ("FW6-01: an idle re-tick passes the latch", "ecco_safe_release.h", "  if (g.f4_pending || (g.latch_set && !g.latch_exempt)) {", "  if (g.f4_pending || (g.latch_set && !g.latch_exempt && !g.idle_slot)) {"),
+            ("FW6-01: an idle re-tick passes a running F4", "ecco_safe_release.h", "  if (g.f4_pending || (g.latch_set && !g.latch_exempt)) {", "  if ((g.f4_pending && !g.idle_slot) || (g.latch_set && !g.latch_exempt)) {"),
         ]
         survivors = []
         for i, (desc, header, old, new) in enumerate(mutants):

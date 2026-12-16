@@ -356,12 +356,14 @@ class R1PassThrough:
         self._note("r1_gentle_start_safe_a", int(live_a), float(battery_output_w), None if math.isnan(float(pv_w)) else float(pv_w), float(staged_min_a))
         return 0
 
-    def r1_editor_hold(self, rt, f, slot, start, end, power, soc, src_grid, grid_enable, mode_bits=-1):
+    def r1_editor_hold(self, rt, f, slot, start, end, power, soc, src_grid, grid_enable, mode_bits=-1, gen_bit=-1):
         # round 4 (FW4-11): the staged mode bits are the tenth argument; a call that does not state them is noted exactly as before
         if mode_bits == -1:
             self._note("r1_editor_hold", int(slot), int(start), int(end), int(power), int(soc), bool(src_grid), bool(grid_enable))
         else:
             self._note("r1_editor_hold", int(slot), int(start), int(end), int(power), int(soc), bool(src_grid), bool(grid_enable), int(mode_bits))
+        if gen_bit != -1:  # fixfw6 (FW6-04): the staged Generator source bit is the eleventh argument (its own note: the shape of the call above is the one the older suites pin)
+            self._note("r1_editor_hold_gen", int(slot), int(gen_bit))
         return self.editor_hold
 
     def r1_editor_commit(self, rt, now_ms):
@@ -434,6 +436,13 @@ class R1PassThrough:
         self._note("r1_census_loses")
         return bool(self.census_loses)
 
+    # fixfw6 (round 6, FW6-07): whether the reason of the override already names what a restart loses; a scenario states it (the runtime decides it from the reason text)
+    census_names_loss = False
+
+    def r1_census_reason_names_loss(self, reason):
+        self._note("r1_census_reason_names_loss", str(reason))
+        return bool(self.census_names_loss)
+
     def r1_inverter_clock_fresh(self, rt, now_ms):
         return False
 
@@ -461,6 +470,7 @@ class R1PassThrough:
     # D4h: the raises of a Free Power or Dump restore. Transparent by default; a scenario sets restore_allowed False (and restore_reason) to see the HOLD path of the real lambdas.
     restore_allowed = True
     restore_reason = 99  # R_RAISE_NO_HEADROOM in the contract reason table
+    restore_battery_only = False  # fixfw6 (FW6-03): the hold is ONLY the unknown battery reading (the Dump end then restores register 244 and contains the powers)
 
     def r1_legacy_restore_gate(self, rt, f, live_a, target_a, overlay_power_w, saved_power, sources_now, grid_running_after, ends_discharge=False):
         self._note("r1_legacy_restore_gate", int(live_a), int(target_a), int(overlay_power_w), tuple(int(x) for x in saved_power), bool(sources_now), bool(grid_running_after))
@@ -469,6 +479,7 @@ class R1PassThrough:
         bag = self._Bag()
         bag.allowed = bool(self.restore_allowed)
         bag.reason = self.kReasonNone if self.restore_allowed else self.restore_reason
+        bag.battery_unknown_only = bool(self.restore_battery_only) and not self.restore_allowed
         return bag
 
     def r1_grid_slot_running(self, clock_ok, minute_of_day, times, flags, second_of_minute=0, inv_ok=False, inv_diff_s=0):
@@ -520,7 +531,7 @@ _R1_NAMES = frozenset({"kReasonNone", "HO_READY", "HO_WAIT", "HO_NONE", "r1_fact
                        "r1_fp_start_check", "r1_gentle_start_safe_a", "r1_editor_hold", "r1_editor_commit", "r1_editor_take_hold", "r1_editor_hold_text", "r1_grid_charge_live", "urm_latch", "R_F4_LATCHED",
                        "r1_sync_hold", "r1_sync_take_hold", "r1_sync_hold_text", "r1_note_inverter_clock", "r1_note_inverter_clock_invalid",
                        "r1_census_is_busy", "r1_census_busy", "r1_census_is_owed", "r1_census_owed", "r1_battery_fresh", "r1_inverter_clock_fresh", "r1_profile_class", "r1_profile_cache",
-                       "r1_battery_frozen", "r1_census_loses"})
+                       "r1_battery_frozen", "r1_census_loses", "r1_census_reason_names_loss"})
 
 
 _R1_REF_DECL = re.compile(r"ecco_r1::(R1Facts|R1Runtime)\s*&\s*")

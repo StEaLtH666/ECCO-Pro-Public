@@ -262,7 +262,7 @@ d.press("stop_grid_charging")
 run(d, c, 30)
 stage(d, 1, target_soc=40)
 txt = apply(d, 1)
-check(txt == r1m.R1Mixin.MANUAL_BLOCKED_TEXT if hasattr(r1m.R1Mixin, "MANUAL_BLOCKED_TEXT") else txt.startswith("REJECTED - a stop or recovery is open"), "under the latch the editor says why (got %r)" % txt)
+check(txt == r1m.R1Mixin.MANUAL_BLOCKED_TEXT if hasattr(r1m.R1Mixin, "MANUAL_BLOCKED_TEXT") else txt.startswith("REJECTED - recovery is open"), "under the latch the editor says why (got %r)" % txt)   # FW6-05 changed the start of the sentence on purpose (it names the causes and the way in 119 characters)
 d, c = mk()
 check(d.grid_charge_live() is True, "grid_charge_live (the register 244 guard, not modelled as an apply by the simulator): a Grid slot runs at 03:00")
 d.live.r232 = 0

@@ -533,7 +533,7 @@ class LegacyMixin:
             return self.MANUAL_BLOCKED_TEXT
         return None
 
-    MANUAL_BLOCKED_TEXT = "REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first"   # [CODE FW5-04] 117 characters: the editor keeps 120
+    MANUAL_BLOCKED_TEXT = "REJECTED - recovery is open (latch, pending, owed stop); nothing written. Latched: Restore the saved profile; else wait"   # [CODE FW6-05 / VF-05] 119 characters (the editor keeps 120); true in the latch state AND in the owed-stop state (the FW5 sentence advised a restore that is refused when only a planned stop is owed)
 
     @staticmethod
     def manual_default_refusal(n: int) -> str:
@@ -562,7 +562,9 @@ class LegacyMixin:
         grid_src = s["src"] in ("Grid", "Grid + Generator")
         # round 4 (FW4-03, FW4-10, FW4-11): the guard judges EVERY state of the apply's write order, both sides of the 300 s slot margin, register 230 of the cache only two polls after an ECCO write, and the staged
         # mode bits (a mode change on a slot that could be running is refused); the staged mode word is 0x04 General, 0x08 Backup, 0x10 Charge, else 0 [CODE the six apply scripts]
-        held, reason, raise_pending = self.editor_hold(i, s["start"], s["end"], s["power"], s["soc"], grid_src, bool(self.stage_grid_charge), MODE_BITS.get(s["mode"], 0))
+        # round 6 (FW6-04): and the staged Generator source bit (Generator or Grid + Generator) [CODE the six apply scripts]
+        held, reason, raise_pending = self.editor_hold(i, s["start"], s["end"], s["power"], s["soc"], grid_src, bool(self.stage_grid_charge), MODE_BITS.get(s["mode"], 0),
+                                                       1 if s["src"] in ("Generator", "Grid + Generator") else 0)
         if held:
             txt = self.editor_hold_text(reason)
             self.set("manual_configuration_last_result", txt)

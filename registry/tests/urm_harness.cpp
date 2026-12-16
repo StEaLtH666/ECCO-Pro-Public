@@ -2,7 +2,7 @@
 //   "<ret> <a> <b> | <snapshot numbers...> <record hex>"
 // The Python test drives this harness and registry/urm_model.py with the SAME commands and requires identical replies at every step.
 //
-//   ENV now bus obl pclass ct own latest mean30 tick secs epoch feat ceil ready attest gl batt_ok batt_w   set the environment (all integers; the last three: the grid is lost, the battery reading is known, the battery discharge in watts)
+//   ENV now bus obl pclass ct own latest mean30 tick secs epoch feat ceil ready attest gl batt_ok batt_w cview   set the environment (all integers; the last four: the grid is lost, the battery reading is known, the battery discharge in watts, the inverter's own clock was read: FW6-01)
 //   PROF <hex 224>        set the environment's profile (used when pclass is 5 = VALID)
 //   MODE n                set the mode (0 PROTECT_ONLY, 1 FULL)
 //   BOOT load <hex 256|-> obl      boot with a record load result and the loaded record
@@ -98,9 +98,9 @@ int main() {
     unsigned a = 0, b = 0;
     if (cmd == "ENV") {
       unsigned long long now = 0;
-      int bus, obl, pc, ct, own, latest, mean30, tick, ready, attest, feat, ceil, gl = 0, bok = 1, bw = 0;
+      int bus, obl, pc, ct, own, latest, mean30, tick, ready, attest, feat, ceil, gl = 0, bok = 1, bw = 0, cview = 1;
       unsigned long long secs, epoch;
-      in >> now >> bus >> obl >> pc >> ct >> own >> latest >> mean30 >> tick >> secs >> epoch >> feat >> ceil >> ready >> attest >> gl >> bok >> bw;
+      in >> now >> bus >> obl >> pc >> ct >> own >> latest >> mean30 >> tick >> secs >> epoch >> feat >> ceil >> ready >> attest >> gl >> bok >> bw >> cview;
       E.now_ms = (uint32_t) now;
       E.bus_free = bus != 0;
       E.obligation_open = obl != 0;
@@ -119,6 +119,7 @@ int main() {
       E.grid_lost = gl != 0;
       E.batt_ok = bok != 0;  // FW5-09 (F7): the battery fields reach the lockstep (they never did: no scenario could fail a wrong sign or a missing term of the discharge branch)
       E.batt_discharge_w = bw;
+      E.clock_view_ok = cview != 0;  // FW6-01: the inverter's own clock was read (the tickable mask is proven on both clocks)
     } else if (cmd == "PROF") {
       std::string hx;
       in >> hx;

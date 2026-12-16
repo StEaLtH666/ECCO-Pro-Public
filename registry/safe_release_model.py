@@ -84,6 +84,7 @@ def safe_current_a(est_w: int, latched_w: int, live_a: int, target_a: int) -> in
 class GateIn:
     kind: int = RK_RAISE_230
     discharge_rule: int = DR_BY_KIND
+    idle_slot: bool = False  # FW6-01: the re-tick of a slot that cannot start charging now (see the header): the planned charge is not added, the house import is judged alone; ignored for every other kind
     live_a: int = 0
     target_a: int = 0
     power_old_w: int = 0
@@ -163,7 +164,7 @@ def gate_decide(g: GateIn) -> GateOut:
                 return replace(o, decision=GD_ALLOW if full else GD_SIZED, reason=kReasonNone if full else R_RAISE_NO_HEADROOM, allowed_a=i)
             i -= kStepA
         return replace(o, decision=GD_HOLD, reason=R_RAISE_NO_HEADROOM, allowed_a=g.live_a)
-    d = delta_ac_w(g.kind, g.live_a, g.target_a, g.power_old_w, g.power_new_w, g.grid_active)
+    d = 0 if (g.idle_slot and g.kind == RK_RETICK_SOURCE) else delta_ac_w(g.kind, g.live_a, g.target_a, g.power_old_w, g.power_new_w, g.grid_active)
     if est + d + kGateMarginW <= cap:
         return replace(o, decision=GD_ALLOW, reason=kReasonNone, allowed_a=g.live_a)
     return replace(o, decision=GD_HOLD, reason=R_RAISE_NO_HEADROOM, allowed_a=g.live_a)

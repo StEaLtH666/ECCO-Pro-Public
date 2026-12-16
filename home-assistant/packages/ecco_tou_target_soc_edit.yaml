@@ -40,10 +40,11 @@
 # asked of the safe-release gate on trusted import data and followed by the 10 minute post-raise watch, or refused with a reason (nothing
 # written). An edit of a slot that is not running now is free: it takes effect at the slot start under the inverter's own behaviour and ECCO
 # does not gate that start. The inverter's own display is not an ECCO route. (hafix round 3: the text of CONTRACT_TEXT_PATCH_fw2.md section 7.1)
-# FW3, FW4 and FW5 (the firmware text of CONTRACT_TEXT_PATCH_fw4.md section 4.4.3): "running" means from 5 minutes before a slot's start to 5 minutes after its end, judged on the NTP time of day and, when
+# FW3 to FW6 (the firmware text of CONTRACT_TEXT_PATCH_fw4.md section 4.4.3): "running" means from 5 minutes before a slot's start to 5 minutes after its end, judged on the NTP time of day and, when
 # the inverter clock was read at most 90 s ago, on the inverter's own time of day too; the guard judges EVERY state of the apply's write order (a step that would raise grid charging is refused as a step,
 # nothing written); a change of the mode of a slot (General, Backup, Charge) is refused on a slot that is running before or after the apply, and any mode other than None on every slot (the saved profile
-# needs mode None, and a restore stops at any other); every refusal sentence the firmware publishes is at most 119 characters, so that the 120 this editor keeps show all of it.
+# needs mode None, and a restore stops at any other), and a Generator charge source that the slot does not have yet on every slot (the saved profile needs Grid or None); every refusal sentence the firmware
+# publishes is at most 119 characters, so that the 120 this editor keeps show all of it; under a stop or recovery it says to restore the saved profile if latched, or to wait for the owed stop.
 # This package writes NO register itself: it drives the existing, live-proven firmware path once per request (Load Current Slot N To
 # Manual Staging -> Manual Configuration Write Enable -> Apply Manual Slot N Settings). That path rewrites the whole slot (232 bit0, the
 # slot's start/end pair, power, SOC, flags) from staging, verifies by exact readback, and has NO durable snapshot and NO rollback; this

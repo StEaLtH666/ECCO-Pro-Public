@@ -620,7 +620,9 @@ class Dongle(R1Mixin, LegacyMixin, GentleMixin):
             return "restarting (not simulated)"
         if armed and not busy:
             # [CODE ecco_restart_request, FW5-08] the boot path re-opens a latch, an open record and an owed planned stop from the durable markers, but NOT a record that was never stored or a request that waits for its F4 run
-            self.set("restart_status", "RESTARTING (override) - " + reason + ("; an R1 record is not stored yet or a request is waiting: a restart LOSES it" if self.census_loses() else "; the boot path re-opens it from the durable markers"))
+            # [CODE ecco_restart_request, FW6-07] when the reason already names the record or the request, the suffix is the short "a restart LOSES it" (it repeated the clause)
+            self.set("restart_status", "RESTARTING (override) - " + reason + (("; a restart LOSES it" if self.census_reason_names_loss(reason) else "; an R1 record is not stored yet or a request is waiting: a restart LOSES it")
+                                                                             if self.census_loses() else "; the boot path re-opens it from the durable markers"))
             return "restarting by override (not simulated)"
         if busy:
             self.set("restart_status", "REFUSED - " + reason + " (never overridable); try again when it has finished")

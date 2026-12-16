@@ -4909,7 +4909,7 @@ static void s_fw5_texts() {
   char buf[201];
   bool fits = true, nothing = true;
   size_t longest = 0;
-  const uint8_t reasons[] = {R_RAISE_CT_UNTRUSTED, R_RAISE_NO_HEADROOM, R_F4_LATCHED, R_F4_UNCONFIRMED, kEditorModeChange, kEditorModeOutside};
+  const uint8_t reasons[] = {R_RAISE_CT_UNTRUSTED, R_RAISE_NO_HEADROOM, R_F4_LATCHED, R_F4_UNCONFIRMED, kEditorModeChange, kEditorModeOutside, kEditorSourceOutside};  // FW6-04: the Generator source reason too
   for (uint8_t rs : reasons) {
     for (uint8_t step = 0; step < 2; step++) {
       const uint8_t coded = (uint8_t) (rs | (step != 0 ? 0x80u : 0u));
@@ -4921,6 +4921,407 @@ static void s_fw5_texts() {
     }
   }
   check("FW5-04 / ED-01: every sentence the editor guard can show (the four gate reasons, whole apply and refused step, and both mode reasons) is at most 119 characters and says REJECTED and nothing written", fits && nothing && longest <= 119);
+}
+
+
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+// Round 6 (FW6): the part H review findings VF-01 .. VF-04 and VF-07 (VF-05 is a YAML text, VF-06 is not changed)
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+// the inverter's own clock was read at most 90 s ago and agrees with the NTP time (the dongle reads it every 60 s)
+static void clock_read(World &w, int32_t diff_s = 0) {
+  w.f.inv_view_ok = true;
+  w.f.inv_view_diff_s = diff_s;
+}
+
+// time stands still at minute:second for `seconds` ticks (the slot facts are derived at every tick)
+static void tick_at(World &w, int seconds, uint16_t minute, uint8_t second) {
+  for (int s = 0; s < seconds; s++) {
+    fill_slot_table(w, minute, second);
+    tick(w, 1);
+  }
+}
+
+// an episode that the owner stopped (F4 has cleared slot 1) and that holds, at `minute` of the day, with the house importing est_w, the battery at reserve (idle: 0 W), the inverter clock read or not
+static uint8_t fw6_episode(World &a, uint16_t minute, int32_t est_w, bool clock) {
+  init(a, true, true, 60, 0x0001);
+  if (clock) clock_read(a);
+  tick_slots(a, 3, minute);
+  r1_stop_grid_charging(a.rt, a.f, "OWNER_STOP");
+  tick_slots(a, 40, minute);
+  a.f.obligation_open = false;
+  a.f.batt_discharge_w = 0;
+  set_est(a, est_w);
+  uint8_t refusal = 0;
+  r1_recovery_execute(a.rt, a.f, "RESTORE_PROFILE", "", "RESTORE 1", &refusal);
+  return refusal;
+}
+
+// FW6-01 (VF-01, probes p_a and p_a2 of the part H review): the re-tick of a slot that cannot start charging now is not judged against the house load of this moment
+static void s_fw6_retick_headroom() {
+  // (a) the evening restore with the house on the grid
+  static World a;
+  fw6_episode(a, 1080, 2000, true);
+  tick_slots(a, 200, 1080);
+  check("FW6-01 (a): the evening RESTORE_PROFILE with the house importing 2000 W and the battery at reserve completes: slot 1 is re-ticked and verified at once, no hold (on 4515eb5: 76 holds, ended BLOCKED_HEADROOM after 6 h 15 min, the night charge lost: probe p_a)",
+        a.reg[274] == 1 && a.rt.urm.rec.result == RE_APPLIED_VERIFIED && a.rt.urm.holds == 0 && a.rt.urm.stage == UST_HOLD);
+  static World a3;
+  fw6_episode(a3, 1080, 3000, true);
+  tick_slots(a3, 200, 1080);
+  check("FW6-01 (a): ... and with 3000 W of house import", a3.reg[274] == 1 && a3.rt.urm.rec.result == RE_APPLIED_VERIFIED && a3.rt.urm.holds == 0);
+  check("FW6-01 (a): ... the re-tick starts the 10 minute post-raise watch as before (a gated raise)", a.rt.watch.active && a.rt.urm.raises >= 1);
+  // the kept path: the inverter's own clock was NOT read, so the mask is the NTP view alone: the whole test stays (FW5 behaviour)
+  static World k;
+  fw6_episode(k, 1080, 2000, false);
+  tick_slots(k, 200, 1080);
+  check("FW6-01 (a): the inverter clock NOT read: the NTP-only mask is not a proof that the slot cannot run (the inverter may be hours off): 2000 + 8985 + 500 > 11000 is HELD (R_RAISE_NO_HEADROOM), nothing ticked",
+        k.reg[274] == 0 && k.rt.urm.holds >= 1 && k.rt.urm.last_hold_reason == R_RAISE_NO_HEADROOM && k.rt.urm.stage == UST_R3_WAIT);
+  clock_read(k);
+  tick_slots(k, 400, 1080);
+  check("FW6-01 (a): ... and it completes within the next retry once the clock has been read (it is read every 60 s)", k.reg[274] == 1 && k.rt.urm.rec.result == RE_APPLIED_VERIFIED);
+  static World k2;
+  fw6_episode(k2, 1080, 1500, false);
+  tick_slots(k2, 200, 1080);
+  check("FW6-01 (a): ... the same at 1500 W with the clock not read still completes (positive control of the kept path: 1500 + 8985 + 500 = 10985)", k2.reg[274] == 1 && k2.rt.urm.rec.result == RE_APPLIED_VERIFIED && k2.rt.urm.holds == 0);
+  // the house alone: nothing is ticked into a breach
+  static World h;
+  fw6_episode(h, 1080, 10600, true);
+  tick_slots(h, 200, 1080);
+  check("FW6-01 (a): a house that already imports 10600 W (10600 + 0 + 500 > 11000) holds the re-tick even with the clock read (R_RAISE_NO_HEADROOM): nothing is ticked into a breach that the watch would answer with F4",
+        h.reg[274] == 0 && h.rt.urm.holds >= 1 && h.rt.urm.last_hold_reason == R_RAISE_NO_HEADROOM);
+  set_est(h, 10500);
+  tick_slots(h, 400, 1080);
+  check("FW6-01 (a): ... golden: 10500 + 0 + 500 = 11000 is allowed (inclusive)", h.reg[274] == 1 && h.rt.urm.rec.result == RE_APPLIED_VERIFIED);
+
+  // (c) the boundary of the slot model: slot 1 starts at 01:00
+  static World e1;
+  fw6_episode(e1, 54, 2000, true);
+  tick_at(e1, 200, 54, 59);
+  check("FW6-01 (c): at 00:54:59 slot 1 starts in 301 s: tickable, the re-tick completes", e1.reg[274] == 1 && e1.rt.urm.rec.result == RE_APPLIED_VERIFIED);
+  static World e2;
+  fw6_episode(e2, 55, 2000, true);
+  tick_at(e2, 200, 55, 1);
+  check("FW6-01 (c): at 00:55:01 slot 1 starts in 299 s: not tickable (the slot may run on a clock that is 5 minutes ahead): held with R_BASELINE_TICK_HELD, nothing ticked", e2.reg[274] == 0 && e2.rt.urm.holds >= 1 && e2.rt.urm.last_hold_reason == R_BASELINE_TICK_HELD);
+  static World e3;
+  fw6_episode(e3, 55, 2000, true);
+  tick_at(e3, 200, 55, 0);
+  check("FW6-01 (c): at exactly 00:55:00 (300 s) the slot is still inside the margin (the slot model says 'starts within 300 s': the one boundary of every route, unchanged): held", e3.reg[274] == 0 && e3.rt.urm.last_hold_reason == R_BASELINE_TICK_HELD);
+
+  // (b) a slot that runs now keeps the whole test
+  static World r;
+  fw6_episode(r, 90, 2000, true);  // 01:30: slot 1 runs
+  tick_slots(r, 200, 90);
+  check("FW6-01 (b): at 01:30 slot 1 RUNS: it is not re-ticked (R_BASELINE_TICK_HELD), whatever the idle rule says: it is not tickable", r.reg[274] == 0 && r.rt.urm.last_hold_reason == R_BASELINE_TICK_HELD);
+  static World g;
+  init(g, true, false, 185, 0x0000);
+  tick(g, 45);
+  GateIn gi;
+  gi.kind = RK_RETICK_SOURCE;
+  gi.live_a = 185;
+  gi.grid_active = true;
+  set_est(g, 1515);
+  GateOut go = r1_gate(g.rt, g.f, gi);
+  const bool a1515 = go.decision == GD_ALLOW;
+  set_est(g, 1516);
+  go = r1_gate(g.rt, g.f, gi);
+  check("FW6-01 (b): the gate wrapper of a re-tick that is not stated idle (a slot that runs now): 1515 + 8985 + 500 = 11000 is ALLOWED, 1516 W is HELD (the golden of FW4, unchanged)", a1515 && go.decision == GD_HOLD && go.reason == R_RAISE_NO_HEADROOM);
+  gi.idle_slot = true;
+  set_est(g, 2000);
+  go = r1_gate(g.rt, g.f, gi);
+  check("FW6-01 (b): the same step stated idle at 2000 W is ALLOWED (the planned charge is not added), and its estimate and headroom are still reported", go.decision == GD_ALLOW && go.estimate_w == 2000 && go.headroom_valid && go.headroom_w == 8500);
+  gi.kind = RK_RAISE_TARGET_GRID;
+  go = r1_gate(g.rt, g.f, gi);
+  check("FW6-01 (b): ... the idle flag is honoured for the re-tick of a source word only: a Grid slot's target raise stays judged with the planned charge (2000 + 8985 + 500 > 11000: HELD)", go.decision == GD_HOLD && go.reason == R_RAISE_NO_HEADROOM);
+  gi.kind = RK_RETICK_SOURCE;
+  g.f.batt_ok = false;
+  gi.discharge_rule = DR_BY_KIND;
+  go = r1_gate(g.rt, g.f, gi);
+  check("FW6-01 (b): ... and it does not replace the discharge rule: stated idle but still counting the discharge by kind, a missing battery reading holds the step (R_RAISE_CT_UNTRUSTED)", go.decision == GD_HOLD && go.reason == R_RAISE_CT_UNTRUSTED);
+  g.f.batt_ok = true;
+
+  // the URM's own evaluation, with and without the clock view, with the machine's environment
+  {
+    UrmMachine um;
+    um.live.r230 = 185;
+    um.rec.latched_ceiling_w = 0;
+    UrmStep us;
+    us.kind = US_WRITE;
+    us.gated = true;
+    us.raise_kind = RK_RETICK_SOURCE;
+    us.slot = 1;
+    us.live_a = 185;
+    UrmEnv ue;
+    ue.bus_free = true;
+    ue.ct_fresh = true;
+    ue.ownership_ok = true;
+    ue.import_latest_w = 2000;
+    ue.import_mean30_w = 2000;
+    ue.batt_ok = true;
+    ue.batt_discharge_w = 0;
+    ue.tickable_mask = 0x01;
+    ue.clock_view_ok = true;
+    const GateOut proven = urm_gate_eval(um, us, ue);
+    ue.clock_view_ok = false;
+    const GateOut unproven = urm_gate_eval(um, us, ue);
+    ue.clock_view_ok = true;
+    ue.tickable_mask = 0x3E;
+    const GateOut not_tickable = urm_gate_eval(um, us, ue);
+    check("FW6-01 (f): the URM's own evaluation at 2000 W: ALLOWED for a tickable slot with the inverter clock read, HELD (R_RAISE_NO_HEADROOM) with the clock not read and for a slot that is not tickable", proven.decision == GD_ALLOW && unproven.decision == GD_HOLD && unproven.reason == R_RAISE_NO_HEADROOM && not_tickable.decision == GD_HOLD && not_tickable.reason == R_RAISE_NO_HEADROOM);
+    ue.tickable_mask = 0x01;
+    ue.ct_fresh = false;
+    const GateOut stale = urm_gate_eval(um, us, ue);
+    ue.ct_fresh = true;
+    ue.bus_free = false;
+    const GateOut busy = urm_gate_eval(um, us, ue);
+    ue.bus_free = true;
+    ue.ownership_ok = false;
+    const GateOut foreign = urm_gate_eval(um, us, ue);
+    ue.ownership_ok = true;
+    const GateOut mid = urm_gate_eval(um, us, ue);
+    check("FW6-01 (e): every other hold stays for the idle re-tick: a CT that is not fresh (R_RAISE_CT_UNTRUSTED), a busy bus, a foreign writer (REFUSE); with all of them clear it is ALLOWED (the control)",
+          stale.decision == GD_HOLD && stale.reason == R_RAISE_CT_UNTRUSTED && busy.decision == GD_HOLD && busy.reason == kReasonBusBusy && foreign.decision == GD_REFUSE && foreign.reason == kReasonForeign && mid.decision == GD_ALLOW);
+    f4_trigger(um.f4, F4R_OWNER_STOP, 1000);
+    const GateOut f4run = urm_gate_eval(um, us, ue);
+    check("FW6-01 (e): ... a running F4 refuses the idle re-tick (R_F4_LATCHED): no raise is made behind a stop that is being made", f4run.decision == GD_REFUSE && f4run.reason == R_F4_LATCHED);
+  }
+
+  // (e) the same holds for the whole restore at the runtime level
+  static World s;
+  init(s, true, true, 60, 0x0001);
+  clock_read(s);
+  tick_slots(s, 3, 1080);
+  r1_stop_grid_charging(s.rt, s.f, "OWNER_STOP");
+  tick_slots(s, 40, 1080);
+  s.f.obligation_open = false;
+  set_est(s, 2000);
+  s.ct_on = false;
+  tick_slots(s, 70, 1080);  // the CT has been silent for more than 45 s when the owner presses RESTORE_PROFILE
+  uint8_t s_refusal = 0;
+  r1_recovery_execute(s.rt, s.f, "RESTORE_PROFILE", "", "RESTORE 1", &s_refusal);
+  tick_slots(s, 120, 1080);
+  check("FW6-01 (e): a CT that went silent holds the evening re-tick (R_RAISE_CT_UNTRUSTED) although the headroom number is not part of the test: a stale CT is not a measurement", s.reg[274] == 0 && s.rt.urm.holds >= 1 && s.rt.urm.last_hold_reason == R_RAISE_CT_UNTRUSTED);
+  s.ct_on = true;
+  tick_slots(s, 400, 1080);
+  check("FW6-01 (e): ... and it completes when the CT is back", s.reg[274] == 1 && s.rt.urm.rec.result == RE_APPLIED_VERIFIED);
+  static World bz;
+  fw6_episode(bz, 1080, 2000, true);
+  bz.f.bus_free = false;
+  tick_slots(bz, 100, 1080);
+  check("FW6-01 (e): a busy bus: nothing is read or written, the restore waits", bz.reg[274] == 0 && count_writes_to(bz, 274) == 1);
+  bz.f.bus_free = true;
+  tick_slots(bz, 300, 1080);
+  check("FW6-01 (e): ... and it completes when the bus is free", bz.reg[274] == 1 && bz.rt.urm.rec.result == RE_APPLIED_VERIFIED);
+  static World ow;
+  fw6_episode(ow, 1080, 2000, true);
+  ow.f.ownership_ok = false;
+  tick_slots(ow, 100, 1080);
+  check("FW6-01 (e): a foreign writer (the ownership read differs) holds the idle re-tick with the foreign reason", ow.reg[274] == 0 && ow.rt.urm.holds >= 1 && ow.rt.urm.last_hold_reason == kReasonForeign);
+  static World gl;
+  fw6_episode(gl, 1080, 2000, true);
+  gl.f.grid_connected = false;
+  tick_slots(gl, 100, 1080);
+  check("FW6-01 (e): a lost grid holds the restore (no restore read is made, nothing is ticked: the islanded CT reads about 0)", gl.reg[274] == 0);
+
+  // (d) the baseline re-tick of a planned stop: written, verified, and the stop is no longer owed (it refused the next Gentle START as another lease)
+  static World c2;
+  bt_setup(c2, true, 1, 0);
+  clock_read(c2);
+  set_est(c2, 2000);
+  tick_slots(c2, 40, 150);
+  check("FW6-01 (d): the baseline re-tick of a planned stop at 02:30 with the house importing 2000 W is written and verified: slot 1 is ticked", c2.reg[274] == 0x0001 && count_writes_to(c2, 274) == 1 && c2.rt.bt.ticked == 1);
+  check("FW6-01 (d): ... and the planned stop is no longer owed: the next Gentle START is not refused as another lease (probe p_a2: on 4515eb5 it stayed owed at every retry)", !r1_planned_owed(c2.rt) && !r1_start_in(c2.rt, c2.f, false, 185).other_lease);
+  static World c3;
+  bt_setup(c3, true, 1, 0);
+  clock_read(c3);
+  set_est(c3, 3000);
+  tick_slots(c3, 40, 150);
+  check("FW6-01 (d): ... also at 3000 W", c3.reg[274] == 0x0001 && !r1_planned_owed(c3.rt));
+  static World c4;
+  bt_setup(c4, true, 1, 0);
+  set_est(c4, 2000);
+  tick_slots(c4, 120, 150);
+  check("FW6-01 (d): the baseline re-tick with the inverter clock NOT read keeps the whole test (kept path): held at 2000 W, still owed", c4.reg[274] == 0 && r1_planned_owed(c4.rt) && c4.rt.bt.have_fail);
+  clock_read(c4);
+  tick_slots(c4, 200, 150);
+  check("FW6-01 (d): ... and it is written once the clock has been read", c4.reg[274] == 0x0001 && !r1_planned_owed(c4.rt));
+  static World c5;
+  bt_setup(c5, true, 1, 0);
+  clock_read(c5);
+  set_est(c5, 2000);
+  c5.ct_on = false;
+  tick_slots(c5, 120, 150);
+  check("FW6-01 (d): a baseline re-tick with a silent CT is not made at all (the baseline runs only on a trusted CT)", c5.reg[274] == 0 && r1_planned_owed(c5.rt));
+}
+
+// FW6-02 (VF-02, probe p_c): a small R1 record that is owed while a restore run is active (not HOLD) is not attempted: it is OWED, not busy, and the armed Restart override works
+static void s_fw6_census_during_restore() {
+  static World c;
+  fw6_episode(c, 90, 2000, true);  // 01:30: slot 1 runs, the restore waits in R3_WAIT
+  tick_slots(c, 30, 90);
+  check("FW6-02 (a): the restore run waits (R3_WAIT) with slot 1 running", c.rt.urm.stage == UST_R3_WAIT && urm_active(c.rt.urm));
+  const int att0 = c.small_attempts;
+  r1_set_inhibit(c.rt, c.f, "SKIP_TONIGHT", c.f.epoch + 7200u);
+  tick_slots(c, 600, 90);
+  check("FW6-02 (a): the inhibit record is owed and is NOT attempted while the run is active (it is served only when the manager is idle or holding)", c.rt.inhibit_commit_owed && c.small_attempts == att0);
+  check("FW6-02 (a): the census is NOT busy for it (on 4515eb5 it said 'an R1 record is being stored' for the whole run, up to 21,600 s, and the override was never available)", !r1_commit_pending(c.rt) && !r1_census_is_busy(c.rt) && census_consistent(c));
+  check("FW6-02 (a): ... it is OWED, and a restart LOSES it (the armed Restart override works and says so)", r1_census_is_owed(c.rt) && r1_census_loses(c.rt));
+  tick_slots(c, 400, 1080);
+  check("FW6-02 (b): when the restore ends (18:00, slot 1 tickable) the held manager serves the record at once", c.rt.urm.stage == UST_HOLD && !c.rt.inhibit_commit_owed && c.small_attempts > att0 && c.small_commits[SMALL_INHIBIT] >= 1);
+  check("FW6-02 (b): ... and a restart then loses nothing (the record is stored; the episode is re-opened from its durable record)", !r1_census_loses(c.rt) && !r1_census_is_busy(c.rt) && r1_census_is_owed(c.rt));
+  // a failed commit stays owed in every stage; and the other three small records are not busy while the run is active either
+  static World d;
+  fw6_episode(d, 90, 2000, true);
+  tick_slots(d, 30, 90);
+  d.rt.planned_commit_owed = true;
+  const bool p1 = r1_census_is_busy(d.rt);
+  d.rt.planned_commit_owed = false;
+  d.rt.settings_commit_owed = true;
+  const bool p2 = r1_census_is_busy(d.rt);
+  d.rt.settings_commit_owed = false;
+  d.rt.ring_commit_owed = true;
+  const bool p3 = r1_census_is_busy(d.rt);
+  d.rt.ring_commit_owed = false;
+  check("FW6-02 (c): the planned stop, the mode and the ring record are not busy during a restore run either (they are owed)", !p1 && !p2 && !p3);
+  d.rt.urm.commit_owed = true;
+  check("FW6-02 (c): ... but the RECOVERY record's own commit is served first at every stage: busy until it fails", r1_census_is_busy(d.rt) && r1_commit_pending(d.rt));
+  d.rt.urm.commit_failed = true;
+  check("FW6-02 (c): ... and owed once it failed", !r1_census_is_busy(d.rt) && r1_census_is_owed(d.rt) && r1_census_loses(d.rt));
+  d.rt.urm.commit_owed = false;
+  d.rt.urm.commit_failed = false;
+  // control: the manager idle or holding: a small record is attempted within a second, so it is BUSY until it fails (FW5-08, unchanged)
+  static World i;
+  init(i, true, false, 185, 0x0001);
+  tick(i, 45);
+  i.rt.inhibit_commit_owed = true;
+  check("FW6-02 (d): control: with the manager IDLE an owed small record is busy (its commit is made within a second)", r1_commit_pending(i.rt) && r1_census_is_busy(i.rt));
+  i.rt.urm.stage = UST_HOLD;
+  check("FW6-02 (d): ... and with the manager HOLDING", r1_commit_pending(i.rt) && r1_census_is_busy(i.rt));
+  i.rt.urm.stage = UST_R3_WAIT;
+  check("FW6-02 (d): ... but not while the run waits", !r1_commit_pending(i.rt) && !r1_census_is_busy(i.rt));
+  i.rt.urm.stage = UST_HOLD;
+  i.rt.small_failed = true;
+  check("FW6-02 (d): ... and a failed commit is owed in HOLD too", !r1_commit_pending(i.rt) && r1_census_is_owed(i.rt));
+  i.rt.small_failed = false;
+  i.rt.urm.stage = UST_HOLD;
+  f4_trigger(i.rt.urm.f4, F4R_OWNER_STOP, i.now);
+  check("FW6-02 (d): ... and a pending F4 run serves nothing (the census is busy for the F4 run itself, not for the record)", !r1_commit_pending(i.rt) && r1_census_is_busy(i.rt) && std::strstr(r1_census_busy(i.rt), "F4") != nullptr);
+  i.rt.urm.f4 = F4Run{};
+  i.rt.urm.stage = UST_IDLE;
+  tick(i, 3);
+  check("FW6-02 (d): control: the record is stored at the first attempt with the manager idle (the idle path is unchanged)", !i.rt.inhibit_commit_owed && i.small_commits[SMALL_INHIBIT] >= 1);
+}
+
+// FW6-03 (VF-03, probe p_b): the Dump end held ONLY because the battery reading is not known may still restore the restrictive part
+static void s_fw6_dump_end_battery() {
+  static World w;
+  init(w, true, false, 185, 0x0000);
+  tick(w, 45);
+  const uint16_t saved[6] = {8000, 8000, 8000, 8000, 8000, 8000};
+  set_est(w, -2000);
+  w.f.batt_ok = false;
+  LegacyRaise lr = r1_legacy_restore_gate(w.rt, w.f, 185, 185, 1000, saved, true, true, true);
+  check("FW6-03 (a): the Dump end near a Grid slot with the battery reading not known (the frozen register 190) and the CT at -2000 W: the raise is held (R_RAISE_CT_UNTRUSTED) and it says that ONLY the battery reading holds it", !lr.allowed && lr.reason == R_RAISE_CT_UNTRUSTED && lr.battery_unknown_only);
+  set_est(w, 2000);
+  lr = r1_legacy_restore_gate(w.rt, w.f, 185, 185, 1000, saved, true, true, true);
+  check("FW6-03 (a): ... at 2000 W of import too (the battery taken as known at 0 W leaves 2000 + 7000 + 500 = 9500 <= 11000)", !lr.allowed && lr.battery_unknown_only);
+  set_est(w, 4000);
+  lr = r1_legacy_restore_gate(w.rt, w.f, 185, 185, 1000, saved, true, true, true);
+  check("FW6-03 (b): when the house leaves no room even with the battery taken as known (4000 + 7000 + 500 > 11000) the hold is the room's, not the battery's: the whole attempt waits", !lr.allowed && !lr.battery_unknown_only);
+  set_est(w, 2000);
+  w.f.batt_ok = true;
+  lr = r1_legacy_restore_gate(w.rt, w.f, 185, 185, 1000, saved, true, true, true);
+  check("FW6-03 (b): with the battery reading known the raise is allowed and nothing is flagged", lr.allowed && !lr.battery_unknown_only);
+  w.f.batt_discharge_w = 3000;
+  lr = r1_legacy_restore_gate(w.rt, w.f, 185, 185, 1000, saved, true, true, true);
+  check("FW6-03 (b): with the reading KNOWN and the battery covering 3 kW (2000 + 3000 + 7000 + 500 > 11000) the hold is the discharge's, not the reading's: held, and NOT flagged (the whole attempt waits)", !lr.allowed && lr.reason == R_RAISE_NO_HEADROOM && !lr.battery_unknown_only);
+  w.f.batt_discharge_w = 0;
+  w.f.batt_ok = false;
+  lr = r1_legacy_restore_gate(w.rt, w.f, 185, 185, 1000, saved, true, true, false);
+  check("FW6-03 (b): a caller that does not end a discharge (the Free Power restores) never needs the battery: allowed, nothing flagged", lr.allowed && !lr.battery_unknown_only);
+  lr = r1_legacy_restore_gate(w.rt, w.f, 185, 185, 1000, saved, false, false, true);
+  check("FW6-03 (b): with no charge slot near (nothing raises) the Dump end is allowed whatever the battery reads, nothing flagged", lr.allowed && !lr.battery_unknown_only);
+  static World st;
+  init(st, true, false, 185, 0x0000);
+  tick(st, 45);
+  st.ct_on = false;
+  tick(st, 120);
+  set_est(st, 2000);
+  st.f.batt_ok = false;
+  lr = r1_legacy_restore_gate(st.rt, st.f, 185, 185, 1000, saved, true, true, true);
+  check("FW6-03 (c): a CT that is not fresh holds the whole attempt (the battery is not the only reason): nothing flagged", !lr.allowed && !lr.battery_unknown_only);
+  static World lt;
+  init(lt, true, true, 60, 0x0001);
+  tick(lt, 3);
+  r1_stop_grid_charging(lt.rt, lt.f, "OWNER_STOP");
+  tick(lt, 5);
+  set_est(lt, 2000);
+  lt.f.batt_ok = false;
+  lr = r1_legacy_restore_gate(lt.rt, lt.f, 185, 185, 1000, saved, true, true, true);
+  check("FW6-03 (c): the recovery latch (an F4 run, an open episode) holds the whole attempt: nothing flagged", !lr.allowed && lr.reason == R_F4_LATCHED && !lr.battery_unknown_only);
+}
+
+// FW6-04 (VF-04, probe p_d): the editor refuses a staged Generator source bit that would leave the saved profile's domain
+static void s_fw6_source_guard() {
+  static World w;
+  editor_world(w, 90);  // 01:30: slot 1 runs; slot 4 starts at 04:00
+  set_est(w, 100);
+  check("FW6-04 (a): the apply that sets slot 4 (04:00, does not run) to Grid + Generator with mode None is REFUSED with its own reason (4515eb5 allowed it and every later restore ended BLOCKED_LIVE_OUT_OF_DOMAIN: probe p_d)",
+        r1_editor_hold(w.rt, w.f, 3, 400, 500, 3000, 80, true, true, 0x00, 1) && w.rt.editor_reason == kEditorSourceOutside && w.rt.editor_held);
+  check("FW6-04 (a): ... and the Generator source alone", r1_editor_hold(w.rt, w.f, 3, 400, 500, 3000, 80, false, true, 0x00, 1) && w.rt.editor_reason == kEditorSourceOutside);
+  check("FW6-04 (a): ... on a slot that RUNS (slot 1 at 01:30) it is refused with the same reason, before the gate is asked (nothing started, no watch)", r1_editor_hold(w.rt, w.f, 0, 100, 200, 3000, 80, true, true, 0x00, 1) && w.rt.editor_reason == kEditorSourceOutside && !w.rt.editor_raise_pending);
+  w.f.slot_source[3] = 0x0001;  // a Grid slot: adding the Generator bit on top of it is an introduction too
+  check("FW6-04 (a): ... also on top of an existing Grid tick (Grid to Grid + Generator)", r1_editor_hold(w.rt, w.f, 3, 400, 500, 3000, 80, true, true, 0x00, 1) && w.rt.editor_reason == kEditorSourceOutside);
+  w.f.slot_source[3] = 0x0002;  // a slot that already has the Generator bit and no Grid bit: keeping the bit is free
+  check("FW6-04 (a): ... and a slot that already carries ONLY the Generator bit keeps it freely (bit 1 is the one that counts, not bit 0)", !r1_editor_hold(w.rt, w.f, 3, 400, 500, 3000, 80, false, true, 0x00, 1));
+  w.f.slot_source[3] = 0x0000;
+  check("FW6-04 (b): the same slot staged as Grid only (the Generator bit not set) is free (positive control)", !r1_editor_hold(w.rt, w.f, 3, 400, 500, 3000, 80, true, true, 0x00, 0));
+  check("FW6-04 (b): a call that does not state the bit (-1, the default) is not refused by it", !r1_editor_hold(w.rt, w.f, 3, 400, 500, 3000, 80, true, true, 0x00));
+  w.f.slot_source[3] = 0x0003;  // the slot already carries the Generator bit (set at the inverter display): keeping it is not an introduction
+  check("FW6-04 (c): keeping a Generator bit that the slot already has is free (the refusal would block every other edit of that slot)", !r1_editor_hold(w.rt, w.f, 3, 400, 500, 3000, 80, true, true, 0x00, 1));
+  check("FW6-04 (c): ... and clearing it (towards the saved profile) is free", !r1_editor_hold(w.rt, w.f, 3, 400, 500, 3000, 80, true, true, 0x00, 0));
+  w.f.slot_source[3] = 0x0001;
+  w.rt.editor_reason = kReasonNone;
+  (void) r1_editor_hold(w.rt, w.f, 6, 400, 500, 3000, 80, true, true, 0x00, 1);
+  check("FW6-04 (d): a slot number outside the six is not read past the table (it is not refused by the Generator guard)", w.rt.editor_reason != kEditorSourceOutside);
+  check("FW6-04 (d): slot 6 (06:00) is judged the same way (the guard is per slot, not slot 1 only)", r1_editor_hold(w.rt, w.f, 5, 600, 700, 3000, 80, true, true, 0x00, 1) && w.rt.editor_reason == kEditorSourceOutside);
+  char hb[201];
+  r1_editor_hold_text(kEditorSourceOutside, hb, sizeof(hb));
+  const size_t n = std::strlen(hb);
+  bool ascii = true;
+  for (size_t i = 0; i < n; i++) ascii = ascii && (unsigned char) hb[i] >= 32 && (unsigned char) hb[i] <= 126;
+  check("FW6-04 (e): the owner text names the Generator source, says that it is outside the saved profile and would block a restore, ends 'nothing written' and fits the editor's 120 characters (ASCII, at most 119)",
+        ascii && n > 60 && n <= 119 && std::strstr(hb, "Generator") != nullptr && std::strstr(hb, "outside the saved profile") != nullptr && std::strstr(hb, "block a restore") != nullptr && std::strstr(hb, "REJECTED - ") == hb && n >= 15 && std::strcmp(hb + n - 15, "nothing written") == 0);
+  check("FW6-04 (e): the event line says so too (at most 200 characters, nothing written)", std::strstr(w.rt.last_event, "SOURCE_OUTSIDE_PROFILE") != nullptr && std::strlen(w.rt.last_event) < 200 && std::strstr(w.rt.last_event, "nothing written") != nullptr);
+  // WHY (probe p_d): a Generator bit on any slot makes the restore end BLOCKED_LIVE_OUT_OF_DOMAIN while the editor is refused under the latch
+  static World d;
+  init(d, true, true, 60, 0x0001);
+  d.f.tickable_mask = 63;
+  d.reg[277] = 0x0003;
+  tick(d, 3);
+  r1_stop_grid_charging(d.rt, d.f, "OWNER_STOP");
+  tick(d, 40);
+  d.f.obligation_open = false;
+  uint8_t refusal = 0;
+  r1_recovery_execute(d.rt, d.f, "RESTORE_PROFILE", "", "RESTORE 1", &refusal);
+  tick(d, 120);
+  check("FW6-04 (f): WHY the guard exists: a Generator bit left on slot 4 makes the restore end BLOCKED_LIVE_OUT_OF_DOMAIN and the editor is refused under the latch", d.rt.urm.rec.result == RE_BLOCKED_LIVE_OUT_OF_DOMAIN && r1_editor_blocked(d.rt, d.f));
+}
+
+// FW6-07 (VF-07): the override says "a restart LOSES it" only once when the reason already names the thing that is lost
+static void s_fw6_census_text() {
+  check("FW6-07 (a): the reason 'an R1 record is not stored yet' already names what a restart loses", r1_census_reason_names_loss("an R1 record is not stored yet"));
+  check("FW6-07 (a): ... and so does 'an END AND KEEP GRID STOPPED request is waiting for its F4 run'", r1_census_reason_names_loss("an END AND KEEP GRID STOPPED request is waiting for its F4 run"));
+  check("FW6-07 (a): the other reasons do not (the latch, an owed planned stop, any other term of the census, the empty text)",
+        !r1_census_reason_names_loss("a recovery episode is open (the recovery latch is set)") && !r1_census_reason_names_loss("a planned stop still owes its baseline re-tick") && !r1_census_reason_names_loss("a Dump to Grid lease is open") && !r1_census_reason_names_loss(""));
+  static World w;
+  init(w, true, false, 185, 0x0000);
+  tick(w, 45);
+  w.rt.inhibit_commit_owed = true;
+  w.rt.small_failed = true;
+  check("FW6-07 (b): the reason the census gives for a failed small record is exactly the one that names it", r1_census_reason_names_loss(r1_census_owed(w.rt)) && r1_census_loses(w.rt));
+  w.rt.inhibit_commit_owed = false;
+  w.rt.small_failed = false;
+  w.rt.end_keep_pending = true;
+  check("FW6-07 (b): ... and so is the one for a waiting END AND KEEP request", r1_census_reason_names_loss(r1_census_owed(w.rt)) && r1_census_loses(w.rt));
 }
 
 int main() {
@@ -4946,6 +5347,11 @@ int main() {
   s_fw5_census();
   s_fw5_durable_lost_trigger();
   s_fw5_texts();
+  s_fw6_retick_headroom();
+  s_fw6_census_during_restore();
+  s_fw6_dump_end_battery();
+  s_fw6_source_guard();
+  s_fw6_census_text();
   s_fw3_sync_guard();
   s_fw2_fp_reduce();
   s_fw2_gentle_start();

@@ -210,7 +210,7 @@ def section_c():
     run(d2, c2, 40)
     stage(d2, 1, target_soc=40)
     txt = apply(d2, 1)
-    check("FW5-04-a1", "under the latch the editor says why in 117 characters (it was 165: Home Assistant keeps 120 and cut 'nothing written')", lambda: txt == "REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first" and len(txt) <= 119)
+    check("FW5-04-a1", "under the latch the editor says why in at most 119 characters (it was 165: Home Assistant keeps 120 and cut 'nothing written'); FW6-05 changed the sentence deliberately (see test_dongle_fw6)", lambda: txt == "REJECTED - recovery is open (latch, pending, owed stop); nothing written. Latched: Restore the saved profile; else wait" and len(txt) <= 119)
 
 
 SECTIONS.append((section_c, 'FW5-03 / FW5-04: modes and the recovery sentence'))
@@ -278,7 +278,7 @@ def section_f():
     check("FW5-08-a2", "once its commit FAILED it is OWED, and a restart LOSES it", lambda: d.census() == ("an R1 record is not stored yet", False) and d.census_loses())
     d.set_switch("restart_override_arm", True)
     d.press("restart")
-    check("FW5-08-a3", "the armed Restart overrides it and says that the restart LOSES the record (not that the boot path re-opens it)", lambda: d.get("restart_status") == "RESTARTING (override) - an R1 record is not stored yet; an R1 record is not stored yet or a request is waiting: a restart LOSES it")
+    check("FW5-08-a3", "the armed Restart overrides it and says that the restart LOSES the record (not that the boot path re-opens it)", lambda: d.get("restart_status") == "RESTARTING (override) - an R1 record is not stored yet; a restart LOSES it")   # FW6-07 changed this deliberately: the suffix repeated the clause the reason already said (see test_dongle_fw6)
     dl, cl = mk(T_0800)
     dl.press("stop_grid_charging")
     run(dl, cl, 40)

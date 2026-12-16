@@ -23,7 +23,8 @@
 //   4. the bus is not quiet                                                       -> HOLD R_BUS_BUSY
 //   5. est = max(30 s mean, latest sample); the step may add delta_ac; est + delta_ac + 500 W <= min(latched ceiling, 11,000 W)
 //      register 230 is SIZED: the largest multiple of 5 A above the live value, up to the target, that fits (ALLOW if the target fits, SIZED if less,
-//      HOLD R_RAISE_NO_HEADROOM if nothing above the live value fits). Other raises are ALLOWED or HELD.
+//      HOLD R_RAISE_NO_HEADROOM if nothing above the live value fits). Other raises are ALLOWED or HELD. The re-tick of a slot that cannot start charging now (GateIn.idle_slot, FW6-01)
+//      adds no planned charge: the house import alone is judged (est + 500 W <= ceiling); every test above it stays.
 // HOLD is a normal outcome (evening raises often HOLD, MEASURED A5 s09), not an error: nothing is written and the caller retries on its next tick.
 
 #include <cstddef>
@@ -100,6 +101,10 @@ constexpr uint16_t safe_current_a(int32_t est_w, int32_t latched_w, uint16_t liv
 struct GateIn {
   uint8_t kind = RK_RAISE_230;
   uint8_t discharge_rule = DR_BY_KIND;  // FW5-01 / FW5-06: whether the caller adds the battery discharge for THIS step (the gate itself never adds it); see gate_counts_discharge()
+  // FW6-01 (round 6, part H review VF-01): the step is the re-tick (RK_RETICK_SOURCE) of a slot that CANNOT start charging now: not running and at least kSlotDueSoonS from its start and from its end on the dongle's clock AND on the
+  // inverter's own clock (read at most 90 s ago), so ticking it adds nothing to the import now: the planned charge is not added (delta 0) and the house import is judged alone (est + 500 W <= ceiling: a house that already breaches
+  // is not ticked: the post-raise watch would answer with F4 at once). Every other check stays (latch, F4, ownership, a CT that is not fresh, the bus). Ignored for every other kind. Set only by a caller that has the proof (see FIXES_fw6.md 2).
+  bool idle_slot = false;
   uint16_t live_a = 0;          // register 230 as read now
   uint16_t target_a = 0;        // RK_RAISE_230: the requested current
   int32_t power_old_w = 0;      // RK_RAISE_POWER: the slot power now and the requested power
@@ -203,7 +208,7 @@ constexpr GateOut gate_decide(const GateIn &g) {
     o.allowed_a = g.live_a;
     return o;
   }
-  const int32_t d = delta_ac_w(g.kind, g.live_a, g.target_a, g.power_old_w, g.power_new_w, g.grid_active);
+  const int32_t d = (g.idle_slot && g.kind == RK_RETICK_SOURCE) ? 0 : delta_ac_w(g.kind, g.live_a, g.target_a, g.power_old_w, g.power_new_w, g.grid_active);  // FW6-01: a tick that cannot start a charge now adds nothing
   if (est + d + kGateMarginW <= cap) {
     o.decision = GD_ALLOW;
     o.reason = kReasonNone;

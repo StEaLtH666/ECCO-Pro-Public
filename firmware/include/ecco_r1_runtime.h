@@ -55,6 +55,7 @@ constexpr uint32_t kEndKeepWindowMs = 600000;          // END AND KEEP GRID STOP
 constexpr size_t kTextCap = 201;                       // 200 characters plus NUL
 constexpr uint32_t kBatteryFreshMs = 20000;            // FW4-02: the battery output power reading that a step which starts or resumes grid charging counts must be at most this old (the same bound as the newest CT sample: both come from one telemetry frame)
 constexpr uint8_t kBattRing = 32;                       // FW5-07: the battery discharge samples kept for the 30 s mean (one per tick: 32 s of history)
+constexpr uint8_t kEditorSourceOutside = 125;          // FW6-04: the editor's own refusal reason for a staged Generator source (Generator, or Grid + Generator) that would INTRODUCE bit 1 into the source word: outside the saved profile's domain (source word 0 or 1)
 constexpr uint8_t kEditorModeOutside = 126;            // FW5-03: the editor's own refusal reason for a staged mode (General, Backup, Charge) that is outside the saved profile's domain (the profile requires mode bits 0), on a slot that does not run
 constexpr uint8_t kEditorModeChange = 127;             // FW4-11: the editor's own refusal reason (not a contract reason code, below 128 so that bit 7 of rt.editor_reason can mean 'a step of the write order'): a mode change on a live slot
 
@@ -533,6 +534,7 @@ inline UrmEnv r1_env(const R1Runtime &rt, const R1Facts &f) {
   e.grid_lost = f.grid_known && !f.grid_connected;
   e.batt_ok = f.batt_ok;                                                  // FW4-02: the battery discharge that stops when a step starts or resumes charging
   e.batt_discharge_w = r1_batt_discharge_est(rt, f);                     // FW5-07: the larger of the latest sample and the 30 s mean
+  e.clock_view_ok = f.inv_view_ok;                                       // FW6-01: the inverter's own clock was read at most 90 s ago: the tickable mask is then proven on both clocks
   return e;
 }
 
@@ -631,13 +633,19 @@ inline void r1_planned_stop(R1Runtime &rt, const R1Facts &f, uint8_t reason) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The shared body: the caller has set the bus and ownership inputs (the runtime's own callers take them from the facts; a legacy writer that already holds the bus and has just read the
 // register it raises states them itself, because the facts' free-bus flag is false while that writer's own ownership flag is set).
-inline GateOut r1_gate_core(R1Runtime &rt, const R1Facts &f, GateIn g) {
+// FW6-03: the facts the gate takes from the runtime (the latch, F4, the CT freshness, the import and the latched ceiling), without the battery: asked by the gate core and, for the Dump end, once more with the battery taken as known
+inline GateIn r1_gate_prepare(const R1Runtime &rt, const R1Facts &f, GateIn g) {
   g.latch_set = urm_latch(rt.urm);
   g.f4_pending = f4_pending(rt.urm.f4);
   g.ct_fresh = ct_fresh_for_raise(rt.ct, f.now_ms, true);  // FW4-06: the FW-070 freshness WITH the FROZEN rule, for EVERY raise admission, with or without an open charge (a CT stuck at one value for 90 s is not a measurement)
   g.import_latest_w = f.import_latest_w;
   g.import_mean30_w = f.import_mean30_w;
   g.ceiling_latched_w = f.ceiling_latched_w;
+  return g;
+}
+
+inline GateOut r1_gate_core(R1Runtime &rt, const R1Facts &f, GateIn g) {
+  g = r1_gate_prepare(rt, f, g);
   // FW4-02: the battery that covers the house load stops discharging when this step starts or resumes charging (or raises a floor): the discharge is import afterwards (FW5-01: not for the re-tick of a slot that is not running; FW5-06: also for the
   // Dump end); a missing, stale or frozen reading holds the step (fail closed; lowering and stopping are never asked here). FW5-07: the larger of the latest sample and the 30 s mean. FW5-09: ONE composition, shared with the URM
   g = gate_with_battery(g, f.batt_ok, r1_batt_discharge_est(rt, f));
@@ -732,6 +740,9 @@ struct LegacyRaise {
   bool allowed = false;
   uint16_t allowed_a = 0;
   uint8_t reason = R_RAISE_CT_UNTRUSTED;
+  // FW6-03 (round 6, part H review VF-03): the raise was held ONLY because the battery reading is not known (it would pass with the battery taken as known): the part of the restore that does not raise anything (register 244 back,
+  // the slot powers contained at the floor) may go on; only the raise waits for the reading. Never set for a latch, a running F4, a CT that is not fresh or a house that leaves no room.
+  bool battery_unknown_only = false;
 };
 inline LegacyRaise r1_legacy_raise_230(R1Runtime &rt, const R1Facts &f, uint16_t live_a, uint16_t target_a, bool restore_path, bool grid_active = true) {
   LegacyRaise r;
@@ -1089,8 +1100,9 @@ inline EditorPlan r1_editor_plan_chain(const R1Facts &f, const EditorChange &c, 
 
 // The guard: true = the apply is REFUSED (nothing may be written; rt.editor_held is set and rt.editor_reason says why), false = it may go on (rt.editor_raise_pending tells the apply to start the watch). Evaluated
 // by the apply script's admission, last of its conjunction, once per press. mode_bits is the staged mode word (bits 2..4 of the source word: 0x04 General, 0x08 Backup, 0x10 Charge, 0 none); -1 = not stated. The reason
-// is the gate's (or kEditorModeChange); bit 7 of rt.editor_reason says that a STEP of the write order was refused, not the final state (r1_editor_hold_text reads both).
-inline bool r1_editor_hold(R1Runtime &rt, const R1Facts &f, uint8_t slot, int start_hhmm, int end_hhmm, int power_w, int soc, bool src_grid, bool grid_enable, int mode_bits = -1) {
+// is the gate's (or kEditorModeChange, kEditorModeOutside, kEditorSourceOutside); bit 7 of rt.editor_reason says that a STEP of the write order was refused, not the final state (r1_editor_hold_text reads both). gen_bit (FW6-04) is the staged Generator
+// source bit (1 = the staged source is Generator or Grid + Generator, 0 = not, -1 = not stated).
+inline bool r1_editor_hold(R1Runtime &rt, const R1Facts &f, uint8_t slot, int start_hhmm, int end_hhmm, int power_w, int soc, bool src_grid, bool grid_enable, int mode_bits = -1, int gen_bit = -1) {
   rt.editor_raise_pending = false;
   rt.editor_held = false;
   rt.editor_prefix = false;
@@ -1120,6 +1132,15 @@ inline bool r1_editor_hold(R1Runtime &rt, const R1Facts &f, uint8_t slot, int st
         return true;
       }
     }
+  }
+  // FW6-04 (round 6, part H review VF-04): the same domain rule for the Generator source bit. The saved profile can only be saved with source words 0 or 1, so a Generator bit on ANY slot made every later RESTORE_PROFILE end
+  // BLOCKED_LIVE_OUT_OF_DOMAIN while the editor is refused under the latch (probe p_d: Grid + Generator on a slot that does not run, F4 left 0x0002). The apply that INTRODUCES the bit is refused on every slot; keeping a bit that is already set
+  // and clearing it (towards the profile) stay free.
+  if (gen_bit == 1 && slot < kSlotCount && (f.slot_source[slot] & 0x0002u) == 0) {
+    rt.editor_held = true;
+    rt.editor_reason = kEditorSourceOutside;
+    r1_event(rt, f.now_ms, "EDITOR", "SOURCE_OUTSIDE_PROFILE", "HELD", "a TOU apply that sets the Generator charge source (outside the saved profile: Grid or None only) was refused; nothing written");
+    return true;
   }
   EditorChange c;
   c.slot = slot;
@@ -1195,6 +1216,10 @@ inline void r1_editor_hold_text(uint8_t reason_coded, char *buf, size_t cap) {
     t.add("REJECTED - this mode is outside the saved profile (it needs mode None) and would block a restore; nothing written");
     return;
   }
+  if (reason == kEditorSourceOutside) {  // FW6-04
+    t.add("REJECTED - a Generator source is outside the saved profile (Grid or None) and would block a restore; nothing written");
+    return;
+  }
   t.add(prefix ? "REJECTED - a step of this apply raises grid charging on a running slot (" : "REJECTED - raises grid charging on a running slot (");
   switch (reason) {
     case R_RAISE_CT_UNTRUSTED: t.add("import/battery not fresh"); break;
@@ -1253,6 +1278,8 @@ inline bool r1_target_stop_tick(R1Runtime &rt, const R1Facts &f) {
 //   sources_now            a Grid source is set while the powers are written back (Free Power: its overlay ticks every slot; Dump: a charge slot is running now);
 //   grid_running_after     a charge slot runs when register 230 is written (the saved sources, the slot table, the clock; fail closed).
 // The slot powers are written first: the LARGEST raise of any slot is the one asked (one slot runs at a time); register 230 is written last and is all or nothing.
+// FW6-03 (round 6): a refusal normally HOLDS the whole attempt. The one exception is the Dump end whose raise is held ONLY because the battery reading is not known (LegacyRaise.battery_unknown_only: the same raise passes with the battery
+// taken as known): the caller then restores register 244 first and contains the slot powers (min(saved, floor): never a raise) and ends the attempt as a PARTIAL one that keeps the obligation.
 inline LegacyRaise r1_legacy_restore_gate(R1Runtime &rt, const R1Facts &f, uint16_t live_a, uint16_t target_a, uint16_t overlay_power_w, const uint16_t *saved_power, bool sources_now, bool grid_running_after,
                                           bool ends_discharge = false) {
   LegacyRaise r;
@@ -1297,6 +1324,12 @@ inline LegacyRaise r1_legacy_restore_gate(R1Runtime &rt, const R1Facts &f, uint1
     if (o.decision != GD_ALLOW) {
       r.allowed = false;
       r.reason = o.reason != kReasonNone ? o.reason : (uint8_t) R_RAISE_NO_HEADROOM;
+      // FW6-03: would the same raise pass with the battery taken as known (0 W)? Then the battery reading alone holds it (the CT, the latch, F4 and the room are all fine). A raise whose rule does not count the discharge
+      // (the Free Power restores) is never held for the reading, so the probe then holds for the reason that held the step and nothing is flagged
+      if (!f.batt_ok) {
+        const GateIn pg = r1_gate_prepare(rt, f, g);
+        r.battery_unknown_only = gate_decide(gate_with_battery(pg, true, 0)).decision == GD_ALLOW;
+      }
       return r;
     }
   }
@@ -2115,7 +2148,10 @@ inline R1Io r1_bt_next(R1Runtime &rt, const R1Facts &f) {
       g.grid_active = true;  // the charger resumes at the live current whenever any Grid slot runs: the worst case is asked
       g.bus_quiet = f.bus_free;
       g.ownership_ok = true;  // the source word was read a moment ago and is still OFF
-      if (((f.tickable_mask >> b.slot) & 1u) != 0) g.discharge_rule = DR_NEVER;  // FW5-01: the slot is not running (a tickable slot, asked again NOW: it may have become due since the read), so this re-tick cannot stop the battery: its discharge is not counted (the evening baseline re-tick with the battery covering the house was held and kept the planned stop owed)
+      if (((f.tickable_mask >> b.slot) & 1u) != 0) {
+        g.discharge_rule = DR_NEVER;  // FW5-01: the slot is not running (a tickable slot, asked again NOW: it may have become due since the read), so this re-tick cannot stop the battery: its discharge is not counted (the evening baseline re-tick with the battery covering the house was held and kept the planned stop owed)
+        g.idle_slot = f.inv_view_ok;  // FW6-01: ... and cannot start the charger either, so the planned charge is not judged against the house load of this moment (the evening baseline re-tick with 2 kW on the grid was held and kept the planned stop owed); the inverter's own clock must have been read (else the whole test stays)
+      }
       const GateOut o = r1_gate_core(rt, f, g);
       if (o.decision != GD_ALLOW) {  // HOLD is a normal outcome: asked again after kBtRetryS, not a failure
         b.phase = BT_IDLE;
@@ -2410,8 +2446,12 @@ inline bool r1_reboot_due(R1Runtime &rt, const R1Facts &f, bool comms_ok, bool c
 // FW5-08 (round 5, part G review VC-04): an R1 record that is owed but has NOT failed yet is being stored right now (the attempt is made within a second): a restart then would lose it, so it is BUSY (never overridable) like an
 // R1 bus operation. Once the commit has FAILED (a faulty or full store: the retry waits kSmallRetryMs, or the URM's own retry) the record cannot be stored by waiting, and a restart is the way out of a failing store: it is then
 // OWED and the armed Restart override works, with its own words (r1_census_loses): the boot path does NOT re-open an unstored record, so the 419a49e..FW4 text "the boot path re-opens it from the durable markers" was false for it.
+// FW6-02 (round 6, part H review VF-02): r1_next_io serves the SMALL records only while the recovery manager is idle or holding (and no F4 run is pending): during a restore run (R3, up to 21,600 s) a small record that is owed is NOT attempted, so
+// it is not "being stored within a second": it is OWED (a restart loses it, the armed Restart override works) and must not stay BUSY for hours. The recovery record's own commit is served first at every stage and stays busy until it fails.
+inline bool r1_small_commit_servable(const R1Runtime &rt) { return !f4_pending(rt.urm.f4) && (!urm_active(rt.urm) || rt.urm.stage == UST_HOLD); }
 inline bool r1_commit_pending(const R1Runtime &rt) {
-  return (rt.urm.commit_owed && !rt.urm.commit_failed) || ((rt.planned_commit_owed || rt.inhibit_commit_owed || rt.settings_commit_owed || rt.ring_commit_owed) && !rt.small_failed);
+  return (rt.urm.commit_owed && !rt.urm.commit_failed) ||
+         ((rt.planned_commit_owed || rt.inhibit_commit_owed || rt.settings_commit_owed || rt.ring_commit_owed) && !rt.small_failed && r1_small_commit_servable(rt));
 }
 inline bool r1_census_is_busy(const R1Runtime &rt) { return f4_pending(rt.urm.f4) || rt.inflight != IP_NONE || r1_commit_pending(rt); }
 inline const char *r1_census_busy(const R1Runtime &rt) {
@@ -2423,6 +2463,11 @@ inline const char *r1_census_busy(const R1Runtime &rt) {
 // True when a restart would LOSE state that the boot path cannot rebuild: an R1 record that is not stored, or an END AND KEEP request that is waiting for its F4 run (the glue words the override text from it).
 inline bool r1_census_loses(const R1Runtime &rt) {
   return rt.urm.commit_owed || rt.planned_commit_owed || rt.inhibit_commit_owed || rt.settings_commit_owed || rt.ring_commit_owed || rt.end_keep_pending;
+}
+// FW6-07 (round 6, part H review VF-07): the reason text of the override already names the thing that a restart loses when it is the unstored record or the waiting END AND KEEP request: the suffix is then the short "a restart LOSES it" instead
+// of repeating the clause. `reason` is the text the census gave (ecco_unsafe_reason). Pure: no state.
+inline bool r1_census_reason_names_loss(const char *reason) {
+  return r1_streq(reason, "an R1 record is not stored yet") || r1_streq(reason, "an END AND KEEP GRID STOPPED request is waiting for its F4 run");
 }
 inline bool r1_census_is_owed(const R1Runtime &rt) {
   return urm_latch(rt.urm) || r1_record_open(rt) || r1_planned_owed(rt) || rt.urm.commit_owed || rt.planned_commit_owed || rt.inhibit_commit_owed || rt.settings_commit_owed || rt.ring_commit_owed ||

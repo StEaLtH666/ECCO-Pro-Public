@@ -84,7 +84,7 @@ d.service("stop_grid_charging", {"reason": "OWNER_STOP"})
 run(d, c, 30)
 check(U.urm_latch(d.urm) and d.r1_editor_blocked(), "after STOP GRID CHARGING the latch is set and the editor is blocked")
 txt = stage_and_apply(d, c)
-check(txt == "REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first",
+check(txt == "REJECTED - recovery is open (latch, pending, owed stop); nothing written. Latched: Restore the saved profile; else wait",
       "the apply under the latch has its own refusal text since round 2 (FW2; HA-ISO-12 is closed: before it ended at the default branch) (got %r)" % txt)
 d.set_switch("manual_configuration_write_enable", False)
 

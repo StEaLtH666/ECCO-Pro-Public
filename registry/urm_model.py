@@ -313,6 +313,7 @@ class UrmEnv:
     grid_lost: bool = False
     batt_ok: bool = True           # FW4-02: the battery discharge reading is known (the default says known and none, like the C++ default)
     batt_discharge_w: int = 0
+    clock_view_ok: bool = True     # FW6-01: the inverter's own clock was read at most 90 s ago, so tickable_mask is proven on both clocks (the default says known, like batt_ok)
 
 
 @dataclass
@@ -509,6 +510,8 @@ def urm_gate_eval(m: UrmMachine, s: UrmStep, e: UrmEnv) -> G.GateOut:
     # FW5-01: the re-tick of a slot that is NOT running (tickable now) cannot stop the battery: its discharge is not counted
     if s.raise_kind == G.RK_RETICK_SOURCE and 1 <= s.slot <= 6 and (e.tickable_mask >> (s.slot - 1)) & 1:
         g.discharge_rule = G.DR_NEVER
+        # FW6-01: ... and it cannot start the charger now either: the planned charge is not judged against the house load of this moment (only when the inverter's own clock was read too)
+        g.idle_slot = e.clock_view_ok
     # FW4-02: the battery discharge that stops when this step starts or resumes charging (or raises a floor) is import afterwards; an unknown reading holds the step (FW5-09: ONE composition)
     return G.gate_decide(G.gate_with_battery(g, e.batt_ok, e.batt_discharge_w))
 

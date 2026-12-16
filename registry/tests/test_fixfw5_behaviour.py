@@ -89,7 +89,7 @@ for s0 in starts:
             too_long.append((s0 + 1, len(m.group(1)), m.group(1)[:60]))
 check("every literal sentence a slot apply script publishes into the editor's result is at most 119 characters, so the editor's first 120 characters keep ALL of it (the recovery sentence was 165: 'nothing written' was cut off)",
       n_literals >= 110 and not too_long and longest <= 119, str(too_long[:3]))
-NEW_LATCH = "REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first"
+NEW_LATCH = "REJECTED - recovery is open (latch, pending, owed stop); nothing written. Latched: Restore the saved profile; else wait"   # fixfw6 (FW6-05 / VF-05): changed deliberately, the FW5 sentence ("... Restore the saved profile first") advised a restore that is refused (NOT_TERMINAL) while only a planned stop is owed; the checks below (at most 119 characters, nothing written, seven sites) are unchanged
 OLD_LATCH_WORDS = "ECCO holds a recovery latch, a pending stop, an owed planned stop or an open recovery record"
 check("the sentence of the recovery states is the short one: it keeps the refusal, the reason and 'nothing written' within 119 characters", len(NEW_LATCH) <= 119 and "nothing written" in NEW_LATCH and NEW_LATCH.startswith("REJECTED - "))
 check("... at the six slot apply scripts and at the register 244 apply: seven sites, none of them still the old 165 character sentence", TEXT.count(f'publish_state("{NEW_LATCH}");') == 7 and OLD_LATCH_WORDS not in TEXT)
@@ -150,7 +150,7 @@ check("Dump restore (run for real): the slot model is asked with the seconds and
       and len(calls(sim, "r1_legacy_restore_gate")) == 1 and len(calls(sim, "r1_legacy_restore_gate_ends_discharge")) == 1)
 check("the header: r1_legacy_restore_gate takes ends_discharge as its last, defaulted parameter and a Dump end states DR_ALWAYS", "bool ends_discharge = false) {" in HEADER and "if (ends_discharge) g.discharge_rule = DR_ALWAYS;" in HEADER)
 check("the header: the tickable mask takes the inverter-clock view out, and the baseline re-tick asks the mask again at the gate",
-      "f.tickable_mask = (uint8_t) (f.tickable_mask & ~r1_slot_view(start, t_inv, kSlotDueSoonS, nullptr));" in HEADER and "if (((f.tickable_mask >> b.slot) & 1u) != 0) g.discharge_rule = DR_NEVER;" in HEADER)
+      "f.tickable_mask = (uint8_t) (f.tickable_mask & ~r1_slot_view(start, t_inv, kSlotDueSoonS, nullptr));" in HEADER and "if (((f.tickable_mask >> b.slot) & 1u) != 0) {\n        g.discharge_rule = DR_NEVER;" in HEADER)   # fixfw6 (FW6-01): the same statement, now a block (the idle flag follows it)
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 # [4] FW5-08 / VC-04: the armed Restart override

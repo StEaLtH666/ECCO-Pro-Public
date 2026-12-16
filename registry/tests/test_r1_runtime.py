@@ -31,7 +31,7 @@ import _r1_host as H  # noqa: E402
 CHK = H.Checker()
 check = CHK.check
 
-MIN_PASS = 938  # the number of PASS lines the unmutated harness must print (a scenario silently dropped lowers it; round 3: +51 for the manual clock sync guard; round 4: +147 for the verification fixes; part F: +3 for ED-01, the refusal texts fit the editor's 120 characters; round 5: +96 for the part G review fixes FW5-01 .. FW5-13)
+MIN_PASS = 1012  # the number of PASS lines the unmutated harness must print (a scenario silently dropped lowers it; round 3: +51 for the manual clock sync guard; round 4: +147 for the verification fixes; part F: +3 for ED-01, the refusal texts fit the editor's 120 characters; round 5: +96 for the part G review fixes FW5-01 .. FW5-13; round 6: +74 for the part H review fixes FW6-01 .. FW6-07)
 
 MUTANTS = [
     ("profile v2: targets copied from the source words", "    p.reg268_273[i] = w[7 + i];\n    p.reg274_279[i] = w[13 + i];\n    p.reg250_255[i] = w[22 + i];\n  }\n  p.reg232 = w[19];", "    p.reg268_273[i] = w[13 + i];\n    p.reg274_279[i] = w[13 + i];\n    p.reg250_255[i] = w[22 + i];\n  }\n  p.reg232 = w[19];"),
@@ -522,11 +522,11 @@ MUTANTS = [
     ('FW5-01: a re-tick stated as idle (DR_NEVER) still counts the discharge', '  if (g.discharge_rule == DR_NEVER) return false;', '  if (false) return false;', 'ecco_safe_release.h'),
     ('FW5-01: a discharge rule that is not known does not count', '  return true;  // DR_ALWAYS, and any value that is not known', '  return false;  // DR_ALWAYS, and any value that is not known', 'ecco_safe_release.h'),
     ('FW5-01: every kind counts the discharge by default', '  if (g.discharge_rule == DR_BY_KIND) return raise_counts_discharge(g.kind);', '  if (g.discharge_rule == DR_BY_KIND) return true;', 'ecco_safe_release.h'),
-    ('FW5-01 (URM): the re-tick of a tickable slot counts the discharge', '((e.tickable_mask >> (s.slot - 1)) & 1u) != 0) g.discharge_rule = DR_NEVER;', '((e.tickable_mask >> (s.slot - 1)) & 1u) != 0) (void) 0;', 'ecco_urm.h'),
-    ('FW5-01 (URM): every re-tick is stated idle, tickable or not', 's.slot <= kSlotCount && ((e.tickable_mask >> (s.slot - 1)) & 1u) != 0) g.discharge_rule = DR_NEVER;', 's.slot <= kSlotCount && true) g.discharge_rule = DR_NEVER;', 'ecco_urm.h'),
+    ('FW5-01 (URM): the re-tick of a tickable slot counts the discharge', '((e.tickable_mask >> (s.slot - 1)) & 1u) != 0) {\n    g.discharge_rule = DR_NEVER;', '((e.tickable_mask >> (s.slot - 1)) & 1u) != 0) {\n    (void) 0;', 'ecco_urm.h'),
+    ('FW5-01 (URM): every re-tick is stated idle, tickable or not', 's.slot <= kSlotCount && ((e.tickable_mask >> (s.slot - 1)) & 1u) != 0) {\n    g.discharge_rule = DR_NEVER;', 's.slot <= kSlotCount && true) {\n    g.discharge_rule = DR_NEVER;', 'ecco_urm.h'),
     ('FW5-01 (URM): a power raise is stated idle too', '  if (s.raise_kind == RK_RETICK_SOURCE && s.slot >= 1', '  if (s.raise_kind != RK_RAISE_230 && s.slot >= 1', 'ecco_urm.h'),
-    ('FW5-01: the baseline re-tick gate counts the discharge for a slot that is not running', '      if (((f.tickable_mask >> b.slot) & 1u) != 0) g.discharge_rule = DR_NEVER;', '      if (((f.tickable_mask >> b.slot) & 1u) != 0) (void) 0;'),
-    ('FW5-01: the baseline re-tick gate does not ask the slot again', '      if (((f.tickable_mask >> b.slot) & 1u) != 0) g.discharge_rule = DR_NEVER;', '      if (true) g.discharge_rule = DR_NEVER;'),
+    ('FW5-01: the baseline re-tick gate counts the discharge for a slot that is not running', '      if (((f.tickable_mask >> b.slot) & 1u) != 0) {\n        g.discharge_rule = DR_NEVER;', '      if (((f.tickable_mask >> b.slot) & 1u) != 0) {\n        (void) 0;'),
+    ('FW5-01: the baseline re-tick gate does not ask the slot again', '      if (((f.tickable_mask >> b.slot) & 1u) != 0) {\n        g.discharge_rule = DR_NEVER;', '      if (true) {\n        g.discharge_rule = DR_NEVER;'),
     ('FW5-02: readiness does not wait for the polls after an ECCO write', 'f.profile_live_match && !(rt.match_wait && f.poll_seq < rt.match_wait_seq) && !rt.cache_dirty;', 'f.profile_live_match && !(rt.match_wait && f.poll_seq < rt.match_wait_seq);'),
     ('FW5-03: the mode guard looks at the slot before the apply only', '      if (((live_before | live_after) & (1u << slot)) != 0) {', '      if (((live_before | (uint8_t) (live_after & 0u)) & (1u << slot)) != 0) {'),
     ('FW5-03: the mode guard looks at the slot after the apply only', '      if (((live_before | live_after) & (1u << slot)) != 0) {', '      if ((((uint8_t) (live_before & 0u) | live_after) & (1u << slot)) != 0) {'),
@@ -535,7 +535,7 @@ MUTANTS = [
     ('FW5-03: a mode outside the saved profile is allowed', '      if (new_mode != 0) {', '      if (false) {'),
     ('FW5-03: a change back to mode None is refused too', '      if (new_mode != 0) {', '      if (true) {'),
     ('FW5-03: the outside-profile refusal has no reason of its own', '        rt.editor_reason = kEditorModeOutside;', '        rt.editor_reason = kEditorModeChange;'),
-    ('FW5-03: the outside-profile text does not say nothing was written', 'and would block a restore; nothing written");', 'and would block a restore");'),
+    ('FW5-03: the outside-profile text does not say nothing was written', '(it needs mode None) and would block a restore; nothing written");', '(it needs mode None) and would block a restore");'),
     ('FW5-03: the outside-profile text does not say what is wrong', '(it needs mode None) and would block a restore; nothing written");', 'and would block a restore; nothing written");'),
     ('FW5-06: the Dump end does not count the discharge', '    if (ends_discharge) g.discharge_rule = DR_ALWAYS;', '    if (ends_discharge && false) g.discharge_rule = DR_ALWAYS;'),
     ('FW5-06: every legacy restore counts the discharge', '    if (ends_discharge) g.discharge_rule = DR_ALWAYS;', '    if (ends_discharge || true) g.discharge_rule = DR_ALWAYS;'),
@@ -553,8 +553,8 @@ MUTANTS = [
     ('FW5-07: the ring is one sample shorter than the window needs', 'constexpr uint8_t kBattRing = 32;', 'constexpr uint8_t kBattRing = 8;'),
     ('FW5-08: an unstored record is not busy', 'inline bool r1_census_is_busy(const R1Runtime &rt) { return f4_pending(rt.urm.f4) || rt.inflight != IP_NONE || r1_commit_pending(rt); }', 'inline bool r1_census_is_busy(const R1Runtime &rt) { return f4_pending(rt.urm.f4) || rt.inflight != IP_NONE; }'),
     ('FW5-08: a failed recovery commit is still busy', '  return (rt.urm.commit_owed && !rt.urm.commit_failed) ||', '  return (rt.urm.commit_owed) ||'),
-    ('FW5-08: a failed small commit is still busy', '&& !rt.small_failed);\n}', '&& true);\n}'),
-    ('FW5-08: a small record is never busy', '((rt.planned_commit_owed || rt.inhibit_commit_owed || rt.settings_commit_owed || rt.ring_commit_owed) && !rt.small_failed);', '(false && !rt.small_failed);'),
+    ('FW5-08: a failed small commit is still busy', '&& !rt.small_failed && r1_small_commit_servable(rt));\n}', '&& true && r1_small_commit_servable(rt));\n}'),
+    ('FW5-08: a small record is never busy', '((rt.planned_commit_owed || rt.inhibit_commit_owed || rt.settings_commit_owed || rt.ring_commit_owed) && !rt.small_failed && r1_small_commit_servable(rt));', '(false && !rt.small_failed);'),
     ('FW5-08: the recovery record commit is never busy', '  return (rt.urm.commit_owed && !rt.urm.commit_failed) ||', '  return (false && !rt.urm.commit_failed) ||'),
     ('FW5-08: a restart does not lose an unstored record', '  return rt.urm.commit_owed || rt.planned_commit_owed || rt.inhibit_commit_owed || rt.settings_commit_owed || rt.ring_commit_owed || rt.end_keep_pending;', '  return rt.end_keep_pending;'),
     ('FW5-08: a restart does not lose an END AND KEEP request', 'rt.settings_commit_owed || rt.ring_commit_owed || rt.end_keep_pending;\n}', 'rt.settings_commit_owed || rt.ring_commit_owed;\n}'),
@@ -568,6 +568,43 @@ MUTANTS = [
     ('FW5-13: the inverter view is added to the tickable mask instead of taken out', '    f.tickable_mask = (uint8_t) (f.tickable_mask & ~r1_slot_view(start, t_inv, kSlotDueSoonS, nullptr));', '    f.tickable_mask = (uint8_t) (f.tickable_mask | r1_slot_view(start, t_inv, kSlotDueSoonS, nullptr));'),
     ('FW5-13: the inverter view has no margin', '    f.tickable_mask = (uint8_t) (f.tickable_mask & ~r1_slot_view(start, t_inv, kSlotDueSoonS, nullptr));', '    f.tickable_mask = (uint8_t) (f.tickable_mask & ~r1_slot_view(start, t_inv, 0u, nullptr));'),
     ('FW5-13: the inverter view uses the NTP time of day', '    f.tickable_mask = (uint8_t) (f.tickable_mask & ~r1_slot_view(start, t_inv, kSlotDueSoonS, nullptr));', '    f.tickable_mask = (uint8_t) (f.tickable_mask & ~r1_slot_view(start, (int32_t) f.minute_of_day * 60 + (int32_t) f.second_of_minute, kSlotDueSoonS, nullptr));'),
+    # round 6 (FW6): the part H review fixes. VF-01: the idle re-tick (the planned charge is not judged against the house load of this moment, only with the inverter's own clock read)
+    ('FW6-01: the baseline re-tick is stated idle without the inverter clock having been read', '        g.idle_slot = f.inv_view_ok;', '        g.idle_slot = true;'),
+    ('FW6-01: the baseline re-tick is never stated idle', '        g.idle_slot = f.inv_view_ok;', '        g.idle_slot = false;'),
+    ('FW6-01 (URM): the re-tick is stated idle without the inverter clock having been read', '    g.idle_slot = e.clock_view_ok;', '    g.idle_slot = true;', 'ecco_urm.h'),
+    ('FW6-01 (URM): the re-tick is never stated idle', '    g.idle_slot = e.clock_view_ok;', '    g.idle_slot = false;', 'ecco_urm.h'),
+    ('FW6-01 (URM): an idle re-tick is stated for a slot that is not tickable too', '((e.tickable_mask >> (s.slot - 1)) & 1u) != 0) {\n    g.discharge_rule = DR_NEVER;', '(true) {\n    g.discharge_rule = DR_NEVER;', 'ecco_urm.h'),
+    ('FW6-01: the environment does not carry the inverter clock view', '  e.clock_view_ok = f.inv_view_ok;', '  e.clock_view_ok = true;'),
+    ('FW6-01: the environment says the inverter clock was never read', '  e.clock_view_ok = f.inv_view_ok;', '  e.clock_view_ok = false;'),
+    ('FW6-01: the baseline re-tick gate is stated idle for a slot that is not tickable', '      if (((f.tickable_mask >> b.slot) & 1u) != 0) {\n        g.discharge_rule = DR_NEVER;', '      if (true) {\n        g.discharge_rule = DR_NEVER;'),
+    # VF-02: a small record that the manager does not serve (a restore run is active) is owed, not busy
+    ('FW6-02: a small record is served in every stage', 'inline bool r1_small_commit_servable(const R1Runtime &rt) { return !f4_pending(rt.urm.f4) && (!urm_active(rt.urm) || rt.urm.stage == UST_HOLD); }', 'inline bool r1_small_commit_servable(const R1Runtime &rt) { return true; }'),
+    ('FW6-02: a small record is served in no stage', 'inline bool r1_small_commit_servable(const R1Runtime &rt) { return !f4_pending(rt.urm.f4) && (!urm_active(rt.urm) || rt.urm.stage == UST_HOLD); }', 'inline bool r1_small_commit_servable(const R1Runtime &rt) { return false; }'),
+    ('FW6-02: the holding manager does not serve a small record', '(!urm_active(rt.urm) || rt.urm.stage == UST_HOLD); }', '(!urm_active(rt.urm) || false); }'),
+    ('FW6-02: the idle manager does not serve a small record', '(!urm_active(rt.urm) || rt.urm.stage == UST_HOLD); }', '(false || rt.urm.stage == UST_HOLD); }'),
+    ('FW6-02: a pending F4 run does not stop the service of a small record', 'return !f4_pending(rt.urm.f4) && (!urm_active(rt.urm)', 'return (!urm_active(rt.urm)'),
+    # VF-03: the Dump end held only for the unknown battery reading
+    ('FW6-03: the Dump end never says that the battery reading alone holds it', '        r.battery_unknown_only = gate_decide(gate_with_battery(pg, true, 0)).decision == GD_ALLOW;', '        r.battery_unknown_only = false;'),
+    ('FW6-03: the Dump end always says that the battery reading alone holds it', '        r.battery_unknown_only = gate_decide(gate_with_battery(pg, true, 0)).decision == GD_ALLOW;', '        r.battery_unknown_only = true;'),
+    ('FW6-03: the probe counts the battery as unknown again', '        r.battery_unknown_only = gate_decide(gate_with_battery(pg, true, 0)).decision == GD_ALLOW;', '        r.battery_unknown_only = gate_decide(gate_with_battery(pg, false, 0)).decision == GD_ALLOW;'),
+    ('FW6-03: the probe is asked without the facts the gate saw (CT, latch, F4)', '        const GateIn pg = r1_gate_prepare(rt, f, g);', '        const GateIn pg = g;'),
+    ('FW6-03: the probe is asked when the battery reading IS known', '      if (!f.batt_ok) {\n        const GateIn pg', '      if (true) {\n        const GateIn pg'),
+    ('FW6-03: the gate core does not take the facts of the runtime', '  g = r1_gate_prepare(rt, f, g);', '  (void) 0;'),
+    # VF-04: the Generator source bit
+    ('FW6-04: the Generator guard is off', '  if (gen_bit == 1 && slot < kSlotCount && (f.slot_source[slot] & 0x0002u) == 0) {', '  if (false) {'),
+    ('FW6-04: a Generator bit that the slot already has is refused too', '  if (gen_bit == 1 && slot < kSlotCount && (f.slot_source[slot] & 0x0002u) == 0) {', '  if (gen_bit == 1 && slot < kSlotCount) {'),
+    ('FW6-04: the Generator guard looks at the Grid bit instead of bit 1', '(f.slot_source[slot] & 0x0002u) == 0) {\n    rt.editor_held = true;\n    rt.editor_reason = kEditorSourceOutside;', '(f.slot_source[slot] & 0x0001u) == 0) {\n    rt.editor_held = true;\n    rt.editor_reason = kEditorSourceOutside;'),
+    ('FW6-04: the Generator guard reads past the table', '  if (gen_bit == 1 && slot < kSlotCount && (f.slot_source[slot] & 0x0002u) == 0) {', '  if (gen_bit == 1 && (f.slot_source[slot] & 0x0002u) == 0) {'),
+    ('FW6-04: the Generator guard does not hold the apply', '    rt.editor_reason = kEditorSourceOutside;\n    r1_event(rt, f.now_ms, "EDITOR", "SOURCE_OUTSIDE_PROFILE", "HELD",', '    rt.editor_reason = kEditorSourceOutside;\n    rt.editor_held = false;\n    r1_event(rt, f.now_ms, "EDITOR", "SOURCE_OUTSIDE_PROFILE", "HELD",'),
+    ('FW6-04: the Generator refusal has no reason of its own', '    rt.editor_reason = kEditorSourceOutside;\n    r1_event', '    rt.editor_reason = kEditorModeOutside;\n    r1_event'),
+    ('FW6-04: the Generator refusal lets the apply go on', '"a TOU apply that sets the Generator charge source (outside the saved profile: Grid or None only) was refused; nothing written");\n    return true;', '"a TOU apply that sets the Generator charge source (outside the saved profile: Grid or None only) was refused; nothing written");\n    return false;'),
+    ('FW6-04: the Generator text does not say nothing was written', 'and would block a restore; nothing written");\n    return;\n  }\n  t.add(prefix', 'and would block a restore");\n    return;\n  }\n  t.add(prefix'),
+    ('FW6-04: the Generator text does not name the Generator', 'REJECTED - a Generator source is outside the saved profile (Grid or None)', 'REJECTED - a source is outside the saved profile (Grid or None)'),
+    # VF-07: the override text
+    ('FW6-07: no reason names what a restart loses', '  return r1_streq(reason, "an R1 record is not stored yet") || r1_streq(reason, "an END AND KEEP GRID STOPPED request is waiting for its F4 run");', '  return false;'),
+    ('FW6-07: only the unstored record names it', '  return r1_streq(reason, "an R1 record is not stored yet") || r1_streq(reason, "an END AND KEEP GRID STOPPED request is waiting for its F4 run");', '  return r1_streq(reason, "an R1 record is not stored yet");'),
+    ('FW6-07: only the waiting request names it', '  return r1_streq(reason, "an R1 record is not stored yet") || r1_streq(reason, "an END AND KEEP GRID STOPPED request is waiting for its F4 run");', '  return r1_streq(reason, "an END AND KEEP GRID STOPPED request is waiting for its F4 run");'),
+    ('FW6-07: every reason names it', '  return r1_streq(reason, "an R1 record is not stored yet") || r1_streq(reason, "an END AND KEEP GRID STOPPED request is waiting for its F4 run");', '  return true;'),
 ]
 
 

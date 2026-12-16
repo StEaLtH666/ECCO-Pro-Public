@@ -5994,6 +5994,12 @@ globals:
     type: uint8_t
     restore_value: no
     initial_value: '0'
+  # round 6 (FW6-03): the Dump end raise of the slot powers was held ONLY because the battery reading (register 190) is not known (frozen, missing or stale): register 244 is still restored first and the powers are CONTAINED at the floor, never raised
+  # (RAM only; set by the first lambda of restore_dump_to_grid_snapshot, read by the powers step, the outcome and the status)
+  - id: r1_dump_raise_held
+    type: bool
+    restore_value: no
+    initial_value: 'false'
   # D4j: the Profile V2 sidecar of the V1 Review and Save flow (RAM only; the V1 generation of this boot, the review id sampled while a Save runs, the V1 generation the sidecar has settled)
   - id: r1_v1_gen_known
     type: bool
@@ -15303,7 +15309,7 @@ script:
                  (id(manual_cfg_reg274_raw) & 0x001C) == 0x08 ||
                  (id(manual_cfg_reg274_raw) & 0x001C) == 0x10) &&
                 // WS-02 (round 2, owner direction 6): an apply that would start or raise grid charging on a slot that runs now (or starts within 5 minutes) passes the safe-release gate on trusted import data, and an allowed raise starts the 10 minute post-raise watch; otherwise it is refused and nothing is written. Evaluated last, once per press (it counts and logs).
-                !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 0, start, end, power, soc, (id(manual_slot1_charge_source).current_option() == "Grid" || id(manual_slot1_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot1_mode).current_option() == "General" ? 0x04 : id(manual_slot1_mode).current_option() == "Backup" ? 0x08 : id(manual_slot1_mode).current_option() == "Charge" ? 0x10 : 0));  // round 4 (FW4-11): the staged mode bits go to the guard too: a mode change on a live slot is refused
+                !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 0, start, end, power, soc, (id(manual_slot1_charge_source).current_option() == "Grid" || id(manual_slot1_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot1_mode).current_option() == "General" ? 0x04 : id(manual_slot1_mode).current_option() == "Backup" ? 0x08 : id(manual_slot1_mode).current_option() == "Charge" ? 0x10 : 0), (id(manual_slot1_charge_source).current_option() == "Generator" || id(manual_slot1_charge_source).current_option() == "Grid + Generator") ? 1 : 0);  // round 4 (FW4-11): the staged mode bits go to the guard too: a mode change on a live slot is refused - round 6 (FW6-04): the staged Generator bit goes to the guard too (the saved profile has no Generator source)
           then:
             - lambda: |-
                 ecco_r1::r1_editor_commit(ecco_r1::r1_rt(), millis());  // WS-02: an allowed raise starts the 10 minute post-raise watch
@@ -15728,7 +15734,7 @@ script:
                     "REJECTED - load current Slot 1 values into staging first"
                   );
                 } else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) {
-                  id(manual_config_last_result).publish_state("REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first");
+                  id(manual_config_last_result).publish_state("REJECTED - recovery is open (latch, pending, owed stop); nothing written. Latched: Restore the saved profile; else wait");
                 } else if (ecco_r1::r1_editor_take_hold(ecco_r1::r1_rt())) {
                   char hb[201];
                   ecco_r1::r1_editor_hold_text(ecco_r1::r1_rt().editor_reason, hb, sizeof(hb));
@@ -15804,7 +15810,7 @@ script:
                      id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode &&
-                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 1, start, end, power, soc, (id(manual_slot2_charge_source).current_option() == "Grid" || id(manual_slot2_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot2_mode).current_option() == "General" ? 0x04 : id(manual_slot2_mode).current_option() == "Backup" ? 0x08 : id(manual_slot2_mode).current_option() == "Charge" ? 0x10 : 0));  // WS-02: see apply_manual_slot1
+                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 1, start, end, power, soc, (id(manual_slot2_charge_source).current_option() == "Grid" || id(manual_slot2_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot2_mode).current_option() == "General" ? 0x04 : id(manual_slot2_mode).current_option() == "Backup" ? 0x08 : id(manual_slot2_mode).current_option() == "Charge" ? 0x10 : 0), (id(manual_slot2_charge_source).current_option() == "Generator" || id(manual_slot2_charge_source).current_option() == "Grid + Generator") ? 1 : 0);  // WS-02: see apply_manual_slot1 - round 6 (FW6-04): the staged Generator bit goes to the guard too (the saved profile has no Generator source)
           then:
             - lambda: |-
                 ecco_r1::r1_editor_commit(ecco_r1::r1_rt(), millis());  // WS-02: an allowed raise starts the 10 minute post-raise watch
@@ -16144,7 +16150,7 @@ script:
                 else if (id(reg244_snapshot_valid)) id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction awaiting restoration");
                 else if (!was_armed) id(manual_config_last_result).publish_state("REJECTED - arm Manual Configuration Write Enable first");
                 else if (!id(manual_slot2_staging_loaded)) id(manual_config_last_result).publish_state("REJECTED - load current Slot 2 values into staging first");
-                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first");
+                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - recovery is open (latch, pending, owed stop); nothing written. Latched: Restore the saved profile; else wait");
                 else if (ecco_r1::r1_editor_take_hold(ecco_r1::r1_rt())) {
                   char hb[201];
                   ecco_r1::r1_editor_hold_text(ecco_r1::r1_rt().editor_reason, hb, sizeof(hb));
@@ -16216,7 +16222,7 @@ script:
                      id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode &&
-                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 2, start, end, power, soc, (id(manual_slot3_charge_source).current_option() == "Grid" || id(manual_slot3_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot3_mode).current_option() == "General" ? 0x04 : id(manual_slot3_mode).current_option() == "Backup" ? 0x08 : id(manual_slot3_mode).current_option() == "Charge" ? 0x10 : 0));  // WS-02: see apply_manual_slot1
+                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 2, start, end, power, soc, (id(manual_slot3_charge_source).current_option() == "Grid" || id(manual_slot3_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot3_mode).current_option() == "General" ? 0x04 : id(manual_slot3_mode).current_option() == "Backup" ? 0x08 : id(manual_slot3_mode).current_option() == "Charge" ? 0x10 : 0), (id(manual_slot3_charge_source).current_option() == "Generator" || id(manual_slot3_charge_source).current_option() == "Grid + Generator") ? 1 : 0);  // WS-02: see apply_manual_slot1 - round 6 (FW6-04): the staged Generator bit goes to the guard too (the saved profile has no Generator source)
           then:
             - lambda: |-
                 ecco_r1::r1_editor_commit(ecco_r1::r1_rt(), millis());  // WS-02: an allowed raise starts the 10 minute post-raise watch
@@ -16556,7 +16562,7 @@ script:
                 else if (id(reg244_snapshot_valid)) id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction awaiting restoration");
                 else if (!was_armed) id(manual_config_last_result).publish_state("REJECTED - arm Manual Configuration Write Enable first");
                 else if (!id(manual_slot3_staging_loaded)) id(manual_config_last_result).publish_state("REJECTED - load current Slot 3 values into staging first");
-                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first");
+                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - recovery is open (latch, pending, owed stop); nothing written. Latched: Restore the saved profile; else wait");
                 else if (ecco_r1::r1_editor_take_hold(ecco_r1::r1_rt())) {
                   char hb[201];
                   ecco_r1::r1_editor_hold_text(ecco_r1::r1_rt().editor_reason, hb, sizeof(hb));
@@ -16628,7 +16634,7 @@ script:
                      id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode &&
-                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 3, start, end, power, soc, (id(manual_slot4_charge_source).current_option() == "Grid" || id(manual_slot4_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot4_mode).current_option() == "General" ? 0x04 : id(manual_slot4_mode).current_option() == "Backup" ? 0x08 : id(manual_slot4_mode).current_option() == "Charge" ? 0x10 : 0));  // WS-02: see apply_manual_slot1
+                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 3, start, end, power, soc, (id(manual_slot4_charge_source).current_option() == "Grid" || id(manual_slot4_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot4_mode).current_option() == "General" ? 0x04 : id(manual_slot4_mode).current_option() == "Backup" ? 0x08 : id(manual_slot4_mode).current_option() == "Charge" ? 0x10 : 0), (id(manual_slot4_charge_source).current_option() == "Generator" || id(manual_slot4_charge_source).current_option() == "Grid + Generator") ? 1 : 0);  // WS-02: see apply_manual_slot1 - round 6 (FW6-04): the staged Generator bit goes to the guard too (the saved profile has no Generator source)
           then:
             - lambda: |-
                 ecco_r1::r1_editor_commit(ecco_r1::r1_rt(), millis());  // WS-02: an allowed raise starts the 10 minute post-raise watch
@@ -16968,7 +16974,7 @@ script:
                 else if (id(reg244_snapshot_valid)) id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction awaiting restoration");
                 else if (!was_armed) id(manual_config_last_result).publish_state("REJECTED - arm Manual Configuration Write Enable first");
                 else if (!id(manual_slot4_staging_loaded)) id(manual_config_last_result).publish_state("REJECTED - load current Slot 4 values into staging first");
-                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first");
+                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - recovery is open (latch, pending, owed stop); nothing written. Latched: Restore the saved profile; else wait");
                 else if (ecco_r1::r1_editor_take_hold(ecco_r1::r1_rt())) {
                   char hb[201];
                   ecco_r1::r1_editor_hold_text(ecco_r1::r1_rt().editor_reason, hb, sizeof(hb));
@@ -17040,7 +17046,7 @@ script:
                      id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode &&
-                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 4, start, end, power, soc, (id(manual_slot5_charge_source).current_option() == "Grid" || id(manual_slot5_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot5_mode).current_option() == "General" ? 0x04 : id(manual_slot5_mode).current_option() == "Backup" ? 0x08 : id(manual_slot5_mode).current_option() == "Charge" ? 0x10 : 0));  // WS-02: see apply_manual_slot1
+                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 4, start, end, power, soc, (id(manual_slot5_charge_source).current_option() == "Grid" || id(manual_slot5_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot5_mode).current_option() == "General" ? 0x04 : id(manual_slot5_mode).current_option() == "Backup" ? 0x08 : id(manual_slot5_mode).current_option() == "Charge" ? 0x10 : 0), (id(manual_slot5_charge_source).current_option() == "Generator" || id(manual_slot5_charge_source).current_option() == "Grid + Generator") ? 1 : 0);  // WS-02: see apply_manual_slot1 - round 6 (FW6-04): the staged Generator bit goes to the guard too (the saved profile has no Generator source)
           then:
             - lambda: |-
                 ecco_r1::r1_editor_commit(ecco_r1::r1_rt(), millis());  // WS-02: an allowed raise starts the 10 minute post-raise watch
@@ -17380,7 +17386,7 @@ script:
                 else if (id(reg244_snapshot_valid)) id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction awaiting restoration");
                 else if (!was_armed) id(manual_config_last_result).publish_state("REJECTED - arm Manual Configuration Write Enable first");
                 else if (!id(manual_slot5_staging_loaded)) id(manual_config_last_result).publish_state("REJECTED - load current Slot 5 values into staging first");
-                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first");
+                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - recovery is open (latch, pending, owed stop); nothing written. Latched: Restore the saved profile; else wait");
                 else if (ecco_r1::r1_editor_take_hold(ecco_r1::r1_rt())) {
                   char hb[201];
                   ecco_r1::r1_editor_hold_text(ecco_r1::r1_rt().editor_reason, hb, sizeof(hb));
@@ -17452,7 +17458,7 @@ script:
                      id(gentle_stop_rec_state) == 0 &&
                      valid_hhmm(start) && valid_hhmm(end) && start != end &&
                      power >= 0 && power <= ${ecco_inverter_tou_power_ceiling_w} && soc >= 0 && soc <= 100 && known_mode &&
-                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 5, start, end, power, soc, (id(manual_slot6_charge_source).current_option() == "Grid" || id(manual_slot6_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot6_mode).current_option() == "General" ? 0x04 : id(manual_slot6_mode).current_option() == "Backup" ? 0x08 : id(manual_slot6_mode).current_option() == "Charge" ? 0x10 : 0));  // WS-02: see apply_manual_slot1
+                     !ecco_r1::r1_editor_hold(ecco_r1::r1_rt(), ecco_r1::r1_facts(), 5, start, end, power, soc, (id(manual_slot6_charge_source).current_option() == "Grid" || id(manual_slot6_charge_source).current_option() == "Grid + Generator"), id(manual_stage_grid_charge_enabled).state, (id(manual_slot6_mode).current_option() == "General" ? 0x04 : id(manual_slot6_mode).current_option() == "Backup" ? 0x08 : id(manual_slot6_mode).current_option() == "Charge" ? 0x10 : 0), (id(manual_slot6_charge_source).current_option() == "Generator" || id(manual_slot6_charge_source).current_option() == "Grid + Generator") ? 1 : 0);  // WS-02: see apply_manual_slot1 - round 6 (FW6-04): the staged Generator bit goes to the guard too (the saved profile has no Generator source)
           then:
             - lambda: |-
                 ecco_r1::r1_editor_commit(ecco_r1::r1_rt(), millis());  // WS-02: an allowed raise starts the 10 minute post-raise watch
@@ -17819,7 +17825,7 @@ script:
                 else if (id(reg244_snapshot_valid)) id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction awaiting restoration");
                 else if (!was_armed) id(manual_config_last_result).publish_state("REJECTED - arm Manual Configuration Write Enable first");
                 else if (!id(manual_slot6_staging_loaded)) id(manual_config_last_result).publish_state("REJECTED - load current Slot 6 values into staging first");
-                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first");
+                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - recovery is open (latch, pending, owed stop); nothing written. Latched: Restore the saved profile; else wait");
                 else if (ecco_r1::r1_editor_take_hold(ecco_r1::r1_rt())) {
                   char hb[201];
                   ecco_r1::r1_editor_hold_text(ecco_r1::r1_rt().editor_reason, hb, sizeof(hb));
@@ -19158,7 +19164,7 @@ script:
                     "REJECTED - Modbus bus busy with another transaction; try again shortly"
                   );
                 } else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) {
-                  id(reg244_last_result).publish_state("REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first");
+                  id(reg244_last_result).publish_state("REJECTED - recovery is open (latch, pending, owed stop); nothing written. Latched: Restore the saved profile; else wait");
                 } else if (ecco_r1::r1_grid_charge_live(ecco_r1::r1_facts())) {
                   id(reg244_last_result).publish_state("REJECTED - a Grid charge slot runs now or starts within 5 minutes: register 244 is not changed while it can charge; try again when it has ended; nothing written");
                 } else {
@@ -21498,6 +21504,7 @@ script:
           // is asked again by its callers; never a comms failure, never a lockout). The lease overlay is taken at its lowest possible value (the controller floor): the worst case. While the recovery latch
           // is set or F4 runs the restore is held whatever it raises (the recovery manager owns it; its terminate-in-place retires the lease).
           id(r1_dump_hold) = 0;
+          id(r1_dump_raise_held) = false;
           if (id(dump_snapshot_valid) && id(dump_marker_state) == ecco_durable::MARKER_RESTORE_REQUIRED && !id(dump_recovery_metadata_corrupt)) {
             ecco_r1::R1Facts &r1f = ecco_r1::r1_facts();
             r1f.now_ms = millis();
@@ -21509,7 +21516,12 @@ script:
             const bool running = ecco_r1::r1_grid_slot_running(wall.is_valid() && id(manual_config_raw_cache_valid), wall.is_valid() ? (uint16_t) (wall.hour * 60 + wall.minute) : (uint16_t) 0, slot_t, slot_f,
                                                                wall.is_valid() ? (uint8_t) wall.second : (uint8_t) 0, r1f.inv_view_ok, r1f.inv_view_diff_s);
             ecco_r1::LegacyRaise lr = ecco_r1::r1_legacy_restore_gate(ecco_r1::r1_rt(), r1f, ecco_r1::kMaxCurrentA, ecco_r1::kMaxCurrentA, (uint16_t) ${ecco_dump_controller_min_ceiling_w}, saved_p, running, running, true);
-            if (!lr.allowed) {
+            if (!lr.allowed && lr.battery_unknown_only) {
+              // round 6 (FW6-03, review VF-03): held ONLY because the battery reading is not known (it would pass with the battery taken as known): the restrictive part of the restore goes on (register 244 first, the powers contained at
+              // the floor: never a raise); only the raise waits for the reading. A latch, a running F4, a CT that is not fresh or a house without room still hold the whole attempt (below)
+              id(r1_dump_raise_held) = true;
+              ESP_LOGW("dump_to_grid", "The battery reading is not known: register 244 is restored first and the slot powers are contained at the floor (not raised) until it is known again");
+            } else if (!lr.allowed) {
               id(r1_dump_hold) = lr.reason;
               char hm[200];
               ecco_r1::r1_hold_text(lr.reason, hm, sizeof(hm));
@@ -21785,7 +21797,8 @@ script:
             - lambda: |-
                 if (!id(dump_restore_pre_ok)) return;
                 id(dump_restore_244_ok) = id(dump_restore_244_action) != 1 || !id(dump_write_failed);
-                bool contain = !id(dump_restore_244_ok);
+                // round 6 (FW6-03): ... or the raise of the powers is held only for the unknown battery reading: the powers are contained (min(original, floor): never above what the lease left), register 244 was restored first
+                bool contain = !id(dump_restore_244_ok) || id(r1_dump_raise_held);
                 uint16_t orig[6] = {
                   id(dump_snapshot_reg256), id(dump_snapshot_reg257), id(dump_snapshot_reg258),
                   id(dump_snapshot_reg259), id(dump_snapshot_reg260), id(dump_snapshot_reg261)
@@ -21809,7 +21822,8 @@ script:
                 id(dump_restore_v5) = v[5];
                 id(dump_restore_wmask) = m;
                 id(dump_restore_contain) = contain && m != 0;
-                if (contain) ESP_LOGW("dump_to_grid", "244 NOT proven out of Allow Export - containing ECCO's TOU power registers at the floor (mask 0x%02X)", (unsigned) m);
+                if (contain && id(dump_restore_244_ok)) ESP_LOGW("dump_to_grid", "Battery reading not known - containing ECCO's TOU power registers at the floor, no raise (mask 0x%02X)", (unsigned) m);
+                else if (contain) ESP_LOGW("dump_to_grid", "244 NOT proven out of Allow Export - containing ECCO's TOU power registers at the floor (mask 0x%02X)", (unsigned) m);
             - if:
                 condition:
                   lambda: 'return id(dump_restore_wmask) == 0x3F;'
@@ -22143,6 +22157,8 @@ script:
                   id(dump_restore_foreign_this_attempt) = true;
                   id(dump_write_failed) = true;
                 }
+                // round 6 (FW6-03): a restore whose raise was held for the unknown battery reading is a PARTIAL one (244 restored, powers contained): never a success; the snapshot, the marker and the retries stay
+                if (id(r1_dump_raise_held) && id(dump_restore_pre_ok) && !id(dump_write_failed)) id(dump_write_failed) = true;
             - if:
                 condition:
                   lambda: 'return !id(dump_write_failed);'
@@ -22282,7 +22298,9 @@ script:
                           (id(dump_soc_last_update_ms) == 0 ||
                            (uint32_t) (millis() - id(dump_soc_last_update_ms)) > ${ecco_dump_link_down_ms}UL) ? millis() : 0;
                         id(dump_status).publish_state(
-                          std::string("RESTORE WRITE FAILED - inverter did not respond or refused; snapshot retained; will retry automatically with backoff") + contained
+                          id(r1_dump_raise_held) ?
+                            std::string("RESTORE DEFERRED - register 244 is restored (no export); the slot powers stay at the 500 W floor until the battery reading is known; will retry automatically") :
+                            std::string("RESTORE WRITE FAILED - inverter did not respond or refused; snapshot retained; will retry automatically with backoff") + contained
                         );
                         ESP_LOGW("dump_to_grid", "Restore attempt failed (comms) - watchdog will retry with backoff");
                       }
@@ -22469,7 +22487,7 @@ script:
               if (armed && !id(ecco_unsafe_busy)) {
                 // round 5 (FW5-08, review VC-04): the boot path re-opens a latch, an open record and an owed planned stop from the durable markers, but NOT a record that was never stored or an END AND KEEP request that waits for its F4 run
                 id(ecco_restart_status).publish_state(std::string("RESTARTING (override) - ") + id(ecco_unsafe_reason) +
-                    (ecco_r1::r1_census_loses(ecco_r1::r1_rt()) ? "; an R1 record is not stored yet or a request is waiting: a restart LOSES it" : "; the boot path re-opens it from the durable markers"));
+                    (ecco_r1::r1_census_loses(ecco_r1::r1_rt()) ? (ecco_r1::r1_census_reason_names_loss(id(ecco_unsafe_reason).c_str()) ? "; a restart LOSES it" : "; an R1 record is not stored yet or a request is waiting: a restart LOSES it") : "; the boot path re-opens it from the durable markers"));  // round 6 (FW6-07): the short suffix when the reason already names the record
                 return true;
               }
               if (id(ecco_unsafe_busy)) {

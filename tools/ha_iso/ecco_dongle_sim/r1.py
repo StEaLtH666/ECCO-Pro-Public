@@ -38,6 +38,7 @@ SYNC_CLOCK_AHEAD_MS = 5000       # [CODE kSyncClockAheadMs]
 SYNC_DIFF_MAX_S = 43200          # [CODE kSyncDiffMaxS = kSlotViewDiffMaxS] an inverter clock offset beyond +-12 hours is not a clock reading
 EDITOR_MODE_CHANGE = 127         # [CODE kEditorModeChange] the editor's own refusal reason: a mode change on a live slot (bit 7 of the coded reason = a refused STEP of the write order)
 EDITOR_MODE_OUTSIDE = 126        # [CODE kEditorModeOutside, FW5-03] the editor's own refusal reason: a staged mode (General, Backup, Charge) outside the saved profile's domain
+EDITOR_SOURCE_OUTSIDE = 125      # [CODE kEditorSourceOutside, FW6-04] the editor's own refusal reason: a staged Generator source (Generator, or Grid + Generator) that would INTRODUCE bit 1 of the source word: outside the saved profile's domain
 FP_REDUCE_ALLOWANCE_W = 1000     # [CODE kFpReduceAllowanceW, FW4-04, FW5-05] EVERY Free Power grant keeps this much room above the 500 W margin (FW4: a reduced grant only)
 CONFIG_POLL_S = 60               # [CODE interval 60s of poll_inverter_configuration] one completed configuration poll per minute (cfg_block_b_seq)
 SH_NONE, SH_TABLE_UNKNOWN, SH_CLOCK_UNKNOWN, SH_WOULD_RUN = 0, 1, 2, 3     # [CODE enum SyncHold]
@@ -454,6 +455,7 @@ class R1Mixin:
         # is import afterwards (the model's UrmEnv defaults say "known, none", the firmware's facts say "not known" until a fresh reading arrives)
         e.batt_ok = self.batt_ok()
         e.batt_discharge_w = self.batt_discharge_est()          # [CODE FW5-07] the larger of the latest sample and the 30 s mean
+        e.clock_view_ok = self.inverter_clock_fresh()           # [CODE r1_env, FW6-01] the inverter's own clock was read at most 90 s ago: the tickable mask is then proven on both clocks (the model's default says "known")
         return e
 
     # -- the battery output power reading and the gate input [CODE r1_gate_core, r1_env, r1_fp_start_safe_a; FW4-02 / FW4-06] ------------------------------------------------------
@@ -802,7 +804,8 @@ class R1Mixin:
         cands = self.planned.owed_mask & self.profile_grid_mask() & self.tickable_mask & 0x3F
         for i in range(K.kSlotCount):
             if (cands >> i) & 1 and (self.live.source[i] & 1) == 0:
-                g = G.gate_decide(self.gate_in(kind=G.RK_RETICK_SOURCE, discharge_rule=G.DR_NEVER, live_a=self.live.r230, target_a=self.live.r230, ct_fresh=self.ct_fresh, bus_quiet=True,
+                # [CODE r1_bt_next, FW5-01 / FW6-01] a tickable slot: its discharge is not counted (DR_NEVER) and, when the inverter's own clock was read too (idle_slot), its planned charge is not judged against the house load of this moment
+                g = G.gate_decide(self.gate_in(kind=G.RK_RETICK_SOURCE, discharge_rule=G.DR_NEVER, idle_slot=self.inverter_clock_fresh(), live_a=self.live.r230, target_a=self.live.r230, ct_fresh=self.ct_fresh, bus_quiet=True,
                                                ownership_ok=True, import_latest_w=self.latest_w, import_mean30_w=self.mean30_w,
                                                ceiling_latched_w=self.latched_ceiling_w(), f4_pending=F.f4_pending(self.urm.f4),
                                                latch_set=U.urm_latch(self.urm), grid_active=True))
@@ -1244,10 +1247,11 @@ class R1Mixin:
         consider()                            # the state before the source word stands for the times, the power and the target steps
         return state["worst"], state["prefix"]  # 5: the source word is the final state, already the first candidate
 
-    def editor_hold(self, slot: int, start_hhmm: int, end_hhmm: int, power_w: int, soc: int, src_grid: bool, grid_enable: bool, mode_bits: int = -1) -> "tuple[bool, int, bool]":
+    def editor_hold(self, slot: int, start_hhmm: int, end_hhmm: int, power_w: int, soc: int, src_grid: bool, grid_enable: bool, mode_bits: int = -1, gen_bit: int = -1) -> "tuple[bool, int, bool]":
         """[CODE r1_editor_hold, round 2 WS-02, round 4 FW4-03 / FW4-10 / FW4-11] the guard of the TOU editor, evaluated last in the apply condition, once per press. Returns (held, coded reason, raise_pending): held =
         REFUSED (nothing may be written), raise_pending = an allowed raise whose 10 minute watch the apply starts BEFORE its first write (r1_editor_commit). Bit 7 of the coded reason says that a STEP of the write
-        order was refused, not the final state (editor_hold_text reads both). mode_bits is the staged mode word (0x04 General, 0x08 Backup, 0x10 Charge, 0 none); -1 = not stated."""
+        order was refused, not the final state (editor_hold_text reads both). mode_bits is the staged mode word (0x04 General, 0x08 Backup, 0x10 Charge, 0 none); -1 = not stated. gen_bit (FW6-04) is the staged Generator source bit
+        (1 = Generator or Grid + Generator, 0 = not, -1 = not stated)."""
         ed = self.editor
         ed.update(raise_pending=False, held=False, prefix=False)
         if mode_bits >= 0 and slot < K.kSlotCount:      # FW4-11: a mode change on a slot that could be running is refused until its effect on grid charging has been characterised
@@ -1267,6 +1271,10 @@ class R1Mixin:
                     ed.update(held=True, reason=EDITOR_MODE_OUTSIDE)
                     self.r1_event("EDITOR", "MODE_OUTSIDE_PROFILE", "HELD", "a TOU apply that sets a mode outside the saved profile (it requires mode None) was refused; nothing written")
                     return True, EDITOR_MODE_OUTSIDE, False
+        if gen_bit == 1 and slot < K.kSlotCount and (self.live.source[slot] & 0x0002) == 0:   # [CODE FW6-04] the same domain rule for the Generator source bit: the apply that INTRODUCES it is refused on every slot (keeping or clearing it is free)
+            ed.update(held=True, reason=EDITOR_SOURCE_OUTSIDE)
+            self.r1_event("EDITOR", "SOURCE_OUTSIDE_PROFILE", "HELD", "a TOU apply that sets the Generator charge source (outside the saved profile: Grid or None only) was refused; nothing written")
+            return True, EDITOR_SOURCE_OUTSIDE, False
         p, prefix = self.editor_plan_chain(slot, start_hhmm, end_hhmm, power_w, soc, src_grid, grid_enable, self.reg230_cache_ok())
         if p["kind"] == "NONE":
             return False, 0, False
@@ -1298,6 +1306,8 @@ class R1Mixin:
             return "REJECTED - would change the mode of a running slot (effect on charging unknown); nothing written. Use the guarded start"
         if reason == EDITOR_MODE_OUTSIDE:        # [CODE FW5-03]
             return "REJECTED - this mode is outside the saved profile (it needs mode None) and would block a restore; nothing written"
+        if reason == EDITOR_SOURCE_OUTSIDE:      # [CODE FW6-04]
+            return "REJECTED - a Generator source is outside the saved profile (Grid or None) and would block a restore; nothing written"
         why = {G.R_RAISE_CT_UNTRUSTED: "import/battery not fresh", G.R_RAISE_NO_HEADROOM: "no import headroom", G.R_F4_LATCHED: "recovery latch set"}.get(reason, "safe-release gate")
         head = "REJECTED - a step of this apply raises grid charging on a running slot (" if prefix else "REJECTED - raises grid charging on a running slot ("
         return head + why + ("); nothing written" if prefix else "); nothing written. Use the guarded start")
@@ -1419,6 +1429,11 @@ class R1Mixin:
         if self.end_keep["pending"]:
             return "an END AND KEEP GRID STOPPED request is waiting for its F4 run", False
         return "", False
+
+    @staticmethod
+    def census_reason_names_loss(reason: str) -> bool:
+        """[CODE r1_census_reason_names_loss, FW6-07] the reason text of the override already names what a restart loses (the unstored record, the waiting END AND KEEP request): the suffix is then the short one."""
+        return reason in ("an R1 record is not stored yet", "an END AND KEEP GRID STOPPED request is waiting for its F4 run")
 
     def census_loses(self) -> bool:
         """[CODE r1_census_loses, FW5-08] a restart would LOSE state the boot path cannot rebuild: a record that is not stored (the recovery record is the only one the simulator has) or an END AND KEEP request waiting for F4."""

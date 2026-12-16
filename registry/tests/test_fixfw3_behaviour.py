@@ -265,7 +265,7 @@ BANK_A = {
     **{256 + i: 3000 for i in range(6)}, **{268 + i: (80 if i == 0 else 5) for i in range(6)}, **{274 + i: (1 if i == 0 else 0) for i in range(6)},
 }
 STAGED = {1: (100, 200, 3000, 80), 2: (200, 300, 3000, 5), 3: (300, 400, 3000, 5), 4: (400, 500, 3000, 5), 5: (500, 600, 3000, 5), 6: (600, 100, 3000, 5)}
-R1_BLOCKED_TEXT = "REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first"   # fixfw5 (FW5-04 / VC-08): the sentence was 165 characters and the Home Assistant editor keeps 120 (it cut off 'nothing written'); 117 now
+R1_BLOCKED_TEXT = "REJECTED - recovery is open (latch, pending, owed stop); nothing written. Latched: Restore the saved profile; else wait"   # fixfw6 (FW6-05 / VF-05): changed deliberately: the FW5 sentence advised "Restore the saved profile first", which is refused (NOT_TERMINAL) in the owed-stop state (no latch); 119 characters, the editor keeps 120
 H1_TEXT = "the recovery manager holds an episode"
 GENERIC = {n: f"staged Slot {n} values" for n in range(1, 7)}
 

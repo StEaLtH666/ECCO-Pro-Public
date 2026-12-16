@@ -397,13 +397,16 @@ def section_1():
     dh.press("stop_grid_charging")
     run(dh, ch, 40)
     dh._apply_flag("house_w", 2600)
-    run(dh, ch, 5)
+    # FW6-01 (round 6) changed this pin on purpose (part H review VF-01): with the inverter's own clock read the re-tick of a tickable slot is judged against the house import alone (test_dongle_fw6 pins that). The whole test (the
+    # planned charge counted) stays for the path where the inverter clock was NOT read: no read arrives and the last one ages past 90 s
+    T(lambda: dh._apply_flag("inverter_clock_frozen", True))
+    run(dh, ch, 100)
     dh.service("recovery_execute", {"action": "RESTORE_PROFILE", "target_id": "", "confirmation": f"RESTORE {dh.profile.generation}"})
     run(dh, ch, 200)
     held_by_ct = dh.live.source[0] == 0 and dh.urm.holds >= 1 and dh.urm.last_hold_reason == G.R_RAISE_NO_HEADROOM
     dh._apply_flag("house_w", 450)
     run(dh, ch, 700)
-    check("FW4-02-f2", "... the CT estimate still holds the re-tick (2600 + 8985 + 500 > 11000: R_RAISE_NO_HEADROOM, nothing re-ticked), and (positive control) it re-ticks and verifies once the house load is gone",
+    check("FW4-02-f2", "... the CT estimate still holds the re-tick when the inverter clock was NOT read (FW6-01: the kept path; 2600 + 8985 + 500 > 11000: R_RAISE_NO_HEADROOM, nothing re-ticked), and (positive control) it re-ticks and verifies once the house load is gone",
         lambda: held_by_ct and dh.live.source[0] == 1 and dh.urm.rec.result == K.RECOVERY_RESULT.index("APPLIED_VERIFIED"))
     dn, cn = mk(T_0800)
     dn.press("stop_grid_charging")
@@ -419,7 +422,8 @@ def section_1():
         dr.press("stop_grid_charging")
         run(dr, cr, 40)
         dr._apply_flag("house_w", house)
-        run(dr, cr, 5)
+        T(lambda: dr._apply_flag("inverter_clock_frozen", True))   # FW6-01 (round 6): the golden is the whole test, so it is stated for the path where the inverter clock was NOT read (no read for more than 90 s)
+        run(dr, cr, 100)
         dr.service("recovery_execute", {"action": "RESTORE_PROFILE", "target_id": "", "confirmation": f"RESTORE {dr.profile.generation}"})
         seen, last = [], dr.urm.holds
         for t in range(700):
@@ -434,7 +438,7 @@ def section_1():
 
     dr15, seen15 = restore_at(1515)
     dr16, seen16 = restore_at(1516)
-    check("FW4-02-i1", "golden: the restore re-ticks slot 1 at a whole-house load of 1515 W (1515 + 8985 + 500 = 11000): verified, no hold", lambda: dr15.live.source[0] == 1 and not seen15 and dr15.urm.rec.result == K.RECOVERY_RESULT.index("APPLIED_VERIFIED"))
+    check("FW4-02-i1", "golden (the inverter clock not read, FW6-01): the restore re-ticks slot 1 at a whole-house load of 1515 W (1515 + 8985 + 500 = 11000): verified, no hold", lambda: dr15.live.source[0] == 1 and not seen15 and dr15.urm.rec.result == K.RECOVERY_RESULT.index("APPLIED_VERIFIED"))
     check("FW4-02-i2", "... and at 1516 W it is held: it asks again after 15, 30, 60 and 120 s and then every 300 s (the holds count up at 0, 15, 45, 105, 225 and 525 s)",
           lambda: dr16.live.source[0] == 0 and seen16 == [0, 15, 45, 105, 225, 525])
     dp_, cp_ = mk()

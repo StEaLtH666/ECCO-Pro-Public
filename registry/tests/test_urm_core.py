@@ -111,7 +111,7 @@ class Duo:
         e = self.e
         self.cpp_env_cmd = (f"ENV {e.now_ms} {int(e.bus_free)} {int(e.obligation_open)} {e.profile_class} {int(e.ct_fresh)} {int(e.ownership_ok)} {e.import_latest_w} "
                             f"{e.import_mean30_w} {e.tickable_mask} {e.secs_to_slot_end} {e.epoch} {e.feature_mask} {e.ceiling_latched_w} {int(e.ready)} {int(e.attest)} {int(e.grid_lost)} "
-                            f"{int(e.batt_ok)} {e.batt_discharge_w}")
+                            f"{int(e.batt_ok)} {e.batt_discharge_w} {int(e.clock_view_ok)}")
         self.cmp(self.cpp_env_cmd)
 
     def prof(self, p: P.FallbackProfileV2) -> None:
@@ -232,6 +232,8 @@ def import_ok_for(sim: Sim, e: U.UrmEnv, step: U.UrmStep, live_before: U.UrmLive
     # FW4-02 / FW5-01 / FW5-09 (an independent statement of the discharge rule, not the model's code): a step that starts or resumes grid charging, or raises a discharge floor, counts the battery's discharge and needs the reading;
     # the re-tick of a slot that is NOT running now (the planner only plans it for a tickable slot) does not
     retick_idle = step.raise_kind == G.RK_RETICK_SOURCE and 1 <= step.slot <= 6 and bool((e.tickable_mask >> (step.slot - 1)) & 1)
+    # FW6-01 (an independent statement again): the re-tick of a slot that is not running, with the inverter's own clock read too, cannot start the charger now: the planned charge is not added (the house import is judged alone)
+    retick_proven = retick_idle and e.clock_view_ok
     if step.raise_kind in (G.RK_RAISE_TARGET_GRID, G.RK_RAISE_TARGET_FLOOR) or (step.raise_kind == G.RK_RETICK_SOURCE and not retick_idle):
         if not e.batt_ok:
             return False
@@ -239,7 +241,7 @@ def import_ok_for(sim: Sim, e: U.UrmEnv, step: U.UrmStep, live_before: U.UrmLive
     if step.raise_kind == G.RK_RAISE_230:
         d = max(0, K.charger_ac_w(step.value) - K.charger_ac_w(live_before.r230)) if grid else 0
     elif step.raise_kind == G.RK_RETICK_SOURCE:
-        d = K.charger_ac_w(live_before.r230)
+        d = 0 if retick_proven else K.charger_ac_w(live_before.r230)
     elif step.raise_kind == G.RK_RAISE_POWER:
         ac = K.charger_ac_w(live_before.r230)
         d = max(0, min(step.value, ac) - min(step.power_old, ac)) if grid else 0
@@ -534,16 +536,58 @@ def directed(exe: Path) -> None:
     check("S1c ... and with NO battery reading a tickable re-tick is not held either (the reading is part of the discharge arithmetic only); the CT estimate still is", m.rec.result == RE["APPLIED_VERIFIED"] and m.holds == 0 and U.urm_e1_equal(prof, sim.live))
     check("S1c lockstep C++ == model (no reading)", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
     duo.close()
-    duo, sim, run = held_episode("S1c3", batt_ok=True, batt_discharge_w=0)
+    # FW6-01 (round 6): this scenario pinned "2600 + 8985 + 500 > 11000 holds a tickable re-tick". The design changed on purpose (part H review VF-01: an evening restore at 2 kW of house load lost the night charge): the re-tick of a tickable slot
+    # is judged against the house import alone WHEN the inverter's own clock was read too. The pin now states the path that keeps the whole test: the inverter clock was NOT read (clock_view_ok false), so the mask is the NTP view alone.
+    duo, sim, run = held_episode("S1c3", batt_ok=True, batt_discharge_w=0, clock_view_ok=False)
     duo.env(import_latest_w=2600, import_mean30_w=2600)
     duo.own("restore")
     run.run(200)
     m = duo.m
-    check("S1c ... and the CT estimate still holds the re-tick: 2600 + 8985 + 500 > 11000: held with R_RAISE_NO_HEADROOM, nothing re-ticked", m.stage == U.UST_R3_WAIT and m.holds >= 1 and m.last_hold_reason == K.REASON_R1_BY_NAME["R_RAISE_NO_HEADROOM"] and sim.live.source == [0] * 6)
+    check("S1c ... and with the inverter's own clock NOT read the CT estimate still holds the re-tick: 2600 + 8985 + 500 > 11000: held with R_RAISE_NO_HEADROOM, nothing re-ticked (FW6-01: the kept path)", m.stage == U.UST_R3_WAIT and m.holds >= 1 and m.last_hold_reason == K.REASON_R1_BY_NAME["R_RAISE_NO_HEADROOM"] and sim.live.source == [0] * 6)
     duo.env(import_latest_w=500, import_mean30_w=500)
     run.run(400)
     check("S1c ... and it completes when the house load is gone", duo.m.rec.result == RE["APPLIED_VERIFIED"] and U.urm_e1_equal(prof, sim.live))
     check("S1c lockstep C++ == model (CT hold)", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+
+    # S1e (FW6-01, round 6, part H review VF-01): the evening restore with the house on the grid. With the inverter's own clock read too, the re-tick of a tickable slot is judged against the house import ALONE (the planned charge starts at the slot
+    # start, hours away): 2600 W and 3000 W complete; a house that already leaves less than 500 W under the ceiling (10600 W) still holds it; a CT that is not fresh holds it; the other holds of the machine are untouched (lockstep C++ == model)
+    duo, sim, run = held_episode("S1e", batt_ok=True, batt_discharge_w=0)
+    duo.env(import_latest_w=3000, import_mean30_w=3000)
+    duo.own("restore")
+    run.run(300)
+    m = duo.m
+    check("S1e with the house importing 3000 W and the inverter clock read, both tickable slots are re-ticked and verified at once (no hold): the restore completes (on 4515eb5 it was held: 3000 + 8985 + 500 > 11000)", m.rec.result == RE["APPLIED_VERIFIED"] and m.holds == 0 and U.urm_e1_equal(prof, sim.live) and m.stage == U.UST_HOLD)
+    check("S1e lockstep C++ == model and no property violation (the independent gate check states the idle rule)", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+    duo, sim, run = held_episode("S1e2", batt_ok=True, batt_discharge_w=0)
+    duo.env(import_latest_w=10600, import_mean30_w=10600)
+    duo.own("restore")
+    run.run(200)
+    m = duo.m
+    check("S1e a house that already imports 10600 W (10600 + 0 + 500 > 11000) holds the re-tick with R_RAISE_NO_HEADROOM: nothing is ticked into a breach the watch would answer with F4", m.stage == U.UST_R3_WAIT and m.holds >= 1 and m.last_hold_reason == K.REASON_R1_BY_NAME["R_RAISE_NO_HEADROOM"] and sim.live.source == [0] * 6)
+    duo.env(import_latest_w=10500, import_mean30_w=10500)
+    run.run(400)
+    check("S1e ... golden: 10500 + 0 + 500 = 11000 is allowed (inclusive): the restore completes", duo.m.rec.result == RE["APPLIED_VERIFIED"] and U.urm_e1_equal(prof, sim.live))
+    check("S1e lockstep C++ == model (the boundary)", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+    duo, sim, run = held_episode("S1e3", batt_ok=True, batt_discharge_w=0)
+    duo.env(import_latest_w=2000, import_mean30_w=2000, ct_fresh=False)
+    duo.own("restore")
+    run.run(200)
+    m = duo.m
+    check("S1e a CT that is not fresh still holds the re-tick (R_RAISE_CT_UNTRUSTED): a stale CT is not a measurement, whatever the idle rule says", m.stage == U.UST_R3_WAIT and m.holds >= 1 and m.last_hold_reason == K.REASON_R1_BY_NAME["R_RAISE_CT_UNTRUSTED"] and sim.live.source == [0] * 6)
+    duo.env(ct_fresh=True)
+    run.run(400)
+    check("S1e ... and it completes when the CT is fresh again", duo.m.rec.result == RE["APPLIED_VERIFIED"] and U.urm_e1_equal(prof, sim.live))
+    check("S1e lockstep C++ == model (CT hold)", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+    duo, sim, run = held_episode("S1e4", batt_ok=True, batt_discharge_w=0)
+    duo.env(import_latest_w=2000, import_mean30_w=2000, grid_lost=True)
+    duo.own("restore")
+    run.run(200)
+    check("S1e a lost grid still holds the restore (no read, no re-tick: the islanded CT reads about 0 and says nothing)", duo.m.stage == U.UST_R3_READ and sim.live.source == [0] * 6)
+    check("S1e lockstep C++ == model (grid lost)", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
     duo.close()
 
     # S1d (FW5-09 / F7): the kinds that DO count the discharge (a Grid slot's target raise) hold with the battery covering the load, and with no reading; the lockstep proves the sign and the term
@@ -607,10 +651,12 @@ def directed(exe: Path) -> None:
     duo.close()
 
     # S4: the restore cannot get headroom: BLOCKED_HEADROOM at the bound, with the held-back mask
+    # FW6-01 (round 6): this scenario pins the WHOLE gate test for a re-tick (10100 + 8985 + 500 > 11000). The design changed on purpose (part H review VF-01): with the inverter's own clock read too, the re-tick of a tickable slot is judged
+    # against the house import alone. The pin now states the path that keeps the whole test: the inverter clock NOT read (clock_view_ok false: the mask is the NTP view alone); S4c / S4d state the new path
     name, duo, sim, run = scenario("S4", mode=1)
     sim.live.source = [1, 0, 0, 1, 0, 0]
     sim.live.r230 = 60
-    duo.env(obligation_open=True, import_latest_w=10200, import_mean30_w=10100, secs_to_slot_end=0)
+    duo.env(obligation_open=True, import_latest_w=10200, import_mean30_w=10100, secs_to_slot_end=0, clock_view_ok=False)
     duo.trig(SUP, RR["SUPERVISION_LOST"])
     n = 0
     while n < 40000 and duo.m.stage != U.UST_HOLD:
@@ -628,9 +674,10 @@ def directed(exe: Path) -> None:
     duo.close()
 
     # S4b: the ceiling latched at the lease start (9000 W) is honoured by the restore: 1500 + 8985 + 500 = 10985 W does not fit
+    # (FW6-01: ... when the inverter's own clock was NOT read, the kept path; S4d states the ceiling with the clock read)
     name, duo, sim, run = scenario("S4b", mode=1)
     sim.live.source = [1, 0, 0, 1, 0, 0]
-    duo.env(obligation_open=True, import_latest_w=1500, import_mean30_w=1400, secs_to_slot_end=0, ceiling_latched_w=9000)
+    duo.env(obligation_open=True, import_latest_w=1500, import_mean30_w=1400, secs_to_slot_end=0, ceiling_latched_w=9000, clock_view_ok=False)
     duo.trig(SUP, RR["SUPERVISION_LOST"])
     n = 0
     while n < 40000 and duo.m.stage != U.UST_HOLD:
@@ -638,6 +685,34 @@ def directed(exe: Path) -> None:
         n += 1
     m = duo.m
     check("S4b the latched ceiling 9000 W is recorded and honoured: the re-tick never fits, BLOCKED_HEADROOM, no Grid bit written",
+          m.rec.latched_ceiling_w == 9000 and m.rec.result == RE["BLOCKED_HEADROOM"] and sim.live.source == [0] * 6 and lockstep_clean(duo, sim), str(duo.diffs[:1]) + str(sim.violations[:2]))
+    duo.close()
+
+    # S4c / S4d (FW6-01): with the inverter's own clock read, the re-tick is judged against the house import alone: 10100 W of house leaves 500 W under the ceiling (10100 + 500 <= 11000): the restore completes; the latched ceiling
+    # of the lease still bounds the house (9000 W: 8600 + 500 = 9100 > 9000: never re-ticked, BLOCKED_HEADROOM)
+    name, duo, sim, run = scenario("S4c", mode=1)
+    sim.live.source = [1, 0, 0, 1, 0, 0]
+    sim.live.r230 = 60
+    duo.env(obligation_open=True, import_latest_w=10200, import_mean30_w=10100, secs_to_slot_end=0, clock_view_ok=True)
+    duo.trig(SUP, RR["SUPERVISION_LOST"])
+    n = 0
+    while n < 4000 and duo.m.stage != U.UST_HOLD:
+        run.tick(5000)
+        n += 1
+    m = duo.m
+    check("S4c with the inverter clock read and the house at 10100 W (10200 latest: 10200 + 500 <= 11000) the Grid bits ARE re-ticked and the restore completes: the planned charge is not added for a slot that cannot start now",
+          m.stage == U.UST_HOLD and m.rec.result == RE["APPLIED_VERIFIED"] and U.urm_e1_equal(prof, sim.live) and lockstep_clean(duo, sim), f"ticks={n} result={m.rec.result} " + str(duo.diffs[:1]) + str(sim.violations[:2]))
+    duo.close()
+    name, duo, sim, run = scenario("S4d", mode=1)
+    sim.live.source = [1, 0, 0, 1, 0, 0]
+    duo.env(obligation_open=True, import_latest_w=8600, import_mean30_w=8600, secs_to_slot_end=0, ceiling_latched_w=9000, clock_view_ok=True)
+    duo.trig(SUP, RR["SUPERVISION_LOST"])
+    n = 0
+    while n < 40000 and duo.m.stage != U.UST_HOLD:
+        run.tick(5000)
+        n += 1
+    m = duo.m
+    check("S4d the latched ceiling 9000 W bounds the house even for an idle re-tick (8600 + 500 = 9100 > 9000): BLOCKED_HEADROOM, no Grid bit written, the record keeps 9000",
           m.rec.latched_ceiling_w == 9000 and m.rec.result == RE["BLOCKED_HEADROOM"] and sim.live.source == [0] * 6 and lockstep_clean(duo, sim), str(duo.diffs[:1]) + str(sim.violations[:2]))
     duo.close()
 
@@ -1052,6 +1127,8 @@ def main() -> None:
             rg: random.Random = ctx["rg"]
             duo.env(obligation_open=rg.random() < 0.7, ct_fresh=rg.random() < 0.85, import_latest_w=rg.choice((800, 1500, 4000, 9000, 10400)), import_mean30_w=rg.choice((800, 1500, 4000, 9000)),
                     tickable_mask=rg.choice((0, 63, 9)), secs_to_slot_end=rg.choice((0, 600, 5000)), ceiling_latched_w=rg.choice((0, 9000, 11000)))
+            cv = random.Random(seed * 7919 + 13)  # FW6-01: its own stream (the draws of the earlier scenarios stay as they were): whether the inverter's own clock was read
+            duo.env(clock_view_ok=cv.random() < 0.8)
             if rg.random() < 0.7:
                 f4r, rr = rg.choice(trig_pool)
                 duo.trig(f4r, rr)
@@ -1061,6 +1138,7 @@ def main() -> None:
                 if rg.random() < 0.05:
                     duo.env(ct_fresh=rg.random() < 0.8, bus_free=rg.random() < 0.8, ownership_ok=rg.random() < 0.9, tickable_mask=rg.choice((0, 63, 9)),
                             import_latest_w=rg.choice((800, 1500, 4000, 9000, 10400)), obligation_open=rg.random() < 0.3)
+                    duo.env(clock_view_ok=cv.random() < 0.8)
                 elif rg.random() < 0.3:
                     duo.env(bus_free=True)
                 r = rg.random()
@@ -1145,6 +1223,9 @@ def main() -> None:
             ("a defective record at boot is trusted", "const bool bad = rec_load == RL_WRONG_SIZE || recovery_v2_defect(rec) != RV2_DEFECT_NONE;", "const bool bad = rec_load == RL_WRONG_SIZE;"),
             ("a non-CLEAR boot record does not re-assert F4", "  f4_trigger(m.f4, F4R_BOOT_OPEN_OBLIGATION, e.now_ms);\n  m.f4_asked = true;\n  m.stage_ms = e.now_ms;\n  m.settle_hold", "  m.f4_asked = true;\n  m.stage_ms = e.now_ms;\n  m.settle_hold"),
             ("the lowering write is not bounded", "if (s.kind == US_WRITE && m.lower_tries < 6) {", "if (s.kind == US_WRITE) {"),
+            ("FW6-01: a re-tick is stated idle without the inverter clock having been read", "    g.idle_slot = e.clock_view_ok;", "    g.idle_slot = true;"),
+            ("FW6-01: a re-tick is never stated idle", "    g.idle_slot = e.clock_view_ok;", "    g.idle_slot = false;"),
+            ("FW6-01: an idle re-tick is stated for a slot that is not tickable", "((e.tickable_mask >> (s.slot - 1)) & 1u) != 0) {\n    g.discharge_rule = DR_NEVER;", "(true) {\n    g.discharge_rule = DR_NEVER;"),
             ("F4 slots are recorded for four slots only", "m.rec.f4_slots = (uint8_t) (m.f4.episode_slots & 0x3Fu);\n  m.rec.held_back_mask", "m.rec.f4_slots = (uint8_t) (m.f4.episode_slots & 0x0Fu);\n  m.rec.held_back_mask"),
         ]
         survivors = []
