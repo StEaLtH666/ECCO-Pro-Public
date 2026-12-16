@@ -57,6 +57,9 @@ RESULT_PATTERNS = (
     ("DEFER", re.compile(r"^Deferred - inverter write path busy; will retry$")),
     ("CANCELLED", re.compile(r"^Correction cancelled(?: - confirmed NTP time unavailable)?$")),
     ("BOOT", re.compile(r"^None since boot$")),
+    # the MANUAL Sync Inverter Clock guard refused (FW3, owner direction 6): nothing was written, so it is no correction and opens no episode. The four sentences are built in the firmware
+    # runtime header (the three guard refusals) and the stage 3.4 YAML (the lease, obligation and latch refusal); parse_result names the reason.
+    ("REFUSED", re.compile(r"^Manual sync REFUSED - (?P<why>.+)$")),
 )
 LOG_KINDS = {
     "rtc_queued": "START", "rtc_policy": "POLICY", "rtc_write_start": "WRITE", "rtc_write_ack": "ACK", "rtc_write_error": "WRITE_ERR",
@@ -73,6 +76,10 @@ def parse_result(text: str):
             d = {k: v for k, v in m.groupdict().items() if v is not None}
             if kind == "FAILED":
                 d["why"] = "communication" if "communication" in text else "retries"
+            if kind == "REFUSED":
+                w = d["why"]
+                d["reason"] = ("would_run" if w.startswith("it would start grid charge slot ") else "clock_unknown" if w.startswith("the inverter clock was not read")
+                               else "table_unknown" if "charge schedule was not read" in w else "busy" if w.startswith("a lease, an open obligation") else "other")
             return kind, d
     return None, {}
 
@@ -229,6 +236,10 @@ def _steps(ctx: Ctx) -> list:
                             "string", x.ref)
                 continue
             if kind == "BOOT":
+                continue
+            if kind == "REFUSED":
+                # a refused manual sync wrote nothing: no correction, no episode; kept as one info line so the refusal is not lost
+                ctx.ev.diag("info", "manual-sync-refused", f"Manual sync refused ({d['reason']}); nothing was written", x.ref)
                 continue
             out.append([x.t, kind, d, "ha", [x.ref]])
     for e in ctx.ev.logs:

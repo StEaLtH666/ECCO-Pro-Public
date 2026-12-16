@@ -3,9 +3,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   TAG, WIDE_OPEN_FROM, FOLDABLE_TYPES, SAFE_ACTIONS, WORDS, validateConfig, foldability, foldBlockers, partition, childConfig, screenQueries,
-  isVisible, defaultOpen, resolveOpen, countText, renderSkeleton, esc, moreInfoReadOnly,
+  isVisible, defaultOpen, resolveOpen, countText, renderSkeleton, esc, moreInfoReadOnly, HEALTH_DOMAINS, HEALTH_NAME_PARTS, healthEntityIn,
 } from '../ecco-fold-card.js';
-import { tile, chart, heading, markdown, good, controls, hiddenControls } from './helpers.mjs';
+import { tile, chart, heading, markdown, good, controls, hiddenControls, healthTiles, plainDisplays } from './helpers.mjs';
 
 test('the tag, the wide-open width and the lists the card works from', () => {
   assert.equal(TAG, 'ecco-fold-card');
@@ -67,7 +67,7 @@ test('a tile that carries any control, action or script that could act is NEVER 
 
 test('VD-02: a control EMBEDDED in a tile, or behind a more-info dialog, is never folded (each of these folded on 9a8ef71)', () => {
   const list = hiddenControls();
-  assert.ok(list.length >= 16);
+  assert.ok(list.length >= 22, 'the 16 cases of VD-02 and the 6 of H-01');
   for (const [what, c, why] of list) {
     const f = foldability(c);
     assert.equal(f.foldable, false, `${what} must not be foldable`);
@@ -97,6 +97,59 @@ test('VD-02: what stays foldable: a more-info on a read-only entity, a display o
     yaxis: [{ decimals: 1, apex_config: { title: { text: 'p/kWh' } } }],
   });
   ok('a heading with no badges', heading());
+});
+
+test('H-01: the ApexCharts exemption belongs to a card of type custom:apexcharts-card, not to a name: an ApexCharts card keeps its option blocks, also when it is nested; no other card gets them', () => {
+  const ok = (what, c) => { const f = foldability(c); assert.equal(f.foldable, true, `${what}: ${f.reasons.join('; ')}`); };
+  const apexOptions = {
+    series: [{ entity: 'sensor.example', type: 'area', name: 'A' }, { entity: 'sensor.example2', type: 'column' }, { entity: 'sensor.example3', type: 'line', show: { in_header: true } }],
+    all_series_config: { type: 'line' }, apex_config: { chart: { type: 'area' }, stroke: { curve: 'smooth' } }, yaxis: [{ decimals: 1, apex_config: { title: { text: 'p/kWh' } } }],
+  };
+  ok('an ApexCharts card with all four option blocks', { ...chart(), ...apexOptions });
+  ok('an ApexCharts card nested in a button-card custom field keeps its option blocks (the enclosing card of the series is the ApexCharts card)', tile('X', { custom_fields: { c: { card: { ...chart(), ...apexOptions } } } }));
+  ok('an ApexCharts card nested in a markdown card', { type: 'markdown', content: 'x', card: { ...chart(), ...apexOptions } });
+  // the same four blocks on a card that is not an ApexCharts card are walked like any other object: a typed object in them is a card
+  for (const k of ['series', 'yaxis', 'apex_config', 'all_series_config']) {
+    for (const host of [tile('X'), { type: 'markdown', content: 'x' }, heading()]) {
+      const f = foldability({ ...host, [k]: { card: { type: 'entities', entities: ['switch.example'] } } });
+      assert.equal(f.foldable, false, `${host.type} with ${k}.card must not fold`);
+      assert.match(f.reasons.join(' | '), new RegExp(`${k}\\.card is a nested entities card`));
+    }
+  }
+  // an ApexCharts card cannot make its neighbour's blocks exempt: the exemption does not travel to a sibling or a child of another type
+  const sibling = tile('X', { custom_fields: { a: { card: { ...chart() } }, series: { card: { type: 'entities', entities: ['switch.example'] } } } });
+  assert.equal(foldability(sibling).foldable, false, 'a nested ApexCharts card does not exempt the custom field next to it');
+});
+
+test('H-02: a tile that names a health, alarm, fault, warning, latch or alert entity is never folded, whatever it does with it (each of these folded on 4515eb5)', () => {
+  const list = healthTiles();
+  assert.ok(list.length >= 11);
+  for (const [what, c, why] of list) {
+    const f = foldability(c);
+    assert.equal(f.foldable, false, `${what} must not be foldable`);
+    assert.match(f.reasons.join(' | '), why, `${what}: ${f.reasons.join(' | ')}`);
+    assert.match(f.reasons.join(' | '), /carries a health, alarm, fault, warning, latch or alert state/, `${what}: the reason says why`);
+  }
+  const p = partition(list.map(([, c]) => c));
+  assert.equal(p.folded.length, 0, 'every one of them is drawn open, above the heading');
+  assert.equal(p.kept.length, list.length);
+  // the other tiles still fold
+  for (const [what, c] of plainDisplays()) { const f = foldability(c); assert.equal(f.foldable, true, `${what}: ${f.reasons.join('; ')}`); }
+});
+
+test('H-02: the health pattern is exported; it reads domain and name only, and every name part refuses an entity and nothing else', () => {
+  assert.ok(Array.isArray(HEALTH_DOMAINS) && Array.isArray(HEALTH_NAME_PARTS) && Object.isFrozen(HEALTH_DOMAINS) && Object.isFrozen(HEALTH_NAME_PARTS));
+  assert.deepEqual([...HEALTH_DOMAINS], ['binary_sensor', 'sensor', 'input_boolean', 'input_text', 'switch', 'event', 'update']);
+  assert.ok(HEALTH_NAME_PARTS.length >= 20);
+  for (const part of HEALTH_NAME_PARTS) for (const dom of HEALTH_DOMAINS) assert.equal(healthEntityIn(`${dom}.x_${part}_y`), `${dom}.x_${part}_y`, `${dom} ${part}`);
+  for (const part of HEALTH_NAME_PARTS) assert.match(foldBlockers(tile('X', { entity: `sensor.x_${part}`, tap_action: { action: 'none' } })).join(' | '), /health, alarm, fault, warning, latch or alert state/, part);
+  for (const ok of ['sensor.ecco_clock_dongle_ecco_battery_soc', 'sensor.example_import_rate', 'binary_sensor.example_grid_import_ok', 'sensor.', 'sensor', 'light.example_alarm', 'button.example_alert', 'number.example_fault', 'select.example_health'])
+    assert.equal(healthEntityIn(ok), null, ok);
+  assert.equal(healthEntityIn('text a binary_sensor.ecco_recovery_latch more text'), 'binary_sensor.ecco_recovery_latch');
+  assert.equal(healthEntityIn(undefined), null);
+  assert.equal(healthEntityIn(7), null);
+  // the safe direction for an id the pattern half-matches: the whole id is named in the reason
+  assert.equal(healthEntityIn("states['sensor.ecco_inverter_fault_code']?.state"), 'sensor.ecco_inverter_fault_code');
 });
 
 test('VD-02: the entity rule is exported and reads only the domain: read-only kinds pass, a control kind or an unreadable id does not', () => {

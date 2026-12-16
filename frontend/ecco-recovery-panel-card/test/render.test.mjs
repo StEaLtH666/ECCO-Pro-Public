@@ -43,7 +43,10 @@ test('readiness: ticks, crosses and question marks, with the failing count', () 
   const failing = html({ ...RECOVERED, recovery_ready: 'off', recovery_readiness: 'CT_NOT_FRESH' });
   assert.match(failing, /1 check failing\./);
   assert.match(failing, /<li class="fail"><span class="mk">&#10007;<\/span><span>Grid measurement fresh<\/span><\/li>/);
-  assert.equal((failing.match(/<li class="pass">/g) || []).length, 10);
+  // CHANGED DELIBERATELY (VC-12 / F9): ten checks since FIRMWARE_IDENTITY was removed, so nine pass when one fails (was ten of eleven)
+  assert.equal((failing.match(/<li class="pass">/g) || []).length, 9);
+  assert.doesNotMatch(failing, /Firmware is the expected release/);
+  assert.doesNotMatch(failing, /The dongle is checking the inverter again/, 'the sentence belongs to the verification check only');
   assert.match(html({ recovery_readiness: 'READY' }), /Every re-activation check passes\./);
   assert.match(html({ recovery_readiness: 'unknown' }), /Readiness cannot be read\./);
   assert.match(html({ recovery_readiness: 'unknown' }), /<li class="unknown">/);
@@ -146,4 +149,13 @@ test('style: the card reads no Home Assistant text or surface variable and has n
   const own = css.slice(css.lastIndexOf(':host{display:block}'));
   assert.doesNotMatch(own, /#[0-9a-fA-F]{3,8}\b|rgba?\(/, 'the card-specific rules use tokens only');
   for (const pale of ['#8ff0c3', '#ffd88a', '#9fd2ff', '#ff8d98', '#ff9aa5', '#ffb3bb', '#3ddc97', '#ff5c6c']) assert.ok(!own.includes(pale), `${pale} was a fixed colour`);
+});
+
+test('readiness: a failing RESULT_NOT_VERIFIED says in plain words that the dongle is checking the inverter again, once, under the checks (FAILS on 4515eb5)', () => {
+  const h = html({ ...RECOVERED, recovery_ready: 'off', recovery_readiness: 'RESULT_NOT_VERIFIED' });
+  assert.match(h, /<li class="fail"><span class="mk">&#10007;<\/span><span>Restore verified \(or live state matches\)<\/span><\/li>/, 'the row itself is unchanged');
+  assert.equal((h.match(/The dongle is checking the inverter again\./g) || []).length, 1);
+  assert.match(part(h, 'readiness'), /<div class="sub" data-part="readiness-hint">The dongle is checking the inverter again\. This usually clears within one to two minutes after a stop or a restore\.<\/div>/);
+  assert.doesNotMatch(html({ ...RECOVERED, recovery_readiness: 'READY' }), /checking the inverter again/);
+  assert.doesNotMatch(html({ recovery_readiness: 'unknown' }), /checking the inverter again/);
 });

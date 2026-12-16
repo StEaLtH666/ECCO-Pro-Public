@@ -44,7 +44,16 @@ A tile is folded only when it is a plain display: type `heading`, `markdown`, `c
 - no card or badge EMBEDDED in the tile (under `card`, `cards`, `badges`, `elements`, `entities`, `header` or `footer`, or any nested object whose `type` is a
   custom card or a Home Assistant card) unless it is itself a foldable type (and an embedded `custom:button-card` says `tap_action` too): the same rule is
   applied again at every depth, so a button-card that embeds an entities card or the STOP button is never folded (VD-02). ApexCharts series kinds (`line`,
-  `area`, `column`) are options, not cards. A heading with badges is therefore not folded (a badge is an embedded card),
+  `area`, `column`) are options, not cards, but only inside a card whose type is `custom:apexcharts-card` (H-01): a custom field of a button-card that is
+  merely NAMED `series`, `yaxis`, `apex_config` or `all_series_config` gets no such exemption. A heading with badges is therefore not folded (a badge is an
+  embedded card),
+- no entity that carries a health, alarm, fault, warning, latch or alert state (H-02): every text and every key of the tile is read for an entity id whose domain
+  is one of `binary_sensor`, `sensor`, `input_boolean`, `input_text`, `switch`, `event`, `update` and whose name contains one of `inverter_system_state`,
+  `inverter_warning`, `inverter_fault`, `alarm`, `fault`, `warning`, `alert`, `health`, `latch`, `recovery`, `rtc_stall`, `ntp_synced`, `telemetry_online`,
+  `configuration_online`, `read_failures`, `grid_connected`, `deadman`, `supervision`, `stop_owed`, `problem` or `error` (exported as `HEALTH_DOMAINS` and
+  `HEALTH_NAME_PARTS`; the dashboard test of the generated Production file spells the same two lists and a test compares them). A markdown card that shows the
+  recovery latch, a button-card on an alert, or a more-info on the inverter fault sensor is therefore kept open. The rule goes by name: an entity whose id none of
+  these patterns knows is not caught, so a new health entity with an unusual name needs its pattern added to both lists,
 - no `service`, `perform_action`, `service_data`, `call-service`, `navigation_path`, `url_path` or `confirmation` key,
 - no script text that calls a service, the API or the network.
 
@@ -78,7 +87,8 @@ The card calls no service, reads no entity, opens no connection and stores nothi
 
 ## Tests
 
-`npm test` (node, no DOM needed: a small fake DOM and a fake card helper): the configuration, 17 kinds of tile that must never be folded and 16 more that
-used to slip through (VD-02: embedded cards, more-info on a control entity), the open and closed rules, the element's behaviour (lazy creation, order, hass, memory, media queries, placeholders), and source guards.
+`npm test` (node, no DOM needed: a small fake DOM and a fake card helper): the configuration, 17 kinds of tile that must never be folded, 16 more that
+used to slip through (VD-02: embedded cards, more-info on a control entity), 6 more of the ApexCharts option names (H-01) and 11 tiles that name a health
+entity (H-02), the open and closed rules, the element's behaviour (lazy creation, order, hass, memory, media queries, placeholders), and source guards.
 The real DOM (a real heading button, a keyboard, a real height) is proven in the offline Chrome rig (`tools/ui_rig/test/fold.test.mjs`).
 The generated design block between the `ecco-design` markers is written by `node frontend/ecco-design/tools/sync_design.mjs --write`.

@@ -71,4 +71,39 @@ export const hiddenControls = () => [
   ['an embedded button-card that does not say tap_action (its default tap toggles)', tile('X', { custom_fields: { a: { card: { type: 'custom:button-card', name: 'n' } } } }), /custom_fields\.a\.card: a button-card must say tap_action/],
   ['an embedded card in a list of cards', tile('X', { custom_fields: { a: { cards: [{ type: 'markdown', content: 'x' }, { type: 'entities', entities: [] }] } } }), /cards\[1\] is a nested entities card/],
   ['a markdown tile that embeds a conditional card', { type: 'markdown', content: 'x', card: { type: 'conditional', conditions: [], card: { type: 'button', entity: 'button.example' } } }, /nested conditional card/],
+  // H-01 (independent review of 16 Dec 2026): the ApexCharts exemption belongs to a card of type custom:apexcharts-card, NOT to any object that happens to be called series, yaxis,
+  // apex_config or all_series_config. The first four of these folded on 4515eb5 (the exemption was keyed on the option name, anywhere in a tile); each is the reviewer's own probe case.
+  ['H-01: a button-card custom field named series that embeds an entities card', tile('X', { custom_fields: { series: { card: { type: 'entities', entities: ['switch.example'] } } } }), /custom_fields\.series\.card is a nested entities card/],
+  ['H-01: a button-card custom field named yaxis that embeds the tile card of the STOP button', tile('X', { custom_fields: { yaxis: { card: { type: 'tile', entity: 'button.example' } } } }), /custom_fields\.yaxis\.card is a nested tile card/],
+  ['H-01: a button-card custom field named apex_config that embeds a button card', tile('X', { custom_fields: { apex_config: { card: { type: 'button', entity: 'button.example' } } } }), /custom_fields\.apex_config\.card is a nested button card/],
+  ['H-01: a button-card custom field named all_series_config that embeds a button-card with no tap_action', tile('X', { custom_fields: { all_series_config: { card: { type: 'custom:button-card', entity: 'switch.example' } } } }), /custom_fields\.all_series_config\.card: a button-card must say tap_action/],
+  ['H-01: the same names on a markdown tile (not an ApexCharts card) hide nothing either', { type: 'markdown', content: 'x', series: [{ type: 'entities', entities: ['switch.example'] }], yaxis: { card: { type: 'button', entity: 'button.example' } } }, /series\[0\] is a nested entities card|yaxis\.card is a nested button card/],
+  ['H-01: an ApexCharts-named block directly on a button-card, with a nested card two levels down', tile('X', { apex_config: { a: { b: { type: 'custom:ecco-controls-card' } } } }), /apex_config\.a\.b is a nested custom:ecco-controls-card card/],
+];
+
+/**
+ * H-02 (independent review of 16 Dec 2026): a tile that NAMES an entity which carries a health, alarm, fault, warning, latch or alert state is never folded, whatever the tile does with it
+ * (a display with tap none, a more-info on a sensor, an ApexCharts series, a script text). Before, only the build-time name test of the generated dashboards protected these, so an edit
+ * made in the Home Assistant interface could fold them. The first three are the reviewer's own probe cases (each folded on 4515eb5).
+ */
+export const healthTiles = () => [
+  ['a markdown card that shows the recovery latch', { type: 'markdown', content: "Recovery latch: {{ states('binary_sensor.ecco_recovery_latch') }}" }, /binary_sensor\.ecco_recovery_latch/],
+  ['a button-card that shows an alert, tap none', { type: 'custom:button-card', entity: 'binary_sensor.ecco_alert_active', show_state: true, tap_action: { action: 'none' } }, /binary_sensor\.ecco_alert_active/],
+  ['a button-card that shows the inverter fault code, more-info on the sensor', { type: 'custom:button-card', entity: 'sensor.ecco_clock_dongle_ecco_inverter_fault', show_state: true, tap_action: { action: 'more-info' } }, /inverter_fault/],
+  ['the inverter state read inside a script text', tile('X', { custom_fields: { body: '[[[ return states["sensor.ecco_clock_dongle_ecco_inverter_system_state"].state; ]]]' } }), /inverter_system_state/],
+  ['an ApexCharts series on the inverter warning', { ...chart(), series: [{ entity: 'sensor.ecco_clock_dongle_ecco_inverter_warning', name: 'W' }] }, /inverter_warning/],
+  ['a nested card that shows an alarm', tile('X', { custom_fields: { a: { card: { type: 'markdown', content: "{{ states('binary_sensor.ecco_example_alarm') }}" } } } }), /binary_sensor\.ecco_example_alarm/],
+  ['a tile naming a warning switch (a display with tap none)', tile('X', { entity: 'switch.ecco_example_warning', tap_action: { action: 'none' } }), /switch\.ecco_example_warning/],
+  ['a tile naming a health entity in a card_mod style', tile('X', { card_mod: { style: "ha-card::after { content: '{{ states(\"sensor.ecco_example_health\") }}'; }" } }), /sensor\.ecco_example_health/],
+  ['a read-failures counter', tile('X', { entity: 'sensor.ecco_clock_dongle_telemetry_read_failures_since_boot', tap_action: { action: 'none' } }), /read_failures/],
+  ['a planned stop owed flag', tile('X', { entity: 'binary_sensor.ecco_clock_dongle_ecco_planned_stop_owed', tap_action: { action: 'none' } }), /stop_owed/],
+  ['an entity named in an object key', tile('X', { custom_fields: { 'sensor.ecco_example_error': 'x' } }), /sensor\.ecco_example_error/],
+];
+
+/** Display tiles that are NOT health entities and still fold (the rule must not refuse everything). */
+export const plainDisplays = () => [
+  ['the battery level', tile('X', { entity: 'sensor.ecco_clock_dongle_ecco_battery_soc', tap_action: { action: 'none' } })],
+  ['a tariff rate', tile('X', { custom_fields: { body: '[[[ return states["sensor.example_import_rate"].state; ]]]' } })],
+  ['an ApexCharts rate chart', { ...chart(), series: [{ entity: 'sensor.example_import_rate', name: 'Rate' }] }],
+  ['the word alert in a name, not in an entity id', tile('Alert settings and the latch words', { custom_fields: { body: 'Nothing to alarm about: health tips, recovery plans, errors of the past' } })],
 ];

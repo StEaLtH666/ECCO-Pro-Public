@@ -9,9 +9,11 @@
  *   - It folds a tile only when the tile is a plain display: type heading, markdown, custom:apexcharts-card or custom:button-card, with no
  *     template (a template could add a control the card cannot see), no action other than "none" or "more-info" anywhere in its
  *     configuration (a button-card must say so explicitly: its default tap is a toggle), no service, navigation or confirmation key, and no
- *     script text that calls a service, the API or the network. Any other tile is NEVER folded: it is drawn above the heading, always open,
- *     whatever the configuration asked for. So a control, a guarded action, STOP GRID CHARGING, a recovery state or an alert cannot be
- *     hidden by this card, even by a mistake in a dashboard.
+ *     script text that calls a service, the API or the network, and no entity whose id carries a health, alarm, fault, warning, latch or alert
+ *     state (H-02: the name patterns of HEALTH_DOMAINS and HEALTH_NAME_PARTS, read in every text and key of the tile). Any other tile is NEVER
+ *     folded: it is drawn above the heading, always open, whatever the configuration asked for. So a control, a guarded action, STOP GRID
+ *     CHARGING, a recovery state or an alert cannot be hidden by this card, even by a mistake in a dashboard. An entity with an unusual name that
+ *     none of the patterns knows is not caught: the generated dashboards are held to the same list by their own test.
  *   - Nothing is deleted: the tiles are created on the first opening (so they draw at their real width), kept alive afterwards and only
  *     hidden when the fold is closed. Every entity and card stays configured and reachable with one tap.
  *
@@ -103,8 +105,13 @@ const CONTROL_KEYS = Object.freeze(['perform_action', 'service', 'service_data',
  */
 /** Where a card or a badge can sit inside another card's configuration (a nested object with a type under one of these keys is a card). */
 const CARD_SLOTS = Object.freeze(['card', 'cards', 'badges', 'elements', 'entities', 'header', 'footer']);
-/** The ApexCharts option blocks: their objects carry a `type` of their own (line, area, column ...), which is a series kind and not a card. */
+/**
+ * The ApexCharts option blocks: their objects carry a `type` of their own (line, area, column ...), which is a series kind and not a card. H-01 (independent review of 16 Dec 2026): the
+ * exemption belongs to a card whose type is custom:apexcharts-card and to nothing else. It used to be keyed on the option NAME anywhere in a tile, so a button-card custom field called
+ * series, yaxis, apex_config or all_series_config could embed an entities card or the STOP button and still be folded.
+ */
 const APEX_OPTION_KEYS = Object.freeze(['series', 'all_series_config', 'apex_config', 'yaxis']);
+const APEX_CARD_TYPE = 'custom:apexcharts-card';
 /** Home Assistant's own card types: an object that carries one of them as its `type` is a card wherever it sits. (ApexCharts series types such as line or area are not in the list.) */
 const HA_CARD_TYPES = Object.freeze(['alarm-panel', 'area', 'button', 'calendar', 'conditional', 'distribution', 'entities', 'entity', 'entity-filter', 'gauge', 'glance', 'grid',
   'heading', 'history-graph', 'horizontal-stack', 'humidifier', 'iframe', 'light', 'logbook', 'map', 'markdown', 'media-control', 'picture', 'picture-elements', 'picture-entity',
@@ -113,6 +120,24 @@ const HA_CARD_TYPES = Object.freeze(['alarm-panel', 'area', 'button', 'calendar'
 /** The entity kinds whose more-info dialog is a display only. Everything else (button, switch, script, input helpers, number, select, light, lock, cover, ...) can carry a control. */
 const READ_ONLY_DOMAINS = Object.freeze(['sensor', 'binary_sensor', 'weather', 'sun', 'person', 'zone', 'device_tracker', 'calendar', 'event', 'image', 'proximity', 'air_quality', 'geo_location']);
 const ENTITY_ID = /^[a-z0-9_]+\.[a-z0-9_]+$/;
+
+/**
+ * H-02 (independent review of 16 Dec 2026): the entity ids that carry a health, alarm, fault, warning, latch or alert state. The README and this header said the card refuses such a tile by
+ * itself; only the build-time test of the generated dashboards did, so a tile added in the Home Assistant interface could fold one. The same two lists are spelled in the dashboard test
+ * (home-assistant/tests/test_ecco_product_dashboards.py, HEALTH_DOMAINS and HEALTH_NAME_PARTS) and a test there compares them with these, name for name and in order: change them together.
+ * An id is health when its domain is in HEALTH_DOMAINS and its object id contains one of HEALTH_NAME_PARTS.
+ */
+export const HEALTH_DOMAINS = Object.freeze(['binary_sensor', 'sensor', 'input_boolean', 'input_text', 'switch', 'event', 'update']);
+export const HEALTH_NAME_PARTS = Object.freeze(['inverter_system_state', 'inverter_warning', 'inverter_fault', 'alarm', 'fault', 'warning', 'alert', 'health', 'latch', 'recovery',
+  'rtc_stall', 'ntp_synced', 'telemetry_online', 'configuration_online', 'read_failures', 'grid_connected', 'deadman', 'supervision', 'stop_owed', 'problem', 'error']);
+const HEALTH_ID = new RegExp(`\\b(?:${HEALTH_DOMAINS.join('|')})\\.[a-z0-9_]*(?:${HEALTH_NAME_PARTS.join('|')})[a-z0-9_]*`);   // not global: exec keeps no state
+
+/** The first health entity id named anywhere in a text (a configuration value, a key, a script or a template), or null. Text that is not a string names nothing. */
+export function healthEntityIn(text) {
+  if (typeof text !== 'string') return null;
+  const m = HEALTH_ID.exec(text);
+  return m ? m[0] : null;
+}
 
 /** True when the more-info dialog of this entity id is a display only. An id this guard cannot read is not. */
 export function moreInfoReadOnly(entityId) {
@@ -135,16 +160,24 @@ export function foldBlockers(cfg) {
     if (!FOLDABLE_TYPES.includes(v.type)) why.push(`${here} is a nested ${v.type} card, which is not a display type that may be folded`);
     if (v.type === 'custom:button-card') tapRule(v, `${here}: `);
   };
-  // walk(value, path, entity of the nearest card or badge above, sits in a card slot, inside an ApexCharts option block)
-  (function walk(v, path, entity, slot, apex) {
+  const healthRule = (here, text) => {
+    const id = healthEntityIn(text);
+    if (id) why.push(`${here} names ${id}, an entity that carries a health, alarm, fault, warning, latch or alert state, which is never folded`);
+  };
+  // walk(value, path, entity of the nearest card or badge above, sits in a card slot, type of the nearest enclosing card, inside an ApexCharts option block of an ApexCharts card)
+  (function walk(v, path, entity, slot, host, apex) {
     if (typeof v === 'string') {
       if (UNSAFE_TEXT.test(v)) why.push(`${path} holds script text that could act`);
+      healthRule(path, v);
     } else if (Array.isArray(v)) {
-      v.forEach((x, i) => walk(x, `${path}[${i}]`, entity, slot, apex));
+      v.forEach((x, i) => walk(x, `${path}[${i}]`, entity, slot, host, apex));
     } else if (isObj(v)) {
       const own = v.entity !== undefined ? v.entity : entity;
+      // H-01: the card that encloses everything below this object (the top level is the tile itself; a nested object is a card when it sits in a slot or carries a card type)
+      const me = typeof v.type === 'string' && (path === '' || (!apex && isNestedCard(v, slot))) ? v.type : host;
       for (const [k, x] of Object.entries(v)) {
         const here = path ? `${path}.${k}` : k;
+        healthRule(here, k);
         if (CONTROL_KEYS.includes(k)) why.push(`${here} is a control option`);
         else if (k === 'action' || /(^|_)action$/.test(k)) {
           if (k === 'action') { if (typeof x !== 'string' || !SAFE_ACTIONS.includes(x)) why.push(`${here} is an action other than none or more-info`); }
@@ -154,13 +187,13 @@ export function foldBlockers(cfg) {
               const target = x.entity !== undefined ? x.entity : own;
               if (target !== undefined && !moreInfoReadOnly(target)) why.push(`${here} opens the more-info dialog of an entity that can carry a control (${typeof target === 'string' ? target : 'unreadable'})`);
             }
-            walk(x, here, own, false, apex);
+            walk(x, here, own, false, me, apex);
           }
-        } else walk(x, here, own, CARD_SLOTS.includes(k), apex || APEX_OPTION_KEYS.includes(k));
+        } else walk(x, here, own, CARD_SLOTS.includes(k), me, apex || (me === APEX_CARD_TYPE && APEX_OPTION_KEYS.includes(k)));
       }
       if (path && !apex && isNestedCard(v, slot)) nested(v, path);
     }
-  })(cfg, '', undefined, false, false);
+  })(cfg, '', undefined, false, cfg.type, false);
   return why;
 }
 

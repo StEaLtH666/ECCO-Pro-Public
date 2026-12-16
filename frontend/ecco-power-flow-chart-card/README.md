@@ -16,7 +16,11 @@ interpolated. A quiet series is NOT a gap: Home Assistant stores a state only wh
 3 kW through a whole charge, a solar sensor at 0 W all night) has one row; the card holds that last VALUE across the quiet, as Home Assistant's own history graph does
 (UIFIX, isolated Home Assistant finding D2-10), **but only while the recorder was running**: when not one of the drawn series recorded anything for more than 15 minutes
 (Home Assistant was not running, for example during a restart or a power cut), no value is held through that stretch (VD-04). The line runs to the last moment anything was
-recorded and stops there, the tooltip reads "no data" inside the stretch, and a note under the chart says from when to when nothing was recorded. A chart with one series cannot
+recorded and stops there, the tooltip reads "no data" inside the stretch, and a note under the chart says from when to when nothing was recorded. A pause of 15 to 20 minutes is
+shorter than the 20 minute bound after which a gap is drawn, and it is never drawn as a straight line across it either: the line is broken at every such pause (H-03). A series that has no
+row of its own after the pause is not held again after the pause until that series has a row of its own (Home Assistant writes a row for every entity when it starts, so after a restart every
+series has one). The tooltip rule is decided for each series (H-04): on a day in which one series is drawn from hourly statistics, that series keeps its nearest-hour reading, and the
+series drawn from the recorder still read "no data" inside a break, with the note under the chart. A chart with one series cannot
 compare, so a quiet stretch of that one series is shown as a gap. The same note appears when every series was perfectly still for 15 minutes: that cannot be told apart from a
 Home Assistant that was not running, and the card prefers to say "nothing was recorded" over drawing a charge that may already have ended. The card holds a value; it never invents
 a new one. **Sign convention, the same in EVERY period:** above zero means the battery is charging and the grid is importing. The long

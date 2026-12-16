@@ -216,6 +216,7 @@ export const MODE_TEXT = Object.freeze({
   PROTECT_ONLY: 'PROTECT ONLY: stops and makes safe; restoring runs only when you ask.',
   FULL: 'FULL: restoring runs by itself, every raise through the safety gate.',
 });
+/** The dongle's own readiness tokens (FW-031 of the entity contract), in the contract's order; a test compares this list with the contract. */
 export const READINESS_CHECKS = Object.freeze([
   ['SUPERVISION_NOT_STABLE', 'Supervision steady for 10 minutes'],
   ['PROFILE_NOT_VALID', 'Saved profile valid'],
@@ -226,9 +227,12 @@ export const READINESS_CHECKS = Object.freeze([
   ['CT_NOT_FRESH', 'Grid measurement fresh'],
   ['CLOCK_NOT_TRUSTED', 'Clock trusted'],
   ['GRID_DISCONNECTED', 'Grid connected'],
-  ['FIRMWARE_IDENTITY', 'Firmware is the expected release'],
   ['PROTECTION_UNTRUSTED', 'Protection data trusted'],
 ]);
+/** One plain sentence for a failing check that clears by itself (VC-12 / F9): the dongle believes the live settings again only after two configuration reads after any change ECCO made. */
+export const READINESS_HINTS = Object.freeze({
+  RESULT_NOT_VERIFIED: 'The dongle is checking the inverter again. This usually clears within one to two minutes after a stop or a restore.',
+});
 export const PROFILE_STATE_TEXT = Object.freeze({
   NOT_CAPTURED: 'No profile saved yet', VALID: 'Saved and valid', INVALIDATED: 'Invalidated', CORRUPT: 'Corrupt', CORRUPT_DOMAIN: 'Corrupt (out of range)',
   UNREADABLE: 'Cannot be read', PROFILE_LOST: 'Lost', SAVE_UNCONFIRMED: 'Save not confirmed', PROFILE_STALE: 'Old format: save it again',
@@ -312,6 +316,7 @@ export function deriveRecovery(cfg, getState, nowMs, opts = {}) {
     token, label, state: rdRaw === null ? 'unknown' : rdOk ? 'pass' : rdTokens.includes(token) ? 'fail' : 'pass',
   }));
   const extra = rdTokens ? rdTokens.filter((t) => !READINESS_CHECKS.some(([k]) => k === t)) : [];
+  const hints = checks.filter((c) => c.state === 'fail' && Object.prototype.hasOwnProperty.call(READINESS_HINTS, c.token)).map((c) => READINESS_HINTS[c.token]);
 
   // profile
   const sum = parseKv(up('profile_summary') || '');
@@ -348,7 +353,7 @@ export function deriveRecovery(cfg, getState, nowMs, opts = {}) {
     held, fault: upU('recovery_fault_code'), unresolved: E.recovery_unresolved_fault.on, seq,
     started: up('recovery_event_epoch') !== null ? epochText(up('recovery_event_epoch'), tz) : '',
     step: up('recovery_step') ? clean(up('recovery_step')) : '', status: up('recovery_status') ? clean(up('recovery_status')) : '',
-    readiness: { ok: rdOk, known: rdRaw !== null, failing: rdTokens || [], checks, extra, ready: E.recovery_ready.on, urmReady: E.urm_ready.on, urmReadyKnown: !E.urm_ready.down },
+    readiness: { ok: rdOk, known: rdRaw !== null, failing: rdTokens || [], checks, extra, hints, ready: E.recovery_ready.on, urmReady: E.urm_ready.on, urmReadyKnown: !E.urm_ready.down },
     profile, journal,
     f4: { enabled: buttonAvailable(E.f4_button) },
   };
@@ -3594,8 +3599,9 @@ export function renderReadiness(m, ui = {}) {
   const head = !r.known ? 'Readiness cannot be read.' : r.ok ? 'Every re-activation check passes.' : `${r.failing.length} check${r.failing.length === 1 ? '' : 's'} failing.`;
   const mark = { pass: '&#10003;', fail: '&#10007;', unknown: '?' };
   const rows = r.checks.map((c) => `<li class="${c.state}"><span class="mk">${mark[c.state]}</span><span>${esc(c.label)}</span></li>`).join('');
+  const hints = (r.hints || []).map((t) => `<div class="sub" data-part="readiness-hint">${esc(t)}</div>`).join('');
   const extra = r.extra.length ? `<div class="sub">Other failing checks: ${esc(r.extra.map((t) => clean(t, 40)).join(', '))}.</div>` : '';
-  return fold('readiness', 'Re-activation readiness', head, `<ul class="checks">${rows}</ul>${extra}`, ui, attentionOpen(m) && !r.ok);
+  return fold('readiness', 'Re-activation readiness', head, `<ul class="checks">${rows}</ul>${hints}${extra}`, ui, attentionOpen(m) && !r.ok);
 }
 
 export function renderProfile(m, ui = {}) {

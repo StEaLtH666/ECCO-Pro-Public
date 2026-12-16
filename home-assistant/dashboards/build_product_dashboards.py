@@ -734,13 +734,18 @@ def fold_card(S, fid: str) -> list[str]:
 # says Unknown and is never drawn as a fault (owner direction 1 of 14 Dec 2026: unknown is shown as unknown). The same words as the status strip's health word (the inverter is normal,
 # the warning code is all zeros, the fault code is all zeros). The script text carries no comment line and ends every statement with a semicolon, because Home Assistant folds the lines of a
 # `>` block scalar into one line.
+# H-05 (independent review of 16 Dec 2026): the dongle publishes the state in lowercase words (standby, self-check, normal, alarm, fault) and "unknown (n)" for a code it does not know
+# (register 59). They are shown in title case (Standby, Self-check, Normal, Alarm, Fault, Unknown (n), the digits kept) and the colours are unchanged. The first version printed alarm and fault in
+# lowercase and unknown (5) as "unknown ?5?" (the text filter turned the brackets into question marks).
 INVERTER_STATE = dev("sensor", "ecco_inverter_system_state")
 INVERTER_WARNING = dev("sensor", "ecco_inverter_warning")
 INVERTER_FAULT = dev("sensor", "ecco_inverter_fault")
 INVERTER_JS = """[[[
   const val = id => { const o = states[id]; return o === undefined || o === null ? undefined : o.state; };
   const unreadable = v => v === undefined || ['unknown', 'unavailable', ''].includes(String(v).toLowerCase());
-  const safe = v => String(v).replace(/[^0-9A-Za-z ._-]/g, '?').slice(0, 24);
+  const safe = v => String(v).replace(/[^0-9A-Za-z ._()-]/g, '?').slice(0, 24);
+  const WORDS = { normal: 'Normal', alarm: 'Alarm', fault: 'Fault', standby: 'Standby', 'self-check': 'Self-check' };
+  const shown = v => { const k = String(v).trim().toLowerCase(); const n = /^unknown [(]([0-9]{1,5})[)]$/.exec(k); return Object.prototype.hasOwnProperty.call(WORDS, k) ? WORDS[k] : n ? 'Unknown (' + n[1] + ')' : safe(v); };
   const GREEN = ['#39d27a', '#7ceaa6'];
   const RED = ['#ff6376', '#ff8b98'];
   const AMBER = ['#ffbd3d', '#ffd27a'];
@@ -748,7 +753,7 @@ INVERTER_JS = """[[[
   const warn = val('%(warning)s');
   const fault = val('%(fault)s');
   const stLow = String(st).toLowerCase();
-  const stateRow = unreadable(st) ? ['State', 'Unknown', AMBER] : stLow === 'normal' ? ['State', 'Normal', GREEN] : (stLow === 'alarm' || stLow === 'fault') ? ['State', safe(st), RED] : ['State', safe(st), AMBER];
+  const stateRow = unreadable(st) ? ['State', 'Unknown', AMBER] : stLow === 'normal' ? ['State', shown(st), GREEN] : (stLow === 'alarm' || stLow === 'fault') ? ['State', shown(st), RED] : ['State', shown(st), AMBER];
   const warnRow = unreadable(warn) ? ['Warning', 'Unknown', AMBER] : /^0+$/.test(String(warn)) ? ['Warning', 'None', GREEN] : ['Warning', 'Code ' + safe(warn), RED];
   const faultRow = unreadable(fault) ? ['Fault', 'Unknown', AMBER] : /^0+$/.test(String(fault)) ? ['Fault', 'None', GREEN] : ['Fault', 'Code ' + safe(fault), RED];
   const rows = [stateRow, warnRow, faultRow];

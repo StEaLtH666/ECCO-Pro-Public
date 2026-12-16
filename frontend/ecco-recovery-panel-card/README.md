@@ -1,7 +1,7 @@
 # ECCO Recovery panel card (Geek, admin)
 
 The Universal Recovery Manager (URM) on one panel: state in plain words, the record of the current or last episode (reason, result, what is
-held back and why), the journal (last safety event, last stop, planned versus emergency, counters), the eleven re-activation checks, and the
+held back and why), the journal (last safety event, last stop, planned versus emergency, counters), the ten re-activation checks (the dongle's own list, FW-031; a failing "Restore verified" check carries one plain sentence that the dongle is checking the inverter again, which usually clears within one to two minutes after a stop or a restore), and the
 saved profile exactly as the owner saved it (a deliberate 0 % target stays 0 %). A dependency-free ES module; status: source and
 tests only, NOT installed, NOT live-proven. It sits beside the existing `ecco-fallback-recovery-card` (profile Review, Arm and Save; its wording is the saved profile's since UI3).
 

@@ -590,8 +590,12 @@ check("the fold's header comment is in the Production dashboard and names the ca
 print("[10b] VD-03: no health state sits in a fold; the inverter's state, warning and fault are shown by an OPEN tile (independent review of 15 Dec 2026)")
 # Owner direction: no health or alert state may sit in a closed fold. Before: the folded Electrical detail tile printed the inverter's system state (Normal, Alarm, Fault) and it was the ONLY place on the
 # Production dashboard that did. The state is out of the folded copy, and the System Health page has its own open Inverter tile (state, warning, fault).
-HEALTH_ID = re.compile(r"\b(?:binary_sensor|sensor|input_boolean|input_text|switch|event|update)\.[a-z0-9_]*(?:inverter_system_state|inverter_warning|inverter_fault|alarm|fault|warning|alert|health|latch|recovery|"
-                       r"rtc_stall|ntp_synced|telemetry_online|configuration_online|read_failures|grid_connected|deadman|supervision|stop_owed|problem|error)[a-z0-9_]*")
+# H-02 (independent review of 16 Dec 2026): the pattern is spelled as two lists, and the Fold card (frontend/ecco-fold-card, HEALTH_DOMAINS and HEALTH_NAME_PARTS) spells the same two lists; a check below
+# compares them name for name, so that the card's runtime rule and this build-time rule cannot drift apart. Change them together.
+HEALTH_DOMAINS = ("binary_sensor", "sensor", "input_boolean", "input_text", "switch", "event", "update")
+HEALTH_NAME_PARTS = ("inverter_system_state", "inverter_warning", "inverter_fault", "alarm", "fault", "warning", "alert", "health", "latch", "recovery",
+                     "rtc_stall", "ntp_synced", "telemetry_online", "configuration_online", "read_failures", "grid_connected", "deadman", "supervision", "stop_owed", "problem", "error")
+HEALTH_ID = re.compile(r"\b(?:" + "|".join(HEALTH_DOMAINS) + r")\.[a-z0-9_]*(?:" + "|".join(HEALTH_NAME_PARTS) + r")[a-z0-9_]*")
 def health_ids(card) -> set:
     return set(HEALTH_ID.findall(yaml.safe_dump(card)))
 fold_health = {f["title"]: sorted(set().union(*[health_ids(c) for c in f["cards"]])) for f in folds}
@@ -630,6 +634,15 @@ if NODE:
         {},                                                                      # 6 the entities do not exist
         {S_: "Standby", W_: "00000000", F_: "0000000000000000"},                # 7 another state
         {S_: "Normal", W_: "<script>x</script>", F_: "0000000000000000"},       # 8 hostile text
+        # H-05: the firmware's OWN words (register 59: standby, self-check, normal, alarm, fault, and "unknown (n)" for a code it does not know)
+        {S_: "normal", W_: "00000000", F_: "0000000000000000"},                 # 9
+        {S_: "alarm", W_: "00000000", F_: "0000000000000000"},                  # 10
+        {S_: "fault", W_: "00000000", F_: "0000000000000000"},                  # 11
+        {S_: "standby", W_: "00000000", F_: "0000000000000000"},                # 12
+        {S_: "self-check", W_: "00000000", F_: "0000000000000000"},             # 13
+        {S_: "unknown (5)", W_: "00000000", F_: "0000000000000000"},            # 14
+        {S_: "unknown (65535)", W_: "00000000", F_: "0000000000000000"},        # 15
+        {S_: "unknown (x<b>)", W_: "00000000", F_: "0000000000000000"},         # 16 not a code: neutralised as before
     ]
     pr = subprocess.run([NODE, "--input-type=module", "-e", JS_RUN], input=json.dumps({"body": body[3:-3], "cases": cases}).encode("utf-8"), capture_output=True, timeout=60)
     check("VD-03: the Inverter tile's script runs under node for every case without an error", pr.returncode == 0, pr.stderr.decode("utf-8", "replace")[:300])
@@ -642,6 +655,37 @@ if NODE:
     check("VD-03: an unreadable inverter (unavailable, unknown or absent) reads Unknown in amber on all three rows and is NEVER drawn as a fault (owner direction 1 of 14 Dec 2026)",
           all(cnt(out[i], A_) == 3 and cnt(out[i], R_) == 0 and cnt(out[i], G_) == 0 and out[i].count(">Unknown<") == 3 for i in (5, 6)), out[5][:200])
     check("VD-03: another state word (Standby) is amber, not red and not green; hostile text is neutralised", cnt(out[7], A_) == 1 and cnt(out[7], R_) == 0 and ">Standby<" in out[7] and "<script" not in out[8] and "Code" in out[8] and cnt(out[8], R_) == 1, out[8][:260])
+    check("H-05 FAILS-BEFORE: the firmware's own words are shown in title case: normal is Normal (green), alarm is Alarm and fault is Fault (red), standby is Standby and self-check is Self-check (amber); none in lowercase",
+          ">Normal<" in out[9] and cnt(out[9], G_) == 3 and ">Alarm<" in out[10] and cnt(out[10], R_) == 1 and cnt(out[10], G_) == 2 and ">Fault<" in out[11] and cnt(out[11], R_) == 1 and cnt(out[11], G_) == 2
+          and ">Standby<" in out[12] and cnt(out[12], A_) == 1 and cnt(out[12], R_) == 0 and ">Self-check<" in out[13] and cnt(out[13], A_) == 1 and cnt(out[13], R_) == 0
+          and not any(w in o for o in out[9:14] for w in (">normal<", ">alarm<", ">fault<", ">standby<", ">self-check<")), str([o[:140] for o in out[9:14]]))
+    check("H-05 FAILS-BEFORE: unknown (n) keeps its digits, is amber and carries no question mark: unknown (5) is Unknown (5) (it was 'unknown ?5?'), unknown (65535) is Unknown (65535)",
+          ">Unknown (5)<" in out[14] and ">Unknown (65535)<" in out[15] and cnt(out[14], A_) == 1 and cnt(out[14], R_) == 0 and "?" not in out[14] and "?" not in out[15], out[14][:200])
+    check("H-05: text that is not in the firmware's vocabulary is still neutralised (no tag survives, a character outside letters, digits, space, dot, underscore, brackets and hyphen becomes a question mark)",
+          "<b>" not in out[16] and "?" in out[16] and cnt(out[16], A_) == 1, out[16][:200])
+
+# H-02 (independent review of 16 Dec 2026): the Fold card refuses a health tile by itself, with the SAME two lists as this test
+if NODE:
+    JS_HEALTH = ("const m = await import(process.argv[1]); let s=''; for await (const c of process.stdin) s+=c; const j=JSON.parse(s); "
+                 "console.log(JSON.stringify({d:[...m.HEALTH_DOMAINS], n:[...m.HEALTH_NAME_PARTS], hit:j.texts.map(t=>m.healthEntityIn(t)), refused:j.cards.map(c=>m.foldBlockers(c).length>0), reasons:j.cards.map(c=>m.foldBlockers(c).join(' | '))}))")
+    legacy_tile = legacy_card(B.V_OVERVIEW, 7, 0)
+    synthetic = [{"type": "markdown", "content": "{{ states('binary_sensor.ecco_recovery_latch') }}"},
+                 {"type": "custom:button-card", "entity": "binary_sensor.ecco_alert_active", "tap_action": {"action": "none"}},
+                 {"type": "custom:button-card", "entity": "sensor.ecco_clock_dongle_ecco_inverter_fault", "tap_action": {"action": "more-info"}}]
+    texts = [yaml.safe_dump(legacy_tile)] + [yaml.safe_dump(c) for f in folds for c in f["cards"]] + [yaml.safe_dump(c) for c in synthetic] \
+        + ["sensor.ecco_example_battery_soc", "light.example_alarm", "button.example_alert", "x binary_sensor.ecco_planned_stop_owed y", "sensor.", "", "update.ecco_firmware_error_count"]
+    p2 = subprocess.run([NODE, "--input-type=module", "-e", JS_HEALTH, FOLD_JS], input=json.dumps({"texts": texts, "cards": [legacy_tile] + synthetic + [c for f in folds for c in f["cards"]]}).encode("utf-8"), capture_output=True, timeout=60)
+    check("H-02: the Fold card's health rule runs under node without an error (it exports its two lists and healthEntityIn)", p2.returncode == 0, p2.stderr.decode("utf-8", "replace")[:300])
+    h = json.loads(p2.stdout.decode("utf-8")) if p2.returncode == 0 else {"d": [], "n": [], "hit": [], "refused": [], "reasons": []}
+    check("H-02 FAILS-BEFORE: the Fold card's two lists are this test's two lists, name for name and in order (the runtime rule and the build-time rule cannot drift apart)",
+          h["d"] == list(HEALTH_DOMAINS) and h["n"] == list(HEALTH_NAME_PARTS), str((h["d"], h["n"])))
+    py_hits = [(HEALTH_ID.search(t).group(0) if HEALTH_ID.search(t) else None) for t in texts]
+    check("H-02: on every generated fold tile, the unedited legacy Electrical detail tile, the reviewer's three tiles and eight plain texts, the card names the same first entity as this test's pattern",
+          h["hit"] == py_hits and py_hits[0] == "sensor.ecco_clock_dongle_ecco_inverter_system_state", str(list(zip(h["hit"], py_hits))[:6]))
+    n_cards = 1 + len(synthetic)
+    check("H-02 FAILS-BEFORE: the card refuses the unedited legacy Electrical detail tile (it names the inverter system state) and the reviewer's three tiles (recovery latch, alert, inverter fault), each with the reason",
+          h["refused"][:n_cards] == [True] * n_cards and all("carries a health, alarm, fault, warning, latch or alert state" in r for r in h["reasons"][:n_cards]), str(h["reasons"][:n_cards]))
+    check("H-02: and it still folds EVERY tile of both generated folds (none of them names a health entity)", h["refused"][n_cards:] == [False] * len([c for f in folds for c in f["cards"]]), str(h["refused"][n_cards:]))
 
 print("")
 if FAILURES:

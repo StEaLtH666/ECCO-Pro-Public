@@ -138,8 +138,8 @@ for need in ("NOT INSTALLED, NOT LIVE-PROVEN", "REQUESTS", "NEVER above the conf
     check(f"the header states: {need!r}", need in PKG_TEXT)
 ENTS = sorted(set(re.findall(r"\b(?:sensor|binary_sensor|button|number|switch|select|text)\.ecco_clock_dongle_[a-z0-9_]+", PKG_TEXT)))
 FWTEXT = (ROOT / "firmware" / "ecco_clock_dongle_stage3_4_free_power.yaml").read_text(encoding="utf-8")
-# CHANGED DELIBERATELY (VD-07, ha5 round 5, review of 15 Dec 2026): the told-missed-night automation also reads the dongle's read-only planned-stop-owed flag (a night that ran and was ended by the
-# dongle's own safety timer leaves it set, and "was NOT started late" would be false for it). Before: "nothing new". The flag is read once, in that automation only, and nothing is written.
+# CHANGED DELIBERATELY (VD-07, ha5 round 5, review of 15 Dec 2026): the told-missed-night automation also reads the dongle's read-only planned-stop-owed flag (a night that ran and ended by its target
+# or its window leaves it set, as a dead-man end sets the recovery latch, and "was NOT started late" would be false for it). Before: "nothing new". The flag is read once, in that automation only, and nothing is written.
 check("every dongle entity the package reads is a TOU table field, a Gentle lease state of the existing Gentle package, or (VD-07) the read-only planned-stop-owed flag (nothing written)",
       all(re.fullmatch(r"sensor\.ecco_clock_dongle_ecco_timezone([1-6]_(time|charge|soc))?|binary_sensor\.ecco_clock_dongle_(gentle_charge_(active|snapshot_valid|operation_in_progress|operator_needed)|free_power_active|dump_to_grid_active|ecco_planned_stop_owed)", e)
           for e in ENTS), str(ENTS))
@@ -147,6 +147,18 @@ check("VD-07: the planned-stop-owed flag and the recovery latch are read by the 
       PKG_TEXT.count("binary_sensor.ecco_clock_dongle_ecco_planned_stop_owed") == 1 and "is_state('binary_sensor.ecco_clock_dongle_ecco_planned_stop_owed', 'off')" in str(AUTOS["ecco_nightly_missed_told"])
       and "is_state('binary_sensor.ecco_recovery_latch', 'off')" in str(AUTOS["ecco_nightly_missed_told"])
       and "planned_stop_owed" not in str(AUTOS["ecco_gentle_nightly_start"]) and "planned_stop_owed" not in str(AUTOS["ecco_nightly_ha_start_capture"]))
+# H-06 (independent review of 16 Dec 2026): the VD-07 comments said the dongle's own safety timer (the dead-man) leaves a planned stop owed. Per the firmware only a planned reason (the target reached or the window
+# ended) owes a planned stop; the dead-man ends with SUPERVISION_LOST, which sets the recovery latch. The package header, the automation's own comment and the packages README now say so.
+CONTRACT_H = (ROOT / "firmware" / "include" / "ecco_r1_contract.h").read_text(encoding="utf-8")
+README_TEXT = (ROOT / "home-assistant" / "packages" / "README.md").read_text(encoding="utf-8")
+check("H-06: the firmware owes a planned stop only for the target reached and the window ended (the fact the comments state)",
+      re.search(r"constexpr bool f4_reason_planned\(uint8_t r\) \{ return r == F4R_TARGET_REACHED \|\| r == F4R_WINDOW_END; \}", CONTRACT_H) is not None)
+OLD_WRONG = ("was ended by the dongle's own safety timer leaves", "was ended by the dongle's safety timer is not a missed night")
+check("H-06 FAILS-BEFORE: neither the package comments nor the packages README say that a night ended by the dongle's own safety timer leaves a planned stop owed",
+      not any(w in PKG_TEXT or w in README_TEXT for w in OLD_WRONG), "the old sentence is still there")
+check("H-06 FAILS-BEFORE: the package header, the automation comment and the README each say that the dead-man end sets the latch and an end by the target or the window leaves a planned stop owed",
+      len(re.findall(r"dead-man[^.;]{0,40}(?:end )?sets the (?:recovery )?latch", PKG_TEXT)) >= 2 and re.search(r"dead-man[^.;]{0,40}sets the latch", README_TEXT) is not None
+      and len(re.findall(r"(?:target or (?:by )?the window|target or by the window)[^.;]{0,40}planned stop owed", PKG_TEXT)) >= 2 and re.search(r"target or by the window leaves a planned stop owed", README_TEXT) is not None)
 try:
     acts = render.firmware_actions(ROOT)
     site = render.parse_site({"schema": "ecco-site/1", "device_slug": "site_dongle"})

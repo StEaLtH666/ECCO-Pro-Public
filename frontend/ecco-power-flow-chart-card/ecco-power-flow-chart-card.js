@@ -233,27 +233,55 @@ export function recorderSilences(seriesRows, endMs, silenceMs = SILENCE_MS) {
  * only a held VALUE is carried forward, never an unreadable one.
  *
  * VD-04: a value is NOT held through a stretch in which the recorder wrote nothing at all (`silences`, from recorderSilences): a Home Assistant that was not running during a charge
- * recorded no change of any series, and holding the last value across it drew an unbroken charge over the hours in which the dongle's own dead-man had already ended it. The held
- * points that would fall inside such a stretch are left out, so the line breaks there (runs() breaks on the gap) and the tooltip reads no data. Without `silences` (the default) nothing
- * is cut: this is the earlier behaviour, for a caller that has no other series to compare with.
+ * recorded no change of any series, and holding the last value across it drew an unbroken charge over the hours in which the dongle's own dead-man had already ended it. Without
+ * `silences` (the default) nothing is cut: this is the earlier behaviour, for a caller that has no other series to compare with.
+ *
+ * H-03 (independent review of 16 Dec 2026): the hold ENDS at the first silence that starts between a row and the next row of the same series, and does not start again until that series has
+ * a row of its own. Before, the held points that fell inside the silence were left out but the hold resumed after it, so a series with no row after a pause had its old value drawn again
+ * after it; and a pause shorter than the gap bound (15 to 20 minutes) was not looked at at all, because a row less than a gap from the next one holds nothing. The line now runs to the last
+ * moment anything was recorded (the silence start) and stops, whatever the distance to the next row. The break itself (a null point, so that runs() always breaks) is made by
+ * breakAtSilences after bucketing, where a column cannot swallow it.
  */
 export function holdSteps(points, endMs, gapMs = GAP_MS, silences = []) {
   const out = [];
   const step = Math.max(60000, Math.floor(gapMs / 2));
-  const silent = (t) => silences.some((s) => t > s.from && t < s.to);
   for (let i = 0; i < points.length; i += 1) {
     const p = points[i];
     out.push(p);
     if (p.v === null) continue;
     const nextT = i + 1 < points.length ? points[i + 1].t : endMs;
-    if (!Number.isFinite(nextT) || nextT - p.t <= gapMs) continue;
-    // the held points: every half gap, the last moment anything was recorded before a silence (so the line runs to it and stops), and just before the next row
-    const at = [];
-    for (let t = p.t + step; t < nextT - 1; t += step) at.push(t);
-    for (const s of silences) if (s.from > p.t && s.from < nextT - 1) at.push(s.from);
-    at.push(nextT - 1);
-    let last = -Infinity;
-    for (const t of at.sort((x, y) => x - y)) if (t > last && !silent(t)) { out.push({ t, v: p.v }); last = t; }
+    if (!Number.isFinite(nextT)) continue;
+    // the first silence that starts at this row or after it and before the next row: the value is not known after that moment
+    const cut = silences.find((s) => s.from >= p.t && s.from < nextT);
+    if (cut) {
+      // held every half gap while the stretch to the silence is longer than the gap, and always at the last recorded moment, so the line runs to it and stops
+      if (cut.from - p.t > gapMs) for (let t = p.t + step; t < cut.from; t += step) out.push({ t, v: p.v });
+      if (cut.from > p.t) out.push({ t: cut.from, v: p.v });
+      continue;
+    }
+    if (nextT - p.t <= gapMs) continue;
+    // the held points: every half gap and just before the next row
+    for (let t = p.t + step; t < nextT - 1; t += step) out.push({ t, v: p.v });
+    out.push({ t: nextT - 1, v: p.v });
+  }
+  return out;
+}
+
+/**
+ * H-03: a null point right after the last point before each silence, so that runs() always breaks there, however short the silence is and whatever bucketing did to the points around it
+ * (a column that holds values and a null keeps the average and drops the null; a silence of 15 to 20 minutes is inside the gap bound, so without the null the line was drawn straight across
+ * it). The null carries the time of that point (it is not drawn, and a tooltip reads it as "no data" from there to the next point). A series with nothing drawn before the silence, or
+ * whose last point before it is already a null, gets none. Pure: the input is not changed.
+ */
+export function breakAtSilences(points, silences) {
+  if (!Array.isArray(silences) || !silences.length || !points.length) return points;
+  const out = points.slice();
+  for (let k = silences.length - 1; k >= 0; k -= 1) {
+    const mid = (silences[k].from + silences[k].to) / 2;
+    let j = 0;
+    while (j < out.length && out[j].t <= mid) j += 1;
+    if (j === 0 || out[j - 1].v === null) continue;
+    out.splice(j, 0, { t: out[j - 1].t, v: null });
   }
   return out;
 }
@@ -3647,13 +3675,18 @@ export function renderConfigError(errors) {
   return `<div class="ecco-scope"><div class="ecco-t-warn"><p class="ecco-cfgerr" role="alert">ECCO Power Flow chart: ${errors.map(esc).join(' ')}</p></div></div>`;
 }
 
-/** True when t lies strictly between two neighbouring points more than gapMs apart (a break of the line: nothing is drawn there). Hourly statistics are not tested (their points are an hour apart by design). */
+/**
+ * True when t lies where the line is not drawn: strictly after a point that broke the line (a null: an unreadable reading, or the break that breakAtSilences makes at a silence), or strictly
+ * between two neighbouring points more than gapMs apart. Hourly statistics are not tested (their points are an hour apart by design); the caller decides that for each series (H-04).
+ */
 export function insideBreak(points, t, gapMs = GAP_MS) {
   let lo = 0; let hi = points.length;
   while (lo < hi) { const mid = (lo + hi) >> 1; if (points[mid].t <= t) lo = mid + 1; else hi = mid; }
   const a = lo > 0 ? points[lo - 1] : null;      // the last point at or before t
   const b = lo < points.length ? points[lo] : null; // the first point after t
-  if (!a || !b || a.t === t) return false;
+  if (!a || a.t === t) return false;
+  if (a.v === null) return true;
+  if (!b) return false;
   return b.t - a.t > gapMs;
 }
 
@@ -3661,12 +3694,17 @@ export function insideBreak(points, t, gapMs = GAP_MS) {
 export function tooltipFor(model, t) {
   const rows = [];
   const limit = model.mode === 'power' ? 45 * 60 * 1000 : 20 * 86400000;
+  const silent = model.mode === 'power' && Array.isArray(model.silences) && model.silences.some((x) => t > x.from && t < x.to);
   for (const s of SERIES) {
     const pts = model.series[s.key];
     if (!pts || !pts.length || model.hidden.has(s.key)) continue;
     const p = nearestAt(pts, t, limit);
-    // VD-04: inside a stretch where the line is not drawn (two points more than GAP_MS apart) the tooltip reads no data, however near the nearest point is
-    const val = !p || p.v === null || (model.mode === 'power' && !model.fromStats && insideBreak(pts, t)) ? 'no data' : s.axis === 'soc' ? `${Math.round(p.v)} %` : model.mode === 'energy' ? fmtEnergy(p.v, model.unit) : fmtPower(p.v);
+    // VD-04: inside a stretch where the line is not drawn (two points more than GAP_MS apart, or after a break) the tooltip reads no data, however near the nearest point is. H-04: decided for each
+    // series: only a series drawn from hourly statistics keeps its nearest-hour reading (a model that does not say which series, an older caller, keeps the all-or-nothing rule). H-03: inside a
+    // stretch in which nothing at all was recorded (model.silences) a series drawn from the recorder reads no data, whatever its points say.
+    const fromStats = Array.isArray(model.statsKeys) ? model.statsKeys.includes(s.key) : !!model.fromStats;
+    const noLine = model.mode === 'power' && !fromStats && (silent || insideBreak(pts, t));
+    const val = !p || p.v === null || noLine ? 'no data' : s.axis === 'soc' ? `${Math.round(p.v)} %` : model.mode === 'energy' ? fmtEnergy(p.v, model.unit) : fmtPower(p.v);
     rows.push({ color: s.color, name: s.name, value: val });
   }
   let title;
@@ -3750,6 +3788,8 @@ export function buildModel(cfg, period, results, { nowMs, tz, states = {}, hidde
   let sourceText = '';
   let totals = null;
   let fromStats = 0;
+  const statsKeys = [];   // H-04: the series drawn from hourly statistics
+  let silences = [];      // H-03: the stretches in which the recorder wrote nothing for any drawn series (day views only)
   const unit = cfg.energy_unit || 'kWh';
   if (plan.mode === 'power') {
     const hist = results.history || {};
@@ -3758,27 +3798,29 @@ export function buildModel(cfg, period, results, { nowMs, tz, states = {}, hidde
     // VD-04: what the recorder wrote for ALL the drawn series decides where no value may be held (a Home Assistant that was not running wrote nothing for any of them)
     const parsed = {};
     for (const k of POWER_KEYS) if (cfg.entities[k]) parsed[k] = parseHistory(hist[cfg.entities[k]]);
-    const silences = recorderSilences(Object.values(parsed).filter((rows) => rows.length), tEnd).filter((s) => s.to > period.startMs);
+    silences = recorderSilences(Object.values(parsed).filter((rows) => rows.length), tEnd).filter((s) => s.to > period.startMs);
     for (const k of POWER_KEYS) {
       const id = cfg.entities[k];
       if (!id) continue;
       let pts = holdSteps(parsed[k], tEnd, GAP_MS, silences);
+      let stats = false;
       if (!pts.length || pts.every((p) => p.v === null)) {
         const hs = parseStatistics(hourly[id], 'mean').map((p) => ({ t: p.t + 30 * 60000, v: p.v }));
-        if (hs.some((p) => p.v !== null)) { pts = hs; fromStats += 1; }
+        if (hs.some((p) => p.v !== null)) { pts = hs; fromStats += 1; stats = true; statsKeys.push(k); }
       }
       pts = pts.filter((p) => p.t >= period.startMs && p.t <= tEnd + 60000);
       pts = bucketize(pts.map((p) => ({ t: p.t, v: k === 'soc' || p.v === null ? p.v : signed(k, p.v, cfg) })), period.startMs, period.endMs, MAX_POINTS);
+      // H-03: the break at each silence is made after bucketing (a column of values and a null keeps the average and drops the null); hourly statistics have no silences of their own
+      if (!stats) pts = breakAtSilences(pts, silences);
       if (pts.length) series[k] = pts;
     }
     if (fromStats) { notes.push('The recorder no longer holds this day in full, so hourly averages are shown.'); sourceText = 'Hourly averages.'; }
-    else {
-      sourceText = 'Recorder history.';
-      // VD-04: say where the lines stop, so a stretch with nothing recorded is not read as a steady value
-      const shown = Object.keys(series).length ? silences.slice(0, 3) : [];
-      for (const s of shown) notes.push(`Nothing was recorded from ${hhmm(Math.max(s.from, period.startMs), tz)} to ${hhmm(Math.min(s.to, tEnd), tz)} (Home Assistant was probably not running, or the house was perfectly still), so the lines stop there and are not drawn through it.`);
-      if (shown.length && silences.length > shown.length) notes.push(`Nothing was recorded for ${silences.length - shown.length} more stretches of this day.`);
-    }
+    else sourceText = 'Recorder history.';
+    // VD-04: say where the lines stop, so a stretch with nothing recorded is not read as a steady value. H-04: also when another series is drawn from hourly statistics: the lines of the
+    // series drawn from the recorder do stop there; the note needs at least one of them.
+    const shown = Object.keys(series).some((k) => !statsKeys.includes(k)) ? silences.slice(0, 3) : [];
+    for (const s of shown) notes.push(`Nothing was recorded from ${hhmm(Math.max(s.from, period.startMs), tz)} to ${hhmm(Math.min(s.to, tEnd), tz)} (Home Assistant was probably not running, or the house was perfectly still), so the lines stop there and are not drawn through it.`);
+    if (shown.length && silences.length > shown.length) notes.push(`Nothing was recorded for ${silences.length - shown.length} more stretches of this day.`);
     totals = dayTotals(cfg, period, results, states, nowMs);
   } else {
     const change = results.change || {};
@@ -3811,7 +3853,7 @@ export function buildModel(cfg, period, results, { nowMs, tz, states = {}, hidde
   }
   const hasData = Object.keys(series).length > 0;
   return {
-    mode: plan.mode, period, series, hidden, tz, nowMs, notes, totals, unit, hasData, loading, sourceText, fromStats: plan.mode === 'power' ? fromStats : 0,
+    mode: plan.mode, period, series, hidden, tz, nowMs, notes, totals, unit, hasData, loading, sourceText, fromStats: plan.mode === 'power' ? fromStats : 0, statsKeys, silences,
     updatedMs: nowMs, emptyText: hasData ? '' : emptyTextFor(plan.mode, period),
     ariaLabel: `Power flow, ${period.label}`,
   };

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { card, CFG, IDS, SCRIPTS, NOW, pack, getter, derive, HOLD, RECOVERED } from './helpers.mjs';
 
 test('config validation: required keys, unknown keys, domains and scripts', () => {
@@ -214,8 +215,9 @@ test('the text tables cover every token of the contract', () => {
   const reasons = ['NONE', 'SUPERVISION_LOST', 'OPERATOR_APPLY', 'BOOT_OPEN_OBLIGATION', 'PLAN_LOST', 'SAFETY_TRIP', 'OWNER_STOP', 'OWNER_RESTORE', 'GRID_LOSS', 'PROTECTION_DATA_UNTRUSTED', 'OWNER_END_KEEP', 'BREACH_AT_FLOOR', 'HA_HAZARD',
     'RUNNER_HAZARD', 'TARGET_REACHED', 'WINDOW_END'];
   for (const r of reasons) assert.ok(card.REASON_TEXT[r], r);
+  // CHANGED DELIBERATELY (VC-12 / F9, 16 Dec 2026): FIRMWARE_IDENTITY is gone. Round 4 removed the token from the firmware's readiness (it was never emitted); ten tokens remain.
   assert.deepEqual(card.READINESS_CHECKS.map((c) => c[0]), ['SUPERVISION_NOT_STABLE', 'PROFILE_NOT_VALID', 'PROFILE_GENERATION_CHANGED', 'RESULT_NOT_VERIFIED', 'OBLIGATION_OPEN', 'UNEXPLAINED_CHANGE', 'CT_NOT_FRESH',
-    'CLOCK_NOT_TRUSTED', 'GRID_DISCONNECTED', 'FIRMWARE_IDENTITY', 'PROTECTION_UNTRUSTED']);
+    'CLOCK_NOT_TRUSTED', 'GRID_DISCONNECTED', 'PROTECTION_UNTRUSTED']);
   for (const s of ['NOT_CAPTURED', 'VALID', 'INVALIDATED', 'CORRUPT', 'CORRUPT_DOMAIN', 'UNREADABLE', 'PROFILE_LOST', 'SAVE_UNCONFIRMED', 'PROFILE_STALE']) assert.ok(card.PROFILE_STATE_TEXT[s], s);
   for (const s of ['MATCH', 'DRIFT', 'CONTEXT', 'EXPORT', 'OUT_OF_DOMAIN', 'PAUSED', 'PAUSED_IO', 'UNKNOWN']) assert.ok(card.MATCH_TEXT[s], s);
 });
@@ -246,4 +248,34 @@ test('serviceFor: the one place that makes a service call spec', () => {
   assert.equal(card.serviceFor({ entities: IDS }, 'restore'), null);
   assert.equal(Object.keys(card.ACTIONS).length, 10);
   assert.ok(SCRIPTS);
+});
+
+test('VC-12 / F9: the readiness checks the card lists are exactly the tokens of the entity contract (FW-031), token for token and in order; FIRMWARE_IDENTITY is not one of them (FAILS on 4515eb5)', () => {
+  const doc = JSON.parse(readFileSync(new URL('../../../registry/ecco_entity_contract.json', import.meta.url), 'utf8'));
+  const fw031 = doc.firmware_entities.find((e) => e.id === 'FW-031');
+  assert.ok(fw031, 'FW-031 is in the contract');
+  const contract = fw031.values.split(': ')[1].split('|');
+  assert.equal(contract.length, 10);
+  assert.deepEqual(card.READINESS_CHECKS.map((c) => c[0]), contract);
+  assert.ok(!card.READINESS_CHECKS.some((c) => c[0] === 'FIRMWARE_IDENTITY' || /firmware is the expected release/i.test(c[1])));
+  // a dongle that still reported the old token would show it honestly as an other failing check, never as a ticked or crossed row of its own
+  const old = derive({ ...RECOVERED, recovery_ready: 'off', recovery_readiness: 'FIRMWARE_IDENTITY' });
+  assert.deepEqual(old.readiness.extra, ['FIRMWARE_IDENTITY']);
+  assert.equal(old.readiness.checks.length, 10);
+  assert.ok(old.readiness.checks.every((c) => c.state === 'pass'));
+});
+
+test('RESULT_NOT_VERIFIED has one plain owner sentence: the dongle is checking the inverter again, one to two minutes after a stop or a restore; no other check has one (FAILS on 4515eb5)', () => {
+  assert.deepEqual(Object.keys(card.READINESS_HINTS), ['RESULT_NOT_VERIFIED']);
+  const t = card.READINESS_HINTS.RESULT_NOT_VERIFIED;
+  assert.match(t, /^The dongle is checking the inverter again\. /);
+  assert.match(t, /one to two minutes after a stop or a restore/);
+  assert.match(t, /^[\x20-\x7e]+$/);
+  assert.ok(t.length <= 140, String(t.length));
+  assert.doesNotMatch(t, /\b(press|click|raise|increase|start)\b/i, 'it advises nothing');
+  assert.deepEqual(derive({ ...RECOVERED, recovery_ready: 'off', recovery_readiness: 'RESULT_NOT_VERIFIED' }).readiness.hints, [t]);
+  assert.deepEqual(derive({ ...RECOVERED, recovery_ready: 'off', recovery_readiness: 'CT_NOT_FRESH,RESULT_NOT_VERIFIED' }).readiness.hints, [t]);
+  assert.deepEqual(derive({ ...RECOVERED, recovery_ready: 'off', recovery_readiness: 'CT_NOT_FRESH' }).readiness.hints, []);
+  assert.deepEqual(derive({ ...RECOVERED, recovery_readiness: 'READY' }).readiness.hints, []);
+  assert.deepEqual(derive({ ...RECOVERED, recovery_readiness: 'unavailable' }).readiness.hints, [], 'an unreadable readiness says nothing about a check');
 });

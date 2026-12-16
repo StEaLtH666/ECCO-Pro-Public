@@ -450,14 +450,15 @@ for label, setup in (("the Gentle automation switch is off (the owner's own choi
                      ("a Free Power lease is open", lambda w: w.s.set(f"binary_sensor.{D}_free_power_active", "on")),
                      ("this window was already attempted (the nightly start ran before the restart)", lambda w: w.s.set("input_text.ecco_nightly_last_attempt", WIN)),
                      ("the clock is not trusted for Home Assistant schedules", lambda w: w.s.set("binary_sensor.ecco_time_trusted_for_ha_schedules", "off")),
-                     # VD-07 (independent review of 15 Dec 2026): the night DID run and the dongle's own safety timer ended it; Home Assistant lost power at 00:40 and restored its helpers to the 00:25 save (H2-RS-01),
-                     # so no attempt is recorded and every lease flag reads off, but the latch is set and the planned stop is owed. "Was NOT started late" would be false: each of these told it on 9a8ef71.
+                     # VD-07 (independent review of 15 Dec 2026): the night DID run and then ended; Home Assistant lost power at 00:40 and restored its helpers to the 00:25 save (H2-RS-01),
+                     # so no attempt is recorded and every lease flag reads off, but the dongle left a flag: the latch is set (a dead-man end) or a planned stop is owed (an end by the target or the window; H-06,
+                     # review of 16 Dec 2026: a dead-man end sets the latch and no planned stop, so the two flags are separate worlds below and the last one sets both). "Was NOT started late" would be false: each of these told it on 9a8ef71.
                      ("the recovery latch is set (the dongle's recovery state is required)", lambda w: w.s.set(f"binary_sensor.{D}_ecco_recovery_required", "on")),
                      ("the recovery latch cannot be read (unavailable counts as set)", lambda w: w.s.set(f"binary_sensor.{D}_ecco_recovery_required", "unavailable")),
                      ("a planned stop is owed", lambda w: w.s.set(f"binary_sensor.{D}_ecco_planned_stop_owed", "on")),
                      ("the planned-stop flag cannot be read (unavailable counts as owed)", lambda w: w.s.set(f"binary_sensor.{D}_ecco_planned_stop_owed", "unavailable")),
                      ("the planned-stop flag is unknown", lambda w: w.s.set(f"binary_sensor.{D}_ecco_planned_stop_owed", "unknown")),
-                     ("the night that ran was ended by the dead-man: latch set AND a planned stop owed AND no attempt recorded", lambda w: (w.s.set(f"binary_sensor.{D}_ecco_recovery_required", "on"),
+                     ("the night that ran left both flags (a dead-man end sets the latch, an end by the target or the window leaves a stop owed): latch set AND a planned stop owed AND no attempt recorded", lambda w: (w.s.set(f"binary_sensor.{D}_ecco_recovery_required", "on"),
                                                                                                                                               w.s.set(f"binary_sensor.{D}_ecco_planned_stop_owed", "on")))):
     n = night_started_at("00:30", 25)
     setup(n)

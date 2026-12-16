@@ -75,9 +75,10 @@
 # ahead to the nightly start, and for a due time already behind us it waits until 660 s after the due time (the nightly start's own run is surely over then, so a window it attempted
 # is never told as missed and a night is never told twice) and then tells the SAME MISSED outcome through the SAME three writes (the result text, the persistent notification and
 # the quiet INFO alert ALR_GENTLE_NIGHT), once, only while the window still contains now, no attempt was recorded for it, the Gentle automation switch is on, no override is held,
-# no lease is open, the recovery latch is off and no planned stop is owed (VD-07, review of 15 Dec 2026: a night that DID run and was ended by the dongle's own safety timer leaves a recovery latch
-# and an owed planned stop, and a Home Assistant that lost power mid-night restores its helpers to the save from BEFORE the attempt was written (H2-RS-01), so the text "it was NOT started
-# late" would be false for it; an unreadable latch or planned-stop flag counts as set, and the owner already has the recovery alerts for those states). It asks for nothing and writes nothing else. A Home Assistant that stays down for the whole window tells nothing: nothing is running to tell it.
+# no lease is open, the recovery latch is off and no planned stop is owed (VD-07, review of 15 Dec 2026: a night that DID run and then ended leaves one of the two flags: an end by the dongle's own
+# dead-man (Home Assistant silent for too long) sets the recovery latch, and an end by the target or by the window leaves a planned stop owed. A Home Assistant that lost power mid-night also
+# restores its helpers to the save from BEFORE the attempt was written (H2-RS-01), so the text "it was NOT started late" would be false for it; an unreadable latch or planned-stop flag counts as
+# set, and the owner already has the recovery alerts for those states). It asks for nothing and writes nothing else. A Home Assistant that stays down for the whole window tells nothing: nothing is running to tell it.
 # A refusal of the GUARDED START itself is read back from input_text.ecco_gentle_last_result and classified as the contract (section 10.3) says: WAIT
 # (supervision not stable, import data untrusted, another lease or latch, bus busy ...): ONE retry after 5 minutes inside the window, then give up for
 # tonight; BLOCK UNTIL OWNER (recovery required, profile not valid or not matching, ...): no retry; SKIPPED BY DESIGN (Skip tonight, an override): no retry;
@@ -373,8 +374,8 @@ automation:
   #     and a night is never told twice;
   #   - it tells only when the window still contains now, no attempt was recorded for it, the Gentle automation switch is on (an owner who switched Gentle off is told nothing), no
   #     Skip tonight, Hold battery or Prepare for power cut is held (his own choices), no Gentle, Free Power or Dump to Grid lease is open (a charge that runs is not a missed night) and
-  #     NEITHER the recovery latch NOR a planned stop that is owed is set (VD-07: a night that did run and was ended by the dongle's safety timer is not a missed night, and the notice would say
-  #     something false; an unreadable flag counts as set);
+  #     NEITHER the recovery latch NOR a planned stop that is owed is set (VD-07: a night that did run and then ended is not a missed night, and the notice would say
+  #     something false: the dongle's dead-man end sets the latch, an end by the target or the window leaves a planned stop owed; an unreadable flag counts as set);
   #   - it records the attempt for the window, so a later restart inside the same window tells nothing more.
   # A Home Assistant that stays down for the whole window tells nothing (nothing can); the inverter's own cheap-rate charge is not affected in any case.
   - id: ecco_nightly_missed_told
