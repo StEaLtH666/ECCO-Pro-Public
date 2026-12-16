@@ -71,6 +71,12 @@ constexpr int32_t delta_ac_w(uint8_t kind, uint16_t live_a, uint16_t target_a, i
 // register 230 or of a slot power on a charge that already runs finds the battery charging: nothing to add.
 constexpr bool raise_counts_discharge(uint8_t kind) { return kind == RK_RETICK_SOURCE || kind == RK_RAISE_TARGET_GRID || kind == RK_RAISE_TARGET_FLOOR; }
 
+// FW5-01 / FW5-06 (round 5, part G review VC-02 / F1 and VC-06): whether the discharge counts is NOT a function of the kind alone. It counts for a step that can start or raise charging NOW; it must not count for the re-tick of a slot
+// that is NOT running (a tickable slot: not running, at least 300 s from its start and from its end), because ticking such a slot cannot stop the battery now (an evening restore with the battery covering the house was held
+// for up to 21,600 s and ended BLOCKED_HEADROOM, the night charge was lost), and it must count for the raise that ENDS a discharge lease (the Dump end: the battery that exported stops when the slot power rises). DR_BY_KIND
+// is FW4's rule; DR_NEVER is stated by a caller that has just seen the slot is tickable; DR_ALWAYS by the Dump end. Any other value counts (the safe direction).
+enum DischargeRule : uint8_t { DR_BY_KIND = 0, DR_NEVER = 1, DR_ALWAYS = 2 };
+
 // The import estimate of the gate: the larger of the 30 s mean and the latest sample (the mean lags a sudden step by half).
 constexpr int32_t import_estimate_w(int32_t mean30_w, int32_t latest_w) { return imax32(mean30_w, latest_w); }
 
@@ -93,6 +99,7 @@ constexpr uint16_t safe_current_a(int32_t est_w, int32_t latched_w, uint16_t liv
 // ---------------------------------------------------------------------------------------------------------------------
 struct GateIn {
   uint8_t kind = RK_RAISE_230;
+  uint8_t discharge_rule = DR_BY_KIND;  // FW5-01 / FW5-06: whether the caller adds the battery discharge for THIS step (the gate itself never adds it); see gate_counts_discharge()
   uint16_t live_a = 0;          // register 230 as read now
   uint16_t target_a = 0;        // RK_RAISE_230: the requested current
   int32_t power_old_w = 0;      // RK_RAISE_POWER: the slot power now and the requested power
@@ -108,6 +115,28 @@ struct GateIn {
   int32_t import_mean30_w = 0;
   int32_t ceiling_latched_w = 0;  // 0 = none latched (the 11,000 W default)
 };
+
+// The discharge rule of one gate input (the callers r1_gate_core and urm_gate_eval add the fresh measured discharge to the import estimate when this is true, and hold the step when the reading is not known).
+constexpr bool gate_counts_discharge(const GateIn &g) {
+  if (g.discharge_rule == DR_NEVER) return false;
+  if (g.discharge_rule == DR_BY_KIND) return raise_counts_discharge(g.kind);
+  return true;  // DR_ALWAYS, and any value that is not known
+}
+
+// FW5-09 (F7): the ONE composition of the discharge rule with the gate's input, called by every caller that holds the battery facts (r1_gate_core of the runtime, urm_gate_eval of the recovery manager). The gate itself never adds
+// the battery: this adds the fresh measured discharge to the mean AND the latest sample for a step that counts it, and a reading that is not known (missing, stale, frozen) HOLDS the step (R_RAISE_CT_UNTRUSTED). Lowering and
+// stopping are never asked here. Golden vectors: registry/tests/fixtures/ecco_gate_vectors.json "gate_battery", C++ and model in lockstep.
+constexpr GateIn gate_with_battery(GateIn g, bool batt_ok, int32_t discharge_w) {
+  if (gate_counts_discharge(g)) {
+    if (!batt_ok) {
+      g.ct_fresh = false;
+    } else {
+      g.import_latest_w = g.import_latest_w + discharge_w;
+      g.import_mean30_w = g.import_mean30_w + discharge_w;
+    }
+  }
+  return g;
+}
 
 struct GateOut {
   uint8_t decision = GD_REFUSE;        // fail closed

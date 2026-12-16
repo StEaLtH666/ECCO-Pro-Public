@@ -424,6 +424,16 @@ class R1PassThrough:
     def r1_battery_fresh(self, now_ms, last_ms):
         return last_ms != 0
 
+    # fixfw5 (round 5): the frozen rule of the battery reading (the exact-repeat rule of the Dump guard) and the census term "a restart LOSES it"
+    census_loses = False
+
+    def r1_battery_frozen(self, same_count, frozen_samples):
+        return int(same_count) >= int(frozen_samples) - 1
+
+    def r1_census_loses(self, rt):
+        self._note("r1_census_loses")
+        return bool(self.census_loses)
+
     def r1_inverter_clock_fresh(self, rt, now_ms):
         return False
 
@@ -452,15 +462,18 @@ class R1PassThrough:
     restore_allowed = True
     restore_reason = 99  # R_RAISE_NO_HEADROOM in the contract reason table
 
-    def r1_legacy_restore_gate(self, rt, f, live_a, target_a, overlay_power_w, saved_power, sources_now, grid_running_after):
+    def r1_legacy_restore_gate(self, rt, f, live_a, target_a, overlay_power_w, saved_power, sources_now, grid_running_after, ends_discharge=False):
         self._note("r1_legacy_restore_gate", int(live_a), int(target_a), int(overlay_power_w), tuple(int(x) for x in saved_power), bool(sources_now), bool(grid_running_after))
+        if ends_discharge:  # fixfw5 (FW5-06): the Dump end states that the raise ends a discharge (its own note: the shape of the call above is the one the older suites pin)
+            self._note("r1_legacy_restore_gate_ends_discharge")
         bag = self._Bag()
         bag.allowed = bool(self.restore_allowed)
         bag.reason = self.kReasonNone if self.restore_allowed else self.restore_reason
         return bag
 
-    def r1_grid_slot_running(self, clock_ok, minute_of_day, times, flags):
+    def r1_grid_slot_running(self, clock_ok, minute_of_day, times, flags, second_of_minute=0, inv_ok=False, inv_diff_s=0):
         self._note("r1_grid_slot_running", bool(clock_ok), int(minute_of_day))
+        self._note("r1_grid_slot_view", int(second_of_minute), bool(inv_ok), int(inv_diff_s))  # fixfw5 (FW5-13): the seconds and the inverter-clock view of the shared slot model
         return False
 
     kMaxCurrentA = 185
@@ -506,7 +519,8 @@ _R1_NAMES = frozenset({"kReasonNone", "HO_READY", "HO_WAIT", "HO_NONE", "r1_fact
                        "r1_editor_blocked", "r1_fp_start_safe_a", "r1_fp_start_w", "r1_fp_start_amps", "r1_gate_live_a",
                        "r1_fp_start_check", "r1_gentle_start_safe_a", "r1_editor_hold", "r1_editor_commit", "r1_editor_take_hold", "r1_editor_hold_text", "r1_grid_charge_live", "urm_latch", "R_F4_LATCHED",
                        "r1_sync_hold", "r1_sync_take_hold", "r1_sync_hold_text", "r1_note_inverter_clock", "r1_note_inverter_clock_invalid",
-                       "r1_census_is_busy", "r1_census_busy", "r1_census_is_owed", "r1_census_owed", "r1_battery_fresh", "r1_inverter_clock_fresh", "r1_profile_class", "r1_profile_cache"})
+                       "r1_census_is_busy", "r1_census_busy", "r1_census_is_owed", "r1_census_owed", "r1_battery_fresh", "r1_inverter_clock_fresh", "r1_profile_class", "r1_profile_cache",
+                       "r1_battery_frozen", "r1_census_loses"})
 
 
 _R1_REF_DECL = re.compile(r"ecco_r1::(R1Facts|R1Runtime)\s*&\s*")
@@ -769,6 +783,7 @@ class TimeNow:
     timestamp: int
     hour: int
     minute: int
+    second: int = 0  # fixfw5 (FW5-13): the restores state the seconds of the slot model too
 
     def is_valid(self):
         return self.valid

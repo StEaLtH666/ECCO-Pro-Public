@@ -40,9 +40,9 @@ PACKAGE_REL = "home-assistant/packages/ecco_tou_target_soc_edit.yaml"
 # sha256 (LF text) of the tsr1 package the pairs apply to: tsr1_transform.STAGE1T_SHA256 (the package before this layer).
 STAGE1T_BASE_SHA256 = "f52c77f3cfac7442b86dbe71c22f476c33e8ec2b8e029800ac423ee92ee9a35c"
 # sha256 (LF text) of the installed package with the recovery latch refusal: render_wp2l(<the tsr1 text>).
-STAGE1L_SHA256 = "713633b88cf6ed580c28ca39547fc03c379f31c24358c1290af5e04227acc5bc"
+STAGE1L_SHA256 = "e8ae6c0aa4dccb5d6f93272083096c9d308aa0ae5589fbf706a064ed125d8f06"
 # sha256 of the canonical serialisation of WPL_PAIRS (wpl_pairs_sha256()): a silent edit of any pair changes it.
-WPL_PAIRS_SHA256 = "5859bcc7f0b674128943765cf304b553d264823c1fa8f720368460aacdd1d512"
+WPL_PAIRS_SHA256 = "d34a135eb87ddacac7fd02ab8dc8b7de49c093b7cd3acb20fdb91eda2d19eec2"
 
 LATCH_ENTITY = "binary_sensor.ecco_recovery_latch"
 GATE_COPIES = ((12, 2), (16, 1), (24, 1))   # the four copies of the gate: Review and Apply (12 spaces), fresh read (16), last check (24)
@@ -86,7 +86,11 @@ HDR_REFUSED_AFTER = (HDR_REFUSED_BEFORE
                      "# now or starts within 5 minutes (a Grid tick, register 232 bit 0 while a Grid slot runs, a higher power or target of a running Grid slot) is\n"
                      "# asked of the safe-release gate on trusted import data and followed by the 10 minute post-raise watch, or refused with a reason (nothing\n"
                      "# written). An edit of a slot that is not running now is free: it takes effect at the slot start under the inverter's own behaviour and ECCO\n"
-                     "# does not gate that start. The inverter's own display is not an ECCO route. (hafix round 3: the text of CONTRACT_TEXT_PATCH_fw2.md section 7.1)\n")
+                     "# does not gate that start. The inverter's own display is not an ECCO route. (hafix round 3: the text of CONTRACT_TEXT_PATCH_fw2.md section 7.1)\n"
+                     "# FW3, FW4 and FW5 (the firmware text of CONTRACT_TEXT_PATCH_fw4.md section 4.4.3): \"running\" means from 5 minutes before a slot's start to 5 minutes after its end, judged on the NTP time of day and, when\n"
+                     "# the inverter clock was read at most 90 s ago, on the inverter's own time of day too; the guard judges EVERY state of the apply's write order (a step that would raise grid charging is refused as a step,\n"
+                     "# nothing written); a change of the mode of a slot (General, Backup, Charge) is refused on a slot that is running before or after the apply, and any mode other than None on every slot (the saved profile\n"
+                     "# needs mode None, and a restore stops at any other); every refusal sentence the firmware publishes is at most 119 characters, so that the 120 this editor keeps show all of it.\n")
 
 
 def _pairs() -> "list[tuple[str, str, int]]":

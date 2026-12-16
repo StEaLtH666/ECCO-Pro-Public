@@ -38,6 +38,11 @@ def raise_counts_discharge(kind: int) -> bool:
     return kind in (RK_RETICK_SOURCE, RK_RAISE_TARGET_GRID, RK_RAISE_TARGET_FLOOR)
 
 
+# FW5-01 / FW5-06: whether the caller adds the battery discharge for THIS step is not a function of the kind alone (see the header): DR_NEVER for the re-tick of a slot that is not running now (a tickable slot),
+# DR_ALWAYS for the Dump end, DR_BY_KIND (FW4's rule) otherwise; a value that is not known counts (the safe direction).
+DR_BY_KIND, DR_NEVER, DR_ALWAYS = range(3)
+
+
 def delta_ac_w(kind: int, live_a: int, target_a: int, power_old_w: int, power_new_w: int, grid_active: bool) -> int:
     if kind == RK_RAISE_230:
         return max(0, charger_ac_w(target_a) - charger_ac_w(live_a)) if grid_active else 0
@@ -78,6 +83,7 @@ def safe_current_a(est_w: int, latched_w: int, live_a: int, target_a: int) -> in
 @dataclass
 class GateIn:
     kind: int = RK_RAISE_230
+    discharge_rule: int = DR_BY_KIND
     live_a: int = 0
     target_a: int = 0
     power_old_w: int = 0
@@ -92,6 +98,28 @@ class GateIn:
     import_latest_w: int = 0
     import_mean30_w: int = 0
     ceiling_latched_w: int = 0
+
+
+def gate_counts_discharge(g: GateIn) -> bool:
+    """The discharge rule of one gate input: the callers add the fresh measured discharge to the import estimate when this is true, and hold the step when the reading is not known."""
+    if g.discharge_rule == DR_NEVER:
+        return False
+    if g.discharge_rule == DR_BY_KIND:
+        return raise_counts_discharge(g.kind)
+    return True
+
+
+def gate_with_battery(g: GateIn, batt_ok: bool, discharge_w: int) -> GateIn:
+    """FW5-09 (F7): the ONE composition of the discharge rule with the gate's input (the callers hold the battery facts; the gate itself never adds the battery): the fresh measured discharge is added to the mean AND the
+    latest sample for a step that counts it, and a reading that is not known holds the step (ct_fresh false). Returns a new input."""
+    g = replace(g)
+    if gate_counts_discharge(g):
+        if not batt_ok:
+            g.ct_fresh = False
+        else:
+            g.import_latest_w += discharge_w
+            g.import_mean30_w += discharge_w
+    return g
 
 
 @dataclass

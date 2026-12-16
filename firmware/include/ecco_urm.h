@@ -365,15 +365,11 @@ inline GateOut urm_gate_eval(const UrmMachine &m, const UrmStep &s, const UrmEnv
   g.import_latest_w = e.import_latest_w;
   g.import_mean30_w = e.import_mean30_w;
   g.ceiling_latched_w = m.rec.latched_ceiling_w;
-  if (raise_counts_discharge(g.kind)) {  // FW4-02: the battery that covers the house load stops discharging when this step starts or resumes charging (or raises a floor): the discharge is import afterwards; an unknown or stale reading holds the step
-    if (!e.batt_ok) {
-      g.ct_fresh = false;
-    } else {
-      g.import_latest_w = g.import_latest_w + e.batt_discharge_w;
-      g.import_mean30_w = g.import_mean30_w + e.batt_discharge_w;
-    }
-  }
-  return gate_decide(g);
+  // FW5-01 (round 5, part G review VC-02 / F1): the re-tick of a slot that is NOT running (the planner only plans it for a tickable slot: not running, at least 300 s from its start and from its end, and the write-time check below
+  // holds it otherwise) cannot stop the battery now, so the battery's discharge is not counted for it: the evening restore with the battery covering the house load, the CT at about 0, no longer holds for 21,600 s
+  if (s.raise_kind == RK_RETICK_SOURCE && s.slot >= 1 && s.slot <= kSlotCount && ((e.tickable_mask >> (s.slot - 1)) & 1u) != 0) g.discharge_rule = DR_NEVER;
+  // FW4-02: the battery that covers the house load stops discharging when this step starts or resumes charging (or raises a floor): the discharge is import afterwards; an unknown or stale reading holds the step (FW5-09: ONE composition)
+  return gate_decide(gate_with_battery(g, e.batt_ok, e.batt_discharge_w));
 }
 
 inline UrmAction urm_step(UrmMachine &m, const UrmEnv &e) {

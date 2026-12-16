@@ -2375,5 +2375,488 @@
    300000,
    3
   ]
+ ],
+ "gate_battery": [
+  {
+   "name": "B01 re-tick of a running slot, the battery covers 4000 W, CT 1000 W (rule by kind)",
+   "why": "est 1000+4000=5000; 5000+AC(185)8985+500=14485>11000 -> HOLD NO_HEADROOM; headroom 11000-(5000+500)=5500",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 1000,
+    "import_mean30_w": 1000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": true,
+    "batt_discharge_w": 4000
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 99,
+    "allowed_a": 185,
+    "estimate_w": 5000,
+    "headroom_w": 5500
+   }
+  },
+  {
+   "name": "B02 the same re-tick of a slot that is NOT running (DR_NEVER): the discharge is not counted",
+   "why": "est 1000; 1000+8985+500=10485<=11000 -> ALLOW; headroom 9500",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 1000,
+    "import_mean30_w": 1000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 1,
+    "batt_ok": true,
+    "batt_discharge_w": 4000
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 1000,
+    "headroom_w": 9500
+   }
+  },
+  {
+   "name": "B03 re-tick (by kind) with NO battery reading: HOLD CT_UNTRUSTED",
+   "why": "ct_fresh is withdrawn when the reading is not known (missing, stale or frozen)",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 1000,
+    "import_mean30_w": 1000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": false,
+    "batt_discharge_w": 0
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 100,
+    "allowed_a": 185
+   }
+  },
+  {
+   "name": "B04 re-tick of a slot that is not running with NO battery reading: ALLOW (the reading is part of the discharge arithmetic only)",
+   "why": "DR_NEVER does not need the reading; 1000+8985+500 fits",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 1000,
+    "import_mean30_w": 1000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 1,
+    "batt_ok": false,
+    "batt_discharge_w": 0
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 1000
+   }
+  },
+  {
+   "name": "B05 golden: CT 0 W, discharge 1515 W: 0+1515+8985+500=11000 fits (inclusive)",
+   "why": "est 1515; headroom 11000-(1515+500)=8985",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 0,
+    "import_mean30_w": 0,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": true,
+    "batt_discharge_w": 1515
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 1515,
+    "headroom_w": 8985
+   }
+  },
+  {
+   "name": "B06 golden: ... one watt more (1516 W) does not fit",
+   "why": "0+1516+8985+500=11001>11000 -> HOLD",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 0,
+    "import_mean30_w": 0,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": true,
+    "batt_discharge_w": 1516
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 99,
+    "allowed_a": 185,
+    "estimate_w": 1516
+   }
+  },
+  {
+   "name": "B07 the discharge is added to the latest sample as well as to the mean: latest 1100, mean 0, discharge 500",
+   "why": "est=max(0+500,1100+500)=1600; 1600+8985+500=11085>11000 -> HOLD",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 1100,
+    "import_mean30_w": 0,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": true,
+    "batt_discharge_w": 500
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 99,
+    "allowed_a": 185,
+    "estimate_w": 1600
+   }
+  },
+  {
+   "name": "B08 a slot POWER raise on a charge that already runs (rule by kind) does not count the discharge",
+   "why": "delta=min(8000,8985)-min(1000,8985)=7000; est 3000; 3000+7000+500=10500 -> ALLOW; estimate 3000",
+   "in": {
+    "kind": 2,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 1000,
+    "power_new_w": 8000,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 3000,
+    "import_mean30_w": 3000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": true,
+    "batt_discharge_w": 4000
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 3000
+   }
+  },
+  {
+   "name": "B09 the same power raise that ENDS a discharge (the Dump end, DR_ALWAYS) counts it",
+   "why": "est 3000+4000=7000; 7000+7000+500=14500>11000 -> HOLD NO_HEADROOM",
+   "in": {
+    "kind": 2,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 1000,
+    "power_new_w": 8000,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 3000,
+    "import_mean30_w": 3000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 2,
+    "batt_ok": true,
+    "batt_discharge_w": 4000
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 99,
+    "allowed_a": 185,
+    "estimate_w": 7000
+   }
+  },
+  {
+   "name": "B10 ... and needs the reading: no reading -> HOLD CT_UNTRUSTED",
+   "why": "DR_ALWAYS with the battery reading not known",
+   "in": {
+    "kind": 2,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 1000,
+    "power_new_w": 8000,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 3000,
+    "import_mean30_w": 3000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 2,
+    "batt_ok": false,
+    "batt_discharge_w": 0
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 100,
+    "allowed_a": 185
+   }
+  },
+  {
+   "name": "B11 a discharge rule that is not known counts the discharge (the safe direction)",
+   "why": "rule 9 on the same power raise: like DR_ALWAYS -> HOLD",
+   "in": {
+    "kind": 2,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 1000,
+    "power_new_w": 8000,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 3000,
+    "import_mean30_w": 3000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 9,
+    "batt_ok": true,
+    "batt_discharge_w": 4000
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 99,
+    "allowed_a": 185,
+    "estimate_w": 7000
+   }
+  },
+  {
+   "name": "B12 a discharge floor raise (kind TARGET_FLOOR, delta 0) counts the discharge: golden 9000 + 1500 + 500 = 11000 fits",
+   "why": "est 9000+1500=10500; 10500+0+500=11000 -> ALLOW",
+   "in": {
+    "kind": 4,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 9000,
+    "import_mean30_w": 9000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": true,
+    "batt_discharge_w": 1500
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 10500
+   }
+  },
+  {
+   "name": "B13 ... one watt more discharge (1501 W) does not",
+   "why": "est 10501; 10501+500=11001>11000 -> HOLD",
+   "in": {
+    "kind": 4,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 9000,
+    "import_mean30_w": 9000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": true,
+    "batt_discharge_w": 1501
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 99,
+    "allowed_a": 185,
+    "estimate_w": 10501
+   }
+  },
+  {
+   "name": "B14 a register 230 raise with every source off is neutral and does not count the discharge (and does not need the reading)",
+   "why": "kind RAISE_230 is not a counting kind; grid_active false -> delta 0; est 1000: ALLOW the full 185 A",
+   "in": {
+    "kind": 0,
+    "live_a": 100,
+    "target_a": 185,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": false,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 1000,
+    "import_mean30_w": 1000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": false,
+    "batt_discharge_w": 5000
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 1000
+   }
+  },
+  {
+   "name": "B15 the recovery latch refuses first, whatever the battery says",
+   "why": "latch_set without exemption -> REFUSE R_F4_LATCHED",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": true,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 1000,
+    "import_mean30_w": 1000,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": true,
+    "batt_discharge_w": 0
+   },
+   "expect": {
+    "decision": 4,
+    "reason": 91,
+    "allowed_a": 185
+   }
+  },
+  {
+   "name": "B16 the discharge is added to the MEAN as well: latest 0, mean 1100, discharge 500 (rule by kind)",
+   "why": "est=max(1100+500, 0+500)=1600; 1600+8985+500=11085>11000 -> HOLD NO_HEADROOM (a discharge missing from the mean would give est 1100 and ALLOW)",
+   "in": {
+    "kind": 1,
+    "live_a": 185,
+    "target_a": 0,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 0,
+    "import_mean30_w": 1100,
+    "ceiling_latched_w": 0,
+    "discharge_rule": 0,
+    "batt_ok": true,
+    "batt_discharge_w": 500
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 99,
+    "allowed_a": 185,
+    "estimate_w": 1600,
+    "headroom_w": 8900
+   }
+  }
  ]
 }

@@ -162,6 +162,7 @@ import _fixfw4_scope as _fixfw4  # noqa: E402
 import _ui3_scope as _ui3  # noqa: E402
 import _uifix_scope as _uifix  # noqa: E402
 import _ui4_scope as _ui4  # noqa: E402
+import _fixfw5_scope as _fixfw5  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _sgt1_scope as _sgt1  # noqa: E402
@@ -2151,7 +2152,24 @@ UI4 = Entry(
     note="the Fold card (offline, not installed): the HA manifest registers frontend/ecco-fold-card, which folds the read-only legacy display tiles of the Production dashboard behind one heading each "
          "(a tile with any control is never folded); display only: ZERO firmware, Home Assistant package, registry, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4)
+# fixfw5 (the firmware lane, round 5, the part G review findings; _fixfw5_scope.py): made on its lane from dev/v1-rc 9a8ef71; appended at the end of the merged chain, so its parent is ui4. CHAIN-PINNED edit: the firmware YAML only (the
+# recovery-state sentence of the seven apply scripts, the frozen rule of the battery reading, the shared slot model and the discharge rule of the restores, the words of the armed Restart override). No global, script, sensor, interval,
+# durable commit or Modbus operation is added or removed (measured by the seal helper). The headers, the models, the harness and the registry tests are not chain-pinned. Nothing installed; ZERO Modbus operation.
+FIXFW5 = Entry(
+    id="fixfw5", pr="FIXFW5", commit="unmerged",
+    reverts=dict(_fixfw5.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "cdfb5dbaf97e312da9eb895b28298d3e46eedf41071a6019c4a71e671e547d4a"},   # sha256 (LF) of the firmware YAML after fixfw5
+    deltas={},
+    added_files=_fixfw5.ADDED_FILES,
+    frozen_reverts=dict(_fixfw5.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FIXFW5): hashes its parent ui4's fingerprint and every declaration above
+    fingerprint="9caad345dfc5cd0c0a34182fb63d653d7245ba31f4c80aaf9bd008a98370a9d2",
+    note="the firmware lane, round 5 (the part G review findings of 15 Dec 2026): the recovery-state sentence of the six TOU applies and the register 244 apply fits the 119 characters the editor keeps; the battery reading of the 1 s tick is "
+         "not known while register 190 is frozen; the restores state the seconds and the inverter-clock view of the shared slot model and the Dump end counts the discharge; the armed Restart override says what a restart loses; "
+         "no global, script, sensor, interval, durable commit or Modbus operation is added or removed; nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

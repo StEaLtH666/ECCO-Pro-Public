@@ -80,7 +80,8 @@ def est(d, w):
 # -- the Free Power START REDUCES the power to the headroom (owner direction 5) ---------------------------------------------------------------------
 d, c = mk()
 # changed deliberately (FW4-04 / FW4-05): the FW2 vectors were (2500, 8000, 156, False), (2501, 7900, 154, True), (9000, 1500, 29, True), (9500, 1000, 20, True), (9501, 0, 0, False)
-vec = [(2154, 8000, 156, False), (2155, 7000, 137, True), (5000, 4300, 84, True), (8000, 1400, 27, True), (8430, 1000, 20, True), (8431, 0, 0, False)]
+# changed deliberately again (FW5-05, part G review VC-05): EVERY grant keeps the room of a reduced grant (the margin and the 1,000 W allowance), so 8000 W as asked fits only up to 1154 W of house import (it was 2154 W with 500 W of room)
+vec = [(1154, 8000, 156, False), (1155, 7900, 154, True), (2154, 7000, 137, True), (2155, 7000, 137, True), (5000, 4300, 84, True), (8000, 1400, 27, True), (8430, 1000, 20, True), (8431, 0, 0, False)]
 for e, w, a, red in vec:
     est(d, e)
     p = d.fp_start_plan(8000.0, 51.2)
@@ -95,7 +96,7 @@ for e in (0, 2500, 5000, 6000, 8430, 8431, 9000, 9500, 9501, 12000):            
     est(d, e)
     for req in (1000, 1500, 3000, 8000):
         p = d.fp_start_plan(float(req), 51.2)
-        extra = 1000 if p["reduced"] else 0                                                   # FW4-04: a reduced grant keeps 1,000 W more room above the margin
+        extra = 1000                                                                          # FW4-04 / FW5-05: EVERY grant keeps 1,000 W more room above the margin
         if p["watts"]:
             ok = (p["watts"] <= req and p["watts"] >= 1000 and (p["watts"] % 100 == 0 or p["watts"] == req)
                   and e + max(p["watts"], K.charger_ac_w(p["amps"])) + K.kGateMarginW + extra <= K.effective_ceiling_w(0))                  # FW4-05: the LARGER of the slot power and the AC draw
@@ -103,7 +104,7 @@ for e in (0, 2500, 5000, 6000, 8430, 8431, 9000, 9500, 9501, 12000):            
             ok = req < 1000 or e + max(1000, K.charger_ac_w(r1m.fp_start_amps(1000.0, 51.2))) + K.kGateMarginW + 1000 > K.effective_ceiling_w(0) or req == 0
         if not ok:
             check(False, "FP plan property: house %d W, request %d W -> %r" % (e, req, p))
-check(True, "FP plan property sweep done (never above the request, never below 1,000 W, est + overlay + 500 W (+ 1,000 W when reduced) never above 11,000 W)")
+check(True, "FP plan property sweep done (never above the request, never below 1,000 W, est + overlay + 500 W + 1,000 W never above 11,000 W)")
 
 # through the START press and the status text
 dd, cc = mk()
@@ -117,7 +118,7 @@ run(dd, cc, 8)
 st = dd.get("free_power_status")
 check(dd.fp_active and "REDUCED to" in st and "(requested 8000W) for import headroom" in st, "FP START at a 2.5 kW house with 8 kW asked: ACTIVE and REDUCED (got %r)" % st)
 check(dd.live.power == [int(dd.fp_granted_w)] * 6 and dd.fp_granted_w < 8000 and dd.fp_granted_w % 100 == 0, "the six slot powers follow the granted power (%r, granted %r)" % (dd.live.power, dd.fp_granted_w))
-check("k=START;r=FREE_POWER_REDUCED;x=REDUCED;d=Free Power START reduced to " in ev and "W of the 8000 W asked for" in ev, "the reduction is logged as an event when the START is accepted (got %r)" % ev)
+check("k=START;r=FREE_POWER_REDUCED;x=REDUCED;d=Free Power START reduced to " in ev and "W of the 8000 W asked: no import room for more; 1500 W kept for a load rise" in ev, "the reduction is logged as an event when the START is accepted (got %r)" % ev)
 dd2, cc2 = mk()
 dd2._apply_flag("house_w", 450)
 run(dd2, cc2, 40)
@@ -261,7 +262,7 @@ d.press("stop_grid_charging")
 run(d, c, 30)
 stage(d, 1, target_soc=40)
 txt = apply(d, 1)
-check(txt == r1m.R1Mixin.MANUAL_BLOCKED_TEXT if hasattr(r1m.R1Mixin, "MANUAL_BLOCKED_TEXT") else txt.startswith("REJECTED - ECCO holds a recovery latch"), "under the latch the editor says why (got %r)" % txt)
+check(txt == r1m.R1Mixin.MANUAL_BLOCKED_TEXT if hasattr(r1m.R1Mixin, "MANUAL_BLOCKED_TEXT") else txt.startswith("REJECTED - a stop or recovery is open"), "under the latch the editor says why (got %r)" % txt)
 d, c = mk()
 check(d.grid_charge_live() is True, "grid_charge_live (the register 244 guard, not modelled as an apply by the simulator): a Grid slot runs at 03:00")
 d.live.r232 = 0

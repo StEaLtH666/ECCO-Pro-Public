@@ -44,8 +44,25 @@ def gate_line(i: dict) -> str:
     return "GATE " + " ".join(str(int(i[f]) if isinstance(i[f], bool) else i[f]) for f in GATE_FIELDS)
 
 
+GATEB_FIELDS = GATE_FIELDS + ["discharge_rule", "batt_ok", "batt_discharge_w"]
+
+
+def gateb_line(i: dict) -> str:
+    return "GATEB " + " ".join(str(int(i[f]) if isinstance(i[f], bool) else i[f]) for f in GATEB_FIELDS)
+
+
+def model_gateb(i: dict) -> list[int]:
+    """FW5-09 (F7): the gate with the battery composition (the one function the runtime and the recovery manager both call), through the model."""
+    g = M.gate_with_battery(gate_in(i), bool(i["batt_ok"]), int(i["batt_discharge_w"]))
+    o = M.gate_decide(g)
+    return [o.decision, o.reason, o.allowed_a, o.estimate_w, o.headroom_w, int(o.headroom_valid), o.safe_a]
+
+
 def gate_in(i: dict) -> M.GateIn:
-    return M.GateIn(**{f: (bool(i[f]) if isinstance(getattr(M.GateIn(), f), bool) else i[f]) for f in GATE_FIELDS})
+    g = M.GateIn(**{f: (bool(i[f]) if isinstance(getattr(M.GateIn(), f), bool) else i[f]) for f in GATE_FIELDS})
+    if "discharge_rule" in i:
+        g.discharge_rule = i["discharge_rule"]
+    return g
 
 
 def model_gate(i: dict) -> list[int]:
@@ -86,6 +103,12 @@ def run_all(exe: Path, cxx: str, tmp: Path, label: str) -> list[str]:
         for k, v in ex.items():
             if want[k] != v:
                 bad.append(f"{label} {r['name']}: {k} {want[k]} != {v}")
+    # FW5-09 (F7): the gate with the battery composition (a discharge, a stale reading, the rule of the step)
+    lines = [gateb_line(r["in"]) for r in VECTORS["gate_battery"]]
+    for r, o in zip(VECTORS["gate_battery"], H.drive(exe, lines)):
+        got = ints(o)
+        want = {"decision": got[0], "reason": got[1], "allowed_a": got[2], "estimate_w": got[3], "headroom_w": got[4], "safe_a": got[6]}
+        bad += [f"{label} {r['name']}: {k} {want[k]} != {v}" for k, v in r["expect"].items() if want[k] != v]
     # i_safe
     out = H.drive(exe, [f"SAFE {s['est']} {s['ceil']} {s['live']} {s['target']}" for s in VECTORS["safe"]])
     bad += [f"{label} {s['name']}: i_safe {o} != {s['expect']}" for s, o in zip(VECTORS["safe"], out) if int(o) != s["expect"]]
@@ -153,6 +176,10 @@ def model_all() -> list[str]:
     bad: list[str] = []
     for r in VECTORS["gate"]:
         got = model_gate(r["in"])
+        want = {"decision": got[0], "reason": got[1], "allowed_a": got[2], "estimate_w": got[3], "headroom_w": got[4], "safe_a": got[6]}
+        bad += [f"model {r['name']}: {k} {want[k]} != {v}" for k, v in r["expect"].items() if want[k] != v]
+    for r in VECTORS["gate_battery"]:
+        got = model_gateb(r["in"])
         want = {"decision": got[0], "reason": got[1], "allowed_a": got[2], "estimate_w": got[3], "headroom_w": got[4], "safe_a": got[6]}
         bad += [f"model {r['name']}: {k} {want[k]} != {v}" for k, v in r["expect"].items() if want[k] != v]
     bad += [f"model {s['name']}: i_safe" for s in VECTORS["safe"] if M.safe_current_a(s["est"], s["ceil"], s["live"], s["target"]) != s["expect"]]
@@ -237,6 +264,14 @@ def main() -> None:
         out = H.drive(exe, [gate_line(r) for r in rows])
         diff = [(r, o) for r, o in zip(rows, out) if ints(o) != model_gate(r)]
         check("3000 random gate inputs: identical decision, reason, allowed current, estimate, headroom and i_safe", not diff, str(diff[:1]))
+        rows = []
+        for _ in range(3000):
+            r = random_gate(rng)
+            r.update({"discharge_rule": rng.choice([0, 0, 1, 2, 9]), "batt_ok": rng.random() < 0.85, "batt_discharge_w": rng.choice([0, 500, 1515, 1516, 4000, rng.randrange(0, 12000)])})
+            rows.append(r)
+        out = H.drive(exe, [gateb_line(r) for r in rows])
+        diff = [(r, o) for r, o in zip(rows, out) if ints(o) != model_gateb(r)]
+        check("FW5-09: 3000 random gate inputs WITH a battery reading, a discharge and a discharge rule (the composition the runtime and the recovery manager call): identical decision, reason, allowed current, estimate, headroom and i_safe in C++ and model", not diff, str(diff[:1]))
         seqs = []
         for _ in range(300):
             t = 0
@@ -393,6 +428,15 @@ def main() -> None:
             ("dead man ignores boot origin", "ecco_safe_release.h", "have_valid ? last_valid_ms : boot_origin_ms) >= lost_ms;", "last_valid_ms) >= lost_ms;"),
             ("suspect 90 s -> 120 s", "ecco_r1_contract.h", "constexpr uint32_t kSupervisionSuspectMs = 90000;", "constexpr uint32_t kSupervisionSuspectMs = 120000;"),
             ("lost 300 s -> 180 s", "ecco_r1_contract.h", "constexpr uint32_t kSupervisionLostMs = 300000;", "constexpr uint32_t kSupervisionLostMs = 180000;"),
+            # FW5-09 (F7): the discharge rule and its composition (the golden rows B01..B15 and the 3000 random inputs with a battery reading)
+            ("FW5-09: a re-tick stated idle (DR_NEVER) still counts the discharge", "ecco_safe_release.h", "  if (g.discharge_rule == DR_NEVER) return false;", "  if (false) return false;"),
+            ("FW5-09: a discharge rule that is not known does not count", "ecco_safe_release.h", "  return true;  // DR_ALWAYS, and any value that is not known", "  return false;  // DR_ALWAYS, and any value that is not known"),
+            ("FW5-09: every kind counts the discharge by default", "ecco_safe_release.h", "  if (g.discharge_rule == DR_BY_KIND) return raise_counts_discharge(g.kind);", "  if (g.discharge_rule == DR_BY_KIND) return true;"),
+            ("FW5-09: a reading that is not known does not hold the step", "ecco_safe_release.h", "    if (!batt_ok) {\n      g.ct_fresh = false;", "    if (!batt_ok) {\n      (void) 0;"),
+            ("FW5-09: the discharge is not added to the latest sample", "ecco_safe_release.h", "      g.import_latest_w = g.import_latest_w + discharge_w;", "      (void) 0;"),
+            ("FW5-09: the discharge is not added to the mean", "ecco_safe_release.h", "      g.import_mean30_w = g.import_mean30_w + discharge_w;", "      (void) 0;"),
+            ("FW5-09: the discharge is subtracted from the latest sample (a credit)", "ecco_safe_release.h", "      g.import_latest_w = g.import_latest_w + discharge_w;", "      g.import_latest_w = g.import_latest_w - discharge_w;"),
+            ("FW5-09: the discharge is subtracted from the mean (a credit)", "ecco_safe_release.h", "      g.import_mean30_w = g.import_mean30_w + discharge_w;", "      g.import_mean30_w = g.import_mean30_w - discharge_w;"),
         ]
         survivors = []
         for i, (desc, header, old, new) in enumerate(mutants):

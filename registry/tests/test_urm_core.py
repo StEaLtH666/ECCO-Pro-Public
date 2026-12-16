@@ -110,7 +110,8 @@ class Duo:
             setattr(self.e, k, v)
         e = self.e
         self.cpp_env_cmd = (f"ENV {e.now_ms} {int(e.bus_free)} {int(e.obligation_open)} {e.profile_class} {int(e.ct_fresh)} {int(e.ownership_ok)} {e.import_latest_w} "
-                            f"{e.import_mean30_w} {e.tickable_mask} {e.secs_to_slot_end} {e.epoch} {e.feature_mask} {e.ceiling_latched_w} {int(e.ready)} {int(e.attest)} {int(e.grid_lost)}")
+                            f"{e.import_mean30_w} {e.tickable_mask} {e.secs_to_slot_end} {e.epoch} {e.feature_mask} {e.ceiling_latched_w} {int(e.ready)} {int(e.attest)} {int(e.grid_lost)} "
+                            f"{int(e.batt_ok)} {e.batt_discharge_w}")
         self.cmp(self.cpp_env_cmd)
 
     def prof(self, p: P.FallbackProfileV2) -> None:
@@ -228,6 +229,13 @@ def import_ok_for(sim: Sim, e: U.UrmEnv, step: U.UrmStep, live_before: U.UrmLive
     est = max(e.import_latest_w, e.import_mean30_w)
     cap = K.effective_ceiling_w(0)
     grid = any(w & 1 for w in live_before.source)
+    # FW4-02 / FW5-01 / FW5-09 (an independent statement of the discharge rule, not the model's code): a step that starts or resumes grid charging, or raises a discharge floor, counts the battery's discharge and needs the reading;
+    # the re-tick of a slot that is NOT running now (the planner only plans it for a tickable slot) does not
+    retick_idle = step.raise_kind == G.RK_RETICK_SOURCE and 1 <= step.slot <= 6 and bool((e.tickable_mask >> (step.slot - 1)) & 1)
+    if step.raise_kind in (G.RK_RAISE_TARGET_GRID, G.RK_RAISE_TARGET_FLOOR) or (step.raise_kind == G.RK_RETICK_SOURCE and not retick_idle):
+        if not e.batt_ok:
+            return False
+        est += e.batt_discharge_w
     if step.raise_kind == G.RK_RAISE_230:
         d = max(0, K.charger_ac_w(step.value) - K.charger_ac_w(live_before.r230)) if grid else 0
     elif step.raise_kind == G.RK_RETICK_SOURCE:
@@ -496,6 +504,78 @@ def directed(exe: Path) -> None:
     run.run(300)
     check("S1b a second trigger that finds every Grid bit already clear changes nothing more (the result stays, no new classification)", m.stage == U.UST_HOLD and m.rec.result == RE["PROTECTED_ONLY_BLOCKED_RAISE"] and m.hold_reclass == 1)
     check("S1b lockstep C++ == model and no property violation", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+
+    # S1c (FW5-01 and FW5-09 / F7, round 5): the battery fields reach the lockstep (none of the 1,100 earlier scenarios set them: a wrong sign or a missing term of the discharge branch would have passed). The RE-TICK of a TICKABLE
+    # slot (not running now) does not count the battery's discharge: the evening restore with the battery covering 4 kW and the CT at 500 W completes, with the reading missing too
+    def held_episode(label, **env_kw):
+        nm, d, sm, rn = scenario(label)
+        sm.live.source = [1, 0, 0, 1, 0, 0]
+        sm.live.r230 = 60
+        d.env(obligation_open=True, feature_mask=1, ceiling_latched_w=11000)
+        d.trig(SUP, RR["SUPERVISION_LOST"])
+        rn.run()
+        d.env(ready=True, profile_class=U.PC_VALID, import_latest_w=500, import_mean30_w=500, **env_kw)
+        rn.owner_restored = True
+        return d, sm, rn
+
+    duo, sim, run = held_episode("S1c", batt_ok=True, batt_discharge_w=4000)
+    duo.own("restore")
+    run.run(300)
+    m = duo.m
+    check("S1c the evening restore with the battery covering 4 kW and the CT at 500 W re-ticks both tickable slots and verifies (the discharge is not counted for a re-tick of a slot that is not running; on 9a8ef71 it was held)",
+          m.rec.result == RE["APPLIED_VERIFIED"] and m.holds == 0 and U.urm_e1_equal(prof, sim.live) and m.stage == U.UST_HOLD)
+    check("S1c lockstep C++ == model and no property violation (the independent gate check includes the discharge rule)", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+    duo, sim, run = held_episode("S1c2", batt_ok=False, batt_discharge_w=0)
+    duo.own("restore")
+    run.run(300)
+    m = duo.m
+    check("S1c ... and with NO battery reading a tickable re-tick is not held either (the reading is part of the discharge arithmetic only); the CT estimate still is", m.rec.result == RE["APPLIED_VERIFIED"] and m.holds == 0 and U.urm_e1_equal(prof, sim.live))
+    check("S1c lockstep C++ == model (no reading)", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+    duo, sim, run = held_episode("S1c3", batt_ok=True, batt_discharge_w=0)
+    duo.env(import_latest_w=2600, import_mean30_w=2600)
+    duo.own("restore")
+    run.run(200)
+    m = duo.m
+    check("S1c ... and the CT estimate still holds the re-tick: 2600 + 8985 + 500 > 11000: held with R_RAISE_NO_HEADROOM, nothing re-ticked", m.stage == U.UST_R3_WAIT and m.holds >= 1 and m.last_hold_reason == K.REASON_R1_BY_NAME["R_RAISE_NO_HEADROOM"] and sim.live.source == [0] * 6)
+    duo.env(import_latest_w=500, import_mean30_w=500)
+    run.run(400)
+    check("S1c ... and it completes when the house load is gone", duo.m.rec.result == RE["APPLIED_VERIFIED"] and U.urm_e1_equal(prof, sim.live))
+    check("S1c lockstep C++ == model (CT hold)", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+
+    # S1d (FW5-09 / F7): the kinds that DO count the discharge (a Grid slot's target raise) hold with the battery covering the load, and with no reading; the lockstep proves the sign and the term
+    def target_episode(label, **env_kw):
+        d, sm, rn = held_episode(label, **env_kw)
+        sm.live.target[0] = 50   # the Grid slot 1 target is below the profile's 100: the restore owes a target raise (RK_RAISE_TARGET_GRID)
+        return d, sm, rn
+
+    duo, sim, run = target_episode("S1d", batt_ok=True, batt_discharge_w=10600)
+    duo.own("restore")
+    run.run(200)
+    m = duo.m
+    check("S1d a Grid slot's target raise with the battery covering 10.6 kW (CT 500: 500 + 10600 + 0 + 500 > 11000) is HELD (the discharge counts for this kind: FW4-02), the target stays 50",
+          m.stage == U.UST_R3_WAIT and m.holds >= 1 and m.last_hold_reason == K.REASON_R1_BY_NAME["R_RAISE_NO_HEADROOM"] and sim.live.target[0] == 50)
+    duo.env(batt_discharge_w=10499)
+    run.run(400)
+    check("S1d ... golden: at 10499 W (500 + 10499 + 500 = 11499 is still over): one watt does not matter, the boundary is 10000 W: held until the discharge falls to 10000 W", duo.m.stage == U.UST_R3_WAIT and sim.live.target[0] == 50)
+    duo.env(batt_discharge_w=10000)
+    run.run(400)
+    check("S1d ... golden: at 10000 W (500 + 10000 + 500 = 11000, inclusive) the raise passes and the restore completes", duo.m.rec.result == RE["APPLIED_VERIFIED"] and U.urm_e1_equal(prof, sim.live))
+    check("S1d lockstep C++ == model and no property violation", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+    duo, sim, run = target_episode("S1d2", batt_ok=False, batt_discharge_w=0)
+    duo.own("restore")
+    run.run(200)
+    m = duo.m
+    check("S1d with NO battery reading the target raise is HELD with R_RAISE_CT_UNTRUSTED (fail closed), and proceeds when the reading is back",
+          m.stage == U.UST_R3_WAIT and m.holds >= 1 and m.last_hold_reason == K.REASON_R1_BY_NAME["R_RAISE_CT_UNTRUSTED"] and sim.live.target[0] == 50)
+    duo.env(batt_ok=True, batt_discharge_w=0)
+    run.run(400)
+    check("S1d ... (the reading back: the restore completes)", duo.m.rec.result == RE["APPLIED_VERIFIED"] and U.urm_e1_equal(prof, sim.live))
+    check("S1d lockstep C++ == model (no reading)", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
     duo.close()
 
     # S2: FULL mode restores by itself after the slot has ended

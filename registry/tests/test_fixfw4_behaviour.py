@@ -94,7 +94,7 @@ check("no other place boots the runtime", TEXT.count("ecco_r1::r1_boot(") == 1)
 print("[2] the 1 s tick states the battery, the poll counter and the inverter-clock view")
 tick = next(lam for iv in FW["interval"] for lam in lambdas(iv) if "ecco_r1::r1_tick(rt, f);" in lam)
 check("the battery facts come from the telemetry frame of the CT (register 190 output power, positive = discharge) and its own freshness stamp (20 s), and a missing or NaN reading is NOT known",
-      "f.batt_ok = ecco_r1::r1_battery_fresh(ms, id(dump_bp_last_ms)) && id(ecco_battery_power).has_state() && !std::isnan(id(ecco_battery_power).state);" in tick
+      " ".join(tick[tick.index("f.batt_ok = "):tick.index("f.batt_discharge_w =")].split()) == "f.batt_ok = ecco_r1::r1_battery_fresh(ms, id(dump_bp_last_ms)) && id(ecco_battery_power).has_state() && !std::isnan(id(ecco_battery_power).state) && !ecco_r1::r1_battery_frozen(id(dump_bp_same_count), ${ecco_dump_frozen_samples});"   # fixfw5 (FW5-07): ... and the reading is not FROZEN (the frozen rule of the Dump guard); the FW4 line is a prefix of it
       and "f.batt_discharge_w = (f.batt_ok && id(ecco_battery_power).state > 0.0f) ? (int32_t) lroundf(std::min(id(ecco_battery_power).state, 30000.0f)) : 0;" in tick)
 check("the poll counter is the configuration cache's (it rises once per completed poll) and the inverter-clock view is the FW3 reading (fresh within 90 s), both before the tick", all(
     s in tick and tick.index(s) < tick.index("ecco_r1::r1_tick(rt, f);") for s in (

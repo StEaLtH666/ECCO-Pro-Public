@@ -11666,7 +11666,9 @@ script:
                         const uint16_t slot_f[6] = {id(free_power_snapshot_reg274), id(free_power_snapshot_reg275), id(free_power_snapshot_reg276),
                                                     id(free_power_snapshot_reg277), id(free_power_snapshot_reg278), id(free_power_snapshot_reg279)};
                         auto wall = id(ntp_time).now();
-                        const bool running = ecco_r1::r1_grid_slot_running(wall.is_valid() && id(manual_config_raw_cache_valid), wall.is_valid() ? (uint16_t) (wall.hour * 60 + wall.minute) : (uint16_t) 0, slot_t, slot_f);
+                        // round 5 (FW5-13, review VC-10 / F5): the slot model of the restore is the SHARED one: the seconds and the inverter's own time of day (the FW3 reading, when it was read at most 90 s ago) are stated too
+                        const bool running = ecco_r1::r1_grid_slot_running(wall.is_valid() && id(manual_config_raw_cache_valid), wall.is_valid() ? (uint16_t) (wall.hour * 60 + wall.minute) : (uint16_t) 0, slot_t, slot_f,
+                                                                           wall.is_valid() ? (uint8_t) wall.second : (uint8_t) 0, r1f.inv_view_ok, r1f.inv_view_diff_s);
                         ecco_r1::LegacyRaise lr = ecco_r1::r1_legacy_restore_gate(ecco_r1::r1_rt(), r1f, id(free_power_target_reg230), id(free_power_snapshot_reg230), id(free_power_target_tou_power), saved_p, true, running);
                         if (!lr.allowed) {
                           id(free_power_restore_gate_ok) = false;
@@ -13663,7 +13665,8 @@ script:
                 const uint16_t slot_f[6] = {id(free_power_snapshot_reg274), id(free_power_snapshot_reg275), id(free_power_snapshot_reg276),
                                             id(free_power_snapshot_reg277), id(free_power_snapshot_reg278), id(free_power_snapshot_reg279)};
                 auto wall = id(ntp_time).now();
-                const bool running = ecco_r1::r1_grid_slot_running(wall.is_valid() && id(manual_config_raw_cache_valid), wall.is_valid() ? (uint16_t) (wall.hour * 60 + wall.minute) : (uint16_t) 0, slot_t, slot_f);
+                const bool running = ecco_r1::r1_grid_slot_running(wall.is_valid() && id(manual_config_raw_cache_valid), wall.is_valid() ? (uint16_t) (wall.hour * 60 + wall.minute) : (uint16_t) 0, slot_t, slot_f,
+                                                                   wall.is_valid() ? (uint8_t) wall.second : (uint8_t) 0, r1f.inv_view_ok, r1f.inv_view_diff_s);  // FW5-13: the shared slot model (the seconds, the inverter's own clock)
                 // WS-06: the gate's "live" register 230 is the lower of the overlay and the value the review just READ (after a protective step-down the register is below the overlay)
                 ecco_r1::LegacyRaise lr = ecco_r1::r1_legacy_restore_gate(ecco_r1::r1_rt(), r1f, ecco_r1::r1_gate_live_a(id(free_power_recovery_live_reg230), id(free_power_target_reg230)), id(free_power_snapshot_reg230), id(free_power_target_tou_power), saved_p, true, running);
                 if (!lr.allowed) {
@@ -15725,7 +15728,7 @@ script:
                     "REJECTED - load current Slot 1 values into staging first"
                   );
                 } else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) {
-                  id(manual_config_last_result).publish_state("REJECTED - ECCO holds a recovery latch, a pending stop, an owed planned stop or an open recovery record: restore the saved profile or clear it first; nothing written");
+                  id(manual_config_last_result).publish_state("REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first");
                 } else if (ecco_r1::r1_editor_take_hold(ecco_r1::r1_rt())) {
                   char hb[201];
                   ecco_r1::r1_editor_hold_text(ecco_r1::r1_rt().editor_reason, hb, sizeof(hb));
@@ -16141,7 +16144,7 @@ script:
                 else if (id(reg244_snapshot_valid)) id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction awaiting restoration");
                 else if (!was_armed) id(manual_config_last_result).publish_state("REJECTED - arm Manual Configuration Write Enable first");
                 else if (!id(manual_slot2_staging_loaded)) id(manual_config_last_result).publish_state("REJECTED - load current Slot 2 values into staging first");
-                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - ECCO holds a recovery latch, a pending stop, an owed planned stop or an open recovery record: restore the saved profile or clear it first; nothing written");
+                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first");
                 else if (ecco_r1::r1_editor_take_hold(ecco_r1::r1_rt())) {
                   char hb[201];
                   ecco_r1::r1_editor_hold_text(ecco_r1::r1_rt().editor_reason, hb, sizeof(hb));
@@ -16553,7 +16556,7 @@ script:
                 else if (id(reg244_snapshot_valid)) id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction awaiting restoration");
                 else if (!was_armed) id(manual_config_last_result).publish_state("REJECTED - arm Manual Configuration Write Enable first");
                 else if (!id(manual_slot3_staging_loaded)) id(manual_config_last_result).publish_state("REJECTED - load current Slot 3 values into staging first");
-                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - ECCO holds a recovery latch, a pending stop, an owed planned stop or an open recovery record: restore the saved profile or clear it first; nothing written");
+                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first");
                 else if (ecco_r1::r1_editor_take_hold(ecco_r1::r1_rt())) {
                   char hb[201];
                   ecco_r1::r1_editor_hold_text(ecco_r1::r1_rt().editor_reason, hb, sizeof(hb));
@@ -16965,7 +16968,7 @@ script:
                 else if (id(reg244_snapshot_valid)) id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction awaiting restoration");
                 else if (!was_armed) id(manual_config_last_result).publish_state("REJECTED - arm Manual Configuration Write Enable first");
                 else if (!id(manual_slot4_staging_loaded)) id(manual_config_last_result).publish_state("REJECTED - load current Slot 4 values into staging first");
-                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - ECCO holds a recovery latch, a pending stop, an owed planned stop or an open recovery record: restore the saved profile or clear it first; nothing written");
+                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first");
                 else if (ecco_r1::r1_editor_take_hold(ecco_r1::r1_rt())) {
                   char hb[201];
                   ecco_r1::r1_editor_hold_text(ecco_r1::r1_rt().editor_reason, hb, sizeof(hb));
@@ -17377,7 +17380,7 @@ script:
                 else if (id(reg244_snapshot_valid)) id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction awaiting restoration");
                 else if (!was_armed) id(manual_config_last_result).publish_state("REJECTED - arm Manual Configuration Write Enable first");
                 else if (!id(manual_slot5_staging_loaded)) id(manual_config_last_result).publish_state("REJECTED - load current Slot 5 values into staging first");
-                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - ECCO holds a recovery latch, a pending stop, an owed planned stop or an open recovery record: restore the saved profile or clear it first; nothing written");
+                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first");
                 else if (ecco_r1::r1_editor_take_hold(ecco_r1::r1_rt())) {
                   char hb[201];
                   ecco_r1::r1_editor_hold_text(ecco_r1::r1_rt().editor_reason, hb, sizeof(hb));
@@ -17816,7 +17819,7 @@ script:
                 else if (id(reg244_snapshot_valid)) id(manual_config_last_result).publish_state("REJECTED - Register 244 proof transaction awaiting restoration");
                 else if (!was_armed) id(manual_config_last_result).publish_state("REJECTED - arm Manual Configuration Write Enable first");
                 else if (!id(manual_slot6_staging_loaded)) id(manual_config_last_result).publish_state("REJECTED - load current Slot 6 values into staging first");
-                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - ECCO holds a recovery latch, a pending stop, an owed planned stop or an open recovery record: restore the saved profile or clear it first; nothing written");
+                else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) id(manual_config_last_result).publish_state("REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first");
                 else if (ecco_r1::r1_editor_take_hold(ecco_r1::r1_rt())) {
                   char hb[201];
                   ecco_r1::r1_editor_hold_text(ecco_r1::r1_rt().editor_reason, hb, sizeof(hb));
@@ -19155,7 +19158,7 @@ script:
                     "REJECTED - Modbus bus busy with another transaction; try again shortly"
                   );
                 } else if (ecco_r1::r1_editor_blocked(ecco_r1::r1_rt(), ecco_r1::r1_facts())) {
-                  id(reg244_last_result).publish_state("REJECTED - ECCO holds a recovery latch, a pending stop, an owed planned stop or an open recovery record: restore the saved profile or clear it first; nothing written");
+                  id(reg244_last_result).publish_state("REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first");
                 } else if (ecco_r1::r1_grid_charge_live(ecco_r1::r1_facts())) {
                   id(reg244_last_result).publish_state("REJECTED - a Grid charge slot runs now or starts within 5 minutes: register 244 is not changed while it can charge; try again when it has ended; nothing written");
                 } else {
@@ -21502,8 +21505,10 @@ script:
             const uint16_t slot_t[6] = {id(manual_cfg_reg250_raw), id(manual_cfg_reg251_raw), id(manual_cfg_reg252_raw), id(manual_cfg_reg253_raw), id(manual_cfg_reg254_raw), id(manual_cfg_reg255_raw)};
             const uint16_t slot_f[6] = {id(manual_cfg_reg274_raw), id(manual_cfg_reg275_raw), id(manual_cfg_reg276_raw), id(manual_cfg_reg277_raw), id(manual_cfg_reg278_raw), id(manual_cfg_reg279_raw)};
             auto wall = id(ntp_time).now();
-            const bool running = ecco_r1::r1_grid_slot_running(wall.is_valid() && id(manual_config_raw_cache_valid), wall.is_valid() ? (uint16_t) (wall.hour * 60 + wall.minute) : (uint16_t) 0, slot_t, slot_f);
-            ecco_r1::LegacyRaise lr = ecco_r1::r1_legacy_restore_gate(ecco_r1::r1_rt(), r1f, ecco_r1::kMaxCurrentA, ecco_r1::kMaxCurrentA, (uint16_t) ${ecco_dump_controller_min_ceiling_w}, saved_p, running, running);
+            // round 5 (FW5-13, FW5-06): the shared slot model (the seconds, the inverter's own clock); and the Dump end raise ENDS A DISCHARGE (the battery that exported stops when the slot power rises under a Grid source): its discharge is counted
+            const bool running = ecco_r1::r1_grid_slot_running(wall.is_valid() && id(manual_config_raw_cache_valid), wall.is_valid() ? (uint16_t) (wall.hour * 60 + wall.minute) : (uint16_t) 0, slot_t, slot_f,
+                                                               wall.is_valid() ? (uint8_t) wall.second : (uint8_t) 0, r1f.inv_view_ok, r1f.inv_view_diff_s);
+            ecco_r1::LegacyRaise lr = ecco_r1::r1_legacy_restore_gate(ecco_r1::r1_rt(), r1f, ecco_r1::kMaxCurrentA, ecco_r1::kMaxCurrentA, (uint16_t) ${ecco_dump_controller_min_ceiling_w}, saved_p, running, running, true);
             if (!lr.allowed) {
               id(r1_dump_hold) = lr.reason;
               char hm[200];
@@ -22462,8 +22467,9 @@ script:
                 return true;
               }
               if (armed && !id(ecco_unsafe_busy)) {
+                // round 5 (FW5-08, review VC-04): the boot path re-opens a latch, an open record and an owed planned stop from the durable markers, but NOT a record that was never stored or an END AND KEEP request that waits for its F4 run
                 id(ecco_restart_status).publish_state(std::string("RESTARTING (override) - ") + id(ecco_unsafe_reason) +
-                    "; the boot path re-opens it from the durable markers");
+                    (ecco_r1::r1_census_loses(ecco_r1::r1_rt()) ? "; an R1 record is not stored yet or a request is waiting: a restart LOSES it" : "; the boot path re-opens it from the durable markers"));
                 return true;
               }
               if (id(ecco_unsafe_busy)) {
@@ -30584,7 +30590,10 @@ interval:
           f.protective_floor_a = ecco_gentle::protective_floor(id(gentle_floor_a));
           // round 4 (FW4-02): the battery output power (register 190, positive = discharge) is the reading of the same telemetry frame as the grid CT. A step that starts or resumes grid charging counts the discharge that STOPS when the
           // charge starts (the CT reads about 0 while the battery covers the house load); a reading that is missing, NaN or older than 20 s is not known, and those steps are held
-          f.batt_ok = ecco_r1::r1_battery_fresh(ms, id(dump_bp_last_ms)) && id(ecco_battery_power).has_state() && !std::isnan(id(ecco_battery_power).state);
+          // round 5 (FW5-07, review VC-07 / F6): ... and a reading that has repeated EXACTLY for ${ecco_dump_frozen_samples} samples in a row (the frozen rule of the Dump guard, SG-43: dump_bp_same_count; an idle battery that the grid explains
+          // is not counted there) is not a measurement either: a stuck register 190 can no longer silently remove the battery term of the guard
+          f.batt_ok = ecco_r1::r1_battery_fresh(ms, id(dump_bp_last_ms)) && id(ecco_battery_power).has_state() && !std::isnan(id(ecco_battery_power).state) &&
+                      !ecco_r1::r1_battery_frozen(id(dump_bp_same_count), ${ecco_dump_frozen_samples});
           f.batt_discharge_w = (f.batt_ok && id(ecco_battery_power).state > 0.0f) ? (int32_t) lroundf(std::min(id(ecco_battery_power).state, 30000.0f)) : 0;
           f.supervision_stable = id(supervision_stable);
           f.arm_on = id(ecco_recovery_arm).state;

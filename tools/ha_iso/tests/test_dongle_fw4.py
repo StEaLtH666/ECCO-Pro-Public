@@ -42,6 +42,7 @@ from ecco_dongle_sim._models import G, K, P, S, U  # noqa: E402
 
 FAILURES: list[str] = []
 SH_WOULD_RUN, SH_CLOCK_UNKNOWN, SH_TABLE_UNKNOWN = (getattr(r1m, n, v) for n, v in (("SH_WOULD_RUN", 3), ("SH_CLOCK_UNKNOWN", 2), ("SH_TABLE_UNKNOWN", 1)))   # [CODE enum SyncHold] (an older simulator lacks the names)
+EDITOR_MODE_OUTSIDE = getattr(r1m, "EDITOR_MODE_OUTSIDE", 126)                                                                                         # [CODE kEditorModeOutside, FW5-03]
 EDITOR_MODE_CHANGE = getattr(r1m, "EDITOR_MODE_CHANGE", 127)                                                                                           # [CODE kEditorModeChange]
 ROWS = json.loads((SIM / "entities.json").read_text(encoding="utf-8"))["entities"]
 MID = 1_799_971_200.0           # 2027-01-15 00:00:00 UTC
@@ -215,7 +216,7 @@ def section_0():
         return [d.manual_clock_sync_hold_text(r, 0b000101) for r in (SH_WOULD_RUN, SH_CLOCK_UNKNOWN, SH_TABLE_UNKNOWN)]
 
     check("FW3-d5", "the three owner texts are ASCII, at most 200 characters, start 'Manual sync REFUSED - ', say 'nothing written' and name the slots (1 and 3) in the WOULD_RUN one",
-        lambda: all(t.isascii() and len(t) <= 200 and t.startswith("Manual sync REFUSED - ") and "nothing written" in t for t in texts()) and "grid charge slot 1,3 run that is not running now" in texts()[0])
+        lambda: all(t.isascii() and len(t) <= 200 and t.startswith("Manual sync REFUSED - ") and "nothing written" in t for t in texts()) and "grid charge slot 1,3, not running now" in texts()[0] and "Automatic clock correction can still change it" in texts()[0] and texts()[0].endswith("the guarded start"))   # FW5-11
 
     # the button itself: the owner's press
     d, c = world(90)
@@ -225,7 +226,7 @@ def section_0():
     d.press("sync_inverter_clock")
     t1 = d.get("last_correction_result")
     check("FW3-e1", "the press with the inverter an hour behind: Last Correction Result says why (REFUSED, slot 1, nothing written), nothing was corrected, no failure counted",
-        lambda: t1.startswith("Manual sync REFUSED - the new time would make grid charge slot 1 run that is not running now; nothing written") and t1.isascii() and len(t1) <= 200
+        lambda: t1.startswith("Manual sync REFUSED - it would start grid charge slot 1, not running now; nothing written") and "Automatic clock correction can still change it" in t1 and t1.isascii() and len(t1) <= 200
         and d.clock_diff_s == diff0 and d.verified_corrections == v0 and d.failed_corrections == 0)
     check("FW3-e2", "... the refusal mark was handed over once (a second look finds nothing held)", lambda: not d.sync["held"])
     d.clock_diff_s = 0
@@ -381,7 +382,7 @@ def section_1():
         lambda: dv.fp_start_plan(8000.0, 51.2)["watts"] == 0 and dv.fp_start_check(8000.0, 51.2, False)[0] == "R_START_CT_UNTRUSTED" and dv.fp_granted_w == 0)
     dv.batt_mode = "normal"
 
-    # the URM restore re-tick waits for the battery
+    # the URM restore re-tick of a slot that is NOT running does not count the battery (FW5-01); the CT estimate still holds it
     du, cu = mk(T_0800)
     du.press("stop_grid_charging")
     run(du, cu, 40)
@@ -390,20 +391,28 @@ def section_1():
     run(du, cu, 5)
     r = du.service("recovery_execute", {"action": "RESTORE_PROFILE", "target_id": "", "confirmation": f"RESTORE {du.profile.generation}"})
     run(du, cu, 200)
-    check("FW4-02-f1", "the restore does NOT re-tick slot 1 while the battery covers 4 kW of the house (the CT reads 500 W, the battery output power +4000 W; 500 + 4000 + 8985 + 500 > 11000): the step is held, the holds count up, the latch stays",
-        lambda: r["ok"] and du.latest_w == 500 and du.get("ecco_battery_output_power") == 4000 and du.live.source[0] == 0 and du.urm.holds >= 1 and U.urm_latch(du.urm))
-    T(lambda: du._apply_flag("battery_cover_w", 0))
-    du._apply_flag("house_w", 450)
-    run(du, cu, 700)
-    check("FW4-02-f2", "... and (positive control) it re-ticks and verifies once the battery stops covering the load", lambda: du.live.source[0] == 1 and du.urm.rec.result == K.RECOVERY_RESULT.index("APPLIED_VERIFIED"))
+    check("FW4-02-f1", "FW5-01 (was: held): the restore RE-TICKS slot 1 although the battery covers 4 kW of the house (the CT reads 500 W, the battery output power +4000 W): slot 1 is tickable (not running), ticking it cannot stop the battery now; no hold",
+        lambda: r["ok"] and du.latest_w == 500 and du.get("ecco_battery_output_power") == 4000 and du.live.source[0] == 1 and du.urm.holds == 0 and du.urm.rec.result == K.RECOVERY_RESULT.index("APPLIED_VERIFIED"))
+    dh, ch = mk(T_0800)
+    dh.press("stop_grid_charging")
+    run(dh, ch, 40)
+    dh._apply_flag("house_w", 2600)
+    run(dh, ch, 5)
+    dh.service("recovery_execute", {"action": "RESTORE_PROFILE", "target_id": "", "confirmation": f"RESTORE {dh.profile.generation}"})
+    run(dh, ch, 200)
+    held_by_ct = dh.live.source[0] == 0 and dh.urm.holds >= 1 and dh.urm.last_hold_reason == G.R_RAISE_NO_HEADROOM
+    dh._apply_flag("house_w", 450)
+    run(dh, ch, 700)
+    check("FW4-02-f2", "... the CT estimate still holds the re-tick (2600 + 8985 + 500 > 11000: R_RAISE_NO_HEADROOM, nothing re-ticked), and (positive control) it re-ticks and verifies once the house load is gone",
+        lambda: held_by_ct and dh.live.source[0] == 1 and dh.urm.rec.result == K.RECOVERY_RESULT.index("APPLIED_VERIFIED"))
     dn, cn = mk(T_0800)
     dn.press("stop_grid_charging")
     run(dn, cn, 40)
     T(lambda: dn._apply_flag("battery_state", "unknown"))
     dn.service("recovery_execute", {"action": "RESTORE_PROFILE", "target_id": "", "confirmation": f"RESTORE {dn.profile.generation}"})
     run(dn, cn, 200)
-    check("FW4-02-f3", "with NO battery reading the restore does not re-tick slot 1 either (held: R_RAISE_CT_UNTRUSTED), and it proceeds when the reading is back",
-        lambda: dn.live.source[0] == 0 and dn.urm.holds >= 1 and dn.urm.last_hold_reason == G.R_RAISE_CT_UNTRUSTED and (dn._apply_flag("battery_state", "normal") or run(dn, cn, 700) or dn.live.source[0] == 1))
+    check("FW4-02-f3", "FW5-01 (was: held): with NO battery reading a re-tick of a slot that is not running is not held either (the discharge is not part of its arithmetic)",
+        lambda: dn.live.source[0] == 1 and dn.urm.holds == 0 and dn.urm.rec.result == K.RECOVERY_RESULT.index("APPLIED_VERIFIED"))
     # the restore re-tick hold of the URM (the model's own schedule, executed by the simulator): a whole-house load above 1,515 W holds it, it asks again after 15, 30, 60, 120 s and then every 300 s
     def restore_at(house):
         dr, cr = mk(T_0800)
@@ -467,12 +476,13 @@ def section_2():
         return p["watts"], p["amps"], p["reduced"]
 
 
-    check("FW4-05-a1", "golden (battery 51.2 V, 8000 W asked): house 2154 W is granted as asked, 156 A (2154 + 8346 + 500 = 11000 exactly); house 2155 W is reduced to 7000 W (137 A)",
-        lambda: plan_at(2154) == (8000, 156, False) and plan_at(2155) == (7000, 137, True))
+    check("FW4-05-a1", "golden (battery 51.2 V, 8000 W asked; FW5-05: every grant keeps the room of a reduced grant): house 1154 W is granted as asked, 156 A (1154 + 8346 + 500 + 1000 = 11000 exactly); 1155 W is reduced to 7900 W (154 A); "
+                       "2154 W and 2155 W are both reduced to 7000 W (137 A: the same room; 2154 W was 8000 W with 500 W of room)",
+        lambda: plan_at(1154) == (8000, 156, False) and plan_at(1155) == (7900, 154, True) and plan_at(2154) == (7000, 137, True) and plan_at(2155) == (7000, 137, True))
     check("FW4-05-a2", "golden: house 5000 W: 4300 W (84 A); 8000 W: 1400 W (27 A); 8430 W: 1000 W (20 A, the floor, inclusive); 8431 W: refused",
         lambda: plan_at(5000) == (4300, 84, True) and plan_at(8000) == (1400, 27, True) and plan_at(8430) == (1000, 20, True) and plan_at(8431) == (0, 0, False))
-    check("FW4-05-a3", "as asked up to a house import of 1565 W at 48 V, 1779 W at 49 V, 1940 W at 50 V and 2154 W at 51.2 V (one watt more is reduced)",
-        lambda: all(plan_at(h, v)[2] is False and plan_at(h + 1, v)[2] is True for v, h in ((48, 1565), (49, 1779), (50, 1940), (51.2, 2154))))
+    check("FW4-05-a3", "as asked up to a house import of 565 W at 48 V, 779 W at 49 V, 940 W at 50 V and 1154 W at 51.2 V (one watt more is reduced; FW5-05: it was 1565, 1779, 1940 and 2154 W with 500 W of room)",
+        lambda: all(plan_at(h, v)[2] is False and plan_at(h + 1, v)[2] is True for v, h in ((48, 565), (49, 779), (50, 940), (51.2, 1154))))
     check("FW4-05-a4", "at a house import of 2500 W the reduced grants are 6200 W, 6300 W, 6500 W and 6600 W at 48, 49, 50 and 51.2 V",
         lambda: [plan_at(2500, v)[0] for v in (48, 49, 50, 51.2)] == [6200, 6300, 6500, 6600])
 
@@ -486,7 +496,7 @@ def section_2():
         def fits(p, extra):
             return est_w + batt + max(p, K.charger_ac_w(amps(p))) + K.kGateMarginW + extra <= K.kImportCeilingMaxW
 
-        if fits(req, 0):
+        if fits(req, 1000):          # FW5-05: EVERY grant keeps the allowance above the margin
             return req
         p = (req - 1) // 100 * 100
         while p >= 1000:
@@ -521,8 +531,8 @@ def section_2():
     ev = dd.last_event_text
     run(dd, cc, 8)
     granted = dd.fp_granted_w
-    check("FW4-04-a1", "a Free Power START at a 5 kW house with 8 kW asked is ACTIVE and REDUCED; the event line says how much room is kept ('1500 W of room is kept for a load rise': the line is cut at 200 characters, as in the firmware)",
-        lambda: dd.fp_active and "REDUCED to" in dd.get("free_power_status") and ";r=FREE_POWER_REDUCED;x=REDUCED;d=Free Power START reduced to " in ev and "; 1500 W of room is kept for a load" in ev and len(ev) <= 200)
+    check("FW4-04-a1", "a Free Power START at a 5 kW house with 8 kW asked is ACTIVE and REDUCED; the event line says how much room is kept (FW5-12: '1500 W kept for a load rise', the whole sentence; it was cut at 200 characters)",
+        lambda: dd.fp_active and "REDUCED to" in dd.get("free_power_status") and ";r=FREE_POWER_REDUCED;x=REDUCED;d=Free Power START reduced to " in ev and ev.endswith("; 1500 W kept for a load rise") and len(ev) <= 200)   # FW5-12: the whole sentence fits
     dd._apply_flag("house_w", 5000 + 1500)
     run(dd, cc, 80)
     runs = dd.urm.f4.runs
@@ -728,7 +738,17 @@ def section_5():
     dm.slot_mode[0] = "General"
     check("FW4-11-a4", "a live slot with the mode General: changing it to Charge (0x10) is refused, keeping it (0x04) is free", lambda: held(dm, 0, 100, 200, 3000, 80, True, True, 0x10) and not held(dm, 0, 100, 200, 3000, 80, True, True, 0x04))
     dm.slot_mode[0] = "None"
-    check("FW4-11-a5", "a mode change on a slot that does not run (slot 4, 04:00, at 01:30) is free", lambda: not held(dm, 3, 400, 500, 3000, 80, True, True, 0x08))
+    check("FW4-11-a5", "FW5-03: a mode change TO Backup on a slot that does not run (slot 4, 04:00, at 01:30) is refused with its own reason (a mode that is not None is outside the saved profile)",
+        lambda: hold(dm, 3, 400, 500, 3000, 80, True, True, 0x08) == (True, EDITOR_MODE_OUTSIDE, False)
+        and (lambda t: t.isascii() and 60 < len(t) <= 119 and "outside the saved profile" in t and "nothing written" in t)(dm.editor_hold_text(EDITOR_MODE_OUTSIDE)))
+    dm.slot_mode[3] = "Backup"
+    check("FW4-11-a5b", "FW5-03: ... a change BACK to None on a slot that does not run is free (towards the profile), and so is keeping the mode as it is", lambda: not held(dm, 3, 400, 500, 3000, 80, True, True, 0x00) and not held(dm, 3, 400, 500, 3000, 80, True, True, 0x08))
+    dm.slot_mode[3] = "None"
+    dmx, cmx = world(90)
+    est(dmx, 100)
+    dmx.live.times[1] = 120
+    check("FW4-11-a5c", "FW5-03: the slot is judged AFTER the apply too: slot 1 (01:00 to 01:20, ended 10 minutes ago) given the end 02:00 by this apply runs after it: a mode change is refused with the live-slot reason",
+        lambda: hold(dmx, 0, 100, 200, 3000, 80, False, True, 0x04) == (True, EDITOR_MODE_CHANGE, False))
     dm.clock_trusted = False
     check("FW4-11-a6", "with an untrusted table every slot may run: a mode change is refused (fail closed)", lambda: held(dm, 3, 400, 500, 3000, 80, True, True, 0x08))
     dm.clock_trusted = True
@@ -741,7 +761,8 @@ def section_5():
         lambda: txt.startswith("REJECTED - would change the mode of a running slot") and len(txt) <= 119 and dmb.slot_mode[0] == "None" and dmb.get("ecco_timezone1_mode") == "None")
     stage(dmb, 4, mode="Backup")
     txt = apply(dmb, 4)
-    check("FW4-11-b2", "... a mode change on a slot that does not run is applied", lambda: txt.startswith("VERIFIED OK") and dmb.slot_mode[3] == "Backup")
+    check("FW4-11-b2", "FW5-03: ... a mode change on a slot that does not run is refused too (the mode is outside the saved profile), nothing written, the displayed mode unchanged",
+        lambda: txt.startswith("REJECTED - this mode is outside the saved profile") and len(txt) <= 119 and dmb.slot_mode[3] == "None")
 
 
 SECTIONS.append((section_5, 'FW4-11: the mode bits [s_fw4_mode_bits]'))

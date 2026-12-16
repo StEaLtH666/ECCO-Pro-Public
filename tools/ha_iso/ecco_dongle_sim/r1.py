@@ -37,7 +37,8 @@ READING_FRESH_MS = 90000         # [CODE kReadingFreshMs] the inverter clock rea
 SYNC_CLOCK_AHEAD_MS = 5000       # [CODE kSyncClockAheadMs]
 SYNC_DIFF_MAX_S = 43200          # [CODE kSyncDiffMaxS = kSlotViewDiffMaxS] an inverter clock offset beyond +-12 hours is not a clock reading
 EDITOR_MODE_CHANGE = 127         # [CODE kEditorModeChange] the editor's own refusal reason: a mode change on a live slot (bit 7 of the coded reason = a refused STEP of the write order)
-FP_REDUCE_ALLOWANCE_W = 1000     # [CODE kFpReduceAllowanceW, FW4-04] a REDUCED Free Power grant keeps this much room above the 500 W margin
+EDITOR_MODE_OUTSIDE = 126        # [CODE kEditorModeOutside, FW5-03] the editor's own refusal reason: a staged mode (General, Backup, Charge) outside the saved profile's domain
+FP_REDUCE_ALLOWANCE_W = 1000     # [CODE kFpReduceAllowanceW, FW4-04, FW5-05] EVERY Free Power grant keeps this much room above the 500 W margin (FW4: a reduced grant only)
 CONFIG_POLL_S = 60               # [CODE interval 60s of poll_inverter_configuration] one completed configuration poll per minute (cfg_block_b_seq)
 SH_NONE, SH_TABLE_UNKNOWN, SH_CLOCK_UNKNOWN, SH_WOULD_RUN = 0, 1, 2, 3     # [CODE enum SyncHold]
 MODE_BITS = {"General": 0x04, "Backup": 0x08, "Charge": 0x10}            # [CODE the six apply scripts: staged mode -> bits 2..4 of the source word]
@@ -171,6 +172,7 @@ class R1Mixin:
         self.poll_seq_seen = 0                       # [CODE R1Runtime::poll_seq_seen, cache_dirty, dirty_poll_seq, FW4-10]
         self.cache_dirty = False
         self.dirty_poll_seq = 0
+        self.batt_ring: "list[tuple[int, int]]" = []     # [CODE R1Runtime::batt, FW5-07] (uptime ms, discharge W) of the last 32 ticks with a known battery reading
         self.inv_clock = {"have": False, "ms": 0, "diff_s": 0}   # [CODE R1Runtime::inv_clock_have / inv_clock_ms / inv_clock_diff_s, FW3] the last VALID read of the inverter clock
         self.sync = {"held": False, "reason": SH_NONE, "slots": 0}   # [CODE R1Runtime::sync_held / sync_reason / sync_slots, FW3]
         self.editor = {"held": False, "reason": 0, "prefix": False, "raise_pending": False}   # [CODE R1Runtime::editor_held / editor_reason / editor_prefix / editor_raise_pending]
@@ -425,6 +427,11 @@ class R1Mixin:
             self.secs_to_slot_end = SECS_UNKNOWN
             self.slot_end_epoch = 0
             self.grid_slot_target = -1
+            return
+        # [CODE r1_slot_facts_apply, FW5-13] the slots that the inverter's OWN time of day says run, start within the margin or ended within it are not tickable either (the inverter clock was read at most 90 s ago)
+        if self.inverter_clock_fresh() and -SYNC_DIFF_MAX_S <= self.inv_clock["diff_s"] <= SYNC_DIFF_MAX_S:
+            t_inv = ((minute_of_day * 60 + second + self.inv_clock["diff_s"]) % 86400 + 86400) % 86400
+            self.tickable_mask &= ~self.slot_view(start, t_inv, SLOT_DUE_SOON_S)[0] & 0x3F
 
     def profile_grid_mask(self) -> int:
         if not self.profile_valid():
@@ -446,7 +453,7 @@ class R1Mixin:
         # [CODE r1_env, FW4-02 / FW4-06] ct_fresh is FW-070 WITH the FROZEN rule for any raise of the recovery manager (above); the battery discharge that stops when a restore step starts or resumes charging
         # is import afterwards (the model's UrmEnv defaults say "known, none", the firmware's facts say "not known" until a fresh reading arrives)
         e.batt_ok = self.batt_ok()
-        e.batt_discharge_w = self.batt_discharge_w()
+        e.batt_discharge_w = self.batt_discharge_est()          # [CODE FW5-07] the larger of the latest sample and the 30 s mean
         return e
 
     # -- the battery output power reading and the gate input [CODE r1_gate_core, r1_env, r1_fp_start_safe_a; FW4-02 / FW4-06] ------------------------------------------------------
@@ -471,18 +478,26 @@ class R1Mixin:
             return 0
         return int(min(max(0, self.battery_output_w()), 30000))
 
+    def batt_sample(self, now_ms: int) -> None:
+        """[CODE r1_batt_sample, FW5-07] one sample per tick, only while the reading is known (valid, fresh, not frozen); 32 entries of history."""
+        self.batt_ring.append((now_ms, max(0, self.batt_discharge_w())))
+        del self.batt_ring[:-32]
+
+    def batt_discharge_est(self) -> int:
+        """[CODE r1_batt_discharge_est, FW5-07] the discharge a step that starts or resumes grid charging counts: the LARGER of the latest sample and the mean of the samples of the last 30 s (rounded to the nearest watt)."""
+        now = self.up_ms()
+        young = [w for (ms, w) in self.batt_ring if K.elapsed_ms(now, ms) <= 30000]
+        if not young:
+            return self.batt_discharge_w()
+        return max(self.batt_discharge_w(), (sum(young) + len(young) // 2) // len(young))
+
     def gate_in(self, **kw) -> "G.GateIn":
         """[CODE r1_gate_core] every gate decision of the runtime: FW-070 with the FROZEN rule (ct_fresh_raise) for EVERY raise admission, and for the kinds that START or RESUME grid charging (or raise a discharge floor)
         the fresh battery discharge is added to the mean AND the latest sample; a missing or stale battery reading holds the step (ct_fresh false). Lowering and stopping are never asked here."""
         g = G.GateIn(**kw)
         g.ct_fresh = self.ct_fresh_raise
-        if G.raise_counts_discharge(g.kind):
-            if not self.batt_ok():
-                g.ct_fresh = False
-            else:
-                g.import_latest_w += self.batt_discharge_w()
-                g.import_mean30_w += self.batt_discharge_w()
-        return g
+        # [CODE gate_with_battery, FW5-09] by the kind (FW4), never for a re-tick of a slot that is not running (FW5-01), always for the Dump end (FW5-06): ONE composition shared with the URM
+        return G.gate_with_battery(g, self.batt_ok(), self.batt_discharge_est())
 
     def note_write(self) -> None:
         """[CODE r1_note_write, FW4-10] an ECCO write was made: register 230 of the poll cache is not believed until two polls completed after it."""
@@ -597,6 +612,8 @@ class R1Mixin:
         now = self.up_ms()
         self.config_poll_tick()                      # [CODE r1_tick: rt.poll_seq_seen, cache_dirty, FW4-10] and the legacy writers report their writes while their ownership flag is set
         self.legacy_writers_report()
+        if self.batt_ok():                           # [CODE r1_tick, FW5-07] one battery discharge sample per tick, only while the reading is known (valid, fresh, not frozen)
+            self.batt_sample(now)
         self.slot_facts()
         self.ct_feed(now)
         # [CODE r1_tick, FW4-06] an ACTIVE post-raise watch is a charge that may be running (an editor raise, a restore and a baseline re-tick start it with no lease open): for the CT rules (FROZEN) and for
@@ -785,7 +802,7 @@ class R1Mixin:
         cands = self.planned.owed_mask & self.profile_grid_mask() & self.tickable_mask & 0x3F
         for i in range(K.kSlotCount):
             if (cands >> i) & 1 and (self.live.source[i] & 1) == 0:
-                g = G.gate_decide(self.gate_in(kind=G.RK_RETICK_SOURCE, live_a=self.live.r230, target_a=self.live.r230, ct_fresh=self.ct_fresh, bus_quiet=True,
+                g = G.gate_decide(self.gate_in(kind=G.RK_RETICK_SOURCE, discharge_rule=G.DR_NEVER, live_a=self.live.r230, target_a=self.live.r230, ct_fresh=self.ct_fresh, bus_quiet=True,
                                                ownership_ok=True, import_latest_w=self.latest_w, import_mean30_w=self.mean30_w,
                                                ceiling_latched_w=self.latched_ceiling_w(), f4_pending=F.f4_pending(self.urm.f4),
                                                latch_set=U.urm_latch(self.urm), grid_active=True))
@@ -906,7 +923,8 @@ class R1Mixin:
             fails.append("PROFILE_GENERATION_CHANGED")
         # [CODE r1_readiness_text, FW4-01] the verdict of the record is NOT enough on its own: a later F4 in HOLD (a reboot, a breach caught by the post-raise watch, a second owner stop) can have cleared the Grid
         # ticks a verified restore put back. Re-activation needs the live registers to MATCH the saved profile, and after such an F4 run the match is believed only from the second poll that completed after it.
-        live_matches = self.profile_cls == U.PC_VALID and self.live_match_ok() and not (self.match_wait and self.poll_seq < self.match_wait_seq)
+        # FW5-02 (VC-01): EVERY ECCO write makes the poll cache unbelieved until two polls completed after it (cache_dirty), not only an F4 run in a held episode
+        live_matches = self.profile_cls == U.PC_VALID and self.live_match_ok() and not (self.match_wait and self.poll_seq < self.match_wait_seq) and not self.cache_dirty
         if not live_matches:
             fails.append("RESULT_NOT_VERIFIED")
         if self.r1_obligation_for_urm():
@@ -1015,7 +1033,7 @@ class R1Mixin:
             return 0
         amps = min(amps_max, 185)
         add = max(requested_w, K.charger_ac_w(amps))
-        return amps if self.est_w() + self.batt_discharge_w() + add + K.kGateMarginW + allowance_w <= K.effective_ceiling_w(self.latched_ceiling_w()) else 0
+        return amps if self.est_w() + self.batt_discharge_est() + add + K.kGateMarginW + allowance_w <= K.effective_ceiling_w(self.latched_ceiling_w()) else 0   # [CODE FW5-07] the larger of the latest sample and the 30 s mean
 
     # ------------------------------------------------------------------------------------------------------------------------------------
     # FW2 (dev/v1-fw2 4b9952c, in dev/v1-rc 419a49e): lane H2 round 2 port of ecco_r1_runtime.h round 2
@@ -1028,7 +1046,7 @@ class R1Mixin:
         if requested == 0:
             return plan
         a_req = fp_start_amps(watts, volts)
-        if self.fp_start_safe_a(requested, a_req) != 0:
+        if self.fp_start_safe_a(requested, a_req, FP_REDUCE_ALLOWANCE_W) != 0:        # [CODE FW5-05] as asked only with the SAME room a reduced grant keeps
             plan.update(watts=requested, amps=a_req)
             return plan
         w = (requested - 1) // FP_REDUCE_STEP_W * FP_REDUCE_STEP_W
@@ -1050,7 +1068,7 @@ class R1Mixin:
         self.fp_requested_w = plan["requested_w"]
         self.fp_granted_w = plan["watts"] if not reason else 0
         if not reason and plan["reduced"]:
-            self.r1_event("START", "FREE_POWER_REDUCED", "REDUCED", f"Free Power START reduced to {plan['watts']} W of the {plan['requested_w']} W asked for: the house import leaves no room for more; 1500 W of room is kept for a load rise")
+            self.r1_event("START", "FREE_POWER_REDUCED", "REDUCED", f"Free Power START reduced to {plan['watts']} W of the {plan['requested_w']} W asked: no import room for more; 1500 W kept for a load rise")
         return (K.reason_name_r1(reason) if reason else None), plan
 
     def slot_table_ok(self) -> bool:
@@ -1233,11 +1251,22 @@ class R1Mixin:
         ed = self.editor
         ed.update(raise_pending=False, held=False, prefix=False)
         if mode_bits >= 0 and slot < K.kSlotCount:      # FW4-11: a mode change on a slot that could be running is refused until its effect on grid charging has been characterised
-            live_slots = self.slot_model_mask_now()
-            if (live_slots >> slot) & 1 and (mode_bits & 0x1C) != self.live_mode_bits(slot):
-                ed.update(held=True, reason=EDITOR_MODE_CHANGE)
-                self.r1_event("EDITOR", "MODE_CHANGE_ON_LIVE_SLOT", "HELD", "a TOU apply that changes the mode bits of a slot that could be running was refused; nothing written")
-                return True, EDITOR_MODE_CHANGE, False
+            new_mode = mode_bits & 0x1C
+            if new_mode != self.live_mode_bits(slot):
+                # [CODE FW5-03] "could be running" is judged BEFORE the apply and AFTER it (this apply's start and the next slot's start, which is its end)
+                times_a = list(self.live.times)
+                times_a[slot] = start_hhmm
+                times_a[(slot + 1) % K.kSlotCount] = end_hhmm
+                live_before = self.slot_model_mask_now()
+                live_after = self.slot_model_mask_now(times_a)
+                if ((live_before | live_after) >> slot) & 1:
+                    ed.update(held=True, reason=EDITOR_MODE_CHANGE)
+                    self.r1_event("EDITOR", "MODE_CHANGE_ON_LIVE_SLOT", "HELD", "a TOU apply that changes the mode bits of a slot that could be running was refused; nothing written")
+                    return True, EDITOR_MODE_CHANGE, False
+                if new_mode != 0:       # [CODE FW5-03] a mode that is not None is outside the saved profile (it needs mode None): on ANY slot it made every later restore end BLOCKED_LIVE_OUT_OF_DOMAIN
+                    ed.update(held=True, reason=EDITOR_MODE_OUTSIDE)
+                    self.r1_event("EDITOR", "MODE_OUTSIDE_PROFILE", "HELD", "a TOU apply that sets a mode outside the saved profile (it requires mode None) was refused; nothing written")
+                    return True, EDITOR_MODE_OUTSIDE, False
         p, prefix = self.editor_plan_chain(slot, start_hhmm, end_hhmm, power_w, soc, src_grid, grid_enable, self.reg230_cache_ok())
         if p["kind"] == "NONE":
             return False, 0, False
@@ -1267,6 +1296,8 @@ class R1Mixin:
         reason = reason_coded & 0x7F
         if reason == EDITOR_MODE_CHANGE:
             return "REJECTED - would change the mode of a running slot (effect on charging unknown); nothing written. Use the guarded start"
+        if reason == EDITOR_MODE_OUTSIDE:        # [CODE FW5-03]
+            return "REJECTED - this mode is outside the saved profile (it needs mode None) and would block a restore; nothing written"
         why = {G.R_RAISE_CT_UNTRUSTED: "import/battery not fresh", G.R_RAISE_NO_HEADROOM: "no import headroom", G.R_F4_LATCHED: "recovery latch set"}.get(reason, "safe-release gate")
         head = "REJECTED - a step of this apply raises grid charging on a running slot (" if prefix else "REJECTED - raises grid charging on a running slot ("
         return head + why + ("); nothing written" if prefix else "); nothing written. Use the guarded start")
@@ -1346,7 +1377,7 @@ class R1Mixin:
         """[CODE r1_sync_hold_text] plain ASCII, at most 200 characters: what was refused, why, that nothing was written, and the way on."""
         t = "Manual sync REFUSED - "
         if reason == SH_WOULD_RUN:
-            t += ("the new time would make grid charge slot " + S.slots_text(slots, 24) + " run that is not running now; nothing written. Let it start by its own time, or use the guarded Gentle or Free Power start")
+            t += ("it would start grid charge slot " + S.slots_text(slots, 24) + ", not running now; nothing written. Automatic clock correction can still change it. Wait for its own start or use the guarded start")   # [CODE FW5-11]
         elif reason == SH_CLOCK_UNKNOWN:
             t += "the inverter clock was not read in the last 90 s, so ECCO cannot tell whether the new time would start grid charging; nothing written; try again in a minute"
         else:
@@ -1381,11 +1412,17 @@ class R1Mixin:
             return "a recovery episode is open (the recovery latch is set)", False
         if self.planned.state == S.PSS_OWED:
             return "a planned stop still owes its baseline re-tick", False
+        if m.commit_owed and not m.commit_failed:                 # [CODE r1_commit_pending, FW5-08] a record that is owed and has NOT failed is being stored right now: BUSY, never overridable
+            return "an R1 record is being stored", True
         if m.commit_owed:
             return "an R1 record is not stored yet", False
         if self.end_keep["pending"]:
             return "an END AND KEEP GRID STOPPED request is waiting for its F4 run", False
         return "", False
+
+    def census_loses(self) -> bool:
+        """[CODE r1_census_loses, FW5-08] a restart would LOSE state the boot path cannot rebuild: a record that is not stored (the recovery record is the only one the simulator has) or an END AND KEEP request waiting for F4."""
+        return bool(self.urm.commit_owed or self.end_keep["pending"])
 
     def inflight_r1_operation(self) -> bool:
         """[ASSUMED] the simulator's R1 bus operations complete inside one tick, so none is ever in flight between two ticks."""

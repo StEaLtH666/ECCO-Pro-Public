@@ -506,13 +506,11 @@ def urm_gate_eval(m: UrmMachine, s: UrmStep, e: UrmEnv) -> G.GateOut:
     g.import_latest_w = e.import_latest_w
     g.import_mean30_w = e.import_mean30_w
     g.ceiling_latched_w = m.rec.latched_ceiling_w
-    if G.raise_counts_discharge(g.kind):  # FW4-02: the battery discharge that stops when this step starts or resumes charging (or raises a floor) is import afterwards; an unknown reading holds the step
-        if not e.batt_ok:
-            g.ct_fresh = False
-        else:
-            g.import_latest_w += e.batt_discharge_w
-            g.import_mean30_w += e.batt_discharge_w
-    return G.gate_decide(g)
+    # FW5-01: the re-tick of a slot that is NOT running (tickable now) cannot stop the battery: its discharge is not counted
+    if s.raise_kind == G.RK_RETICK_SOURCE and 1 <= s.slot <= 6 and (e.tickable_mask >> (s.slot - 1)) & 1:
+        g.discharge_rule = G.DR_NEVER
+    # FW4-02: the battery discharge that stops when this step starts or resumes charging (or raises a floor) is import afterwards; an unknown reading holds the step (FW5-09: ONE composition)
+    return G.gate_decide(G.gate_with_battery(g, e.batt_ok, e.batt_discharge_w))
 
 
 def urm_step(m: UrmMachine, e: UrmEnv) -> UrmAction:

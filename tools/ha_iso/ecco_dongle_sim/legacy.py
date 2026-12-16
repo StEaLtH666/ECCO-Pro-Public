@@ -533,8 +533,7 @@ class LegacyMixin:
             return self.MANUAL_BLOCKED_TEXT
         return None
 
-    MANUAL_BLOCKED_TEXT = ("REJECTED - ECCO holds a recovery latch, a pending stop, an owed planned stop or an open recovery record: restore the saved profile or clear it first; "
-                           "nothing written")
+    MANUAL_BLOCKED_TEXT = "REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first"   # [CODE FW5-04] 117 characters: the editor keeps 120
 
     @staticmethod
     def manual_default_refusal(n: int) -> str:

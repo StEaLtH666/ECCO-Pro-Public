@@ -121,7 +121,7 @@ def s_fpreduce(x: Sx) -> None:
     LIM = "sensor.ecco_config_maximum_grid_charge_power"
     rows = []
     # the vectors are for the simulated dongle's battery voltage of 52.4 V (the HA script reads it); changed deliberately from the FW2 ones (2501 W: 7900 W, 9000 W: 1500 W) by FW4-04 / FW4-05, computed with the same rule as
-    # tools/ha_iso/tests/test_dongle_fw4.py (est + max(P, AC(round(P / 52.4))) + 500 W (+ 1,000 W when reduced) <= 11,000 W)
+    # tools/ha_iso/tests/test_dongle_fw4.py (est + max(P, AC(round(P / 52.4))) + 500 W + 1,000 W <= 11,000 W: FW5-05, every grant keeps the room of a reduced grant; these vectors are reduced or refused ones and did not change)
     for house, ask, want_w in ((450, 3000, 3000), (2501, 8000, 6800), (5000, 8000, 4400), (9000, 8000, 0), (9800, 3000, 0)):
         more._plan_world(x, more.BASE_POLICY, 5)
         lab.engine(house_w=house)

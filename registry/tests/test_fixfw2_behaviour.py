@@ -179,7 +179,7 @@ BANK_A = {
 }
 STAGED = {1: (100, 200, 3000, 80), 2: (200, 300, 3000, 5), 3: (300, 400, 3000, 5), 4: (400, 500, 3000, 5), 5: (500, 600, 3000, 5), 6: (600, 100, 3000, 5)}
 SLOT_REGS = {n: {"start": 249 + n, "end": 250 + n if n < 6 else 250, "power": 255 + n, "soc": 267 + n, "flag": 273 + n} for n in range(1, 7)}
-R1_BLOCKED_TEXT = "REJECTED - ECCO holds a recovery latch, a pending stop, an owed planned stop or an open recovery record: restore the saved profile or clear it first; nothing written"
+R1_BLOCKED_TEXT = "REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first"   # fixfw5 (FW5-04 / VC-08): the sentence was 165 characters and the Home Assistant editor keeps 120 (it cut off 'nothing written'); 117 now
 
 
 def apply_sim(n, source="Grid", grid_enable=True, armed=True, mode="General", **knobs):

@@ -265,7 +265,7 @@ BANK_A = {
     **{256 + i: 3000 for i in range(6)}, **{268 + i: (80 if i == 0 else 5) for i in range(6)}, **{274 + i: (1 if i == 0 else 0) for i in range(6)},
 }
 STAGED = {1: (100, 200, 3000, 80), 2: (200, 300, 3000, 5), 3: (300, 400, 3000, 5), 4: (400, 500, 3000, 5), 5: (500, 600, 3000, 5), 6: (600, 100, 3000, 5)}
-R1_BLOCKED_TEXT = "REJECTED - ECCO holds a recovery latch, a pending stop, an owed planned stop or an open recovery record: restore the saved profile or clear it first; nothing written"
+R1_BLOCKED_TEXT = "REJECTED - a stop or recovery is open (latch, pending or owed stop); nothing written. Restore the saved profile first"   # fixfw5 (FW5-04 / VC-08): the sentence was 165 characters and the Home Assistant editor keeps 120 (it cut off 'nothing written'); 117 now
 H1_TEXT = "the recovery manager holds an episode"
 GENERIC = {n: f"staged Slot {n} values" for n in range(1, 7)}
 
@@ -308,7 +308,7 @@ sim.execute("apply_reg244_settings")
 check("the register 244 apply: the same owner text under the latch", str(sim.ent("reg244_last_result").state) == R1_BLOCKED_TEXT and not [e for e in sim.modbus_log if e[0] == "write"], str(sim.ent("reg244_last_result").state))
 check("the text is spelled out at exactly seven sites (six slot scripts and the register 244 apply), once each, ahead of the generic refusal of each chain", TEXT.count(R1_BLOCKED_TEXT) == 7 and all(TEXT.index(R1_BLOCKED_TEXT, i) < TEXT.index(GENERIC[n], i) for n, i in ((n, [m.start() for m in re.finditer(re.escape(R1_BLOCKED_TEXT), TEXT)][n - 1]) for n in range(1, 7))))
 check("the wording of the isolated-Home-Assistant patch (HA-ISO-12 as written against cfe3643) is NOT in the firmware: one text, one owner, no unreachable second branch", H1_TEXT not in TEXT and "restore or re-activate in the Recovery panel first" not in TEXT)
-check("the text is plain ASCII, at most 255 characters (a text sensor state), and names the four causes", all(32 <= ord(ch) <= 126 for ch in R1_BLOCKED_TEXT) and len(R1_BLOCKED_TEXT) <= 255 and all(w in R1_BLOCKED_TEXT for w in ("recovery latch", "pending stop", "owed planned stop", "open recovery record")))
+check("the text is plain ASCII, at most 119 characters (the editor keeps 120; it was at most 255 before fixfw5), and names the causes (latch, pending stop, owed stop, open recovery) and what to do", all(32 <= ord(ch) <= 126 for ch in R1_BLOCKED_TEXT) and len(R1_BLOCKED_TEXT) <= 255 and len(R1_BLOCKED_TEXT) <= 119 and all(w in R1_BLOCKED_TEXT for w in ("latch", "pending", "owed stop", "recovery is open", "nothing written", "Restore the saved profile")))   # fixfw5: names the causes in 119 characters (the editor keeps 120)
 
 print("")
 if FAILURES:
