@@ -146,9 +146,14 @@ import _r9_scope as _r9  # noqa: E402
 import _pex0_scope as _pex0  # noqa: E402
 import _ptt1_scope as _ptt1  # noqa: E402
 import _pub0_scope as _pub0  # noqa: E402
+import _rrb1_scope as _rrb1  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
+import _sgt1_scope as _sgt1  # noqa: E402
+import _exc1_scope as _exc1  # noqa: E402
+import _csm1_scope as _csm1  # noqa: E402
 import _tag_inventory as _tags  # noqa: E402
+import _ttr1_scope as _ttr1  # noqa: E402
 import _wsc1_scope as _wsc1  # noqa: E402
 
 FIRMWARE = "firmware/ecco_clock_dongle_stage3_4_free_power.yaml"
@@ -1696,7 +1701,101 @@ TSR1 = Entry(
          "fourth invertible transform on the acs1x text (13 pairs), the acs1, acs1c and acs1x records unchanged: ZERO firmware, registry data, deployment, dashboard, frozen-file or "
          "reserved-token-allowlist change, unchanged write surface",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1)
+# ttr1 (time trust: THREE CLOCKS, ONE EXPLICIT TIMING-SAFETY INPUT, read only; offline, nothing installed; _ttr1_scope.py): made on the export after bpd1. ADDED: the package, its suite and the
+# test support module of that suite. CHAIN-PINNED edit: the deployment manifest (one stanza with its comment block). Measured, not declared: no delta, no op path; ZERO firmware, registry data,
+# Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation; the package is template entities only (no automation, helper, script, trigger, action or service call) and writes nothing.
+TTR1 = Entry(
+    id="ttr1", pr="TTR1", commit="unmerged",
+    reverts=dict(_ttr1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after ttr1
+        HA_MANIFEST: "72c58a81672aa056948716c419e7094d4d3e334b3587022f77746ce643e7f7e9",
+    },
+    added_files=_ttr1.ADDED_FILES,
+    # _pex.fingerprint(TTR1): hashes its parent bpd1's fingerprint and every declaration above
+    fingerprint="91b4b9e2e6cbc0c112d4c199332653f83b6f3b200786c7a2f8ae500a5acb82c9",
+    note="the time trust inputs (read only): a trust state for each of three clocks (Home Assistant, the dongle's NTP time, the inverter's), the worst of the three and three yes/no consumers, as template "
+         "entities that read eight entities the dongle already publishes and write nothing; an input that is missing, unavailable, unknown or not a finite number is never TRUSTED; nothing is wired to a "
+         "gate yet; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, no service call",
+)
+# sgt1 (the shared START GATE for Charge Battery and Export to Grid, a GUARDED FREE POWER START and the IN-LEASE END GUARDS; offline, nothing installed, the gate is SOFT; _sgt1_scope.py): made on the export after
+# ttr1. ADDED: the four packages (the gate and three lease guards, one file each), their suite and the test support module of that suite. CHAIN-PINNED edit: the deployment manifest (four stanzas with their comment blocks). Measured, not declared: no delta, no
+# op path; ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; no existing package, card or dashboard is edited (the start bypass detector, smr1 and the schedules are untouched). The guarded
+# start stages and presses the dongle's EXISTING Free Power start button as the scheduled start and the card do, and the guards only press the two EXISTING End buttons: no register operation of its own.
+SGT1 = Entry(
+    id="sgt1", pr="SGT1", commit="unmerged",
+    reverts=dict(_sgt1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after sgt1
+        HA_MANIFEST: "5d9de81bbc6577136ed0ce0c99fb171a6cab20f3818682c9b7bef9181a3a3a6e",
+    },
+    added_files=_sgt1.ADDED_FILES,
+    # _pex.fingerprint(SGT1): hashes its parent ttr1's fingerprint and every declaration above
+    fingerprint="1f249d7034f91e9f05f218f8b697ecd81b2a864dc3a055a56cc9cae68cbaf097",
+    note="the shared start gate (two template binary sensors, the grid-import ceiling helper with no initial value, a guarded Free Power start script) and three in-lease END guards, each its own package file needing "
+         "the owner's separate install authorisation (the Free Power guards press the operator's End only for a verified running lease, at most once per lease); the gate is soft (the dongle's own Start button bypasses it), the card is not changed, a missing or unreadable input closes the gate, the guards only press "
+         "an existing End button and never act at a restart, a reload or a reconnect; ZERO firmware, registry data, Intelligence or ecco_core change, no register operation of its own",
+)
+# exc1 (the EXPORT COORDINATOR v0: a READ-ONLY SHADOW proposal for Export to Grid, item N3 of the architecture reconciliation; offline, nothing installed, the gates are SOFT; _exc1_scope.py): made on the export after
+# sgt1. ADDED: the package, its suite and the test support module of that suite. CHAIN-PINNED edit: the deployment manifest (one stanza with its comment block). Measured, not declared: no delta, no op path;
+# ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; no existing package, card or dashboard is edited (the start gate and the time trust package, whose suites pin who may read them,
+# are not edited; since slice S-A2 of the shared control integration this package mentions exactly two of their entities, whole, the Export start gate and the leases consumer, under the reader lists of those
+# suites that the control state commits widened deliberately, design decision D-PIN). ONE existing suite is edited, home-assistant/tests/test_ecco_start_gate.py, only so that its two pins on sgt1's own state (the last five manifest stanzas, and the entry's
+# checkpoint and position) are read as of sgt1, with every later entry's manifest edit undone, as the older suites' pins are: every assertion is kept, only "sgt1 is the newest entry" is dropped, which no later
+# entry can satisfy. The package is template entities only (no automation, helper, script, trigger, action or service call): no register operation, no write of any kind.
+EXC1 = Entry(
+    id="exc1", pr="EXC1", commit="unmerged",
+    reverts=dict(_exc1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after exc1
+        HA_MANIFEST: "89824472a18f77599df70a1d20bf2160e53a692ccf33a569597e07cefa2c4fab",
+    },
+    added_files=_exc1.ADDED_FILES,
+    # _pex.fingerprint(EXC1): hashes its parent sgt1's fingerprint and every declaration above
+    fingerprint="d0ab28be0a0cebb23119eafafd333d0081b68a53219d35384dc8094780f3ee3d",
+    note="the export coordinator v0 (nine template sensors: a proposal for an Export to Grid start from measured values, a re-target shadow and a comparison with the running lease); a read-only shadow, "
+         "only the control state read model reads it, the gates are soft, it reads the Export start gate and the leases consumer of the time trust package only as far as the two pinned reader lists (widened deliberately, D-PIN) allow, "
+         "its model carries no time of its evaluation, every missing or implausible input makes it INVALID; "
+         "ZERO firmware, registry data, Intelligence or ecco_core change, no register operation, no service call",
+)
+# csm1 (the CONTROL STATE read model: one display for Charge Battery and Export to Grid, slice S-A1 of the shared control integration; offline, nothing installed, the gates are SOFT; _csm1_scope.py): made on the export after
+# exc1. ADDED: the package, its suite and the test support module of that suite. CHAIN-PINNED edit: the deployment manifest (one stanza with its comment block). Measured, not declared: no delta, no op path;
+# ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; no existing package, card or dashboard is edited. TWO existing suites are edited, each only to widen a pinned list of the packages that
+# may read a fact, DELIBERATELY and exactly as the design (decision D-PIN) names it: home-assistant/tests/test_ecco_start_gate.py (the gates' readers: the export gate by the export coordinator and the control state
+# package, the charge gate by the control state package) and home-assistant/tests/test_ecco_time_trust.py (READERS and PINNED_READERS: the export coordinator and the control state package, for the leases consumer
+# only); both widenings are pinned by mutants. The package is three template sensors only (no automation, helper, script, trigger, action or service call): no register operation, no write of any kind. The entries
+# must be re-sealed in merge order when main's chain moves: 70, 72, 74, this one, then the reserve branch.
+CSM1 = Entry(
+    id="csm1", pr="CSM1", commit="unmerged",
+    reverts=dict(_csm1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after csm1
+        HA_MANIFEST: "1fadbb10ab5e42cb314405cff0056557fd3889c4851838ffcbd8c5d74aa99911",
+    },
+    added_files=_csm1.ADDED_FILES,
+    # _pex.fingerprint(CSM1): hashes its parent exc1's fingerprint and every declaration above
+    fingerprint="416dc1ceea8f10461fff35744e435617926807791da7b6af871486b6d16cce93",
+    note="the control state read model (three template sensors: a lifecycle state, why, the next action, what blocks a start and what the lease holds for Charge Battery and for Export to Grid, and who holds the "
+         "inverter settings); a display, never a gate, nothing may read it, the gates are soft, every unreadable input makes it UNKNOWN and never ready, no measurement and no moving time in an attribute; "
+         "ZERO firmware, registry data, Intelligence or ecco_core change, no register operation, no service call",
+)
+# rrb1 (the battery reserve: the inverter-register READ-BACK and the dongle-LOST alert; offline, nothing installed; _rrb1_scope.py): made on the export after epc4 (the
+# newest entry on main when it was written), so its parent is epc4; when another entry merges first this entry's fingerprint must be sealed again (registry/tests/_pex.py `sealed`, the tool
+# reseal.py of the merge sequence) and, if that entry edits the manifest too, its manifest checkpoint recomputed. The id is rrb1, not rsv1: rsv1 is an older entry (the reserve helper's first-run
+# value). ADDED: two Home Assistant packages (ecco_reserve_floor_status.yaml, ecco_dongle_lost_alert.yaml), a test model and a suite for each, and the scope module. The guarded reserve set
+# script (reserve control) is NOT part of this entry: it is a second writer of the reserve helper and has its own entry (rrs1). CHAIN-PINNED edit: the deployment manifest (two stanzas with their
+# comment blocks). Measured, not declared: no delta, no op path; ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation. Neither package writes
+# anything but persistent notifications (no inverter, dongle, TOU slot, register or helper).
+RRB1 = Entry(
+    id="rrb1", pr="RRB1", commit="unmerged",
+    reverts=dict(_rrb1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after rrb1
+        HA_MANIFEST: "d93cd63d8b98009522f199c3d98a33b4ca86b311856aedbe077913ffc28d6657",
+    },
+    added_files=_rrb1.ADDED_FILES,
+    # _pex.fingerprint(RRB1): hashes its parent epc4's fingerprint and every declaration above
+    fingerprint="ae562b788b299f57c92f258bc6ccc94ba669b48a34d4f7d5fec5fc57d07dbe5e",
+    note="the battery reserve, two packages: the read-back of what the inverter's registers say about the reserve (a floor from the non-charging TOU slots and the shutdown SOC, compared with the "
+         "plan's effective reserve; a register is not behaviour, so no claim of enforcement, and no behavioural check), and a notice that no firmware guard may be running when the dongle is "
+         "lost while a lease, or the restore a half-made start owes, is reported; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, no inverter, dongle or helper write",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

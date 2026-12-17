@@ -4957,8 +4957,8 @@ check("the acs1x scope module's pins are the suite's and the transforms': the ac
 # tsr1: the full 0-100 % target SOC range, appended LAST (right after gac1): declares only the files it adds and its fingerprint; every earlier record is unchanged
 import _tsr1_scope as F1T  # noqa: E402
 E4 = sc.CHAIN.entry("tsr1")
-check("tsr1 is the LAST post-export entry, appended right after gac1, and the earlier entries keep their positions (acs1x is still followed by ovw3)",
-      ids1[-1] == "tsr1" and ids1[-2] == "gac1" and sc.CHAIN.prev_id("tsr1") == "gac1" and ids1.index("acs1x") == 23 and ids1[24] == "ovw3", str(ids1[-3:]))
+check("tsr1 is appended right after gac1 and is followed by exactly the five live-equivalence entries ttr1, sgt1, exc1, csm1, rrb1 (live batches 1 to 3, merged in the v1-rc base after the Gentle release: tsr1 was the LAST entry before them), and the earlier entries keep their positions (acs1x is still followed by ovw3)",
+      ids1[-6:] == ["tsr1", "ttr1", "sgt1", "exc1", "csm1", "rrb1"] and ids1[-7] == "gac1" and sc.CHAIN.prev_id("tsr1") == "gac1" and ids1.index("acs1x") == 23 and ids1[24] == "ovw3", str(ids1[-7:]))
 check("tsr1 declares NO reverter and NO checkpoint (chain-pinned or frozen), no reserved-token holder, no delta, op path, include, substitution, "
       "firmware banned token or tag: like acs1, acs1c and acs1x, its exact record is its invertible transform, proved in [0t]; the package is still an "
       "added file of acs0, neither chain-pinned nor frozen, and the earlier declarations and files (scope modules, transforms, pins) are unchanged",
