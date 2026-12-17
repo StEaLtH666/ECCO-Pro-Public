@@ -74,6 +74,8 @@ def diff_helpers(before: dict, after: dict) -> list:
     for k, v in before.items():
         if k.startswith(VOLATILE) or k.endswith(("_ha_start", "_ha_started", "_started_at")):
             continue
+        if k in ("input_text.ecco_nightly_last_result", "input_text.ecco_nightly_last_attempt"):
+            continue        # the once-only missed-night notice (H2-NS-01 fix of 15 Dec) writes these two when the restart falls inside the window after the due time
         if after.get(k) != v:
             d.append((k, v, after.get(k)))
     return d

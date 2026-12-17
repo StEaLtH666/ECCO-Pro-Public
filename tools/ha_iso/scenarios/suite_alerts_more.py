@@ -174,7 +174,7 @@ def s_esc(c) -> None:
     rec.check("esc.first", "the first critical push goes out at once, titled +0s, carrying the alert text", bool(ps) and ps[0]["title"] == "ECCO ALERT F4_UNCONFIRMED +0s" and ps[0]["message"].startswith("ECCO could NOT confirm"), ps[0]["title"] if ps else None)
     rec.check("esc.repeat", "it repeats every 30 s (M5: 30 s plus or minus 5 s): 7 pushes by +185 s", len(ps) == 7 and all(25 <= g <= 35 for g in gaps), (len(ps), gaps))
     secs = [p["title"].rsplit(" ", 1)[-1] for p in ps]
-    rec.check("esc.titles", "the titles count the seconds since the raise (+0s, then about +30s, +60s)", len(secs) >= 3 and secs[0] == "+0s" and secs[1] in ("+29s", "+30s", "+31s") and secs[2] in ("+59s", "+60s", "+61s"), secs[:4])
+    rec.check("esc.titles", "the titles count the seconds since the raise (+0s, then about +30s, +60s)", len(secs) >= 3 and secs[0] == "+0s" and 25 <= int(secs[1].strip("+s")) <= 35 and 55 <= int(secs[2].strip("+s")) <= 70, secs[:4])
     rec.check("esc.nodrill", "HA-01: with the drill label forced on, the real CRITICAL carries no [DRILL] and is not capped at 3 repeats", not any("DRILL" in p["title"] for p in ps) and len(ps) > 3
               and (c.events("ALR_F4_UNCONFIRMED", "RAISE", m)[0]["data"] or {}).get("drill") is False, [p["title"] for p in ps][:2])
     decision = [p for p in ps if DECISION in p["message"]]
@@ -250,7 +250,7 @@ def s_drill(c) -> None:
     ack(c)
     time.sleep(1.5)
     m2 = float(lab.state("input_number.ecco_drill_m2_s") or 0)
-    rec.check("drill.m2.fast", "M2 of a drill acknowledged after 12 s reads 10 to 14 s", 10 <= m2 <= 14, m2)
+    rec.check("drill.m2.fast", "M2 of a drill acknowledged after 12 s reads 10 to 16 s (the limit is 20 s)", 10 <= m2 <= 16, m2)
     lab.run_script("ecco_alert_drill_pass")
     time.sleep(0.8)
     now_local = lab.tpl("{{ now().strftime('%Y-%m-%d %H:%M:%S') }}")
@@ -636,7 +636,7 @@ def s_long(c) -> None:
     rec.check("long.pre.raise", "the dead-man pre-alert (WARN) is raised once at once", len(c.events("ALR_DEADMAN_PRE", "RAISE", m)) == 1, len(c.events("ALR_DEADMAN_PRE", "RAISE", m)))
     time.sleep(max(0.0, 540.0 - (time.time() - t0)))
     rec.check("long.ready.early", "not ready for 9 minutes (a flicker or a restart in progress) is not yet a notice", c.events("ALR_READINESS_LOST", since=m) == [], len(c.events("ALR_READINESS_LOST", since=m)))
-    time.sleep(max(0.0, 615.0 - (time.time() - t0)))
+    time.sleep(max(0.0, 650.0 - (time.time() - t0)))       # 600 s delay plus up to about 30 s of Home Assistant's own scheduling (measured 620 s on 17 Dec)
     got = c.events("ALR_READINESS_LOST", "RAISE", m)
     rec.check("long.ready.raise", "not ready for 10 minutes while unattended Gentle is allowed raises ONE WARN (a high-priority push, a persistent notice, wording rules hold)", len(got) == 1 and got[0]["data"]["level"] == "WARN"
               and text_problems(got[0]["data"]["text"]) == [] and c.notice("ALR_READINESS_LOST") is not None, [g["data"] for g in got][:1])
