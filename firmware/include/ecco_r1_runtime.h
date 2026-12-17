@@ -548,6 +548,9 @@ inline UrmEnv r1_env(const R1Runtime &rt, const R1Facts &f) {
   // FW6-01: the inverter's own clock was read at most 90 s ago: the tickable mask is then proven on both clocks. FW7-03: ... and on the slot times of the fresh read: a restore step is planned only after urm_ctx_equal, so the six times of
   // the fresh full read of that very step ARE the saved profile's times; the mask came from the poll cache (up to 90 s old), so it counts only when the cache shows those same times
   e.clock_view_ok = f.inv_view_ok && f.profile_class == PC_VALID && r1_times_equal(f.profile.reg250_255, f.slot_time);
+  // FW8-01 (round 8, part J review V3-01): the same slot-times condition on its own (the inverter clock is not part of it): the battery's discharge is not counted for a tickable slot only while the cache shows the very times the
+  // fresh full read of the step returned (they equal the saved profile's: urm_ctx_equal)
+  e.times_view_ok = f.profile_class == PC_VALID && r1_times_equal(f.profile.reg250_255, f.slot_time);
   return e;
 }
 
@@ -2180,6 +2183,9 @@ inline R1Io r1_bt_next(R1Runtime &rt, const R1Facts &f) {
         // own clock must have been read (else the whole test stays). FW7-03 (part I review F2-03): ... and the slot times must be those of this step's own fresh read (b.times: registers 250..255 read a moment ago), not only the poll cache's
         // (up to 90 s old: the display may have moved the slot to start now): the mask came from the cache, so it counts only when the cache shows the very times just read; otherwise the whole old test applies to this tick
         g.idle_slot = f.inv_view_ok && r1_times_equal(b.times, f.slot_time);
+        // FW8-01 (round 8, part J review V3-01): ... and the battery's discharge is NOT counted only on those same fresh times too: with a cache that is behind the registers (the display moved the slot to start now less than 90 s ago) the mask
+        // "tickable" is not a proof, the battery covering the house (the CT reads about 0) would not be added, and the tick would start the charger at once: the rule is then the one for any other slot (the whole old test)
+        if (!r1_times_equal(b.times, f.slot_time)) g.discharge_rule = DR_BY_KIND;
       }
       const GateOut o = r1_gate_core(rt, f, g);
       if (o.decision != GD_ALLOW) {  // HOLD is a normal outcome: asked again after kBtRetryS, not a failure

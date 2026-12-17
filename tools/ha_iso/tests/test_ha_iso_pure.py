@@ -260,7 +260,7 @@ with tempfile.TemporaryDirectory() as td:
     info2 = build.regenerate_entities(dst, nofw)
     check("bundled" in info2["from"], "a source without firmware keeps the bundled entity list")
 basis = simcheck.load_basis()
-check(basis.get("commit", "").startswith("257372a") and len(basis.get("files", {})) >= 20 and simcheck.FW_YAML in basis["files"], "the simulator ships its port basis (the firmware files it was last made to agree with)")
+check(basis.get("commit", "").startswith("a1aeac4") and len(basis.get("files", {})) >= 20 and simcheck.FW_YAML in basis["files"], "the simulator ships its port basis (the firmware files it was last made to agree with)")
 
 from ecco_iso import inventory  # noqa: E402
 

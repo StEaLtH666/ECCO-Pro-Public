@@ -165,6 +165,7 @@ import _ui4_scope as _ui4  # noqa: E402
 import _fixfw5_scope as _fixfw5  # noqa: E402
 import _fixfw6_scope as _fixfw6  # noqa: E402
 import _fixfw7_scope as _fixfw7  # noqa: E402
+import _fixfw8_scope as _fixfw8  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _sgt1_scope as _sgt1  # noqa: E402
@@ -2206,7 +2207,24 @@ FIXFW7 = Entry(
     note="the firmware lane, round 7 (the part I review findings of 16 Dec 2026): the partial Dump restore says register 244 is restored only when it is true and decides no FOREIGN value while its raise is held for the unknown battery "
          "reading; the read of the inverter clock states the UTC offset of the dongle's clock and the 1 s tick asks the view with it; no global, script, sensor, interval, durable commit or Modbus operation is added or removed; nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7)
+# fixfw8 (the firmware lane, round 8, the part J review finding V3-02; _fixfw8_scope.py): made on its lane from dev/v1-rc bb0a4f34; appended at the end of the merged chain, so its parent is fixfw7. CHAIN-PINNED edit: the firmware YAML only (the
+# partial Dump restore says "register 244 is restored (no export)" only when the owner's original register 244 is not Allow Export; with an original of 0 it says that register 244 is back at the original Allow Export setting). No global,
+# script, sensor, interval, durable commit or Modbus operation is added or removed (measured by the seal helper). The headers (FW8-01: the battery's discharge is not counted for a tickable slot only on the slot times of the fresh read), the
+# models, the harness and the registry tests are not chain-pinned. Nothing installed; ZERO Modbus operation.
+FIXFW8 = Entry(
+    id="fixfw8", pr="FIXFW8", commit="unmerged",
+    reverts=dict(_fixfw8.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "efd904655bf255ec11f97b032b51458bcc2ef1afc4bd7181ca77e9b5e71fe4ac"},   # sha256 (LF) of the firmware YAML after fixfw8
+    deltas={},
+    added_files=_fixfw8.ADDED_FILES,
+    frozen_reverts=dict(_fixfw8.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FIXFW8): hashes its parent fixfw7's fingerprint and every declaration above
+    fingerprint="920443a9885b68a9c9e50b83842a9a95d034c99d4244a74d02d78b529ffe0b09",
+    note="the firmware lane, round 8 (the part J review finding V3-02 of 17 Dec 2026): the partial Dump restore says register 244 is restored (no export) only when the owner's original register 244 is not Allow Export, and says it is back at the "
+         "original Allow Export setting otherwise; no global, script, sensor, interval, durable commit or Modbus operation is added or removed; nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

@@ -314,6 +314,7 @@ class UrmEnv:
     batt_ok: bool = True           # FW4-02: the battery discharge reading is known (the default says known and none, like the C++ default)
     batt_discharge_w: int = 0
     clock_view_ok: bool = True     # FW6-01: the inverter's own clock was read at most 90 s ago, so tickable_mask is proven on both clocks (the default says known, like batt_ok)
+    times_view_ok: bool = True     # FW8-01: the slot times of the poll cache the tickable mask came from are the saved profile's (the default says known, like batt_ok and clock_view_ok)
 
 
 @dataclass
@@ -512,6 +513,10 @@ def urm_gate_eval(m: UrmMachine, s: UrmStep, e: UrmEnv) -> G.GateOut:
         g.discharge_rule = G.DR_NEVER
         # FW6-01: ... and it cannot start the charger now either: the planned charge is not judged against the house load of this moment (only when the inverter's own clock was read too)
         g.idle_slot = e.clock_view_ok
+        # FW8-01: ... and its discharge is not counted (nor the planned charge left out) only while the cache shows the saved profile's times (a cache that is behind leaves the rule of any other slot: the whole old test)
+        if not e.times_view_ok:
+            g.discharge_rule = G.DR_BY_KIND
+            g.idle_slot = False
     # FW4-02: the battery discharge that stops when this step starts or resumes charging (or raises a floor) is import afterwards; an unknown reading holds the step (FW5-09: ONE composition)
     return G.gate_decide(G.gate_with_battery(g, e.batt_ok, e.batt_discharge_w))
 

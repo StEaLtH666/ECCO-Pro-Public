@@ -197,7 +197,7 @@
   ],
   "source_digests": {
     "docs/architecture/fallback/design/S4_domains_decisions_final.md": "06263342ae40c6af72f05c77520d3214789417c4261e028ac345fa98a635b220",
-    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "3a649cb903c793a9f8cb0725fbfab42ec3f4f0151837498bcab0417bef29d63c",
+    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "efd904655bf255ec11f97b032b51458bcc2ef1afc4bd7181ca77e9b5e71fe4ac",
     "firmware/include/ecco_durable_snapshot.h": "d57cd3b5b951b97e45872be4485c63beec58f604db08ef33fb660b8251e871af",
     "registry/fallback_durable.py": "94d3979c63940b072455492c4f6a9c40613fbe0666d98818a3e1748124914e5d",
     "registry/fallback_profile.py": "0c139987fc0dc5742be430a89632bb6363936f4ba8b6d09913a585802dd97c64",

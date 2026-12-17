@@ -113,6 +113,9 @@ struct UrmEnv {
   // FW7-03 (round 7, part I review F2-03): the firmware's r1_env states it only when, besides the clock having been read, the slot times of the poll cache the mask came from are the saved profile's: a restore step is planned only after
   // urm_ctx_equal, so the times of the fresh read of that very step ARE the profile's; a cache that is behind the registers (up to 90 s) gives the whole gate test.
   bool clock_view_ok = true;
+  // FW8-01 (round 8, part J review V3-01): the slot times of the poll cache the tickable mask came from are the saved profile's (the times of the fresh read of the step: urm_ctx_equal), whatever the inverter clock did. The default says "known"
+  // like batt_ok and clock_view_ok (FW5-01 as before for a caller that never states it); the firmware's r1_env always takes it from the facts. Without it the battery's discharge is counted for the re-tick, as for any other slot.
+  bool times_view_ok = true;
 };
 
 struct UrmMachine {
@@ -377,6 +380,12 @@ inline GateOut urm_gate_eval(const UrmMachine &m, const UrmStep &s, const UrmEnv
     // FW6-01 (round 6, part H review VF-01): such a tick starts nothing now, so the planned charge is not judged against the house load of this moment (the evening restore with 2 kW on the grid was held until the 21,600 s bound and the night
     // charge was lost): the headroom is the house import alone. Only when the inverter's own clock was read too (clock_view_ok): without it the mask is the NTP view alone, the inverter may be minutes or hours away from it, and the whole test stays
     g.idle_slot = e.clock_view_ok;
+    // FW8-01 (round 8, part J review V3-01): ... and the discharge is not counted (nor the planned charge left out) only while the cache shows the saved profile's times (the mask is proven on the slot table as it is now); a cache that is behind
+    // (the display moved a slot to start now, less than 90 s ago) leaves the rule of any other slot: the battery covering the house is counted, the whole old test applies
+    if (!e.times_view_ok) {
+      g.discharge_rule = DR_BY_KIND;
+      g.idle_slot = false;
+    }
   }
   // FW4-02: the battery that covers the house load stops discharging when this step starts or resumes charging (or raises a floor): the discharge is import afterwards; an unknown or stale reading holds the step (FW5-09: ONE composition)
   return gate_decide(gate_with_battery(g, e.batt_ok, e.batt_discharge_w));

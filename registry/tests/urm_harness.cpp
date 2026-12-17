@@ -98,9 +98,9 @@ int main() {
     unsigned a = 0, b = 0;
     if (cmd == "ENV") {
       unsigned long long now = 0;
-      int bus, obl, pc, ct, own, latest, mean30, tick, ready, attest, feat, ceil, gl = 0, bok = 1, bw = 0, cview = 1;
+      int bus, obl, pc, ct, own, latest, mean30, tick, ready, attest, feat, ceil, gl = 0, bok = 1, bw = 0, cview = 1, tview = 1;
       unsigned long long secs, epoch;
-      in >> now >> bus >> obl >> pc >> ct >> own >> latest >> mean30 >> tick >> secs >> epoch >> feat >> ceil >> ready >> attest >> gl >> bok >> bw >> cview;
+      in >> now >> bus >> obl >> pc >> ct >> own >> latest >> mean30 >> tick >> secs >> epoch >> feat >> ceil >> ready >> attest >> gl >> bok >> bw >> cview >> tview;
       E.now_ms = (uint32_t) now;
       E.bus_free = bus != 0;
       E.obligation_open = obl != 0;
@@ -120,6 +120,7 @@ int main() {
       E.batt_ok = bok != 0;  // FW5-09 (F7): the battery fields reach the lockstep (they never did: no scenario could fail a wrong sign or a missing term of the discharge branch)
       E.batt_discharge_w = bw;
       E.clock_view_ok = cview != 0;  // FW6-01: the inverter's own clock was read (the tickable mask is proven on both clocks)
+      E.times_view_ok = tview != 0;  // FW8-01: the cache shows the saved profile's slot times (the discharge of a tickable slot is not counted only then)
     } else if (cmd == "PROF") {
       std::string hx;
       in >> hx;

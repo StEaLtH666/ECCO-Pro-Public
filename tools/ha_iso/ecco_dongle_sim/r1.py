@@ -31,6 +31,11 @@ Round 7 of the firmware lane (FW7, the part I review of dev/v1-rc e58d858, REVIE
     (the baseline: read B) to be the ones the poll cache showed, and, for the recovery manager, the cache to show the saved profile's times; the simulator has no poll lag, so a test states a cache that is behind (cache_times).
   * FW7-04 [CODE r1_note_inverter_clock, r1_inverter_clock_fresh, r1_utc_offset_s]: a read of the inverter clock is a view only under the UTC offset of the dongle's clock it was taken under (a DST step: utc_offset_s).
   Not ported: FW7-01 and FW7-02 are branches of the Dump restore script, which the simulator does not run (see PORT_BASIS.json not_ported).
+
+Round 8 of the firmware lane (FW8, the part J review of dev/v1-rc bb0a4f34, REVIEW_J_FIRMWARE.md):
+  * FW8-01 [CODE r1_bt_next, r1_env, urm_gate_eval]: the battery's discharge is not counted for a re-tick of a tickable slot only on the slot times of the step's own fresh read (the baseline) or a cache that shows the saved profile's
+    times (the recovery manager: UrmEnv.times_view_ok); with a cache that is behind (cache_times) the rule is the one of any other slot: the battery covering the house counts, the whole old test applies.
+  Not ported: FW8-02 is a branch of the Dump restore script (the DEFERRED text for an original register 244 of 0), which the simulator does not run (see PORT_BASIS.json not_ported).
 """
 from __future__ import annotations
 
@@ -470,6 +475,8 @@ class R1Mixin:
         # [CODE r1_env, FW6-01, FW7-03] the inverter's own clock was read at most 90 s ago: the tickable mask is then proven on both clocks; and the poll cache shows the saved profile's slot times (a restore step is planned only after
         # urm_ctx_equal, so the times of the step's fresh read ARE the profile's: the mask came from the cache). The model's default says "known"
         e.clock_view_ok = bool(self.inverter_clock_fresh() and self.profile_valid() and list(self.profile.reg250_255) == self.slot_times_cache())
+        # [CODE r1_env, FW8-01] the same slot-times condition on its own (the inverter clock is not part of it): the battery's discharge of a tickable slot is not counted only while the cache shows the saved profile's times
+        e.times_view_ok = bool(self.profile_valid() and list(self.profile.reg250_255) == self.slot_times_cache())
         return e
 
     # -- the battery output power reading and the gate input [CODE r1_gate_core, r1_env, r1_fp_start_safe_a; FW4-02 / FW4-06] ------------------------------------------------------
@@ -818,9 +825,10 @@ class R1Mixin:
         cands = self.planned.owed_mask & self.profile_grid_mask() & self.tickable_mask & 0x3F
         for i in range(K.kSlotCount):
             if (cands >> i) & 1 and (self.live.source[i] & 1) == 0:
-                # [CODE r1_bt_next, FW5-01 / FW6-01 / FW7-03] a tickable slot: its discharge is not counted (DR_NEVER) and, when the inverter's own clock was read too AND the slot times of this step's own fresh read (read B: the
-                # registers 250..255, here the register image) are the ones the poll cache showed (idle_slot), its planned charge is not judged against the house load of this moment
-                g = G.gate_decide(self.gate_in(kind=G.RK_RETICK_SOURCE, discharge_rule=G.DR_NEVER, idle_slot=bool(self.inverter_clock_fresh() and list(self.live.times) == self.slot_times_cache()), live_a=self.live.r230, target_a=self.live.r230, ct_fresh=self.ct_fresh, bus_quiet=True,
+                # [CODE r1_bt_next, FW5-01 / FW6-01 / FW7-03 / FW8-01] a tickable slot whose times are those of this step's own fresh read (read B: the registers 250..255, here the register image) and the poll cache's: its discharge is not
+                # counted (DR_NEVER) and, when the inverter's own clock was read too, its planned charge is not judged against the house load of this moment (idle_slot). With a cache that is behind the rule is the one of any other slot
+                times_fresh = list(self.live.times) == self.slot_times_cache()
+                g = G.gate_decide(self.gate_in(kind=G.RK_RETICK_SOURCE, discharge_rule=G.DR_NEVER if times_fresh else G.DR_BY_KIND, idle_slot=bool(self.inverter_clock_fresh() and times_fresh), live_a=self.live.r230, target_a=self.live.r230, ct_fresh=self.ct_fresh, bus_quiet=True,
                                                ownership_ok=True, import_latest_w=self.latest_w, import_mean30_w=self.mean30_w,
                                                ceiling_latched_w=self.latched_ceiling_w(), f4_pending=F.f4_pending(self.urm.f4),
                                                latch_set=U.urm_latch(self.urm), grid_active=True))

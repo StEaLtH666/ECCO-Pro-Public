@@ -64,23 +64,23 @@
   "smallest_safe_repair_scope": "none (documented behaviour: the readback contract is met and the stall detector is the documented RTC hardware signal); optional, HA health only: hold RTC_STALL_DETECTED for a window after an rtc_stall_count rise",
   "source_anchors": [
     {
-      "line_at_record": 27669,
+      "line_at_record": 27672,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "bool verified = !date_mismatch && abs_difference <= threshold;"
     },
     {
-      "line_at_record": 27806,
+      "line_at_record": 27809,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "rp.lease_active = id(free_power_active_persisted) || id(free_power_restore_requested) ||"
     },
     {
-      "line_at_record": 27761,
+      "line_at_record": 27764,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "bool stalled = inverter_elapsed < (ntp_elapsed - 15);"
     }
   ],
   "source_digests": {
-    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "3a649cb903c793a9f8cb0725fbfab42ec3f4f0151837498bcab0417bef29d63c",
+    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "efd904655bf255ec11f97b032b51458bcc2ef1afc4bd7181ca77e9b5e71fe4ac",
     "registry/fallback_durable.py": "94d3979c63940b072455492c4f6a9c40613fbe0666d98818a3e1748124914e5d",
     "registry/fallback_profile.py": "0c139987fc0dc5742be430a89632bb6363936f4ba8b6d09913a585802dd97c64",
     "registry/free_power_recovery_evidence.py": "45217f3688629ed0cb2737a7075e5ecebaf041e3761263ef2f391f89de86a2c0",

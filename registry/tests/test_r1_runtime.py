@@ -31,7 +31,7 @@ import _r1_host as H  # noqa: E402
 CHK = H.Checker()
 check = CHK.check
 
-MIN_PASS = 1035  # the number of PASS lines the unmutated harness must print (a scenario silently dropped lowers it; round 3: +51 for the manual clock sync guard; round 4: +147 for the verification fixes; part F: +3 for ED-01, the refusal texts fit the editor's 120 characters; round 5: +96 for the part G review fixes FW5-01 .. FW5-13; round 6: +74 for the part H review fixes FW6-01 .. FW6-07; round 7: +23 for the part I review fixes FW7-03 and FW7-04)
+MIN_PASS = 1057  # the number of PASS lines the unmutated harness must print (a scenario silently dropped lowers it; round 3: +51 for the manual clock sync guard; round 4: +147 for the verification fixes; part F: +3 for ED-01, the refusal texts fit the editor's 120 characters; round 5: +96 for the part G review fixes FW5-01 .. FW5-13; round 6: +74 for the part H review fixes FW6-01 .. FW6-07; round 7: +23 for the part I review fixes FW7-03 and FW7-04; round 8: +22 for the part J review fix FW8-01)
 
 MUTANTS = [
     ("profile v2: targets copied from the source words", "    p.reg268_273[i] = w[7 + i];\n    p.reg274_279[i] = w[13 + i];\n    p.reg250_255[i] = w[22 + i];\n  }\n  p.reg232 = w[19];", "    p.reg268_273[i] = w[13 + i];\n    p.reg274_279[i] = w[13 + i];\n    p.reg250_255[i] = w[22 + i];\n  }\n  p.reg232 = w[19];"),
@@ -620,7 +620,7 @@ MUTANTS = [
     ('FW7-03: the comparison leaves the first slot out', '  for (uint8_t i = 0; i < kSlotCount; i++) {\n    if (a[i] != b[i]) return false;', '  for (uint8_t i = 1; i < kSlotCount; i++) {\n    if (a[i] != b[i]) return false;'),
     ('FW7-03: the environment states the view without a valid profile', 'e.clock_view_ok = f.inv_view_ok && f.profile_class == PC_VALID && r1_times_equal(', 'e.clock_view_ok = f.inv_view_ok && r1_times_equal('),
     ('FW7-03: the environment states the view whatever the slot times of the cache', 'e.clock_view_ok = f.inv_view_ok && f.profile_class == PC_VALID && r1_times_equal(f.profile.reg250_255, f.slot_time);', 'e.clock_view_ok = f.inv_view_ok && f.profile_class == PC_VALID;'),
-    ('FW7-03: the environment compares the cache with the wrong times', 'r1_times_equal(f.profile.reg250_255, f.slot_time);', 'r1_times_equal(f.profile.reg250_255, f.profile.reg250_255);'),
+    ('FW7-03: the environment compares the cache with the wrong times', 'e.clock_view_ok = f.inv_view_ok && f.profile_class == PC_VALID && r1_times_equal(f.profile.reg250_255, f.slot_time);', 'e.clock_view_ok = f.inv_view_ok && f.profile_class == PC_VALID && r1_times_equal(f.profile.reg250_255, f.profile.reg250_255);'),  # round 8: the old text is no longer unique (the slot-times fact of FW8-01 states the same comparison): the whole line, the same mutation
     # FW7-04: the dongle's UTC offset behind the inverter-clock view
     ('FW7-04: a read stays fresh across a step of the dongle\'s UTC offset', '  if (rt.inv_clock_off_s != off_s) return false;', '  if (rt.inv_clock_off_s != off_s && false) return false;'),
     ('FW7-04: a read is fresh only under offset 0', '  if (rt.inv_clock_off_s != off_s) return false;', '  if (rt.inv_clock_off_s != 0 || off_s != 0) return false;'),
@@ -630,6 +630,24 @@ MUTANTS = [
     ('FW7-04: the UTC offset keeps the whole day (no wrap up)', '  if (off < -43200) off += 86400;', '  if (false) off += 86400;'),
     ('FW7-04: the UTC offset takes the epoch whole', '  int32_t off = local_sod - (int32_t) (epoch_s % 86400u);', '  int32_t off = local_sod - (int32_t) (epoch_s % 3600u);'),
     ('FW7-04: the UTC offset has the wrong sign', '  int32_t off = local_sod - (int32_t) (epoch_s % 86400u);', '  int32_t off = (int32_t) (epoch_s % 86400u) - local_sod;'),
+    # FW8-01: the battery's discharge is not counted for a tickable slot only on the slot times of the step's own fresh read (the baseline) and a cache that shows the saved profile's times (the recovery manager)
+    ('FW8-01: the baseline re-tick never counts the discharge for a stale cache', '        if (!r1_times_equal(b.times, f.slot_time)) g.discharge_rule = DR_BY_KIND;', '        if (false) g.discharge_rule = DR_BY_KIND;'),
+    ('FW8-01: the baseline re-tick always counts the discharge', '        if (!r1_times_equal(b.times, f.slot_time)) g.discharge_rule = DR_BY_KIND;', '        if (true) g.discharge_rule = DR_BY_KIND;'),
+    ('FW8-01: the baseline re-tick counts the discharge when the times are the same', '        if (!r1_times_equal(b.times, f.slot_time)) g.discharge_rule = DR_BY_KIND;', '        if (r1_times_equal(b.times, f.slot_time)) g.discharge_rule = DR_BY_KIND;'),
+    ('FW8-01: the baseline re-tick counts the discharge without the inverter clock having been read', '        if (!r1_times_equal(b.times, f.slot_time)) g.discharge_rule = DR_BY_KIND;', '        if (!r1_times_equal(b.times, f.slot_time) || !f.inv_view_ok) g.discharge_rule = DR_BY_KIND;'),
+    ('FW8-01: the baseline re-tick compares the times with themselves', '        if (!r1_times_equal(b.times, f.slot_time)) g.discharge_rule = DR_BY_KIND;', '        if (!r1_times_equal(b.times, b.times)) g.discharge_rule = DR_BY_KIND;'),
+    ('FW8-01: the baseline re-tick compares the cache with itself', '        if (!r1_times_equal(b.times, f.slot_time)) g.discharge_rule = DR_BY_KIND;', '        if (!r1_times_equal(f.slot_time, f.slot_time)) g.discharge_rule = DR_BY_KIND;'),
+    ('FW8-01: the environment states the slot-times fact without a valid profile', 'e.times_view_ok = f.profile_class == PC_VALID && r1_times_equal(', 'e.times_view_ok = r1_times_equal('),
+    ('FW8-01: the environment states the slot-times fact whatever the cache shows', 'e.times_view_ok = f.profile_class == PC_VALID && r1_times_equal(f.profile.reg250_255, f.slot_time);', 'e.times_view_ok = f.profile_class == PC_VALID;'),
+    ('FW8-01: the environment needs the inverter clock for the slot-times fact', 'e.times_view_ok = f.profile_class == PC_VALID && r1_times_equal(', 'e.times_view_ok = f.inv_view_ok && f.profile_class == PC_VALID && r1_times_equal('),
+    ('FW8-01: the environment never states the slot-times fact', 'e.times_view_ok = f.profile_class == PC_VALID && r1_times_equal(f.profile.reg250_255, f.slot_time);', 'e.times_view_ok = false;'),
+    ('FW8-01: the environment always states the slot-times fact', 'e.times_view_ok = f.profile_class == PC_VALID && r1_times_equal(f.profile.reg250_255, f.slot_time);', 'e.times_view_ok = true;'),
+    ('FW8-01: the environment compares the profile with itself for the slot-times fact', 'e.times_view_ok = f.profile_class == PC_VALID && r1_times_equal(f.profile.reg250_255, f.slot_time);', 'e.times_view_ok = f.profile_class == PC_VALID && r1_times_equal(f.profile.reg250_255, f.profile.reg250_255);'),
+    ('FW8-01 (URM): a re-tick with a stale cache still does not count the discharge', '    if (!e.times_view_ok) {\n      g.discharge_rule = DR_BY_KIND;', '    if (!e.times_view_ok) {\n      (void) 0;', 'ecco_urm.h'),
+    ('FW8-01 (URM): a re-tick with a stale cache is still stated idle', '      g.discharge_rule = DR_BY_KIND;\n      g.idle_slot = false;', '      g.discharge_rule = DR_BY_KIND;\n      (void) 0;', 'ecco_urm.h'),
+    ('FW8-01 (URM): the slot-times fact is never read', '    if (!e.times_view_ok) {\n      g.discharge_rule = DR_BY_KIND;', '    if (false) {\n      g.discharge_rule = DR_BY_KIND;', 'ecco_urm.h'),
+    ('FW8-01 (URM): every re-tick counts the discharge', '    if (!e.times_view_ok) {\n      g.discharge_rule = DR_BY_KIND;', '    if (true) {\n      g.discharge_rule = DR_BY_KIND;', 'ecco_urm.h'),
+    ('FW8-01 (URM): the default of the slot-times fact is not known', '  bool times_view_ok = true;', '  bool times_view_ok = false;', 'ecco_urm.h'),
 ]
 
 

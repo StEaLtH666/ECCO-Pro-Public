@@ -22302,11 +22302,14 @@ script:
                         // every other failure keeps the WRITE FAILED text with its containment suffix. FW7-02: an external value found on the way is named, not hidden (it is decided by the full attempt that follows)
                         const bool deferred_ok = id(r1_dump_raise_held) && id(dump_restore_pre_ok) && !id(dump_export_unverified) && !id(dump_restore_block_failed);
                         const bool external = id(dump_restore_foreign_mask) != 0 || id(dump_restore_244_action) == 2;
+                        // round 8 (FW8-02, part J review V3-02): "no export" is true only when the owner's ORIGINAL register 244 is not Allow Export (not 0); with an original of 0 (Allow Export, accepted at START) register 244 is simply back at that original
                         id(dump_status).publish_state(
                           deferred_ok ?
                             (external ?
                               std::string("RESTORE DEFERRED - an external change was found and is NOT overwritten; ECCO's own slot powers stay at the 500 W floor until the battery reading is known; will retry automatically") :
-                              std::string("RESTORE DEFERRED - register 244 is restored (no export); the slot powers stay at the 500 W floor until the battery reading is known; will retry automatically")) :
+                              (id(dump_snapshot_reg244) != 0 ?
+                                std::string("RESTORE DEFERRED - register 244 is restored (no export); the slot powers stay at the 500 W floor until the battery reading is known; will retry automatically") :
+                                std::string("RESTORE DEFERRED - register 244 is back at the original Allow Export setting; the slot powers stay at the 500 W floor until the battery reading is known; will retry automatically"))) :
                             std::string("RESTORE WRITE FAILED - inverter did not respond or refused; snapshot retained; will retry automatically with backoff") + contained
                         );
                         ESP_LOGW("dump_to_grid", "Restore attempt failed (comms) - watchdog will retry with backoff");

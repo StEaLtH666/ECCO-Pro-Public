@@ -3756,6 +3756,8 @@ static void s_fw4_battery_discharge() {
   static World u;
   init(u, true, true, 60, 0x0001);
   u.f.tickable_mask = 63;
+  // FW8-01 (round 8): the discharge is not counted for a tickable slot only while the cache shows the saved profile's slot times: the hand-set mask of this scenario states that premise (the cache holds the profile's times)
+  for (int i = 0; i < 6; i++) u.f.slot_time[i] = u.f.profile.reg250_255[i];
   tick(u, 3);
   r1_stop_grid_charging(u.rt, u.f, "OWNER_STOP");
   tick(u, 40);
@@ -3770,6 +3772,8 @@ static void s_fw4_battery_discharge() {
   static World n;
   init(n, true, true, 60, 0x0001);
   n.f.tickable_mask = 63;
+  // FW8-01 (round 8): the discharge is not counted for a tickable slot only while the cache shows the saved profile's slot times: the hand-set mask of this scenario states that premise (the cache holds the profile's times)
+  for (int i = 0; i < 6; i++) n.f.slot_time[i] = n.f.profile.reg250_255[i];
   tick(n, 3);
   r1_stop_grid_charging(n.rt, n.f, "OWNER_STOP");
   tick(n, 40);
@@ -4747,6 +4751,8 @@ static void s_fw5_battery_reading() {
   static World t;
   init(t, true, true, 60, 0x0001);
   t.f.tickable_mask = 63;
+  // FW8-01 (round 8): the discharge is not counted for a tickable slot only while the cache shows the saved profile's slot times: the hand-set mask of this scenario states that premise (the cache holds the profile's times)
+  for (int i = 0; i < 6; i++) t.f.slot_time[i] = t.f.profile.reg250_255[i];
   tick(t, 3);
   r1_stop_grid_charging(t.rt, t.f, "OWNER_STOP");
   tick(t, 40);
@@ -4766,6 +4772,8 @@ static void s_fw5_battery_reading() {
   static World t2;
   init(t2, true, true, 60, 0x0001);
   t2.f.tickable_mask = 63;
+  // FW8-01 (round 8): the discharge is not counted for a tickable slot only while the cache shows the saved profile's slot times: the hand-set mask of this scenario states that premise (the cache holds the profile's times)
+  for (int i = 0; i < 6; i++) t2.f.slot_time[i] = t2.f.profile.reg250_255[i];
   tick(t2, 3);
   r1_stop_grid_charging(t2.rt, t2.f, "OWNER_STOP");
   tick(t2, 40);
@@ -5509,6 +5517,212 @@ static void s_fw7_dst() {
   check("FW7-04 (b): the manual Sync guard: under the offset of the read a sync that changes nothing is allowed; after a step of the dongle's offset it is REFUSED (SH_CLOCK_UNKNOWN: the clock cannot be shown to agree)", !same && same_reason == SH_NONE && stepped && stepped_reason == SH_CLOCK_UNKNOWN);
 }
 
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+// Round 8 (FW8): the part J review finding V3-01: the battery's discharge is not counted for a slot the tick treats as tickable ONLY when the slot times the decision relies on are the times of the step's own fresh read
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+// the baseline re-tick of a planned stop owed for slot 1 at minute:30 with the house importing est_w and the battery covering batt_w (the battery reading known unless batt_known is false), the cache showing `cache`, the registers `live`
+static void fw8_bt(World &c, const uint16_t *cache, const uint16_t *live, uint16_t minute, int32_t est_w, int32_t batt_w, bool clock, bool batt_known = true, int seconds = 40) {
+  bt_setup(c, true, 1, 0);
+  if (clock) clock_read(c);
+  set_est(c, est_w);
+  c.f.batt_ok = batt_known;
+  c.f.batt_discharge_w = batt_w;
+  for (int i = 0; i < 6; i++) c.reg[250 + i] = live[i];
+  tick_cache(c, seconds, minute, 30, cache);
+}
+
+// the recovery manager's restore of an owner-stopped episode at minute:second with the profile (and the registers) showing `prof`, the house importing est_w and the battery covering batt_w; the restore is asked, then run with the cache showing `cache`
+static void fw8_urm(World &u, const uint16_t *prof, const uint16_t *cache, uint16_t minute, uint8_t second, int32_t est_w, int32_t batt_w, int ticks = 200) {
+  init(u, true, true, 60, 0x0001);
+  for (int i = 0; i < 6; i++) {
+    u.f.profile.reg250_255[i] = prof[i];
+    u.reg[250 + i] = prof[i];
+  }
+  u.f.profile = seal_profile_v2(u.f.profile);
+  clock_read(u);
+  tick_at(u, 3, minute, second);
+  r1_stop_grid_charging(u.rt, u.f, "OWNER_STOP");
+  tick_at(u, 40, minute, second);
+  u.f.obligation_open = false;
+  u.f.batt_ok = true;
+  u.f.batt_discharge_w = batt_w;
+  set_est(u, est_w);
+  uint8_t refusal = 0;
+  r1_recovery_execute(u.rt, u.f, "RESTORE_PROFILE", "", "RESTORE 1", &refusal);
+  tick_cache(u, ticks, minute, second, cache);
+}
+
+static void s_fw8_stale_discharge() {
+  const uint16_t old_t[6] = {100, 200, 300, 400, 500, 600};    // the cache: slot 1 01:00-02:00, so at 02:30 it ended 30 minutes ago and at 18:00 it starts in 7 h: tickable at both
+  const uint16_t new_t[6] = {230, 300, 400, 500, 600, 700};    // the registers: the display moved slot 1 to 02:30-03:00, so it starts NOW (it runs at 02:30:30)
+  const uint16_t far_t[6] = {500, 600, 700, 800, 900, 1000};   // the registers: the display moved slot 1 to 05:00: hours away (tickable by the registers too)
+  // (a) the baseline re-tick, stale cache, the display moved so that slot 1 starts NOW, the battery covers the house (CT 0): the discharge counts, the tick is HELD (the reviewer's bt_batt cases; on bb0a4f34: ticked, reg 274 = 1)
+  static World a3, a6, an;
+  fw8_bt(a3, old_t, new_t, 150, 0, 3000, true);
+  fw8_bt(a6, old_t, new_t, 150, 0, 6000, true);
+  fw8_bt(an, old_t, new_t, 150, 0, 6000, false);
+  check("FW8-01 (a): the premise: the cache says slot 1 is tickable while the registers say it starts NOW (display change)", (a3.f.tickable_mask & 1u) != 0 && a3.reg[250] == 230);
+  check("FW8-01 (a): stale cache, CT 0, the battery covering 3000 W: the baseline re-tick is HELD (0 + 3000 + 8985 + 500 > 11000: R_RAISE_NO_HEADROOM), slot 1 is NOT ticked, the stop stays owed, no watch (on bb0a4f34: ticked, import about 12 kW)",
+        a3.reg[274] == 0 && count_writes_to(a3, 274) == 0 && r1_planned_owed(a3.rt) && !a3.rt.watch.active && a3.rt.bt.have_fail && !a3.rt.bt.gave_up && a3.rt.gate_reason == R_RAISE_NO_HEADROOM);
+  check("FW8-01 (a): ... the battery covering 6000 W (on bb0a4f34: ticked, import about 15 kW)", a6.reg[274] == 0 && count_writes_to(a6, 274) == 0 && r1_planned_owed(a6.rt) && !a6.rt.watch.active && a6.rt.gate_reason == R_RAISE_NO_HEADROOM);
+  check("FW8-01 (a): ... and with the inverter clock not read (the discharge term does not depend on the clock)", an.reg[274] == 0 && count_writes_to(an, 274) == 0 && r1_planned_owed(an.rt) && an.rt.gate_reason == R_RAISE_NO_HEADROOM);
+  static World au;
+  fw8_bt(au, old_t, new_t, 150, 0, 0, true, false);
+  check("FW8-01 (a): ... a stale cache and NO battery reading: HELD too (the whole old test needs the reading: R_RAISE_CT_UNTRUSTED; the DR_NEVER step needed none)", au.reg[274] == 0 && r1_planned_owed(au.rt) && au.rt.gate_reason == R_RAISE_CT_UNTRUSTED);
+
+  // (b) stale cache, the display moved to a time hours away: the whole old test (the sum: est + the planned charge + the discharge + 500 W against 11000 W)
+  static World b3, b15, b16;
+  fw8_bt(b3, old_t, far_t, 150, 0, 3000, true);
+  fw8_bt(b15, old_t, far_t, 150, 0, 1515, true);
+  fw8_bt(b16, old_t, far_t, 150, 0, 1516, true, true, 120);
+  check("FW8-01 (b): stale cache, registers say slot 1 starts in hours, the battery covering 3000 W: HELD (the whole old sum: 0 + 3000 + 8985 + 500 > 11000), nothing written (on bb0a4f34: ticked)", b3.reg[274] == 0 && count_writes_to(b3, 274) == 0 && r1_planned_owed(b3.rt) && b3.rt.gate_reason == R_RAISE_NO_HEADROOM);
+  check("FW8-01 (b): ... golden: with the stale cache a discharge of 1515 W completes (1515 + 8985 + 500 = 11000), 1516 W is held (on bb0a4f34: both ticked)",
+        b15.reg[274] == 1 && count_writes_to(b15, 274) == 1 && !r1_planned_owed(b15.rt) && b15.rt.watch.active && b16.reg[274] == 0 && count_writes_to(b16, 274) == 0 && r1_planned_owed(b16.rt));
+  tick_cache(b3, 150, 150, 30, far_t);  // the next poll: the cache now shows the registers
+  check("FW8-01 (b): ... it converges: once the cache shows the times of the registers (the next poll, at most 60 s later) the discharge is not counted again and the re-tick completes at the next retry (60 s)",
+        b3.reg[274] == 1 && !r1_planned_owed(b3.rt) && b3.rt.watch.active && !b3.rt.bt.gave_up);
+
+  // (c) fresh equal times (the cache is the registers): VF-01 and FW5-01 stay fixed
+  static World c3, c6, cn, cn2, cu;
+  fw8_bt(c3, old_t, old_t, 1080, 0, 3000, true);
+  fw8_bt(c6, old_t, old_t, 1080, 2000, 6000, true);
+  fw8_bt(cn, old_t, old_t, 1080, 0, 3000, false);
+  fw8_bt(cn2, old_t, old_t, 1080, 1515, 3000, false);
+  fw8_bt(cu, old_t, old_t, 1080, 0, 0, true, false);
+  check("FW8-01 (c): a cache equal to the registers, slot 1 starts in 7 h, CT 0, the battery covering 3000 W: the re-tick COMPLETES (FW5-01 and VF-01 stay fixed: the discharge is not counted, the planned charge is not added)",
+        c3.reg[274] == 1 && count_writes_to(c3, 274) == 1 && !r1_planned_owed(c3.rt) && c3.rt.watch.active && c3.rt.gate_reason == kReasonNone);
+  check("FW8-01 (c): ... also at 2000 W of house import with the battery covering 6000 W", c6.reg[274] == 1 && !r1_planned_owed(c6.rt));
+  check("FW8-01 (c): ... with the inverter clock NOT read the discharge is still not counted (the slot times alone decide, as FW5-01 left it): 0 W and 1515 W of house import with the battery covering 3000 W complete (the planned charge is counted: 1515 + 8985 + 500 = 11000)",
+        cn.reg[274] == 1 && !r1_planned_owed(cn.rt) && cn2.reg[274] == 1 && !r1_planned_owed(cn2.rt));
+  check("FW8-01 (c): ... and with no battery reading (nothing is asked of it for a slot that cannot start now)", cu.reg[274] == 1 && !r1_planned_owed(cu.rt));
+  // the boundary of the slot model is unchanged: 301 s completes (with the battery covering the house), 300 s and 299 s are not tickable (nothing read, nothing written)
+  static World s1, s2, s3;
+  bt_setup(s1, true, 1, 0);
+  clock_read(s1);
+  set_est(s1, 0);
+  s1.f.batt_discharge_w = 3000;
+  tick_at(s1, 40, 54, 59);
+  bt_setup(s2, true, 1, 0);
+  clock_read(s2);
+  set_est(s2, 0);
+  s2.f.batt_discharge_w = 3000;
+  tick_at(s2, 40, 55, 0);
+  bt_setup(s3, true, 1, 0);
+  clock_read(s3);
+  set_est(s3, 0);
+  s3.f.batt_discharge_w = 3000;
+  tick_at(s3, 40, 55, 1);
+  check("FW8-01 (c): slot 1 starts in 301 s with the battery covering 3000 W: the baseline re-tick completes; in 300 s and in 299 s it is not tickable and nothing is read or written", s1.reg[274] == 1 && !r1_planned_owed(s1.rt) && s2.reg[274] == 0 && s2.reads == 0 && s3.reg[274] == 0 && s3.reads == 0);
+  static World rn;
+  bt_setup(rn, true, 1, 0);
+  clock_read(rn);
+  set_est(rn, 0);
+  rn.f.batt_discharge_w = 3000;
+  tick_slots(rn, 40, 90);
+  check("FW8-01 (c): a slot that RUNS (01:30) is not re-ticked at all, whatever the battery does", rn.reg[274] == 0 && rn.reads == 0);
+
+  // (d) the cache changes between the read and the gate (a poll with other times): the times of the fresh read are no longer the cache's: the discharge counts again
+  static World g;
+  bt_setup(g, true, 1, 0);
+  clock_read(g);
+  set_est(g, 0);
+  g.f.batt_ok = true;
+  g.f.batt_discharge_w = 3000;
+  g.f.bus_free = false;
+  tick_slots(g, 45, 1080);
+  g.f.bus_free = true;
+  fill_slot_table(g, 1080, 0);
+  tick_noio(g, 1);
+  R1Io io = r1_next_io(g.rt, g.f);
+  feed_read(g, io);
+  io = r1_next_io(g.rt, g.f);
+  feed_read(g, io);
+  g.f.slot_time[5] = 610;  // a poll lands between the read and the gate with another time for slot 6
+  r1_slot_facts_apply(g.f);
+  tick_noio(g, 1);
+  io = r1_next_io(g.rt, g.f);
+  check("FW8-01 (d): the cache changed after the read (slot 6 now 06:10), the battery covering 3000 W: HELD at the gate, nothing written, asked again later (on bb0a4f34: written)", io.kind == IO_NONE && count_writes_to(g, 274) == 0 && g.rt.bt.have_fail && r1_planned_owed(g.rt) && (g.f.tickable_mask & 1u) != 0 && g.rt.gate_reason == R_RAISE_NO_HEADROOM);
+
+  // (e) the recovery manager: the discharge is not counted only while the cache shows the saved profile's six times
+  const uint16_t drift[6] = {130, 200, 300, 400, 500, 600};  // the cache behind the profile (slot 1 01:30 instead of 01:00): still hours away at 18:00, so tickable
+  static World u, uh;
+  fw8_urm(u, old_t, drift, 1080, 0, 0, 3000);
+  check("FW8-01 (e): the restore at 18:00, the battery covering 3000 W, CT 0, a cache that does not show the saved profile's times: HELD (R_RAISE_NO_HEADROOM: the discharge counts, the whole old sum), slot 1 is not ticked (on bb0a4f34: completed)",
+        u.reg[274] == 0 && u.rt.urm.holds >= 1 && u.rt.urm.last_hold_reason == R_RAISE_NO_HEADROOM && u.rt.urm.stage == UST_R3_WAIT);
+  tick_cache(u, 400, 1080, 0, old_t);
+  check("FW8-01 (e): ... it converges: once the cache shows the profile's times (the next poll) the restore completes (RE_APPLIED_VERIFIED)", u.reg[274] == 1 && u.rt.urm.rec.result == RE_APPLIED_VERIFIED);
+  fw8_urm(uh, new_t, old_t, 150, 30, 0, 3000);
+  check("FW8-01 (e): the hazard: the saved profile has slot 1 at 02:30 (it RUNS at 02:30:30) while the stale cache still shows 01:00 (tickable): the battery covering 3000 W: HELD, slot 1 is not ticked (on bb0a4f34: ticked, import about 12 kW)",
+        uh.reg[274] == 0 && uh.rt.urm.holds >= 1 && uh.rt.urm.last_hold_reason == R_RAISE_NO_HEADROOM && (uh.f.tickable_mask & 1u) != 0 && uh.rt.urm.rec.result != RE_APPLIED_VERIFIED);
+  static World uc, uc6;
+  fw8_urm(uc, old_t, old_t, 1080, 0, 0, 3000);
+  fw8_urm(uc6, old_t, old_t, 1080, 0, 2000, 6000);
+  check("FW8-01 (e): a cache that shows the profile's times (18:00, slot 1 in 7 h), the battery covering 3000 W and CT 0: completes without a hold (FW5-01 stays fixed); also at 2000 W of house import with 6000 W of battery (FW6-01 / FW7-03)",
+        uc.reg[274] == 1 && uc.rt.urm.rec.result == RE_APPLIED_VERIFIED && uc.rt.urm.holds == 0 && uc6.reg[274] == 1 && uc6.rt.urm.rec.result == RE_APPLIED_VERIFIED && uc6.rt.urm.holds == 0);
+  {
+    // the URM's own evaluation: the rule is decided by the tickable mask AND the slot-times fact of the environment
+    UrmMachine um;
+    um.live.r230 = 185;
+    um.rec.latched_ceiling_w = 0;
+    UrmStep us;
+    us.kind = US_WRITE;
+    us.gated = true;
+    us.raise_kind = RK_RETICK_SOURCE;
+    us.slot = 1;
+    us.live_a = 185;
+    UrmEnv ue;
+    ue.bus_free = true;
+    ue.ct_fresh = true;
+    ue.ownership_ok = true;
+    ue.import_latest_w = 0;
+    ue.import_mean30_w = 0;
+    ue.batt_ok = true;
+    ue.batt_discharge_w = 4000;
+    ue.tickable_mask = 0x01;
+    const bool default_ok = urm_gate_eval(um, us, ue).decision == GD_ALLOW;  // the default of the new fact is "known": FW5-01 as before
+    ue.times_view_ok = true;
+    const bool times_ok = urm_gate_eval(um, us, ue).decision == GD_ALLOW;
+    ue.times_view_ok = false;
+    const GateOut stale = urm_gate_eval(um, us, ue);
+    ue.batt_ok = false;
+    const GateOut stale_unknown = urm_gate_eval(um, us, ue);
+    ue.batt_ok = true;
+    ue.batt_discharge_w = 1500;
+    ue.clock_view_ok = true;
+    const GateOut stale_clock = urm_gate_eval(um, us, ue);
+    ue.batt_discharge_w = 0;
+    ue.import_latest_w = 3000;
+    ue.import_mean30_w = 3000;
+    const GateOut stale_idle = urm_gate_eval(um, us, ue);  // a cache that is behind is no proof for the idle shortcut either, whatever the clock fact says (the glue never states that combination: the model and the header agree on it)
+    ue.times_view_ok = true;
+    const GateOut fresh_idle = urm_gate_eval(um, us, ue);
+    check("FW8-01 (f): the URM's own gate evaluation: a re-tick of slot 1 with the battery covering 4000 W is ALLOWED when the cache shows the profile's times (and by default), HELD when it does not (the discharge counts: 4000 + 8985 + 500 > 11000), HELD with no battery reading, and a 1500 W discharge fits (1500 + 8985 + 500 = 10985) even then",
+          default_ok && times_ok && stale.decision == GD_HOLD && stale.reason == R_RAISE_NO_HEADROOM && stale_unknown.decision == GD_HOLD && stale_unknown.reason == R_RAISE_CT_UNTRUSTED && stale_clock.decision == GD_ALLOW);
+    check("FW8-01 (f): ... and a cache that does not show the profile's times does not state the idle shortcut even when the clock fact is true (3000 W of house import: 3000 + 8985 + 500 > 11000 HELD), while the same step with the times fact true is ALLOWED (the house import alone)",
+          stale_idle.decision == GD_HOLD && stale_idle.reason == R_RAISE_NO_HEADROOM && fresh_idle.decision == GD_ALLOW);
+  }
+  {
+    R1Facts ef;
+    ef.profile_class = PC_VALID;
+    ef.profile = make_profile(1);
+    for (int i = 0; i < 6; i++) ef.slot_time[i] = ef.profile.reg250_255[i];
+    ef.inv_view_ok = false;
+    R1Runtime er;
+    const UrmEnv same = r1_env(er, ef);  // the inverter clock NOT read: the times fact is true, the clock fact is false
+    R1Facts f2x = ef;
+    f2x.slot_time[3] = 415;
+    const UrmEnv differs = r1_env(er, f2x);
+    R1Facts f3x = ef;
+    f3x.profile_class = PC_NOT_CAPTURED;
+    const UrmEnv no_profile = r1_env(er, f3x);
+    R1Facts f4x = ef;
+    f4x.inv_view_ok = true;
+    const UrmEnv all_ok = r1_env(er, f4x);
+    check("FW8-01 (g): the environment states the slot-times fact for a valid profile AND the cache showing exactly the profile's six times, whatever the inverter clock did; the clock fact keeps its meaning (needs the clock too)",
+          same.times_view_ok && !same.clock_view_ok && !differs.times_view_ok && !differs.clock_view_ok && !no_profile.times_view_ok && !no_profile.clock_view_ok && all_ok.times_view_ok && all_ok.clock_view_ok);
+  }
+}
+
 int main() {
   s_fw4_hold_reclass();
   s_fw4_resuming_flag();
@@ -5539,6 +5753,7 @@ int main() {
   s_fw6_census_text();
   s_fw7_stale_slot_times();
   s_fw7_dst();
+  s_fw8_stale_discharge();
   s_fw3_sync_guard();
   s_fw2_fp_reduce();
   s_fw2_gentle_start();

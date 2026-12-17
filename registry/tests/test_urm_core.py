@@ -111,7 +111,7 @@ class Duo:
         e = self.e
         self.cpp_env_cmd = (f"ENV {e.now_ms} {int(e.bus_free)} {int(e.obligation_open)} {e.profile_class} {int(e.ct_fresh)} {int(e.ownership_ok)} {e.import_latest_w} "
                             f"{e.import_mean30_w} {e.tickable_mask} {e.secs_to_slot_end} {e.epoch} {e.feature_mask} {e.ceiling_latched_w} {int(e.ready)} {int(e.attest)} {int(e.grid_lost)} "
-                            f"{int(e.batt_ok)} {e.batt_discharge_w} {int(e.clock_view_ok)}")
+                            f"{int(e.batt_ok)} {e.batt_discharge_w} {int(e.clock_view_ok)} {int(e.times_view_ok)}")
         self.cmp(self.cpp_env_cmd)
 
     def prof(self, p: P.FallbackProfileV2) -> None:
@@ -231,7 +231,8 @@ def import_ok_for(sim: Sim, e: U.UrmEnv, step: U.UrmStep, live_before: U.UrmLive
     grid = any(w & 1 for w in live_before.source)
     # FW4-02 / FW5-01 / FW5-09 (an independent statement of the discharge rule, not the model's code): a step that starts or resumes grid charging, or raises a discharge floor, counts the battery's discharge and needs the reading;
     # the re-tick of a slot that is NOT running now (the planner only plans it for a tickable slot) does not
-    retick_idle = step.raise_kind == G.RK_RETICK_SOURCE and 1 <= step.slot <= 6 and bool((e.tickable_mask >> (step.slot - 1)) & 1)
+    # FW8-01 (part J review V3-01): ... AND only while the cache shows the saved profile's slot times (times_view_ok): with a cache that is behind the mask proves nothing, the discharge counts and the planned charge is not left out
+    retick_idle = step.raise_kind == G.RK_RETICK_SOURCE and 1 <= step.slot <= 6 and bool((e.tickable_mask >> (step.slot - 1)) & 1) and e.times_view_ok
     # FW6-01 (an independent statement again): the re-tick of a slot that is not running, with the inverter's own clock read too, cannot start the charger now: the planned charge is not added (the house import is judged alone)
     retick_proven = retick_idle and e.clock_view_ok
     if step.raise_kind in (G.RK_RAISE_TARGET_GRID, G.RK_RAISE_TARGET_FLOOR) or (step.raise_kind == G.RK_RETICK_SOURCE and not retick_idle):
@@ -548,6 +549,33 @@ def directed(exe: Path) -> None:
     run.run(400)
     check("S1c ... and it completes when the house load is gone", duo.m.rec.result == RE["APPLIED_VERIFIED"] and U.urm_e1_equal(prof, sim.live))
     check("S1c lockstep C++ == model (CT hold)", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+
+    # FW8-01 (round 8, part J review V3-01): the discharge of a TICKABLE slot is not counted only while the cache shows the saved profile's slot times (times_view_ok). With a cache that is behind (the display moved a slot less than 90 s ago) the
+    # battery covering 4 kW is counted like for any other slot: the whole old test holds the re-tick (4000 + 500 + 8985 + 500 > 11000), then the next poll (times_view_ok again) lets the restore complete
+    duo, sim, run = held_episode("S1c4", batt_ok=True, batt_discharge_w=4000, times_view_ok=False)
+    duo.own("restore")
+    run.run(200)
+    m = duo.m
+    check("S1c4 a cache that does not show the saved profile's times: the battery covering 4 kW counts and holds the re-tick (R_RAISE_NO_HEADROOM), nothing re-ticked (on bb0a4f34: ticked, the discharge was not counted)",
+          m.stage == U.UST_R3_WAIT and m.holds >= 1 and m.last_hold_reason == K.REASON_R1_BY_NAME["R_RAISE_NO_HEADROOM"] and sim.live.source == [0] * 6)
+    duo.env(times_view_ok=True)
+    run.run(400)
+    check("S1c4 ... and it completes once the cache shows the profile's times again (the next poll): the restore verifies", duo.m.rec.result == RE["APPLIED_VERIFIED"] and U.urm_e1_equal(prof, sim.live))
+    check("S1c4 lockstep C++ == model and no property violation (the independent gate check includes the slot-times fact)", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+    duo.close()
+    duo, sim, run = held_episode("S1c5", batt_ok=False, batt_discharge_w=0, times_view_ok=False)
+    duo.own("restore")
+    run.run(200)
+    m = duo.m
+    check("S1c5 a cache that does not show the saved profile's times AND no battery reading: held (R_RAISE_CT_UNTRUSTED: the whole old test needs the reading), nothing re-ticked", m.stage == U.UST_R3_WAIT and m.holds >= 1 and m.last_hold_reason == K.REASON_R1_BY_NAME["R_RAISE_CT_UNTRUSTED"] and sim.live.source == [0] * 6)
+    duo.close()
+    duo, sim, run = held_episode("S1c6", batt_ok=True, batt_discharge_w=0, times_view_ok=False)
+    duo.env(import_latest_w=3000, import_mean30_w=3000)
+    duo.own("restore")
+    run.run(200)
+    m = duo.m
+    check("S1c6 a cache that does not show the saved profile's times is no proof for the idle shortcut either, even if the inverter clock was read: 3000 + 8985 + 500 > 11000 holds the re-tick (R_RAISE_NO_HEADROOM)", m.stage == U.UST_R3_WAIT and m.holds >= 1 and m.last_hold_reason == K.REASON_R1_BY_NAME["R_RAISE_NO_HEADROOM"] and sim.live.source == [0] * 6)
     duo.close()
 
     # S1e (FW6-01, round 6, part H review VF-01): the evening restore with the house on the grid. With the inverter's own clock read too, the re-tick of a tickable slot is judged against the house import ALONE (the planned charge starts at the slot
@@ -1129,6 +1157,8 @@ def main() -> None:
                     tickable_mask=rg.choice((0, 63, 9)), secs_to_slot_end=rg.choice((0, 600, 5000)), ceiling_latched_w=rg.choice((0, 9000, 11000)))
             cv = random.Random(seed * 7919 + 13)  # FW6-01: its own stream (the draws of the earlier scenarios stay as they were): whether the inverter's own clock was read
             duo.env(clock_view_ok=cv.random() < 0.8)
+            tv = random.Random(seed * 104729 + 31)  # FW8-01: its own stream again (the draws of the earlier scenarios stay as they were): whether the cache shows the saved profile's slot times
+            duo.env(times_view_ok=tv.random() < 0.8)
             if rg.random() < 0.7:
                 f4r, rr = rg.choice(trig_pool)
                 duo.trig(f4r, rr)
@@ -1139,6 +1169,7 @@ def main() -> None:
                     duo.env(ct_fresh=rg.random() < 0.8, bus_free=rg.random() < 0.8, ownership_ok=rg.random() < 0.9, tickable_mask=rg.choice((0, 63, 9)),
                             import_latest_w=rg.choice((800, 1500, 4000, 9000, 10400)), obligation_open=rg.random() < 0.3)
                     duo.env(clock_view_ok=cv.random() < 0.8)
+                    duo.env(times_view_ok=tv.random() < 0.8)
                 elif rg.random() < 0.3:
                     duo.env(bus_free=True)
                 r = rg.random()
@@ -1227,6 +1258,10 @@ def main() -> None:
             ("FW6-01: a re-tick is never stated idle", "    g.idle_slot = e.clock_view_ok;", "    g.idle_slot = false;"),
             ("FW6-01: an idle re-tick is stated for a slot that is not tickable", "((e.tickable_mask >> (s.slot - 1)) & 1u) != 0) {\n    g.discharge_rule = DR_NEVER;", "(true) {\n    g.discharge_rule = DR_NEVER;"),
             ("F4 slots are recorded for four slots only", "m.rec.f4_slots = (uint8_t) (m.f4.episode_slots & 0x3Fu);\n  m.rec.held_back_mask", "m.rec.f4_slots = (uint8_t) (m.f4.episode_slots & 0x0Fu);\n  m.rec.held_back_mask"),
+            ("FW8-01: a re-tick with a stale cache still does not count the discharge", "    if (!e.times_view_ok) {\n      g.discharge_rule = DR_BY_KIND;", "    if (!e.times_view_ok) {\n      (void) 0;"),
+            ("FW8-01: a re-tick with a stale cache is still stated idle", "      g.discharge_rule = DR_BY_KIND;\n      g.idle_slot = false;", "      g.discharge_rule = DR_BY_KIND;\n      (void) 0;"),
+            ("FW8-01: the slot-times fact is never read", "    if (!e.times_view_ok) {\n      g.discharge_rule = DR_BY_KIND;", "    if (false) {\n      g.discharge_rule = DR_BY_KIND;"),
+            ("FW8-01: every re-tick counts the discharge", "    if (!e.times_view_ok) {\n      g.discharge_rule = DR_BY_KIND;", "    if (true) {\n      g.discharge_rule = DR_BY_KIND;"),
         ]
         survivors = []
         suite = [3, 11, 17, 29, 40, 55, 71, 88]
