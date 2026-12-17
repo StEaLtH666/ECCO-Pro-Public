@@ -42,6 +42,8 @@ export interface ExportingConfig {
   wall?: boolean | "auto";
   /** auto (default): opens by itself when something is armed, scheduled, running, held or failed. true or false pins it. */
   open?: "auto" | boolean;
+  /** HA7: on a phone (the card's own width under 600 px) the export controls fold behind one heading while nothing is happening. Off by default: an existing dashboard is drawn as before. */
+  phone_fold?: boolean;
   dump_to_grid: DumpToGridEntities;
   /** Only for the interlock: Free Power's own state. */
   free_power?: FreePowerEntities;
@@ -72,6 +74,8 @@ export function normaliseConfig(raw: unknown): ExportingConfig {
   if (surface !== undefined && surface !== "flat" && surface !== "dock" && surface !== "scene") throw new Error(`${CARD_TYPE}: surface must be flat, dock or scene`);
   const open = c["open"];
   if (open !== undefined && open !== "auto" && typeof open !== "boolean") throw new Error(`${CARD_TYPE}: open must be auto, true or false`);
+  const phoneFold = c["phone_fold"];
+  if (phoneFold !== undefined && typeof phoneFold !== "boolean") throw new Error(`${CARD_TYPE}: phone_fold must be true or false`);
   return { ...(c as object), type: String(c["type"] ?? `custom:${CARD_TYPE}`) } as ExportingConfig;
 }
 

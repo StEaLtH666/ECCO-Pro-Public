@@ -368,11 +368,12 @@ intelligence_dashboard:
 
 # Production and Geek dashboards - int1 (WP7; NOT installed, NOT LIVE-PROVEN). Both are GENERATED from ecco_pro.yaml by home-assistant/dashboards/build_product_dashboards.py
 # (run it with --write after any change to ecco_pro.yaml), so every kept card is reused byte for byte; ecco_pro.yaml itself is not edited. Production is the everyday
-# dashboard (seven views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health; register it with the URL path ecco-production);
+# dashboard (eight views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health, Real House; register it with the URL path ecco-production);
 # Geek is registered with "Require admin". The new card resources (the frontend_assets below: status strip, scene shell, Charging, Exporting, Controls, Strategy, Power Flow
-# chart, Recovery panel, Fold) are registered first; neither dashboard replaces the live one. Production has no Real House 3D card (the scene shell replaces it; the installed
-# Overview keeps the card): the host dashboard-guard policy (tools/ecco_dashboard_guard.py make-policy) is made for the Overview file only, and any site layer of the shell's
-# scene block (plate pack and routing) is a decision recorded in the UI3 handover.
+# chart, Recovery panel, Fold, Phone Fold) are registered first; neither dashboard replaces the live one. Production carries the installed Overview's personalised Real House 3D card
+# unchanged as its eighth view, Real House (HA7, the owner's final dashboard decision of 16 Dec 2026): the host dashboard-guard policy (tools/ecco_dashboard_guard.py make-policy)
+# needs ONE entry for the Production file as well as the Overview's, applied to the render BEFORE the first deploy; any site layer of the shell's scene block (plate pack and routing)
+# is a decision recorded in the UI3 handover.
 production_dashboard:
   source: home-assistant/dashboards/ecco_production.yaml
   destination: /config/ecco/dashboards/ecco_production.yaml
@@ -504,6 +505,16 @@ frontend_assets:
     restart_required: false
     resource_registration: manual
     resource_url: /local/ecco/ecco-fold-card.js
+  # Phone Fold card - HA7 (the owner's final dashboard decision of 16 Dec 2026; NOT installed, NOT LIVE-PROVEN; read-only): hosts the weather card and the forecast dampening tile of the Production
+  # Intelligence view and folds them behind one heading on a phone (the card's own width under 600 px), held open while the forecast is unavailable, stale or untrusted. It hosts the two cards through
+  # Home Assistant's own card helper and so must be registered as a module resource before the Production dashboard is applied; without it the Intelligence weather section is not drawn. It calls no
+  # service and stores nothing. Built by esbuild from frontend/ecco-phone-fold-card (deterministic, one file). Resource registration stays a manual step.
+  - source: frontend/ecco-phone-fold-card/dist/ecco-phone-fold-card.js
+    destination: /config/www/ecco/ecco-phone-fold-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-phone-fold-card.js
 
 firmware:
   source: firmware/ecco_clock_dongle_stage3_4_free_power.yaml

@@ -44,6 +44,8 @@ export interface ExportView {
   autoOpen: boolean;
   /** A running session and a failed one keep the card open whatever the owner tapped. */
   forcedOpen: boolean;
+  /** HA7: the shared attention rule alone (any item of the exporting scope that opens the card: held, starting, scheduled, ending, a failure, a recovery not settled, a state that cannot be read). */
+  attentionOpen: boolean;
 }
 
 const row = (key: FigureRow["key"], label: string, text: string, kind: KindWord | null, state: FigureRow["state"], note: string | null = null): FigureRow => ({ key, label, text, kind, state, note });
@@ -165,5 +167,6 @@ export function buildExportView(cfg: ExportingConfig, states: StatesLike, sessio
     reserve,
     autoOpen,
     forcedOpen: state === "running" || state === "needs_you",
+    attentionOpen: att.open.exporting,
   };
 }

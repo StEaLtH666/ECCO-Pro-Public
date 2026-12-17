@@ -3,6 +3,8 @@
 // the model did not build; every handler goes through ctx.on, and the element checks every call against the allow-list.
 import { html, nothing } from "lit";
 import type { TemplateResult } from "lit";
+import { foldTpl } from "../../../ecco-design/src/phonefold.ts";
+import type { FoldHead } from "../../../ecco-design/src/phonefold.ts";
 import { GENTLE_MODES, gentleCurrentCall, gentleCurrentOptions, gentleFinishCall, gentleModeCall, gentleTargetCall } from "../../../ecco-energy-actions-card/src/plan/gentleAuto.ts";
 import type { GentleServiceCall, GentleVM } from "../../../ecco-energy-actions-card/src/plan/gentleAuto.ts";
 import type { CardConfig } from "../config.ts";
@@ -45,6 +47,8 @@ export interface ViewCtx {
   gaugeSize: number;
   /** True while the scene shell draws the gauge on the plate (data-scene-gauge="on"): the dock then draws none and the number stays in the title. */
   sceneGauge?: boolean;
+  /** HA7: the WHY panel folded on a phone (the heading with its status line, the panel under it only while open or held). Absent or null: the panel is drawn exactly as it always was. */
+  fold?: { head: FoldHead; onToggle: () => void } | null;
 }
 
 // ---- frames ---------------------------------------------------------------------------------------------------------------------------
@@ -142,8 +146,32 @@ function tonightControls(ctx: ViewCtx): TemplateResult | typeof nothing {
   </div>`;
 }
 
+/**
+ * HA7: the same body with the WHY panel and the cost block behind one phone heading. Only those two parts move into the fold: the running charge (the gauge, the figures, the chips, the window rail),
+ * the strip's note and every control stay where they were. The unfolded body below is left exactly as it was (a card that is not a phone card never reaches this function).
+ */
+function gentleBodyFolded(ctx: ViewCtx, fold: NonNullable<ViewCtx["fold"]>): TemplateResult {
+  const hero = ctx.model.hero;
+  const gaugeHere = ctx.cfg.gauge === "dock" && ctx.sceneGauge !== true;
+  return html`
+    ${detailTpl(ctx)}
+    <div class="gentle-top" data-gentle-top>
+      ${gaugeHere ? gaugeTpl(hero.gauge, ctx.gaugeSize, hero.headline) : nothing}
+      <div class="ecco-metrics ecco-metrics--3 gentle-figures" data-figures>
+        ${metricTpl(hero.figures.power, "power")}${metricTpl(hero.figures.finish, "finish")}${metricTpl(hero.figures.target, "target")}
+      </div>
+    </div>
+    ${chipsTpl(hero.chips)}
+    ${hero.rail ? railTpl(hero.rail, true) : nothing}
+    ${foldTpl(html, nothing, fold.head, html`${hero.why.visible ? whyTpl(hero.why) : nothing}${hero.cost ? costTpl(hero.cost) : nothing}`, fold.onToggle)}
+    ${meterTpl(hero.meter)}
+    ${controlsTpl(ctx, true)}
+  `;
+}
+
 /** The Gentle hero without its frame: gauge, three large figures, chips, rail, why box, meter, controls. */
 function gentleBody(ctx: ViewCtx): TemplateResult {
+  if (ctx.fold) return gentleBodyFolded(ctx, ctx.fold);
   const hero = ctx.model.hero;
   const gaugeHere = ctx.cfg.gauge === "dock" && ctx.sceneGauge !== true;
   return html`

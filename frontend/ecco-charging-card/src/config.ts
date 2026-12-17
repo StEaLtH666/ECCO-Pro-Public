@@ -13,6 +13,7 @@
 //   gentle: {...}             # optional one-by-one overrides of the entity ids (src/model/ids.ts lists the keys)
 //   gentle_path: /ecco-gentle           # where "Open Gentle Charging" goes (a path inside this Home Assistant, never a URL)
 //   settings_path: /ecco-settings       # where "Change target in Settings" goes
+//   phone_fold: false         # true: on a phone (the card's own width under 600 px) the WHY panel folds behind one heading (HA7); off by default, so an existing dashboard is drawn as before
 //
 // An invalid configuration is reported as an error card, never guessed: a wrong slug would only read "unknown", silently.
 import type { PlanConfig } from "../../ecco-energy-actions-card/src/config.ts";
@@ -36,6 +37,8 @@ export interface CardConfig {
   gentle: Record<string, string>;
   gentle_path: string | null;
   settings_path: string | null;
+  /** HA7: fold the WHY panel on a phone. Present (true) only when the dashboard asked for it. */
+  phone_fold?: true;
   /** The Free Power slot's blocks (the Energy Actions card's own `free_power:` and `schedule:`, emitted once by the generator); absent: no Free Power panel. */
   free_power?: Record<string, unknown>;
   schedule?: Record<string, unknown>;
@@ -122,6 +125,8 @@ export function validateConfig(raw: unknown): ConfigResult {
     if (bad.length) errors.push(...bad);
     else blocks[key] = b;
   }
+  const phoneFold = raw["phone_fold"];
+  if (phoneFold !== undefined && typeof phoneFold !== "boolean") errors.push("phone_fold must be true or false.");
   const gentlePath = path("gentle_path");
   const settingsPath = path("settings_path");
   const tz = raw["time_zone"];
@@ -144,6 +149,7 @@ export function validateConfig(raw: unknown): ConfigResult {
       gentle,
       gentle_path: gentlePath,
       settings_path: settingsPath,
+      ...(phoneFold === true ? { phone_fold: true as const } : {}),
       ...(blocks["free_power"] ? { free_power: blocks["free_power"] } : {}),
       ...(blocks["schedule"] ? { schedule: blocks["schedule"] } : {}),
       ...(blocks["sources"] ? { sources: blocks["sources"] } : {}),

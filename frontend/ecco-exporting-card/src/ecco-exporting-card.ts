@@ -10,6 +10,7 @@ import type { TemplateResult } from "lit";
 import { ECCO_COMPONENTS_CSS, ECCO_TOKENS_CSS } from "../../ecco-design/src/ecco-design.css.ts";
 import { RenderGate } from "../../ecco-design/src/fingerprint.ts";
 import { PerfSession, readPerfEnv } from "../../ecco-design/src/perf.ts";
+import { PHONE_FOLD_CSS, foldMode, measureFoldWidth } from "../../ecco-design/src/phonefold.ts";
 import { applyDensity, applyPerf, applyTheme } from "../../ecco-design/src/theme.ts";
 import type { StatesLike } from "../../ecco-session-kit/src/types.ts";
 import { PANEL_CSS } from "../../ecco-session-kit/src/view/parts.ts";
@@ -30,6 +31,7 @@ export class EccoExportingCard extends LitElement {
     unsafeCSS(ECCO_TOKENS_CSS),
     unsafeCSS(ECCO_COMPONENTS_CSS),
     PANEL_CSS,
+    unsafeCSS(PHONE_FOLD_CSS), // HA7: the shared phone fold (inert unless the card is opted in and is a phone card)
     css`
       :host {
         display: block;
@@ -55,6 +57,9 @@ export class EccoExportingCard extends LitElement {
   private readonly _perf = new PerfSession();
   private _tick: ReturnType<typeof setInterval> | undefined;
   private _revision = 0;
+  /** HA7: the card's own width (null until it is measured). */
+  private _width: number | null = null;
+  private _resize: ResizeObserver | undefined;
 
   constructor() {
     super();
@@ -65,6 +70,7 @@ export class EccoExportingCard extends LitElement {
       requestUpdate: () => this.requestUpdate(),
       timeZone: () => this._hass?.config?.time_zone,
     });
+    this._core.widthPx = () => this._width;
   }
 
   static getStubConfig(): Record<string, unknown> {
@@ -101,12 +107,28 @@ export class EccoExportingCard extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this._look();
+    if (this._resize === undefined && typeof ResizeObserver !== "undefined") {
+      this._resize = new ResizeObserver(() => this._measure());
+      this._resize.observe(this);
+    }
+    this._measure();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this._stopTick();
     this._core.dispose();
+    this._resize?.disconnect();
+    this._resize = undefined;
+  }
+
+  /** HA7: read the card's own width; a redraw only when the card crosses the 600 px line (a rotation), never on every pixel. */
+  private _measure(): void {
+    const next = measureFoldWidth(this as unknown as Parameters<typeof measureFoldWidth>[0]); // the card's own width, on a page that is itself under 600 px (a dock on a wide page is not a phone)
+    const before = foldMode({ enabled: true, widthPx: this._width, forced: false, userOpen: null }) === "plain";
+    const after = foldMode({ enabled: true, widthPx: next, forced: false, userOpen: null }) === "plain";
+    this._width = next;
+    if (before !== after) this.requestUpdate();
   }
 
   private _lookKey(): string {

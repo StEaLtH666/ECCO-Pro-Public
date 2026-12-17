@@ -35,6 +35,17 @@ grid_options: { columns: full, rows: auto }
 An invalid configuration is shown as an error card that says what is wrong. A wrong device name would only read "unknown", silently, so the
 card refuses to start without one. `examples/ecco-example.yaml` has five complete examples.
 
+### The WHY panel on a phone (`phone_fold: true`, HA7)
+
+An opt-in option (default off, so an existing dashboard is drawn exactly as before). On the gentle and full views, while the card's OWN width is under 600 px on a page that is itself under 600 px (a card in a narrow dock of a wide page is not a phone; one constant shared with the other folds,
+`frontend/ecco-design/src/phonefold.ts`), the WHY panel and the cost line sit behind ONE heading button (56 px, `aria-expanded`, `aria-controls`, Enter and Space, a visible focus ring) whose one-line status is the
+package's own reason sentence. The running charge (the gauge, the three figures, the chips, the window rail), the strip's note and every control stay outside the fold. At 600 px and above, or while the width
+is unknown, the card is drawn exactly as before.
+
+The panel is HELD OPEN (the heading stays, a tap does nothing, and an earlier tap never closes it) unless the state is one of planned, charging, target reached or window over AND the package's sentence is one of the
+calm "as planned" forms (`src/model/whyFold.ts`, a whitelist: an unknown reason class opens it) AND nothing else is going on: no strip floor, no notice or alert, no note or refusal, fresh readings, readable inputs, no
+recovery latch, no owner needed, no alert, no owed stop, a trusted import figure and a healthy inverter link. The person's tap is kept for the page view only (no storage, no entity, no service call).
+
 ## What the card reads
 
 Every entity is read **only** through `stateText`, `stateNumber` and `readTouTable` of the Energy Actions card's plan adapter

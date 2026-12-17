@@ -118,6 +118,13 @@ export const COPY = {
     unknownReason: "ECCO Intelligence gave a reason this card does not know.",
   },
 
+  // ---- the why box folded on a phone (HA7): the heading says what is inside, the status line is the package's own sentence; the held line says why the panel cannot fold
+  whyFold: {
+    title: "Why this charge",
+    hint: "The reason, how it is worked out and the cost",
+    held: "Kept open: the charge is held, reduced or needs a look.",
+  },
+
   // ---- controls
   controls: {
     changeTarget: "Change target",

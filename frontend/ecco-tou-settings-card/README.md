@@ -85,10 +85,38 @@ type: custom:ecco-tou-settings-card
 title: Time of Use Schedule          # optional
 entity_prefix: "ecco_clock_dongle"   # optional: your ECCO device slug
 max_age_configuration_s: 300          # optional, 5-86400: display only ("live" vs "unchanged ...; poll current"); never widens editing
+phone_fold: false                     # optional (HA7): true folds the slots and the editor behind one heading on a phone (see below); off by default
 ```
 
 Unknown options are refused. Dongle entity ids are built at run time as `<domain>.<entity_prefix>_<object id>`; the editor's
 helper ids (`input_text.ecco_cfg_*`, `input_boolean.ecco_cfg_*`, `script.ecco_cfg_*`) are fixed. `tools/ecco_site_render.py` renders the quoted slug in the example and the bundle for your site.
+
+### The editor on a phone (`phone_fold: true`, HA7)
+
+An opt-in option (default off, so the card is drawn exactly as before). While the card's OWN width is under 600 px on a page that is itself under 600 px (one constant shared with the other folds, `frontend/ecco-design/src/phonefold.ts`) the six slots and
+the editor sit behind ONE heading button (56 px, `aria-expanded`, `aria-controls`, Enter and Space, a visible focus ring) whose one-line status says whether all six slots are as saved or an edit is not saved; while
+folded they are not in the DOM at all. The header, the badges and the status line stay outside the fold. At 600 px and above, or while the width is unknown, the card is drawn exactly as before. The card adds no
+call site, no listener and no `data-action`: a tap on the heading only flips the person's choice, kept for the page view only.
+
+The editor is HELD OPEN (the heading stays, a tap does nothing, an earlier tap never closes it) while ANY of these is true (`src/fold.ts`, a whitelist; the rule is tested one reason at a time and by a hand-made mutant
+list): the editor is anything but idle and not settled (unavailable, locked, applying, a plan reviewed and waiting for its typed confirmation, or an outcome on show that is not settled: see below); an edit was started
+and not saved; a phrase was typed; a Review, Apply or Acknowledge was sent and not answered; the last call did not complete; the write-seen latch cannot be read, or is on while the editor is not settled; the card's own status line names a condition;
+the editor's result text is not recognised; Home Assistant offered no service interface; or a slot value is unavailable, has no usable timestamp or is stale. Note (HA8, review VH3-01): the editor package never clears its last-result helper and leaves the write-seen latch on after
+every Apply, so on a site where the editor has ever been used an outcome would hold the editor open for ever. An outcome is therefore SETTLED, and stops holding the editor open, when its result is applied, refused (a
+refused Apply or a refused Review) or an expired review (a review result with no live plan) AND the result helper's last change is readable and at least 30 minutes old (`SETTLED_S` = 1,800 s in `src/fold.ts`). A
+missing, unreadable or future stamp never settles. While settled, a readable write-seen latch that is ON does not hold the editor open either, but a latch that cannot be read (unavailable, unknown or missing) holds it
+open at every age. A failed, an uncertain, an unrecognised or an in-progress result is never settled: it holds the editor open until it is acknowledged, whatever its age. Every other reason above (an unsaved edit, a phrase,
+a write in flight, an error, a warning of the card's own, no service interface, a slot value, a running Apply, a live review, locked, unavailable) wins over settled. While settled the heading's one line says what the last
+result was, in the open editor's own words: "Applied and verified; saved profile differs", "Refused: nothing written" or "Review expired: nothing was written"; one tap opens the body, with the outcome and
+its Undo, exactly as before. The card reads nothing new and writes nothing (the stamp is on the result helper it already reads). An ACKNOWLEDGED result with the latch on is not settled: the latch may be the only
+marker left after an uncertain edit, so it still holds the editor open.
+
+### Typing into the editor (HA8)
+
+The panel is rewritten only when its gate changes (a value that becomes valid or invalid, a phrase that becomes the right one). Before HA8 that rewrite happened under the focused text field: the browser then took the
+focus away (the next keystroke went nowhere: typing "9" then "3" left "9", and on a phone the keyboard closed) and fired `change` on the removed field from inside the rewrite, which started a second rewrite and threw a
+NotFoundError (reproduced on the bb0a4f34 bundle too). Now a render requested while a region is being rewritten is ignored, and for a keystroke (never for a commit by tapping elsewhere) the new field gets the focus and the
+caret back. `test/typing.test.ts` models both browser behaviours; `tools/ui_rig/test/phonefold.test.mjs` types "9" then "3" in real Chrome.
 
 ## Install (each step is the owner's, in order; nothing here deploys anything)
 
@@ -127,6 +155,7 @@ package, and runs this Node suite.
 | `src/model.ts` | pure logic: configuration, entity ids, the ACS1 contract parsers (plan record, result text, phrase, edit records), blockers, eligibility, the editor state machine, spacing, Undo, progress |
 | `src/actions.ts` | the only module that performs a call: the three allowed `script.turn_on` calls |
 | `src/render.ts`, `src/styles.ts`, `src/types.ts` | HTML rendering (every value escaped), mobile-first styles, types |
+| `src/fold.ts` | pure rule of the phone fold (HA7): when the slots and the editor must stay open, and the one-line status |
 | `test/` | Node suites: model, rendering, the element through the shim, static allow-list, build reproducibility |
 | `dist/ecco-tou-settings-card.js` | the built bundle |
 

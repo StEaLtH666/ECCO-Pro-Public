@@ -1,5 +1,7 @@
 // Card styles. Mobile first: the slot table is a stacked list by default and a grid from 700px. Every interactive control
 // is at least 44px tall (touch target); state is never shown by colour alone (every tone also has a word).
+import { PHONE_FOLD_CSS } from "../../ecco-design/src/phonefold.ts";
+
 export const MOBILE_BREAKPOINT_PX = 700;
 export const TOUCH_TARGET_PX = 44;
 
@@ -74,4 +76,5 @@ ul.plain{margin:4px 0;padding-left:18px}
 .card{padding:12px}
 .slot.hdrrow{display:none}
 }
-`;
+:host{--ecco-text:var(--primary-text-color,inherit);--ecco-text-2:var(--tou-muted);--ecco-tile:transparent;--ecco-border-strong:var(--tou-line);--ecco-focus:var(--primary-color,#2f9bff);--ecco-r-field:var(--tou-radius)}
+${PHONE_FOLD_CSS}`;

@@ -23,6 +23,7 @@ shares, so that the strip, the scene shell, the charging, exporting, controls an
 | `attention.ts` | `attention(states, cfg)`: the one rule of what needs the owner (UI_SPEC 4.4), per scope |
 | `health.ts` | `healthWord(states, ids)`: the legacy hero's nominal, attention, partial ladder as one pure function |
 | `wording.ts` | `productionWords(text)`, `productionViolations(text)`, `lintCopy(copy)`, `outdatedPhrases(text)` |
+| `phonefold.ts` | the phone fold (HA7): `PHONE_FOLD_BELOW_PX` (600), `isPhoneWidth`, `foldMode`, `afterTap`, the heading and body as a string (`foldHtml`) or a template (`foldTpl`), `PHONE_FOLD_CSS`. NOT in the barrel: a card imports it directly, so a bundle carries it only when it folds |
 | `text.ts`, `types.ts` | `clean`, `esc`, `isPlainAscii`, `MAX_TEXT`; `States`, `Surface`, `ThemeName` |
 | `index.ts` | the barrel for everything except the CSS module |
 

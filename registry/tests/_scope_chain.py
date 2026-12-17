@@ -166,6 +166,7 @@ import _fixfw5_scope as _fixfw5  # noqa: E402
 import _fixfw6_scope as _fixfw6  # noqa: E402
 import _fixfw7_scope as _fixfw7  # noqa: E402
 import _fixfw8_scope as _fixfw8  # noqa: E402
+import _ha7_scope as _ha7  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _sgt1_scope as _sgt1  # noqa: E402
@@ -2224,7 +2225,22 @@ FIXFW8 = Entry(
     note="the firmware lane, round 8 (the part J review finding V3-02 of 17 Dec 2026): the partial Dump restore says register 244 is restored (no export) only when the owner's original register 244 is not Allow Export, and says it is back at the "
          "original Allow Export setting otherwise; no global, script, sensor, interval, durable commit or Modbus operation is added or removed; nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8)
+# ha7 (the dashboard lane of the owner's final dashboard decisions of 16 Dec 2026, round 1; _ha7_scope.py): made on its lane from dev/v1-rc bb0a4f34; appended at the end of the merged chain, so its parent is fixfw8 (re-linked from fixfw7 when the integrator merged dev/v1-fw8 first). CHAIN-PINNED edit: the HA deployment
+# manifest only (one frontend_assets entry registers the Phone Fold card, frontend/ecco-phone-fold-card, a card that hosts the weather card and the forecast dampening tile of the Production Intelligence view and folds them behind one heading
+# on a phone; resource registration stays manual; the dashboards comment says eight views, names the card and says that the Production file needs one host preservation policy entry for its eighth view, Real House). No global, script, sensor,
+# interval, durable commit or Modbus operation is touched: the deltas are empty. ZERO registry data, Intelligence or ecco_core change; nothing is installed.
+HA7 = Entry(
+    id="ha7", pr="HA7", commit="unmerged",
+    reverts=dict(_ha7.PINNED_REVERTERS),
+    checkpoints={HA_MANIFEST: "846412f0dc00bf2277d1b8d2ecb26fa4b736b8fb727ddb95cd27dae756743bad"},   # sha256 (LF) of the manifest after ha7
+    deltas={},
+    added_files=_ha7.ADDED_FILES,
+    # _pex.fingerprint(HA7): hashes its parent fixfw8's fingerprint and every declaration above
+    fingerprint="03f7d3fca246802b1a8c8fdbfa7efca3d395fe6af6104a4bb783532bd5e0202f",
+    note="the Phone Fold card (offline, not installed) and the eighth Production view: the HA manifest registers frontend/ecco-phone-fold-card, which hosts the weather card and the forecast dampening tile behind one phone heading; "
+         "the dashboards comment says eight views (Real House) and one more preservation policy entry; display only: ZERO firmware, Home Assistant package, registry, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8, HA7)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

@@ -40,6 +40,19 @@ rule). The effective reserve and the export hold are the plan backend's fixed id
 
 `surface: flat` (own card, follows the Home Assistant theme) or `dock` (heavy glass, hosted by the scene shell, always Night). `open: auto | true | false`.
 
+### The start panel on a phone (`phone_fold: true`, HA7)
+
+An opt-in option (default off, so an existing dashboard is drawn exactly as before). While the card is open and its OWN width is under 600 px on a page that is itself under 600 px (the Exporting card sits in a 400 to 500 px dock of the scene shell on a tablet and a desktop page, and is NOT a phone there; one constant shared with the other folds,
+`frontend/ecco-design/src/phonefold.ts`), the Dump to Grid panel (power, stop level, duration, Arm, Start, the schedule) sits behind ONE heading button (56 px, `aria-expanded`, `aria-controls`, Enter and Space, a
+visible focus ring) whose one-line status says whether an export is running. The figures, the session's own status and the reserve sentence stay outside the fold (the reserve sentence
+is drawn once, below the heading, while the stop-level slider is folded). End and restore (review VH3-07, corrected) sits INSIDE the fold body: the panel the heading controls is the whole Dump to Grid panel, and while a
+session is running that panel draws only the End and restore control; a running session HOLDS the panel open (the `state` and `session` reasons below), so the control is drawn, and visible, whenever it exists, and a
+folded panel never hides it. At 600 px and above the card is drawn exactly as before.
+
+The panel is HELD OPEN (the heading stays, a tap does nothing, an earlier tap never closes it) unless the session is idle with nothing else going on (`src/model/fold.ts`, a whitelist): not scheduled, running, held,
+ended by a safety stop, needing you or unknown; not armed; no answer to a Start on the card (waiting, accepted, refused); no first tap on End waiting for its second; no hold; no slider value on its way; and the
+shared attention rule does not open the card (starting, scheduled, ending, a failure, a recovery not settled, a state that cannot be read). The person's tap is kept for the page view only.
+
 ## Build and test
 
 `npm run build` writes `dist/ecco-exporting-card.js` (esbuild; `lit` is aliased to this package's copy so the kit and the card share one). `npm test` runs

@@ -9,6 +9,8 @@ import { html, nothing } from "lit";
 import type { TemplateResult } from "lit";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { sprite } from "../../../ecco-design/src/icons.ts";
+import { foldTpl } from "../../../ecco-design/src/phonefold.ts";
+import type { FoldHead } from "../../../ecco-design/src/phonefold.ts";
 import type { PanelIO } from "../../../ecco-session-kit/src/controller.ts";
 import type { SessionVM } from "../../../ecco-session-kit/src/vm.ts";
 import { PANEL_ICONS, ico } from "../../../ecco-session-kit/src/view/parts.ts";
@@ -31,6 +33,8 @@ export interface ExportingProps {
   io: PanelIO;
   open: boolean;
   onToggle: () => void;
+  /** HA7: the export controls folded on a phone (the heading with its status line; the panel under it only while open or held). Absent or null: drawn exactly as it always was. */
+  fold?: { head: FoldHead; onToggle: () => void } | null;
 }
 
 /** "about 2.1 kWh" is an estimate: the number carries a tilde from its data-state, the word "about" is for screen readers. */
@@ -115,12 +119,27 @@ function inner(p: ExportingProps): TemplateResult {
       </div>
     </div>
     ${p.open
-      ? html`<div class="ecco-master__body" id="ecco-export-body" data-section="body">
+      ? p.fold
+        ? foldedBody(p, p.fold, slots, sliderShown)
+        : html`<div class="ecco-master__body" id="ecco-export-body" data-section="body">
           ${view.bar ? levelBar(view.bar) : nothing} ${figuresBlock(view.figures)} ${dumpPanel(vm, io, slots)} ${sliderShown ? nothing : reserveBlock()}
         </div>`
       : nothing}
   `;
   return head;
+}
+
+/**
+ * HA7: the open master body with the Dump to Grid panel behind one phone heading. The level bar, the figures, the session's own status and the reserve sentence stay outside it. While the panel is
+ * folded the stop-level slider is not drawn, so the reserve sentence (the one that stands beside that slider) is drawn once, below, as in every state without a slider.
+ */
+function foldedBody(p: ExportingProps, fold: NonNullable<ExportingProps["fold"]>, slots: DumpPanelSlots, sliderShown: boolean): TemplateResult {
+  const { view, vm, io } = p;
+  const folded = fold.head.mode === "folded";
+  const panelSlots: DumpPanelSlots = folded ? { ...slots, afterStop: nothing } : slots;
+  return html`<div class="ecco-master__body" id="ecco-export-body" data-section="body">
+    ${view.bar ? levelBar(view.bar) : nothing} ${figuresBlock(view.figures)} ${foldTpl(html, nothing, fold.head, dumpPanel(vm, io, panelSlots), fold.onToggle)} ${folded || !sliderShown ? reserveBlock() : nothing}
+  </div>`;
 }
 
 /** The whole card. A flat surface paints its own card; a dock (hosted by the scene shell) is its own heavy-glass root. */

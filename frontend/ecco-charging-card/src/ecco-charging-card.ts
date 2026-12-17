@@ -14,6 +14,7 @@ import { LitElement, css, html, nothing, unsafeCSS } from "lit";
 import type { PropertyValues, TemplateResult } from "lit";
 import { ECCO_COMPONENTS_CSS, ECCO_TOKENS_CSS } from "../../ecco-design/src/ecco-design.css.ts";
 import { RenderGate } from "../../ecco-design/src/fingerprint.ts";
+import { PHONE_FOLD_CSS, afterTap, foldMode, measureFoldWidth } from "../../ecco-design/src/phonefold.ts";
 import { PerfSession, readPerfEnv } from "../../ecco-design/src/perf.ts";
 import { PANEL_CSS } from "../../ecco-session-kit/src/view/parts.ts";
 import { applyDensity, applyPerf, applyTheme } from "../../ecco-design/src/theme.ts";
@@ -31,6 +32,7 @@ import type { CardView, SlotCall } from "./model/controls.ts";
 import { resolveGentleIds } from "./model/ids.ts";
 import type { StatesLike } from "./model/inputs.ts";
 import { isKnownZone } from "./model/time.ts";
+import { whyFold } from "./model/whyFold.ts";
 import { safely } from "./slot.ts";
 import type { FreePowerSlot, SlotContext } from "./slot.ts";
 import { fullView, gentleView, masterView, settingsView, tonightView } from "./view/views.ts";
@@ -72,6 +74,7 @@ export class EccoChargingCard extends LitElement {
     unsafeCSS(ECCO_TOKENS_CSS),
     unsafeCSS(ECCO_COMPONENTS_CSS),
     PANEL_CSS, // the session kit's panel rules (the Free Power panel of the master view); inert in every other view
+    unsafeCSS(PHONE_FOLD_CSS), // HA7: the shared phone fold (inert unless the card is opted in and is a phone card)
     css`
       :host { display: block; }
       .gentle-top { display: flex; flex-wrap: wrap; gap: var(--ecco-s-4); align-items: center; justify-content: center; margin-bottom: var(--ecco-s-3); }
@@ -133,6 +136,12 @@ export class EccoChargingCard extends LitElement {
   private _sheet: SheetState = { open: false, target: "", finish: "", error: null };
   private _masterUser: boolean | null = null;
   private _tick = 0;
+  /** HA7: the card's own width in CSS px (null until it is measured); a test replaces `widthPx`. */
+  private _width: number | null = null;
+  /** HA7: the person's tap on the WHY heading, for this page view only (no storage, no entity, no helper, no call). */
+  private _foldUser: boolean | null = null;
+  /** The card's own width, or null when it cannot be measured. Under 600 px (and `phone_fold: true`) the WHY panel folds. */
+  widthPx: () => number | null = () => this._width;
 
   static getStubConfig(): Record<string, unknown> {
     return { view: "gentle", device: "ecco_clock_dongle" };
@@ -209,10 +218,14 @@ export class EccoChargingCard extends LitElement {
     const t = this._timer as unknown as { unref?: () => void };
     if (t && typeof t.unref === "function") t.unref(); // node tests only; browsers return a number
     if (this._resize === null && typeof ResizeObserver !== "undefined") {
-      const ro = new ResizeObserver(() => this._density());
+      const ro = new ResizeObserver(() => {
+        this._density();
+        this._measure();
+      });
       ro.observe(this);
       this._resize = ro;
     }
+    this._measure();
   }
 
   disconnectedCallback(): void {
@@ -223,6 +236,15 @@ export class EccoChargingCard extends LitElement {
     this._resize?.disconnect();
     this._resize = null;
     super.disconnectedCallback();
+  }
+
+  /** HA7: read the card's own width; a redraw only when the card crosses the 600 px line (a rotation), never on every pixel. */
+  private _measure(): void {
+    const next = measureFoldWidth(this as unknown as Parameters<typeof measureFoldWidth>[0]); // the card's own width, on a page that is itself under 600 px (a dock on a wide page is not a phone)
+    const before = foldMode({ enabled: true, widthPx: this._width, forced: false, userOpen: null }) === "plain";
+    const after = foldMode({ enabled: true, widthPx: next, forced: false, userOpen: null }) === "plain";
+    this._width = next;
+    if (before !== after) this.requestUpdate();
   }
 
   // ---- calls ---------------------------------------------------------------------------------------------------------------------------
@@ -342,6 +364,7 @@ export class EccoChargingCard extends LitElement {
       slotContent,
       gaugeSize: 220,
       sceneGauge: this.sceneGauge === "on",
+      fold: this._whyFold(cfg, model),
     };
     switch (cfg.view) {
       case "tonight": return tonightView(ctx);
@@ -350,6 +373,21 @@ export class EccoChargingCard extends LitElement {
       case "full": return fullView(ctx);
       default: return gentleView(ctx);
     }
+  }
+
+  /** HA7: the WHY panel folded on a phone, or null (the panel is drawn exactly as it always was: not opted in, not a phone, no panel to fold). */
+  private _whyFold(cfg: CardConfig, model: CardModel): ViewCtx["fold"] {
+    if (cfg.phone_fold !== true || (cfg.view !== "gentle" && cfg.view !== "full") || !model.hero.why.visible) return null;
+    const w = whyFold(model.hero, model.inputs);
+    const mode = foldMode({ enabled: true, widthPx: this.widthPx(), forced: w.forced, userOpen: this._foldUser });
+    if (mode === "plain") return null;
+    return {
+      head: { id: "why", mode, title: COPY.whyFold.title, hint: COPY.whyFold.hint, status: mode === "held" ? COPY.whyFold.held : model.hero.why.layer1 },
+      onToggle: () => {
+        this._foldUser = afterTap(this._foldUser, mode);
+        this.requestUpdate();
+      },
+    };
   }
 
   /** Wall density when `wall` says so, or when `wall` is auto and the card is 1600 px wide or more (UI_SPEC 3.1.5). */

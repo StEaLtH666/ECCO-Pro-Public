@@ -95,6 +95,29 @@ export const SCRIPT_REFUSALS: Record<string, string> = {
   STOP_SOC_BELOW_RESERVE: "Not started: the stop level is below your reserve.",
 };
 
+/**
+ * HA7: the export controls folded on a phone. The heading says what is inside; the status line says, in one line and from the entities the panel already reads, whether an export is running; the held
+ * line says why the controls cannot fold (a session is starting, running, ending, owing a stop, refused or failed, or its state cannot be read).
+ */
+export const FOLD = {
+  title: "Export controls",
+  hint: "Power, stop level, duration and the Start button",
+  state: {
+    idle: "No export is running",
+    planned: "An export is scheduled",
+    running: "An export is running",
+    held: "An export is on hold",
+    stopped: "The last export ended early",
+    needs_you: "An export needs you",
+    unknown: "The export state cannot be read",
+  },
+  armed: "Armed, waiting for Start",
+  answer: "Waiting for the dongle's answer to Start",
+  refused: "The last Start was refused",
+  look: "The export needs a look",
+  setting: "A setting is being sent",
+} as const;
+
 /** Words for the head's expander and the live regions. */
 export const A11Y = {
   group: "Exporting: Dump to Grid",

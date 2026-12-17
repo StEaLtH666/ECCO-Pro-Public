@@ -91,7 +91,7 @@ const PREFIX_RE = /^[a-z][a-z0-9_]*[a-z0-9]$/;
 const DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const HHMM_RE = /^(\d{2}):(\d{2})$/;
 const LAYOUT_KEYS = new Set(["type", "view_layout", "grid_options", "visibility", "layout_options"]);
-const CONFIG_KEYS = new Set(["title", "entity_prefix", "max_age_configuration_s"]);
+const CONFIG_KEYS = new Set(["title", "entity_prefix", "max_age_configuration_s", "phone_fold"]);
 const CLOCK_SKEW_TOLERANCE_S = 60;
 
 // ---- Configuration ---------------------------------------------------------------------------------------------
@@ -115,7 +115,8 @@ export function normalizeConfig(raw: unknown): CardConfig {
   if (typeof age !== "number" || !Number.isFinite(age) || age < 5 || age > 86400) {
     throw new Error("max_age_configuration_s must be a number of seconds between 5 and 86400");
   }
-  return { title, entity_prefix: prefix, max_age_configuration_s: age };
+  if (cfg.phone_fold !== undefined && typeof cfg.phone_fold !== "boolean") throw new Error("phone_fold must be true or false");
+  return { title, entity_prefix: prefix, max_age_configuration_s: age, ...(cfg.phone_fold === true ? { phone_fold: true as const } : {}) };
 }
 
 // ---- Entity ids ------------------------------------------------------------------------------------------------
@@ -383,6 +384,20 @@ const RESULT_PREFIXES: [string, ResultKind][] = [
   ["UNCERTAIN - ", "uncertain"],
   ["ACKNOWLEDGED - ", "acknowledged"],
 ];
+
+/** The title the open editor gives an outcome (HA8: one place, so the folded status line says the same thing). */
+export function outcomeTitle(k: ResultKind): string {
+  return k === "applied" ? "Applied and verified"
+    : k === "failed" ? "Edit did not complete: nothing written"
+    : k === "refused" || k === "review_refused" ? "Refused: nothing written"
+    : k === "uncertain" ? "Outcome not proven"
+    : k === "in_progress" ? "Editor state unclear"
+    : k === "reviewed" ? "Review expired or not current: review again"
+    : "Editor result not recognised";
+}
+
+/** The note the open editor carries under an applied outcome (and the folded status refers to). */
+export const APPLIED_DRIFT_NOTE = "The saved fallback profile now differs (DRIFT) until you Review and Save it.";
 
 /** The editor's last result, by its exact prefix. Anything unrecognised is `unknown` (the card then fails closed). */
 export function classifyResult(text: string | null): Result {

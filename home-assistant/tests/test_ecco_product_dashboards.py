@@ -5,8 +5,8 @@ The two dashboards (home-assistant/dashboards/ecco_production.yaml and ecco_geek
 cards by home-assistant/dashboards/build_product_dashboards.py. This suite proves:
 
   1. REPRODUCIBLE: both files equal a fresh build of the builder, byte for byte; LF only, ASCII, no tab, no trailing space on a new line.
-  2. SHAPE: Production has exactly the seven views Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System
-     Health; Geek has Geek Mode, Inverter / Advanced, Safety, Manual Controls; view paths are unique; the legacy ecco_pro.yaml is untouched by this
+  2. SHAPE: Production has exactly the eight views Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System
+     Health and Real House (the eighth and last: the installed Overview's personalised 3D Energy Flow card, HA7); Geek has Geek Mode, Inverter / Advanced, Safety, Manual Controls; view paths are unique; the legacy ecco_pro.yaml is untouched by this
      work (it still has its eleven views); every view starts with the status strip (STOP GRID CHARGING always visible) and every Production view
      has exactly one scene shell with the dock cards of its mode (UI3, phase 2).
   3. NO FUNCTION LOST: every card of the legacy dashboard is reused byte for byte (or with the builder's declared TEXT_EDITS), or is on the
@@ -80,9 +80,10 @@ for nm, t in (("production", prod_text), ("geek", geek_text)):
 
 # ------------------------------------------------------------------------------------------------------------------------------
 print("[2] shape")
-# UI3 (owner direction 14 Dec, UI_SPEC 4.2): seven Production views; before: Overview, Intelligence, Settings and Scheduling, System Health
-check("Production views", [v["title"] for v in prod["views"]] == ["Overview", "Gentle", "Charge and export", "Intelligence", "Power flow", "Settings and Scheduling", "System Health"], str([v["title"] for v in prod["views"]]))
-check("Production view paths are the ones the shell's navigation and the cards' links name", [v["path"] for v in prod["views"]] == ["ecco-overview", "ecco-gentle", "ecco-charge-export", "ecco-intelligence", "ecco-power-flow", "ecco-settings", "ecco-system-health"])
+# UI3 (owner direction 14 Dec, UI_SPEC 4.2): seven Production views; before: Overview, Intelligence, Settings and Scheduling, System Health.
+# HA7 (the owner's final dashboard decision of 16 Dec 2026, "Add the original personalised Real House 3D Energy Flow card as the eighth Production dashboard page, named Real House"): the eighth and last view is Real House.
+check("Production views", [v["title"] for v in prod["views"]] == ["Overview", "Gentle", "Charge and export", "Intelligence", "Power flow", "Settings and Scheduling", "System Health", "Real House"], str([v["title"] for v in prod["views"]]))
+check("Production view paths are the ones the shell's navigation and the cards' links name", [v["path"] for v in prod["views"]] == ["ecco-overview", "ecco-gentle", "ecco-charge-export", "ecco-intelligence", "ecco-power-flow", "ecco-settings", "ecco-system-health", "ecco-real-house"])
 check("Geek views", [v["title"] for v in geek["views"]] == ["Geek Mode", "Inverter / Advanced", "Safety", "Manual Controls"], str([v["title"] for v in geek["views"]]))
 paths = [v["path"] for v in prod["views"]] + [v["path"] for v in geek["views"]]
 check("view paths are unique across both dashboards", len(paths) == len(set(paths)), str(paths))
@@ -96,7 +97,7 @@ src = B.Legacy()
 all_new = prod_text + "\n" + geek_text
 def norm(lines):
     return [ln for ln in lines if ln.strip() and not ln.strip().startswith("#") and not re.match(r"^\s*columns: (\d+|full)$", ln)]
-kept, dropped, replaced, renamed, retired, edited, folded = [], [], [], [], [], [], []
+kept, dropped, replaced, renamed, retired, edited, folded, phone_folded = [], [], [], [], [], [], [], []
 missing = []
 for vi in range(len(src.views)):
     for si in range(len(src.sections(vi))):
@@ -119,7 +120,15 @@ for vi in range(len(src.views)):
                 folded.append(key)
                 if "\n".join(B.fold_lines(src, key)) not in all_new:
                     missing.append(key)
+            elif key in B.PHONE_FOLDED:
+                # HA7: the legacy weather card sits inside the Phone Fold card: its text byte for byte, four spaces deeper, without the comment that leads the next legacy card (B.card_only)
+                phone_folded.append(key)
+                if "\n".join(B.shifted(B.card_only(src.card(*key)))) not in all_new:
+                    missing.append(key)
             elif blk in all_new:
+                kept.append(key)
+            elif key == B.REAL_HOUSE_CARD and B.INCLUDE_REAL_HOUSE_VIEW and "\n".join(B.card_only(src.card(*key))) in all_new:
+                # HA7: the Real House 3D card is KEPT in the eighth view, byte for byte, without the trailing blank lines and the comment of the NEXT legacy section that its YAML span runs over
                 kept.append(key)
             elif key in B.RETIRED:
                 retired.append(key)
@@ -127,7 +136,7 @@ for vi in range(len(src.views)):
                 dropped.append(key)
             else:
                 missing.append(key)
-total = len(kept) + len(dropped) + len(replaced) + len(renamed) + len(retired) + len(edited) + len(folded)
+total = len(kept) + len(dropped) + len(replaced) + len(renamed) + len(retired) + len(edited) + len(folded) + len(phone_folded)
 legacy_total = sum(len(src.cards(vi, si)) for vi in range(len(src.views)) for si in range(len(src.sections(vi))))
 check("every legacy card is reused byte for byte (or folded, four spaces deeper), reused with its declared text edits, renamed by one edit, replaced by the chart, RETIRED with a reason, or on the DROPPED list", not missing, str(missing))
 check("the counts add up to every legacy card", total == legacy_total, f"{total} vs {legacy_total}")
@@ -223,7 +232,7 @@ geek_strips = []
 walk(geek["views"], lambda m: geek_strips.append(m) if m.get("type") == "custom:ecco-status-strip-card" else None)
 walk(geek["views"], lambda m: panels.append(m) if m.get("type") == "custom:ecco-recovery-panel-card" else None)
 # UI3: the strip is the first block of EVERY view (UI_SPEC 1.3, 4.2, 4.3); before: one strip on the Production Overview only
-check("one status strip per view (7 in Production, 4 in Geek, all the same mapping) and one Recovery panel (Geek)", len(strips) == 7 and len(geek_strips) == 4 and len(panels) == 1
+check("one status strip per view (8 in Production, 4 in Geek, all the same mapping) and one Recovery panel (Geek)", len(strips) == 8 and len(geek_strips) == 4 and len(panels) == 1
       and all(x["entities"] == strips[0]["entities"] for x in strips + geek_strips))
 check("every view starts with the status strip, in the first section, with STOP GRID CHARGING always visible (f4_always) and the strip's one control the same button",
       all(v["sections"][0]["cards"][0]["type"] == "custom:ecco-status-strip-card" and v["sections"][0]["cards"][0].get("f4_always") is True for v in prod["views"] + geek["views"]))
@@ -279,7 +288,7 @@ check("F4 is the same button on the status strip and on the Recovery panel", str
 check("the Production status strip is the first section of every view", all(v["sections"][0]["cards"][0]["type"] == "custom:ecco-status-strip-card" for v in prod["views"]))
 check("the status strip is not wrapped by the mode shell (the shell refuses a control in its always-visible list)", "custom:ecco-mode-shell" not in prod_text and "custom:ecco-mode-shell" not in geek_text)
 # UI3 (owner direction of 14 Dec 2026, item 4): STOP GRID CHARGING is consistently accessible in Production, so every strip is configured f4_always. Before: "not configured always-on in Production" (UI-12).
-check("the F4 region is configured always-on in Production (owner direction 14 Dec, item 4): every strip carries f4_always: true", all(x.get("f4_always") is True for x in strips) and prod_text.count("f4_always: true") == 7)
+check("the F4 region is configured always-on in Production (owner direction 14 Dec, item 4): every strip carries f4_always: true (eight views, the Real House view included: STOP GRID CHARGING is on every page)", all(x.get("f4_always") is True for x in strips) and prod_text.count("f4_always: true") == 8)
 
 # ------------------------------------------------------------------------------------------------------------------------------
 geek_mode_text = json.dumps(geek["views"][0])
@@ -330,7 +339,7 @@ check("CCR-3: the profile arm switch is named in the Geek dashboard exactly as o
 print("[7] fit for a site")
 # UI4: the folded legacy tiles are the legacy text B.FOLD_SHIFT spaces deeper: they are reused text, not new text (exactly those blocks, nothing else is excused)
 # VD-03: the legacy text is the UNEDITED text: the lines a declared fold edit changes are NEW text and are held to the new-text checks below
-FOLD_LEGACY = {ln for key in B.FOLDED for ln in B.shifted(src.card(*key))}
+FOLD_LEGACY = {ln for key in B.FOLDED for ln in B.shifted(src.card(*key))} | {ln for key in B.PHONE_FOLDED for ln in B.shifted(src.card(*key))}
 _ref_sets = {}
 def new_lines(t, ref):
     if id(ref) not in _ref_sets:
@@ -345,7 +354,8 @@ for nm, t in (("production", prod_text), ("geek", geek_text)):
 KNOWN = {"custom:button-card", "custom:apexcharts-card", "custom:sunsynk-power-flow-card", "custom:flex-horseshoe-card", "custom:ecco-weather-solar-card", "custom:ecco-flow-3d-card",
          "custom:ecco-energy-actions-card", "custom:ecco-tou-settings-card", "custom:ecco-advanced-config-card", "custom:ecco-fallback-recovery-card", "custom:ecco-energy-flow-card",
          "custom:ecco-status-strip-card", "custom:ecco-power-flow-chart-card", "custom:ecco-recovery-panel-card",
-         "custom:ecco-scene-shell", "custom:ecco-charging-card", "custom:ecco-exporting-card", "custom:ecco-controls-card", "custom:ecco-strategy-card", "custom:ecco-fold-card"}
+         "custom:ecco-scene-shell", "custom:ecco-charging-card", "custom:ecco-exporting-card", "custom:ecco-controls-card", "custom:ecco-strategy-card", "custom:ecco-fold-card",
+         "custom:ecco-phone-fold-card"}
 used = set()
 for d in (prod, geek):
     walk(d["views"], lambda m: used.add(m["type"]) if isinstance(m.get("type"), str) and m["type"].startswith("custom:") else None)
@@ -453,8 +463,13 @@ check("the two cards that link to another view use the dashboard's registered pa
 check("no card of the new set carries the Intelligence ids, a plate, an address or a token (the shell's scene block names only the sun and the weather)", all(set(c["scene"]) <= {"sun", "weather"} for c in shells))
 check("the Production Settings view carries the Charging settings card (flat) and the guarded TOU card; the Intelligence view carries both strategy docks and the compact weather card",
       [c["type"] for c in prod["views"][5]["sections"][1]["cards"]] == ["heading", "custom:ecco-charging-card", "custom:ecco-tou-settings-card", "markdown"]
-      and any(c["type"] == "custom:ecco-weather-solar-card" for c in prod["views"][3]["sections"][2]["cards"]))
-check("the generator flag include_real_house_view is off (the shell replaces the Real House card; the installed Overview keeps it)", B.INCLUDE_REAL_HOUSE_VIEW is False and "custom:ecco-flow-3d-card" not in prod_text)
+      and [c["type"] for c in prod["views"][3]["sections"][2]["cards"]] == ["custom:ecco-phone-fold-card"]
+      and [c["type"] for c in prod["views"][3]["sections"][2]["cards"][0]["cards"]] == ["custom:ecco-weather-solar-card", "entities"])
+check("the generator flag include_real_house_view is ON (the owner's final decision of 16 Dec 2026): the Real House 3D card is in Production ONCE, as the eighth and last view, next to the Overview's scene shell, and its legacy card is kept (not retired)",
+      B.INCLUDE_REAL_HOUSE_VIEW is True and prod_text.count("type: custom:ecco-flow-3d-card") == 1 and prod["views"][7]["sections"][1]["cards"][0]["type"] == "custom:ecco-flow-3d-card" and (0, 2, 0) not in B.RETIRED and (0, 2, 0) in kept
+      and prod["views"][0]["sections"][1]["cards"][0]["type"] == "custom:ecco-scene-shell")
+check("the Real House view is the strip first, then the card ALONE (no other card, no other section): nothing else was added to that page", [c["type"] for s in prod["views"][7]["sections"] for c in s["cards"]] == ["custom:ecco-status-strip-card", "custom:ecco-flow-3d-card"], str([c["type"] for s in prod["views"][7]["sections"] for c in s["cards"]]))
+check("the card of the Real House view is the Overview's card, parsed equal (the byte-for-byte block comparison is in test_ecco_product_dashboards_gate.py [5])", prod["views"][7]["sections"][1]["cards"][0] == legacy["views"][0]["sections"][2]["cards"][0])
 # the Production wording of the NEW text (the legacy cards keep theirs): titles, headings and markdown bodies written by the builder
 FORBIDDEN_WORDS = re.compile(r"\b(?:known-good|fallback|failback|SHADOW|V1|register|lease|dead-man|watchdog)\b", re.I)
 legacy_lines = set(legacy_text.split("\n"))
@@ -509,12 +524,12 @@ check("System Health: the heading with its three health badges, the System Healt
       [c.get("type") for c in sh_top] == ["custom:ecco-status-strip-card", "heading", "custom:button-card", "custom:button-card", "custom:ecco-fold-card"] and len(sh_top[1].get("badges") or []) == 3
       and sh_top[2].get("name") == "System Health" and sh_top[2] == legacy_card(B.V_SYSTEM, 0, 4) and sh_top[3].get("name") == "Inverter")
 in_top = top_level_cards("ecco-intelligence")
-check("Intelligence: the Tariffs heading stays open and directly above the fold; the strategy docks, the weather card and the dampening card are not folded",
-      [c.get("type") for c in in_top] == ["custom:ecco-status-strip-card", "custom:ecco-scene-shell", "custom:ecco-weather-solar-card", "entities", "heading", "custom:ecco-fold-card"])
+check("Intelligence: the Tariffs heading stays open and directly above the fold; the strategy docks are not folded; the weather card and the dampening card sit in the Phone Fold card (HA7), not in the read-only Fold card",
+      [c.get("type") for c in in_top] == ["custom:ecco-status-strip-card", "custom:ecco-scene-shell", "custom:ecco-phone-fold-card", "heading", "custom:ecco-fold-card"])
 pf_top = top_level_cards("ecco-power-flow")
 check("Power flow: the chart's data-status line (a data-honesty statement) stays open, exactly as before",
       [c.get("type") for c in pf_top] == ["custom:ecco-status-strip-card", "custom:ecco-scene-shell", "custom:button-card"] and pf_top[2] == legacy_card(B.V_OVERVIEW, 6, 0))
-never_folded = ("custom:ecco-status-strip-card", "custom:ecco-scene-shell", "custom:ecco-charging-card", "custom:ecco-exporting-card", "custom:ecco-controls-card", "custom:ecco-strategy-card",
+never_folded = ("custom:ecco-phone-fold-card", "custom:ecco-status-strip-card", "custom:ecco-scene-shell", "custom:ecco-charging-card", "custom:ecco-exporting-card", "custom:ecco-controls-card", "custom:ecco-strategy-card",
                 "custom:ecco-tou-settings-card", "custom:ecco-recovery-panel-card", "custom:ecco-fallback-recovery-card", "custom:ecco-power-flow-chart-card", "custom:ecco-weather-solar-card")
 inner = [c for f in folds for c in f["cards"]]
 check("no ECCO card of any kind (STOP GRID CHARGING, the guarded TOU editor, the Exporting start panel, the Gentle WHY panel, the recovery panel) is inside a fold",
@@ -686,6 +701,67 @@ if NODE:
     check("H-02 FAILS-BEFORE: the card refuses the unedited legacy Electrical detail tile (it names the inverter system state) and the reviewer's three tiles (recovery latch, alert, inverter fault), each with the reason",
           h["refused"][:n_cards] == [True] * n_cards and all("carries a health, alarm, fault, warning, latch or alert state" in r for r in h["reasons"][:n_cards]), str(h["reasons"][:n_cards]))
     check("H-02: and it still folds EVERY tile of both generated folds (none of them names a health entity)", h["refused"][n_cards:] == [False] * len([c for f in folds for c in f["cards"]]), str(h["refused"][n_cards:]))
+
+# ------------------------------------------------------------------------------------------------------------------------------
+print("[11] HA7: the four phone folds (the owner's final dashboard decision of 16 Dec 2026) and what is never inside one")
+# the four panels fold on a phone through the CARDS' own option `phone_fold: true` (opt-in per card instance): the Gentle WHY panel (the Charging card of the Gentle view), the Exporting start panel (the
+# Exporting card), the guarded TOU editor (the TOU card of Settings and Scheduling) and the weather card with the dampening tile (the Phone Fold card). Nothing else carries the option.
+pf_cards = []
+walk(prod["views"], lambda m: pf_cards.append(m) if m.get("phone_fold") is not None else None)
+check("exactly four cards carry phone_fold in Production: the Gentle view's Charging card, the Exporting card and the TOU card (all `true`); the Phone Fold card needs no option (it is the fold)",
+      sorted((c["type"], c.get("view", "")) for c in pf_cards) == [("custom:ecco-charging-card", "gentle"), ("custom:ecco-exporting-card", ""), ("custom:ecco-tou-settings-card", "")] and all(c["phone_fold"] is True for c in pf_cards), str([(c["type"], c.get("view")) for c in pf_cards]))
+gentle_cc = [c for c in charging_cards if c.get("view") == "gentle"]
+check("the Charging cards of the other views (Tonight, the master, Settings) and every strategy, controls and chart card carry no phone_fold: only the WHY panel of the Gentle view folds",
+      len(gentle_cc) == 1 and gentle_cc[0].get("phone_fold") is True and not [c for c in charging_cards if c.get("view") != "gentle" and "phone_fold" in c])
+check("the Geek dashboard and the installed Overview carry no phone_fold at all (the options are opt-in, so their TOU, weather and Charging cards are drawn exactly as before at every width)",
+      "phone_fold" not in geek_text and "phone_fold" not in legacy_text and "ecco-phone-fold-card" not in geek_text and "ecco-phone-fold-card" not in legacy_text)
+tou_prod = [c for c in pf_cards if c["type"] == "custom:ecco-tou-settings-card"][0]
+tou_legacy = legacy_card(B.V_ADVANCED, 6, 1)
+check("the Production TOU card is the legacy card with exactly ONE declared line added (phone_fold: true), so its entity prefix, title and grid options are as before",
+      {k: v for k, v in tou_prod.items() if k != "phone_fold"} == tou_legacy and set(B.PHONE_FOLD_EDITS) == {(B.V_ADVANCED, 6, 1)} and B.PHONE_FOLD_EDITS[(B.V_ADVANCED, 6, 1)][0][2] == 1
+      and "\n".join(B.phone_folded_lines(src, (B.V_ADVANCED, 6, 1))).count("phone_fold: true") == 1 and "\n".join(src.card(B.V_ADVANCED, 6, 1)).count("phone_fold") == 0)
+check("the same legacy TOU card, unedited, is in the Geek dashboard (Inverter / Advanced): that page is not folded", "\n".join(src.card(B.V_ADVANCED, 6, 1)) in geek_text)
+pfc = [c for v in prod["views"] for sec in v["sections"] for c in sec["cards"] if c.get("type") == "custom:ecco-phone-fold-card"]
+check("exactly one Phone Fold card, on the Intelligence view, as the only card of its section; it hosts the weather card (the legacy text) and the dampening entities card and nothing else",
+      len(pfc) == 1 and prod["views"][3]["sections"][2]["cards"] == pfc and [c["type"] for c in pfc[0]["cards"]] == ["custom:ecco-weather-solar-card", "entities"]
+      and pfc[0]["cards"][0] == legacy_card(B.V_OVERVIEW, 3, 2) and pfc[0]["cards"][1]["entities"] == [{"type": "simple-entity", "entity": e, "name": B.friendly(e)} for e in B.FORECAST])
+check("the Phone Fold card names the weather entity the weather card reads and the dampening factor its tile shows, and is configured full width",
+      pfc[0]["weather"] == "weather.forecast_home" and pfc[0]["dampening"] == "sensor.ecco_intent_pv_dampening" and pfc[0]["dampening"] == B.FORECAST[0] and pfc[0]["grid_options"] == {"columns": "full", "rows": "auto"}
+      and set(pfc[0]) == {"type", "title", "contents", "weather", "dampening", "grid_options", "cards"})
+FOLD_PF = (REPO / "frontend" / "ecco-phone-fold-card" / "src" / "model.ts").read_text(encoding="utf-8")
+pf_known = set(re.findall(r'"([a-z_]+)"', re.search(r"const KNOWN = new Set\(\[(.*?)\.\.\.WRAPPER_OPTIONS\]\)", FOLD_PF, re.S).group(1)))
+pf_wrapper = set(re.findall(r'"([a-z_]+)"', re.search(r"export const WRAPPER_OPTIONS: readonly string\[\] = \[(.*?)\]", FOLD_PF, re.S).group(1)))
+WEA_SRC = (REPO / "frontend" / "ecco-weather-solar-card" / "src" / "model.ts").read_text(encoding="utf-8")
+wea_default = re.search(r'export const DEFAULT_ENTITIES: EntityConfig = \{\s*weather: "([a-z_.]+)"', WEA_SRC)
+check("HA8 (VH3-04): the hosted weather card (daily_compact, no entities override) reads the same weather entity the Phone Fold card checks for freshness: its default weather entity equals the wrapper's `weather`; the weather card's `entities` mapping is empty here",
+      wea_default is not None and wea_default.group(1) == pfc[0]["weather"] and "entities" not in pfc[0]["cards"][0] and pfc[0]["cards"][0].get("layout") == "daily_compact")
+check("every key of the Phone Fold card in the dashboard is one its own validator knows (its own keys, or the options of Home Assistant's card wrapper)", set(pfc[0]) <= pf_known | pf_wrapper and "grid_options" in pf_wrapper, str(set(pfc[0]) - pf_known - pf_wrapper))
+# R4: nothing that carries a health, alarm, fault, warning, latch or alert state sits inside a phone fold, and the strip and STOP GRID CHARGING are never inside one
+pf_health = health_ids(pfc[0])
+check("R4 FAILS-BEFORE: no entity that carries a health, alarm, fault, warning, latch or alert state sits inside the Phone Fold card (the same two name lists as the Fold card; the check can fail: see below)", not pf_health, str(pf_health))
+check("R4: the check can fail: the same Phone Fold card with a recovery latch row or an inverter fault row added is caught", health_ids({**pfc[0], "cards": pfc[0]["cards"] + [{"type": "entities", "entities": ["binary_sensor.ecco_recovery_latch", "sensor.ecco_clock_dongle_ecco_inverter_fault"]}]}) == {"binary_sensor.ecco_recovery_latch", "sensor.ecco_clock_dongle_ecco_inverter_fault"})
+check("R4: the Phone Fold card hosts no ECCO card but the weather card, no control and no action key: a display tile and a read-only entities card, and no tap, hold or service key anywhere inside it",
+      not [c["type"] for c in pfc[0]["cards"] if c["type"].startswith("custom:ecco-") and c["type"] != "custom:ecco-weather-solar-card"]
+      and not re.search(r"tap_action|hold_action|perform_action|service|confirmation|navigation_path|url_path", yaml.safe_dump(pfc[0])) and all(e["type"] == "simple-entity" for e in pfc[0]["cards"][1]["entities"]))
+check("R4: every Production view still STARTS with the status strip (STOP GRID CHARGING, always visible) and the strip is never inside a Phone Fold or Fold card",
+      all(v["sections"][0]["cards"][0]["type"] == "custom:ecco-status-strip-card" for v in prod["views"]) and "custom:ecco-status-strip-card" not in yaml.safe_dump(pfc[0]) and "custom:ecco-status-strip-card" not in yaml.safe_dump(folds)
+      and len(strips) == 8)
+check("R4: the Recovery panel, the inverter alarm tile and the System Health tiles stay where they were (the System Health page and the Geek dashboard are not folded by HA7)",
+      "custom:ecco-recovery-panel-card" not in prod_text and [c.get("type") for c in sh_top] == ["custom:ecco-status-strip-card", "heading", "custom:button-card", "custom:button-card", "custom:ecco-fold-card"])
+if NODE:
+    # the Phone Fold card's own validator accepts the generated configuration (run under node: the TypeScript source is read with type stripping, as the card's tests do)
+    JS_PF = "const m = await import(process.argv[1]); let s=''; for await (const c of process.stdin) s+=c; const j=JSON.parse(s); console.log(JSON.stringify({ok: (()=>{ try { const c = m.normaliseConfig(j.cfg); return [c.cards.length, c.weather, c.dampening, c.staleHours, c.tiles]; } catch (e) { return String(e); } })()}))"
+    pp = subprocess.run([NODE, "--input-type=module", "-e", JS_PF, (REPO / "frontend" / "ecco-phone-fold-card" / "src" / "model.ts").as_uri()], input=json.dumps({"cfg": pfc[0]}).encode("utf-8"), capture_output=True, timeout=60)
+    check("the Phone Fold card's validator runs under node over the generated card without an error", pp.returncode == 0, pp.stderr.decode("utf-8", "replace")[:300])
+    r_pf = json.loads(pp.stdout.decode("utf-8")) if pp.returncode == 0 else {"ok": "none"}
+    check("... and accepts it (two hosted cards, the weather entity, the dampening factor, the weather card's own 3 h limit, and (HA8, VH3-04) the other entities the hosted tile shows, read from the hosted cards' own configuration: the latest-finish and dump-window intent sensors)",
+          r_pf["ok"] == [2, "weather.forecast_home", "sensor.ecco_intent_pv_dampening", 3, list(B.FORECAST[1:])] and list(B.FORECAST[1:]) == ["sensor.ecco_intent_tonight_latest_finish", "sensor.ecco_intent_dump_window"], str(r_pf))
+man11 = yaml.safe_load((REPO / "deployment" / "ha-manifest.yaml").read_text(encoding="utf-8"))
+asset_pf = [a for a in man11["frontend_assets"] if a["source"] == "frontend/ecco-phone-fold-card/dist/ecco-phone-fold-card.js"]
+check("the Phone Fold card is registered in the deployment manifest (without its resource the Intelligence weather section would not be drawn), manual registration, and its bundle exists",
+      len(asset_pf) == 1 and asset_pf[0]["resource_url"] == "/local/ecco/ecco-phone-fold-card.js" and asset_pf[0]["destination"] == "/config/www/ecco/ecco-phone-fold-card.js" and asset_pf[0]["resource_registration"] == "manual"
+      and (REPO / asset_pf[0]["source"]).is_file())
+check("the dashboards header names the folds and the Phone Fold resource", "custom:ecco-phone-fold-card" in prod_text and "phone" in prod_text.split("button_card_templates:")[0].lower())
 
 print("")
 if FAILURES:

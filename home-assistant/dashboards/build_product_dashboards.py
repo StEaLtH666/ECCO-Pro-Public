@@ -12,7 +12,8 @@ Intelligence, Settings and Scheduling, System Health, Geek Mode) is built as TWO
 either present here or on the DROPPED list with its reason. New cards (the status strip, the ONE Power Flow chart, the Recovery panel)
 and the contract's instrument panels are written below.
 
-  ecco_production.yaml  views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health   (everyday, phone and wall)
+  ecco_production.yaml  views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health, Real House   (everyday, phone and wall; the eighth
+                        view carries the installed Overview's personalised Real House 3D card unchanged, the generator's INCLUDE_REAL_HOUSE_VIEW switch)
   ecco_geek.yaml        views: Geek Mode, Inverter / Advanced, Safety, Manual Controls          (admin-only registration at install)
 
 Phase 2 (UI3, 14 Dec 2026): the Production views are the scene shell with its dock cards (Charging, Exporting, Controls, Strategy, Power Flow chart); the legacy cards that
@@ -614,13 +615,17 @@ PRODUCTION_VIEWS = [("Overview", "ecco-overview", "mdi:home-lightning-bolt-outli
                     ("System Health", "ecco-system-health", "mdi:heart-pulse")]
 
 
+# D-UI-2 and the owner's final dashboard decision of 16 Dec 2026 (HA7): the original personalised Real House 3D Energy Flow card is the EIGHTH and LAST Production view, "Real House"
+# (path ecco-real-house), carrying the installed Overview's card block byte for byte; the Overview scene display of the Home page stays as well. This is the generator's own switch: with
+# it off the card is RETIRED below (the scene shell replaces it) and the Production file is the seven views of UI3.
+INCLUDE_REAL_HOUSE_VIEW = True
+
 # ---- what happens to every legacy card (UI_SPEC 4.2 and 4.3): kept byte for byte where the assembly below places it, DROPPED when an identical
 # twin is kept, REPLACED_BY_CHART, a RENAMED heading, or RETIRED here with the thing that replaces it. A test proves the counts add up. ----
 # (view, section, card) -> (marker that must appear in a generated file, reason). The marker proves the replacement exists.
 RETIRED = {
     (0, 0, 0): ("custom:ecco-status-strip-card", "the ECCO Pro hero with eight pills: its state is the status strip; its health ladder is the System health navigation line"),
     (0, 1, 0): ("custom:ecco-weather-solar-card", "the Solar forecast strip: the forecast chip of the Today dock and the compact daily Weather card of Intelligence"),
-    (0, 2, 0): ("include_real_house_view", "the Real House 3D card: replaced here by the scene shell; the card, its private bundle and its plates stay untouched on the installed Overview (ecco_pro.yaml)"),
     (0, 3, 0): ("grid_outage", "Grid Status: the Grid pin of the shell and the strip's grid chip, which say GRID OUTAGE only when the grid-connected flag reads exactly off"),
     (0, 3, 1): ("custom:ecco-strategy-card", "Current Plan: folded into the two strategy docks (Today and Tomorrow)"),
     (0, 4, 0): ("custom:ecco-exporting-card", "the Energy Actions card (2,900 lines): replaced by the Charging, Exporting and Controls cards"),
@@ -662,6 +667,9 @@ RETIRED = {
     (6, 0, 3): ("custom:ecco-tou-settings-card", "the Time of Use Schedule note of System: the TOU editor card is the one home (Settings and Scheduling and Geek Inverter / Advanced)"),
     (6, 0, 5): ("custom:ecco-scene-shell", "Live Energy Flow (Sunsynk power flow card): the scene shell shows the live flow; the third-party card stays on the installed Overview"),
 }
+if not INCLUDE_REAL_HOUSE_VIEW:
+    # only while the Real House view is switched off: with it on the card is KEPT (byte for byte) in the eighth view, and a card cannot be both kept and retired
+    RETIRED[(0, 2, 0)] = ("include_real_house_view", "the Real House 3D card: replaced here by the scene shell; the card, its private bundle and its plates stay untouched on the installed Overview (ecco_pro.yaml)")
 # The legacy ids a RETIRED marker may name even though no new text spells them: the text of this module's own header
 MARKER_HEADER = "ecco_pro.yaml"
 
@@ -699,6 +707,42 @@ FOLD_EDITS = {
     (V_OVERVIEW, 7, 0): [("'Inverter output / state'", "'Inverter output'", 1),
                          (" \u00b7 ${s('sensor.ecco_clock_dongle_ecco_inverter_system_state')}", "", 1)],
 }
+
+
+# HA7 (the owner's final dashboard decision of 16 Dec 2026: "Fold the four proposed panels on mobile"). Four panels fold on a phone, each only while its card's OWN width is under 600 px on a page that is itself under 600 px (a narrow dock of a wide page is not a phone) and never while
+# anything about it needs the owner (frontend/ecco-design/src/phonefold.ts is the one shared helper; each card holds its own forced-open rule):
+#   the guarded TOU editor of Settings and Scheduling   the TOU card's option `phone_fold: true`; the card is the legacy card reused byte for byte with this ONE declared line added (Production only: the
+#                                                       Geek dashboard keeps the legacy text, so the Inverter / Advanced page is not folded)
+#   the Exporting start panel of Charge and export      the Exporting card's option `phone_fold: true`
+#   the Gentle WHY panel of the Gentle view            the Charging card's option `phone_fold: true` on the gentle view
+#   the weather card and the dampening tile             the Phone Fold card (custom:ecco-phone-fold-card) hosts both; the legacy weather card text is reused byte for byte, four spaces deeper
+# The options are opt-in per card instance, so the installed Overview and the Geek dashboard (ecco_pro.yaml, which is never edited) keep drawing exactly what they drew.
+PHONE_FOLD_TAG = "custom:ecco-phone-fold-card"
+PHONE_FOLD_EDITS = {
+    (V_ADVANCED, 6, 1): [('            entity_prefix: "ecco_clock_dongle"', '            entity_prefix: "ecco_clock_dongle"\n            phone_fold: true', 1)],
+}
+# legacy card key -> (what it is inside): the weather card moves into the Phone Fold card (a card_only copy, four spaces deeper, as the Fold card's tiles)
+PHONE_FOLDED = {(V_OVERVIEW, 3, 2): "weather_dampening"}
+
+
+def phone_folded_lines(S, key) -> list[str]:
+    """A legacy card reused with its declared PHONE_FOLD_EDITS (each counted: a drifting legacy text fails the build)."""
+    text = "\n".join(S.card(*key))
+    for old, new, times in PHONE_FOLD_EDITS.get(key, []):
+        if text.count(old) != times:
+            raise SystemExit(f"phone fold edit of {key}: {old!r} found {text.count(old)} times, expected {times}")
+        text = text.replace(old, new)
+    return text.split("\n")
+
+
+def phone_fold_card(S) -> list[str]:
+    """The weather card (legacy text, byte for byte, four spaces deeper) and the forecast dampening tile inside the Phone Fold card (indent 10, as a card of a section)."""
+    key = next(k for k, v in PHONE_FOLDED.items() if v == "weather_dampening")
+    out = [f"          - type: {PHONE_FOLD_TAG}", f"            title: {q('Weather and forecast dampening')}", f"            contents: {q('The daily weather forecast and the forecast dampening in use')}",
+           "            weather: weather.forecast_home", f"            dampening: {FORECAST[0]}", "            grid_options:", "              columns: full", "              rows: auto", "            cards:"]
+    out += shifted(card_only(S.card(*key)))
+    out += entities_card("Forecast dampening in use and the advised windows", FORECAST, readonly=FORECAST_READONLY, indent=14)
+    return out
 
 
 def shifted(lines) -> list[str]:
@@ -784,8 +828,19 @@ def inverter_card(indent: int = 10) -> list[str]:
     return out
 
 
-# D-UI-2: the Real House 3D card as an eighth Production view (the generator flag; off by default, the shell replaces it)
-INCLUDE_REAL_HOUSE_VIEW = False
+# The eighth view: its title, URL path and icon (the builder's own constants since D-UI-2), and the legacy card it carries: the Overview's Real House 3D card (view 0, section 2, card 0).
+REAL_HOUSE_VIEW = ("Real House", "ecco-real-house", "mdi:home-lightning-bolt")
+REAL_HOUSE_CARD = (V_OVERVIEW, 2, 0)
+CARD_INDENT = 10   # a card of a section sits ten spaces in, in every file of this family
+
+
+def card_only(lines) -> list[str]:
+    """A legacy card's own lines. The span of a card runs on over the blank lines and the comment that LEADS THE NEXT card or section (that comment would then sit, misleadingly, in a place it does not
+    describe): trailing blank lines and trailing comment-only lines no deeper than a card are dropped; every line of the card itself, comments inside it (deeper than the card) included, is kept as it is."""
+    out = list(lines)
+    while out and (not out[-1].strip() or (out[-1].lstrip().startswith("#") and len(out[-1]) - len(out[-1].lstrip()) <= CARD_INDENT)):
+        out.pop()
+    return out
 
 
 def edited(S, vi, si, ci) -> list[str]:
@@ -814,7 +869,7 @@ def production_views(S) -> list[str]:
     # ---- 2 Gentle ----
     out += view_head(*PRODUCTION_VIEWS[1])
     out += strip_section()
-    out += one_section([shell_card("gentle", "Gentle Charging", [charging_card("gentle")])],
+    out += one_section([shell_card("gentle", "Gentle Charging", [charging_card("gentle", phone_fold=True)])],
                        comment=["================= GENTLE: the scene with the 270 degree gauge on the cabinet, and the Gentle Charging dock (progress, actual power, target, expected finish,",
                                 "the charging window, the explanation). Its controls are Change target and Skip tonight; STOP GRID CHARGING is the strip above ================="])
     # ---- 3 Charge and export ----
@@ -822,7 +877,7 @@ def production_views(S) -> list[str]:
     out += strip_section()
     fp = {"free_power": Anchor("free_power", FREE_POWER), "schedule": Anchor("free_power_schedule", FREE_POWER_SCHEDULE),
           "sources": Anchor("session_sources", {**SESSION_SOURCES, "gentle": GENTLE_FLAGS})}
-    exporting = {"type": "custom:ecco-exporting-card", "dump_to_grid": Anchor("dump_to_grid", DUMP_TO_GRID), "free_power": Alias("free_power"),
+    exporting = {"type": "custom:ecco-exporting-card", "phone_fold": True, "dump_to_grid": Anchor("dump_to_grid", DUMP_TO_GRID), "free_power": Alias("free_power"),
                  "gentle": GENTLE_FLAGS,
                  "sources": {**SESSION_SOURCES, "export_control_state": "sensor.ecco_export_control_state", "dump_recovery_state": dev("sensor", "dump_to_grid_recovery_state"),
                              "recovery_latch": STRIP_MAP["recovery_latch"], "grid_power": "sensor.ecco_grid_power", "telemetry_online": dev("binary_sensor", "telemetry_online"),
@@ -836,8 +891,9 @@ def production_views(S) -> list[str]:
     out += strip_section()
     out += one_section([shell_card("strategy", "Intelligence", [strategy_card("today"), strategy_card("tomorrow")])],
                        comment=["================= STRATEGY: today and tomorrow as two docks with confidence, reasons in plain words, lanes, energy and cost. Advice only: nothing here applies anything ================="])
-    out += one_section([S.card(V_OVERVIEW, 3, 2), entities_card("Forecast dampening in use and the advised windows", FORECAST, readonly=FORECAST_READONLY)],
-                       comment=["================= FORECAST: the Weather card (compact daily) and the dampening factor in use, read-only ================="])
+    out += one_section([phone_fold_card(S)],
+                       comment=["================= FORECAST: the Weather card (compact daily) and the dampening factor in use, read-only; on a phone both sit behind one heading (HA7) and are held open",
+                                "while the forecast is unavailable, stale or untrusted ================="])
     out += one_section([S.heading_card(V_TARIFFS, 0, 0), fold_card(S, "intelligence_tariffs")],
                        comment=["================= TARIFFS: the legacy tariff cards, kept as they are and FOLDED behind one heading (UI4; Coming up twice: the wide-screen and the narrow-screen variant of one card) ================="])
     # ---- 5 Power flow ----
@@ -850,19 +906,23 @@ def production_views(S) -> list[str]:
     # ---- 6 Settings and Scheduling ----
     out += view_head(*PRODUCTION_VIEWS[5])
     out += strip_section()
-    out += one_section([S.heading_card(V_CONTROL, 0, 0), charging_card("settings", surface="flat"), S.card(V_ADVANCED, 6, 1),
+    out += one_section([S.heading_card(V_CONTROL, 0, 0), charging_card("settings", surface="flat"), phone_folded_lines(S, (V_ADVANCED, 6, 1)),
                         markdown("TOU defaults", "A new slot starts at 100 % (slot 1) or 5 % (slots 2 to 6). These are defaults only: every slot can be set to any value from\n0 to 100 %, and the saved profile keeps your values exactly as you saved them.")],
-                       comment=["================= SETTINGS AND SCHEDULING: the Gentle settings (four helper writes and nothing else) and the guarded time-slot editor ================="])
+                       comment=["================= SETTINGS AND SCHEDULING: the Gentle settings (four helper writes and nothing else) and the guarded time-slot editor, which folds on a phone (HA7) ================="])
     # ---- 7 System Health ----
     out += view_head(*PRODUCTION_VIEWS[6])
     out += strip_section()
     out += one_section([S.heading_card(V_SYSTEM, 0, 0), S.card(V_SYSTEM, 0, 4), inverter_card(), fold_card(S, "system_health_details")],
                        comment=["================= SYSTEM HEALTH: the legacy health tile and the inverter's state, warning and fault stay open (their rows are the page: no health state sits in a fold, VD-03);",
                                 "the read-only electrical detail and daily totals are FOLDED behind one heading (UI4); the inverter temperatures moved to the Geek dashboard ================="])
+    # ---- 8 Real House (the owner's final decision of 16 Dec 2026): the installed Overview's personalised 3D Energy Flow card, unchanged, as the eighth and last view ----
     if INCLUDE_REAL_HOUSE_VIEW:
-        out += view_head("Real House", "ecco-real-house", "mdi:home-lightning-bolt")
+        out += view_head(*REAL_HOUSE_VIEW)
         out += strip_section()
-        out += one_section([S.card(V_OVERVIEW, 2, 0)], comment=["================= REAL HOUSE (include_real_house_view): the unchanged 3D card ================="])
+        out += one_section([card_only(S.card(*REAL_HOUSE_CARD))],
+                           comment=["================= REAL HOUSE (include_real_house_view, the owner's final decision of 16 Dec 2026): the installed Overview's personalised 3D Energy Flow card, copied from",
+                                    "ecco_pro.yaml byte for byte (this view carries the same card block as the Overview and needs the same ONE host preservation policy entry; see README.md). The Home page scene",
+                                    "display of the first view stays as well ================="])
     return out
 
 
@@ -876,13 +936,16 @@ def chart_dict() -> dict:
 # ---------------------------------------------------------------------------------------------------------------------------
 HEADER_PRODUCTION = """# ECCO Production dashboard v9.0.0 (UI3 phase 2, STAGED / NOT LIVE-PROVEN) - the everyday dashboard for phone, tablet and wall.
 # GENERATED by home-assistant/dashboards/build_product_dashboards.py from ecco_pro.yaml plus the new cards. Do not edit by hand: change the builder.
-# Views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health. Every view starts with the status strip, which carries the one
+# Views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health, Real House. Every view starts with the status strip, which carries the one
 # STOP GRID CHARGING control (always visible, in its own emergency region). Each view is one scene shell (the Real House scene, drawn in the public build) that hosts the dock cards:
 # Charging (Gentle and Free Power), Exporting (Dump to Grid), Controls, Strategy and the Power Flow chart. Legacy cards that are kept are copied byte for byte (or with the declared text
-# edits); the ones that are not placed are listed with their replacement in the builder's RETIRED table and proven by a test. ecco_pro.yaml itself is untouched; the Real House 3D card,
-# its private bundle and its plates stay on that installed Overview (the generator flag include_real_house_view adds the unchanged 3D card as an eighth view here).
+# edits); the ones that are not placed are listed with their replacement in the builder's RETIRED table and proven by a test. ecco_pro.yaml itself is untouched. The eighth and last view, Real House, carries the installed
+# Overview's personalised Real House 3D Energy Flow card unchanged (copied from ecco_pro.yaml byte for byte; the generator switch include_real_house_view; the card's private bundle and its plates stay site files, so
+# this file needs the same ONE host preservation policy entry as the Overview, applied to the render before the first deploy). The Overview scene display of the first view stays as well.
 # Two groups of read-only legacy display tiles (the Intelligence tariff tiles; the System Health electrical detail and daily totals) are folded behind one heading each by custom:ecco-fold-card (UI4),
-# a card resource like the others; a tile with any control is never folded. The dashboard URL path at registration must be ecco-production (two cards link to other views by full path). Display and guarded helper controls only; no firmware, package or
+# a card resource like the others; a tile with any control is never folded. HA7 (the owner's final dashboard decision of 16 Dec 2026): four more panels fold on a PHONE (a card narrower than 600 px) and only
+# there: the guarded TOU editor, the Exporting start panel and the Gentle WHY panel through their cards' phone_fold option, and the weather card with the dampening tile inside custom:ecco-phone-fold-card (also a card
+# resource); each is held open whenever it needs the owner (an unsaved edit, a session starting or running, a protective hold, a stale forecast). The dashboard URL path at registration must be ecco-production (two cards link to other views by full path). Display and guarded helper controls only; no firmware, package or
 # automation change. The site's preservation policy for this file is made at install (tools/ecco_dashboard_guard.py make-policy).
 """
 HEADER_GEEK = """# ECCO Geek dashboard v9.0.0 (UI3 phase 2, STAGED / NOT LIVE-PROVEN) - the administrator dashboard (register it with "Require admin").

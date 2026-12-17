@@ -16,6 +16,8 @@ export interface CardConfig {
   entity_prefix: string;
   /** A slot value older than this (seconds) is shown as stale. */
   max_age_configuration_s: number;
+  /** HA7: fold the slots and the editor behind one heading on a phone (the card's own width under 600 px). Present (true) only when the dashboard asked for it. */
+  phone_fold?: true;
 }
 
 /** The ACS1 editor's settings. Only the first three are editable in this card; the start time is display-only (L1). */
