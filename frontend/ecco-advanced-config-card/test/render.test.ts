@@ -287,8 +287,11 @@ describe("the whole rendered card", () => {
 describe("mobile / responsive styles", () => {
   it("is single-column by default with a wider layout from the breakpoint", () => {
     assert.equal(MOBILE_BREAKPOINT_PX, 700);
-    assert.ok(STYLES.includes("@media (min-width:700px)"));
-    assert.ok(STYLES.includes("@media (max-width:699px)"));
+    // UI3 (UI_SPEC 3.0 item 7, layout brief R4): the layout follows the CARD's own width, not the window's: container queries, with the host as the container
+    assert.ok(STYLES.includes("@container (min-width:700px)"));
+    assert.ok(STYLES.includes("@container (max-width:699px)"));
+    assert.ok(!STYLES.includes("@media (min-width") && !STYLES.includes("@media (max-width"), "no viewport media query is left");
+    assert.match(STYLES, /:host\{display:block;container-type:inline-size;/);
     assert.match(STYLES, /\.kv\{display:grid;grid-template-columns:1fr;/);
     assert.match(STYLES, /\.ctl-grid\{display:grid;grid-template-columns:1fr;/);
   });
@@ -311,5 +314,17 @@ describe("mobile / responsive styles", () => {
   it("does not rely on colour alone for pressed filters or locked settings", () => {
     assert.ok(STYLES.includes('.chip[aria-pressed="true"]::before'));
     assert.ok(STYLES.includes(".tag.t-LOCKED,.tag.t-UNSUPPORTED{font-weight:600}"));
+  });
+});
+
+describe("UI3 (render-rig finding): a visible focus ring", () => {
+  it("every focusable control shows a 3 px ring when focused from the keyboard (the browser's default 1 px outline was measured as too thin)", () => {
+    assert.match(STYLES, /\n:focus-visible\{outline:3px solid var\(--primary-color,#2f9bff\);outline-offset:2px\}\n/);
+  });
+});
+
+describe("UI3 (render-rig finding): text size", () => {
+  it("no text is under 12 px at Home Assistant's 14 px root size (the register tags, freshness words and notes were 10.9 to 11.9 px)", () => {
+    for (const m of STYLES.matchAll(/font-size:(\d*\.?\d+)rem/g)) assert.ok(Number(m[1]) * 14 >= 12, `font-size ${m[0]} is ${Number(m[1]) * 14} px at a 14 px root`);
   });
 });

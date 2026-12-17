@@ -1,0 +1,14 @@
+{
+  "name": "ecco-design",
+  "version": "0.2.0",
+  "description": "Shared design package of the ECCO dashboards: the three spec stylesheets (tokens, components, scene), the generated CSS string module, the theme, perf, icon, honest-figure, fingerprint, attention, wording and health helpers. Plain TypeScript source with no dependencies and no build step: cards import it by relative path and bundle it with esbuild.",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"test/*.test.ts\"",
+    "sync": "node tools/sync_design.mjs --write",
+    "check": "node tools/sync_design.mjs --check",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  }
+}

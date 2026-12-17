@@ -1,0 +1,148 @@
+"""scenarios.alertlib: the observation helpers and the ORACLE TABLES of the alert-path suites (lane H2).
+
+The oracle tables are written from the approved wording and the contract (ALERT_WORDING_CHECK_20261214.md, R1_CONTRACT 7.2 as quoted by
+home-assistant/tests/test_ecco_alert_path.py CONTRACT, the owner-approved wording of 14 Dec 2026), NOT read from the package under test: a check of the
+delivered text against these tables can fail when the package says something else. Where a text is an ADDITION of the package to the catalogue (no contract
+draft exists), the table holds the text of the integrated build at cfe3643 and the check proves delivery and the wording rules only (marked ADDED).
+Everything here is SYNTHETIC; nothing talks to a live system.
+"""
+from __future__ import annotations
+
+import re
+import time
+
+from .lab import SLUG, Lab, Tap, find_calls
+
+D = SLUG
+BANNED_ADVICE = re.compile(r"\bEND\b|\bSTART\b|(?i:\bforce\b|\baccept\b|\braise[sd]?\b|\braising\b|\bincrease[sd]?\b)")
+
+# (level, text, latch family or None, kind) ; {reason} and {held_back} are filled with the value the case puts on the dongle entity
+APPROVED = {
+    "ALR_F4_FIRED": ("ALARM", "ECCO stopped grid charging (reason {reason}). Check the inverter display: Grid ticks should be off. Do not change settings.", "hazard", "CONTRACT"),
+    "ALR_F4_UNCONFIRMED": ("CRITICAL", "ECCO could NOT confirm that grid charging stopped. At the inverter display untick Grid on every slot now.", "hazard", "CONTRACT"),
+    "ALR_RECOVERY_REQUIRED": ("ALARM", "ECCO is protected and waiting (reason {reason}). Automation is blocked until recovery is checked. Open the Recovery panel.", "recovery", "CONTRACT"),
+    "ALR_RECOVERY_PROTECTIVE_HOLD": ("CRITICAL", "ECCO could not restore everything: {held_back}. The inverter is held in a protective state. Compare the display with the saved profile.", "recovery", "CONTRACT"),
+    "ALR_RECOVERY_RECOVERED": ("INFO", "ECCO recovered to the saved profile and verified it by readback. Re-activate from the Recovery panel when you are ready.", None, "CONTRACT"),
+    # reworded 14 Dec 2026 (owner decision J(52): never imply that the dongle's protection is guaranteed or that its failure is covered)
+    "ALR_DEADMAN_PRE": ("WARN", "Home Assistant has not answered the dongle for 90 s while ECCO controls charging. The dongle is set to stop grid charging by itself at 300 s. Check the inverter display.", None, "CONTRACT"),
+    "ALR_GRID_RETICKED_WHILE_LATCHED": ("CRITICAL", "A Grid charge tick changed while ECCO is latched (display, SmartDeye or another writer). If you did not do it, untick it at the display.", "hazard", "CONTRACT"),
+    "ALR_LEASE_OVERDUE": ("ALARM", "A Gentle lease has run past its window with a Grid tick still on. Check the display. ECCO holds and changes nothing.", "recovery", "CONTRACT"),
+    "ALR_PROTECTION_DATA_UNTRUSTED": ("CRITICAL", "Grid import data is not trusted while ECCO is charging from the grid. ECCO is lowering the charge current and is set to stop grid charging within 30 s. Change nothing. Check the inverter display.", "hazard", "CONTRACT"),
+    "ALR_IMPORT_HIGH": ("ALARM", "Grid import is above 10.5 kW. Switch off large loads. ECCO lowers its own charging where it can; it does not control other loads or the inverter's own time-of-use charging.", "hazard", "CONTRACT"),
+    "ALR_DONGLE_UNAVAILABLE": ("ALARM", "The ECCO dongle has not reported for 60 s. If it is still powered its own protection continues; if it has failed nothing is stopping grid charging. If charging, look at the inverter display.", "hazard", "CONTRACT"),
+    "ALR_INVERTER_LINK_LOST": ("CRITICAL", "The dongle cannot talk to the inverter, so it cannot stop grid charging. At the display untick Grid on every slot.", "hazard", "CONTRACT"),
+    "ALR_UNEXPLAINED_CHANGE": ("WARN", "The inverter configuration changed outside ECCO (display, SmartDeye or another writer). Check Settings if you did not do it.", None, "CONTRACT"),
+    "ALR_BASELINE_TICK_OVERDUE": ("ALARM", "A planned stop left a cheap-rate Grid tick off and ECCO could not restore it. Tomorrow's cheap charge will not run. Open the Recovery panel.", "recovery", "CONTRACT"),
+    "ALR_SUPERVISOR_LOST": ("WARN", "The commissioning runner stopped reporting. Check the inverter display and the PC.", None, "CONTRACT"),
+    "ALR_DRILL_STALE": ("INFO", "The alert drill has not been run for 30 days. Run it before the next session.", None, "CONTRACT"),
+    # additions of the package (the contract has no draft): the text of cfe3643; the check proves delivery and the wording rules
+    "ALR_DONGLE_FLAGS": ("ALARM", "The dongle reports a protective condition (stop needs owner, operator decision, import above ceiling or blind monitor). Check the Grid ticks at the inverter display. ECCO changes nothing here.", "hazard", "ADDED"),
+    "ALR_CHARGE_NO_LEASE": ("ALARM", "The battery is charging above 300 W with no ECCO lease. Check the Grid ticks at the inverter display. ECCO changes nothing here.", "hazard", "ADDED"),
+    "ALR_GENTLE_STOPPED": ("WARN", "Gentle charging was stopped because the house import limit could not be held. It stays stopped for the rest of this lease. Check the inverter display.", None, "ADDED"),
+    "ALR_BRIDGE_LOST": ("CRITICAL", "The alert bridge stopped reporting, so the runner state is unknown. Check the inverter display and the PC.", "deadman", "ADDED"),
+}
+LATCHES = ("deadman", "hazard", "supervisor", "recovery")
+EVENT_KEYS = {"alert_id", "key", "event", "level", "t", "text", "age_s", "escalation", "producer", "drill", "run_id", "source"}
+DECISION = "3 MIN: decide on the last-resort isolation if import is above 11 kW or charging continues. Life safety first: leave and call emergency services if there is smoke, heat, smell or noise."
+
+
+def text_problems(text: str, limit: int = 200) -> list[str]:
+    out = []
+    if any(ord(c) < 32 or ord(c) > 126 for c in text):
+        out.append("not plain ASCII")
+    if len(text) > limit:
+        out.append(f"{len(text)} characters")
+    m = BANNED_ADVICE.search(text)
+    if m:
+        out.append(f"advice word {m.group(0)!r}")
+    return out
+
+
+def push_class(call: dict) -> str:
+    lv = (((call.get("data") or {}).get("push") or {}).get("interruption-level"))
+    return "critical" if lv == "critical" else ("high" if lv == "time-sensitive" else "info")
+
+
+class Ctx:
+    """One suite run: the lab, the recorder and the event tap, plus the observation helpers every alert check uses."""
+
+    def __init__(self, lab: Lab, rec):
+        self.lab, self.rec = lab, rec
+        self.tap = lab.tap or lab.start_tap(["ecco_alert", "ecco_alert_ack", "ecco_dongle_sim_notify", "timer.started", "timer.restarted", "timer.finished", "timer.cancelled"])
+
+    # -- observation ----------------------------------------------------------------------------------------------------------------------
+    def mark(self) -> tuple[int, int]:
+        return len(self.tap.events), len(self.lab.notify())
+
+    def events(self, key: str | None = None, event: str | None = None, since: tuple[int, int] | int = 0, etype: str = "ecco_alert") -> list[dict]:
+        i0 = since[0] if isinstance(since, tuple) else since
+        out = []
+        for e in self.tap.events[i0:]:
+            if e["type"] != etype:
+                continue
+            d = e["data"] or {}
+            if key and d.get("key") != key:
+                continue
+            if event and d.get("event") != event:
+                continue
+            out.append(e)
+        return out
+
+    def pushes(self, since: tuple[int, int] | int = 0, level: str | None = None, title_has: str | None = None) -> list[dict]:
+        n0 = since[1] if isinstance(since, tuple) else since
+        calls = self.lab.notify()[n0:]
+        return find_calls(calls, level=level, title_has=title_has)
+
+    def latches(self) -> dict:
+        return {f: self.lab.state(f"input_boolean.ecco_alert_{f}_latched") for f in LATCHES}
+
+    def only_latch(self, fam: str | None) -> bool:
+        want = {f: "off" for f in LATCHES}
+        if fam:
+            want[fam] = "on"
+        return self.latches() == want
+
+    def notice(self, key: str) -> dict | None:
+        return self.lab.persistent().get(f"ecco_alert_{key.lower()}")
+
+    def wait_event(self, key: str, event: str, since, timeout: float = 15.0) -> list[dict]:
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            got = self.events(key, event, since)
+            if got:
+                return got
+            time.sleep(0.3)
+        return self.events(key, event, since)
+
+    def keys(self) -> list[str]:
+        return [k for k in self.lab.state("input_text.ecco_alert_keys").split(";") if k]
+
+    # -- the clean start of one case --------------------------------------------------------------------------------------------------------
+    def clean(self, scenario: bool = True, session: str = "off") -> None:
+        lab = self.lab
+        lab.try_call("script", "turn_off", {"entity_id": "script.ecco_alert_escalation"})
+        lab.try_call("script", "turn_off", {"entity_id": "script.ecco_alert_drill_inject"})
+        # a flag-level lever (a raw write on a template flag) stays where it was put: a later write of the same value is no state change and raises nothing, so put it back first
+        for flag in ("binary_sensor.ecco_gentle_alert_overdue",):
+            if lab.state(flag) != "off":
+                lab.set_raw(flag, "off")
+        lab.set_helper("input_boolean.ecco_commissioning_session", session)
+        lab.set_helper("input_boolean.ecco_alert_drill_mode", "off")
+        if scenario:
+            lab.scenario("normal_night")
+        lab.set_helper("input_text.ecco_alert_cause", "")
+        r = lab.run_script("ecco_alert_reset", {"verified_at_display": True})
+        for h in ("ecco_alert_raised_at", "ecco_alert_acked_at"):
+            lab.set_helper(f"input_datetime.{h}", "2026-12-14 00:00:00")
+        for nid in list(lab.persistent()):
+            if nid.startswith("ecco_alert") or nid == "ecco_gentle_nightly":
+                lab.try_call("persistent_notification", "dismiss", {"notification_id": nid})
+        lab.wait_for(lambda: lab.state("binary_sensor.ecco_alert_active") == "off" and lab.state("input_text.ecco_alert_keys") == "", 10)
+        lab.clear_logs()
+        time.sleep(1.0)
+        if not r.ok:
+            self.rec.note("clean(): the reset script refused: " + r.error[:120])
+
+
+def make_ctx(lab: Lab, rec) -> Ctx:
+    return Ctx(lab, rec)

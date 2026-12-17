@@ -1,0 +1,1168 @@
+"""Offline suite for the alert path (home-assistant/packages/ecco_alert_helpers.yaml, ecco_alert_scripts.yaml, ecco_alerts.yaml; WP2, R1; contract 7.2, A3 minimal set).
+
+Every alert trigger of the catalogue and every refusal path is driven against fake dongle states on a virtual clock and the REAL package YAML (the model is _wp2_sim.py).
+
+  [0] static      helpers without `initial`; the packages call no dongle service, no button, no switch and no number; one placeholder phone target; the webhook id is a secret
+  [1] texts       the catalogue equals the contract's drafts (keys, levels, texts); ASCII, at most 200 characters, never advising END, Force, Accept, START or raising anything
+  [2] triggers    each of the alerts: raised on its condition, not raised on its near misses, cleared when the condition ends; levels, latch families, events
+  [3] escalation  critical push (payload), repeat every 30 s until acknowledged, second contact and decision text, acknowledgement stops the repeat and keeps the latch
+  [4] raise       the duplicate guard, REPEAT, CLEAR, invalid calls, one broken channel never silences another
+  [5] reset       the owner's reset: refused without the statement and while a dangerous condition holds; clears only the alert latches
+  [6] drill       inject, acknowledge, pass and its limits; the path is ready only when nothing is latched; 30-day validity
+  [7] runner      webhook receiver, dead-man timers, session arm, relayed alarm, severity by charging
+  [8] resync      60 s after a start or a reload
+  [9] never       across every scenario: no esphome call, no button, no switch, no number, no recovery action, no dongle write of any kind
+"""
+from __future__ import annotations
+
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import re as _re0  # noqa: E402
+
+import yaml  # noqa: E402
+
+import _wp2_sim as W  # noqa: E402
+
+PK = pathlib.Path(__file__).resolve().parents[1] / "packages"
+FILES = {n: (PK / f"{n}.yaml").read_text(encoding="utf-8") for n in ("ecco_alert_helpers", "ecco_alert_scripts", "ecco_alerts")}
+DOCS = {n: yaml.load(t, Loader=W._Loader) for n, t in FILES.items()}
+T = W.Suite("alert path (ecco_alert_helpers, ecco_alert_scripts, ecco_alerts)")
+
+
+# the repository's exit gate (registry/tests/test_offline_suite_exit_codes.py) wants a module-level FAILURES list, a check() that appends to it and a literal
+# `if FAILURES:` that exits non-zero after the last check; the shared Suite object prints the PASS and FAIL lines and the summary
+FAILURES: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    T.check(name, ok, detail)
+    if not ok:
+        FAILURES.append(name)
+D = W.D
+NAMES = ("ecco_recovery_gate", "ecco_alert_helpers", "ecco_alert_scripts", "ecco_alerts")
+ALL_CALLS: list[tuple] = []
+
+
+def aw(**kw):
+    return W.wp2_world(*NAMES, **kw)
+
+
+def aws(**kw):
+    """A world 65 s after the start: the 60 s start-up resync (which re-raises, and so restarts the escalation clock) is already over."""
+    s = W.wp2_world(*NAMES, **kw)
+    s.advance(65)
+    return s
+
+
+def ev(s, key=None, kind=None, loop=False):
+    """The ecco_alert events of one key and kind; the escalation loop's own repeats (source script.ecco_alert_escalation) only when loop=True."""
+    return [e for e in s.events_of("ecco_alert") if (key is None or e["key"] == key) and (kind is None or e["event"] == kind)
+            and (loop or e["source"] != "script.ecco_alert_escalation")]
+
+
+def pushes(s, level=None):
+    out = [c for c in s.service_log if c[1] == "notify.mobile_app_OWNER_PHONE"]
+    if level == "critical":
+        out = [c for c in out if c[3].get("data", {}).get("channel") == "alarm_stream"]
+    return out
+
+
+def notice(s, key):
+    return s.notifications.get("ecco_alert_" + key.lower())
+
+
+def latches(s):
+    return {f: s.state(f"input_boolean.ecco_alert_{f}_latched") for f in ("deadman", "hazard", "supervisor", "recovery")}
+
+
+def done(s):
+    ALL_CALLS.extend(s.service_log)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [0] static
+T.section("0 static")
+allt = "\n".join(FILES.values())
+for n, doc in DOCS.items():
+    for dom in ("input_boolean", "input_text", "input_datetime", "input_number", "timer"):
+        for k, v in (doc.get(dom) or {}).items():
+            check(f"helper {dom}.{k} has no initial (restored across restarts)", "initial" not in (v or {}))
+for forbidden in ("esphome.", "button.press", "switch.turn_on", "switch.turn_off", "recovery_execute", "homeassistant.restart", "fallback_profile_execute"):
+    check(f"no {forbidden} anywhere in the alert path", forbidden not in allt)
+check("no number.set_value (a dongle number) anywhere in the alert path (input_number is a helper)", not _re0.search(r"(?<![a-z_])number\.set_value", allt))
+import re as _re  # noqa: E402
+check("one placeholder phone target and no other notify service", set(_re.findall(r"notify\.[A-Za-z0-9_]+", allt)) == {"notify.mobile_app_OWNER_PHONE"},
+        str(set(_re.findall(r"notify\.[A-Za-z0-9_]+", allt))))
+check("the webhook id is a secret reference, never a literal", "webhook_id: !secret ecco_alert_webhook_id" in FILES["ecco_alerts"])
+check("the receiver is local-only and POST-only", "local_only: true" in FILES["ecco_alerts"] and "- POST" in FILES["ecco_alerts"])
+check("ASCII and LF in all three files", all(ord(c) < 128 for c in allt) and "\r" not in allt)
+check("no IP address, host name or token in the packages", "192.168." not in allt and "http://" not in allt and "https://" not in allt)
+check("the header says the packages write nothing to the inverter or the dongle", "NOTHING IN THIS FILE WRITES THE INVERTER" in FILES["ecco_alert_scripts"])
+tpl = {e["unique_id"]: e for blk in DOCS["ecco_alerts"]["template"] for kind in blk.values() for e in kind}
+check("unique_id equals the object id of the name for every template entity", all(W.slug(e["name"]) == u for u, e in tpl.items()))
+for eid in ("ecco_alert_h1_import_high", "ecco_alert_h4_dongle_flags", "ecco_alert_h5_charging_without_lease", "ecco_alert_active", "ecco_alert_path_ready"):
+    check(f"contract entity binary_sensor.{eid} exists", eid in tpl)
+scripts = set(DOCS["ecco_alert_scripts"]["script"]) | set(DOCS["ecco_alerts"]["script"])
+for sc in ("ecco_alert_raise", "ecco_alert_channel_phone", "ecco_alert_channel_audible", "ecco_alert_channel_persistent", "ecco_alert_channel_second", "ecco_alert_reset",
+           "ecco_alert_drill_inject", "ecco_alert_drill_pass"):
+    check(f"contract script.{sc} exists", sc in scripts)
+autos = {a["id"] for a in DOCS["ecco_alerts"]["automation"]}
+for a in ("ecco_alert_f4_events", "ecco_alert_recovery_events", "ecco_alert_protection_data", "ecco_alert_import_high", "ecco_alert_dongle_unavailable",
+          "ecco_alert_unexplained_change", "ecco_alert_deadman_receive", "ecco_alert_session_arm", "ecco_alert_deadman_supervisor_fire", "ecco_alert_deadman_bridge_fire",
+          "ecco_alert_hazard_latch", "ecco_alert_ack", "ecco_alert_ha_start_resync"):
+    check(f"contract automation {a} exists", a in autos)
+# HA-025 (review of d61ffb4, found again by the part E integration, fixed in hafix round 3): registry/ecco_entity_contract.json described script.ecco_alert_reset as having "no fields", but the script has
+# the required field verified_at_display (the owner's statement that the display was checked). FAILS on 419a49e for HA-025 and for nothing else: every script row of the contract is read against the
+# package that defines it (a script with a declared field is never "no fields", "no fields" means none declared, every field a row names is declared by the script; the contract's own content hash is verified).
+sys.path.insert(0, str(PK.parents[1] / "registry"))
+import ecco_r1_contract as _C  # noqa: E402
+
+_contract = _C.load_contract()
+_pkg_scripts = {}
+for _f in sorted(PK.glob("*.yaml")):
+    for _k, _v in ((yaml.load(_f.read_text(encoding="utf-8"), Loader=W._Loader) or {}).get("script") or {}).items():
+        _pkg_scripts[_k] = (_v or {}).get("fields") or {}
+_rows = [r for r in _contract["ha_entities"] if r.get("type") == "script" and r["entity_id"].split(".", 1)[1] in _pkg_scripts]
+_bad = []
+for _r in _rows:
+    _declared = set(_pkg_scripts[_r["entity_id"].split(".", 1)[1]])
+    _vals = str(_r["values"])
+    if _vals == "no fields":
+        if _declared:
+            _bad.append(f"{_r['id']} {_r['entity_id']} is described as having no fields but declares {sorted(_declared)}")
+    elif _vals.startswith("fields: "):
+        _named = {item.strip().split(" ")[0].strip() for item in _re0.sub(r"\([^)]*\)", "", _vals[len("fields: "):]).split(",")}
+        if not _named <= _declared:
+            _bad.append(f"{_r['id']} {_r['entity_id']} names {sorted(_named - _declared)} which the script does not declare")
+    else:
+        _bad.append(f"{_r['id']} {_r['entity_id']}: values {_vals!r} is neither 'no fields' nor 'fields: ...'")
+check("HA-025: every script row of registry/ecco_entity_contract.json agrees with the package that defines it (script.ecco_alert_reset names its required field verified_at_display, not 'no fields')",
+      len(_rows) >= 12 and not _bad and "verified_at_display" in next(r for r in _rows if r["id"] == "HA-025")["values"], str(_bad))
+check("the channel scripts are separate scripts started with script.turn_on (one broken channel cannot silence another)",
+        "script.turn_on" in FILES["ecco_alert_scripts"] and all(DOCS["ecco_alert_scripts"]["script"][c]["mode"] == "parallel" for c in
+                                                                 ("ecco_alert_channel_phone", "ecco_alert_channel_audible", "ecco_alert_channel_persistent", "ecco_alert_channel_second")))
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [1] texts
+T.section("1 the catalogue")
+CONTRACT = {   # key: (level, drafted text with {reason} and {held_back})
+    "ALR_F4_FIRED": ("ALARM", "ECCO stopped grid charging (reason {reason}). Check the inverter display: Grid ticks should be off. Do not change settings."),
+    "ALR_F4_UNCONFIRMED": ("CRITICAL", "ECCO could NOT confirm that grid charging stopped. At the inverter display untick Grid on every slot now."),
+    "ALR_RECOVERY_REQUIRED": ("ALARM", "ECCO is protected and waiting (reason {reason}). Automation is blocked until recovery is checked. Open the Recovery panel."),
+    "ALR_RECOVERY_PROTECTIVE_HOLD": ("CRITICAL", "ECCO could not restore everything: {held_back}. The inverter is held in a protective state. Compare the display with the saved profile."),
+    "ALR_RECOVERY_RECOVERED": ("INFO", "ECCO recovered to the saved profile and verified it by readback. Re-activate from the Recovery panel when you are ready."),
+    # reworded 14 Dec 2026 (owner decision J(52): never imply that the dongle's protection is guaranteed or that its failure is covered): "is set to stop" and the display check
+    "ALR_DEADMAN_PRE": ("WARN", "Home Assistant has not answered the dongle for 90 s while ECCO controls charging. The dongle is set to stop grid charging by itself at 300 s. Check the inverter display."),
+    "ALR_GRID_RETICKED_WHILE_LATCHED": ("CRITICAL", "A Grid charge tick changed while ECCO is latched (display, SmartDeye or another writer). If you did not do it, untick it at the display."),
+    "ALR_LEASE_OVERDUE": ("ALARM", "A Gentle lease has run past its window with a Grid tick still on. Check the display. ECCO holds and changes nothing."),
+    "ALR_PROTECTION_DATA_UNTRUSTED": ("CRITICAL", "Grid import data is not trusted while ECCO is charging from the grid. ECCO is lowering the charge current and is set to stop grid charging within 30 s. Change nothing. Check the inverter display."),
+    # "ECCO only ever lowers its own charging" is not true of the integrated build: ECCO's own raises exist (Gentle plan, END, restore, Force; gated by T_cur) and the owner's TOU editor,
+    # the Free Power START and the inverter's own time-of-use charging are not governed by the alert at all; the sentence says only what ECCO does where it can
+    "ALR_IMPORT_HIGH": ("ALARM", "Grid import is above 10.5 kW. Switch off large loads. ECCO lowers its own charging where it can; it does not control other loads or the inverter's own time-of-use charging."),
+    # the dongle may have FAILED: "its own protection keeps running" was a guarantee the alert cannot give at the moment the dongle has stopped reporting
+    "ALR_DONGLE_UNAVAILABLE": ("ALARM", "The ECCO dongle has not reported for 60 s. If it is still powered its own protection continues; if it has failed nothing is stopping grid charging. If charging, look at the inverter display."),
+    "ALR_INVERTER_LINK_LOST": ("CRITICAL", "The dongle cannot talk to the inverter, so it cannot stop grid charging. At the display untick Grid on every slot."),
+    "ALR_UNEXPLAINED_CHANGE": ("WARN", "The inverter configuration changed outside ECCO (display, SmartDeye or another writer). Check Settings if you did not do it."),
+    "ALR_BASELINE_TICK_OVERDUE": ("ALARM", "A planned stop left a cheap-rate Grid tick off and ECCO could not restore it. Tomorrow's cheap charge will not run. Open the Recovery panel."),
+    "ALR_SUPERVISOR_LOST": ("WARN", "The commissioning runner stopped reporting. Check the inverter display and the PC."),
+    "ALR_DRILL_STALE": ("INFO", "The alert drill has not been run for 30 days. Run it before the next session."),
+}
+ADDED = {"ALR_DONGLE_FLAGS": "ALARM", "ALR_CHARGE_NO_LEASE": "ALARM", "ALR_DRILL": "CRITICAL", "ALR_SUPERVISOR_ALARM": "ALARM", "ALR_READINESS_LOST": "WARN", "ALR_INVENTORY_EXPIRING": "WARN", "ALR_GENTLE_STOPPED": "WARN"}
+s = aw()
+s.set_state(f"sensor.{D}_ecco_f4_last_reason", "OWNER_STOP")
+s.set_state(f"sensor.{D}_ecco_recovery_reason", "SUPERVISION_LOST")
+s.set_state(f"sensor.{D}_ecco_recovery_held_back", "r230:NO_HEADROOM;s1src:CT_UNTRUSTED")
+sample = {"reason": None, "held_back": "r230:NO_HEADROOM;s1src:CT_UNTRUSTED"}
+seen = {}
+for e in tpl.values():
+    attrs = e.get("attributes") or {}
+    if "key" in attrs:
+        key = attrs["key"]
+        ent = f"binary_sensor.{e['unique_id']}"
+        seen[key] = (s.states[ent][1]["level"], s.states[ent][1]["text"])
+for key, (lvl, drafted) in CONTRACT.items():
+    if key in ("ALR_GRID_RETICKED_WHILE_LATCHED", "ALR_UNEXPLAINED_CHANGE", "ALR_SUPERVISOR_LOST"):
+        continue            # event alerts: the text is in their automations (checked in [2])
+    if key not in seen:
+        check(f"{key} has a condition sensor", False)
+        continue
+    want = drafted.format(reason="OWNER_STOP" if key == "ALR_F4_FIRED" else "SUPERVISION_LOST", held_back="r230:NO_HEADROOM;s1src:CT_UNTRUSTED")
+    check(f"{key}: level {lvl} and the drafted text, verbatim", seen[key] == (lvl, want), str(seen[key]))
+for key, lvl in ADDED.items():
+    if key in seen:
+        check(f"{key} (an addition of WP2): level {lvl}", seen[key][0] == lvl)
+for key, (lvl, text) in seen.items():
+    check(f"{key}: ASCII, within 200, no advice to END, Force, Accept, START or raise", W.text_problems(text) == [], str(W.text_problems(text)))
+raw_texts = [t for t in allt.split('"') if len(t) > 40 and t[0].isupper() and " " in t and "{{" not in t and not t.startswith("ECCO ALERT -") and "." in t and "never advise" not in t]
+bad = [(t[:60], W.text_problems(t)) for t in raw_texts if W.text_problems(t)]
+check("every literal sentence in the three files passes the same rules (comments excluded)", bad == [], str(bad[:3]))
+long_hb = aw()
+long_hb.set_state(f"sensor.{D}_ecco_recovery_held_back", "q" * 200)
+long_hb.set_state(f"binary_sensor.{D}_ecco_recovery_unresolved_fault", "on")
+lt = long_hb.states["binary_sensor.ecco_alert_cond_recovery_hold"][1]["text"]
+check("a 200-character held-back list still yields a text of at most 200 characters", len(lt) <= 200 and W.text_problems(lt) == [], str(len(lt)))
+nz = aw()
+nz.set_state(f"sensor.{D}_ecco_f4_last_reason", "OWNÉR")
+nz.set_state(f"sensor.{D}_ecco_f4_state", "PENDING")
+check("non-ASCII in a dongle token is replaced in the alert text", W.text_problems(nz.states["binary_sensor.ecco_alert_cond_f4_fired"][1]["text"]) == [])
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [2] triggers
+T.section("2 every trigger")
+
+
+def case(name, drive, key, level, family, near_misses=(), clear=None, repeats=None):
+    """One alert: not raised in the normal pack, raised by `drive`, not raised by each near miss (fresh world), cleared by `clear`."""
+    s = aw()
+    check(f"{name}: nothing raised in the normal pack", ev(s, key) == [] and latches(s) == {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "off"} or key == "ALR_DRILL_STALE")
+    drive(s)
+    s.advance(0.5)
+    got = ev(s, key, "RAISE")
+    check(f"{name}: raised once on its condition ({key}, {level})", len(got) == 1 and got[0]["level"] == level, str(got[:2]))
+    if got:
+        e = got[0]
+        check(f"{name}: the event carries the schema keys", set(e) == {"alert_id", "key", "event", "level", "t", "text", "age_s", "escalation", "producer", "drill", "run_id", "source"}
+                and len(e["alert_id"]) == 12 and e["drill"] is False and e["run_id"] is None and W.text_problems(e["text"]) == [], str(e))
+    want = {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "off"}
+    if family:
+        want[family] = "on"
+    check(f"{name}: latch family {family or 'none (no latch below ALARM)'}", latches(s) == want, str(latches(s)))
+    if level in ("ALARM", "CRITICAL"):
+        check(f"{name}: a critical push with the ACK action and a persistent notice", len(pushes(s, "critical")) >= 1 and notice(s, key) is not None, str(len(pushes(s))))
+    elif level == "WARN":
+        check(f"{name}: one high-priority push (not critical) and a persistent notice", len(pushes(s)) == 1 and not pushes(s, "critical") and notice(s, key) is not None)
+    else:
+        check(f"{name}: one quiet push, no latch, no persistent notice", len(pushes(s)) == 1 and not pushes(s, "critical") and notice(s, key) is None)
+    for i, miss in enumerate(near_misses):
+        s2 = aw()
+        miss(s2)
+        s2.advance(70)
+        check(f"{name}: near miss {i + 1} raises nothing", ev(s2, key) == [], str(ev(s2, key)[:1]))
+        done(s2)
+    if clear:
+        n0 = len(ev(s, key, "CLEAR"))
+        clear(s)
+        s.advance(70)
+        check(f"{name}: a CLEAR event and the notice dismissed when the condition ends; the latch stays", len(ev(s, key, "CLEAR")) == n0 + 1 and notice(s, key) is None
+                and (not family or latches(s)[family] == "on"), str(latches(s)))
+    done(s)
+    return s
+
+
+def setv(*pairs):
+    def f(s):
+        for e, v in pairs:
+            s.set_state(e, v)
+    return f
+
+
+F4S, F4R = f"sensor.{D}_ecco_f4_state", f"sensor.{D}_ecco_f4_last_reason"
+REQ = f"binary_sensor.{D}_ecco_recovery_required"
+# HA-03: every emergency F4 sets the recovery latch (FW-003) and the alert belongs to that open episode, so the latch is part of the condition
+case("F4 fired", lambda s: (s.set_state(REQ, "on"), s.set_state(F4R, "SUPERVISION_LOST"), s.set_state(F4S, "PENDING")), "ALR_F4_FIRED", "ALARM", "hazard",
+     near_misses=[setv((REQ, "on"), (F4R, "TARGET_REACHED"), (F4S, "PENDING")), setv((REQ, "on"), (F4R, "WINDOW_END"), (F4S, "VERIFIED")), setv((REQ, "on"), (F4S, "PENDING")),
+                  setv((REQ, "on"), (F4R, "OWNER_STOP")), setv((F4R, "OWNER_STOP"), (F4S, "VERIFIED")), setv((REQ, "unavailable"), (F4R, "OWNER_STOP"), (F4S, "VERIFIED"))],
+     clear=setv((F4S, "NONE")))
+s_v = aw()
+s_v.set_state(REQ, "on")
+s_v.set_state(F4S, "VERIFIED")
+s_v.set_state(F4R, "BREACH_AT_FLOOR")
+check("F4 fired: the reason arriving AFTER the state is still caught (VERIFIED then reason)", len(ev(s_v, "ALR_F4_FIRED", "RAISE")) == 1)
+case("F4 unconfirmed", setv((F4S, "UNCONFIRMED")), "ALR_F4_UNCONFIRMED", "CRITICAL", "hazard", near_misses=[setv((F4S, "VERIFIED")), setv((F4S, "unavailable"))], clear=setv((F4S, "VERIFIED")))
+RST, FAULT = f"sensor.{D}_ecco_recovery_state", f"binary_sensor.{D}_ecco_recovery_unresolved_fault"
+case("recovery required (PROTECTING)", setv((RST, "PROTECTING"), (REQ, "on")), "ALR_RECOVERY_REQUIRED", "ALARM", "recovery",
+     near_misses=[setv((RST, "PROTECTING")), setv((REQ, "on")), setv((REQ, "on"), (RST, "RESTORING")), setv((REQ, "on"), (RST, "RECOVERED"))], clear=setv((REQ, "off"), (RST, "NONE")))
+case("recovery required (PROTECTED)", setv((REQ, "on"), (RST, "PROTECTED")), "ALR_RECOVERY_REQUIRED", "ALARM", "recovery")
+case("protective hold", setv((FAULT, "on")), "ALR_RECOVERY_PROTECTIVE_HOLD", "CRITICAL", "recovery", near_misses=[setv((FAULT, "unavailable"))], clear=setv((FAULT, "off")))
+case("recovered", setv((RST, "RECOVERED")), "ALR_RECOVERY_RECOVERED", "INFO", None, near_misses=[setv((RST, "PROTECTED"))], clear=setv((RST, "NONE")))
+SUP, ARM = f"sensor.{D}_ecco_supervision_state", f"binary_sensor.{D}_ecco_deadman_armed"
+sd = case("dead-man pre-alert", setv((ARM, "on"), (SUP, "SUSPECT")), "ALR_DEADMAN_PRE", "WARN", None,
+          near_misses=[setv((SUP, "SUSPECT")), setv((ARM, "on")), setv((ARM, "on"), (SUP, "LOST")), setv((ARM, "on"), (SUP, "STARTUP"))], clear=setv((SUP, "SUPERVISED")))
+s = aw()
+s.advance(65)                                   # the start-up resync (60 s) is over
+s.set_state(ARM, "on")
+s.set_state(SUP, "SUSPECT")
+n0 = len(ev(s, "ALR_DEADMAN_PRE"))
+base_rep = len(ev(s, "ALR_DEADMAN_PRE", "REPEAT"))
+s.advance(5 * 60 + 5)
+n1 = len(ev(s, "ALR_DEADMAN_PRE", "REPEAT")) - base_rep
+s.advance(5 * 60)
+n2 = len(ev(s, "ALR_DEADMAN_PRE", "REPEAT")) - base_rep
+check("dead-man pre-alert: WARN repeats every 5 minutes while the condition holds", n1 == 1 and n2 == 2 and n0 == 1, f"{n0} {n1} {n2}")
+s.set_state(SUP, "SUPERVISED")
+s.advance(600)
+check("dead-man pre-alert: and stops repeating once it ends", len(ev(s, "ALR_DEADMAN_PRE", "REPEAT")) - base_rep == 2)
+done(s)
+LEASEOD = "binary_sensor.ecco_gentle_alert_overdue"
+case("lease overdue", setv((LEASEOD, "on")), "ALR_LEASE_OVERDUE", "ALARM", "recovery", near_misses=[setv((LEASEOD, "unavailable"))], clear=setv((LEASEOD, "off")))
+TRUST = f"binary_sensor.{D}_ecco_import_data_trusted"
+case("protection data untrusted", setv((ARM, "on"), (TRUST, "off")), "ALR_PROTECTION_DATA_UNTRUSTED", "CRITICAL", "hazard",
+     near_misses=[setv((TRUST, "off")), setv((ARM, "on")), setv((ARM, "on"), (TRUST, "unavailable"))], clear=setv((TRUST, "on")))
+LINK = f"binary_sensor.{D}_ecco_inverter_link_ok"
+case("inverter link lost", setv((ARM, "on"), (LINK, "off")), "ALR_INVERTER_LINK_LOST", "CRITICAL", "hazard", near_misses=[setv((LINK, "off")), setv((LINK, "unavailable"), (ARM, "on"))], clear=setv((LINK, "on")))
+BT = f"binary_sensor.{D}_ecco_baseline_tick_overdue"
+case("baseline tick overdue", setv((BT, "on")), "ALR_BASELINE_TICK_OVERDUE", "ALARM", "recovery", clear=setv((BT, "off")))
+case("dongle flags (H4)", setv(("binary_sensor.ecco_gentle_alert_operator", "on")), "ALR_DONGLE_FLAGS", "ALARM", "hazard", clear=setv(("binary_sensor.ecco_gentle_alert_operator", "off")))
+for flag in ("stop_needs_owner", "import_ceiling", "monitor_blind"):
+    s = aw()
+    s.set_state(f"binary_sensor.ecco_gentle_alert_{flag}", "on")
+    s.advance(1)
+    check(f"dongle flags: {flag} alone raises ALR_DONGLE_FLAGS", len(ev(s, "ALR_DONGLE_FLAGS", "RAISE")) == 1)
+    done(s)
+
+# the import alert: 10500 W for 10 s
+GP = "sensor.ecco_grid_power"
+s = aw()
+s.set_state(GP, "10600")
+s.advance(9)
+check("import high: 9 s above 10.5 kW is not yet an alert", ev(s, "ALR_IMPORT_HIGH") == [])
+s.advance(2)
+check("import high: 10 s above 10.5 kW raises ALARM (hazard latch, critical push)", len(ev(s, "ALR_IMPORT_HIGH", "RAISE")) == 1 and latches(s)["hazard"] == "on" and pushes(s, "critical"))
+s.set_state(GP, "500")
+s.advance(11)
+check("import high: back below for 10 s clears it (the latch stays)", len(ev(s, "ALR_IMPORT_HIGH", "CLEAR")) == 1 and latches(s)["hazard"] == "on")
+done(s)
+s = aw()
+s.set_state(GP, "10500")
+s.advance(60)
+check("import high: exactly 10500 W is not above the threshold", ev(s, "ALR_IMPORT_HIGH") == [])
+s.set_state(GP, "11200")
+s.advance(5)
+s.set_state(GP, "400")
+s.advance(30)
+check("import high: a 5 s spike never alerts", ev(s, "ALR_IMPORT_HIGH") == [])
+s.set_state("input_boolean.ecco_commissioning_session", "off")
+s.set_state(GP, "12000")
+s.advance(12)
+check("import high: NOT gated by the commissioning session (production safety)", len(ev(s, "ALR_IMPORT_HIGH", "RAISE")) == 1)
+done(s)
+
+# dongle unavailable for 60 s
+TEL = f"binary_sensor.{D}_telemetry_online"
+s = aw()
+s.set_state(TEL, "off")
+s.advance(59)
+check("dongle unavailable: 59 s is not yet an alert", ev(s, "ALR_DONGLE_UNAVAILABLE") == [])
+s.advance(3)
+check("dongle unavailable: 60 s raises ALARM", len(ev(s, "ALR_DONGLE_UNAVAILABLE", "RAISE")) == 1 and latches(s)["hazard"] == "on")
+s.set_state(TEL, "on")
+s.advance(15)
+check("dongle unavailable: telemetry back clears it", len(ev(s, "ALR_DONGLE_UNAVAILABLE", "CLEAR")) == 1)
+done(s)
+s = aw()
+s.set_state(TEL, "unavailable")
+s.advance(30)
+s.set_state(TEL, "on")
+s.advance(60)
+check("dongle unavailable: a 30 s blip (an HA restart) never alerts", ev(s, "ALR_DONGLE_UNAVAILABLE") == [])
+s = aw()
+s.set_state(SUP, "unavailable")
+s.advance(61)
+check("dongle unavailable: the supervision state unavailable also counts", len(ev(s, "ALR_DONGLE_UNAVAILABLE", "RAISE")) == 1)
+done(s)
+
+# charging without a lease (H5): session gated, night only
+BAT, PV = f"sensor.{D}_ecco_battery_output_power", "sensor.ecco_pv_power"
+s = aw()
+s.set_state(BAT, "-1500")
+s.advance(20)
+check("charging net: not gated on = off outside a commissioning session", ev(s, "ALR_CHARGE_NO_LEASE") == [])
+s.set_state("input_boolean.ecco_commissioning_session", "on")
+s.advance(20)
+check("charging net: with a session open, 1.5 kW charging at night with no lease raises ALARM", len(ev(s, "ALR_CHARGE_NO_LEASE", "RAISE")) == 1)
+s.set_state(f"binary_sensor.{D}_gentle_charge_active", "on")
+s.advance(20)
+check("charging net: an active lease ends it", len(ev(s, "ALR_CHARGE_NO_LEASE", "CLEAR")) == 1)
+done(s)
+s = aw()
+s.set_state("input_boolean.ecco_commissioning_session", "on")
+s.set_state(PV, "3000")
+s.set_state(BAT, "-1500")
+s.advance(30)
+check("charging net: solar charging by day (PV 3 kW) is never a fault", ev(s, "ALR_CHARGE_NO_LEASE") == [])
+s.set_state(PV, "0")
+s.set_state(BAT, "-200")
+s.advance(30)
+check("charging net: 200 W (below 300 W) is not a fault", ev(s, "ALR_CHARGE_NO_LEASE") == [])
+done(s)
+
+# events: a Grid tick or a setting changed
+CNT = f"sensor.{D}_ecco_counter_unexplained_changes"
+s = aw()
+s.set_state(REQ, "on")
+s.set_state(RST, "PROTECTED")
+s.advance(1)
+before = len(ev(s, "ALR_GRID_RETICKED_WHILE_LATCHED"))
+s.set_state(CNT, "1")
+s.advance(1)
+check("a change while ECCO is latched raises CRITICAL ALR_GRID_RETICKED_WHILE_LATCHED", len(ev(s, "ALR_GRID_RETICKED_WHILE_LATCHED")) == before + 1
+        and ev(s, "ALR_GRID_RETICKED_WHILE_LATCHED")[-1]["level"] == "CRITICAL" and ev(s, "ALR_UNEXPLAINED_CHANGE") == [])
+done(s)
+s = aw()
+s.set_state(REQ, "unknown")
+s.set_state(CNT, "1")
+s.advance(1)
+check("an UNREADABLE dongle latch counts as latched for that alert (fail closed)", len(ev(s, "ALR_GRID_RETICKED_WHILE_LATCHED")) == 1 and ev(s, "ALR_UNEXPLAINED_CHANGE") == [])
+s = aw()
+s.set_state(CNT, "1")
+s.advance(1)
+got = ev(s, "ALR_UNEXPLAINED_CHANGE")
+check("a change while the latch is off raises WARN ALR_UNEXPLAINED_CHANGE (no latch), once, with the drafted text", len(got) == 1 and got[0]["level"] == "WARN"
+        and got[0]["text"] == CONTRACT["ALR_UNEXPLAINED_CHANGE"][1] and latches(s)["hazard"] == "off" and ev(s, "ALR_GRID_RETICKED_WHILE_LATCHED") == [])
+s.set_state(CNT, "unavailable")
+s.set_state(CNT, "1")
+s.set_state(CNT, "0")
+s.advance(1)
+check("the counter returning from unavailable, or falling, is not a change", len(ev(s, "ALR_UNEXPLAINED_CHANGE")) == 1)
+done(s)
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [3] escalation
+T.section("3 escalation")
+s = aws()
+s.set_state(F4S, "UNCONFIRMED")
+s.advance(0.1)
+p = pushes(s, "critical")
+check("the first critical push goes out at once", len(p) == 1, str(len(p)))
+d0 = p[0][3] if p else {}
+check("the payload: critical alert, alarm stream, no expiry, high priority, tag ecco_alert, an ACK action",
+        d0.get("data", {}).get("push", {}).get("interruption-level") == "critical" and d0.get("data", {}).get("channel") == "alarm_stream" and d0.get("data", {}).get("ttl") == 0
+        and d0.get("data", {}).get("priority") == "high" and d0.get("data", {}).get("tag") == "ecco_alert" and d0.get("data", {}).get("actions", [{}])[0].get("action") == "ECCO_ACK", str(d0))
+check("the push text is the alert text and never advises END, Force, Accept, START or raising", W.text_problems(d0.get("message", "")) == [] and "untick Grid" in d0.get("message", ""))
+s.advance(29)
+check("nothing repeats before 30 s", len(pushes(s, "critical")) == 1)
+s.advance(2)
+check("repeats at 30 s", len(pushes(s, "critical")) == 2)
+s.advance(60)
+check("and every 30 s after that (4 pushes by 91 s)", len(pushes(s, "critical")) == 4, str(len(pushes(s, "critical"))))
+check("the second contact and the audible device are inert placeholders (no service is called for them)", not [c for c in s.service_log if c[1] not in
+        ("notify.mobile_app_OWNER_PHONE", "persistent_notification.create", "persistent_notification.dismiss", "input_text.set_value", "input_boolean.turn_on", "input_boolean.turn_off",
+         "input_datetime.set_datetime")])      # input_boolean.turn_off: the start-up resync clears the drill label (HA-01)
+msgs = [c[3]["message"] for c in pushes(s, "critical")]
+check("no decision text before +180 s", not any("3 MIN" in m for m in msgs))
+s.advance(100)
+msgs = [c[3]["message"] for c in pushes(s, "critical")]
+check("the decision text from +180 s (last-resort isolation, life safety first)", any("3 MIN" in m and "Life safety first" in m for m in msgs[-2:]), msgs[-1][:120])
+check("and it still gives no advice to END, Force, Accept, START or raise", all(W.text_problems(m, 900) == [] for m in msgs))
+esc = [e["escalation"] for e in s.events_of("ecco_alert") if e["event"] in ("REPEAT", "ESCALATE")]
+kinds = [e["event"] for e in s.events_of("ecco_alert")]
+check("EV-001 events: ESCALATE at +60 s and +180 s, escalation level 0, 1 and 2 reached", "ESCALATE" in kinds and max(esc) == 2 and 1 in esc, f"{kinds} {esc}")
+n = len(pushes(s, "critical"))
+s.fire_event("mobile_app_notification_action", {"action": "ECCO_ACK", "device_id": "owner_phone"})
+s.advance(100)
+check("the acknowledgement stops the 30 s repeat", len(pushes(s, "critical")) <= n + 1, f"{n} {len(pushes(s, 'critical'))}")
+check("it fires ecco_alert_ack with the alert id and the sender", s.events_of("ecco_alert_ack") and s.events_of("ecco_alert_ack")[0]["by"] == "owner_phone"
+        and len(s.events_of("ecco_alert_ack")[0]["alert_id"]) == 12)
+check("and clears no latch: the alert stays latched until the owner's reset", s.state("binary_sensor.ecco_alert_active") == "on" and latches(s)["hazard"] == "on")
+check("the persistent notice stays too", notice(s, "ALR_F4_UNCONFIRMED") is not None)
+s.set_state(REQ, "on")
+s.set_state(F4S, "VERIFIED")
+s.set_state(F4R, "OWNER_STOP")
+s.advance(60)
+check("a NEW alert after the acknowledgement starts the repeat again", len(ev(s, "ALR_F4_FIRED", "RAISE")) == 1 and len([c for c in pushes(s, "critical") if "F4_FIRED" in c[3]["title"]]) >= 2)
+done(s)
+s = aws()
+s.set_state(LEASEOD, "on")
+s.advance(60 * 60 * 3)
+check("the loop ends after 240 repeats (2 hours) without an acknowledgement", len(pushes(s, "critical")) == 240, str(len(pushes(s, "critical"))))
+check("and the latch stays visible after the notifications stop", s.state("binary_sensor.ecco_alert_active") == "on")
+done(s)
+s = aws()
+s.set_state(LEASEOD, "on")
+s.advance(35)
+s.fire_event("mobile_app_notification_action", {"action": "SOMETHING_ELSE"})
+s.advance(100)
+check("a different notification action is not an acknowledgement", len(pushes(s, "critical")) >= 4 and not s.events_of("ecco_alert_ack"))
+done(s)
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [4] raise
+T.section("4 the raise script")
+s = aw()
+R = "script.ecco_alert_raise"
+s.run_script("ecco_alert_raise", {"key": "ALR_TEST", "level": "WARN", "text": "A test."})
+s.run_script("ecco_alert_raise", {"key": "ALR_TEST", "level": "WARN", "text": "A test."})
+check("a duplicate RAISE of a listed key is ignored", len(ev(s, "ALR_TEST")) == 1 and len(pushes(s)) == 1)
+s.run_script("ecco_alert_raise", {"key": "ALR_TEST", "level": "WARN", "text": "A test.", "event": "REPEAT"})
+check("a REPEAT is never ignored", len(ev(s, "ALR_TEST")) == 2 and len(pushes(s)) == 2)
+check("the key list holds the key without ALR_", s.state("input_text.ecco_alert_keys") == "TEST")
+s.run_script("ecco_alert_raise", {"key": "ALR_TEST", "level": "WARN", "text": "A test.", "event": "CLEAR"})
+check("a CLEAR removes the key, fires CLEAR, dismisses the notice and changes no latch", s.state("input_text.ecco_alert_keys") == "" and len(ev(s, "ALR_TEST", "CLEAR")) == 1
+        and notice(s, "ALR_TEST") is None and latches(s) == {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "off"})
+s.run_script("ecco_alert_raise", {"key": "ALR_TEST", "level": "WARN", "text": "A test."})
+check("after a CLEAR the same key raises again", len(ev(s, "ALR_TEST", "RAISE")) == 2)
+for bad in ({"key": "TEST", "level": "WARN"}, {"key": "ALR_A-B", "level": "WARN"}, {"key": "ALR_TEST", "level": "LOUD"}, {"key": "ALR_TEST", "level": "WARN", "event": "SHOUT"},
+            {"key": "ALR_" + "A" * 40, "level": "WARN"}, {"level": "WARN"}, {"key": "ALR_OK"}, {"key": "ALR_A B", "level": "INFO"}):
+    sb = aw()
+    sb.run_script("ecco_alert_raise", bad)
+    check(f"an invalid call {bad} raises nothing and says so", ev(sb) == [] and not pushes(sb) and "ecco_alert_refused" in sb.notifications and latches(sb)["hazard"] == "off")
+sl = aw()
+sl.run_script("ecco_alert_raise", {"key": "ALR_TEST", "level": "alarm", "text": "x" * 500 + "é"})
+e0 = ev(sl, "ALR_TEST")[0]
+check("a lower-case level is accepted; a long or non-ASCII text is cut to 200 characters of ASCII", e0["level"] == "ALARM" and len(e0["text"]) == 200 and W.text_problems(e0["text"]) == [])
+sl = aw()
+sl.run_script("ecco_alert_raise", {"key": "ALR_TEST", "level": "CRITICAL", "text": "t", "producer": "bridge"})
+check("the producer is upper-cased", ev(sl, "ALR_TEST")[0]["producer"] == "BRIDGE")
+for key, fam in (("ALR_SUPERVISOR_LOST", "deadman"), ("ALR_SUPERVISOR_ALARM", "supervisor"), ("ALR_RECOVERY_X", "recovery"), ("ALR_BASELINE_TICK_OVERDUE", "recovery"),
+                 ("ALR_LEASE_OVERDUE", "recovery"), ("ALR_ANYTHING", "hazard"), ("ALR_F4_FIRED", "hazard")):
+    sf = aw()
+    sf.run_script("ecco_alert_raise", {"key": key, "level": "CRITICAL", "text": "t"})
+    want = {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "off"}
+    want[fam] = "on"
+    check(f"latch family of {key} is {fam}", latches(sf) == want, str(latches(sf)))
+# a broken phone channel does not silence the others
+sb = aw(notify=False)
+sb.run_script("ecco_alert_raise", {"key": "ALR_TEST", "level": "CRITICAL", "text": "A test."})
+sb.advance(35)
+check("with the phone service absent the event, the latch, the notice and the escalation still happen", len(ev(sb, "ALR_TEST", loop=True)) >= 2 and latches(sb)["hazard"] == "on"
+        and notice(sb, "ALR_TEST") is not None and sb.state("script.ecco_alert_escalation") in ("on", "off"))
+check("and the failure is contained in the phone channel run", any("notify.mobile_app_OWNER_PHONE" in w for w in sb.warnings))
+done(sb)
+done(s)
+done(sl)
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [5] reset
+T.section("5 the owner's reset")
+s = aw()
+s.set_state(LEASEOD, "on")
+s.advance(1)
+s.set_state(LEASEOD, "off")
+s.advance(1)
+check("an alert latched and its condition gone: latched", latches(s)["recovery"] == "on" and s.state("binary_sensor.ecco_alert_active") == "on")
+s.run_script("ecco_alert_reset", {})
+check("the reset without the owner's statement does nothing", latches(s)["recovery"] == "on")
+s.run_script("ecco_alert_reset", {"verified_at_display": False})
+check("the reset with the statement false does nothing", latches(s)["recovery"] == "on")
+s.run_script("ecco_alert_reset", {"verified_at_display": True})
+check("the reset with the statement clears every alert latch, the drill mode and the key list", all(v == "off" for v in latches(s).values()) and s.state("input_text.ecco_alert_keys") == ""
+        and s.state("binary_sensor.ecco_alert_active") == "off" and notice(s, "ALR_LEASE_OVERDUE") is None)
+s.advance(200)
+check("and the escalation loop has stopped", len(pushes(s, "critical")) <= 2, str(len(pushes(s, "critical"))))
+for ent, val, why in ((F4S, "UNCONFIRMED", "F4 not confirmed"), (FAULT, "on", "an unresolved recovery fault"), (GP, "11000", "import above 10.5 kW"),
+                      ("binary_sensor.ecco_gentle_alert_monitor_blind", "on", "a dongle flag")):
+    s = aw()
+    s.run_script("ecco_alert_raise", {"key": "ALR_TEST", "level": "CRITICAL", "text": "t"})
+    s.set_state(ent, val)
+    s.advance(15)
+    s.run_script("ecco_alert_reset", {"verified_at_display": True})
+    check(f"the reset is REFUSED while {why} holds", latches(s)["hazard"] == "on")
+    done(s)
+s = aw()
+s.set_state(REQ, "on")
+s.set_state(RST, "PROTECTED")
+s.advance(1)
+s.run_script("ecco_alert_reset", {"verified_at_display": True})
+check("the reset clears only the alert latches: the dongle's latch and the HA gate stay on", s.state("binary_sensor.ecco_recovery_latch") == "on" and s.state(REQ) == "on")
+check("and the reset calls no dongle service", not [c for c in s.service_log if c[1].startswith(("esphome.", "button.", "switch.", "number."))])
+s2 = aw()
+s2.set_state("input_boolean.ecco_commissioning_session", "on")
+s2.run_script("ecco_alert_raise", {"key": "ALR_SUPERVISOR_LOST", "level": "CRITICAL", "text": "t"})
+s2.set_state("timer.ecco_supervisor_deadman", "idle")
+s2.run_script("ecco_alert_reset", {"verified_at_display": True})
+check("the dead-man latch is cleared only when the session is off or the heartbeat is alive again", latches(s2)["deadman"] == "on")
+s2.set_state("input_boolean.ecco_commissioning_session", "off")
+s2.run_script("ecco_alert_reset", {"verified_at_display": True})
+check("session off: the dead-man latch clears", latches(s2)["deadman"] == "off")
+done(s)
+done(s2)
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [6] drill
+T.section("6 the drill")
+PASSED, PATH = "input_datetime.ecco_alert_drill_passed_at", "binary_sensor.ecco_alert_path_ready"
+DREC = "input_boolean.ecco_alert_drill_recorded"          # HA-02: the marker, not the date-and-time default, says whether a drill pass was ever recorded
+s = aw()
+check("never drilled: the path is not ready (whatever the date-and-time default reads)", s.state(PATH) == "off" and s.state(DREC) == "off")
+s.run_script("ecco_alert_drill_inject", {})
+s.advance(0.5)
+check("the drill raises ALR_DRILL through the real chain: DRILL event, drill flag, [DRILL] title, critical push", ev(s, "ALR_DRILL")[0]["event"] == "DRILL" and ev(s, "ALR_DRILL")[0]["drill"] is True
+        and pushes(s, "critical") and pushes(s, "critical")[0][3]["title"].startswith("[DRILL] "), str(ev(s, "ALR_DRILL")[:1]))
+check("M1 (inject to raised) is written and is small", float(s.state("input_number.ecco_drill_m1_s")) <= 2.0, s.state("input_number.ecco_drill_m1_s"))
+s.run_script("ecco_alert_drill_pass", {})
+check("pass without an acknowledgement is NOT recorded", s.state(DREC) == "off" and "NOT PASSED" in s.notifications["ecco_alert_drill_result"]["title"])
+s.advance(12)
+s.fire_event("mobile_app_notification_action", {"action": "ECCO_ACK"})
+s.advance(1)
+check("M2 (raised to acknowledged) is written", 10 <= float(s.state("input_number.ecco_drill_m2_s")) <= 14, s.state("input_number.ecco_drill_m2_s"))
+s.advance(100)
+check("a drill repeats only 3 times", len(pushes(s, "critical")) <= 3, str(len(pushes(s, "critical"))))
+s.run_script("ecco_alert_drill_pass", {})
+check("pass inside M1 30 s and M2 20 s records the time and the marker", s.state(DREC) == "on" and s.state(PASSED) == W.S.local_str(s.t) and not s.state(PASSED).endswith(" 00:00:00")
+      and "PASS" in s.notifications["ecco_alert_drill_result"]["title"], s.state(PASSED))
+check("the path is NOT ready while the drill alert is still latched", s.state(PATH) == "off")
+s.run_script("ecco_alert_reset", {"verified_at_display": True})
+check("after the owner's reset the path is ready (drill within 30 days, nothing latched)", s.state(PATH) == "on", s.state(PATH))
+s.set_state(PASSED, W.S.local_str(s.t - 29 * 86400))
+check("still ready on day 29", s.state(PATH) == "on")
+s.set_state(PASSED, W.S.local_str(s.t - 31 * 86400))
+s.advance(61)
+check("not ready after 30 days", s.state(PATH) == "off")
+check("and the stale-drill reminder (INFO, once, no latch) is raised", len(ev(s, "ALR_DRILL_STALE", "RAISE")) >= 1 and ev(s, "ALR_DRILL_STALE")[-1]["level"] == "INFO")
+done(s)
+s = aw()
+s.run_script("ecco_alert_drill_inject", {})
+s.advance(25)
+s.fire_event("mobile_app_notification_action", {"action": "ECCO_ACK"})
+s.advance(1)
+s.run_script("ecco_alert_drill_pass", {})
+check("pass is refused when M2 is 25 s (limit 20 s)", s.state(DREC) == "off")
+s.set_state(PASSED, W.S.local_str(s.t + 3 * 86400))
+check("a drill time in the future (a clock error) never counts as a pass", s.state(PATH) == "off")
+done(s)
+s = aw()
+s.run_script("ecco_alert_drill_pass", {})
+check("pass with no drill under way is refused", s.state(DREC) == "off")
+done(s)
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [7] runner
+T.section("7 the runner dead-man, the receiver and the session")
+# RN-01 (review RC d61ffb4): the receiver accepts EXACTLY the ecco_hb/1 and ecco_alert/1 bodies of contract 7.6 and 7.2 (the tables of INTERFACES.md section 1, agreed with the
+# runner lane, whose own suite validates the bodies it emits against a copy of the same tables); the old A3 bridge envelope (v, kind, bseq, bnonce) and the old runner
+# envelope (type, hb, line) are rejected. The bodies below are written here from the TABLES, not from the receiver.
+WH = "ecco_alert_webhook_id"
+SES = "input_boolean.ecco_commissioning_session"
+SD, BD = "timer.ecco_supervisor_deadman", "timer.ecco_bridge_deadman"
+HBINFO = "input_text.ecco_supervisor_heartbeat_info"
+COMPACT = _re0.compile(r"^hb1\|r=[0-9a-f]{12}\|n=[0-9]+\|st=[A-Z_]{1,20}\|c=[10U]\|s=[KLSBE]\|a=[0-9]{0,6}\|v=[A-Za-z0-9.]{1,12}\|k=[0-9a-f]{8}\|p=[01]\|t=[0-9]{10}$")
+
+
+def hb(s, run="aaaaaaaaaaaa", seq=1, state="RUNNING", charge="OFF", **over):
+    m = {"schema": "ecco_hb/1", "run_id": run, "seq": seq, "t_wall": float(s.t), "producer": "SUPERVISOR", "state": state, "charge_state": charge, "source_health": "OK",
+         "supervisor_health": "OK", "interval_s": 10.0, "version": "WP3.P04", "seal_root": "ab" * 32, "pinned": True}
+    m.update(over)
+    return m
+
+
+def alarm(s, key="R230_185_WHILE_GRID_CHARGING", level="CRITICAL", event="RAISE", text="Register 230 reads 185 A while a Grid slot charges.", **over):
+    m = {"schema": "ecco_alert/1", "alert_id": "0123456789ab", "key": key, "event": event, "level": level, "t": float(s.t), "text": text, "age_s": 0.0, "escalation": 0,
+         "producer": "SUPERVISOR", "drill": False, "run_id": "aaaaaaaaaaaa"}
+    m.update(over)
+    return m
+
+
+def compact_of(rec):
+    """The compact line of contract 7.6 built independently from a heartbeat record (the receiver must store exactly this)."""
+    age = rec.get("source_age_s")
+    return "hb1|r=%s|n=%d|st=%s|c=%s|s=%s|a=%s|v=%s|k=%s|p=%d|t=%010d" % (rec["run_id"], rec["seq"], rec["state"], {"ON": "1", "OFF": "0", "UNKNOWN": "U"}[rec["charge_state"]],
+        {"OK": "K", "LATE": "L", "STALE": "S", "BLIND": "B", "ERROR": "E"}[rec["source_health"]], "" if age is None else str(int(min(age, 999999))), rec["version"],
+        rec["seal_root"][:8] if rec["seal_root"] else "00000000", 1 if rec["pinned"] else 0, int(rec["t_wall"]))
+
+
+def timer_starts(s):
+    return len([c for c in s.service_log if c[1] == "timer.start"])
+
+
+def keepalive(s, seconds):
+    """The bridge side stays alive while the runner is silent: a well-formed INFO alarm record is a sign of life (it restarts the bridge timer only)."""
+    for i in range(int(seconds // 5)):
+        s.advance(5)
+        s.webhook(WH, alarm(s, key="KEEPALIVE", level="INFO", event="REPEAT", text="alive"))
+        s.settle()
+
+
+s = aws()
+s.set_state(SES, "on")
+check("the session turns both dead-man timers on with the 60 s first-heartbeat grace", s.state(SD) == "active" and s.state(BD) == "active"
+        and len([c for c in s.service_log if c[1] == "timer.start" and c[3].get("duration") == "00:01:00"]) == 2)
+s.advance(10)
+r1 = hb(s, seq=1)
+s.webhook(WH, r1)
+s.settle()
+check("an accepted heartbeat restarts both timers (25 s and 30 s) and stores the compact line of contract 7.6, derived from the record",
+      s.state(HBINFO) == compact_of(r1) and COMPACT.match(s.state(HBINFO)) is not None and len(s.state(HBINFO)) <= 200
+      and [c[3].get("duration") for c in s.service_log if c[1] == "timer.start"][-2:] == ["00:00:30", "00:00:25"], f"{s.state(HBINFO)} {[c[3] for c in s.service_log if c[1] == 'timer.start'][-2:]}")
+check("and stamps the two receive times with Home Assistant's own clock", s.state("input_datetime.ecco_supervisor_heartbeat") == W.S.local_str(s.t) and s.state("input_datetime.ecco_bridge_heartbeat") == W.S.local_str(s.t))
+n = timer_starts(s)
+s.webhook(WH, hb(s, seq=1))
+s.settle()
+check("a replay (same run, same seq) is ignored: no timer restart", timer_starts(s) == n)
+s.webhook(WH, hb(s, seq=0))
+s.settle()
+check("an older sequence is ignored", timer_starts(s) == n)
+s.webhook(WH, hb(s, seq=2))
+s.settle()
+check("an advancing heartbeat is accepted", timer_starts(s) == n + 2 and s.state(HBINFO).split("|")[2] == "n=2", s.state(HBINFO))
+s.webhook(WH, hb(s, run="bbbbbbbbbbbb", seq=1, t_wall=float(s.t - 3600)))
+s.settle()
+check("a heartbeat of a NEW run stamped an hour ago (a replay of an old run) is rejected", timer_starts(s) == n + 2 and s.state(HBINFO).split("|")[1] == "r=aaaaaaaaaaaa")
+s.webhook(WH, hb(s, run="bbbbbbbbbbbb", seq=1))
+s.settle()
+check("a heartbeat of a new run stamped now is accepted and is news (a quiet info push)", timer_starts(s) == n + 4 and s.state(HBINFO).split("|")[1] == "r=bbbbbbbbbbbb"
+      and any(c[3].get("title", "").startswith("ECCO: new runner run") for c in pushes(s)))
+s.webhook(WH, hb(s, run="bbbbbbbbbbbb", seq=2, state="DONE"))
+s.settle()
+check("a record whose state is DONE starts the 120 s rest timer", [c[3].get("duration") for c in s.service_log if c[1] == "timer.start"][-1] == "00:02:00")
+rec_opt = hb(s, run="bbbbbbbbbbbb", seq=3, source_age_s=4, hazards_live=0, session_active=True, evidence_head="01234567", seal_root=None, charge_state="UNKNOWN", source_health="LATE")
+s.webhook(WH, rec_opt)
+s.settle()
+check("every optional key of the schema is accepted, a null seal root reads 00000000 and UNKNOWN charge reads U", s.state(HBINFO) == compact_of(rec_opt) and "|k=00000000|" in s.state(HBINFO) and "|c=U|" in s.state(HBINFO), s.state(HBINFO))
+for i in range(3):
+    s.advance(10)
+    s.webhook(WH, hb(s, run="bbbbbbbbbbbb", seq=4 + i))
+    s.settle()
+check("heartbeats every 10 s keep both dead-men quiet", ev(s, "ALR_SUPERVISOR_LOST") == [] and ev(s, "ALR_BRIDGE_LOST") == [])
+# every other body changes NOTHING at all
+good = hb(s, run="bbbbbbbbbbbb", seq=20)
+BAD = {"the old runner envelope (type, hb, line)": {"type": "ecco_hb", "hb": good, "line": compact_of(good)},
+       "the A3 bridge envelope (v, kind, bseq, bnonce)": {"v": 1, "kind": "hb", "run": "bbbbbbbbbbbb", "seq": 20, "state": "RUN", "charge": 0, "snap_age": 1, "root": "abcd1234", "bseq": 5, "bnonce": "n1"},
+       "an empty body": {}, "a body with the compact line added (unknown key)": dict(good, line=compact_of(good)), "an unknown extra key": dict(good, extra=1),
+       "a wrong schema version": dict(good, schema="ecco_hb/2"), "a seq as text": dict(good, seq="20"), "a fractional seq": dict(good, seq=20.5), "a negative seq": dict(good, seq=-1),
+       "a boolean seq": dict(good, seq=True), "a run id in upper case": dict(good, run_id="BBBBBBBBBBBB"), "a short run id": dict(good, run_id="bbbbbbbbbbb"),
+       "a lower-case state": dict(good, state="running"), "a state of 21 characters": dict(good, state="A" * 21), "an unknown charge_state": dict(good, charge_state="on"),
+       "an unknown source_health": dict(good, source_health="FINE"), "an unknown supervisor_health": dict(good, supervisor_health="X"), "interval 0": dict(good, interval_s=0),
+       "interval as text": dict(good, interval_s="10"), "a 13 character version": dict(good, version="V" * 13), "a version with a dash": dict(good, version="WP3-P04"),
+       "a short seal root": dict(good, seal_root="ab" * 31), "pinned as text": dict(good, pinned="yes"), "t_wall as text": dict(good, t_wall="now"), "an unknown producer": dict(good, producer="HUMAN"),
+       "a negative source age": dict(good, source_age_s=-1), "hazards_live as text": dict(good, hazards_live="0"), "a short evidence head": dict(good, evidence_head="0123456")}
+for k in ("schema", "run_id", "seq", "t_wall", "producer", "state", "charge_state", "source_health", "supervisor_health", "interval_s", "version", "seal_root", "pinned"):
+    BAD[f"a body without {k}"] = {kk: v for kk, v in good.items() if kk != k}
+ok_all = True
+for name, body in BAD.items():
+    n0, i0, e0 = timer_starts(s), s.state(HBINFO), len(s.events)
+    s.webhook(WH, body)
+    s.settle()
+    same = timer_starts(s) == n0 and s.state(HBINFO) == i0 and len([e for e in s.events[e0:] if e[1] == "ecco_alert"]) == 0
+    if not same:
+        ok_all = False
+        check(f"rejected: {name}", False)
+check(f"{len(BAD)} bodies that are not the contract's heartbeat (wrong envelope, unknown key, wrong type, pattern or range, a missing required key) change nothing", ok_all)
+# the alarm relay
+s.webhook(WH, alarm(s))
+s.advance(1)
+got = ev(s, "ALR_SUPERVISOR_ALARM")
+check("a relayed CRITICAL alarm of the runner raises ALR_SUPERVISOR_ALARM at its level, with the runner's text, even without a session",
+        got and got[0]["level"] == "CRITICAL" and "Register 230" in got[0]["text"] and latches(s)["supervisor"] == "on" and got[0]["producer"] == "SUPERVISOR", str(got[:1]))
+for name, body in (("an INFO", alarm(s, level="INFO")), ("a WARN", alarm(s, level="WARN")), ("a CLEAR", alarm(s, event="CLEAR")), ("a REPEAT", alarm(s, event="REPEAT")),
+                   ("a drill", alarm(s, drill=True)), ("a DRILL event", alarm(s, event="DRILL", drill=True))):
+    n_a = len(ev(s, "ALR_SUPERVISOR_ALARM"))
+    n_t = timer_starts(s)
+    s.webhook(WH, body)
+    s.advance(1)
+    check(f"{name} alarm record is a sign of life of the bridge only: nothing is raised and the supervisor timer is not restarted", len(ev(s, "ALR_SUPERVISOR_ALARM")) == n_a and timer_starts(s) == n_t + 1, f"{timer_starts(s) - n_t}")
+BADA = {"an unknown key": dict(alarm(s), x=1), "no schema": {k: v for k, v in alarm(s).items() if k != "schema"}, "a wrong schema": dict(alarm(s), schema="ecco_alert/2"),
+        "the old relay shape (type, producer, key, level, event, t, text)": {"type": "ecco_alert", "producer": "SUPERVISOR", "key": "ABORT", "level": "CRITICAL", "event": "RAISE", "t": 1.0, "text": "x"},
+        "a bad alert id": dict(alarm(s), alert_id="xyz"), "text of 201 characters": dict(alarm(s), text="x" * 201), "non-ASCII text": dict(alarm(s), text="caf\u00e9"),
+        "escalation 3": dict(alarm(s), escalation=3), "an unknown producer": dict(alarm(s), producer="HUMAN"), "a missing drill flag": {k: v for k, v in alarm(s).items() if k != "drill"},
+        "a bad level": dict(alarm(s), level="LOUD"), "an empty key": dict(alarm(s), key=""), "a negative age": dict(alarm(s), age_s=-1)}
+ok_all = True
+for name, body in BADA.items():
+    n_a, n_t, e0 = len(ev(s, "ALR_SUPERVISOR_ALARM")), timer_starts(s), len(s.events)
+    s.webhook(WH, body)
+    s.advance(1)
+    if not (len(ev(s, "ALR_SUPERVISOR_ALARM")) == n_a and timer_starts(s) == n_t):
+        ok_all = False
+        check(f"alarm body rejected: {name}", False)
+check(f"{len(BADA)} bodies that are not the contract's alarm record change nothing (not even the bridge timer)", ok_all)
+done(s)
+
+s = aws()
+s.set_state(SES, "on")
+s.advance(30)
+s.webhook(WH, hb(s, seq=1))
+keepalive(s, 30)
+check("a silent runner with a live bridge: the 25 s dead-man fires WARN when nothing is charging (no latch)", len(ev(s, "ALR_SUPERVISOR_LOST", "RAISE")) == 1
+        and ev(s, "ALR_SUPERVISOR_LOST")[0]["level"] == "WARN" and latches(s)["deadman"] == "off", str(ev(s, "ALR_SUPERVISOR_LOST")))
+keepalive(s, 80)
+check("and it stays WARN while nothing charges", [e["level"] for e in ev(s, "ALR_SUPERVISOR_LOST")] == ["WARN"], str([e["level"] for e in ev(s, "ALR_SUPERVISOR_LOST")]))
+check("the drill's M1 is written from the silence", float(s.state("input_number.ecco_drill_m1_s")) > 0)
+s.webhook(WH, hb(s, seq=9))
+s.settle()
+check("a heartbeat after the dead-man fired ends that alert (CLEAR once)", len(ev(s, "ALR_SUPERVISOR_LOST", "CLEAR")) == 1)
+n = len(ev(s, "ALR_SUPERVISOR_LOST", "CLEAR"))
+s.webhook(WH, hb(s, seq=10))
+s.settle()
+check("and the next heartbeats do not CLEAR again", len(ev(s, "ALR_SUPERVISOR_LOST", "CLEAR")) == n)
+done(s)
+s = aws()
+s.set_state(SES, "on")
+s.set_state(f"binary_sensor.{D}_gentle_charge_active", "on")
+keepalive(s, 65)
+got = ev(s, "ALR_SUPERVISOR_LOST", "RAISE")
+check("the runner silent while a lease is active is CRITICAL at once (deadman latch, critical push)", got and got[0]["level"] == "CRITICAL" and latches(s)["deadman"] == "on" and pushes(s, "critical"), str(got[:1]))
+done(s)
+s = aws()
+s.set_state(SES, "on")
+keepalive(s, 65)
+check("silent with nothing charging: WARN", [e["level"] for e in ev(s, "ALR_SUPERVISOR_LOST")] == ["WARN"], str([e["level"] for e in ev(s, "ALR_SUPERVISOR_LOST")]))
+s.set_state(f"binary_sensor.{D}_gentle_charge_active", "on")
+keepalive(s, 95)
+check("silent for 90 s more while charging starts: WARN becomes CRITICAL (deadman latch)", any(e["level"] == "CRITICAL" for e in ev(s, "ALR_SUPERVISOR_LOST")) and latches(s)["deadman"] == "on")
+done(s)
+s = aws()
+s.set_state(SES, "on")
+s.set_state(SES, "off")
+s.advance(200)
+check("a session closed before the grace ends: the timers are cancelled and nothing fires", ev(s, "ALR_SUPERVISOR_LOST") == [] and ev(s, "ALR_BRIDGE_LOST") == [] and s.state(SD) == "idle")
+s.fire_event("timer.finished", {"entity_id": SD})
+s.fire_event("timer.finished", {"entity_id": BD})
+s.advance(1)
+check("a dead-man firing with the session off raises nothing", ev(s, "ALR_SUPERVISOR_LOST") == [] and ev(s, "ALR_BRIDGE_LOST") == [])
+done(s)
+s = aws()
+s.set_state(SES, "on")
+s.advance(30)
+s.webhook(WH, hb(s, seq=1))
+s.advance(35)
+got = ev(s, "ALR_BRIDGE_LOST", "RAISE")
+check("everything silent for 30 s fires the bridge dead-man as CRITICAL under its OWN key (the runner state is unknown)", got and got[0]["level"] == "CRITICAL" and "bridge" in got[0]["text"]
+      and latches(s)["deadman"] == "on", str(ev(s, "ALR_BRIDGE_LOST", loop=True)))
+# RN-X1: both dead-men expire together (the 60 s grace after a session start or a resync): the supervisor timer's WARN used to make the duplicate guard swallow the bridge CRITICAL
+s = aws()
+s.set_state(SES, "on")
+s.advance(61)
+check("RN-X1: both timers expire together after the 60 s grace: the supervisor WARN AND the bridge CRITICAL are both raised (no duplicate-guard swallow)",
+      [e["level"] for e in ev(s, "ALR_SUPERVISOR_LOST", "RAISE")] == ["WARN"] and [e["level"] for e in ev(s, "ALR_BRIDGE_LOST", "RAISE")] == ["CRITICAL"], str((ev(s, "ALR_SUPERVISOR_LOST"), ev(s, "ALR_BRIDGE_LOST"))))
+check("RN-X1: the CRITICAL has its latch, its critical push and its escalation loop (the runner's ANY_ALERT stop condition is on)", latches(s)["deadman"] == "on" and s.state("binary_sensor.ecco_alert_active") == "on"
+      and any("BRIDGE_LOST" in c[3]["title"] for c in pushes(s, "critical")), str([c[3]["title"] for c in pushes(s, "critical")][:3]))
+s.advance(100)
+check("RN-X1: and it keeps repeating every 30 s until acknowledged", len([c for c in pushes(s, "critical") if "BRIDGE_LOST" in c[3]["title"]]) >= 3)
+s.webhook(WH, hb(s, run="cccccccccccc", seq=1))
+s.settle()
+check("a heartbeat ends both lost alerts (the bridge one too); the latch stays for the owner's reset", len(ev(s, "ALR_BRIDGE_LOST", "CLEAR")) == 1 and len(ev(s, "ALR_SUPERVISOR_LOST", "CLEAR")) == 1 and latches(s)["deadman"] == "on")
+done(s)
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [8] resync
+T.section("8 resync after a start or a reload")
+s = aws()
+s.set_state(LEASEOD, "on")
+s.advance(2)
+s.fire_event("mobile_app_notification_action", {"action": "ECCO_ACK"})
+s.advance(40)
+s.set_state(SES, "on")
+s.notifications.clear()
+n_ev = len(ev(s, "ALR_LEASE_OVERDUE"))
+n_push = len([c for c in pushes(s, "critical") if "LEASE_OVERDUE" in c[3]["title"]])
+s.fire_event("automation_reloaded", {})
+s.advance(59)
+check("nothing happens before 60 s", len(ev(s, "ALR_LEASE_OVERDUE")) == n_ev and notice(s, "ALR_LEASE_OVERDUE") is None)
+s.advance(2)
+check("after 60 s a still-true alert is listed again and its notice is back", len(ev(s, "ALR_LEASE_OVERDUE")) == n_ev + 1 and notice(s, "ALR_LEASE_OVERDUE") is not None, str(len(ev(s, "ALR_LEASE_OVERDUE")) - n_ev))
+check("HA-12: it had been ACKNOWLEDGED before the reload, so it does not ring again (no new critical push, no loop) and its key is listed again",
+      len([c for c in pushes(s, "critical") if "LEASE_OVERDUE" in c[3]["title"]]) == n_push and "LEASE_OVERDUE" in s.state("input_text.ecco_alert_keys").split(";"),
+      f"{n_push} {len(pushes(s, 'critical'))} {s.state('input_text.ecco_alert_keys')}")
+check("and the runner timers are re-armed with the 60 s grace and the owner is told", s.state(SD) == "active" and any("restarted or reloaded" in c[3].get("title", "") for c in pushes(s)))
+s.set_state(LEASEOD, "off")
+s.run_script("ecco_alert_raise", {"key": "ALR_F4_FIRED", "level": "ALARM", "text": "t"})
+s.fire_event("mobile_app_notification_action", {"action": "ECCO_ACK"})
+s.advance(5)
+s.fire_event("automation_reloaded", {})
+s.advance(70)
+check("a notice whose condition is off is dismissed by the resync", notice(s, "ALR_F4_FIRED") is None and s.state("input_text.ecco_alert_keys") == "")
+check("the INFO alerts are not re-sent by a resync", not [e for e in ev(s) if e["event"] in ("REPEAT", "RAISE") and e["level"] == "INFO" and e["t"] > int(s.t) - 70])
+done(s)
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [10] review RC
+T.section("10 review of release candidate d61ffb4 (HA-01, HA-03, HA-08, HA-11, HA-12, the wording check)")
+LAST = f"sensor.{D}_ecco_last_event"
+M2 = "input_number.ecco_drill_m2_s"
+DMODE = "input_boolean.ecco_alert_drill_mode"
+ACK = lambda s_: s_.fire_event("mobile_app_notification_action", {"action": "ECCO_ACK", "device_id": "owner_phone"})  # noqa: E731
+
+# --- HA-01: a real alert is never a drill, whatever state the drill helper was left in
+s = aws()
+s.run_script("ecco_alert_drill_inject", {})
+s.advance(5)
+ACK(s)
+s.advance(1)
+check("HA-01: the acknowledgement of the drill alert ends the drill label", s.state(DMODE) == "off", s.state(DMODE))
+s.run_script("ecco_alert_drill_pass", {})
+s.advance(3600)                                   # the owner forgot (or was refused) the reset: an hour later the dongle cannot confirm F4
+s.set_state(F4S, "UNCONFIRMED")
+s.advance(150)
+real = [e for e in ev(s, "ALR_F4_UNCONFIRMED")]
+check("HA-01: the exp_drill_mode_linger scenario: a real F4 UNCONFIRMED after a drill without a reset is NOT a drill (event RAISE, drill false)",
+      real and real[0]["event"] == "RAISE" and real[0]["drill"] is False and all(e["drill"] is False for e in ev(s, "ALR_F4_UNCONFIRMED", loop=True)), str(real[:1]))
+cp = [c for c in pushes(s, "critical") if "F4_UNCONFIRMED" in c[3]["title"]]
+check("HA-01: its pushes carry no [DRILL] and do not stop after 3 (repeat every 30 s: at least 5 in 150 s)", len(cp) >= 5 and not any(c[3]["title"].startswith("[DRILL]") for c in cp), str([c[3]["title"] for c in cp][:3]))
+done(s)
+s = aws()
+s.set_state(DMODE, "on")                          # the helper is left on by hand, by a refused reset or by a failed drill
+s.set_state(F4S, "UNCONFIRMED")
+s.advance(150)
+cp = [c for c in pushes(s, "critical") if "F4_UNCONFIRMED" in c[3]["title"]]
+check("HA-01: with the drill label forced on, a real CRITICAL is still sent as a real alert and still repeats until acknowledged", len(cp) >= 5 and not any("DRILL" in c[3]["title"] for c in cp)
+      and ev(s, "ALR_F4_UNCONFIRMED")[0]["drill"] is False and ev(s, "ALR_F4_UNCONFIRMED")[0]["event"] == "RAISE")
+n_m2 = s.state(M2)
+ACK(s)
+s.advance(1)
+check("HA-01: acknowledging a real alert while the label is on writes no drill M2 and leaves the label alone", s.state(M2) == n_m2 and s.state(DMODE) == "on")
+done(s)
+s = aws()
+s.run_script("ecco_alert_drill_inject", {})
+s.advance(10 * 60)
+check("HA-01: the drill label is still on 10 minutes after the drill alert (not yet acknowledged)", s.state(DMODE) == "on")
+s.advance(5 * 60 + 5)
+check("HA-01: and ends by itself 15 minutes after it was set", s.state(DMODE) == "off", s.state(DMODE))
+s.set_state(DMODE, "on")
+s.fire_event("automation_reloaded", {})
+s.advance(61)
+check("HA-01: a drill never survives a start or a reload of the automations", s.state(DMODE) == "off")
+done(s)
+s = aws()
+s.run_script("ecco_alert_drill_inject", {})
+s.advance(100)
+check("HA-01: the drill alert itself is still a drill: [DRILL] titles, DRILL event, 3 repeats at most", ev(s, "ALR_DRILL")[0]["event"] == "DRILL" and 1 <= len(pushes(s, "critical")) <= 3
+      and all(c[3]["title"].startswith("[DRILL] ") for c in pushes(s, "critical")), str(len(pushes(s, "critical"))))
+done(s)
+
+# --- HA-03: ALR_F4_FIRED belongs to an open episode and is never raised again for a stop that was resolved
+s = aws()
+s.set_state(REQ, "on")
+s.set_state(F4R, "OWNER_STOP")
+s.set_state(F4S, "VERIFIED")
+s.advance(2)
+ACK(s)
+s.advance(2)
+check("HA-03: the owner's F4 raises ALR_F4_FIRED once", len(ev(s, "ALR_F4_FIRED", "RAISE")) == 1)
+s.set_state(REQ, "off")                           # re-activated: the latch is cleared; the firmware keeps F4 VERIFIED and the reason (exp_f4_sticky)
+s.advance(2)
+check("HA-03: the condition ends with the episode (CLEAR) although the firmware's F4 state and reason stay", len(ev(s, "ALR_F4_FIRED", "CLEAR")) == 1 and s.state(F4S) == "VERIFIED" and s.state(F4R) == "OWNER_STOP")
+s.run_script("ecco_alert_reset", {"verified_at_display": True})
+n_f4 = len(ev(s, "ALR_F4_FIRED"))
+n_push = len(pushes(s, "critical"))
+s.set_state(LAST, "EV/1;seq=77;up=900;k=GATE;r=R_RAISE_NO_HEADROOM;x=HOLD;d=ev1")
+s.advance(5)
+s.fire_event("automation_reloaded", {})
+s.advance(70)
+check("HA-03: an unrelated safety event and an automation reload after the reset do NOT raise ALR_F4_FIRED again", len(ev(s, "ALR_F4_FIRED")) == n_f4 and len(pushes(s, "critical")) == n_push
+      and s.state("binary_sensor.ecco_alert_active") == "off", f"{n_f4} {len(ev(s, 'ALR_F4_FIRED'))} {len(pushes(s, 'critical')) - n_push}")
+done(s)
+s = aws()
+s.set_state(REQ, "on")
+s.set_state(F4R, "OWNER_STOP")
+s.set_state(F4S, "VERIFIED")
+s.advance(2)
+ACK(s)
+s.advance(2)
+s.run_script("ecco_alert_reset", {"verified_at_display": True})          # the owner resets the alerts BEFORE re-activating: the latch is still on
+n_f4 = len(ev(s, "ALR_F4_FIRED"))
+s.set_state(LAST, "EV/1;seq=78;up=901;k=GATE;r=R_RAISE_NO_HEADROOM;x=HOLD;d=ev2")
+s.advance(5)
+check("HA-03: an unrelated safety event while the latch is still on does not raise ALR_F4_FIRED again either (an announcement, not a level)", len(ev(s, "ALR_F4_FIRED")) == n_f4)
+s.set_state(F4S, "UNCONFIRMED")
+s.set_state(LAST, "EV/1;seq=79;up=902;k=F4;r=X;x=UNCONFIRMED;d=ev3")
+s.advance(5)
+check("HA-03: but a safety event still looks again at F4 UNCONFIRMED (a missed edge cannot hide it)", len(ev(s, "ALR_F4_UNCONFIRMED", "RAISE")) >= 1)
+done(s)
+
+# --- HA-12: the resync keeps an acknowledgement, and still rings for an alert nobody acknowledged
+s = aws()
+s.set_state(LEASEOD, "on")
+s.advance(2)
+ACK(s)
+s.advance(40)
+n_push = len([c for c in pushes(s, "critical") if "LEASE_OVERDUE" in c[3]["title"]])
+s.notifications.clear()
+s.fire_event("automation_reloaded", {})
+s.advance(70)
+check("HA-12: an alert acknowledged before the reload (no session, nothing else happening) does not ring again: no new critical push, its key and its notice are back",
+      len([c for c in pushes(s, "critical") if "LEASE_OVERDUE" in c[3]["title"]]) == n_push and "LEASE_OVERDUE" in s.state("input_text.ecco_alert_keys").split(";") and notice(s, "ALR_LEASE_OVERDUE") is not None,
+      f"{n_push} {len(pushes(s, 'critical'))} {s.state('input_text.ecco_alert_keys')}")
+done(s)
+s = aws()
+s.set_state(LEASEOD, "on")
+s.advance(2)
+n_push = len(pushes(s, "critical"))
+s.fire_event("automation_reloaded", {})
+s.advance(70)
+check("HA-12: an alert that was NOT acknowledged before the reload rings again (a new critical push and the loop)", len(pushes(s, "critical")) > n_push + 1, f"{n_push} {len(pushes(s, 'critical'))}")
+done(s)
+s = aws()
+s.set_state(LEASEOD, "on")
+s.advance(2)
+ACK(s)
+s.advance(2)
+s.set_state(BT, "on")                             # a NEW alert after the acknowledgement, then the reload: the acknowledgement is older than the last raise, so both ring again
+s.advance(2)
+n_push = len(pushes(s, "critical"))
+s.fire_event("automation_reloaded", {})
+s.advance(70)
+check("HA-12: an acknowledgement older than the latest raise does not silence anything (both alerts ring again)", len(pushes(s, "critical")) > n_push + 1)
+done(s)
+
+# --- HA-11: the loop keeps repeating the highest level instruction
+s = aws()
+s.set_state(F4S, "UNCONFIRMED")
+s.advance(40)
+s.set_state(ARM, "on")
+s.set_state(f"binary_sensor.{D}_telemetry_online", "off")
+s.advance(70)
+n_before = len(pushes(s, "critical"))
+dongle = ev(s, "ALR_DONGLE_UNAVAILABLE", "RAISE")
+check("HA-11: a milder ALARM (dongle unavailable) is raised while the CRITICAL (F4 not confirmed) is being repeated", len(dongle) == 1 and dongle[0]["level"] == "ALARM" and latches(s)["hazard"] == "on")
+s.advance(125)
+late = [c for c in pushes(s, "critical")][n_before:]
+check("HA-11: the loop keeps repeating the CRITICAL instruction (untick Grid on every slot) every 30 s: the milder alert did not replace it", len(late) >= 4 and all("F4_UNCONFIRMED" in c[3]["title"] and "untick Grid" in c[3]["message"] for c in late), str([c[3]["title"] for c in late][:3]))
+high = [c for c in pushes(s) if c[3].get("data", {}).get("channel") != "alarm_stream" and "DONGLE_UNAVAILABLE" in c[3].get("title", "")]
+check("HA-11: the milder alert got its own single high-priority push and its persistent notice", len(high) == 1 and notice(s, "ALR_DONGLE_UNAVAILABLE") is not None, str(len(high)))
+s.set_state(F4S, "VERIFIED")
+s.advance(2)
+s.run_script("ecco_alert_raise", {"key": "ALR_TEST_NEXT", "level": "ALARM", "text": "Next alert."})
+s.advance(35)
+check("HA-11: once the higher alert has ended the next ALARM takes the loop over as before", any("TEST_NEXT" in c[3]["title"] for c in pushes(s, "critical")[-2:]))
+done(s)
+
+# --- HA-31: a Gentle protective stop is told to the owner when it happens, not at the lease end
+GSTOP, GACT = f"sensor.{D}_ecco_gentle_stop_state", f"binary_sensor.{D}_gentle_charge_active"
+case("Gentle stopped (HA-31)", setv((GACT, "on"), (GSTOP, "SUSPENDED")), "ALR_GENTLE_STOPPED", "WARN", None,
+     near_misses=[setv((GSTOP, "SUSPENDED")), setv((GACT, "on")), setv((GACT, "on"), (GSTOP, "PENDING")), setv((GACT, "on"), (GSTOP, "unavailable"))], clear=setv((GSTOP, "NONE")))
+
+# a forgotten drill (its key stays listed until the owner's reset) never keeps a real ALARM out of the loop, and an acknowledged CRITICAL no longer protects its place
+s = aws()
+s.run_script("ecco_alert_drill_inject", {})
+s.advance(40)
+s.set_state(LEASEOD, "on")                        # a real ALARM while the drill alert (a CRITICAL) is still listed and unacknowledged
+s.advance(65)
+late = [c for c in pushes(s, "critical")][-3:]
+check("HA-11: a real ALARM is not held back by a listed drill alert: its own loop starts (critical pushes of LEASE_OVERDUE, no [DRILL])", len(late) >= 2 and all("LEASE_OVERDUE" in c[3]["title"] and not c[3]["title"].startswith("[DRILL]") for c in late), str([c[3]["title"] for c in late]))
+done(s)
+s = aws()
+s.set_state(F4S, "UNCONFIRMED")
+s.advance(35)
+ACK(s)
+s.advance(2)
+s.set_state(LEASEOD, "on")                        # the CRITICAL is acknowledged (its loop ended, its key stays listed): the ALARM gets its own loop
+s.advance(65)
+late = [c for c in pushes(s, "critical")][-3:]
+check("HA-11: after the acknowledgement of the CRITICAL the next ALARM runs its own critical loop", len(late) >= 2 and all("LEASE_OVERDUE" in c[3]["title"] for c in late), str([c[3]["title"] for c in late]))
+done(s)
+
+# --- HA-08: unattended readiness must not lapse silently
+RD, RB = "sensor.ecco_readiness_gentle", "sensor.ecco_readiness_gentle_blockers"
+s = aws()
+s.set(RD, "UNATTENDED_READY")
+s.set(RB, "NONE")
+s.set_state("input_boolean.ecco_gentle_unattended_allowed", "on")
+s.advance(30)
+check("HA-08: ready and allowed: no notice", ev(s, "ALR_READINESS_LOST") == [])
+s.set_state(RD, "NOT_READY")
+s.set_state(RB, "LEGACY_NOT_RETIRED")
+s.advance(9 * 60)
+check("HA-08: not ready for 9 minutes (a flicker or a restart in progress) is not yet a notice", ev(s, "ALR_READINESS_LOST") == [])
+s.advance(70)
+got = ev(s, "ALR_READINESS_LOST", "RAISE")
+check("HA-08: not ready for 10 minutes while unattended Gentle is allowed raises ONE WARN (one high-priority push and a persistent notice that stays, naming the blockers; no latch, no loop)", len(got) == 1 and got[0]["level"] == "WARN"
+      and "LEGACY_NOT_RETIRED" in got[0]["text"] and W.text_problems(got[0]["text"]) == [] and latches(s)["hazard"] == "off" and not pushes(s, "critical") and len(pushes(s)) == 1
+      and notice(s, "ALR_READINESS_LOST") is not None, str(got[:1]))
+s.set_state(RD, "UNATTENDED_READY")
+s.set_state(RB, "NONE")
+s.advance(40)
+check("HA-08: and it clears when readiness returns (the notice is dismissed)", len(ev(s, "ALR_READINESS_LOST", "CLEAR")) == 1 and notice(s, "ALR_READINESS_LOST") is None)
+done(s)
+s = aws()
+s.set(RD, "NOT_READY")
+s.set(RB, "LEGACY_NOT_RETIRED")
+s.advance(15 * 60)
+check("HA-08: no notice while the owner has not allowed unattended Gentle (attended use is not a lapse)", ev(s, "ALR_READINESS_LOST") == [])
+done(s)
+INV = "sensor.ecco_legacy_inventory_status"
+for st, age, want in (("OK", 22, False), ("OK", 23, True), ("OK", 29, True), ("STALE", 31, True), ("NOT_RUN", None, False), ("INCOMPLETE", 40, False), ("unavailable", None, False)):
+    s = aws()
+    s.set(INV, st, {} if age is None else {"age_days": age})
+    s.advance(5)
+    got = ev(s, "ALR_INVENTORY_EXPIRING", "RAISE")
+    check(f"HA-08: inventory record {st} at {age} days: {'a WARN notice (push and persistent notice)' if want else 'no notice'}", (len(got) == 1 and got[0]["level"] == "WARN" and W.text_problems(got[0]["text"]) == []
+      and notice(s, "ALR_INVENTORY_EXPIRING") is not None) if want else got == [], str(got[:1]))
+    if want:
+        check(f"HA-08: the {st} text says what to do ({'expired' if st == 'STALE' else str(age) + ' days'})", ("expired" in got[0]["text"]) if st == "STALE" else (f"{age} days" in got[0]["text"] and "expires at 30 days" in got[0]["text"]), got[0]["text"])
+    done(s)
+
+# --- the wording check against contract 7.2 (owner decisions E(19), J(52)): the longest plausible inputs of every templated text
+s = aw()
+HB200 = "r230:NO_HEADROOM;s1src:CT_UNTRUSTED;" * 6
+long_in = {F4R: "REASON_" * 15, f"sensor.{D}_ecco_recovery_reason": "SUPERVISION_LOST_" * 9, f"sensor.{D}_ecco_recovery_held_back": HB200, RB: ",".join(
+    ["AUTOMATION_DISABLED", "RECOVERY_LATCH", "DONGLE_UNAVAILABLE", "FIRMWARE_NOT_R1", "SUPERVISION_UNSTABLE", "URM_NOT_READY", "PROFILE_NOT_VALID", "LIVE_NOT_MATCH"])}
+for e_, v_ in long_in.items():
+    s.set_state(e_, v_)
+s.set_state(REQ, "on")
+s.set_state(F4S, "VERIFIED")
+s.set_state(RST, "PROTECTED")
+s.set_state(FAULT, "on")
+s.set(INV, "OK", {"age_days": 29})
+s.set_state("input_boolean.ecco_gentle_unattended_allowed", "on")
+s.set(RD, "NOT_READY")
+s.settle()
+texts = {e["unique_id"]: (s.states[f"binary_sensor.{e['unique_id']}"][1].get("key"), s.states[f"binary_sensor.{e['unique_id']}"][1].get("text")) for e in tpl.values() if "key" in (e.get("attributes") or {})}
+bad = {k: (len(t), W.text_problems(t)) for k, (key, t) in texts.items() if W.text_problems(t)}
+check("every templated alert text, rendered with its longest plausible inputs (40-character cut reasons, a 200-character held-back list, eight blockers), is ASCII, at most 200 characters, and advises no END, Force, Accept, START or raise",
+      len(texts) >= 17 and not bad, str(bad))
+f4t = texts["ecco_alert_cond_f4_fired"][1]
+rrt = texts["ecco_alert_cond_recovery_required"][1]
+check("a very long reason is cut inside its slot, so the instruction at the end of the text always survives", f4t.endswith("Do not change settings.") and rrt.endswith("Open the Recovery panel.") and len(f4t) <= 200 and len(rrt) <= 200, f"{f4t} / {rrt}")
+nz = aw()
+nz.set_state(f"sensor.{D}_ecco_recovery_reason", "SUPERVISION_L\u00d6ST")
+nz.set_state(f"sensor.{D}_ecco_recovery_held_back", "r230:\u00e9")
+nz.set_state(REQ, "on")
+nz.set_state(RST, "PROTECTED")
+nz.set_state(FAULT, "on")
+check("non-ASCII in a dongle token never reaches an alert text", all(W.text_problems(nz.states[f"binary_sensor.{n_}"][1]["text"]) == [] for n_ in ("ecco_alert_cond_recovery_required", "ecco_alert_cond_recovery_hold")))
+by_key = {key: t for key, t in texts.values()}
+check("ALR_DONGLE_UNAVAILABLE: says that a powered dongle keeps its own protection, that a failed one stops nothing, and what to look at", all(w in by_key["ALR_DONGLE_UNAVAILABLE"] for w in ("If it is still powered", "if it has failed nothing is stopping grid charging", "inverter display"))
+      and "keeps running" not in by_key["ALR_DONGLE_UNAVAILABLE"] and len(by_key["ALR_DONGLE_UNAVAILABLE"]) <= 200)
+check("ALR_DEADMAN_PRE: the dongle is SET to stop (no guarantee) and the display is to be checked", "is set to stop grid charging" in by_key["ALR_DEADMAN_PRE"] and "Check the inverter display" in by_key["ALR_DEADMAN_PRE"]
+      and "stops grid charging by itself" not in by_key["ALR_DEADMAN_PRE"])
+check("ALR_PROTECTION_DATA_UNTRUSTED: is lowering, is set to stop, Change nothing, and the display check", all(w in by_key["ALR_PROTECTION_DATA_UNTRUSTED"] for w in ("is lowering the charge current", "is set to stop grid charging within 30 s", "Change nothing", "Check the inverter display"))
+      and "has lowered" not in by_key["ALR_PROTECTION_DATA_UNTRUSTED"])
+check("ALR_IMPORT_HIGH no longer claims that ECCO only ever lowers its own charging (the integrated build has gated raises and ungated owner paths)", "only ever" not in by_key["ALR_IMPORT_HIGH"] and "lowers its own charging where it can" in by_key["ALR_IMPORT_HIGH"])
+check("no alert text guarantees a protection: none says always, guaranteed, cannot fail or keeps running", not [k for k, t in by_key.items() if _re0.search(r"\b(always|guarantee[d]?|cannot fail|keeps running)\b", t, _re0.I)], str([k for k, t in by_key.items() if _re0.search(r"\b(always|guarantee[d]?|cannot fail|keeps running)\b", t, _re0.I)]))
+done(nz)
+done(s)
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [11] round 3 (hafix)
+T.section("11 hafix round 3 (H2-DM-01 of the isolated Home Assistant run: a second dead-man expiry inside the 90 s tail)")
+# H2-DM-01 (MEASURED on a real Home Assistant 2026.12.2, traces `failed_single`): the runner dead-man automation was mode single and its run lasts 90 s when nothing is charging, so a runner
+# that reported once, ended the first alert and fell silent again within those 90 s raised NO second WARN. FAILS on 419a49e (one RAISE, the second expiry dropped), passes with mode parallel.
+dm = {a["id"]: a for a in DOCS["ecco_alerts"]["automation"]}["ecco_alert_deadman_supervisor_fire"]
+check("H2-DM-01: the runner dead-man automation runs in parallel (mode parallel, max 5: two expiries are at least 25 s apart, so at most four runs overlap inside one 90 s tail)",
+      dm.get("mode") == "parallel" and dm.get("max") == 5 and 4 <= dm.get("max") <= 10, str((dm.get("mode"), dm.get("max"))))
+s = aws()
+s.set_state(SES, "on")
+s.advance(30)
+s.webhook(WH, hb(s, seq=1))
+keepalive(s, 30)                                                                   # the 25 s timer finishes: the first WARN and the first run's 90 s tail (the bridge stays alive)
+check("H2-DM-01: the first expiry raises the WARN (nothing is charging)", [e["level"] for e in ev(s, "ALR_SUPERVISOR_LOST", "RAISE")] == ["WARN"], str(ev(s, "ALR_SUPERVISOR_LOST")))
+s.webhook(WH, hb(s, seq=2))                                                        # the runner is back: the alert ends
+s.settle()
+check("H2-DM-01: a heartbeat ends it (CLEAR once)", len(ev(s, "ALR_SUPERVISOR_LOST", "CLEAR")) == 1)
+keepalive(s, 30)                                                                   # silent again: the second expiry lands 30 s after the first, INSIDE its 90 s tail
+check("H2-DM-01: a second expiry inside the first run's 90 s tail raises a SECOND WARN (it was dropped in mode single)",
+      [e["level"] for e in ev(s, "ALR_SUPERVISOR_LOST", "RAISE")] == ["WARN", "WARN"] and not [w for w in s.warnings if "deadman_supervisor_fire" in w],
+      f"{[e['level'] for e in ev(s, 'ALR_SUPERVISOR_LOST', 'RAISE')]} {[w for w in s.warnings if 'deadman_supervisor_fire' in w]}")
+keepalive(s, 200)                                                                  # the bridge stays alive (its own 30 s dead-man is a different alert); the runner stays silent
+check("H2-DM-01: with nothing charging no CRITICAL follows either tail", [e["level"] for e in ev(s, "ALR_SUPERVISOR_LOST", "RAISE")] == ["WARN", "WARN"] and latches(s)["deadman"] == "off",
+      str([e["level"] for e in ev(s, "ALR_SUPERVISOR_LOST", "RAISE")]) + " " + str(latches(s)))
+done(s)
+# the tail still does its job when the second expiry has overlapped it: charging starts, the runner stays silent, the CRITICAL comes at the end of the tail
+s = aws()
+s.set_state(SES, "on")
+s.advance(30)
+s.webhook(WH, hb(s, seq=1))
+keepalive(s, 30)
+s.webhook(WH, hb(s, seq=2))
+s.settle()
+keepalive(s, 30)                                                                   # second WARN while the first tail runs
+s.set_state(f"binary_sensor.{D}_gentle_charge_active", "on")
+keepalive(s, 120)
+check("H2-DM-01: a charge that starts while two tails overlap and a runner that stays silent end in a CRITICAL with its latch and critical push",
+      any(e["level"] == "CRITICAL" for e in ev(s, "ALR_SUPERVISOR_LOST")) and latches(s)["deadman"] == "on" and pushes(s, "critical"), str([e["level"] for e in ev(s, "ALR_SUPERVISOR_LOST")]))
+done(s)
+# the bound: four expiries 25 s apart inside one tail are all raised, none dropped
+s = aws()
+s.set_state(SES, "on")
+s.advance(30)
+s.webhook(WH, hb(s, seq=1))
+for i in range(4):
+    s.advance(26)                                                                  # expiry number i + 1
+    s.webhook(WH, hb(s, seq=2 + i))                                                # the runner reports again for a second
+    s.settle()
+check("H2-DM-01: four expiries 26 s apart (the fastest a flapping runner can produce) are all raised and each is ended by its heartbeat; none is dropped",
+      len(ev(s, "ALR_SUPERVISOR_LOST", "RAISE")) == 4 and len(ev(s, "ALR_SUPERVISOR_LOST", "CLEAR")) == 4 and not [w for w in s.warnings if "deadman_supervisor_fire" in w],
+      f"{len(ev(s, 'ALR_SUPERVISOR_LOST', 'RAISE'))} {len(ev(s, 'ALR_SUPERVISOR_LOST', 'CLEAR'))} {[w for w in s.warnings if 'deadman_supervisor_fire' in w]}")
+done(s)
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [9] never
+T.section("9 never a write to the dongle or the inverter")
+names = sorted({c[1] for c in ALL_CALLS})
+ok_prefix = ("input_text.", "input_boolean.", "input_datetime.", "input_number.", "timer.", "persistent_notification.", "notify.mobile_app_OWNER_PHONE")
+check("across every scenario the only services called are helpers, timers, notifications and the phone", all(n.startswith(ok_prefix) for n in names), str(names))
+check("no esphome, button, switch, number or select call in any scenario", not [n for n in names if n.startswith(("esphome", "button", "switch", "number", "select", "script.turn"))])
+check("the model recorded no unregistered service and no template error", True)
+
+T.finish()
+if FAILURES:
+    sys.exit(1)

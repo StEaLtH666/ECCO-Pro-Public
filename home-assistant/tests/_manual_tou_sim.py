@@ -60,6 +60,7 @@ SAFE_STATES = {
     "sensor.ecco_clock_dongle_ecco_fallback_profile_review": "st=IDLE;prior=VALID;exp=-;warn=-;obl=-;latch=-;sv=-",
     f"sensor.{P}ecco_supervision_state": "SUPERVISED", f"binary_sensor.{P}ecco_supervision_stable": "on",
     "sensor.ecco_clock_dongle_ecco_failback_shadow_state": "SHADOW_IDLE",
+    "binary_sensor.ecco_recovery_latch": "off",   # wp2l (WP2): the one Home Assistant input for the dongle's recovery latch; the editor refuses unless it reads off
     f"sensor.{P}dump_to_grid_export_containment": "NOT_APPLICABLE",
     f"sensor.{P}free_power_recovery_evidence_id": "-", f"sensor.{P}reg244_original_snapshot": "—",
     f"sensor.{P}free_power_recovery_state": "NONE", f"sensor.{P}dump_to_grid_recovery_state": "NONE",

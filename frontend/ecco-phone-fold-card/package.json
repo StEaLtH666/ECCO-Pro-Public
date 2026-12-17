@@ -1,0 +1,25 @@
+{
+  "name": "ecco-phone-fold-card",
+  "version": "0.1.0",
+  "description": "A Home Assistant Lovelace card that hosts the weather card and the forecast dampening tile and folds them behind one heading on a phone (HA7). Read-only: it calls no service, stores nothing and forwards the Home Assistant object to the cards it hosts.",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "custom-card",
+    "phone",
+    "fold",
+    "read-only"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "devDependencies": {
+    "esbuild": "0.28.1",
+    "typescript": "5.9.3"
+  }
+}

@@ -1157,8 +1157,11 @@ def main() -> int:
           # editor's package, dongle model and suite, which read six reserved ids), nothing else
           and set(CH.entry("acs0").banned_files) == {"home-assistant/packages/ecco_tou_target_soc_edit.yaml", "home-assistant/tests/_manual_tou_sim.py",
                                                      "home-assistant/tests/test_ecco_tou_target_soc_edit.py"}
+          # int1 (R1 integration, WP7 CCR-3): its entry declares exactly the generated Geek dashboard, nothing else (UI3, part E: the generated Production dashboard of the dashboard phase 2 holds
+          # no reserved word, so its declaration is retired; the equality with the live scan below is unchanged)
+          and set(CH.entry("int1").banned_files) == {"home-assistant/dashboards/ecco_geek.yaml"}
           and set(leaks) == set(CH.entry("fbb1").banned_files) | set(CH.entry("fbb3").banned_files) | set(CH.entry("fbc3").banned_files)
-          | set(CH.entry("acs0").banned_files), str(leaks))
+          | set(CH.entry("acs0").banned_files) | set(CH.entry("int1").banned_files), str(leaks))
     scan_dirs = ("firmware", "registry", "tools", "home-assistant", "frontend", "deployment", "health", "influxdb", ".github")
     suffixes = {".h", ".hpp", ".c", ".cpp", ".yaml", ".yml", ".py", ".ts", ".js", ".json", ".ps1", ".psm1", ".sh", ".jinja"}
     fb_a_tests = {"registry/tests/test_fallback_profile_schema.py", "registry/tests/test_fallback_profile_host_compile.py"}
@@ -1464,9 +1467,10 @@ def main() -> int:
     # -----------------------------------------------------------------------
     nvs_src = (ROOT / "registry/tests/test_fallback_nvs_keyhash.py").read_text(encoding="utf-8")
     dur_src = (ROOT / "registry/tests/test_fallback_durable_harness.py").read_text(encoding="utf-8")
-    check("test_fallback_nvs_keyhash.py: the entity-preference count pin is exactly `n_num == 6 and n_sw == 10` (was 9: the one new template switch) "
-          "with an FB-B2 comment, and it still excludes selects", "n_num == 6 and n_sw == 10 and not any(p == \"select\" for p, _n in ENTITIES))" in nvs_src
-          and "# FB-B2: n_sw 9 -> 10" in nvs_src and nvs_src.count("n_sw == ") == 1)
+    # r1fw1 (ECCO R1 firmware wiring): the pin follows the deliberate edit of test_fallback_nvs_keyhash.py (n_sw 10 -> 11: the one new template switch `ECCO Recovery Arm`); both comments must stay
+    check("test_fallback_nvs_keyhash.py: the entity-preference count pin is exactly `n_num == 6 and n_sw == 11` (9 -> 10 by FB-B2: the Fallback Profile Arm; 10 -> 11 by r1fw1: the ECCO Recovery Arm) "
+          "with both comments, and it still excludes selects", "n_num == 6 and n_sw == 11 and not any(p == \"select\" for p, _n in ENTITIES))" in nvs_src
+          and "# FB-B2: n_sw 9 -> 10" in nvs_src and "# r1fw1 (ECCO R1 firmware wiring): n_sw 10 -> 11" in nvs_src and nvs_src.count("n_sw == ") == 1)
     arrays_pin = ('FBB1_ARRAY_GLOBALS = {"fallback_profile_bytes": ("uint8_t", 96), "fallback_witness_bytes": ("uint8_t", 48),\n'
                   '                      "fallback_profile_pass1": ("uint16_t", 31), "fallback_profile_pass2": ("uint16_t", 31),\n'
                   '                      "fallback_profile_cand_words": ("uint16_t", 31),\n'

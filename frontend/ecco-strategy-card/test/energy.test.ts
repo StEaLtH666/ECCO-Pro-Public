@@ -1,0 +1,246 @@
+// Energy tiles, cost bounds and every honest fallback; the Gentle working figures; confidence; the sun curve; tomorrow's weather.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readAutoInputs } from "../src/model/autoInputs.ts";
+import { LEVEL_BARS, LEVEL_WORD, lowestOf, notRated } from "../src/model/confidence.ts";
+import { costBounds, gridKwhOf, todayTiles, tomorrowTiles, tomorrowWeather } from "../src/model/energy.ts";
+import type { WeatherInputs } from "../src/model/energy.ts";
+import { readIntel } from "../src/model/intel.ts";
+import { sunCurve } from "../src/model/sun.ts";
+import { COPY } from "../src/copy.ts";
+import { ENTITIES, NOW, TZ, autoInputs, baseStates, config, richAdvice, s } from "./support.ts";
+import type { States } from "../../ecco-design/src/types.ts";
+
+const ID = ENTITIES.gentle_auto_inputs;
+
+// ---- the Gentle working figures ---------------------------------------------------------------------------------------------------------
+
+test("auto_inputs: exactly 23 fields with an OK first field, else not read", () => {
+  const ok = readAutoInputs({ [ID]: s(autoInputs()) }, ID);
+  assert.deepEqual(ok, { ok: true, targetPct: 80, levelPct: 57, kwhToAdd: 7.3, efficiency: 0.9, done: false });
+  const done = readAutoInputs({ [ID]: s(autoInputs({ done: 1 })) }, ID);
+  assert.ok(done.ok && done.done === true);
+  const bad = readAutoInputs({ [ID]: s("BAD;SOC_UNKNOWN;the battery level is not known") }, ID);
+  assert.equal(bad.ok, false);
+  const fields = autoInputs().split(";");
+  assert.equal(readAutoInputs({ [ID]: s(fields.slice(0, 22).join(";")) }, ID).ok, false, "22 fields: the positional order cannot be trusted");
+  assert.equal(readAutoInputs({ [ID]: s([...fields, "9"].join(";")) }, ID).ok, false, "24 fields");
+  assert.equal(readAutoInputs({ [ID]: s(["BAD", ...fields.slice(1)].join(";")) }, ID).ok, false);
+  assert.equal(readAutoInputs({ [ID]: s("unavailable") }, ID).ok, false);
+  assert.equal(readAutoInputs({}, ID).ok, false);
+  assert.equal(readAutoInputs({}, undefined).ok, false);
+});
+
+test("auto_inputs: a field that is not a plain decimal is null, never a number", () => {
+  const f = autoInputs().split(";");
+  f[10] = "7300 Wh";
+  f[3] = "";
+  f[17] = "1.5";
+  const r = readAutoInputs({ [ID]: s(f.join(";")) }, ID);
+  assert.ok(r.ok);
+  if (r.ok) {
+    assert.equal(r.kwhToAdd, null);
+    assert.equal(r.levelPct, null);
+    assert.equal(r.efficiency, null, "an efficiency above 1 is not an efficiency");
+  }
+});
+
+// ---- Today's tiles ------------------------------------------------------------------------------------------------------------------------
+
+const tile = (tiles: ReturnType<typeof todayTiles>, key: string) => tiles.find((t) => t.key === key) as NonNullable<ReturnType<typeof todayTiles>[number]>;
+
+test("Today: charged and import are Measured, still to add is an Estimate with the points to go, solar so far sits beside the forecast", () => {
+  const states = baseStates(NOW);
+  const t = todayTiles(states, config(), readAutoInputs(states, ID));
+  assert.deepEqual(t.map((x) => x.key), ["charged", "to-add", "import", "solar"]);
+  assert.equal(tile(t, "charged").figure.n, "5.3");
+  assert.equal(tile(t, "charged").kindLabel, "Measured");
+  assert.equal(tile(t, "import").figure.n, "7.3");
+  assert.equal(tile(t, "import").kindLabel, "Measured");
+  const add = tile(t, "to-add");
+  assert.equal(add.figure.n, "7.3");
+  assert.equal(add.figure.state, "estimate", "an estimate carries the tilde and the dotted underline");
+  assert.equal(add.kindLabel, "Estimate");
+  assert.equal(add.sub, "23 points to go");
+  const sol = tile(t, "solar");
+  assert.equal(sol.figure.n, "0.4");
+  assert.equal(sol.sub, "of 3.8 kWh forecast today");
+});
+
+test("Today: a counter or the Gentle figures that cannot be read print no digit, say why at figure size, and carry no kind label", () => {
+  const states = baseStates(NOW, {
+    [ENTITIES.energy_battery_charge_today]: s("unavailable"),
+    [ENTITIES.energy_grid_import_today]: s("unknown"),
+    [ENTITIES.energy_pv_today]: s("12 kWh"),
+    [ENTITIES.gentle_auto_inputs]: s("BAD;HOUSE_UNKNOWN;the house load is not known"),
+  });
+  const t = todayTiles(states, config(), readAutoInputs(states, ID));
+  for (const k of ["charged", "to-add", "import", "solar"]) {
+    const x = tile(t, k);
+    assert.equal(x.figure.hasValue, false, k);
+    assert.equal(x.figure.n, "Not available", k);
+    assert.equal(x.kindLabel, null, k);
+    assert.ok(x.sub.length > 5, `${k}: the reason is printed`);
+    assert.ok(!/\d/.test(x.figure.n), k);
+  }
+  assert.equal(tile(t, "import").figure.state, "unknown", "unknown is not unavailable");
+  assert.equal(tile(t, "charged").figure.state, "unavailable");
+  const noForecast = todayTiles(baseStates(NOW, { [ENTITIES.solar_today]: s("unavailable") }), config(), { ok: false, reason: "x" });
+  assert.equal(tile(noForecast, "solar").sub, COPY.tiles.solarSoFar.subNoForecast, "no forecast to compare: said, not defaulted to 0");
+});
+
+test("Today: the target already reached is 0.0 kWh still to add; no entity set up is 'not set up', never a zero", () => {
+  const states = baseStates(NOW, { [ENTITIES.gentle_auto_inputs]: s(autoInputs({ done: 1 })) });
+  assert.equal(tile(todayTiles(states, config(), readAutoInputs(states, ID)), "to-add").sub, COPY.tiles.toAdd.subDone);
+  const bare = config({ entities: {} });
+  const t = todayTiles({}, bare, readAutoInputs({}, undefined));
+  for (const x of t) assert.equal(x.figure.hasValue, false);
+  assert.equal(tile(t, "charged").sub, COPY.tiles.notSetUp);
+});
+
+// ---- Tomorrow's tiles ---------------------------------------------------------------------------------------------------------------------
+
+const WEATHER: WeatherInputs = { daily: [{ datetime: "2030-01-16T12:00:00+00:00", condition: "sunny", temperature: 4, templow: 1 }, { datetime: "2030-01-17T12:00:00+00:00", condition: "cloudy", temperature: 9.4, templow: 5.6, precipitation: 3.44 }], tz: TZ, tempUnit: "\u00b0C", precipUnit: "mm" };
+
+test("tomorrowWeather: the entry for tomorrow's own date, with the unit stripped to ASCII; none is none", () => {
+  const w = tomorrowWeather(WEATHER, "2030-01-17");
+  assert.deepEqual(w, { condition: "Cloudy", highText: "9", lowText: "6", rainText: ", rain 3.4 mm", detail: "9 / 6 C, rain 3.4 mm" });
+  assert.equal(tomorrowWeather(WEATHER, "2030-01-20"), null, "no entry for that day is never replaced by another day's");
+  assert.equal(tomorrowWeather({ ...WEATHER, daily: null }, "2030-01-17"), null);
+  const noUnit = tomorrowWeather({ ...WEATHER, tempUnit: null, precipUnit: null }, "2030-01-17");
+  assert.equal(noUnit?.detail, null, "a number with no unit is not printed");
+  const bad = tomorrowWeather({ ...WEATHER, daily: [{ datetime: "garbage", condition: "sunny" }] }, "2030-01-17");
+  assert.equal(bad, null);
+});
+
+test("Tomorrow: solar (Forecast), the morning level (Forecast, estimate styling), grid energy (Forecast) and the weather (Forecast)", () => {
+  const states = richAdvice(baseStates(NOW), { grid_charge_kwh: 3.8 });
+  const intel = readIntel(states, NOW);
+  const w = tomorrowWeather(WEATHER, "2030-01-17");
+  const t = tomorrowTiles(states, config(), intel, w, true);
+  const by = (k: string) => t.find((x) => x.key === k) as (typeof t)[number];
+  assert.deepEqual(t.map((x) => x.key), ["solar", "morning", "grid", "weather"]);
+  assert.equal(by("solar").figure.n, "4.4");
+  assert.equal(by("solar").kindLabel, "Forecast");
+  assert.equal(by("morning").figure.n, "72");
+  assert.equal(by("morning").figure.unit, "%");
+  assert.equal(by("morning").figure.state, "estimate");
+  assert.equal(by("grid").figure.n, "3.8");
+  assert.equal(by("weather").figure.n, "Cloudy");
+  assert.equal(by("weather").sub, "9 / 6 C, rain 3.4 mm");
+  for (const x of t) assert.equal(x.kindLabel, "Forecast");
+});
+
+test("Tomorrow: grid energy not stated is 'Not available' with the window-start explanation, not a zero", () => {
+  const states = baseStates(NOW);
+  const intel = readIntel(states, NOW);
+  assert.equal(gridKwhOf(intel), null, "the fixture's advice states no grid energy");
+  const t = tomorrowTiles(states, config(), intel, null, false);
+  const g = t.find((x) => x.key === "grid") as (typeof t)[number];
+  assert.equal(g.figure.n, "Not available");
+  assert.equal(g.sub, COPY.tiles.gridEnergy.na);
+  assert.equal(g.kindLabel, null);
+  const wx = t.find((x) => x.key === "weather") as (typeof t)[number];
+  assert.equal(wx.figure.hasValue, false);
+  assert.match(wx.sub, /not arrived yet/);
+});
+
+test("Tomorrow: with no current advice (stale, paused, blocked) no morning figure and no grid figure is printed", () => {
+  const states = baseStates(NOW);
+  states["sensor.ecco_intel_status"] = { state: "STALE", attributes: { ...(states["sensor.ecco_intel_status"]?.attributes as object), status: "STALE" } };
+  const intel = readIntel(states, NOW);
+  const t = tomorrowTiles(states, config(), intel, null, false);
+  for (const k of ["morning", "grid"]) {
+    const x = t.find((y) => y.key === k) as (typeof t)[number];
+    assert.equal(x.figure.hasValue, false, k);
+    assert.ok(!/\d/.test(x.figure.n), k);
+  }
+});
+
+test("Tomorrow: a solar forecast that cannot be read is not available, and one that is not set up says so", () => {
+  const bad = tomorrowTiles(baseStates(NOW, { [ENTITIES.solar_tomorrow]: s("unavailable") }), config(), readIntel(baseStates(NOW), NOW), null, false);
+  assert.equal((bad.find((x) => x.key === "solar") as (typeof bad)[number]).figure.hasValue, false);
+  const bare = tomorrowTiles({}, config({ entities: {} }), readIntel({}, NOW), null, false);
+  assert.equal((bare.find((x) => x.key === "solar") as (typeof bare)[number]).sub, COPY.tiles.notSetUp);
+});
+
+// ---- cost -----------------------------------------------------------------------------------------------------------------------------
+
+test("cost bounds: grid energy times the day's lowest and highest rate, as pounds with two decimals", () => {
+  const states = baseStates(NOW);
+  const c = costBounds(states, config(), "tomorrow", 4, "next");
+  assert.equal(c.between, "between GBP 0.30 and GBP 1.19");
+  assert.equal(c.reason, null);
+  assert.equal(c.note, COPY.cost.note);
+  assert.equal(c.label, COPY.cost.labelTomorrow);
+  const t = costBounds(states, config(), "today", 3, "today");
+  assert.equal(t.between, "between GBP 0.23 and GBP 0.89");
+  assert.equal(t.label, COPY.cost.labelToday);
+});
+
+test("cost fallbacks: no tariff, rates not published, energy not stated, a negative rate; each says why and prints no price", () => {
+  const cfg = config();
+  const cases: [string, States, number | null, "next" | "today", "today" | "tomorrow", string][] = [
+    ["tomorrow: tariff not ready", baseStates(NOW, { [ENTITIES.tariff_ready]: s("off") }), 4, "next", "tomorrow", COPY.cost.noTariffTomorrow],
+    ["tomorrow: ready flag unreadable", baseStates(NOW, { [ENTITIES.tariff_ready]: s("unavailable") }), 4, "next", "tomorrow", COPY.cost.noTariffTomorrow],
+    ["tomorrow: a rate is unreadable", baseStates(NOW, { [ENTITIES.next_day_max_rate]: s("unknown") }), 4, "next", "tomorrow", COPY.cost.noTariffTomorrow],
+    ["tomorrow: highest below lowest", baseStates(NOW, { [ENTITIES.next_day_max_rate]: s("5") }), 4, "next", "tomorrow", COPY.cost.noTariffTomorrow],
+    ["tomorrow: energy not stated", baseStates(NOW), null, "next", "tomorrow", COPY.cost.noEnergy],
+    ["tomorrow: negative energy", baseStates(NOW), -1, "next", "tomorrow", COPY.cost.noEnergy],
+    ["tomorrow: a negative rate", baseStates(NOW, { [ENTITIES.next_day_min_rate]: s("-2.5") }), 4, "next", "tomorrow", COPY.cost.negative],
+    ["today: no verified tariff", baseStates(NOW, { [ENTITIES.today_cheap_rate]: s("unavailable") }), 3, "today", "today", COPY.cost.noTariffToday],
+    ["today: energy not stated", baseStates(NOW), null, "today", "today", COPY.cost.noEnergy],
+  ];
+  for (const [name, st, kwh, pair, which, reason] of cases) {
+    const c = costBounds(st, cfg, which, kwh, pair);
+    assert.equal(c.between, null, name);
+    assert.equal(c.reason, reason, name);
+    assert.equal(c.note, null, name);
+  }
+  const bare = costBounds({}, config({ entities: {} }), "tomorrow", 4, "next");
+  assert.equal(bare.between, null, "nothing set up: no price");
+});
+
+// ---- confidence -----------------------------------------------------------------------------------------------------------------------
+
+test("confidence: the lowest of the parts, with the parts' own words; any part not rated makes the whole not rated", () => {
+  const c = lowestOf([{ label: "charge target", level: "HIGH" }, { label: "solar", level: "MEDIUM" }, { label: "overnight use", level: "MEDIUM" }]);
+  assert.equal(c.level, "MEDIUM");
+  assert.equal(c.n, LEVEL_BARS.MEDIUM);
+  assert.equal(c.word, "Medium");
+  assert.deepEqual(c.parts.map((p) => `${p.label} ${p.word}`), ["charge target High", "solar Medium", "overnight use Medium"]);
+  assert.equal(c.rated, true);
+  assert.equal(lowestOf([{ label: "a", level: "HIGH" }, { label: "b", level: "LOW" }, { label: "c", level: "MEDIUM" }]).word, "Low");
+  assert.equal(lowestOf([{ label: "a", level: "HIGH" }, { label: "b", level: "INSUFFICIENT" }]).word, LEVEL_WORD.INSUFFICIENT);
+  const missing = lowestOf([{ label: "a", level: "HIGH" }, { label: "b", level: null }]);
+  assert.equal(missing.word, "Not rated");
+  assert.equal(missing.n, 0);
+  assert.equal(missing.level, null, "a missing part is never read as high");
+  assert.equal(missing.rated, false);
+  assert.deepEqual(missing.parts.map((p) => p.word), ["High", "not rated"]);
+  assert.equal(lowestOf([]).word, "Not rated");
+  const n = notRated();
+  assert.deepEqual([n.n, n.word, n.level, n.rated], [0, "Not rated", null, false]);
+});
+
+// ---- the sun curve -----------------------------------------------------------------------------------------------------------------------
+
+function solcastEntity(day: string, kwhByHour: Record<number, number>, extra: unknown[] = []): States {
+  const rows = Object.entries(kwhByHour).map(([h, v]) => ({ period_start: `${day}T${String(h).padStart(2, "0")}:00:00+00:00`, pv_estimate: v, pv_estimate10: v * 0.7, pv_estimate90: v * 1.2 }));
+  return { [ENTITIES.solcast_tomorrow]: s("4.4", { detailedHourly: [...rows, ...extra] }) };
+}
+
+test("sun curve: the hourly shape of the day from the Solcast sensor; malformed rows are skipped; no data is no curve", () => {
+  const st = solcastEntity("2030-01-17", { 8: 0.2, 9: 0.6, 10: 1.1, 11: 1.4, 12: 1.5, 13: 1.2, 14: 0.7 }, [null, { period_start: "garbage", pv_estimate: 3 }, { period_start: "2030-01-17T15:00:00+00:00", pv_estimate: -1 }]);
+  const c = sunCurve(st, ENTITIES.solcast_tomorrow, "2030-01-17", TZ);
+  assert.ok(c);
+  if (!c) return;
+  assert.equal(c.points.length, 7);
+  assert.deepEqual(c.points[0], { minute: 480, kwh: 0.2 });
+  assert.equal(c.peakKwh, 1.5);
+  assert.ok(Math.abs(c.totalKwh - 6.7) < 1e-9);
+  assert.equal(sunCurve(st, ENTITIES.solcast_tomorrow, "2030-01-18", TZ), null, "another day's rows are not this day's curve");
+  assert.equal(sunCurve({}, ENTITIES.solcast_tomorrow, "2030-01-17", TZ), null);
+  assert.equal(sunCurve(st, undefined, "2030-01-17", TZ), null);
+  assert.equal(sunCurve({ [ENTITIES.solcast_tomorrow]: s("4.4") }, ENTITIES.solcast_tomorrow, "2030-01-17", TZ), null, "no hourly attribute: no curve, no invented shape");
+});

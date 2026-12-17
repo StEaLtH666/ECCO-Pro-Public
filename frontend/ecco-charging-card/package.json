@@ -1,0 +1,30 @@
+{
+  "name": "ecco-charging-card",
+  "version": "0.1.0",
+  "description": "The ECCO Charging card: the prominent Gentle Charging interface (gauge, actual power, expected finish, target, charging window, the plain explanation) and the master Charging card. Views: tonight, gentle, master, settings, full. Read-only except the four Gentle helper writes and Skip tonight, each through a closed allow-list.",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "custom-card",
+    "hacs",
+    "energy",
+    "battery",
+    "gentle-charging"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test --test-concurrency=1 \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "lit": "^3.1.4"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.1",
+    "typescript": "^5.5.4"
+  }
+}

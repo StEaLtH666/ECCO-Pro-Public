@@ -733,20 +733,21 @@ check("every path's ordered Modbus op list identical to 6c62417 (pinned hash; th
 check("written register set unchanged: 22-24, 230, 232, 244, 250-261, 268-279",
       set(surface) == {22, 23, 24, 230, 232, 244, *range(250, 262), *range(268, 280)})
 check("no new register-244 writer (exactly the five pre-SG-01 writers)",
-      surface[244] == ["apply_reg244_settings", "dump_lockout_containment", "restore_dump_to_grid_snapshot",
-                       "restore_reg244_snapshot", "start_dump_to_grid_override"])
+      surface[244] == ["apply_reg244_settings", "dump_lockout_containment", "r1_pump", "restore_dump_to_grid_snapshot",
+                       "restore_reg244_snapshot", "start_dump_to_grid_override"])  # r1fw1: +r1_pump (DELIBERATE: the R1 pump writes 244 toward 2 only)
 # gcl1 (Gentle Smart Charging, S3): register 230 gains TWO writers of the Gentle executor, gentle_charge_apply and gentle_charge_restore (each ONE FC16 of ONE word; the
 # set of written registers above is unchanged). The FREE POWER writers of 230 are still exactly START, the automatic restore and Force; the two Gentle ones are pinned
 # by name here and in test_write_surface_invariants.py / test_gentle_charge_executor.py.
 check("no new Free Power writer: 230 is written only by START, the automatic restore and Force (plus gcl1's two Gentle writers)",
-      surface[230] == ["free_power_recovery_force_restore_dispatch", "gentle_charge_apply", "gentle_charge_restore",
-                       "restore_free_power_snapshot_dispatch", "start_free_power_override"])
+      surface[230] == ["free_power_recovery_force_restore_dispatch", "gentle_charge_apply", "gentle_charge_restore", "r1_pump",
+                       "restore_free_power_snapshot_dispatch", "start_free_power_override"])  # r1fw1: +r1_pump (the gated raise, the decrease-only step-down)
 check("no new Dump writer: 256-261 writers are exactly the pre-SG-01 set",
-      all(surface[r] == sorted([f"apply_manual_slot{r - 255}", "dump_controller_tick", "free_power_recovery_force_restore_dispatch",
+      all(surface[r] == sorted([f"apply_manual_slot{r - 255}", "dump_controller_tick", "free_power_recovery_force_restore_dispatch", "r1_pump",
                                 "restore_dump_to_grid_snapshot", "restore_free_power_snapshot_dispatch",
                                 "start_dump_to_grid_override", "start_free_power_override"]) for r in range(256, 262)))
 check("no new unguarded writer (only the pre-existing RTC path outside the write mutex)",
-      aws.unguarded_write_paths(paths) == [{"script": "write_inverter_rtc", "reason": "never sets manual_write_in_progress"}])
+      aws.unguarded_write_paths(paths) == [{"script": "write_inverter_rtc", "reason": "never sets manual_write_in_progress"},
+                                            {"script": "r1_pump", "reason": "never sets manual_write_in_progress"}])  # r1fw1: F4 must not wait for the shared mutex (own flag r1_op_in_progress)
 check("no hidden Modbus access anywhere: zero unknown-extent writes and zero bus-access findings (raw C++ bus/UART "
       "calls, ModbusCommandItem/queue_command, uart.write, modbus_controller) across the whole YAML and includes",
       WS["unknown_extent_writes"] == [] and WS["bus_access_findings"] == [])

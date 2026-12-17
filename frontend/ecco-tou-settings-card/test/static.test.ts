@@ -240,6 +240,85 @@ describe("authority in the source", () => {
   });
 });
 
+// ---- the shared design files the bundle carries (HA8, review VH3-08) -----------------------------------------------------------------------------------------------------
+// Since HA7 the card imports frontend/ecco-design/src/phonefold.ts (and what that imports): its code is in the bundle but is not in the card's own src folder, so the pins above never saw it.
+// They now scan it too. It reaches the page's window object in exactly ONE place, `el.ownerDocument?.defaultView`, and reads exactly one property of it, `innerWidth`.
+const DESIGN_SRC = join(CARD, "..", "ecco-design", "src");
+
+/** Every shared design file the card's sources import, directly or through another design file (relative imports only). */
+function designFiles(): { name: string; text: string }[] {
+  const seen = new Map<string, string>();
+  const queue = sources.flatMap((s) => [...s.text.matchAll(/from "\.\.\/\.\.\/ecco-design\/src\/([a-z.]+\.ts)"/g)].map((m) => m[1] as string));
+  while (queue.length) {
+    const f = queue.pop() as string;
+    if (seen.has(f)) continue;
+    const text = read(join(DESIGN_SRC, f));
+    seen.set(f, text);
+    for (const m of text.matchAll(/from "\.\/([a-z.]+\.ts)"/g)) queue.push(m[1] as string);
+  }
+  return [...seen.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([f, text]) => ({ name: `ecco-design/src/${f}`, text }));
+}
+
+/** The window-reach pins over the shared design files: one `ownerDocument?.defaultView`, one property read from it (innerWidth), nothing else that reaches the page. */
+export function designReachProblems(files: { name: string; text: string }[]): string[] {
+  const out: string[] = [];
+  let uses = 0;
+  for (const f of files) {
+    const code = codeOnly(f.text);
+    uses += (code.match(/\bownerDocument\??\.defaultView\b/g) ?? []).length;
+    const bare = code.replace(/\bownerDocument\??\.defaultView\b/g, "").replace(/\bdefaultView\??:/g, "");
+    if (/\bdefaultView\b/.test(bare)) out.push(`${f.name}: defaultView used other than as ownerDocument?.defaultView`);
+    const props = new Set([...code.matchAll(/\bview\??\.([A-Za-z_]+)/g)].map((m) => m[1] as string));
+    for (const p of props) if (p !== "innerWidth") out.push(`${f.name}: the window object's property ${p} is read (only innerWidth may be)`);
+    if (/\b(?:ownerDocument|defaultView)\b[^;\n]*\b(?:location|top|parent|opener|frames|open|postMessage|document|localStorage|sessionStorage)\b/.test(code)) out.push(`${f.name}: a route from the window object`);
+  }
+  if (uses !== 1) out.push(`ownerDocument?.defaultView used ${uses} times across the design files, expected exactly 1`);
+  return out;
+}
+
+describe("the shared design files the bundle carries (VH3-08)", () => {
+  const design = designFiles();
+
+  it("the import graph is found: phonefold.ts and the text helper it imports", () => {
+    assert.deepEqual(design.map((d) => d.name), ["ecco-design/src/phonefold.ts", "ecco-design/src/text.ts"]);
+  });
+
+  it("they pass the same authority pins as the card's own sources: no call site, no route, no forbidden API", () => {
+    for (const d of design) {
+      for (const tok of FORBIDDEN) assert.ok(!d.text.includes(tok), `${d.name}: ${tok}`);
+      for (const re of FORBIDDEN_RE) assert.ok(!re.test(d.text), `${d.name}: ${re}`);
+    }
+    assert.deepEqual(sourceAuthorityProblems([...sources, ...design]), []);
+  });
+
+  it("exactly one use of ownerDocument?.defaultView, reading innerWidth only; the card's own src has none; the bundle carries one of each", () => {
+    assert.deepEqual(designReachProblems(design), []);
+    for (const s of sources) assert.ok(!/\bdefaultView\b|\bownerDocument\b/.test(codeOnly(s.text)), `${s.name}: the card itself never reaches the window object`);
+    assert.equal((dist.match(/\bdefaultView\b/g) ?? []).length, 1, "one defaultView in the bundle");
+    assert.equal((dist.match(/\bownerDocument\b/g) ?? []).length, 1, "one ownerDocument in the bundle");
+    assert.deepEqual([...dist.matchAll(/\w\??\.(innerWidth|innerHeight|location|top|parent|opener|frames|postMessage|document|localStorage|sessionStorage)\b/g)].map((m) => m[1]).sort(), ["innerWidth", "innerWidth"], "the only window property the bundle names is innerWidth (twice: the type test and the read)");
+  });
+
+  it("mutation: a second window route in a design file, a second property read, or a second defaultView use fails the pins", () => {
+    const phone = design.find((d) => d.name === "ecco-design/src/phonefold.ts") as { name: string; text: string };
+    const mutate = (extra: string): { name: string; text: string }[] => design.map((d) => (d === phone ? { ...d, text: `${d.text}\n${extra}\n` } : d));
+    for (const extra of [
+      "export const p = (el: { ownerDocument?: { defaultView?: { parent?: unknown } | null } | null }) => el.ownerDocument?.defaultView?.parent;",
+      "export const q = (el: WidthSource) => { const view = el.ownerDocument?.defaultView ?? null; return view !== null ? view.location : null; };",
+      "export const r = (el: WidthSource) => { const view = el.ownerDocument?.defaultView ?? null; return view !== null ? view.localStorage : null; };",
+      "export const t = (el: WidthSource) => el.ownerDocument?.defaultView;",
+      "export const u = () => document.querySelector('home-assistant');",
+      "export const v = (f: (a: string) => void) => f.call(undefined, 'x');",
+    ]) {
+      const problems = [...designReachProblems(mutate(extra)), ...sourceAuthorityProblems([...sources, ...mutate(extra)])];
+      assert.ok(problems.length >= 1, `${extra}: not caught`);
+    }
+    assert.deepEqual(designReachProblems(design), [], "the control: the unmutated files pass");
+    // the bundle pins see a second use too
+    assert.ok((`${dist};var z=n.ownerDocument?.defaultView`.match(/\bdefaultView\b/g) ?? []).length === 2);
+  });
+});
+
 describe("authority in the built bundle", () => {
   it("names no forbidden API and exactly the three script targets", () => {
     for (const tok of FORBIDDEN) assert.ok(!dist.includes(tok), tok);

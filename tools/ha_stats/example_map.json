@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "comment": "Placeholders only. An older source is used up to the cut; to 'auto' means the first complete local day of the next source. state_mode 'reconstruct' continues the counter backwards from the next source (the older ids are daily counters, their own state is not a lifetime value).",
+  "pairs": [
+    {
+      "target": "sensor.ecco_energy_pv_total",
+      "segments": [
+        {"source": "sensor.legacy_integration_summary_day_pv", "to": "auto", "state_mode": "reconstruct"},
+        {"source": "sensor.SITE_ecco_clock_dongle_ecco_total_pv_energy"}
+      ]
+    }
+  ]
+}

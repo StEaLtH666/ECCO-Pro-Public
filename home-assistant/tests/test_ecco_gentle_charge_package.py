@@ -107,6 +107,7 @@ def prepare(pkg: dict):
     bins = []
     blocks = []
     selects = pkg.pop("input_select", None) or {}
+    pkg.pop("timer", None)      # the reset-hold timer: the shared interpreter has no timer domain, this file's Env models it (timer.start)
     pkg.pop("sensor", None)
     thissens = []
     for blk in pkg.get("template") or []:
@@ -167,12 +168,15 @@ class Env:
     on...) BEFORE any trigger is armed, so no change of it is ever seen by a trigger, then the start triggers fire."""
 
     def __init__(self, text: str = TEXT, start: str = "2026-12-05 01:00:00", arm: bool = True, ack: bool = True, tou: bool = True,
-                 boot: bool = False, pre=None, auto: bool = False):
+                 boot: bool = False, pre=None, auto: bool = False, fresh: bool = False, r1: bool = False):
         pkg = yaml.safe_load(text)
         sim, self.bins, self.tps, froms, fors, selects, self.thissens = prepare(pkg)
         # auto=True: the template sensors that read their own previous state (the automatic request) are evaluated into the state machine on every
         # state change and minute (the interpreter renders a sensor on read and has no `this`); the older suites leave it off (they are in Manual mode).
         self.auto = auto
+        self.r1 = r1                    # True: the dongle writes its request acknowledgement line (firmware of release R1); False: no such entity (the plan age is the only answer)
+        self.fresh = fresh              # True: the owner's helpers hold what Home Assistant gives a helper without initial and without a restored state (the minimum, the seed flag off)
+        self.events: list[tuple[float, str, dict]] = []     # the bus events the script fires (the shared interpreter has no event action: this file adds it)
         self.pw = P.PlanWorld(start, [sim])
         self.w = self.pw.w
         self.w.env.globals["states"] = _StatesX(self.w)
@@ -194,6 +198,19 @@ class Env:
         for s in ("set_plan",):
             w.service_handlers[SET_PLAN] = lambda e, d: None
         orig_call = w.call
+        # the event action, which the shared interpreter lacks (it is edited nowhere: its digest is pinned), is added to this world's script runner
+        orig_action = self.ha._action
+
+        def _action(act, v):
+            if "event" in act:
+                data = {k: (w.render_native(val, v) if isinstance(val, str) else val) for k, val in (act.get("event_data") or {}).items()}
+                self.events.append((w.t, str(act["event"]), data))
+                return v
+                yield   # noqa: E501 (makes this a generator like the interpreter's own _action)
+            result = yield from orig_action(act, v)
+            return result
+
+        self.ha._action = _action
 
         def call(service, ents, data):
             if service in self.missing:
@@ -208,6 +225,7 @@ class Env:
         w.service_handlers["switch.turn_on"] = lambda e, d: self._switch(e, True)
         w.service_handlers["switch.turn_off"] = lambda e, d: self._switch(e, False)
         w.service_handlers["button.press"] = lambda e, d: self._press(e)
+        w.service_handlers["timer.start"] = lambda e, d: self._timer_start(e)
         # The shared interpreter reads only entity_id / to of a state trigger (the assurance lab pins its digest, so it is not edited here). Home
         # Assistant also requires the OLD state to equal from:, so unavailable -> off does NOT fire a trigger with from: "on": honoured here.
         for a in self.ha.automations:
@@ -218,6 +236,11 @@ class Env:
             if wf:
                 a.fire = self._for_filter(a.fire, wf)
         self._healthy(tou)
+        if not fresh:       # a running system: the helpers hold what the owner (or the first-run seed) left in them
+            for k, v in (("request_manual", 120), ("floor", 120), ("import_ceiling", 11000), ("aim_buffer", 60), ("normal_current", 185), ("manual_target_soc", 0)):
+                self.pw.num("input_number.ecco_gentle_" + k, v)
+            self.pw.set_time("input_datetime.ecco_gentle_manual_window_end", "07:00:00")
+            self.pw.w.set("input_boolean.ecco_gentle_defaults_seeded", "on")
         for name, cfg in selects.items():
             w.set(f"input_select.{name}", cfg.get("initial", cfg["options"][0]))
         self.pw.w.set(ARM, "on" if arm else "off")
@@ -330,6 +353,15 @@ class Env:
         w.set(f"number.{d}_gentle_charge_minimum_current", "120")
         w.set("sensor.ecco_plan_export_hold", "clear", {"held_by": ""})
         w.set(WE, "off")
+        # release R1: the recovery latch (off = clear), the readiness (the readiness package is judged by test_ecco_readiness.py; here it is an input), the owner's standing setting,
+        # the reset-hold timer, the control package's effective target (unknown = absent), the request acknowledgement (unavailable = a firmware without that line) and a measured charge
+        w.set("binary_sensor.ecco_recovery_latch", "off")
+        w.set("sensor.ecco_readiness_gentle", "ATTENDED_READY", {"attended_blockers": "NONE", "unattended_blockers": "NONE"})
+        w.set("input_boolean.ecco_gentle_automation_enabled", "on")
+        w.set("timer.ecco_gentle_reset_hold", "idle")
+        w.set("sensor.ecco_gentle_effective_target_soc", "unknown")
+        w.set(f"sensor.{d}_ecco_request_ack", "NONE" if self.r1 else "unavailable")
+        w.set(f"sensor.{d}_ecco_battery_output_power", "-3000")
         if tou:
             times = ["00:30", "05:30", "07:00", "16:00", "19:00", "23:30"]
             for i, t in enumerate(times, 1):
@@ -348,16 +380,26 @@ class Env:
             self.w.set(SN + "plan_age", str(int(self.w.t - self.accept_t)))
         self.w.after(10, self._age_tick)
 
+    def _ack(self, seq: int, ok: bool, rc: str = "NONE") -> None:
+        if self.r1:
+            self.w.set(f"sensor.{D}_ecco_request_ack", f"seq={seq};feat=GENTLE;res={'ACCEPTED' if ok else 'REFUSED'};rc={rc};up={int(self.w.t)}")
+
+    def _timer_start(self, entity: str) -> None:
+        self.w.set(entity, "active")
+        self.w.after(600, lambda: self.w.set(entity, "idle"))
+
     def _plan(self, data: dict):
         if self.offline:
             return
         if not self.accept or int(data["plan_seq"]) <= self.last_seq:
             self.refused.append(data)
+            self._ack(int(data["plan_seq"]), False, "R_PLAN_SEQ" if self.accept else "R_PLAN_BAD_TIME")
             return
         self.last_seq = int(data["plan_seq"])
         self.accepted.append(dict(data, t=self.w.t))
         self.accept_t = self.w.t
         self.w.set(SN + "plan_age", "0")
+        self._ack(int(data["plan_seq"]), True)
 
     def _switch(self, entity: str, on: bool):
         # The simulated dongle keeps the write enable on until a press or a turn-off: it does NOT model the firmware's own 60 s arm window
@@ -376,8 +418,10 @@ class Env:
         armed = self.w.state(WE) == "on"
         self.w.set(WE, "off")
         if armed and self.start_ok and self.accept_t is not None and self.w.t - self.accept_t <= 1200:
+            self._ack(0, True)
             self.w.after(5, self.lease_on)
         else:
+            self._ack(0, False, "R_START_NO_PLAN" if self.accept_t is None else "R_START_NOT_ARMED")
             self.w.set(SN + "status", "REJECTED - START refused")
 
     def lease_on(self):
@@ -396,8 +440,8 @@ class Env:
     def run(self, seconds: float) -> None:
         self.w.run_until(self.w.t + seconds)
 
-    def start(self, seconds: float = 150) -> None:
-        self.ha.start_script(SCRIPT, {})
+    def start(self, seconds: float = 150, source=None) -> None:
+        self.ha.start_script(SCRIPT, {} if source is None else {"source": source})
         self.run(seconds)
 
     def st(self, entity: str) -> str:
@@ -439,20 +483,31 @@ def static(text: str, raw: bytes) -> None:
         check(f"0 header {must}", must in head)
     # helpers: ranges and defaults
     inum = pkg["input_number"]
+    # CHANGED DELIBERATELY (R1, L5): the owner's helpers have NO `initial:` (a restart restores them); the defaults they had as `initial` are now the first-run seed's values
     exp = {"ecco_gentle_request_manual": (5, 185, 5, 120), "ecco_gentle_floor": (5, 185, 5, 120), "ecco_gentle_import_ceiling": (3000, 11000, 100, 11000),
            "ecco_gentle_aim_buffer": (0, 120, 5, 60), "ecco_gentle_normal_current": (60, 185, 5, 185), "ecco_gentle_manual_target_soc": (0, 100, 1, 0)}
     check("0 helper set", set(inum) == set(exp), str(set(inum) ^ set(exp)))
+    seed = {a["id"]: a for a in pkg["automation"]}.get("ecco_gentle_seed_defaults", {"actions": []})["actions"]
+    seeded = {s["target"]["entity_id"].split(".", 1)[1]: s["data"]["value"] for s in seed if s.get("action") == "input_number.set_value"}
     for k, (lo, hi, st, ini) in exp.items():
         v = inum.get(k, {})
-        check(f"0 helper {k}", (v.get("min"), v.get("max"), v.get("step"), v.get("initial")) == (lo, hi, st, ini), str(v))
-    check("0 booleans", set(pkg["input_boolean"]) == {"ecco_gentle_arm", "ecco_gentle_legacy_writer_ack", "ecco_gentle_lease_seen_active"})
+        check(f"0 helper {k}: range, and no initial (L5)", (v.get("min"), v.get("max"), v.get("step"), "initial" in v) == (lo, hi, st, False), str(v))
+        check(f"0 helper {k}: the first-run seed writes its old default {ini}", seeded.get(k) == ini, str(seeded.get(k)))
+    check("0 booleans", set(pkg["input_boolean"]) == {"ecco_gentle_arm", "ecco_gentle_legacy_writer_ack", "ecco_gentle_lease_seen_active", "ecco_gentle_defaults_seeded"})
     check("0 booleans not initial on", not any(v.get("initial") for v in pkg["input_boolean"].values()))
     check("0 text max", pkg["input_text"]["ecco_gentle_last_result"]["max"] == 255)
-    check("0 window helper", pkg["input_datetime"]["ecco_gentle_manual_window_end"] == {"name": "ECCO Gentle Manual Window End", "has_date": False, "has_time": True, "initial": "07:00:00"})
+    check("0 window helper (no initial)", pkg["input_datetime"]["ecco_gentle_manual_window_end"] == {"name": "ECCO Gentle Manual Window End", "has_date": False, "has_time": True})
+    check("0 the selector has no initial either; its first option is Manual", "initial" not in pkg["input_select"]["ecco_gentle_mode"] and pkg["input_select"]["ecco_gentle_mode"]["options"][0] == "Manual")
+    check("0 the reset-hold timer: 10 minutes, restored", pkg["timer"] == {"ecco_gentle_reset_hold": {"name": "ECCO Gentle Reset Hold", "duration": "00:10:00", "restore": True}})
+    check("0 the seed writes the manual window end 07:00:00", any(s.get("action") == "input_datetime.set_datetime" and s["data"] == {"time": "07:00:00"} for s in seed))
+    check("0 the seed: timer first, flag last", bool(seed) and seed[0].get("action") == "timer.start" and seed[-1].get("action") == "input_boolean.turn_on"
+          and seed[-1]["target"]["entity_id"] == "input_boolean.ecco_gentle_defaults_seeded", str(seed[:1]) + str(seed[-1:]))
     # services
     svc = set(re.findall(r"^\s*-?\s*action:\s*(\S+)", text, re.M))
+    # CHANGED DELIBERATELY (R1): the first-run seed adds the helper writes and the reset-hold timer start
     allowed = {"esphome." + D + "_gentle_charge_set_plan", "input_text.set_value", "input_boolean.turn_on", "input_boolean.turn_off",
-               "persistent_notification.create", "persistent_notification.dismiss", "switch.turn_on", "switch.turn_off", "button.press"}
+               "persistent_notification.create", "persistent_notification.dismiss", "switch.turn_on", "switch.turn_off", "button.press",
+               "input_number.set_value", "input_datetime.set_datetime", "timer.start"}
     check("0 services", svc == allowed, str(svc ^ allowed))
     check("0 only the start button", re.findall(r"entity_id:\s*(button\.\S+)", text) == [START_BTN])
     check("0 only the gentle switch", set(re.findall(r"entity_id:\s*(switch\.\S+)", text)) == {WE})
@@ -473,23 +528,61 @@ def static(text: str, raw: bytes) -> None:
     for dom, obj in sorted(set(re.findall(r"\b(?:binary_sensor|sensor|number|switch|button)\.(" + D + r"_[a-z0-9_]+)", text) and
                                [(m.split(".")[0], m.split(".", 1)[1]) for m in re.findall(r"\b((?:binary_sensor|sensor|number|switch|button)\." + D + r"_[a-z0-9_]+)", text)])):
         o = obj[len(D) + 1:]
-        known_other = {"telemetry_online", "configuration_online", "last_configuration_update", "ecco_supervision_heartbeat_age", "ecco_gentle_stop_state", "gentle_charge_stop_needs_owner"} | set(OTHER_FLAGS)   # the stop state and its Stop Needs Owner flag arrive with the firmware branch
+        # R1: ecco_request_ack is the contract's FW-080 (arrives with the R1 firmware); gentle_charge_latched_minimum is CONTRACT CHANGE REQUEST CCR-WP2-1 (read only when it exists and a lease is open)
+        known_other = {"telemetry_online", "configuration_online", "last_configuration_update", "ecco_supervision_heartbeat_age", "ecco_gentle_stop_state", "gentle_charge_stop_needs_owner",
+                       "ecco_request_ack", "gentle_charge_latched_minimum"} | set(OTHER_FLAGS)   # the stop state and its Stop Needs Owner flag arrive with the firmware branch
         check(f"0 firmware entity {dom}.{o}", o in fw or o in known_other or (o.startswith("ecco_") and slug(o[5:]) in fw) or o in {slug(x) for x in fw}, o)
     check("0 api action", "gentle_charge_set_plan" in api)
     # ids defined once across the packages
-    seen: dict[str, str] = {}
+    # CHANGED DELIBERATELY (R1): the readiness, alert and nightly packages READ the Gentle ids (that is the contract), so "named nowhere else" cannot stand. What must hold is that
+    # no other package DEFINES an id this package defines (a helper key, an automation or script id, a template unique_id) and that the only new ecco_gentle_* ids another package
+    # defines are the two standing owner settings of the readiness package (contract HA-008 and HA-009).
+    mine = definitions(yaml.safe_load(text))
+    others: dict[str, str] = {}
+    clash: dict[str, str] = {}
     for p in sorted(PKGS.glob("*.yaml")):
         if p.name == "ecco_gentle_charge.yaml":
             continue
-        t = p.read_text(encoding="utf-8")
-        for k in re.findall(r"ecco_gentle_[a-z0-9_]+", t):
-            seen[k] = p.name
-    check("0 ids unused elsewhere", not seen, str(seen))
+        for k in definitions(yaml.load(p.read_text(encoding="utf-8"), Loader=_TolerantLoader) or {}):
+            if k.startswith("ecco_gentle_"):
+                others[k] = p.name
+            if k in mine:
+                clash[k] = p.name
+    check("0 ids defined once across the packages", not clash, str(clash))
+    allowed_elsewhere = {"ecco_gentle_automation_enabled", "ecco_gentle_unattended_allowed", "ecco_gentle_effective_target_soc", "ecco_gentle_configured_target_soc", "ecco_gentle_window_start",
+                         "ecco_gentle_window_end", "ecco_gentle_target_source", "ecco_gentle_accept_min_soc", "ecco_gentle_accept_max_soc", "ecco_gentle_nightly_start", "ecco_gentle_target_basis",
+                         "ecco_gentle_start_offset_min"}      # the control package (WP5): HA-100..HA-108, HA-106 (the start offset helper) and HA-112 (the nightly start automation)
+    check("0 the ecco_gentle_* ids other packages define are the contract's (HA-008, HA-009 and the control package's)", set(others) <= allowed_elsewhere, str(sorted(set(others) - allowed_elsewhere)))
     uids = re.findall(r"unique_id:\s*(\S+)", text)
     check("0 unique ids distinct", len(uids) == len(set(uids)))
     static_restart(text, pkg, head)
     static_overrides(text, pkg, head)
     static_two_layers(text, pkg, head)
+
+
+class _TolerantLoader(yaml.SafeLoader):
+    """Some packages carry a home-assistant tag (!secret, !include ...): read it as nothing, this suite only needs the ids."""
+
+
+_TolerantLoader.add_multi_constructor("!", lambda loader, suffix, node: None)
+
+
+def definitions(doc: dict) -> set[str]:
+    """Every object id a package file defines: helper keys, automation and script ids, template unique_ids, timer keys."""
+    out: set[str] = set()
+    for dom in ("input_boolean", "input_number", "input_text", "input_datetime", "input_select", "timer", "script", "counter"):
+        out |= set((doc.get(dom) or {}).keys())
+    for a in doc.get("automation") or []:
+        if isinstance(a, dict) and "id" in a:
+            out.add(str(a["id"]))
+    for blk in doc.get("template") or []:
+        for kind, items in blk.items():
+            if isinstance(items, list):
+                out |= {str(i["unique_id"]) for i in items if isinstance(i, dict) and "unique_id" in i}
+    for it in doc.get("sensor") or []:
+        if isinstance(it, dict) and "unique_id" in it:
+            out.add(str(it["unique_id"]))
+    return out
 
 
 def static_overrides(text: str, pkg: dict, head: str) -> None:
@@ -587,6 +680,8 @@ def static_restart(text: str, pkg: dict, head: str) -> None:
     check("0 header (Phase 2 fix B): says what a restart or helper reset can and cannot change (the protective answer never reads the plan floor; a reset cannot change what protects the system)",
           "WHAT A RESET CAN AND CANNOT CHANGE" in flat_h and "never reads the plan's floor" in flat_h and "cannot change what protects the system" in flat_h
           and "can change what protects the system" not in flat_h.replace("cannot change what protects the system", ""))
+    check("0 header (L5): the first-run defaults are written exactly ONCE, guarded by the restored flag, and then the reset hold runs for 10 minutes (kills mutant M102)",
+          "exactly ONCE, guarded by the restored flag ecco_gentle_defaults_seeded, and then runs the timer ecco_gentle_reset_hold for 10 minutes" in flat_h and "at every start" not in flat_h)
     check("0 no claim that a call on an unavailable dongle cannot raise", "cannot raise" not in text)
     check("0 ServiceNotFound explained at the hand-over and at the start", text.count("ServiceNotFound") >= 2, str(text.count("ServiceNotFound")))
     # the firmware bounds the write enable to ecco_gentle_arm_window_ms (60 s, one START): that is the FIRST layer, the cleanup automation the SECOND
@@ -598,9 +693,9 @@ def static_restart(text: str, pkg: dict, head: str) -> None:
     check("0 no claim that the firmware has no timeout on the write enable",
           not any(s in text.lower() for s in ("only turn-off", "turns it off only", "no firmware timeout", "firmware has no timeout", "has no timeout")))
     auto = {a["id"]: a for a in pkg["automation"]}
-    HO, BK, WC, AN = "ecco_gentle_plan_handover", "ecco_gentle_lease_bookkeeping", "ecco_gentle_write_enable_cleanup", "ecco_gentle_alert_notices"
-    check("0 automations", list(auto) == [HO, BK, WC, IL, AN], str(list(auto)))
-    check("0 modes", {k: v.get("mode") for k, v in auto.items()} == {HO: "single", BK: "queued", WC: "single", IL: "single", AN: "queued"}, str({k: v.get("mode") for k, v in auto.items()}))
+    HO, BK, WC, AN, SD = "ecco_gentle_plan_handover", "ecco_gentle_lease_bookkeeping", "ecco_gentle_write_enable_cleanup", "ecco_gentle_alert_notices", "ecco_gentle_seed_defaults"
+    check("0 automations", list(auto) == [HO, SD, BK, WC, IL, AN], str(list(auto)))
+    check("0 modes", {k: v.get("mode") for k, v in auto.items()} == {HO: "single", SD: "single", BK: "queued", WC: "single", IL: "single", AN: "queued"}, str({k: v.get("mode") for k, v in auto.items()}))
 
     def resyncs(a):
         return sorted((tr["trigger"], tr.get("event") or tr.get("event_type")) for tr in a["triggers"] if tr.get("id") == "resync")
@@ -797,10 +892,21 @@ def handover(text: str) -> None:
     s1.w.set(BS + "operation_in_progress", "on")
     s1.run(310)
     check("2 starting sends", len(s1.log("esphome.")) == 1)
-    s2 = Env(text, arm=False)
+    # CHANGED DELIBERATELY (R1): the hand-over no longer reads the per-session arm; its gate is the owner's standing setting and the recovery latch
+    s2 = Env(text, arm=False, ack=False)
     s2.w.set(BS + "active", "on")
     s2.run(900)
-    check("2 arm off sends nothing", not s2.log("esphome."))
+    check("2 the old arm and acknowledgement are not read: with both off the plans are sent", len(s2.log("esphome.")) == 3, str(s2.log("esphome.")))
+    for label, setup in (("Gentle automation off", lambda v: v.w.set("input_boolean.ecco_gentle_automation_enabled", "off")),
+                         ("Gentle automation unavailable", lambda v: v.w.set("input_boolean.ecco_gentle_automation_enabled", "unavailable")),
+                         ("recovery latch on", lambda v: v.w.set("binary_sensor.ecco_recovery_latch", "on")),
+                         ("recovery latch unavailable (unavailable means blocked)", lambda v: v.w.set("binary_sensor.ecco_recovery_latch", "unavailable")),
+                         ("recovery latch unknown", lambda v: v.w.set("binary_sensor.ecco_recovery_latch", "unknown"))):
+        g = Env(text)
+        setup(g)
+        g.w.set(BS + "active", "on")
+        g.run(900)
+        check(f"2 {label}: nothing is sent", not g.log("esphome."), str(g.log("esphome.")))
     # invalid inputs send nothing and say why
     for label, ent, val, code in [("request", "input_number.ecco_gentle_request_manual", "100.0", "REQUEST_OUT_OF_RANGE"),
                                   ("import", "input_number.ecco_gentle_import_ceiling", "12000.0", "IMPORT_ABOVE_LIMIT"),
@@ -843,19 +949,70 @@ def handover(text: str) -> None:
 # [3] guarded start
 # ---------------------------------------------------------------------------------------------------------------------------------------
 def start(text: str) -> None:
-    def refused(label: str, code: str, setup, **kw):
+    def refused(label: str, code: str, setup, src=None, **kw):
         v = Env(text, start="2026-12-05 01:02:00", **kw)
         setup(v)
         v.w.run_until(v.w.t + 1)
-        v.start(120)
+        v.start(120, source=src)
         check(f"3 {label}: code", v.result().startswith(f"REFUSED {code} - "), v.result())
         check(f"3 {label}: presses nothing", not v.acted(), str(v.acted()))
         made = [n for _t, k, n, _x in v.w.notification_log if k == "create" and n == "ecco_gentle_start_refused"]
         check(f"3 {label}: one notification", len(made) == 1 and v.w.notifications["ecco_gentle_start_refused"]["message"].endswith(f"(reason {code})"), str(v.w.notification_log))
         check(f"3 {label}: arm left alone", v.st(WE) == "off")
 
-    refused("arm off", "ARM_OFF", lambda v: None, arm=False)
-    refused("legacy writer not confirmed", "LEGACY_WRITER_NOT_CONFIRMED", lambda v: None, ack=False)
+    # CHANGED DELIBERATELY (R1, architecture 18.3): the per-session arm and the legacy-writer acknowledgement are no longer the START precondition. They are replaced by the
+    # recovery latch (unavailable means blocked) and the automatic readiness (ATTENDED_READY, or UNATTENDED_READY for a scheduled start); section [10] pins that the old helpers
+    # are read by nothing (the start goes through with both off).
+    READY = ("sensor.ecco_readiness_gentle", "NOT_READY", {"attended_blockers": "RECOVERY_LATCH,LIVE_NOT_MATCH", "unattended_blockers": "UNATTENDED_NOT_ALLOWED"})
+    refused("latch on", "RECOVERY_LATCH", lambda v: v.w.set("binary_sensor.ecco_recovery_latch", "on"))
+    refused("latch unavailable (unavailable means blocked)", "RECOVERY_LATCH", lambda v: v.w.set("binary_sensor.ecco_recovery_latch", "unavailable"))
+    refused("latch unknown", "RECOVERY_LATCH", lambda v: v.w.set("binary_sensor.ecco_recovery_latch", "unknown"))
+    refused("latch absent", "RECOVERY_LATCH", lambda v: v.w.states.pop("binary_sensor.ecco_recovery_latch"))
+    refused("not ready", "NOT_READY", lambda v: v.w.set(*READY))
+    refused("readiness unavailable", "NOT_READY", lambda v: v.w.set("sensor.ecco_readiness_gentle", "unavailable"))
+    refused("readiness unknown", "NOT_READY", lambda v: v.w.set("sensor.ecco_readiness_gentle", "unknown"))
+    refused("readiness a state nobody defined", "NOT_READY", lambda v: v.w.set("sensor.ecco_readiness_gentle", "READY"))
+    # H2-GS-01 (isolated real Home Assistant run, hafix round 3): with the REAL readiness an override is its own blocker (token OVERRIDE_ACTIVE), so the NOT_READY branch answered first and the
+    # override sentences below were unreachable (the integrated suite test_ecco_gentle_night_integrated.py section 5 runs it end to end). When the override is the ONLY blocker and the hold
+    # sensor does not read clear the chain goes on to those sentences; anything else stays NOT_READY, and a readiness that is stale against a hold that now reads clear is NOT a way through.
+    def ovr(blockers, hold, held_by=""):
+        return lambda v: (v.w.set("sensor.ecco_readiness_gentle", "NOT_READY", {"attended_blockers": blockers, "unattended_blockers": blockers}),
+                          v.w.set("sensor.ecco_plan_export_hold", hold, {"held_by": held_by}))
+    refused("H2-GS-01: a readiness blocked only by the override, Skip tonight held: the Skip tonight sentence", "SKIP_TONIGHT", ovr("OVERRIDE_ACTIVE", "held", "skip_tonight"))
+    refused("H2-GS-01: ... Hold battery held", "OVERRIDE_ACTIVE", ovr("OVERRIDE_ACTIVE", "held", "hold_battery"))
+    refused("H2-GS-01: ... Prepare for power cut held", "OVERRIDE_ACTIVE", ovr("OVERRIDE_ACTIVE", "held", "prepare_power_cut"))
+    refused("H2-GS-01: ... the hold record cannot be read", "OVERRIDE_UNREADABLE", ovr("OVERRIDE_ACTIVE", "unknown"))
+    refused("H2-GS-01: ... held with no reason the record can name", "OVERRIDE_UNREADABLE", ovr("OVERRIDE_ACTIVE", "held", ""))
+    refused("H2-GS-01: the override TOGETHER with another blocker stays NOT_READY", "NOT_READY", ovr("OVERRIDE_ACTIVE,NO_HEADROOM", "held", "skip_tonight"))
+    refused("H2-GS-01: another blocker alone stays NOT_READY", "NOT_READY", ovr("NO_HEADROOM", "clear"))
+    refused("H2-GS-01: a stale readiness (the override the only blocker) against a hold that now reads CLEAR stays NOT_READY: nothing is started", "NOT_READY", ovr("OVERRIDE_ACTIVE", "clear"))
+    # VD-01 (independent review of 15 Dec 2026, ha5 round 5): with the commissioning session OFF and the owner's unattended switch ON a MANUAL start needs UNATTENDED readiness, so the blockers it reads are the
+    # UNATTENDED list (the attended list always carries OWNER_NOT_PRESENT while the session is off, so the override was never the only blocker and its sentence was unreachable). The integrated suite
+    # test_ecco_gentle_night_integrated.py section 5b runs it end to end with the real readiness; here the readiness is a stub whose two lists differ the way the real ones do.
+    def unatt(blockers_att, blockers_un, hold, held_by="", session="off", allowed="on"):
+        return lambda v: (v.w.set("sensor.ecco_readiness_gentle", "NOT_READY", {"attended_blockers": blockers_att, "unattended_blockers": blockers_un}),
+                          v.w.set("sensor.ecco_plan_export_hold", hold, {"held_by": held_by}),
+                          v.w.set("input_boolean.ecco_commissioning_session", session), v.w.set("input_boolean.ecco_gentle_unattended_allowed", allowed))
+    refused("VD-01: session off, unattended allowed, the override the only blocker of the UNATTENDED readiness (the attended list adds OWNER_NOT_PRESENT): the Skip tonight sentence", "SKIP_TONIGHT",
+            unatt("OVERRIDE_ACTIVE,OWNER_NOT_PRESENT", "OVERRIDE_ACTIVE", "held", "skip_tonight"))
+    refused("VD-01: ... Hold battery held", "OVERRIDE_ACTIVE", unatt("OVERRIDE_ACTIVE,OWNER_NOT_PRESENT", "OVERRIDE_ACTIVE", "held", "hold_battery"))
+    refused("VD-01: ... the hold record cannot be read", "OVERRIDE_UNREADABLE", unatt("OVERRIDE_ACTIVE,OWNER_NOT_PRESENT", "OVERRIDE_ACTIVE", "unknown"))
+    refused("VD-01: ... the override with another blocker of the unattended readiness stays NOT_READY", "NOT_READY", unatt("OVERRIDE_ACTIVE,NO_HEADROOM,OWNER_NOT_PRESENT", "OVERRIDE_ACTIVE,NO_HEADROOM", "held", "skip_tonight"))
+    refused("VD-01: session off, unattended NOT allowed: the attended list says the override is not the only blocker (OWNER_NOT_PRESENT): NOT_READY, nothing started", "NOT_READY",
+            unatt("OVERRIDE_ACTIVE,OWNER_NOT_PRESENT", "OVERRIDE_ACTIVE,UNATTENDED_NOT_ALLOWED", "held", "skip_tonight", allowed="off"))
+    refused("VD-01: session off and the unattended switch unreadable: the attended list is read (an unreadable switch is not permission): NOT_READY", "NOT_READY",
+            unatt("OVERRIDE_ACTIVE,OWNER_NOT_PRESENT", "OVERRIDE_ACTIVE", "held", "skip_tonight", allowed="unknown"))
+    refused("VD-01: session ON, unattended allowed: the attended list is read: the override the only blocker: the Skip tonight sentence (unchanged)", "SKIP_TONIGHT",
+            unatt("OVERRIDE_ACTIVE", "OVERRIDE_ACTIVE,UNATTENDED_NOT_ALLOWED", "held", "skip_tonight", session="on"))
+    refused("VD-01: session ON: a stale-looking unattended list that says only the override does not explain a hold with another blocker on the ATTENDED list: NOT_READY", "NOT_READY",
+            unatt("OVERRIDE_ACTIVE,LIVE_NOT_MATCH", "OVERRIDE_ACTIVE", "held", "skip_tonight", session="on"))
+    refused("a scheduled start needs UNATTENDED_READY (attended is not enough unless the owner's session switch is on, HA-06)", "NOT_READY", lambda v: v.w.set("sensor.ecco_readiness_gentle", "ATTENDED_READY", {"attended_blockers": "NONE", "unattended_blockers": "LEGACY_NOT_RETIRED"}), src="NIGHTLY_SCHEDULE")
+    refused("the start source is not one of the four", "SOURCE_UNKNOWN", lambda v: None, src="VOICE")
+    refused("the start source is empty", "SOURCE_UNKNOWN", lambda v: None, src="")
+    refused("a scheduled start outside every grid-charge window", "OUTSIDE_WINDOW", lambda v: v.w.set("sensor.ecco_readiness_gentle", "UNATTENDED_READY", {"attended_blockers": "NONE", "unattended_blockers": "NONE"}) or (
+        v.w.set(f"sensor.{D}_ecco_timezone1_charge", "None"), v.w.set("input_number.ecco_gentle_manual_target_soc", "70.0"),
+        v.w.set("input_datetime.ecco_gentle_manual_window_end", "05:00:00", {"hour": 5, "minute": 0, "second": 0})), src="NIGHTLY_SCHEDULE")
+    refused("the latch beats an unready system", "RECOVERY_LATCH", lambda v: (v.w.set("binary_sensor.ecco_recovery_latch", "on"), v.w.set(*READY)))
     refused("telemetry offline", "DONGLE_UNAVAILABLE", lambda v: v.w.set(f"binary_sensor.{D}_telemetry_online", "off"))
     refused("configuration offline", "DONGLE_UNAVAILABLE", lambda v: v.w.set(f"binary_sensor.{D}_configuration_online", "off"))
     refused("firmware absent", "DONGLE_UNAVAILABLE", lambda v: v.w.set(SN + "status", "unknown"))
@@ -906,7 +1063,8 @@ def start(text: str) -> None:
         refused(f"an unreadable record ({state or 'empty'}) that still names skip tonight", "OVERRIDE_UNREADABLE", lambda v, state=state: v.w.set(HOLD, state, {"held_by": "skip_tonight"}))
     refused("skip tonight is refused before the register 230 mismatch", "SKIP_TONIGHT", lambda v: (v.w.set(C230, "150"), v.w.set(HOLD, "held", {"held_by": "skip_tonight"})))
     refused("skip tonight is refused before the plan inputs", "SKIP_TONIGHT", lambda v: (v.w.set("input_number.ecco_gentle_request_manual", "100.0"), v.w.set(HOLD, "held", {"held_by": "skip_tonight"})))
-    refused("the arm off beats skip tonight", "ARM_OFF", held("skip_tonight"), arm=False)
+    refused("the latch beats skip tonight", "RECOVERY_LATCH", lambda v: (v.w.set("binary_sensor.ecco_recovery_latch", "on"), v.w.set(HOLD, "held", {"held_by": "skip_tonight"})))
+    refused("an unready system beats skip tonight", "NOT_READY", lambda v: (v.w.set(*READY), v.w.set(HOLD, "held", {"held_by": "skip_tonight"})))
     refused("an owed lease beats skip tonight", "GENTLE_LEASE_OWED", lambda v: (v.w.set(BS + "snapshot_valid", "on"), v.w.set(HOLD, "held", {"held_by": "skip_tonight"})))
     refused("request out of range", "REQUEST_OUT_OF_RANGE", lambda v: v.w.set("input_number.ecco_gentle_request_manual", "100.0"))
     refused("request not a multiple of 5", "REQUEST_INVALID", lambda v: v.w.set("input_number.ecco_gentle_request_manual", "123.0"))
@@ -1117,7 +1275,8 @@ def alerts(text: str) -> None:
     t.w.set(BS + "import_above_ceiling", "on")
     t.w.set(SN + "alert", "IMPORT_AT_FLOOR - import above the ceiling at the floor current")
     t.run(2)
-    check("4 notice texts", "ends the lease" in t.w.notifications[nid("plan_lost")]["message"] and "RESTORE NOW" in t.w.notifications[nid("plan_lost")]["message"], str(t.w.notifications))
+    check("4 notice texts", "ends the lease" in t.w.notifications[nid("plan_lost")]["message"] and "RESTORE NOW" not in t.w.notifications[nid("plan_lost")]["message"]
+          and "Nothing needs to be pressed" in t.w.notifications[nid("plan_lost")]["message"], str(t.w.notifications))   # CHANGED DELIBERATELY (R1, W5): the notice no longer advises END
     check("4 import text carries the dongle text", "IMPORT_AT_FLOOR" in t.w.notifications[nid("import_ceiling")]["message"], str(t.w.notifications))
     imp_msg = " ".join(str(t.w.notifications[nid("import_ceiling")]["message"]).split())
     check("4 import text does not advise END (it raises the import): reduce the house load or untick Grid on the display",
@@ -1134,9 +1293,10 @@ def alerts(text: str) -> None:
     check("4 stop needs owner: the notice carries the dongle's alert text and what the flag means",
           nn.get("message", "").startswith("STOP_RECORD_UNREADABLE - the stop record could not be read at boot. ") and "could not write, verify or read the stop" in nn.get("message", "")
           and "locked out" in nn.get("message", "") and "could not be read at boot" in nn.get("message", ""), nn.get("message", ""))
-    check("4 stop needs owner: what the owner does (the Grid ticks on the display, Force Restore Original with the recovery arm after that check)",
-          all(x in nn.get("message", "") for x in ("Check the Grid ticks of the TOU slots on the inverter display", "Force Restore Original", "recovery arm", "after that check")), nn.get("message", ""))
-    check("4 stop needs owner: never press END while the import is high", "Do not press END GENTLE CHARGE - RESTORE NOW while the house import is high." in nn.get("message", ""), nn.get("message", ""))
+    # CHANGED DELIBERATELY (R1, contract 7.2): the notice no longer advises Force Restore Original; the owner checks the display, then opens the Recovery panel
+    check("4 stop needs owner: what the owner does (the Grid ticks on the display, then the Recovery panel after that check; no Force)",
+          all(x in nn.get("message", "") for x in ("Check the Grid ticks of the TOU slots on the inverter display", "open the Recovery panel", "after that check")) and "Force" not in nn.get("message", ""), nn.get("message", ""))
+    check("4 stop needs owner: never press END while the import is high", "Do not press END while the house import is high." in nn.get("message", "") and "RESTORE NOW" not in nn.get("message", ""), nn.get("message", ""))
     n.w.set(BS + "stop_needs_owner", "off")
     n.run(2)
     check("4 stop needs owner: dismissed when the flag clears", not n.w.notifications, str(n.w.notifications))
@@ -1173,7 +1333,10 @@ def alerts(text: str) -> None:
     check("4 sentinel quiet before 10 minutes", z.st(bs("sentinel")) == "off", z.st(bs("sentinel")))
     z.run(120)
     check("4 sentinel after 10 minutes", z.st(bs("sentinel")) == "on" and nid("sentinel") in z.w.notifications)
-    check("4 sentinel text has the manual recovery", "Grid Charge A" in z.w.notifications[nid("sentinel")]["message"] and "Force Restore Original" in z.w.notifications[nid("sentinel")]["message"])
+    # CHANGED DELIBERATELY (R1, W3): the sentinel notice no longer tells the owner to set Grid Charge A back (a RAISE) or to press Force Restore Original
+    sm = z.w.notifications[nid("sentinel")]["message"]
+    check("4 sentinel text: look at the display and compare with the saved profile; nothing raised or pressed from the notice", "Look at the inverter display" in sm and "saved profile" in sm
+          and "never raises a charge current" in sm and "Force Restore" not in sm and "set Grid Charge A" not in sm, sm)
     z.w.set(f"sensor.{D}_ecco_grid_charge_current", "185")
     z.run(2)
     check("4 sentinel clears at the normal value", z.st(bs("sentinel")) == "off" and nid("sentinel") not in z.w.notifications)
@@ -1642,7 +1805,7 @@ def segments(text: str, head: str) -> dict[str, tuple[str, tuple]]:
     j = added.find("\n- **", i + 5) if i >= 0 else -1
     entry = added[i:j] if i >= 0 and j >= 0 else ""
     return {
-        "package header": (block(head, "#   PRESS-TIME RE-READ.", "# Helpers use"), HEAD_NEED),
+        "package header": (block(head, "#   PRESS-TIME RE-READ.", "# THE OWNER'S HELPERS ARE RESTORED"), HEAD_NEED),
         "package script comment": (block(text, "  # The records are read TWICE.", "  ecco_gentle_charge_start_guarded:"), ("NARROWS the stale window to a fraction of a second", "not atomic")),
         "package press-time comment": (block(text, "          # (3b) the press-time re-read", "          - variables:"), ("narrows the stale window to a fraction of a second", "not atomic")),
         "package interlock comment and automation": (block(text, "  # THE WRITE-ENABLE INTERLOCK:", "  # B4:"), IL_NEED),
@@ -1943,11 +2106,317 @@ def interlock(text: str) -> None:
     check("9 interlock: LIMIT PINNED, with Home Assistant down nothing turns the arm off", d.st(WE) == "on" and not d.log("switch."), str(d.acted()))
 
 
+# ---------------------------------------------------------------------------------------------------------------------------------------
+# [10] release R1 (WP2): the readiness gate, the acknowledgement and the bus event, the first-run seed and reset hold (L5), the 60 s debounce (L9), the latched end (L10),
+# the measured status (L11), the latched minimum (L12), the effective target (HA-107) and the honest notification texts (W3-W8)
+# ---------------------------------------------------------------------------------------------------------------------------------------
+LEASE_KEYS = {"request_id", "feature", "source", "target_soc", "window_start", "window_end", "current_mode", "request_current_a", "result", "rc"}
+ADVICE = re.compile(r"(?<!not )(?<!never )press (?:the )?(?:card's )?(?:END|START|Force|Accept)\b|RESTORE NOW|Force Restore|Accept Current|set Grid Charge A|back to the normal value|raise |press START again", re.I)
+
+
+def message_texts(node) -> list[str]:
+    """Every persistent-notification message and every last-result text in a package section (any depth)."""
+    out: list[str] = []
+    if isinstance(node, dict):
+        if node.get("action") == "persistent_notification.create":
+            out.append(" ".join(str(node["data"].get("message", "")).split()))
+        for v in node.values():
+            out += message_texts(v)
+    elif isinstance(node, list):
+        for v in node:
+            out += message_texts(v)
+    return out
+
+
+def release_r1(text: str) -> None:
+    pkg = yaml.safe_load(text)
+    script = pkg["script"][SCRIPT]
+    check("10 the guarded start has the optional field source: four options, default MANUAL",
+          script["fields"]["source"]["required"] is False and script["fields"]["source"]["default"] == "MANUAL"
+          and script["fields"]["source"]["selector"]["select"]["options"] == ["MANUAL", "NIGHTLY_SCHEDULE", "RUNNER", "ASSISTED_ACCEPT"], str(script.get("fields")))
+    # --- W3-W8: no notification of the package advises END, Force, Accept, START or raising a current (a negation such as "Do not press END" is not advice)
+    msgs = message_texts(pkg["automation"]) + message_texts(pkg["script"])
+    check("10 notification texts found (ten alerts twice, the interlock, the cleanup, the refusals)", len(msgs) >= 24, str(len(msgs)))
+    bad = [m[:120] for m in msgs if ADVICE.search(m)]
+    check("10 W3-W8: no notification text advises END, Force, Accept, START or raising a current", not bad, str(bad))
+    for key, need in (("sentinel", ("Look at the inverter display", "saved profile")), ("not_answering", ("untick Grid on the inverter display",)), ("plan_lost", ("Nothing needs to be pressed",)),
+                      ("operator", ("Recovery panel", "ECCO changes nothing")), ("holding", ("No action is needed",)), ("monitor_blind", ("untick Grid on the inverter display", "not an emergency stop")),
+                      ("overdue", ("Look at the inverter display", "Recovery panel")), ("stop_needs_owner", ("Recovery panel", "Do not press END while the house import is high"))):
+        e = Env(text)
+        e.w.set(SN + "alert", "ALERT_TEXT")
+        flag = {"not_answering": "active", "plan_lost": "plan_lost", "operator": "operator_needed", "holding": "holding", "monitor_blind": "monitor_blind", "overdue": "active", "stop_needs_owner": "stop_needs_owner"}.get(key)
+        if flag:
+            e.w.set(BS + flag, "on")
+        if key == "sentinel":
+            e.w.set(f"sensor.{D}_ecco_grid_charge_current", "150")
+            e.run(700)
+        elif key == "not_answering":
+            e.run(30)
+            e.w.set(BS + "active", "unavailable")
+            e.run(270)      # the alert templates are evaluated on every state change and every minute: 180 s must have passed at one of those evaluations
+        elif key == "overdue":
+            e.w.set(BS + "snapshot_valid", "on")
+            e.w.set(SN + "ends_at", "2026-12-05 00:50:00")
+            e.run(60)
+        else:
+            e.run(5)
+        msg = " ".join(str(e.w.notifications.get(nid(key), {}).get("message", "")).split())
+        check(f"10 notice {key}: raised, and it says what the owner can do", bool(msg) and all(x in msg for x in need), msg[:200] or str(list(e.w.notifications)))
+    # --- the guarded start: the old helpers are read by nothing; the sources
+    for label, kw in (("arm and acknowledgement both off", dict(arm=False, ack=False)), ("arm and acknowledgement both on", dict())):
+        v = Env(text, start="2026-12-05 01:02:00", **kw)
+        v.start(150)
+        check(f"10 start with the {label}: STARTED", v.result().startswith("STARTED"), v.result())
+    for src in (None, "MANUAL", "manual", "RUNNER", "ASSISTED_ACCEPT"):
+        v = Env(text, start="2026-12-05 01:02:00")
+        v.start(150, source=src)
+        ev = [d for _t, k, d in v.events if k == "ecco_lease_request"]
+        check(f"10 source {src!r}: STARTED, one event with the source", v.result().startswith("STARTED") and len(ev) == 1 and ev[0]["source"] == (src or "MANUAL").upper(), f"{v.result()} {ev}")
+    v = Env(text, start="2026-12-05 01:02:00")
+    v.w.set("sensor.ecco_readiness_gentle", "UNATTENDED_READY", {"attended_blockers": "NONE", "unattended_blockers": "NONE"})
+    v.start(150, source="NIGHTLY_SCHEDULE")
+    ev = [d for _t, k, d in v.events if k == "ecco_lease_request"]
+    check("10 a scheduled start with UNATTENDED_READY inside a live TOU window starts, and the event says NIGHTLY_SCHEDULE", v.result().startswith("STARTED") and len(ev) == 1 and ev[0]["source"] == "NIGHTLY_SCHEDULE", f"{v.result()} {ev}")
+    v = Env(text, start="2026-12-05 01:02:00")
+    v.w.set("sensor.ecco_readiness_gentle", "UNATTENDED_READY", {"attended_blockers": "NONE", "unattended_blockers": "NONE"})
+    v.start(150, source="MANUAL")
+    check("10 UNATTENDED_READY also lets a manual start through", v.result().startswith("STARTED"), v.result())
+    # HA-06 (review RC d61ffb4): the first attended night T6 runs through the scheduler, whose own verdict accepts ATTENDED_READY while the session switch is on; this script refused it
+    # (each suite passed against a stub of the other). A scheduled start accepts ATTENDED_READY exactly when the session switch is ON.
+    for sess, ok_ in (("on", True), ("off", False), ("unknown", False), ("unavailable", False)):
+        v = Env(text, start="2026-12-05 01:02:00")
+        v.w.set("sensor.ecco_readiness_gentle", "ATTENDED_READY", {"attended_blockers": "NONE", "unattended_blockers": "LEGACY_NOT_RETIRED"})
+        v.w.set("input_boolean.ecco_commissioning_session", sess)
+        v.start(150, source="NIGHTLY_SCHEDULE")
+        ev = [d for _t, k, d in v.events if k == "ecco_lease_request"]
+        check(f"10 HA-06 a scheduled start with ATTENDED_READY and the session {sess}: {'STARTED, source NIGHTLY_SCHEDULE' if ok_ else 'refused NOT_READY, nothing pressed'}",
+              (v.result().startswith("STARTED") and len(ev) == 1 and ev[0]["source"] == "NIGHTLY_SCHEDULE") if ok_ else (v.result().startswith("REFUSED NOT_READY") and not v.acted()), f"{v.result()} {ev}")
+    v = Env(text, start="2026-12-05 01:02:00")
+    v.w.set("sensor.ecco_readiness_gentle", "NOT_READY", {"attended_blockers": "LIVE_NOT_MATCH", "unattended_blockers": "UNATTENDED_NOT_ALLOWED"})
+    v.w.set("input_boolean.ecco_commissioning_session", "on")
+    v.start(120, source="NIGHTLY_SCHEDULE")
+    check("10 HA-06 a refused scheduled start with the session ON names the ATTENDED blockers (the owner is present)", "LIVE_NOT_MATCH" in v.w.notifications.get("ecco_gentle_start_refused", {}).get("message", ""), str(v.w.notifications))
+    v = Env(text, start="2026-12-05 01:02:00")
+    v.w.set("sensor.ecco_readiness_gentle", "NOT_READY", {"attended_blockers": "NONE", "unattended_blockers": "UNATTENDED_NOT_ALLOWED,ALERT_DRILL_STALE"})
+    v.start(120, source="NIGHTLY_SCHEDULE")
+    check("10 a refused scheduled start names the UNATTENDED blockers", "UNATTENDED_NOT_ALLOWED,ALERT_DRILL_STALE" in v.w.notifications.get("ecco_gentle_start_refused", {}).get("message", ""), str(v.w.notifications))
+    # VD-01: the blocker list a refused start names is the list of the readiness it NEEDS (session off AND unattended allowed: the unattended list for ANY source; otherwise the attended list for a
+    # manual start and, for a scheduled start with the session off, the unattended list as before)
+    for src_, sess_, allowed_, want_, not_want_ in (("MANUAL", "off", "on", "UNATTENDED_NOT_ALLOWED", "LIVE_NOT_MATCH"), ("MANUAL", "on", "on", "LIVE_NOT_MATCH", "UNATTENDED_NOT_ALLOWED"),
+                                                     ("MANUAL", "off", "off", "LIVE_NOT_MATCH", "UNATTENDED_NOT_ALLOWED"), ("MANUAL", "off", "unknown", "LIVE_NOT_MATCH", "UNATTENDED_NOT_ALLOWED"),
+                                                     ("RUNNER", "off", "on", "UNATTENDED_NOT_ALLOWED", "LIVE_NOT_MATCH"), ("NIGHTLY_SCHEDULE", "off", "off", "UNATTENDED_NOT_ALLOWED", "LIVE_NOT_MATCH"),
+                                                     ("NIGHTLY_SCHEDULE", "on", "on", "LIVE_NOT_MATCH", "UNATTENDED_NOT_ALLOWED")):
+        v = Env(text, start="2026-12-05 01:02:00")
+        v.w.set("sensor.ecco_readiness_gentle", "NOT_READY", {"attended_blockers": "LIVE_NOT_MATCH", "unattended_blockers": "UNATTENDED_NOT_ALLOWED"})
+        v.w.set("input_boolean.ecco_commissioning_session", sess_)
+        v.w.set("input_boolean.ecco_gentle_unattended_allowed", allowed_)
+        v.start(120, source=src_)
+        msg_ = v.w.notifications.get("ecco_gentle_start_refused", {}).get("message", "")
+        check(f"10 VD-01 a refused {src_} start with the session {sess_} and unattended running {allowed_} names the {want_} list and not {not_want_}", want_ in msg_ and not_want_ not in msg_, msg_)
+    v = Env(text, start="2026-12-05 01:02:00")
+    v.w.set("sensor.ecco_readiness_gentle", "NOT_READY", {"attended_blockers": "LIVE_NOT_MATCH", "unattended_blockers": "UNATTENDED_NOT_ALLOWED"})
+    v.start(120)
+    check("10 a refused manual start names the ATTENDED blockers", "LIVE_NOT_MATCH" in v.w.notifications.get("ecco_gentle_start_refused", {}).get("message", "") and "UNATTENDED_NOT_ALLOWED" not in v.w.notifications.get("ecco_gentle_start_refused", {}).get("message", ""), str(v.w.notifications))
+    check("10 a refusal before the dongle fires no event", not v.events and not v.acted(), str(v.events))
+    # --- the acknowledgement (firmware of release R1) and the bus event ecco_lease_request
+    a = Env(text, start="2026-12-05 01:02:00", r1=True)
+    a.start(150)
+    ev = [d for _t, k, d in a.events if k == "ecco_lease_request"]
+    sent = a.accepted[-1] if a.accepted else {}
+    check("10 R1 firmware: STARTED and exactly one event", a.result().startswith("STARTED") and len(ev) == 1, f"{a.result()} {ev}")
+    if ev:
+        check("10 the event has the contract's keys and no others", set(ev[0]) == LEASE_KEYS, str(sorted(set(ev[0]) ^ LEASE_KEYS)))
+        check("10 the event: request_id is the plan_seq the dongle acknowledged, feature GENTLE, the mode, the plan's fields and the result",
+              ev[0]["request_id"] == int(sent.get("plan_seq", -1)) and ev[0]["feature"] == "GENTLE" and ev[0]["current_mode"] == "FIXED" and ev[0]["target_soc"] == 80
+              and ev[0]["request_current_a"] == 120 and ev[0]["window_end"] == int(sent.get("window_end_epoch", -1)) and ev[0]["result"] == "ACCEPTED" and ev[0]["rc"] == "NONE", str(ev[0]))
+        check("10 the event's numbers are numbers (not text)", all(isinstance(ev[0][k], (int, float)) for k in ("request_id", "target_soc", "window_start", "window_end", "request_current_a")), str(ev[0]))
+    a = Env(text, start="2026-12-05 01:02:00", r1=True)
+    a.w.set("input_select.ecco_gentle_mode", "Auto")
+    a.w.set("sensor.ecco_gentle_auto_request", "120")
+    a.start(150)
+    ev = [d for _t, k, d in a.events if k == "ecco_lease_request"]
+    check("10 Auto mode is reported as AUTO", a.result().startswith("STARTED") and ev and ev[0]["current_mode"] == "AUTO", f"{a.result()} {ev}")
+    a = Env(text, start="2026-12-05 01:02:00", r1=True)
+    a.accept = False
+    a.start(150)
+    ev = [d for _t, k, d in a.events if k == "ecco_lease_request"]
+    check("10 a plan the dongle refuses: no arm, no START, REFUSED at once with the dongle's reason", not a.log("switch.") and not a.log("button.") and a.result().startswith("REFUSED PLAN_REFUSED - ")
+          and len(ev) == 1 and ev[0]["result"] == "REFUSED" and ev[0]["rc"] == "R_PLAN_BAD_TIME", f"{a.result()} {ev} {a.acted()}")
+    check("10 ... and the refusal came within 10 s, not after the 45 s wait", a.w.notification_log and a.w.notification_log[-1][0] - 1796432520.0 < 10 + 5, str(a.w.notification_log))
+    a = Env(text, start="2026-12-05 01:02:00", r1=True)
+    a.offline = True
+    a.start(150)
+    ev = [d for _t, k, d in a.events if k == "ecco_lease_request"]
+    check("10 no acknowledgement within 45 s: REFUSED NO_ACK, nothing armed or pressed", a.result().startswith("REFUSED PLAN_NOT_ACCEPTED") and len(ev) == 1 and ev[0]["rc"] == "NO_ACK" and ev[0]["result"] == "REFUSED"
+          and not a.log("switch.") and not a.log("button."), f"{a.result()} {ev}")
+    a = Env(text, start="2026-12-05 01:02:00", r1=True)
+    a.start_ok = False
+    a.start(200)
+    ev = [d for _t, k, d in a.events if k == "ecco_lease_request"]
+    check("10 a START the dongle refuses: the lease never turns active, the event says REFUSED with the dongle's reason", a.result().startswith("START FAILED") and len(ev) == 1 and ev[0]["result"] == "REFUSED"
+          and ev[0]["rc"] == "R_START_NOT_ARMED", f"{a.result()} {ev}")
+    a = Env(text, start="2026-12-05 01:02:00")
+    a.start(150)
+    ev = [d for _t, k, d in a.events if k == "ecco_lease_request"]
+    check("10 a firmware without the acknowledgement line: the plan age is the fallback, one ACCEPTED event", a.result().startswith("STARTED") and len(ev) == 1 and ev[0]["result"] == "ACCEPTED", f"{a.result()} {ev}")
+    # an acknowledgement line that still shows ANOTHER plan's refusal (an earlier plan; this plan's own line not written yet, or a firmware that writes none) is not this plan's
+    # refusal: only the line with this plan's own sequence number counts, the plan age is the fallback (kills mutant N23)
+    a = Env(text, start="2026-12-05 01:02:00")
+    a.w.set("sensor.ecco_clock_dongle_ecco_request_ack", "seq=7;feat=GENTLE;res=REFUSED;rc=R_PLAN_SEQ;up=1")
+    a.start(150)
+    ev = [d for _t, k, d in a.events if k == "ecco_lease_request"]
+    check("10 the acknowledgement line of ANOTHER plan (refused) is not this plan's refusal: the plan age is the fallback, one ACCEPTED event, STARTED",
+          a.result().startswith("STARTED") and len(ev) == 1 and ev[0]["result"] == "ACCEPTED" and ev[0]["rc"] == "NONE" and a.accepted, f"{a.result()} {ev}")
+    # --- L5: the first-run seed and the reset hold
+    f = Env(text, fresh=True, boot=True)
+    f.run(5)
+    nums = {k: float(f.st("input_number.ecco_gentle_" + k)) for k in ("request_manual", "floor", "import_ceiling", "aim_buffer", "normal_current", "manual_target_soc")}
+    check("10 L5 first run: the seed writes every default once", nums == {"request_manual": 120.0, "floor": 120.0, "import_ceiling": 11000.0, "aim_buffer": 60.0, "normal_current": 185.0, "manual_target_soc": 0.0}, str(nums))
+    check("10 L5 first run: the window end is 07:00:00, the flag is on and the reset hold runs", f.st("input_datetime.ecco_gentle_manual_window_end") == "07:00:00" and f.st("input_boolean.ecco_gentle_defaults_seeded") == "on"
+          and f.st("timer.ecco_gentle_reset_hold") == "active", f"{f.st('input_datetime.ecco_gentle_manual_window_end')} {f.st('input_boolean.ecco_gentle_defaults_seeded')} {f.st('timer.ecco_gentle_reset_hold')}")
+    f.run(620)
+    check("10 L5 first run: the reset hold ends after 10 minutes", f.st("timer.ecco_gentle_reset_hold") == "idle", f.st("timer.ecco_gentle_reset_hold"))
+    k = Env(text, boot=True, pre=lambda e: (e.w.set("input_number.ecco_gentle_floor", "150.0"), e.w.set("input_number.ecco_gentle_request_manual", "100.0"), e.w.set("input_number.ecco_gentle_import_ceiling", "9000.0")))
+    k.run(5)
+    check("10 L5 a later start: the owner's values are restored, not reset (floor 150, request 100, import 9000)", (k.st("input_number.ecco_gentle_floor"), k.st("input_number.ecco_gentle_request_manual"), k.st("input_number.ecco_gentle_import_ceiling")) == ("150.0", "100.0", "9000.0")
+          and k.st("timer.ecco_gentle_reset_hold") == "idle", f"{k.st('input_number.ecco_gentle_floor')} {k.st('timer.ecco_gentle_reset_hold')}")
+    for state in ("unavailable", "unknown"):
+        u = Env(text, fresh=True, boot=True, pre=lambda e, state=state: e.w.set("input_boolean.ecco_gentle_defaults_seeded", state))
+        u.run(5)
+        check(f"10 L5 a flag that reads {state}: nothing is seeded (a doubt never overwrites the owner's values)", u.st("input_number.ecco_gentle_floor") == "5.0" and u.st("timer.ecco_gentle_reset_hold") == "idle", u.st("input_number.ecco_gentle_floor"))
+    h = Env(text)
+    h.w.set("timer.ecco_gentle_reset_hold", "active")
+    h.w.set(BS + "active", "on")
+    h.w.set(SN + "commanded_current", "100")
+    h.run(310)
+    check("10 L5 reset hold: the request never exceeds the dongle's commanded current (120 asked, 100 sent)", h.accepted and h.accepted[-1]["request_current_a"] == 100 and h.result().startswith("PLAN SENT") and "request 100 A" in h.result(), f"{h.accepted} {h.result()}")
+    h = Env(text)
+    h.w.set("timer.ecco_gentle_reset_hold", "active")
+    h.w.set(BS + "active", "on")
+    h.w.set(SN + "commanded_current", "150")
+    h.run(310)
+    check("10 L5 reset hold: a commanded current above the request leaves the request alone", h.accepted and h.accepted[-1]["request_current_a"] == 120, str(h.accepted))
+    h = Env(text)
+    h.w.set("timer.ecco_gentle_reset_hold", "active")
+    h.w.set(BS + "active", "on")
+    h.w.set(SN + "commanded_current", "unknown")
+    h.run(310)
+    check("10 L5 reset hold: the commanded current cannot be read: nothing is sent, and the text says why", not h.log("esphome.") and h.result().startswith("PLAN NOT SENT - RESET_HOLD"), h.result())
+    h = Env(text)
+    h.w.set(BS + "active", "on")
+    h.w.set(SN + "commanded_current", "100")
+    h.run(310)
+    check("10 L5 no reset hold: the request is the helper's 120", h.accepted and h.accepted[-1]["request_current_a"] == 120, str(h.accepted))
+    # --- L9: a transient BAD reading is read once more after 60 s
+    def at_trigger(setup, later=None, wait_s=0):
+        d = Env(text, start="2026-12-05 01:04:00")
+        d.w.set(BS + "active", "on")
+        d.w.run_until(d.w.t + 40)       # 01:04:40
+        setup(d)
+        d.w.run_until(d.w.t + 20 + wait_s)       # 01:05:00 + wait_s
+        return d
+    d = at_trigger(lambda e: e.w.set(C230, "unknown"))
+    d.run(30)
+    check("10 L9 a transient BAD (ORIGINAL_INVALID): nothing yet at +30 s (it waits 60 s)", not d.log("esphome.") and d.result() == "", f"{d.result()} {d.log('esphome.')}")
+    d.w.set(C230, "185")
+    d.run(60)
+    check("10 L9 ... and when it recovers within the 60 s the plan is sent", len(d.log("esphome.")) == 1 and d.result().startswith("PLAN SENT"), f"{d.result()} {d.log('esphome.')}")
+    d = at_trigger(lambda e: e.w.set(C230, "unknown"))
+    d.run(120)
+    check("10 L9 a BAD that persists: after 60 s the run gives up, nothing sent, the text names the code", not d.log("esphome.") and d.result().startswith("PLAN NOT SENT - ORIGINAL_INVALID"), f"{d.result()} {d.log('esphome.')}")
+    check("10 L9 the transient codes are exactly ORIGINAL_INVALID, REG210_INVALID, CONFIG_STALE and STAGED_LIMITS_UNREADABLE (CONFIG_STALE cannot be held stale in this model: the configuration stamp refreshes every minute)",
+          "['ORIGINAL_INVALID', 'REG210_INVALID', 'CONFIG_STALE', 'STAGED_LIMITS_UNREADABLE']" in text)
+    for code, setup in (("REG210_INVALID", lambda e: e.w.set(f"sensor.{D}_ecco_battery_max_charge", "nan")),
+                        ("STAGED_LIMITS_UNREADABLE", lambda e: e.w.set(f"number.{D}_gentle_charge_maximum_current", "unknown"))):
+        d = at_trigger(setup)
+        d.run(30)
+        check(f"10 L9 {code} is a transient code: nothing yet at +30 s", d.result() == "", d.result())
+        d.run(60)
+        check(f"10 L9 {code}: after 60 s the text names it", d.result().startswith("PLAN NOT SENT - " + code), d.result())
+    d = at_trigger(lambda e: e.w.set("input_number.ecco_gentle_request_manual", "100.0"))
+    d.run(3)
+    check("10 L9 any other BAD code is NOT delayed: the text is written at once", d.result().startswith("PLAN NOT SENT - REQUEST_OUT_OF_RANGE"), d.result())
+    # --- L10: the dongle's latched end while a lease is open
+    def lease_env(**kw):
+        e = Env(text, **kw)
+        e.w.set(BS + "snapshot_valid", "on")
+        e.w.set(SN + "original_current", "185")
+        return e
+    end_0530 = datetime.strptime("2026-12-05 05:30:00", "%Y-%m-%d %H:%M:%S")
+    e = lease_env()
+    e.w.set(f"sensor.{D}_ecco_timezone2_time", "05:20")     # the TOU view moved (lagging a change): on its own it would give 05:20
+    plan_view = e.plan()
+    e.w.set(SN + "ends_at", "2026-12-05 05:40:00")             # the dongle latched 05:30 (its timer is that plus 10 minutes)
+    p2 = e.plan()
+    ts = lambda s: datetime.strptime(s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=e.pw.zone).timestamp()
+    check("10 L10 without the dongle's timer the TOU view decides (05:20)", plan_view[0] == "OK" and int(plan_view[4]) == int(ts("2026-12-05 05:20:00")), str(plan_view))
+    check("10 L10 with a lease open the window end is the dongle's latched end (05:30) and the aim is an hour before it", p2[0] == "OK" and int(p2[4]) == int(ts("2026-12-05 05:30:00")) and int(p2[3]) == int(ts("2026-12-05 04:30:00")), str(p2))
+    e.w.set(BS + "snapshot_valid", "off")
+    p3 = e.plan()
+    check("10 L10 with the lease closed the dongle's timer is ignored", p3[0] == "OK" and int(p3[4]) == int(ts("2026-12-05 05:20:00")), str(p3))
+    e = lease_env()
+    e.w.set(SN + "ends_at", "Inactive")
+    check("10 L10 a lease open but no readable timer: the TOU derivation stands", e.plan()[0] == "OK" and int(e.plan()[4]) == int(ts("2026-12-05 05:30:00")), str(e.plan()))
+    e = lease_env(start="2026-12-05 12:00:00")
+    e.w.set(SN + "ends_at", "2026-12-05 15:40:00")
+    check("10 L10 no window at all (no grid slot, no manual pair) stays WINDOW_UNDERIVABLE even with a latched end", e.plan()[:2] == ["BAD", "WINDOW_UNDERIVABLE"], str(e.plan()))
+    e = lease_env(start="2026-12-05 05:29:00")
+    e.w.set(SN + "ends_at", "2026-12-05 05:40:00")
+    check("10 L10 the latched end in under two minutes is WINDOW_ENDING", e.plan()[:2] == ["BAD", "WINDOW_ENDING"], str(e.plan()))
+    # --- L12: the minimum latched at START
+    LM = f"sensor.{D}_gentle_charge_latched_minimum"
+    def minimum_env(latched, live="120", lease=True, request="60.0"):
+        e = lease_env() if lease else Env(text)
+        e.w.set("input_number.ecco_gentle_floor", "5.0")
+        e.w.set("input_number.ecco_gentle_request_manual", request)
+        e.w.set(f"number.{D}_gentle_charge_minimum_current", live)
+        e.w.set(LM, latched)
+        return e
+    check("10 L12 a lease open and the dongle's latched minimum 60 A: a 60 A request is accepted although the live staged minimum reads 120 A", minimum_env("60").plan()[:1] == ["OK"], str(minimum_env("60").plan()))
+    check("10 L12 no latched minimum published (unknown): the live staged value decides, as before (60 A refused)", minimum_env("unknown").plan()[:2] == ["BAD", "REQUEST_OUT_OF_RANGE"], str(minimum_env("unknown").plan()))
+    check("10 L12 the lease closed: the latched value is ignored (live 120 A, 60 A refused)", minimum_env("60", lease=False).plan()[:2] == ["BAD", "REQUEST_OUT_OF_RANGE"], str(minimum_env("60", lease=False).plan()))
+    check("10 L12 the latched minimum above the live one is the one used (latched 120, live 60, request 100 refused)", minimum_env("120", live="60", request="100.0").plan()[:2] == ["BAD", "REQUEST_OUT_OF_RANGE"], str(minimum_env("120", live="60", request="100.0").plan()))
+    for junk in ("nan", "inf", "3", "400", "garbage"):
+        check(f"10 L12 a latched minimum of {junk} is not used", minimum_env(junk).plan()[:2] == ["BAD", "REQUEST_OUT_OF_RANGE"], f"{junk} {minimum_env(junk).plan()}")
+    # --- HA-107: the effective target, never above the configured one
+    EFF = "sensor.ecco_gentle_effective_target_soc"
+    for val, want in (("60", "60"), ("80", "80"), ("90", "80"), ("100", "80"), ("1", "1"), ("unknown", "80"), ("unavailable", "80"), ("nan", "80"), ("inf", "80"), ("0", "80"), ("-5", "80"), ("abc", "80")):
+        e = Env(text)
+        e.w.set(EFF, val)
+        check(f"10 HA-107 effective target {val}: the plan carries {want} (configured 80)", e.plan()[0] == "OK" and e.plan()[2] == want, str(e.plan()))
+    e = Env(text, start="2026-12-05 12:00:00")
+    e.w.set("input_number.ecco_gentle_manual_target_soc", "70.0")
+    e.w.set("input_datetime.ecco_gentle_manual_window_end", "15:00:00", {"hour": 15, "minute": 0, "second": 0})
+    e.w.set(EFF, "50")
+    check("10 HA-107 the manual pair is capped the same way (50 under 70 is used)", e.plan()[:3] == ["OK", "manual", "50"], str(e.plan()))
+    e.w.set(EFF, "75")
+    check("10 HA-107 ... and 75 over 70 is not", e.plan()[:3] == ["OK", "manual", "70"], str(e.plan()))
+    e = Env(text, start="2026-12-05 12:00:00")
+    e.w.set(EFF, "50")
+    check("10 HA-107 with no window the effective target makes none", e.plan()[:2] == ["BAD", "WINDOW_UNDERIVABLE"], str(e.plan()))
+    # --- L11: the status says charging only when the battery power measures a charge
+    for power, charging in (("-3000", True), ("-301", True), ("-300", False), ("0", False), ("1500", False), ("unknown", False), ("unavailable", False)):
+        s = Env(text)
+        s.w.set(BS + "active", "on")
+        s.w.set(SN + "commanded_current", "100")
+        s.w.set(f"sensor.{D}_ecco_battery_output_power", power)
+        st = s.st("sensor.ecco_gentle_auto_status")
+        check(f"10 L11 battery power {power} W: the status {'says' if charging else 'does not say'} charging", ("Charging at 100 A" in st) == charging and (charging or "no battery charge is measured" in st), st)
+    s = Env(text)
+    s.w.set(BS + "active", "on")
+    s.w.set(f"sensor.{D}_ecco_battery_output_power", "0")
+    s.w.set(f"sensor.{D}_ecco_battery_soc", "unknown")
+    check("10 L11 an unreadable input and no measured charge: still no claim of charging", "Charging" not in s.st("sensor.ecco_gentle_auto_status") and "no battery charge is measured" in s.st("sensor.ecco_gentle_auto_status"), s.st("sensor.ecco_gentle_auto_status"))
+    s = Env(text)
+    check("10 idle with automation off says so; with automation on it is ready", s.st("sensor.ecco_gentle_auto_status").startswith("Ready") and (s.w.set("input_boolean.ecco_gentle_automation_enabled", "off") or True)
+          and s.st("sensor.ecco_gentle_auto_status") == "Idle (Gentle automation is off).", s.st("sensor.ecco_gentle_auto_status"))
+
+
 def battery(text: str, raw: bytes, with_static: bool = True, stop_early: bool = False) -> list[str]:
     """Every section in turn; stop_early (the mutants) ends at the first section that fails: a mutant that fails anything is caught."""
     FAILURES.clear()
     sections = ([lambda: static(text, raw)] if with_static else []) + [lambda: inputs(text), lambda: handover(text), lambda: start(text), lambda: press_recheck(text),
-                                                                       lambda: interlock(text), lambda: alerts(text), lambda: bookkeeping(text), lambda: restarts(text)]
+                                                                       lambda: interlock(text), lambda: alerts(text), lambda: bookkeeping(text), lambda: restarts(text), lambda: release_r1(text)]
     for sec in sections:
         sec()
         if stop_early and FAILURES:
@@ -1960,19 +2429,24 @@ def battery(text: str, raw: bytes, with_static: bool = True, stop_early: bool = 
 # ---------------------------------------------------------------------------------------------------------------------------------------
 MUTANTS = [
     ("M01 hand-over every 6 minutes", 'minutes: "/5"', 'minutes: "/6"'),
-    ("M02 hand-over without the arm", '''      - condition: state
-        entity_id: input_boolean.ecco_gentle_arm
+    ("M02 hand-over without the standing setting", '''      - condition: state
+        entity_id: input_boolean.ecco_gentle_automation_enabled
         state: "on"
+      - condition: state
+        entity_id: binary_sensor.ecco_recovery_latch''', '''      - condition: state
+        entity_id: binary_sensor.ecco_recovery_latch'''),
+    ("M02b hand-over without the recovery latch", '''      - condition: state
+        entity_id: binary_sensor.ecco_recovery_latch
+        state: "off"
       - condition: or''', '''      - condition: or'''),
     ("M03 hand-over sequence not whole seconds", """
-          seq: "{{ as_timestamp(now()) | int(0) }}\"""", """
-          seq: "{{ (as_timestamp(now()) | int(0)) // 300 }}\""""),
-    ("M03b start sequence not whole seconds", """plan_seq: "{{ as_timestamp(now()) | int(0) }}"
-              import_ceiling_w: "{{ f[8] | int }}"
-          - wait_template""",
-     """plan_seq: "{{ (as_timestamp(now()) | int(0)) // 300 }}"
-              import_ceiling_w: "{{ f[8] | int }}"
-          - wait_template"""),
+          seq: "{{ as_timestamp(now()) | int(0) }}"
+          # L5""", """
+          seq: "{{ (as_timestamp(now()) | int(0)) // 300 }}"
+          # L5"""),
+    ("M03b start sequence not whole seconds", """              seq: "{{ as_timestamp(now()) | int(0) }}"
+              t0:""", """              seq: "{{ (as_timestamp(now()) | int(0)) // 300 }}"
+              t0:"""),
     ("M04 import cap lifted", "{%- if r.code == '' and im > 11000 -%}", "{%- if r.code == '' and im > 110000 -%}"),
     ("M05 helper maximum lifted", "    max: 11000\n", "    max: 15000\n"),
     ("M06 window too far bound", "(end_ts - nw) > 20280", "(end_ts - nw) > 30000"),
@@ -1987,14 +2461,29 @@ MUTANTS = [
     # test_ecco_gentle_auto_controller.py pins that both derive the same window). The plan inputs come first in the file, so the marker "first" mutates that occurrence only.
     ("M14 manual fallback always", "{%- if ns.n == 1 -%}", "{%- if ns.n == 1 and mt <= 0 -%}", "first"),
     ("M15 grid slot not required", "and tc[i] == 'Grid' -%}", "-%}", "first"),
-    ("M16 start does not check the arm", "{%- if not is_state('input_boolean.ecco_gentle_arm', 'on') -%}ARM_OFF", "{%- if false -%}ARM_OFF"),
-    ("M17 start ignores the acknowledgement", "{%- elif not is_state('input_boolean.ecco_gentle_legacy_writer_ack', 'on') -%}", "{%- elif false -%}"),
+    ("M16 start does not check the recovery latch", "{%- elif not is_state('binary_sensor.ecco_recovery_latch', 'off') -%}RECOVERY_LATCH", "{%- elif false -%}RECOVERY_LATCH"),
+    ("M16b start accepts a start source nobody defined", "{%- if src not in ['MANUAL', 'NIGHTLY_SCHEDULE', 'RUNNER', 'ASSISTED_ACCEPT'] -%}SOURCE_UNKNOWN", "{%- if false -%}SOURCE_UNKNOWN"),
+    # M17: the anchor moved deliberately (H2-GS-01, hafix round 3): the branch now ends `and not override_explains -%}NOT_READY`; the mutation is the same, the readiness branch never fires
+    ("M17 start ignores the readiness", "{%- elif not ((ready == 'UNATTENDED_READY') or (ready == 'ATTENDED_READY' and (src != 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_commissioning_session', 'on')))) and not override_explains -%}NOT_READY", "{%- elif false -%}NOT_READY"),
+    ("M17g H2-GS-01: an override explains EVERY blocker (not only when it is the only one)", "{{ (blockers | string | trim) == 'OVERRIDE_ACTIVE' and plan_hold != 'clear' }}", "{{ plan_hold != 'clear' }}"),
+    ("M17h H2-GS-01: the override rule goes on although the hold reads clear (a stale readiness lets a start through)", "{{ (blockers | string | trim) == 'OVERRIDE_ACTIVE' and plan_hold != 'clear' }}", "{{ (blockers | string | trim) == 'OVERRIDE_ACTIVE' }}"),
+    ("M17i H2-GS-01: the override sentences are always reachable (the NOT_READY branch never fires for the override)", "{{ (blockers | string | trim) == 'OVERRIDE_ACTIVE' and plan_hold != 'clear' }}", "{{ true }}"),
+    # HA-06: a scheduled start accepts ATTENDED_READY only while the owner's commissioning session switch is on
+    ("M17b a scheduled start accepts ATTENDED_READY with the session off", "(src != 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_commissioning_session', 'on'))", "true"),
+    ("M17f a scheduled start never accepts ATTENDED_READY (the pre-review rule: the attended night through the scheduler cannot start)", "(src != 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_commissioning_session', 'on'))", "(src != 'NIGHTLY_SCHEDULE')"),
+    ("M17c a scheduled start outside every window goes ahead", "{%- elif src == 'NIGHTLY_SCHEDULE' and f[0] == 'OK' and (f | length) == 9 and f[1] != 'tou' -%}OUTSIDE_WINDOW", "{%- elif false -%}OUTSIDE_WINDOW"),
+    # M17d: the anchor moved deliberately (VD-01, ha5 round 5): the list is chosen by `unattended_path` now; the mutation is the same (the refused start names the other list)
+    ("M17d a refused scheduled start names the attended blockers", "'unattended_blockers' if unattended_path else 'attended_blockers'", "'attended_blockers' if unattended_path else 'unattended_blockers'"),
+    ("M17j VD-01: the unattended list is read whatever the owner's unattended switch says (a manual start with unattended running not allowed names the wrong list)", "or is_state('input_boolean.ecco_gentle_unattended_allowed', 'on')", "or true"),
+    ("M17k VD-01: the unattended list is read although the commissioning session is on (the owner is present: the attended list is the right one)", "(not is_state('input_boolean.ecco_commissioning_session', 'on')) and (", "true and ("),
+    ("M17l VD-01: only a scheduled start ever reads the unattended list (the earlier rule: a manual start names OWNER_NOT_PRESENT and the override sentence stays unreachable)", "== 'NIGHTLY_SCHEDULE' or is_state('input_boolean.ecco_gentle_unattended_allowed', 'on')", "== 'NIGHTLY_SCHEDULE'"),
+    ("M17e the source is not upper-cased", "src: \"{{ (source | default('MANUAL') | string | upper) }}\"", "src: \"{{ (source | default('MANUAL') | string) }}\""),
     ("M18 heartbeat range open", "{%- elif not (hb_age >= 0 and hb_age <= 60) -%}", "{%- elif hb_age > 60 -%}"),
     ("M19 other leases ignored", "{%- elif ns.other > 0 -%}", "{%- elif false -%}"),
     ("M20 register 244 ignored", "{%- elif (states('sensor.ecco_clock_dongle_reg244_original_snapshot') | length) != 1 -%}", "{%- elif false -%}"),
     ("M21 hold battery not refused", "('hold_battery' in held_by or 'prepare_power_cut' in held_by)", "('prepare_power_cut' in held_by)"),
     ("M22 unknown override allowed", "{%- elif plan_hold not in ['clear', 'held'] -%}", "{%- elif plan_hold == 'nothing' -%}"),
-    ("M23 plan acceptance not awaited", "{% set a = states('sensor.ecco_clock_dongle_gentle_charge_plan_age') | float(-1) %}{{ a >= 0 and a <= 20 }}", "{% set a = 1 %}{{ a >= 0 and a <= 20 }}"),
+    ("M23 plan acceptance not awaited", "{% set a = states('sensor.ecco_clock_dongle_gentle_charge_plan_age') | float(-1) %}{{ ((", "{% set a = 1 %}{{ (("),
     ("M24 start without the arm switch", "          - action: switch.turn_on\n", "          - action: switch.turn_off\n"),
     ("M25 start verification skipped", """{{ is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') }}"
             timeout: "00:01:30\"""", """{{ true }}"
@@ -2019,12 +2508,12 @@ MUTANTS = [
                     - input_boolean.ecco_gentle_lease_seen_active"""),
     ("M36 arm never expires", "> 50400", "> 5040000"),
     ("M37 error not contained", "                continue_on_error: true\n                data:\n                  target_soc", "                data:\n                  target_soc"),
-    ("M38 invalid inputs still sent", "value_template: \"{{ plan_ok and seq > 0 }}\"", "value_template: \"{{ seq > 0 }}\""),
+    ("M38 invalid inputs still sent", "value_template: \"{{ plan_ok and hold_ok and seq > 0 }}\"", "value_template: \"{{ hold_ok and seq > 0 }}\""),
     ("M40 window end buffer ignored", "{%- set aim = end_ts - (bf * 60) -%}", "{%- set aim = end_ts -%}", "first"),
     # fixer round 1 (reviewer findings): staging clearing, the lease end through unavailable, the acceptance window, the unreadable-inputs refusal
     ("M41 staging alert ignores 6 of 6 (stuck on after the owner's Load All)", " and '; 6 of 6 slots in staging' not in states('sensor.ecco_clock_dongle_tou_staging_auto_load')", ""),
     ("M42 lease end only from on (misses unavailable -> off)", '        to: "off"\n        id: active_off', '        from: "on"\n        to: "off"\n        id: active_off'),
-    ("M43 plan acceptance window widened to 2000 s", "{{ a >= 0 and a <= 20 }}", "{{ a >= 0 and a <= 2000 }}"),
+    ("M43 plan acceptance window widened to 2000 s", "or (a >= 0 and a <= 20) }}", "or (a >= 0 and a <= 2000) }}"),
     ("M44 start refusal only for BAD", "{%- elif f[0] != 'OK' or (f | length) != 9 -%}", "{%- elif f[0] == 'BAD' -%}"),
     ("M45 start refusal without the field count", "{%- elif f[0] != 'OK' or (f | length) != 9 -%}", "{%- elif f[0] != 'OK' -%}"),
     ("M46 sentinel ignores the register 230 change time", "lc(states['sensor.ecco_clock_dongle_ecco_grid_charge_current']) | float(0), ", ""),
@@ -2060,7 +2549,7 @@ MUTANTS = [
      "      - trigger: homeassistant\n        event: shutdown\n        id: resync\n      - trigger: event\n        event_type: automation_reloaded\n        id: resync\n    actions:\n      - if:"),
     ("M86 cleanup: no resync after a reload", "      - trigger: event\n        event_type: automation_reloaded\n        id: resync\n    actions:\n      - if:",
      "      - trigger: event\n        event_type: automation_reloaded_never\n        id: resync\n    actions:\n      - if:"),
-    ("M87 cleanup: the resync does not wait 60 s", "        then:\n          - delay:\n              seconds: 60", "        then:\n          - delay:\n              seconds: 5"),
+    ("M87 cleanup: the resync does not wait 60 s", "        then:\n          - delay:\n              seconds: 60\n      # template conditions:", "        then:\n          - delay:\n              seconds: 5\n      # template conditions:"),
     ("M88 cleanup: turns the switch on instead of off", "      - action: switch.turn_off\n        continue_on_error: true\n        target:\n          entity_id: switch.ecco_clock_dongle_gentle_charge_write_enable\n      - action: input_text.set_value\n        continue_on_error: true\n        target:\n          entity_id: input_text.ecco_gentle_last_result\n        data:\n          value: \"WRITE ENABLE FOUND ON",
      "      - action: switch.turn_on\n        continue_on_error: true\n        target:\n          entity_id: switch.ecco_clock_dongle_gentle_charge_write_enable\n      - action: input_text.set_value\n        continue_on_error: true\n        target:\n          entity_id: input_text.ecco_gentle_last_result\n        data:\n          value: \"WRITE ENABLE FOUND ON"),
     ("M89 cleanup: acts although the switch is not on", "{{ is_state('switch.ecco_clock_dongle_gentle_charge_write_enable', 'on')\n             and not", "{{ true\n             and not"),
@@ -2078,7 +2567,7 @@ MUTANTS = [
     ("M99 comment: the hand-over claims a call cannot raise", "# dongle entity is skipped by Home Assistant without an error.", "# dongle entity cannot raise or disable anything."),
     ("M100 comment: no ServiceNotFound at the hand-over", "(ServiceNotFound: Home Assistant restarted\n  # while the dongle was offline, so its action", "(Home Assistant restarted\n  # while the dongle was offline, so its action"),
     ("M101 comment: no ServiceNotFound at the start", "A missing service (ServiceNotFound: Home Assistant restarted while the dongle was offline) is NOT covered", "A missing service (Home Assistant restarted while the dongle was offline) is NOT covered"),
-    ("M102 comment: the header says the manual pair is not initial", "manual target 0, manual window end 07:00).", "the manual pair are not initial)."),
+    ("M102 comment: the header says the first-run defaults are written at every start", "manual target 0, manual window end 07:00) exactly ONCE, guarded by", "manual target 0, manual window end 07:00) at every start, guarded by"),
 ]
 # every quiet term of the sentinel is guarded on its own (the first term has no leading "and")
 for _n, _flag in enumerate(["gentle_charge_active", "gentle_charge_snapshot_valid", "gentle_charge_operation_in_progress", "gentle_charge_operator_needed",
@@ -2096,7 +2585,7 @@ MUTANTS += [
      "\n                        increases). Reduce the house load, or press END GENTLE CHARGE - RESTORE NOW; nothing else"),
     ("M158 import notice: the per-alert text drops the warning not to press END", "Do not press END while the import is high: ending the lease restores the\n                    normal charge current and raises the import. Nothing else",
      "Nothing else"),
-    ("M159 comment: the header says a helper reset can change what protects the system", "So a restart or a\n# helper reset cannot change what protects the system;", "So a restart or a\n# helper reset can change what protects the system;"),
+    ("M159 comment: the header says a helper reset can change what protects the system", "So a restart or a\n# helper reset cannot change what protects the system, and", "So a restart or a\n# helper reset can change what protects the system, and"),
 ]
 _NV_LINE = next((l for l in TEXT.splitlines() if "NORMAL_VALUE_MISMATCH|" in l), None)
 _PLAN_LINE = next((l for l in TEXT.splitlines() if "{%- elif f[0] != 'OK' or (f | length) != 9 -%}" in l), None)
@@ -2124,7 +2613,7 @@ MUTANTS += [
     ("M116 comment: the header says a Skip tonight stops a running lease", "It never stops, ends or changes a lease that is already running:", "It stops a lease that is already running:"),
     ("M118 comment: the header no longer states the stale window of the first read", "(an override begun in the 55 s at most", "(an override begun in no time at all"),
     ("M119 the plan-acceptance wait is stretched (the stated 55 s window is then wrong)", "timeout: \"00:00:45\"", "timeout: \"00:01:00\""),
-    ("M117 skip tonight: the plan hand-over stops while an override is held", "value_template: \"{{ plan_ok and seq > 0 }}\"", "value_template: \"{{ plan_ok and seq > 0 and not is_state('sensor.ecco_plan_export_hold', 'held') }}\""),
+    ("M117 skip tonight: the plan hand-over stops while an override is held", "value_template: \"{{ plan_ok and hold_ok and seq > 0 }}\"", "value_template: \"{{ plan_ok and hold_ok and seq > 0 and not is_state('sensor.ecco_plan_export_hold', 'held') }}\""),
 ]
 _HOLD_LINE = next((l for l in TEXT.splitlines() if "{%- elif plan_hold == 'held' and ('hold_battery' in held_by" in l), None)
 _SKIP_LINE = next((l for l in TEXT.splitlines() if "-%}SKIP_TONIGHT|" in l), None)
@@ -2199,9 +2688,38 @@ MUTANTS += [
     ("M160 stop needs owner: the resync does not dismiss it", "                    - overdue\n                    - stop_needs_owner\n", "                    - overdue\n"),
     ("M161 stop needs owner: the resync text differs from its per-alert text", "\n                      title: \"GENTLE: a stopped grid charge source needs you\"", "\n                      title: \"GENTLE: a stopped grid charge source needs you!\""),
     ("M162 stop needs owner: the resync does not raise it", "                    entity_id: binary_sensor.ecco_gentle_alert_stop_needs_owner\n                    state: \"on\"", "                    entity_id: binary_sensor.ecco_gentle_alert_stop_needs_owner\n                    state: \"off\""),
-    ("M163 stop needs owner: the notice drops the warning about END", " Do not press END GENTLE CHARGE - RESTORE NOW while the house import is high.", "", "first"),
+    ("M163 stop needs owner: the notice drops the warning about END", " Do not press END while the house import is high.", "", "first"),
     ("M164 stop needs owner: the notice no longer sends the owner to the Grid ticks", "Check the Grid ticks of the TOU slots on the inverter display. If the record", "Check the inverter display. If the record", "first"),
     ("M165 stop needs owner: the notice drops the dongle's alert text", "                    {{ states('sensor.ecco_clock_dongle_gentle_charge_alert') }}. The dongle could not write, verify or read", "                    The dongle could not write, verify or read", "first"),
+    # --- release R1 (WP2)
+    ("N01 seed: runs at every start (the flag is not read)", "{{ is_state('input_boolean.ecco_gentle_defaults_seeded', 'off') }}", "{{ true }}"),
+    ("N02 seed: no reset hold", "      - action: timer.start\n        target:\n          entity_id: timer.ecco_gentle_reset_hold\n", ""),
+    ("N03 seed: the floor default is 150", "          entity_id: input_number.ecco_gentle_floor\n        data:\n          value: 120", "          entity_id: input_number.ecco_gentle_floor\n        data:\n          value: 150"),
+    ("N04 seed: the window end default is 06:00", "          time: \"07:00:00\"", "          time: \"06:00:00\""),
+    ("N05 seed: the flag is never set", "      - action: input_boolean.turn_on\n        target:\n          entity_id: input_boolean.ecco_gentle_defaults_seeded\n", ""),
+    ("N06 reset hold: not read", "held: \"{{ is_state('timer.ecco_gentle_reset_hold', 'active') }}\"", "held: \"{{ false }}\""),
+    ("N07 reset hold: an unreadable commanded current is accepted", "hold_ok: \"{{ (not held) or (cmd >= 5 and cmd <= 185) }}\"", "hold_ok: \"{{ true }}\""),
+    ("N08 reset hold: the request is not clamped to the commanded current", "(([f[7] | int, cmd | int] | min) if (held and cmd >= 5 and cmd <= 185 and plan_ok)", "((f[7] | int) if (held and cmd >= 5 and cmd <= 185 and plan_ok)"),
+    ("N09 L9: the debounce waits 5 s", "          - delay:\n              seconds: 60\n      - variables:\n          plan:", "          - delay:\n              seconds: 5\n      - variables:\n          plan:"),
+    ("N10 L9: REG210_INVALID is not a transient code", "['ORIGINAL_INVALID', 'REG210_INVALID', 'CONFIG_STALE', 'STAGED_LIMITS_UNREADABLE']", "['ORIGINAL_INVALID', 'CONFIG_STALE', 'STAGED_LIMITS_UNREADABLE']"),
+    ("N11 L9: every BAD code is debounced", "first[0] != 'OK' and first[1] in ['ORIGINAL_INVALID', 'REG210_INVALID', 'CONFIG_STALE', 'STAGED_LIMITS_UNREADABLE']", "first[0] != 'OK'"),
+    ("N12 L10: the latched end is not used", "{%- if src != 'none' and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'on') and le > 600 -%}{%- set end_ts = le -%}{%- endif -%}", "", "first"),
+    ("N13 L10: the latched end is used without a lease", "{%- if src != 'none' and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'on') and le > 600 -%}", "{%- if src != 'none' and le > 600 -%}", "first"),
+    ("N14 L10: the hold is not taken off the lease timer", "as_timestamp(states('sensor.ecco_clock_dongle_gentle_charge_ends_at'), 0) - 600", "as_timestamp(states('sensor.ecco_clock_dongle_gentle_charge_ends_at'), 0) - 0", "first"),
+    ("N15 L12: the latched minimum is used without a lease", "{%- set smin = lmin if (snap and lmin >= vmin and lmin <= 185) else", "{%- set smin = lmin if (lmin >= vmin and lmin <= 185) else"),
+    ("N16 L12: the latched minimum is not read", "{%- set smin = lmin if (snap and lmin >= vmin and lmin <= 185) else", "{%- set smin = lmin if (false and lmin >= vmin and lmin <= 185) else"),
+    ("N17 HA-107: the effective target may exceed the configured one", "{%- if src != 'none' and eff >= 1 and eff <= tgt -%}", "{%- if src != 'none' and eff >= 1 -%}", "first"),
+    ("N18 HA-107: the effective target is not used", "{%- if src != 'none' and eff >= 1 and eff <= tgt -%}{%- set tgt = eff -%}{%- endif -%}", "", "first"),
+    ("N19 L11: a charge is claimed without measurement", "{%- set chg = bp < -300 -%}", "{%- set chg = true -%}"),
+    ("N20 L11: the charge threshold is 3 W", "{%- set chg = bp < -300 -%}", "{%- set chg = bp < -3 -%}"),
+    ("N21 EV-003: a missing acknowledgement is reported as accepted", "                      result: REFUSED\n                      rc: NO_ACK", "                      result: ACCEPTED\n                      rc: NO_ACK"),
+    ("N22 EV-003: a refused plan is not noticed", "value_template: \"{{ ack_refused }}\"", "value_template: \"{{ false }}\""),
+    ("N23 EV-003: the acknowledgement of another plan counts", "(('seq=' ~ seq ~ ';') in states('sensor.ecco_clock_dongle_ecco_request_ack')) and ('res=REFUSED' in states('sensor.ecco_clock_dongle_ecco_request_ack'))", "('res=REFUSED' in states('sensor.ecco_clock_dongle_ecco_request_ack'))"),
+    ("N24 EV-003: the event carries the wrong source", "                      source: \"{{ src }}\"\n                      target_soc: \"{{ f[2] | int }}\"\n                      window_start: \"{{ t0 }}\"\n                      window_end: \"{{ f[4] | int }}\"\n                      current_mode: \"{{ gm }}\"\n                      request_current_a: \"{{ f[7] | int }}\"\n                      result: ACCEPTED", "                      source: MANUAL\n                      target_soc: \"{{ f[2] | int }}\"\n                      window_start: \"{{ t0 }}\"\n                      window_end: \"{{ f[4] | int }}\"\n                      current_mode: \"{{ gm }}\"\n                      request_current_a: \"{{ f[7] | int }}\"\n                      result: ACCEPTED"),
+    ("N25 W3-W8: the holding notice advises END again", "No action is needed.", "You can press END at any time.", "first"),
+    ("N26 W3-W8: the sentinel notice tells the owner to raise the current again", "ECCO changes nothing from this notice and never raises a charge current from it.", "Set Grid Charge A back to the normal value on the inverter display.", "first"),
+    ("N27 W3-W8: the overdue notice advises Force again", "the Grid ticks should be off.", "the Grid ticks should be off. Press Force Restore Original on the card.", "first"),
+    ("N28 status: idle says armed again", "Idle (Gentle automation is off).", "Idle (not armed)."),
 ]
 
 

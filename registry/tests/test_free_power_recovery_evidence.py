@@ -426,6 +426,15 @@ DASHBOARD_ALLOWED_DUMP_RECOVERY_ENTITIES = (
     "button.ecco_clock_dongle_dump_to_grid_force_restore_original",
     "button.ecco_clock_dongle_dump_to_grid_accept_current_state",
 )
+# 2026-12-13 (R1 integration, WP7 CCR-1; contract FW-008 and FW-009, OP-04): the ONE further exception, again exact entity-id strings inside a dashboard (a human-operated
+# UI), is the Gentle charge Force restore original / Accept current state BUTTONS on the admin Geek Recovery panel (home-assistant/dashboards/ecco_geek.yaml). Narrower
+# than the Dump pair: it is granted to that ONE file by name, so the Production dashboard (and any other file) carrying either id still fails, and no package or
+# automation may name them. The buttons stay behind the arm switch and a confirmation naming the event or profile generation (the Recovery panel card's own rule).
+GEEK_DASHBOARD_REL = "home-assistant/dashboards/ecco_geek.yaml"
+GEEK_DASHBOARD_ALLOWED_GENTLE_RECOVERY_ENTITIES = (
+    "button.ecco_clock_dongle_gentle_charge_force_restore_original",
+    "button.ecco_clock_dongle_gentle_charge_accept_current_state",
+)
 if HA_DIR.is_dir():
     offenders = []
     for path in HA_DIR.rglob("*"):
@@ -438,10 +447,24 @@ if HA_DIR.is_dir():
         if path.parent.name == "dashboards":
             for allowed in DASHBOARD_ALLOWED_DUMP_RECOVERY_ENTITIES:
                 contents = contents.replace(allowed, "")
+            if path.relative_to(ROOT).as_posix() == GEEK_DASHBOARD_REL:
+                for allowed in GEEK_DASHBOARD_ALLOWED_GENTLE_RECOVERY_ENTITIES:
+                    contents = contents.replace(allowed, "")
         for token in FORBIDDEN_IN_HA_TOKENS:
             if token in contents:
                 offenders.append((str(path.relative_to(ROOT)), token))
     check("no Home Assistant package/automation file references any recovery-execute action token", not offenders, f"{offenders}")
+    # R1 integration (WP7 CCR-1): the allowance is real and exact. Both Gentle recovery button ids are spelled in the Geek dashboard (so it is not a dead exception),
+    # no other file under home-assistant/ spells either, and the allowance covers nothing but those two exact ids (a variant id in the Geek dashboard still offends).
+    gentle_holders = sorted({path.relative_to(ROOT).as_posix() for path in HA_DIR.rglob("*") if path.is_file()
+                             for allowed in GEEK_DASHBOARD_ALLOWED_GENTLE_RECOVERY_ENTITIES
+                             if allowed in path.read_text(encoding="utf-8", errors="ignore")})
+    check("R1 integration (WP7 CCR-1): both Gentle recovery button ids are spelled in the Geek dashboard and in no other file under home-assistant/",
+          gentle_holders == [GEEK_DASHBOARD_REL] and all(
+              a in (ROOT / GEEK_DASHBOARD_REL).read_text(encoding="utf-8") for a in GEEK_DASHBOARD_ALLOWED_GENTLE_RECOVERY_ENTITIES), str(gentle_holders))
+    check("R1 integration (WP7 CCR-1): the Gentle allowance is exactly two ids of the form button.ecco_clock_dongle_gentle_charge_<force_restore_original|accept_current_state>",
+          GEEK_DASHBOARD_ALLOWED_GENTLE_RECOVERY_ENTITIES == (
+              "button.ecco_clock_dongle_gentle_charge_force_restore_original", "button.ecco_clock_dongle_gentle_charge_accept_current_state"))
 else:
     check("home-assistant/ directory exists to scan (skipped - not found)", False, str(HA_DIR))
 

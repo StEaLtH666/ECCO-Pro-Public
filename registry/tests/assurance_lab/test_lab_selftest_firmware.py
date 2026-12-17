@@ -213,9 +213,11 @@ def section_discovery() -> None:
     # with the ecco_gentle:: core, which this transpiler does not model (test_gentle_charge_executor.py runs it through registry/tests/_gentle_sim.py).
     # Phase 2 step A3: the 60 s TOU staging auto-load (job tou_autoload, index 14, before the Manual TOU tick) is a sixth non-executed interval (it presses the existing Load All
     # button; the lab has no button model; test_gentle_charge_executor.py runs it through registry/tests/_gentle_sim.py).
-    check("NOT_EXECUTED lists exactly the non-executed intervals (clock read, RTC tick, FB housekeeping, shadow, gcl1's Gentle watchdog and TOU auto-load), each with a "
+    # r1fw1 (integration part B): the 1 s R1 tick (job r1_tick, the last interval) is a seventh non-executed interval: it drives the ecco_r1:: runtime, which the transpiler does not model; the host
+    # harness registry/tests/test_r1_runtime.py runs it.
+    check("NOT_EXECUTED lists exactly the non-executed intervals (clock read, RTC tick, FB housekeeping, shadow, gcl1's Gentle watchdog, TOU auto-load and the R1 tick), each with a "
           "reason", set(L.NOT_EXECUTED) == {j["name"] for j in INFO.jobs if not j["executed"]}
-          == {"clock_read", "rtc", "fb_housekeeping", "shadow", "gentle_wd", "tou_autoload"} and all(len(v) > 30 for v in L.NOT_EXECUTED.values()))
+          == {"clock_read", "rtc", "fb_housekeeping", "shadow", "gentle_wd", "tou_autoload", "r1_tick"} and all(len(v) > 30 for v in L.NOT_EXECUTED.values()))
     check("the executed jobs are [0] census, [1] export trip, [2] FP watchdog, [3] Dump watchdog, [5] telemetry, [6] config, "
           "[7] owed config, [9] evidence expiry, [12] supervision, [15] manual TOU (gcl1: [13] is the not-executed Gentle watchdog, step A3: [14] the not-executed TOU auto-load)",
           [(j["index"], j["name"]) for j in INFO.jobs if j["executed"]] == [

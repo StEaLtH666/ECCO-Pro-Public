@@ -5,8 +5,9 @@ What it touches in Home Assistant (the complete list; the runtime boundary suite
   * hass.states.get(...)                     read the mapped entities and the pause helper (never a write)
   * recorder get_instance(hass).async_add_executor_job(statistics_during_period, ...)   read statistics, recorder executor
   * hass.async_add_executor_job(...)         the start-up gates, the engine and the state store, never on the event loop;
-                                             and, only when the diagnostics are downloaded, the Ghost block (read-only,
-                                             one job at a time, with a time budget: runtime/ghost_link.py)
+                                             and, only when the diagnostics are downloaded, the Ghost block and the scoring
+                                             block (each read-only, one job at a time, with a time budget:
+                                             runtime/ghost_link.py, runtime/scoring_link.py)
   * hass.async_add_import_executor_job(...)  in __init__.py: this module (and through it most of the vendored engine) is
                                              imported in the import executor, never on the event loop
   * hass.loop.call_soon(...)                 the release of each executor job above (__init__.release_after_step): a job
@@ -229,6 +230,19 @@ def _ghost_fallback(reason: str, error_type: str | None = None) -> dict:
     Same schema, flags and reason vocabulary as intelligence.ghost_compare.small_block (a test pins that); no banner."""
     out = {"schema": "ecco-intel-ghost-diagnostics/1", "simulated": True, "read_only": True, "intelligence_controlled_nothing": True,
            "status": "ERROR" if error_type else "UNAVAILABLE", "reason": reason, "money_available": False}
+    if error_type:
+        out["error_type"] = error_type if error_type.isidentifier() and len(error_type) <= 40 else "UNKNOWN"
+    return out
+
+
+def _scoring_fallback(reason: str, error_type: str | None = None) -> dict:
+    """A small scoring block built WITHOUT importing any scoring code, for the one case where that import itself failed (runtime/
+    scoring_link and the solar-input and advice-versus-ran modules are imported lazily, in async_scoring_diagnostics, so an import-time
+    fault there can only affect the download, never the setup). Same schema, flags and reason words as runtime/scoring_link._small (a
+    test pins that)."""
+    out = {"schema": "ecco-intel-scoring-diagnostics/1", "read_only": True, "intelligence_controlled_nothing": True,
+           "applies_nothing": True, "status": "ERROR" if error_type else "UNAVAILABLE", "reason": reason, "solar_input": None,
+           "advice_vs_ran": None}
     if error_type:
         out["error_type"] = error_type if error_type.isidentifier() and len(error_type) <= 40 else "UNKNOWN"
     return out
@@ -490,10 +504,12 @@ class EccoIntelCoordinator:
         self._cpu_suspended = False
         self._hist: dict | None = None                    # the recorder rows of the current slot (refreshes reuse them)
         self._history_reuse = engine_link.HistoryReuse()  # the parsed history, reused while the statistics are unchanged
+        self._clock_offset = engine_link.new_clock_offset_tracker()   # the clock-offset two-read memory (quality.ClockTracker)
         self._metrics: Any = None
         self._metrics_ok = False
         self._ghost_job: engine_link.EngineJob | None = None   # the last cycle's job without its rows (the Ghost block, diagnostics)
         self._ghost_busy = False                          # a Ghost block job is running (one at a time)
+        self._scoring_busy = False                        # a scoring block job is running (one at a time; uses the same last-cycle job)
         self._entity_mismatch: dict[str, str] = {}
         self._entities_seen: set[str] = set()
         self._closed = False
@@ -1358,7 +1374,7 @@ class EccoIntelCoordinator:
                 decisions=self.decisions, outcome_metrics=metrics, paused=paused,
                 previous=None if self._last_computed is None else envelope_summary(self._last_computed),
                 versions=self.versions, config_liveness_at=config_liveness_at,
-                history_reuse=self._history_reuse)
+                history_reuse=self._history_reuse, clock_offset=self._clock_offset)
             t0 = time_mod.perf_counter()
             env, diag, history = await self._bounded(
                 self._submit(self.hass.async_add_executor_job, engine_link.compute, job, self._run_cycle), deadline)
@@ -1399,7 +1415,7 @@ class EccoIntelCoordinator:
             # the Ghost's reference copy of this cycle's job (no rows), kept only now that its result is published: a cycle that
             # failed, timed out or was discarded leaves the previous published cycle's job, so the download never pairs new
             # states with older statistics from a cycle that published nothing
-            self._ghost_job = replace(job, statistics=None, history_reuse=None, previous=None)
+            self._ghost_job = replace(job, statistics=None, history_reuse=None, previous=None, clock_offset=None)
             if env.status not in SystemStatus.NULL:
                 self._last_computed = env
             if kind != SLOT:                                    # a refresh writes nothing to the state store
@@ -1630,5 +1646,42 @@ class EccoIntelCoordinator:
     def _ghost_done(self, fut: asyncio.Future) -> None:
         """The Ghost job's thread has ended (also after its wait timed out): one job at a time is free again."""
         self._ghost_busy = False
+        if not fut.cancelled():
+            fut.exception()                              # retrieved, so it is never logged as unhandled
+
+    async def async_scoring_diagnostics(self) -> dict:
+        """The scoring block of the diagnostics download (runtime/scoring_link.py): the PV forecast against what the roof made, and
+        the logged advice against the level each night ended at. Read-only, computed only now, in the executor, from the last
+        cycle's inputs, the cached recorder rows and the advice log. One job at a time (a request while one runs, or one that
+        outlived its time budget, gets BUSY), at most PROPOSED_SCORING_BUDGET_S of waiting (then TIME_BUDGET; the thread, which only
+        reads, runs to its end and its result is discarded). Never raises: any failure is a small block with a constant reason. It
+        touches no cycle state. The scoring code is imported HERE, not when this module is imported: an import-time fault of any of
+        its modules can then only turn the block into a small ERROR block, never stop the integration's setup."""
+        try:
+            from .runtime import scoring_link                       # lazy on purpose (see the docstring)
+        except Exception as exc:  # noqa: BLE001 - the scoring code cannot be imported: a block built without it, the class name only
+            return _scoring_fallback("IMPORT_FAULT", type(exc).__name__)
+        try:
+            job, hist = self._ghost_job, self._hist
+            if self._closed or job is None:
+                return scoring_link.unavailable(scoring_link.R_NO_CYCLE)
+            stats = None if hist is None else hist.get("stats")
+            if stats is None:
+                return scoring_link.unavailable(scoring_link.R_NO_STATISTICS)
+            if self._scoring_busy:
+                return scoring_link.unavailable(scoring_link.R_BUSY)
+            fut = self._submit(self.hass.async_add_executor_job, scoring_link.scoring_block, replace(job, statistics=stats), self.store)
+            self._scoring_busy = True                    # only once the job exists (a submit that raises leaves it free)
+            fut.add_done_callback(self._scoring_done)
+            try:
+                return await asyncio.wait_for(asyncio.shield(fut), scoring_link.PROPOSED_SCORING_BUDGET_S)
+            except asyncio.TimeoutError:
+                return scoring_link.unavailable(scoring_link.R_BUDGET)
+        except Exception as exc:  # noqa: BLE001 - the download never fails for the scoring block; only the class name is kept
+            return scoring_link.error_block(exc)
+
+    def _scoring_done(self, fut: asyncio.Future) -> None:
+        """The scoring job's thread has ended (also after its wait timed out): one job at a time is free again."""
+        self._scoring_busy = False
         if not fut.cancelled():
             fut.exception()                              # retrieved, so it is never logged as unhandled

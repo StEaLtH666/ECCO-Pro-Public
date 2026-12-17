@@ -70,6 +70,7 @@ from .site_decisions import (BLOCK, CAPACITY_READING_BY_KIND, CONDITIONAL_D4_ITE
                              KEEP_NON_EXPORTING_ONLY, LIVENESS_KEY, LIVENESS_KEYS, LOSSLESS_CONVERSION, OWNER_STATEMENT,
                              PROPOSED, REQUIRED_SIGNALS, WARN, DecisionSet, Finding, InputState, InverterConversion,
                              capacity_sources_context, finding, freshness_limits, inverter_conversion, required_inputs)
+from .tariff import COVERAGE_FRESH_KEYS, coverage_limit
 from .timeutil import HOUR, UTC, day_bounds, local_date, local_wall, zone
 
 # The rule set a result or a capture summary was judged under. 0.3.1: the CT-reversal share counts only the hours in which import
@@ -534,6 +535,10 @@ def _judge_reading(c: _Ctx, tz, by_key: Mapping[str, SiteReading], key: str, lim
         fresh = live.fresh and age is not None and lim is not None and age <= lim
     else:
         age = own_age
+        if key in COVERAGE_FRESH_KEYS:
+            # PR-7 (tariff-only coverage freshness): a published rate table that still covers the period an item built on it can
+            # stay valid for is fresh for up to two re-fire periods of the tariff integration; see intelligence/tariff.py
+            lim = coverage_limit(key, r.value, r.observed_at, c.now, lim)
         fresh = age is not None and lim is not None and age <= lim
     c.ages[key] = InputState(key, r.value, fresh, age, lim)
     if not fresh:
@@ -1521,3 +1526,121 @@ def _prepare(history: object, decisions: object, now: object, accept_provenance:
         if counts[key]:
             out.append(finding(code, WARN, "history", text, hours=counts[key]))
     return copy_, out
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# Clock-offset two-read confirmation (WP6, architecture 7.3; the "clock-offset PR" of the Intelligence plan)
+# ---------------------------------------------------------------------------------------------------------------------------------
+# THE PROBLEM (MEASURED by the owner's acceptance run, 9-19 Nov 2026: 635 of the 649 withheld rows were CHARGE_WINDOW_CLOCK_OFFSET).
+# The TOU slot times run on the inverter's clock; a charge window read from the slot table is only trustworthy while the inverter's
+# clock is close to Home Assistant's (`inverter.clock_offset_s`, the dongle's clock difference; the bound is
+# DQ_PROPOSED.clock_offset_block_s). The dongle's difference reading jumps beyond the bound for about a minute, roughly three times an
+# hour, around its own background clock corrections, and ONE cycle that landed on such a jump withheld the whole charge-window advice.
+#
+# THE RULE. A beyond-bound reading BLOCKS only when it is CONFIRMED by a second beyond-bound reading at least CLOCK_CONFIRM_MIN_GAP_S
+# later (and not longer than CLOCK_CONFIRM_MAX_GAP_S after the first, which is a different event). Until it is confirmed the cycle uses
+# the last reading that was inside the bound, for at most CLOCK_HOLD_MAX_S (300 s, the configuration poll's own freshness bound; the
+# hold is a held VALUE, not a fresh one: it is published with its own earlier observation time). With no earlier in-bound reading, or
+# one older than the hold limit, there is nothing to hold and the beyond-bound reading stands (fail closed: the old behaviour).
+#
+# WHAT IT DOES NOT DO. It never loosens the bound, never accepts a reading it has not seen inside the bound, never applies to any
+# other input (a CT or import reading acts at once: owner amendment (e)), and a confirmed offset blocks exactly as before. The two
+# reads are the cycle's own successive reads (refresh cycles run about a minute apart while the dongle polls), so a genuine drift is
+# seen one read later, CLOCK_CONFIRM_MIN_GAP_S at the earliest. Intelligence writes nothing either way.
+#
+# Pure: no clock read (every time is an argument), no I/O. The memory is a small immutable value the caller keeps between cycles (the
+# runtime's ClockTracker holds it); a fresh process starts with none, which is the old behaviour. It lives in this module, not in a
+# module of its own, so the kit's vendored file set does not change.
+
+# PROPOSED engineering constants (not owner values)
+CLOCK_CONFIRM_MIN_GAP_S = 45.0     # two beyond-bound reads closer than this are one event, not a confirmation
+CLOCK_CONFIRM_MAX_GAP_S = 900.0    # a first beyond-bound read older than this is a different event: it starts again
+CLOCK_HOLD_MAX_S = 300.0           # an in-bound reading older than this is not held
+
+# the verdict words are lower case on purpose: they are not finding codes (the quality suite pins every upper-case code)
+CO_IN_BOUND = "in_bound"                        # the reading is inside the bound: used as it is
+CO_UNCONFIRMED_HELD = "unconfirmed_held"        # first beyond-bound read: the last in-bound reading is used instead
+CO_UNCONFIRMED_NO_HOLD = "unconfirmed_no_hold"  # first beyond-bound read and nothing to hold: the beyond-bound reading stands
+CO_CONFIRMED_OUT = "confirmed_out"              # a second beyond-bound read, the minimum gap or more after the first: it stands
+CO_NO_READING = "no_reading"                    # no usable reading this cycle: nothing is substituted, the memory is kept
+CLOCK_OFFSET_VERDICTS = (CO_IN_BOUND, CO_UNCONFIRMED_HELD, CO_UNCONFIRMED_NO_HOLD, CO_CONFIRMED_OUT, CO_NO_READING)
+
+
+@dataclass(frozen=True)
+class ClockRead:
+    at: datetime              # aware observation time of the reading
+    value: float              # seconds, signed
+
+
+@dataclass(frozen=True)
+class ClockMemory:
+    good: ClockRead | None = None   # the last reading inside the bound
+    out: ClockRead | None = None    # the FIRST beyond-bound reading of the present run of beyond-bound readings
+
+
+@dataclass(frozen=True)
+class ClockConfirmation:
+    verdict: str
+    use: ClockRead | None           # the reading the cycle should use (None: use nothing, the reading is missing)
+    memory: ClockMemory             # the memory for the next cycle
+
+    @property
+    def held(self) -> bool:
+        """True when `use` is the earlier in-bound reading standing in for a beyond-bound one that is not yet confirmed."""
+        return self.verdict == CO_UNCONFIRMED_HELD and self.use is not None
+
+
+def _clock_aware(t: object) -> bool:
+    return isinstance(t, datetime) and t.tzinfo is not None and t.utcoffset() is not None
+
+
+def _clock_usable(r: object) -> bool:
+    return isinstance(r, ClockRead) and _clock_aware(r.at) and finite_number(r.value)
+
+
+def confirm_clock_offset(memory: ClockMemory | None, reading: ClockRead | None, now: datetime, bound_s: float) -> ClockConfirmation:
+    """The two-read rule (see the section comment). Never raises: a malformed memory is no memory, a malformed reading is NO_READING,
+    a bound that is not a finite positive number gives no substitution (the reading stands, as before)."""
+    mem = memory if isinstance(memory, ClockMemory) else ClockMemory()
+    good = mem.good if _clock_usable(mem.good) else None
+    out = mem.out if _clock_usable(mem.out) else None
+    if not _clock_usable(reading) or not _clock_aware(now):
+        return ClockConfirmation(CO_NO_READING, None, ClockMemory(good, out))
+    if not (finite_number(bound_s) and bound_s > 0):
+        return ClockConfirmation(CO_UNCONFIRMED_NO_HOLD, reading, ClockMemory(good, out))
+    if (now - reading.at).total_seconds() < 0 or (good is not None and good.at > reading.at):
+        # a reading from the future, or older than the one held: no run of reads can be built on it (fail closed: it stands)
+        return ClockConfirmation(CO_UNCONFIRMED_NO_HOLD, reading, ClockMemory(good, out))
+    if abs(reading.value) <= bound_s:
+        return ClockConfirmation(CO_IN_BOUND, reading, ClockMemory(good=reading, out=None))
+    if out is not None:                                   # beyond the bound, in a run that has already started
+        gap = (reading.at - out.at).total_seconds()
+        if gap > CLOCK_CONFIRM_MAX_GAP_S:
+            out = None                                    # the first read belongs to an earlier event: this one starts again
+        elif gap >= CLOCK_CONFIRM_MIN_GAP_S:
+            return ClockConfirmation(CO_CONFIRMED_OUT, reading, ClockMemory(good, out))   # the first read stays the run's start
+        else:
+            return _clock_held(good, reading, out)        # the same event: still one read
+    return _clock_held(good, reading, reading)
+
+
+def _clock_held(good: ClockRead | None, reading: ClockRead, out: ClockRead) -> ClockConfirmation:
+    mem = ClockMemory(good, out)
+    if good is not None and (reading.at - good.at).total_seconds() <= CLOCK_HOLD_MAX_S:
+        return ClockConfirmation(CO_UNCONFIRMED_HELD, good, mem)
+    return ClockConfirmation(CO_UNCONFIRMED_NO_HOLD, reading, mem)
+
+
+class ClockTracker:
+    """The memory one coordinator keeps between its cycles (the executor runs one cycle at a time). `step` applies the rule to one
+    reading and remembers the outcome. A value that is not a number is no reading: the memory is left as it is."""
+
+    def __init__(self, bound_s: float) -> None:
+        self.bound_s = bound_s
+        self.memory = ClockMemory()
+
+    def step(self, value: object, at: object, now: datetime) -> ClockConfirmation:
+        read = ClockRead(at, value) if isinstance(value, (int, float)) else None     # type: ignore[arg-type]
+        c = confirm_clock_offset(self.memory, read, now, self.bound_s)
+        self.memory = c.memory
+        return c

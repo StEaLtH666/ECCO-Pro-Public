@@ -1,0 +1,204 @@
+# ECCO Pro - schedule gate: the recovery latch, other leases and the Dump power cap in front of the two scheduled starts (integration contract section 7.1, test T-019;
+# work package WP5).
+#
+# NOT INSTALLED, NOT LIVE-PROVEN. Offline only. This package changes NO existing file: the Free Power and Dump to Grid schedule packages (and their reviewed suites, which pin their
+# own text) stay exactly as they are. It adds one layer in FRONT of them, built from what they already honour: an armed schedule that is DISARMED (its armed helper turned off) is
+# never started, and the schedule scripts treat a disarm during a retry as a cancel (nothing more is staged or pressed). So this package never presses a button, never writes a
+# register, never stages a value and never starts anything: it only turns an armed helper OFF and says why. It is restrictive only.
+#
+# WHAT IT ENFORCES (each reads only facts that exist; unknown or unavailable counts as blocking where the contract says so):
+#   RECOVERY_LATCH   binary_sensor.ecco_recovery_latch (HA-001, the safety package of work package WP2) must read OFF. On, unknown, unavailable or missing blocks (contract OP-03: the
+#                    latch is never read from the dongle directly by other packages).
+#   OTHER_LEASE      a Gentle charge lease, restore or operator decision (binary_sensor.ecco_clock_dongle_gentle_charge_active / _snapshot_valid / _operation_in_progress /
+#                    _operator_needed) or, for each schedule, the OTHER schedule's lease (Free Power active / snapshot / operation for a Dump start; Dump active / snapshot /
+#                    operation for a Free Power start) reads ON. Only ON blocks here: a flag that cannot be read is the existing scripts' own "dongle offline, wait" case, and the
+#                    firmware refuses independently (R_START_OTHER_LEASE). The ENFORCEMENT counts a lease only while the schedule's start is due within 2 minutes or began within
+#                    the last 15 minutes: a Gentle night lease must not disarm a Free Power session armed for later in the day. The gate SENSORS always say what a start now would meet.
+#   POWER_ABOVE_CAP / POWER_CAP_UNREADABLE   (Dump to Grid schedule only) the scheduled export power must not exceed the DUMP SCHEDULE POWER CAP = the lower of the owner's supervised proven level
+#                    (input_number.ecco_dump_supervised_proven_w of ecco_dump_limits.yaml; first run 3000 W, the only level proven on the hardware as a scheduled run) and the
+#                    firmware's own headroom below its power ceiling (number.ecco_clock_dongle_dump_to_grid_power_ceiling minus the larger of 100 W and 3 percent of it, rounded up:
+#                    7760 W for a ceiling of 8000 W). The schedule helper itself accepts up to 8000 W, which the firmware then refuses at START (record of 17 Oct 2026); this gate
+#                    refuses it when the schedule is ARMED, with the cap in the text. A cap that cannot be read (either input missing, unknown, unavailable or not a positive number)
+#                    blocks. The owner raises the cap by recording a higher proven level after a supervised test; nothing here raises anything.
+#
+# WHEN IT ACTS (automation.ecco_schedule_gate_enforce): the moment a schedule is ARMED (after 3 s, so the schedule's own validator writes its text first); when a gate sensor changes to a
+# blocking reason while a schedule is armed (after a 30 s debounce, read again); every minute while a schedule is armed (so a start due within the minute is checked at most 60 s before it
+# happens); and 60 s after Home Assistant starts (the safety package may load after this one). It never acts on a schedule that is not armed.
+#
+# WHAT IT DOES NOT DO. It is not the last layer: the dongle's firmware refuses a START under a latch, another lease or a limit by itself, and that refusal is final. A start that is due in
+# the seconds between two checks is covered by the firmware. It does not bind the dongle's own Start buttons (the stated limitation RG-ST3; the start-inhibit sync of
+# ecco_start_inhibit_sync.yaml and the firmware inhibits address that). It adds no service call other than the helper writes and the persistent notification below.
+#
+# THREE READ-ONLY SENSORS (also usable by the dashboards): sensor.ecco_schedule_gate_free_power and sensor.ecco_schedule_gate_dump read CLEAR or the first blocking reason above (POWER_UNREADABLE
+# for a scheduled power that is not a positive number); sensor.ecco_schedule_dump_power_cap is the cap in watts (-1 when it cannot be read).
+#
+# DEPLOY. Needs ecco_free_power_schedule.yaml and ecco_dump_to_grid_schedule.yaml (the armed helpers and last-result texts it turns off and writes), ecco_dump_limits.yaml (the proven
+# level) and the safety package of work package WP2 (the latch). Without the latch every armed schedule is disarmed (fail closed). Install with a Home Assistant restart.
+
+template:
+  - sensor:
+      - name: ECCO Schedule Gate Free Power
+        unique_id: ecco_schedule_gate_free_power
+        icon: mdi:shield-lock-outline
+        state: >-
+          {%- if not is_state('binary_sensor.ecco_recovery_latch', 'off') -%}RECOVERY_LATCH
+          {%- elif is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'on')
+                   or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress', 'on') or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'on')
+                   or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on') or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on')
+                   or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_operation_in_progress', 'on') -%}OTHER_LEASE
+          {%- else -%}CLEAR{%- endif -%}
+
+      # The scheduled Dump export power cap in watts, or -1 when it cannot be read: the lower of the owner's supervised proven level and the firmware's headroom below its power
+      # ceiling (the ceiling minus the larger of 100 W and 3 percent of it, rounded up: 7760 W for a ceiling of 8000 W). Display and the one place the formula lives.
+      - name: ECCO Schedule Dump Power Cap
+        unique_id: ecco_schedule_dump_power_cap
+        icon: mdi:flash-outline
+        unit_of_measurement: W
+        state: >-
+          {%- set c = states('number.ecco_clock_dongle_dump_to_grid_power_ceiling') | float(-1) -%}
+          {%- set p = states('input_number.ecco_dump_supervised_proven_w') | float(-1) -%}
+          {{ ([p, c - ([100, (c * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0) else -1 }}
+
+      - name: ECCO Schedule Gate Dump
+        unique_id: ecco_schedule_gate_dump
+        icon: mdi:shield-lock-outline
+        state: >-
+          {%- set s = states('input_number.ecco_dump_to_grid_schedule_power') | float(-1) -%}
+          {%- set cap = states('sensor.ecco_schedule_dump_power_cap') | float(-1) -%}
+          {%- if not is_state('binary_sensor.ecco_recovery_latch', 'off') -%}RECOVERY_LATCH
+          {%- elif is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'on')
+                   or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress', 'on') or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'on')
+                   or is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') or is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'on')
+                   or is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'on') -%}OTHER_LEASE
+          {%- elif cap <= 0 -%}POWER_CAP_UNREADABLE
+          {%- elif not (s > 0) -%}POWER_UNREADABLE
+          {%- elif s > cap -%}POWER_ABOVE_CAP
+          {%- else -%}CLEAR{%- endif -%}
+
+automation:
+  - id: ecco_schedule_gate_enforce
+    alias: "ECCO Schedule Gate Enforce"
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        id: armed
+        entity_id:
+          - input_boolean.ecco_free_power_schedule_armed
+          - input_boolean.ecco_dump_to_grid_schedule_armed
+        to: "on"
+      - trigger: state
+        id: gate
+        entity_id:
+          - sensor.ecco_schedule_gate_free_power
+          - sensor.ecco_schedule_gate_dump
+        not_from:
+          - unknown
+          - unavailable
+      - trigger: homeassistant
+        id: ha_start
+        event: start
+      - trigger: time_pattern
+        id: cadence
+        minutes: "/1"
+    conditions:
+      # Nothing to do unless a schedule is armed.
+      - condition: template
+        value_template: >-
+          {{ is_state('input_boolean.ecco_free_power_schedule_armed', 'on') or is_state('input_boolean.ecco_dump_to_grid_schedule_armed', 'on') }}
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: ha_start
+            sequence:
+              - delay:
+                  seconds: 60
+          - conditions:
+              - condition: trigger
+                id: armed
+            sequence:
+              - delay:
+                  seconds: 3
+          - conditions:
+              - condition: trigger
+                id: gate
+            sequence:
+              - delay:
+                  seconds: 30
+      # Read AGAIN after any wait: the gate must still block and the schedule must still be armed.
+      - variables:
+          # A lease is a passing state (a Gentle night lease runs for hours): OTHER_LEASE counts only while the schedule's start is due within 2 minutes or began within the last 15 minutes
+          # (the retry window of a start is 10 minutes), so a lease that ends before the start never disarms a schedule for later in the day. The latch and the cap count at any time.
+          fp_block: >-
+            {%- set g = states('sensor.ecco_schedule_gate_free_power') if is_state('input_boolean.ecco_free_power_schedule_armed', 'on') else 'CLEAR' -%}
+            {%- set due = as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) - as_timestamp(now()) -%}
+            {{ 'CLEAR' if (g == 'OTHER_LEASE' and not (due <= 120 and due > -900)) else g }}
+          dump_block: >-
+            {%- set g = states('sensor.ecco_schedule_gate_dump') if is_state('input_boolean.ecco_dump_to_grid_schedule_armed', 'on') else 'CLEAR' -%}
+            {%- set due = as_timestamp(states('input_datetime.ecco_dump_to_grid_schedule_start'), 0) - as_timestamp(now()) -%}
+            {{ 'CLEAR' if (g == 'OTHER_LEASE' and not (due <= 120 and due > -900)) else g }}
+          dump_cap: "{{ states('sensor.ecco_schedule_dump_power_cap') | int(-1) }}"
+          dump_power: "{{ states('input_number.ecco_dump_to_grid_schedule_power') | int(0) }}"
+      - if:
+          - condition: template
+            value_template: "{{ fp_block != 'CLEAR' }}"
+        then:
+          - variables:
+              fp_text: >-
+                {%- if fp_block == 'RECOVERY_LATCH' -%}BLOCKED - the ECCO recovery latch is set or cannot be read; scheduled Free Power was disarmed and nothing started (reason RECOVERY_LATCH)
+                {%- elif fp_block == 'OTHER_LEASE' -%}BLOCKED - a Gentle charge or Dump to Grid lease, restore or operator decision is open; scheduled Free Power was disarmed and nothing started (reason OTHER_LEASE)
+                {%- else -%}BLOCKED - the schedule gate reads {{ fp_block }}; scheduled Free Power was disarmed and nothing started (reason {{ fp_block }}){%- endif -%}
+          - action: input_boolean.turn_off
+            target:
+              entity_id: input_boolean.ecco_free_power_schedule_armed
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_free_power_schedule_last_result
+            data:
+              value: "{{ fp_text[:250] }}"
+          - action: persistent_notification.create
+            data:
+              notification_id: ecco_schedule_gate_free_power
+              title: "ECCO: scheduled Free Power was disarmed"
+              message: "{{ fp_text }}. Nothing was started and nothing was changed on the inverter; arm it again when the cause is gone."
+          # HA-18 (review RC d61ffb4): an armed schedule is cancelled by a latch reading of unavailable (a dongle reboot, an update or a Wi-Fi drop of over 30 s) hours before its start; the
+          # owner is told on the phone too (one quiet INFO), not only in the persistent notice
+          - action: script.ecco_alert_raise
+            data:
+              key: ALR_SCHEDULE_DISARMED
+              level: INFO
+              event: REPEAT
+              source: automation.ecco_schedule_gate_enforce
+              text: "Scheduled Free Power was disarmed (reason {{ fp_block[:40] }}). Nothing was started. Arm it again when the cause is gone."
+      - if:
+          - condition: template
+            value_template: "{{ dump_block != 'CLEAR' }}"
+        then:
+          - variables:
+              dump_text: >-
+                {%- if dump_block == 'RECOVERY_LATCH' -%}BLOCKED - the ECCO recovery latch is set or cannot be read; the scheduled Dump to Grid was disarmed and nothing started (reason RECOVERY_LATCH)
+                {%- elif dump_block == 'OTHER_LEASE' -%}BLOCKED - a Gentle charge or Free Power lease, restore or operator decision is open; the scheduled Dump to Grid was disarmed and nothing started (reason OTHER_LEASE)
+                {%- elif dump_block == 'POWER_CAP_UNREADABLE' -%}BLOCKED - the scheduled export power cap cannot be read (the proven level or the dongle's power ceiling); disarmed, nothing started (reason POWER_CAP_UNREADABLE)
+                {%- elif dump_block == 'POWER_ABOVE_CAP' -%}BLOCKED - the scheduled {{ dump_power }}W is above the scheduled export power cap of {{ dump_cap }}W (your proven level or the firmware headroom); disarmed, nothing started (reason POWER_ABOVE_CAP)
+                {%- else -%}BLOCKED - the schedule gate reads {{ dump_block }}; the scheduled Dump to Grid was disarmed and nothing started (reason {{ dump_block }}){%- endif -%}
+          - action: input_boolean.turn_off
+            target:
+              entity_id: input_boolean.ecco_dump_to_grid_schedule_armed
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_dump_to_grid_schedule_last_result
+            data:
+              value: "{{ dump_text[:250] }}"
+          - action: persistent_notification.create
+            data:
+              notification_id: ecco_schedule_gate_dump
+              title: "ECCO: the scheduled Dump to Grid was disarmed"
+              message: "{{ dump_text }}. The cap is the lower of your supervised proven level (Dump limits) and the firmware's headroom below its power ceiling. Nothing was started and nothing was changed on the inverter; arm it again when the cause is gone."
+          - action: script.ecco_alert_raise
+            data:
+              key: ALR_SCHEDULE_DISARMED
+              level: INFO
+              event: REPEAT
+              source: automation.ecco_schedule_gate_enforce
+              text: "The scheduled Dump to Grid was disarmed (reason {{ dump_block[:40] }}). Nothing was started. Arm it again when the cause is gone."

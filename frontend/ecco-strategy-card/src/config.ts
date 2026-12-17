@@ -1,0 +1,161 @@
+// Card configuration (pure). No Home Assistant object, no DOM.
+//
+// Entity ids come from the configuration, never from a component. The one exception is ECCO Intelligence: its ids are the contract's
+// own (ecco-intel-entities/1), held as defaults inside the Intelligence card source that this card imports, so the dashboard YAML
+// never names them (data map F-5). Every key below is optional: an entity that is not configured reads as "not set up", and the
+// figure that needs it says so (never a number).
+//
+//   view      both | today | tomorrow | tomorrow-dock     the two docks in one card, one dock, or the small Home dock
+//   mode      production (default) | geek                  geek adds the technical words, the reason codes and the entity ids
+//   surface   flat (default) | dock | scene                the look: flat follows the theme; dock and scene are Night only
+import type { Surface } from "../../ecco-design/src/types.ts";
+
+export const TAG = "ecco-strategy-card";
+
+export const VIEWS = ["both", "today", "tomorrow", "tomorrow-dock"] as const;
+export type StrategyView = (typeof VIEWS)[number];
+
+export const MODES = ["production", "geek"] as const;
+export type CardMode = (typeof MODES)[number];
+
+export const ENTITY_KEYS = [
+  // what is running now (the strip's own keys)
+  "gentle_active",
+  "free_power_active",
+  "dump_active",
+  // Gentle
+  "gentle_status",
+  "gentle_auto_inputs",
+  "gentle_target",
+  "gentle_target_basis",
+  // overrides that hold ECCO back
+  "plan_export_hold",
+  // armed schedules (the owner started them)
+  "free_power_armed",
+  "free_power_start",
+  "free_power_duration",
+  "free_power_power",
+  "dump_armed",
+  "dump_start",
+  "dump_duration",
+  "dump_power",
+  "dump_stop_soc",
+  // solar and weather
+  "solar_today",
+  "solar_tomorrow",
+  "solcast_today",
+  "solcast_tomorrow",
+  "weather",
+  // today's energy so far
+  "energy_battery_charge_today",
+  "energy_grid_import_today",
+  "energy_pv_today",
+  // outlook and tariff
+  "battery_time_to_reserve",
+  "tariff_band",
+  "import_rate",
+  "tariff_ready",
+  "next_day_min_rate",
+  "next_day_max_rate",
+  "today_cheap_rate",
+  "today_peak_rate",
+] as const;
+export type EntityKey = (typeof ENTITY_KEYS)[number];
+
+export interface StrategyConfig {
+  type: string;
+  view: StrategyView;
+  mode: CardMode;
+  surface: Surface;
+  theme: "auto" | "light" | "dark";
+  perf: "auto" | "low" | "full";
+  motion: "auto" | "off";
+  wall: boolean | null;
+  /** Print the "Advice only" sentence in an advice bar at the head of the card. Default: true for view both, otherwise false. */
+  advice_bar: boolean;
+  /** Print the one-line "Intelligence OK, Data quality OK, updated 02:00" status line. Default: true for view both and in Geek mode, otherwise false. */
+  status_line: boolean;
+  /** Navigation path of the full strategy view ("Open strategy" link of the tomorrow-dock). null: no link. */
+  link: string | null;
+  /** The dongle device slug the six time-slot entities are named after (plan.entity_prefix of the Energy Actions card). */
+  entity_prefix: string | null;
+  entities: Readonly<Partial<Record<EntityKey, string>>>;
+}
+
+const ID_RE = /^[a-z0-9_]+\.[a-z0-9_]+$/;
+const PREFIX_RE = /^[a-z0-9_]+$/;
+const PATH_RE = /^\/[A-Za-z0-9_\-./]*$/;
+const TOP_KEYS = new Set(["type", "view", "mode", "surface", "theme", "ecco_theme", "perf", "motion", "wall", "advice_bar", "status_line", "link", "plan", "entities", "grid_options"]);
+
+/** Validate and normalise a card configuration. Throws an Error that names the offending key (Home Assistant shows it in the editor). */
+export function normaliseConfig(raw: unknown): StrategyConfig {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${TAG}: invalid configuration`);
+  const c = raw as Record<string, unknown>;
+  for (const k of Object.keys(c)) if (!TOP_KEYS.has(k)) throw new Error(`${TAG}: ${k} is not a known option`);
+
+  const view = c.view === undefined ? "both" : c.view;
+  if (!VIEWS.includes(view as StrategyView)) throw new Error(`${TAG}: view must be one of ${VIEWS.join(", ")}`);
+  const mode = c.mode === undefined ? "production" : c.mode;
+  if (!MODES.includes(mode as CardMode)) throw new Error(`${TAG}: mode must be production or geek`);
+
+  const surface = c.surface === undefined ? "flat" : c.surface;
+  if (surface !== "flat" && surface !== "dock" && surface !== "scene") throw new Error(`${TAG}: surface must be flat, dock or scene`);
+  const theme = c.theme !== undefined ? c.theme : c.ecco_theme !== undefined ? c.ecco_theme : "auto";
+  if (theme !== "auto" && theme !== "light" && theme !== "dark") throw new Error(`${TAG}: theme must be auto, light or dark`);
+  const perf = c.perf === undefined ? "auto" : c.perf;
+  if (perf !== "auto" && perf !== "low" && perf !== "full") throw new Error(`${TAG}: perf must be auto, low or full`);
+  const motion = c.motion === undefined ? "auto" : c.motion;
+  if (motion !== "auto" && motion !== "off") throw new Error(`${TAG}: motion must be auto or off`);
+  const wall = c.wall === undefined ? null : c.wall;
+  if (wall !== null && typeof wall !== "boolean") throw new Error(`${TAG}: wall must be true or false`);
+
+  const adviceBar = c.advice_bar === undefined ? view === "both" : c.advice_bar;
+  if (typeof adviceBar !== "boolean") throw new Error(`${TAG}: advice_bar must be true or false`);
+  const statusLine = c.status_line === undefined ? view === "both" || mode === "geek" : c.status_line;
+  if (typeof statusLine !== "boolean") throw new Error(`${TAG}: status_line must be true or false`);
+  const link = c.link === undefined || c.link === null ? null : c.link;
+  if (link !== null && (typeof link !== "string" || !PATH_RE.test(link) || link.includes(".."))) throw new Error(`${TAG}: link must be a dashboard path such as /dashboard-production/intelligence`);
+
+  let prefix: string | null = null;
+  if (c.plan !== undefined && c.plan !== null) {
+    if (typeof c.plan !== "object" || Array.isArray(c.plan)) throw new Error(`${TAG}: plan must be a mapping`);
+    for (const k of Object.keys(c.plan)) if (k !== "entity_prefix") throw new Error(`${TAG}: plan.${k} is not a known option`);
+    const p = (c.plan as Record<string, unknown>).entity_prefix;
+    if (p !== undefined && p !== null) {
+      if (typeof p !== "string" || !PREFIX_RE.test(p)) throw new Error(`${TAG}: plan.entity_prefix must be the dongle's device name (the text before the sensor name in its entity ids)`);
+      prefix = p;
+    }
+  }
+
+  const ent: Partial<Record<EntityKey, string>> = {};
+  if (c.entities !== undefined && c.entities !== null) {
+    if (typeof c.entities !== "object" || Array.isArray(c.entities)) throw new Error(`${TAG}: entities must be a mapping`);
+    for (const [k, v] of Object.entries(c.entities as Record<string, unknown>)) {
+      if (!(ENTITY_KEYS as readonly string[]).includes(k)) throw new Error(`${TAG}: entities.${k} is not a known entity key`);
+      if (v === undefined || v === null || v === "") continue;
+      if (typeof v !== "string" || !ID_RE.test(v)) throw new Error(`${TAG}: entities.${k} must be an entity id`);
+      ent[k as EntityKey] = v;
+    }
+  }
+  return Object.freeze({
+    type: typeof c.type === "string" ? c.type : `custom:${TAG}`,
+    view: view as StrategyView,
+    mode: mode as CardMode,
+    surface: surface as Surface,
+    theme: theme as StrategyConfig["theme"],
+    perf: perf as StrategyConfig["perf"],
+    motion: motion as StrategyConfig["motion"],
+    wall: wall as boolean | null,
+    advice_bar: adviceBar,
+    status_line: statusLine,
+    link,
+    entity_prefix: prefix,
+    entities: Object.freeze(ent),
+  });
+}
+
+/** Every entity id the card reads that comes from configuration (for the render gate). The Intelligence ids and the six slots are added by the model. */
+export function configuredIds(cfg: StrategyConfig): string[] {
+  return Object.values(cfg.entities).filter((v): v is string => typeof v === "string");
+}
+

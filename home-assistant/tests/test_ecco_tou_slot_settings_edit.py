@@ -106,6 +106,7 @@ import acs_stage1_transform as X  # noqa: E402
 import acs1c_transform as C  # noqa: E402
 import acs1x_transform as XW  # noqa: E402
 import tsr1_transform as TS  # noqa: E402
+import wp2l_transform as WL  # noqa: E402  (wp2l: unrender_wp2l recovers the tsr1 text from the installed package)
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Home-Assistant-faithful template result parsing, installed in THIS test process only (the sim modules are not edited).
@@ -166,9 +167,11 @@ TRANSFORM_PATH = ROOT / "home-assistant" / "prototypes" / "acs-stage1" / "acs_st
 CYCLIC_PATH = ROOT / "home-assistant" / "prototypes" / "acs-stage1" / "acs1c_transform.py"
 CROSSING_PATH = ROOT / "home-assistant" / "prototypes" / "acs-stage1" / "acs1x_transform.py"
 TSR1_PATH = ROOT / "home-assistant" / "prototypes" / "acs-stage1" / "tsr1_transform.py"
+WP2L_PATH = ROOT / "home-assistant" / "prototypes" / "acs-stage1" / "wp2l_transform.py"
 PKG_PATH = ROOT / X.ACS0_REL
-S1 = PKG_PATH.read_text(encoding="utf-8")                  # the INSTALLED package (the Stage 1 editor with the acs1c cyclic correction, the acs1x crossing hold and the tsr1 full 0-100 % target SOC range)
-S1X = TS.unrender_tsr1(S1)                                 # the acs1x text (the package before tsr1: target SOC bound max(shutdown, reserve) .. 100; provenance, NOT an installed rollback)
+S1 = PKG_PATH.read_text(encoding="utf-8")                  # the INSTALLED package (the Stage 1 editor with the acs1c cyclic correction, the acs1x crossing hold, the tsr1 full 0-100 % target SOC range and the wp2l recovery latch refusal)
+S1T = WL.unrender_wp2l(S1)                                 # the tsr1 text (the package before wp2l: the editor of the v1-rc base, without the latch refusal; provenance, NOT an installed rollback)
+S1X = TS.unrender_tsr1(S1T)                                # the acs1x text (the package before tsr1: target SOC bound max(shutdown, reserve) .. 100; provenance, NOT an installed rollback)
 S1C = XW.unrender_crossing(S1X)                            # the acs1c text of public main e97ba36c it was derived from (provenance; NOT an installed rollback while the hold stands)
 S1B = C.unrender_cyclic(S1C)                               # the Stage 1 text of 2026-10-25 (the acs1c rollback file)
 PKG0 = X.unrender_stage1(S1B)                              # the Stage 0 text, reconstructed from the installed file alone through all four layers
@@ -181,8 +184,10 @@ S1C_SHA = "4ee898311a6abe7a7b0bc1874bff2cd10027d14f4122b341f5145833e3d90405"    
 CPAIRS_SHA = "6cb46976e90d4c7a7e24206d562ee532e4b4246c3595100e10de514075f4d761"   # the canonical serialisation of the 21 acs1c pairs
 S1X_SHA = "850f10fda78071220521ab04d2ca46c43bbbed2649090502a0e9e82a02b71262"      # the acs1x text (the package before tsr1): the acs1c text with the acs1x crossing hold, LF line ends
 XPAIRS_SHA = "13e6b93c7336f786cad82bb0ba0fd1dd60c6dae02423299f26e185b5a4b5b719"   # the canonical serialisation of the 12 acs1x pairs
-S1T_SHA = "f52c77f3cfac7442b86dbe71c22f476c33e8ec2b8e029800ac423ee92ee9a35c"      # the INSTALLED package: the acs1x text with the tsr1 full 0-100 % target SOC range, LF line ends
+S1T_SHA = "f52c77f3cfac7442b86dbe71c22f476c33e8ec2b8e029800ac423ee92ee9a35c"      # the tsr1 text (the package before wp2l): the acs1x text with the tsr1 full 0-100 % target SOC range, LF line ends
 TPAIRS_SHA = "6fc54db937bd1eec749a697e88d940e4d12495135c86023b8920b57bf1abf1d1"   # the canonical serialisation of the 13 tsr1 pairs
+S1L_SHA = "e0b49e129ee0c6c4068f7545dd2b2282de664d2dc5bee075cc2493c15d1ca8da"      # the INSTALLED package: the tsr1 text with the wp2l recovery latch refusal, LF line ends
+LPAIRS_SHA = "92720f47e65b1745b042a192415444e50a4e9218372d9e3ddb0a4278c3114d5c"   # the canonical serialisation of the 7 wp2l pairs
 TSR1_FINGERPRINT = "1a874727afaa968be7e8af73180e44eeef438009b18738bd5bbc3b956b74008e"   # the tsr1 chain entry's fingerprint (registry/tests/_scope_chain.py)
 
 REVIEW, APPLY, ACK = "ecco_cfg_review_tou_slot_setting", "ecco_cfg_apply_tou_slot_setting", "ecco_cfg_acknowledge_edit_review"
@@ -191,6 +196,7 @@ RESULT = "input_text.ecco_cfg_edit_last_result"
 EDIT = "input_text.ecco_cfg_last_owner_edit"
 PLAN = "input_text.ecco_cfg_edit_review"
 LOCK = "input_boolean.ecco_cfg_edit_review_required"
+LATCH = "binary_sensor.ecco_recovery_latch"   # wp2l: the one Home Assistant input for the recovery latch (unavailable and unknown mean latched)
 FLIGHT = "input_boolean.ecco_cfg_edit_in_flight"
 RESERVE = "input_number.ecco_minimum_reserve_soc"
 D = "ecco_clock_dongle_"
@@ -589,32 +595,53 @@ check(f"every one of the {len(X.PAIRS)} pairs applies exactly its declared count
       "package through all four layers), and changes it, and the result is the Stage 1 text", not bad and text == S1B, str(bad))
 raw_pkg = PKG_PATH.read_bytes()
 check("PROVENANCE (forward): render_stage1(Stage 0) IS the Stage 1 text byte for byte (sha256 pinned), render_cyclic of that IS the acs1c text "
-      "byte for byte (sha256 pinned), render_crossing of that IS the acs1x text byte for byte (sha256 pinned) and render_tsr1 of that IS the "
-      "installed package byte for byte (sha256 pinned); the file has consistent line ends (LF in the repository)",
+      "byte for byte (sha256 pinned), render_crossing of that IS the acs1x text byte for byte (sha256 pinned), render_tsr1 of that IS the "
+      "tsr1 text byte for byte (sha256 pinned) and render_wp2l of that IS the installed package byte for byte (sha256 pinned); the file has "
+      "consistent line ends (LF in the repository)",
       X.render_stage1(PKG0) == S1B and hashlib.sha256(S1B.encode()).hexdigest() == S1_SHA
       and C.render_cyclic(S1B) == S1C and hashlib.sha256(S1C.encode()).hexdigest() == S1C_SHA
       and XW.render_crossing(S1C) == S1X and hashlib.sha256(S1X.encode()).hexdigest() == S1X_SHA
-      and TS.render_tsr1(S1X) == S1 and hashlib.sha256(S1.encode()).hexdigest() == S1T_SHA and b"\r" not in raw_pkg.replace(b"\r\n", b""))
-check("PROVENANCE (backward): unrender_tsr1(installed) hashes to the pinned acs1x sha256, unrender_crossing of it to the pinned acs1c sha256, "
-      "unrender_cyclic of that to the pinned Stage 1 sha256 and unrender_stage1 of that to the pinned Stage 0 sha256 (suite pins == the transforms' "
-      "constants); render(unrender(text)) == text for all four layers, from the LF text and from a CRLF copy",
+      and TS.render_tsr1(S1X) == S1T and hashlib.sha256(S1T.encode()).hexdigest() == S1T_SHA
+      and WL.render_wp2l(S1T) == S1 and hashlib.sha256(S1.encode()).hexdigest() == S1L_SHA and b"\r" not in raw_pkg.replace(b"\r\n", b""))
+# hafix round 3 (CONTRACT_TEXT_PATCH_fw2.md section 7.1): the header says what the FIRMWARE refuses and gates on its own now (FW2, WS-01 and WS-02), not only "under the latch". The sentence lives in the
+# wp2l pair that adds the latch line to the header (HDR_REFUSED_AFTER), so the pins of that pair, the installed package and the two hashes above moved with it, deliberately (the pair count stays 7).
+# FAILS on 419a49e (the header still said "the firmware refuses a TOU write under the latch on its own as well"); the header stays free of every reserved fall-back word (the FB-A suites scan the file).
+_hdr_flat = re.sub(r"\s*\n#\s*", " ", S1.split("\ninput_text:")[0])
+check("hafix: the header says the firmware refuses an apply under the latch, a pending F4, an owed planned stop or an open recovery record, asks the safe-release gate about a start or raise on a slot that runs "
+      "now or starts within 5 minutes (then the 10 minute post-raise watch, or a refusal with a reason and nothing written), leaves an edit of a slot that is not running free, and says the inverter's own display is "
+      "not an ECCO route; the old one-clause sentence is gone and no reserved fall-back word entered the header",
+      all(w in _hdr_flat for w in ("Firmware guard: the firmware refuses an apply while the recovery latch is set, F4 is pending, a planned stop is owed or a recovery record is open",
+                                   "a slot that runs now or starts within 5 minutes", "a Grid tick, register 232 bit 0 while a Grid slot runs, a higher power or target of a running Grid slot",
+                                   "asked of the safe-release gate on trusted import data and followed by the 10 minute post-raise watch, or refused with a reason (nothing written)",
+                                   "An edit of a slot that is not running now is free: it takes effect at the slot start under the inverter's own behaviour and ECCO does not gate that start",
+                                   "The inverter's own display is not an ECCO route"))
+      and "on its own as well" not in S1 and not any(tk in _hdr_flat for tk in RES_TOKENS) and len(WL.WPL_PAIRS) == 7)
+check("PROVENANCE (backward): unrender_wp2l(installed) hashes to the pinned tsr1 sha256, unrender_tsr1 of it to the pinned acs1x sha256, "
+      "unrender_crossing of that to the pinned acs1c sha256, unrender_cyclic of that to the pinned Stage 1 sha256 and unrender_stage1 of that to "
+      "the pinned Stage 0 sha256 (suite pins == the transforms' constants); render(unrender(text)) == text for all five layers, from the LF text "
+      "and from a CRLF copy",
       hashlib.sha256(PKG0.encode()).hexdigest() == ACS0_SHA == X.ACS0_BASE_SHA256 and X.render_stage1(X.unrender_stage1(S1B)) == S1B
       and X.unrender_stage1(S1B.replace("\n", "\r\n")) == PKG0 and X.render_stage1(X.unrender_stage1(S1B.replace("\n", "\r\n"))) == S1B
       and C.render_cyclic(C.unrender_cyclic(S1C)) == S1C and C.unrender_cyclic(S1C.replace("\n", "\r\n")) == S1B
       and C.render_cyclic(C.unrender_cyclic(S1C.replace("\n", "\r\n"))) == S1C
       and XW.render_crossing(XW.unrender_crossing(S1X)) == S1X and XW.unrender_crossing(S1X.replace("\n", "\r\n")) == S1C
       and XW.render_crossing(XW.unrender_crossing(S1X.replace("\n", "\r\n"))) == S1X
-      and TS.render_tsr1(TS.unrender_tsr1(S1)) == S1 and TS.unrender_tsr1(S1.replace("\n", "\r\n")) == S1X
-      and TS.render_tsr1(TS.unrender_tsr1(S1.replace("\n", "\r\n"))) == S1)
+      and TS.render_tsr1(TS.unrender_tsr1(S1T)) == S1T and TS.unrender_tsr1(S1T.replace("\n", "\r\n")) == S1X
+      and TS.render_tsr1(TS.unrender_tsr1(S1T.replace("\n", "\r\n"))) == S1T
+      and WL.render_wp2l(WL.unrender_wp2l(S1)) == S1 and WL.unrender_wp2l(S1.replace("\n", "\r\n")) == S1T
+      and WL.render_wp2l(WL.unrender_wp2l(S1.replace("\n", "\r\n"))) == S1)
 check("the pins are asserted, not printed: the Stage 1 text's sha256 == the suite's == the acs1 transform's STAGE1_SHA256 == the acs1c transform's "
       "STAGE1_BASE_SHA256; the acs1c text's sha256 == the suite's == the acs1c transform's STAGE1C_SHA256 == the acs1x transform's STAGE1C_BASE_SHA256; "
-      "the acs1x text's sha256 == the suite's == the acs1x transform's STAGE1X_SHA256 == the tsr1 transform's STAGE1X_BASE_SHA256; the installed "
-      "package's sha256 == the suite's == the tsr1 transform's STAGE1T_SHA256; the 62 acs1 pairs, the 21 acs1c pairs, the 12 acs1x pairs and the 13 "
-      "tsr1 pairs hash (canonical serialisation) to their pinned values, so a silent edit of any pair is caught",
+      "the acs1x text's sha256 == the suite's == the acs1x transform's STAGE1X_SHA256 == the tsr1 transform's STAGE1X_BASE_SHA256; the tsr1 "
+      "text's sha256 == the suite's == the tsr1 transform's STAGE1T_SHA256 == the wp2l transform's STAGE1T_BASE_SHA256; the installed package's "
+      "sha256 == the suite's == the wp2l transform's STAGE1L_SHA256; the 62 acs1 pairs, the 21 acs1c pairs, the 12 acs1x pairs, the 13 tsr1 pairs "
+      "and the 7 wp2l pairs hash (canonical serialisation) to their pinned values, so a silent edit of any pair is caught",
       hashlib.sha256(S1B.encode()).hexdigest() == S1_SHA == X.STAGE1_SHA256 == C.STAGE1_BASE_SHA256
       and hashlib.sha256(S1C.encode()).hexdigest() == S1C_SHA == C.STAGE1C_SHA256 == XW.STAGE1C_BASE_SHA256
       and hashlib.sha256(S1X.encode()).hexdigest() == S1X_SHA == XW.STAGE1X_SHA256 == TS.STAGE1X_BASE_SHA256
-      and hashlib.sha256(S1.encode()).hexdigest() == S1T_SHA == TS.STAGE1T_SHA256
+      and hashlib.sha256(S1T.encode()).hexdigest() == S1T_SHA == TS.STAGE1T_SHA256 == WL.STAGE1T_BASE_SHA256
+      and hashlib.sha256(S1.encode()).hexdigest() == S1L_SHA == WL.STAGE1L_SHA256
+      and len(WL.WPL_PAIRS) == 7 and WL.wpl_pairs_sha256() == LPAIRS_SHA == WL.WPL_PAIRS_SHA256
       and len(TS.TSR_PAIRS) == 13 and TS.tsr_pairs_sha256() == TPAIRS_SHA == TS.TSR_PAIRS_SHA256
       and len(XW.CROSSING_PAIRS) == 12 and XW.crossing_pairs_sha256() == XPAIRS_SHA == XW.CROSSING_PAIRS_SHA256
       and len(X.PAIRS) == 62 and X.BASE_PAIR_COUNT == 40 and X.pairs_sha256() == PAIRS_SHA == X.PAIRS_SHA256
@@ -698,21 +725,23 @@ c0, c1 = Counter(tok_lines0), Counter(tok_lines1)
 check(f"the gate lines that carry a reserved token ({len(tok_lines0)} lines, {len(c0)} distinct) appear in the result byte for byte, exactly "
       "as many times as in Stage 0, and the result has no other such line", c0 == c1 and len(tok_lines0) == len(tok_lines1) == 20,
       f"{len(tok_lines0)} {len(tok_lines1)}")
-check("no pair's `before` or `after`, in any of the four layers, contains a line that carries a reserved token (so no pair can touch one)",
-      not [i for i, (b, a, _c) in enumerate(X.PAIRS + C.CYCLIC_PAIRS + XW.CROSSING_PAIRS + TS.TSR_PAIRS) if any(t in b or t in a for t in RES_TOKENS)])
-own = {p.name: p.read_text(encoding="utf-8") for p in (Path(__file__).resolve(), TRANSFORM_PATH, CYCLIC_PATH, CROSSING_PATH, TSR1_PATH)}
-check("none of the five files (this suite, the acs1, acs1c, acs1x and tsr1 transforms) contains any reserved token or fragment (ecco + fallback / "
+check("no pair's `before` or `after`, in any of the five layers, contains a line that carries a reserved token (so no pair can touch one)",
+      not [i for i, (b, a, _c) in enumerate(X.PAIRS + C.CYCLIC_PAIRS + XW.CROSSING_PAIRS + TS.TSR_PAIRS + WL.WPL_PAIRS) if any(t in b or t in a for t in RES_TOKENS)])
+own = {p.name: p.read_text(encoding="utf-8") for p in (Path(__file__).resolve(), TRANSFORM_PATH, CYCLIC_PATH, CROSSING_PATH, TSR1_PATH, WP2L_PATH)}
+check("none of the six files (this suite, the acs1, acs1c, acs1x, tsr1 and wp2l transforms) contains any reserved token or fragment (ecco + fallback / "
       "failback, FALLBACK + PROFILE, FAILBACK + STATE, fallback + profile ids, fbc + raw)", all(not any(t in txt for t in RES_TOKENS) for txt in own.values()),
       str({k: [t for t in RES_TOKENS if t in v] for k, v in own.items()}))
-check("deterministic: rendering twice, and from a CRLF copy, gives identical text in all four layers (sha256 pinned above)",
+check("deterministic: rendering twice, and from a CRLF copy, gives identical text in all five layers (sha256 pinned above)",
       X.render_stage1(PKG0) == S1B == X.render_stage1(PKG0.replace("\n", "\r\n")) == X.render_stage1(X.unrender_stage1(S1B))
       and C.render_cyclic(S1B) == S1C == C.render_cyclic(S1B.replace("\n", "\r\n")) == C.render_cyclic(C.unrender_cyclic(S1C))
       and XW.render_crossing(S1C) == S1X == XW.render_crossing(S1C.replace("\n", "\r\n")) == XW.render_crossing(XW.unrender_crossing(S1X))
-      and TS.render_tsr1(S1X) == S1 == TS.render_tsr1(S1X.replace("\n", "\r\n")) == TS.render_tsr1(TS.unrender_tsr1(S1)))
+      and TS.render_tsr1(S1X) == S1T == TS.render_tsr1(S1X.replace("\n", "\r\n")) == TS.render_tsr1(TS.unrender_tsr1(S1T))
+      and WL.render_wp2l(S1T) == S1 == WL.render_wp2l(S1T.replace("\n", "\r\n")) == WL.render_wp2l(WL.unrender_wp2l(S1)))
 print(f"        Stage 1 text sha256 {hashlib.sha256(S1B.encode()).hexdigest()}  ({len(S1B.splitlines())} lines, {len(X.PAIRS)} pairs)")
 print(f"        acs1c text sha256 {hashlib.sha256(S1C.encode()).hexdigest()}  ({len(S1C.splitlines())} lines, {len(C.CYCLIC_PAIRS)} more pairs)")
 print(f"        acs1x text sha256 {hashlib.sha256(S1X.encode()).hexdigest()}  ({len(S1X.splitlines())} lines, {len(XW.CROSSING_PAIRS)} more pairs)")
-print(f"        installed (tsr1) sha256 {hashlib.sha256(S1.encode()).hexdigest()}  ({len(S1.splitlines())} lines, {len(TS.TSR_PAIRS)} more pairs)")
+print(f"        tsr1 text sha256 {hashlib.sha256(S1T.encode()).hexdigest()}  ({len(S1T.splitlines())} lines, {len(TS.TSR_PAIRS)} more pairs)")
+print(f"        installed (wp2l) sha256 {hashlib.sha256(S1.encode()).hexdigest()}  ({len(S1.splitlines())} lines, {len(WL.WPL_PAIRS)} more pairs)")
 check("the Stage 0 text reconstructed from the installed package is the pinned file (sha256 of its LF text)",
       hashlib.sha256(PKG0.replace("\r\n", "\n").encode()).hexdigest() == ACS0_SHA)
 fail_to_raise = []
@@ -1051,7 +1080,7 @@ for i, (before, after, count) in enumerate(TS.TSR_PAIRS):
         bad.append((i, text.count(before), count))
     text = text.replace(before, after)
 check(f"every one of the {len(TS.TSR_PAIRS)} tsr1 pairs applies exactly its declared count, in order, to the acs1x text, changes it, and the "
-      "result is the installed package", not bad and text == S1, str(bad))
+      "result is the tsr1 text (the package before wp2l)", not bad and text == S1T, str(bad))
 t_fail = []
 
 
@@ -1074,9 +1103,9 @@ for i, (before, after, count) in enumerate(TS.TSR_PAIRS):
             if f"pair {i}:" not in str(exc):
                 t_fail.append((i, label, str(exc)[:60]))
     state = state.replace(before, after)
-assert state == S1
+assert state == S1T
 for i, (before, after, count) in enumerate(TS.TSR_PAIRS):
-    for label, variant in (("after removed", S1.replace(after, "", 1)), ("after added", S1 + "\n" + after)):
+    for label, variant in (("after removed", S1T.replace(after, "", 1)), ("after added", S1T + "\n" + after)):
         try:
             TS.unrender_tsr1(variant)
             t_fail.append((i, label))
@@ -1084,7 +1113,7 @@ for i, (before, after, count) in enumerate(TS.TSR_PAIRS):
             if "pair" not in str(exc):
                 t_fail.append((i, label, str(exc)[:60]))
 for fn, t_, label in ((TS.render_tsr1, S1X.replace("{% set lo = [shutdown, reserve] | max %}", "{% set lo = [shutdown, reserve]  | max %}", 1), "an acs1x anchor altered"),
-                      (TS.unrender_tsr1, S1.replace("{% elif setting == 'target_soc' and (want < 0 or want > 100) %}",
+                      (TS.unrender_tsr1, S1T.replace("{% elif setting == 'target_soc' and (want < 0 or want > 100) %}",
                                                     "{% elif setting == 'target_soc' and (want < 0  or want > 100) %}", 1), "an installed gate line altered")):
     try:
         fn(t_)
@@ -1095,15 +1124,15 @@ for fn, t_, label in ((TS.render_tsr1, S1X.replace("{% set lo = [shutdown, reser
 check("tsr1: a text with ANY pair's anchor removed, duplicated or altered (taken at the state right before that pair, or the installed text) is "
       "refused with ValueError naming the pair, in both directions; every pair is tested for removal, the three gate-copy pairs of each kind included",
       not t_fail, str(t_fail[:5]))
-check("no direction can be confused: the installed package is not an acs1x text (render_tsr1 refuses it), the acs1x text is not an installed package "
+check("no direction can be confused: the tsr1 text and the installed package are not acs1x texts (render_tsr1 refuses them), the acs1x text is not a tsr1 text "
       "(unrender_tsr1 refuses it), and neither the acs1c text nor the Stage 1 text nor the Stage 0 text is either",
-      all(_raises(lambda f=f, t=t: f(t)) for f, t in ((TS.render_tsr1, S1), (TS.unrender_tsr1, S1X), (TS.render_tsr1, S1C), (TS.unrender_tsr1, S1C),
+      all(_raises(lambda f=f, t=t: f(t)) for f, t in ((TS.render_tsr1, S1T), (TS.render_tsr1, S1), (TS.unrender_tsr1, S1X), (TS.render_tsr1, S1C), (TS.unrender_tsr1, S1C),
                                                       (TS.render_tsr1, S1B), (TS.unrender_tsr1, S1B), (TS.render_tsr1, PKG0), (TS.unrender_tsr1, PKG0),
                                                       (XW.render_crossing, S1), (XW.unrender_crossing, S1))))
 
 
 def outside_tsr(installed):
-    """(identical, untouched): the installed package with every tsr1 pair's `after` region replaced by a sentinel must EQUAL the acs1x text with
+    """(identical, untouched): the tsr1 text with every tsr1 pair's `after` region replaced by a sentinel must EQUAL the acs1x text with
     every `before` region replaced by the same sentinel; `untouched` counts the acs1x lines no tsr1 pair touches."""
     a, b = installed, S1X
     for bef, aft, c in reversed(TS.TSR_PAIRS):
@@ -1113,8 +1142,8 @@ def outside_tsr(installed):
     return a == b, sum(1 for ln in b.split("\n") if SENT not in ln)
 
 
-OUTT = outside_tsr(S1)
-check(f"EVERY part of the acs1x text that no tsr1 pair touches is byte-identical in the installed package, in the same place and the same number of "
+OUTT = outside_tsr(S1T)
+check(f"EVERY part of the acs1x text that no tsr1 pair touches is byte-identical in the tsr1 text, in the same place and the same number of "
       f"times: {OUTT[1] if OUTT else '?'} of its {len(S1X.splitlines())} lines are wholly outside the 13 pairs (only the header's four notes, the "
       "Review's target SOC parse, the three variable lines and three refusal lines of each of the four gate copies, the Review plan's `lo` variable and "
       "the plan notice change)", OUTT is not None and OUTT[0] is True and OUTT[1] == len(S1X.splitlines()) - 57, str(OUTT))
@@ -1125,9 +1154,9 @@ for name, anchor, repl in OUT_MUTANTS + [("the clock-change-night guard", "{% el
                                          ("the no-change refusal", "{% elif (cur | string) == (want | string) %}", "{% elif false %}"),
                                          ("the live-unavailable refusal", "{% elif setting != 'charge_source' and cur < 0 %}", "{% elif false %}"),
                                          ("the hold", "{% elif setting == 'start_time' and not xw %}", "{% elif false %}")]:
-    mut = S1.replace(anchor, repl, 1)
+    mut = S1T.replace(anchor, repl, 1)
     got = outside_tsr(mut)
-    if mut == S1 or got is None or got[0] is not False:
+    if mut == S1T or got is None or got[0] is not False:
         bad.append((name, got))
 check("that check kills in-memory mutants that alter one line the tsr1 layer does not touch (the press delay, the telemetry period bound, the gate-pass "
       "counter condition, the final disarm, the clock-change-night guard, the cycle rule, the power range, the no-change refusal, the live-unavailable "
@@ -1172,6 +1201,129 @@ check("the Review's plan notice for a target SOC is exactly the one sentence pai
       "and Save it." in S1 and "0..100 in whole 1 % steps" in S1 and "bound max(inverter shutdown SOC" not in S1)
 check("the refusal is one of the gate's literal refusal texts, short enough for every frame (at most 221 characters), and names none of the other classes",
       TS.REFUSE_RANGE in REFUSALS and len(TS.REFUSE_RANGE) <= 221 and not any(t in TS.REFUSE_RANGE for t in ("no change", "unavailable", "reserve", "shutdown", "greater")))
+# ---- [0w] the wp2l layer: the tsr1 text -> the installed package ---------------------------------------------------------------
+print("[0w] the wp2l layer (the recovery latch refusal): the tsr1 text -> the installed package")
+text, bad = S1T, []
+for i, (before, after, count) in enumerate(WL.WPL_PAIRS):
+    if text.count(before) != count or count < 1 or before == after:
+        bad.append((i, text.count(before), count))
+    text = text.replace(before, after)
+check(f"every one of the {len(WL.WPL_PAIRS)} wp2l pairs applies exactly its declared count, in order, to the tsr1 text, changes it, and the "
+      "result is the installed package", not bad and text == S1, str(bad))
+w_fail = []
+
+
+def render_wp2l_from(text, start):
+    for j in range(start, len(WL.WPL_PAIRS)):
+        b, a, c = WL.WPL_PAIRS[j]
+        if text.count(b) != c:
+            raise ValueError(f"wp2l pair {j}: expected {c} occurrence(s), found {text.count(b)}")
+        text = text.replace(b, a)
+    return text
+
+
+state = S1T
+for i, (before, after, count) in enumerate(WL.WPL_PAIRS):
+    for label, variant in (("one occurrence removed", state.replace(before, "", 1)), ("one occurrence added", state + "\n" + before)):
+        try:
+            render_wp2l_from(variant, i)
+            w_fail.append((i, label))
+        except ValueError as exc:
+            if f"pair {i}:" not in str(exc):
+                w_fail.append((i, label, str(exc)[:60]))
+    state = state.replace(before, after)
+assert state == S1
+for i, (before, after, count) in enumerate(WL.WPL_PAIRS):
+    for label, variant in (("after removed", S1.replace(after, "", 1)), ("after added", S1 + "\n" + after)):
+        try:
+            WL.unrender_wp2l(variant)
+            w_fail.append((i, label))
+        except ValueError as exc:
+            if "pair" not in str(exc):
+                w_fail.append((i, label, str(exc)[:60]))
+for fn, t_, label in ((WL.render_wp2l, S1T.replace("{% if not is_state('input_boolean.ecco_cfg_edit_review_required', 'off') %}", "{% if not  is_state('input_boolean.ecco_cfg_edit_review_required', 'off') %}", 1),
+                       "a tsr1 gate head altered"),
+                      (WL.unrender_wp2l, S1.replace("{% if not is_state('" + LATCH + "', 'off') %}", "{% if not is_state('" + LATCH + "', 'on') %}", 1), "an installed latch line altered")):
+    try:
+        fn(t_)
+        w_fail.append((label,))
+    except ValueError as exc:
+        if "pair" not in str(exc):
+            w_fail.append((label, str(exc)[:60]))
+check("wp2l: a text with ANY pair's anchor removed, duplicated or altered (taken at the state right before that pair, or the installed text) is "
+      "refused with ValueError naming the pair, in both directions; the three gate-copy pairs (12, 16 and 24 spaces) are each tested for removal",
+      not w_fail, str(w_fail[:5]))
+check("no direction can be confused: the installed package is not a tsr1 text (render_wp2l refuses it), the tsr1 text is not an installed package "
+      "(unrender_wp2l refuses it), and neither the acs1x text, the acs1c text, the Stage 1 text nor the Stage 0 text is either",
+      all(_raises(lambda f=f, t=t: f(t)) for f, t in ((WL.render_wp2l, S1), (WL.unrender_wp2l, S1T), (WL.render_wp2l, S1X), (WL.unrender_wp2l, S1X),
+                                                      (WL.render_wp2l, S1C), (WL.unrender_wp2l, S1C), (WL.render_wp2l, S1B), (WL.unrender_wp2l, S1B),
+                                                      (WL.render_wp2l, PKG0), (WL.unrender_wp2l, PKG0))))
+
+
+def outside_wpl(installed):
+    """(identical, untouched): the installed package with every wp2l pair's `after` region replaced by a sentinel must EQUAL the tsr1 text with
+    every `before` region replaced by the same sentinel; `untouched` counts the tsr1 lines no wp2l pair touches."""
+    a, b = installed, S1T
+    for bef, aft, c in reversed(WL.WPL_PAIRS):
+        if a.count(aft) != c or b.count(bef) != c:
+            return None
+        a, b = a.replace(aft, SENT), b.replace(bef, SENT)
+    return a == b, sum(1 for ln in b.split("\n") if SENT not in ln)
+
+
+OUTL = outside_wpl(S1)
+check(f"EVERY part of the tsr1 text that no wp2l pair touches is byte-identical in the installed package, in the same place and the same number of "
+      f"times: {OUTL[1] if OUTL else '?'} of its {len(S1T.splitlines())} lines are wholly outside the 7 pairs (only the header's two notes, the first line "
+      "of each of the four gate copies and the two sentences of the success notice change; 14 lines, the neighbours of a cut included, are touched)",
+      OUTL is not None and OUTL[0] is True and OUTL[1] == len(S1T.splitlines()) - 14, str(OUTL))
+bad = []
+for name, anchor, repl in OUT_MUTANTS + [("the clock-change-night guard", "{% elif cc %}", "{% elif false %}"),
+                                         ("the unknown-setting refusal", "{% elif setting not in ['target_soc', 'power', 'start_time', 'charge_source'] %}", "{% elif false %}"),
+                                         ("the range rule", "(want < 0 or want > 100)", "(want < 0 or want > 101)"),
+                                         ("the hold", "{% elif setting == 'start_time' and not xw %}", "{% elif false %}")]:
+    mut = S1.replace(anchor, repl, 1)
+    got = outside_wpl(mut)
+    if mut == S1 or got is None or got[0] is not False:
+        bad.append((name, got))
+check("that check kills in-memory mutants that alter one line the wp2l layer does not touch (the press delay, the telemetry period bound, the gate-pass "
+      "counter condition, the final disarm, the clock-change-night guard, the unknown-setting refusal, the range rule, the hold)", not bad, str(bad))
+LATCH_IF = "{% if not is_state('" + LATCH + "', 'off') %}" + WL.REFUSE_LATCH
+LOCK_ELIF = "{% elif not is_state('" + LOCK + "', 'off') %}an earlier edit's outcome needs manual review first"
+l_blocks, l_bad = [], []
+for marker in ("refusal: >-", "refusal2: >-", "refusal3: >-"):
+    pos = 0
+    while True:
+        i_ = S1.find(marker, pos)
+        if i_ < 0:
+            break
+        j_ = S1.index("{% endif %}", i_)
+        l_blocks.append((S1.count("\n", 0, i_) + 1, marker.split(":")[0], S1[i_:j_]))
+        pos = j_
+l_blocks.sort()
+for line_no, key, blk in l_blocks:
+    ls = [ln.strip() for ln in blk.split("\n")]
+    k_ = next(i for i, ln in enumerate(ls) if ln.startswith("{% if "))      # the first `{% if` line of the copy is the head of the refusal chain
+    if not (ls[k_] == LATCH_IF and ls[k_ + 1] == LOCK_ELIF and blk.count(LATCH) == 1):
+        l_bad.append((line_no, key, ls[k_][:60], ls[k_ + 1][:60]))
+check("the recovery latch refusal is the FIRST line of all four copies of the gate (the Review, the Apply's gate, its fresh-read re-check, its last check), "
+      "once each, and the lock refusal is the second (an `elif` now); the latch is tested for OFF (on, unknown, unavailable and empty all refuse)",
+      len(l_blocks) == 4 and not l_bad and S1.count(LATCH_IF) == 4 and S1.count(LOCK_ELIF) == 4
+      and re.sub(r"(?m)^\s*#.*$", "", S1).count(LATCH) == 4 and "is_state('" + LATCH + "', 'on')" not in S1 and S1X.count(LATCH) == 0, str(l_bad))
+check("the latch refusal is one of the gate's literal refusal texts, short enough for every frame (at most 221 characters), honest (it says why and "
+      "what to look at) and advises nothing (no END, Force, Accept, raise, retry or press)",
+      WL.REFUSE_LATCH in REFUSALS and len(WL.REFUSE_LATCH) <= 100 and "latched" in WL.REFUSE_LATCH and "Recovery panel" in WL.REFUSE_LATCH
+      and not re.search(r"\b(END|Force|Accept|ACCEPT|raise|retry|press|START)\b", WL.REFUSE_LATCH) and WL.REFUSE_LATCH.isascii())
+check("the success notice says what the edit did NOT do and what to do next: for every setting the saved profile is unchanged (a recovery restores it as "
+      "saved) and Review and Save is in the admin Geek view; the start-time notice keeps its CONTEXT sentence and the Load advice",
+      S1.count(WL.OFFER_TAIL) == 2 and S1.count("Review and Save the fallback profile (admin Geek view)" + WL.OFFER_TAIL) == 2
+      and "Review and Save the fallback profile. {% if f1_ok %}" not in S1 and "The fallback profile now shows CONTEXT (slot times are context)" in S1
+      and "press Load Current Slot {{ pn }} (or Load All)" in S1)
+check("the latch is the only new entity the package reads (the wp2l layer adds no service call, no write and no other id): the entity ids and the "
+      "actions of the installed package equal the tsr1 text's, plus the latch",
+      set(re.findall(r"\b(?:binary_sensor|sensor|switch|button|number|select|script|input_boolean|input_number|input_text|input_datetime|timer)\.[a-z0-9_]+", S1))
+      == set(re.findall(r"\b(?:binary_sensor|sensor|switch|button|number|select|script|input_boolean|input_number|input_text|input_datetime|timer)\.[a-z0-9_]+", S1T)) | {LATCH}
+      and re.findall(r"action: ([a-z_]+\.[a-z_]+)", S1) == re.findall(r"action: ([a-z_]+\.[a-z_]+)", S1T))
+
 # --- every value written to the three input_text helpers (255 characters each) at its longest (review finding X1) ---------------------------
 # A value longer than the helper's 255 characters is not stored (the helper keeps its old text): a refusal by the last copy of the gate then
 # leaves no FAILED result, so its notice and the F2 re-Load do not run. Each substitution below is bounded by the longest text it can produce
@@ -2996,7 +3148,7 @@ UNSAFE = [
     (f"sensor.{D}reg244_original_snapshot", "0"), (f"sensor.{D}free_power_recovery_state", "LOCKED_REVIEW_REQUIRED"),
     (f"sensor.{D}dump_to_grid_recovery_state", "PENDING - restore owed"),
     ("script.ecco_free_power_start_scheduled", "on"), ("script.ecco_dump_to_grid_start_scheduled", "on"),
-    (LOCK, "on"), (f"binary_sensor.{D}telemetry_online", "off"), (f"binary_sensor.{D}configuration_online", "off"),
+    (LOCK, "on"), (LATCH, "on"), (f"binary_sensor.{D}telemetry_online", "off"), (f"binary_sensor.{D}configuration_online", "off"),
     (f"binary_sensor.{D}manual_configuration_raw_cache_valid", "off"),
 ]
 covered = {e for e, _ in UNSAFE}
@@ -3013,6 +3165,8 @@ AMBIGUOUS = [
     *[(FB_REVIEW, v) for v in ("", "unknown", "st=IDLE;st=SAVING", "st=SAVING;st=IDLE", "st=idle", "st=IDLE ", "xst=IDLE", "st=IDLEX",
                                "prior=VALID", "st=")],
     *[(e, v) for e in GATE_KEYS["avail"] for v in ("unknown", "", "true", "On", "ON")],
+    # wp2l: only the exact state off lets an edit through (a case change, a stray space, a boolean word, an empty text and every unknown state refuse)
+    *[(LATCH, v) for v in ("unknown", "", "ON", "On", "Off", "OFF", "off ", " off", "true", "false", "none", "None", "latched")],
     *[(SHADOW_STATE, v) for v in ("SHADOW_WATCH", "SHADOW_BOOT", "SHADOW_WOULD_AWAIT_ACK", "shadow_idle", "SHADOW_IDLE ", "", "unknown")],
 ]
 t_gate = time.time()
@@ -3059,13 +3213,44 @@ for setting in SETTINGS:
     bad = []
     v = value_for(3, setting)
     for ent, val in ((f"binary_sensor.{D}rtc_correction_in_progress", "on"), (f"sensor.{D}ecco_supervision_state", "SUSPECT"),
-                     (f"binary_sensor.{D}free_power_operation_in_progress", "on"), (LIVE_MATCH, b10("PAUSED", ca="P", eh="U"))):
+                     (f"binary_sensor.{D}free_power_operation_in_progress", "on"), (LIVE_MATCH, b10("PAUSED", ca="P", eh="U")),
+                     (LATCH, "on"), (LATCH, "unavailable")):
         r = Run(setup=late_flip(ent, val)).edit(3, setting, v)
         if not (r.applies() == [] and r.changed() == {} and r.res().startswith("FAILED") and not r.arm_on()):
             bad.append((ent.split(".")[1][-30:], val[:12], r.res()[:60]))
-    check(f"{setting}: RTC, supervision, Free Power or the live match going unsafe after the Load, before the press: the last check stops it - "
+    check(f"{setting}: RTC, supervision, Free Power, the live match or the recovery latch going unsafe after the Load, before the press: the last check stops it - "
           "nothing pressed, nothing written, disarmed", not bad, str(bad))
 # (tsr1: the reserve is no longer a condition of a SOC edit, so it cannot stop the last check any more: proved the other way round in [4])
+
+# wp2l: the recovery latch, in words, in every copy of the gate, and with the entity missing altogether
+bad = []
+LATCH_REVIEW = "REVIEW REFUSED - " + WL.REFUSE_LATCH + "; nothing written"
+for setting in SETTINGS:
+    v = value_for(3, setting)
+    for val in ("on", "unavailable", "unknown", ""):
+        r = Run(setup=lambda y, q=val: y.w.set(LATCH, q)).review(3, setting, v)
+        if not (r.res() == LATCH_REVIEW and r.d.presses == [] and r.w.state(PLAN) in ("", "unknown")):
+            bad.append((setting, "review", val, r.res()[:90]))
+    r = Run(setup=lambda y: y.w.states.pop(LATCH)).review(3, setting, v)
+    if not (r.res() == LATCH_REVIEW and r.d.presses == []):
+        bad.append((setting, "review, entity missing", r.res()[:90]))
+    r = Run().review(3, setting, v)
+    r.w.set(LATCH, "on")
+    r.apply(run=3)
+    if not (r.res() == "REFUSED - " + WL.REFUSE_LATCH + "; nothing written" and r.d.presses == [] and r.changed() == {} and not r.arm_on()):
+        bad.append((setting, "apply's own gate", r.res()[:90]))
+    r = Run().review(3, setting, v)
+    r.w.states.pop(LATCH)
+    r.apply(run=3)
+    if not (r.res().startswith("REFUSED - " + WL.REFUSE_LATCH) and r.d.presses == [] and r.changed() == {}):
+        bad.append((setting, "apply, entity missing", r.res()[:90]))
+    r = Run().edit(3, setting, v)
+    if not (r.res().startswith("APPLIED AND VERIFIED") and r.changed() == expected_change(3, setting)):
+        bad.append((setting, "latch off: the edit goes through", r.res()[:90]))
+check("the recovery latch (wp2l), for every setting: on, unavailable, unknown or an empty text, and an entity that does not exist at all, make the "
+      "Review refuse with exactly 'REVIEW REFUSED - ECCO is latched (...): no TOU edit now; nothing written' (no plan recorded, nothing pressed); a latch "
+      "that appears between the Review and the Apply makes the Apply's own gate refuse with the same text (nothing pressed, nothing written, not armed); "
+      "with the latch off the edit still goes through end to end", not bad, str(bad[:4]))
 
 # ======================================================================================================================
 print("\n[7] staged == live for every field except the edited one; the helper mirror")
@@ -4194,6 +4379,33 @@ check(f"the fresh-read copy of the gate alone refuses ({len(FRESH_CASES)} cases:
       "refusal fails), the notice carries it, no Load, no press, no register write, not locked or armed (review finding FB-1)",
       not x_bad, str(x_bad[:2]))
 
+def entity_before_fresh_read(entity, state_, delay=1.0):
+    """The same moment as live_start_before_fresh_read (after the Apply's gate passed, before the fresh read), for an entity state."""
+    def setup(x):
+        orig, done = x.w.set, []
+
+        def set_(entity_id, state, attrs=None):
+            orig(entity_id, state, attrs)
+            if not done and entity_id == RESULT and str(state).startswith("IN PROGRESS") and "waiting for a fresh configuration read" in str(state):
+                done.append(entity_id)
+                x.w.after(delay, lambda: orig(entity, state_))
+        x.w.set = set_
+    return setup
+
+
+# wp2l: the recovery latch turns on at the moment only ONE copy of the gate can see it (so each copy has its own proof)
+LATCH_LAST = ("the recovery latch (wp2l), slot 6 -> 00:20 Reviewed, the latch turns on after the Load", 6, "00:20", late_flip(LATCH, "on"), WL.REFUSE_LATCH, {})
+LATCH_FRESH = ("the recovery latch (wp2l), slot 6 -> 00:20 Reviewed, the latch turns on after the Apply's gate", 6, "00:20",
+               entity_before_fresh_read(LATCH, "on"), WL.REFUSE_LATCH, {})
+ok_l, r_l = last_check_alone(S1, *LATCH_LAST[1:])
+check("the last copy of the gate refuses a recovery latch that turns on after the Load (wp2l): 'FAILED - a safety check changed just before the Apply (ECCO is "
+      "latched ...); nothing pressed, nothing written', the notice, the F2 re-Load (staging == live), no Apply press, no register written, not locked or armed",
+      ok_l, f"{r_l.res()[:140]} {load_seq(r_l)} {r_l.changed()} {r_l.d.writes}")
+ok_f, r_f = fresh_read_alone(S1, *LATCH_FRESH[1:])
+check("the fresh-read copy of the gate refuses a recovery latch that turns on after the Apply's gate (wp2l): exactly 'FAILED - ECCO is latched (...): no TOU "
+      "edit now; nothing written', the notice carries it, no Load, no press, no register written, not locked or armed",
+      ok_f, f"{r_f.res()[:140]} {r_f.loads()} {r_f.changed()} {r_f.d.writes}")
+
 # ======================================================================================================================
 print("\n[12] mutation: in-memory mutants of the installed package, each caught by the battery")
 # ======================================================================================================================
@@ -4479,6 +4691,47 @@ def n2_reset_check(t):
     return n2_uncertain(Run(t, setup=counter_reset_setup).edit(3, "start_time", "09:30", run=520))
 
 
+
+def latch_check(t):
+    """wp2l: for every setting the Review refuses a latch that is on, unavailable, unknown or empty with the latch text (and records no plan), and the Apply's own
+    gate refuses one that turns on after the Review (nothing pressed, nothing written)."""
+    for setting in SETTINGS:
+        v = value_for(3, setting)
+        for val in ("on", "unavailable", "unknown", ""):
+            x = Run(t, setup=lambda y, q=val: y.w.set(LATCH, q)).review(3, setting, v)
+            if not (x.res() == LATCH_REVIEW and x.d.presses == [] and x.w.state(PLAN) in ("", "unknown")):
+                return False
+        x = Run(t).review(3, setting, v)
+        x.w.set(LATCH, "on")
+        x.apply(run=3)
+        if not (x.res() == "REFUSED - " + WL.REFUSE_LATCH + "; nothing written" and x.d.presses == [] and x.changed() == {}):
+            return False
+    return True
+
+
+def _latch_drop(copies):
+    """`t` with the latch refusal removed from the listed copies of the gate (0 the Review, 1 the Apply's gate, 2 the fresh-read re-check, 3 the last check);
+    the lock refusal that followed it becomes the first branch again."""
+    def f(t):
+        marks = []
+        pos = -1
+        while True:
+            pos = t.find(LATCH_IF, pos + 1)
+            if pos < 0:
+                break
+            marks.append(pos)
+        assert len(marks) == 4
+        for k in sorted(copies, reverse=True):
+            a = t.rindex("\n", 0, marks[k]) + 1
+            b = t.index("\n", marks[k]) + 1
+            head = "{% elif not is_state('" + LOCK + "'"
+            nxt = t.index(head, b)
+            assert nxt - b == marks[k] - a
+            t = t[:a] + t[b:nxt] + "{% if not is_state('" + LOCK + "'" + t[nxt + len(head):]
+        return t
+    return f
+
+
 CHECKS = {
     **{f"happy_{s}": happy(s) for s in SETTINGS},
     "phrase": phrase_check,
@@ -4520,6 +4773,7 @@ CHECKS = {
         Run(t, setup=lambda y: y.d.fault.__setitem__("verify_fail", True)).edit(3, "power", 3000)),
     "arm_off": lambda t: not Run(t, setup=drop_apply).edit(3, "power", 3000).arm_on(),
     "soc_range": soc_range_check, "soc_zero_e2e": soc_zero_e2e, "soc_tamper": soc_tamper,
+    "latch": latch_check, "latch_last": lambda t: last_check_alone(t, *LATCH_LAST[1:])[0], "latch_fresh": lambda t: fresh_read_alone(t, *LATCH_FRESH[1:])[0],
     "fallback": lambda t: rejects(rv(t, 3, "power", 3000, setup=lambda y: y.w.set(FB_REVIEW, "st=SAVING;id=AB12"))),
     "failclosed": lambda t: rejects(rv(t, 3, "power", 3000, setup=lambda y: y.w.set(f"binary_sensor.{D}rtc_correction_in_progress", "unavailable"))),
     "fresh": external,
@@ -4650,6 +4904,15 @@ MUTANTS = [
      "soc_tamper"),
     ("tsr1: the Apply's own copy of the gate loses the lower bound (want < 0 removed there only)", lambda t: _soc_bound_copy(t, 1, "(want > 100)"),
      "soc_tamper"),
+    # --- wp2l: the recovery latch refusal, in all four copies of the gate and in each copy alone
+    ("wp2l: the latch refusal is dropped from every copy of the gate", _latch_drop((0, 1, 2, 3)), "latch"),
+    ("wp2l: the latch refusal is dropped from the Review's copy only", _latch_drop((0,)), "latch"),
+    ("wp2l: the latch refusal is dropped from the Apply's own gate only", _latch_drop((1,)), "latch"),
+    ("wp2l: the latch refusal is dropped from the fresh-read copy only", _latch_drop((2,)), "latch_fresh"),
+    ("wp2l: the latch refusal is dropped from the last check's copy only", _latch_drop((3,)), "latch_last"),
+    ("wp2l: the latch is tested for ON (unavailable, unknown and an empty text read as clear)",
+     [("{% if not is_state('" + LATCH + "', 'off') %}", "{% if is_state('" + LATCH + "', 'on') %}")], "latch"),
+    ("wp2l: the latch refusal has no text (the branch renders nothing, so the chain reads no refusal)", [(WL.REFUSE_LATCH, "")], "latch"),
     ("the fallback Review / Save not checked", [("{% elif R.count(';st=') != 1 or ';st=IDLE;' not in R %}", "{% elif false %}")], "fallback"),
     ("a refusal that lets 'unavailable' through (RTC)", [("not is_state('binary_sensor.ecco_clock_dongle_rtc_correction_in_progress', 'off')",
                                                           "is_state('binary_sensor.ecco_clock_dongle_rtc_correction_in_progress', 'on')")], "failclosed"),
@@ -4881,7 +5144,11 @@ check("acs1 declares NO reverter and NO checkpoint (chain-pinned or frozen), no 
 check("the reserved-token holders are exactly those declared before acs1 (acs1 adds none and amends no allowlist; acs0's three files are among "
       "them and the package is one of those), and the package still names exactly the six ids acs0's amendment authorises (read from the "
       "installed text, spelled nowhere in this suite)",
-      sc.CHAIN.declared_banned_files() == frozenset().union(*(e.banned_files for e in sc.CHAIN.upto("hd1"))) >= F0.BANNED_FILES
+      # R1 integration: the one later entry that declares holders is int1 (the generated Geek dashboard, exactly: pinned again by the profile schema registry suite; part E: the regenerated
+      # Production dashboard of the dashboard phase 2 holds no reserved word, so int1 no longer declares it);
+      # every other later entry adds none, so the declared set minus int1's is still exactly the set declared up to hd1
+      sc.CHAIN.declared_banned_files() - sc.CHAIN.entry("int1").banned_files == frozenset().union(*(e.banned_files for e in sc.CHAIN.upto("hd1"))) >= F0.BANNED_FILES
+      and sc.CHAIN.entry("int1").banned_files == frozenset({"home-assistant/dashboards/ecco_geek.yaml"})
       and PKG_REL in F0.BANNED_FILES
       and sorted(set(re.findall(r"[a-z_]+\.[a-z0-9_]*(?:" + RES_TOKENS[0] + "|" + RES_TOKENS[4] + r")[a-z0-9_]*", S1))) == sorted(F0.RESERVED_IDS)
       and sorted(set(re.findall(r"[a-z_]+\.[a-z0-9_]*(?:" + RES_TOKENS[0] + "|" + RES_TOKENS[4] + r")[a-z0-9_]*", PKG0))) == sorted(F0.RESERVED_IDS))
@@ -4957,8 +5224,12 @@ check("the acs1x scope module's pins are the suite's and the transforms': the ac
 # tsr1: the full 0-100 % target SOC range, appended LAST (right after gac1): declares only the files it adds and its fingerprint; every earlier record is unchanged
 import _tsr1_scope as F1T  # noqa: E402
 E4 = sc.CHAIN.entry("tsr1")
-check("tsr1 is the LAST post-export entry, appended right after gac1, and the earlier entries keep their positions (acs1x is still followed by ovw3)",
-      ids1[-1] == "tsr1" and ids1[-2] == "gac1" and sc.CHAIN.prev_id("tsr1") == "gac1" and ids1.index("acs1x") == 23 and ids1[24] == "ovw3", str(ids1[-3:]))
+# CHANGED DELIBERATELY (R1 work packages): the tail pin of the v1-rc base ("the six entries tsr1 ... rrb1 are the LAST six") cannot hold once a work package appends its own
+# entry behind rrb1 (wp2a does). The same facts are pinned by POSITION instead: tsr1 is entry 42 (index), directly after gac1, followed by exactly ttr1, sgt1, exc1, csm1, rrb1
+# in that order, and the earlier entries keep their places. Entries appended behind rrb1 by later packages are not this suite's concern (the PEX chain suites seal them).
+I_TSR1 = ids1.index("tsr1")
+check("tsr1 is appended right after gac1 (entry index 42) and is followed by exactly the five live-equivalence entries ttr1, sgt1, exc1, csm1, rrb1 (live batches 1 to 3, merged in the v1-rc base after the Gentle release: tsr1 was the LAST entry before them; entries of later work packages follow rrb1 and are not pinned here), and the earlier entries keep their positions (acs1x is still followed by ovw3)",
+      I_TSR1 == 42 and ids1[I_TSR1 - 1] == "gac1" and ids1[I_TSR1:I_TSR1 + 6] == ["tsr1", "ttr1", "sgt1", "exc1", "csm1", "rrb1"] and sc.CHAIN.prev_id("tsr1") == "gac1" and ids1.index("acs1x") == 23 and ids1[24] == "ovw3", str(ids1[I_TSR1 - 1:I_TSR1 + 8]))
 check("tsr1 declares NO reverter and NO checkpoint (chain-pinned or frozen), no reserved-token holder, no delta, op path, include, substitution, "
       "firmware banned token or tag: like acs1, acs1c and acs1x, its exact record is its invertible transform, proved in [0t]; the package is still an "
       "added file of acs0, neither chain-pinned nor frozen, and the earlier declarations and files (scope modules, transforms, pins) are unchanged",

@@ -7,14 +7,13 @@ inverter's fallback-profile registers) and, since **FB-B2**, for the guarded **S
 
 - It reads the dongle's Fallback Profile text entities and shows eight cards: Saved Profile,
   Live Match, Review Current Configuration, Candidate, Save Readiness, Configuration Summary,
-  Advanced raw values and a reserved Recovery area.
+  Advanced raw values and a one-line Recovery pointer.
 - A review reads the inverter twice (four reads) and changes nothing - no inverter write, no
   storage write.
 - **Save** and **Invalidate** write the profile record in the dongle's own storage (never the
-  inverter) and only through a guarded flow: *Arm Save* (or *Arm Invalidate*), a confirmation
+  inverter) and only through a guarded flow: *Arm save* (or *Arm invalidate*), a confirmation
   panel that names the exact ID, then one explicit click. See [Save and Invalidate](#save-and-invalidate-fb-b2).
-- There is **no** restore control. The Restore tile in the Recovery area is a ghost and stays
-  inert (FB-E, FB-F). Nothing on this card writes the inverter.
+- There is **no** restore control on this card: recovery controls are on the Recovery panel (the Recovery area of this card only says so). Nothing on this card writes the inverter.
 
 One dependency-free ES module: no build step, no npm packages, no network access.
 It needs a current browser: `Object.hasOwn` (Chrome 93, Firefox 92, Safari 15.4) and CSS container
@@ -123,7 +122,7 @@ three badges.
 | 5 Save Readiness | `review`, supervision, NTP, arms | Six checks. Checks 5 and 6 are **save** prerequisites; they never block a review. The footer adds what the six checks do not cover |
 | 6 Configuration Summary | candidate or saved views | Candidate / Saved selector, diff markers, slot table |
 | 7 Advanced | all entities | Hidden until "Show technical detail"; the 31-register table, raw entity strings with copy buttons, the obligation vector and the probe latch |
-| 8 Recovery | none | Three ghosted tiles (Restore Saved Profile, Recovery Hold, Validated Resume) for later stages |
+| 8 Recovery | none | One line: "Recovery controls: Recovery panel above." (UI3, COPY_AUDIT PC-05 and PC-06: the three ghost tiles and the stage tags are gone) |
 
 ### Save and Invalidate (FB-B2)
 
@@ -157,7 +156,7 @@ retries, and the dongle checks everything again.
    the saved-profile summary (without it the "Expected generation" cannot be derived, so none is
    printed: the panel says it cannot be shown instead of guessing "generation 1"). A candidate
    whose time left is not known (no valid `exp`) cannot be saved either.
-   Buttons: *Save Fallback Profile* (or *Replace damaged profile* for a CORRUPT stored profile,
+   Buttons: *Save profile* (or *Replace damaged profile* for a CORRUPT stored profile,
    which sends the `REPLACE CORRUPT` phrase) and *Cancel* (turns the arm off). Keyboard focus
    moves to the panel heading when it opens; the Save button is never focused for you.
 4. **Save.** One click sends exactly one request: the execute action
@@ -212,7 +211,7 @@ profile card: *Arm Invalidate*, then a confirmation panel that names the stored 
 `INVALIDATE <binding>` and the prerequisites: no operation in flight, a free bus, a generation that
 can advance, and the saved values agreeing with the record ID. It does **not** need a stable
 heartbeat, trusted time, clear obligations or the other arms. If a candidate exists the panel says
-that invalidating also discards it. *Invalidate Profile* sends one request, like Save. An invalidate
+that invalidating also discards it. *Invalidate profile* sends one request, like Save. An invalidate
 is a single synchronous step in the dongle: the outcome (`INVALIDATED`, `INVALIDATE REFUSED`,
 `INVALIDATE NOT COMMITTED`, `INVALIDATE OUTCOME UNKNOWN`) appears in the Saved profile card. The
 saved values are kept for reference; the profile is never used again until a new save.
@@ -472,7 +471,7 @@ The layout reacts to the **card's own width** (container queries), not the viewp
 above 1100 px, two up to 700 px (Candidate and Save readiness side by side), one below, where the
 Review card moves to the top. Below 420 px the slot table folds its Mode column under Source and a
 difference marker inside a table cell or tile stacks its old value underneath (the marker in the
-"Not restored by Fallback V1" sentence stays inline). The confirmation panel lists its prerequisites
+"Not restored from the saved profile" sentence stays inline). The confirmation panel lists its prerequisites
 in two columns when its card is 560 px wide or more, and one column below; its long phrase and
 generation text wrap instead of scrolling.
 
@@ -503,8 +502,8 @@ deliberate; nothing else was changed.
   (230, 245, 247, or the upper bits of 232 and 248), appends "Info-only values differ." The two halves
   contradict each other: two registers visibly differ, so not all 31 matched. The headline stays
   `MATCHES SAVED PROFILE` (settings and context are equal), and the sentence becomes "All compared
-  settings and context matched at the review <age> ago. Info-only values differ (not restored by
-  Fallback V1)." The design's "31 of 31 registers matched at the review <age> ago." is kept for the case
+  settings and context matched at the review <age> ago. Info-only values differ (not restored from
+  the saved profile)." The design's "31 of 31 registers matched at the review <age> ago." is kept for the case
   where `di` is zero. Reason: the sentence must not claim more than the firmware published.
 - **A stored profile the firmware does not trust is not "compared".** The design has no state for an
   authentic record whose effective class is `UNREADABLE` (the firmware prints `dx`, `dc` and `di` as `-`
@@ -637,3 +636,12 @@ firmware-mirror cross-checks, the execute service name against the firmware, tha
 
 GPL-3.0-or-later, the licence of the ECCO-Pro project (see the repository's `LICENSE` file). The card has no
 third-party runtime dependency; its inline icons are simple shapes drawn for this card.
+
+## UI3 wording (dashboard phase 2, COPY_AUDIT PC-01 to PC-08)
+
+Every "known-good", "Fallback V1" and V1 string of the card now says "saved profile": the heading reads `Saved profile (generation N)`; the not-saved,
+invalidated and lost sentences end "Review and save a new profile."; the blocker texts say a saved profile cannot hold the value; check 2 reads
+"Profile values can be saved" and, when it passes, "All profile values within the supported range" (no hard-coded count); the buttons are *Arm save*,
+*Arm invalidate*, *Save profile*, *Replace damaged profile* and *Invalidate profile*; the arm caption says "The arm turns off by itself after 2 minutes".
+The stage tags (FB-B3, FB-E, FB-F), the "arrive in later stages" lines and the three Reserved ghost tiles are deleted. The firmware's own B9 and last-action
+texts are the dongle's and are shown as published. The older sections above keep the names the card had when they were written.

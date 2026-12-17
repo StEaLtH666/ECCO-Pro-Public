@@ -15,9 +15,11 @@ import {
   SOC_MAX,
   SOC_MIN,
   START_TIME_LOCKED_TEXT,
+  APPLIED_DRIFT_NOTE,
   displayValue,
   formatAge,
   formatCountdown,
+  outcomeTitle,
   phraseFor,
   planMatchesDraft,
   refusalHint,
@@ -80,14 +82,22 @@ export interface PanelInput {
   configAgeText: string;
 }
 
-export function renderShell(title: string, styles: string, footer: string): string {
+export function renderShell(title: string, styles: string, footer: string, fold = false): string {
+  // HA7: a card opted in to the phone fold (`phone_fold: true`) has two more regions, the heading and the wrapper of the slots and the editor; a card that is not opted in has the shell it always had
+  const slots = fold
+    ? `<div data-region="fold"></div>
+<div data-region="foldbody">
+<div data-region="slots"></div>
+<div data-region="panel"></div>
+</div>`
+    : `<div data-region="slots"></div>
+<div data-region="panel"></div>`;
   return `<style>${styles}</style>
 <ha-card>
 <div class="card">
 <div class="hdr"><div class="title">${esc(title)}</div><div data-region="badges"></div></div>
 <div data-region="status" aria-live="polite"></div>
-<div data-region="slots"></div>
-<div data-region="panel"></div>
+${slots}
 <p class="small foot">${esc(footer)}</p>
 </div>
 </ha-card>`;
@@ -303,7 +313,7 @@ function renderOutcome(input: PanelInput): string {
   const e = input.editor;
   const k = e.result.kind;
   const cls = k === "applied" ? "applied" : k === "failed" || k === "refused" || k === "review_refused" ? "failed" : k === "uncertain" ? "uncertain" : "unknown";
-  const title = k === "applied" ? "Applied and verified" : k === "failed" ? "Edit did not complete: nothing written" : k === "refused" || k === "review_refused" ? "Refused: nothing written" : k === "uncertain" ? "Outcome not proven" : k === "in_progress" ? "Editor state unclear" : k === "reviewed" ? "Review expired or not current: review again" : "Editor result not recognised";
+  const title = outcomeTitle(k);
   const undo = e.undo;
   const busy = input.sent !== null;
   const undoBtn = undo
@@ -318,7 +328,7 @@ function renderOutcome(input: PanelInput): string {
 <div class="verbatim">${esc(e.result.text)}</div>
 ${hint ? `<p class="warn">${esc(hint)}</p>` : ""}
 ${failClosed}
-${k === "applied" ? `<p class="small">Success is as the editor reported it: firmware readback and an independent later read of every written register agree. The saved fallback profile now differs (DRIFT) until you Review and Save it.</p>` : ""}
+${k === "applied" ? `<p class="small">Success is as the editor reported it: firmware readback and an independent later read of every written register agree. ${esc(APPLIED_DRIFT_NOTE)}</p>` : ""}
 ${errorNote(input)}
 <div class="row">${undoBtn}</div>
 </div>`;

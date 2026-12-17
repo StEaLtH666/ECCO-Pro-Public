@@ -995,10 +995,13 @@ tick(sim, soc=60.0)
 check("...the next watchdog tick with a free bus restores the exact original, no second press needed",
       owned(sim) == ORIGINAL and marker_state(sim) == 0, sim.status())
 
-# TOU charging-slot gate: exact boundaries (cached slot 1 = 00:00-05:30 Grid).
+# TOU charging-slot gate: exact boundaries (cached slot 1 = 00:00-05:30 Grid). R1 N9 (changed DELIBERATELY): the window ends 5 minutes (300 s) LATER for this test, because the
+# inverter's clock may run ahead of the dongle's: a window that ends within 5 minutes before a charge slot is refused too (it was allowed up to one minute before the slot).
 for (h, m, d), refused, label in (
     ((23, 40, 20), True, "23:40 + 20 min (end minute == slot-1 start)"),
-    ((23, 40, 19), False, "23:40 + 19 min (ends one minute before slot 1)"),
+    ((23, 40, 19), True, "23:40 + 19 min (ends one minute before slot 1: inside the 5 minute clock margin, N9)"),
+    ((23, 40, 15), True, "23:40 + 15 min (ends 5 minutes before slot 1: the margin reaches the slot, N9)"),
+    ((23, 40, 14), False, "23:40 + 14 min (ends 6 minutes before slot 1: outside the clock margin)"),
     ((5, 29, 1), True, "05:29 + 1 min (starts inside slot 1)"),
     ((5, 30, 60), False, "05:30 + 60 min (starts exactly as slot 1 ends)"),
 ):

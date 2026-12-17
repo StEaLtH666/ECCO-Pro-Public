@@ -9,8 +9,8 @@ const push = (o) => {
   else if (Array.isArray(o)) o.forEach(push);
   else if (o && typeof o === 'object') Object.values(o).forEach(push);
 };
-const { SENTENCE, WARNING_TEXT, KIND_TEXT, LD_TEXT, DF_TEXT, W_TEXT, RECOVERY_TILES, RAW_ROWS, REGS, CLASS_NAMES, FLOW_TEXT, GATE_LABEL } = card;
-[SENTENCE, WARNING_TEXT, KIND_TEXT, LD_TEXT, DF_TEXT, W_TEXT, RECOVERY_TILES, RAW_ROWS, FLOW_TEXT, GATE_LABEL].forEach(push);
+const { SENTENCE, WARNING_TEXT, KIND_TEXT, LD_TEXT, DF_TEXT, W_TEXT, RAW_ROWS, REGS, CLASS_NAMES, FLOW_TEXT, GATE_LABEL } = card;
+[SENTENCE, WARNING_TEXT, KIND_TEXT, LD_TEXT, DF_TEXT, W_TEXT, RAW_ROWS, FLOW_TEXT, GATE_LABEL].forEach(push);
 REGS.forEach((r) => texts.add(r.name));
 for (const b1 of CLASS_NAMES) texts.add(card.unusableSentence(b1, 7));
 // the "stored profile not trusted / not compared" texts: one sentence and one selector note per class, and both captions

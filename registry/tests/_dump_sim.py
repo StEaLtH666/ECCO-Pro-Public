@@ -245,6 +245,310 @@ class Record:
         object.__setattr__(self, name, value)
 
 
+class R1PassThrough:
+    """The `ecco_r1::` namespace as the LEGACY Gentle scenarios see it (R1, WP1 round 4).
+
+    The firmware's Gentle scripts call the R1 runtime (firmware/include/ecco_r1_runtime.h) at their raise sites, their START and their stop hand-over. The runtime
+    itself is proven by its own host harness (registry/tests/r1_runtime_harness.cpp, test_r1_runtime.py) with the real gate, the real START inhibits and the real
+    hand-over. This suite proves the LEGACY lease engine (the plan, the window, the stop, the restore, the crash points) and so models the runtime as TRANSPARENT:
+    the gate always allows the raise, no START inhibit applies, the hand-over is ready at once and every report is a no-op. What R1 changed IN the scripts themselves
+    (no re-tick, the restore ends with the stop record cleared WITHOUT a write) is not modelled here: it is the real script text, run by this simulator."""
+
+    kReasonNone = 0
+    HO_READY = 2
+    HO_WAIT = 1
+    HO_NONE = 0
+
+    class _Bag:
+        """Attribute bag: the facts and the runtime handles are written and read field by field by the scripts."""
+
+        def __setattr__(self, key, value):
+            object.__setattr__(self, key, value)
+
+        def __getattr__(self, key):
+            return 0
+
+    def __init__(self):
+        self.calls = []  # (function name, first argument) of every R1 call, for the scenarios that want to see them
+        self._rt = self._Bag()
+        self._rt.booted = True  # the runtime is booted (the R1 interval's pump start and reboot supervisor wait for it)
+        self.handover_ready = True  # the recovery record is durable: a scenario sets False to model "the hand-over has to wait" (HO_WAIT)
+
+    def _note(self, name, *args):
+        self.calls.append((name,) + tuple(args))
+
+    def r1_facts(self):
+        return self._Bag()
+
+    def r1_rt(self):
+        return self._rt
+
+    # D4h: the reboot supervisor (never due in the legacy scenarios; the wiring test sets reboot_due to see the condition of the real interval)
+    reboot_due = False
+
+    def r1_reboot_due(self, rt, f, comms_ok, census_clear):
+        self._note("r1_reboot_due", bool(comms_ok), bool(census_clear))
+        return self.reboot_due
+
+    # D4l (N8): the manual Sync Inverter Clock refusal (never blocked in the legacy scenarios; the wiring test sets sync_blocked to see the button's condition)
+    sync_blocked = False
+
+    def r1_sync_blocked(self, rt, f):
+        self._note("r1_sync_blocked")
+        return self.sync_blocked
+
+    def r1_start_safe_a(self, rt, f):
+        return 0
+
+    # fixfw1 (WS-01, F-01, WS-06): the TOU editor / register 244 refusal, the Free Power START sizing inputs and the gate's live register 230. Transparent in the legacy scenarios (nothing is blocked,
+    # the sizing returns 0 like r1_start_safe_a, which the pass-through r1_start_check ignores); the wiring test sets editor_blocked to see the refusal of the real conditions.
+    editor_blocked = False
+
+    def r1_editor_blocked(self, rt, f):
+        self._note("r1_editor_blocked")
+        return self.editor_blocked
+
+    def r1_fp_start_safe_a(self, rt, f, watts, amps):
+        self._note("r1_fp_start_safe_a", int(watts), int(amps))
+        return 0
+
+    def r1_fp_start_w(self, watts):
+        w = float(watts)
+        return 0 if math.isnan(w) or w < 0 or w > 65000 else int(math.floor(w + 0.5))
+
+    def r1_fp_start_amps(self, watts, volts):
+        w, v = float(watts), float(volts)
+        if math.isnan(w) or math.isnan(v) or not v > 0 or w < 0:
+            return 185
+        return max(1, min(185, int(math.floor(w / v + 0.5))))
+
+    def r1_gate_live_a(self, reviewed_live, overlay_a):
+        return reviewed_live if reviewed_live != 0 and reviewed_live < overlay_a else overlay_a
+
+    # fixfw2 (round 2): the Free Power START check that reduces the power to the headroom, the Gentle START sizing that counts the native charge, the TOU editor guard (WS-02) and the
+    # grid-charge-live refusal of the register 244 apply. Transparent in the legacy scenarios (nothing is refused, nothing is held, the sizing returns 0 like r1_start_safe_a, which the pass-through
+    # r1_start_check ignores); the wiring test sets fp_start_reason, editor_hold, editor_take and grid_live to see the refusals and the owner texts of the real lambdas.
+    fp_start_reason = 0
+    fp_grant = None  # a scenario sets the power (W) the START check grants (below the request = REDUCED): the stub then fills the runtime's granted and requested power like the real check
+    editor_hold = False
+    editor_take = False
+    grid_live = False
+    latch = False  # a scenario sets it to see the plan hand-over refused under the recovery latch (WS-10)
+    R_F4_LATCHED = 91
+
+    def urm_latch(self, urm):
+        self._note("urm_latch")
+        return self.latch
+
+    def r1_fp_start_check(self, rt, f, watts, volts):
+        # the request is the raw dongle state: a scenario that never sets the Free Power power hands NaN to the START (the real check refuses it); the stub notes it as 0 W like the old r1_fp_start_w did
+        w = float(watts)
+        w_noted = 0 if math.isnan(w) else int(w)
+        self._note("r1_fp_start_check", w_noted, round(float(volts), 3))
+        bag = self._Bag()
+        bag.reason = self.fp_start_reason
+        if self.fp_start_reason == 0 and self.fp_grant is not None:
+            self._rt.fp_granted_w = int(self.fp_grant)
+            self._rt.fp_requested_w = 0 if math.isnan(w) else int(math.floor(w + 0.5))
+        return bag
+
+    def r1_gentle_start_safe_a(self, rt, f, live_a, battery_output_w, pv_w, staged_min_a):
+        self._note("r1_gentle_start_safe_a", int(live_a), float(battery_output_w), None if math.isnan(float(pv_w)) else float(pv_w), float(staged_min_a))
+        return 0
+
+    def r1_editor_hold(self, rt, f, slot, start, end, power, soc, src_grid, grid_enable, mode_bits=-1, gen_bit=-1):
+        # round 4 (FW4-11): the staged mode bits are the tenth argument; a call that does not state them is noted exactly as before
+        if mode_bits == -1:
+            self._note("r1_editor_hold", int(slot), int(start), int(end), int(power), int(soc), bool(src_grid), bool(grid_enable))
+        else:
+            self._note("r1_editor_hold", int(slot), int(start), int(end), int(power), int(soc), bool(src_grid), bool(grid_enable), int(mode_bits))
+        if gen_bit != -1:  # fixfw6 (FW6-04): the staged Generator source bit is the eleventh argument (its own note: the shape of the call above is the one the older suites pin)
+            self._note("r1_editor_hold_gen", int(slot), int(gen_bit))
+        return self.editor_hold
+
+    def r1_editor_commit(self, rt, now_ms):
+        self._note("r1_editor_commit")
+
+    def r1_editor_take_hold(self, rt):
+        self._note("r1_editor_take_hold")
+        return self.editor_take
+
+    def r1_editor_hold_text(self, reason, buf, cap):
+        self._note("r1_editor_hold_text", int(reason))
+
+    def r1_grid_charge_live(self, f):
+        self._note("r1_grid_charge_live")
+        return self.grid_live
+
+    # fixfw3 (round 3, decision D4): the guard of the MANUAL Sync Inverter Clock and the runtime's record of the last valid read of the inverter clock. Transparent in the legacy scenarios (a sync is never held,
+    # the record is a no-op); the FW3 suite sets sync_hold and sync_take to see the refusals and the owner texts of the real lambdas.
+    sync_hold = False
+    sync_take = False
+
+    def r1_sync_hold(self, rt, f):
+        self._note("r1_sync_hold")
+        return self.sync_hold
+
+    def r1_sync_take_hold(self, rt):
+        self._note("r1_sync_take_hold")
+        return self.sync_take
+
+    def r1_sync_hold_text(self, reason, slots, buf, cap):
+        self._note("r1_sync_hold_text", int(reason), int(slots))
+
+    inv_clock_off_s = 0  # fixfw7 (FW7-04): the UTC offset the last read of the inverter clock was reported under (the note below keeps its older two-argument shape)
+
+    def r1_note_inverter_clock(self, rt, now_ms, diff_s, off_s=0):
+        self.inv_clock_off_s = int(off_s)
+        self._note("r1_note_inverter_clock", int(now_ms), int(diff_s))
+
+    def r1_utc_offset_s(self, local_sod, epoch_s):
+        """fixfw7 (FW7-04): the header's r1_utc_offset_s: the dongle's local time of day minus the UTC time of day of the same instant, wrapped to +-12 hours."""
+        off = int(local_sod) - (int(epoch_s) % 86400)
+        if off > 43200:
+            off -= 86400
+        if off < -43200:
+            off += 86400
+        return off
+
+    def r1_note_inverter_clock_invalid(self, rt):
+        self._note("r1_note_inverter_clock_invalid")
+
+    # fixfw4 (round 4): the R1 terms of the safety census (FW4-07), the profile facts of the boot (FW4-09), the battery and inverter-clock facts of the 1 s tick (FW4-02, FW4-10). Transparent in the legacy
+    # scenarios: the census finds nothing from the R1 runtime, the battery reading is fresh, the inverter clock was never read; the FW4 suite sets census_busy / census_owed to see the census.
+    census_busy = ""
+    census_owed = ""
+
+    def r1_census_is_busy(self, rt):
+        self._note("r1_census_is_busy")
+        return self.census_busy != ""
+
+    def r1_census_busy(self, rt):
+        self._note("r1_census_busy")
+        return CStr(self.census_busy)
+
+    def r1_census_is_owed(self, rt):
+        self._note("r1_census_is_owed")
+        return self.census_owed != ""
+
+    def r1_census_owed(self, rt):
+        self._note("r1_census_owed")
+        return CStr(self.census_owed)
+
+    def r1_battery_fresh(self, now_ms, last_ms):
+        return last_ms != 0
+
+    # fixfw5 (round 5): the frozen rule of the battery reading (the exact-repeat rule of the Dump guard) and the census term "a restart LOSES it"
+    census_loses = False
+
+    def r1_battery_frozen(self, same_count, frozen_samples):
+        return int(same_count) >= int(frozen_samples) - 1
+
+    def r1_census_loses(self, rt):
+        self._note("r1_census_loses")
+        return bool(self.census_loses)
+
+    # fixfw6 (round 6, FW6-07): whether the reason of the override already names what a restart loses; a scenario states it (the runtime decides it from the reason text)
+    census_names_loss = False
+
+    def r1_census_reason_names_loss(self, reason):
+        self._note("r1_census_reason_names_loss", str(reason))
+        return bool(self.census_names_loss)
+
+    def r1_inverter_clock_fresh(self, rt, now_ms):
+        return False
+
+    def r1_profile_class(self, cache):
+        self._note("r1_profile_class")
+        return 0
+
+    def r1_profile_cache(self):
+        self._note("r1_profile_cache")
+        return self._Bag()
+
+    def r1_start_check(self, rt, f, other_lease, safe_a, need_live_match=True):
+        self._note("r1_start_check", bool(other_lease), bool(need_live_match))
+        bag = self._Bag()
+        bag.reason = self.kReasonNone
+        return bag
+
+    def r1_legacy_raise_230(self, rt, f, live_a, target_a, restore_path, grid_active=True):
+        self._note("r1_legacy_raise_230", int(live_a), int(target_a), bool(restore_path))
+        bag = self._Bag()
+        bag.allowed = True
+        bag.reason = self.kReasonNone
+        return bag
+
+    # D4h: the raises of a Free Power or Dump restore. Transparent by default; a scenario sets restore_allowed False (and restore_reason) to see the HOLD path of the real lambdas.
+    restore_allowed = True
+    restore_reason = 99  # R_RAISE_NO_HEADROOM in the contract reason table
+    restore_battery_only = False  # fixfw6 (FW6-03): the hold is ONLY the unknown battery reading (the Dump end then restores register 244 and contains the powers)
+
+    def r1_legacy_restore_gate(self, rt, f, live_a, target_a, overlay_power_w, saved_power, sources_now, grid_running_after, ends_discharge=False):
+        self._note("r1_legacy_restore_gate", int(live_a), int(target_a), int(overlay_power_w), tuple(int(x) for x in saved_power), bool(sources_now), bool(grid_running_after))
+        if ends_discharge:  # fixfw5 (FW5-06): the Dump end states that the raise ends a discharge (its own note: the shape of the call above is the one the older suites pin)
+            self._note("r1_legacy_restore_gate_ends_discharge")
+        bag = self._Bag()
+        bag.allowed = bool(self.restore_allowed)
+        bag.reason = self.kReasonNone if self.restore_allowed else self.restore_reason
+        bag.battery_unknown_only = bool(self.restore_battery_only) and not self.restore_allowed
+        return bag
+
+    def r1_grid_slot_running(self, clock_ok, minute_of_day, times, flags, second_of_minute=0, inv_ok=False, inv_diff_s=0):
+        self._note("r1_grid_slot_running", bool(clock_ok), int(minute_of_day))
+        self._note("r1_grid_slot_view", int(second_of_minute), bool(inv_ok), int(inv_diff_s))  # fixfw5 (FW5-13): the seconds and the inverter-clock view of the shared slot model
+        return False
+
+    kMaxCurrentA = 185
+
+    def r1_stop_handover(self, rt, f, stop_owed):
+        self._note("r1_stop_handover", bool(stop_owed))
+        return self.HO_READY if self.handover_ready else self.HO_WAIT
+
+    def r1_set_request_ack(self, rt, f, seq, feature, accepted, reason):
+        self._note("r1_set_request_ack", int(seq), str(feature), bool(accepted), int(reason))
+
+    def r1_hold_text(self, reason, buf, cap):
+        return None
+
+    def reason_name_r1(self, code):
+        return CStr("")
+
+    def r1_terminated(self, rt, f, changed):
+        self._note("r1_terminated", bool(changed))
+
+    def r1_ct_sample(self, rt, now_ms, w):
+        pass  # the CT feed of the runtime (RAM only): no legacy scenario depends on it
+
+    def r1_heartbeat(self, rt, now_ms):
+        pass
+
+    def r1_note_write(self, rt, now_ms):
+        self._note("r1_note_write")
+
+    def r1_note_raise(self, rt, now_ms):
+        self._note("r1_note_raise")
+
+    def r1_legacy_raise_done(self, rt, now_ms):
+        self._note("r1_legacy_raise_done")
+
+    def r1_lease_cleared(self, rt):
+        self._note("r1_lease_cleared")
+
+
+_R1_NAMES = frozenset({"kReasonNone", "HO_READY", "HO_WAIT", "HO_NONE", "r1_facts", "r1_rt", "r1_start_safe_a", "r1_start_check", "r1_legacy_raise_230",
+                       "r1_stop_handover", "r1_set_request_ack", "r1_hold_text", "reason_name_r1", "r1_note_write", "r1_note_raise",
+                       "r1_legacy_raise_done", "r1_lease_cleared", "r1_ct_sample", "r1_heartbeat", "r1_terminated", "r1_legacy_restore_gate", "r1_grid_slot_running", "kMaxCurrentA", "r1_reboot_due", "r1_sync_blocked",
+                       "r1_editor_blocked", "r1_fp_start_safe_a", "r1_fp_start_w", "r1_fp_start_amps", "r1_gate_live_a",
+                       "r1_fp_start_check", "r1_gentle_start_safe_a", "r1_editor_hold", "r1_editor_commit", "r1_editor_take_hold", "r1_editor_hold_text", "r1_grid_charge_live", "urm_latch", "R_F4_LATCHED",
+                       "r1_sync_hold", "r1_sync_take_hold", "r1_sync_hold_text", "r1_note_inverter_clock", "r1_note_inverter_clock_invalid",
+                       "r1_census_is_busy", "r1_census_busy", "r1_census_is_owed", "r1_census_owed", "r1_battery_fresh", "r1_inverter_clock_fresh", "r1_profile_class", "r1_profile_cache",
+                       "r1_battery_frozen", "r1_census_loses", "r1_census_reason_names_loss", "r1_utc_offset_s"})
+
+
+_R1_REF_DECL = re.compile(r"ecco_r1::(R1Facts|R1Runtime)\s*&\s*")
+
+
 class Durable:
     MARKER_CLEAR = 0
     MARKER_RESTORE_REQUIRED = 1
@@ -277,6 +581,14 @@ class Durable:
 
     def __init__(self, sim: "Sim"):
         self.sim = sim
+
+    def __getattr__(self, name):
+        # reached only for names this class does not define: the `ecco_r1::` runtime of the R1 firmware wiring (transparent in the legacy scenarios, see R1PassThrough)
+        if name == "r1":
+            raise AttributeError(name)
+        if name in _R1_NAMES:
+            return getattr(self.r1, name)
+        raise AttributeError(name)
 
     def key_for(self, tag):
         return tag
@@ -494,6 +806,7 @@ class TimeNow:
     timestamp: int
     hour: int
     minute: int
+    second: int = 0  # fixfw5 (FW5-13): the restores state the seconds of the slot model too
 
     def is_valid(self):
         return self.valid
@@ -1288,6 +1601,7 @@ class Sim:
                 self.on_value[s["id"]] = s["on_value"]["then"]
         self.entities: dict = {"ntp_time": Clock(self, "ntp_time")}
         self.D = Durable(self)
+        self.D.r1 = R1PassThrough()  # the transparent ecco_r1 runtime of the legacy scenarios (see R1PassThrough)
         self.nvs: dict = {}
         self.nvs_commits: list = []
         self.nvs_fail_tags: set = set()
@@ -1484,6 +1798,8 @@ class Sim:
         if self.STRIP_GENTLE_BOOT and "Gentle Smart Charging (gentle_charge): the same fail-closed" in code:
             code = self._GENTLE_BOOT.sub("", code, count=1)
         code = substitute(code, self.subs)
+        # R1: `ecco_r1::R1Facts &f = ...;` (a reference declaration) loses its `&` (the locals are plain Python objects), then the namespace is the durable object's
+        code = _R1_REF_DECL.sub(r"ecco_r1::\1 ", code).replace("ecco_r1::", "ecco_durable::")
         key = (code, tuple(params))
         fn = self._fn_cache.get(key)
         if fn is None:

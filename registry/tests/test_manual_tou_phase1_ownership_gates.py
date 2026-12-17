@@ -75,7 +75,11 @@ def check(name: str, condition: bool, detail: str = "") -> None:
 # shared simulator's Entity keeps a select's option in `.state`.
 ds.Entity.current_option = lambda self: self.state
 
-FW_TEXT = FIRMWARE_PATH.read_text(encoding="utf-8")
+LIVE_TEXT = FIRMWARE_PATH.read_text(encoding="utf-8")
+# R1 (WP1 round 5): the relative checks and the behavioural runs of THIS suite describe Manual TOU Phase 1 against the firmware as it stood before the R1 wiring
+# (chain entry r1fw1 appends a 1 s interval and the R1 scripts, which the "exactly one appended interval" pins and the "last interval is the staging tick" runs cannot
+# know): the live text is reverted exactly to the last entry before r1fw1 ("rrb1"). What R1 changes in the live firmware is pinned by test_r1_firmware_wiring.py.
+FW_TEXT = chain.CHAIN.as_of(chain.FIRMWARE, "rrb1", LIVE_TEXT)
 BASE_TEXT = chain.pre_mtou1_live(FW_TEXT)    # gcs1's stop-record extension of the same sites (FW11) is taken out first
 FW = ds.load_firmware_text(FW_TEXT)
 BASE_FW = ds.load_firmware_text(BASE_TEXT)
@@ -98,7 +102,7 @@ print("[0] change scope vs main @ 004040b")
 # Dump V2's own exact reverters run exactly as before. A later PR's declared edits therefore never re-hash the base pin and
 # an undeclared edit still breaks it. Today nothing follows "dump_v2": SCOPE_FW_TEXT is byte-for-byte FW_TEXT. The relative
 # checks (only-these-scripts-changed, intervals, globals, every-other-section ...) keep comparing LIVE to LIVE-minus-this-PR.
-SCOPE_FW_TEXT = chain.CHAIN.as_of(chain.FIRMWARE, "dump_v2", FW_TEXT)
+SCOPE_FW_TEXT = chain.CHAIN.as_of(chain.FIRMWARE, "dump_v2", LIVE_TEXT)
 SCOPE_BASE_TEXT = mtou1.pre_mtou1_text(SCOPE_FW_TEXT)
 check("reverting exactly this PR's edits (_mtou1_scope.pre_mtou1_text), and Dump V2's own later edits "
       "(_dump_v2_scope.pre_dump_v2_firmware), reproduces main @ 004040b byte-for-byte",
@@ -770,7 +774,7 @@ check("Manual TOU's written register set is exactly 232, 250-261, 268-279",
       == {232, *range(250, 262), *range(268, 280)})
 # FB-T0: the two hash pins run the analyzer on the firmware AS OF chain entry "dump_v2" (see [0]); the property checks
 # around them keep using the LIVE analysis.
-SCOPE_WS = chain.CHAIN.analyze_as_of("dump_v2", FW_TEXT)
+SCOPE_WS = chain.CHAIN.analyze_as_of("dump_v2", LIVE_TEXT)
 check("register -> writers map identical to main (the pinned SG-01 hash)",
       mtou1.sha(json.dumps({str(k): v for k, v in aws.write_surface(SCOPE_WS["paths"]).items()}, sort_keys=True))
       == "70036acf5e1855e8bd07dbadec090c8a55be4aac7f94373bd342fd49c52699d3")

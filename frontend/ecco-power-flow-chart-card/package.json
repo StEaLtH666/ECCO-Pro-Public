@@ -1,0 +1,17 @@
+{
+  "name": "ecco-power-flow-chart-card",
+  "version": "0.1.0",
+  "description": "A dependency-free, read-only Home Assistant Lovelace card: the one ECCO Power Flow chart with six periods, previous and next, recorder history for day views and long-term statistics for the long periods.",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "custom-card",
+    "ecco"
+  ],
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
+  }
+}

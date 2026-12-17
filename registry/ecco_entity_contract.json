@@ -1,0 +1,4231 @@
+{
+ "alerts": [
+  {
+   "key": "ALR_F4_FIRED",
+   "level": "ALARM",
+   "owner": "WP2",
+   "trigger": "sensor.{dev}_ecco_f4_state becomes PENDING or VERIFIED and ecco_f4_last_reason is not TARGET_REACHED or WINDOW_END"
+  },
+  {
+   "key": "ALR_F4_UNCONFIRMED",
+   "level": "CRITICAL",
+   "owner": "WP2",
+   "trigger": "ecco_f4_state = UNCONFIRMED"
+  },
+  {
+   "key": "ALR_RECOVERY_REQUIRED",
+   "level": "ALARM",
+   "owner": "WP2",
+   "trigger": "ecco_recovery_required on and ecco_recovery_state in PROTECTING|PROTECTED"
+  },
+  {
+   "key": "ALR_RECOVERY_PROTECTIVE_HOLD",
+   "level": "CRITICAL",
+   "owner": "WP2",
+   "trigger": "ecco_recovery_unresolved_fault on"
+  },
+  {
+   "key": "ALR_RECOVERY_RECOVERED",
+   "level": "INFO",
+   "owner": "WP2",
+   "trigger": "ecco_recovery_state becomes RECOVERED"
+  },
+  {
+   "key": "ALR_DEADMAN_PRE",
+   "level": "WARN",
+   "owner": "WP2",
+   "trigger": "ecco_supervision_state = SUSPECT and ecco_deadman_armed on"
+  },
+  {
+   "key": "ALR_GRID_RETICKED_WHILE_LATCHED",
+   "level": "CRITICAL",
+   "owner": "WP2",
+   "trigger": "ecco_counter_unexplained_changes rises while ecco_recovery_required is on"
+  },
+  {
+   "key": "ALR_LEASE_OVERDUE",
+   "level": "ALARM",
+   "owner": "WP2",
+   "trigger": "binary_sensor.ecco_gentle_alert_overdue on (existing sentinel)"
+  },
+  {
+   "key": "ALR_PROTECTION_DATA_UNTRUSTED",
+   "level": "CRITICAL",
+   "owner": "WP2",
+   "trigger": "ecco_import_data_trusted off while ecco_deadman_armed on"
+  },
+  {
+   "key": "ALR_IMPORT_HIGH",
+   "level": "ALARM",
+   "owner": "WP2",
+   "trigger": "sensor.ecco_grid_power above 10500 W for 10 s"
+  },
+  {
+   "key": "ALR_DONGLE_UNAVAILABLE",
+   "level": "ALARM",
+   "owner": "WP2",
+   "trigger": "binary_sensor.{dev}_telemetry_online off or the dongle entities unavailable for 60 s"
+  },
+  {
+   "key": "ALR_INVERTER_LINK_LOST",
+   "level": "CRITICAL",
+   "owner": "WP2",
+   "trigger": "ecco_inverter_link_ok off while ecco_deadman_armed on"
+  },
+  {
+   "key": "ALR_UNEXPLAINED_CHANGE",
+   "level": "WARN",
+   "owner": "WP2",
+   "trigger": "ecco_counter_unexplained_changes rises while the latch is off"
+  },
+  {
+   "key": "ALR_BASELINE_TICK_OVERDUE",
+   "level": "ALARM",
+   "owner": "WP2",
+   "trigger": "ecco_baseline_tick_overdue on"
+  },
+  {
+   "key": "ALR_SUPERVISOR_LOST",
+   "level": "WARN",
+   "owner": "WP2",
+   "trigger": "runner heartbeat missing (timer.ecco_supervisor_deadman finished) during a commissioning session; CRITICAL if charging"
+  },
+  {
+   "key": "ALR_SUPERVISOR_ALARM",
+   "level": "ALARM",
+   "owner": "WP2",
+   "trigger": "runner relays an ALARM or CRITICAL event through the webhook"
+  },
+  {
+   "key": "ALR_DRILL_STALE",
+   "level": "INFO",
+   "owner": "WP2",
+   "trigger": "ecco_alert_path_ready off for 30 days"
+  }
+ ],
+ "api_actions": [
+  {
+   "arguments": "reason: string",
+   "callers": [
+    "WP2",
+    "WP3"
+   ],
+   "ha_service": "esphome.ecco_clock_dongle_stop_grid_charging",
+   "id": "SV-001",
+   "meaning": "F4 trigger for HA hazard automations and the runner. reason in OWNER_STOP|HA_HAZARD|RUNNER_HAZARD; any other text is mapped to HA_HAZARD and noted. No arm, phrase or confirmation. Idempotent; duplicate calls coalesce. Never refused.",
+   "name": "stop_grid_charging",
+   "owner": "WP1",
+   "status": "NEW"
+  },
+  {
+   "arguments": "action: string, target_id: string, confirmation: string",
+   "callers": [
+    "WP2"
+   ],
+   "ha_service": "esphome.ecco_clock_dongle_recovery_execute",
+   "id": "SV-002",
+   "meaning": "Operator-only URM actions (never from an automation, schedule or bridge). Tokens (case-sensitive): RESTORE_PROFILE (confirmation 'RESTORE <profile generation>'; runs R3 once from a terminal state; needs profile VALID); REACTIVATE (confirmation 'REACTIVATE <event_seq>'; refused unless FW-032 is ON; clears the latch); ACCEPT (confirmation 'ACCEPT <event_seq>'; needs FW-035 on; for a terminal or BLOCKED state after the owner fixed the inverter at the display or chose to keep it: clears the latch WITHOUT restoring; live match then shows the drift and Gentle readiness stays false); SET_MODE (target_id PROTECT_ONLY|FULL, confirmation 'MODE <target_id>', needs FW-035 on). Every refusal is published in sensor.{dev}_ecco_request_ack and sensor.{dev}_ecco_recovery_step.",
+   "name": "recovery_execute",
+   "owner": "WP1",
+   "status": "NEW"
+  },
+  {
+   "arguments": "kind: string, until_epoch: int",
+   "callers": [
+    "WP5"
+   ],
+   "ha_service": "esphome.ecco_clock_dongle_set_start_inhibit",
+   "id": "SV-003",
+   "meaning": "Restrictive only. kind in SKIP_TONIGHT|HOLD_BATTERY|PREPARE_POWER_CUT; until_epoch UTC seconds (0 clears). Stored durably (16 byte record, tag ecco_inhibit_v1). A STARTed lease is never ended by it. Called by HA with every plan hand-over and on every change of sensor.ecco_plan_export_hold. Expired or unreadable inhibits fail closed for 10 minutes after HA contact is lost (the dongle keeps the last value).",
+   "name": "set_start_inhibit",
+   "owner": "WP1",
+   "status": "NEW"
+  },
+  {
+   "arguments": "target_soc:int, aim_epoch:int, window_end_epoch:int, ceiling_a:int, floor_a:int, request_current_a:int, plan_seq:int, import_ceiling_w:int",
+   "callers": [
+    "WP2"
+   ],
+   "ha_service": "esphome.ecco_clock_dongle_gentle_charge_set_plan",
+   "id": "SV-004",
+   "meaning": "The one lease REQUEST of v1. Signature frozen (installed, live-proven, pinned by tests). New refusal reasons are added (section 9); acknowledgement is published in ecco_request_ack.",
+   "name": "gentle_charge_set_plan",
+   "owner": "WP1",
+   "status": "EXISTING, UNCHANGED SIGNATURE"
+  },
+  {
+   "arguments": "challenge: string",
+   "callers": [
+    "WP2"
+   ],
+   "ha_service": "esphome.ecco_clock_dongle_ha_supervision_heartbeat",
+   "id": "SV-005",
+   "meaning": "Unchanged. Echoed every 30 s by automation.ecco_supervision_heartbeat.",
+   "name": "ha_supervision_heartbeat",
+   "owner": "WP1",
+   "status": "EXISTING"
+  },
+  {
+   "arguments": "action: string, target_id: string, confirmation: string",
+   "callers": [
+    "WP2"
+   ],
+   "ha_service": "esphome.ecco_clock_dongle_fallback_profile_execute",
+   "id": "SV-006",
+   "meaning": "Unchanged protocol (Review, Arm, 'SAVE <review id>'). Writes profile V2 (new tag). The ONLY writers of the profile are fallback_profile_save and fallback_profile_invalidate.",
+   "name": "fallback_profile_execute",
+   "owner": "WP1",
+   "status": "EXISTING"
+  },
+  {
+   "arguments": "action: string, target_id: string, confirmation: string",
+   "callers": [
+    "WP2"
+   ],
+   "ha_service": "esphome.ecco_clock_dongle_free_power_recovery_execute",
+   "id": "SV-007",
+   "meaning": "Unchanged signature; behaviour routed through T_cur; arm expires after 60 s.",
+   "name": "free_power_recovery_execute",
+   "owner": "WP1",
+   "status": "EXISTING"
+  }
+ ],
+ "constants": [
+  {
+   "evidence": "OWNER DECISION retained (SEF:9-10); MEASURED 6 Dec event 12,566 W",
+   "name": "kImportCeilingMaxW",
+   "owner": "WP1",
+   "source": "GH:83",
+   "status": "FROZEN, not raised",
+   "unit": "W",
+   "value": "11000"
+  },
+  {
+   "evidence": "CODE GH:85 (kImportSpikeMarginW); architecture 4.4",
+   "name": "kGateMarginW",
+   "owner": "WP1",
+   "source": "architecture 4.4",
+   "status": "FROZEN; SC-6 (A2's step allowance H is NOT adopted)",
+   "unit": "W",
+   "value": "500"
+  },
+  {
+   "evidence": "MEASURED 53.3-53.6 W/A (OM N2)",
+   "name": "kChargerWPerA / plateau",
+   "owner": "WP1",
+   "source": "architecture 4.4",
+   "status": "FROZEN (replaces 48.57 at GH:320)",
+   "unit": "W/A",
+   "value": "53.5 W per A below the plateau; AC plateau 8985 W"
+  },
+  {
+   "evidence": "architecture 4.4 (A2 had 90 for newest; the stricter value is adopted)",
+   "name": "kCtFreshNewestMaxS / kCtFreshPairMaxS",
+   "owner": "WP1",
+   "source": "architecture 4.4",
+   "status": "FROZEN",
+   "unit": "s",
+   "value": "20 / 40"
+  },
+  {
+   "evidence": "MEASURED: genuine CT silences up to 40.4 s; outage precursors 45-64 s (A5 s08)",
+   "name": "kCtUntrustedAgeS",
+   "owner": "WP1",
+   "source": "A5",
+   "status": "FROZEN; SC-1",
+   "unit": "s",
+   "value": "45"
+  },
+  {
+   "evidence": "MEASURED: longest held value 60.0 s in 190 h, 0 false trips at 90 s (A5 s02)",
+   "name": "kCtFrozenS",
+   "owner": "WP1",
+   "source": "A5 RECOMMENDED_CONSTANTS FROZEN_MAX_S",
+   "status": "FROZEN; SC-1",
+   "unit": "s",
+   "value": "90"
+  },
+  {
+   "evidence": "INFERRED: one extra CT sample plus margin; F4 starts 75 s after the last good sample",
+   "name": "kProtectGraceS",
+   "owner": "WP1",
+   "source": "this contract",
+   "status": "FROZEN; SC-1",
+   "unit": "s",
+   "value": "30"
+  },
+  {
+   "evidence": "MEASURED longest planned HA gap 90.4 s (A4); LOST is 3.3x margin",
+   "name": "kSupervisionSuspectMs / kSupervisionLostMs",
+   "owner": "WP1",
+   "source": "YAML:422,427",
+   "status": "FROZEN (A2's 180 s is NOT adopted)",
+   "unit": "ms",
+   "value": "90000 / 300000"
+  },
+  {
+   "evidence": "CODE YAML:420",
+   "name": "kSupervisionHeartbeatPeriodS",
+   "owner": "WP1",
+   "source": "existing",
+   "status": "FROZEN",
+   "unit": "s",
+   "value": "30"
+  },
+  {
+   "evidence": "A2 M-09",
+   "name": "kF4ConfirmGapS / kF4Attempts / kF4BusWaitS / kF4RetryTickS",
+   "owner": "WP1",
+   "source": "F4_REQUIREMENTS",
+   "status": "FROZEN",
+   "unit": "s",
+   "value": "2 / 5 / 3 / 15"
+  },
+  {
+   "evidence": "architecture 18.1 item 3; profile SAVE arm stays 120 s (V1)",
+   "name": "kArmWindowMs (all dongle arms)",
+   "owner": "WP1",
+   "source": "YAML:264",
+   "status": "FROZEN",
+   "unit": "ms",
+   "value": "60000"
+  },
+  {
+   "evidence": "architecture 4.4, A2 M-29",
+   "name": "kPostRaiseWatchS / kPostRaiseCycles",
+   "owner": "WP1",
+   "source": "architecture",
+   "status": "FROZEN",
+   "unit": "s",
+   "value": "600 / 2"
+  },
+  {
+   "evidence": "architecture 4.7 (A2 had 120 s; the longer value is adopted)",
+   "name": "kReadinessSupervisedS",
+   "owner": "WP1,WP2",
+   "source": "architecture",
+   "status": "FROZEN",
+   "unit": "s",
+   "value": "600"
+  },
+  {
+   "evidence": "architecture 4.3 R3",
+   "name": "kR3BoundS",
+   "owner": "WP1",
+   "source": "architecture",
+   "status": "FROZEN",
+   "unit": "s",
+   "value": "end of the current Grid slot + 1800 s, at most 21600 s"
+  },
+  {
+   "evidence": "architecture 4.6",
+   "name": "kR3BackoffS",
+   "owner": "WP1",
+   "source": "architecture",
+   "status": "FROZEN",
+   "unit": "s",
+   "value": "15,30,60,120,300"
+  },
+  {
+   "evidence": "architecture 4.6",
+   "name": "kGridLossTriggerS",
+   "owner": "WP1",
+   "source": "architecture",
+   "status": "FROZEN",
+   "unit": "s",
+   "value": "60"
+  },
+  {
+   "evidence": "this contract: a live change with no ECCO transaction in the preceding 30 s",
+   "name": "kUnexplainedWindowS",
+   "owner": "WP1",
+   "source": "this contract",
+   "status": "FROZEN",
+   "unit": "s",
+   "value": "30"
+  },
+  {
+   "evidence": "N9 clock-offset margin; overdue alert",
+   "name": "kBaselineTickMarginS / kBaselineOverdueS",
+   "owner": "WP1",
+   "source": "architecture, A2 6.1",
+   "status": "FROZEN; SC-4",
+   "unit": "s",
+   "value": "300 / 1800"
+  },
+  {
+   "evidence": "A4 O4: api and wifi reboot_timeout 0 plus quiescent reboot supervisor",
+   "name": "kQuiescentRebootAfterS",
+   "owner": "WP1",
+   "source": "A4",
+   "status": "FROZEN",
+   "unit": "s",
+   "value": "900"
+  },
+  {
+   "evidence": "CODE GH:64",
+   "name": "kLeaseBoundS",
+   "owner": "WP1",
+   "source": "existing",
+   "status": "FROZEN",
+   "unit": "s",
+   "value": "21000 (existing kMaxLeaseS)"
+  },
+  {
+   "evidence": "CODE GH:59; HAG plan hand-over",
+   "name": "PLAN_PERIOD_S / PLAN_MAX_AGE_S",
+   "owner": "WP1,WP2",
+   "source": "existing",
+   "status": "FROZEN",
+   "unit": "s",
+   "value": "300 / 1200"
+  },
+  {
+   "evidence": "MEASURED: one episode above 10.5 kW in 8 days (A3)",
+   "name": "H1 import alert",
+   "owner": "WP2",
+   "source": "A3",
+   "status": "FROZEN (WP2)",
+   "unit": "W",
+   "value": "10500 W for 10 s"
+  },
+  {
+   "evidence": "A3 section 10.1",
+   "name": "ALERT_REPEAT_S",
+   "owner": "WP2",
+   "source": "A3",
+   "status": "FROZEN (WP2)",
+   "unit": "s",
+   "value": "30"
+  },
+  {
+   "evidence": "A3 Q13 recommendation, owner not yet answered",
+   "name": "DRILL_M1_MAX_S / DRILL_M2_MAX_S",
+   "owner": "WP2",
+   "source": "A3",
+   "status": "PROVISIONAL (WP2)",
+   "unit": "s",
+   "value": "30 / 20"
+  },
+  {
+   "evidence": "this contract (A3 had 24 h for the fuller sensor)",
+   "name": "DRILL_VALID_DAYS",
+   "owner": "WP2",
+   "source": "this contract",
+   "status": "FROZEN (WP2)",
+   "unit": "days",
+   "value": "30"
+  },
+  {
+   "evidence": "OWNER DECISION 12 Dec 2026",
+   "name": "TOU_TARGET_DEFAULTS",
+   "owner": "WP5",
+   "source": "OWNER_DECISIONS_TOU_DEFAULTS",
+   "status": "FROZEN",
+   "unit": "%",
+   "value": "slot1=100, slots2-6=5, min=0, max=100, no minimum"
+  },
+  {
+   "evidence": "this contract: a stale intent falls back to the configured target",
+   "name": "INTENT_MAX_AGE_S",
+   "owner": "WP6",
+   "source": "this contract",
+   "status": "FROZEN",
+   "unit": "s",
+   "value": "3600"
+  }
+ ],
+ "content_sha256": "a950389a101a84f1ad5a3bfcd5a237c0935f8ef1e51622720982ddff4f60e0d6",
+ "contract_id": "ecco-contract/1",
+ "contract_version": "1.0.0",
+ "device_slug": "ecco_clock_dongle",
+ "device_slug_placeholder": "{dev}",
+ "files": [
+  {
+   "owner": "WP1",
+   "path": "firmware/**"
+  },
+  {
+   "owner": "WP1",
+   "path": "registry/** (including registry/ecco_entity_contract.json and registry/tests)"
+  },
+  {
+   "owner": "WP1",
+   "path": "ecco_core/authority.py"
+  },
+  {
+   "owner": "WP1",
+   "path": "tools/analyze_write_surface.py"
+  },
+  {
+   "owner": "WP1",
+   "path": "docs/dev/** (firmware and recovery design notes)"
+  },
+  {
+   "owner": "WP2",
+   "path": "home-assistant/packages/ecco_gentle_charge.yaml (sole editor in Phase 2)"
+  },
+  {
+   "owner": "WP2",
+   "path": "home-assistant/packages/ecco_fallback_status.yaml"
+  },
+  {
+   "owner": "WP2",
+   "path": "home-assistant/packages/ecco_fallback_profile_actions.yaml"
+  },
+  {
+   "owner": "WP2",
+   "path": "home-assistant/packages/ecco_supervision_heartbeat.yaml"
+  },
+  {
+   "owner": "WP2",
+   "path": "home-assistant/packages/ecco_system_health.yaml (L6, L8, L11 texts)"
+  },
+  {
+   "owner": "WP2",
+   "path": "home-assistant/packages/ecco_tou_target_soc_edit.yaml (latch refusal; Review/Save offer)"
+  },
+  {
+   "owner": "WP2",
+   "path": "NEW home-assistant/packages/ecco_alerts.yaml, ecco_alert_helpers.yaml, ecco_alert_scripts.yaml, ecco_readiness.yaml, ecco_recovery_gate.yaml"
+  },
+  {
+   "owner": "WP2",
+   "path": "home-assistant/tests/ for the files above, tools/tests/test_site_render_contract.py"
+  },
+  {
+   "owner": "WP3",
+   "path": "offline workspace p04\\work (runner, contracts, tools) - NOT a repository"
+  },
+  {
+   "owner": "WP4",
+   "path": "home-assistant/packages/ecco_canonical_telemetry.yaml, NEW ecco_legacy_inventory.yaml, influxdb/**, tools/smartdeye_inventory.py"
+  },
+  {
+   "owner": "WP5",
+   "path": "NEW home-assistant/packages/ecco_gentle_nightly.yaml, ecco_start_inhibit_sync.yaml, ecco_reserve_control.yaml, ecco_reserve_floor_status.yaml, registry/tou_defaults.yaml"
+  },
+  {
+   "owner": "WP5",
+   "path": "home-assistant/packages/ecco_free_power_schedule.yaml, ecco_dump_to_grid_schedule.yaml, ecco_dump_to_grid_guarded_start.yaml, ecco_plan_helpers.yaml, ecco_pro.yaml, ecco_schedule_manual_restore.yaml, ecco_start_bypass_detector.yaml, ecco_manual_controls_helpers.yaml"
+  },
+  {
+   "owner": "WP6",
+   "path": "intelligence/**, custom_components/ecco_intelligence/**, home-assistant/packages/ecco_intelligence*.yaml, NEW home-assistant/packages/ecco_intent.yaml"
+  },
+  {
+   "owner": "WP7",
+   "path": "frontend/**, home-assistant/dashboards/**"
+  },
+  {
+   "owner": "COORDINATOR",
+   "path": "deployment/ha-manifest.yaml (append-only, one block per WP, merged by the coordinator)"
+  },
+  {
+   "owner": "COORDINATOR",
+   "path": "tools/ecco_site_render.py (change only by contract amendment)"
+  }
+ ],
+ "firmware_entities": [
+  {
+   "consumers": [
+    "WP2",
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "button.{dev}_stop_grid_charging",
+   "esphome_platform": "button",
+   "exists_in_base": false,
+   "ha_domain": "button",
+   "id": "FW-001",
+   "meaning": "F4 STOP GRID CHARGING. Clears bit 0 of all six slot source words 274..279 (one fresh read, single-word writes only where bit 0 is set, two verifying reads at least 2 s apart). Needs no arm, phrase, lease, clock, HA or plan. Never raises anything. Always accepted, also while latched or BLOCKED. Reason recorded: OWNER_STOP.",
+   "name": "STOP GRID CHARGING",
+   "object_id": "stop_grid_charging",
+   "owner": "WP1",
+   "unit": "",
+   "values": "press"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_f4_state",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-002",
+   "meaning": "F4 progress. PENDING = F4 running (writes or verification not yet complete; also published while a planned stop is being verified). VERIFIED = two reads at least 2 s apart show all six Grid bits clear. UNCONFIRMED = 5 failed attempts in a cycle; retried each 15 s tick; CRITICAL alert.",
+   "name": "ECCO F4 State",
+   "object_id": "ecco_f4_state",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE|PENDING|VERIFIED|UNCONFIRMED"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_f4_last_reason",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-003",
+   "meaning": "Reason of the most recent F4 run. TARGET_REACHED and WINDOW_END are PLANNED stops (no latch); every other value is an EMERGENCY stop (latch set).",
+   "name": "ECCO F4 Last Reason",
+   "object_id": "ecco_f4_last_reason",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE|OWNER_STOP|SUPERVISION_LOST|BOOT_OPEN_OBLIGATION|BREACH_AT_FLOOR|PROTECTION_DATA_UNTRUSTED|HA_HAZARD|RUNNER_HAZARD|GRID_LOSS|OWNER_END_KEEP|TARGET_REACHED|WINDOW_END"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_f4_last_slots",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-004",
+   "meaning": "Slots whose Grid bit the last F4 run cleared, for example 1 or 1,4. The record of what must be re-ticked later (planned) or reviewed (emergency).",
+   "name": "ECCO F4 Last Slots",
+   "object_id": "ecco_f4_last_slots",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE|comma list of 1..6"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_f4_last_epoch",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-005",
+   "meaning": "Completion time of the most recent F4 run.",
+   "name": "ECCO F4 Last Epoch",
+   "object_id": "ecco_f4_last_epoch",
+   "owner": "WP1",
+   "unit": "s",
+   "values": "unix seconds UTC, 0 if the clock was not trusted"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "button.{dev}_end_gentle_lease_restore_when_safe",
+   "esphome_platform": "button",
+   "exists_in_base": false,
+   "ha_domain": "button",
+   "id": "FW-006",
+   "meaning": "RENAMED END (was 'END GENTLE CHARGE - RESTORE NOW', object end_gentle_charge_restore_now). Orderly termination only, not an emergency stop. Writes register 230 back to the declared normal value O only through the safe-release gate T_cur and only when no Grid source word is ticked-and-running or deviating from the saved profile; otherwise the lease is HELD and the reason says why. Never re-ticks a source.",
+   "name": "END GENTLE LEASE - RESTORE WHEN SAFE",
+   "object_id": "end_gentle_lease_restore_when_safe",
+   "owner": "WP1",
+   "renames": {
+    "old_name": "END GENTLE CHARGE - RESTORE NOW",
+    "old_object_id": "end_gentle_charge_restore_now"
+   },
+   "unit": "",
+   "values": "press"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "button.{dev}_end_and_keep_grid_stopped",
+   "esphome_platform": "button",
+   "exists_in_base": false,
+   "ha_domain": "button",
+   "id": "FW-007",
+   "meaning": "END AND KEEP GRID STOPPED. If any Grid bit is set: F4 first and wait for VERIFIED; then 230 back to O as a NEUTRAL step (all sources verified off), read back, lease cleared, recovery latch SET (reason OWNER_END_KEEP). Feature-neutral: ends whichever lease is open (Gentle, Free Power, Dump) by terminate-in-place.",
+   "name": "END AND KEEP GRID STOPPED",
+   "object_id": "end_and_keep_grid_stopped",
+   "owner": "WP1",
+   "unit": "",
+   "values": "press"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "button.{dev}_gentle_charge_force_restore_original",
+   "esphome_platform": "button",
+   "exists_in_base": true,
+   "ha_domain": "button",
+   "id": "FW-008",
+   "meaning": "UNCHANGED id and name (GENTLE CHARGE: FORCE RESTORE ORIGINAL). Behaviour changed: needs an outstanding operator decision AND switch.{dev}_gentle_charge_recovery_arm (now expiring after 60 s) AND the typed phrase; never re-ticks; writes 230 only if all Grid bits are clear or T_cur sizes the value; otherwise refuses and runs F4.",
+   "name": "GENTLE CHARGE: FORCE RESTORE ORIGINAL",
+   "object_id": "gentle_charge_force_restore_original",
+   "owner": "WP1",
+   "unit": "",
+   "values": "press"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "button.{dev}_gentle_charge_accept_current_state",
+   "esphome_platform": "button",
+   "exists_in_base": true,
+   "ha_domain": "button",
+   "id": "FW-009",
+   "meaning": "UNCHANGED id and name (GENTLE CHARGE: ACCEPT CURRENT STATE). Behaviour changed: never re-ticks; refuses while any Grid bit is set unless F4 ran first; arm expires after 60 s.",
+   "name": "GENTLE CHARGE: ACCEPT CURRENT STATE",
+   "object_id": "gentle_charge_accept_current_state",
+   "owner": "WP1",
+   "unit": "",
+   "values": "press"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP3"
+   ],
+   "entity_id": "switch.{dev}_gentle_charge_recovery_arm",
+   "esphome_platform": "switch",
+   "exists_in_base": true,
+   "ha_domain": "switch",
+   "id": "FW-010",
+   "meaning": "EXISTING arm for Force and Accept. R1: turns itself off after 60 s (the existing ecco_gentle_arm_window_ms rule, 60000 ms, applied to every arm), restore mode ALWAYS_OFF.",
+   "name": "Gentle Charge Recovery Arm",
+   "object_id": "gentle_charge_recovery_arm",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_gentle_stop_state",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": true,
+   "ha_domain": "sensor",
+   "id": "FW-011",
+   "meaning": "EXISTING entity, narrowed. PENDING is now PUBLISHED while a stop is being verified (closes W14). SUSPENDED = a stop is verified. AT_MINIMUM_NOT_SUSPENDED and RESUMING are no longer emitted (the suspend/undo/resume machine is retired); HA code must still tolerate them.",
+   "name": "ECCO Gentle Stop State",
+   "object_id": "ecco_gentle_stop_state",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE|PENDING|SUSPENDED"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_recovery_state",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-020",
+   "meaning": "URM state. NONE = record CLEAR. PROTECTING = PREEMPT_REQUIRED (R0-R2: stopping and terminating). RESTORING = APPLY_IN_PROGRESS (R3). PROTECTED = stopped and terminated, nothing restored (PROTECT_ONLY mode, or FULL waiting for headroom). PROTECTIVE_HOLD = unresolved fault: something is held back or BLOCKED. RECOVERED = verified at the saved profile, latch still set until re-activation.",
+   "name": "ECCO Recovery State",
+   "object_id": "ecco_recovery_state",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE|PROTECTING|RESTORING|PROTECTED|PROTECTIVE_HOLD|RECOVERED"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.{dev}_ecco_recovery_required",
+   "esphome_platform": "binary_sensor",
+   "exists_in_base": false,
+   "ha_domain": "binary_sensor",
+   "id": "FW-021",
+   "meaning": "THE LATCH. ON whenever the durable record is not CLEAR, or the RAM latch f4_active is set, or the record cannot be read (fail closed). OFF only when the record is CLEAR. While ON every START, plan hand-over, resume, re-tick, editor apply and raise is refused by the firmware.",
+   "name": "ECCO Recovery Required",
+   "object_id": "ecco_recovery_required",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_recovery_reason",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-022",
+   "meaning": "Why the current episode started. Codes 0-2 exist in V1 (NONE, SUPERVISION_LOST, OPERATOR_APPLY).",
+   "name": "ECCO Recovery Reason",
+   "object_id": "ecco_recovery_reason",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE|SUPERVISION_LOST|OPERATOR_APPLY|BOOT_OPEN_OBLIGATION|PLAN_LOST|SAFETY_TRIP|OWNER_STOP|OWNER_RESTORE|GRID_LOSS|PROTECTION_DATA_UNTRUSTED|OWNER_END_KEEP|BREACH_AT_FLOOR|HA_HAZARD"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_recovery_result",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-023",
+   "meaning": "Result of the current or last episode. The first 12 tokens are V1 codes 0-11 and keep their meaning. APPLIED_VERIFIED is the architecture's COMPLETE_VERIFIED.",
+   "name": "ECCO Recovery Result",
+   "object_id": "ecco_recovery_result",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE|PREEMPTED_ONLY|PREEMPTED_NO_PROFILE|ALREADY_AT_PROFILE|APPLIED_VERIFIED|BLOCKED_LEASE_RESTORE_LOCKED|BLOCKED_MARKER_DIVERGENCE|BLOCKED_PROFILE_UNAVAILABLE|BLOCKED_CONTEXT_MISMATCH|BLOCKED_LIVE_OUT_OF_DOMAIN|BLOCKED_SITE_CEILING|BLOCKED_APPLY_FAILED|PROTECTED_ONLY_BLOCKED_RAISE|PROTECTED_COMPLETE|PROTECTED_PARTIAL|BLOCKED_HEADROOM|BLOCKED_CT|BLOCKED_PROTECT_UNCONFIRMED|BLOCKED_DUAL_OBLIGATION|DURABLE_LOST|ACCEPTED_BY_OWNER"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_recovery_held_back",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-024",
+   "meaning": "Settings NOT restored and why, for example r230:NO_HEADROOM;s1src:CT_UNTRUSTED. NONE only when nothing is held back. Reasons are reason-code names of section 9 of the contract.",
+   "name": "ECCO Recovery Held Back",
+   "object_id": "ecco_recovery_held_back",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE or register:reason pairs joined by ';', at most 200 characters"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.{dev}_ecco_recovery_unresolved_fault",
+   "esphome_platform": "binary_sensor",
+   "exists_in_base": false,
+   "ha_domain": "binary_sensor",
+   "id": "FW-025",
+   "meaning": "ON when the held-back list is not empty, the result is BLOCKED_*, F4 is UNCONFIRMED or the durable store was lost. Never ON together with state NONE. Drives the CRITICAL 'protective hold' alert.",
+   "name": "ECCO Recovery Unresolved Fault",
+   "object_id": "ecco_recovery_unresolved_fault",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_recovery_fault_code",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-026",
+   "meaning": "Most significant unresolved fault (first held-back item, or the BLOCKED reason).",
+   "name": "ECCO Recovery Fault Code",
+   "object_id": "ecco_recovery_fault_code",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE or one reason-code name"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_recovery_event_seq",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-027",
+   "meaning": "Episode counter (V1 event_seq). The confirmation phrases of recovery_execute carry it.",
+   "name": "ECCO Recovery Event Seq",
+   "object_id": "ecco_recovery_event_seq",
+   "owner": "WP1",
+   "unit": "",
+   "values": "integer, strictly rising, persists"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_recovery_event_epoch",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-028",
+   "meaning": "Start time of the current or last episode.",
+   "name": "ECCO Recovery Event Epoch",
+   "object_id": "ecco_recovery_event_epoch",
+   "owner": "WP1",
+   "unit": "s",
+   "values": "unix seconds UTC, 0 if the clock was not trusted"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_recovery_step",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-029",
+   "meaning": "Progress sentence for the Recovery panel, for example R3 step 4 of 9: raise 230 to 120 A (waiting for headroom).",
+   "name": "ECCO Recovery Step",
+   "object_id": "ecco_recovery_step",
+   "owner": "WP1",
+   "unit": "",
+   "values": "free text, at most 200 characters, ASCII"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_recovery_mode",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-030",
+   "meaning": "URM mode. PROTECT_ONLY runs R0,R1,R2,R4; R3 runs only on the owner's RESTORE_PROFILE. FULL runs R3 automatically (restrictive steps first, raises through T_cur). Factory default PROTECT_ONLY; persists; changed only by recovery_execute SET_MODE with the typed phrase.",
+   "name": "ECCO Recovery Mode",
+   "object_id": "ecco_recovery_mode",
+   "owner": "WP1",
+   "unit": "",
+   "values": "PROTECT_ONLY|FULL"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_recovery_readiness",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-031",
+   "meaning": "Re-activation readiness (architecture 4.7), evaluated by the firmware itself, never by HA.",
+   "name": "ECCO Recovery Readiness",
+   "object_id": "ecco_recovery_readiness",
+   "owner": "WP1",
+   "unit": "",
+   "values": "READY or comma list of failing check tokens: SUPERVISION_NOT_STABLE|PROFILE_NOT_VALID|PROFILE_GENERATION_CHANGED|RESULT_NOT_VERIFIED|OBLIGATION_OPEN|UNEXPLAINED_CHANGE|CT_NOT_FRESH|CLOCK_NOT_TRUSTED|GRID_DISCONNECTED|PROTECTION_UNTRUSTED"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.{dev}_ecco_recovery_ready",
+   "esphome_platform": "binary_sensor",
+   "exists_in_base": false,
+   "ha_domain": "binary_sensor",
+   "id": "FW-032",
+   "meaning": "ON exactly when FW-031 reads READY and the latch is set. REACTIVATE is refused unless this is ON.",
+   "name": "ECCO Recovery Ready",
+   "object_id": "ecco_recovery_ready",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.{dev}_ecco_urm_ready",
+   "esphome_platform": "binary_sensor",
+   "exists_in_base": false,
+   "ha_domain": "binary_sensor",
+   "id": "FW-033",
+   "meaning": "Pre-failure readiness 'URM ready': profile VALID with consistent witness, live match fresh, recovery and lease records readable, lease-marker witness present, mode known. Shown on the Geek view; Gentle readiness requires ON.",
+   "name": "ECCO URM Ready",
+   "object_id": "ecco_urm_ready",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_recovery_status",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-034",
+   "meaning": "Human sentence for the status strip. Never advises END, Force, Accept or any raise.",
+   "name": "ECCO Recovery Status",
+   "object_id": "ecco_recovery_status",
+   "owner": "WP1",
+   "unit": "",
+   "values": "plain sentence, at most 200 characters, ASCII"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP3"
+   ],
+   "entity_id": "switch.{dev}_ecco_recovery_arm",
+   "esphome_platform": "switch",
+   "exists_in_base": false,
+   "ha_domain": "switch",
+   "id": "FW-035",
+   "meaning": "Arm for recovery_execute SET_MODE and ACCEPT. Self-off after 60 s, restore mode ALWAYS_OFF. Turning it on writes nothing.",
+   "name": "ECCO Recovery Arm",
+   "object_id": "ecco_recovery_arm",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_fallback_profile_state",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": true,
+   "ha_domain": "sensor",
+   "id": "FW-040",
+   "meaning": "EXISTING entity, tokens unchanged. With V2 a V1 record under the V1 tag is reported PROFILE_STALE until the owner saves V2.",
+   "name": "ECCO Fallback Profile State",
+   "object_id": "ecco_fallback_profile_state",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NOT_CAPTURED|VALID|INVALIDATED|CORRUPT|CORRUPT_DOMAIN|UNREADABLE|PROFILE_LOST|SAVE_UNCONFIRMED|PROFILE_STALE"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_fallback_profile_summary",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": true,
+   "ha_domain": "sensor",
+   "id": "FW-041",
+   "meaning": "EXISTING entity. Keys already used by HA (g=generation, id=binding, hw=high water) are unchanged. V2 appends v=2;n230=<A>;sv=<owner save counter>. Consumers must ignore unknown keys.",
+   "name": "ECCO Fallback Profile Summary",
+   "object_id": "ecco_fallback_profile_summary",
+   "owner": "WP1",
+   "unit": "",
+   "values": "key=value pairs joined by ';', append-only keys"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_fallback_profile_live_match",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": true,
+   "ha_domain": "sensor",
+   "id": "FW-042",
+   "meaning": "EXISTING entity. V2 appends u=<unexplained change count>;t=<age s of the last compare>. Same ignore-unknown-keys rule.",
+   "name": "ECCO Fallback Profile Live Match",
+   "object_id": "ecco_fallback_profile_live_match",
+   "owner": "WP1",
+   "unit": "",
+   "values": "key=value pairs, m=MATCH|DRIFT|CONTEXT|EXPORT|OUT_OF_DOMAIN|PAUSED|PAUSED_IO|UNKNOWN"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.{dev}_ecco_fallback_profile_valid",
+   "esphome_platform": "binary_sensor",
+   "exists_in_base": false,
+   "ha_domain": "binary_sensor",
+   "id": "FW-043",
+   "meaning": "ON iff the profile is V2, state VALID, witness consistent. Convenience for readiness.",
+   "name": "ECCO Fallback Profile Valid",
+   "object_id": "ecco_fallback_profile_valid",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.{dev}_ecco_fallback_live_match",
+   "esphome_platform": "binary_sensor",
+   "exists_in_base": false,
+   "ha_domain": "binary_sensor",
+   "id": "FW-044",
+   "meaning": "ON iff the live compare read is fresh (at most 90 s old) and m=MATCH over all E1 and CTX registers. OFF otherwise (also when unknown).",
+   "name": "ECCO Fallback Live Match",
+   "object_id": "ecco_fallback_live_match",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_fallback_profile_targets",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-045",
+   "meaning": "Saved per-slot target SOC (registers 268..273 as saved). The owner's values, shown verbatim; defaults are never substituted.",
+   "name": "ECCO Fallback Profile Targets",
+   "object_id": "ecco_fallback_profile_targets",
+   "owner": "WP1",
+   "unit": "",
+   "values": "six comma-separated integers, percent, for example 100,0,5,0,0,0"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_fallback_profile_normal_current",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-046",
+   "meaning": "Saved register 230 (V2 class E1-directional): the declared normal current O.",
+   "name": "ECCO Fallback Profile Normal Current",
+   "object_id": "ecco_fallback_profile_normal_current",
+   "owner": "WP1",
+   "unit": "A",
+   "values": "120..185 in steps of 5"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_fallback_profile_version",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-047",
+   "meaning": "Record version of the saved profile.",
+   "name": "ECCO Fallback Profile Version",
+   "object_id": "ecco_fallback_profile_version",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE|1|2"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_gate_headroom_w",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-050",
+   "meaning": "Headroom at the last gate evaluation: min(latched ceiling, 11000) - (import estimate + 500 W margin). Positive = a raise of that size would pass.",
+   "name": "ECCO Gate Headroom (W)",
+   "object_id": "ecco_gate_headroom_w",
+   "owner": "WP1",
+   "unit": "W",
+   "values": "signed integer, unknown when the import data is not trusted"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_gate_last_decision",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-051",
+   "meaning": "Last decision. SIZED = allowed at a smaller value than asked (230 is raised to the largest multiple of 5 A that fits).",
+   "name": "ECCO Gate Last Decision",
+   "object_id": "ecco_gate_last_decision",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE|ALLOW|SIZED|HOLD|REFUSE"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_gate_last_reason",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-052",
+   "meaning": "Reason of the last non-ALLOW decision, for example R_RAISE_NO_HEADROOM, R_RAISE_CT_UNTRUSTED, R_F4_LATCHED.",
+   "name": "ECCO Gate Last Reason",
+   "object_id": "ecco_gate_last_reason",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE or one reason-code name"
+  },
+  {
+   "consumers": [
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_gate_safe_current_a",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-053",
+   "meaning": "i_safe of the last evaluation: the largest current the gate would allow now. 0 = none.",
+   "name": "ECCO Gate Safe Current (A)",
+   "object_id": "ecco_gate_safe_current_a",
+   "owner": "WP1",
+   "unit": "A",
+   "values": "0 or a multiple of 5 up to the target"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_gate_import_estimate_w",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-054",
+   "meaning": "Diagnostic.",
+   "name": "ECCO Gate Import Estimate (W)",
+   "object_id": "ecco_gate_import_estimate_w",
+   "owner": "WP1",
+   "unit": "W",
+   "values": "import estimate used (max of 30 s mean and latest sample)"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.{dev}_ecco_post_raise_watch",
+   "esphome_platform": "binary_sensor",
+   "exists_in_base": false,
+   "ha_domain": "binary_sensor",
+   "id": "FW-055",
+   "meaning": "ON for 10 minutes after any raise (also without a lease): the import governor keeps watching; a breach steps 230 down and, at the floor, calls F4 (at most 2 cycles per episode).",
+   "name": "ECCO Post Raise Watch",
+   "object_id": "ecco_post_raise_watch",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.{dev}_ecco_deadman_armed",
+   "esphome_platform": "binary_sensor",
+   "exists_in_base": false,
+   "ha_domain": "binary_sensor",
+   "id": "FW-060",
+   "meaning": "ON while any managed obligation is open (a lease of any kind, an owed planned stop, or a non-CLEAR record). The 300 s LOST edge acts only while ON.",
+   "name": "ECCO Deadman Armed",
+   "object_id": "ecco_deadman_armed",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_deadman_remaining_s",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-061",
+   "meaning": "300 s minus the age of the last valid heartbeat, floored at 0.",
+   "name": "ECCO Deadman Remaining (s)",
+   "object_id": "ecco_deadman_remaining_s",
+   "owner": "WP1",
+   "unit": "s",
+   "values": "seconds until the LOST edge, unknown when not armed"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_supervision_state",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": true,
+   "ha_domain": "sensor",
+   "id": "FW-062",
+   "meaning": "EXISTING entity (ECCO Supervision State), unchanged. SUSPECT at 90 s refuses new STARTs; LOST at 300 s with an obligation open starts URM.",
+   "name": "ECCO Supervision State",
+   "object_id": "ecco_supervision_state",
+   "owner": "WP1",
+   "unit": "",
+   "values": "STARTUP|SUPERVISED|SUSPECT|LOST"
+  },
+  {
+   "consumers": [
+    "WP2"
+   ],
+   "entity_id": "binary_sensor.{dev}_ecco_supervision_stable",
+   "esphome_platform": "binary_sensor",
+   "exists_in_base": true,
+   "ha_domain": "binary_sensor",
+   "id": "FW-063",
+   "meaning": "EXISTING entity, unchanged (3 beats, 55 s span). Readiness uses the longer rule 'SUPERVISED continuously for 600 s'.",
+   "name": "ECCO Supervision Stable",
+   "object_id": "ecco_supervision_stable",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_supervision_supervised_s",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-064",
+   "meaning": "Seconds the supervision state has been continuously SUPERVISED (monotonic). Readiness uses at least 600 s; HA keeps no timestamp of its own for this.",
+   "name": "ECCO Supervision Supervised (s)",
+   "object_id": "ecco_supervision_supervised_s",
+   "owner": "WP1",
+   "unit": "s",
+   "values": "seconds, 0 unless SUPERVISED"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.{dev}_ecco_ct_fresh",
+   "esphome_platform": "binary_sensor",
+   "exists_in_base": false,
+   "ha_domain": "binary_sensor",
+   "id": "FW-070",
+   "meaning": "ON iff the grid CT power has two samples within 40 s, the newest at most 20 s old, both plausible (absolute power below 30000 W). Governs RAISES (gate input).",
+   "name": "ECCO CT Fresh",
+   "object_id": "ecco_ct_fresh",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_ct_state",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-071",
+   "meaning": "FRESH: newest sample at most 20 s old. AGING: 20-45 s (raises blocked, no other action). STALE: newest older than 45 s. IMPLAUSIBLE: two consecutive implausible samples. FROZEN: identical value for at least 90 s while an ECCO grid charge is running. STALE, IMPLAUSIBLE and FROZEN are UNTRUSTED.",
+   "name": "ECCO CT State",
+   "object_id": "ecco_ct_state",
+   "owner": "WP1",
+   "unit": "",
+   "values": "FRESH|AGING|STALE|IMPLAUSIBLE|FROZEN|UNKNOWN"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_ct_age_s",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-072",
+   "meaning": "Diagnostic.",
+   "name": "ECCO CT Age (s)",
+   "object_id": "ecco_ct_age_s",
+   "owner": "WP1",
+   "unit": "s",
+   "values": "age of the newest CT sample"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.{dev}_ecco_import_data_trusted",
+   "esphome_platform": "binary_sensor",
+   "exists_in_base": false,
+   "ha_domain": "binary_sensor",
+   "id": "FW-073",
+   "meaning": "ON iff ct_state is FRESH or AGING and the telemetry link is online and grid-connected is known. OFF means the protection data cannot be trusted. Independent of supervision and of the 300 s threshold.",
+   "name": "ECCO Import Data Trusted",
+   "object_id": "ecco_import_data_trusted",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_protection_response",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-074",
+   "meaning": "Immediate response to untrusted protection data while an ECCO grid charge is open (lease with a Grid source ticked, or Free Power or Dump). At onset (state STALE, IMPLAUSIBLE or FROZEN): RAISES_BLOCKED and 230 lowered to the protective floor in one decrease-only write (STEPPED_DOWN). If still untrusted 30 s after onset: F4 with reason PROTECTION_DATA_UNTRUSTED (emergency, latch set). F4 starts at most 75 s after the last good sample and is verified a few seconds later. Not applied when no ECCO obligation is open.",
+   "name": "ECCO Protection Response",
+   "object_id": "ecco_protection_response",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE|RAISES_BLOCKED|STEPPED_DOWN|F4_PENDING|F4_DONE"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.{dev}_ecco_inverter_link_ok",
+   "esphome_platform": "binary_sensor",
+   "exists_in_base": false,
+   "ha_domain": "binary_sensor",
+   "id": "FW-075",
+   "meaning": "ON iff the Modbus link to the inverter answered within the last 30 s. OFF while an ECCO obligation is open raises ALR_INVERTER_LINK_LOST (CRITICAL): F4 cannot be written without the link.",
+   "name": "ECCO Inverter Link Ok",
+   "object_id": "ecco_inverter_link_ok",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP3",
+    "WP5"
+   ],
+   "entity_id": "sensor.{dev}_ecco_request_ack",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-080",
+   "meaning": "One line per plan or START request, published within 2 s. The only formal acknowledgement HA reads. seq is the plan_seq the caller sent (0 for a START).",
+   "name": "ECCO Request Ack",
+   "object_id": "ecco_request_ack",
+   "owner": "WP1",
+   "unit": "",
+   "values": "seq=<n>;feat=<GENTLE|FREE_POWER|DUMP>;res=<ACCEPTED|REFUSED>;rc=<reason name>;up=<uptime s>"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_start_inhibit",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-081",
+   "meaning": "Every inhibit that currently makes START refuse, evaluated in the firmware (closes the Start-button bypass).",
+   "name": "ECCO Start Inhibit",
+   "object_id": "ecco_start_inhibit",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE or tokens joined by ',': RECOVERY_LATCH|SKIP_TONIGHT|HOLD_BATTERY|PREPARE_POWER_CUT|PROFILE_NOT_VALID|PROFILE_MISMATCH|SUPERVISION_NOT_STABLE|CT_UNTRUSTED|OTHER_LEASE|DEADMAN_SUSPECT"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.{dev}_ecco_planned_stop_owed",
+   "esphome_platform": "binary_sensor",
+   "exists_in_base": false,
+   "ha_domain": "binary_sensor",
+   "id": "FW-082",
+   "meaning": "ON while a PLANNED stop (TARGET_REACHED or WINDOW_END) has cleared Grid bits that the saved profile ticks and they are not yet re-ticked.",
+   "name": "ECCO Planned Stop Owed",
+   "object_id": "ecco_planned_stop_owed",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_planned_stop_owed_slots",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-083",
+   "meaning": "Slots of FW-082.",
+   "name": "ECCO Planned Stop Owed Slots",
+   "object_id": "ecco_planned_stop_owed_slots",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE|comma list of 1..6"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.{dev}_ecco_baseline_tick_overdue",
+   "esphome_platform": "binary_sensor",
+   "exists_in_base": false,
+   "ha_domain": "binary_sensor",
+   "id": "FW-084",
+   "meaning": "ON when FW-082 is ON and 30 minutes have passed since the slot ended (or the clock is untrusted for 30 minutes). Raises ALR_BASELINE_TICK_OVERDUE. Tomorrow's cheap charge would be missed.",
+   "name": "ECCO Baseline Tick Overdue",
+   "object_id": "ecco_baseline_tick_overdue",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_lease_adjustments",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-085",
+   "meaning": "Registers the open lease has changed from the owner's saved values (temporary-adjustment record, section 6).",
+   "name": "ECCO Lease Adjustments",
+   "object_id": "ecco_lease_adjustments",
+   "owner": "WP1",
+   "unit": "",
+   "values": "NONE or reg:from>to pairs joined by ';' (230:185>120;274:1>0)"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP3"
+   ],
+   "entity_id": "sensor.{dev}_ecco_last_event",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-086",
+   "meaning": "Last safety event line (F4, URM transition, gate refusal, unexplained change, protection response). HA automations trigger on its state change and fire the ecco_alert bus event.",
+   "name": "ECCO Last Event",
+   "object_id": "ecco_last_event",
+   "owner": "WP1",
+   "unit": "",
+   "values": "EV/1;seq=<n>;up=<uptime s>;k=<KIND>;r=<reason>;x=<result>;d=<detail>"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_r1_contract",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-087",
+   "meaning": "Contract version implemented by the firmware. Home Assistant's readiness (token FIRMWARE_NOT_R1) compares it with the version in registry/ecco_entity_contract.json; the dongle's own readiness has no such token (round 4 removed FIRMWARE_IDENTITY: the firmware never emitted it).",
+   "name": "ECCO R1 Contract",
+   "object_id": "ecco_r1_contract",
+   "owner": "WP1",
+   "unit": "",
+   "values": "ecco-r1/1.0"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_counter_f4_runs",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-090",
+   "meaning": "F4 runs started.",
+   "name": "ECCO Counter F4 Runs",
+   "object_id": "ecco_counter_f4_runs",
+   "owner": "WP1",
+   "unit": "",
+   "values": "total_increasing since boot"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_counter_f4_unconfirmed",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-091",
+   "meaning": "F4 cycles that ended UNCONFIRMED.",
+   "name": "ECCO Counter F4 Unconfirmed",
+   "object_id": "ecco_counter_f4_unconfirmed",
+   "owner": "WP1",
+   "unit": "",
+   "values": "total_increasing since boot"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_counter_recoveries",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-092",
+   "meaning": "Recovery episodes since the profile was first saved.",
+   "name": "ECCO Counter Recoveries",
+   "object_id": "ecco_counter_recoveries",
+   "owner": "WP1",
+   "unit": "",
+   "values": "persistent (equals the event_seq high-water)"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_counter_gate_allowed",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-093",
+   "meaning": "Gate decisions ALLOW or SIZED.",
+   "name": "ECCO Counter Gate Allowed",
+   "object_id": "ecco_counter_gate_allowed",
+   "owner": "WP1",
+   "unit": "",
+   "values": "total_increasing since boot"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_counter_gate_held",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-094",
+   "meaning": "Gate decisions HOLD or REFUSE.",
+   "name": "ECCO Counter Gate Held",
+   "object_id": "ecco_counter_gate_held",
+   "owner": "WP1",
+   "unit": "",
+   "values": "total_increasing since boot"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP4",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_counter_unexplained_changes",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-095",
+   "meaning": "Live configuration changes with no ECCO transaction in the preceding 30 s (foreign writer: display, SmartDeye, vendor path). Never causes a write; alerts and feeds LEGACY_WRITERS_RETIRED.",
+   "name": "ECCO Counter Unexplained Changes",
+   "object_id": "ecco_counter_unexplained_changes",
+   "owner": "WP1",
+   "unit": "",
+   "values": "persistent"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_counter_start_inhibits",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-096",
+   "meaning": "STARTs refused by a firmware inhibit.",
+   "name": "ECCO Counter Start Inhibits",
+   "object_id": "ecco_counter_start_inhibits",
+   "owner": "WP1",
+   "unit": "",
+   "values": "total_increasing since boot"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_ecco_counter_protection_untrusted",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-097",
+   "meaning": "Episodes of untrusted protection data.",
+   "name": "ECCO Counter Protection Untrusted",
+   "object_id": "ecco_counter_protection_untrusted",
+   "owner": "WP1",
+   "unit": "",
+   "values": "total_increasing since boot"
+  }
+ ],
+ "firmware_existing_entities_read": [
+  "sensor.{dev}_ecco_battery_soc",
+  "sensor.{dev}_ecco_grid_charge_current",
+  "sensor.{dev}_ecco_battery_max_charge",
+  "sensor.{dev}_ecco_grid_power_ct_clamp",
+  "sensor.{dev}_ecco_battery_output_power",
+  "sensor.{dev}_ecco_pv_power",
+  "sensor.{dev}_ecco_timezone1_time..6",
+  "sensor.{dev}_ecco_timezone1_charge..6",
+  "sensor.{dev}_ecco_timezone1_soc..6",
+  "binary_sensor.{dev}_telemetry_online",
+  "binary_sensor.{dev}_configuration_online",
+  "binary_sensor.{dev}_ecco_grid_connected",
+  "binary_sensor.{dev}_gentle_charge_active",
+  "binary_sensor.{dev}_gentle_charge_snapshot_valid",
+  "binary_sensor.{dev}_gentle_charge_operation_in_progress",
+  "binary_sensor.{dev}_gentle_charge_operator_needed",
+  "binary_sensor.{dev}_free_power_active",
+  "binary_sensor.{dev}_dump_to_grid_active",
+  "sensor.{dev}_gentle_charge_status",
+  "sensor.{dev}_gentle_charge_last_reason",
+  "sensor.{dev}_gentle_charge_plan_age",
+  "sensor.{dev}_gentle_charge_commanded_current",
+  "sensor.{dev}_gentle_charge_import_ceiling_in_force",
+  "sensor.{dev}_ecco_supervision_heartbeat_age",
+  "sensor.{dev}_ecco_supervision_challenge",
+  "switch.{dev}_gentle_charge_write_enable",
+  "button.{dev}_start_gentle_charge",
+  "number.{dev}_gentle_charge_maximum_current",
+  "number.{dev}_gentle_charge_minimum_current"
+ ],
+ "ha_entities": [
+  {
+   "consumers": [
+    "WP3",
+    "WP5",
+    "WP6",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.ecco_recovery_latch",
+   "id": "HA-001",
+   "owner": "WP2",
+   "type": "template binary_sensor",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_recovery_banner",
+   "id": "HA-002",
+   "owner": "WP2",
+   "type": "template sensor",
+   "unit": "",
+   "values": "NONE|text of at most 200 characters"
+  },
+  {
+   "consumers": [
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.ecco_readiness_legacy_writers_retired",
+   "id": "HA-003",
+   "owner": "WP2",
+   "type": "template binary_sensor",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_readiness_legacy_stage",
+   "id": "HA-004",
+   "owner": "WP2",
+   "type": "template sensor",
+   "unit": "",
+   "values": "0|1|2|3"
+  },
+  {
+   "consumers": [
+    "WP3",
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_readiness_gentle",
+   "id": "HA-005",
+   "owner": "WP2",
+   "type": "template sensor",
+   "unit": "",
+   "values": "NOT_READY|ATTENDED_READY|UNATTENDED_READY"
+  },
+  {
+   "consumers": [
+    "WP3",
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_readiness_gentle_blockers",
+   "id": "HA-006",
+   "owner": "WP2",
+   "type": "template sensor",
+   "unit": "",
+   "values": "NONE or comma list of tokens (section 7.4)"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.ecco_readiness_urm",
+   "id": "HA-007",
+   "owner": "WP2",
+   "type": "template binary_sensor",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "input_boolean.ecco_gentle_automation_enabled",
+   "id": "HA-008",
+   "owner": "WP2",
+   "type": "input_boolean",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "input_boolean.ecco_gentle_unattended_allowed",
+   "id": "HA-009",
+   "owner": "WP2",
+   "type": "input_boolean",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "input_boolean.ecco_gentle_arm",
+   "id": "HA-010",
+   "owner": "WP2",
+   "type": "input_boolean",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "input_boolean.ecco_gentle_legacy_writer_ack",
+   "id": "HA-011",
+   "owner": "WP2",
+   "type": "input_boolean",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "input_boolean.ecco_commissioning_session",
+   "id": "HA-012",
+   "owner": "WP2",
+   "type": "input_boolean",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "script.ecco_recovery_restore_profile",
+   "id": "HA-013",
+   "owner": "WP2",
+   "type": "script",
+   "unit": "",
+   "values": "no fields"
+  },
+  {
+   "consumers": [
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "script.ecco_recovery_reactivate",
+   "id": "HA-014",
+   "owner": "WP2",
+   "type": "script",
+   "unit": "",
+   "values": "no fields"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "script.ecco_recovery_accept",
+   "id": "HA-015",
+   "owner": "WP2",
+   "type": "script",
+   "unit": "",
+   "values": "no fields"
+  },
+  {
+   "consumers": [
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "script.ecco_recovery_set_mode",
+   "id": "HA-016",
+   "owner": "WP2",
+   "type": "script",
+   "unit": "",
+   "values": "fields: mode (PROTECT_ONLY|FULL)"
+  },
+  {
+   "consumers": [
+    "WP3",
+    "WP5",
+    "WP6"
+   ],
+   "entity_id": "script.ecco_alert_raise",
+   "id": "HA-020",
+   "owner": "WP2",
+   "type": "script",
+   "unit": "",
+   "values": "fields: key, level (INFO|WARN|ALARM|CRITICAL), text (ASCII, at most 200), source"
+  },
+  {
+   "consumers": [],
+   "entity_id": "script.ecco_alert_channel_phone",
+   "id": "HA-021",
+   "owner": "WP2",
+   "type": "script",
+   "unit": "",
+   "values": "fields: level, title, text, tag"
+  },
+  {
+   "consumers": [],
+   "entity_id": "script.ecco_alert_channel_audible",
+   "id": "HA-022",
+   "owner": "WP2",
+   "type": "script",
+   "unit": "",
+   "values": "fields: text"
+  },
+  {
+   "consumers": [],
+   "entity_id": "script.ecco_alert_channel_persistent",
+   "id": "HA-023",
+   "owner": "WP2",
+   "type": "script",
+   "unit": "",
+   "values": "fields: key, title, text"
+  },
+  {
+   "consumers": [],
+   "entity_id": "script.ecco_alert_channel_second",
+   "id": "HA-024",
+   "owner": "WP2",
+   "type": "script",
+   "unit": "",
+   "values": "fields: level, text"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "script.ecco_alert_reset",
+   "id": "HA-025",
+   "owner": "WP2",
+   "type": "script",
+   "unit": "",
+   "values": "fields: verified_at_display (boolean, required: the owner's statement that the inverter display was checked)"
+  },
+  {
+   "consumers": [
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "script.ecco_alert_drill_inject",
+   "id": "HA-026",
+   "owner": "WP2",
+   "type": "script",
+   "unit": "",
+   "values": "no fields"
+  },
+  {
+   "consumers": [
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "script.ecco_alert_drill_pass",
+   "id": "HA-027",
+   "owner": "WP2",
+   "type": "script",
+   "unit": "",
+   "values": "no fields"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.ecco_alert_active",
+   "id": "HA-028",
+   "owner": "WP2",
+   "type": "template binary_sensor",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.ecco_alert_path_ready",
+   "id": "HA-029",
+   "owner": "WP2",
+   "type": "template binary_sensor",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "input_datetime.ecco_alert_drill_passed_at",
+   "id": "HA-030",
+   "owner": "WP2",
+   "type": "input_datetime",
+   "unit": "",
+   "values": "date and time"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "input_boolean.ecco_alert_deadman_latched",
+   "id": "HA-031",
+   "owner": "WP2",
+   "type": "input_boolean",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "input_boolean.ecco_alert_hazard_latched",
+   "id": "HA-032",
+   "owner": "WP2",
+   "type": "input_boolean",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "input_boolean.ecco_alert_supervisor_latched",
+   "id": "HA-033",
+   "owner": "WP2",
+   "type": "input_boolean",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "input_boolean.ecco_alert_recovery_latched",
+   "id": "HA-034",
+   "owner": "WP2",
+   "type": "input_boolean",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [],
+   "entity_id": "input_boolean.ecco_alert_drill_mode",
+   "id": "HA-035",
+   "owner": "WP2",
+   "type": "input_boolean",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "input_text.ecco_alert_cause",
+   "id": "HA-036",
+   "owner": "WP2",
+   "type": "input_text",
+   "unit": "",
+   "values": "alert key"
+  },
+  {
+   "consumers": [
+    "WP3"
+   ],
+   "entity_id": "input_text.ecco_supervisor_heartbeat_info",
+   "id": "HA-037",
+   "owner": "WP2",
+   "type": "input_text",
+   "unit": "",
+   "values": "run|seq|state|charge|snap_age|root8|bseq|bnonce"
+  },
+  {
+   "consumers": [
+    "WP3"
+   ],
+   "entity_id": "timer.ecco_supervisor_deadman",
+   "id": "HA-038",
+   "owner": "WP2",
+   "type": "timer",
+   "unit": "",
+   "values": "idle|active"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.ecco_alert_h1_import_high",
+   "id": "HA-039",
+   "owner": "WP2",
+   "type": "template binary_sensor",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.ecco_alert_h4_dongle_flags",
+   "id": "HA-040",
+   "owner": "WP2",
+   "type": "template binary_sensor",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.ecco_legacy_writers_disabled",
+   "id": "HA-050",
+   "owner": "WP4",
+   "type": "template binary_sensor",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.ecco_legacy_smartdeye_silent_24h",
+   "id": "HA-051",
+   "owner": "WP4",
+   "type": "template binary_sensor",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "binary_sensor.ecco_legacy_integration_absent",
+   "id": "HA-052",
+   "owner": "WP4",
+   "type": "template binary_sensor",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "input_boolean.ecco_legacy_smartdeye_disconnected",
+   "id": "HA-053",
+   "owner": "WP4",
+   "type": "input_boolean",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_legacy_inventory_status",
+   "id": "HA-054",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "",
+   "values": "NOT_RUN|OK|INCOMPLETE|text"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP6",
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_gentle_configured_target_soc",
+   "id": "HA-100",
+   "owner": "WP5",
+   "type": "template sensor",
+   "unit": "%",
+   "values": "0..100 or unavailable"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP6",
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_gentle_window_start",
+   "id": "HA-101",
+   "owner": "WP5",
+   "type": "template sensor",
+   "unit": "",
+   "values": "timestamp (device_class timestamp)"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP6",
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_gentle_window_end",
+   "id": "HA-102",
+   "owner": "WP5",
+   "type": "template sensor",
+   "unit": "",
+   "values": "timestamp"
+  },
+  {
+   "consumers": [
+    "WP6",
+    "WP7"
+   ],
+   "entity_id": "input_select.ecco_gentle_target_source",
+   "id": "HA-103",
+   "owner": "WP5",
+   "type": "input_select",
+   "unit": "",
+   "values": "CONFIGURED|ASSISTED_ACCEPT"
+  },
+  {
+   "consumers": [
+    "WP6",
+    "WP7"
+   ],
+   "entity_id": "input_number.ecco_gentle_accept_min_soc",
+   "id": "HA-104",
+   "owner": "WP5",
+   "type": "input_number",
+   "unit": "%",
+   "values": "0..100 step 1"
+  },
+  {
+   "consumers": [
+    "WP6",
+    "WP7"
+   ],
+   "entity_id": "input_number.ecco_gentle_accept_max_soc",
+   "id": "HA-105",
+   "owner": "WP5",
+   "type": "input_number",
+   "unit": "%",
+   "values": "0..100 step 1"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "input_number.ecco_gentle_start_offset_min",
+   "id": "HA-106",
+   "owner": "WP5",
+   "type": "input_number",
+   "unit": "min",
+   "values": "0..60 step 5, default 0"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP6",
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_gentle_effective_target_soc",
+   "id": "HA-107",
+   "owner": "WP5",
+   "type": "template sensor",
+   "unit": "%",
+   "values": "0..100 or unavailable"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_gentle_target_basis",
+   "id": "HA-108",
+   "owner": "WP5",
+   "type": "template sensor",
+   "unit": "",
+   "values": "CONFIGURED|INTENT_ACCEPTED|INTENT_CLAMPED|INTENT_INVALID_FALLBACK|UNAVAILABLE"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_tou_defaults",
+   "id": "HA-109",
+   "owner": "WP5",
+   "type": "template sensor",
+   "unit": "",
+   "values": "six comma-separated integers: 100,5,5,5,5,5 (defaults only, never an enforced minimum)"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_reserve_floor_status",
+   "id": "HA-110",
+   "owner": "WP5",
+   "type": "template sensor",
+   "unit": "",
+   "values": "MATCH|BELOW|ABOVE|PENDING|UNREADABLE (existing tokens of the held reserve-floor package)"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "script.ecco_reserve_set",
+   "id": "HA-111",
+   "owner": "WP5",
+   "type": "script",
+   "unit": "",
+   "values": "fields: value (0..80), confirm"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "automation.ecco_gentle_nightly_start",
+   "id": "HA-112",
+   "owner": "WP5",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [
+    "WP2"
+   ],
+   "entity_id": "automation.ecco_start_inhibit_sync",
+   "id": "HA-113",
+   "owner": "WP5",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_start_inhibit_sync_age",
+   "id": "HA-114",
+   "owner": "WP5",
+   "type": "template sensor",
+   "unit": "s",
+   "values": "seconds since the last successful call"
+  },
+  {
+   "consumers": [
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_intent_tonight_target_soc",
+   "id": "HA-120",
+   "owner": "WP6",
+   "type": "template sensor",
+   "unit": "%",
+   "values": "0..100 or unavailable"
+  },
+  {
+   "consumers": [
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_intent_tonight_latest_finish",
+   "id": "HA-121",
+   "owner": "WP6",
+   "type": "template sensor",
+   "unit": "",
+   "values": "timestamp"
+  },
+  {
+   "consumers": [
+    "WP5",
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_intent_tonight_status",
+   "id": "HA-122",
+   "owner": "WP6",
+   "type": "template sensor",
+   "unit": "",
+   "values": "VALID|STALE|BLOCKED|NO_ADVICE|STARTING"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_intent_dump_window",
+   "id": "HA-123",
+   "owner": "WP6",
+   "type": "template sensor",
+   "unit": "",
+   "values": "NONE|start;end;power_w"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_intent_pv_dampening",
+   "id": "HA-124",
+   "owner": "WP6",
+   "type": "template sensor",
+   "unit": "",
+   "values": "factor 0.00..1.00 or unavailable"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_battery_voltage",
+   "id": "HA-200",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "V",
+   "values": "measurement"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_battery_current",
+   "id": "HA-201",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "A",
+   "values": "measurement, positive = charging"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_battery_power",
+   "id": "HA-202",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "W",
+   "values": "measurement, positive = charging"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_battery_temperature",
+   "id": "HA-203",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "C",
+   "values": "measurement"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_pv1_power",
+   "id": "HA-204",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "W",
+   "values": "measurement"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_pv2_power",
+   "id": "HA-205",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "W",
+   "values": "measurement"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_pv3_power",
+   "id": "HA-206",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "W",
+   "values": "measurement"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_pv4_power",
+   "id": "HA-207",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "W",
+   "values": "measurement"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_grid_voltage_l1",
+   "id": "HA-208",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "V",
+   "values": "measurement"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_grid_voltage_l2",
+   "id": "HA-209",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "V",
+   "values": "measurement"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_grid_frequency",
+   "id": "HA-210",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "Hz",
+   "values": "measurement"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_grid_current_l1",
+   "id": "HA-211",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "A",
+   "values": "measurement"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_grid_current_l2",
+   "id": "HA-212",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "A",
+   "values": "measurement"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_inverter_power",
+   "id": "HA-213",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "W",
+   "values": "measurement"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_inverter_temperature_dc",
+   "id": "HA-214",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "C",
+   "values": "measurement"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_inverter_temperature_ac",
+   "id": "HA-215",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "C",
+   "values": "measurement"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_inverter_fault_text",
+   "id": "HA-216",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "",
+   "values": "text"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_inverter_warning_text",
+   "id": "HA-217",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "",
+   "values": "text"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_energy_pv_today",
+   "id": "HA-230",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "kWh",
+   "values": "total_increasing (resets 00:00 local)"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_energy_pv_total",
+   "id": "HA-231",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "kWh",
+   "values": "total_increasing"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_energy_load_today",
+   "id": "HA-232",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "kWh",
+   "values": "total_increasing (resets 00:00 local)"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_energy_load_total",
+   "id": "HA-233",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "kWh",
+   "values": "total_increasing"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_energy_battery_charge_today",
+   "id": "HA-234",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "kWh",
+   "values": "total_increasing (resets 00:00 local)"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_energy_battery_charge_total",
+   "id": "HA-235",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "kWh",
+   "values": "total_increasing"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_energy_battery_discharge_today",
+   "id": "HA-236",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "kWh",
+   "values": "total_increasing (resets 00:00 local)"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_energy_battery_discharge_total",
+   "id": "HA-237",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "kWh",
+   "values": "total_increasing"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_energy_grid_import_today",
+   "id": "HA-238",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "kWh",
+   "values": "total_increasing (resets 00:00 local)"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_energy_grid_import_total",
+   "id": "HA-239",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "kWh",
+   "values": "total_increasing"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_energy_grid_export_today",
+   "id": "HA-240",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "kWh",
+   "values": "total_increasing (resets 00:00 local)"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_energy_grid_export_total",
+   "id": "HA-241",
+   "owner": "WP4",
+   "type": "template sensor",
+   "unit": "kWh",
+   "values": "total_increasing"
+  },
+  {
+   "consumers": [
+    "WP4",
+    "WP7"
+   ],
+   "entity_id": "input_datetime.ecco_unexplained_change_last",
+   "id": "HA-250",
+   "owner": "WP2",
+   "type": "input_datetime",
+   "unit": "",
+   "values": "date and time"
+  },
+  {
+   "consumers": [],
+   "entity_id": "automation.ecco_safety_event_relay",
+   "id": "HA-260",
+   "owner": "WP2",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [],
+   "entity_id": "automation.ecco_unexplained_change_stamp",
+   "id": "HA-261",
+   "owner": "WP2",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [],
+   "entity_id": "automation.ecco_alert_f4_events",
+   "id": "HA-262",
+   "owner": "WP2",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [],
+   "entity_id": "automation.ecco_alert_recovery_events",
+   "id": "HA-263",
+   "owner": "WP2",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [],
+   "entity_id": "automation.ecco_alert_protection_data",
+   "id": "HA-264",
+   "owner": "WP2",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [],
+   "entity_id": "automation.ecco_alert_import_high",
+   "id": "HA-265",
+   "owner": "WP2",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [],
+   "entity_id": "automation.ecco_alert_dongle_unavailable",
+   "id": "HA-266",
+   "owner": "WP2",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [],
+   "entity_id": "automation.ecco_alert_unexplained_change",
+   "id": "HA-267",
+   "owner": "WP2",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [
+    "WP3",
+    "WP7"
+   ],
+   "entity_id": "automation.ecco_alert_deadman_receive",
+   "id": "HA-268",
+   "owner": "WP2",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [],
+   "entity_id": "automation.ecco_alert_session_arm",
+   "id": "HA-269",
+   "owner": "WP2",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [],
+   "entity_id": "automation.ecco_alert_deadman_supervisor_fire",
+   "id": "HA-270",
+   "owner": "WP2",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [],
+   "entity_id": "automation.ecco_alert_deadman_bridge_fire",
+   "id": "HA-271",
+   "owner": "WP2",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [],
+   "entity_id": "automation.ecco_alert_hazard_latch",
+   "id": "HA-272",
+   "owner": "WP2",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [],
+   "entity_id": "automation.ecco_alert_ack",
+   "id": "HA-273",
+   "owner": "WP2",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [],
+   "entity_id": "automation.ecco_alert_ha_start_resync",
+   "id": "HA-274",
+   "owner": "WP2",
+   "type": "automation",
+   "unit": "",
+   "values": ""
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "input_text.ecco_alert_supervisor_text",
+   "id": "HA-041",
+   "owner": "WP2",
+   "type": "input_text",
+   "unit": "",
+   "values": "text, at most 200"
+  },
+  {
+   "consumers": [
+    "WP3"
+   ],
+   "entity_id": "input_datetime.ecco_supervisor_heartbeat",
+   "id": "HA-042",
+   "owner": "WP2",
+   "type": "input_datetime",
+   "unit": "",
+   "values": "date and time"
+  },
+  {
+   "consumers": [
+    "WP3"
+   ],
+   "entity_id": "input_datetime.ecco_bridge_heartbeat",
+   "id": "HA-043",
+   "owner": "WP2",
+   "type": "input_datetime",
+   "unit": "",
+   "values": "date and time"
+  },
+  {
+   "consumers": [],
+   "entity_id": "input_datetime.ecco_alert_raised_at",
+   "id": "HA-044",
+   "owner": "WP2",
+   "type": "input_datetime",
+   "unit": "",
+   "values": "date and time"
+  },
+  {
+   "consumers": [],
+   "entity_id": "input_datetime.ecco_alert_acked_at",
+   "id": "HA-045",
+   "owner": "WP2",
+   "type": "input_datetime",
+   "unit": "",
+   "values": "date and time"
+  },
+  {
+   "consumers": [
+    "WP3"
+   ],
+   "entity_id": "input_number.ecco_drill_m1_s",
+   "id": "HA-046",
+   "owner": "WP2",
+   "type": "input_number",
+   "unit": "s",
+   "values": "0..3600"
+  },
+  {
+   "consumers": [
+    "WP3"
+   ],
+   "entity_id": "input_number.ecco_drill_m2_s",
+   "id": "HA-047",
+   "owner": "WP2",
+   "type": "input_number",
+   "unit": "s",
+   "values": "0..3600"
+  },
+  {
+   "consumers": [
+    "WP3"
+   ],
+   "entity_id": "timer.ecco_bridge_deadman",
+   "id": "HA-048",
+   "owner": "WP2",
+   "type": "timer",
+   "unit": "",
+   "values": "idle|active"
+  },
+  {
+   "consumers": [],
+   "entity_id": "binary_sensor.ecco_alert_h5_charging_without_lease",
+   "id": "HA-049",
+   "owner": "WP2",
+   "type": "template binary_sensor",
+   "unit": "",
+   "values": "on|off"
+  }
+ ],
+ "ha_events": [
+  {
+   "event_type": "ecco_alert",
+   "id": "EV-001",
+   "notes": "Fired by script.ecco_alert_raise. Schema ecco_alert/1 (a1 alert_event.schema.json); the first seven keys are the P0.3 AlarmEvent keys. delivery and latency are added in the drill record, not in the event.",
+   "owner": "WP2",
+   "payload_keys": "alert_id (12 hex), key, event (RAISE|REPEAT|ESCALATE|LEVEL_UP|CLEAR|DRILL), level (INFO|WARN|ALARM|CRITICAL), t (UTC epoch seconds, number), text (ASCII, at most 200), age_s, escalation (0..2), producer (SUPERVISOR|WATCHDOG|BRIDGE|HA_DEADMAN|PC_OBSERVER|DRILL|HA_ECCO), drill (bool), run_id (12 hex or null), source (entity or feature that caused it)"
+  },
+  {
+   "event_type": "ecco_alert_ack",
+   "id": "EV-002",
+   "notes": "Fired by the phone action 'ACK' or the Geek view. Records M2 in drills. Does not clear a recovery latch.",
+   "owner": "WP2",
+   "payload_keys": "alert_id, t, by (user id or phone)"
+  },
+  {
+   "event_type": "ecco_lease_request",
+   "id": "EV-003",
+   "notes": "Fired ONLY by script.ecco_gentle_charge_start_guarded (the single HA path that talks to the dongle; new optional field source, default MANUAL; the nightly scheduler passes NIGHTLY_SCHEDULE, the runner RUNNER) after the dongle's ecco_request_ack line arrives (or after 45 s with result REFUSED, rc NO_ACK). Evidence for the runner log and the Production timeline. Metadata only: the dongle never reads it.",
+   "owner": "WP2",
+   "payload_keys": "request_id (plan_seq), feature (GENTLE), source (NIGHTLY_SCHEDULE|MANUAL|RUNNER|ASSISTED_ACCEPT), target_soc, window_start, window_end, current_mode (AUTO|FIXED), request_current_a, result (ACCEPTED|REFUSED), rc (reason name)"
+  },
+  {
+   "event_type": "ecco_safety_event",
+   "id": "EV-004",
+   "notes": "Fired by automation.ecco_safety_event_relay from every change of sensor.{dev}_ecco_last_event. The alert automations trigger on this event and on the underlying entities (both, so a missed event cannot hide a latch).",
+   "owner": "WP2",
+   "payload_keys": "seq, up (dongle uptime s), kind, reason, result, detail"
+  }
+ ],
+ "profile_v2_layout": [
+  [
+   0,
+   4,
+   "magic",
+   "0x45434650"
+  ],
+  [
+   4,
+   2,
+   "schema",
+   2
+  ],
+  [
+   6,
+   2,
+   "size",
+   112
+  ],
+  [
+   8,
+   4,
+   "generation",
+   ""
+  ],
+  [
+   12,
+   4,
+   "captured_epoch",
+   ""
+  ],
+  [
+   16,
+   2,
+   "flags",
+   ""
+  ],
+  [
+   18,
+   2,
+   "reg244",
+   "E1"
+  ],
+  [
+   20,
+   12,
+   "reg256_261",
+   "E1"
+  ],
+  [
+   32,
+   12,
+   "reg268_273",
+   "E1"
+  ],
+  [
+   44,
+   12,
+   "reg274_279",
+   "E1"
+  ],
+  [
+   56,
+   2,
+   "reg232",
+   "CTX"
+  ],
+  [
+   58,
+   2,
+   "reg243",
+   "CTX"
+  ],
+  [
+   60,
+   2,
+   "reg248",
+   "CTX"
+  ],
+  [
+   62,
+   12,
+   "reg250_255",
+   "CTX"
+  ],
+  [
+   74,
+   2,
+   "reg230",
+   "E1-directional"
+  ],
+  [
+   76,
+   2,
+   "reg245",
+   "INFO"
+  ],
+  [
+   78,
+   2,
+   "reg247",
+   "INFO"
+  ],
+  [
+   80,
+   2,
+   "reg210",
+   "INFO"
+  ],
+  [
+   82,
+   2,
+   "reg211",
+   "INFO"
+  ],
+  [
+   84,
+   4,
+   "save_nonce",
+   ""
+  ],
+  [
+   88,
+   16,
+   "reserved",
+   "0"
+  ],
+  [
+   104,
+   8,
+   "binding",
+   "FNV-1a-64 over ECCO-FALLBACK-PROFILE-v2 + bytes 0..103"
+  ]
+ ],
+ "provenance": "Authored in this repository by WP1 from the approved integration contract R1_CONTRACT 1.0.0 (12 Dec 2026). Where the two ever differ, the contract's change log decides; this file is what every work package's conformance test reads.",
+ "r1_identity": "ecco-r1/1.0",
+ "readiness_tokens": [
+  {
+   "applies_to": "both",
+   "failing_when": "input_boolean.ecco_gentle_automation_enabled is not on",
+   "order": 1,
+   "owner": "WP2",
+   "token": "AUTOMATION_DISABLED"
+  },
+  {
+   "applies_to": "both",
+   "failing_when": "binary_sensor.ecco_recovery_latch is on",
+   "order": 2,
+   "owner": "WP2",
+   "token": "RECOVERY_LATCH"
+  },
+  {
+   "applies_to": "both",
+   "failing_when": "binary_sensor.{dev}_telemetry_online or binary_sensor.{dev}_configuration_online off, or sensor.{dev}_ecco_r1_contract unavailable",
+   "order": 3,
+   "owner": "WP2",
+   "token": "DONGLE_UNAVAILABLE"
+  },
+  {
+   "applies_to": "both",
+   "failing_when": "sensor.{dev}_ecco_r1_contract is not the version in registry/ecco_entity_contract.json",
+   "order": 4,
+   "owner": "WP2",
+   "token": "FIRMWARE_NOT_R1"
+  },
+  {
+   "applies_to": "both",
+   "failing_when": "sensor.{dev}_ecco_supervision_supervised_s below 600",
+   "order": 5,
+   "owner": "WP2",
+   "token": "SUPERVISION_UNSTABLE"
+  },
+  {
+   "applies_to": "both",
+   "failing_when": "binary_sensor.{dev}_ecco_urm_ready off",
+   "order": 6,
+   "owner": "WP2",
+   "token": "URM_NOT_READY"
+  },
+  {
+   "applies_to": "both",
+   "failing_when": "binary_sensor.{dev}_ecco_fallback_profile_valid off",
+   "order": 7,
+   "owner": "WP2",
+   "token": "PROFILE_NOT_VALID"
+  },
+  {
+   "applies_to": "both",
+   "failing_when": "binary_sensor.{dev}_ecco_fallback_live_match off",
+   "order": 8,
+   "owner": "WP2",
+   "token": "LIVE_NOT_MATCH"
+  },
+  {
+   "applies_to": "both",
+   "failing_when": "binary_sensor.{dev}_ecco_import_data_trusted off",
+   "order": 9,
+   "owner": "WP2",
+   "token": "IMPORT_DATA_UNTRUSTED"
+  },
+  {
+   "applies_to": "both",
+   "failing_when": "sensor.ecco_plan_export_hold is held or unknown",
+   "order": 10,
+   "owner": "WP2",
+   "token": "OVERRIDE_ACTIVE"
+  },
+  {
+   "applies_to": "both",
+   "failing_when": "sensor.ecco_gentle_plan_inputs does not read OK with 9 fields, or HA-107 unavailable",
+   "order": 11,
+   "owner": "WP2",
+   "token": "PLAN_INVALID"
+  },
+  {
+   "applies_to": "both",
+   "failing_when": "sensor.{dev}_ecco_gate_safe_current_a below input_number.ecco_gentle_floor",
+   "order": 12,
+   "owner": "WP2",
+   "token": "NO_HEADROOM"
+  },
+  {
+   "applies_to": "both",
+   "failing_when": "sensor.ecco_readiness_legacy_stage below 1 for ATTENDED, below 2 for UNATTENDED",
+   "order": 13,
+   "owner": "WP2",
+   "token": "LEGACY_NOT_RETIRED"
+  },
+  {
+   "applies_to": "attended",
+   "failing_when": "input_boolean.ecco_commissioning_session off",
+   "order": 14,
+   "owner": "WP2",
+   "token": "OWNER_NOT_PRESENT"
+  },
+  {
+   "applies_to": "unattended",
+   "failing_when": "input_boolean.ecco_gentle_unattended_allowed off",
+   "order": 15,
+   "owner": "WP2",
+   "token": "UNATTENDED_NOT_ALLOWED"
+  },
+  {
+   "applies_to": "unattended",
+   "failing_when": "binary_sensor.ecco_alert_path_ready off (drill older than 30 days)",
+   "order": 16,
+   "owner": "WP2",
+   "token": "ALERT_DRILL_STALE"
+  },
+  {
+   "applies_to": "scheduled start only",
+   "failing_when": "now is outside the configured window",
+   "order": 17,
+   "owner": "WP2",
+   "token": "OUTSIDE_WINDOW"
+  }
+ ],
+ "reason_codes_existing_range": {
+  "first": 0,
+  "last": 88,
+  "note": "unchanged"
+ },
+ "reason_codes_max": 124,
+ "reason_codes_new": [
+  {
+   "code": 90,
+   "meaning": "START refused: the recovery latch is set (G-14).",
+   "name": "R_START_RECOVERY_REQUIRED"
+  },
+  {
+   "code": 91,
+   "meaning": "A raise, plan hand-over, resume or re-tick was refused because the latch or F4 is active.",
+   "name": "R_F4_LATCHED"
+  },
+  {
+   "code": 92,
+   "meaning": "Firmware inhibit: Skip tonight is active.",
+   "name": "R_START_SKIP_TONIGHT"
+  },
+  {
+   "code": 93,
+   "meaning": "Firmware inhibit: Hold battery or Prepare for power cut is active.",
+   "name": "R_START_OVERRIDE_ACTIVE"
+  },
+  {
+   "code": 94,
+   "meaning": "No valid profile V2 (the recovery destination does not exist).",
+   "name": "R_START_PROFILE_NOT_VALID"
+  },
+  {
+   "code": 95,
+   "meaning": "Live E1/CTX registers do not match the saved profile (save or fix first).",
+   "name": "R_START_PROFILE_MISMATCH"
+  },
+  {
+   "code": 96,
+   "meaning": "Supervision is not SUPERVISED, or SUSPECT.",
+   "name": "R_START_SUPERVISION_NOT_STABLE"
+  },
+  {
+   "code": 97,
+   "meaning": "Import data is not trusted at START.",
+   "name": "R_START_CT_UNTRUSTED"
+  },
+  {
+   "code": 98,
+   "meaning": "The gate allows no start current (sized to 0).",
+   "name": "R_START_NO_HEADROOM"
+  },
+  {
+   "code": 99,
+   "meaning": "The gate refused or sized a raise: HOLD, nothing written.",
+   "name": "R_RAISE_NO_HEADROOM"
+  },
+  {
+   "code": 100,
+   "meaning": "A raise was refused: the CT is not fresh.",
+   "name": "R_RAISE_CT_UNTRUSTED"
+  },
+  {
+   "code": 101,
+   "meaning": "An automatic release was HELD because a Grid source is ticked and running, or deviates from the profile.",
+   "name": "R_RELEASE_HELD_GRID_ACTIVE"
+  },
+  {
+   "code": 102,
+   "meaning": "F4 requested.",
+   "name": "R_F4_REQUESTED"
+  },
+  {
+   "code": 103,
+   "meaning": "F4 verified by two reads.",
+   "name": "R_F4_VERIFIED"
+  },
+  {
+   "code": 104,
+   "meaning": "F4 could not be verified.",
+   "name": "R_F4_UNCONFIRMED"
+  },
+  {
+   "code": 105,
+   "meaning": "Lease ended by END AND KEEP GRID STOPPED.",
+   "name": "R_END_KEEP_STOPPED"
+  },
+  {
+   "code": 106,
+   "meaning": "Planned stop: plan target reached while the slot target is higher.",
+   "name": "R_PLANNED_STOP_AT_TARGET"
+  },
+  {
+   "code": 107,
+   "meaning": "A planned stop is owed a baseline re-tick.",
+   "name": "R_PLANNED_STOP_OWED"
+  },
+  {
+   "code": 108,
+   "meaning": "Baseline source re-ticked after the slot ended (through T_cur), verified by readback.",
+   "name": "R_BASELINE_TICK_DONE"
+  },
+  {
+   "code": 109,
+   "meaning": "Baseline re-tick held (slot due soon, no headroom, clock untrusted, latch).",
+   "name": "R_BASELINE_TICK_HELD"
+  },
+  {
+   "code": 110,
+   "meaning": "CT stale, implausible or frozen while an ECCO grid charge is open.",
+   "name": "R_PROTECTION_DATA_UNTRUSTED"
+  },
+  {
+   "code": 111,
+   "meaning": "230 lowered to the protective floor because the import data is untrusted.",
+   "name": "R_PROTECT_STEP_DOWN_BLIND"
+  },
+  {
+   "code": 112,
+   "meaning": "URM started: supervision LOST with an obligation open.",
+   "name": "R_URM_TRIGGER_SUPERVISION_LOST"
+  },
+  {
+   "code": 113,
+   "meaning": "URM started: boot found an open obligation or non-CLEAR record.",
+   "name": "R_URM_TRIGGER_BOOT_OPEN"
+  },
+  {
+   "code": 114,
+   "meaning": "URM started: grid-connected false for 60 s.",
+   "name": "R_URM_TRIGGER_GRID_LOSS"
+  },
+  {
+   "code": 115,
+   "meaning": "PROTECT_ONLY: protected, nothing restored until the owner presses RESTORE_PROFILE.",
+   "name": "R_URM_PROTECT_ONLY_HOLD"
+  },
+  {
+   "code": 116,
+   "meaning": "A restore step was written and read back.",
+   "name": "R_URM_RESTORE_STEP_OK"
+  },
+  {
+   "code": 117,
+   "meaning": "A restore step was held back (reason in held_back).",
+   "name": "R_URM_RESTORE_STEP_HELD"
+  },
+  {
+   "code": 118,
+   "meaning": "Final fresh read equals the profile.",
+   "name": "R_URM_VERIFY_OK"
+  },
+  {
+   "code": 119,
+   "meaning": "Final fresh read differs from the profile; PROTECTIVE_HOLD.",
+   "name": "R_URM_VERIFY_FAILED"
+  },
+  {
+   "code": 120,
+   "meaning": "Live configuration changed with no ECCO transaction (foreign writer).",
+   "name": "R_UNEXPLAINED_CHANGE"
+  },
+  {
+   "code": 121,
+   "meaning": "An arm expired (60 s) before the action.",
+   "name": "R_ARM_EXPIRED"
+  },
+  {
+   "code": 122,
+   "meaning": "Sync Inverter Clock refused during a lease, obligation or latch (N8).",
+   "name": "R_SYNC_REFUSED_LEASE"
+  },
+  {
+   "code": 123,
+   "meaning": "Dump start refused: a Grid slot starts within 300 s (N9).",
+   "name": "R_DUMP_START_CLOCK_MARGIN"
+  },
+  {
+   "code": 124,
+   "meaning": "START refused: another lease's owed record or planned stop is open.",
+   "name": "R_START_OTHER_LATCH"
+  }
+ ],
+ "recovery_v2_layout": [
+  [
+   0,
+   4,
+   "magic",
+   "0x45434642"
+  ],
+  [
+   4,
+   2,
+   "schema",
+   2
+  ],
+  [
+   6,
+   2,
+   "size",
+   128
+  ],
+  [
+   8,
+   1,
+   "state",
+   ""
+  ],
+  [
+   9,
+   1,
+   "reason",
+   ""
+  ],
+  [
+   10,
+   1,
+   "result",
+   ""
+  ],
+  [
+   11,
+   1,
+   "flags",
+   ""
+  ],
+  [
+   12,
+   4,
+   "event_seq",
+   ""
+  ],
+  [
+   16,
+   4,
+   "event_epoch",
+   ""
+  ],
+  [
+   20,
+   4,
+   "profile_generation",
+   ""
+  ],
+  [
+   24,
+   1,
+   "apply_attempts",
+   ""
+  ],
+  [
+   25,
+   1,
+   "verify_mismatches",
+   ""
+  ],
+  [
+   26,
+   2,
+   "from_244",
+   ""
+  ],
+  [
+   28,
+   12,
+   "from_256_261",
+   ""
+  ],
+  [
+   40,
+   24,
+   "from_268_279",
+   ""
+  ],
+  [
+   64,
+   8,
+   "profile_binding",
+   ""
+  ],
+  [
+   72,
+   2,
+   "from_230",
+   ""
+  ],
+  [
+   74,
+   2,
+   "from_232",
+   ""
+  ],
+  [
+   76,
+   1,
+   "f4_slots",
+   ""
+  ],
+  [
+   77,
+   1,
+   "feature_mask",
+   ""
+  ],
+  [
+   78,
+   1,
+   "last_step",
+   ""
+  ],
+  [
+   79,
+   1,
+   "fault_code",
+   ""
+  ],
+  [
+   80,
+   4,
+   "held_back_mask",
+   ""
+  ],
+  [
+   84,
+   2,
+   "latched_ceiling_w",
+   ""
+  ],
+  [
+   86,
+   2,
+   "unexplained_changes",
+   ""
+  ],
+  [
+   88,
+   2,
+   "last_step_reg",
+   ""
+  ],
+  [
+   90,
+   2,
+   "last_step_readback",
+   ""
+  ],
+  [
+   92,
+   1,
+   "mode_at_event",
+   ""
+  ],
+  [
+   93,
+   3,
+   "reserved",
+   "0"
+  ],
+  [
+   96,
+   24,
+   "reserved",
+   "0"
+  ],
+  [
+   120,
+   8,
+   "binding",
+   "FNV-1a-64 over ECCO-FAILBACK-STATE-v2 + bytes 0..119"
+  ]
+ ],
+ "rules": [
+  "no real site prefix, IP address, token, password, webhook id or phone target in any committed file",
+  "unknown or unavailable is never off or zero for a safety decision",
+  "tokens are append-only; consumers tolerate unknown tokens and keys"
+ ],
+ "safety_critical": [
+  "SC-1",
+  "SC-2",
+  "SC-3",
+  "SC-4",
+  "SC-5",
+  "SC-6",
+  "SC-7",
+  "SC-8",
+  "SC-9",
+  "SC-10",
+  "SC-12",
+  "SC-11"
+ ],
+ "schema": "ecco-entity-contract/1",
+ "schemas": [
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "format": "binary record, 112 bytes, little-endian, NVS tag ecco_fallback_profile_v2, witness tag ecco_failback_provision_v2",
+   "id": "S-001",
+   "name": "FallbackProfileV2",
+   "owner": "WP1",
+   "summary": "Section 8.1. Raw saved register values, owner-written only. Binding FNV-1a-64 over the domain string 'ECCO-FALLBACK-PROFILE-v2' and bytes 0..103."
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "format": "binary record, 128 bytes, NVS tag ecco_failback_state_v2",
+   "id": "S-002",
+   "name": "RecoveryRecordV2",
+   "owner": "WP1",
+   "summary": "Section 8.2. The latch and the step journal. Binding FNV-1a-64 over 'ECCO-FAILBACK-STATE-v2' and bytes 0..119."
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "format": "8 binary entries of 16 bytes, NVS tag ecco_recovery_ring_v2",
+   "id": "S-003",
+   "name": "RecoveryRingV2",
+   "owner": "WP1",
+   "summary": "Section 8.2. The last 8 episodes so a cleared and repeated failure leaves a trace."
+  },
+  {
+   "consumers": [],
+   "format": "binary record, 32 bytes, NVS tag ecco_gentle_lease_v2 (Gentle); Free Power and Dump keep their records and gain the same four extra fields",
+   "id": "S-004",
+   "name": "LeaseRecordV2",
+   "owner": "WP1",
+   "summary": "Section 8.3: original O, latched ceiling, forced-decrease budget used, staged floor and maximum, lease bound, planned-stop-owed mask, adjusted mask."
+  },
+  {
+   "consumers": [],
+   "format": "binary record, 16 bytes, NVS tag ecco_inhibit_v1",
+   "id": "S-005",
+   "name": "InhibitRecordV1",
+   "owner": "WP1",
+   "summary": "Section 8.4: three until_epoch values and a binding."
+  },
+  {
+   "consumers": [],
+   "format": "binary record, 16 bytes, NVS tag ecco_urm_settings_v1",
+   "id": "S-006",
+   "name": "UrmSettingsV1",
+   "owner": "WP1",
+   "summary": "Section 8.4: mode (PROTECT_ONLY=0, FULL=1) and a binding."
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP3",
+    "WP7"
+   ],
+   "format": "JSON view schemas generated from the Python mirrors",
+   "id": "S-007",
+   "name": "fallback_profile_view/2 and recovery_record_view/2",
+   "owner": "WP1",
+   "summary": "Views only; the dongle record is authoritative. Extend the a1 schemas (record_version enum gains 2)."
+  },
+  {
+   "consumers": [
+    "WP3",
+    "WP7"
+   ],
+   "format": "HA bus event payload (JSON keys of EV-001)",
+   "id": "S-008",
+   "name": "ecco_alert/1 event",
+   "owner": "WP2",
+   "summary": "Section 7.2."
+  },
+  {
+   "consumers": [
+    "WP1",
+    "WP2"
+   ],
+   "format": "JSON Lines, canonical JSON, SHA-256 hash chain",
+   "id": "S-009",
+   "name": "ecco_evidence/1 runner log",
+   "owner": "WP3",
+   "summary": "Section 7.6."
+  },
+  {
+   "consumers": [
+    "WP2"
+   ],
+   "format": "JSON, webhook body and compact helper line",
+   "id": "S-010",
+   "name": "ecco_hb/1 runner heartbeat",
+   "owner": "WP3",
+   "summary": "Section 7.6 (a1 heartbeat.schema.json unchanged)."
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP5"
+   ],
+   "format": "YAML, sealed by sha256",
+   "id": "S-011",
+   "name": "ecco-runner-package/1",
+   "owner": "WP3",
+   "summary": "Section 7.5."
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP3"
+   ],
+   "format": "text, at most 200 characters",
+   "id": "S-012",
+   "name": "EV/1 safety event line",
+   "owner": "WP1",
+   "summary": "FW-086."
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP3",
+    "WP5"
+   ],
+   "format": "text, at most 200 characters",
+   "id": "S-013",
+   "name": "request acknowledgement line",
+   "owner": "WP1",
+   "summary": "FW-080."
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP3",
+    "WP4",
+    "WP5",
+    "WP6",
+    "WP7"
+   ],
+   "format": "JSON, generic {dev} ids, no site data",
+   "id": "S-014",
+   "name": "registry/ecco_entity_contract.json",
+   "owner": "WP1",
+   "summary": "Authored by WP1 INSIDE the public repository from this contract (a new file, not a copy of an offline file). Every WP's conformance test reads it."
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "format": "YAML: slot targets 100,5,5,5,5,5 (defaults only); min 0; max 100; no_minimum true",
+   "id": "S-015",
+   "name": "registry/tou_defaults.yaml",
+   "owner": "WP5",
+   "summary": "Section 6.2."
+  },
+  {
+   "consumers": [],
+   "format": "binary record, 16 bytes, NVS tag ecco_planned_stop_v1",
+   "id": "S-017",
+   "name": "PlannedStopRecordV1",
+   "owner": "WP1",
+   "summary": "Section 8.4: owed baseline re-ticks of a PLANNED stop (state, owed slot mask, reason, not-before epoch, binding)."
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP3"
+   ],
+   "format": "entries in ecco_core/authority.py and registry/",
+   "id": "S-016",
+   "name": "feature registrations universal_recovery and f4_stop",
+   "owner": "WP1",
+   "summary": "Registered writers (C2). The write-surface analyser fails any unregistered write."
+  }
+ ],
+ "source_contract_sha256": "32d6a5535fcefe0bd42c931b729999fd39d17e5075777ea4917e0a7293e990f1",
+ "tests": [
+  {
+   "consumers": [
+    "WP2"
+   ],
+   "id": "T-001",
+   "name": "t_cur gate vectors (golden JSON) and host harness",
+   "owner": "WP1",
+   "proves": "Every gate rule: freshness, margin, plateau, sizing to 5 A, latched ceiling, post-raise watch. Vectors published for HA simulators."
+  },
+  {
+   "consumers": [],
+   "id": "T-002",
+   "name": "F4 vectors (A2 F4_TEST_VECTORS.json TV-01..)",
+   "owner": "WP1",
+   "proves": "Idempotence, half-way failure, power cut, no-clock, bit preservation, two reads 2 s apart."
+  },
+  {
+   "consumers": [
+    "WP3"
+   ],
+   "id": "T-003",
+   "name": "URM state machine and fault injection",
+   "owner": "WP1",
+   "proves": "HA loss, N96 loss, reboot in every stage, foreign write, NVS lost, mid-recovery Modbus failure."
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "id": "T-004",
+   "name": "Profile V2 and Recovery V2 byte mirror parity",
+   "owner": "WP1",
+   "proves": "C++ header against registry/*.py with golden bytes; view schemas generated from the mirrors."
+  },
+  {
+   "consumers": [],
+   "id": "T-005",
+   "name": "write-surface pins (analyze_write_surface.py)",
+   "owner": "WP1",
+   "proves": "Exactly two profile commit sites; F4 closure writes only bit-0 clears; no unregistered write."
+  },
+  {
+   "consumers": [],
+   "id": "T-006",
+   "name": "A4 scenarios S1-S9",
+   "owner": "WP1",
+   "proves": "Reboot policy scenarios."
+  },
+  {
+   "consumers": [
+    "WP3"
+   ],
+   "id": "T-007",
+   "name": "replay oracle: 11 Dec and 4-11 Dec data through the P0.3 classifier",
+   "owner": "WP1",
+   "proves": "Zero unsafe raises. The classifier and replay entry point belong to WP3 (T-014); this test belongs to WP1."
+  },
+  {
+   "consumers": [],
+   "id": "T-008",
+   "name": "ESP32-S3 compile with a dummy private configuration",
+   "owner": "WP1",
+   "proves": "Local method; IDF_SKIP_CHECK_SUBMODULES=1; dummy secrets never committed."
+  },
+  {
+   "consumers": [],
+   "id": "T-009",
+   "name": "contract conformance, firmware side",
+   "owner": "WP1",
+   "proves": "Every FW entity and service of this contract exists in the firmware YAML with the stated type, and no further entity exists in the contract's topics (f4, recovery, gate, ct, import_data, protection, deadman, counter, request, start_inhibit, planned_stop, baseline_tick, lease, r1) beyond it (additions go through section 14)."
+  },
+  {
+   "consumers": [
+    "WP5",
+    "WP6"
+   ],
+   "id": "T-010",
+   "name": "contract conformance, Home Assistant side",
+   "owner": "WP2",
+   "proves": "Every ecco_clock_dongle_* id and service referenced by any package exists in the contract; unavailable never counts as 'off' for a latch."
+  },
+  {
+   "consumers": [
+    "WP5"
+   ],
+   "id": "T-011",
+   "name": "HA template tests: latch, readiness, alert texts",
+   "owner": "WP2",
+   "proves": "Fixture state packs from WP1 (scenario tables); texts ASCII, at most 200, no END/Force/Accept/raise advice."
+  },
+  {
+   "consumers": [
+    "WP4",
+    "WP5",
+    "WP6"
+   ],
+   "id": "T-012",
+   "name": "registry and forbidden-token scans over home-assistant/ and intelligence/",
+   "owner": "WP2",
+   "proves": "Each WP runs it before commit; WP2 owns the file."
+  },
+  {
+   "consumers": [
+    "WP4",
+    "WP5",
+    "WP6"
+   ],
+   "id": "T-013",
+   "name": "L3 Home Assistant configuration check (WSL ecco-l3) of the whole package set",
+   "owner": "WP2",
+   "proves": "Integrated check; WSL keep-alive per memory note."
+  },
+  {
+   "consumers": [],
+   "id": "T-014",
+   "name": "runner allow-list static and unit tests; P0.3 core suite (448 tests) kept green",
+   "owner": "WP3",
+   "proves": "Executor refuses anything outside the package allow-list; every allowed service is in this contract."
+  },
+  {
+   "consumers": [],
+   "id": "T-015",
+   "name": "runner replay of 11 Dec and closure of MS01/03/09/12/23",
+   "owner": "WP3",
+   "proves": "As architecture 13."
+  },
+  {
+   "consumers": [],
+   "id": "T-016",
+   "name": "SmartDeye inventory tool on recorded exports",
+   "owner": "WP4",
+   "proves": "Read-only."
+  },
+  {
+   "consumers": [
+    "WP2"
+   ],
+   "id": "T-017",
+   "name": "legacy readiness input package tests",
+   "owner": "WP4",
+   "proves": "HA-050..HA-054."
+  },
+  {
+   "consumers": [
+    "WP2"
+   ],
+   "id": "T-018",
+   "name": "Gentle nightly scheduler and effective target tests",
+   "owner": "WP5",
+   "proves": "Includes: never above the configured target; clamp to reserve; invalid intent falls back; start refused by latch, override, readiness."
+  },
+  {
+   "consumers": [],
+   "id": "T-019",
+   "name": "reserve and schedule hardening tests (R9 suites unchanged)",
+   "owner": "WP5",
+   "proves": "Latch gate in Free Power and Dump schedules; unavailable = blocked."
+  },
+  {
+   "consumers": [
+    "WP5"
+   ],
+   "id": "T-020",
+   "name": "intent entity tests and replay on recorded days",
+   "owner": "WP6",
+   "proves": "HA-120..HA-124."
+  },
+  {
+   "consumers": [],
+   "id": "T-021",
+   "name": "frontend node tests (Recovery panel, status strip, F4 placement)",
+   "owner": "WP7",
+   "proves": "Capped concurrency and heap (memory note)."
+  },
+  {
+   "consumers": [],
+   "id": "T-022",
+   "name": "dashboard render checks and preservation-gate dry run",
+   "owner": "WP7",
+   "proves": "Overview d92242fb and the private 3D card untouched by the gate."
+  },
+  {
+   "consumers": [],
+   "id": "T-023",
+   "name": "contract conformance, dashboards",
+   "owner": "WP7",
+   "proves": "Every entity id in dashboard YAML and card examples is in the contract or in the existing-used lists."
+  },
+  {
+   "consumers": [
+    "WP4",
+    "WP5",
+    "WP6",
+    "WP7"
+   ],
+   "id": "T-024",
+   "name": "site-render check of every new or changed deployable file",
+   "owner": "WP2",
+   "proves": "tools/ecco_site_render.py must render with a test site slug without error (new ids obey the {dev} pattern)."
+  }
+ ],
+ "text_max_chars": 200,
+ "tokens": {
+  "ct_state": [
+   "FRESH",
+   "AGING",
+   "STALE",
+   "IMPLAUSIBLE",
+   "FROZEN",
+   "UNKNOWN"
+  ],
+  "f4_emergency_reasons": [
+   "OWNER_STOP",
+   "SUPERVISION_LOST",
+   "BOOT_OPEN_OBLIGATION",
+   "BREACH_AT_FLOOR",
+   "PROTECTION_DATA_UNTRUSTED",
+   "HA_HAZARD",
+   "RUNNER_HAZARD",
+   "GRID_LOSS",
+   "OWNER_END_KEEP"
+  ],
+  "f4_planned_reasons": [
+   "TARGET_REACHED",
+   "WINDOW_END"
+  ],
+  "f4_state": [
+   "NONE",
+   "PENDING",
+   "VERIFIED",
+   "UNCONFIRMED"
+  ],
+  "gate_decision": [
+   "NONE",
+   "ALLOW",
+   "SIZED",
+   "HOLD",
+   "REFUSE"
+  ],
+  "legacy_stage": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "protection_response": [
+   "NONE",
+   "RAISES_BLOCKED",
+   "STEPPED_DOWN",
+   "F4_PENDING",
+   "F4_DONE"
+  ],
+  "published_state": [
+   "NONE",
+   "PROTECTING",
+   "RESTORING",
+   "PROTECTED",
+   "PROTECTIVE_HOLD",
+   "RECOVERED"
+  ],
+  "readiness_gentle": [
+   "NOT_READY",
+   "ATTENDED_READY",
+   "UNATTENDED_READY"
+  ],
+  "reason": [
+   "NONE",
+   "SUPERVISION_LOST",
+   "OPERATOR_APPLY",
+   "BOOT_OPEN_OBLIGATION",
+   "PLAN_LOST",
+   "SAFETY_TRIP",
+   "OWNER_STOP",
+   "OWNER_RESTORE",
+   "GRID_LOSS",
+   "PROTECTION_DATA_UNTRUSTED",
+   "OWNER_END_KEEP",
+   "BREACH_AT_FLOOR",
+   "HA_HAZARD"
+  ],
+  "record_state": [
+   "CLEAR",
+   "PREEMPT_REQUIRED",
+   "APPLY_IN_PROGRESS",
+   "LATCHED_COMPLETE",
+   "BLOCKED"
+  ],
+  "recovery_execute_actions": [
+   "RESTORE_PROFILE",
+   "REACTIVATE",
+   "ACCEPT",
+   "SET_MODE"
+  ],
+  "result": [
+   "NONE",
+   "PREEMPTED_ONLY",
+   "PREEMPTED_NO_PROFILE",
+   "ALREADY_AT_PROFILE",
+   "APPLIED_VERIFIED",
+   "BLOCKED_LEASE_RESTORE_LOCKED",
+   "BLOCKED_MARKER_DIVERGENCE",
+   "BLOCKED_PROFILE_UNAVAILABLE",
+   "BLOCKED_CONTEXT_MISMATCH",
+   "BLOCKED_LIVE_OUT_OF_DOMAIN",
+   "BLOCKED_SITE_CEILING",
+   "BLOCKED_APPLY_FAILED",
+   "PROTECTED_ONLY_BLOCKED_RAISE",
+   "PROTECTED_COMPLETE",
+   "PROTECTED_PARTIAL",
+   "BLOCKED_HEADROOM",
+   "BLOCKED_CT",
+   "BLOCKED_PROTECT_UNCONFIRMED",
+   "BLOCKED_DUAL_OBLIGATION",
+   "DURABLE_LOST",
+   "ACCEPTED_BY_OWNER"
+  ],
+  "urm_mode": [
+   "PROTECT_ONLY",
+   "FULL"
+  ]
+ },
+ "tou_defaults": {
+  "applies_to": "display, editor reset button, review annotation only; never written, never a recovery value",
+  "max": 100,
+  "min": 0,
+  "no_minimum": true,
+  "slot_target_soc": [
+   100,
+   5,
+   5,
+   5,
+   5,
+   5
+  ]
+ },
+ "work_packages": {
+  "WP1": "Firmware R1 (dongle): F4, T_cur, URM, profile V2, record V2, reboot policy, inhibits, counters, PENDING, protection-data trust",
+  "WP2": "Home Assistant safety and notification package: latch gate, alerts, readiness, Gentle package fixes, recovery scripts",
+  "WP3": "Commissioning runner and regression tool (offline workspace only)",
+  "WP4": "SmartDeye parity: inventory tool, canonical telemetry extension, legacy readiness inputs, Influx include plan",
+  "WP5": "Control, reserve and scheduling: nightly Gentle scheduler, effective target, reserve, TOU defaults, schedule hardening, inhibit sync",
+  "WP6": "Intelligence: intent layer, PR-7, plan core, Ghost wiring, solar dampening",
+  "WP7": "Dashboards: Production and Geek views, Recovery panel, status strip, F4 placement, upgraded Power Flow chart"
+ }
+}

@@ -1,0 +1,271 @@
+# ECCO Pro - start-inhibit sync: tells the dongle which start overrides are running (integration contract HA-113 and HA-114, API action SV-003,
+# decision OP-14; work package WP5).
+#
+# NOT INSTALLED, NOT LIVE-PROVEN. Offline only. The ONE thing this package does to the dongle is the call of the ESPHome action
+# esphome.ecco_clock_dongle_set_start_inhibit (kind, until_epoch). That action is RESTRICTIVE ONLY: it records "refuse a START until <time>" in the dongle
+# (durably, 16 byte record). It never writes an inverter register, never ends or changes a lease that is already running, and cannot start, raise, restore
+# or stop anything. The firmware refuses a START under the inhibit with R_START_SKIP_TONIGHT or R_START_OVERRIDE_ACTIVE and publishes the inhibits that are in
+# force in sensor.ecco_clock_dongle_ecco_start_inhibit (contract FW-081). It is a NEW Home Assistant to dongle write path (to an inhibit record, not to the
+# inverter) and is listed for the owner as safety-critical choice SC-7. The action is delivered by the firmware work package (WP1); until a firmware that
+# declares it is installed, every call fails, the sync age below grows and nothing else happens (fail closed: Home Assistant's own nightly start and the
+# guarded start scripts read the same override records and refuse by themselves).
+#
+# WHY. The override records (Hold battery, Prepare for power cut, Skip tonight; package ecco_plan_helpers.yaml) bind ECCO's own scheduled starts and the
+# card, not the dongle's own Start button (the stated limitation RG-ST3). With this sync the dongle itself knows that an override is running and refuses a
+# START from ANY caller, which closes the Start-button bypass for the overrides.
+#
+# WHAT IT PROVIDES
+#   sensor.ecco_start_inhibit_until_hold_battery / ..._skip_tonight / ..._prepare_power_cut   (internal) per kind: the running expiry as epoch seconds,
+#                                       0 when the record is readable and no override of that kind is running, `unreadable` when the record cannot be read
+#   sensor.ecco_start_inhibit_sync_expected   (internal) the override tokens that are running now, joined by comma, or NONE (HOLD_BATTERY, SKIP_TONIGHT,
+#                                       PREPARE_POWER_CUT; the same tokens the firmware publishes)
+#   sensor.ecco_start_inhibit_sync_state      (internal) IN_SYNC | PENDING | DONGLE_EXTRA | RECORD_UNREADABLE | DONGLE_UNREADABLE: the dongle's read-back against
+#                                       the records. PENDING means the dongle lacks a running override (the push has not reached it yet).
+#   sensor.ecco_start_inhibit_sync_age        HA-114: seconds since the last SUCCESSFUL push of all three kinds (unavailable until the first one)
+#   script.ecco_start_inhibit_push            ONE attempt of the push (also what a plan hand-over may call: contract SV-003 "called with every plan hand-over")
+#   automation.ecco_start_inhibit_sync        HA-113: pushes at every change of the export hold, its held_by attribute or a kind's expiry, 60 s after Home
+#                                       Assistant starts and every 5 minutes; a failed push is retried twice at 30 s and then left to the 5 minute cadence
+#
+# THE RULES OF THE PUSH
+#   - The expiry of each kind is read EXACTLY as the export hold sensor of ecco_plan_helpers.yaml reads it: two sources (the date-and-time helper's
+#     `timestamp` attribute and the absolute epoch record), raise-only (the LATER valid source wins), a kind is running while any valid source is later than
+#     now. A kind whose record cannot be read and is not running is `unreadable`: NOTHING is pushed for it (the dongle keeps the last value it holds, which is
+#     the restrictive choice; Home Assistant's own gates already refuse on an unreadable record).
+#   - Order: every running kind is pushed first (the restrictions), then every finished kind is cleared (until_epoch 0). A failure stops the push at that
+#     call; the success time is written only after all calls of the push succeeded.
+#   - A push never carries an epoch that is not a whole number above 1000000000, and never an override that Home Assistant does not hold.
+#   - It writes only its own two helpers, one persistent notification and the dongle action above. It calls no END, Force, Accept, recovery, stop or
+#     restore action, no number, no button, no switch.
+#
+# DEPLOY. Needs ecco_plan_helpers.yaml (the override records, the export hold) and a firmware that declares set_start_inhibit and publishes the start-inhibit
+# text. Install with a Home Assistant restart.
+
+input_datetime:
+  # The time of the last push that succeeded for all three kinds (written only by script.ecco_start_inhibit_push). A fresh install reads 1970 until the first one.
+  ecco_start_inhibit_sync_last_ok:
+    name: ECCO Start Inhibit Sync Last OK
+    has_date: true
+    has_time: true
+
+input_text:
+  ecco_start_inhibit_sync_last_result:
+    name: ECCO Start Inhibit Sync Last Result
+    max: 255
+
+template:
+  - sensor:
+      - name: ECCO Start Inhibit Until Hold Battery
+        unique_id: ecco_start_inhibit_until_hold_battery
+        icon: mdi:timer-lock-outline
+        state: >-
+          {%- set n = as_timestamp(now()) -%}
+          {%- set bad = ['unknown', 'unavailable', ''] -%}
+          {%- set a = state_attr('input_datetime.ecco_plan_override_hold_battery_expires', 'timestamp') | float(none) -%}
+          {%- set a = a if (a is number and a == a and states('input_datetime.ecco_plan_override_hold_battery_expires') not in bad) else none -%}
+          {%- set e = states('input_number.ecco_plan_override_hold_battery_expires_epoch') | float(none) -%}
+          {%- set e = e if (e is number and e == e and e >= 0 and e <= 4102444800) else none -%}
+          {%- set top = ([a, e] | reject('none') | list | max) if ((a is not none) or (e is not none)) else none -%}
+          {%- if top is not none and top > n -%}{{ (top | round(0, 'ceil')) | int }}
+          {%- elif a is none or e is none -%}unreadable
+          {%- else -%}0{%- endif -%}
+
+      - name: ECCO Start Inhibit Until Skip Tonight
+        unique_id: ecco_start_inhibit_until_skip_tonight
+        icon: mdi:timer-lock-outline
+        state: >-
+          {%- set n = as_timestamp(now()) -%}
+          {%- set bad = ['unknown', 'unavailable', ''] -%}
+          {%- set a = state_attr('input_datetime.ecco_plan_override_skip_tonight_expires', 'timestamp') | float(none) -%}
+          {%- set a = a if (a is number and a == a and states('input_datetime.ecco_plan_override_skip_tonight_expires') not in bad) else none -%}
+          {%- set e = states('input_number.ecco_plan_override_skip_tonight_expires_epoch') | float(none) -%}
+          {%- set e = e if (e is number and e == e and e >= 0 and e <= 4102444800) else none -%}
+          {%- set top = ([a, e] | reject('none') | list | max) if ((a is not none) or (e is not none)) else none -%}
+          {%- if top is not none and top > n -%}{{ (top | round(0, 'ceil')) | int }}
+          {%- elif a is none or e is none -%}unreadable
+          {%- else -%}0{%- endif -%}
+
+      - name: ECCO Start Inhibit Until Prepare For Power Cut
+        unique_id: ecco_start_inhibit_until_prepare_for_power_cut
+        icon: mdi:timer-lock-outline
+        state: >-
+          {%- set n = as_timestamp(now()) -%}
+          {%- set bad = ['unknown', 'unavailable', ''] -%}
+          {%- set a = state_attr('input_datetime.ecco_plan_override_prepare_power_cut_expires', 'timestamp') | float(none) -%}
+          {%- set a = a if (a is number and a == a and states('input_datetime.ecco_plan_override_prepare_power_cut_expires') not in bad) else none -%}
+          {%- set e = states('input_number.ecco_plan_override_prepare_power_cut_expires_epoch') | float(none) -%}
+          {%- set e = e if (e is number and e == e and e >= 0 and e <= 4102444800) else none -%}
+          {%- set top = ([a, e] | reject('none') | list | max) if ((a is not none) or (e is not none)) else none -%}
+          {%- if top is not none and top > n -%}{{ (top | round(0, 'ceil')) | int }}
+          {%- elif a is none or e is none -%}unreadable
+          {%- else -%}0{%- endif -%}
+
+      # The override tokens that are running now (the firmware's own words), or NONE. A kind that cannot be read and is not running adds nothing.
+      - name: ECCO Start Inhibit Sync Expected
+        unique_id: ecco_start_inhibit_sync_expected
+        icon: mdi:format-list-checks
+        state: >-
+          {%- set h = states('sensor.ecco_start_inhibit_until_hold_battery') | int(0) -%}
+          {%- set s = states('sensor.ecco_start_inhibit_until_skip_tonight') | int(0) -%}
+          {%- set p = states('sensor.ecco_start_inhibit_until_prepare_for_power_cut') | int(0) -%}
+          {%- set t = (['HOLD_BATTERY'] if h > 0 else []) + (['SKIP_TONIGHT'] if s > 0 else []) + (['PREPARE_POWER_CUT'] if p > 0 else []) -%}
+          {{ t | join(',') if t | length > 0 else 'NONE' }}
+
+      # The dongle's read-back against the records. Only the three override tokens are compared (the firmware publishes more inhibits).
+      - name: ECCO Start Inhibit Sync State
+        unique_id: ecco_start_inhibit_sync_state
+        icon: mdi:sync
+        state: >-
+          {%- set seen = states('sensor.ecco_clock_dongle_ecco_start_inhibit') -%}
+          {%- set exp = states('sensor.ecco_start_inhibit_sync_expected') -%}
+          {%- set kinds = ['HOLD_BATTERY', 'SKIP_TONIGHT', 'PREPARE_POWER_CUT'] -%}
+          {%- set unread = (1 if is_state('sensor.ecco_start_inhibit_until_hold_battery', 'unreadable') else 0)
+                           + (1 if is_state('sensor.ecco_start_inhibit_until_skip_tonight', 'unreadable') else 0)
+                           + (1 if is_state('sensor.ecco_start_inhibit_until_prepare_for_power_cut', 'unreadable') else 0) -%}
+          {%- if seen in ['unknown', 'unavailable', ''] -%}DONGLE_UNREADABLE
+          {%- else -%}
+            {%- set want = exp.split(',') if exp != 'NONE' else [] -%}
+            {%- set have = seen.split(',') -%}
+            {%- set missing = want | reject('in', have) | list | length -%}
+            {%- set extra = kinds | select('in', have) | reject('in', want) | list | length -%}
+            {%- if missing > 0 -%}PENDING
+            {%- elif unread > 0 -%}RECORD_UNREADABLE
+            {%- elif extra > 0 -%}DONGLE_EXTRA
+            {%- else -%}IN_SYNC{%- endif -%}
+          {%- endif -%}
+
+      # HA-114: seconds since the last push that succeeded. Unavailable until the first one (a fresh helper reads 1970) and when the stored time is in the future.
+      - name: ECCO Start Inhibit Sync Age
+        unique_id: ecco_start_inhibit_sync_age
+        icon: mdi:timer-sand
+        unit_of_measurement: s
+        state_class: measurement
+        availability: >-
+          {%- set ts = state_attr('input_datetime.ecco_start_inhibit_sync_last_ok', 'timestamp') | float(0) -%}
+          {{ states('input_datetime.ecco_start_inhibit_sync_last_ok') not in ['unknown', 'unavailable', ''] and ts > 1000000000 and ts <= as_timestamp(now()) + 60 }}
+        state: >-
+          {%- set ts = state_attr('input_datetime.ecco_start_inhibit_sync_last_ok', 'timestamp') | float(0) -%}
+          {%- set n = as_timestamp(now()) -%}
+          {{ ([n - ts, 0] | max | round(0) | int) if (states('input_datetime.ecco_start_inhibit_sync_last_ok') not in ['unknown', 'unavailable', ''] and ts > 1000000000 and ts <= n + 60) else 'unavailable' }}
+
+script:
+  # ONE attempt. Pushes the running kinds first, then clears the finished ones. A failed call stops the script with an error (Home Assistant logs it); the
+  # success time is written only when every call succeeded. Never called with an until_epoch that is not a whole number above 1000000000 (or exactly 0).
+  ecco_start_inhibit_push:
+    alias: "ECCO Start Inhibit Push"
+    description: >-
+      Tells the dongle which start overrides are running (set_start_inhibit, restrictive only). Pushes the running kinds first, then clears the finished ones;
+      a kind whose record cannot be read is left alone. Writes only its own helpers.
+    mode: single
+    sequence:
+      - variables:
+          items: >-
+            {{ [{'kind': 'HOLD_BATTERY', 'until': states('sensor.ecco_start_inhibit_until_hold_battery')},
+                {'kind': 'SKIP_TONIGHT', 'until': states('sensor.ecco_start_inhibit_until_skip_tonight')},
+                {'kind': 'PREPARE_POWER_CUT', 'until': states('sensor.ecco_start_inhibit_until_prepare_for_power_cut')}] }}
+          # a running kind carries a whole epoch above 1000000000 (and at most year 2100); a finished kind reads exactly 0; an unreadable kind is in neither list
+          running: >-
+            {%- set ns = namespace(r=[]) -%}
+            {%- for i in items -%}{%- set u = i.until | int(0) -%}{%- if u >= 1000000000 and u <= 4102444800 -%}{%- set ns.r = ns.r + [i] -%}{%- endif -%}{%- endfor -%}
+            {{ ns.r }}
+          finished: >-
+            {%- set ns = namespace(r=[]) -%}
+            {%- for i in items -%}{%- if i.until == '0' -%}{%- set ns.r = ns.r + [i] -%}{%- endif -%}{%- endfor -%}
+            {{ ns.r }}
+      - repeat:
+          for_each: "{{ running }}"
+          sequence:
+            - action: esphome.ecco_clock_dongle_set_start_inhibit
+              data:
+                kind: "{{ repeat.item.kind }}"
+                until_epoch: "{{ repeat.item.until | int(0) }}"
+      - repeat:
+          for_each: "{{ finished }}"
+          sequence:
+            - action: esphome.ecco_clock_dongle_set_start_inhibit
+              data:
+                kind: "{{ repeat.item.kind }}"
+                until_epoch: 0
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.ecco_start_inhibit_sync_last_ok
+        data:
+          timestamp: "{{ as_timestamp(now()) | int }}"
+
+automation:
+  # HA-113. Queued, so a change that arrives while a push (or its retry wait) is running is not lost.
+  - id: ecco_start_inhibit_sync
+    alias: "ECCO Start Inhibit Sync"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        id: change
+        entity_id:
+          - sensor.ecco_plan_export_hold
+          - sensor.ecco_start_inhibit_until_hold_battery
+          - sensor.ecco_start_inhibit_until_skip_tonight
+          - sensor.ecco_start_inhibit_until_prepare_for_power_cut
+        not_from:
+          - unknown
+          - unavailable
+      - trigger: homeassistant
+        id: ha_start
+        event: start
+      - trigger: time_pattern
+        id: cadence
+        minutes: "/5"
+    actions:
+      - if:
+          - condition: trigger
+            id: ha_start
+        then:
+          - delay:
+              seconds: 60
+      - variables:
+          t0: "{{ as_timestamp(now()) | int }}"
+      # Up to three attempts, 30 s apart. Nothing in the loop's own variables is read outside it: the success test is the helper's time against t0.
+      - repeat:
+          sequence:
+            - action: script.ecco_start_inhibit_push
+              continue_on_error: true
+            - if:
+                - condition: template
+                  value_template: >-
+                    {{ (state_attr('input_datetime.ecco_start_inhibit_sync_last_ok', 'timestamp') | float(0)) < (t0 | float(0)) and repeat.index < 3 }}
+              then:
+                - delay:
+                    seconds: 30
+          until:
+            - condition: template
+              value_template: >-
+                {{ (state_attr('input_datetime.ecco_start_inhibit_sync_last_ok', 'timestamp') | float(0)) >= (t0 | float(0)) or repeat.index >= 3 }}
+      - variables:
+          done: >-
+            {{ (state_attr('input_datetime.ecco_start_inhibit_sync_last_ok', 'timestamp') | float(0)) >= (t0 | float(0)) }}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ done }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_start_inhibit_sync_last_result
+                data:
+                  value: "{{ ('OK - the dongle was told: ' ~ states('sensor.ecco_start_inhibit_sync_expected'))[:250] }}"
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: ecco_start_inhibit_sync
+        default:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_start_inhibit_sync_last_result
+            data:
+              value: "FAILED - the dongle could not be told which start overrides are running (3 attempts); it keeps the inhibits it already holds"
+          - action: persistent_notification.create
+            data:
+              notification_id: ecco_start_inhibit_sync
+              title: "ECCO: the dongle was not told about the start overrides"
+              message: >-
+                The dongle did not accept the start-inhibit update after 3 attempts. It keeps the inhibits it already holds, and Home Assistant's own start
+                scripts still refuse while an override is running. Another attempt follows within 5 minutes. Nothing was changed on the inverter.

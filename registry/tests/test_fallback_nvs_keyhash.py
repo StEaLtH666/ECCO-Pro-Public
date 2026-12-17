@@ -230,7 +230,9 @@ check(f"entity preferences: {n_num} restore numbers and {n_sw} switches across a
       # FB-B2: n_sw 9 -> 10 - the one new template switch `ECCO Fallback Profile Arm` (fallback_profile_arm, restore_mode
       # ALWAYS_OFF: no preference key is created for it; like the other ALWAYS_OFF arms it is counted as a historic superset, and
       # its two entity keys are covered by the collision checks below).
-      n_num == 6 and n_sw == 10 and not any(p == "select" for p, _n in ENTITIES))
+      # r1fw1 (ECCO R1 firmware wiring): n_sw 10 -> 11 - the one new template switch `ECCO Recovery Arm` (ecco_recovery_arm, restore_mode ALWAYS_OFF: no preference key is created for it; like the other
+      # ALWAYS_OFF arms it is counted as a historic superset, and its two entity keys enter the universe of the collision checks below with every other R1 entity)
+      n_num == 6 and n_sw == 11 and not any(p == "select" for p, _n in ENTITIES))
 check("entity key known answers (ESPHome 2026.8.2 helpers): 'Clock Correction Threshold' 3507116908 / beta 2340601518, "
       "'Automatic Clock Sync' 2578858645 / 2949609849, 'Dump to Grid Stop SOC' 3156274043 / 1118637223",
       (object_id_hash("Clock Correction Threshold"), raw_name_hash("Clock Correction Threshold"),

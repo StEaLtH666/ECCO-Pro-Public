@@ -322,12 +322,16 @@ check(
 print("")
 print("[17] restore_dump_to_grid_snapshot never clears dump_snapshot_valid before a verified restore")
 false_count = len(re.findall(r"id\(dump_snapshot_valid\)\s*=\s*false", FIRMWARE_TEXT))
+# R1 (WP1 round 5, D4h): a fifth, declared place - the Universal Recovery Manager's R2 terminate-in-place in the pump script r1_pump retires the obligation as "ended by recovery" (the durable
+# marker is committed CLEAR first, then the RAM flags follow; nothing is written to the inverter and the lease's own raising restore is never called). It is pinned below to that one script.
+_pump_text = re.search(r"\n  - id: r1_pump\n.*?(?=\n  - id: |\n[a-z_]+:)", FIRMWARE_TEXT, re.S)
+_pump_false = len(re.findall(r"id\(dump_snapshot_valid\)\s*=\s*false", _pump_text.group(0) if _pump_text else ""))
 check(
-    "dump_snapshot_valid is only ever cleared in exactly four places - on_boot loading an already-CLEAR "
+    "dump_snapshot_valid is only ever cleared in exactly five places - on_boot loading an already-CLEAR "
     "durable marker, the verified-restore success branch, the zero-I/O PENDING_CLEAR clear-only step "
-    "(2026-09-26 review fix), and Accept Current State's zero-write clear",
-    false_count == 4,
-    f"found {false_count} occurrences",
+    "(2026-09-26 review fix), Accept Current State's zero-write clear, and R1's terminate-in-place (the recovery manager's R2, in r1_pump only)",
+    false_count == 5 and _pump_false == 1,
+    f"found {false_count} occurrences, {_pump_false} in r1_pump",
 )
 check(
     "the restore-path clear happens inside restore_dump_to_grid_snapshot's own verified-success branch, "

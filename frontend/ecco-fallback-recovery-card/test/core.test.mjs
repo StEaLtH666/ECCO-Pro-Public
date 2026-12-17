@@ -236,19 +236,19 @@ test('blocker texts: every sv code, exact wording of design 5.4', () => {
     { hhmm: 2461, w: 3000, soc: 20, src: 0x0120 },
   ];
   const ctx = { reg244: 0, reg243: 5, slots };
-  assert.equal(blockerText('244X', ctx), 'Export mode is Allow Export: Fallback V1 can only save a Zero Export profile (244 = 2).');
-  assert.equal(blockerText('244X', { reg244: 1 }), 'Export mode is Essentials: Fallback V1 can only save a Zero Export profile (244 = 2).');
-  assert.equal(blockerText('244X', { reg244: 7 }), 'Export mode is unrecognised (7): Fallback V1 can only save a Zero Export profile (244 = 2).');
-  assert.equal(blockerText('PWRL2', ctx), 'Slot 2 power 300 W is below the 500 W V1 minimum.');
+  assert.equal(blockerText('244X', ctx), 'Export mode is Allow Export: a saved profile can only hold Zero Export (244 = 2).');
+  assert.equal(blockerText('244X', { reg244: 1 }), 'Export mode is Essentials: a saved profile can only hold Zero Export (244 = 2).');
+  assert.equal(blockerText('244X', { reg244: 7 }), 'Export mode is unrecognised (7): a saved profile can only hold Zero Export (244 = 2).');
+  assert.equal(blockerText('PWRL2', ctx), 'Slot 2 power 300 W is below the 500 W minimum of a saved profile.');
   assert.equal(blockerText('PWRH3', ctx), "Slot 3 power 9000 W is above 8000 W (or above this site's configured ceiling).");
   assert.equal(blockerText('SOCH4', ctx), 'Slot 4 target SOC 120 % is above 100 %.');
-  assert.equal(blockerText('SRCG4', ctx), 'Slot 4 source Generator / Grid + Generator is unsupported in V1.');
-  assert.equal(blockerText('MODE5', ctx), 'Slot 5 mode General / Backup / Charge is unsupported in V1.');
+  assert.equal(blockerText('SRCG4', ctx), 'Slot 4 source Generator / Grid + Generator cannot be saved in a profile.');
+  assert.equal(blockerText('MODE5', ctx), 'Slot 5 mode General / Backup / Charge cannot be saved in a profile.');
   assert.equal(blockerText('BITS6', ctx), 'Slot 6 has undecoded bits 0x0120 set.');
   assert.equal(blockerText('HHMM6', ctx), 'Slot 6 start 2461 is not a valid HH:MM time.');
   assert.equal(blockerText('243X', ctx), 'Energy-management model 5 is not recognised (0 Battery First, 1 Load First).');
   // values the entities did not carry drop out instead of printing undefined
-  assert.equal(blockerText('PWRL1', {}), 'Slot 1 power is below the 500 W V1 minimum.');
+  assert.equal(blockerText('PWRL1', {}), 'Slot 1 power is below the 500 W minimum of a saved profile.');
   assert.equal(blockerText('243X', {}), 'Energy-management model is not recognised (0 Battery First, 1 Load First).');
   assert.equal(blockerText('BITS1', {}), 'Slot 1 has undecoded bits set.');
   // RING is not an sv code (an invalid ring is warning W6): it is reported as unknown, never decoded
@@ -407,8 +407,8 @@ test('derivation survives an empty / hostile entity set without throwing', () =>
 test('candidate blockers and notes come from sv, prior and the class (not from the mockup)', () => {
   const ns = build('not_saveable').vm;
   assert.deepEqual(ns.blockers, [
-    'Slot 2 power 300 W is below the 500 W V1 minimum.',
-    'Slot 4 source Generator / Grid + Generator is unsupported in V1.',
+    'Slot 2 power 300 W is below the 500 W minimum of a saved profile.',
+    'Slot 4 source Generator / Grid + Generator cannot be saved in a profile.',
   ]);
   const un = build('not_saveable_unreadable').vm;
   assert.deepEqual(un.blockers, ['Stored profile is UNREADABLE: saving stays disabled until the dongle restarts.']);
@@ -622,7 +622,7 @@ test('check labels, order and the six rows', () => {
   const checks = buildChecks(vm, tv);
   assert.deepEqual(checks.map((c) => c.label), [
     'Both read passes identical',
-    'Profile values valid for Fallback V1',
+    'Profile values can be saved',
     'Candidate not expired',
     'No temporary operation active',
     'Supervision stable',
@@ -690,13 +690,13 @@ test('live match: precedence of design 4.3', () => {
   assert.equal(lm('unusable').word, 'UNKNOWN');
   assert.equal(lm('reading').word, 'CHECKING');
   assert.equal(lm('idle_saved').word, 'UNKNOWN');
-  assert.equal(lm('idle_saved').sentence[0], 'Press Review Current Configuration to compare. Live comparison without a review arrives in FB-B3.');
+  assert.equal(lm('idle_saved').sentence[0], 'Press Review Current Configuration to compare.');
   assert.equal(lm('ready_match').word, 'MATCHES SAVED PROFILE');
   assert.equal(lm('ready_diff').word, 'DIFFERS');
   assert.equal(lm('ready_ctx_diff').word, 'DIFFERS (CONTEXT)');
   assert.deepEqual(lm('ready_diff').chips, ['Slot 2 power', 'Slot 4 source / mode']);
   assert.equal(lm('ready_match').chips.length, 0);
-  assert.match(lm('ready_info_diff').sentence.join(''), /Info-only values differ \(not restored by Fallback V1\)\.$/);
+  assert.match(lm('ready_info_diff').sentence.join(''), /Info-only values differ \(not restored from the saved profile\)\.$/);
   assert.match(lm('ready_diff').sentence[0], /in 2 places \(as of the review $/);
   assert.match(lm('ready_ctx_diff').sentence[0], /^Slot times or context differ from the saved profile in 1 place \(/);
   assert.equal(lm('expired').word, 'UNKNOWN', 'no candidate -> unknown, never a pretended continuous match');
@@ -823,8 +823,8 @@ test('unusable sentences for every unusable class (S5 S-5, S-6a to S-6d, stale)'
   assert.match(unusableSentence('SAVE_UNCONFIRMED'), /last save could not be confirmed/);
   assert.match(unusableSentence('UNREADABLE'), /storage read error/);
   assert.match(unusableSentence('CORRUPT'), /never overwritten from the dashboard/);
-  assert.equal(unusableSentence('PROFILE_LOST', 7), 'The saved profile (last known generation 7) is missing from storage. Review and save a new known-good profile.');
-  assert.equal(unusableSentence('PROFILE_LOST', null), 'The saved profile is missing from storage. Review and save a new known-good profile.');
+  assert.equal(unusableSentence('PROFILE_LOST', 7), 'The saved profile (last known generation 7) is missing from storage. Review and save a new profile.');
+  assert.equal(unusableSentence('PROFILE_LOST', null), 'The saved profile is missing from storage. Review and save a new profile.');
   assert.equal(unusableSentence('PROFILE_STALE'), 'Saved profile is out of step with its record - review and save again.');
   assert.match(unusableSentence('CORRUPT_DOMAIN'), /outside the supported range/);
 });
@@ -961,7 +961,7 @@ test('RD1: eligible needs READY, sv=OK, a save-permitting prior class and a 16-h
   // sv texts are the sv-code texts, also for a READY candidate
   const no = cases['sv=NO'];
   assert.equal(no.review, 'ready');
-  assert.deepEqual(no.svBlockers, ['Export mode is Zero Export: Fallback V1 can only save a Zero Export profile (244 = 2).']);
+  assert.deepEqual(no.svBlockers, ['Export mode is Zero Export: a saved profile can only hold Zero Export (244 = 2).']);
   assert.equal(buildChecks(no, tvFor(no))[1].detail, no.svBlockers[0]);
   const unconfirmed = cases['sv unconfirmed (-)'];
   assert.equal(buildChecks(unconfirmed, tvFor(unconfirmed))[1].detail, card.SV_UNCONFIRMED_BLOCKER);
@@ -1057,7 +1057,7 @@ test('(b): B3 IDLE with a stale "CANDIDATE READY" B9 is no candidate: no ID, no 
     assert.deepEqual(buildChecks(vm, tv).map((c) => c.state), ['unknown', 'unknown', 'unknown', 'unknown', 'pass', 'pass']);
     const c4 = card.renderCandidate(vm, {}, FMT, tv).inner;
     assert.match(c4, /NO CANDIDATE/);
-    assert.doesNotMatch(c4, /Eligible|Candidate ID|Save Fallback Profile|data-t=/);
+    assert.doesNotMatch(c4, /Eligible|Candidate ID|Save profile<|data-t=/);
     assert.equal(buildRegisterTable(vm).mode, 'none');
     assert.equal(reviewButtonState(vm).disabled, false, 'and the operator can simply review again');
   }
@@ -1157,7 +1157,7 @@ test('ACCEPT0: "31 of 31 registers matched" is said only when the information-on
   assert.deepEqual(info.lm.chips, [], 'information-only registers are not settings: no chips');
   assert.equal(
     info.text,
-    'All compared settings and context matched at the review age ago. Info-only values differ (not restored by Fallback V1).',
+    'All compared settings and context matched at the review age ago. Info-only values differ (not restored from the saved profile).',
   );
   assert.doesNotMatch(info.text, /31 of 31/);
 
@@ -1169,7 +1169,7 @@ test('ACCEPT0: "31 of 31 registers matched" is said only when the information-on
     if (di === 0) assert.match(text, /^31 of 31 registers matched at the review age ago\.$/, 'di=00');
     else {
       assert.doesNotMatch(text, /31 of 31/, `di=${hex}`);
-      assert.match(text, /^All compared settings and context matched at the review age ago\. Info-only values differ \(not restored by Fallback V1\)\.$/, `di=${hex}`);
+      assert.match(text, /^All compared settings and context matched at the review age ago\. Info-only values differ \(not restored from the saved profile\)\.$/, `di=${hex}`);
     }
   }
 });
@@ -1201,7 +1201,7 @@ test('ACCEPT0: the rendered Live Match card never shows "31 of 31" next to a mar
   const r = renderScenario('ready_info_diff');
   const c2 = textNodes(r.out.cards.c2.inner, r.tv).join(' ');
   assert.match(c2, /MATCHES SAVED PROFILE/);
-  assert.match(c2, /All compared settings and context matched at the review .* ago\. Info-only values differ \(not restored by Fallback V1\)\./);
+  assert.match(c2, /All compared settings and context matched at the review .* ago\. Info-only values differ \(not restored from the saved profile\)\./);
   assert.doesNotMatch(c2, /31 of 31/);
   assert.match(r.out.cards.c6.inner, /7000<span class="was">◀ 8000<\/span>/, 'the summary marks the information registers that differ');
   const m = renderScenario('ready_match');
@@ -1651,7 +1651,7 @@ test('FB-B2 save gate: each prerequisite failing alone stops the save, with the 
   g = gateFor('arm_on_ready', { review: base.review.replace('st=CANDIDATE_READY', 'st=CANDIDATE_NOT_SAVEABLE') }).gate;
   assert.equal(itemOf(g, 'candidate').detail, 'This candidate is not saveable: see the reasons above');
   g = gateFor('arm_on_ready', { review: base.review.replace('sv=OK', 'sv=NO:244X') }).gate;
-  assert.equal(itemOf(g, 'candidate').detail, 'Export mode is Zero Export: Fallback V1 can only save a Zero Export profile (244 = 2).');
+  assert.equal(itemOf(g, 'candidate').detail, 'Export mode is Zero Export: a saved profile can only hold Zero Export (244 = 2).');
   g = gateFor('arm_on_ready', { review_id: '-' }).gate;
   assert.equal(itemOf(g, 'candidate').detail, 'The candidate has no valid ID, so it cannot be saved.');
   g = gateFor('arm_on_ready', { review: 'st=IDLE;prior=-;exp=-;warn=-;obl=-;latch=-;sv=-', review_id: '-' }).gate;

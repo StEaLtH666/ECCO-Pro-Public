@@ -18,3 +18,11 @@ frontend/ecco-energy-actions-card/dist/*.js -whitespace
 frontend/ecco-flow-3d-card/dist/*.js -whitespace
 # A unified diff keeps a single space on each blank context line; the Ghost diagnostics wiring patch (see its test) is a diff.
 custom_components/ecco_intelligence/tests/ghost_diag_wiring.patch -whitespace
+# UI3: the same Lit/esbuild false positive for the bundles of the new cards (the tab inside Lit's own whitespace-matching class)
+frontend/ecco-charging-card/dist/*.js -whitespace
+frontend/ecco-exporting-card/dist/*.js -whitespace
+frontend/ecco-controls-card/dist/*.js -whitespace
+frontend/ecco-strategy-card/dist/*.js -whitespace
+frontend/ecco-scene-shell/dist/*.js -whitespace
+# the design package's three stylesheets are LF in the repository whatever core.autocrlf says (their sha256 is pinned over LF)
+frontend/ecco-design/src/*.css text eol=lf

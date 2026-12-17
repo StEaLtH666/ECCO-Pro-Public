@@ -146,9 +146,36 @@ import _r9_scope as _r9  # noqa: E402
 import _pex0_scope as _pex0  # noqa: E402
 import _ptt1_scope as _ptt1  # noqa: E402
 import _pub0_scope as _pub0  # noqa: E402
+import _rrb1_scope as _rrb1  # noqa: E402
+import _rrs1_scope as _rrs1  # noqa: E402
+import _rsg1_scope as _rsg1  # noqa: E402
+import _rpn1_scope as _rpn1  # noqa: E402
+import _wpc1_scope as _wpc1  # noqa: E402
+import _wpc2_scope as _wpc2  # noqa: E402
+import _sdp1_scope as _sdp1  # noqa: E402
+import _int1_scope as _int1  # noqa: E402
+import _int2_scope as _int2  # noqa: E402
+import _fixfw1_scope as _fixfw1  # noqa: E402
+import _fixfw2_scope as _fixfw2  # noqa: E402
+import _fixfw3_scope as _fixfw3  # noqa: E402
+import _fixfw4_scope as _fixfw4  # noqa: E402
+import _ui3_scope as _ui3  # noqa: E402
+import _uifix_scope as _uifix  # noqa: E402
+import _ui4_scope as _ui4  # noqa: E402
+import _fixfw5_scope as _fixfw5  # noqa: E402
+import _fixfw6_scope as _fixfw6  # noqa: E402
+import _fixfw7_scope as _fixfw7  # noqa: E402
+import _fixfw8_scope as _fixfw8  # noqa: E402
+import _ha7_scope as _ha7  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
+import _sgt1_scope as _sgt1  # noqa: E402
+import _wp2a_scope as _wp2a  # noqa: E402
+import _exc1_scope as _exc1  # noqa: E402
+import _csm1_scope as _csm1  # noqa: E402
+import _r1fw1_scope as _r1fw1  # noqa: E402
 import _tag_inventory as _tags  # noqa: E402
+import _ttr1_scope as _ttr1  # noqa: E402
 import _wsc1_scope as _wsc1  # noqa: E402
 
 FIRMWARE = "firmware/ecco_clock_dongle_stage3_4_free_power.yaml"
@@ -1696,7 +1723,524 @@ TSR1 = Entry(
          "fourth invertible transform on the acs1x text (13 pairs), the acs1, acs1c and acs1x records unchanged: ZERO firmware, registry data, deployment, dashboard, frozen-file or "
          "reserved-token-allowlist change, unchanged write surface",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1)
+# ttr1 (time trust: THREE CLOCKS, ONE EXPLICIT TIMING-SAFETY INPUT, read only; offline, nothing installed; _ttr1_scope.py): made on the export after bpd1. ADDED: the package, its suite and the
+# test support module of that suite. CHAIN-PINNED edit: the deployment manifest (one stanza with its comment block). Measured, not declared: no delta, no op path; ZERO firmware, registry data,
+# Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation; the package is template entities only (no automation, helper, script, trigger, action or service call) and writes nothing.
+TTR1 = Entry(
+    id="ttr1", pr="TTR1", commit="unmerged",
+    reverts=dict(_ttr1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after ttr1
+        HA_MANIFEST: "72c58a81672aa056948716c419e7094d4d3e334b3587022f77746ce643e7f7e9",
+    },
+    added_files=_ttr1.ADDED_FILES,
+    # _pex.fingerprint(TTR1): hashes its parent bpd1's fingerprint and every declaration above
+    fingerprint="91b4b9e2e6cbc0c112d4c199332653f83b6f3b200786c7a2f8ae500a5acb82c9",
+    note="the time trust inputs (read only): a trust state for each of three clocks (Home Assistant, the dongle's NTP time, the inverter's), the worst of the three and three yes/no consumers, as template "
+         "entities that read eight entities the dongle already publishes and write nothing; an input that is missing, unavailable, unknown or not a finite number is never TRUSTED; nothing is wired to a "
+         "gate yet; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, no service call",
+)
+# sgt1 (the shared START GATE for Charge Battery and Export to Grid, a GUARDED FREE POWER START and the IN-LEASE END GUARDS; offline, nothing installed, the gate is SOFT; _sgt1_scope.py): made on the export after
+# ttr1. ADDED: the four packages (the gate and three lease guards, one file each), their suite and the test support module of that suite. CHAIN-PINNED edit: the deployment manifest (four stanzas with their comment blocks). Measured, not declared: no delta, no
+# op path; ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; no existing package, card or dashboard is edited (the start bypass detector, smr1 and the schedules are untouched). The guarded
+# start stages and presses the dongle's EXISTING Free Power start button as the scheduled start and the card do, and the guards only press the two EXISTING End buttons: no register operation of its own.
+SGT1 = Entry(
+    id="sgt1", pr="SGT1", commit="unmerged",
+    reverts=dict(_sgt1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after sgt1
+        HA_MANIFEST: "5d9de81bbc6577136ed0ce0c99fb171a6cab20f3818682c9b7bef9181a3a3a6e",
+    },
+    added_files=_sgt1.ADDED_FILES,
+    # _pex.fingerprint(SGT1): hashes its parent ttr1's fingerprint and every declaration above
+    fingerprint="1f249d7034f91e9f05f218f8b697ecd81b2a864dc3a055a56cc9cae68cbaf097",
+    note="the shared start gate (two template binary sensors, the grid-import ceiling helper with no initial value, a guarded Free Power start script) and three in-lease END guards, each its own package file needing "
+         "the owner's separate install authorisation (the Free Power guards press the operator's End only for a verified running lease, at most once per lease); the gate is soft (the dongle's own Start button bypasses it), the card is not changed, a missing or unreadable input closes the gate, the guards only press "
+         "an existing End button and never act at a restart, a reload or a reconnect; ZERO firmware, registry data, Intelligence or ecco_core change, no register operation of its own",
+)
+# exc1 (the EXPORT COORDINATOR v0: a READ-ONLY SHADOW proposal for Export to Grid, item N3 of the architecture reconciliation; offline, nothing installed, the gates are SOFT; _exc1_scope.py): made on the export after
+# sgt1. ADDED: the package, its suite and the test support module of that suite. CHAIN-PINNED edit: the deployment manifest (one stanza with its comment block). Measured, not declared: no delta, no op path;
+# ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; no existing package, card or dashboard is edited (the start gate and the time trust package, whose suites pin who may read them,
+# are not edited; since slice S-A2 of the shared control integration this package mentions exactly two of their entities, whole, the Export start gate and the leases consumer, under the reader lists of those
+# suites that the control state commits widened deliberately, design decision D-PIN). ONE existing suite is edited, home-assistant/tests/test_ecco_start_gate.py, only so that its two pins on sgt1's own state (the last five manifest stanzas, and the entry's
+# checkpoint and position) are read as of sgt1, with every later entry's manifest edit undone, as the older suites' pins are: every assertion is kept, only "sgt1 is the newest entry" is dropped, which no later
+# entry can satisfy. The package is template entities only (no automation, helper, script, trigger, action or service call): no register operation, no write of any kind.
+EXC1 = Entry(
+    id="exc1", pr="EXC1", commit="unmerged",
+    reverts=dict(_exc1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after exc1
+        HA_MANIFEST: "89824472a18f77599df70a1d20bf2160e53a692ccf33a569597e07cefa2c4fab",
+    },
+    added_files=_exc1.ADDED_FILES,
+    # _pex.fingerprint(EXC1): hashes its parent sgt1's fingerprint and every declaration above
+    fingerprint="d0ab28be0a0cebb23119eafafd333d0081b68a53219d35384dc8094780f3ee3d",
+    note="the export coordinator v0 (nine template sensors: a proposal for an Export to Grid start from measured values, a re-target shadow and a comparison with the running lease); a read-only shadow, "
+         "only the control state read model reads it, the gates are soft, it reads the Export start gate and the leases consumer of the time trust package only as far as the two pinned reader lists (widened deliberately, D-PIN) allow, "
+         "its model carries no time of its evaluation, every missing or implausible input makes it INVALID; "
+         "ZERO firmware, registry data, Intelligence or ecco_core change, no register operation, no service call",
+)
+# csm1 (the CONTROL STATE read model: one display for Charge Battery and Export to Grid, slice S-A1 of the shared control integration; offline, nothing installed, the gates are SOFT; _csm1_scope.py): made on the export after
+# exc1. ADDED: the package, its suite and the test support module of that suite. CHAIN-PINNED edit: the deployment manifest (one stanza with its comment block). Measured, not declared: no delta, no op path;
+# ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; no existing package, card or dashboard is edited. TWO existing suites are edited, each only to widen a pinned list of the packages that
+# may read a fact, DELIBERATELY and exactly as the design (decision D-PIN) names it: home-assistant/tests/test_ecco_start_gate.py (the gates' readers: the export gate by the export coordinator and the control state
+# package, the charge gate by the control state package) and home-assistant/tests/test_ecco_time_trust.py (READERS and PINNED_READERS: the export coordinator and the control state package, for the leases consumer
+# only); both widenings are pinned by mutants. The package is three template sensors only (no automation, helper, script, trigger, action or service call): no register operation, no write of any kind. The entries
+# must be re-sealed in merge order when main's chain moves: 70, 72, 74, this one, then the reserve branch.
+CSM1 = Entry(
+    id="csm1", pr="CSM1", commit="unmerged",
+    reverts=dict(_csm1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after csm1
+        HA_MANIFEST: "1fadbb10ab5e42cb314405cff0056557fd3889c4851838ffcbd8c5d74aa99911",
+    },
+    added_files=_csm1.ADDED_FILES,
+    # _pex.fingerprint(CSM1): hashes its parent exc1's fingerprint and every declaration above
+    fingerprint="416dc1ceea8f10461fff35744e435617926807791da7b6af871486b6d16cce93",
+    note="the control state read model (three template sensors: a lifecycle state, why, the next action, what blocks a start and what the lease holds for Charge Battery and for Export to Grid, and who holds the "
+         "inverter settings); a display, never a gate, nothing may read it, the gates are soft, every unreadable input makes it UNKNOWN and never ready, no measurement and no moving time in an attribute; "
+         "ZERO firmware, registry data, Intelligence or ecco_core change, no register operation, no service call",
+)
+# rrb1 (the battery reserve: the inverter-register READ-BACK and the dongle-LOST alert; offline, nothing installed; _rrb1_scope.py): made on the export after epc4 (the
+# newest entry on main when it was written), so its parent is epc4; when another entry merges first this entry's fingerprint must be sealed again (registry/tests/_pex.py `sealed`, the tool
+# reseal.py of the merge sequence) and, if that entry edits the manifest too, its manifest checkpoint recomputed. The id is rrb1, not rsv1: rsv1 is an older entry (the reserve helper's first-run
+# value). ADDED: two Home Assistant packages (ecco_reserve_floor_status.yaml, ecco_dongle_lost_alert.yaml), a test model and a suite for each, and the scope module. The guarded reserve set
+# script (reserve control) is NOT part of this entry: it is a second writer of the reserve helper and has its own entry (rrs1). CHAIN-PINNED edit: the deployment manifest (two stanzas with their
+# comment blocks). Measured, not declared: no delta, no op path; ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation. Neither package writes
+# anything but persistent notifications (no inverter, dongle, TOU slot, register or helper).
+RRB1 = Entry(
+    id="rrb1", pr="RRB1", commit="unmerged",
+    reverts=dict(_rrb1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after rrb1
+        HA_MANIFEST: "d93cd63d8b98009522f199c3d98a33b4ca86b311856aedbe077913ffc28d6657",
+    },
+    added_files=_rrb1.ADDED_FILES,
+    # _pex.fingerprint(RRB1): hashes its parent epc4's fingerprint and every declaration above
+    fingerprint="ae562b788b299f57c92f258bc6ccc94ba669b48a34d4f7d5fec5fc57d07dbe5e",
+    note="the battery reserve, two packages: the read-back of what the inverter's registers say about the reserve (a floor from the non-charging TOU slots and the shutdown SOC, compared with the "
+         "plan's effective reserve; a register is not behaviour, so no claim of enforcement, and no behavioural check), and a notice that no firmware guard may be running when the dongle is "
+         "lost while a lease, or the restore a half-made start owes, is reported; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, no inverter, dongle or helper write",
+)
+# wp2a (WP2, round 1; _wp2a_scope.py): made on the export after rrb1 (the newest entry of the v1 release-candidate base), so its parent is rrb1; the integrator re-links and re-seals it in merge order
+# (reseal.py of the merge sequence: the fingerprint and the manifest checkpoint). ADDED: five Home Assistant packages, the test model and four suites, the scope module. CHAIN-PINNED edit: the
+# deployment manifest (five stanzas). FROZEN edits: the profile actions package (header comment and four operator-only recovery scripts), the system health package (L6 paused is UNKNOWN, L8 an
+# ordinary manual write under 30 s is not a WARNING) and the fallback status package (L6 paused reads Unknown). Nothing is installed.
+WP2A = Entry(
+    id="wp2a", pr="WP2A", commit="unmerged",
+    reverts=dict(_wp2a.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after wp2a
+        HA_MANIFEST: "8263008d7499db50fe9455a1f3aa44d115df40359a5b43a68f041d3acd304941",
+    },
+    added_files=_wp2a.ADDED_FILES,
+    frozen_reverts=dict(_wp2a.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of each frozen file after wp2a; as of pub0 each is its pub0 manifest result
+        _wp2a.ACTIONS_REL: "c6e0de711a02c97d5cf56e82e25dc8858dc49de9203ca93338aa6dc3c9816385",
+        _wp2a.HEALTH_REL: "d165cc4c3a2c3f9b2d4280c5b905aad7ea614869ac6dd64c22b25136a4b05e4b",
+        _wp2a.FBSTATUS_REL: "68af027e9667872783f88dba880203397bfac4f98e03928f8af88c0eae3391ff",
+        _wp2a.FBTEST_REL: "4fac8bb7ee566292fee569b483081a53dbf9ecb9d6edb9e894e019906939b4f5",
+        _wp2a.SHADOWUX_REL: "8d86ed8a952718d742bab2e21a02df262f89da31de5b2a14114032814d3c5769",
+        _wp2a.HACONTRACT_REL: "eeaaea9f72f8f3dc64f1ca24eccfe81cc6854d4ef1f1bf3c23bd6e5f5ed0dee8",
+    },
+    # _pex.fingerprint(WP2A): hashes its parent rrb1's fingerprint and every declaration above
+    fingerprint="6ebf5a3daf0d9712225f48fa6c5815a2d3dd50979eea1572cdabc14b697d6e9f",
+    note="the WP2 Home Assistant safety and notification package, round 1: the recovery latch gate (binary_sensor.ecco_recovery_latch, the one Home Assistant input for the dongle's latch, unavailable means blocked), the status banner, the dongle event relay, the alert path (conditions, escalation, channels, drill, runner dead-man), the Gentle readiness and legacy-writer stage that replace the arm and the acknowledgement as the START precondition, and four operator-only recovery scripts in the profile actions package; ZERO firmware, registry data, Intelligence or ecco_core change, no inverter, dongle or helper write from any new package except the operator scripts, which no automation calls",
+)
+# rrs1 (the battery reserve: ONE guarded SET script, split out of the first rrb1 draft; offline, nothing installed; _rrs1_scope.py): made on rrb1, so its parent is rrb1; when another entry merges first
+# this entry's fingerprint must be sealed again (registry/tests/_pex.py `sealed`, the tool reseal.py of the merge sequence) and, if that entry edits the manifest too, its manifest checkpoint recomputed.
+# ADDED: one Home Assistant package (ecco_reserve_control.yaml), its test model and suite, and the scope module. CHAIN-PINNED edit: the deployment manifest (one stanza with its comment block). Measured,
+# not declared: no delta, no op path; ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation. The package writes only input_number.ecco_minimum_reserve_soc (a
+# Home Assistant helper), its own result text and persistent notifications. It is a second writer of the reserve helper, which home-assistant/tests/test_ecco_reserve_default.py pinned at one: widening that
+# pin was an OWNER DECISION (taken on 29 Nov 2026, as code only), kept as the one last separate commit of the branch (an ordinary edit of a test file added by rsv1; it changes no declaration of this entry).
+RRS1 = Entry(
+    id="rrs1", pr="RRS1", commit="unmerged",
+    reverts=dict(_rrs1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after rrs1
+        HA_MANIFEST: "0fbd92ae4d53a4d2dec13447808804f9567759ee0167f0faf47cb7c60280ac21",   # refreshed 29 Nov 2026: the manifest comment states the owner decision (was 9e374143176d)
+    },
+    added_files=_rrs1.ADDED_FILES,
+    # _pex.fingerprint(RRS1): hashes its parent rrb1's fingerprint and every declaration above
+    fingerprint="56a189597127102015ff745c181d9f12b4d5dca076fc7083ea88fc0eb60d5cc1",
+    note="the battery reserve, ONE guarded script that sets the owner's reserve helper (and nothing else): validation, the helper's own range, a confirmation when the value is below the plan's reserve or "
+         "the owner's own, a stamped WRITING text before the write and a read-back after it; a second writer of the helper, so the pinned one-writer suite needs the owner's decision (a separate commit); "
+         "ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, no inverter or dongle write",
+)
+# rsg1 (the first-run seed's RESERVE GUARD: the seed and the reserve control script cannot overwrite one another; offline, nothing installed; _rsg1_scope.py): made on rrs1, so its parent is rrs1; when another entry merges first this
+# entry's fingerprint (and rrs1's) must be sealed again (registry/tests/_pex.py `sealed`, the tool reseal.py of the merge sequence). Owner decision of 29 Nov 2026: the second named writer of the reserve helper (the script of rrs1)
+# is approved as code only on the condition that the seed and the script cannot overwrite one another, resolved before the script is installed. The one-time defaults automation of the core package used to write the starting
+# reserve (40, rsv1) unconditionally; rsg1 moves that one write inside ONE `if` action whose template is true only while the reserve and the helper's own minimum are both numbers and equal (what Home Assistant gives a helper
+# with nothing to restore). A reserve of 1 to 80 that was restored or written by the owner or the script is then never replaced by the seed whatever the first-run flag says, also not by a manual run; an unreadable state writes
+# nothing; the one case NOT prevented (a reserve of exactly 0) is stated in the file, the README, the CHANGELOG and the PR. FROZEN edit (PEX): the core package (_rsg1_scope.FROZEN_REVERTERS); as of rsv1 and hd1 it is hd1's
+# checkpoint, byte for byte. ADDED: the scope module. No chain-pinned reverter, no checkpoint, no delta, no op path; ZERO firmware, dashboard, deployment, registry, Intelligence or ecco_core byte; ZERO Modbus operation; the
+# install of the package is a change of an automation only (reload Automations, no restart; not verified on a real instance).
+RSG1 = Entry(
+    id="rsg1", pr="RSG1", commit="unmerged",
+    added_files=_rsg1.ADDED_FILES,
+    frozen_reverts=dict(_rsg1.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of the file after rsg1; before it, hd1's checkpoint
+        _rsg1.PACKAGE_REL: "77197e1ba4e98ac62526f6704097a395fc28cbb8f00703fcf1314e1950dc1356",
+    },
+    # _pex.fingerprint(RSG1): hashes its parent rrs1's fingerprint and every declaration above
+    fingerprint="2879ded6c6023c009ac147ac383a4214c5ab34db11b58ddce884a9337b98a24d",
+    note="the first-run seed writes its starting reserve (40) only while the reserve reads exactly the helper's own minimum (what a helper with nothing to restore reads), through one guarded action: a reserve restored or "
+         "written by the owner or by the reserve script is never replaced by the seed (a flag turned off or lost, a restore case, a manual run), an unreadable state writes nothing, and a reserve of exactly 0 is the one case not "
+         "prevented; Home Assistant defaults only: ZERO firmware, dashboard, deployment, registry, Intelligence or ecco_core change, ZERO Modbus operation, no inverter or dongle write",
+)
+# rpn1 (the Energy Actions card's reserve panel: your reserve, the reserve ECCO's plan uses and what the inverter's floor registers read, with ONE guarded control that asks the reserve set script to change
+# your reserve; offline, nothing installed; _rpn1_scope.py): made on rrs1 (the reserve set script), so its parent is rrs1; when another entry merges first this entry's fingerprint must be sealed again
+# (registry/tests/_pex.py `sealed`, the tool reseal.py of the merge sequence). FOUR FROZEN edits (PEX): the card README.md, src/config.ts, src/ecco-energy-actions-card.ts and the rebuilt bundle (its pairs run from the
+# bundle epc4 declares). ADDED: the panel's three sources, two suites, two support files and the scope module (declared so the card-folder pins do not read them as pub0-era files). ZERO chain-pinned edit, ZERO
+# firmware, Home Assistant package, deployment, registry data, Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation; no write of any kind except that the one new control can ask the guarded reserve script
+# (a closed allow-list of exactly one call) to write the owner's reserve helper, which the script and the reserve default suite already own and pin.
+RPN1 = Entry(
+    id="rpn1", pr="RPN1", commit="unmerged",
+    added_files=_rpn1.ADDED_FILES,
+    frozen_reverts=dict(_rpn1.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of each file after rpn1; as of pub0 each is its pub0 state (manifest result / enrolled hash)
+        _rpn1.README_REL: "b730b98ede5172a84b2f3f0e85366d8e5d3ca49f5e1cafdf400111ff668310a2",
+        _rpn1.CONFIG_REL: "b69b5024e48b6e1ef01e72d6150ebf5c3737db87105209043e932a1d9e73dfe1",
+        _rpn1.SRC_REL: "b75dcf4eb3301567caf6410687dd038e181228d5f9b443fbb642bcf1b9711e40",
+        _rpn1.DIST_REL: "ea855c276fd4b81bf9e9f8a065f420ae774bde9287138797a9a3c1db626891dd",
+    },
+    # _pex.fingerprint(RPN1): hashes its parent rrs1's fingerprint and every declaration above
+    fingerprint="e2ce2b6ad0f232b4583470abea1d8fc3ae902013f1358106f3cdd3b7063dfcc8",
+    note="the Energy Actions card's reserve panel, opt-in (plan.reserve_panel): your reserve, the reserve the plan uses and what the inverter's floor registers read, in words that never say the inverter keeps the reserve, "
+         "and one control that calls ONLY the guarded reserve set script (a closed allow-list of one call; the plan allow-list refuses it); a lowering needs a second, separate Confirm; the control is off, with the reason, "
+         "when the script, your reserve or its range, the result text or the read-back cannot be read; ZERO firmware, Home Assistant package, deployment, registry data, Intelligence or ecco_core change, ZERO Modbus operation",
+)
+# wpc1 (work package WP5, integrated control: the Gentle nightly scheduler, the configured target and window, the display-only TOU defaults and the start-inhibit sync; offline, nothing installed;
+# _wpc1_scope.py): made on rpn1 (this branch's last entry), so its parent is the entry before it in this tuple; the integrator re-links it behind the integrated tree's last entry and seals it again.
+WPC1 = Entry(
+    id="wpc1", pr="WPC1", commit="unmerged",
+    reverts=dict(_wpc1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after wpc1
+        HA_MANIFEST: "91d2727205c1652f5dd8bbd1b99d2d1473cf12bef6e8a857a95abe4c254be9fc",
+    },
+    added_files=_wpc1.ADDED_FILES,
+    # _pex.fingerprint(WPC1): hashes its parent's fingerprint and every declaration above
+    fingerprint="ac764921c1ac93adfb03deacc47c8ff74f3fc1c25129bfe9e0d7ba1cb6ef6726",
+    note="the Gentle nightly scheduler and the configured target and window from the live TOU table, the effective target that is never above the configured one, the display-only TOU defaults "
+         "(slot 1 = 100, slots 2 to 6 = 5: never written, never a recovery value, never an enforced minimum) and the start-inhibit sync that tells the dongle which start overrides run (restrictive only); "
+         "the packages REQUEST only; ZERO firmware, Intelligence or ecco_core change, ZERO Modbus operation, no inverter register, slot target or dongle control written",
+)
+# wpc2 (work package WP5, the schedule gate: the recovery latch, other leases and the Dump power cap in front of the two scheduled starts; offline, nothing installed; _wpc2_scope.py): made on wpc1
+# (this branch's last entry), so its parent is the entry before it in this tuple; the integrator re-links it behind the integrated tree's last entry and seals it again.
+WPC2 = Entry(
+    id="wpc2", pr="WPC2", commit="unmerged",
+    reverts=dict(_wpc2.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after wpc2
+        HA_MANIFEST: "015da066f4f0a2e09e5dac2374166c83fee7605967b688ec98de37a4cf146a94",
+    },
+    added_files=_wpc2.ADDED_FILES,
+    # _pex.fingerprint(WPC2): hashes its parent's fingerprint and every declaration above
+    fingerprint="f531848c690c3f99e1c034b966a43547057cb418dbbb01c5c5e0b2e316ac8645",
+    note="the schedule gate: one restrictive layer in front of the scheduled Free Power and Dump to Grid starts (a set or unreadable recovery latch, another open lease, and for Dump a scheduled power above the "
+         "cap of the owner's proven level and the firmware headroom turn the armed helper off); the two schedule packages and their suites are NOT edited; ZERO firmware, Intelligence or ecco_core change, "
+         "ZERO Modbus operation, nothing is pressed, staged or written to the inverter or the dongle",
+)
+# sdp1 (SmartDeye parity, WP4: the legacy inventory package, the canonical parity telemetry and the InfluxDB include plan; read only, offline, nothing installed; _sdp1_scope.py): made on the export after rrb1
+# (the newest entry of the v1 release-candidate base when it was written, so its parent is rrb1; the integrator re-links and seals it again in merge order if another entry merges first). ADDED: the legacy
+# inventory package, the SmartDeye inventory tool, the package's simulator, the InfluxDB v1.4 options file and include plan, and the suites of all of them. CHAIN-PINNED edit: the deployment manifest (one
+# stanza with its comment block). FROZEN edit: home-assistant/packages/ecco_canonical_telemetry.yaml gains ONE block at its end (forty-six alias template sensors: the SmartDeye parity telemetry); everything before
+# it is the file as hd1 left it, byte for byte (sha256 pinned by home-assistant/tests/test_ecco_canonical_parity_telemetry.py). Measured, not declared: no delta, no op path; ZERO firmware, registry data,
+# Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation; nothing here writes an inverter, a dongle, a TOU slot, a register or a helper (the two helpers of the inventory package are the owner's
+# statement and a record line, written only by the owner or an approved package step).
+SDP1 = Entry(
+    id="sdp1", pr="SDP1", commit="unmerged",
+    reverts=dict(_sdp1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after sdp1
+        HA_MANIFEST: "a0f7fdbdd1f5f44312b06faf9a83381bcedcb05de8fb92c8c01aa839d6062a8d",
+    },
+    added_files=_sdp1.ADDED_FILES,
+    frozen_reverts=dict(_sdp1.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of the canonical telemetry package after sdp1; as of pub0 it is its pub0 state (manifest result hash)
+        _sdp1.CANONICAL_REL: "b67df0abcca0067436cd26034b97eb7b55dd64844b2386b4425489c427edd232",
+    },
+    # _pex.fingerprint(SDP1): hashes its parent rrb1's fingerprint and every declaration above
+    fingerprint="1edfc8b84d1a4b58b903c30b1f0e2ca6cb17ff45aadae9e0a630fe9eb99a9bda",
+    note="SmartDeye parity (read only): the stage inputs of the legacy-writer readiness (writers disabled, silent for 24 hours, integration absent, the owner's disconnected statement and the "
+         "inventory record), the forty-six canonical parity sensors (battery, PV strings, grid, inverter, inverter output per phase, load port, generator port, fault and warning text, twelve energy counters) as aliases of raw dongle entities, a read-only "
+         "SmartDeye inventory tool for Home Assistant exports and the InfluxDB include plan (v1.4 is v1.3 minus the six legacy helper includes; v1.3 stays the rollback); ZERO firmware, registry data, "
+         "Intelligence or ecco_core change, ZERO Modbus operation, no service call",
+)
+# int1 (the coordinator's integration entry, part A of the v1 release candidate; _int1_scope.py): made after sdp1 (the last work-package entry merged), so its parent is sdp1. CHAIN-PINNED edit: the
+# deployment manifest (the WP6 intent package stanza, the three WP7 card resources and the two WP7 generated dashboards: contract change requests WP6 section 4 and WP7 CCR-2). BANNED_FILES: the
+# two GENERATED dashboards (home-assistant/dashboards/ecco_geek.yaml, ecco_production.yaml), which reuse the legacy Overview's cards byte for byte and so spell the same reserved fall-back ids as ecco_pro.yaml
+# (WP7 CCR-3). FROZEN edits: the registry and Home Assistant suites whose exact allow-lists carry those holders, the esphome callers and the two Gentle recovery button ids (WP7 CCR-1, CCR-3; WP5 SV-003). ADDED: the scope module. Measured, not declared: no delta, no op path; ZERO firmware, registry data, Intelligence, ecco_core or VERSION.yaml byte; ZERO Modbus operation; nothing
+# is installed. When another entry merges before it (WP1's, in part B) its fingerprint and manifest checkpoint are sealed again (the tool reseal2.py of the integration notes).
+INT1 = Entry(
+    id="int1", pr="INT1", commit="unmerged",
+    reverts=dict(_int1.PINNED_REVERTERS),
+    checkpoints={   # sha256 (LF) of the manifest after int1
+        HA_MANIFEST: "3a84ddf66d549fa0fb822576aed1e8b469fff465bb6ff0ec0844f3a1291defc6",
+    },
+    banned_files=_int1.BANNED_FILES,
+    added_files=_int1.ADDED_FILES,
+    frozen_reverts=dict(_int1.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of each frozen file after int1; as of pub0 each is its pub0 state (manifest result / enrolled hash)
+        _int1.FPRE_REL: "ef199ab0796e7e7b082e158ff2c5b47b4cf410a11da35f73243976c5ca7d72f3",
+        _int1.FRD_REL: "067415f4e8d54ba17a21285c705418616d3566d5d5c48b519427e9f557e69252",
+        _int1.FPS_REL: "632ecff01099b3133c5fd950d26db1b8b394d53a191b9367e0e8f9a204cb9443",
+        _int1.FSS_REL: "6d3ff19ba0e17282f6dd3a3e0dd69f282f0d3761b780df6c00da69d859faa063",
+        _int1.FFP_REL: "0006dedb454814cf14971e5b9dd47feb98953c37f0ca02a685be9256937d01e1",
+    },
+    # _pex.fingerprint(INT1): hashes its parent sdp1's fingerprint and every declaration above
+    fingerprint="02c8c1d763c4a5b0585b07660a3468d1da46bda8d4a14c48721d82dee0f5d7a7",
+    note="the integration entry of part A: the deployment manifest stanzas of the Intent package, the status strip, Power Flow chart and Recovery panel cards and the Production and Geek dashboards, "
+         "and the two generated dashboards declared as holders of the reserved fall-back words; ZERO firmware, registry data, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
+)
+# r1fw1 (ECCO R1 firmware wiring, step D4a: the runtime that binds the pure cores of the firmware release R1 (F4, the safe-release gate, the Universal Recovery Manager, the protection-data trust,
+# the start inhibits) into the firmware; _r1fw1_scope.py): made on the release-candidate branch dev/v1-wp1-firmware (base dev/v1-rc-base) after rrb1, the newest entry when it was built (its fingerprint is sealed
+# after rrb1's and is sealed again if another entry merges first, and every later round of this work package that edits the firmware extends THIS entry's EDITS and recomputes its checkpoint,
+# deltas and fingerprint in place). ADDED: eight headers (the contract constants, F4, the gate and the trust rules, the URM records, planner and machine, the small records and the runtime), their Python
+# models, host harnesses and suites (registry/, not chain-pinned) and the scope module. CHAIN-PINNED edit: the firmware YAML (13 exact (before, after) hunks). The firmware gains ONE script, the pump `r1_pump`:
+# twenty LITERAL single-register writes (230, 244, 256..261, 268..273, 274..279; F4's single-word clears of the Grid bit of 274..279 are four of its callers' decisions, the rest are the recovery
+# manager's lowering and restore steps and the decrease-only step-down of 230) and four read shapes the firmware already uses; it holds its own ownership flag and never the shared write mutex. D4c adds the Gentle lease engine: the renamed END (FW-006) and END AND KEEP GRID STOPPED (FW-007), no re-tick by END, Force, Accept, undo, resume or the orphan restore (the owed stop is handed to the
+# recovery manager), the safe-release gate at the Gentle restore and plan raises, the START inhibits in the Gentle START, terminate-in-place for a Gentle lease, the request acknowledgements. NOT YET WIRED
+# (docs/dev/R1_WIRING.md): the Profile V2 Review and Save flow, terminate-in-place and the gate at the Free Power and Dump raise paths, the reboot policy. NOT INSTALLED, never armed, not for flashing
+# without the owner's separate authorisation.
+R1FW1 = Entry(
+    id="r1fw1", pr="R1FW1", commit="unmerged",
+    reverts={FIRMWARE: _r1fw1.pre_r1fw1_firmware, CAPABILITIES: _r1fw1.pre_r1fw1_capabilities},
+    checkpoints={FIRMWARE: _r1fw1.NEW_FW_SHA, CAPABILITIES: _r1fw1.NEW_CAPS_SHA},
+    frozen_reverts=dict(_r1fw1.FROZEN_REVERTERS),   # one FROZEN suite (the Z4b allowlist of the failback shadow evaluator suite names the R1 live compare as a reader of four poll-cache words)
+    frozen_checkpoints={_r1fw1.FBS_EVALUATOR_REL: _r1fw1.FBS_EVALUATOR_NEW_SHA, _r1fw1.SUP_OBSERVE_REL: _r1fw1.SUP_OBSERVE_NEW_SHA, _r1fw1.FHC_REL: _r1fw1.FHC_NEW_SHA, _r1fw1.FRD_REL: _r1fw1.FRD_NEW_SHA, _r1fw1.FSS_REL: _r1fw1.FSS_NEW_SHA},
+    deltas={"scripts": 5, "globals": 18, "api_actions": 3, "intervals": 1, "sensors": 18, "binary_sensors": 13, "text_sensors": 24, "switches": 1, "buttons": 2, "commit_record": 10, "load_record_status": 9, "modbus_writes": 20, "modbus_reads": 4, "includes": 8},
+    op_paths_changed=frozenset({"r1_pump", "gentle_charge_force_restore", "gentle_charge_accept_current_state"}),
+    includes_added=("include/ecco_r1_contract.h", "include/ecco_f4.h", "include/ecco_safe_release.h", "include/ecco_urm_records.h", "include/ecco_urm_plan.h", "include/ecco_urm.h",
+                    "include/ecco_r1_small.h", "include/ecco_r1_runtime.h"),
+    banned_fw_added=17,
+    added_files=_r1fw1.ADDED_FILES,
+    tags_declared=frozenset({"ecco_fallback_profile_v2", "ecco_failback_state_v2", "ecco_gentle_lease_v2", "ecco_inhibit_v1", "ecco_recovery_ring_v2", "ecco_urm_settings_v1", "ecco_planned_stop_v1"}),
+    # _pex.fingerprint(R1FW1): hashes its parent rrb1's fingerprint and every declaration above
+    fingerprint="26eb91787ec8d9cab072b70755cbca707f92166e01934b25862cef45fefaafa0",
+    note="ECCO R1 firmware wiring D4a (offline, not installed): the runtime binds F4 (STOP GRID CHARGING), the Universal Recovery Manager (PROTECT_ONLY first release), the safe-release gate, the "
+         "protection-data trust (a stale, implausible or frozen CT acts at once, independent of the 300 s dead-man) and the start inhibits into the firmware: 55 template entities, one switch, one button, "
+         "three API actions, two pump-driven scripts, one 1 s tick; D4c: the renamed and safe END, no re-tick, the gate at the Gentle raise sites, the START inhibits in the Gentle START, terminate-in-place for "
+         "Gentle; D4j: the Profile V2 sidecar of the V1 Review and Save flow (script r1_profile_v2_sync, tag ecco_fallback_profile_v2, the live compare); the Free Power and Dump paths and the reboot policy are NOT YET wired; ZERO registry data or Intelligence change here",
+)
+# int2 (the coordinator's integration entry, part B of the v1 release candidate; _int2_scope.py): made after r1fw1 (the firmware work package merged last), so its parent is r1fw1. CHAIN-PINNED edit: the
+# firmware YAML gains ONE read-only template sensor (WP2 CCR-WP2-1, the minimum latched at the lease START; delta sensors +1) and the capability record lists it. FROZEN edits: the
+# two registry suites whose exact lists the merge made stale (FW-043 as a firmware entity Home Assistant reads: test_fallback_ha_contract.py check [4]; the schedule gate as a declared third writer of
+# the two schedule result helpers: test_failback_shadow_evaluator.py Z11 clause (vii)); nothing is weakened (new checks and controls added). ADDED: the scope module. Measured, not declared: no
+# op path; ZERO registry data, Intelligence or ecco_core change, ZERO Modbus operation, nothing is installed.
+INT2 = Entry(
+    id="int2", pr="INT2", commit="unmerged",
+    reverts=dict(_int2.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "6bf67a030f669765615b7096c449b7207e02b8da27b8b8e2d1019cccffe882ea", CAPABILITIES: "605d1f9e42cbc6fe4797b7e27602f8e0bba1feb7aa9a957fd194b67a747c8b4c"},   # sha256 (LF) of the firmware YAML and of the capability record after int2
+    deltas={"sensors": 1},
+    added_files=_int2.ADDED_FILES,
+    frozen_reverts=dict(_int2.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of each frozen file after int2; as of pub0 each is its pub0 state (manifest result / enrolled hash)
+        _int2.FHC_REL: "e66772a16bc7fd5d3e8d5812ba1af5e66caa94e2ec996b490d07712033e0125d",
+        _int2.FBS_REL: "44afe7902d606237b98235e9d766a446cf6a0ecd89d88842c5bec6a9646373ff",
+    },
+    # _pex.fingerprint(INT2): hashes its parent r1fw1's fingerprint and every declaration above
+    fingerprint="1bbd3cbc7f1931aa7014acf13a8645ef8df4caccc900a4356407313cee1b4ab0",
+    note="the integration entry of part B: the merge of the firmware work package; two frozen registry suites gain the exact declarations the merge needs (FW-043 as a firmware entity that Home "
+         "Assistant reads; the schedule gate as the third declared writer of the schedule result helpers); the firmware gains one read-only sensor (the minimum latched at the lease START, WP2 CCR-WP2-1); "
+         "ZERO registry data, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
+)
+# fixfw1 (the release-candidate review fixes of the firmware lane, round 1; _fixfw1_scope.py): made after int2, so its parent is int2. CHAIN-PINNED edit: the firmware YAML only (no global, script, sensor,
+# interval, durable commit or Modbus operation is added or removed: the deltas are empty). WS-01 (BLOCKER): the six TOU editor apply scripts and both register 244 scripts refuse under the R1 recovery latch,
+# a pending F4, an owed planned stop and an open recovery record; F-01 / WS-04: the Free Power START check is sized to the overlay; WS-06: the Force restore gate's live register 230; F-08 / RN-03: a reviewed
+# profile candidate is not saveable while a lease, an owed stop or the latch exists; F-14: a verified Profile V2 commit clears DURABLE_LOST; F-06: the pump binds every Modbus reply to its operation.
+FIXFW1 = Entry(
+    id="fixfw1", pr="FIXFW1", commit="unmerged",
+    reverts=dict(_fixfw1.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "a92d48ee7496a1677ba12d43075f955ecf135dafd0612ad63980abff3a99f0e8"},   # sha256 (LF) of the firmware YAML after fixfw1
+    deltas={},
+    added_files=_fixfw1.ADDED_FILES,
+    frozen_reverts=dict(_fixfw1.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FIXFW1): hashes its parent int2's fingerprint and every declaration above
+    fingerprint="88ff83da1c5594f513c1936bb4b5db135a5d999de6092768ac911251680ac01d",
+    note="the release-candidate review fixes of the firmware lane (round 1): the TOU editor and the register 244 harness refuse under the R1 latch (WS-01), the Free Power START is sized to the overlay (F-01), "
+         "a reviewed candidate is not saveable under a lease or latch (F-08), DURABLE_LOST clears on a verified re-save (F-14), the pump binds every reply to its operation (F-06); no entity, global, script or "
+         "Modbus operation is added; ZERO registry data, Intelligence or ecco_core change, nothing installed",
+)
+# fixfw2 (the release-candidate fixes of the firmware lane, round 2; _fixfw2_scope.py): made after fixfw1, so its parent is fixfw1. CHAIN-PINNED edit: the firmware YAML only. (a) Owner direction 5: the Free Power START
+# runs at the largest power that fits the import headroom instead of being refused (the commit follows the power the check granted); (b) WS-02 / owner direction 6: an apply of the TOU editor that would start or raise
+# grid charging on a slot that runs now passes the safe-release gate and starts the 10 minute watch, or is refused with an owner text, and the register 244 apply is refused while a Grid charge slot runs; (c) HA-05, the
+# firmware half: the Gentle START counts the native charge that already runs. No global, script, sensor, interval or Modbus operation is added: the deltas are measured by the seal helper.
+FIXFW2 = Entry(
+    id="fixfw2", pr="FIXFW2", commit="unmerged",
+    reverts=dict(_fixfw2.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "de56fc6c8473275fee672dd8982fd8924f505b7f173de2a5f13713c4240ec6ac"},   # sha256 (LF) of the firmware YAML after fixfw2
+    deltas={"commit_record": 1},
+    added_files=_fixfw2.ADDED_FILES,
+    frozen_reverts=dict(_fixfw2.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FIXFW2): hashes its parent fixfw1's fingerprint and every declaration above
+    fingerprint="80bf92c8e5b292d8017315aec3e6205aadcc9be1ea6441b97e8954f415aa9130",
+    note="the release-candidate fixes of the firmware lane (round 2): the Free Power START runs at the largest power that fits the import headroom (owner direction 5), the TOU editor is guarded like a guarded start "
+         "for a change that would start or raise grid charging on a running slot and the register 244 apply is refused while a Grid charge slot runs (WS-02, owner direction 6), the Gentle START counts the native "
+         "charge that already runs (HA-05, firmware half); ZERO registry data, Intelligence or ecco_core change, nothing installed",
+)
+# ui3 (the dashboard phase 2 of the v1 release candidate, lane UI3; _ui3_scope.py): made after fixfw1 on its lane; re-linked behind fixfw2 at the part E integration, so its parent is fixfw2. CHAIN-PINNED edit: the HA deployment manifest only (the
+# dashboards comment now describes the seven Production views and the registration path, and five frontend_assets entries register the new card bundles: scene shell, Charging, Exporting,
+# Controls, Strategy; resource registration stays manual); FROZEN edit: test_fallback_recovery_dashboard.py (the generated Production dashboard leaves its declared token holders). No global, script, sensor, interval, durable commit or Modbus operation is touched: the deltas are empty. ZERO registry data,
+# Intelligence or ecco_core change; nothing is installed.
+UI3 = Entry(
+    id="ui3", pr="UI3", commit="unmerged",
+    reverts=dict(_ui3.PINNED_REVERTERS),
+    checkpoints={HA_MANIFEST: "ba98865aaa16b4858da5b13c0629becb6f57ed272247cb1dc29d49b171d062c4"},   # sha256 (LF) of the manifest after ui3
+    deltas={},
+    added_files=_ui3.ADDED_FILES,
+    frozen_reverts=dict(_ui3.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of each frozen suite after ui3
+        _ui3.FRD_REL: "b15c85646e888838e32aff953e23b5b83a7bc078418db0c8e341598443ba4943",
+        _ui3.FPS_REL: "4180a959c5e0b1822f0d98df949c8b34f84b652f1019614619aaf8e178cf1e2f",
+        _ui3.FSS_REL: "6bf8de00472106ad696813914bd7acac324138a8e85e0ea649b28b4aa447f929",
+    },
+    # _pex.fingerprint(UI3): hashes its parent fixfw2's fingerprint and every declaration above
+    fingerprint="7ed54d9526ce8ac48b2917ceb4b17f5f755528faded12911bc6fda3cd2e7bb5e",
+    note="the dashboard phase 2 of the release candidate (offline, not installed): the HA manifest registers the scene shell, the Charging, Exporting, Controls and Strategy card bundles and describes "
+         "the seven Production views; no entity, global, script or Modbus operation is added; ZERO registry data, Intelligence or ecco_core change, nothing installed",
+)
+# fixfw4 (the firmware lane, round 4; _fixfw4_scope.py): made after fixfw3 on its lane; appended at the end of the merged chain, so its parent is fixfw3. CHAIN-PINNED edit: the firmware YAML only.
+# fixfw3 (the release-candidate fixes of the firmware lane, round 3; _fixfw3_scope.py): made after fixfw2 and ui3 on their lanes; appended at the end of the merged chain, so its parent is ui3. CHAIN-PINNED edit: the firmware YAML only.
+# Coordinator decision D4 of 15 Dec 2026 (owner direction 6): the MANUAL Sync Inverter Clock is not an unguarded route to grid charging: a manual sync that would make a Grid charge slot run (or start within 5 minutes) that is not
+# running now is refused (the button's admission and the 1 s tick's dispatch of a queued retry of a manual correction ask ecco_r1::r1_sync_hold; the owner text is in Last Correction Result, one event line is logged); the RTC read
+# reports every valid read of the inverter clock to the runtime. The AUTOMATIC corrector is not changed. No global, script, sensor, interval, durable commit or Modbus operation is added or removed: the deltas are empty.
+FIXFW3 = Entry(
+    id="fixfw3", pr="FIXFW3", commit="unmerged",
+    reverts=dict(_fixfw3.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "0dcaf657b12cfdbb084fa628795e2c62624b2e3dc4933b9c93d61cb52fcaa529"},   # sha256 (LF) of the firmware YAML after fixfw3
+    deltas={},
+    added_files=_fixfw3.ADDED_FILES,
+    frozen_reverts=dict(_fixfw3.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FIXFW3): hashes its parent ui3's fingerprint and every declaration above
+    fingerprint="472f9260441dd03c712f4909ac3c1ef05a9d87c2a7066fe96d1205b14c6356f2",
+    note="the release-candidate fixes of the firmware lane (round 3): the MANUAL Sync Inverter Clock is refused when the new time would make a Grid charge slot run (or start within 5 minutes) that is not running now (decision D4, "
+         "owner direction 6); the AUTOMATIC clock corrector is unchanged; the RTC read reports the offset of the inverter clock to the runtime; no entity, global, script or Modbus operation is added; ZERO registry data, "
+         "Intelligence or ecco_core change, nothing installed",
+)
+FIXFW4 = Entry(
+    id="fixfw4", pr="FIXFW4", commit="unmerged",
+    reverts=dict(_fixfw4.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "cb7d04d4f36a7d50b66b237d01d7675c0e43dc669cb8f9dc8f7ec5178dcdd01b"},   # sha256 (LF) of the firmware YAML after fixfw4
+    deltas={},
+    added_files=_fixfw4.ADDED_FILES,
+    frozen_reverts=dict(_fixfw4.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FIXFW4): hashes its parent fixfw3's fingerprint and every declaration above
+    fingerprint="e080cc5566aba5f16cd94077dc78232b6109cb13891df3b506e2797e928fd0b9",
+    note="the firmware lane, round 4 (the independent verification findings of 15 Dec 2026): the 1 s tick states the battery discharge, the poll counter and the inverter-clock view; the boot fills the profile facts before the runtime "
+         "boots; the six editor applies pass the staged mode bits to the guard; the safety census reads the R1 runtime (Safe To Flash and the gated Restart); a comment of the register 244 retire; no entity, global, script or Modbus "
+         "operation is added; registry data changed only by the removal of the never-emitted readiness token FIRMWARE_IDENTITY; nothing installed",
+)
+# uifix (the dashboard fix lane of the v1 release candidate, round 3; _uifix_scope.py): made after ui3 on its lane; re-linked behind fixfw4 at the part F integration, so its parent is fixfw4. FROZEN edit (PEX): home-assistant/dashboards/ecco_pro.yaml, the installed Overview: ONE card, the Grid Status button-card, which
+# read any state other than "on" of the grid-connection flag as an outage and so showed a false GRID OUTAGE when the flag was unavailable or unknown (owner direction 1 of 14 Dec 2026, isolated Home Assistant finding D2-28); it now says GRID STATUS UNKNOWN in
+# amber for such a reading and GRID OUTAGE only for an exact "off". The rest of the file is byte-identical. Deploying a changed Overview is a separate, gated deployment (nothing is installed). No chain-pinned artifact, global, script, sensor, interval,
+# durable commit or Modbus operation is touched: the deltas are empty. ZERO registry data, Intelligence or ecco_core change.
+UIFIX = Entry(
+    id="uifix", pr="UIFIX", commit="unmerged",
+    added_files=_uifix.ADDED_FILES,
+    frozen_reverts=dict(_uifix.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of the file after uifix
+        _uifix.DASHBOARD_REL: "cca3080a8f57267ab52c5337a9871f2d9f95ceb2ee4b7a113ac28c6e7d31ceb8",
+    },
+    # _pex.fingerprint(UIFIX): hashes its parent fixfw4's fingerprint and every declaration above
+    fingerprint="4ffe759bae157bead5b85da904f0f4a3c2f3ac7b2d9b97b8788da6fabcb9f6dd",
+    note="the installed Overview's Grid Status card says GRID STATUS UNKNOWN (amber) for an unavailable or unknown grid-connection reading and GRID OUTAGE only for an exact off (owner direction 1, 14 Dec 2026; "
+         "finding D2-28); display configuration only: ZERO firmware, Home Assistant package, deployment, registry, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
+)
+# ui4 (the dashboard phone-height lane of the v1 release candidate, round 4; _ui4_scope.py): made after uifix, so its parent is uifix. CHAIN-PINNED edit: the HA deployment manifest only (one frontend_assets entry registers the Fold card,
+# frontend/ecco-fold-card/ecco-fold-card.js, a single dependency-free ES module with no build step that folds the READ-ONLY legacy display tiles of the Production dashboard behind one heading each; resource registration stays manual;
+# the dashboards comment names it). No global, script, sensor, interval, durable commit or Modbus operation is touched: the deltas are empty. ZERO registry data, Intelligence or ecco_core change; nothing is installed.
+UI4 = Entry(
+    id="ui4", pr="UI4", commit="unmerged",
+    reverts=dict(_ui4.PINNED_REVERTERS),
+    checkpoints={HA_MANIFEST: "9e6f077d39c7cb2f4512efca0c71614c05db9cf8e517b43cd7145ad25c455810"},   # sha256 (LF) of the manifest after ui4
+    deltas={},
+    added_files=_ui4.ADDED_FILES,
+    # _pex.fingerprint(UI4): hashes its parent uifix's fingerprint and every declaration above
+    fingerprint="047c28a9fc6ae3d708db20e3137cad8164a4949de4d41678ea1d698f3cfd5b23",
+    note="the Fold card (offline, not installed): the HA manifest registers frontend/ecco-fold-card, which folds the read-only legacy display tiles of the Production dashboard behind one heading each "
+         "(a tile with any control is never folded); display only: ZERO firmware, Home Assistant package, registry, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
+)
+# fixfw5 (the firmware lane, round 5, the part G review findings; _fixfw5_scope.py): made on its lane from dev/v1-rc 9a8ef71; appended at the end of the merged chain, so its parent is ui4. CHAIN-PINNED edit: the firmware YAML only (the
+# recovery-state sentence of the seven apply scripts, the frozen rule of the battery reading, the shared slot model and the discharge rule of the restores, the words of the armed Restart override). No global, script, sensor, interval,
+# durable commit or Modbus operation is added or removed (measured by the seal helper). The headers, the models, the harness and the registry tests are not chain-pinned. Nothing installed; ZERO Modbus operation.
+FIXFW5 = Entry(
+    id="fixfw5", pr="FIXFW5", commit="unmerged",
+    reverts=dict(_fixfw5.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "cdfb5dbaf97e312da9eb895b28298d3e46eedf41071a6019c4a71e671e547d4a"},   # sha256 (LF) of the firmware YAML after fixfw5
+    deltas={},
+    added_files=_fixfw5.ADDED_FILES,
+    frozen_reverts=dict(_fixfw5.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FIXFW5): hashes its parent ui4's fingerprint and every declaration above
+    fingerprint="9caad345dfc5cd0c0a34182fb63d653d7245ba31f4c80aaf9bd008a98370a9d2",
+    note="the firmware lane, round 5 (the part G review findings of 15 Dec 2026): the recovery-state sentence of the six TOU applies and the register 244 apply fits the 119 characters the editor keeps; the battery reading of the 1 s tick is "
+         "not known while register 190 is frozen; the restores state the seconds and the inverter-clock view of the shared slot model and the Dump end counts the discharge; the armed Restart override says what a restart loses; "
+         "no global, script, sensor, interval, durable commit or Modbus operation is added or removed; nothing installed",
+)
+# fixfw6 (the firmware lane, round 6, the part H review findings; _fixfw6_scope.py): made on its lane from dev/v1-rc 4515eb5; appended at the end of the merged chain, so its parent is fixfw5. CHAIN-PINNED edit: the firmware YAML only (the
+# recovery-state sentence of the seven apply scripts, the staged Generator source bit that the six apply scripts pass to the editor guard, the Dump restore held only for the unknown battery reading, the words of the armed Restart
+# override). One RAM global is added (r1_dump_raise_held); no script, sensor, interval, durable commit or Modbus operation is added or removed (measured by the seal helper). The headers, the models, the harness and the registry
+# tests are not chain-pinned. Nothing installed; ZERO Modbus operation.
+FIXFW6 = Entry(
+    id="fixfw6", pr="FIXFW6", commit="unmerged",
+    reverts=dict(_fixfw6.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "45d1468d7558f25f79c87c391b7350382665ed2ea9e5a0086c44f4d18174523f"},   # sha256 (LF) of the firmware YAML after fixfw6
+    deltas={"globals": 1},
+    added_files=_fixfw6.ADDED_FILES,
+    frozen_reverts=dict(_fixfw6.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FIXFW6): hashes its parent fixfw5's fingerprint and every declaration above
+    fingerprint="a1e36781910990c9418dc7f08ae913974aa627f0cbc87eccbee7bdf585f9304c",
+    note="the firmware lane, round 6 (the part H review findings of 16 Dec 2026): the recovery-state sentence of the six TOU applies and the register 244 apply is true in the latch state and in the owed-stop state; the six applies pass the "
+         "staged Generator source bit to the editor guard; the Dump restore held only for the unknown battery reading restores register 244 and contains the powers; the armed Restart override does not repeat the clause; "
+         "one RAM global is added; no script, sensor, interval, durable commit or Modbus operation is added or removed; nothing installed",
+)
+# fixfw7 (the firmware lane, round 7, the part I review findings; _fixfw7_scope.py): made on its lane from dev/v1-rc e58d858; appended at the end of the merged chain, so its parent is fixfw6. CHAIN-PINNED edit: the firmware YAML only (the
+# partial Dump restore says "register 244 is restored" only when it is true and decides no FOREIGN value while its raise is held for the unknown battery reading; the read of the inverter clock states the dongle's UTC offset and the 1 s tick
+# asks the view with it). No global, script, sensor, interval, durable commit or Modbus operation is added or removed (measured by the seal helper). The headers, the models, the harness and the registry tests are not chain-pinned.
+# Nothing installed; ZERO Modbus operation.
+FIXFW7 = Entry(
+    id="fixfw7", pr="FIXFW7", commit="unmerged",
+    reverts=dict(_fixfw7.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "3a649cb903c793a9f8cb0725fbfab42ec3f4f0151837498bcab0417bef29d63c"},   # sha256 (LF) of the firmware YAML after fixfw7
+    deltas={},
+    added_files=_fixfw7.ADDED_FILES,
+    frozen_reverts=dict(_fixfw7.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FIXFW7): hashes its parent fixfw6's fingerprint and every declaration above
+    fingerprint="f48446b96beafabbe15d0be0922abf8e610c48e9a6d98a16267abf5c4e2d2768",
+    note="the firmware lane, round 7 (the part I review findings of 16 Dec 2026): the partial Dump restore says register 244 is restored only when it is true and decides no FOREIGN value while its raise is held for the unknown battery "
+         "reading; the read of the inverter clock states the UTC offset of the dongle's clock and the 1 s tick asks the view with it; no global, script, sensor, interval, durable commit or Modbus operation is added or removed; nothing installed",
+)
+# fixfw8 (the firmware lane, round 8, the part J review finding V3-02; _fixfw8_scope.py): made on its lane from dev/v1-rc bb0a4f34; appended at the end of the merged chain, so its parent is fixfw7. CHAIN-PINNED edit: the firmware YAML only (the
+# partial Dump restore says "register 244 is restored (no export)" only when the owner's original register 244 is not Allow Export; with an original of 0 it says that register 244 is back at the original Allow Export setting). No global,
+# script, sensor, interval, durable commit or Modbus operation is added or removed (measured by the seal helper). The headers (FW8-01: the battery's discharge is not counted for a tickable slot only on the slot times of the fresh read), the
+# models, the harness and the registry tests are not chain-pinned. Nothing installed; ZERO Modbus operation.
+FIXFW8 = Entry(
+    id="fixfw8", pr="FIXFW8", commit="unmerged",
+    reverts=dict(_fixfw8.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "efd904655bf255ec11f97b032b51458bcc2ef1afc4bd7181ca77e9b5e71fe4ac"},   # sha256 (LF) of the firmware YAML after fixfw8
+    deltas={},
+    added_files=_fixfw8.ADDED_FILES,
+    frozen_reverts=dict(_fixfw8.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FIXFW8): hashes its parent fixfw7's fingerprint and every declaration above
+    fingerprint="920443a9885b68a9c9e50b83842a9a95d034c99d4244a74d02d78b529ffe0b09",
+    note="the firmware lane, round 8 (the part J review finding V3-02 of 17 Dec 2026): the partial Dump restore says register 244 is restored (no export) only when the owner's original register 244 is not Allow Export, and says it is back at the "
+         "original Allow Export setting otherwise; no global, script, sensor, interval, durable commit or Modbus operation is added or removed; nothing installed",
+)
+# ha7 (the dashboard lane of the owner's final dashboard decisions of 16 Dec 2026, round 1; _ha7_scope.py): made on its lane from dev/v1-rc bb0a4f34; appended at the end of the merged chain, so its parent is fixfw8 (re-linked from fixfw7 when the integrator merged dev/v1-fw8 first). CHAIN-PINNED edit: the HA deployment
+# manifest only (one frontend_assets entry registers the Phone Fold card, frontend/ecco-phone-fold-card, a card that hosts the weather card and the forecast dampening tile of the Production Intelligence view and folds them behind one heading
+# on a phone; resource registration stays manual; the dashboards comment says eight views, names the card and says that the Production file needs one host preservation policy entry for its eighth view, Real House). No global, script, sensor,
+# interval, durable commit or Modbus operation is touched: the deltas are empty. ZERO registry data, Intelligence or ecco_core change; nothing is installed.
+HA7 = Entry(
+    id="ha7", pr="HA7", commit="unmerged",
+    reverts=dict(_ha7.PINNED_REVERTERS),
+    checkpoints={HA_MANIFEST: "846412f0dc00bf2277d1b8d2ecb26fa4b736b8fb727ddb95cd27dae756743bad"},   # sha256 (LF) of the manifest after ha7
+    deltas={},
+    added_files=_ha7.ADDED_FILES,
+    # _pex.fingerprint(HA7): hashes its parent fixfw8's fingerprint and every declaration above
+    fingerprint="03f7d3fca246802b1a8c8fdbfa7efca3d395fe6af6104a4bb783532bd5e0202f",
+    note="the Phone Fold card (offline, not installed) and the eighth Production view: the HA manifest registers frontend/ecco-phone-fold-card, which hosts the weather card and the forecast dampening tile behind one phone heading; "
+         "the dashboards comment says eight views (Real House) and one more preservation policy entry; display only: ZERO firmware, Home Assistant package, registry, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8, HA7)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

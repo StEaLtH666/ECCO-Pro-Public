@@ -290,10 +290,13 @@ template:
             HEALTHY
           {% else %}
             {% set duration = as_timestamp(now()) - as_timestamp(states[e].last_changed) %}
+            {# L8 (WP2, R1): an ordinary transaction (an apply, an RTC correction) lasts seconds: under 30 s it is BUSY, which this check reports as HEALTHY (the attribute busy says so), not as a WARNING #}
             {% if duration >= 180 %}
               FAILED
-            {% else %}
+            {% elif duration >= 30 %}
               WARNING
+            {% else %}
+              HEALTHY
             {% endif %}
           {% endif %}
         attributes:
@@ -301,6 +304,7 @@ template:
           partial_implementation: true
           sufficient_for_control_decision: false
           represented_checks: "{{ ['manual_write_duration'] }}"
+          busy: "{{ is_state('binary_sensor.ecco_clock_dongle_manual_write_in_progress', 'on') }}"
           not_yet_implemented_checks: >-
             manual_write_failures_recent (needs a persisted failure-counter
             baseline mechanism across Home Assistant restarts - not yet
@@ -1260,7 +1264,9 @@ template:
         # that value for 10 minutes (last_changed basis; see file header).
         state: >-
           {%- set c = states('sensor.ecco_fallback_status_code') -%}
-          {%- if c in ['match', 'paused'] -%}HEALTHY
+          {#- L6 (WP2, R1): a paused comparison says nothing about the saved profile, so it is UNKNOWN, never HEALTHY (it used to read HEALTHY: fail open) -#}
+          {%- if c == 'match' -%}HEALTHY
+          {%- elif c == 'paused' -%}UNKNOWN
           {%- elif c in ['not_captured', 'invalidated', 'drift_values'] -%}DEGRADED
           {%- elif c == 'lease_restoring' -%}
             {%- if (as_timestamp(now()) - as_timestamp(states['sensor.ecco_fallback_status_code'].last_changed)) >= 600 -%}WARNING
@@ -1280,7 +1286,8 @@ template:
           source_entity: sensor.ecco_fallback_status_code
           reason_codes: >-
             {%- set c = states('sensor.ecco_fallback_status_code') -%}
-            {%- if c in ['match', 'paused'] -%}[]
+            {%- if c == 'match' -%}[]
+            {%- elif c == 'paused' -%}['FALLBACK_LIVE_UNKNOWN']
             {%- elif c == 'live_unknown' -%}['FALLBACK_LIVE_UNKNOWN']
             {%- elif c == 'not_captured' -%}['FALLBACK_NOT_CAPTURED']
             {%- elif c == 'invalidated' -%}['FALLBACK_INVALIDATED']

@@ -840,7 +840,7 @@ CORPUS_DRAFTS = [
                   "acknowledged but not applied (synthetic Modbus outcome policies 'write:244x1', 'write:258x1')",
      "source_anchors": [{"path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml", "text": "if (((id(dump_restore_wmask) >> i) & 1) && values[i] != v[i]) {"},
                         {"path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml", "text": "if (id(dump_restore_contain) && !id(dump_restore_block_failed)) id(dump_restore_contained) = true;"},
-                        {"path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml", "text": "bool contain = !id(dump_restore_244_ok);"}],
+                        {"path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml", "text": "bool contain = !id(dump_restore_244_ok) || id(r1_dump_raise_held);"}],
      "source_digests": {"firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "", "registry/tests/_dump_sim.py": "",
                         "registry/tests/assurance_lab/_lab_fw.py": ""},
      "world": {},

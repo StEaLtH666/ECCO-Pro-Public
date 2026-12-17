@@ -1,0 +1,11 @@
+# The small Tomorrow dock of the Home view: date, headline, weather, solar forecast, confidence, the Advice only pill and a link.
+type: custom:ecco-strategy-card
+view: tomorrow-dock
+surface: dock
+link: /dashboard-production/intelligence
+plan:
+  entity_prefix: "ecco_clock_dongle"
+entities:
+  solar_tomorrow: sensor.ecco_solar_forecast_tomorrow
+  weather: weather.forecast_home
+  tariff_ready: binary_sensor.ecco_next_day_tariff_ready

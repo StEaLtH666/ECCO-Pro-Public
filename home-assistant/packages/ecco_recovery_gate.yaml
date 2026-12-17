@@ -1,0 +1,158 @@
+# ECCO Pro - Recovery latch gate, status banner, safety event relay (WP2, R1; offline, source / simulator only)
+#
+# *** NOT INSTALLED, NOT LIVE-PROVEN. Every dongle entity read here is published by the R1 firmware, which is NOT flashed: until it runs
+# the entities read unknown and this package reads that as LATCHED (fail closed). Nothing here writes an inverter, a dongle or a helper
+# that gates a start; the only writes are the three helpers of the unexplained-change stamp (time, recorded marker, last counter value seen) and one bus event. ***
+#
+# THE LATCH GATE (contract section 7.1, OP-03). binary_sensor.ecco_recovery_latch is the ONLY latch input for Home Assistant code. It is ON
+# unless the dongle's own latch binary_sensor.ecco_clock_dongle_ecco_recovery_required reads exactly OFF: ON, unknown, unavailable, missing
+# or anything else is "latched". UNAVAILABLE MEANS BLOCKED. A consumer that decides whether something may RUN must therefore test
+# `is_state('binary_sensor.ecco_recovery_latch', 'off')` (a start is permitted only when it reads off) and never `not is_state(..., 'on')`.
+# The firmware refuses a START, a plan hand-over, a resume, a re-tick, an editor Apply and a raise on its own whenever its latch is set: this
+# gate is the FIRST layer, not the only one. Nothing in Home Assistant clears the dongle's latch (a returning heartbeat, an alert reset and
+# an acknowledgement never do): only the operator scripts of the profile actions package call the dongle's recovery action.
+#
+# THE BANNER sensor.ecco_recovery_banner is the status strip's sentence: NONE while the latch is off, otherwise one plain ASCII sentence of
+# at most 200 characters made from the recovery state, reason, held-back list and the firmware's own status sentence. It never advises END,
+# Force, Accept, START or raising anything (pinned by test_ecco_recovery_gate.py).
+#
+# THE SAFETY EVENT RELAY (EV-004). The dongle publishes its last safety event as ONE text line in sensor.ecco_clock_dongle_ecco_last_event:
+#   EV/1;seq=<n>;up=<uptime s>;k=<KIND>;r=<reason>;x=<result>;d=<detail>
+# Every change of that line that starts with "EV/1;" is relayed once to the Home Assistant bus as the event ecco_safety_event with the keys
+# seq, up, kind, reason, result and detail (unknown keys are ignored, a missing key is an empty string). The alert automations also read the
+# underlying entities, so a missed event cannot hide a latch.
+#
+# THE UNEXPLAINED-CHANGE STAMP (HA-250, HA-261). Every RISE of the dongle's persistent unexplained-change counter (a live configuration change
+# with no ECCO transaction in the preceding 30 s: the display, SmartDeye or another writer; ANY such change, the owner's own edit at the inverter display
+# included, HA-09) writes input_datetime.ecco_unexplained_change_last and turns input_boolean.ecco_unexplained_change_recorded on (in that order).
+# The helpers are restored across restarts (no `initial:`), so the quiet tests of the legacy-writer stages survive an HA restart.
+# HA-02 (review RC d61ffb4): a date-and-time helper that was never written reads whatever Home Assistant's default is (recalled: today at 00:00:00, not 1970),
+# so the stamp counts as a time only while the recorded marker reads on; the readiness package reads "never recorded" from the marker and not from the stamp.
+# HA-17: a rise is a RISE OF THE VALUE over the last value this package saw (input_number.ecco_unexplained_counter_seen), not a state edge, so a counter that
+# rose while Home Assistant was down or the dongle was reconnecting (it arrives from unavailable) is stamped too. A counter that goes back down (a firmware
+# reinstall) only moves the saved value. On the very first read after the install the saved value is 0: a persistent counter above 0 then counts as a rise.
+
+input_datetime:
+  ecco_unexplained_change_last:
+    name: ECCO Unexplained Change Last
+    has_date: true
+    has_time: true
+    icon: mdi:alert-circle-check-outline
+
+# Turned on ONLY by the stamp automation below, together with the time stamp (HA-02). Off = no unexplained change was ever recorded: the stamp is a default, not a time.
+input_boolean:
+  ecco_unexplained_change_recorded:
+    name: ECCO Unexplained Change Recorded
+    icon: mdi:clipboard-alert-outline
+
+# The last value of the dongle's unexplained-change counter that the stamp automation saw (HA-17). Written by that automation only.
+input_number:
+  ecco_unexplained_counter_seen:
+    name: ECCO Unexplained Counter Seen
+    icon: mdi:counter
+    min: 0
+    max: 100000000
+    step: 1
+    mode: box
+
+template:
+  - binary_sensor:
+      - name: ECCO Recovery Latch
+        unique_id: ecco_recovery_latch
+        icon: mdi:lock-alert-outline
+        device_class: problem
+        # ON for everything except an explicit off (unknown, unavailable and a missing entity read as "latched").
+        state: "{{ states('binary_sensor.ecco_clock_dongle_ecco_recovery_required') != 'off' }}"
+
+  - sensor:
+      - name: ECCO Recovery Banner
+        unique_id: ecco_recovery_banner
+        icon: mdi:shield-alert-outline
+        state: >-
+          {%- set req = states('binary_sensor.ecco_clock_dongle_ecco_recovery_required') -%}
+          {%- if req == 'off' -%}NONE
+          {%- elif req != 'on' -%}The ECCO recovery state cannot be read, so ECCO treats it as latched and blocks every start. Check the dongle connection.
+          {%- else -%}
+            {%- set st = states('sensor.ecco_clock_dongle_ecco_recovery_state') | regex_replace('[^A-Za-z0-9_]', '?') -%}
+            {%- set why = states('sensor.ecco_clock_dongle_ecco_recovery_reason') | regex_replace('[^A-Za-z0-9_]', '?') -%}
+            {%- set hb = states('sensor.ecco_clock_dongle_ecco_recovery_held_back') | regex_replace('[^A-Za-z0-9_:;,.-]', '?') -%}
+            {%- set sentence = states('sensor.ecco_clock_dongle_ecco_recovery_status') | regex_replace('[^ -~]', '?') -%}
+            {%- set head = 'ECCO is latched (recovery ' ~ st ~ ', reason ' ~ why ~ '). Automation is blocked until recovery is checked.' -%}
+            {%- set held = (' Held back: ' ~ hb[:60] ~ '.') if hb not in ['NONE', 'unknown', 'unavailable', ''] else '' -%}
+            {%- set tail = (' ' ~ sentence) if sentence not in ['unknown', 'unavailable', 'NONE', ''] else '' -%}
+            {{- (head ~ held ~ tail)[:200] -}}
+          {%- endif -%}
+
+automation:
+  - id: ecco_safety_event_relay
+    alias: "ECCO - Safety event relay (dongle last event to the ecco_safety_event bus event)"
+    description: >-
+      Fires the bus event ecco_safety_event once for every change of the dongle's last-event line (EV/1). Writes nothing else.
+    mode: queued
+    max: 20
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: sensor.ecco_clock_dongle_ecco_last_event
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.to_state is not none and trigger.to_state.state.startswith('EV/1;') }}"
+    actions:
+      - variables:
+          line: "{{ ';' ~ trigger.to_state.state }}"
+          ev_seq: "{{ (line.split(';seq=')[1].split(';')[0] | int(0)) if ';seq=' in line else 0 }}"
+          ev_up: "{{ (line.split(';up=')[1].split(';')[0] | int(0)) if ';up=' in line else 0 }}"
+          ev_kind: "{{ line.split(';k=')[1].split(';')[0] if ';k=' in line else '' }}"
+          ev_reason: "{{ line.split(';r=')[1].split(';')[0] if ';r=' in line else '' }}"
+          ev_result: "{{ line.split(';x=')[1].split(';')[0] if ';x=' in line else '' }}"
+          ev_detail: "{{ line.split(';d=')[1] if ';d=' in line else '' }}"
+      - event: ecco_safety_event
+        event_data:
+          seq: "{{ ev_seq }}"
+          up: "{{ ev_up }}"
+          kind: "{{ ev_kind }}"
+          reason: "{{ ev_reason }}"
+          result: "{{ ev_result }}"
+          detail: "{{ ev_detail }}"
+
+  - id: ecco_unexplained_change_stamp
+    alias: "ECCO - Stamp the time of the last unexplained inverter configuration change"
+    description: >-
+      Writes input_datetime.ecco_unexplained_change_last (and turns input_boolean.ecco_unexplained_change_recorded on) whenever the dongle's unexplained-change counter reads
+      a value above the last one this automation saw, including a value that arrives after an outage. Saves the value it saw in input_number.ecco_unexplained_counter_seen.
+      Writes only those three helpers.
+    mode: queued
+    max: 10
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: sensor.ecco_clock_dongle_ecco_counter_unexplained_changes
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.to_state is not none
+             and has_value('sensor.ecco_clock_dongle_ecco_counter_unexplained_changes')
+             and (trigger.to_state.state | float(-1)) >= 0 }}
+    actions:
+      - variables:
+          cur: "{{ trigger.to_state.state | float(-1) }}"
+          rose: "{{ (trigger.to_state.state | float(-1)) > (states('input_number.ecco_unexplained_counter_seen') | float(0)) }}"
+          # the stamp is never exactly 00:00:00 (the time of day a never-written helper is recalled to read)
+          ts: "{{ (as_timestamp(now()) | int(0)) + (1 if (now().hour == 0 and now().minute == 0 and now().second == 0) else 0) }}"
+      - if:
+          - condition: template
+            value_template: "{{ rose }}"
+        then:
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: input_datetime.ecco_unexplained_change_last
+            data:
+              timestamp: "{{ ts }}"
+          - action: input_boolean.turn_on
+            target:
+              entity_id: input_boolean.ecco_unexplained_change_recorded
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.ecco_unexplained_counter_seen
+        data:
+          value: "{{ [cur, 100000000] | min }}"

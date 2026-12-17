@@ -5,16 +5,91 @@ import type { StatesLike } from "../src/types.ts";
 
 type Listener = (ev: unknown) => void;
 
+/** HA8: a text field of a region, as far as the browser-like model needs it (the focus, the selection, an unsaved change). */
+export class FakeField {
+  tag = "input";
+  attrs = new Map<string, string>();
+  value = "";
+  selectionStart: number | null = 0;
+  selectionEnd: number | null = 0;
+  /** true after the person typed into it and before the browser committed (`change`). */
+  dirty = false;
+  region: FakeRegion | null;
+  constructor(region: FakeRegion | null, attrs: Map<string, string>) {
+    this.region = region;
+    this.attrs = attrs;
+    this.value = attrs.get("value") ?? "";
+    this.selectionStart = this.selectionEnd = this.value.length;
+  }
+  getAttribute(name: string): string | null {
+    return this.attrs.has(name) ? (this.attrs.get(name) ?? "") : null;
+  }
+  focus(_o?: unknown): void {
+    if (this.region && this.region.root) this.region.root.activeElement = this;
+  }
+  setSelectionRange(start: number, end: number): void {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+  }
+}
+
 export class FakeRegion {
   private _html = "";
   writes = 0;
   value: unknown = undefined;
+  /** HA7: the attributes the card sets on a region (the body wrapper of the phone fold). */
+  attrs = new Map<string, string>();
+  /** HA8: the browser-like model: the text fields of the current content, and whether a rewrite is in progress. */
+  fields: FakeField[] = [];
+  rewriting = false;
+  root: FakeRoot | null;
+  constructor(root: FakeRoot | null = null) {
+    this.root = root;
+  }
+  setAttribute(name: string, value: string): void {
+    this.attrs.set(name, value);
+  }
+  removeAttribute(name: string): void {
+    this.attrs.delete(name);
+  }
   get innerHTML(): string {
     return this._html;
   }
   set innerHTML(v: string) {
-    this._html = v;
-    this.writes++;
+    const root = this.root;
+    if (root === null || !root.browserLike) {
+      this._html = v;
+      this.writes++;
+      return;
+    }
+    // HA8, the browser as Chrome does it: assigning innerHTML while another assignment to the same element is removing its children throws NotFoundError; removing the focused field takes the
+    // focus away, and a removed field with an unsaved change fires `change` from inside the removal.
+    if (this.rewriting) throw new Error("NotFoundError: Failed to set the 'innerHTML' property on 'Element': The node to be removed is no longer a child of this node.");
+    this.rewriting = true;
+    try {
+      const focused = root.activeElement;
+      if (focused !== null && focused.region === this) {
+        root.activeElement = null;
+        if (focused.dirty) {
+          focused.dirty = false;
+          root.dispatch("change", focused);
+        }
+      }
+      this._html = v;
+      this.writes++;
+      this.fields = FakeRegion.parseFields(v, this);
+    } finally {
+      this.rewriting = false;
+    }
+  }
+  static parseFields(html: string, region: FakeRegion): FakeField[] {
+    const out: FakeField[] = [];
+    for (const m of html.matchAll(/<input\b([^>]*)>/g)) {
+      const attrs = new Map<string, string>();
+      for (const a of (m[1] ?? "").matchAll(/([a-z][a-z-]*)(?:="([^"]*)")?/g)) attrs.set(a[1] ?? "", unescapeHtml(a[2] ?? ""));
+      out.push(new FakeField(region, attrs));
+    }
+    return out;
   }
 }
 
@@ -24,6 +99,13 @@ export class FakeRoot {
   regions = new Map<string, FakeRegion>();
   listeners = new Map<string, Listener[]>();
   shellWrites = 0;
+  /** HA8: the field that has the focus (a shadow root's activeElement), and whether the browser-like model of FakeRegion is on (a test turns it on with enableBrowser()). */
+  activeElement: FakeField | null = null;
+  browserLike = false;
+  enableBrowser(): void {
+    this.browserLike = true;
+    for (const r of this.regions.values()) r.fields = FakeRegion.parseFields(r.innerHTML, r);
+  }
   get innerHTML(): string {
     return this._html;
   }
@@ -31,13 +113,16 @@ export class FakeRoot {
     this._html = v;
     this.shellWrites++;
     this.regions = new Map();
-    for (const m of v.matchAll(/data-region="([a-z]+)"/g)) this.regions.set(m[1] ?? "", new FakeRegion());
+    for (const m of v.matchAll(/data-region="([a-z]+)"/g)) this.regions.set(m[1] ?? "", new FakeRegion(this));
     if (v.includes('data-action="search"')) this.regions.set("@search", new FakeRegion());
   }
   querySelector(selector: string): FakeRegion | null {
     const m = /^\[data-region="([a-z]+)"\]$/.exec(selector);
     if (m) return this.regions.get(m[1] ?? "") ?? null;
     if (selector === 'input[data-action="search"]') return this.regions.get("@search") ?? null;
+    // HA8: a text field inside a region, `[data-region="panel"] input[data-action="value"]`: answered with the field (the card only reads its focus members)
+    const f = /^\[data-region="([a-z]+)"\] input\[data-action="([a-z-]+)"\]$/.exec(selector);
+    if (f) return (this.regions.get(f[1] ?? "")?.fields.find((x) => x.attrs.get("data-action") === f[2]) ?? null) as unknown as FakeRegion | null;
     throw new Error(`the card used an unexpected selector: ${selector}`);
   }
   addEventListener(type: string, fn: Listener): void {
@@ -85,8 +170,9 @@ export function makeEl(tag: string, attrs: Record<string, string> | Map<string, 
     attrs: map,
     getAttribute: (name) => (map.has(name) ? (map.get(name) ?? "") : null),
     closest: (selector) => {
-      if (selector !== "[data-action]") throw new Error(`unexpected closest() selector ${selector}`);
-      return map.has("data-action") ? el : null;
+      // HA7: the phone fold's heading button is found the same way the action buttons are
+      if (selector !== "[data-action]" && selector !== "[data-pfold-toggle]") throw new Error(`unexpected closest() selector ${selector}`);
+      return map.has(selector === "[data-action]" ? "data-action" : "data-pfold-toggle") ? el : null;
     },
   };
   return el;

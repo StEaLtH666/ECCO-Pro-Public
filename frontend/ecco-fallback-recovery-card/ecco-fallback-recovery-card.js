@@ -690,12 +690,12 @@ export function unusableSentence(b1, hw) {
       return 'The stored profile is damaged. It cannot be used, and it is never overwritten from the dashboard.';
     case 'PROFILE_LOST':
       return hw === null || hw === undefined
-        ? 'The saved profile is missing from storage. Review and save a new known-good profile.'
-        : `The saved profile (last known generation ${hw}) is missing from storage. Review and save a new known-good profile.`;
+        ? 'The saved profile is missing from storage. Review and save a new profile.'
+        : `The saved profile (last known generation ${hw}) is missing from storage. Review and save a new profile.`;
     case 'PROFILE_STALE':
       return 'Saved profile is out of step with its record - review and save again.';
     default: // CORRUPT_DOMAIN
-      return 'The stored profile holds values outside the supported range and cannot be used. Review and save a new known-good profile.';
+      return 'The stored profile holds values outside the supported range and cannot be used. Review and save a new profile.';
   }
 }
 
@@ -719,18 +719,17 @@ export function untrustedSentence(b1) {
 export const SENTENCE = Object.freeze({
   notReporting: 'The ECCO dongle is not reporting its Fallback Profile status.',
   entitiesUnavailable: 'Fallback Profile entities are not available. Check firmware version.',
-  notSaved: 'No known-good profile saved yet. Review your current configuration and save it.',
-  invalidated: 'The saved profile was invalidated and will not be used. Review and save a new known-good profile.',
+  notSaved: 'No saved profile yet. Review your current configuration and save it.',
+  invalidated: 'The saved profile was invalidated and will not be used. Review and save a new profile.',
   noSavedToCompare: 'No saved profile to compare against.',
   notComparable: 'Not compared: the saved profile is not trusted, or the firmware reported no comparison.',
-  pressReview: 'Press Review Current Configuration to compare. Live comparison without a review arrives in FB-B3.',
+  pressReview: 'Press Review Current Configuration to compare.',
   reviewAvailable: 'Read the current inverter configuration and build a temporary candidate.',
   reviewReading: 'Read-only. Two passes, four reads, then a compare. Usually 2–3 s.',
-  notSaveable: 'Values read cleanly but cannot be saved in Fallback V1. See the candidate card.',
+  notSaveable: 'Values read cleanly but cannot be saved in a profile. See the candidate card.',
   expired: 'The candidate expired after 120 s. Review again when ready.',
   noCandidate: 'Press Review Current Configuration to read the inverter and build one. Candidates live for 120 s in RAM only.',
-  recoveryReserved: 'Recovery controls arrive in later stages. Nothing here is active.',
-  futureRecovery: 'These controls arrive in later stages (FB-E restore, FB-F acknowledge).',
+  recoveryPanel: 'Recovery controls: Recovery panel above.',
   reviewCaption: 'Reads the inverter twice (4 reads). Changes nothing.',
   saving: 'Re-reading the inverter before commit.',
 });
@@ -742,15 +741,15 @@ export const SENTENCE = Object.freeze({
  * rendered scenario, in every flow state.
  */
 export const FLOW_TEXT = Object.freeze({
-  armSave: 'Arm Save',
-  armInvalidate: 'Arm Invalidate',
+  armSave: 'Arm save',
+  armInvalidate: 'Arm invalidate',
   arming: 'Arming…',
-  save: 'Save Fallback Profile',
+  save: 'Save profile',
   replace: 'Replace damaged profile',
-  invalidate: 'Invalidate Profile',
+  invalidate: 'Invalidate profile',
   cancel: 'Cancel',
   turnOff: 'Turn arm off',
-  armCaption: 'Arm turns off by itself after 2 min, and whenever you press Review, Save or Invalidate.',
+  armCaption: 'The arm turns off by itself after 2 minutes, and whenever you press Review, Save or Invalidate.',
   armUnavailable: 'The arm entity is unavailable',
   armAlreadyOn: 'The arm is already on',
   armRequested: 'Arm requested',
@@ -763,7 +762,7 @@ export const FLOW_TEXT = Object.freeze({
   titleSave: 'Confirm save',
   titleReplace: 'Confirm replacing a damaged profile',
   titleInvalidate: 'Confirm invalidate',
-  introSave: 'This saves the reviewed values as the known-good profile. The inverter is not changed.',
+  introSave: 'This saves the reviewed values as the saved profile. The inverter is not changed.',
   introReplace:
     'This replaces a damaged saved profile after logging its raw bytes. It does not erase storage and does not change the inverter.',
   introInvalidate:
@@ -871,19 +870,19 @@ export function blockerText(code, ctx = {}) {
     case '244X':
       return `Export mode is ${
         ctx.reg244 === null || ctx.reg244 === undefined ? 'not a Zero Export value' : dec244(ctx.reg244)
-      }: Fallback V1 can only save a Zero Export profile (244 = 2).`;
+      }: a saved profile can only hold Zero Export (244 = 2).`;
     case '243X':
       return `Energy-management model${val(ctx.reg243, '')} is not recognised (0 Battery First, 1 Load First).`;
     case 'PWRL':
-      return `Slot ${n} power${val(slot && slot.w, ' W')} is below the 500 W V1 minimum.`;
+      return `Slot ${n} power${val(slot && slot.w, ' W')} is below the 500 W minimum of a saved profile.`;
     case 'PWRH':
       return `Slot ${n} power${val(slot && slot.w, ' W')} is above 8000 W (or above this site's configured ceiling).`;
     case 'SOCH':
       return `Slot ${n} target SOC${val(slot && slot.soc, ' %')} is above 100 %.`;
     case 'SRCG':
-      return `Slot ${n} source Generator / Grid + Generator is unsupported in V1.`;
+      return `Slot ${n} source Generator / Grid + Generator cannot be saved in a profile.`;
     case 'MODE':
-      return `Slot ${n} mode General / Backup / Charge is unsupported in V1.`;
+      return `Slot ${n} mode General / Backup / Charge cannot be saved in a profile.`;
     case 'BITS':
       return slot
         ? `Slot ${n} has undecoded bits 0x${hex4(slot.src & ~0x1f & 0xffff)} set.`
@@ -900,7 +899,7 @@ export const priorBlockerText = (prior) =>
 export const priorReplaceNote = (prior) =>
   `Stored profile is ${prior}: saving replaces it and needs the REPLACE CORRUPT confirmation.`;
 export const FALLBACK_BLOCKER = 'The firmware reports this candidate as not saveable.';
-export const SV_UNCONFIRMED_BLOCKER = 'The firmware did not confirm that the profile values are valid for Fallback V1.';
+export const SV_UNCONFIRMED_BLOCKER = 'The firmware did not confirm that these values can be saved in a profile.';
 export const NO_ID_BLOCKER = 'The candidate has no valid ID, so it cannot be saved.';
 export const PRIOR_UNKNOWN_BLOCKER = 'The stored profile class is not recognised - check that firmware and dashboard versions match.';
 export const EXPIRING_TEXT = 'Expiring - waiting for the firmware';
@@ -1026,7 +1025,7 @@ export function deriveModel(E, ids = {}) {
   const act = review === 'saving' ? savingAct : deriveAct(b9, b1, g, b2);
 
   // ---- blockers / notes ---------------------------------------------------
-  // svBlockers: why the profile VALUES are not valid for Fallback V1 (check 2). blockers: every reason the
+  // svBlockers: why the profile VALUES are not valid for the saved profile (check 2). blockers: every reason the
   // candidate cannot be saved (the candidate card): those plus the stored-profile class and a missing ID.
   // They are built for every candidate, so a READY candidate that carries an `sv=NO:` list, an unusable
   // prior class or no ID is shown as not saveable too (the firmware never emits that today).
@@ -1214,7 +1213,7 @@ function groupRegs() {
 /** The 31 Fallback Profile registers in the FB-A struct order. */
 export const REGS = Object.freeze(groupRegs());
 export const CLASS_TIP = Object.freeze({
-  E1: 'restored by Fallback V1',
+  E1: 'restored from the saved profile',
   CTX: 'compared, never written',
   INFO: 'recorded only',
 });
@@ -1330,7 +1329,7 @@ export function buildChecks(vm, tv) {
   const checks = [];
   const add = (state, label, detail, tip = '') => checks.push({ n: checks.length + 1, state, label, detail, tip });
   const L1 = 'Both read passes identical';
-  const L2 = 'Profile values valid for Fallback V1';
+  const L2 = 'Profile values can be saved';
   const L3 = 'Candidate not expired';
   const L4 = 'No temporary operation active';
   const L5 = 'Supervision stable';
@@ -1353,7 +1352,7 @@ export function buildChecks(vm, tv) {
     if (vm.sv.kind !== 'ok') add('fail', L2, vm.svBlockers[0]);
     else if (vm.warnings.length) {
       add('warn', L2, `${vm.warnings.length} warning${vm.warnings.length === 1 ? '' : 's'} - see candidate`);
-    } else add('pass', L2, 'All 31 values within the V1 domain');
+    } else add('pass', L2, 'All profile values within the supported range');
   } else add('unknown', L2, 'Not reviewed yet');
   // 3: one countdown rule everywhere (countdownBucket): more than 45 s left passes, 45 s and below warns
   // ("expiring soon"), zero is waiting for the firmware (never declared expired by the card)
@@ -1513,7 +1512,7 @@ export function liveMatch(vm, tv) {
     const infoDiff = infoKnown && popcount(vm.cmp.di, DI_BITS) > 0;
     let sentence;
     if (infoDiff) {
-      sentence = ['All compared settings and context matched at the review ', 'age', ' ago. Info-only values differ (not restored by Fallback V1).'];
+      sentence = ['All compared settings and context matched at the review ', 'age', ' ago. Info-only values differ (not restored from the saved profile).'];
     } else if (infoKnown) sentence = ['31 of 31 registers matched at the review ', 'age', ' ago.'];
     else sentence = ['All compared settings and context matched at the review ', 'age', ' ago. Info-only values were not compared.'];
     return {
@@ -2278,7 +2277,7 @@ export function renderProfile(vm, ui, env, tv) {
     case 'saved': {
       word = 'SAVED';
       tone = 'ok';
-      const gen = vm.g === null ? 'Known-good profile' : `Known-good profile generation ${vm.g}`;
+      const gen = vm.g === null ? 'Saved profile' : `Saved profile (generation ${vm.g})`;
       if (vm.at === null) sentence = `${gen}.`;
       else if (vm.at === 0) sentence = `${gen} (capture time unknown).`;
       else sentence = `${gen}, saved ${env.dateTime(vm.at)}.`;
@@ -2716,7 +2715,7 @@ export function renderChecks(vm, ui, env, tv) {
     // FB-B2 (CARD-08): the arm is on and every prerequisite holds, but not for a save started here: the candidate card shows the strip, no confirmation
     const why = ui.intent === 'invalidate' ? FLOW_TEXT.armForInvalidate : ui.intent === 'sent' ? FLOW_TEXT.armSpentWhy : FLOW_TEXT.armElsewhereWhy;
     foot = `<div class="foot warn">${esc(why)}</div>`;
-  } else foot = '<div class="foot ok">Save is allowed once the arm is on: use Arm Save in the candidate card.</div>';
+  } else foot = '<div class="foot ok">Save is allowed once the arm is on: use Arm save in the candidate card.</div>';
   let tone = 'idle';
   if (!unavailable) {
     if (fail || gateFail) tone = 'bad';
@@ -2811,7 +2810,7 @@ export function renderSummary(vm, ui) {
     `<th scope="col" class="num"><span class="lbl-long">Target SOC</span><span class="lbl-short">SOC</span></th>` +
     `<th scope="col">Source</th><th scope="col" class="hide-narrow">Mode</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   const infoLine =
-    `<div class="info">Not restored by Fallback V1: grid-charge current ${mark(infoOf(230), cx.r230 === null ? '—' : `${cx.r230} A`, scx && scx.r230 !== null ? `${scx.r230} A` : '—')}` +
+    `<div class="info">Not restored from the saved profile: grid-charge current ${mark(infoOf(230), cx.r230 === null ? '—' : `${cx.r230} A`, scx && scx.r230 !== null ? `${scx.r230} A` : '—')}` +
     ` · export limit ${mark(infoOf(245), cx.r245 === null ? '—' : String(cx.r245), scx && scx.r245 !== null ? String(scx.r245) : '—')} (not evidence of export limitation)` +
     ` · solar export ${mark(infoOf(247), onOff(bit0(cx.r247), 'on', 'off'), scx ? onOff(bit0(scx.r247), 'on', 'off') : '—')}</div>`;
   const legend = any ? '<div class="legend">◀ = differs from saved profile</div>' : '';
@@ -2918,27 +2917,10 @@ export function renderAdvanced(vm, ui) {
   return cardOut('', 'idle', [eyebrow(7, 'Advanced · raw values', 'code', toggle), adv]);
 }
 
-// ---- card 8: recovery (reserved) ------------------------------------------------------------------
-// FB-B2: the one-shot arm is live now (candidate and Saved profile cards), so its ghost tile is gone. Restore stays inert.
-export const RECOVERY_TILES = Object.freeze([
-  { label: 'Restore Saved Profile', stage: 'FB-E', icon: 'restore', purpose: 'Write the saved profile back to the inverter after a review.' },
-  { label: 'Recovery Hold', stage: 'FB-E', icon: 'pause', purpose: 'Hold managed actions while a recovery is unresolved.' },
-  { label: 'Validated Resume', stage: 'FB-F', icon: 'play', purpose: 'Acknowledge a recovery and allow managed actions again.' },
-]);
-
+// ---- card 8: where the recovery controls are ------------------------------------------------------
+// UI3 (COPY_AUDIT PC-05, PC-06): the three "Reserved" ghost tiles and the "later stages" lines are gone; the live recovery controls are on the Recovery panel.
 export function renderRecovery() {
-  const tiles = RECOVERY_TILES.map(
-    (t) =>
-      `<div class="ghost" role="group" aria-disabled="true" aria-label="${esc(`${t.label}, arrives in ${t.stage}, not available`)}">` +
-      `<div class="l">${svg(t.icon)}${esc(t.label)}</div><span class="chip future" style="align-self:flex-start">${esc(t.stage)}</span>` +
-      `<div class="p">${esc(t.purpose)}</div></div>`,
-  ).join('');
-  return cardOut(
-    '',
-    'future',
-    eyebrow(8, 'Recovery', 'restore', '<span class="chip future">Reserved</span>') +
-      `<p class="sentence">${esc(SENTENCE.recoveryReserved)}</p><div class="ghosts">${tiles}</div>`,
-  );
+  return cardOut('', 'idle', eyebrow(8, 'Recovery', 'restore') + `<p class="sentence">${esc(SENTENCE.recoveryPanel)}</p>`);
 }
 
 /** Render every card. `ui`: {detailOpen, view, pending, notice, showHeader, title, moreInfoEnabled}. */
@@ -2973,7 +2955,7 @@ export const STYLE = `
 :host { display: block; container-type: inline-size; container-name: fbr; color-scheme: dark;
   --card: #0d1728; --card-hi: #111c30; --card-lo: #0b1424;
   --surface: rgba(255,255,255,0.04); --border: rgba(255,255,255,0.08);
-  --text: rgba(255,255,255,0.92); --text-2: rgba(255,255,255,0.72); --text-3: rgba(255,255,255,0.46);
+  --text: rgba(255,255,255,0.92); --text-2: rgba(255,255,255,0.72); --text-3: rgba(255,255,255,0.62);
   --ok: #55e58e; --warn: #ffbd3d; --bad: #ff6376; --idle: #6d7b91; --busy: #42aaff; --future: #b8adff;
   --sans: "Roboto", "Segoe UI", Arial, sans-serif;
   --mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace; }
@@ -2985,7 +2967,7 @@ export const STYLE = `
 .topbar h2 { font-size: 18px; font-weight: 900; margin: 0; letter-spacing: .01em; display: flex; align-items: center; gap: 8px; }
 .topbar h2 svg { width: 22px; height: 22px; }
 .badges { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
-.badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); }
+.badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); }
 .badge svg { width: 14px; height: 14px; opacity: .8; }
 .badge .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--idle); }
 .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
@@ -2993,8 +2975,7 @@ export const STYLE = `
 .card.tinted { border-color: color-mix(in srgb, var(--state) 45%, var(--border)); background-image: linear-gradient(145deg, color-mix(in srgb, var(--state) 7%, var(--card-hi)), var(--card-lo)); }
 .card.muted { opacity: .8; }
 .card[data-act] { cursor: pointer; }
-#c8 { min-height: 140px; }
-.eyebrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 10px; font-weight: 800; letter-spacing: .5px; text-transform: uppercase; color: var(--text-3); }
+.eyebrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); }
 .eyebrow svg { width: 14px; height: 14px; opacity: .8; flex: none; }
 .eyebrow .right { margin-left: auto; display: flex; gap: 6px; align-items: center; text-transform: none; letter-spacing: 0; }
 .eyebrow .right:empty { display: none; }
@@ -3008,11 +2989,11 @@ export const STYLE = `
 .card.big .headline { font-size: 26px; }
 .sentence { font-size: 13px; color: var(--text-2); margin: 0; overflow-wrap: anywhere; }
 .rows { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; align-items: baseline; }
-.rows .k { font-size: 11.5px; font-weight: 700; color: var(--text-3); }
+.rows .k { font-size: 12px; font-weight: 700; color: var(--text-3); }
 .rows .v { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
 .mono { font-family: var(--mono); font-size: 13px; }
 .chiprow { display: flex; flex-wrap: wrap; gap: 6px; }
-.chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 800; letter-spacing: .3px; text-transform: uppercase; background: color-mix(in srgb, var(--c, var(--idle)) 20%, transparent); color: var(--c, var(--idle)); }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: .3px; text-transform: uppercase; background: color-mix(in srgb, var(--c, var(--idle)) 20%, transparent); color: var(--c, var(--idle)); }
 .chip.ok { --c: var(--ok); } .chip.warn { --c: var(--warn); } .chip.bad { --c: var(--bad); } .chip.busy { --c: var(--busy); } .chip.future { --c: var(--future); } .chip.idle { --c: var(--idle); color: #9aa7bb; }
 .btn { font-size: 14px; font-weight: 800; padding: 12px 18px; min-height: 44px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--busy) 55%, var(--border)); background: color-mix(in srgb, var(--busy) 18%, transparent); color: var(--text); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 .btn:hover:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--busy) 28%, transparent); }
@@ -3021,7 +3002,7 @@ export const STYLE = `
 .btn.go:hover:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--ok) 26%, transparent); }
 .btn.quiet { border-color: var(--border); background: transparent; color: var(--text-2); }
 .btn svg { width: 18px; height: 18px; }
-.caption { font-size: 11.5px; color: var(--text-3); }
+.caption { font-size: 12px; color: var(--text-3); }
 .warnnote { color: var(--warn); margin-top: 4px; }
 .last { font-size: 12px; color: var(--text-3); border-top: 1px solid var(--border); padding-top: 8px; margin-top: auto; overflow-wrap: anywhere; }
 .last b { color: var(--tone, var(--text-2)); font-weight: 700; }
@@ -3030,7 +3011,7 @@ export const STYLE = `
 .sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
 .stepper { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; position: relative; padding: 4px 0 2px; }
-.step { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 10.5px; color: var(--text-3); text-align: center; position: relative; }
+.step { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 12px; color: var(--text-3); text-align: center; position: relative; }
 .step .c { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--idle); background: transparent; z-index: 1; }
 .step::before { content: ""; position: absolute; top: 5px; left: -50%; width: 100%; height: 2px; background: var(--border); }
 .step:first-child::before { display: none; }
@@ -3060,23 +3041,23 @@ export const STYLE = `
 
 .seg { display: inline-flex; gap: 4px; padding: 3px; border-radius: 10px; border: 1px solid var(--border); background: color-mix(in srgb, var(--card) 60%, transparent); }
 .seg button { font-size: 12px; font-weight: 700; padding: 7px 10px; min-height: 44px; border: 0; border-radius: 8px; background: transparent; color: var(--text-3); cursor: pointer; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.15; }
-.seg button small { font-size: 9.5px; font-weight: 600; opacity: .85; }
+.seg button small { font-size: 12px; font-weight: 600; opacity: .85; }
 .seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); }
 .seg button[aria-disabled="true"] { opacity: .4; cursor: not-allowed; }
 .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .tile { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; background: var(--surface); min-width: 0; }
-.tile .k { font-size: 10px; font-weight: 800; letter-spacing: .45px; text-transform: uppercase; color: var(--text-3); }
+.tile .k { font-size: 11px; font-weight: 800; letter-spacing: .45px; text-transform: uppercase; color: var(--text-3); }
 .tile .v { font-size: 15px; font-weight: 700; margin-top: 2px; }
 .diff { border-left: 3px solid var(--warn); padding-left: 8px; }
-.diff .was { color: var(--warn); font-size: 11px; font-weight: 700; margin-left: 6px; white-space: nowrap; }
+.diff .was { color: var(--warn); font-size: 12px; font-weight: 700; margin-left: 6px; white-space: nowrap; }
 table { width: 100%; border-collapse: collapse; font-size: 12.5px; line-height: 1.2; font-variant-numeric: tabular-nums; }
-th { font-size: 10.5px; font-weight: 800; letter-spacing: .4px; text-transform: uppercase; color: var(--text-3); text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--surface); }
+th { font-size: 11px; font-weight: 800; letter-spacing: .4px; text-transform: uppercase; color: var(--text-3); text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--surface); }
 td { padding: 7px 8px; border-bottom: 1px solid rgba(255,255,255,.05); vertical-align: top; }
 td.num, th.num { text-align: right; }
 .scrollx { overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--border); border-radius: 12px; }
 .lbl-short { display: none; }
 .mode-fold { display: none; }
-.legend { font-size: 11px; color: var(--warn); }
+.legend { font-size: 12px; color: var(--warn); }
 .info { font-size: 12px; color: var(--text-3); }
 .warnrow, .badrow { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; padding: 8px 10px; border-radius: 10px; }
 .warnrow { color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--border)); background: color-mix(in srgb, var(--warn) 7%, transparent); }
@@ -3087,15 +3068,10 @@ td.num, th.num { text-align: right; }
 .raw { display: grid; grid-template-columns: 1fr; gap: 6px; }
 .raw .r { display: grid; grid-template-columns: 130px 1fr auto; gap: 10px; align-items: start; font-size: 12px; min-width: 0; }
 .raw .r .k { color: var(--text-3); font-weight: 700; }
-.raw .r .k small { display: block; font-weight: 400; font-size: 10px; font-family: var(--mono); overflow-wrap: anywhere; }
-.raw .r code { font-family: var(--mono); font-size: 11.5px; color: var(--text-2); overflow-wrap: anywhere; }
-.pill, .copy { min-height: 24px; font-size: 10.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text-3); cursor: pointer; text-transform: none; letter-spacing: 0; }
+.raw .r .k small { display: block; font-weight: 400; font-size: 12px; font-family: var(--mono); overflow-wrap: anywhere; }
+.raw .r code { font-family: var(--mono); font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
+.pill, .copy { min-height: 24px; font-size: 12px; font-weight: 700; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text-3); cursor: pointer; text-transform: none; letter-spacing: 0; }
 
-.ghosts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-.ghost { border: 1px dashed color-mix(in srgb, var(--future) 40%, var(--border)); border-radius: 12px; padding: 12px; opacity: .45; display: flex; flex-direction: column; gap: 6px; min-height: 96px; pointer-events: none; user-select: none; }
-.ghost .l { font-weight: 800; font-size: 13px; display: flex; align-items: center; gap: 6px; }
-.ghost .l svg { width: 16px; height: 16px; }
-.ghost .p { font-size: 11.5px; color: var(--text-2); }
 
 .sk { display: block; height: 12px; border-radius: 6px; background: rgba(255,255,255,.2); background-image: linear-gradient(90deg, rgba(255,255,255,.2), rgba(255,255,255,.35), rgba(255,255,255,.2)); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
 
@@ -3155,7 +3131,7 @@ button:focus-visible, .scrollx:focus-visible { outline: 2px solid color-mix(in s
   #c3 { order: -1; }
 }
 @container (max-width: 620px) {
-  .tiles, .ghosts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .raw .r { grid-template-columns: 1fr; }
 }
 @container (min-width: 560px) {

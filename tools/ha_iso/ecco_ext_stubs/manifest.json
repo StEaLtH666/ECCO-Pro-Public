@@ -1,0 +1,12 @@
+{
+  "domain": "ecco_ext_stubs",
+  "name": "ECCO external input stubs (simulated tariff and forecasts)",
+  "version": "0.1.0",
+  "documentation": "https://example.invalid/ecco_ext_stubs",
+  "codeowners": [],
+  "config_flow": false,
+  "dependencies": [],
+  "requirements": [],
+  "iot_class": "calculated",
+  "integration_type": "service"
+}

@@ -689,7 +689,7 @@ FINDINGS = {
                     (INC_DUMP, "- **The write enable always ends off**, also after a restart between an arm and its "
                                "press."),
                     (INC_DUMP, "a later stray START press starts an unplanned session without any arm step"),
-                    (FW, "# relies on ESPHome's default reboot_timeout (15 min with no API client).")]},
+                    (FW, "# ESPHome's reboot_timeout (it is 0). The 1 s R1 tick reboots only after")]},
 }
 # V0.1 (brief B6.3, precedent F-RT02-1 in test_lab_dst_rtc): F-HF05-1 left the finding ledger. Its behaviour (an owner
 # change to a schedule-shaped value while the scheduled script runs is taken for the schedule's write by the SMR1 track's

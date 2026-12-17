@@ -382,7 +382,9 @@ check("no firmware write action starts at register 245 (the whole write surface 
       # gcl1 (Gentle Smart Charging, S3): 58 -> 60, gentle_charge_apply and gentle_charge_restore, each ONE FC16 of ONE word at register 230 (none at 245)
       # gcs1 (Gentle Phase 3a, the genuine stop): 60 -> 66, the stop writer's six literal one-word writes of the running slot's grid-charge SOURCE word (registers 274..279, one per slot,
       # 0 = none, 1 = grid); none at 245
-      len(writes) == 66 and all(w.isdigit() for w in writes) and "245" not in writes and "0x00F5" not in FW_TEXT, str(len(writes)))
+      # r1fw1 (ECCO R1 firmware, integration part B): 66 -> 86, the R1 pump r1_pump's twenty LITERAL one-register writes (230, 244, 256..261, 268..273, 274..279); none at 245
+      # (registry/tests/test_write_surface_invariants.py pins the same 86 and names every writer)
+      len(writes) == 86 and all(w.isdigit() for w in writes) and "245" not in writes and "0x00F5" not in FW_TEXT, str(len(writes)))
 
 # ===========================================================================
 print("")

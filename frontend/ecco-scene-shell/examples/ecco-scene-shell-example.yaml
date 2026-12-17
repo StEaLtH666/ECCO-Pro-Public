@@ -1,0 +1,86 @@
+# ECCO scene shell: example configuration for the Overview (mode home). Every entity id below is in the repository form (the
+# placeholder device prefix, written in quotes where it stands alone); the generated dashboard emits the real ones from its YAML anchors.
+# The shell is read-only: its only controls are navigation links. It calls no service.
+#
+# Other views use the same card with another mode (layout and crop follow the mode unless named):
+#   gentle    layout side, crop garden   the 270 degree gauge is drawn on the scene (from 640 px) while the dock supplies a model
+#   masters   layout band, crop corridor Charge and export (two docks side by side from 640 px)
+#   strategy  layout band, crop sky      Intelligence (advice bar, solar forecast pin)
+#   history   layout band, crop sky      Power flow (the chart dock only)
+
+type: custom:ecco-scene-shell
+mode: home
+title: Tonight at home            # optional; the default is the view's own headline
+perf: auto                         # auto | low | full  (auto goes low on weak devices, UI_SPEC 2.5)
+motion: auto                       # auto | off
+wall: auto                         # auto = wall density from 1600 px of card width
+grid_options: { columns: full, rows: auto }
+
+# Public build: leave `scene.pack` and `scene.media` out and the shell draws its own garden (a drawn vector scene).
+# Private build: ONE of the two plate sources below (a media id is re-resolved every 12 h and on an image error).
+scene:
+  sun: sun.sun
+  weather: weather.forecast_home
+  # pack: /local/example-scenes/           # a local resource path; files named as the V4 pack unless `plates` says otherwise
+  # media:                                  # media-source ids, keyed by scene key or by plate family (day, overcast, night, winter, christmas)
+  #   night: media-source://media_source/local/example-plate-night
+  # plates: {}                              # optional map scene key or family -> file name (pack)
+  # routing: {}                             # the same block as the installed Real House card (anchors, routes)
+
+# The same mapping as the status strip's `entities` (one YAML anchor): used ONLY to compute data-stopped through the strip's own
+# deriveStatus, to know what is running, and for the timer and the navigation lines.
+strip_entities:
+  recovery_latch: binary_sensor.ecco_recovery_latch
+  recovery_banner: sensor.ecco_recovery_banner
+  f4_state: sensor.ecco_clock_dongle_ecco_f4_state
+  f4_button: button.ecco_clock_dongle_stop_grid_charging
+  deadman_armed: binary_sensor.ecco_clock_dongle_ecco_deadman_armed
+  gentle_active: binary_sensor.ecco_clock_dongle_gentle_charge_active
+  free_power_active: binary_sensor.ecco_clock_dongle_free_power_active
+  dump_active: binary_sensor.ecco_clock_dongle_dump_to_grid_active
+  plan_export_hold: sensor.ecco_plan_export_hold
+  intent_status: sensor.ecco_intent_tonight_status
+  intent_target: sensor.ecco_intent_tonight_target_soc
+
+# Live figures for the pins (canonical aliases: battery power positive = discharging, grid power positive = importing).
+nodes:
+  solar: sensor.ecco_pv_power
+  house: sensor.ecco_house_power
+  battery_power: sensor.ecco_battery_power
+  battery_soc: sensor.ecco_battery_soc
+  grid_power: sensor.ecco_grid_power
+  grid_outage: binary_sensor.ecco_clock_dongle_ecco_grid_connected   # the legacy Grid Status card's flag: ON = mains present, OFF = outage
+  solar_forecast_today: sensor.ecco_solar_forecast_today             # strategy mode pin
+  solar_forecast_tomorrow: sensor.ecco_solar_forecast_tomorrow
+
+# The Today dock (home mode).
+today:
+  pv: sensor.ecco_energy_pv_today
+  load: sensor.ecco_energy_load_today
+  grid_import: sensor.ecco_energy_grid_import_today
+  grid_export: sensor.ecco_energy_grid_export_today
+  battery_charge: sensor.ecco_energy_battery_charge_today
+  battery_discharge: sensor.ecco_energy_battery_discharge_today
+  solar_forecast: sensor.ecco_solar_forecast_today
+  tariff_band: sensor.ecco_tariff_band
+  import_rate: sensor.ecco_import_rate
+
+# The protections row: without `import_trusted` the live import figure is never shown; without `reserve` the sentence has no number.
+protections:
+  import_trusted: binary_sensor.ecco_clock_dongle_ecco_import_data_trusted
+  reserve: sensor.ecco_plan_effective_reserve
+
+# Navigation tiles (home mode): view paths resolve inside the current dashboard. The three entities only sharpen the Charge and export line
+# (minutes left of Free Power, the armed Dump to Grid start); without them the line still says what is running.
+nav:
+  paths: { masters: ecco-charge-export, strategy: intelligence, history: ecco-power-flow, health: ecco-system-health }
+  free_power_ends_at: sensor.ecco_clock_dongle_free_power_ends_at
+  dump_armed: input_boolean.ecco_dump_to_grid_schedule_armed
+  dump_start: input_datetime.ecco_dump_to_grid_schedule_start
+
+# Child cards, created by tag name through Home Assistant's own loadCardHelpers().createCardElement and forced onto the dock surface.
+docks:
+  - type: custom:ecco-charging-card
+    view: tonight
+  - type: custom:ecco-strategy-card
+    view: tomorrow-dock

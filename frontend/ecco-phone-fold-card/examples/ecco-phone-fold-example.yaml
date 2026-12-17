@@ -1,0 +1,20 @@
+# The Weather card and the forecast dampening tile behind one phone heading (HA7). Entity ids use the repository's placeholder slug.
+type: custom:ecco-phone-fold-card
+title: Weather and forecast dampening
+contents: The daily weather forecast and the forecast dampening in use
+weather: weather.forecast_home
+dampening: sensor.ecco_intent_pv_dampening
+grid_options:
+  columns: full
+  rows: auto
+cards:
+  - type: custom:ecco-weather-solar-card
+    layout: daily_compact
+    daily_days: 7
+  - type: entities
+    title: "Forecast dampening in use and the advised windows"
+    show_header_toggle: false
+    entities:
+      - type: simple-entity
+        entity: sensor.ecco_intent_pv_dampening
+        name: "Intent pv dampening"

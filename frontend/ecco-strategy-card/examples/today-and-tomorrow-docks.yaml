@@ -1,0 +1,17 @@
+# Two cards for the Intelligence view of a scene shell: each is one dock; the shell prints the advice bar once.
+# This is the first of the two (Today). The second is the same with view: tomorrow.
+type: custom:ecco-strategy-card
+view: today
+surface: dock
+plan:
+  entity_prefix: "ecco_clock_dongle"
+entities:
+  gentle_active: binary_sensor.ecco_clock_dongle_gentle_charge_active
+  free_power_active: binary_sensor.ecco_clock_dongle_free_power_active
+  dump_active: binary_sensor.ecco_clock_dongle_dump_to_grid_active
+  gentle_status: sensor.ecco_gentle_auto_status
+  gentle_auto_inputs: sensor.ecco_gentle_auto_inputs
+  energy_battery_charge_today: sensor.ecco_energy_battery_charge_today
+  energy_grid_import_today: sensor.ecco_energy_grid_import_today
+  energy_pv_today: sensor.ecco_energy_pv_today
+  solar_today: sensor.ecco_solar_forecast_today

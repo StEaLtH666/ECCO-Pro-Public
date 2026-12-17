@@ -60,8 +60,14 @@ START_SCRIPT = "ecco_gentle_charge_start_guarded"
 ARM_WINDOW_KEY = "ecco_gentle_arm_window_ms"
 HA_DOMAIN = {"sensor": "sensor", "text_sensor": "sensor", "binary_sensor": "binary_sensor", "number": "number", "switch": "switch",
              "button": "button", "select": "select", "text": "text"}
+# CHANGED DELIBERATELY (R1, L5): the first-run seed writes the owner's helpers once (input_number, input_datetime) and starts the reset-hold timer
 ALLOWED_SERVICES = {"esphome." + NODE + "_" + PLAN_ACTION, "input_text.set_value", "input_boolean.turn_on", "input_boolean.turn_off",
-                    "persistent_notification.create", "persistent_notification.dismiss", "switch.turn_on", "switch.turn_off", "button.press"}
+                    "persistent_notification.create", "persistent_notification.dismiss", "switch.turn_on", "switch.turn_off", "button.press",
+                    "input_number.set_value", "input_datetime.set_datetime", "timer.start"}
+# CHANGED DELIBERATELY (R1): two entities the package reads that the base firmware does not declare yet. sensor.<node>_ecco_request_ack is FW-080 of the integration contract
+# (the R1 firmware's acknowledgement line; the package falls back to the plan age without it); sensor.<node>_gentle_charge_latched_minimum is CONTRACT CHANGE REQUEST CCR-WP2-1
+# (read only when a lease is open and it reads a number). Neither is needed for anything to be safe: absent they read unknown.
+R1_ENTITIES = {("sensor", "ecco_request_ack"), ("sensor", "gentle_charge_latched_minimum")}
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------
@@ -329,7 +335,7 @@ def contract(fw_text: str, pkg_text: str) -> list[tuple[str, bool, str]]:
     chk("the package names at least 40 dongle entities (a blind scan must not pass vacuously)", len(refs) >= 40, str(len(refs)))
     # Every entity the package names must be declared by the firmware (the dongle's Gentle stop state and its Stop Needs Owner flag are declared by the full-range
     # firmware; the package reads both as optional and treats unavailable / unknown / absent as NONE / OFF).
-    missing = [f"{d}.{o}" for d, o in refs if (d, o) not in ents]
+    missing = [f"{d}.{o}" for d, o in refs if (d, o) not in ents and (d, o) not in R1_ENTITIES]
     chk("every dongle entity the package names exists in the firmware with the same Home Assistant domain", not missing, str(missing[:6]))
     twice = [f"{d}.{o}" for d, o in refs if len(ents.get((d, o), [])) > 1]
     chk("no named dongle entity is declared twice in the firmware (one object id, one entity)", not twice, str(twice[:6]))
@@ -470,10 +476,12 @@ MUTATIONS = [
     ("pkg: a plan key is dropped in the guarded start", "pkg", "\n              import_ceiling_w: \"{{ f[8] | int }}\"", "", 1, "plan call 2 sends exactly"),
     ("pkg: a ninth plan key in the hand-over", "pkg", "\n                  import_ceiling_w: \"{{ f[8] | int }}\"",
      "\n                  import_ceiling_w: \"{{ f[8] | int }}\"\n                  spare_w: \"{{ 0 | int }}\"", 1, "plan call 1 sends exactly"),
-    ("pkg: a plan value is no longer an integer (hand-over request)", "pkg", "\n                  request_current_a: \"{{ f[7] | int }}\"",
-     "\n                  request_current_a: \"{{ f[7] | float }}\"", 1, "plan call 1 sends every value"),
-    ("pkg: a plan value is text (guarded start sequence)", "pkg", "\n              plan_seq: \"{{ as_timestamp(now()) | int(0) }}\"",
-     "\n              plan_seq: \"{{ as_timestamp(now()) | string }}\"", 1, "plan call 2 sends every value"),
+    # CHANGED DELIBERATELY (R1): the hand-over's request is the variable req_a (the reset-hold clamp); the anchor is its call line, and its definition has its own control below
+    ("pkg: a plan value is no longer an integer (hand-over request)", "pkg", "\n                  request_current_a: \"{{ req_a }}\"",
+     "\n                  request_current_a: \"{{ req_a | float }}\"", 1, "plan call 1 sends every value"),
+    ("pkg: a plan value is text (guarded start sequence)", "pkg", "\n              seq: \"{{ as_timestamp(now()) | int(0) }}\"\n              t0:",
+     "\n              seq: \"{{ as_timestamp(now()) | string }}\"\n              t0:", 1, "plan call 2 sends every value"),
+    ("pkg: the request after a reset hold is no longer an integer (hand-over)", "pkg", "else (f[7] | int if plan_ok else 0)) | int }}\"", "else (f[7] | int if plan_ok else 0)) | float }}\"", 1, "plan call 1 sends every value"),
     ("pkg: the hand-over sequence is no longer a whole number", "pkg", "\n                  plan_seq: \"{{ seq }}\"", "\n                  plan_seq: \"{{ seq | string }}\"", 1,
      "plan call 1 sends every value"),
     # --- the texts the package tests ------------------------------------------------------------------------------------------------------

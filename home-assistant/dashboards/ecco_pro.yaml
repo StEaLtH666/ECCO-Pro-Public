@@ -535,6 +535,7 @@ views:
                 [[[
                   const gridState = states['binary_sensor.ecco_clock_dongle_ecco_grid_connected']?.state;
                   const on = gridState === 'on';
+                  const known = gridState === 'on' || gridState === 'off';   // unavailable or unknown is NOT an outage
                   const n = id => {
                     const v = Number(states[id]?.state);
                     return Number.isFinite(v) ? v : null;
@@ -551,7 +552,13 @@ views:
                   const battCharging = battery !== null && battery < -100;
 
                   let flow, detail, colour, bg, border;
-                  if (!on) {
+                  if (!known) {
+                    flow = 'GRID STATUS UNKNOWN';
+                    detail = 'The grid connection reading is not available';
+                    colour = '#ffbd3d';
+                    bg = 'rgba(255,189,61,.10)';
+                    border = 'rgba(255,189,61,.30)';
+                  } else if (!on) {
                     flow = 'GRID OUTAGE';
                     detail = 'Mains supply lost';
                     colour = '#ff5f6d';

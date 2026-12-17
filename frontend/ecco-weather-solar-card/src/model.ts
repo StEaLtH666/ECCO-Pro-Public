@@ -101,7 +101,13 @@ export function normalizeConfig(raw: unknown): CardConfig {
   if (layout === null) throw new Error(`ecco-weather-solar-card: layout must be one of ${LAYOUTS.join(", ")}`);
   const title = c.title === undefined ? DEFAULT_TITLES[layout] : String(c.title).slice(0, 80);
   const known = new Set(["type", "title", "layout", "entities", "hourly_hours", "daily_days", "show_accuracy", "show_insights", "stale",
-    "grid_options", "view_layout", "visibility"]);
+    "grid_options", "view_layout", "visibility", "theme", "surface", "perf", "motion"]);
+  const pick = <T extends string>(key: string, allowed: readonly T[], dflt: T): T => {
+    const v = c[key];
+    if (v === undefined) return dflt;
+    if (typeof v !== "string" || !(allowed as readonly string[]).includes(v)) throw new Error(`ecco-weather-solar-card: ${key} must be ${allowed.join(", ")}`);
+    return v as T;
+  };
   for (const k of Object.keys(c)) if (!known.has(k)) throw new Error(`ecco-weather-solar-card: unknown option \`${k}\``);
   return {
     title,
@@ -112,6 +118,10 @@ export function normalizeConfig(raw: unknown): CardConfig {
     show_accuracy: bool("show_accuracy", true),
     show_insights: bool("show_insights", true),
     stale,
+    theme: pick("theme", ["auto", "light", "dark"] as const, "auto"),
+    surface: pick("surface", ["flat", "dock", "scene"] as const, "flat"),
+    perf: pick("perf", ["auto", "low", "full"] as const, "auto"),
+    motion: pick("motion", ["auto", "off"] as const, "auto"),
   };
 }
 

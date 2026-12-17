@@ -1,0 +1,102 @@
+# ECCO Strategy card
+
+Today's and tomorrow's strategies side by side: **confidence**, the **reasons** in plain words, the **planned actions** on 24 hour lanes
+with a step list, the **estimated energy** and the **cost bounds**. It is read-only. It shows what ECCO is doing now and what ECCO
+Intelligence advises, and it applies nothing: the card has no button, makes no service call, and its call guard (`isAllowedCall`) is the
+constant `false`.
+
+Offline and unreleased: not installed, not registered, not connected to Home Assistant (UI specification section 3.6, lane C).
+
+## What each day shows
+
+| Part | Today | Tomorrow |
+|---|---|---|
+| Headline and detail | what is running, or what ECCO has been told to do later today, or why there is no advice | "Tomorrow: charge to 80 % in 00:30 to 05:30." with the target line, the expected energy and a pointer to the Gentle card |
+| Confidence | always **Not rated** ("Today follows what is running, so there is no advice to rate.") | the **lowest of three**: charge target, solar and overnight use, with each one's own word; any one not rated makes the whole **Not rated** |
+| Reasoning (a closed box that opens by itself when confidence is Low or not rated, Intelligence is not OK, or the advice differs from the target that will run) | the Gentle plan's sentence, running overrides, the tariff band now, the battery outlook (an estimate) | the binding constraint, the need, solar, the reserve, and every reason code in plain words; an unknown code shows the honest fallback |
+| Planned actions | four 24 hour lanes (cheap-rate slot, Gentle Charging, Free Power, Dump to Grid) with a now tick, and the step list | the same, with no now tick |
+| Energy | charged so far, still to add (Estimate), grid import so far, solar so far against the forecast | solar forecast, battery tomorrow morning, grid energy for the charge, weather (all Forecast) |
+| Cost | "between GBP a and GBP b" (Estimate) or **Not available** with the reason | the same, for tomorrow's rates |
+
+The seven states of the deck are idle, planned, running (Today only), paused, stale, blocked or failed, and not enough data. A day
+that cannot be advised shows no advice figure: no confidence level, no morning level, no grid energy, no price.
+
+## Configuration
+
+```yaml
+type: custom:ecco-strategy-card
+view: both              # both | today | tomorrow | tomorrow-dock
+mode: production        # production | geek
+surface: flat           # flat | dock | scene   (dock and scene are Night only)
+advice_bar: true        # print "Advice only: ECCO shows this and applies nothing." (default: true for view both)
+status_line: true       # "Intelligence OK . Data quality OK . Updated 02:00" (default: true for view both and in Geek)
+link: /dashboard-production/intelligence     # tomorrow-dock only: the "Open strategy" link
+plan:
+  entity_prefix: ecco_clock_dongle           # the six inverter time slots are named after it
+entities:                                    # every key is optional; an entity that is not set up is said so, never read as zero
+  gentle_active: binary_sensor.ecco_clock_dongle_gentle_charge_active
+  ...
+```
+
+`theme`, `perf`, `motion` and `wall` are the common keys of the design package. [`examples/full.yaml`](examples/full.yaml) names every
+entity key; the other examples show the small Home dock, one dock for a scene shell, and Geek mode.
+
+ECCO Intelligence is **not** configured: its entity ids are the contract's own (`ecco-intel-entities/1`) and are held as defaults in the
+Intelligence card that this card imports, so the dashboard YAML never names them (data map F-5).
+
+### One statement per view
+
+"Advice only: ECCO shows this and applies nothing." is written once per view. The card that holds both days prints it in its bar; every dock
+carries the **Advice only** pill instead. When two single-day cards sit in a scene shell, the shell prints the sentence once and these cards
+leave `advice_bar` off.
+
+## Where each figure comes from
+
+* ECCO Intelligence: read through `deriveModel` of the Intelligence card, unchanged: the contract check, the null rule, the validity rule,
+  the same-publish rule and the watchdog. The build imports that file and cuts only its element registration (`build.config.mjs`).
+* The cheap-rate window: the six inverter time slots (`readTouTable` of the Energy Actions plan adapter), because the window sensors are
+  unavailable for about seven hours a day.
+* Armed Free Power and Dump to Grid schedules: the owner's helpers. Overrides (Hold battery, Skip tonight, Prepare for power cut): only
+  while the owner has one running (`readOverrideHelpers`). Intelligence never proposes an override; the reasoning box says so.
+* The sun curve: the **shape** of one provider's hourly forecast, read from the Solcast sensor's `detailedHourly` attribute by the Weather
+  and Solar card's own parser. The ECCO blend sensors carry only the daily total, so the figure shown is the blend and the curve is labelled
+  as a forecast shape.
+* Cost: grid energy times the day's lowest and highest rate, only when the energy and both rates read (data map D05); never an invented price.
+* Tomorrow's weather: the daily forecast of the weather entity, through the one read-only message `weather/subscribe_forecast`.
+
+## Reason codes
+
+`src/model/reasonWords.ts` holds the code-to-words table. `test/reasonWords.test.ts` reads the integration source on every run: every code
+the integration can publish has words (an exact entry, a pattern such as `DECISION_D3_OPEN`, or a family such as `HISTORY_*`), and every exact
+entry is a code that still exists. A code with no words reads "ECCO Intelligence gave a reason this card does not know ({code})." The
+specification's proposed words were checked code by code; the differences are listed in the lane handover.
+
+## Honest numbers
+
+A figure that is not a plain fact says what it is (Measured, Estimate, Forecast); an estimate carries a tilde and a dotted underline. A figure
+with no source says "Not available" at figure size with its reason and prints no digit. An entity that never fired reads `unknown` and is not
+"unavailable". The card never describes advice as something ECCO has done.
+
+## Build and test
+
+```
+npm run build        # dist/ecco-strategy-card.js (esbuild; one ES module)
+npm test             # node --test --test-concurrency=1 "test/*.test.ts"   (Node 24 type stripping; set NODE_OPTIONS=--max-old-space-size=2048)
+npm run typecheck    # tsc --noEmit
+```
+
+```
+node preview/capture.mjs <outDir> [--only <name>]    # headless Chrome: 21 jobs (states, widths 360 to 1600, flat, dock, light, Geek, wall)
+```
+
+`preview/capture.mjs` inlines the built bundle into a static page with a stand-in `hass`, probes the real layout engine (overflow, text size,
+tap targets, lanes, meters) and takes screenshots. The width is a wrapper around the card (the card uses container queries only). Keep the
+output folder outside every repository. It proves the card's own markup and CSS, not Home Assistant's behaviour.
+
+`node_modules` is a directory junction to another card's copy (no download). The tests read the golden contract fixtures of
+`intelligence/tests/fixtures/advisory_contract` in place.
+
+## Not proven here (needs a real Home Assistant frontend or hardware)
+
+Hosting by tag inside the scene shell, the Companion app, a real forecast subscription, `backdrop-filter` and container queries on the wall
+tablet, and real recorder data. Each is marked UNPROVEN in the lane handover.

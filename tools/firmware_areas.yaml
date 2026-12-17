@@ -58,6 +58,7 @@ runs:
   - {section: globals, first: "index:510", last: fallback_profile_live_fence_flags, area: fallback, n: 155}  # why: 81 FB-C failback evaluator globals (index anchor, see the header: Z5), the 3 boot-time marker load results free_power_/dump_/reg244_marker_boot_load (written only by core on_boot, read only by the fallback profile review; S1 had put them in arbitration) and the 71 fallback profile globals incl. fbc_raw_* (written by the poll dispatch, read only by fallback)
   - {section: globals, first: gentle_snapshot_valid, last: gentle_recover_after_stop, area: free_power, n: 99}  # why: Gentle Smart Charging (gentle_charge) RAM mirrors of the register-230 lease (incl. the protective-response counters, Phase 2 step A2, and gentle_arm_ms, the START arm window stamp) and the Phase 3a stop surface (gentle_stop_* trackers, the stop alert and the Force / Accept follow-up request); declared after the FB-C / fallback globals; written by core on_boot (NVS read only)
   - {section: globals, first: tou_autoload_state, last: tou_autoload_tries, area: tou, n: 2}  # why: Phase 2 step A3: the TOU staging auto-load state and attempt count (RAM only; written only by the 60 s auto-load interval)
+  - {section: globals, first: r1_io_kind, last: r1_v2_next_ms, area: fallback, n: 19}  # why: ECCO R1: the hand-over between the pump script and the runtime (RAM only), the legacy raise-site hold flags, the Free Power / Dump START refusal and Dump restore hold reasons (D4h), the Dump end raise-held flag (round 6, FW6-03: r1_dump_raise_held) and the Profile V2 sidecar state (D4j)
   - {section: number, first: correction_threshold, last: correction_threshold, area: rtc, n: 1}
   - {section: number, first: free_power_duration_minutes, last: gentle_charge_min_current_a, area: free_power, n: 4}  # why: includes the two Gentle Charge request numbers (staging only)
   - {section: number, first: dump_export_power, last: dump_duration_minutes, area: dump, n: 5}  # why: includes the durable operating-limit numbers dump_op_ceiling_number and dump_max_export_number
@@ -71,6 +72,7 @@ runs:
   - {section: switch, first: ecco_restart_arm, last: ecco_restart_arm, area: arbitration, n: 1}
   - {section: switch, first: dump_recovery_arm, last: dump_recovery_arm, area: dump, n: 1}
   - {section: switch, first: fallback_profile_arm, last: fallback_profile_arm, area: fallback, n: 1}
+  - {section: switch, first: ecco_recovery_arm, last: ecco_recovery_arm, area: fallback, n: 1}  # why: ECCO R1: the Universal Recovery Manager owner arm (60 s, one use)
   - {section: select, first: manual_slot1_charge_source, last: manual_reg244_staged_target, area: tou, n: 13}  # why: 12 manual TOU slot selects and the reg244 staged target
   - {section: binary_sensor, first: ecco_safe_to_flash, last: ecco_safe_to_flash, area: arbitration, n: 1}
   - {section: binary_sensor, first: ntp_synced_sensor, last: rtc_stall_detected, area: rtc, n: 2}
@@ -84,6 +86,7 @@ runs:
   - {section: binary_sensor, first: free_power_active_sensor, last: free_power_active_sensor, area: free_power, n: 1}
   - {section: binary_sensor, first: dump_active_sensor, last: dump_operation_in_progress_sensor, area: dump, n: 3}
   - {section: binary_sensor, first: gentle_charge_active_sensor, last: gentle_charge_stop_owner_sensor, area: free_power, n: 9}  # why: Gentle Charge lease flags (read-only mirrors), the two standing conditions of the protective import response (import above ceiling, monitor blind) and the Phase 3a owner alert for a stop owed under a lockout or unreadable at boot
+  - {section: binary_sensor, first: ecco_recovery_required, last: ecco_baseline_tick_overdue, area: fallback, n: 13}  # why: ECCO R1: template sensors published by the 1 s R1 tick
   - {section: text_sensor, first: ntp_clock, last: inverter_clock, area: rtc, n: 2}
   - {section: text_sensor, first: supervision_state_text, last: supervision_last_valid_text, area: fallback, n: 4}
   - {section: text_sensor, first: "index:6", last: "index:6", area: diagnostics, n: 1}  # why: platform debug (reset reason); no id and no name
@@ -106,6 +109,7 @@ runs:
   - {section: text_sensor, first: ecco_tou1_time, last: ecco_tou6_mode, area: telemetry, n: 18}  # why: TOU-slot readbacks (read-only sinks), not manual TOU control
   - {section: text_sensor, first: reg244_snapshot_display, last: reg244_last_result, area: tou, n: 2}
   - {section: text_sensor, first: "index:74", last: fallback_profile_live_match_text, area: fallback, n: 15}  # why: 5 FB-C evaluator texts (index anchor, see the header: Z5) and 10 fallback profile texts
+  - {section: text_sensor, first: ecco_f4_state, last: ecco_r1_contract, area: fallback, n: 24}  # why: ECCO R1: template texts published by the 1 s R1 tick
   - {section: sensor, first: "name:WiFi Signal", last: "name:WiFi Signal", area: diagnostics, n: 1}
   - {section: sensor, first: supervision_heartbeat_age_sensor, last: supervision_generation_sensor, area: fallback, n: 9}  # why: the 9 supervision template sensors (S1 layout puts them in fallback)
   - {section: sensor, first: diag_write_lock_age_sensor, last: "index:14", area: diagnostics, n: 5}  # why: 4 lock-age sensors and platform debug (heap), which has no id and no name
@@ -116,13 +120,14 @@ runs:
   - {section: sensor, first: manual_write_attempts_sensor, last: manual_write_failures_sensor, area: tou, n: 3}
   - {section: sensor, first: free_power_start_attempts_sensor, last: free_power_failures_sensor, area: free_power, n: 4}
   - {section: sensor, first: dump_start_attempts_sensor, last: dump_active_stop_soc_sensor, area: dump, n: 7}
-  - {section: sensor, first: free_power_recovery_evidence_age_sensor, last: gentle_charge_import_ceiling_sensor, area: free_power, n: 17}  # why: includes the 8 Gentle Charge lease sensors
+  - {section: sensor, first: free_power_recovery_evidence_age_sensor, last: gentle_charge_latched_minimum_sensor, area: free_power, n: 18}  # why: includes the 9 Gentle Charge lease sensors (the ninth, the minimum latched at the START, is WP2 CCR-WP2-1)
   - {section: sensor, first: ecco_battery_soc, last: ecco_battery_soc, area: dump, n: 1}  # why: Dump-coupled; its on_value writes 3 Dump guard globals
   - {section: sensor, first: ecco_battery_voltage, last: ecco_battery_current, area: telemetry, n: 2}
   - {section: sensor, first: ecco_battery_power, last: ecco_battery_power, area: dump, n: 1}  # why: Dump-coupled; its on_value writes 30 Dump guard globals
   - {section: sensor, first: ecco_battery_temperature, last: ecco_grid_power_l2, area: telemetry, n: 25}
   - {section: sensor, first: ecco_grid_ct_power, last: ecco_grid_ct_power, area: dump, n: 1}  # why: Dump-coupled; its on_value writes 13 Dump guard globals including dump_export_trip
   - {section: sensor, first: ecco_grid_ct_power_l1, last: ecco_tou6_voltage, area: telemetry, n: 87}  # why: telemetry tail and 52 configuration readback sinks; ecco_inverter_power is read by dump_controller_tick
+  - {section: sensor, first: ecco_f4_last_epoch, last: ecco_counter_protection_untrusted, area: telemetry, n: 18}  # why: ECCO R1: read-only template sensors published by the 1 s R1 tick; kept in telemetry because the sensor section must END with a telemetry run (the S2b pilot plan moves only telemetry sensor regions and parses every core region on its own)
   - {section: script, first: write_inverter_rtc, last: write_inverter_rtc, area: rtc, n: 1}
   - {section: script, first: start_free_power_override, last: free_power_recovery_accept_current_state_dispatch, area: free_power, n: 10}
   - {section: script, first: apply_manual_slot1, last: apply_manual_slot6, area: tou, n: 6}  # why: also write the configuration cache (readback) and take the mutex
@@ -131,7 +136,8 @@ runs:
   - {section: script, first: start_dump_to_grid_override, last: request_dump_end, area: dump, n: 4}
   - {section: script, first: ecco_safety_census, last: ecco_lock_escalation, area: arbitration, n: 3}  # why: ecco_lock_escalation executes request_dump_end (dump); the comment block in front of the census belongs to the next Dump script by the attachment rule's labelling
   - {section: script, first: dump_clear_verified_marker, last: dump_lockout_containment, area: dump, n: 4}
-  - {section: script, first: gentle_charge_note, last: gentle_charge_accept_current_state, area: free_power, n: 10}  # why: the Gentle Charge executor (register 230, and the Phase 3a stop writer for the TOU grid-charge source words): note, start, apply, tick, request end, restore, stop source, clear marker, force restore, accept; adapted from the Dump scripts; placed after the last Dump script, before the Fallback Profile scripts
+  - {section: script, first: gentle_charge_note, last: gentle_charge_accept_current_state, area: free_power, n: 11}  # why: the Gentle Charge executor (register 230, and the Phase 3a stop writer for the TOU grid-charge source words): note, start, apply, tick, request end, restore, stop source, clear marker, force restore, accept; adapted from the Dump scripts; placed after the last Dump script, before the Fallback Profile scripts
+  - {section: script, first: r1_boot, last: r1_pump, area: fallback, n: 4}  # why: ECCO R1: the boot of the runtime (first 1 s tick), the Profile V2 sidecar of the V1 Save (D4j), the lease record V2 sidecar (D4m) and the pump (F4, the Universal Recovery Manager, the protective step-down), placed before the fallback scripts because the invalidate script must stay the last script
   - {section: script, first: fallback_profile_review, last: fallback_profile_invalidate, area: fallback, n: 6}
   - {section: button, first: ecco_restart_internal, last: ecco_restart_button, area: arbitration, n: 2}
   - {section: button, first: read_inverter_clock, last: sync_inverter_clock, area: rtc, n: 2}
@@ -140,8 +146,9 @@ runs:
   - {section: button, first: "name:Refresh Inverter Telemetry", last: refresh_inverter_configuration, area: modbus, n: 2}  # why: the telemetry refresh button has no id
   - {section: button, first: load_reg244_staging, last: restore_reg244_button, area: tou, n: 3}
   - {section: button, first: start_dump_to_grid_button, last: dump_accept_current_state_button, area: dump, n: 4}
-  - {section: button, first: start_gentle_charge_button, last: gentle_accept_current_state_button, area: free_power, n: 4}  # why: Gentle Charge start, end (never gated), force restore and accept
+  - {section: button, first: start_gentle_charge_button, last: gentle_accept_current_state_button, area: free_power, n: 5}  # why: Gentle Charge start, end (never gated), force restore and accept
   - {section: button, first: fallback_profile_review_button, last: fallback_profile_review_button, area: fallback, n: 1}
+  - {section: button, first: stop_grid_charging_button, last: stop_grid_charging_button, area: fallback, n: 1}  # why: ECCO R1: STOP GRID CHARGING (F4)
   - {section: interval, first: "index:0", last: "index:0", area: arbitration, n: 1}  # why: 5 s census / lock-age / escalation tick; also expires dump_limits_arm
   - {section: interval, first: "index:1", last: "index:1", area: dump, n: 1}
   - {section: interval, first: "index:2", last: "index:2", area: free_power, n: 1}
@@ -153,6 +160,7 @@ runs:
   - {section: interval, first: "index:10", last: "index:12", area: fallback, n: 3}  # why: fallback profile review, failback evaluator (must stay immediately before the supervision tick), supervision tick (also writes the 6 diag_* globals)
   - {section: interval, first: "index:13", last: "index:13", area: free_power, n: 1}  # why: Gentle Charge 15 s watchdog (one decision of the pure core per tick); placed after every older 15 s watchdog and before the Manual TOU staging tick
   - {section: interval, first: "index:14", last: "index:15", area: tou, n: 2}  # why: the 60 s TOU staging auto-load after boot (Phase 2 step A3: presses the existing Load All button, writes nothing) and the manual TOU staging tick, which must stay the LAST interval
+  - {section: interval, first: "index:16", last: "index:16", area: fallback, n: 1}  # why: ECCO R1: the 1 s tick (facts, runtime, publication, pump start)
 cross_area:
   - {id: manual_write_in_progress, owner: arbitration, written_by: [free_power, tou, dump, fallback], read_by: [diagnostics, rtc, free_power, tou, modbus, dump, arbitration, fallback], note: "the shared write mutex; 22 '= true' acquisitions (free_power 8, tou 8 incl. reg244 2, dump 4, fallback 2); arbitration itself never takes it"}
   - {id: correction_in_progress, owner: rtc, written_by: [rtc], read_by: [diagnostics, free_power, tou, modbus, dump, arbitration, fallback], note: "set true only by read_inverter_clock and sync_inverter_clock; every other writer line is rtc"}

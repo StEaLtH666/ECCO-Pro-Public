@@ -1,0 +1,17 @@
+{
+  "name": "ecco-recovery-panel-card",
+  "version": "0.1.0",
+  "description": "A dependency-free Home Assistant Lovelace card: the ECCO Universal Recovery Manager panel (state, record, journal, readiness, saved profile) with the operator recovery controls behind inline confirmations. F4 has its own region.",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "custom-card",
+    "ecco"
+  ],
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
+  }
+}

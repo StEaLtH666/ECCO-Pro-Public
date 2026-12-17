@@ -102,6 +102,16 @@ EXPECTED = {
     "src/actions.ts", f"src/{TAG}.ts", "src/model.ts", "src/render.ts", "src/styles.ts", "src/types.ts",
     "test/actions.test.ts", "test/build.test.ts", "test/card.test.ts", "test/dom-shim.ts", "test/fixtures.ts", "test/model.test.ts",
     "test/render.test.ts", "test/static.test.ts",
+    # CHANGED DELIBERATELY (part E integration; the UI3 lane added this suite without updating this pin): the container-query suite the Production dashboards
+    # rely on (the card is hosted in a narrow section). It reads and writes nothing outside the card folder.
+    "test/container.test.ts",
+    # CHANGED DELIBERATELY (HA7, the owner's final dashboard decision of 16 Dec 2026: "Fold the four proposed panels on mobile"): the phone fold of the editor (opt-in `phone_fold`), its pure rule
+    # (src/fold.ts: when the editor must stay open) and its suite. The card's authority is untouched: no new call site, no new listener, no new data-action.
+    "src/fold.ts", "test/phoneFold.test.ts",
+    # CHANGED DELIBERATELY (HA8, review VH3-01): the settled test of the fold (a result that is 30 minutes old stops holding the editor open) and its suite.
+    "test/settled.test.ts",
+    # CHANGED DELIBERATELY (HA8, the TOU typing exception): typing into the editor's value field no longer loses the focus or throws (the panel rewrite keeps the focus, a change from inside a rewrite starts no second one).
+    "test/typing.test.ts",
 }
 files = card_files()
 check("the card folder holds exactly the expected files (sources, tests, dist, example, metadata)", set(files) == EXPECTED,

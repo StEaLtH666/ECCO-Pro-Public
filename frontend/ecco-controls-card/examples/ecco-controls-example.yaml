@@ -1,0 +1,17 @@
+# Example: the Controls card (Overrides and Your reserve). The plan helpers, the two guarded override scripts, the guarded reserve script, its result
+# text and the inverter floor read-back are fixed ids held in the Energy Actions card's constants; only the few ids below are configuration.
+type: custom:ecco-controls-card
+surface: flat
+grid_options: { columns: full, rows: auto }
+
+plan:
+  reserve: input_number.ecco_minimum_reserve_soc   # must be the helper the guarded reserve script writes
+  battery_soc: sensor.ecco_battery_soc
+
+# reserve_panel: false     # hides the Your reserve panel (the Overrides panel stays)
+
+sources:
+  start_inhibit: sensor.ecco_clock_dongle_ecco_start_inhibit   # the dongle's own list of what makes a start refuse
+  r1_contract: sensor.ecco_clock_dongle_ecco_r1_contract       # absent or not the expected version: the more cautious statement
+  # start_inhibit_sync_state: sensor.ecco_start_inhibit_sync_state   # defaults to the sync package's own
+  # start_inhibit_sync_age: sensor.ecco_start_inhibit_sync_age

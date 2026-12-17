@@ -592,8 +592,9 @@ network. It writes:
 What goes into the kit:
 
 - **The vendor set:** the AST import closure, module level and function level, of `intelligence.shadow_cycle`,
-  `intelligence.scorecard`, `intelligence.history`, `intelligence.ghost_compare` (the Ghost's read-only diagnostics block) and
-  `ecco_core.bridge`, plus the package `__init__` files.
+  `intelligence.scorecard`, `intelligence.history`, `intelligence.ghost_compare` (the Ghost's read-only diagnostics block),
+  `intelligence.solar_input` and `intelligence.advice_vs_ran` (the scoring block, 2.4a) and `ecco_core.bridge`, plus the package
+  `__init__` files.
 - **Import rewriting:** every absolute `intelligence.` / `ecco_core.` import is rewritten to a package-relative one, at any
   depth, in the vendored modules and in the integration files. Examples:
   - `bridge.py`'s lazy import becomes `from ..intelligence.inputs import ...`;
@@ -609,6 +610,32 @@ relative `--out`, a malformed `--git-sha`, a symlink, an unexpected file type, a
 committed. Only `.py` and `.json` files are in the kit; any change to `coordinator.py`, `const.py` or a runtime module
 changes its `SHA256SUMS`. Kit equivalence between the L3-tested kit and the kit built from main (only the two
 `VENDOR_MANIFEST.json` lines differ, by `git_sha`) is checked by the PR-5 deploy route (amendment A3).
+
+### 2.4a The scoring block of the diagnostics download (`runtime/scoring_link.py`)
+
+The download carries a second read-only block under the top-level key `scoring`, a sibling of `ghost` (the Ghost block is unchanged). It is
+WP6's: the PV forecast against what the roof made (`solar_input`) and the logged charge-target advice against the level each night ended at
+(`advice_vs_ran`). It applies nothing, writes nothing and adds no entity or contract. `coordinator.async_scoring_diagnostics` imports
+`runtime/scoring_link.py` lazily (an import-time fault of the scoring code can only turn the block into a small ERROR block, never stop the
+setup), runs `scoring_block(job, store)` in the executor from the last cycle's job (the same reference copy the Ghost uses) and the cached
+recorder rows, waits at most `PROPOSED_SCORING_BUDGET_S` (20 s, then `TIME_BUDGET`) and allows one job at a time (`BUSY`). It adds nothing to the
+poll, refresh or slot cycles.
+
+- `solar_input`: the last 14 local days, one source per forecast statistic, labelled by position (`FORECAST_1`, `FORECAST_2`, ...), never by
+  the site file's name; daily actuals from the hourly history; the factor in use (the model ratio, capped at 1.00) beside the scored median
+  ratio. `curtailment_known` is `false` here (the recorder history has no curtailment flag) and the shade model's season check reads
+  `NOT_ASSESSED` (its per-array samples are an offline tool's); the PV skill gate stays `HELD`.
+- `advice_vs_ran`: the finished nights the advice log's windows name, the advice current when each window opened (the latest issued at or
+  before it; ties by the advice id's number), the window's start SOC (mean of the opening hour) and the level it ended at (the highest SOC of
+  the last hour inside the window). The target that ran is unknown for a past night, so the target verdict is `TARGET_UNKNOWN`; only the level
+  reached is compared. A night with no logged advice is not listed.
+
+Failure vocabulary (constant codes only): `NO_CYCLE_YET`, `NO_STATISTICS_READ`, `BUSY`, `TIME_BUDGET`, `ADVICE_LOG_UNREADABLE` (the advice
+sub-block only), `IMPORT_FAULT`, `EXCEPTION` (with the exception class name, never its message). The block carries dates, kWh, ratios,
+percentages, position labels and constant words; its numbers are site-derived behaviour and the redaction set does not remove them: review a
+downloaded file before sharing it. Suite: `custom_components/ecco_intelligence/tests/test_runtime_scoring_diag.py` (the built kit under the
+stand-in Home Assistant, synthetic data) and the pure suites `intelligence/tests/test_intel_solar_input.py` and `test_intel_advice_vs_ran.py`.
+The kit gained one runtime module and two vendored modules (`intelligence.solar_input`, `intelligence.advice_vs_ran` are vendor roots).
 
 ## 3. Contract mapping (`ecco-intel-entities/1`)
 
@@ -1066,6 +1093,7 @@ bound 180 s and the configuration liveness bound 300 s (`quality.DQ_PROPOSED`), 
 | `test_runtime_tou_e2e.py` (L2, WP-E) | the grid-charge classification from Home Assistant states to the entities: slot 1 `Grid` gives OK, an unknown slot, an overlay on, an enable off, a frozen configuration text and `configuration_online` off each BLOCK |
 | `test_integration_e2e.py` | the built kit's own `run_cycle` in a fresh `-I` interpreter, the null rule, SHADOW and the paused status; the WP-E cases |
 | `test_install_drill.py` | install / upgrade / rollback / uninstall on a marked tempfile mock root; refusals; the runbook printer (its step 8: PAUSED with the helper on, then STARTING and a computed status); `site-check` (the example profile shows every published item BLOCKED and exits 0, an INVALID decision, a v0.1 capacity source, a configuration-poll liveness or online entity equal to the telemetry poll text, the two TOU enables or a TOU enable and `supervision.stable` on one entity (A36, RR-3), a boolean gate on the configuration-online entity and the raw SOC on the canonical SOC's entity (A39), a day event listed twice, four day events or a list for `tariff.events` (A38 Part B), and one rate event under two tariff tables, a day event of a list included (A42, RT4-2) exit 1, a complete fictional file with the import rates as the two day events [current, next] (the recommended form, A42) or as three day events exits 0, one entity holding the import and export rates under separate attributes exits 0, a complete fictional file is not blocked by the file, no id or record reference in the output, this document's section 4.1 example loads and maps the import rates as the current-day and next-day events); the runbook document's pins (R5, T11 and Q6 read the import table's own code and name exactly the cheap-run codes `intelligence/tariff.py` emits, A47; T7's `valid_until` clause a live check of the entities, which the download does not hold (RR1-2); the diagnostics downloads: one at the end holds every run of a window that spans at most 72 h (`PROPOSED_CYCLE_STATS_N` = 4800, A50), a paused stretch's first hours read from the earlier downloads (RUN-1), T1, T5 and T9 read from its rows, a restart or reload empties them (RR1-4); R3 names `cadence.cpu_s_rolling_hour` beside `refresh_suppressed_cpu` and T9 tracks the CPU guard's headroom, A49; the entity-id collision recovery split by what holds the id, a change to a foreign entity a separate owner decision (RR1-1), and the deleted entity ids HA keeps while it keeps their records (RR1-7); `site.local.json` saved without a byte-order mark, with a command that writes it so (RR1-5, RUN-2); the collision recovery's steps 2 to 4 need no restart, step 1's freeing of a holder may (RUN-3); the [current day, next day] mapping named as the recommended form); no dated owner or decision phrase and no commit id in the Home Assistant runtime's docs, code or tests (fictional samples, RR1-3); no process or network use |
+| `test_runtime_scoring_diag.py` (L2) | the scoring block of the download (2.4a) on the built kit: no cycle yet, a normal download with every figure recomputed from the synthetic recorder table (14 scored days, the 0.7 factor, nine nights with the start and end SOC), the forecast source labelled by position and nothing from the site leaking, no forecast statistics, no advice logged, an advice log of another shape, a fault inside the block or the solar or advice part alone, outside it and before the job is submitted, an import-time fault of the scoring code, the time budget and one job at a time, computed on request only, lazy imports (static), the two new files in the kit, the documents |
 
 L3 (a real HA Core with this kit, pinned to the production image) is approved; its harness lands with PR-5. L4 is
 the site, after the install.

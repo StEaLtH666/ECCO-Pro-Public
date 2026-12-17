@@ -254,6 +254,28 @@ is written from `PROPOSED_D6_KEY_CLASSES` / `PROPOSED_D6_CLASS_LIMITS_S`, a part
 
 The supervision readings and both liveness readings are not I-D6 keys: their bounds are this layer's fixed rules.
 
+**PR-7: tariff-only coverage freshness (v1).** The tariff integration's day-rates events re-fire every 960 s (MEASURED, 7 Nov 2026)
+against the 900 s class ceiling, and a rate table is a published schedule whose rows do not change at a re-fire; so a table aged
+775-900 s left its items under the 125 s refresh margin (one cycle in eight withheld, the acceptance run's T11 and Q6 NOT_GRADED). For
+the two RATE tables only (`tariff.import_rates`, `tariff.export_rates`; never the event table, a dongle or a bridged reading),
+`tariff.coverage_limit` raises the limit to `PROPOSED_COVERAGE_LIMIT_S` (1980 s: two re-fire periods and a minute) while all of these
+hold: the resolved I-D6 limit is the 900 s class ceiling itself (a tighter limit the owner chose is respected; an unresolved one stays
+unresolved), the table was observed at most that long ago and not in the future, it parses as a verified rate table with no problem
+at all, and its contiguous rows cover `[now, now + 900 s)`, the longest an advice item stays valid (`PROPOSED_COVERAGE_AHEAD_S`).
+The extension applies from age 0, because the item validity is the limit minus the age. A dead integration (nothing re-reported for
+more than 1980 s), a gap, a unit mismatch or a table that ends within 900 s keeps the old rule exactly. The I-D6 override ceiling
+(`PROPOSED_FRESHNESS_CEILING_S`, 900 s) and the proposed class limits are unchanged. Suite: `test_intel_tariff_coverage.py`.
+
+**Clock-offset two-read confirmation (v1).** The dongle's clock difference jumps beyond the bound for about a minute around its own
+background corrections (635 of the 649 rows the acceptance run withheld). `quality.confirm_clock_offset` (with `ClockTracker`) is the pure rule, in this module so that the kit's vendored file set does not change: a
+beyond-bound reading blocks only when a second beyond-bound reading at least 45 s later (and at most 900 s after the first)
+confirms it; until then the last in-bound reading is held, for at most 300 s (the configuration poll's own bound). With nothing to
+hold the beyond-bound reading stands (the old behaviour), a confirmed offset blocks exactly as before, and the rule applies to no
+other input. The coordinator keeps the two-read memory between its cycles (`quality.ClockTracker`, handed to the engine job and to
+`runtime/sources.build_sources`; the diagnostics job passes none), and the diagnostics download's last-cycle block shows the verdict
+word as `clock_offset` (`in_bound`, `unconfirmed_held`, `unconfirmed_no_hold`, `confirmed_out` or `no_reading`). A restart starts with no
+memory, which is the old behaviour. Suite: `test_intel_clock_offset.py`; the wiring is pinned by `test_runtime_clock_offset.py`, which is published with the runtime.
+
 `quality.prepare_history(history, decisions, now)` returns `(History | None, findings)`, never modifies its input and never
 raises (anything unexpected returns None with BLOCK `HISTORY_MALFORMED`). It returns None unless I-D8 is satisfied
 (`DECISION_D8_OPEN` / `_INVALID`, `HISTORY_MISSING`, `DECISIONS_MISSING`, `ACCEPT_PROVENANCE_INVALID`, `NOW_INVALID`

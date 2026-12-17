@@ -142,6 +142,26 @@ for lit, rendered, kind in RESULTS:
     check(f"Last Correction Result {lit} is in the firmware and parses as {kind}", lit in FW and got == kind, f"in_fw={lit in FW} got={got}")
 check("an unknown result string is reported, not guessed", rtc.parse_result("Something new")[0] is None)
 
+# The MANUAL Sync Inverter Clock refusal (FW3, owner direction 6 of 14 Dec 2026; found by FW3 and INT-F, not fixed before). Nothing is written when it refuses, so it is no correction and no episode, but it is a known firmware string:
+# the analyser used to report each of the four sentences as "unrecognised-correction-result". The three guard sentences are built in the runtime header (fragments), the fourth is a literal of the stage 3.4 YAML.
+R1_RT = (ROOT / "firmware" / "include" / "ecco_r1_runtime.h").read_text(encoding="utf-8")
+REFUSALS = [
+    ("Manual sync REFUSED - it would start grid charge slot 1,3, not running now; nothing written. Automatic clock correction can still change it. Wait for its own start or use the guarded start", "would_run",
+     ("Manual sync REFUSED - ", "it would start grid charge slot ", ", not running now; nothing written. Automatic clock correction can still change it. Wait for its own start or use the guarded start"), R1_RT),
+    ("Manual sync REFUSED - the inverter clock was not read in the last 90 s, so ECCO cannot tell whether the new time would start grid charging; nothing written; try again in a minute", "clock_unknown",
+     ("the inverter clock was not read in the last 90 s, so ECCO cannot tell whether the new time would start grid charging; nothing written; try again in a minute",), R1_RT),
+    ("Manual sync REFUSED - the inverter's charge schedule was not read in the last 90 s, so ECCO cannot tell whether the new time would start grid charging; nothing written; try again in a minute", "table_unknown",
+     ("the inverter's charge schedule was not read in the last 90 s, so ECCO cannot tell whether the new time would start grid charging; nothing written; try again in a minute",), R1_RT),
+    ("Manual sync REFUSED - a lease, an open obligation or the recovery latch is active (a clock change moves every slot window); try again when ECCO is idle", "busy",
+     ("Manual sync REFUSED - a lease, an open obligation or the recovery latch is active (a clock change moves every slot window); try again when ECCO is idle",), FW),
+]
+for rendered, why, frags, where in REFUSALS:
+    kind, dd = rtc.parse_result(rendered)
+    check(f"the manual-sync refusal ({why}) is in the firmware as the analyser expects it and parses as REFUSED with its reason (FAILS before: not a known result)",
+          all(f in where for f in frags) and kind == "REFUSED" and dd.get("reason") == why, f"in_fw={[f in where for f in frags]} got={kind} {dd}")
+check("a refusal sentence is not mistaken for a correction, and a near miss is still reported, not guessed",
+      all(rtc.parse_result(r[0])[0] not in ("MANUAL", "START", "VERIFIED", "FAILED", "ABORTED") for r in REFUSALS) and rtc.parse_result("Manual sync refused")[0] is None and rtc.parse_result("Manual sync REFUSED -")[0] is None)
+
 LOGS = [
     ('"Inverter RTC: %s | Difference from NTP: %d s"', "Inverter RTC: 2026-10-05 00:03:12 | Difference from NTP: -47 s", "rtc_read"),
     ('"RTC STALL detected - inverter advanced %d s while NTP advanced %d s"',
@@ -398,6 +418,16 @@ check("perfect soak: the high-PV correction is consistent with drift (never a fa
 check("perfect soak: every policy check of both corrections passes",
       all(c["result"] in ("ok", "ok-partial") for e in eps for c in e["analysis"]["policy"]["checks"]),
       str([c for e in eps for c in e["analysis"]["policy"]["checks"] if c["result"] not in ("ok", "ok-partial")]))
+# --- S1b a refused manual sync is no correction: no episode and no warning ------------------------------------------------------
+pr = S.Dongle()
+pr.put("last_correction_result", pr.at_bst(2, 10, 0), REFUSALS[0][0])
+pr.put("last_correction_result", pr.at_bst(2, 10, 5), REFUSALS[3][0])
+pr.run()
+rep_r = analyse(pr)
+codes_r = [(d_["severity"], d_["code"]) for d_ in rep_r["evidence"]["diagnostics"]]
+check("a refused manual sync (two different refusals) opens no episode and is no unrecognised result (FAILS before: two warnings 'unrecognised-correction-result')",
+      episodes(rep_r) == [] and ("warning", "unrecognised-correction-result") not in codes_r and codes_r.count(("info", "manual-sync-refused")) == 2, str(codes_r))
+check("the refusal is carried as an info line that says nothing was written", all("nothing was written" in d_["detail"] for d_ in rep_r["evidence"]["diagnostics"] if d_["code"] == "manual-sync-refused"))
 nm = sum((c["end"] + timedelta(seconds=c["recovery_s"]) - (c["t"] + timedelta(seconds=1))).total_seconds()
          for c in p.truth["corrections"])
 b = rep["areas"]["b10"]

@@ -147,6 +147,17 @@ FIXED_SHA = "0000000"                 # the fixed reference commit of the second
 # kit from it and requires these values.
 GHOST_KIT_SUMS = {"nosha": "ec9f31955ef635e8bf3f02c690f26b86cfecb5982f5b497796085196c7612525",
                   "fixed": "41fe3ab03b9222dcba476af9d1afdf7ea2bda8dd8b00ea3bef6485c3b0ae4ac1"}
+# The kit of THIS update as the documents describe it (the Ghost kit with the five changed files, none new, none removed): its two
+# reference builds. Until the integrated release (WP6 round 3) it was the kit this tree built, and the documents were checked against the
+# live build; the tree now builds V1_KIT_SUMS (the stacked kit plus V1_ADDED_FILES and further changed sources: the scoring block of the
+# diagnostics download, PR-7, the clock-offset two-read), so the documents are checked against these pins and the kit facts of the
+# documented kit (the v1 kit without the added files). The same three pins stand in test_ghost_update_docs.py. A kit change is a
+# deliberate edit of the pins.
+STACKED_KIT_SUMS = {"nosha": "c0a22729441156ead482d5d03ac566146f281309d27297c10e65bbc598fba64b",
+                    "fixed": "4e3cb4bb6a4dc152eb56861734dbe64a0934732fcb30ae3be1dcef44dcb98208"}
+V1_KIT_SUMS = {"nosha": "d109e26cbe7654ba267ebc2b177b05fe98146c3b13629b5f522bb90a117977a2",
+               "fixed": "c89c66beccda22962a83796f26a69948bf06dee7bf2c623bb12d7a8db1d68599"}
+V1_ADDED_FILES = ("_vendor/intelligence/solar_input.py", "_vendor/intelligence/advice_vs_ran.py", "runtime/scoring_link.py")
 BASE_GATES_SHA = "659239f3cca7393d3e82b779a504075c9b6291403195923757712016f591305b"  # runtime/gates.py in the Ghost kit (and the merged base's)
 OPEN_AT_WRITING = ("P4", "P5", "P7")
 CLOSED_AT_WRITING = ("P1", "P2", "P3", "P6", "P8", "P9")
@@ -1405,6 +1416,31 @@ def kit_facts(base: Path) -> dict:
             out["pkg"] = [p for p in paths if p.startswith(PKG + "/")]
             out["root_py"] = {p[len(PKG) + 1:-3] for p in out["pkg"] if "/" not in p[len(PKG) + 1:] and p.endswith(".py")}
     out["dir"] = base / "kit_fixed"
+    out["tree"] = {"nosha": out["nosha"], "fixed": out["fixed"]}
+    if out["tree"] == V1_KIT_SUMS:        # the documents describe the stacked kit: the v1 kit without the added files, under the stacked pins
+        out = doc_view_without_additions(out)
+        out.update(STACKED_KIT_SUMS)
+    return out
+
+
+def doc_view_without_additions(out: dict) -> dict:
+    """The kit facts the documents describe when the tree builds the v1 kit: the file set, the package file list and the build line's counts
+    with V1_ADDED_FILES taken away (the build line's SHA256SUMS segment is dropped: it is the v1 kit's, not the documented kit's)."""
+    added = {PKG + "/" + rel for rel in V1_ADDED_FILES}
+    check("every file the v1 kit adds to the documented kit is in the kit this tree builds", added <= out["all"],
+          str(sorted(added - out["all"])))
+    m = re.search(r"with (\d+) vendored modules and (\d+) integration files; (\d+) files", out["line"])
+    n_vendor = sum(1 for rel in V1_ADDED_FILES if rel.startswith("_vendor/"))
+    n_integration = len(V1_ADDED_FILES) - n_vendor
+    check("the v1 additions are covered by the build line's counts (vendored modules, integration files, files)",
+          m is not None and int(m.group(1)) >= n_vendor and int(m.group(2)) >= n_integration and int(m.group(3)) >= len(V1_ADDED_FILES))
+    if m is None:
+        return out
+    out = dict(out)
+    out["all"] = out["all"] - added
+    out["pkg"] = [p for p in out["pkg"] if p not in added]
+    out["line"] = (out["line"][:m.start()] + f"with {int(m.group(1)) - n_vendor} vendored modules and "
+                   f"{int(m.group(2)) - n_integration} integration files; {int(m.group(3)) - len(V1_ADDED_FILES)} files")
     return out
 
 
@@ -2199,6 +2235,13 @@ try:
     print("== the kit, built by the repository's own tool into temporary directories")
     prev = previous_commit()
     F = {"kit": kit_facts(base), "facts": real_facts(), "order_source_problems": order_source_problems, "prev_commit": prev}
+    check("the kit this tree builds is one of the two pinned kits: this update's stacked kit, or the integrated release's v1 kit (both reference "
+          "builds, no commit and the fixed reference), and the two pins differ and are sha256 values",
+          F["kit"]["tree"] in (STACKED_KIT_SUMS, V1_KIT_SUMS) and STACKED_KIT_SUMS != V1_KIT_SUMS
+          and all(re.fullmatch(r"[0-9a-f]{64}", v) for p in (STACKED_KIT_SUMS, V1_KIT_SUMS) for v in p.values())
+          and all(p["nosha"] != p["fixed"] for p in (STACKED_KIT_SUMS, V1_KIT_SUMS)),
+          f"{F['kit']['tree']['nosha'][:8]} / {F['kit']['tree']['fixed'][:8]}")
+    V1_TREE = F["kit"]["tree"] == V1_KIT_SUMS
     D = load_drill_module()
     old = old_tree_facts(base, F["kit"]["dir"], prev)                      # the Ghost tree as installed, when the history is here
     F["p6"] = p6_context(base, prev)                                        # what the P6 commit-id rule checks the id against
@@ -2232,14 +2275,22 @@ try:
         ok_new = bool(pn) and "error" not in pn and pn["valid"]["added"] == ["SITE_INVERTER_CONVERSION:PASS"] and \
             pn["partial"]["added"] == ["SITE_INVERTER_CONVERSION:WARN"] and pn["none"]["added"] == [] and pn["nulls"]["added"] == []
         check("the same probe on this tree sees the difference (PASS for a valid set, WARN for an invalid one, nothing for none or null)", ok_new, str(pn)[:300])
-        check("the previous kit differs from this one by exactly the five files the documents name (none new, none removed)",
-              old.get("build_rc") == 0 and old.get("added") == [] and old.get("removed") == [] and sorted(old.get("changed", [])) == sorted(CHANGED_FILES),
-              f"added {old.get('added')}, removed {old.get('removed')}, changed {old.get('changed')}")
+        why_v1 = ("this tree builds the v1 kit, which adds files and changes sources beyond the update the documents describe; the pair these "
+                  "two checks compare (the Ghost kit and the stacked kit) is a state of the history, not this tree")
+        if V1_TREE:
+            skip("the previous kit differs from this one by exactly the five files the documents name (none new, none removed)", why_v1)
+        else:
+            check("the previous kit differs from this one by exactly the five files the documents name (none new, none removed)",
+                  old.get("build_rc") == 0 and old.get("added") == [] and old.get("removed") == [] and sorted(old.get("changed", [])) == sorted(CHANGED_FILES),
+                  f"added {old.get('added')}, removed {old.get('removed')}, changed {old.get('changed')}")
         check("the previous kit's runtime/gates.py has the hash the baseline guard pins", old.get("gates_sha") == BASE_GATES_SHA, str(old.get("gates_sha")))
         check("the previous kit is the Ghost kit as installed: its two reference sums (no commit recorded, the fixed reference) are the ones the runbook "
               "states as the baseline", old.get("old_sums") == GHOST_KIT_SUMS, str(old.get("old_sums")))
-        check("U2's nine files (the five it added, the four it changed) are byte-identical in the previous kit and in this one: the update is "
-              "stacked on Ghost and loses none of it", old.get("ghost_same") == sorted(GHOST_FILES), str(old.get("ghost_same")))
+        if V1_TREE:
+            skip("U2's nine files (the five it added, the four it changed) are byte-identical in the previous kit and in this one", why_v1)
+        else:
+            check("U2's nine files (the five it added, the four it changed) are byte-identical in the previous kit and in this one: the update is "
+                  "stacked on Ghost and loses none of it", old.get("ghost_same") == sorted(GHOST_FILES), str(old.get("ghost_same")))
         check("the kit-match helper of the P6 rule accepts the previous commit's own kit, the Ghost-as-installed kit (non-vacuity of the P6 check)",
               prev is not None and F["p6"]["kit_matches"](prev))
 

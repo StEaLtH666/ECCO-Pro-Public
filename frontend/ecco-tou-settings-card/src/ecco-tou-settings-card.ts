@@ -6,8 +6,11 @@
 // enable more than the scripts allow); the Review's refusal text is the truth and is shown verbatim. Success is reported
 // only when the editor itself writes APPLIED AND VERIFIED. The `hass` setter keeps the `states` map and the service
 // function, never the Home Assistant object. No websocket message, network request, storage or timer exists in this card.
+import { PHONE_FOLD_BELOW_PX, afterTap, foldBodyAttrs, foldHeadHtml, foldMode, measureFoldWidth, writeHead } from "../../ecco-design/src/phonefold.ts";
+import type { FoldMode } from "../../ecco-design/src/phonefold.ts";
 import { perform } from "./actions.ts";
 import type { ActionKind, CallFn } from "./actions.ts";
+import { FOLD_HINT, FOLD_TITLE, touFold } from "./fold.ts";
 import {
   ACK_PHRASE,
   EDITABLE,
@@ -43,12 +46,27 @@ export const REFRESH_INTERVAL_MS = 15000;
 
 interface RegionLike {
   innerHTML: string;
+  setAttribute(name: string, value: string): void;
+  removeAttribute(name: string): void;
+  firstElementChild?: { firstElementChild?: { focus?: (o?: unknown) => void } | null } | null;
+  getRootNode?: () => { activeElement?: unknown } | null;
 }
 
 interface RootLike {
   innerHTML: string;
   querySelector(selector: string): RegionLike | null;
   addEventListener(type: string, listener: (ev: Event) => void): void;
+  /** The element of this shadow root that has the keyboard focus, if any (HA8: kept across a rewrite of the panel while the person types). */
+  activeElement?: unknown;
+}
+
+/** What the card needs of a text field it hands the focus back to (HA8). */
+interface FieldLike {
+  getAttribute?(name: string): string | null;
+  selectionStart?: number | null;
+  selectionEnd?: number | null;
+  focus?(options?: { preventScroll?: boolean }): void;
+  setSelectionRange?(start: number, end: number): void;
 }
 
 interface ActionElementLike {
@@ -80,6 +98,18 @@ export class EccoTouSettingsCard extends HTMLElement {
   private _lastError: string | null = null;
   /** What each region last showed, so a region is rewritten only when its content changed (an input keeps its caret). */
   private _shown: Record<string, string> = {};
+  /** HA8: true while a region is being rewritten. Removing a focused text field with an unsaved change makes the browser fire `change` from inside the rewrite; that handler must not start a second rewrite. */
+  private _rewriting = false;
+  /** HA8: true while the card handles the `input` event of a keystroke, so that a rewrite it causes keeps the focus where the person is typing. */
+  private _typing = false;
+  /** HA7: the card's own width in CSS px (null until it is measured); a test replaces `widthPx`. */
+  private _width: number | null = null;
+  private _resizeWatch: { disconnect(): void } | null = null;
+  /** HA7: the person's tap on the heading, for this page view only (no storage, no entity, no helper, no call). */
+  private _foldUser: boolean | null = null;
+  private _foldNow: FoldMode = "plain";
+  /** The card's own width, or null when it cannot be measured. Under 600 px (and `phone_fold: true`) the slots and the editor fold. */
+  widthPx: () => number | null = () => this._width;
 
   setConfig(config: unknown): void {
     this._config = normalizeConfig(config);
@@ -100,6 +130,29 @@ export class EccoTouSettingsCard extends HTMLElement {
     return 10;
   }
 
+  connectedCallback(): void {
+    if (this._resizeWatch === null && typeof ResizeObserver !== "undefined") {
+      const watch = new ResizeObserver(() => this._measure());
+      watch.observe(this);
+      this._resizeWatch = watch;
+    }
+    this._measure();
+  }
+
+  disconnectedCallback(): void {
+    this._resizeWatch?.disconnect();
+    this._resizeWatch = null;
+  }
+
+  /** HA7: read the card's width (its own, on a page under 600 px); a redraw only when the card crosses the 600 px line (a rotation), never on every pixel. */
+  private _measure(): void {
+    const next = measureFoldWidth(this as unknown as Parameters<typeof measureFoldWidth>[0]); // the card's own width, on a page that is itself under 600 px
+    const before = this._width !== null && this._width < PHONE_FOLD_BELOW_PX;
+    const after = next !== null && next < PHONE_FOLD_BELOW_PX;
+    this._width = next;
+    if (before !== after && this._config && this._config.phone_fold === true) this._render(true);
+  }
+
   static getStubConfig(): Record<string, unknown> {
     return { entity_prefix: "ecco_clock_dongle" };
   }
@@ -107,7 +160,7 @@ export class EccoTouSettingsCard extends HTMLElement {
   private _buildShell(): void {
     if (!this._config) return;
     const root = (this.shadowRoot ?? this.attachShadow({ mode: "open" })) as unknown as RootLike;
-    root.innerHTML = renderShell(this._config.title, STYLES, `ECCO TOU Settings card ${CARD_VERSION}. Edits go through the ECCO ACS1 editor scripts; this card adds no write path of its own.`);
+    root.innerHTML = renderShell(this._config.title, STYLES, `ECCO TOU Settings card ${CARD_VERSION}. Edits go through the ECCO ACS1 editor scripts; this card adds no write path of its own.`, this._config.phone_fold === true);
     if (!this._listening) {
       root.addEventListener("input", this._onInput);
       root.addEventListener("change", this._onChange);
@@ -118,8 +171,8 @@ export class EccoTouSettingsCard extends HTMLElement {
     this._shown = {};
   }
 
-  private _region(name: string): RegionLike | null {
-    return this._root ? this._root.querySelector(`[data-region="${name}"]`) : null;
+  private _region(name: string, inside = ""): RegionLike | null {
+    return this._root ? this._root.querySelector(`[data-region="${name}"]${inside}`) : null;
   }
 
   private _referencedSignature(): string {
@@ -137,8 +190,32 @@ export class EccoTouSettingsCard extends HTMLElement {
     if (this._shown[name] === key) return;
     const r = this._region(name);
     if (!r) return;
-    r.innerHTML = html;
+    // HA8: while the person types into a text field of the panel, the rewrite that a changed gate needs (the first digit that makes a value valid) replaces that field: the focus is handed to the
+    // new field, with the same selection, so the next keystroke still lands; and a `change` fired from inside the rewrite cannot start another (it threw a NotFoundError in the browser).
+    const keep = name === "panel" && this._typing ? this._focusedField() : null;
+    this._rewriting = true;
+    try {
+      r.innerHTML = html;
+    } finally {
+      this._rewriting = false;
+    }
     this._shown[name] = key;
+    if (keep !== null) this._refocus(keep);
+  }
+
+  /** The text field of the panel (value, confirmation phrase or acknowledgement phrase) that has the focus, with its selection, or null. */
+  private _focusedField(): { action: string; start: number; end: number } | null {
+    const f = this._root ? (this._root.activeElement as FieldLike | null | undefined) : null;
+    const action = f && typeof f.getAttribute === "function" ? f.getAttribute("data-action") : null;
+    if (f && (action === "value" || action === "phrase" || action === "ack-phrase")) return { action, start: f.selectionStart ?? 0, end: f.selectionEnd ?? 0 };
+    return null;
+  }
+
+  private _refocus(k: { action: string; start: number; end: number }): void {
+    const f = this._region("panel", ` input[data-action="${k.action}"]`) as FieldLike | null;
+    if (!f || typeof f.focus !== "function") return;
+    f.focus({ preventScroll: true });
+    if (typeof f.setSelectionRange === "function") f.setSelectionRange(k.start, k.end);
   }
 
   /** The current view models; the element's one place that reads the states. */
@@ -154,7 +231,7 @@ export class EccoTouSettingsCard extends HTMLElement {
   }
 
   private _render(force: boolean): void {
-    if (!this._config || !this._root) return;
+    if (!this._config || !this._root || this._rewriting) return;
     const nowMs = this.now();
     const sig = this._referencedSignature();
     if (!force && sig === this._signature && nowMs - this._renderedAt < REFRESH_INTERVAL_MS) return;
@@ -190,10 +267,37 @@ export class EccoTouSettingsCard extends HTMLElement {
     };
     this._write("badges", renderBadges(input));
     this._write("status", renderStatus(input));
+    // HA7: on a phone (the card's own width under 600 px, `phone_fold: true`) the slots and the editor sit behind one heading while nothing is going on; while folded they are not drawn at all
+    const fold = this._config.phone_fold === true ? touFold(input) : null;
+    this._foldNow = fold === null ? "plain" : foldMode({ enabled: true, widthPx: this.widthPx(), forced: fold.forced, userOpen: this._foldUser });
+    this._paintFold(fold === null || this._foldNow === "plain" ? null : { id: "tou", mode: this._foldNow, title: FOLD_TITLE, hint: FOLD_HINT, status: fold.status });
+    if (this._foldNow === "folded") {
+      this._write("slots", "");
+      this._write("panel", "");
+      return;
+    }
     this._write("slots", renderSlots(input));
     // The panel holds the text inputs: it is rewritten only when something other than the typed text changed (its key
     // renders the inputs empty), so typing keeps the caret and a rewrite restores the typed text from the card's state.
     this._write("panel", renderPanel(input, false), renderPanel(input, true));
+  }
+
+  /** HA7: the heading region and the attributes of the body wrapper (the slots and the editor sit inside it). Nothing is drawn for a card that is not opted in or is not a phone card. */
+  private _paintFold(head: { id: string; mode: Exclude<FoldMode, "plain">; title: string; hint: string; status: string } | null): void {
+    if (!this._config || this._config.phone_fold !== true) return;
+    const body = this._region("foldbody");
+    if (!body) return;
+    const attrs = head ? foldBodyAttrs(head) : { id: null, role: null, "aria-labelledby": null, "data-pfold-mode": null, hidden: null };
+    for (const [name, value] of Object.entries(attrs)) {
+      if (value === null) body.removeAttribute(name);
+      else body.setAttribute(name, value);
+    }
+    const heading = head ? foldHeadHtml(head) : "";
+    const region = this._region("fold");
+    if (region && this._shown.fold !== heading) {
+      writeHead(region, heading);
+      this._shown.fold = heading;
+    }
   }
 
   /** A request whose result changed, or that timed out, is no longer "sent". */
@@ -244,7 +348,12 @@ export class EccoTouSettingsCard extends HTMLElement {
       return;
     }
     // Typing: the panel is rewritten only when its gate (a button's enabled state, a validation message) changed.
-    this._render(true);
+    this._typing = ev.type === "input";
+    try {
+      this._render(true);
+    } finally {
+      this._typing = false;
+    }
   };
 
   /** A committed value (blur / Enter) refreshes everything, the effect line included. */
@@ -270,6 +379,11 @@ export class EccoTouSettingsCard extends HTMLElement {
 
   private _handleClick(ev: Event): void {
     const target = ev.target as unknown as { closest?: (selector: string) => ActionElementLike | null } | null;
+    // HA7: a tap on the fold heading flips the person's choice (a held card ignores it); nothing else happens
+    if (this._config?.phone_fold === true && target && typeof target.closest === "function" && target.closest("[data-pfold-toggle]")) {
+      this._foldUser = afterTap(this._foldUser, this._foldNow);
+      return;
+    }
     const el = target && typeof target.closest === "function" ? target.closest("[data-action]") : null;
     if (!el) return;
     if (el.getAttribute("disabled") !== null || el.getAttribute("aria-disabled") === "true") return;

@@ -945,10 +945,22 @@ check("a part's rows are copied as the single form copies them (at most MAX_TABL
 # the age of the merged reading: the oldest contributing part, judged by the quality layer with the reading's I-D6 limit
 old_prev = days(prev=ev(day_rows(14), 1200))
 q_old, q_ok = ages_for(old_prev), ages_for(days())
+# PR-7 (tariff-only coverage freshness, deliberate change of this pin): a merged rate table that still covers the next 900 s is fresh for
+# up to 1980 s, so the 1200 s case below is now FRESH with the coverage limit; the age is still the oldest part's, and a table past the
+# coverage limit, or one that does not cover the next 900 s, keeps the 900 s I-D6 limit and is NOT fresh as before
 check("age from the oldest part: the previous-day event 1200 s old (the others 300 s and 120 s) -> the merged reading is "
-      "1200 s old and NOT fresh under its 900 s I-D6 limit; with every part inside the limit it is fresh",
-      tbl(old_prev).observed_at == NOW - timedelta(seconds=1200) and not fresh(q_old, IMP) and fresh(q_ok, IMP)
-      and q_old.ages[IMP].age_s == 1200.0, f"{q_old.ages.get(IMP)} {q_ok.ages.get(IMP)}")
+      "1200 s old (the oldest part's age); since PR-7 it is FRESH because the merged rows cover the next 900 s and 1200 s is inside "
+      "the 1980 s coverage limit; with every part inside the 900 s limit it is fresh too",
+      tbl(old_prev).observed_at == NOW - timedelta(seconds=1200) and fresh(q_old, IMP) and fresh(q_ok, IMP)
+      and q_old.ages[IMP].age_s == 1200.0 and q_old.ages[IMP].limit_s == 1980.0 and q_ok.ages[IMP].limit_s == 1980.0,
+      f"{q_old.ages.get(IMP)} {q_ok.ages.get(IMP)}")
+q_older = ages_for(days(prev=ev(day_rows(14), 2100)))
+check("age from the oldest part (unchanged by PR-7): the previous-day event 2100 s old is past the coverage limit -> the merged "
+      "reading is 2100 s old and NOT fresh under its 900 s I-D6 limit",
+      not fresh(q_older, IMP) and q_older.ages[IMP].age_s == 2100.0 and q_older.ages[IMP].limit_s == 900.0, str(q_older.ages.get(IMP)))
+q_nocov = ages_for(days(prev=ev(day_rows(14), 1200), cur=ABSENT, nxt=ABSENT))
+check("age from the oldest part (unchanged by PR-7): rows that do not cover the next 900 s keep the 900 s limit -> 1200 s old is NOT fresh",
+      not fresh(q_nocov, IMP) and q_nocov.ages[IMP].limit_s == 900.0, str(q_nocov.ages.get(IMP)))
 _fb_map = sources.parse_entity_map(with_readings(**{IMP: [DAY_SPEC[0], dict(DAY_SPEC[1], fresh_by="refreshed_at"),
                                                           DAY_SPEC[2]]}))
 _t250 = NOW - timedelta(seconds=250)
@@ -1192,9 +1204,12 @@ check("no confirmed poll change yet -> BLOCK as well", any(f.code == "LIVENESS_M
 print("== the build_sources signature (WP-0 fixed it; the configuration-poll time is keyword only)")
 _bs = inspect.signature(sources.build_sources).parameters
 check("build_sources takes config_liveness_at, keyword only, default None (after the unchanged positional parameters)",
-      list(_bs) == ["now", "states", "emap", "liveness_at", "history_end", "config_liveness_at"]
+      list(_bs) == ["now", "states", "emap", "liveness_at", "history_end", "config_liveness_at", "clock_offset"]
       and _bs["config_liveness_at"].kind == inspect.Parameter.KEYWORD_ONLY and _bs["config_liveness_at"].default is None
       and _bs["history_end"].default is None, str(list(_bs)))
+# the clock-offset two-read memory (WP6) was added after the configuration-poll time, also keyword only and also optional
+check("... and the clock-offset two-read memory follows it, keyword only, default None (the pin above is extended by exactly this one parameter)",
+      _bs["clock_offset"].kind == inspect.Parameter.KEYWORD_ONLY and _bs["clock_offset"].default is None)
 try:
     sources.build_sources(NOW, states_fresh(), EMAP, LIVE, NOW - timedelta(minutes=50), CFG)
     check("... it can never be passed by position", False, "accepted positionally")

@@ -167,6 +167,188 @@ home_assistant_packages:
     method: ssh_file_copy
     restart_required: true
 
+  # Time trust - ttr1 (READ-ONLY; NOT installed, NOT LIVE-PROVEN). Template entities only: a trust state for each of three clocks (Home Assistant, the dongle's NTP time, the inverter's),
+  # the worst of the three, and three yes/no consumers (lease ends and schedule starts, Home Assistant schedules, slot-time edits), each failing safe (an unreadable input is never TRUSTED).
+  # It reads eight entities the dongle already publishes and writes nothing: no automation, helper, script or service call, and nothing is wired to a gate yet. Install = copy the
+  # file, check the configuration and RELOAD the template entities (Developer tools, YAML): no restart and no other package, which is why restart_required is false here (the packages that
+  # carry helpers, automations or a start-time capture are installed with a restart). Delete the file and reload to remove it.
+  - source: home-assistant/packages/ecco_time_trust.yaml
+    destination: /config/packages/ecco_time_trust.yaml
+    method: ssh_file_copy
+    restart_required: false
+
+  # Start gate - sgt1 (NOT installed, NOT LIVE-PROVEN). Item N2 of the architecture reconciliation. Two template binary sensors, binary_sensor.ecco_charge_start_allowed and binary_sensor.ecco_export_start_allowed:
+  # ONE shared start gate for Charge Battery (Free Power) and Export to Grid (Dump to Grid), built only from facts ECCO already has (time trust, telemetry, no open recovery obligation, the other function not running;
+  # for Export the Stage 3 hold, reserve, Stop SOC and plan revision; for Charge a grid-import headroom check that is OFF until the owner sets input_number.ecco_grid_import_ceiling_w, a helper with no initial value:
+  # only a readable 0 means none configured, a ceiling that cannot be read closes the gate). Every missing, unavailable or unknown input closes the gate and is named in its reasons. Also
+  # script.ecco_free_power_start_guarded: a guarded Free Power start bound to the gate (a NEW start path; the Energy Actions card is NOT changed in this step and still presses the dongle's start button directly, and
+  # the start bypass detector would record a start of it as a bypass; a refused explicit request puts the staged values it replaced back). THE GATE IS SOFT: the dongle's own Start button bypasses it until a firmware gate
+  # exists. Nothing calls the script and nothing writes to the inverter. Install = copy the file, check the configuration, then reload the input_number helpers first, then the template entities, then the scripts,
+  # one at a time (never "reload all"): no restart, which is why restart_required is false. It needs ecco_time_trust.yaml, ecco_plan_helpers.yaml and the two schedule packages. Delete the file and reload the
+  # same three to remove it.
+  - source: home-assistant/packages/ecco_start_gate.yaml
+    destination: /config/packages/ecco_start_gate.yaml
+    method: ssh_file_copy
+    restart_required: false
+  # Lease guard, Dump to Grid - sgt1 (NOT installed, NOT LIVE-PROVEN). THIS GUARD NEEDS THE OWNER'S SEPARATE INSTALL AUTHORISATION. One automation that only ever presses END DUMP TO GRID - RESTORE NOW: it ends a Dump
+  # to Grid lease when a Hold battery, Skip tonight or Prepare for power cut turns on, or the effective reserve rises above the Stop SOC the lease latched. The Dump End is not an operator retry in the firmware (it clears
+  # no lockout and resets no backoff), so the guard needs no precondition beyond an active lease. It starts, arms and writes nothing, acts only on a change from a reading (never at a Home Assistant start, a reload or a
+  # reconnect) and is SOFT (it runs in Home Assistant). Install = copy the file, check the configuration, reload the automations: no restart. Delete the file and reload to remove it.
+  - source: home-assistant/packages/ecco_lease_guard_dump.yaml
+    destination: /config/packages/ecco_lease_guard_dump.yaml
+    method: ssh_file_copy
+    restart_required: false
+  # Lease guard, Free Power time trust - sgt1 (NOT installed, NOT LIVE-PROVEN). THIS GUARD NEEDS THE OWNER'S SEPARATE INSTALL AUTHORISATION. One automation that only ever presses END FREE POWER - RESTORE NOW, when
+  # binary_sensor.ecco_time_trusted_for_leases has not read on for 5 minutes. THAT PRESS IS THE OPERATOR'S END (in the firmware the press that retries a restore and clears the operator-decision lockout), so it is made only
+  # for a lease verified running normally (status ACTIVE - VERIFIED OK, no start or restore in progress, an end time in the future) and at most once per lease, and it says why when it declines. It starts, arms and writes
+  # nothing, acts only on a change from a reading (never at a Home Assistant start, a reload or a reconnect) and is SOFT (it runs in Home Assistant). It reads ecco_time_trust.yaml (it is on that package's READERS
+  # allow-list). Install = copy the file, check the configuration, reload the automations: no restart. Delete the file and reload to remove it.
+  - source: home-assistant/packages/ecco_lease_guard_free_power_time.yaml
+    destination: /config/packages/ecco_lease_guard_free_power_time.yaml
+    method: ssh_file_copy
+    restart_required: false
+  # Lease guard, Free Power grid import - sgt1 (NOT installed, NOT LIVE-PROVEN). THIS GUARD NEEDS THE OWNER'S SEPARATE INSTALL AUTHORISATION. One automation that only ever presses END FREE POWER - RESTORE NOW, when the
+  # measured grid import stays above the configured ceiling (input_number.ecco_grid_import_ceiling_w, of the start gate) for 30 seconds. THAT PRESS IS THE OPERATOR'S END, so it is made only for a lease verified running
+  # normally and at most once per lease, and it says why when it declines. A second small automation in the same file only raises a notification, and never presses, when the ceiling cannot be read (the guard is then
+  # inert). They start, arm and write nothing and are SOFT (they run in Home Assistant). Install = copy the file, check the configuration, reload the automations: no restart. Delete the file and reload to remove it.
+  - source: home-assistant/packages/ecco_lease_guard_free_power_import.yaml
+    destination: /config/packages/ecco_lease_guard_free_power_import.yaml
+    method: ssh_file_copy
+    restart_required: false
+
+  # Export coordinator - exc1 (READ-ONLY SHADOW; NOT installed, NOT LIVE-PROVEN). Item N3 of the architecture reconciliation. Nine template sensors and nothing else: from MEASURED values (no forecast entity is read)
+  # a proposal for an Export to Grid start on the schedule path (the Stop SOC floor, the usable energy above it, the expected battery power, the net export target and the duration, bounded by the schedule's own window (a running lease gets no time past the end of the window it runs in), with a
+  # state VALID / INVALID / UNVERIFIED / HOLD and every blocking cause named), a re-target shadow (would a change be allowed now: an END plus a guarded re-START, at most one per 30 minutes, only reported, only for a lease the
+  # schedule started, whose END it can only keep or shorten; END NOW is the lease guard's rule) and a comparison with that lease's latched values. No automation, script, helper, trigger or service call; only the control state read model (a display) reads the sensors. THE GATES ARE SOFT: the
+  # dongle's own Start button bypasses them. Slice S-A2: it reads the Export start gate (a VALID proposal the gate does not allow is NOT ALLOWED with the gate's own codes, and `actionable` needs the gate open for 60 s) and the leases consumer of the
+  # time trust package (a re-target is ALLOWED only while it has read on for 60 s, else WAIT with TIME_NOT_TRUSTED), only as far as the two pinned reader lists allow (widened deliberately, design decision D-PIN); the model carries no time of its
+  # evaluation, so with unchanged inputs it writes no row (D-C04a, route a).
+  # Install = copy the file, check the configuration and reload the template entities (Developer tools, YAML): no restart, which is why restart_required is false; it needs the owner's go, and ONLY with NO Dump to Grid or
+  # Free Power lease running and outside any armed scheduled Export or charge run (from its start to its window end plus 10 minutes): the reload re-creates every template entity, the plan's hold and effective reserve
+  # sensors included, which the Export schedule's press-time recheck reads. The recorder exclusion of the model sensor AND of the lookups (the proposal, its power, its duration, the re-target and the shadow comparison) is MANDATORY (it takes effect at the next Core restart, so until then the row rate applies: the published powers move in steps of 500 W and the durations in steps of 5 minutes, which lowers the typical rate (99 rows an hour for the model in a realistic house, 177 to 186 for each of the five when the load hovers at a step boundary, about 448 to 458 for the model with a lease, 10 s polls) but is NOT a worst-case bound: the worst case is about one row per update of an input, one per poll for each of the five entities, 360 an hour each at 10 s polls, and several updates per poll multiply that (measured so far up to 886 an hour for the model with a lease (526 to 545 with one render per poll or a step-boundary house)); no arithmetic abort figure comes from the rounding, batch 2 stops and looks at an hour above the worst measured so far). It needs ecco_plan_helpers.yaml, ecco_dump_limits.yaml, ecco_dump_to_grid_schedule.yaml,
+  # ecco_canonical_telemetry.yaml, ecco_battery_runtime.yaml, ecco_start_gate.yaml and ecco_time_trust.yaml (the gate and the consumer it reads). Delete the file and reload to remove it.
+  - source: home-assistant/packages/ecco_export_coordinator.yaml
+    destination: /config/packages/ecco_export_coordinator.yaml
+    method: ssh_file_copy
+    restart_required: false
+
+  # Control state - csm1 (READ-ONLY DISPLAY; NOT installed, NOT LIVE-PROVEN). Slice S-A1 of the shared control integration. Three template sensors and nothing else: sensor.ecco_charge_control_state and
+  # sensor.ecco_export_control_state (a lifecycle state IDLE / PLANNED / ARMED / ASSISTED / RUNNING / ENDING / FAULT / UNKNOWN, why, the next action, what blocks a start and what the lease holds, all in fixed sentences) and
+  # sensor.ecco_control_owner (who holds the inverter settings), read from the two start gates, the leases consumer of the time trust package, the dongle's lease flags and status texts, the plan's hold and reserve, the
+  # schedules and, when it is installed, the export coordinator (optional: while it is absent the proposal reads NOT_INSTALLED). A display, never a gate: no automation, script, helper, trigger or service call, nothing may read them
+  # (the suites pin it), no measurement and no moving time in an attribute, so it writes no row without a real change. THE GATES ARE SOFT: the dongle's own Start button bypasses them. OWNER DECISION (a): with the lease flag on, a refused press (a REJECTED text, which overwrites the status of the dongle and cannot tell a healthy
+  # lease from a lockout) reads FAULT with the code STATUS_HIDDEN_BY_REFUSED_PRESS, never RUNNING; a firmware recovery-state signal, if ever read (a new reader and its own review), could restore RUNNING. Install = copy the file, check the
+  # configuration and reload the template entities (Developer tools, YAML): no restart, which is why restart_required is false; it needs the owner's go, and ONLY with NO Dump to Grid or Free Power lease running and outside any
+  # armed scheduled Export or charge run (from its start to its window end plus 10 minutes): the reload re-creates every template entity, the plan's hold and effective reserve sensors included, which the Export schedule's
+  # press-time recheck reads. It needs ecco_time_trust.yaml, ecco_start_gate.yaml, ecco_plan_helpers.yaml and both schedule packages. Delete the file and reload to remove it.
+  - source: home-assistant/packages/ecco_control_state.yaml
+    destination: /config/packages/ecco_control_state.yaml
+    method: ssh_file_copy
+    restart_required: false
+
+  # Reserve floor read-back - rrb1 (READ-ONLY; NOT installed, NOT LIVE-PROVEN). Reads back what the inverter's registers say about the battery reserve (the lowest target SOC of the non-charging TOU slots and the
+  # shutdown SOC, from the dongle's configuration read) and compares it with the plan's effective reserve: MATCH, BELOW, ABOVE, PENDING or UNREADABLE, one binary sensor (binary_sensor.ecco_reserve_floor_registers_below_reserve,
+  # on only for BELOW and UNREADABLE) and one opt-in notification. A register is not behaviour: it makes no claim of enforcement (the behavioural NOT HOLDING check is NOT built), it lists the charging slots' targets without judging
+  # them, and it has no DRIFT state. Configuration Online off for more than 1800 s, or any one pending cause older than 6 hours, reads UNREADABLE. It writes nothing but that notification. Needs the plan helper package and the
+  # TOU target SOC editor package. Install = copy the file, check the configuration and RELOAD three domains (Developer tools, YAML): Template entities, Input booleans and Automations; no restart, which is why restart_required is false here.
+  - source: home-assistant/packages/ecco_reserve_floor_status.yaml
+    destination: /config/packages/ecco_reserve_floor_status.yaml
+    method: ssh_file_copy
+    restart_required: false
+
+  # Dongle lost during a lease - rrb1 (READ-ONLY; NOT installed, NOT LIVE-PROVEN). Two automations: when a Free Power or Dump to Grid lease (or the restore a start that failed half-way still owes: Snapshot Valid or Operation In Progress on with Active off) was reported and the dongle's telemetry has then stayed offline for 5 minutes,
+  # ONE persistent notification says that no firmware guard may be running and what the owner can do; it dismisses itself when telemetry returns. It presses and writes nothing. Install = copy the file, check the
+  # configuration and RELOAD the Automations; no restart, which is why restart_required is false here.
+  - source: home-assistant/packages/ecco_dongle_lost_alert.yaml
+    destination: /config/packages/ecco_dongle_lost_alert.yaml
+    method: ssh_file_copy
+    restart_required: false
+
+  # Recovery latch gate - wp2a (R1; NOT installed, NOT LIVE-PROVEN; needs the R1 firmware): binary_sensor.ecco_recovery_latch, the ONE Home Assistant input for the dongle's recovery latch (unavailable means
+  # blocked), the status-strip banner, the relay of the dongle's last-event line to the ecco_safety_event bus event and the unexplained-change time stamp. Writes one helper only. Install the whole wp2a set in ONE
+  # window with ONE full Home Assistant restart (new helpers, timers and a webhook trigger).
+  - source: home-assistant/packages/ecco_recovery_gate.yaml
+    destination: /config/packages/ecco_recovery_gate.yaml
+    method: ssh_file_copy
+    restart_required: true
+  # Alert path helpers and timers - wp2a (helpers only; the latches, the drill record and the runner dead-man timers; no initial values).
+  - source: home-assistant/packages/ecco_alert_helpers.yaml
+    destination: /config/packages/ecco_alert_helpers.yaml
+    method: ssh_file_copy
+    restart_required: true
+  # Alert path scripts - wp2a: script.ecco_alert_raise (the ONLY entry to the alert channels), the escalation loop, the phone / audible / persistent / second-contact channels, the owner's reset and the drill. The
+  # phone channel names the PLACEHOLDER target notify.mobile_app_OWNER_PHONE: the reviewed installer substitutes the owner's phone from a secret; until then the phone channel fails inside its own script only.
+  # The audible device and the second contact are inert until the owner names them. Calls no dongle service.
+  - source: home-assistant/packages/ecco_alert_scripts.yaml
+    destination: /config/packages/ecco_alert_scripts.yaml
+    method: ssh_file_copy
+    restart_required: true
+  # Alerts - wp2a: the condition sensors and the automations of the 20 alert keys, the runner dead-man receiver (webhook id from secrets.yaml key ecco_alert_webhook_id, never in a repository), the phone
+  # acknowledgement and the 60 s resync. Calls no dongle service.
+  - source: home-assistant/packages/ecco_alerts.yaml
+    destination: /config/packages/ecco_alerts.yaml
+    method: ssh_file_copy
+    restart_required: true
+  # Gentle readiness and LEGACY_WRITERS_RETIRED - wp2a: replaces the per-session arm and the legacy-writer acknowledgement as the START precondition (the old helpers stay, deprecated). Read-only.
+  - source: home-assistant/packages/ecco_readiness.yaml
+    destination: /config/packages/ecco_readiness.yaml
+    method: ssh_file_copy
+    restart_required: true
+
+  # Reserve control - rrs1 (NOT installed, NOT LIVE-PROVEN). ONE guarded script (script.ecco_reserve_set) that sets the owner's battery reserve: it validates the value (0 to 80, and inside the helper's own min and max), asks for a
+  # confirmation when the value is below the reserve the plan uses or below the owner's own (a real lowering, or a raise that stays below the plan reserve while a Prepare for power cut reserve runs), writes only
+  # input_number.ecco_minimum_reserve_soc after a stamped WRITING text, reads it back and leaves a result text (one new input_text). It never writes an inverter, dongle, TOU, number, switch or button entity. It is a SECOND
+  # writer of the reserve helper: the suite test_ecco_reserve_default.py pinned one writer and now names exactly the two writers, by the owner decision of 29 Nov 2026 (approved as code only; the pin widening is the last, separate commit of its branch). Needs ecco_pro.yaml WITH the
+  # seed's reserve guard (rsg1: install that file FIRST, so the first-run seed cannot overwrite a reserve this script wrote) and ecco_plan_helpers.yaml. Install = copy the file, check the configuration and RELOAD Input texts and Scripts (never while the script runs); no restart, which is why restart_required is false here.
+  - source: home-assistant/packages/ecco_reserve_control.yaml
+    destination: /config/packages/ecco_reserve_control.yaml
+    method: ssh_file_copy
+    restart_required: false
+
+  # Gentle nightly scheduler - wpc1 (NOT installed, NOT LIVE-PROVEN). The configured Gentle target and window from the live TOU table (HA-100 to HA-102), the effective target that is never above the configured target (HA-107, HA-108),
+  # the display-only TOU defaults entity 100,5,5,5,5,5 (HA-109: never written, never a recovery value, never an enforced minimum) and the nightly start request (HA-112): ONE request per window to the guarded Gentle start script, refused by the
+  # recovery latch, readiness, an override, an open lease, a missed run (R9) and a clock change. It REQUESTS only: no register, no dongle button, no END, Force, Accept or recovery call. Needs the Gentle package, ecco_plan_helpers.yaml,
+  # ecco_time_trust.yaml and the safety package of work package WP2 (latch HA-001, readiness HA-005, the automation switch and the commissioning session switch); without them every condition reads unavailable and nothing is asked. Install with a FULL
+  # Home Assistant restart: the R9 capture of the start time runs on the start event only.
+  - source: home-assistant/packages/ecco_gentle_nightly.yaml
+    destination: /config/packages/ecco_gentle_nightly.yaml
+    method: ssh_file_copy
+    restart_required: true
+
+  # Start-inhibit sync - wpc1 (NOT installed, NOT LIVE-PROVEN; safety-critical choice SC-7). Tells the dongle which start overrides (Hold battery, Prepare for power cut, Skip tonight) are running, through the restrictive-only ESPHome action
+  # set_start_inhibit(kind, until_epoch) that the firmware package adds; the dongle then refuses a START from any caller while the inhibit holds and never ends a lease that is already running. Needs ecco_plan_helpers.yaml and a firmware that declares
+  # that action (until then every call fails, the sync age grows and nothing else happens). Install with a Home Assistant restart.
+  - source: home-assistant/packages/ecco_start_inhibit_sync.yaml
+    destination: /config/packages/ecco_start_inhibit_sync.yaml
+    method: ssh_file_copy
+    restart_required: true
+
+  # Schedule gate - wpc2 (NOT installed, NOT LIVE-PROVEN). One restrictive layer IN FRONT of the Free Power and Dump to Grid schedules, which are not edited: while a schedule is ARMED, a set, unknown or unavailable ECCO recovery latch (HA-001),
+  # another open lease, or (Dump only) a scheduled power above the cap (the lower of the owner's supervised proven level and the firmware's headroom below its power ceiling: 7760 W at 8000 W) turns the armed helper OFF and writes why; the schedule scripts
+  # treat that as a cancel, also in the middle of a retry. It never presses, stages, writes a register or turns anything on. The firmware's own refusal stays final. Needs ecco_free_power_schedule.yaml, ecco_dump_to_grid_schedule.yaml, ecco_dump_limits.yaml and the
+  # safety package of work package WP2 (the latch); without the latch every armed schedule is disarmed (fail closed). Install with a Home Assistant restart.
+  - source: home-assistant/packages/ecco_schedule_gate.yaml
+    destination: /config/packages/ecco_schedule_gate.yaml
+    method: ssh_file_copy
+    restart_required: true
+
+  # Legacy inventory - sdp1 (READ-ONLY; NOT installed, NOT LIVE-PROVEN). The stage inputs of the legacy-writer readiness (WP4): three template binary sensors (writers disabled, SmartDeye silent for 24 hours, integration absent), the inventory status, the model they are built from, the owner's one-time statement that SmartDeye is physically disconnected (a restored helper, no initial value) and the helper that holds the one-line result of the read-only inventory (tools/smartdeye_inventory.py). It reads Home Assistant's own state machine only; a stage input is off or unavailable whenever the facts cannot be read, and a record that is missing, incomplete or older than 30 days keeps stages 1 and 3 off. It writes nothing: no service, no automation, no script. Install = copy the file, check the configuration and RELOAD three domains (Developer tools, YAML): Template entities, Input booleans and Input texts; no restart, which is why restart_required is false here. Rollback = delete the file and reload.
+  - source: home-assistant/packages/ecco_legacy_inventory.yaml
+    destination: /config/packages/ecco_legacy_inventory.yaml
+    method: ssh_file_copy
+    restart_required: false
+
+  # Intent layer - int1 (WP6, contract ids HA-120 to HA-124; READ-ONLY; NOT installed, NOT LIVE-PROVEN). Five display and advice template sensors that hand
+  # Intelligence's tonight target, latest finish, status, Dump window and PV dampening factor to the control side (the Gentle nightly scheduler reads the target and
+  # falls back to the configured target when they are unavailable or STALE). Template sensors only: no helper, script, automation, service call or write of any kind,
+  # and no dongle entity is read. Install = copy the file and reload Template entities; no restart. The v1 Intelligence integration (custom_components/ecco_intelligence,
+  # the 61-file kit with the scoring block of the diagnostics download) installs by its own kit route, as the SHADOW, Ghost and power-balance kits did, and is not listed here.
+  - source: home-assistant/packages/ecco_intent.yaml
+    destination: /config/packages/ecco_intent.yaml
+    method: ssh_file_copy
+    restart_required: false
+
+
 dashboard:
   source: home-assistant/dashboards/ecco_pro.yaml
   destination: /config/ecco/dashboards/ecco_pro.yaml
@@ -181,6 +363,27 @@ intelligence_dashboard:
   source: home-assistant/dashboards/ecco_intelligence.yaml
   destination: /config/ecco/dashboards/ecco_intelligence.yaml
   method: ssh_file_copy
+  restart_required: false
+  activation_required: true
+
+# Production and Geek dashboards - int1 (WP7; NOT installed, NOT LIVE-PROVEN). Both are GENERATED from ecco_pro.yaml by home-assistant/dashboards/build_product_dashboards.py
+# (run it with --write after any change to ecco_pro.yaml), so every kept card is reused byte for byte; ecco_pro.yaml itself is not edited. Production is the everyday
+# dashboard (eight views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health, Real House; register it with the URL path ecco-production);
+# Geek is registered with "Require admin". The new card resources (the frontend_assets below: status strip, scene shell, Charging, Exporting, Controls, Strategy, Power Flow
+# chart, Recovery panel, Fold, Phone Fold) are registered first; neither dashboard replaces the live one. Production carries the installed Overview's personalised Real House 3D card
+# unchanged as its eighth view, Real House (HA7, the owner's final dashboard decision of 16 Dec 2026): the host dashboard-guard policy (tools/ecco_dashboard_guard.py make-policy)
+# needs ONE entry for the Production file as well as the Overview's, applied to the render BEFORE the first deploy; any site layer of the shell's scene block (plate pack and routing)
+# is a decision recorded in the UI3 handover.
+production_dashboard:
+  source: home-assistant/dashboards/ecco_production.yaml
+  destination: /config/ecco/dashboards/ecco_production.yaml
+  method: ssh_file_copy_staged
+  restart_required: false
+  activation_required: true
+geek_dashboard:
+  source: home-assistant/dashboards/ecco_geek.yaml
+  destination: /config/ecco/dashboards/ecco_geek.yaml
+  method: ssh_file_copy_staged
   restart_required: false
   activation_required: true
 
@@ -231,6 +434,87 @@ frontend_assets:
     restart_required: false
     resource_registration: manual
     resource_url: /local/ecco/ecco-intelligence-card.js
+  # Status strip card - int1 (WP7; NOT installed, NOT LIVE-PROVEN): one plain-language state, tonight's plan, the recovery banner while the latch is on and, only while a
+  # lease, an owed stop, the dead-man or the latch is on, the one F4 stop control. A single dependency-free ES module (no dist build step). Copying the file and
+  # registering the resource stay deliberate manual steps.
+  - source: frontend/ecco-status-strip-card/ecco-status-strip-card.js
+    destination: /config/www/ecco/ecco-status-strip-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-status-strip-card.js
+  # Power Flow chart card - int1 (WP7; NOT installed, NOT LIVE-PROVEN; read-only): ONE chart definition with six periods (Today, Yesterday, This week, This month, This year,
+  # Last year), previous / next navigation, recorder history for the day views and long-term statistics of the energy counters for the long periods. Replaces the three
+  # ApexCharts copies in the new dashboards. A single dependency-free ES module (no dist build step). Resource registration stays a manual step.
+  - source: frontend/ecco-power-flow-chart-card/ecco-power-flow-chart-card.js
+    destination: /config/www/ecco/ecco-power-flow-chart-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-power-flow-chart-card.js
+  # Scene shell, Charging, Exporting, Controls and Strategy cards - UI3 (dashboard phase 2; NOT installed, NOT LIVE-PROVEN). Each is a built, dependency-free ES module
+  # (esbuild bundle, committed dist) that registers one custom element. The scene shell hosts the others by tag name inside its own shadow root (Home Assistant's
+  # loadCardHelpers), so all five must be registered as module resources before the Production dashboard is applied. Copying the files and registering the
+  # resources stay deliberate manual steps (content-addressed names are the deploy tooling's).
+  - source: frontend/ecco-scene-shell/dist/ecco-scene-shell.js
+    destination: /config/www/ecco/ecco-scene-shell.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-scene-shell.js
+  - source: frontend/ecco-charging-card/dist/ecco-charging-card.js
+    destination: /config/www/ecco/ecco-charging-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-charging-card.js
+  - source: frontend/ecco-exporting-card/dist/ecco-exporting-card.js
+    destination: /config/www/ecco/ecco-exporting-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-exporting-card.js
+  - source: frontend/ecco-controls-card/dist/ecco-controls-card.js
+    destination: /config/www/ecco/ecco-controls-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-controls-card.js
+  - source: frontend/ecco-strategy-card/dist/ecco-strategy-card.js
+    destination: /config/www/ecco/ecco-strategy-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-strategy-card.js
+  # Recovery panel card - int1 (WP7; NOT installed, NOT LIVE-PROVEN): the Universal Recovery state, record, journal and readiness checks, and the operator controls (restore
+  # the saved profile, re-activate, accept, set mode, END, the two Gentle recovery buttons) which act ONLY through the contract's guarded scripts and buttons and always behind
+  # a confirmation naming the event or profile generation. Admin Geek dashboard only. A single dependency-free ES module (no dist build step). Resource registration stays manual.
+  - source: frontend/ecco-recovery-panel-card/ecco-recovery-panel-card.js
+    destination: /config/www/ecco/ecco-recovery-panel-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-recovery-panel-card.js
+  # Fold card - UI4 (dashboard phone-height lane; NOT installed, NOT LIVE-PROVEN; read-only): folds the READ-ONLY legacy display tiles of the Production dashboard (the Intelligence tariff tiles,
+  # the System Health electrical detail and daily totals) behind one heading each, closed by default on a phone and a tablet. It hosts the tiles through Home Assistant's own card helper and so must be
+  # registered as a module resource before the Production dashboard is applied; without it those tiles are not drawn. It reads no entity, calls no service and stores nothing; a tile with any control is
+  # never folded. A single dependency-free ES module (no dist build step). Resource registration stays a manual step.
+  - source: frontend/ecco-fold-card/ecco-fold-card.js
+    destination: /config/www/ecco/ecco-fold-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-fold-card.js
+  # Phone Fold card - HA7 (the owner's final dashboard decision of 16 Dec 2026; NOT installed, NOT LIVE-PROVEN; read-only): hosts the weather card and the forecast dampening tile of the Production
+  # Intelligence view and folds them behind one heading on a phone (the card's own width under 600 px), held open while the forecast is unavailable, stale or untrusted. It hosts the two cards through
+  # Home Assistant's own card helper and so must be registered as a module resource before the Production dashboard is applied; without it the Intelligence weather section is not drawn. It calls no
+  # service and stores nothing. Built by esbuild from frontend/ecco-phone-fold-card (deterministic, one file). Resource registration stays a manual step.
+  - source: frontend/ecco-phone-fold-card/dist/ecco-phone-fold-card.js
+    destination: /config/www/ecco/ecco-phone-fold-card.js
+    method: ssh_file_copy
+    restart_required: false
+    resource_registration: manual
+    resource_url: /local/ecco/ecco-phone-fold-card.js
 
 firmware:
   source: firmware/ecco_clock_dongle_stage3_4_free_power.yaml

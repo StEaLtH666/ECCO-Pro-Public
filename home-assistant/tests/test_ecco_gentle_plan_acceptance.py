@@ -473,7 +473,11 @@ PKG_LOWEST_A = 5   # the lowest current the package accepts (the full range of t
 
 def helper_bounds() -> list[str]:
     f: list[str] = []
-    inum = yaml.safe_load(T.TEXT)["input_number"]
+    _doc = yaml.safe_load(T.TEXT)
+    inum = _doc["input_number"]
+    # the first-run seed (ecco_gentle_seed_defaults) holds the values the helpers used to carry as `initial:`
+    SEED = {s["target"]["entity_id"].split(".", 1)[1]: s["data"]["value"] for a in _doc["automation"] if a["id"] == "ecco_gentle_seed_defaults"
+            for s in a["actions"] if s.get("action") == "input_number.set_value"}
     # Phase 3a (gcs1) lowered the firmware's hard floor kHardFloorA to 5 A; the LIVE minimum stays 120 A until the owner lowers it on the dongle. The package's request and
     # floor helpers accept the same full range, so the pin is the package bound, which must never lie BELOW the hard floor.
     helper_min_a = PKG_LOWEST_A
@@ -494,10 +498,15 @@ def helper_bounds() -> list[str]:
     for k in ("ecco_gentle_request_manual", "ecco_gentle_floor"):
         if inum.get(k, {}).get("step") != M.kStepA:
             f.append(f"helper {k}: step {inum.get(k, {}).get('step')} is not the firmware's {M.kStepA} A")
-        if not (M.kHardFloorA <= inum.get(k, {}).get("initial", 0) <= M.kOriginalMaxA):
-            f.append(f"helper {k}: the initial value {inum.get(k, {}).get('initial')} is outside the firmware's {M.kHardFloorA}..{M.kOriginalMaxA} A (the live minimum must stay inside it)")
-    if inum["ecco_gentle_import_ceiling"].get("initial") != M.kImportCeilingDefaultW:
-        f.append("the import ceiling helper's initial value is not the firmware default")
+        # CHANGED DELIBERATELY (R1, L5): the helpers have no `initial:` any more (a restart restores them); the value they start with is the first-run seed's
+        if "initial" in inum.get(k, {}):
+            f.append(f"helper {k}: has an initial value again (a restart would reset the owner's choice)")
+        if not (M.kHardFloorA <= SEED.get(k, 0) <= M.kOriginalMaxA):
+            f.append(f"helper {k}: the first-run seed value {SEED.get(k)} is outside the firmware's {M.kHardFloorA}..{M.kOriginalMaxA} A (the live minimum must stay inside it)")
+    if "initial" in inum["ecco_gentle_import_ceiling"]:
+        f.append("the import ceiling helper has an initial value again")
+    if SEED.get("ecco_gentle_import_ceiling") != M.kImportCeilingDefaultW:
+        f.append("the import ceiling's first-run seed value is not the firmware default")
     if "im > %d" % M.kImportCeilingMaxW not in T.TEXT:
         f.append("the plan template's refusal limit is not the firmware's kImportCeilingMaxW")
     if "(end_ts - nw) > %d" % (M.kMaxWindowAheadS - M.kWindowTolS) not in T.TEXT:

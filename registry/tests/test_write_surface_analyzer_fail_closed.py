@@ -363,8 +363,10 @@ prod_writes = [(p.name, op) for p in prod["paths"] for op in p.writes]
 # gcs1 (Gentle Smart Charging Phase 3a, the genuine suspend): +6 - gentle_charge_stop_source's six LITERAL one-word writes of the TOU slots' grid-charge source words
 # 274..279 (one per slot; only the one running slot, identified by the dongle from a fresh read, is ever written); registers already in the TOU writers' and Free
 # Power's write surface, so the set of written registers is unchanged (registry/tests/_gcs1_scope.py).
-check("production firmware has 66 modelled writes (51 + the SG-02 containment write + fcp2's six one-register restore writes + gcl1's two register-230 writes + gcs1's six source-word writes)",
-      len(prod_writes) == 66,
+# r1fw1 (ECCO R1): +20 - the R1 pump r1_pump's twenty LITERAL single-register writes (230, 244, 256..261, 268..273, 274..279; F4's clears, the recovery manager's steps, the protective step-down);
+# registers already in the write surface, so the set of written registers is unchanged (registry/tests/_r1fw1_scope.py). DELIBERATE pin change.
+check("production firmware has 86 modelled writes (51 + the SG-02 containment write + fcp2's six one-register restore writes + gcl1's two register-230 writes + gcs1's six source-word writes + r1fw1's twenty pump writes)",
+      len(prod_writes) == 86,
       f"{len(prod_writes)}")
 check("production firmware: zero unknown-extent writes", prod["unknown_extent_writes"] == [],
       f"{prod['unknown_extent_writes']}")
@@ -403,9 +405,11 @@ EXPECTED_PER_SCRIPT = {
     "gentle_charge_restore": {230},
     # gcs1 (Phase 3a): the stop writer writes the six TOU grid-charge source words 274..279 and never register 230.
     "gentle_charge_stop_source": set(range(274, 280)),
+    # r1fw1: the R1 pump writes exactly the R1 write set, one literal register at a time (F4, the recovery manager, the protective step-down)
+    "r1_pump": {230, 244} | set(range(256, 262)) | set(range(268, 280)),
 }
 actual_per_script = {p.name: p.written_addresses for p in prod["paths"] if p.kind == "script" and p.writes}
-check("production per-script write surface is exactly the pinned surface (the pre-change one plus gcl1's two register-230 writers and gcs1's stop writer)",
+check("production per-script write surface is exactly the pinned surface (the pre-change one plus gcl1's two register-230 writers, gcs1's stop writer and r1fw1's pump)",
       actual_per_script == EXPECTED_PER_SCRIPT,
       f"diff={ {k: (sorted(actual_per_script.get(k, ())), sorted(EXPECTED_PER_SCRIPT.get(k, ()))) for k in set(actual_per_script) | set(EXPECTED_PER_SCRIPT) if actual_per_script.get(k) != EXPECTED_PER_SCRIPT.get(k)} }")
 prod_run = cli(DEFAULT_FIRMWARE)

@@ -1,0 +1,27 @@
+{
+  "name": "ecco-session-kit",
+  "version": "0.1.0",
+  "description": "The shared session logic and panels of the ECCO Free Power and Dump to Grid master cards: the orchestration that lives inline in the Energy Actions card, re-hosted as a pure module with a parity suite. Plain TypeScript source with no build step: cards import it by relative path and bundle it with esbuild.",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "energy",
+    "battery",
+    "free-power",
+    "dump-to-grid"
+  ],
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "lit": "^3.1.4"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.1",
+    "typescript": "^5.5.4"
+  }
+}

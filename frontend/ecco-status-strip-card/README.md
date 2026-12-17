@@ -1,0 +1,63 @@
+# ECCO Status Strip card
+
+One plain-language state for the Production view: what ECCO is doing, tonight's charge (target ring, window, why that target,
+readiness in words), the recovery banner while the recovery latch is on, and the **F4 STOP GRID CHARGING** button while anything that can
+charge from the grid is open. A dependency-free ES module (no build step); status: source and tests only, NOT installed, NOT live-proven.
+
+## What it does, and the one thing it can do
+
+- It READS entities from `hass.states` and says one sentence. The order of precedence is fixed: recovery latch, an F4 stop in progress or
+  unconfirmed, an active alert, an overdue planned stop, a running lease (Gentle charging, Free Power, Dump to Grid), an owed planned stop,
+  a start inhibit or override, then "All clear".
+- Its **only control** is F4: one tap calls `button.press` on `entities.f4_button`. No dialog, no arm, no phrase. It happens only from a
+  trusted click (`event.isTrusted`), never from a timer, a render or a state change, and never twice within a second. F4 only ever stops
+  grid charging; it never raises anything. The card has no END, RESTORE or ACCEPT control, so F4 is never beside one.
+- **Unknown is never off.** An unknown, unavailable or missing recovery latch counts as latched. An unreadable dead-man or lease flag keeps
+  the F4 region visible. Texts never advise END, Force, Accept, START or any raise.
+- **No green while a safety input cannot be read.** A configured alert flag, stop state, owed-stop or overdue-stop flag, start inhibit,
+  override hold, lease flag or dead-man flag that is missing, unknown or unavailable turns an otherwise green card amber ("ECCO cannot read
+  ..., so it cannot say that all is clear") and, when something else is already being said, adds a note naming it. While the readiness
+  blockers include the saved profile, recovery, supervision, firmware or grid-measurement conditions, the card says Gentle charging is not
+  ready instead of "nothing needs you".
+- **The F4 button is the one entity where unknown is fine.** Home Assistant reports a button that has never been pressed as `unknown`, so
+  the new STOP GRID CHARGING button reads unknown from the flash until its first press. It is enabled then; only a missing or unavailable
+  button is drawn disabled (with the text that points to the inverter display).
+
+## The emergency region: a compact bar at rest, the full region when something is open (UIFIX, round 3)
+
+With `f4_always` the region is always there, so it is a compact bar when nothing needs it (`data-f4mode="rest"` on the strip frame): one bordered red row with the sentence as a caption beside the 56 px
+STOP GRID CHARGING button (the "Emergency stop" eyebrow is dropped; the group keeps its label). It is the full region (`data-f4mode="open"`) while a charge, an export, a recovery, a stop in progress,
+an owed stop or an unreadable charging flag is open, and whenever the button is not available (its refusal text keeps the whole region). The button markup is the same in both modes, so a press or a focus
+survives a change of mode; a button that has never been pressed (`unknown`) works at rest. The region spans the strip below 860 px and is the third column of the one row from 860 px.
+
+## Configuration (every id comes from the dashboard; the card spells none)
+
+```yaml
+type: custom:ecco-status-strip-card
+f4_always: false           # true shows the F4 region all the time (the Geek dashboard uses the Recovery panel instead)
+entities:                  # required: recovery_latch, f4_button
+  recovery_latch: binary_sensor.<id>      # ON when the firmware latch is on, or unknown, or unavailable
+  recovery_banner: sensor.<id>            # the sentence shown while latched (NONE otherwise)
+  recovery_status: sensor.<id>            # the firmware's progress sentence
+  f4_state: sensor.<id>                   # NONE | PENDING | VERIFIED | UNCONFIRMED
+  f4_button: button.<id>
+  deadman_armed: binary_sensor.<id>
+  gentle_active / free_power_active / dump_active: binary_sensor.<id>
+  readiness / readiness_blockers: sensor.<id>      # NOT_READY | ATTENDED_READY | UNATTENDED_READY and the 17 blocker tokens
+  target_soc / target_basis / window_start / window_end / auto_status: sensor.<id>
+  start_inhibit / alert_active / plan_export_hold / intent_status / intent_target: ...
+  planned_stop_owed / baseline_tick_overdue: binary_sensor.<id>
+```
+
+The entity names and tokens are the contract's (`R1_CONTRACT`, section 12 "Status strip" and "F4 placement"). The dashboard generator
+(`home-assistant/dashboards/build_product_dashboards.py`) writes the real configuration.
+
+## Placement
+
+Outside the mode shell, above it (the shell refuses a control in its always-visible list on purpose). Production: first section of the
+Overview.
+
+## Tests
+
+`npm test` (or `node --test --test-concurrency=1 test/*.test.mjs`): derivation, rendering, the element (fake DOM) and source guards (one
+`callService`, no network, no storage, no entity id, ASCII, LF).

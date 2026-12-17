@@ -303,8 +303,9 @@ try:
 
     print("== S1b the rest of the download is unchanged by the block")
     keys_plain = {"loaded"} | set(s1.c.diagnostics())
-    check("the download's keys are exactly the coordinator's diagnostics plus ghost (nothing else added or removed)",
-          set(dl1) == keys_plain | {"ghost"}, str(set(dl1) ^ (keys_plain | {"ghost"})))
+    check("the download's keys are exactly the coordinator's diagnostics plus ghost and scoring (nothing else added or removed; WP6 added "
+          "the scoring block as a sibling of the Ghost block, the Ghost block itself is unchanged)",
+          set(dl1) == keys_plain | {"ghost", "scoring"}, str(set(dl1) ^ (keys_plain | {"ghost", "scoring"})))
 
     print("== S1c redaction: nothing from the site, the entities or the advice reaches the block")
     text = json.dumps(g)
@@ -608,8 +609,10 @@ try:
     check("with a table of another shape the block is UNAVAILABLE / ADVICE_LOG_UNREADABLE (an unreadable log is not an empty one), no figure, "
           "nothing raised", odd14["ghost"]["status"] == "UNAVAILABLE" and odd14["ghost"]["reason"] == "ADVICE_LOG_UNREADABLE"
           and "totals" not in odd14["ghost"], str(odd14["ghost"])[:300])
-    check("... and every other part of the download is the same", {k: v for k, v in odd14.items() if k != "ghost"} ==
-          {k: v for k, v in good14.items() if k != "ghost"})
+    # the scoring block reads the same advice log, so a log of another shape changes ITS advice sub-block by design (pinned in
+    # test_runtime_scoring_diag.py); every other part of the download, scoring excluded, is the same
+    check("... and every other part of the download is the same", {k: v for k, v in odd14.items() if k not in ("ghost", "scoring")} ==
+          {k: v for k, v in good14.items() if k not in ("ghost", "scoring")})
     s14.close()
 finally:
     h.loop.close()

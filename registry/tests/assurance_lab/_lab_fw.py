@@ -460,6 +460,9 @@ INTERVAL_SPECS = (
     # cached readback into the manual staging, no Modbus). NOT executed here (the lab has no button model); test_gentle_charge_executor.py runs it through _gentle_sim.py.
     ("tou_autoload", "tou_autoload_state", False),
     ("manual_tou", "if (!owned && !id(manual_tou_owner_seen)) return;", True),
+    # r1fw1 (ECCO R1 firmware, integration part B): the 1 s R1 tick (found by the script it calls, r1_profile_v2_sync): it drives the ecco_r1:: runtime (F4, the Universal Recovery Manager, the
+    # safe-release gate, the detectors), which this transpiler does not model. NOT executed here; the host harness registry/tests/test_r1_runtime.py runs the same runtime over a simulated inverter.
+    ("r1_tick", "r1_profile_v2_sync", False),
 )
 NOT_EXECUTED = {
     "clock_read": "60 s RTC clock read: it presses read_inverter_clock, whose 22x3 on_response (the RTC decision) does "
@@ -468,6 +471,8 @@ NOT_EXECUTED = {
            "correction_in_progress lock windows (MODEL)",
     "fb_housekeeping": "10 s FB housekeeping / leak breaker: ecco_fbcap:: calls do not transpile; FB is out of scope",
     "shadow": "1 s supervision shadow interval: starts with static_assert (Unsupported in the transpiler); observe-only",
+    "r1_tick": "1 s R1 runtime tick (r1fw1, WP1): ecco_r1:: runtime calls do not transpile (reference declarations, struct results, namespace calls); it is executed by the host harness "
+               "registry/tests/test_r1_runtime.py (421 checks, 183 mutants) over a simulated inverter, and its YAML wiring is pinned by registry/tests/test_r1_firmware_wiring.py",
     "gentle_wd": "15 s Gentle Charge watchdog (gcl1): runs gentle_charge_tick, which decides with the ecco_gentle:: core (not modelled by this transpiler); "
                  "it is executed by registry/tests/test_gentle_charge_executor.py through registry/tests/_gentle_sim.py",
     "tou_autoload": "60 s TOU staging auto-load (Phase 2 step A3): presses the existing Load All button, a read-only copy of the cached readback into the manual "

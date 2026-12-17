@@ -113,13 +113,56 @@ def _failure_gate(body: list[ast.stmt], outcome) -> ast.If | None:
     return None
 
 
-def exit_wiring_problems(source: str) -> tuple[list[str], ast.stmt | None]:
+HOST_PY = ROOT / "registry" / "tests" / "_r1_host.py"
+
+
+def checker_class_problems(host_source: str) -> list[str]:
+    """The R1 suites (WP1) record their checks in _r1_host.Checker: check() must append to self.failures and finish() must exit non-zero when it is not empty."""
+    try:
+        tree = ast.parse(host_source)
+    except SyntaxError as exc:
+        return [f"_r1_host.py does not parse: {exc}"]
+    cls = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Checker"), None)
+    if cls is None:
+        return ["_r1_host.Checker is missing"]
+    meth = {m.name: m for m in cls.body if isinstance(m, ast.FunctionDef)}
+    problems = []
+    chk = meth.get("check")
+    if chk is None or not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "append"
+                              and isinstance(n.func.value, ast.Attribute) and n.func.value.attr == "failures" for n in ast.walk(chk)):
+        problems.append("Checker.check() never appends to self.failures")
+    fin = meth.get("finish")
+    gate = next((n for n in (fin.body if fin else []) if isinstance(n, ast.If) and any(isinstance(t, ast.Attribute) and t.attr == "failures" for t in ast.walk(n.test))), None)
+    if gate is None or not _exits_nonzero(gate.body):
+        problems.append("Checker.finish() has no `if self.failures:` that exits non-zero")
+    return problems
+
+
+def checker_style_problems(source: str, tree: ast.Module, host_source: str | None = None) -> tuple[list[str], ast.stmt | None]:
+    """The R1 suites: `CHK = H.Checker()` / `check = CHK.check` at module level, and a `CHK.finish(...)` that is the LAST thing to run after the last check() call (inside main()'s try block
+    or at module level). Returns (problems, that final finish statement). _r1_host.Checker is proved by checker_class_problems."""
+    problems = checker_class_problems(HOST_PY.read_text(encoding="utf-8") if host_source is None else host_source)
+    finishes = [n for n in ast.walk(tree) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Attribute)
+                and n.value.func.attr == "finish" and isinstance(n.value.func.value, ast.Name) and n.value.func.value.id == "CHK"]
+    checks = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "check"]
+    if not finishes:
+        return problems + ["no CHK.finish() call"], None
+    last_finish = max(finishes, key=lambda n: n.end_lineno)
+    if checks and max(c.lineno for c in checks) > last_finish.lineno:
+        problems.append("a check() call comes after the last CHK.finish()")
+    return problems, last_finish
+
+
+def exit_wiring_problems(source: str, host_source: str | None = None) -> tuple[list[str], ast.stmt | None]:
     """(problems, the statement that carries the non-zero exit)."""
     try:
         tree = ast.parse(source)
     except SyntaxError as exc:
         return [f"does not parse: {exc}"], None
     body = tree.body
+    if any(isinstance(s, ast.Assign) and isinstance(s.value, ast.Call) and isinstance(s.value.func, ast.Attribute) and s.value.func.attr == "Checker"
+           and any(isinstance(t, ast.Name) and t.id == "CHK" for t in s.targets) for s in body):
+        return checker_style_problems(source, tree, host_source)
     has_failures = any(
         isinstance(s, (ast.Assign, ast.AnnAssign))
         and any(isinstance(t, ast.Name) and t.id == "FAILURES"
@@ -240,6 +283,15 @@ check("an `if FAILURES:` that exits 0 is rejected", bool(exit_wiring_problems(ze
 no_append = "import sys\nFAILURES = []\ndef check(n, c):\n    print(n)\n" \
             "check('x', False)\nif FAILURES:\n    sys.exit(1)\n"
 check("a check() that never appends to FAILURES is rejected", bool(exit_wiring_problems(no_append)[0]))
+# R1 (WP1): the suites that record their checks in _r1_host.Checker are proved through that class
+HOST = HOST_PY.read_text(encoding="utf-8")
+r1_ok = "import _r1_host as H\nCHK = H.Checker()\ncheck = CHK.check\ndef main():\n    check('x', True)\n    CHK.finish('x')\nmain()\n"
+check("a Checker-style suite with its final CHK.finish() after the last check() is accepted", not exit_wiring_problems(r1_ok)[0])
+check("... and the same suite without any CHK.finish() is rejected", bool(exit_wiring_problems(r1_ok.replace("    CHK.finish('x')\n", ""))[0]))
+check("... and a CHK.finish() BEFORE a later check() is rejected", bool(exit_wiring_problems(r1_ok.replace("    check('x', True)\n    CHK.finish('x')\n", "    CHK.finish('x')\n    check('x', True)\n"))[0]))
+check("... and a Checker whose finish() exits 0 is rejected", bool(exit_wiring_problems(r1_ok, HOST.replace("sys.exit(1)", "sys.exit(0)", 1))[0]))
+check("... and a Checker whose check() never records a failure is rejected", bool(exit_wiring_problems(r1_ok, HOST.replace("self.failures.append(name)", "pass", 1))[0]))
+check("_r1_host.Checker itself is proved: check() records, finish() exits non-zero", not checker_class_problems(HOST))
 
 # ---------------------------------------------------------------------------
 print("")

@@ -103,7 +103,9 @@ AT_MIN_NEUTRAL = ("The charge could not be paused at the lowest current{}; the d
                   "If the import is high, reduce the house load; do not press END.")
 # the Stop Needs Owner flag: the stop could not be written, verified or read (said first); the import is named only when the dongle's own flag says so
 NEEDS_SAID = ("The stop of the grid charge source could not be written, verified or read{}. Check the Grid ticks of the TOU slots on the inverter display; do not press END.")
-PAUSED_ACTIVE = "Charging is paused because the house import limit cannot be held; it will resume when it is safe."
+# CHANGED DELIBERATELY (HA-13, review RC d61ffb4): R1 never resumes or re-ticks a stopped grid source (the stop writer ignores SA_RESUME), the stop stays owed to the recovery manager,
+# so the old "it will resume when it is safe" promised a charge that does not come
+PAUSED_ACTIVE = "Charging is stopped because the house import limit cannot be held; it stays stopped for the rest of this lease and passes to recovery when the lease ends."
 PAUSED_HOLD = "Charging is paused and stays paused until the lease ends."
 
 # The constants of the law as THIS suite states them (independently of the package; the package holds them once, in the kernel template).
@@ -135,6 +137,8 @@ def world(text: str = T.TEXT, start: str = "2026-12-05 01:00:00", mode: str = "A
     staged minimum lowered), which is what the kernel supports; full=False: the live minimum of today (floor 120, staged minimum 120). cover: the age_coverage_ratio attribute of the
     15-minute peak sensor (1.0: its window is full; None: the attribute is absent)."""
     e = T.Env(text, start=start, auto=True, **kw)
+    if kw.get("arm") is False:      # CHANGED DELIBERATELY (R1): "not armed" is now "Gentle automation off" (the standing setting), the per-session arm is no longer read
+        e.w.set("input_boolean.ecco_gentle_automation_enabled", "off")
     sets = {SOC: str(soc), CAP: str(cap), HOUSE: str(house), PEAK: (str(house if peak is None else peak), {COV: cover}), MODE: mode}
     if full:
         sets.update({H_FLOOR: "5.0", SMIN: "5"})
@@ -240,10 +244,12 @@ def static(text: str) -> None:
     sel = pkg.get("input_select") or {}
     check("1 exactly one selector", set(sel) == {"ecco_gentle_mode"}, str(sel))
     m = sel.get("ecco_gentle_mode", {})
-    check("1 selector options Manual then Auto, initial Manual", m.get("options") == ["Manual", "Auto"] and m.get("initial") == "Manual", str(m))
+    # CHANGED DELIBERATELY (R1, L5): the selector has no initial (restored); an unset selector shows its first option, Manual
+    check("1 selector options Manual then Auto, first option Manual, no initial (restored across a restart)", m.get("options") == ["Manual", "Auto"] and "initial" not in m, str(m))
     ids = sorted(a["id"] for a in pkg["automation"])
-    check("1 no new automation (no scheduler, no unattended start)", ids == ["ecco_gentle_alert_notices", "ecco_gentle_lease_bookkeeping", "ecco_gentle_plan_handover",
-                                                                            "ecco_gentle_write_enable_cleanup", "ecco_gentle_write_enable_override_interlock"], str(ids))
+    # CHANGED DELIBERATELY (R1, L5): the one new automation is the first-run seed of the owner's helpers (no scheduler, no unattended start, no writer of the dongle)
+    check("1 no new automation but the first-run seed (no scheduler, no unattended start)", ids == ["ecco_gentle_alert_notices", "ecco_gentle_lease_bookkeeping", "ecco_gentle_plan_handover",
+                                                                                                 "ecco_gentle_seed_defaults", "ecco_gentle_write_enable_cleanup", "ecco_gentle_write_enable_override_interlock"], str(ids))
     check("1 the guarded start is still the only script", sorted(pkg["script"]) == ["ecco_gentle_charge_start_guarded"])
     check("1 no new booleans, numbers, texts or date-times", set(pkg["input_boolean"]) == set(base["input_boolean"]) and set(pkg["input_number"]) == set(base["input_number"])
           and set(pkg["input_text"]) == set(base["input_text"]) and set(pkg["input_datetime"]) == set(base["input_datetime"]))
@@ -272,7 +278,8 @@ def static(text: str) -> None:
     check("1 the peak window's coverage is read from the statistics attribute age_coverage_ratio by the request sensor only: its state and (review fix HA5-d) its availability",
           code.count("state_attr('sensor.ecco_gentle_house_load_peak_15m', 'age_coverage_ratio')") == 2 and "age_coverage_ratio" in reqs and "age_coverage_ratio" in reqit["availability"]
           and all("age_coverage_ratio" not in yaml.safe_dump(it) for it in kern if it is not reqit))
-    check("1 the commanded current is read by the request sensor (state and availability) and the status sentence only", code.count("sensor.ecco_clock_dongle_gentle_charge_commanded_current") == 4 and "commanded_current" in reqs
+    # CHANGED DELIBERATELY (R1, L5): the plan hand-over reads the commanded current once more (the reset hold clamps its request to it), so the count is 5
+    check("1 the commanded current is read by the request sensor (state and availability), the status sentence and the hand-over's reset hold only", code.count("sensor.ecco_clock_dongle_gentle_charge_commanded_current") == 5 and "commanded_current" in reqs
           and "commanded_current" in reqit["availability"] and all("commanded_current" not in yaml.safe_dump(it) for it in kern if it["name"] in ("ECCO Gentle Auto Inputs", "ECCO Gentle Desired Power")),
           str(code.count("sensor.ecco_clock_dongle_gentle_charge_commanded_current")))
     check("1 the availability repeats the state's gate: the same 0.9 and 10 for the window, the same lease and commanded-current reads (the grid in [10] compares them)",
@@ -300,7 +307,9 @@ def static(text: str) -> None:
     inum = pkg["input_number"]
     for k in ("ecco_gentle_request_manual", "ecco_gentle_floor"):
         check(f"1 helper {k} takes 5 to 185 in steps of 5 (37 values)", (inum[k]["min"], inum[k]["max"], inum[k]["step"]) == (5, 185, 5), str(inum[k]))
-    check("1 the live minimum stays 120 A (the helper defaults)", inum["ecco_gentle_request_manual"]["initial"] == 120 and inum["ecco_gentle_floor"]["initial"] == 120)
+    seed = {s["target"]["entity_id"].split(".", 1)[1]: s["data"]["value"] for a in pkg["automation"] if a["id"] == "ecco_gentle_seed_defaults" for s in a["actions"] if s.get("action") == "input_number.set_value"}
+    check("1 the live minimum stays 120 A (the first-run seed values; the helpers have no initial)", seed.get("ecco_gentle_request_manual") == 120 and seed.get("ecco_gentle_floor") == 120
+          and "initial" not in inum["ecco_gentle_request_manual"] and "initial" not in inum["ecco_gentle_floor"])
     check("1 the 11000 W cap is untouched", inum["ecco_gentle_import_ceiling"]["max"] == 11000 and "im > 11000" in text)
     check("1 the header names Manual and Auto", "AUTOMATIC MODE" in text and "THE REQUEST-SOURCE SEAM" in text)
     # the seam: the one place that names the request source
@@ -652,7 +661,7 @@ def status(text: str) -> None:
 
     act = {BS + "active": "on"}
     # idle and ready
-    say("not armed, no lease", "Idle (not armed).", arm=False)
+    say("not armed, no lease", "Idle (Gentle automation is off).", arm=False)
     say("ready (Auto)", "Ready: will charge to 80% by 05:30, about 115 A (Auto).")
     e = world(text, mode="Manual")
     e.w.set(H_REQ, "150.0")
@@ -705,7 +714,7 @@ def status(text: str) -> None:
     # the stop sentences win over the unreadable inputs only while a lease is active (the dongle's word is the safer thing to show)
     s = world(text, soc="unknown")
     put(s, {**act, COMMANDED: "5", STOP: "SUSPENDED"})
-    check("6 a stop state is shown even while the measurements are unreadable", s.st(STATUS).startswith("Charging is paused"), s.st(STATUS))
+    check("6 a stop state is shown even while the measurements are unreadable", s.st(STATUS).startswith(("Charging is paused", "Charging is stopped")), s.st(STATUS))
     # AT_MINIMUM_NOT_SUSPENDED says only what is known, what to do and what not to do (it must not claim that charging goes on or that the limit is held)
     am = world(text)
     put(am, {**act, COMMANDED: "5", STOP: "AT_MINIMUM_NOT_SUSPENDED", IMPORT_HIGH: "on"})
@@ -800,7 +809,7 @@ def status(text: str) -> None:
     s = world(text, arm=False)
     s.w.states.pop(NEEDS, None)
     put(s, {HOLDING: "off"})
-    check("6 an absent Stop Needs Owner entity does not change the idle sentence", NEEDS not in s.w.states and s.st(STATUS) == "Idle (not armed).", s.st(STATUS))
+    check("6 an absent Stop Needs Owner entity does not change the idle sentence", NEEDS not in s.w.states and s.st(STATUS) == "Idle (Gentle automation is off).", s.st(STATUS))
     man_none = world(text, mode="Manual")
     put(man_none, {TZ1_CHARGE: "None"})
     check("6 Manual without a target or finish time still says so", man_none.st(STATUS) == "No charge target or finish time is set.", man_none.st(STATUS))
@@ -1272,7 +1281,7 @@ MUTANTS = [
     ("S16 the import flag is not read (the import sentence is never said)", "{%- set import_high = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_import_above_ceiling', 'on') -%}",
      "{%- set import_high = false -%}"),
     ("S17 the Stop Needs Owner sentence names the import without its flag", "{{ ', and the house import is above the ceiling' if import_high else '' }}", "{{ ', and the house import is above the ceiling' }}"),
-    ("S18 the Stop Needs Owner sentence drops the Grid ticks", "Check the Grid ticks of the TOU slots on the inverter display; do not press END.\n          {%- elif not active and not armed", "Do not press END.\n          {%- elif not active and not armed"),
+    ("S18 the Stop Needs Owner sentence drops the Grid ticks", "Check the Grid ticks of the TOU slots on the inverter display; do not press END.\n          {%- elif not active and not enabled", "Do not press END.\n          {%- elif not active and not enabled"),
     # review fix HA5-d: the availability repeats the gate of the first request
     ("A01 availability: the peak window is not required", "{%- set first_ok = lease_ok and window >= 0.9 and window <= 10 -%}", "{%- set first_ok = lease_ok -%}"),
     ("A02 availability: the lease flag and the commanded current are not required", "{%- set first_ok = lease_ok and window >= 0.9 and window <= 10 -%}", "{%- set first_ok = window >= 0.9 and window <= 10 -%}"),

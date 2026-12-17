@@ -89,6 +89,11 @@ export interface CardConfig {
   show_accuracy: boolean;
   show_insights: boolean;
   stale: StaleConfig;
+  /** the look (UI3): the theme the card follows, `dock` (always dark) or the flat surface, and the two render switches the shell passes on */
+  theme: "auto" | "light" | "dark";
+  surface: "flat" | "dock" | "scene";
+  perf: "auto" | "low" | "full";
+  motion: "auto" | "off";
 }
 
 /** A displayable number: `null` means unknown / unavailable (shown as "--", never as 0). */

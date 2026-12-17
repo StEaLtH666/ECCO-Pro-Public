@@ -1,0 +1,432 @@
+/*
+ * ECCO scene shell stylesheet - v0.2 SPEC (UI specifier, 14 Dec 2026). Plain CSS, ASCII only. Loaded ONLY by ecco-scene-shell
+ * (frontend/ecco-scene-shell), after tokens.css and components.css. Child cards (charging, exporting, strategy, chart) never load it.
+ * Ported from concept C "Real House native" (concepts/c-real-house-native/src/concept.css, class prefix rh-) with these changes:
+ *   - prefix ecco-, container queries instead of the concept's width classes (rh-wide, rh-mid, rh-narrow);
+ *   - docks come from components.css section 21 (heavy glass, measured contrast); this file only places them;
+ *   - the stopped state is a data attribute on the shell (data-stopped) that rim-lights the scene;
+ *   - perf low and prefers-reduced-transparency drop the 46 px blur layer and every backdrop-filter;
+ *   - routes and pins read tokens only; the two scene constants are tokens (--ecco-scene-lamp, --ecco-scene-shadow);
+ *   - a designed public fallback (data-scene="vector": inline SVG drawn by the shell, UI_SPEC 3.1.4) in place of the plain gradient.
+ *
+ * Layout (UI_SPEC 3.1 and 6.1 R5), by the SHELL's own width (container name "shell"):
+ *   wide   >= 1000 px  scene left, dock column right (440 px; 520 px from 1600 px), docks stack in the column
+ *   mid    640 to 999  scene full width, docks below in two columns, the first dock overlaps the scene by the lip
+ *   narrow < 640       scene crop 176 to 340 px high, one column, docks overlap by the lip
+ * Breakpoints are fixed numbers because container queries cannot read custom properties.
+ */
+
+:host {
+  display: block;
+}
+.ecco-shell {
+  container-type: inline-size;
+  container-name: shell;
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 16px;
+  border-radius: var(--ecco-r-card);
+  border: 1px solid var(--ecco-border);
+  background: var(--ecco-page);
+  box-shadow: var(--ecco-shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--ecco-text);
+  font-family: var(--ecco-font);
+}
+/* the scene bleeds into the card chrome: a blurred, darkened copy of the plate behind everything, fading out downwards.
+   --ecco-plate-url is set inline by the shell (a signed media URL, or the 200 px pre-blurred canvas data URL when perf is low). */
+.ecco-shell::before {
+  content: "";
+  position: absolute;
+  inset: -40px -40px auto -40px;
+  height: 70%;
+  z-index: -1;
+  background-image: var(--ecco-plate-url, none);
+  background-size: cover;
+  background-position: 50% 30%;
+  filter: blur(var(--ecco-blur-chrome)) saturate(1.4) brightness(0.5);
+  opacity: 0.8;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 45%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0%, #000 45%, transparent 100%);
+}
+.ecco-shell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(var(--ecco-scene-shadow), 0.15) 0%, rgba(var(--ecco-scene-shadow), 0) 40%);
+}
+:host([data-ecco-perf="low"]) .ecco-shell::before,
+[data-ecco-perf="low"] .ecco-shell::before {
+  filter: none;
+  opacity: 0.55;
+  height: 46%;
+  inset: 0 0 auto 0;
+}
+
+/* ---------- layout ---------- */
+.ecco-shell__grid {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.ecco-shell__docks {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  min-width: 0;
+}
+.ecco-shell__rows {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+@container shell (max-width: 639px) {
+  .ecco-shell {
+    padding: 8px;
+    gap: 10px;
+    border-radius: 22px;
+  }
+}
+@container shell (min-width: 640px) {
+  .ecco-shell {
+    padding: 12px;
+  }
+  .ecco-shell__docks--two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container shell (min-width: 1000px) {
+  .ecco-shell {
+    padding: 16px;
+  }
+  .ecco-shell__grid--side {
+    grid-template-columns: minmax(0, 1fr) 440px;
+    align-items: stretch;
+  }
+  .ecco-shell__grid--side > .ecco-scene {
+    height: auto;
+    min-height: var(--sh);
+  }
+  .ecco-shell__grid--side .ecco-lip {
+    margin-top: 0;
+  }
+}
+@container shell (min-width: 1600px) {
+  .ecco-shell__grid--side {
+    grid-template-columns: minmax(0, 1fr) 520px;
+  }
+}
+
+/* ---------- the stage: the plate (or the vector fallback) cropped to a height, with grading veils ---------- */
+.ecco-scene {
+  position: relative;
+  overflow: hidden;
+  height: var(--sh, 340px);
+  border-radius: var(--ecco-r-panel);
+  background: linear-gradient(180deg, #0b1d44 0%, #13294f 38%, #0f2a22 70%, #0a1d17 100%);
+  box-shadow: inset 0 0 0 1px var(--ecco-border), 0 10px 30px -14px rgba(0, 0, 0, 0.7);
+  container-type: inline-size;
+}
+.ecco-scene__plate {
+  position: absolute;
+  left: var(--pl, 0px);
+  top: var(--pt, 0px);
+  width: var(--pw, 100%);
+  aspect-ratio: 1448 / 1086;
+}
+.ecco-scene__plate > img,
+.ecco-scene__plate > .ecco-scene__vector {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.ecco-scene__plate > img {
+  filter: saturate(1.06) contrast(1.03);
+}
+.ecco-scene__plate > svg.ecco-scene__routes {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.ecco-scene__veil {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+.ecco-scene__veil--top { background: linear-gradient(180deg, rgba(var(--ecco-scene-shadow), 0.55) 0%, rgba(var(--ecco-scene-shadow), 0) 30%); }
+.ecco-scene__veil--bottom { background: linear-gradient(0deg, rgba(var(--ecco-scene-shadow), 0.82) 0%, rgba(var(--ecco-scene-shadow), 0) 40%); }
+.ecco-scene__veil--spot { background: radial-gradient(70% 80% at var(--sx, 22%) var(--sy, 70%), rgba(var(--ecco-scene-shadow), 0) 0%, rgba(var(--ecco-scene-shadow), 0.22) 55%, rgba(var(--ecco-scene-shadow), 0.58) 100%); }
+.ecco-scene__veil--dim { background: rgba(var(--ecco-scene-shadow), 0.5); }
+/* the stopped state: the whole scene takes an alert rim light, the ring greys (the card does that), the routes go dead */
+.ecco-scene__veil--alert {
+  background: radial-gradient(90% 90% at 50% 50%, rgba(0, 0, 0, 0) 40%, color-mix(in srgb, var(--ecco-alert) 30%, transparent) 100%);
+  box-shadow: inset 0 0 0 2px var(--ecco-alert-line);
+}
+.ecco-scene > .ecco-scene__over {
+  position: absolute;
+  z-index: 4;
+}
+
+/* ---------- routes: dim wire, packets travel only while power flows ---------- */
+.ecco-route {
+  fill: none;
+  stroke: var(--rc, var(--ecco-a));
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.ecco-route--glow { stroke-width: 9px; opacity: 0.26; filter: blur(3px); }
+.ecco-route--base { stroke-width: 3px; opacity: 0.55; }
+.ecco-route--pk {
+  stroke-width: 3.4px;
+  stroke-dasharray: 3 34;
+  opacity: 0.98;
+  filter: drop-shadow(0 0 4px var(--rc, var(--ecco-a)));
+  animation: ecco-scene-run 2.6s linear infinite;
+}
+.ecco-route--idle.ecco-route--base { opacity: 0.14; stroke-dasharray: 2 7; }
+.ecco-route--dead { opacity: 0.1; stroke-dasharray: 2 9; }
+@keyframes ecco-scene-run {
+  to { stroke-dashoffset: -74; }
+}
+/* the charging aura on the battery cabinet */
+.ecco-scene__aura {
+  position: absolute;
+  z-index: 1;
+  width: 230px;
+  height: 84px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--ecco-a) 62%, transparent) 0%, color-mix(in srgb, var(--ecco-a) 22%, transparent) 55%, transparent 100%);
+  mix-blend-mode: screen;
+  filter: blur(2px);
+}
+.ecco-scene__aura::after {
+  content: "";
+  position: absolute;
+  inset: 14% 8%;
+  border-radius: 50%;
+  border: 2px solid var(--ecco-a);
+  opacity: 0.55;
+  box-shadow: 0 0 18px var(--ecco-a-glow);
+}
+.ecco-scene__aura[data-idle] { opacity: 0.35; }
+.ecco-scene__aura[data-idle]::after { display: none; }
+
+/* ---------- pins on the scene: the Real House pill idiom ---------- */
+.ecco-pin {
+  position: absolute;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 7px 12px 7px 7px;
+  border-radius: var(--ecco-r-tile);
+  white-space: nowrap;
+  color: var(--ecco-text);
+  background: var(--ecco-pin-fill);
+  border: 1.4px solid var(--ecco-a);
+  box-shadow: 0 0 14px -2px var(--ecco-a-glow), 0 8px 18px -8px rgba(0, 0, 0, 0.7);
+  -webkit-backdrop-filter: blur(5px);
+  backdrop-filter: blur(5px);
+}
+.ecco-pin[data-idle] {
+  border-color: var(--ecco-a-line);
+  box-shadow: 0 8px 18px -8px rgba(0, 0, 0, 0.7);
+}
+.ecco-pin__badge {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--ecco-a-ink);
+  background: var(--ecco-tile);
+}
+.ecco-pin__body {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.ecco-pin__label {
+  font-size: var(--ecco-fs-caption);
+  font-weight: var(--ecco-fw-label);
+  line-height: 1.15;
+  color: var(--ecco-dock-text-2);
+}
+.ecco-pin__value {
+  font-size: 20px;
+  font-weight: var(--ecco-fw-num);
+  letter-spacing: -0.015em;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+.ecco-pin__value .ecco-unit {
+  font-size: max(11px, 0.62em);
+  margin-left: 0.18em;
+}
+.ecco-pin__sub {
+  font-size: var(--ecco-fs-caption);
+  font-weight: var(--ecco-fw-strong);
+  line-height: 1.15;
+  color: var(--ecco-a-ink);
+}
+.ecco-pin .ecco-ring {
+  margin-left: 4px;
+}
+@container shell (max-width: 639px) {
+  .ecco-pin {
+    padding: 5px 9px 5px 5px;
+    gap: 6px;
+    border-radius: 12px;
+  }
+  .ecco-pin__badge {
+    width: 26px;
+    height: 26px;
+  }
+  .ecco-pin__badge .ecco-icon {
+    width: 16px;
+    height: 16px;
+  }
+  .ecco-pin__value {
+    font-size: 16px;
+  }
+}
+
+/* ---------- title chip (the ECCO wordmark) and shelf ---------- */
+.ecco-title-chip {
+  display: grid;
+  gap: 1px;
+  padding: 10px 14px;
+  border-radius: var(--ecco-r-sub);
+  background: var(--ecco-chip-glass);
+  border: 1px solid var(--ecco-dock-border);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.ecco-title-chip__brand {
+  font-size: 13px;
+  font-weight: var(--ecco-fw-brand);
+  letter-spacing: var(--ecco-ls-wordmark);
+  line-height: 1.1;
+}
+.ecco-title-chip__brand b {
+  color: var(--ecco-ok);
+  font-weight: var(--ecco-fw-brand);
+}
+.ecco-title-chip__h {
+  margin: 2px 0 0;
+  font-size: 22px;
+  font-weight: var(--ecco-fw-num);
+  letter-spacing: var(--ecco-ls-tight);
+  line-height: 1.1;
+}
+.ecco-title-chip__s {
+  margin: 2px 0 0;
+  font-size: var(--ecco-fs-caption);
+  color: var(--ecco-dock-text-2);
+}
+.ecco-shelf {
+  padding: 10px 14px 6px;
+  border-radius: var(--ecco-r-sub);
+  background: var(--ecco-chip-glass);
+  border: 1px solid var(--ecco-dock-border);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 26px -12px rgba(0, 0, 0, 0.7);
+}
+@container shell (max-width: 639px) {
+  .ecco-title-chip {
+    padding: 7px 10px;
+    border-radius: 13px;
+  }
+  .ecco-title-chip__h {
+    font-size: 17px;
+  }
+}
+
+/* ---------- the stopped state (shell attribute data-stopped, set from the same deriveStatus the strip uses) ---------- */
+.ecco-shell[data-stopped] {
+  border-color: var(--ecco-alert-line);
+  box-shadow: var(--ecco-shadow-card), 0 0 40px -14px var(--ecco-alert-glow);
+}
+
+/* ---------- the designed public fallback scene (no plate): see UI_SPEC 3.1.4 and spec/reference/fallback-scene-sketch.png ---------- */
+.ecco-scene__vector {
+  background: linear-gradient(180deg, #0b1d44 0%, #17305a 34%, #1d3a52 52%, #0f2a22 70%, #0a1d17 100%);
+}
+.ecco-scene__vector svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* ---------- wall density: the shell sets data-ecco-density="wall" and --ecco-wall-k at 1600 px ---------- */
+:host([data-ecco-density="wall"]) .ecco-pin__value,
+[data-ecco-density="wall"] .ecco-pin__value {
+  font-size: calc(20px * var(--ecco-wall-k));
+}
+:host([data-ecco-density="wall"]) .ecco-pin__label,
+:host([data-ecco-density="wall"]) .ecco-pin__sub,
+[data-ecco-density="wall"] .ecco-pin__label,
+[data-ecco-density="wall"] .ecco-pin__sub {
+  font-size: 14px;
+}
+
+/* ---------- motion and perf guards ---------- */
+:host([data-ecco-perf="low"]) .ecco-pin,
+:host([data-ecco-perf="low"]) .ecco-title-chip,
+:host([data-ecco-perf="low"]) .ecco-shelf,
+[data-ecco-perf="low"] .ecco-pin,
+[data-ecco-perf="low"] .ecco-title-chip,
+[data-ecco-perf="low"] .ecco-shelf {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:host([data-ecco-perf="low"]) .ecco-route--pk,
+[data-ecco-perf="low"] .ecco-route--pk {
+  animation: none;
+  stroke-dasharray: 2 7;
+}
+:host([data-ecco-perf="low"]) .ecco-route--glow,
+[data-ecco-perf="low"] .ecco-route--glow {
+  filter: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .ecco-pin,
+  .ecco-title-chip,
+  .ecco-shelf {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .ecco-shell::before {
+    filter: none;
+    opacity: 0.55;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ecco-route--pk {
+    animation: none;
+    stroke-dasharray: 2 7;
+  }
+}
+:host([data-ecco-motion="off"]) .ecco-route--pk,
+[data-ecco-motion="off"] .ecco-route--pk {
+  animation: none;
+  stroke-dasharray: 2 7;
+}

@@ -1149,6 +1149,8 @@ class FbbDurable(ds.Durable):
             raise FbbNotModelled(f"ecco_fallback::{member} is not modelled by the FB-B harness adapter")
         if name == "FB_copy":
             return fb_copy
+        if name in ds._R1_NAMES and name != "r1":  # R1 (WP1 round 5): the transparent ecco_r1 runtime of the legacy scenarios (_dump_sim.R1PassThrough)
+            return getattr(self.r1, name)
         raise AttributeError(name)
 
 
@@ -1490,6 +1492,7 @@ class FbbSim(EngineMixin, ds.Sim):
         self._fbsave_spec = fbsave
         self._switches = {sw["id"]: sw for sw in firmware.get("switch") or [] if isinstance(sw, dict) and sw.get("id")}
         self.D = FbbDurable(self, fbcap, fbsave)
+        self.D.r1 = ds.R1PassThrough()  # the transparent ecco_r1 runtime (see compile)
         self.fb_globals = frozenset(g["id"] for g in firmware["globals"] if g["type"] in FB_RECORD_CTYPES)
         self.array_globals = dict(arrays)
         for g in firmware["globals"]:
@@ -1573,6 +1576,9 @@ class FbbSim(EngineMixin, ds.Sim):
     def compile(self, code, params=()):
         code = ds.substitute(code, self.subs)
         code = rewrite_fb_namespaces(code)
+        # R1 (WP1 round 5): the ecco_r1 runtime is TRANSPARENT here, as in every legacy simulator (_dump_sim.R1PassThrough: the gate allows, no START inhibit, every report a no-op): the reference
+        # declarations lose their `&` and the namespace becomes the durable object's. The runtime has its own host harness (r1_runtime_harness.cpp).
+        code = ds._R1_REF_DECL.sub(r"ecco_r1::\1 ", code).replace("ecco_r1::", "ecco_durable::")
         key = ("fbb", code, tuple(params))
         fn = self._fn_cache.get(key)
         if fn is None:

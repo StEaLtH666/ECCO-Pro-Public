@@ -1,0 +1,52 @@
+# ECCO Charging card: examples. Every entity id below is in the repository's placeholder form (the slug `ecco_clock_dongle`); the real
+# site slug is written only into the rendered dashboard on the host, never into this repository.
+#
+# The card needs ONE thing: the dongle's device name (the same value the plan and time-slot cards call `entity_prefix`). Every entity id
+# is built from it. The ids that carry no device name (the readiness, target and window sensors, the telemetry aliases) are written in
+# src/model/ids.ts; the block `gentle:` can override any of them one by one.
+
+# 1. The Gentle screen, on its own (a flat card, follows the Home Assistant theme)
+type: custom:ecco-charging-card
+view: gentle
+device: "ecco_clock_dongle"
+plan:
+  reserve: input_number.ecco_minimum_reserve_soc   # the SAME block as the Energy Actions card: needed only for Skip tonight
+  battery_soc: sensor.ecco_battery_soc
+settings_path: /ecco-settings                      # where "Change target in Settings" goes (a path inside Home Assistant)
+grid_options:
+  columns: full
+  rows: auto
+
+---
+# 2. The Home dock (the scene shell hosts it with surface: dock; the 270 degree gauge is then drawn on the scene)
+type: custom:ecco-charging-card
+view: tonight
+surface: dock
+gauge: scene
+device: "ecco_clock_dongle"
+plan:
+  reserve: input_number.ecco_minimum_reserve_soc
+gentle_path: /ecco-gentle
+settings_path: /ecco-settings
+
+---
+# 3. The master Charging card (Charge and export view): a 76 px head, the one-line Gentle summary and, from phase 2, the Free Power panel
+type: custom:ecco-charging-card
+view: master
+device: "ecco_clock_dongle"
+plan:
+  entity_prefix: "ecco_clock_dongle"
+
+---
+# 4. Gentle settings (Settings and Scheduling): mode, current, target, finish time. These are the four helper writes and nothing else.
+type: custom:ecco-charging-card
+view: settings
+device: "ecco_clock_dongle"
+
+---
+# 5. Standalone wall or tablet card: the Gentle hero, then the master body, in one flat card
+type: custom:ecco-charging-card
+view: full
+device: "ecco_clock_dongle"
+theme: auto            # auto | light | dark (flat surfaces follow the theme; dock and scene are always night)
+wall: auto             # wall density from 1600 px of card width

@@ -1,0 +1,6 @@
+sensor:
+  - platform: esphome
+binary_sensor:
+  - platform: esphome
+button:
+  - platform: esphome

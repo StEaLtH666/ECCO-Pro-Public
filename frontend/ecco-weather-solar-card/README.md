@@ -202,6 +202,15 @@ npm test          # node --test; Node 22.18+ runs the TypeScript tests directly
 npm run build     # deterministic: test/build.test.ts compares a rebuild with dist/
 ```
 
+## UI3: the design package (UI_SPEC 3.8)
+
+The stylesheet carries the generated design region (kept current by `node frontend/ecco-design/tools/sync_design.mjs --write`); the card's own rules use design tokens only (no raw
+colour, no Home Assistant variable), every control is a 44 px target and no text is under 12 px (11 px only for the tracked capitals of the strip title). The card paints its own flat
+surface (no `ha-card`) and follows the Home Assistant light or dark mode: the host carries `data-ecco-theme`, `data-surface` and, when asked, `data-ecco-motion="off"` and
+`data-ecco-perf="low"`. New optional keys: `theme` (auto, light, dark), `surface` (flat, dock, scene; a dock or scene is always dark), `perf`, `motion`. The read-only guarantee is
+unchanged in kind: the one extra thing read from the hass object is `hass.themes.darkMode`, kept as a single boolean (the pins in `test/static.test.ts`, `test/card.test.ts` and
+`tools/tests/test_weather_solar_card.py` list `themes` beside `states`, `config` and `connection`).
+
 ## License
 
 GPL-3.0-or-later, like the rest of ECCO.

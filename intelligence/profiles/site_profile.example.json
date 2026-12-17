@@ -149,5 +149,26 @@
     "ha_reserve_soc": "input_number.ecco_minimum_reserve_soc",
     "capacity_kwh": "input_number.ecco_battery_model_capacity",
     "round_trip_efficiency": "input_number.ecco_round_trip_efficiency"
+  },
+  "history_export": {
+    "_comment": "TEMPLATE for the repository's tools/ha_history_export.py (offline data tooling, outside the intelligence package) + intelligence/tools/history_convert.py (read-only history for the shade atlas and the ghost battery). Replace every <placeholder> in your git-ignored copy; nothing here is a real entity id. pv_arrays: the per-array PV power sensors and their geometry (history_convert.arrays_json feeds intelligence/tools/shade_report.py). curtailment: optional battery SOC and export power sensors used to flag samples the inverter held back. ghost: the daily energy counters (kWh, reset at local midnight), SOC, and the tariff rate sensors (rate_unit gbp or p per kWh).",
+    "pv_arrays": {
+      "pv1": {"power": "sensor.<pv1_power>", "power_scale_to_w": 1.0, "kwp": 0.0, "tilt_deg": 0, "azimuth_deg": 180},
+      "pv2": {"power": "sensor.<pv2_power>", "power_scale_to_w": 1.0, "kwp": 0.0, "tilt_deg": 0, "azimuth_deg": 180}
+    },
+    "curtailment": {"soc": "sensor.<battery_soc>", "export_power": "sensor.<grid_export_power>", "export_power_scale_to_w": 1.0, "soc_full_pct": 98, "export_limit_w": null, "export_near_frac": 0.95},
+    "ghost": {
+      "pv_energy": "sensor.<daily_pv_energy>",
+      "import_energy": "sensor.<daily_grid_import_energy>",
+      "export_energy": "sensor.<daily_grid_export_energy>",
+      "charge_energy": "sensor.<daily_battery_charge_energy>",
+      "discharge_energy": "sensor.<daily_battery_discharge_energy>",
+      "load_energy": "sensor.<daily_load_energy>",
+      "soc": "sensor.<battery_soc>",
+      "import_rate": "sensor.<import_rate>",
+      "export_rate": "sensor.<export_rate>",
+      "rate_unit": "gbp",
+      "site": {"battery_capacity_kwh": 0.0, "round_trip_efficiency": 0.9, "user_reserve_soc_pct": 40, "technical_min_soc_pct": 10}
+    }
   }
 }

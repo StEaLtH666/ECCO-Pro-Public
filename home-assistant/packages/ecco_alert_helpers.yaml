@@ -1,0 +1,133 @@
+# ECCO Pro - Alert path helpers and timers (WP2, R1; offline, source / simulator only)
+#
+# *** NOT INSTALLED, NOT LIVE-PROVEN. Helpers and timers only: nothing here calls a service or writes the inverter, the dongle or any ECCO
+# control entity (design requirement R-9 of the alert path). The decision basis of every alert is an entity state or a timer event, never
+# a helper text. ***
+#
+# NO `initial:` ANYWHERE (contract 1.3): every helper is restored across a Home Assistant restart and reads off or empty the first time. A date-and-time
+# helper reads a DEFAULT the first time that Home Assistant is recalled to choose (today at 00:00:00; older models of it assumed 1970) and this package must
+# be right under either: it NEVER treats such a default as a real time stamp. Whether a stamp was ever written is the job of a marker helper that only the
+# writer turns on (input_boolean.ecco_alert_drill_recorded for the drill; ecco_recovery_gate.yaml has the one of the unexplained-change time). T-013 on the
+# L3 instance must show which default a fresh helper really reads (review RC d61ffb4, HA-02).
+# That is deliberate: a restart must not clear a latched alert, a commissioning session, a drill result or the legacy-writer evidence.
+#
+# The helpers, by owner of the value:
+#   OWNER SETS        input_boolean.ecco_commissioning_session   owner present and a commissioning session open (gates the runner dead-man, the
+#                                                                charging-without-lease net and ATTENDED_READY)
+#   LATCHES           input_boolean.ecco_alert_deadman_latched / _hazard_latched / _supervisor_latched / _recovery_latched
+#                                                                set by script.ecco_alert_raise for ALARM and CRITICAL alerts, cleared ONLY by
+#                                                                script.ecco_alert_reset after the owner verified at the display; independent of
+#                                                                the dongle's recovery latch (which they never clear)
+#   DRILL             input_boolean.ecco_alert_drill_mode, input_boolean.ecco_alert_drill_recorded, input_datetime.ecco_alert_drill_passed_at,
+#                     input_number.ecco_drill_m1_s / _m2_s         written by the drill scripts and automations, never typed. The drill mode flag only
+#                                                                labels the drill alert ALR_DRILL: it never changes how a real alert is sent (HA-01), it is
+#                                                                cleared when the drill alert is acknowledged, 15 minutes after it was set, at every start
+#                                                                and by the owner's reset. The recorded flag says that a drill pass was ever written
+#   LAST ALERT        input_text.ecco_alert_cause (key), ecco_alert_text, ecco_alert_level, ecco_alert_id, ecco_alert_keys (the keys raised and not
+#                     yet cleared, without the ALR_ prefix, ';' separated: the duplicate guard of script.ecco_alert_raise)
+#   RUNNER            input_text.ecco_supervisor_heartbeat_info / ecco_alert_supervisor_text, input_datetime.ecco_supervisor_heartbeat /
+#                     ecco_bridge_heartbeat (HA's own receive times), timer.ecco_supervisor_deadman (25 s) and timer.ecco_bridge_deadman (30 s)
+#   TIMES             input_datetime.ecco_alert_raised_at / ecco_alert_acked_at (the drill's M2 is acked minus raised)
+
+input_boolean:
+  ecco_commissioning_session:
+    name: ECCO Commissioning Session
+    icon: mdi:shield-account-outline
+  ecco_alert_deadman_latched:
+    name: ECCO Alert Latch Deadman
+    icon: mdi:alarm-light-outline
+  ecco_alert_hazard_latched:
+    name: ECCO Alert Latch Hazard
+    icon: mdi:alarm-light
+  ecco_alert_supervisor_latched:
+    name: ECCO Alert Latch Supervisor Alarm
+    icon: mdi:alarm-light-outline
+  ecco_alert_recovery_latched:
+    name: ECCO Alert Latch Recovery
+    icon: mdi:alarm-light
+  ecco_alert_drill_mode:
+    name: ECCO Alert Drill Mode
+    icon: mdi:school-outline
+  # Turned on ONLY by script.ecco_alert_drill_pass together with the pass time stamp (HA-02): the drill-passed time stamp is a real time only while this reads on.
+  ecco_alert_drill_recorded:
+    name: ECCO Alert Drill Recorded
+    icon: mdi:clipboard-check-outline
+
+input_text:
+  # The last accepted runner heartbeat as the compact line of contract 7.6, hb1|r=<run>|n=<seq>|st=<state>|c=<1|0|U>|s=<K|L|S|B|E>|a=<age>|v=<version>|k=<root8>|p=<1|0>|t=<epoch>
+  # (at most 200 characters; derived by the receiver from the ecco_hb/1 body, never taken from it).
+  ecco_supervisor_heartbeat_info:
+    name: ECCO Supervisor Heartbeat Info
+    max: 255
+  # The key of the latest alert (ALR_...), its text, its level and its id. Written only by script.ecco_alert_raise.
+  ecco_alert_cause:
+    name: ECCO Alert Cause
+    max: 255
+  ecco_alert_text:
+    name: ECCO Alert Text
+    max: 255
+  ecco_alert_level:
+    name: ECCO Alert Level
+    max: 20
+  ecco_alert_id:
+    name: ECCO Alert Id
+    max: 20
+  # The keys raised and not yet cleared, without the ALR_ prefix, ';' separated (the oldest are dropped when it would pass 250 characters).
+  ecco_alert_keys:
+    name: ECCO Alert Keys
+    max: 255
+  ecco_alert_supervisor_text:
+    name: ECCO Alert Supervisor Text
+    max: 255
+
+input_datetime:
+  ecco_supervisor_heartbeat:
+    name: ECCO Supervisor Heartbeat Received
+    has_date: true
+    has_time: true
+  ecco_bridge_heartbeat:
+    name: ECCO Bridge Heartbeat Received
+    has_date: true
+    has_time: true
+  ecco_alert_raised_at:
+    name: ECCO Alert Raised At
+    has_date: true
+    has_time: true
+  ecco_alert_acked_at:
+    name: ECCO Alert Acknowledged At
+    has_date: true
+    has_time: true
+  # Set ONLY by script.ecco_alert_drill_pass when the measured M1 and M2 are inside their limits.
+  ecco_alert_drill_passed_at:
+    name: ECCO Alert Drill Passed At
+    has_date: true
+    has_time: true
+
+input_number:
+  ecco_drill_m1_s:
+    name: ECCO Drill M1 Detection Seconds
+    min: 0
+    max: 3600
+    step: 0.1
+    mode: box
+    unit_of_measurement: "s"
+  ecco_drill_m2_s:
+    name: ECCO Drill M2 Alert To Acknowledge Seconds
+    min: 0
+    max: 3600
+    step: 0.1
+    mode: box
+    unit_of_measurement: "s"
+
+timer:
+  # The runner dead-man. The receiver restarts it with an EXPLICIT duration on every accepted advance (25 s normal, 60 s first-heartbeat grace,
+  # 120 s rest after a DONE heartbeat). `restore: true` keeps an armed timer across a restart (INFERRED option of the installed version: the
+  # start-up resync automation re-arms it anyway).
+  ecco_supervisor_deadman:
+    name: ECCO Supervisor Deadman
+    duration: "00:00:25"
+    restore: true
+  ecco_bridge_deadman:
+    name: ECCO Bridge Deadman
+    duration: "00:00:30"
+    restore: true

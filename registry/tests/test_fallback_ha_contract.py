@@ -96,18 +96,21 @@ FB_ENTITIES = [
     ("B12", "ECCO Fallback Profile Arm", "switch", "fallback_profile_arm"),
 ]
 FB_IDS = {f"{dom}.{DEV}_{slug(name)}": (letter, name) for letter, name, dom, _fid in FB_ENTITIES}
+# r1fw1 (ECCO R1, contract FW-040..FW-043): four R1 firmware entities carry the "ECCO Fallback Profile" display prefix but are NOT FB-B entities (the Profile V2 summary: valid, normal current, targets,
+# version); they belong to the R1 contract and are pinned by test_r1_firmware_wiring.py. The FB-B selections below skip them by their firmware ids.
+R1_PROFILE_IDS = frozenset({"ecco_fallback_profile_valid", "ecco_fallback_profile_normal_current", "ecco_fallback_profile_targets", "ecco_fallback_profile_version"})
 
 # ===========================================================================
 print("[1] the twelve FB-B firmware entities")
 found = []
 for section, dom in (("text_sensor", "sensor"), ("button", "button"), ("switch", "switch")):
     for e in fw.get(section) or []:
-        if isinstance(e, dict) and str(e.get("name", "")).startswith("ECCO Fallback Profile"):
+        if isinstance(e, dict) and str(e.get("name", "")).startswith("ECCO Fallback Profile") and e.get("id") not in R1_PROFILE_IDS:
             found.append((e["name"], dom, e.get("id"), e.get("platform")))
 check("the firmware declares exactly the twelve FB-B entities, in the locked order, with the locked ids and platforms (template)",
       found == [(n, d, i, "template") for _l, n, d, i in FB_ENTITIES], str(found))
 for section in ("binary_sensor", "number", "select", "sensor", "text", "light", "fan", "climate", "lock", "cover", "valve"):
-    names = [e.get("name") for e in (fw.get(section) or []) if isinstance(e, dict) and str(e.get("name", "")).startswith("ECCO Fallback Profile")]
+    names = [e.get("name") for e in (fw.get(section) or []) if isinstance(e, dict) and str(e.get("name", "")).startswith("ECCO Fallback Profile") and e.get("id") not in R1_PROFILE_IDS]
     check(f"no FB firmware entity of type {section}", not names, str(names))
 check("the nine text sensors are all update_interval: never template sensors with no lambda / filter (published only by firmware code)",
       all(str(e.get("update_interval")) == "never" and not ({"lambda", "filters", "on_value", "set_action"} & set(e))
@@ -164,13 +167,20 @@ refs = {}
 for rel in ha_files:
     for m in ref_re.finditer((ROOT / rel).read_text(encoding="utf-8")):
         refs.setdefault(m.group(0), set()).add(rel)
+# integration part B: the R1 profile entities (FW-040..FW-043: the Profile V2 summary) are firmware entities too, and Home Assistant (the readiness mirror of FW-043 in the status package)
+# reads one of them. Their ids are derived from the firmware itself (domain, device slug, display name), never typed; the FB-B letters stay the twelve above.
+R1_PROFILE_FW_IDS = {f"{dom}.{DEV}_{slug(e['name'])}": e["id"] for section, dom in (("text_sensor", "sensor"), ("sensor", "sensor"), ("binary_sensor", "binary_sensor"))
+                     for e in fw.get(section) or [] if isinstance(e, dict) and e.get("id") in R1_PROFILE_IDS}
+check("the four R1 profile entities (FW-040..FW-043) are declared by the firmware and their ids are derived from it",
+      sorted(R1_PROFILE_FW_IDS.values()) == sorted(R1_PROFILE_IDS), str(R1_PROFILE_FW_IDS))
 check("every `<domain>.ecco_clock_dongle_ecco_fallback_profile_*` id in HA is DERIVED from a firmware entity (device slug + name; none invented)",
-      set(refs) <= set(FB_IDS), str(sorted(set(refs) - set(FB_IDS))))
+      set(refs) <= set(FB_IDS) | set(R1_PROFILE_FW_IDS), str(sorted(set(refs) - set(FB_IDS) - set(R1_PROFILE_FW_IDS))))
 check("the status / actions packages and the dashboard together use B1, B2, B3, B4, B5, B6, B7, B8, B10 and the arm (B9, B11 are dashboard / card concerns)",
-      {FB_IDS[r][0] for r in refs} >= {"B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B10", "B12"}, str(sorted({FB_IDS[r][0] for r in refs})))
+      {FB_IDS[r][0] for r in refs if r in FB_IDS} >= {"B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B10", "B12"}, str(sorted({FB_IDS[r][0] for r in refs if r in FB_IDS})))
 check("no HA reference names a domain that differs from the firmware's (sensor for the nine texts, switch for the arm, button for Review)",
-      all(r.split(".")[0] == FB_IDS[r][0] and True or True for r in refs)
-      and all(r.startswith("switch.") for r in refs if FB_IDS[r][0] == "B12") and all(r.startswith("sensor.") for r in refs if FB_IDS[r][0] not in ("B11", "B12")))
+      all(r.split(".")[0] == FB_IDS[r][0] and True or True for r in refs if r in FB_IDS)
+      and all(r.startswith("switch.") for r in refs if r in FB_IDS and FB_IDS[r][0] == "B12")
+      and all(r.startswith("sensor.") for r in refs if r in FB_IDS and FB_IDS[r][0] not in ("B11", "B12")))
 check("the operator wrappers call the esphome service derived from the node name and the action name",
       f"esphome.{NODE}_fallback_profile_execute" in (ROOT / ACTIONS_REL).read_text(encoding="utf-8")
       and fw["esphome"]["name"].replace("-", "_") == NODE)
@@ -236,9 +246,10 @@ check("with clear legs a VALID profile maps m=MATCH match, DRIFT drift_values, C
       sub == {"MATCH": "match", "DRIFT": "drift_values", "CONTEXT": "drift_context", "EXPORT": "drift_export", "OUT_OF_DOMAIN": "live_out_of_domain",
               "UNKNOWN": "live_unknown", "NO_PROFILE": "live_unknown"}, str(sub))
 paused = {render_code("VALID", t) for t in sample if t.split(";")[0] in ("m=PAUSED", "m=PAUSED_IO") and not re.search(r":(UR|MC|CT|ML|ON|DV|LK|RR|PC|EN|IF)", t.split("obl=")[1].split(";")[0])}
-check("m=PAUSED and m=PAUSED_IO (no recovery code in obl) both map to `paused`, the Ready / HEALTHY display row 21", paused == {"paused"}, str(paused))
-check("the code -> display word table keeps paused -> Ready and has no shadow_block row",
-      "'paused': 'Ready'" in ents["ecco_fallback_status"]["state"] and "shadow_block" not in yaml.dump(status_doc))
+check("m=PAUSED and m=PAUSED_IO (no recovery code in obl) both map to `paused`, display row 21 (Unknown / UNKNOWN since R1, L6)", paused == {"paused"}, str(paused))
+# CHANGED DELIBERATELY (R1, WP2, L6): a paused comparison says nothing about the saved profile, so the word table maps paused -> Unknown (it was Ready: fail open)
+check("the code -> display word table maps paused -> Unknown and has no shadow_block row",
+      "'paused': 'Unknown'" in ents["ecco_fallback_status"]["state"] and "'paused': 'Ready'" not in ents["ecco_fallback_status"]["state"] and "shadow_block" not in yaml.dump(status_doc))
 check("a stale-looking MATCH can never be Ready under an unusable B1: every non-VALID class maps to a non-match, non-paused code whatever B10 says",
       all(render_code(P, t) not in ("match", "paused") for P in CLASSES if P != "VALID" for t in rng.sample(sample, 40)))
 check("lockout precedence over a matching m: obl :UR beats everything, :ON / :DV / :LK / R4:PC next, RR / PC / EN / IF only for VALID",

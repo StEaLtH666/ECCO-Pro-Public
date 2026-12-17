@@ -30,6 +30,7 @@ from .state import Snapshot
 RESTORE_DURABLE = "durable snapshot, then verified restore (timer / watchdog / operator recovery)"
 RESTORE_NONE_MANUAL = "none: a manual apply is owned by the person who applied it (SAFETY.md section 8)"
 RESTORE_NOT_APPLICABLE = "not applicable: the corrected clock is the intended end state"
+RESTORE_SAVED_PROFILE = "the owner's SAVED profile exactly as saved (the Universal Recovery Manager; never a generated interpretation, never hard-coded defaults)"
 
 
 @dataclass(frozen=True)
@@ -100,6 +101,21 @@ AUTHORITIES: tuple[WriteAuthority, ...] = (
                    RESTORE_DURABLE, "register 230 and the stopped source word read back (exact) after each write",
                    gate_signals=("battery.soc", "grid.power"),
                    open_obligation_flags=frozenset({"gentle_snapshot_valid", "gentle_active_persisted", "gentle_restore_requested"})),
+    # R1 (r1fw1; contract S-016): the Universal Recovery Manager and F4 (STOP GRID CHARGING), ONE registered writer: the pump script `r1_pump` performs every inverter write of both (F4
+    # is the first step of the manager's protect stage and the planned-stop path; the contract's two registrations `universal_recovery` and `f4_stop` are ONE entry here because the table
+    # states each writing script once). F4 only CLEARS the Grid bit of 274..279 and never raises; the manager's lowering steps are restrictive and its raising steps pass the safe-release
+    # gate T_cur inside the runtime. The pump takes no ownership flag of the table (it holds its own r1_op_in_progress, which F4 must not wait for another transaction to release), checks
+    # no arm switch (F4 needs none; the owner's recovery actions have their own arm) and opens none of the table's obligation flags: its durable record is the recovery record V2.
+    # D4h (R2 terminate-in-place): it CLOSES the Free Power and Dump lease obligations as "ended by recovery" (the durable marker is committed CLEAR first, then these flags follow; nothing is written to
+    # the inverter by it); a transaction on the bus is never interrupted (the terminate branch declines and the runtime asks again). It never opens one.
+    # fixfw2 (F-16): the same branch also retires an open register 244 proof transaction (the marker is committed CLEAR first, then reg244_snapshot_valid and reg244_last_applied_valid follow).
+    WriteAuthority("universal_recovery", "control.universal_recovery", frozenset({"r1_pump"}),
+                   frozenset({230, 244}) | _r(256, 261) | _r(268, 279),
+                   frozenset(), None,
+                   frozenset({"free_power_snapshot_valid", "free_power_active_persisted", "free_power_restore_requested",
+                              "dump_snapshot_valid", "dump_active_persisted", "dump_restore_requested",
+                              "reg244_snapshot_valid", "reg244_last_applied_valid"}), RESTORE_SAVED_PROFILE,
+                   "registers 274..279 read twice at least 2 s apart after F4; every manager step read back by a SEPARATE fresh read"),
 )
 _BY_FEATURE = {a.feature: a for a in AUTHORITIES}
 

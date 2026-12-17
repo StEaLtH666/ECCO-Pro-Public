@@ -74,7 +74,7 @@ EXPECTED = {
     f"dist/{TAG}.js", "examples/weather-solar-example.yaml",
     "src/ecco-weather-solar-card.ts", "src/model.ts", "src/reader.ts", "src/render.ts", "src/styles.ts", "src/types.ts",
     "test/build.test.ts", "test/card.test.ts", "test/dom-shim.ts", "test/fixtures.ts", "test/model.test.ts", "test/render.test.ts",
-    "test/static.test.ts",
+    "test/static.test.ts", "test/ui3.test.ts",   # UI3: the design-package restyle suite
 }
 files = card_files()
 check("the card folder holds exactly the expected files (sources, tests, dist, example, metadata)", set(files) == EXPECTED,
@@ -123,8 +123,8 @@ reader = code_only(sources.get("reader.ts", ""))
 check("src/reader.ts sends one subscription and one query, and builds exactly two message objects",
       reader.count("conn.subscribeMessage(") == 1 and reader.count("conn.sendMessagePromise(") == 1 and len(re.findall(r"\btype:", reader)) == 2)
 card_src = code_only(sources.get(f"{TAG}.ts", ""))
-check("the element reads only states / config / connection from hass and never assigns hass or its connection to itself",
-      sorted(set(re.findall(r"\bh\.([A-Za-z_]+)", card_src))) == ["config", "connection", "states"]
+check("the element reads only states / config / connection / the theme flag (UI3: hass.themes.darkMode, one boolean kept) from hass and never assigns hass or its connection to itself",
+      sorted(set(re.findall(r"\bh\.([A-Za-z_]+)", card_src))) == ["config", "connection", "states", "themes"]
       and not re.search(r"this\.(?:_?hass|_?connection|_?conn)\s*=", card_src) and card_src.count("set hass(") == 1)
 alls = "\n".join(code_only(t) for t in sources.values())
 check("one listener (click) and three local view actions (chart-day; the compact list's weather-hours / weather-days)",

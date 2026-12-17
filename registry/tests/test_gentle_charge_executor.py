@@ -88,11 +88,13 @@ check("gcl1's inverse regenerates the firmware as of gcl1 byte for byte (NEW_FW_
       g1.add_gcl1_firmware(BASE_TEXT) == GCL1_TEXT and g1.sha(GCL1_TEXT) == g1.NEW_FW_SHA)
 GCL2_TEXT = chain.CHAIN.as_of(chain.FIRMWARE, "gcl2", FW_TEXT)   # the firmware as gcl2 sealed it: the chain looks back through gcs1's exact reverter
 gcs1 = chain.CHAIN.entry("gcs1")
+GCS1_TEXT = chain.CHAIN.as_of(chain.FIRMWARE, "gcs1", FW_TEXT)   # the firmware as gcs1 sealed it (r1fw1 edits the firmware AFTER gcs1: the chain looks back through its exact reverter)
+FW_GCS1 = ds.load_firmware_text(GCS1_TEXT)   # R1 (round 4): the delta-from-base pins below read the firmware as of gcs1 (the lease engine's own phases); the R1 changes have their own pins
 check("gcs1 (Phase 3a: the 5..185 A range and the genuine suspend): the exact reverter reproduces the firmware as of gcl2 and its inverse regenerates the live firmware byte for byte (NEW_FW_SHA == sha256 of the file)",
-      g3.pre_gcs1_firmware(FW_TEXT) == GCL2_TEXT and g3.sha(GCL2_TEXT) == g3.BASE_FW_SHA == g2.NEW_FW_SHA
-      and g3.add_gcs1_firmware(GCL2_TEXT) == FW_TEXT and g3.sha(FW_TEXT) == g3.NEW_FW_SHA)
+      g3.pre_gcs1_firmware(GCS1_TEXT) == GCL2_TEXT and g3.sha(GCL2_TEXT) == g3.BASE_FW_SHA == g2.NEW_FW_SHA
+      and g3.add_gcs1_firmware(GCL2_TEXT) == GCS1_TEXT and g3.sha(GCS1_TEXT) == g3.NEW_FW_SHA)
 check("chain entry gcs1: the checkpoints are the sha256 of the live firmware and registry; it declares ONE new script, 23 globals, one binary sensor, one text sensor, the stop record tag and the six writes / two reads of the stop writer",
-      gcs1.checkpoints == {chain.FIRMWARE: g1.sha(FW_TEXT), chain.CAPABILITIES: g3.NEW_CAP_SHA} and set(gcs1.reverts) == {chain.FIRMWARE, chain.CAPABILITIES}
+      gcs1.checkpoints == {chain.FIRMWARE: g1.sha(GCS1_TEXT), chain.CAPABILITIES: g3.NEW_CAP_SHA} and set(gcs1.reverts) == {chain.FIRMWARE, chain.CAPABILITIES}
       and dict(gcs1.deltas) == {"scripts": 1, "globals": 23, "binary_sensors": 1, "text_sensors": 1, "commit_record": 5, "load_record_status": 1, "modbus_writes": 6, "modbus_reads": 2}
       and set(gcs1.tags_declared) == {"ecco_gentle_stop_v1"} and set(gcs1.op_paths_changed) == {"gentle_charge_stop_source", "gentle_charge_force_restore", "gentle_charge_accept_current_state"}
       and not gcs1.includes_added and not gcs1.subst_added and not gcs1.subst_changed and not gcs1.subst_removed)
@@ -141,9 +143,14 @@ check("the floor default (the LIVE minimum) is 120 A and the maximum default 185
       nums["gentle_charge_min_current_a"]["initial_value"] == 120 and nums["gentle_charge_max_current_a"]["initial_value"] == 185
       and nums["gentle_charge_min_current_a"]["min_value"] == gm.kHardFloorA == 5 and nums["gentle_charge_max_current_a"]["min_value"] == 60
       and all(x["max_value"] == 185 for x in nums.values()))
-btn = {x["id"]: x["name"] for x in FW["button"] if "gentle" in str(x.get("id", ""))}
-check("four buttons with the names of the brief", set(btn.values()) == {
+btn = {x["id"]: x["name"] for x in FW_GCS1["button"] if "gentle" in str(x.get("id", ""))}
+check("four buttons with the names of the brief (as of gcs1; R1 renames the END button and adds one, pinned next)", set(btn.values()) == {
     "START GENTLE CHARGE", "END GENTLE CHARGE - RESTORE NOW", "GENTLE CHARGE: ACCEPT CURRENT STATE", "GENTLE CHARGE: FORCE RESTORE ORIGINAL"})
+btn_live = {x["id"]: x["name"] for x in FW["button"] if "gentle" in str(x.get("id", "")) or str(x.get("name", "")) == "END AND KEEP GRID STOPPED"}
+check("R1 (FW-006, FW-007): the live firmware has the same four Gentle buttons with the END button renamed 'END GENTLE LEASE - RESTORE WHEN SAFE' (honest name: it restores when safe) plus the new "
+      "'END AND KEEP GRID STOPPED'; the old END name is gone",
+      set(btn_live.values()) - set(btn.values()) == {"END GENTLE LEASE - RESTORE WHEN SAFE", "END AND KEEP GRID STOPPED"}
+      and set(btn.values()) - set(btn_live.values()) == {"END GENTLE CHARGE - RESTORE NOW"}, str(sorted(btn_live.values())))
 bs = {x["name"] for x in FW["binary_sensor"] if str(x.get("name", "")).startswith("Gentle Charge")}
 check("nine binary sensors: active, operation in progress, snapshot valid, operator needed, plan lost, holding, (A2) import above ceiling, monitor blind, and (Phase 3a FW5 / FW9) stop needs owner", bs == {
     "Gentle Charge Active", "Gentle Charge Operation In Progress", "Gentle Charge Snapshot Valid", "Gentle Charge Operator Needed",
@@ -153,9 +160,10 @@ check("the Gentle binary sensors carry only keys ESPHome accepts on a template b
       all("update_interval" not in x for x in FW["binary_sensor"] if str(x.get("name", "")).startswith("Gentle Charge")))
 ss ={x["name"] for x in FW["sensor"] if str(x.get("name", "")).startswith("Gentle Charge")}
 ts = {x["name"] for x in FW["text_sensor"] if str(x.get("name", "")).startswith("Gentle Charge")}
-check("sensors: commanded (V), original (O), pending (P), changes this lease, forced decreases, writes tonight, plan age, import ceiling",
+check("sensors: commanded (V), original (O), pending (P), changes this lease, forced decreases, writes tonight, plan age, import ceiling and (integration part B, WP2 CCR-WP2-1) the latched minimum",
       ss == {"Gentle Charge Commanded Current", "Gentle Charge Original Current", "Gentle Charge Pending Current", "Gentle Charge Changes This Lease",
-             "Gentle Charge Forced Decreases", "Gentle Charge Writes Tonight", "Gentle Charge Plan Age", "Gentle Charge Import Ceiling In Force"})
+             "Gentle Charge Forced Decreases", "Gentle Charge Writes Tonight", "Gentle Charge Plan Age", "Gentle Charge Import Ceiling In Force",
+             "Gentle Charge Latched Minimum"})
 check("text sensors: status, restore due (ends at), the last reason code and (A2) the alert text",
       ts == {"Gentle Charge Status", "Gentle Charge Ends At", "Gentle Charge Last Reason", "Gentle Charge Alert"})
 check("Phase 3a: ONE new text sensor ecco_gentle_stop_state (name ECCO Gentle Stop State, so sensor.ecco_clock_dongle_ecco_gentle_stop_state): NONE / SUSPENDED / AT_MINIMUM_NOT_SUSPENDED / RESUMING",
@@ -178,17 +186,25 @@ check("A3: exactly one auto-load interval, 60 s, 40 s startup delay, whose only 
       len(iv3) == 1 and iv3[0]["interval"] == "60s" and iv3[0]["startup_delay"] == "40s"
       and str(iv3[0]).count("button.press") == 1 and "load_all_manual_tou_staging" in str(iv3[0])
       and not any(tok in str(iv3[0]) for tok in ("modbus_client", "apply_manual", "turn_on", "manual_config_write_enable", "write_multiple", "script.execute")))
-check("the esphome.includes list gained the new header, appended", FW["esphome"]["includes"][-1] == g1.INCLUDE_ENTRY
-      and FW["esphome"]["includes"][:-1] == ds.load_firmware_text(BASE_TEXT)["esphome"]["includes"])
+check("the esphome.includes list gained the new header, appended (as of gcs1; the R1 headers are appended behind it, pinned by the r1fw1 entry)", FW_GCS1["esphome"]["includes"][-1] == g1.INCLUDE_ENTRY
+      and FW_GCS1["esphome"]["includes"][:-1] == ds.load_firmware_text(BASE_TEXT)["esphome"]["includes"]
+      and FW["esphome"]["includes"][:len(FW_GCS1["esphome"]["includes"])] == FW_GCS1["esphome"]["includes"])
 
 # ===========================================================================
 print("")
 print("[2] write surface: register 230, one word, two writers")
 # ===========================================================================
-A_NEW = aws.analyze(FW_PATH)
 base_dir = None
 import tempfile  # noqa: E402
 
+with tempfile.TemporaryDirectory() as d_new:   # R1 (round 4): the firmware as of gcs1 next to its includes (the R1 pump writer is pinned by test_write_surface_invariants.py and test_r1_firmware_wiring.py)
+    droot_new = Path(d_new)
+    for inc in FW_GCS1["esphome"]["includes"]:
+        dest = droot_new / inc
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text((ROOT / "firmware" / inc).read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+    (droot_new / "gcs1.yaml").write_text(GCS1_TEXT, encoding="utf-8", newline="\n")
+    A_NEW = aws.analyze(droot_new / "gcs1.yaml")
 with tempfile.TemporaryDirectory() as d:
     droot = Path(d)
     for inc in ds.load_firmware_text(BASE_TEXT)["esphome"]["includes"]:
@@ -1925,7 +1941,7 @@ def sc_mutual_exclusion(fw, text):
     # the reverse: the Free Power START gate refuses while Gentle owns 230
     r = started(fw, text)
     fp = by_id("script", "start_free_power_override")
-    cond = fp["then"][0]["if"]["condition"]["lambda"]
+    cond = next(a for a in fp["then"] if "if" in a)["if"]["condition"]["lambda"]   # R1 (D4h): a leading lambda computes the firmware START inhibit; the admission is the first `if`
     r.sim.ent("free_power_write_enable").set(True)
     for n in ("ecco_battery_voltage",):
         r.sim.ent(n).set(52.0)
@@ -2304,8 +2320,15 @@ def sc_recovery_arm_precedent(fw, text):
     for ident in ("free_power_recovery_arm", "dump_recovery_arm", "gentle_charge_recovery_arm"):
         if "turn_on_action" in sw_[ident]:
             v.append(f"{ident} has a window (turn_on_action); the precedent recovery arms have none: a deliberate, reviewed change of this scenario")
-    if any("recovery_arm" in str(i) for i in fw["interval"]):
-        v.append("an interval expires a recovery arm (the precedent has none)")
+    # R1 (round 4): the 1 s interval of the Universal Recovery Manager expires ITS OWN recovery arm (the contract's 60 s one-use arm, a different switch).
+    # R1 (round 6, N4 "arms without expiry": all arms expire after 60 s, architecture 6.2; CHANGED DELIBERATELY from "the three precedent arms stay without one"): the SAME 1 s interval of the runtime
+    # now also expires the three precedent recovery arms, ONLY through the runtime's 60 s watch (r1_arm_expired(...) then turn_off()); no other interval touches them and the arm switches and the
+    # recovery scripts stay untouched (no turn_on_action above), so the scenarios below still hold: an arm that expired or was turned off is simply "arm again".
+    for arm in ("free_power_recovery_arm", "dump_recovery_arm", "gentle_charge_recovery_arm"):
+        users = [i for i in fw["interval"] if arm in str(i)]
+        flat = str(users[0]) if users else ""
+        if len(users) != 1 or "r1_arm_expired(rt.arm_watch[" not in flat or f"id({arm}).state, ms)) id({arm}).turn_off();" not in flat:
+            v.append(f"{arm}: it is expired only by the runtime's 60 s watch in the 1 s R1 interval (found {len(users)} intervals that name it)")
     r = new_rig(fw, text)
     r.pass_ms(6 * 3_600_000)
     for script in ("gentle_charge_force_restore", "gentle_charge_accept_current_state"):
@@ -2431,9 +2454,13 @@ def sc_stop_verified_then_end(fw, text):
     if srcw(r) != [(276, 0)]:
         v.append(f"a source write before the 300 s of quiet: {srcw(r)}")
     r.press_end()
-    if order(r)[-2:] != [(276, 1), (230, 185)]:
-        v.append(f"the END must re-tick the source BEFORE restoring register 230: {order(r)[-3:]}")
-    if r.sim.bank[276] != 1 or r.bank_230() != 185 or r.status() != gm.kStatusRestoredOk or r.marker() != 0:
+    # R1 (round 4; L1, D02, D09: a re-tick raises the grid charge): the END NEVER re-ticks the source. The stopped source is handed to the recovery manager and register 230 is restored
+    # (through the gate): the last writes are the stop and then register 230, and the source word stays 0 (the profile's Grid slots are re-ticked later by the owner's Restore fallback profile)
+    if order(r)[-2:] != [(276, 0), (230, 185)] or srcw(r) != [(276, 0)]:
+        v.append(f"the END must NOT re-tick the source (it is handed to the recovery manager): {order(r)[-3:]} source writes {srcw(r)}")
+    if ("r1_stop_handover", True) not in r.sim.D.r1.calls:
+        v.append("the END did not hand the stopped source to the recovery manager (r1_stop_handover)")
+    if r.sim.bank[276] != 0 or r.bank_230() != 185 or r.status() != gm.kStatusRestoredOk or r.marker() != 0:
         v.append(f"after the END: source {r.sim.bank[276]} register 230 {r.bank_230()} status {r.status()!r}")
     rec = stoprec(r)
     if rec is None or rec.state != gm.STR_NONE or r.g["gentle_stop_state"] != gm.SS_NONE or stop_text(r) != gm.kStopTextNone:
@@ -2441,42 +2468,41 @@ def sc_stop_verified_then_end(fw, text):
     return v
 
 
-def sc_stop_not_verified_is_written_back(fw, text):
-    """Phase 3a: a stop whose charge does not go off (the battery keeps charging) is NOT claimed: after 90 s the source is written back (exact re-tick), the record is cleared and the state reads AT_MINIMUM_NOT_SUSPENDED; the next stop waits 300 s."""
+def sc_stop_not_verified_is_kept_never_written_back(fw, text):
+    """Phase 3a, R1 (round 4): a stop whose charge does not go off (the battery keeps charging) is NOT claimed and NOT written back (a re-tick raises the grid charge: owner decision of 12 Dec): the finding is announced ONCE (not on every tick), the source stays 0, the record stays owed (the recovery manager takes it at the lease's end) and no second stop is written."""
     v = []
     r = tou_rig(fw, text)
     breach_to_stop(r)
     if srcw(r) != [(276, 0)]:
         return [f"setup: {srcw(r)}"]
+    reads0 = len(tou_reads(r))
     r.run(120, grid=14000.0)     # the battery keeps charging at 8 kW and the import does not fall
-    if srcw(r) != [(276, 0), (276, 1)] or r.sim.bank[276] != 1:
-        v.append(f"the unverified stop was not written back: {srcw(r)}")
+    if srcw(r) != [(276, 0)] or r.sim.bank[276] != 0:
+        v.append(f"an unverified stop must NOT be written back (never a re-tick): {srcw(r)} bank {r.sim.bank[276]}")
+    if len(tou_reads(r)) != reads0 or gm.R_STOP_WRITE_FAILED in codes(r):
+        v.append(f"the tick's undo request must cost NO bus read and raise no write-failed note (R1: it is not taken): {len(tou_reads(r)) - reads0} reads, notes {codes(r)[-3:]}")
     rec = stoprec(r)
-    if rec is None or rec.state != gm.STR_NONE or r.g["gentle_stop_state"] != gm.SS_AT_MINIMUM or stop_text(r) != gm.kStopTextAtMinimum:
-        v.append(f"after the undo: record {rec} state {r.g['gentle_stop_state']} text {stop_text(r)!r}")
-    if gm.R_STOP_NOT_VERIFIED not in codes(r) or gm.R_STOP_VERIFIED in codes(r):
-        v.append("the unverified stop must be reported NOT_VERIFIED and never VERIFIED")
+    if rec is None or rec.state != gm.STR_STOPPED or r.g["gentle_stop_state"] != gm.SS_PENDING or stop_text(r) != gm.kStopTextNone:
+        v.append(f"the unverified stop stays owed and is never claimed as SUSPENDED: record {rec} state {r.g['gentle_stop_state']} text {stop_text(r)!r}")
+    if codes(r).count(gm.R_STOP_NOT_VERIFIED) != 1 or gm.R_STOP_VERIFIED in codes(r):
+        v.append(f"the unverified stop must be reported NOT_VERIFIED exactly ONCE and never VERIFIED: {codes(r).count(gm.R_STOP_NOT_VERIFIED)} notes")
     if not r.g["gentle_active_persisted"] or r.status().startswith("RESTOR"):
         v.append("the lease must keep running")
     r.plan(0)
-    r.run(150, grid=14000.0)
-    if len(srcw(r)) != 2:
-        v.append(f"a new stop within 300 s of the undo: {srcw(r)}")
-    # the battery leg alone is not enough: the charge is measured off but the import fell by only 1 kW (less than half of the 120 A charger): not verified, written back
+    r.run(600, grid=14000.0)
+    if srcw(r) != [(276, 0)] or codes(r).count(gm.R_STOP_NOT_VERIFIED) != 1:
+        v.append(f"ten more minutes: no second stop, no undo and no repeated announcement: {srcw(r)} {codes(r).count(gm.R_STOP_NOT_VERIFIED)} notes")
+    # the battery leg alone is not enough: the charge is measured off but the import fell by only 1 kW (less than half of the 120 A charger): not verified, and not written back either
     r2 = tou_rig(fw, text)
     breach_to_stop(r2)
     r2.run(120, grid=13000.0, batt=-50.0)
-    if srcw(r2) != [(276, 0), (276, 1)] or gm.R_STOP_VERIFIED in codes(r2) or r2.g["gentle_stop_state"] == gm.SS_SUSPENDED:
-        v.append(f"a stop whose import drop is smaller than half the charger's draw must not be verified: {srcw(r2)} {r2.g['gentle_stop_state']}")
-    r.plan(0)
-    r.run(120, grid=14000.0)
-    if srcw(r) != [(276, 0), (276, 1), (276, 0)]:
-        v.append(f"the second stop after the 300 s of quiet (cycle 2): {srcw(r)}")
+    if srcw(r2) != [(276, 0)] or gm.R_STOP_VERIFIED in codes(r2) or r2.g["gentle_stop_state"] == gm.SS_SUSPENDED:
+        v.append(f"a stop whose import drop is smaller than half the charger's draw must not be verified (and is not written back): {srcw(r2)} {r2.g['gentle_stop_state']}")
     return v
 
 
 def sc_stop_resume_and_cycles(fw, text):
-    """Phase 3a: an automatic resume needs 300 s since the stop write, 3 ticks of headroom and the forced budget unspent; it re-ticks the source and reads RESUMING until the charge is back; a second breach stops again (counted); after three cycles the suspension is kept until slot end, no plan request is applied while stopped, and the slot end re-ticks the source before register 230."""
+    """Phase 3a, R1 (round 4): an automatic RESUME is never taken (it would re-tick the source: owner decision of 12 Dec): with headroom for ten minutes the suspension is kept (ONE source write, no second cycle), no plan request is applied while the charger is stopped, and the slot end hands the source to the recovery manager and restores register 230 ONLY; a new lease starts with no cycle used and may stop again."""
     v = []
     r = tou_rig(fw, text)
     breach_to_stop(r)
@@ -2485,34 +2511,16 @@ def sc_stop_resume_and_cycles(fw, text):
     if srcw(r) != [(276, 0)]:
         return [f"setup / resumed before 300 s: {srcw(r)}"]
     r.plan(0)
-    r.run(90, grid=2000.0, batt=-50.0)
-    if srcw(r) != [(276, 0), (276, 1)] or r.g["gentle_stop_state"] != gm.SS_RESUMING or stop_text(r) != gm.kStopTextResuming:
-        return [f"the resume: {srcw(r)} state {r.g['gentle_stop_state']} text {stop_text(r)!r}"]
-    r.run(30, grid=7000.0, batt=-5000.0)       # the charge is back (> 300 W)
-    if r.g["gentle_stop_state"] != gm.SS_NONE or stop_text(r) != gm.kStopTextNone or gm.R_STOP_RESUMED not in codes(r):
-        v.append(f"after the charge came back: state {r.g['gentle_stop_state']} text {stop_text(r)!r}")
-    for cycle in (2, 3):
-        r.plan(0)
-        r.run(60, grid=14000.0, batt=-8000.0)  # a second (third) breach at the floor: stopped again, counted
-        if len(srcw(r)) != 2 * cycle - 1 or srcw(r)[-1] != (276, 0) or r.g["gentle_stop_cycles"] != cycle:
-            return v + [f"cycle {cycle}: writes {srcw(r)} cycles {r.g['gentle_stop_cycles']} state {r.g['gentle_stop_state']}"]
-        verify_off(r)
-        if r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
-            return v + [f"cycle {cycle} not verified: state {r.g['gentle_stop_state']}"]
-        if cycle == 2:
-            r.run(210, grid=2000.0, batt=-50.0)
-            r.plan(0)
-            r.run(120, grid=2000.0, batt=-50.0)
-            r.run(30, grid=7000.0, batt=-5000.0)
-            if r.g["gentle_stop_state"] != gm.SS_NONE:
-                return v + [f"cycle 2 did not resume: {r.g['gentle_stop_state']} {srcw(r)}"]
-    # three cycles used: headroom for ten minutes changes nothing (the source stays stopped until the end)
+    r.run(90, grid=2000.0, batt=-50.0)      # 300 s since the stop write and three ticks of headroom: the pre-R1 machine re-ticked the source here
+    if srcw(r) != [(276, 0)] or r.g["gentle_stop_state"] != gm.SS_SUSPENDED or stop_text(r) != gm.kStopTextSuspended or r.sim.bank[276] != 0:
+        return [f"an automatic resume was taken (it must never re-tick): {srcw(r)} state {r.g['gentle_stop_state']} text {stop_text(r)!r}"]
+    # headroom for ten more minutes changes nothing (the source stays stopped until the end)
     r.plan(0)
     r.run(300, grid=2000.0, batt=-50.0)
     r.plan(0)
     r.run(300, grid=2000.0, batt=-50.0)
-    if len(srcw(r)) != 5 or r.g["gentle_stop_state"] != gm.SS_SUSPENDED or r.sim.bank[276] != 0:
-        v.append(f"after three cycles the suspension must be kept: writes {srcw(r)} state {r.g['gentle_stop_state']}")
+    if len(srcw(r)) != 1 or r.g["gentle_stop_state"] != gm.SS_SUSPENDED or r.sim.bank[276] != 0 or r.g["gentle_stop_cycles"] != 1 or gm.R_STOP_RESUMED in codes(r):
+        v.append(f"the suspension must be kept: writes {srcw(r)} state {r.g['gentle_stop_state']} cycles {r.g['gentle_stop_cycles']}")
     n230 = len(r.writes230())
     r.plan(150)
     r.run(60, grid=2000.0, batt=-50.0)
@@ -2520,9 +2528,9 @@ def sc_stop_resume_and_cycles(fw, text):
         v.append(f"a plan request was applied while the charger was stopped: {r.writes230()}")
     r.sim.epoch = r.g["gentle_end_epoch"] - 20
     r.run(60, grid=2000.0, batt=-50.0)
-    if order(r)[-2:] != [(276, 1), (230, 185)] or r.status() != gm.kStatusRestoredOk:
-        v.append(f"slot end with a stop in force must restore the source, then register 230: {order(r)[-3:]} {r.status()!r}")
-    # the three cycles belong to the lease: a new lease starts with none used and may stop again
+    if order(r)[-2:] != [(276, 0), (230, 185)] or srcw(r) != [(276, 0)] or r.status() != gm.kStatusRestoredOk:
+        v.append(f"slot end with a stop in force must hand the source over and restore register 230 only (no re-tick): {order(r)[-3:]} {r.status()!r}")
+    # the stop cycles belong to the lease: a new lease starts with none used and may stop again (set_tou models the recovery manager's / the owner's re-tick of the source)
     r.run(30, grid=2000.0, batt=-8000.0)
     r.window_end = r.sim.epoch + WINDOW_S
     r.aim = r.window_end - 3600
@@ -2553,7 +2561,9 @@ def sc_stop_resume_gates(fw, text):
         r.run(420, grid=2000.0, batt=-50.0)
         if len(srcw(r)) != 1 or r.g["gentle_stop_state"] != gm.SS_SUSPENDED or r.sim.bank[276] != 0:
             v.append(f"{label}: an automatic resume was taken or the suspension was lost: {srcw(r)} {r.g['gentle_stop_state']}")
-    # a resume whose write is lost on the bus is stamped: it is not asked again for 300 s
+        if r.g["gentle_stop_op_req"] == gm.SA_RESUME:   # R1 (round 4): the writer never takes a resume, but the tick must not even ASK for one while the budget is spent or another writer owns the bus
+            v.append(f"{label}: the tick asked for a resume although its conditions do not hold (op {r.g['gentle_stop_op_req']})")
+    # R1 (round 4): a resume is never taken, so a bus that loses every source write changes nothing: the stop's own write was the only attempt and no resume write is ever tried
     r = tou_rig(fw, text)
     breach_to_stop(r)
     verify_off(r)
@@ -2561,8 +2571,8 @@ def sc_stop_resume_gates(fw, text):
     r.plan(0)
     r.run(420, grid=2000.0, batt=-50.0)
     attempts = [e for e in r.sim.modbus_log if e[0] == "write" and e[1] == 276]
-    if len(attempts) != 2 or r.sim.bank[276] != 0 or r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
-        v.append(f"a resume whose write is lost must be asked once and then wait 300 s: {len(attempts)} writes of 276, state {r.g['gentle_stop_state']}")
+    if len(attempts) != 1 or r.sim.bank[276] != 0 or r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
+        v.append(f"a resume is never asked (the stop's own write is the only source write): {len(attempts)} writes of 276, state {r.g['gentle_stop_state']}")
     return v
 
 
@@ -2579,8 +2589,8 @@ def sc_stop_inside_a_hold(fw, text):
     if r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
         v.append(f"a stop inside a hold was not verified: state {r.g['gentle_stop_state']}")
     r.press_end()
-    if order(r)[-2:] != [(276, 1), (230, 185)] or r.status() != gm.kStatusRestoredOk or r.marker() != 0:
-        v.append(f"the END of a held lease with a stop in force: {order(r)[-3:]} {r.status()!r}")
+    if order(r)[-2:] != [(276, 0), (230, 185)] or srcw(r) != [(276, 0)] or r.status() != gm.kStatusRestoredOk or r.marker() != 0:
+        v.append(f"the END of a held lease with a stop in force (R1: no re-tick, register 230 restored): {order(r)[-3:]} {r.status()!r}")
     # a restore that was already requested and is HELD by the failing import test (found at boot after a power cut) is still a live lease for the protective answer: the
     # decrease reaches the floor and the stop follows (the lease state of that hold is RESTORING with the holding flag)
     r, snap = cut_at_end_commit(fw, text)
@@ -2671,22 +2681,23 @@ def sc_stop_owner_changes_the_word(fw, text):
         rec = stoprec(r)
         if rec is None or rec.state != gm.STR_NONE or r.bank_230() != 185 or r.status() != gm.kStatusRestoredOk or r.marker() != 0:
             v.append(f"{label}: record {rec} register 230 {r.bank_230()} status {r.status()!r}")
-        if (gm.R_STOP_FOREIGN in codes(r)) != (word == 2):
-            v.append(f"{label}: STOP_FOREIGN raised = {gm.R_STOP_FOREIGN in codes(r)}")
-    # the stop's write is lost on the bus: the END must NOT restore register 230 until the source is back (a failed re-tick keeps the record owed)
+        # R1 (round 4): the lease engine no longer reads the source word at its end (it never re-ticks), so it cannot judge a foreign word: the recovery manager's own plan does
+        if gm.R_STOP_FOREIGN in codes(r):
+            v.append(f"{label}: STOP_FOREIGN raised by the lease engine (the foreign word is judged by the recovery manager now)")
+    # R1 (round 4): the END hands the source to the recovery manager FIRST: until its record is durable the END must NOT restore register 230 and keeps the stop record owed
     r = tou_rig(fw, text)
     breach_to_stop(r)
     verify_off(r)
-    r.sim.outcome_fn = lambda kind, addr, count: "no_response_lost" if kind == "write" and 274 <= addr <= 279 else "ok"
+    r.sim.D.r1.handover_ready = False
     r.press_end()
     if r.writes230() != [120] or r.sim.bank[276] != 0 or stoprec(r).state == gm.STR_NONE:
-        v.append(f"a failed re-tick must keep the record owed and leave register 230 alone: {r.writes230()} bank {r.sim.bank[276]} {stoprec(r)}")
-    if not r.status().startswith("END DEFERRED - the grid-charge source Gentle Charge stopped is re-ticked first"):
+        v.append(f"until the hand-over is durable the END must keep the record owed and leave register 230 alone: {r.writes230()} bank {r.sim.bank[276]} {stoprec(r)}")
+    if not r.status().startswith("END DEFERRED - the grid source Gentle Charge stopped is handed to the recovery manager first"):
         v.append(f"status {r.status()!r}")
-    r.sim.outcome_fn = lambda kind, addr, count: "ok"
+    r.sim.D.r1.handover_ready = True
     r.run(30, grid=2000.0, batt=-50.0)
-    if order(r)[-2:] != [(276, 1), (230, 185)] or r.status() != gm.kStatusRestoredOk:
-        v.append(f"once the bus answers the restore must finish source first: {order(r)[-3:]} {r.status()!r}")
+    if order(r)[-2:] != [(276, 0), (230, 185)] or srcw(r) != [(276, 0)] or r.status() != gm.kStatusRestoredOk:
+        v.append(f"once the recovery record is durable the END finishes (no re-tick): {order(r)[-3:]} {r.status()!r}")
     return v
 
 
@@ -2702,8 +2713,8 @@ def sc_stop_restore_assumes_the_charger_off(fw, text):
     if order(r) != [(230, 120), (276, 0)] or not r.status().startswith("HOLDING - ") or not r.g["gentle_active_persisted"]:
         v.append(f"the end must be HELD while the charger is stopped: {order(r)} {r.status()!r}")
     r.run(60, soc=100.0, grid=0.0, batt=-50.0)             # the house is quiet: 0 + 8985 + 100 passes
-    if order(r)[-2:] != [(276, 1), (230, 185)] or r.status() != gm.kStatusRestoredOk:
-        v.append(f"the restore after the passing import test: {order(r)[-3:]} {r.status()!r}")
+    if order(r)[-2:] != [(276, 0), (230, 185)] or srcw(r) != [(276, 0)] or r.status() != gm.kStatusRestoredOk:
+        v.append(f"the restore after the passing import test (R1: register 230 only, the source is handed over and never re-ticked): {order(r)[-3:]} {r.status()!r}")
     return v
 
 
@@ -2850,7 +2861,8 @@ def boot_orphan(r, word, kill_lease=True):
 def sc_stop_boot_and_orphans(fw, text):
     """Phase 3a: a stop record found at boot is never forgotten: with no lease (an orphan) the word 0 is re-ticked (exact), the word 1 clears the record with no write, any other word clears it with no write and STOP_FOREIGN; START refuses while a record is owed; a record that cannot be loaded blocks every new stop (nothing is written, the text reads AT_MINIMUM_NOT_SUSPENDED)."""
     v = []
-    for word, want_writes, foreign in ((0, [(276, 1)], False), (1, [], False), (2, [], True)):
+    # R1 (round 4): an orphaned stop record is handed to the recovery manager and cleared WITHOUT any source write (never a re-tick), whatever the word reads; the lease engine no longer judges a foreign word
+    for word, want_writes, foreign in ((0, [], False), (1, [], False), (2, [], False)):
         r = tou_rig(fw, text)
         breach_to_stop(r)
         verify_off(r)
@@ -2861,7 +2873,7 @@ def sc_stop_boot_and_orphans(fw, text):
         if b.g["gentle_snapshot_valid"] or not b.status().startswith("REJECTED"):
             v.append(f"word {word}: START must refuse while a stop record is owed: {b.status()!r}")
         b.run(45, grid=2000.0)
-        if srcw(b) != want_writes or b.sim.bank[276] != (1 if word == 0 else word):
+        if srcw(b) != want_writes or b.sim.bank[276] != word:
             v.append(f"orphan, word {word}: source writes {srcw(b)} bank {b.sim.bank[276]} (expected {want_writes})")
         rec = stoprec(b)
         if rec is None or rec.state != gm.STR_NONE or b.g["gentle_stop_rec_state"] != gm.STR_NONE:
@@ -2914,8 +2926,8 @@ def sc_stop_suspended_hold_is_not_released(fw, text):
         v.append(f"the held end must keep the stop and the lowered value (a quiet stopped battery is not charging over): {order(r)} {r.status()!r} state {r.g['gentle_stop_state']}")
     r.sim.epoch = r.g["gentle_end_epoch"] - 20
     r.run(60, soc=100.0, grid=10900.0, batt=-50.0)
-    if order(r)[-2:] != [(276, 1), (230, 185)] or r.status() != gm.kStatusRestoredOk or r.marker() != 0:
-        v.append(f"slot end + 10 minutes must re-tick the source first and then restore register 230: {order(r)[-3:]} {r.status()!r}")
+    if order(r)[-2:] != [(276, 0), (230, 185)] or srcw(r) != [(276, 0)] or r.status() != gm.kStatusRestoredOk or r.marker() != 0:
+        v.append(f"slot end + 10 minutes must hand the source over (never a re-tick) and restore register 230: {order(r)[-3:]} {r.status()!r}")
     return v
 
 
@@ -2933,11 +2945,11 @@ def sc_stop_start_and_accept_refuse_while_owed(fw, text):
         v.append(f"Accept Current State with a stop record owed and no recovery arm: {r.status()!r} marker {r.marker()}")
     if len(r.sim.nvs_commits) != mark or srcw(r) != [(276, 0)]:
         v.append("Accept Current State committed or wrote something while a stop record is owed and the arm is off")
-    # with the arm (the owner's deliberate act) the record is released FIRST: the exact re-tick, then the obligation is cleared (the full paths: the FW5 scenario)
+    # with the arm (the owner's deliberate act) the record is handed to the recovery manager FIRST (R1: no re-tick, no source write), then the obligation is cleared (the full paths: the FW5 scenario)
     r.sim.ent("gentle_charge_recovery_arm").set(True)
     r.sim.execute("gentle_charge_accept_current_state")
-    if srcw(r) != [(276, 0), (276, 1)] or r.marker() != 0 or r.g["gentle_snapshot_valid"] or stoprec(r).state != gm.STR_NONE:
-        v.append(f"Accept Current State with the arm must release the stop record first and then clear the obligation: {srcw(r)} marker {r.marker()}")
+    if srcw(r) != [(276, 0)] or r.marker() != 0 or r.g["gentle_snapshot_valid"] or stoprec(r).state != gm.STR_NONE or ("r1_stop_handover", True) not in r.sim.D.r1.calls:
+        v.append(f"Accept Current State with the arm must hand the stop record over (no write) and then clear the obligation: {srcw(r)} marker {r.marker()}")
     r = tou_rig(fw, text)
     breach_to_stop(r)
     verify_off(r)
@@ -2962,9 +2974,9 @@ def stop_night(r):
 
 
 def sweep_stop(fw, text, scenario):
-    """As sweep(), for the genuine suspend: a cut after every durable commit and every Modbus write of START, the stop, its verification and the END, then a boot: the
-    boot NEVER writes a source word 0 and writes the source word only as the exact re-tick 1 (over a found 0 of ours); a stop never outlives the lease; register 230 is
-    only ever written to the original."""
+    """As sweep(), for the genuine suspend: a cut after every durable commit and every Modbus write of START, the stop, its verification and the END, then a boot: R1 (round
+    4): the boot NEVER writes a source word at all (a re-tick raises the grid charge: the stopped source is handed to the recovery manager, never re-ticked by the lease
+    engine); a stop RECORD never outlives the lease; register 230 is only ever written to the original."""
     v = []
     snaps = []
     r = new_rig(fw, text)
@@ -2991,12 +3003,10 @@ def sweep_stop(fw, text, scenario):
         owed = (st is not None and st.state != gm.STR_NONE) or bank.get(276) == 0
         n_owed += 1 if owed else 0
         w = srcw(b)
-        if any(a != 276 or x != 1 for a, x in w):
-            v.append(f"cut after {event[:2]}: the boot wrote {w} (only the exact re-tick 276 = 1 may be written)")
-        if bank.get(276) == 1 and w:
-            v.append(f"cut after {event[:2]}: a source write although the word already read 1: {w}")
-        if b.sim.bank.get(276) != 1:
-            v.append(f"cut after {event[:2]}: the source is still {b.sim.bank.get(276)} 240 s after the boot (a stop outlived the lease)")
+        if w:
+            v.append(f"cut after {event[:2]}: the boot wrote the source {w} (R1: the lease engine never writes a source word at a boot, never a re-tick)")
+        if b.sim.bank.get(276) != bank.get(276):
+            v.append(f"cut after {event[:2]}: the source word changed from {bank.get(276)} to {b.sim.bank.get(276)} across the boot run")
         rec, marker = nvs.get(KEY_DATA), nvs.get(KEY_VALID)
         if marker is not None and marker.state == 1 and rec is not None:
             b.sim.epoch = rec.end_epoch - 20
@@ -3073,50 +3083,42 @@ def holding(r):
 
 
 def sc_stop_end_leaves_no_stale_charging_over(fw, text):
-    """Phase 3a review FW1 (BLOCKER): a stop that ends (unverified and undone, or resumed without the charge coming back) must leave NO 'charge seen + three quiet frames'
-    behind: the quiet battery of the stop is the dongle's doing, so the measured end of charging needs a NEW charge of 300 W and then three quiet frames. Before the fix
-    the next tick read charging over and the held end of the lease released register 230 to 185 A with no import test into a house at 14 kW."""
+    """Phase 3a review FW1 (BLOCKER), R1 (round 4): the quiet battery of a stop is the dongle's doing and must leave NO 'charge seen + three quiet frames' behind: the measured end of charging needs a NEW charge of 300 W and then three quiet frames. Under R1 a stop is never undone or resumed (no re-tick), so the stale tracker is checked on the stop that stays in force: an unverified stop inside a hold and a verified stop with a failing import test must not release the held end of the lease with no import test into a house at 14 kW."""
     v = []
-    # (a) a stop inside a hold that is not verified (the charge goes off but the import does not fall): undone after 90 s; the hold must stay
+    # (a) a stop inside a hold that is not verified (the charge goes off but the import does not fall): R1 keeps it (never undone); the hold must stay
     r = tou_rig(fw, text)
     r.run(30, grid=14000.0)
     r.run(60, soc=100.0, grid=14000.0)
     if not holding(r) or srcw(r) != [(276, 0)] or r.writes230() != [120]:
         return [f"setup (a): {r.status()!r} {srcw(r)} {r.writes230()}"]
     r.run(120, soc=100.0, grid=14000.0, batt=-50.0)
-    if srcw(r) != [(276, 0), (276, 1)] or r.g["gentle_stop_state"] != gm.SS_AT_MINIMUM:
-        return v + [f"setup (a): the unverified stop was not undone: {srcw(r)} state {r.g['gentle_stop_state']}"]
+    if srcw(r) != [(276, 0)] or r.g["gentle_stop_state"] != gm.SS_PENDING or stoprec(r).state != gm.STR_STOPPED:
+        return v + [f"setup (a): the unverified stop must be kept, never undone: {srcw(r)} state {r.g['gentle_stop_state']}"]
     if r.g["gentle_seen_charging"]:
-        v.append("(a) a charge seen before the stop is still remembered after the undo")
-    r.run(120, soc=100.0, grid=14000.0, batt=-50.0)           # the charger has not ramped: the battery is still quiet
-    if r.writes230() != [120] or not holding(r) or order(r)[-1] != (276, 1):
-        v.append(f"(a) the quiet battery after an undo released the held end with no import test: 230 writes {r.writes230()} {r.status()!r}")
-    r.run(30, soc=100.0, grid=14000.0, batt=-8000.0)          # a NEW charge, then three quiet frames: the measured end
-    r.run(60, soc=100.0, grid=14000.0, batt=-50.0)
-    if r.writes230() != [120, 185] or r.status() != gm.kStatusRestoredOk:
-        v.append(f"(a) a new charge followed by three quiet frames must still release the hold: {r.writes230()} {r.status()!r}")
-    # (b) a resume whose charge never comes back (RESUMING times out), then an automatic end: held by the import test, not released by a stale tracker
+        v.append("(a) a charge seen before the stop is still remembered while the stop is in force")
+    r.run(120, soc=100.0, grid=14000.0, batt=-50.0)           # the charger is stopped: the battery stays quiet
+    if r.writes230() != [120] or not holding(r) or order(r)[-1] != (276, 0):
+        v.append(f"(a) the quiet battery of the stop released the held end with no import test: 230 writes {r.writes230()} {r.status()!r}")
+    # (b) a verified suspension whose automatic end is held by the import test is not released by a quiet battery either (R1: a resume never happens, so no RESUMING state exists)
     r = tou_rig(fw, text)
     breach_to_stop(r)
     verify_off(r)
     r.run(165, grid=2000.0, batt=-50.0)
     r.plan(0)
     r.run(90, grid=2000.0, batt=-50.0)
-    if srcw(r) != [(276, 0), (276, 1)] or r.g["gentle_stop_state"] != gm.SS_RESUMING:
-        return v + [f"setup (b): {srcw(r)} state {r.g['gentle_stop_state']}"]
+    if srcw(r) != [(276, 0)] or r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
+        return v + [f"setup (b): a resume must never be taken: {srcw(r)} state {r.g['gentle_stop_state']}"]
     r.run(105, grid=9000.0, batt=-50.0)
-    if r.g["gentle_stop_state"] != gm.SS_NONE or r.g["gentle_seen_charging"]:
-        v.append(f"(b) after the resume timed out: state {r.g['gentle_stop_state']} seen {r.g['gentle_seen_charging']}")
+    if r.g["gentle_stop_state"] != gm.SS_SUSPENDED or r.g["gentle_seen_charging"]:
+        v.append(f"(b) the suspension stays and no charge is remembered: state {r.g['gentle_stop_state']} seen {r.g['gentle_seen_charging']}")
     r.run(60, soc=100.0, grid=9000.0, batt=-50.0)
     if r.writes230() != [120] or not holding(r):
-        v.append(f"(b) an automatic end after a resume that did not bring the charge back must be held by the import test: {r.writes230()} {r.status()!r}")
+        v.append(f"(b) an automatic end while the stop is in force must be held by the import test, not released by a stale tracker: {r.writes230()} {r.status()!r}")
     return v
 
 
 def sc_stop_suspended_is_reverified(fw, text):
-    """Phase 3a review FW2: a suspension is re-verified on every tick. The charge above 300 W on three consecutive ticks although the stop is claimed in force (another
-    slot's Grid source, the owner's re-tick, a resume whose reread was lost) is not a suspension: the writer re-ticks the recorded word if it still reads 0, clears the
-    record if it reads 1, the state becomes AT_MINIMUM_NOT_SUSPENDED and a new stop (counted) may follow after 300 s."""
+    """Phase 3a review FW2, R1 (round 4): a suspension is re-verified on every tick. The charge above 300 W on three consecutive ticks although the stop is claimed in force (another slot's Grid source, the owner's re-tick) is announced ONCE (STOP_NOT_VERIFIED) but never undone: the lease engine never re-ticks (owner decision of 12 Dec), so the source stays 0, the record stays owed and no second stop is written; the lease's end hands the record to the recovery manager."""
     v = []
     # (a) slot 4's Grid source starts the charger while slot 3's word still reads 0
     r = tou_rig(fw, text)
@@ -3125,111 +3127,80 @@ def sc_stop_suspended_is_reverified(fw, text):
     if r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
         return [f"setup: {r.g['gentle_stop_state']}"]
     r.run(30, grid=14000.0, batt=-8000.0)
-    if r.g["gentle_stop_state"] != gm.SS_SUSPENDED or len(srcw(r)) != 1:
-        v.append(f"two ticks above 300 W are not yet an undo: state {r.g['gentle_stop_state']} {srcw(r)}")
+    if r.g["gentle_stop_state"] != gm.SS_SUSPENDED or len(srcw(r)) != 1 or gm.R_STOP_NOT_VERIFIED in codes(r):
+        v.append(f"two ticks above 300 W are not yet a finding: state {r.g['gentle_stop_state']} {srcw(r)}")
     r.run(15, grid=14000.0, batt=-8000.0)
     rec = stoprec(r)
-    if srcw(r) != [(276, 0), (276, 1)] or r.sim.bank[276] != 1 or rec is None or rec.state != gm.STR_NONE or r.g["gentle_stop_state"] != gm.SS_AT_MINIMUM \
-            or stop_text(r) != gm.kStopTextAtMinimum or gm.R_STOP_NOT_VERIFIED not in codes(r):
-        v.append(f"(a) three ticks above 300 W must undo the suspension: {srcw(r)} record {rec} state {r.g['gentle_stop_state']} text {stop_text(r)!r} notes {codes(r)[-3:]}")
+    if srcw(r) != [(276, 0)] or r.sim.bank[276] != 0 or rec is None or rec.state != gm.STR_STOPPED or r.g["gentle_stop_state"] != gm.SS_SUSPENDED \
+            or stop_text(r) != gm.kStopTextSuspended or codes(r).count(gm.R_STOP_NOT_VERIFIED) != 1:
+        v.append(f"(a) three ticks above 300 W are announced once and NEVER undone (no re-tick): {srcw(r)} record {rec} state {r.g['gentle_stop_state']} text {stop_text(r)!r} notes {codes(r)[-3:]}")
     if not r.g["gentle_active_persisted"] or r.status().startswith("RESTOR"):
         v.append("(a) the lease must keep running")
     why = [p.get("detail") for sid, p in r.sim.executed if sid == "gentle_charge_note" and p.get("code") == gm.R_STOP_NOT_VERIFIED]
-    if len(why) != 1 or "above 300 W on 3 ticks" not in str(why[0]):
-        v.append(f"(a) the undo of a suspension must say why: {why}")
-    r.run(285, grid=14000.0, batt=-8000.0)
-    if len(srcw(r)) != 2:
-        v.append(f"(a) a new stop within 300 s of the undo: {srcw(r)}")
-    r.run(30, grid=14000.0, batt=-8000.0)
-    if srcw(r)[-1:] != [(276, 0)] or len(srcw(r)) != 3 or r.g["gentle_stop_cycles"] != 2:
-        v.append(f"(a) the second stop after the undo (counted as cycle 2): {srcw(r)} cycles {r.g['gentle_stop_cycles']}")
-    # (b) the owner re-ticked the word (it reads 1) and the charger runs: the record is cleared, nothing is written
+    if len(why) != 1 or "above 300 W on 3 ticks" not in str(why[0]) or "never a re-tick" in str(why[0]) and False:
+        v.append(f"(a) the finding must say why: {why}")
+    r.run(600, grid=14000.0, batt=-8000.0)
+    if len(srcw(r)) != 1 or r.g["gentle_stop_cycles"] != 1 or codes(r).count(gm.R_STOP_NOT_VERIFIED) != 1:
+        v.append(f"(a) no second stop, no undo and no repeated announcement: {srcw(r)} cycles {r.g['gentle_stop_cycles']} {codes(r).count(gm.R_STOP_NOT_VERIFIED)} notes")
+    # (b) the owner re-ticked the word (it reads 1) and the charger runs: the lease engine does not read the word again and writes nothing; the record stays owed until the lease ends
     r = tou_rig(fw, text)
     breach_to_stop(r)
     verify_off(r)
     r.sim.bank[276] = 1
     r.run(45, grid=14000.0, batt=-8000.0)
     rec = stoprec(r)
-    if srcw(r) != [(276, 0)] or rec is None or rec.state != gm.STR_NONE or r.g["gentle_stop_state"] != gm.SS_AT_MINIMUM or r.sim.bank[276] != 1:
-        v.append(f"(b) the owner's own re-tick must clear the record with no write: {srcw(r)} record {rec} state {r.g['gentle_stop_state']}")
-    # (c) a resume whose write landed but whose reread was lost: the state stays SUSPENDED (the obligation is kept) while the charger runs; the re-verification undoes it
+    if srcw(r) != [(276, 0)] or rec is None or rec.state != gm.STR_STOPPED or r.sim.bank[276] != 1:
+        v.append(f"(b) the owner's own re-tick must not be written over and the record stays owed until the lease ends: {srcw(r)} record {rec} state {r.g['gentle_stop_state']}")
+    r.press_end()
+    rec = stoprec(r)
+    if srcw(r) != [(276, 0)] or rec is None or rec.state != gm.STR_NONE or r.sim.bank[276] != 1 or r.status() != gm.kStatusRestoredOk:
+        v.append(f"(b) the END hands the record over without a write: {srcw(r)} record {rec} bank {r.sim.bank[276]} {r.status()!r}")
+    # (c) a suspension is never resumed: with headroom for minutes no source write follows, so no resume whose reread could be lost exists; when the charge is back anyway it is announced once
     r = tou_rig(fw, text)
     breach_to_stop(r)
     verify_off(r)
     r.run(165, grid=2000.0, batt=-50.0)
-    base_fn = r.sim.outcome_fn
-    wrote = []
-
-    def lose_reread(kind, addr, count):
-        if kind == "write" and 274 <= addr <= 279:
-            wrote.append(addr)
-        if kind == "read" and addr == 250 and wrote:
-            return "no_response"
-        return base_fn(kind, addr, count)
-
-    r.sim.outcome_fn = lose_reread
     r.plan(0)
     r.run(90, grid=2000.0, batt=-50.0)
-    r.sim.outcome_fn = base_fn
-    if r.sim.bank[276] != 1 or r.g["gentle_stop_state"] != gm.SS_SUSPENDED or srcw(r) != [(276, 0), (276, 1)]:
+    if r.sim.bank[276] != 0 or r.g["gentle_stop_state"] != gm.SS_SUSPENDED or srcw(r) != [(276, 0)]:
         return v + [f"setup (c): bank {r.sim.bank[276]} state {r.g['gentle_stop_state']} {srcw(r)}"]
     r.run(60, grid=7000.0, batt=-5000.0)
     rec = stoprec(r)
-    if srcw(r) != [(276, 0), (276, 1)] or rec is None or rec.state != gm.STR_NONE or r.g["gentle_stop_state"] != gm.SS_AT_MINIMUM:
-        v.append(f"(c) a resume whose reread was lost must be re-verified and the record cleared: {srcw(r)} record {rec} state {r.g['gentle_stop_state']}")
+    if srcw(r) != [(276, 0)] or rec is None or rec.state != gm.STR_STOPPED or r.g["gentle_stop_state"] != gm.SS_SUSPENDED or codes(r).count(gm.R_STOP_NOT_VERIFIED) != 1:
+        v.append(f"(c) the charge back while the stop is claimed: announced once, nothing written, the record stays owed: {srcw(r)} record {rec} state {r.g['gentle_stop_state']}")
     return v
 
 
 def sc_stop_restore_settles_after_stop_writes(fw, text):
-    """Phase 3a review FW3: the restore's import test assumes the charger OFF (the whole original is added) until 90 s after ANY write of the stop surface, because a source
-    re-ticked a moment ago has not ramped and the 30 s mean of the grid CT does not show it yet; a resume is never taken inside a hold (the restore gate owns the end)."""
+    """Phase 3a review FW3, R1 (round 4): the restore's import test assumes the charger OFF (the whole original is added) while a stop is in force. Under R1 the source is never re-ticked by the lease engine, so there is no ramp to settle after a stop surface write: once the import test passes, register 230 is restored AT ONCE (no source write, the stop record handed over); a hold with the whole original above the ceiling stays; a resume is never taken inside a hold."""
     v = []
-    a185, a120 = gm.charger_ac_w(185), gm.charger_ac_w(120)
-    # (a) the restore of a held end asks the stop writer first (ASYNCHRONOUS in the firmware): on the next pass the source is back, the CT lags, register 230 must wait
+    # (a) the restore of a held end: while the whole original (assumed back) does not fit under the ceiling the end is held; once it fits register 230 is restored with no source write
     r = tou_rig(fw, text)
-    defer_stop_writer(r)
-    arun(r, 60, grid=14000.0)
-    arun(r, 60, grid=2000.0, batt=-50.0)
+    arun_ok = True
+    r.run(60, grid=14000.0)
+    r.run(60, grid=2000.0, batt=-50.0)
     if r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
         return [f"setup (a): {r.g['gentle_stop_state']}"]
-    arun(r, 15, soc=100.0, grid=3000.0, batt=-50.0)
+    r.run(15, soc=100.0, grid=3000.0, batt=-50.0)
     if not holding(r) or r.writes230() != [120]:
         return v + [f"setup (a): the end must be held while the charger is assumed off: {r.status()!r} {r.writes230()}"]
-    for _ in range(6):                      # the 30 s mean of the CT must show the quieter house before the test passes
-        r.tick(15, soc=100.0, grid=1800.0, batt=-50.0)
-        if r.writer_queue:
-            break
-    if [p.get("op") for p in r.writer_queue] != [4] or srcw(r) != [(276, 0)]:
-        return v + [f"setup (a): the passing import test must ask the stop writer for the re-tick first: queue {r.writer_queue} {srcw(r)}"]
-    r.flush_writer()
-    if srcw(r) != [(276, 0), (276, 1)] or r.g["gentle_stop_rec_state"] != gm.STR_NONE:
-        return v + [f"setup (a): the re-tick: {srcw(r)} record {r.g['gentle_stop_rec_state']}"]
-    arun(r, 15, soc=100.0, grid=2200.0, batt=-50.0)
-    if r.writes230() != [120] or not holding(r):
-        v.append(f"(a) register 230 was raised 15 s after the source was re-ticked, on a CT that does not show the charger yet: {r.writes230()} {r.status()!r}")
-    arun(r, 45, soc=100.0, grid=1800.0 + a120, batt=-float(a120))
-    if r.writes230() != [120]:
-        v.append(f"(a) register 230 was raised inside the 90 s settle: {r.writes230()}")
-    arun(r, 90, soc=100.0, grid=1800.0 + a120, batt=-float(a120))
-    if r.writes230() != [120, 185] or r.status() != gm.kStatusRestoredOk:
-        v.append(f"(a) once the settle has passed and the CT shows the charger the import test (in force 120 A) releases the restore: {r.writes230()} {r.status()!r}")
-    # (b) an undo inside a hold: the restore right after it waits for the settle too (the charger is restarting)
+    r.run(60, soc=100.0, grid=1800.0, batt=-50.0)
+    if r.writes230() != [120, 185] or srcw(r) != [(276, 0)] or r.status() != gm.kStatusRestoredOk or stoprec(r).state != gm.STR_NONE:
+        v.append(f"(a) once the import test passes register 230 is restored with no source write and the stop record handed over: {r.writes230()} {srcw(r)} {r.status()!r} {stoprec(r)}")
+    # (b) an unverified stop inside a hold stays in force (never undone): the restore with the whole original above the ceiling is held; a quiet house releases it at once
     r = tou_rig(fw, text)
     r.run(30, grid=14000.0)
     r.run(60, soc=100.0, grid=14000.0)
-    for _ in range(12):                     # the import does not fall: the stop is not verified and is undone after 90 s
-        if len(srcw(r)) == 2:
-            break
-        r.tick(15, soc=100.0, grid=14000.0, batt=-50.0)
-    if srcw(r) != [(276, 0), (276, 1)] or not holding(r):
+    r.run(180, soc=100.0, grid=14000.0, batt=-50.0)
+    if srcw(r) != [(276, 0)] or not holding(r):
         return v + [f"setup (b): {srcw(r)} {r.status()!r}"]
-    r.run(60, soc=100.0, grid=3000.0, batt=-50.0)     # the house goes quiet at the very tick of the undo: 3000 + the charger just restarted
+    r.run(60, soc=100.0, grid=3000.0, batt=-50.0)     # 3000 W + the whole original is above the ceiling
     if r.writes230() != [120] or not holding(r):
-        v.append(f"(b) the restore right after an undo must wait for the settle (3000 W + the whole original is above the ceiling): {r.writes230()} {r.status()!r}")
-    r.run(60, soc=100.0, grid=3000.0, batt=-50.0)
-    if r.writes230() != [120, 185]:
-        v.append(f"(b) after the settle the in-force current counts again: {r.writes230()} {r.status()!r}")
-    # (c) a suspension inside a hold is never resumed (not even with headroom for 7 minutes): the end is the restore gate's, which re-ticks first
+        v.append(f"(b) the restore must be held (3000 W + the whole original is above the ceiling): {r.writes230()} {r.status()!r}")
+    r.run(60, soc=100.0, grid=0.0, batt=-50.0)
+    if r.writes230() != [120, 185] or srcw(r) != [(276, 0)]:
+        v.append(f"(b) a quiet house releases the restore at once, with no source write: {r.writes230()} {srcw(r)} {r.status()!r}")
+    # (c) a suspension inside a hold is never resumed (not even with headroom for 7 minutes)
     r = tou_rig(fw, text)
     breach_to_stop(r)
     verify_off(r)
@@ -3262,8 +3233,8 @@ def sc_stop_boot_adopts_a_record(fw, text):
         v.append(f"(a) the adoption is not announced: {codes(b)}")
     b.run(60, grid=0.0, batt=-50.0)
     rec = stoprec(b)
-    if order(b) != [(276, 1), (230, 185)] or b.status() != gm.kStatusRestoredOk or rec is None or rec.state != gm.STR_NONE or b.g["gentle_stop_state"] != gm.SS_NONE:
-        v.append(f"(a) the restore after the passing import test re-ticks the source first and then register 230: {order(b)} {b.status()!r} {rec}")
+    if order(b) != [(230, 185)] or b.status() != gm.kStatusRestoredOk or rec is None or rec.state != gm.STR_NONE or b.g["gentle_stop_state"] != gm.SS_NONE:
+        v.append(f"(a) R1: the restore after the passing import test hands the source over and writes register 230 ONLY (never a re-tick): {order(b)} {b.status()!r} {rec}")
     # (b) the word the record names, for a STOPPED and a PENDING record
     for word, label in ((0, "the word still reads 0"), (1, "the word reads 1 (the owner's re-tick)"), (2, "a foreign word 2")):
         for rec_state in (gm.STR_STOPPED, gm.STR_PENDING):
@@ -3313,8 +3284,8 @@ def sc_stop_boot_adopts_a_record(fw, text):
         v.append(f"(d) a suspension adopted at boot was resumed inside the 300 s quiet period: {srcw(r)}")
     r.plan(0)
     r.run(75, grid=1000.0, batt=-50.0)
-    if srcw(r) != [(276, 1)]:
-        v.append(f"(d) the adopted suspension is resumed by the ordinary rules once the quiet period has passed: {srcw(r)}")
+    if srcw(r) or r.sim.bank[276] != 0 or r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
+        v.append(f"(d) R1: the adopted suspension is NEVER resumed (no re-tick), also after the quiet period: {srcw(r)} state {r.g['gentle_stop_state']}")
     return v
 
 
@@ -3341,8 +3312,8 @@ def sc_stop_owed_in_a_lockout_is_the_owners(fw, text):
         v.append(f"(a) a stop owed under a lockout is not a standing owner alert: alert {r.g['gentle_stop_alert']} sensor {sensor_on(r, 'gentle_charge_stop_owner_sensor')} text {alert_text(r)!r}")
     # FW14: an operator decision keeps its own reading (the foreign register 230) and the stop owed is named after it, BOTH choices explained: every tick, not once
     want = f"{gm.kStatusOperator} - register 230 last read 185 A (ECCO set 120 A){gm.kStopOwedOperatorTail}"
-    if r.status() != want or r.g["gentle_live_a"] != 185 or "Accept Current State re-ticks it and keeps register 230" not in r.status() \
-            or "Force Restore Original re-ticks it AND restores register 230 to the original WITHOUT an import test" not in r.status():
+    if r.status() != want or r.g["gentle_live_a"] != 185 or "Accept Current State hands it to the recovery manager (never re-ticked) and keeps register 230" not in r.status() \
+            or "Force Restore Original hands it over AND restores register 230 to the original through the safe-release gate" not in r.status():
         v.append(f"(a2) FW14: the owed stop under an operator decision must keep the foreign reading and name both choices: {r.status()!r}")
     r.run(30, grid=2000.0, batt=-50.0)
     if r.status() != want:
@@ -3352,7 +3323,7 @@ def sc_stop_owed_in_a_lockout_is_the_owners(fw, text):
     if r.status() != f"{gm.kStatusOperator}{gm.kStopOwedOperatorTail}":
         v.append(f"(a3) FW14: without a reading of register 230 the text carries none: {r.status()!r}")
     r = lockout(corrupt=True)
-    if r.status() != gm.kStatusStopOwedLocked or "Force Restore Original or Accept Current State" not in r.status() or "stay untouched" not in r.status():
+    if r.status() != gm.kStatusStopOwedLocked or "Force Restore Original or Accept Current State" not in r.status() or "stay untouched" not in r.status() or "never re-ticked" not in r.status():
         v.append(f"(a4) FW14: an unreadable lease record keeps the plain owed text (it releases only the source, both buttons named): {r.status()!r}")
     r = lockout()
     if srcw(r) != [(276, 0)] or r.writes230() != [120] or r.sim.bank[276] != 0:
@@ -3364,78 +3335,62 @@ def sc_stop_owed_in_a_lockout_is_the_owners(fw, text):
         r.sim.execute(script)
         if not r.status().startswith("REJECTED - ") or srcw(r) != [(276, 0)] or r.writes230() != [120]:
             v.append(f"(b) {script} without the arm: {r.status()!r} {srcw(r)}")
-    # (c) Force Restore Original with the arm: the source first, then register 230, in one request
+    # (c) Force Restore Original with the arm, R1 (round 4): the stopped source is handed to the recovery manager (NO source write, never a re-tick), then register 230 is restored, in one request
     r = lockout()
     r.sim.ent("gentle_charge_recovery_arm").set(True)
     r.sim.execute("gentle_charge_force_restore")
-    if order(r)[-2:] != [(276, 1), (230, 185)] or r.sim.bank[276] != 1 or r.marker() != 0 or stoprec(r).state != gm.STR_NONE or r.g["gentle_recover_after_stop"] != 0 \
-            or r.sim.ent("gentle_charge_recovery_arm").state:
-        v.append(f"(c) Force Restore Original must re-tick the source and then restore register 230, once: {order(r)[-3:]} marker {r.marker()} arm {r.sim.ent('gentle_charge_recovery_arm').state}")
+    if order(r)[-2:] != [(276, 0), (230, 185)] or srcw(r) != [(276, 0)] or r.sim.bank[276] != 0 or r.marker() != 0 or stoprec(r).state != gm.STR_NONE or r.g["gentle_recover_after_stop"] != 0 \
+            or r.sim.ent("gentle_charge_recovery_arm").state or ("r1_stop_handover", True) not in r.sim.D.r1.calls:
+        v.append(f"(c) Force Restore Original must hand the source over (no write) and then restore register 230, once: {order(r)[-3:]} marker {r.marker()} arm {r.sim.ent('gentle_charge_recovery_arm').state}")
     r.run(15, grid=2000.0, batt=-50.0)
     if r.g["gentle_stop_alert"] != 0 or sensor_on(r, "gentle_charge_stop_owner_sensor") or alert_text(r) != "none":
         v.append(f"(c) the alert must clear once the record is released: {r.g['gentle_stop_alert']} {alert_text(r)!r}")
-    # (d) the same, with the stop writer asynchronous: the arm and the request survive until the writer's last step, which carries on
+    # (d) the recovery record is not durable yet (the hand-over waits): nothing is written, the arm is spent, the status says why; the second press (a new arm) finishes
     r = lockout()
-    defer_stop_writer(r)
+    r.sim.D.r1.handover_ready = False
     r.sim.ent("gentle_charge_recovery_arm").set(True)
     r.sim.execute("gentle_charge_force_restore")
-    if [p.get("op") for p in r.writer_queue] != [4] or not r.sim.ent("gentle_charge_recovery_arm").state or r.g["gentle_recover_after_stop"] != 1 or r.writes230() != [120]:
-        v.append(f"(d) Force must start the writer and keep the arm while it runs: {r.writer_queue} arm {r.sim.ent('gentle_charge_recovery_arm').state} {r.g['gentle_recover_after_stop']}")
-    if not r.status().startswith("FORCE RESTORE - "):
-        v.append(f"(d) status {r.status()!r}")
-    r.flush_writer()
-    if order(r)[-2:] != [(276, 1), (230, 185)] or r.marker() != 0 or r.sim.ent("gentle_charge_recovery_arm").state or r.g["gentle_recover_after_stop"] != 0:
-        v.append(f"(d) the writer's last step must carry the Force request on to register 230: {order(r)[-3:]} marker {r.marker()} arm {r.sim.ent('gentle_charge_recovery_arm').state}")
-    # (e) Accept Current State: the source first, the obligation cleared after it, register 230 never written
-    for deferred in (False, True):
+    if srcw(r) != [(276, 0)] or r.writes230() != [120] or stoprec(r).state == gm.STR_NONE or r.marker() != 1 or r.sim.ent("gentle_charge_recovery_arm").state \
+            or r.g["gentle_recover_after_stop"] != 0 or not r.status().startswith("REJECTED - a stopped grid-charge source is still owed"):
+        v.append(f"(d) Force with the hand-over not durable yet: {order(r)[-3:]} marker {r.marker()} arm {r.sim.ent('gentle_charge_recovery_arm').state} {r.status()!r}")
+    r.sim.D.r1.handover_ready = True
+    r.sim.ent("gentle_charge_recovery_arm").set(True)
+    r.sim.execute("gentle_charge_force_restore")
+    if order(r)[-2:] != [(276, 0), (230, 185)] or srcw(r) != [(276, 0)] or r.marker() != 0 or stoprec(r).state != gm.STR_NONE or r.sim.ent("gentle_charge_recovery_arm").state:
+        v.append(f"(d) the second Force finishes once the hand-over is durable: {order(r)[-3:]} marker {r.marker()} arm {r.sim.ent('gentle_charge_recovery_arm').state}")
+    # (e) Accept Current State: the source is handed over first (no write), the obligation is cleared after it, register 230 never written; with the hand-over not durable it is refused first
+    for waits in (False, True):
         r = lockout()
-        if deferred:
-            defer_stop_writer(r)
+        if waits:
+            r.sim.D.r1.handover_ready = False
         r.sim.ent("gentle_charge_recovery_arm").set(True)
         r.sim.execute("gentle_charge_accept_current_state")
-        if deferred:
-            r.flush_writer()
-        if order(r)[-1:] != [(276, 1)] or r.writes230() != [120] or r.marker() != 0 or r.g["gentle_snapshot_valid"] or stoprec(r).state != gm.STR_NONE \
+        if waits:
+            if r.marker() != 1 or stoprec(r).state == gm.STR_NONE or r.sim.ent("gentle_charge_recovery_arm").state or not r.status().startswith("REJECTED - a stopped grid-charge source is still owed"):
+                v.append(f"(e) Accept Current State with the hand-over not durable yet must refuse and keep the record: marker {r.marker()} {r.status()!r}")
+            r.sim.D.r1.handover_ready = True
+            r.sim.ent("gentle_charge_recovery_arm").set(True)
+            r.sim.execute("gentle_charge_accept_current_state")
+        if srcw(r) != [(276, 0)] or r.writes230() != [120] or r.marker() != 0 or r.g["gentle_snapshot_valid"] or stoprec(r).state != gm.STR_NONE \
                 or r.sim.ent("gentle_charge_recovery_arm").state or not r.status().startswith("ACCEPTED CURRENT STATE"):
-            v.append(f"(e) Accept Current State (deferred={deferred}): {order(r)[-3:]} marker {r.marker()} lease {r.g['gentle_snapshot_valid']} {r.status()!r}")
-    # (f) an unreadable lease record: only the stop record is released (register 230 and the lease record stay untouched: deliberate recovery)
+            v.append(f"(e) Accept Current State (hand-over waits first={waits}): {order(r)[-3:]} marker {r.marker()} lease {r.g['gentle_snapshot_valid']} {r.status()!r}")
+    # (f) an unreadable lease record: only the stop record is handed over (register 230 and the lease record stay untouched: deliberate recovery); the lease stays locked (RECOVERY BLOCKED)
     for script in ("gentle_charge_force_restore", "gentle_charge_accept_current_state"):
         r = lockout(corrupt=True)
-        defer_stop_writer(r)
         r.sim.ent("gentle_charge_recovery_arm").set(True)
         r.sim.execute(script)
-        if "NOT" not in r.status() or not r.sim.ent("gentle_charge_recovery_arm").state:
-            v.append(f"(f) {script}: the status must say that only the source is released: {r.status()!r}")
-        r.flush_writer()
-        if "NOT" not in r.status():
-            v.append(f"(f) {script}: the status after the writer finished must still say that only the source was released: {r.status()!r}")
-        if order(r)[-1:] != [(276, 1)] or r.writes230() != [120] or r.marker() != 1 or not r.g["gentle_snapshot_valid"] or stoprec(r).state != gm.STR_NONE \
-                or r.sim.ent("gentle_charge_recovery_arm").state:
+        if not r.status().startswith("REJECTED - RECOVERY BLOCKED"):
+            v.append(f"(f) {script}: the lease stays locked and the status says so: {r.status()!r}")
+        if order(r)[-1:] != [(276, 0)] or r.writes230() != [120] or r.marker() != 1 or not r.g["gentle_snapshot_valid"] or stoprec(r).state != gm.STR_NONE \
+                or r.sim.ent("gentle_charge_recovery_arm").state or ("r1_stop_handover", True) not in r.sim.D.r1.calls:
             v.append(f"(f) {script} under an unreadable lease record: {order(r)[-3:]} marker {r.marker()} arm {r.sim.ent('gentle_charge_recovery_arm').state}")
-    # (g) the re-tick is lost on the bus: the record stays owed, the arm is spent, Accept says why
-    r = lockout()
-    r.sim.ent("gentle_charge_recovery_arm").set(True)
-    r.sim.outcome_fn = lambda kind, addr, count: "no_response_lost" if kind == "write" and 274 <= addr <= 279 else "ok"
-    r.sim.execute("gentle_charge_accept_current_state")
-    if stoprec(r).state == gm.STR_NONE or r.marker() != 1 or r.sim.ent("gentle_charge_recovery_arm").state \
-            or not r.status().startswith("REJECTED - a stopped grid-charge source is still owed and could not be re-ticked"):
-        v.append(f"(g) a lost re-tick must keep the record owed and say so: {r.status()!r} arm {r.sim.ent('gentle_charge_recovery_arm').state}")
-    # (g2) the same, with the writer asynchronous: the arm is spent when the writer's last step finds the record still owed
-    r = lockout()
-    defer_stop_writer(r)
-    r.sim.ent("gentle_charge_recovery_arm").set(True)
-    r.sim.outcome_fn = lambda kind, addr, count: "no_response_lost" if kind == "write" and 274 <= addr <= 279 else "ok"
-    r.sim.execute("gentle_charge_force_restore")
-    r.flush_writer()
-    if stoprec(r).state == gm.STR_NONE or r.sim.ent("gentle_charge_recovery_arm").state or r.g["gentle_recover_after_stop"] != 0 or r.writes230() != [120] or r.marker() != 1:
-        v.append(f"(g2) a lost re-tick under an asynchronous Force must spend the arm and leave the record owed: arm {r.sim.ent('gentle_charge_recovery_arm').state} {r.writes230()} {r.marker()}")
-    # (i) the bus is busy when the owner presses Force Restore Original: nothing is started, the request does not linger, the arm is spent, the status says why
+    # (i) the bus is busy when the owner presses Force Restore Original: the hand-over needs no bus (the stop record is released), the restore of register 230 is deferred to the watchdog, the arm is spent
     r = lockout()
     r.sim.ent("gentle_charge_recovery_arm").set(True)
     r.sim.bus_idle = False
     r.sim.execute("gentle_charge_force_restore")
     if r.g["gentle_recover_after_stop"] != 0 or r.sim.ent("gentle_charge_recovery_arm").state or srcw(r) != [(276, 0)] or r.writes230() != [120] \
-            or not r.status().startswith("REJECTED - a stopped grid-charge source is still owed and could not be re-ticked"):
+            or stoprec(r).state != gm.STR_NONE or not r.status().startswith("END DEFERRED - Modbus bus busy"):
         v.append(f"(i) Force with the bus busy: request {r.g['gentle_recover_after_stop']} arm {r.sim.ent('gentle_charge_recovery_arm').state} {r.status()!r}")
     # (h) FW9: a stop record that cannot be read at boot leaves a stopped word nobody can vouch for: the standing alert with no lease at all
     r = tou_rig(fw, text)
@@ -3512,6 +3467,14 @@ def sc_stop_writer_leaves_a_running_operation_alone(fw, text):
             v.append(f"{label}: the stop writer touched the result flags or the bus: {(r.g['gentle_write_failed'], r.g['gentle_op_terminal'], r.g['gentle_read_ok'])} {r.sim.modbus_log[mark:][:2]}")
         if "Gentle operation" in label and not r.g["gentle_operation_in_progress"]:
             v.append(f"{label}: the operation flag of the other operation was released")
+    # R1 (round 4): a restore (op 4) is never taken, so it returns before the bus is judged; the bus-busy case is asked with the op that still reaches the bus test, a STOP in a healthy lease
+    r = tou_rig(fw, text)
+    r.sim.bus_idle = False
+    r.g["gentle_write_failed"], r.g["gentle_op_terminal"], r.g["gentle_read_ok"] = True, True, True
+    mark = len(r.sim.modbus_log)
+    r.sim.execute(STOP_WRITER, {"op": 1})
+    if (r.g["gentle_write_failed"], r.g["gentle_op_terminal"], r.g["gentle_read_ok"]) != (True, True, True) or len(r.sim.modbus_log) != mark:
+        v.append(f"a stop asked while the bus is busy: the stop writer touched the result flags or the bus: {(r.g['gentle_write_failed'], r.g['gentle_op_terminal'], r.g['gentle_read_ok'])} {r.sim.modbus_log[mark:][:2]}")
     return v
 
 
@@ -3681,9 +3644,7 @@ def sc_stop_owed_blocks_the_staging_load(fw, text):
 
 
 def sc_stop_hold_tick_never_resumes(fw, text):
-    """Phase 3a review FW12: on the very tick where an automatic end trigger fires and the import test fails (the tick returns A_HOLD while the state variable still reads
-    ACTIVE) the stop machine is told the lease HOLDS: the stopped source is not resumed on a lease that has started to end. A control tick without the trigger resumes
-    (the same headroom), the hold keeps the suspension, and the restore re-ticks the source first and register 230 after it once the import test passes."""
+    """Phase 3a review FW12, R1 (round 4): on the very tick where an automatic end trigger fires and the import test fails (the tick returns A_HOLD while the state variable still reads ACTIVE) the stop machine is told the lease HOLDS: no resume is even REQUESTED on a lease that has started to end. A control tick without the trigger does request one (the same headroom; under R1 the stop writer never takes it: no source write), the hold keeps the suspension, and the restore writes register 230 only once the import test passes."""
     v = []
     grid = 3000.0       # resume headroom (3000 + 5828 + 100 <= 11000) yet a failing restore import test (3000 + 8985 + 100 > 11000)
 
@@ -3697,25 +3658,25 @@ def sc_stop_hold_tick_never_resumes(fw, text):
     n = None
     for k in range(1, 40):
         r.tick(15, grid=grid, batt=-50.0)
-        if len(srcw(r)) > 1:
+        if r.g["gentle_stop_op_req"] == gm.SA_RESUME:
             n = k
             break
-    if n is None or srcw(r) != [(276, 0), (276, 1)] or r.g["gentle_stop_state"] != gm.SS_RESUMING:
-        return [f"control: without an end trigger the suspension must be resumed at this import: tick {n} {srcw(r)} {r.g['gentle_stop_state']}"]
+    if n is None or srcw(r) != [(276, 0)] or r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
+        return [f"control: without an end trigger the tick must REQUEST a resume at this import (the writer ignores it: R1): tick {n} {srcw(r)} {r.g['gentle_stop_state']}"]
     r = build()
     for _ in range(n - 1):
         r.tick(15, grid=grid, batt=-50.0)
-    if srcw(r) != [(276, 0)] or r.g["gentle_stop_state"] != gm.SS_SUSPENDED or r.g["gentle_stop_ok_ticks"] < 2:
+    if srcw(r) != [(276, 0)] or r.g["gentle_stop_state"] != gm.SS_SUSPENDED or r.g["gentle_stop_ok_ticks"] < 2 or r.g["gentle_stop_op_req"] == gm.SA_RESUME:
         return [f"setup: before the trigger tick {srcw(r)} state {r.g['gentle_stop_state']} ok ticks {r.g['gentle_stop_ok_ticks']}"]
-    r.tick(15, soc=100.0, grid=grid, batt=-50.0)        # the target is reached on the tick that would resume
-    if not r.status().startswith("HOLDING - ") or srcw(r) != [(276, 0)] or r.sim.bank[276] != 0 or r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
-        v.append(f"the end trigger tick must not resume the source: {r.status()[:70]!r} {srcw(r)} state {r.g['gentle_stop_state']}")
+    r.tick(15, soc=100.0, grid=grid, batt=-50.0)        # the target is reached on the tick that would request the resume
+    if not r.status().startswith("HOLDING - ") or srcw(r) != [(276, 0)] or r.sim.bank[276] != 0 or r.g["gentle_stop_state"] != gm.SS_SUSPENDED or r.g["gentle_stop_op_req"] == gm.SA_RESUME:
+        v.append(f"the end trigger tick must not even request a resume: {r.status()[:70]!r} {srcw(r)} state {r.g['gentle_stop_state']} op {r.g['gentle_stop_op_req']}")
     r.run(120, soc=100.0, grid=grid, batt=-50.0)
     if srcw(r) != [(276, 0)] or r.writes230() != [120] or not r.g["gentle_holding"] or r.g["gentle_stop_state"] != gm.SS_SUSPENDED:
         v.append(f"the hold must keep the suspension and register 230: {srcw(r)} {r.writes230()} state {r.g['gentle_stop_state']}")
     r.run(60, soc=100.0, grid=500.0, batt=-50.0)
-    if order(r)[-2:] != [(276, 1), (230, 185)] or r.status() != gm.kStatusRestoredOk or r.marker() != 0 or stoprec(r).state != gm.STR_NONE:
-        v.append(f"the restore once the import test passes: {order(r)[-3:]} {r.status()!r} marker {r.marker()}")
+    if order(r)[-2:] != [(276, 0), (230, 185)] or srcw(r) != [(276, 0)] or r.status() != gm.kStatusRestoredOk or r.marker() != 0 or stoprec(r).state != gm.STR_NONE:
+        v.append(f"the restore once the import test passes (register 230 only, no re-tick): {order(r)[-3:]} {r.status()!r} marker {r.marker()}")
     return v
 
 
@@ -3875,7 +3836,7 @@ BATTERY = (sc_start_refusals, sc_telemetry_and_soc_ends, sc_normal_night, sc_pla
            # Phase 2 hardening: the START write enable is time-bound (a stale arm after a Home Assistant or Wi-Fi failure authorises nothing)
            sc_arm_window, sc_arm_expires, sc_arm_window_wraps, sc_arm_restarts_window, sc_recovery_arm_precedent,
            # Phase 3a (gcs1): the genuine suspend of grid charging and the full 5..185 A range
-           sc_stop_verified_then_end, sc_stop_not_verified_is_written_back, sc_stop_resume_and_cycles, sc_stop_refused_without_one_running_slot,
+           sc_stop_verified_then_end, sc_stop_not_verified_is_kept_never_written_back, sc_stop_resume_and_cycles, sc_stop_refused_without_one_running_slot,
            sc_stop_owner_changes_the_word, sc_stop_restore_assumes_the_charger_off, sc_stop_trickle_is_not_charging_over, sc_stop_never_outside_a_lease,
            sc_range_5_to_185, sc_stop_resume_gates, sc_stop_inside_a_hold, sc_stop_boot_and_orphans, sc_stop_suspended_hold_is_not_released, sc_stop_start_and_accept_refuse_while_owed,
            # Phase 3a review fixes FW1..FW10
@@ -4019,7 +3980,7 @@ check(f"the same after each of the {n_cuts} commits and writes of START, one cha
 
 viol, n_cuts, n_owed = sweep_stop(FW, FW_TEXT, stop_night)
 check(f"a power cut after each of the {n_cuts} commits and writes of START, the stop (record, source write, verification) and the END ({n_owed} cuts leave a stop owed): the boot never writes a source "
-      "word 0, writes only the exact re-tick 276 = 1 over a found 0, the source is back within the boot run, register 230 is only ever written to the original and a stop never outlives the lease",
+      "word at all (R1: never a re-tick; the stopped source is handed to the recovery manager), the source word is exactly what it was, register 230 is only ever written to the original and a stop record never outlives the lease",
       not viol and n_cuts >= 12 and n_owed >= 3, "; ".join(viol)[:600])
 
 # ===========================================================================
@@ -4193,8 +4154,11 @@ MUTANTS = [
     ("stop writer: a stop is taken although the stop record is blocked", "!id(gentle_stop_blocked) && id(gentle_stop_cycles)", "id(gentle_stop_cycles)"),
     ("stop writer: the cap of three stop cycles is not enforced", "id(gentle_stop_cycles) < ecco_gentle::kMaxStopCycles &&", "true &&"),
     ("stop writer: a stop is taken from any stop state", "(id(gentle_stop_state) == ecco_gentle::SS_NONE || id(gentle_stop_state) == ecco_gentle::SS_AT_MINIMUM))\n", "true)\n"),
-    ("stop writer: a restore is taken with no record owed", "SA_RESTORE ? owed", "SA_RESTORE ? true"),
-    ("stop writer: an undo or a resume is taken without a healthy lease", "SA_RESUME) ? (lease_live && owed)", "SA_RESUME) ? owed"),
+    # R1 (round 4): the stop writer takes NO restore, undo or resume (never a re-tick: owner decision of 12 Dec). The two pre-R1 mutants of this pair (a restore with no record owed, an
+    # undo or a resume without a healthy lease) have no anchor any more; their R1 successors reopen the path (the tick's undo request then costs a bus read and a write-failed note) and
+    # make an adoption independent of a healthy lease
+    ("R1 stop writer: a restore, an undo or a resume is taken again (the re-tick path is reopened)", "|| op == (int) ecco_gentle::SA_RESUME) ? false", "|| op == (int) ecco_gentle::SA_RESUME) ? (lease_live && owed)"),
+    ("R1 stop writer: an adoption is taken without a healthy lease", "? (lease_live && owed && id(gentle_stop_state) == ecco_gentle::SS_PENDING)", "? (owed && id(gentle_stop_state) == ecco_gentle::SS_PENDING)"),
     ("stop writer: the Free Power flag is ignored", "!id(free_power_operation_in_progress) && !id(reg244_apply_in_progress) && !id(dump_operation_in_progress) &&\n",
      "!id(reg244_apply_in_progress) && !id(dump_operation_in_progress) &&\n"),
     ("stop writer: the TOU editor / register 244 apply flag is ignored", "!id(free_power_operation_in_progress) && !id(reg244_apply_in_progress) && !id(dump_operation_in_progress) &&\n",
@@ -4240,7 +4204,7 @@ MUTANTS = [
     ("tick: an orphan's stop trackers are never reset", "            if (id(gentle_stop_rec_state) == ecco_gentle::STR_NONE) {\n              id(gentle_stop_state) = ecco_gentle::SS_NONE;", "            if (false) {\n              id(gentle_stop_state) = ecco_gentle::SS_NONE;"),
     ("restore: the grid source is not re-ticked before register 230 is restored", "lambda: 'return id(gentle_stop_rec_state) != ecco_gentle::STR_NONE;'", "lambda: 'return false;'"),
     ("restore: register 230 is restored while a stop record is still owed", "                     id(gentle_stop_rec_state) == ecco_gentle::STR_NONE &&\n                     !id(gentle_operation_in_progress) &&", "                     !id(gentle_operation_in_progress) &&"),
-    ("restore: the deferral by an owed stop record is not announced", "} else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {\n                  id(gentle_charge_status).publish_state(\"END DEFERRED - the grid-charge source", "} else if (false) {\n                  id(gentle_charge_status).publish_state(\"END DEFERRED - the grid-charge source"),
+    ("restore: the deferral by an owed stop record is not announced", "} else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) {\n                  id(gentle_charge_status).publish_state(\"END DEFERRED - the grid source", "} else if (false) {\n                  id(gentle_charge_status).publish_state(\"END DEFERRED - the grid source"),
     ("START: a stop record owed does not refuse a new lease", "id(gentle_operator_needed) || id(gentle_marker_state) != ecco_durable::MARKER_CLEAR ||\n                                        id(gentle_stop_rec_state) != ecco_gentle::STR_NONE;",
      "id(gentle_operator_needed) || id(gentle_marker_state) != ecco_durable::MARKER_CLEAR;"),
     ("Accept Current State: it clears a lease while a stop record is owed", "id(gentle_snapshot_valid) && !id(gentle_operation_in_progress) && id(gentle_stop_rec_state) == ecco_gentle::STR_NONE;", "id(gentle_snapshot_valid) && !id(gentle_operation_in_progress);"),
@@ -4265,9 +4229,9 @@ MUTANTS = [
     ("stop writer: the ownership flags are never released",
      "                id(gentle_operation_in_progress) = false;\n                id(manual_write_in_progress) = false;\n                // FW5: a Force Restore Original",
      "                // FW5: a Force Restore Original"),
-    ("stop writer: any route re-ticks (a word that is neither 0 nor 1 is written over)",
-     "if (route == ecco_gentle::SB_RETICK && op != (int) ecco_gentle::SA_ADOPT) {",
-     "if (route != ecco_gentle::SB_NONE && op != (int) ecco_gentle::SA_ADOPT) {"),
+    # R1 (round 4): the pre-R1 mutant "any route re-ticks (a foreign word is written over)" has no R1 successor of its own: the re-tick write is dead BY CONSTRUCTION behind two layers (want is
+    # false for every re-ticking op; the write itself is behind `false &&`), so a mutant that opens one layer is equivalent; the layer-one mutant above and the adoption mutant below open the
+    # paths that can be observed
     ("tick: the restore's import test assumes the charger on while a stop is in force",
      "t.in_force_a = ecco_gentle::restore_in_force_a(in_force, id(gentle_stop_state), stop_age_s);",
      "t.in_force_a = in_force;"),
@@ -4281,11 +4245,11 @@ MUTANTS = [
      "if (so.reason == ecco_gentle::R_STOP_VERIFIED) {\n                id(gentle_charge_note).execute((int) ecco_gentle::R_STOP_VERIFIED,",
      "if (so.reason == ecco_gentle::R_STOP_VERIFIED) {\n                id(gentle_charge_note).execute((int) ecco_gentle::R_NONE,"),
     ("Accept Current State: the refusal for an owed stop record is not announced",
-     "else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) id(gentle_charge_status).publish_state(\"REJECTED - a stopped grid-charge source is still owed and could not be re-ticked: arm Gentle Charge Recovery Arm and try again\");\n                else id(gentle_charge_status).publish_state(\"REJECTED - arm Gentle Charge Recovery Arm first\");\n                ESP_LOGW(\"gentle_charge\", \"Accept Current State refused",
-     "else if (false) id(gentle_charge_status).publish_state(\"REJECTED - a stopped grid-charge source is still owed and could not be re-ticked: arm Gentle Charge Recovery Arm and try again\");\n                else id(gentle_charge_status).publish_state(\"REJECTED - arm Gentle Charge Recovery Arm first\");\n                ESP_LOGW(\"gentle_charge\", \"Accept Current State refused"),
+     "else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) id(gentle_charge_status).publish_state(\"REJECTED - a stopped grid-charge source is still owed (its hand-over to the recovery manager is not durable yet; it is never re-ticked): arm Gentle Charge Recovery Arm and try again\");\n                else id(gentle_charge_status).publish_state(\"REJECTED - arm Gentle Charge Recovery Arm first\");\n                ESP_LOGW(\"gentle_charge\", \"Accept Current State refused",
+     "else if (false) id(gentle_charge_status).publish_state(\"REJECTED - a stopped grid-charge source is still owed (its hand-over to the recovery manager is not durable yet; it is never re-ticked): arm Gentle Charge Recovery Arm and try again\");\n                else id(gentle_charge_status).publish_state(\"REJECTED - arm Gentle Charge Recovery Arm first\");\n                ESP_LOGW(\"gentle_charge\", \"Accept Current State refused"),
     ("Force Restore Original: the refusal for an owed stop record is not announced",
-     "else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) id(gentle_charge_status).publish_state(\"REJECTED - a stopped grid-charge source is still owed and could not be re-ticked: arm Gentle Charge Recovery Arm and try again\");\n                else id(gentle_charge_status).publish_state(\"REJECTED - arm Gentle Charge Recovery Arm first\");\n                ESP_LOGW(\"gentle_charge\", \"Force Restore Original refused",
-     "else if (false) id(gentle_charge_status).publish_state(\"REJECTED - a stopped grid-charge source is still owed and could not be re-ticked: arm Gentle Charge Recovery Arm and try again\");\n                else id(gentle_charge_status).publish_state(\"REJECTED - arm Gentle Charge Recovery Arm first\");\n                ESP_LOGW(\"gentle_charge\", \"Force Restore Original refused"),
+     "else if (id(gentle_stop_rec_state) != ecco_gentle::STR_NONE) id(gentle_charge_status).publish_state(\"REJECTED - a stopped grid-charge source is still owed (its hand-over to the recovery manager is not durable yet; it is never re-ticked): arm Gentle Charge Recovery Arm and try again\");\n                else id(gentle_charge_status).publish_state(\"REJECTED - arm Gentle Charge Recovery Arm first\");\n                ESP_LOGW(\"gentle_charge\", \"Force Restore Original refused",
+     "else if (false) id(gentle_charge_status).publish_state(\"REJECTED - a stopped grid-charge source is still owed (its hand-over to the recovery manager is not durable yet; it is never re-ticked): arm Gentle Charge Recovery Arm and try again\");\n                else id(gentle_charge_status).publish_state(\"REJECTED - arm Gentle Charge Recovery Arm first\");\n                ESP_LOGW(\"gentle_charge\", \"Force Restore Original refused"),
     ("FW1 tick: the charge trackers are not held at zero while a stop masks the charge",
      "if (ecco_gentle::stop_masks_charge(id(gentle_stop_state))) {",
      "if (false) {"),
@@ -4310,8 +4274,8 @@ MUTANTS = [
     ("FW4 stop writer: an adoption is taken from any stop state",
      "op == (int) ecco_gentle::SA_ADOPT ? (lease_live && owed && id(gentle_stop_state) == ecco_gentle::SS_PENDING)",
      "op == (int) ecco_gentle::SA_ADOPT ? (lease_live && owed)"),
-    ("FW4 stop writer: an adoption writes the source (an undo at boot)",
-     "if (route == ecco_gentle::SB_RETICK && op != (int) ecco_gentle::SA_ADOPT) {",
+    ("FW4 stop writer: an adoption writes the source (an undo at boot; both R1 layers of the dead re-tick write removed)",
+     "if (false && route == ecco_gentle::SB_RETICK && op != (int) ecco_gentle::SA_ADOPT) {",
      "if (route == ecco_gentle::SB_RETICK) {"),
     ("FW4 stop writer: an adopted record is not taken as a suspension",
      "if (op == (int) ecco_gentle::SA_ADOPT && route == ecco_gentle::SB_RETICK) {",
@@ -4404,6 +4368,46 @@ MUTANTS = [
      "else if (id(gentle_stop_rec_state) != 0) id(free_power_status).publish_state(",
      "else if (false) id(free_power_status).publish_state("),
 ]
+# R1 (round 4): the lease engine never re-ticks a source it stopped (owner decision of 12 Dec). The pre-R1 mutants below mutate the re-tick, resume and follow-up machinery that R1 made DEAD BY
+# CONSTRUCTION (the stop writer takes no restore, undo or resume; the Force / Accept follow-up flag is cleared by the hand-over script). No scenario can observe them, by design, so they are
+# retired from the "must be killed" list and pinned instead as "must stay unobservable": if one of them is ever killed, a re-tick path has been reopened and this suite says so.
+RETIRED_R1_DESCS = (
+    "stop writer: the re-tick writes the stop value (0) instead of the grid word",
+    "stop writer: the record is never cleared after the re-tick",
+    "stop writer: a resume does not read RESUMING",
+    "stop writer: a refused resume is not stamped",
+    "FW3 stop writer: a re-tick (or an undo) does not stamp the time of the stop surface's last write",
+    "FW4 stop writer: an adoption does not stamp the start of the resume quiet period",
+    "FW5 Force Restore Original: the request does not survive the asynchronous writer",
+    "FW5 Accept Current State: the request does not survive the asynchronous writer",
+    "FW5 Force Restore Original: an unreadable lease record is also restored (register 230)",
+    "FW5 stop writer tail: the Force request is not carried on to register 230",
+    "FW5 stop writer tail: the Accept request is not carried on to the obligation",
+    "FW5 stop writer tail: an unreadable lease record is carried on to the restore / accept",
+    "FW5 stop writer tail: the one-shot arm is not spent when the record stays owed",
+    "FW5 stop writer: a bus-busy request leaves the follow-up flag set",
+    "FW5 Force Restore Original: the arm is spent while the writer still works",
+    "FW5 Force Restore Original: the owner's status of the running release is overwritten",
+    "tick: the stop count is not given to the stop decision (a fourth cycle)",                              # no undo and no resume: a second stop of a lease can never be asked for
+    "tick: the restore's import test has no settle after a write of the stop surface (FW3)",                  # the settle follows a re-tick write; the lease engine never re-ticks
+)
+RETIRED_R1_MUTANTS = [m for m in MUTANTS if m[0] in RETIRED_R1_DESCS]
+check("R1: every retired pre-R1 mutant is still a mutant of this file (the list is not stale)", len(RETIRED_R1_MUTANTS) == len(RETIRED_R1_DESCS) == 18, str(len(RETIRED_R1_MUTANTS)))
+MUTANTS = [m for m in MUTANTS if m[0] not in RETIRED_R1_DESCS]
+for desc, old, new in RETIRED_R1_MUTANTS:
+    if FW_TEXT.count(old) != 1:
+        check(f"R1 retired mutant anchor present exactly once: {desc}", False, f"{FW_TEXT.count(old)}x {old[:60]!r}")
+        continue
+    mtext = FW_TEXT.replace(old, new, 1)
+    mfw = ds.load_firmware_text(mtext)
+    seen = []
+    for sc in BATTERY:
+        try:
+            if sc(mfw, mtext):
+                seen.append(sc.__name__[3:])
+        except Exception:
+            seen.append(sc.__name__[3:] + "(raised)")
+    check(f"R1 retired mutant stays unobservable (dead path, a re-tick path reopened would be killed here): {desc}", not seen, f"observed by {seen[:2]}")
 for desc, old, new in MUTANTS:
     if FW_TEXT.count(old) != 1:
         check(f"mutant anchor present exactly once: {desc}", False, f"{FW_TEXT.count(old)}x {old[:60]!r}")

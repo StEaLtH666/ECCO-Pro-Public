@@ -659,8 +659,9 @@ with guard("[C2] failure, then recovery (two failures)"):
     check("the download carries the incident block and the stored incidents, with no message, entity id or path",
           set(DIAG_KEYS) <= set(d.get("advice_incidents", {})) and len(stored_of(d).get("incidents", [])) == 1
           and stored_of(d).get("status") == "OK" and no_secret(d), str(stored_of(d)))
-    check("... and no top-level key was added to the download (the keys are the coordinator's own plus ghost)",
-          set(d) == {"loaded"} | set(s.c.diagnostics()) | {"ghost"}, str(set(d) ^ ({"loaded"} | set(s.c.diagnostics()) | {"ghost"})))
+    check("... and no top-level key was added by the incident block (the keys are the coordinator's own plus ghost and scoring)",
+          set(d) == {"loaded"} | set(s.c.diagnostics()) | {"ghost", "scoring"},
+          str(set(d) ^ ({"loaded"} | set(s.c.diagnostics()) | {"ghost", "scoring"})))
     check("the published advice rows of the failed slot cycles are missing, the others are there (3 verified slot cycles of 5 -> 6 rows)",
           len(s.rows()) == 6, str(len(s.rows())))
     s.close()
