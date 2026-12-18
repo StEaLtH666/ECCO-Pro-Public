@@ -759,6 +759,15 @@ The transaction, ownership, stop and restore model and the Modbus write surface 
   card now resolves esbuild 0.28.1. No firmware, Home Assistant, dashboard or Modbus change.
 
 ### Fixed
+- **Dongle firmware: the inverter link flag (`ecco_inverter_link_ok`) now means what the contract says, a Modbus answer within 30 s (FW-075; offline, source and tests only; NOT flashed, NOT installed, NOT
+  live-proven, no live write)**: two reviewers found that the flag was set only by the R1 pump's own bus operations and by its durable commits. At idle the pump issues no bus operation, so the flag read off
+  for ever, and during a healthy Gentle lease the legacy writer (not the pump) was on the bus, so the flag could stay off and the Home Assistant alert "inverter link lost" (critical, armed dead-man) could
+  fire although the inverter was answering. A durable commit (a flash write, no Modbus traffic) could also turn the flag on. Now `r1_io_result` counts only the operations that really went over the bus
+  (`r1_purpose_is_modbus`: the F4, URM, step-down, full-read and baseline re-tick reads and writes; not `IP_COMMIT`, `IP_COMMIT_SMALL` or `IP_TERMINATE`), and the legacy telemetry poll reports each success
+  (the 150-196 read, every 10 s, three tries inside the 30 s window) through the new `r1_legacy_modbus_ok`. The configuration read (every 60 s, longer than the window) is deliberately not counted. Nothing
+  else changes: no new entity, no new bus traffic (the idle watch stays off), the 30 s window, the protection, the start checks and the alert are untouched, and no safety decision reads the flag. Tests: a
+  new harness scenario (16 checks) and four mutants in `registry/tests/test_r1_runtime.py`, a wiring section in `registry/tests/test_r1_firmware_wiring.py`, and the isolated-Home-Assistant simulator
+  now derives the flag from the telemetry answers.
 - **Intelligence SHADOW v0.1, data quality: the CT-reversal share counts only the hours in which import and export can be
   told apart** (`intelligence/quality.py`, `QUALITY_VERSION` `intel-quality-0.3.1-cfg`). Over the whole history and over the
   learning lookback, the share rule's numerator counted every hour that balances only with import and export swapped, also

@@ -31,7 +31,7 @@ import _r1_host as H  # noqa: E402
 CHK = H.Checker()
 check = CHK.check
 
-MIN_PASS = 1057  # the number of PASS lines the unmutated harness must print (a scenario silently dropped lowers it; round 3: +51 for the manual clock sync guard; round 4: +147 for the verification fixes; part F: +3 for ED-01, the refusal texts fit the editor's 120 characters; round 5: +96 for the part G review fixes FW5-01 .. FW5-13; round 6: +74 for the part H review fixes FW6-01 .. FW6-07; round 7: +23 for the part I review fixes FW7-03 and FW7-04; round 8: +22 for the part J review fix FW8-01)
+MIN_PASS = 1073  # the number of PASS lines the unmutated harness must print (a scenario silently dropped lowers it; round 3: +51 for the manual clock sync guard; round 4: +147 for the verification fixes; part F: +3 for ED-01, the refusal texts fit the editor's 120 characters; round 5: +96 for the part G review fixes FW5-01 .. FW5-13; round 6: +74 for the part H review fixes FW6-01 .. FW6-07; round 7: +23 for the part I review fixes FW7-03 and FW7-04; round 8: +22 for the part J review fix FW8-01; link flag fix: +16 for the FW-075 scenario s_link_flag)
 
 MUTANTS = [
     ("profile v2: targets copied from the source words", "    p.reg268_273[i] = w[7 + i];\n    p.reg274_279[i] = w[13 + i];\n    p.reg250_255[i] = w[22 + i];\n  }\n  p.reg232 = w[19];", "    p.reg268_273[i] = w[13 + i];\n    p.reg274_279[i] = w[13 + i];\n    p.reg250_255[i] = w[22 + i];\n  }\n  p.reg232 = w[19];"),
@@ -648,6 +648,12 @@ MUTANTS = [
     ('FW8-01 (URM): the slot-times fact is never read', '    if (!e.times_view_ok) {\n      g.discharge_rule = DR_BY_KIND;', '    if (false) {\n      g.discharge_rule = DR_BY_KIND;', 'ecco_urm.h'),
     ('FW8-01 (URM): every re-tick counts the discharge', '    if (!e.times_view_ok) {\n      g.discharge_rule = DR_BY_KIND;', '    if (true) {\n      g.discharge_rule = DR_BY_KIND;', 'ecco_urm.h'),
     ('FW8-01 (URM): the default of the slot-times fact is not known', '  bool times_view_ok = true;', '  bool times_view_ok = false;', 'ecco_urm.h'),
+    # FW-075: the inverter link flag means "a Modbus answer within 30 s": a durable commit is no answer, the legacy pollers report theirs, the bus purposes count
+    ("link flag: a durable commit counts as a Modbus answer", "  if (ok && r1_purpose_is_modbus(p)) r1_modbus_ok(rt, f.now_ms);", "  if (ok) r1_modbus_ok(rt, f.now_ms);"),
+    ("link flag: the legacy poller hook reports nothing", "inline void r1_legacy_modbus_ok(R1Runtime &rt, uint32_t now_ms) {\n  r1_modbus_ok(rt, now_ms);\n}", "inline void r1_legacy_modbus_ok(R1Runtime &rt, uint32_t now_ms) {\n  (void) rt;\n  (void) now_ms;\n}"),
+    ("link flag: a bus purpose (the F4 write) does not count as an answer", "    case IP_F4_WRITE:\n    case IP_FULL_A:\n    case IP_FULL_B:", "    case IP_FULL_A:\n    case IP_FULL_B:"),
+    ("link flag: the commit purposes are listed as bus purposes", "    case IP_BT_VERIFY:\n      return true;\n    default:\n      return false;", "    case IP_BT_VERIFY:\n    case IP_COMMIT_SMALL:\n      return true;\n    default:\n      return false;"),
+    ("link flag: the window is 60 s", "p.inverter_link_ok = rt.link_have && elapsed_ms(now, rt.link_last_ms) <= kLinkOkWindowS * 1000u;", "p.inverter_link_ok = rt.link_have && elapsed_ms(now, rt.link_last_ms) <= 2 * kLinkOkWindowS * 1000u;"),
 ]
 
 

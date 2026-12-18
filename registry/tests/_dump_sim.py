@@ -523,6 +523,9 @@ class R1PassThrough:
     def r1_heartbeat(self, rt, now_ms):
         pass
 
+    def r1_legacy_modbus_ok(self, rt, now_ms):
+        self._note("r1_legacy_modbus_ok")  # FW-075: a success of a legacy poller reports a Modbus answer (the inverter link flag)
+
     def r1_note_write(self, rt, now_ms):
         self._note("r1_note_write")
 
@@ -538,7 +541,7 @@ class R1PassThrough:
 
 _R1_NAMES = frozenset({"kReasonNone", "HO_READY", "HO_WAIT", "HO_NONE", "r1_facts", "r1_rt", "r1_start_safe_a", "r1_start_check", "r1_legacy_raise_230",
                        "r1_stop_handover", "r1_set_request_ack", "r1_hold_text", "reason_name_r1", "r1_note_write", "r1_note_raise",
-                       "r1_legacy_raise_done", "r1_lease_cleared", "r1_ct_sample", "r1_heartbeat", "r1_terminated", "r1_legacy_restore_gate", "r1_grid_slot_running", "kMaxCurrentA", "r1_reboot_due", "r1_sync_blocked",
+                       "r1_legacy_raise_done", "r1_lease_cleared", "r1_ct_sample", "r1_heartbeat", "r1_legacy_modbus_ok", "r1_terminated", "r1_legacy_restore_gate", "r1_grid_slot_running", "kMaxCurrentA", "r1_reboot_due", "r1_sync_blocked",
                        "r1_editor_blocked", "r1_fp_start_safe_a", "r1_fp_start_w", "r1_fp_start_amps", "r1_gate_live_a",
                        "r1_fp_start_check", "r1_gentle_start_safe_a", "r1_editor_hold", "r1_editor_commit", "r1_editor_take_hold", "r1_editor_hold_text", "r1_grid_charge_live", "urm_latch", "R_F4_LATCHED",
                        "r1_sync_hold", "r1_sync_take_hold", "r1_sync_hold_text", "r1_note_inverter_clock", "r1_note_inverter_clock_invalid",

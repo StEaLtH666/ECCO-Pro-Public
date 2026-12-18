@@ -52,6 +52,7 @@ EDITOR_MODE_OUTSIDE = 126        # [CODE kEditorModeOutside, FW5-03] the editor'
 EDITOR_SOURCE_OUTSIDE = 125      # [CODE kEditorSourceOutside, FW6-04] the editor's own refusal reason: a staged Generator source (Generator, or Grid + Generator) that would INTRODUCE bit 1 of the source word: outside the saved profile's domain
 FP_REDUCE_ALLOWANCE_W = 1000     # [CODE kFpReduceAllowanceW, FW4-04, FW5-05] EVERY Free Power grant keeps this much room above the 500 W margin (FW4: a reduced grant only)
 CONFIG_POLL_S = 60               # [CODE interval 60s of poll_inverter_configuration] one completed configuration poll per minute (cfg_block_b_seq)
+LINK_OK_WINDOW_S = 30            # [CODE kLinkOkWindowS] FW-075: the inverter link flag is ON while a Modbus answer is at most this old
 SH_NONE, SH_TABLE_UNKNOWN, SH_CLOCK_UNKNOWN, SH_WOULD_RUN = 0, 1, 2, 3     # [CODE enum SyncHold]
 MODE_BITS = {"General": 0x04, "Backup": 0x08, "Charge": 0x10}            # [CODE the six apply scripts: staged mode -> bits 2..4 of the source word]
 PROTECTIVE_FLOOR_A = 120         # [CODE R1Facts::protective_floor_a default]
@@ -1606,7 +1607,13 @@ class R1Mixin:
         P_("ecco_ct_fresh", "on" if self.ct_fresh else "off")
         P_("ecco_ct_age_s", G.ct_age_s(self.ct, now) if self.ct.have else None)
         P_("ecco_import_data_trusted", "on" if self.import_trusted else "off")
-        P_("ecco_inverter_link_ok", "on" if self.link_ok else "off")
+        # [CODE FW-075] ON iff a Modbus answer arrived within 30 s: the pump's own bus operations (a durable commit is no answer) or a success of the legacy telemetry poller
+        # (r1_legacy_modbus_ok in poll_inverter_telemetry, every 10 s while telemetry is online). The simulator's pump issues no idle read, so the answer here is the legacy poll;
+        # link_ok False models an inverter that is silent (no answer of either source).
+        if self.link_ok and self.telemetry_online:
+            self.link_last_ms = now
+        link_on = bool(self.link_ok and self.link_last_ms is not None and K.elapsed_ms(now, self.link_last_ms) <= LINK_OK_WINDOW_S * 1000)
+        P_("ecco_inverter_link_ok", "on" if link_on else "off")
         est = self.est_w()
         latched = self.latched_ceiling_w()
         P_("ecco_gate_import_estimate_w", est if self.import_trusted else None)

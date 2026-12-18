@@ -586,6 +586,62 @@ check("WS-03: the 1 s tick tells the runtime when the Gentle lease engine decide
       "f.gentle_locked = id(gentle_operator_needed) || id(gentle_recovery_metadata_corrupt);" in lam and lam.index("f.gentle_active = ") < lam.index("f.gentle_locked = "))
 check("WS-06: the Force Restore gate reads the review's own register 230 evidence global (the lower of it and the overlay is the gate's live value)", "free_power_recovery_live_reg230" in json.dumps(scripts["free_power_recovery_force_restore"]))
 
+print("[19] FW-075: the inverter link flag follows the Modbus answers of the pump AND of the legacy telemetry poller; it is display and alerting only")
+
+
+def _lambdas(node, out):
+    """Every ESPHome lambda text under a YAML node (a dict with a 'lambda' key holds one)."""
+    if isinstance(node, dict):
+        if isinstance(node.get("lambda"), str):
+            out.append(node["lambda"])
+        for v in node.values():
+            _lambdas(v, out)
+    elif isinstance(node, list):
+        for v in node:
+            _lambdas(v, out)
+    return out
+
+
+def _seconds(v) -> int:
+    m = re.fullmatch(r"(\d+)(ms|s|min)", str(v))
+    return int(m.group(1)) // 1000 if m.group(2) == "ms" else int(m.group(1)) * (60 if m.group(2) == "min" else 1)
+
+
+tel_ok = [l for l in _lambdas(scripts["poll_inverter_telemetry"], []) if "id(telemetry_online).publish_state(true);" in l]
+check("exactly one telemetry lambda publishes telemetry_online ON (the success of the 150-196 read)", len(tel_ok) == 1)
+HOOK = "ecco_r1::r1_legacy_modbus_ok(ecco_r1::r1_rt(), millis());"
+check("that success reports a legacy Modbus answer to the runtime, with millis(), just before it publishes telemetry_online ON", len(tel_ok) == 1 and tel_ok[0].count(HOOK) == 1 and tel_ok[0].index(HOOK) < tel_ok[0].index("id(telemetry_online).publish_state(true);") and "publish_state(false)" not in tel_ok[0])
+check("the legacy hook is called from ONE place in the firmware (the telemetry success); the pump's r1_modbus_ok stays inside the header", text.count("r1_legacy_modbus_ok(") == 1 and "r1_modbus_ok(" not in text)
+cfg_ok = [l for l in _lambdas(scripts["poll_inverter_configuration_dispatch"], []) if "id(configuration_online).publish_state(ok);" in l]
+check("the configuration read success does NOT report an answer: it runs every 60 s, which is longer than the 30 s window (counting it would flap the flag)", len(cfg_ok) == 1 and "r1_legacy_modbus_ok" not in cfg_ok[0])
+tel_ivs = [i for i in fw["interval"] if '"id": "poll_inverter_telemetry"' in json.dumps(i)]
+cfg_ivs = [i for i in fw["interval"] if '"id": "poll_inverter_configuration"' in json.dumps(i) and "cfg_poll_owed" not in json.dumps(i)]  # the 2 s catch-up interval (cfg_poll_owed) is not the cadence
+check("the interval that starts the telemetry poll and the regular one that starts the configuration poll are each found exactly once", len(tel_ivs) == 1 and len(cfg_ivs) == 1)
+tel_iv = _seconds(tel_ivs[0]["interval"])
+cfg_iv = _seconds(cfg_ivs[0]["interval"])
+check("the telemetry poll runs every 10 s: three tries inside the 30 s window (a comfortable margin); the configuration poll's 60 s period is longer than the window", tel_iv == 10 and 3 * tel_iv <= 30 and cfg_iv == 60 and cfg_iv > 30, f"{tel_iv} {cfg_iv}")
+check("the idle watch stays off (no new bus traffic): the YAML never sets idle_watch_enabled and the hook adds no read", "idle_watch_enabled" not in text and "idle_watch_enabled" not in tel_ok[0])
+# nothing reads the link flag except the publication: every line of firmware/ that names link_have, link_last_ms or inverter_link_ok is one of the known ones
+FW_DIR = ROOT / "firmware"
+link_lines = []
+for fpath in sorted(list(FW_DIR.rglob("*.h")) + list(FW_DIR.rglob("*.yaml")) + list(FW_DIR.rglob("*.cpp"))):
+    for ln in fpath.read_text(encoding="utf-8").split("\n"):
+        if re.search(r"link_have|link_last_ms|inverter_link_ok", ln):
+            link_lines.append((fpath.name, ln.strip()))
+ALLOWED_LINK_LINES = [
+    ("ecco_r1_runtime.h", "bool ct_fresh = false, import_trusted = false, inverter_link_ok = false, planned_stop_owed = false, baseline_overdue = false;"),
+    ("ecco_r1_runtime.h", "bool link_have = false;"),
+    ("ecco_r1_runtime.h", "uint32_t link_last_ms = 0;"),
+    ("ecco_r1_runtime.h", "rt.link_have = true;"),
+    ("ecco_r1_runtime.h", "rt.link_last_ms = now_ms;"),
+    ("ecco_r1_runtime.h", "p.inverter_link_ok = rt.link_have && elapsed_ms(now, rt.link_last_ms) <= kLinkOkWindowS * 1000u;"),
+    ("ecco_clock_dongle_stage3_4_free_power.yaml", "id: ecco_inverter_link_ok"),
+    ("ecco_clock_dongle_stage3_4_free_power.yaml", "ecco_r1::pub_bool(id(ecco_inverter_link_ok), p.inverter_link_ok);"),
+]
+unknown = [x for x in link_lines if x not in ALLOWED_LINK_LINES]
+check("no firmware code reads the link state except its own publication (no start check, F4, URM, gate, protection tick or inhibit reads link_have or inverter_link_ok)", not unknown and len(link_lines) == len(ALLOWED_LINK_LINES), str(unknown))
+check("the runtime function that records an answer is the only writer of the link state, and the I/O result calls it only for operations that went over the bus", RUNTIME.count("rt.link_have = true;") == 1 and "if (ok && r1_purpose_is_modbus(p)) r1_modbus_ok(rt, f.now_ms);" in RUNTIME and RUNTIME.count("r1_modbus_ok(rt, ") == 2)
+
 print("")
 if FAILURES:
     print(f"FAILED: {len(FAILURES)} check(s)")

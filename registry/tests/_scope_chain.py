@@ -167,6 +167,7 @@ import _fixfw6_scope as _fixfw6  # noqa: E402
 import _fixfw7_scope as _fixfw7  # noqa: E402
 import _fixfw8_scope as _fixfw8  # noqa: E402
 import _ha7_scope as _ha7  # noqa: E402
+import _lnk1_scope as _lnk1  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _sgt1_scope as _sgt1  # noqa: E402
@@ -2240,7 +2241,24 @@ HA7 = Entry(
     note="the Phone Fold card (offline, not installed) and the eighth Production view: the HA manifest registers frontend/ecco-phone-fold-card, which hosts the weather card and the forecast dampening tile behind one phone heading; "
          "the dashboards comment says eight views (Real House) and one more preservation policy entry; display only: ZERO firmware, Home Assistant package, registry, Intelligence or ecco_core change, ZERO Modbus operation, nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8, HA7)
+# lnk1 (the inverter link flag, FW-075; _lnk1_scope.py): made on its own worktree from the v1 merge commit 217e4d92; appended at the end of the chain, so its parent is ha7. CHAIN-PINNED edit: the firmware YAML only (the success of the legacy
+# telemetry read reports a Modbus answer to the runtime through r1_legacy_modbus_ok, so ecco_inverter_link_ok means "a Modbus answer within 30 s" while the legacy side, not the R1 pump, is on the bus). The runtime header (the I/O result counts
+# only the operations that went over the bus, not the durable commits), the harness, the wiring suite and the simulator are not chain-pinned. No global, script, sensor, interval, durable commit or Modbus operation is added or removed
+# (measured by the seal helper). Nothing installed; ZERO Modbus operation.
+LNK1 = Entry(
+    id="lnk1", pr="LNK1", commit="unmerged",
+    reverts=dict(_lnk1.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "03139a08c110a30cc21cbcba2e7e0a903a13e2f8beb5055d76bf456f95acefe7"},   # sha256 (LF) of the firmware YAML after lnk1
+    deltas={},
+    added_files=_lnk1.ADDED_FILES,
+    frozen_reverts=dict(_lnk1.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(LNK1): hashes its parent ha7's fingerprint and every declaration above
+    fingerprint="cd7aa9432d3353f7e8ca841518f7c9df931de962137b0fdd7412061cae6c316e",
+    note="the inverter link flag (FW-075): the success of the legacy telemetry read reports a Modbus answer, so the flag means a Modbus answer within 30 s; durable commits no longer count as answers (runtime header); "
+         "no global, script, sensor, interval, durable commit or Modbus operation is added or removed; nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8, HA7, LNK1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

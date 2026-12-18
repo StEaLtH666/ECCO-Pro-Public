@@ -84,7 +84,8 @@ class LegacyMixin:
         self.ntp_frozen = False
         self.inverter_frozen = False
         self.config_online = True
-        self.link_ok = True
+        self.link_ok = True                        # False: the inverter answers nothing (see r1_publish, FW-075)
+        self.link_last_ms = None                   # [CODE rt.link_last_ms] the uptime of the last Modbus answer (the legacy telemetry poll is the one the simulator models)
         self.verified_corrections = 0
 
     def _stage_from_live(self, i: int) -> dict:
