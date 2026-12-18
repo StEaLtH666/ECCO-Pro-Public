@@ -4,19 +4,20 @@
 The Real House 3D card is "kept as is": its preservation gate (tools/ecco_dashboard_guard.py, the host policy, the private scene
 pack) is untouched by WP7. This suite runs the gate's own code (in process, no deploy, no host, no network) over the repository's
 real dashboard texts with a FICTIONAL site layer and proves, for each of `ecco_pro.yaml` (the legacy Overview, which WP7 never edits),
-`ecco_production.yaml` (the new everyday dashboard, whose eighth view, Real House, carries the same card block as the Overview) and `ecco_geek.yaml`:
+`ecco_production.yaml` (the new everyday dashboard, whose first view, the main page, carries the same card block as the Overview) and `ecco_geek.yaml`:
 
   [1] the tools/deploy-ha.ps1 classifier gates all three destinations (exit 0);
   [2] a generic render over a site that customised the 3D card is BLOCKED (exit 3), exactly as the gate is meant to;
   [3] make-policy builds the site policy from the real file, `apply` writes the site layer back into a fresh render and the result
       PASSES `check` and `verify-live` (the card sits at a pointer the gate can protect). Proved over the legacy Overview (the Real House
-      3D card) AND, since the owner's final dashboard decision of 16 Dec 2026 (HA7), over ecco_production.yaml, whose eighth view carries the
-      same card block: its ONE policy entry is built from the Overview's the same way and applied to the render before the first deploy. The
+      3D card) AND, since the owner's final dashboard decisions of 16 and 18 Dec 2026 (HA7 and the main page), over ecco_production.yaml, whose
+      first view carries the same card block (at /views/0/sections/1/cards/0): its ONE policy entry is built from the Overview's the same way and
+      applied to the render before the first deploy. The
       shell's own site layer (the plate pack and routing, one anchored `scene:` block shared by five views) is NOT covered by make-policy,
       which builds one pointer and refuses the alias-shared copies (see NEEDS COORDINATOR of the UI3 handover);
   [4] a card type that exists live and not in the candidate is BLOCKED (R4) for the new dashboards (nothing is dropped silently);
   [5] the legacy file is not touched by the builder (the builder's output set is exactly the two new files) and the 3D card block of
-      `ecco_production.yaml` (its eighth view) is byte-identical to the legacy Overview's card block.
+      `ecco_production.yaml` (its first view, the main page) is byte-identical to the legacy Overview's card block.
   [6] (HA8, review VH3-02) the FIRST deploy of the Production file, which is ABSENT on the host: the policy entry for it, built from the Overview's
       entry by tools/ecco_dashboard_repoint.py, applied to the render, and the order in which they may meet the host. Run through the REAL deploy module
       (tools/EccoDeploy.psm1, Invoke-EccoDashboardPreservationGate, over a fictional host: files behind an injected reader, no ssh) when PowerShell is
@@ -137,12 +138,12 @@ for fn, dest in DEST.items():
     check(f"{fn}: classify says gated (exit 0)", code == 0, out[:120])
 
 print("[2] and [3] the Real House card layer, over the real files with a fictional site layer")
-# the pointer prefix of the card's view: the Overview is the first view of the legacy file; Real House is the EIGHTH and LAST view of the Production file (HA7)
-CARD_VIEW = {"ecco_pro.yaml": "/views/0/sections/", "ecco_production.yaml": "/views/7/sections/"}
+# the pointer prefix of the card's view: the Overview is the first view of the legacy file; the Production file carries the card in its FIRST view too, the main page (18 Dec 2026; it was the eighth view, Real House, before)
+CARD_VIEW = {"ecco_pro.yaml": "/views/0/sections/", "ecco_production.yaml": "/views/0/sections/"}
 for fn in ("ecco_pro.yaml", "ecco_production.yaml"):
     dest = DEST[fn]
     base_text = (DASH / fn).read_bytes().decode("utf-8")
-    check(f"{fn}: LF text and exactly one 3D card ({'the Overview' if fn == 'ecco_pro.yaml' else 'the Real House view'})", "\r" not in base_text and base_text.count(f"type: {CARD}") == 1, str(base_text.count(f"type: {CARD}")))
+    check(f"{fn}: LF text and exactly one 3D card ({'the Overview' if fn == 'ecco_pro.yaml' else 'the main page'})", "\r" not in base_text and base_text.count(f"type: {CARD}") == 1, str(base_text.count(f"type: {CARD}")))
     base_doc = yaml.safe_load(base_text)
     ptrs = card_pointers(base_doc)
     check(f"{fn}: the 3D card has a protectable pointer", len(ptrs) == 1 and ptrs[0].startswith(CARD_VIEW[fn]), str(ptrs))
@@ -207,16 +208,18 @@ def card_block(text: str, ctype: str = CARD) -> list[str]:
 prod_text_now = (DASH / "ecco_production.yaml").read_bytes().decode("utf-8")
 pro_text_now = (DASH / "ecco_pro.yaml").read_bytes().decode("utf-8")
 check("the Real House 3D card block of the Overview is a real card block (it starts at its type line)", card_block(pro_text_now)[0].strip() == f"- type: {CARD}" and len(card_block(pro_text_now)) > 100, str(len(card_block(pro_text_now))))
-check("the Real House 3D card block of ecco_production.yaml (its eighth view) equals the Overview's block, line for line", card_block(prod_text_now) == card_block(pro_text_now), f"{len(card_block(prod_text_now))} vs {len(card_block(pro_text_now))} lines")
+check("the Real House 3D card block of ecco_production.yaml (its main page) equals the Overview's block, line for line", card_block(prod_text_now) == card_block(pro_text_now), f"{len(card_block(prod_text_now))} vs {len(card_block(pro_text_now))} lines")
 prod_doc_now = yaml.safe_load(prod_text_now)
 pro_doc_now = yaml.safe_load(pro_text_now)
-prod_card = prod_doc_now["views"][7]["sections"][1]["cards"][0]
+prod_card = prod_doc_now["views"][0]["sections"][1]["cards"][0]
 pro_card = pro_doc_now["views"][0]["sections"][2]["cards"][0]
-check("... and parsed, the two cards are equal and the eighth view is exactly Real House (path ecco-real-house) after the seven others", prod_card == pro_card and prod_card["type"] == CARD
-      and prod_doc_now["views"][7]["title"] == "Real House" and prod_doc_now["views"][7]["path"] == "ecco-real-house" and len(prod_doc_now["views"]) == 8, str([v["title"] for v in prod_doc_now["views"]]))
-check("the Real House card is in the Production file ONCE, and the Overview scene display (the first view's scene shell) is still there", prod_text_now.count(f"type: {CARD}") == 1 and prod_doc_now["views"][0]["sections"][1]["cards"][0]["type"] == "custom:ecco-scene-shell")
-check("the generator flag include_real_house_view is on (the owner's final decision), and with it on the card is KEPT, not retired",
-      B.INCLUDE_REAL_HOUSE_VIEW is True and (0, 2, 0) not in B.RETIRED and B.REAL_HOUSE_CARD == (0, 2, 0) and B.REAL_HOUSE_VIEW == ("Real House", "ecco-real-house", "mdi:home-lightning-bolt"))
+check("... and parsed, the two cards are equal, the card is in the FIRST view (path ecco-overview), and the file has seven views, none of them Real House", prod_card == pro_card and prod_card["type"] == CARD
+      and prod_doc_now["views"][0]["path"] == "ecco-overview" and len(prod_doc_now["views"]) == 7 and not [v for v in prod_doc_now["views"] if v["title"] == "Real House" or v["path"] == "ecco-real-house"], str([v["title"] for v in prod_doc_now["views"]]))
+check("the Real House card is in the Production file ONCE, and the generic scene shell is no longer on the main page (the strip, the house and the column of three cards are)",
+      prod_text_now.count(f"type: {CARD}") == 1 and card_pointers(prod_doc_now) == [B.REAL_HOUSE_POINTER] and "custom:ecco-scene-shell" not in json.dumps(prod_doc_now["views"][0])
+      and [[c["type"] for c in s["cards"]] for s in prod_doc_now["views"][0]["sections"]] == [["custom:ecco-status-strip-card"], [CARD], ["custom:ecco-charging-card", "custom:ecco-strategy-card", "custom:ecco-controls-card"]])
+check("the card is KEPT, not retired, and its place is the builder's named pointer",
+      (0, 2, 0) not in B.RETIRED and B.REAL_HOUSE_CARD == (0, 2, 0) and B.REAL_HOUSE_POINTER == "/views/0/sections/1/cards/0" and not hasattr(B, "REAL_HOUSE_VIEW") and not hasattr(B, "INCLUDE_REAL_HOUSE_VIEW"))
 
 print("[6] the first deploy of the Production file (absent on the host): the order, through the real deploy module over a fictional host")
 PRO_DEST, PROD_DEST = DEST["ecco_pro.yaml"], DEST["ecco_production.yaml"]
@@ -230,7 +233,7 @@ pol_both_f = str(TMP / "six.policy.both.json")
 rbuf = io.StringIO()
 with contextlib.redirect_stdout(rbuf), contextlib.redirect_stderr(rbuf):
     rcode = RP.main(["--policy", pol_pro_f, "--from-destination", PRO_DEST, "--to-destination", PROD_DEST, "--to-pointer", prod_ptr, "--out", pol_both_f])
-check("tools/ecco_dashboard_repoint.py makes the Production entry from the Overview's (the card is at /views/7/sections/1/cards/0 in the Production file)", rcode == 0 and prod_ptr == "/views/7/sections/1/cards/0" and Path(pol_both_f).exists(), rbuf.getvalue()[:200])
+check("tools/ecco_dashboard_repoint.py makes the Production entry from the Overview's (the card is at /views/0/sections/1/cards/0 in the Production file: the main page)", rcode == 0 and prod_ptr == "/views/0/sections/1/cards/0" == B.REAL_HOUSE_POINTER and Path(pol_both_f).exists(), rbuf.getvalue()[:200])
 prod_applied_f = str(TMP / "six.prod.applied")
 code, out = run(["apply", "--policy", pol_both_f, "--destination", PROD_DEST, "--candidate", prod_generic_f, "--out", prod_applied_f])
 check("apply writes the site layer into the real generic Production render (the re-pointed protect hash matches: it is the Overview's block)", code == 0 and Path(prod_applied_f).exists(), out[:300])
@@ -311,6 +314,82 @@ else:
     check("C2 ... and the generic render is BLOCKED (the candidate removes the protected layer)", g("C2")["threw"] is True and "BLOCKED" in g("C2")["message"] and GATE in g("C2")["message"], g("C2")["message"][:300])
     check("C3 ... and the Overview deploy passes again (both files exist on the host)", g("C3")["threw"] is False and g("C3")["line"] == f"{GATE}: PASS", str(g("C3")))
     check("the dry run printed no site value", all(v not in proc.stdout.decode("utf-8", "replace") for v in (SITE_PACK, SITE_VALUE, SITE_TYPE)))
+
+
+print("[7] the Production file is ALREADY on the host and protected at the OLD pointer (/views/7/sections/1/cards/0): moving the entry to the main page, with the guard's own commands")
+# A FICTIONAL old layout is made from the real new file (the card moved back to an eighth view named Real House), because the real old file is history; the site values are fictional too.
+class _NoAlias(yaml.SafeDumper):
+    def ignore_aliases(self, data):
+        return True
+OLD_PTR_PROD = "/views/7/sections/1/cards/0"
+new_doc = yaml.safe_load(prod_text_now)
+old_doc = json.loads(json.dumps(new_doc))
+house_sec = old_doc["views"][0]["sections"].pop(1)
+old_doc["views"][0]["sections"].insert(1, {"type": "grid", "column_span": 4, "cards": [{"type": "custom:ecco-scene-shell", "mode": "home", "title": "Tonight at home"}]})
+old_doc["views"].append({"title": "Real House", "path": "ecco-real-house", "type": "sections", "sections": [json.loads(json.dumps(old_doc["views"][0]["sections"][0])), house_sec]})
+old_generic_text = yaml.dump(old_doc, Dumper=_NoAlias, sort_keys=False, allow_unicode=True, width=1000)
+check("the fictional old layout has the card at the old pointer, the new real file has it at the new pointer, and the card subtree is the same in both",
+      card_pointers(yaml.safe_load(old_generic_text)) == [OLD_PTR_PROD] and card_pointers(new_doc) == [B.REAL_HOUSE_POINTER] and prod_card == yaml.safe_load(old_generic_text)["views"][7]["sections"][1]["cards"][0])
+old_live_text = site_variant(old_generic_text)                       # what the host holds today: the old layout with the site's card
+old_generic_f, old_live_f = w("seven.old.generic", old_generic_text), w("seven.old.live", old_live_text)
+# the policy on the host today: the Overview's entry and the Production entry at the OLD pointer (made the way README.md "First deploy" made it)
+pol_host_f = str(TMP / "seven.policy.host.json")
+rbuf = io.StringIO()
+with contextlib.redirect_stdout(rbuf), contextlib.redirect_stderr(rbuf):
+    rcode = RP.main(["--policy", pol_pro_f, "--from-destination", PRO_DEST, "--to-destination", PROD_DEST, "--to-pointer", OLD_PTR_PROD, "--out", pol_host_f])
+check("the host policy today (Overview entry plus the Production entry at the OLD pointer) is made with the repoint script", rcode == 0 and Path(pol_host_f).exists(), rbuf.getvalue()[:200])
+code, out = run(["verify-live", "--policy", pol_host_f, "--destination", PROD_DEST, "--live", old_live_f])
+check("BASELINE: verify-live of the host's Production file under the host's policy PASSES (the file on the host carries the site's block at the old pointer)", code == 0 and first_line(out) == f"{GATE}: PASS", out[:200])
+# the step the deploy plan needs: the repoint script REFUSES to re-point when the policy already has the Production entry (it never edits an entry in place)
+rbuf = io.StringIO()
+with contextlib.redirect_stdout(rbuf), contextlib.redirect_stderr(rbuf):
+    rcode = RP.main(["--policy", pol_host_f, "--from-destination", PRO_DEST, "--to-destination", PROD_DEST, "--to-pointer", B.REAL_HOUSE_POINTER, "--out", str(TMP / "seven.refused.json")])
+check("the repoint script REFUSES to build the new entry from the host policy as it is today (the policy already has a Production entry): nothing is written", rcode == 3 and "already has an entry" in rbuf.getvalue() and not (TMP / "seven.refused.json").exists(), rbuf.getvalue()[:200])
+# the new policy: built from the policy WITHOUT the Production entry (the Overview-only policy, the owner's kept `host-policy.json` backup) to the NEW pointer
+pol_new_f = str(TMP / "seven.policy.new.json")
+rbuf = io.StringIO()
+with contextlib.redirect_stdout(rbuf), contextlib.redirect_stderr(rbuf):
+    rcode = RP.main(["--policy", pol_pro_f, "--from-destination", PRO_DEST, "--to-destination", PROD_DEST, "--to-pointer", B.REAL_HOUSE_POINTER, "--out", pol_new_f])
+check("the NEW policy (Overview entry, Production entry at the main page pointer) is made from the Overview-only policy with the repoint script", rcode == 0 and Path(pol_new_f).exists(), rbuf.getvalue()[:200])
+host_pol, new_pol = json.loads(Path(pol_host_f).read_text(encoding="utf-8")), json.loads(Path(pol_new_f).read_text(encoding="utf-8"))
+check("the two policies differ in ONE thing: the Production entry's pointers (the Overview entry, the gate, the hash of the protected card and the overlay values are identical)",
+      host_pol["dashboards"][0] == new_pol["dashboards"][0] and host_pol["gate"] == new_pol["gate"]
+      and host_pol["dashboards"][1]["protect"][0]["sha256"] == new_pol["dashboards"][1]["protect"][0]["sha256"] and new_pol["dashboards"][1]["protect"][0]["pointer"] == B.REAL_HOUSE_POINTER
+      and host_pol["dashboards"][1]["protect"][0]["pointer"] == OLD_PTR_PROD
+      and [o["value"] for o in host_pol["dashboards"][1]["overlay"]] == [o["value"] for o in new_pol["dashboards"][1]["overlay"]]
+      and all(o["pointer"].startswith(B.REAL_HOUSE_POINTER + "/") for o in new_pol["dashboards"][1]["overlay"]))
+# the applied candidate for the new layout, and what each command says about it
+applied_new_f = str(TMP / "seven.new.applied")
+code, out = run(["apply", "--policy", pol_new_f, "--destination", PROD_DEST, "--candidate", prod_generic_f, "--out", applied_new_f])
+check("apply under the NEW policy writes the site layer into the real generic Production render (main page pointer)", code == 0 and Path(applied_new_f).exists(), out[:300])
+applied_new_text = Path(applied_new_f).read_bytes().decode("utf-8")
+check("the applied new file carries the site's block and not the generic one, ONCE, at the main page pointer", SITE_TYPE in applied_new_text and SITE_PACK in applied_new_text and SITE_VALUE in applied_new_text
+      and f"type: {CARD}" not in applied_new_text and card_pointers(yaml.safe_load(applied_new_text), SITE_TYPE) == [B.REAL_HOUSE_POINTER])
+code, out = run(["verify-live", "--policy", pol_new_f, "--destination", PROD_DEST, "--live", applied_new_f])
+check("verify-live under the NEW policy PASSES on the applied new file", code == 0 and first_line(out) == f"{GATE}: PASS", out[:200])
+code, out = run(["verify-live", "--policy", pol_new_f, "--destination", PROD_DEST, "--live", prod_generic_f])
+check("verify-live under the NEW policy BLOCKS the generic render at the new pointer (exit 3): the control that shows the check can fail", code == 3 and first_line(out) == f"{GATE}: BLOCKED" and "differs from the site policy" in out, out[:300])
+check("... and prints no site value", SITE_PACK not in out and SITE_VALUE not in out and SITE_TYPE not in out)
+code, out = run(["verify-live", "--policy", pol_new_f, "--destination", PROD_DEST, "--live", old_live_f])
+check("verify-live under the NEW policy BLOCKS the OLD layout on the host (it is the drift the plan has to recover from, expected until the file is replaced)", code == 3 and first_line(out) == f"{GATE}: BLOCKED", out[:300])
+# the gate the deploy runs, in each order
+code, out = run(["check", "--destination", PROD_DEST, "--live", old_live_f, "--candidate", applied_new_f, "--policy", pol_host_f])
+check("ORDER 1 (file first, OLD policy still on the host): the deploy is BLOCKED (the candidate removes the protected layer at the old pointer): the policy must be moved FIRST", code == 3 and first_line(out) == f"{GATE}: BLOCKED" and "candidate" in out, out[:300])
+code, out = run(["check", "--destination", PROD_DEST, "--live", old_live_f, "--candidate", applied_new_f, "--policy", pol_new_f])
+check("ORDER 2 (NEW policy first, no flag): the deploy is BLOCKED, and the gate names the drift-recovery option (the live file differs from the policy at the protected pointer)", code == 3 and first_line(out) == f"{GATE}: BLOCKED" and "allow-drift-recovery" in out, out[:400])
+code, out = run(["check", "--destination", PROD_DEST, "--live", old_live_f, "--candidate", applied_new_f, "--policy", pol_new_f, "--allow-drift-recovery"])
+check("ORDER 2 (NEW policy first, WITH --allow-drift-recovery, which deploy-ha.ps1 spells -AllowDriftRecovery): the APPLIED new file PASSES with a WARNING", code == 0 and first_line(out) == f"{GATE}: PASS" and "WARNING" in out, out[:400])
+check("... and prints no site value", SITE_PACK not in out and SITE_VALUE not in out and SITE_TYPE not in out)
+code, out = run(["check", "--destination", PROD_DEST, "--live", old_live_f, "--candidate", prod_generic_f, "--policy", pol_new_f, "--allow-drift-recovery"])
+check("ORDER 2 with the flag, the GENERIC render is still BLOCKED (the flag only forgives the live half: the candidate must carry the protected layer exactly)", code == 3 and first_line(out) == f"{GATE}: BLOCKED", out[:300])
+code, out = run(["check", "--destination", PROD_DEST, "--live", applied_new_f, "--candidate", applied_new_f, "--policy", pol_new_f])
+check("AFTER the replacement: the applied new file over itself passes under the NEW policy with no flag (the host and the policy agree again)", code == 0 and first_line(out) == f"{GATE}: PASS" and "WARNING" not in out, out[:300])
+code, out = run(["check", "--destination", PROD_DEST, "--live", applied_new_f, "--candidate", prod_generic_f, "--policy", pol_new_f])
+check("AFTER the replacement: a later generic deploy is BLOCKED under the NEW policy (the protection holds at the new pointer)", code == 3 and first_line(out) == f"{GATE}: BLOCKED", out[:300])
+code, out = run(["verify-live", "--policy", pol_host_f, "--destination", PROD_DEST, "--live", old_live_f])
+check("ROLLBACK: with the OLD policy put back and the OLD file restored, verify-live passes again (the old pair is a consistent state)", code == 0 and first_line(out) == f"{GATE}: PASS", out[:200])
+code, out = run(["verify-live", "--policy", pol_host_f, "--destination", PROD_DEST, "--live", applied_new_f])
+check("ROLLBACK ORDER: the OLD policy with the NEW file on the host is NOT a consistent state (BLOCKED): the policy and the file are always put back as a pair", code == 3 and first_line(out) == f"{GATE}: BLOCKED", out[:300])
 
 shutil.rmtree(TMP, ignore_errors=True)
 print()

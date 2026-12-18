@@ -140,8 +140,9 @@ def walk(node):
 
 walk(prod["views"])
 check("every Production strip and every scene shell reads the one grid-connection flag (the cards decide GRID OUTAGE on an exact off; their node suites prove it)",
-      # CHANGED DELIBERATELY (HA7, the owner's final dashboard decision of 16 Dec 2026): the eighth Production view, Real House, starts with the status strip like every view: EIGHT strips (before: seven); the five shells are unchanged
-      len(strips) == 8 and all(s["entities"].get("grid_connected") == GRID for s in strips) and len(shells) == 5 and all(s["nodes"].get("grid_outage") == GRID for s in shells),
+      # CHANGED DELIBERATELY (the owner's decision of 18 Dec 2026, the real house on the main page): the eighth Production view, Real House, is gone (SEVEN strips, one per view), and the Overview no longer hosts a
+      # scene shell (FOUR shells: Gentle, Charge and export, Intelligence, Power flow); the strips and the remaining shells all still read the one grid-connection flag
+      len(strips) == 7 and all(s["entities"].get("grid_connected") == GRID for s in strips) and len(shells) == 4 and all(s["nodes"].get("grid_outage") == GRID for s in shells),
       f"{len(strips)} strips, {len(shells)} shells")
 
 print("")

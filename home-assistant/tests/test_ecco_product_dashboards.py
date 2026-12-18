@@ -5,10 +5,9 @@ The two dashboards (home-assistant/dashboards/ecco_production.yaml and ecco_geek
 cards by home-assistant/dashboards/build_product_dashboards.py. This suite proves:
 
   1. REPRODUCIBLE: both files equal a fresh build of the builder, byte for byte; LF only, ASCII, no tab, no trailing space on a new line.
-  2. SHAPE: Production has exactly the eight views Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System
-     Health and Real House (the eighth and last: the installed Overview's personalised 3D Energy Flow card, HA7); Geek has Geek Mode, Inverter / Advanced, Safety, Manual Controls; view paths are unique; the legacy ecco_pro.yaml is untouched by this
-     work (it still has its eleven views); every view starts with the status strip (STOP GRID CHARGING always visible) and every Production view
-     has exactly one scene shell with the dock cards of its mode (UI3, phase 2).
+  2. SHAPE: Production has exactly the seven views Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling and System
+     Health (the Overview, the main page since 18 Dec 2026, carries the installed Overview's personalised 3D Energy Flow card, the ONLY 3D card of the file); Geek has Geek Mode, Inverter / Advanced, Safety, Manual Controls; view paths are unique; the legacy ecco_pro.yaml is untouched by this
+     work (it still has its eleven views); every view starts with the status strip (STOP GRID CHARGING always visible) and the Gentle, Charge and export, Intelligence and Power flow views have exactly one scene shell with the dock cards of its mode (UI3, phase 2); the Overview has none (section [9b]).
   3. NO FUNCTION LOST: every card of the legacy dashboard is reused byte for byte (or with the builder's declared TEXT_EDITS), or is on the
      builder's DROPPED list and then has an identical (apart from comments, blank lines and the grid column width) twin that IS kept, or is one
      of the three Power Flow chart copies replaced by the one chart card, or is a heading renamed by exactly one text edit, or is RETIRED with a
@@ -81,9 +80,9 @@ for nm, t in (("production", prod_text), ("geek", geek_text)):
 # ------------------------------------------------------------------------------------------------------------------------------
 print("[2] shape")
 # UI3 (owner direction 14 Dec, UI_SPEC 4.2): seven Production views; before: Overview, Intelligence, Settings and Scheduling, System Health.
-# HA7 (the owner's final dashboard decision of 16 Dec 2026, "Add the original personalised Real House 3D Energy Flow card as the eighth Production dashboard page, named Real House"): the eighth and last view is Real House.
-check("Production views", [v["title"] for v in prod["views"]] == ["Overview", "Gentle", "Charge and export", "Intelligence", "Power flow", "Settings and Scheduling", "System Health", "Real House"], str([v["title"] for v in prod["views"]]))
-check("Production view paths are the ones the shell's navigation and the cards' links name", [v["path"] for v in prod["views"]] == ["ecco-overview", "ecco-gentle", "ecco-charge-export", "ecco-intelligence", "ecco-power-flow", "ecco-settings", "ecco-system-health", "ecco-real-house"])
+# CHANGED DELIBERATELY (the owner's decision of 18 Dec 2026, "replace this": the real house on the main page): the eighth view, Real House (HA7, 16 Dec 2026), is gone. Its card moved into the first view, so Production has SEVEN views again.
+check("Production views", [v["title"] for v in prod["views"]] == ["Overview", "Gentle", "Charge and export", "Intelligence", "Power flow", "Settings and Scheduling", "System Health"], str([v["title"] for v in prod["views"]]))
+check("Production view paths are the ones the shell's navigation and the cards' links name (no ecco-real-house view any more)", [v["path"] for v in prod["views"]] == ["ecco-overview", "ecco-gentle", "ecco-charge-export", "ecco-intelligence", "ecco-power-flow", "ecco-settings", "ecco-system-health"])
 check("Geek views", [v["title"] for v in geek["views"]] == ["Geek Mode", "Inverter / Advanced", "Safety", "Manual Controls"], str([v["title"] for v in geek["views"]]))
 paths = [v["path"] for v in prod["views"]] + [v["path"] for v in geek["views"]]
 check("view paths are unique across both dashboards", len(paths) == len(set(paths)), str(paths))
@@ -127,8 +126,8 @@ for vi in range(len(src.views)):
                     missing.append(key)
             elif blk in all_new:
                 kept.append(key)
-            elif key == B.REAL_HOUSE_CARD and B.INCLUDE_REAL_HOUSE_VIEW and "\n".join(B.card_only(src.card(*key))) in all_new:
-                # HA7: the Real House 3D card is KEPT in the eighth view, byte for byte, without the trailing blank lines and the comment of the NEXT legacy section that its YAML span runs over
+            elif key == B.REAL_HOUSE_CARD and "\n".join(B.card_only(src.card(*key))) in all_new:
+                # the Real House 3D card is KEPT on the main page (the first view), byte for byte, without the trailing blank lines and the comment of the NEXT legacy section that its YAML span runs over
                 kept.append(key)
             elif key in B.RETIRED:
                 retired.append(key)
@@ -232,7 +231,7 @@ geek_strips = []
 walk(geek["views"], lambda m: geek_strips.append(m) if m.get("type") == "custom:ecco-status-strip-card" else None)
 walk(geek["views"], lambda m: panels.append(m) if m.get("type") == "custom:ecco-recovery-panel-card" else None)
 # UI3: the strip is the first block of EVERY view (UI_SPEC 1.3, 4.2, 4.3); before: one strip on the Production Overview only
-check("one status strip per view (8 in Production, 4 in Geek, all the same mapping) and one Recovery panel (Geek)", len(strips) == 8 and len(geek_strips) == 4 and len(panels) == 1
+check("one status strip per view (7 in Production, 4 in Geek, all the same mapping) and one Recovery panel (Geek)", len(strips) == 7 and len(geek_strips) == 4 and len(panels) == 1
       and all(x["entities"] == strips[0]["entities"] for x in strips + geek_strips))
 check("every view starts with the status strip, in the first section, with STOP GRID CHARGING always visible (f4_always) and the strip's one control the same button",
       all(v["sections"][0]["cards"][0]["type"] == "custom:ecco-status-strip-card" and v["sections"][0]["cards"][0].get("f4_always") is True for v in prod["views"] + geek["views"]))
@@ -288,7 +287,7 @@ check("F4 is the same button on the status strip and on the Recovery panel", str
 check("the Production status strip is the first section of every view", all(v["sections"][0]["cards"][0]["type"] == "custom:ecco-status-strip-card" for v in prod["views"]))
 check("the status strip is not wrapped by the mode shell (the shell refuses a control in its always-visible list)", "custom:ecco-mode-shell" not in prod_text and "custom:ecco-mode-shell" not in geek_text)
 # UI3 (owner direction of 14 Dec 2026, item 4): STOP GRID CHARGING is consistently accessible in Production, so every strip is configured f4_always. Before: "not configured always-on in Production" (UI-12).
-check("the F4 region is configured always-on in Production (owner direction 14 Dec, item 4): every strip carries f4_always: true (eight views, the Real House view included: STOP GRID CHARGING is on every page)", all(x.get("f4_always") is True for x in strips) and prod_text.count("f4_always: true") == 8)
+check("the F4 region is configured always-on in Production (owner direction 14 Dec, item 4): every strip carries f4_always: true (seven views: STOP GRID CHARGING is on every page, the main page included)", all(x.get("f4_always") is True for x in strips) and prod_text.count("f4_always: true") == 7)
 
 # ------------------------------------------------------------------------------------------------------------------------------
 geek_mode_text = json.dumps(geek["views"][0])
@@ -437,9 +436,9 @@ node_keys, today_keys, prot_keys, nav_keys = (ts_list(SHELL_CFG, c) for c in ("N
 check("the card sources expose their key lists", len(node_keys) == 8 and len(today_keys) == 9 and len(prot_keys) == 2 and len(nav_keys) == 4, f"{len(node_keys)} {len(today_keys)} {len(prot_keys)} {len(nav_keys)}")
 shells = []
 walk(prod["views"], lambda m: shells.append(m) if m.get("type") == "custom:ecco-scene-shell" else None)
-check("five Production views carry one scene shell each, as the second block after the strip", len(shells) == 5)
+check("four Production views carry one scene shell each, as the second block after the strip (the Overview has none since 18 Dec 2026)", len(shells) == 4)
 modes = [v["sections"][1]["cards"][0].get("mode") for v in prod["views"] if v["sections"][1]["cards"][0].get("type") == "custom:ecco-scene-shell"]
-check("the five shell modes are used in their views: home, gentle, masters, strategy, history (Settings and System Health have no scene)", modes == ["home", "gentle", "masters", "strategy", "history"], str(modes))
+check("the four shell modes are used in their views: gentle, masters, strategy, history (Overview, Settings and System Health have no scene shell)", modes == ["gentle", "masters", "strategy", "history"], str(modes))
 check("every shell node, today, protections and nav key is one the shell knows, and its strip_entities is the strip's mapping",
       all(set(c["nodes"]) <= set(node_keys) and set(c.get("today", {})) <= set(today_keys) and set(c["protections"]) <= set(prot_keys) and set(c.get("nav", {})) - {"paths"} <= set(nav_keys)
           and c["strip_entities"] == strips[0]["entities"] for c in shells))
@@ -447,29 +446,80 @@ check("every shell has the five live nodes the pins need and the mains flag that
 check("the mains flag of the shell and of the strip is the one entity (exactly off is an outage, anything else is unknown)", all(c["nodes"]["grid_outage"] == strips[0]["entities"]["grid_connected"] for c in shells))
 check("the shell's battery node is the dongle's own sensor (discharge positive), the sign the pins' words expect, never the chart-flipped one", all(c["nodes"]["battery_power"].endswith("_ecco_battery_output_power") for c in shells))
 docks = [d for c in shells for d in c["docks"]]
-check("the docks are exactly: Tonight and Tomorrow (Overview), Gentle, the two masters, Today and Tomorrow strategy, the chart", [d["type"].split(":")[1] + ":" + str(d.get("view", "")) for d in docks] ==
-      ["ecco-charging-card:tonight", "ecco-strategy-card:tomorrow-dock", "ecco-charging-card:gentle", "ecco-charging-card:master", "ecco-exporting-card:", "ecco-strategy-card:today", "ecco-strategy-card:tomorrow", "ecco-power-flow-chart-card:"], str([d["type"] for d in docks]))
+check("the docks are exactly: Gentle, the two masters, Today and Tomorrow strategy, the chart (the Tonight and Tomorrow cards of the Overview are standalone cards of the main page's column, section [9b])", [d["type"].split(":")[1] + ":" + str(d.get("view", "")) for d in docks] ==
+      ["ecco-charging-card:gentle", "ecco-charging-card:master", "ecco-exporting-card:", "ecco-strategy-card:today", "ecco-strategy-card:tomorrow", "ecco-power-flow-chart-card:"], str([d["type"] for d in docks]))
 charging_views = ts_list("ecco-charging-card/src/config.ts", "VIEWS")
 strategy_views = ts_list("ecco-strategy-card/src/config.ts", "VIEWS")
 check("every charging and strategy card names a view its card knows; the charging cards name the device and the plan helpers", charging_views == ["tonight", "gentle", "master", "settings", "full"] and strategy_views == ["both", "today", "tomorrow", "tomorrow-dock"]
       and all(c["view"] in charging_views and c["device"] == "ecco_clock_dongle" and set(c["plan"]) <= {"entity_prefix", "reserve", "battery_soc", "control_lock"} for c in charging_cards)
       and all(c["view"] in strategy_views for c in [d for d in docks if d["type"] == "custom:ecco-strategy-card"]))
+strategy_cards_all = []
+walk(prod["views"], lambda m: strategy_cards_all.append(m) if m.get("type") == "custom:ecco-strategy-card" else None)
 dump_required = ts_list("ecco-exporting-card/src/config.ts", "REQUIRED")   # a non-exported const of the card's config.ts
 check("the Exporting card has every key its validator requires", dump_required and set(dump_required) <= set(exporting_cards[0]["dump_to_grid"]), str(set(dump_required) - set(exporting_cards[0]["dump_to_grid"])))
 controls = []
 walk(prod["views"], lambda m: controls.append(m) if m.get("type") == "custom:ecco-controls-card" else None)
-check("one Controls card on the Overview, with the reserve helper the guarded reserve script writes", len(controls) == 1 and controls[0]["plan"]["reserve"] == "input_number.ecco_minimum_reserve_soc" and prod["views"][0]["sections"][2]["cards"][0] is controls[0])
-check("the two cards that link to another view use the dashboard's registered path (ecco-production)", all(d.get("link", "/ecco-production/x").startswith("/ecco-production/") for d in docks) and all(c.get(k, "/ecco-production/x").startswith("/ecco-production/") for c in charging_cards for k in ("gentle_path", "settings_path")))
+check("one Controls card on the Overview, with the reserve helper the guarded reserve script writes", len(controls) == 1 and controls[0]["plan"]["reserve"] == "input_number.ecco_minimum_reserve_soc" and prod["views"][0]["sections"][2]["cards"][2] is controls[0])
+check("the two cards that link to another view use the dashboard's registered path (ecco-production)", all(d.get("link", "/ecco-production/x").startswith("/ecco-production/") for d in strategy_cards_all) and all(c.get(k, "/ecco-production/x").startswith("/ecco-production/") for c in charging_cards for k in ("gentle_path", "settings_path")))
 check("no card of the new set carries the Intelligence ids, a plate, an address or a token (the shell's scene block names only the sun and the weather)", all(set(c["scene"]) <= {"sun", "weather"} for c in shells))
 check("the Production Settings view carries the Charging settings card (flat) and the guarded TOU card; the Intelligence view carries both strategy docks and the compact weather card",
       [c["type"] for c in prod["views"][5]["sections"][1]["cards"]] == ["heading", "custom:ecco-charging-card", "custom:ecco-tou-settings-card", "markdown"]
       and [c["type"] for c in prod["views"][3]["sections"][2]["cards"]] == ["custom:ecco-phone-fold-card"]
       and [c["type"] for c in prod["views"][3]["sections"][2]["cards"][0]["cards"]] == ["custom:ecco-weather-solar-card", "entities"])
-check("the generator flag include_real_house_view is ON (the owner's final decision of 16 Dec 2026): the Real House 3D card is in Production ONCE, as the eighth and last view, next to the Overview's scene shell, and its legacy card is kept (not retired)",
-      B.INCLUDE_REAL_HOUSE_VIEW is True and prod_text.count("type: custom:ecco-flow-3d-card") == 1 and prod["views"][7]["sections"][1]["cards"][0]["type"] == "custom:ecco-flow-3d-card" and (0, 2, 0) not in B.RETIRED and (0, 2, 0) in kept
-      and prod["views"][0]["sections"][1]["cards"][0]["type"] == "custom:ecco-scene-shell")
-check("the Real House view is the strip first, then the card ALONE (no other card, no other section): nothing else was added to that page", [c["type"] for s in prod["views"][7]["sections"] for c in s["cards"]] == ["custom:ecco-status-strip-card", "custom:ecco-flow-3d-card"], str([c["type"] for s in prod["views"][7]["sections"] for c in s["cards"]]))
-check("the card of the Real House view is the Overview's card, parsed equal (the byte-for-byte block comparison is in test_ecco_product_dashboards_gate.py [5])", prod["views"][7]["sections"][1]["cards"][0] == legacy["views"][0]["sections"][2]["cards"][0])
+# ------------------------------------------------------------------------------------------------------------------------------
+print("[9b] the main page (the owner's decision of 18 Dec 2026): the real house, large on the left; the Charging, Strategy and Controls cards in a column on the right")
+HOUSE = "custom:ecco-flow-3d-card"
+def pointers_of(doc, ctype):
+    """RFC 6901 pointers of every mapping of type `ctype` in a parsed dashboard."""
+    found = []
+    def go(o, path):
+        if isinstance(o, dict):
+            if o.get("type") == ctype:
+                found.append("/" + "/".join(str(x) for x in path))
+            for k, v in o.items():
+                go(v, path + [k])
+        elif isinstance(o, list):
+            for i, v in enumerate(o):
+                go(v, path + [i])
+    go(doc, [])
+    return found
+main = prod["views"][0]
+secs = main["sections"]
+check("Production holds EXACTLY ONE 3D card (the owner's preservation tooling and test_flow_3d_card.py require it), and it is in the first view at the pointer the builder names",
+      prod_text.count("type: " + HOUSE) == 1 and pointers_of(prod, HOUSE) == [B.REAL_HOUSE_POINTER] == ["/views/0/sections/1/cards/0"], str(pointers_of(prod, HOUSE)))
+check("no Production view is called Real House, no view has the path ecco-real-house, and the generator has no switch or constant for such a view any more",
+      not [v for v in prod["views"] if v["title"] == "Real House" or v["path"] == "ecco-real-house"] and "ecco-real-house" not in prod_text and not hasattr(B, "REAL_HOUSE_VIEW") and not hasattr(B, "INCLUDE_REAL_HOUSE_VIEW")
+      and len(prod["views"]) == 7)
+check("the legacy Real House card is KEPT (not retired), and the card of the main page is the installed Overview's card, parsed equal (the byte-for-byte block comparison is in test_ecco_product_dashboards_gate.py [5])",
+      B.REAL_HOUSE_CARD == (0, 2, 0) and (0, 2, 0) not in B.RETIRED and (0, 2, 0) in kept and secs[1]["cards"][0] == legacy["views"][0]["sections"][2]["cards"][0])
+check("the main page has exactly three sections: the strip, the house alone, and the column of three cards",
+      [[c["type"] for c in s["cards"]] for s in secs] == [["custom:ecco-status-strip-card"], [HOUSE], ["custom:ecco-charging-card", "custom:ecco-strategy-card", "custom:ecco-controls-card"]],
+      str([[c["type"] for c in s["cards"]] for s in secs]))
+check("PHONE (one column): the page flows strip, the house, then the right-hand cards in the order Tonight (Charging), Tomorrow (Strategy), Controls: the cards in document order",
+      [c["type"] for s in secs for c in s["cards"]] == ["custom:ecco-status-strip-card", HOUSE, "custom:ecco-charging-card", "custom:ecco-strategy-card", "custom:ecco-controls-card"])
+check("DESKTOP and TABLET: a sections view of three columns at most; the strip spans all three, the house two (about two thirds), the column one (about one third)",
+      main.get("type") == "sections" and main.get("max_columns") == B.MAIN_PAGE_COLUMNS == 3 and [s["column_span"] for s in secs] == [3, 2, 1]
+      and (B.MAIN_HOUSE_SPAN, B.MAIN_COLUMN_SPAN) == (2, 1) and secs[0]["column_span"] == B.MAIN_PAGE_COLUMNS and secs[1]["column_span"] + secs[2]["column_span"] == B.MAIN_PAGE_COLUMNS
+      and all(v.get("max_columns") == 4 for v in prod["views"][1:]))
+check("the status strip is the first card of the first section of the main page, full width and always visible (f4_always), and it is a top-level card: not inside a fold, a phone fold or a shell",
+      secs[0]["cards"][0]["type"] == "custom:ecco-status-strip-card" and secs[0]["cards"][0].get("f4_always") is True and len(secs[0]["cards"]) == 1 and secs[0]["cards"][0]["grid_options"] == {"columns": "full", "rows": "auto"})
+inside = []
+walk(main, lambda m: inside.append(m["type"]) if m.get("type") in ("custom:ecco-fold-card", "custom:ecco-phone-fold-card", "custom:ecco-scene-shell", "custom:ecco-mode-shell") else None)
+check("the main page has no fold, no phone fold and NO scene shell (the generic illustration is gone from it); the shells of the other four views stay", inside == [] and "custom:ecco-scene-shell" not in json.dumps(main)
+      and [v["path"] for v in prod["views"] if "custom:ecco-scene-shell" in json.dumps(v)] == ["ecco-gentle", "ecco-charge-export", "ecco-intelligence", "ecco-power-flow"])
+CHARGING_SURFACES = ts_list("ecco-charging-card/src/config.ts", "SURFACES")   # scene, dock, flat
+check("the three right-hand cards are standalone cards of the column (not docks of a shell), each with the surface its own validator accepts for a page: flat",
+      all(c.get("surface") == "flat" for c in secs[2]["cards"]) and not any("docks" in c for c in secs[2]["cards"]) and CHARGING_SURFACES == ["scene", "dock", "flat"]
+      and 'surface !== "flat"' in (REPO / "frontend" / "ecco-strategy-card" / "src" / "config.ts").read_text(encoding="utf-8") and 'surface !== "flat"' in (REPO / "frontend" / "ecco-controls-card" / "src" / "config.ts").read_text(encoding="utf-8"))
+check("the column's cards are the Tonight view of the Charging card, the Tomorrow dock view of the Strategy card (linking to the Intelligence view) and the Controls card, sharing the plan and strategy anchors that the later views alias",
+      secs[2]["cards"][0]["view"] == "tonight" and secs[2]["cards"][1]["view"] == "tomorrow-dock" and secs[2]["cards"][1]["link"] == "/ecco-production/ecco-intelligence"
+      and "plan: &plan" in prod_text and prod_text.index("plan: &plan") < prod_text.index("plan: *plan") and prod_text.index("entities: &strategy_entities") < prod_text.index("entities: *strategy_entities")
+      and prod_text.index("scene: &scene") > prod_text.index("title: Gentle") and prod_text.index("nodes: &nodes") > prod_text.index("title: Gentle"))
+check("the shared shell blocks (scene, nodes, protections) are now written by the Gentle view's shell and aliased by the other three, and every shell still reads the strip's mapping",
+      all(prod["views"][i]["sections"][1]["cards"][0]["nodes"] == prod["views"][1]["sections"][1]["cards"][0]["nodes"] for i in (1, 2, 3, 4)) and prod_text.count("&nodes") == 1 and prod_text.count("*nodes") == 3)
+check("the main page's text carries no STOP GRID CHARGING control other than the strip's (the 3D card and the three cards hold no f4 button), and no recovery, END or Force control",
+      [(m.get("type"), k) for m in [c for s in secs for c in s["cards"]] for k, v in m.items() if isinstance(v, dict) and v.get("f4_button")] == [("custom:ecco-status-strip-card", "entities")])
+
 # the Production wording of the NEW text (the legacy cards keep theirs): titles, headings and markdown bodies written by the builder
 FORBIDDEN_WORDS = re.compile(r"\b(?:known-good|fallback|failback|SHADOW|V1|register|lease|dead-man|watchdog)\b", re.I)
 legacy_lines = set(legacy_text.split("\n"))
@@ -745,7 +795,7 @@ check("R4: the Phone Fold card hosts no ECCO card but the weather card, no contr
       and not re.search(r"tap_action|hold_action|perform_action|service|confirmation|navigation_path|url_path", yaml.safe_dump(pfc[0])) and all(e["type"] == "simple-entity" for e in pfc[0]["cards"][1]["entities"]))
 check("R4: every Production view still STARTS with the status strip (STOP GRID CHARGING, always visible) and the strip is never inside a Phone Fold or Fold card",
       all(v["sections"][0]["cards"][0]["type"] == "custom:ecco-status-strip-card" for v in prod["views"]) and "custom:ecco-status-strip-card" not in yaml.safe_dump(pfc[0]) and "custom:ecco-status-strip-card" not in yaml.safe_dump(folds)
-      and len(strips) == 8)
+      and len(strips) == 7)
 check("R4: the Recovery panel, the inverter alarm tile and the System Health tiles stay where they were (the System Health page and the Geek dashboard are not folded by HA7)",
       "custom:ecco-recovery-panel-card" not in prod_text and [c.get("type") for c in sh_top] == ["custom:ecco-status-strip-card", "heading", "custom:button-card", "custom:button-card", "custom:ecco-fold-card"])
 if NODE:
