@@ -3658,7 +3658,8 @@ const CARD_CSS = `
 /* a phone-wide card (L4-C6): the legend as three columns, the signs as one short line, the totals as two columns; every tap target stays 44 px */
 @container (max-width:419px){
   .ecco-live{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
-  .ecco-live .ecco-livechip{min-width:0;white-space:normal;justify-content:center;text-align:center}
+  /* K1 (F4): the chip's contents WRAP (mark and name on one line, the value under them) instead of centring a row wider than the chip, which pushed the mark 2.5 px out of its own button at 390 px */
+  .ecco-live .ecco-livechip{min-width:0;white-space:normal;justify-content:center;text-align:center;flex-wrap:wrap;gap:2px 6px;padding:4px 6px}
   .sg-full{display:none}
   .sg-short{display:inline}
   .totals{grid-template-columns:repeat(2,minmax(0,1fr))}
