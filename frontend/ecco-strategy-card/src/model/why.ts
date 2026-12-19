@@ -42,6 +42,8 @@ export interface WhyModel {
   moreNote: string | null;
   statement: string;
   neverProposes: string | null;
+  /** What the figures assume, one fixed line (Tomorrow only; the engine does not publish its assumptions, so this mirrors its fixed ones). */
+  assumptions: string | null;
   codes: WhyGeekRow[];
 }
 
@@ -116,6 +118,7 @@ export function tomorrowWhy(inp: TomorrowWhyInput): WhyModel {
     moreNote: left > 0 ? COPY.why.more : null,
     statement: COPY.why.statement,
     neverProposes: COPY.why.neverProposes,
+    assumptions: COPY.why.assumptions,
     codes: geekRows,
   };
 }
@@ -161,6 +164,7 @@ export function todayWhy(inp: TodayWhyInput): WhyModel {
     moreNote: clauses.length > shown.length ? COPY.why.more : null,
     statement: COPY.why.statement,
     neverProposes: null,
+    assumptions: null,
     codes: [],
   };
 }

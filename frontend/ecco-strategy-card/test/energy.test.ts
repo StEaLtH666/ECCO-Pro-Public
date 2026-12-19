@@ -181,10 +181,11 @@ test("cost bounds: grid energy times the day's lowest and highest rate, as pound
 test("cost fallbacks: no tariff, rates not published, energy not stated, a negative rate; each says why and prints no price", () => {
   const cfg = config();
   const cases: [string, States, number | null, "next" | "today", "today" | "tomorrow", string][] = [
-    ["tomorrow: tariff not ready", baseStates(NOW, { [ENTITIES.tariff_ready]: s("off") }), 4, "next", "tomorrow", COPY.cost.noTariffTomorrow],
-    ["tomorrow: ready flag unreadable", baseStates(NOW, { [ENTITIES.tariff_ready]: s("unavailable") }), 4, "next", "tomorrow", COPY.cost.noTariffTomorrow],
-    ["tomorrow: a rate is unreadable", baseStates(NOW, { [ENTITIES.next_day_max_rate]: s("unknown") }), 4, "next", "tomorrow", COPY.cost.noTariffTomorrow],
-    ["tomorrow: highest below lowest", baseStates(NOW, { [ENTITIES.next_day_max_rate]: s("5") }), 4, "next", "tomorrow", COPY.cost.noTariffTomorrow],
+    ["tomorrow: not all published and today's rates unreadable", baseStates(NOW, { [ENTITIES.tariff_ready]: s("off"), [ENTITIES.today_peak_rate]: s("unavailable") }), 4, "next", "tomorrow", COPY.cost.noTariffTomorrow],
+    ["tomorrow: ready flag unreadable and today's rates unreadable", baseStates(NOW, { [ENTITIES.tariff_ready]: s("unavailable"), [ENTITIES.today_cheap_rate]: s("unknown") }), 4, "next", "tomorrow", COPY.cost.noTariffTomorrow],
+    ["tomorrow: not all published, today's highest below its lowest", baseStates(NOW, { [ENTITIES.tariff_ready]: s("off"), [ENTITIES.today_peak_rate]: s("5") }), 4, "next", "tomorrow", COPY.cost.noTariffTomorrow],
+    ["tomorrow: ready, but a rate is unreadable", baseStates(NOW, { [ENTITIES.next_day_max_rate]: s("unknown") }), 4, "next", "tomorrow", COPY.cost.noTariffTomorrowRead],
+    ["tomorrow: ready, but highest below lowest", baseStates(NOW, { [ENTITIES.next_day_max_rate]: s("5") }), 4, "next", "tomorrow", COPY.cost.noTariffTomorrowRead],
     ["tomorrow: energy not stated", baseStates(NOW), null, "next", "tomorrow", COPY.cost.noEnergy],
     ["tomorrow: negative energy", baseStates(NOW), -1, "next", "tomorrow", COPY.cost.noEnergy],
     ["tomorrow: a negative rate", baseStates(NOW, { [ENTITIES.next_day_min_rate]: s("-2.5") }), 4, "next", "tomorrow", COPY.cost.negative],
@@ -199,6 +200,60 @@ test("cost fallbacks: no tariff, rates not published, energy not stated, a negat
   }
   const bare = costBounds({}, config({ entities: {} }), "tomorrow", 4, "next");
   assert.equal(bare.between, null, "nothing set up: no price");
+  assert.equal(bare.reason, COPY.cost.notSetUpTomorrow);
+});
+
+test("UI5 D5: tomorrow's import rates not all published gives a labelled ESTIMATE from today's lowest and highest rate; never a number from nothing", () => {
+  const cfg = config();
+  for (const ready of ["off", "unavailable", "unknown"]) {
+    const c = costBounds(baseStates(NOW, { [ENTITIES.tariff_ready]: s(ready) }), cfg, "tomorrow", 4, "next");
+    assert.equal(c.between, "between GBP 0.30 and GBP 1.19", ready);   // 4 kWh x 7.5p and x 29.8p: today's pair
+    assert.equal(c.kindWord, "Estimate, today's rates", ready);
+    assert.equal(c.note, COPY.cost.noteTodayRates, ready);
+    assert.equal(c.reason, null);
+  }
+  const full = costBounds(baseStates(NOW), cfg, "tomorrow", 4, "next");
+  assert.equal(full.kindWord, "Estimate", "complete rates: the plain label and note");
+  assert.equal(full.note, COPY.cost.note);
+  // tomorrow's own pair is used whenever it is complete, whatever today's was
+  const other = costBounds(baseStates(NOW, { [ENTITIES.next_day_min_rate]: s("10"), [ENTITIES.next_day_max_rate]: s("20") }), cfg, "tomorrow", 4, "next");
+  assert.equal(other.between, "between GBP 0.40 and GBP 0.80");
+  // no ready sensor set up on the dashboard: that is said, not guessed from today's rates
+  const unset = costBounds(baseStates(NOW), config({ entities: { ...ENTITIES, tariff_ready: undefined } }), "tomorrow", 4, "next");
+  assert.equal(unset.between, null);
+  assert.equal(unset.reason, COPY.cost.notSetUpTomorrow);
+  // no energy: nothing to price, whatever the rates
+  assert.equal(costBounds(baseStates(NOW, { [ENTITIES.tariff_ready]: s("off") }), cfg, "tomorrow", null, "next").reason, COPY.cost.noEnergy);
+  // a negative rate today is not priced either
+  assert.equal(costBounds(baseStates(NOW, { [ENTITIES.tariff_ready]: s("off"), [ENTITIES.today_cheap_rate]: s("-1") }), cfg, "tomorrow", 4, "next").reason, COPY.cost.negative);
+});
+
+test("UI5 L6-E: the morning tile says when the level is read for, the likely range and the confidence, each only when published", () => {
+  const withMorning = (attrs: Record<string, unknown>, advice: Record<string, unknown> | null): States => {
+    const id = "sensor.ecco_intel_predicted_morning_soc";
+    const st = baseStates(NOW);
+    const cur = st[id] as { state: string; attributes: Record<string, unknown> };
+    return { ...st, [id]: { state: cur.state, attributes: { ...cur.attributes, ...attrs, ...(advice ? { advice } : {}) } } };
+  };
+  const tile = (st: States, tz: string | null = TZ) => tomorrowTiles(st, config(), readIntel(st, NOW), null, true, tz).find((x) => x.key === "morning") as ReturnType<typeof tomorrowTiles>[number];
+  const full = tile(withMorning({ p10: 85.4, p90: 92.6 }, { at: "2030-01-17T09:00:00+00:00", status: "OK" }));
+  assert.equal(full.figure.n, "72");
+  assert.equal(full.sub, "At 09:00, after the charge. Likely 85 to 93 %. Confidence: Medium.");
+  const noBand = tile(withMorning({ p10: null, p90: null }, { at: "2030-01-17T09:00:00+00:00" }));
+  assert.equal(noBand.sub, "At 09:00, after the charge. Confidence: Medium.");
+  const noAt = tile(withMorning({ p10: 70, p90: 75 }, { blocker_codes: [] }));
+  assert.equal(noAt.sub, "After the charge. Likely 70 to 75 %. Confidence: Medium.");
+  const noTz = tile(withMorning({}, { at: "2030-01-17T09:00:00+00:00" }), null);
+  assert.equal(noTz.sub, "After the charge. Confidence: Medium.");
+  const summer = tile(withMorning({}, { at: "2030-07-17T08:00:00+00:00" }));
+  assert.equal(summer.sub, "At 09:00, after the charge. Confidence: Medium.", "the time is the local clock of the zone (BST)");
+  // an inverted or half band is not a range
+  assert.equal(tile(withMorning({ p10: 90, p90: 80 }, null)).sub, "After the charge. Confidence: Medium.");
+  assert.equal(tile(withMorning({ p10: 80, p90: null }, null)).sub, "After the charge. Confidence: Medium.");
+  // no figure: no range either, the reason stays
+  const gone = baseStates(NOW, { [ENTITIES.gentle_active]: s("off") });
+  gone["sensor.ecco_intel_predicted_morning_soc"] = { state: "unknown", attributes: { ...(gone["sensor.ecco_intel_predicted_morning_soc"] as { attributes: Record<string, unknown> }).attributes, status: "INSUFFICIENT_DATA", p10: 1, p90: 2 } };
+  assert.equal(tile(gone).figure.hasValue, false);
 });
 
 // ---- confidence -----------------------------------------------------------------------------------------------------------------------

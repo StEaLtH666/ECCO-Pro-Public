@@ -145,8 +145,9 @@ export function targetLine(states: States, cfg: StrategyConfig, advicePct: numbe
   if (basis === "INTENT_ACCEPTED" && used !== null) return { line: fill(COPY.state.planned.usesAdvice, { advice: a, used: Math.round(used) }), differs: same(used) };
   if (basis === "INTENT_CLAMPED" && used !== null) return { line: fill(COPY.state.planned.usesClamped, { advice: a, used: Math.round(used) }), differs: same(used) };
   if (basis === "INTENT_INVALID_FALLBACK" && used !== null) return { line: fill(COPY.state.planned.usesYoursFallback, { advice: a, target: Math.round(used) }), differs: same(used) };
-  const configured = used ?? slot;
-  if (configured !== null) return { line: fill(COPY.state.planned.unsure, { advice: a, target: Math.round(configured) }), differs: same(configured) };
+  // no usable Gentle target (Gentle is off, or its target cannot be read): the number that is left is the inverter schedule's own, never "your Gentle target"
+  if (used === null && slot !== null) return { line: fill(COPY.state.planned.scheduleOnly, { advice: a, target: Math.round(slot) }), differs: same(slot) };
+  if (used !== null) return { line: fill(COPY.state.planned.unsure, { advice: a, target: Math.round(used) }), differs: same(used) };
   return { line: fill(COPY.state.planned.noTarget, { advice: a }), differs: null };
 }
 

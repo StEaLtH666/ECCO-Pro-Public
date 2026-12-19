@@ -21,6 +21,14 @@ Offline and unreleased: not installed, not registered, not connected to Home Ass
 The seven states of the deck are idle, planned, running (Today only), paused, stale, blocked or failed, and not enough data. A day
 that cannot be advised shows no advice figure: no confidence level, no morning level, no grid energy, no price.
 
+**How to read Tomorrow's advice (UI5).** The headline target covers a *cautious* estimate of use from the end of the charge until the **next charge window opens**
+(the detail line names that time and says whether solar is counted on); it is not the level you will see in the morning. The **Battery tomorrow morning** tile is the
+likely level at the time the advice states (09:00), with the forecast range (p10 to p90, for example "Likely 85 to 93 %") and its confidence, each only when published. The
+reasoning box ends with one fixed line of assumptions (the engine does not publish them). When the Gentle target cannot be read, the card says "The inverter schedule charges to
+N %, and Gentle is not setting a target now" instead of calling the schedule's number your Gentle target. **Cost:** when tomorrow's import rates are not all published (the ready flag is not on),
+the price is an **Estimate, today's rates** (grid energy times today's lowest and highest rate, labelled as such); with no rates to estimate from it is **Not available** with the reason. The card
+never prices from a guess: it needs `entities.tariff_ready` (and, for the estimate, `today_cheap_rate` and `today_peak_rate`) mapped.
+
 ## Configuration
 
 ```yaml
