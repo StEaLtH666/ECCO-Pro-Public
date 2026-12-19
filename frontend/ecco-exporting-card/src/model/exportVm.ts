@@ -73,11 +73,12 @@ export function buildExportView(cfg: ExportingConfig, states: StatesLike, sessio
       detail.push(sched.startsIn ? fill(DECK.plannedDetail, { t: sched.startsIn }) : DECK.plannedStarting);
       break;
     case "running": {
-      const common = { level: pctText(session.batterySoc), stop: pctText(session.latchedStopSoc), left: session.countdown ?? "--" };
+      const left = session.countdown;   // K1 (F5): an unknown time left drops the clause, it never prints "-- left."
+      const common = { level: pctText(session.batterySoc), stop: pctText(session.latchedStopSoc), left: left ?? "" };
       if (session.latchedPowerW === null) {
-        headline = fill(DECK.runningHeadlineNoTarget, common);
+        headline = fill(left ? DECK.runningHeadlineNoTarget : DECK.runningHeadlineNoTargetNoLeft, common);
         detail.push(DECK.runningTargetMissing);
-      } else headline = fill(DECK.runningHeadline, { ...common, kw: kwText(session.latchedPowerW) });
+      } else headline = fill(left ? DECK.runningHeadline : DECK.runningHeadlineNoLeft, { ...common, kw: kwText(session.latchedPowerW) });
       detail.push(DECK.runningDetail);
       const actual = actualExportW(states, cfg);
       if (actual !== null) detail.push(fill(DECK.runningActual, { kw: kwText(actual) }));

@@ -37,6 +37,9 @@ export const DECK = {
   plannedStarting: "Starting now.",
   runningHeadline: "Exporting {kw}. Battery {level}, stops at {stop}. {left} left.",
   runningHeadlineNoTarget: "Exporting. Battery {level}, stops at {stop}. {left} left.",
+  // K1 (F5): the same two sentences without the time-left clause, used while the time left is not known (it used to print "-- left.")
+  runningHeadlineNoLeft: "Exporting {kw}. Battery {level}, stops at {stop}.",
+  runningHeadlineNoTargetNoLeft: "Exporting. Battery {level}, stops at {stop}.",
   runningDetail: "Your original settings are saved and will be put back at the end.",
   runningActual: "Actual export {kw} (meter reading).",
   runningTargetMissing: "The export target is not reported.",
