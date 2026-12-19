@@ -345,26 +345,39 @@ function manualBlock(ctx: ViewCtx, vm: GentleVM): TemplateResult {
   </details>`;
 }
 
-function settingsBody(ctx: ViewCtx, vm: GentleVM): TemplateResult {
+/** The first half of the Settings view (K1 fix round, `settings_part: now`): what is in use now, and the button to the slot editor. */
+function settingsNowBody(ctx: ViewCtx): TemplateResult {
   const inUse = ctx.model.hero.inUse;
   return html`
     ${inUseTpl(inUse, SETTINGS_ROWS)}
     <div class="ecco-ctl" data-schedule-row>
       <button class="ecco-btn ecco-btn--tonal" type="button" data-schedule-link @click=${() => ctx.on.schedule()}>${COPY.settings.seeSchedule}</button>
       <p class="ecco-ctl__note" data-schedule-note>${COPY.settings.scheduleNote}</p>
-    </div>
+    </div>`;
+}
+
+/** The second half (`settings_part: controls`): the mode and current, your manual settings, the status and the rule. Alone in its own card it carries the eyebrow as its title. */
+function settingsControlsBody(ctx: ViewCtx, vm: GentleVM, titled: boolean): TemplateResult {
+  return html`
     <div class="settings-grid" data-settings-grid>
-      <div class="settings-col" data-settings-col="gentle"><b class="ecco-eyebrow">${COPY.settings.gentleControls}</b>${controlsBlock(ctx, vm)}</div>
+      <div class="settings-col" data-settings-col="gentle">${titled ? nothing : html`<b class="ecco-eyebrow">${COPY.settings.gentleControls}</b>`}${controlsBlock(ctx, vm)}</div>
       <div class="settings-col" data-settings-col="manual">${manualBlock(ctx, vm)}</div>
     </div>
     <p class="ecco-ctl__note" data-settings-status role="status">${COPY.settings.status}: ${safeSentence(vm.status) ?? COPY.statusFallback}</p>
     <p class="ecco-ctl__note" data-settings-rule>${COPY.settings.rule} ${COPY.settings.neverStarts}</p>`;
 }
 
+function settingsBody(ctx: ViewCtx, vm: GentleVM): TemplateResult {
+  return html`${settingsNowBody(ctx)}${settingsControlsBody(ctx, vm, false)}`;
+}
+
 export function settingsView(ctx: ViewCtx): TemplateResult {
   const vm = ctx.model.settings;
+  const part = ctx.cfg.settings_part ?? "all";
+  const title = part === "controls" ? COPY.settings.gentleControls : COPY.settings.title;
+  const body = !vm ? html`<p class="ecco-ctl__note" data-settings-missing>${COPY.statusFallback}</p>` : part === "now" ? settingsNowBody(ctx) : part === "controls" ? settingsControlsBody(ctx, vm, true) : settingsBody(ctx, vm);
   const inner = html`<header class="ecco-dock__head"><span class="ecco-icon-badge ecco-icon-badge--tint">${iconTpl("sliders")}</span>
-      <div class="ecco-dock__titles"><span class="ecco-eyebrow">${COPY.eyebrowGentle}</span><h3 class="ecco-dock__title" data-headline>${COPY.settings.title}</h3></div></header>
-    ${vm ? settingsBody(ctx, vm) : html`<p class="ecco-ctl__note" data-settings-missing>${COPY.statusFallback}</p>`}`;
+      <div class="ecco-dock__titles"><span class="ecco-eyebrow">${COPY.eyebrowGentle}</span><h3 class="ecco-dock__title" data-headline>${title}</h3></div></header>
+    ${body}`;
   return frame(ctx, "ecco-a-gentle", false, "settings", inner);
 }

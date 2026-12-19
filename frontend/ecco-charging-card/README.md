@@ -26,6 +26,7 @@ motion: auto                    # auto | off
 wall: auto                      # true | false | auto (wall density from 1600 px of card width)
 gauge: dock                     # dock | scene (scene: the shell draws the gauge on the plate; the dock shows the number in its title only)
 plan: { reserve: input_number.ecco_minimum_reserve_soc }   # the same block as the Energy Actions card; needed for Skip tonight
+settings_part: all              # all | now | controls (view settings only): a dashboard may draw the Settings view as TWO cards, now = title, In use now and the button to the slot editor, controls = mode and current, your manual settings, status and rule; every control is in exactly one of them
 settings_path: /ecco-settings   # where "See the inverter schedule" goes when the slot editor is not on the page (a path inside Home Assistant, never a URL)
 gentle_path: /ecco-gentle       # where "Open Gentle Charging" goes
 gentle: {}                      # optional one-by-one overrides of the entity ids (the keys are in src/model/ids.ts)

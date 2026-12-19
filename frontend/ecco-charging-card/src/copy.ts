@@ -244,7 +244,7 @@ export const COPY = {
     manualTargetLabel: "Target battery level",
     manualFinishNote: "Not used until a target is set.",
     seeSchedule: "See the inverter schedule",
-    scheduleNote: "The charging window and target in use come from the inverter's time slots. Change them in the slot editor below.",
+    scheduleNote: "The charging window and target in use come from the inverter's time slots. Change them in the slot editor on this page.",
   },
 
   // ---- master view
