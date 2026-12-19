@@ -22,6 +22,7 @@ import { browserNavEnv, navigateTo, plainLeftClick } from "./model/navigate.ts";
 import { buildShellModel, type ModelInput, type ShellModel } from "./model/shellModel.ts";
 import { type HealthWordFn } from "./model/nav.ts";
 import { PlateController, type PlateEnv } from "./model/plate.ts";
+import { PROFILE_EVENT, registryOf, resolveProfile } from "./profile/registry.ts";
 import { resolvePerf, type PerfLevel } from "./model/perf.ts";
 import type { PinKey } from "./model/pins.ts";
 import type { Size } from "./model/geometry.ts";
@@ -143,6 +144,8 @@ export class EccoSceneShell extends LitElement {
     super.connectedCallback();
     this.addEventListener(GAUGE_EVENT, this._onGauge as EventListener);
     this.addEventListener(CARD_GAUGE_EVENT, this._onGauge as EventListener);
+    // a private profile may register after the shell has drawn (module resources load in any order): it asks for a new render
+    window.addEventListener(PROFILE_EVENT, this._onProfile);
     this._tick = window.setInterval(() => {
       this._nowMs = Date.now();
       this._pollPlate();
@@ -156,6 +159,7 @@ export class EccoSceneShell extends LitElement {
     super.disconnectedCallback();
     this.removeEventListener(GAUGE_EVENT, this._onGauge as EventListener);
     this.removeEventListener(CARD_GAUGE_EVENT, this._onGauge as EventListener);
+    window.removeEventListener(PROFILE_EVENT, this._onProfile);
     window.clearInterval(this._tick);
     window.clearInterval(this._plateTick);
     window.clearTimeout(this._fade);
@@ -171,6 +175,10 @@ export class EccoSceneShell extends LitElement {
     const next = parseGaugeModel(ev.detail);
     if (sameGauge(next, this._gauge)) return;
     this._gauge = next;
+    this.requestUpdate();
+  };
+
+  private _onProfile = (): void => {
     this.requestUpdate();
   };
 
@@ -222,7 +230,8 @@ export class EccoSceneShell extends LitElement {
       now: () => Date.now(),
       resolveMedia: async (id) => {
         const msg: WsMessage = { type: "media_source/resolve_media", media_content_id: id };
-        if (!isAllowedWs(msg, this._config?.scene.media ? Object.values(this._config.scene.media) : [])) throw new Error("call refused");
+        // only the media ids of the profile in force (the YAML's own ids, or else the registered profile's) may be resolved
+        if (!isAllowedWs(msg, this._model?.mediaIds ?? [])) throw new Error("call refused");
         const hs = h();
         if (!hs?.callWS) throw new Error("no websocket");
         const r = await hs.callWS<{ url?: string }>(msg);
@@ -244,7 +253,7 @@ export class EccoSceneShell extends LitElement {
     const ctl = this._plate;
     if (!m || !ctl) return;
     void ctl.want(m.plateRef).then((changed) => changed && this._plateChanged());
-    void ctl.refreshIfDue().then((changed) => changed && this.requestUpdate());
+    void ctl.refreshIfDue().then((changed) => changed && this._plateChanged());
   }
 
   private _plateChanged(): void {
@@ -257,7 +266,7 @@ export class EccoSceneShell extends LitElement {
   }
 
   private _plateError = (url: string): void => {
-    void this._plate?.reportError(url).then(() => this.requestUpdate());
+    void this._plate?.reportError(url).then(() => this._plateChanged());
   };
 
   /** A pre-blurred 200 px copy of the plate, drawn once (perf low): the 46 px blur layer is not used then. */
@@ -420,6 +429,7 @@ export class EccoSceneShell extends LitElement {
       states: this._hass?.states ?? {},
       nowMs: this._nowMs,
       timeZone: this._hass?.config?.time_zone,
+      profile: resolveProfile(c.scene.profile, registryOf(typeof window !== "undefined" ? window : null)),
       shellW: w,
       measured: { pins: this._measuredPins, chip: this._measuredChip, stage: this._stage },
       gauge: this._gauge,
@@ -430,7 +440,7 @@ export class EccoSceneShell extends LitElement {
 
     const view = this._plate?.view() ?? { url: null, previousUrl: null, vector: true, status: "none" as const };
     const useVector = view.vector;
-    const vec = useVector ? { night: m.scene.night, moonPhase: m.scene.moonPhase } : null;
+    const vec = useVector ? { night: m.scene.night, moonPhase: m.scene.moonPhase, christmas: m.scene.season === "christmas" } : null;
     const low = this._perf === "low";
     if (low && view.url) this._makeLowCopy(view.url);
     // the blurred copy that bleeds into the chrome: the plate, or the drawn scene; with perf low the 46 px blur layer is not used (a

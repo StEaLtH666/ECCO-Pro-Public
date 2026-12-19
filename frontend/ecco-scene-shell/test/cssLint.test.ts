@@ -122,3 +122,11 @@ test("the docked gauge has a glass disc behind its figure (legible over a bright
   assert.match(SHELL_EXTRA_CSS, /\[data-ecco-perf="low"\] \.ecco-scene__gauge::before/);
   assert.match(SHELL_EXTRA_CSS, /prefers-reduced-transparency: reduce\)[\s\S]*?\.ecco-scene__gauge::before/);
 });
+
+test("a page's focus tones the routes outside its subject down, never off: reduced strength, not hidden (L2-C2)", () => {
+  const m = /\.ecco-scene__routes g\[data-dim\] \{([^}]*)\}/.exec(SHELL_EXTRA_CSS);
+  assert.ok(m, "the dim rule exists");
+  const opacity = /opacity:\s*([\d.]+)/.exec(m![1]!);
+  assert.ok(opacity && Number(opacity[1]) >= 0.3 && Number(opacity[1]) < 1, "dimmed but clearly visible");
+  assert.doesNotMatch(m![1]!, /display:\s*none|visibility:\s*hidden/);
+});

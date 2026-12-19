@@ -10,12 +10,19 @@ import type { RoutingOverride } from "../../ecco-flow-3d-card/src/scene/routing-
 export type ShellMode = "home" | "gentle" | "masters" | "strategy" | "history";
 export type ShellLayout = "side" | "band";
 export type ShellCrop = "garden" | "corridor" | "sky";
+/** Named views of the scene (L2-C2): the plate is cropped to the part of the garden a page is about. `full` is the whole garden. */
+export type ShellFocus = "full" | "battery" | "grid" | "solar" | "panorama";
+export type PinKeyName = "home" | "solar" | "battery" | "grid" | "forecast";
 export type PerfSetting = "auto" | "low" | "full";
 export type MotionSetting = "auto" | "off";
 
 export const MODES: readonly ShellMode[] = ["home", "gentle", "masters", "strategy", "history"];
 export const LAYOUTS: readonly ShellLayout[] = ["side", "band"];
 export const CROPS: readonly ShellCrop[] = ["garden", "corridor", "sky"];
+export const FOCUSES: readonly ShellFocus[] = ["full", "battery", "grid", "solar", "panorama"];
+export const PIN_KEYS: readonly PinKeyName[] = ["home", "solar", "battery", "grid", "forecast"];
+/** The legacy crop a focus belongs to (the `crop` key stays as an alias, the UI rig reads it from the DOM). */
+export const CROP_OF_FOCUS: Record<ShellFocus, ShellCrop> = { full: "garden", battery: "garden", grid: "corridor", solar: "sky", panorama: "sky" };
 
 /** The mode decides the layout, the crop and the title unless the YAML names them (UI_SPEC 4.2). */
 export const MODE_DEFAULTS: Record<ShellMode, { layout: ShellLayout; crop: ShellCrop }> = {
@@ -77,7 +84,12 @@ export interface DockEntry {
   [key: string]: unknown;
 }
 
+/** A scene profile setting: `auto` (the private profile that names itself the default, else the generic scene), `generic`, or a registered name. */
+export const PROFILE_SETTING_RE = /^(auto|generic|[a-z][a-z0-9_-]{0,31})$/;
+
 export interface SceneConfig {
+  /** Which scene profile draws this page: `auto` (default) | `generic` | the name of a profile registered beside the shell. */
+  profile?: string;
   /** Private build, option 1: a local resource path of a plate pack (files named as the V4 pack, or per `plates`). */
   pack?: string;
   /** Private build, option 2: media-source ids, keyed by scene key or plate family; re-resolved every 12 h and on an image error. */
@@ -92,11 +104,24 @@ export interface SceneConfig {
   crossfade_ms?: number;
 }
 
+/** What the scene may leave out or tone down. Never the protections row, the strip, the title chip or a grid fault (see model/shellModel.ts). */
+export interface ChromeConfig {
+  /** The glow ring on the battery cabinet: true or false; unset follows the mode. */
+  aura?: boolean;
+  /** Pins to show (a subset of the mode's pins). A grid pin that reports an outage or an unreadable reading is always kept. */
+  pins?: PinKeyName[];
+  /** Tone down the routes outside the focus (dimmed, never removed); unset follows the focus. */
+  dim_routes?: boolean;
+}
+
 export interface ShellConfig {
   type: string;
   mode: ShellMode;
   layout: ShellLayout;
   crop: ShellCrop;
+  /** The named view of the scene, or null when the page names none (the mode's crop and heights apply, exactly as before focus existed). */
+  focus: ShellFocus | null;
+  chrome: ChromeConfig;
   title: string | null;
   scene: SceneConfig;
   perf: PerfSetting;
@@ -115,7 +140,7 @@ export interface ShellConfig {
 }
 
 const ID_RE = /^[a-z_]+\.[a-z0-9_]+$/;
-const MEDIA_RE = /^media-source:\/\/[A-Za-z0-9_./~+%-]+$/;
+export const MEDIA_RE = /^media-source:\/\/[A-Za-z0-9_./~+%-]+$/;
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 function oneOf<T extends string>(v: unknown, list: readonly T[], name: string, errors: string[], fallback: T): T {
@@ -159,7 +184,9 @@ export function parseConfig(raw: unknown): ParseResult {
   const mode = oneOf(raw.mode, MODES, "mode", errors, "home");
   const defaults = MODE_DEFAULTS[mode];
   const layout = oneOf(raw.layout, LAYOUTS, "layout", errors, defaults.layout);
-  const crop = oneOf(raw.crop, CROPS, "crop", errors, defaults.crop);
+  const focus = raw.focus === undefined || raw.focus === null ? null : oneOf(raw.focus, FOCUSES, "focus", errors, "full");
+  // a focus names its crop unless the YAML names one too (the crop is the legacy alias of the focus)
+  const crop = oneOf(raw.crop, CROPS, "crop", errors, focus && raw.crop === undefined ? CROP_OF_FOCUS[focus] : defaults.crop);
   const perf = oneOf(raw.perf, ["auto", "low", "full"] as const, "perf", errors, "auto");
   const motion = oneOf(raw.motion, ["auto", "off"] as const, "motion", errors, "auto");
   let wall: "auto" | boolean = "auto";
@@ -178,7 +205,11 @@ export function parseConfig(raw: unknown): ParseResult {
     else {
       const s = raw.scene;
       for (const k of Object.keys(s)) {
-        if (!["pack", "media", "plates", "routing", "sun", "weather", "force", "crossfade_ms"].includes(k)) errors.push(`scene.${k} is not a known key.`);
+        if (!["pack", "media", "plates", "routing", "sun", "weather", "force", "crossfade_ms", "profile"].includes(k)) errors.push(`scene.${k} is not a known key.`);
+      }
+      if (s.profile !== undefined) {
+        if (typeof s.profile === "string" && PROFILE_SETTING_RE.test(s.profile)) scene.profile = s.profile;
+        else errors.push("scene.profile must be auto, generic or the name of a registered profile (lower case letters, digits, - and _).");
       }
       if (s.pack !== undefined) {
         if (typeof s.pack === "string" && s.pack.length > 0 && !/^[a-z]+:\/\//i.test(s.pack)) scene.pack = s.pack;
@@ -221,6 +252,26 @@ export function parseConfig(raw: unknown): ParseResult {
       if (s.crossfade_ms !== undefined) {
         if (typeof s.crossfade_ms === "number" && s.crossfade_ms >= 0 && s.crossfade_ms <= 5000) scene.crossfade_ms = s.crossfade_ms;
         else errors.push("scene.crossfade_ms must be a number from 0 to 5000.");
+      }
+    }
+  }
+
+  // chrome
+  const chrome: ChromeConfig = {};
+  if (raw.chrome !== undefined && raw.chrome !== null) {
+    if (!isObject(raw.chrome)) errors.push("chrome must be a mapping.");
+    else {
+      for (const k of Object.keys(raw.chrome)) if (!["aura", "pins", "dim_routes"].includes(k)) errors.push(`chrome.${k} is not a known key.`);
+      for (const k of ["aura", "dim_routes"] as const) {
+        const v = raw.chrome[k];
+        if (v === undefined) continue;
+        if (typeof v === "boolean") chrome[k] = v;
+        else errors.push(`chrome.${k} must be true or false.`);
+      }
+      if (raw.chrome.pins !== undefined) {
+        const list = raw.chrome.pins;
+        if (Array.isArray(list) && list.every((p) => typeof p === "string" && (PIN_KEYS as readonly string[]).includes(p))) chrome.pins = [...new Set(list as PinKeyName[])];
+        else errors.push(`chrome.pins must be a list of: ${PIN_KEYS.join(", ")}.`);
       }
     }
   }
@@ -285,6 +336,8 @@ export function parseConfig(raw: unknown): ParseResult {
     mode,
     layout,
     crop,
+    focus,
+    chrome,
     title,
     scene,
     perf,

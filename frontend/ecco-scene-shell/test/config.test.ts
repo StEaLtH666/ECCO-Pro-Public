@@ -67,3 +67,20 @@ test("readIds lists every entity the shell reads, once, sorted (the render gate 
 test("default navigation paths are the four view paths of UI_SPEC 4.2 (relative, resolved inside the current dashboard)", () => {
   assert.deepEqual({ ...DEFAULT_NAV_PATHS }, { masters: "ecco-charge-export", strategy: "intelligence", history: "ecco-power-flow", health: "ecco-system-health" });
 });
+
+test("focus, chrome and scene.profile: the new keys of the scene views (L2-C1, L2-C2)", () => {
+  const ok = parseConfig({ mode: "masters", focus: "grid", chrome: { aura: true, pins: ["battery", "grid"], dim_routes: false }, scene: { profile: "generic" } });
+  assert.equal(ok.ok, true, ok.errors.join("; "));
+  assert.equal(ok.config!.focus, "grid");
+  assert.deepEqual(ok.config!.chrome, { aura: true, pins: ["battery", "grid"], dim_routes: false });
+  assert.equal(ok.config!.scene.profile, "generic");
+  const none = parseConfig({}).config!;
+  assert.equal(none.focus, null);
+  assert.deepEqual(none.chrome, {});
+  assert.equal(parseConfig({ chrome: { pins: [] } }).config!.chrome.pins!.length, 0, "an empty list is a page with no pins");
+  assert.deepEqual(parseConfig({ chrome: { pins: ["grid", "grid"] } }).config!.chrome.pins, ["grid"], "duplicates fold");
+  for (const bad of [{ focus: "side" }, { focus: 3 }, { chrome: "none" }, { chrome: { aura: "yes" } }, { chrome: { dim_routes: 1 } }, { chrome: { pins: ["battery", "moon"] } }, { chrome: { pins: "battery" } }, { chrome: { title: false } }, { scene: { profile: "Bad Name" } }]) {
+    const r = parseConfig(bad);
+    assert.equal(r.ok, false, JSON.stringify(bad));
+  }
+});

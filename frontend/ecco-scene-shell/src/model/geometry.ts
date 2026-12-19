@@ -132,8 +132,15 @@ export function cropPlate(crop: ShellCrop, stage: Size, canvas: Canvas, routing:
     return { transform: t, stageH: stage.h, rows: { y0: -t.pt / t.s, y1: (stage.h - t.pt) / t.s } };
   }
   // full-width band
+  return bandCrop(requiredRows(crop, routing)!, stage, canvas);
+}
+
+/**
+ * A full-width band whose rows contain `need` (plate px) with at least CROP_MARGIN of the band as margin on each side: the band
+ * GROWS when the rows would not fit (it never crops them away), then is centred on the rows and kept inside the canvas.
+ */
+export function bandCrop(need: { y0: number; y1: number }, stage: Size, canvas: Canvas): CropResult {
   const s = stage.w / canvas.width;
-  const need = requiredRows(crop, routing)!;
   const span = Math.max(need.y1 - need.y0, 0);
   // the band must show the required rows plus CROP_MARGIN of the band on each side: band >= span / (1 - 2 * margin)
   const minRows = span / (1 - 2 * CROP_MARGIN);
@@ -144,6 +151,32 @@ export function cropPlate(crop: ShellCrop, stage: Size, canvas: Canvas, routing:
   const y0 = clamp(mid - rowsVisible / 2, 0, canvas.height - rowsVisible);
   const transform: PlateTransform = { pw: stage.w, ph: canvas.height * s, s, pl: 0, pt: -y0 * s };
   return { transform, stageH, rows: { y0, y1: y0 + rowsVisible } };
+}
+
+/** A region of the plate (plate px) that a view is about. */
+export interface PlateRegion {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/**
+ * The plate scaled so the whole `region` is in sight, centred on it. The scale never drops below cover (no empty edge shows) and
+ * never exceeds the plate's own pixels (1 : 1): when the stage is a different shape than the region the plate shows more around it.
+ * If cover would cut the region (a very wide region in a tall stage) cover wins: an empty edge is never drawn.
+ */
+export function fitPlate(stage: Size, canvas: Canvas, region: PlateRegion): CropResult {
+  const rw = Math.max(1, region.x1 - region.x0);
+  const rh = Math.max(1, region.y1 - region.y0);
+  const cover = Math.max(stage.w / canvas.width, stage.h / canvas.height);
+  const s = Math.max(cover, Math.min(stage.w / rw, stage.h / rh, 1));
+  const pw = canvas.width * s;
+  const ph = canvas.height * s;
+  const cx = (region.x0 + region.x1) / 2;
+  const cy = (region.y0 + region.y1) / 2;
+  const transform: PlateTransform = { pw, ph, s, pl: clamp(stage.w / 2 - cx * s, stage.w - pw, 0), pt: clamp(stage.h / 2 - cy * s, stage.h - ph, 0) };
+  return { transform, stageH: stage.h, rows: { y0: -transform.pt / s, y1: (stage.h - transform.pt) / s } };
 }
 
 // ---- rectangle helpers ----------------------------------------------------------------------------------------------------

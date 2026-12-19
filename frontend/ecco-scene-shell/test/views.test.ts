@@ -183,3 +183,61 @@ test("UI3 (render-rig findings): the Battery pin's level ring has its own access
   assert.match(SHELL_EXTRA_CSS, /\.ecco-pin__value \.ecco-unit \{\s*font-size: max\(12px, 0\.62em\);/);
   assert.match(SHELL_EXTRA_CSS, /\.ecco-gauge__tick \{\s*stroke: var\(--ecco-text-2\);/);
 });
+
+// ---- focus, dimmed routes, the Christmas drawn scene and the fade over the drawn scene (L2-C1, L2-C2, L1-C3) --------------------------
+function focused(mode: ShellMode, focus: string | undefined, over: Parameters<typeof calmStates>[0] = {}, plate: Parameters<typeof sceneViewOf>[2] = VECTOR_VIEW, nowMs = NIGHT_MS, extra: Record<string, unknown> = {}) {
+  const c = baseConfig({ mode, ...(focus ? { focus } : {}), ...extra });
+  const m = buildShellModel({ config: c, states: calmStates(over), nowMs, timeZone: "Europe/London", shellW: 1440, measured: { stage: { w: 900, h: 640 } } });
+  const scene = sceneView(sceneViewOf(m, c, plate, () => {}));
+  const html = renderToString(composeShell({ m, c, perf: "full", style: "", scene, slots: [], go: () => {} }));
+  return { html, m };
+}
+
+test("the scene says which focus it shows (data-focus on the shell and on the scene); a page with none says none", () => {
+  const v = focused("history", "panorama");
+  assert.match(v.html, /data-focus="panorama"/);
+  assert.equal(count(v.html, /data-focus="panorama"/g), 2, "the shell and the scene");
+  assert.equal(count(focused("history", undefined).html, /data-focus="none"/g), 2);
+  assert.match(focused("gentle", "battery").html, /data-crop="garden"/);
+  assert.match(focused("masters", "grid").html, /data-crop="corridor"/);
+});
+
+test("routes outside the focus carry data-dim (and are still drawn); the subject of the page does not", () => {
+  const v = focused("gentle", "battery");
+  for (const key of ["solarMain", "solarGarage", "home"]) assert.match(v.html, new RegExp(`data-route="${key}" data-state="\\w+" data-dim=""`), key);
+  for (const key of ["battery", "grid"]) assert.doesNotMatch(v.html, new RegExp(`data-route="${key}" data-state="\\w+" data-dim`), key);
+  assert.equal(count(v.html, /data-route="/g), 5);
+  assert.equal(count(focused("gentle", undefined).html, /data-dim/g), 0);
+  assert.equal(count(focused("history", "panorama").html, /data-dim/g), 0);
+});
+
+test("the drawn scene is dressed for Christmas on a date inside the window, and only then", () => {
+  const dec = focused("masters", undefined, {});
+  assert.match(dec.html, /stroke-dasharray="0\.1 15"/, "13 Dec: warm bulbs along the roof lines");
+  assert.ok(dec.html.includes("#ffd966"), "the star of the tree");
+  const june = focused("masters", undefined, {}, VECTOR_VIEW, Date.UTC(2026, 5, 15, 11, 0));
+  assert.doesNotMatch(june.html, /stroke-dasharray="0\.1 15"/);
+  assert.doesNotMatch(june.html, /#ffd966/);
+  const jan4 = focused("masters", undefined, {}, VECTOR_VIEW, Date.UTC(2027, 0, 4, 11, 0));
+  assert.doesNotMatch(jan4.html, /#ffd966/, "4 Jan: the decorations are gone");
+  const jan3 = focused("masters", undefined, {}, VECTOR_VIEW, Date.UTC(2027, 0, 3, 11, 0));
+  assert.ok(jan3.html.includes("#ffd966"), "3 Jan: still Christmas");
+});
+
+test("no text is added by the Christmas layer: the visible words of a view are the same inside and outside the window", () => {
+  const strip = (t: string): string => t.replace(/\s*\b(Sun|Mon|Tue|Wed|Thu|Fri|Sat) \d+ \w{3}, \d\d:\d\d\b/, "");
+  const a = focused("masters", undefined, {}, VECTOR_VIEW, Date.UTC(2026, 5, 15, 2, 10));
+  const b = focused("masters", undefined, {});
+  assert.equal(strip(textOf(a.html)), strip(textOf(b.html)));
+});
+
+test("a plate that fades in over the drawn scene keeps the drawn scene underneath and marks the plate as entering", () => {
+  const entering = { url: "/signed/example-a", previousUrl: null, vector: false, status: "ready" as const, enteringFromVector: true };
+  const v = focused("home", undefined, {}, entering);
+  assert.match(v.html, /data-scene="plate"/);
+  assert.match(v.html, /class="ecco-scene__vector"/, "the drawn scene is still under the plate");
+  assert.match(v.html, /ecco-scene__img--cur" data-entering=""/);
+  const settled = focused("home", undefined, {}, { url: "/signed/example-a", previousUrl: null, vector: false, status: "ready" as const });
+  assert.doesNotMatch(settled.html, /class="ecco-scene__vector"/, "after the fade the plate stands alone");
+  assert.doesNotMatch(settled.html, /data-entering/);
+});

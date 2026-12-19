@@ -12,15 +12,18 @@ import type { SceneView } from "./scene.ts";
 /** The stage's view model: the plate if one is showing, the drawn scene otherwise. */
 export function sceneViewOf(m: ShellModel, c: ShellConfig, plate: PlateView, onPlateError: (url: string) => void): SceneView {
   const useVector = plate.vector;
+  const fromVector = !useVector && plate.enteringFromVector === true;
   return {
     sh: m.sh,
     crop: c.crop,
+    focus: m.focus,
     plate: { pw: m.transform.pw, pl: m.transform.pl, pt: m.transform.pt },
     mode: useVector ? "vector" : "plate",
     plateUrl: plate.url,
     previousUrl: plate.previousUrl,
     crossfadeMs: c.scene.crossfade_ms ?? 900,
-    vectorSvg: useVector ? vectorSceneSvg({ night: m.scene.night, moonPhase: m.scene.moonPhase }) : null,
+    vectorSvg: useVector || fromVector ? vectorSceneSvg({ night: m.scene.night, moonPhase: m.scene.moonPhase, christmas: m.scene.season === "christmas" }) : null,
+    fromVector,
     routes: m.routes,
     aura: m.aura,
     stopped: m.stopped.stopped,
@@ -52,6 +55,7 @@ export function composeShell(a: ComposeArgs): TemplateResult {
     data-ecco-perf=${a.perf}
     data-layout=${c.layout}
     data-mode=${c.mode}
+    data-focus=${m.focus ?? "none"}
     data-cls=${m.cls}
     ?data-stopped=${m.stopped.stopped}
     style=${a.style}

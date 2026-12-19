@@ -18,6 +18,8 @@ export type Accent = "gentle" | "free" | "battery";
 export interface SceneView {
   sh: number;
   crop: string;
+  /** The named view of the scene (`full`, `battery`, `grid`, `solar`, `panorama`), or null when the page names none. */
+  focus: string | null;
   /** Plate transform in stage px. */
   plate: { pw: number; pl: number; pt: number };
   mode: "plate" | "vector";
@@ -25,6 +27,8 @@ export interface SceneView {
   previousUrl: string | null;
   crossfadeMs: number;
   vectorSvg: string | null;
+  /** A plate is fading in over the drawn scene: the drawn scene stays underneath until the fade ends. */
+  fromVector: boolean;
   routes: RouteVM[];
   aura: { x: number; y: number; accent: Accent; idle: boolean } | null;
   stopped: boolean;
@@ -49,7 +53,7 @@ const TONE_CLASS: Record<PinSpec["tone"], string> = {
 export function routesView(routes: RouteVM[]): TemplateResult {
   return html`<svg class="ecco-scene__routes" viewBox="0 0 1448 1086" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
     ${routes.map(
-      (r) => svg`<g style=${`--rc:var(${r.colour})`} data-route=${r.key} data-state=${r.state}>${
+      (r) => svg`<g style=${`--rc:var(${r.colour})`} data-route=${r.key} data-state=${r.state} ?data-dim=${r.dim}>${
         r.state === "moving"
           ? svg`<path class="ecco-route ecco-route--glow" d=${r.d}></path><path class="ecco-route ecco-route--base" d=${r.d}></path><path class="ecco-route ecco-route--pk" d=${r.d} style=${`animation-duration:${(r.cycleS ?? 2.6).toFixed(2)}s;animation-direction:${r.reversed ? "reverse" : "normal"}`}></path>`
           : r.state === "idle"
@@ -88,12 +92,12 @@ export function gaugeView(g: NonNullable<SceneView["gauge"]>): TemplateResult {
 
 export function sceneView(v: SceneView): TemplateResult {
   const plateStyle = `--pw:${v.plate.pw.toFixed(1)}px;--pl:${v.plate.pl.toFixed(1)}px;--pt:${v.plate.pt.toFixed(1)}px`;
-  const entering = v.previousUrl !== null;
-  return html`<div class="ecco-scene ecco-a-battery" style=${`--sh:${Math.round(v.sh)}px;--ecco-crossfade:${v.crossfadeMs}ms`} data-scene=${v.mode} data-crop=${v.crop} role="group" aria-label=${v.mode === "plate" ? COPY.scene.ariaPlate : COPY.scene.ariaVector}>
+  const entering = v.previousUrl !== null || v.fromVector;
+  return html`<div class="ecco-scene ecco-a-battery" style=${`--sh:${Math.round(v.sh)}px;--ecco-crossfade:${v.crossfadeMs}ms`} data-scene=${v.mode} data-crop=${v.crop} data-focus=${v.focus ?? "none"} role="group" aria-label=${v.mode === "plate" ? COPY.scene.ariaPlate : COPY.scene.ariaVector}>
     <div class="ecco-scene__plate" style=${plateStyle}>
       ${v.mode === "plate" && v.previousUrl ? html`<img class="ecco-scene__img ecco-scene__img--prev" src=${v.previousUrl} alt="" aria-hidden="true" @error=${() => v.onPlateError(v.previousUrl!)} />` : nothing}
       ${v.mode === "plate" && v.plateUrl ? keyed(v.plateUrl, html`<img class="ecco-scene__img ecco-scene__img--cur" ?data-entering=${entering} src=${v.plateUrl} alt="" aria-hidden="true" @error=${() => v.onPlateError(v.plateUrl!)} />`) : nothing}
-      ${v.mode === "vector" && v.vectorSvg ? html`<div class="ecco-scene__vector">${unsafeHTML(v.vectorSvg)}</div>` : nothing}
+      ${(v.mode === "vector" || v.fromVector) && v.vectorSvg ? html`<div class="ecco-scene__vector">${unsafeHTML(v.vectorSvg)}</div>` : nothing}
       ${routesView(v.routes)}
     </div>
     ${v.aura ? html`<div class=${`ecco-scene__aura ecco-a-${v.aura.accent}`} ?data-idle=${v.aura.idle} style=${`left:${v.aura.x.toFixed(1)}px;top:${v.aura.y.toFixed(1)}px`} aria-hidden="true"></div>` : nothing}

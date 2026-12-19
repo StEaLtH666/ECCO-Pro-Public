@@ -23,6 +23,9 @@ export const COPY = {
     diagnosticsDrawn: "Scene: drawn view",
     diagnosticsPlate: "Scene: picture",
     diagnosticsNotStopped: "Stopped state: not computed (strip entities missing)",
+    diagnosticsProfilePrivate: "Scene profile: private",
+    diagnosticsProfileMissing: "Scene profile: generic (the named profile is not registered)",
+    diagnosticsProfileInvalid: "Scene profile: generic (the named profile is not valid)",
   },
 
   pins: {

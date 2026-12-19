@@ -3,7 +3,9 @@
 //   - a new plate is preloaded OFF the page; the previous plate stays on screen until it has loaded (then a crossfade);
 //   - a signed media URL lives 24 h: it is re-resolved every 12 h and on an image error;
 //   - a failure keeps the previous plate; with nothing to keep, the drawn scene takes over; retries back off (1, 5, 15 minutes);
-//   - the first plate appears without a fade; plates never carry a value (decoration only, UI_SPEC R12).
+//   - a plate that arrives while the drawn scene is showing (the first one, or one that comes back after an error, or one a late
+//     profile asks for) fades in OVER the drawn scene (`enteringFromVector`) instead of cutting to it; plates never carry a value
+//     (decoration only, UI_SPEC R12).
 // No plate, URL or media id is stored anywhere but in this object's memory.
 
 import type { PlateRef } from "./sceneChoice.ts";
@@ -33,6 +35,8 @@ export interface PlateView {
   /** True while the drawn scene must be shown (no plate configured, none loaded, or the shown one broke). */
   vector: boolean;
   status: PlateStatus;
+  /** Present (true) only while a plate that replaced the drawn scene is fading in: the drawn scene stays underneath until the fade ends. */
+  enteringFromVector?: boolean;
 }
 
 const sameRef = (a: PlateRef | null, b: PlateRef | null): boolean => !!a && !!b && a.kind === b.kind && (a.kind === "pack" ? a.url === (b as typeof a).url : a.id === (b as typeof a).id);
@@ -45,6 +49,8 @@ export class PlateController {
   failures = 0;
   nextTryAt = 0;
   lastError: string | null = null;
+  /** The shown plate replaced the drawn scene and is still fading in. */
+  private entering = false;
   /** The ref that last failed (a retry of the same ref waits for nextTryAt; a different ref is tried at once). */
   private failedRef: PlateRef | null = null;
   private token = 0;
@@ -54,7 +60,7 @@ export class PlateController {
   }
 
   view(): PlateView {
-    return { url: this.shown?.url ?? null, previousUrl: this.previous?.url ?? null, vector: this.shown === null, status: this.status };
+    return { url: this.shown?.url ?? null, previousUrl: this.previous?.url ?? null, vector: this.shown === null, status: this.status, ...(this.entering && this.shown ? { enteringFromVector: true } : {}) };
   }
 
   private fail(ref: PlateRef, why: string): void {
@@ -75,6 +81,7 @@ export class PlateController {
       const changed = this.shown !== null || this.previous !== null;
       this.shown = null;
       this.previous = null;
+      this.entering = false;
       this.status = "none";
       this.token += 1;
       return changed;
@@ -97,6 +104,7 @@ export class PlateController {
       return false;
     }
     this.previous = this.shown;
+    this.entering = this.previous === null;
     this.shown = { ref, url, resolvedAt: this.env.now() };
     this.failures = 0;
     this.failedRef = null;
@@ -107,8 +115,9 @@ export class PlateController {
 
   /** The crossfade is over: the underlay can go. */
   endCrossfade(): boolean {
-    const had = this.previous !== null;
+    const had = this.previous !== null || this.entering;
     this.previous = null;
+    this.entering = false;
     return had;
   }
 
@@ -136,6 +145,7 @@ export class PlateController {
       this.fail(s.ref, "image did not load");
       return false;
     }
+    if (this.shown === null) this.entering = true;
     this.shown = { ref: s.ref, url, resolvedAt: this.env.now() };
     this.failures = 0;
     this.failedRef = null;
@@ -158,6 +168,7 @@ export class PlateController {
     if (!s || s.url !== url) return false;
     this.shown = null;
     this.previous = null;
+    this.entering = false;
     this.status = "fallback";
     if (s.ref.kind === "media" && !(sameRef(this.failedRef, s.ref) && this.env.now() < this.nextTryAt)) {
       const ok = await this.reresolve(s, "error");

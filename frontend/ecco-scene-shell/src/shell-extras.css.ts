@@ -21,6 +21,10 @@ export const SHELL_EXTRA_CSS = `
 :host([data-ecco-motion="off"]) .ecco-scene__img--cur[data-entering] {
   animation: none;
 }
+/* a page's focus (L2-C2): the routes outside the page's subject are toned down, never removed */
+.ecco-scene__routes g[data-dim] {
+  opacity: 0.42;
+}
 .ecco-pin[data-unknown] .ecco-pin__sub {
   color: var(--ecco-state-unknown);
 }
