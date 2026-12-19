@@ -150,7 +150,7 @@ def section_year(env: Env, ha, qp, backup_root: str, now_h: int) -> None:
         res = chart_replay(env, ha, qp, {"solar": R}, {"solar": A}, "A3")
         print("      chart replay on the two-year data (old id vs new id):", json.dumps(res, sort_keys=True))
         check("A3 the chart's own queries give the same rows for the old and the new id, Last year included", all(v["same"] in (True, None) for v in res.values()) and res["lastyear"]["rows_alias"] > 0, str(res))
-        check("A3 MEASURED: the chart's end of a bucketed query returns the bucket AFTER the period for Yesterday, a previous week, a previous month and Last year", all(res[k]["beyond_period_end_raw"] == 1 for k in ("yesterday", "prev_week", "prev_month", "lastyear")) and all(res[k]["beyond_period_end_raw"] == 0 for k in ("today", "week", "month", "year")), str({k: v["beyond_period_end_raw"] for k, v in res.items()}))
+        check("A3 MEASURED: the chart ends every statistics query 1 ms before the period end, so all eight periods return 0 rows past the end of the period (Today, Yesterday, Week, Month, Year, Last year, a previous week, a previous month)", all(res[k]["beyond_period_end_raw"] == 0 for k in ("today", "yesterday", "week", "month", "year", "lastyear", "prev_week", "prev_month")), str({k: v["beyond_period_end_raw"] for k, v in res.items()}))
     code, out, err = env.tool(["verify", "--pair", f"{A}={R}"])
     check("A3 verify: complete with 2 years of month and day totals conserved", code == 0 and json.loads(out)["pairs"][A]["state"] == "complete" and json.loads(out)["pairs"][A]["conservation"]["month"]["compared"] >= 24, out[:300])
     env.tool(["rollback", "--run-dir", os.path.join(bk3, sorted(os.listdir(bk3))[0]), "--yes-write"])
