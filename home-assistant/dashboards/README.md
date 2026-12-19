@@ -90,6 +90,34 @@ Checks and renders (all local, no Home Assistant, no browser session):
 - `preview/render_gallery.py --out DIR [--capture]` writes standalone HTML pages for the three new cards (synthetic data, the dashboards' own card configurations, fixed clock) and, with `--capture`, screenshots them with the local headless Chrome (2x, dark and light, phone and desktop widths) plus a `SHA256SUMS`. Keep the output outside the repository.
 - Geek Mode view: the Recovery panel, Safety instruments, Readiness and legacy writers, Clock and time (read-only), Registers and telemetry. The Ghost comparison and the Intelligence diagnostics stay on the admin ECCO Intelligence dashboard (the advisory-contract scan forbids Intelligence entity ids outside the Intelligence files).
 
+### UI5 (19 Dec 2026): the consolidated dashboard package (staged, NOT live-proven)
+
+What the generator writes now, beyond the views above (every line is pinned by `test_ecco_product_dashboards.py`, section [12]; the generated files are never edited by hand):
+
+- **The Real House card is stacked by default.** The card lays itself out stacked unless told otherwise (`features.layout: side` brings the old layout back): the house picture across the whole card, with two folded bars under it, Today
+  and System and diagnostics, side by side from 640 px and one per row below; a bar opens by itself while something needs attention. The stacked layout is the CARD'S default, so the protected block of the main page (the pointer
+  `/views/0/sections/1/cards/0`) carries no new key and stays byte for byte the Overview's block (`test_ecco_product_dashboards_gate.py` [5] pins both). The main page's other cards are placed as before: the strip across the top, the house on
+  the left, the Charging, Strategy and Controls cards in the right-hand column; on a phone and a tablet they stack. The main page's strip hides the plan and suggestion chips (`hide_chips: [tonight, intent]`) because the page shows both on its
+  Tonight and Tomorrow cards; only those two chips can ever be hidden, and only that one strip does it.
+- **The four scene shell pages name a focus.** Gentle: `focus: battery` with `chrome: {aura: true}`. Charge and export: `focus: grid`, pins battery and grid. Intelligence: `focus: solar`, pin forecast. Power flow: `focus: panorama`, no pin,
+  and the chart stays the shell's only dock (a slim panorama of 150, 190 or 240 px sits above it). No page writes `scene.profile`: the default picks a private scene profile when one is registered beside the shell and shows the generic garden
+  otherwise (the generic garden is dressed for Christmas from 1 December to 3 January). A grid outage or an unreadable grid pin is never hidden by a page.
+- **Display twins.** The status strip (every view of both dashboards) and every Gentle Charging card read three display twins of the profile-mismatch readings (`sensor.ecco_readiness_gentle_display`,
+  `sensor.ecco_readiness_gentle_blockers_display`, `sensor.ecco_start_inhibit_display`; package `ecco_fallback_status.yaml`; each holds a profile-mismatch blink for at most 20 seconds, and a mismatch that stays shows after 20 seconds). The Charging
+  cards take them through their own `gentle:` override block. Free Power and Dump to Grid, the Controls card, the Geek recovery panel and the Geek readiness list read the RAW sensors, and so does every gate and alert.
+- **Start conditions.** The Charging master card's `sources.gates` and the Exporting card's flat sources name the five start conditions of the Ready badges (telemetry, configuration readback, the clock trusted for timed sessions, no clock correction
+  running, no manual write in progress); the Exporting card also names the dongle (`device`) so that it can read the six inverter slots. The Home Assistant start gate (`start_gate`) is NOT named: its package is listed in the deployment manifest as not
+  installed, and naming its sensors before it is installed would hold every start. A configured condition that cannot be read holds the badge at Held, so check that all five ids exist on the site before the install.
+- **Tomorrow's cost and ONE tariff view.** The strategy cards map `tariff_ready`, `next_day_min_rate` and `next_day_max_rate`. The separate Tariff now tile is retired: Octopus Tariff Intelligence (folded under Intelligence) shows everything it showed
+  and one more line, "Tomorrow's rates published: Import 1 of 48 half-hours, Export 48 of 48.", read from the slot counts of the two next-day ready flags of the tariff layer (`FOLD_EDITS`, two single-line fragments of the legacy tile).
+- **Settings and Scheduling** is the heading across the page, the Gentle settings (In use now, the manual target and finish time folded as "not in use") in a ONE column section on the left, and the guarded time-slot editor with its defaults note
+  in a THREE column section on the right (its six-slot table is compact from 900 px of the card's own width with a mouse). The strip is the first block and the one holder of STOP GRID CHARGING; the editor has no stop control. Phone order: strip,
+  heading, Gentle settings, time slots, note. Nothing is removed from the page.
+- **System Health** has a Clock row after RTC Stall, read from `sensor.ecco_health_rtc` (`HEALTH_EDITS`): Healthy, Correcting (only a routine clock correction), Warning, Failed, Degraded or Unknown, the same sensor and rule as the Real House card.
+- Not done here: the three-section split of the main page's right-hand column (it needs an isolated Home Assistant proof first). The bundles and files changed by this package (scene shell, Charging, Exporting, Controls, Strategy, TOU settings, Power Flow
+  chart, status strip, recovery panel and the public Real House card bundle) keep their file names, so `deployment/ha-manifest.yaml` needs no new line, but the next dashboard deploy must copy every one of them. The private Real House bundle and its
+  policy pair are a separate owner step.
+
 ### Phone page height (UIFIX, round 3)
 
 The always-visible STOP GRID CHARGING is a compact bar at rest (a red row: the sentence as a caption beside a 56 px button) and the full region as soon as a charge, an export, a recovery, a stop in progress,
@@ -99,7 +127,7 @@ per view and width, against the budgets of the specification: the UIFIX handover
 ### Folded read-only tiles (UI4, round 4)
 
 Two groups of READ-ONLY legacy display tiles are folded behind one heading each by `custom:ecco-fold-card` (`frontend/ecco-fold-card`; closed by default on a phone, a tablet and a laptop, open from a card width
-of 1600 px, one tap to open, nothing deleted, the choice kept for the page view only): the Intelligence tariff tiles (the Octopus rates chart, Octopus Tariff Intelligence, Tariff now, Coming up: the heading
+of 1600 px, one tap to open, nothing deleted, the choice kept for the page view only): the Intelligence tariff tiles (the Octopus rates chart, Octopus Tariff Intelligence, Coming up; UI5 merged the separate Tariff now tile into Octopus Tariff Intelligence: the heading
 "ECCO Pro - Tariffs" stays open above the fold) and the System Health electrical detail and daily energy totals (the heading with its three health badges, the System Health tile, whose red and green rows ARE
 the page, and the Inverter tile, which shows the inverter's state, warning and fault, stay open). Never folded: a tile with any control, a guarded action, STOP GRID CHARGING, a recovery state, an alert or a health state;
 the Fold card refuses such a tile by itself (it draws it open above its heading; it also refuses a tile that EMBEDS a card or a badge that is not itself a display, and a more-info on a button, switch, script or input
@@ -130,5 +158,5 @@ cards that own the panel (and into one thin wrapper for the weather pair) on one
 ### Legacy style debt (UI3; the specification's LEGACY_STYLE_DEBT list, measured in the offline render rig)
 
 The legacy third-party cards kept in Intelligence and System Health are unchanged (UI_SPEC 3.8); they cannot take the design package, and the render rig measures them below the new
-rules: the button-card tiles "Tariff now", "Coming up" and the Battery Outlook tiles draw text of 9 to 11 px (the rule is 12 px) and secondary text at 3.7 to 4.4 : 1 (the rule is 4.5 : 1); the
+rules: the button-card tiles "Coming up" and the Battery Outlook tiles draw text of 9 to 11 px (the rule is 12 px) and secondary text at 3.7 to 4.4 : 1 (the rule is 4.5 : 1); the
 ApexCharts tariff chart prints its "Now" marker label at 4.3 : 1. They show no entity ids or advice. Rebuilding them as ECCO cards is the cure and is not part of this release.
