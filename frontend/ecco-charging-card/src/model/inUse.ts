@@ -98,8 +98,11 @@ export interface InUseInput {
 }
 
 const LOUD: readonly string[] = ["stopped", "fault", "unknown", "needs_look", "stopping"];
-/** The states in which the cost is not worked out (nothing is being planned or it is over). */
-const NO_COST_FIGURE: readonly string[] = ["target_reached", "window_over", "no_plan"];
+/**
+ * The states in which the cost is not worked out: nothing is being planned, it is over, or the owner (Skip tonight, Hold battery) or a hold has
+ * stopped it, so a figure would say what a charge would cost when there will be none. The Expected finish row shows no figure for the same states.
+ */
+const NO_COST_FIGURE: readonly string[] = ["target_reached", "window_over", "no_plan", "skipped", "held_off", "held"];
 
 const oneDecimal = (n: number): string => (Math.round(n * 10) / 10).toFixed(1);
 

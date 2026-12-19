@@ -169,6 +169,21 @@ test("the tile says why when the energy or the current is unknown, and shows no 
   assert.deepEqual(done.hero.cost, { label: "Cost of tonight", value: "Not available", sub: "No verified tariff" });
 });
 
+test("the tile shows no figure while Skip tonight or Hold battery is on, or the charge is held: the plain Not available tile, as with the Expected finish row", () => {
+  const full = withRates(slots(DAY, 12, [7]), [], "complete", "NOT_NEEDED");
+  assert.equal(run(full).hero.cost?.value, "about GBP 0.27", "without an override the same rates give a figure");
+  const legacy = { label: "Cost of tonight", value: "Not available", sub: "No verified tariff" };
+  const skip = run(patch(full, { [IDS.start_inhibit]: "SKIP_TONIGHT" }));
+  assert.equal(skip.hero.state, "skipped");
+  assert.deepEqual(skip.hero.cost, legacy);
+  const hold = run(patch(full, { [IDS.start_inhibit]: "HOLD_BATTERY" }));
+  assert.equal(hold.hero.state, "held_off");
+  assert.deepEqual(hold.hero.cost, legacy);
+  const held = run(patch(full, { [IDS.plan_export_hold]: { state: "held", attributes: { held_by: ["hold_battery"] } } }));
+  assert.equal(held.hero.state, "held_off");
+  assert.deepEqual(held.hero.cost, legacy);
+});
+
 test("the cost tile is Production text, and its figure carries the Estimate kind in the card", () => {
   const m = run(withRates(slots(DAY, 6, [7]), slots(DAY + 6 * HALF, 6, [7]), "partial", "OK"));
   for (const t of [m.hero.cost?.label, m.hero.cost?.value, m.hero.cost?.sub, m.hero.cost?.why]) assert.deepEqual(violations(t ?? ""), [], t);
