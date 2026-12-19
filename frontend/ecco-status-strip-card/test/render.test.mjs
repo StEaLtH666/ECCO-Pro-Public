@@ -133,3 +133,49 @@ test('UI-05: every sink of entity text is escaped: chips, headline, detail, toni
   assert.match(h, /&lt;u&gt;q&lt;\/u&gt;/);
   bare(h);
 });
+
+test('UI5 D3: the protection posture is calm blue with its own icon and no amber Not ready chip; the level stays the closed ok', () => {
+  const off = { readiness: 'NOT_READY', readiness_blockers: 'AUTOMATION_DISABLED,PLAN_INVALID' };
+  const h = html(off);
+  assert.match(h, /data-level="ok"/);
+  assert.match(h, /class="ecco-strip ecco-t-info ecco-strip--calm"/);
+  assert.match(h, /Protection on/);
+  assert.match(h, /Protection only\. ECCO is watching and protecting your system\. Automatic charging is off by your choice\./);
+  assert.match(h, /<span class="ecco-chip ecco-chip--tone ecco-t-info">Automatic charging: off<\/span>/);
+  assert.doesNotMatch(h, /All clear|Not ready|ecco-t-warn/);
+  assert.ok(h.includes(card.renderOrb('ok', 'protection')) && !card.renderOrb('ok', 'protection').includes(card.renderOrb('ok')), 'a shield, not the tick');
+  const plan = card.regionPlan(derive(off), {});
+  assert.equal(plan.attrs['data-posture'], 'protection');
+  assert.equal(plan.attrs['data-level'], 'ok');
+  assert.equal(card.regionPlan(derive(), {}).attrs['data-posture'], null);
+  // all clear stays green and says All clear when automation is on and ready
+  const ready = html();
+  assert.match(ready, /All clear/);
+  assert.match(ready, /ecco-t-ok ecco-strip--calm/);
+  // automation on but not ready: a note (amber) with the reason, no All clear
+  const note = html({ readiness: 'NOT_READY', readiness_blockers: 'PLAN_INVALID' });
+  assert.doesNotMatch(note, /All clear/);
+  assert.match(note, /data-level="notice"/);
+  assert.match(note, /Not ready: the plan is not valid/);
+});
+
+test('UI5 C5: hide_chips removes the plan chip and the Intelligence suggestion, never a readiness, hold, inhibit or grid chip', () => {
+  const over = { readiness: 'NOT_READY', readiness_blockers: 'PLAN_INVALID', plan_export_hold: { state: 'held', attributes: { held_by: ['Skip tonight'] } } };
+  const full = html(over);
+  assert.match(full, /data-part="tonight"/);
+  assert.match(full, /Intelligence suggests 85 %/);
+  const hidden = html(over, { hideChips: ['tonight', 'intent'] });
+  assert.doesNotMatch(hidden, /data-part="tonight"/);
+  assert.doesNotMatch(hidden, /Intelligence suggests/);
+  assert.match(hidden, /Not ready: the plan is not valid/);
+  assert.match(hidden, /Override on: Skip tonight\./);
+  // only the one named is removed
+  assert.doesNotMatch(html(over, { hideChips: ['tonight'] }), /data-part="tonight"/);
+  assert.match(html(over, { hideChips: ['tonight'] }), /Intelligence suggests 85 %/);
+  assert.match(html(over, { hideChips: ['intent'] }), /data-part="tonight"/);
+  // a strip with nothing left to show draws no chip row
+  const calm = html({ intent_status: 'NONE', readiness: 'UNATTENDED_READY' }, { hideChips: ['tonight', 'intent'] });
+  assert.match(calm, /Ready to run unattended/);
+  const bare = card.renderChips([], { has: true, windowText: 'tonight 00:30 to 05:30', target: 80, basis: '' }, ['tonight']);
+  assert.equal(bare, '');
+});

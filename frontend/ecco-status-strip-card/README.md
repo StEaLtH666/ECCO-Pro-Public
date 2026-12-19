@@ -9,6 +9,14 @@ charge from the grid is open. A dependency-free ES module (no build step); statu
 - It READS entities from `hass.states` and says one sentence. The order of precedence is fixed: recovery latch, an F4 stop in progress or
   unconfirmed, an active alert, an overdue planned stop, a running lease (Gentle charging, Free Power, Dump to Grid), an owed planned stop,
   a start inhibit or override, then "All clear".
+- **Protection on (UI5).** While the only thing off is Gentle automation (the readiness blocker `AUTOMATION_DISABLED`) and nothing above it in
+  that order speaks, the strip shows a calm blue shield, the label "Protection on" and the sentence "Protection only. ECCO is watching and
+  protecting your system. Automatic charging is off by your choice.", with one info chip "Automatic charging: off". The level stays the closed
+  `ok` (no new level name: the charging card's floor and the scene shell read it) and the model gains `posture: "protection"`. The amber "Not
+  ready" chip and the expected blockers (plan, older writer, owner, unattended) are not drawn then; they belong on the Gentle page. A safety
+  blocker (profile, live match, recovery, supervision, firmware, grid measurement), an alert, a running charge, an outage, an inhibit or an
+  unreadable input is still said first, and the posture never applies beside one. With automation ON, a house that is not ready is a Note with
+  the first reason; "All clear" is only drawn when the house is ready (or no readiness entity is configured).
 - Its **only control** is F4: one tap calls `button.press` on `entities.f4_button`. No dialog, no arm, no phrase. It happens only from a
   trusted click (`event.isTrusted`), never from a timer, a render or a state change, and never twice within a second. F4 only ever stops
   grid charging; it never raises anything. The card has no END, RESTORE or ACCEPT control, so F4 is never beside one.
@@ -47,6 +55,9 @@ entities:                  # required: recovery_latch, f4_button
   target_soc / target_basis / window_start / window_end / auto_status: sensor.<id>
   start_inhibit / alert_active / plan_export_hold / intent_status / intent_target: ...
   planned_stop_owed / baseline_tick_overdue: binary_sensor.<id>
+hide_chips: []             # optional: any of tonight, intent. A view that already shows tonight's plan elsewhere hides the plan chip
+                           # ("Tonight 00:30 to 05:30, to 80 %") and the Intelligence suggestion. No other chip (readiness, override, start
+                           # inhibit, grid outage) can be hidden. The main page of the Production dashboard sets it; the other views do not.
 ```
 
 The entity names and tokens are the contract's (`R1_CONTRACT`, section 12 "Status strip" and "F4 placement"). The dashboard generator
@@ -56,6 +67,10 @@ The entity names and tokens are the contract's (`R1_CONTRACT`, section 12 "Statu
 
 Outside the mode shell, above it (the shell refuses a control in its always-visible list on purpose). Production: first section of the
 Overview.
+
+**Mirrors of the core.** The scene shell and the Charging card bundle this file's pure core (sections 1 to 4) at build time, so a change here
+changes their `dist/` bundles. Refresh them by rebuilding, not by copying: `npm ci --offline` then `npm run build` in `frontend/ecco-scene-shell`
+and in `frontend/ecco-charging-card` (the Charging card cuts the file at the section 5 banner, `tools/strip-core-plugin.mjs`).
 
 ## Tests
 
