@@ -107,7 +107,7 @@ def s_missed(lab: Lab, rec) -> None:
     c = make_ctx(lab, rec)
     m = c.mark()
     t0 = time.time()
-    while time.time() - t0 < 330:
+    while time.time() - t0 < 900:       # the once-only missed-night notice waits 660 s after the start (H2-NS-01 fix): 900 s is the bound
         if lab.state("input_text.ecco_nightly_last_result") not in (None, "", "unknown") or lab.state(dz("binary_sensor", "gentle_charge_active")) == "on":
             break
         time.sleep(2.0)
@@ -277,7 +277,7 @@ def _edge(lab: Lab, rec, tag: str) -> None:
     c = make_ctx(lab, rec)
     m = c.mark()
     t0 = time.time()
-    while time.time() - t0 < 360:
+    while time.time() - t0 < 900:       # as above: the missed-night notice comes 660 s after the start
         if lab.state("input_text.ecco_nightly_last_result") not in (None, "", "unknown") or lab.state(dz("binary_sensor", "gentle_charge_active")) == "on":
             break
         time.sleep(2.0)
