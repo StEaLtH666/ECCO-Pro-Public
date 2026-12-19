@@ -2416,6 +2416,9 @@ views:
               rows: 11
             columns: 9
             square: false
+            card_mod:
+              style: |
+                ha-card { overflow-x: auto; max-width: 100%; }
             cards:
               - type: markdown
                 content: |

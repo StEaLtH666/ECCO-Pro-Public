@@ -468,7 +468,7 @@ dump_required = ts_list("ecco-exporting-card/src/config.ts", "REQUIRED")   # a n
 check("the Exporting card has every key its validator requires", dump_required and set(dump_required) <= set(exporting_cards[0]["dump_to_grid"]), str(set(dump_required) - set(exporting_cards[0]["dump_to_grid"])))
 controls = []
 walk(prod["views"], lambda m: controls.append(m) if m.get("type") == "custom:ecco-controls-card" else None)
-check("one Controls card on the Overview, with the reserve helper the guarded reserve script writes", len(controls) == 1 and controls[0]["plan"]["reserve"] == "input_number.ecco_minimum_reserve_soc" and prod["views"][0]["sections"][2]["cards"][2] is controls[0])
+check("one Controls card on the Overview, with the reserve helper the guarded reserve script writes", len(controls) == 1 and controls[0]["plan"]["reserve"] == "input_number.ecco_minimum_reserve_soc" and prod["views"][0]["sections"][3]["cards"][0] is controls[0])
 check("the two cards that link to another view use the dashboard's registered path (ecco-production)", all(d.get("link", "/ecco-production/x").startswith("/ecco-production/") for d in strategy_cards_all) and all(c.get(k, "/ecco-production/x").startswith("/ecco-production/") for c in charging_cards for k in ("gentle_path", "settings_path")))
 check("no card of the new set carries the Intelligence ids, a plate, an address or a token (the shell's scene block names only the sun and the weather)", all(set(c["scene"]) <= {"sun", "weather"} for c in shells))
 check("the Production Settings view carries the Charging settings card (flat) and the guarded TOU card; the Intelligence view carries both strategy docks and the compact weather card",
@@ -502,14 +502,15 @@ check("no Production view is called Real House, no view has the path ecco-real-h
       and len(prod["views"]) == 7)
 check("the legacy Real House card is KEPT (not retired), and the card of the main page is the installed Overview's card, parsed equal (the byte-for-byte block comparison is in test_ecco_product_dashboards_gate.py [5])",
       B.REAL_HOUSE_CARD == (0, 2, 0) and (0, 2, 0) not in B.RETIRED and (0, 2, 0) in kept and secs[1]["cards"][0] == legacy["views"][0]["sections"][2]["cards"][0])
-check("the main page has exactly three sections: the strip, the house alone, and the column of three cards",
-      [[c["type"] for c in s["cards"]] for s in secs] == [["custom:ecco-status-strip-card"], [HOUSE], ["custom:ecco-charging-card", "custom:ecco-strategy-card", "custom:ecco-controls-card"]],
+check("the main page has exactly four sections: the strip, the house alone, and the column of three cards in TWO one-column sections (K1: Tonight and Tomorrow, then the Controls)",
+      [[c["type"] for c in s["cards"]] for s in secs] == [["custom:ecco-status-strip-card"], [HOUSE], ["custom:ecco-charging-card", "custom:ecco-strategy-card"], ["custom:ecco-controls-card"]],
       str([[c["type"] for c in s["cards"]] for s in secs]))
 check("PHONE (one column): the page flows strip, the house, then the right-hand cards in the order Tonight (Charging), Tomorrow (Strategy), Controls: the cards in document order",
       [c["type"] for s in secs for c in s["cards"]] == ["custom:ecco-status-strip-card", HOUSE, "custom:ecco-charging-card", "custom:ecco-strategy-card", "custom:ecco-controls-card"])
 check("DESKTOP and TABLET: a sections view of three columns at most; the strip spans all three, the house two (about two thirds), the column one (about one third)",
-      main.get("type") == "sections" and main.get("max_columns") == B.MAIN_PAGE_COLUMNS == 3 and [s["column_span"] for s in secs] == [3, 2, 1]
-      and (B.MAIN_HOUSE_SPAN, B.MAIN_COLUMN_SPAN) == (2, 1) and secs[0]["column_span"] == B.MAIN_PAGE_COLUMNS and secs[1]["column_span"] + secs[2]["column_span"] == B.MAIN_PAGE_COLUMNS
+      main.get("type") == "sections" and main.get("max_columns") == B.MAIN_PAGE_COLUMNS == 3 and [s["column_span"] for s in secs] == [3, 2, 1, 1]
+      and (B.MAIN_HOUSE_SPAN, B.MAIN_COLUMN_SPAN) == (2, 1) and secs[0]["column_span"] == B.MAIN_PAGE_COLUMNS and secs[1]["column_span"] + secs[2]["column_span"] == B.MAIN_PAGE_COLUMNS == secs[1]["column_span"] + secs[3]["column_span"]
+      and secs[1].get("row_span") == B.MAIN_HOUSE_ROW_SPAN == 2 and all("row_span" not in s for s in (secs[0], secs[2], secs[3]))
       and [v.get("max_columns") for v in prod["views"][1:]] == [4, 4, 4, 4, B.SETTINGS_PAGE_COLUMNS, 4] and B.SETTINGS_PAGE_COLUMNS == 3)   # UI5: the Settings view is three columns at most (section [12])
 check("the status strip is the first card of the first section of the main page, full width and always visible (f4_always), and it is a top-level card: not inside a fold, a phone fold or a shell",
       secs[0]["cards"][0]["type"] == "custom:ecco-status-strip-card" and secs[0]["cards"][0].get("f4_always") is True and len(secs[0]["cards"]) == 1 and secs[0]["cards"][0]["grid_options"] == {"columns": "full", "rows": "auto"})
@@ -926,13 +927,34 @@ if NODE:
     check("ONE tariff view: the line reads 'Import 1 of 48 half-hours, Export 48 of 48.' for a partly published import day and a full export day (the live case of 19 Dec), and says so plainly for a full day, a coarser tariff, a list that cannot be read and an entity that does not exist",
           [line(o) for o in tout] == ["Import 1 of 48 half-hours, Export 48 of 48.", "Import 48 of 48 half-hours, Export 46 of 46.", "Import cannot be read, Export cannot be read.", "Import 0 of 48 half-hours, Export cannot be read.", "Import cannot be read, Export cannot be read."],
           str([line(o) for o in tout]))
+    # K1 (F6): the retired Tariff now tile also showed the NEXT HALF-HOUR import rate: the Octopus tile carries it as one more stat box (one more counted fragment)
+    def next_state(v):
+        d = {"binary_sensor.ecco_next_day_tariff_ready": {"entity_id": "binary_sensor.ecco_next_day_tariff_ready", "state": "on", "attributes": {"slot_count": 48, "expected_slots": 48}}}
+        if v is not None:
+            d["sensor.ecco_next_import_rate"] = {"entity_id": "sensor.ecco_next_import_rate", "state": v, "attributes": {}}
+        return d
+    n_cases = [next_state("24.5"), next_state("7.5"), next_state("unknown"), next_state("unavailable"), next_state(""), next_state(None)]
+    pn = subprocess.run([NODE, "--input-type=module", "-e", JS_STATES], input=json.dumps({"body": tbody[3:-3], "cases": n_cases}).encode("utf-8"), capture_output=True, timeout=60)
+    nout = json.loads(pn.stdout.decode("utf-8")) if pn.returncode == 0 else [""] * len(n_cases)
+    box = lambda s: (re.search(r"Next half-hour</div>\s*<div[^>]*>([^<]*)</div>", s) or [None, None])[1]
+    check("ONE tariff view (K1, F6): the Octopus tile shows the next half-hour import rate from sensor.ecco_next_import_rate (24.50p, 7.50p), and two dashes, never a price, while it is unknown, unavailable, empty or missing",
+          pn.returncode == 0 and [box(o) for o in nout] == ["24.50p", "7.50p", "--", "--", "--", "--"] and tbody.count("sensor.ecco_next_import_rate") == 1 and "import rate" in tbody
+          and "repeat(auto-fit,minmax(110px,1fr))" in tbody, str([box(o) for o in nout]) + pn.stderr.decode("utf-8", "replace")[:200])
+    check("ONE tariff view (K1, F6): the retirement reason of Tariff now names the next half-hour rate, so nothing the tile showed is lost without a word",
+          "NEXT HALF-HOUR import rate" in B.RETIRED[(B.V_OVERVIEW, 3, 3)][1] and "sensor.ecco_next_import_rate" in B.RETIRED[(B.V_OVERVIEW, 3, 3)][1])
 # --- (g) Settings and Scheduling: the arrangement, and the one stop control ---
 settings = prod["views"][5]
 sec = settings["sections"]
-check("Settings: the status strip is the first block of the view, then the heading across the page (3 columns), the Gentle settings (1 column, left) and the guarded time-slot editor with its defaults note (2 columns, right) in a view of three columns at most (a 1 + 3 split of four columns stacks at three columns and leaves two thirds of the row empty, measured in the rig), in this document order (the phone order)",
-      [s["column_span"] for s in sec] == [3, 3, B.SETTINGS_LEFT_SPAN, B.SETTINGS_RIGHT_SPAN] == [3, 3, 1, 2] and sec[0]["cards"][0]["type"] == "custom:ecco-status-strip-card" and len(sec[0]["cards"]) == 1
+check("Settings: the status strip is the first block of the view, then the heading across the page, the Gentle settings and the guarded time-slot editor with its defaults note, EACH across the whole page width (K1, measured in a real Home Assistant: the 1 + 2 split left the right half of a two column page empty, 400 x 1300 px), in a view of three columns at most, in this document order (the phone order)",
+      [s["column_span"] for s in sec] == [3, 3, B.SETTINGS_LEFT_SPAN, B.SETTINGS_RIGHT_SPAN] == [3, 3, 3, 3] and sec[0]["cards"][0]["type"] == "custom:ecco-status-strip-card" and len(sec[0]["cards"]) == 1
       and [[c["type"] for c in s["cards"]] for s in sec] == [["custom:ecco-status-strip-card"], ["heading"], ["custom:ecco-charging-card"], ["custom:ecco-tou-settings-card", "markdown"]]
-      and sec[2]["cards"][0]["view"] == "settings" and settings["max_columns"] == B.SETTINGS_PAGE_COLUMNS == 3 and settings.get("dense_section_placement") is True and B.SETTINGS_LEFT_SPAN + B.SETTINGS_RIGHT_SPAN == settings["max_columns"])
+      and sec[2]["cards"][0]["view"] == "settings" and settings["max_columns"] == B.SETTINGS_PAGE_COLUMNS == 3 and settings.get("dense_section_placement") is True and B.SETTINGS_LEFT_SPAN == B.SETTINGS_RIGHT_SPAN == settings["max_columns"])
+gentle_shell = next(c for s in prod["views"][1]["sections"] for c in s["cards"] if c.get("type") == "custom:ecco-scene-shell")
+other_shells = [c for v in prod["views"][2:5] for s in v["sections"] for c in s["cards"] if c.get("type") == "custom:ecco-scene-shell"]
+check("K1 (F2): the Gentle page uses the shell's BAND layout (scene on top at its own crop height, the Gentle dock under it at the page width), so the scene can no longer be stretched to the height of a narrow dock column (a 1620 px high zoomed garden measured in a real Home Assistant at 1440 px); the other pages name no layout and keep their defaults",
+      gentle_shell.get("layout") == B.GENTLE_LAYOUT == "band" and len(other_shells) == 3 and all("layout" not in c for c in other_shells))
+check("K1 (F3): the TOU defaults note takes the whole row of its section (it was a half width card with the other half of its row empty), and the Settings sections are the strip, the heading, the Gentle settings and the time-slot editor, each across the whole page",
+      next(c for c in sec[3]["cards"] if c["type"] == "markdown").get("grid_options") == {"columns": "full"} and [s["column_span"] for s in sec] == [3, 3, 3, 3])
 check("Settings: exactly ONE holder of STOP GRID CHARGING exists in the view (the strip's), the TOU card and the Gentle settings hold none, and no second strip",
       f4_holders(settings) in ([("custom:ecco-status-strip-card", "entities")], [("custom:ecco-scene-shell", "strip_entities"), ("custom:ecco-status-strip-card", "entities")])
       and sum(1 for s in sec for c in s["cards"] if c["type"] == "custom:ecco-status-strip-card") == 1 and settings["sections"][0]["cards"][0].get("f4_always") is True

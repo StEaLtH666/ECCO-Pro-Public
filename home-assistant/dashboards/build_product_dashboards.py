@@ -241,10 +241,12 @@ def grid_section(cards, span=4, comment=None):
     return out + cards
 
 
-def markdown(title: str, body: str, indent=10):
+def markdown(title: str, body: str, indent=10, full: bool = False):
     sp = " " * indent
     out = [f"{sp}- type: markdown", f"{sp}  title: {q(title)}", f"{sp}  content: >-"]
     out += [f"{sp}    {ln}" for ln in body.split("\n")]
+    if full:   # K1 (F3): the card takes the whole row of its section (it was a half width card with the other half of the row empty)
+        out += [f"{sp}  grid_options:", f"{sp}    columns: full"]
     return out
 
 
@@ -558,6 +560,9 @@ STRATEGY_ENTITIES = {
 #   Charge and export  the grid corridor, with only the battery and grid pins (a grid outage or an unreadable grid pin is never hidden by the shell)
 #   Intelligence       the solar array, with the forecast pin only
 #   Power flow         a slim panorama above the chart, no pin (the chart is the page's only dock and its subject)
+# UI5 K1 (F2, measured in a real Home Assistant frontend): the Gentle page uses the shell's BAND layout (scene full width on top at its own crop height, the Gentle dock below it at the page width) and not the side
+# layout, whose stage stretched to the height of the narrow dock column (a 1620 px high zoomed garden on a 1440 px screen). The dock lists its facts in two columns when it is wide.
+GENTLE_LAYOUT = "band"
 SHELL_FOCUS = {
     "gentle": {"focus": "battery", "chrome": {"aura": True}},
     "masters": {"focus": "grid", "chrome": {"pins": ["battery", "grid"]}},
@@ -619,9 +624,12 @@ def view_head(title: str, path: str, icon: str, max_columns: int = 4) -> list[st
     return [f"  - title: {title}", f"    path: {path}", f"    icon: {icon}", "    type: sections", f"    max_columns: {max_columns}", "    dense_section_placement: true", "    sections:"]
 
 
-def one_section(cards: list, comment: list[str] | None = None, span: int = 4) -> list[str]:
+def one_section(cards: list, comment: list[str] | None = None, span: int = 4, row_span: int = 1) -> list[str]:
     out = [f"      # {c}" for c in (comment or [])]
-    out += ["      - type: grid", f"        column_span: {span}", "        cards:"]
+    out += ["      - type: grid", f"        column_span: {span}"]
+    if row_span != 1:
+        out.append(f"        row_span: {row_span}")
+    out += ["        cards:"]
     for c in cards:
         out += card_lines(c)
     return out
@@ -663,7 +671,7 @@ RETIRED = {
     (2, 0, 5): ("custom:ecco-strategy-card", "Rest of Today: the Today and Tomorrow strategy docks of the Intelligence view"),
     (2, 0, 7): ("custom:ecco-strategy-card", "Smart Charge Strategy: replaced by the strategy docks (confidence, reasons in plain words, lanes, energy and cost)"),
     (3, 0, 2): ("custom:ecco-strategy-card", "Smart Charge Strategy (Tariffs copy): replaced by the strategy docks"),
-    (V_OVERVIEW, 3, 3): ("Octopus Tariff Intelligence", "Tariff now (UI5, owner item 6, ONE tariff view): it read only the ECCO tariff sensors and showed blanks while they were unavailable; everything it showed (import and export now, today's cheapest and dearest rate, the spread) is in the Octopus Tariff Intelligence tile, which reads the Octopus entities itself and now also says how much of tomorrow's rates is published"),
+    (V_OVERVIEW, 3, 3): ("Octopus Tariff Intelligence", "Tariff now (UI5, owner item 6, ONE tariff view): it read only the ECCO tariff sensors and showed blanks while they were unavailable; everything it showed (import and export now, the NEXT HALF-HOUR import rate (sensor.ecco_next_import_rate), today's cheapest and dearest rate, the spread) is in the Octopus Tariff Intelligence tile, which reads the Octopus entities itself and now also shows the next half-hour import rate and says how much of tomorrow's rates is published"),
     (3, 0, 4): ("custom:ecco-controls-card", "Overrides & Maintenance: a read-only display of free-price slots; the Controls card owns the overrides (decision D4, to be confirmed by the owner)"),
     (3, 0, 5): ("custom:ecco-strategy-card", "Current Plan (Tariffs copy): folded into the strategy docks"),
     (4, 0, 1): ("custom:ecco-controls-card", "Control Centre: a read-only placeholder tile (COPY_AUDIT PS-01); the Controls and Charging cards are the controls"),
@@ -699,6 +707,9 @@ TEXT_EDITS = {
     (10, 0, 0): [("heading: ECCO Manual Controls (V1)", "heading: ECCO Manual Controls", 1)],
     (10, 0, 1): [("saved known-good profile", "saved profile", 3), ("outside what Fallback V1 can save or restore", "outside what the saved profile can store or restore", 1)],
     (10, 0, 2): [("is outside what Fallback V1 can save or restore.", "is outside what the saved profile can store or restore.", 2)],
+    # K1 (F4, measured in a real Home Assistant at 390 px): the nine column TOU row grid of Manual Controls is wider than a phone (its button cells are 62 px, the page scrolled sideways, 418 px against 390).
+    # The grid card scrolls INSIDE its own card instead (card-mod, as the rest of this file styles its cards); the page itself no longer scrolls sideways. Nothing is removed or reordered.
+    (10, 1, 1): [("            columns: 9\n            square: false\n", "            columns: 9\n            square: false\n            card_mod:\n              style: |\n                ha-card { overflow-x: auto; max-width: 100%; }\n", 1)],
 }
 # UI4 (phone page height, 15 Dec 2026): the READ-ONLY legacy display tiles are folded, one group per page, behind one heading that says what is inside and how many tiles there are
 # (custom:ecco-fold-card; frontend/ecco-fold-card). A folded tile is the legacy card text reused byte for byte, indented by FOLD_SHIFT spaces because it now sits one level down, inside the
@@ -727,8 +738,11 @@ FOLDED = {key: fid for fid, (_t, _c, keys) in FOLDS.items() for key in keys}
 # UI5 (19 Dec 2026, owner item 6: ONE tariff view): the folded Octopus Tariff Intelligence tile gains one line under its stat boxes that says how much of TOMORROW's rates are published, per direction
 # ("Tomorrow's rates published: Import 1 of 48 half-hours, Export 48 of 48."), read from the slot counts that the two next-day ready flags of the tariff layer carry (slot_count and expected_slots;
 # display only, no control, no health state). A flag that cannot be read says so instead of a number. The separate Tariff now tile is retired (RETIRED, above): everything it showed is in this tile.
+# K1 (F6): the retired tile also showed the next half-hour import rate (sensor.ecco_next_import_rate, p/kWh), so the tile gets one more stat box, Next half-hour, beside Import now (two more fragments: the
+# definition of the reading joins the coverage definition, and the box is inserted after Import now with the grid made to wrap). An unreadable reading shows two dashes, never a price.
 # The line is two single-line fragments (the fold test applies the same replacements to the parsed card): one defines it after the Import minus export figure, one prints it above the efficiency note.
 TARIFF_COVERAGE_DEFINE = (
+    "const nxS=states['sensor.ecco_next_import_rate']?.state;const nextP=nxS!==undefined&&nxS!==null&&String(nxS).trim()!==''&&Number.isFinite(Number(nxS))?Number(nxS):null;"
     "const covOf=(id,w)=>{const a=states[id]?.attributes;const n=Number(a?.slot_count),e=Number(a?.expected_slots);"
     "return Number.isFinite(n)&&Number.isFinite(e)&&e>0?`${w} ${n} of ${e}${w==='Import'?' half-hours':''}`:`${w} cannot be read`;};"
     "const covHtml=`<div style=\"margin-top:9px;font-size:11px;line-height:1.45;color:rgba(255,255,255,.66);\">Tomorrow's rates published: "
@@ -738,7 +752,9 @@ FOLD_EDITS = {
     (V_OVERVIEW, 7, 0): [("'Inverter output / state'", "'Inverter output'", 1),
                          (" \u00b7 ${s('sensor.ecco_clock_dongle_ecco_inverter_system_state')}", "", 1)],
     (V_INTEL, 0, 8): [("const spread=importP!==null&&exportP!==null?importP-exportP:null;", "const spread=importP!==null&&exportP!==null?importP-exportP:null; " + TARIFF_COVERAGE_DEFINE, 1),
-                      ('<div style="margin-top:9px;font-size:10px;line-height:1.45;color:rgba(255,255,255,.46);">', '${covHtml}<div style="margin-top:9px;font-size:10px;line-height:1.45;color:rgba(255,255,255,.46);">', 1)],
+                      ('<div style="margin-top:9px;font-size:10px;line-height:1.45;color:rgba(255,255,255,.46);">', '${covHtml}<div style="margin-top:9px;font-size:10px;line-height:1.45;color:rgba(255,255,255,.46);">', 1),
+                      ("${stat('Import now',money(importP),'#7ab8ff','per kWh')}", "${stat('Import now',money(importP),'#7ab8ff','per kWh')}${stat('Next half-hour',nextP!==null?money(nextP):'--','#7ab8ff','import rate')}", 1),
+                      ('grid-template-columns:repeat(4,1fr);gap:9px;">', 'grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:9px;">', 1)],
 }
 
 
@@ -898,13 +914,20 @@ REAL_HOUSE_POINTER = "/views/0/sections/1/cards/0"
 MAIN_PAGE_COLUMNS = 3
 MAIN_HOUSE_SPAN = 2
 MAIN_COLUMN_SPAN = 1
+# K1 (F1, measured in a real Home Assistant 2026.12.2 frontend): every section is ONE grid row, so two one-column sections could not both sit beside the house (the second went below it). The house takes
+# TWO grid rows (row_span), so that at three columns Tonight and Tomorrow take the first row beside it and the Controls the second; at two columns the house simply fills both rows and the two sections
+# sit side by side under it; on a phone everything stacks. (The Home Assistant rule: a section's `row_span` is a grid row span; `dense_section_placement` fills the holes.)
+MAIN_HOUSE_ROW_SPAN = 2
 CARD_INDENT = 10   # a card of a section sits ten spaces in, in every file of this family
 # Settings and Scheduling (UI5, L8 C3): a view of THREE columns at most (like the main page); the Gentle settings take one column on the left, the time-slot editor the other two. Measured in the offline
 # render rig (handover of lane H1): a 1 + 3 split of a four column view stacks at three columns (1440 px with the sidebar) and leaves two thirds of the row empty beside the Gentle card, which is why the view
 # is three columns at most. At two columns (a 1280 px laptop, a tablet) the two sections still stack, with the right half of the Gentle row empty.
 SETTINGS_PAGE_COLUMNS = 3
-SETTINGS_LEFT_SPAN = 1
-SETTINGS_RIGHT_SPAN = 2
+# UI5 K1 (F3, measured in a real Home Assistant frontend): the 1 + 2 split left the right half of a two column page (a tablet, a 1024 px screen with the sidebar docked) EMPTY beside the Gentle
+# settings (a 400 x 1300 px hole). Both blocks now take the whole page width (Home Assistant clamps a span to the columns it has): the Gentle settings card lays itself out in two columns from 640 px
+# of its own width, and the slot editor is compact from 900 px, so no row is half empty at any width.
+SETTINGS_LEFT_SPAN = SETTINGS_PAGE_COLUMNS
+SETTINGS_RIGHT_SPAN = SETTINGS_PAGE_COLUMNS
 
 
 def card_only(lines) -> list[str]:
@@ -932,21 +955,26 @@ def production_views(S) -> list[str]:
     # columns); the Charging, Strategy and Controls cards as ONE column on the right (one of three). On a phone the sections stack: strip, house, the column. ----
     out += view_head(*PRODUCTION_VIEWS[0], max_columns=MAIN_PAGE_COLUMNS)
     out += strip_section(first=True, span=MAIN_PAGE_COLUMNS, hide_chips=HIDE_CHIPS_MAIN)
-    out += one_section([card_only(S.card(*REAL_HOUSE_CARD))], span=MAIN_HOUSE_SPAN,
+    out += one_section([card_only(S.card(*REAL_HOUSE_CARD))], span=MAIN_HOUSE_SPAN, row_span=MAIN_HOUSE_ROW_SPAN,
                        comment=["================= REAL HOUSE (the main page, owner's decision of 18 Dec 2026): the installed Overview's personalised 3D Energy Flow card, copied from ecco_pro.yaml byte for byte.",
                                 "It is the ONLY 3D card of this file and it sits at the JSON pointer " + REAL_HOUSE_POINTER + " (the ONE host preservation policy entry of this file names that pointer; see README.md).",
                                 "The generic scene shell is not used on this page ================="])
+    # UI5 K1 (F1, measured in a real Home Assistant 2026.12.2 frontend): the column is TWO sections of one column each, not one. Home Assistant lays sections out in a dense grid, so at three
+    # columns (a laptop or wall) both stack in the third column beside the house, exactly as the single column did; at TWO columns (a tablet, a 1024 px screen with the sidebar docked) they sit
+    # side by side UNDER the house instead of leaving the right half of the page empty (the single column filled only the left half); on a phone everything stacks in the order written.
     out += one_section([charging_card("tonight", first_plan=True, surface="flat"),
-                        strategy_card("tomorrow-dock", first=True, link=view_path("ecco-intelligence"), surface="flat"),
-                        {"type": "custom:ecco-controls-card", "surface": "flat", "grid_options": dict(FULL), "plan": Alias("plan"),
+                        strategy_card("tomorrow-dock", first=True, link=view_path("ecco-intelligence"), surface="flat")],
+                       span=MAIN_COLUMN_SPAN,
+                       comment=["================= THE COLUMN, part 1: Tonight (Gentle charging) and the Tomorrow outlook as standalone flat cards beside the house (under it at two columns) ================="])
+    out += one_section([{"type": "custom:ecco-controls-card", "surface": "flat", "grid_options": dict(FULL), "plan": Alias("plan"),
                          "sources": {"start_inhibit": dev("sensor", "ecco_start_inhibit"), "r1_contract": dev("sensor", "ecco_r1_contract")}}],
                        span=MAIN_COLUMN_SPAN,
-                       comment=["================= THE COLUMN: Tonight (Gentle charging), the Tomorrow outlook and the Controls (Overrides: Hold battery, Prepare for power cut, Skip tonight status; Your reserve, each through its one",
-                                "guarded script), as standalone flat cards beside the house. Every control is on a card, never on the 3D card ================="])
+                       comment=["================= THE COLUMN, part 2: the Controls (Overrides: Hold battery, Prepare for power cut, Skip tonight status; Your reserve, each through its one guarded script) as a standalone",
+                                "flat card under Tonight and Tomorrow (beside the house at three columns, next to part 1 at two). Every control is on a card, never on the 3D card ================="])
     # ---- 2 Gentle ----
     out += view_head(*PRODUCTION_VIEWS[1])
     out += strip_section()
-    out += one_section([shell_card("gentle", "Gentle Charging", [charging_card("gentle", phone_fold=True)], first=True, extra=SHELL_FOCUS["gentle"])],
+    out += one_section([shell_card("gentle", "Gentle Charging", [charging_card("gentle", phone_fold=True)], first=True, extra={**SHELL_FOCUS["gentle"], "layout": GENTLE_LAYOUT})],
                        comment=["================= GENTLE: the scene with the 270 degree gauge on the cabinet, and the Gentle Charging dock (progress, actual power, target, expected finish,",
                                 "the charging window, the explanation). Its controls are Change target and Skip tonight; STOP GRID CHARGING is the strip above ================="])
     # ---- 3 Charge and export ----
@@ -995,7 +1023,7 @@ def production_views(S) -> list[str]:
     out += one_section([charging_card("settings", surface="flat")], span=SETTINGS_LEFT_SPAN,
                        comment=["================= GENTLE SETTINGS (left column): what is in use now and the manual pair, with the four helper writes (nothing else is written from this card) ================="])
     out += one_section([card_only(phone_folded_lines(S, (V_ADVANCED, 6, 1))),
-                        markdown("TOU defaults", "A new slot starts at 100 % (slot 1) or 5 % (slots 2 to 6). These are defaults only: every slot can be set to any value from\n0 to 100 %, and the saved profile keeps your values exactly as you saved them.")],
+                        markdown("TOU defaults", "A new slot starts at 100 % (slot 1) or 5 % (slots 2 to 6). These are defaults only: every slot can be set to any value from\n0 to 100 %, and the saved profile keeps your values exactly as you saved them.", full=True)],
                        span=SETTINGS_RIGHT_SPAN,
                        comment=["================= TIME SLOTS (wide column, two of the three): the guarded six-slot editor, which folds on a phone (HA7) ================="])
     # ---- 7 System Health ----
@@ -1032,7 +1060,7 @@ HEADER_PRODUCTION = """# ECCO Production dashboard v9.0.0 (UI3 phase 2, STAGED /
 # UI5 (19 Dec 2026): the main page's strip leaves out the plan and suggestion chips (the page shows them on its own cards); the four scene shell pages each name a focus (battery, grid, solar, panorama);
 # the strip and the Gentle charging cards read the 20 second display twins of the profile-mismatch readings (every gate and alert reads the raw sensors); the Ready badges of the Charging master head and
 # of Dump to Grid read their start conditions; tomorrow's cost reads the next-day tariff entities; there is ONE tariff tile (Tariff now is merged into Octopus Tariff Intelligence, which says how much of
-# tomorrow's rates is published); Settings and Scheduling puts the Gentle settings in a left column and the time-slot editor in a wide column; System Health has a Clock row.
+# tomorrow's rates is published); Settings and Scheduling puts the Gentle settings and the time-slot editor each across the page width (no half-empty row); the Gentle page uses the band layout (scene on top, the Gentle dock below it); the main page's column is two sections, so it never leaves half a tablet page empty; System Health has a Clock row.
 """
 HEADER_GEEK = """# ECCO Geek dashboard v9.0.0 (UI3 phase 2, STAGED / NOT LIVE-PROVEN) - the administrator dashboard (register it with "Require admin").
 # GENERATED by home-assistant/dashboards/build_product_dashboards.py from ecco_pro.yaml plus the new cards. Do not edit by hand: change the builder.

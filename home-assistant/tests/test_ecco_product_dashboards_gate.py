@@ -215,9 +215,9 @@ prod_card = prod_doc_now["views"][0]["sections"][1]["cards"][0]
 pro_card = pro_doc_now["views"][0]["sections"][2]["cards"][0]
 check("... and parsed, the two cards are equal, the card is in the FIRST view (path ecco-overview), and the file has seven views, none of them Real House", prod_card == pro_card and prod_card["type"] == CARD
       and prod_doc_now["views"][0]["path"] == "ecco-overview" and len(prod_doc_now["views"]) == 7 and not [v for v in prod_doc_now["views"] if v["title"] == "Real House" or v["path"] == "ecco-real-house"], str([v["title"] for v in prod_doc_now["views"]]))
-check("the Real House card is in the Production file ONCE, and the generic scene shell is no longer on the main page (the strip, the house and the column of three cards are)",
+check("the Real House card is in the Production file ONCE, and the generic scene shell is no longer on the main page (the strip, the house and the column of three cards in two one-column sections are)",
       prod_text_now.count(f"type: {CARD}") == 1 and card_pointers(prod_doc_now) == [B.REAL_HOUSE_POINTER] and "custom:ecco-scene-shell" not in json.dumps(prod_doc_now["views"][0])
-      and [[c["type"] for c in s["cards"]] for s in prod_doc_now["views"][0]["sections"]] == [["custom:ecco-status-strip-card"], [CARD], ["custom:ecco-charging-card", "custom:ecco-strategy-card", "custom:ecco-controls-card"]])
+      and [[c["type"] for c in s["cards"]] for s in prod_doc_now["views"][0]["sections"]] == [["custom:ecco-status-strip-card"], [CARD], ["custom:ecco-charging-card", "custom:ecco-strategy-card"], ["custom:ecco-controls-card"]])
 check("the card is KEPT, not retired, and its place is the builder's named pointer",
       (0, 2, 0) not in B.RETIRED and B.REAL_HOUSE_CARD == (0, 2, 0) and B.REAL_HOUSE_POINTER == "/views/0/sections/1/cards/0" and not hasattr(B, "REAL_HOUSE_VIEW") and not hasattr(B, "INCLUDE_REAL_HOUSE_VIEW"))
 

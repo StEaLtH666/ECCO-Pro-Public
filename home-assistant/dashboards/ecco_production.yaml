@@ -15,7 +15,7 @@
 # UI5 (19 Dec 2026): the main page's strip leaves out the plan and suggestion chips (the page shows them on its own cards); the four scene shell pages each name a focus (battery, grid, solar, panorama);
 # the strip and the Gentle charging cards read the 20 second display twins of the profile-mismatch readings (every gate and alert reads the raw sensors); the Ready badges of the Charging master head and
 # of Dump to Grid read their start conditions; tomorrow's cost reads the next-day tariff entities; there is ONE tariff tile (Tariff now is merged into Octopus Tariff Intelligence, which says how much of
-# tomorrow's rates is published); Settings and Scheduling puts the Gentle settings in a left column and the time-slot editor in a wide column; System Health has a Clock row.
+# tomorrow's rates is published); Settings and Scheduling puts the Gentle settings and the time-slot editor each across the page width (no half-empty row); the Gentle page uses the band layout (scene on top, the Gentle dock below it); the main page's column is two sections, so it never leaves half a tablet page empty; System Health has a Clock row.
 button_card_templates:
   ecco_stat:
     section_mode: true
@@ -152,6 +152,7 @@ views:
       # The generic scene shell is not used on this page =================
       - type: grid
         column_span: 2
+        row_span: 2
         cards:
           - type: custom:ecco-flow-3d-card
             title: Energy Flow
@@ -281,8 +282,7 @@ views:
             grid_options:
               columns: full
               rows: auto
-      # ================= THE COLUMN: Tonight (Gentle charging), the Tomorrow outlook and the Controls (Overrides: Hold battery, Prepare for power cut, Skip tonight status; Your reserve, each through its one
-      # guarded script), as standalone flat cards beside the house. Every control is on a card, never on the 3D card =================
+      # ================= THE COLUMN, part 1: Tonight (Gentle charging) and the Tomorrow outlook as standalone flat cards beside the house (under it at two columns) =================
       - type: grid
         column_span: 1
         cards:
@@ -337,6 +337,11 @@ views:
               tariff_ready: binary_sensor.ecco_next_day_tariff_ready
               next_day_min_rate: sensor.ecco_next_day_minimum_import_rate
               next_day_max_rate: sensor.ecco_next_day_maximum_import_rate
+      # ================= THE COLUMN, part 2: the Controls (Overrides: Hold battery, Prepare for power cut, Skip tonight status; Your reserve, each through its one guarded script) as a standalone
+      # flat card under Tonight and Tomorrow (beside the house at three columns, next to part 1 at two). Every control is on a card, never on the 3D card =================
+      - type: grid
+        column_span: 1
+        cards:
           - type: custom:ecco-controls-card
             surface: flat
             grid_options:
@@ -395,6 +400,7 @@ views:
             focus: battery
             chrome:
               aura: true
+            layout: band
             docks:
               - type: custom:ecco-charging-card
                 view: gentle
@@ -846,7 +852,7 @@ views:
                       const todayCheapWindow=todayMin!==null?contiguousWindow(todayRates,todayMin,new Date(0)):null;
                       const todayPeakWindow=todayMax!==null?contiguousWindow(todayRates,todayMax,new Date(0)):null;
 
-                      const spread=importP!==null&&exportP!==null?importP-exportP:null; const covOf=(id,w)=>{const a=states[id]?.attributes;const n=Number(a?.slot_count),e=Number(a?.expected_slots);return Number.isFinite(n)&&Number.isFinite(e)&&e>0?`${w} ${n} of ${e}${w==='Import'?' half-hours':''}`:`${w} cannot be read`;};const covHtml=`<div style="margin-top:9px;font-size:11px;line-height:1.45;color:rgba(255,255,255,.66);">Tomorrow's rates published: ${covOf('binary_sensor.ecco_next_day_tariff_ready','Import')}, ${covOf('binary_sensor.ecco_next_day_export_tariff_ready','Export')}.</div>`;
+                      const spread=importP!==null&&exportP!==null?importP-exportP:null; const nxS=states['sensor.ecco_next_import_rate']?.state;const nextP=nxS!==undefined&&nxS!==null&&String(nxS).trim()!==''&&Number.isFinite(Number(nxS))?Number(nxS):null;const covOf=(id,w)=>{const a=states[id]?.attributes;const n=Number(a?.slot_count),e=Number(a?.expected_slots);return Number.isFinite(n)&&Number.isFinite(e)&&e>0?`${w} ${n} of ${e}${w==='Import'?' half-hours':''}`:`${w} cannot be read`;};const covHtml=`<div style="margin-top:9px;font-size:11px;line-height:1.45;color:rgba(255,255,255,.66);">Tomorrow's rates published: ${covOf('binary_sensor.ecco_next_day_tariff_ready','Import')}, ${covOf('binary_sensor.ecco_next_day_export_tariff_ready','Export')}.</div>`;
                       const delivered=todayMin!==null?todayMin/.90:null;
                       const avoid=todayMax!==null&&delivered!==null?todayMax-delivered:null;
 
@@ -858,8 +864,8 @@ views:
                         </div>`;
 
                       return `<div>
-                        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:9px;">
-                          ${stat('Import now',money(importP),'#7ab8ff','per kWh')}
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:9px;">
+                          ${stat('Import now',money(importP),'#7ab8ff','per kWh')}${stat('Next half-hour',nextP!==null?money(nextP):'--','#7ab8ff','import rate')}
                           ${stat('Export now',money(exportP),'#ffbd3d','per kWh')}
                           ${stat('Tariff band',band,bandColour,'vs full tariff day')}
                           ${stat('Import − export',spread!==null?money(spread):'--',spread!==null&&spread>0?'#b8adff':'#55e58e','self-use value')}
@@ -1312,7 +1318,7 @@ views:
               rows: auto
       # ================= GENTLE SETTINGS (left column): what is in use now and the manual pair, with the four helper writes (nothing else is written from this card) =================
       - type: grid
-        column_span: 1
+        column_span: 3
         cards:
           - type: custom:ecco-charging-card
             view: settings
@@ -1323,7 +1329,7 @@ views:
             settings_path: "/ecco-production/ecco-settings"
       # ================= TIME SLOTS (wide column, two of the three): the guarded six-slot editor, which folds on a phone (HA7) =================
       - type: grid
-        column_span: 2
+        column_span: 3
         cards:
           - type: custom:ecco-tou-settings-card
             title: Slots and guarded editor (ACS1)
@@ -1337,6 +1343,8 @@ views:
             content: >-
               A new slot starts at 100 % (slot 1) or 5 % (slots 2 to 6). These are defaults only: every slot can be set to any value from
               0 to 100 %, and the saved profile keeps your values exactly as you saved them.
+            grid_options:
+              columns: full
   - title: System Health
     path: ecco-system-health
     icon: mdi:heart-pulse
