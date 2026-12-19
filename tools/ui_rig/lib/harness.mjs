@@ -30,7 +30,7 @@ html,body{margin:0;background:var(--lovelace-background);color:var(--primary-tex
 #rig-root[data-docked="1"] .rig-appbar{margin-left:256px}
 .rig-sidebar{position:absolute;left:0;top:0;bottom:0;width:256px;box-sizing:border-box;background:var(--card-background-color);border-right:1px solid var(--divider-color);padding:16px;font-size:12px;color:var(--secondary-text-color)}
 .rig-view{display:grid;grid-template-columns:repeat(var(--cols,1),minmax(0,1fr));gap:12px;align-items:start;grid-auto-flow:row dense;padding:12px;box-sizing:border-box}
-.rig-sec{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:8px;min-width:0;grid-column:span var(--span,1);align-content:start}
+.rig-sec{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:8px;min-width:0;grid-column:span var(--span,1);grid-row:span var(--rspan,1);align-content:start}
 .rig-slot{min-width:0}
 `;
 
