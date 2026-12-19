@@ -1238,14 +1238,14 @@ export class EccoFlow3dCard extends LitElement {
       min-width: 0;
       container-type: inline-size;
     }
+    /* K1 (F8): the calm-state tag used to float over the scene (top right, 92 px down), where it lay on the solar array at tablet widths and on the house at phone width. It now sits in the flow UNDER the
+       picture, so it can never cover a node, a route or the house, at any width. */
     .idle-banner {
+      position: static;
+      margin: 8px 0 0;
       color: var(--ef-muted);
-      bottom: auto;
-      top: 92px;
-      left: auto;
-      right: 12px;
-      max-width: 46%;
       font-weight: 500;
+      backdrop-filter: none;
     }
 
     /* ---- scene palette (night default) ---- */
