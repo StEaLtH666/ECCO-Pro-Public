@@ -162,7 +162,11 @@ check("the only renamed headings are the two named ones, each by one text edit",
 bad_ret = [k for k, (marker, reason) in B.RETIRED.items() if len(reason) < 25 or not marker or (marker not in all_new and marker not in "\n".join(B.HEADER_PRODUCTION.splitlines() + B.HEADER_GEEK.splitlines()))]
 check("every RETIRED legacy card has a reason of at least 25 characters and its replacement (the marker) exists in the generated text or its header", not bad_ret, str(bad_ret))
 check("no RETIRED card is also kept (the two tables cannot disagree)", not [k for k in B.RETIRED if k in kept], str([k for k in B.RETIRED if k in kept]))
-check("the declared text edits are exactly the V1 wording of the Manual Controls view (COPY_AUDIT GK rows) and each applies the stated number of times", sorted(B.TEXT_EDITS) == [(10, 0, 0), (10, 0, 1), (10, 0, 2)] and all(len(B.edited(src, *k)) > 0 for k in B.TEXT_EDITS))
+check("the declared text edits are exactly the V1 wording of the Manual Controls view (COPY_AUDIT GK rows) plus the one K1 layout edit of its nine column slot grid, and each applies the stated number of times", sorted(B.TEXT_EDITS) == [(10, 0, 0), (10, 0, 1), (10, 0, 2), (10, 1, 1)] and all(len(B.edited(src, *k)) > 0 for k in B.TEXT_EDITS))
+k1_grid = "\n".join(B.edited(src, 10, 1, 1))
+check("K1 (F4): the nine column slot row grid of Manual Controls scrolls INSIDE its own card on a phone (card-mod overflow-x on ha-card, once); the same cards, entities and order as the legacy card, nothing removed",
+      k1_grid.count("ha-card { overflow-x: auto; max-width: 100%; }") == 1 and k1_grid.replace("            card_mod:\n              style: |\n                ha-card { overflow-x: auto; max-width: 100%; }\n", "") == "\n".join(src.card(10, 1, 1))
+      and "ha-card { overflow-x: auto; max-width: 100%; }" not in prod_text and geek_text.count("ha-card { overflow-x: auto; max-width: 100%; }") == 1)
 def v1_lines(k):
     return [ln for ln in B.edited(src, *k) if not ln.strip().startswith("#") and ("Fallback V1" in ln or "(V1)" in ln or "known-good" in ln)]
 check("after the edits the Manual Controls cards carry no V1 wording in any text they show (comment lines are not shown)", not [v1_lines(k) for k in B.TEXT_EDITS if v1_lines(k)], str([v1_lines(k) for k in B.TEXT_EDITS]))
