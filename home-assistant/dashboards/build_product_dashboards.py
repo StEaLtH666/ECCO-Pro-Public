@@ -159,11 +159,14 @@ STRIP_ENTITIES = [
     ("recovery_status", dev("sensor", "ecco_recovery_status")), ("f4_state", dev("sensor", "ecco_f4_state")),
     ("f4_button", dev("button", "stop_grid_charging")), ("deadman_armed", dev("binary_sensor", "ecco_deadman_armed")),
     ("gentle_active", dev("binary_sensor", "gentle_charge_active")), ("free_power_active", dev("binary_sensor", "free_power_active")),
-    ("dump_active", dev("binary_sensor", "dump_to_grid_active")), ("readiness", "sensor.ecco_readiness_gentle"),
-    ("readiness_blockers", "sensor.ecco_readiness_gentle_blockers"), ("target_soc", "sensor.ecco_gentle_effective_target_soc"),
+    # UI5 (19 Dec 2026, display hold D4): the strip reads the three DISPLAY TWINS of the package ecco_fallback_status. A twin holds only PROFILE_MISMATCH, LIVE_NOT_MATCH and URM_NOT_READY for at
+    # most 20 seconds on the screen (the dongle's configuration poll makes them blink for about 5 s a minute); a mismatch that stays is shown 20 s after it began. Every gate, alert, mirror,
+    # the Free Power and Dump to Grid kits, the recovery panel and the Geek readiness list read the RAW sensors: only what the strip and the Gentle cards DRAW is held.
+    ("dump_active", dev("binary_sensor", "dump_to_grid_active")), ("readiness", "sensor.ecco_readiness_gentle_display"),
+    ("readiness_blockers", "sensor.ecco_readiness_gentle_blockers_display"), ("target_soc", "sensor.ecco_gentle_effective_target_soc"),
     ("target_basis", "sensor.ecco_gentle_target_basis"), ("window_start", "sensor.ecco_gentle_window_start"),
     ("window_end", "sensor.ecco_gentle_window_end"), ("auto_status", "sensor.ecco_gentle_auto_status"),
-    ("start_inhibit", dev("sensor", "ecco_start_inhibit")), ("alert_active", "binary_sensor.ecco_alert_active"),
+    ("start_inhibit", "sensor.ecco_start_inhibit_display"), ("alert_active", "binary_sensor.ecco_alert_active"),
     ("plan_export_hold", "sensor.ecco_plan_export_hold"), ("intent_status", "sensor.ecco_intent_tonight_status"),
     ("intent_target", "sensor.ecco_intent_tonight_target_soc"), ("planned_stop_owed", dev("binary_sensor", "ecco_planned_stop_owed")),
     ("baseline_tick_overdue", dev("binary_sensor", "ecco_baseline_tick_overdue")),
@@ -508,7 +511,16 @@ DUMP_TO_GRID = {
 }
 GENTLE_FLAGS = {"active": dev("binary_sensor", "gentle_charge_active"), "snapshot_valid": dev("binary_sensor", "gentle_charge_snapshot_valid"),
                 "operation_in_progress": dev("binary_sensor", "gentle_charge_operation_in_progress")}
-SESSION_SOURCES = {"start_inhibit": dev("sensor", "ecco_start_inhibit"), "request_ack": dev("sensor", "ecco_request_ack")}
+SESSION_SOURCES = {"start_inhibit": dev("sensor", "ecco_start_inhibit"), "request_ack": dev("sensor", "ecco_request_ack")}   # RAW on purpose: Free Power and Dump to Grid ignore a profile mismatch and keep every other hold
+# UI5 display hold (see STRIP_ENTITIES): the Gentle charging cards draw the same three display twins as the strip, through the card's own `gentle:` override block (its keys are the card's ids.ts names).
+GENTLE_DISPLAY = {"readiness": "sensor.ecco_readiness_gentle_display", "readiness_blockers": "sensor.ecco_readiness_gentle_blockers_display",
+                  "start_inhibit": "sensor.ecco_start_inhibit_display"}
+# UI5 start conditions (lane C): the Ready badges of the Charging master head and of Dump to Grid say Ready only when none of these holds the start. Each is a binary sensor of the dongle or of the
+# time-trust package. NOT included: the Home Assistant start gate (the `start_gate` keys of the cards, binary_sensor.ecco_charge_start_allowed and ..._export_start_allowed): the package that holds it
+# (ecco_start_gate.yaml) is listed in deployment/ha-manifest.yaml as NOT installed, so naming its sensors would hold every start for ever. Add the key together with that package, never before.
+SESSION_GATES = {"telemetry_online": dev("binary_sensor", "telemetry_online"), "configuration_online": dev("binary_sensor", "configuration_online"),
+                 "time_trusted": "binary_sensor.ecco_time_trusted_for_leases", "rtc_correction": dev("binary_sensor", "rtc_correction_in_progress"),
+                 "manual_write": dev("binary_sensor", "manual_write_in_progress")}
 
 NODES = {
     "solar": "sensor.ecco_pv_power", "house": "sensor.ecco_house_power",
@@ -535,6 +547,22 @@ STRATEGY_ENTITIES = {
     "energy_pv_today": "sensor.ecco_energy_pv_today", "battery_time_to_reserve": "sensor.ecco_battery_time_to_reserve",
     "tariff_band": "sensor.ecco_tariff_band", "import_rate": "sensor.ecco_import_rate",
     "today_cheap_rate": "sensor.ecco_today_cheap_import_rate", "today_peak_rate": "sensor.ecco_today_peak_import_rate",
+    # UI5 (L6-C): tomorrow's cost prices only when the WHOLE of tomorrow's import day is published: the ready flag, and the cheapest and the dearest import rate of tomorrow
+    "tariff_ready": "binary_sensor.ecco_next_day_tariff_ready", "next_day_min_rate": "sensor.ecco_next_day_minimum_import_rate",
+    "next_day_max_rate": "sensor.ecco_next_day_maximum_import_rate",
+}
+
+# UI5 (lane B, L2 C3): each scene shell page names the part of the garden it is about (`focus`) and how many pins it wants (`chrome`). No `scene.profile` key: the default `auto` picks the private
+# profile when one is registered beside the shell, else the generic scene (the shell's own source holds the allowed names: FOCUSES, PIN_KEYS and the chrome keys).
+#   Gentle             the battery area, with the battery aura
+#   Charge and export  the grid corridor, with only the battery and grid pins (a grid outage or an unreadable grid pin is never hidden by the shell)
+#   Intelligence       the solar array, with the forecast pin only
+#   Power flow         a slim panorama above the chart, no pin (the chart is the page's only dock and its subject)
+SHELL_FOCUS = {
+    "gentle": {"focus": "battery", "chrome": {"aura": True}},
+    "masters": {"focus": "grid", "chrome": {"pins": ["battery", "grid"]}},
+    "strategy": {"focus": "solar", "chrome": {"pins": ["forecast"]}},
+    "history": {"focus": "panorama", "chrome": {"pins": []}},
 }
 
 
@@ -557,6 +585,8 @@ def charging_card(view: str, first_plan: bool = False, **more) -> dict:
     c["device"] = SLUG
     plan = {"reserve": PLAN_RESERVE, "battery_soc": BATTERY_SOC}
     c["plan"] = Anchor("plan", plan) if first_plan else Alias("plan")
+    # UI5 display hold: every Gentle charging card (the main page's Tonight, the Gentle page, the master, Settings) draws the display twins of the three held readings (written once, first on the main page)
+    c["gentle"] = Anchor("gentle_display", GENTLE_DISPLAY) if first_plan else Alias("gentle_display")
     if view in ("tonight", "gentle", "master", "full"):
         c["gentle_path"] = view_path("ecco-gentle")
     if view in ("tonight", "gentle", "master", "settings", "full"):
@@ -572,9 +602,17 @@ def strategy_card(view: str, first: bool = False, **more) -> dict:
     return c
 
 
-def strip_card(first: bool) -> dict:
-    return {"type": "custom:ecco-status-strip-card", "grid_options": dict(FULL), "f4_always": True,
-            "entities": Anchor("strip_entities", dict(STRIP_ENTITIES)) if first else Alias("strip_entities")}
+HIDE_CHIPS_MAIN = ["tonight", "intent"]   # the only two chips the strip lets a view hide (its own validator refuses any other name)
+
+
+def strip_card(first: bool, hide_chips: list[str] | None = None) -> dict:
+    c: dict = {"type": "custom:ecco-status-strip-card", "grid_options": dict(FULL), "f4_always": True}
+    if hide_chips:
+        # UI5 (L3 C5): the main page already shows tonight's plan on its Tonight card and the suggestion on its Tomorrow card, so ITS strip leaves out those two chips. Every other view keeps them,
+        # and no readiness, hold, inhibit, alert or grid chip can be hidden at all
+        c["hide_chips"] = list(hide_chips)
+    c["entities"] = Anchor("strip_entities", dict(STRIP_ENTITIES)) if first else Alias("strip_entities")
+    return c
 
 
 def view_head(title: str, path: str, icon: str, max_columns: int = 4) -> list[str]:
@@ -594,8 +632,8 @@ STRIP_COMMENT = ["================= STATUS STRIP: the first block of every view.
                  "bordered emergency region. Nothing here ends, restores or raises anything; the strip is outside every shell on purpose ================="]
 
 
-def strip_section(first: bool = False, span: int = 4) -> list[str]:
-    return one_section([strip_card(first)], comment=STRIP_COMMENT, span=span)
+def strip_section(first: bool = False, span: int = 4, hide_chips: list[str] | None = None) -> list[str]:
+    return one_section([strip_card(first, hide_chips)], comment=STRIP_COMMENT, span=span)
 
 
 PRODUCTION_VIEWS = [("Overview", "ecco-overview", "mdi:home-lightning-bolt-outline"), ("Gentle", "ecco-gentle", "mdi:weather-night"),
@@ -625,6 +663,7 @@ RETIRED = {
     (2, 0, 5): ("custom:ecco-strategy-card", "Rest of Today: the Today and Tomorrow strategy docks of the Intelligence view"),
     (2, 0, 7): ("custom:ecco-strategy-card", "Smart Charge Strategy: replaced by the strategy docks (confidence, reasons in plain words, lanes, energy and cost)"),
     (3, 0, 2): ("custom:ecco-strategy-card", "Smart Charge Strategy (Tariffs copy): replaced by the strategy docks"),
+    (V_OVERVIEW, 3, 3): ("Octopus Tariff Intelligence", "Tariff now (UI5, owner item 6, ONE tariff view): it read only the ECCO tariff sensors and showed blanks while they were unavailable; everything it showed (import and export now, today's cheapest and dearest rate, the spread) is in the Octopus Tariff Intelligence tile, which reads the Octopus entities itself and now also says how much of tomorrow's rates is published"),
     (3, 0, 4): ("custom:ecco-controls-card", "Overrides & Maintenance: a read-only display of free-price slots; the Controls card owns the overrides (decision D4, to be confirmed by the owner)"),
     (3, 0, 5): ("custom:ecco-strategy-card", "Current Plan (Tariffs copy): folded into the strategy docks"),
     (4, 0, 1): ("custom:ecco-controls-card", "Control Centre: a read-only placeholder tile (COPY_AUDIT PS-01); the Controls and Charging cards are the controls"),
@@ -671,8 +710,8 @@ FOLD_SHIFT = 4
 FOLD_TAG = "custom:ecco-fold-card"
 # fold id -> (title, what is inside, the legacy cards in the order they are shown). Text is plain ASCII, Production words.
 FOLDS = {
-    "intelligence_tariffs": ("Tariff details", "Rates, tariff intelligence, tariff now, coming up",
-                             [(V_TARIFFS, 0, 3), (V_INTEL, 0, 8), (V_OVERVIEW, 3, 3), (V_OVERVIEW, 3, 4), (V_OVERVIEW, 7, 1)]),
+    "intelligence_tariffs": ("Tariff details", "Rates, tariff intelligence, coming up",
+                             [(V_TARIFFS, 0, 3), (V_INTEL, 0, 8), (V_OVERVIEW, 3, 4), (V_OVERVIEW, 7, 1)]),
     "system_health_details": ("Detail and totals", "Electrical detail and daily energy totals",
                               [(V_OVERVIEW, 7, 0), (V_SYSTEM, 0, 2)]),
 }
@@ -684,9 +723,22 @@ FOLDED = {key: fid for fid, (_t, _c, keys) in FOLDS.items() for key in keys}
 # system state (Normal, Alarm, Fault) next to the output power, so an inverter alarm was shown only inside a fold that is closed by default. The state is taken OUT of the folded copy of the
 # tile (the output power stays) and the inverter's state, warning and fault are shown by their own OPEN tile on the same page (inverter_card below). Exact text edits of the folded copy
 # only: (legacy card key) -> [(old text, new text, times)]; the legacy file is untouched and the Geek dashboard has no fold. A test proves that no entity that carries a health state sits in any fold.
+#
+# UI5 (19 Dec 2026, owner item 6: ONE tariff view): the folded Octopus Tariff Intelligence tile gains one line under its stat boxes that says how much of TOMORROW's rates are published, per direction
+# ("Tomorrow's rates published: Import 1 of 48 half-hours, Export 48 of 48."), read from the slot counts that the two next-day ready flags of the tariff layer carry (slot_count and expected_slots;
+# display only, no control, no health state). A flag that cannot be read says so instead of a number. The separate Tariff now tile is retired (RETIRED, above): everything it showed is in this tile.
+# The line is two single-line fragments (the fold test applies the same replacements to the parsed card): one defines it after the Import minus export figure, one prints it above the efficiency note.
+TARIFF_COVERAGE_DEFINE = (
+    "const covOf=(id,w)=>{const a=states[id]?.attributes;const n=Number(a?.slot_count),e=Number(a?.expected_slots);"
+    "return Number.isFinite(n)&&Number.isFinite(e)&&e>0?`${w} ${n} of ${e}${w==='Import'?' half-hours':''}`:`${w} cannot be read`;};"
+    "const covHtml=`<div style=\"margin-top:9px;font-size:11px;line-height:1.45;color:rgba(255,255,255,.66);\">Tomorrow's rates published: "
+    "${covOf('binary_sensor.ecco_next_day_tariff_ready','Import')}, ${covOf('binary_sensor.ecco_next_day_export_tariff_ready','Export')}.</div>`;"
+)
 FOLD_EDITS = {
     (V_OVERVIEW, 7, 0): [("'Inverter output / state'", "'Inverter output'", 1),
                          (" \u00b7 ${s('sensor.ecco_clock_dongle_ecco_inverter_system_state')}", "", 1)],
+    (V_INTEL, 0, 8): [("const spread=importP!==null&&exportP!==null?importP-exportP:null;", "const spread=importP!==null&&exportP!==null?importP-exportP:null; " + TARIFF_COVERAGE_DEFINE, 1),
+                      ('<div style="margin-top:9px;font-size:10px;line-height:1.45;color:rgba(255,255,255,.46);">', '${covHtml}<div style="margin-top:9px;font-size:10px;line-height:1.45;color:rgba(255,255,255,.46);">', 1)],
 }
 
 
@@ -704,6 +756,34 @@ PHONE_FOLD_EDITS = {
 }
 # legacy card key -> (what it is inside): the weather card moves into the Phone Fold card (a card_only copy, four spaces deeper, as the Fold card's tiles)
 PHONE_FOLDED = {(V_OVERVIEW, 3, 2): "weather_dampening"}
+
+
+# UI5 (L7 C7, owner item 7: one source for the clock reading): the System Health tile (the legacy tile, an OPEN tile of the System Health view) gets ONE more row, Clock, read from sensor.ecco_health_rtc,
+# the sensor the Real House card's health line reads, so the two pages cannot disagree about the inverter clock. Healthy reads Healthy; a Warning whose ONLY reason is RTC_CORRECTION_ACTIVE (a routine
+# correction under 180 s; the health package turns one that lasts 180 s into RTC_CORRECTION_STUCK and FAILED) reads Correcting (green: it is expected on this installation); any other Warning, Degraded
+# or Failed reads its own word in red; a reading that cannot be read says Unknown (never Healthy). The row sits beside RTC Stall and never replaces or hides it. Two single-line fragments of the legacy
+# tile, applied on the Production page only (the legacy file and the Geek dashboard keep the unedited tile). Same rule as frontend/ecco-flow-3d-card/src/core/status.ts (healthSensorView).
+HEALTH_EDITS = {
+    (V_SYSTEM, 0, 4): [
+        ("const clock = Number(states['sensor.ecco_clock_dongle_clock_difference']?.state);",
+         "const clock = Number(states['sensor.ecco_clock_dongle_clock_difference']?.state); "
+         "const rtcH = states['sensor.ecco_health_rtc']; const rtcS = String(rtcH?.state ?? '').toUpperCase(); "
+         "const rtcCodes = [].concat(rtcH?.attributes?.reason_codes ?? []).join(',').toUpperCase().match(/[A-Z][A-Z0-9_]+/g) ?? []; "
+         "const clockRow = rtcS === 'HEALTHY' ? ['Healthy', true] : (rtcS === 'WARNING' && rtcCodes.length === 1 && rtcCodes[0] === 'RTC_CORRECTION_ACTIVE') ? ['Correcting', true] "
+         ": rtcS === 'WARNING' ? ['Warning', false] : rtcS === 'FAILED' ? ['Failed', false] : rtcS === 'DEGRADED' ? ['Degraded', false] : ['Unknown', false];", 1),
+        ("['RTC Stall', stall ? 'Detected' : 'Clear', !stall],", "['RTC Stall', stall ? 'Detected' : 'Clear', !stall], ['Clock', clockRow[0], clockRow[1]],", 1),
+    ],
+}
+
+
+def health_card_lines(S, key) -> list[str]:
+    """The System Health tile with its declared HEALTH_EDITS (each counted: a drifting legacy text fails the build)."""
+    text = "\n".join(S.card(*key))
+    for old, new, times in HEALTH_EDITS.get(key, []):
+        if text.count(old) != times:
+            raise SystemExit(f"health tile edit of {key}: {old!r} found {text.count(old)} times, expected {times}")
+        text = text.replace(old, new)
+    return text.split("\n")
 
 
 def phone_folded_lines(S, key) -> list[str]:
@@ -819,6 +899,9 @@ MAIN_PAGE_COLUMNS = 3
 MAIN_HOUSE_SPAN = 2
 MAIN_COLUMN_SPAN = 1
 CARD_INDENT = 10   # a card of a section sits ten spaces in, in every file of this family
+# Settings and Scheduling (UI5, L8 C3): a four column view; the Gentle settings take one column on the left, the time-slot editor the other three
+SETTINGS_LEFT_SPAN = 1
+SETTINGS_RIGHT_SPAN = 3
 
 
 def card_only(lines) -> list[str]:
@@ -845,7 +928,7 @@ def production_views(S) -> list[str]:
     # ---- 1 Overview (the main page, owner's decision of 18 Dec 2026): the strip across the top; the installed Overview's real house 3D card large on the left (two of three
     # columns); the Charging, Strategy and Controls cards as ONE column on the right (one of three). On a phone the sections stack: strip, house, the column. ----
     out += view_head(*PRODUCTION_VIEWS[0], max_columns=MAIN_PAGE_COLUMNS)
-    out += strip_section(first=True, span=MAIN_PAGE_COLUMNS)
+    out += strip_section(first=True, span=MAIN_PAGE_COLUMNS, hide_chips=HIDE_CHIPS_MAIN)
     out += one_section([card_only(S.card(*REAL_HOUSE_CARD))], span=MAIN_HOUSE_SPAN,
                        comment=["================= REAL HOUSE (the main page, owner's decision of 18 Dec 2026): the installed Overview's personalised 3D Energy Flow card, copied from ecco_pro.yaml byte for byte.",
                                 "It is the ONLY 3D card of this file and it sits at the JSON pointer " + REAL_HOUSE_POINTER + " (the ONE host preservation policy entry of this file names that pointer; see README.md).",
@@ -860,27 +943,31 @@ def production_views(S) -> list[str]:
     # ---- 2 Gentle ----
     out += view_head(*PRODUCTION_VIEWS[1])
     out += strip_section()
-    out += one_section([shell_card("gentle", "Gentle Charging", [charging_card("gentle", phone_fold=True)], first=True)],
+    out += one_section([shell_card("gentle", "Gentle Charging", [charging_card("gentle", phone_fold=True)], first=True, extra=SHELL_FOCUS["gentle"])],
                        comment=["================= GENTLE: the scene with the 270 degree gauge on the cabinet, and the Gentle Charging dock (progress, actual power, target, expected finish,",
                                 "the charging window, the explanation). Its controls are Change target and Skip tonight; STOP GRID CHARGING is the strip above ================="])
     # ---- 3 Charge and export ----
     out += view_head(*PRODUCTION_VIEWS[2])
     out += strip_section()
     fp = {"free_power": Anchor("free_power", FREE_POWER), "schedule": Anchor("free_power_schedule", FREE_POWER_SCHEDULE),
-          "sources": Anchor("session_sources", {**SESSION_SOURCES, "gentle": GENTLE_FLAGS})}
-    exporting = {"type": "custom:ecco-exporting-card", "phone_fold": True, "dump_to_grid": Anchor("dump_to_grid", DUMP_TO_GRID), "free_power": Alias("free_power"),
+          "sources": Anchor("session_sources", {**SESSION_SOURCES, "gentle": GENTLE_FLAGS, "gates": SESSION_GATES})}
+    # UI5 (lane C): the Exporting card names the dongle (the same slug as the Charging card, so it can read the six inverter slots for the 5 minute margin before a charging slot) and the same five
+    # start conditions as the Charging master head, flat, so that Dump to Grid says Ready only when a start could really go through
+    exporting = {"type": "custom:ecco-exporting-card", "phone_fold": True, "device": SLUG, "dump_to_grid": Anchor("dump_to_grid", DUMP_TO_GRID), "free_power": Alias("free_power"),
                  "gentle": GENTLE_FLAGS,
                  "sources": {**SESSION_SOURCES, "export_control_state": "sensor.ecco_export_control_state", "dump_recovery_state": dev("sensor", "dump_to_grid_recovery_state"),
-                             "recovery_latch": STRIP_MAP["recovery_latch"], "grid_power": "sensor.ecco_grid_power", "telemetry_online": dev("binary_sensor", "telemetry_online"),
+                             "recovery_latch": STRIP_MAP["recovery_latch"], "grid_power": "sensor.ecco_grid_power", "telemetry_online": SESSION_GATES["telemetry_online"],
+                             "configuration_online": SESSION_GATES["configuration_online"], "time_trusted": SESSION_GATES["time_trusted"],
+                             "rtc_correction": SESSION_GATES["rtc_correction"], "manual_write": SESSION_GATES["manual_write"],
                              "battery_capacity": "input_number.ecco_battery_model_capacity", "round_trip": "input_number.ecco_round_trip_efficiency",
                              "export_rate": "sensor.ecco_export_rate"}}
-    out += one_section([shell_card("masters", "Charge and export", [charging_card("master", **fp), exporting])],
+    out += one_section([shell_card("masters", "Charge and export", [charging_card("master", **fp), exporting], extra=SHELL_FOCUS["masters"])],
                        comment=["================= CHARGE AND EXPORT: the two master cards. Charging (Gentle summary and Free Power) and Exporting (Dump to Grid); each is a 76 px head that opens by itself",
                                 "while something is armed, scheduled, running or held. Dump to Grid starts only through its guarded script. No recovery control is on this view ================="])
     # ---- 4 Intelligence ----
     out += view_head(*PRODUCTION_VIEWS[3])
     out += strip_section()
-    out += one_section([shell_card("strategy", "Intelligence", [strategy_card("today"), strategy_card("tomorrow")])],
+    out += one_section([shell_card("strategy", "Intelligence", [strategy_card("today"), strategy_card("tomorrow")], extra=SHELL_FOCUS["strategy"])],
                        comment=["================= STRATEGY: today and tomorrow as two docks with confidence, reasons in plain words, lanes, energy and cost. Advice only: nothing here applies anything ================="])
     out += one_section([phone_fold_card(S)],
                        comment=["================= FORECAST: the Weather card (compact daily) and the dampening factor in use, read-only; on a phone both sit behind one heading (HA7) and are held open",
@@ -891,19 +978,27 @@ def production_views(S) -> list[str]:
     out += view_head(*PRODUCTION_VIEWS[4])
     out += strip_section()
     chart = chart_dict()
-    out += one_section([shell_card("history", "Power flow", [Anchor(ANCHOR, chart)]), S.card(V_OVERVIEW, 6, 0)],
+    out += one_section([shell_card("history", "Power flow", [Anchor(ANCHOR, chart)], extra=SHELL_FOCUS["history"]), S.card(V_OVERVIEW, 6, 0)],
                        comment=["================= POWER FLOW: ONE chart definition. Today and Yesterday read the recorder history of the power series; the long periods read the long-term statistics",
                                 "of the dongle's own lifetime counters (no recorder write). Above zero is charging and importing in every period ================="])
     # ---- 6 Settings and Scheduling ----
     out += view_head(*PRODUCTION_VIEWS[5])
     out += strip_section()
-    out += one_section([S.heading_card(V_CONTROL, 0, 0), charging_card("settings", surface="flat"), phone_folded_lines(S, (V_ADVANCED, 6, 1)),
+    # UI5 (L8 C3, owner item 8): after the strip the page is three blocks. The heading across the top; the Gentle settings (what is in use now, the manual pair and the four helper writes, nothing else) in a ONE
+    # column section on the LEFT; the guarded time-slot editor, which folds on a phone (HA7), in a THREE column section on the right, where its six-slot table is compact from 900 px of its own width with a
+    # mouse (a touch screen keeps 44 px targets). On a phone and a narrow tablet the sections stack in this order, so the narrow page is the one it was. The status strip stays the first block and the one
+    # holder of STOP GRID CHARGING; the editor has no stop control of its own. The three-section split of the page's column (L3 C6) is NOT done: it waits for an isolated Home Assistant proof.
+    out += one_section([S.heading_card(V_CONTROL, 0, 0)], comment=["================= SETTINGS AND SCHEDULING (the heading across the page) ================="])
+    out += one_section([charging_card("settings", surface="flat")], span=SETTINGS_LEFT_SPAN,
+                       comment=["================= GENTLE SETTINGS (left column): what is in use now and the manual pair, with the four helper writes (nothing else is written from this card) ================="])
+    out += one_section([card_only(phone_folded_lines(S, (V_ADVANCED, 6, 1))),
                         markdown("TOU defaults", "A new slot starts at 100 % (slot 1) or 5 % (slots 2 to 6). These are defaults only: every slot can be set to any value from\n0 to 100 %, and the saved profile keeps your values exactly as you saved them.")],
-                       comment=["================= SETTINGS AND SCHEDULING: the Gentle settings (four helper writes and nothing else) and the guarded time-slot editor, which folds on a phone (HA7) ================="])
+                       span=SETTINGS_RIGHT_SPAN,
+                       comment=["================= TIME SLOTS (wide column): the guarded six-slot editor, which folds on a phone (HA7) ================="])
     # ---- 7 System Health ----
     out += view_head(*PRODUCTION_VIEWS[6])
     out += strip_section()
-    out += one_section([S.heading_card(V_SYSTEM, 0, 0), S.card(V_SYSTEM, 0, 4), inverter_card(), fold_card(S, "system_health_details")],
+    out += one_section([S.heading_card(V_SYSTEM, 0, 0), health_card_lines(S, (V_SYSTEM, 0, 4)), inverter_card(), fold_card(S, "system_health_details")],
                        comment=["================= SYSTEM HEALTH: the legacy health tile and the inverter's state, warning and fault stay open (their rows are the page: no health state sits in a fold, VD-03);",
                                 "the read-only electrical detail and daily totals are FOLDED behind one heading (UI4); the inverter temperatures moved to the Geek dashboard ================="])
     return out
@@ -931,6 +1026,10 @@ HEADER_PRODUCTION = """# ECCO Production dashboard v9.0.0 (UI3 phase 2, STAGED /
 # there: the guarded TOU editor, the Exporting start panel and the Gentle WHY panel through their cards' phone_fold option, and the weather card with the dampening tile inside custom:ecco-phone-fold-card (also a card
 # resource); each is held open whenever it needs the owner (an unsaved edit, a session starting or running, a protective hold, a stale forecast). The dashboard URL path at registration must be ecco-production (two cards link to other views by full path). Display and guarded helper controls only; no firmware, package or
 # automation change. The site's preservation policy for this file is made at install (tools/ecco_dashboard_guard.py make-policy).
+# UI5 (19 Dec 2026): the main page's strip leaves out the plan and suggestion chips (the page shows them on its own cards); the four scene shell pages each name a focus (battery, grid, solar, panorama);
+# the strip and the Gentle charging cards read the 20 second display twins of the profile-mismatch readings (every gate and alert reads the raw sensors); the Ready badges of the Charging master head and
+# of Dump to Grid read their start conditions; tomorrow's cost reads the next-day tariff entities; there is ONE tariff tile (Tariff now is merged into Octopus Tariff Intelligence, which says how much of
+# tomorrow's rates is published); Settings and Scheduling puts the Gentle settings in a left column and the time-slot editor in a wide column; System Health has a Clock row.
 """
 HEADER_GEEK = """# ECCO Geek dashboard v9.0.0 (UI3 phase 2, STAGED / NOT LIVE-PROVEN) - the administrator dashboard (register it with "Require admin").
 # GENERATED by home-assistant/dashboards/build_product_dashboards.py from ecco_pro.yaml plus the new cards. Do not edit by hand: change the builder.

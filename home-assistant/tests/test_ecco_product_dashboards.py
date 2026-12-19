@@ -28,6 +28,10 @@ cards by home-assistant/dashboards/build_product_dashboards.py. This suite prove
      electrical detail and daily totals), none in Geek; each folded tile is semantically identical to its legacy card; no tile that carries a control, a health
      state or an alert is folded; the Fold card's own guard (run here under node) accepts every folded tile and refuses a control; the two Coming up variants are
      complementary at every width; the Fold card is registered in the manifest.
+ 12. UI5 (19 Dec 2026, section [12]): the four scene shell pages name their focus view and pins; hide_chips only on the main page's strip; the strip and the Gentle charging cards read the
+     display twins while every kit, gate and recovery panel stays raw; the five start conditions of the Ready badges (and no start gate, which is not installed); tomorrow's price entities of the
+     strategy cards; ONE tariff view (no Tariff now tile, the coverage line run under node); the Settings arrangement with exactly one stop holder; the System Health Clock row (run under node);
+     and every generated card configuration accepted by its own card's validator (run under node).
 """
 from __future__ import annotations
 
@@ -112,6 +116,11 @@ for vi in range(len(src.views)):
             elif key in B.TEXT_EDITS:
                 edited.append(key)           # reused with exactly the declared edits (the edit table is applied to the legacy text here too)
                 if "\n".join(B.edited(src, vi, si, ci)) not in all_new:
+                    missing.append(key)
+            elif key in B.HEALTH_EDITS:
+                # UI5 (L7 C7): the System Health tile is reused with its declared Clock row (two counted single-line fragments); the same table is applied to the legacy text here
+                edited.append(key)
+                if "\n".join(B.health_card_lines(src, key)) not in all_new:
                     missing.append(key)
             elif key in B.FOLDED:
                 # UI4: a read-only display tile folded behind the Fold card: the legacy text reused byte for byte, B.FOLD_SHIFT spaces deeper (it sits inside the fold's `cards:` list)
@@ -463,7 +472,8 @@ check("one Controls card on the Overview, with the reserve helper the guarded re
 check("the two cards that link to another view use the dashboard's registered path (ecco-production)", all(d.get("link", "/ecco-production/x").startswith("/ecco-production/") for d in strategy_cards_all) and all(c.get(k, "/ecco-production/x").startswith("/ecco-production/") for c in charging_cards for k in ("gentle_path", "settings_path")))
 check("no card of the new set carries the Intelligence ids, a plate, an address or a token (the shell's scene block names only the sun and the weather)", all(set(c["scene"]) <= {"sun", "weather"} for c in shells))
 check("the Production Settings view carries the Charging settings card (flat) and the guarded TOU card; the Intelligence view carries both strategy docks and the compact weather card",
-      [c["type"] for c in prod["views"][5]["sections"][1]["cards"]] == ["heading", "custom:ecco-charging-card", "custom:ecco-tou-settings-card", "markdown"]
+      # CHANGED DELIBERATELY (UI5, L8 C3): the Settings view is the strip, then the heading, the Gentle settings (one column, left) and the time-slot editor with its defaults note (three columns, right); see section [12]
+      [[c["type"] for c in s["cards"]] for s in prod["views"][5]["sections"][1:]] == [["heading"], ["custom:ecco-charging-card"], ["custom:ecco-tou-settings-card", "markdown"]]
       and [c["type"] for c in prod["views"][3]["sections"][2]["cards"]] == ["custom:ecco-phone-fold-card"]
       and [c["type"] for c in prod["views"][3]["sections"][2]["cards"][0]["cards"]] == ["custom:ecco-weather-solar-card", "entities"])
 # ------------------------------------------------------------------------------------------------------------------------------
@@ -552,15 +562,27 @@ def with_fold_edits(obj, key):
     if isinstance(obj, dict):
         return {k: with_fold_edits(v, key) for k, v in obj.items()}
     return obj
+def with_health_edits(obj, key):
+    """The legacy System Health tile as the Production page draws it (UI5, L7 C7): every declared health edit applied to every string of the parsed card (the same replacements B.health_card_lines makes on the text)."""
+    edits = B.HEALTH_EDITS.get(key, [])
+    if isinstance(obj, str):
+        for o, n, _times in edits:
+            obj = obj.replace(o, n)
+        return obj
+    if isinstance(obj, list):
+        return [with_health_edits(x, key) for x in obj]
+    if isinstance(obj, dict):
+        return {k: with_health_edits(v, key) for k, v in obj.items()}
+    return obj
 for fid, (ftitle, fcontents, fkeys) in B.FOLDS.items():
     got = [f for f in folds if f["title"] == ftitle]
     check(f"fold '{fid}': its cards are, in order, semantically identical to the legacy cards {fkeys} (not re-typed), apart from the declared fold edits (VD-03)",
           len(got) == 1 and got[0]["cards"] == [with_fold_edits(legacy_card(*k), k) for k in fkeys] and got[0]["contents"] == fcontents, str(len(got)))
-check("VD-03: the declared fold edits are exactly one, on the folded Electrical detail tile, each applies the stated number of times to the legacy text, and no legacy card that is not folded has one",
-      sorted(B.FOLD_EDITS) == [(B.V_OVERVIEW, 7, 0)] and all(k in B.FOLDED for k in B.FOLD_EDITS)
+check("VD-03: the declared fold edits are exactly two (VD-03 on the folded Electrical detail tile; UI5 on the folded Octopus Tariff Intelligence tile, which gains the tomorrow's-rates coverage line), each applies the stated number of times to the legacy text, and no legacy card that is not folded has one",
+      sorted(B.FOLD_EDITS) == [(B.V_OVERVIEW, 7, 0), (B.V_INTEL, 0, 8)] and all(k in B.FOLDED for k in B.FOLD_EDITS)
       and all("\n".join(src.card(*k)).count(o) == n for k, es in B.FOLD_EDITS.items() for o, _nw, n in es)
       and not (set(B.FOLD_EDITS) & set(B.TEXT_EDITS)), str(sorted(B.FOLD_EDITS)))
-check("VD-03: every folded tile except that one is still byte for byte the legacy text (four spaces deeper)", all(B.fold_lines(src, k) == B.shifted(src.card(*k)) for k in B.FOLDED if k not in B.FOLD_EDITS))
+check("VD-03: every folded tile except the two edited ones is still byte for byte the legacy text (four spaces deeper)", all(B.fold_lines(src, k) == B.shifted(src.card(*k)) for k in B.FOLDED if k not in B.FOLD_EDITS))
 check("the builder's FOLDED table is exactly the cards inside the two folds (nothing else is folded, no legacy card is in two places)",
       sorted(B.FOLDED) == sorted(k for _t, _c, keys in B.FOLDS.values() for k in keys) and len(B.FOLDED) == sum(len(keys) for _t, _c, keys in B.FOLDS.values()) == sum(len(f["cards"]) for f in folds))
 # what stays OUT of the folds: the legacy tiles that carry a health state, an alert or a data-honesty statement stay top-level, exactly as before
@@ -570,9 +592,9 @@ def top_level_cards(view_path):
 sh_top = top_level_cards("ecco-system-health")
 # CHANGED DELIBERATELY (VD-03, review of 15 Dec 2026): the page gains ONE open tile, "Inverter" (its state, warning and fault), between the System Health tile and the fold: the inverter's alarm or
 # fault was shown only inside the closed fold. The heading, the System Health tile (byte for byte the legacy card) and the fold keep their places; the list of top-level types gains one button-card.
-check("System Health: the heading with its three health badges, the System Health tile (the red and green rows ARE the page) and the open Inverter tile stay open, before the fold; the tile is the legacy card exactly as before",
+check("System Health: the heading with its three health badges, the System Health tile (the red and green rows ARE the page) and the open Inverter tile stay open, before the fold; the tile is the legacy card with the one declared Clock row (UI5, section [12])",
       [c.get("type") for c in sh_top] == ["custom:ecco-status-strip-card", "heading", "custom:button-card", "custom:button-card", "custom:ecco-fold-card"] and len(sh_top[1].get("badges") or []) == 3
-      and sh_top[2].get("name") == "System Health" and sh_top[2] == legacy_card(B.V_SYSTEM, 0, 4) and sh_top[3].get("name") == "Inverter")
+      and sh_top[2].get("name") == "System Health" and sh_top[2] == with_health_edits(legacy_card(B.V_SYSTEM, 0, 4), (B.V_SYSTEM, 0, 4)) and sh_top[3].get("name") == "Inverter")
 in_top = top_level_cards("ecco-intelligence")
 check("Intelligence: the Tariffs heading stays open and directly above the fold; the strategy docks are not folded; the weather card and the dampening card sit in the Phone Fold card (HA7), not in the read-only Fold card",
       [c.get("type") for c in in_top] == ["custom:ecco-status-strip-card", "custom:ecco-scene-shell", "custom:ecco-phone-fold-card", "heading", "custom:ecco-fold-card"])
@@ -643,7 +665,7 @@ check("exactly two tiles carry a visibility rule (the two Coming up variants) an
       and all(sum(all(mq(c["media_query"], w) for c in v["visibility"]) for v in variants) == 1 for w in (320, 390, 768, 1280, 1599, 1600, 1695, 1696, 1920, 2560)))
 for fid, f in zip(("intelligence", "system health"), folds):
     n_phone = sum(1 for c in f["cards"] if all(mq(x["media_query"], 390) for x in (c.get("visibility") or [])))
-    check(f"the {fid} fold has {len(f['cards'])} cards, of which {n_phone} are visible on a phone (the count the heading shows)", n_phone == (4 if fid == "intelligence" else 2), str(n_phone))
+    check(f"the {fid} fold has {len(f['cards'])} cards, of which {n_phone} are visible on a phone (the count the heading shows)", n_phone == (3 if fid == "intelligence" else 2), str(n_phone))
 man = yaml.safe_load((REPO / "deployment" / "ha-manifest.yaml").read_text(encoding="utf-8"))
 asset = [a for a in man["frontend_assets"] if a["source"] == "frontend/ecco-fold-card/ecco-fold-card.js"]
 check("the Fold card is registered in the deployment manifest (without its resource the folded tiles would not be drawn) and its file exists",
@@ -812,6 +834,162 @@ check("the Phone Fold card is registered in the deployment manifest (without its
       len(asset_pf) == 1 and asset_pf[0]["resource_url"] == "/local/ecco/ecco-phone-fold-card.js" and asset_pf[0]["destination"] == "/config/www/ecco/ecco-phone-fold-card.js" and asset_pf[0]["resource_registration"] == "manual"
       and (REPO / asset_pf[0]["source"]).is_file())
 check("the dashboards header names the folds and the Phone Fold resource", "custom:ecco-phone-fold-card" in prod_text and "phone" in prod_text.split("button_card_templates:")[0].lower())
+
+# ------------------------------------------------------------------------------------------------------------------------------
+print("[12] UI5 (19 Dec 2026): the consolidated dashboard package: focus pages, display hold, start conditions, one tariff view, Settings arrangement, the Clock row")
+# --- (a) the four shell pages name a focus and the pins they want; the keys are the shell's own (read from its source), nothing else is written, and the Power flow page keeps the chart as its ONLY dock ---
+SHELL_SRC = (REPO / "frontend" / SHELL_CFG).read_text(encoding="utf-8")
+focus_enum = ts_list(SHELL_CFG, "FOCUSES")
+pin_enum = ts_list(SHELL_CFG, "PIN_KEYS")
+chrome_keys = re.findall(r'"([a-z_]+)"', re.search(r"for \(const k of Object\.keys\(raw\.chrome\)\) if \(!\[(.*?)\]\.includes\(k\)\)", SHELL_SRC).group(1))
+check("the shell's own lists are read from its source: five focus names, five pin names, the chrome keys aura, pins and dim_routes",
+      focus_enum == ["full", "battery", "grid", "solar", "panorama"] and pin_enum == ["home", "solar", "battery", "grid", "forecast"] and chrome_keys == ["aura", "pins", "dim_routes"], str((focus_enum, pin_enum, chrome_keys)))
+by_mode = {c["mode"]: c for c in shells}
+check("the four shells name these focus views and this chrome, exactly: Gentle battery with the aura, Charge and export grid with the battery and grid pins, Intelligence solar with the forecast pin, Power flow panorama with no pin",
+      {m: (c.get("focus"), c.get("chrome")) for m, c in by_mode.items()} == {"gentle": ("battery", {"aura": True}), "masters": ("grid", {"pins": ["battery", "grid"]}),
+                                                                           "strategy": ("solar", {"pins": ["forecast"]}), "history": ("panorama", {"pins": []})}, str({m: (c.get("focus"), c.get("chrome")) for m, c in by_mode.items()}))
+check("every focus is one the shell knows, never `full` spelled out; every chrome key and pin is the shell's own; no shell carries a scene.profile key (the default picks the private profile when it is registered, else the generic scene)",
+      all(c["focus"] in focus_enum and c["focus"] != "full" and set(c["chrome"]) <= set(chrome_keys) and set(c["chrome"].get("pins", [])) <= set(pin_enum) and "profile" not in c["scene"] for c in shells))
+check("Power flow: the panorama shell keeps the chart as its ONLY dock and shows no pin; the data-status line stays the legacy card below it",
+      len(by_mode["history"]["docks"]) == 1 and by_mode["history"]["docks"][0]["type"] == "custom:ecco-power-flow-chart-card" and by_mode["history"]["chrome"]["pins"] == [])
+check("the grid page keeps the grid pin (its pins are exactly battery and grid); the shell itself never hides a grid outage or an unreadable grid pin, whatever the page asks for (shell tests)",
+      by_mode["masters"]["chrome"]["pins"] == ["battery", "grid"])
+# --- (b) hide_chips: only the main page's strip, only the two chips the strip allows ---
+hideable = card_keys("ecco-status-strip-card/ecco-status-strip-card.js", "HIDEABLE_CHIPS")
+check("the strip's own list of hideable chips is read from its source: tonight and intent", hideable == ["tonight", "intent"], str(hideable))
+hide_by_view = [v["sections"][0]["cards"][0].get("hide_chips") for v in prod["views"]]
+check("hide_chips: exactly the main page's strip (view 0) carries it, as [tonight, intent]; the other six strips and the four Geek strips carry none (no readiness, hold, inhibit, alert or grid chip can be hidden anywhere)",
+      hide_by_view == [["tonight", "intent"]] + [None] * 6 and set(hide_by_view[0]) <= set(hideable) and all("hide_chips" not in s for s in geek_strips) and prod_text.count("hide_chips:") == 1 and "hide_chips" not in geek_text)
+# --- (c) the display hold: the strip and the Gentle charging cards draw the twins; every gate, kit, alert and recovery reading stays raw ---
+TWINS = {"readiness": "sensor.ecco_readiness_gentle_display", "readiness_blockers": "sensor.ecco_readiness_gentle_blockers_display", "start_inhibit": "sensor.ecco_start_inhibit_display"}
+RAW = {"readiness": "sensor.ecco_readiness_gentle", "readiness_blockers": "sensor.ecco_readiness_gentle_blockers", "start_inhibit": "sensor.ecco_clock_dongle_ecco_start_inhibit"}
+check("display hold: every status strip (Production and Geek) reads the three display twins for readiness, readiness_blockers and start_inhibit, and the other strip keys are unchanged",
+      all({k: s["entities"][k] for k in TWINS} == TWINS for s in strips + geek_strips) and all(s["entities"][k] != RAW[k] for s in strips for k in TWINS) and len(strips[0]["entities"]) == len(B.STRIP_ENTITIES) == len(strip_keys))
+check("display hold: every shell reads the same twins through its strip_entities alias, and every Charging card (Tonight, Gentle, master, Settings) names the three twins in its own `gentle:` block (the card's own override keys), written once and aliased",
+      all(c["strip_entities"] == strips[0]["entities"] for c in shells) and len(charging_cards) == 4 and all(c.get("gentle") == TWINS for c in charging_cards) and prod_text.count("&gentle_display") == 1 and prod_text.count("*gentle_display") == 3)
+gentle_id_keys = ts_list("ecco-charging-card/src/model/ids.ts", "GENTLE_ID_KEYS")
+check("display hold: the `gentle:` keys are keys the Charging card's id table knows (read from its source)", set(TWINS) <= set(gentle_id_keys), str(gentle_id_keys))
+fp_card = [c for c in charging_cards if "free_power" in c][0]
+check("display hold: the Free Power and Dump to Grid kits read the RAW start inhibit (they deliberately ignore a profile mismatch and keep every other hold), and the Controls card reads it raw too",
+      fp_card["sources"]["start_inhibit"] == RAW["start_inhibit"] and exporting_cards[0]["sources"]["start_inhibit"] == RAW["start_inhibit"] and controls[0]["sources"]["start_inhibit"] == RAW["start_inhibit"])
+check("display hold: the Geek dashboard's readiness list still reads the RAW readiness and blockers, and no Geek card other than the shared strip names a display twin; the Recovery panel is unchanged",
+      "entity: sensor.ecco_readiness_gentle\n" in geek_text and "entity: sensor.ecco_readiness_gentle_blockers\n" in geek_text
+      and geek_text.count("_display") == 3 and not [k for k, v in panels[0]["entities"].items() if str(v).endswith("_display")])
+check("display hold: the three twins are in the contract by unique id of the package that defines them, and nothing else on either dashboard ends in _display",
+      all(i.split(".", 1)[1] in package_uids for i in TWINS.values()) and sorted(set(re.findall(r"(?:sensor|binary_sensor)\.[a-z0-9_]+_display\b", prod_text + geek_text))) == sorted(TWINS.values()))
+# --- (d) the start conditions of the Ready badges ---
+GATE_KEYS = ["telemetry_online", "configuration_online", "time_trusted", "rtc_correction", "manual_write"]
+gates_cfg = fp_card["sources"].get("gates", {})
+check("start conditions: the Charging master head names the five gates (telemetry, configuration readback, trusted clock, clock correction, manual write), each an entity id, the dongle ones through the device slug",
+      list(gates_cfg) == GATE_KEYS and all(re.fullmatch(r"binary_sensor\.[a-z0-9_]+", v) for v in gates_cfg.values()) and gates_cfg["time_trusted"] == "binary_sensor.ecco_time_trusted_for_leases"
+      and all(gates_cfg[k].startswith("binary_sensor.ecco_clock_dongle_") for k in GATE_KEYS if k != "time_trusted"), str(gates_cfg))
+check("start conditions: the Exporting card names the dongle (`device`, the same slug as the Charging card) and the same five gates as flat sources",
+      exporting_cards[0].get("device") == fp_card["device"] == "ecco_clock_dongle" and {k: exporting_cards[0]["sources"].get(k) for k in GATE_KEYS} == gates_cfg)
+check("start conditions: the Home Assistant start gate is NOT named anywhere (its package, ecco_start_gate.yaml, is listed in deployment/ha-manifest.yaml as NOT installed, so naming it would hold every start for ever); add the key only together with that package",
+      "start_gate" not in prod_text and "ecco_charge_start_allowed" not in prod_text and "ecco_export_start_allowed" not in prod_text
+      and "ecco_start_gate.yaml" in (REPO / "deployment" / "ha-manifest.yaml").read_text(encoding="utf-8") and "NOT installed" in (REPO / "deployment" / "ha-manifest.yaml").read_text(encoding="utf-8").split("ecco_start_gate.yaml")[0].rsplit("Start gate - sgt1", 1)[-1])
+# --- (e) the strategy cards read tomorrow's price entities ---
+check("strategy: the shared mapping carries tariff_ready, next_day_min_rate and next_day_max_rate (tomorrow's cost prices only when the whole day is published), and every strategy card of the file shares that one mapping",
+      {k: strategy_cards_all[0]["entities"].get(k) for k in ("tariff_ready", "next_day_min_rate", "next_day_max_rate")}
+      == {"tariff_ready": "binary_sensor.ecco_next_day_tariff_ready", "next_day_min_rate": "sensor.ecco_next_day_minimum_import_rate", "next_day_max_rate": "sensor.ecco_next_day_maximum_import_rate"}
+      and all(c["entities"] == strategy_cards_all[0]["entities"] for c in strategy_cards_all) and len(strategy_cards_all) == 3)
+# --- (f) ONE tariff view ---
+all_cards = [c for v in prod["views"] for sec in v["sections"] for c in sec["cards"]] + [c for f in folds for c in f["cards"]]
+names = [c.get("name") for c in all_cards]
+check("ONE tariff view: the separate Tariff now tile is gone from Production (and was never in Geek); Octopus Tariff Intelligence is there once, folded, and the Coming up variants and the rates chart are still there",
+      "Tariff now" not in names and names.count("Octopus Tariff Intelligence") == 1 and names.count("Coming up") == 2 and "name: Tariff now" not in prod_text and "name: Tariff now" not in geek_text
+      and (B.V_OVERVIEW, 3, 3) in B.RETIRED and (B.V_OVERVIEW, 3, 3) not in B.FOLDED and "Tariff now" in "\n".join(src.card(B.V_OVERVIEW, 3, 3)), str(names))
+tariff_tile = next(c for f in folds for c in f["cards"] if c.get("name") == "Octopus Tariff Intelligence")
+tbody = tariff_tile["custom_fields"]["body"].strip()
+check("ONE tariff view: the tile still shows import and export now, the band, the spread, today's cheapest and dearest rate and the next cheap window (everything the retired tile showed)",
+      all(w in tbody for w in ("Import now", "Export now", "Tariff band", "Import \u2212 export", "Today's cheap rate", "Today's peak rate", "Next cheap window")))
+check("ONE tariff view: the coverage line reads only the two next-day ready flags and nothing else new (two entity ids, display only), and the folded tile carries no health entity",
+      sorted(set(re.findall(r"binary_sensor\.[a-z0-9_]+", tbody))) == ["binary_sensor.ecco_next_day_export_tariff_ready", "binary_sensor.ecco_next_day_tariff_ready"] and not health_ids(tariff_tile))
+if NODE:
+    assert tbody.startswith("[[[") and tbody.endswith("]]]")
+    def tariff_state(imp, exp):
+        def flag(eid, a):
+            return {"entity_id": eid, "state": "off", "attributes": a} if a is not None else {"entity_id": eid, "state": "unavailable", "attributes": {}}
+        return {k: v for k, v in {"binary_sensor.ecco_next_day_tariff_ready": flag("binary_sensor.ecco_next_day_tariff_ready", imp),
+                                  "binary_sensor.ecco_next_day_export_tariff_ready": flag("binary_sensor.ecco_next_day_export_tariff_ready", exp)}.items()}
+    t_cases = [tariff_state({"slot_count": 1, "expected_slots": 48}, {"slot_count": 48, "expected_slots": 48}),
+               tariff_state({"slot_count": 48, "expected_slots": 48}, {"slot_count": 46, "expected_slots": 46}),
+               tariff_state(None, {"slot_count": 0, "expected_slots": 0}),
+               tariff_state({"slot_count": 0, "expected_slots": 48}, None),
+               {}]
+    JS_STATES = ("let s=''; for await (const c of process.stdin) s+=c; const j=JSON.parse(s); const f=new Function('states', j.body); "
+                 "console.log(JSON.stringify(j.cases.map(c=>{ try { return f(c); } catch (e) { return 'ERROR ' + e; } })))")
+    pt = subprocess.run([NODE, "--input-type=module", "-e", JS_STATES], input=json.dumps({"body": tbody[3:-3], "cases": t_cases}).encode("utf-8"), capture_output=True, timeout=60)
+    check("ONE tariff view: the tile's script runs under node for every case without an error", pt.returncode == 0 and "ERROR" not in pt.stdout.decode("utf-8"), pt.stderr.decode("utf-8", "replace")[:300] + pt.stdout.decode("utf-8", "replace")[:200])
+    tout = json.loads(pt.stdout.decode("utf-8")) if pt.returncode == 0 else [""] * len(t_cases)
+    line = lambda s: re.search(r"Tomorrow's rates published: ([^<]*)</div>", s).group(1) if re.search(r"Tomorrow's rates published: ([^<]*)</div>", s) else None
+    check("ONE tariff view: the line reads 'Import 1 of 48 half-hours, Export 48 of 48.' for a partly published import day and a full export day (the live case of 19 Dec), and says so plainly for a full day, a coarser tariff, a list that cannot be read and an entity that does not exist",
+          [line(o) for o in tout] == ["Import 1 of 48 half-hours, Export 48 of 48.", "Import 48 of 48 half-hours, Export 46 of 46.", "Import cannot be read, Export cannot be read.", "Import 0 of 48 half-hours, Export cannot be read.", "Import cannot be read, Export cannot be read."],
+          str([line(o) for o in tout]))
+# --- (g) Settings and Scheduling: the arrangement, and the one stop control ---
+settings = prod["views"][5]
+sec = settings["sections"]
+check("Settings: the status strip is the first block of the view, then the heading across the page (4 columns), the Gentle settings (1 column, left) and the guarded time-slot editor with its defaults note (3 columns, right), in this document order (the phone order)",
+      [s["column_span"] for s in sec] == [4, 4, B.SETTINGS_LEFT_SPAN, B.SETTINGS_RIGHT_SPAN] == [4, 4, 1, 3] and sec[0]["cards"][0]["type"] == "custom:ecco-status-strip-card" and len(sec[0]["cards"]) == 1
+      and [[c["type"] for c in s["cards"]] for s in sec] == [["custom:ecco-status-strip-card"], ["heading"], ["custom:ecco-charging-card"], ["custom:ecco-tou-settings-card", "markdown"]]
+      and sec[2]["cards"][0]["view"] == "settings" and settings["max_columns"] == 4 and settings.get("dense_section_placement") is True)
+check("Settings: exactly ONE holder of STOP GRID CHARGING exists in the view (the strip's), the TOU card and the Gentle settings hold none, and no second strip",
+      f4_holders(settings) in ([("custom:ecco-status-strip-card", "entities")], [("custom:ecco-scene-shell", "strip_entities"), ("custom:ecco-status-strip-card", "entities")])
+      and sum(1 for s in sec for c in s["cards"] if c["type"] == "custom:ecco-status-strip-card") == 1 and settings["sections"][0]["cards"][0].get("f4_always") is True
+      and not re.search(r"stop_grid_charging|f4_button|f4_always", json.dumps([c for s in sec[1:] for c in s["cards"]])))
+check("Settings: nothing was removed from the page: the six slots stay configurable (the TOU card is the legacy card plus phone_fold only, so all slots and pens are as before), the settings card is the same card with the same view, and the defaults note is still there with the 0 to 100 % wording",
+      {k: v for k, v in sec[3]["cards"][0].items() if k != "phone_fold"} == tou_legacy and sec[3]["cards"][0]["phone_fold"] is True
+      and "any value from 0 to 100 %" in " ".join(sec[3]["cards"][1]["content"].split()) and not re.search(r"(?m)^\s*#.*PV STRINGS", prod_text))
+# --- (h) the System Health Clock row (one source with the Real House card: sensor.ecco_health_rtc) ---
+hbody = sh_top[2]["custom_fields"]["health"].strip()
+check("System Health: the tile gains ONE row, Clock, read from sensor.ecco_health_rtc beside the RTC Stall row (never replacing it) and every legacy row is still there",
+      hbody.count("['Clock', clockRow[0], clockRow[1]]") == 1 and hbody.count("sensor.ecco_health_rtc") == 1 and "['RTC Stall', stall ? 'Detected' : 'Clear', !stall]" in hbody
+      and all(r in hbody for r in ("'Telemetry'", "'Configuration'", "'NTP Sync'", "'Clock Error'", "'Read Failures'")), hbody[:100])
+if NODE:
+    assert hbody.startswith("[[[") and hbody.endswith("]]]")
+    def rtc(state, codes=None, as_text=False):
+        if state is None:
+            return {}
+        a = {} if codes is None else {"reason_codes": (str(codes) if as_text else codes)}
+        return {"sensor.ecco_health_rtc": {"state": state, "attributes": a}}
+    h_cases = [rtc("HEALTHY", []), rtc("WARNING", ["RTC_CORRECTION_ACTIVE"]), rtc("WARNING", ["RTC_CORRECTION_ACTIVE"], as_text=True), rtc("WARNING", ["RTC_CORRECTION_ACTIVE", "RTC_NTP_UNSYNCED"]),
+               rtc("WARNING", ["RTC_STALL_DETECTED"]), rtc("WARNING", None), rtc("FAILED", ["RTC_CORRECTION_STUCK"]), rtc("DEGRADED", []), rtc("UNKNOWN", []), rtc("unavailable"), rtc(None),
+               rtc("WARNING", ["RTC_CORRECTION_STUCK"])]
+    ph = subprocess.run([NODE, "--input-type=module", "-e", JS_STATES], input=json.dumps({"body": hbody[3:-3], "cases": h_cases}).encode("utf-8"), capture_output=True, timeout=60)
+    check("System Health: the tile's script runs under node for every Clock case without an error", ph.returncode == 0 and "ERROR" not in ph.stdout.decode("utf-8"), ph.stderr.decode("utf-8", "replace")[:300] + ph.stdout.decode("utf-8", "replace")[:200])
+    hout = json.loads(ph.stdout.decode("utf-8")) if ph.returncode == 0 else [""] * len(h_cases)
+    ROW = re.compile(r"background:(#[0-9a-f]{6});[^>]*></span>\s*<span[^>]*>([^<]*)</span>\s*<span[^>]*>([^<]*)</span>")
+    def clock_row(html):
+        rows = {m.group(2): (m.group(3), m.group(1)) for m in ROW.finditer(html)}
+        return rows.get("Clock"), rows.get("RTC Stall")
+    GRN, RED_ = "#39d27a", "#ff6376"
+    got = [clock_row(o)[0] for o in hout]
+    check("System Health: Clock reads Healthy (green) for HEALTHY, Correcting (green) for a WARNING whose ONLY reason is RTC_CORRECTION_ACTIVE (a list or a text), and the sensor's own word in red otherwise: Warning for any other or extra reason or no reason, Failed, Degraded; a stuck correction is never softened",
+          got[0] == ("Healthy", GRN) and got[1] == ("Correcting", GRN) and got[2] == ("Correcting", GRN) and got[3] == ("Warning", RED_) and got[4] == ("Warning", RED_) and got[5] == ("Warning", RED_)
+          and got[6] == ("Failed", RED_) and got[7] == ("Degraded", RED_) and got[11] == ("Warning", RED_), str(got))
+    check("System Health: an unknown, unavailable or missing sensor reads Unknown (never Healthy, never Correcting), and the RTC Stall row is drawn in every case",
+          got[8] == ("Unknown", RED_) and got[9] == ("Unknown", RED_) and got[10] == ("Unknown", RED_) and all(clock_row(o)[1] is not None for o in hout), str(got))
+# --- (i) every generated card configuration passes the card's OWN validator (run under node over the TypeScript sources and the strip's JavaScript) ---
+if NODE:
+    JS_VALID = ("const F = process.argv.slice(1); const strip = await import(F[0]); const shell = await import(F[1]); const chg = await import(F[2]); const exp = await import(F[3]); const strat = await import(F[4]); "
+                "let s=''; for await (const c of process.stdin) s+=c; const j=JSON.parse(s); const t = (fn) => { try { const r = fn(); return r && r.ok === false ? r.errors : (r && r.ok === true ? [] : []); } catch (e) { return [String(e.message || e)]; } }; "
+                "console.log(JSON.stringify({strip: j.strip.map(c => t(() => strip.validateConfig(c))), shell: j.shell.map(c => t(() => shell.parseConfig(c))), chg: j.chg.map(c => t(() => chg.validateConfig(c))), "
+                "exp: j.exp.map(c => t(() => exp.normaliseConfig(c))), strat: j.strat.map(c => t(() => strat.normaliseConfig(c))), "
+                "nstrip: j.nstrip.map(c => t(() => strip.validateConfig(c))), nshell: j.nshell.map(c => t(() => shell.parseConfig(c))), nchg: j.nchg.map(c => t(() => chg.validateConfig(c))), "
+                "nexp: j.nexp.map(c => t(() => exp.normaliseConfig(c)))}))")
+    docks_all = [d for c in shells for d in c["docks"]]
+    pv = subprocess.run([NODE, "--input-type=module", "-e", JS_VALID, (REPO / "frontend/ecco-status-strip-card/ecco-status-strip-card.js").as_uri(), (REPO / "frontend/ecco-scene-shell/src/config.ts").as_uri(),
+                         (REPO / "frontend/ecco-charging-card/src/config.ts").as_uri(), (REPO / "frontend/ecco-exporting-card/src/config.ts").as_uri(), (REPO / "frontend/ecco-strategy-card/src/config.ts").as_uri()],
+                        input=json.dumps({"strip": strips + geek_strips, "shell": shells, "chg": charging_cards, "exp": exporting_cards, "strat": strategy_cards_all,
+                                          # negative controls: a safety chip that may not be hidden, an unknown focus and chrome key, an unknown twin key, a gate id that is not an entity id
+                                          "nstrip": [{**strips[0], "hide_chips": ["readiness"]}], "nshell": [{**shells[0], "focus": "bogus"}, {**shells[0], "chrome": {"bogus": True}}],
+                                          "nchg": [{**charging_cards[0], "gentle": {"bogus": "sensor.x"}}], "nexp": [{**exporting_cards[0], "sources": {**exporting_cards[0]["sources"], "manual_write": "not an id"}}]}).encode("utf-8"), capture_output=True, timeout=120)
+    check("the card validators run under node over every generated strip, shell, Charging, Exporting and Strategy configuration without an error", pv.returncode == 0, pv.stderr.decode("utf-8", "replace")[:400])
+    vr = json.loads(pv.stdout.decode("utf-8")) if pv.returncode == 0 else {}
+    check("every generated configuration is accepted by its own card's validator: the eleven strips (hide_chips included), the four shells (focus and chrome included), the four Charging cards (the gentle twins and the five gates included), the Exporting card (device and gates) and the three Strategy cards",
+          vr and all(not e for k in ("strip", "shell", "chg", "exp", "strat") for e in vr[k]) and [len(vr[k]) for k in ("strip", "shell", "chg", "exp", "strat")] == [11, 4, 4, 1, 3], str({k: [e for e in v if e] for k, v in vr.items()}))
+    check("the validators are not vacuous: a hidden safety chip, an unknown focus, an unknown chrome key, an unknown twin key and a gate that is not an entity id are each refused",
+          vr and all(len(e) > 0 for k in ("nstrip", "nshell", "nchg", "nexp") for e in vr[k]) and [len(vr[k]) for k in ("nstrip", "nshell", "nchg", "nexp")] == [1, 2, 1, 1], str({k: vr[k] for k in vr if k.startswith("n")}))
 
 print("")
 if FAILURES:

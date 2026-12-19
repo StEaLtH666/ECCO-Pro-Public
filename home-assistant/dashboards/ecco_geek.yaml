@@ -117,14 +117,14 @@ views:
               gentle_active: binary_sensor.ecco_clock_dongle_gentle_charge_active
               free_power_active: binary_sensor.ecco_clock_dongle_free_power_active
               dump_active: binary_sensor.ecco_clock_dongle_dump_to_grid_active
-              readiness: sensor.ecco_readiness_gentle
-              readiness_blockers: sensor.ecco_readiness_gentle_blockers
+              readiness: sensor.ecco_readiness_gentle_display
+              readiness_blockers: sensor.ecco_readiness_gentle_blockers_display
               target_soc: sensor.ecco_gentle_effective_target_soc
               target_basis: sensor.ecco_gentle_target_basis
               window_start: sensor.ecco_gentle_window_start
               window_end: sensor.ecco_gentle_window_end
               auto_status: sensor.ecco_gentle_auto_status
-              start_inhibit: sensor.ecco_clock_dongle_ecco_start_inhibit
+              start_inhibit: sensor.ecco_start_inhibit_display
               alert_active: binary_sensor.ecco_alert_active
               plan_export_hold: sensor.ecco_plan_export_hold
               intent_status: sensor.ecco_intent_tonight_status
