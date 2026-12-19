@@ -228,6 +228,19 @@ Constants are untouched: the 11,000 W ceiling, the 500 W margin, the 1,000 W Fre
 - **FW4-10 one slot model** (`r1_slot_view`, `r1_slot_model_mask`): both sides of the 300 s margin, the union with the inverter-clock view (`inv_view_ok`, `inv_view_diff_s`), six equal start times cover nothing (every slot live), used by the editor, the register 244 guard and the Free Power and Dump restores (`r1_grid_slot_running`); the cached register 230 is believed only two polls after any ECCO write.
 - **FW4-11** a mode change on a live slot is refused (`kEditorModeChange`; the six apply scripts pass the staged mode bits). **FW4-13** a protective step-down of register 230 with no lease that owns it sets `unowned_floor`: the Save is refused until the believed poll cache shows the register above the floor again.
 
+## The inverter link flag (FW-075; chain entry `lnk1`, `registry/tests/_lnk1_scope.py`)
+
+`ecco_inverter_link_ok` is display and alerting only: no start check, F4, URM, gate, protection tick or start inhibit reads `link_have` or `inverter_link_ok` (the wiring suite pins that the only readers are the
+publication and its own declarations). It means what the contract says: ON iff a Modbus answer arrived within 30 s.
+
+- The R1 pump issues no bus operation at idle (`idle_watch_enabled` is never set), and during a healthy Gentle lease the legacy writer, not the pump, is on the bus. So the pump's own successes cannot be the only
+  source of answers: the success of the legacy telemetry read (registers 150..196, every 10 s) calls `ecco_r1::r1_legacy_modbus_ok(ecco_r1::r1_rt(), millis())`, three tries inside the 30 s window. The configuration
+  read runs every 60 s, longer than the window, and is deliberately not counted.
+- `r1_io_result` counts an operation as an answer only when it really went over the bus (`r1_purpose_is_modbus`: the F4, URM, step-down, full-read and baseline re-tick reads and writes). The durable commits
+  (`IP_COMMIT`, `IP_COMMIT_SMALL`) are flash writes with no Modbus traffic and `IP_TERMINATE` ends automations in place: none of them is an answer.
+- No new entity, no new bus traffic, the window, the alert YAML and the cards are unchanged. While an RTC correction or a legacy write owns the bus for more than 30 s, the telemetry poll is skipped by its own
+  guards and the flag can read OFF for that time although the bus is busy (a known limit of counting only the telemetry poll; reading the RTC answers would close it).
+
 ## Extending the firmware wiring (the chain rule)
 
 The firmware YAML is chain-pinned. Every edit is an exact `(before, after)` pair in `_r1fw1_scope.EDITS`; `pre_r1fw1_firmware` undoes them byte for byte. To add an edit: append a pair (an

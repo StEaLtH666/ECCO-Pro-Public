@@ -5,7 +5,7 @@
 //
 // PURE like the cores: no ESPHome, no Modbus, no durable storage, no clock of its own. The firmware glue (the interval and script in the firmware YAML) does only
 // five things, all through this header:
-//   1. r1_ct_sample() / r1_heartbeat() / r1_modbus_ok() / r1_note_write() / r1_note_raise()   report what happened;
+//   1. r1_ct_sample() / r1_heartbeat() / r1_modbus_ok() / r1_legacy_modbus_ok() / r1_note_write() / r1_note_raise()   report what happened;
 //   2. fills R1Facts with the current facts and calls r1_tick() once per second;
 //   3. calls r1_next_io(): the ONE next bus or storage operation (a read, a single-word write, a durable commit, "terminate in place") and performs it;
 //   4. reports the result with r1_io_result() (or r1_terminated());
@@ -594,6 +594,37 @@ inline void r1_heartbeat(R1Runtime &rt, uint32_t now_ms) {
 inline void r1_modbus_ok(R1Runtime &rt, uint32_t now_ms) {
   rt.link_have = true;
   rt.link_last_ms = now_ms;
+}
+// FW-075 (the inverter link flag): it means "a Modbus answer arrived within kLinkOkWindowS". Which operations of the pump really performed a Modbus read or
+// a Modbus write, so that a success of theirs is such an answer:
+//   IP_F4_READ, IP_F4_WRITE, IP_FULL_A, IP_FULL_B, IP_URM_WRITE, IP_SD_READ, IP_SD_WRITE, IP_BT_READ_A, IP_BT_READ_SRC, IP_BT_WRITE, IP_BT_VERIFY: yes (one FC03 or FC16 on the bus);
+//   IP_COMMIT and IP_COMMIT_SMALL: NO, they are DURABLE commits (flash records written by the glue; no byte goes over the Modbus bus, so a success says nothing about the inverter link);
+//   IP_TERMINATE: NO, it ends the automations in place (it reports through r1_terminated(), never as an I/O success);
+//   IP_NONE: NO, a result with nothing in flight is not an answer.
+// The answer to an unknown future purpose is NO (a new purpose that touches the bus must be listed here on purpose).
+inline bool r1_purpose_is_modbus(uint8_t purpose) {
+  switch (purpose) {
+    case IP_F4_READ:
+    case IP_F4_WRITE:
+    case IP_FULL_A:
+    case IP_FULL_B:
+    case IP_URM_WRITE:
+    case IP_SD_READ:
+    case IP_SD_WRITE:
+    case IP_BT_READ_A:
+    case IP_BT_READ_SRC:
+    case IP_BT_WRITE:
+    case IP_BT_VERIFY:
+      return true;
+    default:
+      return false;
+  }
+}
+// The legacy pollers (the firmware's telemetry poll, every 10 s: its 150..196 block is the one that reports) read the inverter over the same bus but are not R1 pump operations. The glue
+// reports each of their SUCCESSES here, so the flag stays on while the legacy side talks to the inverter (a healthy Gentle lease has the legacy writer and poller
+// on the bus, not the pump). Same effect as r1_modbus_ok(); a separate name so the firmware wiring test can pin the call sites. No new bus traffic.
+inline void r1_legacy_modbus_ok(R1Runtime &rt, uint32_t now_ms) {
+  r1_modbus_ok(rt, now_ms);
 }
 // Every ECCO write that is not one of the runtime's own (the legacy Gentle, Free Power, Dump, TOU editor and register 244 writers) reports here, so the
 // unexplained-change detector can tell ECCO's own changes from a foreign writer's.
@@ -2349,7 +2380,7 @@ inline void r1_io_result(R1Runtime &rt, const R1Facts &f, bool ok, const uint16_
   rt.inflight = IP_NONE;
   const UrmEnv e = r1_env(rt, f);
   if (ok && (p == IP_F4_READ || p == IP_FULL_A || p == IP_FULL_B || p == IP_SD_READ || p == IP_BT_READ_A || p == IP_BT_READ_SRC || p == IP_BT_VERIFY) && (v == nullptr || n != count)) ok = false;  // F-06: EXACTLY the registers asked for
-  if (ok) r1_modbus_ok(rt, f.now_ms);
+  if (ok && r1_purpose_is_modbus(p)) r1_modbus_ok(rt, f.now_ms);  // FW-075: only an operation that really went over the Modbus bus; a durable commit is not an inverter answer
   switch (p) {
     case IP_COMMIT:
       urm_on_commit(rt.urm, ok, e);

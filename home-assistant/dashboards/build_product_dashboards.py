@@ -12,12 +12,15 @@ Intelligence, Settings and Scheduling, System Health, Geek Mode) is built as TWO
 either present here or on the DROPPED list with its reason. New cards (the status strip, the ONE Power Flow chart, the Recovery panel)
 and the contract's instrument panels are written below.
 
-  ecco_production.yaml  views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health, Real House   (everyday, phone and wall; the eighth
-                        view carries the installed Overview's personalised Real House 3D card unchanged, the generator's INCLUDE_REAL_HOUSE_VIEW switch)
+  ecco_production.yaml  views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health   (everyday, phone and wall; the first view, Overview,
+                        carries the installed Overview's personalised Real House 3D card unchanged, large on the left, with the Charging, Strategy and Controls cards in a column on the right)
   ecco_geek.yaml        views: Geek Mode, Inverter / Advanced, Safety, Manual Controls          (admin-only registration at install)
 
 Phase 2 (UI3, 14 Dec 2026): the Production views are the scene shell with its dock cards (Charging, Exporting, Controls, Strategy, Power Flow chart); the legacy cards that
 are not placed are each RETIRED below with what replaces them, and a test proves that every legacy card is accounted for. Every view starts with the status strip.
+Main page (owner's decision of 18 Dec 2026): the Overview is NOT a scene shell any more. It is the status strip across the top, then the installed Overview's personalised Real House
+3D card (two columns of three) beside a column (one of three) with the Charging, Strategy and Controls cards as standalone flat cards. The old Real House view is gone (a Production file
+holds exactly ONE 3D card, in the first view).
 
 Standard library plus PyYAML (as the repository's other generators). No network. Writes only the two named files.
 """
@@ -515,18 +518,8 @@ NODES = {
     "grid_outage": dev("binary_sensor", "ecco_grid_connected"),
     "solar_forecast_today": "sensor.ecco_solar_forecast_today", "solar_forecast_tomorrow": "sensor.ecco_solar_forecast_tomorrow",
 }
-SHELL_TODAY = {
-    "pv": "sensor.ecco_energy_pv_today", "load": "sensor.ecco_energy_load_today", "grid_import": "sensor.ecco_energy_grid_import_today",
-    "grid_export": "sensor.ecco_energy_grid_export_today", "battery_charge": "sensor.ecco_energy_battery_charge_today",
-    "battery_discharge": "sensor.ecco_energy_battery_discharge_today", "solar_forecast": "sensor.ecco_solar_forecast_today",
-    "tariff_band": "sensor.ecco_tariff_band", "import_rate": "sensor.ecco_import_rate",
-}
 SHELL_PROTECTIONS = {"import_trusted": dev("binary_sensor", "ecco_import_data_trusted"), "reserve": "sensor.ecco_plan_effective_reserve"}
-SHELL_NAV = {
-    "paths": {"masters": "ecco-charge-export", "strategy": "ecco-intelligence", "history": "ecco-power-flow", "health": "ecco-system-health"},
-    "free_power_ends_at": dev("sensor", "free_power_ends_at"), "dump_armed": "input_boolean.ecco_dump_to_grid_schedule_armed",
-    "dump_start": "input_datetime.ecco_dump_to_grid_schedule_start",
-}
+# (the scene shell's `home` mode, with its today tiles and navigation tiles, is not used by the Production dashboard since the main page carries the real house card, 18 Dec 2026)
 # the strategy cards read their entities through the card; the Intelligence ids are NOT named here (the card holds them: data map F-5)
 STRATEGY_ENTITIES = {
     "gentle_active": dev("binary_sensor", "gentle_charge_active"), "free_power_active": dev("binary_sensor", "free_power_active"),
@@ -546,16 +539,12 @@ STRATEGY_ENTITIES = {
 
 
 def shell_card(mode: str, title: str, docks: list, first: bool = False, extra: dict | None = None) -> dict:
-    """One `custom:ecco-scene-shell` card of a Production view. Only the first (Overview) one writes the shared blocks; the others alias them."""
+    """One `custom:ecco-scene-shell` card of a Production view. Only the first one (the Gentle view since the main page carries the real house card instead of a scene) writes the shared blocks; the others alias them."""
     c: dict = {"type": "custom:ecco-scene-shell", "mode": mode, "title": title, "grid_options": dict(FULL)}
     c["scene"] = Anchor("scene", {"sun": "sun.sun", "weather": "weather.forecast_home"}) if first else Alias("scene")
     c["strip_entities"] = Alias("strip_entities")
     c["nodes"] = Anchor("nodes", NODES) if first else Alias("nodes")
-    if mode == "home":
-        c["today"] = SHELL_TODAY
     c["protections"] = Anchor("protections", SHELL_PROTECTIONS) if first else Alias("protections")
-    if mode == "home":
-        c["nav"] = SHELL_NAV
     if extra:
         c.update(extra)
     c["docks"] = docks
@@ -588,8 +577,8 @@ def strip_card(first: bool) -> dict:
             "entities": Anchor("strip_entities", dict(STRIP_ENTITIES)) if first else Alias("strip_entities")}
 
 
-def view_head(title: str, path: str, icon: str) -> list[str]:
-    return [f"  - title: {title}", f"    path: {path}", f"    icon: {icon}", "    type: sections", "    max_columns: 4", "    dense_section_placement: true", "    sections:"]
+def view_head(title: str, path: str, icon: str, max_columns: int = 4) -> list[str]:
+    return [f"  - title: {title}", f"    path: {path}", f"    icon: {icon}", "    type: sections", f"    max_columns: {max_columns}", "    dense_section_placement: true", "    sections:"]
 
 
 def one_section(cards: list, comment: list[str] | None = None, span: int = 4) -> list[str]:
@@ -605,8 +594,8 @@ STRIP_COMMENT = ["================= STATUS STRIP: the first block of every view.
                  "bordered emergency region. Nothing here ends, restores or raises anything; the strip is outside every shell on purpose ================="]
 
 
-def strip_section(first: bool = False) -> list[str]:
-    return one_section([strip_card(first)], comment=STRIP_COMMENT)
+def strip_section(first: bool = False, span: int = 4) -> list[str]:
+    return one_section([strip_card(first)], comment=STRIP_COMMENT, span=span)
 
 
 PRODUCTION_VIEWS = [("Overview", "ecco-overview", "mdi:home-lightning-bolt-outline"), ("Gentle", "ecco-gentle", "mdi:weather-night"),
@@ -615,30 +604,25 @@ PRODUCTION_VIEWS = [("Overview", "ecco-overview", "mdi:home-lightning-bolt-outli
                     ("System Health", "ecco-system-health", "mdi:heart-pulse")]
 
 
-# D-UI-2 and the owner's final dashboard decision of 16 Dec 2026 (HA7): the original personalised Real House 3D Energy Flow card is the EIGHTH and LAST Production view, "Real House"
-# (path ecco-real-house), carrying the installed Overview's card block byte for byte; the Overview scene display of the Home page stays as well. This is the generator's own switch: with
-# it off the card is RETIRED below (the scene shell replaces it) and the Production file is the seven views of UI3.
-INCLUDE_REAL_HOUSE_VIEW = True
-
 # ---- what happens to every legacy card (UI_SPEC 4.2 and 4.3): kept byte for byte where the assembly below places it, DROPPED when an identical
 # twin is kept, REPLACED_BY_CHART, a RENAMED heading, or RETIRED here with the thing that replaces it. A test proves the counts add up. ----
 # (view, section, card) -> (marker that must appear in a generated file, reason). The marker proves the replacement exists.
 RETIRED = {
-    (0, 0, 0): ("custom:ecco-status-strip-card", "the ECCO Pro hero with eight pills: its state is the status strip; its health ladder is the System health navigation line"),
-    (0, 1, 0): ("custom:ecco-weather-solar-card", "the Solar forecast strip: the forecast chip of the Today dock and the compact daily Weather card of Intelligence"),
-    (0, 3, 0): ("grid_outage", "Grid Status: the Grid pin of the shell and the strip's grid chip, which say GRID OUTAGE only when the grid-connected flag reads exactly off"),
+    (0, 0, 0): ("custom:ecco-status-strip-card", "the ECCO Pro hero with eight pills: its state and its health word are the status strip; the health detail is the System Health view"),
+    (0, 1, 0): ("custom:ecco-weather-solar-card", "the Solar forecast strip: the compact daily Weather card of Intelligence and the solar line of the Tomorrow card of the Overview"),
+    (0, 3, 0): ("grid_outage", "Grid Status: the strip's grid chip (on every page) and the Grid pin of the scene shells of the other views, which say GRID OUTAGE only when the grid-connected flag reads exactly off"),
     (0, 3, 1): ("custom:ecco-strategy-card", "Current Plan: folded into the two strategy docks (Today and Tomorrow)"),
     (0, 4, 0): ("custom:ecco-exporting-card", "the Energy Actions card (2,900 lines): replaced by the Charging, Exporting and Controls cards"),
     (0, 4, 1): ("custom:ecco-status-strip-card", "the Known-Good Profile bar: the strip says when the saved profile is not valid; the saved profile card is on the Geek dashboard"),
     (0, 5, 0): ("custom:ecco-strategy-card", "ECCO Today: folded into the two strategy docks"),
-    (0, 5, 1): ("custom:ecco-scene-shell", "Today so far: the Today dock of the Overview scene"),
+    (0, 5, 1): ("custom:ecco-power-flow-chart-card", "Today so far: the Overview has no Today dock since the real house replaced the scene (18 Dec 2026); today's energy totals are the Power Flow chart's Today period and the energy lines of the strategy cards"),
     (0, 5, 2): ("custom:ecco-strategy-card", "Battery outlook: folded into the strategy docks (the Intelligence copy moves to the Geek dashboard)"),
     (0, 5, 3): ("custom:ecco-charging-card", "Scheduled sessions: the Charging and Exporting master cards show the armed Free Power and Dump to Grid schedules"),
-    (0, 8, 0): ("System Health", "the second System Health tile: the System Health view keeps one (the subsystem tile) and the navigation tile says the health word"),
+    (0, 8, 0): ("System Health", "the second System Health tile: the System Health view keeps one (the subsystem tile) and the status strip says the health word"),
     (2, 0, 1): ("custom:ecco-strategy-card", "ECCO Today (Intelligence copy): folded into the strategy docks"),
     (2, 0, 2): ("custom:ecco-strategy-card", "Current Plan (Intelligence copy): folded into the strategy docks"),
     (2, 0, 3): ("custom:ecco-weather-solar-card", "Solar Forecast tile: the Weather card and the Tomorrow dock carry the forecast"),
-    (2, 0, 5): ("custom:ecco-scene-shell", "Rest of Today: the Today dock and the strategy docks"),
+    (2, 0, 5): ("custom:ecco-strategy-card", "Rest of Today: the Today and Tomorrow strategy docks of the Intelligence view"),
     (2, 0, 7): ("custom:ecco-strategy-card", "Smart Charge Strategy: replaced by the strategy docks (confidence, reasons in plain words, lanes, energy and cost)"),
     (3, 0, 2): ("custom:ecco-strategy-card", "Smart Charge Strategy (Tariffs copy): replaced by the strategy docks"),
     (3, 0, 4): ("custom:ecco-controls-card", "Overrides & Maintenance: a read-only display of free-price slots; the Controls card owns the overrides (decision D4, to be confirmed by the owner)"),
@@ -667,9 +651,6 @@ RETIRED = {
     (6, 0, 3): ("custom:ecco-tou-settings-card", "the Time of Use Schedule note of System: the TOU editor card is the one home (Settings and Scheduling and Geek Inverter / Advanced)"),
     (6, 0, 5): ("custom:ecco-scene-shell", "Live Energy Flow (Sunsynk power flow card): the scene shell shows the live flow; the third-party card stays on the installed Overview"),
 }
-if not INCLUDE_REAL_HOUSE_VIEW:
-    # only while the Real House view is switched off: with it on the card is KEPT (byte for byte) in the eighth view, and a card cannot be both kept and retired
-    RETIRED[(0, 2, 0)] = ("include_real_house_view", "the Real House 3D card: replaced here by the scene shell; the card, its private bundle and its plates stay untouched on the installed Overview (ecco_pro.yaml)")
 # The legacy ids a RETIRED marker may name even though no new text spells them: the text of this module's own header
 MARKER_HEADER = "ecco_pro.yaml"
 
@@ -828,9 +809,15 @@ def inverter_card(indent: int = 10) -> list[str]:
     return out
 
 
-# The eighth view: its title, URL path and icon (the builder's own constants since D-UI-2), and the legacy card it carries: the Overview's Real House 3D card (view 0, section 2, card 0).
-REAL_HOUSE_VIEW = ("Real House", "ecco-real-house", "mdi:home-lightning-bolt")
+# The legacy card the first Production view carries: the installed Overview's Real House 3D card (legacy view 0, section 2, card 0), copied byte for byte (card_only drops only the blank
+# lines and the section comment that follow it in ecco_pro.yaml). Its place in the Production file is the JSON pointer REAL_HOUSE_POINTER (the host preservation policy names it).
 REAL_HOUSE_CARD = (V_OVERVIEW, 2, 0)
+REAL_HOUSE_POINTER = "/views/0/sections/1/cards/0"
+# Main page layout (owner's decision of 18 Dec 2026): a sections view of THREE columns at most, so that the house takes two of them and the card column one (the house about two thirds,
+# the column one third) at a laptop or wall width; on a phone (one column) the sections stack in the order they are written: strip, house, the column. Section 0 is the strip (3 columns).
+MAIN_PAGE_COLUMNS = 3
+MAIN_HOUSE_SPAN = 2
+MAIN_COLUMN_SPAN = 1
 CARD_INDENT = 10   # a card of a section sits ten spaces in, in every file of this family
 
 
@@ -855,21 +842,25 @@ def edited(S, vi, si, ci) -> list[str]:
 
 def production_views(S) -> list[str]:
     out: list[str] = []
-    # ---- 1 Overview ----
-    out += view_head(*PRODUCTION_VIEWS[0])
-    out += strip_section(first=True)
-    out += one_section([shell_card("home", "Tonight at home", [
-        charging_card("tonight", first_plan=True),
-        strategy_card("tomorrow-dock", first=True, link=view_path("ecco-intelligence")),
-    ], first=True)], comment=["================= HOME: the Real House scene with the live figures as pins, the Tonight and Tomorrow docks, today's totals, the protections and the four",
-                              "navigation tiles. The shell hosts the two docks; every control is on a card, never on the scene ================="])
-    out += one_section([{"type": "custom:ecco-controls-card", "grid_options": dict(FULL), "plan": Alias("plan"),
+    # ---- 1 Overview (the main page, owner's decision of 18 Dec 2026): the strip across the top; the installed Overview's real house 3D card large on the left (two of three
+    # columns); the Charging, Strategy and Controls cards as ONE column on the right (one of three). On a phone the sections stack: strip, house, the column. ----
+    out += view_head(*PRODUCTION_VIEWS[0], max_columns=MAIN_PAGE_COLUMNS)
+    out += strip_section(first=True, span=MAIN_PAGE_COLUMNS)
+    out += one_section([card_only(S.card(*REAL_HOUSE_CARD))], span=MAIN_HOUSE_SPAN,
+                       comment=["================= REAL HOUSE (the main page, owner's decision of 18 Dec 2026): the installed Overview's personalised 3D Energy Flow card, copied from ecco_pro.yaml byte for byte.",
+                                "It is the ONLY 3D card of this file and it sits at the JSON pointer " + REAL_HOUSE_POINTER + " (the ONE host preservation policy entry of this file names that pointer; see README.md).",
+                                "The generic scene shell is not used on this page ================="])
+    out += one_section([charging_card("tonight", first_plan=True, surface="flat"),
+                        strategy_card("tomorrow-dock", first=True, link=view_path("ecco-intelligence"), surface="flat"),
+                        {"type": "custom:ecco-controls-card", "surface": "flat", "grid_options": dict(FULL), "plan": Alias("plan"),
                          "sources": {"start_inhibit": dev("sensor", "ecco_start_inhibit"), "r1_contract": dev("sensor", "ecco_r1_contract")}}],
-                       comment=["================= CONTROL: Overrides (Hold battery, Prepare for power cut, Skip tonight status) and Your reserve, each through its one guarded script ================="])
+                       span=MAIN_COLUMN_SPAN,
+                       comment=["================= THE COLUMN: Tonight (Gentle charging), the Tomorrow outlook and the Controls (Overrides: Hold battery, Prepare for power cut, Skip tonight status; Your reserve, each through its one",
+                                "guarded script), as standalone flat cards beside the house. Every control is on a card, never on the 3D card ================="])
     # ---- 2 Gentle ----
     out += view_head(*PRODUCTION_VIEWS[1])
     out += strip_section()
-    out += one_section([shell_card("gentle", "Gentle Charging", [charging_card("gentle", phone_fold=True)])],
+    out += one_section([shell_card("gentle", "Gentle Charging", [charging_card("gentle", phone_fold=True)], first=True)],
                        comment=["================= GENTLE: the scene with the 270 degree gauge on the cabinet, and the Gentle Charging dock (progress, actual power, target, expected finish,",
                                 "the charging window, the explanation). Its controls are Change target and Skip tonight; STOP GRID CHARGING is the strip above ================="])
     # ---- 3 Charge and export ----
@@ -915,14 +906,6 @@ def production_views(S) -> list[str]:
     out += one_section([S.heading_card(V_SYSTEM, 0, 0), S.card(V_SYSTEM, 0, 4), inverter_card(), fold_card(S, "system_health_details")],
                        comment=["================= SYSTEM HEALTH: the legacy health tile and the inverter's state, warning and fault stay open (their rows are the page: no health state sits in a fold, VD-03);",
                                 "the read-only electrical detail and daily totals are FOLDED behind one heading (UI4); the inverter temperatures moved to the Geek dashboard ================="])
-    # ---- 8 Real House (the owner's final decision of 16 Dec 2026): the installed Overview's personalised 3D Energy Flow card, unchanged, as the eighth and last view ----
-    if INCLUDE_REAL_HOUSE_VIEW:
-        out += view_head(*REAL_HOUSE_VIEW)
-        out += strip_section()
-        out += one_section([card_only(S.card(*REAL_HOUSE_CARD))],
-                           comment=["================= REAL HOUSE (include_real_house_view, the owner's final decision of 16 Dec 2026): the installed Overview's personalised 3D Energy Flow card, copied from",
-                                    "ecco_pro.yaml byte for byte (this view carries the same card block as the Overview and needs the same ONE host preservation policy entry; see README.md). The Home page scene",
-                                    "display of the first view stays as well ================="])
     return out
 
 
@@ -936,12 +919,13 @@ def chart_dict() -> dict:
 # ---------------------------------------------------------------------------------------------------------------------------
 HEADER_PRODUCTION = """# ECCO Production dashboard v9.0.0 (UI3 phase 2, STAGED / NOT LIVE-PROVEN) - the everyday dashboard for phone, tablet and wall.
 # GENERATED by home-assistant/dashboards/build_product_dashboards.py from ecco_pro.yaml plus the new cards. Do not edit by hand: change the builder.
-# Views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health, Real House. Every view starts with the status strip, which carries the one
-# STOP GRID CHARGING control (always visible, in its own emergency region). Each view is one scene shell (the Real House scene, drawn in the public build) that hosts the dock cards:
-# Charging (Gentle and Free Power), Exporting (Dump to Grid), Controls, Strategy and the Power Flow chart. Legacy cards that are kept are copied byte for byte (or with the declared text
-# edits); the ones that are not placed are listed with their replacement in the builder's RETIRED table and proven by a test. ecco_pro.yaml itself is untouched. The eighth and last view, Real House, carries the installed
-# Overview's personalised Real House 3D Energy Flow card unchanged (copied from ecco_pro.yaml byte for byte; the generator switch include_real_house_view; the card's private bundle and its plates stay site files, so
-# this file needs the same ONE host preservation policy entry as the Overview, applied to the render before the first deploy). The Overview scene display of the first view stays as well.
+# Views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health. Every view starts with the status strip, which carries the one
+# STOP GRID CHARGING control (always visible, in its own emergency region). The Overview (the main page, owner's decision of 18 Dec 2026) is the strip, then the installed Overview's personalised Real House
+# 3D Energy Flow card large on the left (two columns of three) beside a column (one of three) with the Charging, Strategy and Controls cards as standalone flat cards. The other views are each one
+# scene shell (the Real House scene, drawn in the public build) that hosts the dock cards: Charging (Gentle and Free Power), Exporting (Dump to Grid), Strategy and the Power Flow chart. Legacy cards that are kept are copied byte for byte (or with the declared text
+# edits); the ones that are not placed are listed with their replacement in the builder's RETIRED table and proven by a test. ecco_pro.yaml itself is untouched. The Real House card is copied from ecco_pro.yaml byte for byte
+# and is the ONLY 3D card of this file, at the JSON pointer /views/0/sections/1/cards/0 (the card's private bundle and its plates stay site files, so this file needs the same ONE host preservation policy entry as the Overview,
+# re-pointed to that card and applied to the render before the upload).
 # Two groups of read-only legacy display tiles (the Intelligence tariff tiles; the System Health electrical detail and daily totals) are folded behind one heading each by custom:ecco-fold-card (UI4),
 # a card resource like the others; a tile with any control is never folded. HA7 (the owner's final dashboard decision of 16 Dec 2026): four more panels fold on a PHONE (a card narrower than 600 px) and only
 # there: the guarded TOU editor, the Exporting start panel and the Gentle WHY panel through their cards' phone_fold option, and the weather card with the dampening tile inside custom:ecco-phone-fold-card (also a card

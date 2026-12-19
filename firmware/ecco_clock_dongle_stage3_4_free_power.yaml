@@ -18070,6 +18070,7 @@ script:
                         id(ecco_grid_connected).publish_state(values[44] != 0);
                         id(ecco_generator_connected).publish_state((values[45] & 0x000F) != 0);
 
+                        ecco_r1::r1_legacy_modbus_ok(ecco_r1::r1_rt(), millis());  // FW-075: a legacy telemetry answer is a Modbus answer (the poll runs every 10 s: three tries inside the 30 s window); no new bus traffic
                         id(telemetry_online).publish_state(true);
                         auto now = id(ntp_time).now();
                         if (now.is_valid()) {

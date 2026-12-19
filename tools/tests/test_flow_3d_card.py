@@ -199,16 +199,16 @@ prod = yaml.safe_load(prod_text)
 prod_cards = [c for v in prod.get("views", []) for s in (v.get("sections", []) or []) for c in (s.get("cards", []) or [])
               if isinstance(c, dict) and c.get("type") == f"custom:{TAG}"]
 prod_stripped, prod_blocks = without_card_blocks(prod_text)
-# CHANGED DELIBERATELY (HA7, the owner's final dashboard decision of 16 Dec 2026: "Add the original personalised Real House 3D Energy Flow card as the eighth Production dashboard page, named Real House"):
-# the Production dashboard carries the Real House 3D card again, as its eighth and last view, copied byte for byte from the Overview. Before (UI3, owner direction of 14 Dec 2026): the Production dashboard
+# CHANGED DELIBERATELY (HA7, the owner's final dashboard decision of 16 Dec 2026, then the owner's decision of 18 Dec 2026 to put the real house on the main page): the Production dashboard carries the
+# Real House 3D card, copied byte for byte from the Overview, as the card of its FIRST view (the Overview, main page; HA7 had it as an eighth view, Real House, which is gone). Before (UI3, owner direction of 14 Dec 2026): the Production dashboard
 # carried none and the corpus left out ONE copy; before UI3 (WP7) it left out exactly TWO identical copies, which is what it does again. The card, its private bundle and its plates are untouched.
 check("the corpus leaves out exactly the two dashboards' one copy each of the card's configuration, and all of it (fails closed): one block per dashboard, each parsing back to exactly its own card, the two "
-      "cards equal (the Production copy is the Overview's), and no `type: custom:` use of the card left in either stripped dashboard; the Production copy is the eighth view, Real House",
+      "cards equal (the Production copy is the Overview's), and no `type: custom:` use of the card left in either stripped dashboard; the Production copy is the first view's house card",
       set(REMOVED) == {DASH_REL, PROD_REL} and len(REMOVED[DASH_REL]) == 1 and len(REMOVED[PROD_REL]) == 1 and dash_blocks == REMOVED[DASH_REL] and prod_blocks == REMOVED[PROD_REL]
       and len(dash_cards) == 1 and len(prod_cards) == 1 and prod_cards == dash_cards
       and yaml.safe_load(textwrap.dedent(dash_blocks[0])) == dash_cards and yaml.safe_load(textwrap.dedent(prod_blocks[0])) == prod_cards
       and f"type: custom:{TAG}" not in dash_stripped and f"type: custom:{TAG}" not in prod_stripped and f"type: custom:{TAG}" in dash_text and f"type: custom:{TAG}" in prod_text
-      and prod["views"][7]["title"] == "Real House" and prod["views"][7]["sections"][1]["cards"][0].get("type") == f"custom:{TAG}", str({k: len(v) for k, v in REMOVED.items()}))
+      and len(prod["views"]) == 7 and prod["views"][0]["path"] == "ecco-overview" and prod["views"][0]["sections"][1]["cards"][0].get("type") == f"custom:{TAG}", str({k: len(v) for k, v in REMOVED.items()}))
 firmware = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in (ROOT / "firmware").glob("*.yaml"))
 slugs = {"ecco_clock_dongle_" + re.sub(r"_+$", "", re.sub(r"^_+", "", re.sub(r"[^a-z0-9]+", "_", m.lower())))
          for m in re.findall(r"^\s+name:\s*\"?([^\"\n]+?)\"?\s*$", firmware, re.M)}

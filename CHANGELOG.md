@@ -666,6 +666,7 @@ Development before the first public release happened in a private repository; se
 
 ### Changed
 
+- **Production dashboard: the real house is on the main page (dashboard source and tests; NOT installed, NOT live-proven, no live write; owner decision of 18 Dec 2026)**: the first Production view, Overview, no longer shows the generic scene-shell illustration. It is now the status strip across the top, the installed Overview's personalised Real House 3D Energy Flow card large on the left (two of three columns) and a column on the right (one of three) with the Charging, Strategy and Controls cards as standalone flat cards; on a phone they stack in that order. The eighth view, Real House, is removed, so `ecco_production.yaml` has seven views and still exactly ONE 3D card (now at the JSON pointer `/views/0/sections/1/cards/0`, copied byte for byte from the Overview), so the host preservation policy entry for the Production file has to be re-pointed to that pointer (`home-assistant/dashboards/README.md`: first deploy and, for a file already on the host, the pair change with `-AllowDriftRecovery`). The scene shell stays on the Gentle, Charge and export, Intelligence and Power flow views; the main page no longer shows its Today tiles, protections strip and navigation tiles. Generator, generated file, README and the pinned tests only (`test_ecco_product_dashboards.py` [9b], `test_ecco_product_dashboards_gate.py` [7], `test_ecco_dashboard_repoint.py` [2b], `test_flow_3d_card.py`, `test_ecco_grid_status_unknown.py`); no card source, package, firmware, `ecco_pro.yaml`, guard or deploy tool changed.
 - **The Overview shows the ECCO 3D Energy Flow card** (post-export entry `ovw3`; dashboard 7.23.0, staged, NOT installed, NOT
   live-proven). Section S3 of the Overview view shows the read-only 3D card (V2, sources and bundle unchanged) in place of the 2D
   Energy Flow card, configured as the card's example, which is the owner-accepted ECCO 3D Preview's configuration: the 2D card's
@@ -759,6 +760,15 @@ The transaction, ownership, stop and restore model and the Modbus write surface 
   card now resolves esbuild 0.28.1. No firmware, Home Assistant, dashboard or Modbus change.
 
 ### Fixed
+- **Dongle firmware: the inverter link flag (`ecco_inverter_link_ok`) now means what the contract says, a Modbus answer within 30 s (FW-075; offline, source and tests only; NOT flashed, NOT installed, NOT
+  live-proven, no live write)**: two reviewers found that the flag was set only by the R1 pump's own bus operations and by its durable commits. At idle the pump issues no bus operation, so the flag read off
+  for ever, and during a healthy Gentle lease the legacy writer (not the pump) was on the bus, so the flag could stay off and the Home Assistant alert "inverter link lost" (critical, armed dead-man) could
+  fire although the inverter was answering. A durable commit (a flash write, no Modbus traffic) could also turn the flag on. Now `r1_io_result` counts only the operations that really went over the bus
+  (`r1_purpose_is_modbus`: the F4, URM, step-down, full-read and baseline re-tick reads and writes; not `IP_COMMIT`, `IP_COMMIT_SMALL` or `IP_TERMINATE`), and the legacy telemetry poll reports each success
+  (the 150-196 read, every 10 s, three tries inside the 30 s window) through the new `r1_legacy_modbus_ok`. The configuration read (every 60 s, longer than the window) is deliberately not counted. Nothing
+  else changes: no new entity, no new bus traffic (the idle watch stays off), the 30 s window, the protection, the start checks and the alert are untouched, and no safety decision reads the flag. Tests: a
+  new harness scenario (16 checks) and five mutants in `registry/tests/test_r1_runtime.py`, a wiring section in `registry/tests/test_r1_firmware_wiring.py`, and the isolated-Home-Assistant simulator
+  now derives the flag from the telemetry answers.
 - **Intelligence SHADOW v0.1, data quality: the CT-reversal share counts only the hours in which import and export can be
   told apart** (`intelligence/quality.py`, `QUALITY_VERSION` `intel-quality-0.3.1-cfg`). Over the whole history and over the
   learning lookback, the share rule's numerator counted every hour that balances only with import and export swapped, also

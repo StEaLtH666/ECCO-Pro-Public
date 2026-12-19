@@ -11,6 +11,8 @@ the Production file is on the host (a policy that names an absent file blocks ev
   [3] refusals (nothing written): no entry for the source destination, an entry for the target already (also one that differs only in letter case), an entry that protects two pointers, a
       target pointer that is empty or malformed, an invalid or unreadable policy, an existing --out, usage errors that echo no argument value
   [4] privacy: no overlay value, no card type and no hash appears in any output of the script
+  [2b] the main page (18 Dec 2026): the Production file's card is in its FIRST view at /views/0/sections/1/cards/0 (the real file's pointer); the same chain proves apply, verify-live PASS on the
+      applied render and BLOCKED on the generic render at that pointer, and that the Overview's entry (the card at the same pointer of the legacy file) and the Production entry coexist
   [5] static: standard library plus the guard only, no network or subprocess module, one writer (the guard's write_new that refuses to overwrite)
 
 Test-only, no network. I/O: writes only under a temp dir. Run: python -I -B -X utf8 tools/tests/test_ecco_dashboard_repoint.py
@@ -138,6 +140,43 @@ check("every overlay pointer is re-pointed under the new card pointer, with the 
 check("the required resources are copied", new.get("require_resources") == old.get("require_resources") == [{"url": RESOURCE}])
 check("the result is valid under the guard's own rules", G.load_policy(pol2) is not None)
 check("the input policy file was not touched", json.loads(Path(pol1).read_text(encoding="utf-8")) == src)
+
+print("[2b] the main page: the card at /views/0/sections/1/cards/0 of the Production file")
+MAIN_PTR = "/views/0/sections/1/cards/0"
+
+
+def production_main(kind: str) -> str:
+    """A fictional Production file as it is now: the strip, then the house card in the SECOND section of the FIRST view, then the column; six more views."""
+    first = ("title: Production\nviews:\n  - title: Overview\n    sections:\n      - type: grid\n        cards:\n          - type: markdown\n            content: strip\n"
+             "      - type: grid\n        cards:\n" + card(kind) + "      - type: grid\n        cards:\n          - type: markdown\n            content: column\n")
+    rest = "".join(f"  - title: View {i}\n    sections:\n      - type: grid\n        cards:\n          - type: markdown\n            content: v{i}\n" for i in range(1, 7))
+    return first + rest
+
+
+pol3 = str(TMP / "pol3.json")
+code, out = run(R.main, ["--policy", pol1, "--from-destination", D_PRO, "--to-destination", D_PROD, "--to-pointer", MAIN_PTR, "--out", pol3])
+check("the repoint script accepts the main page pointer (the same pointer as the fictional Overview's: the entries are per destination)", code == 0 and first(out).startswith("REPOINT: OK ") and Path(pol3).exists(), out[:300])
+res3 = json.loads(Path(pol3).read_text(encoding="utf-8"))
+new3 = res3["dashboards"][1]
+check("its protect pointer is the main page pointer with the SAME sha256, every overlay pointer is under it, and the first entry is unchanged",
+      new3["destination"] == D_PROD and new3["protect"] == [{"pointer": MAIN_PTR, "sha256": src["dashboards"][0]["protect"][0]["sha256"]}] and all(o["pointer"].startswith(MAIN_PTR + "/") for o in new3["overlay"])
+      and res3["dashboards"][0] == src["dashboards"][0])
+main_generic = w("main.generic", production_main("generic"))
+main_applied = str(TMP / "main.applied")
+code, out = run(G.main, ["apply", "--policy", pol3, "--destination", D_PROD, "--candidate", main_generic, "--out", main_applied])
+check("apply writes the site layer into the generic main page render (the protect hash matches)", code == 0 and Path(main_applied).exists(), out[:300])
+main_applied_text = Path(main_applied).read_text(encoding="utf-8")
+check("the applied file carries the site's card (type, pack, variant) and no generic card type or pack", SITE_TYPE in main_applied_text and SITE_PACK in main_applied_text and SITE_VARIANT in main_applied_text and GENERIC_TYPE not in main_applied_text and GENERIC_PACK not in main_applied_text)
+code, out = run(G.main, ["verify-live", "--policy", pol3, "--destination", D_PROD, "--live", main_applied])
+check("verify-live PASSES on the applied main page render", code == 0 and first(out) == f"{GATE}: PASS", out[:200])
+code, out = run(G.main, ["verify-live", "--policy", pol3, "--destination", D_PROD, "--live", main_generic])
+check("verify-live is BLOCKED (exit 3) on the generic main page render: the generic card at the new pointer never passes", code == 3 and first(out) == f"{GATE}: BLOCKED" and "differs from the site policy" in out, out[:300])
+check("... and no overlay value or card type is printed", not any(v in out for v in (SITE_TYPE, SITE_PACK, SITE_VARIANT)))
+code, out = run(G.main, ["verify-live", "--policy", pol3, "--destination", D_PROD, "--live", w("main.oldlayout", production("site"))])
+check("verify-live is BLOCKED on a file whose card is still at the OLD place (an eighth view): the policy and the file move as a pair", code == 3 and first(out) == f"{GATE}: BLOCKED", out[:300])
+code, out = run(R.main, ["--policy", pol3, "--from-destination", D_PRO, "--to-destination", D_PROD, "--to-pointer", OLD_PTR, "--out", str(TMP / "r11.json")])
+check("the repoint script refuses to re-point a policy that already has the Production entry (it never edits an entry in place: build the new policy from the Overview-only policy) and wrote nothing",
+      code == 3 and first(out).startswith("REPOINT: REFUSED") and "already has an entry" in out and not (TMP / "r11.json").exists(), out[:200])
 
 print("[3] refusals write nothing")
 def refused(name: str, argv, code_expected: int, text: str | None = None):

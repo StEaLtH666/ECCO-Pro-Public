@@ -948,6 +948,87 @@ static void s_dedup_helpers() {
   check("dedup helpers: the pointer form dedups against a state published through the reference form", t.publishes == 2 && b.publishes == 2 && n.publishes == 4);
 }
 
+// FW-075 (ecco_inverter_link_ok): "ON iff a Modbus answer arrived within 30 s". An answer is a pump operation that really went over the bus (a read or a write that
+// succeeded) or a success of a LEGACY poller reported through r1_legacy_modbus_ok(); a DURABLE COMMIT is not an answer (it touches flash, not the inverter).
+static bool link_now(World &w, uint32_t at_ms) {
+  R1Pub p;
+  const uint32_t keep = w.f.now_ms;
+  w.f.now_ms = at_ms;
+  r1_publish(w.rt, w.f, p);
+  w.f.now_ms = keep;
+  return p.inverter_link_ok;
+}
+
+static void s_link_flag() {
+  static World w;
+  // the purposes: which ones count as a Modbus answer (the table of r1_purpose_is_modbus, one entry per R1Purpose)
+  const bool expect_modbus[15] = {false /*NONE*/, false /*COMMIT*/, false /*COMMIT_SMALL*/, true /*F4_READ*/, true /*F4_WRITE*/, true /*FULL_A*/, true /*URM_WRITE*/, true /*SD_READ*/, true /*SD_WRITE*/, true /*FULL_B*/, false /*TERMINATE*/, true /*BT_READ_A*/, true /*BT_READ_SRC*/, true /*BT_WRITE*/, true /*BT_VERIFY*/};
+  bool table_ok = true;
+  for (uint8_t i = 0; i < 15; i++) table_ok = table_ok && (r1_purpose_is_modbus(i) == expect_modbus[i]);
+  check("link flag: the bus purposes count as Modbus answers, the durable commits, terminate and 'nothing in flight' do not", table_ok);
+  check("link flag: an unknown purpose is not a Modbus answer", !r1_purpose_is_modbus(15) && !r1_purpose_is_modbus(200));
+
+  // nothing has answered yet
+  init(w, true, false, 185, 0x0000);
+  check("link flag: before any answer the flag is OFF", !link_now(w, w.now));
+
+  // a legacy poller answer turns it ON; the 30 s window: still ON at 30.000 s, OFF at 30.001 s
+  r1_legacy_modbus_ok(w.rt, w.now);
+  check("link flag: a legacy poller answer turns it ON", link_now(w, w.now));
+  check("link flag: still ON 30.000 s after the answer (the window is inclusive)", link_now(w, w.now + 30000u));
+  check("link flag: OFF 30.001 s after the answer (the 30 s expiry)", !link_now(w, w.now + 30001u));
+  check("link flag: the legacy answer made the runtime see a link, and only that", w.rt.link_have && w.rt.link_last_ms == w.now);
+
+  // the legacy telemetry poll answers every 10 s while the pump has nothing to do (idle: no bus operation of its own): the flag stays ON throughout
+  init(w, true, false, 185, 0x0000);
+  bool stays_on = true;
+  for (int i = 0; i < 36; i++) {  // six minutes
+    tick(w, 10);
+    r1_legacy_modbus_ok(w.rt, w.now);
+    stays_on = stays_on && link_now(w, w.now);
+  }
+  check("link flag: legacy answers every 10 s keep the flag ON for six minutes", stays_on);
+  check("link flag: ... and the pump itself issued no bus operation at idle (no idle watch)", w.reads == 0 && w.writes.empty());
+
+  // no answer from either source: OFF
+  tick(w, 31);
+  check("link flag: no answer from either source for more than 30 s turns it OFF", !link_now(w, w.now) && w.reads == 0 && w.writes.empty());
+
+  // a durable commit alone does not turn it ON and does not extend a window (checked at the I/O result, for both commit purposes)
+  init(w, true, false, 185, 0x0000);
+  r1_legacy_modbus_ok(w.rt, w.now);
+  tick(w, 20);
+  w.rt.inflight = IP_COMMIT_SMALL;
+  w.rt.small_inflight = SMALL_SETTINGS;
+  r1_io_result(w.rt, w.f, true, nullptr, 0);
+  tick(w, 11);  // 31 s after the legacy answer, 11 s after the successful small commit
+  check("link flag: a successful small durable commit does not extend the window", !link_now(w, w.now) && w.reads == 0);
+  init(w, true, false, 185, 0x0000);
+  w.rt.inflight = IP_COMMIT_SMALL;
+  w.rt.small_inflight = SMALL_SETTINGS;
+  r1_io_result(w.rt, w.f, true, nullptr, 0);
+  check("link flag: a successful small durable commit alone does not turn it ON", !w.rt.link_have && !link_now(w, w.now));
+  w.rt.inflight = IP_COMMIT;
+  r1_io_result(w.rt, w.f, true, nullptr, 0);
+  check("link flag: a successful record durable commit alone does not turn it ON", !w.rt.link_have && !link_now(w, w.now));
+
+  // the same through the real pump: every Modbus operation fails, the durable commits all succeed: the flag stays OFF
+  init(w, true, true, 185, 0x0001);
+  w.fail_reads = w.fail_writes = 1000000;
+  tick(w, 3);
+  r1_stop_grid_charging(w.rt, w.f, "OWNER_STOP");
+  tick(w, 40);
+  check("link flag: with every bus operation failing and the durable commits succeeding the flag stays OFF", w.record_commits > 0 && w.reads > 0 && !w.rt.link_have && !link_now(w, w.now));
+
+  // the pump path still sets it (an owner stop: the F4 reads and writes succeed)
+  init(w, true, true, 185, 0x0001);
+  check("link flag: a fresh runtime has seen no answer", !w.rt.link_have);
+  tick(w, 3);
+  r1_stop_grid_charging(w.rt, w.f, "OWNER_STOP");
+  tick(w, 25);
+  check("link flag: the pump's own successful reads and writes turn it ON", w.reads > 0 && !w.writes.empty() && w.rt.link_have && link_now(w, w.now));
+}
+
 static void s_f4_does_not_wait_for_flags() {
   static World w;
   init(w, false, true, 60, 0x0001);
@@ -5828,6 +5909,7 @@ int main() {
   s_dedup_helpers();
   s_ct_mean();
   s_f4_does_not_wait_for_flags();
+  s_link_flag();
   std::printf("SUMMARY pass=%d fail=%d\n", g_pass, g_fail);
   return g_fail > 100 ? 100 : g_fail;
 }
