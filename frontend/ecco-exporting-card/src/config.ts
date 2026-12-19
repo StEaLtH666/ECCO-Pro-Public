@@ -2,7 +2,7 @@
 // `schedule:` and `guarded_start:`, and the optional `free_power:` block that only feeds the interlock), so the dashboard generator emits them
 // once. No entity id is hard-coded in a component: the two ids of the plan backend that the legacy card also names (the effective reserve and
 // the export hold) come from that card's own constants, and everything else below is configuration.
-import type { DumpToGridEntities, FreePowerEntities } from "../../ecco-session-kit/src/types.ts";
+import type { DumpToGridEntities, FreePowerEntities, GateIds } from "../../ecco-session-kit/src/types.ts";
 
 export const CARD_TYPE = "ecco-exporting-card";
 export type SurfaceName = "flat" | "dock" | "scene";
@@ -29,6 +29,16 @@ export interface ExportingSources {
   round_trip?: string;
   /** sensor: the export rate in p/kWh (for what the export is worth). */
   export_rate?: string;
+  /** binary_sensor: the inverter configuration readback is arriving (UI5 start conditions: must read on, or the Ready badge is not shown). */
+  configuration_online?: string;
+  /** binary_sensor: the clock is trusted for timed sessions (must read on). */
+  time_trusted?: string;
+  /** binary_sensor: a clock correction is running (must read off). */
+  rtc_correction?: string;
+  /** binary_sensor: a manual inverter write is in progress (must read off). */
+  manual_write?: string;
+  /** binary_sensor: the Home Assistant export start gate, when that package is installed (must read on; its blocked_by list says why not). */
+  start_gate?: string;
 }
 
 export interface ExportingConfig {
@@ -44,6 +54,8 @@ export interface ExportingConfig {
   open?: "auto" | boolean;
   /** HA7: on a phone (the card's own width under 600 px) the export controls fold behind one heading while nothing is happening. Off by default: an existing dashboard is drawn as before. */
   phone_fold?: boolean;
+  /** UI5: the dongle's device name (the same slug as the Charging card's `device`). With it the card reads the six inverter slots and says "Not ready" for an export that would run into a charging slot. Optional. */
+  device?: string;
   dump_to_grid: DumpToGridEntities;
   /** Only for the interlock: Free Power's own state. */
   free_power?: FreePowerEntities;
@@ -76,7 +88,22 @@ export function normaliseConfig(raw: unknown): ExportingConfig {
   if (open !== undefined && open !== "auto" && typeof open !== "boolean") throw new Error(`${CARD_TYPE}: open must be auto, true or false`);
   const phoneFold = c["phone_fold"];
   if (phoneFold !== undefined && typeof phoneFold !== "boolean") throw new Error(`${CARD_TYPE}: phone_fold must be true or false`);
+  const device = c["device"];
+  if (device !== undefined && !(typeof device === "string" && /^[a-z][a-z0-9_]*$/.test(device))) throw new Error(`${CARD_TYPE}: device must be lower case words joined by underscores`);
   return { ...(c as object), type: String(c["type"] ?? `custom:${CARD_TYPE}`) } as ExportingConfig;
+}
+
+/** The start-condition ids the session kit reads (UI5): the optional sources of this card, under the kit's names. */
+export function gateIdsOf(cfg: ExportingConfig): GateIds {
+  const s = cfg.sources ?? {};
+  return {
+    ...(s.telemetry_online ? { telemetry_online: s.telemetry_online } : {}),
+    ...(s.configuration_online ? { configuration_online: s.configuration_online } : {}),
+    ...(s.time_trusted ? { time_trusted: s.time_trusted } : {}),
+    ...(s.rtc_correction ? { rtc_correction: s.rtc_correction } : {}),
+    ...(s.manual_write ? { manual_write: s.manual_write } : {}),
+    ...(s.start_gate ? { start_gate: s.start_gate } : {}),
+  };
 }
 
 /** Every entity id the card reads, for the render gate (a state object of any of them changing is the only reason to redraw). */
