@@ -24,7 +24,7 @@ import { FEATURE_NAME, HOLD_IGNORED, HOLD_OVERRIDES_UNREADABLE, HOLD_OVERRIDE_UN
 import { entityState, gentleHolds, gentleUnreadable, numericAttr, readDumpInputs, readFreePowerInputs } from "./read.ts";
 import type { StagedKey, StagedValues } from "./staged.ts";
 import { clockText, dayClockText, minutesBetween, parseNaive, wallClock } from "./time.ts";
-import type { DisplayState, DumpScheduleEntities, DumpToGridEntities, FreePowerEntities, GentleFlags, ScheduleEntities, SessionKind, SessionState, StatesLike, VisualState } from "./types.ts";
+import type { DisplayState, DumpScheduleEntities, DumpToGridEntities, FreePowerEntities, GateRead, GentleFlags, ScheduleEntities, SessionKind, SessionState, StatesLike, VisualState } from "./types.ts";
 
 // ---- small shapes ------------------------------------------------------------------------------------------------------------------------
 
@@ -92,6 +92,8 @@ export interface SessionOptions {
   startBlock?: string | null;
   /** The last end reason text, for a kind whose block has no entity for it. */
   lastEnd?: string | null;
+  /** UI5: what the start-condition readings say (telemetry, configuration, clock, clock correction, manual write, the Home Assistant start gate). Absent: nothing configured. */
+  gates?: GateRead | null;
 }
 
 export interface SessionVM {
@@ -112,6 +114,12 @@ export interface SessionVM {
   /** Why Start (or a new Arm) is off, in plain words, or null. */
   startOffWhy: string | null;
   canStart: boolean;
+  /**
+   * UI5 (owner item 7): the operation could really start now, which is the only time a "Ready" badge may say Ready. The hardware is idle or armed, nothing is interlocked or held
+   * (the dongle's inhibits, the plan hold, the start-condition readings), the guarded start exists where one is needed and the card's own pre-check passes. It is NOT a promise: the
+   * dongle checks again at the press. A held, running, scheduled or failed session is never startable.
+   */
+  startable: boolean;
   canArm: boolean;
   canEnd: boolean;
   statusText: string | undefined;
@@ -367,7 +375,11 @@ export function sessionVM(
   const display: DisplayState = interlocked ? "interlocked" : scheduled;
 
   // what holds a start (only meaningful while the feature itself is idle or armed)
-  const holdReasons = idleOrArmed && !interlocked ? [...holdReasonsFromInhibit(opts.startInhibit), ...(dump ? holdReasonsFromPlan(opts.planHold) : [])] : [];
+  const holdReasons: string[] = [];
+  if (idleOrArmed && !interlocked) {
+    // the dongle's inhibits first, then the plan hold, then the start conditions; one reason is said once
+    for (const r of [...holdReasonsFromInhibit(opts.startInhibit), ...(dump ? holdReasonsFromPlan(opts.planHold) : []), ...(opts.gates?.reasons ?? [])]) if (!holdReasons.includes(r)) holdReasons.push(r);
+  }
   const held = holdReasons.length > 0;
 
   // the controls: the legacy gates, then the extra reasons (only ever more restrictive)
@@ -380,6 +392,7 @@ export function sessionVM(
   const canArm = canActWhileInterlocked(baseArm, interlocked) && (visual === "armed" || (!held && startAvailable));
   const canEnd = visual === "active" && baseEnd;
   const startOffWhy = interlocked ? interlockText : held ? (holdReasons[0] as string) : !startAvailable ? "the guarded start is not set up" : startBlock;
+  const startable = idleOrArmed && !interlocked && !held && startAvailable && startBlock === null;
 
   // time
   const endsAtText = entityState(states, cfg.ends_at);
@@ -427,6 +440,7 @@ export function sessionVM(
     holdReasons,
     startOffWhy,
     canStart,
+    startable,
     canArm,
     canEnd,
     statusText,
