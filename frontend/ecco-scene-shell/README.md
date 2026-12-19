@@ -25,6 +25,72 @@ Layouts follow the shell's own width (container queries; fixed numbers): narrow 
 overlap by 44 px), mid 640 to 999 px (docks in two columns, lip 52 px), wide from 1000 px (scene left, dock column 440 px, 520 px from
 1600 px, no lip). From 1600 px `data-ecco-density="wall"` and `--ecco-wall-k: 1.25`.
 
+## Focus: the named views of the scene
+
+A page says what it is about with `focus` and the shell crops the plate to that part of the garden, sets the stage height for the width
+class, tones down the routes that are not the page's subject and can leave out pins. Without `focus` the mode's crop and heights apply
+exactly as before (`crop` stays as the older name; a `focus` names its crop unless the YAML names one too).
+
+| `focus` | what it shows | stage height narrow / mid / wide | kind |
+|---|---|---|---|
+| `full` | the whole garden (the garden crop) | 340 / 420 / 560 | cover |
+| `battery` | the battery cabinet, its route and the inverter (the Gentle page; the gauge sits on the cabinet) | 300 / 380 / 520 | fitted into the stage |
+| `grid` | the cabinet row and the grid route down to the inverter, plus the pylon when it is close enough to share the band | 176 / 230 / 270, grows to hold its rows | full-width band |
+| `solar` | the main array and its roof | 190 / 240 / 300 | full-width band |
+| `panorama` | a compact strip centred between the array and the house: the setting above the Power flow chart | 150 / 190 / 240, never grows | full-width band |
+
+- The region of each view comes from the anchors of the routing in force (the V4 numbers, or a profile's), never from fixed rows, unless a
+  profile names the region itself. A band never crops its rows away: it grows (8 % margin on each side). A pin whose anchor lies outside the
+  crop is clamped to the stage edge and is never dropped for that reason.
+- `chrome.dim_routes` (default: on for `battery`, `grid`, `solar`; off for `full` and `panorama`): the routes outside the page's subject are
+  drawn at reduced strength, never removed, and never dimmed while the system is stopped (the alert look stays at full strength).
+- `chrome.pins`: a list of the pins to show (`home`, `solar`, `battery`, `grid`, `forecast`). **A grid pin that reports an outage or a
+  reading that cannot be read is always kept**, whatever the list says.
+- `chrome.aura`: true or false for the glow ring on the battery cabinet; unset follows the mode.
+- Never configurable away: the protections row, the status strip, the STOP control (the strip's), the title chip. The panorama only makes
+  the chip compact (no subtitle).
+- `data-focus` on the shell and the scene says which view is shown (`none` when the page names none).
+
+## Scene profiles: one house's own scene, kept outside the repository
+
+A **profile** is the part of the scene that belongs to one house: its routing numbers, the media ids of its plates, the rule that picks a
+plate, and (optionally) its focus regions and the routes it does not have. The shell ships the **generic** profile (the V4 routing, the V4
+scene rules and the drawn garden), so a public install needs nothing. A private profile is a small ES module that is **never committed**; it
+registers itself beside the shell and the shell validates it strictly:
+
+```js
+const reg = (window.eccoSceneProfiles = window.eccoSceneProfiles || {});      // a plain object: name -> profile
+reg["my-house"] = { version: 1, name: "my-house", isDefault: true,
+  routing: { /* anchors, power, buried ... the same shape as scene.routing */ },
+  media: { /* scene key or plate family -> media-source id */ },
+  select: (i) => "scene_key",              // i = { month, day, sunUp, elevation, rising, weather, hour } (local date and hour)
+  night: (key) => false,                   // optional: is this scene a night scene? (absent: the sun decides)
+  focus: { solar: { x0: 0, y0: 100, x1: 1448, y1: 400 } },   // optional regions, plate px (battery by rectangle, bands by rows)
+  hide: ["solarGarage"] };                 // optional: routes of an array the house does not have
+window.dispatchEvent(new CustomEvent("ecco-scene-profile"));  // optional: a shell that is already drawn re-renders at once
+```
+
+- `scene.profile` (default `auto`): `auto` uses the registered profile that names itself the default, else the generic one; `generic` forces
+  the drawn scene (public screenshots, tests); any other value names a registered profile. A named profile that is missing or invalid falls
+  back to the generic scene, and the optional diagnostics line says so. **A lost or broken profile always fails safe to the generic scene.**
+- The page's own YAML wins: `scene.pack` or `scene.media` replace the profile's media, and `scene.routing` is laid on top of the profile's routing.
+- Validation: unknown keys, a wrong `version`, a malformed name or media id, regions outside the plate or smaller than 40 plate px, and any
+  `hide` entry other than a solar route are refused. Data is copied. A `select` that throws or returns a malformed key is replaced by the
+  generic rule for that render. The profile is read at every render (cheap: validated once per object), so load order does not matter.
+- The shell itself fetches nothing and stores nothing for a profile; the one websocket message it may send names only the media ids of the
+  profile in force.
+- A plate that arrives while the drawn scene is showing (the first plate, or one a late profile asks for) fades in over the drawn scene.
+- **Not proven offline:** that Home Assistant has loaded a new module resource before the first shell render (the late-registration path
+  above covers the other order); needs the isolated Home Assistant check.
+
+## Christmas by date (the drawn garden)
+
+From 1 December to 3 January (the Home Assistant date), whatever the weather, the generic rule picks the key `christmas_day` or
+`christmas_night` (the sun decides which); storm weather (lightning, lightning-rainy, exceptional) still wins and the ordinary rules apply.
+The drawn garden dresses for those keys: warm bulbs along the roof lines, light strings round the three trees, a decorated tree on the lawn,
+a wreath on the door, frost on the roofs and the lawn and light snow (day at about half strength, night full). A private profile's `select`
+decides its own plates; its keys that begin with `christmas` dress the drawn scene too. 4 January is an ordinary day again.
+
 ## Configuration
 
 See `examples/ecco-scene-shell-example.yaml`. Every entity id comes from the configuration; the repository placeholder device prefix is
@@ -36,7 +102,7 @@ See `examples/ecco-scene-shell-example.yaml`. Every entity id comes from the con
   cannot be read. **Difference from the legacy card:** it shows GRID OUTAGE for any state that is not ON, including unavailable; the shell
   shows GRID OUTAGE only for an explicit OFF and otherwise says "Grid power unknown" (an unknown is never an outage claim and never
   "grid fine").
-- `scene.pack` or `scene.media`: the private build's plates (never committed). `plates` / `media` may be keyed by a scene key (wins) or
+- `scene.profile`: see "Scene profiles" above. `scene.pack` or `scene.media`: the private build's plates (never committed). `plates` / `media` may be keyed by a scene key (wins) or
   by a plate family: `day` (bright summer day, soft clear day, golden hour), `overcast` (misty morning, rainy day), `night` (clear
   night, storm night), `winter`, `christmas` (day and night). Without a plate the shell draws its own vector garden on the same
   1448 x 1086 canvas, so anchors, crops, pins and routes land in the same places. Routes and anchors come from the Real House card's
