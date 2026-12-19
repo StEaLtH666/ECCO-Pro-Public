@@ -112,6 +112,11 @@ export class EccoChargingCard extends LitElement {
       .ecco-inuse__need { margin-top: var(--ecco-s-3); }
       .ecco-inuse__list { margin: 4px 0 0; padding-left: 1.2em; }
       @container (min-width: 460px) { .ecco-inuse__row { grid-template-columns: minmax(7.5em, 11em) minmax(0, 1fr); gap: var(--ecco-s-3); } }
+      /* K1 (F2): on a wide dock (the Gentle page at the page width, 880 px and over) the facts sit in two columns, so that every fact stays visible without a page twice as tall as the scene */
+      @container (min-width: 880px) {
+        .ecco-inuse__rows { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--ecco-s-5); align-items: start; }
+        .ecco-inuse__row:nth-last-child(2):nth-child(odd) { border-bottom: 0; padding-bottom: 0; }
+      }
       /* UI5 (owner item 8): the Gentle settings in two columns on a wide card (mode and current left, your manual settings right), one column on a narrow one */
       [data-view="settings"] .settings-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--ecco-s-5); align-items: start; }
       @container (min-width: 640px) { [data-view="settings"] .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

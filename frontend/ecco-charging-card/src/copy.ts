@@ -265,7 +265,6 @@ export const COPY = {
     pillNeedsYou: "Needs you",
     idle: "No charging session is running.",
     freePowerRunning: "Free Power is running.",
-    dumpRunning: "Dump to Grid is running.",
     open: "Open",
     close: "Close",
   },

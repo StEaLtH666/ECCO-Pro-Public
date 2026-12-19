@@ -669,7 +669,9 @@ function compose(d: Derived, cl: Classified, strip: StripStatus | null): HeroMod
 
   const running = ["charging", "charging_no_charge", "reduced", "held", "ending"].includes(state);
   const loud = ["stopping", "stopped", "fault", "needs_look", "unknown"].includes(state);
-  const masterHeadline = running || loud ? headline : inp.freePowerActive === true ? COPY.master.freePowerRunning : inp.dumpActive === true ? COPY.master.dumpRunning : COPY.master.idle;
+  // K1 (F5): the Charging head reports CHARGING operations only (Gentle, Free Power). Dump to Grid is an export and has its own card: while only Dump to Grid runs, this head says no charging session
+  // is running and the pill says Standby (it used to say "Dump to Grid is running." with a green RUNNING pill while Gentle and Free Power were idle)
+  const masterHeadline = running || loud ? headline : inp.freePowerActive === true ? COPY.master.freePowerRunning : COPY.master.idle;
   const tonightHeadline =
     state === "charging" && d.target !== null && d.target > 0 ? T.tonightCharging(d.target)
     : state === "planned" && inp.readiness !== "ATTENDED_READY" && d.target !== null && end ? T.tonightPlanned(d.target, end)
@@ -679,7 +681,7 @@ function compose(d: Derived, cl: Classified, strip: StripStatus | null): HeroMod
     state === "held" ? COPY.master.pillHeld
     : running ? COPY.master.pillRunning
     : loud ? COPY.master.pillNeedsYou
-    : inp.freePowerActive === true || inp.dumpActive === true ? COPY.master.pillRunning
+    : inp.freePowerActive === true ? COPY.master.pillRunning
     // UI5 (owner item 7): "Ready" only when Gentle Charging really would start tonight (planned); the Free Power panel adds its own Ready in the master view. An override that holds tonight's
     // charge is Held, a charge that is not ready is Not ready, and nothing planned and nothing running is Standby: never Ready beside "Not ready." or while Gentle is off.
     : state === "planned" ? COPY.master.pillReady
