@@ -168,6 +168,7 @@ import _fixfw7_scope as _fixfw7  # noqa: E402
 import _fixfw8_scope as _fixfw8  # noqa: E402
 import _ha7_scope as _ha7  # noqa: E402
 import _lnk1_scope as _lnk1  # noqa: E402
+import _ui5e_scope as _ui5e  # noqa: E402
 import _rsv1_scope as _rsv1  # noqa: E402
 import _rtcf1_scope as _rtcf1  # noqa: E402
 import _sgt1_scope as _sgt1  # noqa: E402
@@ -2258,7 +2259,29 @@ LNK1 = Entry(
     note="the inverter link flag (FW-075): the success of the legacy telemetry read reports a Modbus answer, so the flag means a Modbus answer within 30 s; durable commits no longer count as answers (runtime header); "
          "no global, script, sensor, interval, durable commit or Modbus operation is added or removed; nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8, HA7, LNK1)
+# ui5e (ui5 lane E: the ECCO tariff layer reads the Octopus day events honestly; the 20 second DISPLAY hold of the profile-mismatch flicker; _ui5e_scope.py): made on its own worktree from the PR 90 branch d7dec753; appended at the end of
+# the chain, so its parent is lnk1 (when another entry merges first, this entry's fingerprint must be sealed again: registry/tests/_pex.py `sealed`). FOUR FROZEN edits (PEX): the core package home-assistant/packages/ecco_pro.yaml (the 21
+# tariff entities move to one STATE-BASED block with the same names, units and unique ids plus two new ones; coverage is contiguous from local midnight to local midnight, a partly published day prices nothing; the trigger block also renders at a
+# template reload), the fallback status package (six display-hold entities) and test_ecco_fallback_packages.py and test_ecco_shadow_check_ux.py (the two locked unique-id lists name the six). ADDED: the two new suites and the scope module. ZERO chain-pinned edit, ZERO firmware,
+# dashboard, deployment, registry data, Intelligence or ecco_core byte; ZERO Modbus operation; no write of any kind; nothing is installed (a template reload is a separate owner step).
+UI5E = Entry(
+    id="ui5e", pr="UI5E", commit="unmerged",
+    added_files=_ui5e.ADDED_FILES,
+    frozen_reverts=dict(_ui5e.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of each file after ui5e; before it, lnk1's declared state (as of pub0 for the files no earlier entry edited)
+        _ui5e.PACKAGE_REL: "7a77eb8b075ab05f9194b5e642ccbfffef290718728baff4bd6087a78c623c6c",
+        _ui5e.STATUS_REL: "e148c93b5326fc3e01de7ff1e8cff918b0b175cf8441b192b3c8acd37cd7d727",
+        _ui5e.FBTEST_REL: "4055900e9fd8321948444f3b3502e992eac33cf9e7310427d63fb1dc2bbeb1b8",
+        _ui5e.SHTEST_REL: "0cc48e693b50487e74550e7ba258e89df65b29e3887d423423a9902ed0e1a351",
+    },
+    # _pex.fingerprint(UI5E): hashes its parent lnk1's fingerprint and every declaration above
+    fingerprint="6ebc9054723a50e5f3706c3d3080c6ae68d55b0164ad5b82cfb44bfdba05ae2a",
+    note="the ECCO tariff layer reads the Octopus day events: state-based entities (no five-minute wait after a start or reload), next rate / today's cheapest and dearest / band derived from the events, a day is full only when contiguous from one "
+         "local midnight to the next (23, 24 or 25 hours), a partly published day prices nothing and an unreadable list is unavailable, never 0 slots; sensor.ecco_import_rates_ahead is the price contract of the Gentle charge cost (published "
+         "slots; a labelled estimate from today's same hours only when today is complete, the tariff code is the same and the days are equally long); six display-hold entities hide the 5 s profile-mismatch flicker for at most 20 s; "
+         "Home Assistant only: ZERO firmware, dashboard, deployment, registry, Intelligence or ecco_core change, ZERO Modbus operation, no inverter or dongle write, nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8, HA7, LNK1, UI5E)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

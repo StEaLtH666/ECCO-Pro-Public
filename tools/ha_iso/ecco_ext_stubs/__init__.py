@@ -54,7 +54,7 @@ class Hub:
         self.unavailable: set = set()
         self.unknown: set = set()
         self.profile = "winter_night"
-        self.event_rates: dict = {"imp_rates": [], "exp_rates": []}
+        self.event_rates: dict = {"imp_rates": [], "exp_rates": [], "imp_day": []}
         self.weather: dict = {"condition": "cloudy", "temperature": 6.0}
         self.rebuild()
 
@@ -90,9 +90,10 @@ class Hub:
                            sc_polled=dt_util.utcnow().replace(microsecond=0))
         self.event_rates["imp_rates"] = rates_for_day(day + timedelta(days=1))
         self.event_rates["exp_rates"] = [{**r, "value_inc_vat": EXPORT} for r in self.event_rates["imp_rates"]]
+        self.event_rates["imp_day"] = rates_for_day(day)
         self.unavailable = set()
         if not tariff:
-            self.unavailable |= {"imp_cur", "imp_next", "exp_cur", "exp_next", "imp_rates", "exp_rates"}
+            self.unavailable |= {"imp_cur", "imp_next", "exp_cur", "exp_next", "imp_rates", "exp_rates", "imp_day"}
         if not fc:
             self.unavailable |= {k for k in SENSORS if k.startswith(("fs_", "sc_"))}
         self.unknown = set()

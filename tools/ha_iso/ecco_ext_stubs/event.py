@@ -35,7 +35,10 @@ class StubRates(EventEntity):
         sig = (len(rates), rates[0]["start"] if rates else None, rates[0]["value_inc_vat"] if rates else None)
         if sig != self._sent:
             self._sent = sig
-            self._trigger_event("all_rates_updated", {"rates": rates})
+            prices = [r["value_inc_vat"] for r in rates]
+            # the integration's event also carries the day's range and the tariff code (the ECCO tariff layer compares the code of two days)
+            self._trigger_event("all_rates_updated", {"rates": rates, "min_rate": min(prices) if prices else None, "max_rate": max(prices) if prices else None,
+                                                      "tariff_code": "E-1R-STUB-A"})
 
     @callback
     def _upd(self):

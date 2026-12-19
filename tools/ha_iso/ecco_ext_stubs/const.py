@@ -25,5 +25,6 @@ SENSORS = {
 EVENTS = {
     "imp_rates": f"event.{IMP}_next_day_rates",
     "exp_rates": f"event.{EXP}_next_day_rates",
+    "imp_day": f"event.{IMP}_current_day_rates",       # ui5 lane E: the ECCO tariff layer reads today's list for the cheapest / dearest rate and the next rate
 }
 WEATHER_ID = "weather.forecast_home"

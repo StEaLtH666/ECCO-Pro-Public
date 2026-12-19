@@ -199,6 +199,14 @@ expected_status = {
     # R1 (WP2): the two readiness mirrors (this package is the one place that names the dongle's profile entities; ecco_readiness.yaml reads the mirrors)
     "ecco_readiness_profile_valid": ("binary_sensor", "ECCO Readiness Profile Valid"),
     "ecco_readiness_live_match": ("binary_sensor", "ECCO Readiness Live Match"),
+    # ui5 lane E (L7 C4): the 20 s display hold of the profile-mismatch flicker (test_ecco_display_hold.py owns its behaviour): three delayed binary sensors and three
+    # display twins. They read the two readiness mirrors above and the start-inhibit text, never a dongle profile entity.
+    "ecco_display_profile_mismatch": ("binary_sensor", "ECCO Display Profile Mismatch"),
+    "ecco_display_live_not_match": ("binary_sensor", "ECCO Display Live Not Match"),
+    "ecco_display_urm_not_ready": ("binary_sensor", "ECCO Display Urm Not Ready"),
+    "ecco_start_inhibit_display": ("sensor", "ECCO Start Inhibit Display"),
+    "ecco_readiness_gentle_blockers_display": ("sensor", "ECCO Readiness Gentle Blockers Display"),
+    "ecco_readiness_gentle_display": ("sensor", "ECCO Readiness Gentle Display"),
 }
 check("status package defines exactly the locked unique ids",
       sorted(STATUS_ENT) == sorted(expected_status), str(sorted(STATUS_ENT)))
