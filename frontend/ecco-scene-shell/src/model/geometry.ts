@@ -187,10 +187,17 @@ export const insideRect = (inner: Rect, outer: Rect): boolean => inner.x >= oute
 export type Anchors = Record<AnchorKey, Pt>;
 
 /** Where the gauge sits when it is drawn on the scene: centred on the battery cabinet, kept inside the stage and above the lip. */
-export function gaugeRect(stage: Size, t: PlateTransform, anchors: Anchors, lip: number, size = 220): Rect {
+export function gaugeRect(stage: Size, t: PlateTransform, anchors: Anchors, lip: number, size = 220, avoid?: Rect): Rect {
   const c = toStage(t, anchors.battery_cabinet);
   const maxY = stage.h - lip - PIN_FOOT_GAP - size;
-  return { x: clamp(c.x - size / 2, 8, stage.w - 8 - size), y: clamp(c.y - size / 2, 8, maxY), w: size, h: size };
+  const r: Rect = { x: clamp(c.x - size / 2, 8, stage.w - 8 - size), y: clamp(c.y - size / 2, 8, maxY), w: size, h: size };
+  // K1 (F8): the gauge never lies on the title chip. When the cabinet's own spot would cover the chip it moves down below the chip (or, on a stage too short for that, to its right).
+  if (avoid && rectsOverlap(r, avoid, 4)) {
+    const below = avoid.y + avoid.h + 8;
+    if (below <= maxY) return { ...r, y: below };
+    return { ...r, x: clamp(avoid.x + avoid.w + 8, 8, stage.w - 8 - size) };
+  }
+  return r;
 }
 
 /** The gauge is drawn on the scene only from 640 px of shell width, only in gentle mode, and only while the dock child supplies a model. */

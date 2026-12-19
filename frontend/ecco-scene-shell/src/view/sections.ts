@@ -30,8 +30,8 @@ export function todayDock(t: TodayVM): TemplateResult {
   </section>`;
 }
 
-export function adviceBar(): TemplateResult {
-  return html`<div class="ecco-advice-bar ecco-a-gentle" data-advice>${icon("sparkle")}<p>${COPY.advice.sentence}</p></div>`;
+export function adviceBar(forecast: string | null = null): TemplateResult {
+  return html`<div class="ecco-advice-bar ecco-a-gentle" data-advice>${icon("sparkle")}<p>${COPY.advice.sentence}${forecast ? html` <b data-advice-forecast>${forecast}.</b>` : nothing}</p></div>`;
 }
 
 export function placeholderDock(tag: string, reason: "not-installed" | "not-built"): TemplateResult {

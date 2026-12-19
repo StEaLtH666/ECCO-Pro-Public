@@ -65,7 +65,7 @@ export function composeShell(a: ComposeArgs): TemplateResult {
       ${a.scene}
       <div class="ecco-lip">
         <div class=${`ecco-shell__docks${c.layout === "band" ? " ecco-shell__docks--two" : ""}`}>
-          ${m.advice ? adviceBar() : nothing} ${a.slots.map((ph, i) => html`<div class="ecco-shell__dockslot" data-dock=${i}>${ph}</div>`)} ${m.today ? todayDock(m.today) : nothing}
+          ${m.advice ? adviceBar(m.adviceForecast) : nothing} ${a.slots.map((ph, i) => html`<div class="ecco-shell__dockslot" data-dock=${i}>${ph}</div>`)} ${m.today ? todayDock(m.today) : nothing}
         </div>
       </div>
     </div>

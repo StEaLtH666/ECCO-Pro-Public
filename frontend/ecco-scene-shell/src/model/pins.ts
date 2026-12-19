@@ -217,8 +217,10 @@ function firstBox(p: PinSpec, size: Size, anchorAt: Pt, ctx: PlaceCtx, area: Rec
     case "home":
       return { x: clamp(anchorAt.x - w / 2, left, right), y: clamp(anchorAt.y + 14, top, bottom), w, h };
     case "solar":
-    case "forecast":
       return { x: clamp(anchorAt.x - w / 2, left, right), y: clamp(anchorAt.y - h - 46, top, bottom), w, h };
+    case "forecast":
+      // K1 (F8): 26 px higher than the Solar pin's spot, so that its foot clears the top edge of the array it speaks about (it lay across the array's top corner at a laptop width)
+      return { x: clamp(anchorAt.x - w / 2, left, right), y: clamp(anchorAt.y - h - 72, top, bottom), w, h };
     case "battery":
       return { x: clamp(anchorAt.x - w / 2, left, right), y: clamp(anchorAt.y + 30, top, bottom), w, h };
     case "grid":

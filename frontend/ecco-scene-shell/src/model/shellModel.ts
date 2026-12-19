@@ -94,6 +94,8 @@ export interface ShellModel {
   nav: NavTile[];
   protections: ProtectionItem[];
   advice: boolean;
+  /** The forecast words shown in the advice bar instead of a pin (phone width only); null otherwise. */
+  adviceForecast: string | null;
   diagnostics: string[];
 }
 
@@ -136,7 +138,7 @@ export function buildShellModel(inp: ModelInput): ShellModel {
   const chip: TitleChipBox = inp.measured?.chip ? { ...chipEst, w: inp.measured.chip.w, h: inp.measured.chip.h } : chipEst;
 
   const useGaugeOnScene = gaugeOnScene(c.mode, cls, !!inp.gauge);
-  const gRect = useGaugeOnScene ? gaugeRect(stage, transform, anchors, lip) : null;
+  const gRect = useGaugeOnScene ? gaugeRect(stage, transform, anchors, lip, 220, chip) : null;
   const obstacles: Rect[] = [chip, ...(gRect ? [gRect] : [])];
 
   // the 220 px gauge on the cabinet IS the docked ring of the Gentle view: the battery pin then carries no mini ring (no duplicate level)
@@ -150,7 +152,10 @@ export function buildShellModel(inp: ModelInput): ShellModel {
     }).map((p) => (useGaugeOnScene && p.key === "battery" ? { ...p, ring: null } : p)),
     c.chrome.pins,
   );
-  const placement = placePins(specs, { stage, transform, anchors, cls, lip, obstacles, sizes: inp.measured?.pins });
+  // K1 (F8): on a phone the forecast is not a pin over the array (the scene is only 176 to 340 px high there and the pin covered the array): its words go into the advice bar under the scene instead
+  const forecastSpec = cls === "narrow" ? specs.find((p) => p.key === "forecast") ?? null : null;
+  const adviceForecast = forecastSpec ? [forecastSpec.label, forecastSpec.value.unit ? `${forecastSpec.value.text} ${forecastSpec.value.unit}` : forecastSpec.value.text].join(" ") + (forecastSpec.sub ? `, ${forecastSpec.sub}` : "") : null;
+  const placement = placePins(forecastSpec ? specs.filter((p) => p.key !== "forecast") : specs, { stage, transform, anchors, cls, lip, obstacles, sizes: inp.measured?.pins });
 
   const showAura = c.chrome.aura ?? (c.mode === "home" || c.mode === "gentle" || c.mode === "masters");
   const cab = toStage(transform, anchors.battery_cabinet);
@@ -201,6 +206,7 @@ export function buildShellModel(inp: ModelInput): ShellModel {
     nav,
     protections,
     advice: c.mode === "strategy",
+    adviceForecast,
     diagnostics,
   };
 }
