@@ -97,6 +97,19 @@ test("a routine clock correction does not hold the section open; a stuck one doe
   assert.deepEqual([u.open, u.tone, u.word], [false, "muted", "Health unknown"]);
 });
 
+test("some, but not all, health sensors unreadable: the closed bar never says All healthy, and the section is not forced open", () => {
+  const partial = resolveHealth(IDS, [], H({ [IDS[0]!]: "HEALTHY", [IDS[2]!]: "HEALTHY" }));
+  assert.equal(partial.unknown.length, 1);
+  const p = systemAttention({ health: partial, gridConnected: "on", sessions: [] });
+  assert.deepEqual([p.open, p.tone, p.word], [false, "muted", "1 unknown"]);
+  const two = resolveHealth(IDS, [], H({ [IDS[0]!]: "HEALTHY" }));
+  assert.equal(systemAttention({ health: two, gridConnected: "on", sessions: [] }).word, "2 unknown");
+  // A real alarm still wins over the unknown count.
+  const failedPlus = resolveHealth(IDS, [], H({ [IDS[0]!]: "FAILED", [IDS[2]!]: "HEALTHY" }));
+  const fp = systemAttention({ health: failedPlus, gridConnected: "on", sessions: [] });
+  assert.deepEqual([fp.open, fp.tone, fp.word], [true, "alert", "Attention"]);
+});
+
 test("open = needs attention OR the owner opened it", () => {
   assert.equal(sectionOpen(false, false), false);
   assert.equal(sectionOpen(true, false), true);

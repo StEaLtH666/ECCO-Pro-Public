@@ -33,7 +33,8 @@ export interface SystemAttention {
 /**
  * Health FAILED, DEGRADED or a WARNING that is not the routine clock correction, an attention sensor, a grid disconnect and a Free Power or
  * Dump session that is active, starting or failed hold the section open. A routine clock correction (counted healthy by resolveHealth) does not.
- * Unknown health is shown as a word but does not force the section open: it is "no information", not an alarm.
+ * Unknown health is shown as a word but does not force the section open: it is "no information", not an alarm. When only some sensors
+ * are unreadable the closed bar says "N unknown" (muted) rather than "All healthy", so a monitoring gap is never hidden behind a green word.
  */
 export function systemAttention(i: AttentionInput): SystemAttention {
   const reasons: Array<{ text: string; tone: Tone }> = [];
@@ -51,6 +52,12 @@ export function systemAttention(i: AttentionInput): SystemAttention {
   }
   if (reasons.length === 0) {
     if (h.grade === "UNKNOWN") return { open: false, tone: "muted", word: "Health unknown", reasons: [] };
+    // Some, but not all, health sensors cannot be read: a monitoring gap is not "All healthy" (the open body counts them as not healthy).
+    // It stays a word, not an alarm, so the section is not forced open.
+    if (h.unknown.length > 0) {
+      const n = h.unknown.length;
+      return { open: false, tone: "muted", word: h.notes.length > 0 ? `${n} unknown · ${h.notes.join(", ")}` : `${n} unknown`, reasons: [] };
+    }
     return { open: false, tone: "ok", word: h.notes.length > 0 ? `All healthy · ${h.notes.join(", ")}` : "All healthy", reasons: [] };
   }
   const tone = reasons.some((r) => r.tone === "alert") ? "alert" : reasons.some((r) => r.tone === "warn") ? "warn" : "accent";
