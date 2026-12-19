@@ -82,8 +82,66 @@ export const COPY = {
   notAvailable: "Not available",
   dashes: "--",
 
-  // ---- the Cost tile (never computed here; data map G5)
-  cost: { label: "Cost of tonight", value: "Not available", sub: "No verified tariff" },
+  // ---- the Cost tile (UI5 lane C, owner item 5): worked out only from the tariff layer's price lists (src/model/cost.ts); "Not available, No verified tariff" whenever there is no price for EVERY
+  // half-hour of the window, and then a line that says why. An estimate (a slot of today's rates standing in for tomorrow's) always says "Estimate, today's rates".
+  cost: {
+    label: "Cost of tonight",
+    value: "Not available",
+    sub: "No verified tariff",
+    estimateLabel: "Estimate, today's rates",
+    publishedLabel: "At the published rates",
+    batteryOnly: "Battery charge only, no standing charge and no house use.",
+    tomorrowPartly: "Tomorrow's rates are not all published yet.",
+    tooShort: "The window is too short to add it all, so this is for what it can add.",
+    why: {
+      gap: "Rates are missing for part of the charging window, so no cost is worked out.",
+      negative: "A rate in the window is below zero, so no cost is shown.",
+      no_window: "There is no charging window to price.",
+      no_energy: "The energy to add cannot be worked out: the battery size or level is not known.",
+      no_power: "The charging current is not known, so the cost cannot be worked out.",
+    },
+  },
+
+  // ---- "In use now" (UI5 lane C, owner items 5 and 8): what the system is actually using, apart from your manual settings
+  inUse: {
+    title: "In use now",
+    labels: {
+      control: "In control",
+      window: "Charging window",
+      chargesTo: "Charges to",
+      level: "Battery level now",
+      toAdd: "Still to add",
+      requested: "Requested current",
+      actual: "Actual current",
+      finish: "Expected finish",
+      room: "Room for charging",
+      rate: "Why this rate",
+    },
+    control: {
+      inverter: "The inverter's own schedule. Gentle Charging is off.",
+      auto: "Gentle Charging, current chosen by ECCO (Auto).",
+      manual: "Gentle Charging, current set by you (Manual).",
+      unknown: "Not known: the Gentle Charging settings cannot be read.",
+    },
+    chip: {
+      inverter: "Inverter schedule",
+      gentle: "Gentle Charging",
+      manual: "Your manual settings",
+      none: "Nothing set",
+      unknown: "Not known",
+    },
+    window: { none: "None", noneNote: "No charging window is set.", manualNote: "From your manual finish time. There is no start time." },
+    notSet: "Not set",
+    notAvailable: "Not available",
+    kindEstimate: "Estimate",
+    switchOnLead: "To switch on automatic charging you need:",
+    switchOnUnreadable: "a readable readiness status",
+    actualNone: "No charge measured",
+    actualNoneNote: "Nothing is going into the battery.",
+    actualNotReporting: "Not reporting",
+    actualNotReportingNote: "The battery readings are not fresh.",
+    roomNote: "This is what the start check would allow now. It is a limit, not a promise.",
+  },
 
   // ---- window and rail
   window: {
@@ -121,16 +179,17 @@ export const COPY = {
   // ---- the why box folded on a phone (HA7): the heading says what is inside, the status line is the package's own sentence; the held line says why the panel cannot fold
   whyFold: {
     title: "Why this charge",
-    hint: "The reason, how it is worked out and the cost",
+    hint: "What is in use, the reason and the cost",
     held: "Kept open: the charge is held, reduced or needs a look.",
   },
 
   // ---- controls
   controls: {
     changeTarget: "Change target",
-    changeTargetInSettings: "Change target in Settings",
+    // UI5: the target of tonight lives in the inverter's schedule, so the button says so and goes to the slot editor
+    changeTargetInSettings: "See the inverter schedule",
     setInSettings: "Set the target in Settings and Scheduling.",
-    manualSheetNote: "These are your manual settings. They are used only when the inverter table has no charging slot.",
+    manualSheetNote: "These are your manual settings. They are used only when the inverter has no charging slot that applies.",
     manualTarget: "Target battery level (%)",
     manualFinish: "Finish by (HH:MM)",
     editsWords: "This edits your manual target and manual finish time, not the inverter table.",
@@ -174,6 +233,18 @@ export const COPY = {
     rule: "ECCO picks the charging current and the dongle enforces the limits. Your target and window decide when it starts and where it stops.",
     neverStarts: "These settings never start a charge.",
     status: "Status",
+    // UI5 lane C (owner item 5, decision D7): "In use now" first, then your manual pair folded as "not in use" with the reason it differs
+    inUseTitle: "In use now",
+    gentleControls: "Gentle Charging controls",
+    manualTitleSpare: "Your manual settings (not in use)",
+    manualTitleInUse: "Your manual settings (in use)",
+    manualSpare: "Manual settings are a spare. ECCO uses them only when the inverter has no charging slot that applies.",
+    manualIgnoredToday: "Today the inverter slot applies, so they are ignored.",
+    manualNoSlot: "No inverter slot applies, so ECCO is using these.",
+    manualTargetLabel: "Target battery level",
+    manualFinishNote: "Not used until a target is set.",
+    seeSchedule: "See the inverter schedule",
+    scheduleNote: "The charging window and target in use come from the inverter's time slots. Change them in the slot editor below.",
   },
 
   // ---- master view
@@ -186,6 +257,9 @@ export const COPY = {
     readinessUnknown: "Readiness cannot be read.",
     freePowerSlot: "Free Power",
     pillReady: "Ready",
+    // UI5 (owner item 7): "Ready" only when something can really start; otherwise Not ready (a start would not go through) or Standby (nothing is planned and nothing is running)
+    pillNotReady: "Not ready",
+    pillStandby: "Standby",
     pillRunning: "Running",
     pillHeld: "Held",
     pillNeedsYou: "Needs you",
@@ -220,7 +294,7 @@ export const BLOCKER_WORDS: Readonly<Record<string, string>> = Object.freeze({
   LIVE_NOT_MATCH: "the inverter does not match the saved profile",
   IMPORT_DATA_UNTRUSTED: "the grid measurement is not trusted",
   OVERRIDE_ACTIVE: "an override (Hold battery, Skip tonight or Prepare for power cut) is on",
-  PLAN_INVALID: "the plan is not valid",
+  PLAN_INVALID: "there is no valid plan right now",
   NO_HEADROOM: "there is not enough import headroom",
   LEGACY_NOT_RETIRED: "an older writer is not yet confirmed retired",
   OWNER_NOT_PRESENT: "no commissioning session is open",
@@ -229,6 +303,40 @@ export const BLOCKER_WORDS: Readonly<Record<string, string>> = Object.freeze({
   OUTSIDE_WINDOW: "it is outside the charging window",
 });
 export const BLOCKER_UNKNOWN = "a start condition is not met";
+
+/** UI5 (owner item 5): the plan blocker, said the way the law's own text explains it. Outside the charging window "no window is open" is the normal state, not a fault. */
+export const PLAN_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  WINDOW_UNDERIVABLE: "no charging window is open right now",
+  TARGET_INVALID: "no target battery level is set",
+});
+
+/**
+ * UI5 (decision D3, owner item 5): what each readiness blocker asks for, said as a thing you need ("To switch on automatic charging you need: ..."). Calm: it names no control to press and
+ * never advises raising a limit. The keys are the readiness blockers of BLOCKER_WORDS (a test keeps them in step).
+ */
+export const NEED_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  AUTOMATION_DISABLED: "Gentle automation switched on",
+  RECOVERY_LATCH: "the recovery cleared",
+  DONGLE_UNAVAILABLE: "the dongle reporting",
+  FIRMWARE_NOT_R1: "the expected dongle firmware",
+  SUPERVISION_UNSTABLE: "a steady Home Assistant link for 10 minutes",
+  URM_NOT_READY: "recovery ready",
+  PROFILE_NOT_VALID: "a valid saved profile",
+  LIVE_NOT_MATCH: "the inverter matching the saved profile",
+  IMPORT_DATA_UNTRUSTED: "a trusted grid measurement",
+  OVERRIDE_ACTIVE: "no override on (Hold battery, Skip tonight or Prepare for power cut)",
+  PLAN_INVALID: "a valid plan",
+  NO_HEADROOM: "enough import headroom",
+  LEGACY_NOT_RETIRED: "the older charging writer confirmed retired",
+  OWNER_NOT_PRESENT: "a commissioning session opened by you",
+  UNATTENDED_NOT_ALLOWED: "unattended charging allowed by you",
+  ALERT_DRILL_STALE: "an alert drill within the last 30 days",
+  OUTSIDE_WINDOW: "to be inside the charging window",
+});
+export const NEED_PLAN_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  WINDOW_UNDERIVABLE: "a charging window that is open now or opens within 12 hours",
+  TARGET_INVALID: "a target battery level above 0 %",
+});
 
 /** Start inhibits in words (the closed list of the strip, in Production words). Overrides carry the owner's rewrites SS-09 to SS-11. */
 export const INHIBIT_WORDS: Readonly<Record<string, string>> = Object.freeze({
@@ -454,6 +562,35 @@ export const F = {
   houseAllowance: (kw: string): string => `It allows for the house using about ${kw} kW (the larger of now and the last 15 minutes).`,
   intelLimited: (words: string): string => `Intelligence's advice is limited by ${words}.`,
   intelClause: (clause: string): string => cap(clause) + ".",
+  // UI5 lane C: why this rate, by who is in control
+  askingManual: (a: number): string => `You set ${a} A. ECCO does not change it.`,
+  rateOff: (limit: number | null): string =>
+    `ECCO is not choosing a rate. Gentle Charging is off, so the inverter charges on its own schedule${limit !== null ? `, up to its limit of ${limit} A` : ""}.`,
+  // UI5 lane C: the rows of "In use now"
+  windowIn: (src: string): string => `From ${src}.`,
+  slotName: (n: number): string => `inverter slot ${n}`,
+  slotsName: "the inverter's time slots",
+  opensIn: (t: string): string => `Opens in ${t}.`,
+  openNow: "Open now.",
+  chargesToNote: (words: string): string => `${cap(words)}.`,
+  toAddValue: (points: number, gridKwh: string | null): string => `${points} points${gridKwh ? `, about ${gridKwh} kWh from the grid` : ""}`,
+  toAddNote: (batteryKwh: string): string => `About ${batteryKwh} kWh goes into the battery.`,
+  toAddDone: "Nothing left to add",
+  requestedValue: (a: number): string => `${a} A`,
+  requestedNote: (auto: boolean): string => (auto ? "Chosen by ECCO (Auto)." : "Set by you (Manual)."),
+  requestedNone: "None",
+  requestedNoneNote: (limit: number | null): string =>
+    `ECCO is not asking for a current. The inverter charges on its own schedule${limit !== null ? `, up to its limit of ${limit} A` : ""}.`,
+  actualValue: (a: number): string => `${a} A`,
+  finishIfStarts: (hm: string, start: string | null, a: number): string => `${start ? `If it starts at ${start}` : "If it starts now"}, at ${a} A: about ${hm}.`,
+  finishShort: (reach: number, end: string): string => `At this current about ${reach} % by ${end}; the window is too short for more.`,
+  finishAtRate: "At the present charge rate. Not guaranteed.",
+  finishNoCurrent: "The current it would charge at is not known.",
+  roomValue: (a: number, kw: string): string => `Up to ${a} A (about ${kw} kW)`,
+  roomLimit: (kw: string): string => `The house import limit is ${kw} kW.`,
+  manualSummary: (target: string, finish: string, note: string | null): string => `Target ${target.replace(/^Not /, "not ")}. Finish by ${finish}${note ? ` (${note.replace(/\.$/, "").toLowerCase()})` : ""}.`,
+  whyDifferent: (inUse: number, slot: number | null, manual: string): string =>
+    `Other pages show ${inUse} % because the inverter slot${slot !== null ? ` (slot ${slot})` : ""} is in use. The manual target below (${manual.replace(/^Not /, "not ")}) is a spare that is not in use.`,
 } as const;
 
 export { cap };

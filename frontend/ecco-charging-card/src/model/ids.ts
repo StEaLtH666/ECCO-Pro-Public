@@ -73,6 +73,11 @@ export const GENTLE_ID_KEYS = [
   "inverter_link_ok",
   // the owner's helper for the import ceiling (shown as "set by you" outside a lease)
   "import_ceiling_helper",
+  // UI5 lane C: what the Gentle page needs to say what is in use, how much is left and what it costs
+  "battery_capacity",
+  "start_headroom",
+  "grid_charge_current",
+  "import_rates_ahead",
 ] as const;
 
 export type GentleIdKey = (typeof GENTLE_ID_KEYS)[number];
@@ -134,6 +139,10 @@ export function defaultGentleIds(dev: string): GentleIds {
     import_trusted: `binary_sensor.${dev}_ecco_import_data_trusted`,
     inverter_link_ok: `binary_sensor.${dev}_ecco_inverter_link_ok`,
     import_ceiling_helper: "input_number.ecco_gentle_import_ceiling",
+    battery_capacity: "input_number.ecco_battery_model_capacity",
+    start_headroom: "sensor.ecco_readiness_start_headroom",
+    grid_charge_current: `sensor.${dev}_ecco_grid_charge_current`,
+    import_rates_ahead: "sensor.ecco_import_rates_ahead",
   } satisfies Record<GentleIdKey, string>);
 }
 

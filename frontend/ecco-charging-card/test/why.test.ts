@@ -109,8 +109,8 @@ test("the Why box is drawn only where the package sentence is a true statement o
   assert.equal(stopped.hero.why.visible, false);
 });
 
-test("the cost tile is drawn where something is planned or running, and not beside a stop", async () => {
+test("the cost tile is drawn in every state but the ones that stay quiet on purpose (a stop, a fault, unreadable)", async () => {
   const { STATE_FIXTURES } = await import("./support/states.ts");
-  const quiet = ["stopped", "fault", "unknown", "needs_look", "stopping", "off", "no_plan"];
+  const quiet = ["stopped", "fault", "unknown", "needs_look", "stopping"]; // UI5: Off and No plan show the cost too (nothing is hidden in the off state)
   for (const [state, make] of STATE_FIXTURES) assert.equal(run(make()).hero.cost === null, quiet.includes(state), state);
 });

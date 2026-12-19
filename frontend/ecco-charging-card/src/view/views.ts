@@ -12,7 +12,7 @@ import { COPY } from "../copy.ts";
 import type { CardModel } from "../model/card.ts";
 import { safeSentence } from "../model/gentleHero.ts";
 import type { FreePowerSlot } from "../slot.ts";
-import { chipsTpl, costTpl, gaugeTpl, iconTpl, meterTpl, metricTpl, pillTpl, railTpl, ringTpl, spriteTpl, toneClass, whyTpl } from "./parts.ts";
+import { SETTINGS_ROWS, chipsTpl, costTpl, gaugeTpl, iconTpl, inUseTpl, meterTpl, metricTpl, pillTpl, railTpl, ringTpl, spriteTpl, toneClass, whyTpl } from "./parts.ts";
 
 export interface SheetState {
   open: boolean;
@@ -32,6 +32,8 @@ export interface ViewHandlers {
   toggleMaster(): void;
   /** One helper write of the settings view. */
   setting(call: GentleServiceCall | null): void;
+  /** UI5: show the inverter's slot editor (scroll to it on this page, else open the settings page). Never a write. */
+  schedule(): void;
 }
 
 export interface ViewCtx {
@@ -43,6 +45,8 @@ export interface ViewCtx {
   slot: FreePowerSlot | null;
   /** The slot's own rendering, made by the element (it holds hass); null without a slot. */
   slotContent: unknown;
+  /** UI5: can Free Power really start now (the slot's own answer)? null: no slot, or it cannot say. The master head says Ready only when this or Gentle Charging can start. */
+  slotReady?: boolean | null;
   /** The card's width class from its container: the gauge size. */
   gaugeSize: number;
   /** True while the scene shell draws the gauge on the plate (data-scene-gauge="on"): the dock then draws none and the number stays in the title. */
@@ -163,7 +167,7 @@ function gentleBodyFolded(ctx: ViewCtx, fold: NonNullable<ViewCtx["fold"]>): Tem
     </div>
     ${chipsTpl(hero.chips)}
     ${hero.rail ? railTpl(hero.rail, true) : nothing}
-    ${foldTpl(html, nothing, fold.head, html`${hero.why.visible ? whyTpl(hero.why) : nothing}${hero.cost ? costTpl(hero.cost) : nothing}`, fold.onToggle)}
+    ${foldTpl(html, nothing, fold.head, html`${inUseTpl(hero.inUse)}${hero.why.visible ? whyTpl(hero.why) : nothing}${hero.cost ? costTpl(hero.cost) : nothing}`, fold.onToggle)}
     ${meterTpl(hero.meter)}
     ${controlsTpl(ctx, true)}
   `;
@@ -184,6 +188,7 @@ function gentleBody(ctx: ViewCtx): TemplateResult {
     </div>
     ${chipsTpl(hero.chips)}
     ${hero.rail ? railTpl(hero.rail, true) : nothing}
+    ${inUseTpl(hero.inUse)}
     ${hero.why.visible ? whyTpl(hero.why) : nothing}
     ${hero.cost ? costTpl(hero.cost) : nothing}
     ${meterTpl(hero.meter)}
@@ -238,6 +243,16 @@ function masterBody(ctx: ViewCtx): TemplateResult {
     ${hero.refusal ? html`<div class="ecco-refuse" data-refusal>${iconTpl("alert")}<span>${hero.refusal}</span></div>` : nothing}`;
 }
 
+/**
+ * The word of the master head's pill (UI5, owner item 7). The hero says Ready only when Gentle Charging really would start tonight; when Free Power can really start, the Free Power
+ * panel's own answer upgrades a Standby or Not ready to Ready. Held, Running and Needs you are never changed, and a Free Power that cannot start never turns a Ready into anything.
+ */
+export function masterPillWord(ctx: ViewCtx): string {
+  const pill = ctx.model.hero.master.pill;
+  if (ctx.slotReady === true && (pill === COPY.master.pillStandby || pill === COPY.master.pillNotReady)) return COPY.master.pillReady;
+  return pill;
+}
+
 export function masterView(ctx: ViewCtx): TemplateResult {
   const hero = ctx.model.hero;
   const m = hero.master;
@@ -246,7 +261,7 @@ export function masterView(ctx: ViewCtx): TemplateResult {
       <span class="ecco-icon-badge ecco-master__b">${iconTpl("leaf")}</span>
       <p class="ecco-master__title">${COPY.master.title}</p>
       <div class="ecco-master__main"><p class="ecco-master__headline" data-headline>${m.headline}</p><p class="ecco-master__sub" data-sub>${m.sub}</p></div>
-      <div class="ecco-master__ctl"><span class="ecco-pill ecco-pill--sm ${hero.tone === "alert" || hero.tone === "warn" ? toneClass(hero.tone) : hero.live ? "ecco-a-gentle ecco-pill--live" : "ecco-a-free"}" data-pill=${hero.state}>${hero.live ? html`<span class="ecco-pill__dot"></span>` : nothing}${m.pill}</span><button class="ecco-master__x" type="button" aria-expanded=${open ? "true" : "false"} aria-label=${open ? COPY.master.close : COPY.master.open} data-master-toggle @click=${() => ctx.on.toggleMaster()}>${iconTpl("chevron")}</button></div>
+      <div class="ecco-master__ctl"><span class="ecco-pill ecco-pill--sm ${hero.tone === "alert" || hero.tone === "warn" ? toneClass(hero.tone) : hero.live ? "ecco-a-gentle ecco-pill--live" : "ecco-a-free"}" data-pill=${hero.state}>${hero.live ? html`<span class="ecco-pill__dot"></span>` : nothing}${masterPillWord(ctx)}</span><button class="ecco-master__x" type="button" aria-expanded=${open ? "true" : "false"} aria-label=${open ? COPY.master.close : COPY.master.open} data-master-toggle @click=${() => ctx.on.toggleMaster()}>${iconTpl("chevron")}</button></div>
     </div>
     ${open ? html`<div class="ecco-master__body" data-master-body>${masterBody(ctx)}</div>` : nothing}`;
   const cls = "ecco-a-free ecco-master";
@@ -276,7 +291,8 @@ const valueOf = (e?: Event): string => {
   return typeof t?.value === "string" ? t.value : "";
 };
 
-function settingsBody(ctx: ViewCtx, vm: GentleVM): TemplateResult {
+/** The Gentle controls that are IN USE whatever the inverter's slots say: the mode and the manual current (the left column of the Settings view on a wide card). */
+function controlsBlock(ctx: ViewCtx, vm: GentleVM): TemplateResult {
   const auto = vm.mode === "Auto";
   return html`
     <div class="ecco-field" data-setting="mode">
@@ -297,18 +313,49 @@ function settingsBody(ctx: ViewCtx, vm: GentleVM): TemplateResult {
             </select>`}
       </div>
       <span class="ecco-ctl__note">${COPY.settings.currentRange}</span>
-    </div>
-    <div class="ecco-field" data-setting="target">
-      <div class="ecco-field__row"><span class="ecco-field__k">${COPY.settings.target}</span>
-        <input class="ecco-input" type="number" min="0" max="100" step="1" inputmode="numeric" data-input="target" aria-label=${COPY.settings.target} .value=${vm.targetSoc === null ? "" : String(vm.targetSoc)} @change=${(e: Event) => ctx.on.setting(gentleTargetCall(valueOf(e)))} />
+    </div>`;
+}
+
+/**
+ * Your manual settings, folded (UI5, owner item 5, decision D7): "Your manual settings (not in use)" while an inverter slot applies, "(in use)" only when no slot does and ECCO
+ * uses them. The fold names the pair in one line ("Target not set. Finish by 07:00 (not used until a target is set).") and says why other pages show something else. The two
+ * controls are the same two helper writes as ever; a target of 0 is kept as 0 and read "not set".
+ */
+function manualBlock(ctx: ViewCtx, vm: GentleVM): TemplateResult {
+  const m = ctx.model.hero.inUse.manual;
+  return html`<details class="ecco-details ecco-manual" data-manual-fold data-manual-in-use=${m.inUse ? "1" : "0"} ?open=${m.inUse}>
+    <summary data-manual-title>${m.title}</summary>
+    <div class="ecco-details__body">
+      <p class="ecco-ctl__note" data-manual-summary style="margin:0 0 var(--ecco-s-3)">${m.summary}</p>
+      <div class="ecco-field" data-setting="target">
+        <div class="ecco-field__row"><span class="ecco-field__k">${COPY.settings.target}</span>
+          <input class="ecco-input" type="number" min="0" max="100" step="1" inputmode="numeric" data-input="target" aria-label=${COPY.settings.target} .value=${vm.targetSoc === null ? "" : String(vm.targetSoc)} @change=${(e: Event) => ctx.on.setting(gentleTargetCall(valueOf(e)))} />
+        </div>
+        <span class="ecco-ctl__note">${COPY.settings.targetHint}</span>
       </div>
-      <span class="ecco-ctl__note">${COPY.settings.targetHint}</span>
-    </div>
-    <div class="ecco-field" data-setting="finish">
-      <div class="ecco-field__row"><span class="ecco-field__k">${COPY.settings.finish}</span>
-        <input class="ecco-input" type="time" data-input="finish" aria-label=${COPY.settings.finish} .value=${vm.finishTime ?? ""} @change=${(e: Event) => ctx.on.setting(gentleFinishCall(valueOf(e)))} />
+      <div class="ecco-field" data-setting="finish">
+        <div class="ecco-field__row"><span class="ecco-field__k">${COPY.settings.finish}</span>
+          <input class="ecco-input" type="time" data-input="finish" aria-label=${COPY.settings.finish} .value=${vm.finishTime ?? ""} @change=${(e: Event) => ctx.on.setting(gentleFinishCall(valueOf(e)))} />
+        </div>
+        <span class="ecco-ctl__note">${COPY.settings.finishHint}${m.finishNote ? ` ${m.finishNote}` : ""}</span>
       </div>
-      <span class="ecco-ctl__note">${COPY.settings.finishHint}</span>
+      <p class="ecco-ctl__note" data-manual-note>${m.note}</p>
+      ${m.whyDifferent ? html`<p class="ecco-ctl__note" data-manual-why>${m.whyDifferent}</p>` : nothing}
+    </div>
+  </details>`;
+}
+
+function settingsBody(ctx: ViewCtx, vm: GentleVM): TemplateResult {
+  const inUse = ctx.model.hero.inUse;
+  return html`
+    ${inUseTpl(inUse, SETTINGS_ROWS)}
+    <div class="ecco-ctl" data-schedule-row>
+      <button class="ecco-btn ecco-btn--tonal" type="button" data-schedule-link @click=${() => ctx.on.schedule()}>${COPY.settings.seeSchedule}</button>
+      <p class="ecco-ctl__note" data-schedule-note>${COPY.settings.scheduleNote}</p>
+    </div>
+    <div class="settings-grid" data-settings-grid>
+      <div class="settings-col" data-settings-col="gentle"><b class="ecco-eyebrow">${COPY.settings.gentleControls}</b>${controlsBlock(ctx, vm)}</div>
+      <div class="settings-col" data-settings-col="manual">${manualBlock(ctx, vm)}</div>
     </div>
     <p class="ecco-ctl__note" data-settings-status role="status">${COPY.settings.status}: ${safeSentence(vm.status) ?? COPY.statusFallback}</p>
     <p class="ecco-ctl__note" data-settings-rule>${COPY.settings.rule} ${COPY.settings.neverStarts}</p>`;

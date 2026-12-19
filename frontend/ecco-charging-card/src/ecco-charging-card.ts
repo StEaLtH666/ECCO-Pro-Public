@@ -33,6 +33,8 @@ import { resolveGentleIds } from "./model/ids.ts";
 import type { StatesLike } from "./model/inputs.ts";
 import { isKnownZone } from "./model/time.ts";
 import { whyFold } from "./model/whyFold.ts";
+import { showSlotEditor } from "./findSlotEditor.ts";
+import type { NodeLike } from "./findSlotEditor.ts";
 import { safely } from "./slot.ts";
 import type { FreePowerSlot, SlotContext } from "./slot.ts";
 import { fullView, gentleView, masterView, settingsView, tonightView } from "./view/views.ts";
@@ -96,6 +98,25 @@ export class EccoChargingCard extends LitElement {
       .ecco-master__slot:empty { display: none; }
       [data-view="settings"] .ecco-field { margin: 0 0 var(--ecco-s-4); }
       [data-view="settings"] .ecco-ctl__note { margin: 0 0 var(--ecco-s-3); }
+      /* UI5: "In use now" - label left, value and its note right on a wide card; stacked on a narrow one */
+      .ecco-inuse { margin: var(--ecco-s-3) 0; padding: var(--ecco-s-3) var(--ecco-s-4); border: 1px solid var(--ecco-hairline); border-radius: var(--ecco-r-field); }
+      .ecco-inuse__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--ecco-s-2); margin-bottom: var(--ecco-s-2); }
+      .ecco-inuse__rows { display: grid; gap: var(--ecco-s-2); }
+      .ecco-inuse__row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; padding-bottom: var(--ecco-s-2); border-bottom: 1px solid var(--ecco-hairline); }
+      .ecco-inuse__row:last-child { border-bottom: 0; padding-bottom: 0; }
+      .ecco-inuse__k { color: var(--ecco-text-2); font-size: var(--ecco-fs-sm); }
+      .ecco-inuse__d { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+      .ecco-inuse__v { font-weight: var(--ecco-fw-num); }
+      .ecco-inuse__row--na .ecco-inuse__v { color: var(--ecco-state-unknown); }
+      .ecco-inuse__n { margin: 0; }
+      .ecco-inuse__need { margin-top: var(--ecco-s-3); }
+      .ecco-inuse__list { margin: 4px 0 0; padding-left: 1.2em; }
+      @container (min-width: 460px) { .ecco-inuse__row { grid-template-columns: minmax(7.5em, 11em) minmax(0, 1fr); gap: var(--ecco-s-3); } }
+      /* UI5 (owner item 8): the Gentle settings in two columns on a wide card (mode and current left, your manual settings right), one column on a narrow one */
+      [data-view="settings"] .settings-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--ecco-s-5); align-items: start; }
+      @container (min-width: 640px) { [data-view="settings"] .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+      [data-view="settings"] .ecco-manual > summary { min-height: var(--ecco-tap); display: flex; align-items: center; cursor: pointer; }
+      [data-view="settings"] .ecco-manual { margin: 0 0 var(--ecco-s-4); }
       .ecco-why .ecco-details > summary { min-height: var(--ecco-tap); display: flex; align-items: center; cursor: pointer; }
       a.ecco-btn { text-decoration: none; }
       .ecco-gauge--grey .ecco-gauge__label { color: var(--ecco-text-2); }
@@ -313,7 +334,16 @@ export class EccoChargingCard extends LitElement {
       setting: (call) => {
         if (call) this.send(call);
       },
+      schedule: () => this._showSchedule(),
     };
+  }
+
+  /** UI5: "See the inverter schedule". The slot editor is the next card of the Settings page: scroll it into view, or open the settings page when it is not here. Reads the page, writes nothing. */
+  private _showSchedule(): void {
+    const root = typeof document === "undefined" ? null : (document as unknown as NodeLike);
+    if (showSlotEditor(root)) return;
+    const path = this._config?.settings_path;
+    if (path) this._navigate(path);
   }
 
   private _slotContext(states: StatesLike, nowMs: number, tz: string): SlotContext {
@@ -354,6 +384,8 @@ export class EccoChargingCard extends LitElement {
     this._model = model;
     const slot = this.freePowerSlot;
     const slotContent = slot && (cfg.view === "master" || cfg.view === "full") ? safely(() => slot.render(this._slotContext(h.states, nowMs, tz)), nothing) : null;
+    // UI5: the master head says Ready only when something can really start; the slot says whether Free Power can (null: it cannot say)
+    const startable = slot?.startability && (cfg.view === "master" || cfg.view === "full") ? safely(() => slot?.startability?.(this._slotContext(h.states, nowMs, tz)) ?? null, null) : null;
     const ctx: ViewCtx = {
       cfg,
       model,
@@ -362,6 +394,7 @@ export class EccoChargingCard extends LitElement {
       on: this._handlers(),
       slot,
       slotContent,
+      slotReady: startable === null ? null : startable.ready,
       gaugeSize: 220,
       sceneGauge: this.sceneGauge === "on",
       fold: this._whyFold(cfg, model),

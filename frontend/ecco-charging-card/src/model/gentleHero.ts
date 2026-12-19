@@ -20,11 +20,13 @@ import { estimate as markEstimate, fmtKw, fmtPct, fmtDuration, known, notAvailab
 import type { Figure } from "../../../ecco-design/src/honest.ts";
 import { productionViolations, productionWords } from "../../../ecco-design/src/wording.ts";
 import {
-  BASIS_WORDS, BLOCKER_UNKNOWN, BLOCKER_WORDS, COPY, F, INHIBIT_PHRASE, OVERRIDE_DETAIL, OVERRIDE_NAME, OVERRIDE_TOKENS, REFUSAL_UNKNOWN, REFUSAL_WORDS, T,
+  BASIS_WORDS, BLOCKER_UNKNOWN, BLOCKER_WORDS, COPY, F, INHIBIT_PHRASE, OVERRIDE_DETAIL, OVERRIDE_NAME, OVERRIDE_TOKENS, PLAN_WORDS, REFUSAL_UNKNOWN, REFUSAL_WORDS, T,
 } from "../copy.ts";
 import type { AutoInputs, AutoInputsOk } from "./autoInputs.ts";
 import { alignWithSentence, computeEta } from "./gentleEta.ts";
 import type { EtaResult } from "./gentleEta.ts";
+import { blockerWord, buildInUse } from "./inUse.ts";
+import type { CostTile, InUseModel } from "./inUse.ts";
 import type { GentleInputs } from "./inputs.ts";
 import { railModel } from "./rail.ts";
 import type { RailModel } from "./rail.ts";
@@ -152,8 +154,13 @@ export interface HeroModel {
   refusal: string | null;
   attentionWord: string | null;
   figures: { power: HeroFigure; finish: HeroFigure; target: HeroFigure };
-  /** The cost tile (never a number: "Not available, no verified tariff"); null in the states where nothing is being planned or run. */
-  cost: { label: string; value: string; sub: string } | null;
+  /**
+   * The cost tile (UI5): a figure only when EVERY half-hour of the window has a price in the tariff layer's lists (an estimate from today's rates says so); otherwise "Not available, No verified
+   * tariff" and, when it is known, why. null only in the states that stay quiet on purpose (stopped, fault, stopping, needs a look, unknown).
+   */
+  cost: CostTile | null;
+  /** UI5: "In use now" and your manual settings, kept apart (owner item 5). */
+  inUse: InUseModel;
   chips: HeroChip[];
   gauge: GaugeModel;
   window: WindowInfo;
@@ -324,7 +331,7 @@ export function classify(d: Derived): Classified {
   const others = nonOverrideInhibits(inp);
   if (!ready || others.length > 0) {
     const words: string[] = [];
-    for (const b of inp.blockers ?? []) words.push(BLOCKER_WORDS[b] ?? BLOCKER_UNKNOWN);
+    for (const b of inp.blockers ?? []) words.push(blockerWord(b, d.aiRaw, BLOCKER_WORDS, PLAN_WORDS, BLOCKER_UNKNOWN));
     for (const o of others) {
       const w = INHIBIT_PHRASE[o];
       if (w && !words.includes(w)) words.push(w);
@@ -673,7 +680,15 @@ function compose(d: Derived, cl: Classified, strip: StripStatus | null): HeroMod
     : running ? COPY.master.pillRunning
     : loud ? COPY.master.pillNeedsYou
     : inp.freePowerActive === true || inp.dumpActive === true ? COPY.master.pillRunning
-    : COPY.master.pillReady;
+    // UI5 (owner item 7): "Ready" only when Gentle Charging really would start tonight (planned); the Free Power panel adds its own Ready in the master view. An override that holds tonight's
+    // charge is Held, a charge that is not ready is Not ready, and nothing planned and nothing running is Standby: never Ready beside "Not ready." or while Gentle is off.
+    : state === "planned" ? COPY.master.pillReady
+    : state === "skipped" || state === "held_off" ? COPY.master.pillHeld
+    : state === "planned_not_ready" ? COPY.master.pillNotReady
+    : COPY.master.pillStandby;
+
+  const why = buildWhy({ inp, ai: d.ai, aiRaw: d.aiRaw, state, sentence: d.sentence, target: d.target, win, openByAttention: ATTENTION_WORD[state] !== undefined, eta: fin.eta });
+  const inUse = buildInUse({ inp, win, aiRaw: d.aiRaw, ai: d.ai, target: d.target, targetWords: d.targetWords, state, eta: fin.eta, etaHm: fin.etaHm, rate: why.rate });
 
   const model: HeroModel = {
     state,
@@ -691,7 +706,8 @@ function compose(d: Derived, cl: Classified, strip: StripStatus | null): HeroMod
     refusal,
     attentionWord: ATTENTION_WORD[state] ?? null,
     figures: { power, finish: fin.fig, target },
-    cost: QUIET.includes(state) ? null : { label: COPY.cost.label, value: COPY.cost.value, sub: COPY.cost.sub },
+    cost: inUse.visible ? inUse.cost : null,
+    inUse,
     chips,
     gauge,
     window: win,
@@ -707,7 +723,7 @@ function compose(d: Derived, cl: Classified, strip: StripStatus | null): HeroMod
     sentence: d.sentence,
     target: d.target,
   };
-  model.why = buildWhy({ inp, ai: d.ai, aiRaw: d.aiRaw, state, sentence: d.sentence, target: d.target, win, openByAttention: model.attentionWord !== null, eta: fin.eta });
+  model.why = why;
   // the package sentence is a statement of what is happening only in these states; in the others ("Ready: will charge ..." while stopped, skipped or
   // not ready) it would contradict the state, so the state's own words above stand alone
   if (!WHY_STATES.includes(state)) model.why = { ...model.why, visible: false, open: false };
