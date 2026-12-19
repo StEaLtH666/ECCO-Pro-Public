@@ -54,6 +54,7 @@ export const PRESETS = Object.freeze([
 ]);
 const ID_RE = /^[a-z_]+\.[a-z0-9_]+$/;
 const POWER_KEYS = ['solar', 'house', 'battery', 'grid', 'soc'];
+const SPLIT_KEYS = ['solar', 'house', 'import', 'charge'];   // the counters the Self-powered split needs
 
 export function validateConfig(cfg) {
   const errors = [];
@@ -86,6 +87,9 @@ export function validateConfig(cfg) {
   if (cfg.motion !== undefined && !['auto', 'off'].includes(cfg.motion)) errors.push('motion must be auto or off.');
   if (cfg.refresh_s !== undefined && !(Number.isFinite(cfg.refresh_s) && cfg.refresh_s >= 30 && cfg.refresh_s <= 3600)) {
     errors.push('refresh_s must be between 30 and 3600.');
+  }
+  if (cfg.chart_height !== undefined && !(Number.isFinite(cfg.chart_height) && cfg.chart_height >= 200 && cfg.chart_height <= 800)) {
+    errors.push('chart_height must be between 200 and 800 (pixels).');
   }
   return { ok: errors.length === 0, errors };
 }
@@ -356,6 +360,63 @@ export function selfSufficiency(totals) {
   return Math.max(0, Math.min(100, Math.round((1 - imp / load) * 100)));
 }
 
+/**
+ * Self-powered, battery aware (UI5 lane D, decision D2): the share of the house's use that did NOT come from the grid, solar and battery both counting.
+ * Grid energy that only charges the battery is not house use, so it is taken out of the import before the share is worked out. selfSufficiency (above) is the
+ * old naive ratio and is kept for its pins; it reads 0 after a night's grid charge because that charge is counted as house use.
+ *
+ * buckets: [{solar, house, import, charge}] in kWh per time bucket (an hour in the day views, a day in the week, month and year views). The split is made PER BUCKET
+ * and the results are SUMMED (never an average of percentages):
+ *   solar to the house   = min(solar, house)
+ *   solar to the battery = min(charge, solar - solar to the house)
+ *   grid to the battery  = min(import, charge - solar to the battery)
+ *   grid to the house    = clamp(import - grid to the battery, 0, house)
+ *   self-powered         = 1 - sum(grid to the house) / sum(house)
+ * A bucket with a missing or negative counter value is left out. The split is used only when its buckets cover at least 90 percent of the house use of the
+ * period (totals.house, when known); otherwise, or when the battery-in counter is not configured, the old ratio is shown as a LOWER BOUND (basis 'ratio').
+ * Returns {pct, basis: 'split' | 'ratio'} or null. The result is an estimate: the counters have a resolution of 0.1 kWh and the battery's charging losses are not known.
+ */
+export const SELF_POWERED_COVERAGE = 0.9;
+export function selfPowered(buckets, totals = null) {
+  const ok = (v) => Number.isFinite(v) && v >= 0;
+  let house = 0; let toHouse = 0; let used = 0;
+  for (const b of Array.isArray(buckets) ? buckets : []) {
+    if (!b || !ok(b.house) || !ok(b.import) || !ok(b.solar) || !ok(b.charge)) continue;
+    const solarToHouse = Math.min(b.solar, b.house);
+    const solarToBattery = Math.min(b.charge, Math.max(0, b.solar - solarToHouse));
+    const gridToBattery = Math.min(b.import, Math.max(0, b.charge - solarToBattery));
+    toHouse += Math.min(b.house, Math.max(0, b.import - gridToBattery));
+    house += b.house; used += 1;
+  }
+  const wanted = totals && Number.isFinite(totals.house) && totals.house > 0 ? totals.house : null;
+  if (used > 0 && house > 0 && (wanted === null || house >= SELF_POWERED_COVERAGE * wanted)) {
+    return { pct: Math.max(0, Math.min(100, Math.round((1 - toHouse / house) * 100))), basis: 'split' };
+  }
+  const ratio = totals ? selfSufficiency(totals) : null;
+  return ratio === null ? null : { pct: ratio, basis: 'ratio' };
+}
+
+/**
+ * The per-bucket energy rows the split needs, from the statistics of the period: the hourly change of a day view, the daily change of a week or month, the daily change
+ * (the extra 'splitDay' message) of a year. One row per bucket start, with the four counters (null where a counter has no value).
+ */
+export function energyBuckets(cfg, period, results) {
+  if (!cfg || !cfg.energy || !results) return [];
+  const src = period.kind === 'day' ? results.dayChange : period.kind === 'year' && results.splitDay ? results.splitDay : results.change;
+  if (!src) return [];
+  const rows = new Map();
+  for (const k of ['solar', 'house', 'import', 'charge']) {
+    if (!cfg.energy[k]) continue;
+    for (const p of parseStatistics(src[cfg.energy[k]], 'change')) {
+      if (p.t < period.startMs || p.t >= period.endMs) continue;
+      const row = rows.get(p.t) || { t: p.t, solar: null, house: null, import: null, charge: null };
+      row[k] = p.v;
+      rows.set(p.t, row);
+    }
+  }
+  return [...rows.values()].sort((a, b) => a.t - b.t);
+}
+
 // ===========================================================================
 // 4. scales and geometry
 // ===========================================================================
@@ -386,11 +447,45 @@ export function fmtEnergy(v, unit = 'kWh') {
   return `${a >= 100 ? v.toFixed(0) : a >= 10 ? v.toFixed(1) : v.toFixed(2)} ${unit}`;
 }
 
-/** Axis tick instants and labels for a period. */
-export function xTicks(period, tz) {
+// Plot widths (px) under which the x axis labels are thinned (see xTicks); a 3 hourly "HH:00" label needs about 50 px of room.
+export const NARROW_DAY_PLOT = 400;
+export const NARROW_MONTH_PLOT = 340;
+export const NARROW_YEAR_PLOT = 400;
+export const PHONE_W = 420;
+
+/**
+ * The chart height for a card width: ONE rule for the drawing and for the pointer (L4-C3). A phone gets 300 px (it was 260: only about 210 px of plot), a card of 420 to
+ * 699 px 0.62 of its width (300 to 380 px), 700 to 1199 px 0.40 of it (380 to 440 px), a wider one 0.30 of it (440 to 520 px), so the chart is never a thin strip and a wider
+ * card is never shorter than a narrower one. On a landscape phone it is capped at 70 percent of the
+ * viewport height (never under 220 px) so it still fits on the screen. `override` is the validated config key chart_height (200 to 800 px) and wins over the rule.
+ */
+export function chartHeight(width, viewportH = 0, override = 0) {
+  if (Number.isFinite(override) && override >= 200 && override <= 800) return Math.round(override);
+  const w = Number.isFinite(width) && width > 0 ? width : 640;
+  let h;
+  if (w < PHONE_W) h = 300;
+  else if (w < 700) h = Math.max(300, Math.min(380, 0.62 * w));
+  else if (w < 1200) h = Math.max(380, Math.min(440, 0.40 * w));
+  else h = Math.max(440, Math.min(520, 0.30 * w));
+  if (Number.isFinite(viewportH) && viewportH > 0) h = Math.min(h, Math.max(220, 0.7 * viewportH));
+  return Math.round(h);
+}
+
+/** The plot margins: the right one is only kept for the Level axis when that axis is drawn; both are a little narrower on a phone (L4-C3). */
+export function chartMargins(width, levelAxis) {
+  const phone = width < PHONE_W;
+  return { l: phone ? 40 : 46, r: levelAxis ? (phone ? 34 : 40) : 12, t: 24, b: 26 };
+}
+
+/**
+ * Axis tick instants and labels for a period. plotW (the plot width in px, optional) thins the labels on a narrow plot: a day is labelled every 6 hours instead of every 3,
+ * the month view shows 1, 10, 20 and 30 instead of every fifth day, and the year view shows the initial of each month.
+ */
+export function xTicks(period, tz, plotW = Infinity) {
   const ticks = [];
   if (period.kind === 'day') {
-    for (let h = 0; h <= 24; h += 3) {
+    const step = plotW < NARROW_DAY_PLOT ? 6 : 3;
+    for (let h = 0; h <= 24; h += step) {
       const t = period.startMs + h * 3600000; // a 23 or 25 hour day keeps its ticks 3 hours apart; the label is the local hour
       if (t < period.endMs) ticks.push({ t, label: `${pad(localParts(t, tz).h)}:00` });
     }
@@ -402,8 +497,8 @@ export function xTicks(period, tz) {
     const mid = (e[i] + e[i + 1]) / 2;
     let label = '';
     if (period.kind === 'week') label = dtf(tz, { weekday: 'short' }).format(new Date(mid));
-    else if (period.kind === 'month') label = (p.d === 1 || p.d % 5 === 0) ? String(p.d) : '';
-    else label = dtf(tz, { month: 'short' }).format(new Date(mid));
+    else if (period.kind === 'month') label = (p.d === 1 || p.d % (plotW < NARROW_MONTH_PLOT ? 10 : 5) === 0) ? String(p.d) : '';
+    else { label = dtf(tz, { month: 'short' }).format(new Date(mid)); if (plotW < NARROW_YEAR_PLOT) label = label.slice(0, 1); }
     ticks.push({ t: mid, label });
   }
   return ticks;
@@ -414,10 +509,10 @@ export function xTicks(period, tz) {
  * Returns {x(t), yP(v), yS(v), paths:[{key,color,width,fill,line}], domainP, ticksP, ticksS, ticksX, plot:{l,t,r,b}}.
  */
 export function buildChart(model, width, height) {
-  const pl = { l: 46, r: 40, t: 24, b: 26 };
-  const plot = { l: pl.l, t: pl.t, r: width - pl.r, b: height - pl.b };
   const { period } = model;
   const vis = SERIES.filter((s) => model.series[s.key] && model.series[s.key].length && !model.hidden.has(s.key));
+  const pl = chartMargins(width, vis.some((s) => s.axis === 'soc'));
+  const plot = { l: pl.l, t: pl.t, r: width - pl.r, b: height - pl.b };
   const mode = model.mode;
   const t0 = period.startMs; const t1 = period.endMs;
   const xs = (t) => plot.l + ((t - t0) / (t1 - t0)) * (plot.r - plot.l);
@@ -449,7 +544,7 @@ export function buildChart(model, width, height) {
   const socVisible = vis.some((s) => s.axis === 'soc');
   const ticksS = socVisible ? [0, 25, 50, 75, 100].map((v) => ({ v, y: yS(v) })) : [];
   const ticksP = dom.ticks.map((v) => ({ v, y: yP(v) }));
-  const ticksX = xTicks(period, model.tz).map((k) => ({ ...k, x: xs(k.t) }));
+  const ticksX = xTicks(period, model.tz, plot.r - plot.l).map((k) => ({ ...k, x: xs(k.t) }));
   return { x: xs, yP, yS, paths, ticksP, ticksS, ticksX, plot, zeroY: yP(0), domain: dom, width, height };
 }
 
@@ -3544,18 +3639,30 @@ const CARD_CSS = `
 .chartwrap{position:relative}
 .ecco-svgbox svg{touch-action:pan-y}
 .axis text{font-size:12px;fill:var(--ecco-text-2)}
+.axis text.unit{font-size:12px}
 .grid line{stroke:var(--ecco-hairline)}
 .zero{stroke:var(--ecco-border-strong)}
 .now{stroke:var(--ecco-text-2);stroke-dasharray:3 3}
 .nowt{font-size:12px;fill:var(--ecco-text-2)}
 .cross{stroke:var(--ecco-text-2)}
 .soc-axis{fill:var(--ecco-text-2)}
-.tip{position:absolute;pointer-events:none;z-index:2;min-width:140px;max-width:220px;padding:var(--ecco-s-2) var(--ecco-s-3);border-radius:var(--ecco-r-tile);font-size:var(--ecco-fs-caption);line-height:1.5;
+.tip{position:absolute;pointer-events:none;z-index:2;min-width:140px;max-width:min(220px,calc(100% - 8px));padding:var(--ecco-s-2) var(--ecco-s-3);border-radius:var(--ecco-r-tile);font-size:var(--ecco-fs-caption);line-height:1.5;
   background:var(--ecco-dock-fill-2);border:1px solid var(--ecco-border-strong);box-shadow:var(--ecco-shadow-pop);color:var(--ecco-text)}
 .tip b{display:block;margin-bottom:2px}
 .tip i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
 .signs{font-size:var(--ecco-fs-caption);line-height:1.4;color:var(--ecco-text-2);margin:0}
+.sg-short{display:none}
+.defn{font-size:var(--ecco-fs-caption);line-height:1.4;color:var(--ecco-text-2);margin:0}
 .totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:var(--ecco-s-2)}
+.tot small{display:block;font-size:var(--ecco-fs-caption);color:var(--ecco-text-2);margin-top:2px}
+/* a phone-wide card (L4-C6): the legend as three columns, the signs as one short line, the totals as two columns; every tap target stays 44 px */
+@container (max-width:419px){
+  .ecco-live{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  .ecco-live .ecco-livechip{min-width:0;white-space:normal;justify-content:center;text-align:center}
+  .sg-full{display:none}
+  .sg-short{display:inline}
+  .totals{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 .tot{padding:var(--ecco-s-2) var(--ecco-s-3);border-radius:var(--ecco-r-tile);background:var(--ecco-tile);border:1px solid var(--ecco-border)}
 .tot span{display:block;font-size:var(--ecco-fs-eyebrow);letter-spacing:.08em;text-transform:uppercase;color:var(--ecco-text-2)}
 .tot b{display:block;font-size:var(--ecco-fs-md);margin-top:2px;font-variant-numeric:tabular-nums}
@@ -3566,9 +3673,13 @@ const CARD_CSS = `
 `;
 export const STYLE = `${DESIGN_CSS}\n${CARD_CSS}`;
 
-function sparse(label, i, n) { return n > 20 ? (i % Math.ceil(n / 12) === 0 ? label : '') : label; }
+/** The name of a series in the legend and the tooltip: the Level of the long views is an average of each day (or month), and says so (L4-C4). */
+export function seriesName(s, model) {
+  if (s.key === 'soc' && model && model.mode === 'energy') return model.period && model.period.kind === 'year' ? 'Level (month average)' : 'Level (day average)';
+  return s.name;
+}
 
-export function renderSvg(model, width = 640, height = 300) {
+export function renderSvg(model, width = 640, height = chartHeight(width)) {
   const g = buildChart(model, width, height);
   const p = g.plot;
   const parts = [];
@@ -3580,9 +3691,12 @@ export function renderSvg(model, width = 640, height = 300) {
     const lab = model.mode === 'energy' ? `${t.v}` : Math.abs(t.v) >= 1000 ? `${t.v / 1000}k` : `${t.v}`;
     parts.push(`<text x="${p.l - 6}" y="${(t.y + 3.5).toFixed(1)}" text-anchor="end">${esc(lab)}</text>`);
   }
-  for (const t of g.ticksS) parts.push(`<text x="${p.r + 6}" y="${(t.y + 3.5).toFixed(1)}" text-anchor="start" class="soc-axis">${t.v} %</text>`);
-  g.ticksX.forEach((t, i) => { if (t.label) parts.push(`<text x="${t.x.toFixed(1)}" y="${p.b + 16}" text-anchor="middle">${esc(sparse(t.label, i, g.ticksX.length))}</text>`); });
-  parts.push(`<text x="${p.l - 6}" y="${p.t - 14}" text-anchor="end" style="font-size:9px">${model.mode === 'energy' ? esc(model.unit || 'kWh') : 'W'}</text>`);
+  // on a phone the Level axis keeps a narrow margin: the unit sign is written once at its top, not after every number (the numbers are 0 to 100 either way)
+  const lean = g.ticksS.length > 0 && width < PHONE_W;
+  for (const t of g.ticksS) parts.push(`<text x="${p.r + 6}" y="${(t.y + 3.5).toFixed(1)}" text-anchor="start" class="soc-axis">${t.v}${lean ? '' : ' %'}</text>`);
+  if (lean) parts.push(`<text x="${p.r + 6}" y="${p.t - 14}" text-anchor="start" class="soc-axis unit">%</text>`);
+  g.ticksX.forEach((t) => { if (t.label) parts.push(`<text x="${t.x.toFixed(1)}" y="${p.b + 16}" text-anchor="middle">${esc(t.label)}</text>`); });
+  parts.push(`<text class="unit" x="${p.l - 6}" y="${p.t - 14}" text-anchor="end">${model.mode === 'energy' ? esc(model.unit || 'kWh') : 'W'}</text>`);
   parts.push('</g>');
   if (g.zeroY > p.t && g.zeroY < p.b) parts.push(`<line class="zero" x1="${p.l}" x2="${p.r}" y1="${g.zeroY.toFixed(1)}" y2="${g.zeroY.toFixed(1)}"/>`);
   for (const s of g.paths) {
@@ -3619,7 +3733,7 @@ export function renderLegend(model) {
   return `<div class="ecco-live" data-part="legend">${SERIES.filter((s) => model.series[s.key] && model.series[s.key].length).map((s) => {
     const val = nowText(model, s);
     const mark = s.axis === 'soc' ? '<i data-dash></i>' : '<i></i>';
-    return `<button class="ecco-livechip ${s.tone}" type="button" data-act="legend" data-key="${s.key}" aria-pressed="${model.hidden.has(s.key) ? 'false' : 'true'}">${mark}${esc(s.name)}${val ? ` <b>${esc(val)}</b>` : ''}</button>`;
+    return `<button class="ecco-livechip ${s.tone}" type="button" data-act="legend" data-key="${s.key}" aria-pressed="${model.hidden.has(s.key) ? 'false' : 'true'}">${mark}${esc(seriesName(s, model))}${val ? ` <b>${esc(val)}</b>` : ''}</button>`;
   }).join('')}</div>`;
 }
 
@@ -3632,17 +3746,31 @@ export function renderSigns(model) {
   const parts = [];
   if (model.series.battery && model.series.battery.length) parts.push('Battery: above zero is charging, below zero is discharging.');
   if (model.series.grid && model.series.grid.length) parts.push('Grid: above zero is import, below zero is export.');
-  return parts.length ? `<div class="signs" data-part="signs">${parts.join(' ')}</div>` : '';
+  if (!parts.length) return '';
+  // a phone reads one short line instead (L4-C6): the card styles pick one of the two by the width of the card
+  const hasB = !!(model.series.battery && model.series.battery.length); const hasG = !!(model.series.grid && model.series.grid.length);
+  const short = hasB && hasG ? 'Up: battery charging, grid import. Down: discharging, export.' : hasB ? 'Up: battery charging. Down: discharging.' : 'Up: grid import. Down: export.';
+  return `<div class="signs" data-part="signs"><span class="sg-full">${parts.join(' ')}</span><span class="sg-short" aria-hidden="true">${short}</span></div>`;
 }
+
+/** The one-line definition under the totals (decision D2): what Self-powered counts, and that it is an estimate. */
+export const SELF_POWERED_NOTE = "Self-powered is an estimate of the share of the house's use that did not come from the grid (solar and battery both count). Grid energy that only charges the battery is not counted as house use.";
+export const SELF_POWERED_NOTE_RATIO = 'Self-powered is shown as a lower bound: the battery counters are not available for this period, so grid energy that charges the battery counts as house use.';
 
 export function renderTotals(model) {
   const t = model.totals;
   if (!t) return '';
   const cells = ENERGY_KEYS.filter((k) => t[k] !== undefined && t[k] !== null)
     .map((k) => `<div class="tot"><span>${esc(ENERGY_NAME[k])}</span><b>${esc(fmtEnergy(t[k], model.unit))}</b></div>`);
-  const ss = selfSufficiency(t);
-  if (ss !== null) cells.push(`<div class="tot"><span>Self-powered</span><b>${ss}%</b></div>`);
-  return cells.length ? `<div class="totals" data-part="totals">${cells.join('')}</div>` : '';
+  const sp = model.selfPowered !== undefined ? model.selfPowered : selfPowered([], t);
+  let note = '';
+  if (sp) {
+    const split = sp.basis === 'split';
+    const text = split ? SELF_POWERED_NOTE : SELF_POWERED_NOTE_RATIO;
+    cells.push(`<div class="tot" data-part="selfpowered" data-basis="${split ? 'split' : 'ratio'}" title="${esc(text)}"><span>Self-powered</span><b>${sp.pct}%</b><small>${split ? 'Estimate' : 'Lower bound'}</small></div>`);
+    note = `<p class="defn" data-part="selfnote">${esc(text)}</p>`;
+  }
+  return cells.length ? `<div class="totals" data-part="totals">${cells.join('')}</div>${note}` : '';
 }
 
 export function renderPresets(period) {
@@ -3659,7 +3787,7 @@ export function renderHead(model, ui = {}) {
 
 export function renderCard(model, ui = {}) {
   const width = ui.width || 640;
-  const height = ui.height || (width < 420 ? 260 : 300);
+  const height = ui.height || chartHeight(width, ui.viewportH, ui.chartHeight);
   let body;
   if (model.loading && !model.hasData) body = '<div class="empty" data-part="loading" role="status">Loading the chart...</div>';
   else if (!model.hasData) body = `<div class="empty" data-part="empty" role="status">${esc(model.emptyText || 'No data for this period.')}</div>`;
@@ -3705,7 +3833,7 @@ export function tooltipFor(model, t) {
     const fromStats = Array.isArray(model.statsKeys) ? model.statsKeys.includes(s.key) : !!model.fromStats;
     const noLine = model.mode === 'power' && !fromStats && (silent || insideBreak(pts, t));
     const val = !p || p.v === null || noLine ? 'no data' : s.axis === 'soc' ? `${Math.round(p.v)} %` : model.mode === 'energy' ? fmtEnergy(p.v, model.unit) : fmtPower(p.v);
-    rows.push({ color: s.color, name: s.name, value: val });
+    rows.push({ color: s.color, name: seriesName(s, model), value: val });
   }
   let title;
   if (model.mode === 'power') title = hhmm(t, model.tz);
@@ -3718,12 +3846,29 @@ export function tooltipFor(model, t) {
   }
   return { title, rows };
 }
+/**
+ * The instant under a point of the drawing (x and y in the units of the viewBox), or null when the point is not over the plot (outside the plot box, above or below it).
+ * Pure: the pointer handler and the tests use the same rule (L4-C5).
+ */
+export function pointerTime(g, period, x, y) {
+  const p = g.plot;
+  if (!(Number.isFinite(x) && Number.isFinite(y))) return null;
+  if (x < p.l || x > p.r || y < p.t || y > p.b) return null;
+  return period.startMs + ((x - p.l) / (p.r - p.l)) * (period.endMs - period.startMs);
+}
 export function renderTip(tip) {
   return `<b>${esc(tip.title)}</b>${tip.rows.map((r) => `<div><i style="background:${r.color}"></i>${esc(r.name)}: ${esc(r.value)}</div>`).join('')}`;
 }
 
-/** Tooltip position inside a box (the card), kept wholly inside it, and away from the pointer when it would cover it. */
-export function placeTip(box, tipSize, pointer, gap = 14) {
+/**
+ * Tooltip position inside a box (the card), kept wholly inside it, and away from the pointer when it would cover it. With opts.above (a finger on a touch screen) the tip
+ * sits centred ABOVE the finger, out of its way, when there is room; with none it falls back to the side placement.
+ */
+export function placeTip(box, tipSize, pointer, gap = 14, opts = {}) {
+  if (opts && opts.above) {
+    const ay = pointer.y - tipSize.h - gap * 2;
+    if (ay >= 4) return { x: Math.max(4, Math.min(pointer.x - tipSize.w / 2, box.w - tipSize.w - 4)), y: ay };
+  }
   let x = pointer.x + gap;
   if (x + tipSize.w > box.w) x = pointer.x - gap - tipSize.w;
   x = Math.max(4, Math.min(x, box.w - tipSize.w - 4));
@@ -3752,14 +3897,21 @@ export function queryPlan(cfg, period) {
         statistic_ids: power.map((x) => x.id), period: 'hour', types: ['mean'] } });
     }
     if (energy.length) {
+      // HOURLY change (was one daily row): the day totals are the sum of the hours, and the battery-aware Self-powered share is worked out per hour (L4-C2)
       q.messages.push({ name: 'dayChange', msg: { type: 'recorder/statistics_during_period', start_time: iso(period.startMs), end_time: isoIn(period.endMs),
-        statistic_ids: energy.map((x) => x.id), period: 'day', types: ['change'] } });
+        statistic_ids: energy.map((x) => x.id), period: 'hour', types: ['change'] } });
     }
   } else {
     const bucket = period.kind === 'year' ? 'month' : 'day';
     if (energy.length) {
       q.messages.push({ name: 'change', msg: { type: 'recorder/statistics_during_period', start_time: iso(period.startMs), end_time: isoIn(period.endMs),
         statistic_ids: energy.map((x) => x.id), period: bucket, types: ['change'] } });
+      // a year is drawn in month buckets, which are too coarse for the Self-powered split: one more message reads the DAILY change of the four counters it needs
+      if (period.kind === 'year') {
+        const split = SPLIT_KEYS.filter((k) => cfg.energy[k]).map((k) => cfg.energy[k]);
+        if (split.length) q.messages.push({ name: 'splitDay', msg: { type: 'recorder/statistics_during_period', start_time: iso(period.startMs), end_time: isoIn(period.endMs),
+          statistic_ids: split, period: 'day', types: ['change'] } });
+      }
     }
     if (cfg.entities.soc) {
       q.messages.push({ name: 'socMean', msg: { type: 'recorder/statistics_during_period', start_time: iso(period.startMs), end_time: isoIn(period.endMs),
@@ -3787,6 +3939,7 @@ export function buildModel(cfg, period, results, { nowMs, tz, states = {}, hidde
   const series = {};
   let sourceText = '';
   let totals = null;
+  let selfPoweredVal = null;
   let fromStats = 0;
   const statsKeys = [];   // H-04: the series drawn from hourly statistics
   let silences = [];      // H-03: the stretches in which the recorder wrote nothing for any drawn series (day views only)
@@ -3822,6 +3975,7 @@ export function buildModel(cfg, period, results, { nowMs, tz, states = {}, hidde
     for (const s of shown) notes.push(`Nothing was recorded from ${hhmm(Math.max(s.from, period.startMs), tz)} to ${hhmm(Math.min(s.to, tEnd), tz)} (Home Assistant was probably not running, or the house was perfectly still), so the lines stop there and are not drawn through it.`);
     if (shown.length && silences.length > shown.length) notes.push(`Nothing was recorded for ${silences.length - shown.length} more stretches of this day.`);
     totals = dayTotals(cfg, period, results, states, nowMs);
+    selfPoweredVal = selfPowered(energyBuckets(cfg, period, results), totals);
   } else {
     const change = results.change || {};
     const inside = (rows) => rows.filter((p) => p.t >= period.startMs && p.t < period.endMs);
@@ -3848,12 +4002,13 @@ export function buildModel(cfg, period, results, { nowMs, tz, states = {}, hidde
     }
     totals = {};
     for (const k of ENERGY_KEYS) if (byKey[k]) totals[k] = sumChange(byKey[k]);
+    selfPoweredVal = selfPowered(energyBuckets(cfg, period, results), totals);
     sourceText = 'Long-term statistics (the latest hour may still be filling in).';
     if (!Object.keys(byKey).length) notes.push('No energy counters are configured, so the long periods cannot be drawn.');
   }
   const hasData = Object.keys(series).length > 0;
   return {
-    mode: plan.mode, period, series, hidden, tz, nowMs, notes, totals, unit, hasData, loading, sourceText, fromStats: plan.mode === 'power' ? fromStats : 0, statsKeys, silences,
+    mode: plan.mode, period, series, hidden, tz, nowMs, notes, totals, selfPowered: selfPoweredVal, unit, hasData, loading, sourceText, fromStats: plan.mode === 'power' ? fromStats : 0, statsKeys, silences,
     updatedMs: nowMs, emptyText: hasData ? '' : emptyTextFor(plan.mode, period),
     ariaLabel: `Power flow, ${period.label}`,
   };
@@ -3960,7 +4115,7 @@ export class EccoPowerFlowChartCard extends Base {
       this._root = this.attachShadow({ mode: 'open' });
       this._root.addEventListener('click', (ev) => this._onClick(ev));
       this._root.addEventListener('pointermove', (ev) => this._onPointer(ev));
-      this._root.addEventListener('pointerleave', () => this._hideTip());
+      this._root.addEventListener('pointerleave', (ev) => { if (!(ev && ev.pointerType === 'touch')) this._hideTip(); });   // a finger lifted: the tip stays until the next tap
       this._root.addEventListener('pointerdown', (ev) => this._onPointer(ev));
     }
     this._measure();
@@ -3980,11 +4135,20 @@ export class EccoPowerFlowChartCard extends Base {
 
   _now() { return Date.now(); }
   _tz() { return (this._hass && this._hass.config && this._hass.config.time_zone) || 'UTC'; }
+  /**
+   * The width the chart is drawn in: the inner width of the chart box once there is one (the host is wider by the padding of the card, which drew everything a few percent
+   * too small), the host width before that. Returns the new width, or 0 when it did not change (L4-C3).
+   */
   _measure() {
-    const w = typeof this.getBoundingClientRect === 'function' ? Math.round(this.getBoundingClientRect().width) : 0;
-    if (w && w !== this._width) { this._width = w; return w; }
+    const box = this._root && typeof this._root.querySelector === 'function' ? this._root.querySelector('[data-part="chartwrap"]') : null;
+    const el = box && typeof box.getBoundingClientRect === 'function' ? box : this;
+    const w = typeof el.getBoundingClientRect === 'function' ? Math.round(el.getBoundingClientRect().width) : 0;
+    if (w >= 100 && w !== this._width) { this._width = w; return w; }
     return 0;
   }
+
+  _viewportH() { return typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 0; }
+  _height() { return chartHeight(this._width || 640, this._viewportH(), this._cfg && this._cfg.chart_height); }
 
   _startTimer() {
     if (this._timer) return;
@@ -4051,10 +4215,16 @@ export class EccoPowerFlowChartCard extends Base {
     if (!this._root) { if (this.attachShadow) this.connectedCallback(); if (!this._root) return; }
     let body;
     const surface = this._look();
+    const ui = { title: this._cfg && this._cfg.title, width: this._width || 640, surface, viewportH: this._viewportH(), chartHeight: this._cfg && this._cfg.chart_height };
     if (!this._cfg) body = renderConfigError(this._cfgErrors || ['Not configured.']);
-    else if (!this._model) body = renderCard(this._emptyModel(this._period2(), true), { title: this._cfg.title, width: this._width || 640, surface });
-    else body = renderCard(this._model, { title: this._cfg.title, width: this._width || 640, surface });
+    else if (!this._model) body = renderCard(this._emptyModel(this._period2(), true), ui);
+    else body = renderCard(this._model, ui);
     this._root.innerHTML = `<style>${STYLE}</style>${body}`;
+    // the first drawing of the chart box tells its real inner width: draw once more when it differs from the host width it was first drawn at
+    if (!this._settling) {
+      this._settling = true;
+      try { if (this._measure()) this._render(); } finally { this._settling = false; }
+    }
   }
 
   _onClick(ev) {
@@ -4088,16 +4258,17 @@ export class EccoPowerFlowChartCard extends Base {
     const cross = this._root.querySelector('[data-part="cross"]');
     const wrap = this._root.querySelector('[data-part="chartwrap"]');
     if (!svg || !tip || !wrap) return;
+    // only over the plot: the period buttons, the legend and the totals never open the tooltip (L4-C5)
+    if (ev.target && typeof ev.target.closest === 'function' && !ev.target.closest('[data-part="chartwrap"]')) { this._hideTip(); return; }
     const r = svg.getBoundingClientRect();
-    const px = ev.clientX - r.left;
     const scale = r.width / (this._width || 640);
-    const g = buildChart(this._model, this._width || 640, this._width < 420 ? 260 : 300);
-    const t = this._model.period.startMs + ((px / scale - g.plot.l) / (g.plot.r - g.plot.l)) * (this._model.period.endMs - this._model.period.startMs);
-    if (!(t >= this._model.period.startMs && t <= this._model.period.endMs)) { this._hideTip(); return; }
+    const g = buildChart(this._model, this._width || 640, this._height());
+    const t = pointerTime(g, this._model.period, (ev.clientX - r.left) / scale, (ev.clientY - r.top) / scale);
+    if (t === null) { this._hideTip(); return; }
     tip.innerHTML = renderTip(tooltipFor(this._model, t));
     tip.style.display = 'block';
     const w = wrap.getBoundingClientRect();
-    const pos = placeTip({ w: w.width, h: w.height }, { w: tip.offsetWidth || 160, h: tip.offsetHeight || 100 }, { x: ev.clientX - w.left, y: ev.clientY - w.top });
+    const pos = placeTip({ w: w.width, h: w.height }, { w: tip.offsetWidth || 160, h: tip.offsetHeight || 100 }, { x: ev.clientX - w.left, y: ev.clientY - w.top }, 14, { above: ev.pointerType === 'touch' });
     tip.style.left = `${pos.x}px`; tip.style.top = `${pos.y}px`;
     if (cross) { const x = g.x(t); cross.setAttribute('x1', x); cross.setAttribute('x2', x); cross.style.display = ''; }
   }

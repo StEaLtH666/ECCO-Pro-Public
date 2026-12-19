@@ -109,7 +109,7 @@ test('legend toggles hide a series without any query', async () => {
 });
 
 test('a failed query is said on the card and the rest still draws', async () => {
-  const { root, el } = make(CFG, async (m) => { if (m.period === 'day') throw new Error('totals not available'); if (m.type === 'history/history_during_period') return { [IDS.house]: hist(NOW - 3600000, NOW, 10, () => 400) }; return {}; });
+  const { root, el } = make(CFG, async (m) => { if (m.period === 'hour' && m.types[0] === 'change') throw new Error('totals not available'); if (m.type === 'history/history_during_period') return { [IDS.house]: hist(NOW - 3600000, NOW, 10, () => 400) }; return {}; });
   await tick(); await tick();
   assert.match(root.innerHTML, /Could not load part of the history: totals not available/);
   assert.match(root.innerHTML, /data-series="house"/);

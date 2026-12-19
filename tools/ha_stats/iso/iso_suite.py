@@ -103,7 +103,7 @@ def chart_replay(env, ha, qp: dict, raw_ids: dict, alias_ids: dict, label: str) 
     res = {}
     for pid, spec in qp.items():
         for m in spec["messages"]:
-            if m["type"] != "recorder/statistics_during_period" or m["name"] not in ("change", "dayChange"):
+            if m["type"] != "recorder/statistics_during_period" or m["name"] not in ("change", "dayChange", "splitDay"):
                 continue
             a, b = {}, {}
             for key, sid in (("raw", raw_ids["solar"]), ("alias", alias_ids["solar"])):

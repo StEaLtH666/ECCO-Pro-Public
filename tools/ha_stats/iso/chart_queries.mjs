@@ -2,6 +2,8 @@
 // READ-ONLY use of the card's pure core (queryPlan, periodBounds): it renders nothing and calls nothing.
 //   node chart_queries.mjs <time zone> <ISO now> [path to ecco-power-flow-chart-card.js]
 // Output: JSON {period id: {label, start, end, mode, messages: [{name, type, period, types, start_time, end_time}]}}; the ids are placeholders.
+// UI5 lane D (L4-C2): the day views now read the HOURLY change ('dayChange', period hour) and a year reads one more message ('splitDay', the daily change of
+// the four counters of the Self-powered split). Both shapes are new and must be replayed in the isolated Home Assistant before they go live.
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 

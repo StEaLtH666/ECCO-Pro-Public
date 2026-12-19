@@ -167,13 +167,19 @@ test('the query plan: day views read history, hourly means and day changes; long
   assert.deepEqual(day0.messages[0].msg.entity_ids, Object.values(IDS));
   assert.equal(day0.messages[1].msg.period, 'hour');
   assert.deepEqual(day0.messages[1].msg.types, ['mean']);
-  assert.equal(day0.messages[2].msg.period, 'day');
+  assert.equal(day0.messages[2].msg.period, 'hour', 'L4-C2: the day changes are read per hour so the Self-powered split can be made per hour');
+  assert.deepEqual(day0.messages[2].msg.types, ['change']);
   const week = card.queryPlan(CFG, day('week', 0));
   assert.equal(week.mode, 'energy');
   assert.deepEqual(week.messages.map((m) => m.name), ['change', 'socMean']);
   assert.equal(week.messages[0].msg.period, 'day');
   assert.deepEqual(week.messages[0].msg.statistic_ids, Object.values(ENERGY));
-  assert.equal(card.queryPlan(CFG, day('year', 0)).messages[0].msg.period, 'month');
+  const year0 = card.queryPlan(CFG, day('year', 0));
+  assert.equal(year0.messages[0].msg.period, 'month');
+  assert.deepEqual(year0.messages.map((m) => m.name), ['change', 'splitDay', 'socMean'], 'a year also reads the daily change of the four counters of the split');
+  assert.equal(year0.messages[1].msg.period, 'day');
+  assert.deepEqual(year0.messages[1].msg.statistic_ids, [ENERGY.solar, ENERGY.house, ENERGY.import, ENERGY.charge]);
+  assert.deepEqual(card.queryPlan(CFG, day('month', 0)).messages.map((m) => m.name), ['change', 'socMean'], 'a month already reads days: no extra message');
   assert.equal(card.queryPlan(CFG, day('month', -1)).messages[0].msg.period, 'day');
   for (const p of [day('day', 0), day('week', 0), day('month', 0), day('year', -1)]) {
     for (const m of card.queryPlan(CFG, p).messages) {
@@ -275,10 +281,10 @@ test('the period cache: LRU, past periods never expire, the current one refreshe
 
 test('loadPeriod runs the plan in order, keeps what worked and reports what failed', async () => {
   const seen = [];
-  const callWS = async (m) => { seen.push(m.type); if (m.type.startsWith('recorder') && m.period === 'hour') throw new Error('boom \u2014 bad'); return { ok: m.type }; };
+  const callWS = async (m) => { seen.push(m.type); if (m.type.startsWith('recorder') && m.period === 'hour' && m.types[0] === 'mean') throw new Error('boom \u2014 bad'); return { ok: m.type }; };
   const got = await card.loadPeriod(callWS, CFG, day('day', 0), NOW);
   assert.deepEqual(seen, ['history/history_during_period', 'recorder/statistics_during_period', 'recorder/statistics_during_period']);
-  assert.deepEqual(Object.keys(got.results).sort(), ['dayChange', 'history']);
+  assert.deepEqual(Object.keys(got.results).sort(), ['dayChange', 'history']);   // the hourly means failed
   assert.deepEqual(got.errors, ['boom bad']);
   assert.equal(got.fetchedMs, NOW);
 });
