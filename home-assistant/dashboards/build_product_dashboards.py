@@ -159,7 +159,7 @@ STRIP_ENTITIES = [
     ("recovery_status", dev("sensor", "ecco_recovery_status")), ("f4_state", dev("sensor", "ecco_f4_state")),
     ("f4_button", dev("button", "stop_grid_charging")), ("deadman_armed", dev("binary_sensor", "ecco_deadman_armed")),
     ("gentle_active", dev("binary_sensor", "gentle_charge_active")), ("free_power_active", dev("binary_sensor", "free_power_active")),
-    # UI5 (19 Dec 2026, display hold D4): the strip reads the three DISPLAY TWINS of the package ecco_fallback_status. A twin holds only PROFILE_MISMATCH, LIVE_NOT_MATCH and URM_NOT_READY for at
+    # UI5 (19 Dec 2026, display hold D4): the strip reads the three DISPLAY TWINS of the profile status package. A twin holds only PROFILE_MISMATCH, LIVE_NOT_MATCH and URM_NOT_READY for at
     # most 20 seconds on the screen (the dongle's configuration poll makes them blink for about 5 s a minute); a mismatch that stays is shown 20 s after it began. Every gate, alert, mirror,
     # the Free Power and Dump to Grid kits, the recovery panel and the Geek readiness list read the RAW sensors: only what the strip and the Gentle cards DRAW is held.
     ("dump_active", dev("binary_sensor", "dump_to_grid_active")), ("readiness", "sensor.ecco_readiness_gentle_display"),
