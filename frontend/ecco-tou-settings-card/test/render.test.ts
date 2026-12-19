@@ -8,7 +8,7 @@ import type { Context } from "../src/model.ts";
 import { SOC_MIN, validateDraft } from "../src/model.ts";
 import { esc, renderBadges, renderPanel, renderShell, renderSlots, renderStatus } from "../src/render.ts";
 import type { PanelInput } from "../src/render.ts";
-import { COMPACT_MIN_PX, STYLES, TOUCH_TARGET_PX } from "../src/styles.ts";
+import { COMPACT_MIN_PX, COMPACT_TARGET_PX, STYLES, TOUCH_TARGET_PX } from "../src/styles.ts";
 import type { Draft, SlotView, StatesLike } from "../src/types.ts";
 import { ALL_SLOT_IDS, APPLIED_TEXT, NOW, PREFIX, RESERVE_ID, SHUTDOWN_ID, applied, baseStates, config, frontendLike, reviewed, wall, withEntity, withState } from "./fixtures.ts";
 
@@ -112,11 +112,19 @@ describe("UI5 L8-C2 / L8-C5: the compact six-slot table and the pins that keep i
     assert.match(validateDraft({ slot: 3, setting: "target_soc", value: "0" }, input(baseStates()).slots[2] as SlotView, input(baseStates()).ctx).reason, /^(|No change.*)$/);
   });
 
-  it("the compact styles are for a mouse on a wide card only: 900 px, a fine pointer, 36 px targets; the 44 px targets stay everywhere else", () => {
+  it("the compact styles are for a mouse on a wide card only: 900 px, a fine pointer; every control keeps its 44 px target in every layout (the rig's tap target judge)", () => {
     assert.equal(COMPACT_MIN_PX, 900);
+    assert.equal(COMPACT_TARGET_PX, TOUCH_TARGET_PX);
+    assert.equal(TOUCH_TARGET_PX, 44);
     assert.match(STYLES, /@media \(pointer:fine\) and \(hover:hover\)\{\n@container \(min-width:900px\)\{/);
     const compact = /@media \(pointer:fine\) and \(hover:hover\)\{\n@container \(min-width:900px\)\{([\s\S]*?)\n\}\n\}/.exec(STYLES)?.[1] ?? "";
-    assert.match(compact, /\.pen\{min-height:36px;min-width:36px\}/);
+    assert.match(compact, /\.pen\{min-height:44px;min-width:44px\}/);
+    assert.match(compact, /\.lockhead\{display:inline-block;min-height:44px;min-width:44px/, "the header lock button is a 44 px target too");
+    assert.doesNotMatch(compact, /(min-height|min-width|height|width):(?:[0-9]|[12][0-9]|3[0-9]|4[0-3])px/, "no control smaller than 44 px in the compact layout");
+    // the freshness text keeps readable body contrast in either theme: the tone is the border and the word, never the text colour
+    const fresh = STYLES.split("\n").filter((l) => /^\.(fresh|f-live|f-stale)/.test(l)).join("\n");
+    assert.match(fresh, /\.fresh\{[^}]*color:var\(--primary-text-color,inherit\)/);
+    assert.doesNotMatch(fresh, /\.f-(live|stale|missing)[^{]*\{color:/);
     assert.match(compact, /\.slot:not\(\.hdrrow\) \.lockicon\{display:none\}/);
     assert.match(compact, /\.mf\{display:flex;flex-direction:column/);
     assert.match(compact, /grid-template-columns:3\.2em 7\.5em repeat\(3,minmax\(6\.5em,1fr\)\) minmax\(12em,1\.5fr\)/, "six columns: Mode and Freshness are one");

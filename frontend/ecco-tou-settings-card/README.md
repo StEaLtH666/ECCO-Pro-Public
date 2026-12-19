@@ -65,8 +65,8 @@ Assistant, not live-proven**. It replaces the read-only TOU table in section 7 o
    browser zone and across GMT/BST), cross-checks it with the entity's own UTC `last_changed` (the larger age counts) and fails
    closed on an unparsable, impossible or future text ("Configuration read time unreadable", every pen off).
    **Layout (UI5):** a stacked list on a phone, a seven-column table from 700 px of card width, and, from 900 px WITH a mouse (a fine pointer; a touch
-   screen keeps the 44 px targets at every width), a compact table: rows about 40 px, pens 36 px, Mode and Freshness in one column and the six lock
-   buttons replaced by the one in the header. All six slots stay editable, 18 pens, over the whole target range 0 to 100 percent: a saved 0 shows as
+   screen is not compacted), a compact table: tighter rows, every pen and the header lock button still 44 px (the rig's tap target judge), Mode and Freshness in one column and the six lock
+   buttons replaced by the one in the header. The freshness label keeps the card's text colour (its tone is the border and the word), so it reads at body contrast in both themes. All six slots stay editable, 18 pens, over the whole target range 0 to 100 percent: a saved 0 shows as
    `0 %`, and 5 percent is only a default (`registry/tou_defaults.yaml`), never a minimum. A stale or missing label is shown in every layout.
 2. **Edit and Review.** Bounded inputs (power 500-8000 W in 100 W steps; target SOC 0-100 % in whole 1 % steps on every slot, 5 %
    being a default and never a minimum; None / Grid). The target SOC is the slot's own setting: ECCO's battery reserve, the inverter's

@@ -4,9 +4,9 @@ import { PHONE_FOLD_CSS } from "../../ecco-design/src/phonefold.ts";
 
 export const MOBILE_BREAKPOINT_PX = 700;
 export const TOUCH_TARGET_PX = 44;
-/** UI5 L8-C2: from this card width, and only with a fine pointer (a mouse), the six-slot table is compact. A touch screen keeps the 44 px targets at every width. */
+/** UI5 L8-C2: from this card width, and only with a fine pointer (a mouse), the six-slot table is compact (one lock button, Mode and Freshness in one column, tighter rows). Every control keeps the 44 px target at every width: the rig's tap target judge and the touch rule agree (fix round: the compact pens were 36 px and the judge refused them). */
 export const COMPACT_MIN_PX = 900;
-export const COMPACT_TARGET_PX = 36;
+export const COMPACT_TARGET_PX = TOUCH_TARGET_PX;
 
 export const STYLES = `
 :host{display:block;container-type:inline-size;--tou-gap:12px;--tou-radius:10px;--tou-muted:var(--secondary-text-color,#6b6b6b);--tou-line:var(--divider-color,rgba(127,127,127,.25));--tou-warn:var(--warning-color,#b26a00);--tou-err:var(--error-color,#c62828);--tou-ok:var(--success-color,#2e7d32);--tou-accent:var(--primary-color,#03a9f4)}
@@ -41,9 +41,11 @@ code{font-size:.86rem;overflow-wrap:anywhere}
 .pen{min-height:${TOUCH_TARGET_PX}px;min-width:${TOUCH_TARGET_PX}px;border-radius:8px;border:1px solid var(--tou-line);background:transparent;color:var(--tou-accent);font:inherit;cursor:pointer}
 .pen[disabled]{color:var(--tou-muted);cursor:not-allowed;border-style:dashed}
 .lockicon{min-height:${TOUCH_TARGET_PX}px;min-width:${TOUCH_TARGET_PX}px;border-radius:8px;border:1px dashed var(--tou-line);background:transparent;color:var(--tou-muted);font:inherit;cursor:pointer}
-.fresh{font-size:.86rem;border:1px solid var(--tou-line);border-radius:6px;padding:0 6px}
-.f-live{color:var(--tou-ok)}
-.f-stale,.f-missing{color:var(--tou-warn)}
+.fresh{font-size:.86rem;border:1px solid var(--tou-line);border-radius:6px;padding:0 6px;color:var(--primary-text-color,inherit)}
+.fresh::before{content:"";display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:50%;background:var(--tou-line);vertical-align:middle}
+.f-live::before{background:var(--tou-ok)}
+.f-stale,.f-missing{font-weight:600}
+.f-stale::before,.f-missing::before{background:var(--tou-warn)}
 .panel{margin:12px 0;padding:12px;border-radius:var(--tou-radius);border:1px solid var(--tou-line)}
 .panel.confirm{border-color:var(--tou-accent);border-width:2px}
 .panel.outcome.applied{border-color:var(--tou-ok);border-width:2px}
@@ -87,7 +89,7 @@ ul.plain{margin:4px 0;padding-left:18px}
 .cell{min-height:${COMPACT_TARGET_PX}px}
 .pen{min-height:${COMPACT_TARGET_PX}px;min-width:${COMPACT_TARGET_PX}px}
 .slot:not(.hdrrow) .lockicon{display:none}
-.lockhead{display:inline-block;min-height:28px;min-width:28px;padding:0 4px;vertical-align:middle}
+.lockhead{display:inline-block;min-height:${COMPACT_TARGET_PX}px;min-width:${COMPACT_TARGET_PX}px;padding:0 4px;vertical-align:middle}
 .mf{display:flex;flex-direction:column;justify-content:center;min-width:0}
 .mf .cell{min-height:0}
 .hdrrow .mf{display:block}
