@@ -1,6 +1,6 @@
 import { LitElement, html, css, nothing, type TemplateResult, type PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
-import { DEFAULT_STALE_AFTER_S, linkStyleOf, normaliseSolarSources, validateConfig, type EccoFlow3dCardConfig } from "./config.ts";
+import { DEFAULT_LAYOUT, DEFAULT_STALE_AFTER_S, layoutOf, linkStyleOf, normaliseSolarSources, validateConfig, type EccoFlow3dCardConfig } from "./config.ts";
 import {
   aggregateSolarW,
   batteryState,
@@ -36,6 +36,7 @@ import {
   reserveRuntimeTile,
   reserveRuntimeTooltip,
   resolveDaylight,
+  healthSensorView,
   resolveFreshness,
   resolveHealth,
   resolveReserveRuntime,
@@ -44,10 +45,14 @@ import {
   resolveTimeToTarget,
   resolveTouSlot,
   stateOf,
+  type Freshness,
   type HassEntity,
+  type SessionView,
   type States,
   type Tone,
+  type TouView,
 } from "./core/status.ts";
+import { forecastLine, healthLine, reserveRowShown, scheduleRow, sectionOpen, sessionRowShown, systemAttention, todaySummary, type SystemAttention } from "./core/layout.ts";
 import { renderScene, type PillData, type SceneModel } from "./scene/scene.ts";
 import { v4Layout, v4ScaleForWidth, type ArtworkLayout, type RoutingOverride } from "./scene/iso.ts";
 import { SCENE_KEYS, sceneUrl, selectScene, type SceneKey } from "./core/scenes.ts";
@@ -76,6 +81,9 @@ export class EccoFlow3dCard extends LitElement {
   @property({ attribute: false }) public hass?: HomeAssistantLike;
   @state() private _config?: EccoFlow3dCardConfig;
   @state() private _detailsOpen = false;
+  /** Stacked layout: the owner's own open state of the two folded sections (component state only; nothing is stored). */
+  @state() private _todayOpen = false;
+  @state() private _systemOpen = false;
   @state() private _nowMs = Date.now();
   /** Scene plates currently drawn: the active one and, during a crossfade, the previous one underneath. */
   @state() private _layers: Array<{ url: string; key: string; entering: boolean }> = [];
@@ -358,6 +366,8 @@ export class EccoFlow3dCard extends LitElement {
     const idle = siteIsIdle(edges) && !stale;
     const chip = this._chip(telemetry, fresh.ageS, stale, fresh.reason);
 
+    if ((layoutOf(config.features?.layout) ?? DEFAULT_LAYOUT) === "stacked") return this._renderStacked(scene, idle, chip, fresh, states, now);
+
     return html`
       <ha-card style=${`--ef-crossfade:${config.scene?.crossfade_ms ?? 900}ms`}>
         <div class="card">
@@ -371,7 +381,7 @@ export class EccoFlow3dCard extends LitElement {
               <span class="dot"></span>${chip.text}
             </button>
           </header>
-          ${stale ? html`<div class="strip stale-strip">${fresh.reason === "telemetry_offline" ? "Telemetry offline: the values shown are the last received, not live." : `Values are stale: the newest power reading is ${formatAge(fresh.ageS)}.`}</div>` : nothing}
+          ${this._staleStrip(fresh)}
           <div class="body">
             <div class="scene-wrap">
               ${renderScene(scene)}
@@ -388,11 +398,90 @@ export class EccoFlow3dCard extends LitElement {
     `;
   }
 
+  private _staleStrip(fresh: Freshness): TemplateResult | typeof nothing {
+    if (!fresh.stale) return nothing;
+    return html`<div class="strip stale-strip">${fresh.reason === "telemetry_offline" ? "Telemetry offline: the values shown are the last received, not live." : `Values are stale: the newest power reading is ${formatAge(fresh.ageS)}.`}</div>`;
+  }
+
   private _chip(telemetry: ReturnType<typeof classifyOnOff>, ageS: number | null, stale: boolean, reason: string | null): { text: string; tone: Tone; title: string } {
     if (telemetry === "off") return { text: "Telemetry offline", tone: "alert", title: "The dongle's telemetry polling is offline" };
     if (stale && reason === "age") return { text: `Stale · ${formatAge(ageS)}`, tone: "warn", title: "No power reading has updated recently" };
     if (telemetry === "on") return { text: "System online", tone: "ok", title: ageS === null ? "Telemetry online" : `Telemetry online · updated ${formatAge(ageS)}` };
     return { text: ageS === null ? "Status unknown" : `Updated ${formatAge(ageS)}`, tone: "muted", title: "No telemetry-online entity configured" };
+  }
+
+  // -------------------------------------------------------------------------
+  // Shared models (the side layout's tiles and the stacked layout's rows read the same ones)
+
+  /** The inverter schedule slot containing `now`, from the six existing slot sensors, with that slot's own settings. */
+  private _touModel(states: States, now: Date) {
+    const tou = this._config?.ecco?.tou;
+    const touView: TouView = resolveTouSlot(
+      (tou?.slot_start_minutes ?? []).map((id) => numberOf(states, id)),
+      minutesOfDay(now),
+      tou?.valid ? classifyOnOff(stateOf(states, tou.valid)) : "unknown"
+    );
+    const slotIdx = touView.slot === null ? null : touView.slot - 1;
+    const targetSocId = slotIdx === null ? undefined : tou?.slot_target_soc?.[slotIdx];
+    const chargeSrcId = slotIdx === null ? undefined : tou?.slot_charge_source?.[slotIdx];
+    const slotPowerId = slotIdx === null ? undefined : tou?.slot_power?.[slotIdx];
+    return {
+      touView,
+      slotIdx,
+      targetSocId,
+      chargeSrcId,
+      targetSoc: numberOf(states, targetSocId),
+      chargeSrc: stateOf(states, chargeSrcId),
+      slotPower: numberOf(states, slotPowerId),
+    };
+  }
+
+  /** The Free Power and Dump to Grid session views, resolved from the existing entities. */
+  private _sessionModel(states: States): { fp: SessionView; dump: SessionView; fpConfigured: boolean; dumpConfigured: boolean } {
+    const ecco = this._config?.ecco ?? {};
+    const fp = ecco.free_power;
+    const dump = ecco.dump_to_grid;
+    const fpConfigured = !!(fp?.active || fp?.status || fp?.schedule_status);
+    const dumpConfigured = !!(dump?.active || dump?.status || dump?.schedule_status);
+    return {
+      fpConfigured,
+      dumpConfigured,
+      fp: resolveSession(
+        {
+          active: classifyOnOff(stateOf(states, fp?.active)),
+          endsAtText: stateOf(states, fp?.ends_at),
+          scheduleStatus: stateOf(states, fp?.schedule_status),
+          statusText: stateOf(states, fp?.status),
+          scheduleAttrs: attrsOf(states, fp?.schedule_status),
+          anyConfigured: fpConfigured,
+        },
+        this._nowMs,
+        "free_power"
+      ),
+      dump: resolveSession(
+        {
+          active: classifyOnOff(stateOf(states, dump?.active)),
+          endsAtText: stateOf(states, dump?.ends_at),
+          scheduleStatus: stateOf(states, dump?.schedule_status),
+          statusText: stateOf(states, dump?.status),
+          scheduleAttrs: attrsOf(states, dump?.schedule_status),
+          exportPowerW: numberOf(states, dump?.export_power),
+          stopSoc: numberOf(states, dump?.stop_soc),
+          anyConfigured: dumpConfigured,
+        },
+        this._nowMs,
+        "dump"
+      ),
+    };
+  }
+
+  /** The solar forecast for today (value and sub-line), with the entity a tap opens. */
+  private _forecastModel(states: States) {
+    const config = this._config!;
+    const ecco = config.ecco ?? {};
+    const fmt = (v: number | null) => formatEnergy(v, config.format);
+    const line = forecastLine(numberOf(states, ecco.forecast?.today), numberOf(states, ecco.forecast?.remaining), numberOf(states, config.today?.solar), !!ecco.forecast?.today, fmt);
+    return { ...line, entity: ecco.forecast?.remaining ?? ecco.forecast?.today };
   }
 
   // -------------------------------------------------------------------------
@@ -406,18 +495,7 @@ export class EccoFlow3dCard extends LitElement {
 
     // TOU
     const tou = ecco.tou;
-    const touView = resolveTouSlot(
-      (tou?.slot_start_minutes ?? []).map((id) => numberOf(states, id)),
-      minutesOfDay(now),
-      tou?.valid ? classifyOnOff(stateOf(states, tou.valid)) : "unknown"
-    );
-    const slotIdx = touView.slot === null ? null : touView.slot - 1;
-    const targetSocId = slotIdx === null ? undefined : tou?.slot_target_soc?.[slotIdx];
-    const chargeSrcId = slotIdx === null ? undefined : tou?.slot_charge_source?.[slotIdx];
-    const slotPowerId = slotIdx === null ? undefined : tou?.slot_power?.[slotIdx];
-    const targetSoc = numberOf(states, targetSocId);
-    const chargeSrc = stateOf(states, chargeSrcId);
-    const slotPower = numberOf(states, slotPowerId);
+    const { touView, slotIdx, targetSocId, chargeSrcId, targetSoc, chargeSrc, slotPower } = this._touModel(states, now);
     tiles.push({
       key: "tou",
       icon: "clock",
@@ -456,34 +534,9 @@ export class EccoFlow3dCard extends LitElement {
 
     // Sessions
     const fp = ecco.free_power;
-    const fpView = resolveSession(
-      {
-        active: classifyOnOff(stateOf(states, fp?.active)),
-        endsAtText: stateOf(states, fp?.ends_at),
-        scheduleStatus: stateOf(states, fp?.schedule_status),
-        statusText: stateOf(states, fp?.status),
-        scheduleAttrs: attrsOf(states, fp?.schedule_status),
-        anyConfigured: !!(fp?.active || fp?.status || fp?.schedule_status),
-      },
-      this._nowMs,
-      "free_power"
-    );
-    tiles.push({ key: "fp", icon: "leaf", label: "Free Power", value: fpView.value, sub: fpView.sub, tone: fpView.tone, entity: fp?.status ?? fp?.active ?? fp?.schedule_status, title: stateOf(states, fp?.status) });
     const dump = ecco.dump_to_grid;
-    const dumpView = resolveSession(
-      {
-        active: classifyOnOff(stateOf(states, dump?.active)),
-        endsAtText: stateOf(states, dump?.ends_at),
-        scheduleStatus: stateOf(states, dump?.schedule_status),
-        statusText: stateOf(states, dump?.status),
-        scheduleAttrs: attrsOf(states, dump?.schedule_status),
-        exportPowerW: numberOf(states, dump?.export_power),
-        stopSoc: numberOf(states, dump?.stop_soc),
-        anyConfigured: !!(dump?.active || dump?.status || dump?.schedule_status),
-      },
-      this._nowMs,
-      "dump"
-    );
+    const { fp: fpView, dump: dumpView } = this._sessionModel(states);
+    tiles.push({ key: "fp", icon: "leaf", label: "Free Power", value: fpView.value, sub: fpView.sub, tone: fpView.tone, entity: fp?.status ?? fp?.active ?? fp?.schedule_status, title: stateOf(states, fp?.status) });
     tiles.push({ key: "dump", icon: "swap", label: "Dump to Grid", value: dumpView.value, sub: dumpView.sub, tone: dumpView.tone, entity: dump?.status ?? dump?.active ?? dump?.schedule_status, title: stateOf(states, dump?.status) });
 
     // Health
@@ -497,30 +550,12 @@ export class EccoFlow3dCard extends LitElement {
       tone: health.tone,
       entity: ecco.health?.sensors?.[0],
       wide: true,
-      title: [...health.failed.map((n) => `FAILED: ${n}`), ...health.degraded.map((n) => `DEGRADED: ${n}`), ...health.attention.map((n) => `attention: ${n}`), ...health.unknown.map((n) => `unknown: ${n}`)].join("\n") || "All configured subsystems healthy",
+      title: [...health.failed.map((n) => `FAILED: ${n}`), ...health.degraded.map((n) => `DEGRADED: ${n}`), ...health.warning.map((n) => `WARNING: ${n}`), ...health.attention.map((n) => `attention: ${n}`), ...health.unknown.map((n) => `unknown: ${n}`)].join("\n") || "All configured subsystems healthy",
     });
 
     // Forecast
-    const fcToday = numberOf(states, ecco.forecast?.today);
-    const fcRemaining = numberOf(states, ecco.forecast?.remaining);
-    const pvToday = numberOf(states, config.today?.solar);
-    tiles.push({
-      key: "forecast",
-      icon: "forecast",
-      label: "Forecast Today",
-      value: formatEnergy(fcToday, config.format),
-      sub:
-        fcRemaining !== null
-          ? `${formatEnergy(fcRemaining, config.format)} still expected` + (pvToday !== null ? ` · ${formatEnergy(pvToday, config.format)} so far` : "")
-          : pvToday !== null
-            ? `${formatEnergy(pvToday, config.format)} generated so far`
-            : ecco.forecast?.today
-              ? "Remaining forecast unavailable"
-              : "No forecast entity configured",
-      tone: fcToday === null ? "muted" : "ok",
-      entity: ecco.forecast?.remaining ?? ecco.forecast?.today,
-      wide: true,
-    });
+    const fc = this._forecastModel(states);
+    tiles.push({ key: "forecast", icon: "forecast", label: "Forecast Today", value: fc.value, sub: fc.sub, tone: fc.known ? "ok" : "muted", entity: fc.entity, wide: true });
 
     return html`
       <section class="status" aria-label="ECCO system status">
@@ -566,34 +601,62 @@ export class EccoFlow3dCard extends LitElement {
     return this._config?.features?.show_today_strip !== false && Object.values(this._config?.today ?? {}).some(Boolean);
   }
 
-  private _renderStrips(states: States): TemplateResult | typeof nothing {
-    const config = this._config!;
-    const nodes = config.nodes ?? {};
-    const det = config.inverter_details ?? {};
-    const today = config.today ?? {};
-    const f = config.format;
-    if (!this._diagStripOn && !this._todayStripOn) return nothing;
-    const metric = (label: string, value: string, entity: string | undefined, tone = "", note = "") => html`
+  /** One tappable figure of the strips and the folded sections. */
+  private _metric(label: string, value: string, entity: string | undefined, tone = "", note = ""): TemplateResult {
+    return html`
       <button type="button" class=${`metric ${tone} ${entity ? "clickable" : ""}`} ?disabled=${!entity} title=${note || (entity ?? "")} @click=${() => this._moreInfo(entity)}>
         <span class="metric-label">${label}</span>
         <span class="metric-value">${value}</span>
       </button>`;
+  }
+
+  /** The five live diagnostics figures (grid voltage, frequency and connection, AC and DC transformer temperatures). */
+  private _diagMetrics(states: States): TemplateResult {
+    const nodes = this._config?.nodes ?? {};
+    const det = this._config?.inverter_details ?? {};
     const gridConn = classifyOnOff(stateOf(states, nodes.grid?.connected));
-    const solarKwh = numberOf(states, today.solar);
-    const loadKwh = numberOf(states, today.load);
-    const share = solarShareFraction(solarKwh, loadKwh);
+    return html`<div class="metrics diag-metrics">
+      ${this._metric("Grid voltage", formatVoltage(numberOf(states, nodes.grid?.voltage)), nodes.grid?.voltage)}
+      ${this._metric("Grid frequency", formatFrequency(numberOf(states, nodes.grid?.frequency)), nodes.grid?.frequency)}
+      ${this._metric("Grid status", gridConn === "on" ? "Connected" : gridConn === "off" ? "Disconnected" : "Unknown", nodes.grid?.connected, gridConn === "on" ? "tone-ok" : gridConn === "off" ? "tone-alert" : "tone-muted")}
+      ${this._metric("AC transformer", formatTemperature(numberOf(states, det.ac_temperature)), det.ac_temperature)}
+      ${this._metric("DC transformer", formatTemperature(numberOf(states, det.dc_temperature)), det.dc_temperature)}
+    </div>`;
+  }
+
+  /** Today's solar share pill: today's solar energy over today's home load (the Overview's definition). */
+  private _shareButton(states: States): TemplateResult {
+    const today = this._config?.today ?? {};
+    const share = solarShareFraction(numberOf(states, today.solar), numberOf(states, today.load));
+    return html`<button type="button" class="share" ?disabled=${!today.load} title="Solar Share: today's solar energy over today's home load (the Overview's definition)" @click=${() => this._moreInfo(today.solar)}>
+      <span class="share-label">Solar Share</span>
+      <span class="share-value">${share === null ? "--" : formatPercent(share * 100)}</span>
+      <span class="share-bar" aria-hidden="true"><span style=${`width:${share === null ? 0 : Math.round(share * 100)}%`}></span></span>
+    </button>`;
+  }
+
+  /** The six daily energy totals. */
+  private _todayMetrics(states: States): TemplateResult {
+    const today = this._config?.today ?? {};
+    const f = this._config?.format;
+    return html`<div class="metrics today-metrics">
+      ${this._metric("Solar", formatEnergy(numberOf(states, today.solar), f), today.solar, "solar")}
+      ${this._metric("Home load", formatEnergy(numberOf(states, today.load), f), today.load, "home")}
+      ${this._metric("Grid import", formatEnergy(numberOf(states, today.import), f), today.import, "grid")}
+      ${this._metric("Grid export", formatEnergy(numberOf(states, today.export), f), today.export, "grid")}
+      ${this._metric("Battery charged", formatEnergy(numberOf(states, today.battery_charge), f), today.battery_charge, "battery")}
+      ${this._metric("Battery discharged", formatEnergy(numberOf(states, today.battery_discharge), f), today.battery_discharge, "battery")}
+    </div>`;
+  }
+
+  private _renderStrips(states: States): TemplateResult | typeof nothing {
+    if (!this._diagStripOn && !this._todayStripOn) return nothing;
     return html`
       ${
         this._diagStripOn
           ? html`<section class="strip-panel diag" aria-label="Live diagnostics">
               <div class="strip-head"><span class="strip-title">Live diagnostics</span></div>
-              <div class="metrics diag-metrics">
-                ${metric("Grid voltage", formatVoltage(numberOf(states, nodes.grid?.voltage)), nodes.grid?.voltage)}
-                ${metric("Grid frequency", formatFrequency(numberOf(states, nodes.grid?.frequency)), nodes.grid?.frequency)}
-                ${metric("Grid status", gridConn === "on" ? "Connected" : gridConn === "off" ? "Disconnected" : "Unknown", nodes.grid?.connected, gridConn === "on" ? "tone-ok" : gridConn === "off" ? "tone-alert" : "tone-muted")}
-                ${metric("AC transformer", formatTemperature(numberOf(states, det.ac_temperature)), det.ac_temperature)}
-                ${metric("DC transformer", formatTemperature(numberOf(states, det.dc_temperature)), det.dc_temperature)}
-              </div>
+              ${this._diagMetrics(states)}
             </section>`
           : nothing
       }
@@ -602,23 +665,167 @@ export class EccoFlow3dCard extends LitElement {
           ? html`<section class="strip-panel today-strip" aria-label="Today">
               <div class="strip-head">
                 <span class="strip-title">Today</span>
-                <button type="button" class="share" ?disabled=${!today.load} title="Solar Share: today's solar energy over today's home load (the Overview's definition)" @click=${() => this._moreInfo(today.solar)}>
-                  <span class="share-label">Solar Share</span>
-                  <span class="share-value">${share === null ? "--" : formatPercent(share * 100)}</span>
-                  <span class="share-bar" aria-hidden="true"><span style=${`width:${share === null ? 0 : Math.round(share * 100)}%`}></span></span>
-                </button>
+                ${this._shareButton(states)}
               </div>
-              <div class="metrics today-metrics">
-                ${metric("Solar", formatEnergy(solarKwh, f), today.solar, "solar")}
-                ${metric("Home load", formatEnergy(loadKwh, f), today.load, "home")}
-                ${metric("Grid import", formatEnergy(numberOf(states, today.import), f), today.import, "grid")}
-                ${metric("Grid export", formatEnergy(numberOf(states, today.export), f), today.export, "grid")}
-                ${metric("Battery charged", formatEnergy(numberOf(states, today.battery_charge), f), today.battery_charge, "battery")}
-                ${metric("Battery discharged", formatEnergy(numberOf(states, today.battery_discharge), f), today.battery_discharge, "battery")}
-              </div>
+              ${this._todayMetrics(states)}
             </section>`
           : nothing
       }
+    `;
+  }
+
+  // -------------------------------------------------------------------------
+  // Stacked layout: the picture over the full card width, then two folded sections.
+
+  /** One labelled row (tap opens the entity's more-info dialogue). */
+  private _row(label: string, value: string, entity?: string, note?: string): TemplateResult {
+    return html`
+      <div class=${`row ${entity ? "clickable" : ""}`} @click=${() => this._moreInfo(entity)} role=${entity ? "button" : "listitem"} tabindex=${entity ? 0 : -1}>
+        <span class="row-label">${label}</span>
+        <span class="row-value">${value}${note ? html`<span class="row-note">${note}</span>` : nothing}</span>
+      </div>`;
+  }
+
+  /** What holds the System section open: health, grid and session state, from the same resolvers as the side layout's tiles. */
+  private _attention(states: States): SystemAttention {
+    const ecco = this._config?.ecco ?? {};
+    const nodes = this._config?.nodes ?? {};
+    const sess = this._sessionModel(states);
+    return systemAttention({
+      health: resolveHealth(ecco.health?.sensors ?? [], ecco.health?.attention ?? [], states),
+      gridConnected: classifyOnOff(stateOf(states, nodes.grid?.connected)),
+      sessions: [
+        { name: "Free Power", view: sess.fp },
+        { name: "Dump to Grid", view: sess.dump },
+      ],
+    });
+  }
+
+  private _foldToggle(which: "today" | "system", e: Event): void {
+    const open = (e.target as HTMLDetailsElement).open;
+    if (which === "today") this._todayOpen = open;
+    else this._systemOpen = open;
+  }
+
+  private _renderTodayFold(states: States): TemplateResult | typeof nothing {
+    const config = this._config!;
+    const today = config.today ?? {};
+    const f = config.format;
+    if (!this._todayStripOn) return nothing;
+    const solarKwh = numberOf(states, today.solar);
+    const loadKwh = numberOf(states, today.load);
+    const share = solarShareFraction(solarKwh, loadKwh);
+    const summary = todaySummary(solarKwh === null ? null : formatEnergy(solarKwh, f), loadKwh === null ? null : formatEnergy(loadKwh, f), share === null ? null : formatPercent(share * 100));
+    const fc = config.ecco?.forecast?.today || config.ecco?.forecast?.remaining ? this._forecastModel(states) : null;
+    return html`
+      <details class="fold today-fold" ?open=${this._todayOpen} @toggle=${(e: Event) => this._foldToggle("today", e)}>
+        <summary>
+          <span class="fold-title">Today</span>
+          <span class="fold-sum">${summary}</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d=${ICONS.chevron}></path></svg>
+        </summary>
+        <div class="fold-body">
+          <div class="fold-tools">${this._shareButton(states)}</div>
+          ${this._todayMetrics(states)}
+          ${fc ? html`<div class="fold-rows">${this._row("Forecast today", fc.value, fc.entity, fc.sub)}</div>` : nothing}
+        </div>
+      </details>
+    `;
+  }
+
+  private _renderSystemFold(states: States, now: Date, attn: SystemAttention): TemplateResult | typeof nothing {
+    const config = this._config!;
+    const ecco = config.ecco ?? {};
+    const nodes = config.nodes ?? {};
+    const det = config.inverter_details ?? {};
+    const rows: TemplateResult[] = [];
+
+    if (config.features?.show_status_panel !== false) {
+      const { touView, chargeSrc, targetSoc } = this._touModel(states, now);
+      if (ecco.tou?.slot_start_minutes?.length) {
+        const sr = scheduleRow(touView, chargeSrc, targetSoc);
+        rows.push(this._row(sr.label, sr.value, ecco.tou.slot_start_minutes[touView.slot === null ? 0 : touView.slot - 1], sr.note));
+      }
+      const sess = this._sessionModel(states);
+      const fp = ecco.free_power;
+      const dump = ecco.dump_to_grid;
+      if (sessionRowShown(sess.fp, sess.fpConfigured)) rows.push(this._row("Free Power", sess.fp.value, fp?.status ?? fp?.active ?? fp?.schedule_status, sess.fp.sub));
+      if (sessionRowShown(sess.dump, sess.dumpConfigured)) rows.push(this._row("Dump to Grid", sess.dump.value, dump?.status ?? dump?.active ?? dump?.schedule_status, sess.dump.sub));
+      const ttrId = nodes.battery?.time_to_reserve;
+      const rt = resolveReserveRuntime(ttrId, resolveTimeToReserveMinutes(ttrId, numberOf(states, ttrId), attrsOf(states, ttrId)?.unit_of_measurement), attrsOf(states, ttrId));
+      if (rt && reserveRowShown(rt)) rows.push(this._row("Time to reserve", reserveRuntimeTooltip(rt).replace(/^Time to reserve: /, ""), ttrId));
+      const health = resolveHealth(ecco.health?.sensors ?? [], ecco.health?.attention ?? [], states);
+      const line = healthLine(health);
+      if (line) rows.push(this._row("Health", line, ecco.health?.sensors?.[0], health.notes.length > 0 ? health.notes.join(", ") : undefined));
+      for (const id of ecco.health?.sensors ?? []) {
+        const v = healthSensorView(id, states);
+        if (v.word === "Healthy") continue;
+        const summaryText = typeof attrsOf(states, id)?.summary === "string" ? String(attrsOf(states, id)?.summary).trim().slice(0, 80) : undefined;
+        rows.push(this._row(id.replace(/^.*?\./, "").replace(/^ecco_health_/, "").replace(/_/g, " "), v.word, id, summaryText));
+      }
+      for (const id of ecco.health?.attention ?? []) {
+        if (classifyOnOff(stateOf(states, id)) === "on") rows.push(this._row(id.replace(/^.*?\./, "").replace(/_/g, " "), "Needs attention", id));
+      }
+    }
+    if (config.features?.show_details_panel !== false) {
+      if (nodes.inverter?.state) rows.push(this._row("Inverter state", stateOf(states, nodes.inverter.state) ?? "--", nodes.inverter.state));
+      if (nodes.inverter?.power) rows.push(this._row("AC output", formatPower(numberOf(states, nodes.inverter.power), config.format), nodes.inverter.power));
+      if (det.temperature) rows.push(this._row("Inverter temperature", formatTemperature(numberOf(states, det.temperature)), det.temperature));
+      if (det.battery_temperature) rows.push(this._row("Battery temperature", formatTemperature(numberOf(states, det.battery_temperature)), det.battery_temperature));
+      if (!this._diagStripOn) {
+        if (det.ac_temperature) rows.push(this._row("AC transformer", formatTemperature(numberOf(states, det.ac_temperature)), det.ac_temperature));
+        if (det.dc_temperature) rows.push(this._row("DC transformer", formatTemperature(numberOf(states, det.dc_temperature)), det.dc_temperature));
+        const gridConn = classifyOnOff(stateOf(states, nodes.grid?.connected));
+        if (nodes.grid?.connected) rows.push(this._row("Grid connected", gridConn === "on" ? "Yes" : gridConn === "off" ? "No" : "Unknown", nodes.grid.connected));
+        if (nodes.grid?.voltage) rows.push(this._row("Grid voltage", formatVoltage(numberOf(states, nodes.grid.voltage)), nodes.grid.voltage));
+        if (nodes.grid?.frequency) rows.push(this._row("Grid frequency", formatFrequency(numberOf(states, nodes.grid.frequency)), nodes.grid.frequency));
+      }
+    }
+    if (rows.length === 0 && !this._diagStripOn && !attn.open) return nothing;
+    const open = sectionOpen(attn.open, this._systemOpen);
+    return html`
+      <details class="fold system-fold" ?open=${open} @toggle=${(e: Event) => this._foldToggle("system", e)}>
+        <summary
+          @click=${(e: Event) => {
+            // While something needs attention the section stays open: a tap on the bar does not fold it away.
+            if (attn.open) e.preventDefault();
+          }}
+        >
+          <span class="fold-title">System and diagnostics</span>
+          <span class=${`fold-sum tone-${attn.tone}`}><span class="dot"></span>${attn.word}</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d=${ICONS.chevron}></path></svg>
+        </summary>
+        <div class="fold-body">
+          ${this._diagStripOn ? this._diagMetrics(states) : nothing}
+          ${rows.length > 0 ? html`<div class="fold-rows">${rows}</div>` : nothing}
+        </div>
+      </details>
+    `;
+  }
+
+  private _renderStacked(scene: SceneModel, idle: boolean, chip: { text: string; tone: Tone; title: string }, fresh: Freshness, states: States, now: Date): TemplateResult {
+    const config = this._config!;
+    const ecco = config.ecco ?? {};
+    const attn = this._attention(states);
+    return html`
+      <ha-card style=${`--ef-crossfade:${config.scene?.crossfade_ms ?? 900}ms`}>
+        <div class="card stacked">
+          <div class="pad">
+            <header class="head one-line">
+              <div class="brand" title=${config.subtitle ?? ""}>${config.title ?? "Energy Flow"}</div>
+              <button class=${`chip tone-${chip.tone}`} type="button" @click=${() => this._moreInfo(ecco.telemetry_online)} title=${chip.title}>
+                <span class="dot"></span>${chip.text}
+              </button>
+            </header>
+            ${this._staleStrip(fresh)}
+            <div class="scene-wrap">
+              ${renderScene(scene)}
+              ${idle ? html`<div class="banner idle-banner">Site idle: no power is flowing above ${5} W.</div>` : nothing}
+            </div>
+            <div class="dock">${this._renderTodayFold(states)}${this._renderSystemFold(states, now, attn)}</div>
+          </div>
+        </div>
+      </ha-card>
     `;
   }
 
@@ -698,15 +905,15 @@ export class EccoFlow3dCard extends LitElement {
               ? html`<div class="group">
                   <div class="group-title">Health</div>
                   ${(ecco.health?.sensors ?? []).map((id) => {
-                    const s = (stateOf(states, id) ?? "--").toUpperCase();
+                    const v = healthSensorView(id, states);
                     return row(
                       id
                         .replace(/^.*?\./, "")
                         .replace(/^ecco_health_/, "")
                         .replace(/_/g, " "),
-                      s === "HEALTHY" ? "Healthy" : s === "DEGRADED" ? "Degraded" : s === "FAILED" ? "Failed" : "Unknown",
+                      v.word,
                       id,
-                      typeof attrsOf(states, id)?.summary === "string" && s !== "HEALTHY" ? String(attrsOf(states, id)?.summary).trim().slice(0, 80) : undefined
+                      v.note ?? (typeof attrsOf(states, id)?.summary === "string" && v.word !== "Healthy" ? String(attrsOf(states, id)?.summary).trim().slice(0, 80) : undefined)
                     );
                   })}
                   ${(ecco.health?.attention ?? []).map((id) => row(id.replace(/^.*?\./, "").replace(/_/g, " "), classifyOnOff(stateOf(states, id)) === "on" ? "Needs attention" : classifyOnOff(stateOf(states, id)) === "off" ? "Clear" : "Unknown", id))}
@@ -2215,6 +2422,128 @@ export class EccoFlow3dCard extends LitElement {
     }
     .row-note.block {
       padding: 6px 0;
+    }
+
+    /* ---- stacked layout (features.layout: stacked, the default) ----
+       The picture takes the whole card width; Today and System and diagnostics fold under it. No dead space: a one-line header, slim padding,
+       sections that size to their content and sit two across from a 640 px card. The side layout above is untouched. */
+    .card.stacked {
+      padding: 0;
+    }
+    .pad {
+      padding: 8px;
+    }
+    @container (max-width: 519px) {
+      .pad {
+        padding: 6px;
+      }
+    }
+    .head.one-line {
+      align-items: center;
+      padding: 2px 4px 8px;
+    }
+    .stacked .brand {
+      font-size: 18px;
+      line-height: 1.2;
+    }
+    .stacked .scene {
+      max-height: none;
+    }
+    .dock {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      align-items: start;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    @container (min-width: 640px) {
+      .dock {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .dock .fold[open] {
+        grid-column: 1 / -1;
+      }
+    }
+    .fold {
+      container-type: inline-size;
+      min-width: 0;
+      border-radius: 16px;
+      border: 1px solid var(--ef-border);
+      background: var(--ef-surface);
+    }
+    .fold > summary {
+      justify-content: flex-start;
+      gap: 10px;
+      padding: 10px 14px;
+    }
+    .fold[open] > summary svg {
+      transform: rotate(-90deg);
+    }
+    .fold > summary svg {
+      flex: none;
+    }
+    .fold-title {
+      flex: none;
+      font-size: 13px;
+      font-weight: 700;
+      color: #c8d2e6;
+      white-space: nowrap;
+    }
+    .fold-sum {
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 7px;
+      flex: 1 1 auto;
+      min-width: 0;
+      margin-left: auto;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ef-muted);
+    }
+    .fold-sum.tone-warn {
+      color: var(--ef-warn);
+    }
+    .fold-sum.tone-alert {
+      color: var(--ef-alert);
+    }
+    .tone-accent .dot {
+      background: var(--ef-accent);
+      color: var(--ef-accent);
+    }
+    .fold-body {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 0 12px 12px;
+    }
+    .fold-tools {
+      display: flex;
+      justify-content: flex-end;
+    }
+    .fold-rows {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      column-gap: 24px;
+    }
+    @container (min-width: 560px) {
+      .fold-rows {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .stacked .diag-metrics .metric-label {
+        min-height: 0;
+      }
+    }
+    /* A wide, opened Today fold: the six totals in one row. */
+    @container (min-width: 760px) {
+      .stacked .today-metrics {
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        grid-template-rows: auto;
+        grid-auto-flow: row;
+      }
     }
   `;
 }

@@ -201,6 +201,47 @@ features:
 
 ## Layout
 
+**Stacked (the default, UI5).** `features.layout: stacked` is the card's own
+default, so a configuration without the key (the Real House block, the example)
+gets it. The house picture takes the whole card width. Under it sit two folded
+sections, two across from a 640 px card and one per row below:
+
+- **Today**: the six daily totals, Solar Share and one Forecast row. Closed, its
+  bar shows solar, home load and the solar share.
+- **System and diagnostics**: the five live diagnostics figures (grid voltage,
+  frequency and status, AC and DC transformer temperature), then only the rows
+  that say something: the inverter's current schedule slot, Free Power and Dump
+  to Grid while one is active, starting, armed or failed, time to reserve (when
+  the Battery pill is not showing it), health as one line ("N of N subsystems
+  healthy") with a row for each subsystem that is not healthy, inverter state,
+  AC output and the temperatures.
+
+A section **opens by itself** and cannot be folded while something needs
+attention: health Attention, Degraded or a warning, a grid disconnect, or a
+Free Power or Dump session that is active, starting or failed. The closed bar
+shows a tone dot and a short word. A routine inverter clock correction (the
+health sensor's WARNING with the single reason `RTC_CORRECTION_ACTIVE`) counts
+as healthy with the note "clock correction running"; the health package turns a
+correction that lasts 180 s into FAILED, which shows as Attention. A stale or
+offline telemetry strip stays above the picture, and the Grid pill keeps its
+alert. The open state is component state only: nothing is stored.
+
+Dropped in stacked mode because the picture, the pills or the strip above the
+card already show them: the TOU Slot, Charge Source, Target SOC, Runtime,
+Health, idle Free Power and idle Dump tiles, the status-age line, and the
+details rows for home load, grid, battery and solar power, state of charge,
+forecast tomorrow and time to charge target. Dead space is trimmed: a one-line
+header (title and the status chip), 8 px card padding (6 px under 520 px) and
+sections that size to their content.
+
+`features.layout: side` brings back the earlier layout described next.
+`show_status_panel: false` leaves the schedule, session, reserve and health
+rows out, `show_details_panel: false` the inverter rows, `show_diagnostics_strip:
+false` the five instruments (their rows then move into the section) and
+`show_today_strip: false` the Today section.
+
+### Side layout
+
 Mobile-first: the scene fills the card width (the 1448 x 1086 plate, or the
 400 x 470 vector scene); the status grid uses two columns while its column is
 narrower than 460 px and three above. Below the status grid sit two
@@ -227,7 +268,7 @@ queries, so it follows the card's width, not the window's).
 npm ci
 npm run typecheck
 npm run build        # dist/ecco-flow-3d-card.js (deterministic; committed)
-npm test             # node:test, 86 tests
+npm test             # node:test, 103 tests
 npm run preview      # http://127.0.0.1:8765/preview/index.html?s=day-export
 ```
 
