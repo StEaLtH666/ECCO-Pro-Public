@@ -15,7 +15,7 @@
 # UI5 (19 Dec 2026): the main page's strip leaves out the plan and suggestion chips (the page shows them on its own cards); the four scene shell pages each name a focus (battery, grid, solar, panorama);
 # the strip and the Gentle charging cards read the 20 second display twins of the profile-mismatch readings (every gate and alert reads the raw sensors); the Ready badges of the Charging master head and
 # of Dump to Grid read their start conditions; tomorrow's cost reads the next-day tariff entities; there is ONE tariff tile (Tariff now is merged into Octopus Tariff Intelligence, which says how much of
-# tomorrow's rates is published); Settings and Scheduling puts the Gentle settings and the time-slot editor each across the page width (no half-empty row); the Gentle page uses the band layout (scene on top, the Gentle dock below it); the main page's column is two sections, so it never leaves half a tablet page empty; System Health has a Clock row.
+# tomorrow's rates is published); Settings and Scheduling puts the time-slot editor in two columns beside the Gentle settings, which are two one column cards (side by side under the editor at two columns, so no row is half empty); the Gentle page uses the band layout (scene on top, the Gentle dock below it); the main page's column is two sections, so it never leaves half a tablet page empty; System Health has a Clock row.
 button_card_templates:
   ecco_stat:
     section_mode: true
@@ -1316,20 +1316,10 @@ views:
             grid_options:
               columns: 48
               rows: auto
-      # ================= GENTLE SETTINGS (left column): what is in use now and the manual pair, with the four helper writes (nothing else is written from this card) =================
+      # ================= TIME SLOTS (wide column, two of the three; beside both Gentle settings cards at three columns, above them at two): the guarded six-slot editor, which folds on a phone (HA7) =================
       - type: grid
-        column_span: 3
-        cards:
-          - type: custom:ecco-charging-card
-            view: settings
-            surface: flat
-            device: "ecco_clock_dongle"
-            plan: *plan
-            gentle: *gentle_display
-            settings_path: "/ecco-production/ecco-settings"
-      # ================= TIME SLOTS (wide column, two of the three): the guarded six-slot editor, which folds on a phone (HA7) =================
-      - type: grid
-        column_span: 3
+        column_span: 2
+        row_span: 2
         cards:
           - type: custom:ecco-tou-settings-card
             title: Slots and guarded editor (ACS1)
@@ -1345,6 +1335,30 @@ views:
               0 to 100 %, and the saved profile keeps your values exactly as you saved them.
             grid_options:
               columns: full
+      # ================= GENTLE SETTINGS, part 1: the title, what is in use now (the control, the window, what it charges to, the requested current) and the button to the slot editor =================
+      - type: grid
+        column_span: 1
+        cards:
+          - type: custom:ecco-charging-card
+            view: settings
+            surface: flat
+            settings_part: now
+            device: "ecco_clock_dongle"
+            plan: *plan
+            gentle: *gentle_display
+            settings_path: "/ecco-production/ecco-settings"
+      # ================= GENTLE SETTINGS, part 2: the mode and current, your manual settings (target and finish time) with the four helper writes (nothing else is written from this card), the status and the rule =================
+      - type: grid
+        column_span: 1
+        cards:
+          - type: custom:ecco-charging-card
+            view: settings
+            surface: flat
+            settings_part: controls
+            device: "ecco_clock_dongle"
+            plan: *plan
+            gentle: *gentle_display
+            settings_path: "/ecco-production/ecco-settings"
   - title: System Health
     path: ecco-system-health
     icon: mdi:heart-pulse

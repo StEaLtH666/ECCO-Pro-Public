@@ -476,8 +476,8 @@ check("one Controls card on the Overview, with the reserve helper the guarded re
 check("the two cards that link to another view use the dashboard's registered path (ecco-production)", all(d.get("link", "/ecco-production/x").startswith("/ecco-production/") for d in strategy_cards_all) and all(c.get(k, "/ecco-production/x").startswith("/ecco-production/") for c in charging_cards for k in ("gentle_path", "settings_path")))
 check("no card of the new set carries the Intelligence ids, a plate, an address or a token (the shell's scene block names only the sun and the weather)", all(set(c["scene"]) <= {"sun", "weather"} for c in shells))
 check("the Production Settings view carries the Charging settings card (flat) and the guarded TOU card; the Intelligence view carries both strategy docks and the compact weather card",
-      # CHANGED DELIBERATELY (UI5, L8 C3): the Settings view is the strip, then the heading, the Gentle settings (one column, left) and the time-slot editor with its defaults note (three columns, right); see section [12]
-      [[c["type"] for c in s["cards"]] for s in prod["views"][5]["sections"][1:]] == [["heading"], ["custom:ecco-charging-card"], ["custom:ecco-tou-settings-card", "markdown"]]
+      # CHANGED DELIBERATELY (UI5, L8 C3; K1 fix round): the Settings view is the strip, then the heading, the time-slot editor with its defaults note (two columns, two grid rows) and the Gentle settings as two one column cards; see section [12]
+      [[c["type"] for c in s["cards"]] for s in prod["views"][5]["sections"][1:]] == [["heading"], ["custom:ecco-tou-settings-card", "markdown"], ["custom:ecco-charging-card"], ["custom:ecco-charging-card"]]
       and [c["type"] for c in prod["views"][3]["sections"][2]["cards"]] == ["custom:ecco-phone-fold-card"]
       and [c["type"] for c in prod["views"][3]["sections"][2]["cards"][0]["cards"]] == ["custom:ecco-weather-solar-card", "entities"])
 # ------------------------------------------------------------------------------------------------------------------------------
@@ -870,8 +870,8 @@ TWINS = {"readiness": "sensor.ecco_readiness_gentle_display", "readiness_blocker
 RAW = {"readiness": "sensor.ecco_readiness_gentle", "readiness_blockers": "sensor.ecco_readiness_gentle_blockers", "start_inhibit": "sensor.ecco_clock_dongle_ecco_start_inhibit"}
 check("display hold: every status strip (Production and Geek) reads the three display twins for readiness, readiness_blockers and start_inhibit, and the other strip keys are unchanged",
       all({k: s["entities"][k] for k in TWINS} == TWINS for s in strips + geek_strips) and all(s["entities"][k] != RAW[k] for s in strips for k in TWINS) and len(strips[0]["entities"]) == len(B.STRIP_ENTITIES) == len(strip_keys))
-check("display hold: every shell reads the same twins through its strip_entities alias, and every Charging card (Tonight, Gentle, master, Settings) names the three twins in its own `gentle:` block (the card's own override keys), written once and aliased",
-      all(c["strip_entities"] == strips[0]["entities"] for c in shells) and len(charging_cards) == 4 and all(c.get("gentle") == TWINS for c in charging_cards) and prod_text.count("&gentle_display") == 1 and prod_text.count("*gentle_display") == 3)
+check("display hold: every shell reads the same twins through its strip_entities alias, and every Charging card (Tonight, Gentle, master, the two Settings parts) names the three twins in its own `gentle:` block (the card's own override keys), written once and aliased",
+      all(c["strip_entities"] == strips[0]["entities"] for c in shells) and len(charging_cards) == 5 and all(c.get("gentle") == TWINS for c in charging_cards) and prod_text.count("&gentle_display") == 1 and prod_text.count("*gentle_display") == 4)
 gentle_id_keys = ts_list("ecco-charging-card/src/model/ids.ts", "GENTLE_ID_KEYS")
 check("display hold: the `gentle:` keys are keys the Charging card's id table knows (read from its source)", set(TWINS) <= set(gentle_id_keys), str(gentle_id_keys))
 fp_card = [c for c in charging_cards if "free_power" in c][0]
@@ -949,23 +949,27 @@ if NODE:
 # --- (g) Settings and Scheduling: the arrangement, and the one stop control ---
 settings = prod["views"][5]
 sec = settings["sections"]
-check("Settings: the status strip is the first block of the view, then the heading across the page, the Gentle settings and the guarded time-slot editor with its defaults note, EACH across the whole page width (K1, measured in a real Home Assistant: the 1 + 2 split left the right half of a two column page empty, 400 x 1300 px), in a view of three columns at most, in this document order (the phone order)",
-      [s["column_span"] for s in sec] == [3, 3, B.SETTINGS_LEFT_SPAN, B.SETTINGS_RIGHT_SPAN] == [3, 3, 3, 3] and sec[0]["cards"][0]["type"] == "custom:ecco-status-strip-card" and len(sec[0]["cards"]) == 1
-      and [[c["type"] for c in s["cards"]] for s in sec] == [["custom:ecco-status-strip-card"], ["heading"], ["custom:ecco-charging-card"], ["custom:ecco-tou-settings-card", "markdown"]]
-      and sec[2]["cards"][0]["view"] == "settings" and settings["max_columns"] == B.SETTINGS_PAGE_COLUMNS == 3 and settings.get("dense_section_placement") is True and B.SETTINGS_LEFT_SPAN == B.SETTINGS_RIGHT_SPAN == settings["max_columns"])
+check("Settings (K1 fix round): the status strip is the first block of the view, then the heading across the page, the guarded time-slot editor with its defaults note in TWO columns and TWO grid rows, then the Gentle settings as two one column cards (what is in use now; the controls), in a view of three columns at most, in this document order (the phone order); the editor is the 1 + 2 wide block of before and no section spans the whole page but the heading",
+      [s["column_span"] for s in sec] == [3, 3, B.SETTINGS_RIGHT_SPAN, B.SETTINGS_LEFT_SPAN, B.SETTINGS_LEFT_SPAN] == [3, 3, 2, 1, 1] and sec[0]["cards"][0]["type"] == "custom:ecco-status-strip-card" and len(sec[0]["cards"]) == 1
+      and [[c["type"] for c in s["cards"]] for s in sec] == [["custom:ecco-status-strip-card"], ["heading"], ["custom:ecco-tou-settings-card", "markdown"], ["custom:ecco-charging-card"], ["custom:ecco-charging-card"]]
+      and [s.get("row_span", 1) for s in sec] == [1, 1, B.SETTINGS_EDITOR_ROW_SPAN, 1, 1] and B.SETTINGS_EDITOR_ROW_SPAN == 2
+      and [c.get("view") for s in sec[3:] for c in s["cards"]] == ["settings", "settings"] and [c.get("settings_part") for s in sec[3:] for c in s["cards"]] == ["now", "controls"]
+      and settings["max_columns"] == B.SETTINGS_PAGE_COLUMNS == 3 and settings.get("dense_section_placement") is True and B.SETTINGS_LEFT_SPAN + B.SETTINGS_RIGHT_SPAN == settings["max_columns"])
 gentle_shell = next(c for s in prod["views"][1]["sections"] for c in s["cards"] if c.get("type") == "custom:ecco-scene-shell")
 other_shells = [c for v in prod["views"][2:5] for s in v["sections"] for c in s["cards"] if c.get("type") == "custom:ecco-scene-shell"]
 check("K1 (F2): the Gentle page uses the shell's BAND layout (scene on top at its own crop height, the Gentle dock under it at the page width), so the scene can no longer be stretched to the height of a narrow dock column (a 1620 px high zoomed garden measured in a real Home Assistant at 1440 px); the other pages name no layout and keep their defaults",
       gentle_shell.get("layout") == B.GENTLE_LAYOUT == "band" and len(other_shells) == 3 and all("layout" not in c for c in other_shells))
-check("K1 (F3): the TOU defaults note takes the whole row of its section (it was a half width card with the other half of its row empty), and the Settings sections are the strip, the heading, the Gentle settings and the time-slot editor, each across the whole page",
-      next(c for c in sec[3]["cards"] if c["type"] == "markdown").get("grid_options") == {"columns": "full"} and [s["column_span"] for s in sec] == [3, 3, 3, 3])
+check("K1 (F3): the TOU defaults note takes the whole row of its section (it was a half width card with the other half of its row empty); the two Gentle settings cards are the SAME view in two parts and the part names are the only difference between them",
+      next(c for c in sec[2]["cards"] if c["type"] == "markdown").get("grid_options") == {"columns": "full"}
+      and {k: v for k, v in sec[3]["cards"][0].items() if k != "settings_part"} == {k: v for k, v in sec[4]["cards"][0].items() if k != "settings_part"}
+      and sec[3]["cards"][0]["settings_part"] == "now" and sec[4]["cards"][0]["settings_part"] == "controls")
 check("Settings: exactly ONE holder of STOP GRID CHARGING exists in the view (the strip's), the TOU card and the Gentle settings hold none, and no second strip",
       f4_holders(settings) in ([("custom:ecco-status-strip-card", "entities")], [("custom:ecco-scene-shell", "strip_entities"), ("custom:ecco-status-strip-card", "entities")])
       and sum(1 for s in sec for c in s["cards"] if c["type"] == "custom:ecco-status-strip-card") == 1 and settings["sections"][0]["cards"][0].get("f4_always") is True
       and not re.search(r"stop_grid_charging|f4_button|f4_always", json.dumps([c for s in sec[1:] for c in s["cards"]])))
 check("Settings: nothing was removed from the page: the six slots stay configurable (the TOU card is the legacy card plus phone_fold only, so all slots and pens are as before), the settings card is the same card with the same view, and the defaults note is still there with the 0 to 100 % wording",
-      {k: v for k, v in sec[3]["cards"][0].items() if k != "phone_fold"} == tou_legacy and sec[3]["cards"][0]["phone_fold"] is True
-      and "any value from 0 to 100 %" in " ".join(sec[3]["cards"][1]["content"].split()) and not re.search(r"(?m)^\s*#.*PV STRINGS", prod_text))
+      {k: v for k, v in sec[2]["cards"][0].items() if k != "phone_fold"} == tou_legacy and sec[2]["cards"][0]["phone_fold"] is True
+      and "any value from 0 to 100 %" in " ".join(sec[2]["cards"][1]["content"].split()) and not re.search(r"(?m)^\s*#.*PV STRINGS", prod_text))
 # --- (h) the System Health Clock row (one source with the Real House card: sensor.ecco_health_rtc) ---
 hbody = sh_top[2]["custom_fields"]["health"].strip()
 check("System Health: the tile gains ONE row, Clock, read from sensor.ecco_health_rtc beside the RTC Stall row (never replacing it) and every legacy row is still there",
@@ -1012,8 +1016,8 @@ if NODE:
                                           "nchg": [{**charging_cards[0], "gentle": {"bogus": "sensor.x"}}], "nexp": [{**exporting_cards[0], "sources": {**exporting_cards[0]["sources"], "manual_write": "not an id"}}]}).encode("utf-8"), capture_output=True, timeout=120)
     check("the card validators run under node over every generated strip, shell, Charging, Exporting and Strategy configuration without an error", pv.returncode == 0, pv.stderr.decode("utf-8", "replace")[:400])
     vr = json.loads(pv.stdout.decode("utf-8")) if pv.returncode == 0 else {}
-    check("every generated configuration is accepted by its own card's validator: the eleven strips (hide_chips included), the four shells (focus and chrome included), the four Charging cards (the gentle twins and the five gates included), the Exporting card (device and gates) and the three Strategy cards",
-          vr and all(not e for k in ("strip", "shell", "chg", "exp", "strat") for e in vr[k]) and [len(vr[k]) for k in ("strip", "shell", "chg", "exp", "strat")] == [11, 4, 4, 1, 3], str({k: [e for e in v if e] for k, v in vr.items()}))
+    check("every generated configuration is accepted by its own card's validator: the eleven strips (hide_chips included), the four shells (focus and chrome included), the five Charging cards (the gentle twins and the five gates included), the Exporting card (device and gates) and the three Strategy cards",
+          vr and all(not e for k in ("strip", "shell", "chg", "exp", "strat") for e in vr[k]) and [len(vr[k]) for k in ("strip", "shell", "chg", "exp", "strat")] == [11, 4, 5, 1, 3], str({k: [e for e in v if e] for k, v in vr.items()}))
     check("the validators are not vacuous: a hidden safety chip, an unknown focus, an unknown chrome key, an unknown twin key and a gate that is not an entity id are each refused",
           vr and all(len(e) > 0 for k in ("nstrip", "nshell", "nchg", "nexp") for e in vr[k]) and [len(vr[k]) for k in ("nstrip", "nshell", "nchg", "nexp")] == [1, 2, 1, 1], str({k: vr[k] for k in vr if k.startswith("n")}))
 
