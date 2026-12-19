@@ -182,6 +182,18 @@
     "friendly_name": "Configuration online"
    }
   },
+  "binary_sensor.ecco_clock_dongle_rtc_correction_in_progress": {
+   "state": "off",
+   "attributes": {
+    "friendly_name": "Rtc correction in progress"
+   }
+  },
+  "binary_sensor.ecco_clock_dongle_manual_write_in_progress": {
+   "state": "off",
+   "attributes": {
+    "friendly_name": "Manual write in progress"
+   }
+  },
   "sensor.ecco_clock_dongle_last_telemetry_update": {
    "state": "2026-12-12T14:59:52+00:00",
    "attributes": {
@@ -601,6 +613,24 @@
    "state": "NONE",
    "attributes": {
     "friendly_name": "Start inhibit"
+   }
+  },
+  "sensor.ecco_readiness_gentle_display": {
+   "state": "UNATTENDED_READY",
+   "attributes": {
+    "friendly_name": "Readiness gentle display"
+   }
+  },
+  "sensor.ecco_readiness_gentle_blockers_display": {
+   "state": "NONE",
+   "attributes": {
+    "friendly_name": "Readiness gentle blockers display"
+   }
+  },
+  "sensor.ecco_start_inhibit_display": {
+   "state": "NONE",
+   "attributes": {
+    "friendly_name": "Start inhibit display"
    }
   },
   "sensor.ecco_plan_export_hold": {
@@ -1378,7 +1408,17 @@
   "binary_sensor.ecco_next_day_tariff_ready": {
    "state": "on",
    "attributes": {
-    "friendly_name": "Next day tariff ready"
+    "friendly_name": "Next day tariff ready",
+    "slot_count": 48,
+    "expected_slots": 48
+   }
+  },
+  "binary_sensor.ecco_next_day_export_tariff_ready": {
+   "state": "on",
+   "attributes": {
+    "friendly_name": "Next day export tariff ready",
+    "slot_count": 48,
+    "expected_slots": 48
    }
   },
   "sensor.ecco_cheap_energy_delivered_cost": {
@@ -7606,6 +7646,24 @@
       "friendly_name": "Start inhibit"
      }
     },
+    "sensor.ecco_readiness_gentle_display": {
+     "state": "NOT_READY",
+     "attributes": {
+      "friendly_name": "Readiness gentle display"
+     }
+    },
+    "sensor.ecco_readiness_gentle_blockers_display": {
+     "state": "OVERRIDE_ACTIVE",
+     "attributes": {
+      "friendly_name": "Readiness gentle blockers display"
+     }
+    },
+    "sensor.ecco_start_inhibit_display": {
+     "state": "SKIP_TONIGHT",
+     "attributes": {
+      "friendly_name": "Start inhibit display"
+     }
+    },
     "sensor.ecco_plan_export_hold": {
      "state": "held",
      "attributes": {
@@ -9384,6 +9442,24 @@
      "state": "RECOVERY_LATCH",
      "attributes": {
       "friendly_name": "Start inhibit"
+     }
+    },
+    "sensor.ecco_readiness_gentle_display": {
+     "state": "NOT_READY",
+     "attributes": {
+      "friendly_name": "Readiness gentle display"
+     }
+    },
+    "sensor.ecco_readiness_gentle_blockers_display": {
+     "state": "RECOVERY_LATCH",
+     "attributes": {
+      "friendly_name": "Readiness gentle blockers display"
+     }
+    },
+    "sensor.ecco_start_inhibit_display": {
+     "state": "RECOVERY_LATCH",
+     "attributes": {
+      "friendly_name": "Start inhibit display"
      }
     },
     "input_text.ecco_nightly_last_result": {

@@ -97,6 +97,8 @@ export function buildStates(m) {
   put(d('sensor', 'ecco_inverter_system_state'), 'Normal'); put(d('sensor', 'ecco_inverter_warning'), '00000000'); put(d('sensor', 'ecco_inverter_fault'), '0000000000000000'); put(d('binary_sensor', 'ecco_grid_connected'), 'on');
   put(d('sensor', 'ecco_grid_voltage_l1'), '241.3', { unit_of_measurement: 'V' }); put(d('sensor', 'ecco_grid_frequency'), '50.02', { unit_of_measurement: 'Hz' });
   put(d('binary_sensor', 'telemetry_online'), tOk ? 'on' : 'off'); put(d('binary_sensor', 'configuration_online'), 'on');
+  // UI5: the two start conditions the generated dashboards name beside these (the Ready badges read them; a configured one that cannot be read holds the start)
+  put(d('binary_sensor', 'rtc_correction_in_progress'), 'off'); put(d('binary_sensor', 'manual_write_in_progress'), 'off');
   put(d('sensor', 'last_telemetry_update'), ts(now - m.telemetry.ageS * 1000), { device_class: 'timestamp' }); put(d('sensor', 'last_configuration_update'), ts(now - 40000), { device_class: 'timestamp' });
   put('binary_sensor.ecco_time_trusted_for_ha_schedules', 'on'); put('binary_sensor.ecco_time_trusted_for_leases', 'on');
   put(d('binary_sensor', 'ecco_ct_fresh'), m.telemetry.ctFresh ? 'on' : 'off'); put(d('binary_sensor', 'ecco_import_data_trusted'), m.telemetry.importTrusted ? 'on' : 'off');
@@ -148,6 +150,8 @@ export function buildStates(m) {
   put(d('sensor', 'gentle_charge_last_reason'), g.lastReason); put(d('sensor', 'gentle_charge_alert'), g.alert);
   put('sensor.ecco_readiness_gentle', m.readiness); put('sensor.ecco_readiness_gentle_blockers', m.blockers);
   put(d('sensor', 'ecco_start_inhibit'), m.startInhibit);
+  // UI5 display twins (the profile status package, 20 second hold of a profile-mismatch blink): the strip and the Gentle Charging cards of the generated dashboards read these; in a calm world they equal the raw readings
+  put('sensor.ecco_readiness_gentle_display', m.readiness); put('sensor.ecco_readiness_gentle_blockers_display', m.blockers); put('sensor.ecco_start_inhibit_display', m.startInhibit);
   put('sensor.ecco_plan_export_hold', m.hold, m.hold === 'clear' ? {} : { held_by: m.heldBy });
   put('input_boolean.ecco_gentle_automation_enabled', m.automation ? 'on' : 'off');
   put('input_boolean.ecco_gentle_unattended_allowed', m.unattendedAllowed ? 'on' : 'off'); put('input_boolean.ecco_commissioning_session', m.commissioning ? 'on' : 'off');
@@ -235,7 +239,8 @@ export function buildStates(m) {
   put('sensor.ecco_today_cheap_import_rate', String(m.tariff.cheap), { unit_of_measurement: 'GBP/kWh' }); put('sensor.ecco_today_peak_import_rate', String(m.tariff.peak), { unit_of_measurement: 'GBP/kWh' });
   put('sensor.ecco_next_day_minimum_import_rate', m.tariff.ready ? String(m.tariff.nextMin) : unav, { unit_of_measurement: 'GBP/kWh' });
   put('sensor.ecco_next_day_maximum_import_rate', m.tariff.ready ? String(m.tariff.nextMax) : unav, { unit_of_measurement: 'GBP/kWh' });
-  put('sensor.ecco_next_day_import_slots', m.tariff.ready ? String(m.tariff.slots) : unav); put('binary_sensor.ecco_next_day_tariff_ready', m.tariff.ready ? 'on' : 'off');
+  put('sensor.ecco_next_day_import_slots', m.tariff.ready ? String(m.tariff.slots) : unav); put('binary_sensor.ecco_next_day_tariff_ready', m.tariff.ready ? 'on' : 'off', { slot_count: m.tariff.ready ? m.tariff.slots : 0, expected_slots: 48 });
+  put('binary_sensor.ecco_next_day_export_tariff_ready', m.tariff.ready ? 'on' : 'off', { slot_count: m.tariff.ready ? m.tariff.slots : 0, expected_slots: 48 });
   put('sensor.ecco_cheap_energy_delivered_cost', 'unavailable'); put('input_number.ecco_battery_wear_cost', '0.04', { unit_of_measurement: 'GBP/kWh' });
   put('input_number.ecco_battery_model_capacity', String(m.capacityKwh), { unit_of_measurement: 'kWh', min: 1, max: 60 }); put('input_number.ecco_round_trip_efficiency', '0.90', { min: 0.5, max: 1 });
 
