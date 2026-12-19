@@ -187,6 +187,9 @@ test('identity: one shell with a known crop and a title chip; a safety sentence 
   const ok = { shells: [{ crop: 'garden' }], titleChips: 1, closedDetails: [] };
   assert.equal(identity.judge(ok, { expectShell: true }).status, 'pass');
   assert.equal(identity.judge({ ...ok, shells: [{ crop: 'forest' }] }, { expectShell: true }).status, 'fail');
+  assert.equal(identity.judge({ ...ok, shells: [{ crop: 'sky', focus: 'panorama' }] }, { expectShell: true }).status, 'pass');
+  assert.equal(identity.judge({ ...ok, shells: [{ crop: 'sky', focus: 'none' }] }, { expectShell: true }).status, 'pass');
+  assert.equal(identity.judge({ ...ok, shells: [{ crop: 'sky', focus: 'moon' }] }, { expectShell: true }).status, 'fail');
   assert.equal(identity.judge({ ...ok, shells: [] }, { expectShell: true }).status, 'fail');
   assert.equal(identity.judge({ ...ok, titleChips: 0 }, { expectShell: true }).status, 'fail');
   assert.equal(identity.judge({ ...ok, closedDetails: [{ path: 'd', text: 'It is not a guaranteed emergency reserve.' }] }, {}).status, 'fail');
