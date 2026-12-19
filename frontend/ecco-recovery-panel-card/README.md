@@ -50,3 +50,7 @@ Order: state and the 56 px STOP GRID CHARGING region, then the recovery controls
 by themselves while a latch is set, something is held back or a fault is unresolved (the lease tools while the arm is on, the profile while it is not valid); a fold the person opens or
 closes keeps that state across updates, and a panel whose text did not change is not painted again. Wording (COPY_AUDIT RP-07, RP-12, RP-13): "Restore saved profile", "Lease recovery
 tools (rarely needed)" with "Put the original charging current back (Gentle)" and "Keep the current state and close the Gentle session", "Review and save a new profile on the Saved profile card below."
+
+## Re-activation readiness while nothing is latched (UI5)
+
+The ten re-activation checks matter only while a recovery is open. With the recovery state NONE and nothing latched, the readiness fold's head line reads "Re-activation checks apply only while a recovery is open." (the ten checks stay listed, a failing one still marked). A failing `PROFILE_GENERATION_CHANGED` there gets one plain sentence: the recovery record is stamped with the profile generation only when a recovery begins, so a profile saved afterwards differs until the next recovery starts. That sentence is not shown while a recovery is open, when the same failing check is a real blocker.
