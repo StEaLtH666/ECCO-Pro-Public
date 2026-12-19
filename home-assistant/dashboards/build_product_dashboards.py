@@ -899,9 +899,12 @@ MAIN_PAGE_COLUMNS = 3
 MAIN_HOUSE_SPAN = 2
 MAIN_COLUMN_SPAN = 1
 CARD_INDENT = 10   # a card of a section sits ten spaces in, in every file of this family
-# Settings and Scheduling (UI5, L8 C3): a four column view; the Gentle settings take one column on the left, the time-slot editor the other three
+# Settings and Scheduling (UI5, L8 C3): a view of THREE columns at most (like the main page); the Gentle settings take one column on the left, the time-slot editor the other two. Measured in the offline
+# render rig (handover of lane H1): a 1 + 3 split of a four column view stacks at three columns (1440 px with the sidebar) and leaves two thirds of the row empty beside the Gentle card, which is why the view
+# is three columns at most. At two columns (a 1280 px laptop, a tablet) the two sections still stack, with the right half of the Gentle row empty.
+SETTINGS_PAGE_COLUMNS = 3
 SETTINGS_LEFT_SPAN = 1
-SETTINGS_RIGHT_SPAN = 3
+SETTINGS_RIGHT_SPAN = 2
 
 
 def card_only(lines) -> list[str]:
@@ -982,19 +985,19 @@ def production_views(S) -> list[str]:
                        comment=["================= POWER FLOW: ONE chart definition. Today and Yesterday read the recorder history of the power series; the long periods read the long-term statistics",
                                 "of the dongle's own lifetime counters (no recorder write). Above zero is charging and importing in every period ================="])
     # ---- 6 Settings and Scheduling ----
-    out += view_head(*PRODUCTION_VIEWS[5])
-    out += strip_section()
+    out += view_head(*PRODUCTION_VIEWS[5], max_columns=SETTINGS_PAGE_COLUMNS)
+    out += strip_section(span=SETTINGS_PAGE_COLUMNS)
     # UI5 (L8 C3, owner item 8): after the strip the page is three blocks. The heading across the top; the Gentle settings (what is in use now, the manual pair and the four helper writes, nothing else) in a ONE
-    # column section on the LEFT; the guarded time-slot editor, which folds on a phone (HA7), in a THREE column section on the right, where its six-slot table is compact from 900 px of its own width with a
-    # mouse (a touch screen keeps 44 px targets). On a phone and a narrow tablet the sections stack in this order, so the narrow page is the one it was. The status strip stays the first block and the one
-    # holder of STOP GRID CHARGING; the editor has no stop control of its own. The three-section split of the page's column (L3 C6) is NOT done: it waits for an isolated Home Assistant proof.
-    out += one_section([S.heading_card(V_CONTROL, 0, 0)], comment=["================= SETTINGS AND SCHEDULING (the heading across the page) ================="])
+    # column section on the LEFT; the guarded time-slot editor, which folds on a phone (HA7), in a TWO column section on the right, where its six-slot table is compact from 900 px of its own width with a
+    # mouse (a touch screen keeps 44 px targets). On a phone the sections stack in this order, so the narrow page is the one it was. The status strip stays the first block and the one holder of STOP GRID
+    # CHARGING; the editor has no stop control of its own. The three-section split of the main page's column (L3 C6) is NOT done: it waits for an isolated Home Assistant proof.
+    out += one_section([S.heading_card(V_CONTROL, 0, 0)], span=SETTINGS_PAGE_COLUMNS, comment=["================= SETTINGS AND SCHEDULING (the heading across the page) ================="])
     out += one_section([charging_card("settings", surface="flat")], span=SETTINGS_LEFT_SPAN,
                        comment=["================= GENTLE SETTINGS (left column): what is in use now and the manual pair, with the four helper writes (nothing else is written from this card) ================="])
     out += one_section([card_only(phone_folded_lines(S, (V_ADVANCED, 6, 1))),
                         markdown("TOU defaults", "A new slot starts at 100 % (slot 1) or 5 % (slots 2 to 6). These are defaults only: every slot can be set to any value from\n0 to 100 %, and the saved profile keeps your values exactly as you saved them.")],
                        span=SETTINGS_RIGHT_SPAN,
-                       comment=["================= TIME SLOTS (wide column): the guarded six-slot editor, which folds on a phone (HA7) ================="])
+                       comment=["================= TIME SLOTS (wide column, two of the three): the guarded six-slot editor, which folds on a phone (HA7) ================="])
     # ---- 7 System Health ----
     out += view_head(*PRODUCTION_VIEWS[6])
     out += strip_section()

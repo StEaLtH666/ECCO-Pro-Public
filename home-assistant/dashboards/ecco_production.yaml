@@ -1284,14 +1284,14 @@ views:
     path: ecco-settings
     icon: mdi:cog-outline
     type: sections
-    max_columns: 4
+    max_columns: 3
     dense_section_placement: true
     sections:
       # ================= STATUS STRIP: the first block of every view. One plain-language state, tonight's plan, the recovery banner and ONE control:
       # STOP GRID CHARGING (button press, only ever stops grid charging). It is configured always visible here (owner direction of 14 Dec 2026) in its own
       # bordered emergency region. Nothing here ends, restores or raises anything; the strip is outside every shell on purpose =================
       - type: grid
-        column_span: 4
+        column_span: 3
         cards:
           - type: custom:ecco-status-strip-card
             grid_options:
@@ -1301,7 +1301,7 @@ views:
             entities: *strip_entities
       # ================= SETTINGS AND SCHEDULING (the heading across the page) =================
       - type: grid
-        column_span: 4
+        column_span: 3
         cards:
           - type: heading
             heading: ECCO Pro • Settings and Scheduling
@@ -1321,9 +1321,9 @@ views:
             plan: *plan
             gentle: *gentle_display
             settings_path: "/ecco-production/ecco-settings"
-      # ================= TIME SLOTS (wide column): the guarded six-slot editor, which folds on a phone (HA7) =================
+      # ================= TIME SLOTS (wide column, two of the three): the guarded six-slot editor, which folds on a phone (HA7) =================
       - type: grid
-        column_span: 3
+        column_span: 2
         cards:
           - type: custom:ecco-tou-settings-card
             title: Slots and guarded editor (ACS1)

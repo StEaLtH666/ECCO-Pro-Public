@@ -510,7 +510,7 @@ check("PHONE (one column): the page flows strip, the house, then the right-hand 
 check("DESKTOP and TABLET: a sections view of three columns at most; the strip spans all three, the house two (about two thirds), the column one (about one third)",
       main.get("type") == "sections" and main.get("max_columns") == B.MAIN_PAGE_COLUMNS == 3 and [s["column_span"] for s in secs] == [3, 2, 1]
       and (B.MAIN_HOUSE_SPAN, B.MAIN_COLUMN_SPAN) == (2, 1) and secs[0]["column_span"] == B.MAIN_PAGE_COLUMNS and secs[1]["column_span"] + secs[2]["column_span"] == B.MAIN_PAGE_COLUMNS
-      and all(v.get("max_columns") == 4 for v in prod["views"][1:]))
+      and [v.get("max_columns") for v in prod["views"][1:]] == [4, 4, 4, 4, B.SETTINGS_PAGE_COLUMNS, 4] and B.SETTINGS_PAGE_COLUMNS == 3)   # UI5: the Settings view is three columns at most (section [12])
 check("the status strip is the first card of the first section of the main page, full width and always visible (f4_always), and it is a top-level card: not inside a fold, a phone fold or a shell",
       secs[0]["cards"][0]["type"] == "custom:ecco-status-strip-card" and secs[0]["cards"][0].get("f4_always") is True and len(secs[0]["cards"]) == 1 and secs[0]["cards"][0]["grid_options"] == {"columns": "full", "rows": "auto"})
 inside = []
@@ -929,10 +929,10 @@ if NODE:
 # --- (g) Settings and Scheduling: the arrangement, and the one stop control ---
 settings = prod["views"][5]
 sec = settings["sections"]
-check("Settings: the status strip is the first block of the view, then the heading across the page (4 columns), the Gentle settings (1 column, left) and the guarded time-slot editor with its defaults note (3 columns, right), in this document order (the phone order)",
-      [s["column_span"] for s in sec] == [4, 4, B.SETTINGS_LEFT_SPAN, B.SETTINGS_RIGHT_SPAN] == [4, 4, 1, 3] and sec[0]["cards"][0]["type"] == "custom:ecco-status-strip-card" and len(sec[0]["cards"]) == 1
+check("Settings: the status strip is the first block of the view, then the heading across the page (3 columns), the Gentle settings (1 column, left) and the guarded time-slot editor with its defaults note (2 columns, right) in a view of three columns at most (a 1 + 3 split of four columns stacks at three columns and leaves two thirds of the row empty, measured in the rig), in this document order (the phone order)",
+      [s["column_span"] for s in sec] == [3, 3, B.SETTINGS_LEFT_SPAN, B.SETTINGS_RIGHT_SPAN] == [3, 3, 1, 2] and sec[0]["cards"][0]["type"] == "custom:ecco-status-strip-card" and len(sec[0]["cards"]) == 1
       and [[c["type"] for c in s["cards"]] for s in sec] == [["custom:ecco-status-strip-card"], ["heading"], ["custom:ecco-charging-card"], ["custom:ecco-tou-settings-card", "markdown"]]
-      and sec[2]["cards"][0]["view"] == "settings" and settings["max_columns"] == 4 and settings.get("dense_section_placement") is True)
+      and sec[2]["cards"][0]["view"] == "settings" and settings["max_columns"] == B.SETTINGS_PAGE_COLUMNS == 3 and settings.get("dense_section_placement") is True and B.SETTINGS_LEFT_SPAN + B.SETTINGS_RIGHT_SPAN == settings["max_columns"])
 check("Settings: exactly ONE holder of STOP GRID CHARGING exists in the view (the strip's), the TOU card and the Gentle settings hold none, and no second strip",
       f4_holders(settings) in ([("custom:ecco-status-strip-card", "entities")], [("custom:ecco-scene-shell", "strip_entities"), ("custom:ecco-status-strip-card", "entities")])
       and sum(1 for s in sec for c in s["cards"] if c["type"] == "custom:ecco-status-strip-card") == 1 and settings["sections"][0]["cards"][0].get("f4_always") is True
