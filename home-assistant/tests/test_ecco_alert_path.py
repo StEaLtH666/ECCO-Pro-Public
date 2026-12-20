@@ -367,6 +367,8 @@ check("import elevated: no latch, no alarm event, the alert-active summary stays
       and s.state("input_text.ecco_alert_keys").split(";") == ["IMPORT_ELEVATED"] and s.state(H1) == "off" and s.state("input_text.ecco_alert_cause") == "", s.state("input_text.ecco_alert_keys"))
 # the 5 minute repeat of every WARN: the repeat automation lists the new sensor, the WARN repeats at every 5 minute mark while it holds (the clock reads the minute marks 300, 600 ...)
 rep = {a["id"]: a for a in DOCS["ecco_alerts"]["automation"]}["ecco_alert_warn_repeat"]
+check("import elevated: the sensor needs a continuous two minutes (delay_on 2 min) and clears after 30 s (delay_off: not longer, a delayed template sensor is restored across a restart and its clear delay must run out before the 60 s start-up resync)",
+      tpl["ecco_alert_h1b_import_elevated"].get("delay_on") == "00:02:00" and tpl["ecco_alert_h1b_import_elevated"].get("delay_off") == "00:00:30" and tpl["ecco_alert_h1_import_high"].get("delay_on") == "00:00:10")
 check("import elevated: the WARN repeat automation names the sensor", "binary_sensor.ecco_alert_h1b_import_elevated" in str(rep["actions"]) and "binary_sensor.ecco_alert_cond_deadman_pre" in str(rep["actions"]))
 base_r = len(ev(s, "ALR_IMPORT_ELEVATED", "REPEAT"))
 base_p = len(pushes(s))
@@ -376,10 +378,10 @@ s.advance(300)                                                          # past t
 n2 = len(ev(s, "ALR_IMPORT_ELEVATED", "REPEAT")) - base_r
 check("import elevated: repeats once at each 5 minute mark while the import stays above 10.5 kW (one push each, high priority, never critical)", n1 == 1 and n2 == 2 and len(pushes(s)) - base_p == 2 and not pushes(s, "critical"), f"{n1} {n2} {len(pushes(s)) - base_p}")
 s.set_state(GP, "9800")
-s.advance(59)
-check("import elevated: back at 9.8 kW it does not clear for 60 s (so a reading that hovers around the line does not raise a fresh WARN every few minutes)", len(ev(s, "ALR_IMPORT_ELEVATED", "CLEAR")) == 0 and notice(s, "ALR_IMPORT_ELEVATED") is not None)
+s.advance(29)
+check("import elevated: back at 9.8 kW it does not clear for 30 s (so a reading that hovers around the line does not clear and raise at every dip)", len(ev(s, "ALR_IMPORT_ELEVATED", "CLEAR")) == 0 and notice(s, "ALR_IMPORT_ELEVATED") is not None)
 s.advance(3)
-check("import elevated: 60 s below the line clears it: a CLEAR event, the notice dismissed, the key forgotten, still no latch", len(ev(s, "ALR_IMPORT_ELEVATED", "CLEAR")) == 1 and notice(s, "ALR_IMPORT_ELEVATED") is None
+check("import elevated: 30 s below the line clears it: a CLEAR event, the notice dismissed, the key forgotten, still no latch", len(ev(s, "ALR_IMPORT_ELEVATED", "CLEAR")) == 1 and notice(s, "ALR_IMPORT_ELEVATED") is None
       and s.state("input_text.ecco_alert_keys") == "" and latches(s)["hazard"] == "off")
 n_rep = len(ev(s, "ALR_IMPORT_ELEVATED", "REPEAT"))
 s.advance(620)
@@ -430,18 +432,18 @@ done(s)
 s = aws()
 s.set_state(GP, "10600")
 s.advance(125)                              # t = 190: the WARN is raised
-s.set_state(GP, "11200")                    # t = 190 s: the alarm sensor turns on at t = 200 s and the WARN's 60 s clear delay then runs out at t = 260 s
+s.set_state(GP, "11200")                    # t = 190 s: the alarm sensor turns on at t = 200 s and the WARN's 30 s clear delay then runs out at t = 230 s
 s.advance(20)
 check("import: the ALARM and an open WARN: the alarm is raised on its own", len(ev(s, "ALR_IMPORT_HIGH", "RAISE")) == 1 and len(ev(s, "ALR_IMPORT_ELEVATED", "RAISE")) == 1)
 s.advance(70)
-check("import: the open WARN is cleared 60 s after the alarm sensor turns on (its notice is dismissed), the alarm and its latch stay", len(ev(s, "ALR_IMPORT_ELEVATED", "CLEAR")) == 1 and notice(s, "ALR_IMPORT_ELEVATED") is None
+check("import: the open WARN is cleared 30 s after the alarm sensor turns on (its notice is dismissed), the alarm and its latch stay", len(ev(s, "ALR_IMPORT_ELEVATED", "CLEAR")) == 1 and notice(s, "ALR_IMPORT_ELEVATED") is None
       and notice(s, "ALR_IMPORT_HIGH") is not None and latches(s)["hazard"] == "on")
 done(s)
 s = aws()
 s.set_state(GP, "10600")
 s.advance(125)                              # t = 190: WARN raised
 s.advance(95)                               # t = 285 s
-s.set_state(GP, "11200")                    # the alarm sensor turns on at t = 295 s: the WARN is still on (its 60 s clear delay is running until t = 355 s) when the 300 s mark repeats the WARNs
+s.set_state(GP, "11200")                    # the alarm sensor turns on at t = 295 s: the WARN is still on (its 30 s clear delay is running until t = 325 s) when the 300 s mark repeats the WARNs
 s.advance(25)
 check("import: the 5 minute repeat does not repeat the WARN on top of a running alarm", ev(s, "ALR_IMPORT_ELEVATED", "REPEAT") == [] and s.state(H1) == "on" and len(ev(s, "ALR_IMPORT_HIGH", "RAISE")) == 1, f"{s.state(H1)} {s.state(H1B)} {len(ev(s, 'ALR_IMPORT_ELEVATED', 'REPEAT'))}")
 done(s)

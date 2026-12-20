@@ -70,8 +70,8 @@ CASES = [
     dict(id="flags_monitor_blind", key="ALR_DONGLE_FLAGS", drive=_raw((dz("binary_sensor", "gentle_charge_monitor_blind"), "on")), clear=_raw((dz("binary_sensor", "gentle_charge_monitor_blind"), "off"))),
     dict(id="import_high", key="ALR_IMPORT_HIGH", drive=_eng(house_w=11200), wait=25, clear=_eng(house_w=450), clear_wait=25,
          misses=[], note="the 10 s delay is real: the near misses (a 5 s spike, 10.7 kW for any time) have their own section (import)"),
-    # the WARN below the alarm (20 Dec 2026): two minutes above 10.5 kW; the wait covers the 2 minute delay, the clear the 60 s delay_off
-    dict(id="import_elevated", key="ALR_IMPORT_ELEVATED", drive=_eng(house_w=10700), wait=150, clear=_eng(house_w=450), clear_wait=90,
+    # the WARN below the alarm (20 Dec 2026): two minutes above 10.5 kW; the wait covers the 2 minute delay, the clear the 30 s delay_off
+    dict(id="import_elevated", key="ALR_IMPORT_ELEVATED", drive=_eng(house_w=10700), wait=150, clear=_eng(house_w=450), clear_wait=60,
          misses=[], note="the two minute delay is real: the near misses (100 s, a dip, the owner's night peaks) have their own section (import)"),
     dict(id="gentle_stopped", key="ALR_GENTLE_STOPPED", drive=_raw((dz("sensor", "ecco_gentle_stop_state"), "SUSPENDED"), (GEN_ACT, "on")),
          misses=[_raw((dz("sensor", "ecco_gentle_stop_state"), "SUSPENDED"))], clear=_raw((dz("sensor", "ecco_gentle_stop_state"), "NONE"))),

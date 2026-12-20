@@ -47,15 +47,17 @@ template:
           text: "Grid import is above 11 kW. Switch off large loads. ECCO lowers its own charging where it can; it does not control other loads or the inverter's own time-of-use charging."
 
       # The WARN below the alarm (owner decision 20 Dec 2026): the import has stayed above 10.5 kW for a continuous two minutes. delay_on 2 minutes means a fridge, kettle or oven peak
-      # (seconds to well under two minutes in the measured night) never raises it, and a dip below the line restarts the count. delay_off 60 s (the longest of the 30 to 60 s
-      # range) so that an import hovering around the line does not clear and re-raise a fresh WARN every few minutes: the WARN would otherwise push again at every new episode.
-      # It stays quiet while the alarm sensor above is on: the owner is never given a WARN on top of a running alarm (the alarm already says it louder, and it clears this one 60 s later).
+      # (seconds to well under two minutes in the measured night) never raises it, and a dip below the line restarts the count. delay_off 30 s (inside the 30 to 60 s
+      # range) so that an import hovering around the line does not clear and re-raise a fresh WARN at every dip: a new WARN needs a fresh two minutes above the line. Not longer than 30 s: a delayed
+      # template sensor restores its last state across a Home Assistant restart and then runs its clear delay from the start, so a 60 s delay would let the 60 s start-up resync list a WARN
+      # whose condition is already gone (measured in the isolated Home Assistant, 20 Dec 2026); 30 s turns it off first.
+      # It stays quiet while the alarm sensor above is on: the owner is never given a WARN on top of a running alarm (the alarm already says it louder, and it clears this one 30 s later).
       # An unavailable or unknown grid power reads 0 and so reads off, exactly as the alarm sensor does.
       - name: ECCO Alert H1b Import Elevated
         unique_id: ecco_alert_h1b_import_elevated
         device_class: problem
         delay_on: "00:02:00"
-        delay_off: "00:01:00"
+        delay_off: "00:00:30"
         state: >-
           {{ (states('sensor.ecco_grid_power') | float(0)) > 10500
              and not is_state('binary_sensor.ecco_alert_h1_import_high', 'on') }}
@@ -707,7 +709,7 @@ automation:
             - binary_sensor.ecco_alert_h1b_import_elevated
           sequence:
             # An if / then and not a bare condition: a condition that fails inside a loop must never end the pass for the items after it (one WARN that is off must not hide another that is on).
-            # The import WARN is never repeated on top of a running import alarm (it clears itself 60 s after the alarm sensor turns on).
+            # The import WARN is never repeated on top of a running import alarm (it clears itself 30 s after the alarm sensor turns on).
             - if:
                 - condition: template
                   value_template: >-

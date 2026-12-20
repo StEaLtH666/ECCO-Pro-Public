@@ -144,7 +144,7 @@ def s_reset(c) -> None:
     lab.run_script("ecco_alert_reset", {"verified_at_display": True})
     time.sleep(1.0)
     rec.check("reset.dongle", "the reset clears only the alert latches: the recovery latch sensor stays on and it calls nothing on the dongle", lab.state("binary_sensor.ecco_recovery_latch") == "on" and lab.state(REQ) == "on" and len(lab.commands(500)) == n0,
-              (lab.state("binary_sensor.ecco_recovery_latch"), n0, len(lab.commands(500))))
+              (lab.state("binary_sensor.ecco_recovery_latch"), n0, len(lab.commands(500)), [str(x)[:120] for x in lab.commands(500)[n0:]]))
     c.clean(session="on")
     lab.run_script("ecco_alert_raise", {"key": "ALR_SUPERVISOR_LOST", "level": "CRITICAL", "text": "t"})
     lab.call("timer", "cancel", {"entity_id": "timer.ecco_supervisor_deadman"})
@@ -777,7 +777,7 @@ def _imp_quiet(c, m) -> bool:
 
 
 def s_import(c) -> None:
-    """The alert thresholds of 20 Dec 2026 on the real engine. Scenario ids for ECCO_CASES: ab, c, d, e, f, g, h1, h2 (offline oracle: test_ecco_alert_path.py, the import block)."""
+    """The alert thresholds of 20 Dec 2026 on the real engine. Scenario ids for ECCO_CASES: ab, c, d, e, f, g, h1, h2, h3 (offline oracle: test_ecco_alert_path.py, the import block)."""
     import os
 
     from .suite_alerts import _check_text
@@ -836,8 +836,8 @@ def s_import(c) -> None:
             cl = c.wait_event("ALR_IMPORT_ELEVATED", "CLEAR", m3, 120)
             t_clear = cl[0]["rx"] - t_drop if cl else None
             time.sleep(1.0)
-            rec.check("import.b.clear", "the import back at 9.8 kW: the WARN is cleared 55 to 75 s later (the 60 s clear delay), its notice dismissed and the key forgotten; no latch was ever set",
-                      len(cl) == 1 and t_clear is not None and 55 <= t_clear <= 75 and c.notice("ALR_IMPORT_ELEVATED") is None and c.keys() == [] and c.only_latch(None), (len(cl), t_clear, c.keys()))
+            rec.check("import.b.clear", "the import back at 9.8 kW: the WARN is cleared 25 to 45 s later (the 30 s clear delay), its notice dismissed and the key forgotten; no latch was ever set",
+                      len(cl) == 1 and t_clear is not None and 25 <= t_clear <= 45 and c.notice("ALR_IMPORT_ELEVATED") is None and c.keys() == [] and c.only_latch(None), (len(cl), t_clear, c.keys()))
             rec.note("repeat-stops-after-clear is not waited for here (another 5 minutes); it is covered by the offline simulator suite (import elevated: and it stops repeating once it has cleared)")
             lab.engine(house_w=450)
             c.clean()
@@ -943,23 +943,44 @@ def s_import(c) -> None:
                   (len(got), [(x["data"] or {}).get("event") for x in ev2], c.keys(), c.latches()))
         rec.note(f"pushes for the WARN: {n_push} before the reload, {len(c.pushes(m))} after it (the resync is quiet for a key whose last alarm was acknowledged, as for every key)")
         lab.engine(house_w=450)
+        lab.wait_state(IMP_H1B, "off", 60)
         c.clean()
 
-    # ---- (h2) a graceful restart of Home Assistant with the import high again: the WARN comes back after its own two minutes, nothing latches
+    # ---- (h2) a graceful restart of Home Assistant with the WARN open and the import still high
     if want("h2"):
         c.clean()
+        m = c.mark()
+        lab.engine(house_w=10700)
+        got0 = c.wait_event("ALR_IMPORT_ELEVATED", "RAISE", m, 160)
         r = lab.restart("graceful", down_s=8.0)
-        rec.check("import.h2.up", "(h) Home Assistant restarts gracefully", bool((r.get("start") or {}).get("running")), r)
+        rec.check("import.h2.up", "(h) Home Assistant restarts gracefully with the WARN open and the simulated house load still at 10.7 kW", bool((r.get("start") or {}).get("running")) and len(got0) == 1, r)
         lab.wait_for(lambda: lab.state("binary_sensor.ecco_alert_path_ready") is not None, 60)
         c2 = make_ctx(lab, rec)
-        time.sleep(5.0)
         m = c2.mark()
-        t_set = time.time()
-        lab.engine(house_w=10700)
-        time.sleep(60.0)
-        quiet60 = c2.events("ALR_IMPORT_ELEVATED", since=m) == [] and c2.events("ALR_IMPORT_HIGH", since=m) == []
-        got = c2.wait_event("ALR_IMPORT_ELEVATED", "RAISE", m, 120)
-        rec.check("import.h2.after", "after the restart the import at 10.7 kW raises the WARN after its own two minutes (not at once), exactly one, no alarm, no latch",
-                  quiet60 and len(got) == 1 and (got[0]["data"] or {}).get("level") == "WARN" and c2.events("ALR_IMPORT_HIGH", since=m) == [] and c2.only_latch(None), (quiet60, len(got), c2.latches()))
-        lab.engine(house_w=450)
+        time.sleep(80.0)
+        ev2 = c2.events("ALR_IMPORT_ELEVATED", since=m)
+        rec.check("import.h2.after", "after the restart the open WARN is listed again by the 60 s start-up resync (an event, the key listed, its notice back), the sensor reads on again, no latch, nothing critical, no alarm",
+                  len(ev2) >= 1 and "IMPORT_ELEVATED" in c2.keys() and c2.notice("ALR_IMPORT_ELEVATED") is not None and lab.state(IMP_H1B) == "on" and c2.only_latch(None) and not c2.pushes(m, level="critical")
+                  and c2.events("ALR_IMPORT_HIGH", since=m) == [], ([((x["data"] or {}).get("event")) for x in ev2], c2.keys(), c2.latches(), lab.state(IMP_H1B), lab.state(IMP_GRID)))
+        lab.engine(house_w=9800)
+        lab.wait_state(IMP_H1B, "off", 60)
         c2.clean()
+
+    # ---- (h3) a graceful restart with the WARN just cleared (its 30 s clear delay still running at the restart): the restored sensor must not list a WARN that is gone
+    if want("h3"):
+        c.clean()
+        lab.engine(house_w=10700)
+        lab.wait_state(IMP_H1B, "on", 160)
+        lab.engine(house_w=450)
+        time.sleep(3.0)
+        r = lab.restart("graceful", down_s=8.0)
+        rec.check("import.h3.up", "(h) Home Assistant restarts gracefully while the WARN is open but the import is already back at 0.45 kW (the sensor's clear delay is still running)", bool((r.get("start") or {}).get("running")), r)
+        lab.wait_for(lambda: lab.state("binary_sensor.ecco_alert_path_ready") is not None, 60)
+        c3 = make_ctx(lab, rec)
+        m = c3.mark()
+        time.sleep(100.0)
+        ev3 = [x for x in c3.events(since=m) if (x["data"] or {}).get("key") == "ALR_IMPORT_ELEVATED"]
+        rec.check("import.h3.gone", "the sensor restored as on turns off by itself 30 s after the start, so the 60 s resync finds nothing to list: no alert push, no key, no latch, the sensor reads off",
+                  lab.state(IMP_H1B) == "off" and "IMPORT_ELEVATED" not in c3.keys() and c3.only_latch(None) and not [p for p in c3.pushes(m) if "IMPORT_ELEVATED" in str(p.get("title"))],
+                  (lab.state(IMP_H1B), c3.keys(), [((x["data"] or {}).get("event")) for x in ev3]))
+        c3.clean()
