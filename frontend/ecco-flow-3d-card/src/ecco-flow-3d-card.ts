@@ -55,6 +55,7 @@ import {
 import { forecastLine, healthLine, reserveRowShown, scheduleRow, sectionOpen, sessionRowShown, systemAttention, todaySummary, type SystemAttention } from "./core/layout.ts";
 import { renderScene, type PillData, type SceneModel } from "./scene/scene.ts";
 import { v4Layout, v4ScaleForWidth, type ArtworkLayout, type RoutingOverride } from "./scene/iso.ts";
+import { healthRowLabel } from "./core/labels.ts";
 import { SCENE_KEYS, sceneUrl, selectScene, type SceneKey } from "./core/scenes.ts";
 import { ICONS, type IconName } from "./scene/icons.ts";
 
@@ -761,10 +762,10 @@ export class EccoFlow3dCard extends LitElement {
         const v = healthSensorView(id, states);
         if (v.word === "Healthy") continue;
         const summaryText = typeof attrsOf(states, id)?.summary === "string" ? String(attrsOf(states, id)?.summary).trim().slice(0, 80) : undefined;
-        rows.push(this._row(id.replace(/^.*?\./, "").replace(/^ecco_health_/, "").replace(/_/g, " "), v.word, id, summaryText));
+        rows.push(this._row(healthRowLabel(id), v.word, id, summaryText));
       }
       for (const id of ecco.health?.attention ?? []) {
-        if (classifyOnOff(stateOf(states, id)) === "on") rows.push(this._row(id.replace(/^.*?\./, "").replace(/_/g, " "), "Needs attention", id));
+        if (classifyOnOff(stateOf(states, id)) === "on") rows.push(this._row(healthRowLabel(id), "Needs attention", id));
       }
     }
     if (config.features?.show_details_panel !== false) {
@@ -916,7 +917,7 @@ export class EccoFlow3dCard extends LitElement {
                       v.note ?? (typeof attrsOf(states, id)?.summary === "string" && v.word !== "Healthy" ? String(attrsOf(states, id)?.summary).trim().slice(0, 80) : undefined)
                     );
                   })}
-                  ${(ecco.health?.attention ?? []).map((id) => row(id.replace(/^.*?\./, "").replace(/_/g, " "), classifyOnOff(stateOf(states, id)) === "on" ? "Needs attention" : classifyOnOff(stateOf(states, id)) === "off" ? "Clear" : "Unknown", id))}
+                  ${(ecco.health?.attention ?? []).map((id) => row(healthRowLabel(id), classifyOnOff(stateOf(states, id)) === "on" ? "Needs attention" : classifyOnOff(stateOf(states, id)) === "off" ? "Clear" : "Unknown", id))}
                   ${health.attention.length + health.failed.length > 0 ? html`<div class="row-note block">Warnings are listed in full above; the Health tile summarises them.</div>` : nothing}
                 </div>`
               : nothing
@@ -2489,20 +2490,25 @@ export class EccoFlow3dCard extends LitElement {
       color: #c8d2e6;
       white-space: nowrap;
     }
+    /* L1 (19 Dec 2026): the words on a closed bar are never cut. The summary used to be a one-line, overflow-hidden flex box, and a flex box pushes
+       its overflow to the START, so a long summary lost its first letters ("olar 10.8 kWh", "ttention - Grid disconnected") on a phone. It is now ordinary right
+       aligned text that wraps onto a second line, with the tone dot in the text flow, and nothing is hidden. The title stays on one line and the chevron keeps its place. */
     .fold-sum {
-      display: inline-flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 7px;
+      display: block;
       flex: 1 1 auto;
       min-width: 0;
       margin-left: auto;
-      overflow: hidden;
-      white-space: nowrap;
-      text-overflow: ellipsis;
+      text-align: right;
+      white-space: normal;
+      overflow-wrap: anywhere;
       font-size: 12px;
       font-weight: 600;
       color: var(--ef-muted);
+    }
+    .fold-sum .dot {
+      display: inline-block;
+      vertical-align: middle;
+      margin-right: 7px;
     }
     .fold-sum.tone-warn {
       color: var(--ef-warn);

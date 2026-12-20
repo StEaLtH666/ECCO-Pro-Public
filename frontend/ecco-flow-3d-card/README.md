@@ -219,7 +219,12 @@ sections, two across from a 640 px card and one per row below:
 A section **opens by itself** and cannot be folded while something needs
 attention: health Attention, Degraded or a warning, a grid disconnect, or a
 Free Power or Dump session that is active, starting or failed. The closed bar
-shows a tone dot and a short word. A routine inverter clock correction (the
+shows a tone dot and a short word. The words on a closed bar are never cut: on
+a narrow card a long summary ("Solar 10.8 kWh · Home 14.2 kWh · 76% from solar",
+"Attention · Grid disconnected") wraps onto a second line, right aligned, and
+the title stays on one line. The rows of the System section carry plain names
+("Inverter clock", "Dump to Grid limits"; see `src/core/labels.ts`), not names
+derived from entity ids. A routine inverter clock correction (the
 health sensor's WARNING with the single reason `RTC_CORRECTION_ACTIVE`) counts
 as healthy with the note "clock correction running"; the health package turns a
 correction that lasts 180 s into FAILED, which shows as Attention. A stale or
