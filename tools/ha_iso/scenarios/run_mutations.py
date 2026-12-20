@@ -23,7 +23,7 @@ ISO = HERE.parent / "iso.py"
 # id, file under home-assistant/packages, old, new, suite, --only sections, --cases, the checks that must fail
 MUTATIONS = [
     ("M1_wording", "ecco_alerts.yaml", "Switch off large loads.", "Switch off all loads.", "alerts", "cat", "import_high", ["cat.import_high.text"]),
-    ("M2_threshold", "ecco_alerts.yaml", "> 10500", "> 10600", "alerts", "cat", "import_high", ["cat.import_high.raise"]),
+    ("M2_threshold", "ecco_alerts.yaml", "> 11000", "> 11300", "alerts", "cat", "import_high", ["cat.import_high.raise"]),
     ("M3_family", "ecco_alert_scripts.yaml", "{%- if short in ['SUPERVISOR_LOST', 'BRIDGE_LOST'] -%}deadman", "{%- if short in ['SUPERVISOR_LOST'] -%}deadman", "alerts", "raise", "", ["raise.family.ALR_BRIDGE_LOST"]),
     ("M4_replay", "ecco_alerts.yaml", "j.run_id == p_run and j.seq > p_seq", "j.run_id == p_run and j.seq >= p_seq", "alerts", "webhook", "", ["wh.replay"]),
     ("M5_nolatch", "ecco_alerts.yaml", "and is_state('binary_sensor.ecco_clock_dongle_ecco_recovery_required', 'on') }}", "}}", "alerts", "cat", "f4_fired", ["cat.f4_fired.miss5", "cat.f4_fired.miss6"]),

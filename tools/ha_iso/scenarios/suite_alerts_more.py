@@ -8,7 +8,7 @@ import json
 import re
 import time
 
-from .alertlib import APPROVED, DECISION, LATCHES, text_problems
+from .alertlib import APPROVED, DECISION, EVENT_KEYS, LATCHES, make_ctx, push_class, text_problems
 from .lab import Lab, dz
 from .suite_alerts import ARM, BAT, CNT, F4R, F4S, FAULT, GEN_ACT, REQ, RST, SUP, ack  # noqa: F401
 
@@ -129,11 +129,11 @@ def s_reset(c) -> None:
         lab.set_raw(ent, undo)
         _off_loop(c)
     c.clean()
-    lab.engine(house_w=11000)
+    lab.engine(house_w=11500)
     lab.run_script("ecco_alert_raise", {"key": "ALR_TEST", "level": "CRITICAL", "text": "t"})
     lab.wait_state("binary_sensor.ecco_alert_h1_import_high", "on", 25)
     lab.run_script("ecco_alert_reset", {"verified_at_display": True})
-    rec.check("reset.refused.import", "the reset is REFUSED while the import is above 10.5 kW (the hazard latch stays)", c.latches()["hazard"] == "on", (c.latches(), lab.state("binary_sensor.ecco_alert_h1_import_high")))
+    rec.check("reset.refused.import", "the reset is REFUSED while the import is above 11 kW (the hazard latch stays)", c.latches()["hazard"] == "on", (c.latches(), lab.state("binary_sensor.ecco_alert_h1_import_high")))
     lab.engine(house_w=450)
     _off_loop(c)
     c.clean()
@@ -756,3 +756,210 @@ def s_cat2(c) -> None:
     time.sleep(2.0)
     rec.check("cat2.counter.noise", "the counter returning from unavailable, or falling, is not a change", c.events("ALR_UNEXPLAINED_CHANGE", since=m) == [] and c.events("ALR_GRID_RETICKED_WHILE_LATCHED", since=m) == [], len(c.events(since=m)))
     c.clean()
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+# 12 the import rule of 20 Dec 2026 (owner decision): ALARM above 11 kW for 10 s (ALR_IMPORT_HIGH), WARN above 10.5 kW for two minutes (ALR_IMPORT_ELEVATED)
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+IMP_GRID = "sensor.ecco_grid_power"
+IMP_H1 = "binary_sensor.ecco_alert_h1_import_high"
+IMP_H1B = "binary_sensor.ecco_alert_h1b_import_elevated"
+IMP_KEYS = ("ALR_IMPORT_ELEVATED", "ALR_IMPORT_HIGH")
+IMP_CLAMP = "ecco_grid_power_ct_clamp"
+PEAKS = (10697, 10660, 10651, 10672, 10521)        # the measured peaks of the owner's night of 20 Dec 2026 (W); the gaps between them read 9.8 kW
+
+
+def _imp_quiet(c, m) -> bool:
+    """Nothing at all since the mark: no event of any key, no push, no key listed, no latch, both import sensors off."""
+    lab = c.lab
+    return (c.events(since=m) == [] and not c.pushes(m) and c.keys() == [] and c.only_latch(None) and lab.state(IMP_H1) == "off" and lab.state(IMP_H1B) == "off"
+            and lab.state("binary_sensor.ecco_alert_active") == "off")
+
+
+def s_import(c) -> None:
+    """The alert thresholds of 20 Dec 2026 on the real engine. Scenario ids for ECCO_CASES: ab, c, d, e, f, g, h1, h2 (offline oracle: test_ecco_alert_path.py, the import block)."""
+    import os
+
+    from .suite_alerts import _check_text
+
+    lab, rec = c.lab, c.rec
+    only = {x for x in os.environ.get("ECCO_CASES", "").split(",") if x}
+
+    def want(i: str) -> bool:
+        return not only or i in only
+
+    rec.section("12 the import rule: ALARM above 11 kW for 10 s, WARN above 10.5 kW for two minutes (owner decision 20 Dec 2026)")
+    rec.note("lever: the simulated house load (engine house_w); sensor.ecco_grid_power follows it (the check below reads it back). Time is real: the 2 minute delay, the 5 minute repeat and the 60 s clear are waited for, not shortened.")
+
+    # ---- (a) and (b): 10.6 kW for 100 s, then on to 140 s and the whole life of the WARN
+    if want("ab"):
+        c.clean()
+        m = c.mark()
+        t_set = time.time()
+        lab.engine(house_w=10600)
+        time.sleep(3.0)
+        g = float(lab.state(IMP_GRID) or 0)
+        rec.check("import.a.reads", "the simulated house load of 10.6 kW reads as about 10.6 kW on sensor.ecco_grid_power", 10500 < g < 10700, g)
+        time.sleep(max(0.0, 100.0 - (time.time() - t_set)))
+        rec.check("import.a.quiet", "(a) 10.6 kW for 100 s: no alert, no notification, the key list is empty, both import sensors read off", _imp_quiet(c, m), (c.events(since=m)[:1], len(c.pushes(m)), c.keys(), lab.state(IMP_H1B)))
+        got = c.wait_event("ALR_IMPORT_ELEVATED", "RAISE", m, 80)
+        t_raise = got[0]["rx"] - t_set if got else None
+        rec.check("import.b.raise", "(b) 10.6 kW held: ONE WARN ALR_IMPORT_ELEVATED is raised, about two minutes (115 to 135 s) after the import crossed the line", len(got) == 1 and (got[0]["data"] or {}).get("level") == "WARN" and t_raise is not None and 115 <= t_raise <= 135,
+                  (len(got), t_raise))
+        if len(got) != 1:
+            c.clean()
+            lab.engine(house_w=450)
+        else:
+            e = got[0]["data"]
+            time.sleep(1.5)
+            rec.check("import.b.event", "the ecco_alert event carries exactly the schema keys, a 12 hex id, producer HA_ECCO, no drill, source the WARN sensor", set(e) == EVENT_KEYS and len(str(e["alert_id"])) == 12 and e["drill"] is False and e["producer"] == "HA_ECCO" and e["source"] == IMP_H1B, sorted(e))
+            _check_text(rec, "import.b", "ALR_IMPORT_ELEVATED", e["text"], None)
+            ps = c.pushes(m)
+            p = ps[0] if ps else {}
+            d = p.get("data") or {}
+            rec.check("import.b.push", "ONE high-priority push (time-sensitive, tag ecco_alert_info, titled ECCO IMPORT_ELEVATED), no alarm stream, no critical push, no ACK action, the alert text as message",
+                      len(ps) == 1 and push_class(p) == "high" and d.get("priority") == "high" and d.get("tag") == "ecco_alert_info" and "channel" not in d and "actions" not in d and p.get("title") == "ECCO IMPORT_ELEVATED" and p.get("message") == e["text"],
+                      [(push_class(x), x.get("title")) for x in ps])
+            rec.check("import.b.nolatch", "no latch (the WARN never latches), the alert-active summary stays off, the escalation loop is not running, the alarm sensor is off, a persistent notice stands and the key is listed",
+                      c.only_latch(None) and lab.state("binary_sensor.ecco_alert_active") == "off" and lab.state("script.ecco_alert_escalation") == "off" and lab.state(IMP_H1) == "off" and c.notice("ALR_IMPORT_ELEVATED") is not None
+                      and c.keys() == ["IMPORT_ELEVATED"] and c.events("ALR_IMPORT_HIGH", since=m) == [], (c.latches(), c.keys()))
+            m2 = c.mark()
+            r1 = c.wait_event("ALR_IMPORT_ELEVATED", "REPEAT", m2, 330)
+            m3 = c.mark()
+            r2 = c.wait_event("ALR_IMPORT_ELEVATED", "REPEAT", m3, 330)
+            gap = (r2[0]["rx"] - r1[0]["rx"]) if (r1 and r2) else None
+            ps2 = c.pushes(m)
+            rec.check("import.b.repeat", "the WARN repeats at every 5 minute mark while it holds: two REPEAT events 285 to 315 s apart, one high push each, never critical", bool(r1) and bool(r2) and gap is not None and 285 <= gap <= 315 and len(ps2) == 3
+                      and not [x for x in ps2 if push_class(x) == "critical"], (bool(r1), bool(r2), gap, len(ps2)))
+            t_drop = time.time()
+            lab.engine(house_w=9800)
+            cl = c.wait_event("ALR_IMPORT_ELEVATED", "CLEAR", m3, 120)
+            t_clear = cl[0]["rx"] - t_drop if cl else None
+            time.sleep(1.0)
+            rec.check("import.b.clear", "the import back at 9.8 kW: the WARN is cleared 55 to 75 s later (the 60 s clear delay), its notice dismissed and the key forgotten; no latch was ever set",
+                      len(cl) == 1 and t_clear is not None and 55 <= t_clear <= 75 and c.notice("ALR_IMPORT_ELEVATED") is None and c.keys() == [] and c.only_latch(None), (len(cl), t_clear, c.keys()))
+            rec.note("repeat-stops-after-clear is not waited for here (another 5 minutes); it is covered by the offline simulator suite (import elevated: and it stops repeating once it has cleared)")
+            lab.engine(house_w=450)
+            c.clean()
+
+    # ---- (c) 11.2 kW for 12 s: the ALARM exactly as the old rule did
+    if want("c"):
+        c.clean()
+        m = c.mark()
+        lab.engine(house_w=11200)
+        got = c.wait_event("ALR_IMPORT_HIGH", "RAISE", m, 25)
+        time.sleep(2.0)
+        lab.engine(house_w=450)
+        e = got[0]["data"] if got else {}
+        rec.check("import.c.raise", "(c) 11.2 kW: ONE ALARM ALR_IMPORT_HIGH with the approved 11 kW text, hazard latch, a CRITICAL push (alarm stream, ACK action), a persistent notice, and NO ALR_IMPORT_ELEVATED",
+                  len(got) == 1 and e.get("level") == "ALARM" and e.get("text") == APPROVED["ALR_IMPORT_HIGH"][1] and c.only_latch("hazard") and bool(c.pushes(m, level="critical")) and c.notice("ALR_IMPORT_HIGH") is not None
+                  and c.events("ALR_IMPORT_ELEVATED", since=m) == [], (len(got), e.get("level"), c.latches()))
+        t0 = time.time()
+        time.sleep(max(0.0, 65.0 - (time.time() - t0)))
+        crit = c.pushes(m, level="critical", title_has="IMPORT_HIGH")
+        gaps = [round(b["t"] - a["t"], 1) for a, b in zip(crit, crit[1:])]
+        rec.check("import.c.repeat", "the alarm repeats every 30 s until acknowledged, even after the import fell back (at least 3 critical pushes in about 65 s, gaps of 25 to 35 s)", len(crit) >= 3 and all(25 <= x <= 35 for x in gaps), (len(crit), gaps))
+        ack(c)
+        time.sleep(3.0)
+        n_ack = len(c.pushes(m, level="critical", title_has="IMPORT_HIGH"))
+        time.sleep(65.0)
+        rec.check("import.c.ack", "after the acknowledgement the repeat stops (no critical push in the next 65 s) and the latch stays", len(c.pushes(m, level="critical", title_has="IMPORT_HIGH")) == n_ack and c.latches()["hazard"] == "on", (n_ack, c.latches()))
+        _off_loop(c)
+        c.clean()
+
+    # ---- (d) 11.2 kW for 5 s: nothing
+    if want("d"):
+        c.clean()
+        m = c.mark()
+        lab.engine(house_w=11200)
+        time.sleep(5.0)
+        lab.engine(house_w=450)
+        time.sleep(30.0)
+        rec.check("import.d.quiet", "(d) 11.2 kW for 5 s: nothing at all (a spike shorter than the 10 s delay)", _imp_quiet(c, m), (c.events(since=m)[:1], len(c.pushes(m))))
+        c.clean()
+
+    # ---- (e) the owner's real night: 30 s peaks of 10.5 to 10.7 kW with gaps at 9.8 kW
+    if want("e"):
+        c.clean()
+        m = c.mark()
+        seen_h1b = []
+        for pk in PEAKS:
+            lab.engine(house_w=pk)
+            time.sleep(30.0)
+            seen_h1b.append((lab.state(IMP_H1B), lab.state(IMP_H1), round(float(lab.state(IMP_GRID) or 0))))
+            lab.engine(house_w=9800)
+            time.sleep(20.0)
+        rec.check("import.e.quiet", "(e) the owner's night (peaks of 10697, 10660, 10651, 10672 and 10521 W for 30 s each, gaps at 9.8 kW): nothing at all, both import sensors read off at the end of every peak",
+                  _imp_quiet(c, m) and all(x[0] == "off" and x[1] == "off" for x in seen_h1b), (c.events(since=m)[:1], len(c.pushes(m)), seen_h1b))
+        c.clean()
+
+    # ---- (f) grid power unavailable: nothing
+    if want("f"):
+        c.clean()
+        m = c.mark()
+        lab.condition([IMP_CLAMP], "unavailable")
+        lab.engine(house_w=11500)
+        time.sleep(3.0)
+        st = lab.state(IMP_GRID)
+        time.sleep(147.0)
+        rec.check("import.f.quiet", "(f) the CT reading unavailable (so sensor.ecco_grid_power is unavailable) while the simulated house load is 11.5 kW, for 150 s: nothing at all, as before (it reads 0 W)", st in ("unavailable", "unknown") and _imp_quiet(c, m), (st, c.events(since=m)[:1], len(c.pushes(m))))
+        lab.condition([IMP_CLAMP], "ok")
+        lab.engine(house_w=450)
+        c.clean()
+
+    # ---- (g) the reset: refused while the ALARM sensor is on, allowed while only the WARN is on
+    if want("g"):
+        c.clean()
+        lab.run_script("ecco_alert_raise", {"key": "ALR_TEST", "level": "CRITICAL", "text": "t"})
+        lab.engine(house_w=11500)
+        ok_on = lab.wait_state(IMP_H1, "on", 25)
+        lab.run_script("ecco_alert_reset", {"verified_at_display": True})
+        time.sleep(1.0)
+        rec.check("import.g.refused", "(g) the reset is REFUSED while the import ALARM sensor is on (the hazard latch stays)", ok_on and c.latches()["hazard"] == "on", (ok_on, c.latches()))
+        _off_loop(c)
+        lab.engine(house_w=10700)
+        ok_off = lab.wait_state(IMP_H1, "off", 30)
+        ok_warn = lab.wait_state(IMP_H1B, "on", 160)
+        lab.run_script("ecco_alert_reset", {"verified_at_display": True})
+        time.sleep(1.5)
+        rec.check("import.g.allowed", "while only the WARN is on (10.7 kW, the alarm sensor off) the reset is ALLOWED: the latch is cleared and the key list emptied; the WARN does not block it",
+                  ok_off and ok_warn and c.only_latch(None) and lab.state("binary_sensor.ecco_alert_active") == "off" and lab.state(IMP_H1B) == "on" and "IMPORT_ELEVATED" not in c.keys(), (ok_off, ok_warn, c.latches(), c.keys()))
+        lab.engine(house_w=450)
+        c.clean()
+
+    # ---- (h1) an automation reload with the WARN open: the resync lists it again like the other keys
+    if want("h1"):
+        c.clean()
+        m = c.mark()
+        lab.engine(house_w=10700)
+        got = c.wait_event("ALR_IMPORT_ELEVATED", "RAISE", m, 160)
+        m2 = c.mark()
+        n_push = len(c.pushes(m))
+        lab.call("automation", "reload")
+        time.sleep(75.0)
+        ev2 = c.events("ALR_IMPORT_ELEVATED", since=m2)
+        rec.check("import.h1.resync", "(h) an automation reload with the WARN open: 60 s later the resync lists it again (an event, the key listed, its notice back), no latch, nothing critical, and the WARN sensor still reads on",
+                  len(got) == 1 and len(ev2) >= 1 and "IMPORT_ELEVATED" in c.keys() and c.notice("ALR_IMPORT_ELEVATED") is not None and c.only_latch(None) and not c.pushes(m, level="critical") and lab.state(IMP_H1B) == "on",
+                  (len(got), [(x["data"] or {}).get("event") for x in ev2], c.keys(), c.latches()))
+        rec.note(f"pushes for the WARN: {n_push} before the reload, {len(c.pushes(m))} after it (the resync is quiet for a key whose last alarm was acknowledged, as for every key)")
+        lab.engine(house_w=450)
+        c.clean()
+
+    # ---- (h2) a graceful restart of Home Assistant with the import high again: the WARN comes back after its own two minutes, nothing latches
+    if want("h2"):
+        c.clean()
+        r = lab.restart("graceful", down_s=8.0)
+        rec.check("import.h2.up", "(h) Home Assistant restarts gracefully", bool((r.get("start") or {}).get("running")), r)
+        lab.wait_for(lambda: lab.state("binary_sensor.ecco_alert_path_ready") is not None, 60)
+        c2 = make_ctx(lab, rec)
+        time.sleep(5.0)
+        m = c2.mark()
+        t_set = time.time()
+        lab.engine(house_w=10700)
+        time.sleep(60.0)
+        quiet60 = c2.events("ALR_IMPORT_ELEVATED", since=m) == [] and c2.events("ALR_IMPORT_HIGH", since=m) == []
+        got = c2.wait_event("ALR_IMPORT_ELEVATED", "RAISE", m, 120)
+        rec.check("import.h2.after", "after the restart the import at 10.7 kW raises the WARN after its own two minutes (not at once), exactly one, no alarm, no latch",
+                  quiet60 and len(got) == 1 and (got[0]["data"] or {}).get("level") == "WARN" and c2.events("ALR_IMPORT_HIGH", since=m) == [] and c2.only_latch(None), (quiet60, len(got), c2.latches()))
+        lab.engine(house_w=450)
+        c2.clean()

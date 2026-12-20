@@ -44,11 +44,14 @@ for key, (lvl, text, fam, kind) in A.APPROVED.items():
     if lvl in ("ALARM", "CRITICAL"):
         want = "deadman" if short in ("SUPERVISOR_LOST", "BRIDGE_LOST") else ("supervisor" if short == "SUPERVISOR_ALARM" else ("recovery" if short.startswith("RECOVERY") or short in ("BASELINE_TICK_OVERDUE", "LEASE_OVERDUE") else "hazard"))
     check(f"{key}: the table's latch family is the raise script's rule ({want})", fam == want, f"{fam} vs {want}")
-check("the catalogue has the 16 contract keys and the 4 additions of the package", len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]) == 16 and len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]) == 4,
+check("the catalogue has the 16 contract keys and the 5 additions of the package (ALR_IMPORT_ELEVATED, 20 Dec 2026, is the fifth)", len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]) == 16 and len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]) == 5,
       str((len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]), len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]))))
 check("ALR_DEADMAN_PRE does not promise (the 14 Dec wording 'is set to stop')", "is set to stop grid charging" in A.APPROVED["ALR_DEADMAN_PRE"][1] and "stops grid charging by itself" not in A.APPROVED["ALR_DEADMAN_PRE"][1])
 check("ALR_DONGLE_UNAVAILABLE says what happens if the dongle has failed", "if it has failed nothing is stopping grid charging" in A.APPROVED["ALR_DONGLE_UNAVAILABLE"][1])
 check("ALR_IMPORT_HIGH does not say 'only ever'", "only ever" not in A.APPROVED["ALR_IMPORT_HIGH"][1])
+check("ALR_IMPORT_HIGH names the 11 kW limit (owner decision 20 Dec 2026), no longer 10.5 kW", A.APPROVED["ALR_IMPORT_HIGH"][1].startswith("Grid import is above 11 kW.") and "10.5" not in A.APPROVED["ALR_IMPORT_HIGH"][1])
+check("ALR_IMPORT_ELEVATED is a WARN with no latch family, says two minutes and 'inside ECCO's 11 kW limit', and is an ADDED key", A.APPROVED["ALR_IMPORT_ELEVATED"][0] == "WARN" and A.APPROVED["ALR_IMPORT_ELEVATED"][2] is None and A.APPROVED["ALR_IMPORT_ELEVATED"][3] == "ADDED"
+      and "for two minutes" in A.APPROVED["ALR_IMPORT_ELEVATED"][1] and "inside ECCO's 11 kW limit" in A.APPROVED["ALR_IMPORT_ELEVATED"][1])
 check("the decision text of +180 s passes the 900-character rule", A.text_problems(A.DECISION, 900) == [], str(A.text_problems(A.DECISION, 900)))
 for bad, why in (("café", "not plain ASCII"), ("x" * 201, "201 characters"), ("Press END now.", "advice word"), ("Use Force.", "advice word"), ("accept it", "advice word"), ("START the charge", "advice word"), ("raise the limit", "advice word"),
                  ("increase it", "advice word")):
@@ -65,6 +68,7 @@ check("every case has a drive step", all(callable(c.get("drive")) for c in sa.CA
 check("every case that has a text variable has the placeholder in the approved text", all(all("{" + k + "}" in A.APPROVED[c["key"]][1] for k in (c.get("vars") or {})) for c in sa.CASES))
 check("every approved text with a placeholder has a case that fills it", all((("{reason}" in v[1] or "{held_back}" in v[1]) is False) or any(c["key"] == k and c.get("vars") for c in sa.CASES) for k, v in A.APPROVED.items() if k in [c["key"] for c in sa.CASES]))
 check("the suites define NAME, BUILD and run", all(hasattr(importlib.import_module("scenarios.suite_" + n), a) for n in ("alerts", "clocks", "scripts", "restart", "recorder", "egress") for a in ("NAME", "BUILD", "run")))
+check("the import scenarios (section import) exist and the import cases are in the table", hasattr(importlib.import_module("scenarios.suite_alerts_more"), "s_import") and {"import_high", "import_elevated"} <= set(ids) and "import" in sa.SECTIONS)
 check("the alert sections named in SECTIONS exist", all(hasattr(sa, "s_" + s) or hasattr(importlib.import_module("scenarios.suite_alerts_more"), "s_" + s) for s in sa.SECTIONS), str(sa.SECTIONS))
 
 print("-- the socket classifier")
