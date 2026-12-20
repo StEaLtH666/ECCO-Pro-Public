@@ -18,7 +18,7 @@ a Production screen is the status strip's.
 | `home` | side, garden | Home load, Solar, Battery (mini ring), Grid | Today dock, navigation tiles | dongle, ceiling, timer |
 | `gentle` | side, garden | the same; the 270 degree gauge on the cabinet from 640 px | | dongle, timer, reserve |
 | `masters` | band, corridor | Battery, Grid | | dongle, ceiling, timer |
-| `strategy` | band, sky | Solar forecast (today and tomorrow, marked Forecast) | advice bar | none |
+| `strategy` | band, sky | Solar forecast (today and tomorrow, marked Forecast); on a phone these words are in the advice bar, not a pin | advice bar | none |
 | `history` | band, sky | none | | none |
 
 Layouts follow the shell's own width (container queries; fixed numbers): narrow below 640 px (one column, scene 176 to 340 px high, docks
@@ -44,6 +44,9 @@ exactly as before (`crop` stays as the older name; a `focus` names its crop unle
   crop is clamped to the stage edge and is never dropped for that reason.
 - `chrome.dim_routes` (default: on for `battery`, `grid`, `solar`; off for `full` and `panorama`): the routes outside the page's subject are
   drawn at reduced strength, never removed, and never dimmed while the system is stopped (the alert look stays at full strength).
+- In `strategy` mode the `forecast` pin is a pin only from 640 px of shell width. On a phone (narrow) the scene is only 176 to 340 px high and the pin would lie on the array, so its words
+  ("Solar today 14.2 kWh, Tomorrow 9.8 kWh") are written into the advice bar under the scene instead (`adviceForecast` in the shell model); nothing is dropped, and the advice bar is
+  snugger on a phone (8 px above and below, a 1.3 line) so those words do not add height beyond need.
 - `chrome.pins`: a list of the pins to show (`home`, `solar`, `battery`, `grid`, `forecast`). **A grid pin that reports an outage or a
   reading that cannot be read is always kept**, whatever the list says.
 - `chrome.aura`: true or false for the glow ring on the battery cabinet; unset follows the mode.

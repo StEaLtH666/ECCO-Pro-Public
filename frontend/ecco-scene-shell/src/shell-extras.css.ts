@@ -34,11 +34,14 @@ export const SHELL_EXTRA_CSS = `
 .ecco-title-chip[data-compact] .ecco-title-chip__s {
   display: none;
 }
-/* the docked gauge sits on the battery cabinet: a glass disc behind its figure keeps the number legible over a bright plate */
+/* the docked gauge sits on the battery cabinet: a glass disc behind its figure keeps the number legible over a bright plate.
+   L1 (19 Dec 2026): the disc covers the whole gauge, scale marks included. It used to stop inside the ring of marks, so on the generic garden plate (the gauge now sits below the title
+   chip, over the lighter lawn) the marks lay straight on the picture: 2.4 : 1 against the 3 : 1 the rig wants. The unit beside the figure takes the primary text colour (the muted one measured
+   5.4 : 1 against the 7 : 1 a small text needs). */
 .ecco-scene__gauge::before {
   content: "";
   position: absolute;
-  inset: 30px;
+  inset: 0;
   z-index: -1;
   border-radius: 50%;
   background: var(--ecco-pin-fill);
@@ -56,6 +59,9 @@ export const SHELL_EXTRA_CSS = `
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
+}
+.ecco-scene__gauge .ecco-gauge__value .ecco-unit {
+  color: var(--ecco-text);
 }
 .ecco-scene__gauge[data-grey] {
   --ecco-a: var(--ecco-neutral);
@@ -126,6 +132,15 @@ export const SHELL_EXTRA_CSS = `
   }
   .ecco-nav-tile > .ecco-icon:last-child {
     display: none;
+  }
+  /* L1 (L1-4): on a phone the advice bar is snugger (8 px above and below, 12 px at the sides, a tighter line) so the forecast words that now sit in it do not push the page
+     over its budget; every word stays, nothing is cut */
+  .ecco-shell__docks > .ecco-advice-bar {
+    padding: 8px 12px;
+    gap: var(--ecco-s-2);
+  }
+  .ecco-shell__docks > .ecco-advice-bar p {
+    line-height: 1.3;
   }
 }
 `;
