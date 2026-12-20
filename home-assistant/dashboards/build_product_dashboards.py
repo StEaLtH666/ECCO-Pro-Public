@@ -922,15 +922,14 @@ CARD_INDENT = 10   # a card of a section sits ten spaces in, in every file of th
 # Settings and Scheduling (UI5, L8 C3): a view of THREE columns at most (like the main page). Measured in the offline render rig (handover of lane H1): a 1 + 3 split of a four column view stacks at
 # three columns (1440 px with the sidebar) and leaves two thirds of the row empty beside the Gentle card, which is why the view is three columns at most.
 SETTINGS_PAGE_COLUMNS = 3
-# UI5 K1 fix round (review of the K1 lane). K1 had put the Gentle settings and the slot editor each across the page width: that removed the half-empty row of a two column page (a tablet, a
-# 1280 px laptop) but made the page 440 to 640 px TALLER at the owner's desktop widths (REAL Home Assistant: 1615 to 2057 px at 1440, 1375 to 2012 px at 1920), so it is reverted: the Gentle
-# settings take ONE column and the slot editor TWO (SETTINGS_LEFT_SPAN, SETTINGS_RIGHT_SPAN), as before. The two column hole is closed another way: the Gentle settings card is drawn as TWO
-# cards of one column each (settings_part: now = what is in use and the slot editor button, controls = the mode, current, your manual settings, status and rule), and the slot editor takes
-# TWO grid rows (SETTINGS_EDITOR_ROW_SPAN) and is written FIRST. Home Assistant lays the sections out in a dense grid, so: at three columns the editor takes the first two columns beside both
-# halves, one above the other, in the third (the 1 + 2 page of before, mirrored); at two columns the editor takes the first two rows' full width and the two halves sit side by side under it (no
-# half-empty row); on a phone everything stacks in the order written (the editor is folded there, HA7, so the Gentle settings follow it at once). Nothing is removed: every control is in exactly one card.
-SETTINGS_LEFT_SPAN = 1
-SETTINGS_RIGHT_SPAN = 2
+# Settings and Scheduling, how the page is arranged (measured in a real Home Assistant 2026.12.2 frontend, lane K1). Two blocks: the Gentle settings take ONE column (SETTINGS_GENTLE_SPAN) and the guarded
+# slot editor TWO (SETTINGS_EDITOR_SPAN) and two grid rows (SETTINGS_EDITOR_ROW_SPAN). The Gentle settings card is drawn as TWO cards of one column each (settings_part: now = what is in use and the
+# slot editor button, controls = the mode, current, your manual settings, status and rule), and the slot editor is written FIRST. Home Assistant lays the sections out in a dense grid, so: at three
+# columns the editor takes the first two columns and the two Gentle cards stack, one above the other, in the third; at two columns the editor takes the full width and the two Gentle cards sit side
+# by side under it (no half-empty row); on a phone everything stacks in the order written (the editor is folded there, HA7, so the Gentle settings follow it at once). Nothing is removed: every
+# control is in exactly one card. (An earlier arrangement put each block across the page width; it removed the two column hole but made the page 440 to 640 px taller at desktop widths.)
+SETTINGS_GENTLE_SPAN = 1
+SETTINGS_EDITOR_SPAN = 2
 SETTINGS_EDITOR_ROW_SPAN = 2
 
 
@@ -1021,18 +1020,18 @@ def production_views(S) -> list[str]:
     out += strip_section(span=SETTINGS_PAGE_COLUMNS)
     # UI5 (L8 C3, owner item 8; K1 fix round): after the strip the page is four blocks. The heading across the top; the guarded time-slot editor, which folds on a phone (HA7), in a TWO column section that
     # takes two grid rows, where its six-slot table is compact from 900 px of its own width with a mouse (a touch screen keeps 44 px targets); then the Gentle settings as TWO one column sections (what is in
-    # use now, and the mode, the current and your manual settings with the four helper writes, nothing else). See the constants above for how the dense grid places them at one, two and three columns.
-    # The status strip stays the first block and the one holder of STOP GRID CHARGING; the editor has no stop control of its own. The three-section split of the main page's column (L3 C6) is NOT done:
-    # it waits for an isolated Home Assistant proof.
+    # use now, and the mode, the current and your manual settings with the four helper writes, nothing else). See the constants above for how the dense grid places them at one, two and three columns:
+    # at three columns the editor is the wide block (two columns) and the Gentle cards stack in the third column; at two columns the editor is on top and the Gentle cards sit side by side under it.
+    # The status strip stays the first block and the one holder of STOP GRID CHARGING; the editor has no stop control of its own.
     out += one_section([S.heading_card(V_CONTROL, 0, 0)], span=SETTINGS_PAGE_COLUMNS, comment=["================= SETTINGS AND SCHEDULING (the heading across the page) ================="])
     out += one_section([card_only(phone_folded_lines(S, (V_ADVANCED, 6, 1))),
-                        markdown("TOU defaults", "A new slot starts at 100 % (slot 1) or 5 % (slots 2 to 6). These are defaults only: every slot can be set to any value from\n0 to 100 %, and the saved profile keeps your values exactly as you saved them.", full=True)],
-                       span=SETTINGS_RIGHT_SPAN, row_span=SETTINGS_EDITOR_ROW_SPAN,
-                       comment=["================= TIME SLOTS (wide column, two of the three; beside both Gentle settings cards at three columns, above them at two): the guarded six-slot editor, which folds on a phone (HA7) ================="])
-    out += one_section([charging_card("settings", surface="flat", settings_part="now")], span=SETTINGS_LEFT_SPAN,
-                       comment=["================= GENTLE SETTINGS, part 1: the title, what is in use now (the control, the window, what it charges to, the requested current) and the button to the slot editor ================="])
-    out += one_section([charging_card("settings", surface="flat", settings_part="controls")], span=SETTINGS_LEFT_SPAN,
-                       comment=["================= GENTLE SETTINGS, part 2: the mode and current, your manual settings (target and finish time) with the four helper writes (nothing else is written from this card), the status and the rule ================="])
+                        markdown("Slot defaults", "A new slot starts at 100 % (slot 1) or 5 % (slots 2 to 6). These are defaults only: every slot can be set to any value from\n0 to 100 %, and the saved profile keeps your values exactly as you saved them.", full=True)],
+                       span=SETTINGS_EDITOR_SPAN, row_span=SETTINGS_EDITOR_ROW_SPAN,
+                       comment=["================= TIME SLOTS (two columns wide and two grid rows tall: beside the two Gentle settings cards at three columns, above them at two): the guarded six-slot editor, which folds on a phone (HA7) ================="])
+    out += one_section([charging_card("settings", surface="flat", settings_part="now")], span=SETTINGS_GENTLE_SPAN,
+                       comment=["================= GENTLE SETTINGS, part 1 (one column; the third column at three columns, under the editor at two): the title, what is in use now (the control, the window, what it charges to, the requested current) and the button to the slot editor ================="])
+    out += one_section([charging_card("settings", surface="flat", settings_part="controls")], span=SETTINGS_GENTLE_SPAN,
+                       comment=["================= GENTLE SETTINGS, part 2 (one column, under part 1 at three columns, beside it at two): the mode and current, your manual settings (target and finish time) with the four helper writes (nothing else is written from this card), the status and the rule ================="])
     # ---- 7 System Health ----
     out += view_head(*PRODUCTION_VIEWS[6])
     out += strip_section()

@@ -1316,7 +1316,7 @@ views:
             grid_options:
               columns: 48
               rows: auto
-      # ================= TIME SLOTS (wide column, two of the three; beside both Gentle settings cards at three columns, above them at two): the guarded six-slot editor, which folds on a phone (HA7) =================
+      # ================= TIME SLOTS (two columns wide and two grid rows tall: beside the two Gentle settings cards at three columns, above them at two): the guarded six-slot editor, which folds on a phone (HA7) =================
       - type: grid
         column_span: 2
         row_span: 2
@@ -1329,13 +1329,13 @@ views:
               columns: 48
               rows: auto
           - type: markdown
-            title: "TOU defaults"
+            title: "Slot defaults"
             content: >-
               A new slot starts at 100 % (slot 1) or 5 % (slots 2 to 6). These are defaults only: every slot can be set to any value from
               0 to 100 %, and the saved profile keeps your values exactly as you saved them.
             grid_options:
               columns: full
-      # ================= GENTLE SETTINGS, part 1: the title, what is in use now (the control, the window, what it charges to, the requested current) and the button to the slot editor =================
+      # ================= GENTLE SETTINGS, part 1 (one column; the third column at three columns, under the editor at two): the title, what is in use now (the control, the window, what it charges to, the requested current) and the button to the slot editor =================
       - type: grid
         column_span: 1
         cards:
@@ -1347,7 +1347,7 @@ views:
             plan: *plan
             gentle: *gentle_display
             settings_path: "/ecco-production/ecco-settings"
-      # ================= GENTLE SETTINGS, part 2: the mode and current, your manual settings (target and finish time) with the four helper writes (nothing else is written from this card), the status and the rule =================
+      # ================= GENTLE SETTINGS, part 2 (one column, under part 1 at three columns, beside it at two): the mode and current, your manual settings (target and finish time) with the four helper writes (nothing else is written from this card), the status and the rule =================
       - type: grid
         column_span: 1
         cards:

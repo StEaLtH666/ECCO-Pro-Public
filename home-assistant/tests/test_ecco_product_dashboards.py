@@ -950,19 +950,24 @@ if NODE:
 settings = prod["views"][5]
 sec = settings["sections"]
 check("Settings (K1 fix round): the status strip is the first block of the view, then the heading across the page, the guarded time-slot editor with its defaults note in TWO columns and TWO grid rows, then the Gentle settings as two one column cards (what is in use now; the controls), in a view of three columns at most, in this document order (the phone order); the editor is the 1 + 2 wide block of before and no section spans the whole page but the heading",
-      [s["column_span"] for s in sec] == [3, 3, B.SETTINGS_RIGHT_SPAN, B.SETTINGS_LEFT_SPAN, B.SETTINGS_LEFT_SPAN] == [3, 3, 2, 1, 1] and sec[0]["cards"][0]["type"] == "custom:ecco-status-strip-card" and len(sec[0]["cards"]) == 1
+      [s["column_span"] for s in sec] == [3, 3, B.SETTINGS_EDITOR_SPAN, B.SETTINGS_GENTLE_SPAN, B.SETTINGS_GENTLE_SPAN] == [3, 3, 2, 1, 1] and sec[0]["cards"][0]["type"] == "custom:ecco-status-strip-card" and len(sec[0]["cards"]) == 1
       and [[c["type"] for c in s["cards"]] for s in sec] == [["custom:ecco-status-strip-card"], ["heading"], ["custom:ecco-tou-settings-card", "markdown"], ["custom:ecco-charging-card"], ["custom:ecco-charging-card"]]
       and [s.get("row_span", 1) for s in sec] == [1, 1, B.SETTINGS_EDITOR_ROW_SPAN, 1, 1] and B.SETTINGS_EDITOR_ROW_SPAN == 2
       and [c.get("view") for s in sec[3:] for c in s["cards"]] == ["settings", "settings"] and [c.get("settings_part") for s in sec[3:] for c in s["cards"]] == ["now", "controls"]
-      and settings["max_columns"] == B.SETTINGS_PAGE_COLUMNS == 3 and settings.get("dense_section_placement") is True and B.SETTINGS_LEFT_SPAN + B.SETTINGS_RIGHT_SPAN == settings["max_columns"])
+      and settings["max_columns"] == B.SETTINGS_PAGE_COLUMNS == 3 and settings.get("dense_section_placement") is True and B.SETTINGS_GENTLE_SPAN + B.SETTINGS_EDITOR_SPAN == settings["max_columns"])
 gentle_shell = next(c for s in prod["views"][1]["sections"] for c in s["cards"] if c.get("type") == "custom:ecco-scene-shell")
 other_shells = [c for v in prod["views"][2:5] for s in v["sections"] for c in s["cards"] if c.get("type") == "custom:ecco-scene-shell"]
 check("K1 (F2): the Gentle page uses the shell's BAND layout (scene on top at its own crop height, the Gentle dock under it at the page width), so the scene can no longer be stretched to the height of a narrow dock column (a 1620 px high zoomed garden measured in a real Home Assistant at 1440 px); the other pages name no layout and keep their defaults",
       gentle_shell.get("layout") == B.GENTLE_LAYOUT == "band" and len(other_shells) == 3 and all("layout" not in c for c in other_shells))
-check("K1 (F3): the TOU defaults note takes the whole row of its section (it was a half width card with the other half of its row empty); the two Gentle settings cards are the SAME view in two parts and the part names are the only difference between them",
+check("K1 (F3): the slot defaults note takes the whole row of its section (it was a half width card with the other half of its row empty); the two Gentle settings cards are the SAME view in two parts and the part names are the only difference between them",
       next(c for c in sec[2]["cards"] if c["type"] == "markdown").get("grid_options") == {"columns": "full"}
       and {k: v for k, v in sec[3]["cards"][0].items() if k != "settings_part"} == {k: v for k, v in sec[4]["cards"][0].items() if k != "settings_part"}
       and sec[3]["cards"][0]["settings_part"] == "now" and sec[4]["cards"][0]["settings_part"] == "controls")
+settings_md = next(c for c in sec[2]["cards"] if c["type"] == "markdown")
+check("L1 (L1-6, L1-5): the defaults note is titled in plain words (Slot defaults; the production copy rule bans the three letter schedule word), its wording is unchanged, and no stale arrangement wording is left in the generated file or the builder (left column, wide column, ONE column on the LEFT, the three-section split waiting for a proof)",
+      settings_md.get("title") == "Slot defaults" and "TOU defaults" not in prod_text and "any value from 0 to 100 %" in " ".join(settings_md["content"].split())
+      and not re.search(r"GENTLE SETTINGS \(left column\)|TIME SLOTS \(wide column|ONE column on the LEFT|SETTINGS_LEFT_SPAN|SETTINGS_RIGHT_SPAN", prod_text + Path(B.__file__).read_text(encoding="utf-8"))
+      and "three-section split" not in Path(B.__file__).read_text(encoding="utf-8"))
 check("Settings: exactly ONE holder of STOP GRID CHARGING exists in the view (the strip's), the TOU card and the Gentle settings hold none, and no second strip",
       f4_holders(settings) in ([("custom:ecco-status-strip-card", "entities")], [("custom:ecco-scene-shell", "strip_entities"), ("custom:ecco-status-strip-card", "entities")])
       and sum(1 for s in sec for c in s["cards"] if c["type"] == "custom:ecco-status-strip-card") == 1 and settings["sections"][0]["cards"][0].get("f4_always") is True
