@@ -58,7 +58,7 @@
    "key": "ALR_IMPORT_HIGH",
    "level": "ALARM",
    "owner": "WP2",
-   "trigger": "sensor.ecco_grid_power above 10500 W for 10 s"
+   "trigger": "sensor.ecco_grid_power above 11000 W for 10 s (until 20 Dec 2026: 10500 W; see ALR_IMPORT_ELEVATED, a package addition, WARN above 10500 W for two minutes)"
   },
   {
    "key": "ALR_DONGLE_UNAVAILABLE",
@@ -381,13 +381,13 @@
    "value": "300 / 1200"
   },
   {
-   "evidence": "MEASURED: one episode above 10.5 kW in 8 days (A3)",
+   "evidence": "MEASURED: one episode above 10.5 kW in 8 days (A3); 20 Dec 2026 owner decision: the alarm moved to the 11 kW import ceiling because the inverter's own night charge reads 9.8 kW with peaks of 10.5 to 10.7 kW",
    "name": "H1 import alert",
    "owner": "WP2",
    "source": "A3",
    "status": "FROZEN (WP2)",
    "unit": "W",
-   "value": "10500 W for 10 s"
+   "value": "11000 W for 10 s"
   },
   {
    "evidence": "A3 section 10.1",
@@ -435,7 +435,7 @@
    "value": "3600"
   }
  ],
- "content_sha256": "a950389a101a84f1ad5a3bfcd5a237c0935f8ef1e51622720982ddff4f60e0d6",
+ "content_sha256": "16cdfa3799c19b55c43c139f5735333014865c9950412d7e3dd8d5c2bf7242f7",
  "contract_id": "ecco-contract/1",
  "contract_version": "1.0.0",
  "device_slug": "ecco_clock_dongle",

@@ -101,14 +101,14 @@ check("no IP address, host name or token in the packages", "192.168." not in all
 check("the header says the packages write nothing to the inverter or the dongle", "NOTHING IN THIS FILE WRITES THE INVERTER" in FILES["ecco_alert_scripts"])
 tpl = {e["unique_id"]: e for blk in DOCS["ecco_alerts"]["template"] for kind in blk.values() for e in kind}
 check("unique_id equals the object id of the name for every template entity", all(W.slug(e["name"]) == u for u, e in tpl.items()))
-for eid in ("ecco_alert_h1_import_high", "ecco_alert_h4_dongle_flags", "ecco_alert_h5_charging_without_lease", "ecco_alert_active", "ecco_alert_path_ready"):
+for eid in ("ecco_alert_h1_import_high", "ecco_alert_h1b_import_elevated", "ecco_alert_h4_dongle_flags", "ecco_alert_h5_charging_without_lease", "ecco_alert_active", "ecco_alert_path_ready"):
     check(f"contract entity binary_sensor.{eid} exists", eid in tpl)
 scripts = set(DOCS["ecco_alert_scripts"]["script"]) | set(DOCS["ecco_alerts"]["script"])
 for sc in ("ecco_alert_raise", "ecco_alert_channel_phone", "ecco_alert_channel_audible", "ecco_alert_channel_persistent", "ecco_alert_channel_second", "ecco_alert_reset",
            "ecco_alert_drill_inject", "ecco_alert_drill_pass"):
     check(f"contract script.{sc} exists", sc in scripts)
 autos = {a["id"] for a in DOCS["ecco_alerts"]["automation"]}
-for a in ("ecco_alert_f4_events", "ecco_alert_recovery_events", "ecco_alert_protection_data", "ecco_alert_import_high", "ecco_alert_dongle_unavailable",
+for a in ("ecco_alert_f4_events", "ecco_alert_recovery_events", "ecco_alert_protection_data", "ecco_alert_import_high", "ecco_alert_import_elevated", "ecco_alert_dongle_unavailable",
           "ecco_alert_unexplained_change", "ecco_alert_deadman_receive", "ecco_alert_session_arm", "ecco_alert_deadman_supervisor_fire", "ecco_alert_deadman_bridge_fire",
           "ecco_alert_hazard_latch", "ecco_alert_ack", "ecco_alert_ha_start_resync"):
     check(f"contract automation {a} exists", a in autos)
@@ -158,7 +158,8 @@ CONTRACT = {   # key: (level, drafted text with {reason} and {held_back})
     "ALR_PROTECTION_DATA_UNTRUSTED": ("CRITICAL", "Grid import data is not trusted while ECCO is charging from the grid. ECCO is lowering the charge current and is set to stop grid charging within 30 s. Change nothing. Check the inverter display."),
     # "ECCO only ever lowers its own charging" is not true of the integrated build: ECCO's own raises exist (Gentle plan, END, restore, Force; gated by T_cur) and the owner's TOU editor,
     # the Free Power START and the inverter's own time-of-use charging are not governed by the alert at all; the sentence says only what ECCO does where it can
-    "ALR_IMPORT_HIGH": ("ALARM", "Grid import is above 10.5 kW. Switch off large loads. ECCO lowers its own charging where it can; it does not control other loads or the inverter's own time-of-use charging."),
+    # 20 Dec 2026 (owner decision): the alarm limit is the owner's 11 kW import ceiling (it was 10.5 kW); the rest of the sentence is unchanged
+    "ALR_IMPORT_HIGH": ("ALARM", "Grid import is above 11 kW. Switch off large loads. ECCO lowers its own charging where it can; it does not control other loads or the inverter's own time-of-use charging."),
     # the dongle may have FAILED: "its own protection keeps running" was a guarantee the alert cannot give at the moment the dongle has stopped reporting
     "ALR_DONGLE_UNAVAILABLE": ("ALARM", "The ECCO dongle has not reported for 60 s. If it is still powered its own protection continues; if it has failed nothing is stopping grid charging. If charging, look at the inverter display."),
     "ALR_INVERTER_LINK_LOST": ("CRITICAL", "The dongle cannot talk to the inverter, so it cannot stop grid charging. At the display untick Grid on every slot."),
@@ -167,7 +168,7 @@ CONTRACT = {   # key: (level, drafted text with {reason} and {held_back})
     "ALR_SUPERVISOR_LOST": ("WARN", "The commissioning runner stopped reporting. Check the inverter display and the PC."),
     "ALR_DRILL_STALE": ("INFO", "The alert drill has not been run for 30 days. Run it before the next session."),
 }
-ADDED = {"ALR_DONGLE_FLAGS": "ALARM", "ALR_CHARGE_NO_LEASE": "ALARM", "ALR_DRILL": "CRITICAL", "ALR_SUPERVISOR_ALARM": "ALARM", "ALR_READINESS_LOST": "WARN", "ALR_INVENTORY_EXPIRING": "WARN", "ALR_GENTLE_STOPPED": "WARN"}
+ADDED = {"ALR_DONGLE_FLAGS": "ALARM", "ALR_CHARGE_NO_LEASE": "ALARM", "ALR_DRILL": "CRITICAL", "ALR_SUPERVISOR_ALARM": "ALARM", "ALR_READINESS_LOST": "WARN", "ALR_INVENTORY_EXPIRING": "WARN", "ALR_GENTLE_STOPPED": "WARN", "ALR_IMPORT_ELEVATED": "WARN"}
 s = aw()
 s.set_state(f"sensor.{D}_ecco_f4_last_reason", "OWNER_STOP")
 s.set_state(f"sensor.{D}_ecco_recovery_reason", "SUPERVISION_LOST")
@@ -309,22 +310,23 @@ for flag in ("stop_needs_owner", "import_ceiling", "monitor_blind"):
     check(f"dongle flags: {flag} alone raises ALR_DONGLE_FLAGS", len(ev(s, "ALR_DONGLE_FLAGS", "RAISE")) == 1)
     done(s)
 
-# the import alert: 10500 W for 10 s
+# the import ALARM: above 11000 W for 10 s (20 Dec 2026, owner decision: the owner's 11 kW ceiling; until then 10500 W)
 GP = "sensor.ecco_grid_power"
+H1, H1B = "binary_sensor.ecco_alert_h1_import_high", "binary_sensor.ecco_alert_h1b_import_elevated"
 s = aw()
-s.set_state(GP, "10600")
+s.set_state(GP, "11200")
 s.advance(9)
-check("import high: 9 s above 10.5 kW is not yet an alert", ev(s, "ALR_IMPORT_HIGH") == [])
+check("import high: 9 s above 11 kW is not yet an alert", ev(s, "ALR_IMPORT_HIGH") == [])
 s.advance(2)
-check("import high: 10 s above 10.5 kW raises ALARM (hazard latch, critical push)", len(ev(s, "ALR_IMPORT_HIGH", "RAISE")) == 1 and latches(s)["hazard"] == "on" and pushes(s, "critical"))
+check("import high: 10 s above 11 kW raises ALARM (hazard latch, critical push)", len(ev(s, "ALR_IMPORT_HIGH", "RAISE")) == 1 and latches(s)["hazard"] == "on" and pushes(s, "critical"))
 s.set_state(GP, "500")
 s.advance(11)
 check("import high: back below for 10 s clears it (the latch stays)", len(ev(s, "ALR_IMPORT_HIGH", "CLEAR")) == 1 and latches(s)["hazard"] == "on")
 done(s)
 s = aw()
-s.set_state(GP, "10500")
+s.set_state(GP, "11000")
 s.advance(60)
-check("import high: exactly 10500 W is not above the threshold", ev(s, "ALR_IMPORT_HIGH") == [])
+check("import high: exactly 11000 W is not above the threshold", ev(s, "ALR_IMPORT_HIGH") == [])
 s.set_state(GP, "11200")
 s.advance(5)
 s.set_state(GP, "400")
@@ -334,6 +336,123 @@ s.set_state("input_boolean.ecco_commissioning_session", "off")
 s.set_state(GP, "12000")
 s.advance(12)
 check("import high: NOT gated by the commissioning session (production safety)", len(ev(s, "ALR_IMPORT_HIGH", "RAISE")) == 1)
+done(s)
+# the old 10.5 kW rule is gone: the owner's normal night charge (about 9 kW plus the house, peaks of 10.5 to 10.7 kW) never rings the alarm, however long a peak is held
+s = aws()
+s.set_state(GP, "10700")
+s.advance(30 * 60)
+check("import high: 10.7 kW held for 30 minutes (the inverter's night charge plus a house peak) never raises the ALARM: no alarm event, no latch, no critical push, the alarm sensor stays off",
+      ev(s, "ALR_IMPORT_HIGH") == [] and latches(s) == {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "off"} and not pushes(s, "critical") and s.state(H1) == "off", str(latches(s)))
+done(s)
+
+# the import WARN (ALR_IMPORT_ELEVATED): above 10500 W for a continuous two minutes; WARN level, high-priority push, no latch, no alarm channel, not session-gated
+s = aws()
+s.set_state("input_boolean.ecco_commissioning_session", "off")        # not session-gated
+s.set_state(GP, "10600")
+s.advance(100)
+check("import elevated: 100 s above 10.5 kW raises nothing (no event, no push, no key, the sensor is off)", ev(s, "ALR_IMPORT_ELEVATED") == [] and not pushes(s) and s.state("input_text.ecco_alert_keys") == "" and s.state(H1B) == "off",
+      f"{ev(s, 'ALR_IMPORT_ELEVATED')[:1]} {len(pushes(s))}")
+s.advance(19)
+check("import elevated: 119 s is still not yet an alert", ev(s, "ALR_IMPORT_ELEVATED") == [] and not pushes(s))
+s.advance(3)
+got = ev(s, "ALR_IMPORT_ELEVATED", "RAISE")
+check("import elevated: 122 s above 10.5 kW raises exactly ONE WARN with the approved text", len(got) == 1 and got[0]["level"] == "WARN" and got[0]["producer"] == "HA_ECCO" and got[0]["source"] == H1B
+      and got[0]["text"] == "Grid import has stayed above 10.5 kW for two minutes. This is inside ECCO's 11 kW limit. If you can, switch off a large load." and W.text_problems(got[0]["text"]) == [], str(got[:1]))
+p = pushes(s)
+check("import elevated: one high-priority push (time-sensitive, tag ecco_alert_info), NOT the alarm channel and not critical; the persistent notice is posted",
+      len(p) == 1 and not pushes(s, "critical") and p[0][3]["data"].get("push", {}).get("interruption-level") == "time-sensitive" and p[0][3]["data"].get("tag") == "ecco_alert_info"
+      and "channel" not in p[0][3]["data"] and p[0][3]["title"] == "ECCO IMPORT_ELEVATED" and notice(s, "ALR_IMPORT_ELEVATED") is not None, str(p[:1]))
+check("import elevated: no latch, no alarm event, the alert-active summary stays off, the key is listed, the alarm sensor is off",
+      latches(s) == {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "off"} and ev(s, "ALR_IMPORT_HIGH") == [] and s.state("binary_sensor.ecco_alert_active") == "off"
+      and s.state("input_text.ecco_alert_keys").split(";") == ["IMPORT_ELEVATED"] and s.state(H1) == "off" and s.state("input_text.ecco_alert_cause") == "", s.state("input_text.ecco_alert_keys"))
+# the 5 minute repeat of every WARN: the repeat automation lists the new sensor, the WARN repeats at every 5 minute mark while it holds (the clock reads the minute marks 300, 600 ...)
+rep = {a["id"]: a for a in DOCS["ecco_alerts"]["automation"]}["ecco_alert_warn_repeat"]
+check("import elevated: the WARN repeat automation names the sensor", "binary_sensor.ecco_alert_h1b_import_elevated" in str(rep["actions"]) and "binary_sensor.ecco_alert_cond_deadman_pre" in str(rep["actions"]))
+base_r = len(ev(s, "ALR_IMPORT_ELEVATED", "REPEAT"))
+base_p = len(pushes(s))
+s.advance(130)                                                          # past t = 300 s
+n1 = len(ev(s, "ALR_IMPORT_ELEVATED", "REPEAT")) - base_r
+s.advance(300)                                                          # past t = 600 s
+n2 = len(ev(s, "ALR_IMPORT_ELEVATED", "REPEAT")) - base_r
+check("import elevated: repeats once at each 5 minute mark while the import stays above 10.5 kW (one push each, high priority, never critical)", n1 == 1 and n2 == 2 and len(pushes(s)) - base_p == 2 and not pushes(s, "critical"), f"{n1} {n2} {len(pushes(s)) - base_p}")
+s.set_state(GP, "9800")
+s.advance(59)
+check("import elevated: back at 9.8 kW it does not clear for 60 s (so a reading that hovers around the line does not raise a fresh WARN every few minutes)", len(ev(s, "ALR_IMPORT_ELEVATED", "CLEAR")) == 0 and notice(s, "ALR_IMPORT_ELEVATED") is not None)
+s.advance(3)
+check("import elevated: 60 s below the line clears it: a CLEAR event, the notice dismissed, the key forgotten, still no latch", len(ev(s, "ALR_IMPORT_ELEVATED", "CLEAR")) == 1 and notice(s, "ALR_IMPORT_ELEVATED") is None
+      and s.state("input_text.ecco_alert_keys") == "" and latches(s)["hazard"] == "off")
+n_rep = len(ev(s, "ALR_IMPORT_ELEVATED", "REPEAT"))
+s.advance(620)
+check("import elevated: and it stops repeating once it has cleared", len(ev(s, "ALR_IMPORT_ELEVATED", "REPEAT")) == n_rep)
+done(s)
+s = aws()
+s.set_state(GP, "10500")
+s.advance(600)
+check("import elevated: exactly 10500 W is not above the threshold", ev(s, "ALR_IMPORT_ELEVATED") == [] and not pushes(s))
+s.set_state(GP, "10600")
+s.advance(100)
+s.set_state(GP, "10400")
+s.advance(2)
+s.set_state(GP, "10600")
+s.advance(100)
+check("import elevated: a dip below the line restarts the two minutes (100 s + a 2 s dip + 100 s is not a continuous two minutes)", ev(s, "ALR_IMPORT_ELEVATED") == [] and s.state(H1B) == "off")
+s.advance(30)
+check("import elevated: and 130 s after the dip it raises", len(ev(s, "ALR_IMPORT_ELEVATED", "RAISE")) == 1)
+done(s)
+# the owner's real night (measured 20 Dec 2026): 9.8 kW with fridge, kettle and oven peaks of 10697, 10660, 10651, 10672 and 10521 W, each well under two minutes
+s = aws()
+for peak in (10697, 10660, 10651, 10672, 10521):
+    s.set_state(GP, "9800")
+    s.advance(45)
+    s.set_state(GP, str(peak))
+    s.advance(100)
+s.set_state(GP, "9800")
+s.advance(400)
+check("the owner's real night (five peaks of 10.5 to 10.7 kW, each 100 s, between stretches at 9.8 kW): nothing at all (no event, no push, no key, no latch, both sensors off)",
+      ev(s) == [] and not pushes(s) and s.state("input_text.ecco_alert_keys") == "" and latches(s) == {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "off"}
+      and s.state(H1) == "off" and s.state(H1B) == "off", f"{[(e['key'], e['event']) for e in ev(s)][:3]}")
+done(s)
+for bad_val in ("unavailable", "unknown", "", "none"):
+    s = aws()
+    s.set_state(GP, bad_val)
+    s.advance(600)
+    check(f"import: grid power reading {bad_val!r} raises nothing (it reads 0 W, as before)", ev(s, "ALR_IMPORT_ELEVATED") == [] and ev(s, "ALR_IMPORT_HIGH") == [] and not pushes(s) and s.state(H1) == "off" and s.state(H1B) == "off")
+    done(s)
+# the WARN stays quiet while the ALARM is on: it is never raised on top of a running alarm
+s = aws()
+s.set_state(GP, "10600")
+s.advance(100)                              # t = 165 s (the world starts at 65 s): the WARN's two minutes would be complete at t = 185 s
+s.set_state(GP, "11200")                    # the alarm sensor turns on at t = 175 s, before that: the WARN condition turns false and its count is dropped
+s.advance(30)
+check("import: a 10.6 kW stretch that becomes 11.2 kW raises the ALARM and never the WARN (the WARN condition needs the alarm sensor off)",
+      len(ev(s, "ALR_IMPORT_HIGH", "RAISE")) == 1 and ev(s, "ALR_IMPORT_ELEVATED") == [] and s.state(H1) == "on" and s.state(H1B) == "off", f"{[e['key'] for e in ev(s)]}")
+done(s)
+s = aws()
+s.set_state(GP, "10600")
+s.advance(125)                              # t = 190: the WARN is raised
+s.set_state(GP, "11200")                    # t = 190 s: the alarm sensor turns on at t = 200 s and the WARN's 60 s clear delay then runs out at t = 260 s
+s.advance(20)
+check("import: the ALARM and an open WARN: the alarm is raised on its own", len(ev(s, "ALR_IMPORT_HIGH", "RAISE")) == 1 and len(ev(s, "ALR_IMPORT_ELEVATED", "RAISE")) == 1)
+s.advance(70)
+check("import: the open WARN is cleared 60 s after the alarm sensor turns on (its notice is dismissed), the alarm and its latch stay", len(ev(s, "ALR_IMPORT_ELEVATED", "CLEAR")) == 1 and notice(s, "ALR_IMPORT_ELEVATED") is None
+      and notice(s, "ALR_IMPORT_HIGH") is not None and latches(s)["hazard"] == "on")
+done(s)
+s = aws()
+s.set_state(GP, "10600")
+s.advance(125)                              # t = 190: WARN raised
+s.advance(95)                               # t = 285 s
+s.set_state(GP, "11200")                    # the alarm sensor turns on at t = 295 s: the WARN is still on (its 60 s clear delay is running until t = 355 s) when the 300 s mark repeats the WARNs
+s.advance(25)
+check("import: the 5 minute repeat does not repeat the WARN on top of a running alarm", ev(s, "ALR_IMPORT_ELEVATED", "REPEAT") == [] and s.state(H1) == "on" and len(ev(s, "ALR_IMPORT_HIGH", "RAISE")) == 1, f"{s.state(H1)} {s.state(H1B)} {len(ev(s, 'ALR_IMPORT_ELEVATED', 'REPEAT'))}")
+done(s)
+s = aws()
+s.set_state(GP, "11200")
+s.advance(30)
+s.set_state(GP, "10700")
+s.advance(30)
+check("import: after an alarm the import at 10.7 kW does not raise the WARN at once (the two minutes count from the alarm sensor's turning off)", ev(s, "ALR_IMPORT_ELEVATED") == [] and len(ev(s, "ALR_IMPORT_HIGH", "CLEAR")) == 1)
+s.advance(100)
+check("import: and a further two minutes at 10.7 kW raise it", len(ev(s, "ALR_IMPORT_ELEVATED", "RAISE")) == 1 and latches(s)["hazard"] == "on")
 done(s)
 
 # dongle unavailable for 60 s
@@ -535,7 +654,7 @@ check("the reset with the statement clears every alert latch, the drill mode and
         and s.state("binary_sensor.ecco_alert_active") == "off" and notice(s, "ALR_LEASE_OVERDUE") is None)
 s.advance(200)
 check("and the escalation loop has stopped", len(pushes(s, "critical")) <= 2, str(len(pushes(s, "critical"))))
-for ent, val, why in ((F4S, "UNCONFIRMED", "F4 not confirmed"), (FAULT, "on", "an unresolved recovery fault"), (GP, "11000", "import above 10.5 kW"),
+for ent, val, why in ((F4S, "UNCONFIRMED", "F4 not confirmed"), (FAULT, "on", "an unresolved recovery fault"), (GP, "11500", "import above 11 kW"),
                       ("binary_sensor.ecco_gentle_alert_monitor_blind", "on", "a dongle flag")):
     s = aw()
     s.run_script("ecco_alert_raise", {"key": "ALR_TEST", "level": "CRITICAL", "text": "t"})
@@ -544,6 +663,25 @@ for ent, val, why in ((F4S, "UNCONFIRMED", "F4 not confirmed"), (FAULT, "on", "a
     s.run_script("ecco_alert_reset", {"verified_at_display": True})
     check(f"the reset is REFUSED while {why} holds", latches(s)["hazard"] == "on")
     done(s)
+# 20 Dec 2026: 10.8 kW is no longer a reason to refuse the reset (the alarm limit is 11 kW); the WARN does not block it either, and the reset clears its key and notice like the others
+s = aws()
+s.run_script("ecco_alert_raise", {"key": "ALR_TEST", "level": "CRITICAL", "text": "t"})
+s.set_state(GP, "10800")
+s.advance(130)
+check("reset: with 10.8 kW the WARN is open (the alarm sensor is off) and a hazard latch is set", s.state(H1) == "off" and s.state(H1B) == "on" and notice(s, "ALR_IMPORT_ELEVATED") is not None and latches(s)["hazard"] == "on")
+s.run_script("ecco_alert_reset", {"verified_at_display": True})
+check("reset: an open import WARN does NOT block the reset: the latch is cleared, the key list is emptied and the WARN's notice is dismissed", latches(s)["hazard"] == "off" and s.state("input_text.ecco_alert_keys") == ""
+      and notice(s, "ALR_IMPORT_ELEVATED") is None and s.state(H1B) == "on")
+s.advance(310)
+check("reset: the WARN still holds, so its own 5 minute repeat lists it again (an unlisted key comes back as a RAISE event, as for every key) and posts its notice (no latch is set again)", len(ev(s, "ALR_IMPORT_ELEVATED", "RAISE")) == 2 and "IMPORT_ELEVATED" in s.state("input_text.ecco_alert_keys").split(";")
+      and notice(s, "ALR_IMPORT_ELEVATED") is not None and latches(s)["hazard"] == "off")
+done(s)
+s = aws()
+s.set_state(GP, "11500")
+s.advance(15)
+s.run_script("ecco_alert_reset", {"verified_at_display": True})
+check("reset: while the import ALARM sensor is on the reset is refused and the latch stays (the old behaviour, now at 11 kW)", s.state(H1) == "on" and latches(s)["hazard"] == "on")
+done(s)
 s = aw()
 s.set_state(REQ, "on")
 s.set_state(RST, "PROTECTED")
@@ -845,6 +983,24 @@ s.advance(70)
 check("a notice whose condition is off is dismissed by the resync", notice(s, "ALR_F4_FIRED") is None and s.state("input_text.ecco_alert_keys") == "")
 check("the INFO alerts are not re-sent by a resync", not [e for e in ev(s) if e["event"] in ("REPEAT", "RAISE") and e["level"] == "INFO" and e["t"] > int(s.t) - 70])
 done(s)
+# 20 Dec 2026: the import WARN behaves like the other keys across a reload or a restart (the resync lists the sensor)
+s = aws()
+s.set_state(GP, "10700")
+s.advance(130)
+n_rep = len(ev(s, "ALR_IMPORT_ELEVATED"))
+n_push = len(pushes(s))
+s.fire_event("automation_reloaded", {})
+s.advance(59)
+check("import elevated: nothing happens before 60 s after a reload", len(ev(s, "ALR_IMPORT_ELEVATED")) == n_rep)
+s.advance(2)
+check("import elevated: 60 s after a reload an open WARN is listed again (the resync empties the key list first, so it comes back as a RAISE event) with its notice and, like every key whose last alarm was acknowledged before the reload (HA-12), without a new push (never critical, no latch)", len(ev(s, "ALR_IMPORT_ELEVATED")) == n_rep + 1
+      and "IMPORT_ELEVATED" in s.state("input_text.ecco_alert_keys").split(";") and notice(s, "ALR_IMPORT_ELEVATED") is not None and len(pushes(s)) == n_push and not pushes(s, "critical")
+      and latches(s)["hazard"] == "off")
+s.set_state(GP, "9800")
+s.advance(70)
+check("import elevated: and once the import is below the line again it clears as before (CLEAR, notice dismissed, key forgotten)", len(ev(s, "ALR_IMPORT_ELEVATED", "CLEAR")) == 1 and notice(s, "ALR_IMPORT_ELEVATED") is None
+      and "IMPORT_ELEVATED" not in s.state("input_text.ecco_alert_keys").split(";"))
+done(s)
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------- [10] review RC
 T.section("10 review of release candidate d61ffb4 (HA-01, HA-03, HA-08, HA-11, HA-12, the wording check)")
@@ -1099,6 +1255,9 @@ check("ALR_DEADMAN_PRE: the dongle is SET to stop (no guarantee) and the display
 check("ALR_PROTECTION_DATA_UNTRUSTED: is lowering, is set to stop, Change nothing, and the display check", all(w in by_key["ALR_PROTECTION_DATA_UNTRUSTED"] for w in ("is lowering the charge current", "is set to stop grid charging within 30 s", "Change nothing", "Check the inverter display"))
       and "has lowered" not in by_key["ALR_PROTECTION_DATA_UNTRUSTED"])
 check("ALR_IMPORT_HIGH no longer claims that ECCO only ever lowers its own charging (the integrated build has gated raises and ungated owner paths)", "only ever" not in by_key["ALR_IMPORT_HIGH"] and "lowers its own charging where it can" in by_key["ALR_IMPORT_HIGH"])
+check("ALR_IMPORT_HIGH names the 11 kW limit; ALR_IMPORT_ELEVATED says two minutes, that it is inside ECCO's 11 kW limit, and offers one soft action",
+      by_key["ALR_IMPORT_HIGH"].startswith("Grid import is above 11 kW.") and "10.5" not in by_key["ALR_IMPORT_HIGH"]
+      and by_key["ALR_IMPORT_ELEVATED"] == "Grid import has stayed above 10.5 kW for two minutes. This is inside ECCO's 11 kW limit. If you can, switch off a large load.")
 check("no alert text guarantees a protection: none says always, guaranteed, cannot fail or keeps running", not [k for k, t in by_key.items() if _re0.search(r"\b(always|guarantee[d]?|cannot fail|keeps running)\b", t, _re0.I)], str([k for k, t in by_key.items() if _re0.search(r"\b(always|guarantee[d]?|cannot fail|keeps running)\b", t, _re0.I)]))
 done(nz)
 done(s)

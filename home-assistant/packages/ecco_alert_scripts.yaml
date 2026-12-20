@@ -472,7 +472,9 @@ script:
       - stop: "second contact not named by the owner yet (placeholder)"
 
   # The owner's reset: the ONLY way an alert latch is cleared. It needs the owner's statement that the display was checked and that nothing is charging
-  # that should not be, and it refuses while a condition that means "still dangerous" holds. It never clears, touches or calls anything of the dongle.
+  # that should not be, and it refuses while a condition that means "still dangerous" holds (the import ALARM sensor among them; the import WARN
+  # ALR_IMPORT_ELEVATED does NOT block a reset, it only has its notice dismissed with the others and is listed again by its own 5 minute repeat while it still holds).
+  # It never clears, touches or calls anything of the dongle.
   ecco_alert_reset:
     alias: "ECCO ALERT - owner reset after verification (clears the alert latches only)"
     icon: mdi:alarm-light-off-outline
@@ -532,6 +534,7 @@ script:
             - ALR_LEASE_OVERDUE
             - ALR_PROTECTION_DATA_UNTRUSTED
             - ALR_IMPORT_HIGH
+            - ALR_IMPORT_ELEVATED
             - ALR_DONGLE_UNAVAILABLE
             - ALR_INVERTER_LINK_LOST
             - ALR_UNEXPLAINED_CHANGE
