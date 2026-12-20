@@ -772,8 +772,8 @@ PEAKS = (10697, 10660, 10651, 10672, 10521)        # the measured peaks of the o
 def _imp_quiet(c, m) -> bool:
     """Nothing at all since the mark: no event of any key, no push, no key listed, no latch, both import sensors off."""
     lab = c.lab
-    return (c.events(since=m) == [] and not c.pushes(m) and c.keys() == [] and c.only_latch(None) and lab.state(IMP_H1) == "off" and lab.state(IMP_H1B) == "off"
-            and lab.state("binary_sensor.ecco_alert_active") == "off")
+    return (c.events(since=m) == [] and not c.pushes(m) and c.keys() == [] and c.only_latch(None) and lab.state(IMP_H1) == "off" and lab.state(IMP_H1B) in ("off", "unknown")
+            and lab.state("binary_sensor.ecco_alert_active") == "off")      # a delayed template sensor reads unknown (not on) until its first change settles, for the first minute after a start
 
 
 def s_import(c) -> None:
@@ -801,7 +801,7 @@ def s_import(c) -> None:
         g = float(lab.state(IMP_GRID) or 0)
         rec.check("import.a.reads", "the simulated house load of 10.6 kW reads as about 10.6 kW on sensor.ecco_grid_power", 10500 < g < 10700, g)
         time.sleep(max(0.0, 100.0 - (time.time() - t_set)))
-        rec.check("import.a.quiet", "(a) 10.6 kW for 100 s: no alert, no notification, the key list is empty, both import sensors read off", _imp_quiet(c, m), (c.events(since=m)[:1], len(c.pushes(m)), c.keys(), lab.state(IMP_H1B)))
+        rec.check("import.a.quiet", "(a) 10.6 kW for 100 s: no alert, no notification, the key list is empty, neither import sensor reads on", _imp_quiet(c, m), (c.events(since=m)[:1], len(c.pushes(m)), c.keys(), lab.state(IMP_H1B)))
         got = c.wait_event("ALR_IMPORT_ELEVATED", "RAISE", m, 80)
         t_raise = got[0]["rx"] - t_set if got else None
         rec.check("import.b.raise", "(b) 10.6 kW held: ONE WARN ALR_IMPORT_ELEVATED is raised, about two minutes (115 to 135 s) after the import crossed the line", len(got) == 1 and (got[0]["data"] or {}).get("level") == "WARN" and t_raise is not None and 115 <= t_raise <= 135,
