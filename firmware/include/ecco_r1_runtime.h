@@ -3116,10 +3116,11 @@ struct R1LeaseIn {
   uint16_t original_a = 0, floor_a = 0, max_a = 0;
   uint8_t forced = 0, changes = 0;
   uint32_t ceiling_w = 0, bound_s = 0, end_epoch = 0, start_epoch = 0;
+  uint32_t cap_w = (uint32_t) kImportCeilingDefaultW;  // the LIVE import cap of the stored supply limit (default: the factory 63 A cap); the glue always sets it
   bool adjusted = false;  // register 230 is not at its original
   uint8_t planned_owed = 0;
 };
-// The record the store should hold now: the open lease's extras, else CLEAR. A latched ceiling that is out of range is stored as 0 (none: the 11 kW default); the lease engine
+// The record the store should hold now: the open lease's extras, else CLEAR. A latched ceiling that is out of range (or above the live cap) is stored as 0 (none: the 11 kW default); the lease engine
 // never produces one, a corrupted RAM value must not make the sidecar write an unreadable record.
 inline LeaseRecordV2 r1_lease_want(const R1LeaseIn &in) {
   LeaseRecordV2 r;
@@ -3133,7 +3134,8 @@ inline LeaseRecordV2 r1_lease_want(const R1LeaseIn &in) {
   r.staged_max_a = in.max_a;
   r.forced_used = in.forced;
   r.changes_used = in.changes;
-  r.latched_ceiling_w = (in.ceiling_w >= kLeaseCeilingMinW && in.ceiling_w <= kLeaseCeilingMaxW) ? in.ceiling_w : 0u;
+  const uint32_t cap = (uint32_t) bounded_cap_w((int32_t) in.cap_w);  // the live cap bounds what is stored (never above the envelope kLeaseCeilingMaxW)
+  r.latched_ceiling_w = (in.ceiling_w >= kLeaseCeilingMinW && in.ceiling_w <= kLeaseCeilingMaxW && in.ceiling_w <= cap) ? in.ceiling_w : 0u;
   r.bound_s = in.bound_s;
   r.end_epoch = in.end_epoch;
   r.start_epoch = in.start_epoch;

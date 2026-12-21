@@ -38,8 +38,9 @@ kMaxWindowAheadS = 20400
 kMaxLeaseS = 21000
 kImportCeilingDefaultW = 11000
 kImportCeilingMinW = 3000
-kImportCeilingMaxW = 11000   # THE ENFORCED LIMIT (owner, 2 Dec 2026); upgrade path in the header and docs/dev/gentle-charge-import-limit.md
-kSupplyFuseA = 63
+kImportCeilingMaxW = 19000   # the compile-time HARD ENVELOPE (NOT the limit in force: that is min(envelope, the live cap of the stored supply limit, 63 A = 11,000 W at the factory value)); upgrade path in the header and docs/dev/gentle-charge-import-limit.md
+kSupplyFuseFactoryA = 63
+kSupplyFuseHardMaxA = 100
 kSupplyMinVoltageV = 216
 kSupplyMarginW = 2000
 kImportMarginW = 100
@@ -381,6 +382,7 @@ class PlanIn:
     now_epoch: int = 0
     last_seq: int = kNever
     latched_window_end: int = 0
+    supply_cap_w: int = kImportCeilingDefaultW  # context: the LIVE import cap of the stored supply limit (default: the factory 63 A cap of 11,000 W); the glue always sets it
 
 
 @dataclass
@@ -828,7 +830,7 @@ def plan_check(p):
             (p.floor_a != 0 and not valid_amps(p.floor_a, kHardFloorA, kOriginalMaxA)) or \
             (p.ceiling_a != 0 and p.floor_a != 0 and p.floor_a > p.ceiling_a):
         return R_PLAN_BAD_LIMITS
-    if p.import_ceiling_w != 0 and (p.import_ceiling_w < kImportCeilingMinW or p.import_ceiling_w > kImportCeilingMaxW):
+    if p.import_ceiling_w != 0 and (p.import_ceiling_w < kImportCeilingMinW or p.import_ceiling_w > min(p.supply_cap_w, kImportCeilingMaxW)):
         return R_PLAN_BAD_IMPORT
     return R_ACCEPT
 

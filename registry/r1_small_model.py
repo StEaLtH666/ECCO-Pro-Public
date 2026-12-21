@@ -205,7 +205,7 @@ LEASE_V2_BOUND_BYTES = 28
 LEASE_V2_BINDING_DOMAIN = b"ECCO-LEASE-v2"
 LV2_CLEAR, LV2_ACTIVE = 0, 1
 LVK_NONE, LVK_GENTLE, LVK_FREE_POWER, LVK_DUMP = range(4)
-kLeaseCeilingMinW, kLeaseCeilingMaxW = 3000, 11000
+kLeaseCeilingMinW, kLeaseCeilingMaxW = 3000, 19000  # the sidecar record may hold a latch from the plan minimum to the hard ENVELOPE (NOT the limit in force); the live cap bounds what is used
 RL_OK = 0
 
 
@@ -259,10 +259,11 @@ def lease_defect(r: LeaseRecordV2) -> int:
     return SM_NONE
 
 
-def lease_restore_ceiling(load: int, r: LeaseRecordV2, lease_open: bool, original_a: int) -> int:
+def lease_restore_ceiling(load: int, r: LeaseRecordV2, lease_open: bool, original_a: int, cap_w: int = K.kImportCeilingDefaultW) -> int:
+    """The latch to put back at boot, never above the LIVE cap (cap_w; the default is the factory 63 A cap of 11,000 W). A stored latch above the cap is brought down to it, not dropped."""
     if load != RL_OK or not lease_open or lease_defect(r) != SM_NONE or r.state != LV2_ACTIVE or r.kind != LVK_GENTLE or r.original_a != original_a or r.latched_ceiling_w == 0:
         return 0
-    return r.latched_ceiling_w
+    return min(r.latched_ceiling_w, K.bounded_cap_w(cap_w))
 
 
 def inhibit_active(until: int, readable: bool, clock_trusted: bool, now_epoch: int, ha_lost: bool, ha_lost_s: int) -> bool:

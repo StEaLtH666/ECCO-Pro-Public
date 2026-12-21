@@ -487,7 +487,7 @@ class Dongle(R1Mixin, LegacyMixin, GentleMixin):
         if self.lease:
             P_("gentle_charge_commanded_current", self.live.r230)
             P_("gentle_charge_original_current", self.original_a)
-            P_("gentle_charge_import_ceiling_in_force", self.lease["ceiling_w"] or K.kImportCeilingMaxW)
+            P_("gentle_charge_import_ceiling_in_force", self.lease["ceiling_w"] or K.kImportCeilingDefaultW)
             P_("gentle_charge_changes_this_lease", self.lease["changes"])
             P_("gentle_charge_forced_decreases", self.lease["forced_dec"])
         P_("ecco_planned_stop_owed_slots", S.slots_text(self.planned.owed_mask if self.planned.state == S.PSS_OWED else 0, 24))

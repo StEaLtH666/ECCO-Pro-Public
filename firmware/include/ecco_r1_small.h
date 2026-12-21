@@ -199,8 +199,9 @@ using LeaseBytes = std::array<uint8_t, LEASE_V2_SIZE>;
 constexpr char LEASE_V2_BINDING_DOMAIN[] = "ECCO-LEASE-v2";
 enum LeaseV2State : uint8_t { LV2_CLEAR = 0, LV2_ACTIVE = 1 };
 enum LeaseV2Kind : uint8_t { LVK_NONE = 0, LVK_GENTLE = 1, LVK_FREE_POWER = 2, LVK_DUMP = 3 };
-constexpr uint32_t kLeaseCeilingMinW = 3000;   // the Gentle plan's own ceiling is accepted only within [3000, 11000] W (0 = none)
-constexpr uint32_t kLeaseCeilingMaxW = 11000;  // the 11 kW import ceiling is retained and never raised
+constexpr uint32_t kLeaseCeilingMinW = 3000;   // the Gentle plan's own ceiling is accepted only within [3000, live cap] W (0 = none)
+constexpr uint32_t kLeaseCeilingMaxW = 19000;  // the compile-time hard ENVELOPE (= ecco_r1::kImportCeilingMaxW; NOT the limit in force): a RECORD may hold any latch up to it, the live cap of the supply limit bounds what is used
+static_assert(kLeaseCeilingMaxW == (uint32_t) kImportCeilingMaxW && kLeaseCeilingMinW == (uint32_t) kImportCeilingFloorW, "the sidecar bounds are the envelope and the plan minimum of the contract header");
 
 struct LeaseRecordV2 {
   uint8_t state = LV2_CLEAR;
@@ -263,7 +264,9 @@ constexpr LeaseRecordV2 seal_lease(LeaseRecordV2 r) {
   r.binding = lease_binding(encode_lease(r));
   return r;
 }
-// A CLEAR record is all zero but its binding; an ACTIVE record has a known kind, only register 230 may be adjusted, and the latched ceiling is 0 (none) or within [3000, 11000] W.
+// A CLEAR record is all zero but its binding; an ACTIVE record has a known kind, only register 230 may be adjusted, and the latched ceiling is 0 (none) or within [3000 W, the hard envelope].
+// The envelope is a property of the RECORD, not of the live setting: a lease latched under a raised supply limit stays readable after the setting was reduced and the dongle rebooted (it is not a
+// defect). The live cap is applied when the value is USED: lease_restore_ceiling() below and r1_lease_want() in ecco_r1_runtime.h.
 constexpr uint8_t lease_defect(const LeaseRecordV2 &r) {
   if (r.binding != lease_binding(encode_lease(r))) return SM_BINDING;
   if (r.state == LV2_CLEAR) {
@@ -278,10 +281,12 @@ constexpr uint8_t lease_defect(const LeaseRecordV2 &r) {
   return SM_NONE;
 }
 // The latched ceiling to put back at boot: only from a readable, undamaged, ACTIVE Gentle record of the SAME lease (the original current equals the lease engine's own) while the lease engine
-// reports its lease open. 0 = nothing to restore (the lease engine's default stands). Never above 11,000 W (the defect check bounds it).
-constexpr uint32_t lease_restore_ceiling(uint8_t load, const LeaseRecordV2 &r, bool lease_open, uint16_t original_a) {
+// reports its lease open. 0 = nothing to restore (the lease engine's default stands). Never above the LIVE CAP (cap_w, the import cap of the stored supply limit; default = the factory 63 A cap of
+// 11,000 W, the glue always passes the live one) and so never above the hard envelope (the defect check bounds the record to it): a stored latch above the cap is brought DOWN to the cap, not dropped.
+constexpr uint32_t lease_restore_ceiling(uint8_t load, const LeaseRecordV2 &r, bool lease_open, uint16_t original_a, uint32_t cap_w = (uint32_t) kImportCeilingDefaultW) {
   if (load != RL_OK || !lease_open || lease_defect(r) != SM_NONE || r.state != LV2_ACTIVE || r.kind != LVK_GENTLE || r.original_a != original_a || r.latched_ceiling_w == 0) return 0;
-  return r.latched_ceiling_w;  // lease_defect() has bounded it to [3000, 11000] W: it can never be above the 11 kW envelope
+  const uint32_t cap = (uint32_t) bounded_cap_w((int32_t) cap_w);
+  return r.latched_ceiling_w < cap ? r.latched_ceiling_w : cap;  // lease_defect() has bounded the record to [3000, envelope] W; the live cap bounds what is used
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

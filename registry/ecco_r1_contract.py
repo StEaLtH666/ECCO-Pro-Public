@@ -24,7 +24,25 @@ DEVICE_SLUG = "ecco_clock_dongle"
 # ---------------------------------------------------------------------------------------------------------------------
 # Frozen constants (the names and values of the header)
 # ---------------------------------------------------------------------------------------------------------------------
-kImportCeilingMaxW = 11000
+# The incoming supply limit (owner setting in amps) and the import ceiling it bounds. kImportCeilingMaxW is the compile-time HARD ENVELOPE (NOT the limit in force): the limit in force is
+# min(envelope, live cap of the stored setting), and the DEFAULT operating ceiling stays kImportCeilingDefaultW at every gate even after the setting is raised.
+kImportCeilingMaxW = 19000
+kImportCeilingDefaultW = 11000
+kImportCeilingFloorW = 3000
+kSupplyMinVoltageV = 216
+kSupplyMarginW = 2000
+kSupplyLimitFactoryA = 63
+kSupplyLimitMinA = 25
+kSupplyLimitHardMaxA = 100
+kSupplyLimitCheckMul = 1000003
+kSupplyLimitCheckAdd = 12345
+kSupplyRefuseNone = 0
+kSupplyRefuseRange = 1
+kSupplyRefuseNotArmed = 2
+kSupplyRefuseBusy = 3
+kSupplyLimitOk = 0
+kSupplyLimitDefectRange = 1
+kSupplyLimitDefectCheck = 2
 kGateMarginW = 500
 kChargerMilliWPerA = 53500
 kChargerPlateauW = 8985
@@ -171,7 +189,60 @@ def charger_ac_w(amps: int) -> int:
 
 
 def effective_ceiling_w(latched_w: int) -> int:
-    return kImportCeilingMaxW if latched_w <= 0 else min(latched_w, kImportCeilingMaxW)
+    """0 (or less) = nothing latched = the 11,000 W DEFAULT (not the envelope); otherwise min(latched, the hard envelope). The value is already bounded by the LIVE cap (ceiling_in_force_w)."""
+    return kImportCeilingDefaultW if latched_w <= 0 else min(latched_w, kImportCeilingMaxW)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The supply limit (the C++ functions of the same names, same integer arithmetic)
+# ---------------------------------------------------------------------------------------------------------------------
+def supply_cap_w(amps: int) -> int:
+    """floor((amps x 216 V - 2000 W) / 1000) x 1000 W; amps above the hard maximum count as the hard maximum; 0 when the capacity does not cover the margin. amps is an unsigned 32-bit value."""
+    a = min(amps & 0xFFFFFFFF, kSupplyLimitHardMaxA)
+    w = a * kSupplyMinVoltageV - kSupplyMarginW
+    return 0 if w < 1000 else (w // 1000) * 1000
+
+
+def supply_limit_amps_ok(amps: int) -> bool:
+    return kSupplyLimitMinA <= amps <= kSupplyLimitHardMaxA
+
+
+def supply_limit_check(amps: int) -> int:
+    return (amps * kSupplyLimitCheckMul + kSupplyLimitCheckAdd) & 0xFFFFFFFF
+
+
+def supply_limit_defect(amps: int, check: int) -> int:
+    if not supply_limit_amps_ok(amps):
+        return kSupplyLimitDefectRange
+    return kSupplyLimitDefectCheck if check != supply_limit_check(amps) else kSupplyLimitOk
+
+
+def live_cap_w(valid: bool, amps: int) -> int:
+    return supply_cap_w(amps if (valid and supply_limit_amps_ok(amps)) else kSupplyLimitFactoryA)
+
+
+def bounded_cap_w(cap_w: int) -> int:
+    return kImportCeilingFloorW if cap_w < kImportCeilingFloorW else (kImportCeilingMaxW if cap_w > kImportCeilingMaxW else cap_w)
+
+
+def ceiling_in_force_w(latched_w: int, cap_w: int) -> int:
+    """min(effective_ceiling_w(latched), the live cap); never 0."""
+    return min(effective_ceiling_w(latched_w), bounded_cap_w(cap_w))
+
+
+def ceiling_fact_w(lease_open: bool, latched_w: int, cap_w: int) -> int:
+    """The latched-ceiling fact for the runtime: the ceiling in force while a lease is open; nothing open gives 0 unless the cap is below the 11,000 W default (then the cap)."""
+    if lease_open:
+        return ceiling_in_force_w(latched_w, cap_w)
+    return bounded_cap_w(cap_w) if bounded_cap_w(cap_w) < kImportCeilingDefaultW else 0
+
+
+def supply_limit_decide(is_number: bool, req: int, cur: int, cur_valid: bool, armed: bool, idle: bool) -> int:
+    if not is_number or not supply_limit_amps_ok(req):
+        return kSupplyRefuseRange
+    if req > cur or not cur_valid:
+        return kSupplyRefuseNotArmed if not armed else (kSupplyRefuseBusy if not idle else kSupplyRefuseNone)
+    return kSupplyRefuseNone
 
 
 # ---------------------------------------------------------------------------------------------------------------------

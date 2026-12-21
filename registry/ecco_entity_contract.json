@@ -192,13 +192,31 @@
  ],
  "constants": [
   {
-   "evidence": "OWNER DECISION retained (SEF:9-10); MEASURED 6 Dec event 12,566 W",
+   "evidence": "OWNER DECISION retained (SEF:9-10): 63 A = 11,000 W stays the factory limit; MEASURED 6 Dec event 12,566 W. Now the compile-time HARD ENVELOPE (supply_cap_w of the 100 A hard maximum), not the limit in force",
    "name": "kImportCeilingMaxW",
    "owner": "WP1",
    "source": "GH:83",
-   "status": "FROZEN, not raised",
+   "status": "FROZEN as the hard ENVELOPE (not the enforced limit): the limit in force is min(envelope, supply_cap_w of the persisted supply limit in amps, factory 63 A = 11000 W)",
+   "unit": "W",
+   "value": "19000"
+  },
+  {
+   "evidence": "OWNER DECISION: the default operating ceiling stays 11 kW at every gate, also after the supply limit is raised",
+   "name": "kImportCeilingDefaultW",
+   "owner": "WP1",
+   "source": "GH kImportCeilingDefaultW",
+   "status": "FROZEN",
    "unit": "W",
    "value": "11000"
+  },
+  {
+   "evidence": "owner supply limit in amps (persisted on the dongle); supply_cap_w(amps) = floor((amps x 216 - 2000) / 1000) x 1000 W: 63 A = 11000 W, 100 A = 19000 W",
+   "name": "kSupplyLimitFactoryA / kSupplyLimitMinA / kSupplyLimitHardMaxA",
+   "owner": "WP1",
+   "source": "ecco_r1_contract.h",
+   "status": "FROZEN; the setting is an owner action on the dongle",
+   "unit": "A",
+   "value": "63 / 25 / 100"
   },
   {
    "evidence": "CODE GH:85 (kImportSpikeMarginW); architecture 4.4",
@@ -435,7 +453,7 @@
    "value": "3600"
   }
  ],
- "content_sha256": "16cdfa3799c19b55c43c139f5735333014865c9950412d7e3dd8d5c2bf7242f7",
+ "content_sha256": "86724ff9722dc8ef5823637d588c29ec66ab57a262025e380d2c4c2c49ddd800",
  "contract_id": "ecco-contract/1",
  "contract_version": "1.0.0",
  "device_slug": "ecco_clock_dongle",

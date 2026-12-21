@@ -22,7 +22,28 @@ constexpr const char *kContractIdentity = "ecco-r1/1.0";
 // ---------------------------------------------------------------------------------------------------------------------
 // Frozen constants (R1_CONTRACT 4.6). Times in seconds unless the name ends in Ms. Changing one is an OWNER decision (SC-1, SC-4, SC-6).
 // ---------------------------------------------------------------------------------------------------------------------
-constexpr int32_t kImportCeilingMaxW = 11000;      // OWNER: the 11 kW import ceiling is retained and never raised (SEF:9-10; GH kImportCeilingMaxW)
+// ---- The incoming supply limit (owner setting in amps) and the import ceiling it bounds (supply-limit change, 21 Dec 2026) ----
+// The owner's supply limit is ONE persisted setting in AMPS on the dongle (global supply_limit_a, factory 63 A). The import CAP it gives is supply_cap_w(amps) below. Nothing in this file is
+// the live limit: kImportCeilingMaxW is the compile-time HARD ENVELOPE, the largest ceiling any pure function of the firmware will ever accept (100 A at the lowest plausible voltage, less the
+// margin). It is NOT an enforced limit. The limit in force is min(this envelope, the live cap of the stored setting), and the DEFAULT operating ceiling stays kImportCeilingDefaultW (11,000 W)
+// at every gate (Free Power, Dump, Gentle START, a plan without a ceiling) even after the setting is raised; only a plan ceiling up to the live cap can latch higher.
+constexpr int32_t kImportCeilingMaxW = 19000;      // the compile-time HARD ENVELOPE (supply_cap_w(kSupplyLimitHardMaxA)); the live cap of the stored supply limit bounds every value actually used
+constexpr int32_t kImportCeilingDefaultW = 11000;  // OWNER: the default operating ceiling (and the factory cap at 63 A); unchanged by the supply limit setting
+constexpr int32_t kImportCeilingFloorW = 3000;     // the lowest ceiling a plan or a lease may carry (= ecco_gentle::kImportCeilingMinW); the live cap is never below it
+constexpr int32_t kSupplyMinVoltageV = 216;        // the lowest plausible grid voltage (= ecco_gentle::kSupplyMinVoltageV)
+constexpr int32_t kSupplyMarginW = 2000;           // the stated safety margin between the cap and the supply capacity (= ecco_gentle::kSupplyMarginW)
+constexpr uint32_t kSupplyLimitFactoryA = 63;      // OWNER: the factory value and the fallback while the stored setting is INVALID
+constexpr uint32_t kSupplyLimitMinA = 25;          // the lowest accepted setting (its cap is the plan minimum 3,000 W or more)
+constexpr uint32_t kSupplyLimitHardMaxA = 100;     // the highest accepted setting: the owner's planned 100 A supply is the hard maximum of this firmware
+constexpr uint32_t kSupplyLimitCheckMul = 1000003; // the integrity value of the stored setting: amps * kSupplyLimitCheckMul + kSupplyLimitCheckAdd, written LAST
+constexpr uint32_t kSupplyLimitCheckAdd = 12345;
+constexpr uint8_t kSupplyRefuseNone = 0;           // supply_limit_decide(): accepted
+constexpr uint8_t kSupplyRefuseRange = 1;          // not a number, or outside kSupplyLimitMinA..kSupplyLimitHardMaxA
+constexpr uint8_t kSupplyRefuseNotArmed = 2;       // a RAISE (or leaving INVALID) without the armed write enable
+constexpr uint8_t kSupplyRefuseBusy = 3;           // a RAISE (or leaving INVALID) while any lease, snapshot, flag or owed stop is open
+constexpr uint8_t kSupplyLimitOk = 0;              // supply_limit_defect(): the stored setting is readable
+constexpr uint8_t kSupplyLimitDefectRange = 1;     // the stored amps are outside the accepted range
+constexpr uint8_t kSupplyLimitDefectCheck = 2;     // the stored integrity value does not match (an incomplete or corrupt save)
 constexpr int32_t kGateMarginW = 500;              // CODE GH:85 kImportSpikeMarginW; SC-6: A2's step allowance is NOT adopted
 constexpr int32_t kChargerMilliWPerA = 53500;      // MEASURED 53.3-53.6 W/A (OM N2): replaces 48.57 W/A (milli-watts per amp, exact integer arithmetic)
 constexpr int32_t kChargerPlateauW = 8985;         // MEASURED: the AC plateau of the charger (185 A gives about 157.9 A of charge current)
@@ -347,12 +368,79 @@ constexpr int32_t charger_ac_w(uint16_t amps) {
   return imin32((int32_t) (((int64_t) amps * kChargerMilliWPerA + 999) / 1000), kChargerPlateauW);
 }
 
-// The ceiling the gate uses: min(the ceiling latched at lease start / persisted, 11,000 W). 0 = none latched = the 11,000 W default.
+// The ceiling the gate uses: min(the ceiling latched at lease start / persisted, the hard envelope). 0 = none latched = the 11,000 W DEFAULT (not the envelope). The ENVELOPE clamp is a
+// compile-time last resort only: the value handed in is already bounded by the LIVE cap (ceiling_in_force_w / ceiling_fact_w below), because the callers of this function (the gate in
+// ecco_safe_release.h and the recovery manager in ecco_urm.h) have no access to the live setting and are unchanged.
 constexpr int32_t effective_ceiling_w(int32_t latched_w) {
-  return latched_w <= 0 ? kImportCeilingMaxW : (latched_w < kImportCeilingMaxW ? latched_w : kImportCeilingMaxW);
+  return latched_w <= 0 ? kImportCeilingDefaultW : (latched_w < kImportCeilingMaxW ? latched_w : kImportCeilingMaxW);
 }
 
-static_assert(kImportCeilingMaxW == 11000, "the owner's 11 kW import ceiling is retained and never raised");
+// ---------------------------------------------------------------------------------------------------------------------
+// The supply limit: pure functions (no state, no I/O). The firmware glue (the YAML) stores the setting and calls these.
+// ---------------------------------------------------------------------------------------------------------------------
+// The import cap of a supply limit: floor((amps x 216 V - 2,000 W) / 1,000) x 1,000 W. 63 A gives 11,000 W (today's ceiling), 100 A gives 19,000 W. An amps value above the hard maximum is
+// treated as the hard maximum (the cap can never exceed the envelope); a value whose capacity does not cover the margin gives 0.
+constexpr int32_t supply_cap_w(uint32_t amps) {
+  const int64_t a = (int64_t) (amps > kSupplyLimitHardMaxA ? kSupplyLimitHardMaxA : amps);
+  const int64_t w = a * (int64_t) kSupplyMinVoltageV - (int64_t) kSupplyMarginW;
+  return w < 1000 ? 0 : (int32_t) ((w / 1000) * 1000);
+}
+constexpr bool supply_limit_amps_ok(int32_t amps) { return amps >= (int32_t) kSupplyLimitMinA && amps <= (int32_t) kSupplyLimitHardMaxA; }
+constexpr uint32_t supply_limit_check(int32_t amps) { return (uint32_t) amps * kSupplyLimitCheckMul + kSupplyLimitCheckAdd; }
+// The boot validation of the two stored values (setting, integrity value). Range first, then the integrity value.
+constexpr uint8_t supply_limit_defect(int32_t amps, uint32_t check) {
+  return !supply_limit_amps_ok(amps) ? kSupplyLimitDefectRange : (check != supply_limit_check(amps) ? kSupplyLimitDefectCheck : kSupplyLimitOk);
+}
+// The cap in force: the stored setting while it is VALID, otherwise the FACTORY 63 A (11,000 W). Never a larger value than the factory one while the setting is not readable.
+constexpr int32_t live_cap_w(bool valid, int32_t amps) { return supply_cap_w(valid && supply_limit_amps_ok(amps) ? (uint32_t) amps : kSupplyLimitFactoryA); }
+// Any cap handed to the functions below is first brought into [kImportCeilingFloorW, kImportCeilingMaxW] (a corrupted RAM value can neither disable the bound nor exceed the envelope).
+constexpr int32_t bounded_cap_w(int32_t cap_w) {
+  return cap_w < kImportCeilingFloorW ? kImportCeilingFloorW : (cap_w > kImportCeilingMaxW ? kImportCeilingMaxW : cap_w);
+}
+// The ceiling in force for a latched value and the live cap: min(effective_ceiling_w(latched), cap). Never 0. With nothing latched (0) it is min(11,000 W default, cap): the default operating
+// ceiling does NOT follow a raised setting.
+constexpr int32_t ceiling_in_force_w(int32_t latched_w, int32_t cap_w) {
+  return effective_ceiling_w(latched_w) < bounded_cap_w(cap_w) ? effective_ceiling_w(latched_w) : bounded_cap_w(cap_w);
+}
+// The latched-ceiling FACT the glue hands to the runtime (R1Facts::ceiling_latched_w). A lease is open: the ceiling in force. Nothing open: 0 (= the 11,000 W default, exactly as before the
+// supply limit existed) while the cap is not below the default; with a cap BELOW 11,000 W the cap itself, so that a Free Power or Dump gate (and the episode record it opens) is bounded by the
+// live cap too and not only by the default. (Decision: a cap below 11,000 W must lower every gate, not only Gentle.)
+constexpr int32_t ceiling_fact_w(bool lease_open, int32_t latched_w, int32_t cap_w) {
+  return lease_open ? ceiling_in_force_w(latched_w, cap_w) : (bounded_cap_w(cap_w) < kImportCeilingDefaultW ? bounded_cap_w(cap_w) : 0);
+}
+// The decision of a change request of the stored setting. A REDUCTION of a VALID setting is always accepted (also during a lease); a RAISE, or any change while the setting is INVALID, needs the
+// armed write enable AND an idle system (no Gentle, Free Power or Dump lease, no register 244 snapshot, no active flag, no owed stop record).
+constexpr uint8_t supply_limit_decide(bool is_number, int32_t req, int32_t cur, bool cur_valid, bool armed, bool idle) {
+  return (!is_number || !supply_limit_amps_ok(req)) ? kSupplyRefuseRange
+         : ((req > cur || !cur_valid) ? (!armed ? kSupplyRefuseNotArmed : (!idle ? kSupplyRefuseBusy : kSupplyRefuseNone)) : kSupplyRefuseNone);
+}
+
+static_assert(kImportCeilingMaxW == 19000 && kImportCeilingDefaultW == 11000, "the hard envelope is 19,000 W; the default operating ceiling (and the factory cap) stays 11,000 W");
+static_assert(supply_cap_w(kSupplyLimitFactoryA) == 11000 && supply_cap_w(kSupplyLimitFactoryA) == kImportCeilingDefaultW, "63 A gives exactly today's 11,000 W");
+static_assert(supply_cap_w(kSupplyLimitHardMaxA) == 19000 && supply_cap_w(kSupplyLimitHardMaxA) == kImportCeilingMaxW, "100 A gives 19,000 W: the hard envelope");
+static_assert(supply_cap_w(kSupplyLimitHardMaxA) + kSupplyMarginW <= (int32_t) kSupplyLimitHardMaxA * kSupplyMinVoltageV, "the envelope plus the margin fits the supply capacity at the hard maximum");
+static_assert(supply_cap_w(kSupplyLimitMinA) >= kImportCeilingFloorW, "the lowest accepted setting still gives at least the plan minimum");
+static_assert(supply_cap_w(kSupplyLimitFactoryA) + kSupplyMarginW <= (int32_t) kSupplyLimitFactoryA * kSupplyMinVoltageV, "the factory cap plus the margin fits 63 A at the lowest voltage");
+static_assert(supply_cap_w(4294967295u) == kImportCeilingMaxW && supply_cap_w(0) == 0 && supply_cap_w(9) == 0, "the cap saturates at the envelope and is 0 below the margin");
+static_assert(kSupplyLimitMinA < kSupplyLimitFactoryA && kSupplyLimitFactoryA < kSupplyLimitHardMaxA, "minimum < factory < hard maximum");
+static_assert(supply_cap_w(59) == 10000 && supply_cap_w(61) == 11000 && supply_cap_w(62) == 11000 && supply_cap_w(64) == 11000 && supply_cap_w(65) == 12000 && supply_cap_w(25) == 3000, "the cap steps in whole kilowatts (rounded down): 59 A 10 kW, 61 to 64 A 11 kW, 65 A 12 kW, 25 A 3 kW");
+static_assert(effective_ceiling_w(0) == 11000 && effective_ceiling_w(-5) == 11000 && effective_ceiling_w(12000) == 12000 && effective_ceiling_w(25000) == kImportCeilingMaxW, "effective_ceiling_w: 0 = the default, the envelope is the last resort");
+static_assert(ceiling_in_force_w(0, 11000) == 11000 && ceiling_in_force_w(0, 19000) == 11000 && ceiling_in_force_w(15000, 11000) == 11000 && ceiling_in_force_w(15000, 19000) == 15000 &&
+                  ceiling_in_force_w(0, 3000) == 3000 && ceiling_in_force_w(8000, 5000) == 5000 && ceiling_in_force_w(25000, 25000) == 19000,
+              "ceiling_in_force_w: min(latched or default, live cap), never above the envelope");
+static_assert(ceiling_in_force_w(0, 0) == kImportCeilingFloorW && ceiling_in_force_w(0, -1) == kImportCeilingFloorW, "a corrupted cap can not make the ceiling 0");
+static_assert(ceiling_fact_w(false, 0, 11000) == 0 && ceiling_fact_w(false, 0, 19000) == 0 && ceiling_fact_w(false, 0, 6000) == 6000 && ceiling_fact_w(true, 0, 11000) == 11000 &&
+                  ceiling_fact_w(true, 15000, 11000) == 11000 && ceiling_fact_w(true, 15000, 19000) == 15000,
+              "ceiling_fact_w: nothing open gives 0 unless the cap is below the default");
+static_assert(supply_limit_defect(63, supply_limit_check(63)) == kSupplyLimitOk && supply_limit_defect(63, supply_limit_check(64)) == kSupplyLimitDefectCheck &&
+                  supply_limit_defect(24, supply_limit_check(24)) == kSupplyLimitDefectRange && supply_limit_defect(101, supply_limit_check(101)) == kSupplyLimitDefectRange,
+              "supply_limit_defect: range, then the integrity value");
+static_assert(live_cap_w(true, 100) == 19000 && live_cap_w(false, 100) == 11000 && live_cap_w(true, 24) == 11000 && live_cap_w(true, 40) == 6000, "live_cap_w: an INVALID or out-of-range setting means the factory 63 A");
+static_assert(supply_limit_decide(true, 64, 63, true, false, true) == kSupplyRefuseNotArmed && supply_limit_decide(true, 64, 63, true, true, false) == kSupplyRefuseBusy &&
+                  supply_limit_decide(true, 64, 63, true, true, true) == kSupplyRefuseNone && supply_limit_decide(true, 62, 63, true, false, false) == kSupplyRefuseNone &&
+                  supply_limit_decide(false, 62, 63, true, true, true) == kSupplyRefuseRange && supply_limit_decide(true, 101, 63, true, true, true) == kSupplyRefuseRange &&
+                  supply_limit_decide(true, 62, 63, false, false, true) == kSupplyRefuseNotArmed && supply_limit_decide(true, 63, 63, false, true, true) == kSupplyRefuseNone,
+              "supply_limit_decide: a reduction of a valid setting is free, a raise or a leave-INVALID needs the arm and an idle system");
 static_assert(kProtectGraceS + kCtUntrustedAgeS == 75, "F4 starts at most 75 s after the last good CT sample");
 static_assert(kSupervisionLostMs == 300000 && kSupervisionSuspectMs == 90000, "SUSPECT 90 s, LOST 300 s");
 static_assert(charger_ac_w(0) == 0 && charger_ac_w(60) == 3210 && charger_ac_w(185) == kChargerPlateauW, "53.5 W per A with the 8985 W plateau");

@@ -32,7 +32,7 @@
 //     (lease_bound_s() = kNever) and, like the kMaxLeaseS uptime cap, it ends only through the import test (HOLD while the grid CT is
 //     missing or stale, retried every tick) or the owner's END (Phase 2 fix A, G14: no uptime path restores into an unmeasured import).
 //   * Import above the ceiling is answered by a forced DECREASE sized to the excess (import_protect()), at the first tick that detects it, in
-//     every state that holds a value, from dongle-local data; never by restoring. The enforced import limit and its upgrade path: see kImportCeilingMaxW.
+//     every state that holds a value, from dongle-local data; never by restoring. The import limit in force and its upgrade path: see the section below (kImportCeilingMaxW is the compile-time hard ENVELOPE, not the limit).
 
 #include <cstddef>
 #include <cstdint>
@@ -62,28 +62,33 @@ constexpr uint32_t kHoldGraceS = 600;        // slot end + 10 minutes = the end 
 constexpr uint32_t kWindowTolS = 120;        // a later plan's window end may differ from the latched one by this
 constexpr uint32_t kMaxWindowAheadS = 20400; // a plan's window end is at most 5 h 40 min ahead
 constexpr uint32_t kMaxLeaseS = 21000;       // outer cap of any lease bound: kMaxWindowAheadS + kHoldGraceS
-// ---- THE ENFORCED IMPORT LIMIT AND ITS UPGRADE PATH (owner decision 2 Dec 2026) -------------------------------------------------
-// 11,000 W is the ENFORCED grid-import limit for the initial Gentle commissioning. It is temporary, not the long-term target.
-//   * A plan's import ceiling above kImportCeilingMaxW is REFUSED by plan_check() (R_PLAN_BAD_IMPORT), never clamped; 0 means the default.
-//   * The upgrade is ONE reviewed change of the named constants below (kImportCeilingMaxW, with kSupplyMinVoltageV / kSupplyMarginW when the
-//     verified supply data justify it). It may only be made after ALL of these have passed, each recorded by the owner:
-//       1. the electrical verification of the 63 A single-phase supply (cut-out / main fuse rating, tails, consumer unit) by the electrician or the network operator;
+// ---- THE IMPORT LIMIT IN FORCE, THE HARD ENVELOPE AND THE UPGRADE PATH (owner decision 2 Dec 2026; supply limit in amps, 21 Dec 2026) --------------
+// The limit in force is NOT a compile-time constant any more. It is derived from ONE persisted owner setting on the dongle, the incoming SUPPLY LIMIT in amps (factory 63 A; see
+// ecco_r1_contract.h: supply_cap_w(amps) = floor((amps x 216 V - 2,000 W) / 1,000) x 1,000 W, so 63 A gives exactly the 11,000 W of 2 Dec 2026 and 100 A gives 19,000 W). The constants below
+// are only the bounds of that mechanism:
+//   * kImportCeilingMaxW is the compile-time HARD ENVELOPE (19,000 W = the cap of the hard maximum setting, 100 A). It is NOT the enforced limit and a reader must never mistake it for one: at the
+//     factory 63 A the limit in force is 11,000 W, and no pure function may rely on the envelope alone for it.
+//   * kImportCeilingDefaultW (11,000 W) is the ceiling in force when a plan carries none, and it STAYS 11,000 W when the setting is raised: only a plan ceiling up to the live cap can latch higher.
+//   * A plan's import ceiling above the LIVE CAP (PlanIn::supply_cap_w, at most the envelope) is REFUSED by plan_check() (R_PLAN_BAD_IMPORT), never clamped; 0 means the default.
+//   * The ceiling latched at START is min(import_ceiling_latch(plan), live cap) (ecco_r1::ceiling_in_force_w) and a reduction of the setting lowers an open lease's latch at once.
+//   * Raising the setting is an owner action on the dongle (armed, one change per arm, nothing open), and it may only be made after ALL of these have passed, each recorded by the owner:
+//       1. the electrical verification of the new supply (cut-out / main fuse rating, tails, consumer unit) by the electrician or the network operator;
 //       2. the CT clamp calibration against the supplier meter across the range, and the grid current / voltage channels used by the amps protection;
 //       3. the inverter's AC charge limit and maximum grid charge power read back at the new level;
 //       4. a supervised commissioning test at the new value (the dongle's import rule exercised, a coincident house load applied).
-//   * Formula:  ceiling = verified capacity - stated safety margin,  verified capacity = kSupplyFuseA x kSupplyMinVoltageV.
-//     At the statutory 216 V minimum a 63 A supply carries 13,608 W; the 2,000 W margin leaves exactly the 11,000 W limit. About 15 kW needs a
-//     verified minimum site voltage of about 240 V with a small margin (or a larger verified supply): the static_assert below fails to compile
-//     for any value that the constants do not justify.
-constexpr uint32_t kSupplyFuseA = 63;               // the owner's single-phase supply (to be verified electrically, see above)
+//   * Formula:  cap = verified capacity - stated safety margin,  verified capacity = supply limit x kSupplyMinVoltageV.
+//     At the statutory 216 V minimum a 63 A supply carries 13,608 W; the 2,000 W margin leaves exactly the 11,000 W limit. The static_asserts below fail to compile for any constants the
+//     supply data do not justify: the factory default plus the margin must fit 63 A, and the envelope plus the margin must fit the hard maximum current.
+constexpr uint32_t kSupplyFuseFactoryA = 63;        // the owner's single-phase supply today: the factory value of the supply limit setting (to be verified electrically, see above)
+constexpr uint32_t kSupplyFuseHardMaxA = 100;       // the highest supply limit this firmware accepts (the planned 100 A supply); the envelope is sized for it
 constexpr uint32_t kSupplyMinVoltageV = 216;        // lowest plausible grid voltage: 230 V nominal - 6 % statutory = 216.2 V
-constexpr uint32_t kSupplyMarginW = 2000;           // stated safety margin between the enforced limit and the supply capacity
-constexpr uint32_t kImportCeilingDefaultW = 11000;  // the import ceiling in force when a plan carries none
-constexpr uint32_t kImportCeilingMinW = 3000;       // a plan's own ceiling is accepted only within [Min, Max]
-constexpr uint32_t kImportCeilingMaxW = 11000;      // THE ENFORCED LIMIT (see above): a plan value above it is refused
+constexpr uint32_t kSupplyMarginW = 2000;           // stated safety margin between the import limit and the supply capacity
+constexpr uint32_t kImportCeilingDefaultW = 11000;  // the import ceiling in force when a plan carries none (also the factory live cap at 63 A)
+constexpr uint32_t kImportCeilingMinW = 3000;       // a plan's own ceiling is accepted only within [Min, live cap]
+constexpr uint32_t kImportCeilingMaxW = 19000;      // the compile-time HARD ENVELOPE (NOT the limit in force, see above): no plan value above it is ever accepted, whatever the setting
 constexpr int32_t kImportMarginW = 100;      // restore test: grid mean + rise + 100 W <= ceiling
 constexpr int32_t kImportSpikeMarginW = 500; // the latest CT sample above the ceiling by more than this is a breach on its own (the 30 s mean lags a sudden step by half)
-constexpr int32_t kCurrentPlausibleCa = 12000;  // a grid current reading of 120 A or more (centi-amps; the supply is 63 A) is not a reading: x the supply voltage it stays below kGridPlausibleW
+constexpr int32_t kCurrentPlausibleCa = 12000;  // a grid current reading of 120 A or more (centi-amps; the supply is 63 A, at most 100 A) is not a reading: x the supply voltage it stays below kGridPlausibleW
 constexpr uint16_t kPlateauKneeA = 160;      // above this register value the charger is power-limited (G1: 185 A gives a 157.9 A plateau, about 166 A of register): those amps buy no import reduction
 constexpr uint8_t kProtectRetryMax = 3;      // consecutive failed protective writes before the failure is surfaced and the common end path runs
 constexpr int32_t kChargerAcW185 = 8985;     // measured charger AC draw at 185 A; scaled linearly (see charger_ac_w)
@@ -343,7 +348,7 @@ constexpr bool soc_jump(uint8_t prev, uint8_t now) {
   return now > 100 || (uint16_t) now > (uint16_t) prev + kSocJumpUp || (uint16_t) prev > (uint16_t) now + kSocFall;
 }
 
-// The ceiling latched at lease start: the plan's value, 0 = none = the 11 kW default.
+// The ceiling latched at lease start BEFORE the live cap: the plan's value, 0 = none = the 11 kW default. The firmware glue bounds it by the live cap (ecco_r1::ceiling_in_force_w).
 constexpr uint32_t import_ceiling_latch(uint32_t plan_w) { return plan_w == 0u ? kImportCeilingDefaultW : plan_w; }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -664,6 +669,7 @@ struct PlanIn {
   uint32_t now_epoch = 0;          // context
   uint32_t last_seq = kNever;      // context: the newest sequence number accepted so far (fail closed: nothing is newer)
   uint32_t latched_window_end = 0; // context: the window end latched at START (0 = not started yet)
+  uint32_t supply_cap_w = kImportCeilingDefaultW;  // context: the LIVE import cap of the stored supply limit (default: the factory 63 A cap of 11,000 W); the firmware glue always sets it
 };
 
 constexpr uint8_t plan_check(const PlanIn &p) {
@@ -682,7 +688,8 @@ constexpr uint8_t plan_check(const PlanIn &p) {
       (p.floor_a != 0 && !valid_amps(p.floor_a, kHardFloorA, kOriginalMaxA)) ||
       (p.ceiling_a != 0 && p.floor_a != 0 && p.floor_a > p.ceiling_a))
     return R_PLAN_BAD_LIMITS;
-  if (p.import_ceiling_w != 0u && (p.import_ceiling_w < kImportCeilingMinW || p.import_ceiling_w > kImportCeilingMaxW))
+  if (p.import_ceiling_w != 0u &&
+      (p.import_ceiling_w < kImportCeilingMinW || p.import_ceiling_w > (p.supply_cap_w < kImportCeilingMaxW ? p.supply_cap_w : kImportCeilingMaxW)))
     return R_PLAN_BAD_IMPORT;
   return R_ACCEPT;
 }
@@ -1539,9 +1546,12 @@ static_assert(kStepA == 5 && kSlewA % kStepA == 0 && kOriginalMinA % kStepA == 0
 static_assert(kSettleS < kDwellS, "the forced-decrease settle is shorter than the ordinary dwell");
 static_assert(kImportCeilingMinW < kImportCeilingDefaultW && kImportCeilingDefaultW <= kImportCeilingMaxW,
               "import ceiling bounds");
-static_assert(kImportCeilingMaxW + kSupplyMarginW <= kSupplyFuseA * kSupplyMinVoltageV,
-              "the enforced import limit plus the stated margin must fit the supply capacity (63 A x the lowest plausible voltage): raise the limit only with the verified supply data");
-static_assert(kSupplyFuseA == 63 && kSupplyMinVoltageV >= 200 && kSupplyMinVoltageV <= 240, "the supply constants are the owner's 63 A single-phase supply at a plausible voltage");
+static_assert(kImportCeilingDefaultW + kSupplyMarginW <= kSupplyFuseFactoryA * kSupplyMinVoltageV,
+              "the default import ceiling (the factory cap) plus the stated margin must fit the factory supply capacity (63 A x the lowest plausible voltage)");
+static_assert(kImportCeilingMaxW + kSupplyMarginW <= kSupplyFuseHardMaxA * kSupplyMinVoltageV,
+              "the hard ENVELOPE plus the stated margin must fit the capacity of the hard maximum supply limit (100 A x the lowest plausible voltage): raise the envelope only with verified supply data");
+static_assert(kSupplyFuseFactoryA == 63 && kSupplyFuseHardMaxA == 100 && kSupplyMinVoltageV >= 200 && kSupplyMinVoltageV <= 240, "the supply constants: 63 A factory, 100 A hard maximum, a plausible voltage");
+static_assert(kImportCeilingMaxW == 19000 && kImportCeilingDefaultW == 11000 && kImportCeilingMinW == 3000, "envelope 19,000 W, default 11,000 W, plan minimum 3,000 W (mirrored in ecco_r1_contract.h)");
 static_assert((int64_t) kCurrentPlausibleCa * (int64_t) kSupplyMinVoltageV / 100 < kGridPlausibleW, "the largest plausible grid current as power stays a plausible grid reading");
 static_assert(kFloorDefaultA <= kPlateauKneeA && kPlateauKneeA <= kOriginalMaxA && kPlateauKneeA % kStepA == 0, "the plateau knee sits between the default floor and the maximum, in 5 A steps");
 static_assert(kRegister == 230, "this executor addresses register 230 and nothing else");
