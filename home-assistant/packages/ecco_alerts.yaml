@@ -47,13 +47,14 @@ template:
           level: WARN
           text: "Grid import is above 11 kW. This is a warning only. If you can, switch off a large load."
 
-      # The WARN below the alarm (owner decision 20 Dec 2026): the import has stayed above 10.5 kW for a continuous two minutes. delay_on 2 minutes means a fridge, kettle or oven peak
+      # The second WARN, below the 11 kW WARN above (owner decision 20 Dec 2026): the import has stayed above 10.5 kW for a continuous two minutes. delay_on 2 minutes means a fridge, kettle or oven peak
       # (seconds to well under two minutes in the measured night) never raises it, and a dip below the line restarts the count. delay_off 30 s (inside the 30 to 60 s
       # range) so that an import hovering around the line does not clear and re-raise a fresh WARN at every dip: a new WARN needs a fresh two minutes above the line. Not longer than 30 s: a delayed
       # template sensor restores its last state across a Home Assistant restart and then runs its clear delay from the start, so a 60 s delay would let the 60 s start-up resync list a WARN
       # whose condition is already gone (measured in the isolated Home Assistant, 20 Dec 2026); 30 s turns it off first.
-      # It stays quiet while the alarm sensor above is on: the owner is never given a WARN on top of a running alarm (the alarm already says it louder, and it clears this one 30 s later).
-      # An unavailable or unknown grid power reads 0 and so reads off, exactly as the alarm sensor does.
+      # It stays quiet while the 11 kW sensor above is on: the owner is never given this lower WARN on top of the 11 kW WARN (that one already covers it, its own text says the import is inside the
+      # 11 kW limit, which is no longer true, and it clears this one 30 s later).
+      # An unavailable or unknown grid power reads 0 and so reads off, exactly as the 11 kW sensor does.
       - name: ECCO Alert H1b Import Elevated
         unique_id: ecco_alert_h1b_import_elevated
         device_class: problem
@@ -516,7 +517,6 @@ automation:
       # The level is fixed here, in a direct call of script.ecco_alert_raise, and is NOT read from the attribute of the sensor: a template reload does not refresh a static attribute of a
       # template sensor (only a Home Assistant restart does), so with this call an automation reload alone puts the rule in force and a package file deployed over the live one changes
       # nothing in behaviour. The sensor attributes above carry the same level and text (the start-up resync and the dashboards read them); a test keeps the two equal.
-      # The comments of the 10.5 kW sensor (above) and of the 5 minute repeat (below) still call this sensor the alarm sensor: that is the old name, their behaviour is unchanged.
       - action: script.ecco_alert_raise
         data:
           key: ALR_IMPORT_HIGH
@@ -525,7 +525,8 @@ automation:
           source: binary_sensor.ecco_alert_h1_import_high
           event: "{{ 'RAISE' if trigger.id == 'raise' else 'CLEAR' }}"
 
-  # ---- the WARN below the alarm: import above 10.5 kW for two minutes (20 Dec 2026). Raised and cleared through the same generic script as the alarm; a WARN
+  # ---- the second WARN, below the 11 kW WARN: import above 10.5 kW for two minutes (20 Dec 2026). Raised and cleared through the generic script script.ecco_alert_from_condition, which reads
+  # the level and text from the sensor's own attributes (the 11 kW rule above calls script.ecco_alert_raise directly instead); a WARN
   # never latches, is not session-gated and uses the high-priority push, never the alarm channel. Its 5 minute repeat is ecco_alert_warn_repeat below.
   - id: ecco_alert_import_elevated
     alias: "ECCO ALERT - import above 10.5 kW for two minutes"
@@ -719,7 +720,7 @@ automation:
             - binary_sensor.ecco_alert_h1b_import_elevated
           sequence:
             # An if / then and not a bare condition: a condition that fails inside a loop must never end the pass for the items after it (one WARN that is off must not hide another that is on).
-            # The import WARN is never repeated on top of a running import alarm (it clears itself 30 s after the alarm sensor turns on).
+            # The 10.5 kW import WARN is never repeated on top of a running 11 kW import WARN (it clears itself 30 s after the 11 kW sensor turns on). The 11 kW WARN has no repeat of its own (owner decision of 21 Dec 2026).
             - if:
                 - condition: template
                   value_template: >-

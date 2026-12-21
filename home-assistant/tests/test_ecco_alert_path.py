@@ -445,7 +445,7 @@ for bad_val in ("unavailable", "unknown", "", "none"):
     s.advance(600)
     check(f"import: grid power reading {bad_val!r} raises nothing (it reads 0 W, as before)", ev(s, "ALR_IMPORT_ELEVATED") == [] and ev(s, "ALR_IMPORT_HIGH") == [] and not pushes(s) and s.state(H1) == "off" and s.state(H1B) == "off")
     done(s)
-# the 10.5 kW WARN stays quiet while the 11 kW sensor is on: it is never raised on top of a running 11 kW WARN (both are WARNs since 21 Dec 2026; the 11 kW one says it louder and clears the 10.5 kW one 30 s later)
+# the 10.5 kW WARN stays quiet while the 11 kW sensor is on: it is never raised on top of a running 11 kW WARN (both are WARNs since 21 Dec 2026; the 11 kW one already covers it and clears the 10.5 kW one 30 s later)
 s = aws()
 s.set_state(GP, "10600")
 s.advance(100)                              # t = 165 s (the world starts at 65 s): the 10.5 kW WARN's two minutes would be complete at t = 185 s

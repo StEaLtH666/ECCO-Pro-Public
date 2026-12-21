@@ -472,7 +472,7 @@ script:
       - stop: "second contact not named by the owner yet (placeholder)"
 
   # The owner's reset: the ONLY way an alert latch is cleared. It needs the owner's statement that the display was checked and that nothing is charging
-  # that should not be, and it refuses while a condition that means "still dangerous" holds (the import ALARM sensor among them; the import WARN
+  # that should not be, and it refuses while a condition that means "still dangerous" holds (the 11 kW import sensor among them, although its alert is only a WARN since 21 Dec 2026; the 10.5 kW import WARN
   # ALR_IMPORT_ELEVATED does NOT block a reset, it only has its notice dismissed with the others and is listed again by its own 5 minute repeat while it still holds).
   # It never clears, touches or calls anything of the dongle.
   ecco_alert_reset:

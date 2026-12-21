@@ -820,7 +820,7 @@ def s_import(c) -> None:
             rec.check("import.b.push", "ONE high-priority push (time-sensitive, tag ecco_alert_info, titled ECCO IMPORT_ELEVATED), no alarm stream, no critical push, no ACK action, the alert text as message",
                       len(ps) == 1 and push_class(p) == "high" and d.get("priority") == "high" and d.get("tag") == "ecco_alert_info" and "channel" not in d and "actions" not in d and p.get("title") == "ECCO IMPORT_ELEVATED" and p.get("message") == e["text"],
                       [(push_class(x), x.get("title")) for x in ps])
-            rec.check("import.b.nolatch", "no latch (the WARN never latches), the alert-active summary stays off, the escalation loop is not running, the alarm sensor is off, a persistent notice stands and the key is listed",
+            rec.check("import.b.nolatch", "no latch (the WARN never latches), the alert-active summary stays off, the escalation loop is not running, the 11 kW sensor is off, a persistent notice stands and the key is listed",
                       c.only_latch(None) and lab.state("binary_sensor.ecco_alert_active") == "off" and lab.state("script.ecco_alert_escalation") == "off" and lab.state(IMP_H1) == "off" and c.notice("ALR_IMPORT_ELEVATED") is not None
                       and c.keys() == ["IMPORT_ELEVATED"] and c.events("ALR_IMPORT_HIGH", since=m) == [], (c.latches(), c.keys()))
             m2 = c.mark()
