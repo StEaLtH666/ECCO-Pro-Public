@@ -484,7 +484,9 @@ def helper_bounds() -> list[str]:
     if helper_min_a < M.kHardFloorA:
         f.append(f"the helper lower bound {helper_min_a} A is below the firmware hard floor {M.kHardFloorA} A")
     exp = {
-        "ecco_gentle_import_ceiling": (M.kImportCeilingMinW, M.kImportCeilingMaxW),
+        # supply limit change (21 Dec 2026): the firmware's kImportCeilingMaxW is the 19000 W hard ENVELOPE; the limit in force at the factory 63 A is 11000 W (kImportCeilingDefaultW). The Home Assistant
+        # helper and the plan template keep refusing above 11000 W (nothing in HA changes at 63 A; the dongle refuses a plan above its live cap anyway). The follow-up at the supply upgrade is separate.
+        "ecco_gentle_import_ceiling": (M.kImportCeilingMinW, M.kImportCeilingDefaultW),
         # The package accepts the FULL range 5 A to 185 A (automatic Gentle charging) and the firmware model's hard floor (kHardFloorA) is 5 A since the gcs1 change: they agree.
         # The live minimum is unchanged: both amp helpers start at 120 A (checked below to lie inside the firmware's range) and the dongle's own minimum number is 120 A, so a
         # plan below 120 A is refused by the dongle until the owner lowers that number after the hardware validation.
@@ -507,8 +509,8 @@ def helper_bounds() -> list[str]:
         f.append("the import ceiling helper has an initial value again")
     if SEED.get("ecco_gentle_import_ceiling") != M.kImportCeilingDefaultW:
         f.append("the import ceiling's first-run seed value is not the firmware default")
-    if "im > %d" % M.kImportCeilingMaxW not in T.TEXT:
-        f.append("the plan template's refusal limit is not the firmware's kImportCeilingMaxW")
+    if "im > %d" % M.kImportCeilingDefaultW not in T.TEXT:
+        f.append("the plan template's refusal limit is not the firmware's default operating ceiling kImportCeilingDefaultW (the factory 63 A limit in force)")
     if "(end_ts - nw) > %d" % (M.kMaxWindowAheadS - M.kWindowTolS) not in T.TEXT:
         f.append(f"the plan template's window-too-far limit is not the firmware's {M.kMaxWindowAheadS} s minus {M.kWindowTolS} s")
     if "(end_ts - nw) < %d" % M.kWindowTolS not in T.TEXT:

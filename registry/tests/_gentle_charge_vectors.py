@@ -26,7 +26,7 @@ MAGIC = 0x45434356  # 'ECCV' (written out here, independent of the model's const
 # Field type codes, in struct declaration order: b = bool, 8 = u8, h = u16, w = u32, i = i32.
 LAYOUT = {
     "StartIn": (M.StartIn, "bbbbbbbbbhb"),
-    "PlanIn": (M.PlanIn, "8wwhhhwwbwww"),
+    "PlanIn": (M.PlanIn, "8wwhhhwwbwwww"),
     "RequestIn": (M.RequestIn, "88hhhhhhhbhbbbwwww88ww88"),
     "GateIn": (M.GateIn, "bbbwwwbiiwhhw"),
     "TickIn": (M.TickIn, "8bbbwwwwbbbbbbiiwhhw"),
@@ -483,8 +483,17 @@ def _golden_plan():
     for cl, fl, want in ((55, 0, 1), (5, 0, 1), (4, 0, 62), (62, 0, 62), (190, 0, 62), (60, 0, 1), (185, 0, 1), (0, 55, 1), (0, 5, 1), (0, 4, 62), (0, 62, 62), (0, 190, 62),
                          (0, 60, 1), (130, 140, 62), (130, 135, 62), (130, 130, 1), (130, 125, 1), (0, 185, 1), (120, 0, 1)):
         v(want, ceiling_a=cl, floor_a=fl)
+    # supply limit (21 Dec 2026): the plan's own ceiling is judged against the LIVE cap of the supply limit (PlanIn.supply_cap_w, default the factory cap of 11,000 W), never above the 19,000 W hard ENVELOPE.
+    # The factory vectors (no supply_cap_w given) keep their old 11,000 W answers: the 11000 pin moved from a constant to an explicit argument and did not disappear.
     for w, want in ((0, 1), (2999, 64), (3000, 1), (10999, 1), (11000, 1), (11001, 64), (15000, 64), (15001, 64), (65535, 64), (0xFFFFFFFF, 64)):
         v(want, import_ceiling_w=w)
+        v(want, import_ceiling_w=w, supply_cap_w=11000)
+    for w, cap, want in ((0, 19000, 1), (0, 3000, 1), (0, 0, 1), (3000, 19000, 1), (11000, 19000, 1), (11001, 19000, 1), (15000, 19000, 1), (18999, 19000, 1), (19000, 19000, 1), (19001, 19000, 64),
+                         (65535, 19000, 64), (0xFFFFFFFF, 19000, 64), (2999, 19000, 64),
+                         (11001, 11000, 64), (11000, 11000, 1), (11001, 12000, 1), (12000, 12000, 1), (12001, 12000, 64), (15000, 12000, 64), (10999, 10999, 1), (11000, 10999, 64),
+                         (3000, 3000, 1), (3001, 3000, 64), (5000, 5000, 1), (5001, 5000, 64), (6000, 5000, 64), (3000, 2999, 64), (3000, 2000, 64), (3000, 0, 64), (4000, 0, 64),
+                         (19000, 100000, 1), (19001, 100000, 64), (19001, 0xFFFFFFFF, 64), (19000, 0xFFFFFFFF, 1), (15000, 0xFFFFFFFF, 1), (11001, 19001, 1), (19001, 19001, 64)):
+        v(want, import_ceiling_w=w, supply_cap_w=cap)
     v(1, request_a=0)
     v(1, request_a=152)  # the request is judged by check_request, not by the plan check
     g("plan", tokens(M.PlanIn()), "14")
@@ -1339,8 +1348,9 @@ START_VALUES = {f: ([0] if f != "reg230_a" else AMPS) for f in M.StartIn.__datac
 START_VALUES.update({"other_lease_or_owed": [1], "gentle_restore_owed": [1], "inverter_fault": [1]})
 PLAN_VALUES = {
     "target_soc": [0, 1, 99, 100, 101, 255], "aim_epoch": EPOCHS, "window_end_epoch": EPOCHS, "ceiling_a": AMPS, "floor_a": AMPS,
-    "request_a": AMPS, "seq": [0, 1, 4, 5, 6, NEVER], "import_ceiling_w": CEILS, "time_trusted": [0], "now_epoch": EPOCHS,
+    "request_a": AMPS, "seq": [0, 1, 4, 5, 6, NEVER], "import_ceiling_w": CEILS + [18999, 19000, 19001], "time_trusted": [0], "now_epoch": EPOCHS,
     "last_seq": [0, 3, 4, 5, NEVER], "latched_window_end": EPOCHS + [NOW + 8879, NOW + 8880, NOW + 9120, NOW + 9121],
+    "supply_cap_w": [0, 2999, 3000, 3001, 5000, 10999, 11000, 11001, 12000, 15000, 18999, 19000, 19001, 65535, 0xFFFFFFFF],
 }
 
 

@@ -486,7 +486,7 @@ check("the sidecar script exists, mode single, and performs NO Modbus operation,
       and not re.search(r"id\(gentle_[a-z_0-9]+\) = ", scripts["r1_lease_sync"]["then"][0]["lambda"]) and "_in_progress) = " not in scripts["r1_lease_sync"]["then"][0]["lambda"])
 ls_lam = scripts["r1_lease_sync"]["then"][0]["lambda"]
 check("it builds the wanted record from the lease engine's own globals (original, floor, maximum, forced budget, changes, latched ceiling, bound, epochs)",
-      all(s in ls_lam for s in ("in.original_a = id(gentle_orig_a)", "in.floor_a = id(gentle_floor_a)", "in.max_a = id(gentle_max_a)", "in.forced = id(gentle_forced_writes)", "in.changes = id(gentle_changes)", "in.ceiling_w = id(gentle_import_ceiling_w)",
+      all(s in ls_lam for s in ("in.original_a = id(gentle_orig_a)", "in.floor_a = id(gentle_floor_a)", "in.max_a = id(gentle_max_a)", "in.forced = id(gentle_forced_writes)", "in.changes = id(gentle_changes)", "in.ceiling_w = id(gentle_import_ceiling_w)", "in.cap_w = (uint32_t) ecco_r1::bounded_cap_w(id(supply_cap_w))",
                                     "in.bound_s = (id(gentle_start_epoch) != 0 && id(gentle_end_epoch) > id(gentle_start_epoch)) ? (uint32_t) (id(gentle_end_epoch) - id(gentle_start_epoch)) : 0u")))
 check("an untrusted lease record leaves the stored extras alone, a record that differs is committed and READ BACK before the cache changes, and the failure is reported to the cache",
       "id(gentle_snapshot_valid) && id(gentle_recovery_metadata_corrupt)) return;" in ls_lam and "ok = ok && ld == ecco_r1::RL_OK && back == bytes;" in ls_lam and "r1_lease_commit_result(lc, want, ok, ms)" in ls_lam and "r1_lease_commit_due(lc, want, ms)" in ls_lam)
@@ -494,8 +494,9 @@ check("the interval runs the sidecar right after the Profile V2 sidecar and itse
 boot_lam = scripts["r1_boot"]["then"][0]["lambda"]
 check("the boot loads the lease record WITH its load status, caches it and puts the latched ceiling back before the runtime boots", "load_record_status(ecco_durable::key_for(ecco_r1::kTagLeaseV2), lb)" in boot_lam and "r1_lease_set_loaded(ecco_r1::r1_lease_cache(), lease_load, lb)" in boot_lam
       and boot_lam.index("lease_restore_ceiling(") < boot_lam.index("ecco_r1::r1_boot(rt, f, b)") and "id(gentle_import_ceiling_w) = restored" in boot_lam)
-check("the restore needs an open, trusted lease and the same original current (the lease engine's own); nothing is restored from a record that is not for this lease", "id(gentle_snapshot_valid) && !id(gentle_recovery_metadata_corrupt), id(gentle_orig_a))" in boot_lam)
-check("the episode a boot opens records the restored ceiling (the facts carry it before r1_boot)", "f.ceiling_latched_w = (id(gentle_snapshot_valid) || id(gentle_active_persisted) || r1_stop_owed) ? (int32_t) id(gentle_import_ceiling_w) : 0;" in boot_lam
+check("the restore needs an open, trusted lease and the same original current (the lease engine's own); nothing is restored from a record that is not for this lease", "id(gentle_snapshot_valid) && !id(gentle_recovery_metadata_corrupt), id(gentle_orig_a), (uint32_t) id(supply_cap_w))" in boot_lam)
+check("the episode a boot opens records the restored ceiling bounded by the live cap of the supply limit (the facts carry it before r1_boot)",
+      "f.ceiling_latched_w = ecco_r1::ceiling_fact_w(id(gentle_snapshot_valid) || id(gentle_active_persisted) || r1_stop_owed, (int32_t) id(gentle_import_ceiling_w), id(supply_cap_w));" in boot_lam
       and boot_lam.index("f.ceiling_latched_w") < boot_lam.index("ecco_r1::r1_boot(rt, f, b)") and boot_lam.index("id(gentle_import_ceiling_w) = restored") < boot_lam.index("f.ceiling_latched_w"))
 check("the lease sidecar names no ecco_gentle symbol (the fallback harness compiles what the interval runs)", "ecco_gentle::" not in ls_lam)
 check("the lease engine's own boot still resets the ceiling to the default (the restore is the R1 step AFTER it: the legacy line is unchanged)", text.count("id(gentle_import_ceiling_w) = ecco_gentle::kImportCeilingDefaultW;") == 1)
@@ -641,6 +642,94 @@ ALLOWED_LINK_LINES = [
 unknown = [x for x in link_lines if x not in ALLOWED_LINK_LINES]
 check("no firmware code reads the link state except its own publication (no start check, F4, URM, gate, protection tick or inhibit reads link_have or inverter_link_ok)", not unknown and len(link_lines) == len(ALLOWED_LINK_LINES), str(unknown))
 check("the runtime function that records an answer is the only writer of the link state, and the I/O result calls it only for operations that went over the bus", RUNTIME.count("rt.link_have = true;") == 1 and "if (ok && r1_purpose_is_modbus(p)) r1_modbus_ok(rt, f.now_ms);" in RUNTIME and RUNTIME.count("r1_modbus_ok(rt, ") == 2)
+
+print("[20] supply limit (21 Dec 2026): the incoming supply limit is ONE persisted setting in amps; the live cap bounds every call site")
+SUBS20 = fw["_substitutions"]
+gl20 = {g.get("id"): g for g in fw["globals"]}
+check("the setting and its integrity value are persisted globals (restore yes) with the factory 63 A and its integrity value; the RAM state is not persisted and starts as the factory cap with the setting INVALID",
+      gl20["supply_limit_a"]["type"] == "int" and bool(gl20["supply_limit_a"]["restore_value"]) and str(gl20["supply_limit_a"]["initial_value"]) == "63"
+      and gl20["supply_limit_check"]["type"] == "uint32_t" and bool(gl20["supply_limit_check"]["restore_value"]) and str(gl20["supply_limit_check"]["initial_value"]) == "${ecco_supply_limit_default_check}"
+      and gl20["supply_limit_valid"]["type"] == "bool" and not gl20["supply_limit_valid"]["restore_value"] and str(gl20["supply_limit_valid"]["initial_value"]).lower() == "false"
+      and gl20["supply_cap_w"]["type"] == "int" and not gl20["supply_cap_w"]["restore_value"] and str(gl20["supply_cap_w"]["initial_value"]) == "11000"
+      and not gl20["supply_limit_arm_ms"]["restore_value"])
+check("the substitutions: the factory integrity value is 63 * 1000003 + 12345 and the arm window is 60 s", SUBS20["ecco_supply_limit_default_check"] == str(63 * 1000003 + 12345) == "63012534" and SUBS20["ecco_supply_limit_arm_window_ms"] == "60000")
+num20 = {n.get("id"): n for n in fw["number"]}
+sw20 = {n.get("id"): n for n in fw["switch"]}
+ts20 = {n.get("id"): n for n in fw["text_sensor"]}
+se20 = {n.get("id"): n for n in fw["sensor"]}
+sn = num20["supply_limit_number"]
+check("the number Supply Limit is a template number of 25 to 100 A, step 1, in amps, with a set_action and no Modbus I/O", sn["name"] == "Supply Limit" and sn["platform"] == "template" and sn["min_value"] == 25 and sn["max_value"] == 100 and sn["step"] == 1
+      and sn["unit_of_measurement"] == "A" and "set_action" in sn and "modbus" not in json.dumps(sn).lower().replace("no modbus i/o", ""))
+check("the switch Supply Limit Write Enable restores OFF (never armed after a reboot) and a turn-on only records the time", sw20["supply_limit_arm"]["name"] == "Supply Limit Write Enable" and sw20["supply_limit_arm"]["restore_mode"] == "ALWAYS_OFF"
+      and "id(supply_limit_arm_ms) = millis();" in json.dumps(sw20["supply_limit_arm"]["turn_on_action"]))
+check("the text sensor Supply Limit Status and the sensor Supply Import Cap W (W, diagnostic, read only) exist", ts20["supply_limit_status"]["name"] == "Supply Limit Status" and se20["supply_import_cap_sensor"]["name"] == "Supply Import Cap W"
+      and se20["supply_import_cap_sensor"]["unit_of_measurement"] == "W" and se20["supply_import_cap_sensor"].get("entity_category") == "diagnostic" and "id(supply_cap_w)" in json.dumps(se20["supply_import_cap_sensor"]))
+sa = json.dumps(sn["set_action"])
+sa_lam = _lambdas(sn["set_action"], [])[0]
+check("set_action: NaN and an unrepresentable value are refused before any conversion (lroundf(NaN) is undefined), the decision is the pure supply_limit_decide and a refusal changes nothing and says why",
+      "!std::isnan(x)" in sa_lam and "std::fabs(x) < 100000.0f" in sa_lam and "ecco_r1::supply_limit_decide(is_num, req, cur, was_valid, armed, idle)" in sa_lam and "REFUSED - supply limit" in sa_lam
+      and sa_lam.index("supply_limit_decide(") < sa_lam.index("return;") < sa_lam.index("id(supply_limit_a) = req;"))
+check("set_action: the arm is the switch within the 60 s window, and an accepted RAISE (or a leave-INVALID) turns it off (one change per arm); a reduction needs no arm",
+      "const bool armed = id(supply_limit_arm).state && (uint32_t) (millis() - id(supply_limit_arm_ms)) <= ${ecco_supply_limit_arm_window_ms}UL;" in sa_lam and "if (req > cur || !was_valid) id(supply_limit_arm).turn_off();" in sa_lam)
+IDLE20 = ("gentle_active_persisted", "gentle_snapshot_valid", "gentle_operation_in_progress", "gentle_recovery_metadata_corrupt", "gentle_restore_requested", "gentle_operator_needed", "free_power_active_persisted",
+          "free_power_snapshot_valid", "free_power_operation_in_progress", "free_power_recovery_metadata_corrupt", "free_power_restore_requested", "free_power_recovery_force_in_progress",
+          "free_power_recovery_accept_in_progress", "dump_active_persisted", "dump_snapshot_valid", "dump_operation_in_progress", "dump_recovery_metadata_corrupt", "reg244_snapshot_valid", "reg244_apply_in_progress",
+          "reg244_recovery_metadata_corrupt", "correction_in_progress")
+check("set_action: a raise needs NOTHING open: every Gentle, Free Power and Dump lease / snapshot / flag, the register 244 snapshot and apply, an owed stop record, an open R1 obligation, the recovery latch and an owed planned stop",
+      all(f"!id({g})" in sa_lam for g in IDLE20) and "id(gentle_marker_state) == ecco_durable::MARKER_CLEAR" in sa_lam and "id(gentle_stop_rec_state) == ecco_gentle::STR_NONE" in sa_lam
+      and "!ecco_r1::r1_facts().obligation_open" in sa_lam and "!ecco_r1::urm_latch(srt.urm)" in sa_lam and "srt.planned.state != ecco_r1::PSS_OWED" in sa_lam)
+i_a, i_c, i_s = sa_lam.index("supply_limit_a->update();"), sa_lam.index("supply_limit_check->update();"), sa_lam.index("global_preferences->sync()")
+check("set_action: the setting is written, then the integrity value LAST, then a CHECKED flash sync; a failed sync leaves the setting INVALID (the factory cap), never the old value silently",
+      sa_lam.index("id(supply_limit_a) = req;") < sa_lam.index("id(supply_limit_check) = ecco_r1::supply_limit_check(req);") < i_a < i_c < i_s < sa_lam.index("id(supply_limit_valid) = saved;")
+      and "id(supply_cap_w) = ecco_r1::live_cap_w(saved, req);" in sa_lam and "could NOT be saved to flash" in sa_lam)
+check("set_action: a reduction lowers the open Gentle latch at once and nothing here ever raises it",
+      "if ((int32_t) id(gentle_import_ceiling_w) > id(supply_cap_w)) id(gentle_import_ceiling_w) = (uint32_t) ecco_r1::bounded_cap_w(id(supply_cap_w));" in sa_lam and sa_lam.count("id(gentle_import_ceiling_w) =") == 1)
+check("set_action: the status says VALID or INVALID, the amps, the cap in W and the operating ceiling in W", "VALID - supply limit %d A (was %d A), import cap %d W, operating ceiling %d W" in sa_lam and "ecco_r1::ceiling_in_force_w(0, id(supply_cap_w))" in sa_lam)
+# the arm expires on the 5 s interval next to the other arms
+iv5 = [i for i in fw["interval"] if "id(supply_limit_arm).turn_off()" in json.dumps(i)]
+check("the write enable expires on the existing 5 s interval, next to the Dump limits arm and the Gentle arm", len(iv5) == 1 and "dump_limits_arm).turn_off()" in json.dumps(iv5[0]) and "gentle_charge_write_enable).turn_off()" in json.dumps(iv5[0])
+      and "(uint32_t) (millis() - id(supply_limit_arm_ms)) > ${ecco_supply_limit_arm_window_ms}UL" in json.dumps(iv5[0]))
+# the boot validation sits at the top of r1_boot, before anything uses the cap
+bl20 = scripts["r1_boot"]["then"][0]["lambda"]
+check("the boot validation (range, then the integrity value) runs at the top of r1_boot, before the lease restore, the facts and r1_boot(): unreadable, corrupt, out-of-range => INVALID and the factory 63 A cap, published in the status text",
+      bl20.index("ecco_r1::supply_limit_defect(amps, id(supply_limit_check))") < bl20.index("lease_restore_ceiling(") < bl20.index("f.ceiling_latched_w =") < bl20.index("ecco_r1::r1_boot(rt, f, b)")
+      and "id(supply_limit_valid) = (defect == ecco_r1::kSupplyLimitOk);" in bl20 and "id(supply_cap_w) = ecco_r1::live_cap_w(id(supply_limit_valid), amps);" in bl20 and "INVALID - %s; the factory %u A applies" in bl20
+      and "id(supply_limit_status).publish_state(msg);" in bl20)
+check("the compile-time cross-checks sit with it: the factory integrity value, the 60 s arm window, 63 A = 11,000 W and the two headers agree on envelope, default, minimum, voltage, margin and the 63 / 100 A bounds",
+      "static_assert(${ecco_supply_limit_default_check}u == ecco_r1::supply_limit_check(ecco_r1::kSupplyLimitFactoryA)" in bl20 and "static_assert(${ecco_supply_limit_arm_window_ms}UL == ecco_r1::kArmWindowMs" in bl20
+      and "ecco_r1::kSupplyLimitHardMaxA == ecco_gentle::kSupplyFuseHardMaxA" in bl20)
+check("until that script has run the RAM defaults ARE the fail-safe (setting INVALID, factory cap 11,000 W): the boot lambda of on_boot names no ecco_r1 and the first 1 s tick runs r1_boot before anything else uses the cap",
+      "ecco_r1" not in json.dumps(fw["esphome"]["on_boot"]) and str(gl20["supply_limit_valid"]["initial_value"]).lower() == "false" and str(gl20["supply_cap_w"]["initial_value"]) == "11000")
+# every call site passes the LIVE cap
+plan_act = json.dumps(actions["gentle_charge_set_plan"])
+check("call site 1, plan ingest: PlanIn carries the live cap (bounded) BEFORE plan_check, so a plan ceiling above the cap is refused (R_PLAN_BAD_IMPORT), never clamped",
+      "p.supply_cap_w = (uint32_t) ecco_r1::bounded_cap_w(id(supply_cap_w));" in plan_act and plan_act.index("p.supply_cap_w = ") < plan_act.index("ecco_gentle::plan_check(p)") and "p.import_ceiling_w = (uint32_t) import_ceiling_w;" in plan_act
+      and "id(gentle_plan_import_w) = p.import_ceiling_w;" in plan_act)
+check("call site 2, the START latch: min(plan latch or the 11,000 W default, live cap) through ceiling_in_force_w (never 0, never above the cap)",
+      "id(gentle_import_ceiling_w) = (uint32_t) ecco_r1::ceiling_in_force_w((int32_t) ecco_gentle::import_ceiling_latch(id(gentle_plan_import_w)), id(supply_cap_w));" in text
+      and "id(gentle_import_ceiling_w) = ecco_gentle::import_ceiling_latch(" not in text)
+check("call site 3, the boot restore: the stored latch is brought down to the live cap and the result is bounded again (restore or boot default)",
+      "(uint32_t) id(supply_cap_w));" in bl20 and "id(gentle_import_ceiling_w) = (uint32_t) ecco_r1::ceiling_in_force_w((int32_t) id(gentle_import_ceiling_w), id(supply_cap_w));" in bl20
+      and bl20.index("id(gentle_import_ceiling_w) = restored") < bl20.index("id(gentle_import_ceiling_w) = (uint32_t) ecco_r1::ceiling_in_force_w("))
+check("call site 4, the boot facts: ceiling_fact_w with the live cap (an episode a boot opens records a bounded value; below an 11,000 W cap the cap itself)",
+      "f.ceiling_latched_w = ecco_r1::ceiling_fact_w(id(gentle_snapshot_valid) || id(gentle_active_persisted) || r1_stop_owed, (int32_t) id(gentle_import_ceiling_w), id(supply_cap_w));" in bl20)
+check("call site 5, the 1 s facts: ceiling_fact_w with the live cap, and the standing clamp of the Gentle latch runs first (before the runtime is booted and before anything reads the latch)",
+      "f.ceiling_latched_w = ecco_r1::ceiling_fact_w(gentle_open, (int32_t) id(gentle_import_ceiling_w), id(supply_cap_w));" in lam
+      and "if ((int32_t) id(gentle_import_ceiling_w) > ecco_r1::bounded_cap_w(id(supply_cap_w))) id(gentle_import_ceiling_w) = (uint32_t) ecco_r1::bounded_cap_w(id(supply_cap_w));" in lam
+      and lam.index("id(gentle_import_ceiling_w) = (uint32_t) ecco_r1::bounded_cap_w(id(supply_cap_w));") < lam.index("if (!rt.booted)"))
+check("call site 6, the lease sidecar: the input carries the live cap", "in.cap_w = (uint32_t) ecco_r1::bounded_cap_w(id(supply_cap_w));" in ls_lam)
+# nothing else writes the Gentle latch or the cap: a new writer would be a new place that could skip the bound
+latch_writers = [ln.strip() for ln in text.split("\n") if re.search(r"id\(gentle_import_ceiling_w\) = ", ln) and not ln.strip().startswith("#")]
+check("the Gentle latch has exactly these writers (the legacy boot default, the START latch, the supply limit reduction, the boot validation, the boot restore and its bound, the 1 s standing clamp): a new writer must be reviewed against the live cap",
+      len(latch_writers) == 7 and sum("kImportCeilingDefaultW;" in x for x in latch_writers) == 1 and sum("ceiling_in_force_w((int32_t) ecco_gentle::import_ceiling_latch" in x for x in latch_writers) == 1
+      and sum("bounded_cap_w(id(supply_cap_w))" in x for x in latch_writers) == 3 and sum("= restored;" in x for x in latch_writers) == 1 and sum("ceiling_in_force_w((int32_t) id(gentle_import_ceiling_w), id(supply_cap_w))" in x for x in latch_writers) == 1, str(latch_writers))
+cap_writers = [ln.strip() for ln in text.split("\n") if re.search(r"id\(supply_cap_w\) = ", ln) and not ln.strip().startswith("#")]
+check("the cap itself is written only by live_cap_w (the boot validation and the checked set_action) and never directly",
+      len(cap_writers) == 2 and all("ecco_r1::live_cap_w(" in x for x in cap_writers), str(cap_writers))
+check("the supply limit is stored by the set_action alone (the number entity); the two persisted globals have no other writer", len(re.findall(r"id\(supply_limit_a\) = ", text)) == 1 and len(re.findall(r"id\(supply_limit_check\) = ", text)) == 1)
+check("no Home Assistant package change belongs to this image: the HA side still refuses a plan ceiling above 11,000 W, and nothing in the YAML reads a Home Assistant entity for the limit", "homeassistant" not in json.dumps(sn).lower() and "homeassistant" not in sa_lam.lower())
+check("the live cap is never applied by a bare min() in the glue alone: the pure functions carry it as an argument (plan_check, lease_restore_ceiling, r1_lease_want, ceiling_in_force_w, ceiling_fact_w)",
+      all(s in text for s in ("p.supply_cap_w = ", "id(gentle_orig_a), (uint32_t) id(supply_cap_w))", "in.cap_w = ", "ecco_r1::ceiling_in_force_w(", "ecco_r1::ceiling_fact_w(")) and "std::min(" not in "\n".join(latch_writers))
 
 print("")
 if FAILURES:

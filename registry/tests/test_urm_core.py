@@ -23,6 +23,7 @@ Writes only below the temporary directory. No hardware, no network.
 
 from __future__ import annotations
 
+import dataclasses
 import random
 import sys
 from pathlib import Path
@@ -486,6 +487,27 @@ def directed(exe: Path) -> None:
     check("S1 lockstep C++ == model and no property violation", lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
     duo.close()
 
+    # S1v (supply limit, 21 Dec 2026): the episode record stores effective_ceiling_w(the latched ceiling FACT). The fact is bounded by the LIVE cap in the firmware glue (ceiling_fact_w, tested in the runtime
+    # harness and in test_supply_limit.py); this suite pins what the recovery machine does with it: 0 and every value up to the compile-time hard ENVELOPE (19,000 W) are stored as they are (0 = the 11,000 W
+    # default), a value above the envelope is stored as the envelope, and the record it writes is never a defect (its domain check has the envelope as its only bound). The file ecco_urm_records.h text
+    # is unchanged; its domain check now widens to the envelope through the shared constant, so the 11 kW limit at the factory 63 A rests on the glue bound, not on this check (stated in the docs).
+    for fact_w, want_w in ((0, 11000), (-5, 11000), (3000, 3000), (11000, 11000), (11001, 11001), (15000, 15000), (18999, 18999), (19000, 19000), (19001, 19000), (25000, 19000), (65535, 19000)):
+        name, duo, sim, run = scenario("S1v")
+        sim.live.source = [1, 0, 0, 1, 0, 0]
+        sim.live.r230 = 60
+        duo.env(obligation_open=True, feature_mask=1, ceiling_latched_w=fact_w)
+        duo.trig(SUP, RR["SUPERVISION_LOST"])
+        check(f"S1v ceiling fact {fact_w} W: the record carries {want_w} W at the trigger (the model and the C++ machine agree), and it is not a defect",
+              duo.m.rec.latched_ceiling_w == want_w and P.recovery_v2_defect(duo.m.rec) == P.RV2_DEFECT_NONE, str(duo.m.rec.latched_ceiling_w))
+        run.run()
+        check(f"S1v ceiling fact {fact_w} W: the episode ends HOLD with the same {want_w} W in a valid record, lockstep C++ == model",
+              duo.m.rec.latched_ceiling_w == want_w and P.recovery_v2_defect(duo.m.rec) == P.RV2_DEFECT_NONE and duo.m.stage == U.UST_HOLD and lockstep_clean(duo, sim), str(duo.diffs[:2]) + str(sim.violations[:3]))
+        if fact_w == 0:
+            # the same record with the envelope as the only bound: 11001 .. 19000 W read as valid, 19001 W is the domain defect (a record written under a raised limit stays readable)
+            for ceil_w, defect in ((11000, P.RV2_DEFECT_NONE), (11001, P.RV2_DEFECT_NONE), (19000, P.RV2_DEFECT_NONE), (19001, P.RV2_DEFECT_DOMAIN)):
+                rr = P.seal_recovery_v2(dataclasses.replace(duo.m.rec, latched_ceiling_w=ceil_w))
+                check(f"S1v a stored HOLD record with a latched ceiling of {ceil_w} W: defect {defect} (the envelope is the only bound)", P.recovery_v2_defect(rr) == defect)
+        duo.close()
     # S1b (FW4-01, round 4): a trigger in a HELD episode whose F4 run CLEARS a Grid tick that a verified restore put back classifies the result again from one fresh read (lockstep C++ == model)
     name, duo, sim, run = scenario("S1b")
     sim.live.source = [1, 0, 0, 1, 0, 0]
@@ -1129,6 +1151,18 @@ def directed(exe: Path) -> None:
     r.run(100)
     check("boot with a wrong-size record: the same", d.m.rec.result == RE["BLOCKED_MARKER_DIVERGENCE"] and U.urm_latch(d.m) and lockstep_clean(d, s))
     d.close()
+    # supply limit (21 Dec 2026): the record's domain check has the compile-time hard ENVELOPE (19,000 W) as its only bound. A record written under a raised supply limit (a latched ceiling of 11,001 .. 19,000 W)
+    # is readable at boot; one above the envelope is a defect and fails closed. (The live cap bounds what is WRITTEN, in the glue: ceiling_fact_w; the file text of ecco_urm_records.h is unchanged.)
+    for ceil_w, readable in ((11000, True), (11001, True), (15000, True), (18999, True), (19000, True), (19001, False), (65535, False)):
+        d, s, r = boot_with(mkrec("LATCHED_COMPLETE", "PROTECTED_COMPLETE", latched_ceiling_w=ceil_w), P.LOAD_OK)
+        r.run(100)
+        if readable:
+            check(f"boot with a record that holds a latched ceiling of {ceil_w} W (inside the envelope): a readable record, the latch holds, the ceiling is kept, no defect", U.urm_latch(d.m) and d.m.rec.latched_ceiling_w == ceil_w
+                  and d.m.rec.result != RE["BLOCKED_MARKER_DIVERGENCE"] and lockstep_clean(d, s), f"{d.m.rec.result} {d.m.rec.latched_ceiling_w} {d.diffs[:1]}")
+        else:
+            check(f"boot with a record that holds a latched ceiling of {ceil_w} W (above the envelope): a domain defect, fail closed, BLOCKED_MARKER_DIVERGENCE, latched", d.m.rec.result == RE["BLOCKED_MARKER_DIVERGENCE"] and U.urm_latch(d.m)
+                  and lockstep_clean(d, s), f"{d.m.rec.result} {d.diffs[:1]}")
+        d.close()
 
 
 def main() -> None:

@@ -103,6 +103,7 @@ class Dongle(R1Mixin, LegacyMixin, GentleMixin):
         self.arm_t: dict = {}
         self.planned_slot_end_epoch = 0
         self.lease = None                   # dict when a Gentle lease is open
+        self.supply_cap_w = K.kImportCeilingDefaultW  # the LIVE import cap of the supply limit (supply limit change, 21 Dec 2026): the simulator models the FACTORY 63 A setting (11,000 W); a scenario may set another cap
         self.lease_adjust = ""
         self.lease_end_pending = False
         self.original_a = 185

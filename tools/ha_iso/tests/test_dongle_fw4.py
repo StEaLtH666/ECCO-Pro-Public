@@ -498,7 +498,7 @@ def section_2():
             return 1 if a < 1 else (185 if a > 185 else a)
 
         def fits(p, extra):
-            return est_w + batt + max(p, K.charger_ac_w(amps(p))) + K.kGateMarginW + extra <= K.kImportCeilingMaxW
+            return est_w + batt + max(p, K.charger_ac_w(amps(p))) + K.kGateMarginW + extra <= K.kImportCeilingDefaultW
 
         if fits(req, 1000):          # FW5-05: EVERY grant keeps the allowance above the margin
             return req
@@ -541,7 +541,7 @@ def section_2():
     run(dd, cc, 80)
     runs = dd.urm.f4.runs
     check("FW4-04-a2", "a house load rise of 1500 W (a kettle and more) after the START: no breach, no F4, no latch, the session goes on (a reduced session of 1ac5070's predecessor had 500 W: a rise of 600 W latched it)",
-        lambda: dd.fp_active and not U.urm_latch(dd.urm) and runs == 0 and dd.latest_w <= K.kImportCeilingMaxW)
+        lambda: dd.fp_active and not U.urm_latch(dd.urm) and runs == 0 and dd.latest_w <= K.kImportCeilingDefaultW)
     dd._apply_flag("house_w", 5000 + 2800)
     run(dd, cc, 60)
     check("FW4-04-a3", "... a rise that carries the import over the ceiling is still an emergency (BREACH_AT_FLOOR, latch): the 11 kW ceiling is untouched",

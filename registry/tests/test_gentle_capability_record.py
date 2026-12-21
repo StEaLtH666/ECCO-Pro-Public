@@ -197,8 +197,10 @@ check("slew 40 A, dwell 10 minutes, 8 ordinary + 3 forced changes, plan age 20 m
        const("kTaperPoints")) == (40, 600, 8, 3, 1200, 3600, 2)
       and all(p in t for p in ("at most 40 A per change", "at least 10 minutes between ordinary changes", "8 ordinary and 3 forced changes per lease",
                                "no older than 20 minutes", "last hour", "within 2 SOC points")))
-check("import limit 11 kW enforced (kImportCeilingMaxW) and refused, never clamped",
-      const("kImportCeilingMaxW") == const("kImportCeilingDefaultW") == 11000 and "import limit of 11 kW" in t and "refused, never clamped" in t)
+# supply limit change (21 Dec 2026): kImportCeilingMaxW is the compile-time hard ENVELOPE (19000 W = the cap of the 100 A hard maximum), NOT the limit in force. The limit in force is derived from the persisted
+# supply limit in amps (factory 63 A = 11000 W = kImportCeilingDefaultW); a plan above it is still refused, never clamped. The record's wording (an 11 kW limit) is the factory value; the registry text is B3's.
+check("import limit 11 kW at the factory 63 A (the default operating ceiling kImportCeilingDefaultW), the envelope above it is a compile-time bound only, a plan above the limit in force is refused, never clamped",
+      const("kImportCeilingDefaultW") == 11000 and const("kImportCeilingMaxW") == 19000 and "import limit of 11 kW" in t and "refused, never clamped" in t)
 check("lease bound: plan window at most 5 h 40 min ahead plus a 10 minute hold (kMaxWindowAheadS / kHoldGraceS)",
       (const("kMaxWindowAheadS"), const("kHoldGraceS")) == (20400, 600) and "at most 5 h 40 min ahead" in t and "hold of at most 10 minutes" in t)
 check("the original value is never exceeded (the executor only lowers and restores)",

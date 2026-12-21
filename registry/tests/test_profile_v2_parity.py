@@ -252,7 +252,15 @@ def main() -> None:
             ("mode 2", lambda s: setattr(s, "mode_at_event", 2), P.RV2_DEFECT_CODES), ("unknown flag 0x20", lambda s: setattr(s, "flags", s.flags | 0x20), P.RV2_DEFECT_CODES),
             ("feature mask bit 5", lambda s: setattr(s, "feature_mask", 0x20), P.RV2_DEFECT_CODES), ("f4 slots slot 7", lambda s: setattr(s, "f4_slots", 0x40), P.RV2_DEFECT_CODES),
             ("held-back bit 20", lambda s: setattr(s, "held_back_mask", 1 << 20), P.RV2_DEFECT_CODES),
-            ("latched ceiling 11001 (never above 11 kW)", lambda s: setattr(s, "latched_ceiling_w", 11001), P.RV2_DEFECT_DOMAIN),
+            # supply limit (21 Dec 2026): the record's domain check has only an UPPER bound, the compile-time hard ENVELOPE (19,000 W), shared with the contract header. The 11 kW limit at the factory 63 A
+            # does NOT rest on this check: the live cap bounds what is WRITTEN (ceiling_fact_w / ceiling_in_force_w, tested in the runtime harness), and the record check only has to keep a record that
+            # was written under a raised supply limit readable. The file text of ecco_urm_records.h is unchanged; the domain check widens to the envelope through the shared constant.
+            ("latched ceiling 11001 is inside the envelope (not a defect: a record written under a raised limit stays readable)", lambda s: setattr(s, "latched_ceiling_w", 11001), P.RV2_DEFECT_NONE),
+            ("latched ceiling 11000 (the factory cap)", lambda s: setattr(s, "latched_ceiling_w", 11000), P.RV2_DEFECT_NONE),
+            ("latched ceiling 18999 (inside the envelope)", lambda s: setattr(s, "latched_ceiling_w", 18999), P.RV2_DEFECT_NONE),
+            ("latched ceiling 19000 (exactly the envelope)", lambda s: setattr(s, "latched_ceiling_w", 19000), P.RV2_DEFECT_NONE),
+            ("latched ceiling 19001 (above the envelope)", lambda s: setattr(s, "latched_ceiling_w", 19001), P.RV2_DEFECT_DOMAIN),
+            ("latched ceiling 65535 (the largest the field holds)", lambda s: setattr(s, "latched_ceiling_w", 65535), P.RV2_DEFECT_DOMAIN),
             ("profile bound without a generation", lambda s: setattr(s, "profile_generation", 0), P.RV2_DEFECT_INVARIANT),
             ("LATCHED_COMPLETE with result NONE", lambda s: setattr(s, "result", 0), P.RV2_DEFECT_INVARIANT),
             ("LATCHED_COMPLETE with a BLOCKED result", lambda s: setattr(s, "result", RE["BLOCKED_CONTEXT_MISMATCH"]), P.RV2_DEFECT_INVARIANT),
@@ -395,7 +403,10 @@ def main() -> None:
             ("RECOVERED mapped to PROTECTED", "(s.result == RE_APPLIED_VERIFIED || s.result == RE_ALREADY_AT_PROFILE) ? (uint8_t) PS_RECOVERED : (uint8_t) PS_PROTECTED", "(uint8_t) PS_PROTECTED"),
             ("PROTECTED_PARTIAL not a hold", "if (s.result == RE_PROTECTED_PARTIAL || s.result == RE_PROTECTED_ONLY_BLOCKED_RAISE ||", "if (s.result == RE_PROTECTED_ONLY_BLOCKED_RAISE ||"),
             ("a defective record is not a hold", "  if (recovery_v2_defect(s) != RV2_DEFECT_NONE) return PS_PROTECTIVE_HOLD;\n  if (s.result", "  if (s.result"),
-            ("latched ceiling above 11 kW allowed", "if (s.latched_ceiling_w > kImportCeilingMaxW) return RV2_DEFECT_DOMAIN;", ""),
+            ("latched ceiling above the envelope allowed", "if (s.latched_ceiling_w > kImportCeilingMaxW) return RV2_DEFECT_DOMAIN;", ""),
+            ("latched ceiling bound is the 11 kW default, not the envelope", "if (s.latched_ceiling_w > kImportCeilingMaxW) return RV2_DEFECT_DOMAIN;", "if (s.latched_ceiling_w > kImportCeilingDefaultW) return RV2_DEFECT_DOMAIN;"),
+            ("latched ceiling bound excludes the envelope itself", "if (s.latched_ceiling_w > kImportCeilingMaxW) return RV2_DEFECT_DOMAIN;", "if (s.latched_ceiling_w >= kImportCeilingMaxW) return RV2_DEFECT_DOMAIN;"),
+            ("latched ceiling bound is one watt too wide", "if (s.latched_ceiling_w > kImportCeilingMaxW) return RV2_DEFECT_DOMAIN;", "if (s.latched_ceiling_w > kImportCeilingMaxW + 1) return RV2_DEFECT_DOMAIN;"),
             ("CLEAR may carry a reason", "return s.reason == RR_NONE && s.result == RE_NONE && s.flags == 0", "return s.result == RE_NONE && s.flags == 0"),
             ("APPLY_IN_PROGRESS without the committed flag", "return s.reason != RR_NONE && s.result == RE_NONE && committed;", "return s.reason != RR_NONE && s.result == RE_NONE;"),
             ("FROM zero rule dropped", "if (recovery_v2_from_all_zero(s) == committed) return false;", ""),

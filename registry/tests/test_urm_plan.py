@@ -379,6 +379,15 @@ def main() -> None:
                                ("a power above both FROM and the profile", live_of(p, power=[4000] * 6), 0), ("a foreign source word", live_of(p, source=[1, 0, 0, 1, 0, 3]), 0)):
             got = int(cpp.ask(f"RESUME {phex(p)} {rh} {live_args(lv)}"))
             check(f"boot resume classifier, {name}: {'resume' if want else 'PROTECTIVE_HOLD'}", got == want == int(U.urm_resume_allowed(p, P.decode_recovery_v2(bytes.fromhex(rh)), lv)))
+        # supply limit (21 Dec 2026): the resume classifier does not read the record's latched ceiling (it is not a domain input here): the same answer for a record written under the factory 63 A
+        # cap (11,000 W) and one written under a raised limit up to the compile-time hard envelope (19,000 W). The record's own domain check (11001..19000 readable, 19001 a defect) is pinned in
+        # test_profile_v2_parity.py and test_urm_core.py.
+        for ceil_w in (0, 11000, 11001, 15000, 19000):
+            rh_c = P.encode_recovery_v2(P.seal_recovery_v2(replace(frm, latched_ceiling_w=ceil_w))).hex()
+            for name, lv, want in (("between FROM and the profile", mid, 1), ("a foreign target", foreign, 0)):
+                got = int(cpp.ask(f"RESUME {phex(p)} {rh_c} {live_args(lv)}"))
+                check(f"boot resume classifier with a record that holds a latched ceiling of {ceil_w} W, {name}: {'resume' if want else 'PROTECTIVE_HOLD'} (the ceiling is not an input)",
+                      got == want == int(U.urm_resume_allowed(p, P.decode_recovery_v2(bytes.fromhex(rh_c)), lv)))
         resume_cases = [("between FROM and the profile (sized 230, one slot re-ticked)", mid, 1), ("a foreign target outside both", foreign, 0),
                         ("a power above both FROM and the profile", live_of(p, power=[4000] * 6), 0), ("a foreign source word", live_of(p, source=[1, 0, 0, 1, 0, 3]), 0),
                         ("230 above both FROM and the profile", live_of(p, r230=190), 0), ("244 outside FROM and the profile", live_of(p, r244=1), 0)]

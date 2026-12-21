@@ -8,9 +8,12 @@ registry/tests/fixtures/ecco_gate_vectors.json (expectations computed BY HAND, n
   [2] the golden vectors: gate rows, i_safe, charger model, delta AC, CT trust sequences, protection response, post-raise watch, dead-man, supervision:
       the C++ header AND the model reproduce every hand-computed expectation;
   [3] C++ equals the model on 3000 seeded random gate inputs and 300 random CT sequences (the two implementations never disagree);
-  [4] properties of the C++ answers, checked with an INDEPENDENT exact-fraction power model: an allowed or sized raise never exceeds min(latched, 11000) W
-      with the 500 W margin, the sized current is the largest multiple of 5 A that fits (maximality), a HOLD means nothing fits, the latch / a running F4 /
-      a foreign ownership / a stale CT / a busy bus never allow a raise, a latched ceiling above 11000 is never honoured, lowering is always allowed;
+  [4] properties of the C++ answers, checked with an INDEPENDENT exact-fraction power model: an allowed or sized raise never exceeds the ceiling fact (0 = the 11000 W
+      default, a value is kept up to the 19000 W hard ENVELOPE) with the 500 W margin, the sized current is the largest multiple of 5 A that fits (maximality), a HOLD
+      means nothing fits, the latch / a running F4 / a foreign ownership / a stale CT / a busy bus never allow a raise, lowering is always allowed. Supply limit change
+      (21 Dec 2026): the gate takes the ceiling FACT that the firmware glue has already bounded by the LIVE cap of the supply limit (ceiling_fact_w); the rows carry that
+      cap, so the old 11000 pin is kept at the factory cap (a latch above 11000 W is the 11000 W ceiling there), the default stays 11000 W at a raised cap, a lower cap
+      lowers the ceiling, and a raw fact above the envelope is clamped at 19000 W (the pure function's last resort, never the limit in force);
   [5] MUTATION: single-line mutants of the header are each killed by the vectors, the properties or the compiler.
 
 Writes only below the temporary directory. No hardware, no network.
@@ -89,7 +92,15 @@ def fits(est: int, cap: int, live: int, i: int, grid: bool) -> bool:
 
 
 def cap_of(latched: int) -> int:
-    return 11000 if latched <= 0 else min(latched, 11000)
+    """The ceiling the gate uses for a ceiling FACT: 0 (or less) = the 11000 W default, otherwise the value up to the 19000 W compile-time envelope (independent of the model)."""
+    return 11000 if latched <= 0 else min(latched, 19000)
+
+
+def glue_fact(lease_open: bool, latched: int, live_cap: int) -> int:
+    """What the firmware glue hands the gate (independent of the model and of ecco_r1_contract.py): the ceiling in force while a lease is open; nothing open is 0 unless the live cap is below the default."""
+    cap = max(3000, min(live_cap, 19000))
+    eff = 11000 if latched <= 0 else min(latched, 19000)
+    return min(eff, cap) if lease_open else (cap if cap < 11000 else 0)
 
 
 def run_all(exe: Path, cxx: str, tmp: Path, label: str) -> list[str]:
@@ -229,11 +240,17 @@ def random_gate(rng: random.Random) -> dict:
     live = rng.choice([5, 20, 60, 120, 150, 185, rng.randrange(5, 190, 5)])
     target = rng.choice([0, 60, 120, 185, rng.randrange(5, 190, 5), rng.randrange(5, 200)])
     est = rng.choice([0, 1400, 4600, 7000, 9000, 10500, rng.randrange(-2000, 14000)])
+    latched = rng.choice([0, 0, 3000, 5000, 11000, 15000, 99999])
+    live_cap = rng.choice([11000, 11000, 11000, 19000, 12000, 6000, 3000])
+    if rng.random() < 0.65:
+        fact, bound_by = glue_fact(rng.random() < 0.8, latched, live_cap), live_cap  # a fact bounded by the live cap, as the glue hands it over
+    else:
+        fact, bound_by = rng.choice([0, 0, 3000, 5000, 11000, 12000, 15000, 18999, 19000, 19001, 25000, 99999]), None  # a raw fact: only the envelope bounds it
     return {"kind": kind, "live_a": live, "target_a": target, "power_old_w": rng.choice([0, 500, 3000]), "power_new_w": rng.choice([500, 3000, 8000]),
             "grid_active": rng.random() < 0.7, "latch_set": rng.random() < 0.1, "latch_exempt": rng.random() < 0.3, "f4_pending": rng.random() < 0.05,
             "ct_fresh": rng.random() < 0.9, "bus_quiet": rng.random() < 0.9, "ownership_ok": rng.random() < 0.95, "import_latest_w": est,
             "import_mean30_w": rng.choice([est, est - 500, est + 500, rng.randrange(-2000, 14000)]),
-            "ceiling_latched_w": rng.choice([0, 0, 3000, 5000, 11000, 15000, 99999])}
+            "ceiling_latched_w": fact, "_live_cap": bound_by, "_latched": latched}
 
 
 def main() -> None:
@@ -328,7 +345,7 @@ def main() -> None:
                 if not r["bus_quiet"]:
                     v("a busy bus never allows a raise", r, o)
                 if est != e or headroom != cap - (e + 500):
-                    v("the estimate is the larger of mean and latest, the headroom uses min(latched, 11000)", r, o)
+                    v("the estimate is the larger of mean and latest, the headroom uses the ceiling fact (0 = 11000, up to 19000)", r, o)
                 if e + 500 > cap:
                     v("est + 500 never exceeds the ceiling on an allowed step", r, o)
                 if raise_230:
@@ -337,7 +354,7 @@ def main() -> None:
                     if not (r["live_a"] < allowed <= top) or allowed % 5 != 0:
                         v("a sized current is above the live value, a multiple of 5 and not above the target", r, o)
                     if e + d + 500 > cap:
-                        v("an allowed or sized 230 raise never takes import + 500 W above min(latched, 11000)", r, o)
+                        v("an allowed or sized 230 raise never takes import + 500 W above the ceiling fact", r, o)
                     larger = [i for i in range(allowed + 5, top + 1, 5) if fits(e, cap, r["live_a"], i, r["grid_active"])]
                     if larger:
                         v("maximality: no larger multiple of 5 A fits", r, o)
@@ -362,16 +379,25 @@ def main() -> None:
             if dec == M.GD_REFUSE or dec == M.GD_HOLD:
                 if raise_230 and allowed != r["live_a"]:
                     v("a refused or held raise leaves the live value", r, o)
-            if r["ceiling_latched_w"] > 11000 and hv and headroom != 11000 - (e + 500):
-                v("a latched ceiling above 11000 W is never honoured", r, o)
+            fact = r["ceiling_latched_w"]
+            if fact > 19000 and hv and headroom != 19000 - (e + 500):
+                v("a raw fact above the 19000 W envelope is clamped at the envelope", r, o)
+            if r["_live_cap"] == 11000 and r["_latched"] > 11000 and hv and headroom != 11000 - (e + 500):
+                v("at the factory cap a latched ceiling above 11000 W is the 11000 W ceiling", r, o)
+            if r["_live_cap"] is not None and r["_live_cap"] >= 11000 and r["_latched"] <= 0 and hv and headroom != 11000 - (e + 500):
+                v("with nothing latched the default stays 11000 W at any cap of 11000 W or more", r, o)
+            if r["_live_cap"] is not None and hv and headroom > max(3000, min(r["_live_cap"], 19000)) - (e + 500):
+                v("the ceiling of the gate never exceeds the live cap of the supply limit", r, o)
         for name in ("a lowering is always allowed at the target", "the latch or a running F4 never allows a raise", "a foreign ownership never allows a raise",
                      "a stale CT never allows a raise", "a busy bus never allows a raise",
-                     "the estimate is the larger of mean and latest, the headroom uses min(latched, 11000)", "est + 500 never exceeds the ceiling on an allowed step",
+                     "the estimate is the larger of mean and latest, the headroom uses the ceiling fact (0 = 11000, up to 19000)", "est + 500 never exceeds the ceiling on an allowed step",
                      "a sized current is above the live value, a multiple of 5 and not above the target",
-                     "an allowed or sized 230 raise never takes import + 500 W above min(latched, 11000)", "maximality: no larger multiple of 5 A fits",
+                     "an allowed or sized 230 raise never takes import + 500 W above the ceiling fact", "maximality: no larger multiple of 5 A fits",
                      "ALLOW means the full target, SIZED means less", "an allowed non-230 raise never takes import + delta + 500 W above the ceiling",
                      "a HOLD for 230 means nothing above the live value fits", "a HOLD for another raise means it does not fit",
-                     "the latch refuses with R_F4_LATCHED (91)", "a refused or held raise leaves the live value", "a latched ceiling above 11000 W is never honoured"):
+                     "the latch refuses with R_F4_LATCHED (91)", "a refused or held raise leaves the live value", "a raw fact above the 19000 W envelope is clamped at the envelope",
+                     "at the factory cap a latched ceiling above 11000 W is the 11000 W ceiling", "with nothing latched the default stays 11000 W at any cap of 11000 W or more",
+                     "the ceiling of the gate never exceeds the live cap of the supply limit"):
             check(name + " (4000 random inputs)", name not in viol, str(viol.get(name, [])[:1]))
         # CT properties on the model sequences already compared with C++: a fresh-for-raise CT is FRESH, plausible and at most 20 s old
         ok = True
@@ -393,7 +419,10 @@ def main() -> None:
         print("[5] mutation")
         mutants = [
             ("margin 500 -> 100", "ecco_r1_contract.h", "constexpr int32_t kGateMarginW = 500;", "constexpr int32_t kGateMarginW = 100;"),
-            ("ceiling 11000 -> 12000", "ecco_r1_contract.h", "constexpr int32_t kImportCeilingMaxW = 11000;", "constexpr int32_t kImportCeilingMaxW = 12000;"),
+            ("envelope 19000 -> 20000", "ecco_r1_contract.h", "constexpr int32_t kImportCeilingMaxW = 19000;", "constexpr int32_t kImportCeilingMaxW = 20000;"),
+            ("envelope 19000 -> 18000", "ecco_r1_contract.h", "constexpr int32_t kImportCeilingMaxW = 19000;", "constexpr int32_t kImportCeilingMaxW = 18000;"),
+            ("default ceiling 11000 -> 12000", "ecco_r1_contract.h", "constexpr int32_t kImportCeilingDefaultW = 11000;", "constexpr int32_t kImportCeilingDefaultW = 12000;"),
+            ("zero latched is the envelope, not the default", "ecco_r1_contract.h", "return latched_w <= 0 ? kImportCeilingDefaultW :", "return latched_w <= 0 ? kImportCeilingMaxW :"),
             ("charger 53.5 -> 48.57 W/A", "ecco_r1_contract.h", "constexpr int32_t kChargerMilliWPerA = 53500;", "constexpr int32_t kChargerMilliWPerA = 48570;"),
             ("plateau 8985 -> 9985", "ecco_r1_contract.h", "constexpr int32_t kChargerPlateauW = 8985;", "constexpr int32_t kChargerPlateauW = 9985;"),
             ("ceiling not capped", "ecco_r1_contract.h", "(latched_w < kImportCeilingMaxW ? latched_w : kImportCeilingMaxW)", "latched_w"),

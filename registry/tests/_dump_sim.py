@@ -35,11 +35,19 @@ from __future__ import annotations
 import math
 import random
 import re
+import sys as _sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+
+# supply limit (21 Dec 2026): the pure functions of the supply limit (the cap of the incoming supply limit in amps, the ceiling in force) are REAL in every legacy simulator: they are values, not runtime
+# state, so the transparent runtime below delegates them to the contract mirror (registry/ecco_r1_contract.py, proven equal to the C++ header by test_r1_contract_parity.py and test_supply_limit.py).
+_REGISTRY_DIR = str(Path(__file__).resolve().parent.parent)
+if _REGISTRY_DIR not in _sys.path:
+    _sys.path.insert(0, _REGISTRY_DIR)
+import ecco_r1_contract as _K  # noqa: E402
 
 import _sg01_journal_model as jm
 import _dump_v2_evidence_model as dv2
@@ -538,8 +546,51 @@ class R1PassThrough:
     def r1_lease_cleared(self, rt):
         self._note("r1_lease_cleared")
 
+    # supply limit (21 Dec 2026): real pure functions (see the import of ecco_r1_contract above); the amounts are plain ints
+    def ceiling_in_force_w(self, latched_w, cap_w):
+        return _K.ceiling_in_force_w(int(latched_w), int(cap_w))
 
-_R1_NAMES = frozenset({"kReasonNone", "HO_READY", "HO_WAIT", "HO_NONE", "r1_facts", "r1_rt", "r1_start_safe_a", "r1_start_check", "r1_legacy_raise_230",
+    def ceiling_fact_w(self, lease_open, latched_w, cap_w):
+        return _K.ceiling_fact_w(bool(lease_open), int(latched_w), int(cap_w))
+
+    def bounded_cap_w(self, cap_w):
+        return _K.bounded_cap_w(int(cap_w))
+
+    def live_cap_w(self, valid, amps):
+        return _K.live_cap_w(bool(valid), int(amps))
+
+    def supply_cap_w(self, amps):
+        return _K.supply_cap_w(int(amps))
+
+    def effective_ceiling_w(self, latched_w):
+        return _K.effective_ceiling_w(int(latched_w))
+
+    def supply_limit_decide(self, is_number, req, cur, cur_valid, armed, idle):
+        return _K.supply_limit_decide(bool(is_number), int(req), int(cur), bool(cur_valid), bool(armed), bool(idle))
+
+    def supply_limit_defect(self, amps, check):
+        return _K.supply_limit_defect(int(amps), int(check))
+
+    def supply_limit_check(self, amps):
+        return _K.supply_limit_check(int(amps))
+
+    def supply_limit_amps_ok(self, amps):
+        return _K.supply_limit_amps_ok(int(amps))
+
+    kSupplyLimitFactoryA = _K.kSupplyLimitFactoryA
+    kSupplyLimitOk = _K.kSupplyLimitOk
+    kSupplyLimitDefectRange = _K.kSupplyLimitDefectRange
+    kSupplyLimitDefectCheck = _K.kSupplyLimitDefectCheck
+    kSupplyRefuseNone = _K.kSupplyRefuseNone
+    kSupplyRefuseRange = _K.kSupplyRefuseRange
+    kSupplyRefuseNotArmed = _K.kSupplyRefuseNotArmed
+    kSupplyRefuseBusy = _K.kSupplyRefuseBusy
+
+
+_R1_NAMES = frozenset({"ceiling_in_force_w", "ceiling_fact_w", "bounded_cap_w", "live_cap_w", "supply_cap_w", "effective_ceiling_w", "supply_limit_decide", "supply_limit_defect", "supply_limit_check",
+                       "supply_limit_amps_ok", "kSupplyLimitFactoryA", "kSupplyLimitOk", "kSupplyLimitDefectRange", "kSupplyLimitDefectCheck", "kSupplyRefuseNone", "kSupplyRefuseRange",
+                       "kSupplyRefuseNotArmed", "kSupplyRefuseBusy",
+                       "kReasonNone", "HO_READY", "HO_WAIT", "HO_NONE", "r1_facts", "r1_rt", "r1_start_safe_a", "r1_start_check", "r1_legacy_raise_230",
                        "r1_stop_handover", "r1_set_request_ack", "r1_hold_text", "reason_name_r1", "r1_note_write", "r1_note_raise",
                        "r1_legacy_raise_done", "r1_lease_cleared", "r1_ct_sample", "r1_heartbeat", "r1_legacy_modbus_ok", "r1_terminated", "r1_legacy_restore_gate", "r1_grid_slot_running", "kMaxCurrentA", "r1_reboot_due", "r1_sync_blocked",
                        "r1_editor_blocked", "r1_fp_start_safe_a", "r1_fp_start_w", "r1_fp_start_amps", "r1_gate_live_a",

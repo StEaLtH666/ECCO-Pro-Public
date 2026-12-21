@@ -305,8 +305,11 @@ import re as _re  # noqa: E402
 def hdr(name):
     m = _re.search(r"constexpr int32_t " + name + r" = (\d+);", HDR)
     return int(m.group(1)) if m else None
-check("the constants of the HA copy are the firmware header's (53.5 W per A, plateau 8985 W, margin 500 W, ceiling 11000 W)",
-      (hdr("kChargerMilliWPerA"), hdr("kChargerPlateauW"), hdr("kGateMarginW"), hdr("kImportCeilingMaxW")) == (53500, 8985, 500, 11000)
+# supply limit change (21 Dec 2026): the header's kImportCeilingMaxW is now the compile-time hard ENVELOPE (19000 W), not the limit in force. At the factory 63 A the limit in force and the default
+# operating ceiling are 11000 W (kImportCeilingDefaultW), which is what this HA copy mirrors; nothing in Home Assistant changes at 63 A (the follow-up at the supply upgrade is separate).
+check("the HA copy follows the firmware's default operating ceiling (11000 W) and the header keeps the envelope above it (19000 W)", hdr("kImportCeilingDefaultW") == 11000 and hdr("kImportCeilingMaxW") == 19000)
+check("the constants of the HA copy are the firmware header's (53.5 W per A, plateau 8985 W, margin 500 W, default ceiling 11000 W)",
+      (hdr("kChargerMilliWPerA"), hdr("kChargerPlateauW"), hdr("kGateMarginW"), hdr("kImportCeilingDefaultW")) == (53500, 8985, 500, 11000)
       and all(t in TEXT for t in ("* 53500 + 999) // 1000", "8985", "+ 500) <= ceiling", "[11000,")), str((hdr("kChargerMilliWPerA"), hdr("kChargerPlateauW"), hdr("kGateMarginW"))))
 HEAD = "sensor.ecco_readiness_start_headroom"
 

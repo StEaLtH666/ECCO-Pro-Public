@@ -397,7 +397,9 @@ class R1Mixin:
         return self.r1_obligation_for_urm() or self.r1_record_open()
 
     def latched_ceiling_w(self) -> int:
-        return self.lease["ceiling_w"] if self.lease else 0
+        """The latched-ceiling FACT the glue hands the runtime (ecco_r1::ceiling_fact_w): the ceiling in force while a lease is open (min(latch or the 11,000 W default, the live cap)); nothing open: 0 (= the default)
+        unless the live cap is below the default (then the cap)."""
+        return K.ceiling_fact_w(bool(self.lease), self.lease["ceiling_w"] if self.lease else 0, self.supply_cap_w)
 
     def slot_facts(self) -> None:
         """[CODE r1_slot_facts_apply] tickable_mask, secs_to_slot_end, slot_end_epoch, grid_slot_target from the live TOU table and the local time."""

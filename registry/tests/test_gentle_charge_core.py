@@ -66,7 +66,10 @@ HARNESS_TEXT = HARNESS.read_text(encoding="utf-8")
 
 # The pinned vector set: sha256 over every (input line, expected line) of golden + generated + trajectories. A change to the
 # vectors or to the model's answers on them changes this value: update it only together with a reviewed vector change.
-PINNED_VECTOR_DIGEST = "fda0953ddd4e2d59cf8a5471371e73c6365748b65152d3a514058bb1d292f9b1"
+# RE-PINNED DELIBERATELY (supply limit change, 21 Dec 2026): PlanIn gained a last field supply_cap_w (the LIVE cap of the supply limit, default 11000 W), so every plan vector has one more token, and the
+# plan vectors gained the cap sweeps (caps 3000, 11000, 12000, 19000, above the envelope, corrupt) and the envelope values 18999, 19000, 19001. The old pin (fda0953d...) covered the 11000 W-only plan set; every
+# old plan vector is still in the set with its old answer (supply_cap_w = 11000 explicit and by default).
+PINNED_VECTOR_DIGEST = "01f83a036f5995268f3f725c3bdf2dd06862b9acd4ba9bf379c8c154aaa609d5"
 GOLDEN_COUNT_FLOOR = 560
 
 FAILURES: list[str] = []
@@ -589,12 +592,17 @@ def section_contract(tmp: Path) -> None:
 
 
 def section_supply(cxx: str, env: dict, tmp: Path) -> None:
-    """The enforced 11 kW limit and its upgrade path, proven by compiling the header (golden asserts stripped) with edited constants:
-    a careless edit above the 63 A supply capacity fails to compile; the long-term ~15 kW stays reachable by reviewed constant changes."""
+    """The import limit in force, its hard ENVELOPE and the upgrade path, proven by compiling the header (golden asserts stripped) with edited constants.
+    Supply limit change (21 Dec 2026): the limit in force is derived at run time from ONE persisted setting in amps (the factory 63 A gives the 11,000 W of 2 Dec 2026); the header carries only the
+    bounds of that mechanism: the default operating ceiling (11,000 W, which must fit the factory 63 A), the compile-time hard ENVELOPE (19,000 W, which must fit the 100 A hard maximum) and the
+    pinned supply constants. A careless edit of any of them fails to compile; the old 11 kW pin did not disappear, it is the DEFAULT and the cap of 63 A."""
     consts = header_consts(HEADER_TEXT)
-    check("the enforced import limit and the default are 11,000 W (one named constant, kImportCeilingMaxW)",
-          consts["kImportCeilingMaxW"] == 11000 and consts["kImportCeilingDefaultW"] == 11000 and consts["kSupplyFuseA"] == 63
-          and "kImportCeilingMaxW" in HEADER_TEXT.split("namespace ecco_gentle")[0] + HEADER_TEXT[:HEADER_TEXT.index("kImportCeilingMinW")])
+    check("the default import ceiling is 11,000 W, the compile-time hard ENVELOPE is 19,000 W (named kImportCeilingMaxW, documented as NOT the limit in force), the factory supply is 63 A, the hard maximum 100 A",
+          consts["kImportCeilingMaxW"] == 19000 and consts["kImportCeilingDefaultW"] == 11000 and consts["kImportCeilingMinW"] == 3000 and consts["kSupplyFuseFactoryA"] == 63 and consts["kSupplyFuseHardMaxA"] == 100
+          and "kSupplyFuseA" not in HEADER_TEXT and "kImportCeilingMaxW" in HEADER_TEXT.split("namespace ecco_gentle")[0] + HEADER_TEXT[:HEADER_TEXT.index("kImportCeilingMinW")])
+    check("the model carries the same constants (and no stale kSupplyFuseA)", all(getattr(M, k) == v for k, v in (("kImportCeilingMaxW", 19000), ("kImportCeilingDefaultW", 11000), ("kImportCeilingMinW", 3000),
+          ("kSupplyFuseFactoryA", 63), ("kSupplyFuseHardMaxA", 100), ("kSupplyMinVoltageV", 216), ("kSupplyMarginW", 2000))) and not hasattr(M, "kSupplyFuseA"))
+    check("the comments call the constant the ENVELOPE and never the enforced limit", "HARD ENVELOPE" in HEADER_TEXT and "NOT the enforced limit" in HEADER_TEXT and "THE ENFORCED LIMIT" not in HEADER_TEXT and "THE ENFORCED IMPORT LIMIT" not in HEADER_TEXT)
     stripped = strip_golden(HEADER_TEXT)
 
     def variant(name: str, edits: list) -> tuple[int, str]:
@@ -610,19 +618,28 @@ def section_supply(cxx: str, env: dict, tmp: Path) -> None:
         r = run_cmd([cxx, "-std=gnu++17", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-fsyntax-only", "-I", str(d), str(probe)], env=env)
         return r.returncode, r.stderr.decode("utf-8", "replace")
 
-    mx = ("constexpr uint32_t kImportCeilingMaxW = 11000;", "constexpr uint32_t kImportCeilingMaxW = 15000;")
+    mx = ("constexpr uint32_t kImportCeilingMaxW = 19000;", "constexpr uint32_t kImportCeilingMaxW = 21000;")
+    dflt = ("constexpr uint32_t kImportCeilingDefaultW = 11000;", "constexpr uint32_t kImportCeilingDefaultW = 13000;")
     volt = ("constexpr uint32_t kSupplyMinVoltageV = 216;", "constexpr uint32_t kSupplyMinVoltageV = 240;")
     marg = ("constexpr uint32_t kSupplyMarginW = 2000;", "constexpr uint32_t kSupplyMarginW = 100;")
+    hmax = ("constexpr uint32_t kSupplyFuseHardMaxA = 100;", "constexpr uint32_t kSupplyFuseHardMaxA = 130;")
     rc, err = variant("careless", [mx])
-    check("a careless edit of the limit to 15,000 W alone fails to compile (63 A x 216 V less the 2,000 W margin is 11,608 W)",
-          rc != 0 and "enforced import limit plus the stated margin" in err, err[-300:])
-    rc, err = variant("path", [mx, volt, marg])
-    check("the upgrade path works: 15,000 W compiles once the verified supply data change the voltage and margin constants (63 A x 240 V less 100 W)",
-          rc == 0, err[-300:])
+    check("a careless edit of the ENVELOPE to 21,000 W alone fails to compile (100 A x 216 V less the 2,000 W margin is 19,600 W)",
+          rc != 0 and "the hard ENVELOPE plus the stated margin must fit" in err, err[-300:])
+    rc, err = variant("default", [dflt])
+    check("a careless edit of the DEFAULT ceiling to 13,000 W fails to compile (63 A x 216 V less the 2,000 W margin is 11,608 W)",
+          rc != 0 and "the default import ceiling (the factory cap) plus the stated margin must fit" in err, err[-300:])
+    rc, err = variant("envelope_hmax", [mx, hmax])
+    check("21,000 W with a 130 A hard maximum passes the capacity test but still fails the pinned supply constants (a reviewed change of the pins is the only way)", rc != 0 and "the supply constants: 63 A factory, 100 A hard maximum" in err
+          and "the hard ENVELOPE plus the stated margin must fit" not in err, err[-300:])
     rc, err = variant("path_margin", [mx, volt])
-    check("15,000 W with the 240 V figure but the old 2,000 W margin still fails to compile", rc != 0 and "enforced import limit plus the stated margin" in err, err[-300:])
-    rc, err = variant("fuse", [("constexpr uint32_t kSupplyFuseA = 63;", "constexpr uint32_t kSupplyFuseA = 80;")])
-    check("a different fuse rating is refused at compile time (the supply is the owner's verified 63 A single phase)", rc != 0, err[-200:])
+    check("21,000 W with the 240 V figure and the old 2,000 W margin still fails the pinned constants (envelope 19,000 W)", rc != 0 and "envelope 19,000 W, default 11,000 W, plan minimum 3,000 W" in err, err[-300:])
+    rc, err = variant("voltage_only", [volt, marg])
+    check("a verified higher voltage and a smaller margin alone compile in this header (the cap formula pins live in the contract header and are proven in test_supply_limit.py)", rc == 0, err[-300:])
+    rc, err = variant("fuse", [("constexpr uint32_t kSupplyFuseFactoryA = 63;", "constexpr uint32_t kSupplyFuseFactoryA = 80;")])
+    check("a different factory fuse rating is refused at compile time (the supply today is the owner's verified 63 A single phase)", rc != 0, err[-200:])
+    rc, err = variant("hardmax_low", [("constexpr uint32_t kSupplyFuseHardMaxA = 100;", "constexpr uint32_t kSupplyFuseHardMaxA = 90;")])
+    check("a hard maximum below the envelope's capacity (90 A x 216 V less the margin is 17,440 W) is refused at compile time", rc != 0 and "the hard ENVELOPE plus the stated margin must fit" in err, err[-200:])
     rc, err = variant("voltage", [("constexpr uint32_t kSupplyMinVoltageV = 216;", "constexpr uint32_t kSupplyMinVoltageV = 250;")])
     check("a minimum voltage above 240 V is refused at compile time", rc != 0, err[-200:])
 
