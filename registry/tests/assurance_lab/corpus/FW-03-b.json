@@ -155,17 +155,17 @@
   "smallest_safe_repair_scope": "root cause F-FW01-1 (fail-closed RAM mirror); optionally the FP context-hold text names ECCO's own SG-02 containment as the 244 writer; no unbounded SG-02 deferral",
   "source_anchors": [
     {
-      "line_at_record": 12149,
+      "line_at_record": 12282,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "return !id(free_power_write_failed) && id(free_power_restore_context_read_ok) &&\n                      id(free_power_lease_context_reg244) >= 0 &&\n                      id(free_power_restore_live_reg244) == id(free_power_lease_context_reg244);"
     },
     {
-      "line_at_record": 12613,
+      "line_at_record": 12746,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "snprintf(msg, sizeof(msg), \"RESTORE BLOCKED - register 244 context changed since this lease started (%s)\", id(free_power_context_hold_reason).c_str());"
     },
     {
-      "line_at_record": 22934,
+      "line_at_record": 23067,
       "path": "firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
       "text": "ESP_LOGW(\"dump_to_grid\", \"SG-02 containment: register 244 is Allow Export under a blocked Dump recovery - writing literal 2 (Zero Export)\");"
     },
@@ -177,14 +177,15 @@
   ],
   "source_digests": {
     "docs/architecture/fallback/design/S4_domains_decisions_final.md": "06263342ae40c6af72f05c77520d3214789417c4261e028ac345fa98a635b220",
-    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "03139a08c110a30cc21cbcba2e7e0a903a13e2f8beb5055d76bf456f95acefe7",
+    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "ed881ac6a62cf6e4a8fe1cee6c77f2daf49da693be55e46402fd74b1f26dd9e6",
     "firmware/include/ecco_durable_snapshot.h": "d57cd3b5b951b97e45872be4485c63beec58f604db08ef33fb660b8251e871af",
+    "registry/ecco_r1_contract.py": "4bd62defc69fa82b164aebb7bbad64610392b066e4f62137c7852ac669c94ad5",
     "registry/fallback_durable.py": "94d3979c63940b072455492c4f6a9c40613fbe0666d98818a3e1748124914e5d",
     "registry/fallback_profile.py": "0c139987fc0dc5742be430a89632bb6363936f4ba8b6d09913a585802dd97c64",
     "registry/free_power_recovery_evidence.py": "45217f3688629ed0cb2737a7075e5ecebaf041e3761263ef2f391f89de86a2c0",
     "registry/free_power_self_partial.py": "2c9cf3e4b52ea9a908b4956b5e960d390d46c7811c232f8b47d3ae4324b1266f",
     "registry/rtc_policy.py": "641c18554973be5450c6447e59f33fb0fbe5a86cc98bd322e25e629126755c85",
-    "registry/tests/_dump_sim.py": "b3024080796619c0fc4cb1acc13d3dd1123a28c8cc10eaab43d4ead54ac7fb1a",
+    "registry/tests/_dump_sim.py": "3851633923c56e2d0efba2cd90e74ab7119971cd6f8b4f4301cbc1694467c6e7",
     "registry/tests/_dump_v2_evidence_model.py": "a1b873565abe2877f72ef0045296f5ace737506dbec51ef169db4272ac5d2c6c",
     "registry/tests/_fbb1_engine.py": "563df0575d85c17af3420f837e3eb9a11ba6ee43e66eca7bac65eb01b2ce9d5e",
     "registry/tests/_fbb1_fbcap.py": "b0083b368a13cd2eb3f7b10dfd592ea740053f73b34176ffb6c5e879796816aa",

@@ -59,7 +59,7 @@ check("the eight R1 headers follow the Gentle header in dependency order", inc[g
 check("every included R1 header exists", all((INCLUDE / h).is_file() for h in R1_HEADERS))
 
 print("[2] entities")
-SECTIONS = ("sensor", "binary_sensor", "text_sensor", "switch", "button")
+SECTIONS = ("sensor", "binary_sensor", "text_sensor", "switch", "button", "number")   # SUP1: the supply limit number (FW-100)
 
 
 def object_id(name: str) -> str:
@@ -75,7 +75,7 @@ for sec in SECTIONS:
             by_id[object_id(item["name"])] = (sec, item)
             esp_id[object_id(item["name"])] = item["id"]
 wp1 = [e for e in contract["firmware_entities"] if e["owner"] == "WP1"]
-check("the contract lists 68 firmware entities for WP1", len(wp1) == 68, str(len(wp1)))
+check("the contract lists 72 firmware entities for WP1 (SUP1: +4, the supply limit group FW-100..FW-103)", len(wp1) == 72, str(len(wp1)))
 bad = []
 for e in wp1:
     if e["id"] in PENDING:
@@ -157,9 +157,17 @@ ivs = [i for i in fw["interval"] if "r1_pump" in json.dumps(i)]
 check("exactly one interval starts the pump, every 1 s", len(ivs) == 1 and str(ivs[0]["interval"]) == "1s")
 itxt = json.dumps(ivs[0])
 check("it starts the pump only when it is not running", '"not": {"script.is_running": "r1_pump"}' in itxt or ("script.is_running" in itxt and "not" in itxt))
-new_ids = [e["object_id"] for e in wp1 if not e["exists_in_base"] and e["esphome_platform"] in ("sensor", "binary_sensor", "text_sensor")]
+# SUP1: the supply limit group (FW-100..FW-103) is NOT published by this interval: the status text is published by r1_boot and by the number's set_action (the only two places the
+# value can change) and the cap sensor is a lambda sensor over the RAM cap (checked right below, never dropped).
+new_ids = [e["object_id"] for e in wp1 if not e["exists_in_base"] and e["esphome_platform"] in ("sensor", "binary_sensor", "text_sensor") and not e["id"].startswith("FW-10")]
 missing = [o for o in new_ids if len(re.findall(rf"id\({esp_id[o]}\)", itxt)) != 1]
 check("every new sensor, binary sensor and text sensor is published exactly once by the interval", not missing, str(missing[:5]))
+_sup_ids = [e["object_id"] for e in wp1 if e["id"].startswith("FW-10")]
+check("SUP1: the four supply limit entities (FW-100..FW-103) are all wired, and the interval publishes none of them", _sup_ids == ["supply_limit", "supply_limit_write_enable", "supply_limit_status", "supply_import_cap_w"]
+      and all(o in by_id for o in _sup_ids) and not any(re.search(rf"id\({esp_id[o]}\)", itxt) for o in _sup_ids))
+_cap = by_id["supply_import_cap_w"][1]
+check("SUP1: the cap sensor reports the RAM cap in force and the status text is published by r1_boot and by set_action", "id(supply_cap_w)" in json.dumps(_cap)
+      and json.dumps(fw["script"]).count("id(supply_limit_status).publish_state") >= 1 and json.dumps(fw["number"]).count("id(supply_limit_status).publish_state") >= 1)
 check("the interval performs no Modbus operation and no durable access", "modbus_client" not in itxt and "commit_record" not in itxt and "load_record" not in itxt)
 
 print("[6] glue and header agree")

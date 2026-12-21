@@ -180,17 +180,18 @@ print("[4] the firmware entities")
 # ===========================================================================================================
 fw = doc["firmware_entities"]
 ids = [e["id"] for e in fw]
-check("68 firmware entities with unique ids, unique entity ids, unique object ids and unique names",
-      len(fw) == 68 and len(set(ids)) == 68 and len({e["entity_id"] for e in fw}) == 68 and len({e["object_id"] for e in fw}) == 68
-      and len({e["name"] for e in fw}) == 68)
+# SUP1: 68 -> 72 (the supply limit group FW-100..FW-103: number, write enable switch, status text sensor, cap sensor)
+check("72 firmware entities with unique ids, unique entity ids, unique object ids and unique names",
+      len(fw) == 72 and len(set(ids)) == 72 and len({e["entity_id"] for e in fw}) == 72 and len({e["object_id"] for e in fw}) == 72
+      and len({e["name"] for e in fw}) == 72)
 check("every firmware entity is owned by WP1", all(e["owner"] == "WP1" for e in fw))
 bad = [e["id"] for e in fw if C.slugify(e["name"]) != e["object_id"] or e["entity_id"] != f'{e["ha_domain"]}.{{dev}}_{e["object_id"]}']
 check("the entity name slugifies to the object id and the entity id is <domain>.{dev}_<object id>", not bad, str(bad))
-bad = [e["id"] for e in fw if e["esphome_platform"] not in ("button", "switch", "binary_sensor", "sensor", "text_sensor")
+bad = [e["id"] for e in fw if e["esphome_platform"] not in ("button", "switch", "binary_sensor", "sensor", "text_sensor", "number")
        or (e["esphome_platform"] == "text_sensor" and e["ha_domain"] != "sensor") or (e["esphome_platform"] != "text_sensor" and e["esphome_platform"] != e["ha_domain"])]
 check("the ESPHome platform of every entity matches its Home Assistant domain (a text sensor appears in the sensor domain)", not bad, str(bad))
 check("safety-domain names carry the 'ECCO ' prefix (new sensors and binary sensors); buttons keep upper-case action names",
-      all(e["name"].startswith("ECCO ") for e in fw if e["ha_domain"] in ("sensor", "binary_sensor") and not e["exists_in_base"])
+      all(e["name"].startswith("ECCO ") for e in fw if e["ha_domain"] in ("sensor", "binary_sensor") and not e["exists_in_base"] and not e["id"].startswith("FW-10"))   # SUP1: the supply limit group FW-10x keeps the names of the Dump limits style (Supply Limit ...)
       and all(e["name"] == e["name"].upper() for e in fw if e["ha_domain"] == "button" and not e["exists_in_base"]))
 check("counters are named ecco_counter_<what> and are numeric sensors", all(e["esphome_platform"] == "sensor" for e in fw if e["object_id"].startswith("ecco_counter_"))
       and sum(1 for e in fw if e["object_id"].startswith("ecco_counter_")) == 8)
@@ -205,7 +206,7 @@ for e in fw:
     groups.setdefault(e["id"][:5], []).append(e["id"])
 check("the id groups of section 3 hold the contract's counts (F4 and end actions, URM, profile views, gate, dead-man, trust, request and inhibits, counters)",
       {k: len(v) for k, v in groups.items()} == {"FW-00": 9, "FW-01": 2, "FW-02": 10, "FW-03": 6, "FW-04": 8, "FW-05": 6, "FW-06": 5, "FW-07": 6,
-                                                 "FW-08": 8, "FW-09": 8}, str({k: len(v) for k, v in groups.items()}))
+                                                 "FW-08": 8, "FW-09": 8, "FW-10": 4}, str({k: len(v) for k, v in groups.items()}))
 api = {a["id"]: a for a in doc["api_actions"]}
 check("seven API actions: three NEW (stop_grid_charging, recovery_execute, set_start_inhibit) and four existing, all owned by WP1",
       set(api) == {f"SV-00{i}" for i in range(1, 8)} and [a["id"] for a in doc["api_actions"] if a["status"] == "NEW"] == ["SV-001", "SV-002", "SV-003"]

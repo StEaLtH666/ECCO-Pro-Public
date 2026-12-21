@@ -1,34 +1,45 @@
-# Gentle Charge: the enforced import limit and its upgrade path
+# Gentle Charge: the import limit (one owner setting in amps) and its upgrade path
 
-Applies to the dongle executor `gentle_charge` (register 230 only; `firmware/include/ecco_gentle_charge.h`). Never armed by this change; no live write is authorised by it.
+Applies to the dongle executor `gentle_charge` (register 230 only; `firmware/include/ecco_gentle_charge.h`) and to the Free Power and Dump gates that share the same ceiling. Never armed by this change; no live write is authorised by it.
 
-## What is enforced today
+## What is enforced
 
-- **11 kW** (`kImportCeilingMaxW`) is the enforced grid-import limit for initial commissioning. It is temporary, not the target.
-- A plan's import ceiling above it is **refused** (never clamped); a plan that carries none gets the 11 kW default (`kImportCeilingDefaultW`).
+The incoming supply limit is ONE persisted owner setting on the dongle, **in amps** (number `Supply Limit`, 25 to 100 A, factory 63 A). From it the dongle derives the **live cap**:
+
+    supply_cap_w(amps) = floor((amps x kSupplyMinVoltageV - kSupplyMarginW) / 1000) x 1000 W       (216 V, 2,000 W)
+    63 A -> 11,000 W        100 A -> 19,000 W
+
+- **The cap is the limit in force.** At the factory value (63 A) it is exactly the old 11 kW, so today's behaviour is unchanged. The cap only ever BOUNDS the import ceiling (`min()`); it never writes anything to the inverter.
+- **`kImportCeilingMaxW` (19,000 W) is the compile-time hard ENVELOPE, not the limit.** It is the cap of the hard maximum setting (100 A) and only says "no value above this is ever accepted, whatever the setting". A reader must never mistake it for the enforced limit: at 63 A the enforced limit is 11,000 W.
+- **The default operating ceiling stays 11 kW** (`kImportCeilingDefaultW`) at every gate (Gentle START, a plan that carries no ceiling, Free Power, Dump to Grid), also after the setting is raised. Only a plan ceiling up to the live cap can latch higher (the lease latches `min(plan ceiling or 11,000 W, live cap)`, never 0). A plan's import ceiling above the live cap is **refused** (`R_PLAN_BAD_IMPORT`, never clamped). The status text `Supply Limit Status` says the operating ceiling in watts.
+- **Where the cap is applied (layering).** The bound does not rest on the YAML `min()` alone. Every pure function that bounds a ceiling takes the live cap as an explicit argument or is fed a value that the glue already bounded: `plan_check` (field `supply_cap_w`, default the factory 11,000 W), `ceiling_in_force_w` / `ceiling_fact_w` (the gates and the episode records), `r1_lease_want` and `lease_restore_ceiling` (the sidecar, field `cap_w`), the START latch, the boot restore and the 1 s tick (which clamps the latch to the live cap every second). The envelope is only the last-resort bound inside those functions.
+- **Unreadable or invalid setting.** If the stored amps cannot be read, the integrity value does not match, the value is out of range, or the checked flash sync of a change failed, the dongle uses the FACTORY 63 A cap (11,000 W) and publishes INVALID in `Supply Limit Status`. Leaving INVALID needs the arm.
+- **Changing the setting.** A RAISE needs `Supply Limit Write Enable` on (60 s arm, one change per arm, off at every boot) and nothing open (no Gentle, Free Power or Dump lease, no register 244 snapshot, no active flag, no owed stop record). A REDUCTION is always accepted, even during a lease, and lowers the open Gentle latch at once. The value is checked, saved with a checked flash sync and its integrity value is written LAST. A refused request changes nothing and says why in the status text.
 - The limit is judged on the dongle every 15 s, from dongle-local data only (the grid CT power and the external CT current of the same 10 s Modbus read): the 30 s mean above the ceiling, or the latest sample above it by more than 500 W, is a breach and is answered at the first detecting tick by a decrease of register 230 sized to the excess (the last of the three permitted forced decreases goes straight to the floor), never below the protective floor (the dongle's own 120 A default, raised only by the dongle's own staged minimum current, never by the plan), never an increase; once the forced budget is spent every raise request is refused. At the floor, with the forced budget spent, with a failed protective write or with a stale CT the situation is a standing condition (sensor, reason code, status text) instead of silence.
 - The restore of an automatic end (target reached, plan lost and the like) judges the larger of the 30 s mean and the LATEST sample (the same amps form included): a sudden import step on the tick of the end holds the lowered value (and the protective answer keeps working in the hold) instead of restoring into the step on a lagging mean. The owner's END is never gated.
+- **Recovery code, stated precisely.** `firmware/include/ecco_urm_records.h` (the recovery record codec) is textually unchanged, but its domain check of a recorded ceiling (`RV2_DEFECT_DOMAIN`, an upper bound only) reads the shared constant `kImportCeilingMaxW` and therefore widens from 11,000 W to the 19,000 W envelope. The live cap still bounds what is WRITTEN into a record. A record written under a raised limit stays readable after a later reduction; the recovery gate does not re-bound a recorded ceiling by a later lower cap after a reboot (it would need a change of `ecco_urm.h`, which stays byte-identical). The F4 stop, the recovery manager logic and the contract string `ecco-r1/1.0` are unchanged.
+- **A cap below 11,000 W with nothing open.** With a setting under 61 A (cap below the 11 kW default) there is no lease to latch, so the cap itself is passed as the ceiling fact (`ceiling_fact_w`): the Free Power and Dump gates and their episode records are bounded by the cap and store the cap, never 0. At 11,000 W or more nothing open still gives 0, exactly as before.
 
-## Why 11 kW and how it ties to the supply
+## Why 11 kW at 63 A, and how the formula ties to the supply
 
-The owner's supply is a 63 A single phase. Its capacity at the lowest plausible voltage is `kSupplyFuseA x kSupplyMinVoltageV = 63 x 216 = 13,608 W`. The enforced limit plus the stated margin must stay inside it, and the header says so as a compile-time rule:
+The owner's supply is a 63 A single phase. Its capacity at the lowest plausible voltage is `63 x kSupplyMinVoltageV = 63 x 216 = 13,608 W`. The cap plus the stated margin must stay inside the capacity; the headers say so as compile-time rules (`static_assert` in `ecco_r1_contract.h` and `ecco_gentle_charge.h`):
 
-    kImportCeilingMaxW + kSupplyMarginW <= kSupplyFuseA * kSupplyMinVoltageV      (11,000 + 2,000 <= 13,608)
+    supply_cap_w(63 A) = 11,000 W        11,000 + 2,000 <= 63 x 216 = 13,608
+    supply_cap_w(100 A) = 19,000 W       19,000 + 2,000 <= 100 x 216 = 21,600     (the hard envelope)
+    supply_cap_w(25 A) >= 3,000 W (the plan minimum)
 
-## The upgrade path (one reviewed change of named constants)
+## The upgrade path (63 A to 100 A, or an inverter change): no new firmware
 
-To move towards the verified capacity (for example 15 kW) change ONLY these constants, in the header and in its Python mirror `registry/gentle_charge_model.py`, then re-pin the vectors (`registry/tests/_gentle_charge_vectors.py`) and the digest in `registry/tests/test_gentle_charge_core.py`:
-
-1. `kSupplyMinVoltageV` (216 V today): raise it only on measured evidence of the grid voltage at the site (a statutory 230 V minus 6 % is 216 V; 240 V is the static upper bound).
-2. `kSupplyMarginW` (2,000 W today): lower it only with a stated reason; the static_assert fails the build if the margin is gone.
-3. `kImportCeilingMaxW` (and `kImportCeilingDefaultW` if the default should follow).
-
-15 kW needs about 63 A x 240 V = 15,120 W of capacity, so it is reachable only with a verified voltage of about 240 V and a small margin; the static_assert refuses any combination the supply cannot carry.
+1. The electrical work is done and the owner has verified the new supply (and, if wanted, the grid voltage range and a clamp-meter reading of the incoming tail during a night's charge).
+2. Nothing is open (no Gentle, Free Power or Dump lease, no owed stop). Turn `Supply Limit Write Enable` on (it turns itself off after 60 s or after one change), then set `Supply Limit` to the new value in amps (for example 100). Check `Supply Limit Status` says VALID with the new amps, the cap in watts and the operating ceiling (still 11,000 W) and that `Supply Import Cap W` follows.
+3. A supervised test at the new value: a plan whose import ceiling is above 11,000 W and up to the new cap, watched, with the ordinary stops and the owner's END. The default operating ceiling remains 11,000 W until a plan asks for more.
+4. The Home Assistant follow-up (a separate change, not part of this image): the helper and the template that still refuse an import ceiling above 11,000 W, and the 11 kW alarm and 10.5 kW warning, follow the new cap. Until then Home Assistant keeps refusing plans above 11,000 W, which is the conservative side.
+5. Only a change of `kSupplyMinVoltageV` (216 V) or `kSupplyMarginW` (2,000 W) or of the hard maximum 100 A needs a firmware change and a reviewed re-pin of the vectors (`registry/tests/_gentle_charge_vectors.py`) and the digest in `registry/tests/test_gentle_charge_core.py`. Raise the voltage only on measured evidence of the grid voltage at the site (a statutory 230 V minus 6 % is 216 V; 240 V is the static upper bound).
 
 ## Owed before the limit is relied on
 
 - DONE 3 Dec 2026 (read-only live check, nothing written): the external CT current frames of this single-phase site are on L1 with import positive, and they under-read the CT power channel by about 8 to 16 percent. So the amps form is NOT treated as a calibrated or independently validated current limit: the estimate used is max(CT power, current x lowest plausible voltage), the CT power channel stays the authority, and the amps form can only ADD protection (a missing, negative, implausible or lower current changes nothing). A clamp-meter reading on the incoming tail during a night's charge would settle which channel is truthful and is wanted before any raise above 11 kW (not before the 11 kW commissioning).
-- The electrical verification of the 63 A supply and the grid voltage range at the site (owner).
+- The electrical verification of the supply and the grid voltage range at the site (owner), for the 63 A supply today and again for the 100 A supply before the setting is raised.
 
 ## Phase 3a (offline only): the full 5 to 185 A range and the genuine suspend
 

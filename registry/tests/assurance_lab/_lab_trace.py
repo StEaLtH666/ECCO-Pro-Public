@@ -1088,6 +1088,9 @@ BEHAVIOURAL: dict[str, str] = {
         "parsed and executed by the HA script interpreter in every coupled world (_lab_ha package_text)"),
     "home-assistant/tests/_ha_dump_sim.py": "imported (by _lab_ha and the HA suites)",
     "home-assistant/tests/_ha_script_sim.py": "imported: the HA script interpreter (by _lab_ha and the HA suites)",
+    "registry/ecco_r1_contract.py": (
+        "imported (by registry/tests/_dump_sim.py): the Python mirror of ecco_r1_contract.h; SUP1 (the supply limit in amps): the firmware transpiler "
+        "delegates the pure supply cap functions (supply_cap_w, ceiling_in_force_w, ceiling_fact_w, ...) to it"),
     "registry/fallback_durable.py": "imported (by registry/tests/_fbb1_engine.py)",
     "registry/fallback_profile.py": "imported (by registry/fallback_durable.py)",
     "registry/free_power_recovery_evidence.py": (
@@ -1192,7 +1195,7 @@ NON_BEHAVIOURAL: dict[str, tuple[bool, str]] = {
 }
 # the behavioural files the replay of a document of each tier executes (hooked per-document replays; identical within
 # a tier): every corpus document is judged against its own source_digests plus these (effective_pins)
-_RTC_SOURCES = ("firmware/ecco_clock_dongle_stage3_4_free_power.yaml", "registry/fallback_durable.py",
+_RTC_SOURCES = ("firmware/ecco_clock_dongle_stage3_4_free_power.yaml", "registry/ecco_r1_contract.py", "registry/fallback_durable.py",
                 "registry/fallback_profile.py", "registry/free_power_recovery_evidence.py", "registry/rtc_policy.py",
                 "registry/tests/_dump_sim.py", "registry/tests/_dump_v2_evidence_model.py", "registry/tests/_fbb1_engine.py",
                 "registry/tests/_fbb1_fbcap.py", "registry/tests/_fbb1_types.py", "registry/tests/_fbb1_xpile.py",
