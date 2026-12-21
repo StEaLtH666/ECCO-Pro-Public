@@ -3,7 +3,7 @@
  "baseline": {
   "public_main": "a7235433ce711e6a8fae5dab0fc8ca6c6f533de6",
   "sources": {
-   "CHANGELOG.md": "e215d4264527ea82dca048b61b268477a2d221d61b6af0ad8bbda82d3b749eee",
+   "CHANGELOG.md": "b9a193143a6df6322161c56c8321d04e7033ccd2301f6fe1a872ad40fb2c3d4d",
    "SAFETY.md": "e6f5cf8db77aa4668f51601df0f2887dfe013082dd6a1d582c839220fbf8d8c8",
    "docs/FAILED_START_HEALTH.md": "b986d8b9f86639cfea000461d6fb322c2ce5079de25dc635c0b5308a95529ee2",
    "docs/SYSTEM_HEALTH_ARCHITECTURE.md": "ecb161140f613a8c8e7af6b82d875afcac586fad8be3a1e483d525dba895cfa5",
@@ -6046,19 +6046,19 @@
   ]
  },
  "runtime_quick_s": {
-  "test_lab_fw_obligations": 13.6,
-  "test_lab_fw_durability": 35.0,
-  "test_lab_fw_runtime": 32.1,
-  "test_lab_fw_guards": 21.9,
-  "test_lab_ha_lifecycle": 51.3,
-  "test_lab_ha_phantom": 34.9,
-  "test_lab_ha_schedules": 47.4,
-  "test_lab_dst_rtc": 25.8,
-  "test_lab_property": 73.0,
-  "test_lab_selftest_core": 12.5,
-  "test_lab_selftest_firmware": 12.6,
-  "test_lab_selftest_rtc": 5.0,
-  "test_lab_selftest_coupling": 11.8,
-  "test_lab_replay_corpus": 56.9
+  "test_lab_fw_obligations": 12.8,
+  "test_lab_fw_durability": 32.9,
+  "test_lab_fw_runtime": 30.4,
+  "test_lab_fw_guards": 21.2,
+  "test_lab_ha_lifecycle": 48.2,
+  "test_lab_ha_phantom": 32.6,
+  "test_lab_ha_schedules": 44.0,
+  "test_lab_dst_rtc": 24.3,
+  "test_lab_property": 69.8,
+  "test_lab_selftest_core": 11.9,
+  "test_lab_selftest_firmware": 11.9,
+  "test_lab_selftest_rtc": 4.6,
+  "test_lab_selftest_coupling": 11.2,
+  "test_lab_replay_corpus": 55.1
  }
 }

@@ -763,6 +763,20 @@ def main() -> None:
             check(f"{rel}: {want} code line(s) name kImportCeilingMaxW / kLeaseCeilingMaxW - {why}", inventory.get(rel, 0) == want, str(inventory.get(rel, 0)))
         extra = sorted(set(inventory) - set(ENVELOPE_USERS))
         check("no other firmware, registry mirror or tool names the envelope (a new user of the envelope must be bounded by the LIVE cap and added to the inventory with its reason)", not extra, str(extra))
+
+        print("[7] every reader of the ceiling HELD by the recovery record (the layering inventory of the recovery gate)")
+        def code_lines(rel: str) -> list[str]:
+            return [re.sub(r"//.*$", "", ln) for ln in (ROOT / rel).read_text(encoding="utf-8").split("\n")]
+        urm = code_lines("firmware/include/ecco_urm.h")
+        runtime = code_lines("firmware/include/ecco_r1_runtime.h")
+        n_gate = sum(1 for ln in urm if re.search(r"\bm\.rec\.latched_ceiling_w\b", ln))
+        check("ecco_urm.h reads the held record ceiling in exactly ONE place: the recovery gate (urm_gate_eval); it is byte-identical, so the bound is applied in the runtime before the gate runs", n_gate == 1, str(n_gate))
+        n_def = sum(1 for ln in runtime if re.search(r"\binline RecoveryRecordV2 r1_bound_record_ceiling\(", ln))
+        n_use = sum(1 for ln in runtime if re.search(r"\br1_bound_record_ceiling\(", ln)) - n_def
+        check("ecco_r1_runtime.h: r1_bound_record_ceiling is defined once and used twice (r1_env_live and the boot, before the durable record reaches the machine)", n_def == 1 and n_use == 2, f"{n_def} {n_use}")
+        n_live = sum(len(re.findall(r"\br1_env_live\(rt, f\)", ln)) for ln in runtime)
+        n_raw = sum(len(re.findall(r"\br1_env\(rt, f\)", ln)) for ln in runtime)
+        check("ecco_r1_runtime.h: every environment of the recovery machine built from a mutable runtime goes through r1_env_live (six call sites); the plain r1_env is only the body of r1_env_live and the boot (which bounds the record itself)", n_live == 6 and n_raw == 2, f"{n_live} {n_raw}")
     finally:
         H.cleanup(tmp)
     CHK.finish("the supply limit: the pure functions, the real YAML glue in a mock, and their mutants")

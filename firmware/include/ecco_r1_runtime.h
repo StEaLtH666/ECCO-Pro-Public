@@ -554,6 +554,29 @@ inline UrmEnv r1_env(const R1Runtime &rt, const R1Facts &f) {
   return e;
 }
 
+// SUPPLY LIMIT, LAYERING (review fix of 21 Dec 2026). The recovery gate (urm_gate_eval in ecco_urm.h, which is NOT changed by the supply limit) takes its ceiling from the RECORD the machine holds
+// (m.rec.latched_ceiling_w, loaded at boot from the durable record or written when the episode began), NOT from the live facts. The record domain check only has the compile-time hard ENVELOPE as its bound, so a record
+// written under a raised setting (up to 19,000 W) would otherwise stay in force after the setting was reduced to 63 A (a reduction needs no arm), after the setting fell back to the factory value (INVALID) or after a reboot:
+// the 11 kW limit at 63 A would rest on the glue's min() at STORE time alone. This function brings the held ceiling DOWN to the ceiling in force NOW, effective_ceiling_w(the ceiling fact of the glue), which the glue
+// has already bounded by the live cap (ceiling_fact_w): min(record, ceiling in force). It only ever lowers. A held 0 in an open record means the 11,000 W default (the gate reads it so), so it is lowered the same way
+// (only matters for a live cap below 11,000 W). A CLEAR record holds no ceiling and is never touched. The seal (binding) is renewed only if the record was sealed before: a record that is mid-transition in RAM keeps
+// its state. The durable copy is not rewritten here (no commit is added): a boot applies this bound again before the record reaches the machine.
+inline RecoveryRecordV2 r1_bound_record_ceiling(RecoveryRecordV2 r, int32_t fact_w) {
+  if (r.state == RS_CLEAR) return r;
+  const int32_t bound = effective_ceiling_w(fact_w);
+  const int32_t held = r.latched_ceiling_w == 0 ? kImportCeilingDefaultW : (int32_t) r.latched_ceiling_w;
+  if (held <= bound) return r;
+  const bool sealed = r.binding == recovery_v2_binding(r);
+  r.latched_ceiling_w = (uint16_t) bound;
+  return sealed ? seal_recovery_v2(r) : r;
+}
+
+// The environment of the recovery machine, built AFTER the held ceiling was bounded by the ceiling in force (every gate evaluation of the machine goes through an environment built here).
+inline UrmEnv r1_env_live(R1Runtime &rt, const R1Facts &f) {
+  rt.urm.rec = r1_bound_record_ceiling(rt.urm.rec, f.ceiling_latched_w);
+  return r1_env(rt, f);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Events (FW-086): EV/1;seq=<n>;up=<s>;k=<KIND>;r=<reason>;x=<result>;d=<detail>
 // ---------------------------------------------------------------------------------------------------------------------
@@ -646,7 +669,7 @@ inline void r1_episode_started(R1Runtime &rt) { rt.unexplained_at_episode = rt.u
 // A trigger edge for the URM (every emergency path goes through here). Idempotent while an episode is open.
 inline void r1_trigger(R1Runtime &rt, const R1Facts &f, uint8_t f4_reason, uint8_t recovery_reason) {
   const bool was_idle = rt.urm.stage == UST_IDLE;
-  const UrmEnv e = r1_env(rt, f);
+  const UrmEnv e = r1_env_live(rt, f);
   urm_trigger(rt.urm, f4_reason, recovery_reason, e);
   if (was_idle && rt.urm.stage != UST_IDLE) {
     r1_episode_started(rt);
@@ -1488,7 +1511,10 @@ inline void r1_boot(R1Runtime &rt, const R1Facts &f, const R1BootIn &b) {
   rt.planned_since_ms = f.now_ms;
   if (b.ring_load == RL_OK) rt.recovery_ring = decode_ring(b.ring);  // an unreadable ring is an empty one (it is only history); the next episode rewrites it
   const UrmEnv e = r1_env(rt, f);
-  urm_boot(rt.urm, b.rec_load, b.rec, r1_obligation_for_urm(rt, f), e);
+  // SUPPLY LIMIT, LAYERING: a durable record written under a raised supply limit (a held ceiling of 11,001 to 19,000 W) is brought down to the ceiling in force at this boot (the glue's ceiling fact, bounded by the live
+  // cap) BEFORE it reaches the machine; only a readable, undefective record is touched (a defective one stays defective: it fails closed)
+  const RecoveryRecordV2 boot_rec = (b.rec_load == RL_OK && recovery_v2_defect(b.rec) == RV2_DEFECT_NONE) ? r1_bound_record_ceiling(b.rec, f.ceiling_latched_w) : b.rec;
+  urm_boot(rt.urm, b.rec_load, boot_rec, r1_obligation_for_urm(rt, f), e);
   if (rt.urm.stage != UST_IDLE) {
     r1_episode_started(rt);
     r1_event(rt, f.now_ms, "BOOT", "BOOT_OPEN_OBLIGATION", published_state_text(urm_published_state(rt.urm)), "episode open at boot");
@@ -2309,7 +2335,7 @@ inline R1Io r1_next_io(R1Runtime &rt, const R1Facts &f) {
       return r1_make_io(IO_WAIT, IP_NONE, 0, 0, 0);
     }
   }
-  const UrmEnv e = r1_env(rt, f);
+  const UrmEnv e = r1_env_live(rt, f);
   UrmAction a;
   for (uint8_t i = 0; i < 8; i++) {  // a WAIT that changed the machine's state is progress: ask again at once
     const uint8_t s0 = rt.urm.stage, p0 = rt.urm.f4.phase, h0 = rt.urm.holds;
@@ -2378,7 +2404,7 @@ inline void r1_io_result(R1Runtime &rt, const R1Facts &f, bool ok, const uint16_
   const uint8_t p = rt.inflight;
   const uint16_t count = rt.inflight_count;
   rt.inflight = IP_NONE;
-  const UrmEnv e = r1_env(rt, f);
+  const UrmEnv e = r1_env_live(rt, f);
   if (ok && (p == IP_F4_READ || p == IP_FULL_A || p == IP_FULL_B || p == IP_SD_READ || p == IP_BT_READ_A || p == IP_BT_READ_SRC || p == IP_BT_VERIFY) && (v == nullptr || n != count)) ok = false;  // F-06: EXACTLY the registers asked for
   if (ok && r1_purpose_is_modbus(p)) r1_modbus_ok(rt, f.now_ms);  // FW-075: only an operation that really went over the Modbus bus; a durable commit is not an inverter answer
   switch (p) {
@@ -2467,7 +2493,7 @@ inline void r1_io_result(R1Runtime &rt, const R1Facts &f, bool ok, const uint16_
 
 // R2 finished (every automation ended in place).
 inline void r1_terminated(R1Runtime &rt, const R1Facts &f, bool any_changed) {
-  const UrmEnv e = r1_env(rt, f);
+  const UrmEnv e = r1_env_live(rt, f);
   if (rt.inflight == IP_TERMINATE) rt.inflight = IP_NONE;
   urm_on_terminated(rt.urm, any_changed, e);
   r1_f4_bookkeeping(rt, f);
@@ -2577,7 +2603,7 @@ inline bool r1_confirm_equals_word(const char *confirmation, const char *word, c
 inline uint8_t r1_recovery_execute(R1Runtime &rt, const R1Facts &f, const char *action, const char *target_id, const char *confirmation, uint8_t *refusal) {
   uint8_t res = EX_OK;
   uint8_t ref = URF_OK;
-  UrmEnv e = r1_env(rt, f);
+  UrmEnv e = r1_env_live(rt, f);
   if (r1_streq(action, "RESTORE_PROFILE")) {
     if (!r1_confirm_equals(confirmation, "RESTORE", f.profile.generation)) res = EX_BAD_CONFIRMATION;
     else {
@@ -2634,7 +2660,7 @@ inline uint8_t r1_recovery_execute(R1Runtime &rt, const R1Facts &f, const char *
 }
 
 // The durable store of the profile and records works again (the owner saved the profile after a lost store).
-inline void r1_durable_restored(R1Runtime &rt, const R1Facts &f) { urm_durable_restored(rt.urm, r1_env(rt, f)); }
+inline void r1_durable_restored(R1Runtime &rt, const R1Facts &f) { urm_durable_restored(rt.urm, r1_env_live(rt, f)); }
 
 // FW-080 for a plan or START request (the glue calls this once per request, published within 2 s).
 inline void r1_set_request_ack(R1Runtime &rt, const R1Facts &f, uint32_t seq, const char *feat, bool accepted, uint8_t reason_code) {

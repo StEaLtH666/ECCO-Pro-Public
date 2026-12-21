@@ -6046,6 +6046,150 @@ static void s_supply_cap() {
   check("episode record at a cap BELOW 11,000 W (6,000 W) with nothing open: it records the cap (6,000 W), not 0 and not 11,000 W (decided: a lower cap bounds every gate and every record)", episode_ceiling(ceiling_fact_w(false, 0, 6000), 7500) == 6000);
 }
 
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+// Supply limit, review fix (21 Dec 2026): the recovery gate (ecco_urm.h, unchanged) reads the ceiling from the RECORD the machine holds, not from the live facts. A record written under a raised setting (11,001 to 19,000 W)
+// passes the record domain check (the envelope), so the runtime brings the held ceiling DOWN to the ceiling in force now (r1_bound_record_ceiling / r1_env_live, and at the boot before the record reaches the machine):
+// the 11 kW limit at 63 A does not rest on the store-time min() alone. Pinned here: the pure function, the gate itself (urm_gate_eval) through raise, reduce, raise again and reboot, a record of 15,000 W at a cap of 11,000 W.
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+static RecoveryRecordV2 sc_open_record(uint16_t ceiling_w) {
+  RecoveryRecordV2 rec = recovery_v2_clear_record(4, 2);
+  rec.state = RS_LATCHED_COMPLETE;
+  rec.reason = RR_SUPERVISION_LOST;
+  rec.result = RE_PROTECTED_COMPLETE;
+  rec.f4_slots = 1;
+  rec.latched_ceiling_w = ceiling_w;
+  return seal_recovery_v2(rec);
+}
+
+// the headroom the recovery gate computes for a restore raise of register 230 (60 -> 185 A) NOW, with the house importing est W: the facts as they are, the held ceiling bounded first, exactly as every gate evaluation
+// of the runtime does (r1_env_live); an F4 that is still pending would refuse before the headroom is computed, so the probe runs on a copy of the machine with F4 idle
+static GateOut sc_rec_gate(R1Runtime &rt, const R1Facts &f, int32_t est) {
+  R1Facts g = f;
+  g.import_latest_w = est;
+  g.import_mean30_w = est;
+  const UrmEnv e = r1_env_live(rt, g);
+  UrmMachine m = rt.urm;
+  m.f4 = F4Run{};
+  m.live.r230 = 60;
+  UrmStep s;
+  s.kind = US_WRITE;
+  s.gated = true;
+  s.raise_kind = RK_RAISE_230;
+  s.reg = 230;
+  s.value = 185;
+  s.live_a = 60;
+  return urm_gate_eval(m, s, e);
+}
+
+static uint16_t sc_boot_held(int32_t fact_w, const RecoveryRecordV2 &rec, World &b) {
+  init(b, false, false, 60, 0x0001);
+  b.rt = R1Runtime{};
+  b.f.ceiling_latched_w = fact_w;
+  R1BootIn bi;
+  bi.rec_load = RL_OK;
+  bi.rec = rec;
+  r1_boot(b.rt, b.f, bi);
+  return b.rt.urm.rec.latched_ceiling_w;
+}
+
+static void s_supply_record_bound() {
+  // ---- the pure function: min(held, ceiling in force), lowers only ----
+  {
+    const RecoveryRecordV2 r15 = sc_open_record(15000), r8 = sc_open_record(8000), r0 = sc_open_record(0), r19 = sc_open_record(19000);
+    const RecoveryRecordV2 a = r1_bound_record_ceiling(r15, 11000), b = r1_bound_record_ceiling(r15, 0), c = r1_bound_record_ceiling(r15, 15000), d = r1_bound_record_ceiling(r15, 19000), e = r1_bound_record_ceiling(r19, 15000);
+    check("record bound at the factory cap (fact 11,000 W): a held 15,000 W comes down to 11,000 W and stays a SEALED, defect-free record", a.latched_ceiling_w == 11000 && recovery_v2_defect(a) == RV2_DEFECT_NONE);
+    check("record bound with nothing open (fact 0 = the 11,000 W default): a held 15,000 W comes down to 11,000 W, sealed", b.latched_ceiling_w == 11000 && recovery_v2_defect(b) == RV2_DEFECT_NONE);
+    check("record bound with a lease latched at 15,000 W under a raised cap (fact 15,000 W): the held 15,000 W stays; a fact of 19,000 W keeps it too (never raised); the envelope 19,000 W held comes down to 15,000 W",
+          c.latched_ceiling_w == 15000 && d.latched_ceiling_w == 15000 && e.latched_ceiling_w == 15000 && recovery_v2_defect(e) == RV2_DEFECT_NONE);
+    check("record bound: a held value below the ceiling in force is never RAISED (8,000 W stays 8,000 W at 11,000 W and at 19,000 W; it comes down to 6,000 W at a cap of 6,000 W)",
+          r1_bound_record_ceiling(r8, 11000).latched_ceiling_w == 8000 && r1_bound_record_ceiling(r8, 19000).latched_ceiling_w == 8000 && r1_bound_record_ceiling(r8, 6000).latched_ceiling_w == 6000 &&
+              recovery_v2_defect(r1_bound_record_ceiling(r8, 6000)) == RV2_DEFECT_NONE);
+    check("record bound: a held 0 of an open record means the 11,000 W default: it stays 0 at 11,000 W and above, and is the cap itself at 6,000 W (never 0, never the default beyond the cap)",
+          r1_bound_record_ceiling(r0, 11000).latched_ceiling_w == 0 && r1_bound_record_ceiling(r0, 0).latched_ceiling_w == 0 && r1_bound_record_ceiling(r0, 6000).latched_ceiling_w == 6000 &&
+              r1_bound_record_ceiling(r0, 3000).latched_ceiling_w == 3000 && recovery_v2_defect(r1_bound_record_ceiling(r0, 6000)) == RV2_DEFECT_NONE);
+    const RecoveryRecordV2 clr = recovery_v2_clear_record(7, 3);
+    check("record bound: a CLEAR record holds no ceiling and is never touched (it stays 0, sealed, whatever the fact says)", r1_bound_record_ceiling(clr, 3000).latched_ceiling_w == 0 && r1_bound_record_ceiling(clr, 6000).latched_ceiling_w == 0 &&
+          recovery_v2_defect(r1_bound_record_ceiling(clr, 3000)) == RV2_DEFECT_NONE);
+    RecoveryRecordV2 mid = r15;  // a record that is mid-transition in RAM (changed after its last seal)
+    mid.result = RE_PROTECTED_PARTIAL;
+    const RecoveryRecordV2 mb = r1_bound_record_ceiling(mid, 11000);
+    check("record bound: a record that is NOT sealed at that moment (mid-transition in RAM) is lowered but not sealed by it (it keeps its state: the machine seals it at its own commit)", mb.latched_ceiling_w == 11000 && mb.binding == mid.binding &&
+          recovery_v2_defect(mb) == RV2_DEFECT_BINDING);
+    check("record bound: nothing but the held ceiling (and its seal) changes", a.state == r15.state && a.reason == r15.reason && a.result == r15.result && a.event_seq == r15.event_seq && a.unexplained_changes == r15.unexplained_changes &&
+          a.f4_slots == r15.f4_slots && a.flags == r15.flags && a.feature_mask == r15.feature_mask);
+  }
+
+  // ---- the gate itself through raise, reduce, raise again and reboot: a record of 15,000 W at a cap of 11,000 W ----
+  static World x;
+  init(x, true, false, 185, 0x0000);
+  tick(x, 45);
+  x.f.obligation_open = true;
+  x.f.feature_mask = kFeatureFreePower;
+  x.f.ceiling_latched_w = ceiling_fact_w(true, 15000, 19000);  // a lease latched at 15,000 W under a raised cap of 19,000 W
+  r1_note_raise(x.rt, x.now);
+  set_est(x, 1000);
+  tick(x, 120);
+  set_est(x, 17500);
+  tick(x, 120);
+  check("record gate, raised setting: the episode record holds 15,000 W (a readable record inside the envelope)", urm_latch(x.rt.urm) && x.rt.urm.rec.latched_ceiling_w == 15000 && recovery_v2_defect(x.rt.urm.rec) == RV2_DEFECT_NONE);
+  const RecoveryRecordV2 durable15 = x.rt.urm.rec;  // what the flash holds from here on: the durable copy is not rewritten by the bound
+  {
+    const GateOut o = sc_rec_gate(x.rt, x.f, 5000);
+    check("record gate, raised setting: the restore gate has 9,500 W of headroom at a house import of 5,000 W (15,000 - 5,000 - 500)", o.headroom_valid && o.headroom_w == 9500);
+  }
+  x.f.ceiling_latched_w = ceiling_fact_w(true, 15000, 11000);  // the setting is REDUCED to 63 A (a reduction needs no arm): the glue's fact is 11,000 W at once
+  tick(x, 2);
+  {
+    const GateOut o = sc_rec_gate(x.rt, x.f, 5000);
+    check("record gate after a REDUCTION to 63 A: the held ceiling is 11,000 W and the gate has 5,500 W of headroom (11,000 - 5,000 - 500), not 9,500 W: the 11 kW limit does not rest on the store-time min()", x.rt.urm.rec.latched_ceiling_w == 11000 &&
+          o.headroom_valid && o.headroom_w == 5500);
+    const GateOut p = sc_rec_gate(x.rt, x.f, 10500);
+    check("record gate after the reduction: 11,000 W is the boundary (a house import of 10,500 W leaves exactly 0 W of headroom, 10,501 W is 1 W short; under 15,000 W it would still have 4,000 W)", p.headroom_valid && p.headroom_w == 0 &&
+          sc_rec_gate(x.rt, x.f, 10501).headroom_w == -1);
+  }
+  x.f.ceiling_latched_w = ceiling_fact_w(true, 15000, 19000);  // the setting is raised AGAIN: the held ceiling is never lifted back
+  tick(x, 2);
+  {
+    const GateOut o = sc_rec_gate(x.rt, x.f, 5000);
+    check("record gate after a later raise of the setting: the held ceiling stays 11,000 W (the bound only lowers): 5,500 W of headroom", x.rt.urm.rec.latched_ceiling_w == 11000 && o.headroom_valid && o.headroom_w == 5500);
+  }
+
+  // ---- a reboot: the durable record (15,000 W) is bounded by the ceiling in force at the boot, before it reaches the machine ----
+  static World b1, b2, b3, b4, b5, b6;
+  check("record gate, reboot at 63 A with a lease open (fact 11,000 W): the durable 15,000 W record is held as 11,000 W", sc_boot_held(ceiling_fact_w(true, 15000, 11000), durable15, b1) == 11000);
+  check("record gate, reboot at 63 A with nothing open (fact 0): the durable 15,000 W record is held as 11,000 W", sc_boot_held(ceiling_fact_w(false, 0, 11000), durable15, b2) == 11000);
+  check("record gate, reboot with the setting INVALID (the factory 63 A, fact 11,000 W): the durable 15,000 W record is held as 11,000 W", sc_boot_held(ceiling_fact_w(true, 15000, live_cap_w(false, 100)), durable15, b3) == 11000);
+  check("record gate, reboot under the SAME raised setting with the lease restored at 15,000 W (fact 15,000 W): the record keeps 15,000 W (the episode of that lease)", sc_boot_held(ceiling_fact_w(true, 15000, 19000), durable15, b4) == 15000);
+  check("record gate, reboot under a raised setting with nothing open (fact 0): the record is held as the 11,000 W default (the conservative choice: a closed lease no longer carries a higher ceiling)", sc_boot_held(ceiling_fact_w(false, 0, 19000), durable15, b5) == 11000);
+  check("record gate, reboot at a cap BELOW 11,000 W (6,000 W): a held 15,000 W and a held 0 are both held as the cap, 6,000 W", sc_boot_held(ceiling_fact_w(false, 0, 6000), durable15, b6) == 6000 && sc_boot_held(ceiling_fact_w(false, 0, 6000), sc_open_record(0), b6) == 6000);
+  tick(b1, 12);
+  {
+    const GateOut o = sc_rec_gate(b1.rt, b1.f, 5000);
+    check("record gate after the reboot at 63 A: the restore gate has 5,500 W of headroom at 5,000 W of house import (11,000 W), the same as without the setting", o.headroom_valid && o.headroom_w == 5500 && b1.rt.urm.rec.latched_ceiling_w == 11000);
+  }
+  tick(b4, 12);
+  {
+    const GateOut o = sc_rec_gate(b4.rt, b4.f, 5000);
+    check("record gate after the reboot under the raised setting with the lease restored: 9,500 W of headroom (15,000 W)", o.headroom_valid && o.headroom_w == 9500 && b4.rt.urm.rec.latched_ceiling_w == 15000);
+  }
+
+  // ---- a defective record stays defective: the bound never heals a record (it fails closed) ----
+  {
+    static World d1, d2, d3;
+    RecoveryRecordV2 bad = sc_open_record(15000);
+    bad.binding ^= 1u;  // a broken seal
+    sc_boot_held(ceiling_fact_w(false, 0, 11000), bad, d1);
+    check("record bound at boot: a record with a broken seal is NOT lowered and healed: it is still a defect (protect and hold, marker divergence)", recovery_v2_defect(bad) == RV2_DEFECT_BINDING && d1.rt.urm.rec.result == RE_BLOCKED_MARKER_DIVERGENCE && urm_latch(d1.rt.urm));
+    RecoveryRecordV2 over = sc_open_record(19000);
+    over.latched_ceiling_w = 19001;  // above the envelope: a domain defect, even though sealed
+    over = seal_recovery_v2(over);
+    sc_boot_held(ceiling_fact_w(false, 0, 11000), over, d2);
+    check("record bound at boot: a sealed record above the ENVELOPE (19,001 W) is still a domain defect (protect and hold), not lowered to a valid record", recovery_v2_defect(over) == RV2_DEFECT_DOMAIN && d2.rt.urm.rec.result == RE_BLOCKED_MARKER_DIVERGENCE && urm_latch(d2.rt.urm));
+    sc_boot_held(ceiling_fact_w(false, 0, 11000), sc_open_record(11000), d3);
+    check("record bound at boot: a record at the cap (11,000 W) is loaded as it is (the latch holds, the unexplained counter survives)", d3.rt.urm.rec.latched_ceiling_w == 11000 && urm_latch(d3.rt.urm) && d3.rt.urm.rec.unexplained_changes == 2);
+  }
+}
+
 int main() {
   s_fw4_hold_reclass();
   s_fw4_resuming_flag();
@@ -6153,6 +6297,7 @@ int main() {
   s_f4_does_not_wait_for_flags();
   s_link_flag();
   s_supply_cap();
+  s_supply_record_bound();
   std::printf("SUMMARY pass=%d fail=%d\n", g_pass, g_fail);
   return g_fail > 100 ? 100 : g_fail;
 }

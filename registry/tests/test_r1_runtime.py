@@ -31,7 +31,7 @@ import _r1_host as H  # noqa: E402
 CHK = H.Checker()
 check = CHK.check
 
-MIN_PASS = 1137  # the number of PASS lines the unmutated harness must print (a scenario silently dropped lowers it; supply limit change: +64 for s_supply_cap and the re-pinned F-09 / FW2 (a) / lease sidecar checks; round 3: +51 for the manual clock sync guard; round 4: +147 for the verification fixes; part F: +3 for ED-01, the refusal texts fit the editor's 120 characters; round 5: +96 for the part G review fixes FW5-01 .. FW5-13; round 6: +74 for the part H review fixes FW6-01 .. FW6-07; round 7: +23 for the part I review fixes FW7-03 and FW7-04; round 8: +22 for the part J review fix FW8-01; link flag fix: +16 for the FW-075 scenario s_link_flag)
+MIN_PASS = 1161  # the number of PASS lines the unmutated harness must print (a scenario silently dropped lowers it; supply limit review fix: +24 for s_supply_record_bound; supply limit change: +64 for s_supply_cap and the re-pinned F-09 / FW2 (a) / lease sidecar checks; round 3: +51 for the manual clock sync guard; round 4: +147 for the verification fixes; part F: +3 for ED-01, the refusal texts fit the editor's 120 characters; round 5: +96 for the part G review fixes FW5-01 .. FW5-13; round 6: +74 for the part H review fixes FW6-01 .. FW6-07; round 7: +23 for the part I review fixes FW7-03 and FW7-04; round 8: +22 for the part J review fix FW8-01; link flag fix: +16 for the FW-075 scenario s_link_flag)
 
 MUTANTS = [
     ("profile v2: targets copied from the source words", "    p.reg268_273[i] = w[7 + i];\n    p.reg274_279[i] = w[13 + i];\n    p.reg250_255[i] = w[22 + i];\n  }\n  p.reg232 = w[19];", "    p.reg268_273[i] = w[13 + i];\n    p.reg274_279[i] = w[13 + i];\n    p.reg250_255[i] = w[22 + i];\n  }\n  p.reg232 = w[19];"),
@@ -661,6 +661,19 @@ MUTANTS = [
     ("link flag: a bus purpose (the F4 write) does not count as an answer", "    case IP_F4_WRITE:\n    case IP_FULL_A:\n    case IP_FULL_B:", "    case IP_FULL_A:\n    case IP_FULL_B:"),
     ("link flag: the commit purposes are listed as bus purposes", "    case IP_BT_VERIFY:\n      return true;\n    default:\n      return false;", "    case IP_BT_VERIFY:\n    case IP_COMMIT_SMALL:\n      return true;\n    default:\n      return false;"),
     ("link flag: the window is 60 s", "p.inverter_link_ok = rt.link_have && elapsed_ms(now, rt.link_last_ms) <= kLinkOkWindowS * 1000u;", "p.inverter_link_ok = rt.link_have && elapsed_ms(now, rt.link_last_ms) <= 2 * kLinkOkWindowS * 1000u;"),
+    # supply limit, review fix (21 Dec 2026): the recovery gate reads the held record ceiling, so the runtime brings it down to the ceiling in force (r1_bound_record_ceiling, r1_env_live, the boot)
+    ("record bound: the held ceiling is never lowered", "  r.latched_ceiling_w = (uint16_t) bound;\n  return sealed", "  r.latched_ceiling_w = (uint16_t) held;\n  return sealed"),
+    ("record bound: a held ceiling above the one in force is kept when it is equal or above the default", "  if (held <= bound) return r;", "  if (held <= bound || held <= kImportCeilingDefaultW) return r;"),
+    ("record bound: the held ceiling is also RAISED to the one in force", "  if (held <= bound) return r;", "  if (held == bound) return r;"),
+    ("record bound: the bound is the envelope, not the ceiling in force", "  const int32_t bound = effective_ceiling_w(fact_w);", "  const int32_t bound = effective_ceiling_w(kImportCeilingMaxW + 0 * fact_w);"),
+    ("record bound: the bound is the 11,000 W default whatever the fact says", "  const int32_t bound = effective_ceiling_w(fact_w);", "  const int32_t bound = effective_ceiling_w(0 * fact_w);"),
+    ("record bound: a held 0 of an open record is not read as the default", "  const int32_t held = r.latched_ceiling_w == 0 ? kImportCeilingDefaultW : (int32_t) r.latched_ceiling_w;", "  const int32_t held = (int32_t) r.latched_ceiling_w;"),
+    ("record bound: a CLEAR record is touched too", "  if (r.state == RS_CLEAR) return r;\n  const int32_t bound", "  const int32_t bound"),
+    ("record bound: the lowered record is left unsealed", "  return sealed ? seal_recovery_v2(r) : r;", "  return (sealed && false) ? seal_recovery_v2(r) : r;"),
+    ("record bound: a record that was not sealed is sealed by the bound", "  return sealed ? seal_recovery_v2(r) : r;", "  return (sealed || true) ? seal_recovery_v2(r) : r;"),
+    ("record bound: the gate environment does not bound the held ceiling", "  rt.urm.rec = r1_bound_record_ceiling(rt.urm.rec, f.ceiling_latched_w);\n  return r1_env(rt, f);", "  return r1_env(rt, f);"),
+    ("record bound: the boot does not bound the durable record", "r1_bound_record_ceiling(b.rec, f.ceiling_latched_w) : b.rec;", "b.rec : b.rec;"),
+    ("record bound: the boot bounds a defective record too (it would heal it)", "(b.rec_load == RL_OK && recovery_v2_defect(b.rec) == RV2_DEFECT_NONE) ? r1_bound", "(b.rec_load == RL_OK) ? r1_bound"),
 ]
 
 

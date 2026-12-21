@@ -8,6 +8,7 @@ simulator does with it, and that the factory behaviour is unchanged. The firmwar
   SC-3  a raised cap (19,000 W) does NOT raise the default: nothing open is still 0, a lease that latched the default is still 11,000 W (Option Y); only a lease that latched higher keeps it
   SC-4  a reduction of the cap lowers the ceiling in force of an open lease at once (the fact is min(latch, cap)); a lease opened under a lower cap latches the cap
   SC-5  the fact is never above the compile-time hard ENVELOPE (19,000 W) whatever is latched
+  SC-6  the recovery gate reads the HELD RECORD: a record written under a raised setting is brought down to the ceiling in force (reduction, nothing open, a lower cap), never raised, never healed or sealed by it
 
 Run: python -I -B -X utf8 tools/ha_iso/tests/test_dongle_supply_cap.py   (ECCO_SIM_REGISTRY: another source's registry/; ECCO_SIM_DIR: another simulator folder)
 """
@@ -29,7 +30,9 @@ pkg = types.ModuleType("ecco_dongle_sim")
 pkg.__path__ = [str(SIM)]
 sys.modules["ecco_dongle_sim"] = pkg
 model = importlib.import_module("ecco_dongle_sim.model")
-from ecco_dongle_sim._models import K  # noqa: E402
+from dataclasses import replace  # noqa: E402
+
+from ecco_dongle_sim._models import K, P  # noqa: E402
 
 FAILURES: list[str] = []
 ROWS = json.loads((SIM / "entities.json").read_text(encoding="utf-8"))["entities"]
@@ -101,6 +104,47 @@ d.set_supply_cap_w(100000)
 check("SC-5", "a corrupt cap above the envelope is the envelope: the fact never exceeds 19,000 W", lambda: d.latched_ceiling_w() == 19000)
 d.set_supply_cap_w(0)
 check("SC-5", "a corrupt cap of 0 is the 3,000 W plan minimum, never 0 and never 'no limit'", lambda: d.latched_ceiling_w() == 3000)
+
+# ---- SC-6: the recovery gate reads the held record (review fix): the runtime brings the held ceiling down to the ceiling in force ----
+def open_record(w):
+    """A sealed, open recovery record that holds the given latched ceiling (a scripted past episode, as the simulator's own past episode does)."""
+    return P.seal_recovery_v2(P.RecoveryRecordV2(magic=P.RECOVERY_V2_MAGIC, schema=P.RECOVERY_V2_SCHEMA, size=P.RECOVERY_V2_SIZE, state=P.RS["LATCHED_COMPLETE"], reason=P.RR["OWNER_STOP"],
+                                                 result=P.RE["PROTECTED_COMPLETE"], flags=K.kFlagF4Emergency, event_seq=1, f4_slots=1, latched_ceiling_w=w))
+
+
+def held(d):
+    d.r1_env()    # every gate evaluation of the recovery machine goes through an environment built here
+    return d.urm.rec.latched_ceiling_w
+
+
+d, c = mk(cap=19000, lease=True)
+d.lease["ceiling_w"] = 15000
+d.urm.rec = open_record(15000)
+check("SC-6", "the test record is a readable open record holding 15,000 W", lambda: P.recovery_v2_defect(d.urm.rec) == P.RV2_DEFECT_NONE and d.urm.rec.latched_ceiling_w == 15000)
+check("SC-6", "a raised cap with a lease latched at 15,000 W: the held 15,000 W stays (the same lease)", lambda: held(d) == 15000)
+d.set_supply_cap_w(11000)
+check("SC-6", "the cap is REDUCED to the factory value: the held ceiling comes down to 11,000 W at once, and is still a sealed, defect-free record",
+      lambda: held(d) == 11000 and P.recovery_v2_defect(d.urm.rec) == P.RV2_DEFECT_NONE)
+d.set_supply_cap_w(19000)
+check("SC-6", "a later raise of the cap never lifts the held ceiling back (still 11,000 W)", lambda: held(d) == 11000)
+
+d, c = mk(cap=19000)
+d.urm.rec = open_record(15000)
+check("SC-6", "a raised cap with NOTHING open (fact 0 = the 11,000 W default): a held 15,000 W comes down to 11,000 W (a closed lease no longer carries a higher ceiling)", lambda: held(d) == 11000)
+d, c = mk()
+d.urm.rec = open_record(15000)
+check("SC-6", "the factory cap with a record of 15,000 W (written under an earlier raised setting): the gate sees 11,000 W", lambda: held(d) == 11000)
+d, c = mk(cap=6000)
+d.urm.rec = open_record(0)
+check("SC-6", "a cap BELOW 11,000 W: a held 0 (= the default) of an open record is the cap, 6,000 W", lambda: held(d) == 6000)
+d, c = mk(cap=6000)
+d.urm.rec = open_record(8000)
+check("SC-6", "a cap of 6,000 W lowers a held 8,000 W to 6,000 W; a held 5,000 W is never raised", lambda: held(d) == 6000 and (setattr(d.urm, "rec", open_record(5000)) or held(d)) == 5000)
+d, c = mk()
+check("SC-6", "a CLEAR record holds no ceiling and is not touched (0, whatever the cap)", lambda: d.urm.rec.state == P.RS["CLEAR"] and held(d) == 0)
+d, c = mk()
+d.urm.rec = replace(open_record(15000), result=P.RE["PROTECTED_PARTIAL"])   # changed after its last seal: mid-transition
+check("SC-6", "a record that is not sealed at that moment is lowered but not sealed by it", lambda: held(d) == 11000 and P.recovery_v2_defect(d.urm.rec) == P.RV2_DEFECT_BINDING)
 
 print()
 print("FAILED %d" % len(FAILURES) if FAILURES else "ALL PASS")
