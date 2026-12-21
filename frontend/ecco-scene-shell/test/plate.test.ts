@@ -197,3 +197,47 @@ test("want(null) after a plate was shown clears it (the plate setting was remove
   assert.equal(await c.want(null), true);
   assert.equal(c.view().vector, true);
 });
+
+test("a plate that arrives while the drawn scene shows fades in OVER the drawn scene (no hard cut), and the drawn scene goes when the fade ends", async () => {
+  const { env } = fake();
+  const c = new PlateController(env);
+  assert.equal("enteringFromVector" in c.view(), false, "nothing yet");
+  await c.want(pack("a"));
+  assert.equal(c.view().url, "/local/example-scenes/a.png");
+  assert.equal(c.view().previousUrl, null);
+  assert.equal(c.view().enteringFromVector, true);
+  assert.equal(c.endCrossfade(), true);
+  assert.equal("enteringFromVector" in c.view(), false, "after the fade the plate stands alone");
+  assert.equal(c.endCrossfade(), false);
+});
+
+test("a second plate crossfades from the first plate, not from the drawn scene", async () => {
+  const { env } = fake();
+  const c = new PlateController(env);
+  await c.want(pack("a"));
+  c.endCrossfade();
+  await c.want(pack("b"));
+  assert.equal(c.view().previousUrl, "/local/example-scenes/a.png");
+  assert.equal("enteringFromVector" in c.view(), false);
+});
+
+test("a media plate that comes back after an error fades in over the drawn scene again", async () => {
+  const { env, st } = fake();
+  const c = new PlateController(env);
+  await c.want(media("a"));
+  c.endCrossfade();
+  const url = c.view().url!;
+  const back = c.reportError(url);
+  await back;
+  assert.equal(c.view().vector, false, "re-resolved at once");
+  assert.equal(c.view().enteringFromVector, true);
+  void st;
+});
+
+test("with nothing wanted the flag is gone", async () => {
+  const { env } = fake();
+  const c = new PlateController(env);
+  await c.want(pack("a"));
+  await c.want(null);
+  assert.deepEqual(c.view(), { url: null, previousUrl: null, vector: true, status: "none" });
+});

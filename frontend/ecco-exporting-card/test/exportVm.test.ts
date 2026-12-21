@@ -91,9 +91,15 @@ test("running: the figures are the LATCHED ones with their kinds, the actual exp
   assert.equal(noTarget.view.headline, "Exporting. Battery 52 %, stops at 30 %. 25m 00s left.");
   assert.ok(noTarget.view.detail.includes("The export target is not reported."));
   assert.equal(noTarget.view.figures.find((f) => f.key === "power")!.text, "--");
-  // no countdown
+  // no countdown (K1, F5): the time-left clause is left out; the headline never prints "-- left."
   const late = viewOf(states([...RUNNING, [DUMP.ends_at, "2026-12-13 10:00:00"]]));
-  assert.match(late.view.headline, /-- left\.$/);
+  assert.equal(late.view.headline, "Exporting 2.0 kW. Battery 52 %, stops at 30 %.");
+  assert.doesNotMatch(late.view.headline, /--|left/);
+  // the same with no latched target either
+  const lateNoTarget = viewOf(states([...RUNNING, [DUMP.status, "ACTIVE - VERIFIED OK"], [DUMP.active_export_power as string, "unknown"], [DUMP.ends_at, "2026-12-13 10:00:00"]]));
+  assert.equal(lateNoTarget.view.headline, "Exporting. Battery 52 %, stops at 30 %.");
+  // the Time left FIGURE still says it is unknown, with two dashes (a figure may show a dash; a sentence may not)
+  assert.equal(late.view.figures.find((f) => f.key === "timeLeft")!.text, "--");
 });
 
 test("running draws the level bar from the numbers above, and nothing else draws one", () => {

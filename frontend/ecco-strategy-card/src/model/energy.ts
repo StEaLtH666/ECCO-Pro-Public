@@ -15,9 +15,10 @@ import type { ForecastEntry } from "../../../ecco-weather-solar-card/src/types.t
 import { COPY, fill } from "../copy.ts";
 import type { StrategyConfig } from "../config.ts";
 import type { AutoInputsRead } from "./autoInputs.ts";
-import { adviceNumber } from "./intel.ts";
+import { LEVEL_WORD } from "./confidence.ts";
+import { adviceNumber, adviceText } from "./intel.ts";
 import type { IntelRead } from "./intel.ts";
-import { localDateKey } from "./time.ts";
+import { fmtClock, localDateKey } from "./time.ts";
 
 export type Accent = "solar" | "battery" | "import" | "house" | "gentle" | "export";
 
@@ -120,7 +121,17 @@ export function tomorrowWeather(w: WeatherInputs, tomorrowKey: string): Tomorrow
   };
 }
 
-export function tomorrowTiles(states: States, cfg: StrategyConfig, intel: IntelRead, weather: TomorrowWeather | null, weatherLoaded: boolean): Tile[] {
+/** The morning tile's line: the time the level is read for, the likely range and the confidence, each only when the advice states it. */
+export function morningSub(item: IntelRead["items"]["predicted_morning_soc"], tz: string | null): string {
+  const at = adviceText(item, "at");
+  const ms = at !== null ? Date.parse(at) : NaN;
+  let sub = tz && Number.isFinite(ms) ? fill(COPY.tiles.morning.subAt, { time: fmtClock(ms, tz) }) : COPY.tiles.morning.subNoTime;
+  if (item.band) sub += fill(COPY.tiles.morning.subRange, { lo: Math.round(item.band[0]), hi: Math.round(item.band[1]) });
+  if (item.confidence) sub += fill(COPY.tiles.morning.subConfidence, { word: LEVEL_WORD[item.confidence] });
+  return sub;
+}
+
+export function tomorrowTiles(states: States, cfg: StrategyConfig, intel: IntelRead, weather: TomorrowWeather | null, weatherLoaded: boolean, tz: string | null = null): Tile[] {
   const e = cfg.entities;
   const out: Tile[] = [];
 
@@ -131,7 +142,7 @@ export function tomorrowTiles(states: States, cfg: StrategyConfig, intel: IntelR
 
   const ms = intel.items.predicted_morning_soc;
   out.push(
-    tile("morning", COPY.tiles.morning.label, "battery", "forecast", ms.value !== null ? estimate(fmtPct(ms.value)) : notAvailable(itemWhy(ms.status, ms.note, intel)), COPY.tiles.morning.sub),
+    tile("morning", COPY.tiles.morning.label, "battery", "forecast", ms.value !== null ? estimate(fmtPct(ms.value)) : notAvailable(itemWhy(ms.status, ms.note, intel)), morningSub(ms, tz)),
   );
 
   const grid = gridKwhOf(intel);
@@ -164,6 +175,8 @@ export interface CostView {
   between: string | null;
   /** The estimate note under a price. */
   note: string | null;
+  /** The kind word printed beside the label: "Estimate", or "Estimate, today's rates" when tomorrow's rates are not all published. */
+  kindWord: string;
   /** The reason there is no price (figure-size "Not available" is printed with it). */
   reason: string | null;
 }
@@ -177,22 +190,31 @@ const pounds = (x: number): string => `GBP ${x.toFixed(2)}`;
  */
 export function costBounds(states: States, cfg: StrategyConfig, which: "today" | "tomorrow", energyKwh: number | null, pair: "next" | "today"): CostView {
   const label = which === "today" ? COPY.cost.labelToday : COPY.cost.labelTomorrow;
-  const none = (reason: string): CostView => ({ label, between: null, note: null, reason });
+  const none = (reason: string): CostView => ({ label, between: null, note: null, reason, kindWord: KIND_LABEL.estimate });
   const e = cfg.entities;
   const noTariff = which === "today" ? COPY.cost.noTariffToday : COPY.cost.noTariffTomorrow;
   if (energyKwh === null || !(energyKwh >= 0)) return none(COPY.cost.noEnergy);
   let lo: number | null;
   let hi: number | null;
   if (pair === "next") {
-    const ready = e.tariff_ready ? readOn(states, e.tariff_ready) : null;
-    if (ready !== true) return none(noTariff);
+    if (!e.tariff_ready) return none(COPY.cost.notSetUpTomorrow);
+    const ready = readOn(states, e.tariff_ready);
+    if (ready !== true) {
+      // Tomorrow's import rates are not all published (or that cannot be told): an estimate from today's lowest and highest rate, labelled as such. Never a number from nothing.
+      const tlo = e.today_cheap_rate ? readNumber(states, e.today_cheap_rate) : null;
+      const thi = e.today_peak_rate ? readNumber(states, e.today_peak_rate) : null;
+      if (tlo === null || thi === null || thi < tlo) return none(noTariff);
+      if (tlo < 0) return none(COPY.cost.negative);
+      return { label, between: fill(COPY.cost.between, { a: pounds((energyKwh * tlo) / 100), b: pounds((energyKwh * thi) / 100) }), note: COPY.cost.noteTodayRates, reason: null, kindWord: COPY.cost.estimateToday };
+    }
     lo = e.next_day_min_rate ? readNumber(states, e.next_day_min_rate) : null;
     hi = e.next_day_max_rate ? readNumber(states, e.next_day_max_rate) : null;
+    if (lo === null || hi === null || hi < lo) return none(COPY.cost.noTariffTomorrowRead);
   } else {
     lo = e.today_cheap_rate ? readNumber(states, e.today_cheap_rate) : null;
     hi = e.today_peak_rate ? readNumber(states, e.today_peak_rate) : null;
   }
   if (lo === null || hi === null || hi < lo) return none(noTariff);
   if (lo < 0) return none(COPY.cost.negative);
-  return { label, between: fill(COPY.cost.between, { a: pounds((energyKwh * lo) / 100), b: pounds((energyKwh * hi) / 100) }), note: COPY.cost.note, reason: null };
+  return { label, between: fill(COPY.cost.between, { a: pounds((energyKwh * lo) / 100), b: pounds((energyKwh * hi) / 100) }), note: COPY.cost.note, reason: null, kindWord: KIND_LABEL.estimate };
 }

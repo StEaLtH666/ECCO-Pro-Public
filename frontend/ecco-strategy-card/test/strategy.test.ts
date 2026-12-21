@@ -183,7 +183,7 @@ test("planned: the headline, the target line, the expected energy and the pointe
   const tm = day(model(rich(baseStates(NOW))), "tomorrow");
   assert.equal(tm.headline, "Tomorrow: charge to 80 % in 00:30 to 05:30.");
   assert.equal(tm.dock.headline, "Charge to 80 % in 00:30 to 05:30");
-  assert.deepEqual(tm.detail, ["Intelligence suggests 80 %. Your Gentle target is 80 %, so they agree.", "Expected: grid import 3.8 kWh, solar 4.4 kWh.", "The Gentle card shows what will actually run."]);
+  assert.deepEqual(tm.detail, ["Intelligence suggests 80 %. Your Gentle target is 80 %, so they agree.", "This charge covers a cautious estimate of use until the next charge opens at 00:30, with no solar counted on.", "Expected: grid import 3.8 kWh, solar 4.4 kWh.", "The Gentle card shows what will actually run."]);
   assert.equal(tm.eyebrow, "Tomorrow, Thu 17 Jan");
   assert.equal(day(model(rich(baseStates(NOW))), "today").eyebrow, "Today, Wed 16 Jan");
 });
@@ -196,7 +196,10 @@ test("planned: the line says which target runs when the advice and the Gentle ta
   assert.equal(detail({ [ENTITIES.gentle_target]: s("82"), [ENTITIES.gentle_target_basis]: s("INTENT_CLAMPED") }), "Intelligence suggests 85 %. Gentle will use 82 %, the advice kept inside your limits.");
   assert.equal(detail({ [ENTITIES.gentle_target]: s("80"), [ENTITIES.gentle_target_basis]: s("INTENT_INVALID_FALLBACK") }), "Intelligence suggests 85 %. The advice cannot be used now, so Gentle will use your 80 %.");
   // the window sensors are unavailable for part of every day: the basis cannot be read, so the line states both and points at the Gentle card
-  assert.equal(detail({ [ENTITIES.gentle_target]: s("unavailable"), [ENTITIES.gentle_target_basis]: s("unavailable") }), "Intelligence suggests 85 %. Your Gentle target is 80 %. The Gentle card shows which one will run.");
+  // UI5 L6-E: with no Gentle target to read, the 80 is the inverter schedule's own and is never called "your Gentle target"
+  assert.equal(detail({ [ENTITIES.gentle_target]: s("unavailable"), [ENTITIES.gentle_target_basis]: s("unavailable") }), "Intelligence suggests 85 %. The inverter schedule charges to 80 %, and Gentle is not setting a target now. The Gentle card shows which one will run.");
+  // a Gentle target that can be read but with no basis keeps the old line
+  assert.equal(detail({ [ENTITIES.gentle_target]: s("80"), [ENTITIES.gentle_target_basis]: s("unavailable") }), "Intelligence suggests 85 %. Your Gentle target is 80 %. The Gentle card shows which one will run.");
   const nothing = baseStates(NOW);
   delete nothing[ENTITIES.gentle_target];
   delete nothing[ENTITIES.gentle_target_basis];
@@ -257,8 +260,11 @@ test("Today's energy so far and a cost of tonight's charge from the day's own ra
   const evening = Date.parse("2030-01-16T20:00:00Z");
   const e = day(model(rich(baseStates(evening, {})), config(), evening), "today");
   assert.equal(e.cost.between, "between GBP 0.61 and GBP 2.42", "in the evening the next window is on tomorrow's date: the next-day pair applies (same figures in this fixture)");
-  const noTariff = day(model(rich(baseStates(evening, { [ENTITIES.tariff_ready]: s("off") })), config(), evening), "today");
-  assert.equal(noTariff.cost.between, null, "tomorrow's rates are not ready: no price");
+  const partial = day(model(rich(baseStates(evening, { [ENTITIES.tariff_ready]: s("off") })), config(), evening), "today");
+  assert.equal(partial.cost.between, "between GBP 0.61 and GBP 2.42", "UI5 D5: tomorrow's rates are not all published: an estimate from today's rates, and it says so");
+  assert.equal(partial.cost.kindWord, "Estimate, today's rates");
+  const noTariff = day(model(rich(baseStates(evening, { [ENTITIES.tariff_ready]: s("off"), [ENTITIES.today_cheap_rate]: s("unavailable") })), config(), evening), "today");
+  assert.equal(noTariff.cost.between, null, "no rates to estimate from: no price");
   assert.equal(noTariff.cost.reason, COPY.cost.noTariffToday);
 });
 

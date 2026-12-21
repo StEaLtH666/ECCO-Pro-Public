@@ -335,3 +335,19 @@ test("the strip floor reads the same entities as the card (the ids are the strip
   assert.equal(m.strip.level, "critical");
   assert.ok(DEFAULT_ADVICE_IDS.status.length > 0);
 });
+
+// ---- K1 (19 Dec 2026, F5): the Charging head reports CHARGING operations only ----------------------------------------------------------
+
+test("K1 F5: Dump to Grid running alone does not make the Charging head say it is running; Free Power still does", async () => {
+  const { COPY } = await import("../src/copy.ts");
+  const calm = run(base());
+  const dump = run(patch(base(), { [IDS.dump_active]: "on" }));
+  assert.equal(dump.hero.master.headline, calm.hero.master.headline, "the head is the same with Dump to Grid running as without");
+  assert.notEqual(dump.hero.master.headline, "Dump to Grid is running.");
+  assert.equal(dump.hero.master.pill, calm.hero.master.pill, "no green RUNNING pill for an export");
+  assert.notEqual(dump.hero.master.pill, COPY.master.pillRunning);
+  const fp = run(patch(base(), { [IDS.free_power_active]: "on" }));
+  assert.equal(fp.hero.master.headline, COPY.master.freePowerRunning, "Free Power is a charging operation: the head names it");
+  assert.equal(fp.hero.master.pill, COPY.master.pillRunning);
+  assert.equal((COPY.master as Record<string, unknown>)["dumpRunning"], undefined, "the Dump to Grid sentence is gone from the Charging copy");
+});

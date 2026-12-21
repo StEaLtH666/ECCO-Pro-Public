@@ -132,8 +132,15 @@ export function cropPlate(crop: ShellCrop, stage: Size, canvas: Canvas, routing:
     return { transform: t, stageH: stage.h, rows: { y0: -t.pt / t.s, y1: (stage.h - t.pt) / t.s } };
   }
   // full-width band
+  return bandCrop(requiredRows(crop, routing)!, stage, canvas);
+}
+
+/**
+ * A full-width band whose rows contain `need` (plate px) with at least CROP_MARGIN of the band as margin on each side: the band
+ * GROWS when the rows would not fit (it never crops them away), then is centred on the rows and kept inside the canvas.
+ */
+export function bandCrop(need: { y0: number; y1: number }, stage: Size, canvas: Canvas): CropResult {
   const s = stage.w / canvas.width;
-  const need = requiredRows(crop, routing)!;
   const span = Math.max(need.y1 - need.y0, 0);
   // the band must show the required rows plus CROP_MARGIN of the band on each side: band >= span / (1 - 2 * margin)
   const minRows = span / (1 - 2 * CROP_MARGIN);
@@ -146,6 +153,32 @@ export function cropPlate(crop: ShellCrop, stage: Size, canvas: Canvas, routing:
   return { transform, stageH, rows: { y0, y1: y0 + rowsVisible } };
 }
 
+/** A region of the plate (plate px) that a view is about. */
+export interface PlateRegion {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/**
+ * The plate scaled so the whole `region` is in sight, centred on it. The scale never drops below cover (no empty edge shows) and
+ * never exceeds the plate's own pixels (1 : 1): when the stage is a different shape than the region the plate shows more around it.
+ * If cover would cut the region (a very wide region in a tall stage) cover wins: an empty edge is never drawn.
+ */
+export function fitPlate(stage: Size, canvas: Canvas, region: PlateRegion): CropResult {
+  const rw = Math.max(1, region.x1 - region.x0);
+  const rh = Math.max(1, region.y1 - region.y0);
+  const cover = Math.max(stage.w / canvas.width, stage.h / canvas.height);
+  const s = Math.max(cover, Math.min(stage.w / rw, stage.h / rh, 1));
+  const pw = canvas.width * s;
+  const ph = canvas.height * s;
+  const cx = (region.x0 + region.x1) / 2;
+  const cy = (region.y0 + region.y1) / 2;
+  const transform: PlateTransform = { pw, ph, s, pl: clamp(stage.w / 2 - cx * s, stage.w - pw, 0), pt: clamp(stage.h / 2 - cy * s, stage.h - ph, 0) };
+  return { transform, stageH: stage.h, rows: { y0: -transform.pt / s, y1: (stage.h - transform.pt) / s } };
+}
+
 // ---- rectangle helpers ----------------------------------------------------------------------------------------------------
 export const rectsOverlap = (a: Rect, b: Rect, gap = 0): boolean => a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
 export const centre = (r: Rect): Pt => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
@@ -154,10 +187,17 @@ export const insideRect = (inner: Rect, outer: Rect): boolean => inner.x >= oute
 export type Anchors = Record<AnchorKey, Pt>;
 
 /** Where the gauge sits when it is drawn on the scene: centred on the battery cabinet, kept inside the stage and above the lip. */
-export function gaugeRect(stage: Size, t: PlateTransform, anchors: Anchors, lip: number, size = 220): Rect {
+export function gaugeRect(stage: Size, t: PlateTransform, anchors: Anchors, lip: number, size = 220, avoid?: Rect): Rect {
   const c = toStage(t, anchors.battery_cabinet);
   const maxY = stage.h - lip - PIN_FOOT_GAP - size;
-  return { x: clamp(c.x - size / 2, 8, stage.w - 8 - size), y: clamp(c.y - size / 2, 8, maxY), w: size, h: size };
+  const r: Rect = { x: clamp(c.x - size / 2, 8, stage.w - 8 - size), y: clamp(c.y - size / 2, 8, maxY), w: size, h: size };
+  // K1 (F8): the gauge never lies on the title chip. When the cabinet's own spot would cover the chip it moves down below the chip (or, on a stage too short for that, to its right).
+  if (avoid && rectsOverlap(r, avoid, 4)) {
+    const below = avoid.y + avoid.h + 8;
+    if (below <= maxY) return { ...r, y: below };
+    return { ...r, x: clamp(avoid.x + avoid.w + 8, 8, stage.w - 8 - size) };
+  }
+  return r;
 }
 
 /** The gauge is drawn on the scene only from 640 px of shell width, only in gentle mode, and only while the dock child supplies a model. */

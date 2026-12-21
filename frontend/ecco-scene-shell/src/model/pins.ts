@@ -142,10 +142,13 @@ export interface TitleChipBox extends Rect {
   compact: boolean;
 }
 
-/** The title chip: a box at the top left. In a narrow band the subtitle is dropped (compact) so the band keeps room for the pins. */
-export function titleChipBox(title: string, cls: LayoutClass, band: boolean): TitleChipBox {
+/**
+ * The title chip: a box at the top left. In a narrow band the subtitle is dropped (compact) so the band keeps room for the pins;
+ * a view that asks for it (the Power flow panorama) is compact at every width.
+ */
+export function titleChipBox(title: string, cls: LayoutClass, band: boolean, alwaysCompact = false): TitleChipBox {
   const narrow = cls === "narrow";
-  const compact = narrow && band;
+  const compact = (narrow && band) || alwaysCompact;
   const x = narrow ? 10 : 14;
   const y = narrow ? 10 : 14;
   const w = Math.max(narrow ? 120 : 160, Math.ceil(title.length * (narrow ? 8.8 : 11.8) + (narrow ? 24 : 32)));
@@ -214,8 +217,10 @@ function firstBox(p: PinSpec, size: Size, anchorAt: Pt, ctx: PlaceCtx, area: Rec
     case "home":
       return { x: clamp(anchorAt.x - w / 2, left, right), y: clamp(anchorAt.y + 14, top, bottom), w, h };
     case "solar":
-    case "forecast":
       return { x: clamp(anchorAt.x - w / 2, left, right), y: clamp(anchorAt.y - h - 46, top, bottom), w, h };
+    case "forecast":
+      // K1 (F8): 26 px higher than the Solar pin's spot, so that its foot clears the top edge of the array it speaks about (it lay across the array's top corner at a laptop width)
+      return { x: clamp(anchorAt.x - w / 2, left, right), y: clamp(anchorAt.y - h - 72, top, bottom), w, h };
     case "battery":
       return { x: clamp(anchorAt.x - w / 2, left, right), y: clamp(anchorAt.y + 30, top, bottom), w, h };
     case "grid":
@@ -279,6 +284,15 @@ export function placePins(specs: PinSpec[], ctx: PlaceCtx): Placement {
     else dropped.push(p.key);
   }
   return { placed, dropped, floor };
+}
+
+/**
+ * `chrome.pins`: the pins a page asks for. A subset only: every other pin is left out, EXCEPT a grid pin that reports an outage or a
+ * reading that cannot be read (its tone is then alert or warn): that is safety information and is never hidden by a page setting.
+ */
+export function selectPins(specs: PinSpec[], wanted: readonly PinKey[] | undefined): PinSpec[] {
+  if (!wanted) return specs;
+  return specs.filter((p) => wanted.includes(p.key) || (p.key === "grid" && (p.tone === "alert" || p.tone === "warn")));
 }
 
 /** Text of the Battery pin level ring (kept here so the view stays text-free). */

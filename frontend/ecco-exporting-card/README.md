@@ -40,6 +40,12 @@ rule). The effective reserve and the export hold are the plan backend's fixed id
 
 `surface: flat` (own card, follows the Home Assistant theme) or `dock` (heavy glass, hosted by the scene shell, always Night). `open: auto | true | false`.
 
+### Ready only when it can start (UI5)
+
+The pill says **Ready** only when an export could really start. A start condition that does not hold, or that is configured and cannot be read, turns it into Held with the reason in words; an idle card whose start would not go through (the guarded start is not set up, the stop level is below your reserve, or the export would run into a charging slot of the inverter or start within 5 minutes after it) says **Not ready** with the reason. Nothing here turns a control on: it only ever adds a reason.
+
+The optional start conditions are `sources:` keys (all entity ids, none defaulted): `telemetry_online` (must read on), `configuration_online` (on), `time_trusted` (on), `rtc_correction` (off), `manual_write` (off) and `start_gate` (the Home Assistant export start gate, `binary_sensor.ecco_export_start_allowed`, when that package is installed: it must read on, and its `blocked_by` list is said in words). The optional top-level `device:` (the dongle's name, the same as the Charging card's) lets the card read the six inverter slots for the charging-slot rule above.
+
 ### The start panel on a phone (`phone_fold: true`, HA7)
 
 An opt-in option (default off, so an existing dashboard is drawn exactly as before). While the card is open and its OWN width is under 600 px on a page that is itself under 600 px (the Exporting card sits in a 400 to 500 px dock of the scene shell on a tablet and a desktop page, and is NOT a phone there; one constant shared with the other folds,

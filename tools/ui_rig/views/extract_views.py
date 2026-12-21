@@ -23,7 +23,7 @@ def extract(worktree: Path, name: str) -> dict:
     for v in doc.get("views", []):
         views.append({
             "title": v.get("title"), "path": v.get("path"), "type": v.get("type"), "max_columns": v.get("max_columns", 4),
-            "sections": [{"column_span": s.get("column_span", 1), "cards": s.get("cards", [])} for s in v.get("sections", [])],
+            "sections": [{"column_span": s.get("column_span", 1), "row_span": s.get("row_span", 1), "cards": s.get("cards", [])} for s in v.get("sections", [])],
         })
     top = {k: v for k, v in doc.items() if k != "views"}
     return {"dashboard": name, "top": top, "views": views}

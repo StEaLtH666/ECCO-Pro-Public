@@ -8,7 +8,7 @@ import { durText, fill, kwText, pctText } from "../../../ecco-session-kit/src/fo
 import type { SessionState, StatesLike } from "../../../ecco-session-kit/src/types.ts";
 import type { SessionVM } from "../../../ecco-session-kit/src/vm.ts";
 import type { ExportingConfig } from "../config.ts";
-import { DECK, FIGURES, PILL } from "../copy.ts";
+import { DECK, FIGURES, NOT_READY, PILL } from "../copy.ts";
 import { energyView } from "./energy.ts";
 import { EXPORT_HOLD_ID, reserveView } from "./reserve.ts";
 import type { ReserveView } from "./reserve.ts";
@@ -73,11 +73,12 @@ export function buildExportView(cfg: ExportingConfig, states: StatesLike, sessio
       detail.push(sched.startsIn ? fill(DECK.plannedDetail, { t: sched.startsIn }) : DECK.plannedStarting);
       break;
     case "running": {
-      const common = { level: pctText(session.batterySoc), stop: pctText(session.latchedStopSoc), left: session.countdown ?? "--" };
+      const left = session.countdown;   // K1 (F5): an unknown time left drops the clause, it never prints "-- left."
+      const common = { level: pctText(session.batterySoc), stop: pctText(session.latchedStopSoc), left: left ?? "" };
       if (session.latchedPowerW === null) {
-        headline = fill(DECK.runningHeadlineNoTarget, common);
+        headline = fill(left ? DECK.runningHeadlineNoTarget : DECK.runningHeadlineNoTargetNoLeft, common);
         detail.push(DECK.runningTargetMissing);
-      } else headline = fill(DECK.runningHeadline, { ...common, kw: kwText(session.latchedPowerW) });
+      } else headline = fill(left ? DECK.runningHeadline : DECK.runningHeadlineNoLeft, { ...common, kw: kwText(session.latchedPowerW) });
       detail.push(DECK.runningDetail);
       const actual = actualExportW(states, cfg);
       if (actual !== null) detail.push(fill(DECK.runningActual, { kw: kwText(actual) }));
@@ -105,6 +106,8 @@ export function buildExportView(cfg: ExportingConfig, states: StatesLike, sessio
     default:
       headline = DECK.idleHeadline;
       detail.push(DECK.idleDetail);
+      // UI5: an idle card whose start would not go through says so (the pill reads Not ready, never Ready)
+      if (!session.startable && session.startOffWhy) detail.push(fill(NOT_READY.detail, { why: session.startOffWhy }));
       if (session.lastEnd.kind === "normal" && session.lastEnd.words) detail.push(fill(DECK.idleLastEnded, { why: session.lastEnd.words }));
   }
 
@@ -159,7 +162,7 @@ export function buildExportView(cfg: ExportingConfig, states: StatesLike, sessio
   return {
     state,
     reserveShort: state === "idle" ? DECK.idleReserve : null,
-    pill: state === "idle" && session.armed ? PILL.armed : PILL[state],
+    pill: state === "idle" ? (session.armed ? PILL.armed : session.startable ? PILL.idle : PILL.idleNotReady) : PILL[state],
     headline,
     detail,
     figures,

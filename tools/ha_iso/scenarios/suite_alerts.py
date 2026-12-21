@@ -7,7 +7,7 @@ dismisses the notice but leaves the latch. Then the raise script itself (valid a
 one-loop rule, the runner webhook and dead-man, the start-up resync and the 10-minute and 5-minute timers.
 
 ORACLE: the offline suite home-assistant/tests/test_ecco_alert_path.py (its section numbers are quoted) and the approved wording tables of alertlib.APPROVED.
-Evidence class of every result: SIMULATED. Sections can be selected with  --only cat,cat2,raise,reset,esc,drill,keeps,webhook,deadman,resync,long.
+Evidence class of every result: SIMULATED. Sections can be selected with  --only cat,cat2,raise,reset,esc,drill,keeps,webhook,deadman,resync,long,import.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from .lab import SLUG, Lab, dz
 
 NAME = "alerts"
 BUILD = {"clock": "2026-12-15T02:10:00+00:00", "seed": "permissive_cfe3643"}
-SECTIONS = ["cat", "cat2", "raise", "reset", "esc", "drill", "keeps", "webhook", "deadman", "resync", "long"]
+SECTIONS = ["cat", "cat2", "raise", "reset", "esc", "drill", "keeps", "webhook", "deadman", "resync", "long", "import"]
 
 REQ, F4S, F4R = dz("binary_sensor", "ecco_recovery_required"), dz("sensor", "ecco_f4_state"), dz("sensor", "ecco_f4_last_reason")
 RST, RRS, RHB = dz("sensor", "ecco_recovery_state"), dz("sensor", "ecco_recovery_reason"), dz("sensor", "ecco_recovery_held_back")
@@ -68,8 +68,11 @@ CASES = [
     dict(id="flags_stop_needs_owner", key="ALR_DONGLE_FLAGS", drive=_raw((dz("binary_sensor", "gentle_charge_stop_needs_owner"), "on")), clear=_raw((dz("binary_sensor", "gentle_charge_stop_needs_owner"), "off"))),
     dict(id="flags_import_ceiling", key="ALR_DONGLE_FLAGS", drive=_raw((dz("binary_sensor", "gentle_charge_import_above_ceiling"), "on")), clear=_raw((dz("binary_sensor", "gentle_charge_import_above_ceiling"), "off"))),
     dict(id="flags_monitor_blind", key="ALR_DONGLE_FLAGS", drive=_raw((dz("binary_sensor", "gentle_charge_monitor_blind"), "on")), clear=_raw((dz("binary_sensor", "gentle_charge_monitor_blind"), "off"))),
-    dict(id="import_high", key="ALR_IMPORT_HIGH", drive=_eng(house_w=10600), wait=25, clear=_eng(house_w=450), clear_wait=25,
-         misses=[], note="the 10 s delay is real: the near misses (9 s, exactly 10500 W, a 5 s spike) have their own check"),
+    dict(id="import_high", key="ALR_IMPORT_HIGH", drive=_eng(house_w=11200), wait=25, clear=_eng(house_w=450), clear_wait=25,
+         misses=[], note="the 10 s delay is real: the near misses (a 5 s spike, 10.7 kW for any time) have their own section (import)"),
+    # the WARN below the alarm (20 Dec 2026): two minutes above 10.5 kW; the wait covers the 2 minute delay, the clear the 30 s delay_off
+    dict(id="import_elevated", key="ALR_IMPORT_ELEVATED", drive=_eng(house_w=10700), wait=150, clear=_eng(house_w=450), clear_wait=60,
+         misses=[], note="the two minute delay is real: the near misses (100 s, a dip, the owner's night peaks) have their own section (import)"),
     dict(id="gentle_stopped", key="ALR_GENTLE_STOPPED", drive=_raw((dz("sensor", "ecco_gentle_stop_state"), "SUSPENDED"), (GEN_ACT, "on")),
          misses=[_raw((dz("sensor", "ecco_gentle_stop_state"), "SUSPENDED"))], clear=_raw((dz("sensor", "ecco_gentle_stop_state"), "NONE"))),
 ]

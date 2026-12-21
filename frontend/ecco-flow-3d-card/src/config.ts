@@ -158,7 +158,16 @@ export interface InverterDetailsConfig {
   battery_temperature?: string;
 }
 
+/**
+ * How the card lays out its parts. "stacked" (the code default): the house picture over the full card width, then two folded sections
+ * (Today; System and diagnostics). "side": the earlier layout, the status grid and the strips in a column beside the picture.
+ */
+export type CardLayout = "stacked" | "side";
+export const DEFAULT_LAYOUT: CardLayout = "stacked";
+
 export interface FeaturesConfig {
+  /** Card layout, "stacked" (default, also when the key is absent) or "side". */
+  layout?: CardLayout;
   /** Animate the power paths. Default true; always off under prefers-reduced-motion. */
   animate_flow?: boolean;
   /** Show the ECCO status grid. Default true. */
@@ -280,6 +289,16 @@ export function linkStyleOf(v: unknown): LinkStyle | null {
   return null;
 }
 
+/** The layout a `features.layout` value names ("stacked" or "side" in any case); missing is the default. Anything else is null (validateConfig rejects it). */
+export function layoutOf(v: unknown): CardLayout | null {
+  if (v === undefined || v === null) return DEFAULT_LAYOUT;
+  if (typeof v === "string") {
+    const s = v.trim().toLowerCase();
+    if (s === "stacked" || s === "side") return s;
+  }
+  return null;
+}
+
 export function validateConfig(config: unknown): asserts config is EccoFlow3dCardConfig {
   if (!config || typeof config !== "object") throw new Error("ecco-flow-3d-card: invalid configuration");
   const c = config as EccoFlow3dCardConfig;
@@ -293,5 +312,6 @@ export function validateConfig(config: unknown): asserts config is EccoFlow3dCar
       throw new Error(`ecco-flow-3d-card: ecco.tou.${key} must list exactly six entities (slot 1 to slot 6)`);
     }
   }
+  if (layoutOf(c.features?.layout) === null) throw new Error("ecco-flow-3d-card: features.layout must be stacked or side");
   if (linkStyleOf(c.scene?.links) === null) throw new Error("ecco-flow-3d-card: scene.links must be pulse, particles or off");
 }

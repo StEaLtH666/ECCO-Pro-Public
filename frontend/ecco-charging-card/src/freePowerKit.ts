@@ -16,7 +16,8 @@ import type { FreePowerSlot, SlotContext } from "./slot.ts";
 interface KitConfig {
   free_power?: SessionConfig["free_power"];
   schedule?: SessionConfig["schedule"];
-  sources?: { start_inhibit?: string; request_ack?: string; gentle?: SessionExtraIds["gentle"] };
+  /** `gates` (UI5): the start conditions of the Ready badge; configured by the dashboard builder, never defaulted (a site without them is judged exactly as before). */
+  sources?: { start_inhibit?: string; request_ack?: string; gentle?: SessionExtraIds["gentle"]; gates?: SessionExtraIds["gates"] };
 }
 
 const kitConfig = (ctx: SlotContext): KitConfig => ctx.config as unknown as KitConfig;
@@ -54,7 +55,12 @@ export class FreePowerKitSlot implements FreePowerSlot {
       config: () => (this.last ? sessionConfig(this.last) : {}),
       extra: () => {
         const s = this.last ? kitConfig(this.last).sources : undefined;
-        return { ...(s?.start_inhibit ? { start_inhibit: s.start_inhibit } : {}), ...(s?.request_ack ? { request_ack: s.request_ack } : {}), ...(s?.gentle ? { gentle: s.gentle } : {}) };
+        return {
+          ...(s?.start_inhibit ? { start_inhibit: s.start_inhibit } : {}),
+          ...(s?.request_ack ? { request_ack: s.request_ack } : {}),
+          ...(s?.gentle ? { gentle: s.gentle } : {}),
+          ...(s?.gates ? { gates: s.gates } : {}),
+        };
       },
       host: {
         states: () => this.last?.states ?? {},
@@ -82,6 +88,17 @@ export class FreePowerKitSlot implements FreePowerSlot {
   isCall(call: unknown): boolean {
     if (!this.last) return false;
     return isSessionCall(call as SessionCall, sessionConfig(this.last));
+  }
+
+  /**
+   * UI5 (owner item 7): can Free Power really start now? The master head says Ready only when it can. null when the card is not configured for Free Power (the Gentle state alone
+   * decides). `why` is the first reason in plain words when it cannot.
+   */
+  startability(ctx: SlotContext): { ready: boolean; why: string | null } | null {
+    if (!sessionConfig(ctx).free_power) return null;
+    const vm = this.controller(ctx).vm();
+    if (vm === null) return { ready: false, why: null };
+    return { ready: vm.startable, why: vm.startable ? null : vm.startOffWhy ?? vm.holdReasons[0] ?? null };
   }
 
   wantsOpen(ctx: SlotContext): boolean {

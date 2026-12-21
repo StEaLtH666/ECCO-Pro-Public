@@ -19,7 +19,7 @@ import { buildCardModel } from "../src/model/card.ts";
 import { CALM_SENTENCES, FOLDABLE_STATES, isCalmSentence, whyFold } from "../src/model/whyFold.ts";
 import type { WhyFold } from "../src/model/whyFold.ts";
 import { COPY } from "../src/copy.ts";
-import { costTpl, whyTpl } from "../src/view/parts.ts";
+import { costTpl, inUseTpl, whyTpl } from "../src/view/parts.ts";
 import { DEV, IDS, NOW, TZ, asStates, base, charging, config, helpers } from "./support/fixtures.ts";
 import type { States } from "./support/fixtures.ts";
 import { STATE_FIXTURES } from "./support/states.ts";
@@ -128,7 +128,7 @@ test("R2: a calm card at 390 px is ONE heading button with the package's own sen
     assert.match(html, new RegExp(`data-pfold-status title="[^"]*">${hero.why.layer1.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</span>`), `${state}: the status line is the reason headline`);
     assert.ok(textOf(html).includes(COPY.whyFold.title) && textOf(html).includes(COPY.whyFold.hint));
     assert.match(html, /id="ecco-pfold-why-body" role="region" aria-labelledby="ecco-pfold-why-head" hidden><\/div>/, `${state}: the body is hidden and empty`);
-    assert.doesNotMatch(html, /data-why\b|data-why-1|data-why-more|data-fig="cost"|Cost of tonight/, `${state}: the WHY body and the cost are not drawn while folded`);
+    assert.doesNotMatch(html, /data-why\b|data-why-1|data-why-more|data-fig="cost"|Cost of tonight|data-inuse/, `${state}: the WHY body, the cost and the in-use block are not drawn while folded`);
     assert.match(html, /data-gentle-top/, "the running charge (gauge and figures) is still there");
     assert.match(html, /data-figures/);
     assert.match(html, /data-meter=/);
@@ -343,8 +343,8 @@ test("R4: over every state fixture at 390 px, the fold hides only the WHY text a
     const w = whyFold(m.hero, m.inputs);
     assert.equal(w.forced, false, `${state}: folded only when nothing holds it open`);
     assert.ok(m.hero.note === null && m.hero.refusal === null && m.hero.attentionWord === null && m.hero.tone !== "warn" && m.hero.tone !== "alert", state);
-    // exactly what the fold keeps back: the WHY panel and the cost block (the same templates, rendered here), found in the opened panel and nowhere else
-    const hidden = flatten(whyTpl(m.hero.why)) + (m.hero.cost ? flatten(costTpl(m.hero.cost)) : "");
+    // exactly what the fold keeps back: the in-use block, the WHY panel and the cost block (the same templates, rendered here), found in the opened panel and nowhere else
+    const hidden = (m.hero.inUse.visible ? flatten(inUseTpl(m.hero.inUse)) : "") + flatten(whyTpl(m.hero.why)) + (m.hero.cost ? flatten(costTpl(m.hero.cost)) : "");
     assert.ok(hidden.length > 100, `${state}: the fold keeps something back`);
     assert.ok(!html.includes(flatten(whyTpl(m.hero.why))), `${state}: the WHY panel is not in the folded markup`);
     const open = mount(helpers(make()), FOLD, 390);

@@ -776,6 +776,95 @@ template:
         unique_id: ecco_readiness_live_match
         state: "{{ is_state('binary_sensor.ecco_clock_dongle_ecco_fallback_live_match', 'on') }}"
 
+  # ui5 lane E (L7 C4, owner decision D4): a bounded 20 SECOND DISPLAY HOLD for the profile-mismatch flicker. While the dongle re-reads the inverter configuration
+  # (about 5 s of every minute) its freshness test fails closed: sensor.ecco_clock_dongle_ecco_start_inhibit lists PROFILE_MISMATCH and the two readiness inputs
+  # (URM_NOT_READY, LIVE_NOT_MATCH) flip, although the live comparison text stays MATCH. A card that shows those for 5 s every minute cries wolf. These six
+  # entities let a DISPLAY ignore a failure that has not lasted 20 s, and show it the moment it has:
+  #   - three binary sensors (delay_on 20 s) that turn ON only after the failure has been there for 20 s without a break;
+  #   - three display twins that copy the raw sensor and leave one token out, unless its binary sensor is ON.
+  # DISPLAY ONLY. The raw sensors, the two readiness mirrors above, the readiness gate, the Gentle start checks, the alerts, the firmware and every Geek page keep the
+  # raw values; nothing in this block gates, arms or writes anything, and nothing here reads or names a dongle profile entity (they read the two mirrors above and the
+  # start-inhibit text). The bound: the dongle treats its configuration as fresh for 90 s, so a real mismatch (it does not clear by itself) is on the display after 20 s,
+  # well inside that window plus margin; a failure that comes and goes within 20 s is never shown; a twin whose source is unknown or unavailable is unavailable at once
+  # (never held). Only the three tokens named here are ever left out; every other token and every other readiness state passes through unchanged.
+  #   the status strip and the Gentle charging page read the twins (ids written by the dashboard builder, lane H); nothing else does.
+  - binary_sensor:
+      - name: "ECCO Display Profile Mismatch"
+        unique_id: ecco_display_profile_mismatch
+        delay_on: "00:00:20"
+        state: >-
+          {%- set raw = states('sensor.ecco_clock_dongle_ecco_start_inhibit') -%}
+          {{ 'PROFILE_MISMATCH' in (raw.replace(';', ',').split(',') | map('trim') | list) }}
+      - name: "ECCO Display Live Not Match"
+        unique_id: ecco_display_live_not_match
+        delay_on: "00:00:20"
+        state: "{{ not is_state('binary_sensor.ecco_readiness_live_match', 'on') }}"
+      - name: "ECCO Display Urm Not Ready"
+        unique_id: ecco_display_urm_not_ready
+        delay_on: "00:00:20"
+        state: "{{ not is_state('binary_sensor.ecco_readiness_urm', 'on') }}"
+
+  - sensor:
+      - name: "ECCO Start Inhibit Display"
+        unique_id: ecco_start_inhibit_display
+        icon: mdi:shield-half-full
+        availability: "{{ states('sensor.ecco_clock_dongle_ecco_start_inhibit') not in ['unknown', 'unavailable'] }}"
+        state: >-
+          {%- set raw = states('sensor.ecco_clock_dongle_ecco_start_inhibit') -%}
+          {%- set hold = [] if is_state('binary_sensor.ecco_display_profile_mismatch', 'on') else ['PROFILE_MISMATCH'] -%}
+          {%- set keep = raw.replace(';', ',').split(',') | map('trim') | reject('equalto', '') | reject('in', hold) | list -%}
+          {{ keep | join(',') if keep | count > 0 else 'NONE' }}
+        attributes:
+          held: >-
+            {%- set raw = states('sensor.ecco_clock_dongle_ecco_start_inhibit') -%}
+            {{ 'PROFILE_MISMATCH' if ('PROFILE_MISMATCH' in (raw.replace(';', ',').split(',') | map('trim') | list) and not is_state('binary_sensor.ecco_display_profile_mismatch', 'on')) else '' }}
+          source: sensor.ecco_clock_dongle_ecco_start_inhibit
+      - name: "ECCO Readiness Gentle Blockers Display"
+        unique_id: ecco_readiness_gentle_blockers_display
+        icon: mdi:format-list-bulleted
+        availability: "{{ states('sensor.ecco_readiness_gentle_blockers') not in ['unknown', 'unavailable'] }}"
+        state: >-
+          {%- set raw = states('sensor.ecco_readiness_gentle_blockers') -%}
+          {%- set hold = (['LIVE_NOT_MATCH'] if not is_state('binary_sensor.ecco_display_live_not_match', 'on') else [])
+                         + (['URM_NOT_READY'] if not is_state('binary_sensor.ecco_display_urm_not_ready', 'on') else []) -%}
+          {%- set keep = raw.split(',') | map('trim') | reject('equalto', '') | reject('in', hold) | list -%}
+          {{ keep | join(',') if keep | count > 0 else 'NONE' }}
+        attributes:
+          held: >-
+            {%- set raw = states('sensor.ecco_readiness_gentle_blockers').split(',') | map('trim') | list -%}
+            {%- set hold = (['LIVE_NOT_MATCH'] if not is_state('binary_sensor.ecco_display_live_not_match', 'on') else [])
+                           + (['URM_NOT_READY'] if not is_state('binary_sensor.ecco_display_urm_not_ready', 'on') else []) -%}
+            {{ raw | select('in', hold) | list | join(',') }}
+          explain: "{{ state_attr('sensor.ecco_readiness_gentle_blockers', 'explain') | default('', true) }}"
+          source: sensor.ecco_readiness_gentle_blockers
+      - name: "ECCO Readiness Gentle Display"
+        unique_id: ecco_readiness_gentle_display
+        icon: mdi:flash-auto
+        availability: "{{ states('sensor.ecco_readiness_gentle') not in ['unknown', 'unavailable'] }}"
+        state: >-
+          {%- set raw = states('sensor.ecco_readiness_gentle') -%}
+          {%- set hold = (['LIVE_NOT_MATCH'] if not is_state('binary_sensor.ecco_display_live_not_match', 'on') else [])
+                         + (['URM_NOT_READY'] if not is_state('binary_sensor.ecco_display_urm_not_ready', 'on') else []) -%}
+          {%- set ub = state_attr('sensor.ecco_readiness_gentle', 'unattended_blockers') -%}
+          {%- set ab = state_attr('sensor.ecco_readiness_gentle', 'attended_blockers') -%}
+          {%- if raw != 'NOT_READY' or ub is not string or ab is not string -%}{{ raw }}
+          {%- else -%}
+            {%- set ul = ub.split(',') | map('trim') | reject('equalto', '') | reject('equalto', 'NONE') | reject('in', hold) | list -%}
+            {%- set al = ab.split(',') | map('trim') | reject('equalto', '') | reject('equalto', 'NONE') | reject('in', hold) | list -%}
+            {%- if ul | count == 0 -%}UNATTENDED_READY
+            {%- elif al | count == 0 -%}ATTENDED_READY
+            {%- else -%}NOT_READY{%- endif -%}
+          {%- endif -%}
+        attributes:
+          held: >-
+            {%- set ub = state_attr('sensor.ecco_readiness_gentle', 'unattended_blockers') -%}
+            {%- set ab = state_attr('sensor.ecco_readiness_gentle', 'attended_blockers') -%}
+            {%- set hold = (['LIVE_NOT_MATCH'] if not is_state('binary_sensor.ecco_display_live_not_match', 'on') else [])
+                           + (['URM_NOT_READY'] if not is_state('binary_sensor.ecco_display_urm_not_ready', 'on') else []) -%}
+            {%- set tokens = ((ub ~ ',' ~ ab) if (ub is string and ab is string) else '').split(',') | map('trim') | unique | list -%}
+            {{ tokens | select('in', hold) | list | join(',') }}
+          source: sensor.ecco_readiness_gentle
+
 input_boolean:
   ecco_safety_show_technical_detail:
     name: "ECCO Safety Show Technical Detail"

@@ -14,6 +14,8 @@ export const CARD = {
 /** The pill of the head, by state (the kit's PILL carries the same words; the card picks by state and arm). */
 export const PILL = {
   idle: "Ready",
+  /** UI5 (owner item 7): idle, but a start would not go through (a hold, a missing guarded start, a stop level below the reserve, a charging slot): never "Ready". */
+  idleNotReady: "Not ready",
   armed: "Armed",
   planned: "Scheduled",
   running: "Running",
@@ -35,6 +37,9 @@ export const DECK = {
   plannedStarting: "Starting now.",
   runningHeadline: "Exporting {kw}. Battery {level}, stops at {stop}. {left} left.",
   runningHeadlineNoTarget: "Exporting. Battery {level}, stops at {stop}. {left} left.",
+  // K1 (F5): the same two sentences without the time-left clause, used while the time left is not known (it used to print "-- left.")
+  runningHeadlineNoLeft: "Exporting {kw}. Battery {level}, stops at {stop}.",
+  runningHeadlineNoTargetNoLeft: "Exporting. Battery {level}, stops at {stop}.",
   runningDetail: "Your original settings are saved and will be put back at the end.",
   runningActual: "Actual export {kw} (meter reading).",
   runningTargetMissing: "The export target is not reported.",
@@ -81,6 +86,14 @@ export const START_OFF = {
   reserveUnreadable: "your reserve cannot be read",
   stopUnreadable: "the stop level cannot be read",
   stopBelowReserve: "the stop level is below your reserve ({n} %)",
+  /** UI5: the dongle refuses an export that would run into a charging slot of the inverter (or start within 5 minutes after it), so the Ready badge is not shown for it. */
+  slotClash: "a cheap-rate charging slot would start during the export or within 5 minutes after it",
+  slotsUnreadable: "the inverter's time slots or the duration cannot be read",
+} as const;
+
+/** UI5: the line under the idle headline while the badge says Not ready. */
+export const NOT_READY = {
+  detail: "Not ready to start: {why}.",
 } as const;
 
 /** The refusals of the guarded start script (home-assistant/packages/ecco_dump_to_grid_guarded_start.yaml), in plain words. */

@@ -27,6 +27,12 @@ anywhere else, or one left after rendering, is an error. entity_map entries are 
 boundaries; a mapped id that never occurs is an error. A site value that differs from the default but matches nothing is an
 error (the expected source token is missing).
 
+PLACEHOLDER GUARD (ui5 lane E). A site file with no `octopus` block leaves the Octopus placeholder ids (`your_meter_serial` ...) in the
+packages. Home Assistant has no such entities, so every ECCO tariff sensor reads unavailable (this is how a site once ran with blank
+tariff readings and nothing said so). The render therefore REFUSES to write while any placeholder id is left (exit 2, nothing written,
+the files and counts named on stderr). `--allow-generic-tariff` is the deliberate opt-out for a site that has no Octopus tariff at
+all. `--dry-run` and `--diff` write nothing, so they only WARN loudly on stderr (exit 0) and say the render is not deployable.
+
 Standard library + PyYAML. No network. Writes only below --out.
 """
 
@@ -94,6 +100,21 @@ class Site:
 class FileReport:
     rel: str
     sites: dict = field(default_factory=dict)       # kind -> count
+
+
+def placeholders_left(reports) -> dict:
+    """{rel: count} of the files that still hold Octopus placeholder ids after the render (no `octopus` block in the site file)."""
+    return {r.rel: r.sites["octopus_placeholder_left"] for r in reports if r.sites.get("octopus_placeholder_left")}
+
+
+def placeholder_message(left: dict) -> str:
+    """The loud text for a render that still carries Octopus placeholder ids (no site value, no entity id: file names and counts only)."""
+    n = sum(left.values())
+    files = ", ".join(f"{rel} ({c})" for rel, c in sorted(left.items()))
+    return (f"{n} Octopus placeholder entity id(s) are left in {len(left)} file(s): {files}. Home Assistant has no such entities, so the ECCO "
+            "tariff sensors (import and export rate, next rate, today cheap and peak, tariff band, next-day coverage and prices, Free Power "
+            "Now) would read unavailable. Add an `octopus` block (meter_serial, import_mpan, export_mpan) to the site file, or pass "
+            "--allow-generic-tariff if this site has no Octopus tariff.")
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -334,6 +355,8 @@ def main(argv=None) -> int:
     ap.add_argument("--site", required=True, help="site file (git-ignored ecco_site.local.yaml; see ecco_site.example.yaml)")
     ap.add_argument("--root", default=str(REPO), help="the generic tree to render (default: this repository)")
     ap.add_argument("--out", default=None, help="output directory (default: <root>/dist/site)")
+    ap.add_argument("--allow-generic-tariff", action="store_true",
+                    help="write the render although Octopus placeholder ids are left (a site with no Octopus tariff; the tariff sensors stay unavailable)")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="report what would be rendered; write nothing")
     mode.add_argument("--diff", action="store_true", help="print a unified diff of the render (tariff values masked); write nothing")
@@ -343,6 +366,14 @@ def main(argv=None) -> int:
         site = load_site(Path(a.site))
         results, reports = render_tree(root, site)
         changed = [r for r in reports if any(k in ("entity", "quoted", "octopus", "entity_map") for k in r.sites)]
+        left = placeholders_left(reports)
+        if left and not a.allow_generic_tariff:
+            if not (a.diff or a.dry_run):
+                raise RenderError(placeholder_message(left) + " Nothing was written.")
+            print("WARNING: this render is NOT deployable: " + placeholder_message(left), file=sys.stderr)
+        elif left:
+            print("note: --allow-generic-tariff given: the Octopus placeholder ids stay and the tariff sensors will read unavailable",
+                  file=sys.stderr)
         if a.diff:
             for rel, (raw, data) in sorted(results.items()):
                 if raw != data:
@@ -354,7 +385,7 @@ def main(argv=None) -> int:
             if r.sites:
                 print(f"  {r.rel}: " + ", ".join(f"{k}={v}" for k, v in sorted(r.sites.items())))
         print(f"{len(results)} files in the render set, {len(changed)} changed for device slug {site.device_slug!r}"
-              + (", tariff ids rendered" if site.octopus else ", tariff placeholders left generic"))
+              + (", tariff ids rendered" if site.octopus else f", {sum(left.values())} Octopus placeholder id(s) LEFT"))
         if a.dry_run:
             print("dry run: nothing written")
             return 0

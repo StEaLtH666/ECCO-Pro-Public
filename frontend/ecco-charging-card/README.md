@@ -26,7 +26,8 @@ motion: auto                    # auto | off
 wall: auto                      # true | false | auto (wall density from 1600 px of card width)
 gauge: dock                     # dock | scene (scene: the shell draws the gauge on the plate; the dock shows the number in its title only)
 plan: { reserve: input_number.ecco_minimum_reserve_soc }   # the same block as the Energy Actions card; needed for Skip tonight
-settings_path: /ecco-settings   # where "Change target in Settings" goes (a path inside Home Assistant, never a URL)
+settings_part: all              # all | now | controls (view settings only): a dashboard may draw the Settings view as TWO cards, now = title, In use now and the button to the slot editor, controls = mode and current, your manual settings, status and rule; every control is in exactly one of them
+settings_path: /ecco-settings   # where "See the inverter schedule" goes when the slot editor is not on the page (a path inside Home Assistant, never a URL)
 gentle_path: /ecco-gentle       # where "Open Gentle Charging" goes
 gentle: {}                      # optional one-by-one overrides of the entity ids (the keys are in src/model/ids.ts)
 grid_options: { columns: full, rows: auto }
@@ -34,6 +35,34 @@ grid_options: { columns: full, rows: auto }
 
 An invalid configuration is shown as an error card that says what is wrong. A wrong device name would only read "unknown", silently, so the
 card refuses to start without one. `examples/ecco-example.yaml` has five complete examples.
+
+### What is in use, and what is only your manual setting (UI5)
+
+The Gentle page and the Settings view say which settings are really in use. **In use now** is built only from the inverter's own schedule and live readings: who is in control (the inverter's schedule while Gentle Charging is off, else Gentle in Auto or Manual), the charging window and the inverter slot it comes from, what it charges to, the battery level, what is still to add (points and an estimate in kWh), the requested current beside the actual one, the expected finish, the room for charging and why this rate. Every number is a reading, a setting or a labelled estimate; one that cannot be read says "Not available" and why.
+
+**Your manual settings** (the manual target and finish time) are a spare: ECCO uses them only when the inverter has no charging slot that applies. On the Settings view they sit in a closed fold titled "Your manual settings (not in use)" (it opens by itself, titled "(in use)", only when no slot applies and ECCO is using them), a target of 0 reads "Not set", and a line says why other pages show a different target. The four helper writes are unchanged. "See the inverter schedule" scrolls the slot editor into view (or opens `settings_path`); it reads the page and writes nothing. On a card at least 640 px wide the Gentle settings are two columns (mode and current left, your manual settings right).
+
+While Gentle automation is off the status strip is the calm "Protection on" posture and no longer lists the readiness blockers, so this page says them: "To switch on automatic charging you need: ...". It never turns anything on.
+
+### The cost of tonight (UI5)
+
+The cost tile is worked out half-hour by half-hour from `sensor.ecco_import_rates_ahead` (the tariff layer's price lists) and from nothing else: a published slot, else an estimated slot (then it says "Estimate, today's rates"), else the cost is "Not available, No verified tariff" with the reason. Every half-hour of the window needs a price, a rate below zero is not turned into a credit, and the figure is the battery charge only. See `src/model/cost.ts`.
+
+### Ready only when it can start (UI5)
+
+The master head says Ready only when Gentle Charging really would start tonight, or Free Power really can start; otherwise Not ready, Held or Standby. Free Power's answer comes from the session kit's start conditions, configured as one nested mapping under `sources:` (never defaulted, so a site that does not configure it is judged exactly as before):
+
+```yaml
+sources:
+  start_inhibit: sensor.<device>_ecco_start_inhibit
+  gates:                                  # optional start conditions; a configured one that cannot be read holds the start
+    telemetry_online: binary_sensor.<device>_telemetry_online
+    configuration_online: binary_sensor.<device>_configuration_online
+    time_trusted: binary_sensor.ecco_time_trusted_for_leases
+    rtc_correction: binary_sensor.<device>_rtc_correction_in_progress
+    manual_write: binary_sensor.<device>_manual_write_in_progress
+    start_gate: binary_sensor.ecco_charge_start_allowed   # only when the start gate package is installed
+```
 
 ### The WHY panel on a phone (`phone_fold: true`, HA7)
 

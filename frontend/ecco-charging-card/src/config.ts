@@ -14,6 +14,9 @@
 //   gentle_path: /ecco-gentle           # where "Open Gentle Charging" goes (a path inside this Home Assistant, never a URL)
 //   settings_path: /ecco-settings       # where "Change target in Settings" goes
 //   phone_fold: false         # true: on a phone (the card's own width under 600 px) the WHY panel folds behind one heading (HA7); off by default, so an existing dashboard is drawn as before
+//   settings_part: all        # all | now | controls (view settings only; K1 fix round). A dashboard may draw the Settings view as TWO cards so that a wide page can place them in two sections:
+//                             #   now      = the title, "In use now" and the button to the slot editor; controls = the mode and current, your manual settings, the status and the rule.
+//                             #   Every control is in exactly one of the two. Absent = all (the whole view in one card, as before).
 //
 // An invalid configuration is reported as an error card, never guessed: a wrong slug would only read "unknown", silently.
 import type { PlanConfig } from "../../ecco-energy-actions-card/src/config.ts";
@@ -22,6 +25,7 @@ import type { CardView } from "./model/controls.ts";
 
 export const VIEWS: readonly CardView[] = ["tonight", "gentle", "master", "settings", "full"];
 export const SURFACES = ["scene", "dock", "flat"] as const;
+export const SETTINGS_PARTS = ["all", "now", "controls"] as const;
 
 export interface CardConfig {
   type: string;
@@ -39,6 +43,8 @@ export interface CardConfig {
   settings_path: string | null;
   /** HA7: fold the WHY panel on a phone. Present (true) only when the dashboard asked for it. */
   phone_fold?: true;
+  /** K1 fix round: draw only one half of the Settings view (see the header). Present only for "now" or "controls"; absent means the whole view. */
+  settings_part?: "now" | "controls";
   /** The Free Power slot's blocks (the Energy Actions card's own `free_power:` and `schedule:`, emitted once by the generator); absent: no Free Power panel. */
   free_power?: Record<string, unknown>;
   schedule?: Record<string, unknown>;
@@ -127,6 +133,9 @@ export function validateConfig(raw: unknown): ConfigResult {
   }
   const phoneFold = raw["phone_fold"];
   if (phoneFold !== undefined && typeof phoneFold !== "boolean") errors.push("phone_fold must be true or false.");
+  const part = raw["settings_part"] === undefined ? "all" : raw["settings_part"];
+  if (!(SETTINGS_PARTS as readonly unknown[]).includes(part)) errors.push("settings_part must be all, now or controls.");
+  else if (part !== "all" && view !== "settings") errors.push("settings_part can only be used with view: settings.");
   const gentlePath = path("gentle_path");
   const settingsPath = path("settings_path");
   const tz = raw["time_zone"];
@@ -150,6 +159,7 @@ export function validateConfig(raw: unknown): ConfigResult {
       gentle_path: gentlePath,
       settings_path: settingsPath,
       ...(phoneFold === true ? { phone_fold: true as const } : {}),
+      ...(part === "now" || part === "controls" ? { settings_part: part } : {}),
       ...(blocks["free_power"] ? { free_power: blocks["free_power"] } : {}),
       ...(blocks["schedule"] ? { schedule: blocks["schedule"] } : {}),
       ...(blocks["sources"] ? { sources: blocks["sources"] } : {}),

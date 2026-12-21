@@ -238,13 +238,13 @@ test("Change target with the inverter table as the source navigates; with the ma
   g.history = { pushState: (_a: unknown, _b: unknown, url: string) => nav.push(url) };
   (g.window as Record<string, unknown>).dispatchEvent = (e: unknown) => events.push(e);
   const tou = mount(base(), { settings_path: "/ecco-settings" });
-  assert.match(textOf(tou.markup()), /Change target in Settings/);
+  assert.match(textOf(tou.markup()), /See the inverter schedule/);
   handlerFor(tou.tpl(), 'data-change-target="navigate"')?.fn();
   assert.deepEqual(nav, ["/ecco-settings"]);
   assert.equal((events[0] as { type?: string }).type, "location-changed");
   // no path configured: the words only, no dead button
   assert.doesNotMatch(mount(base()).markup(), /data-change-target="navigate"/);
-  assert.match(textOf(mount(base()).markup()), /Change target in Settings/);
+  assert.match(textOf(mount(base()).markup()), /See the inverter schedule/);
   // the manual pair
   const s = patch(base(), { [IDS.auto_inputs]: autoInputs({ src: "manual" }) });
   for (let n = 1; n <= 6; n += 1) s[`sensor.${DEV}_ecco_timezone${n}_charge`] = { state: "None" };
@@ -254,7 +254,7 @@ test("Change target with the inverter table as the source navigates; with the ma
   handlerFor(man.tpl(), 'data-change-target="edit"')?.fn();
   const sheet = man.markup();
   assert.match(sheet, /data-sheet/);
-  assert.match(textOf(sheet), /These are your manual settings\. They are used only when the inverter table has no charging slot\./);
+  assert.match(textOf(sheet), /These are your manual settings\. They are used only when the inverter has no charging slot that applies\./);
   assert.match(textOf(sheet), /This edits your manual target and manual finish time, not the inverter table\./);
   assert.match(sheet, /\.value=|data-sheet-target/);
   // an invalid value shows the reason and sends nothing

@@ -35,6 +35,10 @@ export interface IntelItem {
   advice: Record<string, unknown> | null;
   /** The Intelligence card's own one-word note for a missing figure ("Updating", "Not available", "No advice", ...). */
   note: string;
+  /** The forecast's own range [p10, p90] in the item's unit (the morning level, solar), when it is published and valid; null otherwise. */
+  band: [number, number] | null;
+  /** When this item's figure stops being valid (the item's valid_until), or null. */
+  validMs: number | null;
 }
 
 export interface IntelRead {
@@ -65,7 +69,7 @@ const blockerList = (v: unknown): Blocker[] =>
   Array.isArray(v) ? v.filter((b) => isObj(b) && typeof b.code === "string" && b.code.length > 0).map((b) => ({ code: String((b as Record<string, unknown>).code), text: typeof (b as Record<string, unknown>).text === "string" ? String((b as Record<string, unknown>).text) : "" })) : [];
 
 function emptyItem(key: ItemKey): IntelItem {
-  return { key, recognised: false, status: null, value: null, confidence: null, reasons: [], blockers: [], advice: null, note: "" };
+  return { key, recognised: false, status: null, value: null, confidence: null, reasons: [], blockers: [], advice: null, note: "", band: null, validMs: null };
 }
 
 function emptyItems(): Record<ItemKey, IntelItem> {
@@ -109,6 +113,8 @@ export function readIntel(states: States, nowMs: number): IntelRead {
       blockers: blockerList(raw.blockers),
       advice: isObj(adv) ? adv : null,
       note: typeof raw.note === "string" ? raw.note : "",
+      band: Array.isArray(raw.band) && raw.band.length === 2 && typeof raw.band[0] === "number" && typeof raw.band[1] === "number" && Number.isFinite(raw.band[0]) && Number.isFinite(raw.band[1]) && raw.band[0] <= raw.band[1] ? [raw.band[0], raw.band[1]] : null,
+      validMs: typeof raw.validMs === "number" && Number.isFinite(raw.validMs) ? raw.validMs : null,
     };
   }
   return base;
@@ -120,7 +126,7 @@ export function readIntel(states: States, nowMs: number): IntelRead {
  * an advice figure, even if a figure is still readable on an entity (for example while the pause switch is on and the last result has not expired).
  */
 export function stripFigures(r: IntelRead): IntelRead {
-  const items = Object.fromEntries(Object.entries(r.items).map(([k, i]) => [k, { ...i, value: null, advice: null }])) as Record<ItemKey, IntelItem>;
+  const items = Object.fromEntries(Object.entries(r.items).map(([k, i]) => [k, { ...i, value: null, advice: null, band: null, validMs: null }])) as Record<ItemKey, IntelItem>;
   return { ...r, items, numbersAllowed: false };
 }
 

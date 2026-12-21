@@ -47,7 +47,7 @@ test('readiness: ticks, crosses and question marks, with the failing count', () 
   assert.equal((failing.match(/<li class="pass">/g) || []).length, 9);
   assert.doesNotMatch(failing, /Firmware is the expected release/);
   assert.doesNotMatch(failing, /The dongle is checking the inverter again/, 'the sentence belongs to the verification check only');
-  assert.match(html({ recovery_readiness: 'READY' }), /Every re-activation check passes\./);
+  assert.match(html({ ...RECOVERED, recovery_readiness: 'READY' }), /Every re-activation check passes\./);
   assert.match(html({ recovery_readiness: 'unknown' }), /Readiness cannot be read\./);
   assert.match(html({ recovery_readiness: 'unknown' }), /<li class="unknown">/);
 });
@@ -158,4 +158,20 @@ test('readiness: a failing RESULT_NOT_VERIFIED says in plain words that the dong
   assert.match(part(h, 'readiness'), /<div class="sub" data-part="readiness-hint">The dongle is checking the inverter again\. This usually clears within one to two minutes after a stop or a restore\.<\/div>/);
   assert.doesNotMatch(html({ ...RECOVERED, recovery_readiness: 'READY' }), /checking the inverter again/);
   assert.doesNotMatch(html({ recovery_readiness: 'unknown' }), /checking the inverter again/);
+});
+
+test('UI5 L7 C6: with nothing latched the readiness fold says the checks apply only while a recovery is open, and PROFILE_GENERATION_CHANGED has its own plain sentence', () => {
+  const idle = html({ recovery_readiness: 'PROFILE_GENERATION_CHANGED' });
+  assert.match(idle, /Re-activation checks apply only while a recovery is open\./);
+  assert.doesNotMatch(idle, /1 check failing\./);
+  assert.match(idle, /data-part="readiness-hint">You saved a newer profile after the last recovery\. This clears itself when the next recovery starts\. Nothing to do\./);
+  // the ten checks are still all listed, the failing one marked
+  assert.equal((idle.match(/<li class="(pass|fail)">/g) || []).length, 10);
+  assert.match(idle, /<li class="fail"><span class="mk">&#10007;<\/span><span>Profile generation unchanged<\/span><\/li>/);
+  // an unreadable readiness is still said to be unreadable
+  assert.match(html({ recovery_readiness: 'unknown' }), /Readiness cannot be read\./);
+  // with a recovery open the same failing check is a real blocker: counted, and no "nothing to do"
+  const open = html({ ...RECOVERED, recovery_ready: 'off', recovery_readiness: 'PROFILE_GENERATION_CHANGED' });
+  assert.match(open, /1 check failing\./);
+  assert.doesNotMatch(open, /Nothing to do/);
 });

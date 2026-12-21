@@ -19,7 +19,7 @@ test('a day view draws every series, the legend, the totals and the Now marker',
   assert.equal((h.match(/data-act="legend"/g) || []).length, 5);
   assert.match(h, /Self-powered/);
   assert.match(h, /Solar<\/span><b>6\.40 kWh/);
-  assert.match(h, /viewBox="0 0 640 300"/);
+  assert.match(h, /viewBox="0 0 640 380"/, 'L4-C3: 640 px wide gets chartHeight(640) = 380 px');
   assert.match(h, /role="img" aria-label="Power flow, /);
   assert.match(h, /Recorder history\./);
   assert.match(h, /Updated 15:00/);
@@ -72,7 +72,7 @@ test('long views: markers, week labels, no Now line, totals row and the honest s
   assert.match(h, />Mon</);
   assert.match(h, /kWh<\/text>/, 'the y axis says kWh');
   assert.match(h, /Long-term statistics \(the latest hour may still be filling in\)\./);
-  assert.match(h, /viewBox="0 0 360 260"/, 'phone width gets the shorter chart');
+  assert.match(h, /viewBox="0 0 360 300"/, 'phone width: 300 px (was 260, which left about 210 px of plot)');
   assert.match(h, /Self-powered<\/span><b>60%/);
 });
 

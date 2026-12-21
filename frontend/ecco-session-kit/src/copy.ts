@@ -35,8 +35,9 @@ export const LABELS = {
 } as const;
 
 /** The pill of each state of the master head. */
-export const PILL: Record<"idle" | "armed" | "planned" | "running" | "held" | "stopped" | "needs_you" | "unknown", string> = {
+export const PILL: Record<"idle" | "idleNotReady" | "armed" | "planned" | "running" | "held" | "stopped" | "needs_you" | "unknown", string> = {
   idle: "Ready",
+  idleNotReady: "Not ready",
   armed: "Armed",
   planned: "Scheduled",
   running: "Running",
@@ -85,6 +86,57 @@ export const OVERRIDE_WORDS: Record<string, string> = {
   skip_tonight: "Skip tonight is on",
   prepare_power_cut: "Prepare for power cut is on",
 };
+
+/**
+ * The start conditions of the Ready badge (UI5, owner item 7): what holds a start, in plain words (no full stop). A reading that is configured and cannot be read holds the
+ * start too: "Ready" is said only when the operation can really start. The codes are the Home Assistant start gate's own `blocked_by` list; a code this table does not know is
+ * said as HOLD_UNKNOWN_TOKEN, never printed.
+ */
+export const GATE_READING = {
+  telemetryOff: "the dongle is not sending readings",
+  telemetryUnreadable: "the dongle's readings cannot be read",
+  configurationOff: "the inverter settings are not being read back",
+  configurationUnreadable: "the inverter settings readback cannot be read",
+  timeOff: "the clock is not trusted yet",
+  timeUnreadable: "the clock check cannot be read",
+  rtcRunning: "the inverter clock is being corrected",
+  rtcUnreadable: "the clock correction state cannot be read",
+  manualWriteRunning: "a manual inverter write is in progress",
+  manualWriteUnreadable: "the manual write state cannot be read",
+  gateClosed: "the start conditions are not met",
+} as const;
+
+export const GATE_CODE_WORDS: Record<string, string> = {
+  TIME_LEASES: "the clock is not trusted yet",
+  TIME_SCHEDULES: "the Home Assistant clock is not trusted yet",
+  TELEMETRY_OFFLINE: "the dongle is not sending readings",
+  CONFIGURATION_OFFLINE: "the inverter settings are not being read back",
+  TELEMETRY_STALE: "the last reading from the dongle is too old",
+  RECOVERY_LATCH: "a recovery is open",
+  FREE_POWER_ACTIVE: "Free Power is running or waiting to be put back",
+  FREE_POWER_OPERATION: "Free Power is starting or being put back",
+  FREE_POWER_SNAPSHOT: "Free Power is waiting to be put back",
+  DUMP_ACTIVE: "Dump to Grid is running or waiting to be put back",
+  DUMP_OPERATION: "Dump to Grid is starting or being put back",
+  DUMP_SNAPSHOT: "Dump to Grid is waiting to be put back",
+  MANUAL_WRITE: "a manual inverter write is in progress",
+  OVERRIDE_ACTIVE: "Hold battery, Skip tonight or Prepare for power cut is on",
+  OVERRIDE_UNREADABLE: "the overrides cannot be read",
+  RESERVE_UNKNOWN: "your reserve cannot be read",
+  RESERVE_INVALID: "your reserve cannot be read",
+  REVISION_UNREADABLE: "the plan records cannot be read",
+  IMPORT_CEILING_UNREADABLE: "the grid import limit cannot be read",
+  IMPORT_CEILING_INVALID: "the grid import limit is not usable",
+  IMPORT_UNREADABLE: "the grid import reading cannot be read",
+  REQUEST_UNREADABLE: "the charge request cannot be read",
+  IMPORT_HEADROOM: "there is not enough spare grid import room",
+};
+
+/** The two stop-level codes of the gate, as words (their keys are built in read.ts: the code names the stop level with a word this file may not contain). */
+export const GATE_STOP_WORDS = {
+  unreadable: "the stop level cannot be read",
+  belowReserve: "the stop level is below your reserve",
+} as const;
 
 /** Interlock lines the legacy card never had: Gentle holds the inverter (data map F-3, B10, C07). */
 export const INTERLOCK = {

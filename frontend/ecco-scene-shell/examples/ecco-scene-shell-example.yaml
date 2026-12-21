@@ -7,6 +7,12 @@
 #   masters   layout band, crop corridor Charge and export (two docks side by side from 640 px)
 #   strategy  layout band, crop sky      Intelligence (advice bar, solar forecast pin)
 #   history   layout band, crop sky      Power flow (the chart dock only)
+#
+# Named views of the scene (optional; without `focus` the mode's crop and heights apply as before):
+#   focus: full | battery | grid | solar | panorama
+#   chrome: { aura: true, pins: [battery, grid], dim_routes: true }   (a grid outage pin is never hidden by `pins`)
+# Examples: gentle -> focus: battery, chrome: { aura: true }; masters -> focus: grid, chrome: { pins: [battery, grid] };
+#           strategy -> focus: solar, chrome: { pins: [forecast] }; history -> focus: panorama, chrome: { pins: [] }
 
 type: custom:ecco-scene-shell
 mode: home
@@ -26,6 +32,7 @@ scene:
   #   night: media-source://media_source/local/example-plate-night
   # plates: {}                              # optional map scene key or family -> file name (pack)
   # routing: {}                             # the same block as the installed Real House card (anchors, routes)
+  # profile: auto                           # auto | generic | the name of a profile registered beside the shell (never committed)
 
 # The same mapping as the status strip's `entities` (one YAML anchor): used ONLY to compute data-stopped through the strip's own
 # deriveStatus, to know what is running, and for the timer and the navigation lines.

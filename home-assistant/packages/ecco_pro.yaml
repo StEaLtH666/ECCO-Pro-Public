@@ -426,6 +426,11 @@ template:
       - trigger: homeassistant
         event: start
 
+      # A template reload creates these entities again without a start event: render them at once, not at the next five-minute tick
+      # (ui5 lane E: a reload left them unknown for up to five minutes).
+      - trigger: event
+        event_type: event_template_reloaded
+
       - trigger: time_pattern
         minutes: "/5"
 
@@ -472,11 +477,6 @@ template:
       - trigger: state
         entity_id:
           - sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate
-          - sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_rate
-          - sensor.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_rate
-          - sensor.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_rate
-          - event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates
-          - event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates
           - sensor.energy_production_today
           - sensor.energy_production_today_remaining
           - sensor.energy_production_tomorrow
@@ -485,175 +485,6 @@ template:
           - sensor.solcast_pv_forecast_forecast_remaining_today
           - sensor.solcast_pv_forecast_forecast_tomorrow
     sensor:
-      - name: ECCO Import Rate
-        unique_id: ecco_import_rate
-        availability: >
-          {{ states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate') not in ['unknown','unavailable','none',''] }}
-        unit_of_measurement: p/kWh
-        state_class: measurement
-        state: >
-          {{ (states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate') | float(0) * 100) | round(4) }}
-        attributes:
-          sampled_at: "{{ now().isoformat() }}"
-      - name: ECCO Export Rate
-        unique_id: ecco_export_rate
-        availability: >
-          {{ states('sensor.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_rate') not in ['unknown','unavailable','none',''] }}
-        unit_of_measurement: p/kWh
-        state_class: measurement
-        state: >
-          {{ (states('sensor.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_rate') | float(0) * 100) | round(4) }}
-        attributes:
-          sampled_at: "{{ now().isoformat() }}"
-      - name: ECCO Next Import Rate
-        unique_id: ecco_next_import_rate
-        availability: >
-          {{ states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_rate') not in ['unknown','unavailable','none',''] }}
-        unit_of_measurement: p/kWh
-        state_class: measurement
-        state: >
-          {{ (states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_rate') | float(0) * 100) | round(4) }}
-        attributes:
-          start: "{{ state_attr('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_rate', 'start') }}"
-          end: "{{ state_attr('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_rate', 'end') }}"
-          sampled_at: "{{ now().isoformat() }}"
-      - name: ECCO Today Cheap Import Rate
-        unique_id: ecco_today_cheap_import_rate
-        availability: >
-          {{ state_attr('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate', 'current_day_min_rate') is not none }}
-        unit_of_measurement: p/kWh
-        state_class: measurement
-        state: >
-          {% set v = state_attr('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate', 'current_day_min_rate') %}
-          {{ (v | float(0) * 100) | round(4) }}
-        attributes:
-          sampled_at: "{{ now().isoformat() }}"
-      - name: ECCO Today Peak Import Rate
-        unique_id: ecco_today_peak_import_rate
-        availability: >
-          {{ state_attr('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate', 'current_day_max_rate') is not none }}
-        unit_of_measurement: p/kWh
-        state_class: measurement
-        state: >
-          {% set v = state_attr('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate', 'current_day_max_rate') %}
-          {{ (v | float(0) * 100) | round(4) }}
-        attributes:
-          sampled_at: "{{ now().isoformat() }}"
-      - name: ECCO Import Export Spread
-        unique_id: ecco_import_export_spread
-        availability: >
-          {{ states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate') not in ['unknown','unavailable','none',''] and states('sensor.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_rate') not in ['unknown','unavailable','none',''] }}
-        unit_of_measurement: p/kWh
-        state_class: measurement
-        state: >
-          {% set i = states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate') | float(0) * 100 %}
-          {% set e = states('sensor.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_rate') | float(0) * 100 %}
-          {{ (i - e) | round(4) }}
-        attributes:
-          sampled_at: "{{ now().isoformat() }}"
-      - name: ECCO Cheap Energy Delivered Cost
-        unique_id: ecco_cheap_energy_delivered_cost
-        availability: >
-          {{ state_attr('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate', 'current_day_min_rate') is not none and states('input_number.ecco_round_trip_efficiency') not in ['unknown','unavailable','none',''] }}
-        unit_of_measurement: p/kWh
-        state_class: measurement
-        state: >
-          {% set cheap = state_attr('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate', 'current_day_min_rate') | float(0) * 100 %}
-          {% set eff = states('input_number.ecco_round_trip_efficiency') | float(90) / 100 %}
-          {{ (cheap / eff if eff > 0 else 0) | round(4) }}
-        attributes:
-          sampled_at: "{{ now().isoformat() }}"
-      - name: ECCO Peak Avoidance Margin
-        unique_id: ecco_peak_avoidance_margin
-        availability: >
-          {{ state_attr('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate', 'current_day_min_rate') is not none and state_attr('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate', 'current_day_max_rate') is not none and states('input_number.ecco_round_trip_efficiency') not in ['unknown','unavailable','none',''] }}
-        unit_of_measurement: p/kWh
-        state_class: measurement
-        state: >
-          {% set cheap = state_attr('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate', 'current_day_min_rate') | float(0) * 100 %}
-          {% set peak = state_attr('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate', 'current_day_max_rate') | float(0) * 100 %}
-          {% set eff = states('input_number.ecco_round_trip_efficiency') | float(90) / 100 %}
-          {% set delivered = cheap / eff if eff > 0 else 0 %}
-          {{ (peak - delivered) | round(4) }}
-        attributes:
-          sampled_at: "{{ now().isoformat() }}"
-      - name: ECCO Tariff Band
-        unique_id: ecco_tariff_band
-        state: >
-          {% set ent = 'sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate' %}
-          {% set c = states(ent) %}
-          {% set mn = state_attr(ent, 'current_day_min_rate') %}
-          {% set mx = state_attr(ent, 'current_day_max_rate') %}
-          {% if c in ['unknown','unavailable','none',''] or mn is none or mx is none %}
-            Unknown
-          {% else %}
-            {% set cv = c | float * 100 %}
-            {% set minv = mn | float * 100 %}
-            {% set maxv = mx | float * 100 %}
-            {% if cv <= minv + 0.01 %}Cheap{% elif cv >= maxv - 0.01 %}Peak{% else %}Standard{% endif %}
-          {% endif %}
-        attributes:
-          sampled_at: "{{ now().isoformat() }}"
-      - name: ECCO Next Day Import Slots
-        unique_id: ecco_next_day_import_slots
-        unit_of_measurement: slots
-        state_class: measurement
-        state: >
-          {% set rates = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') | default([], true) %}
-          {{ rates | count }}
-        attributes:
-          sampled_at: "{{ now().isoformat() }}"
-      - name: ECCO Next Day Minimum Import Rate
-        unique_id: ecco_next_day_minimum_import_rate
-        unit_of_measurement: p/kWh
-        state_class: measurement
-        state: >
-          {% set rates = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') | default([], true) %}
-          {% if rates | count > 0 %}{{ ((rates | map(attribute='value_inc_vat') | list | min) | float * 100) | round(4) }}{% else %}{{ none }}{% endif %}
-        attributes:
-          sampled_at: "{{ now().isoformat() }}"
-      - name: ECCO Next Day Maximum Import Rate
-        unique_id: ecco_next_day_maximum_import_rate
-        unit_of_measurement: p/kWh
-        state_class: measurement
-        state: >
-          {% set rates = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') | default([], true) %}
-          {% if rates | count > 0 %}{{ ((rates | map(attribute='value_inc_vat') | list | max) | float * 100) | round(4) }}{% else %}{{ none }}{% endif %}
-        attributes:
-          sampled_at: "{{ now().isoformat() }}"
-      - name: ECCO Next Day Export Slots
-        unique_id: ecco_next_day_export_slots
-        unit_of_measurement: slots
-        state_class: measurement
-        state: >
-          {% set rates = state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates', 'rates') | default([], true) %}
-          {{ rates | count }}
-        attributes:
-          sampled_at: "{{ now().isoformat() }}"
-
-      - name: ECCO Next Day Minimum Export Rate
-        unique_id: ecco_next_day_minimum_export_rate
-        availability: >
-          {{ (state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates', 'rates') | default([], true) | count) > 0 }}
-        unit_of_measurement: p/kWh
-        state_class: measurement
-        state: >
-          {% set rates = state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates', 'rates') | default([], true) %}
-          {% if rates | count > 0 %}{{ ((rates | map(attribute='value_inc_vat') | list | min) | float * 100) | round(4) }}{% else %}{{ none }}{% endif %}
-        attributes:
-          sampled_at: "{{ now().isoformat() }}"
-
-      - name: ECCO Next Day Maximum Export Rate
-        unique_id: ecco_next_day_maximum_export_rate
-        availability: >
-          {{ (state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates', 'rates') | default([], true) | count) > 0 }}
-        unit_of_measurement: p/kWh
-        state_class: measurement
-        state: >
-          {% set rates = state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates', 'rates') | default([], true) %}
-          {% if rates | count > 0 %}{{ ((rates | map(attribute='value_inc_vat') | list | max) | float * 100) | round(4) }}{% else %}{{ none }}{% endif %}
-        attributes:
-          sampled_at: "{{ now().isoformat() }}"
       # ------------------------------------------------------------
       # PV FORECAST SOURCES + ECCO BLEND
       # 50/50 Forecast.Solar + Solcast when both are available.
@@ -1134,27 +965,6 @@ template:
           sampled_at: "{{ now().isoformat() }}"
           managed_tou_slot: "{{ states('input_select.ecco_managed_tou_slot') }}"
     binary_sensor:
-      - name: ECCO Next Day Tariff Ready
-        unique_id: ecco_next_day_tariff_ready
-        state: >
-          {% set rates = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') | default([], true) %}
-          {{ rates | count >= 46 }}
-        attributes:
-          slot_count: >
-            {% set rates = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') | default([], true) %}
-            {{ rates | count }}
-          sampled_at: "{{ now().isoformat() }}"
-      - name: ECCO Next Day Export Tariff Ready
-        unique_id: ecco_next_day_export_tariff_ready
-        state: >
-          {% set rates = state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates', 'rates') | default([], true) %}
-          {{ rates | count >= 46 }}
-        attributes:
-          slot_count: >
-            {% set rates = state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates', 'rates') | default([], true) %}
-            {{ rates | count }}
-          sampled_at: "{{ now().isoformat() }}"
-
       - name: ECCO Model Inputs Ready
         unique_id: ecco_model_inputs_ready
         state: >
@@ -1184,35 +994,828 @@ template:
           sampled_at: "{{ now().isoformat() }}"
           minimum_forecast_power_w: "{{ states('input_number.ecco_forecast_ratio_min_power') }}"
 
-      - name: ECCO Free Power Now
-        unique_id: ecco_free_power_now
-        state: >
-          {% set p = states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate') | float(999) * 100 %}
-          {% set threshold = states('input_number.ecco_free_power_threshold') | float(0) %}
-          {{ p <= threshold }}
-        attributes:
-          sampled_at: "{{ now().isoformat() }}"
-      - name: ECCO Tariff Charge Opportunity
-        unique_id: ecco_tariff_charge_opportunity
-        state: >
-          {% set ent = 'sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate' %}
-          {% set current = states(ent) | float(999) * 100 %}
-          {% set peak = state_attr(ent, 'current_day_max_rate') | float(0) * 100 %}
-          {% set eff = states('input_number.ecco_round_trip_efficiency') | float(90) / 100 %}
-          {% set minsave = states('input_number.ecco_minimum_saving_threshold') | float(5) %}
-          {% set wear = states('input_number.ecco_battery_wear_cost') | float(0) %}
-          {% set delivered = current / eff if eff > 0 else 999 %}
-          {{ is_state('input_boolean.ecco_grid_charging_enabled','on')
-             and is_state('input_boolean.ecco_defaults_initialized','on')
-             and states(ent) not in ['unknown','unavailable','none','']
-             and state_attr(ent, 'current_day_max_rate') is not none
-             and (peak - delivered - wear) >= minsave }}
-        attributes:
-          note: "Economic opportunity only; solar/load/reserve model not yet included."
-          sampled_at: "{{ now().isoformat() }}"
       - name: ECCO Automatic Writes Armed
         unique_id: ecco_automatic_writes_armed
         state: >
           {{ states('input_select.ecco_automation_mode') == 'Automatic' and is_state('input_boolean.ecco_automatic_setting_writes_enabled','on') }}
         attributes:
           sampled_at: "{{ now().isoformat() }}"
+
+  # ---------------------------------------------------------------------------------------------------------------------------
+  # TARIFF LAYER (ui5 lane E). STATE-BASED template entities: Home Assistant tracks what each template reads, renders it at start and
+  # again whenever an Octopus entity or another ECCO tariff entity changes, and once a minute (they read now()). They are NOT
+  # trigger-based, so a restart or a template reload never leaves them unknown until a five-minute tick, and a chain of them
+  # (a core, then what reads the core) is always consistent. The entity ids, names, units and unique ids are those of the
+  # trigger-based sensors they replace; `sampled_at` is dropped (nothing read it; it changed every minute).
+  #
+  # SOURCES. The Octopus Energy integration publishes, per direction, the current rate sensor, the day-rate EVENTS (current day, next
+  # day: a `rates` list of {start, end, value_inc_vat} in GBP/kWh) and a next-rate sensor that is often unknown. The current rate stays
+  # on the integration's own current-rate sensor. The next rate, today's cheapest and dearest rate, the band and the next-day
+  # coverage are derived from the day events, because the integration's own next_rate and current_day_min_rate / max_rate
+  # attributes are not always there. The ids below are placeholders until `tools/ecco_site_render.py` renders the site's meter
+  # numbers; the renderer refuses to write a package that still holds them.
+  #
+  # HONEST COVERAGE. A rate list is validated slot by slot (a slot with no readable start, end or price is ignored). "Covered" means
+  # contiguous from local midnight; "full" means contiguous to the next local midnight (23, 24 or 25 hours: the day length is never
+  # assumed), so a flat tariff of one long slot is full too. A day that is only partly published reads `partial` with counts, and
+  # prices NOTHING: next-day minimum, maximum and the ready flags are unknown or off until the whole day is there. Nothing is guessed;
+  # the one labelled estimate lives in sensor.ecco_import_rates_ahead (attribute `estimated`, never mixed into `published`).
+  # ---------------------------------------------------------------------------------------------------------------------------
+  - sensor:
+      - name: ECCO Import Rate
+        unique_id: ecco_import_rate
+        availability: >-
+          {{ is_number(states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate')) }}
+        unit_of_measurement: p/kWh
+        state_class: measurement
+        state: >-
+          {{ (states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate') | float(0) * 100) | round(4) }}
+      - name: ECCO Export Rate
+        unique_id: ecco_export_rate
+        availability: >-
+          {{ is_number(states('sensor.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_rate')) }}
+        unit_of_measurement: p/kWh
+        state_class: measurement
+        state: >-
+          {{ (states('sensor.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_rate') | float(0) * 100) | round(4) }}
+      # The core of today's import rates: coverage word as the state, the numbers in `stats` (price_min / price_max are in p/kWh and
+      # only set when the whole local day is covered). Today's cheapest and dearest rate, the band and the delivered-cost sensors read it.
+      - name: ECCO Today Import Rates
+        unique_id: ecco_today_import_rates
+        icon: mdi:currency-gbp
+        availability: >-
+          {{ state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'rates') is iterable and state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'rates') is not string and state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'rates') is not mapping }}
+        state: >-
+          {%- set ns = namespace(p=[]) -%}
+          {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'rates') -%}
+          {%- if rl is iterable and rl is not string and rl is not mapping -%}
+            {%- for r in rl -%}
+              {%- if r is mapping -%}
+                {%- set s = as_timestamp(r.get('start'), none) -%}
+                {%- set e = as_timestamp(r.get('end'), none) -%}
+                {%- set v = r.get('value_inc_vat') | float(none) -%}
+                {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endif -%}
+          {%- set day0 = now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=0) -%}
+          {%- set t0 = as_timestamp(day0) -%}
+          {%- set t1 = as_timestamp(day0 + timedelta(days=1)) -%}
+          {%- set c = namespace(cur=t0, n=0, lo=none, hi=none, fs=none, le=none) -%}
+          {%- for s, e, v in (ns.p | sort) -%}
+            {%- if s < t1 and e > t0 -%}
+              {%- set c.n = c.n + 1 -%}
+              {%- set c.lo = v if (c.lo is none or v < c.lo) else c.lo -%}
+              {%- set c.hi = v if (c.hi is none or v > c.hi) else c.hi -%}
+              {%- set c.fs = s if (c.fs is none or s < c.fs) else c.fs -%}
+              {%- set c.le = e if (c.le is none or e > c.le) else c.le -%}
+              {%- if s <= c.cur + 1 and e > c.cur -%}{%- set c.cur = e -%}{%- endif -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- set full = c.n > 0 and c.cur >= t1 - 1 -%}
+          {{ 'full' if full else ('partial' if c.n > 0 else 'none') }}
+        attributes:
+          stats: >-
+            {%- set ns = namespace(p=[]) -%}
+            {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'rates') -%}
+            {%- if rl is iterable and rl is not string and rl is not mapping -%}
+              {%- for r in rl -%}
+                {%- if r is mapping -%}
+                  {%- set s = as_timestamp(r.get('start'), none) -%}
+                  {%- set e = as_timestamp(r.get('end'), none) -%}
+                  {%- set v = r.get('value_inc_vat') | float(none) -%}
+                  {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set day0 = now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=0) -%}
+            {%- set t0 = as_timestamp(day0) -%}
+            {%- set t1 = as_timestamp(day0 + timedelta(days=1)) -%}
+            {%- set c = namespace(cur=t0, n=0, lo=none, hi=none, fs=none, le=none) -%}
+            {%- for s, e, v in (ns.p | sort) -%}
+              {%- if s < t1 and e > t0 -%}
+                {%- set c.n = c.n + 1 -%}
+                {%- set c.lo = v if (c.lo is none or v < c.lo) else c.lo -%}
+                {%- set c.hi = v if (c.hi is none or v > c.hi) else c.hi -%}
+                {%- set c.fs = s if (c.fs is none or s < c.fs) else c.fs -%}
+                {%- set c.le = e if (c.le is none or e > c.le) else c.le -%}
+                {%- if s <= c.cur + 1 and e > c.cur -%}{%- set c.cur = e -%}{%- endif -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- set full = c.n > 0 and c.cur >= t1 - 1 -%}
+            {{ {
+              'coverage': 'full' if full else ('partial' if c.n > 0 else 'none'),
+              'slots': c.n,
+              'expected_slots': ((t1 - t0) / 1800) | round(0) | int,
+              'covered_hours': (([[c.cur, t1] | min, t0] | max - t0) / 3600) | round(2),
+              'first_start': (c.fs | timestamp_local) if c.fs is number else none,
+              'last_end': (c.le | timestamp_local) if c.le is number else none,
+              'price_min': ((c.lo * 100) | round(4)) if (full and c.lo is number) else none,
+              'price_max': ((c.hi * 100) | round(4)) if (full and c.hi is number) else none,
+              'tariff_code': state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'tariff_code')
+            } }}
+      # The next half-hour rate: the slot that starts exactly where the current slot ends, from today's and tomorrow's day events (a
+      # gap in the lists gives no next rate, never the one after it); the integration's own next-rate sensor only when the events have
+      # none. `source` says which.
+      - name: ECCO Next Import Rate
+        unique_id: ecco_next_import_rate
+        availability: >-
+          {{ (state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'rates') is iterable and state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'rates') is not string)
+             or (state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') is iterable and state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') is not string)
+             or is_number(states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_rate')) }}
+        unit_of_measurement: p/kWh
+        state_class: measurement
+        state: >-
+          {%- set ns = namespace(p=[]) -%}
+          {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'rates') -%}
+          {%- if rl is iterable and rl is not string and rl is not mapping -%}
+            {%- for r in rl -%}
+              {%- if r is mapping -%}
+                {%- set s = as_timestamp(r.get('start'), none) -%}
+                {%- set e = as_timestamp(r.get('end'), none) -%}
+                {%- set v = r.get('value_inc_vat') | float(none) -%}
+                {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endif -%}
+          {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') -%}
+          {%- if rl is iterable and rl is not string and rl is not mapping -%}
+            {%- for r in rl -%}
+              {%- if r is mapping -%}
+                {%- set s = as_timestamp(r.get('start'), none) -%}
+                {%- set e = as_timestamp(r.get('end'), none) -%}
+                {%- set v = r.get('value_inc_vat') | float(none) -%}
+                {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endif -%}
+          {%- set tt = as_timestamp(now()) -%}
+          {%- set k = namespace(cur_end=none, nxt=none) -%}
+          {%- for s, e, v in (ns.p | sort) -%}
+            {%- if s <= tt and tt < e -%}{%- set k.cur_end = e -%}{%- endif -%}
+          {%- endfor -%}
+          {%- if k.cur_end is not none -%}
+            {%- for s, e, v in (ns.p | sort) -%}
+              {%- if k.nxt is none and ((s - k.cur_end) | abs) <= 1 -%}{%- set k.nxt = [s, e, v] -%}{%- endif -%}
+            {%- endfor -%}
+          {%- endif -%}
+          {%- if k.nxt is not none -%}{{ (k.nxt[2] * 100) | round(4) }}
+          {%- elif is_number(states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_rate')) -%}{{ (states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_rate') | float(0) * 100) | round(4) }}
+          {%- else -%}{{ none }}{%- endif -%}
+        attributes:
+          start: >-
+            {%- set ns = namespace(p=[]) -%}
+            {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'rates') -%}
+            {%- if rl is iterable and rl is not string and rl is not mapping -%}
+              {%- for r in rl -%}
+                {%- if r is mapping -%}
+                  {%- set s = as_timestamp(r.get('start'), none) -%}
+                  {%- set e = as_timestamp(r.get('end'), none) -%}
+                  {%- set v = r.get('value_inc_vat') | float(none) -%}
+                  {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') -%}
+            {%- if rl is iterable and rl is not string and rl is not mapping -%}
+              {%- for r in rl -%}
+                {%- if r is mapping -%}
+                  {%- set s = as_timestamp(r.get('start'), none) -%}
+                  {%- set e = as_timestamp(r.get('end'), none) -%}
+                  {%- set v = r.get('value_inc_vat') | float(none) -%}
+                  {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set tt = as_timestamp(now()) -%}
+            {%- set k = namespace(cur_end=none, nxt=none) -%}
+            {%- for s, e, v in (ns.p | sort) -%}
+              {%- if s <= tt and tt < e -%}{%- set k.cur_end = e -%}{%- endif -%}
+            {%- endfor -%}
+            {%- if k.cur_end is not none -%}
+              {%- for s, e, v in (ns.p | sort) -%}
+                {%- if k.nxt is none and ((s - k.cur_end) | abs) <= 1 -%}{%- set k.nxt = [s, e, v] -%}{%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- if k.nxt is not none -%}{{ k.nxt[0] | timestamp_local }}
+            {%- else -%}{{ state_attr('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_rate', 'start') }}{%- endif -%}
+          end: >-
+            {%- set ns = namespace(p=[]) -%}
+            {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'rates') -%}
+            {%- if rl is iterable and rl is not string and rl is not mapping -%}
+              {%- for r in rl -%}
+                {%- if r is mapping -%}
+                  {%- set s = as_timestamp(r.get('start'), none) -%}
+                  {%- set e = as_timestamp(r.get('end'), none) -%}
+                  {%- set v = r.get('value_inc_vat') | float(none) -%}
+                  {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') -%}
+            {%- if rl is iterable and rl is not string and rl is not mapping -%}
+              {%- for r in rl -%}
+                {%- if r is mapping -%}
+                  {%- set s = as_timestamp(r.get('start'), none) -%}
+                  {%- set e = as_timestamp(r.get('end'), none) -%}
+                  {%- set v = r.get('value_inc_vat') | float(none) -%}
+                  {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set tt = as_timestamp(now()) -%}
+            {%- set k = namespace(cur_end=none, nxt=none) -%}
+            {%- for s, e, v in (ns.p | sort) -%}
+              {%- if s <= tt and tt < e -%}{%- set k.cur_end = e -%}{%- endif -%}
+            {%- endfor -%}
+            {%- if k.cur_end is not none -%}
+              {%- for s, e, v in (ns.p | sort) -%}
+                {%- if k.nxt is none and ((s - k.cur_end) | abs) <= 1 -%}{%- set k.nxt = [s, e, v] -%}{%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- if k.nxt is not none -%}{{ k.nxt[1] | timestamp_local }}
+            {%- else -%}{{ state_attr('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_rate', 'end') }}{%- endif -%}
+          source: >-
+            {%- set ns = namespace(p=[]) -%}
+            {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'rates') -%}
+            {%- if rl is iterable and rl is not string and rl is not mapping -%}
+              {%- for r in rl -%}
+                {%- if r is mapping -%}
+                  {%- set s = as_timestamp(r.get('start'), none) -%}
+                  {%- set e = as_timestamp(r.get('end'), none) -%}
+                  {%- set v = r.get('value_inc_vat') | float(none) -%}
+                  {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') -%}
+            {%- if rl is iterable and rl is not string and rl is not mapping -%}
+              {%- for r in rl -%}
+                {%- if r is mapping -%}
+                  {%- set s = as_timestamp(r.get('start'), none) -%}
+                  {%- set e = as_timestamp(r.get('end'), none) -%}
+                  {%- set v = r.get('value_inc_vat') | float(none) -%}
+                  {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set tt = as_timestamp(now()) -%}
+            {%- set k = namespace(cur_end=none, nxt=none) -%}
+            {%- for s, e, v in (ns.p | sort) -%}
+              {%- if s <= tt and tt < e -%}{%- set k.cur_end = e -%}{%- endif -%}
+            {%- endfor -%}
+            {%- if k.cur_end is not none -%}
+              {%- for s, e, v in (ns.p | sort) -%}
+                {%- if k.nxt is none and ((s - k.cur_end) | abs) <= 1 -%}{%- set k.nxt = [s, e, v] -%}{%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {{ 'events' if k.nxt is not none else ('sensor' if is_number(states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_rate')) else 'none') }}
+      # Today's cheapest import rate over the whole local day, from the day event (p/kWh). Unavailable until the list covers the day.
+      - name: ECCO Today Cheap Import Rate
+        unique_id: ecco_today_cheap_import_rate
+        availability: >-
+          {%- set st = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+          {{ st is mapping and st['price_min'] is number }}
+        unit_of_measurement: p/kWh
+        state_class: measurement
+        state: >-
+          {%- set st = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+          {{ st['price_min'] if st is mapping else none }}
+        attributes:
+          coverage: >-
+            {%- set st = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+            {{ st['coverage'] if st is mapping else 'none' }}
+      # Today's dearest import rate over the whole local day, from the day event (p/kWh). Unavailable until the list covers the day.
+      - name: ECCO Today Peak Import Rate
+        unique_id: ecco_today_peak_import_rate
+        availability: >-
+          {%- set st = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+          {{ st is mapping and st['price_max'] is number }}
+        unit_of_measurement: p/kWh
+        state_class: measurement
+        state: >-
+          {%- set st = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+          {{ st['price_max'] if st is mapping else none }}
+        attributes:
+          coverage: >-
+            {%- set st = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+            {{ st['coverage'] if st is mapping else 'none' }}
+      - name: ECCO Import Export Spread
+        unique_id: ecco_import_export_spread
+        availability: >-
+          {{ is_number(states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate')) and is_number(states('sensor.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_rate')) }}
+        unit_of_measurement: p/kWh
+        state_class: measurement
+        state: >-
+          {%- set i = states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate') | float(0) * 100 -%}
+          {%- set e = states('sensor.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_rate') | float(0) * 100 -%}
+          {{ (i - e) | round(4) }}
+      - name: ECCO Cheap Energy Delivered Cost
+        unique_id: ecco_cheap_energy_delivered_cost
+        availability: >-
+          {%- set st = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+          {{ st is mapping and st['price_min'] is number and is_number(states('input_number.ecco_round_trip_efficiency')) }}
+        unit_of_measurement: p/kWh
+        state_class: measurement
+        state: >-
+          {%- set st = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+          {%- set cheap = st['price_min'] | float(0) -%}
+          {%- set eff = states('input_number.ecco_round_trip_efficiency') | float(90) / 100 -%}
+          {{ (cheap / eff if eff > 0 else 0) | round(4) }}
+      - name: ECCO Peak Avoidance Margin
+        unique_id: ecco_peak_avoidance_margin
+        availability: >-
+          {%- set st = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+          {{ st is mapping and st['price_min'] is number and st['price_max'] is number and is_number(states('input_number.ecco_round_trip_efficiency')) }}
+        unit_of_measurement: p/kWh
+        state_class: measurement
+        state: >-
+          {%- set st = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+          {%- set cheap = st['price_min'] | float(0) -%}
+          {%- set peak = st['price_max'] | float(0) -%}
+          {%- set eff = states('input_number.ecco_round_trip_efficiency') | float(90) / 100 -%}
+          {%- set delivered = cheap / eff if eff > 0 else 0 -%}
+          {{ (peak - delivered) | round(4) }}
+      # Cheap at or below today's cheapest rate (+0.01 p), Peak at or above today's dearest (-0.01 p), Standard between; Unknown when
+      # the current rate or the whole day's list is not there.
+      - name: ECCO Tariff Band
+        unique_id: ecco_tariff_band
+        state: >-
+          {%- set st = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+          {%- set c = states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate') -%}
+          {%- if not is_number(c) or st is not mapping or st['price_min'] is not number or st['price_max'] is not number -%}
+            Unknown
+          {%- else -%}
+            {%- set cv = c | float(0) * 100 -%}
+            {%- if cv <= st['price_min'] + 0.01 -%}Cheap{%- elif cv >= st['price_max'] - 0.01 -%}Peak{%- else -%}Standard{%- endif -%}
+          {%- endif -%}
+      # Tomorrow's import rates. State: how many slots of tomorrow's local day are published. `stats`: coverage (none / partial / full),
+      # slots, expected_slots (48, 46 or 50 half-hours; fewer for a coarser tariff are still full when contiguous), covered_hours,
+      # first_start, last_end and, only when the whole day is there, price_min and price_max (p/kWh). Unavailable when the integration
+      # publishes no list at all, so an unreadable list never hides behind 0 slots.
+      - name: ECCO Next Day Import Slots
+        unique_id: ecco_next_day_import_slots
+        unit_of_measurement: slots
+        state_class: measurement
+        availability: >-
+          {{ state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') is iterable and state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') is not string and state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') is not mapping }}
+        state: >-
+          {%- set ns = namespace(p=[]) -%}
+          {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') -%}
+          {%- if rl is iterable and rl is not string and rl is not mapping -%}
+            {%- for r in rl -%}
+              {%- if r is mapping -%}
+                {%- set s = as_timestamp(r.get('start'), none) -%}
+                {%- set e = as_timestamp(r.get('end'), none) -%}
+                {%- set v = r.get('value_inc_vat') | float(none) -%}
+                {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endif -%}
+          {%- set day0 = now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1) -%}
+          {%- set t0 = as_timestamp(day0) -%}
+          {%- set t1 = as_timestamp(day0 + timedelta(days=1)) -%}
+          {%- set c = namespace(cur=t0, n=0, lo=none, hi=none, fs=none, le=none) -%}
+          {%- for s, e, v in (ns.p | sort) -%}
+            {%- if s < t1 and e > t0 -%}
+              {%- set c.n = c.n + 1 -%}
+              {%- set c.lo = v if (c.lo is none or v < c.lo) else c.lo -%}
+              {%- set c.hi = v if (c.hi is none or v > c.hi) else c.hi -%}
+              {%- set c.fs = s if (c.fs is none or s < c.fs) else c.fs -%}
+              {%- set c.le = e if (c.le is none or e > c.le) else c.le -%}
+              {%- if s <= c.cur + 1 and e > c.cur -%}{%- set c.cur = e -%}{%- endif -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- set full = c.n > 0 and c.cur >= t1 - 1 -%}
+          {{ c.n }}
+        attributes:
+          stats: >-
+            {%- set ns = namespace(p=[]) -%}
+            {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') -%}
+            {%- if rl is iterable and rl is not string and rl is not mapping -%}
+              {%- for r in rl -%}
+                {%- if r is mapping -%}
+                  {%- set s = as_timestamp(r.get('start'), none) -%}
+                  {%- set e = as_timestamp(r.get('end'), none) -%}
+                  {%- set v = r.get('value_inc_vat') | float(none) -%}
+                  {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set day0 = now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1) -%}
+            {%- set t0 = as_timestamp(day0) -%}
+            {%- set t1 = as_timestamp(day0 + timedelta(days=1)) -%}
+            {%- set c = namespace(cur=t0, n=0, lo=none, hi=none, fs=none, le=none) -%}
+            {%- for s, e, v in (ns.p | sort) -%}
+              {%- if s < t1 and e > t0 -%}
+                {%- set c.n = c.n + 1 -%}
+                {%- set c.lo = v if (c.lo is none or v < c.lo) else c.lo -%}
+                {%- set c.hi = v if (c.hi is none or v > c.hi) else c.hi -%}
+                {%- set c.fs = s if (c.fs is none or s < c.fs) else c.fs -%}
+                {%- set c.le = e if (c.le is none or e > c.le) else c.le -%}
+                {%- if s <= c.cur + 1 and e > c.cur -%}{%- set c.cur = e -%}{%- endif -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- set full = c.n > 0 and c.cur >= t1 - 1 -%}
+            {{ {
+              'coverage': 'full' if full else ('partial' if c.n > 0 else 'none'),
+              'slots': c.n,
+              'expected_slots': ((t1 - t0) / 1800) | round(0) | int,
+              'covered_hours': (([[c.cur, t1] | min, t0] | max - t0) / 3600) | round(2),
+              'first_start': (c.fs | timestamp_local) if c.fs is number else none,
+              'last_end': (c.le | timestamp_local) if c.le is number else none,
+              'price_min': ((c.lo * 100) | round(4)) if (full and c.lo is number) else none,
+              'price_max': ((c.hi * 100) | round(4)) if (full and c.hi is number) else none,
+              'tariff_code': state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'tariff_code')
+            } }}
+      - name: ECCO Next Day Minimum Import Rate
+        unique_id: ecco_next_day_minimum_import_rate
+        availability: >-
+          {{ state_attr('sensor.ecco_next_day_import_slots', 'stats') is mapping }}
+        unit_of_measurement: p/kWh
+        state_class: measurement
+        state: >-
+          {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+          {{ st['price_min'] if (st is mapping and st['price_min'] is number) else none }}
+        attributes:
+          coverage: >-
+            {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {{ st['coverage'] if st is mapping else 'none' }}
+      - name: ECCO Next Day Maximum Import Rate
+        unique_id: ecco_next_day_maximum_import_rate
+        availability: >-
+          {{ state_attr('sensor.ecco_next_day_import_slots', 'stats') is mapping }}
+        unit_of_measurement: p/kWh
+        state_class: measurement
+        state: >-
+          {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+          {{ st['price_max'] if (st is mapping and st['price_max'] is number) else none }}
+        attributes:
+          coverage: >-
+            {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {{ st['coverage'] if st is mapping else 'none' }}
+      # Tomorrow's export rates. State: how many slots of tomorrow's local day are published. `stats`: coverage (none / partial / full),
+      # slots, expected_slots (48, 46 or 50 half-hours; fewer for a coarser tariff are still full when contiguous), covered_hours,
+      # first_start, last_end and, only when the whole day is there, price_min and price_max (p/kWh). Unavailable when the integration
+      # publishes no list at all, so an unreadable list never hides behind 0 slots.
+      - name: ECCO Next Day Export Slots
+        unique_id: ecco_next_day_export_slots
+        unit_of_measurement: slots
+        state_class: measurement
+        availability: >-
+          {{ state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates', 'rates') is iterable and state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates', 'rates') is not string and state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates', 'rates') is not mapping }}
+        state: >-
+          {%- set ns = namespace(p=[]) -%}
+          {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates', 'rates') -%}
+          {%- if rl is iterable and rl is not string and rl is not mapping -%}
+            {%- for r in rl -%}
+              {%- if r is mapping -%}
+                {%- set s = as_timestamp(r.get('start'), none) -%}
+                {%- set e = as_timestamp(r.get('end'), none) -%}
+                {%- set v = r.get('value_inc_vat') | float(none) -%}
+                {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endif -%}
+          {%- set day0 = now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1) -%}
+          {%- set t0 = as_timestamp(day0) -%}
+          {%- set t1 = as_timestamp(day0 + timedelta(days=1)) -%}
+          {%- set c = namespace(cur=t0, n=0, lo=none, hi=none, fs=none, le=none) -%}
+          {%- for s, e, v in (ns.p | sort) -%}
+            {%- if s < t1 and e > t0 -%}
+              {%- set c.n = c.n + 1 -%}
+              {%- set c.lo = v if (c.lo is none or v < c.lo) else c.lo -%}
+              {%- set c.hi = v if (c.hi is none or v > c.hi) else c.hi -%}
+              {%- set c.fs = s if (c.fs is none or s < c.fs) else c.fs -%}
+              {%- set c.le = e if (c.le is none or e > c.le) else c.le -%}
+              {%- if s <= c.cur + 1 and e > c.cur -%}{%- set c.cur = e -%}{%- endif -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- set full = c.n > 0 and c.cur >= t1 - 1 -%}
+          {{ c.n }}
+        attributes:
+          stats: >-
+            {%- set ns = namespace(p=[]) -%}
+            {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates', 'rates') -%}
+            {%- if rl is iterable and rl is not string and rl is not mapping -%}
+              {%- for r in rl -%}
+                {%- if r is mapping -%}
+                  {%- set s = as_timestamp(r.get('start'), none) -%}
+                  {%- set e = as_timestamp(r.get('end'), none) -%}
+                  {%- set v = r.get('value_inc_vat') | float(none) -%}
+                  {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set day0 = now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1) -%}
+            {%- set t0 = as_timestamp(day0) -%}
+            {%- set t1 = as_timestamp(day0 + timedelta(days=1)) -%}
+            {%- set c = namespace(cur=t0, n=0, lo=none, hi=none, fs=none, le=none) -%}
+            {%- for s, e, v in (ns.p | sort) -%}
+              {%- if s < t1 and e > t0 -%}
+                {%- set c.n = c.n + 1 -%}
+                {%- set c.lo = v if (c.lo is none or v < c.lo) else c.lo -%}
+                {%- set c.hi = v if (c.hi is none or v > c.hi) else c.hi -%}
+                {%- set c.fs = s if (c.fs is none or s < c.fs) else c.fs -%}
+                {%- set c.le = e if (c.le is none or e > c.le) else c.le -%}
+                {%- if s <= c.cur + 1 and e > c.cur -%}{%- set c.cur = e -%}{%- endif -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- set full = c.n > 0 and c.cur >= t1 - 1 -%}
+            {{ {
+              'coverage': 'full' if full else ('partial' if c.n > 0 else 'none'),
+              'slots': c.n,
+              'expected_slots': ((t1 - t0) / 1800) | round(0) | int,
+              'covered_hours': (([[c.cur, t1] | min, t0] | max - t0) / 3600) | round(2),
+              'first_start': (c.fs | timestamp_local) if c.fs is number else none,
+              'last_end': (c.le | timestamp_local) if c.le is number else none,
+              'price_min': ((c.lo * 100) | round(4)) if (full and c.lo is number) else none,
+              'price_max': ((c.hi * 100) | round(4)) if (full and c.hi is number) else none,
+              'tariff_code': state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates', 'tariff_code')
+            } }}
+      - name: ECCO Next Day Minimum Export Rate
+        unique_id: ecco_next_day_minimum_export_rate
+        availability: >-
+          {{ state_attr('sensor.ecco_next_day_export_slots', 'stats') is mapping }}
+        unit_of_measurement: p/kWh
+        state_class: measurement
+        state: >-
+          {%- set st = state_attr('sensor.ecco_next_day_export_slots', 'stats') -%}
+          {{ st['price_min'] if (st is mapping and st['price_min'] is number) else none }}
+        attributes:
+          coverage: >-
+            {%- set st = state_attr('sensor.ecco_next_day_export_slots', 'stats') -%}
+            {{ st['coverage'] if st is mapping else 'none' }}
+      - name: ECCO Next Day Maximum Export Rate
+        unique_id: ecco_next_day_maximum_export_rate
+        availability: >-
+          {{ state_attr('sensor.ecco_next_day_export_slots', 'stats') is mapping }}
+        unit_of_measurement: p/kWh
+        state_class: measurement
+        state: >-
+          {%- set st = state_attr('sensor.ecco_next_day_export_slots', 'stats') -%}
+          {{ st['price_max'] if (st is mapping and st['price_max'] is number) else none }}
+        attributes:
+          coverage: >-
+            {%- set st = state_attr('sensor.ecco_next_day_export_slots', 'stats') -%}
+            {{ st['coverage'] if st is mapping else 'none' }}
+      # THE PRICE CONTRACT for the Gentle charge cost (ui5 lane E, read by the charging card). State: `complete` (today's and
+      # tomorrow's whole local day are published), `partial` (some rates are published, not all) or `none`. Attributes:
+      #   published  every valid slot of today and tomorrow as {s, e, p}: s and e are epoch seconds (UTC), p is p/kWh including VAT
+      #   estimated  only while tomorrow is not complete: the same-hours slots of TODAY'S rates, moved one day on, for the slots of
+      #              tomorrow that are not published; a charge cost that uses one must say "Estimate, today's rates". Empty when
+      #              today's list is not complete, when the tariff code of the two days differs, or when the two days are not equally long
+      #   estimate_reason `OK` (estimates may be listed), `NOT_NEEDED` (tomorrow is complete), `TODAY_INCOMPLETE`, `TARIFF_CODE_DIFFERS`,
+      #              `DAY_LENGTH_DIFFERS`; estimate_label "Estimate, today's rates" when the reason is `OK`, else empty (show it only
+      #              when a slot of `estimated` is actually used)
+      #   today_coverage / tomorrow_coverage (none / partial / full), today_slots, tomorrow_slots, tomorrow_expected_slots, unit
+      # No rate is ever invented: a half-hour in neither list has no price.
+      - name: ECCO Import Rates Ahead
+        unique_id: ecco_import_rates_ahead
+        icon: mdi:chart-timeline-variant
+        availability: >-
+          {{ state_attr('sensor.ecco_today_import_rates', 'stats') is mapping or state_attr('sensor.ecco_next_day_import_slots', 'stats') is mapping }}
+        state: >-
+          {%- set a = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+          {%- set b = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+          {%- set ac = a['coverage'] if a is mapping else 'none' -%}
+          {%- set bc = b['coverage'] if b is mapping else 'none' -%}
+          {{ 'complete' if (ac == 'full' and bc == 'full') else ('partial' if (ac != 'none' or bc != 'none') else 'none') }}
+        attributes:
+          unit: p/kWh
+          published: >-
+            {%- set ns = namespace(p=[]) -%}
+            {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'rates') -%}
+            {%- if rl is iterable and rl is not string and rl is not mapping -%}
+              {%- for r in rl -%}
+                {%- if r is mapping -%}
+                  {%- set s = as_timestamp(r.get('start'), none) -%}
+                  {%- set e = as_timestamp(r.get('end'), none) -%}
+                  {%- set v = r.get('value_inc_vat') | float(none) -%}
+                  {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') -%}
+            {%- if rl is iterable and rl is not string and rl is not mapping -%}
+              {%- for r in rl -%}
+                {%- if r is mapping -%}
+                  {%- set s = as_timestamp(r.get('start'), none) -%}
+                  {%- set e = as_timestamp(r.get('end'), none) -%}
+                  {%- set v = r.get('value_inc_vat') | float(none) -%}
+                  {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set day0 = now().replace(hour=0, minute=0, second=0, microsecond=0) -%}
+            {%- set a0 = as_timestamp(day0) -%}
+            {%- set b1 = as_timestamp(day0 + timedelta(days=2)) -%}
+            {%- set pub = namespace(l=[]) -%}
+            {%- for s, e, v in (ns.p | sort) -%}
+              {%- if s < b1 and e > a0 -%}
+                {%- set pub.l = pub.l + [{'s': s | round(0) | int, 'e': e | round(0) | int, 'p': ((v * 100) | round(4))}] -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {{ pub.l }}
+          estimated: >-
+            {%- set ns = namespace(p=[]) -%}
+            {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'rates') -%}
+            {%- if rl is iterable and rl is not string and rl is not mapping -%}
+              {%- for r in rl -%}
+                {%- if r is mapping -%}
+                  {%- set s = as_timestamp(r.get('start'), none) -%}
+                  {%- set e = as_timestamp(r.get('end'), none) -%}
+                  {%- set v = r.get('value_inc_vat') | float(none) -%}
+                  {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'rates') -%}
+            {%- if rl is iterable and rl is not string and rl is not mapping -%}
+              {%- for r in rl -%}
+                {%- if r is mapping -%}
+                  {%- set s = as_timestamp(r.get('start'), none) -%}
+                  {%- set e = as_timestamp(r.get('end'), none) -%}
+                  {%- set v = r.get('value_inc_vat') | float(none) -%}
+                  {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set day0 = now().replace(hour=0, minute=0, second=0, microsecond=0) -%}
+            {%- set a0 = as_timestamp(day0) -%}
+            {%- set b1 = as_timestamp(day0 + timedelta(days=2)) -%}
+            {%- set pub = namespace(l=[]) -%}
+            {%- for s, e, v in (ns.p | sort) -%}
+              {%- if s < b1 and e > a0 -%}
+                {%- set pub.l = pub.l + [{'s': s | round(0) | int, 'e': e | round(0) | int, 'p': ((v * 100) | round(4))}] -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- set tod = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+            {%- set tom = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {%- set ca = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'tariff_code') -%}
+            {%- set cb = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'tariff_code') -%}
+            {%- set day0 = now().replace(hour=0, minute=0, second=0, microsecond=0) -%}
+            {%- set a0 = as_timestamp(day0) -%}
+            {%- set a1 = as_timestamp(day0 + timedelta(days=1)) -%}
+            {%- set b1 = as_timestamp(day0 + timedelta(days=2)) -%}
+            {%- if tom is mapping and tom['coverage'] == 'full' -%}{%- set why = 'NOT_NEEDED' -%}
+            {%- elif tod is not mapping or tod['coverage'] != 'full' -%}{%- set why = 'TODAY_INCOMPLETE' -%}
+            {%- elif ca is not none and cb is not none and ca != cb -%}{%- set why = 'TARIFF_CODE_DIFFERS' -%}
+            {%- elif ((a1 - a0) - (b1 - a1)) | abs > 1 -%}{%- set why = 'DAY_LENGTH_DIFFERS' -%}
+            {%- else -%}{%- set why = 'OK' -%}{%- endif -%}
+            {%- set est = namespace(l=[]) -%}
+            {%- if why == 'OK' -%}
+              {%- set have = namespace(s=[]) -%}
+              {%- for q in pub.l -%}{%- if q['s'] >= a1 -%}{%- set have.s = have.s + [q['s']] -%}{%- endif -%}{%- endfor -%}
+              {%- for q in pub.l -%}
+                {%- if q['s'] >= a0 and q['s'] < a1 -%}
+                  {%- set ts = (q['s'] - a0 + a1) | round(0) | int -%}
+                  {%- if ts not in have.s -%}
+                    {%- set est.l = est.l + [{'s': ts, 'e': (q['e'] - a0 + a1) | round(0) | int, 'p': q['p']}] -%}
+                  {%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {{ est.l }}
+          estimate_reason: >-
+            {%- set tod = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+            {%- set tom = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {%- set ca = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'tariff_code') -%}
+            {%- set cb = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'tariff_code') -%}
+            {%- set day0 = now().replace(hour=0, minute=0, second=0, microsecond=0) -%}
+            {%- set a0 = as_timestamp(day0) -%}
+            {%- set a1 = as_timestamp(day0 + timedelta(days=1)) -%}
+            {%- set b1 = as_timestamp(day0 + timedelta(days=2)) -%}
+            {%- if tom is mapping and tom['coverage'] == 'full' -%}{%- set why = 'NOT_NEEDED' -%}
+            {%- elif tod is not mapping or tod['coverage'] != 'full' -%}{%- set why = 'TODAY_INCOMPLETE' -%}
+            {%- elif ca is not none and cb is not none and ca != cb -%}{%- set why = 'TARIFF_CODE_DIFFERS' -%}
+            {%- elif ((a1 - a0) - (b1 - a1)) | abs > 1 -%}{%- set why = 'DAY_LENGTH_DIFFERS' -%}
+            {%- else -%}{%- set why = 'OK' -%}{%- endif -%}
+            {{ why }}
+          estimate_label: >-
+            {%- set tod = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+            {%- set tom = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {%- set ca = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'tariff_code') -%}
+            {%- set cb = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_next_day_rates', 'tariff_code') -%}
+            {%- set day0 = now().replace(hour=0, minute=0, second=0, microsecond=0) -%}
+            {%- set a0 = as_timestamp(day0) -%}
+            {%- set a1 = as_timestamp(day0 + timedelta(days=1)) -%}
+            {%- set b1 = as_timestamp(day0 + timedelta(days=2)) -%}
+            {%- if tom is mapping and tom['coverage'] == 'full' -%}{%- set why = 'NOT_NEEDED' -%}
+            {%- elif tod is not mapping or tod['coverage'] != 'full' -%}{%- set why = 'TODAY_INCOMPLETE' -%}
+            {%- elif ca is not none and cb is not none and ca != cb -%}{%- set why = 'TARIFF_CODE_DIFFERS' -%}
+            {%- elif ((a1 - a0) - (b1 - a1)) | abs > 1 -%}{%- set why = 'DAY_LENGTH_DIFFERS' -%}
+            {%- else -%}{%- set why = 'OK' -%}{%- endif -%}
+            {{ "Estimate, today's rates" if why == 'OK' else '' }}
+          today_coverage: >-
+            {%- set st = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+            {{ st['coverage'] if st is mapping else 'none' }}
+          today_slots: >-
+            {%- set st = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+            {{ st['slots'] if st is mapping else 0 }}
+          tomorrow_coverage: >-
+            {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {{ st['coverage'] if st is mapping else 'none' }}
+          tomorrow_slots: >-
+            {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {{ st['slots'] if st is mapping else 0 }}
+          tomorrow_expected_slots: >-
+            {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {{ st['expected_slots'] if st is mapping else 0 }}
+  - binary_sensor:
+      # On only when tomorrow's import rates cover the WHOLE local day without a gap (23, 24 or 25 hours). The old rule counted at
+      # least 46 slots, which a coarser tariff never met and a list with a hole could meet. Off while partly published or unreadable.
+      - name: ECCO Next Day Tariff Ready
+        unique_id: ecco_next_day_tariff_ready
+        state: >-
+          {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+          {{ st is mapping and st['coverage'] == 'full' }}
+        attributes:
+          slot_count: >-
+            {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {{ st['slots'] if st is mapping else 0 }}
+          expected_slots: >-
+            {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {{ st['expected_slots'] if st is mapping else 0 }}
+          coverage: >-
+            {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {{ st['coverage'] if st is mapping else 'none' }}
+          covered_hours: >-
+            {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {{ st['covered_hours'] if st is mapping else 0 }}
+          first_start: >-
+            {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {{ st['first_start'] if st is mapping else none }}
+          last_end: >-
+            {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {{ st['last_end'] if st is mapping else none }}
+          tariff_code: >-
+            {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {{ st['tariff_code'] if st is mapping else none }}
+          coverage_text: >-
+            {%- set st = state_attr('sensor.ecco_next_day_import_slots', 'stats') -%}
+            {%- if st is not mapping -%}Tomorrow's import rates cannot be read
+            {%- elif st['coverage'] == 'full' -%}Tomorrow's import rates are published: {{ st['slots'] }} of {{ st['expected_slots'] }} half-hours
+            {%- elif st['coverage'] == 'partial' -%}Tomorrow's import rates are only partly published: {{ st['slots'] }} of {{ st['expected_slots'] }} half-hours
+            {%- else -%}Tomorrow's import rates are not published yet
+            {%- endif -%}
+      # On only when tomorrow's export rates cover the WHOLE local day without a gap (23, 24 or 25 hours). The old rule counted at
+      # least 46 slots, which a coarser tariff never met and a list with a hole could meet. Off while partly published or unreadable.
+      - name: ECCO Next Day Export Tariff Ready
+        unique_id: ecco_next_day_export_tariff_ready
+        state: >-
+          {%- set st = state_attr('sensor.ecco_next_day_export_slots', 'stats') -%}
+          {{ st is mapping and st['coverage'] == 'full' }}
+        attributes:
+          slot_count: >-
+            {%- set st = state_attr('sensor.ecco_next_day_export_slots', 'stats') -%}
+            {{ st['slots'] if st is mapping else 0 }}
+          expected_slots: >-
+            {%- set st = state_attr('sensor.ecco_next_day_export_slots', 'stats') -%}
+            {{ st['expected_slots'] if st is mapping else 0 }}
+          coverage: >-
+            {%- set st = state_attr('sensor.ecco_next_day_export_slots', 'stats') -%}
+            {{ st['coverage'] if st is mapping else 'none' }}
+          covered_hours: >-
+            {%- set st = state_attr('sensor.ecco_next_day_export_slots', 'stats') -%}
+            {{ st['covered_hours'] if st is mapping else 0 }}
+          first_start: >-
+            {%- set st = state_attr('sensor.ecco_next_day_export_slots', 'stats') -%}
+            {{ st['first_start'] if st is mapping else none }}
+          last_end: >-
+            {%- set st = state_attr('sensor.ecco_next_day_export_slots', 'stats') -%}
+            {{ st['last_end'] if st is mapping else none }}
+          tariff_code: >-
+            {%- set st = state_attr('sensor.ecco_next_day_export_slots', 'stats') -%}
+            {{ st['tariff_code'] if st is mapping else none }}
+          coverage_text: >-
+            {%- set st = state_attr('sensor.ecco_next_day_export_slots', 'stats') -%}
+            {%- if st is not mapping -%}Tomorrow's export rates cannot be read
+            {%- elif st['coverage'] == 'full' -%}Tomorrow's export rates are published: {{ st['slots'] }} of {{ st['expected_slots'] }} half-hours
+            {%- elif st['coverage'] == 'partial' -%}Tomorrow's export rates are only partly published: {{ st['slots'] }} of {{ st['expected_slots'] }} half-hours
+            {%- else -%}Tomorrow's export rates are not published yet
+            {%- endif -%}
+      - name: ECCO Free Power Now
+        unique_id: ecco_free_power_now
+        state: >-
+          {%- set p = states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate') | float(999) * 100 -%}
+          {%- set threshold = states('input_number.ecco_free_power_threshold') | float(0) -%}
+          {{ p <= threshold }}
+      - name: ECCO Tariff Charge Opportunity
+        unique_id: ecco_tariff_charge_opportunity
+        state: >-
+          {%- set st = state_attr('sensor.ecco_today_import_rates', 'stats') -%}
+          {%- set c = states('sensor.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_rate') -%}
+          {%- set current = c | float(999) * 100 -%}
+          {%- set peak = st['price_max'] | float(0) if (st is mapping and st['price_max'] is number) else none -%}
+          {%- set eff = states('input_number.ecco_round_trip_efficiency') | float(90) / 100 -%}
+          {%- set minsave = states('input_number.ecco_minimum_saving_threshold') | float(5) -%}
+          {%- set wear = states('input_number.ecco_battery_wear_cost') | float(0) -%}
+          {%- set delivered = current / eff if eff > 0 else 999 -%}
+          {{ is_state('input_boolean.ecco_grid_charging_enabled','on')
+             and is_state('input_boolean.ecco_defaults_initialized','on')
+             and is_number(c)
+             and peak is not none
+             and (peak - delivered - wear) >= minsave }}
+        attributes:
+          note: "Economic opportunity only; solar/load/reserve model not yet included."

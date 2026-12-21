@@ -440,7 +440,7 @@
     const report = [];
     for (const sec of view.sections || []) {
       const s = document.createElement('section');
-      s.className = 'rig-sec'; s.style.setProperty('--span', String(Math.min(sec.column_span || 1, cols)));
+      s.className = 'rig-sec'; s.style.setProperty('--span', String(Math.min(sec.column_span || 1, cols))); s.style.setProperty('--rspan', String(Math.max(1, Math.floor(sec.row_span || 1))));   // K1: a section's row_span, as in Home Assistant
       main.appendChild(s);
       for (const cfg of sec.cards || []) {
         const slot = document.createElement('div');

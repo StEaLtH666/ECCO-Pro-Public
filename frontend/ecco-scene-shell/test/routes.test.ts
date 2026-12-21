@@ -80,3 +80,20 @@ test("routes follow the V4 routing: the drawn paths are the V4 power routes (sam
   }
   assert.equal(polylineLength([{ x: 0, y: 0 }, { x: 3, y: 4 }]), 5);
 });
+
+test("a profile's hide list removes a route (an array the house does not have); the others are untouched", () => {
+  const rs = buildRoutes(L, R({ solarW: 2000 }), { stopped: false, scale: 1, hide: ["solarGarage"] });
+  assert.deepEqual(rs.map((r) => r.key), ["solarMain", "battery", "grid", "home"]);
+  assert.equal(rs.find((r) => r.key === "solarMain")!.state, "moving");
+});
+
+test("dim marks the routes outside a page's focus (drawn at reduced strength, still there, still moving); a stopped system never dims", () => {
+  const rs = buildRoutes(L, R({ batteryW: -3000, gridW: 4400, solarW: 0 }), { stopped: false, scale: 1, dim: ["solarMain", "home"] });
+  assert.equal(rs.length, 5);
+  assert.deepEqual(rs.filter((r) => r.dim).map((r) => r.key), ["solarMain", "home"]);
+  assert.equal(rs.find((r) => r.key === "battery")!.state, "moving", "the subject of the page is full strength and moving");
+  assert.equal(rs.find((r) => r.key === "battery")!.dim, false);
+  const dead = buildRoutes(L, R({}), { stopped: true, scale: 1, dim: ["solarMain", "home"] });
+  assert.ok(dead.every((r) => !r.dim && r.state === "dead"));
+  assert.ok(buildRoutes(L, R({}), { stopped: false, scale: 1 }).every((r) => !r.dim));
+});

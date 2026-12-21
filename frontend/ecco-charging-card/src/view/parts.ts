@@ -8,6 +8,7 @@ import { icon, sprite } from "../../../ecco-design/src/icons.ts";
 import type { IconName } from "../../../ecco-design/src/icons.ts";
 import { COPY } from "../copy.ts";
 import type { GaugeModel, HeroChip, HeroFigure, HeroModel, MeterModel, Tone } from "../model/gentleHero.ts";
+import type { InUseModel, InUseRow } from "../model/inUse.ts";
 import type { RailModel } from "../model/rail.ts";
 import type { WhyModel } from "../model/why.ts";
 import { gaugeSvg, ringSvg } from "./gauge.ts";
@@ -55,11 +56,39 @@ export function metricTpl(f: HeroFigure, key: string, large = true): TemplateRes
 }
 
 export function costTpl(c: NonNullable<HeroModel["cost"]>): TemplateResult {
-  return html`<div class="ecco-metric ecco-metric--na" data-fig="cost" aria-label=${`${c.label}: ${c.value}. ${c.sub}.`}>
+  // a figure (an estimate, with its label) or "Not available" with the plain reason it is not one
+  const na = c.value === COPY.cost.value;
+  return html`<div class="ecco-metric ${na ? "ecco-metric--na" : ""}" data-fig="cost" data-cost=${na ? "na" : "priced"} aria-label=${`${c.label}: ${c.value}. ${c.sub}.${c.why ? ` ${c.why}` : ""}`}>
     <div class="ecco-metric__top"><span class="ecco-metric__label">${c.label}</span><span class="ecco-kind">${COPY.kind.estimate}</span></div>
     <div class="ecco-metric__value">${c.value}</div>
     <div class="ecco-metric__sub">${c.sub}</div>
+    ${c.why ? html`<div class="ecco-metric__sub" data-cost-why>${c.why}</div>` : nothing}
   </div>`;
+}
+
+// ---- "In use now" ---------------------------------------------------------------------------------------------------------------------
+
+/** The rows the Settings view shows (the rest are the Gentle page's). */
+export const SETTINGS_ROWS: readonly InUseRow["key"][] = ["control", "window", "chargesTo", "requested"];
+
+/** The block of what is in use: label, value, its kind (Measured, Setting, Estimate) and a note. Nothing here is a control. */
+export function inUseTpl(m: InUseModel, only?: readonly InUseRow["key"][]): TemplateResult | typeof nothing {
+  if (!m.visible) return nothing;
+  const rows = only ? m.rows.filter((r) => only.includes(r.key)) : m.rows;
+  return html`<section class="ecco-inuse" data-inuse aria-label=${COPY.inUse.title}>
+    <header class="ecco-inuse__head"><b class="ecco-eyebrow">${COPY.inUse.title}</b><span class="ecco-chip" data-inuse-chip>${m.chip}</span></header>
+    <div class="ecco-inuse__rows">
+      ${rows.map(
+        (r) => html`<div class="ecco-inuse__row ${r.na ? "ecco-inuse__row--na" : ""}" data-inuse-row=${r.key}>
+          <span class="ecco-inuse__k">${r.label}</span>
+          <span class="ecco-inuse__d"><span class="ecco-inuse__v" data-inuse-value>${r.value}</span>${r.kind ? html` <span class="ecco-kind">${r.kind}</span>` : nothing}${r.note ? html`<span class="ecco-ctl__note ecco-inuse__n">${r.note}</span>` : nothing}</span>
+        </div>`,
+      )}
+    </div>
+    ${m.switchOn
+      ? html`<div class="ecco-inuse__need" data-switch-on><p class="ecco-ctl__note" style="margin:0">${m.switchOn.lead}</p><ul class="ecco-inuse__list">${m.switchOn.items.map((x) => html`<li>${x}</li>`)}</ul></div>`
+      : nothing}
+  </section>`;
 }
 
 export function chipsTpl(chips: readonly HeroChip[]): TemplateResult | typeof nothing {

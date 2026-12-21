@@ -76,10 +76,10 @@ EXPECTED = {
     f"dist/{TAG}.js", "examples/ecco-example.yaml",
     "preview/capture.ps1", "preview/index.html", "preview/mock.js", "preview/serve.mjs",
     "src/config.ts", "src/ecco-flow-3d-card.ts",
-    "src/core/format.ts", "src/core/motion.ts", "src/core/power.ts", "src/core/scenes.ts", "src/core/status.ts",
+    "src/core/format.ts", "src/core/labels.ts", "src/core/layout.ts", "src/core/motion.ts", "src/core/power.ts", "src/core/scenes.ts", "src/core/status.ts",
     "src/scene/icons.ts", "src/scene/iso.ts", "src/scene/perspective.ts", "src/scene/routing-v4.ts", "src/scene/scene.ts",
-    "test/artworkLayout.test.ts", "test/build.test.ts", "test/flow.test.ts", "test/geometry.test.ts", "test/links.test.ts", "test/motion.test.ts",
-    "test/parity.test.ts", "test/safety.test.ts", "test/scenes.test.ts", "test/sensorMapping.test.ts", "test/status.test.ts",
+    "test/artworkLayout.test.ts", "test/build.test.ts", "test/flow.test.ts", "test/geometry.test.ts", "test/layout.test.ts", "test/links.test.ts", "test/motion.test.ts",
+    "test/k1IdleBanner.test.ts", "test/l1FoldsLabels.test.ts", "test/parity.test.ts", "test/safety.test.ts", "test/scenes.test.ts", "test/sensorMapping.test.ts", "test/status.test.ts",
 }
 files = card_files()
 check("the card folder holds exactly the expected files (sources, tests, dist, example, preview harness, docs, metadata)",

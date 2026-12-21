@@ -5,8 +5,11 @@
 // unknown, missing, or a word that is neither).
 import { DEFAULT_ADVICE_IDS, readTouTable, stateNumber, stateText } from "../../../ecco-energy-actions-card/src/plan/adapter.ts";
 import type { StatesLike } from "../../../ecco-energy-actions-card/src/plan/adapter.ts";
+import { GENTLE_IDS } from "../../../ecco-energy-actions-card/src/plan/gentleAuto.ts";
 import { parseAutoInputs } from "./autoInputs.ts";
 import type { AutoInputs } from "./autoInputs.ts";
+import { readRatesAhead } from "./cost.ts";
+import type { RatesAhead } from "./cost.ts";
 import type { GentleIds } from "./ids.ts";
 import { parseIso, parseStamp } from "./time.ts";
 
@@ -110,6 +113,20 @@ export interface GentleInputs {
   importCeilingHelperW: number | null;
   /** The six inverter slots as the TOU settings card reads them. */
   tou: ReturnType<typeof readTouTable>;
+  // ---- UI5 lane C: what the Gentle page needs to say what is in use
+  /** Amps into the battery as measured (positive while charging), 0 while discharging or idle; null when not readable or not fresh. */
+  chargeA: number | null;
+  /** The battery size in kWh from the model helper (above 0 and at most 1,000), or null. */
+  capacityKwh: number | null;
+  /** The largest current the start gate would allow now (readiness), A; null when unreadable. */
+  startHeadroomA: number | null;
+  /** The inverter's own grid charge current limit (what it charges at when ECCO asks for nothing), A; null when unreadable. */
+  gridChargeA: number | null;
+  /** The owner's manual pair: the target battery level (0 = not set) and the finish time "HH:MM"; null when unreadable. */
+  manualTargetPct: number | null;
+  manualFinish: string | null;
+  /** The price lists of the tariff layer (the one price source of the cost). */
+  rates: RatesAhead;
 }
 
 const pct = (n: number | null): number | null => (n !== null && n >= 0 && n <= 100 ? n : null);
@@ -222,5 +239,27 @@ export function readGentleInputs(ids: GentleIds, devPrefix: string, states: Stat
     inverterLinkOk: flag(states, ids.inverter_link_ok),
     importCeilingHelperW: okCeiling(helperCeiling),
     tou: readTouTable(states, devPrefix),
+    chargeA: (() => {
+      const a = fresh ? stateNumber(states, ids.battery_current) : null;
+      return a === null ? null : a < 0 ? -a : 0;
+    })(),
+    capacityKwh: (() => {
+      const c = stateNumber(states, ids.battery_capacity);
+      return c !== null && c > 0 && c <= 1000 ? c : null;
+    })(),
+    startHeadroomA: (() => {
+      const a = stateNumber(states, ids.start_headroom);
+      return a !== null && a >= 0 && a <= 1000 ? a : null;
+    })(),
+    gridChargeA: (() => {
+      const a = stateNumber(states, ids.grid_charge_current);
+      return a !== null && a >= 5 && a <= 185 ? a : null;
+    })(),
+    manualTargetPct: pct(stateNumber(states, GENTLE_IDS.target_soc)),
+    manualFinish: (() => {
+      const t = stateText(states, GENTLE_IDS.finish_time);
+      return t !== null && /^([01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$/.test(t) ? t.slice(0, 5) : null;
+    })(),
+    rates: readRatesAhead(states, ids.import_rates_ahead),
   };
 }

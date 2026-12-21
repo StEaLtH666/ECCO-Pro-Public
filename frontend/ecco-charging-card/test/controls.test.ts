@@ -17,7 +17,7 @@ test("Change target, src tou: the target is the Grid slot of the inverter table,
   const m = run(base());
   assert.equal(m.hero.src, "tou");
   assert.equal(m.change.kind, "navigate");
-  assert.equal(m.change.label, "Change target in Settings");
+  assert.equal(m.change.label, "See the inverter schedule");
 });
 
 test("Change target, src manual: an inline sheet that names what it edits", () => {

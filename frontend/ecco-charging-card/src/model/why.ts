@@ -30,6 +30,8 @@ export interface WhyModel {
   hasMore: boolean;
   /** The box is drawn. False where the package's sentence ("Ready: will charge ...") would contradict the state: stopped, fault, stopping, not ready, skipped, off. */
   visible: boolean;
+  /** UI5: the one sentence of why this current (ECCO's reason in Auto, "You set 185 A" in Manual, "ECCO is not choosing a rate" while Gentle Charging is off), or null. It is shown in "In use now" in every state. */
+  rate: string | null;
 }
 
 export interface WhyInput {
@@ -54,12 +56,21 @@ export function buildWhy(w: WhyInput): WhyModel {
   const layer3: string[] = [];
   const explain = EXPLAINED.includes(w.state);
 
+  // UI5 (owner item 5): why THIS current, by who chose it. In Manual the owner chose it ("You set 185 A. ECCO does not change it."), never ECCO; with Gentle Charging off ECCO chooses nothing.
+  const current = etaCurrent(inp.leaseActive, inp.commandedA, inp.requestA);
+  let rate: string | null = null;
+  if (inp.automation === false) rate = F.rateOff(inp.gridChargeA);
+  else if (inp.mode === "Manual" && current !== null) rate = F.askingManual(current);
+
   if (explain && ai) {
     const aim = hm(ai.aimS * 1000, inp.tz);
-    const i = etaCurrent(inp.leaseActive, inp.commandedA, inp.requestA);
+    const i = current;
     if (i !== null) {
-      layer2.push(ai.needa > ai.capa ? F.askingLimited(i) : ai.needa <= ai.lo ? F.askingGentlest(i) : F.askingLowest(i, aim));
+      // the three reasons are ECCO's own and are said only in Auto; the mode word of the package is never guessed (an unreadable mode is not Auto)
+      if (inp.mode === "Auto") layer2.push(ai.needa > ai.capa ? F.askingLimited(i) : ai.needa <= ai.lo ? F.askingGentlest(i) : F.askingLowest(i, aim));
+      else if (inp.mode === "Manual") layer2.push(F.askingManual(i));
     }
+    if (rate === null && layer2.length > 0 && inp.mode === "Auto") rate = layer2[0] as string;
     if (w.win.known && w.win.startMs !== null && w.win.endMs !== null) {
       layer2.push(F.windowAim(`${hm(w.win.startMs, inp.tz)} to ${hm(w.win.endMs, inp.tz)}`, aim));
     }
@@ -84,5 +95,5 @@ export function buildWhy(w: WhyInput): WhyModel {
   if (explain && w.target === 100) parts.push(COPY.why.fullNote);
   const assumptions = parts.length ? parts.join(" ") : null;
   const hasMore = layer2.length > 0 || layer3.length > 0 || assumptions !== null;
-  return { layer1, layer2, layer3, assumptions, open: w.openByAttention && hasMore, hasMore, visible: true };
+  return { layer1, layer2, layer3, assumptions, open: w.openByAttention && hasMore, hasMore, visible: true, rate };
 }

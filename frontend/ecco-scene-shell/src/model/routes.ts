@@ -32,6 +32,8 @@ export interface RouteVM {
   /** Seconds for one dash-pattern cycle, or null when nothing moves. */
   cycleS: number | null;
   lengthPlatePx: number;
+  /** Outside the page's focus: drawn at reduced strength (never removed, never while the system is stopped). */
+  dim: boolean;
 }
 
 const FLOW_OF: Record<PowerRouteKey, FlowId> = { solarMain: "solar", solarGarage: "solar", battery: "battery", grid: "grid", home: "home" };
@@ -49,16 +51,27 @@ function colourOf(flow: FlowId, edge: FlowEdge): RouteColour {
   return edge.reversed ? "--ecco-export" : "--ecco-import";
 }
 
+export interface RouteOptions {
+  stopped: boolean;
+  scale: number;
+  /** Routes the house does not have (a profile's `hide`): not drawn at all. */
+  hide?: readonly PowerRouteKey[];
+  /** Routes outside the page's focus: drawn dimmed. Ignored while stopped, so an alarm look is never toned down. */
+  dim?: readonly PowerRouteKey[];
+}
+
 /**
  * One RouteVM per drawn power route. `scale` is stage px per plate px. The single configured solar reading drives the main array
  * route only (the Real House card's behaviour with one array); the garage route is drawn idle.
  */
-export function buildRoutes(layout: ArtworkLayout, r: NodeReadings, opts: { stopped: boolean; scale: number }): RouteVM[] {
+export function buildRoutes(layout: ArtworkLayout, r: NodeReadings, opts: RouteOptions): RouteVM[] {
   const edges = buildFlowEdges({ solarW: r.solarW, batteryW: r.batteryW, gridW: r.gridW, homeW: r.houseW });
   const byFlow = new Map<FlowId, FlowEdge>(edges.map((e) => [e.id, e]));
   const keys: PowerRouteKey[] = ["solarMain", "solarGarage", "battery", "grid", "home"];
   const out: RouteVM[] = [];
   for (const key of keys) {
+    if (opts.hide?.includes(key)) continue;
+    const dim = !opts.stopped && !!opts.dim?.includes(key);
     const flow = FLOW_OF[key];
     let edge = byFlow.get(flow)!;
     if (key === "solarGarage") edge = { id: "solar", magnitudeW: null, idle: true, unknown: false, reversed: false };
@@ -67,7 +80,7 @@ export function buildRoutes(layout: ArtworkLayout, r: NodeReadings, opts: { stop
     const colour = colourOf(flow, edge);
     const mag = edge.magnitudeW;
     if (opts.stopped) {
-      out.push({ key, flow, colour, d: tracks.drawn, state: "dead", reversed: false, magnitudeW: mag, cycleS: null, lengthPlatePx: length });
+      out.push({ key, flow, colour, d: tracks.drawn, state: "dead", reversed: false, magnitudeW: mag, cycleS: null, lengthPlatePx: length, dim });
       continue;
     }
     const m = motionFor(edge, false);
@@ -77,7 +90,7 @@ export function buildRoutes(layout: ArtworkLayout, r: NodeReadings, opts: { stop
       const lap = particleLapS(m, length);
       cycleS = Math.min(12, Math.max(MIN_CYCLE_S, (DASH_CYCLE_PX * lap) / (length * opts.scale)));
     }
-    out.push({ key, flow, colour, d: tracks.drawn, state: moving ? "moving" : "idle", reversed: moving ? edge.reversed : false, magnitudeW: mag, cycleS, lengthPlatePx: length });
+    out.push({ key, flow, colour, d: tracks.drawn, state: moving ? "moving" : "idle", reversed: moving ? edge.reversed : false, magnitudeW: mag, cycleS, lengthPlatePx: length, dim });
   }
   return out;
 }

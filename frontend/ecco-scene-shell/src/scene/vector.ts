@@ -6,7 +6,9 @@
 // The equipment stands on the V4 routing anchors (equipment boxes of routing-v4.ts), so the V4 power routes drawn over it end on
 // the right things. It is the same TYPE of garden as the owner's, not a copy of any plate: nothing here is traced from a private
 // picture. No text is drawn. Glows read --ecco-scene-lamp. Day and night are two palette objects (night is the drawn look; day
-// swaps the sky, the lawn and drops the window glow to 25 %).
+// swaps the sky, the lawn and drops the window glow to 25 %). The Christmas option (christmas: true, scene/christmas.ts) adds warm roof
+// lights, wrapped trees, a tree on the lawn, frost and light snow; without it the drawing is exactly as before.
+import { christmasLayers } from "./christmas.ts";
 
 export interface VectorOptions {
   night: boolean;
@@ -14,6 +16,8 @@ export interface VectorOptions {
   moonPhase?: number | null;
   /** The lamp colour of the glows. Default reads the token (inline use); an image copy cannot read page variables and passes a colour. */
   lamp?: string;
+  /** Dress the garden for Christmas (the scene key christmas_day or christmas_night). Day and night variants follow `night`. */
+  christmas?: boolean;
 }
 
 export interface Palette {
@@ -118,6 +122,7 @@ export function vectorSceneSvg(opts: VectorOptions): string {
   const lampStop = (o: number): string => `style="stop-color:${lamp}" stop-opacity="${o}"`;
   const win = (x: number, y: number, w: number, h: number): string => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="${P.windowLit ? "url(#ecco-vs-win)" : "#a9c6e4"}"/>`;
   const lampGlow = (x: number, y: number, r: number): string => `<circle cx="${x}" cy="${y}" r="${r}" fill="url(#ecco-vs-lamp)" opacity="${P.lampOpacity}"/>`;
+  const X = opts.christmas ? christmasLayers(opts.night) : null;
   const s: string[] = [];
   s.push(`<svg viewBox="0 0 1448 1086" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">`);
   s.push(
@@ -140,10 +145,12 @@ export function vectorSceneSvg(opts: VectorOptions): string {
   // 2 two silhouette ridges
   s.push(`<path d="M0 300 C180 250 330 290 520 262 C720 232 900 292 1100 258 C1260 232 1360 262 1448 246 L1448 440 L0 440Z" fill="${P.ridge1}"/>`);
   s.push(`<path d="M0 340 C220 310 420 350 640 326 C860 300 1060 350 1250 322 C1340 310 1400 326 1448 318 L1448 470 L0 470Z" fill="${P.ridge2}"/>`);
+  if (X) s.push(X.ridge);
   // 3 lawn with a darker foreground band
   s.push(`<rect x="0" y="400" width="1448" height="686" fill="url(#ecco-vs-lawn)"/>`);
   s.push(`<path d="M0 560 L1448 470 L1448 520 L0 640Z" fill="${P.lawnBand}" opacity=".8"/>`);
   s.push(`<path d="M0 1086 L0 860 L520 800 L1010 790 L1448 840 L1448 1086Z" fill="${P.lawnBand}" opacity=".9"/>`);
+  if (X) s.push(X.lawn);
   // 4 the garden path (slate with a highlight line): the battery route lies on it
   const pathPts = "M125 548 L168 540 L320 503 L532 660 L654 704 L744 738 L843 732 L985 688";
   s.push(`<path d="${pathPts}" fill="none" stroke="${P.path}" stroke-width="30" stroke-linecap="round" stroke-linejoin="round" opacity=".92"/>`);
@@ -156,6 +163,7 @@ export function vectorSceneSvg(opts: VectorOptions): string {
   s.push(`<circle cx="1319.5" cy="89.5" r="5" fill="#ff7a6b"/>` + lampGlow(1319.5, 89.5, 34));
   // 6 the main roof and the solar array on it
   s.push(`<path d="M300 498 L480 246 L928 262 L928 474Z" fill="${P.roof}"/>`);
+  if (X) s.push(X.roofMain);
   s.push(`<path d="M480 246 L928 262 L928 290 L500 272Z" fill="${P.roofDark}"/>`);
   s.push(`<path d="M500 298 L810 284 L812 440 L480 452Z" fill="url(#ecco-vs-panel)" stroke="#4a76c2" stroke-width="3"/>`);
   s.push(`<path d="M590 294 L592 446 M690 289 L694 443 M780 286 L784 441 M494 346 L810 332 M488 399 L811 386" stroke="#4a76c2" stroke-width="1.6" opacity=".8" fill="none"/>`);
@@ -175,6 +183,7 @@ export function vectorSceneSvg(opts: VectorOptions): string {
   s.push(`<rect x="905" y="256" width="72" height="222" fill="#6b3d36"/><rect x="899" y="250" width="84" height="12" fill="#4d2a26"/><path d="M905 330 L977 330 M905 400 L977 400" stroke="#4d2a26" stroke-width="2" opacity=".7"/>`);
   // 9 the garage: roof with the second array, the inverter wall, the door wall and the garage door
   s.push(`<path d="M924 478 L990 436 L1306 436 L1349 506 L1112 578 L924 486Z" fill="${P.roof}"/>`);
+  if (X) s.push(X.roofGarage);
   s.push(`<path d="M992 486 L1118 545 L1299 500 L1171 446Z" fill="url(#ecco-vs-panel)" stroke="#4a76c2" stroke-width="3"/>`);
   s.push(`<path d="M924 486 L1112 578 L1112 738 L924 706Z" fill="${P.wallGarage}"/>`);
   s.push(`<path d="M1112 578 L1349 507 L1349 742 L1112 738Z" fill="${P.wallSide}"/>`);
@@ -211,6 +220,7 @@ export function vectorSceneSvg(opts: VectorOptions): string {
   ];
   s.push(`<g>` + lamps.map(([x, y]) => lampGlow(x, y, 46)).join("") + `</g>`);
   s.push(`<g fill="#ffd9a0" opacity="${P.lampOpacity}">` + lamps.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="4"/>`).join("") + `</g>`);
+  if (X) s.push(X.top);
   s.push(`</svg>`);
   return s.join("");
 }

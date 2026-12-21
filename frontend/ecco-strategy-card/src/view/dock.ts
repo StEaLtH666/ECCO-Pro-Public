@@ -43,6 +43,7 @@ export function whyEl(w: WhyModel, geek: boolean): TemplateResult {
       ${w.moreNote ? html`<p class="ecco-caption">${w.moreNote}</p>` : nothing}
       <p class="ecco-caption">${w.statement}</p>
       ${w.neverProposes ? html`<p class="ecco-caption">${w.neverProposes}</p>` : nothing}
+      ${w.assumptions ? html`<p class="ecco-caption ecco-assumptions">${w.assumptions}</p>` : nothing}
       ${geek && w.codes.length ? codesEl(w) : nothing}
     </div>
   </details>`;
@@ -61,7 +62,7 @@ function costEl(day: DayModel): TemplateResult {
   const c = day.cost;
   if (c.between) {
     return html`<div class="ecco-tile ecco-tile--bar ecco-a-import ecco-cost"><div class="ecco-tile__body">
-      <span class="ecco-tile__label">${c.label} <span class="ecco-kind">${KIND_LABEL.estimate}</span></span>
+      <span class="ecco-tile__label">${c.label} <span class="ecco-kind">${c.kindWord}</span></span>
       <span class="ecco-tile__value"><span class="ecco-value" data-state="known"><span class="ecco-value__n">${c.between}</span></span></span>
       <span class="ecco-tile__sub">${c.note}</span>
     </div></div>`;

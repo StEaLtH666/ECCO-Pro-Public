@@ -14,7 +14,7 @@ test('bucketed statistics queries end one millisecond inside the period; hourly 
         assert.equal(m.msg.end_time, new Date(p.endMs).toISOString(), `${kind} ${off} ${m.name}`);
       } else {
         assert.equal(m.msg.end_time, new Date(p.endMs - 1).toISOString(), `${kind} ${off} ${m.name}`);
-        assert.ok(['day', 'month'].includes(m.msg.period));
+        assert.ok(['hour', 'day', 'month'].includes(m.msg.period));
       }
     }
   }

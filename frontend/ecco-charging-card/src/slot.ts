@@ -24,6 +24,8 @@ export interface FreePowerSlot {
   render(ctx: SlotContext): unknown;
   isCall(call: unknown): boolean;
   wantsOpen?(ctx: SlotContext): boolean;
+  /** UI5: can the operation really start now (the master head says Ready only then)? null: the slot cannot say. Optional. */
+  startability?(ctx: SlotContext): { ready: boolean; why: string | null } | null;
   /** The card gives the slot a way to ask for a repaint (a timer inside the slot changed what it draws). Optional. */
   bind?(host: { requestUpdate(): void }): void;
   /** The card is being removed: stop any timer the slot holds. Optional. */

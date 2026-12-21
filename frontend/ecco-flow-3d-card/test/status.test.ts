@@ -6,6 +6,8 @@ import {
   parseLocalTimestamp,
   reserveRuntimeTile,
   resolveDaylight,
+  healthSensorView,
+  reasonCodesOf,
   resolveFreshness,
   resolveHealth,
   resolveReserveRuntime,
@@ -104,7 +106,8 @@ test("armed, starting, failed, completed and standby come from the schedule stat
   assert.equal(resolveSession({ ...base, scheduleStatus: "FAILED" }, NOW, "free_power").tone, "alert");
   assert.equal(resolveSession({ ...base, scheduleStatus: "COMPLETED" }, NOW, "free_power").value, "Completed");
   assert.equal(resolveSession({ ...base, scheduleStatus: "IDLE" }, NOW, "free_power").value, "Standby");
-  assert.equal(resolveSession({ ...base, scheduleStatus: "IDLE" }, NOW, "dump").value, "Ready");
+  // UI5 (L7 C2): an idle Dump reads Standby like an idle Free Power; "Ready" was only "idle and not armed", not a check of the start conditions.
+  assert.equal(resolveSession({ ...base, scheduleStatus: "IDLE" }, NOW, "dump").value, "Standby");
   assert.equal(resolveSession({ ...base, active: "unknown", scheduleStatus: undefined }, NOW, "dump").value, "--");
   assert.equal(resolveSession({ ...base, anyConfigured: false }, NOW, "dump").sub, "Not configured");
 });
@@ -162,6 +165,50 @@ test("health roll-up never hides a warning", () => {
   const allUnknown = resolveHealth(["sensor.ecco_health_supervision"], [], states);
   assert.equal(allUnknown.value, "Unknown");
   assert.equal(resolveHealth([], [], states).value, "--");
+});
+
+test("WARNING is a word of its own: Check, never Unknown", () => {
+  const states: States = {
+    "sensor.ecco_health_rtc": { state: "WARNING", attributes: { reason_codes: ["RTC_STALL_DETECTED"], summary: "Clock stalled" } },
+    "sensor.ecco_health_fallback": { state: "HEALTHY" },
+  };
+  const ids = ["sensor.ecco_health_rtc", "sensor.ecco_health_fallback"];
+  const h = resolveHealth(ids, [], states);
+  assert.equal(h.grade, "WARNING");
+  assert.equal(h.value, "Check");
+  assert.equal(h.tone, "warn");
+  assert.deepEqual(h.warning, ["rtc"]);
+  assert.deepEqual(h.unknown, []);
+  assert.equal(h.sensorCount, 2);
+  assert.equal(healthSensorView("sensor.ecco_health_rtc", states).word, "Warning");
+  // Degraded and failed still outrank a warning.
+  const worse = resolveHealth([...ids, "sensor.ecco_health_x"], [], { ...states, "sensor.ecco_health_x": { state: "DEGRADED" } });
+  assert.equal(worse.value, "Degraded");
+  const worst = resolveHealth([...ids, "sensor.ecco_health_x"], [], { ...states, "sensor.ecco_health_x": { state: "FAILED" } });
+  assert.equal(worst.value, "Attention");
+});
+
+test("a routine clock correction (only RTC_CORRECTION_ACTIVE) reads Healthy with a note; every other WARNING and a stuck correction do not", () => {
+  const id = "sensor.ecco_health_rtc";
+  const routine: States = { [id]: { state: "WARNING", attributes: { reason_codes: ["RTC_CORRECTION_ACTIVE"] } } };
+  assert.deepEqual(healthSensorView(id, routine), { word: "Healthy", note: "clock correction running" });
+  const h = resolveHealth([id], [], routine);
+  assert.equal(h.grade, "HEALTHY");
+  assert.equal(h.value, "Nominal");
+  assert.deepEqual(h.notes, ["clock correction running"]);
+  assert.equal(h.sub, "1 subsystems healthy · clock correction running");
+  // Home Assistant may hand the list over in its text form.
+  assert.deepEqual(reasonCodesOf({ reason_codes: "['RTC_CORRECTION_ACTIVE']" }), ["RTC_CORRECTION_ACTIVE"]);
+  assert.equal(healthSensorView(id, { [id]: { state: "WARNING", attributes: { reason_codes: "['RTC_CORRECTION_ACTIVE']" } } }).word, "Healthy");
+  // Another reason alongside keeps the warning; so does a missing reason list.
+  assert.equal(healthSensorView(id, { [id]: { state: "WARNING", attributes: { reason_codes: ["RTC_CORRECTION_ACTIVE", "RTC_NTP_UNSYNCED"] } } }).word, "Warning");
+  assert.equal(healthSensorView(id, { [id]: { state: "WARNING" } }).word, "Warning");
+  // After 180 s the package itself reports FAILED with RTC_CORRECTION_STUCK: shown as failed, never softened.
+  const stuck: States = { [id]: { state: "FAILED", attributes: { reason_codes: ["RTC_CORRECTION_STUCK"] } } };
+  assert.equal(healthSensorView(id, stuck).word, "Failed");
+  assert.equal(resolveHealth([id], [], stuck).value, "Attention");
+  // And a WARNING-coded correction that has been stuck is not softened if the package still says WARNING with the STUCK code.
+  assert.equal(healthSensorView(id, { [id]: { state: "WARNING", attributes: { reason_codes: ["RTC_CORRECTION_STUCK"] } } }).word, "Warning");
 });
 
 // --- Freshness ----------------------------------------------------------------

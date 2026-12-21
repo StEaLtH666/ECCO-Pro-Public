@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { violations } from "./support/lint.ts";
 import { isPlainAscii } from "../../ecco-design/src/text.ts";
 import {
-  BASIS_WORDS, BINDING_WORDS, BLOCKER_UNKNOWN, BLOCKER_WORDS, COPY, F, INHIBIT_PHRASE, INHIBIT_UNKNOWN, INHIBIT_WORDS, OVERRIDE_DETAIL, OVERRIDE_NAME, REASON_CLAUSES, REFUSAL_UNKNOWN, REFUSAL_WORDS, T,
+  BASIS_WORDS, BINDING_WORDS, BLOCKER_UNKNOWN, BLOCKER_WORDS, COPY, F, INHIBIT_PHRASE, INHIBIT_UNKNOWN, INHIBIT_WORDS, NEED_PLAN_WORDS, NEED_WORDS, OVERRIDE_DETAIL, OVERRIDE_NAME, PLAN_WORDS, REASON_CLAUSES, REFUSAL_UNKNOWN, REFUSAL_WORDS, T,
 } from "../src/copy.ts";
 import { stripTables } from "../src/model/stripFloor.ts";
 
@@ -21,7 +21,7 @@ function lintAll(copy: unknown, path: string): string[] {
 
 test("the static copy has no word Production forbids, is plain ASCII, and is at most 200 characters", () => {
   assert.deepEqual(lintAll(COPY, "COPY"), []);
-  for (const [name, table] of Object.entries({ BLOCKER_WORDS, INHIBIT_WORDS, INHIBIT_PHRASE, OVERRIDE_DETAIL, OVERRIDE_NAME, BASIS_WORDS, REFUSAL_WORDS, BINDING_WORDS, REASON_CLAUSES })) {
+  for (const [name, table] of Object.entries({ BLOCKER_WORDS, INHIBIT_WORDS, INHIBIT_PHRASE, OVERRIDE_DETAIL, OVERRIDE_NAME, BASIS_WORDS, REFUSAL_WORDS, BINDING_WORDS, REASON_CLAUSES, PLAN_WORDS, NEED_WORDS, NEED_PLAN_WORDS })) {
     assert.deepEqual(lintAll(table, name), [], name);
   }
   for (const s of [BLOCKER_UNKNOWN, INHIBIT_UNKNOWN, REFUSAL_UNKNOWN]) assert.deepEqual(violations(s), [], s);
@@ -85,4 +85,33 @@ test("no text advises the owner to end, restore, force, accept or arm anything",
   walk(OVERRIDE_DETAIL);
   walk(REFUSAL_WORDS);
   for (const s of strings) assert.doesNotMatch(s, /\b(END|RESTORE|ACCEPT|FORCE|ARM RECOVERY|Force|Accept|Arm Recovery|Force Restore)\b/, s);
+});
+
+test("UI5: the in-use, rate, cost and switch-on sentences, called with sample values, give clean Production text; every key of the strip's closed lists has its 'you need' word", () => {
+  const strings: string[] = [];
+  const add = (...s: string[]): number => strings.push(...s);
+  add(F.askingManual(60), F.rateOff(185), F.rateOff(null), F.windowIn(F.slotName(1)), F.windowIn(F.slotsName), F.opensIn("16 h 35 min"), F.openNow, F.chargesToNote("your configured target, from inverter slot 1"));
+  add(F.toAddValue(6, "1.3"), F.toAddValue(6, null), F.toAddNote("1.2"), F.toAddDone, F.requestedValue(60), F.requestedNote(true), F.requestedNote(false), F.requestedNone, F.requestedNoneNote(185), F.requestedNoneNote(null));
+  add(F.actualValue(58), F.finishIfStarts("00:38", "00:30", 185), F.finishIfStarts("03:22", null, 60), F.finishShort(76, "05:30"), F.finishAtRate, F.finishNoCurrent, F.roomValue(185, "9.0"), F.roomLimit("11"));
+  add(F.manualSummary("not set", "07:00", "Not used until a target is set."), F.manualSummary("80 %", "05:30", null), F.whyDifferent(100, 1, "Not set"), F.whyDifferent(100, null, "80 %"));
+  add(COPY.cost.estimateLabel, COPY.cost.publishedLabel, COPY.cost.batteryOnly, COPY.cost.tomorrowPartly, COPY.cost.tooShort, ...Object.values(COPY.cost.why));
+  for (const s of strings) {
+    assert.equal(isPlainAscii(s), true, s);
+    assert.ok(s.length <= 200, `${s.length}: ${s}`);
+    assert.deepEqual(violations(s), [], s);
+  }
+  // the switch-on list is a lead and short items: each is clean, and each blocker of the strip's list has its word (the test above keeps BLOCKER_WORDS in step with the strip)
+  for (const k of stripTables().blockers) assert.ok(k in NEED_WORDS, `need word for ${k}`);
+  assert.equal(COPY.inUse.switchOnLead, "To switch on automatic charging you need:");
+  assert.equal(COPY.settings.manualTitleSpare, "Your manual settings (not in use)");
+  assert.equal(COPY.settings.inUseTitle, "In use now");
+  assert.equal(COPY.cost.estimateLabel, "Estimate, today's rates");
+  // D7: no 'fallback' wording in the card's production copy (the words, not the key names)
+  const values: string[] = [...strings];
+  const walk = (v: unknown): void => {
+    if (typeof v === "string") values.push(v);
+    else if (v && typeof v === "object") Object.values(v as Record<string, unknown>).forEach(walk);
+  };
+  walk(COPY);
+  assert.equal(values.some((s) => /fallback/i.test(s)), false);
 });

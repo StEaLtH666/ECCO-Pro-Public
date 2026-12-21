@@ -46,6 +46,8 @@ export const ENTITY_KEYS = Object.freeze([
   'planned_stop_owed', 'baseline_tick_overdue', 'grid_connected',
 ]);
 export const REQUIRED_KEYS = Object.freeze(['recovery_latch', 'f4_button']);
+/** The two chips a view that already shows tonight's plan elsewhere may hide (config hide_chips): the plan chip and the Intelligence suggestion. No safety chip is ever hideable. */
+export const HIDEABLE_CHIPS = Object.freeze(['tonight', 'intent']);
 const ID_RE = /^[a-z_]+\.[a-z0-9_]+$/;
 
 export function validateConfig(cfg) {
@@ -68,6 +70,8 @@ export function validateConfig(cfg) {
   if (cfg.surface !== undefined && !['flat', 'scene', 'dock'].includes(cfg.surface)) errors.push('surface must be flat, scene or dock.');
   if (cfg.perf !== undefined && !['auto', 'low', 'full'].includes(cfg.perf)) errors.push('perf must be auto, low or full.');
   if (cfg.motion !== undefined && !['auto', 'off'].includes(cfg.motion)) errors.push('motion must be auto or off.');
+  if (cfg.hide_chips !== undefined
+      && (!Array.isArray(cfg.hide_chips) || cfg.hide_chips.some((k) => !HIDEABLE_CHIPS.includes(k)))) errors.push('hide_chips must be a list of tonight and intent.');
   return { ok: errors.length === 0, errors };
 }
 
@@ -209,6 +213,11 @@ export const BASIS_TEXT = Object.freeze({
 });
 export const basisText = (t) => BASIS_TEXT[t] || clean(t, 60).toLowerCase();
 
+/** The calm posture while only Gentle automation is switched off (UI5 D3): protection is on, nothing is wrong, nothing is asked of the owner. */
+export const POSTURE_LABEL = 'Protection on';
+export const POSTURE_TEXT = 'Protection only. ECCO is watching and protecting your system. Automatic charging is off by your choice.';
+export const AUTOMATION_OFF_CHIP = 'Automatic charging: off';
+
 export const LEVELS = Object.freeze(['ok', 'active', 'notice', 'attention', 'critical']);
 export const LEVEL_LABEL = Object.freeze({
   ok: 'All clear', active: 'Working', notice: 'Note', attention: 'Needs a look', critical: 'Stopped for safety',
@@ -270,8 +279,12 @@ export function deriveStatus(cfg, getState, nowMs, opts = {}) {
 
   // --- the one sentence, by priority ---
   let level = 'ok';
+  let posture = null;
   let headline;
   let detail = '';
+  // Automation switched off is the owner's choice, not a fault: it is the one NOT_READY reason that is calm (UI5 D3). The posture applies only when
+  // nothing above it in this ladder (latch, stop, alert, running charge, outage, inhibit, unreadable input, safety blocker) speaks.
+  const automationOff = tonight.readiness === 'NOT_READY' && tonight.blockers.some((b) => String(b).toUpperCase() === 'AUTOMATION_DISABLED');
   if (latched) {
     level = 'critical';
     if (latchDown) {
@@ -325,6 +338,19 @@ export function deriveStatus(cfg, getState, nowMs, opts = {}) {
     headline = `ECCO is watching, but Gentle charging is not ready: ${blockerText(safetyBlockers[0])}.`;
     const more = safetyBlockers.length - 1;
     if (more > 0) detail = `${more} more reason${more === 1 ? '' : 's'} are on the Geek dashboard.`;
+  } else if (automationOff) {
+    level = 'ok';
+    posture = 'protection';
+    headline = POSTURE_TEXT;
+  } else if (tonight.readiness === 'NOT_READY') {
+    // Automation is on but Gentle is not ready: a note with the first reason, never a green "All clear" beside an amber "Not ready".
+    level = 'notice';
+    headline = tonight.blockers.length ? `ECCO is watching, but Gentle charging is not ready: ${blockerText(tonight.blockers[0])}.` : 'ECCO is watching, but Gentle charging is not ready.';
+    const more = tonight.blockers.length - 1;
+    if (more > 0) detail = `${more} more reason${more === 1 ? '' : 's'} are on the Geek dashboard.`;
+  } else if (tonight.readinessText && tonight.readinessTone === 'notice') {
+    level = 'notice';
+    headline = tonight.readiness === null ? 'Gentle readiness cannot be read, so ECCO cannot say that all is clear.' : `ECCO is watching, but Gentle readiness reads ${clean(tonight.readiness, 30)}.`;
   } else {
     level = 'ok';
     headline = 'All clear. ECCO is watching and nothing needs you.';
@@ -337,10 +363,11 @@ export function deriveStatus(cfg, getState, nowMs, opts = {}) {
 
   // --- chips (small facts, never advice) ---
   const chips = [];
-  if (tonight.readinessText) chips.push({ tone: tonight.readinessTone, text: tonight.readinessText });
+  if (posture === 'protection') chips.push({ key: 'auto', tone: 'info', text: AUTOMATION_OFF_CHIP });
+  else if (tonight.readinessText) chips.push({ key: 'readiness', tone: tonight.readinessTone, text: tonight.readinessText });
   if (hold && !inhibitTokens.length) chips.push({ tone: 'notice', text: holdText(heldBy) });
   else if (inhibitTokens.length && !latched) chips.push({ tone: 'notice', text: `${inhibitTokens.length} start inhibit${inhibitTokens.length === 1 ? '' : 's'}` });
-  if (tonight.intentText) chips.push({ tone: 'info', text: tonight.intentText });
+  if (tonight.intentText) chips.push({ key: 'intent', tone: 'info', text: tonight.intentText });
   if (gridOut && !outageSaid) chips.push({ tone: 'notice', text: 'GRID OUTAGE: mains supply lost' });
   if (gridUnknown) chips.push({ tone: 'info', text: 'Grid power unknown' });
 
@@ -363,7 +390,7 @@ export function deriveStatus(cfg, getState, nowMs, opts = {}) {
   };
 
   const accent = E.gentle_active.on ? 'gentle' : E.free_power_active.on ? 'free' : E.dump_active.on ? 'dump' : 'info';
-  return { level, levelLabel: LEVEL_LABEL[level], accent, headline, detail, tonight, chips, f4, latched, notes, inhibits: inhibitTokens, grid: gridState };
+  return { level, levelLabel: posture === 'protection' ? POSTURE_LABEL : LEVEL_LABEL[level], posture, accent, headline, detail, tonight, chips, f4, latched, notes, inhibits: inhibitTokens, grid: gridState };
 }
 
 /** The mains word of the grid-connected flag: 'connected' (on), 'outage' (exactly off), else 'unknown' (also when it is not configured). */
@@ -3561,6 +3588,7 @@ const ICON = Object.freeze({
   notice: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/>',
   attention: '<path d="M12 4l9.5 16.5h-19z"/><path d="M12 10v4.5M12 17.5v.01"/>',
   critical: '<path d="M8.2 3h7.6L21 8.2v7.6L15.8 21H8.2L3 15.8V8.2z"/><path d="M12 8v5M12 16v.01"/>',
+  protect: '<path d="M12 3l7 3v5.5c0 4.2-2.9 7.6-7 9.5-4.1-1.9-7-5.3-7-9.5V6z"/><path d="M9 12l2.2 2.2L15 10"/>',
 });
 const ACCENT_CLASS = Object.freeze({ gentle: 'ecco-a-gentle', free: 'ecco-a-free', dump: 'ecco-a-dump', info: 'ecco-t-info' });
 const CHIP_TONE = Object.freeze({ good: 'ecco-t-ok', notice: 'ecco-t-warn', info: 'ecco-t-info' });
@@ -3569,7 +3597,7 @@ const CHIP_TONE = Object.freeze({ good: 'ecco-t-ok', notice: 'ecco-t-warn', info
 export function stripClass(model, ui = {}) {
   const surface = ui.surface === 'scene' ? ' ecco-strip--scene' : '';
   switch (model.level) {
-    case 'ok': return `ecco-strip ecco-t-ok ecco-strip--calm${surface}`;
+    case 'ok': return `ecco-strip ${model.posture === 'protection' ? 'ecco-t-info' : 'ecco-t-ok'} ecco-strip--calm${surface}`;
     case 'active': return `ecco-strip ${ACCENT_CLASS[model.accent] || ACCENT_CLASS.info}${surface}`;
     case 'critical': return `ecco-strip ecco-t-alert ecco-strip--loud${surface}`;
     default: return `ecco-strip ecco-t-warn${surface}`;
@@ -3578,8 +3606,8 @@ export function stripClass(model, ui = {}) {
 /** A loud (stopped) strip is an alert, every other one a polite status (a screen reader announces the stop). */
 export const stripRole = (model) => (model.level === 'critical' ? 'alert' : 'status');
 
-export function renderOrb(level) {
-  return `<svg class="ecco-icon ecco-icon--lg" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICON[level] || ICON.ok}</svg>`;
+export function renderOrb(level, posture = null) {
+  return `<svg class="ecco-icon ecco-icon--lg" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${posture === 'protection' ? ICON.protect : ICON[level] || ICON.ok}</svg>`;
 }
 
 /** "Tonight 00:30 to 05:30, to 80 %": one chip (the ring of the first version moved into the words). */
@@ -3592,10 +3620,12 @@ export function renderTonight(t) {
   return `<span class="ecco-chip ecco-chip--tone ecco-t-info" data-part="tonight"${t.basis ? ` title="${esc(t.basis)}"` : ''}>${esc(text)}</span>`;
 }
 
-export function renderChips(chips, tonight) {
-  const t = tonight ? renderTonight(tonight) : '';
-  if (!chips.length && !t) return '';
-  return `<div class="ecco-strip__chips" data-part="chips">${t}${chips.map((c) => `<span class="ecco-chip ecco-chip--tone ${CHIP_TONE[c.tone] || 'ecco-t-info'}">${esc(c.text)}</span>`).join('')}</div>`;
+/** `hide` (config hide_chips) may name only the plan chip ('tonight') and the Intelligence suggestion ('intent'); every other chip is always drawn. */
+export function renderChips(chips, tonight, hide = []) {
+  const t = tonight && !hide.includes('tonight') ? renderTonight(tonight) : '';
+  const shown = chips.filter((c) => !(c.key && c.key === 'intent' && hide.includes('intent')));
+  if (!shown.length && !t) return '';
+  return `<div class="ecco-strip__chips" data-part="chips">${t}${shown.map((c) => `<span class="ecco-chip ecco-chip--tone ${CHIP_TONE[c.tone] || 'ecco-t-info'}">${esc(c.text)}</span>`).join('')}</div>`;
 }
 
 /** The text block: level word, headline, detail, notes and chips. */
@@ -3604,7 +3634,7 @@ export function renderBody(model, ui = {}) {
   const detail = model.detail ? `<p class="ecco-strip__text">${esc(model.detail)}</p>` : '';
   const notes = model.notes.length ? `<p class="ecco-strip__text ecco-strip__notes">${model.notes.map(esc).join(' ')}</p>` : '';
   return `<div class="ecco-strip__level">${title}${esc(model.levelLabel)}</div>`
-    + `<p class="ecco-strip__title" data-part="headline">${esc(model.headline)}</p>${detail}${notes}${renderChips(model.chips, model.tonight)}`;
+    + `<p class="ecco-strip__title" data-part="headline">${esc(model.headline)}</p>${detail}${notes}${renderChips(model.chips, model.tonight, ui.hideChips || [])}`;
 }
 
 /** The emergency region in two parts, so the pressed or focused button is never replaced by a text change. */
@@ -3628,7 +3658,7 @@ export function renderF4(f4, ui = {}) {
 export function renderStatus(model, ui = {}) {
   const live = stripRole(model) === 'alert' ? 'role="alert"' : 'role="status" aria-live="polite"';
   return `<div class="ecco-scope"><div class="${stripClass(model, ui)}" data-level="${esc(model.level)}"${ui.surface ? ` data-surface="${esc(ui.surface)}"` : ''} ${live} data-f4mode="${model.f4.mode}">`
-    + `<span class="ecco-orb" aria-hidden="true">${renderOrb(model.level)}</span>`
+    + `<span class="ecco-orb" aria-hidden="true">${renderOrb(model.level, model.posture)}</span>`
     + `<div class="ecco-strip__body">${renderBody(model, ui)}</div>${renderF4(model.f4, ui)}</div></div>`;
 }
 
@@ -3649,11 +3679,11 @@ export const SKELETON = '<div class="ecco-scope"><div class="ecco-strip" data-re
 export function regionPlan(model, ui = {}) {
   return {
     attrs: {
-      class: stripClass(model, ui), 'data-level': model.level, 'data-surface': ui.surface || 'flat',
+      class: stripClass(model, ui), 'data-level': model.level, 'data-posture': model.posture || null, 'data-surface': ui.surface || 'flat',
       role: stripRole(model), 'aria-live': stripRole(model) === 'alert' ? null : 'polite', 'data-f4mode': model.f4.mode,
     },
     f4Visible: model.f4.visible,
-    html: { orb: renderOrb(model.level), body: renderBody(model, ui), f4text: renderF4Text(model.f4, ui), f4btn: renderF4Button(model.f4) },
+    html: { orb: renderOrb(model.level, model.posture), body: renderBody(model, ui), f4text: renderF4Text(model.f4, ui), f4btn: renderF4Button(model.f4) },
   };
 }
 
@@ -3780,7 +3810,7 @@ export class EccoStatusStripCard extends Base {
       const look = this._look();
       model = this._model();
       const pend = this._pressedAt !== null && this._now() - this._pressedAt < F4_PENDING_MS && model.f4.state !== 'VERIFIED' && model.f4.state !== 'UNCONFIRMED';
-      ui = { title: this._cfg.title === undefined ? '' : this._cfg.title, f4PendingText: pend ? 'Stop sent. Waiting for the dongle to confirm.' : '', surface: look.surface };
+      ui = { title: this._cfg.title === undefined ? '' : this._cfg.title, f4PendingText: pend ? 'Stop sent. Waiting for the dongle to confirm.' : '', surface: look.surface, hideChips: Array.isArray(this._cfg.hide_chips) ? this._cfg.hide_chips : [] };
       this._seen = { objs: stateObjects(this._cfg, this._hass.states), look: look.key, tz: (this._hass.config && this._hass.config.time_zone) || '', minute: Math.floor(this._now() / 60000) };
     }
     this.renderCount += 1;

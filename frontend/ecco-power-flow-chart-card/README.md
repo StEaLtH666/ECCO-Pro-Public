@@ -8,10 +8,29 @@ own SVG drawing: no third-party chart library, no build step. Status: source and
 | Period | Draws | Data (read-only websocket queries) |
 |---|---|---|
 | Today, Yesterday | Solar, House, Battery, Grid power and the battery SOC over the local day (the 23 and 25 hour days of a clock change included) | `history/history_during_period` (minimal response); when the recorder no longer holds the day, `recorder/statistics_during_period` hourly means, and the card says so |
-| This week (Mon to Sun), This month, This year, Last year | Energy per day (week, month) or per month (year): Solar, House, Battery net, Grid net, SOC mean, with totals and "Self-powered" beneath | `recorder/statistics_during_period`, statistic `change` of the energy counters (state_class total_increasing) |
+| This week (Mon to Sun), This month, This year, Last year | Energy per day (week, month) or per month (year): Solar, House, Battery net, Grid net, SOC mean, with totals and "Self-powered" beneath | `recorder/statistics_during_period`, statistic `change` of the energy counters (state_class total_increasing); a year also reads the DAILY change of the four counters of the Self-powered split (one more message) |
+
+The day totals come from the HOURLY `change` of the energy counters (a day is the sum of its hours; the hours also feed the Self-powered split).
+
+## Self-powered (an estimate)
+
+Self-powered is the share of the house's use that did **not come from the grid**: solar and battery both count, and grid energy that only
+charges the battery is **not** counted as house use. The old figure divided all grid import by house use, so a night of grid charge made it read 0 percent
+while the battery supplied the house next morning. Per time bucket (an hour in the day views, a day in the week, month and year views) the card works out:
+
+- solar to the house = min(solar, house); solar to the battery = min(battery in, solar - solar to the house);
+- grid to the battery = min(import, battery in - solar to the battery); grid to the house = clamp(import - grid to the battery, 0, house);
+- Self-powered = 1 - sum of the grid to the house / sum of the house use (buckets are summed, never an average of percentages).
+
+It needs the `solar`, `house`, `import` and `charge` energy counters. Without them (or when its buckets cover under 90 percent of the period's house use) the card shows the old
+ratio and labels it **Lower bound**. The tile says **Estimate** and a one-line definition sits under the totals: the counters have a resolution of 0.1 kWh and the battery's
+charging losses are not known, so the figure can be a little low.
 
 Previous and next page any period; next stops at the present. Tapping a legend chip hides a series (view state only; nothing is stored).
-Hover or touch shows a tooltip kept inside the card. Gaps stay gaps: an unavailable or unknown reading is never
+Hover or touch shows a tooltip kept inside the chart, and only over the plot (not over the period buttons, the legend or the totals); on a touch screen it sits above the finger and
+stays until the next tap. The chart is drawn at the inner width of its box with ONE height rule (`chartHeight`): 300 px on a phone, 0.62 of the width from 420 px (300 to 380), 0.40 from 700 px
+(380 to 440), 0.30 from 1200 px (440 to 520), at most 70 percent of the viewport height on a landscape phone. On a phone the axis labels are thinned (a day every 6 hours, a month 1, 10, 20, 30, a year by initial),
+the Level axis keeps a narrow margin and the legend, signs and totals are compacted. In the long views the Level is a daily (year: monthly) average and says so. Gaps stay gaps: an unavailable or unknown reading is never
 interpolated. A quiet series is NOT a gap: Home Assistant stores a state only when it CHANGES, so a reading that holds for hours (the battery at exactly
 3 kW through a whole charge, a solar sensor at 0 W all night) has one row; the card holds that last VALUE across the quiet, as Home Assistant's own history graph does
 (UIFIX, isolated Home Assistant finding D2-10), **but only while the recorder was running**: when not one of the drawn series recorded anything for more than 15 minutes
@@ -49,6 +68,7 @@ energy:                        # long-term statistics of the cumulative counters
 today:                         # the running daily counters, for today's totals
   solar: sensor.<id>
 refresh_s: 300                 # re-query the current period this often (30 to 3600)
+chart_height: 420              # optional: a fixed chart height in px (200 to 800); the default follows the width
 ```
 
 ## Read-only

@@ -48,6 +48,29 @@ export interface SessionExtraIds {
   plan_export_hold?: string;
   /** The three Gentle flags: the master cards combine them themselves (data map F-3). */
   gentle?: { active?: string; snapshot_valid?: string; operation_in_progress?: string };
+  /** The start-condition readings (UI5 lane C): a Ready badge says Ready only when none of them holds the start. Each key is optional; an absent one is not evaluated, a configured one that cannot be read holds the start. */
+  gates?: GateIds;
+}
+
+/** The entities the start-condition reading takes. All optional. */
+export interface GateIds {
+  /** binary_sensor: the dongle's telemetry is arriving (must read on). */
+  telemetry_online?: string;
+  /** binary_sensor: the inverter configuration readback is arriving (must read on). */
+  configuration_online?: string;
+  /** binary_sensor: the clock is trusted for timed sessions (must read on). */
+  time_trusted?: string;
+  /** binary_sensor: a clock correction is running (must read off). */
+  rtc_correction?: string;
+  /** binary_sensor: a manual inverter write is in progress (must read off). */
+  manual_write?: string;
+  /** binary_sensor: the Home Assistant start gate of this operation, when that package is installed (must read on; its blocked_by list says why not). */
+  start_gate?: string;
+}
+
+/** What the start-condition readings say: the plain-words reasons the start is held (empty: nothing holds it). */
+export interface GateRead {
+  reasons: string[];
 }
 
 /** The three Gentle lease flags read as booleans; null is unreadable. */

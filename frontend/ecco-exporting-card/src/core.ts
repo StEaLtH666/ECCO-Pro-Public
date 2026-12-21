@@ -9,7 +9,9 @@ import type { ControllerHost } from "../../ecco-session-kit/src/controller.ts";
 import type { Scheduler } from "../../ecco-session-kit/src/confirm.ts";
 import type { SessionVM } from "../../ecco-session-kit/src/vm.ts";
 import type { TemplateResult } from "lit";
-import { configIds, normaliseConfig } from "./config.ts";
+import { configIds, gateIdsOf, normaliseConfig } from "./config.ts";
+import { SLOT_COUNT, touSlotIds } from "../../ecco-energy-actions-card/src/plan/adapter.ts";
+import { slotBlock } from "./model/slotMargin.ts";
 import type { ExportingConfig } from "./config.ts";
 import { FOLD, SCRIPT_REFUSALS } from "./copy.ts";
 import { exportFold } from "./model/fold.ts";
@@ -52,14 +54,19 @@ export class ExportingCore {
     this.ctl = new SessionController({
       kind: "dump",
       config: () => ({ dump_to_grid: cfg.dump_to_grid, free_power: cfg.free_power }),
-      extra: () => ({ start_inhibit: s.start_inhibit, request_ack: s.request_ack, plan_export_hold: EXPORT_HOLD_ID, gentle: cfg.gentle }),
+      extra: () => ({ start_inhibit: s.start_inhibit, request_ack: s.request_ack, plan_export_hold: EXPORT_HOLD_ID, gentle: cfg.gentle, gates: gateIdsOf(cfg) }),
       host: this.host,
       options: (states, now) => {
         // the guarded start script refuses a stop level below the reserve, or one of them unreadable: the card says so first
         const ctl = this.ctl;
         const stopId = cfg.dump_to_grid.stop_soc;
         const stop = ctl ? ctl.staged.value("stop_soc", toNumber(states[stopId]?.state), now) : toNumber(states[stopId]?.state);
-        return { startBlock: startPrecheck(reserveView(states).pct, stop) };
+        const pre = startPrecheck(reserveView(states).pct, stop);
+        if (pre !== null) return { startBlock: pre };
+        // UI5: the dongle also refuses an export that would run into a charging slot of the inverter (the card needs the dongle's name to read the six slots)
+        const durId = cfg.dump_to_grid.duration;
+        const dur = ctl ? ctl.staged.value("duration", toNumber(states[durId]?.state), now) : toNumber(states[durId]?.state);
+        return { startBlock: slotBlock(states, cfg.device, now, this.host.timeZone?.(), dur) };
       },
       scriptRefusal: (code) => SCRIPT_REFUSALS[code] ?? null,
       scriptResultId: () => PLAN_CONTROL_IDS.last_result,
@@ -69,7 +76,15 @@ export class ExportingCore {
 
   /** Every entity the card reads (for the render gate). */
   ids(): string[] {
-    return this.config ? configIds(this.config, [EFFECTIVE_RESERVE_ID, EXPORT_HOLD_ID, PLAN_CONTROL_IDS.last_result]) : [];
+    if (!this.config) return [];
+    const slots: string[] = [];
+    if (this.config.device) {
+      for (let n = 1; n <= SLOT_COUNT; n += 1) {
+        const s = touSlotIds(this.config.device, n);
+        slots.push(s.time, s.charge);
+      }
+    }
+    return configIds(this.config, [EFFECTIVE_RESERVE_ID, EXPORT_HOLD_ID, PLAN_CONTROL_IDS.last_result, ...slots]);
   }
 
   compute(): Computed | null {

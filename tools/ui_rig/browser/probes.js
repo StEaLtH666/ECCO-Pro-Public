@@ -480,7 +480,9 @@
   P.identity = function () {
     const count = (sel) => { let n = 0; rig.walk((el) => { if (el.matches && el.matches(sel)) n++; return true; }); return n; };
     const shells = [];
-    rig.walk((el) => { if (el.matches && el.matches('ecco-scene-shell')) shells.push({ crop: el.getAttribute('crop') || (el._config && el._config.crop) || null }); return true; });
+    // UI5 (lane B): the focus view the shell was given (data-focus on its inner shell element, else its configuration); 'none' when the page names none
+    const focusOf = (el) => { const inner = el.shadowRoot && el.shadowRoot.querySelector('[data-focus]'); return (inner && inner.getAttribute('data-focus')) || el.getAttribute('data-focus') || (el._config && el._config.focus) || null; };
+    rig.walk((el) => { if (el.matches && el.matches('ecco-scene-shell')) shells.push({ crop: el.getAttribute('crop') || (el._config && el._config.crop) || null, focus: focusOf(el) }); return true; });
     const closedDetails = [];
     rig.walk((el) => { if (el.tagName === 'DETAILS' && !el.open) closedDetails.push({ path: pathOf(el), text: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200) }); return true; });
     return { shells, titleChips: count('.ecco-title-chip'), orbs: count('.ecco-orb'), closedDetails, stopped: count('[data-stopped]') };

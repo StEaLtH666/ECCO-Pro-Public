@@ -255,7 +255,7 @@ export function resolveSession(input: SessionInputs, nowMs: number, kind: "free_
     const completed = schedule === "COMPLETED";
     return {
       phase: completed ? "completed" : "standby",
-      value: completed ? "Completed" : kind === "dump" ? "Ready" : "Standby",
+      value: completed ? "Completed" : "Standby",
       sub: completed ? "Last scheduled run completed" : "No session running",
       tone: "muted",
       remainingMin: null,
@@ -320,7 +320,7 @@ export function minutesOfDay(d: Date): number {
 // ---------------------------------------------------------------------------
 // Health roll-up
 
-export type HealthGrade = "HEALTHY" | "DEGRADED" | "FAILED" | "UNKNOWN";
+export type HealthGrade = "HEALTHY" | "DEGRADED" | "WARNING" | "FAILED" | "UNKNOWN";
 
 export interface HealthView {
   grade: HealthGrade;
@@ -329,8 +329,14 @@ export interface HealthView {
   tone: Tone;
   failed: string[];
   degraded: string[];
+  /** Sensors reporting WARNING (the health package's word for "look at this", for example while the inverter clock is corrected). */
+  warning: string[];
   unknown: string[];
   attention: string[];
+  /** Short notes for routine, self-clearing conditions counted as healthy (a clock correction under way). */
+  notes: string[];
+  /** How many subsystem sensors are configured: the denominator of "N of N healthy". */
+  sensorCount: number;
 }
 
 function shortName(entityId: string): string {
@@ -341,33 +347,80 @@ function shortName(entityId: string): string {
     .replace(/_/g, " ");
 }
 
+/** The health package's reason code for a routine inverter clock correction that is still inside its 180 s allowance. */
+export const RTC_CORRECTION_ACTIVE_CODE = "RTC_CORRECTION_ACTIVE";
+export const RTC_CORRECTION_NOTE = "clock correction running";
+
+/** The reason codes a health sensor lists, whether Home Assistant hands them over as a list or as its text form. */
+export function reasonCodesOf(attrs: Record<string, unknown> | undefined): string[] {
+  const raw = attrs?.reason_codes;
+  if (Array.isArray(raw)) return raw.filter((c): c is string => typeof c === "string").map((c) => c.trim().toUpperCase());
+  if (typeof raw === "string") return raw.toUpperCase().match(/[A-Z][A-Z0-9_]+/g) ?? [];
+  return [];
+}
+
+export type HealthWord = "Healthy" | "Degraded" | "Warning" | "Failed" | "Unknown";
+
+export interface HealthSensorView {
+  word: HealthWord;
+  /** Set for a routine WARNING that is counted as healthy (see RTC_CORRECTION_NOTE). */
+  note?: string;
+}
+
+/**
+ * One subsystem sensor in words. The health package emits HEALTHY, DEGRADED, WARNING, FAILED and UNKNOWN. A WARNING whose only reason is a
+ * clock correction inside its 180 s allowance is the routine case and reads Healthy with a note. The package turns a correction that lasts
+ * 180 s into FAILED itself, so a stuck correction is never softened here, and any other reason code keeps the warning.
+ */
+export function healthSensorView(id: string, states: States): HealthSensorView {
+  const s = (stateOf(states, id) ?? "").trim().toUpperCase();
+  if (s === "HEALTHY") return { word: "Healthy" };
+  if (s === "DEGRADED") return { word: "Degraded" };
+  if (s === "FAILED") return { word: "Failed" };
+  if (s === "WARNING") {
+    const codes = reasonCodesOf(attrsOf(states, id));
+    if (codes.length === 1 && codes[0] === RTC_CORRECTION_ACTIVE_CODE) return { word: "Healthy", note: RTC_CORRECTION_NOTE };
+    return { word: "Warning" };
+  }
+  return { word: "Unknown" };
+}
+
 /**
  * Worst-of roll-up over the configured subsystem sensors. Nothing is hidden:
- * a FAILED subsystem is "Attention", a DEGRADED one "Degraded", any unknown
- * one is named, and attention binary_sensors that are on are listed.
+ * a FAILED subsystem is "Attention", a DEGRADED one "Degraded", a WARNING one
+ * "Check", any unknown one is named, and attention binary_sensors that are on
+ * are listed.
  */
 export function resolveHealth(sensorIds: string[], attentionIds: string[], states: States): HealthView {
   const failed: string[] = [];
   const degraded: string[] = [];
+  const warning: string[] = [];
   const unknown: string[] = [];
+  const notes: string[] = [];
   for (const id of sensorIds) {
-    const s = (stateOf(states, id) ?? "").trim().toUpperCase();
-    if (s === "FAILED") failed.push(shortName(id));
-    else if (s === "DEGRADED") degraded.push(shortName(id));
-    else if (s !== "HEALTHY") unknown.push(shortName(id));
+    const v = healthSensorView(id, states);
+    if (v.word === "Failed") failed.push(shortName(id));
+    else if (v.word === "Degraded") degraded.push(shortName(id));
+    else if (v.word === "Warning") warning.push(shortName(id));
+    else if (v.word === "Unknown") unknown.push(shortName(id));
+    else if (v.note && !notes.includes(v.note)) notes.push(v.note);
   }
   const attention = attentionIds.filter((id) => classifyOnOff(stateOf(states, id)) === "on").map(shortName);
+  const sensorCount = sensorIds.length;
   const total = sensorIds.length + attentionIds.length;
-  if (total === 0) return { grade: "UNKNOWN", value: "--", sub: "No health entities configured", tone: "muted", failed, degraded, unknown, attention };
+  const base = { failed, degraded, warning, unknown, attention, notes, sensorCount };
+  if (total === 0) return { grade: "UNKNOWN", value: "--", sub: "No health entities configured", tone: "muted", ...base };
   const list = (xs: string[]) => xs.slice(0, 2).join(", ") + (xs.length > 2 ? ` +${xs.length - 2}` : "");
   if (failed.length > 0 || attention.length > 0) {
     const names = [...failed, ...attention];
-    return { grade: "FAILED", value: "Attention", sub: list(names), tone: "alert", failed, degraded, unknown, attention };
+    return { grade: "FAILED", value: "Attention", sub: list(names), tone: "alert", ...base };
   }
-  if (degraded.length > 0) return { grade: "DEGRADED", value: "Degraded", sub: list(degraded), tone: "warn", failed, degraded, unknown, attention };
-  if (unknown.length === sensorIds.length && sensorIds.length > 0) return { grade: "UNKNOWN", value: "Unknown", sub: "Health entities unavailable", tone: "muted", failed, degraded, unknown, attention };
-  if (unknown.length > 0) return { grade: "HEALTHY", value: "Nominal", sub: `${unknown.length} unknown: ${list(unknown)}`, tone: "ok", failed, degraded, unknown, attention };
-  return { grade: "HEALTHY", value: "Nominal", sub: `${sensorIds.length} subsystems healthy`, tone: "ok", failed, degraded, unknown, attention };
+  if (degraded.length > 0) return { grade: "DEGRADED", value: "Degraded", sub: list(degraded), tone: "warn", ...base };
+  if (warning.length > 0) return { grade: "WARNING", value: "Check", sub: list(warning), tone: "warn", ...base };
+  if (unknown.length === sensorIds.length && sensorIds.length > 0) return { grade: "UNKNOWN", value: "Unknown", sub: "Health entities unavailable", tone: "muted", ...base };
+  const noteText = notes.length > 0 ? ` · ${notes.join(", ")}` : "";
+  if (unknown.length > 0) return { grade: "HEALTHY", value: "Nominal", sub: `${unknown.length} unknown: ${list(unknown)}${noteText}`, tone: "ok", ...base };
+  return { grade: "HEALTHY", value: "Nominal", sub: `${sensorIds.length} subsystems healthy${noteText}`, tone: "ok", ...base };
 }
 
 // ---------------------------------------------------------------------------

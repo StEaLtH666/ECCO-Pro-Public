@@ -20,10 +20,16 @@
 # evaluates itself: stop needs owner, operator decision, import above ceiling, blind monitor), ALR_CHARGE_NO_LEASE (the optional net: the battery
 # charging above 300 W at night with no ECCO lease, only during a commissioning session), ALR_BRIDGE_LOST (CRITICAL, the bridge dead-man's own key, RN-X1),
 # ALR_READINESS_LOST and ALR_INVENTORY_EXPIRING (WARN, HA-08: unattended Gentle must not lapse silently), ALR_GENTLE_STOPPED (WARN, HA-31: a protective stop of a Gentle lease),
+# ALR_IMPORT_ELEVATED (WARN, 20 Dec 2026: the import stayed above 10.5 kW for two minutes, still inside the 11 kW limit; see the import rule below),
 # and two INFO keys that other packages raise through the raise script: ALR_GENTLE_NIGHT (the nightly scheduler, HA-19) and ALR_SCHEDULE_DISARMED (the schedule gate, HA-18).
 # ALR_DRILL is the drill's own key.
 #
-# NOT SESSION-GATED: ALR_IMPORT_HIGH (10500 W for 10 s) and every dongle-state alert. SESSION-GATED: the runner dead-man and the charging net.
+# THE IMPORT RULE (owner decision 20 Dec 2026, replacing "10500 W for 10 s"): the ALARM ALR_IMPORT_HIGH is the owner's 11 kW import ceiling (above 11000 W for 10 s). The inverter's own
+# cheap-rate night charge (about 9 kW) plus an ordinary house load reads 9.8 kW and peaks at 10.5 to 10.7 kW for seconds to a minute whenever a fridge, kettle or oven runs: that is the owner's
+# normal night and must not ring an alarm that repeats every 30 s until acknowledged and latches. Between the two limits there is a WARN, ALR_IMPORT_ELEVATED: the import has stayed above
+# 10500 W for a continuous two minutes. A WARN is one push plus a repeat every 5 minutes while it holds; it never latches and never rings the alarm channel.
+#
+# NOT SESSION-GATED: ALR_IMPORT_HIGH (11000 W for 10 s), ALR_IMPORT_ELEVATED (10500 W for two minutes) and every dongle-state alert. SESSION-GATED: the runner dead-man and the charging net.
 # The webhook id of the runner receiver is a SECRET (secrets.yaml, key ecco_alert_webhook_id), never in this repository.
 
 template:
@@ -34,11 +40,31 @@ template:
         device_class: problem
         delay_on: "00:00:10"
         delay_off: "00:00:10"
-        state: "{{ (states('sensor.ecco_grid_power') | float(0)) > 10500 }}"
+        state: "{{ (states('sensor.ecco_grid_power') | float(0)) > 11000 }}"
         attributes:
           key: ALR_IMPORT_HIGH
           level: ALARM
-          text: "Grid import is above 10.5 kW. Switch off large loads. ECCO lowers its own charging where it can; it does not control other loads or the inverter's own time-of-use charging."
+          text: "Grid import is above 11 kW. Switch off large loads. ECCO lowers its own charging where it can; it does not control other loads or the inverter's own time-of-use charging."
+
+      # The WARN below the alarm (owner decision 20 Dec 2026): the import has stayed above 10.5 kW for a continuous two minutes. delay_on 2 minutes means a fridge, kettle or oven peak
+      # (seconds to well under two minutes in the measured night) never raises it, and a dip below the line restarts the count. delay_off 30 s (inside the 30 to 60 s
+      # range) so that an import hovering around the line does not clear and re-raise a fresh WARN at every dip: a new WARN needs a fresh two minutes above the line. Not longer than 30 s: a delayed
+      # template sensor restores its last state across a Home Assistant restart and then runs its clear delay from the start, so a 60 s delay would let the 60 s start-up resync list a WARN
+      # whose condition is already gone (measured in the isolated Home Assistant, 20 Dec 2026); 30 s turns it off first.
+      # It stays quiet while the alarm sensor above is on: the owner is never given a WARN on top of a running alarm (the alarm already says it louder, and it clears this one 30 s later).
+      # An unavailable or unknown grid power reads 0 and so reads off, exactly as the alarm sensor does.
+      - name: ECCO Alert H1b Import Elevated
+        unique_id: ecco_alert_h1b_import_elevated
+        device_class: problem
+        delay_on: "00:02:00"
+        delay_off: "00:00:30"
+        state: >-
+          {{ (states('sensor.ecco_grid_power') | float(0)) > 10500
+             and not is_state('binary_sensor.ecco_alert_h1_import_high', 'on') }}
+        attributes:
+          key: ALR_IMPORT_ELEVATED
+          level: WARN
+          text: "Grid import has stayed above 10.5 kW for two minutes. This is inside ECCO's 11 kW limit. If you can, switch off a large load."
 
       - name: ECCO Alert H4 Dongle Flags
         unique_id: ecco_alert_h4_dongle_flags
@@ -467,9 +493,9 @@ automation:
                     entity: "{{ repeat.item }}"
                     mode: RAISE
 
-  # ---- HA-265: import above 10.5 kW for 10 s -------------------------------------------------------------------------------------------------------
+  # ---- HA-265: import above 11 kW for 10 s (the alarm; until 20 Dec 2026 the limit was 10.5 kW) ---------------------------------------------------------
   - id: ecco_alert_import_high
-    alias: "ECCO ALERT - import above 10.5 kW"
+    alias: "ECCO ALERT - import above 11 kW"
     mode: queued
     max: 5
     max_exceeded: silent
@@ -487,6 +513,29 @@ automation:
       - action: script.ecco_alert_from_condition
         data:
           entity: binary_sensor.ecco_alert_h1_import_high
+          mode: "{{ 'RAISE' if trigger.id == 'raise' else 'CLEAR' }}"
+
+  # ---- the WARN below the alarm: import above 10.5 kW for two minutes (20 Dec 2026). Raised and cleared through the same generic script as the alarm; a WARN
+  # never latches, is not session-gated and uses the high-priority push, never the alarm channel. Its 5 minute repeat is ecco_alert_warn_repeat below.
+  - id: ecco_alert_import_elevated
+    alias: "ECCO ALERT - import above 10.5 kW for two minutes"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.ecco_alert_h1b_import_elevated
+        to: "on"
+        id: raise
+      - trigger: state
+        entity_id: binary_sensor.ecco_alert_h1b_import_elevated
+        from: "on"
+        to: "off"
+        id: clear
+    actions:
+      - action: script.ecco_alert_from_condition
+        data:
+          entity: binary_sensor.ecco_alert_h1b_import_elevated
           mode: "{{ 'RAISE' if trigger.id == 'raise' else 'CLEAR' }}"
 
   # ---- HA-266: the dongle is unavailable for 60 s --------------------------------------------------------------------------------------------------
@@ -657,13 +706,20 @@ automation:
       - repeat:
           for_each:
             - binary_sensor.ecco_alert_cond_deadman_pre
+            - binary_sensor.ecco_alert_h1b_import_elevated
           sequence:
-            - condition: template
-              value_template: "{{ is_state(repeat.item, 'on') and state_attr(repeat.item, 'level') == 'WARN' }}"
-            - action: script.ecco_alert_from_condition
-              data:
-                entity: "{{ repeat.item }}"
-                mode: REPEAT
+            # An if / then and not a bare condition: a condition that fails inside a loop must never end the pass for the items after it (one WARN that is off must not hide another that is on).
+            # The import WARN is never repeated on top of a running import alarm (it clears itself 30 s after the alarm sensor turns on).
+            - if:
+                - condition: template
+                  value_template: >-
+                    {{ is_state(repeat.item, 'on') and state_attr(repeat.item, 'level') == 'WARN'
+                       and not (repeat.item == 'binary_sensor.ecco_alert_h1b_import_elevated' and is_state('binary_sensor.ecco_alert_h1_import_high', 'on')) }}
+              then:
+                - action: script.ecco_alert_from_condition
+                  data:
+                    entity: "{{ repeat.item }}"
+                    mode: REPEAT
 
   # ---- HA-268: the runner heartbeat and relayed alarm receiver (webhook; the id is a secret) ---------------------------------------------------------------
   # RN-01 (review RC d61ffb4): the receiver accepts EXACTLY the two JSON bodies of contract 7.6 and 7.2 and nothing else (the exact tables are in the fix lanes'
@@ -1053,6 +1109,7 @@ automation:
             - binary_sensor.ecco_alert_cond_inventory_expiring
             - binary_sensor.ecco_alert_cond_gentle_stopped
             - binary_sensor.ecco_alert_h1_import_high
+            - binary_sensor.ecco_alert_h1b_import_elevated
             - binary_sensor.ecco_alert_h4_dongle_flags
             - binary_sensor.ecco_alert_h5_charging_without_lease
           sequence:

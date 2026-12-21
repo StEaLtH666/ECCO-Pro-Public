@@ -8,7 +8,7 @@
 import { armCall, endCall, isSessionCall, scheduleArm, scheduleCancel, scheduleSetNumber, scheduleSetStart, setNumberCall, startCall } from "./calls.ts";
 import { createConfirm } from "./confirm.ts";
 import type { ConfirmWindow, Scheduler } from "./confirm.ts";
-import { entityState, readGentleFlags, siblingVisualState } from "./read.ts";
+import { entityState, readGentleFlags, readStartGates, siblingVisualState } from "./read.ts";
 import { AttemptTracker } from "./refusal.ts";
 import type { AttemptResult } from "./refusal.ts";
 import { stagedValues } from "./staged.ts";
@@ -119,6 +119,7 @@ export class SessionController {
       gentle: readGentleFlags(extra?.gentle, states),
       startInhibit: readStartInhibit(states, extra?.start_inhibit),
       planHold: this.kind === "dump" ? readPlanHold(states, extra?.plan_export_hold) : undefined,
+      gates: readStartGates(extra?.gates, states),
     };
     const vm = sessionVM(this.kind, block, this.kind === "free_power" ? cfg.schedule : undefined, states, siblingVisualState(this.kind, cfg, states), now, { ...own, ...this.init.options?.(states, now) });
     this.confirm.observe(vm.visual);

@@ -7,6 +7,8 @@
   [3] the real tree: the default site renders the identity, a custom slug renders every dongle entity and nothing else, the render is
       deterministic, a rendered tree is refused as input (no double render), missing source tokens are refused
   [4] output safety: --dry-run / --diff write nothing; --out inside the repo must be under dist/; a foreign non-empty dir is refused
+  [4b] the placeholder guard (ui5 lane E): a render that still holds Octopus placeholder ids is refused (nothing written) unless
+      --allow-generic-tariff; --dry-run / --diff only warn loudly; a site with an octopus block renders and writes
   [5] the tracked example site file is valid and the local site file is git-ignored
 
 Synthetic values only (no real site value). Test-only, no network. I/O: reads the repo, writes only under a temp dir.
@@ -202,22 +204,22 @@ with tempfile.TemporaryDirectory() as td:
     sf = Path(td) / "site.yaml"
     sf.write_text(yaml.safe_dump({"schema": R.SCHEMA, "device_slug": "ecco_clock_dongle"}), encoding="utf-8")
     out = Path(td) / "out"
-    with contextlib.redirect_stdout(io.StringIO()):
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         rc_dry = R.main(["--site", str(sf), "--root", str(PUB), "--out", str(out), "--dry-run"])
         rc_diff = R.main(["--site", str(sf), "--root", str(PUB), "--out", str(out), "--diff"])
     check("--dry-run and --diff exit 0 and write nothing", rc_dry == 0 and rc_diff == 0 and not out.exists())
     with contextlib.redirect_stdout(io.StringIO()):
-        rc = R.main(["--site", str(sf), "--root", str(PUB), "--out", str(out)])
-    check("a real run writes the render set plus the marker", rc == 0 and (out / R.MARKER).is_file()
-          and (out / "home-assistant/dashboards/ecco_pro.yaml").is_file())
+        rc = R.main(["--site", str(sf), "--root", str(PUB), "--out", str(out), "--allow-generic-tariff"])
+    check("a real run writes the render set plus the marker (the tariff opt-out given: this site file has no octopus block)",
+          rc == 0 and (out / R.MARKER).is_file() and (out / "home-assistant/dashboards/ecco_pro.yaml").is_file())
     with contextlib.redirect_stdout(io.StringIO()):
-        rc2 = R.main(["--site", str(sf), "--root", str(PUB), "--out", str(out)])
+        rc2 = R.main(["--site", str(sf), "--root", str(PUB), "--out", str(out), "--allow-generic-tariff"])
     check("a previous render (marker present) is replaced", rc2 == 0)
     foreign = Path(td) / "foreign"
     foreign.mkdir()
     (foreign / "keep.txt").write_text("x", encoding="utf-8")
     with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
-        rc3 = R.main(["--site", str(sf), "--root", str(PUB), "--out", str(foreign)])
+        rc3 = R.main(["--site", str(sf), "--root", str(PUB), "--out", str(foreign), "--allow-generic-tariff"])
     check("a non-empty directory that is not a previous render is refused and left untouched",
           rc3 == 2 and (foreign / "keep.txt").read_text(encoding="utf-8") == "x" and len(list(foreign.iterdir())) == 1)
     check("--out inside the repository but outside dist/ is refused", refused(lambda: R._safe_out(ROOT / "home-assistant", ROOT)))
@@ -227,6 +229,54 @@ with tempfile.TemporaryDirectory() as td:
     with contextlib.redirect_stderr(io.StringIO()):
         check("an invalid site file exits 2 (refused) without writing", R.main(["--site", str(bad), "--root", str(PUB), "--out", str(Path(td) / "o2")]) == 2
               and not (Path(td) / "o2").exists())
+
+# ===========================================================================
+print("")
+print("[4b] the placeholder guard: a render with Octopus placeholder ids left is not deployable")
+# ===========================================================================
+_, rep_generic = R.render_tree(PUB, site())
+left = R.placeholders_left(rep_generic)
+check("the generic render names the one package that holds the placeholder ids, with a count above 40",
+      list(left) == ["home-assistant/packages/ecco_pro.yaml"] and left["home-assistant/packages/ecco_pro.yaml"] >= 40, str(left))
+check("after a render with an octopus block no placeholder id is left (the count is zero)", R.placeholders_left(rep) == {}, str(R.placeholders_left(rep)))
+msg = R.placeholder_message(left)
+check("the loud message names the file and the count, says the sensors read unavailable and names both ways out (the octopus block, the opt-out flag)",
+      "ecco_pro.yaml" in msg and "unavailable" in msg and "octopus" in msg and "--allow-generic-tariff" in msg and "meter_serial" in msg, msg[:200])
+with tempfile.TemporaryDirectory() as td:
+    sf = Path(td) / "site.yaml"
+    sf.write_text(yaml.safe_dump({"schema": R.SCHEMA, "device_slug": "ecco_clock_dongle"}), encoding="utf-8")
+    sfo = Path(td) / "site_octopus.yaml"
+    sfo.write_text(yaml.safe_dump({"schema": R.SCHEMA, "device_slug": "ecco_clock_dongle", "octopus": OCTO}), encoding="utf-8")
+    out = Path(td) / "out"
+    err, o = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(o):
+        rc = R.main(["--site", str(sf), "--root", str(PUB), "--out", str(out)])
+    check("a write with placeholder ids left is REFUSED (exit 2), writes nothing and says why on stderr",
+          rc == 2 and not out.exists() and "refused:" in err.getvalue() and "Nothing was written" in err.getvalue() and "ecco_pro.yaml" in err.getvalue(),
+          f"rc={rc} {err.getvalue()[:160]}")
+    err, o = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(o):
+        rc_dry = R.main(["--site", str(sf), "--root", str(PUB), "--out", str(out), "--dry-run"])
+    check("--dry-run still exits 0 and writes nothing, but warns loudly (NOT deployable) and the summary says the placeholder ids are LEFT",
+          rc_dry == 0 and not out.exists() and "WARNING" in err.getvalue() and "NOT deployable" in err.getvalue() and "LEFT" in o.getvalue(),
+          f"{err.getvalue()[:120]} | {o.getvalue()[-120:]}")
+    err, o = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(o):
+        rc_diff = R.main(["--site", str(sf), "--root", str(PUB), "--out", str(out), "--diff"])
+    check("--diff also warns loudly and writes nothing", rc_diff == 0 and not out.exists() and "NOT deployable" in err.getvalue())
+    err, o = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(o):
+        rc_allow = R.main(["--site", str(sf), "--root", str(PUB), "--out", str(out), "--allow-generic-tariff"])
+    check("--allow-generic-tariff is the deliberate opt-out: it writes, and says on stderr that the tariff sensors will read unavailable",
+          rc_allow == 0 and (out / R.MARKER).is_file() and "will read unavailable" in err.getvalue())
+    shutil.rmtree(out)
+    err, o = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(o):
+        rc_oct = R.main(["--site", str(sfo), "--root", str(PUB), "--out", str(out)])
+    written = (out / "home-assistant/packages/ecco_pro.yaml").read_text(encoding="utf-8") if out.exists() else ""
+    check("a site file WITH an octopus block renders and writes with no flag, no warning and no placeholder id left in the written package",
+          rc_oct == 0 and "WARNING" not in err.getvalue() and "your_meter_serial" not in written and OCTO["meter_serial"] in written
+          and "tariff ids rendered" in o.getvalue(), f"rc={rc_oct} {err.getvalue()[:120]}")
 
 # ===========================================================================
 print("")

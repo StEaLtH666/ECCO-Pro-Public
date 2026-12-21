@@ -176,12 +176,13 @@ export function renderSlots(input: PanelInput): string {
 <div class="cell"><span class="k">${esc(input.powerLabel)}</span><span class="v">${esc(v.power.text)}</span>${pen(v, "power", input.canCall)}</div>
 <div class="cell"><span class="k">Target SOC</span><span class="v">${esc(v.soc.text)}</span>${pen(v, "target_soc", input.canCall)}</div>
 <div class="cell"><span class="k">Charge from</span><span class="v">${esc(v.source.text)}</span>${pen(v, "charge_source", input.canCall)}</div>
-<div class="cell"><span class="k">Mode</span><span class="v muted">${esc(v.mode.text)}</span></div>
-<div class="cell">${freshTag(v, input.config)}</div>
+<div class="mf"><div class="cell"><span class="k">Mode</span><span class="v muted">${esc(v.mode.text)}</span></div>
+<div class="cell">${freshTag(v, input.config)}</div></div>
 </li>`;
     })
     .join("");
-  const head = `<li class="slot hdrrow"><span>Slot</span><span>Window</span><span>${esc(input.powerLabel)}</span><span>Target SOC</span><span>Charge from</span><span>Mode</span><span>Freshness</span></li>`;
+  // UI5 L8-C2: on a wide screen with a mouse the table is compact (see styles.ts): the six lock buttons are replaced by the one in the header, and Mode and Freshness share a column
+  const head = `<li class="slot hdrrow"><span>Slot</span><span>Window <button type="button" class="lockicon lockhead" data-action="start-info" aria-label="Why start times cannot be edited here" title="Start times: not editable here">&#128274;</button></span><span>${esc(input.powerLabel)}</span><span>Target SOC</span><span>Charge from</span><span class="mf"><span>Mode</span><span>Freshness</span></span></li>`;
   return `<ul class="slots">${head}${rows}</ul>${input.startInfo ? `<p class="small">${esc(START_TIME_LOCKED_TEXT)}</p>` : ""}`;
 }
 

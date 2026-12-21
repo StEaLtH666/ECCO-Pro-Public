@@ -1,6 +1,7 @@
 // The strategy model (pure): states in, view model out. No DOM, no Lit, no storage, no clock but the injected `nowMs`. Every number on screen
 // comes from here, and an unreadable input is a "Not available" with a reason, never a digit. Nothing here describes advice as something
 // ECCO has done: Today shows what is running and what ECCO has been told; Tomorrow shows what ECCO Intelligence advises, as advice only.
+import { KIND_LABEL } from "../../../ecco-design/src/honest.ts";
 import { readNumber, readText } from "../../../ecco-design/src/read.ts";
 import type { States } from "../../../ecco-design/src/types.ts";
 import { DEFAULT_ENTITIES } from "../../../ecco-intelligence-card/ecco-intelligence-card.js";
@@ -13,7 +14,7 @@ import { LEVEL_WORD, lowestOf, notRated } from "./confidence.ts";
 import type { ConfidenceView } from "./confidence.ts";
 import { costBounds, gridKwhOf, todayTiles, tomorrowTiles, tomorrowWeather } from "./energy.ts";
 import type { CostView, Tile, TomorrowWeather, WeatherInputs } from "./energy.ts";
-import { readIntel, stripFigures } from "./intel.ts";
+import { adviceNumber, readIntel, stripFigures } from "./intel.ts";
 import type { IntelRead, Level } from "./intel.ts";
 import { activityOf, adviceLines, adviceState, expectedLine, runningHeadline, targetLine } from "./state.ts";
 import type { Activity, AdviceState, DayStateKey } from "./state.ts";
@@ -235,7 +236,7 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
     if (occ !== null) todayPair = Math.floor(occ / 1440) <= dnToday ? "today" : "next";
   }
   const todayEnergy = autoOk && autoOk.kwhToAdd !== null && autoOk.efficiency !== null ? autoOk.kwhToAdd / autoOk.efficiency : null;
-  const todayCost = todayPair === null ? { label: COPY.cost.labelToday, between: null, note: null, reason: COPY.cost.noWindow } : costBounds(states, cfg, "today", autoOk && autoOk.done === true ? 0 : todayEnergy, todayPair);
+  const todayCost = todayPair === null ? { label: COPY.cost.labelToday, between: null, note: null, reason: COPY.cost.noWindow, kindWord: KIND_LABEL.estimate } : costBounds(states, cfg, "today", autoOk && autoOk.done === true ? 0 : todayEnergy, todayPair);
 
   const outlook = e.battery_time_to_reserve ? readNumber(states, e.battery_time_to_reserve) : null;
   const band = e.tariff_band ? readText(states, e.tariff_band) : null;
@@ -308,6 +309,12 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
       mDetail.push(COPY.state.planned.detailNoWindow);
     }
     if (gentleTarget) mDetail.push(gentleTarget.line);
+    // the time horizon of the figure: what the charge covers (UI5 L6-E); only with a named window, since the "next charge" time is that window's start
+    if (w0) {
+      const pvUsed = adviceNumber(intel.items.charge_target, "pv_credit_used_kwh");
+      const solar = pvUsed === null ? "" : pvUsed > 0 ? fill(COPY.state.planned.coversSolar, { x: pvUsed.toFixed(1) }) : COPY.state.planned.coversSolarNone;
+      mDetail.push(fill(COPY.state.planned.covers, { time: hhmm(w0.startMin), solar }));
+    }
     const exp = expectedLine(gridKwh, solarBlend !== null && solarBlend >= 0 ? solarBlend : null);
     if (exp) mDetail.push(exp);
     mDetail.push(COPY.state.planned.actual);
@@ -357,7 +364,7 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
     lanes: lanesTomorrow,
     steps: stepsTomorrow,
     stepsFootnote: stepsFootnote(src),
-    tiles: tomorrowTiles(states, cfg, intel, weather, inp.weather !== null && inp.weather.daily !== null),
+    tiles: tomorrowTiles(states, cfg, intel, weather, inp.weather !== null && inp.weather.daily !== null, tz),
     cost,
     dock: {
       eyebrow: tomorrowLabel,

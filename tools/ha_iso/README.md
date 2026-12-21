@@ -110,7 +110,7 @@ reports a scalar key defined twice across packages, which the repository suite d
 
 ## External inputs (ecco_ext_stubs) and owner profiles
 
-`--stubs` installs `ecco_ext_stubs` (synthetic Octopus tariff sensors and next-day rate events, Forecast.Solar and Solcast sensors, `weather.forecast_home`) and the core `sun`
+`--stubs` installs `ecco_ext_stubs` (synthetic Octopus tariff sensors and next-day and current-day rate events with `rates`, `min_rate`, `max_rate` and `tariff_code`, Forecast.Solar and Solcast sensors, `weather.forecast_home`) and the core `sun`
 integration, with the PLACEHOLDER entity ids the packages read; services `ecco_ext_stubs.set_profile` (winter_night, winter_day, no_forecast, tariff_unavailable,
 all_unavailable), `set`, `describe`. `profile --profile permissive_attended|permissive_unattended` sets the owner-side helpers so that the readiness gates OPEN (the gates are
 restrictive by default; the 10-minute delay of the legacy-writers stage is real and is waited for; the plan needs a night clock: start with `--clock 2026-12-15T02:10:00+00:00`).

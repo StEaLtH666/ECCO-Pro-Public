@@ -232,7 +232,13 @@ export const READINESS_CHECKS = Object.freeze([
 /** One plain sentence for a failing check that clears by itself (VC-12 / F9): the dongle believes the live settings again only after two configuration reads after any change ECCO made. */
 export const READINESS_HINTS = Object.freeze({
   RESULT_NOT_VERIFIED: 'The dongle is checking the inverter again. This usually clears within one to two minutes after a stop or a restore.',
+  // UI5 (L7 C6): the recovery record is stamped with the profile generation only when a recovery begins, so a profile saved afterwards differs until the next one. Shown only while nothing is latched.
+  PROFILE_GENERATION_CHANGED: 'You saved a newer profile after the last recovery. This clears itself when the next recovery starts. Nothing to do.',
 });
+/** The readiness hints that are only true while nothing is latched (with a recovery open the same failing check can block re-activation, so it gets no "nothing to do"). */
+export const IDLE_ONLY_HINTS = Object.freeze(['PROFILE_GENERATION_CHANGED']);
+/** The head line of the readiness fold while no recovery is open: the checks are for re-activation only. */
+export const READINESS_IDLE_TEXT = 'Re-activation checks apply only while a recovery is open.';
 export const PROFILE_STATE_TEXT = Object.freeze({
   NOT_CAPTURED: 'No profile saved yet', VALID: 'Saved and valid', INVALIDATED: 'Invalidated', CORRUPT: 'Corrupt', CORRUPT_DOMAIN: 'Corrupt (out of range)',
   UNREADABLE: 'Cannot be read', PROFILE_LOST: 'Lost', SAVE_UNCONFIRMED: 'Save not confirmed', PROFILE_STALE: 'Old format: save it again',
@@ -316,7 +322,7 @@ export function deriveRecovery(cfg, getState, nowMs, opts = {}) {
     token, label, state: rdRaw === null ? 'unknown' : rdOk ? 'pass' : rdTokens.includes(token) ? 'fail' : 'pass',
   }));
   const extra = rdTokens ? rdTokens.filter((t) => !READINESS_CHECKS.some(([k]) => k === t)) : [];
-  const hints = checks.filter((c) => c.state === 'fail' && Object.prototype.hasOwnProperty.call(READINESS_HINTS, c.token)).map((c) => READINESS_HINTS[c.token]);
+  const hints = checks.filter((c) => c.state === 'fail' && Object.prototype.hasOwnProperty.call(READINESS_HINTS, c.token) && !(IDLE_ONLY_HINTS.includes(c.token) && latched)).map((c) => READINESS_HINTS[c.token]);
 
   // profile
   const sum = parseKv(up('profile_summary') || '');
@@ -3596,7 +3602,8 @@ export function renderJournal(m, ui = {}) {
 
 export function renderReadiness(m, ui = {}) {
   const r = m.readiness;
-  const head = !r.known ? 'Readiness cannot be read.' : r.ok ? 'Every re-activation check passes.' : `${r.failing.length} check${r.failing.length === 1 ? '' : 's'} failing.`;
+  const idle = m.level === 'clear';
+  const head = !r.known ? 'Readiness cannot be read.' : idle ? READINESS_IDLE_TEXT : r.ok ? 'Every re-activation check passes.' : `${r.failing.length} check${r.failing.length === 1 ? '' : 's'} failing.`;
   const mark = { pass: '&#10003;', fail: '&#10007;', unknown: '?' };
   const rows = r.checks.map((c) => `<li class="${c.state}"><span class="mk">${mark[c.state]}</span><span>${esc(c.label)}</span></li>`).join('');
   const hints = (r.hints || []).map((t) => `<div class="sub" data-part="readiness-hint">${esc(t)}</div>`).join('');

@@ -79,3 +79,65 @@ test("media: ids by scene key or family; a media id wins over a pack; a scene wi
   assert.equal(plateRef("rainy_day", { media, pack: "/local/example-scenes/" })!.kind, "pack");
   assert.equal(plateRef("clear_night", { media, pack: "/local/example-scenes/" })!.kind, "media");
 });
+
+// ---- Christmas by DATE (owner decision D1, 19 Dec 2026): 1 December to 3 January, whatever the weather, storm weather first -------
+const SUNUP = { "sun.sun": { state: "above_horizon", attributes: { elevation: 30, rising: true } } };
+const SUNDOWN = { "sun.sun": { state: "below_horizon", attributes: { elevation: -30, rising: false } } };
+const wx = (w: string) => ({ "weather.forecast_home": { state: w } });
+const SC = { sun: "sun.sun", weather: "weather.forecast_home" };
+const at = (y: number, mo: number, d: number, h: number, mi = 0) => Date.UTC(y, mo - 1, d, h, mi);
+const key = (ms: number, sunStates: object, weather: string, tz = "Europe/London") => chooseScene({ ...sunStates, ...wx(weather) } as never, SC, ms, tz);
+
+test("Christmas by date: 30 Nov is not Christmas; 1 Dec is (day and night); 3 Jan is; 4 Jan is not", () => {
+  assert.notEqual(key(at(2026, 11, 30, 12), SUNUP, "sunny").key, "christmas_day", "30 Nov, midday");
+  assert.notEqual(key(at(2026, 11, 30, 23, 59), SUNDOWN, "sunny").key, "christmas_night", "30 Nov, 23:59");
+  assert.equal(key(at(2026, 12, 1, 0, 0), SUNDOWN, "sunny").key, "christmas_night", "1 Dec, 00:00");
+  assert.equal(key(at(2026, 12, 1, 12), SUNUP, "sunny").key, "christmas_day", "1 Dec, midday");
+  assert.equal(key(at(2027, 1, 3, 12), SUNUP, "sunny").key, "christmas_day", "3 Jan, midday");
+  assert.equal(key(at(2027, 1, 3, 23, 59), SUNDOWN, "sunny").key, "christmas_night", "3 Jan, 23:59");
+  assert.notEqual(key(at(2027, 1, 4, 0, 0), SUNDOWN, "sunny").key, "christmas_night", "4 Jan, 00:00");
+  assert.notEqual(key(at(2027, 1, 4, 12), SUNUP, "sunny").key, "christmas_day", "4 Jan, midday");
+  assert.equal(chooseScene({}, {}, at(2026, 11, 30, 12), "Europe/London").season, null);
+  assert.equal(chooseScene({}, {}, at(2026, 12, 1, 12), "Europe/London").season, "christmas");
+  assert.equal(chooseScene({}, {}, at(2027, 1, 4, 12), "Europe/London").season, null);
+});
+
+test("Christmas by date: the weather does not matter (no snow needed), the sun decides day or night", () => {
+  for (const w of ["sunny", "cloudy", "rainy", "snowy", "fog", "partlycloudy", "clear-night", "pouring"]) {
+    assert.equal(key(at(2026, 12, 19, 8), SUNUP, w).key, "christmas_day", `day, ${w}`);
+    assert.equal(key(at(2026, 12, 19, 20), SUNDOWN, w).key, "christmas_night", `night, ${w}`);
+  }
+  const day = key(at(2026, 12, 19, 8), SUNUP, "sunny");
+  assert.deepEqual([day.night, day.season], [false, "christmas"]);
+  const night = key(at(2026, 12, 19, 20), SUNDOWN, "sunny");
+  assert.deepEqual([night.night, night.season], [true, "christmas"]);
+});
+
+test("Christmas by date: storm weather still wins (no Christmas scene in a thunderstorm), and the ordinary rules decide", () => {
+  for (const w of ["lightning", "lightning-rainy", "exceptional"]) {
+    const n = key(at(2026, 12, 19, 20), SUNDOWN, w);
+    assert.equal(n.key, "storm_night", `${w} at night: the pack's storm scene`);
+    assert.equal(n.season, null);
+    const d = key(at(2026, 12, 19, 12), SUNUP, w);
+    assert.equal(d.season, null, `${w} by day: no decoration`);
+    assert.notEqual(d.key, "christmas_day");
+  }
+  assert.equal(key(at(2026, 12, 19, 20), SUNDOWN, "Lightning").key, "storm_night", "the condition is case-insensitive");
+});
+
+test("Christmas by date: the date is the Home Assistant date (31 Dec 23:30 UTC is already 1 Jan in Tokyo; 3 Jan 20:00 UTC is already 4 Jan there)", () => {
+  assert.equal(key(at(2026, 11, 30, 20), SUNDOWN, "sunny", "Asia/Tokyo").key, "christmas_night", "30 Nov 20:00 UTC is 1 Dec 05:00 in Tokyo");
+  assert.notEqual(key(at(2026, 11, 30, 20), SUNDOWN, "sunny", "Europe/London").key, "christmas_night");
+  assert.notEqual(key(at(2027, 1, 3, 20), SUNDOWN, "sunny", "Asia/Tokyo").key, "christmas_night", "3 Jan 20:00 UTC is 4 Jan 05:00 in Tokyo");
+});
+
+test("the Christmas keys are one family for plates: media by key wins, then the christmas family; day and night differ", () => {
+  const media = { christmas: "media-source://media_source/local/example-xmas", christmas_day: "media-source://media_source/local/example-xmas-day" };
+  assert.equal((plateRef("christmas_day", { media }) as { id: string }).id, media.christmas_day);
+  assert.equal((plateRef("christmas_night", { media }) as { id: string }).id, media.christmas);
+});
+
+test("a private key with no plate configured never invents a file name: a pack without a matching entry gives no plate", () => {
+  assert.equal(plateRef("plate_x", { pack: "/local/example-scenes/" }), null);
+  assert.equal((plateRef("plate_x", { pack: "/local/example-scenes/", plates: { plate_x: "x.webp" } }) as { url: string }).url, "/local/example-scenes/x.webp");
+});

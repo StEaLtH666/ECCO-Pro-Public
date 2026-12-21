@@ -12,6 +12,10 @@
 # there: the guarded TOU editor, the Exporting start panel and the Gentle WHY panel through their cards' phone_fold option, and the weather card with the dampening tile inside custom:ecco-phone-fold-card (also a card
 # resource); each is held open whenever it needs the owner (an unsaved edit, a session starting or running, a protective hold, a stale forecast). The dashboard URL path at registration must be ecco-production (two cards link to other views by full path). Display and guarded helper controls only; no firmware, package or
 # automation change. The site's preservation policy for this file is made at install (tools/ecco_dashboard_guard.py make-policy).
+# UI5 (19 Dec 2026): the main page's strip leaves out the plan and suggestion chips (the page shows them on its own cards); the four scene shell pages each name a focus (battery, grid, solar, panorama);
+# the strip and the Gentle charging cards read the 20 second display twins of the profile-mismatch readings (every gate and alert reads the raw sensors); the Ready badges of the Charging master head and
+# of Dump to Grid read their start conditions; tomorrow's cost reads the next-day tariff entities; there is ONE tariff tile (Tariff now is merged into Octopus Tariff Intelligence, which says how much of
+# tomorrow's rates is published); Settings and Scheduling puts the time-slot editor in two columns beside the Gentle settings, which are two one column cards (side by side under the editor at two columns, so no row is half empty); the Gentle page uses the band layout (scene on top, the Gentle dock below it); the main page's column is two sections, so it never leaves half a tablet page empty; System Health has a Clock row.
 button_card_templates:
   ecco_stat:
     section_mode: true
@@ -115,6 +119,9 @@ views:
               columns: full
               rows: auto
             f4_always: true
+            hide_chips:
+              - tonight
+              - intent
             entities: &strip_entities
               recovery_latch: binary_sensor.ecco_recovery_latch
               recovery_banner: sensor.ecco_recovery_banner
@@ -125,14 +132,14 @@ views:
               gentle_active: binary_sensor.ecco_clock_dongle_gentle_charge_active
               free_power_active: binary_sensor.ecco_clock_dongle_free_power_active
               dump_active: binary_sensor.ecco_clock_dongle_dump_to_grid_active
-              readiness: sensor.ecco_readiness_gentle
-              readiness_blockers: sensor.ecco_readiness_gentle_blockers
+              readiness: sensor.ecco_readiness_gentle_display
+              readiness_blockers: sensor.ecco_readiness_gentle_blockers_display
               target_soc: sensor.ecco_gentle_effective_target_soc
               target_basis: sensor.ecco_gentle_target_basis
               window_start: sensor.ecco_gentle_window_start
               window_end: sensor.ecco_gentle_window_end
               auto_status: sensor.ecco_gentle_auto_status
-              start_inhibit: sensor.ecco_clock_dongle_ecco_start_inhibit
+              start_inhibit: sensor.ecco_start_inhibit_display
               alert_active: binary_sensor.ecco_alert_active
               plan_export_hold: sensor.ecco_plan_export_hold
               intent_status: sensor.ecco_intent_tonight_status
@@ -145,6 +152,7 @@ views:
       # The generic scene shell is not used on this page =================
       - type: grid
         column_span: 2
+        row_span: 2
         cards:
           - type: custom:ecco-flow-3d-card
             title: Energy Flow
@@ -274,8 +282,7 @@ views:
             grid_options:
               columns: full
               rows: auto
-      # ================= THE COLUMN: Tonight (Gentle charging), the Tomorrow outlook and the Controls (Overrides: Hold battery, Prepare for power cut, Skip tonight status; Your reserve, each through its one
-      # guarded script), as standalone flat cards beside the house. Every control is on a card, never on the 3D card =================
+      # ================= THE COLUMN, part 1: Tonight (Gentle charging) and the Tomorrow outlook as standalone flat cards beside the house (under it at two columns) =================
       - type: grid
         column_span: 1
         cards:
@@ -286,6 +293,10 @@ views:
             plan: &plan
               reserve: input_number.ecco_minimum_reserve_soc
               battery_soc: sensor.ecco_battery_soc
+            gentle: &gentle_display
+              readiness: sensor.ecco_readiness_gentle_display
+              readiness_blockers: sensor.ecco_readiness_gentle_blockers_display
+              start_inhibit: sensor.ecco_start_inhibit_display
             gentle_path: "/ecco-production/ecco-gentle"
             settings_path: "/ecco-production/ecco-settings"
           - type: custom:ecco-strategy-card
@@ -323,6 +334,14 @@ views:
               import_rate: sensor.ecco_import_rate
               today_cheap_rate: sensor.ecco_today_cheap_import_rate
               today_peak_rate: sensor.ecco_today_peak_import_rate
+              tariff_ready: binary_sensor.ecco_next_day_tariff_ready
+              next_day_min_rate: sensor.ecco_next_day_minimum_import_rate
+              next_day_max_rate: sensor.ecco_next_day_maximum_import_rate
+      # ================= THE COLUMN, part 2: the Controls (Overrides: Hold battery, Prepare for power cut, Skip tonight status; Your reserve, each through its one guarded script) as a standalone
+      # flat card under Tonight and Tomorrow (beside the house at three columns, next to part 1 at two). Every control is on a card, never on the 3D card =================
+      - type: grid
+        column_span: 1
+        cards:
           - type: custom:ecco-controls-card
             surface: flat
             grid_options:
@@ -378,12 +397,17 @@ views:
             protections: &protections
               import_trusted: binary_sensor.ecco_clock_dongle_ecco_import_data_trusted
               reserve: sensor.ecco_plan_effective_reserve
+            focus: battery
+            chrome:
+              aura: true
+            layout: band
             docks:
               - type: custom:ecco-charging-card
                 view: gentle
                 phone_fold: true
                 device: "ecco_clock_dongle"
                 plan: *plan
+                gentle: *gentle_display
                 gentle_path: "/ecco-production/ecco-gentle"
                 settings_path: "/ecco-production/ecco-settings"
   - title: Charge and export
@@ -420,6 +444,11 @@ views:
             strip_entities: *strip_entities
             nodes: *nodes
             protections: *protections
+            focus: grid
+            chrome:
+              pins:
+                - battery
+                - grid
             docks:
               - type: custom:ecco-charging-card
                 view: master
@@ -453,12 +482,20 @@ views:
                     active: binary_sensor.ecco_clock_dongle_gentle_charge_active
                     snapshot_valid: binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid
                     operation_in_progress: binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress
+                  gates:
+                    telemetry_online: binary_sensor.ecco_clock_dongle_telemetry_online
+                    configuration_online: binary_sensor.ecco_clock_dongle_configuration_online
+                    time_trusted: binary_sensor.ecco_time_trusted_for_leases
+                    rtc_correction: binary_sensor.ecco_clock_dongle_rtc_correction_in_progress
+                    manual_write: binary_sensor.ecco_clock_dongle_manual_write_in_progress
                 device: "ecco_clock_dongle"
                 plan: *plan
+                gentle: *gentle_display
                 gentle_path: "/ecco-production/ecco-gentle"
                 settings_path: "/ecco-production/ecco-settings"
               - type: custom:ecco-exporting-card
                 phone_fold: true
+                device: "ecco_clock_dongle"
                 dump_to_grid: &dump_to_grid
                   active: binary_sensor.ecco_clock_dongle_dump_to_grid_active
                   operation_in_progress: binary_sensor.ecco_clock_dongle_dump_to_grid_operation_in_progress
@@ -498,6 +535,10 @@ views:
                   recovery_latch: binary_sensor.ecco_recovery_latch
                   grid_power: sensor.ecco_grid_power
                   telemetry_online: binary_sensor.ecco_clock_dongle_telemetry_online
+                  configuration_online: binary_sensor.ecco_clock_dongle_configuration_online
+                  time_trusted: binary_sensor.ecco_time_trusted_for_leases
+                  rtc_correction: binary_sensor.ecco_clock_dongle_rtc_correction_in_progress
+                  manual_write: binary_sensor.ecco_clock_dongle_manual_write_in_progress
                   battery_capacity: input_number.ecco_battery_model_capacity
                   round_trip: input_number.ecco_round_trip_efficiency
                   export_rate: sensor.ecco_export_rate
@@ -534,6 +575,10 @@ views:
             strip_entities: *strip_entities
             nodes: *nodes
             protections: *protections
+            focus: solar
+            chrome:
+              pins:
+                - forecast
             docks:
               - type: custom:ecco-strategy-card
                 view: today
@@ -592,7 +637,7 @@ views:
               rows: auto
           - type: custom:ecco-fold-card
             title: "Tariff details"
-            contents: "Rates, tariff intelligence, tariff now, coming up"
+            contents: "Rates, tariff intelligence, coming up"
             grid_options:
               columns: full
               rows: auto
@@ -807,7 +852,7 @@ views:
                       const todayCheapWindow=todayMin!==null?contiguousWindow(todayRates,todayMin,new Date(0)):null;
                       const todayPeakWindow=todayMax!==null?contiguousWindow(todayRates,todayMax,new Date(0)):null;
 
-                      const spread=importP!==null&&exportP!==null?importP-exportP:null;
+                      const spread=importP!==null&&exportP!==null?importP-exportP:null; const nxS=states['sensor.ecco_next_import_rate']?.state;const nextP=nxS!==undefined&&nxS!==null&&String(nxS).trim()!==''&&Number.isFinite(Number(nxS))?Number(nxS):null;const covOf=(id,w)=>{const a=states[id]?.attributes;const n=Number(a?.slot_count),e=Number(a?.expected_slots);return Number.isFinite(n)&&Number.isFinite(e)&&e>0?`${w} ${n} of ${e}${w==='Import'?' half-hours':''}`:`${w} cannot be read`;};const covHtml=`<div style="margin-top:9px;font-size:11px;line-height:1.45;color:rgba(255,255,255,.66);">Tomorrow's rates published: ${covOf('binary_sensor.ecco_next_day_tariff_ready','Import')}, ${covOf('binary_sensor.ecco_next_day_export_tariff_ready','Export')}.</div>`;
                       const delivered=todayMin!==null?todayMin/.90:null;
                       const avoid=todayMax!==null&&delivered!==null?todayMax-delivered:null;
 
@@ -819,8 +864,8 @@ views:
                         </div>`;
 
                       return `<div>
-                        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:9px;">
-                          ${stat('Import now',money(importP),'#7ab8ff','per kWh')}
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:9px;">
+                          ${stat('Import now',money(importP),'#7ab8ff','per kWh')}${stat('Next half-hour',nextP!==null?money(nextP):'--','#7ab8ff','import rate')}
                           ${stat('Export now',money(exportP),'#ffbd3d','per kWh')}
                           ${stat('Tariff band',band,bandColour,'vs full tariff day')}
                           ${stat('Import − export',spread!==null?money(spread):'--',spread!==null&&spread>0?'#b8adff':'#55e58e','self-use value')}
@@ -848,7 +893,7 @@ views:
                           </div>
                         </div>
 
-                        <div style="margin-top:9px;font-size:10px;line-height:1.45;color:rgba(255,255,255,.46);">
+                        ${covHtml}<div style="margin-top:9px;font-size:10px;line-height:1.45;color:rgba(255,255,255,.46);">
                           At 90% round-trip efficiency, today's ${money(todayMin)} cheap electricity costs about
                           <b style="color:#fff;">${money(delivered)}</b> per delivered battery kWh
                           ${avoid!==null&&avoid>0?` • potential avoided peak-import value <b style="color:#55e58e">${money(avoid)}/kWh</b>`:''}.
@@ -889,88 +934,6 @@ views:
 
               # ---- CHART DATA STATUS (V2.1): tells a quiet new day apart from a sensor that is not reporting ----
               # Shown only when it has something to say; display only.
-              - type: custom:button-card
-                section_mode: true
-                name: Tariff now
-                icon: mdi:cash-clock
-                show_name: true
-                show_icon: true
-                show_state: false
-                tap_action:
-                  action: none
-                custom_fields:
-                  band: >
-                    [[[
-                      const raw = states['sensor.ecco_tariff_band']?.state;
-                      const unknown = raw === undefined || ['unknown','unavailable','none',''].includes(String(raw).toLowerCase());
-                      const band = unknown ? '--' : String(raw);
-                      const key = band.toLowerCase();
-                      const t = key === 'peak' ? ['#ff5f6d','rgba(255,95,109,.12)','rgba(255,95,109,.40)']
-                        : key === 'cheap' ? ['#55e58e','rgba(85,229,142,.08)','rgba(85,229,142,.22)']
-                        : key === 'standard' ? ['#66b3ff','rgba(102,179,255,.08)','rgba(102,179,255,.22)']
-                        : ['#aab4c3','rgba(170,180,195,.06)','rgba(170,180,195,.15)'];
-                      return `<span style="display:inline-flex;align-items:center;padding:4px 9px;border-radius:999px;font-size:10px;font-weight:800;letter-spacing:.45px;white-space:nowrap;color:${t[0]};background:${t[1]};border:1px solid ${t[2]};">${band.toUpperCase()}</span>`;
-                    ]]]
-                  body: >
-                    [[[
-                      const n = id => {
-                        const v = Number(states[id]?.state);
-                        return Number.isFinite(v) ? v : null;
-                      };
-                      const p = (v, d=1) => v === null ? '--' : v.toFixed(d);
-                      const imp = n('sensor.ecco_import_rate');
-                      const exp = n('sensor.ecco_export_rate');
-                      const cheap = n('sensor.ecco_today_cheap_import_rate');
-                      const peak = n('sensor.ecco_today_peak_import_rate');
-                      const spread = n('sensor.ecco_import_export_spread');
-                      const next = n('sensor.ecco_next_import_rate');
-                      const tile = (label, value, colour) => `<div style="padding:8px 10px;border-radius:11px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.07);min-width:0;">
-                        <div style="font-size:10px;font-weight:700;letter-spacing:.45px;color:rgba(255,255,255,.46);">${label}</div>
-                        <div style="font-size:17px;font-weight:800;color:${colour};margin-top:1px;">${value} <span style="font-size:11px;color:rgba(255,255,255,.62);font-weight:700;">p/kWh</span></div>
-                      </div>`;
-                      return `<div>
-                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-                          ${tile('IMPORT', p(imp), '#7ab8ff')}
-                          ${tile('EXPORT', p(exp), '#b36cff')}
-                        </div>
-                        <div style="font-size:12px;color:rgba(255,255,255,.62);margin-top:6px;white-space:normal;">Today ${p(cheap)}–${p(peak)} p/kWh • spread ${p(spread)} p • next rate ${p(next)} p</div>
-                      </div>`;
-                    ]]]
-                styles:
-                  card:
-                    - border-radius: 16px
-                    - padding: 12px 14px
-                    - background: linear-gradient(145deg, rgba(20,28,45,0.98), rgba(10,15,27,0.98))
-                    - border: 1px solid rgba(255,255,255,0.08)
-                    - box-shadow: 0 10px 30px rgba(0,0,0,0.22)
-                  grid:
-                    - grid-template-areas: '"i n band" "body body body"'
-                    - grid-template-columns: 30px 1fr auto
-                    - grid-template-rows: min-content 1fr
-                    - row-gap: 8px
-                    - column-gap: 8px
-                  icon:
-                    - width: 20px
-                    - color: '#b36cff'
-                  name:
-                    - justify-self: start
-                    - align-self: center
-                    - font-size: 15px
-                    - font-weight: 700
-                    - color: rgba(255,255,255,0.92)
-                  custom_fields:
-                    band:
-                      - justify-self: end
-                      - align-self: center
-                    body:
-                      - justify-self: stretch
-                      - width: 100%
-                grid_options:
-                  columns: full
-                  rows: auto
-
-              # ---- COMING UP (V2.1: the next 24 hours from existing data only - sun, grid-charge window, tariff changes, armed sessions; display only) ----
-              # The Current Plan card above shows the slot that is active now. Nothing here can act; no tap action, no service.
               - type: custom:button-card
                 section_mode: true
                 name: Coming up
@@ -1243,6 +1206,9 @@ views:
             strip_entities: *strip_entities
             nodes: *nodes
             protections: *protections
+            focus: panorama
+            chrome:
+              pins: []
             docks:
               - &ecco_power_flow_chart
                 type: custom:ecco-power-flow-chart-card
@@ -1324,14 +1290,14 @@ views:
     path: ecco-settings
     icon: mdi:cog-outline
     type: sections
-    max_columns: 4
+    max_columns: 3
     dense_section_placement: true
     sections:
       # ================= STATUS STRIP: the first block of every view. One plain-language state, tonight's plan, the recovery banner and ONE control:
       # STOP GRID CHARGING (button press, only ever stops grid charging). It is configured always visible here (owner direction of 14 Dec 2026) in its own
       # bordered emergency region. Nothing here ends, restores or raises anything; the strip is outside every shell on purpose =================
       - type: grid
-        column_span: 4
+        column_span: 3
         cards:
           - type: custom:ecco-status-strip-card
             grid_options:
@@ -1339,9 +1305,9 @@ views:
               rows: auto
             f4_always: true
             entities: *strip_entities
-      # ================= SETTINGS AND SCHEDULING: the Gentle settings (four helper writes and nothing else) and the guarded time-slot editor, which folds on a phone (HA7) =================
+      # ================= SETTINGS AND SCHEDULING (the heading across the page) =================
       - type: grid
-        column_span: 4
+        column_span: 3
         cards:
           - type: heading
             heading: ECCO Pro • Settings and Scheduling
@@ -1350,12 +1316,11 @@ views:
             grid_options:
               columns: 48
               rows: auto
-          - type: custom:ecco-charging-card
-            view: settings
-            surface: flat
-            device: "ecco_clock_dongle"
-            plan: *plan
-            settings_path: "/ecco-production/ecco-settings"
+      # ================= TIME SLOTS (two columns wide and two grid rows tall: beside the two Gentle settings cards at three columns, above them at two): the guarded six-slot editor, which folds on a phone (HA7) =================
+      - type: grid
+        column_span: 2
+        row_span: 2
+        cards:
           - type: custom:ecco-tou-settings-card
             title: Slots and guarded editor (ACS1)
             entity_prefix: "ecco_clock_dongle"
@@ -1363,13 +1328,37 @@ views:
             grid_options:
               columns: 48
               rows: auto
-
-      # ================= 8. PV STRINGS =================
           - type: markdown
-            title: "TOU defaults"
+            title: "Slot defaults"
             content: >-
               A new slot starts at 100 % (slot 1) or 5 % (slots 2 to 6). These are defaults only: every slot can be set to any value from
               0 to 100 %, and the saved profile keeps your values exactly as you saved them.
+            grid_options:
+              columns: full
+      # ================= GENTLE SETTINGS, part 1 (one column; the third column at three columns, under the editor at two): the title, what is in use now (the control, the window, what it charges to, the requested current) and the button to the slot editor =================
+      - type: grid
+        column_span: 1
+        cards:
+          - type: custom:ecco-charging-card
+            view: settings
+            surface: flat
+            settings_part: now
+            device: "ecco_clock_dongle"
+            plan: *plan
+            gentle: *gentle_display
+            settings_path: "/ecco-production/ecco-settings"
+      # ================= GENTLE SETTINGS, part 2 (one column, under part 1 at three columns, beside it at two): the mode and current, your manual settings (target and finish time) with the four helper writes (nothing else is written from this card), the status and the rule =================
+      - type: grid
+        column_span: 1
+        cards:
+          - type: custom:ecco-charging-card
+            view: settings
+            surface: flat
+            settings_part: controls
+            device: "ecco_clock_dongle"
+            plan: *plan
+            gentle: *gentle_display
+            settings_path: "/ecco-production/ecco-settings"
   - title: System Health
     path: ecco-system-health
     icon: mdi:heart-pulse
@@ -1431,7 +1420,7 @@ views:
                   const config = states['binary_sensor.ecco_clock_dongle_configuration_online']?.state === 'on';
                   const ntp = states['binary_sensor.ecco_clock_dongle_ntp_synced']?.state === 'on';
                   const stall = states['binary_sensor.ecco_clock_dongle_rtc_stall_detected']?.state === 'on';
-                  const clock = Number(states['sensor.ecco_clock_dongle_clock_difference']?.state);
+                  const clock = Number(states['sensor.ecco_clock_dongle_clock_difference']?.state); const rtcH = states['sensor.ecco_health_rtc']; const rtcS = String(rtcH?.state ?? '').toUpperCase(); const rtcCodes = [].concat(rtcH?.attributes?.reason_codes ?? []).join(',').toUpperCase().match(/[A-Z][A-Z0-9_]+/g) ?? []; const clockRow = rtcS === 'HEALTHY' ? ['Healthy', true] : (rtcS === 'WARNING' && rtcCodes.length === 1 && rtcCodes[0] === 'RTC_CORRECTION_ACTIVE') ? ['Correcting', true] : rtcS === 'WARNING' ? ['Warning', false] : rtcS === 'FAILED' ? ['Failed', false] : rtcS === 'DEGRADED' ? ['Degraded', false] : ['Unknown', false];
                   const wifi = Number(states['sensor.ecco_clock_dongle_wifi_signal']?.state);
                   const tf = Number(states['sensor.ecco_clock_dongle_telemetry_read_failures_since_boot']?.state);
                   const cf = Number(states['sensor.ecco_clock_dongle_configuration_read_failures_since_boot']?.state);
@@ -1439,7 +1428,7 @@ views:
                     ['Telemetry', telemetry ? 'Connected' : 'Offline', telemetry],
                     ['Configuration', config ? 'Connected' : 'Offline', config],
                     ['NTP Sync', ntp ? 'Synced' : 'Not synced', ntp],
-                    ['RTC Stall', stall ? 'Detected' : 'Clear', !stall],
+                    ['RTC Stall', stall ? 'Detected' : 'Clear', !stall], ['Clock', clockRow[0], clockRow[1]],
                     ['Clock Error', Number.isFinite(clock) ? `${clock.toFixed(0)} s` : '--', Number.isFinite(clock) && Math.abs(clock) < 20],
                     ['Wi‑Fi', Number.isFinite(wifi) ? `${wifi.toFixed(0)} dBm` : '--', Number.isFinite(wifi) && wifi > -80],
                     ['Read Failures', `${Number.isFinite(tf) ? tf.toFixed(0) : '--'} / ${Number.isFinite(cf) ? cf.toFixed(0) : '--'}`, Number.isFinite(tf) && Number.isFinite(cf) && tf === 0 && cf === 0]

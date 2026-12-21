@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { MODES, type ShellMode } from "../src/config.ts";
 import { PIN_FOOT_GAP, rectsOverlap, type Rect } from "../src/model/geometry.ts";
 import { classifyGrid, readNodes } from "../src/model/nodes.ts";
-import { DROP_ORDER, PIN_PRIORITY, buildPins, titleChipBox } from "../src/model/pins.ts";
+import { DROP_ORDER, PIN_PRIORITY, buildPins, selectPins, titleChipBox } from "../src/model/pins.ts";
 import { buildShellModel } from "../src/model/shellModel.ts";
 import { COPY } from "../src/copy.ts";
 import { NIGHT_MS, NODES, baseConfig, calmStates } from "./helpers.ts";
@@ -188,4 +188,42 @@ test("pin text never advises anything and stays within 200 ASCII characters", ()
     }
   }
   assert.ok(COPY.pins.gridOutageSub.length > 0);
+});
+
+// ---- chrome.pins (L2-C2): a subset of the pins; a grid fault is never hidden ----------------------------------------------------------
+test("chrome.pins keeps only the named pins; no list keeps all; an empty list keeps none", () => {
+  const specs = pinsFor("home");
+  assert.equal(selectPins(specs, undefined), specs);
+  assert.deepEqual(selectPins(specs, ["battery", "grid"]).map((p) => p.key).sort(), ["battery", "grid"]);
+  assert.deepEqual(selectPins(specs, []).map((p) => p.key), []);
+});
+
+test("chrome.pins never hides a grid outage or an unreadable grid reading: that is safety information", () => {
+  const outage = pinsFor("home", { [NODES.grid_outage]: "off" });
+  assert.ok(selectPins(outage, []).some((p) => p.key === "grid" && p.tone === "alert"), "an outage stays");
+  const unknown = pinsFor("home", { [NODES.grid_power]: "unavailable", [NODES.grid_outage]: "unavailable" });
+  assert.ok(selectPins(unknown, ["solar"]).some((p) => p.key === "grid" && p.tone === "warn"), "an unreadable grid stays");
+  assert.equal(selectPins(pinsFor("home"), ["solar"]).some((p) => p.key === "grid"), false, "a calm grid pin may be left out by the page");
+});
+
+test("the model applies chrome.pins and chrome.aura; an outage stays on the scene whatever the page asks", () => {
+  const model = (chrome: Record<string, unknown>, over: Parameters<typeof calmStates>[0] = {}) =>
+    buildShellModel({ config: baseConfig({ mode: "masters", chrome }), states: calmStates(over), nowMs: NIGHT_MS, timeZone: "Europe/London", shellW: 1200 });
+  assert.deepEqual(model({ pins: ["battery"] }).specs.map((p) => p.key), ["battery"]);
+  assert.deepEqual(model({ pins: [] }, { [NODES.grid_outage]: "off" }).specs.map((p) => p.key), ["grid"]);
+  assert.notEqual(model({}).aura, null, "masters has an aura by default");
+  assert.equal(model({ aura: false }).aura, null);
+  const strategy = buildShellModel({ config: baseConfig({ mode: "strategy", chrome: { aura: true } }), states: calmStates(), nowMs: NIGHT_MS, timeZone: "Europe/London", shellW: 1200 });
+  assert.notEqual(strategy.aura, null, "a page may ask for the aura");
+});
+
+test("the title chip is compact (no subtitle, 50 px) at every width when the view asks for it (the Power flow panorama)", () => {
+  assert.equal(titleChipBox("Power flow", "wide", true).compact, false);
+  assert.equal(titleChipBox("Power flow", "wide", true).h, 88);
+  for (const cls of ["narrow", "mid", "wide"] as const) {
+    const c = titleChipBox("Power flow", cls, true, true);
+    assert.equal(c.compact, true);
+    assert.equal(c.h, 50);
+  }
+  assert.equal(titleChipBox("Power flow", "narrow", true).compact, true, "a narrow band is compact as before");
 });

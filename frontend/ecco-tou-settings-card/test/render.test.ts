@@ -1,12 +1,14 @@
 // Rendering tests: escaping, disabled controls with their reasons, the panel per editor state, and the masked (change-key) form.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { context, dongleIds, editorView, londonMinutes, slotIds, slotView } from "../src/model.ts";
 import type { Context } from "../src/model.ts";
+import { SOC_MIN, validateDraft } from "../src/model.ts";
 import { esc, renderBadges, renderPanel, renderShell, renderSlots, renderStatus } from "../src/render.ts";
 import type { PanelInput } from "../src/render.ts";
-import { STYLES, TOUCH_TARGET_PX } from "../src/styles.ts";
+import { COMPACT_MIN_PX, COMPACT_TARGET_PX, STYLES, TOUCH_TARGET_PX } from "../src/styles.ts";
 import type { Draft, SlotView, StatesLike } from "../src/types.ts";
 import { ALL_SLOT_IDS, APPLIED_TEXT, NOW, PREFIX, RESERVE_ID, SHUTDOWN_ID, applied, baseStates, config, frontendLike, reviewed, wall, withEntity, withState } from "./fixtures.ts";
 
@@ -70,12 +72,78 @@ describe("status line and badges", () => {
   });
 });
 
+describe("UI5 L8-C2 / L8-C5: the compact six-slot table and the pins that keep it honest", () => {
+  it("every slot keeps all three pens (18), at every state of the compact layout: the table markup is one, only the styles differ", () => {
+    const html = renderSlots(input(baseStates()));
+    assert.equal((html.match(/data-action="edit"/g) ?? []).length, 18);
+    for (const slot of [1, 2, 3, 4, 5, 6]) for (const setting of ["power", "target_soc", "charge_source"]) {
+      assert.ok(html.includes(`data-slot="${slot}" data-setting="${setting}"`), `slot ${slot} ${setting}`);
+    }
+    assert.equal((html.match(/<div class="mf">/g) ?? []).length, 6, "Mode and Freshness share one wrapper per row");
+    assert.match(html, /<span class="mf"><span>Mode<\/span><span>Freshness<\/span><\/span>/, "the header names the merged column");
+  });
+
+  it("the one header lock button asks the same question as the row ones (it is the same action)", () => {
+    const head = /<li class="slot hdrrow">[\s\S]*?<\/li>/.exec(renderSlots(input(baseStates())))?.[0] ?? "";
+    assert.match(head, /<button type="button" class="lockicon lockhead" data-action="start-info" aria-label="Why start times cannot be edited here"/);
+    assert.equal((head.match(/<button/g) ?? []).length, 1);
+    assert.ok(renderSlots(input(baseStates(), { startInfo: true })).includes("wraps midnight"));
+  });
+
+  it("a saved 0 percent shows as 0 %, never as an empty cell, a dash or a minimum; 100 and 5 show as they are", () => {
+    let s = baseStates();
+    s = withState(s, slotIds(PREFIX, 3).soc, "0", 20_000, { unit_of_measurement: "%" });
+    s = withState(s, slotIds(PREFIX, 4).soc, "100", 20_000, { unit_of_measurement: "%" });
+    s = withState(s, slotIds(PREFIX, 5).soc, "5", 20_000, { unit_of_measurement: "%" });
+    const rows = renderSlots(input(s)).split('<li class="slot');
+    assert.match(rows[4] ?? "", /<span class="v">0 %<\/span>/);
+    assert.match(rows[5] ?? "", /<span class="v">100 %<\/span>/);
+    assert.match(rows[6] ?? "", /<span class="v">5 %<\/span>/);
+    // and the pen of the 0 % slot is enabled: 0 is a value the owner may keep or change
+    assert.ok(!/data-slot="3" data-setting="target_soc"[^>]*disabled/.test(rows[4] ?? "") && /data-slot="3" data-setting="target_soc"/.test(rows[4] ?? ""));
+  });
+
+  it("the card has no emergency stop of its own and no minimum above 0: the stop lives in the Settings status strip, the card only edits through the three editor scripts", () => {
+    const html = [renderSlots(input(baseStates())), renderStatus(input(baseStates())), renderBadges(input(baseStates()))].join("");
+    assert.doesNotMatch(html, /STOP|emergency/i);
+    assert.doesNotMatch(html, /data-action="(stop|end|press)"/);
+    assert.equal(SOC_MIN, 0);
+    assert.doesNotMatch(readFileSync(new URL("../src/model.ts", import.meta.url), "utf8"), /SOC_MIN\s*=\s*[1-9]/);
+    assert.match(validateDraft({ slot: 3, setting: "target_soc", value: "0" }, input(baseStates()).slots[2] as SlotView, input(baseStates()).ctx).reason, /^(|No change.*)$/);
+  });
+
+  it("the compact styles are for a mouse on a wide card only: 900 px, a fine pointer; every control keeps its 44 px target in every layout (the rig's tap target judge)", () => {
+    assert.equal(COMPACT_MIN_PX, 900);
+    assert.equal(COMPACT_TARGET_PX, TOUCH_TARGET_PX);
+    assert.equal(TOUCH_TARGET_PX, 44);
+    assert.match(STYLES, /@media \(pointer:fine\) and \(hover:hover\)\{\n@container \(min-width:900px\)\{/);
+    const compact = /@media \(pointer:fine\) and \(hover:hover\)\{\n@container \(min-width:900px\)\{([\s\S]*?)\n\}\n\}/.exec(STYLES)?.[1] ?? "";
+    assert.match(compact, /\.pen\{min-height:44px;min-width:44px\}/);
+    assert.match(compact, /\.lockhead\{display:inline-block;min-height:44px;min-width:44px/, "the header lock button is a 44 px target too");
+    assert.doesNotMatch(compact, /(min-height|min-width|height|width):(?:[0-9]|[12][0-9]|3[0-9]|4[0-3])px/, "no control smaller than 44 px in the compact layout");
+    // the freshness text keeps readable body contrast in either theme: the tone is the border and the word, never the text colour
+    const fresh = STYLES.split("\n").filter((l) => /^\.(fresh|f-live|f-stale)/.test(l)).join("\n");
+    assert.match(fresh, /\.fresh\{[^}]*color:var\(--primary-text-color,inherit\)/);
+    assert.doesNotMatch(fresh, /\.f-(live|stale|missing)[^{]*\{color:/);
+    assert.match(compact, /\.slot:not\(\.hdrrow\) \.lockicon\{display:none\}/);
+    assert.match(compact, /\.mf\{display:flex;flex-direction:column/);
+    assert.match(compact, /grid-template-columns:3\.2em 7\.5em repeat\(3,minmax\(6\.5em,1fr\)\) minmax\(12em,1\.5fr\)/, "six columns: Mode and Freshness are one");
+    // the base rules (a phone, a touch screen, a tablet below 900 px) keep the 44 px targets and the per-row lock button
+    const base = STYLES.slice(0, STYLES.indexOf("@media (pointer:fine)"));
+    assert.match(base, new RegExp(`\\.pen\\{min-height:${TOUCH_TARGET_PX}px;min-width:${TOUCH_TARGET_PX}px`));
+    assert.match(base, /\.mf\{display:contents\}/);
+    assert.match(base, /\.lockhead\{display:none\}/);
+    // a stale or missing label is never hidden by the compact layout
+    assert.doesNotMatch(compact, /\.f-stale|\.f-missing|\.fresh\{[^}]*display:none/);
+  });
+});
+
 describe("the slot table", () => {
   it("renders six rows, the active slot, the start-time lock and a pen per editable field", () => {
     const html = renderSlots(input(baseStates()));
     assert.equal((html.match(/<li class="slot/g) ?? []).length, 7, "six slots plus the wide-layout header row");
     assert.equal((html.match(/data-action="edit"/g) ?? []).length, 18);
-    assert.equal((html.match(/data-action="start-info"/g) ?? []).length, 6);
+    assert.equal((html.match(/data-action="start-info"/g) ?? []).length, 7, "UI5 L8-C2: a lock button in every row (the phone and tablet layouts) and the one in the header (the compact layout)");
     assert.ok(html.includes('<span class="badge ok">now</span>'));
     assert.ok(html.includes("00:25 &ndash; 00:30"), "slot 6 wraps to slot 1's start");
     assert.equal((html.match(/live 20 s; poll current/g) ?? []).length, 6);

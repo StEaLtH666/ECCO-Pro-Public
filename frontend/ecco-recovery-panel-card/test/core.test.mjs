@@ -265,8 +265,8 @@ test('VC-12 / F9: the readiness checks the card lists are exactly the tokens of 
   assert.ok(old.readiness.checks.every((c) => c.state === 'pass'));
 });
 
-test('RESULT_NOT_VERIFIED has one plain owner sentence: the dongle is checking the inverter again, one to two minutes after a stop or a restore; no other check has one (FAILS on 4515eb5)', () => {
-  assert.deepEqual(Object.keys(card.READINESS_HINTS), ['RESULT_NOT_VERIFIED']);
+test('RESULT_NOT_VERIFIED has one plain owner sentence: the dongle is checking the inverter again, one to two minutes after a stop or a restore; only one other check has one (UI5: PROFILE_GENERATION_CHANGED) (FAILS on 4515eb5)', () => {
+  assert.deepEqual(Object.keys(card.READINESS_HINTS), ['RESULT_NOT_VERIFIED', 'PROFILE_GENERATION_CHANGED']);
   const t = card.READINESS_HINTS.RESULT_NOT_VERIFIED;
   assert.match(t, /^The dongle is checking the inverter again\. /);
   assert.match(t, /one to two minutes after a stop or a restore/);
@@ -278,4 +278,18 @@ test('RESULT_NOT_VERIFIED has one plain owner sentence: the dongle is checking t
   assert.deepEqual(derive({ ...RECOVERED, recovery_ready: 'off', recovery_readiness: 'CT_NOT_FRESH' }).readiness.hints, []);
   assert.deepEqual(derive({ ...RECOVERED, recovery_readiness: 'READY' }).readiness.hints, []);
   assert.deepEqual(derive({ ...RECOVERED, recovery_readiness: 'unavailable' }).readiness.hints, [], 'an unreadable readiness says nothing about a check');
+});
+
+test('UI5 L7 C6: the PROFILE_GENERATION_CHANGED hint is plain, advises nothing, and shows only while nothing is latched', () => {
+  const t = card.READINESS_HINTS.PROFILE_GENERATION_CHANGED;
+  assert.match(t, /^You saved a newer profile after the last recovery\. This clears itself when the next recovery starts\. Nothing to do\.$/);
+  assert.match(t, /^[\x20-\x7e]+$/);
+  assert.ok(t.length <= 140, String(t.length));
+  assert.doesNotMatch(t, /\b(press|click|raise|increase)\b/i);
+  assert.deepEqual(derive({ recovery_readiness: 'PROFILE_GENERATION_CHANGED' }).readiness.hints, [t]);
+  assert.deepEqual(derive({ ...RECOVERED, recovery_ready: 'off', recovery_readiness: 'PROFILE_GENERATION_CHANGED' }).readiness.hints, []);
+  assert.deepEqual(derive({ recovery_readiness: 'CT_NOT_FRESH' }).readiness.hints, []);
+  assert.deepEqual(card.IDLE_ONLY_HINTS, ['PROFILE_GENERATION_CHANGED']);
+  // the ten contract tokens are unchanged
+  assert.equal(card.READINESS_CHECKS.length, 10);
 });

@@ -1,17 +1,22 @@
 # ECCO TOU target SOC defaults (contract S-015, owner decision of 12 Dec 2026, message 3 FINAL).
 #
-# DATA FOR DISPLAY ONLY. A default is the value ECCO SUGGESTS when the owner has configured nothing. It is used for exactly three things:
-#   1. display (sensor.ecco_tou_defaults, home-assistant/packages/ecco_gentle_nightly.yaml, contract HA-109);
-#   2. the TOU editor's "reset this slot to its default" button, which the owner presses himself (the editor then applies the value through its
-#      own reviewed, guarded flow like any other edit of his);
-#   3. the Review annotation ("your setting" versus "default").
+# DEFAULTS ONLY. A default is the value ECCO SUGGESTS when the owner has configured nothing. It is a figure for DISPLAY and nothing else:
+#   1. display (sensor.ecco_tou_defaults and its slot_annotation attribute, home-assistant/packages/ecco_gentle_nightly.yaml, contract HA-109;
+#      the sensor is shown on the Geek dashboard only);
+#   2. NOT BUILT (UI5 review, 19 Dec 2026): an editor "reset this slot to its default" button. The TOU editor card has no such button and the
+#      editor package has no such step. If it is ever built, the owner presses it himself and the editor applies the value through its own
+#      reviewed, guarded flow like any other edit of his;
+#   3. NOT BUILT (UI5 review, 19 Dec 2026): a Review annotation ("your setting" versus "default") on the slot rows. Only the display sensor above
+#      carries the DEFAULT / OWNER_SET words, and only the Geek dashboard shows it.
 # A default is NEVER written to the inverter by ECCO, NEVER a recovery value (the saved fallback profile is restored exactly as the owner saved it,
 # including a deliberate 0 percent target), NEVER substituted for a saved value, and NEVER an enforced minimum. A live value that differs from a
-# default is not a fault. With no valid saved profile recovery protects and holds; it never "restores defaults".
+# default is not a fault, and a slot saved at 0 percent shows as 0 percent. Nothing, in the dashboards, the packages, the cards or the recovery
+# code, edits a slot target nightly, raises a 0 to 5, or treats 5 as a floor. With no valid saved profile recovery protects and holds; it never
+# "restores defaults".
 #
 # Slot 1 is the preconfigured cheap-rate charging window (100 percent). Slots 2 to 6 default to 5 percent (the architect's original proposal,
 # accepted by the owner's final decision). All six slots stay fully owner-configurable over the whole range 0 to 100 percent, subject only to the
-# inverter's own native protection.
+# inverter's own native protection (the TOU editor card edits each of the six, 18 pens, over exactly that range).
 schema: ecco-tou-defaults/1
 slot_target_soc: [100, 5, 5, 5, 5, 5]
 min: 0

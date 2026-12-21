@@ -220,15 +220,34 @@ test('UI-02: while readiness lists a profile, recovery or data-trust blocker the
   let m = derive({ readiness: 'NOT_READY', readiness_blockers: 'OUTSIDE_WINDOW,PROFILE_NOT_VALID,URM_NOT_READY' });
   assert.equal(m.headline, 'ECCO is watching, but Gentle charging is not ready: the saved profile is not valid.');
   assert.equal(m.detail, '1 more reason are on the Geek dashboard.');
-  // ordinary blockers (outside the window, automation switched off, an older writer) do not turn the card from green
-  for (const b of ['OUTSIDE_WINDOW', 'AUTOMATION_DISABLED', 'LEGACY_NOT_RETIRED', 'OWNER_NOT_PRESENT', 'UNATTENDED_NOT_ALLOWED', 'ALERT_DRILL_STALE']) {
-    assert.equal(derive({ readiness: 'NOT_READY', readiness_blockers: b }).level, 'ok', b);
+  // UI5 (D3): an ordinary blocker with automation ON is a note with its first reason: never a green All clear beside an amber Not ready
+  for (const b of ['OUTSIDE_WINDOW', 'LEGACY_NOT_RETIRED', 'OWNER_NOT_PRESENT', 'UNATTENDED_NOT_ALLOWED', 'ALERT_DRILL_STALE', 'PLAN_INVALID']) {
+    const n = derive({ readiness: 'NOT_READY', readiness_blockers: b });
+    assert.equal(n.level, 'notice', b);
+    assert.equal(n.headline, `ECCO is watching, but Gentle charging is not ready: ${card.BLOCKER_TEXT[b]}.`, b);
+    assert.equal(n.posture, null, b);
+    assert.equal(n.levelLabel, 'Note', b);
+  }
+  // ... and automation switched OFF is the calm protection posture: still the closed ok level, never amber, no Not ready chip
+  for (const list of ['AUTOMATION_DISABLED', 'AUTOMATION_DISABLED,PLAN_INVALID,LEGACY_NOT_RETIRED,OWNER_NOT_PRESENT,UNATTENDED_NOT_ALLOWED']) {
+    const n = derive({ readiness: 'NOT_READY', readiness_blockers: list });
+    assert.equal(n.level, 'ok', list);
+    assert.equal(n.posture, 'protection', list);
+    assert.equal(n.levelLabel, 'Protection on', list);
+    assert.equal(n.headline, card.POSTURE_TEXT, list);
+    assert.deepEqual(n.chips.filter((c) => /Not ready/.test(c.text)), [], list);
+    assert.ok(n.chips.some((c) => c.text === 'Automatic charging: off' && c.tone === 'info'), list);
   }
   // a ready house, and a blocker token that is only listed while READY (never), stay green
   assert.equal(derive({ readiness: 'UNATTENDED_READY', readiness_blockers: 'PROFILE_NOT_VALID' }).level, 'ok');
   // unreadable inputs come first when both apply
   m = derive({ readiness: 'NOT_READY', readiness_blockers: 'PROFILE_NOT_VALID', alert_active: 'unavailable' });
   assert.match(m.headline, /^ECCO cannot read the alert flag/);
+  // a safety blocker beside automation OFF is not calm: the safety sentence wins and there is no protection posture
+  m = derive({ readiness: 'NOT_READY', readiness_blockers: 'AUTOMATION_DISABLED,PROFILE_NOT_VALID' });
+  assert.equal(m.level, 'notice');
+  assert.equal(m.posture, null);
+  assert.match(m.headline, /the saved profile is not valid/);
   // a real lease or inhibit sentence is not replaced
   assert.match(derive({ readiness: 'NOT_READY', readiness_blockers: 'PROFILE_NOT_VALID', start_inhibit: 'SKIP_TONIGHT' }).headline, /Skip tonight/);
 });
@@ -319,4 +338,55 @@ test('clean() strips non-ASCII, collapses space, bounds the length', () => {
   assert.equal(card.clean('x'.repeat(300)).length, 200);
   assert.equal(card.clean(null), '');
   assert.equal(card.esc('<a href="x">&\'</a>'), '&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;');
+});
+
+test('UI5 D3: real alarms keep priority over the protection posture (latch, stop, alert, lease, outage, inhibit, unreadable input)', () => {
+  const off = { readiness: 'NOT_READY', readiness_blockers: 'AUTOMATION_DISABLED' };
+  assert.equal(derive(off).posture, 'protection');
+  for (const [name, over, level] of [
+    ['latch', { recovery_latch: 'on' }, 'critical'],
+    ['stop unconfirmed', { f4_state: 'UNCONFIRMED' }, 'critical'],
+    ['stop pending', { f4_state: 'PENDING' }, 'attention'],
+    ['alert', { alert_active: 'on' }, 'attention'],
+    ['overdue stop', { baseline_tick_overdue: 'on' }, 'attention'],
+    ['lease', { gentle_active: 'on' }, 'active'],
+    ['owed stop', { planned_stop_owed: 'on' }, 'notice'],
+    ['start inhibit', { start_inhibit: 'SKIP_TONIGHT' }, 'notice'],
+    ['unreadable input', { alert_active: 'unavailable' }, 'attention'],
+  ]) {
+    const m = derive({ ...off, ...over });
+    assert.equal(m.level, level, name);
+    assert.equal(m.posture, null, name);
+    assert.notEqual(m.levelLabel, 'Protection on', name);
+  }
+  // a grid outage (the grid-connected flag exactly off) beats the posture too
+  const GRID = 'binary_sensor.example_grid_connected';
+  const cfg = { ...CFG, entities: { ...IDS, grid_connected: GRID } };
+  const states = pack(off);
+  states[GRID] = { state: 'off', attributes: {} };
+  const out = card.deriveStatus(cfg, getter(states), NOW, { timeZone: 'UTC' });
+  assert.equal(out.level, 'attention');
+  assert.equal(out.posture, null);
+  assert.match(out.headline, /Grid outage/);
+});
+
+test('UI5 D3: a ready house stays All clear; readiness that cannot be read is a note, not a green All clear', () => {
+  for (const r of ['UNATTENDED_READY', 'ATTENDED_READY']) {
+    const m = derive({ readiness: r });
+    assert.equal(m.level, 'ok', r);
+    assert.equal(m.posture, null, r);
+    assert.equal(m.levelLabel, 'All clear', r);
+  }
+  const unreadable = derive({ readiness: 'unavailable' });
+  assert.equal(unreadable.level, 'notice');
+  assert.match(unreadable.headline, /cannot be read/);
+  assert.equal(derive({ readiness: 'WEIRD' }).level, 'notice');
+});
+
+test('UI5 C5: hide_chips accepts only tonight and intent', () => {
+  assert.equal(card.validateConfig({ ...CFG, hide_chips: ['tonight', 'intent'] }).ok, true);
+  assert.equal(card.validateConfig({ ...CFG, hide_chips: [] }).ok, true);
+  assert.equal(card.validateConfig({ ...CFG, hide_chips: ['readiness'] }).ok, false);
+  assert.equal(card.validateConfig({ ...CFG, hide_chips: 'tonight' }).ok, false);
+  assert.deepEqual([...card.HIDEABLE_CHIPS], ['tonight', 'intent']);
 });

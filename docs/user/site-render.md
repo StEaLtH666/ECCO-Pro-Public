@@ -33,6 +33,11 @@ python tools/ecco_site_render.py --site ecco_site.local.yaml
 The last command writes `dist/site/` (git-ignored): the Home Assistant packages and dashboard, the InfluxDB files, the card
 assets and examples, and the local snapshot / flight-recorder tools, all with your values. `--diff` masks tariff values.
 
+**The tariff guard.** A site file without an `octopus` block leaves the Octopus placeholder ids in the package. Home Assistant has
+no such entities, so every ECCO tariff sensor would read unavailable. The render therefore refuses to write while any placeholder
+id is left (exit 2, nothing written; it names the file and the count). `--dry-run` and `--diff` only warn on stderr that the
+render is not deployable. Add the `octopus` block, or pass `--allow-generic-tariff` if the site has no Octopus tariff at all.
+
 ## How the renderer decides (exact rules, fail closed)
 
 - `<domain>.ecco_clock_dongle_<object>` entity ids (sensor, binary_sensor, number, switch, button, select, ...) are rendered to

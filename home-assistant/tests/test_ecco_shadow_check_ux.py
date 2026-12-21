@@ -202,7 +202,10 @@ check("the C3 change adds exactly two template entities (a sensor and a binary s
       set(STATUS_ENT) == {"ecco_supervision_status", "ecco_fallback_status_code", "ecco_fallback_status", "ecco_shadow_check",
                           "ecco_fallback_save_available", "ecco_fallback_replace_corrupt_available",
                           "ecco_fallback_invalidate_available", "ecco_shadow_episode_open", "ecco_fallback_generation_high_water",
-                          "ecco_readiness_profile_valid", "ecco_readiness_live_match"}   # CHANGED DELIBERATELY (R1, WP2): the two readiness mirrors are defined here too
+                          "ecco_readiness_profile_valid", "ecco_readiness_live_match",   # CHANGED DELIBERATELY (R1, WP2): the two readiness mirrors are defined here too
+                          # CHANGED DELIBERATELY (ui5 lane E, L7 C4): the 20 s display hold of the profile-mismatch flicker (test_ecco_display_hold.py owns its behaviour)
+                          "ecco_display_profile_mismatch", "ecco_display_live_not_match", "ecco_display_urm_not_ready",
+                          "ecco_start_inhibit_display", "ecco_readiness_gentle_blockers_display", "ecco_readiness_gentle_display"}
       and SHADOW["_platform"] == "sensor" and STATUS_ENT["ecco_shadow_episode_open"]["_platform"] == "binary_sensor")
 check("the new entities are state-based (no trigger block, no `this`, no `trigger`)",
       not SHADOW["_triggers"] and not STATUS_ENT["ecco_shadow_episode_open"]["_triggers"]
