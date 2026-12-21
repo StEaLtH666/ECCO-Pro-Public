@@ -24,10 +24,11 @@
 # and two INFO keys that other packages raise through the raise script: ALR_GENTLE_NIGHT (the nightly scheduler, HA-19) and ALR_SCHEDULE_DISARMED (the schedule gate, HA-18).
 # ALR_DRILL is the drill's own key.
 #
-# THE IMPORT RULE (owner decision 20 Dec 2026, replacing "10500 W for 10 s"): the ALARM ALR_IMPORT_HIGH is the owner's 11 kW import ceiling (above 11000 W for 10 s). The inverter's own
+# THE IMPORT RULE (owner decision 20 Dec 2026, replacing "10500 W for 10 s"): ALR_IMPORT_HIGH is the owner's 11 kW import line (above 11000 W for 10 s). OWNER DECISION 21 Dec 2026: it raises a
+# WARN, not an ALARM: one high-priority push and a notice, no alarm channel, no hazard latch and no repeat. The inverter's own
 # cheap-rate night charge (about 9 kW) plus an ordinary house load reads 9.8 kW and peaks at 10.5 to 10.7 kW for seconds to a minute whenever a fridge, kettle or oven runs: that is the owner's
-# normal night and must not ring an alarm that repeats every 30 s until acknowledged and latches. Between the two limits there is a WARN, ALR_IMPORT_ELEVATED: the import has stayed above
-# 10500 W for a continuous two minutes. A WARN is one push plus a repeat every 5 minutes while it holds; it never latches and never rings the alarm channel.
+# normal night and must not ring an alarm that repeats every 30 s until acknowledged and latches. Below the 11 kW line there is a second WARN, ALR_IMPORT_ELEVATED: the import has stayed above
+# 10500 W for a continuous two minutes. A WARN is one push (ALR_IMPORT_ELEVATED also repeats every 5 minutes while it holds); it never latches and never rings the alarm channel.
 #
 # NOT SESSION-GATED: ALR_IMPORT_HIGH (11000 W for 10 s), ALR_IMPORT_ELEVATED (10500 W for two minutes) and every dongle-state alert. SESSION-GATED: the runner dead-man and the charging net.
 # The webhook id of the runner receiver is a SECRET (secrets.yaml, key ecco_alert_webhook_id), never in this repository.
@@ -43,8 +44,8 @@ template:
         state: "{{ (states('sensor.ecco_grid_power') | float(0)) > 11000 }}"
         attributes:
           key: ALR_IMPORT_HIGH
-          level: ALARM
-          text: "Grid import is above 11 kW. Switch off large loads. ECCO lowers its own charging where it can; it does not control other loads or the inverter's own time-of-use charging."
+          level: WARN
+          text: "Grid import is above 11 kW. This is a warning only. If you can, switch off a large load."
 
       # The WARN below the alarm (owner decision 20 Dec 2026): the import has stayed above 10.5 kW for a continuous two minutes. delay_on 2 minutes means a fridge, kettle or oven peak
       # (seconds to well under two minutes in the measured night) never raises it, and a dip below the line restarts the count. delay_off 30 s (inside the 30 to 60 s
@@ -493,7 +494,7 @@ automation:
                     entity: "{{ repeat.item }}"
                     mode: RAISE
 
-  # ---- HA-265: import above 11 kW for 10 s (the alarm; until 20 Dec 2026 the limit was 10.5 kW) ---------------------------------------------------------
+  # ---- HA-265: import above 11 kW for 10 s (a WARN since 21 Dec 2026; an ALARM before; until 20 Dec 2026 the limit was 10.5 kW) -------------------------
   - id: ecco_alert_import_high
     alias: "ECCO ALERT - import above 11 kW"
     mode: queued
@@ -510,10 +511,19 @@ automation:
         to: "off"
         id: clear
     actions:
-      - action: script.ecco_alert_from_condition
+      # OWNER DECISION 21 Dec 2026: the 11 kW import rule is a WARNING, not an ALARM: one high-priority push and a notice, no alarm channel, no hazard latch, no repeat loop.
+      # Changing its level needs the owner's decision. It is pinned by tests (home-assistant/tests/test_ecco_alert_path.py, the section that pins the 11 kW import rule as a WARN).
+      # The level is fixed here, in a direct call of script.ecco_alert_raise, and is NOT read from the attribute of the sensor: a template reload does not refresh a static attribute of a
+      # template sensor (only a Home Assistant restart does), so with this call an automation reload alone puts the rule in force and a package file deployed over the live one changes
+      # nothing in behaviour. The sensor attributes above carry the same level and text (the start-up resync and the dashboards read them); a test keeps the two equal.
+      # The comments of the 10.5 kW sensor (above) and of the 5 minute repeat (below) still call this sensor the alarm sensor: that is the old name, their behaviour is unchanged.
+      - action: script.ecco_alert_raise
         data:
-          entity: binary_sensor.ecco_alert_h1_import_high
-          mode: "{{ 'RAISE' if trigger.id == 'raise' else 'CLEAR' }}"
+          key: ALR_IMPORT_HIGH
+          level: WARN
+          text: "Grid import is above 11 kW. This is a warning only. If you can, switch off a large load."
+          source: binary_sensor.ecco_alert_h1_import_high
+          event: "{{ 'RAISE' if trigger.id == 'raise' else 'CLEAR' }}"
 
   # ---- the WARN below the alarm: import above 10.5 kW for two minutes (20 Dec 2026). Raised and cleared through the same generic script as the alarm; a WARN
   # never latches, is not session-gated and uses the high-priority push, never the alarm channel. Its 5 minute repeat is ecco_alert_warn_repeat below.
