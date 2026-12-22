@@ -50,6 +50,9 @@ check("ALR_DEADMAN_PRE does not promise (the 14 Dec wording 'is set to stop')", 
 check("ALR_DONGLE_UNAVAILABLE says what happens if the dongle has failed", "if it has failed nothing is stopping grid charging" in A.APPROVED["ALR_DONGLE_UNAVAILABLE"][1])
 check("ALR_IMPORT_HIGH does not say 'only ever'", "only ever" not in A.APPROVED["ALR_IMPORT_HIGH"][1])
 check("ALR_IMPORT_HIGH names the 11 kW limit (owner decision 20 Dec 2026), no longer 10.5 kW", A.APPROVED["ALR_IMPORT_HIGH"][1].startswith("Grid import is above 11 kW.") and "10.5" not in A.APPROVED["ALR_IMPORT_HIGH"][1])
+check("ALR_IMPORT_HIGH is a WARN with no latch family and the owner-decided text (owner decision of 21 Dec 2026: the 11 kW rule is a warning; changing it needs the owner's decision)",
+      A.APPROVED["ALR_IMPORT_HIGH"][0] == "WARN" and A.APPROVED["ALR_IMPORT_HIGH"][2] is None and A.APPROVED["ALR_IMPORT_HIGH"][3] == "CONTRACT"
+      and A.APPROVED["ALR_IMPORT_HIGH"][1] == "Grid import is above 11 kW. This is a warning only. If you can, switch off a large load.", str(A.APPROVED["ALR_IMPORT_HIGH"]))
 check("ALR_IMPORT_ELEVATED is a WARN with no latch family, says two minutes and 'inside ECCO's 11 kW limit', and is an ADDED key", A.APPROVED["ALR_IMPORT_ELEVATED"][0] == "WARN" and A.APPROVED["ALR_IMPORT_ELEVATED"][2] is None and A.APPROVED["ALR_IMPORT_ELEVATED"][3] == "ADDED"
       and "for two minutes" in A.APPROVED["ALR_IMPORT_ELEVATED"][1] and "inside ECCO's 11 kW limit" in A.APPROVED["ALR_IMPORT_ELEVATED"][1])
 check("the decision text of +180 s passes the 900-character rule", A.text_problems(A.DECISION, 900) == [], str(A.text_problems(A.DECISION, 900)))

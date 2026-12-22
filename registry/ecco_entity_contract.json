@@ -56,9 +56,9 @@
   },
   {
    "key": "ALR_IMPORT_HIGH",
-   "level": "ALARM",
+   "level": "WARN",
    "owner": "WP2",
-   "trigger": "sensor.ecco_grid_power above 11000 W for 10 s (until 20 Dec 2026: 10500 W; see ALR_IMPORT_ELEVATED, a package addition, WARN above 10500 W for two minutes)"
+   "trigger": "sensor.ecco_grid_power above 11000 W for 10 s (a WARN by owner decision of 21 Dec 2026; until 20 Dec 2026: 10500 W and an ALARM; see ALR_IMPORT_ELEVATED, a package addition, WARN above 10500 W for two minutes)"
   },
   {
    "key": "ALR_DONGLE_UNAVAILABLE",
@@ -381,7 +381,7 @@
    "value": "300 / 1200"
   },
   {
-   "evidence": "MEASURED: one episode above 10.5 kW in 8 days (A3); 20 Dec 2026 owner decision: the alarm moved to the 11 kW import ceiling because the inverter's own night charge reads 9.8 kW with peaks of 10.5 to 10.7 kW",
+   "evidence": "MEASURED: one episode above 10.5 kW in 8 days (A3); 20 Dec 2026 owner decision: the alarm moved to the 11 kW import ceiling because the inverter's own night charge reads 9.8 kW with peaks of 10.5 to 10.7 kW; 21 Dec 2026 owner decision: the 11 kW rule raises a WARN, not an ALARM (same numbers)",
    "name": "H1 import alert",
    "owner": "WP2",
    "source": "A3",
@@ -435,7 +435,7 @@
    "value": "3600"
   }
  ],
- "content_sha256": "16cdfa3799c19b55c43c139f5735333014865c9950412d7e3dd8d5c2bf7242f7",
+ "content_sha256": "e390ac2cfc4d3ffe0330b13ea6eed28f1afedc8c5326fa1592ad84be61f2d5f2",
  "contract_id": "ecco-contract/1",
  "contract_version": "1.0.0",
  "device_slug": "ecco_clock_dongle",

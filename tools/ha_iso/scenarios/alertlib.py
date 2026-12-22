@@ -28,8 +28,8 @@ APPROVED = {
     "ALR_GRID_RETICKED_WHILE_LATCHED": ("CRITICAL", "A Grid charge tick changed while ECCO is latched (display, SmartDeye or another writer). If you did not do it, untick it at the display.", "hazard", "CONTRACT"),
     "ALR_LEASE_OVERDUE": ("ALARM", "A Gentle lease has run past its window with a Grid tick still on. Check the display. ECCO holds and changes nothing.", "recovery", "CONTRACT"),
     "ALR_PROTECTION_DATA_UNTRUSTED": ("CRITICAL", "Grid import data is not trusted while ECCO is charging from the grid. ECCO is lowering the charge current and is set to stop grid charging within 30 s. Change nothing. Check the inverter display.", "hazard", "CONTRACT"),
-    # 20 Dec 2026 (owner decision): the alarm moved to the 11 kW import ceiling; the old wording said 10.5 kW
-    "ALR_IMPORT_HIGH": ("ALARM", "Grid import is above 11 kW. Switch off large loads. ECCO lowers its own charging where it can; it does not control other loads or the inverter's own time-of-use charging.", "hazard", "CONTRACT"),
+    # 20 Dec 2026 (owner decision): the rule moved to the 11 kW import line; the old wording said 10.5 kW. 21 Dec 2026 (owner decision): it is a WARNING, not an ALARM (no latch family), with this text
+    "ALR_IMPORT_HIGH": ("WARN", "Grid import is above 11 kW. This is a warning only. If you can, switch off a large load.", None, "CONTRACT"),
     "ALR_DONGLE_UNAVAILABLE": ("ALARM", "The ECCO dongle has not reported for 60 s. If it is still powered its own protection continues; if it has failed nothing is stopping grid charging. If charging, look at the inverter display.", "hazard", "CONTRACT"),
     "ALR_INVERTER_LINK_LOST": ("CRITICAL", "The dongle cannot talk to the inverter, so it cannot stop grid charging. At the display untick Grid on every slot.", "hazard", "CONTRACT"),
     "ALR_UNEXPLAINED_CHANGE": ("WARN", "The inverter configuration changed outside ECCO (display, SmartDeye or another writer). Check Settings if you did not do it.", None, "CONTRACT"),
