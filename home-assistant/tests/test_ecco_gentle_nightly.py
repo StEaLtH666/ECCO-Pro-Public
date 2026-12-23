@@ -167,6 +167,15 @@ try:
 except render.RenderError as exc:
     check("the site renderer accepts the package (T-024)", False, str(exc))
 
+# ramp23 (ha-fixes): the retry of a NOT_READY refusal reads the blockers out of the text the REAL guarded start writes. If the wording of that text ever changes, the retry would silently
+# switch itself off (a text this package cannot read is a BLOCK), so the two fragments it reads are pinned here against the guarded start's own file.
+GENTLE_TEXT = (ROOT / "home-assistant" / "packages" / "ecco_gentle_charge.yaml").read_text(encoding="utf-8")
+check("the guarded start writes the NOT_READY refusal as 'REFUSED NOT_READY - Gentle is not ready for this start (blocked by <blockers>), so nothing was started.' (the text the retry classification reads)",
+      "NOT_READY|Gentle is not ready for this start (blocked by {{ blockers }}), so nothing was started." in GENTLE_TEXT and "('REFUSED ' ~ refusal.split('|')[0] ~ ' - ' ~ refusal.split('|')[1])[:250]" in GENTLE_TEXT)
+check("the brief blockers the retry accepts are real readiness tokens of the readiness package",
+      all(tok in (ROOT / "home-assistant" / "packages" / "ecco_readiness.yaml").read_text(encoding="utf-8") for tok in ("LIVE_NOT_MATCH", "PLAN_INVALID", "IMPORT_DATA_UNTRUSTED")))
+check("the classification names exactly the three brief blockers and no others", PKG_TEXT.count("{%- set brief = ['LIVE_NOT_MATCH', 'PLAN_INVALID', 'IMPORT_DATA_UNTRUSTED'] -%}") == 1)
+
 # ===========================================================================================================================
 # scenario support
 # ===========================================================================================================================
@@ -835,6 +844,121 @@ def _n19(pk):
         return f"{calls(r)} calls {result(r)!r}"
 
 
+# ---- ramp23 (ha-fixes): NOT_READY is a WAIT only when every blocker the dongle's refusal text names is one of the three brief ones ----------------------------------------------
+BRIEF_LISTS = ["LIVE_NOT_MATCH", "PLAN_INVALID", "IMPORT_DATA_UNTRUSTED", "LIVE_NOT_MATCH,PLAN_INVALID", "PLAN_INVALID,LIVE_NOT_MATCH", "IMPORT_DATA_UNTRUSTED,LIVE_NOT_MATCH,PLAN_INVALID"]
+# anything else is a BLOCK: one other blocker, a mixed list, an empty or unreadable list, a list that was cut off (the result text holds 250 characters), no list at all
+LASTING_LISTS = ["URM_NOT_READY", "SUPERVISION_UNSTABLE", "PROFILE_NOT_VALID", "RECOVERY_LATCH", "OVERRIDE_ACTIVE", "NO_HEADROOM", "AUTOMATION_DISABLED", "DONGLE_UNAVAILABLE", "FIRMWARE_NOT_R1",
+                 "OWNER_NOT_PRESENT", "UNATTENDED_NOT_ALLOWED", "ALERT_DRILL_STALE", "LEGACY_NOT_RETIRED", "LIVE_NOT_MATCH,URM_NOT_READY", "URM_NOT_READY,LIVE_NOT_MATCH",
+                 "PLAN_INVALID,PROFILE_NOT_VALID,LIVE_NOT_MATCH", "LIVE_NOT_MATCH,MORE", "NONE", "READINESS_UNREADABLE", "", ",", "LIVE_NOT_MATCH,", ",LIVE_NOT_MATCH", "LIVE_NOT_MATCH,,PLAN_INVALID",
+                 "live_not_match", "LIVE_NOT_MATCH PLAN_INVALID", "LIVE_NOT_MATCH;PLAN_INVALID", "LIVE_NOT_MATCHX", "XLIVE_NOT_MATCH", "OVERRIDE_ACTIVE,LIVE_NOT_MATCH"]
+
+
+def _nr_text(blockers: str) -> str:
+    """The text the real guarded start writes for a NOT_READY refusal (ecco_gentle_charge.yaml, the `refusal` template)."""
+    return f"REFUSED NOT_READY - Gentle is not ready for this start (blocked by {blockers}), so nothing was started."
+
+
+def _nr_world(pk, text: str, then_start: bool = False, short_window: bool = False):
+    """A night whose guarded start is refused with `text` (the readiness the nightly itself reads stays ready: the flicker came between the two); with then_start the SECOND request starts."""
+    t = dict(times=["00:30", "00:50", "08:00", "12:00", "16:00", "20:00"]) if short_window else {}
+    r = rig("2026-12-14 20:00:00", pk, **t)
+
+    def handler(entity, data):
+        r.start_calls.append(r.w.t)
+        if then_start and len(r.start_calls) >= 2:
+            r.w.set(W.ACTIVE, "on")
+            r.w.set(W.LAST_RESULT, "STARTED - the dongle reports the Gentle lease active")
+        else:
+            r.w.set(W.LAST_RESULT, text)
+    r.w.service_handlers["stubdongle.start"] = handler
+    return r
+
+
+@scenario("nightly", f"NOT_READY with only brief blockers ({len(BRIEF_LISTS)} lists): ONE retry 5 minutes later, with the whole list read again, then the night is given up (exactly 2 requests)")
+def _n19a(pk):
+    for bl in BRIEF_LISTS:
+        r = _nr_world(pk, _nr_text(bl))
+        r.run_to("2026-12-15 03:00:00")
+        if calls(r) != 2 or not (299 <= r.start_calls[1] - r.start_calls[0] <= 305) or not result(r).startswith("GAVE UP") or "NOT_READY" not in result(r):
+            return f"{bl!r}: {calls(r)} calls, {result(r)!r}"
+
+
+@scenario("nightly", "NOT_READY with only brief blockers, and the second request starts: the result says it started on the second request, one request more is never made")
+def _n19b(pk):
+    for bl in BRIEF_LISTS:
+        r = _nr_world(pk, _nr_text(bl), then_start=True)
+        r.run_to("2026-12-15 03:00:00")
+        if calls(r) != 2 or not result(r).startswith("STARTED - on the second request") or r.state(W.ACTIVE) != "on":
+            return f"{bl!r}: {calls(r)} calls, {result(r)!r}"
+
+
+@scenario("nightly", f"NOT_READY with any other, mixed, empty, cut-off or missing blocker list ({len(LASTING_LISTS)} lists): no retry, BLOCKED, a notification (the rule only widens for the three named blockers)")
+def _n19c(pk):
+    for bl in LASTING_LISTS:
+        r = _nr_world(pk, _nr_text(bl))
+        r.run_to("2026-12-15 03:00:00")
+        if calls(r) != 1 or not result(r).startswith("BLOCKED NOT_READY") or "needs the owner" not in result(r):
+            return f"{bl!r}: {calls(r)} calls, {result(r)!r}"
+        if not any(s == "persistent_notification.create" for s, _e, _d in r.pw.services()):
+            return f"{bl!r}: no notification"
+    for name, text in (("the text cut off before the closing bracket (250 characters)", "REFUSED NOT_READY - Gentle is not ready for this start (blocked by LIVE_NOT_MATCH"),
+                       ("the text cut off inside the blockers", "REFUSED NOT_READY - Gentle is not ready for this start (blocked by LIVE_NOT_MATCH,PLAN_INV"),
+                       ("no blockers named at all", "REFUSED NOT_READY - stub refusal"), ("the words without the list", "REFUSED NOT_READY - Gentle is not ready for this start, so nothing was started."),
+                       ("a list word in the wrong text", "REFUSED NOT_READY - the blockers LIVE_NOT_MATCH and PLAN_INVALID were seen"),
+                       ("the word blocked by after the closing text", "REFUSED NOT_READY - so nothing was started (blocked by LIVE_NOT_MATCH"),
+                       ("the closing words BEFORE the list", "REFUSED NOT_READY - x), so nothing was started (blocked by LIVE_NOT_MATCH"),
+                       ("another reason that merely mentions a brief blocker", "REFUSED OVERRIDE_UNREADABLE - nothing (blocked by LIVE_NOT_MATCH), so nothing was started.")):
+        r = _nr_world(pk, text)
+        r.run_to("2026-12-15 03:00:00")
+        if calls(r) != 1 or not result(r).startswith("BLOCKED "):
+            return f"{name}: {calls(r)} calls, {result(r)!r}"
+
+
+@scenario("nightly", "NOT_READY with brief blockers that are STILL there after 5 minutes (readiness not back): no second request, GAVE UP; the notice and the phone text say so plainly")
+def _n19d(pk):
+    for ent, val in (("sensor.ecco_readiness_gentle", "NOT_READY"), ("sensor.ecco_readiness_gentle", "BLOCKED"), ("sensor.ecco_readiness_gentle", "unknown"), ("binary_sensor.ecco_recovery_latch", "on"),
+                     ("binary_sensor.ecco_time_trusted_for_ha_schedules", "off"), ("input_boolean.ecco_gentle_automation_enabled", "off"), ("sensor.ecco_plan_export_hold", "held")):
+        r = _nr_world(pk, _nr_text("LIVE_NOT_MATCH"))
+        r.run_to("2026-12-15 00:32:00")
+        r.w.set(ent, val)
+        r.run_to("2026-12-15 03:00:00")
+        a = alerts(r)
+        notes = [d for s, _e, d in r.pw.services() if s == "persistent_notification.create"]
+        if calls(r) != 1 or not result(r).startswith("GAVE UP") or "was not possible" not in result(r):
+            return f"{ent}={val}: {calls(r)} calls, {result(r)!r}"
+        if len(a) != 1 or "no second try" not in a[0] or "did not start" not in a[0] or "failed too" in a[0]:
+            return f"{ent}={val}: alert {a}"
+        if not notes or "no second request was made" not in str(notes[-1]) or "did not start it either" in str(notes[-1]):
+            return f"{ent}={val}: notice {notes[-1:]}"
+    r = _nr_world(pk, _nr_text("LIVE_NOT_MATCH"))
+    r.run_to("2026-12-15 03:00:00")
+    a = alerts(r)
+    notes = [d for s, _e, d in r.pw.services() if s == "persistent_notification.create"]
+    if len(a) != 1 or "failed too" not in a[0] or "no second try" in a[0] or not notes or "did not start it either" not in str(notes[-1]):
+        return f"a retry that was made and refused again: alert {a} notice {notes[-1:]}"
+    if any(len(x) > 200 for x in alerts(r)):
+        return "alert text longer than 200 characters"
+
+
+@scenario("nightly", "NOT_READY with brief blockers: no retry when 15 minutes or less of the window remain (window 00:30 to 00:50)")
+def _n19e(pk):
+    r = _nr_world(pk, _nr_text("LIVE_NOT_MATCH"), short_window=True)
+    r.run_to("2026-12-15 03:00:00")
+    if calls(r) != 1:
+        return f"{calls(r)} calls"
+
+
+@scenario("nightly", "the verdict BEFORE the request is unchanged: a readiness that never comes is still SKIPPED NOT_READY with no request at all, whatever the blockers are")
+def _n19f(pk):
+    for bl in ("LIVE_NOT_MATCH", "PLAN_INVALID,LIVE_NOT_MATCH", "URM_NOT_READY"):
+        r = rig("2026-12-14 20:00:00", pk)
+        r.w.set("sensor.ecco_readiness_gentle", "NOT_READY")
+        r.w.set("sensor.ecco_readiness_gentle_blockers", bl)
+        r.run_to("2026-12-15 03:00:00")
+        if calls(r) != 0 or not result(r).startswith("SKIPPED NOT_READY - ") or bl not in result(r):
+            return f"{bl}: {calls(r)} calls, {result(r)!r}"
+
+
 @scenario("nightly", "the spring clock-change night (27/28 Mar 2027) asks for nothing and says CLOCK_CHANGE; the next night starts")
 def _n20(pk):
     r = rig("2027-03-27 20:00:00", pk)
@@ -1030,6 +1154,17 @@ MUTANTS = [
     ("nightly: the retry ignores an override", "                           and is_state('sensor.ecco_plan_export_hold', 'clear')\n", "", 0),
     ("nightly: an unknown refusal retried (WAIT list grows)", "{%- set wait = ['DONGLE_STALE',", "{%- set wait = ['UNKNOWN', 'DONGLE_STALE',", 0),
     ("nightly: BLOCK reasons retried", "'R_START_NO_HEADROOM', 'R_RAISE_NO_HEADROOM'", "'R_START_NO_HEADROOM', 'R_START_RECOVERY_REQUIRED', 'R_RAISE_NO_HEADROOM'", 0),
+    ("nightly: NOT_READY retried for ANY blocker (the all-brief rule dropped)", "{%- if (tok | trim) not in brief -%}{%- set ns.brief_only = false -%}{%- endif -%}", "", 0),
+    ("nightly: the NOT_READY retry never happens (the rule is dead)", "{%- set ns.brief_only = true -%}", "{%- set ns.brief_only = false -%}", 0),
+    ("nightly: NOT_READY retried when SOME blocker is brief (any instead of all)",
+     "{%- set ns.brief_only = true -%}\n                  {%- for tok in (tail.split('), so nothing was started')[0]).split(',') -%}\n                    {%- if (tok | trim) not in brief -%}{%- set ns.brief_only = false -%}{%- endif -%}",
+     "{%- for tok in (tail.split('), so nothing was started')[0]).split(',') -%}\n                    {%- if (tok | trim) in brief -%}{%- set ns.brief_only = true -%}{%- endif -%}", 0),
+    ("nightly: empty entries of the blocker list are ignored", "{%- if (tok | trim) not in brief -%}", "{%- if (tok | trim) != '' and (tok | trim) not in brief -%}", 0),
+    ("nightly: a fourth blocker counts as brief", "{%- set brief = ['LIVE_NOT_MATCH', 'PLAN_INVALID', 'IMPORT_DATA_UNTRUSTED'] -%}", "{%- set brief = ['LIVE_NOT_MATCH', 'PLAN_INVALID', 'IMPORT_DATA_UNTRUSTED', 'URM_NOT_READY'] -%}", 0),
+    ("nightly: PLAN_INVALID no longer counts as brief", "{%- set brief = ['LIVE_NOT_MATCH', 'PLAN_INVALID', 'IMPORT_DATA_UNTRUSTED'] -%}", "{%- set brief = ['LIVE_NOT_MATCH', 'IMPORT_DATA_UNTRUSTED'] -%}", 0),
+    ("nightly: a cut-off blocker list is accepted", "{%- if reason == 'NOT_READY' and '), so nothing was started' in tail -%}", "{%- if reason == 'NOT_READY' -%}", 0),
+    ("nightly: any reason with a brief list is retried (the NOT_READY test dropped)", "{%- if reason == 'NOT_READY' and '), so nothing was started' in tail -%}", "{%- if '), so nothing was started' in tail -%}", 0),
+    ("nightly: the retry is made whatever the readiness says (retry_ok forced true in the wording only)", "if retry_ok else 'Five minutes later", "if true else 'Five minutes later", 0),
     ("nightly: the source of the request is not passed", "data:\n              source: NIGHTLY_SCHEDULE", "data: {}", 0),
     ("nightly: the capture does not wait for trusted time", "timeout: \"00:10:00\"\n        continue_on_timeout: true", "timeout: \"00:00:01\"\n        continue_on_timeout: false", 0),
     ("nightly: the capture records a fixed time", "timestamp: \"{{ as_timestamp(now()) | int }}\"", "timestamp: 1000000001", 0),

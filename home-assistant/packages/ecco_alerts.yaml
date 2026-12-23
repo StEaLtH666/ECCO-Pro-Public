@@ -19,7 +19,7 @@
 # Additions of this package to the contract's catalogue (append-only, a MINOR addition): ALR_DONGLE_FLAGS (the four conditions the dongle
 # evaluates itself: stop needs owner, operator decision, import above ceiling, blind monitor), ALR_CHARGE_NO_LEASE (the optional net: the battery
 # charging above 300 W at night with no ECCO lease, only during a commissioning session), ALR_BRIDGE_LOST (CRITICAL, the bridge dead-man's own key, RN-X1),
-# ALR_READINESS_LOST and ALR_INVENTORY_EXPIRING (WARN, HA-08: unattended Gentle must not lapse silently), ALR_GENTLE_STOPPED (WARN, HA-31: a protective stop of a Gentle lease),
+# ALR_READINESS_LOST, ALR_INVENTORY_EXPIRING and ALR_DRILL_EXPIRING (WARN, HA-08 and ramp23: unattended Gentle must not lapse silently; the drill warns from day 23), ALR_GENTLE_STOPPED (WARN, HA-31: a protective stop of a Gentle lease),
 # ALR_IMPORT_ELEVATED (WARN, 20 Dec 2026: the import stayed above 10.5 kW for two minutes, still inside the 11 kW limit; see the import rule below),
 # and two INFO keys that other packages raise through the raise script: ALR_GENTLE_NIGHT (the nightly scheduler, HA-19) and ALR_SCHEDULE_DISARMED (the schedule gate, HA-18).
 # ALR_DRILL is the drill's own key.
@@ -136,9 +136,24 @@ template:
         attributes:
           key: ALR_RECOVERY_REQUIRED
           level: ALARM
-          text: >-
-            {{ ('ECCO is protected and waiting (reason ' ~ (states('sensor.ecco_clock_dongle_ecco_recovery_reason') | regex_replace('[^A-Za-z0-9_]', '?'))[:40]
-               ~ '). Automation is blocked until recovery is checked. Open the Recovery panel.')[:200] }}
+          # ramp23 (ha-fixes): when the owner pressed Restore the text says so, because the owner was woken by an alarm for something he asked for. The LEVEL stays ALARM, the raise is not
+          # delayed and every other case keeps today's text word for word. The owner wording is used ONLY while the recovery state is PROTECTING (the restore he asked for is just starting) and
+          # the F4 stop is neither pending nor unconfirmed nor unreadable: the firmware keeps the reason OWNER_RESTORE when a real emergency breaks into an owner restore and the episode then ends
+          # as PROTECTED (ecco_urm.h, urm_owner_restore and the F4 break-in), so PROTECTED, a pending or unconfirmed F4 stop or an unreadable F4 state always read today's text (automation blocked).
+          # The dongle publishes the state, then the required flag, then the reason: the raise copies the text at once, and the automation ecco_alert_recovery_text_refresh below rewrites the
+          # text of the running alarm (and nothing else) when the reason or the states change, so the next 30 s ring is right in both directions.
+          # The text is a PURE FUNCTION of three dongle sensors read at the moment of the call (the recovery state, the recovery reason and the F4 state): the same three values always give the
+          # same words, in both directions, and nothing else (no history, no helper) is read. STATED LIMIT (HF-1-R1, pinned by a test): an emergency that breaks into an owner restore
+          # while the record still reads PROTECTING shows today's text while the F4 stop is PENDING; when the F4 stop then reads VERIFIED (and until the episode ends as PROTECTED a few seconds
+          # later) the three values are the same as in a normal owner restore, so the owner words come back. They still tell an owner who did NOT ask to look at the display, the episode
+          # ends as PROTECTED (today's text, automation blocked), and a stale VERIFIED from an old stop is normal in a real owner restore, so no pure function can tell the two apart.
+          text: &recovery_required_text >-
+            {%- set rr = states('sensor.ecco_clock_dongle_ecco_recovery_reason') | regex_replace('[^A-Za-z0-9_]', '?') -%}
+            {%- if rr == 'OWNER_RESTORE' and is_state('sensor.ecco_clock_dongle_ecco_recovery_state', 'PROTECTING') and states('sensor.ecco_clock_dongle_ecco_f4_state') not in ['PENDING', 'UNCONFIRMED', 'unknown', 'unavailable', ''] -%}
+            {{ ('ECCO is restoring your saved settings because you asked for a restore (reason OWNER_RESTORE). If you did NOT ask for one, look at the inverter display now. Open the Recovery panel.')[:200] }}
+            {%- else -%}
+            {{ ('ECCO is protected and waiting (reason ' ~ rr[:40] ~ '). Automation is blocked until recovery is checked. Open the Recovery panel.')[:200] }}
+            {%- endif -%}
 
       - name: ECCO Alert Cond Recovery Hold
         unique_id: ecco_alert_cond_recovery_hold
@@ -234,6 +249,23 @@ template:
           key: ALR_DRILL_STALE
           level: INFO
           text: "The alert drill has not been run for 30 days. Run it before the next session."
+
+      # ramp23 (ha-fixes): the drill record is valid for 30 days and the same moment it expires unattended Gentle stops (ecco_alert_path_ready goes off, readiness token ALERT_DRILL_STALE) and the
+      # INFO reminder above is the only word. The legacy inventory record already warns from day 23 (WARN, below); the drill now does too: a WARN (one high-priority push and a persistent notice that
+      # stays until the drill is run again, no latch, no loop) from day 23 until day 30. Only a recorded drill counts (a never-run drill is the INFO reminder's business, and a drill time in the
+      # future is a clock error that already reads not ready). It informs only; it presses and changes nothing, and the INFO reminder keeps its level.
+      - name: ECCO Alert Cond Drill Expiring
+        unique_id: ecco_alert_cond_drill_expiring
+        device_class: problem
+        state: >-
+          {%- set age = as_timestamp(now()) - as_timestamp(states('input_datetime.ecco_alert_drill_passed_at'), 0) -%}
+          {{ is_state('input_boolean.ecco_alert_drill_recorded', 'on') and age >= 1987200 and age < 2592000 }}
+        attributes:
+          key: ALR_DRILL_EXPIRING
+          level: WARN
+          text: >-
+            {%- set age = as_timestamp(now()) - as_timestamp(states('input_datetime.ecco_alert_drill_passed_at'), 0) -%}
+            {{ ('The alert drill is ' ~ ((age / 86400) | int(0)) ~ ' days old and expires at 30 days, when unattended Gentle charging stops. Run the alert drill again before then.')[:200] }}
 
       # HA-31 (review RC d61ffb4): a Gentle protective stop. The legacy stop writer still clears the running slot's Grid bit when the import limit cannot be held (stop state
       # SUSPENDED), and R1 never resumes it (the stop stays owed to the recovery manager): the owner hears of it now, not at the lease end.
@@ -445,6 +477,53 @@ automation:
                   data:
                     entity: "{{ repeat.item }}"
                     mode: RAISE
+
+  # ---- ramp23 (ha-fixes): the recovery alarm's text follows the reason --------------------------------------------------------------------------------
+  # The dongle publishes the recovery state, then the required flag, then the reason. script.ecco_alert_raise copies the text into input_text.ecco_alert_text at the moment of the raise and the
+  # 30 s escalation loop repeats that copy until the owner acknowledges, so a reason that arrives a moment later (or an F4 stop that breaks into an owner restore) would otherwise be told with the
+  # old words for the whole episode. This automation rewrites ONLY input_text.ecco_alert_text, and only while ALR_RECOVERY_REQUIRED is the alarm the loop is repeating: no new raise time (the
+  # escalation clock, the second contact and the 3 minute decision text are untouched), no level change, no latch, no delay, no new push of its own. The text is the same template as the
+  # condition sensor's text attribute (one YAML anchor), computed here from the dongle's own sensors so that it cannot be read before the template sensor has updated.
+  # ROUND 2 (HF-2-R1): the gate is read from the dongle's OWN sensors too (the required flag on and the recovery state PROTECTING or PROTECTED, the same test as the condition sensor), never
+  # from the template sensor: Home Assistant may run this automation before the template sensor has re-rendered, and a real owner restore goes PROTECTING and then RESTORING seconds later,
+  # so a gate on the (stale) template sensor would rewrite the text with today's alarming words for a restore that is already running. Once the dongle moves on to RESTORING or RECOVERED
+  # nothing is rewritten and the last text (the owner words for an owner restore) is the one the next rings repeat. Within the gate the text is the pure function of the dongle's state.
+  # HF-2-R2: the raise writes the cause and the text and, LAST, the raise time; a reason that arrives while the raise script is still running finds the cause helper not yet written, so
+  # this automation also runs when the raise time changes (the text-differs check below makes it a no-op when nothing needs rewriting).
+  - id: ecco_alert_recovery_text_refresh
+    alias: "ECCO ALERT - recovery alarm text follows the reason (text only)"
+    mode: queued
+    max: 10
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id:
+          - sensor.ecco_clock_dongle_ecco_recovery_reason
+          - sensor.ecco_clock_dongle_ecco_recovery_state
+          - sensor.ecco_clock_dongle_ecco_f4_state
+          - input_datetime.ecco_alert_raised_at
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.ecco_clock_dongle_ecco_recovery_required
+        state: "on"
+      - condition: state
+        entity_id: sensor.ecco_clock_dongle_ecco_recovery_state
+        state:
+          - PROTECTING
+          - PROTECTED
+      - condition: template
+        value_template: "{{ states('input_text.ecco_alert_cause') == 'ALR_RECOVERY_REQUIRED' and (';RECOVERY_REQUIRED;' in (';' ~ states('input_text.ecco_alert_keys') ~ ';')) }}"
+    actions:
+      - variables:
+          fresh: *recovery_required_text
+          txt: "{{ (fresh | string | regex_replace('[^ -~]', '?'))[:200] }}"
+      - condition: template
+        value_template: "{{ txt != '' and states('input_text.ecco_alert_text') != txt }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_alert_text
+        data:
+          value: "{{ txt }}"
 
   # ---- HA-264: protection data, inverter link, dead-man pre-alert ---------------------------------------------------------------------------------
   - id: ecco_alert_protection_data
@@ -668,6 +747,7 @@ automation:
           - binary_sensor.ecco_alert_cond_readiness_lost
           - binary_sensor.ecco_alert_cond_inventory_expiring
           - binary_sensor.ecco_alert_cond_gentle_stopped
+          - binary_sensor.ecco_alert_cond_drill_expiring
         to: "on"
         id: raise
       - trigger: state
@@ -1119,6 +1199,7 @@ automation:
             - binary_sensor.ecco_alert_cond_readiness_lost
             - binary_sensor.ecco_alert_cond_inventory_expiring
             - binary_sensor.ecco_alert_cond_gentle_stopped
+            - binary_sensor.ecco_alert_cond_drill_expiring
             - binary_sensor.ecco_alert_h1_import_high
             - binary_sensor.ecco_alert_h1b_import_elevated
             - binary_sensor.ecco_alert_h4_dongle_flags
