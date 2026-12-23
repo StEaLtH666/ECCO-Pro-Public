@@ -353,7 +353,8 @@ export class EccoChargingCard extends LitElement {
 
   private _slotContext(states: StatesLike, nowMs: number, tz: string): SlotContext {
     const cfg = this._config as CardConfig;
-    return { states, nowMs, tz, send: (c) => this.send(c), config: cfg as unknown as Record<string, unknown> };
+    // measuredW: the battery power as MEASURED (null when unreadable or the telemetry is old): the slot's running sentence prints it or "--", never a requested number
+    return { states, nowMs, tz, measuredW: this._model?.inputs.chargeW ?? null, send: (c) => this.send(c), config: cfg as unknown as Record<string, unknown> };
   }
 
   private _masterOpen(): boolean {
@@ -391,6 +392,8 @@ export class EccoChargingCard extends LitElement {
     const slotContent = slot && (cfg.view === "master" || cfg.view === "full") ? safely(() => slot.render(this._slotContext(h.states, nowMs, tz)), nothing) : null;
     // UI5: the master head says Ready only when something can really start; the slot says whether Free Power can (null: it cannot say)
     const startable = slot?.startability && (cfg.view === "master" || cfg.view === "full") ? safely(() => slot?.startability?.(this._slotContext(h.states, nowMs, tz)) ?? null, null) : null;
+    // the session in words (running, scheduled, failed, unreadable): a slot that throws is treated as absent, as for the panel
+    const slotStatus = slot?.status && (cfg.view === "master" || cfg.view === "full") ? safely(() => slot?.status?.(this._slotContext(h.states, nowMs, tz)) ?? null, null) : null;
     const ctx: ViewCtx = {
       cfg,
       model,
@@ -400,6 +403,7 @@ export class EccoChargingCard extends LitElement {
       slot,
       slotContent,
       slotReady: startable === null ? null : startable.ready,
+      slotStatus,
       gaugeSize: 220,
       sceneGauge: this.sceneGauge === "on",
       fold: this._whyFold(cfg, model),

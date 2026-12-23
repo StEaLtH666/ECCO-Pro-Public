@@ -10,8 +10,9 @@ import type { GentleServiceCall, GentleVM } from "../../../ecco-energy-actions-c
 import type { CardConfig } from "../config.ts";
 import { COPY } from "../copy.ts";
 import type { CardModel } from "../model/card.ts";
-import { safeSentence } from "../model/gentleHero.ts";
-import type { FreePowerSlot } from "../slot.ts";
+import { freePowerPowerNote, masterHead, safeSentence } from "../model/gentleHero.ts";
+import type { MasterHead } from "../model/gentleHero.ts";
+import type { FreePowerSlot, SlotStatus } from "../slot.ts";
 import { SETTINGS_ROWS, chipsTpl, costTpl, gaugeTpl, iconTpl, inUseTpl, meterTpl, metricTpl, pillTpl, railTpl, ringTpl, spriteTpl, toneClass, whyTpl } from "./parts.ts";
 
 export interface SheetState {
@@ -47,6 +48,8 @@ export interface ViewCtx {
   slotContent: unknown;
   /** UI5: can Free Power really start now (the slot's own answer)? null: no slot, or it cannot say. The master head says Ready only when this or Gentle Charging can start. */
   slotReady?: boolean | null;
+  /** The Free Power session in words (the slot's own `status`): the master head and the body say a running, scheduled or failed session from this. null: no slot, or it cannot say. */
+  slotStatus?: SlotStatus | null;
   /** The card's width class from its container: the gauge size. */
   gaugeSize: number;
   /** True while the scene shell draws the gauge on the plate (data-scene-gauge="on"): the dock then draws none and the number stays in the title. */
@@ -235,10 +238,28 @@ export function tonightView(ctx: ViewCtx): TemplateResult {
   );
 }
 
-function masterBody(ctx: ViewCtx): TemplateResult {
+/**
+ * The Free Power session in words, under the Gentle line: what the kit's panel draws nothing for (a failed or unreadable session) and what its panel does not say (the settings go
+ * back at the end). When Free Power speaks in the head its headline is already there, so only the detail follows; when Gentle Charging keeps the head (a recovery of its own, say) the
+ * headline is the first line here, so that a failed Free Power is never only in a closed head. A held session says why in the panel's own notice, so nothing is added for it, except
+ * when Free Power's own flag is on (`stillOn`): its settings may still be in force and charging may go on, which the notice does not say. Nothing here is a control: the panel's own
+ * buttons stay where they were.
+ */
+function freePowerBlock(ctx: ViewCtx, head: MasterHead): TemplateResult | typeof nothing {
+  const st = ctx.slotStatus;
+  if (!st || !st.engaged || (st.state === "held" && !st.stillOn)) return nothing;
+  const note = head.source === "free_power" ? null : freePowerPowerNote(st, ctx.model.inputs.chargeW);
+  const lines = [...(head.source === "free_power" ? [] : [st.headline]), ...st.detail, ...(note ? [note] : [])];
+  if (lines.length === 0) return nothing;
+  return html`<div class="ecco-field" data-fp-status data-fp-state=${st.state}><div class="ecco-field__row"><span class="ecco-field__k">${COPY.master.freePowerSlot}</span></div>
+      ${lines.map((l) => html`<span class="ecco-field__v" style="font-size:var(--ecco-fs-sm)" data-fp-line>${l}</span>`)}</div>`;
+}
+
+function masterBody(ctx: ViewCtx, head: MasterHead): TemplateResult {
   const hero = ctx.model.hero;
   return html`<div class="ecco-field" data-gentle-row><div class="ecco-field__row"><span class="ecco-field__k">${COPY.eyebrowGentle}</span></div>
-      <span class="ecco-field__v" style="font-size:var(--ecco-fs-sm)" data-summary>${hero.summary}</span></div>
+      <span class="ecco-field__v" style="font-size:var(--ecco-fs-sm)" data-summary>${hero.master.sub}</span></div>
+    ${freePowerBlock(ctx, head)}
     <div class="ecco-master__slot" data-slot="free-power" data-slot-state=${ctx.slot ? "provided" : "empty"}>${ctx.slot ? ctx.slotContent : nothing}</div>
     ${hero.refusal ? html`<div class="ecco-refuse" data-refusal>${iconTpl("alert")}<span>${hero.refusal}</span></div>` : nothing}`;
 }
@@ -253,17 +274,28 @@ export function masterPillWord(ctx: ViewCtx): string {
   return pill;
 }
 
+/**
+ * What the master head shows (headline, line, pill): Gentle Charging as ever, or the Free Power session when it is running, scheduled or failed and deserves the head more (see
+ * `masterHead`). When Gentle keeps the head its pill word goes through the Ready rule above, exactly as before; a Free Power head carries its own pill word (Running, Needs you,
+ * Unavailable, ...), which no Ready rule may change. Reads only the model and the slot's status.
+ */
+export function masterHeadOf(ctx: ViewCtx): MasterHead {
+  const head = masterHead(ctx.model.hero, ctx.slotStatus ?? null, ctx.model.inputs.chargeW);
+  return head.source === "gentle" ? { ...head, pill: masterPillWord(ctx) } : head;
+}
+
 export function masterView(ctx: ViewCtx): TemplateResult {
   const hero = ctx.model.hero;
-  const m = hero.master;
+  const head = masterHeadOf(ctx);
   const open = ctx.masterOpen;
+  const tone = head.tone === "alert" || head.tone === "warn" ? toneClass(head.tone) : head.live ? "ecco-a-gentle ecco-pill--live" : "ecco-a-free";
   const inner = html`<div class="ecco-master__head">
-      <span class="ecco-icon-badge ecco-master__b">${iconTpl("leaf")}</span>
+      <span class="ecco-icon-badge ecco-master__b">${iconTpl(head.source === "free_power" && head.tone === "alert" ? "alert" : "leaf")}</span>
       <p class="ecco-master__title">${COPY.master.title}</p>
-      <div class="ecco-master__main"><p class="ecco-master__headline" data-headline>${m.headline}</p><p class="ecco-master__sub" data-sub>${m.sub}</p></div>
-      <div class="ecco-master__ctl"><span class="ecco-pill ecco-pill--sm ${hero.tone === "alert" || hero.tone === "warn" ? toneClass(hero.tone) : hero.live ? "ecco-a-gentle ecco-pill--live" : "ecco-a-free"}" data-pill=${hero.state}>${hero.live ? html`<span class="ecco-pill__dot"></span>` : nothing}${masterPillWord(ctx)}</span><button class="ecco-master__x" type="button" aria-expanded=${open ? "true" : "false"} aria-label=${open ? COPY.master.close : COPY.master.open} data-master-toggle @click=${() => ctx.on.toggleMaster()}>${iconTpl("chevron")}</button></div>
+      <div class="ecco-master__main"><p class="ecco-master__headline" data-headline>${head.headline}</p>${head.sub ? html`<p class="ecco-master__sub" data-sub>${head.sub}</p>` : nothing}</div>
+      <div class="ecco-master__ctl"><span class="ecco-pill ecco-pill--sm ${tone}" data-head=${head.source} data-pill=${head.state}>${head.live ? html`<span class="ecco-pill__dot"></span>` : nothing}${head.pill}</span><button class="ecco-master__x" type="button" aria-expanded=${open ? "true" : "false"} aria-label=${open ? COPY.master.close : COPY.master.open} data-master-toggle @click=${() => ctx.on.toggleMaster()}>${iconTpl("chevron")}</button></div>
     </div>
-    ${open ? html`<div class="ecco-master__body" data-master-body>${masterBody(ctx)}</div>` : nothing}`;
+    ${open ? html`<div class="ecco-master__body" data-master-body>${masterBody(ctx, head)}</div>` : nothing}`;
   const cls = "ecco-a-free ecco-master";
   if (ctx.cfg.surface !== "flat") return html`<section class="ecco-dock ecco-scope ${cls}" data-view="master" data-state=${hero.state} ?data-open=${open}>${spriteTpl()}${inner}</section>`;
   return html`<ha-card class="ecco-card ecco-scope ${cls}" data-view="master" data-state=${hero.state} ?data-open=${open}>${spriteTpl()}${inner}</ha-card>`;
@@ -271,6 +303,7 @@ export function masterView(ctx: ViewCtx): TemplateResult {
 
 export function fullView(ctx: ViewCtx): TemplateResult {
   const hero = ctx.model.hero;
+  const mh = masterHeadOf(ctx);
   return frame(
     ctx,
     accentOf(ctx),
@@ -278,8 +311,9 @@ export function fullView(ctx: ViewCtx): TemplateResult {
     "full",
     html`${head(ctx, COPY.eyebrowGentle, hero.headline)}${gentleBody(ctx)}
       <div class="ecco-master__body" data-master-body style="border-top:1px solid var(--ecco-hairline);margin-top:12px;padding-top:12px">
-        <p class="ecco-master__headline" data-master-headline>${hero.master.headline}</p>
-        ${masterBody(ctx)}
+        <p class="ecco-master__headline" data-master-headline>${mh.headline}</p>
+        ${mh.sub && mh.source === "free_power" ? html`<p class="ecco-master__sub" data-master-sub>${mh.sub}</p>` : nothing}
+        ${masterBody(ctx, mh)}
       </div>`,
   );
 }

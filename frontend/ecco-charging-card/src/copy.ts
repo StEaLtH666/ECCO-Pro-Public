@@ -263,8 +263,27 @@ export const COPY = {
     pillRunning: "Running",
     pillHeld: "Held",
     pillNeedsYou: "Needs you",
+    // a Free Power session that is scheduled, ended for safety or cannot be read takes the head from Standby (the kit's own pill words)
+    pillScheduled: "Scheduled",
+    pillEnded: "Ended",
+    pillUnavailable: "Unavailable",
+    // Free Power's own flag is on while the session cannot be shown as running (its restore waits, the inverter is busy, a reading is missing): its settings may still be in force
+    pillStillOn: "Still on",
+    fpEnding: "Free Power is ending. Its settings are waiting to be put back.",
+    fpStarting: "Free Power is starting or ending.",
+    fpDeferredOn: "Charging may carry on until your settings are back.",
+    fpDeferredOff: "Waiting for the inverter. ECCO retries by itself.",
+    fpBusyOn: "Your original settings are put back at the end.",
+    fpUnreadableOn1: "Its settings may still be changed.",
+    fpUnreadableOn2: "If grid charging is still running, use STOP GRID CHARGING at the top.",
+    // Free Power's own on flag cannot be read at all: it is not known whether a session is running, so nothing is said about starting, and the stop pointer is the same one
+    fpUnknownIfOn: "Free Power cannot be read right now, so it is not known whether it is on.",
+    fpUnknownIfOn1: "If it is on, its settings may still be changed.",
     idle: "No charging session is running.",
     freePowerRunning: "Free Power is running.",
+    // Free Power is running but the measured charging power says otherwise: said in words, never a requested number in its place
+    freePowerNoCharge: "No charge is being measured right now.",
+    freePowerPowerNotReporting: "The charging power is not being reported, so no figure is shown.",
     open: "Open",
     close: "Close",
   },
@@ -507,7 +526,15 @@ export const T = {
   tickOverdue: "A cheap-rate charge tick was left off after a planned stop and has not been put back. Tomorrow's cheap charge will not run.",
 
   offHeadline: "Gentle Charging is off.",
-  offDetail: "ECCO will not start a charge by itself. (Switch it on: Geek dashboard, Readiness.)",
+  offDetail: "ECCO will not start a charge by itself. (Switch it on: Geek dashboard, Readiness.) The inverter still charges on its own schedule in any time slot that has grid charging ticked.",
+  // the master head's line under "Gentle Charging is off.": the short form of the same fact, said only as far as it is true (a time slot with grid charging ticked; none ticked, nothing charges)
+  offInverter: "The inverter still charges in any time slot that has grid charging ticked.",
+  // Free Power that is still on while it cannot be shown as running: the measured charging power (a dash when it cannot be read, never a requested number) is in the sentence
+  fpStillOnDeferred: (kw: string): string => `Free Power is still on (charging power ${kw}). Its settings are waiting to be put back.`,
+  fpOnBusy: (kw: string): string => `Free Power is on (charging power ${kw}). It is starting or ending.`,
+  fpOnUnreadable: (kw: string): string => `Free Power is on (charging power ${kw}), but part of it cannot be read right now.`,
+  // a dated Free Power is armed but its start is held
+  fpArmedHeld: (when: string | null, reason: string): string => `Free Power is armed${when ? ` for ${when}` : ""}, but held: ${reason}.`,
   noPlanHeadline: "No charge is planned: no target or finish time is set.",
   noPlanDetail: "Set the target in Settings and Scheduling.",
   zeroTargetDetail: "This slot charges nothing (target 0 %). Set the target in Settings and Scheduling.",
@@ -564,7 +591,7 @@ export const F = {
   // UI5 lane C: why this rate, by who is in control
   askingManual: (a: number): string => `You set ${a} A. ECCO does not change it.`,
   rateOff: (limit: number | null): string =>
-    `ECCO is not choosing a rate. Gentle Charging is off, so the inverter charges on its own schedule${limit !== null ? `, up to its limit of ${limit} A` : ""}.`,
+    `ECCO is not choosing a rate. Gentle Charging is off, so the inverter charges on its own schedule in any time slot that has grid charging ticked${limit !== null ? `, up to its limit of ${limit} A` : ""}.`,
   // UI5 lane C: the rows of "In use now"
   windowIn: (src: string): string => `From ${src}.`,
   slotName: (n: number): string => `inverter slot ${n}`,
@@ -579,7 +606,7 @@ export const F = {
   requestedNote: (auto: boolean): string => (auto ? "Chosen by ECCO (Auto)." : "Set by you (Manual)."),
   requestedNone: "None",
   requestedNoneNote: (limit: number | null): string =>
-    `ECCO is not asking for a current. The inverter charges on its own schedule${limit !== null ? `, up to its limit of ${limit} A` : ""}.`,
+    `ECCO is not asking for a current. The inverter charges on its own schedule in any time slot that has grid charging ticked${limit !== null ? `, up to its limit of ${limit} A` : ""}.`,
   actualValue: (a: number): string => `${a} A`,
   finishIfStarts: (hm: string, start: string | null, a: number): string => `${start ? `If it starts at ${start}` : "If it starts now"}, at ${a} A: about ${hm}.`,
   finishShort: (reach: number, end: string): string => `At this current about ${reach} % by ${end}; the window is too short for more.`,
