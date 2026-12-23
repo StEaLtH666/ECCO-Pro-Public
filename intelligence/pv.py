@@ -45,11 +45,20 @@ fallback day and publish the one with the higher charge target (`prefers_ungated
 ungated engine would have recommended BY CONSTRUCTION. With the gate OFF, or when it keeps the corrected forecast, the planning values
 are the published ones, nothing is recorded (`gate_fallback` is None) and nothing is computed twice.
 
-RECENT-OUTPUT ENVELOPE (optional, OFF by default, a separate change). The `recent_max` ceiling (2.5 x the best of the last
-pv_recent_days days) is loose: after a bright spell, an out-of-season corrected value can sit just under it for weeks. With
+RECENT-OUTPUT ENVELOPE (optional, OFF by default, a separate change; NOT SAFE TO ENABLE YET, see the known limit below). The
+`recent_max` ceiling (2.5 x the best of the last pv_recent_days days) is loose: after a bright spell, an out-of-season corrected
+value can sit just under it for weeks. With
 `PvModel(..., recent_envelope=True)` the recent ceiling becomes the LOWER of the legacy ceiling and RECENT_ENVELOPE_HEADROOM x
 the best actual of the last RECENT_ENVELOPE_DAYS days (needs RECENT_ENVELOPE_MIN_OBS observed days in them; otherwise the
-legacy ceiling stays), so enabling it never loosens the guard, and a corrected value above it is REJECTED exactly like any other ceiling breach (persistence, LOW, the reason in `plausibility`)."""
+legacy ceiling stays), so enabling it never loosens the CEILING, and a corrected value above it is REJECTED exactly like any other ceiling breach (persistence, LOW, the reason in `plausibility`).
+KNOWN LIMIT (independent review finding SS-1): "never loosens the ceiling" is NOT "never lowers a charge target". The envelope has no
+planning band and no never-lower guard (those belong to the skill gate only). An envelope rejection publishes plain persistence with
+band inflation 1, and the Planner's pessimistic PV, p50 - k (p50 - p10), can then be HIGHER than on the corrected, widened band the
+OFF engine used. Hand example, LOW in both: corrected p50 13, p10 3.25, inflation 1.25 gives 0.07 kWh; persistence p50 8, p10 4.41 gives
+4.19 kWh. Reproduced offline on synthetic worlds where only the envelope rejects: the V1 engine's recommended overnight target was
+LOWER with the envelope ON than OFF in 3 of 151 worlds (for example 100 to 75, 80 to 75, 100 to 70 percent), the unsafe direction
+(less battery retained). So it must not be enabled anywhere until it has a never-lower guard like the gate's (carry the refused
+corrected band, use `conservative_band` and `prefers_ungated`) and an ON versus OFF target test. Nothing is live: default OFF, no caller."""
 
 from __future__ import annotations
 
@@ -292,7 +301,8 @@ class PvModel:
             if len(env) >= RECENT_ENVELOPE_MIN_OBS:
                 envelope = round(RECENT_ENVELOPE_HEADROOM * max(env), 2)
                 # the TIGHTER of the two: with a configured pv_recent_headroom below 1.25 the legacy ceiling can already be
-                # the lower one, and enabling the envelope must never loosen a guard
+                # the lower one, and enabling the envelope must never loosen the ceiling (it can still lower a charge target,
+                # see the module docstring: the envelope has no never-lower guard)
                 caps["recent_max"] = min(caps["recent_max"], envelope) if "recent_max" in caps else envelope
         return caps
 

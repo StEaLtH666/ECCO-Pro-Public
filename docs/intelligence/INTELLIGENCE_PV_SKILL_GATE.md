@@ -12,7 +12,8 @@ the property test over 1,200 worlds).
 
 **Status of the planning fix (20 Nov 2026, round 2): complete. With the gate ON the recommended charge target is never below the gate-OFF
 engine's, by construction on the fallback path and verified on unseen worlds. Nothing is enabled or deployed; enabling remains blocked.** See
-"The planning fix" below and "Before it is enabled anywhere".
+"The planning fix" below and "Before it is enabled anywhere". This guarantee is for the gate only: the optional recent-output envelope
+(section "Optional second change") has NO never-lower guard and can lower a target; see its known limit.
 
 **Port onto main (23 Dec 2026).** The four reviewed commits were carried onto main 6a1f7ae4 by three-way merge. `intelligence/pv.py`,
 `intelligence/engine.py` and `intelligence/shadow_cycle.py` were byte-identical in main to the base the work was built on, so the code
@@ -51,7 +52,8 @@ persistence band, `plausibility` is the ordinary block (a source rejected by the
 **one** plain line, either "PV forecast correction has not beaten persistence recently (mean error X vs Y kWh over N days); using persistence" or
 "PV forecast correction could not be compared with persistence (N of 8 comparable days needed); using persistence". When the gate keeps the
 corrected forecast the result is bit-identical to the ungated one (no extra note). The `to_dict()` keys, `PV_TOMORROW_SUMMARY_KEYS`, the
-2048-byte summary limit, the date scoping of 'tomorrow' and `valid_until` are untouched; nothing outside `intelligence/pv.py` changed.
+2048-byte summary limit, the date scoping of 'tomorrow' and `valid_until` are untouched; the gate decision itself lives only in
+`intelligence/pv.py` (the planning fix below also changes `intelligence/engine.py` and `intelligence/shadow_cycle.py`).
 
 The constants (`SKILL_GATE_DAYS` 14, `SKILL_GATE_MIN_DAYS` 8, `SKILL_GATE_MARGIN` 0.9) were fixed before any replay result was looked
 at and are not tuned to one. The gate is a fallback to a plain estimate, never a new forecast: it publishes only what `_persistence` already publishes.
@@ -207,10 +209,23 @@ days** (it needs at least 7 observed days in them, otherwise the legacy ceiling 
 corrected value above it is REJECTED exactly like any other ceiling breach: persistence, LOW confidence, the source, the values and the
 limit named in `plausibility` and in the notes. The ceiling used is the LOWER of the legacy ceiling and the envelope (a configured
 `pv_recent_headroom` between 1.0 and 5.0 is allowed, and below 1.25 the legacy ceiling can already be the lower one, so a plain replacement would
-loosen it; a review found that and the code now takes the minimum). Enabling it therefore can only reject more, which is the safe direction for the advisor (less PV assumed,
-more battery retained). Constants `PV_RECENT_ENVELOPE_DEFAULT` (False), `RECENT_ENVELOPE_DAYS` (14), `RECENT_ENVELOPE_HEADROOM` (1.25) and
+loosen it; a review found that and the code now takes the minimum). Enabling it therefore never loosens the CEILING and can only reject more
+corrected values. That is NOT the same as never lowering a charge target: see the known limit below. Constants `PV_RECENT_ENVELOPE_DEFAULT` (False), `RECENT_ENVELOPE_DAYS` (14), `RECENT_ENVELOPE_HEADROOM` (1.25) and
 `RECENT_ENVELOPE_MIN_OBS` (7); a constructor argument like the gate, not a `SiteConfig` field. Tests:
 `intelligence/tests/test_intel_pv_recent_envelope.py` (synthetic data, 18 mutants applied in memory).
+
+**Known limit of the envelope: it CAN lower the V1 engine's charge target, and it must not be enabled anywhere until that is fixed (independent
+review finding SS-1, 23 Dec 2026).** An earlier version of this section called a rejection "the safe direction for the advisor (less PV assumed,
+more battery retained)". That holds for the ceiling, not for the target. An envelope rejection publishes plain persistence with band inflation
+1 and has neither the planning band nor the two-run guard that protect the skill gate. The Planner's pessimistic PV is `p50 - k (p50 - p10)`
+with `k = band_kappa x 1.5 (LOW widening) x band inflation`; persistence has a narrow band and inflation 1, the corrected forecast it replaces may
+have a wide, inflated one, so the pessimistic PV can be HIGHER after the rejection. Hand example (LOW in both, band_kappa 0.707): corrected p50 13,
+p10 3.25, inflation 1.25 gives 0.07 kWh; persistence p50 8, p10 4.41 gives 4.19 kWh. Reproduced offline (23 Dec, synthetic worlds only, a
+scratch check outside the repository): in 151 worlds where only the envelope rejected the day, the recommended overnight target with the envelope ON
+was higher in 133, equal in 15 and LOWER in 3 (100 to 75, 80 to 75 and 100 to 70 percent), the unsafe direction. The gate's own guarantee
+("never below the gate-OFF target") is about the gate only and does not cover the envelope. What is needed before any enable: carry the refused
+corrected band on an envelope rejection and plan on `conservative_band` with the `prefers_ungated` second run, as the gate does, plus a test that
+compares the engine target with the envelope ON and OFF over unseen synthetic worlds. Nothing is live: the default is OFF and nothing calls it.
 
 Limits: it is blunt. A genuinely bright day after two dull weeks is rejected and persistence is published instead (a deliberate
 trade, see the plausibility paragraph in `ECCO_INTELLIGENCE_V1_ARCHITECTURE.md`); it addresses the over-forecast side only; it
@@ -219,12 +234,23 @@ changes nothing about a corrected value that is wrong but below the ceiling, whi
 
 ## Offline bake-off: which correction method predicts best (a tool, no behaviour change)
 
-`intelligence/tools/pv_bakeoff.py` (tests: `intelligence/tests/test_intel_pv_bakeoff.py`, synthetic data only, 24 mutants of the tool applied in
+`intelligence/tools/pv_bakeoff.py` (tests: `intelligence/tests/test_intel_pv_bakeoff.py`, synthetic data only, 32 mutants of the tool applied in
 memory) compares, day by day and per forecast source, nine ways of predicting a day's solar energy: the raw forecast, the engine's own
 7-day median ratio (`ratio7`, ratios clipped to 0.10 to 3.0), the same without the 0.10 floor and with a 0.25 floor (a day that gave 3.6 of
 37.5 kWh is a ratio of 0.096, so the floor matters), a bright-day / dull-day split ratio (shade removes direct sun, not diffuse light, so one
-ratio can fit badly), the average of the last 7 measured days (persistence), and the ratio forecast pulled toward that average with
+ratio can fit badly), the plain mean of the last 7 measured days (`recent_avg`), and the ratio forecast pulled toward that mean with
 weights 0.25, 0.5 and 0.75. It prints a plain-English verdict and the day-by-day rows as JSON on request.
+
+`recent_avg` is a plain 7-day mean. It is NOT the estimate the skill gate publishes (a robust weighted average over up to 30 days,
+`_persistence` in `intelligence/pv.py`), so a win for `recent_avg` in the real run is no evidence for the value the gate would publish. The
+tool has no method that reproduces the gate's estimate; adding one (the same robust average) is a possible later step.
+
+When the forecast is made matters. By default (`--lag-days 0`) a prediction for day D may use the complete measured total of day D-1: that
+is a forecast for tomorrow made after midnight. A forecast for tomorrow made by day or in the evening does not have that total yet (the
+engine counts the current day only once 90 percent of its hours exist), so `--lag-days 1` also leaves out the day before the target. Neither
+setting leaks the predicted day and both treat every method alike, but `--lag-days 0` hands every method one more recent day than a daytime
+or evening forecast has, which helps the methods that lean on the latest days (`recent_avg` most). Run the real export both ways and only
+trust a method that is chosen under both.
 
 The rules that keep it honest, each proved by the suite: a prediction for day D is made from D's forecast and from earlier days only (the
 suite tampers with D and every later day and checks no prediction moves; a spy method is handed the days it may see and the test fails if a

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline PV forecast bake-off: which correction method predicts a day's solar energy best?  (read-only, standard library only)
 
-    python intelligence/tools/pv_bakeoff.py days.json [--holdout-after 2026-11-13] [--source NAME ...] [--json-out report.json]
+    python intelligence/tools/pv_bakeoff.py days.json [--holdout-after 2026-11-13] [--lag-days 0|1] [--source NAME ...] [--json-out report.json]
     python intelligence/tools/pv_bakeoff.py -            (read the day table from standard input)
 
 It compares, day by day and for each weather-forecast source, these ways of predicting one day's total solar energy (kWh):
@@ -14,7 +14,9 @@ It compares, day by day and for each weather-forecast source, these ways of pred
   ratio_split      like ratio7, but a bright forecast day uses only the ratios of earlier bright forecast days and a dull one only
                    those of dull days (shade removes direct sun, not diffuse light, so one ratio can fit badly); with fewer than 3
                    days of the same kind it falls back to the single ratio
-  recent_avg       persistence: the average of the last 7 days with a measured total (fewer than 5: no prediction)
+  recent_avg       a plain mean of the last 7 days with a measured total (fewer than 5: no prediction). It is NOT the estimate the
+                   skill gate publishes (a robust weighted average over up to 30 days, intelligence/pv.py), so a win for recent_avg
+                   is no evidence for that value
   shrunk25/50/75   ratio7 pulled toward recent_avg:  w x ratio7 + (1 - w) x recent_avg  for w = 0.25, 0.5, 0.75
 
 THE RULES THAT KEEP THE COMPARISON HONEST
@@ -25,6 +27,11 @@ THE RULES THAT KEEP THE COMPARISON HONEST
     above); the report then shows how that choice did on the unseen days. The method with the lowest error on the unseen days is
     printed for information only and is never the selection. (A prediction for an unseen day may use the measured totals of earlier
     unseen days: that is what the live engine would know at the time. It never uses its own day.)
+  * WHEN the forecast is made. With the default --lag-days 0 a prediction for day D may use the complete total of day D-1: that is
+    a forecast for tomorrow made after midnight. A forecast for tomorrow made by day or in the evening does not have that total yet
+    (the engine counts the current day only once 90 percent of its hours exist), so --lag-days 1 drops the day before the target as
+    well. The two settings are the same for every method, but both flatter the methods that lean on the latest days (recent_avg
+    most); run the real export both ways before anyone chooses a method.
   * Methods are scored on the same days: a day counts only when EVERY method could make a prediction, the source has a forecast for
     it, its measured total exists and it is not flagged as curtailed.
   * A day flagged "curtailed": true (the inverter was held back, so the measured total understates the sun) is dropped completely:
@@ -69,6 +76,7 @@ MIN_TRAIN_SCORED = 8            # fewer scored days up to the cut-off: nothing i
 MIN_HOLDOUT_SCORED = 5          # fewer scored unseen days: the choice is reported but not confirmed
 CONFIRM_DAYS = 20               # fewer unseen days than this: the verdict says the sample is small
 CLEAR_MARGIN = 0.9              # "clearly better" = an error at most this fraction of the current method's
+LAG_CHOICES = (0, 1)            # whole days before the target day that a prediction may NOT use (see WHEN the forecast is made)
 
 
 @dataclass(frozen=True)
@@ -267,8 +275,11 @@ def _segment_stats(errs: list[float], signed: list[float]) -> dict:
 
 
 def run_bakeoff(days: list[Day], holdout_after: date = HOLDOUT_AFTER_DEFAULT, sources: list[str] | None = None,
-                methods: Mapping[str, Callable[[Ctx], float | None]] | None = None) -> dict:
-    """The whole comparison as one JSON-able dict (see the module docstring). `days` must come from parse_days (sorted, unique)."""
+                methods: Mapping[str, Callable[[Ctx], float | None]] | None = None, lag_days: int = 0) -> dict:
+    """The whole comparison as one JSON-able dict (see the module docstring). `days` must come from parse_days (sorted, unique).
+    `lag_days` 0 lets a prediction use every earlier day, 1 also drops the day before the target (a forecast made before that day is complete)."""
+    if not isinstance(lag_days, int) or isinstance(lag_days, bool) or lag_days not in LAG_CHOICES:
+        raise ValueError(f"lag_days must be one of {LAG_CHOICES}, got {lag_days!r}")
     methods = dict(METHODS if methods is None else methods)
     if not methods:
         raise ValueError("no methods to compare")
@@ -284,7 +295,7 @@ def run_bakeoff(days: list[Day], holdout_after: date = HOLDOUT_AFTER_DEFAULT, so
         names = [s for s in names if s in set(sources)]
     usable = [d for d in days if not d.curtailed]
     report: dict = {"schema": "pv_bakeoff_report_v1", "holdout_after": holdout_after.isoformat(), "methods": list(methods),
-                    "current_method": CURRENT_METHOD, "days_in_table": len(days), "curtailed_dropped": len(days) - len(usable),
+                    "current_method": CURRENT_METHOD, "lag_days": lag_days, "days_in_table": len(days), "curtailed_dropped": len(days) - len(usable),
                     "first_day": days[0].date.isoformat() if days else None, "last_day": days[-1].date.isoformat() if days else None,
                     "sources": {}}
     for src in names:
@@ -293,7 +304,8 @@ def run_bakeoff(days: list[Day], holdout_after: date = HOLDOUT_AFTER_DEFAULT, so
             raw = d.forecasts.get(src)
             if d.actual is None or raw is None:
                 continue
-            ctx = Ctx(d.date, src, raw, tuple(usable[:i]))      # strictly before the target day, nothing else
+            # strictly before the target day, and with lag_days 1 not the day before it either; nothing else
+            ctx = Ctx(d.date, src, raw, tuple(x for x in usable[:i] if (d.date - x.date).days > lag_days))
             preds = {}
             for name, fn in methods.items():
                 p = fn(ctx)
@@ -372,7 +384,9 @@ def _verdict(seg: dict, methods: list[str]) -> dict:
 def render_text(report: dict) -> str:
     """The report in plain words and fixed-width tables."""
     lines = [f"PV forecast bake-off: {report['first_day']} to {report['last_day']}, {report['days_in_table']} days "
-             f"({report['curtailed_dropped']} flagged curtailed and dropped); days after {report['holdout_after']} are unseen."]
+             f"({report['curtailed_dropped']} flagged curtailed and dropped); days after {report['holdout_after']} are unseen.",
+             ("Each prediction may use the complete total of the day before (a forecast made after midnight)." if report["lag_days"] == 0 else
+              "Each prediction leaves out the day before the target (a forecast made before that day is complete).")]
     for src, e in report["sources"].items():
         lines += ["", f"Source {src}: {e['scored_days']} scored day(s)", e["verdict"],
                   "  (mean miss, rmse and worst are in kWh per day; bias above zero means the method predicted too much)"]
@@ -393,6 +407,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Offline PV forecast bake-off on a table of days (no network, read-only).")
     ap.add_argument("days", help="the day table (JSON file), or - for standard input")
     ap.add_argument("--holdout-after", default=HOLDOUT_AFTER_DEFAULT.isoformat(), help="last day that may be used to choose (default 2026-11-13)")
+    ap.add_argument("--lag-days", type=int, choices=LAG_CHOICES, default=0,
+                    help="0 (default): a prediction may use the complete total of the day before; 1: it may not (default 0)")
     ap.add_argument("--source", action="append", help="limit to this forecast source (repeatable)")
     ap.add_argument("--json-out", help="also write the full report (JSON) to this path")
     try:
@@ -401,7 +417,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if exc.code == 0 else 2
     try:
         cut = date.fromisoformat(args.holdout_after)
-        report = run_bakeoff(load_days(args.days), cut, args.source)
+        report = run_bakeoff(load_days(args.days), cut, args.source, lag_days=args.lag_days)
     except (ValueError, OSError) as exc:
         print(f"pv_bakeoff: {exc}", file=sys.stderr)
         return 2

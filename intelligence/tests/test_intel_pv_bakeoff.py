@@ -6,13 +6,19 @@
   [2] each method against hand-computed numbers: raw, ratio7 (median, clip, window, look-back, the 5-pair minimum), the floor variants
       (a day that gave 3.6 of 37.5 kWh), the bright/dull split and its fallback, recent_avg, the three shrunk weights
   [3] NO LEAKAGE: tampering with the day being predicted, or with any later day, changes none of its predictions; a spy method sees only
-      earlier days; tampering with every unseen (held-out) day changes nothing chosen or scored before the cut-off
-  [4] the choice is made on the earlier days only and the held-out days only confirm it (a world whose best method flips at the cut-off)
+      earlier days; tampering with every unseen (held-out) day changes nothing chosen or scored before the cut-off; the lag option
+      (--lag-days 1) also hides the day before the target (a forecast made before that day is complete)
+  [4] the choice is made on the earlier days only and the held-out days only confirm it (a world whose best method flips at the cut-off);
+      the warning that the chosen method is WORSE on the unseen days (do not switch) is pinned on a table built for it, and the bias,
+      rmse and worst-day figures on a table computed by hand
   [5] curtailed days are dropped completely (not scored, not used to train another day)
   [6] synthetic worlds: a skilled source, a source with no skill, the flip; the report is deterministic and JSON-clean
   [7] the command line (standard input, exit codes, no file written on a bad path) and the table builder for an exported history
   [8] the tool imports nothing that can reach a network or run a program and opens exactly one file for writing
   [9] mutation: mutants of the tool applied in memory, each must be caught by the checks above
+  [10] the tool's ratio7 is the engine's: its constants equal those of intelligence/pv.py and, on a table built from a synthetic
+      history, every ratio7 prediction equals the raw forecast times PvModel.ratio (so a later change of pv.py cannot leave the
+      bake-off comparing against a method the engine no longer uses)
 """
 
 from __future__ import annotations
@@ -286,8 +292,9 @@ def sec_choice(M) -> None:
     check("the chosen method has the lowest mean miss in the training segment (ties: the earlier name)",
           all(tr[ch]["mae"] <= tr[n]["mae"] for n in M.METHODS) and
           all(tr[n]["mae"] > tr[ch]["mae"] or list(M.METHODS).index(n) > list(M.METHODS).index(ch) for n in M.METHODS if n != ch))
-    check("the verdict names the chosen method and warns when it is worse than the present method on unseen days",
-          ch in e["verdict"] and ("WORSE" in e["verdict"] or e["confirmed"] or "not confirmed" in e["verdict"]), e["verdict"])
+    check("the verdict names the chosen method and warns (WORSE ... do not switch) exactly when the choice is not confirmed",
+          ch in e["verdict"] and ho["_days"] >= M.MIN_HOLDOUT_SCORED and ("WORSE" in e["verdict"]) == (not e["confirmed"]) and
+          ("do not switch" in e["verdict"]) == (not e["confirmed"]), e["verdict"])
     few = M.run_bakeoff(table(M, [(i, 5.0 + (i % 4), {"src": 7.0 + (i % 5)}) for i in range(12)]), CUT)["sources"]["src"]
     check("with too few scored days nothing is chosen and the verdict says so", few["chosen_on_training"] is None and "no method is chosen" in few["verdict"],
           few["verdict"])
@@ -392,6 +399,13 @@ def sec_cli(M) -> None:
     check("a good table on standard input: exit 0 and the report on standard output", rc == 0 and "PV forecast bake-off" in out and "Chosen on the earlier days" in out, err)
     rc, out, err = cli(M, js, "-", "--holdout-after", "2026-11-20", "--source", "src")
     check("--holdout-after and --source are honoured", rc == 0 and "days after 2026-11-20 are unseen" in out, err)
+    rc0, out0, err0 = cli(M, js, "-")
+    rc1, out1, err1 = cli(M, js, "-", "--lag-days", "1")
+    check("--lag-days defaults to 0 (the report says the complete day before may be used) and 1 is honoured and said in the report",
+          rc0 == 0 and "complete total of the day before" in out0 and rc1 == 0 and "leaves out the day before the target" in out1
+          and "complete total of the day before" not in out1, err0 + err1)
+    rc2, out2, err2 = cli(M, js, "-", "--lag-days", "2")
+    check("--lag-days 2 is refused: exit 2 and nothing on standard output", rc2 == 2 and out2 == "", f"{rc2} {out2[:60]!r}")
     for name, args, text in (("not JSON", ("-",), "{nope"), ("a bad table", ("-",), '{"schema": "x"}'), ("a bad cut-off date", ("-", "--holdout-after", "13/11"), js),
                              ("an unknown source", ("-", "--source", "zzz"), js), ("a missing file", ("no_such_folder_xyz/none.json",), ""),
                              ("an unknown option", ("-", "--nope"), js)):
@@ -456,8 +470,17 @@ class Rec:
 
 
 MUTANTS = [
-    ("the target day is among its own past days", "ctx = Ctx(d.date, src, raw, tuple(usable[:i]))", "ctx = Ctx(d.date, src, raw, tuple(usable[:i + 1]))"),
-    ("every day, later ones included, is past", "ctx = Ctx(d.date, src, raw, tuple(usable[:i]))", "ctx = Ctx(d.date, src, raw, tuple(usable))"),
+    ("the target day is among its own past days", "tuple(x for x in usable[:i] if (d.date - x.date).days > lag_days))",
+     "tuple(x for x in usable[:i + 1] if (d.date - x.date).days >= lag_days))"),
+    ("every day, later ones included, is past", "tuple(x for x in usable[:i] if (d.date - x.date).days > lag_days))", "tuple(usable))"),
+    ("the lag setting is ignored", "if (d.date - x.date).days > lag_days))", "if (d.date - x.date).days > 0))"),
+    ("a lag of two days is applied for lag 1", "if (d.date - x.date).days > lag_days))", "if (d.date - x.date).days > 2 * lag_days))"),
+    ("any lag value is accepted", "if not isinstance(lag_days, int) or isinstance(lag_days, bool) or lag_days not in LAG_CHOICES:", "if False:"),
+    ("a choice is confirmed whenever enough unseen days exist", 'out["confirmed"] = ch == CURRENT_METHOD or mine <= cur', 'out["confirmed"] = True'),
+    ("'clearly better' ignores the margin", "mine <= CLEAR_MARGIN * cur", "mine <= cur"),
+    ("the bias sign is flipped", '"bias": sum(signed) / n', '"bias": -sum(signed) / n'),
+    ("the rmse is the mean miss", '"rmse": math.sqrt(sum(e * e for e in errs) / n)', '"rmse": sum(errs) / n'),
+    ("the worst day is the best day", '"max_abs": max(errs)', '"max_abs": min(errs)'),
     ("curtailed days are kept", "usable = [d for d in days if not d.curtailed]", "usable = list(days)"),
     ("the cut-off day is unseen", 'd.date > holdout_after else "train"', 'd.date >= holdout_after else "train"'),
     ("the oldest pairs are used instead of the newest", "return out[-WINDOW_DAYS:]", "return out[:WINDOW_DAYS]"),
@@ -490,6 +513,9 @@ def battery(M, rec) -> None:
     sec_choice_fast(M, rec)
     sec_curtailed_fast(M, rec)
     sec_hygiene_fast(M, rec)
+    sec_lag_fast(M, rec)
+    sec_verdict_fast(M, rec)
+    sec_sync_fast(M, rec)
 
 
 def refused(M, obj) -> bool:
@@ -601,6 +627,129 @@ def sec_hygiene_fast(M, rec) -> None:
     rec("[8] exactly one write-mode open", len(writes) == 1)
 
 
+def sec_lag_fast(M, rec) -> None:
+    """[3b] the lag option: --lag-days 1 also hides the day before the target (a forecast made before that day is complete)."""
+    gaps: dict[int, set] = {0: set(), 1: set()}
+    reported = {}
+    for lag in (0, 1):
+        def gap_spy(c, lag=lag):
+            if c.past:
+                gaps[lag].add(min((c.target - d.date).days for d in c.past))
+            return c.raw
+        reported[lag] = M.run_bakeoff(table(M, [(i, 5.0 + i % 3, {"src": 6.0}) for i in range(40)]), CUT, methods={"spy": gap_spy}, lag_days=lag)["lag_days"]
+    rec("[3b] lag 0: the newest day a method sees is the day before the target; lag 1: two days before; the report says which", gaps[0] == {1} and gaps[1] == {2} and reported == {0: 0, 1: 1}, str((gaps, reported)))
+    base = world(M, 11, "skilled")
+    t = 35
+    tampered = [M.Day(d.date, 5000.0, {k: 3.0 for k in d.forecasts}, d.curtailed) if (d.date - START).days == t - 1 else d for d in base]
+    k = day(t).isoformat()
+    a1, b1 = preds_by_date(M.run_bakeoff(base, CUT, lag_days=1)), preds_by_date(M.run_bakeoff(tampered, CUT, lag_days=1))
+    a0, b0 = preds_by_date(M.run_bakeoff(base, CUT, lag_days=0)), preds_by_date(M.run_bakeoff(tampered, CUT, lag_days=0))
+    rec("[3b] lag 1: tampering with the day before the target changes none of its predictions", k in a1 and k in b1 and a1[k] == b1[k])
+    rec("[3b] lag 0: the same tamper does change them (the lag setting is what hides the day)", k in a0 and k in b0 and a0[k] != b0[k])
+    bad_ok = True
+    for bad in (2, -1, True, 1.0, "1", None):
+        try:
+            M.run_bakeoff(base, CUT, lag_days=bad)
+            bad_ok = False
+        except ValueError:
+            pass
+    rec("[3b] a lag other than 0 or 1 (2, -1, True, 1.0, text, None) is refused", bad_ok)
+
+
+def sec_verdict_fast(M, rec) -> None:
+    """[4b] the figures and the verdict, on tables built for them. The methods are stubs, so every number is computed by hand."""
+    def build(ho_f, ho_a, n_train=10):
+        rows = [(i, 10.0 + (i % 3), {"src": 10.0 + (i % 3)}) for i in range(n_train)]            # training days: forecast equals measured
+        rows += [(CUT_I + 1 + k, a, {"src": f}) for k, (f, a) in enumerate(zip(ho_f, ho_a))]
+        return table(M, rows)
+
+    # hand-computed figures: forecasts 10 12 8 14 6, measured 9 15 8 10 7 on the unseen days
+    t = build([10.0, 12.0, 8.0, 14.0, 6.0], [9.0, 15.0, 8.0, 10.0, 7.0])
+    e = M.run_bakeoff(t, CUT, methods={"ratio7": lambda c: c.raw, "under": lambda c: c.raw * 0.5})["sources"]["src"]
+    h, tr = e["segments"]["holdout"], e["segments"]["train"]
+    rec("[4b] the holdout figures of a method that predicts the forecast: n 5, mean miss 1.8, bias +0.2, rmse sqrt(5.4), worst 4",
+        h["ratio7"]["n"] == 5 and close(h["ratio7"]["mae"], 1.8) and close(h["ratio7"]["bias"], 0.2) and close(h["ratio7"]["rmse"], math.sqrt(5.4))
+        and close(h["ratio7"]["max_abs"], 4.0), str(h["ratio7"]))
+    rec("[4b] the holdout figures of a method that predicts half the forecast: mean miss 4.8, bias -4.8 (too little), rmse sqrt(27.6), worst 9",
+        close(h["under"]["mae"], 4.8) and close(h["under"]["bias"], -4.8) and close(h["under"]["rmse"], math.sqrt(27.6)) and close(h["under"]["max_abs"], 9.0),
+        str(h["under"]))
+    rec("[4b] the training figures: exact for ratio7 (all zero), mean miss and bias 5.45 for half the forecast",
+        close(tr["ratio7"]["mae"], 0.0) and close(tr["ratio7"]["rmse"], 0.0) and close(tr["under"]["mae"], 5.45) and close(tr["under"]["bias"], -5.45)
+        and tr["_days"] == 10 and h["_days"] == 5, str(tr))
+    rec("[4b] the present method is chosen on training and the verdict says it was itself the best choice",
+        e["chosen_on_training"] == "ratio7" and e["confirmed"] is True and e["clearly_better_than_current"] is False
+        and "present method was itself the best choice" in e["verdict"], e["verdict"])
+
+    # the choice loses on the unseen days: ratio7 stub is off by 1 kWh always; alt is off by 0.1 before the cut-off and by `ho_off` after it
+    def pair(ho_off):
+        f = [10.0, 11.0, 12.0, 10.0, 11.0, 12.0]
+        return M.run_bakeoff(build(f, f), CUT, methods={"ratio7": lambda c: c.raw + 1.0,
+                                                          "alt": lambda c, ho_off=ho_off: c.raw + (0.1 if c.target <= CUT else ho_off)})["sources"]["src"]
+    worse = pair(3.0)
+    rec("[4b] chosen on the earlier days (alt), then WORSE than the present method on 6 unseen days: not confirmed, verdict warns do not switch",
+        worse["chosen_on_training"] == "alt" and worse["confirmed"] is False and worse["clearly_better_than_current"] is False
+        and "WORSE" in worse["verdict"] and "do not switch" in worse["verdict"] and "clearly better" not in worse["verdict"], worse["verdict"])
+    same = pair(0.95)
+    rec("[4b] no worse but not clearly better (miss 0.95 against 1.0): confirmed, not 'clearly', verdict says so and does not say WORSE",
+        same["confirmed"] is True and same["clearly_better_than_current"] is False and "no worse than the present method" in same["verdict"]
+        and "WORSE" not in same["verdict"], same["verdict"])
+    clear = pair(0.5)
+    rec("[4b] clearly better (miss 0.5 against 1.0): confirmed and clearly better, verdict says so",
+        clear["confirmed"] is True and clear["clearly_better_than_current"] is True and "clearly better than the present method" in clear["verdict"]
+        and "WORSE" not in clear["verdict"], clear["verdict"])
+
+
+def sec_sync_fast(M, rec) -> None:
+    """[10a] the constants of the tool's ratio7 are those of the engine (intelligence/pv.py)."""
+    from intelligence import pv as PV
+    rec("[10] window, minimum pairs, clip, minimum forecast and look-back of ratio7 equal the engine's",
+        M.WINDOW_DAYS == PV.RATIO_WINDOW_DAYS and M.MIN_DAYS == PV.RATIO_MIN_PAIRS and tuple(M.RATIO_CLIP) == tuple(PV.RATIO_CLIP)
+        and M.MIN_FORECAST_KWH == PV.MIN_FORECAST_KWH and M.LOOKBACK_DAYS == PV.RATIO_WINDOW_DAYS + 7,
+        str((M.WINDOW_DAYS, M.MIN_DAYS, M.RATIO_CLIP, M.MIN_FORECAST_KWH, M.LOOKBACK_DAYS)))
+
+
+def sec_sync(M) -> None:
+    """[10b] on a table built from a synthetic history, every ratio7 prediction equals raw x PvModel.ratio (clip and minimum-forecast days included)."""
+    print("== [10] the tool's ratio7 is the engine's")
+    from intelligence.config import SiteConfig
+    from intelligence.pv import PvModel
+    from intelligence.synthetic import make_history
+    cfg = SiteConfig(tz="Europe/London", pv_array_kwp=6.0, battery_capacity_kwh=24.0, max_grid_charge_kw=5.0)
+    n = 45
+    hist = make_history(START, n, cfg, seed=5, level=0.5, clearness=1.0)
+
+    def fc(i: int) -> float:
+        if i % 9 == 4:
+            return 0.5                    # below the 1 kWh minimum: not a pair
+        if i % 11 == 6:
+            return 1.0                    # the smallest forecast that counts: a big ratio, clipped at 3.0
+        if i % 13 == 8:
+            return 400.0                  # a huge forecast: a ratio below 0.10, clipped up
+        return 6.0 + (i * 7) % 11
+    fcs = {"src": {day(i): fc(i) for i in range(n)}}
+    tab = M.table_from_history(hist, cfg, fcs, day(0), day(n - 1))
+    days = M.parse_days(tab)
+    rep = M.run_bakeoff(days, CUT, methods={"ratio7": M.METHODS["ratio7"]})
+    rows = rows_of(rep)
+    pm = PvModel(hist, cfg, fcs, skill_gate=False, recent_envelope=False)
+    expected_days, mismatches = set(), []
+    for d in days:
+        r, _n = pm.ratio("src", d.date)
+        f = d.forecasts["src"]
+        if d.actual is not None and f is not None and r is not None:
+            expected_days.add(d.date.isoformat())
+    for row in rows:
+        r, _n = pm.ratio("src", date.fromisoformat(row["date"]))
+        if r is None or not close(row["pred"]["ratio7"], row["raw"] * r, 1e-9):
+            mismatches.append((row["date"], row["pred"]["ratio7"], None if r is None else row["raw"] * r))
+    check("the table has enough scored days to mean something (at least 20)", len(rows) >= 20, str(len(rows)))
+    check("the tool scores exactly the days on which the engine has a ratio", {r["date"] for r in rows} == expected_days)
+    check("every ratio7 prediction equals the raw forecast times PvModel.ratio, to 1e-9", not mismatches, str(mismatches[:3]))
+    raw_ratios = [d.actual / d.forecasts["src"] for d in days if d.actual is not None and d.forecasts["src"] >= M.MIN_FORECAST_KWH]
+    check("the table really has ratios beyond both clips (above 3.0 and below 0.10), so the clip is part of what is compared",
+          any(r > M.RATIO_CLIP[1] for r in raw_ratios) and any(r < M.RATIO_CLIP[0] for r in raw_ratios), str((max(raw_ratios), min(raw_ratios))))
+
+
 def run_mutants() -> None:
     print("== [9] mutation: the tool with one fault each, applied in memory; the checks must notice")
     killed = 0
@@ -631,6 +780,12 @@ def run_all() -> None:
     sec_worlds(REAL)
     sec_cli(REAL)
     sec_hygiene(REAL)
+    print("== [3b] the lag option, [4b] the figures and the verdict on hand-computed tables, [10] the tool's ratio7 is the engine's")
+    real = Rec(None)
+    sec_lag_fast(REAL, real)
+    sec_verdict_fast(REAL, real)
+    sec_sync_fast(REAL, real)
+    sec_sync(REAL)
     if FAILURES:
         print("\nmutation checks skipped: the real tool fails the checks above")
     else:
