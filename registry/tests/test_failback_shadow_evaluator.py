@@ -977,9 +977,15 @@ SCHEDULE_GATE_WRITERS = ("home-assistant/packages/ecco_schedule_gate.yaml",)
 # DECLARED READ-ONLY READERS of the two result helpers (any other file that names a helper and is not a schedule package or a dashboard is an
 # undeclared writer / reader). bpd1: the start bypass detector. Declare a reader here only with reader_problems() clean and its own suite.
 SCHEDULE_RESULT_READERS = ("home-assistant/packages/ecco_start_bypass_detector.yaml",)
+# DECLARED STATE-TRIGGER READERS (ramp23, 23 Dec 2026; the ha-fixes lane): a read-only package that reads a helper's state inside Jinja templates (exactly as above) AND wakes on a change of it, as the entity_id of a
+# `- trigger: state` item. A trigger cannot write a helper, so a reader of this class cannot route a shadow string into one; every other occurrence of a helper id in it (a service target, an entity_id of an action, a
+# constructed name) is still refused, and the first class above still refuses a trigger. The session outcome alerts package (phone messages for a scheduled run) is the one member; a file joins only with reader_problems() clean and its own suite.
+SCHEDULE_RESULT_TRIGGER_READERS = ("home-assistant/packages/ecco_session_outcome_alerts.yaml",)
 # a minimal reader that only READS the helpers (the positive control and the base of the reader negative controls)
 READER_CLEAN = ("template:\n  - sensor:\n      - name: probe\n        state: \"{{ states('" + SCHEDULE_RESULT_HELPERS[0] + "') }}\"\n"
                 "      - name: probe_two\n        state: \"{% set o = states." + SCHEDULE_RESULT_HELPERS[1] + " %}{{ o.state }}\"\n")
+# the same plus a state trigger on a helper (the positive control and the base of the state-trigger reader negative controls)
+READER_TRIGGER_CLEAN = (READER_CLEAN + "automation:\n  - triggers:\n      - trigger: state\n        entity_id: " + SCHEDULE_RESULT_HELPERS[0] + "\n")
 # the five firmware shadow entities (ids, names, HA entity ids) and the FB-C3 HA shadow decoder (sensor.ecco_shadow_check,
 # binary_sensor.ecco_shadow_episode_open) and anything named like them
 SHADOW_TOKENS = ("failback_shadow", "failback shadow", "ecco_shadow_", "shadow_check", "shadow_episode", "shadow_verdict")
@@ -1037,7 +1043,7 @@ def _regex_literals(src: str) -> list[tuple[str, str]]:
     return pats
 
 
-def reader_problems(rel: str, text: str) -> list[str]:
+def reader_problems(rel: str, text: str, state_trigger_ok: bool = False) -> list[str]:
     # A declared READ-ONLY reader of the schedule result helpers (bpd1). Every occurrence of a helper id must be a Jinja state read:
     # states('<id>') or states.<id>, never an entity_id, target, trigger or a constructed name, so the file cannot write a helper;
     # it must name no Failback Shadow entity or decoder; and every 'schedule_last_result' in the file must belong to a full helper id
@@ -1047,7 +1053,8 @@ def reader_problems(rel: str, text: str) -> list[str]:
     for hid in SCHEDULE_RESULT_HELPERS:
         for m in re.finditer(re.escape(hid) + r"(?![A-Za-z0-9_])", text):
             n += 1
-            if not re.search(r"states(?:\(\s*['\"]|\.)$", text[max(0, m.start() - 12):m.start()]):
+            if not re.search(r"states(?:\(\s*['\"]|\.)$", text[max(0, m.start() - 12):m.start()]) and not (
+                    state_trigger_ok and re.search(r"- trigger: state\n[ ]+entity_id: $", text[max(0, m.start() - 80):m.start()])):
                 bad.append(f"{rel}: a schedule result helper is named outside a states('...') / states.<id> read: "
                            f"{text[max(0, m.start() - 30):m.end() + 12]!r}")
     if n == 0:
@@ -1144,8 +1151,8 @@ def z11_card_scope(card: dict[str, str], ha: dict[str, str]) -> list[str]:
             hit = [t for t in SHADOW_TOKENS if t in low]
             if hit:
                 bad.append(f"(vii) {rel} (a writer of the schedule result helpers) names a shadow entity / decoder {hit}")
-        elif rel in SCHEDULE_RESULT_READERS:
-            bad.extend("(vii) " + p for p in reader_problems(rel, text))
+        elif rel in SCHEDULE_RESULT_READERS or rel in SCHEDULE_RESULT_TRIGGER_READERS:
+            bad.extend("(vii) " + p for p in reader_problems(rel, text, state_trigger_ok=rel in SCHEDULE_RESULT_TRIGGER_READERS))
         elif not rel.startswith("home-assistant/dashboards/"):
             bad.append(f"(vii) {rel} names a schedule result helper: an undeclared writer / reader")
     if not all(p in ha for p in SCHEDULE_PACKAGES):
@@ -1153,7 +1160,7 @@ def z11_card_scope(card: dict[str, str], ha: dict[str, str]) -> list[str]:
     for wr in SCHEDULE_GATE_WRITERS:
         if wr in ha and not any(hid in ha[wr] for hid in SCHEDULE_RESULT_HELPERS):
             bad.append(f"(vii) {wr} is declared a writer of the schedule result helpers but names none: remove the stale declaration")
-    for rdr in SCHEDULE_RESULT_READERS:
+    for rdr in SCHEDULE_RESULT_READERS + SCHEDULE_RESULT_TRIGGER_READERS:
         if rdr in ha and not any(hid in ha[rdr] for hid in SCHEDULE_RESULT_HELPERS):
             bad.append(f"(vii) {rdr} is declared a reader of the schedule result helpers but names none: remove the stale declaration")
     return bad
@@ -1212,6 +1219,19 @@ def z11_negative_controls() -> list[tuple[str, list[str]]]:
         h=dict(ha, **{rdr: READER_CLEAN + "\n# x: \"{{ states('sensor.ecco_shadow_check') }}\"\n"}))
     run("a declared reader names no schedule result helper at all",
         h=dict(ha, **{rdr: "template:\n  - sensor:\n      - name: probe\n        state: \"{{ 1 }}\"\n"}))
+    trg = SCHEDULE_RESULT_TRIGGER_READERS[0]
+    run("a declared state-trigger reader writes a schedule result helper (a service target)",
+        h=dict(ha, **{trg: READER_TRIGGER_CLEAN + "\nscript:\n  zz:\n    sequence:\n      - action: input_text.set_value\n        target:\n          entity_id: " + SCHEDULE_RESULT_HELPERS[0] + "\n"}))
+    run("a declared state-trigger reader names a helper as the entity_id of an action (not of a state trigger)",
+        h=dict(ha, **{trg: READER_TRIGGER_CLEAN + "\nscript:\n  zz:\n    sequence:\n      - action: input_text.set_value\n        entity_id: " + SCHEDULE_RESULT_HELPERS[1] + "\n"}))
+    run("a declared state-trigger reader triggers on a helper through a template trigger (not a state trigger)",
+        h=dict(ha, **{trg: READER_TRIGGER_CLEAN + "\nautomation:\n  - triggers:\n      - trigger: template\n        entity_id: " + SCHEDULE_RESULT_HELPERS[1] + "\n"}))
+    run("a declared state-trigger reader builds a helper name by concatenation",
+        h=dict(ha, **{trg: READER_TRIGGER_CLEAN + "\n# x: \"{{ 'input_text.ecco_' ~ kind ~ '_schedule_last_result' }}\"\n"}))
+    run("a declared state-trigger reader names the HA shadow decoder",
+        h=dict(ha, **{trg: READER_TRIGGER_CLEAN + "\n# x: \"{{ states('sensor.ecco_shadow_check') }}\"\n"}))
+    run("a declared state-trigger reader names no schedule result helper at all",
+        h=dict(ha, **{trg: "template:\n  - sensor:\n      - name: probe\n        state: \"{{ 1 }}\"\n"}))
     return out
 
 
@@ -1293,6 +1313,11 @@ def section_static() -> None:
         check(f"Z11 negative control caught: {what}", bool(found), "NOT DETECTED")
     check("Z11 positive control: a declared reader that only reads the helpers (states() forms) is accepted",
           not z11_card_scope(card_sources(), dict(ha_texts(), **{SCHEDULE_RESULT_READERS[0]: READER_CLEAN})))
+    check("Z11 positive control: a declared state-trigger reader that reads the helpers (states() forms) and wakes on one as the entity_id of a state trigger is accepted",
+          not z11_card_scope(card_sources(), dict(ha_texts(), **{SCHEDULE_RESULT_TRIGGER_READERS[0]: READER_TRIGGER_CLEAN})))
+    check("Z11 the session outcome alerts package IS a declared state-trigger reader, and the first reader class (the start bypass detector) still refuses a state trigger",
+          SCHEDULE_RESULT_TRIGGER_READERS == ("home-assistant/packages/ecco_session_outcome_alerts.yaml",)
+          and bool(reader_problems("probe", READER_TRIGGER_CLEAN)) and not reader_problems("probe", READER_TRIGGER_CLEAN, state_trigger_ok=True))
     check("Z11 positive control: the declared third writer (the schedule gate) writing a plain `BLOCKED - ...` refusal text into a result helper is accepted",
           not z11_card_scope(card_sources(), dict(ha_texts(), **{SCHEDULE_GATE_WRITERS[0]: "script:\n  zz:\n    sequence:\n      - action: input_text.set_value\n        target:\n"
                                                                                          "          entity_id: " + SCHEDULE_RESULT_HELPERS[0] + "\n        data:\n          value: BLOCKED - probe\n"})))

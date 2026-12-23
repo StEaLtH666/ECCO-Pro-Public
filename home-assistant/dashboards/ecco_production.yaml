@@ -314,6 +314,11 @@ views:
               gentle_target: sensor.ecco_gentle_effective_target_soc
               gentle_target_basis: sensor.ecco_gentle_target_basis
               plan_export_hold: sensor.ecco_plan_export_hold
+              gentle_automation: input_boolean.ecco_gentle_automation_enabled
+              gentle_unattended: input_boolean.ecco_gentle_unattended_allowed
+              gentle_readiness: sensor.ecco_readiness_gentle
+              gentle_readiness_held: sensor.ecco_readiness_gentle_display
+              gentle_scheduler: automation.ecco_gentle_nightly_start
               free_power_armed: input_boolean.ecco_free_power_schedule_armed
               free_power_start: input_datetime.ecco_free_power_schedule_start
               free_power_duration: input_number.ecco_free_power_schedule_duration

@@ -59,7 +59,8 @@ input_text:
   ecco_supervisor_heartbeat_info:
     name: ECCO Supervisor Heartbeat Info
     max: 255
-  # The key of the latest alert (ALR_...), its text, its level and its id. Written only by script.ecco_alert_raise.
+  # The key of the latest alert (ALR_...), its text, its level and its id. Written by script.ecco_alert_raise; since 23 Dec 2026 ecco_alert_text has ONE more writer, the automation
+  # ecco_alert_recovery_text_refresh (ecco_alerts.yaml), which rewrites only that text (never the cause, level, id or raise time) while ALR_RECOVERY_REQUIRED is the alarm being repeated.
   ecco_alert_cause:
     name: ECCO Alert Cause
     max: 255

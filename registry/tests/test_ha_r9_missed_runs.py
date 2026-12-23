@@ -551,8 +551,10 @@ for kind in KINDS:
 
     # a package reload without a restart (the package is installed as a reload): the capture never ran -> unknown -> fail closed
     pre = {"dump": "pre_r9_dump_package", "free": "pre_r9_free_package"}[kind]
+    import _pex  # noqa: E402
     import _r9_scope as _r9s  # noqa: E402
-    old_text = getattr(_r9s, pre)(KINDS[kind]["text"])
+    # PEX (rmp23, 23 Dec 2026): the integration wave edits both packages after r9, and its new Dump arm branch repeats one anchor of r9's reverter (so r9's reverter no longer applies to the live text): read the package as of sup1 (rmp23's edits undone, exactly) and undo r9 on that, as before
+    old_text = getattr(_r9s, pre)(_pex.as_of(KINDS[kind]["rel"], "sup1", KINDS[kind]["text"]))
     x = Run(kind, lose=("start",), text=old_text)
     x.until(ST - 300)
     x.text = KINDS[kind]["text"]
@@ -840,6 +842,8 @@ class CC:
         for i, (t, c) in enumerate(slots or [], 1):
             w.set(f"sensor.ecco_clock_dongle_ecco_timezone{i}_time", t)
             w.set(f"sensor.ecco_clock_dongle_ecco_timezone{i}_charge", c)
+            # 23 Dec 2026 (timed-sessions lane, merge condition TS-8): the Dump arm check also reads each slot's TARGET and refuses a readable table whose target for a slot the window touches is unreadable or at or above the Stop SOC (40 here); 5 is a plain low target, so these cases still test the charge source walk and the clock
+            w.set(f"sensor.ecco_clock_dongle_ecco_timezone{i}_soc", "5")
         self.ha.start()
         w.run_until(utc_epoch(arm))
         w.set(self.armed, "on")

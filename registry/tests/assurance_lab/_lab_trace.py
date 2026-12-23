@@ -935,6 +935,7 @@ def record(draft, *, root=ROOT, tiers=None, tier_pins: bool = False) -> dict:
 # ---------------------------------------------------------------------------------------------------------------------------
 GENERATION_BASE = "base"
 GENERATION_R9S3 = "r9s3"
+GENERATION_RAMP23 = "ramp23"
 _GEN_FPS1 = "home-assistant/packages/ecco_free_power_schedule.yaml"
 _GEN_DGS1 = "home-assistant/packages/ecco_dump_to_grid_schedule.yaml"
 _GEN_DUMP_SIM = "home-assistant/tests/_ha_dump_sim.py"
@@ -957,6 +958,16 @@ GENERATIONS: dict[str, dict] = {
             _GEN_DGS1: "1af5c0a51f540a7de4dcaa9effeb1cff95b789bc1219e06a36699309c4bdc2a6",
             _GEN_FPS1: "e0917a5d43bdf68ab8a90aadc0bae0394d4c59f8181a5ad61858a4e002438249",
             _GEN_DUMP_SIM: "c62fbb1e553e3828932bef28d3cc54d6ab335b510334c9f5fc104e8c23a0c619",
+            _GEN_SCRIPT_SIM: "bd11183b53d41fbe42836f78aacc5e2b7454bb248e826fbbfaeeb8a444e2f4df",
+        }},
+    GENERATION_RAMP23: {
+        "label": "the ramp-up wave of 23 Dec 2026 (the timed-sessions lane: the scheduled Free Power and Dump to Grid retries of brief firmware "
+                 "refusals, the Dump power cap below the export limit and the Dump arm check on the slot targets, which a coupled world now "
+                 "publishes as the six slot target sensors) merged on top of r9s3; the Home Assistant script simulator is unchanged",
+        "sources": {
+            _GEN_DGS1: "234d3ebe2e5f4b767179d821df054fa7842f7f02257491543e447e8665446b5e",
+            _GEN_FPS1: "4b3d0c3c24305287a088b0c98b601af1062faf3d612deb214eb38fbdd481b6a8",
+            _GEN_DUMP_SIM: "484ea5559c7a060f63af39eaafb9cafa6cdba0051759bff1ddb124f6a3481512",
             _GEN_SCRIPT_SIM: "bd11183b53d41fbe42836f78aacc5e2b7454bb248e826fbbfaeeb8a444e2f4df",
         }},
 }
@@ -991,7 +1002,7 @@ def generation_of(sha_of) -> str | None:
 
 
 def generation(root=ROOT) -> str | None:
-    """The source generation of the tree at `root` (cached per root): GENERATION_BASE, GENERATION_R9S3 or None."""
+    """The source generation of the tree at `root` (cached per root): GENERATION_BASE, GENERATION_R9S3, GENERATION_RAMP23 or None."""
     key = str(Path(root).resolve())
     if key not in _GEN_CACHE:
         def sha(p):

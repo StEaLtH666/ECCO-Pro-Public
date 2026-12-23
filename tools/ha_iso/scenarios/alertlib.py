@@ -43,7 +43,13 @@ APPROVED = {
     # 20 Dec 2026 (owner decision): the WARN between 10.5 kW (two minutes) and the 11 kW alarm; the text is the owner-decided one (an ADDITION to the catalogue)
     "ALR_IMPORT_ELEVATED": ("WARN", "Grid import has stayed above 10.5 kW for two minutes. This is inside ECCO's 11 kW limit. If you can, switch off a large load.", None, "ADDED"),
     "ALR_BRIDGE_LOST": ("CRITICAL", "The alert bridge stopped reporting, so the runner state is unknown. Check the inverter display and the PC.", "deadman", "ADDED"),
+    # 23 Dec 2026 (ramp23, ha-fixes): the WARN that comes before the INFO reminder: from day 23 to day 30 after the last passed drill; {days} is the whole number of days (the oracle examples use 24)
+    "ALR_DRILL_EXPIRING": ("WARN", "The alert drill is {days} days old and expires at 30 days, when unattended Gentle charging stops. Run the alert drill again before then.", None, "ADDED"),
 }
+# 23 Dec 2026 (ramp23, ha-fixes): the second text of ALR_RECOVERY_REQUIRED. It is used ONLY while the recovery state is PROTECTING with the reason OWNER_RESTORE and the F4 stop is neither pending, unconfirmed nor unreadable
+# (the restore the owner asked for is just starting; the level stays ALARM); every other case keeps the contract text above, word for word. Same wording rules as every text of the table.
+RECOVERY_REQUIRED_OWNER_RESTORE = ("ECCO is restoring your saved settings because you asked for a restore (reason OWNER_RESTORE). If you did NOT ask for one, look at the inverter display now. "
+                                   "Open the Recovery panel.")
 LATCHES = ("deadman", "hazard", "supervisor", "recovery")
 EVENT_KEYS = {"alert_id", "key", "event", "level", "t", "text", "age_s", "escalation", "producer", "drill", "run_id", "source"}
 DECISION = "3 MIN: decide on the last-resort isolation if import is above 11 kW or charging continues. Life safety first: leave and call emergency services if there is smoke, heat, smell or noise."

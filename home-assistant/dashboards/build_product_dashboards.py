@@ -534,12 +534,25 @@ NODES = {
 }
 SHELL_PROTECTIONS = {"import_trusted": dev("binary_sensor", "ecco_import_data_trusted"), "reserve": "sensor.ecco_plan_effective_reserve"}
 # (the scene shell's `home` mode, with its today tiles and navigation tiles, is not used by the Production dashboard since the main page carries the real house card, 18 Dec 2026)
+# 23 Dec 2026 (ramp23, session cards lane): the Exporting card can show and judge the export limits (the four sources below, the ids of ecco_dump_limits.yaml and ecco_schedule_gate.yaml; LIMIT_SOURCE_IDS in
+# frontend/ecco-exporting-card/src/model/limits.ts). A source that IS configured but cannot be read holds Start and Arm schedule ("cannot be read"), and ecco_schedule_gate.yaml is NOT installed on the house yet,
+# so they are NOT wired: the owner's rule is to wire them only after the coordinator has read both gate sensors live (sensor.ecco_schedule_dump_power_cap and sensor.ecco_schedule_gate_dump). To wire them
+# set WIRE_EXPORTING_LIMIT_SOURCES to True, run this generator and the dashboard suite, and deploy the dashboards with (or after) the schedule gate package.
+EXPORTING_LIMIT_SOURCES = {"limits_state": "sensor.ecco_dump_limits_state", "ceiling_assessment": "sensor.ecco_dump_ceiling_assessment",
+                           "schedule_power_cap": "sensor.ecco_schedule_dump_power_cap", "schedule_gate": "sensor.ecco_schedule_gate_dump"}
+WIRE_EXPORTING_LIMIT_SOURCES = False
+
 # the strategy cards read their entities through the card; the Intelligence ids are NOT named here (the card holds them: data map F-5)
 STRATEGY_ENTITIES = {
     "gentle_active": dev("binary_sensor", "gentle_charge_active"), "free_power_active": dev("binary_sensor", "free_power_active"),
     "dump_active": dev("binary_sensor", "dump_to_grid_active"), "gentle_status": "sensor.ecco_gentle_auto_status",
     "gentle_auto_inputs": "sensor.ecco_gentle_auto_inputs", "gentle_target": "sensor.ecco_gentle_effective_target_soc",
     "gentle_target_basis": "sensor.ecco_gentle_target_basis", "plan_export_hold": "sensor.ecco_plan_export_hold",
+    # 23 Dec 2026 (ramp23, strategy card): the five optional Gentle keys. gentle_readiness MUST be the RAW readiness sensor (its attributes attended_blockers and unattended_blockers are read) and gentle_readiness_held its
+    # display twin (the attribute held names the flicker tokens to ignore): an unwired gentle_readiness_held silently brings back the 5 s "not ready" flicker every minute. A test pins both ids on every strategy card.
+    "gentle_automation": "input_boolean.ecco_gentle_automation_enabled", "gentle_unattended": "input_boolean.ecco_gentle_unattended_allowed",
+    "gentle_readiness": "sensor.ecco_readiness_gentle", "gentle_readiness_held": "sensor.ecco_readiness_gentle_display",
+    "gentle_scheduler": "automation.ecco_gentle_nightly_start",
     "free_power_armed": FREE_POWER_SCHEDULE["armed"], "free_power_start": FREE_POWER_SCHEDULE["start"],
     "free_power_duration": FREE_POWER_SCHEDULE["duration"], "free_power_power": FREE_POWER_SCHEDULE["power"],
     "dump_armed": DUMP_TO_GRID["schedule"]["armed"], "dump_start": DUMP_TO_GRID["schedule"]["start"], "dump_duration": DUMP_TO_GRID["schedule"]["duration"],
@@ -994,7 +1007,7 @@ def production_views(S) -> list[str]:
                              "configuration_online": SESSION_GATES["configuration_online"], "time_trusted": SESSION_GATES["time_trusted"],
                              "rtc_correction": SESSION_GATES["rtc_correction"], "manual_write": SESSION_GATES["manual_write"],
                              "battery_capacity": "input_number.ecco_battery_model_capacity", "round_trip": "input_number.ecco_round_trip_efficiency",
-                             "export_rate": "sensor.ecco_export_rate"}}
+                             "export_rate": "sensor.ecco_export_rate", **(EXPORTING_LIMIT_SOURCES if WIRE_EXPORTING_LIMIT_SOURCES else {})}}
     out += one_section([shell_card("masters", "Charge and export", [charging_card("master", **fp), exporting], extra=SHELL_FOCUS["masters"])],
                        comment=["================= CHARGE AND EXPORT: the two master cards. Charging (Gentle summary and Free Power) and Exporting (Dump to Grid); each is a 76 px head that opens by itself",
                                 "while something is armed, scheduled, running or held. Dump to Grid starts only through its guarded script. No recovery control is on this view ================="])

@@ -37,6 +37,17 @@ inverter interlocks both features; End and restore is offered for a RUNNING sess
 `opts` carries the zone (`hass.config.time_zone`), the staged values, the Gentle flags, the dongle's start inhibit list, the plan hold, a card pre-check
 reason (`startBlock`) and a last-end text. The view model's `state` is one of `idle | planned | running | held | stopped | needs_you | unknown`.
 
+### Arm schedule needs a second tap (23 Dec 2026, one declared difference from the legacy card)
+
+The FIRST tap on Arm schedule sends nothing: it opens a 4 second window (the same as End and restore) and the panel says back what will be armed (start, power,
+length and, for Dump to Grid, the stop level). A SECOND tap inside the window, with every one of those values unchanged, sends the arm. Any change of a value,
+of the state or of a hold, or a time-out, drops the first tap. Arm schedule is also held, with the reason in words (`scheduleHold` of the panel IO), while a
+value that would be armed cannot be read and while a change the owner just made is still being saved (`scheduleChangeSaving`: the start time waits for the
+helper's echo or the staged-value time limit). A card can hold the arm for its own reason through the optional `scheduleBlock(states, nowMs)` hook of
+`ControllerInit` (the Exporting card's export limits use it); the hook can only hold an arm back, never allow one the kit would refuse. Cancel stays one tap and is
+never held. Covered by `test/confirm.test.ts`, `test/panel.test.ts` and `test/parity.test.ts` (which names the one difference). The Charging, Exporting and Controls
+card bundles all carry the kit, so all three are rebuilt together.
+
 ## Tests
 
 `node --test --test-concurrency=1 "test/*.test.ts"` (Node 24, no DOM). Parity and mutation (`parity.test.ts`, `mutation.test.ts`, `legacyDrift.test.ts`),

@@ -61,3 +61,8 @@ sources:
   battery_capacity: input_number.ecco_battery_model_capacity
   round_trip: input_number.ecco_round_trip_efficiency
   export_rate: sensor.ecco_export_rate
+  # The export limits (23 Dec 2026). Leave these out until the schedule gate package is installed and both gate sensors have been read: a configured source that cannot be read holds Arm schedule.
+  # limits_state: sensor.ecco_dump_limits_state
+  # ceiling_assessment: sensor.ecco_dump_ceiling_assessment
+  # schedule_power_cap: sensor.ecco_schedule_dump_power_cap
+  # schedule_gate: sensor.ecco_schedule_gate_dump

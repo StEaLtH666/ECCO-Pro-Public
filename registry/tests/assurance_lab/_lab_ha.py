@@ -28,7 +28,8 @@ PUBLIC API
   BusModel(phase_s=0.0, windows='measured' | 'polls' | [(utc_a, utc_b), ...])  .busy(utc, polls=()) -> bool
   ha_slug(name) -> str; dongle_entity_map(fw=None) -> {HA entity id: (firmware id, kind)}; package_text(name) -> str;
   package_dongle_ids(texts) -> sorted [HA id] (every dongle entity id the given package texts use, the 12 assembled TOU slot
-  ids included); tou_text(what, raw) -> str; limit_template() -> str
+  ids included; 18 with the slot target ids when the Dump package reads them, lane timed-sessions 23 Dec 2026);
+  tou_text(what, raw) -> str; limit_template() -> str
   class CoupledFirmware(L.FirmwareWorld)  + recorder hooks, next_due_ms(), sync_to(t_ms) (live), raw_to(t_ms) (raw),
                                            capture_now(), command(name, args, fn) (one firmware world action)
   class RealDongle    the adapter (built by CoupledWorld): .entity_map, .commands {HA id: (fid, kind)} (switch / number /
@@ -281,7 +282,9 @@ SOURCE ANCHORS (SOURCE_ANCHORS; test_lab_selftest_coupling re-counts each, exact
   home-assistant/tests/test_ecco_free_power_schedule_reliability.py  :77 'INCIDENT_DELAYS = (0.6, 0.1)'
   home-assistant/tests/test_ecco_schedule_manual_restore.py  :108 'SOURCE[0] = "restore" if "plan" in v else'
   home-assistant/packages/ecco_runtime_config.yaml  :80 '- name: ECCO Config Maximum Grid Charge Power'
-  home-assistant/packages/ecco_dump_to_grid_schedule.yaml  :604 the assembled TOU id (ASSEMBLED_TOU[0])
+  home-assistant/packages/ecco_dump_to_grid_schedule.yaml  :897 the assembled TOU charge id (ASSEMBLED_TOU[1]); :951 the assembled
+    slot target id (ASSEMBLED_TOU[2], only on a tree with the slot-target arm check; the time template ASSEMBLED_TOU[0] occurs
+    twice there, so it is not an anchor)
   home-assistant/packages/ecco_schedule_manual_restore.yaml  :37 '# Home Assistant saves restored states every 15 minutes'
   firmware/ecco_clock_dongle_stage3_4_free_power.yaml
     :7009  'return (float) ${ecco_inverter_tou_power_ceiling_w};'   :7156 'return (float) id(free_power_start_attempts);'
@@ -361,7 +364,12 @@ NUMBERS = {"fp": (S.E_PWR, S.E_DUR), "dump": (D.D_PWR, D.D_SOC, D.D_DUR)}
 START_BUTTON = {"fp": "start_free_power_button", "dump": "start_dump_to_grid_button"}   # firmware ids
 END_BUTTON = {"fp": "end_free_power_button", "dump": "end_dump_to_grid_button"}
 ASSEMBLED_TOU = ("{% set t = states('sensor.ecco_clock_dongle_ecco_timezone' ~ i ~ '_time') %}",
-                 "{% set c = states('sensor.ecco_clock_dongle_ecco_timezone' ~ i ~ '_charge') %}")
+                 "{% set c = states('sensor.ecco_clock_dongle_ecco_timezone' ~ i ~ '_charge') %}",
+                 "{% set g = states('sensor.ecco_clock_dongle_ecco_timezone' ~ i ~ '_soc') | float(-1) %}")
+# The slot TARGET (SOC) ids: the Dump package's arm validation of 23 Dec 2026 (lane timed-sessions) also reads each slot's target. Its text is the
+# third assembled template; the time template then occurs a second time in the same package (the target branch walks the slots again).
+TOU_KINDS = ("time", "charge", "soc")
+SLOT_TARGET_LAB = 10   # the synthetic slot target (registers 268..273) of a coupled world whose Dump package reads the slot targets (SYNTHETIC, not a site value)
 FW_ACTIONS = ("modbus_policy", "nvs_policy", "set_link", "set_register", "telemetry", "config_poll", "rtc_lock_windows",
               "arm_power_cut")
 SOURCE_ANCHORS = (
@@ -378,7 +386,7 @@ SOURCE_ANCHORS = (
     ("home-assistant/tests/test_ecco_free_power_schedule_reliability.py", "INCIDENT_DELAYS = (0.6, 0.1)"),
     ("home-assistant/tests/test_ecco_schedule_manual_restore.py", 'SOURCE[0] = "restore" if "plan" in v else'),
     (RUNTIME_CONFIG_REL, f"- name: {LIMIT_SENSOR_NAME}"),
-    (PACKAGES["dgs1"], ASSEMBLED_TOU[0]),
+    (PACKAGES["dgs1"], ASSEMBLED_TOU[1]),
     (PACKAGES["smr1"], "# Home Assistant saves restored states every 15 minutes"),
     (L.FW_REL, "return (float) ${ecco_inverter_tou_power_ceiling_w};"),
     (L.FW_REL, "return (float) id(free_power_start_attempts);"),
@@ -436,7 +444,8 @@ _LOCKS = ("free_power_operation_in_progress", "dump_operation_in_progress", "man
           "reg244_apply_in_progress")
 _LEASE = {"fp": ("free_power_active_persisted", "free_power_snapshot_valid"),
           "dump": ("dump_active_persisted", "dump_snapshot_valid")}
-_TOU_RE = re.compile(r"^ecco_tou([1-6])_(time|charge)$")
+_TOU_RE = re.compile(r"^ecco_tou([1-6])_(time|charge|soc)$")
+_TOU_REG_BASE = {"time": 249, "charge": 273, "soc": 267}   # the firmware's config cache register of slot n = base + n (250.., 274.., 268..)
 _USE_RE = re.compile(r"\b(?:binary_sensor|sensor|switch|button|number|select|text)\.ecco_clock_dongle_[a-z0-9_]+")
 _LOCAL_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 _DUR_RE = re.compile(r"^(\d+)(ms|s|min)$")
@@ -602,11 +611,21 @@ def set_plan_standins(world, texts) -> bool:
 # (PR 59). Both are False on a base tree, so every base-tree expectation is the one the suites always had.
 R9 = r9_present()
 PLAN_GATE = plan_gate_present([package_text("dgs1")])
+# Lane timed-sessions (23 Dec 2026): the Dump package's arm validation reads the six slot target (SOC) sensors. A tree without it reads 12 slot ids.
+SLOT_TARGET = ASSEMBLED_TOU[2] in package_text("dgs1")
+if SLOT_TARGET:
+    SOURCE_ANCHORS = SOURCE_ANCHORS + ((PACKAGES["dgs1"], ASSEMBLED_TOU[2]),)
+# The synthetic ORIGINAL of a coupled world: the firmware lab's SITE original, with the six slot targets at SLOT_TARGET_LAB on a tree whose Dump package reads them
+# (CoupledWorld._build). Suites that compare the inverter bank after a restore with "the original" use this, never SITE["original"] directly.
+COUPLED_ORIGINAL = {**L.SITE["original"], **({a: SLOT_TARGET_LAB for a in range(268, 274)} if SLOT_TARGET else {})}
 
 
 def package_dongle_ids(texts) -> list:
     """Every dongle entity id the package texts use (regex over the YAML text, as the FPS1 / DGS1 suites' [0] do), with
-    DGS1's assembled id 'sensor.ecco_clock_dongle_ecco_timezone' ~ i ~ '_time' / '_charge' expanded to its 12 slot ids."""
+    DGS1's assembled id 'sensor.ecco_clock_dongle_ecco_timezone' ~ i ~ '_time' / '_charge' expanded to its 12 slot ids, and
+    to 18 (plus '_soc', the slot targets) when the Dump package carries the slot-target arm check (lane timed-sessions, 23 Dec 2026).
+    Exact counts, never a loosened one: the charge template occurs once; the target template once or not at all; the time
+    template once, plus once more for the target branch that repeats the slot walk."""
     texts = list(texts)
     ids = set()
     for t in texts:
@@ -614,11 +633,15 @@ def package_dongle_ids(texts) -> list:
     partial = f"sensor.{S.P}ecco_timezone"
     if partial in ids:
         joined = "\n".join(texts)
-        for a in ASSEMBLED_TOU:
-            if joined.count(a) != 1:
-                raise LabHarnessError(f"the assembled TOU slot id template changed (found {joined.count(a)}x): {a!r}")
+        n_soc = joined.count(ASSEMBLED_TOU[2])
+        if n_soc not in (0, 1):
+            raise LabHarnessError(f"the assembled TOU slot target id template changed (found {n_soc}x): {ASSEMBLED_TOU[2]!r}")
+        for a, want in zip(ASSEMBLED_TOU[:2], (1 + n_soc, 1)):
+            if joined.count(a) != want:
+                raise LabHarnessError(f"the assembled TOU slot id template changed (found {joined.count(a)}x, expected {want}x): {a!r}")
         ids.discard(partial)
-        ids |= {f"{partial}{i}_{k}" for i in range(1, 7) for k in ("time", "charge")}
+        kinds = TOU_KINDS if n_soc else TOU_KINDS[:2]
+        ids |= {f"{partial}{i}_{k}" for i in range(1, 7) for k in kinds}
     return sorted(ids)
 
 
@@ -631,7 +654,9 @@ def tou_text(what: str, raw) -> str:
         return f"?{raw}" if hh > 23 or mm > 59 else f"{hh:02d}:{mm:02d}"
     if what == "charge":
         return ("None", "Grid", "Generator", "Grid + Generator")[raw & 0x0003]
-    raise LabHarnessError(f"tou_text: what must be 'time' or 'charge', got {what!r}")
+    if what == "soc":
+        return str(raw)    # the slot target sensor publishes the register value with 0 decimals (accuracy_decimals: 0)
+    raise LabHarnessError(f"tou_text: what must be 'time', 'charge' or 'soc', got {what!r}")
 
 
 def limit_template() -> str:
@@ -1159,8 +1184,8 @@ class RealDongle:
             node = info.entities[fid][1]
             spec = {"fid": fid, "kind": kind}
             tou = _TOU_RE.match(fid)
-            if kind == "text_sensor" and tou:
-                reg = (249 if tou.group(2) == "time" else 273) + int(tou.group(1))
+            if tou and kind == ("sensor" if tou.group(2) == "soc" else "text_sensor"):
+                reg = _TOU_REG_BASE[tou.group(2)] + int(tou.group(1))
                 spec.update(src="tou", what=tou.group(2), glob=f"manual_cfg_reg{reg}_raw")
             elif kind == "binary_sensor" and "lambda" in node:
                 spec.update(src="lambda", code=node["lambda"])
@@ -1705,6 +1730,17 @@ class CoupledWorld:
             phase[job] = _ms(wd)
         fwd = kw.get("fw") or L.load_fw()
         view_ids = package_dongle_ids(self.package_texts.values()) + [E_CEILING]
+        if any(ASSEMBLED_TOU[2] in tx for tx in self.package_texts.values()):
+            # Lane timed-sessions (23 Dec 2026): the Dump arm check refuses a slot target at or above the Stop SOC, and the firmware lab's synthetic
+            # site (registers 268..273 = 20, _lab_fw SITE) equals the Stop SOC 20 % that the coupled suites arm with, so every such arm would read
+            # REJECTED. A coupled world therefore starts with the six slot targets at SLOT_TARGET_LAB (below every Stop SOC the suites use) unless the
+            # caller sets those registers itself; the firmware-only lab keeps its own synthetic 20. (The Free Power original is read from the same
+            # bank, so a restore puts the same number back.)
+            bank = dict(kw.get("bank") or {})
+            for a in range(268, 274):
+                if a not in bank and str(a) not in bank:
+                    bank[a] = SLOT_TARGET_LAB
+            kw["bank"] = bank
         emap = dongle_entity_map(fwd)
         switch_ids = sorted({emap[h][0] for h in view_ids if h in emap and emap[h][1] == "switch"})
         self.fw = CoupledFirmware(utc_start=utc_start - warm, phase_ms=phase, seed=seed, switch_ids=switch_ids, **kw)
