@@ -30,8 +30,9 @@ THE RULES THAT KEEP THE COMPARISON HONEST
   * WHEN the forecast is made. With the default --lag-days 0 a prediction for day D may use the complete total of day D-1: that is
     a forecast for tomorrow made after midnight. A forecast for tomorrow made by day or in the evening does not have that total yet
     (the engine counts the current day only once 90 percent of its hours exist), so --lag-days 1 drops the day before the target as
-    well. The two settings are the same for every method, but both flatter the methods that lean on the latest days (recent_avg
-    most); run the real export both ways before anyone chooses a method.
+    well. The two settings treat every method alike, but only the default 0 flatters the methods that lean on the latest days
+    (recent_avg most) when the forecast is really made by day or in the evening: lag 1 is the setting that matches such a forecast.
+    Run the real export both ways before anyone chooses a method.
   * Methods are scored on the same days: a day counts only when EVERY method could make a prediction, the source has a forecast for
     it, its measured total exists and it is not flagged as curtailed.
   * A day flagged "curtailed": true (the inverter was held back, so the measured total understates the sun) is dropped completely:

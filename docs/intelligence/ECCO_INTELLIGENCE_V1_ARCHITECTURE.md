@@ -147,7 +147,10 @@ Forecast kinds recorded: `load_kwh:{next_1h,cheap_window,morning,overnight,to_us
   that the all-time maximum would let through). A source above its ceiling is REJECTED: it is not used, the report's
   `pv[day].plausibility` lists the source, the raw and corrected values and the limit that was broken, the day falls back to
   persistence at LOW confidence, overall confidence is capped at LOW (`confidence.downgrade_reasons`), and the recommendation
-  carries a `PV_FORECAST_REJECTED` reason and a HIGH uncertainty entry. Rejecting is the safe direction for the advisor.
+  carries a `PV_FORECAST_REJECTED` reason and a HIGH uncertainty entry. Rejecting usually errs the safe way for the
+  advisor (less PV assumed, more battery retained), but that is a tendency and not a guarantee: a rejection publishes plain persistence
+  with no planning band and no never-lower guard, so a charge target can still fall (measured only for the optional envelope, not for
+  these three ceilings; see INTELLIGENCE_PV_SKILL_GATE.md, known limit of the envelope).
   Non-finite, negative, string or boolean forecast values are ignored the same way. The rule is deliberately simple and
   explainable; it does not try to model weather.
 * **Absence / return-day protection** (`usage.baseline_guard`, `Planner`). The fast profile has a ~5-day memory, so after an

@@ -17,7 +17,11 @@ error or a stale value 10x too high). Three simple ceilings, each reported with 
                  out-of-season value that the all-time maximum would let through)
 A source whose raw value exceeds the physical ceiling, or whose corrected value exceeds the lowest ceiling, is
 REJECTED: it is not used, the notes and `plausibility` say why, and the forecast falls back to persistence at LOW
-confidence. Rejecting is the safe direction for the advisor (less PV assumed => more battery retained).
+confidence. Rejecting usually errs the safe way for the advisor (less PV is usually assumed => more battery retained), but that is
+NOT guaranteed and a charge target can still fall: when every usable source is rejected, whichever ceiling did it, the day gets plain
+persistence with band inflation 1, no planning band and no never-lower guard, and the Planner's pessimistic PV can then be higher than
+on the wide corrected band it replaced. Measured only for the optional envelope (see its known limit below); NOT measured for the
+three always-on ceilings above.
 
 PERSISTENCE-SKILL GATE (offline, switchable; docs/intelligence/INTELLIGENCE_PV_SKILL_GATE.md). A source that passes the
 ceilings can still carry no skill at all (a shaded array whose output stays in a narrow band whatever the forecast says: a

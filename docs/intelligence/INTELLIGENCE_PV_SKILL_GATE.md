@@ -13,7 +13,7 @@ the property test over 1,200 worlds).
 **Status of the planning fix (20 Nov 2026, round 2): complete. With the gate ON the recommended charge target is never below the gate-OFF
 engine's, by construction on the fallback path and verified on unseen worlds. Nothing is enabled or deployed; enabling remains blocked.** See
 "The planning fix" below and "Before it is enabled anywhere". This guarantee is for the gate only: the optional recent-output envelope
-(section "Optional second change") has NO never-lower guard and can lower a target; see its known limit.
+(section "Optional second change") has NO never-lower guard and can lower a target, so it must stay OFF (see "Switch and default" and its known limit).
 
 **Port onto main (23 Dec 2026).** The four reviewed commits were carried onto main 6a1f7ae4 by three-way merge. `intelligence/pv.py`,
 `intelligence/engine.py` and `intelligence/shadow_cycle.py` were byte-identical in main to the base the work was built on, so the code
@@ -165,6 +165,13 @@ as designed). Every other suite that touches `intelligence/` is unchanged with t
 To turn it on in a test or an offline run pass `skill_gate=True`. Wiring it into the Home Assistant runtime (the `IntelligenceEngine` and
 `run_cycle` build `PvModel` with the default) is NOT done here.
 
+**The second switch, `recent_envelope` (the optional recent-output limit), must stay OFF.** Unlike the gate it can LOWER a charge target
+(the V1 engine's overnight target was lower with it ON than OFF in 3 of 151 synthetic worlds, for example 100 to 75 percent) and it has no
+guard that prevents that. It is OFF by default (`PV_RECENT_ENVELOPE_DEFAULT` False) and no runtime code passes it, so nothing is affected today.
+Do not switch it on for anything that feeds a decision (the offline test suites that exercise it are fine) until it has a never-lower
+guard and an ON versus OFF target test (details in the "Known limit of the envelope" section below). A test pins the default at OFF, but
+nothing stops someone passing `recent_envelope=True`: apart from that default the only protection is this warning.
+
 ## Limits (read before relying on it)
 
 - **n is small, one site, one autumn, and the gate was designed after seeing the failure** (hindsight risk). A replay of the real
@@ -216,7 +223,7 @@ corrected values. That is NOT the same as never lowering a charge target: see th
 
 **Known limit of the envelope: it CAN lower the V1 engine's charge target, and it must not be enabled anywhere until that is fixed (independent
 review finding SS-1, 23 Dec 2026).** An earlier version of this section called a rejection "the safe direction for the advisor (less PV assumed,
-more battery retained)". That holds for the ceiling, not for the target. An envelope rejection publishes plain persistence with band inflation
+more battery retained)". That is usually true of the ceiling and is not guaranteed for the target. An envelope rejection publishes plain persistence with band inflation
 1 and has neither the planning band nor the two-run guard that protect the skill gate. The Planner's pessimistic PV is `p50 - k (p50 - p10)`
 with `k = band_kappa x 1.5 (LOW widening) x band inflation`; persistence has a narrow band and inflation 1, the corrected forecast it replaces may
 have a wide, inflated one, so the pessimistic PV can be HIGHER after the rejection. Hand example (LOW in both, band_kappa 0.707): corrected p50 13,
@@ -226,6 +233,13 @@ was higher in 133, equal in 15 and LOWER in 3 (100 to 75, 80 to 75 and 100 to 70
 ("never below the gate-OFF target") is about the gate only and does not cover the envelope. What is needed before any enable: carry the refused
 corrected band on an envelope rejection and plan on `conservative_band` with the `prefers_ungated` second run, as the gate does, plus a test that
 compares the engine target with the envelope ON and OFF over unseen synthetic worlds. Nothing is live: the default is OFF and nothing calls it.
+
+The same path serves the three always-on ceilings (`site_physical`, `history_max`, `recent_max`): when every usable source is rejected,
+whichever ceiling did it, the day gets plain persistence with band inflation 1, no planning band and no never-lower guard (`forecast_day`).
+So a rejection by a legacy ceiling could in principle also lower a charge target. That was NOT measured and it is older than the gate and
+the envelope (found by the recheck, SS-R1). When the guard above is built it should cover every ceiling rejection, not just the envelope's,
+and the ON versus OFF target test should include legacy ceiling rejections. Until then "rejecting is the safe direction" is a tendency (less
+PV is usually assumed), not a guarantee; `intelligence/pv.py` and `ECCO_INTELLIGENCE_V1_ARCHITECTURE.md` now say so.
 
 Limits: it is blunt. A genuinely bright day after two dull weeks is rejected and persistence is published instead (a deliberate
 trade, see the plausibility paragraph in `ECCO_INTELLIGENCE_V1_ARCHITECTURE.md`); it addresses the over-forecast side only; it
