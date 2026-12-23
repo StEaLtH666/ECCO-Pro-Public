@@ -984,8 +984,18 @@ ANCHOR_ALTERNATIVES: dict[tuple[str, str], tuple[str, ...]] = {
     (_GEN_DGS1, "Home Assistant restarted during the scheduled Dump to Grid window. ECCO is starting it now"): (_R9_RECOVERY,),
     # the DGS1 arm-time slot walk: the base text is the first local-minute read of the continuous walk; R9 (PR 58) walks the
     # run on the real instants, one local time of day per minute k (timestamp_local), still inside the same arm validation
+    # (ramp23, 23 Dec 2026: the Dump arm check on the slot targets repeats the real-instant walk line, so the alternative now starts at the last line of the charge-source loop that only
+    # the charge-source walk has, and still names exactly that one walk)
     (_GEN_DGS1, "{% set m0 = (st[11:13] | int) * 60 + (st[14:16] | int) %}"):
-        ("{% set sk = ((start_ts | float(0)) + k * 60) | timestamp_local %}",),
+        ("{% set ns.charges = ns.charges + [c] %}\n"
+         "                    {% else %}\n"
+         "                      {% set ns.ok = false %}\n"
+         "                    {% endif %}\n"
+         "                  {% endfor %}\n"
+         "                  {% if ns.ok and (start_ts | float(0)) > 0 %}\n"
+         "                    {% set dur = states('input_number.ecco_dump_to_grid_schedule_duration') | int(0) %}\n"
+         "                    {% for k in range(0, dur + 1) %}\n"
+         "                      {% set sk = ((start_ts | float(0)) + k * 60) | timestamp_local %}",),
     # the HA simulator's reader of a naive local string: R9 added the PEP 495 fold the reading uses
     (_GEN_SCRIPT_SIM, "replace(tzinfo=LOCAL).timestamp()"): ("replace(tzinfo=LOCAL, fold=FOLD).timestamp()",),
 }
