@@ -37,6 +37,18 @@
 #     firmware re-checks every interlock;
 #   - nothing is retried once a start transaction has begun (the firmware then owns restore), and
 #     an outcome that cannot be confirmed is reported, never retried;
+#   - FIRMWARE INHIBIT REFUSALS (23 Dec 2026): the firmware's own start check can also refuse a press with the exact text
+#     "REJECTED - START refused by a firmware inhibit (<reason>); nothing written" (no side effect: the write enable is turned off,
+#     nothing is written). Three of its reasons are brief by nature and are retried inside the same 10 minute limit: R_START_CT_UNTRUSTED
+#     (the grid import reading is not fresh), R_START_SUPERVISION_NOT_STABLE (the Home Assistant link has not been steady for long
+#     enough) and R_START_NO_HEADROOM (no import headroom for a start at this moment). The reason is read from between the brackets and
+#     matched whole, including the closing bracket and semicolon: any other reason, a longer name that merely starts the same way, or
+#     text that cannot be read is FINAL, exactly as before. The final ones include R_START_RECOVERY_REQUIRED (the recovery latch),
+#     R_START_OTHER_LATCH (another lease owns the inverter), R_START_OVERRIDE_ACTIVE (a hold or power-cut override), R_START_SKIP_TONIGHT,
+#     R_START_PROFILE_NOT_VALID and R_START_PROFILE_MISMATCH. The refusal is answered, so the switch was seen going off and no start
+#     transaction began; the retry therefore never presses while a start may have begun. Every retry re-arms and the firmware re-checks
+#     everything, including the latch, so a retry can never start what the firmware would refuse. The deadline (10 minutes, never in the
+#     last 30 s of the window), the attempt cap and the cancel checks are unchanged;
 #   - nothing is staged or pressed while another Free Power / manual write is in progress, while
 #     the dongle is offline, above the effective grid charge limit, or once the schedule has been
 #     cancelled (armed off, or disarmed and re-armed since the run began); the press waits for the
@@ -311,7 +323,10 @@ script:
                                             or s.startswith('REJECTED - inverter configuration offline')
                                             or s.startswith('REJECTED - valid NTP time required')
                                             or s.startswith('REJECTED - plausible live battery voltage required')
-                                            or s.startswith('REJECTED - arm Free Power Write Enable first')) }}
+                                            or s.startswith('REJECTED - arm Free Power Write Enable first')
+                                            or s.startswith('REJECTED - START refused by a firmware inhibit (R_START_NO_HEADROOM);')
+                                            or s.startswith('REJECTED - START refused by a firmware inhibit (R_START_CT_UNTRUSTED);')
+                                            or s.startswith('REJECTED - START refused by a firmware inhibit (R_START_SUPERVISION_NOT_STABLE);')) }}
                               sequence:
                                 - action: input_text.set_value
                                   target:
