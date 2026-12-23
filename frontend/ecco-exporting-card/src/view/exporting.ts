@@ -60,7 +60,7 @@ function figuresBlock(rows: FigureRow[]): TemplateResult | typeof nothing {
 }
 
 /**
- * The export limits, read-only: the permitted export, the power ceiling, the proven level and the schedule power cap, each with where it comes from, and one line that says whose limits they
+ * The export limits, read-only: the permitted export, the power ceiling, the proven level and the export power cap, each with where it comes from, and one line that says whose limits they
  * are (the dongle's and Home Assistant's: the card only shows them). Nothing here is a control.
  */
 function limitsBlock(limits: ExportView["limits"]): TemplateResult | typeof nothing {

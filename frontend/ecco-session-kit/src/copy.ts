@@ -212,6 +212,8 @@ export const PANEL = {
   /** Arm schedule is off while a value to be armed cannot be read, or the card itself holds the arm (the Exporting card's export limits). */
   scheduleHoldOff: "Arm schedule is off: {why}.",
   scheduleValueUnreadable: "a scheduled value cannot be read",
+  /** A power, length, stop level or start time was just changed and Home Assistant has not confirmed it yet: the arm waits, so it can only arm what the line under the button says. */
+  scheduleChangeSaving: "a change is still being saved",
   armFirst: "Arm first, then Start now.",
   durationChips: "Common lengths",
   lastAnswer: "Last answer: {t}",

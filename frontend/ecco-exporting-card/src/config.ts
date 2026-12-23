@@ -48,7 +48,7 @@ export interface ExportingSources {
   limits_state?: string;
   /** sensor: the ceiling against the owner's proven level; its attributes carry the proven level. */
   ceiling_assessment?: string;
-  /** sensor: the most a scheduled export may ask for, in watts. */
+  /** sensor: the most a scheduled export may ask for, in watts (the card applies it to Start now as well: the export power cap). */
   schedule_power_cap?: string;
   /** sensor: what the Home Assistant schedule gate would say about an armed Dump schedule (CLEAR or the first blocking reason). */
   schedule_gate?: string;

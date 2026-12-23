@@ -5,6 +5,7 @@ import type { Scheduler } from "../src/confirm.ts";
 import { SessionController } from "../src/controller.ts";
 import type { ControllerInit } from "../src/controller.ts";
 import { PANEL } from "../src/copy.ts";
+import { STAGED_TTL_MS } from "../src/staged.ts";
 import type { SessionKind, StatesLike } from "../src/types.ts";
 import { CONFIG, DUMP, FP, FP_SCHEDULE, NOW, fakeHost, idleStates, withStates } from "./support/fixtures.ts";
 
@@ -317,4 +318,92 @@ test("Arm schedule: switching between Now and Later drops a first tap, and dispo
   a.c.io().armSchedule();
   a.c.dispose();
   assert.equal(a.c.armConfirm.confirming, false);
+});
+
+// ---- a value written but not yet echoed (review SC-3) -------------------------------------------------------------------------------------------------
+//
+// The line under the button repeats what the HELPERS hold. A value the owner has just chosen is on its way to Home Assistant, so a first tap then would say the old value while the arm that
+// follows the write arms the new one. Arm schedule therefore waits ("a change is still being saved") until the helper echoes it, or the 15 second staged limit passes.
+
+test("Arm schedule: a power, length or stop level written and not yet echoed holds the arm; two taps send no arm; after the echo two taps arm and the values are the ones held", () => {
+  const writes = [
+    { key: "schedule_power", value: 3100, kinds: ["free_power", "dump"], read: (a: ReturnType<typeof arming>) => a.c.vm()!.schedule.powerW },
+    { key: "schedule_duration", value: 90, kinds: ["free_power", "dump"], read: (a: ReturnType<typeof arming>) => a.c.vm()!.schedule.durationMin },
+    { key: "schedule_stop_soc", value: 45, kinds: ["dump"], read: (a: ReturnType<typeof arming>) => a.c.vm()!.schedule.stopSoc },
+  ] as const;
+  assert.equal(writes.length, 3);
+  for (const w of writes) {
+    for (const kind of w.kinds) {
+      const a = arming(kind);
+      const entity = w.key === "schedule_power" ? a.sched.power : w.key === "schedule_duration" ? a.sched.duration : DS.stop_soc;
+      a.c.vm();
+      assert.equal(a.c.io().scheduleHold, null, `${w.key} (${kind}): nothing is held before the write`);
+      a.c.io().commit(w.key, w.value);
+      assert.equal(a.host.calls.length, 1, "the write itself is sent");
+      a.c.vm();
+      assert.equal(a.c.io().scheduleHold, PANEL.scheduleChangeSaving, `${w.key} (${kind}): held while the helper still holds the old value`);
+      a.c.io().armSchedule();
+      a.c.io().armSchedule();
+      assert.equal(armCalls(a.host).length, 0, `${w.key} (${kind}): two taps with no echo send no arm`);
+      assert.equal(a.c.armConfirm.confirming, false, "and no first tap is waiting");
+      // Home Assistant echoes the write
+      a.host.state.states = withStates(a.host.state.states, [[entity, String(w.value)]]);
+      a.c.vm();
+      assert.equal(a.c.io().scheduleHold, null, `${w.key} (${kind}): the echo clears the hold`);
+      a.c.io().armSchedule();
+      assert.equal(armCalls(a.host).length, 0, "the first tap after the echo sends nothing");
+      assert.equal(a.c.armConfirm.confirming, true);
+      assert.equal(w.read(a), w.value, `${w.key} (${kind}): the value the line would repeat is the one that was written`);
+      a.c.io().armSchedule();
+      assert.equal(armCalls(a.host).length, 1, `${w.key} (${kind}): the second tap arms`);
+      a.c.dispose();
+    }
+  }
+});
+
+test("Arm schedule: a start time written and not yet echoed holds the arm too; the echo, or the 15 second limit, clears the hold", () => {
+  for (const kind of ["free_power", "dump"] as const) {
+    const a = arming(kind);
+    a.c.vm();
+    a.c.io().setScheduleStart("2099-01-02T13:30");
+    assert.equal(a.host.calls.length, 1, "the start is sent");
+    a.c.vm();
+    assert.equal(a.c.io().scheduleHold, PANEL.scheduleChangeSaving, `${kind}: held until the helper reports the new start`);
+    a.c.io().armSchedule();
+    a.c.io().armSchedule();
+    assert.equal(armCalls(a.host).length, 0, `${kind}: two taps with no echo send no arm`);
+    assert.equal(a.c.armConfirm.confirming, false);
+    a.host.state.states = withStates(a.host.state.states, [[a.sched.start, "2099-01-02 13:30:00"]]);
+    a.c.vm();
+    assert.equal(a.c.io().scheduleHold, null, `${kind}: the echo clears the hold`);
+    a.c.io().armSchedule();
+    assert.equal(armCalls(a.host).length, 0);
+    assert.equal(a.c.armConfirm.confirming, true);
+    assert.equal(a.c.vm()!.schedule.startMs, Date.UTC(2099, 0, 2, 13, 30, 0), "the start the line would repeat is the one that was written");
+    a.c.io().armSchedule();
+    assert.equal(armCalls(a.host).length, 1, `${kind}: the second tap arms`);
+    a.c.dispose();
+
+    // never echoed (the write was lost): the card does not wait for ever, and what it then shows is what the helper holds
+    const lost = arming(kind);
+    lost.c.vm();
+    lost.c.io().setScheduleStart("2099-01-02T13:30");
+    lost.c.vm();
+    assert.equal(lost.c.io().scheduleHold, PANEL.scheduleChangeSaving);
+    lost.host.state.nowMs = NOW;
+    lost.host.state.nowMs += STAGED_TTL_MS + 1;
+    lost.c.vm();
+    assert.equal(lost.c.io().scheduleHold, null, `${kind}: released after the staged limit`);
+    assert.equal(lost.c.vm()!.schedule.startMs, Date.UTC(2099, 0, 1, 12, 0, 0), "and the start it shows is the helper's, not the one that was lost");
+    lost.c.dispose();
+
+    // a start the kit refuses, and a start equal to what the helper holds, hold nothing
+    const same = arming(kind);
+    same.c.vm();
+    same.c.io().setScheduleStart("not a time");
+    same.c.io().setScheduleStart("2099-01-01T12:00");
+    same.c.vm();
+    assert.equal(same.c.io().scheduleHold, null, `${kind}: an unusable or unchanged start is never waited for`);
+    same.c.dispose();
+  }
 });

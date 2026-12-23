@@ -105,13 +105,13 @@ export const LIMITS = {
   permitted: "Permitted export",
   ceiling: "Power ceiling",
   proven: "Proven level",
-  cap: "Schedule power cap",
+  cap: "Export power cap",
   notSet: "Not set",
   notePermittedNotSet: "The dongle refuses every start until it is set.",
   noteUnreadable: "Cannot be read.",
   noteCeilingAbove: "Above the proven level.",
   noteProven: "your record of the highest supervised test",
-  noteCap: "the most an export may ask for",
+  noteCap: "the most any export may ask for, Start now included",
   noteDongle: "These are the dongle's own limits. This card only shows them and holds Start back; the dongle and Home Assistant do the checking.",
 } as const;
 
@@ -125,16 +125,17 @@ export const LIMIT_HOLD = {
   permittedUnreadable: "the permitted export cannot be read",
   ceilingUnreadable: "the power ceiling cannot be read",
   provenUnreadable: "the proven level cannot be read",
-  ceilingAbove: "the power ceiling ({ceiling}) is above the proven level ({proven})",
-  capUnreadable: "the schedule power cap cannot be read",
+  capUnreadable: "the export power cap cannot be read",
   startPowerUnreadable: "the export power cannot be read",
   schedulePowerUnreadable: "the scheduled power cannot be read",
   startAbove: "the export power is above the {what} ({kw})",
   scheduleAbove: "the scheduled power is above the {what} ({kw})",
+  startTooClose: "the export power is too close to the permitted export, at most {kw}",
+  scheduleTooClose: "the scheduled power is too close to the permitted export, at most {kw}",
   gateUnreadable: "the schedule check cannot be read",
   gateLatch: "a recovery is open",
   gateAboveCap: "the schedule check says the power is above the cap",
-  what: { permitted: "permitted export", proven: "proven level", cap: "power cap", ceiling: "power ceiling" },
+  what: { permitted: "permitted export", proven: "proven level", cap: "export power cap", ceiling: "power ceiling" },
 } as const;
 
 /** The refusals of the guarded start script (home-assistant/packages/ecco_dump_to_grid_guarded_start.yaml), in plain words. */

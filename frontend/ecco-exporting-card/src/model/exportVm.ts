@@ -42,7 +42,7 @@ export interface ExportView {
   /** While running: the battery level against the stop level and your reserve, for the level bar. null when the level or the stop level cannot be read. */
   bar: { level: number; stop: number; reserve: number | null; aria: string } | null;
   reserve: ReserveView;
-  /** The export limits the dongle holds and the schedule power cap, read-only, for the sources the card was given; null when it was given none or the state cannot be read (nothing is drawn). */
+  /** The export limits the dongle holds and the export power cap, read-only, for the sources the card was given; null when it was given none or the state cannot be read (nothing is drawn). */
   limits: LimitsView | null;
   /** The shared attention rule, or a state that is armed, scheduled, running, held or failed: the card opens by itself. */
   autoOpen: boolean;

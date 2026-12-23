@@ -154,6 +154,8 @@ test("the schedule: start time, scheduled numbers, Arm schedule (second tap) and
   fp.c.io().setScheduleStart(raw);
   fp.c.io().commit("schedule_power", 4000);
   fp.c.io().commit("schedule_duration", 30);
+  // DECLARED DIFFERENCE (2): the arm waits until Home Assistant has echoed the three writes (a change is still being saved), so what it arms is what the line under the button said
+  fp.host.state.states = withStates(fp.host.state.states, [[FP_SCHEDULE.start, "2026-12-14 13:30:00"], [FP_SCHEDULE.power, "4000"], [FP_SCHEDULE.duration, "30"]]);
   fp.c.io().armSchedule();
   assert.equal(fp.host.calls.length, 3, "DECLARED DIFFERENCE: the first tap on Arm schedule sends nothing (see the test below)");
   fp.c.io().armSchedule();
@@ -173,6 +175,7 @@ test("the schedule: start time, scheduled numbers, Arm schedule (second tap) and
   const ds = DUMP.schedule!;
   const dump = controller("dump", withStates(idleStates(), [[ds.start, "2099-01-01 12:00:00"]]));
   dump.c.io().commit("schedule_stop_soc", 40);
+  dump.host.state.states = withStates(dump.host.state.states, [[ds.stop_soc, "40"]]); // the echo (the arm waits for it, as above)
   dump.c.io().armSchedule();
   assert.equal(dump.host.calls.length, 1, "DECLARED DIFFERENCE: only the stop level write so far, the first tap on Arm schedule sent nothing");
   dump.c.io().armSchedule();

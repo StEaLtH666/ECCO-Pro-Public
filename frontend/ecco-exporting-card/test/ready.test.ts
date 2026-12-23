@@ -196,10 +196,12 @@ test("never Ready when the limits cannot be read, are not set, are invalid, or t
     { name: "AWAITING CONFIRMATION", put: limitStates({ state: "AWAITING CONFIRMATION" }), why: "one export limit still needs setting again" },
     { name: "the permitted export cannot be read", put: limitStates({ permitted: "unavailable" }), why: "the permitted export cannot be read" },
     { name: "the power ceiling cannot be read", put: limitStates({ ceiling: "unavailable" }), why: "the power ceiling cannot be read" },
-    { name: "an 8000 W ceiling above the proven level", put: limitStates({ ceiling: "8000", assessment: "ABOVE PROVEN LEVEL" }), why: "the power ceiling (8.0 kW) is above the proven level (3.0 kW)" },
+    { name: "an 8000 W ceiling above the proven level and 3100 W asked", put: [...limitStates({ permitted: "8000", ceiling: "8000", cap: "7760", assessment: "ABOVE PROVEN LEVEL" }), [DUMP.export_power, "3100"]], why: "the export power is above the proven level (3.0 kW)" },
     { name: "the proven level cannot be read", put: limitStates({ assessment: "UNAVAILABLE" }), why: "the proven level cannot be read" },
-    { name: "the schedule power cap cannot be read", put: limitStates({ cap: "-1" }), why: "the schedule power cap cannot be read" },
-    { name: "3000 W asked, the cap is 2900 W", put: [...limitStates(), [DUMP.export_power, "3000"]], why: "the export power is above the power cap (2.9 kW)" },
+    { name: "the export power cap cannot be read", put: limitStates({ cap: "-1" }), why: "the export power cap cannot be read" },
+    { name: "3000 W asked, the cap is 2900 W", put: [...limitStates({ permitted: "3680" }), [DUMP.export_power, "3000"]], why: "the export power is above the export power cap (2.9 kW)" },
+    { name: "3000 W asked of a 3000 W permitted export: too close to it", put: [...limitStates(), [DUMP.export_power, "3000"]], why: "the export power is too close to the permitted export, at most 2.9 kW" },
+    { name: "2500 W asked of a 2500 W permitted export: the dongle would refuse it", put: [...limitStates({ permitted: "2500" }), [DUMP.export_power, "2500"]], why: "the export power is too close to the permitted export, at most 2.4 kW" },
     { name: "the 8000 W placeholder asked", put: [...limitStates(), [DUMP.export_power, "8000"]], why: "the export power is above the permitted export (3.0 kW)" },
     { name: "above the proven level while the permitted export and cap are placeholders", put: [...limitStates({ permitted: "8000", cap: "8000" }), [DUMP.export_power, "3200"]], why: "the export power is above the proven level (3.0 kW)" },
     { name: "the export power cannot be read", put: [...limitStates(), [DUMP.export_power, "unavailable"]], why: "the export power cannot be read" },
@@ -247,11 +249,13 @@ const armBtn = (t: El): El => byAct(t, "arm-schedule")!;
 test("Arm schedule: held by the limits with the reason beside it; otherwise it needs two taps, and one tap sends nothing", () => {
   const held: { name: string; put: Put[]; why: string }[] = [
     { name: "the 8000 W placeholder scheduled", put: [...limitStates(), [ds.power, "8000"]], why: "the scheduled power is above the permitted export (3.0 kW)" },
-    { name: "3000 W scheduled against a 2900 W cap", put: [...limitStates(), [ds.power, "3000"]], why: "the scheduled power is above the power cap (2.9 kW)" },
+    { name: "3000 W scheduled against a 2900 W cap", put: [...limitStates({ permitted: "3680" }), [ds.power, "3000"]], why: "the scheduled power is above the export power cap (2.9 kW)" },
+    { name: "3000 W scheduled under a 3000 W permitted export: too close to it", put: [...limitStates(), [ds.power, "3000"]], why: "the scheduled power is too close to the permitted export, at most 2.9 kW" },
+    { name: "2500 W scheduled under a 2500 W permitted export: the dongle would refuse the start", put: [...limitStates({ permitted: "2500" }), [ds.power, "2500"]], why: "the scheduled power is too close to the permitted export, at most 2.4 kW" },
     { name: "the schedule gate says the power is above the cap", put: limitStates({ gate: "POWER_ABOVE_CAP" }), why: "the schedule check says the power is above the cap" },
     { name: "the schedule gate cannot be read", put: limitStates({ gate: "unavailable" }), why: "the schedule check cannot be read" },
     { name: "the limits are invalid", put: limitStates({ state: "INVALID" }), why: "the export limits need setting again" },
-    { name: "the cap cannot be read", put: limitStates({ cap: "unavailable" }), why: "the schedule power cap cannot be read" },
+    { name: "the cap cannot be read", put: limitStates({ cap: "unavailable" }), why: "the export power cap cannot be read" },
     { name: "the scheduled power cannot be read", put: [...limitStates(), [ds.power, "unavailable"]], why: "a scheduled value cannot be read" },
   ];
   for (const h of held) {
@@ -275,6 +279,27 @@ test("Arm schedule: held by the limits with the reason beside it; otherwise it n
   const old = later([[ds.power, "8000"]], GATED);
   assert.equal(isDisabled(armBtn(old.tree())), false);
   assert.doesNotMatch(text(old.tree()), /Arm schedule is off/);
+});
+
+test("the 3000 W candidate can be started and armed: a 3100 W ceiling is only noted beside its row, it never holds Start (and a 3000 W ceiling would leave 3000 W unreachable)", () => {
+  const wide = limitStates({ permitted: "3680", ceiling: "3100", assessment: "ABOVE PROVEN LEVEL", cap: "3000" });
+  const o = open(healthy([...wide, [DUMP.export_power, "3000"]]), { ...LGATED, open: true });
+  assert.equal(pill(o.tree()), "Ready", "3000 W asked, nothing above its limits");
+  assert.equal(o.core.compute()?.vm.startable, true);
+  assert.match(text(all(o.tree(), (e) => e.attrs["data-limit"] === "ceiling")[0]!), /Above the proven level\./, "the ceiling row still says so");
+  const small = open(healthy([...wide, [DUMP.export_power, "1000"]]), LGATED);
+  assert.equal(pill(small.tree()), "Ready", "a small ask is not held by the ceiling setting");
+  const above = open(healthy([...wide, [DUMP.export_power, "3100"]]), LGATED);
+  assert.equal(pill(above.tree()), "Not ready");
+  assert.ok(text(above.tree()).includes("Not ready to start: the export power is above the proven level (3.0 kW)."));
+  const sched = later([...wide, [ds.power, "3000"]]);
+  assert.equal(isDisabled(armBtn(sched.tree())), false, "a 3000 W schedule can be armed");
+  fire(armBtn(sched.tree()), "click");
+  assert.deepEqual(sched.host.calls, [], "the first tap sends nothing");
+  fire(armBtn(sched.tree()), "click");
+  assert.equal(sched.host.calls.length, 1, "the second tap arms");
+  const tooHigh = later([...wide, [ds.power, "3100"]]);
+  assert.equal(isDisabled(armBtn(tooHigh.tree())), true, "3100 W scheduled is above the proven level and the cap");
 });
 
 test("Cancel and End and restore are never held or slowed by the limits", () => {

@@ -334,7 +334,7 @@ test("the card is only ever stricter: with the limits in order every state offer
     { put: limitPuts({ state: "INVALID" }), manualStartHeld: true },
     { put: limitPuts({ state: "unavailable" }), manualStartHeld: true },
     { put: limitPuts({ cap: "-1" }), manualStartHeld: true },
-    { put: limitPuts({ ceiling: "8000", assessment: "ABOVE PROVEN LEVEL" }), manualStartHeld: true },
+    { put: limitPuts({ proven: "1500", assessment: "ABOVE PROVEN LEVEL" }), manualStartHeld: true },
     { put: limitPuts({ gate: "POWER_ABOVE_CAP" }), manualStartHeld: false },
   ];
   for (const name of Object.keys(SCENES)) {

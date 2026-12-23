@@ -11,7 +11,7 @@ import type { ConfirmWindow, Scheduler } from "./confirm.ts";
 import { entityState, readGentleFlags, readStartGates, siblingVisualState } from "./read.ts";
 import { AttemptTracker } from "./refusal.ts";
 import type { AttemptResult } from "./refusal.ts";
-import { stagedValues } from "./staged.ts";
+import { STAGED_TTL_MS, stagedValues } from "./staged.ts";
 import type { StagedKey, StagedValues } from "./staged.ts";
 import { PANEL } from "./copy.ts";
 import { fromDatetimeLocal, readPlanHold, readStartInhibit, sessionVM } from "./vm.ts";
@@ -94,6 +94,8 @@ export class SessionController {
   private readonly init: ControllerInit;
   /** Why Arm schedule is held as of the last view model (see `scheduleHold` of the PanelIO). */
   private scheduleHoldNow: string | null = null;
+  /** The start time the owner chose and Home Assistant has not echoed yet (a start time is not staged like the sliders): Arm schedule waits for the echo or the staged time limit. */
+  private pendingStart: { stamp: string; atMs: number } | null = null;
 
   constructor(init: ControllerInit) {
     this.init = init;
@@ -160,7 +162,24 @@ export class SessionController {
     const s = vm.schedule;
     if (!s.configured || !s.canArm) return null;
     if (s.startMs === null || s.powerW === null || s.durationMin === null || (this.kind === "dump" && s.stopSoc === null)) return PANEL.scheduleValueUnreadable;
+    // A value the owner just chose is still on its way to Home Assistant: the line under the button reads the helpers, so what it says would not be what gets armed. Wait for the echo
+    // (or the staged time limit: the kit never keeps a number the system does not hold).
+    if (s.fields.some((f) => f.value !== f.entityValue) || this.startSaving(states, now)) return PANEL.scheduleChangeSaving;
     return this.init.scheduleBlock?.(states, now) ?? null;
+  }
+
+  /** True while a start time that was sent has not been echoed by the start helper (and the time limit has not passed). Drops the record once it has. */
+  private startSaving(states: StatesLike, now: number): boolean {
+    const p = this.pendingStart;
+    if (p === null) return false;
+    const c = this.init.config();
+    const sched = this.kind === "dump" ? c.dump_to_grid?.schedule : c.schedule;
+    const held = sched ? entityState(states, sched.start) : undefined;
+    if (now - p.atMs > STAGED_TTL_MS || (held !== undefined && sameStamp(held, p.stamp))) {
+      this.pendingStart = null;
+      return false;
+    }
+    return true;
   }
 
   /** Everything the second tap must find unchanged: what the helpers hold, what the sliders show, the state, whether it can be armed and any hold. */
@@ -254,7 +273,8 @@ export class SessionController {
         const c = cfg();
         const sched = ctl.kind === "dump" ? c.dump_to_grid?.schedule : c.schedule;
         if (stamp === null || !sched) return;
-        ctl.send(scheduleSetStart(sched.start, stamp));
+        if (ctl.send(scheduleSetStart(sched.start, stamp))) ctl.pendingStart = { stamp, atMs: host.now() };
+        host.requestUpdate();
       },
       armSchedule() {
         // vm() judges the page now: it drops a first tap whose values changed since it was made, so the press below can only confirm what was shown.
@@ -278,4 +298,14 @@ export class SessionController {
       },
     };
   }
+}
+
+/** Two start times as the helper writes them ("2026-12-13 12:00:00") or the picker ("2026-12-13T12:00"): the same minute and second, whichever way each is written. */
+function sameStamp(a: string, b: string): boolean {
+  const norm = (t: string): string | null => {
+    const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(t.trim());
+    return m ? `${m[1]} ${m[2]}:${m[3]}:${m[4] ?? "00"}` : null;
+  };
+  const x = norm(a);
+  return x !== null && x === norm(b);
 }

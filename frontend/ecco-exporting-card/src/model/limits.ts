@@ -7,12 +7,16 @@
 //                                          set) and power_ceiling_w (the highest battery power the dongle will command)
 //   sensor.ecco_dump_ceiling_assessment    ABOVE PROVEN LEVEL, AT PROVEN LEVEL, BELOW PROVEN LEVEL or UNAVAILABLE; attributes proven_w (the owner's record of the highest supervised
 //                                          test) and power_ceiling_w
-//   sensor.ecco_schedule_dump_power_cap    the most a scheduled export may ask for, in watts (-1 when it cannot be read)
+//   sensor.ecco_schedule_dump_power_cap    the most a scheduled export may ask for, in watts (-1 when it cannot be read); the card applies it to Start now as well, and calls it the export power cap
 //   sensor.ecco_schedule_gate_dump         CLEAR or the first reason Home Assistant would switch an armed schedule off
 //
 // THIS IS A CHECK ON THE CARD, NEVER THE LIMIT. The dongle enforces the limits and Home Assistant's schedule gate switches an armed schedule off; this card only reads what they say and holds
 // its own Start and Arm schedule back. It can therefore only ever be stricter than before: a source the card was not given is not judged (an old configuration reads exactly as it did),
 // but a source it WAS given that cannot be read, is not set, or says the limits are not in order always holds the start. Ready is never said for those.
+//
+// The ceiling setting itself is NOT a hold (review SC-1): the dongle and the Home Assistant gate judge the asked power, and a ceiling above the proven level is only noted beside its row.
+// The power asked for is held against the permitted export (and the margin the dongle keeps below it), the proven level, the schedule cap and the ceiling, so a supervised test of a higher
+// ceiling can still run at the proven power and no run above the proven level can be started from here.
 import { readEntity, readNumber } from "../../../ecco-design/src/read.ts";
 import { fill, kwText } from "../../../ecco-session-kit/src/format.ts";
 import type { StatesLike } from "../../../ecco-session-kit/src/types.ts";
@@ -74,6 +78,29 @@ export function attrNumber(v: unknown): number | null {
 }
 
 const positive = (n: number | null): number | null => (n !== null && n > 0 ? n : null);
+
+/**
+ * The room the dongle keeps below the permitted export (review SC-2): it refuses a start whose export power is above `permitted - max(100 W, 3 percent of permitted)`
+ * (firmware/ecco_clock_dongle_stage3_4_free_power.yaml: ecco_dump_export_margin_min_w and the 0.03 factor; a test reads both so they cannot drift).
+ */
+export const EXPORT_MARGIN_MIN_W = 100;
+export const EXPORT_MARGIN_FRACTION = 0.03;
+
+/** The most export power the dongle accepts under this permitted export, in watts (not rounded: the text rounds it DOWN). */
+export function exportRoomW(permittedW: number): number {
+  return permittedW - Math.max(EXPORT_MARGIN_MIN_W, EXPORT_MARGIN_FRACTION * permittedW);
+}
+
+/**
+ * A limit in plain kilowatts without ever showing a figure larger than it is (review SC-4): whole hundreds as before ("3.0 kW"), other values to the 10 W the limits are set in ("3.68 kW"),
+ * and a derived "at most" figure rounded DOWN to 10 W ("3.56 kW"). Below 1 kW whole watts.
+ */
+export function limitKwText(w: number | null, roundDown = false): string {
+  if (w === null || !Number.isFinite(w)) return kwText(null);
+  const v = roundDown ? Math.floor(w / 10) * 10 : Math.round(w);
+  if (v < 1000 || v % 100 === 0) return kwText(v);
+  return `${Number((v / 1000).toFixed(3))} kW`;
+}
 
 function limitsWord(text: string | null): LimitsWord {
   switch ((text ?? "").trim().toUpperCase()) {
@@ -185,21 +212,27 @@ export function limitsHold(r: LimitsReading, askedW: number | null, kind: PowerK
     if (r.ceilingW === null) return LIMIT_HOLD.ceilingUnreadable;
   }
   if (r.assessment !== null) {
+    // the ceiling being above the proven level is noted beside its row and is not a hold (SC-1): the asked power is held against the proven level below
     if (r.assessment === "unreadable" || r.provenW === null) return LIMIT_HOLD.provenUnreadable;
-    if (r.assessment === "above") return fill(LIMIT_HOLD.ceilingAbove, { ceiling: kwText(r.ceilingW), proven: kwText(r.provenW) });
   }
   if (r.capConfigured && r.capW === null) return LIMIT_HOLD.capUnreadable;
   // the asked power is judged only against a power limit the card was given (the schedule gate alone says nothing about a manual start)
   if (r.configured || r.assessment !== null || r.capConfigured) {
     if (askedW === null) return kind === "start" ? LIMIT_HOLD.startPowerUnreadable : LIMIT_HOLD.schedulePowerUnreadable;
+    const aboveText = (what: string, limitW: number): string => fill(kind === "start" ? LIMIT_HOLD.startAbove : LIMIT_HOLD.scheduleAbove, { what, kw: limitKwText(limitW) });
+    if (r.permittedW !== null) {
+      if (askedW > r.permittedW) return aboveText(LIMIT_HOLD.what.permitted, r.permittedW);
+      // SC-2: the dongle also refuses an export too close to the permitted export (the larger of 100 W and 3 percent below it)
+      const room = exportRoomW(r.permittedW);
+      if (askedW > room) return fill(kind === "start" ? LIMIT_HOLD.startTooClose : LIMIT_HOLD.scheduleTooClose, { kw: limitKwText(room, true) });
+    }
     const above: [number | null, string][] = [
-      [r.permittedW, LIMIT_HOLD.what.permitted],
       [r.provenW, LIMIT_HOLD.what.proven],
       [r.capW, LIMIT_HOLD.what.cap],
       [r.ceilingW, LIMIT_HOLD.what.ceiling],
     ];
     for (const [limit, what] of above) {
-      if (limit !== null && askedW > limit) return fill(kind === "start" ? LIMIT_HOLD.startAbove : LIMIT_HOLD.scheduleAbove, { what, kw: kwText(limit) });
+      if (limit !== null && askedW > limit) return aboveText(what, limit);
     }
   }
   if (kind === "schedule" && r.gate !== null) {
@@ -250,7 +283,7 @@ export function limitsView(r: LimitsReading): LimitsView | null {
     rows.push({
       key: "permitted",
       label: LIMITS.permitted,
-      text: notSet ? LIMITS.notSet : r.permittedW === null ? "--" : kwText(r.permittedW),
+      text: notSet ? LIMITS.notSet : r.permittedW === null ? "--" : limitKwText(r.permittedW),
       kind: "Reported",
       state: notSet ? "unknown" : known(r.permittedW),
       note: notSet ? LIMITS.notePermittedNotSet : r.permittedW === null ? LIMITS.noteUnreadable : null,
@@ -258,17 +291,17 @@ export function limitsView(r: LimitsReading): LimitsView | null {
     rows.push({
       key: "ceiling",
       label: LIMITS.ceiling,
-      text: r.ceilingW === null ? "--" : kwText(r.ceilingW),
+      text: r.ceilingW === null ? "--" : limitKwText(r.ceilingW),
       kind: "Reported",
       state: known(r.ceilingW),
       note: r.ceilingW === null ? LIMITS.noteUnreadable : r.assessment === "above" ? LIMITS.noteCeilingAbove : null,
     });
   }
   if (r.assessment !== null) {
-    rows.push({ key: "proven", label: LIMITS.proven, text: r.provenW === null ? "--" : kwText(r.provenW), kind: "Setting", state: known(r.provenW), note: r.provenW === null ? LIMITS.noteUnreadable : LIMITS.noteProven });
+    rows.push({ key: "proven", label: LIMITS.proven, text: r.provenW === null ? "--" : limitKwText(r.provenW), kind: "Setting", state: known(r.provenW), note: r.provenW === null ? LIMITS.noteUnreadable : LIMITS.noteProven });
   }
   if (r.capConfigured) {
-    rows.push({ key: "cap", label: LIMITS.cap, text: r.capW === null ? "--" : kwText(r.capW), kind: "Reported", state: known(r.capW), note: r.capW === null ? LIMITS.noteUnreadable : LIMITS.noteCap });
+    rows.push({ key: "cap", label: LIMITS.cap, text: r.capW === null ? "--" : limitKwText(r.capW), kind: "Reported", state: known(r.capW), note: r.capW === null ? LIMITS.noteUnreadable : LIMITS.noteCap });
   }
   return rows.length === 0 ? null : { rows, note: LIMITS.noteDongle };
 }

@@ -7,7 +7,7 @@ import { energyToStopKwh, energyView, worthGbp } from "../src/model/energy.ts";
 import { actualExportW, buildExportView } from "../src/model/exportVm.ts";
 import { reserveView, startPrecheck } from "../src/model/reserve.ts";
 import { readFileSync } from "node:fs";
-import { ASSESSMENT_WORDS, GATE_WORDS, LIMITS_STATE_WORDS, LIMIT_ATTRS, LIMIT_SOURCE_IDS, askedPowerW, attrNumber, limitsGiven, limitsHold, limitsView, readLimits } from "../src/model/limits.ts";
+import { ASSESSMENT_WORDS, EXPORT_MARGIN_FRACTION, EXPORT_MARGIN_MIN_W, GATE_WORDS, LIMITS_STATE_WORDS, LIMIT_ATTRS, LIMIT_SOURCE_IDS, askedPowerW, attrNumber, exportRoomW, limitKwText, limitsGiven, limitsHold, limitsView, readLimits } from "../src/model/limits.ts";
 import type { ExportingSources } from "../src/config.ts";
 import { CFG, CONTROL, DUMP, EXTRA, GRID, LATCH, NOW, ONLINE, RATE, RECOVERY, RUNNING, TZ, ds, fakeHost, noTimers, states, withStates } from "./support/fixtures.ts";
 import type { StatesLike } from "../../ecco-session-kit/src/types.ts";
@@ -258,11 +258,24 @@ test("limits table: 3000/3000 in order, the 8000 placeholders, zero, unknown and
   const rows: { name: string; put: Put[]; asked: number | null; want: string | null }[] = [
     { name: "3000 permitted and 3000 ceiling, 2 kW asked: nothing holds it", put: limitStates(), asked: 2000, want: null },
     { name: "2900 W is the largest run at a 3000 W limit (the cap)", put: limitStates(), asked: 2900, want: null },
-    { name: "3000 W asked is above the 2900 W cap", put: limitStates(), asked: 3000, want: "the export power is above the power cap (2.9 kW)" },
+    { name: "3000 W asked of a 3000 W permitted export is too close to it (the dongle keeps 100 W below)", put: limitStates(), asked: 3000, want: "the export power is too close to the permitted export, at most 2.9 kW" },
+    { name: "3000 W asked, a wider permitted export but the 2900 W cap: held by the cap", put: limitStates({ permitted: "3680" }), asked: 3000, want: "the export power is above the export power cap (2.9 kW)" },
+    { name: "the 3000 W candidate: ceiling 3100, proven 3000, cap 3000, permitted 3680: nothing holds it", put: limitStates({ permitted: "3680", ceiling: "3100", assessment: "ABOVE PROVEN LEVEL", cap: "3000" }), asked: 3000, want: null },
+    { name: "the same limits, a small ask: nothing holds it either (the ceiling setting itself is not a hold)", put: limitStates({ permitted: "3680", ceiling: "3100", assessment: "ABOVE PROVEN LEVEL", cap: "3000" }), asked: 1000, want: null },
+    { name: "the same limits, 3100 W asked: above the proven level", put: limitStates({ permitted: "3680", ceiling: "3100", assessment: "ABOVE PROVEN LEVEL", cap: "3000" }), asked: 3100, want: "the export power is above the proven level (3.0 kW)" },
+    { name: "a test of a higher ceiling (3400) at the proven power is not held", put: limitStates({ permitted: "3680", ceiling: "3400", assessment: "ABOVE PROVEN LEVEL", cap: "3000" }), asked: 3000, want: null },
+    { name: "permitted 2500: 2500 W asked is too close (the dongle keeps max(100 W, 3 percent) below)", put: limitStates({ permitted: "2500" }), asked: 2500, want: "the export power is too close to the permitted export, at most 2.4 kW" },
+    { name: "permitted 2500: 2400 W is the edge and is allowed", put: limitStates({ permitted: "2500" }), asked: 2400, want: null },
+    { name: "permitted 2500: 2401 W is held", put: limitStates({ permitted: "2500" }), asked: 2401, want: "the export power is too close to the permitted export, at most 2.4 kW" },
+    { name: "permitted 4000 (3 percent is 120 W): 3880 W is allowed", put: limitStates({ permitted: "4000", ceiling: "4100", proven: "4000", assessment: "ABOVE PROVEN LEVEL", cap: "4000" }), asked: 3880, want: null },
+    { name: "permitted 4000: 3900 W is held, with the figure rounded down", put: limitStates({ permitted: "4000", ceiling: "4100", proven: "4000", assessment: "ABOVE PROVEN LEVEL", cap: "4000" }), asked: 3900, want: "the export power is too close to the permitted export, at most 3.88 kW" },
+    { name: "permitted 3680 is said as 3.68 kW, never rounded up to 3.7", put: limitStates({ permitted: "3680" }), asked: 3700, want: "the export power is above the permitted export (3.68 kW)" },
+    { name: "permitted 3680: the room under it is 3.56 kW (rounded down)", put: limitStates({ permitted: "3680", proven: "4000", ceiling: "4100", cap: "4000", assessment: "ABOVE PROVEN LEVEL" }), asked: 3600, want: "the export power is too close to the permitted export, at most 3.56 kW" },
     { name: "the 8000 W placeholder asked of a 3000 W permitted export", put: limitStates(), asked: 8000, want: "the export power is above the permitted export (3.0 kW)" },
-    { name: "an 8000 W ceiling the owner has not proven is held even for a small ask", put: limitStates({ ceiling: "8000", assessment: "ABOVE PROVEN LEVEL" }), asked: 1000, want: "the power ceiling (8.0 kW) is above the proven level (3.0 kW)" },
+    { name: "an 8000 W ceiling the owner has not proven is only noted beside its row: a small ask is not held, one above the proven level is", put: limitStates({ ceiling: "8000", assessment: "ABOVE PROVEN LEVEL" }), asked: 1000, want: null },
+    { name: "an 8000 W ceiling, 3100 W asked of a wide permitted export and cap: held by the proven level", put: limitStates({ permitted: "8000", ceiling: "8000", cap: "7760", assessment: "ABOVE PROVEN LEVEL" }), asked: 3100, want: "the export power is above the proven level (3.0 kW)" },
     { name: "an 8000 W permitted-export placeholder does not lift the proven level", put: limitStates({ permitted: "8000", cap: "8000" }), asked: 3200, want: "the export power is above the proven level (3.0 kW)" },
-    { name: "an 8000 W placeholder in the ceiling too: still held by the proven level", put: limitStates({ permitted: "8000", ceiling: "8000", proven: "3000", assessment: "ABOVE PROVEN LEVEL", cap: "7760" }), asked: 3000, want: "the power ceiling (8.0 kW) is above the proven level (3.0 kW)" },
+    { name: "an 8000 W placeholder in the ceiling too: still held by the proven level", put: limitStates({ permitted: "8000", ceiling: "8000", proven: "3000", assessment: "ABOVE PROVEN LEVEL", cap: "7760" }), asked: 3000, want: null },
     { name: "zero permitted export (not set) in the attribute while the state says VALID", put: limitStates({ permitted: 0 }), asked: 1000, want: "the permitted export is not set" },
     { name: "NOT CONFIGURED", put: limitStates({ state: "NOT CONFIGURED", permitted: "0" }), asked: 1000, want: "the permitted export is not set" },
     { name: "INVALID", put: limitStates({ state: "INVALID" }), asked: 1000, want: "the export limits need setting again" },
@@ -277,8 +290,8 @@ test("limits table: 3000/3000 in order, the 8000 placeholders, zero, unknown and
     { name: "the ceiling attribute is unavailable", put: limitStates({ ceiling: "unavailable", assessment: "AT PROVEN LEVEL" }), asked: 1000, want: "the power ceiling cannot be read" },
     { name: "the assessment is UNAVAILABLE", put: limitStates({ assessment: "UNAVAILABLE" }), asked: 1000, want: "the proven level cannot be read" },
     { name: "the proven level attribute is unavailable", put: limitStates({ proven: "unavailable" }), asked: 1000, want: "the proven level cannot be read" },
-    { name: "the schedule cap reads -1 (the sensor's own cannot-read)", put: limitStates({ cap: "-1" }), asked: 1000, want: "the schedule power cap cannot be read" },
-    { name: "the schedule cap is unavailable", put: limitStates({ cap: "unavailable" }), asked: 1000, want: "the schedule power cap cannot be read" },
+    { name: "the export power cap reads -1 (the sensor's own cannot-read)", put: limitStates({ cap: "-1" }), asked: 1000, want: "the export power cap cannot be read" },
+    { name: "the export power cap is unavailable", put: limitStates({ cap: "unavailable" }), asked: 1000, want: "the export power cap cannot be read" },
     { name: "the asked power cannot be read", put: limitStates(), asked: null, want: "the export power cannot be read" },
   ];
   for (const r of rows) assert.equal(holdOf(r.put, r.asked), r.want, r.name);
@@ -289,11 +302,15 @@ test("limits table: 3000/3000 in order, the 8000 placeholders, zero, unknown and
 test("the same limits judge a scheduled power in a scheduled sentence, and the schedule gate's own answer holds Arm schedule too", () => {
   assert.equal(holdOf(limitStates(), 2000, "schedule"), null);
   assert.equal(holdOf(limitStates(), 8000, "schedule"), "the scheduled power is above the permitted export (3.0 kW)");
-  assert.equal(holdOf(limitStates(), 3000, "schedule"), "the scheduled power is above the power cap (2.9 kW)");
+  assert.equal(holdOf(limitStates(), 3000, "schedule"), "the scheduled power is too close to the permitted export, at most 2.9 kW");
+  assert.equal(holdOf(limitStates({ permitted: "3680" }), 3000, "schedule"), "the scheduled power is above the export power cap (2.9 kW)");
+  assert.equal(holdOf(limitStates({ permitted: "3680", ceiling: "3100", assessment: "ABOVE PROVEN LEVEL", cap: "3000" }), 3000, "schedule"), null, "the 3000 W candidate can be scheduled at a 3100 W ceiling");
+  assert.equal(holdOf(limitStates({ permitted: "2500" }), 2500, "schedule"), "the scheduled power is too close to the permitted export, at most 2.4 kW");
+  assert.equal(holdOf(limitStates({ permitted: "2500" }), 2400, "schedule"), null);
   assert.equal(holdOf(limitStates(), null, "schedule"), "the scheduled power cannot be read");
   assert.equal(holdOf(limitStates({ gate: "POWER_ABOVE_CAP" }), 2000, "schedule"), "the schedule check says the power is above the cap");
   assert.equal(holdOf(limitStates({ gate: "RECOVERY_LATCH" }), 2000, "schedule"), "a recovery is open");
-  assert.equal(holdOf(limitStates({ gate: "POWER_CAP_UNREADABLE" }), 2000, "schedule"), "the schedule power cap cannot be read");
+  assert.equal(holdOf(limitStates({ gate: "POWER_CAP_UNREADABLE" }), 2000, "schedule"), "the export power cap cannot be read");
   assert.equal(holdOf(limitStates({ gate: "POWER_UNREADABLE" }), 2000, "schedule"), "the scheduled power cannot be read");
   assert.equal(holdOf(limitStates({ gate: "unavailable" }), 2000, "schedule"), "the schedule check cannot be read");
   assert.equal(holdOf(limitStates({ gate: "OTHER_LEASE" }), 2000, "schedule"), null, "a lease only matters near the start (the gate's own enforcement counts it then)");
@@ -308,8 +325,9 @@ test("a source the card was not given is not judged: no source at all reads exac
   const bad = limitStates({ state: "INVALID", cap: "-1", assessment: "ABOVE PROVEN LEVEL" });
   assert.equal(holdOf(bad, 9000, "start", {}), null, "no sources: nothing is judged");
   assert.equal(holdOf(bad, 9000, "start", { limits_state: LIM.limits_state }), "the export limits need setting again");
-  assert.equal(holdOf(limitStates(), 9000, "start", { schedule_power_cap: LIM.schedule_power_cap }), "the export power is above the power cap (2.9 kW)");
-  assert.equal(holdOf(limitStates({ assessment: "ABOVE PROVEN LEVEL", ceiling: "8000" }), 1000, "start", { ceiling_assessment: LIM.ceiling_assessment }), "the power ceiling (8.0 kW) is above the proven level (3.0 kW)", "the ceiling comes from the assessment when only it is given");
+  assert.equal(holdOf(limitStates(), 9000, "start", { schedule_power_cap: LIM.schedule_power_cap }), "the export power is above the export power cap (2.9 kW)");
+  assert.equal(holdOf(limitStates({ assessment: "ABOVE PROVEN LEVEL", ceiling: "8000" }), 1000, "start", { ceiling_assessment: LIM.ceiling_assessment }), null, "a ceiling above the proven level does not hold a small ask");
+  assert.equal(holdOf(limitStates({ assessment: "ABOVE PROVEN LEVEL", ceiling: "2500" }), 2800, "start", { ceiling_assessment: LIM.ceiling_assessment }), "the export power is above the power ceiling (2.5 kW)", "the ceiling comes from the assessment when only it is given");
   assert.equal(limitsView(readLimits(states(), {})), null, "nothing is drawn without a source");
   assert.equal(holdOf(limitStates(), null, "start", { schedule_gate: LIM.schedule_gate }), null, "the schedule gate alone has no say over a manual start, even while the asked power cannot be read");
   assert.equal(holdOf(limitStates({ gate: "POWER_ABOVE_CAP" }), null, "schedule", { schedule_gate: LIM.schedule_gate }), "the schedule check says the power is above the cap", "but it does hold a schedule");
@@ -340,6 +358,32 @@ test("the limits view: the four figures with their kinds, Not set and -- where a
   assert.equal(above.rows[1]!.note, "Above the proven level.");
   const onlyCap = limitsView(readLimits(withStates(states(), limitStates()), { schedule_power_cap: LIM.schedule_power_cap }))!;
   assert.deepEqual(onlyCap.rows.map((r) => r.key), ["cap"]);
+});
+
+test("limit figures are never rounded up: 3680 W reads 3.68 kW, an at-most figure is rounded down, whole hundreds keep one decimal", () => {
+  const rows: [number | null, boolean, string][] = [
+    [3000, false, "3.0 kW"], [2900, false, "2.9 kW"], [3680, false, "3.68 kW"], [3685, false, "3.685 kW"], [950, false, "950 W"], [8000, false, "8.0 kW"],
+    [3569.6, true, "3.56 kW"], [3880, true, "3.88 kW"], [2400, true, "2.4 kW"], [3999.9, true, "3.99 kW"], [null, false, "--"], [Number.NaN, false, "--"],
+  ];
+  for (const [w, down, want] of rows) assert.equal(limitKwText(w, down), want, `${w} ${down}`);
+  const wide = limitsView(readLimits(withStates(states(), limitStates({ permitted: "3680", ceiling: "3100", assessment: "ABOVE PROVEN LEVEL", cap: "3000" })), ALL_SOURCES))!;
+  assert.deepEqual(wide.rows.map((r) => [r.key, r.text]), [["permitted", "3.68 kW"], ["ceiling", "3.1 kW"], ["proven", "3.0 kW"], ["cap", "3.0 kW"]]);
+  assert.equal(wide.rows[3]!.label, "Export power cap", "the cap holds Start now as well, so the row does not say schedule");
+  assert.match(wide.rows[3]!.note!, /Start now included/);
+});
+
+test("the room the dongle keeps below the permitted export is the firmware's: the card reads the same 100 W and 3 percent (a change there fails here)", () => {
+  const fw = readFileSync(new URL("../../../firmware/ecco_clock_dongle_stage3_4_free_power.yaml", import.meta.url), "utf8");
+  const min = /^\s*ecco_dump_export_margin_min_w:\s*"(\d+)"/m.exec(fw);
+  assert.ok(min, "the substitution is in the firmware");
+  assert.equal(Number(min![1]), EXPORT_MARGIN_MIN_W);
+  // the start script and the request check both refuse an export power above the permitted export minus max(minimum, 3 percent of it)
+  const refusals = fw.match(/std::max\(\$\{ecco_dump_export_margin_min_w\}\.0f, (0\.\d+)f \* \(float\) id\(dump_max_export_w\)\)/g) ?? [];
+  assert.ok(refusals.length >= 2, `both refusals in the firmware (found ${refusals.length})`);
+  for (const r of refusals) assert.equal(Number(/(0\.\d+)f/.exec(r)![1]), EXPORT_MARGIN_FRACTION, r);
+  for (const [permitted, room] of [[2500, 2400], [3000, 2900], [4000, 3880]] as const) assert.equal(exportRoomW(permitted), room, String(permitted));
+  assert.ok(Math.abs(exportRoomW(3680) - 3569.6) < 1e-9);
+  assert.equal(exportRoomW(1000), 900, "the 100 W minimum wins below 3333 W");
 });
 
 test("the view model carries the limits only for a card that was given them, and never while the feature cannot be read or needs you", () => {
