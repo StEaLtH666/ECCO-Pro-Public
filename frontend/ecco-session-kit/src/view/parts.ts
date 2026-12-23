@@ -10,8 +10,8 @@ import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { icon } from "../../../ecco-design/src/icons.ts";
 import type { IconName } from "../../../ecco-design/src/icons.ts";
 import { productionViolations, productionWords } from "../../../ecco-design/src/wording.ts";
-import { CAPTIONS, LABELS, PANEL, REFUSAL_NO_ANSWER, REFUSAL_WAITING } from "../copy.ts";
-import { fill } from "../format.ts";
+import { ARM_SUMMARY, CAPTIONS, LABELS, PANEL, REFUSAL_NO_ANSWER, REFUSAL_WAITING } from "../copy.ts";
+import { durText, fill, kwText, pctText } from "../format.ts";
 import type { PanelIO } from "../controller.ts";
 import type { FieldVM, SessionVM } from "../vm.ts";
 import { heldPieces } from "../deck.ts";
@@ -286,6 +286,38 @@ export function resultLine(vm: SessionVM): TemplateResult | typeof nothing {
   return html`<p class="ecco-panel-note ${vm.schedule.rejected || vm.schedule.blocked ? "ecco-panel-note--warn" : ""}" role="status" data-result>${fill(PANEL.lastAnswer, { t: line })}</p>`;
 }
 
+/**
+ * What a first tap on Arm schedule says back (start, power, length and, for Dump to Grid, the stop level), from the values the helpers hold NOW: the second tap arms exactly this.
+ * A value that cannot be read prints "--" (Arm schedule is held then, so this is never what gets armed).
+ */
+export function armSummaryLine(vm: SessionVM): string {
+  const s = vm.schedule;
+  const values = { when: s.startText, kw: kwText(s.powerW), stop: pctText(s.stopSoc), dur: durText(s.durationMin) };
+  return fill(vm.kind === "dump" ? ARM_SUMMARY.dump : ARM_SUMMARY.free_power, values);
+}
+
+/**
+ * The Arm schedule button and what stands with it. The first tap sends nothing: the label turns into "Tap again to arm." and the line under the button repeats start, power, length and
+ * stop level. A held arm (an unreadable value, or the card's own hold) is the quiet disabled tile with the reason written beside it.
+ */
+export function armScheduleArea(vm: SessionVM, io: PanelIO): TemplateResult {
+  const s = vm.schedule;
+  const hold = io.scheduleHold;
+  const confirming = io.armScheduleConfirming && hold === null;
+  return html`
+    <div class="ecco-panel-stack" data-section="arm-schedule">
+      <button type="button" class="ecco-btn ecco-btn--tonal ecco-btn--block" data-act="arm-schedule" ?disabled=${s.locked || !s.canArm || hold !== null} aria-live="polite" @click=${() => io.armSchedule()}>
+        ${ico("calendar")}${confirming ? LABELS.confirmArm : LABELS.armSchedule}
+      </button>
+      ${confirming
+        ? html`<p class="ecco-panel-note" role="status" data-notice="arm-summary">${armSummaryLine(vm)} ${ARM_SUMMARY.nothingSent}</p>`
+        : hold !== null && !s.locked
+          ? html`<p class="ecco-panel-note ecco-panel-note--warn" data-notice="schedule-hold">${fill(PANEL.scheduleHoldOff, { why: hold })}</p>`
+          : nothing}
+    </div>
+  `;
+}
+
 /** The LATER panel: start time, the scheduled values, Arm schedule. */
 export function laterPanel(vm: SessionVM, io: PanelIO, o: { blurb: string; fields: TemplateResult[] }): TemplateResult {
   const s = vm.schedule;
@@ -308,7 +340,7 @@ export function laterPanel(vm: SessionVM, io: PanelIO, o: { blurb: string; field
       ${o.fields}
       ${s.helpersAvailable ? nothing : html`<p class="ecco-panel-note" data-notice="no-helpers">${CAPTIONS.scheduleHelpersMissing}</p>`}
       ${resultLine(vm)}
-      <button type="button" class="ecco-btn ecco-btn--tonal ecco-btn--block" data-act="arm-schedule" ?disabled=${s.locked || !s.canArm} @click=${() => io.armSchedule()}>${ico("calendar")}${LABELS.armSchedule}</button>
+      ${armScheduleArea(vm, io)}
       ${s.locked ? html`<p class="ecco-panel-note">${CAPTIONS.scheduleLocked}</p>` : nothing}
     </div>
   `;

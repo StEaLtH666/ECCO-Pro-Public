@@ -11,6 +11,8 @@ import { STUB_CONFIG, configIds, normaliseConfig } from "../src/config.ts";
 import { ExportingCore } from "../src/core.ts";
 import * as copy from "../src/copy.ts";
 import { EFFECTIVE_RESERVE_ID, EXPORT_HOLD_ID } from "../src/model/reserve.ts";
+import { LIMIT_ATTRS, LIMIT_SOURCE_IDS } from "../src/model/limits.ts";
+import type { ExportingConfig } from "../src/config.ts";
 import { CFG, CONFIG, DUMP, EXTRA, GUARDED_ID, NOW, RUNNING, TZ, ds, fakeHost, noTimers, states, withStates } from "./support/fixtures.ts";
 
 const RESERVE_LINE = "Your reserve is a planning limit inside ECCO. It is not a guaranteed emergency reserve: the house can still use the battery below it, and it does nothing if Home Assistant fails.";
@@ -275,4 +277,117 @@ test("running: the level bar shows the battery against the stop level and the re
   assert.deepEqual(all(bar, (e) => /ecco-slider__mark/.test(e.attrs["class"] ?? "")).map((e) => e.attrs["style"]), ["--ecco-mark:30.0", "--ecco-mark:20.0"]);
   assert.equal(all(bar, (e) => Object.keys(e.bound).length > 0).length, 0, "no handler on a read-only bar");
   assert.equal(all(open(SCENES.idle!, { ...CFG, open: true }).tree(), (e) => e.attrs["data-figure"] === "level-bar").length, 0);
+});
+
+// ---- the export limits on the card (session cards lane) ---------------------------------------------------------------------------------------------------
+
+const LIM = LIMIT_SOURCE_IDS;
+type Put = [string, string, Record<string, unknown>?];
+const LCFG: ExportingConfig = { ...CFG, sources: { ...CFG.sources, limits_state: LIM.limits_state, ceiling_assessment: LIM.ceiling_assessment, schedule_power_cap: LIM.schedule_power_cap, schedule_gate: LIM.schedule_gate } };
+
+/** The four sensors as the YAML makes them, calm by default: VALID, 3.0 kW permitted, 3.0 kW ceiling, at the proven 3.0 kW, a schedule cap of 2.9 kW, the gate CLEAR. */
+function limitPuts(o: { state?: string; permitted?: unknown; ceiling?: unknown; assessment?: string; proven?: unknown; cap?: string; gate?: string } = {}): Put[] {
+  return [
+    [LIM.limits_state, o.state ?? "VALID", { [LIMIT_ATTRS.permitted]: o.permitted ?? "3000", [LIMIT_ATTRS.ceiling]: o.ceiling ?? "3000" }],
+    [LIM.ceiling_assessment, o.assessment ?? "AT PROVEN LEVEL", { [LIMIT_ATTRS.proven]: o.proven ?? "3000", [LIMIT_ATTRS.ceiling]: o.ceiling ?? "3000" }],
+    [LIM.schedule_power_cap, o.cap ?? "2900"],
+    [LIM.schedule_gate, o.gate ?? "CLEAR"],
+  ];
+}
+const limited = (name: string, put: Put[] = limitPuts()): StatesLike => withStates(SCENES[name]!, put);
+const sectionCount = (t: El, section: string): number => all(t, (e) => e.attrs["data-section"] === section).length;
+const sectionNode = (t: El): El => all(t, (e) => e.attrs["data-section"] === "limits")[0]!;
+
+test("the limits block: the four figures, read-only, with one line that says they are the dongle's own limits; the card never claims to be the limit", () => {
+  const t = open(limited("idle"), { ...LCFG, open: true }).tree();
+  assert.equal(sectionCount(t, "limits"), 1);
+  const rows = all(t, (e) => e.attrs["data-limit"] !== undefined);
+  assert.deepEqual(rows.map((r) => r.attrs["data-limit"]), ["permitted", "ceiling", "proven", "cap"]);
+  assert.deepEqual(rows.map((r) => text(all(r, (e) => e.attrs["data-state"] !== undefined)[0]!)), ["3.0 kW", "3.0 kW", "3.0 kW", "2.9 kW"]);
+  assert.match(text(rows[0]!), /Permitted export Reported/);
+  assert.match(text(rows[2]!), /Proven level Setting, your record of the highest supervised test/);
+  const note = all(t, (e) => e.attrs["data-limits-note"] !== undefined);
+  assert.equal(note.length, 1);
+  assert.match(text(note[0]!), /dongle's own limits.*only shows them and holds Start back.*the dongle and Home Assistant do the checking/);
+  assert.equal(all(sectionNode(t), (e) => Object.keys(e.bound).length > 0).length, 0, "no handler anywhere in the limits block");
+  for (const s of texts(sectionNode(t))) assert.deepEqual(productionViolations(s), [], `"${s}"`);
+  assert.doesNotMatch(text(sectionNode(t)), /Ready|guarantee|sensor\.|ecco_/);
+  // not set: the figure says so, and why it matters
+  const notSet = open(limited("idle", limitPuts({ state: "NOT CONFIGURED", permitted: "0" })), { ...LCFG, open: true }).tree();
+  assert.match(text(all(notSet, (e) => e.attrs["data-limit"] === "permitted")[0]!), /The dongle refuses every start until it is set\..*Not set/);
+});
+
+test("the limits block is drawn once in every state that shows figures, and nowhere for unknown or needs you; a card without the sources draws none", () => {
+  for (const name of Object.keys(SCENES)) {
+    const want = name === "unknown" || name === "needs_you" ? 0 : 1;
+    assert.equal(sectionCount(open(limited(name), { ...LCFG, open: true }).tree(), "limits"), want, name);
+    assert.equal(sectionCount(open(SCENES[name]!, { ...CFG, open: true }).tree(), "limits"), 0, `${name}: an old configuration has no limits block`);
+  }
+});
+
+test("the card is only ever stricter: with the limits in order every state offers the same pill and the same controls as before; with them bad, never a control more", () => {
+  const acts = (t: El): string[] => all(t, (e) => "data-act" in e.attrs).map((e) => e.attrs["data-act"] as string).sort();
+  const enabled = (t: El): string[] => all(t, (e) => "data-act" in e.attrs && !isDisabled(e)).map((e) => e.attrs["data-act"] as string).sort();
+  const pillOf = (t: El): string => text(all(t, (e) => e.attrs["data-pill"] !== undefined)[0]!);
+  // the schedule gate speaks only for a schedule (a manual start has its own checks), so its answer may leave a manual start Ready
+  const bad: { put: Put[]; manualStartHeld: boolean }[] = [
+    { put: limitPuts({ state: "INVALID" }), manualStartHeld: true },
+    { put: limitPuts({ state: "unavailable" }), manualStartHeld: true },
+    { put: limitPuts({ cap: "-1" }), manualStartHeld: true },
+    { put: limitPuts({ proven: "1500", assessment: "ABOVE PROVEN LEVEL" }), manualStartHeld: true },
+    { put: limitPuts({ gate: "POWER_ABOVE_CAP" }), manualStartHeld: false },
+  ];
+  for (const name of Object.keys(SCENES)) {
+    for (const mode of ["now", "later"] as const) {
+      const old = open(SCENES[name]!, { ...CFG, open: true });
+      old.core.ctl!.mode = mode;
+      const oldTree = old.tree();
+      const ok = open(limited(name), { ...LCFG, open: true });
+      ok.core.ctl!.mode = mode;
+      const okTree = ok.tree();
+      assert.equal(pillOf(okTree), pillOf(oldTree), `${name} ${mode}: the same pill`);
+      assert.deepEqual(acts(okTree), acts(oldTree), `${name} ${mode}: the same controls`);
+      assert.deepEqual(enabled(okTree), enabled(oldTree), `${name} ${mode}: the same controls enabled`);
+      for (const { put, manualStartHeld } of bad) {
+        const b = open(limited(name, put), { ...LCFG, open: true });
+        b.core.ctl!.mode = mode;
+        const bt = b.tree();
+        const was = enabled(oldTree);
+        for (const a of enabled(bt)) assert.ok(was.includes(a), `${name} ${mode}: ${a} is enabled with bad limits but was not without`);
+        if (manualStartHeld) assert.notEqual(pillOf(bt), "Ready", `${name} ${mode}: never Ready on bad limits`);
+      }
+    }
+  }
+});
+
+test("with the limits configured, every handler of the card still reaches the controller and every call passes the allow-list", () => {
+  for (const name of Object.keys(SCENES)) {
+    for (const mode of ["now", "later"] as const) {
+      const o = open(limited(name), { ...LCFG, open: true });
+      o.core.ctl!.mode = mode;
+      const t = o.tree();
+      for (const el of all(t, (e) => Object.keys(e.bound).some((k) => k.startsWith("@")))) {
+        if (isDisabled(el)) continue;
+        if (el.bound["@click"]) fire(el, "click");
+        if (el.tag === "input" && el.attrs["type"] === "range") {
+          fire(el, "input", el.attrs["max"]);
+          fire(el, "change", el.attrs["max"]);
+        } else if (el.tag === "input" && el.attrs["type"] === "datetime-local") fire(el, "change", "2099-02-03T04:05");
+      }
+      assert.equal(o.core.ctl!.dropped, 0, `${name} ${mode}`);
+      for (const c of o.host.calls) assert.equal(isSessionCall(c, CONFIG), true, `${name} ${mode}: ${JSON.stringify(c)}`);
+    }
+  }
+});
+
+test("the card watches the four limit sensors when it reads them, and the configuration checks that each is an entity id", () => {
+  const ids = new ExportingCore(fakeHost(limited("idle"), NOW, TZ), noTimers);
+  ids.setConfig(LCFG);
+  for (const id of Object.values(LIM)) assert.ok(ids.ids().includes(id), id);
+  const none = new ExportingCore(fakeHost(SCENES.idle!, NOW, TZ), noTimers);
+  none.setConfig(CFG);
+  for (const id of Object.values(LIM)) assert.equal(none.ids().includes(id), false, `${id}: not watched when not configured`);
+  assert.throws(() => normaliseConfig({ dump_to_grid: DUMP, sources: { limits_state: "nope" } }), /sources\.limits_state must be an entity id/);
+  assert.throws(() => normaliseConfig({ dump_to_grid: DUMP, sources: { schedule_gate: "x" } }), /sources\.schedule_gate must be an entity id/);
+  assert.doesNotThrow(() => normaliseConfig({ dump_to_grid: DUMP, sources: { ...LIM } }));
 });

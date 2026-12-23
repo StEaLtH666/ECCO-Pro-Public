@@ -202,3 +202,90 @@ test("the icons the panels draw all exist in the design sprite", () => {
   for (const n of PANEL_ICONS) assert.ok((ICON_NAMES as readonly string[]).includes(n), n);
   assert.deepEqual(lintCopy({ x: "ok" }), []);
 });
+
+// ---- Arm schedule: the second tap, and what the panel says back after the first -------------------------------------------------------------------------
+
+/** Draw the panel again from the same controller (a redraw after a tap). */
+function again(c: SessionController, kind: SessionKind, mode: "now" | "later" = "later") {
+  c.mode = mode;
+  const vm = c.vm()!;
+  const io = c.io();
+  return render(kind === "dump" ? dumpPanel(vm, io, slots) : freePowerPanel(vm, io));
+}
+const summaryOf = (t: El): El[] => all(t, (e) => e.attrs["data-notice"] === "arm-summary");
+const SUMMARY = {
+  free_power: "Check before arming: starts Sun 13 Dec 12:00, 5.0 kW for 1 h. It runs until the timer ends. Nothing is sent until you tap again.",
+  dump: "Check before arming: starts Sun 13 Dec 16:30, exports 2.0 kW down to 30 %, for up to 40 min. Nothing is sent until you tap again.",
+} as const;
+
+test("Arm schedule: the first tap asks for a second and repeats start, power, length and stop level; the second tap arms; nothing is drawn before the first tap", () => {
+  for (const kind of ["free_power", "dump"] as const) {
+    const o = open(kind, kind === "dump" ? STATES.idle!.dump : STATES.idle!.fp, "later");
+    const before = byAct(o.tree, "arm-schedule")!;
+    assert.equal(text(before), "Arm schedule", kind);
+    assert.equal(isDisabled(before), false);
+    assert.equal(summaryOf(o.tree).length, 0, "no summary before the first tap");
+    fire(before, "click");
+    assert.deepEqual(o.host.calls, [], `${kind}: the first tap sends no service call`);
+    const waiting = again(o.c, kind);
+    assert.equal(text(byAct(waiting, "arm-schedule")!), "Tap again to arm.", kind);
+    assert.equal(isDisabled(byAct(waiting, "arm-schedule")!), false, "the button stays a button: nothing is hidden");
+    assert.equal(summaryOf(waiting).length, 1);
+    assert.equal(text(summaryOf(waiting)[0]!), SUMMARY[kind], kind);
+    assert.equal(summaryOf(waiting)[0]!.attrs["role"], "status");
+    for (const t of texts(waiting)) assert.deepEqual(productionViolations(t), [], `${kind}: "${t}"`);
+    fire(byAct(waiting, "arm-schedule")!, "click");
+    assert.equal(o.host.calls.length, 1, `${kind}: the second tap sends the one arm`);
+    assert.deepEqual([o.host.calls[0]!.domain, o.host.calls[0]!.service], ["input_boolean", "turn_on"]);
+    const done = again(o.c, kind);
+    assert.equal(text(byAct(done, "arm-schedule")!), "Arm schedule", "the label goes back once the second tap is used");
+    assert.equal(summaryOf(done).length, 0);
+    assert.equal(o.c.dropped, 0);
+  }
+});
+
+test("Arm schedule: a changed value drops the first tap and the summary, and the next summary shows the new value", () => {
+  const o = open("free_power", STATES.idle!.fp, "later");
+  fire(byAct(o.tree, "arm-schedule")!, "click");
+  assert.equal(summaryOf(again(o.c, "free_power")).length, 1);
+  o.io.commit("schedule_power", 3100);
+  const dropped = again(o.c, "free_power");
+  assert.equal(text(byAct(dropped, "arm-schedule")!), "Arm schedule", "the first tap does not survive a changed value");
+  assert.equal(summaryOf(dropped).length, 0);
+  // Home Assistant echoes the new value; the next first tap says it back
+  o.host.state.states = withStates(o.host.state.states, [[FP_SCHEDULE.power, "3100", { min: 500, max: 8000, step: 100 }]]);
+  fire(byAct(again(o.c, "free_power"), "arm-schedule")!, "click");
+  assert.match(text(summaryOf(again(o.c, "free_power"))[0]!), /starts Sun 13 Dec 12:00, 3\.1 kW for 1 h\./);
+  assert.equal(o.host.calls.filter((c) => c.domain === "input_boolean").length, 0, "still nothing armed");
+});
+
+test("Arm schedule: Cancel is drawn and sends in one tap whatever the Arm schedule button is waiting for", () => {
+  for (const kind of ["free_power", "dump"] as const) {
+    const o = open(kind, kind === "dump" ? STATES.planned!.dump : STATES.planned!.fp, "later");
+    const cancel = byAct(o.tree, "cancel-schedule")!;
+    assert.equal(text(cancel), "Cancel", kind);
+    assert.equal(isDisabled(cancel), false);
+    fire(cancel, "click");
+    assert.equal(o.host.calls.length, 1, `${kind}: one tap`);
+    assert.equal(o.host.calls[0]!.domain, "script");
+    assert.equal(text(byAct(again(o.c, kind), "cancel-schedule")!), "Cancel", "its label never changes into a second-tap prompt");
+  }
+});
+
+test("Arm schedule: a held arm is the quiet disabled tile with the reason beside it, and a tap on it still sends nothing", () => {
+  const host = fakeHost(STATES.idle!.dump, NOW, "Europe/London");
+  const c = new SessionController({ kind: "dump", config: () => CONFIG, extra: () => EXTRA, host, scheduler: noTimers, scheduleBlock: () => "the export power is above the permitted export" });
+  const t = again(c, "dump");
+  const btn = byAct(t, "arm-schedule")!;
+  assert.equal(isDisabled(btn), true);
+  assert.equal(text(btn), "Arm schedule");
+  assert.match(text(t), /Arm schedule is off: the export power is above the permitted export\./);
+  fire(btn, "click");
+  fire(btn, "click");
+  assert.deepEqual(host.calls, []);
+  assert.deepEqual(texts(t).flatMap((x) => productionViolations(x)), []);
+  // an unreadable scheduled value holds it too, in the kit's own words
+  const bad = open("free_power", withStates(STATES.idle!.fp, [[FP_SCHEDULE.power, "unavailable"]]), "later");
+  assert.equal(isDisabled(byAct(bad.tree, "arm-schedule")!), true);
+  assert.match(text(bad.tree), /Arm schedule is off: a scheduled value cannot be read\./);
+});

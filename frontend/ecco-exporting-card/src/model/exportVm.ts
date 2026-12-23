@@ -10,6 +10,8 @@ import type { SessionVM } from "../../../ecco-session-kit/src/vm.ts";
 import type { ExportingConfig } from "../config.ts";
 import { DECK, FIGURES, NOT_READY, PILL } from "../copy.ts";
 import { energyView } from "./energy.ts";
+import { limitsView, readLimits } from "./limits.ts";
+import type { LimitsView } from "./limits.ts";
 import { EXPORT_HOLD_ID, reserveView } from "./reserve.ts";
 import type { ReserveView } from "./reserve.ts";
 
@@ -40,6 +42,8 @@ export interface ExportView {
   /** While running: the battery level against the stop level and your reserve, for the level bar. null when the level or the stop level cannot be read. */
   bar: { level: number; stop: number; reserve: number | null; aria: string } | null;
   reserve: ReserveView;
+  /** The export limits the dongle holds and the export power cap, read-only, for the sources the card was given; null when it was given none or the state cannot be read (nothing is drawn). */
+  limits: LimitsView | null;
   /** The shared attention rule, or a state that is armed, scheduled, running, held or failed: the card opens by itself. */
   autoOpen: boolean;
   /** A running session and a failed one keep the card open whatever the owner tapped. */
@@ -114,6 +118,7 @@ export function buildExportView(cfg: ExportingConfig, states: StatesLike, sessio
   // ---- the figures ----
   const figures: FigureRow[] = [];
   const reserve = reserveView(states);
+  const limits = state !== "needs_you" && state !== "unknown" ? limitsView(readLimits(states, s)) : null;
   if (state !== "needs_you" && state !== "unknown") {
     const running = state === "running";
     const stopField = session.fields.find((f) => f.key === "stop_soc");
@@ -168,6 +173,7 @@ export function buildExportView(cfg: ExportingConfig, states: StatesLike, sessio
     figures,
     bar,
     reserve,
+    limits,
     autoOpen,
     forcedOpen: state === "running" || state === "needs_you",
     attentionOpen: att.open.exporting,
