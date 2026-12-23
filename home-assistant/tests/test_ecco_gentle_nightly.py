@@ -167,6 +167,15 @@ try:
 except render.RenderError as exc:
     check("the site renderer accepts the package (T-024)", False, str(exc))
 
+# ramp23 (ha-fixes): the retry of a NOT_READY refusal reads the blockers out of the text the REAL guarded start writes. If the wording of that text ever changes, the retry would silently
+# switch itself off (a text this package cannot read is a BLOCK), so the two fragments it reads are pinned here against the guarded start's own file.
+GENTLE_TEXT = (ROOT / "home-assistant" / "packages" / "ecco_gentle_charge.yaml").read_text(encoding="utf-8")
+check("the guarded start writes the NOT_READY refusal as 'REFUSED NOT_READY - Gentle is not ready for this start (blocked by <blockers>), so nothing was started.' (the text the retry classification reads)",
+      "NOT_READY|Gentle is not ready for this start (blocked by {{ blockers }}), so nothing was started." in GENTLE_TEXT and "('REFUSED ' ~ refusal.split('|')[0] ~ ' - ' ~ refusal.split('|')[1])[:250]" in GENTLE_TEXT)
+check("the brief blockers the retry accepts are real readiness tokens of the readiness package",
+      all(tok in (ROOT / "home-assistant" / "packages" / "ecco_readiness.yaml").read_text(encoding="utf-8") for tok in ("LIVE_NOT_MATCH", "PLAN_INVALID", "IMPORT_DATA_UNTRUSTED")))
+check("the classification names exactly the three brief blockers and no others", PKG_TEXT.count("{%- set brief = ['LIVE_NOT_MATCH', 'PLAN_INVALID', 'IMPORT_DATA_UNTRUSTED'] -%}") == 1)
+
 # ===========================================================================================================================
 # scenario support
 # ===========================================================================================================================
