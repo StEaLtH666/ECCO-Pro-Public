@@ -32,6 +32,8 @@ Modbus busy windows measured on 11 Oct and the start latency measured on the rea
                     errors, staging never confirmed, the longest firmware text, a Free Power transaction at the start
   [13] mutation     in-memory mutants of the package are each caught; an equivalent rewrite survives
   [14] PEX          the dgs1 declaration
+  [5b] (23 Dec 2026, lane timed-sessions) firmware inhibit refusals: the two brief reasons are retried inside the 10 minute limit, every other reason is final;
+       and the slot target at arming: a slot the window touches with a target at or above the Stop SOC (or unreadable) is refused when arming
 
 Writes nothing; no Home Assistant, no network, no hardware. It proves the package's control flow against a model of the dongle
 offline; it proves nothing about a live Home Assistant, the dongle or the inverter.
@@ -173,10 +175,10 @@ import _r9_scope as _r9s  # noqa: E402
 _clock_pairs = ((_r9s.DUMP_7_OLD, _r9s.DUMP_7_NEW), (_r9s.DUMP_8_OLD, _r9s.DUMP_8_NEW), (_r9s.DUMP_9_OLD, _r9s.DUMP_9_NEW), (_r9s.DUMP_10_OLD, _r9s.DUMP_10_NEW))
 exp_av = next(a for a in yaml.safe_load(_r9s._apply(OLD_TEXT, _clock_pairs, "arm validation"))["automation"] if a["id"] == "ecco_dump_to_grid_schedule_arm_validation")
 check("the arm validation is unchanged except that a successful arm also clears the two schedule alerts and (owner decision of 20 Nov 2026) refuses a skipped, repeated or unreadable start time and walks the TOU "
-      "slots on real instants: its `choose` is the old one with exactly the declared pairs applied",
+      "slots on real instants, and (23 Dec 2026) refuses a slot target at or above the Stop SOC as ONE last branch: its `choose` is the old one with exactly the declared pairs applied, plus that branch",
       {k: v for k, v in new_av.items() if k != "actions"} == {k: v for k, v in old_av.items() if k != "actions"}
       and new_av["actions"][0] == old_av["actions"][0]
-      and new_av["actions"][1]["choose"] == exp_av["actions"][1]["choose"]
+      and new_av["actions"][1]["choose"][:-1] == exp_av["actions"][1]["choose"]
       and exp_av["actions"][1]["choose"] != old_av["actions"][1]["choose"]
       and new_av["actions"][1]["default"][0] == old_av["actions"][1]["default"][0]
       and [a["data"]["notification_id"] for a in new_av["actions"][1]["default"][1:]]
@@ -184,8 +186,8 @@ check("the arm validation is unchanged except that a successful arm also clears 
 fw_names = set(re.findall(r'name: "([^"]+)"', FW_TEXT))
 fw_slugs = {re.sub(r"[^a-z0-9]+", "_", n.lower()).strip("_") for n in fw_names}   # Home Assistant's slugify
 used = set(re.findall(r"\b(?:binary_sensor|sensor|switch|button|number)\.ecco_clock_dongle_([a-z0-9_]+)", PKG_TEXT))
-built = {f"ecco_timezone{i}_{k}" for i in range(1, 7) for k in ("time", "charge")}   # the arm validation's assembled slot ids
-check(f"every dongle entity the package uses exists in the firmware ({len(used)} ids, plus the 12 assembled TOU slot ids)",
+built = {f"ecco_timezone{i}_{k}" for i in range(1, 7) for k in ("time", "charge", "soc")}   # the arm validation's assembled slot ids (23 Dec 2026: and the targets)
+check(f"every dongle entity the package uses exists in the firmware ({len(used)} ids, plus the 18 assembled TOU slot ids)",
       used - {"ecco_timezone"} <= fw_slugs and built <= fw_slugs and "ecco_timezone" in used,
       str(sorted((used - {"ecco_timezone"} | built) - fw_slugs)))
 gate_else = FW_TEXT[FW_TEXT.index("bool armed = id(dump_write_enable).state;"):]
@@ -199,7 +201,9 @@ check(f"the model's {len(D.REJECT)} refusal texts are the firmware gate's own te
       "last-resort text needs no model: no modelled condition reaches it)",
       model == fw_rejects[:-1] and fw_rejects[-1] == "REJECTED - Dump to Grid safety precondition failed" and len(fw_slot) == 1 and fw_slot[0].replace("%d", "{slot}") == D.REJECT["tou_slot"]
       and list(D.REJECT)[-1] == "bus", f"{model}\n{fw_rejects}")
-retried = re.findall(r"s\.startswith\('(REJECTED - [^']+)'\)", PKG_TEXT)
+all_retried = re.findall(r"s\.startswith\('(REJECTED - [^']+)'\)", PKG_TEXT)
+retried = [r for r in all_retried if "firmware inhibit" not in r]          # the eleven gate refusals of the Modbus / clock / telemetry / arm kind
+inhibit_retried = [r for r in all_retried if "firmware inhibit" in r]      # 23 Dec 2026: the two brief firmware-inhibit refusals
 TRANSIENT = ("Modbus bus busy", "RTC correction currently active", "another inverter write is active",
              "inverter configuration offline", "valid NTP time required", "plausible live battery voltage required",
              "plausible live battery SOC required", "battery SOC telemetry is stale", "no fresh inverter configuration readback",
@@ -208,6 +212,23 @@ all_fw = fw_rejects + [fw_slot[0]]
 check(f"the {len(retried)} retried refusals are verbatim prefixes of the firmware gate's texts, exactly the transient ones",
       len(retried) == len(TRANSIENT) == 11 and all(any(r.startswith(p) for r in fw_rejects) for p in retried)
       and all(any(t in p for p in retried) for t in TRANSIENT), f"{retried}")
+R1_SMALL = (ROOT / "firmware" / "include" / "ecco_r1_small.h").read_text(encoding="utf-8")
+R1_CONTRACT = (ROOT / "firmware" / "include" / "ecco_r1_contract.h").read_text(encoding="utf-8")
+start_decide = R1_SMALL[R1_SMALL.index("constexpr StartOut start_decide"):]
+start_decide = start_decide[:start_decide.index("\n}\n")]
+START_REASONS = re.findall(r"o\.reason = (R_[A-Z0-9_]+);", start_decide)
+INHIBIT_PREFIX = "REJECTED - START refused by a firmware inhibit ("
+fw_inhibit_src = 'id(dump_status).publish_state(std::string("' + INHIBIT_PREFIX + '") + ecco_r1::reason_name_r1(id(r1_start_refusal)) + "); nothing written");'
+retried_names = [r[len(INHIBIT_PREFIX):].split(")")[0] for r in inhibit_retried]
+check("23 Dec 2026: the two retried firmware-inhibit refusals are the firmware's own format (prefix + reason name + '); nothing written'), each name is one the firmware's start check can return and its name "
+      "function spells, and they are exactly R_START_CT_UNTRUSTED and R_START_SUPERVISION_NOT_STABLE (the brief ones); each is matched whole, with its closing bracket and semicolon",
+      fw_inhibit_src in FW_TEXT and len(inhibit_retried) == 2 and sorted(retried_names) == ["R_START_CT_UNTRUSTED", "R_START_SUPERVISION_NOT_STABLE"]
+      and all(r == INHIBIT_PREFIX + n + ");" for r, n in zip(inhibit_retried, retried_names))
+      and all(n in START_REASONS and f'case {n}: return "{n}";' in R1_CONTRACT for n in retried_names), f"{inhibit_retried} {START_REASONS}")
+FINAL_REASONS = sorted(set(START_REASONS) - set(retried_names))
+check(f"...the other {len(FINAL_REASONS)} reasons the firmware's start check can return ({', '.join(n[8:] for n in FINAL_REASONS)}) are never retried here: the latch, another lease, an override, the profile and, for Dump, "
+      "the import headroom (which belongs to Free Power)", len(START_REASONS) == 9 and len(FINAL_REASONS) == 7 and "R_START_NO_HEADROOM" in FINAL_REASONS
+      and not any(n in "".join(inhibit_retried) for n in FINAL_REASONS), str(START_REASONS))
 persistent = [r for r in all_fw if not any(r.startswith(p) for p in retried)]
 check(f"...and the {len(persistent)} other refusals (recovery blocked, already active, snapshot pending, Free Power owns, reg 244, "
       "polling off, TOU unreadable / slot, SOC at the floor, the three ranges, generic) are never retried",
@@ -405,6 +426,131 @@ for label, setup, needle in (
           len(r.d.presses) == 1 and needle in r.last() and r.last().startswith("FAILED TO START") and len(r.created()) >= 1
           and not r.arm_left_on() and r.d.attempts == 0 and not any("invalid value" in m for m in r.w.warnings),
           f"{r.gate()} {r.last()[:120]} {r.w.warnings[:2]}")
+
+# ======================================================================================================================
+print("\n[5b] firmware inhibit refusals (23 Dec 2026): the two brief ones are retried inside the 10 minute limit, every other one is final")
+# ======================================================================================================================
+
+
+def texts_seen(r: Run) -> list[str]:
+    return [s for _t, e, s in r.w.history if e == LAST]
+
+
+def ph_text(name: str) -> str:
+    return D.INHIBIT.format(name=name)
+
+
+for name in ("R_START_CT_UNTRUSTED", "R_START_SUPERVISION_NOT_STABLE"):
+    r = Run(setup=lambda x, n_=name: x.d.inhibits.append((ST - 30, ST + 45, n_))).until(600)
+    refused = [o for _, o in r.d.presses if o == ph_text(name)]
+    check(f"{name} for the first 45 s: refused with that exact text (nothing written), retried, then started once; no alert, the write enable never left on",
+          r.d.successes == 1 and r.d.attempts == 1 and len(refused) >= 3 and r.passed() == 1 and r.d.presses[-1][1] == "PASSED"
+          and r.last().startswith("STARTED OK") and r.created() == [] and not r.arm_left_on() and 45 <= r.d.started_at - ST <= 70, f"{r.gate()[:4]} {r.last()[:90]}")
+    check(f"...{name}: the retry text names the refusal and says nothing was written, and no press follows the one that passed",
+          any("refused at the start gate" in s and ph_text(name) in s and "nothing written" in s for s in texts_seen(r))
+          and len(r.d.press_log) == len(r.d.presses) and r.d.press_log[-1] <= r.d.presses[-1][0] and r.passed() == 1, str(texts_seen(r)[:3]))
+    r = Run(setup=lambda x, n_=name: x.d.inhibits.append((ST - 30, ST + 3600, n_))).until(1200)
+    check(f"{name} that never clears: the retries stop at the 10 minute deadline, FAILED with the firmware's text, ONE alert, nothing started and nothing written, the write enable off",
+          r.d.successes == 0 and r.d.attempts == 0 and not r.d.op_intervals and max(r.presses()) <= 600 and r.last().startswith("FAILED TO START") and any(o == ph_text(name) for _, o in r.d.presses)
+          and [n_[2] for n_ in r.created()] == ["ecco_dump_to_grid_schedule"] and not r.arm_left_on(), f"{max(r.presses()):.0f} {r.last()[:120]}")
+    check(f"...{name}: a bounded number of presses ({len(r.presses())}, at most 60), uneven spacing that never matches the 10 s poll",
+          len(r.presses()) <= 60 and r.presses()[8] - r.presses()[0] < 90
+          and all(abs(s_ - round(s_ / 10) * 10) > 0.5 for s_ in sorted({round(b - a, 1) for a, b in zip(r.presses(), r.presses()[1:])})))
+    r = Run(duration=5, setup=lambda x, n_=name: x.d.inhibits.append((ST - 30, ST + 3600, n_))).until(900)
+    check(f"...{name} in a 5 minute window: no press in the last 30 s of the window, FAILED, alerted, nothing started",
+          r.presses() and max(r.presses()) < 5 * 60 - 30 and r.last().startswith("FAILED") and r.created() and r.d.attempts == 0, str(r.presses()[-1:]))
+
+FINAL_TEXTS = [(n, ph_text(n)) for n in ("R_START_NO_HEADROOM", "R_START_RECOVERY_REQUIRED", "R_START_OTHER_LATCH", "R_START_OVERRIDE_ACTIVE", "R_START_SKIP_TONIGHT", "R_START_PROFILE_NOT_VALID",
+                                         "R_START_PROFILE_MISMATCH", "R_F4_LATCHED")]
+FINAL_TEXTS += [("an unknown reason", ph_text("R_START_SOMETHING_NEW")),
+                ("a longer name that starts like a retried one (CT_UNTRUSTED_AGAIN)", ph_text("R_START_CT_UNTRUSTED_AGAIN")),
+                ("a longer name that starts like a retried one (SUPERVISION_NOT_STABLE_X)", ph_text("R_START_SUPERVISION_NOT_STABLE_X")),
+                ("a retried name with a different prefix (R_RAISE_CT_UNTRUSTED)", ph_text("R_RAISE_CT_UNTRUSTED")),
+                ("an empty reason", ph_text("")),
+                ("a text with no closing bracket", "REJECTED - START refused by a firmware inhibit (R_START_CT_UNTRUSTED"),
+                ("a text without the semicolon", "REJECTED - START refused by a firmware inhibit (R_START_SUPERVISION_NOT_STABLE) nothing written"),
+                ("a lower case copy of a retried reason", ph_text("r_start_ct_untrusted")),
+                ("the same reason without the refusal wording", "REJECTED - R_START_CT_UNTRUSTED")]
+for label, text in FINAL_TEXTS:
+    r = Run(setup=lambda x, tx=text: x.d.inhibits.append((ST - 30, ST + 3600, "x", tx))).until(600)
+    check(f"{label}: one press, refused, FAILED at once with the firmware's text, alerted, nothing written, the switch off (never retried)",
+          len(r.d.presses) == 1 and r.last().startswith("FAILED TO START") and text[:60] in r.last() and len(r.created()) >= 1 and not r.arm_left_on() and r.d.attempts == 0
+          and not r.d.op_intervals and not any("invalid value" in m for m in r.w.warnings), f"{r.gate()} {r.last()[:100]}")
+r = Run(setup=lambda x: (x.d.inhibits.append((ST - 30, ST + 30, "R_START_CT_UNTRUSTED")), x.d.inhibits.append((ST + 30, ST + 3600, "R_START_OTHER_LATCH")))).until(600)
+check("a brief reason that gives way to a final one (the latch rises during the retries): retried while brief, then ONE refusal with the final text ends it; FAILED, alerted, nothing started",
+      r.d.attempts == 0 and r.d.presses[-1][1] == ph_text("R_START_OTHER_LATCH") and r.last().startswith("FAILED TO START") and "R_START_OTHER_LATCH" in r.last()
+      and len(r.d.presses) >= 3 and all(o != ph_text("R_START_OTHER_LATCH") for _, o in r.d.presses[:-1]) and len(r.created()) >= 1 and not r.arm_left_on(), f"{r.gate()[-2:]} {r.last()[:90]}")
+for outcome, needle in (("verify_failed", "verify mismatch"), ("capture_failed", "could not capture")):
+    r = Run(outcome=outcome, setup=lambda x: x.d.inhibits.append((ST - 30, ST + 20, "R_START_SUPERVISION_NOT_STABLE"))).until(600)
+    check(f"a brief refusal and then a start that passed the gate and failed ({outcome}): exactly one press passes, NONE after it, FAILED (began; not retried), alerted",
+          r.passed() == 1 and r.d.presses[-1][1] == "PASSED" and "not retried" in r.last() and len(r.created()) == 1, f"{r.gate()[-2:]} {r.last()}")
+r = Run(setup=lambda x: x.d.inhibits.append((ST - 30, ST + 30, "R_START_SUPERVISION_NOT_STABLE")))
+r.w.at(ST + 10, lambda: r.w.set(ARMED, "off"))
+r.until(300)
+check("a brief refusal and the owner cancels the schedule during the retries: no further press, CANCELLED, nothing started",
+      r.d.attempts == 0 and r.last().startswith("CANCELLED") and max(r.presses()) < 40, f"{r.presses()[-2:]} {r.last()}")
+bad = None
+for name in ("R_START_CT_UNTRUSTED", "R_START_SUPERVISION_NOT_STABLE"):
+    for i in range(0, 600, 25):
+        r = Run(phase=i / 10, setup=lambda x, n_=name: x.d.inhibits.append((ST - 30, ST + 40, n_))).until(720)
+        if not (r.d.successes == 1 and r.passed() == 1 and r.d.presses[-1][1] == "PASSED" and not r.arm_left_on()):
+            bad = f"{name} phase {i / 10}: {r.gate()[-2:]}"
+check("the two brief reasons over 24 poll phases each: always started exactly once, never a press after the one that passed", bad is None, bad or "")
+
+# --- the slot target at arming, on the real arm validation ------------------------------------------------------------------------------
+SLOT_TIMES = ("00:00", "05:30", "08:00", "16:00", "19:00", "23:30")
+
+
+def slots_set(targets, charges=("None",) * 6, times=SLOT_TIMES):
+    def f(x):
+        for i, (tm, ch, tg) in enumerate(zip(times, charges, targets), start=1):
+            x.w.set(f"sensor.ecco_clock_dongle_ecco_timezone{i}_time", tm)
+            x.w.set(f"sensor.ecco_clock_dongle_ecco_timezone{i}_charge", ch)
+            x.w.set(f"sensor.ecco_clock_dongle_ecco_timezone{i}_soc", str(tg))
+    return f
+
+
+def armed_run(targets, **kw):
+    r = Run(setup=slots_set(targets, **{k: kw.pop(k) for k in ("charges", "times") if k in kw}), **kw)
+    r.w.run_until(S.parse_local("2026-10-11 17:52:00"))
+    return r
+
+
+SLOT_REFUSAL = "REJECTED - a TOU slot inside the run window has a target SOC at or above the Stop SOC (40%)"
+r = armed_run([5, 5, 5, 5, 5, 5])
+check("the slot table with the default targets (5) and a Stop SOC of 40: armed, and the run starts as before",
+      r.w.state(ARMED) == "on" and r.until(600).d.successes == 1, r.last())
+for label, targets in (("equal to the Stop SOC in the slot the window sits in (slot 4: 40 against 40)", [5, 5, 5, 40, 5, 5]),
+                       ("above the Stop SOC in that slot (slot 4: 41 against 40)", [5, 5, 5, 41, 5, 5]),
+                       ("at the slot the window ends in (the end minute 19:00 touches slot 5: 40 against 40)", [5, 5, 5, 5, 40, 5])):
+    r = armed_run(targets)
+    check(f"a slot target {label}: arming refused with the plain text, the helper off, nothing staged, pressed or written",
+          r.w.state(ARMED) == "off" and r.last().startswith(SLOT_REFUSAL) and "Lower that slot's target or choose another window" in r.last() and len(r.last()) <= 255
+          and r.until(900).d.press_log == [] and r.d.number_log == [] and r.d.attempts == 0 and r.created() == [], f"{r.w.state(ARMED)} {r.last()}")
+r = armed_run([5, 5, 5, 39, 5, 5])
+check("a slot target below the Stop SOC (39 against 40): armed, and the run starts", r.w.state(ARMED) == "on" and r.until(600).d.successes == 1, r.last())
+r = armed_run([5, 5, 5, 5, 5, 99])
+check("a high target in a slot the window does not touch (slot 6, 23:30-00:00; the window is 18:00-19:00): armed", r.w.state(ARMED) == "on", r.last())
+for bad_t in ("unavailable", "banana", "-1", "150"):
+    r = armed_run([5, 5, 5, bad_t, 5, 5])
+    check(f"an unreadable or out-of-range target ({bad_t!r}) in the slot the window sits in: arming refused (fail closed), nothing pressed",
+          r.w.state(ARMED) == "off" and r.last().startswith(SLOT_REFUSAL) and r.until(900).d.press_log == [], r.last())
+    r = armed_run([5, 5, bad_t, 5, 5, 5])
+    check(f"...the same value in a slot the window does not touch: armed", r.w.state(ARMED) == "on", r.last())
+r = armed_run([5, 5, 5, 99, 5, 5], times=("00:00", "05:30", "08:00", "unavailable", "19:00", "23:30"))
+check("a slot table whose TIMES cannot be read defers to the firmware (its own refusal of an unreadable table): armed, as before this change", r.w.state(ARMED) == "on", r.last())
+# over midnight: 23:40 for 30 minutes (slot 6, then slot 1 after midnight)
+for label, targets, ok in (("slot 1 after midnight at 40 against 40", [40, 5, 5, 5, 5, 5], False), ("slot 6 before midnight at 40 against 40", [5, 5, 5, 5, 5, 40], False),
+                           ("both low", [5, 5, 5, 5, 5, 5], True), ("slot 2 (05:30, not touched) at 99", [5, 99, 5, 5, 5, 5], True)):
+    r = Run(start="2026-10-11 23:40:00", duration=30, setup=slots_set(targets))
+    r.w.run_until(S.parse_local("2026-10-11 17:52:00"))
+    check(f"a window over midnight (23:40 + 30 min), {label}: " + ("armed" if ok else "arming refused"),
+          (r.w.state(ARMED) == "on") == ok and (ok or r.last().startswith(SLOT_REFUSAL)), f"{r.w.state(ARMED)} {r.last()[:100]}")
+r = armed_run([100, 5, 5, 5, 5, 5], charges=("Grid", "None", "None", "None", "None", "None"))
+check("a charge slot the window does not touch (slot 1, 100 %, 00:00-05:30) never blocks a window in the evening", r.w.state(ARMED) == "on", r.last())
+r = Run(start="2026-10-11 19:30:00", duration=30, setup=slots_set([100, 5, 5, 5, 5, 5], charges=("Grid", "None", "None", "None", "None", "None")))
+r.w.run_until(S.parse_local("2026-10-11 17:52:00"))
+check("an older refusal keeps its own text: a window that overlaps nothing risky is unaffected by the slot-1 charge target", r.w.state(ARMED) == "on", r.last())
 
 # ======================================================================================================================
 print("\n[6] a start transaction that began and failed is never retried")
@@ -674,6 +820,20 @@ def battery(text: str) -> dict:
         res["retry"] = y.d.successes == 1
         y = Run(text, setup=_flag("fp")).until(600)
         res["persistent"] = len(y.d.presses) == 1 and y.created() != []
+        for nm in ("R_START_CT_UNTRUSTED", "R_START_SUPERVISION_NOT_STABLE"):
+            y = Run(text, setup=lambda z, n_=nm: z.d.inhibits.append((ST - 30, ST + 45, n_))).until(600)
+            res["inhibit_retry"] = res.get("inhibit_retry", True) and y.d.successes == 1 and y.passed() == 1
+        for nm in ("R_START_OTHER_LATCH", "R_START_NO_HEADROOM", "R_START_CT_UNTRUSTED_AGAIN"):
+            y = Run(text, setup=lambda z, n_=nm: z.d.inhibits.append((ST - 30, ST + 3600, n_))).until(600)
+            res["inhibit_final"] = res.get("inhibit_final", True) and len(y.d.presses) == 1 and y.d.attempts == 0 and y.created() != []
+        y = Run(text, setup=lambda z: z.d.inhibits.append((ST - 30, ST + 3600, "R_START_CT_UNTRUSTED"))).until(1200)
+        res["inhibit_deadline"] = max(y.presses()) <= 600 and y.d.attempts == 0 and y.created() != []
+        ok_ = True
+        for targets, want in (([5, 5, 5, 40, 5, 5], "off"), ([5, 5, 5, 41, 5, 5], "off"), ([5, 5, 5, 39, 5, 5], "on"), ([5, 5, 5, "banana", 5, 5], "off"), ([5, 5, 5, 5, 40, 5], "off"), ([5, 5, 5, 5, 5, 99], "on")):
+            y = Run(text, setup=slots_set(targets))
+            y.w.run_until(S.parse_local("2026-10-11 17:52:00"))
+            ok_ = ok_ and y.w.state(ARMED) == want
+        res["slot_target"] = ok_
         y = Run(text, outcome="capture_failed").until(600)
         res["transaction"] = len(y.d.presses) == 1 and y.created() != []
         y = Run(text, setup=lambda z: z.d.rtc.append((ST - 5, ST + 3600))).until(1200)
@@ -721,6 +881,29 @@ MUTANTS = [
      "                    # progress (a transaction that will end by itself). Stage nothing, press nothing; look again.\n"
      "                    - conditions:\n                        - condition: template\n"
      "                          value_template: \"{{ false }}\"\n", "race"),
+    ("every firmware inhibit retried (the retried names matched by their prefix only)", "s.startswith('REJECTED - START refused by a firmware inhibit (R_START_CT_UNTRUSTED);')",
+     "s.startswith('REJECTED - START refused by a firmware inhibit (')", "inhibit_final"),
+    ("a longer name that starts like a retried one is retried (the closing bracket dropped)", "s.startswith('REJECTED - START refused by a firmware inhibit (R_START_CT_UNTRUSTED);')",
+     "s.startswith('REJECTED - START refused by a firmware inhibit (R_START_CT_UNTRUSTED')", "inhibit_final"),
+    ("the untrusted-reading refusal is final again", "                                            or s.startswith('REJECTED - START refused by a firmware inhibit (R_START_CT_UNTRUSTED);')\n", "", "inhibit_retry"),
+    ("the supervision refusal is final again", "\n                                            or s.startswith('REJECTED - START refused by a firmware inhibit (R_START_SUPERVISION_NOT_STABLE);')", "", "inhibit_retry"),
+    ("the Free Power only no-headroom refusal is retried too", "                                            or s.startswith('REJECTED - START refused by a firmware inhibit (R_START_CT_UNTRUSTED);')\n",
+     "                                            or s.startswith('REJECTED - START refused by a firmware inhibit (R_START_CT_UNTRUSTED);')\n"
+     "                                            or s.startswith('REJECTED - START refused by a firmware inhibit (R_START_NO_HEADROOM);')\n", "inhibit_final"),
+    ("the latch refusal is retried (the other-latch name added to the retry list)", "                                            or s.startswith('REJECTED - START refused by a firmware inhibit (R_START_CT_UNTRUSTED);')\n",
+     "                                            or s.startswith('REJECTED - START refused by a firmware inhibit (R_START_CT_UNTRUSTED);')\n"
+     "                                            or s.startswith('REJECTED - START refused by a firmware inhibit (R_START_OTHER_LATCH);')\n", "inhibit_final"),
+    ("a slot target EQUAL to the Stop SOC is allowed", "ns.socs[i] >= (scheduled_stop_soc | float(0))", "ns.socs[i] > (scheduled_stop_soc | float(0))", "slot_target"),
+    ("an unreadable slot target is allowed (fails open)", "not (ns.socs[i] >= 0 and ns.socs[i] <= 100) or", "false or", "slot_target"),
+    ("the slot-target walk stops one minute early (the end minute is not read)", "{% for k in range(0, dur + 1) %}\n                      {% set sk = ((start_ts | float(0)) + k * 60) | timestamp_local %}\n"
+     "                      {% set hh = sk[11:13] | int(-1) %}\n                      {% set mi = sk[14:16] | int(-1) %}\n                      {% if hh < 0 or hh > 23 or mi < 0 or mi > 59 %}\n"
+     "                        {% set ns.bad = true %}\n                      {% endif %}\n                      {% set m = hh * 60 + mi %}\n                      {% for i in range(0, 6) %}\n"
+     "                        {% set s = ns.starts[i] %}\n                        {% set e = ns.starts[(i + 1) % 6] %}\n                        {% set inside = (e > s and m >= s and m < e) or (e < s and (m >= s or m < e)) %}\n"
+     "                        {% if ns.hit == 0 and inside and (not", "{% for k in range(0, dur) %}\n                      {% set sk = ((start_ts | float(0)) + k * 60) | timestamp_local %}\n"
+     "                      {% set hh = sk[11:13] | int(-1) %}\n                      {% set mi = sk[14:16] | int(-1) %}\n                      {% if hh < 0 or hh > 23 or mi < 0 or mi > 59 %}\n"
+     "                        {% set ns.bad = true %}\n                      {% endif %}\n                      {% set m = hh * 60 + mi %}\n                      {% for i in range(0, 6) %}\n"
+     "                        {% set s = ns.starts[i] %}\n                        {% set e = ns.starts[(i + 1) % 6] %}\n                        {% set inside = (e > s and m >= s and m < e) or (e < s and (m >= s or m < e)) %}\n"
+     "                        {% if ns.hit == 0 and inside and (not", "slot_target"),
     ("the Stop SOC not staged", "                        entity_id: number.ecco_clock_dongle_dump_to_grid_stop_soc\n"
      "                      data:\n                        value: \"{{ requested_stop_soc }}\"\n",
      "                        entity_id: number.ecco_clock_dongle_dump_to_grid_stop_soc\n"

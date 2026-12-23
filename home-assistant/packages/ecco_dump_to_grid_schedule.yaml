@@ -49,6 +49,25 @@
 #   - a readiness check 5 min before, a missed-trigger watchdog 3 min after, restart recovery, and a
 #     persistent notification for every failure or miss; the write enable always ends off.
 #
+# TIMED SESSIONS (23 Dec 2026, lane timed-sessions; offline, not installed). Two changes, both restrictive or neutral:
+#   - FIRMWARE INHIBIT REFUSALS. The firmware's own start check can refuse a press with the exact text "REJECTED - START refused by a firmware
+#     inhibit (<reason>); nothing written" (no side effect: the write enable is turned off and nothing is written). Two of its reasons are brief by
+#     nature and are now retried inside the same 10 minute limit, like the other transient refusals: R_START_CT_UNTRUSTED (the grid reading is not
+#     fresh) and R_START_SUPERVISION_NOT_STABLE (the Home Assistant link has not been steady for long enough). The reason is read from between the
+#     brackets and matched whole, with the closing bracket and the semicolon: any other reason is FINAL, as before (the recovery latch, another
+#     lease, a hold or power-cut override, skip tonight, a profile that is not valid or does not match, and R_START_NO_HEADROOM, which belongs to
+#     Free Power only), and so is a reason that is unknown, a longer name that merely starts the same way, or text that cannot be read. A refusal is
+#     answered (the switch was seen going off) and no start transaction began, so a retry never presses while a start may have begun; the firmware
+#     re-checks everything, the latch included, on every retry. The deadline, the 30 s rule at the end of the window, the attempt cap and the
+#     cancel checks are unchanged.
+#   - SLOT TARGET AT ARMING. Arming is refused when a TOU slot that the run window touches has a target SOC at or above the Stop SOC, or a target
+#     that cannot be read. A slot's target SOC may act as the lowest level the inverter lets the battery reach in that period (the working reading
+#     of ecco_reserve_floor_status.yaml; a register is not behaviour and this package does not prove it), so such a window might never reach the Stop
+#     SOC and the export could stall or never start; this package refuses it at arming rather than let the owner find out at the start. The window is walked on the real instants exactly as the charge-source check does (so a window over
+#     midnight or a clock change is read correctly), the target is compared with the Stop SOC as set (not the effective one, which the plan can raise: the lower
+#     figure refuses more, never less), and an unreadable slot TABLE (a time that cannot be read) still defers to the firmware's own refusal.
+#     A slot edited after arming is not looked at again here.
+#
 # R9 (2026-11, owner requirement of 12 Nov): a missed scheduled run is never started after a Home Assistant restart. A start
 # time earlier than the captured Home Assistant start (or any start time while that capture is unknown or stale: fail closed)
 # is recorded as `MISSED - not started after a Home Assistant restart`, notified and disarmed by BOTH the watchdog and the
@@ -469,7 +488,9 @@ script:
                                             or s.startswith('REJECTED - battery SOC telemetry is stale')
                                             or s.startswith('REJECTED - no fresh inverter configuration readback yet')
                                             or s.startswith('REJECTED - grid CT telemetry is not fresh/plausible')
-                                            or s.startswith('REJECTED - arm Dump to Grid Write Enable first')) }}
+                                            or s.startswith('REJECTED - arm Dump to Grid Write Enable first')
+                                            or s.startswith('REJECTED - START refused by a firmware inhibit (R_START_CT_UNTRUSTED);')
+                                            or s.startswith('REJECTED - START refused by a firmware inhibit (R_START_SUPERVISION_NOT_STABLE);')) }}
                               sequence:
                                 - action: input_text.set_value
                                   target:
@@ -912,6 +933,59 @@ automation:
                   value: >-
                     REJECTED - window overlaps a TOU slot with a charge source set
                     (e.g. the overnight grid-charge slot); Dump V1 will not start there
+          # 23 Dec 2026 (lane timed-sessions): a slot that the run window touches has a target SOC at or above the Stop SOC, or a target that cannot be read.
+          # The same walk on real instants as the charge-source check above (so a window over midnight or a clock change is read correctly), but it asks about
+          # the slot's TARGET: a slot's target may be the lowest level the inverter lets the battery reach in that period, so the export could stall or never
+          # start. Compared with the Stop SOC as set. A slot table whose TIMES cannot be read defers to the firmware (it refuses an unreadable table itself);
+          # a readable table with an unreadable or out-of-range target for a slot the window touches refuses (fail closed). Last in the list, so every older
+          # refusal keeps its own text first; it only ever refuses.
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {% set ns = namespace(ok=true, starts=[], socs=[], hit=0, bad=false) %}
+                  {% for i in range(1, 7) %}
+                    {% set t = states('sensor.ecco_clock_dongle_ecco_timezone' ~ i ~ '_time') %}
+                    {% set g = states('sensor.ecco_clock_dongle_ecco_timezone' ~ i ~ '_soc') | float(-1) %}
+                    {% if t is match('^\\d{1,2}:\\d{2}$') %}
+                      {% set ns.starts = ns.starts + [ (t.split(':')[0] | int) * 60 + (t.split(':')[1] | int) ] %}
+                      {% set ns.socs = ns.socs + [g] %}
+                    {% else %}
+                      {% set ns.ok = false %}
+                    {% endif %}
+                  {% endfor %}
+                  {% if ns.ok and (start_ts | float(0)) > 0 %}
+                    {% set dur = states('input_number.ecco_dump_to_grid_schedule_duration') | int(0) %}
+                    {% for k in range(0, dur + 1) %}
+                      {% set sk = ((start_ts | float(0)) + k * 60) | timestamp_local %}
+                      {% set hh = sk[11:13] | int(-1) %}
+                      {% set mi = sk[14:16] | int(-1) %}
+                      {% if hh < 0 or hh > 23 or mi < 0 or mi > 59 %}
+                        {% set ns.bad = true %}
+                      {% endif %}
+                      {% set m = hh * 60 + mi %}
+                      {% for i in range(0, 6) %}
+                        {% set s = ns.starts[i] %}
+                        {% set e = ns.starts[(i + 1) % 6] %}
+                        {% set inside = (e > s and m >= s and m < e) or (e < s and (m >= s or m < e)) %}
+                        {% if ns.hit == 0 and inside and (not (ns.socs[i] >= 0 and ns.socs[i] <= 100) or ns.socs[i] >= (scheduled_stop_soc | float(0))) %}
+                          {% set ns.hit = i + 1 %}
+                        {% endif %}
+                      {% endfor %}
+                    {% endfor %}
+                  {% endif %}
+                  {{ ns.hit > 0 or ns.bad }}
+            sequence:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.ecco_dump_to_grid_schedule_armed
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_dump_to_grid_schedule_last_result
+                data:
+                  value: >-
+                    REJECTED - a TOU slot inside the run window has a target SOC at or above the Stop SOC
+                    ({{ scheduled_stop_soc }}%), or one that cannot be read; the battery might not discharge
+                    to the Stop SOC. Lower that slot's target or choose another window
         default:
           - action: input_text.set_value
             target:
