@@ -75,9 +75,13 @@ import _ha_dump_sim as D  # noqa: E402
 import _plan_sim as P  # noqa: E402
 sys.path.append(str(ROOT / "registry" / "tests"))      # appended, not inserted: nothing of this directory can shadow a module imported above
 import _r9_scope as _r9s  # noqa: E402                  # R9's declared edits to the Dump package (exact pairs and the strict reverter), used by the rebuild of the previous package in [14] and [15]
+import _rmp23_scope as _rmp23  # noqa: E402               # rmp23's declared edits to the Dump package (23 Dec 2026): its strict reverter gives the package as of sup1, the text R9's pairs are read from
 
 PKGS = ROOT / "home-assistant" / "packages"
 DUMP_TEXT = (PKGS / "ecco_dump_to_grid_schedule.yaml").read_text(encoding="utf-8")
+# rmp23 (the ramp-up integration wave, 23 Dec 2026) edits the Dump package after R9: its new Dump arm branch repeats one anchor of R9's declared pairs, so R9's strict reverter no longer applies to the LIVE text. The rebuild of the previous packages and the
+# mutants of R9's region therefore start from the package as of sup1 (rmp23's declared edits undone with its own strict reverter: AssertionError unless each is present exactly once); every other check still reads the live package.
+DUMP_BASE = _rmp23.pre_rmp23_dump(DUMP_TEXT)
 PLAN_TEXT = (PKGS / "ecco_plan_helpers.yaml").read_text(encoding="utf-8")
 GUARD_TEXT = (PKGS / "ecco_dump_to_grid_guarded_start.yaml").read_text(encoding="utf-8")
 
@@ -1577,7 +1581,7 @@ def code_sha(text: str) -> str:
     return hashlib.sha256("\n".join(ln for ln in text.split("\n") if not ln.lstrip().startswith("#")).encode("utf-8")).hexdigest()
 
 
-BEFORE_TEXT = before_text(DUMP_TEXT)
+BEFORE_TEXT = before_text(DUMP_BASE)
 check("the previous package, rebuilt from this one by undoing the two code edits of this change, has exactly the code lines of 0a488d8 (sha256 of everything but whole-line comments), so the 'Dump to Grid not active: "
       "unchanged' comparison below is against the real previous behaviour", code_sha(BEFORE_TEXT) == OLD_CODE_SHA and (BEFORE_TEXT != DUMP_TEXT or NEW_STEP == ""), code_sha(BEFORE_TEXT)[:16])
 
@@ -1984,7 +1988,7 @@ STARTED_REC = "STARTED OK - running (Home Assistant restarted during the session
 UNCONFIRMED_TEXT = ("UNCONFIRMED - Dump to Grid is active after a Home Assistant restart, but this schedule did not confirm that it started it (it may have been started some other way). "
                     "Check it, and the plan overrides, before assuming it is held.")
 PREV_CODE_SHA = "f1a10005ecd5de887817f8813f50062fcb2b701043a0dea3d0a812807cc66894"   # sha256 of the previous package (e1005ad) without its whole-line comments
-PREV_TEXT = undo_recovery(undo_clock_changes(DUMP_TEXT))
+PREV_TEXT = undo_recovery(undo_clock_changes(DUMP_BASE))
 PREV_R9_TEXT = _r9s._apply(PREV_TEXT, R9_CLOCK_PAIRS, "the previous package")      # the previous package carrying R9's declared pairs: the text [15.4] compares this package with
 REC_NEW = rec_new_block(DUMP_TEXT)
 check("the previous package, rebuilt from this one by undoing the startup recovery edit of this change, has exactly the code lines of e1005ad (sha256 of everything but whole-line comments), so the 'unchanged' comparisons below "
@@ -2312,6 +2316,10 @@ def diff_problems(dump_text: str) -> list[str]:
     import copy
     out: list[str] = []
     try:
+        try:    # rmp23 (23 Dec 2026): compare with the previous package like with like, the package as of sup1 (a text rmp23's strict reverter cannot undo, e.g. a mutant inside its own edits, is compared as it is and still differs)
+            dump_text = _rmp23.pre_rmp23_dump(dump_text)
+        except AssertionError:
+            pass
         new, old = yaml.safe_load(dump_text), yaml.safe_load(PREV_R9_TEXT)
         rn, ci, bi = branch_of(new)
         ro, cj, bj = branch_of(old)
@@ -2442,9 +2450,9 @@ check("control: the unmutated package passes the same table, view, end-to-end ru
 print("[15.6] the previous package (0a488d8, e1005ad) is rebuilt by undoing R9's five declared clock-change pairs and this change's own edits: a stray edit inside R9's region, or a package without the pairs, fails the rebuild")
 check("the five pairs are the last five of the r9 scope module's declared Dump pairs (a pair added there later is not silently left out of the rebuild)", tuple(_r9s.DUMP_EDITS[-5:]) == R9_CLOCK_PAIRS and len(R9_CLOCK_PAIRS) == 5)
 check("each of R9's five declared texts is in this package exactly once and in neither rebuilt previous package; each of their anchors is in the rebuilt previous packages exactly once",
-      all(DUMP_TEXT.count(new) == 1 and BEFORE_TEXT.count(new) == 0 and PREV_TEXT.count(new) == 0 and BEFORE_TEXT.count(old) == 1 and PREV_TEXT.count(old) == 1 for old, new in R9_CLOCK_PAIRS))
+      all(DUMP_BASE.count(new) == 1 and BEFORE_TEXT.count(new) == 0 and PREV_TEXT.count(new) == 0 and BEFORE_TEXT.count(old) == 1 and PREV_TEXT.count(old) == 1 for old, new in R9_CLOCK_PAIRS))
 check("the previous package plus R9's declared pairs is exactly this package without the startup recovery edit (the text [15.4] compares with), and undoing the pairs again gives the pinned previous package back",
-      PREV_R9_TEXT == undo_recovery(DUMP_TEXT) and undo_clock_changes(PREV_R9_TEXT) == PREV_TEXT and code_sha(PREV_TEXT) == PREV_CODE_SHA)
+      PREV_R9_TEXT == undo_recovery(DUMP_BASE) and undo_clock_changes(PREV_R9_TEXT) == PREV_TEXT and code_sha(PREV_TEXT) == PREV_CODE_SHA)
 
 
 def rebuild_problem(text: str) -> str:
@@ -2459,7 +2467,7 @@ def rebuild_problem(text: str) -> str:
     return ""
 
 
-check("control: this package rebuilds to both pinned previous packages", rebuild_problem(DUMP_TEXT) == "")
+check("control: this package (as of sup1) rebuilds to both pinned previous packages", rebuild_problem(DUMP_BASE) == "")
 # One character altered in the package, inside R9's declared region (the start-label refusal P-A, the walk on real instants P-B, and the two comment blocks the pairs also declare) or, as a control for the hash, outside it.
 # Every one of them must make the rebuild raise AssertionError (inside R9's region: the declared text is no longer present exactly once) or the code-line hash differ (outside it).
 CLOCK_MUTANTS = [
@@ -2486,11 +2494,11 @@ CLOCK_MUTANTS = [
 ]
 caught_cm = built_cm = 0
 for label, anchor, repl, inside in CLOCK_MUTANTS:
-    if DUMP_TEXT.count(anchor) != 1 or len(anchor) != len(repl) or sum(1 for x, y in zip(anchor, repl) if x != y) != 1:
-        check(f"mutant is exactly one character, anchored once: {label}", False, f"anchor found {DUMP_TEXT.count(anchor)}x")
+    if DUMP_BASE.count(anchor) != 1 or len(anchor) != len(repl) or sum(1 for x, y in zip(anchor, repl) if x != y) != 1:
+        check(f"mutant is exactly one character, anchored once: {label}", False, f"anchor found {DUMP_BASE.count(anchor)}x")
         continue
     built_cm += 1
-    mutated = DUMP_TEXT.replace(anchor, repl)
+    mutated = DUMP_BASE.replace(anchor, repl)
     found = rebuild_problem(mutated)
     if found and (("AssertionError" in found) if inside else ("hash differs" in found)):
         caught_cm += 1
@@ -2501,10 +2509,10 @@ for label, anchor, repl, inside in CLOCK_MUTANTS:
 check(f"{len(CLOCK_MUTANTS)} one-character mutants ({sum(1 for m in CLOCK_MUTANTS if m[3])} inside R9's declared region: the P-A refusal, the P-B walk and their comment blocks; {sum(1 for m in CLOCK_MUTANTS if not m[3])} outside it), each made the rebuild raise AssertionError (inside) or the code-line hash differ (outside)",
       caught_cm == len(CLOCK_MUTANTS) == built_cm and sum(1 for m in CLOCK_MUTANTS if m[3]) == 18 and sum(1 for m in CLOCK_MUTANTS if not m[3]) == 2, f"{caught_cm}/{built_cm}/{len(CLOCK_MUTANTS)}")
 # A package without R9's pairs (the package of a840755 plus this change), without one of them, or whose declared text is moved is not the previous package plus R9: the rebuild must refuse it.
-no_pairs = undo_clock_changes(DUMP_TEXT)
+no_pairs = undo_clock_changes(DUMP_BASE)
 caught_np = 0
 for label, text in ([("the package without any of R9's five pairs (a840755 plus this change)", no_pairs)]
-                    + [(f"the package without R9's pair {k} of 5 (only that one undone)", _r9s._revert(DUMP_TEXT, (pair,), "mutant")) for k, pair in enumerate(R9_CLOCK_PAIRS, 1)]):
+                    + [(f"the package without R9's pair {k} of 5 (only that one undone)", _r9s._revert(DUMP_BASE, (pair,), "mutant")) for k, pair in enumerate(R9_CLOCK_PAIRS, 1)]):
     found = rebuild_problem(text)
     if "AssertionError" in found:
         caught_np += 1
@@ -2512,7 +2520,7 @@ for label, text in ([("the package without any of R9's five pairs (a840755 plus 
     else:
         FAILURES.append(f"mutant survived: {label}")
         print(f"  FAIL  mutant survived: {label} ({found or 'the rebuild still reproduces both pins'})")
-check("a package without R9's pairs, or without any one of them, fails the rebuild with an AssertionError (the pairs are required, not optional)", caught_np == 6 and no_pairs != DUMP_TEXT, str(caught_np))
+check("a package without R9's pairs, or without any one of them, fails the rebuild with an AssertionError (the pairs are required, not optional)", caught_np == 6 and no_pairs != DUMP_BASE, str(caught_np))
 
 if FAILURES:
     print(f"\nFAILED: {len(FAILURES)} check(s)")
