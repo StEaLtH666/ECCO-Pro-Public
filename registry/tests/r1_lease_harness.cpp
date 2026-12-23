@@ -1,7 +1,7 @@
 // Host harness for the LeaseRecordV2 codec of firmware/include/ecco_r1_small.h (S-004). One command per line on stdin, one reply on stdout.
 //   LEASE <hex64>                 -> defect state kind adjusted planned original floor max forced changes ceiling bound end start binding sealed_binding
 //   LMAKE <state kind adj planned original floor max forced changes ceiling bound end start> -> hex64 of the SEALED record
-//   LREST <hex64> <load> <lease_open> <original>  -> the latched ceiling lease_restore_ceiling() would put back (0 = nothing)
+//   LREST <hex64> <load> <lease_open> <original> [cap_w] -> the latched ceiling lease_restore_ceiling() would put back (0 = nothing); no cap_w = the function's own default (the factory 63 A cap, 11000 W)
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -58,8 +58,12 @@ int main() {
                     (unsigned) r.end_epoch, (unsigned) r.start_epoch, (unsigned) r.binding, (unsigned) seal_lease(r).binding);
       } else {
         unsigned load = 0, open = 0, original = 0;
+        long long cap = -1;
         in >> load >> open >> original;
-        std::printf("%u\n", (unsigned) lease_restore_ceiling((uint8_t) load, decode_lease(b), open != 0, (uint16_t) original));
+        const bool has_cap = (bool) (in >> cap);
+        const unsigned got = has_cap ? (unsigned) lease_restore_ceiling((uint8_t) load, decode_lease(b), open != 0, (uint16_t) original, (uint32_t) cap)
+                                     : (unsigned) lease_restore_ceiling((uint8_t) load, decode_lease(b), open != 0, (uint16_t) original);
+        std::printf("%u\n", got);
       }
     } else if (cmd == "LMAKE") {
       unsigned long long v[13] = {0};

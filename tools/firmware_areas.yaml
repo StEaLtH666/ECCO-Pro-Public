@@ -48,26 +48,31 @@ runs:
   - {section: globals, first: manual_write_failed, last: manual_write_failures, area: tou, n: 38}
   - {section: globals, first: free_power_snapshot_valid, last: free_power_recovery_accept_successes, area: free_power, n: 192}  # why: snapshot/marker state is also loaded by core on_boot (NVS read only)
   - {section: globals, first: reg244_staging_loaded, last: reg244_failures, area: tou, n: 16}  # why: reg244 is part of tou; its snapshot is also loaded by core on_boot
-  - {section: globals, first: dump_snapshot_valid, last: dump_soc_last_update_ms, area: dump, n: 72}  # why: includes the 7 operating-limit globals and the guard globals written by the 3 Dump-coupled sensors
+  - {section: globals, first: dump_snapshot_valid, last: dump_ff_house_load_w, area: dump, n: 20}  # why: the Dump snapshot / guard globals up to the supply limit block (see the next run); the guard globals are written by the 3 Dump-coupled sensors
+  - {section: globals, first: supply_limit_a, last: supply_limit_arm_ms, area: arbitration, n: 5}  # why: the supply limit (21 Dec 2026, sup1): the ONE persisted incoming-supply setting in amps (supply_limit_a, supply_limit_check), its RAM verdict (supply_limit_valid, supply_cap_w, the import CAP in force) and the write-arm stamp. Declared inside the Dump globals but NOT Dump state: the cap bounds the import ceiling of EVERY write path (Gentle, Free Power, Dump, plan ingest, the R1 tick), so the shared-safety area owns it; the arm is expired by the 5 s arbitration interval. See cross_area
+  - {section: globals, first: dump_op_ceiling_w, last: dump_soc_last_update_ms, area: dump, n: 52}  # why: includes the 7 operating-limit globals and the guard globals written by the 3 Dump-coupled sensors
   - {section: globals, first: cfg_block_b_seq, last: cfg_block_b_response_dispatch_seq, area: modbus, n: 4}  # why: Block-B fence, written only by poll_inverter_configuration_dispatch; read by dump/fallback/tou
   - {section: globals, first: dump_active_cfg_seq, last: dump_restore_failed_ms, area: dump, n: 50}
   - {section: globals, first: ecco_unsafe_reason, last: ecco_lock_escalated, area: arbitration, n: 6}  # why: written only by ecco_safety_census, ecco_restart_arm and the 5 s interval
   - {section: globals, first: dump_export_trip, last: dump_containment_cfg_fence_seq, area: dump, n: 46}  # why: includes the operating-limit global dump_limits_reconfirm
   - {section: globals, first: supervision_state, last: supervision_last_invalid_reason, area: fallback, n: 19}  # why: supervision state; written by core on_boot, the api heartbeat action and the supervision tick
   - {section: globals, first: diag_write_lock_held, last: diag_correction_lock_max_ms, area: diagnostics, n: 6}  # why: diag_* by the area rule; their only writer is the lock-sampling block of the supervision tick (fallback)
-  - {section: globals, first: "index:510", last: fallback_profile_live_fence_flags, area: fallback, n: 155}  # why: 81 FB-C failback evaluator globals (index anchor, see the header: Z5), the 3 boot-time marker load results free_power_/dump_/reg244_marker_boot_load (written only by core on_boot, read only by the fallback profile review; S1 had put them in arbitration) and the 71 fallback profile globals incl. fbc_raw_* (written by the poll dispatch, read only by fallback)
+  - {section: globals, first: "index:515", last: fallback_profile_live_fence_flags, area: fallback, n: 155}  # why: 81 FB-C failback evaluator globals (index anchor, see the header: Z5), the 3 boot-time marker load results free_power_/dump_/reg244_marker_boot_load (written only by core on_boot, read only by the fallback profile review; S1 had put them in arbitration) and the 71 fallback profile globals incl. fbc_raw_* (written by the poll dispatch, read only by fallback)
   - {section: globals, first: gentle_snapshot_valid, last: gentle_recover_after_stop, area: free_power, n: 99}  # why: Gentle Smart Charging (gentle_charge) RAM mirrors of the register-230 lease (incl. the protective-response counters, Phase 2 step A2, and gentle_arm_ms, the START arm window stamp) and the Phase 3a stop surface (gentle_stop_* trackers, the stop alert and the Force / Accept follow-up request); declared after the FB-C / fallback globals; written by core on_boot (NVS read only)
   - {section: globals, first: tou_autoload_state, last: tou_autoload_tries, area: tou, n: 2}  # why: Phase 2 step A3: the TOU staging auto-load state and attempt count (RAM only; written only by the 60 s auto-load interval)
   - {section: globals, first: r1_io_kind, last: r1_v2_next_ms, area: fallback, n: 19}  # why: ECCO R1: the hand-over between the pump script and the runtime (RAM only), the legacy raise-site hold flags, the Free Power / Dump START refusal and Dump restore hold reasons (D4h), the Dump end raise-held flag (round 6, FW6-03: r1_dump_raise_held) and the Profile V2 sidecar state (D4j)
   - {section: number, first: correction_threshold, last: correction_threshold, area: rtc, n: 1}
   - {section: number, first: free_power_duration_minutes, last: gentle_charge_min_current_a, area: free_power, n: 4}  # why: includes the two Gentle Charge request numbers (staging only)
-  - {section: number, first: dump_export_power, last: dump_duration_minutes, area: dump, n: 5}  # why: includes the durable operating-limit numbers dump_op_ceiling_number and dump_max_export_number
+  - {section: number, first: dump_export_power, last: dump_max_export_number, area: dump, n: 4}  # why: includes the durable operating-limit numbers dump_op_ceiling_number and dump_max_export_number
+  - {section: number, first: supply_limit_number, last: supply_limit_number, area: arbitration, n: 1}  # why: sup1: Supply Limit (A), the only writer of supply_limit_a / supply_limit_check (validated set_action, arm and nothing open for a raise); declared between the Dump limit numbers but not a Dump control
+  - {section: number, first: dump_duration_minutes, last: dump_duration_minutes, area: dump, n: 1}
   - {section: number, first: manual_slot1_start_hhmm, last: manual_slot6_soc, area: tou, n: 24}
   - {section: switch, first: automatic_clock_sync, last: automatic_clock_sync, area: rtc, n: 1}
   - {section: switch, first: live_telemetry, last: configuration_polling, area: modbus, n: 2}
   - {section: switch, first: manual_config_write_enable, last: manual_stage_grid_charge_enabled, area: tou, n: 2}
   - {section: switch, first: free_power_write_enable, last: free_power_recovery_arm, area: free_power, n: 2}
   - {section: switch, first: dump_write_enable, last: dump_limits_arm, area: dump, n: 2}  # why: dump_limits_arm is auto-expired by the 5 s arbitration interval
+  - {section: switch, first: supply_limit_arm, last: supply_limit_arm, area: arbitration, n: 1}  # why: sup1: the 60 s, one-change write enable of the supply limit (ALWAYS_OFF at boot), auto-expired by the 5 s arbitration interval
   - {section: switch, first: gentle_charge_write_enable, last: gentle_charge_recovery_arm, area: free_power, n: 2}  # why: Gentle Charge write enable and recovery arm (restore_mode ALWAYS_OFF)
   - {section: switch, first: ecco_restart_arm, last: ecco_restart_arm, area: arbitration, n: 1}
   - {section: switch, first: dump_recovery_arm, last: dump_recovery_arm, area: dump, n: 1}
@@ -98,6 +103,7 @@ runs:
   - {section: text_sensor, first: dump_status, last: dump_status, area: dump, n: 1}
   - {section: text_sensor, first: inverter_capability_profile, last: inverter_capability_profile, area: telemetry, n: 1}  # why: capability profile (from substitutions)
   - {section: text_sensor, first: dump_limits_status, last: dump_limits_status, area: dump, n: 1}  # why: operating-limit status, published by the limit numbers and core on_boot
+  - {section: text_sensor, first: supply_limit_status, last: supply_limit_status, area: arbitration, n: 1}  # why: sup1: Supply Limit Status (VALID / INVALID, amps, cap W, operating ceiling W); published by the supply limit number (arbitration) and by r1_boot (fallback)
   - {section: text_sensor, first: ecco_build_identity, last: ecco_build_identity, area: diagnostics, n: 1}
   - {section: text_sensor, first: ecco_flash_readiness, last: ecco_restart_status, area: arbitration, n: 2}
   - {section: text_sensor, first: gentle_charge_status, last: ecco_gentle_stop_state, area: free_power, n: 5}  # why: Gentle Charge status, ends-at, last reason code, the standing-condition text and the Phase 3a stop state text
@@ -108,7 +114,7 @@ runs:
   - {section: text_sensor, first: free_power_reg244_context_diagnostic, last: free_power_reg244_context_diagnostic, area: free_power, n: 1}  # why: passive Free Power lease-context comparison; published by the poll dispatch but reviewed with Free Power
   - {section: text_sensor, first: ecco_tou1_time, last: ecco_tou6_mode, area: telemetry, n: 18}  # why: TOU-slot readbacks (read-only sinks), not manual TOU control
   - {section: text_sensor, first: reg244_snapshot_display, last: reg244_last_result, area: tou, n: 2}
-  - {section: text_sensor, first: "index:74", last: fallback_profile_live_match_text, area: fallback, n: 15}  # why: 5 FB-C evaluator texts (index anchor, see the header: Z5) and 10 fallback profile texts
+  - {section: text_sensor, first: "index:75", last: fallback_profile_live_match_text, area: fallback, n: 15}  # why: 5 FB-C evaluator texts (index anchor, see the header: Z5) and 10 fallback profile texts
   - {section: text_sensor, first: ecco_f4_state, last: ecco_r1_contract, area: fallback, n: 24}  # why: ECCO R1: template texts published by the 1 s R1 tick
   - {section: sensor, first: "name:WiFi Signal", last: "name:WiFi Signal", area: diagnostics, n: 1}
   - {section: sensor, first: supervision_heartbeat_age_sensor, last: supervision_generation_sensor, area: fallback, n: 9}  # why: the 9 supervision template sensors (S1 layout puts them in fallback)
@@ -120,7 +126,9 @@ runs:
   - {section: sensor, first: manual_write_attempts_sensor, last: manual_write_failures_sensor, area: tou, n: 3}
   - {section: sensor, first: free_power_start_attempts_sensor, last: free_power_failures_sensor, area: free_power, n: 4}
   - {section: sensor, first: dump_start_attempts_sensor, last: dump_active_stop_soc_sensor, area: dump, n: 7}
-  - {section: sensor, first: free_power_recovery_evidence_age_sensor, last: gentle_charge_latched_minimum_sensor, area: free_power, n: 18}  # why: includes the 9 Gentle Charge lease sensors (the ninth, the minimum latched at the START, is WP2 CCR-WP2-1)
+  - {section: sensor, first: free_power_recovery_evidence_age_sensor, last: gentle_charge_plan_age_sensor, area: free_power, n: 16}  # why: includes the first 7 Gentle Charge lease sensors, up to the plan age (the supply import cap sensor follows, see the next run)
+  - {section: sensor, first: supply_import_cap_sensor, last: supply_import_cap_sensor, area: arbitration, n: 1}  # why: sup1: Supply Import Cap W, a read-only template of supply_cap_w (so Home Assistant can follow the cap later); declared between the Gentle lease sensors, not Gentle state
+  - {section: sensor, first: gentle_charge_import_ceiling_sensor, last: gentle_charge_latched_minimum_sensor, area: free_power, n: 2}  # why: the last two of the 9 Gentle Charge lease sensors (the ninth, the minimum latched at the START, is WP2 CCR-WP2-1)
   - {section: sensor, first: ecco_battery_soc, last: ecco_battery_soc, area: dump, n: 1}  # why: Dump-coupled; its on_value writes 3 Dump guard globals
   - {section: sensor, first: ecco_battery_voltage, last: ecco_battery_current, area: telemetry, n: 2}
   - {section: sensor, first: ecco_battery_power, last: ecco_battery_power, area: dump, n: 1}  # why: Dump-coupled; its on_value writes 30 Dump guard globals
@@ -149,7 +157,7 @@ runs:
   - {section: button, first: start_gentle_charge_button, last: gentle_accept_current_state_button, area: free_power, n: 5}  # why: Gentle Charge start, end (never gated), force restore and accept
   - {section: button, first: fallback_profile_review_button, last: fallback_profile_review_button, area: fallback, n: 1}
   - {section: button, first: stop_grid_charging_button, last: stop_grid_charging_button, area: fallback, n: 1}  # why: ECCO R1: STOP GRID CHARGING (F4)
-  - {section: interval, first: "index:0", last: "index:0", area: arbitration, n: 1}  # why: 5 s census / lock-age / escalation tick; also expires dump_limits_arm
+  - {section: interval, first: "index:0", last: "index:0", area: arbitration, n: 1}  # why: 5 s census / lock-age / escalation tick; also expires dump_limits_arm and supply_limit_arm
   - {section: interval, first: "index:1", last: "index:1", area: dump, n: 1}
   - {section: interval, first: "index:2", last: "index:2", area: free_power, n: 1}
   - {section: interval, first: "index:3", last: "index:3", area: dump, n: 1}
@@ -173,5 +181,6 @@ cross_area:
   - {id: ecco_inverter_power, owner: telemetry, written_by: [modbus], read_by: [dump], note: "published by poll_inverter_telemetry; read by dump_controller_tick (feasibility / house estimate)"}
   - {id: ntp_synced, owner: rtc, written_by: [core], read_by: [rtc, free_power, dump, fallback], note: "written only by time on_time_sync (core)"}
   - {id: free_power_snapshot_valid, owner: free_power, written_by: [core, free_power], read_by: [core, free_power, tou, modbus, dump, arbitration, fallback], note: "loaded by core on_boot; read by every write path as a cross-domain START gate"}
+  - {id: "supply_limit_* / supply_cap_w", owner: arbitration, written_by: [arbitration, fallback], read_by: [core, arbitration, free_power, fallback], note: "sup1: supply_limit_a and supply_limit_check are written ONLY by the supply_limit_number set_action (arbitration; the arm supply_limit_arm is expired by the 5 s arbitration interval); supply_limit_valid and supply_cap_w (the live import cap) are written by that set_action and by r1_boot (fallback, the boot validation) and read by the api plan ingest (core, refuses an import ceiling above the cap), the Gentle START latch (free_power) and the R1 tick facts and the lease sidecar (fallback). Dump, tou and rtc do not read them"}
   - {id: dump_snapshot_valid, owner: dump, written_by: [core, dump], read_by: [core, dump, free_power, tou, arbitration, fallback], note: "loaded by core on_boot; a cross-domain START gate"}
   - {id: reg244_snapshot_valid, owner: tou, written_by: [core, tou], read_by: [core, free_power, tou, dump, arbitration, fallback], note: "loaded by core on_boot; a cross-domain START gate"}

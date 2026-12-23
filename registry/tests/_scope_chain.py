@@ -176,6 +176,7 @@ import _wp2a_scope as _wp2a  # noqa: E402
 import _exc1_scope as _exc1  # noqa: E402
 import _csm1_scope as _csm1  # noqa: E402
 import _r1fw1_scope as _r1fw1  # noqa: E402
+import _sup1_scope as _sup1  # noqa: E402
 import _tag_inventory as _tags  # noqa: E402
 import _ttr1_scope as _ttr1  # noqa: E402
 import _wsc1_scope as _wsc1  # noqa: E402
@@ -2281,7 +2282,29 @@ UI5E = Entry(
          "slots; a labelled estimate from today's same hours only when today is complete, the tariff code is the same and the days are equally long); six display-hold entities hide the 5 s profile-mismatch flicker for at most 20 s; "
          "Home Assistant only: ZERO firmware, dashboard, deployment, registry, Intelligence or ecco_core change, ZERO Modbus operation, no inverter or dongle write, nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8, HA7, LNK1, UI5E)
+# sup1 (the incoming supply limit in AMPS, ONE persisted owner setting on the dongle; _sup1_scope.py): made on its own worktree from the PR 91 merge c4cf44ed; appended at the end of the chain, so its parent is ui5e. CHAIN-PINNED edit: the firmware YAML only
+# (persisted global supply_limit_a, factory 63 A, with its integrity value supply_limit_check written last, the Dump limits pattern; RAM globals supply_cap_w, supply_limit_valid and supply_limit_arm_ms; the validator at the top of r1_boot; the number Supply Limit,
+# the switch Supply Limit Write Enable (60 s arm, one change per arm, ALWAYS_OFF at boot), the text sensor Supply Limit Status and the sensor Supply Import Cap W; the arm expiry in the existing 5 s interval; the live cap applied with min() at the lease latch of
+# the 1 s tick facts, at the boot restore, at the plan ingest (an import ceiling above the cap is refused, never clamped) and at the START latch). The pure headers, their Python mirrors, the simulator and the tests are not chain-pinned. At the factory value the
+# cap is 11000 W, exactly the old limit. TWO frozen test edits (PEX): the persisted-globals pins of test_failback_shadow_evaluator.py (Z6) and test_supervision_heartbeat_observe_only.py name the two new persisted globals. No script, interval, durable commit or Modbus operation is added or removed (measured by the seal helper). Nothing installed; ZERO Modbus operation.
+SUP1 = Entry(
+    id="sup1", pr="SUP1", commit="unmerged",
+    reverts=dict(_sup1.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "ed881ac6a62cf6e4a8fe1cee6c77f2daf49da693be55e46402fd74b1f26dd9e6"},   # sha256 (LF) of the firmware YAML after sup1
+    deltas={"globals": 5, "numbers": 1, "switches": 1, "text_sensors": 1, "sensors": 1, "substitutions": 2},
+    subst_added={"ecco_supply_limit_arm_window_ms": "60000", "ecco_supply_limit_default_check": "63012534"},
+    added_files=_sup1.ADDED_FILES,
+    frozen_reverts=dict(_sup1.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of each frozen test after sup1 (the persisted-globals pins)
+        _sup1.EVALTEST_REL: "5eaeeb94d2f6ce0126ec8beb5d349119f6204360a9c914bf0116f0c5c5828693",
+        _sup1.SUPTEST_REL: "321d9d6bf1c45a27360f508fa604703cc9b2660e52663ad4474f3262bc2996c4",
+    },
+    # _pex.fingerprint(SUP1): hashes its parent ui5e's fingerprint and every declaration above
+    fingerprint="08c56b2ebb40776fee4d7720bca74719ef760116212826a70077c6b5024d1e16",
+    note="the incoming supply limit in amps: one persisted owner setting (factory 63 A, 25 to 100 A) with an integrity value, a 60 s write enable, a status text and a cap sensor; the live cap bounds the import ceiling "
+         "(63 A gives the unchanged 11000 W; the default operating ceiling stays 11000 W); the recovery code, the F4 stop and the contract string are unchanged; no script, interval, durable commit or Modbus operation is added or removed; nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8, HA7, LNK1, UI5E, SUP1)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

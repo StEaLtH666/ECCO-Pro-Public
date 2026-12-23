@@ -111,7 +111,7 @@ nothing here is for flashing without the owner's separate authorisation. Evidenc
 - D4m, S-004, N1, L2: the Gentle lease engine reset its latched import ceiling to 11,000 W at every boot (RAM only). The sidecar script `r1_lease_sync` keeps a 32-byte LeaseRecordV2 (tag `ecco_gentle_lease_v2`, codec in
   `ecco_r1_small.h`, model in `registry/r1_small_model.py`) NEXT TO the lease engine's own 16-byte record (not replaced): the latched ceiling, the forced-decrease budget used, the staged floor and maximum, the lease bound, the epochs and the
   adjusted and planned-owed masks. Once per second the wanted record is built from the lease engine's globals and committed, read back, when it differs (not for the change counter alone; one attempt per 10 s; six failures in a row stop the
-  attempts of this boot). `r1_boot` loads it WITH its load status and, for an open Gentle lease with the SAME original current and an undamaged ACTIVE record, puts the ceiling back (never above 11,000 W), and the boot episode records it.
+  attempts of this boot). `r1_boot` loads it WITH its load status and, for an open Gentle lease with the SAME original current and an undamaged ACTIVE record, puts the ceiling back (never above the live import cap of the supply limit setting: 11,000 W at the factory 63 A), and the boot episode records it.
   Free Power and Dump keep their own records; their extras (S-004 says they gain the ceiling, bound and adjusted mask) are not stored.
 
 ## Wired in step D4n (the recovery ring, S-003)
@@ -152,7 +152,7 @@ What changed after the independent review of d61ffb4 (review ids in brackets; ev
   `restore_reg244_snapshot`: the recovery latch (an open episode, an unreadable store, the RAM latch), an F4 run that is pending or UNCONFIRMED, an owed planned stop and an open recovery record refuse. A VERIFIED planned F4 owes the
   baseline re-tick, which the owed stop covers; a VERIFIED emergency F4 sits behind the latch. The leases are refused by the legacy terms of each script. The TOU editor stays an owner configuration path and is NOT under T_cur
   (the review's WS-02: an owner decision; only the refusals above were added). The register 244 obligation is not retired by R2 terminate (review F-16: a later round): with the latch set its restore is refused until the owner's ACCEPT.
-- **The Free Power START is sized to its overlay** [F-01, WS-04]. `r1_fp_start_safe_a(rt, f, requested_w, amps_max)` refuses unless est + min(requested W, AC(amps)) + 500 W fits under min(latched ceiling, 11,000 W); the inputs are
+- **The Free Power START is sized to its overlay** [F-01, WS-04]. `r1_fp_start_safe_a(rt, f, requested_w, amps_max)` refuses unless est + min(requested W, AC(amps)) + 500 W fits under min(latched ceiling, the live import cap: 11,000 W at the factory 63 A); the inputs are
   `r1_fp_start_w` and `r1_fp_start_amps` (the legacy START's own current: requested W / battery V, at most 185 A, 185 A when the voltage is unusable). The Gentle and Dump STARTs keep the generic check.
 - **The recovery record is durable before R2 and before any R3 write** [F-02]. `ecco_urm.h`: `UST_TERMINATE`, `UST_R3_BEGIN` and `UST_R3_WRITE` wait while `commit_owed`; the R3 bound also ends a held write.
 - **A Grid bit that is back after F4 verified is stopped again** [WS-05]. `urm_refire_f4`: a fresh read of an emergency episode at the lowering or the final step that shows a Grid bit re-runs F4 (at most `kF4RefireMax` = 3 per episode).
@@ -171,7 +171,7 @@ Owner directions of 14 Dec 2026 (the review ids in brackets; every change has a 
 that starts or raises grid charging on a running slot (WS-02), and R2 terminate now retires an open register 244 obligation (F-16).
 
 - **The Free Power START runs at the largest power that fits the import headroom** [owner direction 5]. `ecco_r1::r1_fp_start_check(rt, f, watts, volts)` (the Free Power START calls it instead of the F-01 sizing): the plan
-  `r1_fp_start_plan` grants the requested power when `est + min(P, AC(amps)) + 500 W <= min(latched ceiling, 11,000 W)`; otherwise the largest whole 100 W below the request that fits, not below the 1,000 W floor
+  `r1_fp_start_plan` grants the requested power when `est + min(P, AC(amps)) + 500 W <= min(latched ceiling, the live import cap: 11,000 W at the factory 63 A)`; otherwise the largest whole 100 W below the request that fits, not below the 1,000 W floor
   (`kFpReduceFloorW`; a usefulness limit, not a safety limit), else the START is refused with R_START_NO_HEADROOM. The same trusted and fresh import data as F-01; the ceiling is never raised, the margin never lowered.
   The grant stays in the runtime (`rt.fp_granted_w`, `rt.fp_requested_w`); the START lambda's commit uses the lower of the request and the grant for the six slot powers, register 230 and the intended values of the durable
   snapshot, so the restore and the gates see the reduced lease as the lease. `free_power_status` reads "... REDUCED to <P>W (requested <W>W) for import headroom ..." (the prefixes the dashboards classify by are kept) and the event
@@ -240,6 +240,16 @@ publication and its own declarations). It means what the contract says: ON iff a
   (`IP_COMMIT`, `IP_COMMIT_SMALL`) are flash writes with no Modbus traffic and `IP_TERMINATE` ends automations in place: none of them is an answer.
 - No new entity, no new bus traffic, the window, the alert YAML and the cards are unchanged. While an RTC correction or a legacy write owns the bus for more than 30 s, the telemetry poll is skipped by its own
   guards and the flag can read OFF for that time although the bus is busy (a known limit of counting only the telemetry poll; reading the RTC answers would close it).
+
+## The incoming supply limit in amps (chain entry `sup1`, `registry/tests/_sup1_scope.py`)
+
+The 11 kW import limit is no longer a compile-time constant. The owner's supply (63 A today, 100 A planned) is ONE persisted setting in amps on the dongle, so the upgrade needs no new firmware. Full description: `docs/dev/gentle-charge-import-limit.md`.
+
+- **Pure functions** (`firmware/include/ecco_r1_contract.h`, mirror `registry/ecco_r1_contract.py`): `supply_cap_w(amps) = floor((amps x 216 - 2000) / 1000) x 1000 W` (63 A = 11,000 W, 100 A = 19,000 W), `supply_limit_check`, `supply_limit_defect`, `live_cap_w`, `bounded_cap_w`, `ceiling_in_force_w`, `ceiling_fact_w`, `supply_limit_decide`; `kImportCeilingMaxW` is now the compile-time hard ENVELOPE (19,000 W), `kImportCeilingDefaultW` stays 11,000 W; `static_assert`s pin 63 A to 11,000 W, 100 A to 19,000 W, the envelope plus the margin inside 100 A x 216 V and the lowest setting at or above the 3,000 W plan minimum. The contract string stays `ecco-r1/1.0`.
+- **Glue** (firmware YAML, the only chain-pinned edit): the persisted global `supply_limit_a` with its integrity value `supply_limit_check` (written last, the Dump limits pattern), RAM globals `supply_cap_w`, `supply_limit_valid`, `supply_limit_arm_ms`; the validator at the top of `r1_boot`; four entities (FW-100 number `Supply Limit`, FW-101 switch `Supply Limit Write Enable`, FW-102 text sensor `Supply Limit Status`, FW-103 sensor `Supply Import Cap W`); the 60 s arm expiry in the existing 5 s interval; the live cap at the lease latch of the 1 s tick facts, at the boot restore, at the plan ingest (refused above the cap, never clamped) and at the START latch.
+- **Layering.** The 11,000 W limit at 63 A does not rest on the YAML `min()` alone: `plan_check` takes `supply_cap_w` in its input, the sidecar (`r1_lease_want`, `lease_restore_ceiling`) takes `cap_w`, and the gates are fed `ceiling_in_force_w` / `ceiling_fact_w`. The F4 stop, `ecco_urm.h`, `ecco_safe_release.h` and the recovery manager logic are byte-identical. `ecco_urm_records.h` is textually unchanged but its domain check of a recorded ceiling reads `kImportCeilingMaxW` and so widens to the envelope; the live cap bounds what is written. The recovery gate reads the ceiling HELD by the record, so `ecco_r1_runtime.h` lowers it to the ceiling in force before every gate evaluation (`r1_env_live`, `r1_bound_record_ceiling`) and at boot before the record reaches the machine (see the import limit note).
+- **Not wired by this change:** no Home Assistant package (at 63 A nothing in Home Assistant changes; the follow-up at the upgrade is a separate change) and the optional live-match hold.
+- **The upgrade path now is:** one setting (`Supply Limit Write Enable`, then `Supply Limit`), a supervised test at the new value, then the Home Assistant follow-up. No firmware flash.
 
 ## Extending the firmware wiring (the chain rule)
 

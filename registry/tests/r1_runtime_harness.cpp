@@ -18,8 +18,18 @@
 using namespace ecco_r1;
 
 // F-21: the safety constants that the R1 headers and the Gentle header each carry are tied together here, at compile time (a drift in one header fails this build, and so every suite that builds this harness):
-// the 11 kW import ceiling (its default and its maximum), the 500 W margin, the 30 kW CT plausibility bound and the 21,000 s lease bound.
-static_assert(ecco_r1::kImportCeilingMaxW == (int32_t) ecco_gentle::kImportCeilingMaxW && ecco_r1::kImportCeilingMaxW == (int32_t) ecco_gentle::kImportCeilingDefaultW, "the 11,000 W import ceiling is the same in R1 and in Gentle");
+// the import ceiling constants (the 19,000 W compile-time hard ENVELOPE, the 11,000 W default and factory cap, the 3,000 W plan minimum), the 500 W margin, the 30 kW CT plausibility bound and the 21,000 s lease bound.
+// Supply limit change (21 Dec 2026): the old single assert "Max == Gentle Max == Gentle Default" pinned 11,000 W as one fact. It is now separate facts: the ENVELOPE (a bound of the mechanism, NOT the limit
+// in force), the DEFAULT operating ceiling (also the factory 63 A cap), and the cap function that turns an amps setting into a cap. The 11,000 W pin did not disappear: it is the DEFAULT and the cap of 63 A.
+static_assert(ecco_r1::kImportCeilingMaxW == (int32_t) ecco_gentle::kImportCeilingMaxW && ecco_r1::kImportCeilingMaxW == 19000, "the 19,000 W hard ENVELOPE is the same in R1 and in Gentle");
+static_assert(ecco_r1::kImportCeilingDefaultW == (int32_t) ecco_gentle::kImportCeilingDefaultW && ecco_r1::kImportCeilingDefaultW == 11000, "the 11,000 W default operating ceiling is the same in R1 and in Gentle");
+static_assert(ecco_r1::supply_cap_w(ecco_r1::kSupplyLimitFactoryA) == ecco_r1::kImportCeilingDefaultW && ecco_r1::supply_cap_w(ecco_gentle::kSupplyFuseFactoryA) == (int32_t) ecco_gentle::kImportCeilingDefaultW,
+              "63 A (the factory supply limit) gives exactly the 11,000 W of 2 Dec 2026 in both headers");
+static_assert(ecco_r1::supply_cap_w(ecco_r1::kSupplyLimitHardMaxA) == ecco_r1::kImportCeilingMaxW && ecco_r1::supply_cap_w(ecco_gentle::kSupplyFuseHardMaxA) == (int32_t) ecco_gentle::kImportCeilingMaxW,
+              "100 A (the hard maximum) gives exactly the envelope in both headers");
+static_assert(ecco_r1::kImportCeilingFloorW == (int32_t) ecco_gentle::kImportCeilingMinW && ecco_r1::supply_cap_w(ecco_r1::kSupplyLimitMinA) >= ecco_r1::kImportCeilingFloorW, "the plan minimum is the same and the lowest setting still reaches it");
+static_assert(ecco_r1::kSupplyMinVoltageV == (int32_t) ecco_gentle::kSupplyMinVoltageV && ecco_r1::kSupplyMarginW == (int32_t) ecco_gentle::kSupplyMarginW, "the supply voltage and margin of the cap formula are the same in R1 and in Gentle");
+static_assert(ecco_r1::kLeaseCeilingMaxW == (uint32_t) ecco_r1::kImportCeilingMaxW && ecco_r1::kLeaseCeilingMinW == (uint32_t) ecco_r1::kImportCeilingFloorW, "the lease record bounds are the plan minimum and the envelope");
 static_assert(ecco_r1::kGateMarginW == ecco_gentle::kImportSpikeMarginW, "the 500 W margin is the same in R1 and in Gentle");
 static_assert(ecco_r1::kGridPlausibleW == ecco_gentle::kGridPlausibleW, "the CT plausibility bound is the same in R1 and in Gentle");
 static_assert(ecco_r1::kLeaseBoundS == ecco_gentle::kMaxLeaseS, "the 21,000 s lease bound is the same in R1 and in Gentle");
@@ -1936,7 +1946,8 @@ static void s_lease_sidecar() {
   check("lease sidecar: the adjusted-register mask and the planned-owed mask are carried", w3.adjusted_mask == 1 && w3.planned_owed_mask == 1 && r1_lease_commit_due(d, w3, 200000));
   in2 = in;
   in2.ceiling_w = 12000;
-  check("lease sidecar: a ceiling out of range is stored as none (0), never as an unreadable record", r1_lease_want(in2).latched_ceiling_w == 0 && lease_defect(r1_lease_want(in2)) == SM_NONE);
+  in2.cap_w = 11000;  // the factory cap, explicit (it is also the default of the field)
+  check("lease sidecar: a ceiling above the live cap (12000 W at the factory 11000 W cap) is stored as none (0), never as an unreadable record", r1_lease_want(in2).latched_ceiling_w == 0 && lease_defect(r1_lease_want(in2)) == SM_NONE);
   in2 = in;
   in2.ceiling_w = 2000;
   check("lease sidecar: a ceiling below 3000 W is stored as none (0)", r1_lease_want(in2).latched_ceiling_w == 0);
@@ -2710,10 +2721,14 @@ static void s_fix_governor_thresholds() {
   check("F-09: ... the latest sample at 9500 W is not", !r1_breach(f));
   f.import_latest_w = 9501;
   check("F-09: ... 9501 W is", r1_breach(f));
-  f.ceiling_latched_w = 15000;
+  // supply limit (21 Dec 2026): the 11,000 W pin of the pure function moves to an explicit cap argument: the glue hands the runtime ceiling_fact_w / ceiling_in_force_w(latched, LIVE cap). At the factory cap of
+  // 11,000 W a latched 15,000 W is the 11,000 W ceiling exactly as before; the 11,000 W vectors above (no latch) are unchanged.
+  f.ceiling_latched_w = ceiling_in_force_w(15000, 11000);
   f.import_mean30_w = 11001;
   f.import_latest_w = 0;
-  check("F-09: a latched value above 11,000 W never raises the ceiling (11,000 W stays the cap)", r1_breach(f));
+  check("F-09: a latched value above 11,000 W never raises the ceiling at the factory cap (the fact is min(latch, 11,000 W cap): 11,000 W stays the cap)", f.ceiling_latched_w == 11000 && r1_breach(f));
+  f.import_mean30_w = 11000;
+  check("F-09: ... and the mean exactly at 11,000 W is still not a breach", !r1_breach(f));
 }
 
 static void s_fix_start_ct_and_window() {
@@ -2907,10 +2922,10 @@ static void s_fw2_fp_reduce() {
   w.f.ceiling_latched_w = 9000;
   p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
   check("FW2 (a) golden: a latched ceiling of 9000 W is honoured by the reduction (2000 + 5457 (AC of 102 A) + 500 + 1000 = 8957 <= 9000; 5300 W needs 9064): 5200 W, 102 A", p.watts == 5200 && p.amps == 102 && p.reduced);
-  w.f.ceiling_latched_w = 20000;
+  w.f.ceiling_latched_w = ceiling_fact_w(true, 20000, 11000);  // supply limit: the glue's fact for a lease latched at 20000 W under the factory cap of 11,000 W
   set_est(w, 6000);
   p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
-  check("FW2 (a) golden: a latched ceiling above 11000 W is the 11000 W ceiling (never raised): 6000 + 3424 (AC of 64 A) + 500 + 1000 = 10924 -> 3300 W, 64 A", p.watts == 3300 && p.amps == 64 && p.reduced);
+  check("FW2 (a) golden: a latched ceiling above 11000 W at the factory 11000 W cap is the 11000 W ceiling (never raised): 6000 + 3424 (AC of 64 A) + 500 + 1000 = 10924 -> 3300 W, 64 A", w.f.ceiling_latched_w == 11000 && p.watts == 3300 && p.amps == 64 && p.reduced);
   w.f.ceiling_latched_w = 0;
   set_est(w, 515);
   p = r1_fp_start_plan(w.rt, w.f, 8000.0f, 0.0f);
@@ -5804,6 +5819,377 @@ static void s_fw8_stale_discharge() {
   }
 }
 
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+// Supply limit (21 Dec 2026): the incoming supply limit is ONE persisted owner setting in amps; its cap (supply_cap_w) bounds the import ceiling. The compile-time constant kImportCeilingMaxW (19,000 W) is only the
+// hard ENVELOPE. LAYERING: the 11 kW limit at the factory 63 A must not rest on the YAML min() alone, so every value that is used or stored passes the LIVE cap first (ceiling_in_force_w, ceiling_fact_w,
+// lease_restore_ceiling(cap), r1_lease_want(cap_w), plan_check(supply_cap_w)). Every 11,000 W pin of the old harness is kept at cap = 11000 and the cap is an EXPLICIT argument.
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+static bool sc_breach(int32_t fact_w, int32_t mean, int32_t latest) {
+  R1Facts g;
+  g.ceiling_latched_w = fact_w;
+  g.import_mean30_w = mean;
+  g.import_latest_w = latest;
+  return r1_breach(g);
+}
+
+static LeaseRecordV2 sc_want(uint32_t ceiling_w, uint32_t cap_w) {
+  R1LeaseIn in = open_lease_in();
+  in.ceiling_w = ceiling_w;
+  in.cap_w = cap_w;
+  return r1_lease_want(in);
+}
+
+static void s_supply_cap() {
+  // ---- the cap function: whole kilowatts, rounded down, saturating at the envelope ----
+  check("supply cap: 63 A (the factory supply limit) gives exactly today's 11,000 W", supply_cap_w(63) == 11000 && supply_cap_w(kSupplyLimitFactoryA) == kImportCeilingDefaultW);
+  check("supply cap: 100 A (the hard maximum) gives 19,000 W, the hard envelope", supply_cap_w(100) == 19000 && supply_cap_w(kSupplyLimitHardMaxA) == kImportCeilingMaxW);
+  check("supply cap: 25 A (the lowest setting) gives 3,000 W, the plan minimum", supply_cap_w(25) == 3000 && supply_cap_w(kSupplyLimitMinA) >= kImportCeilingFloorW);
+  check("supply cap: the steps of whole kilowatts: 40 A 6 kW, 59 A 10 kW, 60 A 10 kW, 61 to 64 A 11 kW, 65 and 66 A 12 kW, 70 A 13 kW, 80 A 15 kW, 90 A 17 kW, 99 A 19 kW",
+        supply_cap_w(40) == 6000 && supply_cap_w(59) == 10000 && supply_cap_w(60) == 10000 && supply_cap_w(61) == 11000 && supply_cap_w(62) == 11000 && supply_cap_w(64) == 11000 &&
+            supply_cap_w(65) == 12000 && supply_cap_w(66) == 12000 && supply_cap_w(70) == 13000 && supply_cap_w(80) == 15000 && supply_cap_w(90) == 17000 && supply_cap_w(99) == 19000);
+  check("supply cap: below the margin there is no cap (0): 0, 10, 13 A; 14 A is 1,000 W", supply_cap_w(0) == 0 && supply_cap_w(10) == 0 && supply_cap_w(13) == 0 && supply_cap_w(14) == 1000);
+  check("supply cap: an amps value above the hard maximum counts as the hard maximum (101, 1000, the largest 32-bit value): 19,000 W", supply_cap_w(101) == 19000 && supply_cap_w(1000) == 19000 && supply_cap_w(4294967295u) == 19000);
+  {
+    bool mono = true, kw = true, fits = true;
+    int32_t prev = 0;
+    for (uint32_t a = 0; a <= 130; a++) {
+      const int32_t c = supply_cap_w(a);
+      mono = mono && c >= prev;
+      kw = kw && c % 1000 == 0 && c <= kImportCeilingMaxW;
+      if (a >= kSupplyLimitMinA && a <= kSupplyLimitHardMaxA) fits = fits && c + kSupplyMarginW <= (int32_t) a * kSupplyMinVoltageV && c >= kImportCeilingFloorW;
+      prev = c;
+    }
+    check("supply cap: over 0 to 130 A the cap never falls, is a whole number of kilowatts, never above the envelope, and for every accepted setting plus the 2,000 W margin fits amps x 216 V (and reaches 3,000 W)", mono && kw && fits);
+  }
+  check("supply limit: the accepted range is 25 to 100 A", !supply_limit_amps_ok(24) && supply_limit_amps_ok(25) && supply_limit_amps_ok(63) && supply_limit_amps_ok(100) && !supply_limit_amps_ok(101) && !supply_limit_amps_ok(0) && !supply_limit_amps_ok(-63));
+  check("supply limit: the integrity value of the factory setting is 63012534 (the YAML substitution ecco_supply_limit_default_check)", supply_limit_check(63) == 63012534u && supply_limit_check(63) == 63u * kSupplyLimitCheckMul + kSupplyLimitCheckAdd);
+  {
+    bool distinct = true;
+    for (int32_t a = 25; a <= 100; a++)
+      for (int32_t b = a + 1; b <= 100; b++) distinct = distinct && supply_limit_check(a) != supply_limit_check(b);
+    check("supply limit: the integrity value differs for every accepted amps value (a value written under another setting is caught)", distinct);
+  }
+  check("supply limit boot validation: range first, then the integrity value (VALID only when both hold)",
+        supply_limit_defect(63, supply_limit_check(63)) == kSupplyLimitOk && supply_limit_defect(25, supply_limit_check(25)) == kSupplyLimitOk && supply_limit_defect(100, supply_limit_check(100)) == kSupplyLimitOk &&
+            supply_limit_defect(63, supply_limit_check(63) + 1u) == kSupplyLimitDefectCheck && supply_limit_defect(63, 0u) == kSupplyLimitDefectCheck && supply_limit_defect(63, supply_limit_check(64)) == kSupplyLimitDefectCheck &&
+            supply_limit_defect(24, supply_limit_check(24)) == kSupplyLimitDefectRange && supply_limit_defect(101, supply_limit_check(101)) == kSupplyLimitDefectRange &&
+            supply_limit_defect(0, supply_limit_check(0)) == kSupplyLimitDefectRange && supply_limit_defect(-1, 0u) == kSupplyLimitDefectRange && supply_limit_defect(2147483647, 0u) == kSupplyLimitDefectRange);
+  check("supply limit: a freshly erased flash (0 and 0) is INVALID, not a silent 0 A or a silent 63 A with a valid mark", supply_limit_defect(0, 0u) == kSupplyLimitDefectRange);
+
+  // ---- the live cap: an INVALID or out-of-range setting is the FACTORY 63 A cap, never a larger value ----
+  check("live cap: a VALID setting gives its own cap (25 A 3,000 W, 40 A 6,000 W, 63 A 11,000 W, 100 A 19,000 W)", live_cap_w(true, 25) == 3000 && live_cap_w(true, 40) == 6000 && live_cap_w(true, 63) == 11000 && live_cap_w(true, 100) == 19000);
+  check("live cap: an INVALID setting is the factory 63 A cap whatever the amps say (100 A and 25 A both read 11,000 W)", live_cap_w(false, 100) == 11000 && live_cap_w(false, 25) == 11000 && live_cap_w(false, 63) == 11000 && live_cap_w(false, 0) == 11000);
+  check("live cap: an out-of-range amps value is the factory cap even when marked VALID (a corrupt RAM value cannot raise or lower it)", live_cap_w(true, 24) == 11000 && live_cap_w(true, 101) == 11000 && live_cap_w(true, 0) == 11000 && live_cap_w(true, -5) == 11000);
+  check("bounded cap: a cap handed to the pure functions is brought into 3,000 W .. the envelope (0, negative and 2,999 W become 3,000 W; 19,001 and 100,000 become 19,000 W)",
+        bounded_cap_w(0) == 3000 && bounded_cap_w(-1) == 3000 && bounded_cap_w(2999) == 3000 && bounded_cap_w(3000) == 3000 && bounded_cap_w(11000) == 11000 && bounded_cap_w(19000) == 19000 && bounded_cap_w(19001) == 19000 &&
+            bounded_cap_w(100000) == 19000 && bounded_cap_w(-2147483647) == 3000);
+
+  // ---- the ceiling functions: the DEFAULT stays 11,000 W after a raise; the cap only ever lowers; the envelope is the last resort ----
+  check("effective_ceiling_w: 0 and below mean the 11,000 W DEFAULT (not the envelope), a value is kept up to the envelope and clamped there", effective_ceiling_w(0) == 11000 && effective_ceiling_w(-1) == 11000 &&
+        effective_ceiling_w(3000) == 3000 && effective_ceiling_w(11000) == 11000 && effective_ceiling_w(11001) == 11001 && effective_ceiling_w(18999) == 18999 && effective_ceiling_w(19000) == 19000 &&
+        effective_ceiling_w(19001) == 19000 && effective_ceiling_w(2147483647) == 19000);
+  check("ceiling in force at the factory cap (11,000 W): nothing latched 11,000 W; 3,000, 8,000 and 11,000 W kept; 11,001, 15,000, 19,000 and 25,000 W all 11,000 W (the 11 kW limit does not rest on the envelope)",
+        ceiling_in_force_w(0, 11000) == 11000 && ceiling_in_force_w(3000, 11000) == 3000 && ceiling_in_force_w(8000, 11000) == 8000 && ceiling_in_force_w(11000, 11000) == 11000 && ceiling_in_force_w(11001, 11000) == 11000 &&
+            ceiling_in_force_w(15000, 11000) == 11000 && ceiling_in_force_w(19000, 11000) == 11000 && ceiling_in_force_w(25000, 11000) == 11000);
+  check("ceiling in force at the envelope cap (19,000 W, a 100 A supply): NOTHING latched stays the 11,000 W DEFAULT (Option Y); a latch up to the cap is kept; above it 19,000 W",
+        ceiling_in_force_w(0, 19000) == 11000 && ceiling_in_force_w(11000, 19000) == 11000 && ceiling_in_force_w(15000, 19000) == 15000 && ceiling_in_force_w(19000, 19000) == 19000 && ceiling_in_force_w(19001, 19000) == 19000 &&
+            ceiling_in_force_w(25000, 19000) == 19000);
+  check("ceiling in force at intermediate caps: 12,000 W cap keeps 12,000 and lowers 15,000; a 6,000 W cap lowers the 11,000 W default to 6,000 W and keeps 5,000 W",
+        ceiling_in_force_w(12000, 12000) == 12000 && ceiling_in_force_w(15000, 12000) == 12000 && ceiling_in_force_w(0, 12000) == 11000 && ceiling_in_force_w(0, 6000) == 6000 && ceiling_in_force_w(8000, 6000) == 6000 &&
+            ceiling_in_force_w(5000, 6000) == 5000 && ceiling_in_force_w(0, 3000) == 3000);
+  check("ceiling in force with a corrupt cap: never 0, never above the envelope (a cap of 0 or below is 3,000 W; 100,000 W is the envelope)", ceiling_in_force_w(0, 0) == 3000 && ceiling_in_force_w(0, -1) == 3000 && ceiling_in_force_w(15000, 0) == 3000 &&
+        ceiling_in_force_w(15000, 100000) == 15000 && ceiling_in_force_w(25000, 100000) == 19000 && ceiling_in_force_w(0, 100000) == 11000);
+  check("ceiling fact, a lease open: the ceiling in force (never 0)", ceiling_fact_w(true, 0, 11000) == 11000 && ceiling_fact_w(true, 15000, 11000) == 11000 && ceiling_fact_w(true, 15000, 19000) == 15000 && ceiling_fact_w(true, 0, 19000) == 11000 &&
+        ceiling_fact_w(true, 8000, 6000) == 6000 && ceiling_fact_w(true, 0, 6000) == 6000);
+  check("ceiling fact, NOTHING open (Free Power, Dump, idle): 0 (= the 11,000 W default, exactly as before) at a cap of 11,000 W or more, also at 19,000 W (the default does not follow a raised setting)",
+        ceiling_fact_w(false, 0, 11000) == 0 && ceiling_fact_w(false, 0, 12000) == 0 && ceiling_fact_w(false, 0, 19000) == 0 && ceiling_fact_w(false, 15000, 19000) == 0 && ceiling_fact_w(false, 15000, 11000) == 0);
+  check("ceiling fact, NOTHING open and a cap BELOW 11,000 W (decision: a lower cap bounds every gate, Free Power and Dump too, and the episode record they open): the cap itself, never 0",
+        ceiling_fact_w(false, 0, 10000) == 10000 && ceiling_fact_w(false, 0, 6000) == 6000 && ceiling_fact_w(false, 0, 3000) == 3000 && ceiling_fact_w(false, 0, 10999) == 10999 && ceiling_fact_w(false, 0, 0) == 3000 &&
+            ceiling_fact_w(false, 9000, 6000) == 6000);
+
+  // ---- the decision of a change request ----
+  {
+    bool reduction_free = true, raise_gated = true, range_first = true, invalid_gated = true, same_free = true;
+    for (int armed = 0; armed < 2; armed++) {
+      for (int idle = 0; idle < 2; idle++) {
+        for (int32_t cur = 25; cur <= 100; cur += 15) {
+          for (int32_t req = 25; req <= 100; req++) {
+            const uint8_t d = supply_limit_decide(true, req, cur, true, armed != 0, idle != 0);
+            if (req < cur) reduction_free = reduction_free && d == kSupplyRefuseNone;
+            if (req == cur) same_free = same_free && d == kSupplyRefuseNone;
+            if (req > cur) raise_gated = raise_gated && d == (!armed ? kSupplyRefuseNotArmed : (!idle ? kSupplyRefuseBusy : kSupplyRefuseNone));
+          }
+          range_first = range_first && supply_limit_decide(true, 24, cur, true, armed != 0, idle != 0) == kSupplyRefuseRange && supply_limit_decide(true, 101, cur, true, armed != 0, idle != 0) == kSupplyRefuseRange &&
+                        supply_limit_decide(false, 63, cur, true, armed != 0, idle != 0) == kSupplyRefuseRange && supply_limit_decide(false, 200, cur, false, armed != 0, idle != 0) == kSupplyRefuseRange;
+          for (int32_t req = 25; req <= 100; req += 5)
+            invalid_gated = invalid_gated && supply_limit_decide(true, req, cur, false, armed != 0, idle != 0) == (!armed ? kSupplyRefuseNotArmed : (!idle ? kSupplyRefuseBusy : kSupplyRefuseNone));
+        }
+      }
+    }
+    check("supply limit decide: a REDUCTION of a valid setting is ALWAYS accepted (armed or not, idle or not)", reduction_free);
+    check("supply limit decide: setting the same value again is accepted without the arm", same_free);
+    check("supply limit decide: a RAISE needs the arm first (NOT_ARMED) and then an idle system (BUSY): both, every raise of every value", raise_gated);
+    check("supply limit decide: a request that is not a number or outside 25 to 100 A is refused for its range before anything else (not armed, busy or idle alike)", range_first);
+    check("supply limit decide: leaving INVALID (any value, also a lower one or the same one) needs the arm AND an idle system", invalid_gated);
+    check("supply limit decide: golden: 64 over 63 unarmed NOT_ARMED, armed and busy BUSY, armed and idle OK; 62 under 63 OK unarmed and busy; 63 over an INVALID 63 unarmed NOT_ARMED",
+          supply_limit_decide(true, 64, 63, true, false, true) == kSupplyRefuseNotArmed && supply_limit_decide(true, 64, 63, true, true, false) == kSupplyRefuseBusy && supply_limit_decide(true, 64, 63, true, true, true) == kSupplyRefuseNone &&
+              supply_limit_decide(true, 62, 63, true, false, false) == kSupplyRefuseNone && supply_limit_decide(true, 63, 63, false, false, true) == kSupplyRefuseNotArmed);
+  }
+
+  // ---- the lease sidecar: the live cap bounds what is stored; the record bound is the envelope ----
+  {
+    const LeaseRecordV2 a = sc_want(11000, 11000), b = sc_want(11001, 11000), c = sc_want(15000, 19000), d = sc_want(19000, 19000), e = sc_want(19001, 19000), f = sc_want(15000, 12000), g = sc_want(12000, 12000);
+    check("lease sidecar at cap 11000: 11,000 W is stored, 11,001 W (above the cap) is stored as none (0)", a.latched_ceiling_w == 11000 && b.latched_ceiling_w == 0);
+    check("lease sidecar at cap 19000: 15,000 W and the envelope 19,000 W are stored (a record may hold them), 19,001 W is stored as none (above the envelope)", c.latched_ceiling_w == 15000 && d.latched_ceiling_w == 19000 && e.latched_ceiling_w == 0);
+    check("lease sidecar at cap 12000: 12,000 W is stored, 15,000 W (above the cap) is stored as none", g.latched_ceiling_w == 12000 && f.latched_ceiling_w == 0);
+    check("lease sidecar at the lowest caps: 3,000 W is stored at cap 3000, 5,000 W is not; a corrupt cap of 0 counts as 3,000 W; a corrupt cap of 100,000 counts as the envelope (15,000 W stored, 19,001 W not)",
+          sc_want(3000, 3000).latched_ceiling_w == 3000 && sc_want(5000, 3000).latched_ceiling_w == 0 && sc_want(3000, 0).latched_ceiling_w == 3000 && sc_want(8000, 0).latched_ceiling_w == 0 &&
+              sc_want(15000, 100000).latched_ceiling_w == 15000 && sc_want(19001, 100000).latched_ceiling_w == 0 && sc_want(2999, 19000).latched_ceiling_w == 0);
+    check("lease sidecar: every wanted record above is a readable record (a ceiling above the cap is stored as none, never as a defect)",
+          lease_defect(a) == SM_NONE && lease_defect(b) == SM_NONE && lease_defect(c) == SM_NONE && lease_defect(d) == SM_NONE && lease_defect(e) == SM_NONE && lease_defect(f) == SM_NONE && lease_defect(g) == SM_NONE);
+    R1LeaseIn dflt = open_lease_in();
+    dflt.ceiling_w = 12000;
+    check("lease sidecar: the DEFAULT cap of the input is the factory 11,000 W (an old caller keeps the 11 kW bound): 12,000 W is stored as none", R1LeaseIn{}.cap_w == 11000u && r1_lease_want(dflt).latched_ceiling_w == 0);
+
+    // the boot restore: the stored latch is brought DOWN to the live cap, never dropped and never raised
+    check("lease restore at the factory cap: a latch of 15,000 W stored under a raised limit comes back as 11,000 W; the default argument is the factory cap too",
+          lease_restore_ceiling(RL_OK, c, true, 185, 11000) == 11000 && lease_restore_ceiling(RL_OK, c, true, 185) == 11000 && lease_restore_ceiling(RL_OK, d, true, 185) == 11000);
+    check("lease restore at a raised cap: 15,000 W stays 15,000 W at 19,000 W and at 15,000 W; at 12,000 W it is brought down to 12,000 W; at 3,000 W to 3,000 W",
+          lease_restore_ceiling(RL_OK, c, true, 185, 19000) == 15000 && lease_restore_ceiling(RL_OK, c, true, 185, 15000) == 15000 && lease_restore_ceiling(RL_OK, c, true, 185, 12000) == 12000 &&
+              lease_restore_ceiling(RL_OK, c, true, 185, 3000) == 3000 && lease_restore_ceiling(RL_OK, d, true, 185, 19000) == 19000);
+    check("lease restore: a stored latch is never RAISED to the cap (8,000 W stays 8,000 W at 19,000 W), a corrupt cap of 0 counts as 3,000 W, one of 100,000 as the envelope",
+          lease_restore_ceiling(RL_OK, sc_want(8000, 11000), true, 185, 19000) == 8000 && lease_restore_ceiling(RL_OK, sc_want(8000, 11000), true, 185, 0) == 3000 &&
+              lease_restore_ceiling(RL_OK, d, true, 185, 100000) == 19000 && lease_restore_ceiling(RL_OK, sc_want(8000, 11000), true, 185, 100000) == 8000);
+    check("lease restore: nothing from an unreadable load, a closed lease or another lease, whatever the cap", lease_restore_ceiling(RL_READ_ERROR, c, true, 185, 19000) == 0 && lease_restore_ceiling(RL_OK, c, false, 185, 19000) == 0 &&
+          lease_restore_ceiling(RL_OK, c, true, 150, 19000) == 0);
+    LeaseRecordV2 over = c;
+    over.latched_ceiling_w = 19001;
+    over = seal_lease(over);
+    check("lease restore: a sealed record above the ENVELOPE is a defect and restores nothing even at the envelope cap (the record bound is the envelope)", lease_defect(over) != SM_NONE && lease_restore_ceiling(RL_OK, over, true, 185, 19000) == 0);
+    check("lease record after a reduction and a reboot: a lease latched at 15,000 W is still a READABLE record (not a defect) and restores as the new 11,000 W cap", lease_defect(c) == SM_NONE && lease_restore_ceiling(RL_OK, c, true, 185, 11000) == 11000);
+  }
+
+  // ---- the governor: the fact is the ceiling in force; the pure function clamps at the envelope as the last resort ----
+  check("governor at the factory cap, nothing open (fact 0): 11,000 W is not a breach, 11,001 W is (the 11 kW pin, unchanged)", !sc_breach(ceiling_fact_w(false, 0, 11000), 11000, 0) && sc_breach(ceiling_fact_w(false, 0, 11000), 11001, 0));
+  check("governor at a RAISED cap (19,000 W), nothing open: the DEFAULT 11,000 W still holds (11,001 W is a breach): the setting alone never raises a gate", !sc_breach(ceiling_fact_w(false, 0, 19000), 11000, 0) && sc_breach(ceiling_fact_w(false, 0, 19000), 11001, 0));
+  check("governor at a raised cap with a lease latched at 15,000 W: 15,000 W is not a breach, 15,001 W is; the latest sample may be 500 W above (15,500 W no, 15,501 W yes); 11,001 W is not",
+        !sc_breach(ceiling_fact_w(true, 15000, 19000), 15000, 0) && sc_breach(ceiling_fact_w(true, 15000, 19000), 15001, 0) && !sc_breach(ceiling_fact_w(true, 15000, 19000), 5000, 15500) &&
+            sc_breach(ceiling_fact_w(true, 15000, 19000), 5000, 15501) && !sc_breach(ceiling_fact_w(true, 15000, 19000), 11001, 11001));
+  check("governor: the same lease at the factory cap is the 11,000 W ceiling (11,001 W is a breach): a REDUCTION of the setting lowers the gate at once", sc_breach(ceiling_fact_w(true, 15000, 11000), 11001, 0) && !sc_breach(ceiling_fact_w(true, 15000, 11000), 11000, 0));
+  check("governor with a lease that latched the default (0) at a raised cap: still 11,000 W", sc_breach(ceiling_fact_w(true, 0, 19000), 11001, 0) && !sc_breach(ceiling_fact_w(true, 0, 19000), 11000, 0));
+  check("governor at a cap BELOW 11,000 W, nothing open: the cap is the ceiling (6,000 W: 6,001 W is a breach), also for a lease with a latch of 8,000 W (6,000 W) and one with 5,000 W (5,000 W)",
+        !sc_breach(ceiling_fact_w(false, 0, 6000), 6000, 0) && sc_breach(ceiling_fact_w(false, 0, 6000), 6001, 0) && sc_breach(ceiling_fact_w(true, 8000, 6000), 6001, 0) && !sc_breach(ceiling_fact_w(true, 8000, 6000), 6000, 0) &&
+            sc_breach(ceiling_fact_w(true, 5000, 6000), 5001, 0) && !sc_breach(ceiling_fact_w(true, 5000, 6000), 5000, 0));
+  check("governor: the pure function alone clamps a raw latched value at the ENVELOPE (a last resort, not the limit): 19,000 W is not a breach, 19,001 W is", !sc_breach(25000, 19000, 0) && sc_breach(25000, 19001, 0));
+
+  // ---- the gates: Free Power START (sized by the ceiling fact) and its episode record ----
+  static World w;
+  init(w, true, false, 185, 0x0000);
+  tick(w, 45);
+  check("supply cap: the CT is trusted for the gate tests", w.rt.import_trusted);
+  auto safe = [&](int32_t est, uint16_t watts, uint16_t amps, int32_t fact) {
+    w.f.import_latest_w = est;
+    w.f.import_mean30_w = est;
+    w.f.ceiling_latched_w = fact;
+    return r1_fp_start_safe_a(w.rt, w.f, watts, amps);
+  };
+  check("gate at the factory cap, nothing open: house 9000 W, 8000 W at 150 A is refused (9000 + 8025 + 500 > 11000); 2475 W fits (the F-01 golden is unchanged)",
+        safe(9000, 8000, 150, ceiling_fact_w(false, 0, 11000)) == 0 && safe(2475, 8000, 150, ceiling_fact_w(false, 0, 11000)) == 150 && safe(2476, 8000, 150, ceiling_fact_w(false, 0, 11000)) == 0);
+  check("gate at a RAISED cap (19,000 W), nothing open: the same refusal and the same boundary (the default operating ceiling stays 11,000 W: Option Y)",
+        safe(9000, 8000, 150, ceiling_fact_w(false, 0, 19000)) == 0 && safe(2475, 8000, 150, ceiling_fact_w(false, 0, 19000)) == 150 && safe(2476, 8000, 150, ceiling_fact_w(false, 0, 19000)) == 0);
+  check("gate with a lease latched at 15,000 W at the raised cap: house 6900 W + 8025 W + 500 W = 15425 W is refused, 6475 W fits exactly (15000); at the factory cap (the lease bounded to 11,000 W) the same house is refused",
+        safe(6900, 8000, 150, ceiling_fact_w(true, 15000, 19000)) == 0 && safe(6475, 8000, 150, ceiling_fact_w(true, 15000, 19000)) == 150 && safe(6476, 8000, 150, ceiling_fact_w(true, 15000, 19000)) == 0 &&
+            safe(6475, 8000, 150, ceiling_fact_w(true, 15000, 11000)) == 0);
+  check("gate with a lease latched at the envelope (19,000 W) at the raised cap: house 9000 W + 8025 W + 500 W = 17525 W is accepted (150 A), 10475 W is the boundary", safe(9000, 8000, 150, ceiling_fact_w(true, 19000, 19000)) == 150 &&
+        safe(10475, 8000, 150, ceiling_fact_w(true, 19000, 19000)) == 150 && safe(10476, 8000, 150, ceiling_fact_w(true, 19000, 19000)) == 0);
+  check("gate at a cap BELOW 11,000 W with NOTHING open (6,000 W): house 2000 W + 8025 W + 500 W is refused (the same house is accepted under the 11 kW default, fact 0: the cap is what refuses it); 500 W at 9 A fits at 2000 W and exactly at 5000 W (the boundary is inclusive: 5000 + 500 + 500 = 6000), 5001 W does not",
+        safe(2000, 8000, 150, ceiling_fact_w(false, 0, 6000)) == 0 && safe(2000, 500, 9, ceiling_fact_w(false, 0, 6000)) == 9 && safe(5000, 500, 9, ceiling_fact_w(false, 0, 6000)) == 9 && safe(5001, 500, 9, ceiling_fact_w(false, 0, 6000)) == 0 && safe(2000, 8000, 150, 0) == 150);
+  {
+    set_est(w, 6000);
+    w.f.ceiling_latched_w = ceiling_fact_w(false, 0, 19000);
+    FpStartPlan p0 = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
+    check("Free Power plan at a raised cap with nothing open: identical to the factory plan (6000 W of house load: 3300 W, 64 A, reduced): the raised setting does not enlarge a plan on its own", p0.watts == 3300 && p0.amps == 64 && p0.reduced);
+    w.f.ceiling_latched_w = ceiling_fact_w(true, 19000, 19000);
+    FpStartPlan p1 = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
+    check("Free Power plan with an open lease latched at the envelope at the raised cap: 6000 + 8346 + 500 + 1000 = 15846 W fits 19,000 W: granted as asked, not reduced", p1.watts == 8000 && p1.amps == 156 && !p1.reduced);
+    w.f.ceiling_latched_w = ceiling_fact_w(true, 15000, 19000);
+    FpStartPlan p2 = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
+    check("Free Power plan with a lease latched at 15,000 W: 15846 W does not fit, so it is reduced, larger than the 11 kW plan and always inside the latch (est + AC + 500 + 1000 <= 15000)",
+          p2.reduced && p2.watts > 3300 && p2.watts < 8000 && 6000 + imax32((int32_t) p2.watts, charger_ac_w(p2.amps)) + 500 + kFpReduceAllowanceW <= 15000);
+    w.f.ceiling_latched_w = ceiling_fact_w(false, 0, 6000);
+    set_est(w, 2000);
+    FpStartPlan p3 = r1_fp_start_plan(w.rt, w.f, 8000.0f, 51.2f);
+    check("Free Power plan at a cap BELOW 11,000 W (6,000 W) with nothing open: bounded by the cap, not by the default: reduced, and 2000 + AC + 500 + 1000 <= 6000",
+          p3.reduced && p3.watts > 0 && p3.watts < 8000 && 2000 + imax32((int32_t) p3.watts, charger_ac_w(p3.amps)) + 500 + kFpReduceAllowanceW <= 6000);
+    w.f.ceiling_latched_w = 0;
+    set_est(w, 1500);
+  }
+
+  // ---- the episode record: what the recovery machine writes is the ceiling fact, bounded by the live cap in the glue ----
+  auto episode_ceiling = [&](int32_t fact_w, int32_t breach_w) -> int32_t {
+    static World x;
+    init(x, true, false, 185, 0x0000);
+    tick(x, 45);
+    x.f.obligation_open = true;
+    x.f.feature_mask = kFeatureFreePower;
+    x.f.ceiling_latched_w = fact_w;
+    r1_note_raise(x.rt, x.now);
+    set_est(x, 1000);
+    tick(x, 120);
+    set_est(x, breach_w);
+    tick(x, 120);
+    return urm_latch(x.rt.urm) ? (int32_t) x.rt.urm.rec.latched_ceiling_w : -1;
+  };
+  check("episode record at the factory cap, nothing open (fact 0): a breach above 11,000 W records the 11,000 W default", episode_ceiling(ceiling_fact_w(false, 0, 11000), 13500) == 11000);
+  check("episode record at a RAISED cap, nothing open (fact 0): the same breach records 11,000 W (the default does not follow the setting)", episode_ceiling(ceiling_fact_w(false, 0, 19000), 13500) == 11000);
+  check("episode record at a raised cap with a lease latched at 15,000 W: a breach above 15,000 W records 15,000 W (inside the envelope, a readable record)", episode_ceiling(ceiling_fact_w(true, 15000, 19000), 17500) == 15000);
+  check("episode record at a cap BELOW 11,000 W (6,000 W) with nothing open: it records the cap (6,000 W), not 0 and not 11,000 W (decided: a lower cap bounds every gate and every record)", episode_ceiling(ceiling_fact_w(false, 0, 6000), 7500) == 6000);
+}
+
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+// Supply limit, review fix (21 Dec 2026): the recovery gate (ecco_urm.h, unchanged) reads the ceiling from the RECORD the machine holds, not from the live facts. A record written under a raised setting (11,001 to 19,000 W)
+// passes the record domain check (the envelope), so the runtime brings the held ceiling DOWN to the ceiling in force now (r1_bound_record_ceiling / r1_env_live, and at the boot before the record reaches the machine):
+// the 11 kW limit at 63 A does not rest on the store-time min() alone. Pinned here: the pure function, the gate itself (urm_gate_eval) through raise, reduce, raise again and reboot, a record of 15,000 W at a cap of 11,000 W.
+// -----------------------------------------------------------------------------------------------------------------------------------------------
+static RecoveryRecordV2 sc_open_record(uint16_t ceiling_w) {
+  RecoveryRecordV2 rec = recovery_v2_clear_record(4, 2);
+  rec.state = RS_LATCHED_COMPLETE;
+  rec.reason = RR_SUPERVISION_LOST;
+  rec.result = RE_PROTECTED_COMPLETE;
+  rec.f4_slots = 1;
+  rec.latched_ceiling_w = ceiling_w;
+  return seal_recovery_v2(rec);
+}
+
+// the headroom the recovery gate computes for a restore raise of register 230 (60 -> 185 A) NOW, with the house importing est W: the facts as they are, the held ceiling bounded first, exactly as every gate evaluation
+// of the runtime does (r1_env_live); an F4 that is still pending would refuse before the headroom is computed, so the probe runs on a copy of the machine with F4 idle
+static GateOut sc_rec_gate(R1Runtime &rt, const R1Facts &f, int32_t est) {
+  R1Facts g = f;
+  g.import_latest_w = est;
+  g.import_mean30_w = est;
+  const UrmEnv e = r1_env_live(rt, g);
+  UrmMachine m = rt.urm;
+  m.f4 = F4Run{};
+  m.live.r230 = 60;
+  UrmStep s;
+  s.kind = US_WRITE;
+  s.gated = true;
+  s.raise_kind = RK_RAISE_230;
+  s.reg = 230;
+  s.value = 185;
+  s.live_a = 60;
+  return urm_gate_eval(m, s, e);
+}
+
+static uint16_t sc_boot_held(int32_t fact_w, const RecoveryRecordV2 &rec, World &b) {
+  init(b, false, false, 60, 0x0001);
+  b.rt = R1Runtime{};
+  b.f.ceiling_latched_w = fact_w;
+  R1BootIn bi;
+  bi.rec_load = RL_OK;
+  bi.rec = rec;
+  r1_boot(b.rt, b.f, bi);
+  return b.rt.urm.rec.latched_ceiling_w;
+}
+
+static void s_supply_record_bound() {
+  // ---- the pure function: min(held, ceiling in force), lowers only ----
+  {
+    const RecoveryRecordV2 r15 = sc_open_record(15000), r8 = sc_open_record(8000), r0 = sc_open_record(0), r19 = sc_open_record(19000);
+    const RecoveryRecordV2 a = r1_bound_record_ceiling(r15, 11000), b = r1_bound_record_ceiling(r15, 0), c = r1_bound_record_ceiling(r15, 15000), d = r1_bound_record_ceiling(r15, 19000), e = r1_bound_record_ceiling(r19, 15000);
+    check("record bound at the factory cap (fact 11,000 W): a held 15,000 W comes down to 11,000 W and stays a SEALED, defect-free record", a.latched_ceiling_w == 11000 && recovery_v2_defect(a) == RV2_DEFECT_NONE);
+    check("record bound with nothing open (fact 0 = the 11,000 W default): a held 15,000 W comes down to 11,000 W, sealed", b.latched_ceiling_w == 11000 && recovery_v2_defect(b) == RV2_DEFECT_NONE);
+    check("record bound with a lease latched at 15,000 W under a raised cap (fact 15,000 W): the held 15,000 W stays; a fact of 19,000 W keeps it too (never raised); the envelope 19,000 W held comes down to 15,000 W",
+          c.latched_ceiling_w == 15000 && d.latched_ceiling_w == 15000 && e.latched_ceiling_w == 15000 && recovery_v2_defect(e) == RV2_DEFECT_NONE);
+    check("record bound: a held value below the ceiling in force is never RAISED (8,000 W stays 8,000 W at 11,000 W and at 19,000 W; it comes down to 6,000 W at a cap of 6,000 W)",
+          r1_bound_record_ceiling(r8, 11000).latched_ceiling_w == 8000 && r1_bound_record_ceiling(r8, 19000).latched_ceiling_w == 8000 && r1_bound_record_ceiling(r8, 6000).latched_ceiling_w == 6000 &&
+              recovery_v2_defect(r1_bound_record_ceiling(r8, 6000)) == RV2_DEFECT_NONE);
+    check("record bound: a held 0 of an open record means the 11,000 W default: it stays 0 at 11,000 W and above, and is the cap itself at 6,000 W (never 0, never the default beyond the cap)",
+          r1_bound_record_ceiling(r0, 11000).latched_ceiling_w == 0 && r1_bound_record_ceiling(r0, 0).latched_ceiling_w == 0 && r1_bound_record_ceiling(r0, 6000).latched_ceiling_w == 6000 &&
+              r1_bound_record_ceiling(r0, 3000).latched_ceiling_w == 3000 && recovery_v2_defect(r1_bound_record_ceiling(r0, 6000)) == RV2_DEFECT_NONE);
+    const RecoveryRecordV2 clr = recovery_v2_clear_record(7, 3);
+    check("record bound: a CLEAR record holds no ceiling and is never touched (it stays 0, sealed, whatever the fact says)", r1_bound_record_ceiling(clr, 3000).latched_ceiling_w == 0 && r1_bound_record_ceiling(clr, 6000).latched_ceiling_w == 0 &&
+          recovery_v2_defect(r1_bound_record_ceiling(clr, 3000)) == RV2_DEFECT_NONE);
+    RecoveryRecordV2 mid = r15;  // a record that is mid-transition in RAM (changed after its last seal)
+    mid.result = RE_PROTECTED_PARTIAL;
+    const RecoveryRecordV2 mb = r1_bound_record_ceiling(mid, 11000);
+    check("record bound: a record that is NOT sealed at that moment (mid-transition in RAM) is lowered but not sealed by it (it keeps its state: the machine seals it at its own commit)", mb.latched_ceiling_w == 11000 && mb.binding == mid.binding &&
+          recovery_v2_defect(mb) == RV2_DEFECT_BINDING);
+    check("record bound: nothing but the held ceiling (and its seal) changes", a.state == r15.state && a.reason == r15.reason && a.result == r15.result && a.event_seq == r15.event_seq && a.unexplained_changes == r15.unexplained_changes &&
+          a.f4_slots == r15.f4_slots && a.flags == r15.flags && a.feature_mask == r15.feature_mask);
+  }
+
+  // ---- the gate itself through raise, reduce, raise again and reboot: a record of 15,000 W at a cap of 11,000 W ----
+  static World x;
+  init(x, true, false, 185, 0x0000);
+  tick(x, 45);
+  x.f.obligation_open = true;
+  x.f.feature_mask = kFeatureFreePower;
+  x.f.ceiling_latched_w = ceiling_fact_w(true, 15000, 19000);  // a lease latched at 15,000 W under a raised cap of 19,000 W
+  r1_note_raise(x.rt, x.now);
+  set_est(x, 1000);
+  tick(x, 120);
+  set_est(x, 17500);
+  tick(x, 120);
+  check("record gate, raised setting: the episode record holds 15,000 W (a readable record inside the envelope)", urm_latch(x.rt.urm) && x.rt.urm.rec.latched_ceiling_w == 15000 && recovery_v2_defect(x.rt.urm.rec) == RV2_DEFECT_NONE);
+  const RecoveryRecordV2 durable15 = x.rt.urm.rec;  // what the flash holds from here on: the durable copy is not rewritten by the bound
+  {
+    const GateOut o = sc_rec_gate(x.rt, x.f, 5000);
+    check("record gate, raised setting: the restore gate has 9,500 W of headroom at a house import of 5,000 W (15,000 - 5,000 - 500)", o.headroom_valid && o.headroom_w == 9500);
+  }
+  x.f.ceiling_latched_w = ceiling_fact_w(true, 15000, 11000);  // the setting is REDUCED to 63 A (a reduction needs no arm): the glue's fact is 11,000 W at once
+  tick(x, 2);
+  {
+    const GateOut o = sc_rec_gate(x.rt, x.f, 5000);
+    check("record gate after a REDUCTION to 63 A: the held ceiling is 11,000 W and the gate has 5,500 W of headroom (11,000 - 5,000 - 500), not 9,500 W: the 11 kW limit does not rest on the store-time min()", x.rt.urm.rec.latched_ceiling_w == 11000 &&
+          o.headroom_valid && o.headroom_w == 5500);
+    const GateOut p = sc_rec_gate(x.rt, x.f, 10500);
+    check("record gate after the reduction: 11,000 W is the boundary (a house import of 10,500 W leaves exactly 0 W of headroom, 10,501 W is 1 W short; under 15,000 W it would still have 4,000 W)", p.headroom_valid && p.headroom_w == 0 &&
+          sc_rec_gate(x.rt, x.f, 10501).headroom_w == -1);
+  }
+  x.f.ceiling_latched_w = ceiling_fact_w(true, 15000, 19000);  // the setting is raised AGAIN: the held ceiling is never lifted back
+  tick(x, 2);
+  {
+    const GateOut o = sc_rec_gate(x.rt, x.f, 5000);
+    check("record gate after a later raise of the setting: the held ceiling stays 11,000 W (the bound only lowers): 5,500 W of headroom", x.rt.urm.rec.latched_ceiling_w == 11000 && o.headroom_valid && o.headroom_w == 5500);
+  }
+
+  // ---- a reboot: the durable record (15,000 W) is bounded by the ceiling in force at the boot, before it reaches the machine ----
+  static World b1, b2, b3, b4, b5, b6;
+  check("record gate, reboot at 63 A with a lease open (fact 11,000 W): the durable 15,000 W record is held as 11,000 W", sc_boot_held(ceiling_fact_w(true, 15000, 11000), durable15, b1) == 11000);
+  check("record gate, reboot at 63 A with nothing open (fact 0): the durable 15,000 W record is held as 11,000 W", sc_boot_held(ceiling_fact_w(false, 0, 11000), durable15, b2) == 11000);
+  check("record gate, reboot with the setting INVALID (the factory 63 A, fact 11,000 W): the durable 15,000 W record is held as 11,000 W", sc_boot_held(ceiling_fact_w(true, 15000, live_cap_w(false, 100)), durable15, b3) == 11000);
+  check("record gate, reboot under the SAME raised setting with the lease restored at 15,000 W (fact 15,000 W): the record keeps 15,000 W (the episode of that lease)", sc_boot_held(ceiling_fact_w(true, 15000, 19000), durable15, b4) == 15000);
+  check("record gate, reboot under a raised setting with nothing open (fact 0): the record is held as the 11,000 W default (the conservative choice: a closed lease no longer carries a higher ceiling)", sc_boot_held(ceiling_fact_w(false, 0, 19000), durable15, b5) == 11000);
+  check("record gate, reboot at a cap BELOW 11,000 W (6,000 W): a held 15,000 W and a held 0 are both held as the cap, 6,000 W", sc_boot_held(ceiling_fact_w(false, 0, 6000), durable15, b6) == 6000 && sc_boot_held(ceiling_fact_w(false, 0, 6000), sc_open_record(0), b6) == 6000);
+  tick(b1, 12);
+  {
+    const GateOut o = sc_rec_gate(b1.rt, b1.f, 5000);
+    check("record gate after the reboot at 63 A: the restore gate has 5,500 W of headroom at 5,000 W of house import (11,000 W), the same as without the setting", o.headroom_valid && o.headroom_w == 5500 && b1.rt.urm.rec.latched_ceiling_w == 11000);
+  }
+  tick(b4, 12);
+  {
+    const GateOut o = sc_rec_gate(b4.rt, b4.f, 5000);
+    check("record gate after the reboot under the raised setting with the lease restored: 9,500 W of headroom (15,000 W)", o.headroom_valid && o.headroom_w == 9500 && b4.rt.urm.rec.latched_ceiling_w == 15000);
+  }
+
+  // ---- a defective record stays defective: the bound never heals a record (it fails closed) ----
+  {
+    static World d1, d2, d3;
+    RecoveryRecordV2 bad = sc_open_record(15000);
+    bad.binding ^= 1u;  // a broken seal
+    sc_boot_held(ceiling_fact_w(false, 0, 11000), bad, d1);
+    check("record bound at boot: a record with a broken seal is NOT lowered and healed: it is still a defect (protect and hold, marker divergence)", recovery_v2_defect(bad) == RV2_DEFECT_BINDING && d1.rt.urm.rec.result == RE_BLOCKED_MARKER_DIVERGENCE && urm_latch(d1.rt.urm));
+    RecoveryRecordV2 over = sc_open_record(19000);
+    over.latched_ceiling_w = 19001;  // above the envelope: a domain defect, even though sealed
+    over = seal_recovery_v2(over);
+    sc_boot_held(ceiling_fact_w(false, 0, 11000), over, d2);
+    check("record bound at boot: a sealed record above the ENVELOPE (19,001 W) is still a domain defect (protect and hold), not lowered to a valid record", recovery_v2_defect(over) == RV2_DEFECT_DOMAIN && d2.rt.urm.rec.result == RE_BLOCKED_MARKER_DIVERGENCE && urm_latch(d2.rt.urm));
+    sc_boot_held(ceiling_fact_w(false, 0, 11000), sc_open_record(11000), d3);
+    check("record bound at boot: a record at the cap (11,000 W) is loaded as it is (the latch holds, the unexplained counter survives)", d3.rt.urm.rec.latched_ceiling_w == 11000 && urm_latch(d3.rt.urm) && d3.rt.urm.rec.unexplained_changes == 2);
+  }
+}
+
 int main() {
   s_fw4_hold_reclass();
   s_fw4_resuming_flag();
@@ -5910,6 +6296,8 @@ int main() {
   s_ct_mean();
   s_f4_does_not_wait_for_flags();
   s_link_flag();
+  s_supply_cap();
+  s_supply_record_bound();
   std::printf("SUMMARY pass=%d fail=%d\n", g_pass, g_fail);
   return g_fail > 100 ? 100 : g_fail;
 }

@@ -296,6 +296,8 @@ def recovery_v2_defect(s: RecoveryRecordV2) -> int:
     if (s.state > K.kRecordStateMax or s.reason > K.kRecoveryReasonMax or s.result > RE["DURABLE_LOST"] or s.mode_at_event > 1 or s.flags & ~RECOVERY_V2_KNOWN_FLAGS & 0xFF
             or s.feature_mask & ~0x1F & 0xFF or s.f4_slots & ~0x3F & 0xFF or s.held_back_mask & ~0xFFFFF & 0xFFFFFFFF):
         return RV2_DEFECT_CODES
+    # the domain check follows the shared constant, which is now the compile-time hard ENVELOPE (19,000 W), not 11,000 W: the record is valid up to the envelope. The live cap of the supply limit
+    # (63 A = 11,000 W at the factory value) bounds what is WRITTEN (ceiling_fact_w / ceiling_in_force_w), not what this check accepts; there is only an UPPER bound here (the 3,000 W floor belongs to the lease sidecar).
     if s.latched_ceiling_w > K.kImportCeilingMaxW:
         return RV2_DEFECT_DOMAIN
     return RV2_DEFECT_NONE if recovery_v2_invariants_hold(s) else RV2_DEFECT_INVARIANT

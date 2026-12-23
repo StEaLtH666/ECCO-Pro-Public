@@ -192,13 +192,31 @@
  ],
  "constants": [
   {
-   "evidence": "OWNER DECISION retained (SEF:9-10); MEASURED 6 Dec event 12,566 W",
+   "evidence": "OWNER DECISION retained (SEF:9-10): 63 A = 11,000 W stays the factory limit; MEASURED 6 Dec event 12,566 W. Now the compile-time HARD ENVELOPE (supply_cap_w of the 100 A hard maximum), not the limit in force",
    "name": "kImportCeilingMaxW",
    "owner": "WP1",
    "source": "GH:83",
-   "status": "FROZEN, not raised",
+   "status": "FROZEN as the hard ENVELOPE (not the enforced limit): the limit in force is min(envelope, supply_cap_w of the persisted supply limit in amps, factory 63 A = 11000 W)",
+   "unit": "W",
+   "value": "19000"
+  },
+  {
+   "evidence": "OWNER DECISION: the default operating ceiling stays 11 kW at every gate, also after the supply limit is raised",
+   "name": "kImportCeilingDefaultW",
+   "owner": "WP1",
+   "source": "GH kImportCeilingDefaultW",
+   "status": "FROZEN",
    "unit": "W",
    "value": "11000"
+  },
+  {
+   "evidence": "owner supply limit in amps (persisted on the dongle); supply_cap_w(amps) = floor((amps x 216 - 2000) / 1000) x 1000 W: 63 A = 11000 W, 100 A = 19000 W",
+   "name": "kSupplyLimitFactoryA / kSupplyLimitMinA / kSupplyLimitHardMaxA",
+   "owner": "WP1",
+   "source": "ecco_r1_contract.h",
+   "status": "FROZEN; the setting is an owner action on the dongle",
+   "unit": "A",
+   "value": "63 / 25 / 100"
   },
   {
    "evidence": "CODE GH:85 (kImportSpikeMarginW); architecture 4.4",
@@ -435,7 +453,7 @@
    "value": "3600"
   }
  ],
- "content_sha256": "e390ac2cfc4d3ffe0330b13ea6eed28f1afedc8c5326fa1592ad84be61f2d5f2",
+ "content_sha256": "31a267404b6e59d1fcdce45cef4007817984e0d8259b309df2038e81762beaef",
  "contract_id": "ecco-contract/1",
  "contract_version": "1.0.0",
  "device_slug": "ecco_clock_dongle",
@@ -1145,7 +1163,7 @@
    "exists_in_base": false,
    "ha_domain": "sensor",
    "id": "FW-050",
-   "meaning": "Headroom at the last gate evaluation: min(latched ceiling, 11000) - (import estimate + 500 W margin). Positive = a raise of that size would pass.",
+   "meaning": "Headroom at the last gate evaluation: min(latched ceiling, the live import cap: 11000 W at the factory 63 A, see FW-103) - (import estimate + 500 W margin). Positive = a raise of that size would pass.",
    "name": "ECCO Gate Headroom (W)",
    "object_id": "ecco_gate_headroom_w",
    "owner": "WP1",
@@ -1699,6 +1717,74 @@
    "owner": "WP1",
    "unit": "",
    "values": "total_increasing since boot"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "number.{dev}_supply_limit",
+   "esphome_platform": "number",
+   "exists_in_base": false,
+   "ha_domain": "number",
+   "id": "FW-100",
+   "meaning": "The incoming supply limit in amps: ONE persisted owner setting on the dongle (factory 63 A, so the cap is 11000 W). A change needs FW-101 on and nothing open (no Gentle, Free Power or Dump lease, no snapshot, no owed stop); a REDUCTION is always accepted. The cap derived from it bounds the import ceiling with min(): it never raises the default 11000 W operating ceiling.",
+   "name": "Supply Limit",
+   "object_id": "supply_limit",
+   "owner": "WP1",
+   "unit": "A",
+   "values": "25..100 in steps of 1 (factory 63)"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "switch.{dev}_supply_limit_write_enable",
+   "esphome_platform": "switch",
+   "exists_in_base": false,
+   "ha_domain": "switch",
+   "id": "FW-101",
+   "meaning": "Arm for FW-100. Self-off after 60 s or after one accepted change, restore mode ALWAYS_OFF. Turning it on writes nothing.",
+   "name": "Supply Limit Write Enable",
+   "object_id": "supply_limit_write_enable",
+   "owner": "WP1",
+   "unit": "",
+   "values": "on|off"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_supply_limit_status",
+   "esphome_platform": "text_sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-102",
+   "meaning": "VALID or INVALID with the amps, the cap in watts and the operating ceiling in watts. INVALID (unreadable, integrity mismatch, out of range or a flash sync failure) means the dongle uses the FACTORY 63 A cap (11000 W) until the owner writes a valid value.",
+   "name": "Supply Limit Status",
+   "object_id": "supply_limit_status",
+   "owner": "WP1",
+   "unit": "",
+   "values": "plain sentence, at most 200 characters, ASCII"
+  },
+  {
+   "consumers": [
+    "WP2",
+    "WP7"
+   ],
+   "entity_id": "sensor.{dev}_supply_import_cap_w",
+   "esphome_platform": "sensor",
+   "exists_in_base": false,
+   "ha_domain": "sensor",
+   "id": "FW-103",
+   "meaning": "The import cap in force, supply_cap_w = floor((amps x 216 - 2000) / 1000) x 1000 W (63 A = 11000 W, 100 A = 19000 W; the factory cap while FW-102 is INVALID). Read only; Home Assistant may follow it later.",
+   "name": "Supply Import Cap W",
+   "object_id": "supply_import_cap_w",
+   "owner": "WP1",
+   "unit": "W",
+   "values": "integer, 3000..19000"
   }
  ],
  "firmware_existing_entities_read": [

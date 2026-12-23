@@ -181,13 +181,21 @@ FCP1_KEYS = {"dump_op_ceiling_w": 4011231450, "dump_max_export_w": 2816060941, "
 # fcp2 final rework: + the persisted Stop SOC of an owed Dump restore. Known answer from ESPHome 2026.8.2's own codegen of the fcp2
 # firmware (generated main.cpp: dump_owed_stop_soc_rec->set_name_hash(2426307371UL)): 1944399030 ^ 2426307371 = 3816533917.
 FCP2_KEYS = {"dump_owed_stop_soc_rec": 3816533917}
+# Supply limit (21 Dec 2026): + the two persisted globals of the incoming supply limit, `supply_limit_a` (the setting in amps) and `supply_limit_check` (its integrity value, written last). Their keys are
+# 1944399030 ^ md5(id)[:8] (the same formula that reproduces the known answers above, e.g. dump_limits_check 825640247): supply_limit_a 323609930, supply_limit_check 2957875939. They are pinned on their
+# own below and left out of the historic restore-globals check, whose exact text another suite pins; they stay in RESTORE_GLOBALS, so every collision check covers them. NOTE: derived from the
+# ESPHome codegen formula, not read from a generated main.cpp (no esphome compile in this stage): the coordinator's compile confirms it (generated main.cpp: set_name_hash 1621936636UL for supply_limit_a and 3282613845UL for supply_limit_check).
+SUPPLY_KEYS = {"supply_limit_a": 323609930, "supply_limit_check": 2957875939}
 check("restore_value globals of every firmware YAML: exactly reg244_last_applied_value / _valid, keys "
       "1944399030 ^ md5(id)[:8] = 1425646640 / 1452813359 (known answers from ESPHome 2026.8.2's own codegen), plus fcp1's four "
       "persisted Dump operating-limit globals and fcp2's persisted Stop SOC record at their own known-answer keys, all distinct",
-      RESTORE_GLOBALS == sorted(["reg244_last_applied_valid", "reg244_last_applied_value", *FCP1_KEYS, *FCP2_KEYS])
+      [g for g in RESTORE_GLOBALS if g not in SUPPLY_KEYS] == sorted(["reg244_last_applied_valid", "reg244_last_applied_value", *FCP1_KEYS, *FCP2_KEYS])
       and (globals_key("reg244_last_applied_value"), globals_key("reg244_last_applied_valid")) == (1425646640, 1452813359)
       and all(globals_key(k) == v for k, v in {**FCP1_KEYS, **FCP2_KEYS}.items())
       and len({globals_key(k) for k in RESTORE_GLOBALS}) == len(RESTORE_GLOBALS))
+check("the supply limit's two persisted globals (the setting in amps and its integrity value) are restore_value globals at their own keys, distinct from every other persisted global",
+      all(g in RESTORE_GLOBALS for g in SUPPLY_KEYS) and all(globals_key(k) == v for k, v in SUPPLY_KEYS.items())
+      and len({globals_key(k) for k in RESTORE_GLOBALS}) == len(RESTORE_GLOBALS) and len(RESTORE_GLOBALS) == 2 + len(FCP1_KEYS) + len(FCP2_KEYS) + len(SUPPLY_KEYS))
 ENTITIES = set()
 for doc in YAMLS.values():
     for plat in ("number", "select"):
@@ -212,6 +220,13 @@ check("fcp2's Restart Override Arm is ALWAYS_OFF (no preference key) and the onl
       FCP2_ARM in ENTITIES and any(e.get("name") == FCP2_ARM[1] and e.get("restore_mode") == "ALWAYS_OFF"
                                    for doc in YAMLS.values() for e in doc.get("switch") or []))
 n_sw -= 1 if FCP2_ARM in ENTITIES else 0
+# supply limit (21 Dec 2026): one more template switch, `Supply Limit Write Enable` (supply_limit_arm, restore_mode ALWAYS_OFF: no preference key is created for it); the number `Supply Limit` is a
+# template number WITHOUT restore_value (its value lives in the persisted global supply_limit_a), so it is not an entity preference at all. The arm is checked on its own and left out of the historic count.
+SUPPLY_ARM = ("switch", "Supply Limit Write Enable")
+check("the supply limit's Write Enable is ALWAYS_OFF (no preference key) and the only switch the supply limit adds; the Supply Limit number has no restore_value (no preference key)",
+      SUPPLY_ARM in ENTITIES and any(e.get("name") == SUPPLY_ARM[1] and e.get("restore_mode") == "ALWAYS_OFF" for doc in YAMLS.values() for e in doc.get("switch") or [])
+      and ("number", "Supply Limit") not in ENTITIES and any(e.get("name") == "Supply Limit" and not e.get("restore_value") for doc in YAMLS.values() for e in doc.get("number") or []))
+n_sw -= 1 if SUPPLY_ARM in ENTITIES else 0
 # gcl1 (Gentle Smart Charging, S3): two more template switches, `Gentle Charge Write Enable` and `Gentle Charge Recovery Arm` (both restore_mode
 # ALWAYS_OFF: no preference key is created for them), and two more restore_value numbers, `Gentle Charge Maximum Current` and `Gentle Charge Minimum
 # Current` (each gets an object-id key and a raw-name key: they are in ENTITIES and so in the collision checks below). The arms are checked on their own

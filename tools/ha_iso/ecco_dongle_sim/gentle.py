@@ -144,18 +144,26 @@ class GentleMixin:
         self.lease = {"kind": "GENTLE", "request_a": self.live.r230, "opened_ms": self.up_ms(), "target_soc": pl["target"], "window_end": pl["window_end"],
                       "ceiling_w": GM.import_ceiling_latch(pl["import_w"]) if pl["import_w"] else 0, "plan_seq": pl["seq"], "last_eval_seq": 0, "changes": 0, "forced_dec": 0,
                       "ordinary": 0, "last_write_t": None}
-        self.lease["ceiling_w"] = min(self.lease["ceiling_w"], K.kImportCeilingMaxW)            # [DOC] the 11 kW ceiling is never raised
+        if self.lease["ceiling_w"]:
+            self.lease["ceiling_w"] = min(self.lease["ceiling_w"], K.bounded_cap_w(self.supply_cap_w))  # [DOC] the live cap of the supply limit bounds the latch (the factory 63 A cap is 11 kW); 0 = none = the default
         self.lease_end_pending = False
         self.native_a = self.live.r230
         self.target_stop_done = False
         self.target_seen_ms = None
         self.gentle_last_reason = f"{GM.reason_name(GM.R_ACCEPT)}: lease started; nothing written to the inverter"
 
+    def set_supply_cap_w(self, cap_w: int) -> None:
+        """A scenario changes the live cap of the supply limit (the firmware: the number's set_action, or the boot validation): an open lease's latched ceiling is LOWERED to the new cap at once and never
+        raised by a later raise of the cap (the glue's `if (latch > cap) latch = bounded cap` and the 1 s standing clamp). The simulator models the factory 63 A cap (11,000 W) by default."""
+        self.supply_cap_w = cap_w
+        if self.lease and self.lease["ceiling_w"] and self.lease["ceiling_w"] > K.bounded_cap_w(cap_w):
+            self.lease["ceiling_w"] = K.bounded_cap_w(cap_w)
+
     def lease_open_scripted(self, request_a: int, target_soc: int, window_h: float) -> None:
         """The scenario flag `lease`: a lease that is already running at request_a (a plan stored, START done earlier). [ASSUMED] scripted past."""
         now = self.epoch()
         self.plan = {"seq": 1, "target": target_soc, "aim": now + int(window_h * 1800), "window_end": now + int(window_h * 3600), "ceiling_a": 185, "floor_a": 120,
-                     "request": request_a, "import_w": K.kImportCeilingMaxW, "t": self.clock()}
+                     "request": request_a, "import_w": K.kImportCeilingDefaultW, "t": self.clock()}
         self.live.r230 = 185
         self.lease_open_from_plan()
         self.live.r230 = min(request_a, 185)

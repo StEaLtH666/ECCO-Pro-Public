@@ -36,8 +36,15 @@ Round 8 of the firmware lane (FW8, the part J review of dev/v1-rc bb0a4f34, REVI
   * FW8-01 [CODE r1_bt_next, r1_env, urm_gate_eval]: the battery's discharge is not counted for a re-tick of a tickable slot only on the slot times of the step's own fresh read (the baseline) or a cache that shows the saved profile's
     times (the recovery manager: UrmEnv.times_view_ok); with a cache that is behind (cache_times) the rule is the one of any other slot: the battery covering the house counts, the whole old test applies.
   Not ported: FW8-02 is a branch of the Dump restore script (the DEFERRED text for an original register 244 of 0), which the simulator does not run (see PORT_BASIS.json not_ported).
+
+Supply limit, review fix of 21 Dec 2026:
+  * [CODE r1_bound_record_ceiling, r1_env_live, r1_boot]: the recovery gate (urm_gate_eval) reads the ceiling from the HELD RECORD (urm.rec.latched_ceiling_w), whose domain check only has the compile-time hard envelope as its bound, so
+    r1_env() first brings the held ceiling down to the ceiling in force now (min(record, effective_ceiling_w(the ceiling fact)); only an open record, only ever lowering, a held 0 reads as the 11,000 W default, the seal is renewed only
+    if the record was sealed). The simulator has no durable record load at boot (the boot bound of the firmware is proven by the runtime harness).
 """
 from __future__ import annotations
+
+from dataclasses import replace
 
 from ._models import CAP, F, G, K, P, S, U
 
@@ -397,7 +404,9 @@ class R1Mixin:
         return self.r1_obligation_for_urm() or self.r1_record_open()
 
     def latched_ceiling_w(self) -> int:
-        return self.lease["ceiling_w"] if self.lease else 0
+        """The latched-ceiling FACT the glue hands the runtime (ecco_r1::ceiling_fact_w): the ceiling in force while a lease is open (min(latch or the 11,000 W default, the live cap)); nothing open: 0 (= the default)
+        unless the live cap is below the default (then the cap)."""
+        return K.ceiling_fact_w(bool(self.lease), self.lease["ceiling_w"] if self.lease else 0, self.supply_cap_w)
 
     def slot_facts(self) -> None:
         """[CODE r1_slot_facts_apply] tickable_mask, secs_to_slot_end, slot_end_epoch, grid_slot_target from the live TOU table and the local time."""
@@ -461,7 +470,22 @@ class R1Mixin:
                 m |= 1 << i
         return m
 
+    def r1_bound_record_ceiling(self) -> None:
+        """[CODE r1_bound_record_ceiling] min(held ceiling of the open recovery record, the ceiling in force now): the recovery gate reads the record, not the facts. Only an open record, only ever lowering; a held 0 is the
+        11,000 W default; the seal is renewed only if the record was sealed before (a record that is mid-transition keeps its state)."""
+        rec = self.urm.rec
+        if rec.state == RS["CLEAR"]:
+            return
+        bound = K.effective_ceiling_w(self.latched_ceiling_w())
+        held = K.kImportCeilingDefaultW if rec.latched_ceiling_w == 0 else rec.latched_ceiling_w
+        if held <= bound:
+            return
+        sealed = rec.binding == P.recovery_v2_binding(rec)
+        low = replace(rec, latched_ceiling_w=bound)
+        self.urm.rec = P.seal_recovery_v2(low) if sealed else low
+
     def r1_env(self) -> "U.UrmEnv":
+        self.r1_bound_record_ceiling()   # [CODE r1_env_live] every gate evaluation goes through an environment built here
         e = U.UrmEnv(now_ms=self.up_ms(), bus_free=self.bus_free, obligation_open=self.r1_obligation_for_urm(), profile_class=self.profile_cls,
                      profile=self.profile if self.profile is not None else P.FallbackProfileV2(), ct_fresh=self.ct_fresh_raise, ownership_ok=True,
                      import_latest_w=self.latest_w, import_mean30_w=self.mean30_w, tickable_mask=self.tickable_mask, secs_to_slot_end=self.secs_to_slot_end,

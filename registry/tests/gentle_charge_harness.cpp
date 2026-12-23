@@ -98,6 +98,7 @@ PlanIn read_plan(Args &x) {
   p.now_epoch = x.U32();
   p.last_seq = x.U32();
   p.latched_window_end = x.U32();
+  p.supply_cap_w = x.U32();
   return p;
 }
 

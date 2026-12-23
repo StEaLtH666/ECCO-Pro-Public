@@ -103,6 +103,7 @@ class Dongle(R1Mixin, LegacyMixin, GentleMixin):
         self.arm_t: dict = {}
         self.planned_slot_end_epoch = 0
         self.lease = None                   # dict when a Gentle lease is open
+        self.supply_cap_w = K.kImportCeilingDefaultW  # the LIVE import cap of the supply limit (supply limit change, 21 Dec 2026): the simulator models the FACTORY 63 A setting (11,000 W); a scenario may set another cap
         self.lease_adjust = ""
         self.lease_end_pending = False
         self.original_a = 185
@@ -487,7 +488,7 @@ class Dongle(R1Mixin, LegacyMixin, GentleMixin):
         if self.lease:
             P_("gentle_charge_commanded_current", self.live.r230)
             P_("gentle_charge_original_current", self.original_a)
-            P_("gentle_charge_import_ceiling_in_force", self.lease["ceiling_w"] or K.kImportCeilingMaxW)
+            P_("gentle_charge_import_ceiling_in_force", self.lease["ceiling_w"] or K.kImportCeilingDefaultW)
             P_("gentle_charge_changes_this_lease", self.lease["changes"])
             P_("gentle_charge_forced_decreases", self.lease["forced_dec"])
         P_("ecco_planned_stop_owed_slots", S.slots_text(self.planned.owed_mask if self.planned.state == S.PSS_OWED else 0, 24))

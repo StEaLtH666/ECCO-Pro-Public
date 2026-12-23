@@ -3,7 +3,9 @@
  "note": "Golden vectors for ecco_safe_release.h and registry/safe_release_model.py. Expectations were computed by hand from R1_CONTRACT 4.4 and 5 (arithmetic in `why`). Published for Home Assistant simulators too (T-001).",
  "constants": {
   "margin_w": 500,
-  "ceiling_max_w": 11000,
+  "ceiling_default_w": 11000,
+  "ceiling_envelope_w": 19000,
+  "supply_cap_factory_w": 11000,
   "plateau_w": 8985,
   "w_per_a": 53.5,
   "ct_fresh_newest_s": 20,
@@ -262,8 +264,37 @@
    }
   },
   {
-   "name": "G08 a latched ceiling above 11000 W is never honoured (15000 -> 11000)",
-   "why": "same as G01 with cap 11000",
+   "name": "G08 a latched ceiling above 11000 W at the factory 11000 W cap is the 11000 W ceiling (the glue hands the gate the fact min(15000, cap 11000) = 11000)",
+   "why": "same as G01 with cap 11000 (supply limit change, 21 Dec 2026: the gate takes the ceiling fact already bounded by the LIVE cap of the supply limit; the pure function only clamps at the 19000 W envelope)",
+   "in": {
+    "kind": 0,
+    "live_a": 60,
+    "target_a": 185,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 4600,
+    "import_mean30_w": 4600,
+    "ceiling_latched_w": 11000
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 4600,
+    "headroom_w": 5900,
+    "safe_a": 185
+   }
+  },
+  {
+   "name": "G08b a lease latched at 15000 W under a raised supply limit (cap 19000 W) is the 15000 W ceiling",
+   "why": "same as G01 with cap 15000: headroom 15000-(4600+500)=9900; 4600+5775+500=10875<=15000 -> ALLOW",
    "in": {
     "kind": 0,
     "live_a": 60,
@@ -286,8 +317,182 @@
     "reason": 0,
     "allowed_a": 185,
     "estimate_w": 4600,
+    "headroom_w": 9900,
+    "safe_a": 185
+   }
+  },
+  {
+   "name": "G08c a fact above the 19000 W envelope is clamped at the envelope",
+   "why": "cap 19000: headroom 19000-(4600+500)=13900; 4600+5775+500=10875<=19000 -> ALLOW",
+   "in": {
+    "kind": 0,
+    "live_a": 60,
+    "target_a": 185,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 4600,
+    "import_mean30_w": 4600,
+    "ceiling_latched_w": 25000
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 4600,
+    "headroom_w": 13900,
+    "safe_a": 185
+   }
+  },
+  {
+   "name": "G08d nothing latched (0) is the 11000 W default, also after the supply limit was raised",
+   "why": "cap 11000: headroom 11000-(4600+500)=5900",
+   "in": {
+    "kind": 0,
+    "live_a": 60,
+    "target_a": 185,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 4600,
+    "import_mean30_w": 4600,
+    "ceiling_latched_w": 0
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 4600,
     "headroom_w": 5900,
     "safe_a": 185
+   }
+  },
+  {
+   "name": "G08e 60 -> 185 A at import 8500 with a 15000 W ceiling passes",
+   "why": "delta=8985-3210=5775; 8500+5775+500=14775<=15000 -> ALLOW; headroom 15000-9000=6000",
+   "in": {
+    "kind": 0,
+    "live_a": 60,
+    "target_a": 185,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 8500,
+    "import_mean30_w": 8500,
+    "ceiling_latched_w": 15000
+   },
+   "expect": {
+    "decision": 1,
+    "reason": 0,
+    "allowed_a": 185,
+    "estimate_w": 8500,
+    "headroom_w": 6000,
+    "safe_a": 185
+   }
+  },
+  {
+   "name": "G08f the same raise at the 11000 W ceiling is sized down to 95 A",
+   "why": "AC(i)-3210<=11000-500-8500=2000 -> AC(i)<=5210 -> 95 (ceil(5082.5)=5083) fits, 100 (5350) does not -> SIZED; headroom 11000-9000=2000",
+   "in": {
+    "kind": 0,
+    "live_a": 60,
+    "target_a": 185,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 8500,
+    "import_mean30_w": 8500,
+    "ceiling_latched_w": 11000
+   },
+   "expect": {
+    "decision": 2,
+    "reason": 99,
+    "allowed_a": 95,
+    "estimate_w": 8500,
+    "headroom_w": 2000,
+    "safe_a": 95
+   }
+  },
+  {
+   "name": "G08g nothing latched (0) gives the same sized 95 A (the default 11000 W does not follow a raised setting)",
+   "why": "as G08f",
+   "in": {
+    "kind": 0,
+    "live_a": 60,
+    "target_a": 185,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 8500,
+    "import_mean30_w": 8500,
+    "ceiling_latched_w": 0
+   },
+   "expect": {
+    "decision": 2,
+    "reason": 99,
+    "allowed_a": 95,
+    "estimate_w": 8500,
+    "headroom_w": 2000,
+    "safe_a": 95
+   }
+  },
+  {
+   "name": "G08h a ceiling fact of 3000 W (a 25 A supply limit) holds a raise at import 2600",
+   "why": "AC(65)=3478, delta 268: 2600+268+500=3368>3000, so nothing above the live 60 A fits -> HOLD; headroom 3000-(2600+500)=-100; i_safe 55 (AC(55)=2943, delta -267: 2600-267+500=2833<=3000)",
+   "in": {
+    "kind": 0,
+    "live_a": 60,
+    "target_a": 185,
+    "power_old_w": 0,
+    "power_new_w": 0,
+    "grid_active": true,
+    "latch_set": false,
+    "latch_exempt": false,
+    "f4_pending": false,
+    "ct_fresh": true,
+    "bus_quiet": true,
+    "ownership_ok": true,
+    "import_latest_w": 2600,
+    "import_mean30_w": 2600,
+    "ceiling_latched_w": 3000
+   },
+   "expect": {
+    "decision": 3,
+    "reason": 99,
+    "allowed_a": 60,
+    "estimate_w": 2600,
+    "headroom_w": -100,
+    "safe_a": 55
    }
   },
   {
@@ -1073,6 +1278,69 @@
    "target": 102,
    "expect": 100,
    "why": "top=100"
+  },
+  {
+   "name": "S9 nothing latched (0) is the 11000 W default (as S2)",
+   "est": 3200,
+   "ceil": 0,
+   "live": 0,
+   "target": 185,
+   "expect": 135,
+   "why": "as S2: AC(i)<=7300 -> 135"
+  },
+  {
+   "name": "S10 a 15000 W ceiling, import 3200",
+   "est": 3200,
+   "ceil": 15000,
+   "live": 0,
+   "target": 185,
+   "expect": 185,
+   "why": "3200+8985+500=12685<=15000"
+  },
+  {
+   "name": "S11 a 15000 W ceiling, import 8500",
+   "est": 8500,
+   "ceil": 15000,
+   "live": 0,
+   "target": 185,
+   "expect": 110,
+   "why": "AC(i)<=15000-500-8500=6000 -> 110 (5885) fits, 115 (ceil(6152.5)=6153) does not"
+  },
+  {
+   "name": "S12 a ceiling above the 19000 W envelope is the envelope",
+   "est": 11000,
+   "ceil": 99999,
+   "live": 0,
+   "target": 185,
+   "expect": 140,
+   "why": "AC(i)<=19000-500-11000=7500 -> 140 (7490) fits, 145 (7759) does not (unclamped it would be 185)"
+  },
+  {
+   "name": "S13 exactly the 19000 W envelope",
+   "est": 11000,
+   "ceil": 19000,
+   "live": 0,
+   "target": 185,
+   "expect": 140,
+   "why": "as S12"
+  },
+  {
+   "name": "S14 18999 W is one watt under the envelope",
+   "est": 11000,
+   "ceil": 18999,
+   "live": 0,
+   "target": 185,
+   "expect": 140,
+   "why": "AC(i)<=7499 -> 140 (7490)"
+  },
+  {
+   "name": "S15 a 3000 W ceiling (a 25 A supply limit), import 0",
+   "est": 0,
+   "ceil": 3000,
+   "live": 0,
+   "target": 185,
+   "expect": 45,
+   "why": "AC(i)<=2500 -> 45 (ceil(2407.5)=2408) fits, 50 (2675) does not"
   }
  ],
  "ac": [
