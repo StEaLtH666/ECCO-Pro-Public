@@ -18,13 +18,21 @@ export type SlotState = "idle" | "planned" | "running" | "held" | "stopped" | "n
 /**
  * What the slot says about its session, as plain data: the card draws the head and the empty states from this and never reads the kit. `headline` and `detail` are the kit's own
  * deck sentences (Production words). `engaged` is true when Free Power is doing something or has failed: scheduled, running, starting, ending, waiting for the inverter, ended for
- * safety, failed or unreadable. An idle Free Power whose start is merely held (a start condition is not met) is NOT engaged: it says why in its panel and never takes the head.
+ * safety, failed or unreadable, or armed with a dated start that is held. An idle Free Power whose start is merely held (a start condition is not met) and that has no armed schedule is NOT
+ * engaged: it says why in its panel and never takes the head.
  */
 export interface SlotStatus {
   state: SlotState;
   headline: string;
   detail: string[];
   engaged: boolean;
+  /**
+   * Free Power's own active flag is ON while the session cannot be shown as running: its restore waits for the inverter, the inverter is busy with it, or another reading cannot be read.
+   * Its settings may then still be in force and grid charging may carry on, so the head says that Free Power is still on (and never "Nothing will start"). `headline` and `detail` already say it.
+   */
+  stillOn: boolean;
+  /** A dated Free Power schedule is armed but its start is held (skip tonight, a failed start condition, an interlock): nothing runs, yet it is not idle. A low-weight head. */
+  armedHold: boolean;
 }
 
 export interface SlotContext {

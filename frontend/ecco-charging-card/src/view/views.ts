@@ -241,12 +241,13 @@ export function tonightView(ctx: ViewCtx): TemplateResult {
 /**
  * The Free Power session in words, under the Gentle line: what the kit's panel draws nothing for (a failed or unreadable session) and what its panel does not say (the settings go
  * back at the end). When Free Power speaks in the head its headline is already there, so only the detail follows; when Gentle Charging keeps the head (a recovery of its own, say) the
- * headline is the first line here, so that a failed Free Power is never only in a closed head. A held session says everything in the panel's own notice, so nothing is added
- * for it. Nothing here is a control: the panel's own buttons stay where they were.
+ * headline is the first line here, so that a failed Free Power is never only in a closed head. A held session says why in the panel's own notice, so nothing is added for it, except
+ * when Free Power's own flag is on (`stillOn`): its settings may still be in force and charging may go on, which the notice does not say. Nothing here is a control: the panel's own
+ * buttons stay where they were.
  */
 function freePowerBlock(ctx: ViewCtx, head: MasterHead): TemplateResult | typeof nothing {
   const st = ctx.slotStatus;
-  if (!st || !st.engaged || st.state === "held") return nothing;
+  if (!st || !st.engaged || (st.state === "held" && !st.stillOn)) return nothing;
   const note = head.source === "free_power" ? null : freePowerPowerNote(st, ctx.model.inputs.chargeW);
   const lines = [...(head.source === "free_power" ? [] : [st.headline]), ...st.detail, ...(note ? [note] : [])];
   if (lines.length === 0) return nothing;

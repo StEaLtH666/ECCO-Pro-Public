@@ -267,6 +267,15 @@ export const COPY = {
     pillScheduled: "Scheduled",
     pillEnded: "Ended",
     pillUnavailable: "Unavailable",
+    // Free Power's own flag is on while the session cannot be shown as running (its restore waits, the inverter is busy, a reading is missing): its settings may still be in force
+    pillStillOn: "Still on",
+    fpEnding: "Free Power is ending. Its settings are waiting to be put back.",
+    fpStarting: "Free Power is starting or ending.",
+    fpDeferredOn: "Charging may carry on until your settings are back.",
+    fpDeferredOff: "Waiting for the inverter. ECCO retries by itself.",
+    fpBusyOn: "Your original settings are put back at the end.",
+    fpUnreadableOn1: "Its settings may still be changed.",
+    fpUnreadableOn2: "If grid charging is still running, use STOP GRID CHARGING at the top.",
     idle: "No charging session is running.",
     freePowerRunning: "Free Power is running.",
     // Free Power is running but the measured charging power says otherwise: said in words, never a requested number in its place
@@ -515,8 +524,14 @@ export const T = {
 
   offHeadline: "Gentle Charging is off.",
   offDetail: "ECCO will not start a charge by itself. (Switch it on: Geek dashboard, Readiness.) The inverter still charges on its own schedule in any time slot that has grid charging ticked.",
-  // the master head's line under "Gentle Charging is off.": the short form of the same fact
-  offInverter: "The inverter still charges on its own schedule.",
+  // the master head's line under "Gentle Charging is off.": the short form of the same fact, said only as far as it is true (a time slot with grid charging ticked; none ticked, nothing charges)
+  offInverter: "The inverter still charges in any time slot that has grid charging ticked.",
+  // Free Power that is still on while it cannot be shown as running: the measured charging power (a dash when it cannot be read, never a requested number) is in the sentence
+  fpStillOnDeferred: (kw: string): string => `Free Power is still on (charging power ${kw}). Its settings are waiting to be put back.`,
+  fpOnBusy: (kw: string): string => `Free Power is on (charging power ${kw}). It is starting or ending.`,
+  fpOnUnreadable: (kw: string): string => `Free Power is on (charging power ${kw}), but part of it cannot be read right now.`,
+  // a dated Free Power is armed but its start is held
+  fpArmedHeld: (when: string | null, reason: string): string => `Free Power is armed${when ? ` for ${when}` : ""}, but held: ${reason}.`,
   noPlanHeadline: "No charge is planned: no target or finish time is set.",
   noPlanDetail: "Set the target in Settings and Scheduling.",
   zeroTargetDetail: "This slot charges nothing (target 0 %). Set the target in Settings and Scheduling.",

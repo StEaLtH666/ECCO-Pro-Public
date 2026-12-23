@@ -141,10 +141,14 @@ const SCENES: Array<[string, ReturnType<typeof states>, SlotState, boolean, RegE
   ["a start that is only held (Skip tonight)", put([[INHIBIT, "SKIP_TONIGHT"]]), "held", false, /^Held: Skip tonight is on\.$/],
   ["scheduled (armed schedule, start in the future)", put([[FP_SCHEDULE.armed, "on"], [FP_SCHEDULE.start, "2026-12-13 12:30:00"]]), "planned", true, /^Free Power starts .*12:30: 5\.0 kW for 1 h/],
   ["running", running(), "running", true, /^Free Power charging: .*, .* left, ends 12:00\.$/],
-  ["starting (the inverter is busy)", put([[FP.operation_in_progress, "on"], [FP.status, "STARTING - taking fresh inverter snapshot"]]), "held", true, /^Held: the inverter is busy\.$/],
-  ["waiting for the inverter (deferred)", put([[FP.active, "on"], [FP.write_enable, "on"], [FP.status, "END DEFERRED - Modbus bus busy with another transaction; watchdog will retry"]]), "held", true, /^Held: waiting for the inverter\.$/],
+  ["a schedule is armed but its start is held (Skip tonight)", put([[FP_SCHEDULE.armed, "on"], [FP_SCHEDULE.start, "2026-12-13 12:30:00"], [INHIBIT, "SKIP_TONIGHT"]]), "held", true, /^Free Power is armed for .*12:30, but held: Skip tonight is on\.$/],
+  ["starting (the inverter is busy, the flag is off)", put([[FP.operation_in_progress, "on"], [FP.status, "STARTING - taking fresh inverter snapshot"]]), "held", true, /^Free Power is starting or ending\.$/],
+  ["busy while the flag is on", put([[FP.active, "on"], [FP.write_enable, "on"], [FP.operation_in_progress, "on"], [FP.status, "RESTORING - writing the saved settings back"]]), "held", true, /^Free Power is on \(charging power --\)\. It is starting or ending\.$/],
+  ["waiting for the inverter (deferred, the flag is on)", put([[FP.active, "on"], [FP.write_enable, "on"], [FP.status, "END DEFERRED - Modbus bus busy with another transaction; watchdog will retry"]]), "held", true, /^Free Power is still on \(charging power --\)\. Its settings are waiting to be put back\.$/],
+  ["waiting for the inverter (deferred, the flag is off)", put([[FP.write_enable, "on"], [FP.status, "END DEFERRED - another inverter write is active"]]), "held", true, /^Free Power is ending\. Its settings are waiting to be put back\.$/],
   ["failed (recovery required)", put([[FP.write_enable, "on"], [FP.status, "RECOVERY REQUIRED - saved snapshot found"]]), "needs_you", true, /^Free Power needs you\./],
   ["unreadable (a flag is unavailable)", put([[FP.active, "unavailable"]]), "unknown", true, /^Free Power cannot be read right now\. Nothing will start\.$/],
+  ["unreadable arm switch while the flag is on", put([[FP.active, "on"], [FP.write_enable, "unavailable"]]), "unknown", true, /^Free Power is on \(charging power --\), but part of it cannot be read right now\.$/],
 ];
 
 test("status: every state the slot can reach says its state and its deck sentence; only a real session is engaged", () => {
@@ -164,6 +168,34 @@ test("status: every state the slot can reach says its state and its deck sentenc
   // a card that is not configured for Free Power has no status
   const { free_power: _f, schedule: _s, ...rest } = raw;
   assert.equal(slot.status(context(cfgOf(rest))), null);
+});
+
+test("status: while Free Power's own flag is on it is never called idle, held with nothing charging, or Nothing will start; the power is the measured one or a dash", () => {
+  const slot = new FreePowerKitSlot();
+  const at = (name: string, measuredW?: number | null) => {
+    const row = SCENES.find((r) => r[0] === name);
+    assert.ok(row, name);
+    const s = slot.status({ ...context(cfgOf(), row[1]), ...(measuredW === undefined ? {} : { measuredW }) });
+    assert.ok(s, name);
+    return s;
+  };
+  for (const name of ["busy while the flag is on", "waiting for the inverter (deferred, the flag is on)", "unreadable arm switch while the flag is on"]) {
+    const s = at(name, 2900);
+    assert.equal(s.stillOn, true, name);
+    assert.match(s.headline, /^Free Power is (still )?on \(charging power 2\.9 kW\)/, name);
+    assert.equal(at(name, null).headline.includes("(charging power --)"), true, `${name}: a power that cannot be read is a dash`);
+    assert.doesNotMatch([s.headline, ...s.detail].join(" "), /Nothing is charging|Nothing will start|8\.0 kW|8000/, name);
+  }
+  // the kit's own held and unreadable sentences stand where they are true: the flag is off
+  for (const name of ["starting (the inverter is busy, the flag is off)", "waiting for the inverter (deferred, the flag is off)", "unreadable (a flag is unavailable)", "idle", "running"]) assert.equal(at(name).stillOn, false, name);
+  // the unreadable one points at the stop control the kit itself names, in the detail
+  assert.match(at("unreadable arm switch while the flag is on").detail.join(" "), /use STOP GRID CHARGING at the top\./);
+  // the armed schedule with a held start is its own case: engaged, low weight, never stillOn
+  const armed = at("a schedule is armed but its start is held (Skip tonight)");
+  assert.deepEqual([armed.engaged, armed.armedHold, armed.stillOn], [true, true, false]);
+  // an unarmed idle Free Power whose start is merely held is neither
+  const unarmed = at("a start that is only held (Skip tonight)");
+  assert.deepEqual([unarmed.engaged, unarmed.armedHold, unarmed.stillOn], [false, false, false]);
 });
 
 test("status: the power in the running sentence is the MEASURED power, or a dash when it is unreadable or old; the requested number never appears", () => {

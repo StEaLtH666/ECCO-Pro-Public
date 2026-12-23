@@ -704,7 +704,7 @@ function compose(d: Derived, cl: Classified, strip: StripStatus | null): HeroMod
     headline,
     detail,
     tonightHeadline,
-    // while Gentle Charging is off the head says so and says what still happens: the inverter charges on its own schedule (the Gentle page's `summary` stays the bare sentence)
+    // while Gentle Charging is off the head says so and says what still happens, as far as it is true: the inverter charges in any time slot that has grid charging ticked (the Gentle page's `summary` stays the bare sentence)
     master: { headline: masterHeadline, sub: state === "off" ? `${T.offHeadline} ${T.offInverter}` : summaryLine(d, state), pill: masterPill, autoOpen: running || loud || inp.freePowerActive === true || inp.dumpActive === true },
     note: null,
     refusal,
@@ -784,6 +784,15 @@ const GENTLE_WEIGHT: Readonly<Record<HeroState, number>> = {
  */
 const SLOT_WEIGHT: Readonly<Record<SlotState, number>> = { needs_you: 75, running: 55, held: 52, stopped: 40, unknown: 28, planned: 20, idle: 0 };
 
+/**
+ * A session whose own flag is ON while it cannot be shown as running (its restore waits for the inverter, the inverter is busy with it, a reading is missing) weighs as much as a running one:
+ * its settings may still be in force and grid charging may go on, so it must never read as "Nothing will start" or sink below a Gentle plan. An armed schedule whose start is held weighs as
+ * much as a scheduled one: above a quiet Gentle, below every Gentle that has something to say (a true Ready included).
+ */
+const STILL_ON_WEIGHT = 55;
+const ARMED_HOLD_WEIGHT = 20;
+const slotWeight = (s: SlotStatus): number => (s.stillOn ? STILL_ON_WEIGHT : s.armedHold ? ARMED_HOLD_WEIGHT : SLOT_WEIGHT[s.state]);
+
 /** What the master head shows. `source` says who speaks: Gentle Charging (as ever) or the Free Power session. */
 export interface MasterHead {
   source: "gentle" | "free_power";
@@ -810,6 +819,8 @@ export function freePowerPowerNote(slot: SlotStatus | null, measuredW: number | 
   return measuredW <= MEASURED_MIN_W ? COPY.master.freePowerNoCharge : null;
 }
 
+const STILL_ON_PILL = { pill: COPY.master.pillStillOn, tone: "warn" as Tone, live: false };
+
 const SLOT_PILL: Readonly<Record<Exclude<SlotState, "idle">, { pill: string; tone: Tone; live: boolean }>> = {
   needs_you: { pill: COPY.master.pillNeedsYou, tone: "alert", live: false },
   running: { pill: COPY.master.pillRunning, tone: "gentle", live: true },
@@ -827,7 +838,7 @@ const SLOT_PILL: Readonly<Record<Exclude<SlotState, "idle">, { pill: string; ton
 export function masterHead(hero: HeroModel, slot: SlotStatus | null, measuredW: number | null): MasterHead {
   const gentle: MasterHead = { source: "gentle", state: hero.state, headline: hero.master.headline, sub: hero.master.sub, pill: hero.master.pill, tone: hero.tone, live: hero.live };
   if (slot === null || !slot.engaged || slot.state === "idle") return gentle;
-  if (SLOT_WEIGHT[slot.state] <= GENTLE_WEIGHT[hero.state]) return gentle;
-  const look = SLOT_PILL[slot.state];
-  return { source: "free_power", state: `free_power_${slot.state}`, headline: slot.headline, sub: freePowerPowerNote(slot, measuredW) ?? "", pill: look.pill, tone: look.tone, live: look.live };
+  if (slotWeight(slot) <= GENTLE_WEIGHT[hero.state]) return gentle;
+  const look = slot.stillOn ? STILL_ON_PILL : SLOT_PILL[slot.state];
+  return { source: "free_power", state: slot.stillOn ? "free_power_still_on" : `free_power_${slot.state}`, headline: slot.headline, sub: freePowerPowerNote(slot, measuredW) ?? "", pill: look.pill, tone: look.tone, live: look.live };
 }

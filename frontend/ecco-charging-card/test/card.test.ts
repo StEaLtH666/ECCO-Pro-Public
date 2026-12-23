@@ -555,12 +555,12 @@ test("idle Free Power, and one whose start is merely held, never take the head: 
   assert.doesNotMatch(held.markup(), /data-fp-status/, "a held start is said by the panel (Start is off: ...), not as a session");
 });
 
-test("starting or waiting for the inverter: the head says Held with the reason, and the panel's own notice says the rest once", () => {
+test("starting or waiting for the inverter (flag off): the head names Free Power and says Held, and the panel's own notice says the rest once", () => {
   const m = mountKit(fpWorld({ [FP.operation_in_progress]: "on", [FP.status]: "STARTING - taking fresh inverter snapshot" }, patch(base(), GENTLE_OFF)));
   const html = m.markup();
   assert.equal(headOwner(html), "free_power");
   assert.equal(pillOf(html), "Held");
-  assert.equal(headlineOf(html), "Held: the inverter is busy.");
+  assert.equal(headlineOf(html), "Free Power is starting or ending.");
   assert.match(html, /data-notice="held"/, "the panel's notice is in the body");
   assert.doesNotMatch(html, /data-fp-status/, "and the card adds nothing to it");
   assert.equal((m.text().match(/Waiting for the inverter \(busy\)\. ECCO retries by itself\./g) ?? []).length, 1, "said once");
@@ -577,16 +577,125 @@ test("the full view says the same in its master part: the Free Power headline an
   assert.match(run.markup(), /data-act="end"/);
 });
 
-test("Gentle off: the head and the page say plainly that the inverter still charges on its own schedule", () => {
+test("Gentle off: the head and the page say plainly that the inverter still charges, as far as that is true", () => {
   const off = patch(base(), GENTLE_OFF);
   const master = textOf(mount(off, { view: "master" }).markup());
-  assert.match(master, /Gentle Charging is off\. The inverter still charges on its own schedule\./);
+  assert.match(master, /Gentle Charging is off\. The inverter still charges in any time slot that has grid charging ticked\./);
   const gentle = textOf(mount(off, { view: "gentle" }).markup());
   assert.match(gentle, /ECCO will not start a charge by itself\. \(Switch it on: Geek dashboard, Readiness\.\) The inverter still charges on its own schedule in any time slot that has grid charging ticked\./);
-  assert.doesNotMatch(textOf(mount(base(), { view: "master" }).markup()), /still charges on its own schedule/, "only while Gentle is off");
+  assert.doesNotMatch(textOf(mount(base(), { view: "master" }).markup()), /still charges in any time slot/, "only while Gentle is off");
   const m = mount(off, { view: "master" });
   m.markup();
   assert.equal((m.card.cardModel as unknown as { hero: { summary: string } }).hero.summary, "Gentle Charging is off.", "the bare sentence of the hero is unchanged");
+});
+
+test("Gentle off: the head's line about the inverter is conditional (a slot with grid charging ticked), and a left-off cheap-rate tick makes the head a needs-a-look one instead", () => {
+  const off = mount(patch(base(), GENTLE_OFF), { view: "master" });
+  const master = textOf(off.markup());
+  assert.equal((off.card.cardModel as unknown as { hero: { state: string } }).hero.state, "off");
+  assert.match(master, /Gentle Charging is off\. The inverter still charges in any time slot that has grid charging ticked\./, "said only as far as it is true: no slot ticked, no charge");
+  assert.doesNotMatch(master, /on its own schedule/, "no unconditional claim about tonight");
+  // the strip's floor never lets the head be calmer than the strip: with the tick left off the state is needs-a-look and the off line is not shown at all
+  const od = mount(patch(base(), { ...GENTLE_OFF, [IDS.baseline_tick_overdue]: "on" }), { view: "master" });
+  const t = textOf(od.markup());
+  assert.equal((od.card.cardModel as unknown as { hero: { state: string } }).hero.state, "needs_look");
+  assert.doesNotMatch(t, /still charges in any time slot|on its own schedule/);
+});
+
+// ---- Free Power still on while it cannot be shown as running (review CC-01), an armed schedule whose start is held (CC-03) ----
+
+const FP_DEFERRED_ON: Put = { [FP.active]: "on", [FP.write_enable]: "on", [FP.status]: "END DEFERRED - Modbus bus busy with another transaction; watchdog will retry" };
+const FP_BUSY_ON: Put = { [FP.active]: "on", [FP.write_enable]: "on", [FP.operation_in_progress]: "on", [FP.status]: "RESTORING - writing the saved settings back" };
+const FP_ARM_UNREADABLE_ON: Put = { [FP.active]: "on", [FP.write_enable]: "unavailable" };
+const FP_ARMED_HELD: Put = { ...FP_SCHEDULED, [IDS.start_inhibit]: "PROFILE_NOT_VALID" };
+const LATCH_ON: Put = { [IDS.latch]: "on" };
+const NEVER_SAID_WHILE_ON = /Nothing is charging|Nothing will start|Standby|Not ready/;
+
+test("restore waiting while Free Power's flag is on: the head says Free Power is still on, with the measured power or a dash, and never that nothing is charging", () => {
+  for (const [name, gentle] of [["Standby", patch(base(), GENTLE_OFF)], ["Ready", base()]] as const) {
+    const m = mountKit(fpWorld({ ...FP_DEFERRED_ON, [IDS.battery_power]: "-2900" }, gentle));
+    const html = m.markup();
+    assert.equal(headOwner(html), "free_power", name);
+    assert.equal(pillOf(html), "Still on", name);
+    assert.match(html, /data-pill="free_power_still_on"/, name);
+    assert.equal(headlineOf(html), "Free Power is still on (charging power 2.9 kW). Its settings are waiting to be put back.", name);
+    assert.match(html, /data-master-body/, `${name}: it opens by itself`);
+    assert.match(m.text(), /Charging may carry on until your settings are back\./, `${name}: the body says what may still happen`);
+    assert.match(html, /data-notice="held"/, `${name}: the panel's own notice stays`);
+    assert.doesNotMatch(m.text(), NEVER_SAID_WHILE_ON, name);
+    assert.equal(m.calls.length, 0);
+  }
+  const stale = mountKit(fpWorld({ ...FP_DEFERRED_ON, [IDS.battery_power]: "-2900", [IDS.telemetry_updated]: local(NOW - 5 * MIN) }, patch(base(), GENTLE_OFF)));
+  assert.equal(headlineOf(stale.markup()), "Free Power is still on (charging power --). Its settings are waiting to be put back.", "old telemetry: a dash, never a number");
+  // Gentle has a recovery of its own: Gentle keeps the head, and the Free Power words are in the body (never only in a closed head)
+  const latch = mountKit(fpWorld(FP_DEFERRED_ON, patch(base(), LATCH_ON)));
+  assert.equal(headOwner(latch.markup()), "gentle");
+  assert.match(latch.markup(), /data-fp-status data-fp-state="held"/);
+  assert.match(latch.text(), /Free Power is still on \(charging power .+\)\. Its settings are waiting to be put back\./);
+});
+
+test("busy while Free Power's flag is on, or its arm switch cannot be read while it is on: still on, never Nothing will start", () => {
+  for (const [name, gentle] of [["Standby", patch(base(), GENTLE_OFF)], ["Ready", base()]] as const) {
+    const busy = mountKit(fpWorld({ ...FP_BUSY_ON, [IDS.battery_power]: "-2900" }, gentle));
+    assert.equal(pillOf(busy.markup()), "Still on", name);
+    assert.equal(headlineOf(busy.markup()), "Free Power is on (charging power 2.9 kW). It is starting or ending.", name);
+    assert.match(busy.text(), /Your original settings are put back at the end\./, name);
+    const arm = mountKit(fpWorld({ ...FP_ARM_UNREADABLE_ON, [IDS.battery_power]: "-2900" }, gentle));
+    const html = arm.markup();
+    assert.equal(headOwner(html), "free_power", `${name}: even a Ready Gentle does not hide a Free Power that is on`);
+    assert.equal(pillOf(html), "Still on", name);
+    assert.equal(headlineOf(html), "Free Power is on (charging power 2.9 kW), but part of it cannot be read right now.", name);
+    assert.doesNotMatch(html, /data-panel="free-power"/, `${name}: the kit's panel draws nothing here, so no empty box`);
+    assert.match(arm.text(), /Its settings may still be changed\./, name);
+    assert.match(arm.text(), /If grid charging is still running, use STOP GRID CHARGING at the top\./, name);
+    assert.doesNotMatch(arm.text(), NEVER_SAID_WHILE_ON, name);
+    assert.equal(arm.calls.length, 0);
+  }
+  // the flag off is a different story: the kit's own sentences stand, and a true Ready stays
+  const off = mountKit(fpWorld(FP_UNREADABLE));
+  assert.equal(headOwner(off.markup()), "gentle");
+  assert.match(off.text(), /Free Power cannot be read right now\. Nothing will start\./);
+});
+
+test("an armed schedule whose start is held: the head names Free Power and says Held when Gentle is quiet; Gentle keeps a true Ready and its own skipped night", () => {
+  const quiet = mountKit(fpWorld(FP_ARMED_HELD, patch(base(), GENTLE_OFF)));
+  const html = quiet.markup();
+  assert.equal((quiet.card.cardModel as unknown as { hero: { state: string } }).hero.state, "off", "Gentle is quiet");
+  assert.equal(headOwner(html), "free_power");
+  assert.equal(pillOf(html), "Held");
+  assert.match(headlineOf(html), /^Free Power is armed for .+, but held: .+\.$/);
+  assert.doesNotMatch(headlineOf(html), /Nothing/, "it names Free Power and the reason");
+  assert.match(html, /data-master-body/, "it opens by itself");
+  assert.match(html, /data-notice="held"/, "the panel's notice is in the body");
+  assert.equal(quiet.calls.length, 0);
+  const ready = mountKit(fpWorld(FP_SCHEDULED));
+  assert.equal(headOwner(ready.markup()), "gentle", "a start that is not held leaves Gentle's Ready alone");
+  // Skip tonight is Gentle's own held night (it weighs more): Gentle keeps the head and the panel's notice is in the body
+  const skip = mountKit(fpWorld({ ...FP_SCHEDULED, [IDS.start_inhibit]: "SKIP_TONIGHT" }, patch(base(), GENTLE_OFF)));
+  assert.equal(headOwner(skip.markup()), "gentle");
+  assert.match(skip.markup(), /data-notice="held"/);
+  // the same hold with no schedule armed is just a held start: it never takes the head (see the idle test above)
+  const unarmed = mountKit(fpWorld({ [IDS.start_inhibit]: "PROFILE_NOT_VALID" }, patch(base(), GENTLE_OFF)));
+  assert.equal(headOwner(unarmed.markup()), "gentle");
+});
+
+test("a running session beside a Gentle recovery with old telemetry: the headline and the no-charge note are in the body", () => {
+  const m = mountKit(fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "-2900", [IDS.telemetry_updated]: local(NOW - 5 * MIN) }, patch(base(), LATCH_ON)));
+  const html = m.markup();
+  assert.equal(headOwner(html), "gentle", "Gentle's own recovery keeps the head");
+  assert.match(html, /data-fp-status data-fp-state="running"/);
+  assert.match(m.text(), /Free Power charging: --, .+ left, ends 03:10\./, "the Free Power headline is the first body line, with a dash for the power");
+  assert.match(m.text(), new RegExp(COPY.master.freePowerPowerNotReporting.replace(/[.]/g, "\\.")), "and the note says the power is not reported");
+  assert.match(html, /data-act="end"/, "End and restore is still in the body");
+});
+
+test("the full view carries the line under a running head too: no charge measured is said in data-master-sub", () => {
+  const none = mountKit(fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "0" }), { view: "full" });
+  const html = none.markup();
+  assert.match(html, /data-master-headline>Free Power charging: /);
+  assert.match(html, new RegExp(`data-master-sub>${COPY.master.freePowerNoCharge.replace(/[.]/g, "\\.")}<`));
+  const good = mountKit(fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "-2900" }), { view: "full" });
+  assert.doesNotMatch(good.markup(), /data-master-sub/, "a measured charge adds no line");
 });
 
 test("every Free Power state's words are Production text of at most 200 characters, and no entity id or code is on screen", () => {
@@ -595,6 +704,9 @@ test("every Free Power state's words are Production text of at most 200 characte
     ["running, no charge", fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "0" })], ["failed", fpWorld(FP_FAILED)], ["unreadable", fpWorld(FP_UNREADABLE)],
     ["scheduled", fpWorld(FP_SCHEDULED, patch(base(), GENTLE_OFF))], ["starting", fpWorld({ [FP.operation_in_progress]: "on", [FP.status]: "STARTING - taking fresh inverter snapshot" })],
     ["failed beside a Gentle recovery", fpWorld(FP_FAILED, patch(base(), { [IDS.latch]: "on" }))],
+    ["restore waiting, flag on", fpWorld({ ...FP_DEFERRED_ON, [IDS.battery_power]: "-2900" }, patch(base(), GENTLE_OFF))], ["restore waiting, flag on, stale", fpWorld({ ...FP_DEFERRED_ON, [IDS.telemetry_updated]: local(NOW - 5 * MIN) })],
+    ["busy, flag on", fpWorld(FP_BUSY_ON)], ["arm switch unreadable, flag on", fpWorld(FP_ARM_UNREADABLE_ON, patch(base(), GENTLE_OFF))], ["armed, start held", fpWorld(FP_ARMED_HELD, patch(base(), GENTLE_OFF))],
+    ["restore waiting beside a Gentle recovery", fpWorld(FP_DEFERRED_ON, patch(base(), LATCH_ON))], ["running beside a Gentle recovery, stale", fpWorld({ ...FP_RUNNING, [IDS.telemetry_updated]: local(NOW - 5 * MIN) }, patch(base(), LATCH_ON))],
   ];
   for (const [name, s] of worlds) {
     for (const view of ["master", "full"] as const) {
@@ -615,6 +727,7 @@ test("drawing never makes or changes a call: no send, no service call, in any Fr
   const worlds: Array<[string, States]> = [
     ["idle", fpWorld()], ["running", fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "-2900" })], ["failed", fpWorld(FP_FAILED)], ["unreadable", fpWorld(FP_UNREADABLE)],
     ["scheduled", fpWorld(FP_SCHEDULED)], ["starting", fpWorld({ [FP.operation_in_progress]: "on", [FP.status]: "STARTING - taking fresh inverter snapshot" })],
+    ["restore waiting, flag on", fpWorld(FP_DEFERRED_ON)], ["busy, flag on", fpWorld(FP_BUSY_ON)], ["arm switch unreadable, flag on", fpWorld(FP_ARM_UNREADABLE_ON)], ["armed, start held", fpWorld(FP_ARMED_HELD, patch(base(), GENTLE_OFF))],
   ];
   for (const [name, s] of worlds) {
     for (const view of ["master", "full"] as const) {
@@ -648,7 +761,7 @@ test("a slot whose status throws is treated as absent: the head is Gentle's and 
 
 const heroOf = (state: HeroModel["state"], pill = "x"): HeroModel =>
   ({ state, tone: "neutral", live: false, master: { headline: `gentle ${state}`, sub: "sub", pill, autoOpen: false } }) as unknown as HeroModel;
-const slotOf = (state: SlotState, engaged = true): SlotStatus => ({ state, headline: `fp ${state}`, detail: ["d"], engaged });
+const slotOf = (state: SlotState, engaged = true, extra: Partial<SlotStatus> = {}): SlotStatus => ({ state, headline: `fp ${state}`, detail: ["d"], engaged, stillOn: false, armedHold: false, ...extra });
 const winner = (hero: HeroModel["state"], slot: SlotStatus | null): string => masterHead(heroOf(hero), slot, 2900).source;
 
 test("the head table: an idle or merely held Free Power never wins; a failure beats every calm Gentle and every needs-a-look, and loses only to a stop or a recovery of Gentle's own", () => {
@@ -677,6 +790,35 @@ test("the head table: running beats Gentle's plan, unreadable beats Standby and 
   assert.deepEqual([w.pill, w.tone, w.live, w.headline], ["Unavailable", "warn", false, "fp unknown"]);
   const r = masterHead(heroOf("off"), slotOf("running"), 2900);
   assert.deepEqual([r.pill, r.tone, r.live, r.sub], ["Running", "gentle", true, ""]);
+});
+
+/** For every hero state: the Free Power session wins exactly the states named, and Gentle keeps all the others. Every name must be a real hero state. */
+function assertWinners(slot: SlotStatus, freePowerWins: readonly string[], label: string): void {
+  for (const s of freePowerWins) assert.ok((HERO_STATES as readonly string[]).includes(s), `${label}: ${s} is not a hero state`);
+  for (const s of HERO_STATES) assert.equal(winner(s, slot), freePowerWins.includes(s) ? "free_power" : "gentle", `${label} vs ${s}`);
+}
+
+test("the head table pins every weight: an inverter hold (52), an ended session (40), a session still on (55) and an armed hold (20) each win exactly the Gentle states below them", () => {
+  const quiet = ["off", "no_plan", "target_reached", "window_over"];
+  const notReady = ["planned_not_ready", "skipped", "held_off"];
+  const busy = ["charging", "charging_no_charge", "reduced", "held", "ending"];
+  const above = ["stopped", "fault", "stopping", "needs_look", "unknown"];
+  assertWinners(slotOf("held"), [...quiet, ...notReady, "planned", ...busy], "held (52)");
+  assertWinners(slotOf("stopped"), [...quiet, ...notReady, "planned"], "stopped (40)");
+  assertWinners(slotOf("held", true, { stillOn: true }), [...quiet, ...notReady, "planned", ...busy], "still on (55)");
+  assertWinners(slotOf("unknown", true, { stillOn: true }), [...quiet, ...notReady, "planned", ...busy], "still on and unreadable (55)");
+  assertWinners(slotOf("held", true, { armedHold: true }), quiet, "armed hold (20)");
+  // a session that is on is never weighed as a plain unreadable one (28): it beats a Ready and a charging Gentle
+  assert.equal(winner("planned", slotOf("unknown", true, { stillOn: true })), "free_power");
+  assert.equal(winner("planned", slotOf("unknown")), "gentle");
+  for (const s of above) assert.equal(winner(s as HeroModel["state"], slotOf("held", true, { stillOn: true })), "gentle", `a stop or a recovery of Gentle's own outranks still on: ${s}`);
+});
+
+test("the head of a session still on says so: pill Still on (warn, not live), its own state key, and no extra line; an armed hold says Held", () => {
+  const on = masterHead(heroOf("off"), slotOf("held", true, { stillOn: true }), 2900);
+  assert.deepEqual([on.source, on.state, on.pill, on.tone, on.live, on.sub], ["free_power", "free_power_still_on", "Still on", "warn", false, ""]);
+  const hold = masterHead(heroOf("off"), slotOf("held", true, { armedHold: true }), 2900);
+  assert.deepEqual([hold.source, hold.state, hold.pill, hold.tone, hold.live], ["free_power", "free_power_held", "Held", "warn", false]);
 });
 
 test("a running Free Power's measured power is checked in words: no reading and a reading at or under 300 W are said, a charge is not", () => {
