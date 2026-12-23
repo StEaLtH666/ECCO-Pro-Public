@@ -14,12 +14,16 @@
 #                    operation for a Free Power start) reads ON. Only ON blocks here: a flag that cannot be read is the existing scripts' own "dongle offline, wait" case, and the
 #                    firmware refuses independently (R_START_OTHER_LEASE). The ENFORCEMENT counts a lease only while the schedule's start is due within 2 minutes or began within
 #                    the last 15 minutes: a Gentle night lease must not disarm a Free Power session armed for later in the day. The gate SENSORS always say what a start now would meet.
-#   POWER_ABOVE_CAP / POWER_CAP_UNREADABLE   (Dump to Grid schedule only) the scheduled export power must not exceed the DUMP SCHEDULE POWER CAP = the lower of the owner's supervised proven level
-#                    (input_number.ecco_dump_supervised_proven_w of ecco_dump_limits.yaml; first run 3000 W, the only level proven on the hardware as a scheduled run) and the
-#                    firmware's own headroom below its power ceiling (number.ecco_clock_dongle_dump_to_grid_power_ceiling minus the larger of 100 W and 3 percent of it, rounded up:
-#                    7760 W for a ceiling of 8000 W). The schedule helper itself accepts up to 8000 W, which the firmware then refuses at START (record of 17 Oct 2026); this gate
-#                    refuses it when the schedule is ARMED, with the cap in the text. A cap that cannot be read (either input missing, unknown, unavailable or not a positive number)
-#                    blocks. The owner raises the cap by recording a higher proven level after a supervised test; nothing here raises anything.
+#   POWER_ABOVE_CAP / POWER_CAP_UNREADABLE   (Dump to Grid schedule only) the scheduled export power must not exceed the DUMP SCHEDULE POWER CAP = the LOWEST of three figures: the owner's
+#                    supervised proven level (input_number.ecco_dump_supervised_proven_w of ecco_dump_limits.yaml; first run 3000 W, the only level proven on the hardware as a
+#                    scheduled run), the firmware's own headroom below its power ceiling (number.ecco_clock_dongle_dump_to_grid_power_ceiling minus the larger of 100 W and 3 percent of
+#                    it, rounded up: 7760 W for a ceiling of 8000 W) and, from 23 Dec 2026, the same headroom below the maximum grid export the dongle holds
+#                    (number.ecco_clock_dongle_dump_to_grid_max_grid_export: 2900 W for an export limit of 3000 W). The third figure is the rule the firmware applies at START (the
+#                    requested export must stay at least the larger of 100 W and 3 percent below the maximum grid export); before 23 Dec this gate applied that margin to the power
+#                    ceiling only, so a schedule could be armed above the export limit and then be refused at START. The schedule helper itself accepts up to 8000 W, which the firmware
+#                    then refuses at START (record of 17 Oct 2026); this gate refuses it when the schedule is ARMED, with the cap in the text. A cap that cannot be read (any of the three
+#                    inputs missing, unknown, unavailable or not a positive number, a maximum grid export of 0 = not configured, or one above 30000 W) blocks. The cap can only be equal to
+#                    or lower than before this change, never higher. The owner raises the cap by recording a higher proven level after a supervised test; nothing here raises anything.
 #
 # WHEN IT ACTS (automation.ecco_schedule_gate_enforce): the moment a schedule is ARMED (after 3 s, so the schedule's own validator writes its text first); when a gate sensor changes to a
 # blocking reason while a schedule is armed (after a 30 s debounce, read again); every minute while a schedule is armed (so a start due within the minute is checked at most 60 s before it
@@ -48,8 +52,10 @@ template:
                    or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_operation_in_progress', 'on') -%}OTHER_LEASE
           {%- else -%}CLEAR{%- endif -%}
 
-      # The scheduled Dump export power cap in watts, or -1 when it cannot be read: the lower of the owner's supervised proven level and the firmware's headroom below its power
-      # ceiling (the ceiling minus the larger of 100 W and 3 percent of it, rounded up: 7760 W for a ceiling of 8000 W). Display and the one place the formula lives.
+      # The scheduled Dump export power cap in watts, or -1 when it cannot be read: the LOWEST of the owner's supervised proven level, the firmware's headroom below its power
+      # ceiling (the ceiling minus the larger of 100 W and 3 percent of it, rounded up: 7760 W for a ceiling of 8000 W) and the same headroom below the maximum grid export (2900 W
+      # for 3000 W; the firmware refuses a START above it). A maximum grid export that is 0 (not configured), unreadable or above 30000 W gives -1, so a schedule is never armed
+      # against an export limit nobody has set. Display and the one place the formula lives.
       - name: ECCO Schedule Dump Power Cap
         unique_id: ecco_schedule_dump_power_cap
         icon: mdi:flash-outline
@@ -57,7 +63,8 @@ template:
         state: >-
           {%- set c = states('number.ecco_clock_dongle_dump_to_grid_power_ceiling') | float(-1) -%}
           {%- set p = states('input_number.ecco_dump_supervised_proven_w') | float(-1) -%}
-          {{ ([p, c - ([100, (c * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0) else -1 }}
+          {%- set m = states('number.ecco_clock_dongle_dump_to_grid_max_grid_export') | float(-1) -%}
+          {{ ([p, c - ([100, (c * 0.03) | round(0, 'ceil')] | max), m - ([100, (m * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0 and m > 0 and m <= 30000) else -1 }}
 
       - name: ECCO Schedule Gate Dump
         unique_id: ecco_schedule_gate_dump
@@ -179,8 +186,8 @@ automation:
               dump_text: >-
                 {%- if dump_block == 'RECOVERY_LATCH' -%}BLOCKED - the ECCO recovery latch is set or cannot be read; the scheduled Dump to Grid was disarmed and nothing started (reason RECOVERY_LATCH)
                 {%- elif dump_block == 'OTHER_LEASE' -%}BLOCKED - a Gentle charge or Free Power lease, restore or operator decision is open; the scheduled Dump to Grid was disarmed and nothing started (reason OTHER_LEASE)
-                {%- elif dump_block == 'POWER_CAP_UNREADABLE' -%}BLOCKED - the scheduled export power cap cannot be read (the proven level or the dongle's power ceiling); disarmed, nothing started (reason POWER_CAP_UNREADABLE)
-                {%- elif dump_block == 'POWER_ABOVE_CAP' -%}BLOCKED - the scheduled {{ dump_power }}W is above the scheduled export power cap of {{ dump_cap }}W (your proven level or the firmware headroom); disarmed, nothing started (reason POWER_ABOVE_CAP)
+                {%- elif dump_block == 'POWER_CAP_UNREADABLE' -%}BLOCKED - the scheduled export power cap cannot be read (the proven level, the dongle's power ceiling or its maximum grid export, which must be set); disarmed, nothing started (reason POWER_CAP_UNREADABLE)
+                {%- elif dump_block == 'POWER_ABOVE_CAP' -%}BLOCKED - the scheduled {{ dump_power }}W is above the scheduled export power cap of {{ dump_cap }}W (the lowest of your proven level and the firmware headroom below its ceiling and its maximum export); disarmed, nothing started (reason POWER_ABOVE_CAP)
                 {%- else -%}BLOCKED - the schedule gate reads {{ dump_block }}; the scheduled Dump to Grid was disarmed and nothing started (reason {{ dump_block }}){%- endif -%}
           - action: input_boolean.turn_off
             target:
@@ -194,7 +201,7 @@ automation:
             data:
               notification_id: ecco_schedule_gate_dump
               title: "ECCO: the scheduled Dump to Grid was disarmed"
-              message: "{{ dump_text }}. The cap is the lower of your supervised proven level (Dump limits) and the firmware's headroom below its power ceiling. Nothing was started and nothing was changed on the inverter; arm it again when the cause is gone."
+              message: "{{ dump_text }}. The cap is the lowest of your supervised proven level (Dump limits) and the firmware's headroom below its power ceiling and below its maximum grid export. Nothing was started and nothing was changed on the inverter; arm it again when the cause is gone."
           - action: script.ecco_alert_raise
             data:
               key: ALR_SCHEDULE_DISARMED

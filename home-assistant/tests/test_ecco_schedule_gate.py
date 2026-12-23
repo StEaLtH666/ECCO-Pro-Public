@@ -1,8 +1,8 @@
 """Offline suite for the schedule gate package (home-assistant/packages/ecco_schedule_gate.yaml): test T-019 (latch gate in the Free Power and Dump schedules, unavailable = blocked).
 
 The package puts one restrictive layer in FRONT of the two scheduled starts, which stay byte for byte as they are (and so do their reviewed suites): while a schedule is armed, a set,
-unknown or unavailable recovery latch (HA-001), another open lease, or (Dump only) a scheduled power above the cap (the lower of the owner's supervised proven level and the firmware's
-headroom below its power ceiling) turns the armed helper OFF and says why; the schedule scripts treat that as a cancel, also in the middle of a retry. This suite runs the REAL package
+unknown or unavailable recovery latch (HA-001), another open lease, or (Dump only) a scheduled power above the cap (the lowest of the owner's supervised proven level, the firmware's
+headroom below its power ceiling and, since 23 Dec 2026, the same headroom below the dongle's maximum grid export) turns the armed helper OFF and says why; the schedule scripts treat that as a cancel, also in the middle of a retry. This suite runs the REAL package
 YAML on the FPS1 interpreter (_ha_script_sim.py, with the shims of _wp5_sim.py), and, for the end-to-end checks, the REAL Free Power schedule package with the model of the dongle's start gate.
 
   [0] static      the shape, the only services, the helpers it may write, ASCII, LF, every entity it reads exists, the site render
@@ -51,6 +51,7 @@ GENTLE = [f"binary_sensor.{P}gentle_charge_{x}" for x in ("active", "snapshot_va
 DUMP_FL = [f"binary_sensor.{P}dump_to_grid_{x}" for x in ("active", "snapshot_valid", "operation_in_progress")]
 FP_FL = [f"binary_sensor.{P}free_power_{x}" for x in ("active", "snapshot_valid", "operation_in_progress")]
 CEIL = f"number.{P}dump_to_grid_power_ceiling"
+MAXEXP = f"number.{P}dump_to_grid_max_grid_export"      # 23 Dec 2026: the third figure of the Dump cap (the dongle's maximum grid export)
 PROVEN = "input_number.ecco_dump_supervised_proven_w"
 D_POWER = "input_number.ecco_dump_to_grid_schedule_power"
 FP_START = "input_datetime.ecco_free_power_schedule_start"
@@ -117,7 +118,7 @@ check("no button, number, switch, select, ESPHome call, no turn_on and no script
 check("the gate never turns a schedule ON and never stages a value (restrictive only)", "turn_on" not in low and "set_datetime" not in low)
 ents = sorted(set(re.findall(r"\b(?:binary_sensor|sensor|number|switch|button)\.ecco_clock_dongle_[a-z0-9_]+", PKG_TEXT)))
 names = {"gentle_charge_active": "Gentle Charge Active", "dump_to_grid_power_ceiling": "Dump to Grid Power Ceiling", "dump_to_grid_active": "Dump to Grid Active",
-         "free_power_active": "Free Power Active"}
+         "free_power_active": "Free Power Active", "dump_to_grid_max_grid_export": "Dump to Grid Max Grid Export"}
 check("every dongle entity read exists as an entity name of the firmware (by its friendly name)", all(re.search(r'name: "' + re.escape(n) + '"', FW_TEXT) for n in names.values()), "")
 check("the armed helpers and last-result texts exist in the two schedule packages and the proven level in the Dump limits package",
       all(t in (PKGS / "ecco_free_power_schedule.yaml").read_text(encoding="utf-8") for t in ("ecco_free_power_schedule_armed:", "ecco_free_power_schedule_last_result:"))
@@ -156,6 +157,7 @@ def world(pk: dict | None = None, start: str = START, extra_packages=()) -> tupl
         w.set(e, "off")
     w.set(LATCH, "off")
     w.set(CEIL, "8000.0")
+    w.set(MAXEXP, "8000.0")          # an owner-configured site; the export figure then equals the ceiling figure, so every older case keeps its older cap
     w.set(PROVEN, "3000.0")
     w.set(D_POWER, "3000.0")
     w.set(FP_ARMED, "off")
@@ -171,10 +173,24 @@ def run(w, secs: float) -> None:
     w.run_until(w.t + secs)
 
 
-def cap_model(c, p):
+def headroom(x):
+    """The firmware's margin below a limit: the larger of 100 W and 3 percent of it, rounded up."""
+    return max(100, math.ceil(x * 0.03))
+
+
+def cap_model(c, p, m=8000.0):
+    """The Dump cap: the LOWEST of the proven level, the ceiling less its headroom and the maximum grid export less its headroom; any of the three unreadable
+    (or an export limit of 0 or above 30000 W) = -1 = blocked. By construction never above the older cap min(p, c - headroom(c))."""
+    if not (c > 0 and p > 0 and 0 < m <= 30000):
+        return -1
+    return int(min(p, c - headroom(c), m - headroom(m)))
+
+
+def old_cap_model(c, p):
+    """The cap before 23 Dec 2026 (the margin applied to the ceiling only): kept so that the new cap can be proven never higher."""
     if not (c > 0 and p > 0):
         return -1
-    return int(min(p, c - max(100, math.ceil(c * 0.03))))
+    return int(min(p, c - headroom(c)))
 
 
 # ===========================================================================================================================
@@ -191,7 +207,7 @@ def model_fp(latch, gentle, dump, ):
     return "CLEAR"
 
 
-def model_dump(latch, gentle, fpf, ceil, proven, power):
+def model_dump(latch, gentle, fpf, ceil, proven, power, maxexp="8000"):
     if latch != "off":
         return "RECOVERY_LATCH"
     if "on" in gentle or "on" in fpf:
@@ -202,8 +218,8 @@ def model_dump(latch, gentle, fpf, ceil, proven, power):
         except ValueError:
             return -1.0
         return f if math.isfinite(f) else -1.0
-    c, p, s = num(ceil), num(proven), num(power)
-    cap = cap_model(c, p)
+    c, p, s, m = num(ceil), num(proven), num(power), num(maxexp)
+    cap = cap_model(c, p, m)
     if cap <= 0:
         return "POWER_CAP_UNREADABLE"
     if s <= 0:
@@ -268,19 +284,96 @@ def dump_sweep(pk: dict) -> str | None:
                 got = wk.state(G_D)
                 if got != exp:
                     return f"ceiling {ceil} proven {proven} power {power}: model {exp}, package {got}"
+    # 23 Dec 2026: the maximum grid export is the third figure of the cap (the table the lane pins: ceiling 8000 / proven 3000 / export 3000 gives 2900)
+    wk.set(CEIL, "8000")
+    wk.set(PROVEN, "3000")
+    for ceil in ("8000", "5000", "3000", "10000", "unknown"):
+        for proven in ("3000", "8000", "unknown"):
+            for maxexp in ("8000", "5000", "10000", "3000", "2900", "3050", "3100", "150", "100", "0", "-5", "unknown", "unavailable", "", "banana", "nan", "inf", "30000", "30001"):
+                for power in ("500", "2800", "2900", "3000", "4850", "4900", "7700", "7760", "7800", "unknown"):
+                    wk.set(CEIL, ceil)
+                    wk.set(PROVEN, proven)
+                    wk.set(MAXEXP, maxexp)
+                    wk.set(D_POWER, power)
+                    exp = model_dump("off", ["off"] * 4, ["off"] * 3, ceil, proven, power, maxexp)
+                    got = wk.state(G_D)
+                    if got != exp:
+                        return f"ceiling {ceil} proven {proven} export limit {maxexp} power {power}: model {exp}, package {got}"
+    wk.set(MAXEXP, "8000.0")
     return None
 
 
 bad_row = dump_sweep(PKG)
-check("the Dump gate against the model over 12 ceilings x 7 proven levels x 10 powers (cap = the lower of the proven level and ceiling - max(100 W, 3 percent), unreadable = blocked, 8000 W at a ceiling of 8000 W is above the 7760 W headroom)", bad_row is None, bad_row or "")
+check("the Dump gate against the model over 12 ceilings x 7 proven levels x 10 powers, and over 5 ceilings x 3 proven levels x 19 export limits x 10 powers (cap = the LOWEST of the proven level, the ceiling less max(100 W, 3 percent) and the maximum grid export less max(100 W, 3 percent); any unreadable = blocked, 8000 W at a ceiling of 8000 W is above the 7760 W headroom)", bad_row is None, bad_row or "")
 w, ha = world()
 w.set(CEIL, "8000.0")
 w.set(PROVEN, "8000.0")
-check("the cap of the standard ceiling 8000 W with the proven level raised to 8000 W is 7760 W (the firmware headroom, 17 Oct 2026 record)", w.state(CAPS) == "7760", w.state(CAPS))
+check("the cap of the standard ceiling 8000 W with the proven level raised to 8000 W (and an export limit of 8000 W) is 7760 W (the firmware headroom, 17 Oct 2026 record)", w.state(CAPS) == "7760", w.state(CAPS))
 w.set(PROVEN, "3000.0")
 check("and 3000 W while the owner's proven level is 3000 W", w.state(CAPS) == "3000", w.state(CAPS))
 w.set(CEIL, "unknown")
 check("and -1 when the ceiling cannot be read", w.state(CAPS) == "-1", w.state(CAPS))
+# 23 Dec 2026 (lane timed-sessions): the maximum grid export is the third figure. The table: ceiling / proven level / export limit -> cap.
+CAP_TABLE = (("8000", "3000", "3000", "2900"),      # the pinned row: export 3000 W less its 100 W headroom is lower than the proven level
+             ("8000", "3000", "8000", "3000"),      # an export limit that does not bind: the proven level, as before
+             ("8000", "8000", "3000", "2900"),      # a raised proven level cannot lift the cap above the export limit
+             ("8000", "8000", "8000", "7760"),      # the older standard case, unchanged
+             ("5000", "8000", "8000", "4850"),      # the ceiling binds with its 3 percent headroom (150 W)
+             ("8000", "8000", "5000", "4850"),      # the export limit binds with its 3 percent headroom (150 W)
+             ("3000", "8000", "8000", "2900"),      # a low ceiling still binds (3000 - 100)
+             ("8000", "3000", "3050", "2950"),      # 3 percent of 3050 W is 92 W: the 100 W floor applies
+             ("8000", "3000", "10000", "3000"),     # an export limit above the ceiling is clamped by the ceiling (the dongle itself caps its own number at the profile capability)
+             ("8000", "3000", "2900", "2800"),
+             ("8000", "3000", "0", "-1"),           # 0 = not configured: blocks
+             ("8000", "3000", "unknown", "-1"),
+             ("8000", "3000", "unavailable", "-1"),
+             ("8000", "3000", "-5", "-1"),
+             ("8000", "3000", "30001", "-1"),
+             ("unknown", "3000", "3000", "-1"),
+             ("8000", "unknown", "3000", "-1"))
+
+
+def cap_table_bad(pk: dict) -> str | None:
+    for ceil, proven, maxexp, want in CAP_TABLE:
+        w, ha = world(pk)
+        w.set(CEIL, ceil)
+        w.set(PROVEN, proven)
+        w.set(MAXEXP, maxexp)
+        if w.state(CAPS) != want:
+            return f"ceiling {ceil} proven {proven} export {maxexp}: cap {w.state(CAPS)} wanted {want}"
+    return None
+
+
+bad_row = cap_table_bad(PKG)
+check("the cap table (ceiling / proven level / maximum grid export -> cap): 8000/3000/3000 gives 2900, an unreadable, negative, zero or absurd export limit gives -1 (blocks)", bad_row is None, bad_row or "")
+bad_row = None
+
+
+def fl(v: str) -> float:
+    return -1.0 if v == "unknown" else float(v)
+
+
+for ceil in ("8000", "5000", "3000", "1000", "unknown", "0"):
+    for proven in ("8000", "3000", "500", "unknown"):
+        for maxexp in ("8000", "5000", "3000", "1000", "100", "0", "unknown", "30000"):
+            new = cap_model(fl(ceil), fl(proven), fl(maxexp))
+            was = old_cap_model(fl(ceil), fl(proven))
+            if new > was and was > 0:
+                bad_row = f"ceiling {ceil} proven {proven} export {maxexp}: new cap {new} is above the old cap {was}"
+            if was <= 0 and new > 0:
+                bad_row = f"ceiling {ceil} proven {proven}: old cap blocked but new cap {new}"
+check("the new cap is never above the old cap (and an old block is never lifted), over 192 combinations of the model", bad_row is None, bad_row or "")
+bad_row = None
+for ceil, proven, maxexp in (("8000", "3000", "8000"), ("8000", "3000", "3000"), ("3000", "8000", "8000"), ("8000", "8000", "3000"), ("8000", "3000", "unknown"), ("8000", "3000", "0")):
+    w, ha = world()
+    w.set(CEIL, ceil)
+    w.set(PROVEN, proven)
+    w.set(MAXEXP, maxexp)
+    got = int(w.state(CAPS))
+    was = old_cap_model(float(ceil), float(proven))
+    if got > was:
+        bad_row = f"ceiling {ceil} proven {proven} export {maxexp}: package cap {got} is above the old cap {was}"
+check("the package's cap is never above the old formula's cap on the same inputs (the change can only lower it or block)", bad_row is None, bad_row or "")
 
 # ===========================================================================================================================
 # [2] enforcement
@@ -480,6 +573,58 @@ def _e9(pk):
         return f"unreadable ceiling: {w.state(D_ARMED)} {w.state(D_LAST)!r}"
 
 
+@scenario("enforce", "the Dump cap follows the dongle's maximum grid export (23 Dec 2026): with an export limit of 3000 W the cap is 2900 W (3000 W is refused, 2900 W accepted) whatever the proven level; an unreadable or zero export limit disarms with POWER_CAP_UNREADABLE")
+def _e9b(pk):
+    for power, proven, maxexp, ok in (("3000.0", "3000.0", "3000.0", False), ("3000.0", "8000.0", "3000.0", False), ("2900.0", "8000.0", "3000.0", True), ("2800.0", "3000.0", "3000.0", True),
+                                      ("2900.0", "3000.0", "3000.0", True), ("2900.0", "3000.0", "8000.0", True), ("3000.0", "3000.0", "8000.0", True), ("7700.0", "8000.0", "8000.0", True),
+                                      ("3000.0", "8000.0", "3050.0", False), ("2900.0", "8000.0", "3050.0", True), ("2950.0", "8000.0", "3050.0", True)):
+        w, ha = world(pk)
+        ha.start()
+        run(w, 90)
+        w.set(PROVEN, proven)
+        w.set(MAXEXP, maxexp)
+        w.set(D_POWER, power)
+        w.set(D_ARMED, "on")
+        run(w, 10)
+        armed = w.state(D_ARMED) == "on"
+        if armed != ok:
+            return f"power {power} proven {proven} export limit {maxexp}: armed={armed} {w.state(D_LAST)[:110]!r}"
+        if not ok and ("reason POWER_ABOVE_CAP" not in w.state(D_LAST) or f"{int(float(power))}W is above" not in w.state(D_LAST)):
+            return f"text: {w.state(D_LAST)!r}"
+    w, ha = world(pk)
+    ha.start()
+    run(w, 90)
+    w.set(PROVEN, "8000.0")
+    w.set(MAXEXP, "3000.0")
+    w.set(D_POWER, "3000.0")
+    w.set(D_ARMED, "on")
+    run(w, 10)
+    if "cap of 2900W" not in w.state(D_LAST):
+        return f"the cap is not named in the text: {w.state(D_LAST)!r}"
+    for bad in ("0.0", "unknown", "unavailable", "-5.0", "banana", "50000.0"):
+        w, ha = world(pk)
+        ha.start()
+        run(w, 90)
+        w.set(MAXEXP, bad)
+        w.set(D_ARMED, "on")
+        run(w, 10)
+        if w.state(D_ARMED) != "off" or "reason POWER_CAP_UNREADABLE" not in w.state(D_LAST) or len(w.state(D_LAST)) > 255:
+            return f"export limit {bad}: {w.state(D_ARMED)} {w.state(D_LAST)!r}"
+    # an armed schedule whose export limit is lowered (or becomes unreadable) later is disarmed at the next minute check; the Free Power schedule is never touched by it
+    w, ha = world(pk)
+    ha.start()
+    run(w, 90)
+    w.set(FP_ARMED, "on")
+    w.set(D_ARMED, "on")
+    run(w, 30)
+    if w.state(D_ARMED) != "on":
+        return "disarmed with a clear gate"
+    w.set(MAXEXP, "3000.0")
+    run(w, 130)
+    if w.state(D_ARMED) != "off" or "POWER_ABOVE_CAP" not in w.state(D_LAST) or w.state(FP_ARMED) != "on":
+        return f"export limit lowered after arming: {w.state(D_ARMED)} {w.state(D_LAST)!r} fp {w.state(FP_ARMED)}"
+
+
 @scenario("enforce", "the power cap never touches a Free Power schedule, and a Dump schedule's power is never looked at while it is not armed")
 def _e10(pk):
     w, ha = world(pk)
@@ -512,8 +657,9 @@ def _e13(pk):
         cases.append((("latch", latch), "RECOVERY_LATCH"))
     for flag in (GENTLE[0], FP_FL[0], DUMP_FL[0]):
         cases.append((("flag", flag), "OTHER_LEASE"))
-    for ceil, proven, power, code in (("unknown", "3000.0", "3000.0", "POWER_CAP_UNREADABLE"), ("8000.0", "3000.0", "8000.0", "POWER_ABOVE_CAP"), ("8000.0", "8000.0", "7800.0", "POWER_ABOVE_CAP")):
-        cases.append((("cap", ceil, proven, power), code))
+    for ceil, proven, power, maxexp, code in (("unknown", "3000.0", "3000.0", "8000.0", "POWER_CAP_UNREADABLE"), ("8000.0", "3000.0", "8000.0", "8000.0", "POWER_ABOVE_CAP"), ("8000.0", "8000.0", "7800.0", "8000.0", "POWER_ABOVE_CAP"),
+                                              ("8000.0", "8000.0", "8000.0", "3000.0", "POWER_ABOVE_CAP"), ("8000.0", "3000.0", "3000.0", "0.0", "POWER_CAP_UNREADABLE"), ("8000.0", "8000.0", "8000.0", "unavailable", "POWER_CAP_UNREADABLE")):
+        cases.append((("cap", ceil, proven, power, maxexp), code))
     for case, code in cases:
         w, ha = world(pk)
         ha.start()
@@ -526,6 +672,7 @@ def _e13(pk):
             w.set(CEIL, case[1])
             w.set(PROVEN, case[2])
             w.set(D_POWER, case[3])
+            w.set(MAXEXP, case[4])
         w.set(FP_START, S.local_str(w.t + 200))
         w.set(D_START, S.local_str(w.t + 200))
         w.set(FP_ARMED, "on")
@@ -698,6 +845,7 @@ check("a latch that rises 10 seconds before the start is the one case the gate c
 # [4] mutation
 # ===========================================================================================================================
 print("[4] mutation")
+NEWF = "{{ ([p, c - ([100, (c * 0.03) | round(0, 'ceil')] | max), m - ([100, (m * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0 and m > 0 and m <= 30000) else -1 }}"
 MUTANTS = [
     ("the latch counts only when ON", "{%- if not is_state('binary_sensor.ecco_recovery_latch', 'off') -%}RECOVERY_LATCH\n          {%- elif is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'on')\n                   or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress', 'on') or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'on')\n                   or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on')",
      "{%- if is_state('binary_sensor.ecco_recovery_latch', 'on') -%}RECOVERY_LATCH\n          {%- elif is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'on')\n                   or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress', 'on') or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'on')\n                   or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on')"),
@@ -705,9 +853,15 @@ MUTANTS = [
      "          {%- if is_state('binary_sensor.ecco_recovery_latch', 'on') -%}RECOVERY_LATCH\n          {%- elif is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'on')\n                   or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress', 'on') or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'on')\n                   or is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on')"),
     ("the Gentle operator-needed flag dropped", " or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'on')\n                   or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on')", "\n                   or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on')"),
     ("the Dump snapshot flag dropped from the Free Power gate", " or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on')\n", "\n"),
-    ("the proportional headroom of 3 percent dropped", "{{ ([p, c - ([100, (c * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0) else -1 }}", "{{ ([p, c - ([100, 0] | max)] | min) | int if (c > 0 and p > 0) else -1 }}"),
-    ("the cap ignores the proven level", "{{ ([p, c - ([100, (c * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0) else -1 }}", "{{ (c - ([100, (c * 0.03) | round(0, 'ceil')] | max)) | int if (c > 0 and p > 0) else -1 }}"),
-    ("the cap ignores the firmware headroom", "{{ ([p, c - ([100, (c * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0) else -1 }}", "{{ p | int if (c > 0 and p > 0) else -1 }}"),
+    ("the proportional headroom of 3 percent dropped (ceiling)", NEWF, "{{ ([p, c - ([100, 0] | max), m - ([100, (m * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0 and m > 0 and m <= 30000) else -1 }}"),
+    ("the proportional headroom of 3 percent dropped (export limit)", NEWF, "{{ ([p, c - ([100, (c * 0.03) | round(0, 'ceil')] | max), m - ([100, 0] | max)] | min) | int if (c > 0 and p > 0 and m > 0 and m <= 30000) else -1 }}"),
+    ("the cap ignores the proven level", NEWF, "{{ ([c - ([100, (c * 0.03) | round(0, 'ceil')] | max), m - ([100, (m * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0 and m > 0 and m <= 30000) else -1 }}"),
+    ("the cap ignores the firmware headroom below the ceiling", NEWF, "{{ ([p, m - ([100, (m * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0 and m > 0 and m <= 30000) else -1 }}"),
+    ("the cap ignores the maximum grid export (the old formula)", NEWF, "{{ ([p, c - ([100, (c * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0) else -1 }}"),
+    ("the export headroom is dropped (the cap may equal the export limit)", NEWF, "{{ ([p, c - ([100, (c * 0.03) | round(0, 'ceil')] | max), m] | min) | int if (c > 0 and p > 0 and m > 0 and m <= 30000) else -1 }}"),
+    ("an export limit of 0 (not configured) does not block", NEWF, "{{ ([p, c - ([100, (c * 0.03) | round(0, 'ceil')] | max), m - ([100, (m * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0 and m >= 0 and m <= 30000) else -1 }}"),
+    ("an unreadable export limit does not block (read as the ceiling)", "states('number.ecco_clock_dongle_dump_to_grid_max_grid_export') | float(-1)", "states('number.ecco_clock_dongle_dump_to_grid_max_grid_export') | float(8000)"),
+    ("an absurd export limit does not block", NEWF, "{{ ([p, c - ([100, (c * 0.03) | round(0, 'ceil')] | max), m - ([100, (m * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0 and m > 0) else -1 }}"),
     ("an unreadable cap does not block", "{%- elif cap <= 0 -%}POWER_CAP_UNREADABLE", "{%- elif cap < -5 -%}POWER_CAP_UNREADABLE"),
     ("a power equal to the cap is refused", "{%- elif s > cap -%}POWER_ABOVE_CAP", "{%- elif s >= cap -%}POWER_ABOVE_CAP"),
     ("an unreadable scheduled power is accepted", "{%- elif not (s > 0) -%}POWER_UNREADABLE", "{%- elif false -%}POWER_UNREADABLE"),
@@ -755,7 +909,7 @@ for label, old, new in MUTANTS:
             if (fl in GENTLE + DUMP_FL and wm.state(G_FP) != "OTHER_LEASE") or (fl in GENTLE + FP_FL and wm.state(G_D) != "OTHER_LEASE"):
                 bad = f"flag {fl}"
             wm.set(fl, "off")
-        bad = bad or dump_sweep(mpk)
+        bad = bad or dump_sweep(mpk) or cap_table_bad(mpk)
         if bad:
             found = [bad]
     if found:
