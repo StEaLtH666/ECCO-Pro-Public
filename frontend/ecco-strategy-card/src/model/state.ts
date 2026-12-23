@@ -152,10 +152,10 @@ export function targetLine(states: States, cfg: StrategyConfig, advicePct: numbe
 }
 
 /** The expected-energy line of a planned day: grid import and solar, each only when it is known. */
-export function expectedLine(gridKwh: number | null, solarKwh: number | null): string | null {
+export function expectedLine(gridKwh: number | null, solarKwh: number | null, solarUncorrected = false): string | null {
   const parts: string[] = [];
   if (gridKwh !== null) parts.push(fill(COPY.state.planned.partImport, { x: gridKwh.toFixed(1) }));
-  if (solarKwh !== null) parts.push(fill(COPY.state.planned.partSolar, { x: solarKwh.toFixed(1) }));
+  if (solarKwh !== null) parts.push(fill(solarUncorrected ? COPY.state.planned.partSolarUncorrected : COPY.state.planned.partSolar, { x: solarKwh.toFixed(1) }));
   return parts.length ? fill(COPY.state.planned.expected, { parts: parts.join(", ") }) : null;
 }
 

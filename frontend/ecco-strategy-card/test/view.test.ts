@@ -164,7 +164,8 @@ test("the small Home dock: date, headline, weather, solar chip, confidence with 
   const weather = { daily: [{ datetime: "2030-01-17T12:00:00+00:00", condition: "cloudy", temperature: 9, templow: 6, precipitation: 3.4 }], tz: "Europe/London", tempUnit: "\u00b0C", precipUnit: "mm" };
   const cfg = config({ view: "tomorrow-dock", link: "/dashboard-production/intelligence" });
   const r = render(model(rich(baseStates(NOW)), cfg, NOW, weather), cfg);
-  for (const t of ["Tomorrow, Thu 17 Jan", "Charge to 80 % in 00:30 to 05:30", "Cloudy, 9 / 6 C, rain 3.4 mm", "Solar forecast 4.4 kWh", "Forecast", "Low", "lowest of 3", "Advice only", "Open strategy"]) assert.ok(r.text.includes(t), t);
+  for (const t of ["Tomorrow, Thu 17 Jan", "Charge to 80 % in 00:30 to 05:30", "Cloudy, 9 / 6 C, rain 3.4 mm", "Solar forecast 9.8 kWh", "Forecast", "Low", "lowest of 3", "Advice only", "Open strategy"]) assert.ok(r.text.includes(t), t);
+  assert.ok(!r.text.includes("4.4"), "the chip prints ECCO's corrected figure, not the weather services' one");
   assert.match(r.markup, /<a class="ecco-chip ecco-chip--btn ecco-compact__link" href="\/dashboard-production\/intelligence"/);
   assert.ok(!r.text.includes("Planned actions"), "the small dock has no lanes");
   assert.ok(!/ecco-timeline/.test(r.markup));
@@ -272,6 +273,17 @@ test("every new Gentle string, including the ones no scenario above prints, pass
   }
 });
 
+test("every new solar string, including the ones no scenario above prints, passes the Production lint, is plain ASCII and fits in 200 characters", () => {
+  const list = [COPY.tiles.solarForecast, COPY.plan.sunCaption, COPY.dock.solarUncorrected, COPY.state.planned.partSolarUncorrected, COPY.tiles.why.withheld, COPY.tiles.why.otherDay];
+  assert.deepEqual(lintCopy(list, "solar copy"), []);
+  const all = strings(list);
+  assert.ok(all.length >= 14, `walked ${all.length} strings`);
+  for (const text of all) {
+    assert.ok(text.length <= 200, text);
+    assert.ok(/^[\x20-\x7e]*$/.test(text), `not plain ASCII: ${text}`);
+  }
+});
+
 test("Tonight and Tomorrow, rendered: the three answers in plain words, with the dotted bar and the tag only for 'needs you'", () => {
   const show = (over: States, at = NOW, view = "tomorrow") => {
     const cfg = gcfg({ view });
@@ -297,6 +309,21 @@ test("Tonight and Tomorrow, rendered: the three answers in plain words, with the
   // Today, before the window opens, in the same words
   const today = show(inputs("off", "on", "UNATTENDED_READY", "on"), EARLY, "today");
   assert.ok(today.text.includes("Today: Cheap-rate window opens at 00:30."));
+});
+
+test("Tomorrow's solar, rendered: one figure on the sentence, the tile and the chip; not corrected is said in words wherever the weather services' figure is printed", () => {
+  const cfg = gcfg({ view: "both" });
+  const corrected = render(model(rich(baseStates(NOW, inputs("on", "on", "UNATTENDED_READY", "on"))), cfg), cfg);
+  assert.ok(corrected.text.includes("Expected: grid import 3.8 kWh, solar 9.8 kWh."));
+  assert.ok(corrected.text.includes("ECCO's corrected figure. Likely 6.1 to 12.4 kWh. Weather services say 4.4 kWh. Confidence: Low."));
+  const blocked = render(model(rich(withAttr(baseStates(NOW, inputs("on", "on", "UNATTENDED_READY", "on")), PV, { status: "BLOCKED" })), cfg), cfg);
+  assert.ok(blocked.text.includes("solar 4.4 kWh (weather services, not corrected)"));
+  assert.ok(blocked.text.includes("Weather services' figure, not corrected by ECCO. ECCO Intelligence has this figure blocked."));
+  assert.ok(!blocked.text.includes("9.8"), "no corrected figure is printed anywhere when the item is blocked");
+  const dockCfg = gcfg({ view: "tomorrow-dock", link: "/dashboard-production/intelligence" });
+  const dock = render(model(rich(withAttr(baseStates(NOW, inputs("on", "on", "UNATTENDED_READY", "on")), PV, { status: "BLOCKED" })), dockCfg), dockCfg);
+  assert.ok(dock.text.includes("Solar forecast 4.4 kWh, not corrected"));
+  for (const r of [corrected, blocked, dock]) for (const node of r.nodes) assert.deepEqual(productionViolations(node), [], node);
 });
 
 // ---- Geek ------------------------------------------------------------------------------------------------------------------------------------

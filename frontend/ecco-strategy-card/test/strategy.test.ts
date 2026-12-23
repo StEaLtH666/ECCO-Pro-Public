@@ -200,7 +200,7 @@ test("planned: the headline, the target line, the expected energy and the pointe
   const tm = day(gmodel(rich(baseStates(NOW, READY))), "tomorrow");
   assert.equal(tm.headline, "Tomorrow: charge to 80 % in 00:30 to 05:30.");
   assert.equal(tm.dock.headline, "Charge to 80 % in 00:30 to 05:30");
-  assert.deepEqual(tm.detail, ["Intelligence suggests 80 %. Your Gentle target is 80 %, so they agree.", "This charge covers a cautious estimate of use until the next charge opens at 00:30, with no solar counted on.", "Expected: grid import 3.8 kWh, solar 4.4 kWh.", "The Gentle card shows what will actually run."]);
+  assert.deepEqual(tm.detail, ["Intelligence suggests 80 %. Your Gentle target is 80 %, so they agree.", "This charge covers a cautious estimate of use until the next charge opens at 00:30, with no solar counted on.", "Expected: grid import 3.8 kWh, solar 9.8 kWh.", "The Gentle card shows what will actually run."]);
   assert.equal(tm.eyebrow, "Tomorrow, Thu 17 Jan");
   assert.equal(day(model(rich(baseStates(NOW))), "today").eyebrow, "Today, Wed 16 Jan");
 });
@@ -266,6 +266,61 @@ test("Tomorrow's window step charges to the target Gentle will use (its effectiv
 test("the Geek model names the four Gentle inputs among its entities", () => {
   const ids = gmodel(rich(baseStates(NOW, READY))).geek.ids;
   for (const id of Object.values(GENTLE_IDS)) assert.ok(ids.includes(id), id);
+});
+
+// ---- tomorrow's solar: one figure for one day, on the headline sentence, the tile, the chip and the reasoning ------------------------------------
+
+const PV = "sensor.ecco_intel_pv_tomorrow";
+const richPv = (st: States): States => richAdvice(st, { grid_charge_kwh: 3.8, pv_credit_used_kwh: 1.2 });
+const solarClause = (d: DayModel): string | undefined => d.why.clauses.find((c) => c.startsWith("Tomorrow's solar is forecast at about"));
+const solarTile = (d: DayModel) => d.tiles.find((x) => x.key === "solar") as DayModel["tiles"][number];
+
+test("Tomorrow's solar, corrected: the sentence, the tile, the chip and the reasoning all print ECCO's corrected figure; the weather services' figure is secondary text", () => {
+  const tm = day(gmodel(richPv(baseStates(NOW, READY))), "tomorrow");
+  assert.equal(tm.solar?.kind, "corrected");
+  assert.equal(tm.solar?.kwh, 9.8);
+  assert.ok(tm.detail.includes("Expected: grid import 3.8 kWh, solar 9.8 kWh."));
+  assert.equal(solarTile(tm).figure.n, "9.8");
+  assert.ok(solarTile(tm).sub.includes("Weather services say 4.4 kWh."));
+  assert.equal(tm.dock.solarChip, "Solar forecast 9.8 kWh");
+  assert.equal(solarClause(tm), "Tomorrow's solar is forecast at about 9.8 kWh, so it is partly counted on.");
+  // Today carries no solar figure of its own for tomorrow
+  assert.equal(day(gmodel(richPv(baseStates(NOW, READY))), "today").solar, null);
+  assert.equal(day(gmodel(richPv(baseStates(NOW, READY))), "today").dock.solarChip, null);
+});
+
+test("Tomorrow's solar, not corrected (blocked, another day's figure, advice not current): the weather services' figure everywhere, marked, and the reasoning names no solar figure", () => {
+  const blocked = withAttr(baseStates(NOW, READY), PV, { status: "BLOCKED" });
+  const otherDay = withAttr(baseStates(NOW, READY), PV, { advice: { day: "2030-01-16" } });
+  for (const [name, st] of [["blocked", blocked], ["another day", otherDay]] as const) {
+    const tm = day(gmodel(richPv(st)), "tomorrow");
+    assert.equal(tm.solar?.kind, "uncorrected", name);
+    assert.ok(tm.detail.includes("Expected: grid import 3.8 kWh, solar 4.4 kWh (weather services, not corrected)."), name);
+    assert.equal(solarTile(tm).figure.n, "4.4", name);
+    assert.ok(solarTile(tm).sub.startsWith("Weather services' figure, not corrected by ECCO."), name);
+    assert.equal(tm.dock.solarChip, "Solar forecast 4.4 kWh, not corrected", name);
+    assert.equal(solarClause(tm), undefined, `${name}: no clause may print a solar figure that the tile does not`);
+    assert.ok(!tm.why.clauses.some((c) => c.includes("9.8")), name);
+  }
+  // advice that is paused, out of date or blocked as a whole: no corrected figure anywhere, the weather services' figure is marked
+  for (const st of [statesWith("paused", NOW, { [ENTITIES.solar_tomorrow]: s("4.4") }), statesWith("stale", NOW, { [ENTITIES.solar_tomorrow]: s("4.4") }), statesWith("all_open_blocked", NOW, { [ENTITIES.solar_tomorrow]: s("4.4") })]) {
+    const tm = day(gmodel(st), "tomorrow");
+    assert.equal(tm.solar?.kind, "uncorrected");
+    assert.equal(tm.dock.solarChip, "Solar forecast 4.4 kWh, not corrected");
+    assert.ok(!tm.detail.some((d) => d.startsWith("Expected")), "no advice figure on a day that is not planned");
+    assert.ok(!/9\.8/.test(JSON.stringify([tm.tiles, tm.detail, tm.dock, tm.headline])));
+  }
+});
+
+test("Tomorrow's solar, nothing readable: no figure and no chip", () => {
+  const st = baseStates(NOW, { ...READY, [ENTITIES.solar_tomorrow]: s("unavailable") });
+  delete st[PV];
+  const tm = day(gmodel(richPv(st)), "tomorrow");
+  assert.equal(tm.solar?.kind, "none");
+  assert.equal(tm.dock.solarChip, null);
+  assert.equal(solarTile(tm).figure.hasValue, false);
+  const expected = tm.detail.find((d) => d.startsWith("Expected"));
+  assert.equal(expected, "Expected: grid import 3.8 kWh.", "the expected line names no solar figure it does not have");
 });
 
 test("planned: the line says which target runs when the advice and the Gentle target differ, from the basis sensor only", () => {

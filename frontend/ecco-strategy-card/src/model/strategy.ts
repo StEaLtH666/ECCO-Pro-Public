@@ -12,8 +12,8 @@ import type { DayCtx, GentleStartRead, LanesModel, StepModel } from "./actions.t
 import { readAutoInputs } from "./autoInputs.ts";
 import { LEVEL_WORD, lowestOf, notRated } from "./confidence.ts";
 import type { ConfidenceView } from "./confidence.ts";
-import { costBounds, gridKwhOf, todayTiles, tomorrowTiles, tomorrowWeather } from "./energy.ts";
-import type { CostView, Tile, TomorrowWeather, WeatherInputs } from "./energy.ts";
+import { costBounds, gridKwhOf, solarTomorrow, todayTiles, tomorrowTiles, tomorrowWeather } from "./energy.ts";
+import type { CostView, SolarTomorrow, Tile, TomorrowWeather, WeatherInputs } from "./energy.ts";
 import { adviceNumber, readIntel, stripFigures } from "./intel.ts";
 import type { IntelRead, Level } from "./intel.ts";
 import { activityOf, adviceLines, adviceState, expectedLine, runningHeadline, targetLine } from "./state.ts";
@@ -63,6 +63,8 @@ export interface DayModel {
   dock: DockSummary;
   /** Who starts the charge in the cheap-rate window (from the Gentle settings); the lanes and steps are worded from it. */
   gentle: GentleStartRead;
+  /** Tomorrow only: the one solar figure that the headline sentence, the tile and the chip print; null on Today. */
+  solar: SolarTomorrow | null;
 }
 
 export interface StatusLine {
@@ -282,13 +284,15 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
     cost: todayCost,
     dock: { eyebrow: `${COPY.day.today}, ${dayLabel(todayKey)}`, headline: tHead, weatherLine: null, solarChip: null, confidenceWord: notRated().word, confidenceNote: null, confidenceN: 0 },
     gentle: src.gentleStart,
+    solar: null,
   };
 
   // ---------------------------------------------------------------- Tomorrow
   const gridKwh = gridKwhOf(intel);
   const weather = inp.weather ? tomorrowWeather(inp.weather, tmwKey) : null;
   const lanesTomorrow = buildLanes(src, ctxTomorrow, sunCurve(states, e.solcast_tomorrow, tmwKey, tz));
-  const solarBlend = e.solar_tomorrow ? readNumber(states, e.solar_tomorrow) : null;
+  // one solar figure for tomorrow: the corrected one when Intelligence states it, else the weather services' own, marked as not corrected
+  const solarFigure = solarTomorrow(states, cfg, intel, tmwKey);
   const gentleTarget = (() => {
     if (adv.state !== "planned") return null;
     return targetLine(states, cfg, adv.targetPct, src.windows);
@@ -321,7 +325,7 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
       const solar = pvUsed === null ? "" : pvUsed > 0 ? fill(COPY.state.planned.coversSolar, { x: pvUsed.toFixed(1) }) : COPY.state.planned.coversSolarNone;
       mDetail.push(fill(COPY.state.planned.covers, { time: hhmm(w0.startMin), solar }));
     }
-    const exp = expectedLine(gridKwh, solarBlend !== null && solarBlend >= 0 ? solarBlend : null);
+    const exp = expectedLine(gridKwh, solarFigure.kwh, solarFigure.kind === "uncorrected");
     if (exp) mDetail.push(exp);
     // the advice names a window; whether ECCO starts Gentle in it is said here, unless it is set to
     if (w0 && src.gentleStart.who !== "ecco") mDetail.push(COPY.plan.who.detail[src.gentleStart.why]);
@@ -349,7 +353,10 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
 
   const opens = strategyOpens({ confidence: conf.level ? conf.level.toLowerCase() : null, intelligenceOk: intelOk, adviceDiffers: gentleTarget ? gentleTarget.differs : null });
   const lowOrUnrated = adv.state === "planned" && (conf.level === null || conf.level === "LOW" || conf.level === "INSUFFICIENT");
-  const whyTomorrow = tomorrowWhy({ intel, open: opens || lowOrUnrated });
+  // the reasoning names the solar figure only when it is the corrected one the tile prints (never another day's)
+  const pvItem = intel.items.pv_tomorrow;
+  const whyIntel: IntelRead = solarFigure.kind === "corrected" || pvItem.value === null ? intel : { ...intel, items: { ...intel.items, pv_tomorrow: { ...pvItem, value: null, band: null, advice: null } } };
+  const whyTomorrow = tomorrowWhy({ intel: whyIntel, open: opens || lowOrUnrated });
 
   const tomorrowPills: Pill[] = [adviceOnly];
   const cost = costBounds(states, cfg, "tomorrow", adv.state === "planned" ? gridKwh : null, "next");
@@ -372,18 +379,19 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
     lanes: lanesTomorrow,
     steps: stepsTomorrow,
     stepsFootnote: stepsFootnote(src),
-    tiles: tomorrowTiles(states, cfg, intel, weather, inp.weather !== null && inp.weather.daily !== null, tz),
+    tiles: tomorrowTiles(states, cfg, intel, weather, inp.weather !== null && inp.weather.daily !== null, tz, solarFigure),
     cost,
     dock: {
       eyebrow: tomorrowLabel,
       headline: mDockHead,
       weatherLine,
-      solarChip: solarBlend !== null && solarBlend >= 0 ? fill(COPY.dock.solarForecast, { x: solarBlend.toFixed(1) }) : null,
+      solarChip: solarFigure.kwh !== null ? fill(solarFigure.kind === "corrected" ? COPY.dock.solarForecast : COPY.dock.solarUncorrected, { x: solarFigure.kwh.toFixed(1) }) : null,
       confidenceWord: conf.word,
       confidenceNote: conf.rated ? fill(COPY.dock.lowestOf, { n: parts.length }) : null,
       confidenceN: conf.n,
     },
     gentle: src.gentleStart,
+    solar: solarFigure,
   };
   return { ...base, ready: true, notice: null, todayKey, tomorrowKey: tmwKey, status: statusLine(intel, adv, clock), today, tomorrow };
 }

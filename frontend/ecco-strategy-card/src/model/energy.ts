@@ -17,7 +17,7 @@ import type { StrategyConfig } from "../config.ts";
 import type { AutoInputsRead } from "./autoInputs.ts";
 import { LEVEL_WORD } from "./confidence.ts";
 import { adviceNumber, adviceText } from "./intel.ts";
-import type { IntelRead } from "./intel.ts";
+import type { IntelRead, Level } from "./intel.ts";
 import { fmtClock, localDateKey } from "./time.ts";
 
 export type Accent = "solar" | "battery" | "import" | "house" | "gentle" | "export";
@@ -131,14 +131,84 @@ export function morningSub(item: IntelRead["items"]["predicted_morning_soc"], tz
   return sub;
 }
 
-export function tomorrowTiles(states: States, cfg: StrategyConfig, intel: IntelRead, weather: TomorrowWeather | null, weatherLoaded: boolean, tz: string | null = null): Tile[] {
+// ---- tomorrow's solar: one figure for one day ------------------------------------------------------------------------------------------
+
+/**
+ * Tomorrow's solar, ONE figure that the headline sentence, the tile and the Home chip all print.
+ *   corrected    ECCO Intelligence states the corrected forecast (item OK, a figure, the right day, usable): its median, its own range and its
+ *                confidence; the weather services' figure (the configured blend sensor) rides along as secondary text only.
+ *   uncorrected  there is no usable corrected figure: the weather services' figure, plainly marked as not corrected, with the reason.
+ *   none         neither can be read.
+ * Display only: nothing here feeds any advice or any control.
+ */
+export interface SolarTomorrow {
+  kind: "corrected" | "uncorrected" | "none";
+  /** The one figure, kWh; null when kind is none. */
+  kwh: number | null;
+  /** Corrected only: the forecast's own range (lowest, highest) around the figure, kWh. */
+  range: [number, number] | null;
+  /** Corrected only: "corrected" for a forecast corrected from a weather service, "recent_days" for an estimate from recent days alone. */
+  basis: "corrected" | "recent_days" | null;
+  /** Corrected only: the forecast's confidence as Intelligence states it. */
+  confidence: Level | null;
+  /** Corrected only: Intelligence reports its inputs as degraded. */
+  degraded: boolean;
+  /** The weather services' figure (the configured blend sensor), kWh, when it reads. */
+  providerKwh: number | null;
+  /** Why there is no corrected figure (uncorrected and none); null when corrected. */
+  reason: string | null;
+}
+
+/** `tomorrowKey` is the card's own date of tomorrow: a corrected figure that states another day is not used (it would be today's, just after midnight). */
+export function solarTomorrow(states: States, cfg: StrategyConfig, intel: IntelRead, tomorrowKey: string | null = null): SolarTomorrow {
+  const e = cfg.entities;
+  const blend = e.solar_tomorrow ? readNumber(states, e.solar_tomorrow) : null;
+  const providerKwh = blend !== null && blend >= 0 ? blend : null;
+  const it = intel.items.pv_tomorrow;
+  let reason: string;
+  if (it.status === "OK" && it.value !== null && it.value >= 0) {
+    const adv = it.advice;
+    const day = adv && typeof adv.day === "string" ? adv.day : null;
+    if (day !== null && tomorrowKey !== null && day !== tomorrowKey) reason = COPY.tiles.why.otherDay;
+    else if (adv && adv.usable === false) reason = COPY.tiles.why.insufficient;
+    else {
+      const band = it.band && it.band[0] <= it.value && it.value <= it.band[1] ? it.band : null;
+      return {
+        kind: "corrected",
+        kwh: it.value,
+        range: band,
+        basis: adv && adv.source === "persistence" ? "recent_days" : "corrected",
+        confidence: it.confidence,
+        degraded: intel.kind === "live" && intel.dataQuality === "DEGRADED",
+        providerKwh,
+        reason: null,
+      };
+    }
+  } else reason = it.status === null ? COPY.tiles.why.none : itemWhy(it.status, it.note, intel);
+  return { kind: providerKwh !== null ? "uncorrected" : "none", kwh: providerKwh, range: null, basis: null, confidence: null, degraded: false, providerKwh, reason };
+}
+
+/** The tile of tomorrow's solar. */
+function solarTile(cfg: StrategyConfig, s: SolarTomorrow): Tile {
+  const label = COPY.tiles.solarForecast.label;
+  const T = COPY.tiles.solarForecast;
+  if (s.kind === "corrected" && s.kwh !== null) {
+    let sub: string = s.basis === "recent_days" ? T.recent : T.corrected;
+    if (s.range) sub += fill(T.range, { lo: s.range[0].toFixed(1), hi: s.range[1].toFixed(1) });
+    if (s.providerKwh !== null) sub += fill(T.provider, { x: s.providerKwh.toFixed(1) });
+    if (s.confidence) sub += fill(T.confidence, { word: LEVEL_WORD[s.confidence] });
+    if (s.degraded) sub += T.degraded;
+    return tile("solar", label, "solar", "forecast", kwh1(s.kwh), sub);
+  }
+  if (s.kind === "uncorrected" && s.kwh !== null) return tile("solar", label, "solar", "forecast", kwh1(s.kwh), `${T.uncorrected} ${s.reason ?? ""}`.trim());
+  return tile("solar", label, "solar", "forecast", notAvailable(!cfg.entities.solar_tomorrow ? COPY.tiles.notSetUp : T.cannotRead), "");
+}
+
+export function tomorrowTiles(states: States, cfg: StrategyConfig, intel: IntelRead, weather: TomorrowWeather | null, weatherLoaded: boolean, tz: string | null = null, solar: SolarTomorrow | null = null): Tile[] {
   const e = cfg.entities;
   const out: Tile[] = [];
 
-  const sol = e.solar_tomorrow ? readNumber(states, e.solar_tomorrow) : null;
-  out.push(
-    tile("solar", COPY.tiles.solarForecast.label, "solar", "forecast", !e.solar_tomorrow ? notAvailable(COPY.tiles.notSetUp) : sol !== null && sol >= 0 ? kwh1(sol) : notAvailable("The solar forecast for tomorrow cannot be read right now."), COPY.tiles.solarForecast.sub),
-  );
+  out.push(solarTile(cfg, solar ?? solarTomorrow(states, cfg, intel)));
 
   const ms = intel.items.predicted_morning_soc;
   out.push(
@@ -163,6 +233,7 @@ function itemWhy(status: string | null, note: string, intel: IntelRead): string 
   if (status === "NO_ADVICE") return COPY.tiles.why.noAdvice;
   if (status === "BLOCKED") return COPY.tiles.why.blocked;
   if (status === "INSUFFICIENT_DATA") return COPY.tiles.why.insufficient;
+  if (status === "WITHHELD") return COPY.tiles.why.withheld;
   if (!intel.numbersAllowed) return COPY.tiles.why.noFigures;
   return note ? `${note}.` : COPY.tiles.why.none;
 }
