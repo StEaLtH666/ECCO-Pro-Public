@@ -7,7 +7,7 @@ import type { States } from "../../../ecco-design/src/types.ts";
 import { DEFAULT_ENTITIES } from "../../../ecco-intelligence-card/ecco-intelligence-card.js";
 import { COPY, fill } from "../copy.ts";
 import type { StrategyConfig } from "../config.ts";
-import { buildLanes, buildSteps, nextPlannedToday, readSources, stepsFootnote } from "./actions.ts";
+import { buildLanes, buildSteps, nextPlannedToday, readSources, saysWhoStarts, stepsFootnote } from "./actions.ts";
 import type { DayCtx, GentleStartRead, LanesModel, StepModel } from "./actions.ts";
 import { readAutoInputs } from "./autoInputs.ts";
 import { LEVEL_WORD, lowestOf, notRated } from "./confidence.ts";
@@ -212,8 +212,8 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
       if (next) {
         tState = "planned";
         tHead = fill(COPY.state.planned.today, { Day: COPY.day.today, what: next.title, time: next.time });
-        // a window that opens is "what ECCO has been told" only when ECCO is set to start Gentle in it; otherwise the line says who starts it
-        tDetail = [next.id.startsWith("win-open") && src.gentleStart.who !== "ecco" ? COPY.plan.who.detail[src.gentleStart.why] : COPY.state.planned.todayDetail];
+        // a window that opens is "what ECCO has been told" only when ECCO is set to start Gentle in it; otherwise (or while it only checks at the opening) the line says who starts it
+        tDetail = [next.id.startsWith("win-open") && saysWhoStarts(src.gentleStart) ? COPY.plan.who.detail[src.gentleStart.why] : COPY.state.planned.todayDetail];
       } else if (adv.state === "idle") {
         tState = "idle";
         tHead = (lines as NonNullable<typeof lines>).headline;
@@ -292,10 +292,13 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
   const weather = inp.weather ? tomorrowWeather(inp.weather, tmwKey) : null;
   const lanesTomorrow = buildLanes(src, ctxTomorrow, sunCurve(states, e.solcast_tomorrow, tmwKey, tz));
   // one solar figure for tomorrow: the corrected one when Intelligence states it, else the weather services' own, marked as not corrected
-  const solarFigure = solarTomorrow(states, cfg, intel, tmwKey);
+  // On an idle day (nothing to advise) the advice figures are removed, but the corrected solar forecast is its own item and is still current: it is read from the full read.
+  // Every other state that has no advice (paused, stale, blocked, no data) keeps the figures removed, so no corrected figure is printed there.
+  const solarFigure = solarTomorrow(states, cfg, adv.state === "idle" ? raw : intel, tmwKey);
   const gentleTarget = (() => {
     if (adv.state !== "planned") return null;
-    return targetLine(states, cfg, adv.targetPct, src.windows);
+    // "Gentle will use ..." is said only when ECCO is simply set to start Gentle; while it only checks at the opening, or is not set to start it, the line says the target is used only if Gentle runs
+    return targetLine(states, cfg, adv.targetPct, src.windows, !saysWhoStarts(src.gentleStart));
   })();
   // the target Gentle will use is its effective target; the slot's own target is the fallback only when that cannot be read
   const effective = e.gentle_target ? readNumber(states, e.gentle_target) : null;
@@ -327,8 +330,8 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
     }
     const exp = expectedLine(gridKwh, solarFigure.kwh, solarFigure.kind === "uncorrected");
     if (exp) mDetail.push(exp);
-    // the advice names a window; whether ECCO starts Gentle in it is said here, unless it is set to
-    if (w0 && src.gentleStart.who !== "ecco") mDetail.push(COPY.plan.who.detail[src.gentleStart.why]);
+    // the advice names a window; whether ECCO starts Gentle in it is said here, unless it is set to (then the steps say so)
+    if (w0 && saysWhoStarts(src.gentleStart)) mDetail.push(COPY.plan.who.detail[src.gentleStart.why]);
     mDetail.push(COPY.state.planned.actual);
   } else {
     const lines = adviceLines(adv, clock, COPY.dayWord.tomorrow) as NonNullable<ReturnType<typeof adviceLines>>;

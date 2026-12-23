@@ -160,6 +160,17 @@ test("the sun curve appears with a caption only when the hourly forecast is ther
   assert.ok(!without.text.includes(COPY.plan.sunCaption));
 });
 
+test("the sun caption points at a tile that is on the day it is printed on: the solar forecast tile (Tomorrow) or the solar tile (Today)", () => {
+  const rows = [8, 9, 10, 11, 12, 13, 14].map((h) => ({ period_start: `2030-01-16T${String(h).padStart(2, "0")}:00:00+00:00`, pv_estimate: 1 }));
+  const states = rich(baseStates(NOW, { [ENTITIES.solcast_today]: s("3.8", { detailedHourly: rows }) }));
+  const today = render(model(states), config({ view: "today" }));
+  assert.ok(today.text.includes("Solar so far"), "the Today solar tile is named Solar so far");
+  assert.ok(today.text.includes(COPY.plan.sunCaption));
+  assert.ok(!today.text.includes("solar forecast tile"), "Today has no tile of that name");
+  assert.ok(today.text.includes("The solar tile shows the day's forecast total."));
+  assert.ok(today.text.includes("of 3.8 kWh forecast today"), "the day's forecast total is on the Today tile");
+});
+
 test("the small Home dock: date, headline, weather, solar chip, confidence with 'lowest of 3', the pill and the link", () => {
   const weather = { daily: [{ datetime: "2030-01-17T12:00:00+00:00", condition: "cloudy", temperature: 9, templow: 6, precipitation: 3.4 }], tz: "Europe/London", tempUnit: "\u00b0C", precipUnit: "mm" };
   const cfg = config({ view: "tomorrow-dock", link: "/dashboard-production/intelligence" });
@@ -215,13 +226,30 @@ const inputs = (automation: string, unattended: string, readiness: string, sched
 const EARLY = Date.parse("2030-01-16T00:10:00Z");
 const PV = "sensor.ecco_intel_pv_tomorrow";
 
+// The evening before a window, as the real packages publish it: the readiness reads NOT_READY with both blocker lists as attributes (the plan needs a Grid slot that
+// contains now), and the Gentle working figures read BAD;WINDOW_UNDERIVABLE. Unlike the settings above, this is the shape every normal night starts from.
+const BEFORE_WINDOW = "BAD;WINDOW_UNDERIVABLE;no grid-charge slot of the live TOU table contains now and the manual pair is not set";
+const evening = (attended: string | null, unattended: string | null, unattendedSwitch = "on", scheduler = "on"): States => {
+  const attrs: Record<string, unknown> = {};
+  if (attended !== null) attrs.attended_blockers = attended;
+  if (unattended !== null) attrs.unattended_blockers = unattended;
+  return { ...inputs("on", unattendedSwitch, "NOT_READY", scheduler), [GENTLE_IDS.gentle_readiness]: s("NOT_READY", attrs), [ENTITIES.gentle_auto_inputs]: s(BEFORE_WINDOW) };
+};
+const EVE_UNATTENDED = evening("PLAN_INVALID,OWNER_NOT_PRESENT", "PLAN_INVALID");
+const EVE_ATTENDED = evening("PLAN_INVALID", "PLAN_INVALID,UNATTENDED_NOT_ALLOWED,ALERT_DRILL_STALE", "off");
+const EVE_SESSION = evening("PLAN_INVALID,OWNER_NOT_PRESENT", "PLAN_INVALID,UNATTENDED_NOT_ALLOWED,ALERT_DRILL_STALE", "off");
+const EVE_FAULT = evening("RECOVERY_LATCH,PLAN_INVALID", "RECOVERY_LATCH,PLAN_INVALID");
+
 const WHO_CASES: [string, States, boolean][] = [
   ["ECCO set to start (unattended ready)", inputs("on", "on", "UNATTENDED_READY", "on"), true],
   ["ECCO set to start (attended night)", inputs("on", "off", "ATTENDED_READY", "on"), true],
-  ["needs you (unattended not allowed)", inputs("on", "off", "NOT_READY", "on"), true],
+  ["ECCO set to start (the evening before an unattended night)", EVE_UNATTENDED, true],
+  ["ECCO set to start (the evening before the attended night)", EVE_ATTENDED, true],
+  ["needs you (only the session is missing)", EVE_SESSION, true],
   ["needs you (nightly start off)", inputs("on", "on", "UNATTENDED_READY", "off"), true],
   ["automation off", inputs("off", "on", "UNATTENDED_READY", "on"), true],
-  ["not ready", inputs("on", "on", "NOT_READY", "on"), true],
+  ["not ready (a real fault)", EVE_FAULT, true],
+  ["readiness without its blocker lists", inputs("on", "on", "NOT_READY", "on"), true],
   ["a switch cannot be read", inputs("unavailable", "on", "UNATTENDED_READY", "on"), true],
   ["settings disagree", inputs("on", "off", "UNATTENDED_READY", "on"), true],
   ["keys not set up", {}, false],
@@ -300,9 +328,30 @@ test("Tonight and Tomorrow, rendered: the three answers in plain words, with the
   assert.ok(off.text.includes("Not planned: Gentle automation is off"));
   assert.ok(!/ecco-seg--suggested/.test(off.markup));
   assert.ok(!off.text.includes("Gentle window opens"));
-  const you = show(inputs("on", "off", "NOT_READY", "on"));
+  const you = show(EVE_SESSION);
   assert.ok(you.text.includes("Needs you"));
+  assert.ok(you.text.includes("ECCO starts Gentle only if your commissioning session is switched on when the window opens."));
+  assert.ok(you.text.includes("needs your commissioning session on, window 00:30 to 05:30"));
   assert.match(you.markup, /ecco-timeline__seg ecco-a-gentle ecco-timeline__seg--planned ecco-seg--suggested/);
+  // the evening before every ordinary night: ECCO checks at the opening, worded as a check and never as a certainty
+  const pending = show(EVE_UNATTENDED);
+  assert.ok(pending.text.includes("Gentle window opens"));
+  assert.ok(pending.text.includes("ECCO checks when the window opens, and starts Gentle to 80 % only if it is ready then. ECCO chooses the current."));
+  assert.ok(pending.text.includes("ECCO checks when it opens, window 00:30 to 05:30"));
+  assert.ok(!pending.text.includes("ECCO starts it, window"), "no certainty before the window");
+  assert.ok(!pending.text.includes("Gentle will use"));
+  assert.ok(!pending.text.includes("Not planned"), "not a not-ready statement: only the window is missing");
+  const attended = show(EVE_ATTENDED);
+  assert.ok(attended.text.includes("ECCO checks when the window opens, and starts Gentle to 80 % only if it is ready and your commissioning session is on. ECCO chooses the current."));
+  // a real fault is said as not ready now, with the check at the opening, and not as a charge that will happen
+  const fault = show(EVE_FAULT);
+  assert.ok(fault.text.includes("Gentle is not ready now. ECCO checks again when the window opens, and starts it only if it is ready then."));
+  assert.ok(fault.text.includes("Not planned: Gentle is not ready now"));
+  assert.ok(!fault.text.includes("Gentle window opens"));
+  // Today, before the window opens, on the same evening shape
+  const todayPending = show(EVE_UNATTENDED, EARLY, "today");
+  assert.ok(todayPending.text.includes("Today: Gentle window opens at 00:30."));
+  assert.ok(todayPending.text.includes("ECCO checks when the window opens and starts Gentle only if it is ready then."));
   const unknown = show(inputs("unavailable", "on", "UNATTENDED_READY", "on"));
   assert.ok(unknown.text.includes("Whether ECCO will start Gentle cannot be told right now."));
   assert.ok(unknown.text.includes("Not known: Gentle's settings cannot be read"));

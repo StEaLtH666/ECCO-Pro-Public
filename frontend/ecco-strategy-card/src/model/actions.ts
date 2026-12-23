@@ -8,7 +8,7 @@
 // Solid is real, hatched is planned; a lane that is empty says "Nothing planned" or "Nothing armed" ONLY when every source of that lane
 // was read, otherwise "Cannot be read". Nothing here is invented: no start time of a run (none is published), no finish time.
 import { fmtDuration, fmtKw } from "../../../ecco-design/src/honest.ts";
-import { readOn, readText } from "../../../ecco-design/src/read.ts";
+import { readEntity, readOn, readText } from "../../../ecco-design/src/read.ts";
 import type { States } from "../../../ecco-design/src/types.ts";
 import { COPY, fill } from "../copy.ts";
 import type { StrategyConfig } from "../config.ts";
@@ -86,7 +86,18 @@ function suggestionsOf(intel: IntelRead, tz: string): { exportEvent: ExportSugge
 // ---- who starts tonight's Gentle charge -----------------------------------------------------------------------------------------------
 
 export type GentleWho = "ecco" | "you" | "inverter" | "unknown";
-export type GentleWhy = "ready" | "attended" | "unattended_off" | "scheduler_off" | "automation_off" | "not_ready" | "unreadable" | "not_set_up" | "conflict";
+export type GentleWhy =
+  | "ready"
+  | "attended"
+  | "pending"
+  | "attended_pending"
+  | "session_off"
+  | "scheduler_off"
+  | "automation_off"
+  | "not_ready"
+  | "unreadable"
+  | "not_set_up"
+  | "conflict";
 export interface GentleStartRead {
   who: GentleWho;
   why: GentleWhy;
@@ -100,16 +111,43 @@ export interface GentleStartIds {
   readiness?: string;
   /** The nightly start automation (on or off). */
   scheduler?: string;
+  /** The Gentle working figures (sensor.ecco_gentle_auto_inputs): their first words tell whether the cheap-rate window is open now. */
+  autoInputs?: string;
 }
 
 const READINESS_WORDS: readonly string[] = ["NOT_READY", "ATTENDED_READY", "UNATTENDED_READY"];
+const BLOCKER_TOKEN = /^[A-Z][A-Z0-9_]*$/;
 
 /**
- * Who starts the charge in the cheap-rate window, from the four reads (pure). The only way to "ECCO will start Gentle" is every input readable,
- * agreeing and ready: the switch on, the nightly start automation on, and a readiness verdict that lets a scheduled start through (unattended
- * ready with the unattended setting on, or attended ready, which only holds while the owner's commissioning session is on). A switch that is off, or
- * a verdict that is not ready, says ECCO will not start it. A missing, unreadable or unrecognised input, or two inputs that contradict each other,
- * says "not known". Nothing here is a plan: it is what the settings say now, and the lines that print it say "if it is still ready then".
+ * One blocker list of the readiness sensor (its attributes attended_blockers and unattended_blockers: comma separated tokens, NONE when nothing blocks).
+ * null when the attribute is missing, empty, says the readiness cannot be read, or is not a list of tokens: nothing is guessed from it.
+ */
+function blockerList(attrs: Record<string, unknown>, key: string): string[] | null {
+  const v = attrs[key];
+  if (typeof v !== "string") return null;
+  const t = v.trim();
+  if (t === "" || t === "READINESS_UNREADABLE") return null;
+  if (t === "NONE") return [];
+  const parts = t.split(",").map((x) => x.trim());
+  return parts.every((x) => BLOCKER_TOKEN.test(x) && x !== "READINESS_UNREADABLE") ? parts : null;
+}
+
+/** True when the Gentle working figures say that no cheap-rate window is open now (and no manual pair is set): the plan is then not yet derivable, which is the normal state before a window opens. */
+function windowNotOpenYet(states: States, id: string | undefined): boolean {
+  const t = id ? readText(states, id) : null;
+  if (t === null) return false;
+  const f = t.split(";");
+  return f[0] === "BAD" && f[1] === "WINDOW_UNDERIVABLE";
+}
+
+/**
+ * Who starts the charge in the cheap-rate window, from what the Gentle settings say now (pure). ECCO is named only when the automation switch is
+ * on, the nightly start automation is on, and the readiness says a scheduled start can go through, or says so but for the one thing that cannot be
+ * true before the window opens: the plan needs a window that contains now, so before every window the verdict reads NOT_READY with the plan the only
+ * blocker. That case is worded as a check at the opening ("ECCO checks when the window opens"), never as a certainty. Any other blocker says not
+ * ready now (ECCO checks again at the opening). A switch that is off says ECCO will not start it. A missing, unreadable or unrecognised input, a
+ * readiness without its blocker lists, or two inputs that contradict each other say "not known". Nothing here is a plan: it is what the settings say
+ * now, and the lines that print it say "if it is still ready then" or "checks when the window opens".
  */
 export function readGentleStart(states: States, ids: GentleStartIds): GentleStartRead {
   const unknown = (why: "unreadable" | "not_set_up" | "conflict"): GentleStartRead => ({ who: "unknown", why });
@@ -118,16 +156,39 @@ export function readGentleStart(states: States, ids: GentleStartIds): GentleStar
   if (automation === null) return unknown("unreadable");
   if (automation === false) return { who: "inverter", why: "automation_off" };
   if (!ids.readiness) return unknown("not_set_up");
-  const verdict = readText(states, ids.readiness);
+  const rd = readEntity(states, ids.readiness);
+  const verdict = rd.status === "ok" ? rd.state : null;
   if (verdict === null || !READINESS_WORDS.includes(verdict)) return unknown("unreadable");
+  // a scheduled start also needs the nightly start automation to exist and be on: said (or "not known") before any ECCO or "needs you" answer
+  const scheduler = (): GentleStartRead | null => {
+    if (!ids.scheduler) return unknown("not_set_up");
+    const on = readOn(states, ids.scheduler);
+    if (on === null) return unknown("unreadable");
+    return on === false ? { who: "you", why: "scheduler_off" } : null;
+  };
+  if (verdict === "NOT_READY") {
+    // The real house reads NOT_READY before every window (the plan needs a window that contains now), so the verdict alone says nothing: the two blocker
+    // lists do. A scheduled start needs the unattended list clear, or the attended list clear while the commissioning session is on (then it is not a blocker).
+    const attended = blockerList(rd.attrs, "attended_blockers");
+    const unattended = blockerList(rd.attrs, "unattended_blockers");
+    if (attended === null || unattended === null) return unknown("unreadable");
+    const early = windowNotOpenYet(states, ids.autoInputs);
+    const real = (list: readonly string[]): string[] => (early ? list.filter((x) => x !== "PLAN_INVALID") : [...list]);
+    const sessionOn = !attended.includes("OWNER_NOT_PRESENT");
+    const unattendedReal = real(unattended);
+    const attendedReal = real(attended);
+    if (unattendedReal.length === 0 || (sessionOn && attendedReal.length === 0)) {
+      const blocked = scheduler();
+      if (blocked) return blocked;
+      return { who: "ecco", why: unattendedReal.length === 0 ? "pending" : "attended_pending" };
+    }
+    // only the commissioning session is missing: switching it on would let the scheduled start through
+    if (!sessionOn && attendedReal.every((x) => x === "OWNER_NOT_PRESENT")) return scheduler() ?? { who: "you", why: "session_off" };
+    return { who: "inverter", why: "not_ready" };
+  }
   const allowed = ids.unattended ? readOn(states, ids.unattended) : null;
-  // not ready: with unattended running not allowed the scheduled start waits for the owner's session; otherwise it simply is not ready
-  if (verdict === "NOT_READY") return allowed === false ? { who: "you", why: "unattended_off" } : { who: "inverter", why: "not_ready" };
-  // ready: a scheduled start also needs the nightly start automation to exist and be on
-  if (!ids.scheduler) return unknown("not_set_up");
-  const scheduler = readOn(states, ids.scheduler);
-  if (scheduler === null) return unknown("unreadable");
-  if (scheduler === false) return { who: "you", why: "scheduler_off" };
+  const blocked = scheduler();
+  if (blocked) return blocked;
   if (verdict === "ATTENDED_READY") return { who: "ecco", why: "attended" };
   // unattended ready cannot hold while the unattended setting is off or unreadable: the two disagree, so nothing is promised
   if (!ids.unattended) return unknown("not_set_up");
@@ -136,13 +197,18 @@ export function readGentleStart(states: States, ids: GentleStartIds): GentleStar
   return { who: "ecco", why: "ready" };
 }
 
+/** True when the line that says who starts the charge is printed under the headline: every case where ECCO is not simply "set to start it". */
+export function saysWhoStarts(start: GentleStartRead): boolean {
+  return !(start.who === "ecco" && (start.why === "ready" || start.why === "attended"));
+}
+
 export function readSources(states: States, cfg: StrategyConfig, intel: IntelRead, nowMs: number, tz: string): Sources {
   const e = cfg.entities;
   const holdText = e.plan_export_hold ? readText(states, e.plan_export_hold) : null;
   const sug = suggestionsOf(intel, tz);
   return {
     windows: readWindows(states, cfg.entity_prefix),
-    gentleStart: readGentleStart(states, { automation: e.gentle_automation, unattended: e.gentle_unattended, readiness: e.gentle_readiness, scheduler: e.gentle_scheduler }),
+    gentleStart: readGentleStart(states, { automation: e.gentle_automation, unattended: e.gentle_unattended, readiness: e.gentle_readiness, scheduler: e.gentle_scheduler, autoInputs: e.gentle_auto_inputs }),
     free: readSchedule(states, "free_power", { armed: e.free_power_armed, start: e.free_power_start, duration: e.free_power_duration, power: e.free_power_power }),
     dump: readSchedule(states, "dump", { armed: e.dump_armed, start: e.dump_start, duration: e.dump_duration, power: e.dump_power, stop: e.dump_stop_soc }),
     overrides: readOverrides(states, nowMs, tz),
@@ -369,14 +435,12 @@ export interface StepInputs {
 
 const kwhText = (x: number): string => x.toFixed(1);
 
-/** The title, the line and the tag of a window that has not opened yet, by who starts the charge in it. Only "ECCO is set to start Gentle" is a Gentle step. */
+/** The title, the line and the tag of a window that has not opened yet, by who starts the charge in it. Only "ECCO is set to start Gentle" (or checks at the opening) is a Gentle step. */
 function openWords(start: GentleStartRead, target: number | null): { title: string; detail: string; tag: string | null } {
   if (start.who === "ecco") {
-    const attended = start.why === "attended";
-    const detail =
-      target !== null
-        ? fill(attended ? COPY.plan.who.openAttendedTarget : COPY.plan.who.openTarget, { target: Math.round(target) })
-        : attended ? COPY.plan.who.openAttendedNoTarget : COPY.plan.who.openNoTarget;
+    const w = COPY.plan.who;
+    const lines: [string, string] = start.why === "attended" ? [w.openAttendedTarget, w.openAttendedNoTarget] : start.why === "pending" ? [w.openPendingTarget, w.openPendingNoTarget] : start.why === "attended_pending" ? [w.openAttendedPendingTarget, w.openAttendedPendingNoTarget] : [w.openTarget, w.openNoTarget];
+    const detail = target !== null ? fill(lines[0], { target: Math.round(target) }) : lines[1];
     return { title: COPY.plan.windowOpens, detail, tag: null };
   }
   return { title: COPY.plan.cheapWindowOpens, detail: COPY.plan.who.detail[start.why], tag: start.who === "you" ? COPY.plan.tagNeedsYou : null };

@@ -196,6 +196,25 @@ const gentleInputs = (automation: string, unattended: string, readiness: string,
 const READY = gentleInputs("on", "on", "UNATTENDED_READY", "on");
 const gmodel = (states: States, nowMs = NOW) => model(states, gcfg(), nowMs);
 
+// The evening before a window, as the real packages publish it: the readiness reads NOT_READY (the plan needs a Grid slot that contains now), both blocker
+// lists are attributes of the readiness sensor, and the Gentle working figures read BAD;WINDOW_UNDERIVABLE.
+const BEFORE_WINDOW = "BAD;WINDOW_UNDERIVABLE;no grid-charge slot of the live TOU table contains now and the manual pair is not set";
+const evening = (attended: string | null, unattended: string | null, o: { unattendedSwitch?: string; scheduler?: string; auto?: string } = {}): States => {
+  const attrs: Record<string, unknown> = {};
+  if (attended !== null) attrs.attended_blockers = attended;
+  if (unattended !== null) attrs.unattended_blockers = unattended;
+  return { ...gentleInputs("on", o.unattendedSwitch ?? "on", "NOT_READY", o.scheduler ?? "on"), [GENTLE_IDS.gentle_readiness]: s("NOT_READY", attrs), [ENTITIES.gentle_auto_inputs]: s(o.auto ?? BEFORE_WINDOW) };
+};
+/** ECCO checks at the opening: an ordinary unattended night (session off, unattended running allowed). */
+const EVE_UNATTENDED = evening("PLAN_INVALID,OWNER_NOT_PRESENT", "PLAN_INVALID");
+/** ECCO checks at the opening, with the owner's commissioning session on (the planned first Gentle night). */
+const EVE_ATTENDED = evening("PLAN_INVALID", "PLAN_INVALID,UNATTENDED_NOT_ALLOWED,ALERT_DRILL_STALE", { unattendedSwitch: "off" });
+/** Only the owner's commissioning session is missing. */
+const EVE_SESSION = evening("PLAN_INVALID,OWNER_NOT_PRESENT", "PLAN_INVALID,UNATTENDED_NOT_ALLOWED,ALERT_DRILL_STALE", { unattendedSwitch: "off" });
+/** A real fault (an override, the recovery latch) as well as the missing window. */
+const EVE_FAULT = evening("OVERRIDE_ACTIVE,PLAN_INVALID", "OVERRIDE_ACTIVE,PLAN_INVALID");
+const EVE = Date.parse("2030-01-16T20:00:00Z");
+
 test("planned: the headline, the target line, the expected energy and the pointer to the Gentle card", () => {
   const tm = day(gmodel(rich(baseStates(NOW, READY))), "tomorrow");
   assert.equal(tm.headline, "Tomorrow: charge to 80 % in 00:30 to 05:30.");
@@ -213,8 +232,13 @@ test("Tomorrow: the line under the advice says who starts the charge, unless ECC
   assert.equal(base.length, 4, "ECCO set to start Gentle: no extra line");
   const cases: [string, States, string][] = [
     ["automation off", gentleInputs("off", "on", "UNATTENDED_READY", "on"), COPY.plan.who.detail.automation_off],
-    ["not ready", gentleInputs("on", "on", "NOT_READY", "on"), COPY.plan.who.detail.not_ready],
-    ["unattended not allowed, not ready", gentleInputs("on", "off", "NOT_READY", "on"), COPY.plan.who.detail.unattended_off],
+    // the evening before a window: the real readiness reads NOT_READY with the plan the only blocker, and ECCO still checks at the opening
+    ["the evening before an unattended night", EVE_UNATTENDED, COPY.plan.who.detail.pending],
+    ["the evening before the attended night", EVE_ATTENDED, COPY.plan.who.detail.attended_pending],
+    ["the evening with only the session missing", EVE_SESSION, COPY.plan.who.detail.session_off],
+    ["the evening with a real fault", EVE_FAULT, COPY.plan.who.detail.not_ready],
+    ["the readiness without its blocker lists", gentleInputs("on", "on", "NOT_READY", "on"), COPY.plan.who.detail.unreadable],
+    ["the evening, nightly start off", evening("PLAN_INVALID,OWNER_NOT_PRESENT", "PLAN_INVALID", { scheduler: "off" }), COPY.plan.who.detail.scheduler_off],
     ["nightly start off", gentleInputs("on", "on", "UNATTENDED_READY", "off"), COPY.plan.who.detail.scheduler_off],
     ["a switch cannot be read", gentleInputs("unavailable", "on", "UNATTENDED_READY", "on"), COPY.plan.who.detail.unreadable],
     ["settings that disagree", gentleInputs("on", "off", "UNATTENDED_READY", "on"), COPY.plan.who.detail.conflict],
@@ -254,6 +278,63 @@ test("Today: when the next thing is the window, the line says who starts the cha
   const armedDetail = day(gmodel(rich(baseStates(Date.parse("2030-01-16T10:00:00Z"), { ...gentleInputs("off", "on", "UNATTENDED_READY", "on"), [ENTITIES.free_power_armed]: s("on") })), Date.parse("2030-01-16T10:00:00Z")), "today");
   assert.equal(armedDetail.headline, "Today: Free Power starts at 12:00.");
   assert.deepEqual(armedDetail.detail, [COPY.state.planned.todayDetail], "an armed run is what ECCO has been told: the Gentle settings do not change that line");
+});
+
+test("Today before the window opens, on the real evening shapes: the line says ECCO checks at the opening, who needs to do what, or that Gentle is not ready now", () => {
+  const early = Date.parse("2030-01-16T00:10:00Z");
+  const today = (over: States) => day(gmodel(rich(baseStates(early, over)), early), "today");
+  const cases: [string, States, string, string][] = [
+    ["unattended night", EVE_UNATTENDED, "Today: Gentle window opens at 00:30.", COPY.plan.who.detail.pending],
+    ["attended night", EVE_ATTENDED, "Today: Gentle window opens at 00:30.", COPY.plan.who.detail.attended_pending],
+    ["session missing", EVE_SESSION, "Today: Cheap-rate window opens at 00:30.", COPY.plan.who.detail.session_off],
+    ["a real fault", EVE_FAULT, "Today: Cheap-rate window opens at 00:30.", COPY.plan.who.detail.not_ready],
+    ["no blocker lists", gentleInputs("on", "on", "NOT_READY", "on"), "Today: Cheap-rate window opens at 00:30.", COPY.plan.who.detail.unreadable],
+  ];
+  for (const [name, over, head, line] of cases) {
+    const d = today(over);
+    assert.equal(d.headline, head, name);
+    assert.deepEqual(d.detail, [line], name);
+    assert.ok(!d.detail.join(" ").includes("what ECCO has been told"), `${name}: no promise`);
+  }
+  // the Tomorrow detail of the same evening shapes is the same line, and the lane and step agree with it
+  for (const [name, over, , line] of cases) {
+    const tm = day(gmodel(rich(baseStates(EVE, over)), EVE), "tomorrow");
+    assert.ok(tm.detail.includes(line), name);
+    assert.equal(tm.steps[0]?.detail === line || tm.steps[0]?.detail.startsWith("ECCO checks when the window opens"), true, name);
+  }
+});
+
+test("Tomorrow never prints 'Gentle will use' unless ECCO is simply set to start Gentle: the target line then says it is used only if Gentle runs", () => {
+  const advice85 = (st: States): States => withAttr(rich(st), "sensor.ecco_intel_charge_target", {}, "85.0");
+  const bases: States[] = [
+    { [ENTITIES.gentle_target]: s("80"), [ENTITIES.gentle_target_basis]: s("CONFIGURED") },
+    { [ENTITIES.gentle_target]: s("85"), [ENTITIES.gentle_target_basis]: s("INTENT_ACCEPTED") },
+    { [ENTITIES.gentle_target]: s("82"), [ENTITIES.gentle_target_basis]: s("INTENT_CLAMPED") },
+    { [ENTITIES.gentle_target]: s("80"), [ENTITIES.gentle_target_basis]: s("INTENT_INVALID_FALLBACK") },
+  ];
+  const notSet: [string, States][] = [
+    ["automation off", gentleInputs("off", "on", "UNATTENDED_READY", "on")],
+    ["automation cannot be read", gentleInputs("unavailable", "on", "UNATTENDED_READY", "on")],
+    ["ECCO only checks at the opening", EVE_UNATTENDED],
+    ["ECCO only checks at the opening, session on", EVE_ATTENDED],
+    ["a real fault", EVE_FAULT],
+    ["the session is missing", EVE_SESSION],
+    ["nightly start off", gentleInputs("on", "on", "UNATTENDED_READY", "off")],
+    ["no blocker lists", gentleInputs("on", "on", "NOT_READY", "on")],
+    ["settings disagree", gentleInputs("on", "off", "UNATTENDED_READY", "on")],
+  ];
+  for (const [name, who] of notSet) {
+    for (const b of bases) {
+      const tm = day(gmodel(advice85(baseStates(NOW, { ...who, ...b }))), "tomorrow");
+      assert.ok(!tm.detail.some((x) => x.includes("Gentle will use")), `${name}: ${tm.detail.join(" | ")}`);
+      assert.ok(tm.detail.some((x) => x.startsWith("Intelligence suggests 85 %. Your Gentle target is") && x.endsWith("used only if Gentle runs.")), `${name}: ${tm.detail.join(" | ")}`);
+    }
+  }
+  // ECCO simply set to start Gentle (ready now): the old lines stay
+  for (const who of [READY, gentleInputs("on", "off", "ATTENDED_READY", "on")]) {
+    const tm = day(gmodel(advice85(baseStates(NOW, { ...who, ...bases[0] as States }))), "tomorrow");
+    assert.equal(tm.detail[0], "Intelligence suggests 85 %. Gentle will use your 80 %.");
+  }
 });
 
 test("Tomorrow's window step charges to the target Gentle will use (its effective target), and falls back to the slot's own only when that cannot be read", () => {
@@ -325,7 +406,8 @@ test("Tomorrow's solar, nothing readable: no figure and no chip", () => {
 
 test("planned: the line says which target runs when the advice and the Gentle target differ, from the basis sensor only", () => {
   const advice85 = (st: States): States => withAttr(rich(st), "sensor.ecco_intel_charge_target", {}, "85.0");
-  const detail = (over: States): string => day(model(advice85(baseStates(NOW, over))), "tomorrow").detail[0] as string;
+  // ECCO is set to start Gentle in these cases (the "Gentle will use" lines are printed only then)
+  const detail = (over: States): string => day(gmodel(advice85(baseStates(NOW, { ...READY, ...over }))), "tomorrow").detail[0] as string;
   assert.equal(detail({ [ENTITIES.gentle_target]: s("80"), [ENTITIES.gentle_target_basis]: s("CONFIGURED") }), "Intelligence suggests 85 %. Gentle will use your 80 %.");
   assert.equal(detail({ [ENTITIES.gentle_target]: s("85"), [ENTITIES.gentle_target_basis]: s("INTENT_ACCEPTED") }), "Intelligence suggests 85 %. Gentle will use the advice, 85 %.");
   assert.equal(detail({ [ENTITIES.gentle_target]: s("82"), [ENTITIES.gentle_target_basis]: s("INTENT_CLAMPED") }), "Intelligence suggests 85 %. Gentle will use 82 %, the advice kept inside your limits.");
@@ -544,4 +626,26 @@ test("safeStrategy never throws: an input that breaks the model gives the not-re
   const fine = safeStrategy({ states: baseStates(NOW), cfg: config(), nowMs: NOW, tz: TZ, weather: null });
   assert.equal(fine.ready, true);
   assert.throws(() => buildStrategy({ states: hostile, cfg: config(), nowMs: NOW, tz: TZ, weather: null }), /boom/);
+});
+
+test("Tomorrow's solar on an idle day: the corrected figure is still current and is shown; a blocked item, or a paused, stale or blocked day, still shows none", () => {
+  const idle = (over: States = {}): States => withAttr(baseStates(NOW, { ...READY, ...over }), STATUS, { status: "NO_ADVICE" }, "NO_ADVICE");
+  const tm = day(gmodel(idle()), "tomorrow");
+  assert.equal(tm.state, "idle");
+  assert.equal(tm.solar?.kind, "corrected");
+  assert.equal(tm.solar?.kwh, 9.8);
+  assert.equal(solarTile(tm).figure.n, "9.8");
+  assert.ok(solarTile(tm).sub.includes("Weather services say 4.4 kWh."));
+  assert.equal(tm.dock.solarChip, "Solar forecast 9.8 kWh");
+  assert.ok(!tm.tiles.some((x) => x.key === "solar" && x.sub.includes(COPY.tiles.why.noFigures)), "no 'has no current figures' reason beside a figure that is current");
+  // the item itself blocked on an idle day: the weather services' figure, marked, with the item's own reason
+  const blocked = day(gmodel(withAttr(idle(), PV, { status: "BLOCKED" })), "tomorrow");
+  assert.equal(blocked.solar?.kind, "uncorrected");
+  assert.equal(blocked.dock.solarChip, "Solar forecast 4.4 kWh, not corrected");
+  // the item's figure is another day's: not used on an idle day either
+  const other = day(gmodel(withAttr(idle(), PV, { advice: { day: "2030-01-16" } })), "tomorrow");
+  assert.equal(other.solar?.kind, "uncorrected");
+  // a paused advice never shows the corrected figure, idle or not
+  const paused = day(gmodel(withAttr(idle(), "input_boolean.ecco_intel_paused", {}, "on")), "tomorrow");
+  assert.ok(paused.solar?.kind !== "corrected");
 });

@@ -7,7 +7,7 @@ import { readIntel } from "../src/model/intel.ts";
 import { readOverrides, readRunning, readSchedule, readWindows } from "../src/model/schedule.ts";
 import { clipToDay, dayNumber, hhmm, localDateKey, localMinute, tomorrowKey } from "../src/model/time.ts";
 import { COPY } from "../src/copy.ts";
-import { ENTITIES, NOW, SLUG, TZ, baseStates, config, localText, overrideStates, s, slotStates } from "./support.ts";
+import { ENTITIES, NOW, SLUG, TZ, autoInputs, baseStates, config, localText, overrideStates, s, slotStates } from "./support.ts";
 import type { States } from "../../ecco-design/src/types.ts";
 
 function ctx(which: "today" | "tomorrow", nowMs = NOW): DayCtx {
@@ -29,12 +29,12 @@ const GENTLE_IDS = {
   gentle_scheduler: "automation.ecco_gentle_nightly_start",
 } as const;
 const gcfg = () => config({ entities: { ...ENTITIES, ...GENTLE_IDS } });
-/** The four inputs as states; null leaves the entity missing from Home Assistant altogether. */
-function gentleInputs(automation: string | null, unattended: string | null, readiness: string | null, scheduler: string | null): States {
+/** The four inputs as states; null leaves the entity missing from Home Assistant altogether. The readiness may carry the blocker lists the real sensor publishes as attributes. */
+function gentleInputs(automation: string | null, unattended: string | null, readiness: string | null, scheduler: string | null, readinessAttrs: Record<string, unknown> = {}): States {
   const out: States = {};
   if (automation !== null) out[GENTLE_IDS.gentle_automation] = s(automation);
   if (unattended !== null) out[GENTLE_IDS.gentle_unattended] = s(unattended);
-  if (readiness !== null) out[GENTLE_IDS.gentle_readiness] = s(readiness);
+  if (readiness !== null) out[GENTLE_IDS.gentle_readiness] = s(readiness, readinessAttrs);
   if (scheduler !== null) out[GENTLE_IDS.gentle_scheduler] = s(scheduler);
   return out;
 }
@@ -341,7 +341,53 @@ test("nextPlannedToday: the first action that starts something, never a window c
 // ---- who starts tonight's Gentle charge (the automation switch, the unattended setting, the readiness verdict, the nightly start automation) --------------
 
 const IDS4 = { automation: GENTLE_IDS.gentle_automation, unattended: GENTLE_IDS.gentle_unattended, readiness: GENTLE_IDS.gentle_readiness, scheduler: GENTLE_IDS.gentle_scheduler };
-const read4 = (a: string | null, u: string | null, r: string | null, sc: string | null): GentleStartRead => readGentleStart(gentleInputs(a, u, r, sc), IDS4);
+const IDS5 = { ...IDS4, autoInputs: ENTITIES.gentle_auto_inputs };
+const read4 = (a: string | null, u: string | null, r: string | null, sc: string | null, attrs: Record<string, unknown> = {}): GentleStartRead => readGentleStart(gentleInputs(a, u, r, sc, attrs), IDS4);
+
+// What the real packages publish. The readiness verdict reads NOT_READY before every cheap-rate window, because the plan needs a Grid slot that contains now
+// (no slot does: the Gentle working figures read BAD;WINDOW_UNDERIVABLE and the plan is the blocker PLAN_INVALID). The blocker lists are the attributes
+// attended_blockers and unattended_blockers (the same token order as the package: the twelve shared tokens, then LEGACY_NOT_RETIRED, then the list's own).
+const BEFORE_WINDOW = "BAD;WINDOW_UNDERIVABLE;no grid-charge slot of the live TOU table contains now and the manual pair is not set";
+const SHARED_ORDER = ["AUTOMATION_DISABLED", "RECOVERY_LATCH", "DONGLE_UNAVAILABLE", "FIRMWARE_NOT_R1", "SUPERVISION_UNSTABLE", "URM_NOT_READY", "PROFILE_NOT_VALID", "LIVE_NOT_MATCH", "IMPORT_DATA_UNTRUSTED", "OVERRIDE_ACTIVE", "PLAN_INVALID", "NO_HEADROOM"];
+interface Shape {
+  /** The commissioning session is on. */
+  session: boolean;
+  /** The owner allows unattended running. */
+  allowed: boolean;
+  /** The alert path drill is current. */
+  alertOk: boolean;
+  /** The shared blockers that fail. */
+  common: string[];
+}
+const sharedOf = (common: readonly string[]): string[] => SHARED_ORDER.filter((x) => common.includes(x));
+const joinList = (l: readonly string[]): string => (l.length > 0 ? l.join(",") : "NONE");
+function listsOf(sh: Shape): { attended: string; unattended: string; verdict: string } {
+  const attended = [...sharedOf(sh.common), ...(sh.session ? [] : ["OWNER_NOT_PRESENT"])];
+  const unattended = [...sharedOf(sh.common), ...(sh.allowed ? [] : ["UNATTENDED_NOT_ALLOWED"]), ...(sh.alertOk ? [] : ["ALERT_DRILL_STALE"])];
+  const verdict = unattended.length === 0 ? "UNATTENDED_READY" : attended.length === 0 ? "ATTENDED_READY" : "NOT_READY";
+  return { attended: joinList(attended), unattended: joinList(unattended), verdict };
+}
+/** The Gentle sensors of one real-package situation: the three switches, the readiness verdict with both lists, and the Gentle working figures. */
+function houseStates(sh: Shape, o: { automation?: string | null; scheduler?: string | null; auto?: string | null; lists?: { attended?: string | null; unattended?: string | null }; verdict?: string } = {}): States {
+  const l = listsOf(sh);
+  const attrs: Record<string, unknown> = {};
+  const aList = o.lists && "attended" in o.lists ? o.lists.attended : l.attended;
+  const uList = o.lists && "unattended" in o.lists ? o.lists.unattended : l.unattended;
+  if (aList !== null && aList !== undefined) attrs.attended_blockers = aList;
+  if (uList !== null && uList !== undefined) attrs.unattended_blockers = uList;
+  const st = gentleInputs(o.automation === undefined ? "on" : o.automation, sh.allowed ? "on" : "off", o.verdict ?? l.verdict, o.scheduler === undefined ? "on" : o.scheduler, attrs);
+  st[ENTITIES.gentle_auto_inputs] = s(o.auto === undefined ? BEFORE_WINDOW : (o.auto as string));
+  if (o.auto === null) delete st[ENTITIES.gentle_auto_inputs];
+  st["input_boolean.ecco_commissioning_session"] = s(sh.session ? "on" : "off");
+  return st;
+}
+const readHouse = (sh: Shape, o: Parameters<typeof houseStates>[1] = {}): GentleStartRead => readGentleStart(houseStates(sh, o), IDS5);
+/** The evening before an ordinary night: session off, unattended running allowed and its drill current, only the window is missing. */
+const UNATTENDED_NIGHT: Shape = { session: false, allowed: true, alertOk: true, common: ["PLAN_INVALID"] };
+/** The planned first Gentle night: session on, unattended running not allowed. */
+const ATTENDED_NIGHT: Shape = { session: true, allowed: false, alertOk: false, common: ["PLAN_INVALID"] };
+/** Session off and unattended running not allowed. */
+const SESSION_MISSING: Shape = { session: false, allowed: false, alertOk: false, common: ["PLAN_INVALID"] };
 
 test("who starts the charge: the named cases, in the words of the owner's three answers (the inverter alone, ECCO, you) and 'not known'", () => {
   const cases: [string, GentleStartRead, GentleStartRead][] = [
@@ -350,8 +396,31 @@ test("who starts the charge: the named cases, in the words of the owner's three 
     ["attended ready with unattended running allowed too", read4("on", "on", "ATTENDED_READY", "on"), { who: "ecco", why: "attended" }],
     ["the owner's switch is off", read4("off", "on", "UNATTENDED_READY", "on"), { who: "inverter", why: "automation_off" }],
     ["the owner's switch is off and the rest is unreadable", read4("off", null, null, null), { who: "inverter", why: "automation_off" }],
-    ["not ready", read4("on", "on", "NOT_READY", "on"), { who: "inverter", why: "not_ready" }],
-    ["not ready, unattended running not allowed: ECCO waits for the owner's session", read4("on", "off", "NOT_READY", "on"), { who: "you", why: "unattended_off" }],
+    // BLOCKER SC-1: before every window the real readiness is NOT_READY with the plan the only blocker, and ECCO still starts the night when the window opens
+    ["the evening before an unattended night: only the window is missing", readHouse(UNATTENDED_NIGHT), { who: "ecco", why: "pending" }],
+    ["the evening before the attended night: the session is on, only the window is missing", readHouse(ATTENDED_NIGHT), { who: "ecco", why: "attended_pending" }],
+    ["the evening with the session off and unattended running not allowed: the session is what is missing", readHouse(SESSION_MISSING), { who: "you", why: "session_off" }],
+    ["the evening with the unattended drill stale and the session off", readHouse({ ...UNATTENDED_NIGHT, alertOk: false }), { who: "you", why: "session_off" }],
+    ["the evening with the session on and a Skip tonight or Hold battery running", readHouse({ ...ATTENDED_NIGHT, common: ["OVERRIDE_ACTIVE", "PLAN_INVALID"] }), { who: "inverter", why: "not_ready" }],
+    ["the evening with the recovery latch on", readHouse({ ...UNATTENDED_NIGHT, common: ["RECOVERY_LATCH", "PLAN_INVALID"] }), { who: "inverter", why: "not_ready" }],
+    ["the evening with the dongle offline", readHouse({ ...ATTENDED_NIGHT, common: ["DONGLE_UNAVAILABLE", "SUPERVISION_UNSTABLE", "PLAN_INVALID"] }), { who: "inverter", why: "not_ready" }],
+    ["the evening with the session off and a real fault: not ready, not 'needs your session'", readHouse({ ...SESSION_MISSING, common: ["RECOVERY_LATCH", "PLAN_INVALID"] }), { who: "inverter", why: "not_ready" }],
+    ["the plan is blocked but the working figures name another cause than the missing window", readHouse(UNATTENDED_NIGHT, { auto: "BAD;TARGET_INVALID;the target SOC is not a number from 1 to 100" }), { who: "inverter", why: "not_ready" }],
+    ["the plan is blocked while the working figures are fine", readHouse(UNATTENDED_NIGHT, { auto: autoInputs() }), { who: "inverter", why: "not_ready" }],
+    ["the plan is blocked and the working figures cannot be read: the window cannot be told apart from a fault", readHouse(UNATTENDED_NIGHT, { auto: "unavailable" }), { who: "inverter", why: "not_ready" }],
+    ["the working figures are not on the dashboard", readHouse(UNATTENDED_NIGHT, { auto: null }), { who: "inverter", why: "not_ready" }],
+    ["the evening but the nightly start automation is off", readHouse(UNATTENDED_NIGHT, { scheduler: "off" }), { who: "you", why: "scheduler_off" }],
+    ["the evening but the nightly start automation cannot be read", readHouse(UNATTENDED_NIGHT, { scheduler: "unavailable" }), { who: "unknown", why: "unreadable" }],
+    ["the evening but the nightly start automation is missing", readHouse(UNATTENDED_NIGHT, { scheduler: null }), { who: "unknown", why: "unreadable" }],
+    ["the evening with the session missing and the nightly start automation off", readHouse(SESSION_MISSING, { scheduler: "off" }), { who: "you", why: "scheduler_off" }],
+    ["the evening with the owner's switch off", readHouse(UNATTENDED_NIGHT, { automation: "off" }), { who: "inverter", why: "automation_off" }],
+    ["the readiness has no blocker lists at all", readHouse(UNATTENDED_NIGHT, { lists: { attended: null, unattended: null } }), { who: "unknown", why: "unreadable" }],
+    ["the readiness has only one blocker list", readHouse(UNATTENDED_NIGHT, { lists: { attended: null } }), { who: "unknown", why: "unreadable" }],
+    ["the readiness says its own lists cannot be read", readHouse(UNATTENDED_NIGHT, { lists: { attended: "READINESS_UNREADABLE", unattended: "READINESS_UNREADABLE" } }), { who: "unknown", why: "unreadable" }],
+    ["the blocker lists are not tokens", readHouse(UNATTENDED_NIGHT, { lists: { attended: "plan is not valid yet", unattended: "plan is not valid yet" } }), { who: "unknown", why: "unreadable" }],
+    ["the blocker lists are empty text", readHouse(UNATTENDED_NIGHT, { lists: { attended: "", unattended: "" } }), { who: "unknown", why: "unreadable" }],
+    ["a window held open by the manual pair: ready before the window", readHouse({ ...UNATTENDED_NIGHT, common: [] }, { auto: autoInputs() }), { who: "ecco", why: "ready" }],
+    ["not ready with no list at all (the old table shape)", read4("on", "on", "NOT_READY", "on"), { who: "unknown", why: "unreadable" }],
     ["ready but the nightly start automation is off", read4("on", "on", "UNATTENDED_READY", "off"), { who: "you", why: "scheduler_off" }],
     ["attended ready but the nightly start automation is off", read4("on", "off", "ATTENDED_READY", "off"), { who: "you", why: "scheduler_off" }],
     ["the switch cannot be read", read4("unavailable", "on", "UNATTENDED_READY", "on"), { who: "unknown", why: "unreadable" }],
@@ -382,7 +451,8 @@ test("who starts the charge: every switch, allowed and readiness combination, un
   let n = 0;
   for (const a of AUTOMATION) for (const u of UNATTENDED) for (const r of READINESS) for (const sc of SCHEDULER) {
     n += 1;
-    const got = read4(a, u, r, sc);
+    // a verdict that is not ready carries a real fault in both lists (the window is not the only blocker): the answer must not depend on the other switches
+    const got = read4(a, u, r, sc, r === "NOT_READY" ? { attended_blockers: "RECOVERY_LATCH,OWNER_NOT_PRESENT", unattended_blockers: "RECOVERY_LATCH,UNATTENDED_NOT_ALLOWED" } : {});
     const name = JSON.stringify({ a, u, r, sc, got });
     const promised = a === "on" && sc === "on" && ((r === "UNATTENDED_READY" && u === "on") || r === "ATTENDED_READY");
     // ECCO is promised only when every input is readable, agrees and says ready (and the promise is never made on anything else)
@@ -390,7 +460,7 @@ test("who starts the charge: every switch, allowed and readiness combination, un
     if (a === "off") assert.deepEqual(got, { who: "inverter", why: "automation_off" }, name);
     if (a !== "on" && a !== "off") assert.deepEqual(got, { who: "unknown", why: "unreadable" }, name);
     if (a === "on" && !["UNATTENDED_READY", "ATTENDED_READY", "NOT_READY"].includes(r ?? "")) assert.deepEqual(got, { who: "unknown", why: "unreadable" }, name);
-    if (a === "on" && r === "NOT_READY") assert.deepEqual(got, u === "off" ? { who: "you", why: "unattended_off" } : { who: "inverter", why: "not_ready" }, name);
+    if (a === "on" && r === "NOT_READY") assert.deepEqual(got, { who: "inverter", why: "not_ready" }, name);
     if (a === "on" && (r === "UNATTENDED_READY" || r === "ATTENDED_READY") && sc === "off") assert.deepEqual(got, { who: "you", why: "scheduler_off" }, name);
     // "you" is never said while a switch cannot be read; "unknown" is never an inverter or an ECCO statement
     if (got.who === "you") assert.ok(a === "on", name);
@@ -398,6 +468,40 @@ test("who starts the charge: every switch, allowed and readiness combination, un
     if (a === "on" && r === "UNATTENDED_READY" && sc === "on" && u !== "on") assert.equal(got.who, "unknown", name);
   }
   assert.equal(n, 6 * 5 * 8 * 5);
+});
+
+test("who starts the charge, on every shape the real packages publish (session, unattended, drill, faults, working figures, nightly start): the same rules in the owner's three answers", () => {
+  const COMMONS: string[][] = [[], ["PLAN_INVALID"], ["OVERRIDE_ACTIVE", "PLAN_INVALID"], ["RECOVERY_LATCH"], ["RECOVERY_LATCH", "PLAN_INVALID"], ["SUPERVISION_UNSTABLE", "PLAN_INVALID"], ["NO_HEADROOM"]];
+  const AUTOS: [string, string | null][] = [["before the window", BEFORE_WINDOW], ["working figures fine", autoInputs()], ["another cause", "BAD;TARGET_INVALID;x"], ["no state", null], ["unavailable", "unavailable"]];
+  let n = 0;
+  const promised = new Set<string>();
+  for (const common of COMMONS) for (const session of [true, false]) for (const allowed of [true, false]) for (const alertOk of [true, false]) for (const [aname, auto] of AUTOS) for (const sc of ["on", "off", "unavailable", null]) {
+    n += 1;
+    const sh: Shape = { session, allowed, alertOk, common };
+    const l = listsOf(sh);
+    const got = readHouse(sh, { auto, scheduler: sc });
+    const name = JSON.stringify({ sh, aname, sc, verdict: l.verdict, got });
+    const early = auto === BEFORE_WINDOW;
+    const realCommon = common.filter((x) => !(early && x === "PLAN_INVALID"));
+    // the scheduler gate first (unknown when it cannot be read, needs you when it is off), then the answer of the verdict
+    let want: GentleStartRead;
+    const gate: GentleStartRead | null = sc === "off" ? { who: "you", why: "scheduler_off" } : sc === "on" ? null : { who: "unknown", why: "unreadable" };
+    if (l.verdict === "UNATTENDED_READY") want = gate ?? { who: "ecco", why: "ready" };
+    else if (l.verdict === "ATTENDED_READY") want = gate ?? { who: "ecco", why: "attended" };
+    else if (realCommon.length > 0) want = { who: "inverter", why: "not_ready" };
+    else if (allowed && alertOk) want = gate ?? { who: "ecco", why: "pending" };
+    else if (session) want = gate ?? { who: "ecco", why: "attended_pending" };
+    else want = gate ?? { who: "you", why: "session_off" };
+    assert.deepEqual(got, want, name);
+    // the promise is never made while a real fault is listed, and never while a switch cannot be read
+    if (got.who === "ecco") {
+      promised.add(got.why);
+      assert.equal(sc, "on", name);
+      assert.deepEqual(realCommon, [], name);
+    }
+  }
+  assert.equal(n, COMMONS.length * 2 * 2 * 2 * AUTOS.length * 4);
+  assert.deepEqual([...promised].sort(), ["attended", "attended_pending", "pending", "ready"], "ECCO is named in exactly these four ways");
 });
 
 const wordsOf = (who: GentleWho, why: GentleWhy): GentleStartRead => ({ who, why });
@@ -410,11 +514,16 @@ test("the Gentle lane is a plan only as far as ECCO is set to start Gentle: hatc
   assert.deepEqual([eccoLane.segs.map((x) => x.kind), eccoLane.note, eccoLane.state], [["planned"], "ECCO starts it, window 00:30 to 05:30", "ok"]);
   const attended = tomorrow(wordsOf("ecco", "attended"));
   assert.equal(attended.note, "ECCO starts it with you there, window 00:30 to 05:30");
-  for (const why of ["unattended_off", "scheduler_off"] as const) {
+  for (const [why, note] of [["session_off", "needs your commissioning session on, window 00:30 to 05:30"], ["scheduler_off", "needs you to start it, window 00:30 to 05:30"]] as const) {
     const l = tomorrow(wordsOf("you", why));
-    assert.deepEqual([l.segs.map((x) => x.kind), l.note, l.state], [["suggested"], "needs you to start it, window 00:30 to 05:30", "ok"], why);
+    assert.deepEqual([l.segs.map((x) => x.kind), l.note, l.state], [["suggested"], note, "ok"], why);
   }
-  for (const [why, note] of [["automation_off", "Not planned: Gentle automation is off"], ["not_ready", "Not planned: Gentle is not ready"]] as const) {
+  // before a window ECCO only checks at the opening: drawn as a plan (hatched) but worded as a check
+  for (const [why, note] of [["pending", "ECCO checks when it opens, window 00:30 to 05:30"], ["attended_pending", "ECCO checks when it opens, with you there, window 00:30 to 05:30"]] as const) {
+    const l = tomorrow(wordsOf("ecco", why));
+    assert.deepEqual([l.segs.map((x) => x.kind), l.note, l.state], [["planned"], note, "ok"], why);
+  }
+  for (const [why, note] of [["automation_off", "Not planned: Gentle automation is off"], ["not_ready", "Not planned: Gentle is not ready now"]] as const) {
     const l = tomorrow(wordsOf("inverter", why));
     assert.deepEqual([l.segs.length, l.note, l.state], [0, note, "empty"], why);
   }
@@ -454,10 +563,12 @@ test("the window step by who: Gentle only when ECCO is set to start it; otherwis
   const table: [GentleStartRead, string, string, string | null, string, string][] = [
     [wordsOf("ecco", "ready"), "Gentle window opens", "ECCO is set to start Gentle and charge to 80 %, if it is still ready then. ECCO chooses the current.", null, "Window closes", COPY.plan.windowClosesDetail],
     [wordsOf("ecco", "attended"), "Gentle window opens", "ECCO is set to start Gentle and charge to 80 %, while your commissioning session is on. ECCO chooses the current.", null, "Window closes", COPY.plan.windowClosesDetail],
-    [wordsOf("you", "unattended_off"), "Cheap-rate window opens", "Unattended Gentle is not allowed, so ECCO starts it only while your commissioning session is on. Otherwise the inverter charges on its own schedule.", "Needs you", "Cheap-rate window closes", "The inverter's own charging schedule ends."],
+    [wordsOf("ecco", "pending"), "Gentle window opens", "ECCO checks when the window opens, and starts Gentle to 80 % only if it is ready then. ECCO chooses the current.", null, "Window closes", COPY.plan.windowClosesDetail],
+    [wordsOf("ecco", "attended_pending"), "Gentle window opens", "ECCO checks when the window opens, and starts Gentle to 80 % only if it is ready and your commissioning session is on. ECCO chooses the current.", null, "Window closes", COPY.plan.windowClosesDetail],
+    [wordsOf("you", "session_off"), "Cheap-rate window opens", "ECCO starts Gentle only if your commissioning session is switched on when the window opens. Otherwise the inverter charges on its own schedule.", "Needs you", "Cheap-rate window closes", "The inverter's own charging schedule ends."],
     [wordsOf("you", "scheduler_off"), "Cheap-rate window opens", "ECCO's nightly Gentle start is switched off, so ECCO will not start it by itself. The inverter charges on its own schedule unless you start Gentle.", "Needs you", "Cheap-rate window closes", "The inverter's own charging schedule ends."],
     [wordsOf("inverter", "automation_off"), "Cheap-rate window opens", "Gentle automation is off, so ECCO will not start Gentle. The inverter charges by itself on its own schedule.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
-    [wordsOf("inverter", "not_ready"), "Cheap-rate window opens", "Gentle is not ready, so ECCO will not start it. The inverter charges by itself on its own schedule.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
+    [wordsOf("inverter", "not_ready"), "Cheap-rate window opens", "Gentle is not ready now. ECCO checks again when the window opens, and starts it only if it is ready then. Otherwise the inverter charges by itself on its own schedule.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
     [wordsOf("unknown", "unreadable"), "Cheap-rate window opens", "Whether ECCO will start Gentle cannot be told right now. The inverter's own schedule charges in this window.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
     [wordsOf("unknown", "not_set_up"), "Cheap-rate window opens", "Whether ECCO will start Gentle is not set up on this dashboard. The inverter's own schedule charges in this window.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
     [wordsOf("unknown", "conflict"), "Cheap-rate window opens", "Gentle's settings disagree, so whether ECCO will start it cannot be told. The inverter's own schedule charges in this window.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
@@ -476,7 +587,7 @@ test("the window step by who: Gentle only when ECCO is set to start it; otherwis
 test("Today before the window opens: the next thing is the window whoever starts it, and its id never changes (the headline and the Home dock rely on it)", () => {
   const early = Date.parse("2030-01-16T00:10:00Z");
   const src = sourcesFor(baseStates(early, READY), early, gcfg());
-  for (const g of [wordsOf("ecco", "ready"), wordsOf("you", "unattended_off"), wordsOf("inverter", "not_ready"), wordsOf("unknown", "unreadable")]) {
+  for (const g of [wordsOf("ecco", "ready"), wordsOf("ecco", "pending"), wordsOf("you", "session_off"), wordsOf("inverter", "not_ready"), wordsOf("unknown", "unreadable")]) {
     const st = buildSteps(withStart(src, g), ctx("today", early), { gentleSentence: null, gentleTargetPct: 80, gridKwh: null });
     const next = nextPlannedToday(st);
     assert.equal(next?.id, "win-open-30", g.why);
@@ -500,4 +611,25 @@ test("a window that is open now with no Gentle charge running is not promised ag
   // an inverter-only answer is a present fact and stays
   const off = lane(buildLanes(withStart(src, wordsOf("inverter", "automation_off")), ctx("today"), null), "gentle");
   assert.equal(off.note, "Not planned: Gentle automation is off");
+});
+
+test("before the window the card says ECCO checks at the opening; once the window is open and the readiness is ready the wording switches, and a fault is named as not ready", () => {
+  const early = Date.parse("2030-01-16T00:10:00Z");
+  const opened = Date.parse("2030-01-16T00:35:00Z");
+  const noteAt = (st: States, at: number): [string, string, string] => {
+    const src = sourcesFor(baseStates(at, st), at, gcfg());
+    const l = lane(buildLanes(src, ctx("today", at), null), "gentle");
+    return [`${src.gentleStart.who}/${src.gentleStart.why}`, l.note, l.segs.map((x) => x.kind).join(",")];
+  };
+  // 00:10: no slot contains now, the readiness reads NOT_READY with the plan the only blocker
+  assert.deepEqual(noteAt(houseStates(UNATTENDED_NIGHT), early), ["ecco/pending", "ECCO checks when it opens, window 00:30 to 05:30", "planned"]);
+  assert.deepEqual(noteAt(houseStates(ATTENDED_NIGHT), early), ["ecco/attended_pending", "ECCO checks when it opens, with you there, window 00:30 to 05:30", "planned"]);
+  assert.deepEqual(noteAt(houseStates(SESSION_MISSING), early), ["you/session_off", "needs your commissioning session on, window 00:30 to 05:30", "suggested"]);
+  assert.deepEqual(noteAt(houseStates({ ...UNATTENDED_NIGHT, common: ["RECOVERY_LATCH", "PLAN_INVALID"] }), early), ["inverter/not_ready", "Not planned: Gentle is not ready now", ""]);
+  // 00:35: the window is open, the plan is derivable, the readiness is ready, Gentle has not started yet: the ready answer, and no promise repeated
+  const open = houseStates({ ...UNATTENDED_NIGHT, common: [] }, { auto: autoInputs() });
+  assert.deepEqual(noteAt(open, opened), ["ecco/ready", "window 00:30 to 05:30", "planned"]);
+  // 00:35 with a fault that the opening did not clear: said as not ready
+  const stuck = houseStates({ ...UNATTENDED_NIGHT, common: ["URM_NOT_READY"] }, { auto: autoInputs() });
+  assert.deepEqual(noteAt(stuck, opened), ["inverter/not_ready", "Not planned: Gentle is not ready now", ""]);
 });
