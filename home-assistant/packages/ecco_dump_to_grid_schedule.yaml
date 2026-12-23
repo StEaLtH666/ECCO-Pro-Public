@@ -65,7 +65,8 @@
 #     of ecco_reserve_floor_status.yaml; a register is not behaviour and this package does not prove it), so such a window might never reach the Stop
 #     SOC and the export could stall or never start; this package refuses it at arming rather than let the owner find out at the start. The window is walked on the real instants exactly as the charge-source check does (so a window over
 #     midnight or a clock change is read correctly), the target is compared with the Stop SOC as set (not the effective one, which the plan can raise: the lower
-#     figure refuses more, never less), and an unreadable slot TABLE (a time that cannot be read) still defers to the firmware's own refusal.
+#     figure refuses more, never less), and an unreadable slot TABLE (a time that cannot be read) still defers to the firmware's own refusal. A run minute that belongs to no slot (six equal slot
+#     times, so every slot has zero length) is refused too: there is no target to read for it.
 #     A slot edited after arming is not looked at again here.
 #
 # R9 (2026-11, owner requirement of 12 Nov): a missed scheduled run is never started after a Home Assistant restart. A start
@@ -937,12 +938,14 @@ automation:
           # The same walk on real instants as the charge-source check above (so a window over midnight or a clock change is read correctly), but it asks about
           # the slot's TARGET: a slot's target may be the lowest level the inverter lets the battery reach in that period, so the export could stall or never
           # start. Compared with the Stop SOC as set. A slot table whose TIMES cannot be read defers to the firmware (it refuses an unreadable table itself);
-          # a readable table with an unreadable or out-of-range target for a slot the window touches refuses (fail closed). Last in the list, so every older
+          # a readable table with an unreadable or out-of-range target for a slot the window touches refuses (fail closed). A run minute that belongs to NO slot (the only such table is one whose six
+          # times are all equal, so every slot has zero length) also refuses: nothing could be read for that minute, and a target nobody can read fails closed (the charge-source check above has
+          # the same gap, but the firmware checks that one itself and has no slot-target check). Last in the list, so every older
           # refusal keeps its own text first; it only ever refuses.
           - conditions:
               - condition: template
                 value_template: >-
-                  {% set ns = namespace(ok=true, starts=[], socs=[], hit=0, bad=false) %}
+                  {% set ns = namespace(ok=true, starts=[], socs=[], hit=0, bad=false, cover=0) %}
                   {% for i in range(1, 7) %}
                     {% set t = states('sensor.ecco_clock_dongle_ecco_timezone' ~ i ~ '_time') %}
                     {% set g = states('sensor.ecco_clock_dongle_ecco_timezone' ~ i ~ '_soc') | float(-1) %}
@@ -963,14 +966,21 @@ automation:
                         {% set ns.bad = true %}
                       {% endif %}
                       {% set m = hh * 60 + mi %}
+                      {% set ns.cover = 0 %}
                       {% for i in range(0, 6) %}
                         {% set s = ns.starts[i] %}
                         {% set e = ns.starts[(i + 1) % 6] %}
                         {% set inside = (e > s and m >= s and m < e) or (e < s and (m >= s or m < e)) %}
+                        {% if inside %}
+                          {% set ns.cover = ns.cover + 1 %}
+                        {% endif %}
                         {% if ns.hit == 0 and inside and (not (ns.socs[i] >= 0 and ns.socs[i] <= 100) or ns.socs[i] >= (scheduled_stop_soc | float(0))) %}
                           {% set ns.hit = i + 1 %}
                         {% endif %}
                       {% endfor %}
+                      {% if ns.cover == 0 %}
+                        {% set ns.bad = true %}
+                      {% endif %}
                     {% endfor %}
                   {% endif %}
                   {{ ns.hit > 0 or ns.bad }}
@@ -984,7 +994,7 @@ automation:
                 data:
                   value: >-
                     REJECTED - a TOU slot inside the run window has a target SOC at or above the Stop SOC
-                    ({{ scheduled_stop_soc }}%), or one that cannot be read; the battery might not discharge
+                    ({{ scheduled_stop_soc }}%), or one that cannot be read, or the slot times leave a gap; the battery might not discharge
                     to the Stop SOC. Lower that slot's target or choose another window
         default:
           - action: input_text.set_value

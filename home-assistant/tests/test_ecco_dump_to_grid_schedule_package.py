@@ -280,9 +280,27 @@ check("a slot table whose TIMES cannot be read defers to the firmware's own refu
       not target_hit("2026-09-27 10:00:00", 60, 25, {**target(3, 90), "sensor.ecco_clock_dongle_ecco_timezone5_time": "unavailable"}))
 check("a window with no readable start (start_ts 0) is not read by this branch (the start-time refusals own that case)",
       not branch_fires(dump_target, {**slots, **NO_CHARGE, "input_number.ecco_dump_to_grid_schedule_duration": "60"}, {"start_ts": 0, "scheduled_stop_soc": 25}))
+# TS-3 (round 2): a run minute that belongs to no slot. With all six slot times equal every slot has zero length, so no minute is inside any slot: refused (fail closed).
+def at_times(times):
+    return {f"sensor.ecco_clock_dongle_ecco_timezone{i}_time": t_ for i, t_ in enumerate(times, start=1)}
+
+
+for tm in ("00:00", "06:00", "23:59"):
+    check(f"six equal slot times ({tm}): no slot holds the window; refused, whatever the targets (all 5 here) and whichever minute the window starts in",
+          all(target_hit(s_, 30, 25, at_times((tm,) * 6)) for s_ in ("2026-09-27 02:00:00", "2026-09-27 10:00:00", "2026-09-27 23:50:00")))
+check("...even a window of a single minute (duration 0) is refused with six equal times", target_hit("2026-09-27 10:00:00", 0, 25, at_times(("06:00",) * 6)))
+check("two slots with the same time (one has zero length) while the others cover the day: allowed (low targets)",
+      not target_hit("2026-09-27 10:00:00", 60, 25, at_times(("00:00", "05:30", "05:30", "16:00", "19:00", "23:30"))))
+check("five equal times and one different (the wrap-around slots still cover every minute): allowed with low targets, refused with a high target in the slot the window sits in",
+      not target_hit("2026-09-27 10:00:00", 60, 25, at_times(("06:00",) * 5 + ("07:00",)))
+      and target_hit("2026-09-27 10:00:00", 60, 25, {**at_times(("06:00",) * 5 + ("07:00",)), **target(6, 30)}))
+check("six equal times with one unreadable still defers to the firmware (this branch needs six readable times)",
+      not target_hit("2026-09-27 10:00:00", 60, 25, at_times(("00:00", "unavailable") + ("00:00",) * 4)))
 text_target = next(a["data"]["value"] for a in dump_target["sequence"] if a["action"] == "input_text.set_value")
 shown = " ".join(render(text_target, {}, {"scheduled_stop_soc": 40}).split())
-check("the refusal text names the Stop SOC and what to do, and fits the 255 character helper whole", "(40%)" in shown and "Lower that slot's target or choose another window" in shown and len(shown) <= 255
+shown_90 = " ".join(render(text_target, {}, {"scheduled_stop_soc": 90}).split())
+check("the longest refusal text (Stop SOC 90, the top of its 10 to 90 range) also fits the 255 character helper whole", len(shown_90) <= 255 and "(90%)" in shown_90, f"{len(shown_90)}")
+check("the refusal text names the Stop SOC and what to do, and fits the 255 character helper whole", "(40%)" in shown and "Lower that slot's target or choose another window" in shown and "the slot times leave a gap" in shown and len(shown) <= 255
       and shown.startswith("REJECTED - "), f"{len(shown)}: {shown}")
 check("the refusal turns the armed helper off and writes only the schedule's last-result text (the same two writes as every other refusal)",
       [a["action"] for a in dump_target["sequence"]] == ["input_boolean.turn_off", "input_text.set_value"]

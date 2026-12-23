@@ -546,6 +546,18 @@ for label, targets, ok in (("slot 1 after midnight at 40 against 40", [40, 5, 5,
     r.w.run_until(S.parse_local("2026-10-11 17:52:00"))
     check(f"a window over midnight (23:40 + 30 min), {label}: " + ("armed" if ok else "arming refused"),
           (r.w.state(ARMED) == "on") == ok and (ok or r.last().startswith(SLOT_REFUSAL)), f"{r.w.state(ARMED)} {r.last()[:100]}")
+# TS-3 (round 2): a run minute that belongs to NO slot. The only such table is one whose six times are all equal (every slot then has zero length): nothing can be read for the window, so arming is refused
+for tm in ("00:00", "06:00", "18:00", "23:30"):
+    r = armed_run([5, 5, 5, 5, 5, 5], times=(tm,) * 6)
+    check(f"six equal slot times ({tm}): no slot holds any minute of the window; arming refused with the same plain text, the helper off, nothing staged, pressed or written",
+          r.w.state(ARMED) == "off" and r.last().startswith(SLOT_REFUSAL) and "the slot times leave a gap" in r.last() and len(r.last()) <= 255
+          and r.until(900).d.press_log == [] and r.d.number_log == [] and r.d.attempts == 0 and r.created() == [], f"{r.w.state(ARMED)} {r.last()}")
+r = armed_run([5, 5, 5, 5, 5, 5], times=("00:00", "05:30", "05:30", "16:00", "19:00", "23:30"))
+check("TS-3: two slots with the same time (one of zero length) while the others cover the day: armed, and the run starts as before", r.w.state(ARMED) == "on" and r.until(600).d.successes == 1, r.last())
+r = armed_run([5, 5, 5, 5, 5, 5], times=("06:00", "06:00", "06:00", "06:00", "06:00", "07:00"))
+check("TS-3: five equal times and one different (the day is still covered by the wrap-around slots): armed", r.w.state(ARMED) == "on", r.last())
+r = armed_run([5, 5, 5, 5, 5, 5], times=("00:00", "unavailable", "00:00", "00:00", "00:00", "00:00"))
+check("TS-3: a slot table whose TIMES cannot be read still defers to the firmware (the equal-times refusal needs six readable times): armed, as before", r.w.state(ARMED) == "on", r.last())
 r = armed_run([100, 5, 5, 5, 5, 5], charges=("Grid", "None", "None", "None", "None", "None"))
 check("a charge slot the window does not touch (slot 1, 100 %, 00:00-05:30) never blocks a window in the evening", r.w.state(ARMED) == "on", r.last())
 r = Run(start="2026-10-11 19:30:00", duration=30, setup=slots_set([100, 5, 5, 5, 5, 5], charges=("Grid", "None", "None", "None", "None", "None")))
@@ -833,6 +845,10 @@ def battery(text: str) -> dict:
             y = Run(text, setup=slots_set(targets))
             y.w.run_until(S.parse_local("2026-10-11 17:52:00"))
             ok_ = ok_ and y.w.state(ARMED) == want
+        for times, want in (((("06:00",) * 6), "off"), (("00:00", "05:30", "05:30", "16:00", "19:00", "23:30"), "on")):   # TS-3: six equal times leave the window without a slot
+            y = Run(text, setup=slots_set([5, 5, 5, 5, 5, 5], times=times))
+            y.w.run_until(S.parse_local("2026-10-11 17:52:00"))
+            ok_ = ok_ and y.w.state(ARMED) == want
         res["slot_target"] = ok_
         y = Run(text, outcome="capture_failed").until(600)
         res["transaction"] = len(y.d.presses) == 1 and y.created() != []
@@ -897,13 +913,11 @@ MUTANTS = [
     ("an unreadable slot target is allowed (fails open)", "not (ns.socs[i] >= 0 and ns.socs[i] <= 100) or", "false or", "slot_target"),
     ("the slot-target walk stops one minute early (the end minute is not read)", "{% for k in range(0, dur + 1) %}\n                      {% set sk = ((start_ts | float(0)) + k * 60) | timestamp_local %}\n"
      "                      {% set hh = sk[11:13] | int(-1) %}\n                      {% set mi = sk[14:16] | int(-1) %}\n                      {% if hh < 0 or hh > 23 or mi < 0 or mi > 59 %}\n"
-     "                        {% set ns.bad = true %}\n                      {% endif %}\n                      {% set m = hh * 60 + mi %}\n                      {% for i in range(0, 6) %}\n"
-     "                        {% set s = ns.starts[i] %}\n                        {% set e = ns.starts[(i + 1) % 6] %}\n                        {% set inside = (e > s and m >= s and m < e) or (e < s and (m >= s or m < e)) %}\n"
-     "                        {% if ns.hit == 0 and inside and (not", "{% for k in range(0, dur) %}\n                      {% set sk = ((start_ts | float(0)) + k * 60) | timestamp_local %}\n"
+     "                        {% set ns.bad = true %}\n                      {% endif %}\n                      {% set m = hh * 60 + mi %}\n                      {% set ns.cover = 0 %}\n", "{% for k in range(0, dur) %}\n                      {% set sk = ((start_ts | float(0)) + k * 60) | timestamp_local %}\n"
      "                      {% set hh = sk[11:13] | int(-1) %}\n                      {% set mi = sk[14:16] | int(-1) %}\n                      {% if hh < 0 or hh > 23 or mi < 0 or mi > 59 %}\n"
-     "                        {% set ns.bad = true %}\n                      {% endif %}\n                      {% set m = hh * 60 + mi %}\n                      {% for i in range(0, 6) %}\n"
-     "                        {% set s = ns.starts[i] %}\n                        {% set e = ns.starts[(i + 1) % 6] %}\n                        {% set inside = (e > s and m >= s and m < e) or (e < s and (m >= s or m < e)) %}\n"
-     "                        {% if ns.hit == 0 and inside and (not", "slot_target"),
+     "                        {% set ns.bad = true %}\n                      {% endif %}\n                      {% set m = hh * 60 + mi %}\n                      {% set ns.cover = 0 %}\n", "slot_target"),
+    ("TS-3: a run minute that belongs to no slot is not refused (the coverage rule dropped)", "{% if ns.cover == 0 %}", "{% if false %}", "slot_target"),
+    ("TS-3: the coverage count never rises (every window would be refused)", "{% set ns.cover = ns.cover + 1 %}", "{% set ns.cover = 0 %}", "slot_target"),
     ("the Stop SOC not staged", "                        entity_id: number.ecco_clock_dongle_dump_to_grid_stop_soc\n"
      "                      data:\n                        value: \"{{ requested_stop_soc }}\"\n",
      "                        entity_id: number.ecco_clock_dongle_dump_to_grid_stop_soc\n"

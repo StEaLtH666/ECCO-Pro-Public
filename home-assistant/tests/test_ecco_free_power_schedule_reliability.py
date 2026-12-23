@@ -432,7 +432,7 @@ check("a brief refusal and the owner cancels the schedule during the retries: no
       r.d.attempts == 0 and r.last().startswith("CANCELLED") and max(r.presses()) < 40, f"{r.presses()[-2:]} {r.last()}")
 # every phase: the three brief reasons against the whole poll cycle (the retry never double-presses and always lands)
 bad = None
-for name in ("R_START_CT_UNTRUSTED", "R_START_NO_HEADROOM"):
+for name in ("R_START_CT_UNTRUSTED", "R_START_SUPERVISION_NOT_STABLE", "R_START_NO_HEADROOM"):
     for i in range(0, 600, 25):
         r = Run(phase=i / 10, setup=lambda x, n_=name: x.d.inhibits.append((ST - 30, ST + 40, n_))).until(720)
         if not (r.d.successes == 1 and r.passed() == 1 and r.d.presses[-1][1] == "PASSED" and not r.arm_left_on()):

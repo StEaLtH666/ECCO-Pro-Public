@@ -287,10 +287,10 @@ def dump_sweep(pk: dict) -> str | None:
     # 23 Dec 2026: the maximum grid export is the third figure of the cap (the table the lane pins: ceiling 8000 / proven 3000 / export 3000 gives 2900)
     wk.set(CEIL, "8000")
     wk.set(PROVEN, "3000")
-    for ceil in ("8000", "5000", "3000", "10000", "unknown"):
+    for ceil in ("8000", "5000", "3000", "10000", "5010", "unknown"):
         for proven in ("3000", "8000", "unknown"):
-            for maxexp in ("8000", "5000", "10000", "3000", "2900", "3050", "3100", "150", "100", "0", "-5", "unknown", "unavailable", "", "banana", "nan", "inf", "30000", "30001"):
-                for power in ("500", "2800", "2900", "3000", "4850", "4900", "7700", "7760", "7800", "unknown"):
+            for maxexp in ("8000", "5000", "10000", "3000", "2900", "3050", "3090", "3100", "5010", "150", "100", "50", "10", "0", "-5", "unknown", "unavailable", "", "banana", "nan", "inf", "30000", "30001"):
+                for power in ("500", "2800", "2900", "3000", "4850", "4859", "4860", "4900", "7700", "7760", "7800", "unknown"):
                     wk.set(CEIL, ceil)
                     wk.set(PROVEN, proven)
                     wk.set(MAXEXP, maxexp)
@@ -304,7 +304,7 @@ def dump_sweep(pk: dict) -> str | None:
 
 
 bad_row = dump_sweep(PKG)
-check("the Dump gate against the model over 12 ceilings x 7 proven levels x 10 powers, and over 5 ceilings x 3 proven levels x 19 export limits x 10 powers (cap = the LOWEST of the proven level, the ceiling less max(100 W, 3 percent) and the maximum grid export less max(100 W, 3 percent); any unreadable = blocked, 8000 W at a ceiling of 8000 W is above the 7760 W headroom)", bad_row is None, bad_row or "")
+check("the Dump gate against the model over 12 ceilings x 7 proven levels x 10 powers, and over 6 ceilings x 3 proven levels x 23 export limits x 12 powers (cap = the LOWEST of the proven level, the ceiling less max(100 W, 3 percent) and the maximum grid export less max(100 W, 3 percent); any unreadable = blocked, 8000 W at a ceiling of 8000 W is above the 7760 W headroom)", bad_row is None, bad_row or "")
 w, ha = world()
 w.set(CEIL, "8000.0")
 w.set(PROVEN, "8000.0")
@@ -324,6 +324,13 @@ CAP_TABLE = (("8000", "3000", "3000", "2900"),      # the pinned row: export 300
              ("8000", "3000", "3050", "2950"),      # 3 percent of 3050 W is 92 W: the 100 W floor applies
              ("8000", "3000", "10000", "3000"),     # an export limit above the ceiling is clamped by the ceiling (the dongle itself caps its own number at the profile capability)
              ("8000", "3000", "2900", "2800"),
+             ("8000", "8000", "5010", "4859"),      # TS-2: 3 percent of 5010 W is 150.3 W, rounded UP to 151 W (rounded down it would give 4860)
+             ("5010", "8000", "8000", "4859"),      # TS-2: the same margin on the power ceiling
+             ("8000", "3000", "3100", "3000"),      # TS-1: the smallest export limit that lets a 3000 W Dump be armed (3100 less the 100 W margin)
+             ("8000", "3000", "3090", "2990"),      # TS-1: ten watts less and the cap is below 3000 W
+             ("3100", "8000", "8000", "3000"),      # TS-1: the power ceiling has the same margin
+             ("8000", "3000", "100", "0"),          # TS-4: a limit of 100 W or less leaves a cap of 0 or below: blocks (the text says too low)
+             ("8000", "3000", "10", "-90"),
              ("8000", "3000", "0", "-1"),           # 0 = not configured: blocks
              ("8000", "3000", "unknown", "-1"),
              ("8000", "3000", "unavailable", "-1"),
@@ -601,7 +608,7 @@ def _e9b(pk):
     run(w, 10)
     if "cap of 2900W" not in w.state(D_LAST):
         return f"the cap is not named in the text: {w.state(D_LAST)!r}"
-    for bad in ("0.0", "unknown", "unavailable", "-5.0", "banana", "50000.0"):
+    for bad in ("0.0", "unknown", "unavailable", "-5.0", "banana", "50000.0", "100.0", "50.0", "10.0"):
         w, ha = world(pk)
         ha.start()
         run(w, 90)
@@ -610,6 +617,9 @@ def _e9b(pk):
         run(w, 10)
         if w.state(D_ARMED) != "off" or "reason POWER_CAP_UNREADABLE" not in w.state(D_LAST) or len(w.state(D_LAST)) > 255:
             return f"export limit {bad}: {w.state(D_ARMED)} {w.state(D_LAST)!r}"
+        # TS-4: a limit of 10 to 100 W is readable but leaves a cap of 0 or below; the text must not say only "cannot be read"
+        if "cannot be read or is too low" not in w.state(D_LAST) or "above 100 W" not in w.state(D_LAST):
+            return f"export limit {bad}: the text does not say too low: {w.state(D_LAST)!r}"
     # an armed schedule whose export limit is lowered (or becomes unreadable) later is disarmed at the next minute check; the Free Power schedule is never touched by it
     w, ha = world(pk)
     ha.start()
@@ -658,7 +668,8 @@ def _e13(pk):
     for flag in (GENTLE[0], FP_FL[0], DUMP_FL[0]):
         cases.append((("flag", flag), "OTHER_LEASE"))
     for ceil, proven, power, maxexp, code in (("unknown", "3000.0", "3000.0", "8000.0", "POWER_CAP_UNREADABLE"), ("8000.0", "3000.0", "8000.0", "8000.0", "POWER_ABOVE_CAP"), ("8000.0", "8000.0", "7800.0", "8000.0", "POWER_ABOVE_CAP"),
-                                              ("8000.0", "8000.0", "8000.0", "3000.0", "POWER_ABOVE_CAP"), ("8000.0", "3000.0", "3000.0", "0.0", "POWER_CAP_UNREADABLE"), ("8000.0", "8000.0", "8000.0", "unavailable", "POWER_CAP_UNREADABLE")):
+                                              ("8000.0", "8000.0", "8000.0", "3000.0", "POWER_ABOVE_CAP"), ("8000.0", "3000.0", "3000.0", "0.0", "POWER_CAP_UNREADABLE"), ("8000.0", "8000.0", "8000.0", "unavailable", "POWER_CAP_UNREADABLE"),
+                                              ("8000.0", "3000.0", "3000.0", "100.0", "POWER_CAP_UNREADABLE"), ("8000.0", "3000.0", "3000.0", "10.0", "POWER_CAP_UNREADABLE")):
         cases.append((("cap", ceil, proven, power, maxexp), code))
     for case, code in cases:
         w, ha = world(pk)
@@ -855,6 +866,8 @@ MUTANTS = [
     ("the Dump snapshot flag dropped from the Free Power gate", " or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on')\n", "\n"),
     ("the proportional headroom of 3 percent dropped (ceiling)", NEWF, "{{ ([p, c - ([100, 0] | max), m - ([100, (m * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0 and m > 0 and m <= 30000) else -1 }}"),
     ("the proportional headroom of 3 percent dropped (export limit)", NEWF, "{{ ([p, c - ([100, (c * 0.03) | round(0, 'ceil')] | max), m - ([100, 0] | max)] | min) | int if (c > 0 and p > 0 and m > 0 and m <= 30000) else -1 }}"),
+    ("TS-2: the 3 percent margin of the export limit is rounded down instead of up", NEWF, NEWF.replace("(m * 0.03) | round(0, 'ceil')", "(m * 0.03) | round(0, 'floor')")),
+    ("TS-2: the 3 percent margin of the power ceiling is rounded down instead of up", NEWF, NEWF.replace("(c * 0.03) | round(0, 'ceil')", "(c * 0.03) | round(0, 'floor')")),
     ("the cap ignores the proven level", NEWF, "{{ ([c - ([100, (c * 0.03) | round(0, 'ceil')] | max), m - ([100, (m * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0 and m > 0 and m <= 30000) else -1 }}"),
     ("the cap ignores the firmware headroom below the ceiling", NEWF, "{{ ([p, m - ([100, (m * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0 and m > 0 and m <= 30000) else -1 }}"),
     ("the cap ignores the maximum grid export (the old formula)", NEWF, "{{ ([p, c - ([100, (c * 0.03) | round(0, 'ceil')] | max)] | min) | int if (c > 0 and p > 0) else -1 }}"),
