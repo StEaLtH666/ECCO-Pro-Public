@@ -142,7 +142,7 @@ script:
             data:
               notification_id: ecco_recovery_event_number
               title: "ECCO: Re-activate was not sent"
-              message: "The dongle's event number reads '{{ states('sensor.ecco_clock_dongle_ecco_recovery_event_seq')[:30] }}', which is not a whole number, so ECCO sent nothing and changed nothing. Wait a minute and press Re-activate again. If this keeps happening, ask your helper."
+              message: "The dongle's event number reads '{{ states('sensor.ecco_clock_dongle_ecco_recovery_event_seq')[:30] }}', which is not a whole number, so ECCO sent nothing and changed nothing. Wait a minute and try again from the Recovery panel. If this keeps happening, ask your helper."
           - stop: "the event number is not a whole number"
       - action: persistent_notification.dismiss
         data:
@@ -180,7 +180,7 @@ script:
             data:
               notification_id: ecco_recovery_event_number
               title: "ECCO: Accept was not sent"
-              message: "The dongle's event number reads '{{ states('sensor.ecco_clock_dongle_ecco_recovery_event_seq')[:30] }}', which is not a whole number, so ECCO sent nothing, armed nothing and changed nothing. Wait a minute and press Accept again. If this keeps happening, ask your helper."
+              message: "The dongle's event number reads '{{ states('sensor.ecco_clock_dongle_ecco_recovery_event_seq')[:30] }}', which is not a whole number, so ECCO sent nothing, armed nothing and changed nothing. Wait a minute and try again from the Recovery panel. If this keeps happening, ask your helper."
           - stop: "the event number is not a whole number"
       - action: persistent_notification.dismiss
         data:

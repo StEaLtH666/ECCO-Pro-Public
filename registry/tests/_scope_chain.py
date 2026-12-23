@@ -2321,12 +2321,12 @@ RMP23 = Entry(
     frozen_checkpoints={   # sha256 (LF) of each frozen file after rmp23; before it, sup1's declared state (as of its own last edit for the files no later entry edited)
         _rmp23.DUMP_REL: "234d3ebe2e5f4b767179d821df054fa7842f7f02257491543e447e8665446b5e",
         _rmp23.FREE_REL: "4b3d0c3c24305287a088b0c98b601af1062faf3d612deb214eb38fbdd481b6a8",
-        _rmp23.ACTIONS_REL: "37c75bb4f076fb15f3d6b0d329d06948b55460fb3fc361546804e306cdffa2d7",
+        _rmp23.ACTIONS_REL: "af8acff45498b7b0eeca51f696c93da5875581a8c27e901adc84660ad7c3a78d",
         _rmp23.PKGTEST_REL: "8fddf8890dcfff5142bcf1d8f7c24f325a3f97195bd5282887531ba95481cd16",
         _rmp23.EVALTEST_REL: "9ba21a3511060d49e57ca08abe75b6ec5c7f8ace4d0ddf1f3b092517fbbf8899",
     },
     # _pex.fingerprint(RMP23): hashes its parent sup1's fingerprint and every declaration above
-    fingerprint="dffb660286e49414460c7700de89d694f36c334b5ae119206f92187940223b4d",
+    fingerprint="e922d51391f9378ca683e9f62e709727e667cb3e8815bc0d2d1c3aa2b5ba85cd",
     note="the ramp-up integration wave: phone messages for scheduled Free Power and Dump to Grid runs (a new read-only package, INFO and WARN only), the alert wording for an owner restore and the drill warning from day 23, the single safe retry of the nightly Gentle start, "
          "the scheduled Free Power and Dump retries of brief firmware refusals, the Dump power cap below the export limit and the slot target and slot gap refusals of the Dump arm check, a whole-number event number for Re-activate and Accept; "
          "every change only refuses more, retries inside the same limit or says it in plainer words; ZERO firmware, Modbus operation or write; nothing installed",
