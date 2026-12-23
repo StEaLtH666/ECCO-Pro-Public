@@ -7,13 +7,13 @@ import type { States } from "../../../ecco-design/src/types.ts";
 import { DEFAULT_ENTITIES } from "../../../ecco-intelligence-card/ecco-intelligence-card.js";
 import { COPY, fill } from "../copy.ts";
 import type { StrategyConfig } from "../config.ts";
-import { buildLanes, buildSteps, nextPlannedToday, readSources, stepsFootnote } from "./actions.ts";
-import type { DayCtx, LanesModel, StepModel } from "./actions.ts";
+import { buildLanes, buildSteps, nextPlannedToday, readSources, saysWhoStarts, stepsFootnote } from "./actions.ts";
+import type { DayCtx, GentleStartRead, LanesModel, StepModel } from "./actions.ts";
 import { readAutoInputs } from "./autoInputs.ts";
 import { LEVEL_WORD, lowestOf, notRated } from "./confidence.ts";
 import type { ConfidenceView } from "./confidence.ts";
-import { costBounds, gridKwhOf, todayTiles, tomorrowTiles, tomorrowWeather } from "./energy.ts";
-import type { CostView, Tile, TomorrowWeather, WeatherInputs } from "./energy.ts";
+import { costBounds, gridKwhOf, solarTomorrow, todayTiles, tomorrowTiles, tomorrowWeather } from "./energy.ts";
+import type { CostView, SolarTomorrow, Tile, TomorrowWeather, WeatherInputs } from "./energy.ts";
 import { adviceNumber, readIntel, stripFigures } from "./intel.ts";
 import type { IntelRead, Level } from "./intel.ts";
 import { activityOf, adviceLines, adviceState, expectedLine, runningHeadline, targetLine } from "./state.ts";
@@ -61,6 +61,10 @@ export interface DayModel {
   tiles: Tile[];
   cost: CostView;
   dock: DockSummary;
+  /** Who starts the charge in the cheap-rate window (from the Gentle settings); the lanes and steps are worded from it. */
+  gentle: GentleStartRead;
+  /** Tomorrow only: the one solar figure that the headline sentence, the tile and the chip print; null on Today. */
+  solar: SolarTomorrow | null;
 }
 
 export interface StatusLine {
@@ -208,7 +212,8 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
       if (next) {
         tState = "planned";
         tHead = fill(COPY.state.planned.today, { Day: COPY.day.today, what: next.title, time: next.time });
-        tDetail = [COPY.state.planned.todayDetail];
+        // a window that opens is "what ECCO has been told" only when ECCO is set to start Gentle in it; otherwise (or while it only checks at the opening) the line says who starts it
+        tDetail = [next.id.startsWith("win-open") && saysWhoStarts(src.gentleStart) ? COPY.plan.who.detail[src.gentleStart.why] : COPY.state.planned.todayDetail];
       } else if (adv.state === "idle") {
         tState = "idle";
         tHead = (lines as NonNullable<typeof lines>).headline;
@@ -278,18 +283,26 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
     tiles: todayTiles(states, cfg, auto),
     cost: todayCost,
     dock: { eyebrow: `${COPY.day.today}, ${dayLabel(todayKey)}`, headline: tHead, weatherLine: null, solarChip: null, confidenceWord: notRated().word, confidenceNote: null, confidenceN: 0 },
+    gentle: src.gentleStart,
+    solar: null,
   };
 
   // ---------------------------------------------------------------- Tomorrow
   const gridKwh = gridKwhOf(intel);
   const weather = inp.weather ? tomorrowWeather(inp.weather, tmwKey) : null;
   const lanesTomorrow = buildLanes(src, ctxTomorrow, sunCurve(states, e.solcast_tomorrow, tmwKey, tz));
-  const solarBlend = e.solar_tomorrow ? readNumber(states, e.solar_tomorrow) : null;
+  // one solar figure for tomorrow: the corrected one when Intelligence states it, else the weather services' own, marked as not corrected
+  // On an idle day (nothing to advise) the advice figures are removed, but the corrected solar forecast is its own item and is still current: it is read from the full read.
+  // Every other state that has no advice (paused, stale, blocked, no data) keeps the figures removed, so no corrected figure is printed there.
+  const solarFigure = solarTomorrow(states, cfg, adv.state === "idle" ? raw : intel, tmwKey);
   const gentleTarget = (() => {
     if (adv.state !== "planned") return null;
-    return targetLine(states, cfg, adv.targetPct, src.windows);
+    // "Gentle will use ..." is said only when ECCO is simply set to start Gentle; while it only checks at the opening, or is not set to start it, the line says the target is used only if Gentle runs
+    return targetLine(states, cfg, adv.targetPct, src.windows, !saysWhoStarts(src.gentleStart));
   })();
-  const stepsTomorrow = buildSteps(src, ctxTomorrow, { gentleSentence: null, gentleTargetPct: null, gridKwh: adv.state === "planned" ? gridKwh : null });
+  // the target Gentle will use is its effective target; the slot's own target is the fallback only when that cannot be read
+  const effective = e.gentle_target ? readNumber(states, e.gentle_target) : null;
+  const stepsTomorrow = buildSteps(src, ctxTomorrow, { gentleSentence: null, gentleTargetPct: effective !== null && effective >= 1 && effective <= 100 ? effective : null, gridKwh: adv.state === "planned" ? gridKwh : null });
   let mState: DayStateKey;
   let mHead: string;
   let mDetail: string[] = [];
@@ -315,8 +328,10 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
       const solar = pvUsed === null ? "" : pvUsed > 0 ? fill(COPY.state.planned.coversSolar, { x: pvUsed.toFixed(1) }) : COPY.state.planned.coversSolarNone;
       mDetail.push(fill(COPY.state.planned.covers, { time: hhmm(w0.startMin), solar }));
     }
-    const exp = expectedLine(gridKwh, solarBlend !== null && solarBlend >= 0 ? solarBlend : null);
+    const exp = expectedLine(gridKwh, solarFigure.kwh, solarFigure.kind === "uncorrected");
     if (exp) mDetail.push(exp);
+    // the advice names a window; whether ECCO starts Gentle in it is said here, unless it is set to (then the steps say so)
+    if (w0 && saysWhoStarts(src.gentleStart)) mDetail.push(COPY.plan.who.detail[src.gentleStart.why]);
     mDetail.push(COPY.state.planned.actual);
   } else {
     const lines = adviceLines(adv, clock, COPY.dayWord.tomorrow) as NonNullable<ReturnType<typeof adviceLines>>;
@@ -341,7 +356,10 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
 
   const opens = strategyOpens({ confidence: conf.level ? conf.level.toLowerCase() : null, intelligenceOk: intelOk, adviceDiffers: gentleTarget ? gentleTarget.differs : null });
   const lowOrUnrated = adv.state === "planned" && (conf.level === null || conf.level === "LOW" || conf.level === "INSUFFICIENT");
-  const whyTomorrow = tomorrowWhy({ intel, open: opens || lowOrUnrated });
+  // the reasoning names the solar figure only when it is the corrected one the tile prints (never another day's)
+  const pvItem = intel.items.pv_tomorrow;
+  const whyIntel: IntelRead = solarFigure.kind === "corrected" || pvItem.value === null ? intel : { ...intel, items: { ...intel.items, pv_tomorrow: { ...pvItem, value: null, band: null, advice: null } } };
+  const whyTomorrow = tomorrowWhy({ intel: whyIntel, open: opens || lowOrUnrated });
 
   const tomorrowPills: Pill[] = [adviceOnly];
   const cost = costBounds(states, cfg, "tomorrow", adv.state === "planned" ? gridKwh : null, "next");
@@ -364,17 +382,19 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
     lanes: lanesTomorrow,
     steps: stepsTomorrow,
     stepsFootnote: stepsFootnote(src),
-    tiles: tomorrowTiles(states, cfg, intel, weather, inp.weather !== null && inp.weather.daily !== null, tz),
+    tiles: tomorrowTiles(states, cfg, intel, weather, inp.weather !== null && inp.weather.daily !== null, tz, solarFigure),
     cost,
     dock: {
       eyebrow: tomorrowLabel,
       headline: mDockHead,
       weatherLine,
-      solarChip: solarBlend !== null && solarBlend >= 0 ? fill(COPY.dock.solarForecast, { x: solarBlend.toFixed(1) }) : null,
+      solarChip: solarFigure.kwh !== null ? fill(solarFigure.kind === "corrected" ? COPY.dock.solarForecast : COPY.dock.solarUncorrected, { x: solarFigure.kwh.toFixed(1) }) : null,
       confidenceWord: conf.word,
       confidenceNote: conf.rated ? fill(COPY.dock.lowestOf, { n: parts.length }) : null,
       confidenceN: conf.n,
     },
+    gentle: src.gentleStart,
+    solar: solarFigure,
   };
   return { ...base, ready: true, notice: null, todayKey, tomorrowKey: tmwKey, status: statusLine(intel, adv, clock), today, tomorrow };
 }
