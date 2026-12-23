@@ -4,8 +4,11 @@ The package tells the owner on the phone when a SCHEDULED Free Power or Dump to 
 end time, or still owes a restore. It is read-only: its only service is script.ecco_alert_raise. The model is _wp2_sim.py, with the real alert helpers and alert scripts.
 
   [0] static      the only service is script.ecco_alert_raise; no helper, no control call; levels INFO and WARN only; eight valid keys; the reset list has them; every dongle entity exists in the firmware
-  [1] results     every last-result kind for both features: FAILED, MISSED, UNCONFIRMED, BLOCKED (and the blocked texts that are NOT told), STARTED, a new run clearing the old notice
-  [2] ends        a scheduled run that ends as planned, ends early, never restores, is not this schedule's, and the stuck and restore-owed conditions
+  [1] results     every last-result kind for both features: FAILED (a clear refusal; an unconfirmed outcome is never told as did NOT start), MISSED, UNCONFIRMED, BLOCKED (and the blocked texts that
+                  are NOT told), STARTED, a new run clearing the old notice
+  [2] ends        a scheduled run that ends as planned or early IN THE FIRMWARE'S ORDER (active flag, snapshot flag, then the status), put back confirmed or NOT confirmed (closed in place, accepted,
+                  no status), banned words never quoted, a run that is not this schedule's, the stuck restore (a status that says so, whatever the active flag says), the verified restore with only
+                  a clean-up pending, and the overdue condition
   [3] never       across every scenario: no control call of any kind, no ALARM or CRITICAL, no latch, no critical push, no unregistered service
   [4] mutation    loosened variants of the package are caught
 """
@@ -51,12 +54,35 @@ FEATURES = {
     "fp": dict(label="Free Power", slug="free_power", res="input_text.ecco_free_power_schedule_last_result", start="input_datetime.ecco_free_power_schedule_start",
                dur="input_number.ecco_free_power_schedule_duration", ends=f"sensor.{D}_free_power_ends_at", why=f"sensor.{D}_free_power_status",
                active=f"binary_sensor.{D}_free_power_active", snap=f"binary_sensor.{D}_free_power_snapshot_valid", run="ALR_FREE_POWER_RUN", end="ALR_FREE_POWER_END",
-               owed="ALR_FREE_POWER_RESTORE_OWED", late="ALR_FREE_POWER_OVERDUE", other=f"binary_sensor.{D}_dump_to_grid_active"),
+               owed="ALR_FREE_POWER_RESTORE_OWED", late="ALR_FREE_POWER_OVERDUE", other=f"binary_sensor.{D}_dump_to_grid_active", status=f"sensor.{D}_free_power_status",
+               stuck=["RESTORING - confirming live inverter state before writing", "RESTORE BLOCKED - live inverter state matches neither the saved snapshot nor the intended values",
+                      "RESTORE VERIFY FAILED - snapshot retained for retry", "RESTORE WRITE FAILED - snapshot retained; will retry automatically", "END DEFERRED - another inverter write is active",
+                      "END BLOCKED - RECOVERY BLOCKED: durable recovery marker exists but its snapshot data cannot be trusted", "OPERATOR DECISION REQUIRED - automatic recovery is blocked; Review Live State before retrying",
+                      "RECOVERY REQUIRED - saved snapshot found", "RECOVERY BLOCKED - durable recovery state UNKNOWN (marker could not be read from NVS at boot)", "ACTIVATION VERIFY FAILED - restoring saved snapshot"],
+               verified=["RESTORED OK - original inverter settings verified; durable recovery-marker clear pending, will retry", "RECOVERY RESOLVED - durable recovery-marker clear still pending; will retry",
+                         "RECOVERY OBLIGATION RESOLVED - durable clear pending (will retry automatically)", "Retrying durable recovery-marker clear (recovery obligation already resolved)..."]),
     "dump": dict(label="Dump to Grid", slug="dump_to_grid", res="input_text.ecco_dump_to_grid_schedule_last_result", start="input_datetime.ecco_dump_to_grid_schedule_start",
                  dur="input_number.ecco_dump_to_grid_schedule_duration", ends=f"sensor.{D}_dump_to_grid_ends_at", why=f"sensor.{D}_dump_to_grid_last_end_reason",
                  active=f"binary_sensor.{D}_dump_to_grid_active", snap=f"binary_sensor.{D}_dump_to_grid_snapshot_valid", run="ALR_DUMP_RUN", end="ALR_DUMP_END",
-                 owed="ALR_DUMP_RESTORE_OWED", late="ALR_DUMP_OVERDUE", other=f"binary_sensor.{D}_free_power_active"),
+                 owed="ALR_DUMP_RESTORE_OWED", late="ALR_DUMP_OVERDUE", other=f"binary_sensor.{D}_free_power_active", status=f"sensor.{D}_dump_to_grid_status",
+                 stuck=["RESTORE DEFERRED - outstanding Dump to Grid snapshot found at boot; waiting", "RESTORING - writing back original inverter settings", "END DEFERRED - previous restore attempt failed; waiting out retry backoff",
+                        "OPERATOR DECISION REQUIRED - use Force Restore Original or Accept Current State", "RECOVERY BLOCKED - Dump to Grid recovery obligation still OUTSTANDING; use Review Live State"],
+                 verified=["RESTORE VERIFIED - durable clear pending; will retry automatically", "RESTORE VERIFIED - durable clear still pending; will retry automatically",
+                           "RECOVERY RESOLVED OK - durable recovery marker cleared (restore was already verified)"]),
 }
+# a status that is NOT a stuck restore: a normal run, a boot, a lease closed in place, an unreadable status, one the package has never seen
+CALM = ["ACTIVE - VERIFIED OK, HOLDING - 3000 W", "STARTING - taking fresh inverter snapshot", "Inactive", "", "unknown", "unavailable", "something the package has never seen",
+        "ENDED IN PLACE by the recovery manager - the lease is closed", "RESTORED OK - original inverter settings verified"]
+# what the dongle says (in its own words) when the settings WERE put back, and when they were NOT put back or it cannot say
+PUT_BACK = {"fp": ["RESTORED OK - original inverter settings verified", "RESTORED OK - durable recovery marker cleared",
+                   "FORCE RESTORE ORIGINAL SUCCESS - original inverter settings verified, durable recovery marker cleared", "RECOVERY RESOLVED OK - durable recovery marker cleared (restore was already verified)"],
+            "dump": ["RESTORED OK - original inverter settings verified", "RESTORE VERIFIED - durable clear pending; will retry automatically",
+                     "RECOVERY RESOLVED OK - durable recovery marker cleared (restore was already verified)"]}
+NOT_PUT_BACK = {"fp": ["ENDED IN PLACE by the recovery manager - the Free Power lease is closed and nothing was raised; the inverter values are kept until the saved profile is restored",
+                       "ACCEPT CURRENT STATE SUCCESS - current live configuration accepted, durable recovery marker cleared", "RECOVERY RESOLVED OK - durable recovery marker cleared",
+                       "RESTORED OK - original inverter settings verified, but ECCO could not durably record it; snapshot RETAINED, a retry will safely redo the restore", "ACTIVE - VERIFIED OK, HOLDING - 3000 W"],
+                  "dump": ["ENDED IN PLACE by the recovery manager - the Dump to Grid lease is closed and nothing was raised; the inverter values are kept until the saved profile is restored",
+                           "ACCEPT REFUSED - confirm read failure; zero writes issued", "RECOVERY RESOLVED OK - durable recovery marker cleared", "ACTIVE - VERIFIED OK, HOLDING - 3000 W"]}
 ALL_CALLS: list[tuple] = []
 
 
@@ -64,7 +90,7 @@ def world(pkg: dict | None = None):
     """The real alert helpers and scripts, the package under test (a dict, so that a loosened copy can be loaded) and the entities the schedule packages and the dongle publish."""
     pack = dict(W.NORMAL)
     for f in FEATURES.values():
-        pack.update({f["res"]: "", f["dur"]: "60", f["ends"]: "Inactive", f["why"]: "IDLE", f["active"]: "off", f["snap"]: "off"})
+        pack.update({f["res"]: "", f["dur"]: "60", f["ends"]: "Inactive", f["why"]: "IDLE", f["active"]: "off", f["snap"]: "off", f["status"]: "Inactive"})
         pack[f["start"]] = W.S.local_str(W.START - 86400)
     sim = W.Sim()
     sim.load(*[str(PKGS / f"{n}.yaml") for n in NAMES])
@@ -121,7 +147,7 @@ check("unique_id equals the object id of the name for every template entity, fou
 check("every condition sensor carries a key, a level WARN and a text of at most 200 characters (checked rendered below)", all(e["attributes"]["level"] == "WARN" and e["attributes"]["key"] in KEYS for e in tpl.values()))
 check("ASCII only, LF only, no tab, no IP address, no URL", all(b < 128 for b in PKG_RAW) and b"\r" not in PKG_RAW and b"\t" not in PKG_RAW and "http" not in PKG_TEXT
       and not re.search(rb"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", PKG_RAW))
-for need in ("READ-ONLY", "ONLY service it calls is script.ecco_alert_raise", "RUN RESULT", "RUN END", "RESTORE OWED", "STUCK", "no ALARM or CRITICAL"):
+for need in ("READ-ONLY", "ONLY service it calls is script.ecco_alert_raise", "RUN RESULT", "RUN END", "RESTORE OWED", "STUCK", "no ALARM or CRITICAL", "LIMITS (stated, not hidden)", "on, unavailable,\n# off"):
     check(f"the header states: {need!r}", need in PKG_TEXT)
 FW = (ROOT / "firmware" / "ecco_clock_dongle_stage3_4_free_power.yaml").read_text(encoding="utf-8")
 fw_names = {W.slug(n) for n in re.findall(r'(?m)^\s+name: "([^"]+)"', FW)}
@@ -161,9 +187,14 @@ def results_for(fk):
     return [
         ("FAILED TO START - retries ended at 22:09: Modbus bus busy", "WARN", f"did NOT start"),
         ("FAILED TO START - IDLE (attempt 3; nothing written)", "WARN", "did NOT start"),
-        ("MISSED - not started after a Home Assistant restart", "WARN", "was missed and NOT started"),
-        ("MISSED - scheduled window already expired", "WARN", "was missed and NOT started"),
-        ("MISSED - not started: the Home Assistant start time was unknown, so ECCO could not tell whether the start fell before it (failed closed)", "WARN", "was missed and NOT started"),
+        ("FAILED TO START - authorised window ends 22:40; not started (IDLE)", "WARN", "did NOT start"),
+        # the schedule packages' own texts for an outcome that is not known (owner decision of 20 Nov 2026): never told as did NOT start (HF-5 of the review)
+        ("FAILED TO START - no answer from the dongle to attempt 2; outcome unconfirmed, not retried (last status: IDLE)", "WARN", "could not confirm that the scheduled run started"),
+        (f"FAILED TO START - retries ended at 22:09: IDLE; {lab} is active now, but this run did not confirm that it started it", "WARN", "could not confirm that the scheduled run started"),
+        ("FAILED TO START - STOPPED (start transaction began on attempt 2; not retried)", "WARN", "could not confirm that the scheduled run started"),
+        ("MISSED - not started after a Home Assistant restart", "WARN", "was missed around a Home Assistant restart and was NOT started"),
+        ("MISSED - scheduled window already expired", "WARN", "was missed around a Home Assistant restart and was NOT started"),
+        ("MISSED - not started: the Home Assistant start time was unknown, so ECCO could not tell whether the start fell before it (failed closed)", "WARN", "was missed around a Home Assistant restart and was NOT started"),
         (f"UNCONFIRMED - {lab} is active after a Home Assistant restart, but this schedule did not confirm that it started it", "WARN", "did not confirm that this run started it"),
         ("BLOCKED - the effective reserve (60%) leaves no room under the 90% Stop SOC limit; nothing started (reason RESERVE_TOO_HIGH)", "WARN", "was blocked and nothing started (reason RESERVE_TOO_HIGH)"),
         ("BLOCKED - plan override while this run was waiting (reason HOLD_ACTIVE;x)", "WARN", "(reason HOLD_ACTIVE?x)"),
@@ -195,12 +226,34 @@ def _s1(pkg):
                 continue
             if len(got) != 1 or got[0]["level"] != level or word not in got[0]["text"] or (f["label"] not in got[0]["text"]):
                 return f"{fk} {text[:50]!r}: {got}"
+            if "did NOT start" in got[0]["text"] and "did NOT start" not in word:
+                return f"{fk} {text[:50]!r}: an outcome that is not known was told as did NOT start: {got[0]['text']!r}"
             if texts_ok(s, f["run"]):
                 return texts_ok(s, f["run"])
             if level == "WARN" and (len(pushes(s)) != 1 or pushes(s, "critical") or notice(s, f["run"]) is None):
                 return f"{fk} {text[:40]!r}: a WARN is one high-priority push and a notice: {len(pushes(s))} pushes"
             if latches(s) != {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "off"}:
                 return f"{fk} {text[:40]!r}: a latch was set {latches(s)}"
+            done(s)
+
+
+@scenario("a clear refusal is told as did NOT start only while the feature's active flag reads off; with the flag on, unknown or unavailable it is told as could not confirm (it may be running)")
+def _s1b(pkg):
+    for fk, f in FEATURES.items():
+        for act, unconf in (("off", False), ("on", True), ("unknown", True), ("unavailable", True)):
+            s = world(pkg)
+            s.set_state(f["active"], act)
+            s.set_state(f["res"], "FAILED TO START - IDLE (attempt 3; nothing written)")
+            s.advance(1)
+            got = [e for e in ev(s, f["run"]) if e["event"] != "CLEAR"]
+            if len(got) != 1 or got[0]["level"] != "WARN" or f["label"] not in got[0]["text"]:
+                return f"{fk} flag {act}: {got}"
+            if unconf and ("did NOT start" in got[0]["text"] or "could not confirm that the scheduled run started" not in got[0]["text"] or "may be running" not in got[0]["text"]):
+                return f"{fk} flag {act}: told as a clear refusal: {got[0]['text']!r}"
+            if not unconf and "did NOT start" not in got[0]["text"]:
+                return f"{fk} flag {act}: not told as a refusal: {got[0]['text']!r}"
+            if texts_ok(s, f["run"]):
+                return texts_ok(s, f["run"])
             done(s)
 
 
@@ -281,20 +334,41 @@ def running(fk, pkg, started_min_ago=30, duration=60, result="STARTED OK - runni
     s.set(f["res"], result)
     s.set(f["snap"], "on")
     s.set(f["ends"], W.S.local_str(t0 - started_min_ago * 60 + duration * 60))
+    s.set(f["status"], "ACTIVE - VERIFIED OK, HOLDING - 3000 W")
     s.set_state(f["active"], "on")
     s.advance(1)
     return s, f, t0 - started_min_ago * 60 + duration * 60
 
 
-@scenario("a scheduled run that ends as planned and is restored tells ONE quiet INFO: finished as planned, settings put back; and nothing else")
+def flags_off(s, fk):
+    """The firmware's order at the end of a lease: Free Power clears its active flag when the restore is verified, a moment before its snapshot flag; Dump to Grid clears both together. The status
+    text is published AFTER the flags, which is why the callers set it afterwards."""
+    f = FEATURES[fk]
+    s.set_state(f["active"], "off")
+    if fk == "fp":
+        s.advance(0.3)
+    s.set_state(f["snap"], "off")
+    s.advance(0.3)
+
+
+def end_run(s, fk, status, after=1.0, planned_wait=None):
+    """Run the end of a scheduled lease in the firmware's order: the dongle restores (active still on), the flags clear, then the status arrives `after` seconds later."""
+    f = FEATURES[fk]
+    s.set_state(f["status"], "RESTORING - writing back original inverter settings")
+    s.advance(15)
+    flags_off(s, fk)
+    s.advance(after)
+    if status is not None:
+        s.set_state(f["status"], status)
+    s.advance(90)
+
+
+@scenario("a scheduled run that ends as planned and is restored (flags, then the status, in the firmware's order) tells ONE quiet INFO: finished as planned, settings put back; and nothing else")
 def _s5(pkg):
     for fk in FEATURES:
         s, f, planned = running(fk, pkg)
         s.advance(planned - s.t)
-        s.set_state(f["active"], "off")
-        s.advance(40)
-        s.set_state(f["snap"], "off")
-        s.advance(60)
+        end_run(s, fk, "RESTORED OK - original inverter settings verified")
         got = ev(s, f["end"])
         if len(got) != 1 or got[0]["level"] != "INFO" or "finished as planned" not in got[0]["text"] or "put back" not in got[0]["text"] or f["label"] not in got[0]["text"] or "EARLY" in got[0]["text"]:
             return f"{fk}: {got}"
@@ -303,20 +377,80 @@ def _s5(pkg):
         done(s)
 
 
-@scenario("a scheduled run that ends EARLY and is restored tells ONE INFO with both times and what the dongle says, in plain lower case")
+@scenario("a scheduled run that ends EARLY and is restored tells ONE INFO with both times, what the dongle says in plain lower case, and the settings put back")
 def _s6(pkg):
     for fk in FEATURES:
         s, f, planned = running(fk, pkg, started_min_ago=10, duration=60)
         s.set(f["why"], "STOP SOC REACHED")
-        s.set_state(f["active"], "off")
-        s.advance(30)
-        s.set_state(f["snap"], "off")
-        s.advance(60)
+        end_run(s, fk, "RESTORED OK - original inverter settings verified")
         got = ev(s, f["end"])
+        quote = "Dongle says: stop soc reached" if fk == "dump" else "Dongle says: restored ok - original inverter settings verified"
         if len(got) != 1 or got[0]["level"] != "INFO" or "ended EARLY" not in got[0]["text"] or "instead of" not in got[0]["text"] or "put back" not in got[0]["text"] \
-                or "Dongle says: stop soc reached" not in got[0]["text"] or W.text_problems(got[0]["text"]):
+                or quote not in got[0]["text"] or W.text_problems(got[0]["text"]):
             return f"{fk}: {got}"
         done(s)
+
+
+@scenario("the dongle's words are never quoted when they carry an advice word (force, accept, start, raise): the INFO is told without the quote")
+def _s6b(pkg):
+    for fk in FEATURES:
+        s, f, planned = running(fk, pkg, started_min_ago=10, duration=60)
+        if fk == "dump":
+            s.set(f["why"], "STARTED BY FORCE, ACCEPT OR START")
+            status = "RESTORED OK - original inverter settings verified"
+        else:
+            status = "FORCE RESTORE ORIGINAL SUCCESS - original inverter settings verified, durable recovery marker cleared"
+        end_run(s, fk, status)
+        got = ev(s, f["end"])
+        if len(got) != 1 or got[0]["level"] != "INFO" or "ended EARLY" not in got[0]["text"] or "put back" not in got[0]["text"] or "Dongle says" in got[0]["text"] or W.text_problems(got[0]["text"]):
+            return f"{fk}: {got}"
+        done(s)
+
+
+@scenario("every status that CONFIRMS the settings were put back tells the INFO, also when the status arrives up to 25 seconds after the flags (the dongle publishes the status after the flags)")
+def _s6c(pkg):
+    for fk in FEATURES:
+        for status in PUT_BACK[fk]:
+            for after in (0.5, 25.0):
+                s, f, planned = running(fk, pkg)
+                s.advance(planned - s.t)
+                end_run(s, fk, status, after=after)
+                got = ev(s, f["end"])
+                if len(got) != 1 or got[0]["level"] != "INFO" or "put back" not in got[0]["text"] or "could not confirm" in got[0]["text"] or texts_ok(s, f["end"]):
+                    return f"{fk} {status[:50]!r} after {after}: {got}"
+                done(s)
+
+
+@scenario("HF-3: a lease that ends WITHOUT a put-back (closed in place, accepted, a note that does not say, a retained snapshot, no status within 30 seconds) tells ONE WARN: could not confirm, never 'were put back'")
+def _s6d(pkg):
+    for fk in FEATURES:
+        for status in NOT_PUT_BACK[fk] + [None]:
+            for early in (False, True):
+                s, f, planned = running(fk, pkg, started_min_ago=10 if early else 30, duration=60)
+                if not early:
+                    s.advance(planned - s.t)
+                n_push = len(pushes(s))                    # the run's own 'running as planned' INFO was told at its start
+                end_run(s, fk, status, after=1.0)
+                got = ev(s, f["end"])
+                label = f"{fk} {str(status)[:50]!r} early={early}"
+                if len(got) != 1 or got[0]["level"] != "WARN" or "could not confirm that your inverter settings were put back" not in got[0]["text"] or f["label"] not in got[0]["text"]:
+                    return f"{label}: {got}"
+                if "Your inverter settings were put back" in got[0]["text"] or "Dongle says" in got[0]["text"] or texts_ok(s, f["end"]):
+                    return f"{label}: claims a restore or quotes the dongle: {got[0]['text']!r}"
+                if len(pushes(s)) - n_push != 1 or pushes(s, "critical") or notice(s, f["end"]) is None or latches(s) != {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "off"}:
+                    return f"{label}: a WARN is one high-priority push and a notice, no latch ({len(pushes(s))} pushes, critical {len(pushes(s, 'critical'))}, notice {notice(s, f['end']) is not None}, {latches(s)})"
+                done(s)
+
+
+@scenario("a status that arrives more than 30 seconds after the flags is too late: the WARN (could not confirm) is told, never the claim")
+def _s6e(pkg):
+    for fk in FEATURES:
+        s, f, planned = running(fk, pkg)
+        s.advance(planned - s.t)
+        end_run(s, fk, "RESTORED OK - original inverter settings verified", after=45.0)
+        got = ev(s, f["end"])
+        if len(got) != 1 or got[0]["level"] != "WARN":
+            return f"{fk}: {got}"
 
 
 @scenario("a run the schedule did not start (cancelled, failed, empty, owner-started, window not current) tells no end message")
@@ -351,28 +485,44 @@ def _s7(pkg):
             return f"{fk}: told for a run whose start is still in the future"
 
 
-@scenario("a lease that ended but whose settings are NOT put back: no end message, the restore-owed WARN after 10 minutes, re-posted every 30 minutes, cleared when the snapshot is gone")
+def owed_world(fk, pkg, status, active="on", snap="on", minutes=11):
+    """A lease whose restore is asked for: the snapshot is held and the dongle's status says what it is doing; `minutes` later."""
+    f = FEATURES[fk]
+    s, f, planned = running(fk, pkg)
+    s.advance(planned - s.t)
+    s.set_state(f["status"], status)
+    s.set_state(f["active"], active)
+    s.set_state(f["snap"], snap)
+    s.advance(minutes * 60)
+    return s, f
+
+
+@scenario("HF-4: a restore that is stuck (the status says so, the lease still ON as the firmware keeps it) tells the WARN after 10 minutes, re-posts it every 30 minutes and clears it when the restore is done; no end message")
 def _s8(pkg):
     for fk in FEATURES:
         s, f, planned = running(fk, pkg)
         s.advance(planned - s.t)
         t_end = s.t
-        s.set_state(f["active"], "off")
+        s.set_state(f["status"], FEATURES[fk]["stuck"][0 if fk == "dump" else 4])      # the restore is deferred and the lease stays ON until it is verified
         s.advance(6 * 60)
-        if ev(s, f["end"]):
-            return f"{fk}: an end message although the snapshot is still held"
-        if ev(s, f["owed"]):
-            return f"{fk}: restore owed before 10 minutes ({s.t - t_end} s)"
+        if ev(s, f["owed"]) or ev(s, f["end"]):
+            return f"{fk}: told before 10 minutes ({s.t - t_end} s)"
         s.advance(5 * 60)
         got = ev(s, f["owed"], "RAISE")
-        if len(got) != 1 or got[0]["level"] != "WARN" or "not finished putting your inverter settings back" not in got[0]["text"] or notice(s, f["owed"]) is None or len(pushes(s, "critical")):
+        if len(got) != 1 or got[0]["level"] != "WARN" or "not finished putting your inverter settings back" not in got[0]["text"] or "for at least 10 minutes" not in got[0]["text"] \
+                or "should be over" not in got[0]["text"] or notice(s, f["owed"]) is None or len(pushes(s, "critical")):
             return f"{fk}: {got} {len(pushes(s))}"
         if texts_ok(s, f["owed"]):
             return texts_ok(s, f["owed"])
         s.advance(31 * 60)
         if len(ev(s, f["owed"], "REPEAT")) < 1:
             return f"{fk}: no 30 minute repeat"
-        s.set_state(f["snap"], "off")
+        rep_text = ev(s, f["owed"], "REPEAT")[-1]["text"]
+        if "for at least 10 minutes" not in rep_text or "10 minutes so far" in rep_text:
+            return f"{fk}: the repeat says {rep_text!r}"
+        s.set_state(f["status"], "RESTORING - writing back original inverter settings")
+        flags_off(s, fk)
+        s.set_state(f["status"], "RESTORED OK - original inverter settings verified")
         s.advance(2 * 60)
         if len(ev(s, f["owed"], "CLEAR")) != 1 or notice(s, f["owed"]) is not None:
             return f"{fk}: not cleared ({len(ev(s, f['owed'], 'CLEAR'))})"
@@ -383,17 +533,62 @@ def _s8(pkg):
         done(s)
 
 
-@scenario("restore owed never rises on a flag that cannot be read, while the lease is still on, or when no snapshot is held")
+@scenario("HF-4: every status that says the restore is stuck raises the WARN after 10 minutes with the lease ON and also with it OFF (whatever the active flag says), and only with the snapshot held")
+def _s8b(pkg):
+    for fk in FEATURES:
+        for status in FEATURES[fk]["stuck"]:
+            for active in ("on", "off"):
+                s, f = owed_world(fk, pkg, status, active=active)
+                if len(ev(s, f["owed"], "RAISE")) != 1 or texts_ok(s, f["owed"]):
+                    return f"{fk} {status[:40]!r} active={active}: {ev(s, f['owed'])[:1]}"
+                done(s)
+            s, f = owed_world(fk, pkg, status, snap="off", minutes=40)
+            if ev(s, f["owed"]):
+                return f"{fk} {status[:40]!r}: raised without a snapshot"
+
+
+@scenario("HF-4: a restore that is VERIFIED with only the dongle's record clean-up pending raises nothing, with the active flag on or off (Free Power turns it off when the restore is verified); no end message either")
+def _s8c(pkg):
+    for fk in FEATURES:
+        for status in FEATURES[fk]["verified"]:
+            for active in ("on", "off"):
+                s, f = owed_world(fk, pkg, status, active=active, minutes=40)
+                if ev(s, f["owed"]) or (active == "off" and ev(s, f["end"])):
+                    return f"{fk} {status[:50]!r} active={active}: {(ev(s, f['owed']) or ev(s, f['end']))[:1]}"
+                done(s)
+        # the firmware's own order for Free Power: active off first (restore verified), snapshot still held for a clean-up that keeps failing
+        s, f, planned = running(fk, pkg)
+        s.advance(planned - s.t)
+        s.set_state(f["active"], "off")
+        s.advance(0.3)
+        s.set_state(f["status"], FEATURES[fk]["verified"][0])
+        s.advance(40 * 60)
+        if ev(s, f["owed"]) or ev(s, f["end"]):
+            return f"{fk}: a verified restore with a pending clean-up was told ({(ev(s, f['owed']) or ev(s, f['end']))[:1]})"
+
+
+@scenario("restore owed never rises on a flag or status that cannot be read, on a calm status, while no snapshot is held, or from a flicker")
 def _s9(pkg):
     for fk in FEATURES:
-        for act, snap in (("off", "unknown"), ("off", "unavailable"), ("off", "off"), ("on", "on"), ("unknown", "on"), ("unavailable", "on")):
-            s = world(pkg)
-            s.set(FEATURES[fk]["active"], act)
-            s.set_state(FEATURES[fk]["snap"], snap)
-            s.advance(40 * 60)
-            if ev(s, FEATURES[fk]["owed"]):
-                return f"{fk}: raised for active={act} snapshot={snap}"
+        for snap in ("unknown", "unavailable", "off"):
+            for status in FEATURES[fk]["stuck"][:3]:
+                s = world(pkg)
+                s.set_state(FEATURES[fk]["status"], status)
+                s.set_state(FEATURES[fk]["snap"], snap)
+                s.advance(40 * 60)
+                if ev(s, FEATURES[fk]["owed"]):
+                    return f"{fk}: raised for snapshot={snap} status={status[:30]!r}"
+        for status in CALM:
+            for act in ("on", "off", "unknown"):
+                s = world(pkg)
+                s.set_state(FEATURES[fk]["status"], status)
+                s.set_state(FEATURES[fk]["active"], act)
+                s.set_state(FEATURES[fk]["snap"], "on")
+                s.advance(40 * 60)
+                if ev(s, FEATURES[fk]["owed"]):
+                    return f"{fk}: raised for the calm status {status[:30]!r} active={act}"
         s = world(pkg)
+        s.set_state(FEATURES[fk]["status"], FEATURES[fk]["stuck"][0])
         s.set_state(FEATURES[fk]["snap"], "on")
         s.advance(9 * 60)
         s.set_state(FEATURES[fk]["snap"], "off")
@@ -496,16 +691,36 @@ MUTANTS = [
     ("a restart restoring the helper is told (not_from dropped)", "        not_from:\n          - unknown\n          - unavailable\n    conditions:", "    conditions:"),
     ("a rewrite of the same kind is told again", "same_as_before: \"{{ trigger.from_state is not none and ((trigger.from_state.state | string).split(' ')[0] == res.split(' ')[0]) }}\"", "same_as_before: \"{{ false }}\""),
     ("restore owed after one minute", "delay_on: \"00:10:00\"", "delay_on: \"00:01:00\""),
-    ("restore owed on an unreadable snapshot flag", "is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'on') }}\n        attributes:", "not is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'off') }}\n        attributes:"),
+    ("restore owed on an unreadable snapshot flag", "is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'on') and st.startswith(", "not is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'off') and st.startswith("),
+    ("restore owed needs the lease OFF again (the old rule: a stuck restore keeps the lease ON and is never told)", "is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'on') and st.startswith(",
+     "is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'on') and st.startswith("),
+    ("the Dump restore owed needs the lease OFF again", "is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on') and st.startswith(",
+     "is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on') and st.startswith("),
+    ("a deferred end is no longer a stuck restore", "'RESTORE DEFERRED', 'END DEFERRED', ", "'RESTORE DEFERRED', "),
+    ("a verified restore with a clean-up pending is told as owed (RESTORE alone as a prefix)", "('RESTORING', 'RESTORE BLOCKED'", "('RESTORE', 'RESTORING', 'RESTORE BLOCKED'"),
+    ("the unconfirmed FAILED is told as did NOT start", "{%- if kind == 'FAILED' and unconf -%}Scheduled Free Power may be running", "{%- if false -%}Scheduled Free Power may be running"),
+    ("the Dump unconfirmed FAILED is told as did NOT start", "{%- if kind == 'FAILED' and unconf -%}Scheduled Dump to Grid may be running", "{%- if false -%}Scheduled Dump to Grid may be running"),
+    ("a FAILED while the feature may be active is told as did NOT start (the flag clause dropped)", "\n                                              or not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off')) }}", ") }}"),
+    ("a FAILED with an unconfirmed text is told as did NOT start (the text clauses dropped)", "('unconfirmed' in low or 'did not confirm' in low or 'active now' in low or 'transaction began' in low\n                                              or not is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off'))",
+     "(not is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off'))"),
+    ("the Free Power end is told as put back without any confirmation", "                    value_template: *fp_put_back\n", "                    value_template: \"{{ true }}\"\n"),
+    ("the Dump end is told as put back without any confirmation", "                    value_template: *dump_put_back\n", "                    value_template: \"{{ true }}\"\n"),
+    ("the Free Power end does not wait for the status", "            timeout: \"00:00:30\"\n            continue_on_timeout: true\n          - choose:", "            timeout: \"00:00:00\"\n            continue_on_timeout: true\n          - choose:"),
+    ("an operator restore success is no longer a confirmation", "'RESTORE VERIFIED', 'FORCE RESTORE ORIGINAL SUCCESS')) and 'COULD NOT' not in st) or 'RESTORE WAS ALREADY VERIFIED' in st }}\n            timeout: \"00:00:30\"", "'RESTORE VERIFIED')) and 'COULD NOT' not in st) or 'RESTORE WAS ALREADY VERIFIED' in st }}\n            timeout: \"00:00:30\""),
+    ("a retained snapshot (could not record) is told as put back", " and 'COULD NOT' not in st) or 'RESTORE WAS ALREADY VERIFIED' in st }}\n            timeout: \"00:00:30\"", ") or 'RESTORE WAS ALREADY VERIFIED' in st }}\n            timeout: \"00:00:30\""),
+    ("the Free Power quote is no longer cleaned of advice words", "{%- for bad in ['force', 'accept', 'rais', 'increas', 'start'] -%}{%- if bad in ns.q -%}", "{%- for bad in [] -%}{%- if bad in ns.q -%}"),
+    ("the Dump quote is no longer cleaned of advice words", "last_end_reason') | regex_replace('[^ -~]', '?') | lower -%}\n                        {%- set ns = namespace(q=raw[:60]) -%}\n                        {%- for bad in ['force', 'accept', 'rais', 'increas', 'start'] -%}",
+     "last_end_reason') | regex_replace('[^ -~]', '?') | lower -%}\n                        {%- set ns = namespace(q=raw[:60]) -%}\n                        {%- for bad in [] -%}"),
+    ("a missed run is blamed on Home Assistant not running again", "was missed around a Home Assistant restart and was NOT started. Nothing was changed. Arm a new run if you still want it.\n                    {%- elif kind == 'UNCONFIRMED' -%}Free Power", "was missed and NOT started (Home Assistant was not running at the time). Nothing was changed. Arm a new run if you still want it.\n                    {%- elif kind == 'UNCONFIRMED' -%}Free Power"),
     ("stuck lease with no five minute margin", "(as_timestamp(now()) - as_timestamp(ea, 0)) > 300 }}\n        attributes:\n          key: ALR_FREE_POWER_OVERDUE", "(as_timestamp(now()) - as_timestamp(ea, 0)) > 0 }}\n        attributes:\n          key: ALR_FREE_POWER_OVERDUE"),
-    ("an end message although the settings were not put back", "      - if:\n          - condition: template\n            value_template: \"{{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'off') }}\"\n        then:", "      - if:\n          - condition: template\n            value_template: \"{{ true }}\"\n        then:"),
+    ("an end message although the snapshot is still held", "      - if:\n          - condition: template\n            value_template: \"{{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'off') }}\"\n        then:", "      - if:\n          - condition: template\n            value_template: \"{{ true }}\"\n        then:"),
     ("an end message for a run this schedule did not start", "          ours: >-\n            {{ res.startswith('STARTED') and (start_ts | float(0)) > 0 and (dur_min | float(0)) > 0\n               and (ended_at | float(0)) >= (start_ts | float(0)) and (ended_at | float(0)) <= (planned_end | float(0)) + 600 }}\n      - condition: template\n        value_template: \"{{ ours }}\"\n      - wait_template: \"{{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid'",
      "          ours: \"{{ true }}\"\n      - condition: template\n        value_template: \"{{ ours }}\"\n      - wait_template: \"{{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid'"),
-    ("an early end told as planned (the early margin widened to a day)", "(planned_end | float(0)) - 120 -%}\n                {{ ('Free Power ended EARLY", "(planned_end | float(0)) - 86400 -%}\n                {{ ('Free Power ended EARLY"),
+    ("an early end told as planned (the early margin widened to a day)", "(planned_end | float(0)) - 120 -%}\n                        {{ ('Free Power ended EARLY", "(planned_end | float(0)) - 86400 -%}\n                        {{ ('Free Power ended EARLY"),
     ("a new run no longer clears the old notice", "{{ kind == 'NEW' and not same_as_before }}", "{{ false }}"),
     ("every retry text of one run clears again (the same-kind skip dropped for a new run)", "{{ kind == 'NEW' and not same_as_before }}", "{{ kind == 'NEW' }}"),
     ("the 30 minute repeat is lost", "      - trigger: time_pattern\n        minutes: \"/30\"\n        id: repeat\n", ""),
-    ("the dongle's words are quoted in capitals (a banned advice word can reach the phone)", "| regex_replace('[^ -~]', '?') | lower -%}\n                {%- if (ended_at | float(0)) < (planned_end | float(0)) - 120 -%}\n                {{ ('Dump", "| regex_replace('[^ -~]', '?') -%}\n                {%- if (ended_at | float(0)) < (planned_end | float(0)) - 120 -%}\n                {{ ('Dump"),
+    ("the dongle's words are quoted in capitals (a banned advice word can reach the phone)", "last_end_reason') | regex_replace('[^ -~]', '?') | lower -%}", "last_end_reason') | regex_replace('[^ -~]', '?') -%}"),
     ("a text mentions START (advice word)", "Scheduled Free Power did NOT start. Look", "Scheduled Free Power did NOT start. Press START or look"),
 ]
 killed, survivors = 0, []

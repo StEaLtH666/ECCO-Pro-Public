@@ -136,12 +136,15 @@ template:
         attributes:
           key: ALR_RECOVERY_REQUIRED
           level: ALARM
-          # ramp23 (ha-fixes): when the reason is OWNER_RESTORE (the owner pressed Restore) the text says so, because the owner was woken by an alarm for something he asked for. The LEVEL stays
-          # ALARM, the raise is not delayed and every other reason keeps today's text word for word. The dongle publishes the state BEFORE the reason, so for a moment the old reason can be read:
-          # a stale reason gives today's text (harmless), and a stale OWNER_RESTORE gives a text that still says to look at the inverter display if the owner did NOT ask for a restore.
-          text: >-
+          # ramp23 (ha-fixes): when the owner pressed Restore the text says so, because the owner was woken by an alarm for something he asked for. The LEVEL stays ALARM, the raise is not
+          # delayed and every other case keeps today's text word for word. The owner wording is used ONLY while the recovery state is PROTECTING (the restore he asked for is just starting) and
+          # the F4 stop is neither pending nor unconfirmed nor unreadable: the firmware keeps the reason OWNER_RESTORE when a real emergency breaks into an owner restore and the episode then ends
+          # as PROTECTED (ecco_urm.h, urm_owner_restore and the F4 break-in), so PROTECTED, a pending or unconfirmed F4 stop or an unreadable F4 state always read today's text (automation blocked).
+          # The dongle publishes the state, then the required flag, then the reason: the raise copies the text at once, and the automation ecco_alert_recovery_text_refresh below rewrites the
+          # text of the running alarm (and nothing else) when the reason or the states change, so the next 30 s ring is right in both directions.
+          text: &recovery_required_text >-
             {%- set rr = states('sensor.ecco_clock_dongle_ecco_recovery_reason') | regex_replace('[^A-Za-z0-9_]', '?') -%}
-            {%- if rr == 'OWNER_RESTORE' -%}
+            {%- if rr == 'OWNER_RESTORE' and is_state('sensor.ecco_clock_dongle_ecco_recovery_state', 'PROTECTING') and states('sensor.ecco_clock_dongle_ecco_f4_state') not in ['PENDING', 'UNCONFIRMED', 'unknown', 'unavailable', ''] -%}
             {{ ('ECCO is restoring your saved settings because you asked for a restore (reason OWNER_RESTORE). If you did NOT ask for one, look at the inverter display now. Open the Recovery panel.')[:200] }}
             {%- else -%}
             {{ ('ECCO is protected and waiting (reason ' ~ rr[:40] ~ '). Automation is blocked until recovery is checked. Open the Recovery panel.')[:200] }}
@@ -469,6 +472,41 @@ automation:
                   data:
                     entity: "{{ repeat.item }}"
                     mode: RAISE
+
+  # ---- ramp23 (ha-fixes): the recovery alarm's text follows the reason --------------------------------------------------------------------------------
+  # The dongle publishes the recovery state, then the required flag, then the reason. script.ecco_alert_raise copies the text into input_text.ecco_alert_text at the moment of the raise and the
+  # 30 s escalation loop repeats that copy until the owner acknowledges, so a reason that arrives a moment later (or an F4 stop that breaks into an owner restore) would otherwise be told with the
+  # old words for the whole episode. This automation rewrites ONLY input_text.ecco_alert_text, and only while ALR_RECOVERY_REQUIRED is the alarm the loop is repeating: no new raise time (the
+  # escalation clock, the second contact and the 3 minute decision text are untouched), no level change, no latch, no delay, no new push of its own. The text is the same template as the
+  # condition sensor's text attribute (one YAML anchor), computed here from the dongle's own sensors so that it cannot be read before the template sensor has updated.
+  - id: ecco_alert_recovery_text_refresh
+    alias: "ECCO ALERT - recovery alarm text follows the reason (text only)"
+    mode: queued
+    max: 10
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id:
+          - sensor.ecco_clock_dongle_ecco_recovery_reason
+          - sensor.ecco_clock_dongle_ecco_recovery_state
+          - sensor.ecco_clock_dongle_ecco_f4_state
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.ecco_alert_cond_recovery_required
+        state: "on"
+      - condition: template
+        value_template: "{{ states('input_text.ecco_alert_cause') == 'ALR_RECOVERY_REQUIRED' and (';RECOVERY_REQUIRED;' in (';' ~ states('input_text.ecco_alert_keys') ~ ';')) }}"
+    actions:
+      - variables:
+          fresh: *recovery_required_text
+          txt: "{{ (fresh | string | regex_replace('[^ -~]', '?'))[:200] }}"
+      - condition: template
+        value_template: "{{ txt != '' and states('input_text.ecco_alert_text') != txt }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_alert_text
+        data:
+          value: "{{ txt }}"
 
   # ---- HA-264: protection data, inverter link, dead-man pre-alert ---------------------------------------------------------------------------------
   - id: ecco_alert_protection_data

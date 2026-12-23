@@ -10,20 +10,35 @@
 #
 # WHAT IT TELLS (one alert key per feature and kind; plain English; each text says what happened and what to do, within 200 characters, never advising END, Force, Accept, START or raising anything):
 #   RUN RESULT   (ALR_FREE_POWER_RUN, ALR_DUMP_RUN) the schedule's last-result text changed to
-#                   FAILED, MISSED, UNCONFIRMED, or BLOCKED (a refusal by the schedule itself)   WARN  "did NOT start ... check the display and Energy Actions"
+#                   FAILED (a clear refusal), MISSED, or BLOCKED (a refusal by the schedule itself) WARN  "did NOT start ... check the display and Energy Actions"
+#                   FAILED that says the outcome is unconfirmed, that the feature is active now, that a start transaction began, or while the feature's active flag is not off,
+#                   and UNCONFIRMED                                                              WARN  "could not confirm that the run started, it may be running, look at the inverter display"
+#                                                                     (owner decision of 20 Nov 2026 in the schedule packages: such a result is never told as did NOT start)
 #                   STARTED                                                                      INFO  "is running as planned"
 #                 and to ARMED or STARTING (a new run is being prepared)                         the old notice is cleared (CLEAR) once (the retry texts of one run do not clear again). Nothing is said for CANCELLED or REJECTED (the owner's own
 #                 action), for "BLOCKED ... already active" (nothing was asked of the dongle) and for a BLOCKED text that says the schedule gate disarmed the run (ALR_SCHEDULE_DISARMED
 #                 already told the owner). A result that only repeats the kind of the one before it (FAILED after FAILED) is told once. A result that appears from unknown or unavailable (a restart
 #                 restoring the helper) is never told.
-#   RUN END      (ALR_FREE_POWER_END, ALR_DUMP_END) INFO when the lease turns off for a run THIS schedule started (the last result starts with STARTED, the run's own window is current) and the
-#                 dongle's saved snapshot is gone within 5 minutes (the inverter's settings were put back): "finished as planned" or "ended EARLY, at HH:MM instead of HH:MM", with what the dongle says.
-#                 If the snapshot is still there after 5 minutes nothing is said here: the restore-owed alert below says it.
-#   RESTORE OWED (ALR_FREE_POWER_RESTORE_OWED, ALR_DUMP_RESTORE_OWED) WARN when the lease is off and the dongle still holds its saved snapshot for 10 minutes running (the settings have not been
-#                 put back). It is re-posted every 30 minutes while it holds, and cleared when the snapshot is gone. A flag that reads unknown or unavailable never raises it (the dongle's own absence
-#                 has its own alarm).
+#   RUN END      (ALR_FREE_POWER_END, ALR_DUMP_END) when the lease turns off for a run THIS schedule started (the last result starts with STARTED, the run's own window is current) and the
+#                 dongle's saved snapshot is gone within 5 minutes. The dongle publishes its status AFTER its flags, so the message waits up to 30 seconds for a status that CONFIRMS the settings were
+#                 put back (RESTORED OK, RESTORE VERIFIED, the operator restore success, or a recovery resolved note that says the restore was already verified):
+#                   confirmed                                                                    INFO  "finished as planned" or "ended EARLY, at HH:MM instead of HH:MM ... your inverter settings were put back"
+#                   not confirmed (the lease was closed in place by the recovery manager, an accepted
+#                   current state, a status that never came, a resolved note that does not say how)  WARN  "ended, but ECCO could not confirm that your inverter settings were put back, look at the display"
+#                 The words quoted from the dongle in the INFO text are lower case and dropped when they contain an advice word. If the snapshot is still there after 5 minutes nothing is said here:
+#                 the restore-owed alert below says it when the restore is stuck.
+#   RESTORE OWED (ALR_FREE_POWER_RESTORE_OWED, ALR_DUMP_RESTORE_OWED) WARN when the dongle holds its saved snapshot for 10 minutes running while its OWN STATUS says the restore is not done: it begins
+#                 RESTORING, RESTORE BLOCKED, RESTORE VERIFY ..., RESTORE WRITE ..., RESTORE DEFERRED, END DEFERRED, END BLOCKED, ACTIVATION VERIFY ..., ACTIVATION WRITE ..., OPERATOR DECISION
+#                 REQUIRED, RECOVERY REQUIRED or RECOVERY BLOCKED, whatever the active flag says (the firmware keeps the lease active until a restore is verified, so a stuck restore has the active flag ON).
+#                 A restore that is VERIFIED with only the dongle's own record clean-up pending (RESTORED OK ... clear pending, RESTORE VERIFIED, RECOVERY RESOLVED) is not an owed restore and raises
+#                 nothing. It is re-posted every 30 minutes while it holds, and cleared when the snapshot or the stuck status is gone. A flag or status that reads unknown or unavailable never raises it
+#                 (the dongle's own absence has its own alarm).
 #   STUCK        (ALR_FREE_POWER_OVERDUE, ALR_DUMP_OVERDUE) WARN when the lease is still on more than 5 minutes after the end time the dongle itself publishes. Same repeat and clear. An end time that is
 #                 not a time ("Inactive", "Active - end time unavailable", unknown) never raises it.
+#
+# LIMITS (stated, not hidden). The end messages trigger on a direct change of the active flag from on to off. A lease that turns off while the dongle link or Home Assistant is down (on, unavailable,
+# off) is not told as an end; the restore-owed and stuck alerts still watch the dongle's own flags and status, and the dongle's absence has its own alarm. A restore that is verified with only the
+# dongle's record clean-up pending for good is not told (the settings are put back). A schedule result written while the helper is unknown or unavailable (a restart) is never told.
 #
 # TIMES. The dongle's end time is a local time without an offset, read with as_timestamp like the other packages that read it (the zone assumption of the schedule packages: Home Assistant and
 # the dongle share a zone). The planned end of a scheduled run is the schedule's start plus its duration; a late start ends sooner, never later, so an end within 2 minutes of it is "as planned".
@@ -35,18 +50,19 @@
 
 template:
   - binary_sensor:
-      # ---- Free Power: the lease is off and the dongle still holds its saved snapshot (the settings have not been put back) ------------------------------------------------------------
+      # ---- Free Power: the dongle holds its saved snapshot and its own status says the restore is not done (stuck, deferred or blocked) --------------------------------------------------
       - name: ECCO Session Outcome Free Power Restore Owed
         unique_id: ecco_session_outcome_free_power_restore_owed
         device_class: problem
         delay_on: "00:10:00"
         delay_off: "00:00:30"
         state: >-
-          {{ is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'on') }}
+          {%- set st = states('sensor.ecco_clock_dongle_free_power_status') | upper -%}
+          {{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'on') and st.startswith(('RESTORING', 'RESTORE BLOCKED', 'RESTORE VERIFY', 'RESTORE WRITE', 'RESTORE DEFERRED', 'END DEFERRED', 'END BLOCKED', 'ACTIVATION VERIFY', 'ACTIVATION WRITE', 'OPERATOR DECISION REQUIRED', 'RECOVERY REQUIRED', 'RECOVERY BLOCKED')) }}
         attributes:
           key: ALR_FREE_POWER_RESTORE_OWED
           level: WARN
-          text: "Free Power has ended but ECCO has not finished putting your inverter settings back (10 minutes so far). Look at the inverter display, then at Free Power in Energy Actions."
+          text: "Free Power should be over, but ECCO has not finished putting your inverter settings back (for at least 10 minutes). Look at the inverter display, then at Free Power in Energy Actions."
 
       # ---- Free Power: still on well past the end time the dongle itself publishes ------------------------------------------------------------------------------------------------
       - name: ECCO Session Outcome Free Power Overdue
@@ -71,11 +87,12 @@ template:
         delay_on: "00:10:00"
         delay_off: "00:00:30"
         state: >-
-          {{ is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on') }}
+          {%- set st = states('sensor.ecco_clock_dongle_dump_to_grid_status') | upper -%}
+          {{ is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on') and st.startswith(('RESTORING', 'RESTORE BLOCKED', 'RESTORE VERIFY', 'RESTORE WRITE', 'RESTORE DEFERRED', 'END DEFERRED', 'END BLOCKED', 'ACTIVATION VERIFY', 'ACTIVATION WRITE', 'OPERATOR DECISION REQUIRED', 'RECOVERY REQUIRED', 'RECOVERY BLOCKED')) }}
         attributes:
           key: ALR_DUMP_RESTORE_OWED
           level: WARN
-          text: "Dump to Grid has ended but ECCO has not finished putting your inverter settings back (10 minutes so far). Look at the inverter display, then at Dump to Grid in Energy Actions."
+          text: "Dump to Grid should be over, but ECCO has not finished putting your inverter settings back (for at least 10 minutes). Look at the inverter display, then at Dump to Grid in Energy Actions."
 
       - name: ECCO Session Outcome Dump Overdue
         unique_id: ecco_session_outcome_dump_overdue
@@ -185,6 +202,11 @@ automation:
             {%- elif res.startswith('ARMED') or res.startswith('STARTING') -%}NEW
             {%- else -%}NONE{%- endif -%}
           same_as_before: "{{ trigger.from_state is not none and ((trigger.from_state.state | string).split(' ')[0] == res.split(' ')[0]) }}"
+          # a FAILED result that says the outcome is unconfirmed, that the feature is active now or that a start transaction began (or while the feature's flag is not off) is NEVER told as did NOT start
+          unconf: >-
+            {%- set low = res | lower -%}
+            {{ res.startswith('FAILED') and ('unconfirmed' in low or 'did not confirm' in low or 'active now' in low or 'transaction began' in low
+                                              or not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off')) }}
           why: >-
             {%- set r = (res.split('(reason ')[1].split(')')[0]) if '(reason ' in res else '' -%}
             {{ (r | regex_replace('[^A-Za-z0-9_]', '?'))[:40] if r != '' else '' }}
@@ -200,8 +222,9 @@ automation:
                   event: REPEAT
                   source: automation.ecco_session_outcome_fp_result
                   text: >-
-                    {%- if kind == 'FAILED' -%}Scheduled Free Power did NOT start. Look at the inverter display, then at the Free Power status in Energy Actions before relying on it.
-                    {%- elif kind == 'MISSED' -%}Scheduled Free Power was missed and NOT started (Home Assistant was not running at the time). Nothing was changed. Arm a new run if you still want it.
+                    {%- if kind == 'FAILED' and unconf -%}Scheduled Free Power may be running: ECCO could not confirm that the scheduled run started. Look at the inverter display now, then at Free Power in Energy Actions.
+                    {%- elif kind == 'FAILED' -%}Scheduled Free Power did NOT start. Look at the inverter display, then at the Free Power status in Energy Actions before relying on it.
+                    {%- elif kind == 'MISSED' -%}Scheduled Free Power was missed around a Home Assistant restart and was NOT started. Nothing was changed. Arm a new run if you still want it.
                     {%- elif kind == 'UNCONFIRMED' -%}Free Power is running after a Home Assistant restart, but ECCO did not confirm that this run started it. Look at the inverter display and at Free Power in Energy Actions.
                     {%- else -%}Scheduled Free Power was blocked and nothing started{{ (' (reason ' ~ why ~ ')') if why != '' else '' }}. Open Energy Actions to see why, then arm a new run if you still want it.
                     {%- endif -%}
@@ -259,19 +282,40 @@ automation:
           - condition: template
             value_template: "{{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'off') }}"
         then:
-          - action: script.ecco_alert_raise
-            data:
-              key: ALR_FREE_POWER_END
-              level: INFO
-              event: REPEAT
-              source: automation.ecco_session_outcome_fp_ended
-              text: >-
-                {%- set st = states('sensor.ecco_clock_dongle_free_power_status') | regex_replace('[^ -~]', '?') | lower -%}
-                {%- if (ended_at | float(0)) < (planned_end | float(0)) - 120 -%}
-                {{ ('Free Power ended EARLY, at ' ~ (ended_at | float(0)) | timestamp_custom('%H:%M') ~ ' instead of ' ~ (planned_end | float(0)) | timestamp_custom('%H:%M') ~ '. Your inverter settings were put back. Dongle says: ' ~ st[:60])[:200] }}
-                {%- else -%}
-                {{ ('Scheduled Free Power finished as planned at ' ~ (ended_at | float(0)) | timestamp_custom('%H:%M') ~ ' and your inverter settings were put back.')[:200] }}
-                {%- endif -%}
+          # the dongle publishes its status AFTER its flags: wait up to 30 seconds for a status that CONFIRMS the settings were put back; a lease closed in place or an accepted current state never says so
+          - wait_template: &fp_put_back >-
+              {%- set st = states('sensor.ecco_clock_dongle_free_power_status') | upper -%}
+              {{ (st.startswith(('RESTORED OK', 'RESTORE VERIFIED', 'FORCE RESTORE ORIGINAL SUCCESS')) and 'COULD NOT' not in st) or 'RESTORE WAS ALREADY VERIFIED' in st }}
+            timeout: "00:00:30"
+            continue_on_timeout: true
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: *fp_put_back
+                sequence:
+                  - action: script.ecco_alert_raise
+                    data:
+                      key: ALR_FREE_POWER_END
+                      level: INFO
+                      event: REPEAT
+                      source: automation.ecco_session_outcome_fp_ended
+                      text: >-
+                        {%- set raw = states('sensor.ecco_clock_dongle_free_power_status') | regex_replace('[^ -~]', '?') | lower -%}
+                        {%- set ns = namespace(q=raw[:60]) -%}
+                        {%- for bad in ['force', 'accept', 'rais', 'increas', 'start'] -%}{%- if bad in ns.q -%}{%- set ns.q = '' -%}{%- endif -%}{%- endfor -%}
+                        {%- if (ended_at | float(0)) < (planned_end | float(0)) - 120 -%}
+                        {{ ('Free Power ended EARLY, at ' ~ (ended_at | float(0)) | timestamp_custom('%H:%M') ~ ' instead of ' ~ (planned_end | float(0)) | timestamp_custom('%H:%M') ~ '. Your inverter settings were put back.' ~ ((' Dongle says: ' ~ ns.q) if ns.q != '' else ''))[:200] }}
+                        {%- else -%}
+                        {{ ('Scheduled Free Power finished as planned at ' ~ (ended_at | float(0)) | timestamp_custom('%H:%M') ~ ' and your inverter settings were put back.')[:200] }}
+                        {%- endif -%}
+            default:
+              - action: script.ecco_alert_raise
+                data:
+                  key: ALR_FREE_POWER_END
+                  level: WARN
+                  event: REPEAT
+                  source: automation.ecco_session_outcome_fp_ended
+                  text: "Scheduled Free Power ended, but ECCO could not confirm that your inverter settings were put back. Look at the inverter display now, then at Free Power in Energy Actions."
 
   # ---- Dump to Grid: the schedule's last result changed ---------------------------------------------------------------------------------------------------------------------------------
   - id: ecco_session_outcome_dump_result
@@ -300,6 +344,11 @@ automation:
             {%- elif res.startswith('ARMED') or res.startswith('STARTING') -%}NEW
             {%- else -%}NONE{%- endif -%}
           same_as_before: "{{ trigger.from_state is not none and ((trigger.from_state.state | string).split(' ')[0] == res.split(' ')[0]) }}"
+          # a FAILED result that says the outcome is unconfirmed, that the feature is active now or that a start transaction began (or while the feature's flag is not off) is NEVER told as did NOT start
+          unconf: >-
+            {%- set low = res | lower -%}
+            {{ res.startswith('FAILED') and ('unconfirmed' in low or 'did not confirm' in low or 'active now' in low or 'transaction began' in low
+                                              or not is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off')) }}
           why: >-
             {%- set r = (res.split('(reason ')[1].split(')')[0]) if '(reason ' in res else '' -%}
             {{ (r | regex_replace('[^A-Za-z0-9_]', '?'))[:40] if r != '' else '' }}
@@ -315,8 +364,9 @@ automation:
                   event: REPEAT
                   source: automation.ecco_session_outcome_dump_result
                   text: >-
-                    {%- if kind == 'FAILED' -%}Scheduled Dump to Grid did NOT start. Look at the inverter display, then at the Dump to Grid status in Energy Actions before relying on it.
-                    {%- elif kind == 'MISSED' -%}Scheduled Dump to Grid was missed and NOT started (Home Assistant was not running at the time). Nothing was changed. Arm a new run if you still want it.
+                    {%- if kind == 'FAILED' and unconf -%}Scheduled Dump to Grid may be running: ECCO could not confirm that the scheduled run started. Look at the inverter display now, then at Dump to Grid in Energy Actions.
+                    {%- elif kind == 'FAILED' -%}Scheduled Dump to Grid did NOT start. Look at the inverter display, then at the Dump to Grid status in Energy Actions before relying on it.
+                    {%- elif kind == 'MISSED' -%}Scheduled Dump to Grid was missed around a Home Assistant restart and was NOT started. Nothing was changed. Arm a new run if you still want it.
                     {%- elif kind == 'UNCONFIRMED' -%}Dump to Grid is running after a Home Assistant restart, but ECCO did not confirm that this run started it. Look at the inverter display and at Dump to Grid in Energy Actions.
                     {%- else -%}Scheduled Dump to Grid was blocked and nothing started{{ (' (reason ' ~ why ~ ')') if why != '' else '' }}. Open Energy Actions to see why, then arm a new run if you still want it.
                     {%- endif -%}
@@ -373,16 +423,37 @@ automation:
           - condition: template
             value_template: "{{ is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'off') }}"
         then:
-          - action: script.ecco_alert_raise
-            data:
-              key: ALR_DUMP_END
-              level: INFO
-              event: REPEAT
-              source: automation.ecco_session_outcome_dump_ended
-              text: >-
-                {%- set why = states('sensor.ecco_clock_dongle_dump_to_grid_last_end_reason') | regex_replace('[^ -~]', '?') | lower -%}
-                {%- if (ended_at | float(0)) < (planned_end | float(0)) - 120 -%}
-                {{ ('Dump to Grid ended EARLY, at ' ~ (ended_at | float(0)) | timestamp_custom('%H:%M') ~ ' instead of ' ~ (planned_end | float(0)) | timestamp_custom('%H:%M') ~ '. Your inverter settings were put back. Dongle says: ' ~ why[:60])[:200] }}
-                {%- else -%}
-                {{ ('Scheduled Dump to Grid finished as planned at ' ~ (ended_at | float(0)) | timestamp_custom('%H:%M') ~ ' and your inverter settings were put back.')[:200] }}
-                {%- endif -%}
+          # the dongle publishes its status AFTER its flags: wait up to 30 seconds for a status that CONFIRMS the settings were put back; a lease closed in place or an accepted current state never says so
+          - wait_template: &dump_put_back >-
+              {%- set st = states('sensor.ecco_clock_dongle_dump_to_grid_status') | upper -%}
+              {{ (st.startswith(('RESTORED OK', 'RESTORE VERIFIED', 'FORCE RESTORE ORIGINAL SUCCESS')) and 'COULD NOT' not in st) or 'RESTORE WAS ALREADY VERIFIED' in st }}
+            timeout: "00:00:30"
+            continue_on_timeout: true
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: *dump_put_back
+                sequence:
+                  - action: script.ecco_alert_raise
+                    data:
+                      key: ALR_DUMP_END
+                      level: INFO
+                      event: REPEAT
+                      source: automation.ecco_session_outcome_dump_ended
+                      text: >-
+                        {%- set raw = states('sensor.ecco_clock_dongle_dump_to_grid_last_end_reason') | regex_replace('[^ -~]', '?') | lower -%}
+                        {%- set ns = namespace(q=raw[:60]) -%}
+                        {%- for bad in ['force', 'accept', 'rais', 'increas', 'start'] -%}{%- if bad in ns.q -%}{%- set ns.q = '' -%}{%- endif -%}{%- endfor -%}
+                        {%- if (ended_at | float(0)) < (planned_end | float(0)) - 120 -%}
+                        {{ ('Dump to Grid ended EARLY, at ' ~ (ended_at | float(0)) | timestamp_custom('%H:%M') ~ ' instead of ' ~ (planned_end | float(0)) | timestamp_custom('%H:%M') ~ '. Your inverter settings were put back.' ~ ((' Dongle says: ' ~ ns.q) if ns.q != '' else ''))[:200] }}
+                        {%- else -%}
+                        {{ ('Scheduled Dump to Grid finished as planned at ' ~ (ended_at | float(0)) | timestamp_custom('%H:%M') ~ ' and your inverter settings were put back.')[:200] }}
+                        {%- endif -%}
+            default:
+              - action: script.ecco_alert_raise
+                data:
+                  key: ALR_DUMP_END
+                  level: WARN
+                  event: REPEAT
+                  source: automation.ecco_session_outcome_dump_ended
+                  text: "Scheduled Dump to Grid ended, but ECCO could not confirm that your inverter settings were put back. Look at the inverter display now, then at Dump to Grid in Energy Actions."
