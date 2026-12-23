@@ -81,7 +81,11 @@
 # set, and the owner already has the recovery alerts for those states). It asks for nothing and writes nothing else. A Home Assistant that stays down for the whole window tells nothing: nothing is running to tell it.
 # A refusal of the GUARDED START itself is read back from input_text.ecco_gentle_last_result and classified as the contract (section 10.3) says: WAIT
 # (supervision not stable, import data untrusted, another lease or latch, bus busy ...): ONE retry after 5 minutes inside the window, then give up for
-# tonight; BLOCK UNTIL OWNER (recovery required, profile not valid or not matching, ...): no retry; SKIPPED BY DESIGN (Skip tonight, an override): no retry;
+# tonight. A refusal NOT_READY is a WAIT only when the dongle's own refusal text lists its blockers (the words "blocked by ...") and EVERY listed blocker is one of
+# the three brief ones LIVE_NOT_MATCH, PLAN_INVALID or IMPORT_DATA_UNTRUSTED (a five second flicker between the readiness check and the start itself must not lose the
+# night); one other blocker in the list, a list that cannot be read in full, or no list at all keeps it a BLOCK. The retry is the same single retry as for every WAIT: it
+# is made only if every condition is read again and is fine (readiness included), so a blocker that is still there after 5 minutes gives up for tonight as before.
+# BLOCK UNTIL OWNER (recovery required, profile not valid or not matching, ...): no retry; SKIPPED BY DESIGN (Skip tonight, an override): no retry;
 # FIX INPUT (a plan field the dongle refused): no retry until the input changes. A reason this package does not know is treated as BLOCK (the most
 # restrictive known meaning). This automation never presses a dongle button itself, never calls END, Force, Accept, a recovery action or F4, and never
 # raises, re-ticks or restores anything: the dongle owns all of that.
@@ -580,7 +584,17 @@ automation:
                 {%- set wait = ['DONGLE_STALE', 'TRANSACTION_IN_PROGRESS', 'PLAN_NOT_ACCEPTED', 'ARM_NOT_CONFIRMED', 'START_FAILED', 'R_BUS_BUSY', 'R_SETTLING', 'R_START_SUPERVISION_NOT_STABLE', 'R_START_CT_UNTRUSTED', 'R_START_OTHER_LEASE', 'R_START_OTHER_LATCH', 'R_START_NO_HEADROOM', 'R_RAISE_NO_HEADROOM', 'R_RAISE_CT_UNTRUSTED'] -%}
                 {%- set skip = ['SKIP_TONIGHT', 'OVERRIDE_ACTIVE', 'R_START_SKIP_TONIGHT', 'R_START_OVERRIDE_ACTIVE'] -%}
                 {%- set fix = ['INPUTS_INVALID', 'CONFIG_STALE', 'ORIGINAL_INVALID', 'REG210_INVALID', 'FLOOR_INVALID', 'STAGED_LIMITS_UNREADABLE', 'REQUEST_INVALID', 'REQUEST_OUT_OF_RANGE', 'IMPORT_INVALID', 'IMPORT_ABOVE_LIMIT', 'BUFFER_INVALID', 'WINDOW_UNDERIVABLE', 'WINDOW_TOO_FAR', 'WINDOW_ENDING', 'TARGET_INVALID', 'R_PLAN_BAD_TARGET', 'R_PLAN_BAD_TIME', 'R_PLAN_BAD_LIMITS', 'R_PLAN_BAD_IMPORT', 'R_NOT_MULTIPLE', 'R_PLAN_SEQ'] -%}
-                {{ 'STARTED' if started else ('WAIT' if reason in wait else ('SKIP' if reason in skip else ('FIX' if reason in fix else 'BLOCK'))) }}
+                {#- NOT_READY is a WAIT only when the refusal text names its blockers in full and every one of them is a brief one (read from the text of this very refusal, never from the live sensor) -#}
+                {%- set brief = ['LIVE_NOT_MATCH', 'PLAN_INVALID', 'IMPORT_DATA_UNTRUSTED'] -%}
+                {%- set ns = namespace(brief_only=false) -%}
+                {%- set tail = (result.split('(blocked by ')[1]) if '(blocked by ' in result else '' -%}
+                {%- if reason == 'NOT_READY' and '), so nothing was started' in tail -%}
+                  {%- set ns.brief_only = true -%}
+                  {%- for tok in (tail.split('), so nothing was started')[0]).split(',') -%}
+                    {%- if (tok | trim) not in brief -%}{%- set ns.brief_only = false -%}{%- endif -%}
+                  {%- endfor -%}
+                {%- endif -%}
+                {{ 'STARTED' if started else ('WAIT' if (reason in wait or ns.brief_only) else ('SKIP' if reason in skip else ('FIX' if reason in fix else 'BLOCK'))) }}
           - choose:
               - conditions:
                   - condition: template
@@ -645,14 +659,14 @@ automation:
                         data:
                           notification_id: ecco_gentle_nightly
                           title: "ECCO: tonight's Gentle charge did not start"
-                          message: "The dongle refused the nightly request ({{ reason }}) and a second request 5 minutes later did not start it. Nothing was changed. The inverter's own cheap-rate charge is not affected."
+                          message: "The dongle refused the nightly request ({{ reason }}). {{ 'A second request 5 minutes later did not start it either.' if retry_ok else 'Five minutes later the conditions were still not right, so no second request was made.' }} Nothing was changed. The inverter's own cheap-rate charge is not affected."
                       - action: script.ecco_alert_raise
                         data:
                           key: ALR_GENTLE_NIGHT
                           level: INFO
                           event: REPEAT
                           source: automation.ecco_gentle_nightly_start
-                          text: "Tonight's Gentle charge did not start: the dongle refused the request (reason {{ reason[:40] }}) and one retry failed. The inverter's own cheap-rate charge is not affected."
+                          text: "Tonight's Gentle charge did not start (reason {{ reason[:40] }}): refused, {{ 'then a second try 5 minutes later failed too' if retry_ok else 'not ready after 5 minutes, so no second try' }}. The inverter's own cheap-rate charge is not affected."
               - conditions:
                   - condition: template
                     value_template: "{{ reason_class == 'SKIP' }}"
