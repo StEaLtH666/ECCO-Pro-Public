@@ -531,7 +531,26 @@ test("unreadable active flag: the status strip's floor already makes Gentle's he
   const html = m.markup();
   assert.equal(pillOf(html), "Needs you", "never Standby while the flag cannot be read");
   assert.match(m.text(), /ECCO cannot read the Free Power flag, so it cannot say that all is clear\./);
-  assert.match(m.text(), /Free Power cannot be read right now\. Nothing will start\./);
+  // CC-06: the flag itself is unreadable, so it is not known whether a session is running: the card says that, never Nothing will start, and points at the stop control
+  assert.match(m.text(), /Free Power cannot be read right now, so it is not known whether it is on\./);
+  assert.match(m.text(), /If it is on, its settings may still be changed\./);
+  assert.match(m.text(), /If grid charging is still running, use STOP GRID CHARGING at the top\./);
+  assert.doesNotMatch(m.text(), /Nothing will start|Nothing is charging|Standby|Values show/);
+  assert.match(m.markup(), /data-fp-status data-fp-state="unknown"/);
+  assert.doesNotMatch(m.markup(), /data-panel="free-power"/, "no empty box");
+  assert.equal(m.calls.length, 0);
+});
+
+test("unreadable active flag with a Gentle that would otherwise be Ready: the pill never says Ready or Standby, and the body (which opens by itself) says it is not known whether Free Power is on", () => {
+  const m = mountKit(fpWorld({ [FP.active]: "unavailable" }));
+  const html = m.markup();
+  assert.notEqual(pillOf(html), "Ready");
+  assert.notEqual(pillOf(html), "Standby");
+  assert.match(html, /data-master-body/);
+  assert.match(m.text(), /Free Power cannot be read right now, so it is not known whether it is on\./);
+  assert.match(m.text(), /use STOP GRID CHARGING at the top\./);
+  assert.doesNotMatch(m.text(), /Nothing will start|Nothing is charging/);
+  assert.equal(m.calls.length, 0);
 });
 
 test("scheduled: an armed Free Power schedule takes the head from Standby (pill Scheduled), not from a Gentle that is Ready; the schedule line stays in the body", () => {
@@ -595,6 +614,10 @@ test("Gentle off: the head's line about the inverter is conditional (a slot with
   assert.equal((off.card.cardModel as unknown as { hero: { state: string } }).hero.state, "off");
   assert.match(master, /Gentle Charging is off\. The inverter still charges in any time slot that has grid charging ticked\./, "said only as far as it is true: no slot ticked, no charge");
   assert.doesNotMatch(master, /on its own schedule/, "no unconditional claim about tonight");
+  // CC-07: the reason and the settings texts are conditional too: the inverter charges on its own schedule only in a time slot that has grid charging ticked
+  const gentlePage = textOf(mount(patch(base(), GENTLE_OFF), { view: "gentle" }).markup());
+  assert.match(gentlePage, /ECCO is not choosing a rate\. Gentle Charging is off, so the inverter charges on its own schedule in any time slot that has grid charging ticked[,.]/);
+  assert.doesNotMatch(gentlePage, /on its own schedule(?! in any time slot that has grid charging ticked)/, "no unconditional claim anywhere on the Gentle page");
   // the strip's floor never lets the head be calmer than the strip: with the tick left off the state is needs-a-look and the off line is not shown at all
   const od = mount(patch(base(), { ...GENTLE_OFF, [IDS.baseline_tick_overdue]: "on" }), { view: "master" });
   const t = textOf(od.markup());
@@ -701,7 +724,8 @@ test("the full view carries the line under a running head too: no charge measure
 test("every Free Power state's words are Production text of at most 200 characters, and no entity id or code is on screen", () => {
   const worlds: Array<[string, States]> = [
     ["running", fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "-2900" })], ["running, stale", fpWorld({ ...FP_RUNNING, [IDS.telemetry_updated]: local(NOW - 5 * MIN) })],
-    ["running, no charge", fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "0" })], ["failed", fpWorld(FP_FAILED)], ["unreadable", fpWorld(FP_UNREADABLE)],
+    ["running, no charge", fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "0" })], ["failed", fpWorld(FP_FAILED)], ["unreadable", fpWorld(FP_UNREADABLE)], ["on flag unreadable", fpWorld({ [FP.active]: "unavailable" })],
+    ["on flag unreadable, Gentle off", fpWorld({ [FP.active]: "unavailable" }, patch(base(), GENTLE_OFF))],
     ["scheduled", fpWorld(FP_SCHEDULED, patch(base(), GENTLE_OFF))], ["starting", fpWorld({ [FP.operation_in_progress]: "on", [FP.status]: "STARTING - taking fresh inverter snapshot" })],
     ["failed beside a Gentle recovery", fpWorld(FP_FAILED, patch(base(), { [IDS.latch]: "on" }))],
     ["restore waiting, flag on", fpWorld({ ...FP_DEFERRED_ON, [IDS.battery_power]: "-2900" }, patch(base(), GENTLE_OFF))], ["restore waiting, flag on, stale", fpWorld({ ...FP_DEFERRED_ON, [IDS.telemetry_updated]: local(NOW - 5 * MIN) })],
@@ -725,7 +749,7 @@ test("every Free Power state's words are Production text of at most 200 characte
 
 test("drawing never makes or changes a call: no send, no service call, in any Free Power state and view, and the allow-list is the one it was", () => {
   const worlds: Array<[string, States]> = [
-    ["idle", fpWorld()], ["running", fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "-2900" })], ["failed", fpWorld(FP_FAILED)], ["unreadable", fpWorld(FP_UNREADABLE)],
+    ["idle", fpWorld()], ["running", fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "-2900" })], ["failed", fpWorld(FP_FAILED)], ["unreadable", fpWorld(FP_UNREADABLE)], ["on flag unreadable", fpWorld({ [FP.active]: "unavailable" })],
     ["scheduled", fpWorld(FP_SCHEDULED)], ["starting", fpWorld({ [FP.operation_in_progress]: "on", [FP.status]: "STARTING - taking fresh inverter snapshot" })],
     ["restore waiting, flag on", fpWorld(FP_DEFERRED_ON)], ["busy, flag on", fpWorld(FP_BUSY_ON)], ["arm switch unreadable, flag on", fpWorld(FP_ARM_UNREADABLE_ON)], ["armed, start held", fpWorld(FP_ARMED_HELD, patch(base(), GENTLE_OFF))],
   ];

@@ -72,7 +72,7 @@ test("the Gentle page in the off state hides nothing: the window, what it charge
   }
   assert.match(text, /00:30 to 05:30 Setting From inverter slot 1\. Opens in 16 h 35 min\./);
   assert.match(text, /Charges to 100 % Setting/);
-  assert.match(text, /Requested current None ECCO is not asking for a current\. The inverter charges on its own schedule, up to its limit of 185 A\./);
+  assert.match(text, /Requested current None ECCO is not asking for a current\. The inverter charges on its own schedule in any time slot that has grid charging ticked, up to its limit of 185 A\./);
   assert.match(text, /Why this rate ECCO is not choosing a rate\./);
   assert.match(text, /Cost of tonight/);
   assert.match(html, /data-fig="cost"/);

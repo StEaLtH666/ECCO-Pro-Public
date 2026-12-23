@@ -276,6 +276,9 @@ export const COPY = {
     fpBusyOn: "Your original settings are put back at the end.",
     fpUnreadableOn1: "Its settings may still be changed.",
     fpUnreadableOn2: "If grid charging is still running, use STOP GRID CHARGING at the top.",
+    // Free Power's own on flag cannot be read at all: it is not known whether a session is running, so nothing is said about starting, and the stop pointer is the same one
+    fpUnknownIfOn: "Free Power cannot be read right now, so it is not known whether it is on.",
+    fpUnknownIfOn1: "If it is on, its settings may still be changed.",
     idle: "No charging session is running.",
     freePowerRunning: "Free Power is running.",
     // Free Power is running but the measured charging power says otherwise: said in words, never a requested number in its place
@@ -588,7 +591,7 @@ export const F = {
   // UI5 lane C: why this rate, by who is in control
   askingManual: (a: number): string => `You set ${a} A. ECCO does not change it.`,
   rateOff: (limit: number | null): string =>
-    `ECCO is not choosing a rate. Gentle Charging is off, so the inverter charges on its own schedule${limit !== null ? `, up to its limit of ${limit} A` : ""}.`,
+    `ECCO is not choosing a rate. Gentle Charging is off, so the inverter charges on its own schedule in any time slot that has grid charging ticked${limit !== null ? `, up to its limit of ${limit} A` : ""}.`,
   // UI5 lane C: the rows of "In use now"
   windowIn: (src: string): string => `From ${src}.`,
   slotName: (n: number): string => `inverter slot ${n}`,
@@ -603,7 +606,7 @@ export const F = {
   requestedNote: (auto: boolean): string => (auto ? "Chosen by ECCO (Auto)." : "Set by you (Manual)."),
   requestedNone: "None",
   requestedNoneNote: (limit: number | null): string =>
-    `ECCO is not asking for a current. The inverter charges on its own schedule${limit !== null ? `, up to its limit of ${limit} A` : ""}.`,
+    `ECCO is not asking for a current. The inverter charges on its own schedule in any time slot that has grid charging ticked${limit !== null ? `, up to its limit of ${limit} A` : ""}.`,
   actualValue: (a: number): string => `${a} A`,
   finishIfStarts: (hm: string, start: string | null, a: number): string => `${start ? `If it starts at ${start}` : "If it starts now"}, at ${a} A: about ${hm}.`,
   finishShort: (reach: number, end: string): string => `At this current about ${reach} % by ${end}; the window is too short for more.`,

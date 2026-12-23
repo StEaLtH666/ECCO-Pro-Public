@@ -62,11 +62,19 @@ function engaged(vm: SessionVM): boolean {
  * read), and of the other held ones the kit's deck names badly. The kit's held and unreadable sentences say "Nothing is charging" and "Nothing will start", which is false while the flag is on
  * (the settings may still be in force and grid charging may go on): these say that Free Power is still on, with the MEASURED charging power or a dash, and never a requested number. Free Power
  * is named in every one of them. null: the kit's own deck sentence stands.
+ *
+ * `active` is the flag as read: true (on), false (off) or null (the flag itself cannot be read, for example when the dongle link drops during a session). With the flag unreadable it is NOT
+ * known whether a session is running, so the card says exactly that and points at STOP GRID CHARGING; it must not say "Nothing will start". With the flag read as off and only another reading
+ * missing (the arm switch, the operation flag), the kit's own sentence stands (the session is not running by its own flag).
  */
-function heldWords(vm: SessionVM, on: boolean, measuredW: number | null): DeckText | null {
+function heldWords(vm: SessionVM, active: boolean | null, measuredW: number | null): DeckText | null {
   const m = COPY.master;
   const kw = kwText(measuredW);
-  if (vm.state === "unknown") return on ? { headline: T.fpOnUnreadable(kw), detail: [m.fpUnreadableOn1, m.fpUnreadableOn2] } : null;
+  const on = active === true;
+  if (vm.state === "unknown") {
+    if (active === null) return { headline: m.fpUnknownIfOn, detail: [m.fpUnknownIfOn1, m.fpUnreadableOn2] };
+    return on ? { headline: T.fpOnUnreadable(kw), detail: [m.fpUnreadableOn1, m.fpUnreadableOn2] } : null;
+  }
   if (vm.state !== "held") return null;
   if (vm.visual === "deferred") return on ? { headline: T.fpStillOnDeferred(kw), detail: [m.fpDeferredOn] } : { headline: m.fpEnding, detail: [m.fpDeferredOff] };
   if (vm.visual === "busy") return on ? { headline: T.fpOnBusy(kw), detail: [m.fpBusyOn] } : { headline: m.fpStarting, detail: [] };
@@ -147,9 +155,10 @@ export class FreePowerKitSlot implements FreePowerSlot {
     const measuredW = ctx.measuredW ?? null;
     const deck = freePowerDeck(vm, { measuredW, timeZone: ctx.tz });
     // Free Power's own flag, read as the kit reads it: "on" while the kit cannot show a running session is the case the deck words get wrong
-    const flag = readFreePowerInputs(fp, ctx.states).active === true;
+    const active = readFreePowerInputs(fp, ctx.states).active;
+    const flag = active === true;
     const stillOn = flag && (vm.state === "held" || vm.state === "unknown");
-    const words = heldWords(vm, flag, measuredW);
+    const words = heldWords(vm, active, measuredW);
     const detail = words ? (words.detail.length > 0 ? words.detail : deck.detail) : deck.detail;
     return { state: vm.state, headline: words?.headline ?? deck.headline, detail, engaged: engaged(vm), stillOn, armedHold: armedHold(vm) };
   }

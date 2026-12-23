@@ -147,7 +147,8 @@ const SCENES: Array<[string, ReturnType<typeof states>, SlotState, boolean, RegE
   ["waiting for the inverter (deferred, the flag is on)", put([[FP.active, "on"], [FP.write_enable, "on"], [FP.status, "END DEFERRED - Modbus bus busy with another transaction; watchdog will retry"]]), "held", true, /^Free Power is still on \(charging power --\)\. Its settings are waiting to be put back\.$/],
   ["waiting for the inverter (deferred, the flag is off)", put([[FP.write_enable, "on"], [FP.status, "END DEFERRED - another inverter write is active"]]), "held", true, /^Free Power is ending\. Its settings are waiting to be put back\.$/],
   ["failed (recovery required)", put([[FP.write_enable, "on"], [FP.status, "RECOVERY REQUIRED - saved snapshot found"]]), "needs_you", true, /^Free Power needs you\./],
-  ["unreadable (a flag is unavailable)", put([[FP.active, "unavailable"]]), "unknown", true, /^Free Power cannot be read right now\. Nothing will start\.$/],
+  ["unreadable (the on flag itself is unavailable)", put([[FP.active, "unavailable"]]), "unknown", true, /^Free Power cannot be read right now, so it is not known whether it is on\.$/],
+  ["unreadable arm switch while the flag is off", put([[FP.write_enable, "unavailable"]]), "unknown", true, /^Free Power cannot be read right now\. Nothing will start\.$/],
   ["unreadable arm switch while the flag is on", put([[FP.active, "on"], [FP.write_enable, "unavailable"]]), "unknown", true, /^Free Power is on \(charging power --\), but part of it cannot be read right now\.$/],
 ];
 
@@ -187,9 +188,19 @@ test("status: while Free Power's own flag is on it is never called idle, held wi
     assert.doesNotMatch([s.headline, ...s.detail].join(" "), /Nothing is charging|Nothing will start|8\.0 kW|8000/, name);
   }
   // the kit's own held and unreadable sentences stand where they are true: the flag is off
-  for (const name of ["starting (the inverter is busy, the flag is off)", "waiting for the inverter (deferred, the flag is off)", "unreadable (a flag is unavailable)", "idle", "running"]) assert.equal(at(name).stillOn, false, name);
+  for (const name of ["starting (the inverter is busy, the flag is off)", "waiting for the inverter (deferred, the flag is off)", "unreadable (the on flag itself is unavailable)", "unreadable arm switch while the flag is off", "idle", "running"]) assert.equal(at(name).stillOn, false, name);
   // the unreadable one points at the stop control the kit itself names, in the detail
   assert.match(at("unreadable arm switch while the flag is on").detail.join(" "), /use STOP GRID CHARGING at the top\./);
+  // CC-06: the on flag itself cannot be read (the dongle link dropped during a session): it is not known whether Free Power is on, so the card says so, points at the stop control, and never says Nothing will start
+  const unk = at("unreadable (the on flag itself is unavailable)", 2900);
+  assert.equal(unk.headline, "Free Power cannot be read right now, so it is not known whether it is on.");
+  assert.deepEqual(unk.detail, ["If it is on, its settings may still be changed.", "If grid charging is still running, use STOP GRID CHARGING at the top."]);
+  assert.doesNotMatch([unk.headline, ...unk.detail].join(" "), /Nothing will start|Nothing is charging|still on|is on \(|charging power|2\.9|8\.0 kW|8000/, "it claims neither that it is on nor that it is off, and shows no power");
+  assert.equal(unk.stillOn, false, "not known is not still on");
+  assert.equal(unk.engaged, true, "an unreadable session is never calmer than engaged");
+  assert.equal(at("unreadable (the on flag itself is unavailable)", null).headline, unk.headline, "the measured power plays no part in it");
+  // only the flag read as off (with another reading missing) keeps the kit's sentence: the session is not running by its own flag
+  assert.equal(at("unreadable arm switch while the flag is off").headline, "Free Power cannot be read right now. Nothing will start.");
   // the armed schedule with a held start is its own case: engaged, low weight, never stillOn
   const armed = at("a schedule is armed but its start is held (Skip tonight)");
   assert.deepEqual([armed.engaged, armed.armedHold, armed.stillOn], [true, true, false]);
