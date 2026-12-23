@@ -52,7 +52,7 @@ from datetime import date, timedelta
 from typing import Callable, Mapping
 
 SCHEMA = "pv_bakeoff_days_v1"
-MAX_DAYS = 3660                 # ten years of days: a larger table is refused, never silently cut
+MAX_DAYS = 1100                 # about three years of days (the run time grows with its square): a larger table is refused, never cut
 MAX_SOURCES = 8
 HOLDOUT_AFTER_DEFAULT = date(2026, 11, 13)
 
@@ -274,6 +274,8 @@ def run_bakeoff(days: list[Day], holdout_after: date = HOLDOUT_AFTER_DEFAULT, so
         raise ValueError("no methods to compare")
     if len(days) > MAX_DAYS:
         raise ValueError(f"more than {MAX_DAYS} days")
+    if any(a.date >= b.date for a, b in zip(days, days[1:])):      # the "strictly before" slice below relies on this order
+        raise ValueError("days must be sorted by date with no duplicate date (use parse_days)")
     names = sorted({s for d in days for s in d.forecasts})
     if sources:
         unknown = [s for s in sources if s not in names]
@@ -395,8 +397,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json-out", help="also write the full report (JSON) to this path")
     try:
         args = ap.parse_args(argv)
-    except SystemExit:
-        return 2
+    except SystemExit as exc:                      # --help exits 0, a bad option 2
+        return 0 if exc.code == 0 else 2
     try:
         cut = date.fromisoformat(args.holdout_after)
         report = run_bakeoff(load_days(args.days), cut, args.source)

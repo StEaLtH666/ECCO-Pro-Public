@@ -219,7 +219,7 @@ changes nothing about a corrected value that is wrong but below the ceiling, whi
 
 ## Offline bake-off: which correction method predicts best (a tool, no behaviour change)
 
-`intelligence/tools/pv_bakeoff.py` (tests: `intelligence/tests/test_intel_pv_bakeoff.py`, synthetic data only, 21 mutants of the tool applied in
+`intelligence/tools/pv_bakeoff.py` (tests: `intelligence/tests/test_intel_pv_bakeoff.py`, synthetic data only, 24 mutants of the tool applied in
 memory) compares, day by day and per forecast source, nine ways of predicting a day's solar energy: the raw forecast, the engine's own
 7-day median ratio (`ratio7`, ratios clipped to 0.10 to 3.0), the same without the 0.10 floor and with a 0.25 floor (a day that gave 3.6 of
 37.5 kWh is a ratio of 0.096, so the floor matters), a bright-day / dull-day split ratio (shade removes direct sun, not diffuse light, so one
@@ -233,7 +233,7 @@ earlier days alone and the unseen days only judge that choice (the method that h
 every method is scored on the same days; a day flagged curtailed is dropped completely. The verdict says "clearly better" only when the
 chosen method's unseen-day miss is at most 0.9 x the present method's, and it warns when fewer than 20 unseen days exist.
 
-Input is one JSON table of days (schema `pv_bakeoff_days_v1`: date, measured kWh or null, forecast kWh per source or null, optional
+Input is one JSON table of at most 1100 days and 8 sources (schema `pv_bakeoff_days_v1`: date, measured kWh or null, forecast kWh per source or null, optional
 `curtailed`). Only synthetic tables live in the repository; the real run uses an export kept offline (`table_from_history` builds the table from an
 exported `History` and the issue-time forecast series). It uses the standard library only, touches no network and writes a file only when
 `--json-out` is given. It reports; it changes no setting and switches nothing on. Limits: it names a method, it does not prove one; a few

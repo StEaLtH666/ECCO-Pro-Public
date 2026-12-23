@@ -302,6 +302,13 @@ def sec_choice(M) -> None:
         check("a method that returns NaN is refused", False, "accepted")
     except ValueError:
         check("a method that returns NaN is refused", True)
+    w5 = world(M, 1, "skilled")
+    for name, bad_days in (("an unsorted table", [w5[1], w5[0]] + w5[2:]), ("a table with a repeated date", [w5[0], w5[0]] + w5[1:])):
+        try:
+            M.run_bakeoff(bad_days, CUT)
+            check(f"run_bakeoff refuses {name} (the 'strictly before' slice depends on the order)", False, "accepted")
+        except ValueError:
+            check(f"run_bakeoff refuses {name} (the 'strictly before' slice depends on the order)", True)
     try:
         M.run_bakeoff(world(M, 1, "skilled"), CUT, sources=["nope"])
         check("an unknown source name is refused", False, "accepted")
@@ -390,6 +397,8 @@ def sec_cli(M) -> None:
                              ("an unknown option", ("-", "--nope"), js)):
         rc, out, err = cli(M, text, *args)
         check(f"exit 2 and nothing on standard output for {name}", rc == 2 and out == "", f"{rc} {out[:60]!r}")
+    rc, out, err = cli(M, "", "--help")
+    check("--help prints the usage and exits 0", rc == 0 and "--holdout-after" in out)
     rc, out, err = cli(M, js, "-", "--json-out", "no_such_folder_xyz/report.json")
     check("an unwritable --json-out path: exit 2, no file created", rc == 2 and not Path("no_such_folder_xyz").exists())
     # the table builder for an exported history
@@ -465,6 +474,9 @@ MUTANTS = [
     ("forecasts below 1 kWh make ratios", "f >= MIN_FORECAST_KWH:", "f >= 0.0:"),
     ("unseen days may be the training sample", 'sel = [r for r in rows if r["segment"] == segment]', "sel = list(rows)"),
     ("a duplicated date is accepted", "if d in seen:", "if False:"),
+    ("an unsorted table is accepted", "if any(a.date >= b.date for a, b in zip(days, days[1:])):", "if False:"),
+    ("the day limit is not enforced", "if len(rows) > MAX_DAYS:", "if False:"),
+    ("the source limit is not enforced", "if len(sources) > MAX_SOURCES:", "if False:"),
     ("a boolean passes as a number", "if isinstance(x, bool) or not isinstance(x, (int, float))", "if not isinstance(x, (int, float))"),
     ("the choice ignores the minimum of training days", "if n_tr >= MIN_TRAIN_SCORED:", "if n_tr >= 0:"),
     ("a write-mode open is added", 'with open(args.json_out, "w", encoding="utf-8", newline="\\n") as h:', 'with open(args.json_out, "w", encoding="utf-8", newline="\\n") as h, open("x.txt", "w") as _g:'),
@@ -493,6 +505,10 @@ def sec_input_fast(M, rec) -> None:
     rec("[1] a boolean actual is refused", refused(M, {"schema": M.SCHEMA, "days": [dict(good, actual_kwh=True)]}))
     rec("[1] a duplicated date is refused", refused(M, {"schema": M.SCHEMA, "days": [good, dict(good)]}))
     rec("[1] a valid day parses", not refused(M, {"schema": M.SCHEMA, "days": [good]}))
+    rec("[1] too many days are refused", refused(M, {"schema": M.SCHEMA, "days": [
+        {"date": (date(2000, 1, 1) + timedelta(days=i)).isoformat(), "actual_kwh": 1.0, "forecasts": {}} for i in range(M.MAX_DAYS + 1)]}))
+    rec("[1] too many sources are refused", refused(M, {"schema": M.SCHEMA, "days": [
+        dict(good, forecasts={f"s{i}": 1.0 for i in range(M.MAX_SOURCES + 1)})]}))
 
 
 def sec_methods_fast(M, rec) -> None:
@@ -557,6 +573,12 @@ def sec_choice_fast(M, rec) -> None:
     rec("[4] the chosen method has the lowest training miss", all(tr[e["chosen_on_training"]]["mae"] <= tr[n]["mae"] for n in M.METHODS))
     few = M.run_bakeoff(table(M, [(i, 5.0 + (i % 4), {"src": 7.0 + (i % 5)}) for i in range(12)]), CUT)["sources"]["src"]
     rec("[4] too few training days: nothing chosen", few["chosen_on_training"] is None)
+    w5 = world(M, 1, "skilled")
+    try:
+        M.run_bakeoff([w5[1], w5[0]] + w5[2:], CUT)
+        rec("[4] an unsorted table is refused", False)
+    except ValueError:
+        rec("[4] an unsorted table is refused", True)
     sk = M.run_bakeoff(world(M, 2, "skilled"), CUT)["sources"]["src"]
     rec("[6] a skilled source: the choice is a ratio method", sk["chosen_on_training"] not in ("raw", "recent_avg"))
     ns = M.run_bakeoff(world(M, 2, "noskill"), CUT)["sources"]["src"]
