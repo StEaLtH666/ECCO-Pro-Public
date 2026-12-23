@@ -133,6 +133,12 @@ What the generator writes now, beyond the views above (every line is pinned by `
   chart, status strip, recovery panel and the public Real House card bundle) keep their file names, so `deployment/ha-manifest.yaml` needs no new line, but the next dashboard deploy must copy every one of them. The private Real House bundle and its
   policy pair are a separate owner step.
 
+### Ramp-up wave (23 Dec 2026): Gentle keys wired, Exporting limits NOT wired yet
+
+- **The Strategy cards read five more optional keys** from the one shared mapping (`STRATEGY_ENTITIES` in `build_product_dashboards.py`): `gentle_automation` (`input_boolean.ecco_gentle_automation_enabled`), `gentle_unattended` (`input_boolean.ecco_gentle_unattended_allowed`), `gentle_readiness` (the RAW `sensor.ecco_readiness_gentle`, whose blocker lists the card reads), `gentle_readiness_held` (its `_display` twin) and `gentle_scheduler` (`automation.ecco_gentle_nightly_start`). An unwired `gentle_readiness_held` silently brings back the 5 second "Gentle is not ready" flicker every minute, so `test_ecco_product_dashboards.py` pins both ids on every strategy card. The nightly start automation exists only after the bundled install; until then the card says it does not know, never that Gentle will start.
+- **The Exporting card's four export-limit sources are not wired.** The generator holds them (`EXPORTING_LIMIT_SOURCES`) behind `WIRE_EXPORTING_LIMIT_SOURCES = False`: a configured source that cannot be read holds Arm schedule ("cannot be read"), and `sensor.ecco_schedule_dump_power_cap` and `sensor.ecco_schedule_gate_dump` come from the schedule gate package, which is not installed on the house yet. Wire them (set the constant to True, regenerate with `--write`, run the dashboard suite) only after both sensors have been read live, and deploy the dashboards with or after the gate package.
+- The Real House card and the artwork are unchanged (the generated Production file differs from the committed one only by the five lines above).
+
 ### Phone page height (UIFIX, round 3)
 
 The always-visible STOP GRID CHARGING is a compact bar at rest (a red row: the sentence as a caption beside a 56 px button) and the full region as soon as a charge, an export, a recovery, a stop in progress,
