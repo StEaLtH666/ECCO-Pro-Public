@@ -179,13 +179,93 @@ test("a Gentle sentence with a technical word is swapped to Production words, an
 
 // ---- Tomorrow's headline and the Gentle target -----------------------------------------------------------------------------------------------
 
+// The four Gentle start inputs: the owner's automation switch, the unattended setting, the readiness verdict and the nightly start automation.
+const GENTLE_IDS = {
+  gentle_automation: "input_boolean.ecco_gentle_automation_enabled",
+  gentle_unattended: "input_boolean.ecco_gentle_unattended_allowed",
+  gentle_readiness: "sensor.ecco_readiness_gentle",
+  gentle_scheduler: "automation.ecco_gentle_nightly_start",
+} as const;
+const gcfg = () => config({ entities: { ...ENTITIES, ...GENTLE_IDS } });
+const gentleInputs = (automation: string, unattended: string, readiness: string, scheduler: string): States => ({
+  [GENTLE_IDS.gentle_automation]: s(automation),
+  [GENTLE_IDS.gentle_unattended]: s(unattended),
+  [GENTLE_IDS.gentle_readiness]: s(readiness),
+  [GENTLE_IDS.gentle_scheduler]: s(scheduler),
+});
+const READY = gentleInputs("on", "on", "UNATTENDED_READY", "on");
+const gmodel = (states: States, nowMs = NOW) => model(states, gcfg(), nowMs);
+
 test("planned: the headline, the target line, the expected energy and the pointer to the Gentle card", () => {
-  const tm = day(model(rich(baseStates(NOW))), "tomorrow");
+  const tm = day(gmodel(rich(baseStates(NOW, READY))), "tomorrow");
   assert.equal(tm.headline, "Tomorrow: charge to 80 % in 00:30 to 05:30.");
   assert.equal(tm.dock.headline, "Charge to 80 % in 00:30 to 05:30");
   assert.deepEqual(tm.detail, ["Intelligence suggests 80 %. Your Gentle target is 80 %, so they agree.", "This charge covers a cautious estimate of use until the next charge opens at 00:30, with no solar counted on.", "Expected: grid import 3.8 kWh, solar 4.4 kWh.", "The Gentle card shows what will actually run."]);
   assert.equal(tm.eyebrow, "Tomorrow, Thu 17 Jan");
   assert.equal(day(model(rich(baseStates(NOW))), "today").eyebrow, "Today, Wed 16 Jan");
+});
+
+// ---- Tonight and Tomorrow do not promise a Gentle charge the settings do not back ---------------------------------------------------------------
+
+test("Tomorrow: the line under the advice says who starts the charge, unless ECCO is set to (then the steps say so)", () => {
+  const detail = (over: States, cfg = gcfg()) => day(model(rich(baseStates(NOW, over)), cfg), "tomorrow").detail;
+  const base = detail(READY);
+  assert.equal(base.length, 4, "ECCO set to start Gentle: no extra line");
+  const cases: [string, States, string][] = [
+    ["automation off", gentleInputs("off", "on", "UNATTENDED_READY", "on"), COPY.plan.who.detail.automation_off],
+    ["not ready", gentleInputs("on", "on", "NOT_READY", "on"), COPY.plan.who.detail.not_ready],
+    ["unattended not allowed, not ready", gentleInputs("on", "off", "NOT_READY", "on"), COPY.plan.who.detail.unattended_off],
+    ["nightly start off", gentleInputs("on", "on", "UNATTENDED_READY", "off"), COPY.plan.who.detail.scheduler_off],
+    ["a switch cannot be read", gentleInputs("unavailable", "on", "UNATTENDED_READY", "on"), COPY.plan.who.detail.unreadable],
+    ["settings that disagree", gentleInputs("on", "off", "UNATTENDED_READY", "on"), COPY.plan.who.detail.conflict],
+  ];
+  for (const [name, over, line] of cases) {
+    const d = detail(over);
+    assert.equal(d.length, 5, name);
+    assert.equal(d[3], line, name);
+    assert.equal(d[4], COPY.state.planned.actual, name);
+    assert.ok(!/will (start|charge) /.test(d.join(" ").replace("ECCO will not start", "").replace("so ECCO will not start", "")) || /will not/.test(line) || /Whether|cannot be told/.test(line), name);
+  }
+  // the installed dashboard before the keys are added: not known, never a promise
+  const bare = detail({}, config());
+  assert.equal(bare[3], COPY.plan.who.detail.not_set_up);
+  // no readable window: the line about "this window" is not printed
+  const st = rich(baseStates(NOW, gentleInputs("off", "on", "UNATTENDED_READY", "on")));
+  delete st["sensor.ecco_clock_dongle_ecco_timezone2_time"];
+  assert.ok(!day(gmodel(st), "tomorrow").detail.some((x) => x.startsWith("Gentle automation is off")));
+});
+
+test("Today: when the next thing is the window, the line says who starts the charge; a promise ('what ECCO has been told') only when ECCO is set to", () => {
+  const early = Date.parse("2030-01-16T00:10:00Z");
+  const today = (over: States) => day(gmodel(rich(baseStates(early, over)), early), "today");
+  const ecco = today(READY);
+  assert.equal(ecco.headline, "Today: Gentle window opens at 00:30.");
+  assert.deepEqual(ecco.detail, [COPY.state.planned.todayDetail]);
+  const off = today(gentleInputs("off", "on", "UNATTENDED_READY", "on"));
+  assert.equal(off.headline, "Today: Cheap-rate window opens at 00:30.");
+  assert.deepEqual(off.detail, [COPY.plan.who.detail.automation_off]);
+  assert.equal(off.gentle.who, "inverter");
+  const unk = today(gentleInputs("unknown", "on", "UNATTENDED_READY", "on"));
+  assert.equal(unk.headline, "Today: Cheap-rate window opens at 00:30.");
+  assert.deepEqual(unk.detail, [COPY.plan.who.detail.unreadable]);
+  // an armed Free Power later outranks nothing here: the first thing that starts is still named
+  const armed = today({ ...gentleInputs("off", "on", "UNATTENDED_READY", "on"), [ENTITIES.free_power_armed]: s("on"), [ENTITIES.free_power_start]: s("2030-01-16 12:00:00") });
+  assert.equal(armed.headline, "Today: Cheap-rate window opens at 00:30.");
+  const armedDetail = day(gmodel(rich(baseStates(Date.parse("2030-01-16T10:00:00Z"), { ...gentleInputs("off", "on", "UNATTENDED_READY", "on"), [ENTITIES.free_power_armed]: s("on") })), Date.parse("2030-01-16T10:00:00Z")), "today");
+  assert.equal(armedDetail.headline, "Today: Free Power starts at 12:00.");
+  assert.deepEqual(armedDetail.detail, [COPY.state.planned.todayDetail], "an armed run is what ECCO has been told: the Gentle settings do not change that line");
+});
+
+test("Tomorrow's window step charges to the target Gentle will use (its effective target), and falls back to the slot's own only when that cannot be read", () => {
+  const steps = (over: States) => day(gmodel(rich(baseStates(NOW, { ...READY, ...over }))), "tomorrow").steps;
+  assert.equal(steps({ [ENTITIES.gentle_target]: s("85") })[0]?.detail, "ECCO is set to start Gentle and charge to 85 %, if it is still ready then. ECCO chooses the current.");
+  assert.equal(steps({ [ENTITIES.gentle_target]: s("unavailable") })[0]?.detail, "ECCO is set to start Gentle and charge to 80 %, if it is still ready then. ECCO chooses the current.");
+  assert.equal(steps({ [ENTITIES.gentle_target]: s("0") })[0]?.detail, "ECCO is set to start Gentle and charge to 80 %, if it is still ready then. ECCO chooses the current.", "a target outside 1 to 100 is not a target Gentle can start with");
+});
+
+test("the Geek model names the four Gentle inputs among its entities", () => {
+  const ids = gmodel(rich(baseStates(NOW, READY))).geek.ids;
+  for (const id of Object.values(GENTLE_IDS)) assert.ok(ids.includes(id), id);
 });
 
 test("planned: the line says which target runs when the advice and the Gentle target differ, from the basis sensor only", () => {

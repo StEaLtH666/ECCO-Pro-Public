@@ -1,8 +1,8 @@
 // Planned actions: the six slots, the armed schedules, the owner's overrides, the running flags, the 24 hour lanes and the step list.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildLanes, buildSteps, nextPlannedToday, readSources, stepsFootnote } from "../src/model/actions.ts";
-import type { DayCtx, Sources } from "../src/model/actions.ts";
+import { buildLanes, buildSteps, nextPlannedToday, readGentleStart, readSources, stepsFootnote } from "../src/model/actions.ts";
+import type { DayCtx, GentleStartRead, GentleWhy, GentleWho, Sources } from "../src/model/actions.ts";
 import { readIntel } from "../src/model/intel.ts";
 import { readOverrides, readRunning, readSchedule, readWindows } from "../src/model/schedule.ts";
 import { clipToDay, dayNumber, hhmm, localDateKey, localMinute, tomorrowKey } from "../src/model/time.ts";
@@ -17,9 +17,28 @@ function ctx(which: "today" | "tomorrow", nowMs = NOW): DayCtx {
   return { which, key: which === "today" ? todayKey : tomorrowKey(nowMs, TZ), dn: which === "today" ? dn : dn + 1, nowMs, nowAbs: dn * 1440 + nowMinute, nowMinute, tz: TZ };
 }
 
-function sourcesFor(states: States, nowMs = NOW): Sources {
-  return readSources(states, config(), readIntel(states, nowMs), nowMs, TZ);
+function sourcesFor(states: States, nowMs = NOW, cfg = config()): Sources {
+  return readSources(states, cfg, readIntel(states, nowMs), nowMs, TZ);
 }
+
+// The four Gentle start inputs (this lane): the owner's automation switch, the unattended setting, the readiness verdict and the nightly start automation.
+const GENTLE_IDS = {
+  gentle_automation: "input_boolean.ecco_gentle_automation_enabled",
+  gentle_unattended: "input_boolean.ecco_gentle_unattended_allowed",
+  gentle_readiness: "sensor.ecco_readiness_gentle",
+  gentle_scheduler: "automation.ecco_gentle_nightly_start",
+} as const;
+const gcfg = () => config({ entities: { ...ENTITIES, ...GENTLE_IDS } });
+/** The four inputs as states; null leaves the entity missing from Home Assistant altogether. */
+function gentleInputs(automation: string | null, unattended: string | null, readiness: string | null, scheduler: string | null): States {
+  const out: States = {};
+  if (automation !== null) out[GENTLE_IDS.gentle_automation] = s(automation);
+  if (unattended !== null) out[GENTLE_IDS.gentle_unattended] = s(unattended);
+  if (readiness !== null) out[GENTLE_IDS.gentle_readiness] = s(readiness);
+  if (scheduler !== null) out[GENTLE_IDS.gentle_scheduler] = s(scheduler);
+  return out;
+}
+const READY = gentleInputs("on", "on", "UNATTENDED_READY", "on");
 
 // ---- the six slots -------------------------------------------------------------------------------------------------------------------------
 
@@ -163,15 +182,16 @@ test("Today with Gentle running inside the window: solid up to now, hatched for 
 
 test("Tomorrow: the window is hatched, there is no now tick, and an armed Free Power and Dump schedule appear on their own lanes", () => {
   const states = baseStates(NOW, {
+    ...READY,
     [ENTITIES.free_power_armed]: s("on"),
     [ENTITIES.dump_armed]: s("on"),
     [ENTITIES.free_power_start]: s("2030-01-17 12:00:00"),
     [ENTITIES.dump_start]: s("2030-01-17 16:30:00"),
   });
-  const m = buildLanes(sourcesFor(states), ctx("tomorrow"), null);
+  const m = buildLanes(sourcesFor(states, NOW, gcfg()), ctx("tomorrow"), null);
   assert.equal(m.nowPct, null);
   assert.deepEqual(lane(m, "gentle").segs.map((x) => x.kind), ["planned"]);
-  assert.equal(lane(m, "gentle").note, "window 00:30 to 05:30");
+  assert.equal(lane(m, "gentle").note, "ECCO starts it, window 00:30 to 05:30");
   const f = lane(m, "free");
   assert.equal(f.note, "12:00, up to 5.0 kW for 1 h");
   assert.deepEqual(f.segs.map((x) => [x.kind, round(x.fromPct), round(x.toPct)]), [["planned", 50, round((780 / 1440) * 100)]]);
@@ -237,14 +257,25 @@ test("Today with Gentle running: the window opened, the charge is running now, t
   for (const x of steps) assert.equal(x.estimate, null);
 });
 
-test("Tomorrow: the window opens with the target and the planned grid energy (a Forecast), then closes", () => {
-  const steps = buildSteps(sourcesFor(baseStates(NOW)), ctx("tomorrow"), { gentleSentence: null, gentleTargetPct: 80, gridKwh: 3.8 });
+test("Tomorrow, ECCO set to start Gentle: the window opens with the target and the planned grid energy (a Forecast), then closes", () => {
+  const src = sourcesFor(baseStates(NOW, READY), NOW, gcfg());
+  const steps = buildSteps(src, ctx("tomorrow"), { gentleSentence: null, gentleTargetPct: 80, gridKwh: 3.8 });
   assert.deepEqual(steps.map((x) => [x.time, x.title]), [["00:30", COPY.plan.windowOpens], ["05:30", COPY.plan.windowCloses]]);
-  assert.equal(steps[0]?.detail, "Charge to 80 % if nothing changes. ECCO chooses the current.");
+  assert.equal(steps[0]?.detail, "ECCO is set to start Gentle and charge to 80 %, if it is still ready then. ECCO chooses the current.");
+  assert.equal(steps[0]?.tag, null);
   assert.deepEqual(steps[0]?.estimate, { text: "3.8 kWh from the grid", kind: "Forecast" });
-  const noTarget = buildSteps(sourcesFor(baseStates(NOW)), ctx("tomorrow"), { gentleSentence: null, gentleTargetPct: null, gridKwh: null });
-  assert.equal(noTarget[0]?.detail, "Charge to 80 % if nothing changes. ECCO chooses the current.", "the slot's own target is used when the plan states none");
+  const noTarget = buildSteps(src, ctx("tomorrow"), { gentleSentence: null, gentleTargetPct: null, gridKwh: null });
+  assert.equal(noTarget[0]?.detail, "ECCO is set to start Gentle and charge to 80 %, if it is still ready then. ECCO chooses the current.", "the slot's own target is used when the plan states none");
   assert.equal(noTarget[0]?.estimate, null, "no grid energy stated: no estimate is printed");
+  // two different targets in one window and no plan target: no number is invented
+  const mixed = baseStates(NOW, { ...READY, ...slotStates([["00:30", 8000, 80, "Grid"], ["02:00", 8000, 90, "Grid"], ["05:30", 8000, 5, "None"], ["09:00", 8000, 5, "None"], ["14:00", 8000, 5, "None"], ["18:00", 8000, 5, "None"]]) });
+  const none = buildSteps(sourcesFor(mixed, NOW, gcfg()), ctx("tomorrow"), { gentleSentence: null, gentleTargetPct: null, gridKwh: null });
+  assert.equal(none[0]?.detail, "ECCO is set to start Gentle, to the target in your settings, if it is still ready then. ECCO chooses the current.");
+  // a night with the owner there (attended ready) says so
+  const att = sourcesFor(baseStates(NOW, gentleInputs("on", "off", "ATTENDED_READY", "on")), NOW, gcfg());
+  const a = buildSteps(att, ctx("tomorrow"), { gentleSentence: null, gentleTargetPct: 80, gridKwh: null });
+  assert.equal(a[0]?.title, COPY.plan.windowOpens);
+  assert.equal(a[0]?.detail, "ECCO is set to start Gentle and charge to 80 %, while your commissioning session is on. ECCO chooses the current.");
 });
 
 test("armed schedules become steps with an upper-bound energy labelled Estimate; the numbers are arithmetic, not invented", () => {
@@ -305,4 +336,168 @@ test("nextPlannedToday: the first action that starts something, never a window c
   const none = buildSteps(sourcesFor(baseStates(late), late), ctx("today", late), { gentleSentence: null, gentleTargetPct: null, gridKwh: null });
   assert.equal(nextPlannedToday(none), null);
   assert.equal(localText(NOW), "2030-01-16 02:10:00");
+});
+
+// ---- who starts tonight's Gentle charge (the automation switch, the unattended setting, the readiness verdict, the nightly start automation) --------------
+
+const IDS4 = { automation: GENTLE_IDS.gentle_automation, unattended: GENTLE_IDS.gentle_unattended, readiness: GENTLE_IDS.gentle_readiness, scheduler: GENTLE_IDS.gentle_scheduler };
+const read4 = (a: string | null, u: string | null, r: string | null, sc: string | null): GentleStartRead => readGentleStart(gentleInputs(a, u, r, sc), IDS4);
+
+test("who starts the charge: the named cases, in the words of the owner's three answers (the inverter alone, ECCO, you) and 'not known'", () => {
+  const cases: [string, GentleStartRead, GentleStartRead][] = [
+    ["ready, everything on", read4("on", "on", "UNATTENDED_READY", "on"), { who: "ecco", why: "ready" }],
+    ["attended night: ready only with the owner's session on", read4("on", "off", "ATTENDED_READY", "on"), { who: "ecco", why: "attended" }],
+    ["attended ready with unattended running allowed too", read4("on", "on", "ATTENDED_READY", "on"), { who: "ecco", why: "attended" }],
+    ["the owner's switch is off", read4("off", "on", "UNATTENDED_READY", "on"), { who: "inverter", why: "automation_off" }],
+    ["the owner's switch is off and the rest is unreadable", read4("off", null, null, null), { who: "inverter", why: "automation_off" }],
+    ["not ready", read4("on", "on", "NOT_READY", "on"), { who: "inverter", why: "not_ready" }],
+    ["not ready, unattended running not allowed: ECCO waits for the owner's session", read4("on", "off", "NOT_READY", "on"), { who: "you", why: "unattended_off" }],
+    ["ready but the nightly start automation is off", read4("on", "on", "UNATTENDED_READY", "off"), { who: "you", why: "scheduler_off" }],
+    ["attended ready but the nightly start automation is off", read4("on", "off", "ATTENDED_READY", "off"), { who: "you", why: "scheduler_off" }],
+    ["the switch cannot be read", read4("unavailable", "on", "UNATTENDED_READY", "on"), { who: "unknown", why: "unreadable" }],
+    ["the verdict cannot be read", read4("on", "on", "unknown", "on"), { who: "unknown", why: "unreadable" }],
+    ["a verdict this card does not know", read4("on", "on", "SOMETHING_NEW", "on"), { who: "unknown", why: "unreadable" }],
+    ["the nightly start automation is missing (not installed)", read4("on", "on", "UNATTENDED_READY", null), { who: "unknown", why: "unreadable" }],
+    ["unattended ready while the unattended setting is off: the two disagree", read4("on", "off", "UNATTENDED_READY", "on"), { who: "unknown", why: "conflict" }],
+    ["unattended ready while the unattended setting cannot be read", read4("on", "unavailable", "UNATTENDED_READY", "on"), { who: "unknown", why: "unreadable" }],
+  ];
+  for (const [name, got, want] of cases) assert.deepEqual(got, want, name);
+  // a key that is not set up on the dashboard: said, never a plan (the installed dashboard before the keys are added)
+  const none = readGentleStart(baseStates(NOW), {});
+  assert.deepEqual(none, { who: "unknown", why: "not_set_up" });
+  assert.deepEqual(readGentleStart(gentleInputs("on", "on", "UNATTENDED_READY", "on"), { automation: IDS4.automation }), { who: "unknown", why: "not_set_up" }, "no readiness key");
+  assert.deepEqual(readGentleStart(gentleInputs("on", "on", "UNATTENDED_READY", "on"), { automation: IDS4.automation, readiness: IDS4.readiness, unattended: IDS4.unattended }), { who: "unknown", why: "not_set_up" }, "no nightly start key: ECCO is never promised without it");
+  assert.deepEqual(readGentleStart(gentleInputs("on", "on", "UNATTENDED_READY", "on"), { automation: IDS4.automation, readiness: IDS4.readiness, scheduler: IDS4.scheduler }), { who: "unknown", why: "not_set_up" }, "no unattended key");
+  assert.deepEqual(readGentleStart(gentleInputs("off", "on", "UNATTENDED_READY", "on"), { automation: IDS4.automation }), { who: "inverter", why: "automation_off" }, "a switch that is off needs nothing else");
+  // the card with no Gentle key in its configuration reads as not known
+  assert.deepEqual(sourcesFor(baseStates(NOW, READY)).gentleStart, { who: "unknown", why: "not_set_up" });
+  assert.deepEqual(sourcesFor(baseStates(NOW, READY), NOW, gcfg()).gentleStart, { who: "ecco", why: "ready" });
+});
+
+test("who starts the charge: every switch, allowed and readiness combination, unreadable included (1200 cases) obeys the same rules", () => {
+  const AUTOMATION = ["on", "off", "unavailable", "unknown", "garbage", null];
+  const UNATTENDED = ["on", "off", "unavailable", "unknown", null];
+  const READINESS = ["UNATTENDED_READY", "ATTENDED_READY", "NOT_READY", "unavailable", "unknown", "garbage", "", null];
+  const SCHEDULER = ["on", "off", "unavailable", "unknown", null];
+  let n = 0;
+  for (const a of AUTOMATION) for (const u of UNATTENDED) for (const r of READINESS) for (const sc of SCHEDULER) {
+    n += 1;
+    const got = read4(a, u, r, sc);
+    const name = JSON.stringify({ a, u, r, sc, got });
+    const promised = a === "on" && sc === "on" && ((r === "UNATTENDED_READY" && u === "on") || r === "ATTENDED_READY");
+    // ECCO is promised only when every input is readable, agrees and says ready (and the promise is never made on anything else)
+    assert.equal(got.who === "ecco", promised, name);
+    if (a === "off") assert.deepEqual(got, { who: "inverter", why: "automation_off" }, name);
+    if (a !== "on" && a !== "off") assert.deepEqual(got, { who: "unknown", why: "unreadable" }, name);
+    if (a === "on" && !["UNATTENDED_READY", "ATTENDED_READY", "NOT_READY"].includes(r ?? "")) assert.deepEqual(got, { who: "unknown", why: "unreadable" }, name);
+    if (a === "on" && r === "NOT_READY") assert.deepEqual(got, u === "off" ? { who: "you", why: "unattended_off" } : { who: "inverter", why: "not_ready" }, name);
+    if (a === "on" && (r === "UNATTENDED_READY" || r === "ATTENDED_READY") && sc === "off") assert.deepEqual(got, { who: "you", why: "scheduler_off" }, name);
+    // "you" is never said while a switch cannot be read; "unknown" is never an inverter or an ECCO statement
+    if (got.who === "you") assert.ok(a === "on", name);
+    if (a === "on" && (r === "UNATTENDED_READY" || r === "ATTENDED_READY") && (sc === "unavailable" || sc === "unknown" || sc === null)) assert.equal(got.who, "unknown", name);
+    if (a === "on" && r === "UNATTENDED_READY" && sc === "on" && u !== "on") assert.equal(got.who, "unknown", name);
+  }
+  assert.equal(n, 6 * 5 * 8 * 5);
+});
+
+const wordsOf = (who: GentleWho, why: GentleWhy): GentleStartRead => ({ who, why });
+const withStart = (src: Sources, g: GentleStartRead): Sources => ({ ...src, gentleStart: g });
+
+test("the Gentle lane is a plan only as far as ECCO is set to start Gentle: hatched, dotted, empty or not known", () => {
+  const src = sourcesFor(baseStates(NOW, READY), NOW, gcfg());
+  const tomorrow = (g: GentleStartRead) => lane(buildLanes(withStart(src, g), ctx("tomorrow"), null), "gentle");
+  const eccoLane = tomorrow(wordsOf("ecco", "ready"));
+  assert.deepEqual([eccoLane.segs.map((x) => x.kind), eccoLane.note, eccoLane.state], [["planned"], "ECCO starts it, window 00:30 to 05:30", "ok"]);
+  const attended = tomorrow(wordsOf("ecco", "attended"));
+  assert.equal(attended.note, "ECCO starts it with you there, window 00:30 to 05:30");
+  for (const why of ["unattended_off", "scheduler_off"] as const) {
+    const l = tomorrow(wordsOf("you", why));
+    assert.deepEqual([l.segs.map((x) => x.kind), l.note, l.state], [["suggested"], "needs you to start it, window 00:30 to 05:30", "ok"], why);
+  }
+  for (const [why, note] of [["automation_off", "Not planned: Gentle automation is off"], ["not_ready", "Not planned: Gentle is not ready"]] as const) {
+    const l = tomorrow(wordsOf("inverter", why));
+    assert.deepEqual([l.segs.length, l.note, l.state], [0, note, "empty"], why);
+  }
+  for (const [why, note] of [["unreadable", "Not known: Gentle's settings cannot be read"], ["not_set_up", "Not known: not set up on this dashboard"], ["conflict", "Not known: Gentle's settings disagree"]] as const) {
+    const l = tomorrow(wordsOf("unknown", why));
+    assert.deepEqual([l.segs.length, l.note, l.state], [0, note, "unreadable"], why);
+  }
+  // a lane that is not known makes the whole list possibly incomplete
+  assert.equal(buildLanes(withStart(src, wordsOf("unknown", "unreadable")), ctx("tomorrow"), null).allReadable, false);
+  assert.equal(buildLanes(withStart(src, wordsOf("inverter", "automation_off")), ctx("tomorrow"), null).allReadable, true, "a switch that is off is a readable answer");
+  // the cheap-rate lane (the inverter's own schedule) is drawn the same whoever starts Gentle
+  const cheap = (g: GentleStartRead) => lane(buildLanes(withStart(src, g), ctx("tomorrow"), null), "cheap");
+  assert.deepEqual(cheap(wordsOf("inverter", "automation_off")), cheap(wordsOf("ecco", "ready")));
+  // no window at all stays "Nothing planned" whatever the settings say
+  const noWindow = sourcesFor(baseStates(NOW, { ...READY, ...slotStates([["00:30", 8000, 5, "None"], ["05:30", 8000, 5, "None"], ["09:00", 8000, 5, "None"], ["14:00", 8000, 5, "None"], ["18:00", 8000, 5, "None"], ["22:00", 8000, 5, "None"]]) }), NOW, gcfg());
+  assert.equal(lane(buildLanes(noWindow, ctx("tomorrow"), null), "gentle").note, COPY.plan.nothingPlanned);
+});
+
+test("Gentle running now is a fact and stays solid whatever the settings say; a window already over stays a dim bar with its neutral note", () => {
+  const running = sourcesFor(baseStates(NOW, { ...gentleInputs("off", "off", "NOT_READY", "off"), [ENTITIES.gentle_active]: s("on") }), NOW, gcfg());
+  assert.deepEqual(running.gentleStart, { who: "inverter", why: "automation_off" });
+  const g = lane(buildLanes(running, ctx("today"), null), "gentle");
+  assert.deepEqual(g.segs.map((x) => x.kind), ["real", "planned"]);
+  assert.equal(g.note, "running now, window 00:30 to 05:30");
+  const steps = buildSteps(running, ctx("today"), { gentleSentence: "Charging at 60 A towards 80 %.", gentleTargetPct: 80, gridKwh: null });
+  assert.deepEqual(steps.map((x) => [x.time, x.title]), [["00:30", COPY.plan.windowOpened], ["Now", COPY.plan.gentleRunning], ["05:30", COPY.plan.windowCloses]], "a Gentle charge that runs closes as a Gentle charge");
+  const late = Date.parse("2030-01-16T10:00:00Z");
+  for (const g2 of [wordsOf("inverter", "automation_off"), wordsOf("unknown", "unreadable"), wordsOf("ecco", "ready")]) {
+    const l = lane(buildLanes(withStart(sourcesFor(baseStates(late, READY), late, gcfg()), g2), ctx("today", late), null), "gentle");
+    assert.deepEqual([l.segs.map((x) => x.kind), l.note, l.state], [["past"], "window 00:30 to 05:30", "ok"], g2.why);
+  }
+});
+
+test("the window step by who: Gentle only when ECCO is set to start it; otherwise the inverter's own cheap-rate window, with who starts what", () => {
+  const src = sourcesFor(baseStates(NOW, READY), NOW, gcfg());
+  const steps = (g: GentleStartRead) => buildSteps(withStart(src, g), ctx("tomorrow"), { gentleSentence: null, gentleTargetPct: 80, gridKwh: 3.8 });
+  const table: [GentleStartRead, string, string, string | null, string, string][] = [
+    [wordsOf("ecco", "ready"), "Gentle window opens", "ECCO is set to start Gentle and charge to 80 %, if it is still ready then. ECCO chooses the current.", null, "Window closes", COPY.plan.windowClosesDetail],
+    [wordsOf("ecco", "attended"), "Gentle window opens", "ECCO is set to start Gentle and charge to 80 %, while your commissioning session is on. ECCO chooses the current.", null, "Window closes", COPY.plan.windowClosesDetail],
+    [wordsOf("you", "unattended_off"), "Cheap-rate window opens", "Unattended Gentle is not allowed, so ECCO starts it only while your commissioning session is on. Otherwise the inverter charges on its own schedule.", "Needs you", "Cheap-rate window closes", "The inverter's own charging schedule ends."],
+    [wordsOf("you", "scheduler_off"), "Cheap-rate window opens", "ECCO's nightly Gentle start is switched off, so ECCO will not start it by itself. The inverter charges on its own schedule unless you start Gentle.", "Needs you", "Cheap-rate window closes", "The inverter's own charging schedule ends."],
+    [wordsOf("inverter", "automation_off"), "Cheap-rate window opens", "Gentle automation is off, so ECCO will not start Gentle. The inverter charges by itself on its own schedule.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
+    [wordsOf("inverter", "not_ready"), "Cheap-rate window opens", "Gentle is not ready, so ECCO will not start it. The inverter charges by itself on its own schedule.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
+    [wordsOf("unknown", "unreadable"), "Cheap-rate window opens", "Whether ECCO will start Gentle cannot be told right now. The inverter's own schedule charges in this window.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
+    [wordsOf("unknown", "not_set_up"), "Cheap-rate window opens", "Whether ECCO will start Gentle is not set up on this dashboard. The inverter's own schedule charges in this window.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
+    [wordsOf("unknown", "conflict"), "Cheap-rate window opens", "Gentle's settings disagree, so whether ECCO will start it cannot be told. The inverter's own schedule charges in this window.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
+  ];
+  for (const [g, title, detail, tag, closeTitle, closeDetail] of table) {
+    const st = steps(g);
+    assert.equal(st.length, 2, g.why);
+    assert.deepEqual([st[0]?.time, st[0]?.title, st[0]?.detail, st[0]?.tag, st[0]?.state], ["00:30", title, detail, tag, "planned"], g.why);
+    assert.deepEqual([st[1]?.time, st[1]?.title, st[1]?.detail], ["05:30", closeTitle, closeDetail], g.why);
+    // the planned grid energy stays a labelled Forecast of the advice, whoever starts the charge
+    assert.deepEqual(st[0]?.estimate, { text: "3.8 kWh from the grid", kind: "Forecast" }, g.why);
+    for (const x of st) for (const text of [x.title, x.detail, x.tag ?? ""]) assert.ok(text.length <= 200 && /^[\x20-\x7e]*$/.test(text), `${g.why}: ${text}`);
+  }
+});
+
+test("Today before the window opens: the next thing is the window whoever starts it, and its id never changes (the headline and the Home dock rely on it)", () => {
+  const early = Date.parse("2030-01-16T00:10:00Z");
+  const src = sourcesFor(baseStates(early, READY), early, gcfg());
+  for (const g of [wordsOf("ecco", "ready"), wordsOf("you", "unattended_off"), wordsOf("inverter", "not_ready"), wordsOf("unknown", "unreadable")]) {
+    const st = buildSteps(withStart(src, g), ctx("today", early), { gentleSentence: null, gentleTargetPct: 80, gridKwh: null });
+    const next = nextPlannedToday(st);
+    assert.equal(next?.id, "win-open-30", g.why);
+    assert.equal(next?.time, "00:30");
+  }
+});
+
+test("a window that is open now with no Gentle charge running is not promised again; a window still to come keeps its who-note", () => {
+  // NOW is 02:10, inside the 00:30 to 05:30 window, and nothing runs
+  const src = sourcesFor(baseStates(NOW, READY), NOW, gcfg());
+  assert.deepEqual(src.gentleStart, { who: "ecco", why: "ready" });
+  const now = lane(buildLanes(src, ctx("today"), null), "gentle");
+  assert.equal(now.note, "window 00:30 to 05:30", "ECCO was due to start it already: no promise is repeated");
+  assert.deepEqual(now.segs.map((x) => x.kind), ["planned"]);
+  const you = lane(buildLanes(withStart(src, wordsOf("you", "scheduler_off")), ctx("today"), null), "gentle");
+  assert.equal(you.note, "window 00:30 to 05:30");
+  // before the window opens the promise is made (and worded as "if it is still ready then" in the step)
+  const early = Date.parse("2030-01-16T00:10:00Z");
+  const before = lane(buildLanes(sourcesFor(baseStates(early, READY), early, gcfg()), ctx("today", early), null), "gentle");
+  assert.equal(before.note, "ECCO starts it, window 00:30 to 05:30");
+  // an inverter-only answer is a present fact and stays
+  const off = lane(buildLanes(withStart(src, wordsOf("inverter", "automation_off")), ctx("today"), null), "gentle");
+  assert.equal(off.note, "Not planned: Gentle automation is off");
 });

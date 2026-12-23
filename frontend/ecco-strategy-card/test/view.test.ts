@@ -2,7 +2,7 @@
 // that are visible in markup: one "Advice only:" sentence per view, the pill on every dock, no button, no entity id, honest "Not available".
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { productionViolations } from "../../ecco-design/src/wording.ts";
+import { lintCopy, productionViolations } from "../../ecco-design/src/wording.ts";
 import { COPY, GEEK } from "../src/copy.ts";
 import { renderCard } from "../src/view/dock.ts";
 import type { StrategyConfig } from "../src/config.ts";
@@ -194,6 +194,109 @@ test("the card cannot place today and tomorrow without a time zone: it says so a
   const m = { ...model(rich(baseStates(NOW))), ready: false, notice: COPY.notes.noTimeZone, today: null, tomorrow: null } as unknown as StrategyModel;
   const r = render(m, config());
   assert.equal(r.text, COPY.notes.noTimeZone);
+});
+
+// ---- who starts tonight's Gentle charge, and tomorrow's one solar figure, as printed -------------------------------------------------------------------
+
+const GENTLE_IDS = {
+  gentle_automation: "input_boolean.ecco_gentle_automation_enabled",
+  gentle_unattended: "input_boolean.ecco_gentle_unattended_allowed",
+  gentle_readiness: "sensor.ecco_readiness_gentle",
+  gentle_scheduler: "automation.ecco_gentle_nightly_start",
+} as const;
+const gcfg = (over: Record<string, unknown> = {}) => config({ entities: { ...ENTITIES, ...GENTLE_IDS }, ...over });
+const inputs = (automation: string, unattended: string, readiness: string, scheduler: string): States => ({
+  [GENTLE_IDS.gentle_automation]: s(automation),
+  [GENTLE_IDS.gentle_unattended]: s(unattended),
+  [GENTLE_IDS.gentle_readiness]: s(readiness),
+  [GENTLE_IDS.gentle_scheduler]: s(scheduler),
+});
+const EARLY = Date.parse("2030-01-16T00:10:00Z");
+const PV = "sensor.ecco_intel_pv_tomorrow";
+
+const WHO_CASES: [string, States, boolean][] = [
+  ["ECCO set to start (unattended ready)", inputs("on", "on", "UNATTENDED_READY", "on"), true],
+  ["ECCO set to start (attended night)", inputs("on", "off", "ATTENDED_READY", "on"), true],
+  ["needs you (unattended not allowed)", inputs("on", "off", "NOT_READY", "on"), true],
+  ["needs you (nightly start off)", inputs("on", "on", "UNATTENDED_READY", "off"), true],
+  ["automation off", inputs("off", "on", "UNATTENDED_READY", "on"), true],
+  ["not ready", inputs("on", "on", "NOT_READY", "on"), true],
+  ["a switch cannot be read", inputs("unavailable", "on", "UNATTENDED_READY", "on"), true],
+  ["settings disagree", inputs("on", "off", "UNATTENDED_READY", "on"), true],
+  ["keys not set up", {}, false],
+];
+
+test("Tonight and Tomorrow, every Gentle settings case: Production copy lint over both days and every layout; no entity id; the cheap-rate window is Gentle only when ECCO is set to start it", () => {
+  for (const [name, over, withKeys] of WHO_CASES) {
+    for (const at of [NOW, EARLY]) {
+      const states = rich(baseStates(at, over));
+      for (const [vname, v] of VARIANTS) {
+        const cfg = withKeys ? gcfg(v) : config(v);
+        const r = render(model(states, cfg, at), cfg);
+        for (const node of r.nodes) {
+          assert.deepEqual(productionViolations(node), [], `${name} / ${vname}: "${node}"`);
+          assert.ok(node.length <= 200, `${name} / ${vname}: too long: ${node}`);
+          assert.ok(!/undefined|NaN|\[object|\{[a-zA-Z]+\}/.test(node), `${name} / ${vname}: unfilled value in "${node}"`);
+        }
+        assert.ok(!/\b(?:sensor|binary_sensor|input_[a-z]+|switch|button|script|automation)\.[a-z0-9_]{3,}/.test(r.markup), `${name} / ${vname}: an entity id reached the markup`);
+        assert.ok(!/<button|<input|<select|role="button"/.test(r.markup), `${name} / ${vname}: no control`);
+        if (vname === "both, flat") {
+          const gentleWord = /Gentle window opens|Gentle window opened|ECCO starts it, window|ECCO starts it with you there/.test(r.text);
+          const promised = name.startsWith("ECCO set to start");
+          assert.equal(gentleWord, promised, `${name}: a Gentle window is named exactly when ECCO is set to start it`);
+          if (!promised) assert.ok(r.text.includes("Cheap-rate window"), name);
+        }
+      }
+    }
+  }
+});
+
+const strings = (v: unknown): string[] => {
+  const all: string[] = [];
+  const walk = (x: unknown): void => {
+    if (typeof x === "string") all.push(x);
+    else if (x && typeof x === "object") Object.values(x as Record<string, unknown>).forEach(walk);
+  };
+  walk(v);
+  return all;
+};
+
+test("every new Gentle string, including the ones no scenario above prints, passes the Production lint, is plain ASCII and fits in 200 characters", () => {
+  assert.deepEqual(lintCopy(COPY.plan.who, "COPY.plan.who"), []);
+  assert.deepEqual(lintCopy([COPY.plan.cheapWindowOpens, COPY.plan.cheapWindowCloses, COPY.plan.cheapWindowClosesDetail, COPY.plan.tagNeedsYou]), []);
+  const all = strings([COPY.plan.who, COPY.plan.cheapWindowOpens, COPY.plan.cheapWindowCloses, COPY.plan.cheapWindowClosesDetail, COPY.plan.tagNeedsYou]);
+  assert.ok(all.length >= 24, `walked ${all.length} strings`);
+  for (const text of all) {
+    assert.ok(text.length <= 200, text);
+    assert.ok(/^[\x20-\x7e]*$/.test(text), `not plain ASCII: ${text}`);
+  }
+});
+
+test("Tonight and Tomorrow, rendered: the three answers in plain words, with the dotted bar and the tag only for 'needs you'", () => {
+  const show = (over: States, at = NOW, view = "tomorrow") => {
+    const cfg = gcfg({ view });
+    return render(model(rich(baseStates(at, over)), cfg, at), cfg);
+  };
+  const ecco = show(inputs("on", "on", "UNATTENDED_READY", "on"));
+  assert.ok(ecco.text.includes("Gentle window opens"));
+  assert.ok(ecco.text.includes("ECCO is set to start Gentle and charge to 80 %, if it is still ready then. ECCO chooses the current."));
+  assert.ok(ecco.text.includes("ECCO starts it, window 00:30 to 05:30"));
+  assert.ok(!ecco.text.includes("Needs you"));
+  const off = show(inputs("off", "on", "UNATTENDED_READY", "on"));
+  assert.ok(off.text.includes("Cheap-rate window opens"));
+  assert.ok(off.text.includes("Gentle automation is off, so ECCO will not start Gentle. The inverter charges by itself on its own schedule."));
+  assert.ok(off.text.includes("Not planned: Gentle automation is off"));
+  assert.ok(!/ecco-seg--suggested/.test(off.markup));
+  assert.ok(!off.text.includes("Gentle window opens"));
+  const you = show(inputs("on", "off", "NOT_READY", "on"));
+  assert.ok(you.text.includes("Needs you"));
+  assert.match(you.markup, /ecco-timeline__seg ecco-a-gentle ecco-timeline__seg--planned ecco-seg--suggested/);
+  const unknown = show(inputs("unavailable", "on", "UNATTENDED_READY", "on"));
+  assert.ok(unknown.text.includes("Whether ECCO will start Gentle cannot be told right now."));
+  assert.ok(unknown.text.includes("Not known: Gentle's settings cannot be read"));
+  // Today, before the window opens, in the same words
+  const today = show(inputs("off", "on", "UNATTENDED_READY", "on"), EARLY, "today");
+  assert.ok(today.text.includes("Today: Cheap-rate window opens at 00:30."));
 });
 
 // ---- Geek ------------------------------------------------------------------------------------------------------------------------------------

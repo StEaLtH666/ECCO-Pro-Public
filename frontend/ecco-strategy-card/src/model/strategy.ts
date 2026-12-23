@@ -8,7 +8,7 @@ import { DEFAULT_ENTITIES } from "../../../ecco-intelligence-card/ecco-intellige
 import { COPY, fill } from "../copy.ts";
 import type { StrategyConfig } from "../config.ts";
 import { buildLanes, buildSteps, nextPlannedToday, readSources, stepsFootnote } from "./actions.ts";
-import type { DayCtx, LanesModel, StepModel } from "./actions.ts";
+import type { DayCtx, GentleStartRead, LanesModel, StepModel } from "./actions.ts";
 import { readAutoInputs } from "./autoInputs.ts";
 import { LEVEL_WORD, lowestOf, notRated } from "./confidence.ts";
 import type { ConfidenceView } from "./confidence.ts";
@@ -61,6 +61,8 @@ export interface DayModel {
   tiles: Tile[];
   cost: CostView;
   dock: DockSummary;
+  /** Who starts the charge in the cheap-rate window (from the Gentle settings); the lanes and steps are worded from it. */
+  gentle: GentleStartRead;
 }
 
 export interface StatusLine {
@@ -208,7 +210,8 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
       if (next) {
         tState = "planned";
         tHead = fill(COPY.state.planned.today, { Day: COPY.day.today, what: next.title, time: next.time });
-        tDetail = [COPY.state.planned.todayDetail];
+        // a window that opens is "what ECCO has been told" only when ECCO is set to start Gentle in it; otherwise the line says who starts it
+        tDetail = [next.id.startsWith("win-open") && src.gentleStart.who !== "ecco" ? COPY.plan.who.detail[src.gentleStart.why] : COPY.state.planned.todayDetail];
       } else if (adv.state === "idle") {
         tState = "idle";
         tHead = (lines as NonNullable<typeof lines>).headline;
@@ -278,6 +281,7 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
     tiles: todayTiles(states, cfg, auto),
     cost: todayCost,
     dock: { eyebrow: `${COPY.day.today}, ${dayLabel(todayKey)}`, headline: tHead, weatherLine: null, solarChip: null, confidenceWord: notRated().word, confidenceNote: null, confidenceN: 0 },
+    gentle: src.gentleStart,
   };
 
   // ---------------------------------------------------------------- Tomorrow
@@ -289,7 +293,9 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
     if (adv.state !== "planned") return null;
     return targetLine(states, cfg, adv.targetPct, src.windows);
   })();
-  const stepsTomorrow = buildSteps(src, ctxTomorrow, { gentleSentence: null, gentleTargetPct: null, gridKwh: adv.state === "planned" ? gridKwh : null });
+  // the target Gentle will use is its effective target; the slot's own target is the fallback only when that cannot be read
+  const effective = e.gentle_target ? readNumber(states, e.gentle_target) : null;
+  const stepsTomorrow = buildSteps(src, ctxTomorrow, { gentleSentence: null, gentleTargetPct: effective !== null && effective >= 1 && effective <= 100 ? effective : null, gridKwh: adv.state === "planned" ? gridKwh : null });
   let mState: DayStateKey;
   let mHead: string;
   let mDetail: string[] = [];
@@ -317,6 +323,8 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
     }
     const exp = expectedLine(gridKwh, solarBlend !== null && solarBlend >= 0 ? solarBlend : null);
     if (exp) mDetail.push(exp);
+    // the advice names a window; whether ECCO starts Gentle in it is said here, unless it is set to
+    if (w0 && src.gentleStart.who !== "ecco") mDetail.push(COPY.plan.who.detail[src.gentleStart.why]);
     mDetail.push(COPY.state.planned.actual);
   } else {
     const lines = adviceLines(adv, clock, COPY.dayWord.tomorrow) as NonNullable<ReturnType<typeof adviceLines>>;
@@ -375,6 +383,7 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
       confidenceNote: conf.rated ? fill(COPY.dock.lowestOf, { n: parts.length }) : null,
       confidenceN: conf.n,
     },
+    gentle: src.gentleStart,
   };
   return { ...base, ready: true, notice: null, todayKey, tomorrowKey: tmwKey, status: statusLine(intel, adv, clock), today, tomorrow };
 }

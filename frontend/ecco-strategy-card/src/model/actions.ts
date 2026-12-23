@@ -1,12 +1,14 @@
 // Planned actions (pure): the 24 hour lanes and the step list of one day, built from what ECCO has actually been told about (data map D04):
-//   * the Grid slot of the six inverter time slots (the cheap-rate window, every night);
+//   * the Grid slot of the six inverter time slots (the cheap-rate window, every night: the inverter's own schedule). It is called a Gentle charge
+//     only as far as the Gentle automation switch, the unattended setting, the readiness verdict and the nightly start automation say ECCO will
+//     start Gentle in it; an input that cannot be read says "not known";
 //   * an armed Free Power schedule and an armed Dump to Grid schedule;
 //   * a Saving Session export or a Dump to Grid suggestion from Intelligence, always marked "suggested, not scheduled";
 //   * Hold battery, Skip tonight and Prepare for power cut ONLY while the owner has one running (Intelligence never proposes them, G9).
 // Solid is real, hatched is planned; a lane that is empty says "Nothing planned" or "Nothing armed" ONLY when every source of that lane
 // was read, otherwise "Cannot be read". Nothing here is invented: no start time of a run (none is published), no finish time.
 import { fmtDuration, fmtKw } from "../../../ecco-design/src/honest.ts";
-import { readText } from "../../../ecco-design/src/read.ts";
+import { readOn, readText } from "../../../ecco-design/src/read.ts";
 import type { States } from "../../../ecco-design/src/types.ts";
 import { COPY, fill } from "../copy.ts";
 import type { StrategyConfig } from "../config.ts";
@@ -43,6 +45,8 @@ export interface DumpSuggestion {
 }
 export interface Sources {
   windows: WindowsRead;
+  /** Who starts tonight's Gentle charge in the window (the inverter alone, ECCO, you), or that this cannot be told. */
+  gentleStart: GentleStartRead;
   free: ScheduleRead;
   dump: ScheduleRead;
   overrides: OverridesRead;
@@ -79,12 +83,66 @@ function suggestionsOf(intel: IntelRead, tz: string): { exportEvent: ExportSugge
   return { exportEvent, dumpAdvice };
 }
 
+// ---- who starts tonight's Gentle charge -----------------------------------------------------------------------------------------------
+
+export type GentleWho = "ecco" | "you" | "inverter" | "unknown";
+export type GentleWhy = "ready" | "attended" | "unattended_off" | "scheduler_off" | "automation_off" | "not_ready" | "unreadable" | "not_set_up" | "conflict";
+export interface GentleStartRead {
+  who: GentleWho;
+  why: GentleWhy;
+}
+export interface GentleStartIds {
+  /** The owner's standing Gentle automation switch (on or off). */
+  automation?: string;
+  /** The owner's unattended decision (on or off). */
+  unattended?: string;
+  /** The readiness verdict: NOT_READY, ATTENDED_READY or UNATTENDED_READY. */
+  readiness?: string;
+  /** The nightly start automation (on or off). */
+  scheduler?: string;
+}
+
+const READINESS_WORDS: readonly string[] = ["NOT_READY", "ATTENDED_READY", "UNATTENDED_READY"];
+
+/**
+ * Who starts the charge in the cheap-rate window, from the four reads (pure). The only way to "ECCO will start Gentle" is every input readable,
+ * agreeing and ready: the switch on, the nightly start automation on, and a readiness verdict that lets a scheduled start through (unattended
+ * ready with the unattended setting on, or attended ready, which only holds while the owner's commissioning session is on). A switch that is off, or
+ * a verdict that is not ready, says ECCO will not start it. A missing, unreadable or unrecognised input, or two inputs that contradict each other,
+ * says "not known". Nothing here is a plan: it is what the settings say now, and the lines that print it say "if it is still ready then".
+ */
+export function readGentleStart(states: States, ids: GentleStartIds): GentleStartRead {
+  const unknown = (why: "unreadable" | "not_set_up" | "conflict"): GentleStartRead => ({ who: "unknown", why });
+  if (!ids.automation) return unknown("not_set_up");
+  const automation = readOn(states, ids.automation);
+  if (automation === null) return unknown("unreadable");
+  if (automation === false) return { who: "inverter", why: "automation_off" };
+  if (!ids.readiness) return unknown("not_set_up");
+  const verdict = readText(states, ids.readiness);
+  if (verdict === null || !READINESS_WORDS.includes(verdict)) return unknown("unreadable");
+  const allowed = ids.unattended ? readOn(states, ids.unattended) : null;
+  // not ready: with unattended running not allowed the scheduled start waits for the owner's session; otherwise it simply is not ready
+  if (verdict === "NOT_READY") return allowed === false ? { who: "you", why: "unattended_off" } : { who: "inverter", why: "not_ready" };
+  // ready: a scheduled start also needs the nightly start automation to exist and be on
+  if (!ids.scheduler) return unknown("not_set_up");
+  const scheduler = readOn(states, ids.scheduler);
+  if (scheduler === null) return unknown("unreadable");
+  if (scheduler === false) return { who: "you", why: "scheduler_off" };
+  if (verdict === "ATTENDED_READY") return { who: "ecco", why: "attended" };
+  // unattended ready cannot hold while the unattended setting is off or unreadable: the two disagree, so nothing is promised
+  if (!ids.unattended) return unknown("not_set_up");
+  if (allowed === null) return unknown("unreadable");
+  if (allowed === false) return unknown("conflict");
+  return { who: "ecco", why: "ready" };
+}
+
 export function readSources(states: States, cfg: StrategyConfig, intel: IntelRead, nowMs: number, tz: string): Sources {
   const e = cfg.entities;
   const holdText = e.plan_export_hold ? readText(states, e.plan_export_hold) : null;
   const sug = suggestionsOf(intel, tz);
   return {
     windows: readWindows(states, cfg.entity_prefix),
+    gentleStart: readGentleStart(states, { automation: e.gentle_automation, unattended: e.gentle_unattended, readiness: e.gentle_readiness, scheduler: e.gentle_scheduler }),
     free: readSchedule(states, "free_power", { armed: e.free_power_armed, start: e.free_power_start, duration: e.free_power_duration, power: e.free_power_power }),
     dump: readSchedule(states, "dump", { armed: e.dump_armed, start: e.dump_start, duration: e.dump_duration, power: e.dump_power, stop: e.dump_stop_soc }),
     overrides: readOverrides(states, nowMs, tz),
@@ -187,24 +245,52 @@ export function buildLanes(src: Sources, ctx: DayCtx, sun: SunCurve | null): Lan
     lanes.push({ key: "cheap", label: COPY.plan.lane.cheap, accent: "import", segs: [], note: COPY.plan.cannotRead, state: "unreadable" });
   }
 
-  // Gentle Charging: the same window, drawn as the plan of the charge (solid up to now while it runs, hatched for the rest)
+  // Gentle Charging: the window drawn as a plan only as far as the settings say ECCO starts Gentle in it. Solid up to now while it runs (a fact);
+  // hatched while ECCO is set to start it; dotted while it needs you; nothing when the inverter charges by itself; "not known" when that cannot be told.
   if (src.windows.readable && !(today && src.running.unreadable.includes("gentle"))) {
     const w = src.windows.windows;
+    const running = today && gentleOn;
+    const start = src.gentleStart;
     const segs: LaneSeg[] = [];
-    let inside = false;
-    for (const win of w) {
-      const r = segsFor(windowClips(win, ctx.dn), ctx, today && gentleOn);
-      segs.push(...r.segs);
-      inside = inside || r.runningInside;
-    }
     let note: string;
-    if (w.length === 0) note = today && gentleOn ? COPY.plan.runningOutside : COPY.plan.nothingPlanned;
-    else {
-      const parts = windowText(w);
-      const base = parts.map((x) => fill(today && gentleOn && inside ? COPY.plan.windowRunning : COPY.plan.windowNote, x)).join("; ");
-      note = today && gentleOn && !inside ? COPY.plan.runningOutside : base;
+    let state: Lane["state"] = "ok";
+    if (w.length === 0) {
+      note = running ? COPY.plan.runningOutside : COPY.plan.nothingPlanned;
+      state = running ? "ok" : "empty";
+    } else if (running) {
+      let inside = false;
+      for (const win of w) {
+        const r = segsFor(windowClips(win, ctx.dn), ctx, true);
+        segs.push(...r.segs);
+        inside = inside || r.runningInside;
+      }
+      const base = windowText(w).map((x) => fill(inside ? COPY.plan.windowRunning : COPY.plan.windowNote, x)).join("; ");
+      note = inside ? base : COPY.plan.runningOutside;
+    } else {
+      const notes: string[] = [];
+      let live = 0;
+      for (const win of w) {
+        const clips = windowClips(win, ctx.dn);
+        const x = { a: hhmm(win.startMin), b: hhmm(win.endMin) };
+        // a window that is already over today says nothing about ECCO's plan: it stays a dim bar with its neutral note
+        if (today && clips.length > 0 && clips.every((c) => c.to <= ctx.nowMinute)) {
+          segs.push(...segsFor(clips, ctx, false).segs);
+          notes.push(fill(COPY.plan.windowNote, x));
+          continue;
+        }
+        live += 1;
+        if (start.who === "ecco" || start.who === "you") {
+          segs.push(...segsFor(clips, ctx, false, start.who === "you" ? "suggested" : "planned").segs);
+          // a window that is open now with no Gentle charge running is not promised again (ECCO was due to start it already): its neutral note
+          const openNow = today && clips.some((c) => c.from <= ctx.nowMinute && ctx.nowMinute < c.to);
+          notes.push(fill(openNow ? COPY.plan.windowNote : COPY.plan.who.lane[start.why], x));
+        }
+      }
+      if (live > 0 && (start.who === "inverter" || start.who === "unknown")) notes.push(COPY.plan.who.lane[start.why]);
+      if (live > 0) state = start.who === "unknown" ? "unreadable" : start.who === "inverter" ? "empty" : "ok";
+      note = notes.join("; ");
     }
-    lanes.push({ key: "gentle", label: COPY.plan.lane.gentle, accent: "gentle", segs, note, state: w.length === 0 && !(today && gentleOn) ? "empty" : "ok" });
+    lanes.push({ key: "gentle", label: COPY.plan.lane.gentle, accent: "gentle", segs, note, state });
   } else {
     lanes.push({ key: "gentle", label: COPY.plan.lane.gentle, accent: "gentle", segs: [], note: COPY.plan.cannotRead, state: "unreadable" });
   }
@@ -283,11 +369,25 @@ export interface StepInputs {
 
 const kwhText = (x: number): string => x.toFixed(1);
 
+/** The title, the line and the tag of a window that has not opened yet, by who starts the charge in it. Only "ECCO is set to start Gentle" is a Gentle step. */
+function openWords(start: GentleStartRead, target: number | null): { title: string; detail: string; tag: string | null } {
+  if (start.who === "ecco") {
+    const attended = start.why === "attended";
+    const detail =
+      target !== null
+        ? fill(attended ? COPY.plan.who.openAttendedTarget : COPY.plan.who.openTarget, { target: Math.round(target) })
+        : attended ? COPY.plan.who.openAttendedNoTarget : COPY.plan.who.openNoTarget;
+    return { title: COPY.plan.windowOpens, detail, tag: null };
+  }
+  return { title: COPY.plan.cheapWindowOpens, detail: COPY.plan.who.detail[start.why], tag: start.who === "you" ? COPY.plan.tagNeedsYou : null };
+}
+
 export function buildSteps(src: Sources, ctx: DayCtx, inp: StepInputs): StepModel[] {
   const today = ctx.which === "today";
   const steps: StepModel[] = [];
   const abs0 = ctx.dn * DAY_MIN;
   const gentleOn = src.running.on.includes("gentle");
+  const start = src.gentleStart;
 
   if (today && gentleOn) {
     steps.push({ id: "gentle-now", time: COPY.plan.stepNowTime, title: COPY.plan.gentleRunning, detail: inp.gentleSentence ?? COPY.plan.gentleRunningDetail, estimate: null, state: "now", tag: null, sortAbs: ctx.nowAbs });
@@ -304,15 +404,15 @@ export function buildSteps(src: Sources, ctx: DayCtx, inp: StepInputs): StepMode
           const t = hhmm(win.startMin);
           if (done) steps.push({ id: `win-open-${c.from}`, time: t, title: COPY.plan.windowOpened, detail: COPY.plan.windowOpenedDetail, estimate: null, state: "done", tag: null, sortAbs: abs });
           else {
-            const target = inp.gentleTargetPct ?? win.targetPct;
+            const words = openWords(start, inp.gentleTargetPct ?? win.targetPct);
             steps.push({
               id: `win-open-${c.from}`,
               time: t,
-              title: COPY.plan.windowOpens,
-              detail: target !== null ? fill(COPY.plan.windowOpensTarget, { target: Math.round(target) }) : COPY.plan.windowOpensNoTarget,
+              title: words.title,
+              detail: words.detail,
               estimate: !today && inp.gridKwh !== null ? { text: fill(COPY.plan.gridEstimate, { x: kwhText(inp.gridKwh) }), kind: "Forecast" } : null,
               state: "planned",
-              tag: null,
+              tag: words.tag,
               sortAbs: abs,
             });
           }
@@ -320,7 +420,18 @@ export function buildSteps(src: Sources, ctx: DayCtx, inp: StepInputs): StepMode
         if (!c.toAfter) {
           const abs = abs0 + c.to;
           if (today && abs <= ctx.nowAbs) continue;
-          steps.push({ id: `win-close-${c.to}`, time: hhmm(c.to % DAY_MIN), title: COPY.plan.windowCloses, detail: COPY.plan.windowClosesDetail, estimate: null, state: "planned", tag: null, sortAbs: abs });
+          // "your original settings are put back" belongs to a Gentle charge: said only when ECCO is set to start one, or one runs inside this window now
+          const gentleCloses = start.who === "ecco" || (gentleOn && ctx.nowMinute >= c.from && ctx.nowMinute < c.to);
+          steps.push({
+            id: `win-close-${c.to}`,
+            time: hhmm(c.to % DAY_MIN),
+            title: gentleCloses ? COPY.plan.windowCloses : COPY.plan.cheapWindowCloses,
+            detail: gentleCloses ? COPY.plan.windowClosesDetail : COPY.plan.cheapWindowClosesDetail,
+            estimate: null,
+            state: "planned",
+            tag: null,
+            sortAbs: abs,
+          });
         }
       }
     }
