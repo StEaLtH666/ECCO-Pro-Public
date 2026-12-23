@@ -58,15 +58,32 @@ FEATURES = {
                stuck=["RESTORING - confirming live inverter state before writing", "RESTORE BLOCKED - live inverter state matches neither the saved snapshot nor the intended values",
                       "RESTORE VERIFY FAILED - snapshot retained for retry", "RESTORE WRITE FAILED - snapshot retained; will retry automatically", "END DEFERRED - another inverter write is active",
                       "END BLOCKED - RECOVERY BLOCKED: durable recovery marker exists but its snapshot data cannot be trusted", "OPERATOR DECISION REQUIRED - automatic recovery is blocked; Review Live State before retrying",
-                      "RECOVERY REQUIRED - saved snapshot found", "RECOVERY BLOCKED - durable recovery state UNKNOWN (marker could not be read from NVS at boot)", "ACTIVATION VERIFY FAILED - restoring saved snapshot"],
+                      "RECOVERY REQUIRED - saved snapshot found", "RECOVERY BLOCKED - durable recovery state UNKNOWN (marker could not be read from NVS at boot)", "ACTIVATION VERIFY FAILED - restoring saved snapshot",
+                      # HF-4-R1 (round 2): what one refused, failed or rejected button press leaves while the snapshot is still held (real firmware texts)
+                      "FORCE RESTORE FAILED - confirm-time read failed; zero writes issued", "FORCE RESTORE REFUSED - LIVE STATE CHANGED SINCE REVIEW - review again",
+                      "FORCE RESTORE ORIGINAL FAILED - durable recovery obligation retained; Review Live State again before retrying", "FORCE RESTORE - fingerprint confirmed, writing original values",
+                      "ACCEPT REFUSED - LIVE STATE CHANGED SINCE REVIEW - review again", "ACCEPT REFUSED - Phase C durable commit failed; recovery obligation retained for a safe retry",
+                      "REJECTED - saved snapshot pending restore/recovery", "REJECTED - RECOVERY BLOCKED: durable recovery marker exists but its snapshot data cannot be trusted; deliberate recovery required"],
+               pressed=["FORCE RESTORE REFUSED - LIVE STATE CHANGED SINCE REVIEW - review again", "ACCEPT REFUSED - LIVE STATE CHANGED SINCE REVIEW - review again", "REJECTED - saved snapshot pending restore/recovery"],
                verified=["RESTORED OK - original inverter settings verified; durable recovery-marker clear pending, will retry", "RECOVERY RESOLVED - durable recovery-marker clear still pending; will retry",
-                         "RECOVERY OBLIGATION RESOLVED - durable clear pending (will retry automatically)", "Retrying durable recovery-marker clear (recovery obligation already resolved)..."]),
+                         "RECOVERY OBLIGATION RESOLVED - durable clear pending (will retry automatically)", "Retrying durable recovery-marker clear (recovery obligation already resolved)...",
+                         # HF-4-R1: an operator put-back or accept that SUCCEEDED is never an owed restore
+                         "FORCE RESTORE ORIGINAL SUCCESS - hardware restored and verified; durable recovery-marker clear pending, will retry",
+                         "FORCE RESTORE ORIGINAL SUCCESS - hardware restored and verified, but ECCO could not durably record it; obligation retained for a safe retry",
+                         "ACCEPT CURRENT STATE SUCCESS - accepted; durable recovery-marker clear pending, will retry"]),
     "dump": dict(label="Dump to Grid", slug="dump_to_grid", res="input_text.ecco_dump_to_grid_schedule_last_result", start="input_datetime.ecco_dump_to_grid_schedule_start",
                  dur="input_number.ecco_dump_to_grid_schedule_duration", ends=f"sensor.{D}_dump_to_grid_ends_at", why=f"sensor.{D}_dump_to_grid_last_end_reason",
                  active=f"binary_sensor.{D}_dump_to_grid_active", snap=f"binary_sensor.{D}_dump_to_grid_snapshot_valid", run="ALR_DUMP_RUN", end="ALR_DUMP_END",
                  owed="ALR_DUMP_RESTORE_OWED", late="ALR_DUMP_OVERDUE", other=f"binary_sensor.{D}_free_power_active", status=f"sensor.{D}_dump_to_grid_status",
                  stuck=["RESTORE DEFERRED - outstanding Dump to Grid snapshot found at boot; waiting", "RESTORING - writing back original inverter settings", "END DEFERRED - previous restore attempt failed; waiting out retry backoff",
-                        "OPERATOR DECISION REQUIRED - use Force Restore Original or Accept Current State", "RECOVERY BLOCKED - Dump to Grid recovery obligation still OUTSTANDING; use Review Live State"],
+                        "OPERATOR DECISION REQUIRED - use Force Restore Original or Accept Current State", "RECOVERY BLOCKED - Dump to Grid recovery obligation still OUTSTANDING; use Review Live State",
+                        # HF-4-R1 (round 2): what one refused, failed or rejected button press leaves while the snapshot is still held (real firmware texts)
+                        "ACCEPT FAILED - durable clear commit failed; obligation retained, try again", "ACCEPT REFUSED - confirm read failure; zero writes issued",
+                        "REJECTED - saved snapshot pending restore/recovery", "REJECTED - RECOVERY BLOCKED: durable recovery marker exists but its snapshot data cannot be trusted; deliberate recovery required",
+                        "START FAILED - verify mismatch or write error; snapshot retained - press End & Restore Now",
+                        "START FAILED - export was enabled but ECCO could not durably record the lease; restoring original settings automatically"],
+                 pressed=["ACCEPT FAILED - durable clear commit failed; obligation retained, try again", "REJECTED - saved snapshot pending restore/recovery",
+                          "START FAILED - verify mismatch or write error; snapshot retained - press End & Restore Now"],
                  verified=["RESTORE VERIFIED - durable clear pending; will retry automatically", "RESTORE VERIFIED - durable clear still pending; will retry automatically",
                            "RECOVERY RESOLVED OK - durable recovery marker cleared (restore was already verified)"]),
 }
@@ -547,6 +564,25 @@ def _s8b(pkg):
                 return f"{fk} {status[:40]!r}: raised without a snapshot"
 
 
+@scenario("HF-4-R1: a restore that is owed stays told after one refused, failed or rejected button press (the notice is not cleared, not raised twice) and clears only when the restore is done")
+def _s8d(pkg):
+    for fk in FEATURES:
+        for pressed in FEATURES[fk]["pressed"]:
+            s, f = owed_world(fk, pkg, FEATURES[fk]["stuck"][0 if fk == "dump" else 4], active="on")
+            if len(ev(s, f["owed"], "RAISE")) != 1:
+                return f"{fk}: not raised before the press ({len(ev(s, f['owed'], 'RAISE'))})"
+            s.set_state(f["status"], pressed)                       # the owner pressed a button and the dongle refused, failed or rejected it: the snapshot is still held
+            s.advance(5 * 60)
+            if ev(s, f["owed"], "CLEAR") or notice(s, f["owed"]) is None or len(ev(s, f["owed"], "RAISE")) != 1:
+                return f"{fk} {pressed[:40]!r}: cleared or raised again (clear {len(ev(s, f['owed'], 'CLEAR'))}, raise {len(ev(s, f['owed'], 'RAISE'))})"
+            s.set_state(f["status"], "RESTORED OK - original inverter settings verified")
+            flags_off(s, fk)
+            s.advance(2 * 60)
+            if len(ev(s, f["owed"], "CLEAR")) != 1 or notice(s, f["owed"]) is not None:
+                return f"{fk} {pressed[:40]!r}: not cleared when the restore was done"
+            done(s)
+
+
 @scenario("HF-4: a restore that is VERIFIED with only the dongle's record clean-up pending raises nothing, with the active flag on or off (Free Power turns it off when the restore is verified); no end message either")
 def _s8c(pkg):
     for fk in FEATURES:
@@ -697,6 +733,10 @@ MUTANTS = [
     ("the Dump restore owed needs the lease OFF again", "is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on') and st.startswith(",
      "is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on') and st.startswith("),
     ("a deferred end is no longer a stuck restore", "'RESTORE DEFERRED', 'END DEFERRED', ", "'RESTORE DEFERRED', "),
+    ("a refused, failed or rejected press is no longer an owed restore (the round 2 prefixes dropped)", "'RECOVERY BLOCKED', 'FORCE RESTORE', 'ACCEPT REFUSED', 'ACCEPT FAILED', 'START FAILED', 'REJECTED - SAVED SNAPSHOT PENDING', 'REJECTED - RECOVERY BLOCKED')) }}",
+     "'RECOVERY BLOCKED')) }}"),
+    ("a FORCE RESTORE that succeeded is told as an owed restore (the SUCCESS exclusion dropped)", "          {%- set st = '' if (st.startswith('FORCE RESTORE') and 'SUCCESS' in st) else st -%}\n          {{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid'",
+     "          {{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid'"),
     ("a verified restore with a clean-up pending is told as owed (RESTORE alone as a prefix)", "('RESTORING', 'RESTORE BLOCKED'", "('RESTORE', 'RESTORING', 'RESTORE BLOCKED'"),
     ("the unconfirmed FAILED is told as did NOT start", "{%- if kind == 'FAILED' and unconf -%}Scheduled Free Power may be running", "{%- if false -%}Scheduled Free Power may be running"),
     ("the Dump unconfirmed FAILED is told as did NOT start", "{%- if kind == 'FAILED' and unconf -%}Scheduled Dump to Grid may be running", "{%- if false -%}Scheduled Dump to Grid may be running"),
