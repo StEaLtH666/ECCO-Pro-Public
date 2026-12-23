@@ -14,6 +14,14 @@ the property test over 1,200 worlds).
 engine's, by construction on the fallback path and verified on unseen worlds. Nothing is enabled or deployed; enabling remains blocked.** See
 "The planning fix" below and "Before it is enabled anywhere".
 
+**Port onto main (23 Dec 2026).** The four reviewed commits were carried onto main 6a1f7ae4 by three-way merge. `intelligence/pv.py`,
+`intelligence/engine.py` and `intelligence/shadow_cycle.py` were byte-identical in main to the base the work was built on, so the code
+applied unchanged. Re-proved on the ported tree with a comparison written for the purpose (synthetic worlds only, run against a
+read-only copy of main): with the default settings (gate OFF) the full engine report, the `PvModel.forecast_day` results (notes
+included) and the SHADOW cycle envelope are byte-identical to main over 300 engine worlds and 60 cycle worlds; with the gate ON, on
+300 other engine worlds (163 of them fell back to persistence) and 60 other cycle worlds, the recommended charge target was never
+below the target without the gate (78 higher, 222 equal, 0 lower). The gate stays OFF; nothing is switched on, installed or wired.
+
 ## The problem it addresses
 
 The engine's `pv_tomorrow` is the ECCO blend forecast for tomorrow multiplied by the median of the last 7 actual / forecast ratios,
@@ -208,3 +216,26 @@ Limits: it is blunt. A genuinely bright day after two dull weeks is rejected and
 trade, see the plausibility paragraph in `ECCO_INTELLIGENCE_V1_ARCHITECTURE.md`); it addresses the over-forecast side only; it
 changes nothing about a corrected value that is wrong but below the ceiling, which is the gate's job. It is independent of the gate
 (either can be on without the other) and this commit can be dropped without touching the gate.
+
+## Offline bake-off: which correction method predicts best (a tool, no behaviour change)
+
+`intelligence/tools/pv_bakeoff.py` (tests: `intelligence/tests/test_intel_pv_bakeoff.py`, synthetic data only, 21 mutants of the tool applied in
+memory) compares, day by day and per forecast source, nine ways of predicting a day's solar energy: the raw forecast, the engine's own
+7-day median ratio (`ratio7`, ratios clipped to 0.10 to 3.0), the same without the 0.10 floor and with a 0.25 floor (a day that gave 3.6 of
+37.5 kWh is a ratio of 0.096, so the floor matters), a bright-day / dull-day split ratio (shade removes direct sun, not diffuse light, so one
+ratio can fit badly), the average of the last 7 measured days (persistence), and the ratio forecast pulled toward that average with
+weights 0.25, 0.5 and 0.75. It prints a plain-English verdict and the day-by-day rows as JSON on request.
+
+The rules that keep it honest, each proved by the suite: a prediction for day D is made from D's forecast and from earlier days only (the
+suite tampers with D and every later day and checks no prediction moves; a spy method is handed the days it may see and the test fails if a
+day on or after D appears); days after the cut-off (default 13 Nov 2026) are unseen, nothing is chosen on them, the method is chosen on the
+earlier days alone and the unseen days only judge that choice (the method that happens to be best on them is printed "for information only");
+every method is scored on the same days; a day flagged curtailed is dropped completely. The verdict says "clearly better" only when the
+chosen method's unseen-day miss is at most 0.9 x the present method's, and it warns when fewer than 20 unseen days exist.
+
+Input is one JSON table of days (schema `pv_bakeoff_days_v1`: date, measured kWh or null, forecast kWh per source or null, optional
+`curtailed`). Only synthetic tables live in the repository; the real run uses an export kept offline (`table_from_history` builds the table from an
+exported `History` and the issue-time forecast series). It uses the standard library only, touches no network and writes a file only when
+`--json-out` is given. It reports; it changes no setting and switches nothing on. Limits: it names a method, it does not prove one; a few
+weeks of one site's autumn is a small sample, and leaf-fall shade changes the best method over the season, so a result needs repeating
+on fresh days before anyone relies on it.
