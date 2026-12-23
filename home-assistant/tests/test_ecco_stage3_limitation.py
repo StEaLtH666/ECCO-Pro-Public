@@ -1575,6 +1575,26 @@ def overclaim_problems(name: str, body: str, strict: bool = False) -> list[str]:
 ROW_TIME_TEST = r"t is match('^\\d{1,2}:\\d{2}$')"   # as the Export to Grid package spells the slot time test (two backslashes in the YAML text)
 
 
+# The two arm-time TOU walks of the Export to Grid package: each runs from its own namespace line to its own result line.
+TOU_WALKS = (("charge source", "namespace(ok=true, starts=[], charges=[]"), ("slot target", "namespace(ok=true, starts=[], socs=[]"))
+TOU_WALK_END = "{{ ns.hit > 0 or ns.bad }}"
+WALK_GUARD = "{% if ns.ok and (start_ts | float(0)) > 0 %}"
+WALK_UNREADABLE = "{% set ns.ok = false %}"
+WALK_LOOP = "{% for k in range(0, dur + 1) %}"
+WALK_REAL_INSTANT = "k * 60) | timestamp_local"
+
+
+def tou_walks(dump: str) -> dict[str, str]:
+    """The text of each arm-time TOU walk, cut from its own namespace line to its own result line. A walk that is missing, stands more than once or has no result line is left out."""
+    found = {}
+    for wname, marker in TOU_WALKS:
+        a = dump.find(marker)
+        z = dump.find(TOU_WALK_END, a) if a >= 0 else -1
+        if dump.count(marker) == 1 and z > a:
+            found[wname] = dump[a:z]
+    return found
+
+
 def package_tie_problems(dump: str, free: str) -> list[str]:
     """What item 10 says about the two schedule packages, read from the package text (static): the refusal text, its place before 'must be in the future', the fixed one-hour probe, the single arm trigger (arm time
     only), the walk on the real instants (Export to Grid only), no TOU check in the Free Power package, the firmware not changed, P-F open."""
@@ -1592,12 +1612,24 @@ def package_tie_problems(dump: str, free: str) -> list[str]:
             out.append(f"{name}: the arm validation is not triggered by the armed switch turning on, and by nothing else")
         if "(proposal P-F) is still open" not in flat_yaml(pk):
             out.append(f"{name}: the header no longer says that P-F is still open")
-    if dump.count("k * 60) | timestamp_local") != 1 or "range(0, dur + 1)" not in dump:
-        out.append("Export to Grid: the TOU overlap walk is not on the real instants")
-    # F3: the walk sits inside the readability flag (`ns.ok`: false for any of the six rows whose time is not H:MM or whose charge source is unknown, unavailable or empty), so an unreadable table is not walked
-    if dump.count("{% if ns.ok and (start_ts | float(0)) > 0 %}") != 1 or dump.count("{% set ns.ok = false %}") != 1 or "c not in ['unknown', 'unavailable', '']" not in dump \
-            or "range(1, 7)" not in dump or ROW_TIME_TEST not in dump:
-        out.append("Export to Grid: the TOU walk is no longer inside the slot table readability flag (item 10 says an unreadable slot table is not walked)")
+    # Since 23 Dec 2026 the package holds TWO arm-time walks on the real instants: the charge source walk (item 10 is about this one) and the slot target walk (lane timed-sessions). Each text below
+    # stands exactly twice in the package, and each walk holds it once, in its own order: its unreadable-row flag, then its readability guard, then its walk loop, then the real-instant conversion.
+    walks = tou_walks(dump)
+    for wname, _marker in TOU_WALKS:
+        if wname not in walks:
+            out.append(f"Export to Grid: the {wname} TOU walk is not in the package exactly once")
+    for text in (WALK_GUARD, WALK_UNREADABLE, WALK_REAL_INSTANT):
+        if dump.count(text) != len(TOU_WALKS):
+            out.append(f"Export to Grid: '{text}' does not stand exactly {len(TOU_WALKS)} times (once per TOU walk)")
+    for wname, w in walks.items():
+        flag, guard, loop, real = w.find(WALK_UNREADABLE), w.find(WALK_GUARD), w.find(WALK_LOOP), w.find(WALK_REAL_INSTANT)
+        if any(w.count(text) != 1 for text in (WALK_GUARD, WALK_UNREADABLE, WALK_LOOP, WALK_REAL_INSTANT)) or not 0 <= flag < guard < loop < real:
+            out.append(f"Export to Grid: the {wname} TOU walk is not on the real instants, once, inside its own readability flag (the unreadable-row flag, then the guard, then the walk loop, then the real-instant conversion)")
+        # F3: the walk sits inside the readability flag (`ns.ok`: false for any of the six rows whose time is not H:MM; for the charge source walk also a charge source that is unknown, unavailable or empty), so an unreadable table is not walked
+        if "range(1, 7)" not in w or ROW_TIME_TEST not in w:
+            out.append(f"Export to Grid: the {wname} TOU walk is no longer inside the slot table readability flag (item 10 says an unreadable slot table is not walked)")
+    if "c not in ['unknown', 'unavailable', '']" not in walks.get("charge source", ""):
+        out.append("Export to Grid: the charge source TOU walk no longer marks an unknown, unavailable or empty charge source as unreadable (item 10 says an unreadable slot table is not walked)")
     if "an unreadable slot table still defers to the firmware" not in flat_yaml(dump):
         out.append("Export to Grid: the header no longer says that an unreadable slot table defers to the firmware")
     if "is NOT changed here (a firmware change is a separate flash)" not in flat_yaml(dump):
@@ -1926,8 +1958,25 @@ check("mutant caught: the readable-table condition dropped from part (a) of item
 check("mutant caught: the unreadable-table sentence of part (c) dropped from item 10", bool(all10(rd=drop_in_item(n_readme, 10, "Whether an unreadable TOU slot table should fail closed stays an open question for the owner and is not decided here"))))
 check("mutant caught: an unreadable TOU slot table is claimed to fail closed, in a new sentence of item 10", bool(all10(rd=sw(n_readme, TAIL13, TAIL13 + " An unreadable TOU slot table now fails closed."))))
 check("mutant caught: the r30 bullet loses the unreadable-table sentence", bool(all10(cl=in_bullet(n_changelog, R30_MARK, lambda s: drop_phrase(s, "the Export to Grid TOU walk runs only when the TOU slot table can be read")))))
-check("mutant caught: the Export to Grid package walks without the readability flag (`ns.ok and` removed)", bool(package_tie_problems(sw(n_dump, "{% if ns.ok and (start_ts | float(0)) > 0 %}", "{% if (start_ts | float(0)) > 0 %}"), n_free)))
-check("mutant caught: the Export to Grid package no longer marks an unreadable row (`ns.ok = false` removed)", bool(package_tie_problems(sw(n_dump, "{% set ns.ok = false %}", "{% set ns.ok = true %}"), n_free)))
+
+
+def sw_walk(dump: str, wname: str, phrase: str, repl: str) -> str:
+    """`dump` with `phrase` replaced by `repl` inside the named TOU walk only (the other walk stays untouched). When the walk or the phrase is absent the text comes back UNCHANGED and the
+    phrase is recorded in NOOP_MUTANTS (a clean FAIL of the final check, never an AssertionError)."""
+    w = tou_walks(dump).get(wname)
+    if w is None or phrase not in w:
+        NOOP_MUTANTS.append(f"{wname}: {phrase}")
+        return dump
+    return dump.replace(w, w.replace(phrase, repl), 1)
+
+
+for _wname, _marker in TOU_WALKS:
+    check(f"mutant caught: the {_wname} TOU walk walks without the readability flag (`ns.ok and` removed in that walk only)", bool(package_tie_problems(sw_walk(n_dump, _wname, WALK_GUARD, "{% if (start_ts | float(0)) > 0 %}"), n_free)))
+    check(f"mutant caught: the {_wname} TOU walk no longer marks an unreadable row (`ns.ok = false` removed in that walk only)", bool(package_tie_problems(sw_walk(n_dump, _wname, WALK_UNREADABLE, "{% set ns.ok = true %}"), n_free)))
+    check(f"mutant caught: the {_wname} TOU walk goes back to wall-clock minutes (in that walk only)", bool(package_tie_problems(sw_walk(n_dump, _wname, WALK_REAL_INSTANT, "k) | timestamp_local"), n_free)))
+_w_charge = tou_walks(n_dump).get("charge source", "")
+check("mutant caught: a third TOU walk (a copy of the charge source walk) added to the Export to Grid package", bool(_w_charge) and bool(package_tie_problems(n_dump + "\n" + _w_charge + TOU_WALK_END + "\n", n_free)))
+check("mutant caught: the charge source TOU walk no longer treats an unknown charge source as unreadable", bool(package_tie_problems(sw_walk(n_dump, "charge source", "c not in ['unknown', 'unavailable', '']", "c != ''"), n_free)))
 check("mutant caught: the Export to Grid header stops saying that an unreadable slot table defers to the firmware", bool(package_tie_problems(sw(n_dump, "an unreadable slot table still defers to the firmware", "an unreadable slot table is refused"), n_free)))
 
 # ---- F4: every mutant ends in a recorded line, never in an exception ----

@@ -69,8 +69,10 @@ sources:
 The master head can now be Free Power: a session that is running, scheduled (armed, with its start), ended for safety, still on while its settings wait to be put back
 (pill "Still on", with the measured charging power, a dash when it cannot be read, never a requested number), starting or ending, or whose own on flag cannot be read
 takes the head from Standby, in the session kit's own words. A dated Free Power that is armed but held says so with the reason. The slot contract has the optional
-`status` method and the fields `stillOn` and `armedHold`. When the on flag reads off but the arm switch or the operation flag cannot be read the card says Free Power cannot
-be read right now (it cannot prove that nothing will start). The "Gentle Charging is off" line is conditional: it says the inverter still charges in any time slot that has grid
+`status` method and the fields `stillOn` and `armedHold`. When the on flag reads off but the arm switch or the operation flag cannot be read the card says, in the session kit's own words: "Free Power cannot be
+read right now. Nothing will start." Known limit, still open (items TX-2 and CC-05, owned by the session kit): the second sentence cannot be proven while those two readings are missing,
+and the kit's needs-you sentence that says ECCO will not retry by itself also covers a failed restore write (which ECCO does retry) and a failed start (which changed nothing). This wave did not
+change the kit wording; it is to be softened, and the Charging, Exporting and Controls bundles rebuilt, before the first supervised Free Power session. The "Gentle Charging is off" line is conditional: it says the inverter still charges in any time slot that has grid
 charging ticked only as far as that is true.
 
 ### The WHY panel on a phone (`phone_fold: true`, HA7)

@@ -80,9 +80,11 @@ FEATURES = {
                         # HF-4-R1 (round 2): what one refused, failed or rejected button press leaves while the snapshot is still held (real firmware texts)
                         "ACCEPT FAILED - durable clear commit failed; obligation retained, try again", "ACCEPT REFUSED - confirm read failure; zero writes issued",
                         "REJECTED - saved snapshot pending restore/recovery", "REJECTED - RECOVERY BLOCKED: durable recovery marker exists but its snapshot data cannot be trusted; deliberate recovery required",
+                        "REJECTED - arm Dump to Grid Recovery Arm first",       # HF-4-R2: Force Restore Original or Accept pressed without the recovery arm
                         "START FAILED - verify mismatch or write error; snapshot retained - press End & Restore Now",
                         "START FAILED - export was enabled but ECCO could not durably record the lease; restoring original settings automatically"],
                  pressed=["ACCEPT FAILED - durable clear commit failed; obligation retained, try again", "REJECTED - saved snapshot pending restore/recovery",
+                          "REJECTED - arm Dump to Grid Recovery Arm first",
                           "START FAILED - verify mismatch or write error; snapshot retained - press End & Restore Now"],
                  verified=["RESTORE VERIFIED - durable clear pending; will retry automatically", "RESTORE VERIFIED - durable clear still pending; will retry automatically",
                            "RECOVERY RESOLVED OK - durable recovery marker cleared (restore was already verified)"]),
@@ -735,6 +737,7 @@ MUTANTS = [
     ("a deferred end is no longer a stuck restore", "'RESTORE DEFERRED', 'END DEFERRED', ", "'RESTORE DEFERRED', "),
     ("a refused, failed or rejected press is no longer an owed restore (the round 2 prefixes dropped)", "'RECOVERY BLOCKED', 'FORCE RESTORE', 'ACCEPT REFUSED', 'ACCEPT FAILED', 'START FAILED', 'REJECTED - SAVED SNAPSHOT PENDING', 'REJECTED - RECOVERY BLOCKED')) }}",
      "'RECOVERY BLOCKED')) }}"),
+    ("the Dump arm-first refusal is no longer an owed restore (HF-4-R2: the text dropped from the Dump list)", "'REJECTED - RECOVERY BLOCKED', 'REJECTED - ARM DUMP TO GRID RECOVERY ARM FIRST'))", "'REJECTED - RECOVERY BLOCKED'))"),
     ("a FORCE RESTORE that succeeded is told as an owed restore (the SUCCESS exclusion dropped)", "          {%- set st = '' if (st.startswith('FORCE RESTORE') and 'SUCCESS' in st) else st -%}\n          {{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid'",
      "          {{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid'"),
     ("a verified restore with a clean-up pending is told as owed (RESTORE alone as a prefix)", "('RESTORING', 'RESTORE BLOCKED'", "('RESTORE', 'RESTORING', 'RESTORE BLOCKED'"),

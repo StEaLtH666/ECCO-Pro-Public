@@ -32,7 +32,11 @@
 #                 REQUIRED, RECOVERY REQUIRED or RECOVERY BLOCKED, whatever the active flag says (the firmware keeps the lease active until a restore is verified, so a stuck restore has the active flag ON).
 #                 Round 2 (HF-4-R1): the statuses a refused or failed button press leaves while the snapshot is still held count too, so the notice does not vanish after one press: FORCE RESTORE
 #                 (running, FAILED or REFUSED; a FORCE RESTORE with SUCCESS in it is a put-back and never counts), ACCEPT REFUSED, ACCEPT FAILED, START FAILED (the snapshot is still held),
-#                 REJECTED - saved snapshot pending restore/recovery and REJECTED - RECOVERY BLOCKED. Stated limit: the dongle words REJECTED - saved snapshot pending even when only the record
+#                 REJECTED - saved snapshot pending restore/recovery and REJECTED - RECOVERY BLOCKED, and for Dump to Grid only REJECTED - arm Dump to Grid Recovery Arm first (HF-4-R2: Force Restore
+#                 Original or Accept pressed without the Dump recovery arm; the dongle words it only while an operator decision is required and the snapshot is held, so it is always an owed restore).
+#                 Stated limit (HF-4-R2, open): a Start pressed while the lease is active leaves REJECTED - ... already active for both features. That text is NOT matched, because the same text also
+#                 appears in a normal healthy run; so an owed-restore notice that already stands can still clear after such a press, and ECCO then says nothing more about it until the status changes.
+#                 Stated limit: the dongle words REJECTED - saved snapshot pending even when only the record
 #                 clean-up of an already verified restore is pending, so a Start pressed in that window and left for 10 minutes is told as owed; the text says to look at the display.
 #                 A restore that is VERIFIED with only the dongle's own record clean-up pending (RESTORED OK ... clear pending, RESTORE VERIFIED, RECOVERY RESOLVED) is not an owed restore and raises
 #                 nothing. It is re-posted every 30 minutes while it holds, and cleared when the snapshot or the stuck status is gone. A flag or status that reads unknown or unavailable never raises it
@@ -94,7 +98,7 @@ template:
         state: >-
           {%- set st = states('sensor.ecco_clock_dongle_dump_to_grid_status') | upper -%}
           {%- set st = '' if (st.startswith('FORCE RESTORE') and 'SUCCESS' in st) else st -%}
-          {{ is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on') and st.startswith(('RESTORING', 'RESTORE BLOCKED', 'RESTORE VERIFY', 'RESTORE WRITE', 'RESTORE DEFERRED', 'END DEFERRED', 'END BLOCKED', 'ACTIVATION VERIFY', 'ACTIVATION WRITE', 'OPERATOR DECISION REQUIRED', 'RECOVERY REQUIRED', 'RECOVERY BLOCKED', 'FORCE RESTORE', 'ACCEPT REFUSED', 'ACCEPT FAILED', 'START FAILED', 'REJECTED - SAVED SNAPSHOT PENDING', 'REJECTED - RECOVERY BLOCKED')) }}
+          {{ is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on') and st.startswith(('RESTORING', 'RESTORE BLOCKED', 'RESTORE VERIFY', 'RESTORE WRITE', 'RESTORE DEFERRED', 'END DEFERRED', 'END BLOCKED', 'ACTIVATION VERIFY', 'ACTIVATION WRITE', 'OPERATOR DECISION REQUIRED', 'RECOVERY REQUIRED', 'RECOVERY BLOCKED', 'FORCE RESTORE', 'ACCEPT REFUSED', 'ACCEPT FAILED', 'START FAILED', 'REJECTED - SAVED SNAPSHOT PENDING', 'REJECTED - RECOVERY BLOCKED', 'REJECTED - ARM DUMP TO GRID RECOVERY ARM FIRST')) }}
         attributes:
           key: ALR_DUMP_RESTORE_OWED
           level: WARN
