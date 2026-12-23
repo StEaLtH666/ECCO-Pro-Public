@@ -19,7 +19,7 @@
 # Additions of this package to the contract's catalogue (append-only, a MINOR addition): ALR_DONGLE_FLAGS (the four conditions the dongle
 # evaluates itself: stop needs owner, operator decision, import above ceiling, blind monitor), ALR_CHARGE_NO_LEASE (the optional net: the battery
 # charging above 300 W at night with no ECCO lease, only during a commissioning session), ALR_BRIDGE_LOST (CRITICAL, the bridge dead-man's own key, RN-X1),
-# ALR_READINESS_LOST and ALR_INVENTORY_EXPIRING (WARN, HA-08: unattended Gentle must not lapse silently), ALR_GENTLE_STOPPED (WARN, HA-31: a protective stop of a Gentle lease),
+# ALR_READINESS_LOST, ALR_INVENTORY_EXPIRING and ALR_DRILL_EXPIRING (WARN, HA-08 and ramp23: unattended Gentle must not lapse silently; the drill warns from day 23), ALR_GENTLE_STOPPED (WARN, HA-31: a protective stop of a Gentle lease),
 # ALR_IMPORT_ELEVATED (WARN, 20 Dec 2026: the import stayed above 10.5 kW for two minutes, still inside the 11 kW limit; see the import rule below),
 # and two INFO keys that other packages raise through the raise script: ALR_GENTLE_NIGHT (the nightly scheduler, HA-19) and ALR_SCHEDULE_DISARMED (the schedule gate, HA-18).
 # ALR_DRILL is the drill's own key.
@@ -136,9 +136,16 @@ template:
         attributes:
           key: ALR_RECOVERY_REQUIRED
           level: ALARM
+          # ramp23 (ha-fixes): when the reason is OWNER_RESTORE (the owner pressed Restore) the text says so, because the owner was woken by an alarm for something he asked for. The LEVEL stays
+          # ALARM, the raise is not delayed and every other reason keeps today's text word for word. The dongle publishes the state BEFORE the reason, so for a moment the old reason can be read:
+          # a stale reason gives today's text (harmless), and a stale OWNER_RESTORE gives a text that still says to look at the inverter display if the owner did NOT ask for a restore.
           text: >-
-            {{ ('ECCO is protected and waiting (reason ' ~ (states('sensor.ecco_clock_dongle_ecco_recovery_reason') | regex_replace('[^A-Za-z0-9_]', '?'))[:40]
-               ~ '). Automation is blocked until recovery is checked. Open the Recovery panel.')[:200] }}
+            {%- set rr = states('sensor.ecco_clock_dongle_ecco_recovery_reason') | regex_replace('[^A-Za-z0-9_]', '?') -%}
+            {%- if rr == 'OWNER_RESTORE' -%}
+            {{ ('ECCO is restoring your saved settings because you asked for a restore (reason OWNER_RESTORE). If you did NOT ask for one, look at the inverter display now. Open the Recovery panel.')[:200] }}
+            {%- else -%}
+            {{ ('ECCO is protected and waiting (reason ' ~ rr[:40] ~ '). Automation is blocked until recovery is checked. Open the Recovery panel.')[:200] }}
+            {%- endif -%}
 
       - name: ECCO Alert Cond Recovery Hold
         unique_id: ecco_alert_cond_recovery_hold
@@ -234,6 +241,23 @@ template:
           key: ALR_DRILL_STALE
           level: INFO
           text: "The alert drill has not been run for 30 days. Run it before the next session."
+
+      # ramp23 (ha-fixes): the drill record is valid for 30 days and the same moment it expires unattended Gentle stops (ecco_alert_path_ready goes off, readiness token ALERT_DRILL_STALE) and the
+      # INFO reminder above is the only word. The legacy inventory record already warns from day 23 (WARN, below); the drill now does too: a WARN (one high-priority push and a persistent notice that
+      # stays until the drill is run again, no latch, no loop) from day 23 until day 30. Only a recorded drill counts (a never-run drill is the INFO reminder's business, and a drill time in the
+      # future is a clock error that already reads not ready). It informs only; it presses and changes nothing, and the INFO reminder keeps its level.
+      - name: ECCO Alert Cond Drill Expiring
+        unique_id: ecco_alert_cond_drill_expiring
+        device_class: problem
+        state: >-
+          {%- set age = as_timestamp(now()) - as_timestamp(states('input_datetime.ecco_alert_drill_passed_at'), 0) -%}
+          {{ is_state('input_boolean.ecco_alert_drill_recorded', 'on') and age >= 1987200 and age < 2592000 }}
+        attributes:
+          key: ALR_DRILL_EXPIRING
+          level: WARN
+          text: >-
+            {%- set age = as_timestamp(now()) - as_timestamp(states('input_datetime.ecco_alert_drill_passed_at'), 0) -%}
+            {{ ('The alert drill is ' ~ ((age / 86400) | int(0)) ~ ' days old and expires at 30 days, when unattended Gentle charging stops. Run the alert drill again before then.')[:200] }}
 
       # HA-31 (review RC d61ffb4): a Gentle protective stop. The legacy stop writer still clears the running slot's Grid bit when the import limit cannot be held (stop state
       # SUSPENDED), and R1 never resumes it (the stop stays owed to the recovery manager): the owner hears of it now, not at the lease end.
@@ -668,6 +692,7 @@ automation:
           - binary_sensor.ecco_alert_cond_readiness_lost
           - binary_sensor.ecco_alert_cond_inventory_expiring
           - binary_sensor.ecco_alert_cond_gentle_stopped
+          - binary_sensor.ecco_alert_cond_drill_expiring
         to: "on"
         id: raise
       - trigger: state
@@ -1119,6 +1144,7 @@ automation:
             - binary_sensor.ecco_alert_cond_readiness_lost
             - binary_sensor.ecco_alert_cond_inventory_expiring
             - binary_sensor.ecco_alert_cond_gentle_stopped
+            - binary_sensor.ecco_alert_cond_drill_expiring
             - binary_sensor.ecco_alert_h1_import_high
             - binary_sensor.ecco_alert_h1b_import_elevated
             - binary_sensor.ecco_alert_h4_dongle_flags
