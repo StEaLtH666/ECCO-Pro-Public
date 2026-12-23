@@ -33,6 +33,7 @@ import type { RailModel } from "./rail.ts";
 import { severityOf } from "./stripFloor.ts";
 import type { StripStatus } from "./stripFloor.ts";
 import { hm } from "./time.ts";
+import type { SlotState, SlotStatus } from "../slot.ts";
 import { readWindow } from "./window.ts";
 import type { WindowInfo } from "./window.ts";
 import { buildWhy } from "./why.ts";
@@ -703,7 +704,8 @@ function compose(d: Derived, cl: Classified, strip: StripStatus | null): HeroMod
     headline,
     detail,
     tonightHeadline,
-    master: { headline: masterHeadline, sub: summaryLine(d, state), pill: masterPill, autoOpen: running || loud || inp.freePowerActive === true || inp.dumpActive === true },
+    // while Gentle Charging is off the head says so and says what still happens: the inverter charges on its own schedule (the Gentle page's `summary` stays the bare sentence)
+    master: { headline: masterHeadline, sub: state === "off" ? `${T.offHeadline} ${T.offInverter}` : summaryLine(d, state), pill: masterPill, autoOpen: running || loud || inp.freePowerActive === true || inp.dumpActive === true },
     note: null,
     refusal,
     attentionWord: ATTENTION_WORD[state] ?? null,
@@ -762,3 +764,70 @@ export function buildHero(inp: GentleInputs, strip: StripStatus | null): HeroMod
 }
 
 export const severityOfHero = (h: HeroModel): number => h.severity;
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// the head of the master card: Gentle Charging, or a Free Power session that is running, scheduled or has failed
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/** How much each Gentle state deserves the head (higher wins). A stop in progress or a recovery stays above everything; a quiet Gentle (off, nothing planned, done) is the lowest. */
+const GENTLE_WEIGHT: Readonly<Record<HeroState, number>> = {
+  stopped: 90, fault: 90, stopping: 80, needs_look: 70, unknown: 60,
+  charging: 50, charging_no_charge: 50, reduced: 50, held: 50, ending: 50,
+  planned: 30, planned_not_ready: 25, skipped: 25, held_off: 25,
+  off: 10, no_plan: 10, target_reached: 10, window_over: 10,
+};
+
+/**
+ * How much each Free Power state deserves the head. A failed session beats Standby, Ready and the Gentle needs-a-look states, and loses only to a stop in progress or a recovery of Gentle's
+ * own; a running one beats Gentle's tonight plan; an unreadable one beats Standby and a Gentle that is not ready or held, but never a Gentle that really would start (its Ready is true:
+ * the body, which opens by itself, says that Free Power cannot be read); a scheduled one beats only a quiet Gentle. A tie keeps Gentle. An idle Free Power never takes the head.
+ */
+const SLOT_WEIGHT: Readonly<Record<SlotState, number>> = { needs_you: 75, running: 55, held: 52, stopped: 40, unknown: 28, planned: 20, idle: 0 };
+
+/** What the master head shows. `source` says who speaks: Gentle Charging (as ever) or the Free Power session. */
+export interface MasterHead {
+  source: "gentle" | "free_power";
+  /** The state the pill stands for: the hero state, or `free_power_<state>` while the Free Power session speaks. */
+  state: string;
+  headline: string;
+  /** The line under the headline ("" for none). */
+  sub: string;
+  pill: string;
+  tone: Tone;
+  live: boolean;
+}
+
+/** A charge counts as measured only above 300 W into the battery (the same line the Gentle ladder draws). */
+const MEASURED_MIN_W = 300;
+
+/**
+ * The words that go under a running Free Power head when the measured power does not agree with "charging": null (no reading or old telemetry) and a reading at or under 300 W are both said
+ * in words. The figure in the head is the measured one or "--": a requested power is never put in its place. null when there is nothing to add.
+ */
+export function freePowerPowerNote(slot: SlotStatus | null, measuredW: number | null): string | null {
+  if (slot === null || slot.state !== "running") return null;
+  if (measuredW === null) return COPY.master.freePowerPowerNotReporting;
+  return measuredW <= MEASURED_MIN_W ? COPY.master.freePowerNoCharge : null;
+}
+
+const SLOT_PILL: Readonly<Record<Exclude<SlotState, "idle">, { pill: string; tone: Tone; live: boolean }>> = {
+  needs_you: { pill: COPY.master.pillNeedsYou, tone: "alert", live: false },
+  running: { pill: COPY.master.pillRunning, tone: "gentle", live: true },
+  held: { pill: COPY.master.pillHeld, tone: "warn", live: false },
+  stopped: { pill: COPY.master.pillEnded, tone: "warn", live: false },
+  unknown: { pill: COPY.master.pillUnavailable, tone: "warn", live: false },
+  planned: { pill: COPY.master.pillScheduled, tone: "ok", live: false },
+};
+
+/**
+ * Who speaks in the master head. Gentle Charging keeps it (headline, line and pill exactly as the hero says them, the pill word is then upgraded by the view as before) unless the Free
+ * Power session is engaged and deserves it more (see the two weights). The Free Power head is the kit's own deck sentence; its measured power or "--" is in it, and a running session whose
+ * measured power says no charge is said in the line under it. `measuredW` is the measured charging power (null: unreadable or old): the card never puts a requested number there.
+ */
+export function masterHead(hero: HeroModel, slot: SlotStatus | null, measuredW: number | null): MasterHead {
+  const gentle: MasterHead = { source: "gentle", state: hero.state, headline: hero.master.headline, sub: hero.master.sub, pill: hero.master.pill, tone: hero.tone, live: hero.live };
+  if (slot === null || !slot.engaged || slot.state === "idle") return gentle;
+  if (SLOT_WEIGHT[slot.state] <= GENTLE_WEIGHT[hero.state]) return gentle;
+  const look = SLOT_PILL[slot.state];
+  return { source: "free_power", state: `free_power_${slot.state}`, headline: slot.headline, sub: freePowerPowerNote(slot, measuredW) ?? "", pill: look.pill, tone: look.tone, live: look.live };
+}

@@ -3,16 +3,22 @@ import assert from "node:assert/strict";
 import { violations } from "./support/lint.ts";
 import { GENTLE_IDS, gentleTargetCall } from "../../ecco-energy-actions-card/src/plan/gentleAuto.ts";
 import { PLAN_CONTROL_IDS } from "../../ecco-energy-actions-card/src/plan/planActions.ts";
-import { HERO_STATES } from "../src/model/gentleHero.ts";
-import { DEV, IDS, NOW, TZ, autoInputs, base, charging, helpers, patch } from "./support/fixtures.ts";
+import { HERO_STATES, freePowerPowerNote, masterHead } from "../src/model/gentleHero.ts";
+import type { HeroModel } from "../src/model/gentleHero.ts";
+import type { SlotState, SlotStatus } from "../src/slot.ts";
+import { COPY } from "../src/copy.ts";
+import { FP, FP_SCHEDULE, idleStates } from "../../ecco-session-kit/test/support/fixtures.ts";
+import { DEV, IDS, MIN, NOW, TZ, autoInputs, base, charging, helpers, local, patch } from "./support/fixtures.ts";
 import type { States } from "./support/fixtures.ts";
 import { STATE_FIXTURES } from "./support/states.ts";
 import { flatten, handlerFor, handlersOf, loadCardClass, textOf } from "./support/loadCard.ts";
 import type { CardClass, CardInstance } from "./support/loadCard.ts";
 
 let Card: CardClass;
+let KitCard: CardClass;
 before(async () => {
   Card = await loadCardClass();
+  KitCard = await loadCardClass("src/entry.ts"); // the card as the dashboard loads it: the session kit's slot plugged in
 });
 
 interface Mounted {
@@ -411,4 +417,275 @@ test("the tonight view offers Skip tonight and a Change target link in the plann
   handlerFor(mount(s, { view: "tonight", settings_path: "/ecco-settings", gentle_path: "/ecco-gentle" }).tpl(), "data-change-target")?.fn();
   assert.deepEqual(nav, ["/ecco-gentle"]);
   delete g.history;
+});
+
+// ---- the master head and body say a running, scheduled or failed Free Power session (charging-card lane) --------------------------------------
+
+type Put = Record<string, string | { state: string; attributes?: Record<string, unknown> } | null>;
+const FP_CONFIG = { free_power: FP as unknown as Record<string, string>, schedule: FP_SCHEDULE as unknown as Record<string, string>, sources: { start_inhibit: IDS.start_inhibit } };
+const ENDS = local(NOW + 60 * MIN); // the session ends in an hour: "2026-12-14 03:10:00"
+
+/** The card's states with the kit's idle Free Power on top, then `over`. */
+function fpWorld(over: Put = {}, gentle: States = base()): States {
+  return patch({ ...gentle, ...(idleStates() as States) } as States, over);
+}
+const FP_RUNNING: Put = { [FP.active]: "on", [FP.write_enable]: "on", [FP.status]: "ACTIVE - VERIFIED OK", [FP.ends_at]: ENDS };
+const FP_FAILED: Put = { [FP.write_enable]: "on", [FP.status]: "RECOVERY REQUIRED - saved snapshot found" };
+// the arm switch cannot be read: the Free Power panel cannot say anything, but Gentle's own status strip does not read this switch (it reads the active flag, see the next test)
+const FP_UNREADABLE: Put = { [FP.write_enable]: "unavailable" };
+const FP_SCHEDULED: Put = { [FP_SCHEDULE.armed]: "on", [FP_SCHEDULE.start]: local(NOW + 150 * MIN) };
+const GENTLE_OFF: Put = { [IDS.automation_enabled]: "off", [IDS.readiness]: "NOT_READY", [IDS.readiness_blockers]: "AUTOMATION_DISABLED" };
+
+interface KitMount {
+  card: CardInstance;
+  calls: Array<{ domain: string; service: string; data: unknown }>;
+  markup: () => string;
+  text: () => string;
+  tpl: () => unknown;
+}
+function mountKit(s: States, cfg: Record<string, unknown> = {}): KitMount {
+  const card = new KitCard();
+  const calls: KitMount["calls"] = [];
+  card.now = () => NOW;
+  card.setConfig({ type: "custom:ecco-charging-card", view: "master", device: DEV, plan: { reserve: "input_number.ecco_minimum_reserve_soc", battery_soc: IDS.battery_soc }, ...FP_CONFIG, ...cfg });
+  card.hass = { states: s, config: { time_zone: TZ }, themes: { darkMode: true }, callService: (domain: string, service: string, data: unknown) => { calls.push({ domain, service, data }); return Promise.resolve(); } };
+  const markup = () => flatten(card.render());
+  return { card, calls, markup, text: () => textOf(markup()), tpl: () => card.render() };
+}
+const pillOf = (markup: string): string => (/data-pill="[^"]*">(?:<span class="ecco-pill__dot"><\/span>)?([^<]*)<\/span>/.exec(markup)?.[1] ?? "").trim();
+const headlineOf = (markup: string): string => (/data-headline>([^<]*)<\/p>/.exec(markup)?.[1] ?? "").trim();
+const headOwner = (markup: string): string => /data-head="([a-z_]+)"/.exec(markup)?.[1] ?? "";
+
+test("running: the head shows the MEASURED power, the time left and the end time, the body keeps End and restore, and no number that was requested is shown", () => {
+  const s = fpWorld({ ...FP_RUNNING, [FP.max_charge_power]: { state: "8000", attributes: { min: 500, max: 8000, step: 100 } }, [IDS.battery_power]: "-2900" });
+  const m = mountKit(s);
+  const html = m.markup();
+  assert.equal(headOwner(html), "free_power");
+  assert.equal(pillOf(html), "Running");
+  assert.match(html, /data-pill="free_power_running"/, "the pill says whose state it is");
+  assert.match(headlineOf(html), /^Free Power charging: 2\.9 kW, .+ left, ends 03:10\.$/);
+  assert.match(html, /ecco-pill--live/, "a running session is live");
+  assert.doesNotMatch(textOf(html), /8\.0 kW|\b8 kW|8000/, "the requested power is never shown as the power");
+  assert.match(html, /data-master-body/, "it opens by itself while it runs");
+  assert.match(m.text(), /Your original settings are saved and will be put back at the end\./);
+  assert.match(html, /data-act="end"/, "End and restore is still in the body");
+  assert.equal(m.calls.length, 0, "drawing sends nothing");
+});
+
+test("running with stale telemetry: the power is a dash, in the head and in words; a charge that is not measured says so", () => {
+  const stale = mountKit(fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "-2900", [IDS.telemetry_updated]: local(NOW - 5 * MIN) }));
+  const h = stale.markup();
+  assert.match(headlineOf(h), /^Free Power charging: --, .+ left, ends 03:10\.$/);
+  assert.match(textOf(h), new RegExp(COPY.master.freePowerPowerNotReporting.replace(/[.]/g, "\\.")));
+  assert.equal(pillOf(h), "Running", "stale numbers do not hide that it runs");
+  const none = mountKit(fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "0" }));
+  assert.match(textOf(none.markup()), new RegExp(COPY.master.freePowerNoCharge.replace(/[.]/g, "\\.")));
+  const good = mountKit(fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "-2900" }));
+  assert.doesNotMatch(textOf(good.markup()), /not being reported|No charge is being measured/);
+});
+
+test("failed: a failed Free Power beats Standby, Ready and Not ready in the head; the words are in the body and no empty box is drawn", () => {
+  for (const [name, gentle] of [["Standby", patch(base(), GENTLE_OFF)], ["Ready", base()], ["Not ready", patch(base(), { [IDS.readiness]: "NOT_READY", [IDS.readiness_blockers]: "PROFILE_NOT_VALID" })]] as const) {
+    const m = mountKit(fpWorld(FP_FAILED, gentle));
+    const html = m.markup();
+    assert.equal(headOwner(html), "free_power", name);
+    assert.equal(pillOf(html), "Needs you", name);
+    assert.match(headlineOf(html), /^Free Power needs you\./, name);
+    assert.match(html, /data-master-body/, `${name}: it opens by itself`);
+    assert.match(m.text(), /New sessions are blocked\. If grid charging is still running, use STOP GRID CHARGING at the top\./, name);
+    assert.doesNotMatch(html, /data-panel="free-power"/, `${name}: the kit's empty panel is not drawn`);
+    assert.match(html, /data-slot-state="provided"><\/div>/, `${name}: the slot box is empty and hidden`);
+    assert.equal(m.calls.length, 0);
+    assert.equal(handlersOf(m.tpl()).length, 1, `${name}: nothing to press but the Open and Close tap`);
+  }
+});
+
+test("failed while Gentle has a recovery of its own: Gentle keeps the head and the Free Power words follow in the body", () => {
+  const m = mountKit(fpWorld(FP_FAILED, patch(base(), { [IDS.latch]: "on" })));
+  const html = m.markup();
+  assert.equal(headOwner(html), "gentle");
+  assert.equal(pillOf(html), "Needs you");
+  assert.match(html, /data-fp-status data-fp-state="needs_you"/);
+  assert.match(m.text(), /Free Power needs you\. Your settings may not be back to normal/, "the Free Power headline is the first body line");
+  assert.match(m.text(), /New sessions are blocked/);
+});
+
+test("unreadable: Free Power that cannot be read beats Standby and Not ready, never reads as idle, and never turns a true Ready into something else", () => {
+  const off = mountKit(fpWorld(FP_UNREADABLE, patch(base(), GENTLE_OFF)));
+  assert.equal(headOwner(off.markup()), "free_power");
+  assert.equal(pillOf(off.markup()), "Unavailable");
+  assert.equal(headlineOf(off.markup()), "Free Power cannot be read right now. Nothing will start.");
+  assert.doesNotMatch(off.markup(), /data-panel="free-power"/, "no empty box");
+  assert.match(off.text(), /Values show --, never 0\./);
+  assert.equal(pillOf(mountKit(fpWorld(FP_UNREADABLE, patch(base(), { [IDS.readiness]: "NOT_READY", [IDS.readiness_blockers]: "PROFILE_NOT_VALID" }))).markup()), "Unavailable");
+  // Gentle really would start tonight: its Ready is true and stays, and the body (which opens by itself) says Free Power cannot be read
+  const ready = mountKit(fpWorld(FP_UNREADABLE));
+  assert.equal(headOwner(ready.markup()), "gentle");
+  assert.equal(pillOf(ready.markup()), "Ready");
+  assert.match(ready.markup(), /data-master-body/);
+  assert.match(ready.text(), /Free Power cannot be read right now\. Nothing will start\./);
+});
+
+test("unreadable active flag: the status strip's floor already makes Gentle's head say it, and the Free Power words follow in the body", () => {
+  const m = mountKit(fpWorld({ [FP.active]: "unavailable" }, patch(base(), GENTLE_OFF)));
+  const html = m.markup();
+  assert.equal(pillOf(html), "Needs you", "never Standby while the flag cannot be read");
+  assert.match(m.text(), /ECCO cannot read the Free Power flag, so it cannot say that all is clear\./);
+  assert.match(m.text(), /Free Power cannot be read right now\. Nothing will start\./);
+});
+
+test("scheduled: an armed Free Power schedule takes the head from Standby (pill Scheduled), not from a Gentle that is Ready; the schedule line stays in the body", () => {
+  const off = mountKit(fpWorld(FP_SCHEDULED, patch(base(), GENTLE_OFF)));
+  assert.equal(headOwner(off.markup()), "free_power");
+  assert.equal(pillOf(off.markup()), "Scheduled");
+  assert.match(headlineOf(off.markup()), /^Free Power starts .+: 5\.0 kW for 1 h/);
+  const ready = mountKit(fpWorld(FP_SCHEDULED));
+  assert.equal(headOwner(ready.markup()), "gentle");
+  assert.equal(pillOf(ready.markup()), "Ready");
+  assert.match(ready.text(), /Free Power starts .+: 5\.0 kW for 1 h/, "the schedule banner of the panel is in the body");
+});
+
+test("idle Free Power, and one whose start is merely held, never take the head: Gentle's head is exactly as before", () => {
+  const calm = mountKit(fpWorld());
+  assert.equal(headOwner(calm.markup()), "gentle");
+  assert.equal(pillOf(calm.markup()), "Ready");
+  assert.doesNotMatch(calm.markup(), /data-fp-status/);
+  const held = mountKit(fpWorld({ [IDS.start_inhibit]: "SKIP_TONIGHT" }, patch(base(), GENTLE_OFF)));
+  assert.equal(headOwner(held.markup()), "gentle");
+  assert.doesNotMatch(held.markup(), /data-fp-status/, "a held start is said by the panel (Start is off: ...), not as a session");
+});
+
+test("starting or waiting for the inverter: the head says Held with the reason, and the panel's own notice says the rest once", () => {
+  const m = mountKit(fpWorld({ [FP.operation_in_progress]: "on", [FP.status]: "STARTING - taking fresh inverter snapshot" }, patch(base(), GENTLE_OFF)));
+  const html = m.markup();
+  assert.equal(headOwner(html), "free_power");
+  assert.equal(pillOf(html), "Held");
+  assert.equal(headlineOf(html), "Held: the inverter is busy.");
+  assert.match(html, /data-notice="held"/, "the panel's notice is in the body");
+  assert.doesNotMatch(html, /data-fp-status/, "and the card adds nothing to it");
+  assert.equal((m.text().match(/Waiting for the inverter \(busy\)\. ECCO retries by itself\./g) ?? []).length, 1, "said once");
+});
+
+test("the full view says the same in its master part: the Free Power headline and its words, with Gentle's hero above", () => {
+  const m = mountKit(fpWorld(FP_FAILED, patch(base(), GENTLE_OFF)), { view: "full" });
+  const html = m.markup();
+  assert.match(html, /data-master-headline>Free Power needs you\./);
+  assert.match(html, /data-fp-status data-fp-state="needs_you"/);
+  assert.ok(html.indexOf("data-figures") < html.indexOf("data-master-body"), "the hero first");
+  const run = mountKit(fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "-2900" }), { view: "full" });
+  assert.match(run.markup(), /data-master-headline>Free Power charging: 2\.9 kW,/);
+  assert.match(run.markup(), /data-act="end"/);
+});
+
+test("Gentle off: the head and the page say plainly that the inverter still charges on its own schedule", () => {
+  const off = patch(base(), GENTLE_OFF);
+  const master = textOf(mount(off, { view: "master" }).markup());
+  assert.match(master, /Gentle Charging is off\. The inverter still charges on its own schedule\./);
+  const gentle = textOf(mount(off, { view: "gentle" }).markup());
+  assert.match(gentle, /ECCO will not start a charge by itself\. \(Switch it on: Geek dashboard, Readiness\.\) The inverter still charges on its own schedule in any time slot that has grid charging ticked\./);
+  assert.doesNotMatch(textOf(mount(base(), { view: "master" }).markup()), /still charges on its own schedule/, "only while Gentle is off");
+  const m = mount(off, { view: "master" });
+  m.markup();
+  assert.equal((m.card.cardModel as unknown as { hero: { summary: string } }).hero.summary, "Gentle Charging is off.", "the bare sentence of the hero is unchanged");
+});
+
+test("every Free Power state's words are Production text of at most 200 characters, and no entity id or code is on screen", () => {
+  const worlds: Array<[string, States]> = [
+    ["running", fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "-2900" })], ["running, stale", fpWorld({ ...FP_RUNNING, [IDS.telemetry_updated]: local(NOW - 5 * MIN) })],
+    ["running, no charge", fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "0" })], ["failed", fpWorld(FP_FAILED)], ["unreadable", fpWorld(FP_UNREADABLE)],
+    ["scheduled", fpWorld(FP_SCHEDULED, patch(base(), GENTLE_OFF))], ["starting", fpWorld({ [FP.operation_in_progress]: "on", [FP.status]: "STARTING - taking fresh inverter snapshot" })],
+    ["failed beside a Gentle recovery", fpWorld(FP_FAILED, patch(base(), { [IDS.latch]: "on" }))],
+  ];
+  for (const [name, s] of worlds) {
+    for (const view of ["master", "full"] as const) {
+      const markup = mountKit(s, { view }).markup();
+      assert.ok(markup.length > 200, `${name} ${view}`);
+      for (const text of textNodes(markup)) {
+        if (/^[~0-9.:%\sA-Za-z-]{0,3}$/.test(text)) continue;
+        assert.ok(text.length <= 200, `${name} ${view}: ${text.length} characters: "${text}"`);
+        assert.deepEqual(violations(text), [], `${name} ${view}: "${text}"`);
+      }
+      assert.doesNotMatch(markup, /\b(sensor|binary_sensor|input_[a-z]+|button|switch|script|number)\.[a-z0-9_]{3,}/, `${name} ${view}: an entity id on screen`);
+      assert.doesNotMatch(markup, /\bR_[A-Z_]{4,}|RECOVERY REQUIRED|VERIFIED OK/, `${name} ${view}: a firmware word on screen`);
+    }
+  }
+});
+
+test("drawing never makes or changes a call: no send, no service call, in any Free Power state and view, and the allow-list is the one it was", () => {
+  const worlds: Array<[string, States]> = [
+    ["idle", fpWorld()], ["running", fpWorld({ ...FP_RUNNING, [IDS.battery_power]: "-2900" })], ["failed", fpWorld(FP_FAILED)], ["unreadable", fpWorld(FP_UNREADABLE)],
+    ["scheduled", fpWorld(FP_SCHEDULED)], ["starting", fpWorld({ [FP.operation_in_progress]: "on", [FP.status]: "STARTING - taking fresh inverter snapshot" })],
+  ];
+  for (const [name, s] of worlds) {
+    for (const view of ["master", "full"] as const) {
+      const m = mountKit(s, { view });
+      let sends = 0;
+      const send = m.card.send.bind(m.card);
+      m.card.send = (c: unknown) => { sends += 1; return send(c); };
+      m.markup();
+      assert.equal(sends, 0, `${name} ${view}: render sends nothing`);
+      assert.equal(m.calls.length, 0, `${name} ${view}: no service call`);
+      assert.equal(m.card.dropped.length, 0, `${name} ${view}`);
+    }
+  }
+  // the card still lets through only the kit's own calls, and drops anything else
+  const m = mountKit(fpWorld());
+  m.markup();
+  assert.equal(m.card.send({ domain: "button", service: "press", data: { entity_id: `button.${DEV}_stop_grid_charging` } }), false);
+  assert.equal(m.card.send({ domain: "button", service: "press", data: { entity_id: FP.end_restore } }), true, "End and restore is still the kit's own call");
+  assert.equal(m.calls.length, 1);
+});
+
+test("a slot whose status throws is treated as absent: the head is Gentle's and the card does not break", () => {
+  const m = mount(patch(base(), GENTLE_OFF), { view: "master" });
+  m.card.freePowerSlot = { render: () => null, isCall: () => false, status: () => { throw new Error("boom"); } };
+  const html = m.markup();
+  assert.equal(pillOf(html), "Standby");
+  assert.match(html, /ecco-master__head/);
+});
+
+// ---- the head table (pure) ----
+
+const heroOf = (state: HeroModel["state"], pill = "x"): HeroModel =>
+  ({ state, tone: "neutral", live: false, master: { headline: `gentle ${state}`, sub: "sub", pill, autoOpen: false } }) as unknown as HeroModel;
+const slotOf = (state: SlotState, engaged = true): SlotStatus => ({ state, headline: `fp ${state}`, detail: ["d"], engaged });
+const winner = (hero: HeroModel["state"], slot: SlotStatus | null): string => masterHead(heroOf(hero), slot, 2900).source;
+
+test("the head table: an idle or merely held Free Power never wins; a failure beats every calm Gentle and every needs-a-look, and loses only to a stop or a recovery of Gentle's own", () => {
+  for (const s of HERO_STATES) {
+    assert.equal(winner(s, null), "gentle", s);
+    assert.equal(winner(s, slotOf("idle", false)), "gentle", `${s} idle`);
+    assert.equal(winner(s, slotOf("held", false)), "gentle", `${s} held start`);
+  }
+  const loses = ["stopped", "fault", "stopping"];
+  for (const s of HERO_STATES) assert.equal(winner(s, slotOf("needs_you")), loses.includes(s) ? "gentle" : "free_power", `needs_you vs ${s}`);
+  for (const s of ["off", "no_plan", "target_reached", "window_over", "planned", "planned_not_ready", "skipped", "held_off"] as const) {
+    const h = masterHead(heroOf(s, "Standby"), slotOf("needs_you"), null);
+    assert.equal(h.pill, "Needs you", `a failure beats ${s}`);
+    assert.equal(h.tone, "alert");
+  }
+});
+
+test("the head table: running beats Gentle's plan, unreadable beats Standby and Not ready but not a Ready, scheduled beats only a quiet Gentle, and a tie keeps Gentle", () => {
+  for (const s of ["planned", "planned_not_ready", "skipped", "held_off", "off", "no_plan", "target_reached", "window_over"] as const) assert.equal(winner(s, slotOf("running")), "free_power", `running vs ${s}`);
+  for (const s of ["charging", "stopped", "fault", "stopping", "needs_look", "unknown"] as const) assert.equal(winner(s, slotOf("unknown")), "gentle", `unreadable vs ${s}`);
+  assert.equal(winner("planned", slotOf("unknown")), "gentle", "a Ready that is true stays");
+  for (const s of ["off", "no_plan", "target_reached", "window_over", "planned_not_ready", "skipped", "held_off"] as const) assert.equal(winner(s, slotOf("unknown")), "free_power", `unreadable vs ${s}`);
+  for (const s of ["off", "no_plan", "target_reached", "window_over"] as const) assert.equal(winner(s, slotOf("planned")), "free_power", `scheduled vs ${s}`);
+  for (const s of ["planned", "planned_not_ready", "skipped", "held_off", "charging", "stopped"] as const) assert.equal(winner(s, slotOf("planned")), "gentle", `scheduled vs ${s}`);
+  const w = masterHead(heroOf("off"), slotOf("unknown"), null);
+  assert.deepEqual([w.pill, w.tone, w.live, w.headline], ["Unavailable", "warn", false, "fp unknown"]);
+  const r = masterHead(heroOf("off"), slotOf("running"), 2900);
+  assert.deepEqual([r.pill, r.tone, r.live, r.sub], ["Running", "gentle", true, ""]);
+});
+
+test("a running Free Power's measured power is checked in words: no reading and a reading at or under 300 W are said, a charge is not", () => {
+  const run = slotOf("running");
+  assert.equal(freePowerPowerNote(run, null), COPY.master.freePowerPowerNotReporting);
+  assert.equal(freePowerPowerNote(run, 0), COPY.master.freePowerNoCharge);
+  assert.equal(freePowerPowerNote(run, 300), COPY.master.freePowerNoCharge);
+  assert.equal(freePowerPowerNote(run, 301), null);
+  assert.equal(freePowerPowerNote(slotOf("needs_you"), null), null, "only a running session has a power to check");
+  assert.equal(freePowerPowerNote(null, null), null);
+  assert.equal(masterHead(heroOf("off"), run, null).sub, COPY.master.freePowerPowerNotReporting, "and the head carries it, so a closed card still says it");
 });

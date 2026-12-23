@@ -263,8 +263,15 @@ export const COPY = {
     pillRunning: "Running",
     pillHeld: "Held",
     pillNeedsYou: "Needs you",
+    // a Free Power session that is scheduled, ended for safety or cannot be read takes the head from Standby (the kit's own pill words)
+    pillScheduled: "Scheduled",
+    pillEnded: "Ended",
+    pillUnavailable: "Unavailable",
     idle: "No charging session is running.",
     freePowerRunning: "Free Power is running.",
+    // Free Power is running but the measured charging power says otherwise: said in words, never a requested number in its place
+    freePowerNoCharge: "No charge is being measured right now.",
+    freePowerPowerNotReporting: "The charging power is not being reported, so no figure is shown.",
     open: "Open",
     close: "Close",
   },
@@ -507,7 +514,9 @@ export const T = {
   tickOverdue: "A cheap-rate charge tick was left off after a planned stop and has not been put back. Tomorrow's cheap charge will not run.",
 
   offHeadline: "Gentle Charging is off.",
-  offDetail: "ECCO will not start a charge by itself. (Switch it on: Geek dashboard, Readiness.)",
+  offDetail: "ECCO will not start a charge by itself. (Switch it on: Geek dashboard, Readiness.) The inverter still charges on its own schedule in any time slot that has grid charging ticked.",
+  // the master head's line under "Gentle Charging is off.": the short form of the same fact
+  offInverter: "The inverter still charges on its own schedule.",
   noPlanHeadline: "No charge is planned: no target or finish time is set.",
   noPlanDetail: "Set the target in Settings and Scheduling.",
   zeroTargetDetail: "This slot charges nothing (target 0 %). Set the target in Settings and Scheduling.",

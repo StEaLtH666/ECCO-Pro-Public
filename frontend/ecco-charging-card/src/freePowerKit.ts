@@ -8,9 +8,11 @@
 import { nothing } from "lit";
 import { SessionController } from "../../ecco-session-kit/src/controller.ts";
 import { isSessionCall } from "../../ecco-session-kit/src/calls.ts";
+import { freePowerDeck } from "../../ecco-session-kit/src/deck.ts";
 import { freePowerPanel } from "../../ecco-session-kit/src/view/freePowerPanel.ts";
 import type { SessionCall, SessionConfig, SessionExtraIds } from "../../ecco-session-kit/src/types.ts";
-import type { FreePowerSlot, SlotContext } from "./slot.ts";
+import type { SessionVM } from "../../ecco-session-kit/src/vm.ts";
+import type { FreePowerSlot, SlotContext, SlotStatus } from "./slot.ts";
 
 /** What the slot reads from the card's configuration (the Energy Actions card's own blocks, emitted once by the dashboard generator). */
 interface KitConfig {
@@ -28,6 +30,18 @@ const sessionConfig = (ctx: SlotContext): SessionConfig => {
 
 /** The states in which the master opens by itself (UI_SPEC 4.4: armed, scheduled, running, starting, ending, failed, held). */
 const OPEN_STATES: readonly string[] = ["planned", "running", "held", "needs_you", "stopped", "unknown"];
+
+/** The two states in which the kit's panel draws nothing at all (no control, no word): the card says them in words instead (`status`), and the empty box is not drawn. */
+const PANEL_EMPTY_STATES: readonly string[] = ["needs_you", "unknown"];
+
+/**
+ * Is Free Power doing something or has it failed (scheduled, running, starting, ending, waiting for the inverter, ended for safety, failed, unreadable)? A Free Power that is idle and only has
+ * its start held (a start condition is not met) is not: its panel says why, and it must not take the head from Gentle Charging (its Ready would turn into Held on every held start).
+ */
+function engaged(vm: SessionVM): boolean {
+  if (vm.state === "held") return vm.visual === "busy" || vm.visual === "deferred";
+  return vm.state !== "idle";
+}
 
 export class FreePowerKitSlot implements FreePowerSlot {
   private ctl: SessionController | null = null;
@@ -75,13 +89,30 @@ export class FreePowerKitSlot implements FreePowerSlot {
     return this.ctl;
   }
 
-  /** The panel, or nothing when the card is not configured for Free Power (the master then shows only its Gentle content). */
+  /**
+   * The panel, or nothing when the card is not configured for Free Power (the master then shows only its Gentle content). A failed or unreadable session draws nothing either: the kit's
+   * panel is an empty box there (no control, no word; End and restore is offered for a running session only), so the card's own words stand in its place and the box is not drawn.
+   */
   render(ctx: SlotContext): unknown {
     if (!sessionConfig(ctx).free_power) return nothing;
     const ctl = this.controller(ctx);
     const vm = ctl.vm();
     if (vm === null) return nothing;
+    if (PANEL_EMPTY_STATES.includes(vm.state)) return nothing;
     return freePowerPanel(vm, ctl.io());
+  }
+
+  /**
+   * The session in words, for the master head and the states the panel draws nothing for: the kit's own deck (`freePowerDeck`) over its own view model. The power in the running
+   * sentence is the MEASURED charging power the card passes in (`ctx.measuredW`), never the staged number: a power that cannot be read, or whose telemetry is old, prints "--". This reads
+   * only; it makes no call.
+   */
+  status(ctx: SlotContext): SlotStatus | null {
+    if (!sessionConfig(ctx).free_power) return null;
+    const vm = this.controller(ctx).vm();
+    if (vm === null) return null;
+    const deck = freePowerDeck(vm, { measuredW: ctx.measuredW ?? null, timeZone: ctx.tz });
+    return { state: vm.state, headline: deck.headline, detail: deck.detail, engaged: engaged(vm) };
   }
 
   /** The kit's own allow-list, against the configured ids. A call the kit did not build for these ids is not allowed. */
