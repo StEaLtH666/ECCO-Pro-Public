@@ -18,7 +18,7 @@ import { dumpPanel } from "../../../ecco-session-kit/src/view/dumpPanel.ts";
 import type { DumpPanelSlots } from "../../../ecco-session-kit/src/view/dumpPanel.ts";
 import { fill, durText, kwText, pctText } from "../../../ecco-session-kit/src/format.ts";
 import type { ExportingConfig } from "../config.ts";
-import { A11Y, CARD, DECK, RESERVE } from "../copy.ts";
+import { A11Y, CARD, DECK, LIMITS, RESERVE } from "../copy.ts";
 import type { ExportView, FigureRow } from "../model/exportVm.ts";
 
 const SPRITE = sprite([...PANEL_ICONS, "arrowout", "chevron", "shield"]);
@@ -55,6 +55,27 @@ function figuresBlock(rows: FigureRow[]): TemplateResult | typeof nothing {
           </div>
         `,
       )}
+    </div>
+  `;
+}
+
+/**
+ * The export limits, read-only: the permitted export, the power ceiling, the proven level and the schedule power cap, each with where it comes from, and one line that says whose limits they
+ * are (the dongle's and Home Assistant's: the card only shows them). Nothing here is a control.
+ */
+function limitsBlock(limits: ExportView["limits"]): TemplateResult | typeof nothing {
+  if (!limits) return nothing;
+  return html`
+    <div class="ecco-panel-stack" role="group" data-section="limits" aria-label=${LIMITS.heading}>
+      ${limits.rows.map(
+        (r) => html`
+          <div class="ecco-field__row" data-limit=${r.key}>
+            <span class="ecco-field__k">${r.label} <span class="ecco-kind">${r.kind}${r.note ? `, ${r.note}` : ""}</span></span>
+            <span class="ecco-field__v ecco-value" data-state=${r.state}>${r.text}</span>
+          </div>
+        `,
+      )}
+      <p class="ecco-panel-note" data-limits-note>${limits.note}</p>
     </div>
   `;
 }
@@ -122,7 +143,7 @@ function inner(p: ExportingProps): TemplateResult {
       ? p.fold
         ? foldedBody(p, p.fold, slots, sliderShown)
         : html`<div class="ecco-master__body" id="ecco-export-body" data-section="body">
-          ${view.bar ? levelBar(view.bar) : nothing} ${figuresBlock(view.figures)} ${dumpPanel(vm, io, slots)} ${sliderShown ? nothing : reserveBlock()}
+          ${view.bar ? levelBar(view.bar) : nothing} ${figuresBlock(view.figures)} ${limitsBlock(view.limits)} ${dumpPanel(vm, io, slots)} ${sliderShown ? nothing : reserveBlock()}
         </div>`
       : nothing}
   `;
@@ -138,7 +159,7 @@ function foldedBody(p: ExportingProps, fold: NonNullable<ExportingProps["fold"]>
   const folded = fold.head.mode === "folded";
   const panelSlots: DumpPanelSlots = folded ? { ...slots, afterStop: nothing } : slots;
   return html`<div class="ecco-master__body" id="ecco-export-body" data-section="body">
-    ${view.bar ? levelBar(view.bar) : nothing} ${figuresBlock(view.figures)} ${foldTpl(html, nothing, fold.head, dumpPanel(vm, io, panelSlots), fold.onToggle)} ${folded || !sliderShown ? reserveBlock() : nothing}
+    ${view.bar ? levelBar(view.bar) : nothing} ${figuresBlock(view.figures)} ${limitsBlock(view.limits)} ${foldTpl(html, nothing, fold.head, dumpPanel(vm, io, panelSlots), fold.onToggle)} ${folded || !sliderShown ? reserveBlock() : nothing}
   </div>`;
 }
 

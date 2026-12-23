@@ -6,6 +6,9 @@ import { ExportingCore } from "../src/core.ts";
 import { energyToStopKwh, energyView, worthGbp } from "../src/model/energy.ts";
 import { actualExportW, buildExportView } from "../src/model/exportVm.ts";
 import { reserveView, startPrecheck } from "../src/model/reserve.ts";
+import { readFileSync } from "node:fs";
+import { ASSESSMENT_WORDS, GATE_WORDS, LIMITS_STATE_WORDS, LIMIT_ATTRS, LIMIT_SOURCE_IDS, askedPowerW, attrNumber, limitsGiven, limitsHold, limitsView, readLimits } from "../src/model/limits.ts";
+import type { ExportingSources } from "../src/config.ts";
 import { CFG, CONTROL, DUMP, EXTRA, GRID, LATCH, NOW, ONLINE, RATE, RECOVERY, RUNNING, TZ, ds, fakeHost, noTimers, states, withStates } from "./support/fixtures.ts";
 import type { StatesLike } from "../../ecco-session-kit/src/types.ts";
 
@@ -202,4 +205,153 @@ test("the figures of an idle card use the staged stop level, not a running one",
   const v = viewOf(s).view;
   assert.equal(v.figures.find((f) => f.key === "stop"), undefined, "no Stop level row when nothing runs (the slider shows it)");
   assert.equal(buildExportView(CFG, s, viewOf(s).vm).figures.find((f) => f.key === "energy")!.text, "about 4.8 kWh");
+});
+
+// ---- the export limits (session cards lane) -----------------------------------------------------------------------------------------------------------
+//
+// The card reads four EXISTING sensors and only ever holds Start (or Arm schedule) back: the dongle and the Home Assistant gate stay the real limits.
+
+const LIM = LIMIT_SOURCE_IDS;
+const ALL_SOURCES: ExportingSources = { limits_state: LIM.limits_state, ceiling_assessment: LIM.ceiling_assessment, schedule_power_cap: LIM.schedule_power_cap, schedule_gate: LIM.schedule_gate };
+type Put = [string, string, Record<string, unknown>?];
+
+/** The four sensors as the YAML makes them, calm by default: VALID, 3.0 kW permitted, 3.0 kW ceiling, at the proven 3.0 kW, a schedule cap of 2.9 kW, the gate CLEAR. */
+function limitStates(o: { state?: string; permitted?: unknown; ceiling?: unknown; assessment?: string; proven?: unknown; cap?: string; gate?: string } = {}): Put[] {
+  return [
+    [LIM.limits_state, o.state ?? "VALID", { [LIMIT_ATTRS.permitted]: o.permitted ?? "3000", [LIMIT_ATTRS.ceiling]: o.ceiling ?? "3000" }],
+    [LIM.ceiling_assessment, o.assessment ?? "AT PROVEN LEVEL", { [LIMIT_ATTRS.proven]: o.proven ?? "3000", [LIMIT_ATTRS.ceiling]: o.ceiling ?? "3000" }],
+    [LIM.schedule_power_cap, o.cap ?? "2900"],
+    [LIM.schedule_gate, o.gate ?? "CLEAR"],
+  ];
+}
+const holdOf = (put: Put[], askedW: number | null, kind: "start" | "schedule" = "start", sources: ExportingSources = ALL_SOURCES): string | null =>
+  limitsHold(readLimits(withStates(states(), put), sources), askedW, kind);
+
+test("the limit ids and the attributes the card reads are the ones ecco_dump_limits.yaml and ecco_schedule_gate.yaml create (a rename there fails here)", () => {
+  const read = (f: string): string => readFileSync(new URL(`../../../home-assistant/packages/${f}`, import.meta.url), "utf8");
+  const dump = read("ecco_dump_limits.yaml");
+  const gate = read("ecco_schedule_gate.yaml");
+  const slug = (name: string): string => name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  /** name and unique_id of every template entity of a package: the entity id Home Assistant makes is the slug of the name */
+  const entities = (yaml: string): Map<string, string> => {
+    const m = new Map<string, string>();
+    for (const x of yaml.matchAll(/-\s*name:\s*"?([^"\n]+?)"?\s*\n\s*unique_id:\s*(\w+)/g)) m.set(slug(x[1]!), x[2]!);
+    return m;
+  };
+  const d = entities(dump);
+  const g = entities(gate);
+  for (const [id, pkg] of [[LIM.limits_state, d], [LIM.ceiling_assessment, d], [LIM.schedule_power_cap, g], [LIM.schedule_gate, g]] as const) {
+    const bare = id.slice(id.indexOf(".") + 1);
+    assert.equal(pkg.get(bare), bare, `${id}: its name and unique_id in the package`);
+  }
+  assert.ok(LIM.limits_state.startsWith("sensor.") && LIM.ceiling_assessment.startsWith("sensor.") && LIM.schedule_power_cap.startsWith("sensor.") && LIM.schedule_gate.startsWith("sensor."));
+  for (const attr of Object.values(LIMIT_ATTRS)) assert.match(dump, new RegExp(`\\b${attr}:`), `attribute ${attr}`);
+  // the state words the card understands are the ones the sensors can say
+  for (const w of LIMITS_STATE_WORDS) assert.ok(dump.includes(w), `limits state word ${w}`);
+  for (const w of ASSESSMENT_WORDS) assert.ok(dump.includes(w), `assessment word ${w}`);
+  for (const w of GATE_WORDS) assert.ok(gate.includes(w), `gate word ${w}`);
+  // the proven level is the owner's record named in both packages
+  assert.ok(dump.includes("input_number.ecco_dump_supervised_proven_w") && gate.includes("input_number.ecco_dump_supervised_proven_w"));
+});
+
+test("limits table: 3000/3000 in order, the 8000 placeholders, zero, unknown and unavailable", () => {
+  const rows: { name: string; put: Put[]; asked: number | null; want: string | null }[] = [
+    { name: "3000 permitted and 3000 ceiling, 2 kW asked: nothing holds it", put: limitStates(), asked: 2000, want: null },
+    { name: "2900 W is the largest run at a 3000 W limit (the cap)", put: limitStates(), asked: 2900, want: null },
+    { name: "3000 W asked is above the 2900 W cap", put: limitStates(), asked: 3000, want: "the export power is above the power cap (2.9 kW)" },
+    { name: "the 8000 W placeholder asked of a 3000 W permitted export", put: limitStates(), asked: 8000, want: "the export power is above the permitted export (3.0 kW)" },
+    { name: "an 8000 W ceiling the owner has not proven is held even for a small ask", put: limitStates({ ceiling: "8000", assessment: "ABOVE PROVEN LEVEL" }), asked: 1000, want: "the power ceiling (8.0 kW) is above the proven level (3.0 kW)" },
+    { name: "an 8000 W permitted-export placeholder does not lift the proven level", put: limitStates({ permitted: "8000", cap: "8000" }), asked: 3200, want: "the export power is above the proven level (3.0 kW)" },
+    { name: "an 8000 W placeholder in the ceiling too: still held by the proven level", put: limitStates({ permitted: "8000", ceiling: "8000", proven: "3000", assessment: "ABOVE PROVEN LEVEL", cap: "7760" }), asked: 3000, want: "the power ceiling (8.0 kW) is above the proven level (3.0 kW)" },
+    { name: "zero permitted export (not set) in the attribute while the state says VALID", put: limitStates({ permitted: 0 }), asked: 1000, want: "the permitted export is not set" },
+    { name: "NOT CONFIGURED", put: limitStates({ state: "NOT CONFIGURED", permitted: "0" }), asked: 1000, want: "the permitted export is not set" },
+    { name: "INVALID", put: limitStates({ state: "INVALID" }), asked: 1000, want: "the export limits need setting again" },
+    { name: "AWAITING CONFIRMATION", put: limitStates({ state: "AWAITING CONFIRMATION" }), asked: 1000, want: "one export limit still needs setting again" },
+    { name: "the text UNKNOWN", put: limitStates({ state: "UNKNOWN" }), asked: 1000, want: "the export limits cannot be checked" },
+    { name: "UNAVAILABLE", put: limitStates({ state: "UNAVAILABLE" }), asked: 1000, want: "the export limits cannot be read" },
+    { name: "Home Assistant's own unavailable", put: limitStates({ state: "unavailable" }), asked: 1000, want: "the export limits cannot be read" },
+    { name: "Home Assistant's own unknown", put: limitStates({ state: "unknown" }), asked: 1000, want: "the export limits cannot be read" },
+    { name: "a word the card does not know is never taken as fine", put: limitStates({ state: "MOSTLY VALID" }), asked: 1000, want: "the export limits cannot be read" },
+    { name: "VALID but the permitted export attribute is unavailable", put: limitStates({ permitted: "unavailable" }), asked: 1000, want: "the permitted export cannot be read" },
+    { name: "a negative permitted export is never a limit: it reads as not set", put: limitStates({ permitted: "-5" }), asked: 1000, want: "the permitted export is not set" },
+    { name: "the ceiling attribute is unavailable", put: limitStates({ ceiling: "unavailable", assessment: "AT PROVEN LEVEL" }), asked: 1000, want: "the power ceiling cannot be read" },
+    { name: "the assessment is UNAVAILABLE", put: limitStates({ assessment: "UNAVAILABLE" }), asked: 1000, want: "the proven level cannot be read" },
+    { name: "the proven level attribute is unavailable", put: limitStates({ proven: "unavailable" }), asked: 1000, want: "the proven level cannot be read" },
+    { name: "the schedule cap reads -1 (the sensor's own cannot-read)", put: limitStates({ cap: "-1" }), asked: 1000, want: "the schedule power cap cannot be read" },
+    { name: "the schedule cap is unavailable", put: limitStates({ cap: "unavailable" }), asked: 1000, want: "the schedule power cap cannot be read" },
+    { name: "the asked power cannot be read", put: limitStates(), asked: null, want: "the export power cannot be read" },
+  ];
+  for (const r of rows) assert.equal(holdOf(r.put, r.asked), r.want, r.name);
+  // a source the card was configured with but the states do not hold at all reads as unreadable, never as fine
+  assert.equal(limitsHold(readLimits(states(), ALL_SOURCES), 1000, "start"), "the export limits cannot be read");
+});
+
+test("the same limits judge a scheduled power in a scheduled sentence, and the schedule gate's own answer holds Arm schedule too", () => {
+  assert.equal(holdOf(limitStates(), 2000, "schedule"), null);
+  assert.equal(holdOf(limitStates(), 8000, "schedule"), "the scheduled power is above the permitted export (3.0 kW)");
+  assert.equal(holdOf(limitStates(), 3000, "schedule"), "the scheduled power is above the power cap (2.9 kW)");
+  assert.equal(holdOf(limitStates(), null, "schedule"), "the scheduled power cannot be read");
+  assert.equal(holdOf(limitStates({ gate: "POWER_ABOVE_CAP" }), 2000, "schedule"), "the schedule check says the power is above the cap");
+  assert.equal(holdOf(limitStates({ gate: "RECOVERY_LATCH" }), 2000, "schedule"), "a recovery is open");
+  assert.equal(holdOf(limitStates({ gate: "POWER_CAP_UNREADABLE" }), 2000, "schedule"), "the schedule power cap cannot be read");
+  assert.equal(holdOf(limitStates({ gate: "POWER_UNREADABLE" }), 2000, "schedule"), "the scheduled power cannot be read");
+  assert.equal(holdOf(limitStates({ gate: "unavailable" }), 2000, "schedule"), "the schedule check cannot be read");
+  assert.equal(holdOf(limitStates({ gate: "OTHER_LEASE" }), 2000, "schedule"), null, "a lease only matters near the start (the gate's own enforcement counts it then)");
+  assert.equal(holdOf(limitStates({ gate: "POWER_ABOVE_CAP" }), 2000, "start"), null, "the schedule gate has no say over a manual start");
+});
+
+test("a source the card was not given is not judged: no source at all reads exactly as before, a partial set judges only what it has", () => {
+  assert.equal(limitsGiven(undefined), false);
+  assert.equal(limitsGiven({}), false);
+  assert.equal(limitsGiven({ grid_power: "sensor.x" }), false);
+  assert.equal(limitsGiven({ schedule_gate: LIM.schedule_gate }), true);
+  const bad = limitStates({ state: "INVALID", cap: "-1", assessment: "ABOVE PROVEN LEVEL" });
+  assert.equal(holdOf(bad, 9000, "start", {}), null, "no sources: nothing is judged");
+  assert.equal(holdOf(bad, 9000, "start", { limits_state: LIM.limits_state }), "the export limits need setting again");
+  assert.equal(holdOf(limitStates(), 9000, "start", { schedule_power_cap: LIM.schedule_power_cap }), "the export power is above the power cap (2.9 kW)");
+  assert.equal(holdOf(limitStates({ assessment: "ABOVE PROVEN LEVEL", ceiling: "8000" }), 1000, "start", { ceiling_assessment: LIM.ceiling_assessment }), "the power ceiling (8.0 kW) is above the proven level (3.0 kW)", "the ceiling comes from the assessment when only it is given");
+  assert.equal(limitsView(readLimits(states(), {})), null, "nothing is drawn without a source");
+  assert.equal(holdOf(limitStates(), null, "start", { schedule_gate: LIM.schedule_gate }), null, "the schedule gate alone has no say over a manual start, even while the asked power cannot be read");
+  assert.equal(holdOf(limitStates({ gate: "POWER_ABOVE_CAP" }), null, "schedule", { schedule_gate: LIM.schedule_gate }), "the schedule check says the power is above the cap", "but it does hold a schedule");
+});
+
+test("the asked power is the HIGHER of what the slider shows and what the helper holds; an unreadable helper reads as unreadable", () => {
+  assert.equal(askedPowerW(undefined, 2000), 2000);
+  assert.equal(askedPowerW(3500, 2000), 3500, "a value sent and not yet echoed counts");
+  assert.equal(askedPowerW(1000, 2000), 2000, "a lower staged value does not hide what the helper holds");
+  assert.equal(askedPowerW(3500, null), null, "the helper cannot be read: nothing can be judged");
+  assert.equal(askedPowerW(undefined, Number.NaN), null);
+  assert.equal(attrNumber("3000"), 3000);
+  assert.equal(attrNumber(3000.5), 3000.5);
+  assert.equal(attrNumber(" 12 "), 12);
+  for (const bad of ["unavailable", "unknown", "", "12 W", "0x10", null, undefined, {}, Number.NaN]) assert.equal(attrNumber(bad), null, String(bad));
+});
+
+test("the limits view: the four figures with their kinds, Not set and -- where a figure is not there, and one line that says whose limits they are", () => {
+  const ok = limitsView(readLimits(withStates(states(), limitStates()), ALL_SOURCES))!;
+  assert.deepEqual(ok.rows.map((r) => [r.key, r.text, r.kind, r.state]), [["permitted", "3.0 kW", "Reported", "known"], ["ceiling", "3.0 kW", "Reported", "known"], ["proven", "3.0 kW", "Setting", "known"], ["cap", "2.9 kW", "Reported", "known"]]);
+  assert.match(ok.note, /dongle's own limits/);
+  assert.match(ok.note, /only shows them and holds Start back/);
+  const notSet = limitsView(readLimits(withStates(states(), limitStates({ state: "NOT CONFIGURED", permitted: "0" })), ALL_SOURCES))!;
+  assert.deepEqual([notSet.rows[0]!.text, notSet.rows[0]!.state, notSet.rows[0]!.note], ["Not set", "unknown", "The dongle refuses every start until it is set."]);
+  const gone = limitsView(readLimits(withStates(states(), limitStates({ state: "unavailable", assessment: "unavailable", cap: "unavailable" })), ALL_SOURCES))!;
+  assert.deepEqual(gone.rows.map((r) => [r.key, r.text, r.state]), [["permitted", "--", "unknown"], ["ceiling", "--", "unknown"], ["proven", "--", "unknown"], ["cap", "--", "unknown"]]);
+  const above = limitsView(readLimits(withStates(states(), limitStates({ ceiling: "8000", assessment: "ABOVE PROVEN LEVEL" })), ALL_SOURCES))!;
+  assert.equal(above.rows[1]!.note, "Above the proven level.");
+  const onlyCap = limitsView(readLimits(withStates(states(), limitStates()), { schedule_power_cap: LIM.schedule_power_cap }))!;
+  assert.deepEqual(onlyCap.rows.map((r) => r.key), ["cap"]);
+});
+
+test("the view model carries the limits only for a card that was given them, and never while the feature cannot be read or needs you", () => {
+  const withSources = (extra: Put[]) => {
+    const host = fakeHost(states([...limitStates(), ...extra]), NOW, TZ);
+    const core = new ExportingCore(host, noTimers);
+    core.setConfig({ ...CFG, sources: { ...CFG.sources, ...ALL_SOURCES } });
+    return core.compute()!;
+  };
+  assert.equal(viewOf(states()).view.limits, null, "an old configuration has no limits block");
+  assert.equal(withSources([]).view.limits!.rows.length, 4);
+  assert.equal(withSources([[DUMP.active, "unavailable"]]).view.limits, null, "unknown shows no number");
+  assert.equal(withSources([[DUMP.status, "OPERATOR DECISION REQUIRED - x"], [DUMP.snapshot_valid, "on"]]).view.limits, null, "needs you shows no number");
+  for (const s of [RUNNING, [[ds.armed, "on"]], [[DUMP.write_enable, "on"]]] as Put[][]) assert.equal(withSources(s).view.limits!.rows.length, 4);
 });

@@ -2,7 +2,7 @@
 // missing guarded start, a stop level below the reserve or an export that would run into a charging slot all read Not ready or Held, never Ready. Nothing here turns a control on.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { all, text, render } from "../../ecco-session-kit/test/support/walk.ts";
+import { all, byAct, fire, isDisabled, text, render } from "../../ecco-session-kit/test/support/walk.ts";
 import type { El } from "../../ecco-session-kit/test/support/walk.ts";
 import { SLOT_COUNT, touSlotIds } from "../../ecco-energy-actions-card/src/plan/adapter.ts";
 import type { StatesLike } from "../../ecco-session-kit/src/types.ts";
@@ -10,7 +10,8 @@ import { gateIdsOf, normaliseConfig } from "../src/config.ts";
 import type { ExportingConfig } from "../src/config.ts";
 import { ExportingCore } from "../src/core.ts";
 import { checkSlots, slotBlock, slotClash } from "../src/model/slotMargin.ts";
-import { CFG, DUMP, NOW, TZ, fakeHost, noTimers, states, withStates } from "./support/fixtures.ts";
+import { LIMIT_ATTRS, LIMIT_SOURCE_IDS } from "../src/model/limits.ts";
+import { CFG, DUMP, NOW, TZ, ds, fakeHost, noTimers, states, withStates } from "./support/fixtures.ts";
 
 const DEVICE = "ecco_clock_dongle";
 const G = {
@@ -159,4 +160,130 @@ test("the card watches the six slots only when it reads them", () => {
   const off = new ExportingCore(fakeHost(healthy(), NOW, TZ), noTimers);
   off.setConfig(CFG);
   assert.equal(off.ids().some((i) => i.includes("timezone")), false);
+});
+
+// ---- the export limits: Ready is never said for limits that cannot be read, are not set, or sit below what is asked (session cards lane) ---------------------------------
+
+const LIM = LIMIT_SOURCE_IDS;
+type Put = [string, string, Record<string, unknown>?];
+const LGATED: ExportingConfig = { ...GATED, sources: { ...GATED.sources, limits_state: LIM.limits_state, ceiling_assessment: LIM.ceiling_assessment, schedule_power_cap: LIM.schedule_power_cap, schedule_gate: LIM.schedule_gate } };
+
+/** The four sensors as the YAML makes them, calm by default: VALID, 3.0 kW permitted, 3.0 kW ceiling, at the proven 3.0 kW, a schedule cap of 2.9 kW, the gate CLEAR. */
+function limitStates(o: { state?: string; permitted?: unknown; ceiling?: unknown; assessment?: string; proven?: unknown; cap?: string; gate?: string } = {}): Put[] {
+  return [
+    [LIM.limits_state, o.state ?? "VALID", { [LIMIT_ATTRS.permitted]: o.permitted ?? "3000", [LIMIT_ATTRS.ceiling]: o.ceiling ?? "3000" }],
+    [LIM.ceiling_assessment, o.assessment ?? "AT PROVEN LEVEL", { [LIMIT_ATTRS.proven]: o.proven ?? "3000", [LIMIT_ATTRS.ceiling]: o.ceiling ?? "3000" }],
+    [LIM.schedule_power_cap, o.cap ?? "2900"],
+    [LIM.schedule_gate, o.gate ?? "CLEAR"],
+  ];
+}
+
+test("limits in order: the badge still says Ready, and the same card without the limit sources reads exactly as before", () => {
+  const ok = open(healthy(limitStates()), LGATED);
+  assert.equal(pill(ok.tree()), "Ready");
+  assert.equal(ok.core.compute()?.vm.startable, true);
+  assert.equal(pill(open(healthy()).tree()), "Ready", "no limit sources: not judged");
+  assert.equal(pill(open(healthy(limitStates({ state: "INVALID" }))).tree()), "Ready", "limit sensors that the card was not given are not read");
+});
+
+test("never Ready when the limits cannot be read, are not set, are invalid, or the asked power is above the permitted export, the proven level, the cap or the ceiling", () => {
+  const cases: { name: string; put: Put[]; why: string }[] = [
+    { name: "the limits state is unavailable", put: limitStates({ state: "unavailable" }), why: "the export limits cannot be read" },
+    { name: "the limits state is not in the states at all", put: [], why: "the export limits cannot be read" },
+    { name: "NOT CONFIGURED, nothing permitted", put: limitStates({ state: "NOT CONFIGURED", permitted: "0" }), why: "the permitted export is not set" },
+    { name: "VALID but a permitted export of zero", put: limitStates({ permitted: 0 }), why: "the permitted export is not set" },
+    { name: "INVALID", put: limitStates({ state: "INVALID" }), why: "the export limits need setting again" },
+    { name: "AWAITING CONFIRMATION", put: limitStates({ state: "AWAITING CONFIRMATION" }), why: "one export limit still needs setting again" },
+    { name: "the permitted export cannot be read", put: limitStates({ permitted: "unavailable" }), why: "the permitted export cannot be read" },
+    { name: "the power ceiling cannot be read", put: limitStates({ ceiling: "unavailable" }), why: "the power ceiling cannot be read" },
+    { name: "an 8000 W ceiling above the proven level", put: limitStates({ ceiling: "8000", assessment: "ABOVE PROVEN LEVEL" }), why: "the power ceiling (8.0 kW) is above the proven level (3.0 kW)" },
+    { name: "the proven level cannot be read", put: limitStates({ assessment: "UNAVAILABLE" }), why: "the proven level cannot be read" },
+    { name: "the schedule power cap cannot be read", put: limitStates({ cap: "-1" }), why: "the schedule power cap cannot be read" },
+    { name: "3000 W asked, the cap is 2900 W", put: [...limitStates(), [DUMP.export_power, "3000"]], why: "the export power is above the power cap (2.9 kW)" },
+    { name: "the 8000 W placeholder asked", put: [...limitStates(), [DUMP.export_power, "8000"]], why: "the export power is above the permitted export (3.0 kW)" },
+    { name: "above the proven level while the permitted export and cap are placeholders", put: [...limitStates({ permitted: "8000", cap: "8000" }), [DUMP.export_power, "3200"]], why: "the export power is above the proven level (3.0 kW)" },
+    { name: "the export power cannot be read", put: [...limitStates(), [DUMP.export_power, "unavailable"]], why: "the export power cannot be read" },
+  ];
+  for (const c of cases) {
+    const o = open(healthy(c.put), LGATED);
+    const t = o.tree();
+    assert.equal(pill(t), "Not ready", c.name);
+    assert.ok(text(t).includes(`Not ready to start: ${c.why}.`), `${c.name}: said "${c.why}" (got: ${text(t)})`);
+    assert.equal(o.core.compute()?.vm.startable, false, c.name);
+    assert.doesNotMatch(text(t), /sensor\.|number\.|ecco_|NOT CONFIGURED|AWAITING|blocked_by/, `${c.name}: no id or code on screen`);
+  }
+});
+
+test("a value sent and not yet echoed counts against the limits; a lower one does not hide what the helper holds", () => {
+  const o = open(healthy(limitStates()), LGATED);
+  assert.equal(pill(o.tree()), "Ready");
+  o.core.ctl!.io().commit("power", 3500);
+  assert.equal(pill(o.tree()), "Not ready", "3.5 kW was just chosen: above the permitted export");
+  assert.ok(text(o.tree()).includes("the export power is above the permitted export (3.0 kW)"));
+  const low = open(healthy([...limitStates(), [DUMP.export_power, "3500"]]), LGATED);
+  low.core.ctl!.io().commit("power", 1000);
+  assert.equal(pill(low.tree()), "Not ready", "the helper still holds 3.5 kW: the lower staged value does not hide it");
+});
+
+test("armed with limits that hold the start: the badge says Armed, Start is off and says why", () => {
+  const o = open(healthy([...limitStates({ state: "INVALID" }), [DUMP.write_enable, "on"]]), { ...LGATED, open: true });
+  const t = o.tree();
+  assert.equal(pill(t), "Armed");
+  assert.equal(isDisabled(byAct(t, "start")!), true);
+  assert.match(text(t), /Start is off: the export limits need setting again\./);
+  const fine = open(healthy([...limitStates(), [DUMP.write_enable, "on"]]), { ...LGATED, open: true });
+  assert.equal(isDisabled(byAct(fine.tree(), "start")!), false);
+});
+
+function later(put: Put[], cfg: ExportingConfig = LGATED) {
+  const host = fakeHost(healthy(put), NOW, TZ);
+  const core = new ExportingCore(host, noTimers);
+  core.setConfig({ ...cfg, open: true });
+  core.ctl!.mode = "later";
+  return { core, host, tree: (): El => render(core.template()) };
+}
+const armBtn = (t: El): El => byAct(t, "arm-schedule")!;
+
+test("Arm schedule: held by the limits with the reason beside it; otherwise it needs two taps, and one tap sends nothing", () => {
+  const held: { name: string; put: Put[]; why: string }[] = [
+    { name: "the 8000 W placeholder scheduled", put: [...limitStates(), [ds.power, "8000"]], why: "the scheduled power is above the permitted export (3.0 kW)" },
+    { name: "3000 W scheduled against a 2900 W cap", put: [...limitStates(), [ds.power, "3000"]], why: "the scheduled power is above the power cap (2.9 kW)" },
+    { name: "the schedule gate says the power is above the cap", put: limitStates({ gate: "POWER_ABOVE_CAP" }), why: "the schedule check says the power is above the cap" },
+    { name: "the schedule gate cannot be read", put: limitStates({ gate: "unavailable" }), why: "the schedule check cannot be read" },
+    { name: "the limits are invalid", put: limitStates({ state: "INVALID" }), why: "the export limits need setting again" },
+    { name: "the cap cannot be read", put: limitStates({ cap: "unavailable" }), why: "the schedule power cap cannot be read" },
+    { name: "the scheduled power cannot be read", put: [...limitStates(), [ds.power, "unavailable"]], why: "a scheduled value cannot be read" },
+  ];
+  for (const h of held) {
+    const o = later(h.put);
+    const t = o.tree();
+    assert.equal(isDisabled(armBtn(t)), true, h.name);
+    assert.ok(text(t).includes(`Arm schedule is off: ${h.why}.`), `${h.name}: (got ${text(t)})`);
+    fire(armBtn(t), "click");
+    fire(armBtn(o.tree()), "click");
+    assert.deepEqual(o.host.calls, [], `${h.name}: nothing is sent, not even by a forced tap`);
+  }
+  const ok = later(limitStates());
+  assert.equal(isDisabled(armBtn(ok.tree())), false);
+  assert.equal(text(armBtn(ok.tree())), "Arm schedule");
+  fire(armBtn(ok.tree()), "click");
+  assert.deepEqual(ok.host.calls, [], "the first tap sends nothing");
+  assert.equal(text(armBtn(ok.tree())), "Tap again to arm.");
+  fire(armBtn(ok.tree()), "click");
+  assert.deepEqual(ok.host.calls, [{ domain: "input_boolean", service: "turn_on", data: { entity_id: ds.armed } }], "the second tap sends the one arm");
+  // a card with no limit sources judges nothing of its own: the 8000 W placeholder is still the kit's business alone (the dongle and the Home Assistant gate stay the real limits)
+  const old = later([[ds.power, "8000"]], GATED);
+  assert.equal(isDisabled(armBtn(old.tree())), false);
+  assert.doesNotMatch(text(old.tree()), /Arm schedule is off/);
+});
+
+test("Cancel and End and restore are never held or slowed by the limits", () => {
+  const planned = later([...limitStates({ state: "INVALID", cap: "-1" }), [ds.armed, "on"], [ds.start, "2099-01-01 12:00:00"]]);
+  const cancel = byAct(planned.tree(), "cancel-schedule")!;
+  assert.equal(isDisabled(cancel), false);
+  fire(cancel, "click");
+  assert.equal(planned.host.calls.length, 1, "Cancel is one tap, whatever the limits say");
+  const running = open(states([...limitStates({ state: "INVALID" }), [DUMP.active, "on"], [DUMP.write_enable, "on"], [DUMP.status, "ACTIVE - VERIFIED OK"], [DUMP.ends_at, "2026-12-13 12:00:00"]]), { ...LGATED, open: true });
+  const end = byAct(running.tree(), "end")!;
+  assert.equal(isDisabled(end), false, "End and restore is offered while the limits are bad");
 });

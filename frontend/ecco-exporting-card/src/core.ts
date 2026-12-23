@@ -12,6 +12,7 @@ import type { TemplateResult } from "lit";
 import { configIds, gateIdsOf, normaliseConfig } from "./config.ts";
 import { SLOT_COUNT, touSlotIds } from "../../ecco-energy-actions-card/src/plan/adapter.ts";
 import { slotBlock } from "./model/slotMargin.ts";
+import { askedPowerW, limitsGiven, limitsHold, readLimits } from "./model/limits.ts";
 import type { ExportingConfig } from "./config.ts";
 import { FOLD, SCRIPT_REFUSALS } from "./copy.ts";
 import { exportFold } from "./model/fold.ts";
@@ -63,10 +64,28 @@ export class ExportingCore {
         const stop = ctl ? ctl.staged.value("stop_soc", toNumber(states[stopId]?.state), now) : toNumber(states[stopId]?.state);
         const pre = startPrecheck(reserveView(states).pct, stop);
         if (pre !== null) return { startBlock: pre };
+        // the export limits (only the sources the card was given): not readable, not set, invalid, or the asked power above the permitted export, the proven level, the cap or the ceiling.
+        // The card only holds Start back: the dongle and the Home Assistant gate stay the real limits.
+        if (limitsGiven(s)) {
+          const powerId = cfg.dump_to_grid.export_power;
+          const asked = askedPowerW(ctl?.staged.get("power", now), toNumber(states[powerId]?.state));
+          const held = limitsHold(readLimits(states, s), asked, "start");
+          if (held !== null) return { startBlock: held };
+        }
         // UI5: the dongle also refuses an export that would run into a charging slot of the inverter (the card needs the dongle's name to read the six slots)
         const durId = cfg.dump_to_grid.duration;
         const dur = ctl ? ctl.staged.value("duration", toNumber(states[durId]?.state), now) : toNumber(states[durId]?.state);
         return { startBlock: slotBlock(states, cfg.device, now, this.host.timeZone?.(), dur) };
+      },
+      // the same limits judge Arm schedule: a scheduled power above what the cap, the proven level or the permitted export allow is held back before the second tap, and the schedule gate's own
+      // answer (unreadable, a recovery open, the power above its cap) holds it too
+      scheduleBlock: (states, now) => {
+        if (!limitsGiven(s)) return null;
+        const sched = cfg.dump_to_grid.schedule;
+        if (!sched) return null;
+        const ctl = this.ctl;
+        const asked = askedPowerW(ctl?.staged.get("schedule_power", now), toNumber(states[sched.power]?.state));
+        return limitsHold(readLimits(states, s), asked, "schedule");
       },
       scriptRefusal: (code) => SCRIPT_REFUSALS[code] ?? null,
       scriptResultId: () => PLAN_CONTROL_IDS.last_result,

@@ -39,6 +39,19 @@ export interface ExportingSources {
   manual_write?: string;
   /** binary_sensor: the Home Assistant export start gate, when that package is installed (must read on; its blocked_by list says why not). */
   start_gate?: string;
+  /**
+   * The export limits (session cards lane): the four existing sensors of `ecco_dump_limits.yaml` and `ecco_schedule_gate.yaml` (see `LIMIT_SOURCE_IDS` in model/limits.ts for their names).
+   * Each is optional and a source that is not given is not judged, so an old configuration reads exactly as before; a source that IS given and cannot be read, is not set, or says the
+   * limits are not in order keeps the Ready badge, Start and Arm schedule off. The card only shows and checks: the dongle and the Home Assistant schedule gate stay the real limits.
+   */
+  /** sensor: the dongle's limits state (VALID, NOT CONFIGURED, INVALID ...); its attributes carry the permitted export and the power ceiling. */
+  limits_state?: string;
+  /** sensor: the ceiling against the owner's proven level; its attributes carry the proven level. */
+  ceiling_assessment?: string;
+  /** sensor: the most a scheduled export may ask for, in watts. */
+  schedule_power_cap?: string;
+  /** sensor: what the Home Assistant schedule gate would say about an armed Dump schedule (CLEAR or the first blocking reason). */
+  schedule_gate?: string;
 }
 
 export interface ExportingConfig {
