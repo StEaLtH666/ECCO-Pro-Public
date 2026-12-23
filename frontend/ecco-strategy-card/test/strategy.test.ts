@@ -184,6 +184,7 @@ const GENTLE_IDS = {
   gentle_automation: "input_boolean.ecco_gentle_automation_enabled",
   gentle_unattended: "input_boolean.ecco_gentle_unattended_allowed",
   gentle_readiness: "sensor.ecco_readiness_gentle",
+  gentle_readiness_held: "sensor.ecco_readiness_gentle_display",
   gentle_scheduler: "automation.ecco_gentle_nightly_start",
 } as const;
 const gcfg = () => config({ entities: { ...ENTITIES, ...GENTLE_IDS } });
@@ -302,6 +303,54 @@ test("Today before the window opens, on the real evening shapes: the line says E
     assert.ok(tm.detail.includes(line), name);
     assert.equal(tm.steps[0]?.detail === line || tm.steps[0]?.detail.startsWith("ECCO checks when the window opens"), true, name);
   }
+});
+
+// The re-read flicker: for about 5 s of every minute the live comparison fails, so URM_NOT_READY and LIVE_NOT_MATCH join both blocker lists. The display twin of the
+// readiness names them in its held attribute while they have failed for under 20 s. Held, nothing on the card changes; not held (or no twin), Gentle is not ready now.
+const flickerOf = (attended: string, unattended: string, twin: string | null, o: { unattendedSwitch?: string; scheduler?: string } = {}): States => ({
+  ...evening(`URM_NOT_READY,LIVE_NOT_MATCH,${attended}`, `URM_NOT_READY,LIVE_NOT_MATCH,${unattended}`, o),
+  ...(twin === null ? {} : { [GENTLE_IDS.gentle_readiness_held]: s("NOT_READY", { held: twin }) }),
+});
+const HELD_BOTH = "LIVE_NOT_MATCH,URM_NOT_READY";
+const pick = (d: DayModel) => ({ headline: d.headline, detail: d.detail, gentle: d.gentle, dock: d.dock.headline, lanes: d.lanes.lanes.map((l) => [l.key, l.note, l.state, l.segs.map((x) => x.kind)]), steps: d.steps.map((x) => [x.time, x.title, x.detail, x.tag]), allReadable: d.lanes.allReadable });
+
+test("the re-read flicker does not change Today or Tomorrow while the display twin holds it (SC-7); not held, Gentle is not ready now", () => {
+  const early = Date.parse("2030-01-16T00:10:00Z");
+  const shapes: [string, States, (twin: string | null) => States][] = [
+    ["unattended night", EVE_UNATTENDED, (tw) => flickerOf("PLAN_INVALID,OWNER_NOT_PRESENT", "PLAN_INVALID", tw)],
+    ["attended night", EVE_ATTENDED, (tw) => flickerOf("PLAN_INVALID", "PLAN_INVALID,UNATTENDED_NOT_ALLOWED,ALERT_DRILL_STALE", tw, { unattendedSwitch: "off" })],
+    ["session missing", EVE_SESSION, (tw) => flickerOf("PLAN_INVALID,OWNER_NOT_PRESENT", "PLAN_INVALID,UNATTENDED_NOT_ALLOWED,ALERT_DRILL_STALE", tw, { unattendedSwitch: "off" })],
+  ];
+  for (const [name, base, flick] of shapes) {
+    for (const [which, at] of [["today", early], ["tomorrow", EVE]] as const) {
+      const want = pick(day(gmodel(rich(baseStates(at, base)), at), which));
+      assert.deepEqual(pick(day(gmodel(rich(baseStates(at, flick(HELD_BOTH))), at), which)), want, `${name} ${which}: held flicker changes nothing`);
+      for (const tw of ["", null]) {
+        const got = day(gmodel(rich(baseStates(at, flick(tw))), at), which);
+        assert.deepEqual(got.gentle, { who: "inverter", why: "not_ready" }, `${name} ${which} twin ${tw}`);
+        assert.ok(got.detail.includes(COPY.plan.who.detail.not_ready) || got.steps.some((x) => x.detail === COPY.plan.who.detail.not_ready), `${name} ${which} twin ${tw}: not ready now`);
+      }
+    }
+  }
+});
+
+test("a real fault with the nightly start automation off, unreadable or missing is said without any promise of a check at the opening (SC-8)", () => {
+  const early = Date.parse("2030-01-16T00:10:00Z");
+  for (const sc of ["off", "unavailable"]) {
+    const over = { ...EVE_FAULT, [GENTLE_IDS.gentle_scheduler]: s(sc) };
+    for (const [which, at] of [["today", early], ["tomorrow", EVE]] as const) {
+      const d = day(gmodel(rich(baseStates(at, over)), at), which);
+      assert.deepEqual(d.gentle, { who: "inverter", why: "not_ready_no_check" }, `${sc} ${which}`);
+      const text = [d.headline, ...d.detail, ...d.steps.map((x) => x.detail)].join(" | ");
+      assert.ok(text.includes(COPY.plan.who.detail.not_ready_no_check), `${sc} ${which}: ${text}`);
+      assert.ok(!/checks? (again )?when/.test(text), `${sc} ${which}: no check is promised: ${text}`);
+    }
+  }
+  const missing = { ...EVE_FAULT };
+  delete missing[GENTLE_IDS.gentle_scheduler];
+  assert.deepEqual(day(gmodel(rich(baseStates(EVE, missing)), EVE), "tomorrow").gentle, { who: "inverter", why: "not_ready_no_check" });
+  // with the automation on the check at the opening is real and is said
+  assert.deepEqual(day(gmodel(rich(baseStates(EVE, EVE_FAULT)), EVE), "tomorrow").gentle, { who: "inverter", why: "not_ready" });
 });
 
 test("Tomorrow never prints 'Gentle will use' unless ECCO is simply set to start Gentle: the target line then says it is used only if Gentle runs", () => {

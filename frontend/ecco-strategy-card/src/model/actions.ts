@@ -95,6 +95,7 @@ export type GentleWhy =
   | "scheduler_off"
   | "automation_off"
   | "not_ready"
+  | "not_ready_no_check"
   | "unreadable"
   | "not_set_up"
   | "conflict";
@@ -111,6 +112,8 @@ export interface GentleStartIds {
   readiness?: string;
   /** The nightly start automation (on or off). */
   scheduler?: string;
+  /** The display twin of the readiness verdict (sensor.ecco_readiness_gentle_display): its attribute held names the readiness tokens that have been failing for less than 20 s (the re-read flicker). */
+  readinessHeld?: string;
   /** The Gentle working figures (sensor.ecco_gentle_auto_inputs): their first words tell whether the cheap-rate window is open now. */
   autoInputs?: string;
 }
@@ -132,6 +135,22 @@ function blockerList(attrs: Record<string, unknown>, key: string): string[] | nu
   return parts.every((x) => BLOCKER_TOKEN.test(x) && x !== "READINESS_UNREADABLE") ? parts : null;
 }
 
+/** The only two readiness tokens that flip for a few seconds of every minute while the dongle re-reads the inverter settings (the display hold names them in the held attribute of the display twin). */
+const HOLDABLE_TOKENS: readonly string[] = ["LIVE_NOT_MATCH", "URM_NOT_READY"];
+
+/**
+ * The readiness tokens the display twin says are held: failing for less than 20 s, so not yet a fault (its attribute held, comma separated). Only the two
+ * flicker tokens count, whatever the attribute says. A twin that is missing, unreadable or has no held list means nothing is held: nothing is dropped.
+ */
+function heldTokens(states: States, id: string | undefined): string[] {
+  if (!id) return [];
+  const r = readEntity(states, id);
+  if (r.status !== "ok") return [];
+  const v = r.attrs.held;
+  if (typeof v !== "string") return [];
+  return v.split(",").map((x) => x.trim()).filter((x) => HOLDABLE_TOKENS.includes(x));
+}
+
 /** True when the Gentle working figures say that no cheap-rate window is open now (and no manual pair is set): the plan is then not yet derivable, which is the normal state before a window opens. */
 function windowNotOpenYet(states: States, id: string | undefined): boolean {
   const t = id ? readText(states, id) : null;
@@ -145,7 +164,9 @@ function windowNotOpenYet(states: States, id: string | undefined): boolean {
  * on, the nightly start automation is on, and the readiness says a scheduled start can go through, or says so but for the one thing that cannot be
  * true before the window opens: the plan needs a window that contains now, so before every window the verdict reads NOT_READY with the plan the only
  * blocker. That case is worded as a check at the opening ("ECCO checks when the window opens"), never as a certainty. Any other blocker says not
- * ready now (ECCO checks again at the opening). A switch that is off says ECCO will not start it. A missing, unreadable or unrecognised input, a
+ * ready now (ECCO checks again at the opening, said only while the nightly start automation is on: without it nothing checks and no check is promised).
+ * The two readiness tokens that flip for about 5 s of every minute (the dongle re-reading the inverter settings) are ignored while the display twin says they
+ * have not been failing for 20 s, so the answer does not flicker. A switch that is off says ECCO will not start it. A missing, unreadable or unrecognised input, a
  * readiness without its blocker lists, or two inputs that contradict each other say "not known". Nothing here is a plan: it is what the settings say
  * now, and the lines that print it say "if it is still ready then" or "checks when the window opens".
  */
@@ -157,7 +178,7 @@ export function readGentleStart(states: States, ids: GentleStartIds): GentleStar
   if (automation === false) return { who: "inverter", why: "automation_off" };
   if (!ids.readiness) return unknown("not_set_up");
   const rd = readEntity(states, ids.readiness);
-  const verdict = rd.status === "ok" ? rd.state : null;
+  let verdict = rd.status === "ok" ? rd.state : null;
   if (verdict === null || !READINESS_WORDS.includes(verdict)) return unknown("unreadable");
   // a scheduled start also needs the nightly start automation to exist and be on: said (or "not known") before any ECCO or "needs you" answer
   const scheduler = (): GentleStartRead | null => {
@@ -169,22 +190,33 @@ export function readGentleStart(states: States, ids: GentleStartIds): GentleStar
   if (verdict === "NOT_READY") {
     // The real house reads NOT_READY before every window (the plan needs a window that contains now), so the verdict alone says nothing: the two blocker
     // lists do. A scheduled start needs the unattended list clear, or the attended list clear while the commissioning session is on (then it is not a blocker).
-    const attended = blockerList(rd.attrs, "attended_blockers");
-    const unattended = blockerList(rd.attrs, "unattended_blockers");
-    if (attended === null || unattended === null) return unknown("unreadable");
-    const early = windowNotOpenYet(states, ids.autoInputs);
-    const real = (list: readonly string[]): string[] => (early ? list.filter((x) => x !== "PLAN_INVALID") : [...list]);
-    const sessionOn = !attended.includes("OWNER_NOT_PRESENT");
-    const unattendedReal = real(unattended);
-    const attendedReal = real(attended);
-    if (unattendedReal.length === 0 || (sessionOn && attendedReal.length === 0)) {
-      const blocked = scheduler();
-      if (blocked) return blocked;
-      return { who: "ecco", why: unattendedReal.length === 0 ? "pending" : "attended_pending" };
+    const attendedRaw = blockerList(rd.attrs, "attended_blockers");
+    const unattendedRaw = blockerList(rd.attrs, "unattended_blockers");
+    if (attendedRaw === null || unattendedRaw === null) return unknown("unreadable");
+    // The flicker: for about 5 s of every minute the live comparison fails (the dongle re-reads the inverter settings), so LIVE_NOT_MATCH and URM_NOT_READY join
+    // both lists. The display twin names the tokens that have been failing for under 20 s: only those are dropped here, so the answer does not change for those seconds.
+    const held = heldTokens(states, ids.readinessHeld);
+    const attended = attendedRaw.filter((x) => !held.includes(x));
+    const unattended = unattendedRaw.filter((x) => !held.includes(x));
+    // when dropping the held tokens empties a list, the verdict is the ready one (the same rule as the display twin): unattended first, then attended
+    if (unattendedRaw.length > 0 && unattended.length === 0) verdict = "UNATTENDED_READY";
+    else if (attendedRaw.length > 0 && attended.length === 0) verdict = "ATTENDED_READY";
+    else {
+      const early = windowNotOpenYet(states, ids.autoInputs);
+      const real = (list: readonly string[]): string[] => (early ? list.filter((x) => x !== "PLAN_INVALID") : [...list]);
+      const sessionOn = !attended.includes("OWNER_NOT_PRESENT");
+      const unattendedReal = real(unattended);
+      const attendedReal = real(attended);
+      if (unattendedReal.length === 0 || (sessionOn && attendedReal.length === 0)) {
+        const blocked = scheduler();
+        if (blocked) return blocked;
+        return { who: "ecco", why: unattendedReal.length === 0 ? "pending" : "attended_pending" };
+      }
+      // only the commissioning session is missing: switching it on would let the scheduled start through
+      if (!sessionOn && attendedReal.every((x) => x === "OWNER_NOT_PRESENT")) return scheduler() ?? { who: "you", why: "session_off" };
+      // a real fault: ECCO checks again at the opening only if the nightly start automation is there and on, so without it nothing is said about a check
+      return { who: "inverter", why: scheduler() === null ? "not_ready" : "not_ready_no_check" };
     }
-    // only the commissioning session is missing: switching it on would let the scheduled start through
-    if (!sessionOn && attendedReal.every((x) => x === "OWNER_NOT_PRESENT")) return scheduler() ?? { who: "you", why: "session_off" };
-    return { who: "inverter", why: "not_ready" };
   }
   const allowed = ids.unattended ? readOn(states, ids.unattended) : null;
   const blocked = scheduler();
@@ -208,7 +240,7 @@ export function readSources(states: States, cfg: StrategyConfig, intel: IntelRea
   const sug = suggestionsOf(intel, tz);
   return {
     windows: readWindows(states, cfg.entity_prefix),
-    gentleStart: readGentleStart(states, { automation: e.gentle_automation, unattended: e.gentle_unattended, readiness: e.gentle_readiness, scheduler: e.gentle_scheduler, autoInputs: e.gentle_auto_inputs }),
+    gentleStart: readGentleStart(states, { automation: e.gentle_automation, unattended: e.gentle_unattended, readiness: e.gentle_readiness, scheduler: e.gentle_scheduler, autoInputs: e.gentle_auto_inputs, readinessHeld: e.gentle_readiness_held }),
     free: readSchedule(states, "free_power", { armed: e.free_power_armed, start: e.free_power_start, duration: e.free_power_duration, power: e.free_power_power }),
     dump: readSchedule(states, "dump", { armed: e.dump_armed, start: e.dump_start, duration: e.dump_duration, power: e.dump_power, stop: e.dump_stop_soc }),
     overrides: readOverrides(states, nowMs, tz),

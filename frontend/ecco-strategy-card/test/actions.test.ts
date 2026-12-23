@@ -26,6 +26,7 @@ const GENTLE_IDS = {
   gentle_automation: "input_boolean.ecco_gentle_automation_enabled",
   gentle_unattended: "input_boolean.ecco_gentle_unattended_allowed",
   gentle_readiness: "sensor.ecco_readiness_gentle",
+  gentle_readiness_held: "sensor.ecco_readiness_gentle_display",
   gentle_scheduler: "automation.ecco_gentle_nightly_start",
 } as const;
 const gcfg = () => config({ entities: { ...ENTITIES, ...GENTLE_IDS } });
@@ -341,7 +342,7 @@ test("nextPlannedToday: the first action that starts something, never a window c
 // ---- who starts tonight's Gentle charge (the automation switch, the unattended setting, the readiness verdict, the nightly start automation) --------------
 
 const IDS4 = { automation: GENTLE_IDS.gentle_automation, unattended: GENTLE_IDS.gentle_unattended, readiness: GENTLE_IDS.gentle_readiness, scheduler: GENTLE_IDS.gentle_scheduler };
-const IDS5 = { ...IDS4, autoInputs: ENTITIES.gentle_auto_inputs };
+const IDS5 = { ...IDS4, autoInputs: ENTITIES.gentle_auto_inputs, readinessHeld: GENTLE_IDS.gentle_readiness_held };
 const read4 = (a: string | null, u: string | null, r: string | null, sc: string | null, attrs: Record<string, unknown> = {}): GentleStartRead => readGentleStart(gentleInputs(a, u, r, sc, attrs), IDS4);
 
 // What the real packages publish. The readiness verdict reads NOT_READY before every cheap-rate window, because the plan needs a Grid slot that contains now
@@ -367,8 +368,18 @@ function listsOf(sh: Shape): { attended: string; unattended: string; verdict: st
   const verdict = unattended.length === 0 ? "UNATTENDED_READY" : attended.length === 0 ? "ATTENDED_READY" : "NOT_READY";
   return { attended: joinList(attended), unattended: joinList(unattended), verdict };
 }
+/** The display twin of the readiness (sensor.ecco_readiness_gentle_display): its held attribute names the flicker tokens that have been failing for under 20 s. Left out: the twin is not on the dashboard. */
+interface Twin {
+  state: string;
+  attrs: Record<string, unknown>;
+}
+const HELD_BOTH = "LIVE_NOT_MATCH,URM_NOT_READY";
+const twinOf = (held: string): Twin => ({ state: "NOT_READY", attrs: { held, source: "sensor.ecco_readiness_gentle" } });
+/** The two tokens that flip for about 5 s of every minute while the dongle re-reads the inverter settings (the live comparison fails): both land in both blocker lists. */
+const FLICK = ["URM_NOT_READY", "LIVE_NOT_MATCH"];
+const withFlick = (sh: Shape): Shape => ({ ...sh, common: [...sh.common, ...FLICK] });
 /** The Gentle sensors of one real-package situation: the three switches, the readiness verdict with both lists, and the Gentle working figures. */
-function houseStates(sh: Shape, o: { automation?: string | null; scheduler?: string | null; auto?: string | null; lists?: { attended?: string | null; unattended?: string | null }; verdict?: string } = {}): States {
+function houseStates(sh: Shape, o: { automation?: string | null; scheduler?: string | null; auto?: string | null; lists?: { attended?: string | null; unattended?: string | null }; verdict?: string; twin?: Twin } = {}): States {
   const l = listsOf(sh);
   const attrs: Record<string, unknown> = {};
   const aList = o.lists && "attended" in o.lists ? o.lists.attended : l.attended;
@@ -379,6 +390,7 @@ function houseStates(sh: Shape, o: { automation?: string | null; scheduler?: str
   st[ENTITIES.gentle_auto_inputs] = s(o.auto === undefined ? BEFORE_WINDOW : (o.auto as string));
   if (o.auto === null) delete st[ENTITIES.gentle_auto_inputs];
   st["input_boolean.ecco_commissioning_session"] = s(sh.session ? "on" : "off");
+  if (o.twin) st[GENTLE_IDS.gentle_readiness_held] = s(o.twin.state, o.twin.attrs);
   return st;
 }
 const readHouse = (sh: Shape, o: Parameters<typeof houseStates>[1] = {}): GentleStartRead => readGentleStart(houseStates(sh, o), IDS5);
@@ -409,7 +421,30 @@ test("who starts the charge: the named cases, in the words of the owner's three 
     ["the plan is blocked while the working figures are fine", readHouse(UNATTENDED_NIGHT, { auto: autoInputs() }), { who: "inverter", why: "not_ready" }],
     ["the plan is blocked and the working figures cannot be read: the window cannot be told apart from a fault", readHouse(UNATTENDED_NIGHT, { auto: "unavailable" }), { who: "inverter", why: "not_ready" }],
     ["the working figures are not on the dashboard", readHouse(UNATTENDED_NIGHT, { auto: null }), { who: "inverter", why: "not_ready" }],
+    // SC-8: a real fault is "checked again at the opening" only while the nightly start automation is there and on; without it nothing checks, so no check is promised
+    ["a real fault and the nightly start automation off", readHouse({ ...UNATTENDED_NIGHT, common: ["RECOVERY_LATCH", "PLAN_INVALID"] }, { scheduler: "off" }), { who: "inverter", why: "not_ready_no_check" }],
+    ["a real fault and the nightly start automation cannot be read", readHouse({ ...UNATTENDED_NIGHT, common: ["RECOVERY_LATCH", "PLAN_INVALID"] }, { scheduler: "unavailable" }), { who: "inverter", why: "not_ready_no_check" }],
+    ["a real fault and the nightly start automation is missing", readHouse({ ...UNATTENDED_NIGHT, common: ["RECOVERY_LATCH", "PLAN_INVALID"] }, { scheduler: null }), { who: "inverter", why: "not_ready_no_check" }],
+    ["a real fault and the nightly start automation is not configured", readGentleStart(houseStates({ ...UNATTENDED_NIGHT, common: ["RECOVERY_LATCH", "PLAN_INVALID"] }), { automation: IDS5.automation, unattended: IDS5.unattended, readiness: IDS5.readiness, autoInputs: IDS5.autoInputs }), { who: "inverter", why: "not_ready_no_check" }],
     ["the evening but the nightly start automation is off", readHouse(UNATTENDED_NIGHT, { scheduler: "off" }), { who: "you", why: "scheduler_off" }],
+    // SC-7: the re-read flicker (LIVE_NOT_MATCH and URM_NOT_READY in both lists for about 5 s of every minute) is ignored while the display twin holds it (under 20 s)
+    ["the evening, flicker held: the answer is the unchanged one (unattended night)", readHouse(withFlick(UNATTENDED_NIGHT), { twin: twinOf(HELD_BOTH) }), { who: "ecco", why: "pending" }],
+    ["the evening, flicker held: attended night", readHouse(withFlick(ATTENDED_NIGHT), { twin: twinOf(HELD_BOTH) }), { who: "ecco", why: "attended_pending" }],
+    ["the evening, flicker held: session missing", readHouse(withFlick(SESSION_MISSING), { twin: twinOf(HELD_BOTH) }), { who: "you", why: "session_off" }],
+    ["the evening, flicker held, nightly start off", readHouse(withFlick(UNATTENDED_NIGHT), { twin: twinOf(HELD_BOTH), scheduler: "off" }), { who: "you", why: "scheduler_off" }],
+    ["the evening, flicker not held (failing longer): a real fault", readHouse(withFlick(UNATTENDED_NIGHT), { twin: twinOf("") }), { who: "inverter", why: "not_ready" }],
+    ["the evening, flicker and the twin is not on the dashboard: nothing is dropped", readHouse(withFlick(UNATTENDED_NIGHT)), { who: "inverter", why: "not_ready" }],
+    ["the evening, flicker and the twin is unavailable: nothing is dropped", readHouse(withFlick(UNATTENDED_NIGHT), { twin: { state: "unavailable", attrs: { held: HELD_BOTH } } }), { who: "inverter", why: "not_ready" }],
+    ["the evening, flicker and the twin has no held attribute: nothing is dropped", readHouse(withFlick(UNATTENDED_NIGHT), { twin: { state: "NOT_READY", attrs: {} } }), { who: "inverter", why: "not_ready" }],
+    ["the evening, flicker and the held attribute is not text: nothing is dropped", readHouse(withFlick(UNATTENDED_NIGHT), { twin: { state: "NOT_READY", attrs: { held: 5 } } }), { who: "inverter", why: "not_ready" }],
+    ["the evening, only one flicker token held while the other fails longer", readHouse(withFlick(UNATTENDED_NIGHT), { twin: twinOf("LIVE_NOT_MATCH") }), { who: "inverter", why: "not_ready" }],
+    ["the evening, flicker held but a real fault stays", readHouse({ ...withFlick(UNATTENDED_NIGHT), common: ["RECOVERY_LATCH", "PLAN_INVALID", ...FLICK] }, { twin: twinOf(HELD_BOTH) }), { who: "inverter", why: "not_ready" }],
+    ["a held list that names a real fault drops nothing but the two flicker tokens", readHouse({ ...UNATTENDED_NIGHT, common: ["RECOVERY_LATCH", "PLAN_INVALID", ...FLICK] }, { twin: twinOf("RECOVERY_LATCH," + HELD_BOTH) }), { who: "inverter", why: "not_ready" }],
+    ["the window is open, flicker held: the ready answer, as without the flicker", readHouse({ ...UNATTENDED_NIGHT, common: [...FLICK] }, { auto: autoInputs(), twin: twinOf(HELD_BOTH) }), { who: "ecco", why: "ready" }],
+    ["the window is open, flicker held, attended night", readHouse({ ...ATTENDED_NIGHT, common: [...FLICK] }, { auto: autoInputs(), twin: twinOf(HELD_BOTH) }), { who: "ecco", why: "attended" }],
+    ["the window is open, flicker held, nightly start off", readHouse({ ...UNATTENDED_NIGHT, common: [...FLICK] }, { auto: autoInputs(), twin: twinOf(HELD_BOTH), scheduler: "off" }), { who: "you", why: "scheduler_off" }],
+    ["the window is open, flicker not held: not ready now", readHouse({ ...UNATTENDED_NIGHT, common: [...FLICK] }, { auto: autoInputs(), twin: twinOf("") }), { who: "inverter", why: "not_ready" }],
+    ["the window is open, flicker held, session missing and unattended not allowed: needs the session", readHouse({ ...SESSION_MISSING, common: [...FLICK] }, { auto: autoInputs(), twin: twinOf(HELD_BOTH) }), { who: "you", why: "session_off" }],
     ["the evening but the nightly start automation cannot be read", readHouse(UNATTENDED_NIGHT, { scheduler: "unavailable" }), { who: "unknown", why: "unreadable" }],
     ["the evening but the nightly start automation is missing", readHouse(UNATTENDED_NIGHT, { scheduler: null }), { who: "unknown", why: "unreadable" }],
     ["the evening with the session missing and the nightly start automation off", readHouse(SESSION_MISSING, { scheduler: "off" }), { who: "you", why: "scheduler_off" }],
@@ -460,7 +495,8 @@ test("who starts the charge: every switch, allowed and readiness combination, un
     if (a === "off") assert.deepEqual(got, { who: "inverter", why: "automation_off" }, name);
     if (a !== "on" && a !== "off") assert.deepEqual(got, { who: "unknown", why: "unreadable" }, name);
     if (a === "on" && !["UNATTENDED_READY", "ATTENDED_READY", "NOT_READY"].includes(r ?? "")) assert.deepEqual(got, { who: "unknown", why: "unreadable" }, name);
-    if (a === "on" && r === "NOT_READY") assert.deepEqual(got, { who: "inverter", why: "not_ready" }, name);
+    // a real fault: the check at the opening is promised only while the nightly start automation is on (SC-8)
+    if (a === "on" && r === "NOT_READY") assert.deepEqual(got, { who: "inverter", why: sc === "on" ? "not_ready" : "not_ready_no_check" }, name);
     if (a === "on" && (r === "UNATTENDED_READY" || r === "ATTENDED_READY") && sc === "off") assert.deepEqual(got, { who: "you", why: "scheduler_off" }, name);
     // "you" is never said while a switch cannot be read; "unknown" is never an inverter or an ECCO statement
     if (got.who === "you") assert.ok(a === "on", name);
@@ -475,20 +511,25 @@ test("who starts the charge, on every shape the real packages publish (session, 
   const AUTOS: [string, string | null][] = [["before the window", BEFORE_WINDOW], ["working figures fine", autoInputs()], ["another cause", "BAD;TARGET_INVALID;x"], ["no state", null], ["unavailable", "unavailable"]];
   let n = 0;
   const promised = new Set<string>();
-  for (const common of COMMONS) for (const session of [true, false]) for (const allowed of [true, false]) for (const alertOk of [true, false]) for (const [aname, auto] of AUTOS) for (const sc of ["on", "off", "unavailable", null]) {
+  // the flicker tokens in both lists: absent, held by the display twin (then the answer is the one without them), not held, or no twin at all (then they count as real faults)
+  const FLICKERS = ["none", "held", "not_held", "no_twin"] as const;
+  for (const common of COMMONS) for (const session of [true, false]) for (const allowed of [true, false]) for (const alertOk of [true, false]) for (const [aname, auto] of AUTOS) for (const sc of ["on", "off", "unavailable", null]) for (const flick of FLICKERS) {
     n += 1;
-    const sh: Shape = { session, allowed, alertOk, common };
-    const l = listsOf(sh);
-    const got = readHouse(sh, { auto, scheduler: sc });
-    const name = JSON.stringify({ sh, aname, sc, verdict: l.verdict, got });
+    const sh: Shape = { session, allowed, alertOk, common: flick === "none" ? common : [...common, ...FLICK] };
+    // the shape the answer must be the one of: without the flicker tokens when they are held, otherwise the shape as listed
+    const eff: Shape = flick === "held" ? { session, allowed, alertOk, common } : sh;
+    const l = listsOf(eff);
+    const twin = flick === "held" ? twinOf(HELD_BOTH) : flick === "not_held" ? twinOf("") : undefined;
+    const got = readHouse(sh, { auto, scheduler: sc, twin });
+    const name = JSON.stringify({ sh, aname, sc, flick, verdict: l.verdict, got });
     const early = auto === BEFORE_WINDOW;
-    const realCommon = common.filter((x) => !(early && x === "PLAN_INVALID"));
+    const realCommon = eff.common.filter((x) => !(early && x === "PLAN_INVALID"));
     // the scheduler gate first (unknown when it cannot be read, needs you when it is off), then the answer of the verdict
     let want: GentleStartRead;
     const gate: GentleStartRead | null = sc === "off" ? { who: "you", why: "scheduler_off" } : sc === "on" ? null : { who: "unknown", why: "unreadable" };
     if (l.verdict === "UNATTENDED_READY") want = gate ?? { who: "ecco", why: "ready" };
     else if (l.verdict === "ATTENDED_READY") want = gate ?? { who: "ecco", why: "attended" };
-    else if (realCommon.length > 0) want = { who: "inverter", why: "not_ready" };
+    else if (realCommon.length > 0) want = { who: "inverter", why: sc === "on" ? "not_ready" : "not_ready_no_check" };
     else if (allowed && alertOk) want = gate ?? { who: "ecco", why: "pending" };
     else if (session) want = gate ?? { who: "ecco", why: "attended_pending" };
     else want = gate ?? { who: "you", why: "session_off" };
@@ -500,7 +541,7 @@ test("who starts the charge, on every shape the real packages publish (session, 
       assert.deepEqual(realCommon, [], name);
     }
   }
-  assert.equal(n, COMMONS.length * 2 * 2 * 2 * AUTOS.length * 4);
+  assert.equal(n, COMMONS.length * 2 * 2 * 2 * AUTOS.length * 4 * FLICKERS.length);
   assert.deepEqual([...promised].sort(), ["attended", "attended_pending", "pending", "ready"], "ECCO is named in exactly these four ways");
 });
 
@@ -523,7 +564,7 @@ test("the Gentle lane is a plan only as far as ECCO is set to start Gentle: hatc
     const l = tomorrow(wordsOf("ecco", why));
     assert.deepEqual([l.segs.map((x) => x.kind), l.note, l.state], [["planned"], note, "ok"], why);
   }
-  for (const [why, note] of [["automation_off", "Not planned: Gentle automation is off"], ["not_ready", "Not planned: Gentle is not ready now"]] as const) {
+  for (const [why, note] of [["automation_off", "Not planned: Gentle automation is off"], ["not_ready", "Not planned: Gentle is not ready now"], ["not_ready_no_check", "Not planned: Gentle is not ready now"]] as const) {
     const l = tomorrow(wordsOf("inverter", why));
     assert.deepEqual([l.segs.length, l.note, l.state], [0, note, "empty"], why);
   }
@@ -569,6 +610,7 @@ test("the window step by who: Gentle only when ECCO is set to start it; otherwis
     [wordsOf("you", "scheduler_off"), "Cheap-rate window opens", "ECCO's nightly Gentle start is switched off, so ECCO will not start it by itself. The inverter charges on its own schedule unless you start Gentle.", "Needs you", "Cheap-rate window closes", "The inverter's own charging schedule ends."],
     [wordsOf("inverter", "automation_off"), "Cheap-rate window opens", "Gentle automation is off, so ECCO will not start Gentle. The inverter charges by itself on its own schedule.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
     [wordsOf("inverter", "not_ready"), "Cheap-rate window opens", "Gentle is not ready now. ECCO checks again when the window opens, and starts it only if it is ready then. Otherwise the inverter charges by itself on its own schedule.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
+    [wordsOf("inverter", "not_ready_no_check"), "Cheap-rate window opens", "Gentle is not ready now. The inverter charges by itself on its own schedule.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
     [wordsOf("unknown", "unreadable"), "Cheap-rate window opens", "Whether ECCO will start Gentle cannot be told right now. The inverter's own schedule charges in this window.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
     [wordsOf("unknown", "not_set_up"), "Cheap-rate window opens", "Whether ECCO will start Gentle is not set up on this dashboard. The inverter's own schedule charges in this window.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
     [wordsOf("unknown", "conflict"), "Cheap-rate window opens", "Gentle's settings disagree, so whether ECCO will start it cannot be told. The inverter's own schedule charges in this window.", null, "Cheap-rate window closes", "The inverter's own charging schedule ends."],
@@ -632,4 +674,16 @@ test("before the window the card says ECCO checks at the opening; once the windo
   // 00:35 with a fault that the opening did not clear: said as not ready
   const stuck = houseStates({ ...UNATTENDED_NIGHT, common: ["URM_NOT_READY"] }, { auto: autoInputs() });
   assert.deepEqual(noteAt(stuck, opened), ["inverter/not_ready", "Not planned: Gentle is not ready now", ""]);
+  // SC-7: for about 5 s of every minute the live comparison fails and both tokens join both lists. Held by the display twin: the lane keeps its bar and its words
+  // (evening and open window alike); not held (failing for 20 s or more) or no twin: not ready now.
+  for (const [name, sh, at, auto, want] of [
+    ["evening, unattended night", UNATTENDED_NIGHT, early, undefined, ["ecco/pending", "ECCO checks when it opens, window 00:30 to 05:30", "planned"]],
+    ["evening, attended night", ATTENDED_NIGHT, early, undefined, ["ecco/attended_pending", "ECCO checks when it opens, with you there, window 00:30 to 05:30", "planned"]],
+    ["open window, unattended night", { ...UNATTENDED_NIGHT, common: [] }, opened, autoInputs(), ["ecco/ready", "window 00:30 to 05:30", "planned"]],
+  ] as [string, Shape, number, string | undefined, [string, string, string]][]) {
+    const base = noteAt(houseStates(sh, { auto }), at);
+    assert.deepEqual(base, want, name);
+    assert.deepEqual(noteAt(houseStates(withFlick(sh), { auto, twin: twinOf(HELD_BOTH) }), at), base, `${name}: held flicker changes nothing`);
+    for (const twin of [twinOf(""), undefined]) assert.deepEqual(noteAt(houseStates(withFlick(sh), { auto, twin }), at), ["inverter/not_ready", "Not planned: Gentle is not ready now", ""], `${name}: not held`);
+  }
 });

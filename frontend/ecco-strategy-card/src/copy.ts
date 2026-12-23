@@ -221,6 +221,7 @@ export const COPY = {
         scheduler_off: "needs you to start it, window {a} to {b}",
         automation_off: "Not planned: Gentle automation is off",
         not_ready: "Not planned: Gentle is not ready now",
+        not_ready_no_check: "Not planned: Gentle is not ready now",
         unreadable: "Not known: Gentle's settings cannot be read",
         not_set_up: "Not known: not set up on this dashboard",
         conflict: "Not known: Gentle's settings disagree",
@@ -234,6 +235,8 @@ export const COPY = {
         scheduler_off: "ECCO's nightly Gentle start is switched off, so ECCO will not start it by itself. The inverter charges on its own schedule unless you start Gentle.",
         automation_off: "Gentle automation is off, so ECCO will not start Gentle. The inverter charges by itself on its own schedule.",
         not_ready: "Gentle is not ready now. ECCO checks again when the window opens, and starts it only if it is ready then. Otherwise the inverter charges by itself on its own schedule.",
+        // the nightly start automation is off, unreadable or missing, so nothing checks at the opening: no check is promised
+        not_ready_no_check: "Gentle is not ready now. The inverter charges by itself on its own schedule.",
         unreadable: "Whether ECCO will start Gentle cannot be told right now. The inverter's own schedule charges in this window.",
         not_set_up: "Whether ECCO will start Gentle is not set up on this dashboard. The inverter's own schedule charges in this window.",
         conflict: "Gentle's settings disagree, so whether ECCO will start it cannot be told. The inverter's own schedule charges in this window.",

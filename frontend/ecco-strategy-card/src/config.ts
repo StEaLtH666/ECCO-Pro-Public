@@ -4,7 +4,7 @@
 // own (ecco-intel-entities/1), held as defaults inside the Intelligence card source that this card imports, so the dashboard YAML
 // never names them (data map F-5). Every key below is optional: an entity that is not configured reads as "not set up", and the
 // figure that needs it says so (never a number). The four gentle_* keys that say who starts tonight's Gentle charge (automation switch, unattended
-// setting, readiness verdict, nightly start automation) are optional too: without any of them the card says it cannot tell, never that ECCO will start Gentle.
+// setting, readiness verdict, nightly start automation) are optional too (as is gentle_readiness_held, the display twin of the readiness whose held attribute names the flicker tokens to ignore): without any of them the card says it cannot tell, never that ECCO will start Gentle.
 //
 //   view      both | today | tomorrow | tomorrow-dock     the two docks in one card, one dock, or the small Home dock
 //   mode      production (default) | geek                  geek adds the technical words, the reason codes and the entity ids
@@ -34,6 +34,7 @@ export const ENTITY_KEYS = [
   "gentle_automation",
   "gentle_unattended",
   "gentle_readiness",
+  "gentle_readiness_held",
   "gentle_scheduler",
   // overrides that hold ECCO back
   "plan_export_hold",
