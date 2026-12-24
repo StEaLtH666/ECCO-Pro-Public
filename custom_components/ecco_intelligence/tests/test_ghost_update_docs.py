@@ -137,8 +137,11 @@ STACKED_KIT_SUMS = {"nosha": "c0a22729441156ead482d5d03ac566146f281309d27297c10e
 # two-read): the stacked kit plus V1_ADDED_FILES, and changed sources. The two documents describe the Ghost update as installed, so
 # when the tree builds THIS kit the documents are checked against the kit without the added files (the facts of the kit they describe);
 # the pin below keeps every later change of the kit a deliberate edit, as for the other two.
-V1_KIT_SUMS = {"nosha": "d109e26cbe7654ba267ebc2b177b05fe98146c3b13629b5f522bb90a117977a2",
-               "fixed": "c89c66beccda22962a83796f26a69948bf06dee7bf2c623bb12d7a8db1d68599"}
+# Re-pinned for the ramp23 integration (six lanes merged onto the v1 release candidate): the kit builds 38 vendored modules and 21
+# integration files (61 files). V1_ADDED_FILES below is unchanged, so the documents are still checked against the kit without those
+# three files (36 vendored modules, 20 integration files, 58 files).
+V1_KIT_SUMS = {"nosha": "994eacaf3f80c2270425827bbebabcc6bd954f197c996900a57621b0224ab5bf",
+               "fixed": "7641b3397f5507bcdb35cdba4e75cf53445295f5e05c00cbeffc595c3cfdc8cc"}
 V1_ADDED_FILES = ("_vendor/intelligence/solar_input.py", "_vendor/intelligence/advice_vs_ran.py", "runtime/scoring_link.py")
 OPEN_AT_WRITING = ("P1", "P4", "P5", "P7", "P9")
 CLOSED_AT_WRITING = ("P2", "P3", "P6", "P8")

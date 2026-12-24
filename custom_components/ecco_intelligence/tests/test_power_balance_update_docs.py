@@ -155,8 +155,11 @@ GHOST_KIT_SUMS = {"nosha": "ec9f31955ef635e8bf3f02c690f26b86cfecb5982f5b49779608
 # deliberate edit of the pins.
 STACKED_KIT_SUMS = {"nosha": "c0a22729441156ead482d5d03ac566146f281309d27297c10e65bbc598fba64b",
                     "fixed": "4e3cb4bb6a4dc152eb56861734dbe64a0934732fcb30ae3be1dcef44dcb98208"}
-V1_KIT_SUMS = {"nosha": "d109e26cbe7654ba267ebc2b177b05fe98146c3b13629b5f522bb90a117977a2",
-               "fixed": "c89c66beccda22962a83796f26a69948bf06dee7bf2c623bb12d7a8db1d68599"}
+# Re-pinned for the ramp23 integration (six lanes merged onto the v1 release candidate): the kit builds 38 vendored modules and 21
+# integration files (61 files). V1_ADDED_FILES below is unchanged, so the documents are still checked against the kit without those
+# three files (36 vendored modules, 20 integration files, 58 files).
+V1_KIT_SUMS = {"nosha": "994eacaf3f80c2270425827bbebabcc6bd954f197c996900a57621b0224ab5bf",
+               "fixed": "7641b3397f5507bcdb35cdba4e75cf53445295f5e05c00cbeffc595c3cfdc8cc"}
 V1_ADDED_FILES = ("_vendor/intelligence/solar_input.py", "_vendor/intelligence/advice_vs_ran.py", "runtime/scoring_link.py")
 BASE_GATES_SHA = "659239f3cca7393d3e82b779a504075c9b6291403195923757712016f591305b"  # runtime/gates.py in the Ghost kit (and the merged base's)
 OPEN_AT_WRITING = ("P4", "P5", "P7")

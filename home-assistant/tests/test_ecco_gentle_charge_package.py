@@ -1799,9 +1799,12 @@ def overclaim_problems(label: str, body: str, need: tuple = ()) -> list[str]:
 def segments(text: str, head: str) -> dict[str, tuple[str, tuple]]:
     """The places that describe the two layers: (text, the statements that must stand)."""
     limit14 = block(PLANCORE_README, "14. **Hold battery's", "15. **")
-    # the first CHANGELOG bullet under "### Added" of [Unreleased] is this change's: the text between its start and the next bullet
+    # this change's CHANGELOG bullet is found by its own opening words, wherever the other lanes' bullets put it under "### Added": the text
+    # between its start and the next bullet. The opening must occur exactly once in the file; when it is absent or repeated the entry is
+    # empty and the 'lacks' checks fail closed.
+    opening = "- **Gentle charge: the guarded start re-reads the plan overrides just before the START press"
     added = CHANGELOG[CHANGELOG.find("### Added"):] if "### Added" in CHANGELOG else ""
-    i = added.find("\n- **")
+    i = added.find("\n" + opening) if CHANGELOG.count(opening) == 1 else -1
     j = added.find("\n- **", i + 5) if i >= 0 else -1
     entry = added[i:j] if i >= 0 and j >= 0 else ""
     return {
