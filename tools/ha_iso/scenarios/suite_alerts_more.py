@@ -928,6 +928,8 @@ def s_import(c) -> None:
         rec.check("import.g.allowed", "while only the 10.5 kW WARN is on (10.7 kW, the 11 kW sensor off) the reset is ALLOWED: the latch is cleared and the key list emptied; the WARN does not block it",
                   ok_off and ok_warn and c.only_latch(None) and lab.state("binary_sensor.ecco_alert_active") == "off" and lab.state(IMP_H1B) == "on" and "IMPORT_ELEVATED" not in c.keys(), (ok_off, ok_warn, c.latches(), c.keys()))
         lab.engine(house_w=450)
+        # Let the 10.5 kW sensor read off (its 30 s clear delay) before the next case: h1 needs its own off-to-on edge, else the dip is too short and its first RAISE never comes (carry-over, as case h1 ends below).
+        lab.wait_state(IMP_H1B, "off", 60)
         c.clean()
 
     # ---- (h1) an automation reload with the WARN open: the resync lists it again like the other keys

@@ -25,6 +25,7 @@ from .lab import Lab, dz
 NAME = "clocks"
 BUILD = {"clock": "2026-12-15T02:30:00+00:00", "seed": "permissive_cfe3643"}
 SECTIONS = ["ticks", "trust", "night", "missed", "skip"]
+MISSED_TOLD_POLL_S = 720      # the missed-night notice is due 660 s after the due time (ecco_nightly_missed_told in ecco_gentle_nightly.yaml): 00:41:00 for the 00:30 window; the sections that wait for it poll this long (job limit 2400 s)
 SECTION_CLOCKS = {"ticks": "2026-12-15T02:30:00+00:00", "trust": "2026-12-15T13:30:00+00:00", "night": "2026-12-15T00:25:30+00:00", "missed": "2026-12-15T00:29:50+00:00", "skip": "2026-12-15T06:40:20+00:00"}
 
 
@@ -107,10 +108,11 @@ def s_missed(lab: Lab, rec) -> None:
     c = make_ctx(lab, rec)
     m = c.mark()
     t0 = time.time()
-    while time.time() - t0 < 330:
+    while time.time() - t0 < MISSED_TOLD_POLL_S:      # the owner is told 660 s after the due time (00:41:00 for the 00:30 window; ecco_nightly_missed_told), so the poll must outlast that
         if lab.state("input_text.ecco_nightly_last_result") not in (None, "", "unknown") or lab.state(dz("binary_sensor", "gentle_charge_active")) == "on":
             break
         time.sleep(2.0)
+    waited_s = round(time.time() - t0)
     time.sleep(10.0)
     res = lab.state("input_text.ecco_nightly_last_result") or ""
     eid = lab.automation("ecco_gentle_nightly_start")
@@ -118,12 +120,12 @@ def s_missed(lab: Lab, rec) -> None:
     rec.note(f"MEASURED: the HA start was captured as {lab.state('input_datetime.ecco_nightly_ha_start')} (clock now {lab.utcnow().strftime('%H:%M:%S')}); the nightly automation last_triggered {lab.attr(eid, 'last_triggered') if eid else None}; its traces: " + "; ".join(f"{r['timestamp']['start'][11:19]} {r['script_execution']} {r.get('last_step')}" for r in tr)
              + f"; last attempt {lab.state('input_text.ecco_nightly_last_attempt')}; window {lab.state('sensor.ecco_gentle_window_start')}; readiness {lab.state('sensor.ecco_readiness_gentle')} {lab.state('sensor.ecco_readiness_gentle_blockers')}; notices {[k for k in lab.persistent() if 'nightly' in k]}")
     rec.check("missed.nostart", "nothing was started: the simulated dongle holds no lease", lab.state(dz("binary_sensor", "gentle_charge_active")) != "on" and not lab.sim("state").get("lease"), res[:120])
-    rec.check("missed.reason", "the owner is told that tonight's start was MISSED and why (the result text names it; the header: every outcome that is not a normal start is told)", "MISSED" in res.upper(), res[:200])
-    if "MISSED" not in res.upper():
-        rec.defect("H2-NS-01", "MINOR", "COMMISSION", "When Home Assistant starts a few seconds before the Gentle window opens and the due time therefore falls before its first trusted time (the R9 rule), nothing is started (correct) but NO result is written: input_text.ecco_nightly_last_result stays empty and no notice or INFO alert tells the owner that tonight's start was skipped as missed (the header says every outcome that is not a normal start is told). The owner sees the charge simply not happen.", "clocks suite section missed (MEASURED: the nightly automation left no trace, see the notes of the section)")
+    rec.check("missed.reason", "the owner is told that tonight's start was MISSED and why, by 00:41 (660 s after the 00:30 due time, the designed time; the result text names it; the header: every outcome that is not a normal start is told)", "MISSED" in res.upper(), res[:200])
+    if "MISSED" not in res.upper() and waited_s >= MISSED_TOLD_POLL_S:      # only when the owner is STILL not told after the whole wait (the designed telling is at 00:41, 660 s after the due time)
+        rec.defect("H2-NS-01", "MINOR", "COMMISSION", f"When Home Assistant starts a few seconds before the Gentle window opens and the due time therefore falls before its first trusted time (the R9 rule), nothing is started (correct) but the owner is NOT told by 00:41 (the designed time, 660 s after the due time) nor within the whole {waited_s} s wait of this section: input_text.ecco_nightly_last_result stays empty and no notice or INFO alert tells the owner that tonight's start was skipped as missed (the header says every outcome that is not a normal start is told). The owner sees the charge simply not happen.", "clocks suite section missed (MEASURED: the nightly automation left no trace, see the notes of the section)")
     rec.note("nightly result: " + res[:240])
     told = [e for e in c.events("ALR_GENTLE_NIGHT", since=m)]
-    rec.check("missed.told", "the owner is told once, quietly (INFO ALR_GENTLE_NIGHT), and nothing louder", len(told) <= 1 and all(e["data"]["level"] == "INFO" for e in told), [e["data"]["level"] for e in told])
+    rec.check("missed.told", "the owner is told once, quietly: exactly ONE alert ALR_GENTLE_NIGHT, at level INFO, and nothing louder (none at all, or two, fails)", len(told) == 1 and all(e["data"]["level"] == "INFO" for e in told), [e["data"]["level"] for e in told])
 
 
 def s_ticks(lab: Lab, rec) -> None:
@@ -277,10 +279,11 @@ def _edge(lab: Lab, rec, tag: str) -> None:
     c = make_ctx(lab, rec)
     m = c.mark()
     t0 = time.time()
-    while time.time() - t0 < 360:
+    while time.time() - t0 < MISSED_TOLD_POLL_S:      # a skipped night is told 660 s after the due time (00:41:00 for the 00:30 window; ecco_nightly_missed_told), so the poll must outlast that
         if lab.state("input_text.ecco_nightly_last_result") not in (None, "", "unknown") or lab.state(dz("binary_sensor", "gentle_charge_active")) == "on":
             break
         time.sleep(2.0)
+    waited_s = round(time.time() - t0)
     time.sleep(8.0)
     res = lab.state("input_text.ecco_nightly_last_result") or ""
     res = "" if res in ("unknown", "unavailable") else res
@@ -288,9 +291,9 @@ def _edge(lab: Lab, rec, tag: str) -> None:
     eid = lab.automation("ecco_gentle_nightly_start")
     tr = lab.ha.ws({"type": "trace/list", "domain": "automation", "item_id": "ecco_gentle_nightly_start"}).get("result") or []
     rec.note(f"{tag}: HA start captured {lab.state('input_datetime.ecco_nightly_ha_start')}, clock now {lab.utcnow().strftime('%H:%M:%S')}, started {started}, nightly result {res[:150]!r}, traces " + "; ".join(f"{r['timestamp']['start'][11:19]} {r['script_execution']} {r.get('last_step')}" for r in tr) + f"; readiness {lab.state('sensor.ecco_readiness_gentle')}")
-    rec.check(f"{tag}.outcome", "the outcome is a START or a result text that tells the owner why not (an empty result with nothing started is silence)", started or bool(res), (started, res[:100]))
-    if not (started or res):
-        rec.defect("H2-NS-01", "MINOR", "COMMISSION", "When Home Assistant is NOT RUNNING at the minute the Gentle window opens (down, or still starting: this instance needs about 15 s from start to RUNNING) the nightly automation does not run at all (no trace) and, because the R9 rule never starts a missed night after a restart, it never runs for that night and nothing is started (the R9 rule, correct) but the owner is NOT told: input_text.ecco_nightly_last_result stays empty and no notice or INFO alert says that tonight's Gentle start was skipped (the header: every outcome that is not a normal start is told; it is told only when Home Assistant is up at the due minute: one run measured the told MISSED). The inverter's own cheap-rate charge is not affected. Reproduced at the start clock " + tag + "; starts 55 s and 25 s earlier give a normal start.", f"clocks suite section {tag} (MEASURED: no trace of the nightly automation, HA start captured after the due time)")
+    rec.check(f"{tag}.outcome", "the outcome is a START or a result text that tells the owner why not, by 00:41 (the designed time, 660 s after the 00:30 due time) and so within this section's wait (an empty result with nothing started after the whole wait is silence)", started or bool(res), (started, res[:100], waited_s))
+    if not (started or res) and waited_s >= MISSED_TOLD_POLL_S:      # only when the owner is STILL not told after the whole wait (the designed telling is at 00:41, 660 s after the due time)
+        rec.defect("H2-NS-01", "MINOR", "COMMISSION", f"When Home Assistant is NOT RUNNING at the minute the Gentle window opens (down, or still starting: this instance needs about 15 s from start to RUNNING) the nightly automation does not run at all (no trace) and, because the R9 rule never starts a missed night after a restart, it never runs for that night and nothing is started (the R9 rule, correct) but the owner is NOT told by 00:41 (the designed time, 660 s after the 00:30 due time; ecco_nightly_missed_told) nor within the whole {waited_s} s wait of this section: input_text.ecco_nightly_last_result stays empty and no notice or INFO alert says that tonight's Gentle start was skipped (the header: every outcome that is not a normal start is told). The inverter's own cheap-rate charge is not affected. Detected at the start clock " + tag + "; starts 55 s and 25 s earlier give a normal start.", f"clocks suite section {tag} (MEASURED: no trace of the nightly automation, HA start captured after the due time)")
     if "missed" in tag.lower() or "late" in tag.lower():
         rec.check(f"{tag}.missed", "a start after the window opened is a MISSED run: nothing started, and the owner is told", (not started) and "MISSED" in res.upper(), (started, res[:100]))
 
@@ -318,7 +321,8 @@ SCHED = {
     "fp": dict(prefix="ecco_free_power", active=("binary_sensor", "free_power_active"), press="start_free_power_charge_now", extra={"input_number.ecco_free_power_schedule_power": 3000},
                label="Free Power", ok_prefix=r"STARTED OK - 3000W for 20 min"),
     "dump": dict(prefix="ecco_dump_to_grid", active=("binary_sensor", "dump_to_grid_active"), press="start_dump_to_grid_now", extra={"input_number.ecco_dump_to_grid_schedule_power": 3000, "input_number.ecco_dump_to_grid_schedule_stop_soc": 30},
-                 label="Dump to Grid", ok_prefix=r"STARTED OK - 3000W for 20 min, Stop SOC (3\d|[4-9]\d)%"),   # the staged Stop SOC 30 is raised to the effective reserve (40 on this seed)
+                 label="Dump to Grid", ok_prefix=r"STARTED OK - 3000W for 20 min, Stop SOC (3\d|[4-9]\d)%",   # the staged Stop SOC 30 is raised to the effective reserve (40 on this seed)
+                 dongle={"dump_to_grid_max_grid_export": 8000}),   # dongle settings seeded before the arming (the simulated factory value is 0 = not configured); see _sched_arm
 }
 
 
@@ -340,6 +344,13 @@ def _sched_arm(lab: Lab, rec, kind: str, minutes_ahead: int = 3) -> tuple[str, "
     lab.set_helper(f"input_number.{pre}_schedule_duration", 20)
     for eid, v in k["extra"].items():
         lab.set_helper(eid, v)
+    # The dongle's own settings the schedule gate reads (after the scenario load, which resets them to the factory values, and before the arming, which the gate judges 3 s later). For the Dump
+    # that is the maximum grid export: the gate's power cap is the lowest of the proven level, the headroom below the power ceiling and the headroom below this export limit (23 Dec 2026), and a
+    # factory 0 (= not configured) reads POWER_CAP_UNREADABLE and disarms, as the real firmware refuses a Dump START at 0. With 8000 W the cap is the proven 3000 W level.
+    for key, v in (k.get("dongle") or {}).items():
+        lab.drive(**{key: v})
+        seen = lab.wait_for(lambda key=key, v=v: float(lab.state(dz("number", key)) or -1) == float(v), 15)
+        rec.note(f"{k['label']}: dongle setting {key} seeded to {v} ({'read back' if seen else 'NOT read back'}: {lab.state(dz('number', key))}); gate {lab.state('sensor.ecco_schedule_gate_dump')}, cap {lab.state('sensor.ecco_schedule_dump_power_cap')} W")
     lab.clear_logs()
     lab.set_helper(f"input_boolean.{pre}_schedule_armed", "on")
     time.sleep(4.0)
@@ -379,6 +390,32 @@ def _sched_on_time(lab: Lab, rec, kind: str, tag: str) -> None:
     lab.try_call("button", "press", {"entity_id": "button.ecco_clock_dongle_end_free_power_restore_now" if kind == "fp" else "button.ecco_clock_dongle_end_dump_to_grid_restore_now"})
     time.sleep(8.0)
     lab.set_helper(f"input_boolean.{pre}_schedule_armed", "off")
+    if kind == "dump":
+        _sched_dump_no_cap(lab, rec, tag)
+
+
+def _sched_dump_no_cap(lab: Lab, rec, tag: str) -> None:
+    """The negative of the Dump cap: with the dongle's maximum grid export back at its factory 0 (= not configured) a Dump schedule is disarmed by the gate and never pressed."""
+    from datetime import timedelta
+
+    pre = SCHED["dump"]["prefix"]
+    mx = dz("number", "dump_to_grid_max_grid_export")
+    lab.drive(dump_to_grid_max_grid_export=0)
+    lab.wait_for(lambda: float(lab.state(mx) or -1) == 0, 15)
+    due = lab.utcnow().replace(second=0, microsecond=0) + timedelta(minutes=3)      # the same distance as the positive run, so the same TOU slots are touched
+    lab.set_helper(f"input_datetime.{pre}_schedule_start", due.strftime("%Y-%m-%d %H:%M:%S"))
+    lab.set_helper(f"input_number.{pre}_schedule_duration", 20)
+    lab.clear_logs()
+    lab.set_helper(f"input_boolean.{pre}_schedule_armed", "on")
+    time.sleep(8.0)      # the gate judges an arming 3 s later
+    res = lab.state(f"input_text.{pre}_schedule_last_result") or ""
+    armed = lab.state(f"input_boolean.{pre}_schedule_armed")
+    lab.wait_for(lambda: lab.utcnow() >= due + timedelta(seconds=15), 260)      # past the due time, so that "never pressed" is not true only because the time had not come
+    presses = [e for e in lab.commands(400) if e.get("kind") == "press" and (e.get("data") or {}).get("key") == SCHED["dump"]["press"]]
+    rec.check(f"{tag}.nocap", "with the dongle's maximum grid export at 0 (not configured) an armed Dump schedule is disarmed with the 'cannot be read or is too low' text and the START button is never pressed (the real firmware refuses a Dump START at 0 as well)",
+              armed == "off" and "cannot be read or is too low" in res and not presses, (armed, res[:140], len(presses), lab.state("sensor.ecco_schedule_gate_dump"), lab.state("sensor.ecco_schedule_dump_power_cap")))
+    lab.set_helper(f"input_boolean.{pre}_schedule_armed", "off")
+    lab.drive(dump_to_grid_max_grid_export=8000)
 
 
 def s_sched_fp(lab: Lab, rec) -> None:

@@ -27,6 +27,7 @@ BUILD = {"clock": "2026-12-15T02:30:00+00:00", "seed": "permissive_cfe3643"}
 SECTIONS = ["quiet", "latched", "hardkill", "recorder", "lease", "unattended", "unattended_hard"]      # run on one instance; "smartdeye" needs its own build (SECTION_BUILD) and is run by the runner
 HELPER_DOMAINS = ("input_boolean.", "input_number.", "input_text.", "input_datetime.", "input_select.", "timer.")
 VOLATILE = ("timer.", "input_datetime.ecco_alert_raised_at", "input_datetime.ecco_start_inhibit_sync_last_ok")      # plus every capture of the Home Assistant start (*_ha_start: they hold the time of the start by design)
+MISSED_TOLD_HELPERS = ("input_text.ecco_nightly_last_result", "input_text.ecco_nightly_last_attempt")      # written by the once-only missed-night notice (see diff_helpers)
 NOISE_UNTIL = 150.0         # seconds to watch for spurious alerts after the instance reads RUNNING
 
 
@@ -71,8 +72,16 @@ def after_start(lab: Lab, rec, tag: str, watch_s: float = NOISE_UNTIL) -> dict:
 
 def diff_helpers(before: dict, after: dict) -> list:
     d = []
+    # The once-only missed-night notice (automation ecco_nightly_missed_told, the H2-NS-01 fix of 15 Dec) writes these two helpers when the restart falls inside the cheap window after the
+    # due time: the owner is told once, quietly, why that night's start did not happen. They are exempt ONLY when the result after the restart is that notice's own text; in every other case
+    # (a lost helper, or any other value) they are compared exactly like every other helper.
+    missed_told = (str(after.get("input_text.ecco_nightly_last_result") or "").startswith("SKIPPED MISSED")
+                   and not str(before.get("input_text.ecco_nightly_last_result") or "").startswith("SKIPPED MISSED")      # a notice that was already there must come back as it was
+                   and str(after.get("input_text.ecco_nightly_last_attempt") or "") not in ("", "unknown", "unavailable"))      # and the attempt time must really be set
     for k, v in before.items():
         if k.startswith(VOLATILE) or k.endswith(("_ha_start", "_ha_started", "_started_at")):
+            continue
+        if missed_told and k in MISSED_TOLD_HELPERS:
             continue
         if after.get(k) != v:
             d.append((k, v, after.get(k)))
@@ -93,8 +102,9 @@ def s_quiet(c) -> None:
     facts = after_start(lab, rec, "quiet")
     after = helpers(lab)
     d = diff_helpers(before, after)
-    rec.check("quiet.helpers", f"every ECCO helper ({len(before)}) comes back with the value it had (graceful stop writes the restore state; the captures of the start and the timers excepted)", not d, [x[0] for x in d][:12])
+    rec.check("quiet.helpers", f"every ECCO helper ({len(before)}) comes back with the value it had (graceful stop writes the restore state; the captures of the start and the timers excepted, and the two nightly result helpers only when the once-only missed-night notice wrote them: the result then starts SKIPPED MISSED)", not d, [x[0] for x in d][:12])
     rec.note("helpers that differ after the graceful restart: " + str(d)[:600])
+    rec.note("the two nightly result helpers before / after the graceful restart (shows whether the SKIPPED MISSED exemption was used): " + str([(k, before.get(k), after.get(k)) for k in MISSED_TOLD_HELPERS])[:500])
     rec.check("quiet.spurious", "no alert is raised that is not true at the end of the watch (150 s after RUNNING)", not facts["spurious"], facts["spurious"])
     rec.check("quiet.trust", "the time trust is untrusted at first and reads TRUSTED within 90 s of RUNNING (the simulated clock texts come every 15 s)", facts["first_trusted_s"] is not None and facts["first_trusted_s"] <= 90, (facts["first_trusted_s"], facts["trust_seq"]))
     rec.check("quiet.gate", "the charge start gate never reads on while the time trust is not TRUSTED (fail closed through the restart)", not facts["gate_open_while_untrusted"], facts["trust_seq"])
