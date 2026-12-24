@@ -19,7 +19,7 @@ import time
 
 import json
 
-from .alertlib import make_ctx
+from .alertlib import make_ctx, push_class
 from .lab import Lab, dz
 
 NAME = "clocks"
@@ -124,8 +124,21 @@ def s_missed(lab: Lab, rec) -> None:
     if "MISSED" not in res.upper() and waited_s >= MISSED_TOLD_POLL_S:      # only when the owner is STILL not told after the whole wait (the designed telling is at 00:41, 660 s after the due time)
         rec.defect("H2-NS-01", "MINOR", "COMMISSION", f"When Home Assistant starts a few seconds before the Gentle window opens and the due time therefore falls before its first trusted time (the R9 rule), nothing is started (correct) but the owner is NOT told by 00:41 (the designed time, 660 s after the due time) nor within the whole {waited_s} s wait of this section: input_text.ecco_nightly_last_result stays empty and no notice or INFO alert tells the owner that tonight's start was skipped as missed (the header says every outcome that is not a normal start is told). The owner sees the charge simply not happen.", "clocks suite section missed (MEASURED: the nightly automation left no trace, see the notes of the section)")
     rec.note("nightly result: " + res[:240])
-    told = [e for e in c.events("ALR_GENTLE_NIGHT", since=m)]
-    rec.check("missed.told", "the owner is told once, quietly: exactly ONE alert ALR_GENTLE_NIGHT, at level INFO, and nothing louder (none at all, or two, fails)", len(told) == 1 and all(e["data"]["level"] == "INFO" for e in told), [e["data"]["level"] for e in told])
+    # The nightly start's own R9 path tells at the due time, seconds after this instance starts and BEFORE this section's event tap exists, so the witness is the simulated dongle's
+    # notify log (every push since the instance started, as in the edge sections). The later automation (ecco_nightly_missed_told, 660 s after the due time) must find the attempt
+    # recorded and tell nothing more, so the wait runs past that time before the pushes are counted.
+    from datetime import datetime, timedelta, timezone
+    ws = lab.state("sensor.ecco_gentle_window_start") or ""
+    try:
+        due = datetime.fromisoformat(ws).astimezone(timezone.utc).replace(tzinfo=None) + timedelta(minutes=float(lab.state("input_number.ecco_gentle_start_offset_min") or 0))
+    except Exception:  # noqa: BLE001
+        due = None
+    past = bool(due is not None and lab.wait_for(lambda: lab.utcnow().replace(tzinfo=None) >= due + timedelta(seconds=700), 780))      # an unreadable window start or a wait that timed out fails the check below, it is never skipped
+    told = [p for p in lab.notify() if "GENTLE_NIGHT" in str(p.get("title") or "")]      # the raise script drops the ALR_ prefix: the push title is "ECCO GENTLE_NIGHT" ("ECCO ALERT GENTLE_NIGHT" for an alarm), whatever the text
+    seen = [(push_class(p), str(p.get("title"))[:40], str(p.get("message"))[:70]) for p in told]
+    rec.note(f"pushes titled GENTLE_NIGHT: {len(told)} {seen}; wait past the 660 s mark {'done' if past else 'NOT done (window start unreadable or the wait timed out)'}; sim clock {lab.utcnow().strftime('%H:%M:%S')}")
+    rec.check("missed.told", "the owner is told once, quietly: exactly ONE push titled ECCO GENTLE_NIGHT (none at all, or two, fails), a quiet INFO one (no push block, no priority; a WARN, ALARM or critical push fails) that names reason MISSED, and still only one after the 660 s mark",
+              past and len(told) == 1 and push_class(told[0]) == "info" and "priority" not in (told[0].get("data") or {}) and "MISSED" in str(told[0].get("message") or "").upper(), (past, seen))
 
 
 def s_ticks(lab: Lab, rec) -> None:
@@ -407,13 +420,16 @@ def _sched_dump_no_cap(lab: Lab, rec, tag: str) -> None:
     lab.set_helper(f"input_number.{pre}_schedule_duration", 20)
     lab.clear_logs()
     lab.set_helper(f"input_boolean.{pre}_schedule_armed", "on")
-    time.sleep(8.0)      # the gate judges an arming 3 s later
-    res = lab.state(f"input_text.{pre}_schedule_last_result") or ""
-    armed = lab.state(f"input_boolean.{pre}_schedule_armed")
+    t_arm = time.time()
+    off_in_time = lab.wait_for(lambda: lab.state(f"input_boolean.{pre}_schedule_armed") == "off", 150)      # the gate judges an arming 3 s later; a 30 s debounce and a check every minute may follow: how long it took is recorded
+    off_s = round(time.time() - t_arm) if off_in_time else "not within 150"
+    rec.note(f"{tag}: with the maximum grid export at 0 the Dump schedule read off after {off_s} s counted from the arming")
     lab.wait_for(lambda: lab.utcnow() >= due + timedelta(seconds=15), 260)      # past the due time, so that "never pressed" is not true only because the time had not come
+    res = lab.state(f"input_text.{pre}_schedule_last_result") or ""      # read after that wait: the gate disarms at its own pace (3 s after arming, a 30 s debounce, a check every minute), so a read 8 s after arming can still see the arming text
+    armed = lab.state(f"input_boolean.{pre}_schedule_armed")
     presses = [e for e in lab.commands(400) if e.get("kind") == "press" and (e.get("data") or {}).get("key") == SCHED["dump"]["press"]]
     rec.check(f"{tag}.nocap", "with the dongle's maximum grid export at 0 (not configured) an armed Dump schedule is disarmed with the 'cannot be read or is too low' text and the START button is never pressed (the real firmware refuses a Dump START at 0 as well)",
-              armed == "off" and "cannot be read or is too low" in res and not presses, (armed, res[:140], len(presses), lab.state("sensor.ecco_schedule_gate_dump"), lab.state("sensor.ecco_schedule_dump_power_cap")))
+              armed == "off" and "cannot be read or is too low" in res and not presses, (armed, res[:140], len(presses), lab.state("sensor.ecco_schedule_gate_dump"), lab.state("sensor.ecco_schedule_dump_power_cap"), f"off after {off_s} s"))
     lab.set_helper(f"input_boolean.{pre}_schedule_armed", "off")
     lab.drive(dump_to_grid_max_grid_export=8000)
 
