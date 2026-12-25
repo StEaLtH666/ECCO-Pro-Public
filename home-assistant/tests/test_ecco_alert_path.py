@@ -43,6 +43,7 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 D = W.D
 NAMES = ("ecco_recovery_gate", "ecco_alert_helpers", "ecco_alert_scripts", "ecco_alerts")
 ALL_CALLS: list[tuple] = []
+ALL_MODEL_FAULTS: list[tuple] = []      # every unregistered service and every template error of the model, over every scenario closed with done(s)
 
 
 SAVE = "homeassistant.save_persistent_states"      # H2-RS-01: the one service of the latch-persist automation (it writes Home Assistant's own state file)
@@ -85,6 +86,8 @@ def latches(s):
 
 def done(s):
     ALL_CALLS.extend(s.service_log)
+    # the placeholder phone target is left unregistered ON PURPOSE by the worlds that prove one broken channel never silences another (notify=False); every other unregistered service is a fault of the model
+    ALL_MODEL_FAULTS.extend([("unregistered service", x) for x in s.unsupported_calls if x != "notify.mobile_app_OWNER_PHONE"] + [("template error", e) for e in s.template_errors])
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------- [0] static
@@ -1032,7 +1035,7 @@ s.advance(60)
 check("and every 30 s after that (4 pushes by 91 s)", len(pushes(s, "critical")) == 4, str(len(pushes(s, "critical"))))
 check("the second contact and the audible device are inert placeholders (no service is called for them)", not [c for c in s.service_log if c[1] not in
         ("notify.mobile_app_OWNER_PHONE", "persistent_notification.create", "persistent_notification.dismiss", "input_text.set_value", "input_boolean.turn_on", "input_boolean.turn_off",
-         "input_datetime.set_datetime")])      # input_boolean.turn_off: the start-up resync clears the drill label (HA-01)
+         "input_datetime.set_datetime", SAVE)])      # input_boolean.turn_off: the start-up resync clears the drill label (HA-01); SAVE: the latch-persist automation (H2-RS-01)
 msgs = [c[3]["message"] for c in pushes(s, "critical")]
 check("no decision text before +180 s", not any("3 MIN" in m for m in msgs))
 s.advance(100)
@@ -1965,9 +1968,9 @@ done(s)
 s = pw()
 s.run_script("ecco_alert_raise", {"key": "ALR_F4_FIRED", "level": "ALARM", "text": "t"})
 s.advance(0.3)
-s.run_script("ecco_alert_raise", {"key": "ALR_DONGLE_FLAGS", "level": "ALARM", "text": "t", "event": "REPEAT"})
+s.run_script("ecco_alert_raise", {"key": "ALR_LEASE_OVERDUE", "level": "ALARM", "text": "t", "event": "REPEAT"})        # a latch of ANOTHER family: a second change of state inside the second
 s.advance(3)
-check("H2-RS-01: two latch changes inside the second give ONE write (mode restart)", len(s.saves) == 1, str(s.saves))
+check("H2-RS-01: two latch changes inside the second (hazard, then recovery) give ONE write (mode restart) that already holds both", len(s.saves) == 1 and s.saves[0][1]["hazard"] == "on" and s.saves[0][1]["recovery"] == "on", str(s.saves))
 done(s)
 # a state-file write that does not exist (an older Home Assistant) or fails must change nothing else: the alert, its latch and its push all happen, and only the persist run is aborted
 s = W.wp2_world(*NAMES)
@@ -1976,7 +1979,7 @@ s.run_script("ecco_alert_raise", dict(EVENT_ALERT))
 s.advance(75)
 check("H2-RS-01: without the state-file service the alert still latches and its critical push repeats; the only trace is the aborted persist run",
       latches(s)["hazard"] == "on" and len(pushes(s, "critical")) >= 3 and any("ServiceNotFound" in w for w in s.warnings), f"{latches(s)} {len(pushes(s, 'critical'))} {s.warnings[:3]}")
-done(s)
+ALL_CALLS.extend(s.service_log)         # not done(s): this world leaves the state-file service unregistered ON PURPOSE, so its unregistered-service record is not a model fault
 # the start-up resync turns the latch of a still-true, ACKNOWLEDGED alarm on again: after a hard kill the stored copy of the latch can be older than the alert
 s = pw()
 s.set_state(LEASEOD, "on")
@@ -2101,10 +2104,10 @@ check("D10: a Dump that is still not ended is listed again by the start-up resyn
 done(s)
 
 
-def aw_at(t0):
-    """A world that starts at t0 (the model's local zone is UTC+1: START is 13:00 local)."""
+def aw_at(t0, docs=None):
+    """A world that starts at t0 (the model's local zone is UTC+1: START is 13:00 local). `docs` maps a package name to a (mutated) parsed document used instead of the file."""
     sim = W.Sim(t0=t0)
-    sim.load(*[str(PK / f"{n}.yaml") for n in NAMES])
+    sim.load(*[copy.deepcopy(docs[n]) if docs and n in docs else str(PK / f"{n}.yaml") for n in NAMES])
     for eid, val in W.NORMAL.items():
         sim.states.setdefault(eid, (val, {}))
     sim.services["notify.mobile_app_OWNER_PHONE"] = True
@@ -2114,8 +2117,67 @@ def aw_at(t0):
     return sim
 
 
+# H2-RS-01 negative controls: the same three facts are measured on the package and on mutated copies of it; every mutant must lose at least one of them
+def rs01_facts(docs=None):
+    s = aw_at(W.START, docs)
+    s.services.setdefault(SAVE, True)
+    s.saves = []
+    s.services[SAVE] = lambda ids, data, _s=s: _s.saves.append((_s.t, latches(_s)))
+    s.advance(65)
+    out = {}
+    s.set_state(LEASEOD, "on")
+    s.advance(2)
+    ACK(s)
+    s.advance(40)
+    s.set_state("input_boolean.ecco_alert_recovery_latched", "off")          # the old copy a hard kill leaves behind
+    s.fire_event("automation_reloaded", {})
+    s.advance(70)
+    out["the resync turns the acknowledged alarm's latch on again"] = latches(s)["recovery"] == "on"
+    s.saves.clear()
+    s.run_script("ecco_alert_reset", {"verified_at_display": True})
+    s.advance(3)
+    out["the reset is written to disk with every latch off"] = bool(s.saves) and s.saves[-1][1] == {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "off"}
+    s.saves.clear()
+    s.run_script("ecco_alert_raise", {"key": "ALR_F4_FIRED", "level": "ALARM", "text": "t"})
+    s.advance(0.3)
+    s.run_script("ecco_alert_raise", {"key": "ALR_LEASE_OVERDUE", "level": "ALARM", "text": "t", "event": "REPEAT"})            # a second latch (recovery family) inside the same second
+    s.advance(3)
+    out["two changes inside the second give one write that already holds both latches"] = len(s.saves) == 1 and s.saves[0][1]["hazard"] == "on" and s.saves[0][1]["recovery"] == "on"
+    return out
+
+
+_rs_real = rs01_facts()
+check("H2-RS-01: the three facts hold on the package (resync turns the latch on, the reset is written, one write per burst)", all(_rs_real.values()), str(_rs_real))
+
+
+def _mut_scripts_no_quiet_latch():
+    d = copy.deepcopy(DOCS["ecco_alert_scripts"])
+    seq = d["script"]["ecco_alert_raise"]["sequence"]
+    for step in seq:
+        if isinstance(step, dict) and step.get("then") and any(isinstance(x, dict) and x.get("stop") == "quiet re-list" for x in step["then"]):
+            step["then"] = [x for x in step["then"] if not (isinstance(x, dict) and "if" in x)]
+    return {"ecco_alert_scripts": d}
+
+
+def _mut_alerts(fn):
+    d = copy.deepcopy(DOCS["ecco_alerts"])
+    a = next(x for x in d["automation"] if x["id"] == "ecco_alert_latch_persist")
+    fn(d, a)
+    return {"ecco_alerts": d}
+
+
+_RS_MUTANTS = {
+    "the quiet re-list of the resync does not turn the latch on": _mut_scripts_no_quiet_latch(),
+    "the persist automation reacts to a latch turning ON only (the reset is not written)": _mut_alerts(lambda d, a: a["triggers"][0].__setitem__("to", ["on"])),
+    "the persist automation does not wait (every change is a write of its own)": _mut_alerts(lambda d, a: a["actions"].pop(0)),
+    "the persist automation is gone": _mut_alerts(lambda d, a: d["automation"].remove(a)),
+}
+for _label, _docs in _RS_MUTANTS.items():
+    _f = rs01_facts(_docs)
+    check(f"H2-RS-01 negative control: a fact is LOST when {_label} (lost: {[k for k, v in _f.items() if not v]})", not all(_f.values()))
+
 # tonight's cheap charge: the dongle's baseline-tick-overdue flag still on from noon (10 minutes), after the ALARM that already rings for it
-s = aw()                                    # 13:00 local
+s = aws()                                   # 13:01 local, the 60 s start-up resync is over (it would list the baseline alarm a second time)
 s.set_state(BT, "on")
 s.advance(9 * 60)
 n_first = len(ev(s, "ALR_BASELINE_TICK_OVERDUE", "RAISE"))
@@ -2131,6 +2193,7 @@ s.advance(70)
 check("D10: it clears (CLEAR event, notice dismissed) when the dongle's flag goes off and the latch stays for the owner's reset", len(ev(s, "ALR_NIGHT_CHARGE_OFF", "CLEAR")) == 1 and notice(s, "ALR_NIGHT_CHARGE_OFF") is None and latches(s)["hazard"] == "on")
 done(s)
 s = aw_at(W.START - 6 * 3600)               # 07:00 local
+s.advance(65)
 s.set_state(BT, "on")
 s.advance(30 * 60)
 check("D10: in the morning (before noon) the flag alone raises only the existing baseline alarm: no night-charge alarm", ev(s, "ALR_NIGHT_CHARGE_OFF") == [] and len(ev(s, "ALR_BASELINE_TICK_OVERDUE", "RAISE")) == 1, str(ev(s, "ALR_NIGHT_CHARGE_OFF")[:1]))
@@ -2233,7 +2296,8 @@ check("across every scenario the only services called are helpers, timers, notif
 check("H2-RS-01: the state-file write is the only homeassistant. service of the three packages and it is called only by the latch-persist automation",
       _re0.findall(r"homeassistant\.[a-z_]+", "\n".join(_re0.sub(r"(?m)^\s*#.*$", "", t) for t in FILES.values())) == [SAVE], str(_re0.findall(r"homeassistant\.[a-z_]+", allt)))
 check("no esphome, button, switch, number or select call in any scenario", not [n for n in names if n.startswith(("esphome", "button", "switch", "number", "select", "script.turn"))])
-check("the model recorded no unregistered service and no template error", True)
+# (until 25 Dec 2026 this check was the constant True; it now reads what the model recorded in every scenario that was closed with done(s))
+check("the model recorded no unregistered service and no template error in any scenario that was closed with done(s)", ALL_MODEL_FAULTS == [], str(ALL_MODEL_FAULTS[:4]))
 
 T.finish()
 if FAILURES:
