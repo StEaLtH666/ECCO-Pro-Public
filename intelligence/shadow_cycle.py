@@ -59,6 +59,7 @@ from datetime import date, datetime, timedelta, timezone
 from types import MappingProxyType
 
 from . import daily_plan as dp
+from . import surplus as sp
 from . import tariff as tf
 from . import value as vl
 from .advisor import LiveInputs, TariffInfo
@@ -93,6 +94,13 @@ CYCLE_VERSION = "intel-shadow-cycle-0.1.0-plan"
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)      # the envelope time when the cycle time itself is unusable
 HORIZON_H = 48                                          # PROPOSED: the forward periods a cycle plans (tonight, tomorrow)
 PV_SOURCE_READING = "site_reading"                      # the PV forecast source name when the history names no single one
+# STRICT NIGHT ADVICE (work item D8; intelligence/charge_target.py module docstring). OFF: the cycle's output is byte for byte what it was. ON:
+# the charge target credits tomorrow's sun only when the strict test (solar_trust.py) says HIGH, counts the largest running shortfall of the
+# morning (surplus.running_shortfall_kwh) and adds the house use until the window ends, so the target can only be higher, never lower. The strict
+# label comes from STRICT_TRUST_PROVIDER, a callable (inputs) -> solar_trust.TrustVerdict or None; with no provider (or one that raises) the label
+# is NOT_HIGH, which credits no sun at all. A module default, like pv.PV_SKILL_GATE_DEFAULT: a test or an owner-approved wiring sets it, nothing here does.
+STRICT_NIGHT_ADVICE_DEFAULT = False
+STRICT_TRUST_PROVIDER = None
 # Published blocker texts are fixed phrases: codes and words, never a value (integrator decision 4: numbers stay in
 # Finding.evidence, which is not published). A text that nevertheless carries a value-shaped token (a number with a
 # unit, a decimal number, a clock time) is not rewritten piecemeal: the WHOLE text is replaced by a fixed sentence and
@@ -686,6 +694,40 @@ def _windows_around(cw: dp.ChargeWindow, now: datetime, tz) -> list[tuple[dateti
     return [cw.occurrence(d0 + timedelta(days=k), tz) for k in range(4)]
 
 
+def _strict_trust_high(inputs) -> tuple[bool, str | None]:
+    """(HIGH?, the first thing not met) from STRICT_TRUST_PROVIDER. No provider, a provider that raises, or anything but a HIGH verdict is NOT HIGH."""
+    prov = STRICT_TRUST_PROVIDER
+    if prov is None:
+        return False, "no strict solar test is connected"
+    try:
+        v = prov(inputs)
+    except Exception:  # noqa: BLE001 - a failing test is a test that did not pass
+        return False, "the strict solar test failed to run"
+    from . import solar_trust as stt
+    if stt.label_for_planning(v) == stt.HIGH:
+        return True, None
+    return False, getattr(v, "first_blocker_text", None) if isinstance(getattr(v, "first_blocker_text", None), str) else "the strict solar test is not HIGH"
+
+
+def _period_steps(view, cw, horizon_end, high: bool):
+    """The hourly steps of the period the charge target carries (window end to the next window start). The cautious sun is used only when the
+    strict test is HIGH; otherwise there is NO sun in the steps (a day that has not earned trust is planned as if the sun fails)."""
+    if view is None or cw is None or horizon_end is None:
+        return ()
+    return sp.steps_from_hourly(view.load, view.pv, view.load_hi, view.pv_lo if high else 0.0, cw.end, horizon_end)
+
+
+def _strict_night_kwargs(inputs, cfg, view, cw, horizon_end, wl) -> dict:
+    """The strict options of charge_target for this cycle (STRICT_NIGHT_ADVICE_DEFAULT). Anything that cannot be worked out is passed as NaN,
+    which charge_target reads as 'asked for but unreadable': no sun is credited and the demand is used whole."""
+    high, _why = _strict_trust_high(inputs)
+    steps = _period_steps(view, cw, horizon_end, high)
+    nan = float("nan")
+    return {"pv_credit_label_high": high, "pv_credit_high_only": True,
+            "morning_gap_kwh": sp.running_shortfall_kwh(steps) if steps else nan,
+            "use_until_window_end_kwh": wl.p90 if wl is not None else nan}
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # the cycle
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1015,6 +1057,7 @@ def _run(inputs: CycleInputs) -> AdvisoryEnvelope:
 
     # charge target
     target = None
+    wl = None                                        # the planned house use inside the window (set below when the target is computed)
     _require(blocks, "charge_target", cfg is not None and cw is not None and usage is not None)
     if not blocks.blocked("charge_target") and (overnight is None or items["overnight_demand"].status == ItemStatus.BLOCKED):
         blocks.block("charge_target", "DEMAND_NOT_AVAILABLE", "the overnight demand it rests on is not available")
@@ -1044,11 +1087,18 @@ def _run(inputs: CycleInputs) -> AdvisoryEnvelope:
                 # (the grid carries the house below it), the same energy account as the baselines
                 start_soc = dp.held_soc_after(cfg, soc, pre.p90, cfg.effective_reserve(ha, rz).effective_pct)
 
+        strict_kw: dict = {}
+        if STRICT_NIGHT_ADVICE_DEFAULT:
+            strict_kw = _strict_night_kwargs(inputs, cfg, view, cw, horizon_end, wl)
+
         def target_for(c, lab) -> Advice:
+            if strict_kw:
+                lab = "HIGH" if (strict_kw["pv_credit_label_high"] and lab in ("MEDIUM", "HIGH")) else "LOW"
             return advise_charge_target(cfg, ChargeTargetInputs(
                 now=now, window=(cw.start, cw.end), demand=overnight, soc_pct=soc, soc_age_s=soc_age, ha_reserve_pct=ha,
                 pv_credit_kwh=c, pv_credit_label=lab, window_load_kwh=None if wl is None else wl.p50,
-                soc_at_window_start_pct=start_soc, reserve_raise_pct=rz))
+                soc_at_window_start_pct=start_soc, reserve_raise_pct=rz,
+                **({k: v for k, v in strict_kw.items() if k != "pv_credit_label_high"} if strict_kw else {})))
         target = target_for(credit, credit_label)
         if ung_credit is not None:
             # THE GUARD (belt and braces; a fallback already takes no PV credit): the same advice with the credit the gate-OFF cycle would

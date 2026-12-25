@@ -19,6 +19,16 @@ the window START: the current SOC once the window is open, before that only a pr
 This is a closed-form budget, not the V1 hourly simulation (advisor.py): it ignores when, inside the period, demand and
 PV happen. It is the explainable foundation a future dynamic-charging feature can build on; the V1 shadow report keeps
 its simulated target.
+
+STRICT NIGHT ADVICE (work item D8, OFF by default; every new field below defaults to "not used" and then nothing changes, byte
+for byte). The closed form can suggest about reserve + margin on a sunny forecast, hours before the sun is useful, because it
+credits the day's sun against the day's demand without asking WHEN. Three optional inputs make it stricter and never looser:
+  * pv_credit_high_only: the sun is credited only at HIGH confidence (the strict test, solar_trust.py), not MEDIUM;
+  * morning_gap_kwh: the largest running shortfall (house at its planning value less sun at its cautious value, hour by hour) over
+    the period (surplus.running_shortfall_kwh): the need is the larger of the closed-form need and this gap;
+  * use_until_window_end_kwh: the house use that the battery may still carry after the charge stops and before the window ends
+    (until the battery is proven to rest after a stop, R6): added to the need.
+Each can only raise the target (the maximum is still the battery's top); the reasons say which one bound.
 """
 
 from __future__ import annotations
@@ -52,6 +62,10 @@ class ChargeTargetInputs:
     soc_at_window_start_pct: float | None = None  # the caller's PREDICTION of SOC when the window opens (e.g. V1's trajectory)
     previous: Advice | None = None              # the previous charge_target Advice, for change attribution
     reserve_raise_pct: float | None = None      # the raise-only advisory reserve preference (SHADOW), never the helper
+    # --- strict night advice (D8): all default to "not used" and then the advice is exactly what it was ---------------------------
+    pv_credit_high_only: bool = False           # credit the sun only at HIGH confidence
+    morning_gap_kwh: float | None = None        # the largest running shortfall over the period (AC kWh); None = not counted
+    use_until_window_end_kwh: float | None = None  # planning house use between the stop and the window end (AC kWh); None = not added
 
 
 def _raw_target(end_floor: float, need_kwh: float, eta: float, cap: float) -> float:
@@ -140,7 +154,7 @@ def advise_charge_target(cfg: SiteConfig, inp: ChargeTargetInputs) -> Advice:
     pv_used = 0.0
     if inp.pv_credit_kwh is not None:
         ok_pv = finite_number(inp.pv_credit_kwh) and inp.pv_credit_kwh >= 0.0
-        ok_label = inp.pv_credit_label in ("MEDIUM", "HIGH")
+        ok_label = inp.pv_credit_label in (("HIGH",) if inp.pv_credit_high_only else ("MEDIUM", "HIGH"))
         if ok_pv and ok_label:
             pv_used = min(float(inp.pv_credit_kwh), demand_kwh)
             factors.append(ConfidenceFactor("pv_credit", 0.9 if inp.pv_credit_label == "MEDIUM" else 1.0,
@@ -148,8 +162,33 @@ def advise_charge_target(cfg: SiteConfig, inp: ChargeTargetInputs) -> Advice:
         else:
             reasons.append(Reason("PV_CREDIT_IGNORED", "A PV credit was supplied but not used: "
                                   + ("its value is not a valid non-negative number." if not ok_pv else
-                                     f"its confidence ({inp.pv_credit_label}) is below MEDIUM.")))
+                                     f"its confidence ({inp.pv_credit_label}) is below "
+                                     + ("HIGH, which the strict night advice requires." if inp.pv_credit_high_only else "MEDIUM."))))
     need_kwh = max(0.0, demand_kwh - pv_used)
+    strict_info = None
+    if inp.pv_credit_high_only or inp.morning_gap_kwh is not None or inp.use_until_window_end_kwh is not None:
+        base_need = need_kwh
+        gap_ok = finite_number(inp.morning_gap_kwh) and inp.morning_gap_kwh >= 0
+        use_ok = finite_number(inp.use_until_window_end_kwh) and inp.use_until_window_end_kwh >= 0
+        gap_used = float(inp.morning_gap_kwh) if gap_ok else None
+        if gap_used is not None and gap_used > need_kwh:
+            need_kwh = gap_used
+            reasons.append(Reason("MORNING_GAP_BINDS", (
+                f"The battery must also carry the house through the morning before the sun is useful: the largest running shortfall is "
+                f"{gap_used:.1f} kWh, more than the day's budget of {base_need:.1f} kWh.")))
+        if inp.morning_gap_kwh is not None and not gap_ok:
+            # a gap that was asked for but cannot be read is never read as zero: nothing is credited and the demand is used whole
+            need_kwh = max(need_kwh, demand_kwh)
+            reasons.append(Reason("MORNING_GAP_UNKNOWN", "The morning gap could not be worked out, so no sun is credited."))
+        use_used = float(inp.use_until_window_end_kwh) if use_ok else None
+        if use_used:
+            need_kwh += use_used
+            reasons.append(Reason("USE_UNTIL_WINDOW_END", (
+                f"Added {use_used:.1f} kWh of house use that the battery may still carry after the charge stops and before the window ends.")))
+        if inp.use_until_window_end_kwh is not None and not use_ok:
+            reasons.append(Reason("USE_UNTIL_WINDOW_END_UNKNOWN", "The house use until the window ends is not readable; it is not added."))
+        strict_info = {"pv_credit_high_only": bool(inp.pv_credit_high_only), "morning_gap_kwh": gap_used, "use_until_window_end_kwh": use_used,
+                       "closed_form_need_kwh": round(base_need, 3)}
     need_pct = need_kwh / eta / cap * 100.0
     raw = end_floor + need_pct
     target = min(cfg.max_soc_pct, _ceil_to(raw, cfg.target_step_pct))
@@ -226,6 +265,8 @@ def advise_charge_target(cfg: SiteConfig, inp: ChargeTargetInputs) -> Advice:
            "window_start_soc_pct": None if start_soc is None else round(start_soc, 1), "window_start_soc_source": start_src,
            "inputs_used": used,
            "changed_from_previous": change}
+    if strict_info is not None:
+        rec["strict_night_advice"] = strict_info             # present only when the strict options were used: the default record is unchanged
     return Advice(KIND, INSUFFICIENT if fallback else OK, rec, conf, tuple(reasons), _ASSUMPTIONS, (), inputs)
 
 
