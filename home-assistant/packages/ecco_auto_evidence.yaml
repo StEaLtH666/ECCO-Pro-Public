@@ -1,0 +1,511 @@
+# ECCO Pro - automatic path evidence: the RUN RECORD and the EVIDENCE STATE of Free Power and Dump to Grid (work item A2 of the automatic-path spec, gate G02 and G24).
+#
+# NOT INSTALLED, NOT LIVE-PROVEN. Offline only. This package only RECORDS and REPORTS. It never presses a button, never writes a register, never stages a schedule value, never arms or
+# starts anything and never calls the dongle. It adds helpers, template sensors and three scripts that write ONLY this package's own helpers.
+#
+# WHY. A standing permission (A7) may only be given on evidence that THIS firmware, at THIS power, at THIS export figure has been proven in a supervised run. Today nothing records that:
+# the Dump proven-level helper (ecco_dump_limits.yaml) starts at its minimum of 3000 W and cannot say "not proven", and a firmware flash or a new export figure leaves an old record looking
+# valid. This package keeps the record apart from that helper (which stays guidance, exactly as its package says), starts at NONE, and ties every positive record to what it was proven on.
+# The earlier runs (the 2026 supervised sessions, the T5 test and so on) DO NOT COUNT: nothing is seeded, and a fresh install reads NONE for both functions.
+#
+# THE RECORD (per function, free_power and dump):
+#   level         NONE (nothing is proven; the only value a fresh install can read), SUPERVISED (a supervised session passed: the sheet verdict was PASS) or LEFT_ALONE (clean owner-armed runs
+#                 on separate days, left alone, passed the exit rule). NONE can be stored: the owner, or any automation, can always lower the record.
+#   firmware      the dongle's build identity text (sensor.ecco_clock_dongle_ecco_build_identity: build tag, profile, ESPHome version, configuration hash) AT THE MOMENT OF THE PROOF. It is read
+#                 by the script from the live sensor, never typed.
+#   power         the highest power in watts the proof covered (typed by the owner, must be a number above 0). A request above it is NOT proven.
+#   export figure (Dump only) the dongle's maximum grid export number at the moment of the proof (read, never typed).
+#   clean days    how many different calendar days a clean run was counted for, under the CURRENT record. It is reset to 0 by every new proof and by every run that is not clean.
+#   last run      the verdict (CLEAN or NOT_CLEAN), the origin (OWNER or AUTO) and the time of the last recorded run.
+#   paused        on after any run that is not clean when the level is LEFT_ALONE or the origin was AUTO (G24: a failed or uncertain automatic run pauses automation for that function).
+#                 Only the owner's own script can clear it. No restart, reload or timer clears it.
+#
+# THE EVIDENCE STATE (sensor.ecco_auto_evidence_free_power and sensor.ecco_auto_evidence_dump) reads one word:
+#   NONE            nothing proven (level NONE, empty, or a value that is not a level)
+#   PAUSED          the paused flag is on (it wins over everything below)
+#   UNREADABLE      a level is recorded but the live build identity, the recorded identity, the recorded power or (Dump) the live export figure cannot be read: no run
+#   STALE_FIRMWARE  the dongle's build identity is not the one the proof was made on (a flash changes it): the proof does not transfer, a new supervised run is needed
+#   FIGURE_CHANGED  (Dump) the dongle's maximum grid export is not the figure the proof was made at (higher OR lower: a different configuration is a new proof)
+#   SUPERVISED / LEFT_ALONE   the recorded level, proven on exactly this firmware at this export figure
+# sensor.ecco_auto_evidence_power_free_power / _dump read the proven power in watts while the state is SUPERVISED or LEFT_ALONE, else 0: the only power figure the standing permission and the
+# arranger may use (they never read the Dump proven-level helper for a limit). sensor.ecco_auto_evidence_note_free_power / _dump say the same in plain English for a card.
+#
+# WHO MAY DO WHAT.
+#   script.ecco_auto_ev_record_proof   fields function, level, power_w, confirm. Level NONE needs nothing (lowering is always allowed). SUPERVISED or LEFT_ALONE (RAISING) needs the OWNER: the call
+#                 must carry the owner's own Home Assistant user (context.user_id equal to input_text.ecco_auto_owner_user_id; empty helper = nobody), confirm true, a readable live build
+#                 identity, a power above 0 (a LEFT_ALONE raise keeps the stored power and the stored firmware and figure and needs enough clean days: 2 for Free Power, 3 for Dump), and the
+#                 stored firmware and figure equal to the live ones. An automation never carries a user, so no automation can raise the record. This does NOT stop a person who holds an
+#                 administrator token and writes the helpers directly (a known limit of every helper in Home Assistant); it stops every software path of ECCO. context.user_id in a script is
+#                 RECALLED from Home Assistant, not yet proven on the isolated real Home Assistant.
+#   script.ecco_auto_ev_record_run     fields function, origin (OWNER or AUTO), verdict (CLEAN or NOT_CLEAN), power_w. Callable by automations (the outcome watcher). It can never RAISE the level.
+#                 CLEAN counts a clean day only when the record is usable (SUPERVISED or LEFT_ALONE on the live firmware and figure), the run's power is within the proven power, and the day is new.
+#                 NOT_CLEAN resets the clean days and sets the paused flag (see above).
+#   script.ecco_auto_ev_clear_pause    fields function, confirm. Owner only (as above). Clears the paused flag, nothing else; the clean days stay 0.
+# Every script writes its answer in words to input_text.ecco_auto_ev_result (REFUSED <CODE> ... or OK ...). A refusal changes nothing.
+#
+# WHAT IT DOES NOT DO. It does not start, arm, end or schedule anything; it does not read the intelligence; it does not touch the schedule packages or their gate. The consumers (the standing
+# permission, the arranger) read the sensors above and are the only places that act on them. Everything here is restrictive or bookkeeping.
+#
+# DEPLOY. One file to /config/packages/ecco_auto_evidence.yaml, configuration check, restart (new helpers). The owner then sets input_text.ecco_auto_owner_user_id to his own user id once (until he
+# does, no script here can raise anything: fail closed). Nothing else is needed. Remove: delete the file and restart.
+
+input_text:
+  ecco_auto_owner_user_id:
+    name: ECCO Auto Owner User Id
+    icon: mdi:account-key-outline
+    max: 64
+  ecco_auto_ev_result:
+    name: ECCO Auto Evidence Last Result
+    icon: mdi:clipboard-text-outline
+    max: 255
+  ecco_auto_ev_free_power_level:
+    name: ECCO Auto Evidence Free Power Level
+    max: 20
+  ecco_auto_ev_dump_level:
+    name: ECCO Auto Evidence Dump Level
+    max: 20
+  ecco_auto_ev_free_power_firmware:
+    name: ECCO Auto Evidence Free Power Firmware
+    max: 255
+  ecco_auto_ev_dump_firmware:
+    name: ECCO Auto Evidence Dump Firmware
+    max: 255
+  ecco_auto_ev_free_power_last_verdict:
+    name: ECCO Auto Evidence Free Power Last Verdict
+    max: 20
+  ecco_auto_ev_dump_last_verdict:
+    name: ECCO Auto Evidence Dump Last Verdict
+    max: 20
+  ecco_auto_ev_free_power_last_origin:
+    name: ECCO Auto Evidence Free Power Last Origin
+    max: 20
+  ecco_auto_ev_dump_last_origin:
+    name: ECCO Auto Evidence Dump Last Origin
+    max: 20
+  ecco_auto_ev_free_power_last_clean_day:
+    name: ECCO Auto Evidence Free Power Last Clean Day
+    max: 20
+  ecco_auto_ev_dump_last_clean_day:
+    name: ECCO Auto Evidence Dump Last Clean Day
+    max: 20
+
+input_number:
+  ecco_auto_ev_free_power_power_w:
+    name: ECCO Auto Evidence Free Power Proven Power
+    min: 0
+    max: 30000
+    step: 10
+    mode: box
+    unit_of_measurement: W
+  ecco_auto_ev_dump_power_w:
+    name: ECCO Auto Evidence Dump Proven Power
+    min: 0
+    max: 30000
+    step: 10
+    mode: box
+    unit_of_measurement: W
+  ecco_auto_ev_dump_export_w:
+    name: ECCO Auto Evidence Dump Proven Export Figure
+    min: 0
+    max: 30000
+    step: 10
+    mode: box
+    unit_of_measurement: W
+  ecco_auto_ev_free_power_clean_days:
+    name: ECCO Auto Evidence Free Power Clean Days
+    min: 0
+    max: 99
+    step: 1
+    mode: box
+  ecco_auto_ev_dump_clean_days:
+    name: ECCO Auto Evidence Dump Clean Days
+    min: 0
+    max: 99
+    step: 1
+    mode: box
+
+input_boolean:
+  ecco_auto_ev_free_power_paused:
+    name: ECCO Auto Evidence Free Power Paused
+    icon: mdi:pause-octagon-outline
+  ecco_auto_ev_dump_paused:
+    name: ECCO Auto Evidence Dump Paused
+    icon: mdi:pause-octagon-outline
+
+input_datetime:
+  ecco_auto_ev_free_power_last_run:
+    name: ECCO Auto Evidence Free Power Last Run
+    has_date: true
+    has_time: true
+  ecco_auto_ev_dump_last_run:
+    name: ECCO Auto Evidence Dump Last Run
+    has_date: true
+    has_time: true
+  ecco_auto_ev_free_power_proof_at:
+    name: ECCO Auto Evidence Free Power Proof Recorded At
+    has_date: true
+    has_time: true
+  ecco_auto_ev_dump_proof_at:
+    name: ECCO Auto Evidence Dump Proof Recorded At
+    has_date: true
+    has_time: true
+
+template:
+  - sensor:
+      - name: ECCO Auto Evidence Free Power
+        unique_id: ecco_auto_evidence_free_power
+        icon: mdi:certificate-outline
+        state: >-
+          {%- set lvl = states('input_text.ecco_auto_ev_free_power_level') -%}
+          {%- set fw = states('input_text.ecco_auto_ev_free_power_firmware') -%}
+          {%- set live = states('sensor.ecco_clock_dongle_ecco_build_identity') -%}
+          {%- set pw = states('input_number.ecco_auto_ev_free_power_power_w') | float(0) -%}
+          {%- if lvl not in ['SUPERVISED', 'LEFT_ALONE'] -%}NONE
+          {%- elif not is_state('input_boolean.ecco_auto_ev_free_power_paused', 'off') -%}PAUSED
+          {%- elif live in ['', 'unknown', 'unavailable', 'none'] or fw in ['', 'unknown', 'unavailable', 'none'] or not (pw > 0) -%}UNREADABLE
+          {%- elif live != fw -%}STALE_FIRMWARE
+          {%- else -%}{{ lvl }}{%- endif -%}
+
+      - name: ECCO Auto Evidence Dump
+        unique_id: ecco_auto_evidence_dump
+        icon: mdi:certificate-outline
+        state: >-
+          {%- set lvl = states('input_text.ecco_auto_ev_dump_level') -%}
+          {%- set fw = states('input_text.ecco_auto_ev_dump_firmware') -%}
+          {%- set live = states('sensor.ecco_clock_dongle_ecco_build_identity') -%}
+          {%- set pw = states('input_number.ecco_auto_ev_dump_power_w') | float(0) -%}
+          {%- set fig = states('input_number.ecco_auto_ev_dump_export_w') | float(0) -%}
+          {%- set cur = states('number.ecco_clock_dongle_dump_to_grid_max_grid_export') | float(-1) -%}
+          {%- if lvl not in ['SUPERVISED', 'LEFT_ALONE'] -%}NONE
+          {%- elif not is_state('input_boolean.ecco_auto_ev_dump_paused', 'off') -%}PAUSED
+          {%- elif live in ['', 'unknown', 'unavailable', 'none'] or fw in ['', 'unknown', 'unavailable', 'none'] or not (pw > 0) or not (fig > 0) or not (cur > 0) -%}UNREADABLE
+          {%- elif live != fw -%}STALE_FIRMWARE
+          {%- elif cur != fig -%}FIGURE_CHANGED
+          {%- else -%}{{ lvl }}{%- endif -%}
+
+      - name: ECCO Auto Evidence Power Free Power
+        unique_id: ecco_auto_evidence_power_free_power
+        icon: mdi:flash-outline
+        unit_of_measurement: W
+        state: >-
+          {{ (states('input_number.ecco_auto_ev_free_power_power_w') | float(0)) | int(0) if states('sensor.ecco_auto_evidence_free_power') in ['SUPERVISED', 'LEFT_ALONE'] else 0 }}
+
+      - name: ECCO Auto Evidence Power Dump
+        unique_id: ecco_auto_evidence_power_dump
+        icon: mdi:flash-outline
+        unit_of_measurement: W
+        state: >-
+          {{ (states('input_number.ecco_auto_ev_dump_power_w') | float(0)) | int(0) if states('sensor.ecco_auto_evidence_dump') in ['SUPERVISED', 'LEFT_ALONE'] else 0 }}
+
+      - name: ECCO Auto Evidence Note Free Power
+        unique_id: ecco_auto_evidence_note_free_power
+        icon: mdi:text-box-outline
+        state: >-
+          {%- set s = states('sensor.ecco_auto_evidence_free_power') -%}
+          {%- if s == 'NONE' -%}Nothing is proven yet for Free Power. Earlier runs do not count.
+          {%- elif s == 'PAUSED' -%}Free Power automation is paused because the last run was not clean. Only the owner can clear it.
+          {%- elif s == 'UNREADABLE' -%}The Free Power record or the dongle's build identity cannot be read, so nothing counts as proven.
+          {%- elif s == 'STALE_FIRMWARE' -%}The dongle software changed since Free Power was proven. A new supervised run is needed.
+          {%- elif s == 'SUPERVISED' -%}Free Power was proven in a supervised run on this dongle software, up to {{ states('sensor.ecco_auto_evidence_power_free_power') }} W.
+          {%- elif s == 'LEFT_ALONE' -%}Free Power was proven with owner-armed runs left alone on this dongle software, up to {{ states('sensor.ecco_auto_evidence_power_free_power') }} W.
+          {%- else -%}The Free Power record cannot be read.{%- endif -%}
+
+      - name: ECCO Auto Evidence Note Dump
+        unique_id: ecco_auto_evidence_note_dump
+        icon: mdi:text-box-outline
+        state: >-
+          {%- set s = states('sensor.ecco_auto_evidence_dump') -%}
+          {%- if s == 'NONE' -%}Nothing is proven yet for Dump to Grid. Earlier runs do not count.
+          {%- elif s == 'PAUSED' -%}Dump to Grid automation is paused because the last run was not clean. Only the owner can clear it.
+          {%- elif s == 'UNREADABLE' -%}The Dump to Grid record, the dongle's build identity or its export limit cannot be read, so nothing counts as proven.
+          {%- elif s == 'STALE_FIRMWARE' -%}The dongle software changed since Dump to Grid was proven. A new supervised run is needed.
+          {%- elif s == 'FIGURE_CHANGED' -%}The dongle's export limit is not the one Dump to Grid was proven at. A new supervised run is needed.
+          {%- elif s == 'SUPERVISED' -%}Dump to Grid was proven in a supervised run on this dongle software at this export limit, up to {{ states('sensor.ecco_auto_evidence_power_dump') }} W.
+          {%- elif s == 'LEFT_ALONE' -%}Dump to Grid was proven with owner-armed runs left alone on this dongle software at this export limit, up to {{ states('sensor.ecco_auto_evidence_power_dump') }} W.
+          {%- else -%}The Dump to Grid record cannot be read.{%- endif -%}
+
+script:
+  ecco_auto_ev_record_proof:
+    alias: "ECCO - Auto evidence: record or lower a proof"
+    description: >-
+      Records (SUPERVISED or LEFT_ALONE, owner only) or lowers (NONE, anyone) the proof of Free Power or Dump to Grid. Writes only this package's own helpers. Starts, arms and presses nothing.
+    mode: single
+    fields:
+      function:
+        description: "free_power or dump"
+      level:
+        description: "NONE, SUPERVISED or LEFT_ALONE"
+      power_w:
+        description: "The highest power in watts the supervised proof covered (needed for SUPERVISED)"
+      confirm:
+        description: "true to confirm a raise"
+    sequence:
+      - variables:
+          fn: "{{ function | default('') | string | trim }}"
+          lvl: "{{ level | default('') | string | trim }}"
+          pw: "{{ power_w | default(0) | float(0) }}"
+          ok_confirm: "{{ (confirm | default(false)) in [true, 'true', 'True', 'on', 'yes'] }}"
+          owner: "{{ states('input_text.ecco_auto_owner_user_id') | trim }}"
+          caller: "{{ context.user_id if (context is defined and context is not none and context.user_id is not none) else '' }}"
+          owner_ok: "{{ owner not in ['', 'unknown', 'unavailable'] and caller != '' and caller == owner }}"
+          live_fw: "{{ states('sensor.ecco_clock_dongle_ecco_build_identity') }}"
+          live_fw_ok: "{{ live_fw not in ['', 'unknown', 'unavailable', 'none'] }}"
+          cur_fig: "{{ states('number.ecco_clock_dongle_dump_to_grid_max_grid_export') | float(-1) }}"
+          stored_lvl: "{{ states('input_text.ecco_auto_ev_' ~ fn ~ '_level') }}"
+          stored_fw: "{{ states('input_text.ecco_auto_ev_' ~ fn ~ '_firmware') }}"
+          stored_pw: "{{ states('input_number.ecco_auto_ev_' ~ fn ~ '_power_w') | float(0) }}"
+          stored_fig: "{{ states('input_number.ecco_auto_ev_dump_export_w') | float(0) }}"
+          days: "{{ states('input_number.ecco_auto_ev_' ~ fn ~ '_clean_days') | float(0) | int(0) }}"
+          need_days: "{{ 3 if fn == 'dump' else 2 }}"
+          refusal: >-
+            {%- if fn not in ['free_power', 'dump'] -%}BAD_FUNCTION
+            {%- elif lvl not in ['NONE', 'SUPERVISED', 'LEFT_ALONE'] -%}BAD_LEVEL
+            {%- elif lvl == 'NONE' -%}
+            {%- elif not owner_ok -%}NOT_OWNER
+            {%- elif not ok_confirm -%}CONFIRM_NEEDED
+            {%- elif not live_fw_ok -%}BUILD_IDENTITY_UNREADABLE
+            {%- elif fn == 'dump' and not (cur_fig > 0) -%}EXPORT_FIGURE_UNREADABLE
+            {%- elif lvl == 'SUPERVISED' and not (pw > 0 and pw <= 30000) -%}POWER_INVALID
+            {%- elif lvl == 'LEFT_ALONE' and stored_lvl not in ['SUPERVISED', 'LEFT_ALONE'] -%}NO_SUPERVISED_PROOF
+            {%- elif lvl == 'LEFT_ALONE' and (stored_fw != live_fw or not (stored_pw > 0)) -%}PROOF_NOT_ON_THIS_FIRMWARE
+            {%- elif lvl == 'LEFT_ALONE' and fn == 'dump' and stored_fig != cur_fig -%}PROOF_NOT_AT_THIS_FIGURE
+            {%- elif lvl == 'LEFT_ALONE' and days < need_days -%}NOT_ENOUGH_CLEAN_DAYS
+            {%- elif lvl == 'LEFT_ALONE' and not is_state('input_boolean.ecco_auto_ev_' ~ fn ~ '_paused', 'off') -%}PAUSED
+            {%- endif -%}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ refusal | trim != '' }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_ev_result
+                data:
+                  value: "REFUSED {{ refusal | trim }} - the {{ fn }} record was not changed"
+          - conditions:
+              - condition: template
+                value_template: "{{ lvl == 'NONE' }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: "input_text.ecco_auto_ev_{{ fn }}_level"
+                data:
+                  value: "NONE"
+              - action: input_number.set_value
+                target:
+                  entity_id: "input_number.ecco_auto_ev_{{ fn }}_clean_days"
+                data:
+                  value: 0
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_ev_result
+                data:
+                  value: "OK - the {{ fn }} proof was set to NONE"
+          - conditions:
+              - condition: template
+                value_template: "{{ lvl == 'LEFT_ALONE' }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: "input_text.ecco_auto_ev_{{ fn }}_level"
+                data:
+                  value: "LEFT_ALONE"
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: "input_datetime.ecco_auto_ev_{{ fn }}_proof_at"
+                data:
+                  timestamp: "{{ as_timestamp(now()) | int }}"
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_ev_result
+                data:
+                  value: "OK - the {{ fn }} proof was raised to LEFT_ALONE on this firmware"
+        default:
+          # SUPERVISED: a new supervised proof starts a new record. The firmware identity and (Dump) the export figure are READ here, never typed; the clean days start again.
+          - action: input_text.set_value
+            target:
+              entity_id: "input_text.ecco_auto_ev_{{ fn }}_firmware"
+            data:
+              value: "{{ live_fw[:250] }}"
+          - action: input_number.set_value
+            target:
+              entity_id: "input_number.ecco_auto_ev_{{ fn }}_power_w"
+            data:
+              value: "{{ pw | int(0) }}"
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ fn == 'dump' }}"
+                sequence:
+                  - action: input_number.set_value
+                    target:
+                      entity_id: input_number.ecco_auto_ev_dump_export_w
+                    data:
+                      value: "{{ cur_fig | int(0) }}"
+          - action: input_number.set_value
+            target:
+              entity_id: "input_number.ecco_auto_ev_{{ fn }}_clean_days"
+            data:
+              value: 0
+          - action: input_text.set_value
+            target:
+              entity_id: "input_text.ecco_auto_ev_{{ fn }}_last_clean_day"
+            data:
+              value: ""
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: "input_datetime.ecco_auto_ev_{{ fn }}_proof_at"
+            data:
+              timestamp: "{{ as_timestamp(now()) | int }}"
+          - action: input_text.set_value
+            target:
+              entity_id: "input_text.ecco_auto_ev_{{ fn }}_level"
+            data:
+              value: "SUPERVISED"
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_auto_ev_result
+            data:
+              value: "OK - the {{ fn }} proof was recorded as SUPERVISED at {{ pw | int(0) }} W on this firmware"
+
+  ecco_auto_ev_record_run:
+    alias: "ECCO - Auto evidence: record the verdict of a run"
+    description: >-
+      Records the verdict of one run (CLEAN or NOT_CLEAN, owner-armed or automatic). Never raises the proof. A CLEAN run counts one clean day when the record is usable and the day is new; a run that is
+      not clean resets the clean days and pauses automation for that function (when the proof is LEFT_ALONE or the run was automatic). Writes only this package's own helpers.
+    mode: queued
+    max: 10
+    fields:
+      function:
+        description: "free_power or dump"
+      origin:
+        description: "OWNER or AUTO"
+      verdict:
+        description: "CLEAN or NOT_CLEAN"
+      power_w:
+        description: "The power the run used, in watts"
+    sequence:
+      - variables:
+          fn: "{{ function | default('') | string | trim }}"
+          org: "{{ origin | default('') | string | trim }}"
+          vd: "{{ verdict | default('') | string | trim }}"
+          pw: "{{ power_w | default(0) | float(0) }}"
+          ev: "{{ states('sensor.ecco_auto_evidence_' ~ fn) }}"
+          proven_w: "{{ states('sensor.ecco_auto_evidence_power_' ~ fn) | float(0) }}"
+          today: "{{ now().strftime('%Y-%m-%d') }}"
+          last_day: "{{ states('input_text.ecco_auto_ev_' ~ fn ~ '_last_clean_day') }}"
+          days: "{{ states('input_number.ecco_auto_ev_' ~ fn ~ '_clean_days') | float(0) | int(0) }}"
+          lvl: "{{ states('input_text.ecco_auto_ev_' ~ fn ~ '_level') }}"
+          refusal: >-
+            {%- if fn not in ['free_power', 'dump'] -%}BAD_FUNCTION
+            {%- elif org not in ['OWNER', 'AUTO'] -%}BAD_ORIGIN
+            {%- elif vd not in ['CLEAN', 'NOT_CLEAN'] -%}BAD_VERDICT
+            {%- elif not (pw > 0) -%}POWER_INVALID
+            {%- endif -%}
+          counts: "{{ vd == 'CLEAN' and ev in ['SUPERVISED', 'LEFT_ALONE'] and pw <= proven_w and last_day != today and days < 99 }}"
+          pauses: "{{ vd == 'NOT_CLEAN' and (org == 'AUTO' or lvl == 'LEFT_ALONE') }}"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ refusal | trim != '' }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_ev_result
+                data:
+                  value: "REFUSED {{ refusal | trim }} - the run was not recorded"
+        default:
+          - action: input_text.set_value
+            target:
+              entity_id: "input_text.ecco_auto_ev_{{ fn }}_last_verdict"
+            data:
+              value: "{{ vd }}"
+          - action: input_text.set_value
+            target:
+              entity_id: "input_text.ecco_auto_ev_{{ fn }}_last_origin"
+            data:
+              value: "{{ org }}"
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: "input_datetime.ecco_auto_ev_{{ fn }}_last_run"
+            data:
+              timestamp: "{{ as_timestamp(now()) | int }}"
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ counts }}"
+                sequence:
+                  - action: input_number.set_value
+                    target:
+                      entity_id: "input_number.ecco_auto_ev_{{ fn }}_clean_days"
+                    data:
+                      value: "{{ days + 1 }}"
+                  - action: input_text.set_value
+                    target:
+                      entity_id: "input_text.ecco_auto_ev_{{ fn }}_last_clean_day"
+                    data:
+                      value: "{{ today }}"
+              - conditions:
+                  - condition: template
+                    value_template: "{{ vd == 'NOT_CLEAN' }}"
+                sequence:
+                  - action: input_number.set_value
+                    target:
+                      entity_id: "input_number.ecco_auto_ev_{{ fn }}_clean_days"
+                    data:
+                      value: 0
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ pauses }}"
+                sequence:
+                  - action: input_boolean.turn_on
+                    target:
+                      entity_id: "input_boolean.ecco_auto_ev_{{ fn }}_paused"
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_auto_ev_result
+            data:
+              value: "OK - {{ fn }} run recorded: {{ vd }} ({{ org }}){{ ', counted as a clean day' if counts else '' }}{{ ', automation for ' ~ fn ~ ' is now PAUSED' if pauses else '' }}"
+
+  ecco_auto_ev_clear_pause:
+    alias: "ECCO - Auto evidence: the owner clears a pause"
+    description: >-
+      Clears the paused flag of one function. Owner only (the call must carry the owner's own user). Changes nothing else: the clean days stay 0.
+    mode: single
+    fields:
+      function:
+        description: "free_power or dump"
+      confirm:
+        description: "true to confirm"
+    sequence:
+      - variables:
+          fn: "{{ function | default('') | string | trim }}"
+          ok_confirm: "{{ (confirm | default(false)) in [true, 'true', 'True', 'on', 'yes'] }}"
+          owner: "{{ states('input_text.ecco_auto_owner_user_id') | trim }}"
+          caller: "{{ context.user_id if (context is defined and context is not none and context.user_id is not none) else '' }}"
+          owner_ok: "{{ owner not in ['', 'unknown', 'unavailable'] and caller != '' and caller == owner }}"
+          refusal: >-
+            {%- if fn not in ['free_power', 'dump'] -%}BAD_FUNCTION
+            {%- elif not owner_ok -%}NOT_OWNER
+            {%- elif not ok_confirm -%}CONFIRM_NEEDED
+            {%- endif -%}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ refusal | trim != '' }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_ev_result
+                data:
+                  value: "REFUSED {{ refusal | trim }} - the pause was not cleared"
+        default:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: "input_boolean.ecco_auto_ev_{{ fn }}_paused"
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_auto_ev_result
+            data:
+              value: "OK - the {{ fn }} pause was cleared by the owner"
