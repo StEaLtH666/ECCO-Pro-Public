@@ -244,6 +244,18 @@ def s_hardkill_derive(c) -> None:
     c3 = make_ctx(lab, rec)
     rec.check("derive.noclear", "the start never clears a latch: the hazard latch the old copy said ON stays ON until the owner's reset (fail closed; the only way it can come back after a reset is a kill inside the second before the write)", c3.latches()["hazard"] == "on", c3.latches())
     c3.clean()
+    # an owner permission the owner switched OFF a few seconds before the kill stays OFF (the unattended allowance coming back ON is the dangerous direction)
+    perm = "input_boolean.ecco_gentle_unattended_allowed"
+    lab.set_helper(perm, "on")
+    time.sleep(4.0)
+    lab.set_helper(perm, "off")
+    time.sleep(4.0)
+    rec.check("perm.stored", "the restore state file already holds the unattended allowance OFF four seconds after the owner switched it off (the persist automation, not the 15 minute dump)", _stored_state(lab, perm) == "off", _stored_state(lab, perm))
+    r = lab.restart("kill9", down_s=8.0)
+    rec.check("perm.up", "the instance starts after kill -9", bool((r.get("start") or {}).get("running")), r)
+    time.sleep(10.0)
+    rec.check("perm.off", "the unattended allowance the owner had switched OFF is still OFF after the hard kill (it cannot come back ON from an old copy)", lab.state(perm) == "off", lab.state(perm))
+    make_ctx(lab, rec).clean()
 
 
 def s_recorder(c) -> None:
