@@ -59,6 +59,7 @@ from datetime import date, datetime, timedelta, timezone
 from types import MappingProxyType
 
 from . import daily_plan as dp
+from . import night_plan as npl
 from . import surplus as sp
 from . import tariff as tf
 from . import value as vl
@@ -267,6 +268,17 @@ def judged_reading(inputs: CycleInputs, key: str) -> InputState:
         return _own_state(key, _readings_by_key(inputs.site_readings), limits, now, liveness_age, tz, config_age)
     except Exception:  # noqa: BLE001 - fail closed
         return InputState(key, None, False, None, None)
+
+
+def run_cycle_with_plan(inputs: CycleInputs) -> tuple[AdvisoryEnvelope, dict | None]:
+    """run_cycle, and the ONE energy plan record of this cycle (intelligence/night_plan.py) or None when it could not be built. The envelope
+    is exactly what run_cycle returns for the same inputs (a test pins it); the plan is advice and display only. Never raises."""
+    sink: list = []
+    try:
+        env = _run(inputs, sink)
+    except Exception as exc:  # noqa: BLE001 - the same fail-closed answer as run_cycle
+        return run_cycle(inputs), None
+    return env, (sink[0] if sink else None)
 
 
 def run_cycle(inputs: CycleInputs) -> AdvisoryEnvelope:
@@ -728,11 +740,64 @@ def _strict_night_kwargs(inputs, cfg, view, cw, horizon_end, wl) -> dict:
             "use_until_window_end_kwh": wl.p90 if wl is not None else nan}
 
 
+def _plan_inputs(inputs, now, cfg, cw, tz, view, horizon_end, items, target_adv, pv_fc, tomorrow, wl, slot_target, ha, rz,
+                 free_events=None) -> npl.NightPlanInputs:
+    """The one energy plan record's inputs from this cycle's own pieces. Unreadable pieces are None, and the plan then reads REFILL_FULL or NO_PLAN."""
+    high, why = _strict_trust_high(inputs)
+    ct = items.get("charge_target")
+    adv_ok = ct is not None and ct.status == ItemStatus.OK
+    eta = sp.eta_one_way_for(cfg.round_trip_efficiency) if cfg is not None else None
+    steps = _period_steps(view, cw, horizon_end, high)
+    reserve = cfg.effective_reserve(ha, rz).effective_pct if cfg is not None else None
+    bp = None
+    if cfg is not None and eta is not None and reserve is not None:
+        # the permitted export power is NOT read in a cycle (it is the owner's live setting): a placeholder power is used ONLY for the parts that do
+        # not depend on it (the genuine surplus and the level the morning needs); no waste and no Dump verdict is claimed from it
+        bp = sp.BatteryParams(cfg.battery_capacity_kwh, eta, cfg.max_soc_pct, reserve, cfg.soc_safety_margin_pct, 1.0)
+        if not bp.valid():
+            bp = None
+    morning = sp.needed_level_pct(steps, bp) if (bp is not None and steps) else None
+    gs = room = None
+    tfc = pv_fc.get(tomorrow) if tomorrow is not None else None
+    p10 = p50 = None
+    if tfc is not None and tfc.label != "INSUFFICIENT":
+        p10, p50 = tfc.planning_band[0], tfc.planning_band[1]
+    # the genuine surplus is judged from the level the battery will have at the window end (the charge target's own published value)
+    advice_target = float(ct.value) if (adv_ok and finite_number(ct.value) and 0.0 <= ct.value <= 100.0) else None
+    end_level = advice_target
+    if bp is not None and steps and end_level is not None and high:
+        gs, room = sp.genuine_surplus_kwh(steps, end_level, bp)
+    return npl.NightPlanInputs(
+        now=now, data_asof=now,
+        advice_target_pct=advice_target,
+        advice_status="OK" if adv_ok else (ct.status if ct is not None and isinstance(ct.status, str) else None),
+        slot_target_pct=slot_target, effective_reserve_pct=reserve, margin_pct=cfg.soc_safety_margin_pct if cfg is not None else None,
+        capacity_kwh=cfg.battery_capacity_kwh if cfg is not None else None, eta_one_way=eta, morning_level_pct=morning,
+        use_until_window_end_kwh=wl.p90 if wl is not None else None, pv_tomorrow_p10_kwh=p10, pv_tomorrow_p50_kwh=p50,
+        trust_label=npl.HIGH if high else "NOT_HIGH", trust_first_blocker=why, genuine_surplus_kwh=gs, room_kwh=room, waste_kwh=None,
+        dump_would_run=None, dump_first_blocker="INPUTS_NOT_CONNECTED", **_free_session_fields(free_events, now))
+
+
+def _free_session_fields(events, now) -> dict:
+    """The free-session part of the plan (A12). `events` is the parsed, fresh event list or None when it could not be read. A cycle does not read
+    the supply ceiling, the house load or the owner's request power, so no run is planned here: an announced session is shown with the blocker."""
+    if events is None:
+        return {"free_status": "NO_SOURCE"}
+    cur = tf.free_session_now(events, now)
+    nxt = cur or tf.next_free_session(events, now)
+    if nxt is None:
+        return {"free_status": "NONE_AHEAD"}
+    return {"free_status": "RUNNING" if cur is not None else "ANNOUNCED", "free_start": nxt.start, "free_end": nxt.end,
+            "free_first_blocker": "SUPPLY_CEILING_UNKNOWN"}
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # the cycle
 # ---------------------------------------------------------------------------------------------------------------------
 
-def _run(inputs: CycleInputs) -> AdvisoryEnvelope:
+def _run(inputs: CycleInputs, plan_sink: list | None = None) -> AdvisoryEnvelope:
+    """One cycle. `plan_sink` (default None: nothing is built) is a list that receives the ONE energy plan record of intelligence/night_plan.py
+    for this cycle; it is advice and display only, never part of the envelope."""
     versions = inputs.versions if isinstance(inputs.versions, Versions) else Versions()
     if not _aware(inputs.now):
         return self_test_failed_envelope(_EPOCH, versions, {"NOW_INVALID": "the cycle time is not an aware datetime"})
@@ -1333,6 +1398,16 @@ def _run(inputs: CycleInputs) -> AdvisoryEnvelope:
     first = [REDACTED_CODE] if REDACTED_CODE in top_codes else []      # a redaction is never truncated away
     reason_codes = tuple(dict.fromkeys(first + [c for c, _t in top_t] + top_codes))[:MAX_REASON_CODES - 1]
 
+    if plan_sink is not None:
+        # the ONE energy plan record (advice and display only): built from this cycle's own pieces, never part of the envelope, and a
+        # failure here can never touch the envelope
+        try:
+            st_slot = judged("tou.current_target_soc_pct")
+            slot_target = (float(st_slot.value) if st_slot.fresh and finite_number(st_slot.value) and 0 < st_slot.value <= 100 else None)
+            plan_sink.append(npl.build_plan(_plan_inputs(inputs, now, cfg, cw, tz, view, horizon_end, items, target, pv_fc, tomorrow, wl,
+                                                         slot_target, ha, rz, events if events_known else None)))
+        except Exception:  # noqa: BLE001
+            pass
     item_views = tuple(items[k] for k in ADVICE_ITEMS)
     forecast_views = tuple(fcs[k] for k in FORECAST_ITEMS)
     ok_vus = [v.valid_until for v in item_views + forecast_views if v.status == ItemStatus.OK and v.valid_until is not None]

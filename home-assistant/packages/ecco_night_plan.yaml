@@ -1,0 +1,180 @@
+# ECCO Night Plan (READ-ONLY; advice and display only): the one energy plan for tonight and tomorrow, as a few small sensors.
+#
+# The plan is built by the Intelligence (intelligence/night_plan.py) from the same inputs as every other piece of advice: the charge-target
+# advice, the level the morning needs, tomorrow's sun and whether it has earned HIGH confidence, the surplus the sun is expected to leave, the
+# Dump advice, the tariff verdict and any announced free session. Gentle Charging, the dashboards and the (parked) session arranger read THIS
+# plan instead of reading each piece separately and possibly differently.
+#
+# This package ONLY reads one source entity and fans the record out. It defines template sensors and nothing else: no helper, no script, no
+# automation, no service call, no write of any kind, no dongle or inverter entity. Nothing here starts, arms or changes anything, and nothing
+# in the intelligence can: the plan is a number to read.
+#
+# THE SOURCE: sensor.ecco_energy_plan_record, attribute `plan` (the record, schema ecco-night-plan/1). It does not exist until the integration
+# publishes it (an owner-approved install, not part of this package); until then every sensor below reads unavailable, NO_PLAN or STALE, and a
+# consumer falls back to the slot's own target exactly as it does today.
+#
+# THE READER'S RULES (re-checked here, so a damaged or forged record cannot move anything):
+#   * the schema must be exactly ecco-night-plan/1 and `applies_nothing` must be true
+#   * a plan target is never above the slot's own target; REFILL_FULL equals it; PROPOSED needs HIGH confidence, HIGH sun and a target BELOW it
+#   * a Dump is only ever "would run" under a PROPOSED plan
+#   * times must parse; a record past its `valid_until` reads STALE, one dated more than two minutes in the future reads INVALID
+#   * anything else reads INVALID: no number is published for an INVALID, STALE or NO_PLAN record
+#
+#   sensor.ecco_night_plan_status          PROPOSED | REFILL_FULL | NO_PLAN | STALE | INVALID
+#   sensor.ecco_night_plan_target          % the plan charges to (the slot's own target when REFILL_FULL); unavailable otherwise
+#   sensor.ecco_night_plan_morning_level   % the morning needs (reserve + margin + the largest running shortfall); unavailable otherwise
+#   sensor.ecco_night_plan_headroom        kWh of room the plan makes for the sun; unavailable otherwise
+#   sensor.ecco_night_plan_expected_surplus kWh of genuine solar surplus expected; unavailable otherwise
+#   sensor.ecco_night_plan_confidence      HIGH | MEDIUM | LOW (LOW whenever the record is not usable)
+#   sensor.ecco_night_plan_summary         one plain sentence; attributes: reasons, data age, the Dump and free-session advice, the sun
+#   binary_sensor.ecco_night_plan_usable   on only for a valid, fresh PROPOSED or REFILL_FULL record
+#   sensor.ecco_night_plan_core            internal: validates the record ONCE and holds the result as the attribute `v`; the others read it
+#
+# Install: a package file, then a template reload. Rollback: delete the file and reload; nothing else reads it until the owner wires Gentle
+# Charging or a dashboard to it (a separate, approved change).
+
+template:
+  - sensor:
+      - name: "ECCO Night Plan Core"
+        unique_id: ecco_night_plan_core
+        icon: mdi:calendar-clock-outline
+        state: "ok"
+        attributes:
+          v: >-
+            {%- set p = state_attr('sensor.ecco_energy_plan_record', 'plan') -%}
+            {%- set n = as_timestamp(now()) -%}
+            {%- set rx = '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?(Z|[+-][0-9]{2}:?[0-9]{2})$' -%}
+            {%- set ns = namespace(st='NO_PLAN', why='No plan record is published.') -%}
+            {%- if p is mapping -%}
+              {%- set nc = p.get('night_charge') -%}
+              {%- set so = p.get('solar') -%}
+              {%- set du = p.get('dump') -%}
+              {%- set he = p.get('headroom') -%}
+              {%- set su = p.get('surplus') -%}
+              {%- set g = p.get('generated_at') -%}
+              {%- set u = p.get('valid_until') -%}
+              {%- set gt = as_timestamp(g, none) if (g is string and g | regex_match(rx)) else none -%}
+              {%- set ut = as_timestamp(u, none) if (u is string and u | regex_match(rx)) else none -%}
+              {%- set sl = nc.get('slot_target_pct') if nc is mapping else none -%}
+              {%- set pl = nc.get('plan_target_pct') if nc is mapping else none -%}
+              {%- set pst = p.get('status') -%}
+              {%- set ok = p.get('schema') == 'ecco-night-plan/1' and p.get('applies_nothing') is sameas true and pst in ['PROPOSED', 'REFILL_FULL', 'NO_PLAN']
+                           and nc is mapping and so is mapping and du is mapping and he is mapping and su is mapping
+                           and gt is number and ut is number -%}
+              {%- if not ok -%}
+                {%- set ns.st = 'INVALID' -%}{%- set ns.why = 'The plan record is damaged or not of the expected kind.' -%}
+              {%- elif gt - n > 120 -%}
+                {%- set ns.st = 'INVALID' -%}{%- set ns.why = 'The plan record is dated in the future.' -%}
+              {%- elif n > ut -%}
+                {%- set ns.st = 'STALE' -%}{%- set ns.why = 'The plan record is out of date.' -%}
+              {%- elif pst == 'NO_PLAN' -%}
+                {%- if pl is none -%}{%- set ns.st = 'NO_PLAN' -%}{%- set ns.why = (p.get('reasons') or ['No plan is possible.'])[0] -%}
+                {%- else -%}{%- set ns.st = 'INVALID' -%}{%- set ns.why = 'A record without a plan carries a number.' -%}{%- endif -%}
+              {%- else -%}
+                {%- set sl = sl | float(none) -%}
+                {%- set pl = pl | float(none) -%}
+                {%- set good = sl is number and sl == sl and sl > 0 and sl <= 100 and pl is number and pl == pl and pl >= 0 and pl <= sl + 0.000001
+                               and ((pst == 'REFILL_FULL' and (sl - pl) < 0.000001 and (sl - pl) > -0.000001)
+                                    or (pst == 'PROPOSED' and pl < sl and p.get('confidence') == 'HIGH' and so.get('confidence') == 'HIGH'))
+                               and (du.get('would_run') is not sameas true or pst == 'PROPOSED') -%}
+                {%- if good -%}{%- set ns.st = pst -%}{%- set ns.why = (p.get('reasons') or ['The plan equals the slot target.'])[0] -%}
+                {%- else -%}{%- set ns.st = 'INVALID' -%}{%- set ns.why = 'The plan record breaks a rule of the plan.' -%}{%- endif -%}
+              {%- endif -%}
+              {%- set use = ns.st in ['PROPOSED', 'REFILL_FULL'] -%}
+              {%- set mo = (nc.get('morning_level_pct') | float(none)) if (use and nc is mapping) else none -%}
+              {%- set hk = (he.get('wanted_kwh') | float(none)) if (use and he is mapping) else none -%}
+              {%- set sk = (su.get('genuine_kwh') | float(none)) if (use and su is mapping) else none -%}
+              {%- set cf = p.get('confidence') -%}
+              {{ {
+                'status': ns.st,
+                'summary': ns.why | string | truncate(250, true, ''),
+                'target': (pl | float(none)) if use else none,
+                'slot_target': (sl | float(none)) if use else none,
+                'morning_level': mo if (mo is number and mo == mo and mo >= 0 and mo <= 100) else none,
+                'headroom_kwh': hk if (hk is number and hk == hk and hk >= 0) else none,
+                'expected_surplus_kwh': sk if (sk is number and sk == sk and sk >= 0) else none,
+                'confidence': cf if (use and cf in ['HIGH', 'MEDIUM', 'LOW']) else 'LOW',
+                'data_age_s': p.get('data_age_s') if use else none,
+                'valid_until': u if (use and ut is number) else none,
+                'reasons': (p.get('reasons') if (use and p.get('reasons') is iterable and p.get('reasons') is not string) else []),
+                'dump': du if (use and du is mapping) else none,
+                'free_session': p.get('free_session') if (use and p.get('free_session') is mapping) else none,
+                'solar': so if (use and so is mapping) else none,
+                'export_value': p.get('export_value') if use else none
+              } }}
+            {%- else -%}
+              {{ {'status': 'NO_PLAN', 'summary': ns.why, 'target': none, 'slot_target': none, 'morning_level': none, 'headroom_kwh': none,
+                  'expected_surplus_kwh': none, 'confidence': 'LOW', 'data_age_s': none, 'valid_until': none, 'reasons': [], 'dump': none,
+                  'free_session': none, 'solar': none, 'export_value': none} }}
+            {%- endif -%}
+
+      - name: "ECCO Night Plan Status"
+        unique_id: ecco_night_plan_status
+        icon: mdi:calendar-check-outline
+        availability: "{{ state_attr('sensor.ecco_night_plan_core', 'v') is mapping }}"
+        state: "{{ state_attr('sensor.ecco_night_plan_core', 'v').get('status') }}"
+
+      - name: "ECCO Night Plan Target"
+        unique_id: ecco_night_plan_target
+        unit_of_measurement: "%"
+        icon: mdi:battery-charging-medium
+        availability: >-
+          {%- set v = state_attr('sensor.ecco_night_plan_core', 'v') -%}
+          {{ v is mapping and v.get('target') is number }}
+        state: "{{ state_attr('sensor.ecco_night_plan_core', 'v').get('target') }}"
+
+      - name: "ECCO Night Plan Morning Level"
+        unique_id: ecco_night_plan_morning_level
+        unit_of_measurement: "%"
+        icon: mdi:weather-sunset-up
+        availability: >-
+          {%- set v = state_attr('sensor.ecco_night_plan_core', 'v') -%}
+          {{ v is mapping and v.get('morning_level') is number }}
+        state: "{{ state_attr('sensor.ecco_night_plan_core', 'v').get('morning_level') }}"
+
+      - name: "ECCO Night Plan Headroom"
+        unique_id: ecco_night_plan_headroom
+        unit_of_measurement: kWh
+        icon: mdi:battery-arrow-up-outline
+        availability: >-
+          {%- set v = state_attr('sensor.ecco_night_plan_core', 'v') -%}
+          {{ v is mapping and v.get('headroom_kwh') is number }}
+        state: "{{ state_attr('sensor.ecco_night_plan_core', 'v').get('headroom_kwh') }}"
+
+      - name: "ECCO Night Plan Expected Surplus"
+        unique_id: ecco_night_plan_expected_surplus
+        unit_of_measurement: kWh
+        icon: mdi:solar-power-variant-outline
+        availability: >-
+          {%- set v = state_attr('sensor.ecco_night_plan_core', 'v') -%}
+          {{ v is mapping and v.get('expected_surplus_kwh') is number }}
+        state: "{{ state_attr('sensor.ecco_night_plan_core', 'v').get('expected_surplus_kwh') }}"
+
+      - name: "ECCO Night Plan Confidence"
+        unique_id: ecco_night_plan_confidence
+        icon: mdi:shield-check-outline
+        availability: "{{ state_attr('sensor.ecco_night_plan_core', 'v') is mapping }}"
+        state: "{{ state_attr('sensor.ecco_night_plan_core', 'v').get('confidence') }}"
+
+      - name: "ECCO Night Plan Summary"
+        unique_id: ecco_night_plan_summary
+        icon: mdi:text-box-outline
+        availability: "{{ state_attr('sensor.ecco_night_plan_core', 'v') is mapping }}"
+        state: "{{ state_attr('sensor.ecco_night_plan_core', 'v').get('summary') }}"
+        attributes:
+          reasons: "{{ state_attr('sensor.ecco_night_plan_core', 'v').get('reasons') }}"
+          data_age_s: "{{ state_attr('sensor.ecco_night_plan_core', 'v').get('data_age_s') }}"
+          valid_until: "{{ state_attr('sensor.ecco_night_plan_core', 'v').get('valid_until') }}"
+          dump: "{{ state_attr('sensor.ecco_night_plan_core', 'v').get('dump') }}"
+          free_session: "{{ state_attr('sensor.ecco_night_plan_core', 'v').get('free_session') }}"
+          solar: "{{ state_attr('sensor.ecco_night_plan_core', 'v').get('solar') }}"
+          export_value: "{{ state_attr('sensor.ecco_night_plan_core', 'v').get('export_value') }}"
+          advice_only: "{{ true }}"
+
+  - binary_sensor:
+      - name: "ECCO Night Plan Usable"
+        unique_id: ecco_night_plan_usable
+        icon: mdi:check-decagram-outline
+        state: >-
+          {%- set v = state_attr('sensor.ecco_night_plan_core', 'v') -%}
+          {{ v is mapping and v.get('status') in ['PROPOSED', 'REFILL_FULL'] }}
