@@ -10,7 +10,7 @@
 // three, takes the same inputs (states, cfg, the day models) and returns its own model; the card adds one view name and one case in view/panels.ts. Until then this
 // file names no plan sensor and the card draws no plan.
 import { known, notAvailable } from "../../../ecco-design/src/honest.ts";
-import { readEntity, readNumber, readText } from "../../../ecco-design/src/read.ts";
+import { readEntity, readNumber } from "../../../ecco-design/src/read.ts";
 import type { States } from "../../../ecco-design/src/types.ts";
 import { COPY, fill } from "../copy.ts";
 import type { RoadFeature, StrategyConfig } from "../config.ts";

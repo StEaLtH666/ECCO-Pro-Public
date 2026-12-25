@@ -731,5 +731,6 @@ describe("the refusal hint", () => {
     assert.deepEqual(outdatedPhrases(SHADOW_REFUSAL_HINT), []);
     assert.deepEqual(productionViolations(SHADOW_REFUSAL_HINT), []);
     assert.match(SHADOW_REFUSAL_HINT, /supervised dongle reboot/);
+    assert.ok(SHADOW_REFUSAL_HINT.length <= 200);
   });
 });
