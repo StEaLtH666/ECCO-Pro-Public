@@ -20840,8 +20840,12 @@ script:
           id(dump_controller_fail_closed) = false;
           // Defensive - mirrors the watchdog's own outer guard, so this
           // script is also safe to call directly (e.g. from tests).
+          // fw25 (DUMP-7): and never while the recovery latch is set. The recovery manager owns every inverter write from the moment the latch is
+          // set until it closes this lease (a few seconds, longer when reads fail): the lease flags above are still true in that gap, so without
+          // this term the controller could raise or lower the battery ceiling after the owner's STOP or an emergency stop. Stricter only.
           if (!id(dump_active_persisted) || id(dump_restore_requested) ||
-              id(dump_operation_in_progress) || id(dump_recovery_metadata_corrupt)) {
+              id(dump_operation_in_progress) || id(dump_recovery_metadata_corrupt) ||
+              ecco_r1::urm_latch(ecco_r1::r1_rt().urm)) {
             return;
           }
           // RTC correction writes directly to the same Modbus bus without
@@ -21201,9 +21205,11 @@ script:
                       // lease is still live and nothing has asked to end it. If not: no
                       // evidence commit, no R3 read, no write - the controller never writes
                       // once a lease is ending, restoring or stopped.
+                      // fw25 (DUMP-7): the recovery latch is part of "the lease is no longer live" (see the entry of this script).
                       if (!id(dump_active_persisted) || id(dump_restore_requested) || id(dump_operation_in_progress) ||
                           id(dump_recovery_metadata_corrupt) || !id(dump_snapshot_valid) ||
-                          id(dump_marker_state) != ecco_durable::MARKER_RESTORE_REQUIRED) {
+                          id(dump_marker_state) != ecco_durable::MARKER_RESTORE_REQUIRED ||
+                          ecco_r1::urm_latch(ecco_r1::r1_rt().urm)) {
                         id(dump_controller_write_cancelled) = true;
                         return;
                       }
@@ -21320,7 +21326,8 @@ script:
                           if (!id(dump_controller_write_failed) &&
                               (!id(dump_active_persisted) || id(dump_restore_requested) || id(dump_operation_in_progress) ||
                                id(dump_recovery_metadata_corrupt) || !id(dump_snapshot_valid) ||
-                               id(dump_marker_state) != ecco_durable::MARKER_RESTORE_REQUIRED)) {
+                               id(dump_marker_state) != ecco_durable::MARKER_RESTORE_REQUIRED ||
+                               ecco_r1::urm_latch(ecco_r1::r1_rt().urm))) {
                             id(dump_controller_write_cancelled) = true;
                           }
                           return !id(dump_controller_write_failed) && !id(dump_controller_write_cancelled);
