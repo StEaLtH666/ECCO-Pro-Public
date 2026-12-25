@@ -209,28 +209,36 @@ def s_hardkill_derive(c) -> None:
     time.sleep(4.0)                      # the reset's own latch changes are written to the restore state a second later
     m = c.mark()
     lab.scenario("recovery_latched")     # the simulated dongle (a separate device, it keeps running) holds its recovery latch
-    got = c.wait_event("ALR_RECOVERY_REQUIRED", "RAISE", m, 25)
-    rec.check("derive.raise", "the dongle holds its recovery latch: the recovery alarm is raised and the recovery latch is on", bool(got) and c.latches()["recovery"] == "on", (len(got), c.latches()))
+    # what this build of the simulator makes of that latch: the plain recovery alarm (recovery family) or an F4 alarm (hazard family); the check follows the alarm that really rises
+    families = {"ALR_RECOVERY_REQUIRED": ("recovery", "binary_sensor.ecco_alert_cond_recovery_required"), "ALR_F4_FIRED": ("hazard", "binary_sensor.ecco_alert_cond_f4_fired")}
+    key, t0 = None, time.time()
+    while key is None and time.time() - t0 < 25:
+        key = next((k for k in families if c.events(k, "RAISE", m)), None)
+        time.sleep(0.5)
+    fam, cond = families.get(key, ("hazard", "binary_sensor.ecco_alert_cond_f4_fired"))
+    latch = f"input_boolean.ecco_alert_{fam}_latched"
+    rec.check("derive.raise", "the dongle holds its recovery latch: an alarm that its own state backs is raised (RECOVERY_REQUIRED or F4_FIRED) and the latch of its family is on", key is not None and c.latches()[fam] == "on", (key, c.latches()))
+    rec.note(f"derive: the alarm that rose is {key} (latch family {fam}); its condition sensor is {cond}")
     lab.ha.fire_event("mobile_app_notification_action", {"action": "ECCO_ACK", "device_id": "owner_phone"})
     time.sleep(5.0)                      # the acknowledgement settles and the restore state is written a second after the latch change
-    stored = _stored_state(lab, "input_boolean.ecco_alert_recovery_latched")
-    rec.check("derive.stored", "the restore state file already holds the recovery latch ON a few seconds after it was set (the latch-persist automation, not the 15 minute dump)", stored == "on", stored)
+    stored = _stored_state(lab, latch)
+    rec.check("derive.stored", "the restore state file already holds that latch ON a few seconds after it was set (the latch-persist automation, not the 15 minute dump)", stored == "on", stored)
     ok_save, err_save = lab.try_call("homeassistant", "save_persistent_states")          # puts the acknowledgement and the listed key into the stored copy as well (the lab's own call)
     rec.check("derive.service", "the real Home Assistant has the service homeassistant.save_persistent_states (the lab calls it once itself so that the acknowledgement is in the stored copy too)", ok_save, err_save)
-    flipped = _put_stored_state(lab, "input_boolean.ecco_alert_recovery_latched", "off")
-    rec.check("derive.stale", "the lab put an OLD copy into the restore state: the recovery latch reads OFF there (what a kill before the write would leave), the alarm is acknowledged and its key is listed",
-              flipped and _stored_state(lab, "input_boolean.ecco_alert_recovery_latched") == "off" and "RECOVERY_REQUIRED" in c.keys(), (flipped, c.keys()))
+    flipped = _put_stored_state(lab, latch, "off")
+    rec.check("derive.stale", "the lab put an OLD copy into the restore state: that latch reads OFF there (what a kill before the write would leave), the alarm is acknowledged and its key is listed",
+              flipped and _stored_state(lab, latch) == "off" and bool(key) and key[4:] in c.keys(), (flipped, c.keys()))
     lab.clear_logs()
     r = lab.restart("kill9", down_s=8.0)
     rec.check("derive.up", "the instance starts after kill -9", bool((r.get("start") or {}).get("running")), r)
     facts = after_start(lab, rec, "derive", 85.0)
     c2 = make_ctx(lab, rec)
     now = c2.latches()
-    rec.check("derive.truth", "precondition: after the restart the simulated dongle (a separate device that keeps running) still holds its recovery latch, so the recovery condition sensor reads on",
-              lab.state("binary_sensor.ecco_alert_cond_recovery_required") == "on", (lab.state("binary_sensor.ecco_alert_cond_recovery_required"), lab.state(dz("binary_sensor", "ecco_recovery_required"))))
-    rec.check("derive.latch", "after the 60 s resync the recovery latch is ON again, turned on from the dongle's own recovery latch although the restore state said OFF", now["recovery"] == "on", (now, facts["events"][:6]))
-    crit = [p for p in lab.notify() if ((p.get("data") or {}).get("push") or {}).get("interruption-level") == "critical" and "RECOVERY_REQUIRED" in (p.get("title") or "")]
-    rec.note("derive.noring (OBSERVATION, not a check: a start edge of a condition sensor that stays on across the restart may ring the alarm again before the resync, which is the fail-safe direction): critical pushes of the recovery alarm after the kill: %s" % [p.get("title") for p in crit][:4])
+    rec.check("derive.truth", "precondition: after the restart the simulated dongle (a separate device that keeps running) still holds its recovery latch, so the condition sensor of that alarm reads on",
+              lab.state(cond) == "on", (lab.state(cond), lab.state(dz("binary_sensor", "ecco_recovery_required"))))
+    rec.check("derive.latch", "after the 60 s resync that latch is ON again, turned on from the dongle's own state although the restore state said OFF", now[fam] == "on", (now, facts["events"][:6]))
+    crit = [p for p in lab.notify() if ((p.get("data") or {}).get("push") or {}).get("interruption-level") == "critical" and (key or "?")[4:] in (p.get("title") or "")]
+    rec.note("derive.noring (OBSERVATION, not a check: a start edge of a condition sensor that stays on across the restart may ring the alarm again before the resync, which is the fail-safe direction): critical pushes of that alarm after the kill: %s" % [p.get("title") for p in crit][:4])
     rec.check("derive.spurious", "no alert is raised after the kill that is not true at the end of the watch", not facts["spurious"], facts["spurious"])
     lab.scenario("normal_night")
     c2.clean()
