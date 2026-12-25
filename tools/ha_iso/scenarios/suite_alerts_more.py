@@ -1018,7 +1018,8 @@ def s_outcome(c) -> None:
             time.sleep(every)
 
     c.clean()
-    rec.check("outcome.exists", "the restore-owed sensor of Free Power exists on the real engine and reads off", lab.state(owed) == "off", lab.state(owed))
+    # MEASURED 25 Dec 2026 (run defectso): a template sensor with a delay reads unknown, not off, until its first delayed render on the real core; the offline model reads off at once. Never on is the point.
+    rec.check("outcome.exists", "the restore-owed sensor of Free Power exists on the real engine and does not read on (a delayed template sensor may read unknown until its first render)", lab.state(owed) in ("off", "unknown"), lab.state(owed))
     m = c.mark()
     hold([(sn, "on"), (st, already)], 80.0)
     rec.check("outcome.never", "the refusal text alone with a held snapshot starts nothing: after 80 s the sensor reads off and no event of the key exists", lab.state(owed) == "off" and not c.events(key, since=m), (lab.state(owed), len(c.events(key, since=m))))
