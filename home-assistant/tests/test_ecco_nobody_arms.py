@@ -59,6 +59,7 @@ OFF_WRITERS_EXPECTED = {
     "home-assistant/packages/ecco_dump_to_grid_schedule.yaml",
     "home-assistant/packages/ecco_free_power_schedule.yaml",
     "home-assistant/packages/ecco_schedule_gate.yaml",
+    "home-assistant/packages/ecco_auto_permission.yaml",      # A7: the Off script and the Home Assistant start disarm an AUTOMATIC booking only (never an owner's)
 }
 # A8 adds the one file that may turn an armed helper ON (the session arranger); until it exists this stays empty
 ARRANGER_FILES: set[str] = set()

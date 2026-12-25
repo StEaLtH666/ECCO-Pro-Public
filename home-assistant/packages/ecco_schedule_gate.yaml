@@ -33,6 +33,12 @@
 #                    with no confirmed export figure is never allowed, and no figure is ever assumed or hard-coded here. These reasons come AFTER the older Dump reasons, so the older table is
 #                    unchanged. They add refusals only. Install ecco_export_permission.yaml WITH this file: without it every Dump to Grid start is refused (fail closed).
 #
+#   ORIGIN_UNKNOWN / AUTO_PERMISSION / AUTO_NOT_READY   (both schedules; 25 Dec 2026, work item A7 of the automatic-path spec, gate G25, rule A10-P) read only while the schedule is ARMED: sensor.ecco_auto_origin_free_power
+#                    / _dump of ecco_auto_permission.yaml says who booked it. OWNER (a signed-in user armed it and the record equals the booked start) and AUTO (the arranger booked it under a VALID
+#                    standing permission, every booked field equals its origin record and its readiness sensor reads READY) pass. ORIGIN_UNKNOWN (no record, a record that does not match, an arming
+#                    with no user and no matching automatic record, or a sensor that cannot be read), AUTO_PERMISSION (the permission is not VALID now) and AUTO_NOT_READY refuse and DISARM the booking. They add
+#                    refusals only and come AFTER the older reasons. Install ecco_auto_permission.yaml WITH this file: without it every ARMED schedule is disarmed (fail closed).
+#
 # WORKED EXAMPLE, A 3000 W DUMP (23 Dec 2026; a note, the rule is the one above). The margin below a limit is the LARGER of 100 W and 3 percent of that limit, rounded up, and the firmware
 # applies the same margin at START. With the dongle's maximum grid export at 3000 W the cap is therefore 2900 W (3000 less 100), so a scheduled Dump of 3000 W is disarmed. A 3000 W Dump
 # needs a maximum grid export of at least 3100 W (3100 less 100 gives exactly 3000; 3090 gives 2990; the number moves in 10 W steps), and 3100 W must be a figure the site is really allowed to
@@ -64,6 +70,8 @@ template:
                    or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress', 'on') or is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'on')
                    or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on') or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on')
                    or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_operation_in_progress', 'on') -%}OTHER_LEASE
+          {%- elif is_state('input_boolean.ecco_free_power_schedule_armed', 'on') and not (states('sensor.ecco_auto_origin_free_power') in ['OWNER', 'AUTO']) -%}
+            {{ states('sensor.ecco_auto_origin_free_power') if states('sensor.ecco_auto_origin_free_power') in ['AUTO_PERMISSION', 'AUTO_NOT_READY'] else 'ORIGIN_UNKNOWN' }}
           {%- else -%}CLEAR{%- endif -%}
 
       # The scheduled Dump export power cap in watts, or -1 when it cannot be read: the LOWEST of the owner's supervised proven level, the firmware's headroom below its power
@@ -97,6 +105,8 @@ template:
           {%- elif is_state('sensor.ecco_export_permission_state', 'NOT_CONFIRMED') -%}EXPORT_NOT_CONFIRMED
           {%- elif is_state('sensor.ecco_export_permission_state', 'MISMATCH') -%}EXPORT_MISMATCH
           {%- elif not is_state('sensor.ecco_export_permission_state', 'CONFIRMED') -%}EXPORT_UNREADABLE
+          {%- elif is_state('input_boolean.ecco_dump_to_grid_schedule_armed', 'on') and not (states('sensor.ecco_auto_origin_dump') in ['OWNER', 'AUTO']) -%}
+            {{ states('sensor.ecco_auto_origin_dump') if states('sensor.ecco_auto_origin_dump') in ['AUTO_PERMISSION', 'AUTO_NOT_READY'] else 'ORIGIN_UNKNOWN' }}
           {%- else -%}CLEAR{%- endif -%}
 
 automation:
@@ -172,6 +182,9 @@ automation:
               fp_text: >-
                 {%- if fp_block == 'RECOVERY_LATCH' -%}BLOCKED - the ECCO recovery latch is set or cannot be read; scheduled Free Power was disarmed and nothing started (reason RECOVERY_LATCH)
                 {%- elif fp_block == 'OTHER_LEASE' -%}BLOCKED - a Gentle charge or Dump to Grid lease, restore or operator decision is open; scheduled Free Power was disarmed and nothing started (reason OTHER_LEASE)
+                {%- elif fp_block == 'ORIGIN_UNKNOWN' -%}BLOCKED - nothing records who booked this Free Power run (a signed-in user, or ECCO under your standing permission); it was disarmed and nothing started (reason ORIGIN_UNKNOWN)
+                {%- elif fp_block == 'AUTO_PERMISSION' -%}BLOCKED - this run was booked by ECCO but the standing permission is no longer valid; it was disarmed and nothing started (reason AUTO_PERMISSION)
+                {%- elif fp_block == 'AUTO_NOT_READY' -%}BLOCKED - this run was booked by ECCO but the checks that must hold for an automatic run no longer all pass; it was disarmed and nothing started (reason AUTO_NOT_READY)
                 {%- else -%}BLOCKED - the schedule gate reads {{ fp_block }}; scheduled Free Power was disarmed and nothing started (reason {{ fp_block }}){%- endif -%}
           - action: input_boolean.turn_off
             target:
@@ -207,6 +220,8 @@ automation:
                 {%- elif dump_block == 'POWER_ABOVE_CAP' -%}BLOCKED - the scheduled {{ dump_power }}W is above the scheduled export power cap of {{ dump_cap }}W (the lowest of your proven level and the firmware headroom below its ceiling and its maximum export); disarmed, nothing started (reason POWER_ABOVE_CAP)
                 {%- elif dump_block == 'EXPORT_NOT_CONFIRMED' -%}BLOCKED - no export permission is confirmed (the permitted export figure from your network paperwork has not been recorded); the scheduled Dump to Grid was disarmed and nothing started (reason EXPORT_NOT_CONFIRMED)
                 {%- elif dump_block == 'EXPORT_MISMATCH' -%}BLOCKED - the confirmed export figure and the dongle's export limit or power ceiling no longer agree; the scheduled Dump to Grid was disarmed and nothing started (reason EXPORT_MISMATCH)
+                {%- elif dump_block == 'ORIGIN_UNKNOWN' -%}BLOCKED - nothing records who booked this Dump to Grid (a signed-in user); it was disarmed and nothing started (reason ORIGIN_UNKNOWN)
+                {%- elif dump_block == 'AUTO_PERMISSION' or dump_block == 'AUTO_NOT_READY' -%}BLOCKED - automatic Dump to Grid is parked: this booking was disarmed and nothing started (reason {{ dump_block }})
                 {%- elif dump_block == 'EXPORT_UNREADABLE' -%}BLOCKED - the export permission or the dongle's export limit or power ceiling cannot be read; the scheduled Dump to Grid was disarmed and nothing started (reason EXPORT_UNREADABLE)
                 {%- else -%}BLOCKED - the schedule gate reads {{ dump_block }}; the scheduled Dump to Grid was disarmed and nothing started (reason {{ dump_block }}){%- endif -%}
           - action: input_boolean.turn_off
