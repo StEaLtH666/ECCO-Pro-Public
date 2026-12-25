@@ -39,7 +39,7 @@ test("the seven states, word for word", () => {
 
   const running = viewOf(states(RUNNING));
   assert.equal(running.view.state, "running");
-  assert.equal(running.view.headline, "Exporting 2.0 kW. Battery 52 %, stops at 30 %. 25m 00s left.");
+  assert.equal(running.view.headline, "Exporting 2.0 kW. Battery 52 %, stops at 30 %. 25m 00s left, ends 11:25.");
   assert.deepEqual(running.view.detail, ["Your original settings are saved and will be put back at the end.", "Actual export 1.9 kW (meter reading)."]);
   assert.equal(running.view.pill, "Running");
 
@@ -88,19 +88,22 @@ test("running: the figures are the LATCHED ones with their kinds, the actual exp
   assert.deepEqual([rows["actual"]!.text, rows["actual"]!.kind, rows["actual"]!.note], ["1.9 kW", "Measured", "meter reading"]);
   // the staged numbers never show as the running ones
   const staged = viewOf(states([...RUNNING, [DUMP.export_power, "9000"], [DUMP.stop_soc, "11"]]));
-  assert.equal(staged.view.headline, "Exporting 2.0 kW. Battery 52 %, stops at 30 %. 25m 00s left.");
+  assert.equal(staged.view.headline, "Exporting 2.0 kW. Battery 52 %, stops at 30 %. 25m 00s left, ends 11:25.");
   // no latched target anywhere
   const noTarget = viewOf(states([...RUNNING, [DUMP.status, "ACTIVE - VERIFIED OK"], [DUMP.active_export_power as string, "unknown"]]));
-  assert.equal(noTarget.view.headline, "Exporting. Battery 52 %, stops at 30 %. 25m 00s left.");
+  assert.equal(noTarget.view.headline, "Exporting. Battery 52 %, stops at 30 %. 25m 00s left, ends 11:25.");
   assert.ok(noTarget.view.detail.includes("The export target is not reported."));
   assert.equal(noTarget.view.figures.find((f) => f.key === "power")!.text, "--");
-  // no countdown (K1, F5): the time-left clause is left out; the headline never prints "-- left."
+  // no countdown (K1, F5): the time-left clause is left out; the headline never prints "-- left." The end time has passed, so it says when it was due (as the Free Power headline does)
   const late = viewOf(states([...RUNNING, [DUMP.ends_at, "2026-12-13 10:00:00"]]));
-  assert.equal(late.view.headline, "Exporting 2.0 kW. Battery 52 %, stops at 30 %.");
+  assert.equal(late.view.headline, "Exporting 2.0 kW. Battery 52 %, stops at 30 %. It was due to end at 10:00.");
   assert.doesNotMatch(late.view.headline, /--|left/);
   // the same with no latched target either
   const lateNoTarget = viewOf(states([...RUNNING, [DUMP.status, "ACTIVE - VERIFIED OK"], [DUMP.active_export_power as string, "unknown"], [DUMP.ends_at, "2026-12-13 10:00:00"]]));
-  assert.equal(lateNoTarget.view.headline, "Exporting. Battery 52 %, stops at 30 %.");
+  assert.equal(lateNoTarget.view.headline, "Exporting. Battery 52 %, stops at 30 %. It was due to end at 10:00.");
+  // an end time that is not a time says nothing about one: no left, no end, never a dash
+  const noEnd = viewOf(states([...RUNNING, [DUMP.ends_at, "Inactive"]]));
+  assert.equal(noEnd.view.headline, "Exporting 2.0 kW. Battery 52 %, stops at 30 %.");
   // the Time left FIGURE still says it is unknown, with two dashes (a figure may show a dash; a sentence may not)
   assert.equal(late.view.figures.find((f) => f.key === "timeLeft")!.text, "--");
 });
