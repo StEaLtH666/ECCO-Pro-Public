@@ -10,3 +10,4 @@ entities:
   energy_battery_charge_today: sensor.ecco_energy_battery_charge_today
   energy_grid_import_today: sensor.ecco_energy_grid_import_today
   solar_accuracy: sensor.ecco_solar_forecast_accuracy
+  solar_dampening: sensor.ecco_intent_pv_dampening

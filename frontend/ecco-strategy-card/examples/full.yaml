@@ -47,3 +47,4 @@ entities:
   nightly_last_attempt: input_text.ecco_nightly_last_attempt
   solar_accuracy: sensor.ecco_solar_forecast_accuracy
   nightly_next_start: sensor.ecco_nightly_next_start
+  solar_dampening: sensor.ecco_intent_pv_dampening

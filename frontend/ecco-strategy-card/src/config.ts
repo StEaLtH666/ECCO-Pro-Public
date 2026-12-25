@@ -44,6 +44,8 @@ export const ENTITY_KEYS = [
   "nightly_next_start",
   // the Solar trust panel (optional): how close the solar forecasts have been, as a percent, once ECCO publishes such a record
   "solar_accuracy",
+  // the Solar trust panel (optional): the forecast correction factor in use, 0.00 to 1.00 (the same sensor the Intelligence view shows as a raw row today)
+  "solar_dampening",
   // overrides that hold ECCO back
   "plan_export_hold",
   // armed schedules (the owner started them)

@@ -19,7 +19,7 @@ const GENTLE_IDS = {
   gentle_readiness_held: "sensor.ecco_readiness_gentle_display",
   gentle_scheduler: "automation.ecco_gentle_nightly_start",
 } as const;
-const NIGHTLY = { nightly_last_result: "input_text.ecco_nightly_last_result", nightly_last_attempt: "input_text.ecco_nightly_last_attempt", solar_accuracy: "sensor.ecco_solar_accuracy" } as const;
+const NIGHTLY = { nightly_last_result: "input_text.ecco_nightly_last_result", nightly_last_attempt: "input_text.ecco_nightly_last_attempt", solar_accuracy: "sensor.ecco_solar_accuracy", solar_dampening: "sensor.ecco_intent_pv_dampening" } as const;
 const cfg = (view: string, over: Record<string, unknown> = {}, ents: Record<string, string> = {}) => config({ view, entities: { ...ENTITIES, ...GENTLE_IDS, ...NIGHTLY, ...ents }, ...over });
 const READY: States = {
   [GENTLE_IDS.gentle_automation]: s("on"),
@@ -58,7 +58,7 @@ test("the views exist and the road block is checked by name", () => {
     [{ gentle: { next: 5 } }, /plain ASCII/],
   ] as const) assert.throws(() => normaliseConfig({ type: "custom:ecco-strategy-card", view: "road", road: bad }), re);
   assert.equal(normaliseConfig({ type: "custom:ecco-strategy-card", view: "road", road: { gentle: { proof: "" } } }).road.gentle.proof, null);
-  for (const k of ["nightly_last_result", "nightly_last_attempt", "solar_accuracy"]) assert.equal(normaliseConfig({ type: "custom:ecco-strategy-card", entities: { [k]: "sensor.x" } }).entities[k as "solar_accuracy"], "sensor.x");
+  for (const k of ["nightly_last_result", "nightly_last_attempt", "solar_accuracy", "solar_dampening", "nightly_next_start"]) assert.equal(normaliseConfig({ type: "custom:ecco-strategy-card", entities: { [k]: "sensor.x" } }).entities[k as "solar_accuracy"], "sensor.x");
 });
 
 test("other views build no panel", () => {
@@ -73,7 +73,7 @@ test("Solar trust: today's made-so-far against its forecast, tomorrow's one corr
   if (!m.panel || m.panel.kind !== "solar") return;
   const p = m.panel.solar;
   assert.match(p.headline, /^Tomorrow's solar is 9\.8 kWh, corrected by ECCO Intelligence\.$/);
-  assert.deepEqual(p.tiles.map((t) => t.key), ["solar", "forecast-today", "solar", "accuracy"]);
+  assert.deepEqual(p.tiles.map((t) => t.key), ["solar", "forecast-today", "solar", "accuracy", "dampening"]);
   assert.equal(p.tiles[0]?.label, COPY.solarTrust.todaySoFar);
   assert.equal(p.tiles[0]?.figure.n, "0.4");
   assert.equal(p.tiles[1]?.figure.n, "3.8");
@@ -102,6 +102,26 @@ test("Solar trust: not configured is 'not measured yet'; a published record show
     assert.equal(t?.figure.hasValue, false, bad);
     assert.equal(t?.sub, COPY.solarTrust.accuracyUnreadable, bad);
   }
+});
+
+test("Solar trust: the correction in use is the share of the forecast ECCO counts on; a factor outside 0 to 1 or an unreadable one is not shown as a share", () => {
+  const dampening = (state: string | undefined) => {
+    const over: States = state === undefined ? {} : { [NIGHTLY.solar_dampening]: s(state) };
+    const m = model({ ...baseStates(NOW), ...over }, cfg("solar"));
+    return (m.panel as { kind: "solar"; solar: { tiles: { key: string; figure: { n: string; unit: string; hasValue: boolean }; kindLabel: string | null; sub: string }[] } }).solar.tiles.find((x) => x.key === "dampening");
+  };
+  for (const [state, want] of [["0.85", "85"], ["1.00", "100"], ["1", "100"], ["0", "0"], ["0.756", "76"]] as const) {
+    const t = dampening(state);
+    assert.deepEqual([t?.figure.n, t?.figure.unit, t?.kindLabel], [want, "%", "Reported"], state);
+  }
+  for (const bad of ["unavailable", "unknown", "1.5", "-0.1", "high", "", undefined]) {
+    const t = dampening(bad);
+    assert.equal(t?.figure.hasValue, false, String(bad));
+    assert.equal(t?.sub, COPY.solarTrust.dampeningUnreadable, String(bad));
+  }
+  // not configured: no tile at all (an older dashboard is unchanged)
+  const none = model(baseStates(NOW), config({ view: "solar", entities: { ...ENTITIES } }));
+  assert.equal((none.panel as { kind: "solar"; solar: { tiles: { key: string }[] } }).solar.tiles.some((x) => x.key === "dampening"), false);
 });
 
 test("Solar trust: no corrected figure says so plainly; no figure at all says none is counted on", () => {

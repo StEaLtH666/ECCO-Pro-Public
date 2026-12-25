@@ -65,6 +65,11 @@ export function buildSolarTrust(i: SolarTrustInput): SolarTrustModel {
     // configured means ECCO publishes a record: a figure that cannot be read is said to be unreadable, never shown as a good score
     tiles.push(v !== null && v >= 0 && v <= 100 ? tile("accuracy", T.accuracy, "solar", "reported", known(String(Math.round(v)), "%"), T.accuracySub) : tile("accuracy", T.accuracy, "solar", null, notAvailable(T.accuracyUnreadable), ""));
   }
+  // the correction ECCO applies to the weather services' figure, as the share it counts on: a factor outside 0 to 1 is not a share and is not shown
+  if (e.solar_dampening) {
+    const f = readNumber(i.states, e.solar_dampening);
+    tiles.push(f !== null && f >= 0 && f <= 1 ? tile("dampening", T.dampening, "solar", "reported", known(String(Math.round(f * 100)), "%"), T.dampeningSub) : tile("dampening", T.dampening, "solar", null, notAvailable(T.dampeningUnreadable), ""));
+  }
   const s = i.solar;
   let headline: string = T.headlineNone;
   if (s && s.kind === "corrected" && s.kwh !== null) headline = fill(T.headlineCorrected, { x: s.kwh.toFixed(1) });
