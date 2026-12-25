@@ -32,7 +32,7 @@ from .timeutil import local_date, zone
 
 SCHEMA_VERSION = 1
 UTC = timezone.utc
-SOURCE_PATTERN = re.compile(r"^[a-z0-9_]{1,24}$")
+SOURCE_PATTERN = r"[a-z0-9_]{1,24}"                 # a plain pattern string: the vendored engine may not call re.compile (the boundary suite)
 RETENTION_DAYS = 800                           # PROPOSED: two summers of forecasts and five-minute sun, so a same-season comparison exists
 MAX_PERIODS = 600                              # more rows than this is not a day or two of forecast periods
 FIVE_MIN_S = 300
@@ -204,7 +204,7 @@ def record_forecast(db: Any, issued: datetime, source: str, hourly_rows: Iterabl
     A day is stored only when ALL its rows are valid; returns {"hours": n, "days": n}. Raises RecordError with a fixed code."""
     if not _aware(issued):
         raise RecordError("ISSUED_NOT_AWARE")
-    if not isinstance(source, str) or not SOURCE_PATTERN.match(source):
+    if not isinstance(source, str) or not re.fullmatch(SOURCE_PATTERN, source):
         raise RecordError("SOURCE_NAME_INVALID")
     rows = list(hourly_rows)
     if not rows:
