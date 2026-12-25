@@ -189,6 +189,12 @@ export interface Placement {
 }
 
 const GAP = 4;
+/**
+ * On a phone the Battery and Grid pills (never dropped: they carry safety information) keep this many px clear of every equipment anchor (the cabinet, the pylon, the array, the
+ * house), so a pill never lies on the equipment it speaks about. The corner slot of the Battery pill is where the cabinet stands in a phone's crop, so before this rule it covered it.
+ */
+export const ANCHOR_KEEP_OUT = 16;
+const KEEP_OUT_ANCHORS = ["battery_cabinet", "pylon_light", "main_pv", "house"] as const;
 const STEPS = [0, 6, -6, 12, -12, 18, -18, 24, -24];
 
 const clamp = (v: number, lo: number, hi: number): number => (lo > hi ? lo : Math.max(lo, Math.min(hi, v)));
@@ -237,7 +243,8 @@ export function placePins(specs: PinSpec[], ctx: PlaceCtx): Placement {
   const chip = ctx.obstacles[0] ?? null;
   const ordered = [...specs].sort((a, b) => PIN_PRIORITY[b.key] - PIN_PRIORITY[a.key]);
   const blockers = (): Rect[] => [...ctx.obstacles, ...placed.map((q) => q.box)];
-  const free = (r: Rect): boolean => r.x >= area.x && r.y >= area.y && r.x + r.w <= area.x + area.w && r.y + r.h <= area.y + area.h && !blockers().some((b) => rectsOverlap(r, b, GAP));
+  const keepOut: Rect[] = ctx.cls === "narrow" ? KEEP_OUT_ANCHORS.map((k) => { const a = toStage(ctx.transform, ctx.anchors[k]); return { x: a.x - ANCHOR_KEEP_OUT, y: a.y - ANCHOR_KEEP_OUT, w: 2 * ANCHOR_KEEP_OUT, h: 2 * ANCHOR_KEEP_OUT }; }) : [];
+  const free = (r: Rect, clear = false): boolean => r.x >= area.x && r.y >= area.y && r.x + r.w <= area.x + area.w && r.y + r.h <= area.y + area.h && !blockers().some((b) => rectsOverlap(r, b, GAP)) && !(clear && keepOut.some((k) => rectsOverlap(r, k)));
 
   for (const p of ordered) {
     const size = ctx.sizes?.[p.key] ?? estimatePinSize(p, ctx.cls);
@@ -256,29 +263,36 @@ export function placePins(specs: PinSpec[], ctx: PlaceCtx): Placement {
       uy /= len;
     }
     let hit: PlacedPin | null = null;
+    // Battery and Grid (never dropped) stay clear of the equipment on a phone; if that leaves no place at all they take the old place rather than vanish
+    const clear = p.key === "battery" || p.key === "grid";
     for (const d of STEPS) {
       const box = { ...base, x: base.x + ux * d, y: base.y + uy * d };
-      if (free(box)) {
+      if (free(box, clear)) {
         hit = { key: p.key, box, moved: Math.abs(d), anchorAt, forced: false };
         break;
       }
     }
     if (!hit && !DROP_ORDER.includes(p.key) && p.key !== "forecast") {
-      // Battery and Grid carry safety information and are never dropped: search the free area for the spot nearest the first position.
-      let best: Rect | null = null;
-      let bestD = Infinity;
-      for (let y = area.y; y + size.h <= area.y + area.h + 0.001; y += 4) {
-        for (let x = area.x; x + size.w <= area.x + area.w + 0.001; x += 4) {
-          const r = { x, y, w: size.w, h: size.h };
-          if (!free(r)) continue;
-          const d = Math.hypot(x - base.x, y - base.y);
-          if (d < bestD) {
-            bestD = d;
-            best = r;
+      // Battery and Grid carry safety information and are never dropped: search the free area for the spot nearest the first position. A phone looks first for a spot clear of the
+      // equipment; with none it searches again without that wish (the old behaviour), so a pill is never forced onto another pill because of it.
+      const nearest = (strict: boolean): { box: Rect; d: number } | null => {
+        let best: Rect | null = null;
+        let bestD = Infinity;
+        for (let y = area.y; y + size.h <= area.y + area.h + 0.001; y += 4) {
+          for (let x = area.x; x + size.w <= area.x + area.w + 0.001; x += 4) {
+            const r = { x, y, w: size.w, h: size.h };
+            if (!free(r, strict)) continue;
+            const d = Math.hypot(x - base.x, y - base.y);
+            if (d < bestD) {
+              bestD = d;
+              best = r;
+            }
           }
         }
-      }
-      hit = best ? { key: p.key, box: best, moved: bestD, anchorAt, forced: false } : { key: p.key, box: { ...base, x: clamp(base.x, area.x, area.x + area.w - size.w), y: clamp(base.y, area.y, area.y + area.h - size.h) }, moved: 0, anchorAt, forced: true };
+        return best ? { box: best, d: bestD } : null;
+      };
+      const found = nearest(clear) ?? (clear ? nearest(false) : null);
+      hit = found ? { key: p.key, box: found.box, moved: found.d, anchorAt, forced: false } : { key: p.key, box: { ...base, x: clamp(base.x, area.x, area.x + area.w - size.w), y: clamp(base.y, area.y, area.y + area.h - size.h) }, moved: 0, anchorAt, forced: true };
     }
     if (hit) placed.push(hit);
     else dropped.push(p.key);
