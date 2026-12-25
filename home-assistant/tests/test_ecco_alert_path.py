@@ -105,6 +105,40 @@ check("the receiver is local-only and POST-only", "local_only: true" in FILES["e
 check("ASCII and LF in all three files", all(ord(c) < 128 for c in allt) and "\r" not in allt)
 check("no IP address, host name or token in the packages", "192.168." not in allt and "http://" not in allt and "https://" not in allt)
 check("the header says the packages write nothing to the inverter or the dongle", "NOTHING IN THIS FILE WRITES THE INVERTER" in FILES["ecco_alert_scripts"])
+# HF-C1 (25 Dec 2026): the helper comment used to say that only the raise script writes the alert text. Since 23 Dec 2026 there is a second writer, the recovery text refresh. The comment now names both and
+# this keeps it true: input_text.ecco_alert_text is written by exactly those two and nobody else, in ANY package (the walker is also run on a synthetic third writer: a negative control).
+def _text_writers(docs_by_file):
+    found = []
+
+    def walk(node, owner, fname):
+        if isinstance(node, dict):
+            if str(node.get("action", "")) == "input_text.set_value" and "input_text.ecco_alert_text" in str((node.get("target") or {}).get("entity_id")):
+                found.append((fname, owner))
+            for v in node.values():
+                walk(v, owner, fname)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v, owner, fname)
+    for fname, doc in docs_by_file.items():
+        for kind in ("script", "automation"):
+            items = (doc or {}).get(kind)
+            if isinstance(items, dict):
+                for nm, body in items.items():
+                    walk(body, f"script.{nm}", fname)
+            elif isinstance(items, list):
+                for a in items:
+                    walk(a, f"automation.{a.get('id')}", fname)
+    return sorted(found)
+
+
+_all_pk = {p_.name: yaml.load(p_.read_text(encoding="utf-8"), Loader=W._Loader) for p_ in sorted(PK.glob("*.yaml"))}
+check("HF-C1: input_text.ecco_alert_text has exactly two writers in the whole package set: script.ecco_alert_raise and the automation ecco_alert_recovery_text_refresh",
+      _text_writers(_all_pk) == [("ecco_alert_scripts.yaml", "script.ecco_alert_raise"), ("ecco_alerts.yaml", "automation.ecco_alert_recovery_text_refresh")], str(_text_writers(_all_pk)))
+_third = {"x.yaml": {"automation": [{"id": "ecco_third_writer", "actions": [{"action": "input_text.set_value", "target": {"entity_id": "input_text.ecco_alert_text"}, "data": {"value": "x"}}]}]}}
+check("HF-C1 negative control: a third writer is found by the same walk", _text_writers(_third) == [("x.yaml", "automation.ecco_third_writer")])
+_hc = FILES["ecco_alert_helpers"]
+check("HF-C1: the helper comment on the last alert's text names BOTH writers (the raise script and the recovery text refresh) and no longer says that only the raise script writes it",
+      "script.ecco_alert_raise" in _hc and "ecco_alert_recovery_text_refresh" in _hc and "ONE more writer" in _hc and "Written only by" not in _hc and "only script.ecco_alert_raise" not in _hc)
 tpl = {e["unique_id"]: e for blk in DOCS["ecco_alerts"]["template"] for kind in blk.values() for e in kind}
 check("unique_id equals the object id of the name for every template entity", all(W.slug(e["name"]) == u for u, e in tpl.items()))
 for eid in ("ecco_alert_h1_import_high", "ecco_alert_h1b_import_elevated", "ecco_alert_h4_dongle_flags", "ecco_alert_h5_charging_without_lease", "ecco_alert_active", "ecco_alert_path_ready"):
