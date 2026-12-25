@@ -1362,6 +1362,38 @@ inline bool r1_target_stop_tick(R1Runtime &rt, const R1Facts &f) {
   return true;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// fw25 (RR1): THE BOUNDED RE-RAISE after a forced decrease (owner roadmap, T5 of 23 Dec 2026).
+// What T5 showed: one kettle forced ONE decrease (60 A to 25 A) and the commanded current stayed at 25 A for the minute that followed. What the code does (read first): the plan's request still
+// reaches the lease every 5 minutes and check_request() accepts a RAISE (dwell 10 minutes after the last write, at most 40 A a write, the ordinary budget), judged once more by the safe-release
+// gate at the moment of the write. So a way back up exists; what it lacked is any proof that the load has really gone: it climbed (at the dwell) into whatever the house was doing that minute, and a
+// load that cycles (an oven, a kettle used twice) then spent the three forced decreases of the lease and left the charge at its floor for the night.
+// The rule below only ADDS conditions to a plan raise after at least one forced decrease in the lease; nothing is added where no decrease happened (the ordinary path is exactly as before), no new
+// write path exists, the plan's request, the staged maximum, the original current, register 210 and the plan ceiling still bound the request in check_request(), and the protective answer, the owner's
+// END, the stop machine and every end of the lease still run first and unchanged:
+//   * STABLE: the import (the larger of the 30 s mean and the latest sample), plus what the next step would add (rise_w), plus kReraiseMarginW (1,000 W, on top of the gate's own 500 W), must have stayed
+//     at or under the lease's latched import ceiling (the possibly lowered one) on kReraiseStableTicks (20) consecutive 15 s ticks (300 s), with a fresh CT, and counted only from kReraiseSettleS (90 s)
+//     after the last write of register 230. Any tick that fails the test, a stale CT or a new write starts the count again: never straight after a decrease.
+//   * SMALL: the request is at most kReraiseStepA (20 A) above the current in force (the ordinary slew is 40 A) and never above the plan's request.
+// Not stable: no request is made at all (0); the plan is not marked as judged, so the next tick asks again.
+// ---------------------------------------------------------------------------------------------------------------------
+constexpr uint8_t kReraiseStableTicks = 20;
+constexpr int32_t kReraiseMarginW = 1000;
+constexpr uint16_t kReraiseStepA = 20;
+constexpr uint32_t kReraiseSettleS = 90;
+inline constexpr uint8_t r1_reraise_track(uint8_t ok_ticks, bool ct_ok, int32_t mean_w, int32_t latest_w, uint32_t ceiling_w, int32_t rise_w, uint32_t since_write_s) {
+  if (!ct_ok || since_write_s < kReraiseSettleS) return 0;
+  const int64_t est = mean_w > latest_w ? (int64_t) mean_w : (int64_t) latest_w;
+  if (est + (int64_t) rise_w + (int64_t) kReraiseMarginW > (int64_t) ceiling_w) return 0;
+  return ok_ticks < 255 ? (uint8_t) (ok_ticks + 1) : (uint8_t) 255;
+}
+inline constexpr uint16_t r1_reraise_request(uint16_t plan_request_a, uint16_t v_a, uint8_t forced_writes, uint8_t ok_ticks) {
+  if (forced_writes == 0 || plan_request_a <= v_a) return plan_request_a;  // no forced decrease in this lease, or not a raise: the plan's request goes to check_request() as before
+  if (ok_ticks < kReraiseStableTicks) return 0;                            // not stable long enough: no request
+  const uint16_t cap = (uint16_t) (v_a + kReraiseStepA);
+  return plan_request_a < cap ? plan_request_a : cap;
+}
+
 // The raises a legacy restore would make, asked BEFORE its first write (the legacy restore is all or nothing: its classifier and its final verify know no partial state, so a refusal is a
 // HOLD of the whole attempt, asked again every 15 s, never a comms failure and never a lockout). A restore that raises nothing (restrictive values only) is not gated and nothing is counted;
 // a raise counts only while a charge could draw (sources_now for the slot powers, grid_running_after for register 230): a raise that cannot add import is neutral and is never held by a stale

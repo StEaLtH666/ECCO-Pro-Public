@@ -5855,6 +5855,11 @@ globals:
     type: uint8_t
     restore_value: no
     initial_value: '0'
+  # fw25 (RR1): consecutive 15 s ticks with a fresh CT and import margin since the last write of register 230 (see ecco_r1::r1_reraise_track). RAM only: a reboot ends the lease by the hold rule.
+  - id: gentle_rr_ok_ticks
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
   - id: gentle_alert
     type: uint8_t
     restore_value: no
@@ -23894,6 +23899,7 @@ script:
             id(gentle_prev_soc) = 255;
             id(gentle_alert) = 0;
             id(gentle_protect_fail_count) = 0;
+            id(gentle_rr_ok_ticks) = 0;
             id(gentle_last_drop_w) = 0;
             // Phase 3a: a stop never outlives the lease. With no lease the stop trackers rest; a stop record still owed (the lease cleared before the source was
             // re-ticked: an orphan) is restored by the stop writer whatever else happens (action 5).
@@ -23961,6 +23967,14 @@ script:
           uint8_t soc = soc_ok ? (uint8_t) lroundf(std::min(100.0f, std::max(0.0f, id(ecco_battery_soc).state))) : (uint8_t) 0;
           bool jump = soc_ok && id(gentle_prev_soc) != 255 && ecco_gentle::soc_jump(id(gentle_prev_soc), soc);
           if (soc_ok) id(gentle_prev_soc) = soc;
+          // fw25 (RR1): the stable-margin tracker of the bounded re-raise (ecco_r1::r1_reraise_track). One count per 15 s tick, kept BEFORE any early return below so that a busy tick still
+          // looks at the CT; only an ACTIVE lease counts, and a stale CT, a failed margin test or a write of register 230 in the last 90 s starts the count again.
+          {
+            bool rr_active = id(gentle_active_persisted) && !id(gentle_restore_requested) && !id(gentle_holding);
+            uint32_t rr_since_write_s = id(gentle_last_write_ms) == 0 ? ecco_gentle::kNever : (uint32_t) (ms - id(gentle_last_write_ms)) / 1000u;
+            int32_t rr_rise_w = ecco_gentle::expected_drop_w((uint16_t) std::min((int) in_force + (int) ecco_r1::kReraiseStepA, (int) id(gentle_orig_a)), in_force);
+            id(gentle_rr_ok_ticks) = rr_active ? ecco_r1::r1_reraise_track(id(gentle_rr_ok_ticks), ct_ok, mean_w, latest_w, id(gentle_import_ceiling_w), rr_rise_w, rr_since_write_s) : (uint8_t) 0;
+          }
           // An operator lockout, an unreadable record or a transaction in flight: no decision this tick.
           if (id(gentle_recovery_metadata_corrupt) || id(gentle_operator_needed)) {
             // FW5 / FW14: a stop record owed under a lockout is not re-ticked here; the status keeps telling the owner what each button does. An operator decision
@@ -24188,9 +24202,15 @@ script:
           }
           if (id(gentle_plan_request) != 0 && id(gentle_plan_seq) > id(gentle_plan_eval_seq) && id(gentle_plan_have) && id(gentle_p_a) == id(gentle_v_a) &&
               (id(gentle_stop_state) == ecco_gentle::SS_NONE || id(gentle_stop_state) == ecco_gentle::SS_AT_MINIMUM)) {
-            id(gentle_tick_action) = 3;
-            id(gentle_tick_req) = id(gentle_plan_request);
-            id(gentle_tick_src) = ecco_gentle::SRC_PLAN;
+            // fw25 (RR1): after a forced decrease in this lease a RAISE is asked only when the import has had its margin for 300 s, and then by at most 20 A (ecco_r1::r1_reraise_request);
+            // otherwise nothing is asked this tick (0) and the plan stays unjudged, so the next tick looks again. A request that is not a raise, or any request in a lease with no forced
+            // decrease, goes to check_request() exactly as before.
+            uint16_t rr_req = ecco_r1::r1_reraise_request(id(gentle_plan_request), id(gentle_v_a), id(gentle_forced_writes), id(gentle_rr_ok_ticks));
+            if (rr_req != 0) {
+              id(gentle_tick_action) = 3;
+              id(gentle_tick_req) = rr_req;
+              id(gentle_tick_src) = ecco_gentle::SRC_PLAN;
+            }
           }
       - if:
           condition:

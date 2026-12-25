@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+"""fw25, item RR1: the bounded re-raise of the Gentle current after a forced decrease, proved on the real pure functions and the real lease tick.
+
+THE FINDING (T5 of 23 Dec 2026, then the code, read first): a kettle forced ONE decrease (60 A to 25 A) and the commanded current stayed at 25 A for the minute that followed. The code already has a way
+back up: Home Assistant re-sends the plan every 5 minutes and check_request() accepts a RAISE after the dwell of 10 minutes (at most 40 A a write), judged again by the safe-release gate at the write.
+What it lacked is any proof that the load has really gone: it climbed into whatever the house was doing at that moment, and a load that cycles spent the three forced decreases of the lease.
+
+THE RULE (firmware/include/ecco_r1_runtime.h r1_reraise_track / r1_reraise_request, wired into the lease tick in the firmware YAML): only after at least one forced decrease in the lease, a plan RAISE is
+asked only when the import (larger of the 30 s mean and the latest sample) plus what the step would add plus 1,000 W stayed at or under the lease's latched (possibly lowered) import ceiling on 20
+consecutive 15 s ticks (300 s) with a fresh CT, counted from 90 s after the last write; then by at most 20 A and never above the plan's request. Otherwise nothing is asked and the next tick looks again.
+Without a forced decrease nothing changes. Stricter only: no new write path, no new request source.
+
+  [1] the pure functions in C++ against an independent reference written from the rule above (boundaries and 6,000 random cases);
+  [2] the REAL lease tick of the firmware YAML (registry/tests/_gentle_sim.py), its two calls answered by the C++ process, before and after the fix, on scripted nights: no change without a forced decrease;
+      a cycling load never gets the raise; the lowered ceiling and the step-sized margin are respected; a stable house gets a bounded step (never above the plan, 20 A at most, 10 minutes apart); an
+      import breach after a raise is answered at once; the owner's END and the spent budget behave as before;
+  [3] MUTATION: single-line mutants of the header and of the lease tick are each caught.
+No hardware, no network. Writes only below the temporary directory.
+"""
+from __future__ import annotations
+
+import random
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(ROOT / "registry"))
+import _r1_host as H  # noqa: E402
+import _dump_sim as ds  # noqa: E402
+import _gentle_sim as gs  # noqa: E402
+import gentle_charge_model as gm  # noqa: E402
+
+CHK = H.Checker()
+check = CHK.check
+
+FW_PATH = ROOT / "firmware" / "ecco_clock_dongle_stage3_4_free_power.yaml"
+LIVE_TEXT = FW_PATH.read_text(encoding="utf-8")
+ds._R1_NAMES = ds._R1_NAMES | frozenset({"r1_reraise_track", "r1_reraise_request", "kReraiseStepA", "kReraiseStableTicks", "r1_target_stop_wait"})
+
+# the rule as the owner reads it (independent of the C++ text): these four numbers are the whole tuning
+STABLE_TICKS, MARGIN_W, STEP_A, SETTLE_S = 20, 1000, 20, 90
+
+
+def ref_track(ok, ct_ok, mean_w, latest_w, ceiling_w, rise_w, since_s):
+    if not ct_ok or since_s < SETTLE_S:
+        return 0
+    est = max(mean_w, latest_w)
+    if est + rise_w + MARGIN_W > ceiling_w:
+        return 0
+    return min(255, ok + 1)
+
+
+def ref_request(plan, v, forced, ok):
+    if forced == 0 or plan <= v:
+        return plan
+    if ok < STABLE_TICKS:
+        return 0
+    return min(plan, v + STEP_A)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------
+# [1] the pure functions
+# ---------------------------------------------------------------------------------------------------------------------------------------
+def props(exe: Path) -> list[str]:
+    bad: list[str] = []
+    c = H.Interactive(exe)
+    try:
+        if c.ask("CONSTS") != f"{STABLE_TICKS} {MARGIN_W} {STEP_A} {SETTLE_S}":
+            bad.append("the constants are not 20 ticks / 1000 W / 20 A / 90 s")
+        # boundaries
+        cases = []
+        for ok in (0, 5, 19, 20, 254, 255):
+            for ct in (0, 1):
+                for since in (0, 89, 90, 91, 100000):
+                    for est in (3000, 9999, 10000, 10001, 11000):
+                        cases.append((ok, ct, est, est - 500, 11000, 0, since))
+                        cases.append((ok, ct, est - 500, est, 11000, 0, since))
+                        cases.append((ok, ct, est, est, 11000, 243, since))
+        rng = random.Random(20261225)
+        for _ in range(3000):
+            cases.append((rng.randrange(0, 256), rng.randrange(0, 2), rng.randrange(-3000, 15000), rng.randrange(-3000, 15000), rng.choice((3000, 6000, 11000, 19000)), rng.randrange(0, 2000),
+                          rng.choice((0, 30, 89, 90, 91, 600, 4294967295))))
+        for ok, ct, mean, latest, ceil_, rise, since in cases:
+            got = int(c.ask(f"TRACK {ok} {ct} {mean} {latest} {ceil_} {rise} {since}"))
+            want = ref_track(ok, ct, mean, latest, ceil_, rise, since)
+            if got != want:
+                bad.append(f"TRACK {(ok, ct, mean, latest, ceil_, rise, since)} gave {got}, the rule says {want}")
+                break
+        reqs = []
+        for plan in (0, 5, 25, 60, 155, 160, 175, 185):
+            for v in (5, 25, 60, 155, 175, 185):
+                for forced in (0, 1, 2, 3):
+                    for ok in (0, 19, 20, 21, 255):
+                        reqs.append((plan, v, forced, ok))
+        for _ in range(3000):
+            reqs.append((rng.randrange(0, 186, 5), rng.randrange(5, 186, 5), rng.randrange(0, 4), rng.randrange(0, 256)))
+        for plan, v, forced, ok in reqs:
+            got = int(c.ask(f"REQ {plan} {v} {forced} {ok}"))
+            want = ref_request(plan, v, forced, ok)
+            if got != want:
+                bad.append(f"REQ {(plan, v, forced, ok)} gave {got}, the rule says {want}")
+                break
+            # the rule's own safety statements, checked on every answer
+            if got > plan and forced and plan > v:
+                bad.append(f"REQ {(plan, v, forced, ok)} is above the plan")
+                break
+            if forced and plan > v and got > v + STEP_A:
+                bad.append(f"REQ {(plan, v, forced, ok)} is a step above 20 A")
+                break
+            if forced and plan > v and ok < STABLE_TICKS and got != 0:
+                bad.append(f"REQ {(plan, v, forced, ok)} asks before 20 stable ticks")
+                break
+    finally:
+        c.close()
+    return bad
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------
+# [2] the real lease tick
+# ---------------------------------------------------------------------------------------------------------------------------------------
+E0 = 1_790_000_000
+WINDOW_S = 5 * 3600
+
+
+class TransparentR1(ds.R1PassThrough):
+    """The transparent runtime of the legacy scenarios; the lease tick's one question about the planned stop (item D7) is answered "do not wait" (its own suite is test_fw25_target_stop.py)."""
+
+    def r1_target_stop_wait(self, rt, f):
+        return False
+
+
+class RealR1(TransparentR1):
+    """... except the two pure functions of the re-raise, answered by the real C++ process (and its constants)."""
+
+    def __init__(self, cosim):
+        super().__init__()
+        self.cosim = cosim
+        st, _m, step, _s = (int(x) for x in cosim.ask("CONSTS").split())
+        self.kReraiseStableTicks, self.kReraiseStepA = st, step
+
+    def r1_reraise_track(self, ok, ct_ok, mean_w, latest_w, ceiling_w, rise_w, since_s):
+        return int(self.cosim.ask(f"TRACK {int(ok)} {1 if ct_ok else 0} {int(mean_w)} {int(latest_w)} {int(ceiling_w)} {int(rise_w)} {int(min(since_s, 4294967295))}"))
+
+    def r1_reraise_request(self, plan, v, forced, ok):
+        return int(self.cosim.ask(f"REQ {int(plan)} {int(v)} {int(forced)} {int(ok)}"))
+
+
+class Rig:
+    def __init__(self, fw: dict, exe: Path | None, **start_kw):
+        self.sim = gs.GentleSim(fw)
+        s = self.sim
+        s.bank.update({210: 185, 230: 185})
+        s.epoch = E0
+        s.g["ntp_synced"] = True
+        for n, v in dict(configuration_online=True, ecco_grid_connected=True).items():
+            s.ent(n).set(v)
+        s.ent("gentle_charge_write_enable").set(False)
+        s.ent("gentle_charge_recovery_arm").set(False)
+        s.ent("ecco_inverter_warning").set(ds.CStr("00000000"))
+        s.ent("ecco_inverter_fault").set(ds.CStr("0000000000000000"))
+        s.ent("ecco_battery_voltage").set(52.0)
+        for n in fw["number"]:
+            if n.get("id") in ("gentle_charge_max_current_a", "gentle_charge_min_current_a"):
+                s.ent(n["id"]).set(float(n["initial_value"]))
+        self.soc, self.grid, self.batt = 30.0, 2000.0, -8000.0
+        self.seq = 0
+        self.window_end = E0 + WINDOW_S
+        self.aim = self.window_end - 3600
+        self.cosim = None
+        s.D.r1 = TransparentR1()
+        if exe is not None:
+            self.cosim = H.Interactive(exe)
+            s.D.r1 = RealR1(self.cosim)
+        self.t = 0
+        self.tele()
+        self.plan(0, **start_kw)
+        s.turn_on_switch("gentle_charge_write_enable")
+        s.execute("gentle_charge_start")
+        assert self.g["gentle_active_persisted"], self.status()
+
+    def close(self):
+        if self.cosim:
+            self.cosim.close()
+
+    def tele(self, soc=None, grid=None, batt=None):
+        self.soc = self.soc if soc is None else soc
+        self.grid = self.grid if grid is None else grid
+        self.batt = self.batt if batt is None else batt
+        s = self.sim
+        s.ent("ecco_battery_soc").set(self.soc)
+        s.ent("ecco_grid_ct_power").set(self.grid)
+        s.ent("ecco_battery_power").set(self.batt)
+        ms = s.millis()
+        s.g["dump_soc_last_update_ms"] = ms or 1
+        s.g["dump_grid_last_update_ms"] = ms or 1
+        s.g["dump_bp_last_ms"] = ms or 1
+
+    def plan(self, req=0, **kw):
+        self.seq += 1
+        args = dict(target_soc=100, aim_epoch=self.aim, window_end_epoch=self.window_end, ceiling_a=0, floor_a=0, request_current_a=req, plan_seq=self.seq, import_ceiling_w=0)
+        args.update(kw)
+        self.sim.run_api_action("gentle_charge_set_plan", **args)
+
+    def tick(self, seconds=15, **tele):
+        self.sim.now_ms += int(seconds * 1000)
+        self.sim.epoch += int(seconds)
+        self.t += seconds
+        self.tele(**tele)
+        self.sim.execute("gentle_charge_tick")
+
+    def press_end(self):
+        self.sim.execute("gentle_charge_request_end", {"cause": gm.R_END_OWNER})
+
+    @property
+    def g(self):
+        return self.sim.g
+
+    def writes230(self):
+        return [v[0] for k, a, v, o in self.sim.modbus_log if k == "write" and a == 230]
+
+    def status(self):
+        return str(self.sim.ent("gentle_charge_status").state)
+
+
+def history(r: Rig, total_s: int, grid_at, plan_req: int, plan_every: int = 300, soc: float = 30.0):
+    """Tick the lease for total_s seconds (15 s ticks); every plan_every seconds Home Assistant sends the plan again (request plan_req). grid_at(t) is the import at second t. Returns [(t, value)] of the
+    register 230 writes seen, in order."""
+    seen = len(r.writes230())
+    out = []
+    for t in range(0, total_s, 15):
+        if t % plan_every == 0:
+            r.plan(plan_req, **r._plan_kw) if hasattr(r, "_plan_kw") else r.plan(plan_req)
+        r.tick(15, grid=grid_at(t), soc=soc)
+        w = r.writes230()
+        for v in w[seen:]:
+            out.append((r.t, v))
+        seen = len(w)
+    return out
+
+
+def forced_first(r: Rig, spike_w: float):
+    """One forced decrease: the import is above the ceiling for 30 s (the kettle of T5)."""
+    r.tick(15, grid=spike_w)
+    r.tick(15, grid=spike_w)
+
+
+REQ_NEW = """            // fw25 (RR1): after a forced decrease in this lease a RAISE is asked only when the import has had its margin for 300 s, and then by at most 20 A (ecco_r1::r1_reraise_request);
+            // otherwise nothing is asked this tick (0) and the plan stays unjudged, so the next tick looks again. A request that is not a raise, or any request in a lease with no forced
+            // decrease, goes to check_request() exactly as before.
+            uint16_t rr_req = ecco_r1::r1_reraise_request(id(gentle_plan_request), id(gentle_v_a), id(gentle_forced_writes), id(gentle_rr_ok_ticks));
+            if (rr_req != 0) {
+              id(gentle_tick_action) = 3;
+              id(gentle_tick_req) = rr_req;
+              id(gentle_tick_src) = ecco_gentle::SRC_PLAN;
+            }
+"""
+REQ_OLD = """            id(gentle_tick_action) = 3;
+            id(gentle_tick_req) = id(gentle_plan_request);
+            id(gentle_tick_src) = ecco_gentle::SRC_PLAN;
+"""
+
+
+def old_text_of(text: str) -> str:
+    """The firmware before the RR1 wiring: the four edits undone exactly."""
+    t = text
+    g0 = t.index("  # fw25 (RR1): consecutive 15 s ticks with a fresh CT")
+    g1 = t.index("  - id: gentle_alert\n", g0)
+    t = t[:g0] + t[g1:]
+    line = "            id(gentle_protect_fail_count) = 0;\n            id(gentle_rr_ok_ticks) = 0;\n            id(gentle_last_drop_w) = 0;\n"
+    assert t.count(line) == 1
+    t = t.replace(line, "            id(gentle_protect_fail_count) = 0;\n            id(gentle_last_drop_w) = 0;\n")
+    a = t.index("          // fw25 (RR1): the stable-margin tracker")
+    b = t.index("          // An operator lockout, an unreadable record or a transaction in flight: no decision this tick.")
+    t = t[:a] + t[b:]
+    assert t.count(REQ_NEW) == 1
+    t = t.replace(REQ_NEW, REQ_OLD)
+    return t
+
+
+def main() -> None:
+    cxx = H.find_cxx()
+    tmp = H.tmpdir("fw25_rr_")
+    try:
+        print("[1] the pure functions of the re-raise")
+        exe = tmp / "fw25_reraise_harness.exe"
+        r = H.build(cxx, HERE / "fw25_reraise_harness.cpp", [H.INCLUDE], exe)
+        check("the harness builds with -Wall -Wextra -Wpedantic -Werror", r.returncode == 0, r.stderr.decode("utf-8", "replace")[:800])
+        if r.returncode != 0:
+            CHK.finish("fw25 reraise")
+        bad = props(exe)
+        check("constants 20 ticks / 1000 W / 20 A / 90 s; track and request equal the independent rule on boundaries and 6,000 random cases; never above the plan, never more than 20 A, never before 20 ticks", not bad, "; ".join(bad[:3]))
+
+        print("[2] the real lease tick, before and after the fix")
+        fix_fw = ds.load_firmware_text(LIVE_TEXT)
+        old_text = old_text_of(LIVE_TEXT)
+        check("the exact reverter removes every fw25 RR1 line of the lease tick and nothing else (the old text has no rr_ names)", "gentle_rr_ok_ticks" not in old_text and "r1_reraise" not in old_text and LIVE_TEXT.count("gentle_rr_ok_ticks") >= 4)
+        old_fw = ds.load_firmware_text(old_text)
+
+        def run_pair(total_s, grid_at, plan_req, first_spike=11200.0, start_kw=None, soc=30.0):
+            res = []
+            for fw, ex in ((old_fw, None), (fix_fw, exe)):
+                rr = Rig(fw, ex, **(start_kw or {}))
+                rr._plan_kw = dict(start_kw or {})
+                forced_first(rr, first_spike)
+                n_forced = rr.g["gentle_forced_writes"]
+                out = history(rr, total_s, grid_at, plan_req, soc=soc)
+                res.append((rr, out, n_forced))
+            return res
+
+        # S0: no forced decrease: nothing changes (the ordinary night of the executor suite: three plan changes, then the target)
+        night = []
+        for fw, ex in ((old_fw, None), (fix_fw, exe)):
+            rr = Rig(fw, ex)
+            for want in (150, 120, 140):
+                rr.plan(want)
+                rr.tick(15)
+                for _ in range(41):
+                    rr.tick(15)
+            rr.tick(15, soc=100.0, grid=500.0, batt=0.0)
+            for _ in range(8):
+                rr.tick(15, soc=100.0, grid=500.0, batt=0.0)
+            night.append((rr.writes230(), rr.status(), rr.g["gentle_forced_writes"]))
+            rr.close()
+        check("S0 no forced decrease in the lease: the night is identical before and after the fix (plan changes 150, 120, 140, then the exact restore 185)", night[0] == night[1] and night[1][0] == [150, 120, 140, 185] and night[1][1] == gm.kStatusRestoredOk and night[1][2] == 0, str(night))
+
+        # S1: a stable house after one forced decrease (the T5 kettle, then calm): a bounded step, never above the plan
+        (ro, oo, fo), (rf, of, ff) = run_pair(2400, lambda t: 3000.0, 185)
+        check("S1 setup: one forced decrease to 155 A on both firmwares", fo == ff == 1 and ro.writes230()[0] == 155 and rf.writes230()[0] == 155, f"{ro.writes230()} {rf.writes230()}")
+        check("S1 BEFORE the fix the plan's raise goes straight back to 185 A at the dwell (a 30 A step)", bool(oo) and oo[0][1] == 185, str(oo))
+        check("S1 WITH the fix the first raise is a bounded step of at most 20 A (155 to 175 A), then 185 A at least 10 minutes later; never above the plan", len(of) >= 2 and of[0][1] == 175 and of[1][1] == 185 and of[1][0] - of[0][0] >= 600 and all(v <= 185 for _, v in of), str(of))
+        check("S1 ...and not earlier than the old firmware's first raise (never straight after a decrease: at least 300 s of margin plus the 10 minute dwell)", of[0][0] >= oo[0][0] and of[0][0] - 30 >= 600, f"{of} vs {oo}")
+        ro.close()
+        rf.close()
+        # S1b: never above the plan's request
+        (ro, oo, fo), (rf, of, ff) = run_pair(1500, lambda t: 3000.0, 165)
+        check("S1b the plan asks for 165 A only: the raise is exactly 165 A (not 175), before and after the fix", bool(of) and of[0][1] == 165 and bool(oo) and oo[0][1] == 165 and all(v <= 165 for _, v in of[:1]), f"{oo} {of}")
+        ro.close()
+        rf.close()
+
+        # S2: a load that cycles (3 quiet minutes, 45 s at 10.5 kW, repeat): never stable, so no raise
+        (ro, oo, fo), (rf, of, ff) = run_pair(2400, lambda t: 10500.0 if (t % 240) >= 195 else 3000.0, 185)
+        check("S2 a cycling load (45 s at 10.5 kW every 4 minutes, never above the ceiling): the old firmware raises into it, the fixed firmware never does (the count never reaches 20)", bool(oo) and not of, f"old {oo} fixed {of}")
+        ro.close()
+        rf.close()
+        # S2b: the margin counts what the step would add (9.9 kW + 1 kW is under the ceiling, + the 243 W of the step is not)
+        (ro, oo, fo), (rf, of, ff) = run_pair(2400, lambda t: 9900.0, 185)
+        check("S2b a steady 9.9 kW: no breach, but the step's own power does not fit the margin: the old firmware raises, the fixed firmware does not", bool(oo) and not of, f"old {oo} fixed {of}")
+        ro.close()
+        rf.close()
+        # S2c: the CT is never fresh enough to count: covered by the pure functions; here a CT that goes quiet ends the count (the lease holds, never raises)
+        # S3: the lowered ceiling (T5 style: 6,000 W): the margin is judged against it. (A forced decrease from 185 A to 140 A at 6.8 kW; the plan asks 175 A, a step of 35 A, inside the ordinary slew of 40 A.)
+        (ro, oo, fo), (rf, of, ff) = run_pair(2400, lambda t: 5200.0, 175, first_spike=6800.0, start_kw=dict(import_ceiling_w=6000))
+        check("S3 a lowered import ceiling of 6,000 W and a steady 5.2 kW: the old firmware raises into the margin, the fixed firmware does not", bool(oo) and not of and fo == ff == 1, f"old {oo} fixed {of} forced {fo} {ff}")
+        ro.close()
+        rf.close()
+        (ro, oo, fo), (rf, of, ff) = run_pair(2400, lambda t: 3000.0, 175, first_spike=6800.0, start_kw=dict(import_ceiling_w=6000))
+        check("S3b the same lowered ceiling and a calm 3 kW: the fixed firmware raises in bounded steps, never above the plan", bool(of) and all(v <= 185 for _, v in of) and of[0][1] - rf.writes230()[0] <= 20, f"{of} {rf.writes230()}")
+        ro.close()
+        rf.close()
+
+        # S4: a breach after a re-raise is answered at once (the protective answer comes first), and the next raise waits again
+        rr = Rig(fix_fw, exe)
+        forced_first(rr, 11200.0)
+        out = history(rr, 1500, lambda t: 3000.0, 185)
+        n_before = len(rr.writes230())
+        v_before = rr.writes230()[-1]
+        rr.tick(15, grid=11300.0)
+        rr.tick(15, grid=11300.0)
+        after = rr.writes230()
+        check("S4 a breach right after a re-raise: the protective answer steps DOWN at once (forced decrease 2) and the count starts again",
+              bool(out) and len(after) > n_before and after[-1] < v_before and rr.g["gentle_forced_writes"] == 2 and rr.g["gentle_rr_ok_ticks"] == 0, f"{out} {after} forced {rr.g['gentle_forced_writes']} ok {rr.g['gentle_rr_ok_ticks']}")
+        t_dec = rr.t
+        out2 = history(rr, 1800, lambda t: 3000.0, 185)
+        check("S4 ...and the next raise is again not before 10 minutes (the dwell) and 5 minutes of margin after that decrease", (not out2) or out2[0][0] - t_dec >= 600, f"{out2} after decrease at {t_dec}")
+        rr.close()
+        # S5: the owner's END is never delayed; a spent budget still blocks every raise
+        rr = Rig(fix_fw, exe)
+        forced_first(rr, 11200.0)
+        history(rr, 300, lambda t: 3000.0, 185)
+        rr.press_end()
+        check("S5 the owner's END during the wait restores the original at once", rr.status() == gm.kStatusRestoredOk and rr.writes230()[-1] == 185 and not rr.g["gentle_snapshot_valid"], f"{rr.status()} {rr.writes230()}")
+        rr.close()
+        rr = Rig(fix_fw, exe)
+        for _ in range(3):
+            rr.tick(15, grid=11200.0)
+            rr.tick(15, grid=11200.0)
+            for _k in range(7):
+                rr.tick(15, grid=11200.0)
+        forced = rr.g["gentle_forced_writes"]
+        n = len(rr.writes230())
+        history(rr, 2400, lambda t: 3000.0, 185)
+        check("S5b the forced budget spent (3): no raise at all in 40 quiet minutes", forced == 3 and len(rr.writes230()) == n, f"forced {forced} {rr.writes230()}")
+        rr.close()
+
+        print("[3] mutation")
+        survivors = []
+        src = (H.INCLUDE / "ecco_r1_runtime.h").read_text(encoding="utf-8")
+        mutants = [
+            ("the stable count is 19 ticks", "constexpr uint8_t kReraiseStableTicks = 20;", "constexpr uint8_t kReraiseStableTicks = 19;"),
+            ("the margin is 0 W", "constexpr int32_t kReraiseMarginW = 1000;", "constexpr int32_t kReraiseMarginW = 0;"),
+            ("the step is 40 A", "constexpr uint16_t kReraiseStepA = 20;", "constexpr uint16_t kReraiseStepA = 40;"),
+            ("the settle is 0 s", "constexpr uint32_t kReraiseSettleS = 90;", "constexpr uint32_t kReraiseSettleS = 0;"),
+            ("a stale CT still counts", "  if (!ct_ok || since_write_s < kReraiseSettleS) return 0;", "  if (since_write_s < kReraiseSettleS) return 0;"),
+            ("a write in the last 90 s still counts", "  if (!ct_ok || since_write_s < kReraiseSettleS) return 0;", "  if (!ct_ok) return 0;"),
+            ("the margin test is not strict enough (>= instead of >)", "if (est + (int64_t) rise_w + (int64_t) kReraiseMarginW > (int64_t) ceiling_w) return 0;", "if (est + (int64_t) rise_w + (int64_t) kReraiseMarginW > (int64_t) ceiling_w + 1) return 0;"),
+            ("only the mean is judged", "const int64_t est = mean_w > latest_w ? (int64_t) mean_w : (int64_t) latest_w;", "const int64_t est = (int64_t) mean_w;"),
+            ("the step's own power is not counted", "if (est + (int64_t) rise_w + (int64_t) kReraiseMarginW > (int64_t) ceiling_w) return 0;", "if (est + (int64_t) kReraiseMarginW > (int64_t) ceiling_w) return 0;"),
+            ("the count never saturates", "return ok_ticks < 255 ? (uint8_t) (ok_ticks + 1) : (uint8_t) 255;", "return (uint8_t) (ok_ticks + 1);"),
+            ("a lease with no forced decrease is gated too", "if (forced_writes == 0 || plan_request_a <= v_a) return plan_request_a;", "if (plan_request_a <= v_a) return plan_request_a;"),
+            ("a decrease request is gated too", "if (forced_writes == 0 || plan_request_a <= v_a) return plan_request_a;", "if (forced_writes == 0) return plan_request_a;"),
+            ("the stable count is not needed", "if (ok_ticks < kReraiseStableTicks) return 0;", "if (false) return 0;"),
+            ("the step is not limited", "return plan_request_a < cap ? plan_request_a : cap;", "return plan_request_a;"),
+            ("the request can exceed the plan", "return plan_request_a < cap ? plan_request_a : cap;", "return cap;"),
+        ]
+        for i, (desc, old, new) in enumerate(mutants):
+            if src.count(old) != 1:
+                survivors.append(f"{desc}: the mutation text does not occur exactly once (stale test)")
+                continue
+            inc = H.private_copy(tmp, f"mut{i}")
+            H.mutate(inc, "ecco_r1_runtime.h", old, new)
+            mexe = tmp / f"mut{i}.exe"
+            br = H.build(cxx, HERE / "fw25_reraise_harness.cpp", [inc], mexe)
+            if br.returncode != 0:
+                H.cleanup(inc)
+                continue
+            try:
+                killed = bool(props(mexe))
+            except Exception:  # noqa: BLE001
+                killed = True
+            H.cleanup(inc)
+            if not killed:
+                survivors.append(desc)
+        yaml_mutants = [
+            ("the lease tick asks the plan's request whatever the count", "uint16_t rr_req = ecco_r1::r1_reraise_request(id(gentle_plan_request), id(gentle_v_a), id(gentle_forced_writes), id(gentle_rr_ok_ticks));",
+             "uint16_t rr_req = id(gentle_plan_request);"),
+            ("the lease tick never counts", "id(gentle_rr_ok_ticks) = rr_active ? ecco_r1::r1_reraise_track(", "id(gentle_rr_ok_ticks) = rr_active && false ? ecco_r1::r1_reraise_track("),
+            ("the lease tick judges against the 100 kW 'ceiling'", "id(gentle_rr_ok_ticks), ct_ok, mean_w, latest_w, id(gentle_import_ceiling_w), rr_rise_w,", "id(gentle_rr_ok_ticks), ct_ok, mean_w, latest_w, 100000u, rr_rise_w,"),
+            ("the lease tick leaves the step's power out", "latest_w, id(gentle_import_ceiling_w), rr_rise_w, rr_since_write_s)", "latest_w, id(gentle_import_ceiling_w), 0, rr_since_write_s)"),
+        ]
+        for desc, old, new in yaml_mutants:
+            if LIVE_TEXT.count(old) != 1:
+                survivors.append(f"{desc}: the mutation text does not occur exactly once (stale test)")
+                continue
+            mfw = ds.load_firmware_text(LIVE_TEXT.replace(old, new))
+            killed = False
+            # (label, seconds, grid, plan request, first spike, start plan args, expects the bounded step 175 then 185): the scenarios whose outcome each mutant must change
+            for label, total, gridf, plan_req, spike, kw, bounded in (("S1", 2400, lambda t: 3000.0, 185, 11200.0, None, True), ("S2", 2400, lambda t: 10500.0 if (t % 240) >= 195 else 3000.0, 185, 11200.0, None, False),
+                                                                    ("S2b", 2400, lambda t: 9900.0, 185, 11200.0, None, False), ("S3", 2400, lambda t: 5200.0, 175, 6800.0, dict(import_ceiling_w=6000), False)):
+                rr = Rig(mfw, exe, **(kw or {}))
+                rr._plan_kw = dict(kw or {})
+                forced_first(rr, spike)
+                out = history(rr, total, gridf, plan_req)
+                rr.close()
+                ok = (len(out) >= 2 and out[0][1] == 175) if bounded else not out
+                if not ok:
+                    killed = True
+                    break
+            if not killed:
+                survivors.append(desc)
+        check(f"every one of {len(mutants) + len(yaml_mutants)} single-line mutants ({len(mutants)} of the header, {len(yaml_mutants)} of the lease tick) is killed", not survivors, "survivors: " + "; ".join(survivors))
+    finally:
+        H.cleanup(tmp)
+    CHK.finish("fw25 RR1: the bounded re-raise (real pure functions + real lease tick + mutants)")
+
+
+if __name__ == "__main__":
+    main()
