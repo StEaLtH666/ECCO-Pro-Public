@@ -380,7 +380,30 @@ check("an OWNER booking passes the schedule gate and stays armed", w.state(G_FP)
 w.set(FP_START, S.local_str(S.parse_local(w.state(FP_START)) + 600))
 check("the owner moving the start after arming breaks the match: ORIGIN_UNKNOWN", w.state(ORIGIN) == "ORIGIN_UNKNOWN", w.state(ORIGIN))
 w, ha = given()
-w.set(FP_ARMED, "on")                      # no user: an automation, a restore, a script with no caller
+w.state_ctx = {"user_id": OWNER}
+w.set(FP_ARMED, "on")
+w.state_ctx = None
+run(w, 5)
+w.set(FP_ARMED, "off")
+run(w, 5)
+check("a booking that is no longer armed keeps no origin record (a cancel, a gate disarm or a start clears it)", w.state(ORG_T) == "", w.state(ORG_T))
+w.set(FP_ARMED, "on")
+run(w, 5)
+check("so an automation that re-arms the same start after the owner cancelled is UNKNOWN, not OWNER", w.state(ORG_T).startswith("UNKNOWN;") and w.state(ORIGIN) == "ORIGIN_UNKNOWN", f"{w.state(ORG_T)} {w.state(ORIGIN)}")
+w, ha = given()
+st = int(S.parse_local(w.state(FP_START)))
+w.set(ORG_T, f"OWNER;{st}")
+w.set(FP_ARMED, "on")
+run(w, 5)
+check("an armed helper that comes back with no user (a restore at a Home Assistant start) keeps an OWNER record with the same start", w.state(ORG_T) == f"OWNER;{st}" and w.state(ORIGIN) == "OWNER", f"{w.state(ORG_T)} {w.state(ORIGIN)}")
+w.set(FP_ARMED, "off")
+run(w, 5)
+w.set(ORG_T, f"OWNER;{st + 300}")
+w.set(FP_ARMED, "on")
+run(w, 5)
+check("but an OWNER record for another start is not kept: UNKNOWN", w.state(ORG_T).startswith("UNKNOWN;") and w.state(ORIGIN) == "ORIGIN_UNKNOWN", f"{w.state(ORG_T)} {w.state(ORIGIN)}")
+w, ha = given()
+w.set(FP_ARMED, "on")                      # no user: an automation, a script with no caller
 run(w, 5)
 check("an arming with no user and no AUTO record is UNKNOWN", w.state(ORG_T).startswith("UNKNOWN;") and w.state(ORIGIN) == "ORIGIN_UNKNOWN", f"{w.state(ORG_T)} {w.state(ORIGIN)}")
 run(w, 120)
@@ -566,6 +589,33 @@ def battery(pk: dict, gate: dict | None = None) -> list[str]:
         if w.state(FP_ARMED) != "off":
             bad.append("gate disarms unknown origin")
         w, ha = given(pk=pk, gate=gate)
+        w.state_ctx = {"user_id": OWNER}
+        w.set(FP_ARMED, "on")
+        w.state_ctx = None
+        run(w, 5)
+        w.set(FP_ARMED, "off")
+        run(w, 5)
+        if w.state(ORG_T) != "":
+            bad.append("a cancel clears the origin")
+        w.set(FP_ARMED, "on")
+        run(w, 5)
+        if w.state(ORIGIN) in ("OWNER", "AUTO"):
+            bad.append("no re-arm under an old OWNER record")
+        w, ha = given(pk=pk, gate=gate)
+        st = int(S.parse_local(w.state(FP_START)))
+        w.set(ORG_T, f"OWNER;{st + 300}")
+        w.set(FP_ARMED, "on")
+        run(w, 5)
+        if w.state(ORIGIN) in ("OWNER", "AUTO"):
+            bad.append("an OWNER record is kept only for the same start")
+        w, ha = given(pk=pk, gate=gate)
+        st = int(S.parse_local(w.state(FP_START)))
+        w.set(ORG_T, f"OWNER;{st}")
+        w.set(FP_ARMED, "on")
+        run(w, 5)
+        if w.state(ORIGIN) != "OWNER":
+            bad.append("a restore keeps an OWNER record for the same start")
+        w, ha = given(pk=pk, gate=gate)
         auto_booking(w, ha)
         if w.state(ORIGIN) != "AUTO":
             bad.append("auto origin")
@@ -613,7 +663,10 @@ PM = [
     ("AUTO needs no valid permission", "            {%- if states('sensor.ecco_auto_permission_free_power') not in ['VALID', 'USED_UP'] -%}AUTO_PERMISSION\n            {%- elif not is_state('sensor.ecco_auto_ready_free_power', 'READY') -%}AUTO_NOT_READY\n            {%- else -%}AUTO{%- endif -%}", "            {%- if not is_state('sensor.ecco_auto_ready_free_power', 'READY') -%}AUTO_NOT_READY\n            {%- else -%}AUTO{%- endif -%}"),
     ("AUTO needs no readiness", "            {%- elif not is_state('sensor.ecco_auto_ready_free_power', 'READY') -%}AUTO_NOT_READY\n            {%- else -%}AUTO{%- endif -%}", "            {%- else -%}AUTO{%- endif -%}"),
     ("an AUTO record need not match the power", "p[2] | int(0) == start and p[3] | int(0) == pw and p[4] | int(0) == mins -%}", "p[2] | int(0) == start and p[4] | int(0) == mins -%}"),
-    ("an arming with no user is recorded OWNER", "value: \"{{ ('OWNER;' ~ fp_start) if uid != '' else ('UNKNOWN;' ~ fp_start) }}\"", "value: \"{{ ('OWNER;' ~ fp_start) }}\""),
+    ("an arming with no user is recorded OWNER", "value: \"{{ ('OWNER;' ~ fp_start) if (uid != '' or fp_owner_same) else ('UNKNOWN;' ~ fp_start) }}\"", "value: \"{{ ('OWNER;' ~ fp_start) }}\""),
+    ("a cancel does not clear the origin", "          - conditions:\n              - condition: trigger\n                id: fp_off\n", "          - conditions:\n              - condition: template\n                value_template: \"{{ false }}\"\n"),
+    ("an OWNER record is kept for any start", "fp_owner_same: \"{{ fp_p[0] == 'OWNER' and fp_p | length == 2 and (fp_p[1] | int(0)) == fp_start }}\"", "fp_owner_same: \"{{ fp_p[0] == 'OWNER' }}\""),
+    ("an OWNER record is never kept", "(uid != '' or fp_owner_same)", "(uid != '')"),
     ("the Home Assistant start leaves an AUTO booking armed", "    triggers:\n      - trigger: homeassistant\n        event: start\n    actions:\n      - choose:\n          - conditions:\n              - condition: state\n                entity_id: input_boolean.ecco_free_power_schedule_armed\n                state: \"on\"\n              - condition: template\n                value_template: \"{{ states('input_text.ecco_auto_origin_free_power').startswith('AUTO;') }}\"\n            sequence:\n              - action: input_boolean.turn_off", "    triggers:\n      - trigger: homeassistant\n        event: start\n    actions:\n      - choose:\n          - conditions:\n              - condition: state\n                entity_id: input_boolean.ecco_free_power_schedule_armed\n                state: \"on\"\n              - condition: template\n                value_template: \"{{ false }}\"\n            sequence:\n              - action: input_boolean.turn_off"),
 ]
 for label, pk in T.mutants(TEXT, PM):

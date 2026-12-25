@@ -42,6 +42,8 @@
 # it is not trusted: ORIGIN_UNKNOWN (no record, a record that does not match, or an arming with no user and no matching AUTO record), AUTO_PERMISSION, AUTO_NOT_READY.
 # (AUTO also accepts a permission that reads USED_UP: the arranger counts the day BEFORE it books, so the very run it booked can use the day up; the limits were enforced at the booking.) The schedule gate
 # (ecco_schedule_gate.yaml) refuses a booking for those three reasons and disarms it. A restart restores the record together with the armed helper, so a saved OWNER record with the same start counts.
+# A booking that is no longer armed (cancelled, disarmed by the gate, started) has its record cleared, so nothing can re-arm it later under an old OWNER record. A record that is already OWNER with
+# the same start is KEPT when the armed helper comes back with no user (a restore at a Home Assistant start has no user), and never otherwise: an automation that arms a schedule is UNKNOWN.
 # KNOWN LIMIT (review finding M2, not solved here): the armed helper and its record are saved in the same snapshot, so a booking the owner cancelled just before a power cut can come back together
 # with its record. Closing that needs a confirming tap after an unclean restart, which changes how an owner booking behaves: the owner decides.
 #
@@ -864,12 +866,24 @@ automation:
         entity_id: input_boolean.ecco_dump_to_grid_schedule_armed
         to: "on"
         id: dump
+      # a booking that is no longer armed (cancelled, disarmed, started) keeps no origin: nothing can re-arm it later under an old OWNER record
+      - trigger: state
+        entity_id: input_boolean.ecco_free_power_schedule_armed
+        to: "off"
+        id: fp_off
+      - trigger: state
+        entity_id: input_boolean.ecco_dump_to_grid_schedule_armed
+        to: "off"
+        id: dump_off
     actions:
       - variables:
           uid: "{{ trigger.to_state.context.user_id if (trigger.to_state.context is defined and trigger.to_state.context is not none and trigger.to_state.context.user_id is not none) else '' }}"
           fp_start: "{{ as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0) }}"
           dump_start: "{{ as_timestamp(states('input_datetime.ecco_dump_to_grid_schedule_start'), 0) | int(0) }}"
           fp_p: "{{ states('input_text.ecco_auto_origin_free_power').split(';') }}"
+          fp_owner_same: "{{ fp_p[0] == 'OWNER' and fp_p | length == 2 and (fp_p[1] | int(0)) == fp_start }}"
+          dump_p: "{{ states('input_text.ecco_auto_origin_dump').split(';') }}"
+          dump_owner_same: "{{ dump_p[0] == 'OWNER' and dump_p | length == 2 and (dump_p[1] | int(0)) == dump_start }}"
           fp_auto: >-
             {{ fp_p[0] == 'AUTO' and fp_p | length == 6 and fp_p[2] | int(0) == fp_start
                and fp_p[3] | int(0) == (states('input_number.ecco_free_power_schedule_power') | float(0) | int(0))
@@ -885,7 +899,7 @@ automation:
                 target:
                   entity_id: input_text.ecco_auto_origin_free_power
                 data:
-                  value: "{{ ('OWNER;' ~ fp_start) if uid != '' else ('UNKNOWN;' ~ fp_start) }}"
+                  value: "{{ ('OWNER;' ~ fp_start) if (uid != '' or fp_owner_same) else ('UNKNOWN;' ~ fp_start) }}"
           - conditions:
               - condition: trigger
                 id: dump
@@ -894,4 +908,22 @@ automation:
                 target:
                   entity_id: input_text.ecco_auto_origin_dump
                 data:
-                  value: "{{ ('OWNER;' ~ dump_start) if uid != '' else ('UNKNOWN;' ~ dump_start) }}"
+                  value: "{{ ('OWNER;' ~ dump_start) if (uid != '' or dump_owner_same) else ('UNKNOWN;' ~ dump_start) }}"
+          - conditions:
+              - condition: trigger
+                id: fp_off
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_origin_free_power
+                data:
+                  value: ""
+          - conditions:
+              - condition: trigger
+                id: dump_off
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_origin_dump
+                data:
+                  value: ""
