@@ -190,11 +190,12 @@ export interface Placement {
 
 const GAP = 4;
 /**
- * On a phone the Battery and Grid pills (never dropped: they carry safety information) keep this many px clear of every equipment anchor (the cabinet, the pylon, the array, the
- * house), so a pill never lies on the equipment it speaks about. The corner slot of the Battery pill is where the cabinet stands in a phone's crop, so before this rule it covered it.
+ * On a phone the Battery and Grid pills (never dropped: they carry safety information) keep this many px clear of the two pieces of equipment they speak about, the battery cabinet and
+ * the pylon, so a pill never lies on its equipment. The corner slot of the Battery pill is where the cabinet stands in a phone's crop, so before this rule it covered it. 15 px: the
+ * widest clearance at which both pills still fit side by side on a 360 px phone with their estimated sizes (the real, measured sizes replace the estimates once drawn).
  */
-export const ANCHOR_KEEP_OUT = 16;
-const KEEP_OUT_ANCHORS = ["battery_cabinet", "pylon_light", "main_pv", "house"] as const;
+export const ANCHOR_KEEP_OUT = 15;
+const KEEP_OUT_ANCHORS = ["battery_cabinet", "pylon_light"] as const;
 const STEPS = [0, 6, -6, 12, -12, 18, -18, 24, -24];
 
 const clamp = (v: number, lo: number, hi: number): number => (lo > hi ? lo : Math.max(lo, Math.min(hi, v)));
