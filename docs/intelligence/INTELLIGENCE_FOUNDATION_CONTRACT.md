@@ -303,6 +303,18 @@ permission record wired into the schedule gate (`ecco_export_permission.yaml`); 
 the owner's own message channel (`ecco_auto_messages.yaml`). Automatic Dump to Grid is PARKED: its give is refused and its arranger is a stub that arms nothing,
 until the intelligence supplies HIGH confidence, a reserve and a surplus of sun-only energy and an independent review closes.
 
+Changes made after the independent review of 25 Dec 2026 (offline, nothing installed): an Off is never lost (the lease guard keeps a decided stop pending and retries every minute until it has pressed
+End once, tells the owner after 5 minutes, and the answer to the owner says ENDING until the settings are back); each automatic booking carries its identity in its record (BOOKED, STARTED, CANCELLED, JUDGED)
+so that an owner's own run at the same time is never taken for it; every booking gets exactly one verdict, also a start that failed, a lease whose end was never seen and a link drop at the end, and the arranger
+books nothing until the previous run has its verdict; a run is counted on the day it STARTS (two dated counters), and the permission's end is a limit of the plan; a booked price run stays booked only while its
+whole window is still free; a restart also writes each resumed-at time before its given-at time, so a host that boots with a wrong clock cannot turn a permission valid by itself.
+
+**Open blocker B5 (still open; it must be closed before this rule is accepted for stage 2).** The automatic gates are re-read by the schedule gate about once a minute, not at the moment of the press: the
+Free Power start script (`home-assistant/packages/ecco_free_power_schedule.yaml`, which this work item did not change) re-reads only its own switch, staged values and charge limit just before it presses. A
+reason that appears in the last seconds before a start can therefore let the run start; the lease guard then ENDS it (permission, hold, a lost setting, a price that is no longer free, a mismatch), but only after
+it has started. Closing B5 needs one change to that start script and its reviewed suite: for an automatic booking it must require `sensor.ecco_auto_origin_free_power` to read AUTO immediately before each press
+and refuse otherwise (an owner's booking keeps its present path). The Dump start script needs the same before any automatic Dump is ever built.
+
 What must stay impossible whatever a permission says: the Intelligence calling a service, arming or writing a dongle entity or a register; software giving,
 renewing, resuming or widening a permission, or raising an export limit, power ceiling, proven level or supply limit; overriding, forcing or endlessly retrying
 a start the dongle refused; selling below the highest of the owner's reserve and a running power-cut reserve; asking for more export than the owner-confirmed

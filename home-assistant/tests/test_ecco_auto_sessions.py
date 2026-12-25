@@ -181,15 +181,17 @@ check("the arranger writes the schedule only through its own helpers' services: 
       == {FP_START, FP_DUR, FP_POW, FP_ARMED}, "")
 check("the arranger package is not mentioned by either schedule package (they stay unchanged)", "ecco_auto" not in FPS_TEXT and "ecco_auto" not in T.load_pkg("ecco_dump_to_grid_schedule.yaml")[0])
 check("no helper carries `initial` (everything is OFF or empty on a fresh install)", not any(isinstance(n, dict) and "initial" in n for n in walk(SESS)))
-check("guard: the only services are the End button, the notification and its own result text", sorted({n["action"] for n in walk(GUARD) if isinstance(n, dict) and "action" in n}) == ["button.press", "input_text.set_value", "persistent_notification.create"], "")
+check("guard: the only services are the End button, its own pending flag, its own texts and the notifications", sorted({n["action"] for n in walk(GUARD) if isinstance(n, dict) and "action" in n}) == ["button.press", "input_boolean.turn_off", "input_boolean.turn_on", "input_text.set_value", "persistent_notification.create", "persistent_notification.dismiss"], "")
+check("guard: the only helper it turns on or off is its own stop-pending flag", {n["target"]["entity_id"] for n in walk(GUARD) if isinstance(n, dict) and str(n.get("action", "")).startswith("input_boolean.")} == {"input_boolean.ecco_auto_guard_stop_pending_free_power"}, "")
+check("guard: the only texts it writes are its own result, its stop reason and the booking record (the STARTED mark)", {n["target"]["entity_id"] for n in walk(GUARD) if isinstance(n, dict) and n.get("action") == "input_text.set_value"} == {"input_text.ecco_auto_sessions_result", "input_text.ecco_auto_guard_stop_reason_free_power", "input_text.ecco_auto_booking_free_power"}, "")
 check("guard: it presses only the existing End button entity", {n["target"]["entity_id"] for n in walk(GUARD) if isinstance(n, dict) and n.get("action") == "button.press"} == {ENDBTN})
 for nm, tx in (("sessions", SESS_TEXT), ("guard", GUARD_TEXT)):
     raw = tx.encode("utf-8")
     check(f"{nm}: ASCII only, LF only, no tab, no IP address", all(b < 128 for b in raw) and b"\r" not in raw and b"\t" not in raw and not re.search(rb"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", raw))
     check(f"{nm}: the header says NOT INSTALLED, NOT LIVE-PROVEN", "NOT INSTALLED, NOT LIVE-PROVEN" in tx)
-for need in ("ONE arming call", "DEFAULT OFF", "OWNER booking always wins", "PARKED", "draft", "TEST period", "dongle's refusal is final", "fixed in code"):
+for need in ("ONE arming call", "DEFAULT OFF", "OWNER booking always wins", "PARKED", "draft", "TEST period", "dongle's refusal is final", "fixed in code", "PREVIOUS_RUN_NOT_JUDGED", "OPEN BLOCKER B5", "LOCAL DATE OF ITS START", "BOOKED_PRICE_NOT_FREE"):
     check(f"sessions header states: {need!r}", need.lower() in SESS_TEXT.lower())
-for need in ("AN AUTOMATIC RUN ONLY", "OPERATOR'S END", "at most once per lease", "EXPIRED and USED_UP do NOT end a run", "soft"):
+for need in ("AN AUTOMATIC RUN ONLY", "OPERATOR'S END", "at most once per lease", "EXPIRED and USED_UP do NOT end a run", "soft", "STOP STAYS PENDING", "OPEN BLOCKER B5", "STARTED", "CANCELLED"):
     check(f"guard header states: {need!r}", need.lower() in GUARD_TEXT.lower())
 for nm, rel_, tx in (("sessions", "home-assistant/packages/ecco_auto_sessions.yaml", SESS_TEXT), ("guard", "home-assistant/packages/ecco_lease_guard_auto.yaml", GUARD_TEXT)):
     try:
@@ -233,6 +235,45 @@ check("an unreadable match is PROFILE_NOT_MATCHING", w.state(READY) == "PROFILE_
 w, ha = world(perm=False)
 check("with no permission given nothing is ready (PERMISSION_NOT_VALID) and the plan reads NO_LIMITS", w.state(READY) == "PERMISSION_NOT_VALID" and w.state(PLAN) == "NO_LIMITS", f"{w.state(READY)} {w.state(PLAN)}")
 check("the Dump readiness is parked", w.state("sensor.ecco_auto_ready_dump") == "DUMP_PARKED")
+
+# the price window of a BOOKED run stays free (review finding FPD-5): read only while the booking is armed and BOOKED
+def booked_world(source="PRICE", free=("13:00", "15:00"), **kw):
+    w, ha = world(free=free, **kw)
+    arrange(ha, w)
+    return w, ha
+
+
+w, ha = booked_world()
+check("a booked price run with its whole window free: READY", w.state(FP_ARMED) == "on" and w.state(BOOKING).startswith("BOOKED;") and w.state(READY) == "READY", f"{w.state(READY)} {w.state(BOOKING)}")
+set_rates(w, "13:00", "13:30")
+check("the price turns paid for the second half of the booked hour: BOOKED_PRICE_NOT_FREE (the origin then reads AUTO_NOT_READY and the gate disarms it)", w.state(READY) == "BOOKED_PRICE_NOT_FREE", w.state(READY))
+w, ha = booked_world()
+set_rates(w, "13:00", "15:00", free_p=0.5)
+check("a price of 0.5 p anywhere in the booked window is not free", w.state(READY) == "BOOKED_PRICE_NOT_FREE", w.state(READY))
+w, ha = booked_world()
+set_rates(w, "13:00", "15:00", missing=[(L("13:30"), L("14:00"))])
+check("a gap in the published list inside the booked window is not free", w.state(READY) == "BOOKED_PRICE_NOT_FREE", w.state(READY))
+w, ha = booked_world()
+w.set(PRATES, "complete", {"published": [dict(s) for s in w.states[PRATES][1]["published"] if s["e"] <= int(L("13:30"))]})
+check("a list that simply STOPS before the booked end (30 minutes short) is not free", w.state(READY) == "BOOKED_PRICE_NOT_FREE", w.state(READY))
+w, ha = booked_world()
+T.kill(w, PRATES)
+check("an unreadable price list is not free", w.state(READY) == "BOOKED_PRICE_NOT_FREE", w.state(READY))
+w, ha = booked_world()
+w.set(PRATES, "complete", {"published": "nonsense"})
+check("a price list that is not a list is not free", w.state(READY) == "BOOKED_PRICE_NOT_FREE", w.state(READY))
+w, ha = booked_world()
+set_rates(w, "05:00", "06:00")
+w.set(BOOKING, w.state(BOOKING)[:-5] + "TEST")
+check("a booking made on the owner's test period is not judged by the price", w.state(READY) == "READY", w.state(READY))
+w, ha = booked_world()
+w.set(BOOKING, "JUDGED" + w.state(BOOKING)[6:])
+set_rates(w, "05:00", "06:00")
+check("a booking that is no longer BOOKED (started or judged) is not read: the guard takes over the price", w.state(READY) == "READY", w.state(READY))
+w, ha = world()
+set_rates(w, "05:00", "06:00")
+w.set(BOOKING, f"BOOKED;1;{int(L('13:00'))};{int(L('14:00'))};3000;60;PRICE")
+check("with nothing armed the price is not read by the readiness (it is the plan's business then)", w.state(READY) == "READY", w.state(READY))
 
 # ===========================================================================================================================
 print("[2] the plan never exceeds a limit")
@@ -352,6 +393,51 @@ pl, raw, want = dst_plan("2027-10-30 20:00:00", "2027-10-31", ("03:00", "03:30")
 check("fall-back day (31 Oct 2027, 02:00 becomes 01:00): a 30 minute free window 03:00-03:30 GMT inside allowed hours 02:30-03:30 is planned", pl is not None and pl["start"] == want and pl["minutes"] == 30, raw)
 pl, raw, want = dst_plan("2027-10-30 20:00:00", "2027-10-31", ("03:00", "03:30"), "02:30", "03:20")
 check("and with allowed hours ending 03:20 it is not (the run would end at 03:30 local)", pl is None, raw)
+# the end of the permission is a limit too (review finding FPD-8)
+w, ha = world()
+w.set("input_datetime.ecco_auto_perm_free_power_until", S.local_str(L("12:03")))
+check("a permission that ends at 12:03 offers NO run at 13:00 (the plan starts before the permission ends or not at all)", plan_of(w) is None, w.state(PLAN))
+w, ha = world()
+w.set("input_datetime.ecco_auto_perm_free_power_until", S.local_str(L("13:30")))
+pl = plan_of(w)
+check("a permission that ends at 13:30 offers the 13:00 run shortened to 30 minutes (it ends with the permission)", pl is not None and pl["start"] == L("13:00") and pl["minutes"] == 30, w.state(PLAN))
+w, ha = world()
+w.set("input_datetime.ecco_auto_perm_free_power_until", S.local_str(L("13:10")))
+check("a permission that ends 10 minutes into the free window: under the 15 minute minimum, no run", plan_of(w) is None, w.state(PLAN))
+# the day a run is counted on is the day it STARTS (review finding FPD-3)
+w, ha = world()
+w.set("input_number.ecco_auto_perm_free_power_runs_today", "1.0")
+w.set("input_text.ecco_auto_perm_free_power_last_day", "2026-12-28")
+check("with today's single run already counted, a free window today is NO_ENERGY_LEFT (the day is used)", w.state(PLAN) == "NO_ENERGY_LEFT", w.state(PLAN))
+TOMORROW = "2026-12-29"
+
+
+def night_world(**kw):
+    """20:00 on 28 Dec, allowed hours 22:00-06:00, a free window 00:00-06:00 TOMORROW (the 29th)."""
+    w, ha = world(start="2026-12-28 20:00:00", free=None, perm=False, **kw)
+    T.give_permission(ha, w, from_hhmm="22:00", to_hhmm="06:00")
+    run(w, 60)
+    set_rates(w, "00:00", "06:00", day=TOMORROW)
+    return w, ha
+
+
+w, ha = night_world()
+pl = plan_of(w)
+check("a night window tomorrow (00:00-06:00) is planned for 00:00 tomorrow from 20:00 today, 60 minutes", pl is not None and pl["start"] == L("00:00", TOMORROW) and pl["minutes"] == 60, w.state(PLAN))
+w.set("input_text.ecco_auto_perm_free_power_next_day", TOMORROW)
+w.set("input_number.ecco_auto_perm_free_power_runs_next", "1.0")
+check("once ONE run is counted for tomorrow (the second counter), tomorrow's window is NO_ENERGY_LEFT while today is still VALID", w.state(PLAN) == "NO_ENERGY_LEFT" and w.state(PERMS) == "VALID", f"{w.state(PLAN)} {w.state(PERMS)}")
+w, ha = night_world()
+w.set("input_text.ecco_auto_perm_free_power_last_day", TOMORROW)
+w.set("input_number.ecco_auto_perm_free_power_runs_today", "1.0")
+check("the same when the run is counted in the first counter: the plan reads the counter that carries the window's own date", w.state(PLAN) == "NO_ENERGY_LEFT", w.state(PLAN))
+w, ha = night_world()
+w.set("input_text.ecco_auto_perm_free_power_last_day", "2026-12-28")
+w.set("input_number.ecco_auto_perm_free_power_runs_today", "1.0")
+check("a run counted for TODAY does not stop tomorrow's window (it is another day)", plan_of(w) is not None, w.state(PLAN))
+w, ha = night_world()
+set_rates(w, "00:00", "06:00", day="2026-12-30")
+check("a window that starts the day after tomorrow is not offered yet (only today and tomorrow are counted)", w.state(PLAN) in ("NO_WINDOW", "NO_ENERGY_LEFT"), w.state(PLAN))
 # the owner test period
 w, ha = world(free=("13:00", "15:00"))
 set_rates(w, "05:00", "06:00")
@@ -499,6 +585,65 @@ run(w2, 60)
 check("after a restart that found the draft held, it is put back", w2.state(FP_DUR) == "45.0" and w2.state("input_boolean.ecco_auto_draft_fp_held") == "off", f"{w2.state(FP_DUR)} {w2.state('input_boolean.ecco_auto_draft_fp_held')}")
 
 
+# every run gets exactly one verdict before the next booking (review finding FPD-4 / FPD-2)
+for status, want in (("BOOKED", "PREVIOUS_RUN_NOT_JUDGED"), ("STARTED", "PREVIOUS_RUN_NOT_JUDGED"), ("JUDGED", ""), ("CANCELLED", ""), ("", "")):
+    w, ha = world()
+    if status:
+        w.set(BOOKING, f"{status};1;{int(L('12:00', '2026-12-27'))};{int(L('13:00', '2026-12-27'))};3000;60;PRICE")
+    n0 = len([h for h in w.history if h[1] == FP_ARMED and h[2] == "on"])
+    arrange(ha, w)
+    n1 = len([h for h in w.history if h[1] == FP_ARMED and h[2] == "on"])
+    if want:
+        check(f"a record that says {status} (a run with no verdict yet): the arranger books nothing ({want})", n1 == n0 and want in w.state(RESULT), w.state(RESULT))
+    else:
+        check(f"a record that says {status or 'nothing'}: the arranger may book", n1 == n0 + 1 and w.state(BOOKING).startswith("BOOKED;"), w.state(RESULT))
+# the schedule's own validator answers at once: a booking it refuses is not recorded as booked (and not told as booked)
+w, ha = world()
+
+
+def validator_hook(kind, w=w):
+    if kind == "state" and w.history and w.history[-1][1] == FP_ARMED and w.history[-1][2] == "on":
+        w.set(FP_ARMED, "off")
+        w.set(FP_LAST, "REJECTED - scheduled start must be in the future")
+
+
+w.listeners.append(validator_hook)
+arrange(ha, w)
+check("a booking the schedule's validator disarms at once is NOT recorded as BOOKED and NOT told as booked: the result says ABORTED with the validator's words, the origin is cleared", not w.state(BOOKING).startswith("BOOKED") and w.state(RESULT).startswith("ABORTED") and "REJECTED" in w.state(RESULT) and w.state(ORIGIN_T) == "", f"{w.state(BOOKING)} | {w.state(RESULT)}")
+# a booking disarmed BEFORE its start is cancelled; at or after the start it stays BOOKED for the verdict (review finding FPD-2)
+w, ha = world()
+arrange(ha, w)
+w.set(FP_ARMED, "off")
+run(w, 10)
+check("a booking disarmed before its start is recorded as CANCELLED", w.state(BOOKING).startswith("CANCELLED;1;"), w.state(BOOKING))
+w, ha = world()
+arrange(ha, w)
+w.run_until(L("13:00") + 30)
+w.set(FP_ARMED, "off")
+run(w, 10)
+check("a booking disarmed AFTER its start time (the start script has finished, or a cancel during the retries) stays BOOKED for the verdict", w.state(BOOKING).startswith("BOOKED;1;"), w.state(BOOKING))
+w, ha = world()
+w.set(BOOKING, "JUDGED;1;1;2;3000;60;PRICE")
+w.set(FP_ARMED, "on")
+w.set(FP_ARMED, "off")
+run(w, 10)
+check("a disarm that finds no BOOKED record changes nothing", w.state(BOOKING).startswith("JUDGED;"), w.state(BOOKING))
+# the day a booking is counted on (review finding FPD-3)
+w, ha = world(start="2026-12-28 20:00:00", free=None, perm=False)
+T.give_permission(ha, w, from_hhmm="22:00", to_hhmm="06:00")
+run(w, 60)
+set_rates(w, "00:00", "06:00", day="2026-12-29")
+arrange(ha, w)
+check("a run booked at 20:00 for 00:00 TOMORROW is counted on tomorrow's date (the first counter carries 29 Dec) and today is still VALID",
+      w.state(FP_ARMED) == "on" and w.state("input_text.ecco_auto_perm_free_power_last_day") == "2026-12-29" and w.state("input_number.ecco_auto_perm_free_power_runs_today") == "1.0" and w.state(PERMS) == "VALID", f"{w.state(FP_ARMED)} {w.state('input_text.ecco_auto_perm_free_power_last_day')} {w.state(PERMS)}")
+w.set(FP_ARMED, "off")
+w.set(BOOKING, "JUDGED;1;1;2;3000;60;PRICE")
+run(w, 10)
+arrange(ha, w)
+check("a second booking for the same night is refused for lack of runs (the counter of tomorrow is full), although today is VALID", w.state(FP_ARMED) == "off" and "NO_PLAN_NO_ENERGY_LEFT" in w.state(RESULT), w.state(RESULT))
+w.run_until(S.parse_local("2026-12-29 00:05:00"))
+check("and after midnight the permission reads USED_UP for the new day", w.state(PERMS) == "USED_UP", w.state(PERMS))
+
 # ===========================================================================================================================
 print("[4] the Dump arranger is a stub")
 ADVICE = {"confidence": "HIGH", "reserve_pct": 30.0, "stop_level_pct": 50.0, "sun_surplus_wh": 2500.0}
@@ -551,7 +696,7 @@ BOOK_START = L("10:30")
 
 
 def gworld(source="PRICE", rates_until="12:00", start=T0):
-    w, ha = world(pkgs=[PERM, EVID, GUARD], start=start, free=("10:00", rates_until))
+    w, ha = world(pkgs=[PERM, EVID, SESS_QUIET, GUARD], start=start, free=("10:00", rates_until))
     d = FakeDongle(w)
     w.set(ACTIVE, "off")
     w.set(STATUS, "IDLE")
@@ -559,6 +704,7 @@ def gworld(source="PRICE", rates_until="12:00", start=T0):
     w.set(OPFLAG, "off")
     w.set(ENDBTN, "unknown")
     w.set(BOOKING, f"BOOKED;1;{int(BOOK_START)};{int(BOOK_START) + 3600};3000;60;{source}")
+    w.set(ORIGIN_T, f"AUTO;1;{int(BOOK_START)};3000;60;0")
     return w, ha, d
 
 
@@ -634,7 +780,7 @@ w.set(HOLD, "held")
 run(w, 30)
 w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
 run(w, 180)
-check("a hold that was declined at the time (the lease was not yet verified) is not acted on later by the minute tick: a standing violation waits for its own change", d.presses == 0, str(d.presses))
+check("a hold that was declined at the time (the lease was not yet verified) STAYS PENDING and is pressed once, by the minute tick, when the lease is verified (the old guard dropped it)", d.presses == 1, str(d.presses))
 w, ha, d = gworld()
 lease_on(w)
 w.set(HOLD, "unavailable")
@@ -663,13 +809,199 @@ w.set(ENDBTN, S.local_str(BOOK_START + 60))
 lease_on(w)
 w.set(HOLD, "held")
 run(w, 30)
-check("End already pressed during this lease (by the owner): the guard presses nothing", d.presses == 0 and "ecco_lease_guard_auto_declined" in w.notifications, f"{d.presses}")
+check("End already pressed for this run (by the owner): the guard presses nothing and raises no notice", d.presses == 0 and "ecco_lease_guard_auto_declined" not in w.notifications, f"{d.presses}")
 w, ha, d = gworld()
 w.set(ENDBTN, "banana")
 lease_on(w)
 w.set(HOLD, "held")
 run(w, 30)
 check("an End button state that cannot be read: the guard presses nothing", d.presses == 0, str(d.presses))
+
+# --- the STARTED mark: the run's identity (review finding FPD-2) ---
+w, ha, d = gworld()
+lease_on(w)
+check("a lease that turns on from OFF inside the window of a BOOKED booking the arranger made (origin AUTO) marks it STARTED, once", w.state(BOOKING).startswith(f"STARTED;1;{int(BOOK_START)};"), w.state(BOOKING))
+w.set(ACTIVE, "unavailable")
+run(w, 120)
+w.set(ACTIVE, "on")
+run(w, 30)
+w.set(HOLD, "held")
+run(w, 120)
+check("the mark survives a blip of the dongle link (unavailable and back): the booking is still the run's identity and a hold afterwards ends it once", d.presses == 1 and w.state(BOOKING).startswith("STARTED;"), f"{d.presses} {w.state(BOOKING)}")
+w, ha, d = gworld()
+w.set(ORIGIN_T, f"OWNER;{int(BOOK_START)}")
+lease_on(w)
+w.set(HOLD, "held")
+run(w, 60)
+check("an owner's run at the booked time (origin OWNER): the booking is NOT marked STARTED and the guard presses nothing, even with a hold", d.presses == 0 and w.state(BOOKING).startswith("BOOKED;"), f"{d.presses} {w.state(BOOKING)}")
+w, ha, d = gworld()
+w.set(ORIGIN_T, "")
+lease_on(w)
+w.set(HOLD, "held")
+run(w, 60)
+check("a run with NO origin record (an owner's run whose record was cleared): not marked, not touched", d.presses == 0 and w.state(BOOKING).startswith("BOOKED;"), f"{d.presses} {w.state(BOOKING)}")
+w, ha, d = gworld()
+w.set(BOOKING, f"CANCELLED;1;{int(BOOK_START)};{int(BOOK_START) + 3600};3000;60;PRICE")
+call(ha, w, "ecco_auto_perm_off", user=None, function="free_power")
+lease_on(w)
+w.set(HOLD, "held")
+run(w, 120)
+check("THE REVIEW'S CASE: the arranger booked 13:00, the owner tapped Off (the booking is CANCELLED), the owner booked his own run at the same time: the guard presses NOTHING on the owner's run, although the permission is OFF", d.presses == 0 and w.state(BOOKING).startswith("CANCELLED;"), f"{d.presses} {w.state(BOOKING)}")
+w, ha, d = gworld()
+w.set(ACTIVE, "unavailable")
+w.run_until(BOOK_START + 5)
+w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+w.set(ENDS_AT, S.local_str(BOOK_START + 3600))
+w.set(ACTIVE, "on")
+run(w, 30)
+w.set(HOLD, "held")
+run(w, 60)
+check("a lease that comes on from UNAVAILABLE (a restart or reconnect) is not marked: nothing was observed starting, so the guard does not take it for the arranger's", d.presses == 0 and w.state(BOOKING).startswith("BOOKED;"), f"{d.presses} {w.state(BOOKING)}")
+w, ha, d = gworld()
+w.run_until(BOOK_START + 1000)
+w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+w.set(ENDS_AT, S.local_str(BOOK_START + 3600))
+w.set(ACTIVE, "on")
+run(w, 30)
+w.set(HOLD, "held")
+run(w, 60)
+check("a lease that turns on 16 minutes after the booked start is outside the window: not marked, not touched", d.presses == 0 and w.state(BOOKING).startswith("BOOKED;"), f"{d.presses} {w.state(BOOKING)}")
+
+# --- a stop stays pending until it is done (review finding FPD-1, M11) ---
+PEND = "input_boolean.ecco_auto_guard_stop_pending_free_power"
+w, ha, d = gworld()
+lease_on(w, op="on")
+call(ha, w, "ecco_auto_perm_off", user=None, function="free_power")
+run(w, 30)
+check("CASE 1: Off while the operation flag is still on (the firmware sets active before it clears the flag): nothing is pressed yet, the stop is PENDING and the result says ENDING", d.presses == 0 and w.state(PEND) == "on" and w.state(RESULT).startswith("ENDING") and "ecco_lease_guard_auto_declined" in w.notifications and not [x for x in w.warnings if "invalid value" in x], f"{d.presses} {w.state(PEND)} {w.state(RESULT)} {w.warnings[:2]}")
+w.set(OPFLAG, "off")
+run(w, 90)
+check("CASE 1: the operation flag clears: the next minute tick presses End & Restore Now exactly once, clears the pending flag and the result says ENDED", d.presses == 1 and w.state(PEND) == "off" and w.state(RESULT).startswith("ENDED by the lease guard"), f"{d.presses} {w.state(PEND)} {w.state(RESULT)}")
+run(w, 600)
+check("and never a second time", d.presses == 1, str(d.presses))
+w, ha, d = gworld()
+lease_on(w)
+w.set(ACTIVE, "unavailable")
+run(w, 20)
+call(ha, w, "ecco_auto_perm_off", user=None, function="free_power")
+run(w, 60)
+check("CASE 2: Off while the dongle link is briefly unavailable: the stop is PENDING (nothing can be pressed on a flag that cannot be read)", d.presses == 0 and w.state(PEND) == "on", f"{d.presses} {w.state(PEND)}")
+w.set(ACTIVE, "on")
+run(w, 90)
+check("CASE 2: the link comes back: the next tick presses once", d.presses == 1 and w.state(PEND) == "off", f"{d.presses} {w.state(PEND)}")
+w, ha, d = gworld()
+lease_on(w, status="STARTING - taking fresh inverter snapshot")
+w.set(HOLD, "held")
+run(w, 20)
+call(ha, w, "ecco_auto_perm_off", user=None, function="free_power")
+run(w, 20)
+check("CASE 3: a hold was declined and 20 seconds later the owner taps Off (the old guard waited 60 s and lost it): still pending, still nothing pressed", d.presses == 0 and w.state(PEND) == "on", f"{d.presses} {w.state(PEND)}")
+w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+run(w, 90)
+check("CASE 3: the lease is verified: ONE press for both reasons", d.presses == 1 and w.state(PEND) == "off", f"{d.presses} {w.state(PEND)}")
+w, ha, d = gworld()
+lease_on(w, op="on")
+w.set(HOLD, "held")
+run(w, 20)
+w.set(HOLD, "clear")
+w.set(OPFLAG, "off")
+run(w, 90)
+check("a reason that goes away does NOT cancel a stop that was decided: the hold is cleared, the run still ends once", d.presses == 1, str(d.presses))
+w, ha, d = gworld()
+lease_on(w, op="on")
+w.set(HOLD, "held")
+run(w, 4 * 60)
+check("a stop still pending after 4 minutes: no stuck notice yet", "ecco_lease_guard_auto_stuck" not in w.notifications and d.presses == 0, f"{list(w.notifications)} {d.presses}")
+run(w, 2 * 60)
+check("a stop still pending after 5 minutes: the owner gets the stuck notice, and nothing is pressed on a lease that is not verified", "ecco_lease_guard_auto_stuck" in w.notifications and d.presses == 0, f"{list(w.notifications)} {d.presses}")
+w.set(OPFLAG, "off")
+run(w, 90)
+check("and when the run can finally be ended it is pressed once and the stuck notice is dismissed", d.presses == 1 and "ecco_lease_guard_auto_stuck" not in w.notifications, f"{d.presses} {list(w.notifications)}")
+w, ha, d = gworld()
+lease_on(w, op="on")
+w.set(HOLD, "held")
+run(w, 60)
+check("(setup) a pending stop with the reason stored", w.state(PEND) == "on" and "Hold" in w.state("input_text.ecco_auto_guard_stop_reason_free_power"), w.state("input_text.ecco_auto_guard_stop_reason_free_power"))
+w.set(OPFLAG, "off")
+clear = [a for a in ha.automations if a.id == "ecco_lease_guard_auto_clear_pending"]
+clear[0].fire({"id": "start", "platform": "homeassistant"})
+run(w, 5 * 60)
+check("a Home Assistant start clears the pending stop: a standing hold is NOT acted on after a restart (the run keeps its own timer, dead-man and restore)", d.presses == 0 and w.state(PEND) == "off" and w.state("input_text.ecco_auto_guard_stop_reason_free_power") == "", f"{d.presses} {w.state(PEND)}")
+w, ha, d = gworld()
+lease_on(w, op="on")
+w.set(HOLD, "held")
+run(w, 60)
+w.set(ACTIVE, "off")
+run(w, 10)
+check("the end of the lease clears the pending stop", w.state(PEND) == "off", w.state(PEND))
+w, ha, d = gworld()
+w.set(ENDBTN, S.local_str(BOOK_START + 60))
+lease_on(w)
+w.set(HOLD, "held")
+run(w, 120)
+check("an End that was already pressed for this run (by the owner): the guard presses nothing, makes no pending stop and raises no notice", d.presses == 0 and w.state(PEND) == "off" and "ecco_lease_guard_auto_declined" not in w.notifications, f"{d.presses} {w.state(PEND)} {list(w.notifications)}")
+w, ha, d = gworld()
+lease_on(w, op="on")
+w.set(HOLD, "held")
+run(w, 30)
+w.set(ENDBTN, S.local_str(w.t))
+run(w, 120)
+check("a pending stop and somebody else presses End: the guard stands down (pending cleared, no second press)", d.presses == 0 and w.state(PEND) == "off" and w.state(RESULT).startswith("ENDING"), f"{d.presses} {w.state(PEND)} {w.state(RESULT)}")
+w, ha, d = gworld()
+lease_on(w)
+w.set(ACTIVE, "unavailable")
+w.run_until(BOOK_START + 3 * 3600)
+w.set(ACTIVE, "off")
+run(w, 60)
+check("a booking that ended long ago is never pressed for (the window of the booking is over)", d.presses == 0, str(d.presses))
+
+# --- the readiness reasons (review finding FPD-5): the two settings the gate cannot enforce between its minute checks ---
+for label, edit, want in (
+        ("the grid import ceiling is set to 0 mid-run", lambda w: w.set("input_number.ecco_grid_import_ceiling_w", "0.0"), 1),
+        ("the saved profile stops being valid mid-run", lambda w: w.set("binary_sensor.ecco_readiness_profile_valid", "off"), 1),
+        ("the dongle's telemetry goes offline (an offline dongle cannot be pressed anyway and the flag would flap)", lambda w: w.set(f"binary_sensor.{P}telemetry_online", "off"), 0),
+        ("the phone path is not ready (it would flap)", lambda w: w.set("binary_sensor.ecco_alert_path_ready", "off"), 0)):
+    w, ha, d = gworld()
+    lease_on(w)
+    edit(w)
+    run(w, 60)
+    check(f"{label}: the guard {'ends the run once' if want else 'leaves the run alone'}", d.presses == want and (not want or "setting" in w.state(RESULT)), f"{d.presses} {w.state(RESULT)} {w.state(READY)}")
+w, ha, d = gworld()
+w.set("input_number.ecco_grid_import_ceiling_w", "0.0")
+lease_on(w)
+run(w, 30)
+check("the ceiling lost 5 seconds BEFORE the start (the gate has not disarmed it yet): the run starts and the guard ends it at once, at the lease start", d.presses == 1 and "setting" in w.state(RESULT), f"{d.presses} {w.state(RESULT)}")
+w, ha, d = gworld()
+w.set("binary_sensor.ecco_readiness_profile_valid", "off")
+lease_on(w)
+run(w, 30)
+check("the saved profile not valid at the lease start: the same", d.presses == 1, f"{d.presses} {w.state(RESULT)}")
+
+# --- a price list that stops early, or has a gap (review finding FPD-7) ---
+def rates_slots(w, spans, p=-1.0):
+    w.set(PRATES, "complete", {"published": [{"s": int(L(a)), "e": int(L(b)), "p": p} for a, b in spans]})
+
+
+w, ha, d = gworld()
+lease_on(w)
+rates_slots(w, [("10:00", "11:00")])
+run(w, 31 * 60)
+check("published prices that STOP 30 minutes before the booked end (11:00, the run ends 11:30): not free, the guard ends the run at the 11:00 half-hour", d.presses == 1 and "price" in w.state(RESULT), f"{d.presses} {w.state(RESULT)}")
+w, ha, d = gworld()
+lease_on(w)
+rates_slots(w, [("10:00", "11:00"), ("11:15", "12:00")])
+run(w, 31 * 60)
+check("a GAP in the published prices inside the rest of the run (11:00 to 11:15 missing): not free, the guard ends the run", d.presses == 1 and "price" in w.state(RESULT), f"{d.presses} {w.state(RESULT)}")
+w, ha, d = gworld()
+lease_on(w)
+rates_slots(w, [("10:00", "12:00")])
+run(w, 31 * 60)
+check("a list that covers the whole run, all free: nothing", d.presses == 0, str(d.presses))
+w, ha, d = gworld()
+lease_on(w)
+rates_slots(w, [("10:00", "11:30")])
+run(w, 31 * 60)
+check("a list that ends exactly at the booked end is enough", d.presses == 0, str(d.presses))
 
 # ===========================================================================================================================
 print("[6] end to end with the real Free Power schedule")
@@ -712,6 +1044,53 @@ check("e2e (setup): the run is active at 13:20", w.state(ACTIVE) == "on", f"{w.s
 call(ha, w, "ecco_auto_perm_off", user=None, function="free_power")
 run(w, 120)
 check("e2e: the owner's Off mid-run: the guard presses End once and the dongle restores", len(d.end_presses) == 1 and w.state(ACTIVE) == "off" and w.state(RESULT).startswith("ENDED by the lease guard"), f"{d.end_presses} {w.state(ACTIVE)} {w.state(RESULT)}")
+check("e2e: the owner's Off mid-run answers ENDING (not a plain OK) until the dongle says the settings are back", w.state("input_text.ecco_auto_perm_result").startswith("ENDING"), w.state("input_text.ecco_auto_perm_result"))
+# THE REVIEW'S CASE (FPD-2): ECCO books, the owner taps Off, the owner books his own run at the same time
+w, ha, d, _w = eworld()
+w.run_until(L("10:15"))
+run(w, 60)
+check("e2e (setup): the arranger booked 13:00 and the record says BOOKED", w.state(FP_ARMED) == "on" and w.state(BOOKING).startswith("BOOKED;1;"), f"{w.state(FP_ARMED)} {w.state(BOOKING)}")
+call(ha, w, "ecco_auto_perm_off", user=None, function="free_power")
+run(w, 30)
+check("e2e: Off disarms the automatic booking and the record says CANCELLED", w.state(FP_ARMED) == "off" and w.state(BOOKING).startswith("CANCELLED;1;"), f"{w.state(FP_ARMED)} {w.state(BOOKING)}")
+w.set(FP_START, S.local_str(L("13:00")))
+w.set(FP_DUR, "40.0")
+w.set(FP_POW, "2500.0")
+w.state_ctx = {"user_id": OWNER}
+w.set(FP_ARMED, "on")
+w.state_ctx = None
+run(w, 120)
+check("e2e: the owner's own booking at the same time is armed with an OWNER origin and the gate leaves it alone", w.state(FP_ARMED) == "on" and w.state(ORIGIN_T).startswith("OWNER;"), f"{w.state(FP_ARMED)} {w.state(ORIGIN_T)} {w.state(FP_LAST)}")
+w.run_until(L("13:20"))
+check("e2e: at 13:00 the owner's run started", w.state(ACTIVE) == "on", f"{w.state(ACTIVE)} {w.state(FP_LAST)}")
+run(w, 120)
+w.run_until(L("13:50"))
+run(w, 120)
+check("e2e: the guard pressed NOTHING on the owner's run (the permission was OFF the whole time): it ran its own 40 minutes and ended by its own timer", not d.end_presses and w.state(ACTIVE) == "off" and w.state(STATUS).startswith("RESTORED OK") and w.state(BOOKING).startswith("CANCELLED;"), f"{d.end_presses} {w.state(ACTIVE)} {w.state(BOOKING)}")
+# a price that turns paid after the booking (FPD-5): the gate disarms the booking, nothing starts
+w, ha, d, _w = eworld()
+w.run_until(L("10:15"))
+run(w, 60)
+set_rates(w, "13:00", "15:00", free_p=5.0)
+run(w, 200)
+check("e2e: the booked price turns paid at 10:20 (more than two hours before the start): the real gate disarms the booking (AUTO_NOT_READY) and the record says CANCELLED", w.state(FP_ARMED) == "off" and "AUTO_NOT_READY" in w.state(FP_LAST) and w.state(BOOKING).startswith("CANCELLED;"), f"{w.state(FP_ARMED)} {w.state(FP_LAST)} {w.state(BOOKING)}")
+w.run_until(L("13:10"))
+check("e2e: and nothing started at 13:00", not d.presses and w.state(ACTIVE) == "off", f"{d.presses}")
+# THE MIDNIGHT CASE (FPD-3): booked at 20:05 for 00:00, the day counters must not reset under the run
+w, ha, d = T.e2e_world([FPS, GATE, PERM, EVID, SESS, GUARD], start="2026-12-28 20:00:00", free=None)
+T.give_permission(ha, w, from_hhmm="22:00", to_hhmm="06:00")
+T.set_rates(w, "00:00", "06:00", day="2026-12-29")
+w.run_until(S.parse_local("2026-12-28 20:15:00"))
+run(w, 60)
+check("e2e midnight: the arranger booked the run for 00:00 tomorrow from 20:05 today", w.state(FP_ARMED) == "on" and S.parse_local(w.state(FP_START)) == S.parse_local("2026-12-29 00:00:00"), f"{w.state(FP_ARMED)} {w.state(FP_START)} {w.state(RESULT)}")
+w.run_until(S.parse_local("2026-12-29 00:20:00"))
+run(w, 60)
+check("e2e midnight: the run started at 00:00", w.state(ACTIVE) == "on" and d.presses, f"{w.state(ACTIVE)} {w.state(FP_LAST)}")
+w.run_until(S.parse_local("2026-12-29 01:10:00"))
+run(w, 120)
+w.run_until(S.parse_local("2026-12-29 03:00:00"))
+arms = [h for h in w.history if h[1] == FP_ARMED and h[2] == "on"]
+check("e2e midnight: ONE run of one hour, then no second booking the same date (with one run a day: the old counters reset at midnight and booked a second run at 01:05)", len(arms) == 1 and w.state(PERMS) == "USED_UP", f"{len(arms)} {w.state(PERMS)} {w.state(RESULT)}")
 w, ha, d, _w = eworld()
 w.run_until(L("13:20"))
 w.set(HOLD, "held")
@@ -844,6 +1223,58 @@ def battery_sess(sess: dict) -> list[str]:
         run(w, 60)
         if w.state(FP_DUR) != "45.0":
             bad.append("the owner's draft comes back")
+        # the day a run is counted on, the end of the permission, one verdict per run, the price window of a booked run, a booking the validator refused, a cancel before the start
+        w, ha = world(pk, start="2026-12-28 20:00:00", free=None, perm=False)
+        T.give_permission(ha, w, from_hhmm="22:00", to_hhmm="06:00")
+        run(w, 60)
+        set_rates(w, "00:00", "06:00", day="2026-12-29")
+        arrange(ha, w)
+        if w.state("input_text.ecco_auto_perm_free_power_last_day") != "2026-12-29" or w.state(PERMS) != "VALID" or armed_n(w) != 1:
+            bad.append("a run is counted on the day it starts")
+        w, ha = world(pk, start="2026-12-28 20:00:00", free=None, perm=False)
+        T.give_permission(ha, w, from_hhmm="22:00", to_hhmm="06:00")
+        run(w, 60)
+        set_rates(w, "00:00", "06:00", day="2026-12-29")
+        w.set("input_text.ecco_auto_perm_free_power_next_day", "2026-12-29")
+        w.set("input_number.ecco_auto_perm_free_power_runs_next", "1.0")
+        if plan_of(w) is not None:
+            bad.append("the plan reads the counter of the day the run would start on")
+        w, ha = world(pk)
+        w.set("input_datetime.ecco_auto_perm_free_power_until", S.local_str(L("12:03")))
+        arrange(ha, w)
+        if armed_n(w) != 0:
+            bad.append("a plan must start before the permission ends")
+        w, ha = world(pk)
+        w.set("input_datetime.ecco_auto_perm_free_power_until", S.local_str(L("13:30")))
+        arrange(ha, w)
+        if armed_n(w) != 1 or float(w.state(FP_DUR)) > 30:
+            bad.append("a run is shortened to end with the permission")
+        w, ha = world(pk)
+        w.set(BOOKING, "BOOKED;1;1;2;3000;60;PRICE")
+        arrange(ha, w)
+        if armed_n(w) != 0:
+            bad.append("no booking while the previous run has no verdict")
+        w, ha = world(pk)
+        arrange(ha, w)
+        set_rates(w, "13:00", "13:30")
+        if w.state(READY) == "READY":
+            bad.append("a booked price run needs its whole window free")
+        w, ha = world(pk)
+
+        def v_hook(kind, w=w):
+            if kind == "state" and w.history and w.history[-1][1] == FP_ARMED and w.history[-1][2] == "on":
+                w.set(FP_ARMED, "off")
+                w.set(FP_LAST, "REJECTED - scheduled start must be in the future")
+        w.listeners.append(v_hook)
+        arrange(ha, w)
+        if w.state(BOOKING).startswith("BOOKED") or w.state(RESULT).startswith("BOOKED"):
+            bad.append("a booking the validator refused is not recorded or told as booked")
+        w, ha = world(pk)
+        arrange(ha, w)
+        w.set(FP_ARMED, "off")
+        run(w, 10)
+        if not w.state(BOOKING).startswith("CANCELLED"):
+            bad.append("a cancel before the start is recorded")
         w, ha = world(pk)
         make_dump_valid(w)
         w.set("sensor.ecco_auto_dump_advice", "ok", dict(ADVICE, confidence="MEDIUM"))
@@ -864,12 +1295,20 @@ SM = [
     ("a price of up to 5 p counts as free", "e > s and p <= 0 -%}", "e > s and p <= 5 -%}"),
     ("the battery room is ignored", "{%- set room_min = ((room_wh / power) * 60) | int(0) if room_wh > 0 else 0 -%}", "{%- set room_min = 9999 -%}"),
     ("the 5 point margin is dropped", "{%- set room_wh = (100 - soc - 5) / 100 * cap * 1000 -%}", "{%- set room_wh = (100 - soc) / 100 * cap * 1000 -%}"),
-    ("the energy a day is ignored", "{%- set en_min = ((en_left / power) * 60) | int(0) -%}", "{%- set en_min = 9999 -%}"),
-    ("the allowed hours are ignored", "{%- if win_min >= 15 and run_min >= 15 and in_ok -%}", "{%- if win_min >= 15 and run_min >= 15 -%}"),
+    ("the energy a day is ignored", "{%- set en_min = (((en - wc) / power) * 60) | int(0) if en > wc else 0 -%}", "{%- set en_min = 9999 -%}"),
+    ("the allowed hours are ignored", "{%- if win_min >= 15 and in_ok and st < until -%}", "{%- if win_min >= 15 and st < until -%}"),
+    ("the plan ignores the end of the permission (the length)", "{%- set run_min = [mmax, win_min, room_min, en_min, until_min] | min -%}", "{%- set run_min = [mmax, win_min, room_min, en_min] | min -%}"),
+    ("the plan reads today's counters for any day", "{%- set rc = r1 if d1 == dc else (r2 if d2 == dc else 0) -%}", "{%- set rc = r1 if d1 == today else 0 -%}"),
+    ("a run is counted on the day it is booked", "              day: \"{{ start_ts | timestamp_custom('%Y-%m-%d') }}\"\n", ""),
+    ("the readiness ignores the price of a booked run", "          {%- elif pw.bad -%}BOOKED_PRICE_NOT_FREE\n", ""),
+    ("the arranger books while the previous run has no verdict", "            {%- elif states('input_text.ecco_auto_booking_free_power').startswith(('BOOKED;', 'STARTED;')) -%}PREVIOUS_RUN_NOT_JUDGED\n", ""),
+    ("a booking the validator refused is recorded as booked", "                          - condition: state\n                            entity_id: input_boolean.ecco_free_power_schedule_armed\n                            state: \"on\"\n                        sequence:\n                          - action: input_text.set_value\n                            target:\n                              entity_id: input_text.ecco_auto_booking_free_power", "                          - condition: template\n                            value_template: \"{{ true }}\"\n                        sequence:\n                          - action: input_text.set_value\n                            target:\n                              entity_id: input_text.ecco_auto_booking_free_power"),
+    ("a cancel before the start is not recorded", "and b_start > 0 and as_timestamp(now()) < b_start }}", "and false }}"),
+    ("the cancel automation needs a previous state that never occurs (a `from` the shared interpreter would ignore)", "        from: \"on\"\n        to: \"off\"\n        id: disarmed", "        from: \"banana\"\n        to: \"off\"\n        id: disarmed"),
     ("the allowed hours are read in elapsed minutes since midnight, not local clock time", "{%- set st_min = (st | timestamp_custom('%H') | int(0)) * 60 + (st | timestamp_custom('%M') | int(0)) -%}", "{%- set st_min = (((st - (as_timestamp(now().replace(hour=0, minute=0, second=0, microsecond=0)) | int)) // 60) % 1440) -%}"),
-    ("the longest run is ignored", "{%- set run_min = [mmax, win_min, room_min, en_min] | min -%}", "{%- set run_min = [win_min, room_min, en_min] | min -%}"),
+    ("the longest run is ignored", "{%- set run_min = [mmax, win_min, room_min, en_min, until_min] | min -%}", "{%- set run_min = [win_min, room_min, en_min, until_min] | min -%}"),
     ("a test period needs no same-day permission", " and (until - given) <= 86400 and given > 0 -%}", " -%}"),
-    ("the day is not counted before the booking", "          - action: script.ecco_auto_perm_count_run\n            data:\n              function: free_power\n              energy_wh: \"{{ (power * mins / 60) | round(0) | int }}\"\n", ""),
+    ("the day is not counted before the booking", "          - action: script.ecco_auto_perm_count_run\n            data:\n              function: free_power\n              energy_wh: \"{{ (power * mins / 60) | round(0) | int }}\"\n              day: \"{{ start_ts | timestamp_custom('%Y-%m-%d') }}\"\n", ""),
     ("an owner booking does not stop the arranger", "            {%- elif not is_state('input_boolean.ecco_free_power_schedule_armed', 'off') -%}OWNER_BOOKING_OR_UNREADABLE\n", ""),
     ("the arm ignores the second read", "value_template: \"{{ again2 | trim == '' }}\"", "value_template: \"{{ true }}\""),
     ("the booking ignores the first read", "value_template: \"{{ again1 | trim == '' }}\"", "value_template: \"{{ true }}\""),
@@ -885,7 +1324,7 @@ def battery_guard(guard: dict) -> list[str]:
     bad: list[str] = []
     try:
         def gw(source="PRICE", rates_until="12:00"):
-            w, ha = world(pkgs=[PERM, EVID, guard], free=("10:00", rates_until))
+            w, ha = world(pkgs=[PERM, EVID, SESS_QUIET, guard], free=("10:00", rates_until))
             d = FakeDongle(w)
             w.set(ACTIVE, "off")
             w.set(STATUS, "IDLE")
@@ -893,11 +1332,15 @@ def battery_guard(guard: dict) -> list[str]:
             w.set(OPFLAG, "off")
             w.set(ENDBTN, "unknown")
             w.set(BOOKING, f"BOOKED;1;{int(BOOK_START)};{int(BOOK_START) + 3600};3000;60;{source}")
+            w.set(ORIGIN_T, f"AUTO;1;{int(BOOK_START)};3000;60;0")
             return w, ha, d
+        pend = "input_boolean.ecco_auto_guard_stop_pending_free_power"
         w, ha, d = gw()
         lease_on(w)
         if d.presses != 0:
             bad.append("control: a good lease is left alone")
+        if not w.state(BOOKING).startswith("STARTED;"):
+            bad.append("the lease start marks the booking STARTED")
         call(ha, w, "ecco_auto_perm_off", user=None, function="free_power")
         run(w, 30)
         if d.presses != 1:
@@ -921,6 +1364,18 @@ def battery_guard(guard: dict) -> list[str]:
         run(w, 31 * 60)
         if d.presses != 1:
             bad.append("price ends the run")
+        w, ha, d = gw()
+        lease_on(w)
+        w.set(PRATES, "complete", {"published": [{"s": int(L("10:00")), "e": int(L("11:00")), "p": -1.0}]})
+        run(w, 31 * 60)
+        if d.presses != 1:
+            bad.append("a price list that stops before the booked end is not free")
+        w, ha, d = gw()
+        lease_on(w)
+        w.set(PRATES, "complete", {"published": [{"s": int(L("10:00")), "e": int(L("11:00")), "p": -1.0}, {"s": int(L("11:15")), "e": int(L("12:00")), "p": -1.0}]})
+        run(w, 31 * 60)
+        if d.presses != 1:
+            bad.append("a gap in the price list is not free")
         w, ha, d = gw(source="TEST")
         lease_on(w)
         set_rates(w, "05:00", "06:00")
@@ -935,6 +1390,21 @@ def battery_guard(guard: dict) -> list[str]:
         if d.presses != 0:
             bad.append("an owner lease is never touched")
         w, ha, d = gw()
+        w.set(ORIGIN_T, f"OWNER;{int(BOOK_START)}")
+        lease_on(w)
+        w.set(HOLD, "held")
+        run(w, 60)
+        if d.presses != 0:
+            bad.append("a run the owner armed (origin OWNER) is not the arranger's")
+        w, ha, d = gw()
+        w.set(BOOKING, f"CANCELLED;1;{int(BOOK_START)};{int(BOOK_START) + 3600};3000;60;PRICE")
+        call(ha, w, "ecco_auto_perm_off", user=None, function="free_power")
+        lease_on(w)
+        w.set(HOLD, "held")
+        run(w, 60)
+        if d.presses != 0:
+            bad.append("a cancelled booking never marks a later owner's run")
+        w, ha, d = gw()
         w.run_until(BOOK_START - 1000)
         w.set(STATUS, "ACTIVE - VERIFIED OK")
         w.set(ENDS_AT, S.local_str(BOOK_START + 3600))
@@ -945,13 +1415,141 @@ def battery_guard(guard: dict) -> list[str]:
         if d.presses != 0:
             bad.append("a lease that began long before the booking is not ours")
         w, ha, d = gw()
+        w.run_until(BOOK_START + 1000)
+        w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+        w.set(ENDS_AT, S.local_str(BOOK_START + 3600))
+        w.set(ACTIVE, "on")
+        run(w, 30)
+        w.set(HOLD, "held")
+        run(w, 60)
+        if d.presses != 0:
+            bad.append("a lease that began 16 minutes after the booked start is not ours")
+        w, ha, d = gw()
+        lease_on(w)
+        w.set(ACTIVE, "unavailable")
+        run(w, 120)
+        w.set(ACTIVE, "on")
+        run(w, 30)
+        w.set(HOLD, "held")
+        run(w, 120)
+        if d.presses != 1:
+            bad.append("the STARTED mark survives a link blip")
+        w, ha, d = gw()
         lease_on(w, status="STARTING - taking fresh inverter snapshot")
         w.set(HOLD, "held")
         run(w, 30)
         w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
         run(w, 180)
+        if d.presses != 1:
+            bad.append("a declined stop stays pending and is pressed once the lease is verified")
+        w, ha, d = gw()
+        lease_on(w, op="on")
+        call(ha, w, "ecco_auto_perm_off", user=None, function="free_power")
+        run(w, 30)
+        if d.presses != 0 or w.state(pend) != "on":
+            bad.append("case 1: an Off while the operation flag is on stays pending")
+        w.set(OPFLAG, "off")
+        run(w, 90)
+        if d.presses != 1:
+            bad.append("case 1: the pending Off is pressed once the flag clears")
+        w, ha, d = gw()
+        lease_on(w)
+        w.set(ACTIVE, "unavailable")
+        run(w, 20)
+        call(ha, w, "ecco_auto_perm_off", user=None, function="free_power")
+        run(w, 60)
+        w.set(ACTIVE, "on")
+        run(w, 90)
+        if d.presses != 1:
+            bad.append("case 2: an Off while the link is unavailable is not lost")
+        w, ha, d = gw()
+        lease_on(w, status="STARTING - taking fresh inverter snapshot")
+        w.set(HOLD, "held")
+        run(w, 20)
+        call(ha, w, "ecco_auto_perm_off", user=None, function="free_power")
+        run(w, 20)
+        w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+        run(w, 90)
+        if d.presses != 1:
+            bad.append("case 3: an Off after a declined press is not lost")
+        w, ha, d = gw()
+        lease_on(w, op="on")
+        w.set(HOLD, "held")
+        run(w, 20)
+        w.set(HOLD, "clear")
+        w.set(OPFLAG, "off")
+        run(w, 90)
+        if d.presses != 1:
+            bad.append("a decided stop is not cancelled by the reason going away")
+        w, ha, d = gw()
+        lease_on(w, op="on")
+        w.set(HOLD, "held")
+        run(w, 6 * 60)
+        if "ecco_lease_guard_auto_stuck" not in w.notifications:
+            bad.append("a stop pending for 5 minutes is told to the owner")
+        w, ha, d = gw()
+        lease_on(w, op="on")
+        w.set(HOLD, "held")
+        run(w, 60)
+        w.set(OPFLAG, "off")
+        clear = [a for a in ha.automations if a.id == "ecco_lease_guard_auto_clear_pending"]
+        if len(clear) != 1:
+            bad.append("the clear automation exists")
+        else:
+            clear[0].fire({"id": "start", "platform": "homeassistant"})
+            run(w, 5 * 60)
+            if d.presses != 0 or w.state(pend) != "off":
+                bad.append("a Home Assistant start clears a pending stop")
+        trig = [(t.get("trigger"), t.get("event"), t.get("to")) for a in guard["automation"] if a["id"] == "ecco_lease_guard_auto_clear_pending" for t in a["triggers"]]
+        if ("homeassistant", "start", None) not in trig or ("state", None, "off") not in trig:
+            bad.append("the clear automation fires at a Home Assistant start and when the lease turns off")
+        w, ha, d = gw()
+        lease_on(w, op="on")
+        w.set(HOLD, "held")
+        run(w, 60)
+        w.set(ACTIVE, "off")
+        run(w, 10)
+        if w.state(pend) != "off":
+            bad.append("the end of the lease clears a pending stop")
+        w, ha, d = gw()
+        w.set(ENDBTN, S.local_str(BOOK_START + 60))
+        lease_on(w)
+        w.set(HOLD, "held")
+        run(w, 60)
+        if d.presses != 0 or w.state(pend) != "off":
+            bad.append("an End already pressed for this run is never pressed again")
+        w, ha, d = gw()
+        lease_on(w)
+        w.set(HOLD, "unavailable")
+        run(w, 20)
+        w.set(HOLD, "held")
+        run(w, 60)
         if d.presses != 0:
-            bad.append("a standing violation is not acted on by the minute tick")
+            bad.append("a hold that appears from unavailable is not acted on")
+        w, ha, d = gw()
+        lease_on(w)
+        w.set("input_number.ecco_grid_import_ceiling_w", "0.0")
+        run(w, 60)
+        if d.presses != 1:
+            bad.append("a lost import ceiling ends the run")
+        w, ha, d = gw()
+        lease_on(w)
+        w.set(f"binary_sensor.{P}telemetry_online", "off")
+        run(w, 60)
+        if d.presses != 0:
+            bad.append("an offline dongle does not flap the run to an end")
+        w, ha, d = gw()
+        w.run_until(BOOK_START - 1000)
+        w.set(ACTIVE, "unavailable")
+        w.run_until(BOOK_START + 5)
+        w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+        w.set(ENDS_AT, S.local_str(BOOK_START + 3600))
+        w.set(ACTIVE, "on")
+        run(w, 30)
+        w.set(HOLD, "held")
+        run(w, 60)
+        if d.presses != 0:
+            bad.append("a lease that comes on from unavailable is not marked")
         w, ha, d = gw()
         lease_on(w)
         w.set("input_datetime.ecco_auto_perm_free_power_until", S.local_str(w.t - 100))
@@ -970,13 +1568,6 @@ def battery_guard(guard: dict) -> list[str]:
         run(w, 30)
         if d.presses != 0:
             bad.append("verdict: status not verified running")
-        w, ha, d = gw()
-        w.set(ENDBTN, S.local_str(BOOK_START + 60))
-        lease_on(w)
-        w.set(HOLD, "held")
-        run(w, 30)
-        if d.presses != 0:
-            bad.append("verdict: already pressed")
     except Exception as exc:
         bad.append(f"raised {type(exc).__name__}: {exc}"[:90])
     return bad
@@ -989,12 +1580,24 @@ GM = [
     ("an expired or used up permission ends a run", "and perm in ['OFF', 'SUSPENDED', 'INVALID'] -%}", "and perm in ['OFF', 'SUSPENDED', 'INVALID', 'EXPIRED', 'USED_UP'] -%}"),
     ("the hold reason is removed", "{%- elif trigger.id in ['hold', 'lease'] and is_state('sensor.ecco_plan_export_hold', 'held') -%}", "{%- elif false -%}"),
     ("the price reason is removed", "{%- elif trigger.id in ['tick', 'lease'] and price_bad -%}", "{%- elif false -%}"),
+    ("the setting reason is removed", "{%- elif trigger.id in ['ready', 'lease'] and ready in ['PROFILE_NOT_VALID', 'SUPPLY_CEILING_NOT_SET'] -%}", "{%- elif false -%}"),
     ("a standing hold is acted on at every minute tick", "{%- elif trigger.id in ['hold', 'lease'] and is_state('sensor.ecco_plan_export_hold', 'held') -%}", "{%- elif is_state('sensor.ecco_plan_export_hold', 'held') -%}"),
     ("the mismatch tolerance is 100 minutes", "(ea_ts - b_end) | abs > 180", "(ea_ts - b_end) | abs > 6000"),
-    ("an owner's lease is judged too", "               and since >= b_start - 120 and since <= b_start + 900 }}", "               }}"),
+    ("a price list that stops before the booked end counts as free", "{{ ns.bad or ns.covered < b_end }}", "{{ ns.bad }}"),
+    ("an owner's lease is marked STARTED too (the origin is not read)", "and nowt <= b_start + 900 and o_auto }}", "and nowt <= b_start + 900 }}"),
+    ("a cancelled booking is marked STARTED too", "{{ b_status == 'BOOKED' and in_window and nowt <= b_start + 900 and o_auto }}", "{{ b_status in ['BOOKED', 'CANCELLED'] and in_window and nowt <= b_start + 900 and o_auto }}"),
+    ("a lease that began long after the booked start is marked STARTED too", "and in_window and nowt <= b_start + 900 and o_auto }}", "and in_window and o_auto }}"),
     ("the verdict is ignored", "value_template: \"{{ verdict | trim == '' }}\"", "value_template: \"{{ true }}\""),
-    ("a second press is allowed", "            {%- elif pressed is not none and pressed >= since -%}END FREE POWER - RESTORE NOW was already pressed during this lease\n", ""),
+    ("an End pressed earlier does not stop the guard", "{{ pr is not none and pr >= b_start - 120 }}", "{{ false }}"),
     ("a test run is ended by the price", "{%- if b_source != 'PRICE' or not half_hour -%}{{ false }}", "{%- if not half_hour -%}{{ false }}"),
+    ("the stop is never kept pending", "              - action: input_boolean.turn_on\n                target:\n                  entity_id: input_boolean.ecco_auto_guard_stop_pending_free_power\n", ""),
+    ("a pending stop is forgotten at the next tick", "            {%- elif pend_on -%}{{ pend_text if pend_text not in ['', 'unknown', 'unavailable'] else 'a stop was decided earlier' }}\n", ""),
+    ("the pending stop survives a Home Assistant start", "      - trigger: homeassistant\n        event: start\n        id: start\n", "      - trigger: homeassistant\n        event: banana\n        id: start\n"),
+    ("the pending stop survives the end of the lease", "        to: \"off\"\n        id: lease_off\n", "        to: \"banana\"\n        id: lease_off\n"),
+    ("only a lease flag that reads on is judged (a link blip loses the stop)", "{{ not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}", "{{ is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') }}"),
+    ("a change from unavailable is acted on (a restart ends the run)", "{{ trigger.id in ['tick'] or (trigger.from_state is not none and trigger.from_state.state not in ['unknown', 'unavailable']) }}", "{{ true }}"),
+    ("there is no stuck notice after 5 minutes", "{{ pend_on and (nowt - pend_since) >= 300 and (nowt - pend_since) < 360 }}", "{{ false }}"),
+    ("the End is pressed more than once (the stand-down is removed)", "              - stop: \"End was already pressed for this run\"\n", ""),
 ]
 for label, gk in T.mutants(GUARD_TEXT, GM):
     got = battery_guard(gk)

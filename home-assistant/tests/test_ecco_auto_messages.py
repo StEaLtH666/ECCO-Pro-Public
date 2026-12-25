@@ -73,8 +73,9 @@ def world(msg=None, perm_on=True, start=START):
     w.set(LATCH, "off")
     for e, v in ((ACTIVE, "off"), (STATUS, "IDLE"), (SNAP, "off"), (OPF, "off")):
         w.set(e, v)
-    w.set(BOOKING, f"BOOKED;1;{int(B_START)};{int(B_END)};3000;60;PRICE")
+    w.set(BOOKING, f"STARTED;1;{int(B_START)};{int(B_END)};3000;60;PRICE")
     w.set(RESULT, "")
+    w.set("input_text.ecco_free_power_schedule_last_result", "STARTED OK - 3000W for 60 min")
     ha.start()
     run(w, 120)
     if perm_on:
@@ -103,7 +104,7 @@ check("it presses, arms, ends and starts nothing: no button, no switch, no turn_
 check("its tag family is ecco_auto_ and its Android channel is ecco_auto, at default importance", 'tag: "ecco_auto_{{ k | lower }}"' in code and "channel: ecco_auto" in code and "importance: default" in code)
 check("the phone call cannot stop anything: continue_on_error", "continue_on_error: true" in code)
 check("ASCII only, LF only, no tab, no IP address", all(b < 128 for b in MSG_TEXT.encode()) and "\r" not in MSG_TEXT and "\t" not in MSG_TEXT and not re.search(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", MSG_TEXT))
-for need in ("NOT INSTALLED, NOT LIVE-PROVEN", "ITS OWN CHANNEL, NOT THE ALERT CHANNEL", "THE VERDICT", "A missing reading is never clean", "RESTORED OK"):
+for need in ("NOT INSTALLED, NOT LIVE-PROVEN", "ITS OWN CHANNEL, NOT THE ALERT CHANNEL", "THE VERDICT", "A missing reading is never clean", "RESTORED OK", "EXACTLY ONE verdict", "JUDGED", "CANCELLED before its start"):
     check(f"the header states: {need!r}", need.lower() in MSG_TEXT.lower())
 try:
     render.render_text(MSG_REL, MSG_TEXT, render.parse_site({"schema": "ecco-site/1", "device_slug": "site_dongle"}), render.firmware_actions(ROOT))
@@ -209,12 +210,93 @@ w, ha = world()
 lease(w, booking="")
 check("a lease with no booking record (an owner's run) is never judged or counted", w.state(V) in ("unknown", "") and not sent(w))
 w, ha = world()
-lease(w, booking=f"BOOKED;1;{int(B_START) - 86400};{int(B_END) - 86400};3000;60;PRICE")
-check("a stale booking record from yesterday is never matched", w.state(V) in ("unknown", "") and not sent(w))
+lease(w, booking=f"STARTED;1;{int(B_START) - 86400};{int(B_END) - 86400};3000;60;PRICE")
+check("a stale booking record from yesterday is never matched to today's lease: it is judged once on its own at the first deadline tick (NOT_CLEAN: nothing can show it was clean) and closed",
+      w.state(V) == "NOT_CLEAN" and w.state(BOOKING).startswith("JUDGED;") and len([c for c in sent(w) if "NOT clean" in c[3]["message"]]) == 1 and not [c for c in sent(w) if "finished cleanly" in c[3]["message"]], f"{w.state(V)} {w.state(BOOKING)} {[c[3]['message'][:40] for c in sent(w)]}")
 w, ha = world()
 w.set("input_text.ecco_auto_ev_free_power_level", "NONE")
 lease(w)
 check("with no usable evidence the verdict is still recorded and told, but no clean day is counted", w.state(V) == "CLEAN" and w.state(DAYS) in ("0.0", "unknown"), f"{w.state(V)} {w.state(DAYS)}")
+w, ha = world()
+lease(w)
+check("a judged run closes its booking: the record says JUDGED (so the arranger may book again)", w.state(BOOKING).startswith("JUDGED;1;"), w.state(BOOKING))
+n_before = len(sent(w))
+run(w, 3 * 3600)
+check("EXACTLY ONE verdict: two hours of minute ticks later nothing is judged, recorded or told again", w.state(V) == "CLEAN" and w.state(DAYS) == "1.0" and len(sent(w)) == n_before, f"{w.state(DAYS)} {len(sent(w))} {n_before}")
+w, ha = world()
+w.set(BOOKING, f"BOOKED;1;{int(B_START)};{int(B_END)};3000;60;PRICE")
+lease(w)
+check("a booking the guard never marked STARTED is not judged at the lease edge (an owner's run near it must not be taken for it) ...", w.state(V) in ("unknown", "") and w.state(BOOKING).startswith("BOOKED;"), f"{w.state(V)} {w.state(BOOKING)}")
+run(w, 20 * 60)
+check("... but it is judged at its deadline (15 minutes after the booked end): the lease ended on time and was restored, so CLEAN, and closed", w.state(V) == "CLEAN" and w.state(BOOKING).startswith("JUDGED;"), f"{w.state(V)} {w.state(BOOKING)}")
+
+# the deadline path (review finding FPD-4a): a start that failed or was refused has no lease end
+def dworld(status="BOOKED", result="FAILED TO START - REJECTED - Free Power already active (attempt 1; nothing written)", st=None):
+    w, ha = world()
+    w.set(BOOKING, f"{status};1;{int(B_START)};{int(B_END)};3000;60;PRICE")
+    w.set("input_text.ecco_free_power_schedule_last_result", result)
+    if st:
+        w.set(STATUS, st)
+    return w, ha
+
+
+w, ha = dworld()
+w.run_until(B_END + 10 * 60)
+run(w, 60)
+check("a start that failed: before its deadline (10 minutes after the booked end) nothing is recorded yet", w.state(V) in ("unknown", "") and w.state(BOOKING).startswith("BOOKED;"), f"{w.state(V)} {w.state(BOOKING)}")
+w.run_until(B_END + 16 * 60)
+run(w, 60)
+check("a start that failed (FAILED TO START, no lease ever): at the deadline it is NOT_CLEAN, the function is PAUSED, the owner is told, the booking is closed", w.state(V) == "NOT_CLEAN" and w.state(PAUSED) == "on" and w.state(BOOKING).startswith("JUDGED;") and any("NOT clean" in c[3]["message"] for c in sent(w)), f"{w.state(V)} {w.state(PAUSED)} {w.state(BOOKING)} {[c[3]['message'][:50] for c in sent(w)]}")
+w, ha = dworld(result="FAILED TO START - no answer from the dongle to attempt 1; outcome unconfirmed, not retried", st="RESTORED OK - original inverter settings verified")
+w.run_until(B_END + 16 * 60)
+run(w, 60)
+check("an outcome that was never confirmed, with yesterday's RESTORED OK still in the status: NOT_CLEAN (a stale status is not proof)", w.state(V) == "NOT_CLEAN" and w.state(PAUSED) == "on", f"{w.state(V)} {w.state(PAUSED)}")
+for label, kw in (("a booking that was CANCELLED before its start", dict(status="CANCELLED")),
+                  ("a start that the gate stopped before the press (BLOCKED)", dict(result="BLOCKED - the ECCO recovery latch is set or cannot be read; scheduled Free Power was disarmed and nothing started (reason RECOVERY_LATCH)")),
+                  ("a start the owner cancelled (CANCELLED)", dict(result="CANCELLED - scheduled Free Power cancelled before it started")),
+                  ("a start that fell before a Home Assistant start (MISSED)", dict(result="MISSED - not started after a Home Assistant restart"))):
+    w, ha = dworld(**kw)
+    w.run_until(B_END + 30 * 60)
+    run(w, 60)
+    check(f"{label}: no verdict, nothing recorded, no function paused, no message", w.state(V) in ("unknown", "") and w.state(PAUSED) == "off" and not sent(w), f"{w.state(V)} {w.state(PAUSED)} {len(sent(w))}")
+w, ha = dworld()
+w.set("input_boolean.ecco_auto_perm_free_power_on", "off")
+w.run_until(B_END + 16 * 60)
+run(w, 60)
+check("a permission the owner switched OFF: his own act, nothing recorded, the booking is closed", w.state(V) in ("unknown", "") and w.state(PAUSED) == "off" and w.state(BOOKING).startswith("JUDGED;"), f"{w.state(V)} {w.state(BOOKING)}")
+w, ha = dworld(status="STARTED", result="STARTED OK - 3000W for 60 min")
+w.run_until(B_START + 5)
+w.set(ACTIVE, "on")
+w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+w.run_until(B_END + 16 * 60)
+run(w, 60)
+check("a lease that is STILL ON 15 minutes after the booked end (its end was never seen): NOT_CLEAN, paused, told", w.state(V) == "NOT_CLEAN" and w.state(PAUSED) == "on" and any("still says the run is active" in c[3]["message"] for c in sent(w)), f"{w.state(V)} {w.state(PAUSED)} {[c[3]['message'][:90] for c in sent(w)]}")
+
+# a link drop at the end of the run (review finding FPD-4b): the lease reads unavailable and then OFF; Home Assistant never sees on -> off
+def lease_blip(back_after, **kw):
+    w, ha = world()
+    w.run_until(B_START + 5)
+    w.set(ACTIVE, "on")
+    w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+    w.run_until(B_END - 30)
+    w.set(ACTIVE, "unavailable")
+    w.run_until(B_END)
+    w.set(STATUS, "RESTORED OK - original inverter settings verified")
+    w.run_until(B_END + back_after)
+    w.set(ACTIVE, "off")
+    run(w, 90)
+    return w, ha
+
+
+w, ha = lease_blip(40)
+check("a link drop at the very end (on -> unavailable -> off, back 40 s after the booked end): the run is still judged, CLEAN", w.state(V) == "CLEAN" and w.state(BOOKING).startswith("JUDGED;") and any("finished cleanly" in c[3]["message"] for c in sent(w)), f"{w.state(V)} {w.state(BOOKING)}")
+w, ha = lease_blip(600)
+check("a link that comes back 10 minutes late: the end time cannot be shown to be on time, so NOT_CLEAN (a missing reading is never clean)", w.state(V) == "NOT_CLEAN" and w.state(PAUSED) == "on", f"{w.state(V)} {w.state(PAUSED)}")
+w, ha = world()
+w.set(ACTIVE, "unknown")
+w.set(ACTIVE, "off")
+run(w, 120)
+check("a flag that reads unknown and then off before the booked window (a Home Assistant start) judges nothing", w.state(V) in ("unknown", "") and w.state(BOOKING).startswith("STARTED;") and not sent(w), f"{w.state(V)} {w.state(BOOKING)}")
 
 # ===========================================================================================================================
 print("[4] end to end")
@@ -237,6 +319,7 @@ w.run_until(T.local("14:05"))
 run(w, 150)
 check("e2e: the run ran 13:00 to 14:00 and ended with RESTORED OK: the watcher recorded CLEAN, counted the clean day and told the owner", w.state(ACTIVE) == "off" and w.state(V) == "CLEAN" and w.state(DAYS) == "1.0" and any("finished cleanly" in c[3]["message"] for c in sent(w)), f"{w.state(ACTIVE)} {w.state(V)} {w.state(DAYS)} {[c[3]['message'][:50] for c in sent(w)]}")
 check("e2e: nothing pressed the End button on a clean run", not d.end_presses)
+check("e2e: the booking record went BOOKED -> STARTED -> JUDGED and the arranger may book again", w.state(BOOKING).startswith("JUDGED;"), w.state(BOOKING))
 w, ha, d = ew()
 w.run_until(T.local("13:20"))
 w.set(HOLD, "held")
@@ -251,8 +334,49 @@ call(ha, w, "ecco_auto_perm_off", user=None, function="free_power")
 run(w, 240)
 check("e2e: the owner's Off mid-run: the guard ends the run, the run is the owner's own act so nothing is recorded as a failure, and the function is not paused", len(d.end_presses) == 1 and w.state(PAUSED) == "off" and w.state(V) in ("unknown", ""), f"{d.end_presses} {w.state(PAUSED)} {w.state(V)}")
 
+# THE REVIEW'S CASE (FPD-2): ECCO books 13:00, the owner taps Off, the owner books his own run at the same time: nothing of it is judged as an automatic run
+w, ha, d = ew()
+w.run_until(T.local("10:15"))
+run(w, 60)
+call(ha, w, "ecco_auto_perm_off", user=None, function="free_power")
+run(w, 30)
+w.set("input_datetime.ecco_free_power_schedule_start", S.local_str(T.local("13:00")))
+w.set("input_number.ecco_free_power_schedule_duration", "40.0")
+w.set("input_number.ecco_free_power_schedule_power", "2500.0")
+w.state_ctx = {"user_id": OWNER}
+w.set(FP_ARMED, "on")
+w.state_ctx = None
+run(w, 120)
+w.run_until(T.local("14:10"))
+run(w, 240)
+check("e2e: Off, then the owner's own run at the same time: it ran (13:00-13:40), nothing was pressed, NO automatic verdict was written (no NOT_CLEAN, nothing paused, no verdict message) and the booking stays CANCELLED",
+      not d.end_presses and w.state(V) in ("unknown", "") and w.state(PAUSED) == "off" and w.state(BOOKING).startswith("CANCELLED;") and not [c for c in sent(w) if "automatic Free Power run" in c[3]["message"]] and any(h[1] == ACTIVE and h[2] == "on" for h in w.history),
+      f"{d.end_presses} {w.state(V)} {w.state(PAUSED)} {w.state(BOOKING)} {[c[3]['message'][:50] for c in sent(w)]}")
+
 # ===========================================================================================================================
 print("[5] mutation")
+
+
+def dworld_m(msg, status="BOOKED", result="FAILED TO START - REJECTED - Free Power already active (attempt 1; nothing written)"):
+    w, ha = world(msg)
+    w.set(BOOKING, f"{status};1;{int(B_START)};{int(B_END)};3000;60;PRICE")
+    w.set("input_text.ecco_free_power_schedule_last_result", result)
+    return w, ha
+
+
+def lease_blip_m(msg):
+    w, ha = world(msg)
+    w.run_until(B_START + 5)
+    w.set(ACTIVE, "on")
+    w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+    w.run_until(B_END - 30)
+    w.set(ACTIVE, "unavailable")
+    w.run_until(B_END)
+    w.set(STATUS, "RESTORED OK - original inverter settings verified")
+    w.run_until(B_END + 40)
+    w.set(ACTIVE, "off")
+    run(w, 90)
+    return w, ha
 
 
 def battery(msg: dict) -> list[str]:
@@ -267,6 +391,43 @@ def battery(msg: dict) -> list[str]:
             lease(w, **kw)
             if w.state(V) != "NOT_CLEAN":
                 bad.append(f"not clean: {label}")
+        w, ha = world(msg)
+        lease(w)
+        run(w, 3 * 3600)
+        if w.state(DAYS) != "1.0" or not w.state(BOOKING).startswith("JUDGED;"):
+            bad.append("exactly one verdict and the booking is closed")
+        w, ha = dworld_m(msg)
+        w.run_until(B_END + 16 * 60)
+        run(w, 60)
+        if w.state(V) != "NOT_CLEAN":
+            bad.append("a failed start is judged at its deadline")
+        w, ha = dworld_m(msg, status="CANCELLED")
+        w.run_until(B_END + 30 * 60)
+        run(w, 60)
+        if w.state(V) not in ("unknown", "") or w.state(PAUSED) != "off":
+            bad.append("a cancelled booking is exempt")
+        w, ha = dworld_m(msg, result="BLOCKED - the ECCO recovery latch is set; scheduled Free Power was disarmed and nothing started (reason RECOVERY_LATCH)")
+        w.run_until(B_END + 30 * 60)
+        run(w, 60)
+        if w.state(V) not in ("unknown", ""):
+            bad.append("a start the gate stopped is exempt")
+        w, ha = lease_blip_m(msg)
+        if w.state(V) != "CLEAN":
+            bad.append("a link drop at the end is still judged")
+        w, ha = world(msg)
+        w.set(ACTIVE, "on")
+        w.run_until(B_START + 5)
+        w.set(ACTIVE, "off")
+        w.set(BOOKING, f"BOOKED;1;{int(B_START)};{int(B_END)};3000;60;PRICE")
+        run(w, 5 * 60)
+        if w.state(V) not in ("unknown", ""):
+            bad.append("a booking nobody marked STARTED is not judged at a lease edge")
+        w, ha = world(msg)
+        w.set(ACTIVE, "unknown")
+        w.set(ACTIVE, "off")
+        run(w, 120)
+        if w.state(V) not in ("unknown", ""):
+            bad.append("a flag that reads off before the booked window judges nothing")
         w, ha = world(msg)
         lease(w, perm="off")
         if w.state(V) not in ("unknown", ""):
@@ -306,12 +467,21 @@ def battery(msg: dict) -> list[str]:
 ctl = battery(MSG)
 check("control: the unmutated package passes the whole battery", ctl == [], str(ctl))
 MM = [
-    ("the restore need not be confirmed", "          clean: \"{{ restored and latch_off and flags_clear and on_time }}\"", "          clean: \"{{ latch_off and flags_clear and on_time }}\""),
-    ("the latch need not be off", "          clean: \"{{ restored and latch_off and flags_clear and on_time }}\"", "          clean: \"{{ restored and flags_clear and on_time }}\""),
-    ("a held snapshot or operation is accepted", "          clean: \"{{ restored and latch_off and flags_clear and on_time }}\"", "          clean: \"{{ restored and latch_off and on_time }}\""),
-    ("the end time need not match", "          clean: \"{{ restored and latch_off and flags_clear and on_time }}\"", "          clean: \"{{ restored and latch_off and flags_clear }}\""),
-    ("the owner's own Off is recorded too", "        value_template: \"{{ mine and not owner_off }}\"", "        value_template: \"{{ mine }}\""),
-    ("an owner's run is judged too", "          mine: \"{{ b | length == 7 and b[0] == 'BOOKED' and b_start > 0 and nowt >= b_start - 120 and nowt <= b_end + 900 }}\"", "          mine: \"{{ true }}\""),
+    ("the restore need not be confirmed", "          clean: \"{{ restored and latch_off and flags_clear and on_time and lease_is_off }}\"", "          clean: \"{{ latch_off and flags_clear and on_time and lease_is_off }}\""),
+    ("the latch need not be off", "          clean: \"{{ restored and latch_off and flags_clear and on_time and lease_is_off }}\"", "          clean: \"{{ restored and flags_clear and on_time and lease_is_off }}\""),
+    ("a held snapshot or operation is accepted", "          clean: \"{{ restored and latch_off and flags_clear and on_time and lease_is_off }}\"", "          clean: \"{{ restored and latch_off and on_time and lease_is_off }}\""),
+    ("the end time need not match", "          clean: \"{{ restored and latch_off and flags_clear and on_time and lease_is_off }}\"", "          clean: \"{{ restored and latch_off and flags_clear and lease_is_off }}\""),
+    ("the owner's own Off is recorded too", "        value_template: \"{{ owner_off or refused_early }}\"", "        value_template: \"{{ refused_early }}\""),
+    ("a start the gate stopped is judged too", "        value_template: \"{{ owner_off or refused_early }}\"", "        value_template: \"{{ owner_off }}\""),
+    ("a cancelled or already judged booking is judged at the deadline", "trigger.id == 'deadline' and b_status in ['BOOKED', 'STARTED'] and nowt > b_end + 900", "trigger.id == 'deadline' and nowt > b_end + 900"),
+    ("a booking nobody marked STARTED is judged at a lease edge", "trigger.id != 'deadline' and b_status == 'STARTED' and nowt >= b_start - 120", "trigger.id != 'deadline' and b_status in ['BOOKED', 'STARTED'] and nowt >= b_start - 120"),
+    ("a lease edge outside the booked window is judged", " and nowt >= b_start - 120 and nowt <= b_end + 900)) }}", ")) }}"),
+    ("the link-drop trigger never fires", "          - unavailable\n        to: \"off\"\n        id: lease_back", "          - unavailable\n        to: \"banana\"\n        id: lease_back"),
+    ("the lease-end trigger needs a previous state that never occurs (a `from` the shared interpreter would ignore)", "        from: \"on\"\n        to: \"off\"\n        id: lease_off", "        from: \"banana\"\n        to: \"off\"\n        id: lease_off"),
+    ("a `from` of unknown or unavailable is not needed (the link-drop trigger fires from on too)", "        from:\n          - unknown\n          - unavailable\n        to: \"off\"\n        id: lease_back", "        from:\n          - banana\n        to: \"off\"\n        id: lease_back"),
+    ("there is no deadline", "        id: deadline\n        minutes: \"/1\"", "        id: deadline\n        minutes: \"/9999\""),
+    ("a judged booking is not closed", "      # the booking is closed: exactly one verdict per run\n      - action: input_text.set_value\n        target:\n          entity_id: input_text.ecco_auto_booking_free_power\n        data:\n          value: \"{{ 'JUDGED;' ~ (b[1:] | join(';')) }}\"\n", ""),
+
     ("every result is told", "          {{ trigger.to_state.state.startswith('BOOKED') or trigger.to_state.state.startswith('ABORTED') or trigger.to_state.state.startswith('ENDED') }}", "          {{ true }}"),
     ("the report goes out while OFF", " and not is_state('sensor.ecco_auto_permission_free_power', 'OFF') }}\"", " }}\""),
     ("a failing phone stops the script", "      - action: notify.mobile_app_OWNER_PHONE\n        continue_on_error: true\n", "      - action: notify.mobile_app_OWNER_PHONE\n"),

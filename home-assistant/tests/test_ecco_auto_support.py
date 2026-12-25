@@ -123,10 +123,14 @@ def install_filters(w: "S.World") -> None:
     env.filters.setdefault("upper", lambda v: str(v).upper())
 
 
+def _as_list(v) -> list[str]:
+    return [] if v is None else [str(x) for x in (v if isinstance(v, list) else [v])]
+
+
 def _install_not_from() -> None:
-    """The interpreter's `trigger: state` ignores `not_from` and `not_to` on a real entity (the _wp5_sim shim honours not_from only for template sensors). Home Assistant does not fire a
-    state trigger whose previous state is listed in `not_from` or whose new state is listed in `not_to`. This wrapper drops such a firing before the automation runs, in this process only
-    (the shared file is not changed)."""
+    """The interpreter's `trigger: state` ignores `from`, `not_from` and `not_to` on a real entity (the _wp5_sim shim honours not_from only for template sensors, and no shim honours `from`).
+    Home Assistant does not fire a state trigger whose previous state is not listed in `from`, is listed in `not_from`, or whose new state is listed in `not_to`. This wrapper drops such a
+    firing before the automation runs, in this process only (the shared file is not changed). A trigger with a `from` that nothing satisfies therefore never fires here, as in Home Assistant."""
     if getattr(S._Automation, "_auto_not_from", False):
         return
     orig_fire = S._Automation.fire
@@ -134,6 +138,9 @@ def _install_not_from() -> None:
     def fire(self, trigger):
         if trigger.get("platform") == "state":
             tr = next((t for i, t in enumerate(self.triggers) if t.get("id", str(i)) == trigger.get("id")), None)
+            fr = _as_list((tr or {}).get("from"))
+            if fr and (trigger.get("from_state") or {}).get("state") not in fr:
+                return
             nf = [str(x) for x in ((tr or {}).get("not_from") or [])]
             if nf and (trigger.get("from_state") or {}).get("state") in nf:
                 return

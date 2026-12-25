@@ -307,7 +307,7 @@ w, ha = given()
 saved = snapshot(w)
 run(w, 3 * 3600)
 w2, ha2 = world(restore=saved, start=S.local_str(w.t), evidence=False)
-check("after a restart the same helpers come back and the permission reads SUSPENDED by itself (no automation had to write it)", w2.state(ON) == "on" and w2.state(PERM) == "SUSPENDED", f"{w2.state(ON)} {w2.state(PERM)}")
+check("after a restart the same helpers come back and the permission reads SUSPENDED (the marker rule, and the start automation as a second layer; the marker alone is proven by the template reload checks)", w2.state(ON) == "on" and w2.state(PERM) == "SUSPENDED", f"{w2.state(ON)} {w2.state(PERM)}")
 check("the note says Home Assistant restarted and only the owner can resume it", "restarted" in w2.state(NOTE) and "Only you can resume" in w2.state(NOTE), w2.state(NOTE))
 set_evidence(w2)
 resume(ha2, w2, user=None)
@@ -337,6 +337,79 @@ w, ha = given()
 w.states.pop("sensor.ecco_auto_boot_probe")
 w.set("sensor.ecco_auto_boot_probe", "up")
 check("a template reload (the marker is created afresh) suspends the permission until the owner resumes it", w.state(PERM) == "SUSPENDED", w.state(PERM))
+# the second layer of the restart rule (review finding FPD-6): a host that boots with its clock BEHIND
+w, ha = given()
+saved = snapshot(w)
+w2, ha2 = world(restore=saved, start="2026-12-28 09:00:00", evidence=True)
+check("a host that boots with its clock behind (09:00, the give was at 10:00): INVALID while the clock is wrong", w2.state(PERM) == "INVALID", w2.state(PERM))
+run(w2, 4 * 3600)
+check("and when the clock has caught up past the old resumed-at time it does NOT turn VALID by itself: it reads SUSPENDED until the owner resumes it", w2.state(PERM) == "SUSPENDED", w2.state(PERM))
+resume(ha2, w2)
+check("the owner's resume makes it usable again (USED_UP for the day, VALID the next)", w2.state(PERM) == "USED_UP", w2.state(PERM))
+w, ha = given()
+w.states.pop("sensor.ecco_auto_boot_probe")
+w.set("sensor.ecco_auto_boot_probe", "up")
+check("the marker rule alone (no start event: a template reload or a restored backup) still suspends it", w.state(PERM) == "SUSPENDED", w.state(PERM))
+auto_res = [(a["id"], n["data"]["timestamp"]) for a in PKG["automation"] for n in walk(a) if isinstance(n, dict) and n.get("action") == "input_datetime.set_datetime" and str(n.get("target", {}).get("entity_id", "")).endswith("_resumed_at")]
+check("the only automation that writes a resumed-at time is the Home Assistant start one, and it writes one minute BEFORE the given-at time, never later", sorted({i for i, _t in auto_res}) == ["ecco_auto_perm_start_disarm"] and auto_res and all("- 60" in str(ts) and "+" not in str(ts) for _i, ts in auto_res), str(auto_res))
+
+# the two dated counters (review finding FPD-3): a run is counted on the day it STARTS
+w, ha = given()
+call(ha, w, "ecco_auto_perm_count_run", user=None, function="free_power", energy_wh=3000, day="2026-12-29")
+check("a run counted for TOMORROW leaves today VALID", w.state(PERM) == "VALID" and w.state("input_text.ecco_auto_perm_free_power_last_day") == "2026-12-29", f"{w.state(PERM)} {w.state('input_text.ecco_auto_perm_free_power_last_day')}")
+run(w, 16 * 3600)
+check("and uses up tomorrow when tomorrow comes (the counter that carries the date is the one read)", w.state(PERM) == "USED_UP", w.state(PERM))
+w, ha = given()
+call(ha, w, "ecco_auto_perm_count_run", user=None, function="free_power", energy_wh=3000)
+call(ha, w, "ecco_auto_perm_count_run", user=None, function="free_power", energy_wh=3000, day="2026-12-29")
+check("today and tomorrow are kept in their own counters", w.state("input_text.ecco_auto_perm_free_power_last_day") == "2026-12-28" and w.state("input_text.ecco_auto_perm_free_power_next_day") == "2026-12-29" and w.state(PERM) == "USED_UP"
+      and w.state("input_number.ecco_auto_perm_free_power_runs_next") == "1.0" and w.state("input_number.ecco_auto_perm_free_power_energy_next_wh") == "3000.0", f"{w.state('input_text.ecco_auto_perm_free_power_last_day')} {w.state('input_text.ecco_auto_perm_free_power_next_day')}")
+run(w, 16 * 3600)
+check("after midnight the second counter carries the new today: USED_UP, and the old day is stale", w.state(PERM) == "USED_UP", w.state(PERM))
+call(ha, w, "ecco_auto_perm_count_run", user=None, function="free_power", energy_wh=3000, day="2026-12-30")
+check("a run counted for the NEW tomorrow reuses the counter whose date is in the past (it starts at 1 run, not 2)", w.state("input_text.ecco_auto_perm_free_power_last_day") == "2026-12-30" and w.state("input_number.ecco_auto_perm_free_power_runs_today") == "1.0", f"{w.state('input_text.ecco_auto_perm_free_power_last_day')} {w.state('input_number.ecco_auto_perm_free_power_runs_today')}")
+w, ha = given()
+call(ha, w, "ecco_auto_perm_count_run", user=None, function="free_power", energy_wh=3000)
+call(ha, w, "ecco_auto_perm_count_run", user=None, function="free_power", energy_wh=3000, day="2026-12-29")
+call(ha, w, "ecco_auto_perm_count_run", user=None, function="free_power", energy_wh=3000, day="2026-12-30")
+check("a day that fits in neither counter (nothing offers one) over-counts a known day instead of forgetting it: never fewer runs counted", w.state("input_number.ecco_auto_perm_free_power_runs_today") == "2.0" and w.state("input_text.ecco_auto_perm_free_power_last_day") == "2026-12-28" and w.state("input_number.ecco_auto_perm_free_power_runs_next") == "1.0", f"{w.state('input_number.ecco_auto_perm_free_power_runs_today')} {w.state('input_text.ecco_auto_perm_free_power_last_day')}")
+w, ha = given()
+call(ha, w, "ecco_auto_perm_count_run", user=None, function="free_power", energy_wh=3000, day="2026-12-29")
+saved = snapshot(w)
+w2, ha2 = world(restore=saved, start=S.local_str(w.t + 600), evidence=True)
+resume(ha2, w2)
+check("a resume uses up TODAY in the other counter and keeps the run already counted for tomorrow", w2.state(PERM) == "USED_UP" and w2.state("input_text.ecco_auto_perm_free_power_last_day") == "2026-12-29" and w2.state("input_text.ecco_auto_perm_free_power_next_day") == "2026-12-28" and w2.state("input_number.ecco_auto_perm_free_power_runs_today") == "1.0", f"{w2.state(PERM)} {w2.state('input_text.ecco_auto_perm_free_power_last_day')} {w2.state('input_text.ecco_auto_perm_free_power_next_day')}")
+w, ha = given()
+call(ha, w, "ecco_auto_perm_count_run", user=None, function="free_power", energy_wh=3000)
+saved = snapshot(w)
+w2, ha2 = world(restore=saved, start=S.local_str(w.t + 600), evidence=True)
+resume(ha2, w2)
+check("a resume on a day that already has a run counted keeps that run and the energy (the day was used up anyway)", w2.state(PERM) == "USED_UP" and w2.state("input_number.ecco_auto_perm_free_power_energy_today_wh") == "3000.0" and w2.state("input_number.ecco_auto_perm_free_power_runs_today") == "1.0", f"{w2.state(PERM)} {w2.state('input_number.ecco_auto_perm_free_power_energy_today_wh')}")
+w, ha = given()
+saved = snapshot(w)
+saved["input_text.ecco_auto_perm_free_power_last_day"] = ("2026-12-29", {})
+saved["input_text.ecco_auto_perm_free_power_next_day"] = ("2026-12-30", {})
+w2, ha2 = world(restore=saved, start=S.local_str(w.t + 600), evidence=True)
+resume(ha2, w2)
+check("a resume when neither counter can carry today (cannot happen: nothing writes a day beyond tomorrow) is REFUSED, never guessed", w2.state(RESULT).startswith("REFUSED COUNTERS_CONFUSED") and w2.state(PERM) == "SUSPENDED", f"{w2.state(RESULT)} {w2.state(PERM)}")
+w, ha = given()
+call(ha, w, "ecco_auto_perm_count_run", user=None, function="free_power", energy_wh=3000, day="banana")
+check("a day that is not a date is counted on today (never dropped)", w.state(PERM) == "USED_UP", w.state(PERM))
+
+# Off while an automatic run is going on says ENDING (review finding FPD-1)
+w, ha = given()
+w.set("input_text.ecco_auto_booking_free_power", "STARTED;1;100;200;3000;60;PRICE")
+w.set(f"binary_sensor.{P}free_power_active", "on")
+off(ha, w)
+check("Off while an automatic run is going on answers ENDING, not a plain OK, and says the end is not finished until the settings are restored", w.state(RESULT).startswith("ENDING") and "restored" in w.state(RESULT), w.state(RESULT))
+w, ha = given()
+w.set("input_text.ecco_auto_booking_free_power", "STARTED;1;100;200;3000;60;PRICE")
+off(ha, w)
+check("with the lease off (the run is over) the answer is the plain OK", w.state(RESULT).startswith("OK - the Free Power permission is OFF"), w.state(RESULT))
+w, ha = given()
+off(ha, w)
+check("with no booking at all it is the plain OK too", w.state(RESULT).startswith("OK - the Free Power permission is OFF"), w.state(RESULT))
+
 # Dump is parked
 w, ha = given()
 check("Dump to Grid stays OFF and parked, in words", w.state(PERM_D) == "OFF" and "parked" in w.state("sensor.ecco_auto_permission_note_dump"))
@@ -562,6 +635,35 @@ def battery(pk: dict, gate: dict | None = None) -> list[str]:
         if w.state(PERM) != "USED_UP":
             bad.append("daily limits")
         w, ha = given(pk=pk, gate=gate)
+        w.states.pop("sensor.ecco_auto_boot_probe")
+        w.set("sensor.ecco_auto_boot_probe", "up")
+        if w.state(PERM) == "VALID":
+            bad.append("the marker rule alone (a template reload)")
+        w, ha = given(pk=pk, gate=gate)
+        saved = snapshot(w)
+        w2, ha2 = world(pk, gate, restore=saved, start="2026-12-28 09:00:00", evidence=True)
+        run(w2, 4 * 3600)
+        if w2.state(PERM) == "VALID":
+            bad.append("a host that boots with its clock behind must not turn valid by itself")
+        w, ha = given(pk=pk, gate=gate)
+        call(ha, w, "ecco_auto_perm_count_run", user=None, function="free_power", energy_wh=3000, day="2026-12-29")
+        if w.state(PERM) != "VALID":
+            bad.append("a run counted for tomorrow leaves today alone")
+        run(w, 16 * 3600)
+        if w.state(PERM) != "USED_UP":
+            bad.append("a run counted for tomorrow uses up tomorrow")
+        w, ha = given(pk=pk, gate=gate)
+        w.set("input_number.ecco_auto_perm_free_power_runs_per_day", "3.0")
+        call(ha, w, "ecco_auto_perm_count_run", user=None, function="free_power", energy_wh=1000)
+        call(ha, w, "ecco_auto_perm_count_run", user=None, function="free_power", energy_wh=1000, day="2026-12-29")
+        call(ha, w, "ecco_auto_perm_count_run", user=None, function="free_power", energy_wh=1000, day="2026-12-29")
+        if w.state("input_text.ecco_auto_perm_free_power_next_day") != "2026-12-29" or w.state("input_number.ecco_auto_perm_free_power_runs_next") != "2.0" or w.state(PERM) != "VALID":
+            bad.append("both days are kept in their own counters, a second run for tomorrow is added to tomorrow's counter")
+        w.set("input_number.ecco_auto_perm_free_power_runs_per_day", "2.0")
+        run(w, 16 * 3600)
+        if w.state(PERM) != "USED_UP":
+            bad.append("both days: the second counter carries the new today (read for the runs alone)")
+        w, ha = given(pk=pk, gate=gate)
         set_evidence(w, lvl="SUPERVISED")
         if w.state(PERM) == "VALID":
             bad.append("evidence tie")
@@ -649,16 +751,20 @@ def battery(pk: dict, gate: dict | None = None) -> list[str]:
 ctl = battery(PKG)
 check("control: the unmutated packages pass the whole battery", ctl == [], str(ctl))
 PM = [
-    ("the restart rule is removed", "          {%- elif res <= boot -%}SUSPENDED\n          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED", "          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED"),
+    ("the restart rule is removed", "          {%- elif res <= boot or res < given -%}SUSPENDED\n          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED", "          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED"),
     ("the evidence tie is removed", "          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED\n          {%- elif runs >= rpd or wh >= en -%}USED_UP\n          {%- else -%}VALID{%- endif -%}\n\n      - name: ECCO Auto Permission Dump", "          {%- elif runs >= rpd or wh >= en -%}USED_UP\n          {%- else -%}VALID{%- endif -%}\n\n      - name: ECCO Auto Permission Dump"),
-    ("a permission never expires", "          {%- elif until <= nowt -%}EXPIRED\n          {%- elif res <= boot -%}SUSPENDED\n          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED", "          {%- elif res <= boot -%}SUSPENDED\n          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED"),
-    ("a clock that went back is accepted", "          {%- elif given > nowt or res > nowt -%}INVALID\n          {%- elif until <= nowt -%}EXPIRED\n          {%- elif res <= boot -%}SUSPENDED\n          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED", "          {%- elif until <= nowt -%}EXPIRED\n          {%- elif res <= boot -%}SUSPENDED\n          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED"),
+    ("a permission never expires", "          {%- elif until <= nowt -%}EXPIRED\n          {%- elif res <= boot or res < given -%}SUSPENDED\n          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED", "          {%- elif res <= boot or res < given -%}SUSPENDED\n          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED"),
+    ("a clock that went back is accepted", "          {%- elif given > nowt or res > nowt -%}INVALID\n          {%- elif until <= nowt -%}EXPIRED\n          {%- elif res <= boot or res < given -%}SUSPENDED\n          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED", "          {%- elif until <= nowt -%}EXPIRED\n          {%- elif res <= boot or res < given -%}SUSPENDED\n          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED"),
     ("the daily limit is not read", "          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED\n          {%- elif runs >= rpd or wh >= en -%}USED_UP\n          {%- else -%}VALID{%- endif -%}\n\n      - name: ECCO Auto Permission Dump", "          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED\n          {%- else -%}VALID{%- endif -%}\n\n      - name: ECCO Auto Permission Dump"),
     ("the proposal never goes stale", "{%- elif pend_at <= 0 or nowt - pend_at > 120 or nowt < pend_at -%}PROPOSAL_STALE", "{%- elif pend_at <= 0 -%}PROPOSAL_STALE"),
     ("a power above the proven power is accepted at the give", "{%- elif not (pw > 0 and pw <= proven) -%}POWER_ABOVE_PROVEN\n            {%- elif not (vh >= 1 and vh <= 720 and f_min >= 0", "{%- elif not (pw > 0) -%}POWER_ABOVE_PROVEN\n            {%- elif not (vh >= 1 and vh <= 720 and f_min >= 0"),
     ("a power above the proven power is accepted at the proposal", "{%- elif not (pw > 0 and pw <= proven) -%}POWER_ABOVE_PROVEN\n            {%- elif not (mins >= 15 and mins <= 240) -%}MINUTES_INVALID", "{%- elif not (pw > 0) -%}POWER_ABOVE_PROVEN\n            {%- elif not (mins >= 15 and mins <= 240) -%}MINUTES_INVALID"),
     ("Off also disarms an OWNER booking", "                      - condition: template\n                        value_template: \"{{ states('input_text.ecco_auto_origin_free_power').startswith('AUTO;') }}\"\n                    sequence:\n                      - action: input_boolean.turn_off\n                        target:\n                          entity_id: input_boolean.ecco_free_power_schedule_armed\n              - action: input_text.set_value\n                target:\n                  entity_id: input_text.ecco_auto_perm_free_power_ledger", "                    sequence:\n                      - action: input_boolean.turn_off\n                        target:\n                          entity_id: input_boolean.ecco_free_power_schedule_armed\n              - action: input_text.set_value\n                target:\n                  entity_id: input_text.ecco_auto_perm_free_power_ledger"),
-    ("the resume does not mark the day used", "          - action: input_number.set_value\n            target:\n              entity_id: input_number.ecco_auto_perm_free_power_runs_today\n            data:\n              value: \"{{ rpd }}\"\n          - action: input_text.set_value\n            target:\n              entity_id: input_text.ecco_auto_perm_free_power_last_day\n            data:\n              value: \"{{ now().strftime('%Y-%m-%d') }}\"\n", ""),
+    ("the resume does not mark the day used", "                  - action: input_number.set_value\n                    target:\n                      entity_id: input_number.ecco_auto_perm_free_power_runs_today\n                    data:\n                      value: \"{{ rpd }}\"\n", "                  - action: input_number.set_value\n                    target:\n                      entity_id: input_number.ecco_auto_perm_free_power_runs_today\n                    data:\n                      value: 0\n"),
+    ("the boot marker comparison is removed (the second layer alone is left)", "{%- elif res <= boot or res < given -%}SUSPENDED\n          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED\n          {%- elif runs >= rpd or wh >= en -%}USED_UP\n          {%- else -%}VALID{%- endif -%}\n\n      - name: ECCO Auto Permission Dump", "{%- elif res < given -%}SUSPENDED\n          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED\n          {%- elif runs >= rpd or wh >= en -%}USED_UP\n          {%- else -%}VALID{%- endif -%}\n\n      - name: ECCO Auto Permission Dump"),
+    ("the second layer of the restart rule is removed (the start automation no longer writes resumed-at)", "                data:\n                  timestamp: \"{{ fp_given - 60 }}\"", "                data:\n                  timestamp: \"{{ fp_given + 60 }}\""),
+    ("a counted day is not kept per date (the second counter is never used)", "{%- elif d2 == d -%}2\n            {%- elif d1 in ['', 'unknown', 'unavailable'] or d1 < today -%}1", "{%- elif d1 in ['', 'unknown', 'unavailable'] or d1 < today -%}1"),
+    ("today's runs ignore the counter that carries today", "(states('input_number.ecco_auto_perm_free_power_runs_next') | float(0)) if d2 == today else 0)", "0 if d2 == today else 0)"),
     ("anyone can resume", "          refusal: >-\n            {%- if fn not in ['free_power', 'dump'] -%}BAD_FUNCTION\n            {%- elif fn == 'dump' -%}DUMP_PARKED\n            {%- elif not owner_ok -%}NOT_OWNER\n            {%- elif not ok_confirm -%}CONFIRM_NEEDED", "          refusal: >-\n            {%- if fn not in ['free_power', 'dump'] -%}BAD_FUNCTION\n            {%- elif fn == 'dump' -%}DUMP_PARKED\n            {%- elif not ok_confirm -%}CONFIRM_NEEDED"),
     ("AUTO needs no valid permission", "            {%- if states('sensor.ecco_auto_permission_free_power') not in ['VALID', 'USED_UP'] -%}AUTO_PERMISSION\n            {%- elif not is_state('sensor.ecco_auto_ready_free_power', 'READY') -%}AUTO_NOT_READY\n            {%- else -%}AUTO{%- endif -%}", "            {%- if not is_state('sensor.ecco_auto_ready_free_power', 'READY') -%}AUTO_NOT_READY\n            {%- else -%}AUTO{%- endif -%}"),
     ("AUTO needs no readiness", "            {%- elif not is_state('sensor.ecco_auto_ready_free_power', 'READY') -%}AUTO_NOT_READY\n            {%- else -%}AUTO{%- endif -%}", "            {%- else -%}AUTO{%- endif -%}"),
@@ -667,7 +773,7 @@ PM = [
     ("a cancel does not clear the origin", "          - conditions:\n              - condition: trigger\n                id: fp_off\n", "          - conditions:\n              - condition: template\n                value_template: \"{{ false }}\"\n"),
     ("an OWNER record is kept for any start", "fp_owner_same: \"{{ fp_p[0] == 'OWNER' and fp_p | length == 2 and (fp_p[1] | int(0)) == fp_start }}\"", "fp_owner_same: \"{{ fp_p[0] == 'OWNER' }}\""),
     ("an OWNER record is never kept", "(uid != '' or fp_owner_same)", "(uid != '')"),
-    ("the Home Assistant start leaves an AUTO booking armed", "    triggers:\n      - trigger: homeassistant\n        event: start\n    actions:\n      - choose:\n          - conditions:\n              - condition: state\n                entity_id: input_boolean.ecco_free_power_schedule_armed\n                state: \"on\"\n              - condition: template\n                value_template: \"{{ states('input_text.ecco_auto_origin_free_power').startswith('AUTO;') }}\"\n            sequence:\n              - action: input_boolean.turn_off", "    triggers:\n      - trigger: homeassistant\n        event: start\n    actions:\n      - choose:\n          - conditions:\n              - condition: state\n                entity_id: input_boolean.ecco_free_power_schedule_armed\n                state: \"on\"\n              - condition: template\n                value_template: \"{{ false }}\"\n            sequence:\n              - action: input_boolean.turn_off"),
+    ("the Home Assistant start leaves an AUTO booking armed", "                value_template: \"{{ states('input_text.ecco_auto_origin_free_power').startswith('AUTO;') }}\"\n            sequence:\n              - action: input_boolean.turn_off", "                value_template: \"{{ false }}\"\n            sequence:\n              - action: input_boolean.turn_off"),
 ]
 for label, pk in T.mutants(TEXT, PM):
     got = battery(pk)

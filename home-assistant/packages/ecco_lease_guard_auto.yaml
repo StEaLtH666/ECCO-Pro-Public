@@ -1,38 +1,68 @@
-# ECCO Pro - LEASE GUARD for AUTOMATIC Free Power runs only (work item A8 of the automatic-path spec, section 4.1): end an automatic run when the owner turns the permission off or it is suspended, a hold is set, the
-# price stops being free (or cannot be read) at a half-hour, or the lease does not match the booking.
+# ECCO Pro - LEASE GUARD for AUTOMATIC Free Power runs only (work item A8 of the automatic-path spec, section 4.1): end an automatic run when the owner turns the permission off or it is suspended, a hold is set, a
+# setting the run depends on is lost, the price stops being free (or cannot be read) at a half-hour, or the lease does not match the booking.
 #
-# NOT INSTALLED, NOT LIVE-PROVEN. Offline only. ONE guard, ONE automation. It only ever presses the existing END FREE POWER - RESTORE NOW button, writes its own result text and raises one persistent notification. It never
-# arms, starts, books or stages anything, never writes a register and never touches a schedule helper. It is a SOFT guard: it runs in Home Assistant. If Home Assistant is lost, the dongle ends the run itself (its timer,
-# its dead-man and its restore are unchanged and keep running).
+# NOT INSTALLED, NOT LIVE-PROVEN. Offline only. ONE guard, ONE press. It only ever presses the existing END FREE POWER - RESTORE NOW button, writes its own result text, one stop-pending helper pair and the
+# STARTED mark of the booking record, and raises persistent notifications. It never arms, starts, books or stages anything, never writes a register and never touches a schedule helper. It is a SOFT guard: it
+# runs in Home Assistant. If Home Assistant is lost, the dongle ends the run itself (its timer, its dead-man and its restore are unchanged and keep running).
 #
-# AN AUTOMATIC RUN ONLY. The guard looks at a lease only when the arranger's booking record (input_text.ecco_auto_booking_free_power: BOOKED;<number>;<start>;<end>;<power>;<minutes>;<source>) says the lease is
-# the arranger's: now is between 2 minutes before the booked start and 5 minutes after the booked end, and the lease turned active between 2 minutes before the booked start and 15 minutes after it. A run
-# the owner armed is never touched, a lease with no booking is never touched, a stale booking record from an earlier day is never matched.
+# AN AUTOMATIC RUN ONLY (review finding FPD-2). The arranger's booking record (input_text.ecco_auto_booking_free_power: <status>;<number>;<start>;<end>;<power>;<minutes>;<source>) says what the booking
+# is: BOOKED (armed, waiting), STARTED, CANCELLED (disarmed before its start) or JUDGED (its verdict is in). THIS guard writes STARTED, once, at the moment a lease turns on FROM OFF inside the window of a BOOKED
+# booking (2 minutes before its start to 15 minutes after it) AND the origin record still says the arranger booked it (AUTO with the same start). From then on the booking is the run's identity and a
+# blip of the dongle link does not change it. A run the owner armed (origin OWNER), a run with no booking, a booking that was cancelled (so an owner's own run at the same time is never taken for it) and a
+# stale record from an earlier day are never touched.
 #
-# WHEN IT ENDS A RUN (it acts only on a POSITIVE reading, judged now, and each reason only on its own triggers: the permission on a change of the permission, a hold on a change to held, both also when the lease
-# starts; the price and the end time on the minute tick, the price only at a half-hour, and when the lease starts. A standing violation is therefore never acted on at a restart or a reload):
+# WHEN IT ENDS A RUN (it acts only on a POSITIVE reading, judged now, and each reason only on its own triggers: the permission on a change of the permission, a hold on a change to held, the readiness on a
+# change of the readiness, all of them also when the lease starts; the price and the end time on the minute tick, the price only at a half-hour, and when the lease starts. A standing violation is
+# therefore never acted on at a restart or a reload):
 #   PERMISSION  sensor.ecco_auto_permission_free_power reads OFF, SUSPENDED or INVALID (the owner's Off, a restart's suspension, an unreadable permission). EXPIRED and USED_UP do NOT end a run: the run is judged by its
 #               start time, and End and restore never depend on the permission (a permission that runs out at midnight must not cut a restore).
 #   HOLD        sensor.ecco_plan_export_hold reads held (a Hold battery, Skip tonight or Prepare for power cut).
+#   SETTING     sensor.ecco_auto_ready_free_power reads PROFILE_NOT_VALID or SUPPLY_CEILING_NOT_SET (the saved profile is no longer valid, or the grid import ceiling is 0 or unreadable): the two
+#               settings the schedule gate cannot enforce between its minute checks (open blocker B5, see below). Other readiness words (a dongle that is briefly offline, the 5 second profile-match flicker,
+#               the phone path) do not end a run: they would flap, and an offline dongle cannot be pressed anyway.
 #   PRICE       a run booked on a free PRICE (not the owner's TEST period), at a half-hour boundary or when the lease starts: some half-hour of the rest of the run has a published price above 0 p, or no published
-#               price at all (a missing, unreadable or incomplete list is NOT free).
+#               price at all (a missing, unreadable or incomplete list is NOT free; a list that stops before the booked end is not free either).
 #   MISMATCH    the end time the dongle publishes for the lease is not within 3 minutes of the booked end.
-# Nothing here ends a run at a Home Assistant restart, a template reload or a reconnect: every trigger is a change FROM a reading (not from unknown or unavailable).
+# Nothing here ends a run at a Home Assistant restart, a template reload or a reconnect: every trigger is a change FROM a reading (not from unknown or unavailable), and the stop-pending flag is cleared at every
+# Home Assistant start and when the lease ends.
+#
+# A STOP STAYS PENDING UNTIL IT IS DONE (review finding FPD-1, item M11). When a reason is found the guard sets input_boolean.ecco_auto_guard_stop_pending_free_power and stores the reason. It then presses as soon
+# as the lease is VERIFIED RUNNING. When it is not (the operation flag is still on because the firmware sets active before it clears the flag, the dongle link is briefly unavailable, the status is not the
+# verified one), the stop stays pending and the minute tick tries again, with no waiting period in between, until it presses once, somebody else pressed End, the lease ends, or Home Assistant restarts. A reason
+# that went away (the hold was cleared, the owner switched the permission on again) does NOT cancel a stop that was decided: the run ends. If a stop is still pending after 5 minutes the owner gets a notice.
+# The text written for the owner says ENDING while it waits and until the settings are put back.
 #
 # THIS PRESS IS THE OPERATOR'S END (see ecco_lease_guard_free_power_time.yaml: in the firmware the Free Power End is also the operator's explicit retry of a restore). So the guard presses ONLY for a VERIFIED RUNNING lease,
-# with the same verdict as the two Free Power guards (no start or restore in progress; the dongle's status starts ACTIVE - VERIFIED OK; an end time in the future; the End button not pressed since the lease turned
-# active), and at most once per lease. When any of it is not true it presses nothing and says why.
+# with the same verdict as the two Free Power guards (no start or restore in progress; the dongle's status starts ACTIVE - VERIFIED OK; an end time in the future; the End button not pressed since this booking's start
+# came near), and at most once per lease. When any of it is not true it presses nothing, keeps the stop pending and says why.
 #
-# DEPLOY. One file to /config/packages/ecco_lease_guard_auto.yaml, configuration check, reload the AUTOMATIONS (never reload all). It reads ecco_auto_permission.yaml, ecco_auto_sessions.yaml, the plan hold and the price
+# OPEN BLOCKER B5 (review of 25 Dec 2026, STILL OPEN FOR STAGE 2). The checks are NOT repeated at the moment of the press. The schedule gate looks every minute (and 30 s after a gate sensor changes) and the
+# Free Power start script, which this work item may not change, re-reads only its own switch, staged values and charge limit just before it presses. A reason that appears in the last seconds before a start can
+# therefore let the run START; this guard then ENDS it (permission, hold, setting, price, mismatch above), but only after it has started. Closing B5 needs the start script to read sensor.ecco_auto_origin_free_power
+# immediately before each press of an AUTOMATIC booking and refuse unless it reads AUTO. That is a change to ecco_free_power_schedule.yaml and its reviewed suite and is listed for the integrate stage.
+#
+# DEPLOY. One file to /config/packages/ecco_lease_guard_auto.yaml, configuration check, restart (two new helpers). Reads ecco_auto_permission.yaml, ecco_auto_sessions.yaml, the plan hold and the price
 # list; without any of them it stays inert (it never acts on a missing reading).
+
+input_boolean:
+  ecco_auto_guard_stop_pending_free_power:
+    name: ECCO Auto Guard Stop Pending Free Power
+    icon: mdi:timer-sand
+
+input_text:
+  ecco_auto_guard_stop_reason_free_power:
+    name: ECCO Auto Guard Stop Reason Free Power
+    max: 255
 
 automation:
   - id: ecco_lease_guard_auto_free_power
-    alias: "ECCO - Lease guard: end an AUTOMATIC Free Power run when the permission goes, a hold is set, the price is no longer free or the lease does not match the booking"
+    alias: "ECCO - Lease guard: end an AUTOMATIC Free Power run when the permission goes, a hold is set, a setting is lost, the price is no longer free or the lease does not match the booking"
     description: >-
-      Presses END FREE POWER - RESTORE NOW (nothing else, ever) for a verified running AUTOMATIC lease when the standing permission is off or suspended, a hold is set, the price is no longer free (or unreadable) at a
-      half-hour, or the lease's end time does not match the booking. Acts only on a change from a reading. It starts, arms and writes nothing but its own result text.
-    mode: single
+      Presses END FREE POWER - RESTORE NOW (nothing else, ever) for a verified running AUTOMATIC lease when the standing permission is off or suspended, a hold is set, a setting the run depends on is lost, the price is
+      no longer free (or unreadable) at a half-hour, or the lease's end time does not match the booking. The stop stays pending until it is done. Acts only on a change from a reading. It starts, arms and writes
+      nothing but its own result text, its pending flag and the STARTED mark of the booking.
+    mode: queued
+    max: 5
     max_exceeded: silent
     triggers:
       - trigger: state
@@ -49,6 +79,12 @@ automation:
           - unknown
           - unavailable
       - trigger: state
+        entity_id: sensor.ecco_auto_ready_free_power
+        id: ready
+        not_from:
+          - unknown
+          - unavailable
+      - trigger: state
         entity_id: binary_sensor.ecco_clock_dongle_free_power_active
         to: "on"
         id: lease
@@ -56,11 +92,10 @@ automation:
         id: tick
         minutes: "/1"
     conditions:
-      # the lease flag must be a reading, and on
-      - condition: state
-        entity_id: binary_sensor.ecco_clock_dongle_free_power_active
-        state: "on"
-      # a change FROM a reading for the state triggers (the minute tick and the lease start have no earlier state to test)
+      # a run may be going on while the lease flag cannot be read (a link blip): only a flag that reads OFF means there is nothing to end
+      - condition: template
+        value_template: "{{ not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}"
+      # a change FROM a reading for the state triggers (the minute tick has no earlier state to test)
       - condition: template
         value_template: >-
           {{ trigger.id in ['tick'] or (trigger.from_state is not none and trigger.from_state.state not in ['unknown', 'unavailable']) }}
@@ -68,21 +103,36 @@ automation:
       - variables:
           b: "{{ states('input_text.ecco_auto_booking_free_power').split(';') }}"
           nowt: "{{ as_timestamp(now()) }}"
-          b_ok: "{{ b | length == 7 and b[0] == 'BOOKED' }}"
+          b_ok: "{{ b | length == 7 }}"
+          b_status: "{{ b[0] if b | length == 7 else '' }}"
           b_start: "{{ b[2] | int(0) if b | length == 7 else 0 }}"
           b_end: "{{ b[3] | int(0) if b | length == 7 else 0 }}"
           b_source: "{{ b[6] if b | length == 7 else '' }}"
-          since: "{{ as_timestamp(states['binary_sensor.ecco_clock_dongle_free_power_active'].last_changed, 0) if states['binary_sensor.ecco_clock_dongle_free_power_active'] is not none else 0 }}"
-          mine: >-
-            {{ b_ok and b_start > 0 and b_end > b_start
-               and nowt >= b_start - 120 and nowt <= b_end + 300
-               and since >= b_start - 120 and since <= b_start + 900 }}
+          o: "{{ states('input_text.ecco_auto_origin_free_power').split(';') }}"
+          o_auto: "{{ o | length == 6 and o[0] == 'AUTO' and (o[2] | int(0)) == b_start }}"
+          in_window: "{{ b_start > 0 and b_end > b_start and nowt >= b_start - 120 and nowt <= b_end + 300 }}"
+      # THE STARTED MARK: written here (one writer, in order, before any reason is judged) when a lease turns on from OFF inside the window of a booking the arranger made.
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: lease
+              - condition: template
+                value_template: "{{ b_status == 'BOOKED' and in_window and nowt <= b_start + 900 and o_auto }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_booking_free_power
+                data:
+                  value: "{{ 'STARTED;' ~ (b[1:] | join(';')) }}"
+      - variables:
+          mine: "{{ states('input_text.ecco_auto_booking_free_power').startswith('STARTED;') and in_window }}"
       - condition: template
         value_template: "{{ mine }}"
       - variables:
           perm: "{{ states('sensor.ecco_auto_permission_free_power') }}"
+          ready: "{{ states('sensor.ecco_auto_ready_free_power') }}"
           ea: "{{ states('sensor.ecco_clock_dongle_free_power_ends_at') }}"
-          ea_ts: "{{ as_timestamp(ea, none) }}"
+          ea_ts: "{{ as_timestamp(ea, 0) }}"
           half_hour: "{{ now().minute in [0, 30] or trigger.id == 'lease' }}"
           rates: "{{ state_attr('sensor.ecco_import_rates_ahead', 'published') }}"
           price_bad: >-
@@ -99,26 +149,73 @@ automation:
               {%- endfor -%}
               {{ ns.bad or ns.covered < b_end }}
             {%- endif -%}
-          reason: >-
+          pressed_already: >-
+            {%- set pr = as_timestamp(states('button.ecco_clock_dongle_end_free_power_restore_now'), none) -%}
+            {{ pr is not none and pr >= b_start - 120 }}
+          pend_on: "{{ is_state('input_boolean.ecco_auto_guard_stop_pending_free_power', 'on') }}"
+          pend_text: "{{ states('input_text.ecco_auto_guard_stop_reason_free_power') }}"
+          pend_since: >-
+            {%- set o2 = states.input_boolean.ecco_auto_guard_stop_pending_free_power -%}
+            {{ as_timestamp(o2.last_changed, nowt) if o2 is not none else nowt }}
+          new_reason: >-
             {%- if trigger.id in ['permission', 'lease'] and perm in ['OFF', 'SUSPENDED', 'INVALID'] -%}the standing permission was switched off or suspended
             {%- elif trigger.id in ['hold', 'lease'] and is_state('sensor.ecco_plan_export_hold', 'held') -%}a Hold battery, Skip tonight or Prepare for power cut was set
+            {%- elif trigger.id in ['ready', 'lease'] and ready in ['PROFILE_NOT_VALID', 'SUPPLY_CEILING_NOT_SET'] -%}a setting the run needs is lost (the saved profile is not valid, or the import ceiling is 0 or unreadable)
             {%- elif trigger.id in ['tick', 'lease'] and price_bad -%}the price is no longer free for the rest of the run, or cannot be read
-            {%- elif trigger.id in ['tick', 'lease'] and ea_ts is not none and (ea_ts - b_end) | abs > 180 -%}the lease's end time does not match the booking
+            {%- elif trigger.id in ['tick', 'lease'] and ea_ts > 0 and (ea_ts - b_end) | abs > 180 -%}the lease's end time does not match the booking
             {%- endif -%}
+          reason: >-
+            {%- if new_reason | trim != '' -%}{{ new_reason | trim }}
+            {%- elif pend_on -%}{{ pend_text if pend_text not in ['', 'unknown', 'unavailable'] else 'a stop was decided earlier' }}
+            {%- endif -%}
+      # somebody (the owner, or this guard earlier) already pressed End & Restore Now for this run: nothing more is ever pressed
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ pressed_already }}"
+            sequence:
+              - choose:
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ pend_on }}"
+                    sequence:
+                      - action: input_boolean.turn_off
+                        target:
+                          entity_id: input_boolean.ecco_auto_guard_stop_pending_free_power
+                      - action: input_text.set_value
+                        target:
+                          entity_id: input_text.ecco_auto_sessions_result
+                        data:
+                          value: "ENDING - End & Restore Now was already pressed for this run; the guard presses nothing more and the dongle is putting your settings back"
+              - stop: "End was already pressed for this run"
       - condition: template
         value_template: "{{ reason | trim != '' }}"
+      # the stop is decided: it stays pending until it is done
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ not pend_on }}"
+            sequence:
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: input_boolean.ecco_auto_guard_stop_pending_free_power
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_guard_stop_reason_free_power
+                data:
+                  value: "{{ (reason | trim)[:250] }}"
       # THE VERDICT: the same text as in the two Free Power guards. "" = a lease verified running normally, in which END has not been pressed yet.
       - variables:
           verdict: >-
             {%- set st = states('sensor.ecco_clock_dongle_free_power_status') -%}
             {%- set op = states('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress') -%}
             {%- set bt = states('button.ecco_clock_dongle_end_free_power_restore_now') -%}
-            {%- set pressed = as_timestamp(bt, none) -%}
-            {%- if op != 'off' -%}a start or restore is in progress, or it cannot be read (the operation flag reads {{ op }})
+            {%- set pr = as_timestamp(bt, none) -%}
+            {%- if not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') -%}the lease flag cannot be read just now (it reads {{ states('binary_sensor.ecco_clock_dongle_free_power_active') }})
+            {%- elif op != 'off' -%}a start or restore is in progress, or it cannot be read (the operation flag reads {{ op }})
             {%- elif not st.startswith('ACTIVE - VERIFIED OK') -%}the dongle's status is not the verified running one (it reads: {{ st[:100] }})
-            {%- elif ea_ts is none or ea_ts <= nowt -%}the lease's end time is not a time in the future (the ends-at sensor reads: {{ ea[:40] }})
-            {%- elif bt != 'unknown' and pressed is none -%}the End button's last press cannot be read (it reads: {{ bt[:40] }})
-            {%- elif pressed is not none and pressed >= since -%}END FREE POWER - RESTORE NOW was already pressed during this lease
+            {%- elif ea_ts <= nowt -%}the lease's end time is not a time in the future (the ends-at sensor reads: {{ ea[:40] }})
+            {%- elif bt != 'unknown' and pr is none -%}the End button's last press cannot be read (it reads: {{ bt[:40] }})
             {%- endif -%}
       - choose:
           - conditions:
@@ -128,11 +225,14 @@ automation:
               - action: button.press
                 target:
                   entity_id: button.ecco_clock_dongle_end_free_power_restore_now
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.ecco_auto_guard_stop_pending_free_power
               - action: input_text.set_value
                 target:
                   entity_id: input_text.ecco_auto_sessions_result
                 data:
-                  value: "ENDED by the lease guard - {{ reason | trim }}; ECCO pressed End & Restore Now once and the dongle is putting your settings back"
+                  value: "{{ ('ENDED by the lease guard - ' ~ (reason | trim) ~ '; End & Restore Now pressed once, your settings are being put back (not confirmed yet)')[:250] }}"
               - action: persistent_notification.create
                 data:
                   notification_id: ecco_lease_guard_auto_ended
@@ -140,12 +240,65 @@ automation:
                   message: >-
                     The lease guard pressed END FREE POWER - RESTORE NOW for an automatic Free Power run because {{ reason | trim }}. It pressed once, only for a lease it had verified running normally. The dongle now restores
                     the settings it saved before the run; check the Charge Battery status on the card. The guard only presses the End button: it starts and writes nothing else, and it is soft (it runs in Home Assistant).
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: ecco_lease_guard_auto_declined
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: ecco_lease_guard_auto_stuck
         default:
-          - action: persistent_notification.create
-            data:
-              notification_id: ecco_lease_guard_auto_declined
-              title: "ECCO: the lease guard did NOT end an automatic Free Power run (it is not a verified running lease)"
-              message: >-
-                The lease guard's condition holds ({{ reason | trim }}) but it pressed nothing: {{ verdict | trim }}. END FREE POWER - RESTORE NOW is the operator's End, so the guard presses it only for a lease it has
-                verified running normally, once. Look at the Charge Battery status on the card.
-      - delay: "00:01:00"
+          # first time only: say what is happening (the same text is not written again every minute)
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ not pend_on }}"
+                sequence:
+                  - action: input_text.set_value
+                    target:
+                      entity_id: input_text.ecco_auto_sessions_result
+                    data:
+                      value: "{{ ('ENDING - the guard must end this automatic run (' ~ (reason | trim) ~ ') but cannot press yet: ' ~ (verdict | trim) ~ '. It tries again every minute.')[:250] }}"
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: ecco_lease_guard_auto_declined
+                      title: "ECCO: the lease guard has to end an automatic Free Power run but cannot press End yet"
+                      message: >-
+                        The lease guard's condition holds ({{ reason | trim }}) but it pressed nothing yet: {{ verdict | trim }}. END FREE POWER - RESTORE NOW is the operator's End, so the guard presses it only for a lease it has
+                        verified running normally, once. The stop stays pending and the guard tries again every minute. Look at the Charge Battery status on the card.
+          # still pending after 5 minutes (one tick in the window of the sixth minute): tell the owner
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ pend_on and (nowt - pend_since) >= 300 and (nowt - pend_since) < 360 }}"
+                sequence:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: ecco_lease_guard_auto_stuck
+                      title: "ECCO: an automatic Free Power run could NOT be ended for 5 minutes"
+                      message: >-
+                        The lease guard decided 5 minutes ago to end an automatic Free Power run ({{ reason | trim }}) and still cannot press End: {{ verdict | trim }}. The dongle's own timer, dead-man and restore are
+                        unchanged and will end the run by themselves. Look at the Charge Battery status on the card and use END FREE POWER - RESTORE NOW yourself if you want it ended now.
+
+  # The pending stop never survives its lease or a Home Assistant start: a standing reason is not acted on at a restart.
+  - id: ecco_lease_guard_auto_clear_pending
+    alias: "ECCO - Lease guard: clear a pending stop when the lease ends or Home Assistant starts"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: homeassistant
+        event: start
+        id: start
+      - trigger: state
+        entity_id: binary_sensor.ecco_clock_dongle_free_power_active
+        to: "off"
+        id: lease_off
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.ecco_auto_guard_stop_pending_free_power
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_auto_guard_stop_reason_free_power
+        data:
+          value: ""

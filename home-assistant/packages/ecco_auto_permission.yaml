@@ -35,6 +35,12 @@
 # always the start of THIS run). Helpers are restored across a restart, so the old permission comes back with an old resumed-at and reads SUSPENDED by itself; nothing has to write SUSPENDED in
 # time, and an automation that is late, disabled or failed to load cannot leave an old ON standing. Only the owner's own Resume (or a new give) writes a later resumed-at. A missing probe reads
 # SUSPENDED. Nothing resumes by itself, not even after a firmware flag in the dongle (that would be a separate rule change the owner has to accept in words).
+# SECOND LAYER (review finding FPD-6): a time comparison alone can be fooled by a host that boots with its clock behind (no battery clock after a power cut: the marker's time is early, the resumed-at time is
+# later than it, and the permission would turn VALID by itself once the clock is corrected). So the Home Assistant start automation also writes each function's resumed-at one minute BEFORE its given-at;
+# the permission then reads SUSPENDED (resumed-at before given-at) until the owner's own Resume or a new give. The marker rule stays as the first layer (it alone covers a template reload and a restored
+# backup, where no start event runs).
+# THE DAILY COUNTERS (review finding FPD-3): a run is counted on the LOCAL DATE ITS START FALLS ON (script.ecco_auto_perm_count_run takes the day), in one of two dated counters (the "today" counter and the "second
+# day" counter, each with its own date): the plan offers only today and tomorrow, and the state above reads the counter that carries today's date, so a run booked at 20:05 for 00:00 uses up tomorrow.
 #
 # THE ORIGIN RECORD (spec 2.8, gate G25; sensor.ecco_auto_origin_free_power and _dump). Every armed schedule must carry an origin: OWNER;<start> written by this package when a SIGNED-IN USER arms
 # it (the user is read from the context of the state change), or AUTO;<permission number>;<start>;<power>;<minutes>;<stop level> written by the arranger BEFORE it arms. The sensor reads
@@ -52,7 +58,8 @@
 #   script.ecco_auto_perm_give     owner only, a SECOND tap: needs a proposal made by the owner within the last 2 minutes and the evidence record LEFT_ALONE on this firmware. Gives exactly the
 #                                  proposal. Dump to Grid is refused (DUMP_PARKED): its arranger gates are stubs until the intelligence supplies the surplus-first inputs and an independent review closes.
 #   script.ecco_auto_perm_off      ANYONE (an automation, a card, a phone tap). Order: permission off, then an AUTO booking is disarmed. A running automatic run is ended by the guard
-#                                  (ecco_lease_guard_auto.yaml) when it sees the permission go off. An OWNER booking is never touched.
+#                                  (ecco_lease_guard_auto.yaml) when it sees the permission go off (it keeps trying every minute until it has pressed End once; while a run is going on the answer
+#                                  says ENDING, never a plain OK). An OWNER booking is never touched.
 #   script.ecco_auto_perm_resume   owner only, confirm true. Valid only while the permission is on and not expired and the evidence is LEFT_ALONE. It marks the WHOLE DAY as used (review M15: the
 #                                  day counters are only as fresh as the last saved snapshot, so no automatic run follows a Resume on the same day).
 #   script.ecco_auto_perm_count_run  anyone: adds one run and its energy to today's counters (only ever restrictive). The arranger calls it BEFORE it books (gate G23): a failed run still uses the day.
@@ -243,6 +250,21 @@ input_number:
     step: 1
     mode: box
     unit_of_measurement: Wh
+  # The SECOND dated counter of Free Power (review finding FPD-3): the two counters (this one and the "today" one above) each carry their own date (input_text ..._last_day and ..._next_day), so a run booked for
+  # tomorrow is counted on tomorrow's day. Which of the two holds which day is decided by the dates alone.
+  ecco_auto_perm_free_power_runs_next:
+    name: ECCO Auto Permission Free Power Runs Second Day
+    min: 0
+    max: 10
+    step: 1
+    mode: box
+  ecco_auto_perm_free_power_energy_next_wh:
+    name: ECCO Auto Permission Free Power Energy Second Day
+    min: 0
+    max: 800000
+    step: 1
+    mode: box
+    unit_of_measurement: Wh
 
 input_text:
   ecco_auto_perm_result:
@@ -265,6 +287,9 @@ input_text:
     max: 20
   ecco_auto_perm_dump_last_day:
     name: ECCO Auto Permission Dump Counter Day
+    max: 20
+  ecco_auto_perm_free_power_next_day:
+    name: ECCO Auto Permission Free Power Second Counter Day
     max: 20
   ecco_auto_perm_free_power_given_by:
     name: ECCO Auto Permission Free Power Given By
@@ -302,15 +327,18 @@ template:
           {%- set mins = states('input_number.ecco_auto_perm_free_power_minutes') | float(0) -%}
           {%- set rpd = states('input_number.ecco_auto_perm_free_power_runs_per_day') | float(0) -%}
           {%- set en = states('input_number.ecco_auto_perm_free_power_energy_wh') | float(0) -%}
-          {%- set same = states('input_text.ecco_auto_perm_free_power_last_day') == now().strftime('%Y-%m-%d') -%}
-          {%- set runs = (states('input_number.ecco_auto_perm_free_power_runs_today') | float(0)) if same else 0 -%}
-          {%- set wh = (states('input_number.ecco_auto_perm_free_power_energy_today_wh') | float(0)) if same else 0 -%}
+          {#- Today's runs and energy come from whichever of the two dated counters carries today's local date (the other one may carry tomorrow's: a run is counted on the day it STARTS). -#}
+          {%- set today = now().strftime('%Y-%m-%d') -%}
+          {%- set d1 = states('input_text.ecco_auto_perm_free_power_last_day') -%}
+          {%- set d2 = states('input_text.ecco_auto_perm_free_power_next_day') -%}
+          {%- set runs = (states('input_number.ecco_auto_perm_free_power_runs_today') | float(0)) if d1 == today else ((states('input_number.ecco_auto_perm_free_power_runs_next') | float(0)) if d2 == today else 0) -%}
+          {%- set wh = (states('input_number.ecco_auto_perm_free_power_energy_today_wh') | float(0)) if d1 == today else ((states('input_number.ecco_auto_perm_free_power_energy_next_wh') | float(0)) if d2 == today else 0) -%}
           {%- if not on -%}OFF
           {%- elif probe is none -%}SUSPENDED
-          {%- elif not (given > 0 and res >= given and until > given and pw > 0 and mins > 0 and rpd > 0 and en > 0) -%}INVALID
+          {%- elif not (given > 0 and res > 0 and until > given and pw > 0 and mins > 0 and rpd > 0 and en > 0) -%}INVALID
           {%- elif given > nowt or res > nowt -%}INVALID
           {%- elif until <= nowt -%}EXPIRED
-          {%- elif res <= boot -%}SUSPENDED
+          {%- elif res <= boot or res < given -%}SUSPENDED
           {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}SUSPENDED
           {%- elif runs >= rpd or wh >= en -%}USED_UP
           {%- else -%}VALID{%- endif -%}
@@ -582,6 +610,21 @@ script:
               value: ""
           - action: input_number.set_value
             target:
+              entity_id: input_number.ecco_auto_perm_free_power_runs_next
+            data:
+              value: 0
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.ecco_auto_perm_free_power_energy_next_wh
+            data:
+              value: 0
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_auto_perm_free_power_next_day
+            data:
+              value: ""
+          - action: input_number.set_value
+            target:
               entity_id: input_number.ecco_auto_perm_free_power_number
             data:
               value: "{{ num }}"
@@ -661,11 +704,26 @@ script:
                   entity_id: input_text.ecco_auto_perm_free_power_ledger
                 data:
                   value: "{{ (stamp ~ ' OFF by ' ~ who[:12] ~ ' | ' ~ states('input_text.ecco_auto_perm_free_power_ledger'))[:255] }}"
-              - action: input_text.set_value
-                target:
-                  entity_id: input_text.ecco_auto_perm_result
-                data:
-                  value: "OK - the Free Power permission is OFF; an automatic booking was disarmed; a booking you armed yourself was left alone"
+              # A run ECCO booked that is going on right now is being ENDED, not finished: the guard presses End & Restore Now as soon as the dongle confirms the run is verified running, and keeps
+              # trying every minute until it has (review finding FPD-1). Until the dongle says the settings are back, the answer says ENDING, never a plain OK.
+              - choose:
+                  - conditions:
+                      - condition: template
+                        value_template: >-
+                          {{ states('input_text.ecco_auto_booking_free_power').startswith('STARTED;')
+                             and not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}
+                    sequence:
+                      - action: input_text.set_value
+                        target:
+                          entity_id: input_text.ecco_auto_perm_result
+                        data:
+                          value: "ENDING - the Free Power permission is OFF and the automatic run that is going on is being ended: End & Restore Now is pressed as soon as the dongle confirms the run, and it is not finished until the status says your settings are restored"
+                default:
+                  - action: input_text.set_value
+                    target:
+                      entity_id: input_text.ecco_auto_perm_result
+                    data:
+                      value: "OK - the Free Power permission is OFF; an automatic booking was disarmed; a booking you armed yourself was left alone"
           - conditions:
               - condition: template
                 value_template: "{{ fn == 'dump' }}"
@@ -722,6 +780,16 @@ script:
           until: "{{ as_timestamp(states('input_datetime.ecco_auto_perm_free_power_until'), 0) | int(0) }}"
           given: "{{ as_timestamp(states('input_datetime.ecco_auto_perm_free_power_given_at'), 0) | int(0) }}"
           rpd: "{{ states('input_number.ecco_auto_perm_free_power_runs_per_day') | float(0) | int(0) }}"
+          today: "{{ now().strftime('%Y-%m-%d') }}"
+          d1: "{{ states('input_text.ecco_auto_perm_free_power_last_day') }}"
+          d2: "{{ states('input_text.ecco_auto_perm_free_power_next_day') }}"
+          # the counter that carries TODAY (a run already counted for today, wherever it sits, is kept); else a counter that carries no live date; else none (cannot happen: refuse)
+          slot: >-
+            {%- if d1 == today -%}1
+            {%- elif d2 == today -%}2
+            {%- elif d1 in ['', 'unknown', 'unavailable'] or d1 < today -%}1
+            {%- elif d2 in ['', 'unknown', 'unavailable'] or d2 < today -%}2
+            {%- else -%}0{%- endif -%}
           refusal: >-
             {%- if fn not in ['free_power', 'dump'] -%}BAD_FUNCTION
             {%- elif fn == 'dump' -%}DUMP_PARKED
@@ -731,6 +799,7 @@ script:
             {%- elif not (given > 0 and until > nowt and given <= nowt) -%}EXPIRED_OR_INVALID
             {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}EVIDENCE_TOO_LOW
             {%- elif not (rpd >= 1) -%}PROPOSAL_INVALID
+            {%- elif slot | int(0) == 0 -%}COUNTERS_CONFUSED
             {%- endif -%}
       - choose:
           - conditions:
@@ -743,16 +812,56 @@ script:
                 data:
                   value: "REFUSED {{ refusal | trim }} - the permission was not resumed"
         default:
-          - action: input_number.set_value
-            target:
-              entity_id: input_number.ecco_auto_perm_free_power_runs_today
-            data:
-              value: "{{ rpd }}"
-          - action: input_text.set_value
-            target:
-              entity_id: input_text.ecco_auto_perm_free_power_last_day
-            data:
-              value: "{{ now().strftime('%Y-%m-%d') }}"
+          # the whole of TODAY is used up, in whichever counter carries today's date; a counter that did not carry today starts today's day with no energy counted
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ slot | int(0) == 1 }}"
+                sequence:
+                  - action: input_number.set_value
+                    target:
+                      entity_id: input_number.ecco_auto_perm_free_power_runs_today
+                    data:
+                      value: "{{ rpd }}"
+                  - choose:
+                      - conditions:
+                          - condition: template
+                            value_template: "{{ d1 != today }}"
+                        sequence:
+                          - action: input_number.set_value
+                            target:
+                              entity_id: input_number.ecco_auto_perm_free_power_energy_today_wh
+                            data:
+                              value: 0
+                          - action: input_text.set_value
+                            target:
+                              entity_id: input_text.ecco_auto_perm_free_power_last_day
+                            data:
+                              value: "{{ today }}"
+              - conditions:
+                  - condition: template
+                    value_template: "{{ slot | int(0) == 2 }}"
+                sequence:
+                  - action: input_number.set_value
+                    target:
+                      entity_id: input_number.ecco_auto_perm_free_power_runs_next
+                    data:
+                      value: "{{ rpd }}"
+                  - choose:
+                      - conditions:
+                          - condition: template
+                            value_template: "{{ d2 != today }}"
+                        sequence:
+                          - action: input_number.set_value
+                            target:
+                              entity_id: input_number.ecco_auto_perm_free_power_energy_next_wh
+                            data:
+                              value: 0
+                          - action: input_text.set_value
+                            target:
+                              entity_id: input_text.ecco_auto_perm_free_power_next_day
+                            data:
+                              value: "{{ today }}"
           - action: input_datetime.set_datetime
             target:
               entity_id: input_datetime.ecco_auto_perm_free_power_resumed_at
@@ -771,41 +880,77 @@ script:
 
   ecco_auto_perm_count_run:
     alias: "ECCO - Auto permission: count one run before it is booked"
-    description: "Adds one run and its energy to today's counters. Only ever restrictive. The arranger calls it BEFORE it books."
+    description: "Adds one run and its energy to the counter of the day the run STARTS on (today when no day is given). Only ever restrictive. The arranger calls it BEFORE it books."
     mode: single
     fields:
       function:
         description: "free_power"
       energy_wh:
         description: "The run's planned energy in watt hours"
+      day:
+        description: "The local date the run starts on, as YYYY-MM-DD (default: today)"
     sequence:
       - variables:
           fn: "{{ function | default('') | string | trim }}"
           en: "{{ energy_wh | default(0) | float(0) | int(0) }}"
           today: "{{ now().strftime('%Y-%m-%d') }}"
-          same: "{{ states('input_text.ecco_auto_perm_free_power_last_day') == today }}"
-          runs: "{{ (states('input_number.ecco_auto_perm_free_power_runs_today') | float(0) | int(0)) if same else 0 }}"
-          wh: "{{ (states('input_number.ecco_auto_perm_free_power_energy_today_wh') | float(0) | int(0)) if same else 0 }}"
+          day_in: "{{ day | default('') | string | trim }}"
+          d: "{{ day_in if day_in | length == 10 else today }}"
+          d1: "{{ states('input_text.ecco_auto_perm_free_power_last_day') }}"
+          d2: "{{ states('input_text.ecco_auto_perm_free_power_next_day') }}"
+          r1: "{{ states('input_number.ecco_auto_perm_free_power_runs_today') | float(0) | int(0) }}"
+          w1: "{{ states('input_number.ecco_auto_perm_free_power_energy_today_wh') | float(0) | int(0) }}"
+          r2: "{{ states('input_number.ecco_auto_perm_free_power_runs_next') | float(0) | int(0) }}"
+          w2: "{{ states('input_number.ecco_auto_perm_free_power_energy_next_wh') | float(0) | int(0) }}"
+          # the slot that carries this date; else a slot that carries no live date (empty, unreadable or in the past); else (cannot happen: the plan offers only today and tomorrow) the first one is ADDED TO
+          # without changing its date, which over-counts a known day and so can only restrict
+          slot: >-
+            {%- if d1 == d -%}1
+            {%- elif d2 == d -%}2
+            {%- elif d1 in ['', 'unknown', 'unavailable'] or d1 < today -%}1
+            {%- elif d2 in ['', 'unknown', 'unavailable'] or d2 < today -%}2
+            {%- else -%}1{%- endif -%}
+          keep1: "{{ d1 == d or not (d1 in ['', 'unknown', 'unavailable'] or d1 < today) }}"
+          keep2: "{{ d2 == d or not (d2 in ['', 'unknown', 'unavailable'] or d2 < today) }}"
       - choose:
           - conditions:
               - condition: template
-                value_template: "{{ fn == 'free_power' and en > 0 }}"
+                value_template: "{{ fn == 'free_power' and en > 0 and slot | int(0) == 1 }}"
             sequence:
               - action: input_number.set_value
                 target:
                   entity_id: input_number.ecco_auto_perm_free_power_runs_today
                 data:
-                  value: "{{ runs + 1 }}"
+                  value: "{{ (r1 if keep1 else 0) + 1 }}"
               - action: input_number.set_value
                 target:
                   entity_id: input_number.ecco_auto_perm_free_power_energy_today_wh
                 data:
-                  value: "{{ wh + en }}"
+                  value: "{{ (w1 if keep1 else 0) + en }}"
               - action: input_text.set_value
                 target:
                   entity_id: input_text.ecco_auto_perm_free_power_last_day
                 data:
-                  value: "{{ today }}"
+                  value: "{{ d if (d1 == d or d1 in ['', 'unknown', 'unavailable'] or d1 < today) else d1 }}"
+          - conditions:
+              - condition: template
+                value_template: "{{ fn == 'free_power' and en > 0 and slot | int(0) == 2 }}"
+            sequence:
+              - action: input_number.set_value
+                target:
+                  entity_id: input_number.ecco_auto_perm_free_power_runs_next
+                data:
+                  value: "{{ (r2 if keep2 else 0) + 1 }}"
+              - action: input_number.set_value
+                target:
+                  entity_id: input_number.ecco_auto_perm_free_power_energy_next_wh
+                data:
+                  value: "{{ (w2 if keep2 else 0) + en }}"
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_perm_free_power_next_day
+                data:
+                  value: "{{ d }}"
 
 automation:
   # At a Home Assistant start an AUTO booking is disarmed at once (the permission already reads SUSPENDED by the restart rule; this removes the booking itself). A booking with an OWNER
@@ -817,6 +962,32 @@ automation:
       - trigger: homeassistant
         event: start
     actions:
+      # SECOND LAYER of the restart rule (review finding FPD-6). The first layer (the boot marker's last_changed against the resumed-at time) is a time comparison and a host that starts with its clock BEHIND (a power cut,
+      # no battery clock) could read a resumed-at time that lies after its wrong boot time and turn VALID again by itself once the clock is corrected. So every start also writes each function's resumed-at one minute
+      # BEFORE its given-at time: the permission then reads SUSPENDED until the owner's own Resume (or a new give) writes a resumed-at time that is not before given-at. Nothing here can make a permission valid.
+      - variables:
+          fp_given: "{{ as_timestamp(states('input_datetime.ecco_auto_perm_free_power_given_at'), 0) | int(0) }}"
+          dump_given: "{{ as_timestamp(states('input_datetime.ecco_auto_perm_dump_given_at'), 0) | int(0) }}"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ fp_given > 60 }}"
+            sequence:
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.ecco_auto_perm_free_power_resumed_at
+                data:
+                  timestamp: "{{ fp_given - 60 }}"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ dump_given > 60 }}"
+            sequence:
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.ecco_auto_perm_dump_resumed_at
+                data:
+                  timestamp: "{{ dump_given - 60 }}"
       - choose:
           - conditions:
               - condition: state
