@@ -1,0 +1,317 @@
+# ECCO Auto Value (work item A4; ADVICE AND DISPLAY ONLY): the tariff facts an automatic Free Power or Dump to Grid must read, and a worth-it
+# verdict that NEVER counts a purchase at the cheap rate to export.
+#
+# This package defines two owner helpers and five template entities and nothing else: no automation, no script, no service call, no
+# write of any kind, no dongle or inverter entity. Nothing here starts, arms or changes anything; a later arranger (parked, owner
+# permission needed) may only READ it. Every figure is read live: no export price, no wear price, no efficiency and no tariff code is
+# built into the arithmetic. A missing, unreadable, stale or unaccepted input gives HOLD, never a guess and never zero.
+#
+# THE OWNER'S RULES THIS ENFORCES
+#   * Never buy electricity at the cheap rate to export it (for example 9.4 p in, 12 p out). The verdict does not read ANY import price,
+#     and a test pins that: only the export rates, the wear price and the efficiency enter. The only energy the verdict values is energy
+#     that came from the sun.
+#   * The export price may be flat (12 p all day today). Then there is no best hour, and moving sun-energy from tomorrow into today gains
+#     nothing unless the sun would otherwise have been WASTED. The verdict says so as a number: `waste_share_needed`.
+#   * Prices must be live (their day events refreshed within PRICE_AGE_LIMIT_S), a whole local day, and on a tariff code the owner has
+#     accepted. A new tariff code holds everything until the owner accepts it.
+#
+# HELPERS (owner-edited; nothing in ECCO writes them; no `initial`, Home Assistant restores the last value)
+#   input_text.ecco_accepted_export_tariff_code   the export tariff code the owner has accepted (blank = nothing accepted)
+#   input_text.ecco_accepted_import_tariff_code   the import tariff code the owner has accepted (blank = nothing accepted); used by Free Power
+#
+# ENTITIES
+#   sensor.ecco_today_export_rates      core of TODAY's export rates, like Today Import Rates: state full | partial | none; stats hold slots,
+#                                       price_min / price_max (p/kWh, only for a whole local day) and the tariff code
+#   sensor.ecco_auto_price_age          the age in seconds of the OLDEST day-rate event the verdict uses; unavailable when unreadable
+#   sensor.ecco_auto_tariff_acceptance  ACCEPTED | NOT_SET | CHANGED | UNREADABLE for the export and the import code
+#   sensor.ecco_auto_export_value       WORTH_ON_PRICE | ONLY_WITH_WASTED_SUN | NOT_WORTH | HOLD, with every figure behind it
+#   sensor.ecco_auto_free_session       the free-electricity session source (work item A12): NO_SOURCE | UNREADABLE | NONE_AHEAD | ANNOUNCED | RUNNING,
+#                                       with the running or next session's start and end. It reads the Octopus free-electricity session sensor by
+#                                       the id the integration is believed to use (UNVERIFIED: whether the owner's account shows any is a live read
+#                                       that has not been made). With no such entity it reads NO_SOURCE and nothing is ever invented. It is a trigger
+#                                       for Free Power ONLY; the cheap night rate, solar and a forecast are never a trigger
+#   binary_sensor.ecco_auto_prices_usable   on only when the verdict is not HOLD for a price reason
+#
+# THE ARITHMETIC (per kWh of SUN energy sold now; X0 = the export price now, X1 = the HIGHEST export price tomorrow, eta = the worse of the
+# configured round trip and 0.85, wear = the owner's wear price, which must be above 0):
+#   net if all the refilling sun could have been sold  = X0 - X1 / eta - wear
+#   waste_share_needed = share of the refilling sun that must be wasted anyway for a sale to pay = clamp(1 - (X0 - wear) * eta / X1, 0, 1)
+#   X0 - wear <= 0                  -> NOT_WORTH (nothing helps)
+#   waste_share_needed = 0          -> WORTH_ON_PRICE (tomorrow's sun fetches clearly less than today's sale)
+#   0 < waste_share_needed < 1      -> ONLY_WITH_WASTED_SUN (the honest answer at a flat price)
+# Install: a package file under /config/packages, then a template and helper reload. Rollback: delete the file and reload; nothing else
+# reads it (the arranger and the dashboards that will read it are not installed). The Octopus ids are the site placeholders the renderer
+# (tools/ecco_site_render.py) fills in.
+
+input_text:
+  ecco_accepted_export_tariff_code:
+    name: ECCO Accepted Export Tariff Code
+    max: 60
+    mode: text
+  ecco_accepted_import_tariff_code:
+    name: ECCO Accepted Import Tariff Code
+    max: 60
+    mode: text
+
+template:
+  - sensor:
+      # Today's export rates: the same coverage rule as sensor.ecco_today_import_rates (contiguous from local midnight to the next local midnight,
+      # 23, 24 or 25 hours; a slot with no readable start, end or price is ignored). Prices only for a whole day, never a partial one.
+      - name: ECCO Today Export Rates
+        unique_id: ecco_today_export_rates
+        icon: mdi:currency-gbp
+        availability: >-
+          {{ state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_day_rates', 'rates') is iterable and state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_day_rates', 'rates') is not string and state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_day_rates', 'rates') is not mapping }}
+        state: >-
+          {%- set ns = namespace(p=[]) -%}
+          {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_day_rates', 'rates') -%}
+          {%- if rl is iterable and rl is not string and rl is not mapping -%}
+            {%- for r in rl -%}
+              {%- if r is mapping -%}
+                {%- set s = as_timestamp(r.get('start'), none) -%}
+                {%- set e = as_timestamp(r.get('end'), none) -%}
+                {%- set v = r.get('value_inc_vat') | float(none) -%}
+                {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endif -%}
+          {%- set day0 = now().replace(hour=0, minute=0, second=0, microsecond=0) -%}
+          {%- set t0 = as_timestamp(day0) -%}
+          {%- set t1 = as_timestamp(day0 + timedelta(days=1)) -%}
+          {%- set c = namespace(cur=t0, n=0) -%}
+          {%- for s, e, v in (ns.p | sort) -%}
+            {%- if s < t1 and e > t0 -%}
+              {%- set c.n = c.n + 1 -%}
+              {%- if s <= c.cur + 1 and e > c.cur -%}{%- set c.cur = e -%}{%- endif -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ 'full' if (c.n > 0 and c.cur >= t1 - 1) else ('partial' if c.n > 0 else 'none') }}
+        attributes:
+          stats: >-
+            {%- set ns = namespace(p=[]) -%}
+            {%- set rl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_day_rates', 'rates') -%}
+            {%- if rl is iterable and rl is not string and rl is not mapping -%}
+              {%- for r in rl -%}
+                {%- if r is mapping -%}
+                  {%- set s = as_timestamp(r.get('start'), none) -%}
+                  {%- set e = as_timestamp(r.get('end'), none) -%}
+                  {%- set v = r.get('value_inc_vat') | float(none) -%}
+                  {%- if s is number and e is number and e > s and v is number and v == v -%}{%- set ns.p = ns.p + [[s, e, v]] -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {%- set day0 = now().replace(hour=0, minute=0, second=0, microsecond=0) -%}
+            {%- set t0 = as_timestamp(day0) -%}
+            {%- set t1 = as_timestamp(day0 + timedelta(days=1)) -%}
+            {%- set c = namespace(cur=t0, n=0, lo=none, hi=none) -%}
+            {%- for s, e, v in (ns.p | sort) -%}
+              {%- if s < t1 and e > t0 -%}
+                {%- set c.n = c.n + 1 -%}
+                {%- set c.lo = v if (c.lo is none or v < c.lo) else c.lo -%}
+                {%- set c.hi = v if (c.hi is none or v > c.hi) else c.hi -%}
+                {%- if s <= c.cur + 1 and e > c.cur -%}{%- set c.cur = e -%}{%- endif -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {%- set full = c.n > 0 and c.cur >= t1 - 1 -%}
+            {{ {
+              'coverage': 'full' if full else ('partial' if c.n > 0 else 'none'),
+              'slots': c.n,
+              'expected_slots': ((t1 - t0) / 1800) | round(0) | int,
+              'price_min': ((c.lo * 100) | round(4)) if (full and c.lo is number) else none,
+              'price_max': ((c.hi * 100) | round(4)) if (full and c.hi is number) else none,
+              'tariff_code': state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_day_rates', 'tariff_code')
+            } }}
+
+      # The age (seconds) of the oldest day-rate event the verdict rests on: today's export day event and, when tomorrow's is published,
+      # tomorrow's. An event entity's state is the time it last fired. Unavailable when today's cannot be read as a time.
+      - name: ECCO Auto Price Age
+        unique_id: ecco_auto_price_age
+        unit_of_measurement: s
+        icon: mdi:clock-alert-outline
+        availability: >-
+          {{ as_timestamp(states('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_day_rates'), none) is number }}
+        state: >-
+          {%- set a = as_timestamp(states('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_day_rates'), none) -%}
+          {%- set b = as_timestamp(states('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates'), none) -%}
+          {%- set n = as_timestamp(now()) -%}
+          {%- set ages = [(n - a)] + ([(n - b)] if b is number else []) -%}
+          {{ ((ages | max) | round(0) | int) if ((ages | max) >= 0) else 0 }}
+        attributes:
+          today_age_s: >-
+            {%- set a = as_timestamp(states('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_day_rates'), none) -%}
+            {{ ((as_timestamp(now()) - a) | round(0) | int) if a is number else none }}
+          tomorrow_age_s: >-
+            {%- set b = as_timestamp(states('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates'), none) -%}
+            {{ ((as_timestamp(now()) - b) | round(0) | int) if b is number else none }}
+          limit_s: "{{ 1980 }}"
+
+      # Is the live tariff the one the owner accepted? NOT_SET: nothing accepted yet (blank helper). CHANGED: a code differs from the accepted one,
+      # so everything holds until the owner accepts the new code. UNREADABLE: a live code cannot be read.
+      - name: ECCO Auto Tariff Acceptance
+        unique_id: ecco_auto_tariff_acceptance
+        icon: mdi:file-certificate-outline
+        state: >-
+          {%- set xl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_day_rates', 'tariff_code') -%}
+          {%- set il = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'tariff_code') -%}
+          {%- set xa = states('input_text.ecco_accepted_export_tariff_code') | trim -%}
+          {%- set ia = states('input_text.ecco_accepted_import_tariff_code') | trim -%}
+          {%- set bad = ['', 'unknown', 'unavailable', 'none'] -%}
+          {%- if xl is not string or xl | trim | lower in bad or il is not string or il | trim | lower in bad -%}UNREADABLE
+          {%- elif xa | lower in bad or ia | lower in bad -%}NOT_SET
+          {%- elif xa != (xl | trim) or ia != (il | trim) -%}CHANGED
+          {%- else -%}ACCEPTED{%- endif -%}
+        attributes:
+          export_matches: >-
+            {%- set xl = state_attr('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_day_rates', 'tariff_code') -%}
+            {{ (xl is string) and ((states('input_text.ecco_accepted_export_tariff_code') | trim) != '') and ((states('input_text.ecco_accepted_export_tariff_code') | trim) == (xl | trim)) }}
+          import_matches: >-
+            {%- set il = state_attr('event.octopus_energy_electricity_your_meter_serial_your_import_mpan_current_day_rates', 'tariff_code') -%}
+            {{ (il is string) and ((states('input_text.ecco_accepted_import_tariff_code') | trim) != '') and ((states('input_text.ecco_accepted_import_tariff_code') | trim) == (il | trim)) }}
+
+      # The worth-it verdict. It reads the export rates, the wear price and the efficiency; it reads NO import price, so a purchase at the cheap
+      # rate can never be counted (a test pins this). Any hold wins: HOLD says why in `holds`, and no figure then stands for a decision.
+      - name: ECCO Auto Export Value
+        unique_id: ecco_auto_export_value
+        icon: mdi:scale-balance
+        state: >-
+          {%- set x0 = states('sensor.ecco_export_rate') | float(none) -%}
+          {%- set age = states('sensor.ecco_auto_price_age') | float(none) -%}
+          {%- set today = state_attr('sensor.ecco_today_export_rates', 'stats') -%}
+          {%- set x1 = states('sensor.ecco_next_day_maximum_export_rate') | float(none) -%}
+          {%- set wear = states('input_number.ecco_battery_wear_cost') | float(none) -%}
+          {%- set rt = states('input_number.ecco_round_trip_efficiency') | float(none) -%}
+          {%- set ok = x0 is number and x0 == x0 and x0 > 0 and age is number and age >= 0 and age <= 1980
+                       and today is mapping and today.get('coverage') == 'full' and today.get('price_max') is number
+                       and is_state('binary_sensor.ecco_next_day_export_tariff_ready', 'on') and x1 is number and x1 > 0
+                       and states('sensor.ecco_auto_tariff_acceptance') == 'ACCEPTED'
+                       and wear is number and wear > 0 and rt is number and rt >= 70 and rt <= 100 -%}
+          {%- if not ok -%}HOLD
+          {%- else -%}
+            {%- set eta = [rt / 100, 0.85] | min -%}
+            {%- set need = [[1 - (x0 - wear) * eta / x1, 0] | max, 1] | min -%}
+            {%- if (x0 - wear) <= 0 -%}NOT_WORTH
+            {%- elif need <= 0 -%}WORTH_ON_PRICE
+            {%- elif need < 1 -%}ONLY_WITH_WASTED_SUN
+            {%- else -%}NOT_WORTH{%- endif -%}
+          {%- endif -%}
+        attributes:
+          holds: >-
+            {%- set age = states('sensor.ecco_auto_price_age') | float(none) -%}
+            {%- set today = state_attr('sensor.ecco_today_export_rates', 'stats') -%}
+            {%- set wear = states('input_number.ecco_battery_wear_cost') | float(none) -%}
+            {%- set rt = states('input_number.ecco_round_trip_efficiency') | float(none) -%}
+            {%- set x0 = states('sensor.ecco_export_rate') | float(none) -%}
+            {%- set h = namespace(l=[]) -%}
+            {%- if not (x0 is number and x0 == x0 and x0 > 0) -%}{%- set h.l = h.l + ['EXPORT_PRICE_UNREADABLE'] -%}{%- endif -%}
+            {%- if not (age is number and age >= 0 and age <= 1980) -%}{%- set h.l = h.l + ['PRICE_STALE_OR_UNREADABLE'] -%}{%- endif -%}
+            {%- if not (today is mapping and today.get('coverage') == 'full' and today.get('price_max') is number) -%}{%- set h.l = h.l + ['TODAY_EXPORT_RATES_INCOMPLETE'] -%}{%- endif -%}
+            {%- if not is_state('binary_sensor.ecco_next_day_export_tariff_ready', 'on') or not (states('sensor.ecco_next_day_maximum_export_rate') | float(none)) is number -%}{%- set h.l = h.l + ['TOMORROW_EXPORT_RATES_NOT_PUBLISHED'] -%}{%- endif -%}
+            {%- if states('sensor.ecco_auto_tariff_acceptance') != 'ACCEPTED' -%}{%- set h.l = h.l + ['TARIFF_CODE_' ~ states('sensor.ecco_auto_tariff_acceptance')] -%}{%- endif -%}
+            {%- if not (wear is number and wear > 0) -%}{%- set h.l = h.l + ['WEAR_NOT_SET'] -%}{%- endif -%}
+            {%- if not (rt is number and rt >= 70 and rt <= 100) -%}{%- set h.l = h.l + ['EFFICIENCY_UNREADABLE'] -%}{%- endif -%}
+            {{ h.l }}
+          export_now_p: >-
+            {%- set v = states('sensor.ecco_export_rate') | float(none) -%}{{ v if (v is number and v == v) else none }}
+          export_today_min_p: >-
+            {%- set s = state_attr('sensor.ecco_today_export_rates', 'stats') -%}{{ s.get('price_min') if s is mapping else none }}
+          export_today_max_p: >-
+            {%- set s = state_attr('sensor.ecco_today_export_rates', 'stats') -%}{{ s.get('price_max') if s is mapping else none }}
+          export_tomorrow_min_p: >-
+            {%- set v = states('sensor.ecco_next_day_minimum_export_rate') | float(none) -%}{{ v if (v is number and v == v) else none }}
+          export_tomorrow_max_p: >-
+            {%- set v = states('sensor.ecco_next_day_maximum_export_rate') | float(none) -%}{{ v if (v is number and v == v) else none }}
+          flat_export: >-
+            {%- set s = state_attr('sensor.ecco_today_export_rates', 'stats') -%}
+            {%- set a = states('sensor.ecco_next_day_minimum_export_rate') | float(none) -%}
+            {%- set b = states('sensor.ecco_next_day_maximum_export_rate') | float(none) -%}
+            {{ (s is mapping and s.get('price_min') is number and s.get('price_max') is number and a is number and b is number
+                and s.get('price_min') == s.get('price_max') and a == b and a == s.get('price_min')) }}
+          efficiency_used: >-
+            {%- set rt = states('input_number.ecco_round_trip_efficiency') | float(none) -%}
+            {{ ([rt / 100, 0.85] | min) if (rt is number and rt >= 70 and rt <= 100) else none }}
+          wear_p: >-
+            {%- set wear = states('input_number.ecco_battery_wear_cost') | float(none) -%}{{ wear if (wear is number and wear > 0) else none }}
+          net_if_refill_is_sold_p: >-
+            {%- set x0 = states('sensor.ecco_export_rate') | float(none) -%}
+            {%- set x1 = states('sensor.ecco_next_day_maximum_export_rate') | float(none) -%}
+            {%- set wear = states('input_number.ecco_battery_wear_cost') | float(none) -%}
+            {%- set rt = states('input_number.ecco_round_trip_efficiency') | float(none) -%}
+            {%- if x0 is number and x1 is number and x1 > 0 and wear is number and wear > 0 and rt is number and rt >= 70 and rt <= 100 -%}
+              {{ ((x0 - x1 / ([rt / 100, 0.85] | min) - wear) | round(2)) }}
+            {%- else -%}{{ none }}{%- endif -%}
+          waste_share_needed: >-
+            {%- set x0 = states('sensor.ecco_export_rate') | float(none) -%}
+            {%- set x1 = states('sensor.ecco_next_day_maximum_export_rate') | float(none) -%}
+            {%- set wear = states('input_number.ecco_battery_wear_cost') | float(none) -%}
+            {%- set rt = states('input_number.ecco_round_trip_efficiency') | float(none) -%}
+            {%- if x0 is number and x1 is number and x1 > 0 and wear is number and wear > 0 and rt is number and rt >= 70 and rt <= 100 -%}
+              {{ ([[1 - (x0 - wear) * ([rt / 100, 0.85] | min) / x1, 0] | max, 1] | min) | round(3) }}
+            {%- else -%}{{ none }}{%- endif -%}
+          import_price_used: "{{ false }}"
+          advice_only: "{{ true }}"
+
+  - sensor:
+      # A12: the free-electricity session source. Read-only. UNVERIFIED id and shape: the session list is expected as the attribute `joined_events`,
+      # a list of {start, end} (the same shape tariff.py reads). Any row that is not readable makes the whole list UNREADABLE (never "none").
+      - name: ECCO Auto Free Session
+        unique_id: ecco_auto_free_session
+        icon: mdi:flash-outline
+        state: >-
+          {%- set e = states('binary_sensor.octopus_energy_free_electricity_session') -%}
+          {%- set ev = state_attr('binary_sensor.octopus_energy_free_electricity_session', 'joined_events') -%}
+          {%- set n = as_timestamp(now()) -%}
+          {%- if e in ['unknown', 'unavailable', '', 'None'] and ev is none -%}NO_SOURCE
+          {%- elif ev is none or ev is string or ev is mapping or ev is not iterable -%}UNREADABLE
+          {%- else -%}
+            {%- set k = namespace(bad=false, cur=false, nxt=false) -%}
+            {%- for r in ev -%}
+              {%- if r is mapping -%}
+                {%- set s0 = as_timestamp(r.get('start'), none) -%}
+                {%- set s1 = as_timestamp(r.get('end'), none) -%}
+                {%- if s0 is number and s1 is number and s1 > s0 -%}
+                  {%- if s0 <= n and n < s1 -%}{%- set k.cur = true -%}
+                  {%- elif s0 > n and s0 <= n + 172800 -%}{%- set k.nxt = true -%}{%- endif -%}
+                {%- else -%}{%- set k.bad = true -%}{%- endif -%}
+              {%- else -%}{%- set k.bad = true -%}{%- endif -%}
+            {%- endfor -%}
+            {%- if k.bad -%}UNREADABLE{%- elif k.cur -%}RUNNING{%- elif k.nxt -%}ANNOUNCED{%- else -%}NONE_AHEAD{%- endif -%}
+          {%- endif -%}
+        attributes:
+          start: >-
+            {%- set ev = state_attr('binary_sensor.octopus_energy_free_electricity_session', 'joined_events') -%}
+            {%- set n = as_timestamp(now()) -%}
+            {%- set b = namespace(t=none) -%}
+            {%- if ev is iterable and ev is not string and ev is not mapping -%}
+              {%- for r in ev -%}
+                {%- if r is mapping -%}
+                  {%- set s0 = as_timestamp(r.get('start'), none) -%}
+                  {%- set s1 = as_timestamp(r.get('end'), none) -%}
+                  {%- if s0 is number and s1 is number and s1 > s0 and n < s1 and s0 <= n + 172800 and (b.t is none or s0 < b.t) -%}{%- set b.t = s0 -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {{ (b.t | timestamp_local) if b.t is number else none }}
+          end: >-
+            {%- set ev = state_attr('binary_sensor.octopus_energy_free_electricity_session', 'joined_events') -%}
+            {%- set n = as_timestamp(now()) -%}
+            {%- set b = namespace(t=none, e=none) -%}
+            {%- if ev is iterable and ev is not string and ev is not mapping -%}
+              {%- for r in ev -%}
+                {%- if r is mapping -%}
+                  {%- set s0 = as_timestamp(r.get('start'), none) -%}
+                  {%- set s1 = as_timestamp(r.get('end'), none) -%}
+                  {%- if s0 is number and s1 is number and s1 > s0 and n < s1 and s0 <= n + 172800 and (b.t is none or s0 < b.t) -%}{%- set b.t = s0 -%}{%- set b.e = s1 -%}{%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+            {%- endif -%}
+            {{ (b.e | timestamp_local) if b.e is number else none }}
+          trigger_for: free_power_only
+          advice_only: "{{ true }}"
+
+  - binary_sensor:
+      # On only while the verdict is readable (not HOLD): the prices are live, whole-day, on an accepted tariff, with a wear price and an efficiency.
+      - name: ECCO Auto Prices Usable
+        unique_id: ecco_auto_prices_usable
+        icon: mdi:check-decagram-outline
+        state: >-
+          {{ states('sensor.ecco_auto_export_value') in ['WORTH_ON_PRICE', 'ONLY_WITH_WASTED_SUN', 'NOT_WORTH'] }}
