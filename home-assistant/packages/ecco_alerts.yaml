@@ -1152,10 +1152,38 @@ automation:
           t: "{{ as_timestamp(now()) | int(0) }}"
           by: "{{ trigger.event.data.get('device_id', 'phone') if trigger.event.data is mapping else 'phone' }}"
 
+  # ---- H2-RS-01 (25 Dec 2026): the alert latches reach the disk when they change --------------------------------------------------------------------------
+  # Home Assistant writes its restored-state file (core.restore_state) at a graceful stop and every 15 minutes. After a HARD KILL (a power cut) the four latch helpers came back as they were at the
+  # LAST write (measured in the isolated Home Assistant, restart suite section C): a latch raised after it was lost (an event alert with no condition sensor behind it leaves no trace) and a latch the
+  # owner had already reset could come back on. This automation asks Home Assistant to write that file one second after any latch changes, on or off (several changes inside the second give ONE write), so
+  # the stored copy is never more than about a second behind. The ONLY service is homeassistant.save_persistent_states: it writes Home Assistant's own state file and nothing of ours, and it is called
+  # with continue_on_error; nothing else waits for it, so a failure here changes no alert. It never clears or sets a latch. The second half of the fix is in the start-up resync below (an
+  # acknowledged alert whose condition is still on turns its latch on again, from the dongle's own state). STATED LIMIT: a kill inside the one second, or an event alert with no condition behind it
+  # that is raised and killed within that second, is still lost.
+  - id: ecco_alert_latch_persist
+    alias: "ECCO ALERT - write the alert latches to disk when one changes (power-cut safe)"
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id:
+          - input_boolean.ecco_alert_deadman_latched
+          - input_boolean.ecco_alert_hazard_latched
+          - input_boolean.ecco_alert_supervisor_latched
+          - input_boolean.ecco_alert_recovery_latched
+        to:
+          - "on"
+          - "off"
+    actions:
+      - delay: "00:00:01"
+      - action: homeassistant.save_persistent_states
+        continue_on_error: true
+
   # ---- HA-274: look again 60 s after Home Assistant starts and after an automation reload ------------------------------------------------------------------
   # Persistent notifications live in memory and an edge can be missed while Home Assistant is down: re-raise every alert whose condition is on, dismiss the notices of
   # those that are off, and re-arm the runner timers with the 60 s grace when a session is open. HA-12: an alert that was raised AND acknowledged before the restart
-  # (its key was listed and the acknowledgement is newer than the last raise) comes back as its notice and its key only, without a new critical push or loop. A drill
+  # (its key was listed and the acknowledgement is newer than the last raise) comes back as its notice and its key only, without a new critical push or loop. H2-RS-01 (25 Dec 2026): for an ALARM or CRITICAL
+  # the latch of its family is turned ON again at the same moment, from the dongle's own state (the condition reads on now), because after a hard kill the stored copy of the latch can be older than the
+  # alert; this only ever turns a latch on, it never clears one (a latch the dongle's condition still holds is therefore never lost, and only the owner's reset clears it). A drill
   # never survives a restart: the drill label is cleared here (HA-01).
   - id: ecco_alert_ha_start_resync
     alias: "ECCO ALERT - resync 60 s after Home Assistant starts or automations reload"

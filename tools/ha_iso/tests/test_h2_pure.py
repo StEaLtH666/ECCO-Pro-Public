@@ -158,6 +158,7 @@ check("the scripts suite lists the round 2 sections and each has a function", al
 check("the clocks suite lists the scheduled start, the missed schedule and the clock change sections with a clock each", all(n in SCK.SECTIONS and n in SCK.SECTION_CLOCKS and hasattr(SCK, "s_" + n) for n in ("sched_fp", "sched_dump", "sched_missed", "dst_spring")), str(SCK.SECTIONS))
 check("the clock change sections run in Europe/London and the clock change nights are real ones (28 Mar and 31 Oct 2027)", SCK.SECTION_FLAGS["dst_spring"] == ["--tz", "Europe/London"] and SCK.SECTION_CLOCKS["dst_spring"].startswith("2027-03-28") and SCK.SECTION_CLOCKS_NOT_RUNNABLE["dst_autumn"].startswith("2027-10-30T23:2") and "dst_autumn" not in SCK.SECTION_CLOCKS, "")
 check("the restart suite has the unattended-after-kill section", "unattended_hard" in SRS.SECTIONS and hasattr(SRS, "s_unattended_hard"), str(SRS.SECTIONS))
+check("the restart suite has the hard-kill sections of H2-RS-01 (a latch kept, and an old copy of a latch turned on again from the dongle) in this order", SRS.SECTIONS.index("hardkill") + 1 == SRS.SECTIONS.index("hardkill_derive") and hasattr(SRS, "s_hardkill_derive"), str(SRS.SECTIONS))
 check("nine mutations are defined and the two new ones name checks of the fallback section", len(RMU.MUTATIONS) == 9 and {m[0] for m in RMU.MUTATIONS} >= {"M8_replace_phrase", "M9_high_water_reset"}, str([m[0] for m in RMU.MUTATIONS]))
 
 print("-- the runner")

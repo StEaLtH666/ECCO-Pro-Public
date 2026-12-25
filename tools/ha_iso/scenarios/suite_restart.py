@@ -5,16 +5,18 @@ recorded for THIS config: nothing is written) at chosen states, and what came ba
 
   A  quiet graceful restart: every helper restored, no spurious alert, the time trust and the start gates close first and open only when trusted, the readiness returns
   B  latched alert (acknowledged), session open: graceful restart: the latch is kept (fail closed), an acknowledged alert does not ring again, the owner is told once
-  C  hard kill with a latch set a moment ago and NOT yet in the restore state file: what is lost (MEASURED), and what the 60 s resync brings back
+  C  hard kill with a latch set a moment ago (H2-RS-01, fixed 25 Dec 2026: the latch-persist automation writes the restore state a second after a latch changes): is it KEPT, and is a reset kept
+  C2 hard kill with an OLD copy of a latch in the restore state while the dongle still holds its recovery latch: the 60 s resync turns the latch on again from the dongle's state, never clears one
   D  a recorder that is busy: hard kill during a burst of state writes; the database integrity, the unclean-shutdown handling, the history before the kill
   E  a Gentle lease open on the simulated dongle: graceful restart: supervision never reaches SUSPECT, no alert, the lease is untouched
   F  the owner's unattended allowance on: what the readiness reads after a restart and how long until it is back
 
 The simulated dongle is a SEPARATE device and keeps running (its own state file); it is never restarted here. Evidence class of everything: SIMULATED.
-Sections (--only): quiet, latched, hardkill, recorder, lease, unattended.
+Sections (--only): quiet, latched, hardkill, hardkill_derive, recorder, lease, unattended.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from pathlib import Path
@@ -24,7 +26,7 @@ from .lab import Lab, dz
 
 NAME = "restart"
 BUILD = {"clock": "2026-12-15T02:30:00+00:00", "seed": "permissive_cfe3643"}
-SECTIONS = ["quiet", "latched", "hardkill", "recorder", "lease", "unattended", "unattended_hard"]      # run on one instance; "smartdeye" needs its own build (SECTION_BUILD) and is run by the runner
+SECTIONS = ["quiet", "latched", "hardkill", "hardkill_derive", "recorder", "lease", "unattended", "unattended_hard"]      # run on one instance; "smartdeye" needs its own build (SECTION_BUILD) and is run by the runner
 HELPER_DOMAINS = ("input_boolean.", "input_number.", "input_text.", "input_datetime.", "input_select.", "timer.")
 VOLATILE = ("timer.", "input_datetime.ecco_alert_raised_at", "input_datetime.ecco_start_inhibit_sync_last_ok")      # plus every capture of the Home Assistant start (*_ha_start: they hold the time of the start by design)
 MISSED_TOLD_HELPERS = ("input_text.ecco_nightly_last_result", "input_text.ecco_nightly_last_attempt")      # written by the once-only missed-night notice (see diff_helpers)
@@ -148,11 +150,10 @@ def s_hardkill(c) -> None:
     c = make_ctx(lab, rec)
     c.clean()
     rs = lab.cfg / ".storage" / "core.restore_state"
-    t_file = rs.stat().st_mtime if rs.exists() else 0
     lab.run_script("ecco_alert_raise", {"key": "ALR_GRID_RETICKED_WHILE_LATCHED", "level": "CRITICAL", "text": "A test of an EVENT alert (no condition sensor behind it)."})
     time.sleep(3.0)
     latches_before = c.latches()
-    age_file = round(time.time() - t_file)
+    age_file = round(time.time() - rs.stat().st_mtime) if rs.exists() else -1
     r = lab.restart("kill9", down_s=8.0)
     rec.check("hard.up", "the instance starts after kill -9 (the namespace relay and pid files cleaned by the tool)", bool((r.get("start") or {}).get("running")), r)
     time.sleep(5.0)
@@ -160,7 +161,9 @@ def s_hardkill(c) -> None:
     now = c2.latches()
     rec.note(f"the restore state file was {age_file} s old at the kill; the latch before: {latches_before}; after: {now}; alert_active {lab.state('binary_sensor.ecco_alert_active')}")
     lost = latches_before.get("hazard") == "on" and now.get("hazard") != "on"
-    rec.check("hard.latch", "MEASURED: an alert latch set after the last restore-state write and before a hard kill (power loss) is KEPT", not lost, (latches_before, now))
+    stale_on = sorted(k for k, v in now.items() if v == "on" and latches_before.get(k) != "on")
+    rec.check("hard.latch", "MEASURED: an alert latch set a few seconds before a hard kill (power loss) is KEPT (the latch-persist automation had the restore state written a second after it was set)", not lost, (latches_before, now))
+    rec.check("hard.reset_kept", "MEASURED: the latches the owner's reset left OFF (c.clean() runs the reset just before) are still OFF after the hard kill: no stale latch comes back", not stale_on, (stale_on, latches_before, now))
     if lost:
         rec.defect("H2-RS-01", "MINOR", "UNATTENDED", "After a hard kill of Home Assistant (power loss, kernel kill) the alert latches (input_boolean) come back as they were at the LAST restore-state write (at the last graceful stop or the 15-minute dump), not as they were: a latch raised after it is LOST (an EVENT alert with no condition sensor behind it, such as a Grid tick changed while latched, the runner or bridge lost, leaves no trace) and a latch the owner had already reset can come back ON (a stale alert). LEVEL alerts return through the 60 s resync; the dongle's own latch is unaffected. MAJOR only if the owner relies on the event alerts unattended.",
                    "restart suite section C; core.restore_state age at the kill")
@@ -171,6 +174,74 @@ def s_hardkill(c) -> None:
     unclean = [x for x in fnd if "shut" in x["msg"].lower() and ("clean" in x["msg"].lower() or "properly" in x["msg"].lower())]
     rec.note("recorder after a hard kill: " + (unclean[0]["msg"][:200] if unclean else "no unclean-shutdown line found in the second boot's log"))
     c2.clean()
+
+
+def _stored_state(lab: Lab, entity_id: str):
+    """The state the instance's own restore-state file holds for one entity (what a hard kill leaves behind), or None."""
+    rs = lab.cfg / ".storage" / "core.restore_state"
+    for row in json.loads(rs.read_text(encoding="utf-8")).get("data", []):
+        st = row.get("state") or {}
+        if st.get("entity_id") == entity_id:
+            return st.get("state")
+    return None
+
+
+def _put_stored_state(lab: Lab, entity_id: str, value: str) -> bool:
+    """LAB ONLY: write one entry of THIS isolated instance's own restore-state file, to stand for an OLD copy (the copy of the last 15 minute dump) that a hard kill would leave behind."""
+    rs = lab.cfg / ".storage" / "core.restore_state"
+    data = json.loads(rs.read_text(encoding="utf-8"))
+    hit = False
+    for row in data.get("data", []):
+        st = row.get("state") or {}
+        if st.get("entity_id") == entity_id:
+            st["state"] = value
+            hit = True
+    if hit:
+        rs.write_text(json.dumps(data), encoding="utf-8")
+    return hit
+
+
+def s_hardkill_derive(c) -> None:
+    lab, rec = c.lab, c.rec
+    rec.section("C2 hard kill with an OLD copy of a latch in the restore state (H2-RS-01: the latch is turned on again from the dongle's state, never cleared)")
+    c = make_ctx(lab, rec)
+    c.clean()
+    time.sleep(4.0)                      # the reset's own latch changes are written to the restore state a second later
+    m = c.mark()
+    lab.scenario("recovery_latched")     # the simulated dongle (a separate device, it keeps running) holds its recovery latch
+    got = c.wait_event("ALR_RECOVERY_REQUIRED", "RAISE", m, 25)
+    rec.check("derive.raise", "the dongle holds its recovery latch: the recovery alarm is raised and the recovery latch is on", bool(got) and c.latches()["recovery"] == "on", (len(got), c.latches()))
+    lab.ha.fire_event("mobile_app_notification_action", {"action": "ECCO_ACK", "device_id": "owner_phone"})
+    time.sleep(5.0)                      # the acknowledgement settles and the restore state is written a second after the latch change
+    stored = _stored_state(lab, "input_boolean.ecco_alert_recovery_latched")
+    rec.check("derive.stored", "the restore state file already holds the recovery latch ON a few seconds after it was set (the latch-persist automation, not the 15 minute dump)", stored == "on", stored)
+    ok_save, err_save = lab.try_call("homeassistant", "save_persistent_states")          # puts the acknowledgement and the listed key into the stored copy as well (the lab's own call)
+    rec.check("derive.service", "the real Home Assistant has the service homeassistant.save_persistent_states (the lab calls it once itself so that the acknowledgement is in the stored copy too)", ok_save, err_save)
+    flipped = _put_stored_state(lab, "input_boolean.ecco_alert_recovery_latched", "off")
+    rec.check("derive.stale", "the lab put an OLD copy into the restore state: the recovery latch reads OFF there (what a kill before the write would leave), the alarm is acknowledged and its key is listed",
+              flipped and _stored_state(lab, "input_boolean.ecco_alert_recovery_latched") == "off" and "RECOVERY_REQUIRED" in c.keys(), (flipped, c.keys()))
+    lab.clear_logs()
+    r = lab.restart("kill9", down_s=8.0)
+    rec.check("derive.up", "the instance starts after kill -9", bool((r.get("start") or {}).get("running")), r)
+    facts = after_start(lab, rec, "derive", 85.0)
+    c2 = make_ctx(lab, rec)
+    now = c2.latches()
+    rec.check("derive.latch", "after the 60 s resync the recovery latch is ON again, turned on from the dongle's own recovery latch although the restore state said OFF", now["recovery"] == "on", (now, facts["events"][:6]))
+    crit = [p for p in lab.notify() if ((p.get("data") or {}).get("push") or {}).get("interruption-level") == "critical" and "RECOVERY_REQUIRED" in (p.get("title") or "")]
+    rec.check("derive.noring", "the alarm had been acknowledged before the kill: the resync lists it again without a new critical push", not crit, [p.get("title") for p in crit][:3])
+    rec.check("derive.spurious", "no alert is raised after the kill that is not true at the end of the watch", not facts["spurious"], facts["spurious"])
+    lab.scenario("normal_night")
+    c2.clean()
+    time.sleep(4.0)
+    # never cleared by a start: an OLD copy that says ON while the owner had reset it and the dongle reports nothing
+    flipped = _put_stored_state(lab, "input_boolean.ecco_alert_hazard_latched", "on")
+    rec.check("derive.stale_on", "the lab put an OLD copy into the restore state: the hazard latch reads ON there although the owner reset it and the dongle holds nothing", flipped, flipped)
+    r = lab.restart("kill9", down_s=8.0)
+    rec.check("derive.up2", "the instance starts after kill -9", bool((r.get("start") or {}).get("running")), r)
+    after_start(lab, rec, "derive2", 75.0)
+    c3 = make_ctx(lab, rec)
+    rec.check("derive.noclear", "the start never clears a latch: the hazard latch the old copy said ON stays ON until the owner's reset (fail closed; the only way it can come back after a reset is a kill inside the second before the write)", c3.latches()["hazard"] == "on", c3.latches())
+    c3.clean()
 
 
 def s_recorder(c) -> None:

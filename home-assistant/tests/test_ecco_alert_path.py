@@ -45,13 +45,19 @@ NAMES = ("ecco_recovery_gate", "ecco_alert_helpers", "ecco_alert_scripts", "ecco
 ALL_CALLS: list[tuple] = []
 
 
+SAVE = "homeassistant.save_persistent_states"      # H2-RS-01: the one service of the latch-persist automation (it writes Home Assistant's own state file)
+
+
 def aw(**kw):
-    return W.wp2_world(*NAMES, **kw)
+    s = W.wp2_world(*NAMES, **kw)
+    s.services.setdefault(SAVE, True)
+    return s
 
 
 def aws(**kw):
     """A world 65 s after the start: the 60 s start-up resync (which re-raises, and so restarts the escalation clock) is already over."""
     s = W.wp2_world(*NAMES, **kw)
+    s.services.setdefault(SAVE, True)
     s.advance(65)
     return s
 
@@ -1884,11 +1890,124 @@ check(f"PIN: after an automation reload with 11.2 kW still on, the resync lists 
       and latches(s)["hazard"] == "off" and not pushes(s, "critical"), f"{PIN_WHY}. Found: {[(x['event'], x['level']) for x in _again]} {s.state('input_text.ecco_alert_keys')} {latches(s)}")
 done(s)
 
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [13] H2-RS-01
+T.section("13 H2-RS-01: the alert latches survive a hard kill (written to disk when they change, turned on again from the dongle's state, never cleared)")
+LATCH_HELPERS = [f"input_boolean.ecco_alert_{f}_latched" for f in ("deadman", "hazard", "supervisor", "recovery")]
+_pers = {a["id"]: a for a in DOCS["ecco_alerts"]["automation"]}.get("ecco_alert_latch_persist") or {}
+_pt = _pers.get("triggers") or []
+check("H2-RS-01: the persist automation exists, mode restart, and triggers on exactly the four latch helpers changing to on or to off (and on nothing else)",
+      _pers.get("mode") == "restart" and len(_pt) == 1 and _pt[0].get("trigger") == "state" and list(_pt[0].get("entity_id") or []) == LATCH_HELPERS and list(_pt[0].get("to") or []) == ["on", "off"], str(_pt))
+_pa = _pers.get("actions") or []
+check("H2-RS-01: its actions are a delay of one second and the state-file write with continue_on_error, and nothing else (it sets and clears no latch)",
+      len(_pa) == 2 and _pa[0].get("delay") == "00:00:01" and _pa[1].get("action") == SAVE and _pa[1].get("continue_on_error") is True and "data" not in _pa[1] and "target" not in _pa[1], str(_pa))
+
+
+def pw(**kw):
+    """A started world 65 s after the start whose state-file write is recorded: (time, the four latches at that moment)."""
+    s = aws(**kw)
+    s.saves = []
+    s.services[SAVE] = lambda ids, data, _s=s: _s.saves.append((_s.t, latches(_s)))
+    return s
+
+
+EVENT_ALERT = {"key": "ALR_GRID_RETICKED_WHILE_LATCHED", "level": "CRITICAL", "text": "A test of an event alert with no condition sensor behind it.", "event": "REPEAT"}
+s = pw()
+check("H2-RS-01: a quiet world writes the state file never (nothing changes a latch)", s.saves == [])
+s.run_script("ecco_alert_raise", dict(EVENT_ALERT))
+t_raise = s.t
+s.advance(0.5)
+n_half = len(s.saves)
+s.advance(1.0)
+check("H2-RS-01: an event alert that sets a latch asks for the state-file write one second later, ONCE, and the latch is already on in the stored copy (not before the second is over)",
+      n_half == 0 and len(s.saves) == 1 and s.saves[0][1]["hazard"] == "on" and 0.9 <= s.saves[0][0] - t_raise <= 1.6, f"{n_half} {s.saves} {t_raise}")
+s.advance(100)
+check("H2-RS-01: the escalation loop's own work (repeating pushes, text writes) triggers no further write", len(s.saves) == 1, str(len(s.saves)))
+s.run_script("ecco_alert_reset", {"verified_at_display": True})
+s.advance(3)
+check("H2-RS-01: the owner's reset (several latches off in one action) gives ONE more write and every latch is already off in the stored copy, so a stale latch the owner reset cannot come back after a kill",
+      len(s.saves) == 2 and s.saves[1][1] == {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "off"}, str(s.saves))
+done(s)
+s = pw()
+s.run_script("ecco_alert_raise", {"key": "ALR_F4_FIRED", "level": "ALARM", "text": "t"})
+s.advance(0.3)
+s.run_script("ecco_alert_raise", {"key": "ALR_DONGLE_FLAGS", "level": "ALARM", "text": "t", "event": "REPEAT"})
+s.advance(3)
+check("H2-RS-01: two latch changes inside the second give ONE write (mode restart)", len(s.saves) == 1, str(s.saves))
+done(s)
+# a state-file write that does not exist (an older Home Assistant) or fails must change nothing else: the alert, its latch and its push all happen, and only the persist run is aborted
+s = W.wp2_world(*NAMES)
+s.advance(65)
+s.run_script("ecco_alert_raise", dict(EVENT_ALERT))
+s.advance(75)
+check("H2-RS-01: without the state-file service the alert still latches and its critical push repeats; the only trace is the aborted persist run",
+      latches(s)["hazard"] == "on" and len(pushes(s, "critical")) >= 3 and any("ServiceNotFound" in w for w in s.warnings), f"{latches(s)} {len(pushes(s, 'critical'))} {s.warnings[:3]}")
+done(s)
+# the start-up resync turns the latch of a still-true, ACKNOWLEDGED alarm on again: after a hard kill the stored copy of the latch can be older than the alert
+s = pw()
+s.set_state(LEASEOD, "on")
+s.advance(2)
+ACK(s)
+s.advance(40)
+check("H2-RS-01: before the kill the latch of the recovery family is on (a lease-overdue alarm, acknowledged)", latches(s)["recovery"] == "on" and latches(s)["hazard"] == "off")
+s.set_state("input_boolean.ecco_alert_recovery_latched", "off")       # what the old copy of the stored state says after a hard kill
+n_push = len(pushes(s, "critical"))
+s.notifications.clear()
+s.fire_event("automation_reloaded", {})
+s.advance(70)
+check("H2-RS-01: after the resync the latch is ON again, from the dongle's state, with no new critical push and no new loop (the alarm had been acknowledged); only its own family is turned on",
+      latches(s) == {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "on"} and len(pushes(s, "critical")) == n_push and "LEASE_OVERDUE" in s.state("input_text.ecco_alert_keys").split(";"), f"{latches(s)} {n_push} {len(pushes(s, 'critical'))}")
+check("H2-RS-01: and that change is written to disk too", s.saves and s.saves[-1][1]["recovery"] == "on", str(s.saves[-2:]))
+done(s)
+# the family follows the alert: a dongle-flag alarm (hazard family) acknowledged, its latch lost, comes back as the hazard latch only
+s = pw()
+s.set_state("binary_sensor.ecco_gentle_alert_operator", "on")
+s.advance(2)
+ACK(s)
+s.advance(40)
+s.set_state("input_boolean.ecco_alert_hazard_latched", "off")
+s.fire_event("automation_reloaded", {})
+s.advance(70)
+check("H2-RS-01: a dongle-flag alarm (hazard family) whose latch was lost comes back as the hazard latch only", latches(s) == {"deadman": "off", "hazard": "on", "supervisor": "off", "recovery": "off"}, str(latches(s)))
+done(s)
+# NEVER cleared: a latch whose condition has gone (an event alert, or a level alert the dongle no longer reports) stays on through the resync, and so does one the dongle still holds
+s = pw()
+s.run_script("ecco_alert_raise", dict(EVENT_ALERT))
+s.advance(2)
+ACK(s)
+s.advance(40)
+s.set_state(LEASEOD, "on")
+s.advance(2)
+ACK(s)
+s.advance(2)
+s.set_state(LEASEOD, "off")
+s.advance(2)
+s.fire_event("automation_reloaded", {})
+s.advance(70)
+check("H2-RS-01: the resync never clears a latch: the event alert's hazard latch and the recovery latch of an alarm whose condition is gone both stay on until the owner's reset",
+      latches(s)["hazard"] == "on" and latches(s)["recovery"] == "on", str(latches(s)))
+check("H2-RS-01: no write after the resync asked for a latch to be off (every stored copy keeps the latches that were on)", all(sv[1]["hazard"] == "on" for sv in s.saves), str(s.saves))
+done(s)
+# a WARN or an INFO whose condition is on never gets a latch from the quiet path (it has none)
+s = pw()
+s.set_state(LEASEOD, "on")
+s.advance(2)
+ACK(s)
+s.advance(40)
+s.set_state("input_boolean.ecco_alert_recovery_latched", "off")
+s.set_state(GP, "10700")
+s.advance(130)
+s.fire_event("automation_reloaded", {})
+s.advance(70)
+check("H2-RS-01: the latch is turned on only for an ALARM or CRITICAL: the 10.5 kW WARN that is open at the resync adds no latch of its own", latches(s)["hazard"] == "off" and latches(s)["recovery"] == "on", str(latches(s)))
+done(s)
+
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------- [9] never
 T.section("9 never a write to the dongle or the inverter")
 names = sorted({c[1] for c in ALL_CALLS})
-ok_prefix = ("input_text.", "input_boolean.", "input_datetime.", "input_number.", "timer.", "persistent_notification.", "notify.mobile_app_OWNER_PHONE")
-check("across every scenario the only services called are helpers, timers, notifications and the phone", all(n.startswith(ok_prefix) for n in names), str(names))
+ok_prefix = ("input_text.", "input_boolean.", "input_datetime.", "input_number.", "timer.", "persistent_notification.", "notify.mobile_app_OWNER_PHONE", SAVE)
+check("across every scenario the only services called are helpers, timers, notifications, the phone and (H2-RS-01) Home Assistant's own state-file write", all(n.startswith(ok_prefix) for n in names), str(names))
+check("H2-RS-01: the state-file write is the only homeassistant. service of the three packages and it is called only by the latch-persist automation",
+      _re0.findall(r"homeassistant\.[a-z_]+", "\n".join(_re0.sub(r"(?m)^\s*#.*$", "", t) for t in FILES.values())) == [SAVE], str(_re0.findall(r"homeassistant\.[a-z_]+", allt)))
 check("no esphome, button, switch, number or select call in any scenario", not [n for n in names if n.startswith(("esphome", "button", "switch", "number", "select", "script.turn"))])
 check("the model recorded no unregistered service and no template error", True)
 

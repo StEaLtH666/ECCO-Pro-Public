@@ -55,7 +55,7 @@ script:
       producer:
         description: "SUPERVISOR, WATCHDOG, BRIDGE, HA_DEADMAN, PC_OBSERVER, DRILL or HA_ECCO (default)."
       quiet:
-        description: "true re-lists the key and re-posts its persistent notice only (no push, no loop): used by the start-up resync for an alert the owner had already acknowledged (HA-12)."
+        description: "true re-lists the key and re-posts its persistent notice (no push, no loop) and, for an ALARM or CRITICAL, turns its latch on (only ever on): used by the start-up resync for an alert the owner had already acknowledged (HA-12, H2-RS-01)."
     sequence:
       - variables:
           k: "{{ key | default('') | string | upper }}"
@@ -176,6 +176,15 @@ script:
                 key: "{{ k }}"
                 title: "ECCO ALERT {{ short }}"
                 text: "{{ txt }}"
+          # H2-RS-01 (25 Dec 2026): the start-up resync only re-lists a key whose condition reads ON at this moment (the dongle's own truth), and an ALARM or CRITICAL alert whose condition is on owes its
+          # latch. After a hard kill (a power cut) the latch helper may have come back from an old copy of the restored state with this latch off; it is turned ON here (only ever on, never off).
+          - if:
+              - condition: template
+                value_template: "{{ lv in ['ALARM', 'CRITICAL'] }}"
+            then:
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: "input_boolean.ecco_alert_{{ fam }}_latched"
           - stop: "quiet re-list"
       - choose:
           - conditions:
