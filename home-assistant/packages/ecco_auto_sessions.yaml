@@ -21,7 +21,8 @@
 #
 # THE PLAN (sensor.ecco_auto_plan_free_power: PLAN;<start epoch>;<minutes>;<source>;<power W> or one reason word). Never above a limit, whatever the advice or the price says:
 #   power     the lowest of the permission's highest power, the PROVEN power of the evidence record, and the effective grid charge limit (sensor.ecco_config_maximum_grid_charge_power, which must be readable and above 0)
-#   start     at least the permission's lead minutes after now, rounded UP to a 5 minute boundary, inside the permission's allowed hours (a window over midnight is read correctly)
+#   start     at least the permission's lead minutes after now, rounded UP to a 5 minute boundary, inside the permission's allowed hours (read as LOCAL clock time of the start and of the end, so a
+#             day on which the clocks change is read correctly, and a window over midnight too)
 #   source    PRICE: the published import price (sensor.ecco_import_rates_ahead) is at or below 0 p for EVERY half-hour of the WHOLE run. The 0 is fixed in code, whatever any helper says; a slot with no price,
 #             a gap, or a price above 0 ends the candidate. Never the cheap night rate, never solar, never a forecast, never a last-known price.
 #             TEST: the owner's one-use TEST PERIOD (script.ecco_auto_declare_test): a dated period of 5 to 15 minutes, only while the permission is a same-day one (given less than 24 hours before its end), cleared when it
@@ -147,7 +148,6 @@ template:
           {%- set cap = states('sensor.ecco_config_battery_capacity') | float(0) -%}
           {%- set given = as_timestamp(states('input_datetime.ecco_auto_perm_free_power_given_at'), 0) -%}
           {%- set until = as_timestamp(states('input_datetime.ecco_auto_perm_free_power_until'), 0) -%}
-          {%- set midnight = as_timestamp(now().replace(hour=0, minute=0, second=0, microsecond=0)) | int -%}
           {%- if not (power > 0 and mmax > 0 and from_m >= 0 and to_m >= 0 and from_m != to_m and lead >= 1800) -%}NO_LIMITS
           {%- elif not (soc >= 0 and soc <= 100 and cap > 0) -%}BATTERY_UNREADABLE
           {%- elif not (en_left > 0) -%}NO_ENERGY_LEFT
@@ -160,9 +160,10 @@ template:
             {%- set ts = as_timestamp(states('input_datetime.ecco_auto_test_start'), 0) | int(0) -%}
             {%- set tm = states('input_number.ecco_auto_test_minutes') | float(0) | int(0) -%}
             {%- if test_ok and ts >= earliest and ts <= nowt + 172800 and tm >= 5 and tm <= 15 -%}
-              {%- set ts_min = ((ts - midnight) // 60) % 1440 -%}
-              {%- set te_min = ts_min + tm -%}
-              {%- set inside = (ts_min >= from_m and te_min <= to_m) if from_m < to_m else (ts_min >= from_m or te_min <= to_m) -%}
+              {%- set ts_min = (ts | timestamp_custom('%H') | int(0)) * 60 + (ts | timestamp_custom('%M') | int(0)) -%}
+              {%- set te_ts = ts + tm * 60 -%}
+              {%- set te_min = (te_ts | timestamp_custom('%H') | int(0)) * 60 + (te_ts | timestamp_custom('%M') | int(0)) -%}
+              {%- set inside = (ts_min >= from_m and te_min <= to_m and te_min >= ts_min) if from_m < to_m else (ts_min >= from_m or te_min <= to_m) -%}
               {%- set run_min = [tm, mmax, room_min, en_min] | min -%}
               {%- if inside and run_min >= 5 -%}
                 {%- set ns.found = 'PLAN;' ~ ts ~ ';' ~ run_min ~ ';TEST;' ~ power -%}
@@ -197,9 +198,11 @@ template:
                     {%- set st = [run[0], earliest] | max | int -%}
                     {%- set st = (((st + 299) // 300) * 300) -%}
                     {%- set win_min = ((run[1] - st) // 60) | int -%}
-                    {%- set st_min = ((st - midnight) // 60) % 1440 -%}
+                    {%- set st_min = (st | timestamp_custom('%H') | int(0)) * 60 + (st | timestamp_custom('%M') | int(0)) -%}
                     {%- set run_min = [mmax, win_min, room_min, en_min] | min -%}
-                    {%- set in_ok = ((st_min >= from_m and (st_min + run_min) <= to_m) if from_m < to_m else (st_min >= from_m or (st_min + run_min) <= to_m)) -%}
+                    {%- set en_ts = st + run_min * 60 -%}
+                    {%- set en_loc = (en_ts | timestamp_custom('%H') | int(0)) * 60 + (en_ts | timestamp_custom('%M') | int(0)) -%}
+                    {%- set in_ok = ((st_min >= from_m and en_loc <= to_m and en_loc >= st_min) if from_m < to_m else (st_min >= from_m or en_loc <= to_m)) -%}
                     {%- if win_min >= 15 and run_min >= 15 and in_ok -%}
                       {%- set ns.found = 'PLAN;' ~ st ~ ';' ~ run_min ~ ';PRICE;' ~ power -%}
                     {%- endif -%}

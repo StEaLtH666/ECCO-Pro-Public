@@ -330,6 +330,28 @@ w, ha = world()
 w.set("input_number.ecco_auto_perm_free_power_runs_today", "1.0")
 w.set("input_text.ecco_auto_perm_free_power_last_day", "2026-12-28")
 check("a day with the runs used up is not VALID, so the plan limits do not matter: the arranger's automation will not call", w.state(PERMS) == "USED_UP")
+# days on which the clocks change: allowed hours are read as LOCAL clock time of the start and of the end
+from zoneinfo import ZoneInfo  # noqa: E402
+LONDON = ZoneInfo("Europe/London")
+
+
+def dst_plan(start, day, free, frm, to):
+    with S.local_zone(LONDON):
+        w, ha = world(start=start, free=None, perm=False)
+        T.give_permission(ha, w, from_hhmm=frm, to_hhmm=to)
+        run(w, 60)
+        set_rates(w, free[0], free[1], day=day)
+        return plan_of(w), w.state(PLAN), S.parse_local(f"{day} {free[0]}:00")
+
+
+pl, raw, want = dst_plan("2027-03-27 20:00:00", "2027-03-28", ("03:00", "05:00"), "02:30", "06:00")
+check("spring-forward day (28 Mar 2027, 01:00 becomes 02:00): a free window 03:00-05:00 BST inside allowed hours 02:30-06:00 is planned at 03:00 local", pl is not None and pl["start"] == want and pl["minutes"] == 60, raw)
+pl, raw, want = dst_plan("2027-03-27 20:00:00", "2027-03-28", ("03:00", "05:00"), "03:30", "06:00")
+check("and the same window with allowed hours from 03:30 is not planned at 03:00 (the clock reads 03:00, not 02:00)", pl is None or pl["start"] > want, raw)
+pl, raw, want = dst_plan("2027-10-30 20:00:00", "2027-10-31", ("03:00", "03:30"), "02:30", "03:30")
+check("fall-back day (31 Oct 2027, 02:00 becomes 01:00): a 30 minute free window 03:00-03:30 GMT inside allowed hours 02:30-03:30 is planned", pl is not None and pl["start"] == want and pl["minutes"] == 30, raw)
+pl, raw, want = dst_plan("2027-10-30 20:00:00", "2027-10-31", ("03:00", "03:30"), "02:30", "03:20")
+check("and with allowed hours ending 03:20 it is not (the run would end at 03:30 local)", pl is None, raw)
 # the owner test period
 w, ha = world(free=("13:00", "15:00"))
 set_rates(w, "05:00", "06:00")
@@ -768,6 +790,14 @@ def battery_sess(sess: dict) -> list[str]:
         arrange(ha, w)
         if armed_n(w) != 0:
             bad.append("allowed hours")
+        with S.local_zone(LONDON):
+            w, ha = world(pk, start="2027-03-27 20:00:00", free=None, perm=False)
+            T.give_permission(ha, w, from_hhmm="02:30", to_hhmm="06:00")
+            run(w, 60)
+            set_rates(w, "03:00", "05:00", day="2027-03-28")
+            pl = plan_of(w)
+            if pl is None or pl["start"] != L("03:00", "2027-03-28"):
+                bad.append("allowed hours are read as local clock time on a day the clocks change")
         w, ha = world(pk, free=("13:00", "15:00"))
         set_rates(w, "05:00", "06:00")
         call(ha, w, "ecco_auto_declare_test", user=OWNER, start="2026-12-28 14:30:00", minutes=10, confirm=True)
@@ -836,6 +866,7 @@ SM = [
     ("the 5 point margin is dropped", "{%- set room_wh = (100 - soc - 5) / 100 * cap * 1000 -%}", "{%- set room_wh = (100 - soc) / 100 * cap * 1000 -%}"),
     ("the energy a day is ignored", "{%- set en_min = ((en_left / power) * 60) | int(0) -%}", "{%- set en_min = 9999 -%}"),
     ("the allowed hours are ignored", "{%- if win_min >= 15 and run_min >= 15 and in_ok -%}", "{%- if win_min >= 15 and run_min >= 15 -%}"),
+    ("the allowed hours are read in elapsed minutes since midnight, not local clock time", "{%- set st_min = (st | timestamp_custom('%H') | int(0)) * 60 + (st | timestamp_custom('%M') | int(0)) -%}", "{%- set st_min = (((st - (as_timestamp(now().replace(hour=0, minute=0, second=0, microsecond=0)) | int)) // 60) % 1440) -%}"),
     ("the longest run is ignored", "{%- set run_min = [mmax, win_min, room_min, en_min] | min -%}", "{%- set run_min = [win_min, room_min, en_min] | min -%}"),
     ("a test period needs no same-day permission", " and (until - given) <= 86400 and given > 0 -%}", " -%}"),
     ("the day is not counted before the booking", "          - action: script.ecco_auto_perm_count_run\n            data:\n              function: free_power\n              energy_wh: \"{{ (power * mins / 60) | round(0) | int }}\"\n", ""),
