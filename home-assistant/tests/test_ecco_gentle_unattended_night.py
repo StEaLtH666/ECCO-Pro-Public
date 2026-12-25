@@ -9,7 +9,7 @@ can be restarted in the middle of the night (a clean restart restores the helper
   [2] night     one whole unattended night 23:55 to 05:45: one start, plans every 5 minutes, the dongle ends it, the report of the morning is true and quiet
   [3] restarts  Home Assistant restarts before the window, inside the 5 minute wait, in the middle of the request, in the middle of the night, and loses power (crash)
   [4] drops     the dongle link drops before the start, for a few minutes in the night, and for longer than the dongle's 20 minute plan bound
-  [5] others    clock untrusted, battery already full, a lowered register 230 on record, an owner edit of the TOU table before and during the lease, an unexplained change in the night,
+  [5] others    clock changes (the two nights of 2027), clock untrusted, battery already full, a lowered register 230 on record, an owner edit of the TOU table before and during the lease, an unexplained change in the night,
                 a START the dongle accepts late
   [6] report    the morning report: every claim is read (restored only when the dongle says so), an early end, a lease nobody can see end, a stale note, a spent note
   [7] mutation  single changes of the new logic, each caught by the scenario written for it
@@ -567,6 +567,15 @@ EV.s.states["input_text.ecco_nightly_last_attempt"] = (str(int(at_local("00:30")
 core, text = tonight_for(EV, WIN())
 check("1.w this window already attempted: ASKED", core.startswith("ASKED|") and "already been dealt with" in text, f"{core} {text!r}")
 check("1.x no template error and no warning of the model", EV.clean(), clean_detail(EV))
+# the morning after: the window is over and none is due for 12 hours
+ID = Night(t0=at_local("05:35"))
+ID.run_to("05:40")
+s_, b_, t_ = tonight(ID)
+check("1.y at 05:40 (the window is over, none is due for 12 hours) tonight reads IDLE, said in words", s_ == "IDLE" and t_ == "No Gentle charge is due in the next 12 hours.", f"{s_} {b_} {t_!r}")
+ID.s.set("input_boolean.ecco_gentle_automation_enabled", "off")
+ID.s.settle()
+s_, b_, t_ = tonight(ID)
+check("1.y and with the automation switch off at 05:40 it reads NOT_READY: IDLE does not hide a lapse at any hour", s_ == "NOT_READY" and "AUTOMATION_DISABLED" in b_.split(","), f"{s_} {b_}")
 
 # ======================================================================================================================================================
 T.section("2 one whole unattended night, 23:55 to 05:45 (worst re-render order of the minute tick)")
@@ -746,6 +755,37 @@ check("5.8 a START that is never confirmed (two requests, 90 s each): GAVE UP, a
       and "cannot say that nothing was changed" in note8 and "Nothing was changed" not in note8 and len(a) == 1 and "The start was not confirmed" in a[0]["text"] and "cheap-rate" not in a[0]["text"]
       and W.text_problems(a[0]["text"]) == [], f"{res!r} {note8!r} {a}")
 
+# 5.9 the two clock-change nights of 2027 in the real zone of the owner (Europe/London): spring 27 to 28 Mar 2027 (01:00 to 02:00), autumn 30 to 31 Oct 2027 (02:00 to 01:00)
+from zoneinfo import ZoneInfo  # noqa: E402
+
+
+def zoned_night(day: str, start_hhmm: str, **kw) -> Night:
+    return Night(t0=S_.parse_local(f"{day} {start_hhmm}:00"), **kw)
+
+
+def zrun(n: Night, day: str, hhmm: str):
+    n.s.run_until(S_.parse_local(f"{day} {hhmm}:00"))
+    n.s.settle()
+
+
+with S_.local_zone(ZoneInfo("Europe/London")):
+    for label, d0, d1, d2 in (("spring", "2027-03-27", "2027-03-28", "2027-03-29"), ("autumn", "2027-10-30", "2027-10-31", "2027-11-01")):
+        n = zoned_night(d0, "21:50")
+        zrun(n, d0, "22:00")
+        s_, b_, t_ = tonight(n)
+        check(f"5.9 {label}: at 22:00 the evening of the clock-change night reads NOT_READY with CLOCK_CHANGE in words (the night is not asked for)", s_ == "NOT_READY" and "CLOCK_CHANGE" in b_.split(",")
+              and "spans a clock change" in t_, f"{s_} {b_} {t_!r}")
+        zrun(n, d1, "00:50")
+        a = n.alerts()
+        check(f"5.9 {label}: at 00:30 nothing is asked of the dongle, the result says SKIPPED CLOCK_CHANGE, ONE quiet INFO message", n.dongle.presses == [] and n.dongle.plans == [] and n.result().startswith("SKIPPED CLOCK_CHANGE")
+              and len(a) == 1 and a[0]["level"] == "INFO", f"{n.result()!r} {a}")
+        n = zoned_night(d1, "21:50")
+        zrun(n, d1, "22:00")
+        s_, b_, t_ = tonight(n)
+        check(f"5.9 {label}: the night after reads READY at 22:00", s_ == "READY" and b_ == "NONE", f"{s_} {b_}")
+        zrun(n, d2, "00:50")
+        check(f"5.9 {label}: and the night after starts at 00:30 as usual", len(n.dongle.presses) == 1 and n.dongle.active and n.result().startswith("STARTED"), f"{n.result()!r}")
+
 # ======================================================================================================================================================
 T.section("6 the morning report, claim by claim")
 
@@ -856,6 +896,14 @@ def scn_tonight(text: str) -> list[str]:
     return out
 
 
+def scn_idle(text: str) -> list[str]:
+    n = Night(t0=at_local("05:35"), nightly_text=text)
+    n.run_to("05:40")
+    n.s.set("input_boolean.ecco_gentle_automation_enabled", "off")
+    n.s.settle()
+    return [] if tonight(n)[0] == "NOT_READY" else ["idle hides a lapse"]
+
+
 def scn_outcome(variant: str):
     def run(text: str) -> list[str]:
         n = end_world(variant, text)
@@ -915,6 +963,7 @@ def scn_note_scope(text: str) -> list[str]:
 run_mutant("tonight: PLAN_INVALID is never dropped", "(t == 'PLAN_INVALID' and ((wok and c[5] == '0') or nogrid)", "(False and t == 'PLAN_INVALID' and ((wok and c[5] == '0') or nogrid)", scn_tonight)
 run_mutant("tonight: PLAN_INVALID is dropped whatever the plan inputs say", " and plan.startswith('BAD;WINDOW_UNDERIVABLE')) -%}", ") -%}", scn_tonight)
 run_mutant("tonight: the stale Home Assistant start record is not a blocker", "{%- if not cap_known -%}{%- set ns.l = ns.l + ['HA_START_UNKNOWN'] -%}{%- endif -%}", "", scn_tonight)
+run_mutant("tonight: IDLE hides every other blocker", "{%- if nogrid and (ns.l | length) == 0 -%}IDLE", "{%- if nogrid -%}IDLE", scn_idle)
 run_mutant("report: the settings are claimed put back without the dongle's word", "restored: \"{{ wait.completed }}\"", "restored: \"{{ true }}\"", scn_outcome("no_confirm"))
 run_mutant("report: a note of any age is reported", "fresh: \"{{ (t0 | int(0)) > 0 and ((now_ts | float(0)) - (t0 | int(0))) >= 0 and ((now_ts | float(0)) - (t0 | int(0))) <= 32400 }}\"", "fresh: \"{{ true }}\"", scn_outcome("stale"))
 run_mutant("report: the note is never spent", "          value: \"\"", "          value: \"{{ states('input_text.ecco_nightly_night_note') }}\"", scn_outcome("normal"))
