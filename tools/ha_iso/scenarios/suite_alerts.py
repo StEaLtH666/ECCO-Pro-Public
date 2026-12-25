@@ -7,7 +7,7 @@ dismisses the notice but leaves the latch. Then the raise script itself (valid a
 one-loop rule, the runner webhook and dead-man, the start-up resync and the 10-minute and 5-minute timers.
 
 ORACLE: the offline suite home-assistant/tests/test_ecco_alert_path.py (its section numbers are quoted) and the approved wording tables of alertlib.APPROVED.
-Evidence class of every result: SIMULATED. Sections can be selected with  --only cat,cat2,raise,reset,esc,drill,keeps,webhook,deadman,resync,long,import.
+Evidence class of every result: SIMULATED. Sections can be selected with  --only cat,cat2,raise,reset,esc,drill,keeps,webhook,deadman,resync,long,import,outcome (outcome, 25 Dec 2026, HF-4-R2: the session-outcome restore-owed sensor on the real core, about 14 minutes).
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from .lab import SLUG, Lab, dz
 
 NAME = "alerts"
 BUILD = {"clock": "2026-12-15T02:10:00+00:00", "seed": "permissive_cfe3643"}
-SECTIONS = ["cat", "cat2", "raise", "reset", "esc", "drill", "keeps", "webhook", "deadman", "resync", "long", "import"]
+SECTIONS = ["cat", "cat2", "raise", "reset", "esc", "drill", "keeps", "webhook", "deadman", "resync", "long", "import", "outcome"]
 
 REQ, F4S, F4R = dz("binary_sensor", "ecco_recovery_required"), dz("sensor", "ecco_f4_state"), dz("sensor", "ecco_f4_last_reason")
 RST, RRS, RHB = dz("sensor", "ecco_recovery_state"), dz("sensor", "ecco_recovery_reason"), dz("sensor", "ecco_recovery_held_back")

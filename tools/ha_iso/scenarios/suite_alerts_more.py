@@ -989,3 +989,48 @@ def s_import(c) -> None:
                   lab.state(IMP_H1B) == "off" and "IMPORT_ELEVATED" not in c3.keys() and c3.only_latch(None) and not [p for p in c3.pushes(m) if "IMPORT_ELEVATED" in str(p.get("title"))],
                   (lab.state(IMP_H1B), c3.keys(), [((x["data"] or {}).get("event")) for x in ev3]))
         c3.clean()
+
+
+def s_outcome(c) -> None:
+    """HF-4-R2 (25 Dec 2026) on the REAL engine: the restore-owed sensor of the session outcome package reads its OWN published state. A refused Start ("REJECTED - Free Power already
+    active", which the dongle leaves over a stuck restore status and, in a lockout, never rewrites) must keep a notice that already stands, and must never start one. The offline model is
+    recalled behaviour; this section is the first run of that package on a real core (the self-reading template, its 10 minute delay_on and its 30 s delay_off). Free Power only (the Dump
+    sensor is the same text with the Dump words); takes about 14 minutes of real time because the owed notice needs 10 minutes of a stuck status."""
+    lab, rec = c.lab, c.rec
+    rec.section("outcome the restore-owed sensor reads its own state: a refused Start keeps a standing notice and never starts one (HF-4-R2)")
+    key = "ALR_FREE_POWER_RESTORE_OWED"
+    owed = "binary_sensor.ecco_session_outcome_free_power_restore_owed"
+    st, sn = dz("sensor", "free_power_status"), dz("binary_sensor", "free_power_snapshot_valid")
+    stuck = "OPERATOR DECISION REQUIRED - automatic recovery is blocked; Review Live State before retrying"
+    already = "REJECTED - Free Power already active"
+    put_back = "RESTORED OK - original inverter settings verified"
+
+    def hold(pairs, secs, until=None, every=10.0) -> bool:
+        """Write the raw states again every `every` s (an identical value is no state change) for `secs` s, or until `until()` holds; True if it held."""
+        t0 = time.time()
+        while True:
+            for e, v in pairs:
+                lab.set_raw(e, v)
+            if until is not None and until():
+                return True
+            if time.time() - t0 >= secs:
+                return bool(until()) if until is not None else False
+            time.sleep(every)
+
+    c.clean()
+    rec.check("outcome.exists", "the restore-owed sensor of Free Power exists on the real engine and reads off", lab.state(owed) == "off", lab.state(owed))
+    m = c.mark()
+    hold([(sn, "on"), (st, already)], 80.0)
+    rec.check("outcome.never", "the refusal text alone with a held snapshot starts nothing: after 80 s the sensor reads off and no event of the key exists", lab.state(owed) == "off" and not c.events(key, since=m), (lab.state(owed), len(c.events(key, since=m))))
+    got_on = hold([(sn, "on"), (st, stuck)], 700.0, until=lambda: lab.state(owed) == "on")
+    got = c.wait_event(key, "RAISE", m, 20)
+    rec.check("outcome.raise", "a stuck restore status with the snapshot held turns the sensor on after 10 minutes and raises ONE WARN", got_on and len(got) == 1 and (got[0]["data"] or {}).get("level") == "WARN", (lab.state(owed), len(got)))
+    hold([(sn, "on"), (st, already)], 100.0)
+    rec.check("outcome.kept", "a Start pressed while the lease is active (the status REJECTED - Free Power already active) keeps the standing notice: the sensor still reads on after 100 s, no CLEAR, not raised twice",
+              lab.state(owed) == "on" and not c.events(key, "CLEAR", m) and len(c.events(key, "RAISE", m)) == 1 and c.notice(key) is not None, (lab.state(owed), len(c.events(key, "CLEAR", m)), len(c.events(key, "RAISE", m))))
+    lab.set_raw(sn, "off")
+    lab.set_raw(st, put_back)
+    cl = c.wait_event(key, "CLEAR", m, 90)
+    rec.check("outcome.clear", "when the snapshot is gone and the restore is done the sensor reads off and the notice is cleared (CLEAR once)", len(cl) == 1 and lab.state(owed) == "off" and c.notice(key) is None, (len(cl), lab.state(owed)))
+    lab.set_raw(st, "Inactive")
+    c.clean()
