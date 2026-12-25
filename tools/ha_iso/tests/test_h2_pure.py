@@ -44,7 +44,7 @@ for key, (lvl, text, fam, kind) in A.APPROVED.items():
     if lvl in ("ALARM", "CRITICAL"):
         want = "deadman" if short in ("SUPERVISOR_LOST", "BRIDGE_LOST") else ("supervisor" if short == "SUPERVISOR_ALARM" else ("recovery" if short.startswith("RECOVERY") or short in ("BASELINE_TICK_OVERDUE", "LEASE_OVERDUE") else "hazard"))
     check(f"{key}: the table's latch family is the raise script's rule ({want})", fam == want, f"{fam} vs {want}")
-check("the catalogue has the 16 contract keys and the 6 additions of the package (ALR_IMPORT_ELEVATED, 20 Dec 2026, is the fifth; ALR_DRILL_EXPIRING, 23 Dec 2026, the sixth)", len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]) == 16 and len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]) == 6,
+check("the catalogue has the 16 contract keys and the 9 additions of the package (ALR_IMPORT_ELEVATED, 20 Dec 2026, is the fifth; ALR_DRILL_EXPIRING, 23 Dec 2026, the sixth; ALR_DUMP_NOT_ENDED, ALR_DUMP_DONGLE_LOST and ALR_NIGHT_CHARGE_OFF, 25 Dec 2026, D10, the seventh to the ninth)", len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]) == 16 and len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]) == 9,
       str((len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]), len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]))))
 check("ALR_DEADMAN_PRE does not promise (the 14 Dec wording 'is set to stop')", "is set to stop grid charging" in A.APPROVED["ALR_DEADMAN_PRE"][1] and "stops grid charging by itself" not in A.APPROVED["ALR_DEADMAN_PRE"][1])
 check("ALR_DONGLE_UNAVAILABLE says what happens if the dongle has failed", "if it has failed nothing is stopping grid charging" in A.APPROVED["ALR_DONGLE_UNAVAILABLE"][1])

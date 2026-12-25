@@ -482,7 +482,8 @@ script:
 
   # The owner's reset: the ONLY way an alert latch is cleared. It needs the owner's statement that the display was checked and that nothing is charging
   # that should not be, and it refuses while a condition that means "still dangerous" holds (the 11 kW import sensor among them, although its alert is only a WARN since 21 Dec 2026; the 10.5 kW import WARN
-  # ALR_IMPORT_ELEVATED does NOT block a reset, it only has its notice dismissed with the others and is listed again by its own 5 minute repeat while it still holds).
+  # ALR_IMPORT_ELEVATED does NOT block a reset, it only has its notice dismissed with the others and is listed again by its own 5 minute repeat while it still holds). Since 25 Dec 2026 (D10) it also
+  # refuses while a Dump to Grid is still on more than 15 minutes after its planned end (binary_sensor.ecco_alert_cond_dump_not_ended; an absent sensor does not block).
   # It never clears, touches or calls anything of the dongle.
   ecco_alert_reset:
     alias: "ECCO ALERT - owner reset after verification (clears the alert latches only)"
@@ -505,7 +506,8 @@ script:
              and is_state('binary_sensor.ecco_clock_dongle_ecco_recovery_unresolved_fault', 'on') == false
              and is_state('binary_sensor.ecco_alert_h1_import_high', 'off')
              and is_state('binary_sensor.ecco_alert_h4_dongle_flags', 'off')
-             and is_state('binary_sensor.ecco_alert_h5_charging_without_lease', 'off') }}
+             and is_state('binary_sensor.ecco_alert_h5_charging_without_lease', 'off')
+             and not is_state('binary_sensor.ecco_alert_cond_dump_not_ended', 'on') }}
       - if:
           - condition: or
             conditions:
@@ -568,6 +570,9 @@ script:
             - ALR_DUMP_OVERDUE
             - ALR_DONGLE_FLAGS
             - ALR_CHARGE_NO_LEASE
+            - ALR_DUMP_NOT_ENDED
+            - ALR_DUMP_DONGLE_LOST
+            - ALR_NIGHT_CHARGE_OFF
             - ALR_DRILL
           sequence:
             - action: persistent_notification.dismiss
