@@ -180,7 +180,9 @@ check("tomorrow's export higher (15 p): the share needed is above half", fresh(t
 check("the highest tomorrow price is the one used (a varying day)", fresh(tom_min=8.0, tom_max=14.0).attr(VERDICT, "net_if_refill_is_sold_p") is not None
       and abs(float(fresh(tom_min=8.0, tom_max=14.0).attr(VERDICT, "net_if_refill_is_sold_p")) - round(12 - 14 / 0.85 - 1.5, 2)) < 0.011)
 check("a price now at or below the wear price is NOT_WORTH, never a hold", fresh(export_p=1.5).state(VERDICT) == "NOT_WORTH" and fresh(export_p=1.0).state(VERDICT) == "NOT_WORTH")
-check("a share needed of 100 percent is NOT_WORTH", fresh(wear="11.5", export_p=12.0, tomorrow_p=0.60).state(VERDICT) == "NOT_WORTH")
+check("a sale that pays only if nearly all the refilling sun would be wasted is still ONLY_WITH_WASTED_SUN, with a share near 100 percent",
+      fresh(wear="11.5", export_p=12.0, tomorrow_p=0.60).state(VERDICT) == "ONLY_WITH_WASTED_SUN"
+      and float(fresh(wear="11.5", export_p=12.0, tomorrow_p=0.60).attr(VERDICT, "waste_share_needed")) > 0.99)
 check("efficiency 100 percent still uses 0.85 (the worse)", abs(float(fresh(rt="100").attr(VERDICT, "efficiency_used")) - 0.85) < 1e-9)
 check("efficiency 78 percent is used when it is worse", abs(float(fresh(rt="78").attr(VERDICT, "efficiency_used")) - 0.78) < 1e-9
       and float(fresh(rt="78").attr(VERDICT, "waste_share_needed")) > float(fresh(rt="90").attr(VERDICT, "waste_share_needed")))

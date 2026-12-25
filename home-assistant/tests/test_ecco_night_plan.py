@@ -245,8 +245,9 @@ def run_text(text: str, rec) -> World:
     return w
 
 
-m = run_text(mutated("pl <= sl + 0.000001", "pl <= sl + 1000"), bad_cases["target above the slot's"])
-check("mutant: dropping the 'never above the slot' rule is caught", m.state(ID["ecco_night_plan_status"]) != "INVALID" and world(bad_cases["target above the slot's"]).state(ID["ecco_night_plan_status"]) == "INVALID")
+m = run_text(mutated("and pl < sl and p.get('confidence')", "and p.get('confidence')"), bad_cases["PROPOSED equal to the slot"])
+check("mutant: dropping the 'a proposed plan is BELOW the slot's target' rule is caught", m.state(ID["ecco_night_plan_status"]) != "INVALID"
+      and world(bad_cases["PROPOSED equal to the slot"]).state(ID["ecco_night_plan_status"]) == "INVALID")
 m = run_text(mutated("p.get('applies_nothing') is sameas true and ", ""), bad_cases["applies_nothing false"])
 check("mutant: dropping the applies_nothing check is caught", m.state(ID["ecco_night_plan_status"]) != "INVALID" and world(bad_cases["applies_nothing false"]).state(ID["ecco_night_plan_status"]) == "INVALID")
 m = run_text(mutated("elif n > ut", "elif n > ut + 10 ** 9"), plan)

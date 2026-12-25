@@ -96,8 +96,9 @@ check("the same flows in a known non-forced mode are sun", P.replay(forced, PP).
 section("[3] discharging")
 day = series(24, pv=6000.0, house=1000.0, soc0=40.0)
 after_sun = P.replay(day, PP)
-evening = series(12, pv=0.0, house=3000.0, soc0=day[-1].soc_pct)
-evening = [P.PoolSample(s.t + timedelta(hours=2), s.pv_w, s.house_w, s.grid_w, s.soc_pct) for s in evening]
+# the series' first sample carries the starting level with no flow, so it is dropped: every kept sample's level already includes its own interval
+evening = series(13, pv=0.0, house=3000.0, soc0=day[-1].soc_pct)[1:]
+evening = [P.PoolSample(s.t + timedelta(hours=1, minutes=55), s.pv_w, s.house_w, s.grid_w, s.soc_pct) for s in evening]
 st = P.replay(day + evening, PP)
 check("the house uses the sun pool first", st.sun_kwh < after_sun.sun_kwh - 1.0 and abs(st.bought_kwh - after_sun.bought_kwh) < 0.05, f"{after_sun.sun_kwh}->{st.sun_kwh}")
 big = series(60, pv=0.0, house=6000.0, soc0=70.0)
