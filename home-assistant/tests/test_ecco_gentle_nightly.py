@@ -112,8 +112,12 @@ check("no helper of the package carries `initial` anywhere", not any(isinstance(
 AUTOS = {a["id"]: a for a in PKG["automation"]}
 # changed deliberately (hafix round 3, H2-NS-01 of the isolated Home Assistant run): a THIRD automation tells a night that was missed because Home Assistant was not running at the due
 # minute (it asks for nothing and calls only the services this package already calls; test_ecco_gentle_night_integrated.py section 6 proves it). Before: exactly two automations.
-check("three automations: the R9 capture of the Home Assistant start, the nightly start request (HA-112) and the told missed night at a Home Assistant start (H2-NS-01)",
-      set(AUTOS) == {"ecco_nightly_ha_start_capture", "ecco_gentle_nightly_start", "ecco_nightly_missed_told"})
+# changed deliberately (ramp25, gentle-ha): TWO more automations that only note and tell (test_ecco_gentle_unattended_night.py proves them): the facts of tonight's lease at its start, and the report of how it ended.
+check("five automations: the R9 capture of the Home Assistant start, the nightly start request (HA-112), the told missed night at a Home Assistant start (H2-NS-01), the note of the lease at its start and the report of its end (ramp25)",
+      set(AUTOS) == {"ecco_nightly_ha_start_capture", "ecco_gentle_nightly_start", "ecco_nightly_missed_told", "ecco_gentle_night_note", "ecco_gentle_night_outcome"})
+check("ramp25: the note and the report call only the helper write, the persistent notice and the alert script, never the guarded start, and ask nothing of the dongle",
+      all(sorted({n["action"] for n in walk(AUTOS[k]) if isinstance(n, dict) and "action" in n}) in (["input_text.set_value"], ["input_text.set_value", "persistent_notification.create", "script.ecco_alert_raise"])
+          for k in ("ecco_gentle_night_note", "ecco_gentle_night_outcome")) and "script.ecco_gentle_charge_start_guarded" not in str(AUTOS["ecco_gentle_night_note"]) + str(AUTOS["ecco_gentle_night_outcome"]))
 told_a = AUTOS["ecco_nightly_missed_told"]
 check("H2-NS-01: the told-missed automation has only the Home Assistant start trigger, writes only the three helpers and notices the nightly start writes, and calls no start script",
       [tr.get("trigger") for tr in told_a["triggers"]] == ["homeassistant"] and told_a["triggers"][0].get("event") == "start"
@@ -141,8 +145,15 @@ FWTEXT = (ROOT / "firmware" / "ecco_clock_dongle_stage3_4_free_power.yaml").read
 # CHANGED DELIBERATELY (VD-07, ha5 round 5, review of 15 Dec 2026): the told-missed-night automation also reads the dongle's read-only planned-stop-owed flag (a night that ran and ended by its target
 # or its window leaves it set, as a dead-man end sets the recovery latch, and "was NOT started late" would be false for it). Before: "nothing new". The flag is read once, in that automation only, and nothing is written.
 check("every dongle entity the package reads is a TOU table field, a Gentle lease state of the existing Gentle package, or (VD-07) the read-only planned-stop-owed flag (nothing written)",
-      all(re.fullmatch(r"sensor\.ecco_clock_dongle_ecco_timezone([1-6]_(time|charge|soc))?|binary_sensor\.ecco_clock_dongle_(gentle_charge_(active|snapshot_valid|operation_in_progress|operator_needed)|free_power_active|dump_to_grid_active|ecco_planned_stop_owed)", e)
+      all(re.fullmatch(r"sensor\.ecco_clock_dongle_ecco_timezone([1-6]_(time|charge|soc))?|binary_sensor\.ecco_clock_dongle_(gentle_charge_(active|snapshot_valid|operation_in_progress|operator_needed)|free_power_active|dump_to_grid_active|ecco_planned_stop_owed)"
+                       r"|sensor\.ecco_clock_dongle_(ecco_battery_soc|gentle_charge_status|ecco_recovery_mode)", e)
           for e in ENTS), str(ENTS))
+# ramp25 (gentle-ha): three more dongle entities are READ, never written: the battery percent and the Gentle status (the note and the report of the night) and the restore mode (the sentence of tonight's readiness)
+check("ramp25: the restore mode is read only by the tonight sentence (no automation reads it), the battery percent only by the note and the report, the Gentle status only by the report and the words of an unconfirmed START",
+      PKG_TEXT.count("sensor.ecco_clock_dongle_ecco_recovery_mode") == 2 and not any("sensor.ecco_clock_dongle_ecco_recovery_mode" in str(a) for a in AUTOS.values())
+      and all("sensor.ecco_clock_dongle_ecco_battery_soc" not in str(AUTOS[k]) for k in ("ecco_nightly_ha_start_capture", "ecco_nightly_missed_told", "ecco_gentle_nightly_start"))
+      and all("sensor.ecco_clock_dongle_gentle_charge_status" not in str(AUTOS[k]) for k in ("ecco_nightly_ha_start_capture", "ecco_nightly_missed_told", "ecco_gentle_night_note"))
+      and PKG_TEXT.count("sensor.ecco_clock_dongle_gentle_charge_status") == 2)
 check("VD-07: the planned-stop-owed flag and the recovery latch are read by the told-missed-night automation and by no other automation of the package, each as a condition that must read off",
       PKG_TEXT.count("binary_sensor.ecco_clock_dongle_ecco_planned_stop_owed") == 1 and "is_state('binary_sensor.ecco_clock_dongle_ecco_planned_stop_owed', 'off')" in str(AUTOS["ecco_nightly_missed_told"])
       and "is_state('binary_sensor.ecco_recovery_latch', 'off')" in str(AUTOS["ecco_nightly_missed_told"])
