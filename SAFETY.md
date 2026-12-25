@@ -111,13 +111,20 @@ What is enforced today, and by which layer:
   it to the minimum permitted by your inverter / battery configuration**. 10% is not a universal battery-safety minimum.
 - **Dump-to-Grid** stops at a stop level you choose. The firmware refuses a stop level below 10% and the Home Assistant scripts
   bound it to 10-90% (default 25%). These are software bounds of this feature, **not** a statement of what is safe for your
-  battery. Dump-to-Grid does **not** use the configured reserve: in 0.9.0 its firmware enforces only its existing stop-level
-  bounds, not the Intelligence reserve policy. Reserve enforcement for Dump-to-Grid is deferred until it can be
-  hardware-proven.
+  battery. The dongle's firmware does **not** read your reserve: it enforces only the stop level it was given. The Home Assistant
+  start routes do read it. The scheduled Dump to Grid and the guarded Start Dump to Grid script use the *effective reserve*
+  (`sensor.ecco_plan_effective_reserve`: the larger of your reserve and a running Prepare for power cut reserve). The scheduled
+  start raises the stop level it stages to at least that reserve (rounded up, never lowered) and reads the reserve again just
+  before it presses Start; the guarded start refuses when the stop level on the dongle is below the reserve. Both refuse to start
+  when the reserve cannot be read or is not a number from 0 to 100. The Dump lease guard (a separate package, when you install
+  it) ends a running Dump if the reserve rises above the stop level the Dump latched. Limits, stated plainly: this covers ECCO's own
+  starts only, not the dongle's own Start button (release gate RG-ST3) and not an administrator; the guard is software in Home
+  Assistant and does nothing while Home Assistant is down; and after a Dump ends, the house keeps using the battery, so the
+  reserve is a limit on what ECCO sells, not a floor the battery can never fall below.
 - Home Assistant also has a reserve helper, `input_number.ecco_minimum_reserve_soc` (0-80%; you can change it at any time in
   Home Assistant, and Home Assistant keeps your value across restarts and updates; a one-time defaults automation in the core
   package sets it to a starting value of 40% when Home Assistant first starts with ECCO and never runs again, so 40% is a
-  starting value, not a limit). In 0.9.0 nothing enforces it: no firmware feature and no Home Assistant script uses it as a limit. Intelligence can take it as a run-time input, and then it can only **raise** the effective reserve, never lower it.
+  starting value, not a limit). No firmware feature uses it. The Home Assistant start scripts of the scheduled and guarded Dump to Grid use it, through the effective reserve described above, as a floor for the stop level they stage. Intelligence can take it as a run-time input, and then it can only **raise** the effective reserve, never lower it.
 - The inverter's own battery protection settings (for example its shutdown / low-battery levels) remain the final protection.
   ECCO does not change them.
 - Set the Dump-to-Grid stop level at or above your configured reserve and at or above the minimum your inverter / battery
