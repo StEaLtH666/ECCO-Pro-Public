@@ -1931,10 +1931,14 @@ done(s)
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------- [13] H2-RS-01
 T.section("13 H2-RS-01: the alert latches survive a hard kill (written to disk when they change, turned on again from the dongle's state, never cleared)")
 LATCH_HELPERS = [f"input_boolean.ecco_alert_{f}_latched" for f in ("deadman", "hazard", "supervisor", "recovery")]
+PERM = "input_boolean.ecco_gentle_unattended_allowed"
+PERMISSION_HELPERS = ["input_boolean.ecco_commissioning_session", PERM, "input_boolean.ecco_gentle_automation_enabled", "input_boolean.ecco_free_power_schedule_armed",
+                      "input_boolean.ecco_dump_to_grid_schedule_armed"]
 _pers = {a["id"]: a for a in DOCS["ecco_alerts"]["automation"]}.get("ecco_alert_latch_persist") or {}
 _pt = _pers.get("triggers") or []
-check("H2-RS-01: the persist automation exists, mode restart, and triggers on exactly the four latch helpers changing to on or to off (and on nothing else)",
-      _pers.get("mode") == "restart" and len(_pt) == 1 and _pt[0].get("trigger") == "state" and list(_pt[0].get("entity_id") or []) == LATCH_HELPERS and list(_pt[0].get("to") or []) == ["on", "off"], str(_pt))
+check("H2-RS-01: the persist automation exists, mode restart, and triggers on exactly the four latch helpers and the five owner permissions changing to on or to off (and on nothing else)",
+      _pers.get("mode") == "restart" and len(_pt) == 1 and _pt[0].get("trigger") == "state" and list(_pt[0].get("entity_id") or []) == LATCH_HELPERS + PERMISSION_HELPERS
+      and list(_pt[0].get("to") or []) == ["on", "off"], str(_pt))
 _pa = _pers.get("actions") or []
 check("H2-RS-01: its actions are a delay of one second and the state-file write with continue_on_error, and nothing else (it sets and clears no latch)",
       len(_pa) == 2 and _pa[0].get("delay") == "00:00:01" and _pa[1].get("action") == SAVE and _pa[1].get("continue_on_error") is True and "data" not in _pa[1] and "target" not in _pa[1], str(_pa))
@@ -1944,7 +1948,7 @@ def pw(**kw):
     """A started world 65 s after the start whose state-file write is recorded: (time, the four latches at that moment)."""
     s = aws(**kw)
     s.saves = []
-    s.services[SAVE] = lambda ids, data, _s=s: _s.saves.append((_s.t, latches(_s)))
+    s.services[SAVE] = lambda ids, data, _s=s: _s.saves.append((_s.t, latches(_s), {PERM: _s.state(PERM)}))
     return s
 
 
@@ -1971,6 +1975,16 @@ s.advance(0.3)
 s.run_script("ecco_alert_raise", {"key": "ALR_LEASE_OVERDUE", "level": "ALARM", "text": "t", "event": "REPEAT"})        # a latch of ANOTHER family: a second change of state inside the second
 s.advance(3)
 check("H2-RS-01: two latch changes inside the second (hazard, then recovery) give ONE write (mode restart) that already holds both", len(s.saves) == 1 and s.saves[0][1]["hazard"] == "on" and s.saves[0][1]["recovery"] == "on", str(s.saves))
+done(s)
+# the owner's permissions are written the same way: a revoked unattended allowance must not come back ON after a hard kill
+s = pw()
+s.set_state(PERM, "on")
+s.advance(2)
+n_on = len(s.saves)
+s.set_state(PERM, "off")
+s.advance(2)
+check("H2-RS-01: an owner permission turned ON and then OFF is written to disk each time, one second later, and the stored copy already holds OFF (a revoked unattended allowance cannot come back ON after a hard kill)",
+      n_on == 1 and s.saves[0][2][PERM] == "on" and len(s.saves) == 2 and s.saves[1][2][PERM] == "off", str(s.saves))
 done(s)
 # a state-file write that does not exist (an older Home Assistant) or fails must change nothing else: the alert, its latch and its push all happen, and only the persist run is aborted
 s = W.wp2_world(*NAMES)
@@ -2138,6 +2152,12 @@ def rs01_facts(docs=None):
     s.advance(3)
     out["the reset is written to disk with every latch off"] = bool(s.saves) and s.saves[-1][1] == {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "off"}
     s.saves.clear()
+    s.set_state(PERM, "on")
+    s.advance(2)
+    s.set_state(PERM, "off")
+    s.advance(2)
+    out["a revoked owner permission is written to disk with the value off"] = bool(s.saves) and s.saves[-1][2][PERM] == "off"
+    s.saves.clear()
     s.run_script("ecco_alert_raise", {"key": "ALR_F4_FIRED", "level": "ALARM", "text": "t"})
     s.advance(0.3)
     s.run_script("ecco_alert_raise", {"key": "ALR_LEASE_OVERDUE", "level": "ALARM", "text": "t", "event": "REPEAT"})            # a second latch (recovery family) inside the same second
@@ -2171,6 +2191,7 @@ _RS_MUTANTS = {
     "the persist automation reacts to a latch turning ON only (the reset is not written)": _mut_alerts(lambda d, a: a["triggers"][0].__setitem__("to", ["on"])),
     "the persist automation does not wait (every change is a write of its own)": _mut_alerts(lambda d, a: a["actions"].pop(0)),
     "the persist automation is gone": _mut_alerts(lambda d, a: d["automation"].remove(a)),
+    "the persist automation names only the four latches (a revoked owner permission is not written)": _mut_alerts(lambda d, a: a["triggers"][0].__setitem__("entity_id", a["triggers"][0]["entity_id"][:4])),
 }
 for _label, _docs in _RS_MUTANTS.items():
     _f = rs01_facts(_docs)

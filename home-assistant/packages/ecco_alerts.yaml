@@ -1296,8 +1296,11 @@ automation:
   # with continue_on_error; nothing else waits for it, so a failure here changes no alert. It never clears or sets a latch. The second half of the fix is in the start-up resync below (an
   # acknowledged alert whose condition is still on turns its latch on again, from the dongle's own state). STATED LIMIT: a kill inside the one second, or an event alert with no condition behind it
   # that is raised and killed within that second, is still lost.
+  # THE OWNER'S PERMISSIONS ARE WRITTEN THE SAME WAY (found in the same run: the stored copy is just as old for them): the commissioning session, the unattended Gentle allowance, the Gentle
+  # automation switch and the two one-shot schedule arms. An allowance the owner switched OFF could otherwise come back ON after a power cut (the dangerous direction); one switched on
+  # could come back off. The automation only names them: it never writes them, and a package that is not installed simply never changes its helper.
   - id: ecco_alert_latch_persist
-    alias: "ECCO ALERT - write the alert latches to disk when one changes (power-cut safe)"
+    alias: "ECCO ALERT - write the alert latches and the owner's permissions to disk when one changes (power-cut safe)"
     mode: restart
     triggers:
       - trigger: state
@@ -1306,6 +1309,11 @@ automation:
           - input_boolean.ecco_alert_hazard_latched
           - input_boolean.ecco_alert_supervisor_latched
           - input_boolean.ecco_alert_recovery_latched
+          - input_boolean.ecco_commissioning_session
+          - input_boolean.ecco_gentle_unattended_allowed
+          - input_boolean.ecco_gentle_automation_enabled
+          - input_boolean.ecco_free_power_schedule_armed
+          - input_boolean.ecco_dump_to_grid_schedule_armed
         to:
           - "on"
           - "off"
