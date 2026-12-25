@@ -61,8 +61,11 @@ OFF_WRITERS_EXPECTED = {
     "home-assistant/packages/ecco_schedule_gate.yaml",
     "home-assistant/packages/ecco_auto_permission.yaml",      # A7: the Off script and the Home Assistant start disarm an AUTOMATIC booking only (never an owner's)
 }
-# A8 adds the one file that may turn an armed helper ON (the session arranger); until it exists this stays empty
-ARRANGER_FILES: set[str] = set()
+# A8: the ONE file that may turn an armed helper ON (the session arranger, Free Power only), and exactly where: one call, in one script
+ARRANGER_FILE = "home-assistant/packages/ecco_auto_sessions.yaml"
+ARRANGER_FILES: set[str] = {ARRANGER_FILE}
+ARRANGER_ON_CALLS = [("ecco_auto_arrange_free_power", "input_boolean.ecco_free_power_schedule_armed")]
+ARRANGER_SCRIPT = "ecco_auto_arrange_free_power"
 
 SKIP_DIRS = {"node_modules", ".git", "__pycache__", "tests", "test", "dist", "corpus", "fixtures", ".mypy_cache"}
 
@@ -256,8 +259,25 @@ for f, docs in parsed.items():
     if res["off"]:
         off_files[f] = len(res["off"])
 check("the scan read hundreds of actions (not vacuous)", seen_actions > 400, str(seen_actions))
-check("nothing turns an armed helper ON, toggles it, applies a scene to it, names it in a template, or reaches it by area, device, label, floor or all",
+check("nothing outside the arranger file turns an armed helper ON, toggles it, applies a scene to it, names it in a template, or reaches it by area, device, label, floor or all",
       not on_total, str(on_total)[:600])
+arr_docs = parsed.get(ARRANGER_FILE, [])
+arr_on = []
+for doc in arr_docs:
+    for sid, sc in ((doc.get("script") or {}) if isinstance(doc, dict) else {}).items():
+        for n in walk(sc):
+            if isinstance(n, dict) and service_of(n) in ON_SERVICES and ARMED_RE.search(" ".join(targets_of(n)[0])):
+                arr_on.append((sid, " ".join(targets_of(n)[0])))
+    for a in ((doc.get("automation") or []) if isinstance(doc, dict) else []):
+        for n in walk(a):
+            if isinstance(n, dict) and service_of(n) in ON_SERVICES and ARMED_RE.search(" ".join(targets_of(n)[0])):
+                arr_on.append(("automation:" + str(a.get("id")), " ".join(targets_of(n)[0])))
+check("the arranger file has EXACTLY ONE route that arms a schedule: the Free Power armed helper, in script ecco_auto_arrange_free_power (never Dump, never an automation)", arr_on == ARRANGER_ON_CALLS, str(arr_on))
+callers = sorted(f for f, docs in parsed.items() for d in docs for n in walk(d) if isinstance(n, dict) and service_of(n) == "script." + ARRANGER_SCRIPT)
+check("the arranger script is called only by the arranger file's own automation (no card, dashboard, script or package calls it)", callers == [ARRANGER_FILE], str(callers))
+turn_ons = sorted(f for f, docs in parsed.items() for d in docs for n in walk(d) if isinstance(n, dict) and service_of(n) == "script.turn_on" and ARRANGER_SCRIPT in str(targets_of(n)[0]))
+check("and nothing starts it with script.turn_on", not turn_ons, str(turn_ons))
+check("the Dump arranger stub contains no arm call at all", not [n for d in arr_docs for sid, sc in (d.get("script") or {}).items() if sid == "ecco_auto_arrange_dump" for n in walk(sc) if isinstance(n, dict) and service_of(n) and service_of(n).endswith((".turn_on", ".toggle", ".press"))])
 check("the files that turn an armed helper OFF are exactly the two schedule packages and the schedule gate (a new restrictive writer must be added on purpose)",
       set(off_files) == OFF_WRITERS_EXPECTED, str(sorted(off_files)))
 dump_text = (ROOT / "home-assistant/packages/ecco_dump_to_grid_schedule.yaml").read_text(encoding="utf-8")
@@ -355,6 +375,8 @@ scene_text = f"scene:\n  - name: Evening\n    entities:\n      {FP}: \"on\"\nscr
 scene_docs = load_yaml_text(scene_text) or []
 res = analyse(scene_docs, scene_ids_holding_armed(scene_docs))
 check("the scanner catches: a scene that holds an armed helper, and applying it", bool(scene_ids_holding_armed(scene_docs)) and bool(res["on"]), str(res))
+res = analyse(load_yaml_text(PLANTS["input_boolean.turn_on"].replace("automation:\n  - id: x\n    actions:", "automation:\n  - id: x\n    actions:")) or [])
+check("a second arranger (the same call in any other file) is an ON route", bool(res["on"]), str(res))
 res = analyse(load_yaml_text(f"script:\n  s:\n    sequence:\n      - action: input_boolean.turn_off\n        target:\n          entity_id: {FP}\n") or [])
 check("a turn_off of an armed helper is not an ON route but is listed as a write", not res["on"] and res["off"] == ["input_boolean.turn_off"], str(res))
 res = analyse(load_yaml_text(f"template:\n  - sensor:\n      - name: x\n        state: \"{{{{ states('{FP}') }}}}\"\n") or [])
