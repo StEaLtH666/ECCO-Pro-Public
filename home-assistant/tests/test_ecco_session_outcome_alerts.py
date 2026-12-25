@@ -64,7 +64,9 @@ FEATURES = {
                       "FORCE RESTORE ORIGINAL FAILED - durable recovery obligation retained; Review Live State again before retrying", "FORCE RESTORE - fingerprint confirmed, writing original values",
                       "ACCEPT REFUSED - LIVE STATE CHANGED SINCE REVIEW - review again", "ACCEPT REFUSED - Phase C durable commit failed; recovery obligation retained for a safe retry",
                       "REJECTED - saved snapshot pending restore/recovery", "REJECTED - RECOVERY BLOCKED: durable recovery marker exists but its snapshot data cannot be trusted; deliberate recovery required"],
-               pressed=["FORCE RESTORE REFUSED - LIVE STATE CHANGED SINCE REVIEW - review again", "ACCEPT REFUSED - LIVE STATE CHANGED SINCE REVIEW - review again", "REJECTED - saved snapshot pending restore/recovery"],
+               pressed=["FORCE RESTORE REFUSED - LIVE STATE CHANGED SINCE REVIEW - review again", "ACCEPT REFUSED - LIVE STATE CHANGED SINCE REVIEW - review again", "REJECTED - saved snapshot pending restore/recovery",
+                        "REJECTED - Free Power already active"],       # HF-4-R2 (round 3): a Start pressed while the lease is active
+               already="REJECTED - Free Power already active",
                verified=["RESTORED OK - original inverter settings verified; durable recovery-marker clear pending, will retry", "RECOVERY RESOLVED - durable recovery-marker clear still pending; will retry",
                          "RECOVERY OBLIGATION RESOLVED - durable clear pending (will retry automatically)", "Retrying durable recovery-marker clear (recovery obligation already resolved)...",
                          # HF-4-R1: an operator put-back or accept that SUCCEEDED is never an owed restore
@@ -85,7 +87,9 @@ FEATURES = {
                         "START FAILED - export was enabled but ECCO could not durably record the lease; restoring original settings automatically"],
                  pressed=["ACCEPT FAILED - durable clear commit failed; obligation retained, try again", "REJECTED - saved snapshot pending restore/recovery",
                           "REJECTED - arm Dump to Grid Recovery Arm first",
-                          "START FAILED - verify mismatch or write error; snapshot retained - press End & Restore Now"],
+                          "START FAILED - verify mismatch or write error; snapshot retained - press End & Restore Now",
+                          "REJECTED - Dump to Grid already active"],       # HF-4-R2 (round 3): a Start pressed while the lease is active
+                 already="REJECTED - Dump to Grid already active",
                  verified=["RESTORE VERIFIED - durable clear pending; will retry automatically", "RESTORE VERIFIED - durable clear still pending; will retry automatically",
                            "RECOVERY RESOLVED OK - durable recovery marker cleared (restore was already verified)"]),
 }
@@ -585,6 +589,61 @@ def _s8d(pkg):
             done(s)
 
 
+@scenario("HF-4-R2 (round 3): a Start pressed while the lease is active (status REJECTED - ... already active, never rewritten in a lockout) keeps a notice that STANDS: not cleared, not raised twice, still re-posted every 30 minutes, cleared when the restore is done")
+def _s8e(pkg):
+    for fk in FEATURES:
+        s, f = owed_world(fk, pkg, FEATURES[fk]["stuck"][0 if fk == "dump" else 4], active="on")
+        if len(ev(s, f["owed"], "RAISE")) != 1:
+            return f"{fk}: not raised before the press ({len(ev(s, f['owed'], 'RAISE'))})"
+        s.set_state(f["status"], FEATURES[fk]["already"])
+        s.advance(65 * 60)
+        if ev(s, f["owed"], "CLEAR") or notice(s, f["owed"]) is None or len(ev(s, f["owed"], "RAISE")) != 1:
+            return f"{fk}: cleared or raised again (clear {len(ev(s, f['owed'], 'CLEAR'))}, raise {len(ev(s, f['owed'], 'RAISE'))})"
+        if len(ev(s, f["owed"], "REPEAT")) < 2:
+            return f"{fk}: the 30 minute repeat stopped after the press ({len(ev(s, f['owed'], 'REPEAT'))})"
+        if texts_ok(s, f["owed"]):
+            return texts_ok(s, f["owed"])
+        s.set_state(f["status"], "RESTORED OK - original inverter settings verified")
+        flags_off(s, fk)
+        s.advance(2 * 60)
+        if len(ev(s, f["owed"], "CLEAR")) != 1 or notice(s, f["owed"]) is not None:
+            return f"{fk}: not cleared when the restore was done"
+        done(s)
+
+
+@scenario("HF-4-R2 (round 3): the same text NEVER starts a notice: a Start pressed in a healthy run, or the text read while no notice stands, says nothing in 40 minutes (with the lease on or off), and a standing notice does not outlive the snapshot")
+def _s8f(pkg):
+    for fk in FEATURES:
+        for active in ("on", "off"):
+            s, f = owed_world(fk, pkg, FEATURES[fk]["already"], active=active, minutes=40)
+            if ev(s, f["owed"]) or notice(s, f["owed"]) is not None:
+                return f"{fk} active={active}: told from the already-active text alone ({ev(s, f['owed'])[:1]})"
+            done(s)
+        s, f = owed_world(fk, pkg, FEATURES[fk]["stuck"][0 if fk == "dump" else 4], active="on")
+        s.set_state(f["status"], FEATURES[fk]["already"])
+        s.advance(10 * 60)
+        s.set_state(f["snap"], "off")                       # the snapshot is gone (the restore was done by the dongle without a final status): the sticky rule needs the snapshot
+        s.advance(2 * 60)
+        if len(ev(s, f["owed"], "CLEAR")) != 1 or notice(s, f["owed"]) is not None:
+            return f"{fk}: a standing notice outlived the snapshot (clear {len(ev(s, f['owed'], 'CLEAR'))})"
+        done(s)
+
+
+@scenario("HF-4-R2 (round 3), STATED LIMIT pinned: a Start pressed inside the first 10 minutes of a stuck restore (before the notice stands) replaces the stuck status and nothing is told until a stuck status is read again")
+def _s8g(pkg):
+    for fk in FEATURES:
+        s, f = owed_world(fk, pkg, FEATURES[fk]["stuck"][0 if fk == "dump" else 4], active="on", minutes=5)
+        s.set_state(f["status"], FEATURES[fk]["already"])
+        s.advance(40 * 60)
+        if ev(s, f["owed"]):
+            return f"{fk}: told after an early press ({ev(s, f['owed'])[:1]}): the stated limit changed, update the header and this pin"
+        s.set_state(f["status"], FEATURES[fk]["stuck"][0 if fk == "dump" else 4])      # a stuck status is read again: the count starts and the notice stands after 10 minutes
+        s.advance(11 * 60)
+        if len(ev(s, f["owed"], "RAISE")) != 1:
+            return f"{fk}: not told once a stuck status was read again ({len(ev(s, f['owed'], 'RAISE'))})"
+        done(s)
+
+
 @scenario("HF-4: a restore that is VERIFIED with only the dongle's record clean-up pending raises nothing, with the active flag on or off (Free Power turns it off when the restore is verified); no end message either")
 def _s8c(pkg):
     for fk in FEATURES:
@@ -738,6 +797,13 @@ MUTANTS = [
     ("a refused, failed or rejected press is no longer an owed restore (the round 2 prefixes dropped)", "'RECOVERY BLOCKED', 'FORCE RESTORE', 'ACCEPT REFUSED', 'ACCEPT FAILED', 'START FAILED', 'REJECTED - SAVED SNAPSHOT PENDING', 'REJECTED - RECOVERY BLOCKED')) }}",
      "'RECOVERY BLOCKED')) }}"),
     ("the Dump arm-first refusal is no longer an owed restore (HF-4-R2: the text dropped from the Dump list)", "'REJECTED - RECOVERY BLOCKED', 'REJECTED - ARM DUMP TO GRID RECOVERY ARM FIRST'))", "'REJECTED - RECOVERY BLOCKED'))"),
+    ("a Free Power Start pressed while active clears a standing notice (the HF-4-R2 sticky rule dropped)", "(held or st.startswith(('RESTORING', 'RESTORE BLOCKED', 'RESTORE VERIFY', 'RESTORE WRITE', 'RESTORE DEFERRED', 'END DEFERRED', 'END BLOCKED', 'ACTIVATION VERIFY', 'ACTIVATION WRITE', 'OPERATOR DECISION REQUIRED', 'RECOVERY REQUIRED', 'RECOVERY BLOCKED', 'FORCE RESTORE', 'ACCEPT REFUSED', 'ACCEPT FAILED', 'START FAILED', 'REJECTED - SAVED SNAPSHOT PENDING', 'REJECTED - RECOVERY BLOCKED')))",
+     "(st.startswith(('RESTORING', 'RESTORE BLOCKED', 'RESTORE VERIFY', 'RESTORE WRITE', 'RESTORE DEFERRED', 'END DEFERRED', 'END BLOCKED', 'ACTIVATION VERIFY', 'ACTIVATION WRITE', 'OPERATOR DECISION REQUIRED', 'RECOVERY REQUIRED', 'RECOVERY BLOCKED', 'FORCE RESTORE', 'ACCEPT REFUSED', 'ACCEPT FAILED', 'START FAILED', 'REJECTED - SAVED SNAPSHOT PENDING', 'REJECTED - RECOVERY BLOCKED')))"),
+    ("a Dump Start pressed while active clears a standing notice (the HF-4-R2 sticky rule dropped)", "{%- set held = is_state('binary_sensor.ecco_session_outcome_dump_restore_owed', 'on') and st.startswith('REJECTED - DUMP TO GRID ALREADY ACTIVE') -%}",
+     "{%- set held = false -%}"),
+    ("the already-active text starts a Free Power notice by itself (the standing-notice condition dropped)", "is_state('binary_sensor.ecco_session_outcome_free_power_restore_owed', 'on') and st.startswith('REJECTED - FREE POWER ALREADY ACTIVE')", "st.startswith('REJECTED - FREE POWER ALREADY ACTIVE')"),
+    ("the already-active text starts a Dump notice by itself (the standing-notice condition dropped)", "is_state('binary_sensor.ecco_session_outcome_dump_restore_owed', 'on') and st.startswith('REJECTED - DUMP TO GRID ALREADY ACTIVE')", "st.startswith('REJECTED - DUMP TO GRID ALREADY ACTIVE')"),
+    ("a standing notice outlives its snapshot (the snapshot condition dropped for the sticky text)", "{{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'on') and (held or", "{{ (held or is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'on')) and (held or"),
     ("a FORCE RESTORE that succeeded is told as an owed restore (the SUCCESS exclusion dropped)", "          {%- set st = '' if (st.startswith('FORCE RESTORE') and 'SUCCESS' in st) else st -%}\n          {{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid'",
      "          {{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid'"),
     ("a verified restore with a clean-up pending is told as owed (RESTORE alone as a prefix)", "('RESTORING', 'RESTORE BLOCKED'", "('RESTORE', 'RESTORING', 'RESTORE BLOCKED'"),
