@@ -2136,7 +2136,7 @@ def rs01_facts(docs=None):
     s = aw_at(W.START, docs)
     s.services.setdefault(SAVE, True)
     s.saves = []
-    s.services[SAVE] = lambda ids, data, _s=s: _s.saves.append((_s.t, latches(_s)))
+    s.services[SAVE] = lambda ids, data, _s=s: _s.saves.append((_s.t, latches(_s), {PERM: _s.state(PERM)}))
     s.advance(65)
     out = {}
     s.set_state(LEASEOD, "on")
