@@ -20,6 +20,8 @@ Everything else is **read-only**, including the export-limit register (245), bat
 
 There is **no automatic optimiser** that decides, on its own, to change these. Writes happen when you start an action, or when a schedule that **you configured and armed** starts one. A scheduled action runs unattended once armed, so treat arming a schedule as a decision to let ECCO write while you are not watching.
 
+> **In preparation, not installed, off by default.** The repository now holds an offline build of an *optional* standing permission for **Free Power** only: you would give it, with two taps, for a limited time and inside limits you choose; ECCO could then book one dated run at a time through the same schedule, only while every check reads good, and it can never give, renew or widen the permission itself (a Home Assistant restart suspends it until you resume it, and one tap switches it off and ends an automatic run). Automatic **Dump to Grid** is parked and cannot be given. Until the owner has proved the function, accepted the rule text and installed it, the paragraph above stays exactly true, and nothing in this note changes what ECCO does today.
+
 ## 2. What the writes can do in practice
 
 These are consequences of the settings, not hypothetical software faults:

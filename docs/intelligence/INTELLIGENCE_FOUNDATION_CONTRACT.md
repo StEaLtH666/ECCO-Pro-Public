@@ -281,6 +281,40 @@ write, firmware change, reserve helper write, clock write, unattended Dump (A10-
 RESTORED_MOCK}`; **PREPARED is a record only**: no HA write, no Review start, no staging of ACS1 helpers. `Precondition`
 ids and `RefusalCode`s complete it. The vocabulary acts on nothing.
 
+### 7.1 A10-P: the rule for an automatic Free Power or Dump to Grid session (PROPOSED 25 Dec 2026; NOT accepted by the owner; NOT in force)
+
+`UNATTENDED_DUMP_A10P` is named in `NEVER_ALLOWED` but was never defined in this repository. This section defines it. It changes nothing in
+`intelligence/authority_vocab.py`: `NEVER_ALLOWED` (FREE_POWER_ARM, DUMP_TO_GRID_ARM, UNATTENDED_DUMP_A10P and the rest), its exact-match test,
+`DEFAULT_MODE`, `RUNTIME_ALLOWED_MODES`, the sensor-only platform limit and both boundary suites stay exactly as they are, and the set still binds the
+Intelligence code in every mode. The two armed helpers are now also on the boundary suite's banned-string list (they cannot even be named there).
+
+> **A10-P.** No ECCO session of Free Power or Dump to Grid starts without the owner's authority.
+> (a) Intelligence may advise. It may never arm, start, end, extend or authorise a session, in any mode.
+> (b) Authority is either one dated session armed by the owner, or a STANDING PERMISSION given by the owner for one function.
+> (c) Only the session arranger may use a standing permission. It may arm one dated session at a time, through the existing schedule, inside the limits of
+>     the permission, and only while every automatic gate reads its good value.
+> (d) No software may create, renew, resume, extend or widen a standing permission. Resuming after a restart is always the owner's own tap.
+> (e) A standing permission that is missing, unreadable, expired, suspended, used up or inconsistent is no permission.
+
+Status of the build behind it (offline, nothing installed, every automatic behaviour OFF by default): the whole-tree test that nothing arms a schedule
+(`home-assistant/tests/test_ecco_nobody_arms.py`); the evidence record tied to firmware, power and export figure (`ecco_auto_evidence.yaml`); the export
+permission record wired into the schedule gate (`ecco_export_permission.yaml`); the standing permission with its restart rule and origin record
+(`ecco_auto_permission.yaml`); the one arranger and the guard for automatic runs (`ecco_auto_sessions.yaml`, `ecco_lease_guard_auto.yaml`), for Free Power only;
+the owner's own message channel (`ecco_auto_messages.yaml`). Automatic Dump to Grid is PARKED: its give is refused and its arranger is a stub that arms nothing,
+until the intelligence supplies HIGH confidence, a reserve and a surplus of sun-only energy and an independent review closes.
+
+What must stay impossible whatever a permission says: the Intelligence calling a service, arming or writing a dongle entity or a register; software giving,
+renewing, resuming or widening a permission, or raising an export limit, power ceiling, proven level or supply limit; overriding, forcing or endlessly retrying
+a start the dongle refused; selling below the highest of the owner's reserve and a running power-cut reserve; asking for more export than the owner-confirmed
+figure less its margin; starting under a recovery latch, an override, another session, untrusted time or any unreadable gate; starting a missed session after a
+restart; blocking or delaying End, Cancel, Off, STOP GRID CHARGING, a timer, the dead-man or a restore; editing time slots, saving the profile, switching the
+commissioning session on or changing firmware; one function's permission covering the other, or a permission carrying over to new firmware. Known limits, said
+plainly: the dongle's own Start buttons are not bound by any of this; a person holding an administrator token can write the helpers directly; and a booking the
+owner cancelled just before a power cut can come back with its origin record (open review finding M2: the owner decides).
+
+This rule is **proposed text**. It takes effect only when an independent adversarial review of the permission, the arranger and the firmware batch has closed
+with no open blocker AND the owner has accepted it in words (change request for the rule list of section 8: this one needs both).
+
 ## 8. Frozen interfaces and what is not open to a change request
 
 Frozen (pinned by `intelligence/tests/test_intel_contract_signatures.py`):
