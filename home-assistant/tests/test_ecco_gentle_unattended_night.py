@@ -1,0 +1,1006 @@
+"""Unattended-night rehearsal: the Gentle packages and a model of the dongle's Gentle executor, from the evening check to the morning report (ramp25, gentle-ha).
+
+The REAL packages run together on the WP2 model (_wp2_sim.py, shared and not edited here): recovery gate, alert helpers and scripts, readiness, the Gentle charge package (its template
+inputs, the guarded start script and the plan hand-over every 5 minutes) and the nightly scheduler package. The dongle is a small model written in THIS file (it answers the plan, the
+arm and the START like the firmware, charges the battery, ends the lease at the window end or when the plan goes silent for 20 minutes, restores, and can lose its link). Home Assistant
+can be restarted in the middle of the night (a clean restart restores the helpers, a crash restores them to a save up to 15 minutes old).
+
+  [1] evening   the answer to "is tonight ready?" at 22:00 (sensor.ecco_gentle_tonight): the readiness itself reads NOT_READY with PLAN_INVALID outside the window, so it cannot answer
+  [2] night     one whole unattended night 23:55 to 05:45: one start, plans every 5 minutes, the dongle ends it, the report of the morning is true and quiet
+  [3] restarts  Home Assistant restarts before the window, inside the 5 minute wait, in the middle of the request, in the middle of the night, and loses power (crash)
+  [4] drops     the dongle link drops before the start, for a few minutes in the night, and for longer than the dongle's 20 minute plan bound
+  [5] others    clock untrusted, battery already full, a lowered register 230 on record, an owner edit of the TOU table before and during the lease, an unexplained change in the night,
+                a START the dongle accepts late
+  [6] report    the morning report: every claim is read (restored only when the dongle says so), an early end, a lease nobody can see end, a stale note, a spent note
+  [7] mutation  single changes of the new logic, each caught by the scenario written for it
+  [8] finding   ALR_READINESS_LOST outside the window (open defect of ecco_alerts.yaml, which this lane does not own) and the tested one-line fix
+  [9] auto      the commissioned Auto law through a whole lease, and a Home Assistant restart in the middle of it: the plan can fall silent for as long as the 15 minute peak window of the
+                statistics sensor needs to fill (finding, an assumption about the real sensor) and a tested hold-at-the-commanded-current proposal that keeps the plan coming
+
+Test-only. No Home Assistant, no network, no hardware. I/O: reads repo files.
+"""
+from __future__ import annotations
+
+import copy
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import yaml  # noqa: E402
+
+import _wp2_sim as W  # noqa: E402
+
+PK = HERE.parent / "packages"
+D = W.D
+S_ = W.S
+LOCAL = S_.local_str
+T = W.Suite("unattended Gentle night: evening check to morning report, with restarts and link drops (ramp25)")
+FAILURES: list[str] = []
+NIGHTLY_REL = PK / "ecco_gentle_nightly.yaml"
+NIGHTLY_TEXT = NIGHTLY_REL.read_text(encoding="utf-8")
+ALERTS_TEXT = (PK / "ecco_alerts.yaml").read_text(encoding="utf-8")
+GENTLE_KEEP = ("input_boolean", "input_number", "input_datetime", "input_text", "input_select", "timer", "template", "script", "automation")
+GENTLE_TEMPLATES = ("ecco_gentle_request_current", "ecco_gentle_plan_inputs")
+AUTO_TEMPLATES = ("ecco_gentle_auto_inputs", "ecco_gentle_desired_power", "ecco_gentle_auto_request")
+PEAK = "sensor.ecco_gentle_house_load_peak_15m"
+CHARGE_TEXT = (PK / "ecco_gentle_charge.yaml").read_text(encoding="utf-8")
+TOU = [("00:30", "Grid", "100"), ("05:30", "None", "5"), ("08:00", "None", "5"), ("12:00", "None", "5"), ("16:00", "None", "5"), ("20:00", "None", "5")]
+HELPER_DOMAINS = ("input_boolean", "input_number", "input_text", "input_datetime", "input_select", "timer")
+TRUST = "binary_sensor.ecco_time_trusted_for_ha_schedules"
+RESULT = "input_text.ecco_nightly_last_result"
+ATTEMPT = "input_text.ecco_nightly_last_attempt"
+NOTE = "input_text.ecco_nightly_night_note"
+ACTIVE = f"binary_sensor.{D}_gentle_charge_active"
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    T.check(name, bool(ok), detail)
+    if not ok:
+        FAILURES.append(name)
+
+
+def at_local(hhmm: str, day_offset: int = 1) -> float:
+    """The epoch of a local time on the day `day_offset` days after the day of the model's START."""
+    import datetime as _dt
+    d0 = _dt.datetime.strptime(LOCAL(W.START)[:10], "%Y-%m-%d") + _dt.timedelta(days=day_offset)
+    return S_.parse_local(d0.strftime("%Y-%m-%d") + " " + hhmm + ":00")
+
+
+def package(name: str, keep=None, only_templates=None, autos=None, text=None) -> dict:
+    doc = yaml.load(text if text is not None else (PK / f"{name}.yaml").read_text(encoding="utf-8"), Loader=W._Loader)
+    if keep is not None:
+        doc = {k: v for k, v in doc.items() if k in keep}
+    if only_templates is not None:
+        doc["template"] = [{kind: [e for e in items if e.get("unique_id") in only_templates] for kind, items in blk.items()} for blk in doc["template"]]
+    if autos is not None:
+        doc["automation"] = [a for a in doc.get("automation", []) if a["id"] in autos]
+    return doc
+
+
+# ======================================================================================================================================================
+# the dongle: the Gentle executor as Home Assistant can see it
+# ======================================================================================================================================================
+class Dongle:
+    """What the firmware does at the level the packages can observe. Written for this suite; every number is a model, not a measurement."""
+
+    def __init__(self, soc: float = 62.0, tou=TOU, recovery_mode: str = "FULL", ack_delay: float = 0.0, press_delay: float = 0.0, min_a: int = 120, rate: float = 18.0):
+        self.tou = [list(x) for x in tou]
+        self.soc = float(soc)
+        self.rate = rate                      # percent of the battery per hour while the lease charges (about 6 kW at the battery for 18)
+        self.min_a = min_a                    # the staged minimum current of the dongle
+        self.cmd = 185                        # the commanded current of the lease (a decrease is taken at once, a raise is at most 40 A and after 600 s)
+        self.cmd_t = 0.0
+        self.r230 = 185
+        self.active = False
+        self.plan = None
+        self.plan_t = None
+        self.last_seq = 0
+        self.window_end = 0
+        self.target = 100
+        self.write_enable = False
+        self.arm_t = None
+        self.restoring_until = 0.0
+        self.ever = False
+        self.stop_owed_until = 0.0
+        self.latch = False
+        self.link_down: list[tuple[float, float]] = []
+        self.ha_link_at = 0.0
+        self.sup_since = -1e12
+        self.was_up = True
+        self.ack = "seq=0;feat=NONE;res=ACCEPTED;rc=NONE;up=1"
+        self.ack_at = 0.0
+        self.pending_ack = None
+        self.ack_delay = ack_delay
+        self.press_delay = press_delay
+        self.pending_start_at = None
+        self.recovery_mode = recovery_mode
+        self.status_hold = None               # a status text that never turns into RESTORED OK (a restore nobody confirms)
+        self.t_last = None
+        self.sim = None
+        self.boot = True
+        self.extra: dict[str, str] = {}
+        self.plans: list[tuple[float, dict]] = []
+        self.presses: list[float] = []
+        self.refusals: list[tuple[float, str]] = []
+        self.end_log: list[tuple[float, str]] = []
+        self.last_cfg_min = -1
+
+    # ---- wiring --------------------------------------------------------------------------------------------------------------
+    def attach(self, sim, link_delay: float = 0.0, fresh_supervision: bool = False):
+        self.sim = sim
+        self.boot = True
+        self.ha_link_at = sim.t + link_delay
+        if fresh_supervision:
+            self.sup_since = sim.t + 60.0
+        elif self.sup_since < -1e11:
+            self.sup_since = sim.t - 3600.0
+        if self.t_last is None:
+            self.t_last = sim.t
+        if not self.extra:
+            for eid, val in W.NORMAL.items():
+                if D in eid:
+                    self.extra[eid] = val
+        sim.services[f"esphome.{D}_gentle_charge_set_plan"] = self.set_plan
+        sim.services["switch.turn_on"] = self.switch_on
+        sim.services["switch.turn_off"] = self.switch_off
+        sim.services["button.press"] = self.press
+        self.publish()
+
+        def loop():
+            if sim is not self.sim:
+                return
+            self.tick()
+            sim.after(10.0, loop)
+        sim.after(10.0, loop)
+
+    def go_live(self):
+        self.boot = False
+
+    def vis(self) -> bool:
+        now = self.sim.t
+        return now >= self.ha_link_at and not any(a <= now < b for a, b in self.link_down)
+
+    def _put(self, eid: str, val):
+        if self.boot:
+            self.sim.states[eid] = (str(val), {})
+        else:
+            self.sim.set(eid, val)
+
+    def status_text(self) -> str:
+        now = self.sim.t
+        if self.active:
+            return "ACTIVE - VERIFIED OK"
+        if now < self.restoring_until:
+            return "RESTORING"
+        if self.status_hold is not None and self.ever:
+            return self.status_hold
+        return "RESTORED OK - original inverter settings verified" if self.ever else "IDLE"
+
+    def publish(self):
+        sim = self.sim
+        now = sim.t
+        up = self.vis()
+        v = (lambda x: x) if up else (lambda x: "unavailable")
+        vals: dict[str, str] = {}
+
+        def P(eid, val):
+            vals[eid] = val
+        for eid, val in self.extra.items():
+            P(eid, v(val))
+        for i, (tm, ch, soc) in enumerate(self.tou, 1):
+            P(f"sensor.{D}_ecco_timezone{i}_time", v(tm))
+            P(f"sensor.{D}_ecco_timezone{i}_charge", v(ch))
+            P(f"sensor.{D}_ecco_timezone{i}_soc", v(soc))
+        on = "on" if self.active else "off"
+        P(f"binary_sensor.{D}_gentle_charge_active", v(on))
+        P(f"binary_sensor.{D}_gentle_charge_snapshot_valid", v(on))
+        for nm in ("gentle_charge_operation_in_progress", "gentle_charge_operator_needed", "free_power_active", "free_power_snapshot_valid", "free_power_operation_in_progress",
+                   "dump_to_grid_active", "dump_to_grid_snapshot_valid", "dump_to_grid_operation_in_progress", "manual_write_in_progress", "rtc_correction_in_progress"):
+            P(f"binary_sensor.{D}_{nm}", v("off"))
+        P(f"binary_sensor.{D}_ecco_planned_stop_owed", v("on" if now < self.stop_owed_until else "off"))
+        P(f"binary_sensor.{D}_ecco_recovery_required", v("on" if self.latch else "off"))
+        P(f"sensor.{D}_reg244_original_snapshot", v("X"))
+        P(f"sensor.{D}_gentle_charge_status", v(self.status_text()))
+        P(f"sensor.{D}_ecco_supervision_heartbeat_age", v("5"))
+        sup = max(0.0, now - self.sup_since)
+        P(f"sensor.{D}_ecco_supervision_supervised_s", v(str(int(min(sup, 3600.0) // 300 * 300))))
+        P(f"sensor.{D}_gentle_charge_plan_age", v("unknown"))
+        P(f"sensor.{D}_ecco_request_ack", v(self.ack if now >= self.ack_at else self.prev_ack))
+        P(f"sensor.{D}_ecco_grid_charge_current", v(str(self.r230)))
+        P(f"sensor.{D}_ecco_battery_max_charge", v("300"))
+        P(f"sensor.{D}_gentle_charge_original_current", v("185"))
+        P(f"number.{D}_gentle_charge_maximum_current", v("185"))
+        P(f"number.{D}_gentle_charge_minimum_current", v(str(self.min_a)))
+        P(f"sensor.{D}_gentle_charge_commanded_current", v(str(self.cmd) if self.active else "unknown"))
+        P(f"sensor.{D}_gentle_charge_latched_minimum", v("unknown"))
+        P(f"sensor.{D}_gentle_charge_ends_at", v(LOCAL(self.window_end + 600) if self.active else "unknown"))
+        P(f"switch.{D}_gentle_charge_write_enable", v("on" if self.write_enable else "off"))
+        P(f"button.{D}_start_gentle_charge", v("unknown"))
+        P(f"sensor.{D}_ecco_battery_soc", v(str(int(self.soc))))
+        P(f"sensor.{D}_ecco_recovery_mode", v(self.recovery_mode))
+        P(f"sensor.{D}_ecco_battery_output_power", v("0"))
+        P(f"sensor.{D}_ecco_gate_import_estimate_w", v("500"))
+        P(f"binary_sensor.{D}_telemetry_online", v("on"))
+        P(f"binary_sensor.{D}_configuration_online", v("on"))
+        minute = int(now // 60)
+        if minute != self.last_cfg_min:
+            self.last_cfg_min = minute
+            P(f"sensor.{D}_last_configuration_update", v(LOCAL(now - 20)))
+        for eid, val in vals.items():
+            self._put(eid, val)
+
+    prev_ack = "seq=0;feat=NONE;res=ACCEPTED;rc=NONE;up=1"
+
+    # ---- the executor --------------------------------------------------------------------------------------------------------
+    def tick(self):
+        sim = self.sim
+        now = sim.t
+        dt = max(0.0, now - self.t_last)
+        self.t_last = now
+        up = self.vis()
+        if up and not self.was_up:
+            self.sup_since = now                      # the supervision starts again when the link is back
+        self.was_up = up
+        if self.write_enable and self.arm_t is not None and now - self.arm_t > 60:
+            self.write_enable = False
+        if self.pending_start_at is not None and now >= self.pending_start_at:
+            self.pending_start_at = None
+            self._start()
+        if self.active:
+            if self.soc < self.target:
+                self.soc = min(100.0, self.soc + self.rate * dt / 3600.0)
+            if self.plan_t is not None and now - self.plan_t > 1200:
+                self._end("PLAN_LOST")
+            elif now >= self.window_end + 120:
+                self._end("WINDOW")
+        self.publish()
+
+    def _start(self):
+        now = self.sim.t
+        self.active = True
+        self.ever = True
+        self.window_end = int(self.plan["window_end_epoch"])
+        self.target = int(self.plan["target_soc"])
+        self.cmd = max(self.min_a, min(185, int(self.plan.get("request_current_a", 185))))
+        self.cmd_t = now
+        self.write_enable = False
+        self.status_hold = None
+
+    def _end(self, kind: str):
+        now = self.sim.t
+        self.active = False
+        self.restoring_until = now + 20.0
+        self.end_log.append((now, kind))
+        if kind == "WINDOW":
+            self.stop_owed_until = now + 180.0
+        if kind == "PLAN_LOST":
+            self.latch = True
+
+    def force_end(self, kind: str = "FORCED"):
+        self._end(kind)
+        self.publish()
+
+    def set_plan(self, ents, data):
+        if not self.vis():
+            raise S_.ServiceError("the dongle is not connected")
+        now = self.sim.t
+        self.plans.append((now, dict(data)))
+        seq = int(data["plan_seq"])
+        rc = "NONE"
+        if seq <= self.last_seq:
+            rc = "R_PLAN_SEQ"
+        elif self.active and int(data["window_end_epoch"]) != int(self.window_end):
+            rc = "R_PLAN_WINDOW_MOVED"
+        if rc == "NONE":
+            self.last_seq = seq
+            self.plan = dict(data)
+            self.plan_t = now
+            if self.active:
+                req = int(data["request_current_a"])
+                if req < self.cmd:
+                    self.cmd, self.cmd_t = max(self.min_a, req), now
+                elif req > self.cmd and now - self.cmd_t >= 600:
+                    self.cmd, self.cmd_t = min(req, self.cmd + 40, 185), now
+        else:
+            self.refusals.append((now, rc))
+        self.prev_ack = self.ack
+        self.ack = f"seq={seq};feat=GENTLE;res={'ACCEPTED' if rc == 'NONE' else 'REFUSED'};rc={rc};up=100"
+        self.ack_at = now + self.ack_delay
+        self.publish()
+
+    def switch_on(self, ents, data):
+        if not self.vis():
+            raise S_.ServiceError("the dongle is not connected")
+        self.write_enable = True
+        self.arm_t = self.sim.t
+        self.publish()
+
+    def switch_off(self, ents, data):
+        if not self.vis():
+            raise S_.ServiceError("the dongle is not connected")
+        self.write_enable = False
+        self.publish()
+
+    def press(self, ents, data):
+        if not self.vis():
+            raise S_.ServiceError("the dongle is not connected")
+        now = self.sim.t
+        self.presses.append(now)
+        armed = self.write_enable and self.arm_t is not None and now - self.arm_t <= 60
+        if not (armed and self.plan is not None and not self.active and not self.latch and self.plan_t is not None and now - self.plan_t <= 120):
+            self.refusals.append((now, "START_REFUSED"))
+            return
+        if self.press_delay > 0:
+            self.pending_start_at = now + self.press_delay
+        else:
+            self._start()
+        self.publish()
+
+
+# ======================================================================================================================================================
+# the world: Home Assistant with the real packages, the dongle model, restarts
+# ======================================================================================================================================================
+class Night:
+    def __init__(self, t0: float | None = None, session: bool = False, unattended: bool = True, soc: float = 62.0, delay: float = 0.0, nightly_text: str | None = None,
+                 ack_delay: float = 0.0, press_delay: float = 0.0, tou=TOU, recovery_mode: str = "FULL", extra_packages=(), alerts_text: str | None = None,
+                 trust_delay: float = 0.0, pre: dict | None = None, auto: bool = False, stats: str = "recorder", charge_text: str | None = None, min_a: int = 120, rate: float = 18.0):
+        self.session, self.unattended, self.delay = session, unattended, delay
+        self.auto, self.stats, self.charge_text = auto, stats, charge_text
+        self.pre = dict(pre or {})
+        self.nightly_doc = package("ecco_gentle_nightly", text=nightly_text if nightly_text is not None else NIGHTLY_TEXT)
+        self.extra_packages = tuple(extra_packages)
+        self.alerts_text = alerts_text
+        self.dongle = Dongle(soc=soc, tou=tou, recovery_mode=recovery_mode, ack_delay=ack_delay, press_delay=press_delay, min_a=min_a, rate=rate)
+        self.old_events: list[dict] = []
+        self.old_calls: list[tuple] = []
+        self.crash_snap: dict = {}
+        self.s = None
+        self._build(t0 if t0 is not None else at_local("23:55", 0), None, 0.0, trust_delay, False)
+
+    @staticmethod
+    def _helpers(states: dict) -> dict:
+        return {k: v for k, v in states.items() if k.split(".")[0] in HELPER_DOMAINS}
+
+    def _build(self, t0: float, restore, link_delay: float, trust_delay: float, fresh_sup: bool):
+        sim = W.Sim(t0=t0, datetime_default="today", minute_refresh_delay=self.delay)
+        names = ["ecco_recovery_gate", "ecco_alert_helpers", "ecco_alert_scripts", "ecco_readiness"]
+        sim.load(*[str(PK / f"{n}.yaml") for n in names])
+        for extra in self.extra_packages:
+            if extra == "ecco_alerts" and self.alerts_text is not None:
+                sim.load(package("ecco_alerts", text=self.alerts_text))
+            else:
+                sim.load(str(PK / f"{extra}.yaml"))
+        sim.load(package("ecco_gentle_charge", GENTLE_KEEP, GENTLE_TEMPLATES + (AUTO_TEMPLATES if self.auto else ()), autos=("ecco_gentle_plan_handover",), text=self.charge_text), self.nightly_doc)
+        for eid, val in W.NORMAL.items():
+            sim.states.setdefault(eid, (val, {}))
+        for eid, val in (("input_number.ecco_gentle_floor", "120.0"), ("input_number.ecco_gentle_normal_current", "185.0"), ("input_number.ecco_gentle_import_ceiling", "11000.0"),
+                         ("input_number.ecco_gentle_aim_buffer", "0.0"), ("input_number.ecco_gentle_request_manual", "120.0"), ("input_select.ecco_gentle_mode", "Manual"),
+                         ("input_boolean.ecco_gentle_automation_enabled", "on"), ("input_boolean.ecco_commissioning_session", "on" if self.session else "off"),
+                         ("input_boolean.ecco_gentle_unattended_allowed", "on" if self.unattended else "off"), ("input_select.ecco_gentle_target_source", "CONFIGURED"),
+                         ("input_boolean.ecco_legacy_smartdeye_disconnected", "on")):
+            sim.states[eid] = (val, sim.states.get(eid, ("", {}))[1])
+        sim.selects.setdefault("input_select.ecco_gentle_target_source", ["CONFIGURED", "ASSISTED_ACCEPT"])
+        for eid, val in (("binary_sensor.ecco_legacy_writers_disabled", "on"), ("binary_sensor.ecco_legacy_smartdeye_silent_24h", "on"), ("sensor.ecco_plan_export_hold", "clear"),
+                         ("sensor.ecco_plan_effective_reserve", "10"), ("sensor.ecco_pv_power", "0"), ("binary_sensor.ecco_alert_path_ready", "on" if self.unattended else "off")):
+            sim.states[eid] = (val, {})
+        if self.auto:
+            # the automatic law: the owner's floor of the commissioned range, the battery model capacity, the house load, and the 15 minute peak (the statistics sensor is a plain entity here:
+            # its window is full when Home Assistant has been up for long, and EMPTY after a restart when the test says stats="empty", filling at one 15th per minute)
+            for eid, val in (("input_select.ecco_gentle_mode", "Auto"), ("input_number.ecco_gentle_floor", "60.0"), ("input_number.ecco_battery_model_capacity", "31.7"), ("sensor.ecco_house_power", "800")):
+                sim.states[eid] = (val, sim.states.get(eid, ("", {}))[1])
+            sim.states[PEAK] = ("1500", {"age_coverage_ratio": 0.0 if (fresh_sup and self.stats == "empty") else 1.0})
+            if fresh_sup and self.stats == "empty":
+                up_t = t0
+
+                def cover():
+                    if sim is not self.s:
+                        return
+                    sim.set(PEAK, "1500", {"age_coverage_ratio": round(min(1.0, (sim.t - up_t) / 900.0), 3)})
+                    sim.after(60.0, cover)
+                sim.after(60.0, cover)
+        for eid, val in self.pre.items():
+            sim.states[eid] = (val, {})
+        if restore:
+            for eid, st in restore.items():
+                sim.states[eid] = st
+        sim.states[TRUST] = ("on" if trust_delay <= 0 else "off", {})
+        if trust_delay > 0:
+            sim.after(trust_delay, lambda: sim.set(TRUST, "on"))
+        sim.services["notify.mobile_app_OWNER_PHONE"] = True
+        self.dongle.attach(sim, link_delay, fresh_sup)
+        self.s = sim
+        snap = {"v": self._helpers(sim.states)}
+        self.crash_snap = snap["v"]
+
+        def save():
+            if sim is not self.s:
+                return
+            self.crash_snap = self._helpers(sim.states)
+            sim.after(900.0, save)
+        sim.after(900.0, save)
+        sim.start()
+        sim.settle()
+        self.dongle.go_live()
+
+    # ---- driving -------------------------------------------------------------------------------------------------------------
+    def run_to(self, hhmm: str, day_offset: int = 1, sec: int = 0):
+        self.s.run_until(at_local(hhmm, day_offset) + sec)
+        self.s.settle()
+
+    def restart(self, down_s: float = 120.0, crash: bool = False, trust_delay: float = 90.0, link_delay: float = 40.0):
+        old = self.s
+        self.old_events += old.events_of("ecco_alert")
+        self.old_calls += list(old.service_log)
+        restore = self.crash_snap if crash else self._helpers(old.states)
+        restore = {k: (v[0], dict(v[1])) if isinstance(v, tuple) else v for k, v in restore.items()}
+        old.stop()
+        old.run_until(old.t + down_s)                    # the dongle goes on without Home Assistant (its ticks live in the old queue)
+        self.dongle.sim = old
+        self._build(old.t, restore, link_delay, trust_delay, True)
+
+    def link_drop(self, a_hhmm: str, b_hhmm: str, day_offset: int = 1):
+        self.dongle.link_down.append((at_local(a_hhmm, day_offset), at_local(b_hhmm, day_offset)))
+
+    # ---- reading -------------------------------------------------------------------------------------------------------------
+    def st(self, eid: str) -> str:
+        return self.s.state(eid)
+
+    def result(self) -> str:
+        return self.st(RESULT)
+
+    def alerts(self, key: str = "ALR_GENTLE_NIGHT") -> list[dict]:
+        return [e for e in self.old_events + self.s.events_of("ecco_alert") if e.get("key") == key]
+
+    def calls(self) -> list[tuple]:
+        return self.old_calls + list(self.s.service_log)
+
+    def clean(self) -> bool:
+        return self.s.template_errors == [] and self.s.warnings == []
+
+
+def clean_detail(n: Night) -> str:
+    return str((n.s.template_errors[:2], n.s.warnings[:2]))
+
+
+def tonight(n: Night) -> tuple[str, str, str]:
+    a = n.s.states.get("sensor.ecco_gentle_tonight", ("unavailable", {}))
+    return a[0], str(a[1].get("blockers", "")), str(a[1].get("text", ""))
+
+
+DOC = package("ecco_gentle_nightly", text=NIGHTLY_TEXT)
+
+
+def tpl(uid: str, key: str = "state", attr: str | None = None) -> str:
+    for blk in DOC["template"]:
+        for _kind, items in blk.items():
+            for e in items:
+                if e.get("unique_id") == uid:
+                    return e["attributes"][attr] if attr else e[key]
+    raise KeyError(uid)
+
+
+def tonight_for(n: Night, window_core: str) -> tuple[str, str]:
+    """The tonight record and its sentence for a window rule state that is written straight into the model (the model's own sensors are not re-rendered in between)."""
+    n.s.states["sensor.ecco_nightly_window_core"] = (window_core, {})
+    core = str(n.s.render_native(tpl("ecco_gentle_tonight_core"), {})).strip()
+    n.s.states["sensor.ecco_gentle_tonight_core"] = (core, {})
+    text = str(n.s.render_native(tpl("ecco_gentle_tonight", attr="text"), {})).strip()
+    return core, text
+
+
+# ======================================================================================================================================================
+T.section("1 the evening check: is tonight ready? (22:00, unattended)")
+EV = Night(t0=at_local("21:50", 0))
+EV.run_to("22:00", 0)
+rd, rb = EV.st("sensor.ecco_readiness_gentle"), EV.s.states["sensor.ecco_readiness_gentle"][1].get("unattended_blockers")
+check("1.1 the readiness itself reads NOT_READY with PLAN_INVALID as its only blocker at 22:00 (no Grid slot contains now): it cannot answer the evening check", rd == "NOT_READY" and rb == "PLAN_INVALID", f"{rd} {rb}")
+state, blockers, text = tonight(EV)
+check("1.2 sensor.ecco_gentle_tonight reads READY with no blocker and says plainly what will happen", state == "READY" and blockers == "NONE" and text.startswith("Ready for tonight: ECCO will ask the dongle to start Gentle at 00:30 and charge to 100% by 05:30.")
+      and "The dongle can still refuse" in text and "cheap-rate schedule" in text and "Restore mode is FULL." in text and W.text_problems(text, 400) == [], f"{state} {blockers} {text!r}")
+at = EV.s.states["sensor.ecco_gentle_tonight"][1]
+check("1.3 the attributes carry the window, the start time, the target and the restore mode", "T00:30:00" in at.get("window_start", "") and "T05:30:00" in at.get("window_end", "") and "T00:30:00" in at.get("start_due", "")
+      and str(at.get("target")) == "100" and at.get("restore_mode") == "FULL", str(at))
+
+
+def variant(label: str, change, back, want_state: str, want_block: str, want_text: str = ""):
+    change()
+    EV.s.settle()
+    s_, b_, t_ = tonight(EV)
+    check(f"1.v {label}: {want_state}, blocker {want_block}", s_ == want_state and want_block in b_.split(",") and (want_text in t_) and (t_ != "") and W.text_problems(t_, 600) == [], f"{s_} {b_} {t_!r}")
+    back()
+    EV.s.settle()
+
+
+def setst(eid, val):
+    return lambda: EV.s.set(eid, val)
+
+
+variant("unattended not allowed", setst("input_boolean.ecco_gentle_unattended_allowed", "off"), setst("input_boolean.ecco_gentle_unattended_allowed", "on"), "NOT_READY", "UNATTENDED_NOT_ALLOWED", "unattended Gentle is not allowed yet")
+variant("automation switch off", setst("input_boolean.ecco_gentle_automation_enabled", "off"), setst("input_boolean.ecco_gentle_automation_enabled", "on"), "NOT_READY", "AUTOMATION_DISABLED", "automation switch is off")
+variant("an override is held", lambda: EV.s.set("sensor.ecco_plan_export_hold", "held", {"held_by": "skip_tonight"}), setst("sensor.ecco_plan_export_hold", "clear"), "NOT_READY", "OVERRIDE_ACTIVE", "Skip tonight")
+variant("the alert drill is out of date", setst("binary_sensor.ecco_alert_path_ready", "off"), setst("binary_sensor.ecco_alert_path_ready", "on"), "NOT_READY", "ALERT_DRILL_STALE", "alert drill")
+variant("the clock is not trusted", setst(TRUST, "off"), setst(TRUST, "on"), "NOT_READY", "TIME_NOT_TRUSTED", "not yet trusted")
+variant("the start offset is 30 minutes", setst("input_number.ecco_gentle_start_offset_min", "30.0"), setst("input_number.ecco_gentle_start_offset_min", "0.0"), "READY", "NONE", "start Gentle at 01:00")
+variant("the restore mode is stop-only", lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "PROTECT_ONLY"), lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "FULL"), "READY", "NONE", "Restore mode is stop-only (PROTECT_ONLY)")
+variant("the restore mode cannot be read", lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "unavailable"), lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "FULL"), "READY", "NONE", "The restore mode cannot be read.")
+# a lowered register 230 left on record: the plan inputs fail for a reason that is NOT the missing window, so PLAN_INVALID stays a blocker
+EV.dongle.r230 = 60
+EV.dongle.publish()
+EV.s.settle()
+s_, b_, t_ = tonight(EV)
+check("1.v a lowered register 230 on record (60 A): NOT_READY and PLAN_INVALID stays listed (the missing window is not the only thing wrong)", s_ == "NOT_READY" and "PLAN_INVALID" in b_.split(","), f"{s_} {b_}")
+EV.dongle.r230 = 185
+EV.dongle.publish()
+EV.s.settle()
+# the Home Assistant start record (R9) that is stale: the night would be skipped as missed
+good = EV.s.states["input_datetime.ecco_nightly_ha_start"]
+EV.s.states["input_datetime.ecco_nightly_ha_start"] = (LOCAL(EV.s.t - 86400), {})
+EV.s.refresh()
+s_, b_, t_ = tonight(EV)
+check("1.v a stale Home Assistant start record: NOT_READY with HA_START_UNKNOWN and the sentence says the start would be skipped as missed", s_ == "NOT_READY" and "HA_START_UNKNOWN" in b_.split(",") and "skipped as missed" in t_, f"{s_} {b_} {t_!r}")
+EV.s.states["input_datetime.ecco_nightly_ha_start"] = good
+EV.s.refresh()
+# the dongle link lost in the evening
+EV.dongle.link_down.append((EV.s.t, EV.s.t + 3600))
+EV.dongle.publish()
+EV.s.settle()
+s_, b_, t_ = tonight(EV)
+check("1.v the dongle link is down: NOT_READY with DONGLE_UNAVAILABLE and the plan cannot be built", s_ == "NOT_READY" and "DONGLE_UNAVAILABLE" in b_.split(",") and "PLAN_INVALID" in b_.split(","), f"{s_} {b_}")
+EV.dongle.link_down.clear()
+EV.dongle.publish()
+EV.s.settle()
+# window rule states written straight into the model
+WIN = lambda cc=0, contains=0, end_h=5.5, tgt=100: f"OK;1;{int(at_local('00:30'))};{int(at_local('00:30') + end_h * 3600 - 1800)};{tgt};{contains};{cc}"
+core, text = tonight_for(EV, WIN(cc=1))
+check("1.w a window that spans a clock change: NOT_READY CLOCK_CHANGE", core.startswith("NOT_READY|") and "CLOCK_CHANGE" in core.split("|")[1].split(","), core)
+core, text = tonight_for(EV, WIN(end_h=7.0))
+check("1.w a window longer than the dongle accepts at the start (over 5 h 38 min): NOT_READY WINDOW_TOO_LONG", core.startswith("NOT_READY|") and "WINDOW_TOO_LONG" in core.split("|")[1].split(","), core)
+core, text = tonight_for(EV, "BAD;TOU_UNREADABLE;a TOU slot cannot be read")
+check("1.w an unreadable TOU table: NOT_READY WINDOW_UNAVAILABLE, said in words", core.startswith("NOT_READY|") and "WINDOW_UNAVAILABLE" in core.split("|")[1].split(",") and "cannot be read from the TOU table" in text, f"{core} {text!r}")
+core, text = tonight_for(EV, "BAD;NO_GRID_SLOT;no Grid-charge slot contains now or starts within 12 hours")
+check("1.w no Grid charge window within 12 hours: IDLE (nothing is due, not a fault)", core.startswith("IDLE|") and text == "No Gentle charge is due in the next 12 hours.", f"{core} {text!r}")
+core, text = tonight_for(EV, WIN())
+check("1.w a normal window again: READY", core.startswith("READY|NONE|"), core)
+EV.s.refresh()
+EV.s.states["input_text.ecco_nightly_last_attempt"] = (str(int(at_local("00:30"))), {})
+core, text = tonight_for(EV, WIN())
+check("1.w this window already attempted: ASKED", core.startswith("ASKED|") and "already been dealt with" in text, f"{core} {text!r}")
+check("1.x no template error and no warning of the model", EV.clean(), clean_detail(EV))
+
+# ======================================================================================================================================================
+T.section("2 one whole unattended night, 23:55 to 05:45 (worst re-render order of the minute tick)")
+G = Night(t0=at_local("23:55", 0), delay=1.0, soc=62.0)
+G.run_to("00:29")
+check("2.1 nothing is asked before the window opens", G.dongle.presses == [] and G.dongle.plans == [] and not G.dongle.active)
+G.run_to("00:36")
+check("2.2 00:30: the scheduler asked once (plan, arm, START) and the lease is active; the result says STARTED at 00:30 in words", len(G.dongle.presses) == 1 and len(G.dongle.plans) >= 1 and G.dongle.active
+      and G.result().startswith("STARTED 00:3") and "the Gentle charge for tonight is running" in G.result(), f"{G.result()!r} {G.dongle.presses}")
+note = G.st(NOTE).split(";")
+check("2.3 the facts of the start are kept: when, the battery percent (62), the target (100) and the planned end (05:30)", len(note) == 5 and note[0] == "v1" and note[2] == "62" and note[3] == "100" and note[4] == str(int(at_local("05:30"))), G.st(NOTE))
+check("2.4 an unattended night tells nothing at its start", G.alerts() == [], str(G.alerts()))
+G.run_to("02:55")
+check("2.5 by 02:55 the battery is at 100 percent in the model and the lease goes on (the inverter's own cut-off holds the target; the lease lasts to the window end)", G.dongle.soc >= 100.0 and G.dongle.active, f"{G.dongle.soc} {G.dongle.active}")
+G.run_to("05:25")
+plans = [p for _t, p in G.dongle.plans]
+seqs = [int(p["plan_seq"]) for p in plans]
+check("2.6 plans every 5 minutes through the night (about 60), sequence strictly increasing, always 100 percent, 120 A, the window end 05:30 and the owner's 11000 W",
+      55 <= len(plans) <= 64 and all(a < b for a, b in zip(seqs, seqs[1:])) and all(int(p["target_soc"]) == 100 and int(p["request_current_a"]) == 120 and int(p["window_end_epoch"]) == int(at_local("05:30"))
+                                                                                       and int(p["import_ceiling_w"]) == 11000 for p in plans), f"{len(plans)} plans")
+check("2.7 exactly one START press in the whole night, no second lease, no END, no recovery call", len(G.dongle.presses) == 1 and [c[1] for c in G.calls() if c[1].startswith(("button.", "number.", "select."))] == ["button.press"], str(G.dongle.presses))
+G.run_to("05:45")
+check("2.8 the dongle ended the lease at the window end (05:32) and restored", len(G.dongle.end_log) == 1 and G.dongle.end_log[0][1] == "WINDOW" and not G.dongle.active, str(G.dongle.end_log))
+res = G.result()
+check("2.9 the morning report is true: ended as planned, battery 62 to 100 against a target of 100, settings put back because the dongle says so", res.startswith("FINISHED 05:3") and "ended as planned" in res
+      and "The battery was at 62% when it started and is at 100% now (target 100%)." in res and "Your inverter settings were put back (the dongle says so)." in res and W.text_problems(res, 255) == [], f"{res!r}")
+check("2.10 one persistent notice carries it, the note is spent, and a normal night sends NO phone message", "ecco_gentle_night_outcome" in G.s.notifications and G.st(NOTE) == "" and G.alerts() == [], f"{list(G.s.notifications)} {G.st(NOTE)!r} {G.alerts()}")
+check("2.11 no template error and no warning of the model through the whole night", G.clean(), clean_detail(G))
+DONGLE_SVC = {c[1] for c in G.calls() if c[1].startswith(("esphome", "switch", "button", "number", "select", "climate", "mqtt", "modbus"))}
+check("2.12 every call of the night to the dongle is the plan, the arm or the one START press (no number, select, END, Force, Accept, recovery or F4 call anywhere)",
+      DONGLE_SVC <= {f"esphome.{D}_gentle_charge_set_plan", "switch.turn_on", "switch.turn_off", "button.press"} and {f"esphome.{D}_gentle_charge_set_plan", "switch.turn_on", "button.press"} <= DONGLE_SVC, str(sorted(DONGLE_SVC)))
+
+# ======================================================================================================================================================
+T.section("3 Home Assistant restarts and a power loss")
+# 3.1 a restart that is over long before the window
+n = Night(t0=at_local("00:00"))
+n.run_to("00:10")
+n.restart(down_s=120)
+n.run_to("00:45")
+check("3.1 restart 00:10 to 00:12: the night starts at 00:30 as usual, once, and nothing is told", len(n.dongle.presses) == 1 and n.dongle.active and n.result().startswith("STARTED") and n.alerts() == [], f"{n.result()!r} {n.dongle.presses}")
+check("3.1b the record of the Home Assistant start was taken again after the restart (R9): it is newer than 00:10", S_.parse_local(n.st("input_datetime.ecco_nightly_ha_start")) > at_local("00:10"),
+      n.st("input_datetime.ecco_nightly_ha_start"))
+# 3.2 a restart that ends inside the 5 minute wait for the readiness: the dongle's 10 minutes of steady supervision come back at 00:32 and the night still starts
+n = Night(t0=at_local("00:05"))
+n.run_to("00:19", sec=30)
+n.restart(down_s=120)
+n.run_to("00:45")
+check("3.2 restart 00:19:30 to 00:21:30: the supervision is steady again at about 00:32, inside the 5 minute wait: the night starts then, once", len(n.dongle.presses) == 1 and n.dongle.active
+      and n.result().startswith("STARTED") and 00 <= n.dongle.presses[0] - at_local("00:30") <= 300, f"{n.result()!r} {[round(p - at_local('00:30')) for p in n.dongle.presses]}")
+# 3.3 a restart so close to the window that the supervision is not steady in time: fails closed and the owner is told
+n = Night(t0=at_local("00:10"))
+n.run_to("00:25")
+n.restart(down_s=120)
+n.run_to("00:45")
+a = n.alerts()
+check("3.3 restart 00:25 to 00:27: the supervision is not steady for 10 minutes before the wait ends: SKIPPED NOT_READY, nothing asked of the dongle, ONE quiet INFO message that names it",
+      n.dongle.presses == [] and n.dongle.plans == [] and not n.dongle.active and n.result().startswith("SKIPPED NOT_READY") and "SUPERVISION_UNSTABLE" in n.result()
+      and len(a) == 1 and a[0]["level"] == "INFO" and "NOT_READY" in a[0]["text"] and W.text_problems(a[0]["text"]) == [], f"{n.result()!r} {a}")
+# 3.4 a restart in the middle of the request: the plan was sent, the answer not yet read
+n = Night(t0=at_local("00:15"), ack_delay=20.0)
+n.run_to("00:30", sec=10)
+check("3.4 setup: at 00:30:10 the request is in its wait for the dongle's answer (attempt recorded, the result says REQUESTING, no lease yet)", n.st(ATTEMPT) == str(int(at_local("00:30"))) and n.result().startswith("REQUESTING 00:30")
+      and not n.dongle.active and len(n.dongle.plans) == 1, f"{n.st(ATTEMPT)!r} {n.result()!r}")
+n.restart(down_s=120)
+n.run_to("00:45")
+a = n.alerts()
+check("3.4 the request was interrupted by the restart: nothing was started later (R9), and the owner is told ONCE that it was INTERRUPTED (result, notice and one quiet INFO message)",
+      not n.dongle.active and n.dongle.presses == [] and n.result().startswith("SKIPPED INTERRUPTED - ") and "NOT requested again" in n.result() and len(a) == 1 and a[0]["level"] == "INFO"
+      and "INTERRUPTED" in a[0]["text"] and W.text_problems(a[0]["text"]) == [] and "reason INTERRUPTED" in str(n.s.notifications.get("ecco_gentle_nightly")), f"{n.result()!r} {a}")
+n.run_to("01:30")
+check("3.4 and it stays told once for the rest of the night", len(n.alerts()) == 1 and n.dongle.presses == [], str(n.alerts()))
+check("3.4 no template error and no warning of the model", n.clean(), clean_detail(n))
+# 3.5 a restart in the middle of the night, lease running
+n = Night(t0=at_local("00:15"))
+n.run_to("00:40")
+n.restart(down_s=240)
+n.run_to("01:30")
+check("3.5 restart 00:40 to 00:44 in the middle of the lease: no second start, the plan goes on being sent, nothing is told, the note of the start is kept", len(n.dongle.presses) == 1 and n.dongle.active
+      and any(t > at_local("00:44") for t, _p in n.dongle.plans) and n.alerts() == [] and n.st(NOTE).startswith("v1;") and n.st(NOTE).split(";")[2] == "62", f"{n.dongle.presses} {n.alerts()} {n.st(NOTE)!r}")
+gaps = [b[0] - a_[0] for a_, b in zip(n.dongle.plans, n.dongle.plans[1:])]
+check("3.5b the longest silence of plans across the restart is below the dongle's 20 minute bound", max(gaps) < 1200, str([round(g) for g in gaps]))
+# 3.6 a power loss: Home Assistant comes back with the helpers of an older save (no attempt recorded, no note)
+n = Night(t0=at_local("00:07"))
+n.run_to("00:34")
+n.restart(down_s=120, crash=True)
+n.run_to("01:00")
+check("3.6 a power loss at 00:34 restores the helpers of the 00:22 save: the lease is running, so nothing is told and nothing is started a second time (R9 and the open-lease rule)",
+      n.dongle.active and len(n.dongle.presses) == 1 and n.alerts() == [] and not n.result().startswith("SKIPPED"), f"{n.result()!r} {n.alerts()} {n.dongle.presses}")
+check("3.6b the plan keeps coming after the power loss", any(t > at_local("00:40") for t, _p in n.dongle.plans), str(len(n.dongle.plans)))
+check("3.6c the report of the end of this night will be MISSING (the note was lost with the save): stated limit, no false claim is made instead", n.st(NOTE) == "", n.st(NOTE))
+
+# ======================================================================================================================================================
+T.section("4 the dongle link drops")
+# 4.1 before the start
+n = Night(t0=at_local("00:10"))
+n.link_drop("00:20", "00:29")
+n.run_to("00:45")
+a = n.alerts()
+check("4.1 the link is down 00:20 to 00:29: the supervision starts again, so at 00:30 the night is SKIPPED NOT_READY after the 5 minute wait, nothing asked, ONE quiet INFO message",
+      n.dongle.presses == [] and not n.dongle.active and n.result().startswith("SKIPPED NOT_READY") and len(a) == 1 and a[0]["level"] == "INFO", f"{n.result()!r} {a}")
+# 4.2 a short drop in the middle of the lease
+n = Night(t0=at_local("00:15"))
+n.link_drop("02:00", "02:06")
+n.run_to("02:30")
+check("4.2 the link is down 02:00 to 02:06: the lease goes on, no second start, the plan is sent again once the link is back, nothing is told", n.dongle.active and len(n.dongle.presses) == 1
+      and any(t > at_local("02:06") for t, _p in n.dongle.plans) and n.alerts() == [] and n.dongle.end_log == [], f"{n.dongle.end_log} {n.alerts()}")
+check("4.2b no plan was sent while the link was down", not [t for t, _p in n.dongle.plans if at_local("02:00") < t < at_local("02:06")], str([round(t - at_local('02:00')) for t, _p in n.dongle.plans]))
+# 4.3 a long drop: the dongle ends the lease by itself after 20 minutes without a plan
+n = Night(t0=at_local("00:15"))
+n.link_drop("02:00", "02:30")
+n.run_to("02:45")
+a = n.alerts()
+res = n.result()
+check("4.3 the link is down 02:00 to 02:30: the dongle ended the lease by itself (plan lost, latch set); nobody asked for a second start", [k for _t, k in n.dongle.end_log] == ["PLAN_LOST"] and n.dongle.latch and len(n.dongle.presses) == 1, f"{n.dongle.end_log}")
+check("4.3b the morning report says the end was NOT SEEN (ECCO could not see when or why) and does not invent a time or a reason, with ONE quiet INFO message", res.startswith("ENDED NOT SEEN 02:3") and "could not see when or why" in res
+      and "ENDED EARLY" not in res and len(a) == 1 and a[0]["level"] == "INFO" and "unseen" in a[0]["text"] and W.text_problems(a[0]["text"]) == [], f"{res!r} {a}")
+check("4.3c no template error in the model (the plan calls that found the link down are the warnings of continue_on_error)", n.s.template_errors == [], str(n.s.template_errors[:2]))
+
+# ======================================================================================================================================================
+T.section("5 other failure modes of the night")
+# 5.1 the clock is not trusted at the due minute
+n = Night(t0=at_local("00:15"))
+n.s.set(TRUST, "off")
+n.run_to("00:45")
+a = n.alerts()
+check("5.1 the clock is not trusted for schedules at 00:30: SKIPPED TIME_NOT_TRUSTED, nothing asked, ONE quiet INFO message", n.dongle.presses == [] and n.result().startswith("SKIPPED TIME_NOT_TRUSTED") and len(a) == 1 and a[0]["level"] == "INFO", f"{n.result()!r} {a}")
+# 5.2 the battery is already full
+n = Night(t0=at_local("00:15"), soc=100.0)
+n.run_to("00:45")
+check("5.2 the battery is already at 100 percent at 00:30 (target 100): the scheduler still asks (the packages do not read the battery at the start), the lease starts, nothing is told; the dongle owns what a full battery means",
+      n.dongle.active and len(n.dongle.presses) == 1 and n.result().startswith("STARTED") and n.alerts() == [] and n.st(NOTE).split(";")[2] == "100", f"{n.result()!r} {n.st(NOTE)!r}")
+# 5.3 a lowered register 230 on record
+n = Night(t0=at_local("00:15"))
+n.dongle.r230 = 60
+n.dongle.publish()
+n.run_to("00:45")
+a = n.alerts()
+check("5.3 register 230 was left lowered (60 A) by an earlier test: the plan cannot be built, the night is SKIPPED NOT_READY (PLAN_INVALID), nothing asked of the dongle, ONE quiet INFO message",
+      n.dongle.presses == [] and n.dongle.plans == [] and n.result().startswith("SKIPPED NOT_READY") and "PLAN_INVALID" in n.result() and len(a) == 1, f"{n.result()!r} {a}")
+# 5.4 the owner moves the window before the night
+n = Night(t0=at_local("23:50", 0))
+n.dongle.tou[0][0] = "01:00"
+n.dongle.tou[1][0] = "06:00"
+n.dongle.publish()
+n.run_to("01:10")
+check("5.4 the owner edited the TOU table at 23:50 (slot 1 from 01:00, ends 06:00): the start waits for the NEW time (nothing at 00:30), starts at 01:00 and the plan carries the new window end",
+      len(n.dongle.presses) == 1 and 0 <= n.dongle.presses[0] - at_local("01:00") <= 120 and int(n.dongle.plans[0][1]["window_end_epoch"]) == int(at_local("06:00")), f"{[round(p - at_local('01:00')) for p in n.dongle.presses]} {n.result()!r}")
+# 5.5 the owner edits the end of the window while the lease runs; 5.6 an unexplained change in the night
+n = Night(t0=at_local("00:15"))
+n.run_to("02:00")
+n.dongle.tou[1][0] = "06:30"
+n.dongle.publish()
+n.s.set("input_boolean.ecco_unexplained_change_recorded", "on")
+n.s.set("input_datetime.ecco_unexplained_change_last", LOCAL(n.s.t))
+n.run_to("02:25")
+check("5.5 the owner moved the window end to 06:30 at 02:00: the plan keeps the end the dongle latched at the start (05:30), no plan is refused, the lease goes on", n.dongle.refusals == [] and n.dongle.active
+      and all(int(p["window_end_epoch"]) == int(at_local("05:30")) for t, p in n.dongle.plans if t > at_local("02:00")), f"{n.dongle.refusals}")
+check("5.6 an edit at the inverter display counts as an unexplained change (readiness NOT_READY, LEGACY_NOT_RETIRED), yet the lease that runs is not touched and the plan goes on",
+      n.st("sensor.ecco_readiness_gentle") == "NOT_READY" and "LEGACY_NOT_RETIRED" in n.s.states["sensor.ecco_readiness_gentle"][1].get("unattended_blockers", "") and n.dongle.active
+      and any(t > at_local("02:10") for t, _p in n.dongle.plans) and n.alerts() == [], f"{n.st('sensor.ecco_readiness_gentle')}")
+# 5.7 a START the dongle accepts late (after the 90 s the script waits)
+n = Night(t0=at_local("00:15"), press_delay=100.0)
+n.run_to("00:42")
+res = n.result()
+check("5.7 the dongle accepts the START after 100 s: the script gave up at 90 s (START FAILED), the lease turned active at 100 s; the result does NOT claim a second request (none was made), and the stale START FAILED notice is gone",
+      n.dongle.active and len(n.dongle.presses) == 1 and res.startswith("STARTED - the dongle reported the lease active about 5 minutes after the first request was reported refused (START_FAILED)") and "no second request was made" in res
+      and "ecco_gentle_start_failed" not in n.s.notifications, f"{res!r} {list(n.s.notifications)}")
+check("5.7b the owner is not told that it failed (the night is running)", n.alerts() == [], str(n.alerts()))
+# 5.8 a START the dongle never confirms: two requests, then GAVE UP; nobody can say from here that nothing was changed
+n = Night(t0=at_local("00:15"), press_delay=1e6)
+n.run_to("00:50")
+res = n.result()
+a = n.alerts()
+note8 = str(n.s.notifications.get("ecco_gentle_nightly"))
+check("5.8 a START that is never confirmed (two requests, 90 s each): GAVE UP, and neither the result, the notice nor the phone message claims that nothing changed or that the cheap-rate charge is untouched; they point at the display",
+      not n.dongle.active and len(n.dongle.presses) == 2 and res.startswith("GAVE UP for tonight") and "the start was not confirmed, so ECCO cannot say that nothing changed" in res and "cheap-rate" not in res
+      and "cannot say that nothing was changed" in note8 and "Nothing was changed" not in note8 and len(a) == 1 and "The start was not confirmed" in a[0]["text"] and "cheap-rate" not in a[0]["text"]
+      and W.text_problems(a[0]["text"]) == [], f"{res!r} {note8!r} {a}")
+
+# ======================================================================================================================================================
+T.section("6 the morning report, claim by claim")
+
+
+def end_world(variant: str, nightly_text: str | None = None) -> Night:
+    """05:18: a lease the schedule asked for is running with its note; the variant says how it ends."""
+    n = Night(t0=at_local("05:15"), nightly_text=nightly_text, soc=100.0, pre={ATTEMPT: str(int(at_local("00:30")))})
+    d = n.dongle
+    n.run_to("05:18")                                 # Home Assistant has been up for a few minutes (its start-up run of the note automation is over)
+    d.active = True
+    d.ever = True
+    d.plan = {"window_end_epoch": int(at_local("05:30")), "target_soc": 100}
+    d.plan_t = n.s.t
+    d.window_end = int(at_local("05:30"))
+    d.target = 100
+    d.publish()
+    n.s.settle()                                      # the note of the start is written by the automation now ...
+    t_note = n.s.t - 3600 if variant != "stale" else n.s.t - 20 * 3600
+    n.s.set(NOTE, f"v1;{int(t_note)};62;100;{int(at_local('05:30'))}")      # ... and replaced by the one of the variant
+    n.s.settle()
+    if variant == "early":
+        d.window_end = int(at_local("07:00"))
+        n.s.set(NOTE, f"v1;{int(n.s.t - 3600)};62;100;{int(at_local('07:00'))}")
+        n.run_to("05:25")
+        d.force_end("FORCED")
+    elif variant == "no_confirm":
+        d.status_hold = "RESTORE BLOCKED - waiting"
+    elif variant == "gap":
+        d.link_down.append((at_local("05:25"), at_local("05:36")))
+    elif variant == "stale":
+        pass
+    n.run_to("05:40")
+    return n
+
+
+n = end_world("normal")
+res = n.result()
+check("6.1 a lease that ends at its planned end and is confirmed restored: FINISHED, battery 62 to 100, put back (the dongle says so); one notice; the note is spent; no phone message",
+      res.startswith("FINISHED 05:") and "Your inverter settings were put back (the dongle says so)." in res and "62% when it started" in res and n.st(NOTE) == "" and "ecco_gentle_night_outcome" in n.s.notifications and n.alerts() == [], f"{res!r}")
+n.dongle.active = True
+n.dongle.publish()
+n.s.settle()
+n.dongle.force_end("AGAIN")
+n.run_to("05:46")
+check("6.2 the end of a LATER lease (no note) says nothing: the note was spent, a leftover never describes another lease", n.result() == res and n.st(NOTE) == "", f"{n.result()!r}")
+n = end_world("early")
+res = n.result()
+a = n.alerts()
+check("6.3 a lease that ends 1 h 35 min before its planned end: ENDED EARLY, no reason invented, ONE quiet INFO message",
+      res.startswith("ENDED EARLY 05:2") and "before the planned end at 07:00" in res and "does not know why" in res and len(a) == 1 and a[0]["level"] == "INFO" and "early" in a[0]["text"] and W.text_problems(a[0]["text"]) == [], f"{res!r} {a}")
+n = end_world("no_confirm")
+res = n.result()
+a = n.alerts()
+check("6.4 the dongle never says the settings were put back: the report says it could NOT confirm (it never claims a restore), points at the display and the Recovery panel, one quiet INFO message",
+      res.startswith("ENDED 05:") and "could not confirm that your inverter settings were put back" in res and "put back (the dongle says so)" not in res and len(a) == 1 and "could not confirm" in a[0]["text"], f"{res!r} {a}")
+n = end_world("stale")
+check("6.5 a note that is 20 hours old is a leftover: no report, no notice, no message, and the note is dropped", n.result() == "" and "ecco_gentle_night_outcome" not in n.s.notifications and n.alerts() == [] and n.st(NOTE) == "", f"{n.result()!r}")
+n = end_world("gap")
+res = n.result()
+a = n.alerts()
+check("6.6 a lease that ended while the link was down (it comes back as off): ENDED NOT SEEN, time and reason unknown and said so, the dongle's status read when the link is back, one quiet INFO message",
+      res.startswith("ENDED NOT SEEN 05:3") and "could not see when or why" in res and len(a) == 1 and a[0]["level"] == "INFO", f"{res!r} {a}")
+check("6.7 no template error and no warning of the model in the report worlds", n.clean(), clean_detail(n))
+
+# a lease that nobody asked for (an owner test inside the window, before the schedule's own start time) writes no note
+n = Night(t0=at_local("00:15"))
+n.s.set("input_number.ecco_gentle_start_offset_min", "60.0")          # the schedule's own start is at 01:30; the owner starts one by hand at 00:45
+n.run_to("00:45")
+n.dongle.plan = {"window_end_epoch": int(at_local("05:30")), "target_soc": 100}
+n.dongle.plan_t = n.s.t
+n.dongle.window_end = int(at_local("05:30"))
+n.dongle.active = True
+n.dongle.ever = True
+n.dongle.publish()
+n.run_to("00:50")
+check("6.8 a lease the nightly schedule did not ask for (no attempt of this window) writes no note", n.dongle.active and n.st(NOTE) == "" and n.st(ATTEMPT) == "", f"{n.st(NOTE)!r} {n.st(ATTEMPT)!r}")
+
+# ======================================================================================================================================================
+T.section("7 mutation: single changes of the new logic, each caught")
+
+
+def run_mutant(label: str, old: str, new: str, scenario) -> None:
+    assert NIGHTLY_TEXT.count(old) == 1, f"mutant {label}: the old text occurs {NIGHTLY_TEXT.count(old)} times"
+    mutated = NIGHTLY_TEXT.replace(old, new)
+    problems = scenario(mutated)
+    check(f"7 mutant caught: {label}", bool(problems), "the scenario still passed with the mutant" if not problems else "")
+
+
+def scn_tonight(text: str) -> list[str]:
+    n = Night(t0=at_local("21:50", 0), nightly_text=text)
+    n.run_to("22:00", 0)
+    out = []
+    if tonight(n)[0] != "READY":
+        out.append("READY")
+    n.dongle.r230 = 60
+    n.dongle.publish()
+    n.s.settle()
+    s_, b_, _t = tonight(n)
+    if "PLAN_INVALID" not in b_.split(","):
+        out.append("PLAN_INVALID kept")
+    n.dongle.r230 = 185
+    n.dongle.publish()
+    n.s.settle()
+    n.s.states["input_datetime.ecco_nightly_ha_start"] = (LOCAL(n.s.t - 86400), {})
+    n.s.refresh()
+    if "HA_START_UNKNOWN" not in tonight(n)[1].split(","):
+        out.append("HA_START_UNKNOWN")
+    return out
+
+
+def scn_outcome(variant: str):
+    def run(text: str) -> list[str]:
+        n = end_world(variant, text)
+        res = n.result()
+        out = []
+        if variant == "no_confirm" and "could not confirm" not in res:
+            out.append("restored claim")
+        if variant == "stale" and res != "":
+            out.append("stale note reported")
+        if variant == "gap" and not res.startswith("ENDED NOT SEEN"):
+            out.append("gap")
+        if variant == "normal":
+            n.dongle.active = True
+            n.dongle.publish()
+            n.s.settle()
+            n.dongle.force_end("AGAIN")
+            n.run_to("05:46")
+            if n.result() != res or n.st(NOTE) != "":
+                out.append("note not spent")
+        return out
+    return run
+
+
+def scn_interrupted(text: str) -> list[str]:
+    n = Night(t0=at_local("00:15"), ack_delay=20.0, nightly_text=text)
+    n.run_to("00:30", sec=10)
+    n.restart(down_s=120)
+    n.run_to("00:45")
+    return [] if n.result().startswith("SKIPPED INTERRUPTED") else ["interrupted"]
+
+
+def scn_late(text: str) -> list[str]:
+    n = Night(t0=at_local("00:15"), press_delay=100.0, nightly_text=text)
+    n.run_to("00:42")
+    return [] if "no second request was made" in n.result() else ["late start text"]
+
+
+def scn_start_failed(text: str) -> list[str]:
+    n = Night(t0=at_local("00:15"), press_delay=1e6, nightly_text=text)
+    n.run_to("00:50")
+    return [] if "cannot say that nothing changed" in n.result() else ["claim"]
+
+
+def scn_note_scope(text: str) -> list[str]:
+    n = Night(t0=at_local("00:15"), nightly_text=text)
+    n.s.set("input_number.ecco_gentle_start_offset_min", "60.0")
+    n.run_to("00:45")
+    n.dongle.plan = {"window_end_epoch": int(at_local("05:30")), "target_soc": 100}
+    n.dongle.plan_t = n.s.t
+    n.dongle.window_end = int(at_local("05:30"))
+    n.dongle.active = True
+    n.dongle.publish()
+    n.run_to("00:50")
+    return [] if n.st(NOTE) == "" else ["note written"]
+
+
+run_mutant("tonight: PLAN_INVALID is never dropped", "(t == 'PLAN_INVALID' and ((wok and c[5] == '0') or nogrid)", "(False and t == 'PLAN_INVALID' and ((wok and c[5] == '0') or nogrid)", scn_tonight)
+run_mutant("tonight: PLAN_INVALID is dropped whatever the plan inputs say", " and plan.startswith('BAD;WINDOW_UNDERIVABLE')) -%}", ") -%}", scn_tonight)
+run_mutant("tonight: the stale Home Assistant start record is not a blocker", "{%- if not cap_known -%}{%- set ns.l = ns.l + ['HA_START_UNKNOWN'] -%}{%- endif -%}", "", scn_tonight)
+run_mutant("report: the settings are claimed put back without the dongle's word", "restored: \"{{ wait.completed }}\"", "restored: \"{{ true }}\"", scn_outcome("no_confirm"))
+run_mutant("report: a note of any age is reported", "fresh: \"{{ (t0 | int(0)) > 0 and ((now_ts | float(0)) - (t0 | int(0))) >= 0 and ((now_ts | float(0)) - (t0 | int(0))) <= 32400 }}\"", "fresh: \"{{ true }}\"", scn_outcome("stale"))
+run_mutant("report: the note is never spent", "          value: \"\"", "          value: \"{{ states('input_text.ecco_nightly_night_note') }}\"", scn_outcome("normal"))
+run_mutant("report: an end nobody saw is not reported", "{%- if not seen -%}ENDED NOT SEEN", "{%- if false -%}ENDED NOT SEEN", scn_outcome("gap"))
+run_mutant("nightly: an interrupted request is not told", "and (not already or interrupted) and", "and (not already) and", scn_interrupted)
+run_mutant("nightly: a late first start is again called the second request", "{%- if is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') and retry_ok -%}STARTED - on the second request", "{%- if is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') -%}STARTED - on the second request", scn_late)
+run_mutant("nightly: an unconfirmed START is again said to have changed nothing", "'; the start was not confirmed, so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status' if reason == 'START_FAILED' else", "'; the start was not confirmed, so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status' if False else", scn_start_failed)
+run_mutant("note: a lease nobody asked for gets a note", "and states('input_text.ecco_nightly_last_attempt') == ((c[2] | int(0)) | string)\n             and (trigger.id", "and (trigger.id", scn_note_scope)
+
+# ======================================================================================================================================================
+T.section("8 finding: the readiness-lost phone warning outside the window (ecco_alerts.yaml is not owned by this lane)")
+OLD_ALERT = "state: \"{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' }}\""
+NEW_ALERT = "state: \"{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] }}\""
+check("8.0 the line of ecco_alerts.yaml this finding is about exists exactly once (or the fix is already there)", ALERTS_TEXT.count(OLD_ALERT) == 1 or ALERTS_TEXT.count(NEW_ALERT) == 1, str(ALERTS_TEXT.count(OLD_ALERT)))
+
+
+def readiness_lost(alerts_text: str | None, edit=None) -> tuple[list[dict], str, str]:
+    t0 = at_local("05:25")
+    # the alert package decides ecco_alert_path_ready itself: the owner's drill is recorded a day ago, so nothing but the window is wrong
+    n = Night(t0=t0, extra_packages=("ecco_alerts",), alerts_text=alerts_text, pre={"input_boolean.ecco_alert_drill_recorded": "on", "input_datetime.ecco_alert_drill_passed_at": LOCAL(t0 - 86400)})
+    if edit:
+        edit(n)
+    n.run_to("05:50")
+    return n.alerts("ALR_READINESS_LOST"), n.st("sensor.ecco_readiness_gentle"), n.st("sensor.ecco_gentle_tonight")
+
+
+got, rd_, tn_ = readiness_lost(None)
+if OLD_ALERT in ALERTS_TEXT:
+    print(f"  FINDING  today's ecco_alerts.yaml at 05:50 (the window ended at 05:30, unattended allowed, nothing wrong): readiness {rd_}, tonight {tn_}, ALR_READINESS_LOST events {len(got)}")
+    check("8.1 FINDING (open defect, not a failure of this suite): with the packages as they are, the owner gets ALR_READINESS_LOST every day 10 minutes after the window ends", len(got) >= 1 and rd_ == "NOT_READY", f"{rd_} {tn_} {got[:1]}")
+else:
+    check("8.1 the fix is already in ecco_alerts.yaml: no ALR_READINESS_LOST outside the window", got == [] and tn_ in ("READY", "IDLE"), f"{rd_} {tn_} {got[:1]}")
+FIXED = ALERTS_TEXT.replace(OLD_ALERT, NEW_ALERT) if OLD_ALERT in ALERTS_TEXT else ALERTS_TEXT
+got2, rd2, tn2 = readiness_lost(FIXED)
+check("8.2 with the one-line fix (not lost while tonight reads READY or IDLE) the daily message is gone", got2 == [] and tn2 in ("READY", "IDLE"), f"{rd2} {tn2} {got2[:1]}")
+got3, rd3, tn3 = readiness_lost(FIXED, edit=lambda w: w.s.set("input_boolean.ecco_gentle_automation_enabled", "off"))
+check("8.3 and the real lapse is still told: with the fix, the automation switch off while unattended is allowed raises it", len(got3) == 1 and "AUTOMATION_DISABLED" in got3[0]["text"], f"{rd3} {tn3} {got3[:1]}")
+
+# ======================================================================================================================================================
+T.section("9 Auto mode through the night, and a restart in the middle of the lease")
+AUTO = dict(auto=True, min_a=60, rate=9.0)
+OLD_HOLD_STATE = "{%- elif not pok -%}{%- set o.v = t if can_up else -1 -%}"
+NEW_HOLD_STATE = "{%- elif not pok -%}{%- set o.v = t if can_up else (([[cmd | int, lo] | max, hi] | min) if up == 'bounded' else -1) -%}"
+OLD_HOLD_AVAIL = "(has_prev or (inputs_ok and (finished or first_ok)))"
+NEW_HOLD_AVAIL = "(has_prev or (inputs_ok and (finished or first_ok or (lease == 'on' and lease_ok))))"
+APPLIED = CHARGE_TEXT.count(NEW_HOLD_STATE) == 1 and CHARGE_TEXT.count(NEW_HOLD_AVAIL) == 1          # the day the proposal is adopted, the two findings below become checks of the real file
+HOLD_TEXT = CHARGE_TEXT if APPLIED else CHARGE_TEXT.replace(OLD_HOLD_STATE, NEW_HOLD_STATE).replace(OLD_HOLD_AVAIL, NEW_HOLD_AVAIL)
+check("9.0 the two lines of ecco_gentle_charge.yaml the proposal changes exist exactly once (or the proposal is already adopted)",
+      APPLIED or (CHARGE_TEXT.count(OLD_HOLD_STATE) == 1 and CHARGE_TEXT.count(OLD_HOLD_AVAIL) == 1 and HOLD_TEXT != CHARGE_TEXT), "")
+
+
+def auto_restart(stats: str, down_s: float, charge_text=None):
+    n = Night(t0=at_local("00:15"), stats=stats, charge_text=charge_text, **AUTO)
+    n.run_to("01:01")
+    n.restart(down_s=down_s)
+    n.run_to("02:00")
+    gaps = [b[0] - a_[0] for a_, b in zip(n.dongle.plans, n.dongle.plans[1:])]
+    return n, (max(gaps) if gaps else 0.0)
+
+
+n = Night(t0=at_local("00:15"), **AUTO)
+n.run_to("01:00")
+req = [int(p["request_current_a"]) for _t, p in n.dongle.plans]
+check("9.1 Auto night: the law asks 60 A (the need is about 55 A, below the commissioned floor of 60 A), every plan says so, the dongle commands 60 A, nothing is told", n.dongle.active and len(req) >= 6 and set(req) == {60}
+      and n.dongle.cmd == 60 and n.alerts() == [] and n.clean(), f"{req} {n.dongle.cmd} {n.result()!r}")
+n, gap = auto_restart("recorder", 240.0)
+check("9.2 restart 01:01 to 01:05 in Auto mode when the statistics window is full again at once (it reloads from the recorder): the plan is back at the next 5 minute mark (silence at most 10 minutes) and the lease goes on",
+      n.dongle.active and n.dongle.end_log == [] and gap <= 660, f"gap {gap} {n.dongle.end_log}")
+n, gap = auto_restart("empty", 240.0, charge_text=CHARGE_TEXT)
+lost = [k for _t, k in n.dongle.end_log]
+print(f"  FINDING  Auto mode, restart 01:01 to 01:05, the 15 minute peak window empty after the restart: no plan for {round(gap / 60, 1)} minutes (the dongle's bound is 20), lease ended by the dongle: {lost or 'no'}")
+if not APPLIED:
+    check("9.3 FINDING (rests on an assumption about the real statistics sensor, case for the isolated Home Assistant): with an EMPTY peak window after the restart the first request waits for coverage 0.9 (13.5 minutes), so the plan is silent for the whole 20 minutes of the dongle's bound or longer",
+          gap >= 1190 or "PLAN_LOST" in lost, f"gap {gap} {lost}")
+    n, gap = auto_restart("empty", 420.0, charge_text=CHARGE_TEXT)
+    lost = [k for _t, k in n.dongle.end_log]
+    check("9.4 FINDING: the same restart lasting 7 minutes: the dongle ends the lease by itself (plan lost, latch set) and the rest of the night is the inverter's own charge", "PLAN_LOST" in lost and n.dongle.latch, f"gap {gap} {lost}")
+n, gap = auto_restart("empty", 240.0, charge_text=HOLD_TEXT)
+check("9.5 PROPOSAL (not applied, owner and review decide): while a lease is running and its commanded current is readable, a request with no previous value holds the commanded current (never a raise, never below the floor); with the empty window the plan is back at the next mark (10 minutes) and the lease goes on",
+      n.dongle.active and n.dongle.end_log == [] and gap <= 660 and n.dongle.cmd == 60, f"gap {gap} {n.dongle.end_log} {n.dongle.cmd}")
+n, gap = auto_restart("empty", 420.0, charge_text=HOLD_TEXT)
+check("9.6 PROPOSAL: the 7 minute restart no longer loses the lease", n.dongle.active and n.dongle.end_log == [] and gap <= 900, f"gap {gap} {n.dongle.end_log}")
+
+print("\n  CASES FOR THE ISOLATED REAL HOME ASSISTANT (what this model cannot prove): the order in which template sensors re-render at the minute tick (the model tries 0 and 1 s); the false-to-true edge of the nightly template trigger; "
+      "the restore of helpers after a crash and the 15 minute save; the time the ESPHome link needs after a restart; wait_template and delay timing across a restart; trigger.from_state when an entity comes back from "
+      "unavailable; the statistics sensor of the automatic law after a restart (Auto mode: coverage of the 15 minute peak window, a raise is not taken until it is 0.9 full); the companion app message for a quiet INFO alert.")
+T.finish()
+if FAILURES:
+    sys.exit(1)
