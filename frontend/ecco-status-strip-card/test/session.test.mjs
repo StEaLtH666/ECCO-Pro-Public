@@ -1,0 +1,255 @@
+// Free Power and Dump to Grid on the strip: time left, the end clock, a late session, an unreadable end time and the End link.
+// Display only: no test here may find a second service call. Every loop has a fixed bound.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { installFakeDom, actTarget } from './fakedom.mjs';
+import { IDS, CFG, NOW, pack, getter, card } from './helpers.mjs';
+
+const FP_END = 'sensor.example_free_power_ends_at';
+const DUMP_END = 'sensor.example_dump_ends_at';
+const EX = Object.freeze({ ...IDS, free_power_ends_at: FP_END, dump_ends_at: DUMP_END });
+const CFG_X = Object.freeze({ ...CFG, entities: EX });
+const CFG_PATH = Object.freeze({ ...CFG_X, end_path: '/ecco-production/ecco-charge-export' });
+
+/** NOW is 12 Dec 2026 20:00 UTC (London winter time). An end time is the dongle's plain local time. */
+const at = (h, m, s = 0) => `2026-12-12 ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+
+function derive(over = {}, ends = {}, cfg = CFG_X, now = NOW, tz = 'UTC') {
+  const states = pack(over);
+  for (const [k, v] of Object.entries(ends)) if (v !== null) states[EX[k]] = { state: v, attributes: {} };
+  return card.deriveStatus(cfg, getter(states), now, { timeZone: tz });
+}
+
+test('parseSessionEnd reads the plain local time in the Home Assistant zone, and nothing else', () => {
+  const p = card.parseSessionEnd;
+  assert.equal(p('2026-12-12 21:30:00', 'UTC'), Date.UTC(2026, 11, 12, 21, 30, 0));
+  assert.equal(p('2026-12-12T21:30:00', 'UTC'), Date.UTC(2026, 11, 12, 21, 30, 0));
+  // summer time: 13:00 local in London is 12:00 UTC
+  assert.equal(p('2026-07-12 13:00:00', 'Europe/London'), Date.UTC(2026, 6, 12, 12, 0, 0));
+  assert.equal(p('2026-12-12 13:00:00', 'Europe/London'), Date.UTC(2026, 11, 12, 13, 0, 0));
+  // a text with its own offset is that instant
+  assert.equal(p('2026-12-12T21:30:00+00:00', 'Europe/London'), Date.UTC(2026, 11, 12, 21, 30, 0));
+  assert.equal(p('2026-12-12T21:30:00Z', 'UTC'), Date.UTC(2026, 11, 12, 21, 30, 0));
+  // the repeated autumn hour reads as its first pass; the skipped spring hour moves forward, never fails
+  assert.equal(p('2026-10-25 01:30:00', 'Europe/London'), Date.UTC(2026, 9, 25, 0, 30, 0));
+  assert.notEqual(p('2026-03-29 01:30:00', 'Europe/London'), null);
+  for (const bad of [null, undefined, 5, '', 'Inactive', 'unknown', 'unavailable', '2026-13-40 99:99:99', '12:30', '2026-12-12 21:30', '2026-12-12 21:30:00 extra']) {
+    assert.equal(p(bad, 'UTC'), null, String(bad));
+  }
+  assert.equal(p('2026-12-12 21:30:00', 'Not/AZone'), null, 'an unknown zone is unknown, never a guess');
+});
+
+test('leftText: minutes below an hour, hours and minutes above, never zero or negative', () => {
+  assert.equal(card.leftText(42 * 60000), '42 min left');
+  assert.equal(card.leftText(60 * 60000), '1 h left');
+  assert.equal(card.leftText(65 * 60000), '1 h 05 min left');
+  assert.equal(card.leftText(150 * 60000), '2 h 30 min left');
+  assert.equal(card.leftText(1), '1 min left');
+  assert.equal(card.leftText(59 * 60000 + 1), '1 h left', 'rounds up to the next minute, so 59 min 0.001 s reads as the hour');
+});
+
+test('endClockText: a clock on today, the weekday when it is another day', () => {
+  assert.equal(card.endClockText(Date.UTC(2026, 11, 12, 21, 30), NOW, 'UTC'), '21:30');
+  assert.equal(card.endClockText(Date.UTC(2026, 11, 13, 0, 15), NOW, 'UTC'), 'Sun 00:15');
+});
+
+test('a running Free Power session says the time left and when it ends', () => {
+  const m = derive({ free_power_active: 'on' }, { free_power_ends_at: at(20, 42) });
+  assert.equal(m.level, 'active');
+  assert.equal(m.headline, 'Free Power is running.');
+  assert.equal(m.detail, 'Free Power: 42 min left, ends 20:42.');
+  assert.equal(m.sessions.length, 1);
+  assert.equal(m.sessions[0].state, 'running');
+  assert.equal(m.sessions[0].leftMs, 42 * 60000);
+});
+
+test('a running Dump to Grid session says the same, in the same words', () => {
+  const m = derive({ dump_active: 'on' }, { dump_ends_at: at(21, 5) });
+  assert.equal(m.headline, 'Dump to Grid is running.');
+  assert.equal(m.detail, 'Dump to Grid: 1 h 05 min left, ends 21:05.');
+  assert.equal(m.accent, 'dump');
+});
+
+test('the time is read in the Home Assistant zone, not the browser zone', () => {
+  // 12 Jul 2026 12:00 UTC is 13:00 in London; the session ends at 13:40 London time, so 40 minutes are left
+  const now = Date.UTC(2026, 6, 12, 12, 0, 0);
+  const m = derive({ free_power_active: 'on' }, { free_power_ends_at: '2026-07-12 13:40:00' }, CFG_X, now, 'Europe/London');
+  assert.equal(m.detail, 'Free Power: 40 min left, ends 13:40.');
+});
+
+test('a session that ends after midnight names the day', () => {
+  const m = derive({ free_power_active: 'on' }, { free_power_ends_at: '2026-12-13 00:15:00' });
+  assert.equal(m.detail, 'Free Power: 4 h 15 min left, ends Sun 00:15.');
+});
+
+test('just past the end time is still ending; long past is a session still running late, said as such', () => {
+  const ending = derive({ free_power_active: 'on' }, { free_power_ends_at: at(19, 59, 0) });
+  assert.equal(ending.level, 'active');
+  assert.equal(ending.detail, 'Free Power: due to end at 19:59.');
+  const late = derive({ free_power_active: 'on' }, { free_power_ends_at: at(19, 40) });
+  assert.equal(late.level, 'attention');
+  assert.equal(late.levelLabel, 'Needs a look');
+  assert.equal(late.headline, 'Free Power is still running after its end time.');
+  assert.equal(late.detail, 'Free Power was due to end at 19:40.');
+  assert.equal(late.sessions[0].state, 'overdue');
+  // the edge: exactly the grace is still ending, one second more is late
+  const edgeIn = derive({ dump_active: 'on' }, { dump_ends_at: at(19, 57, 0) });
+  assert.equal(edgeIn.sessions[0].state, 'ending');
+  const edgeOut = derive({ dump_active: 'on' }, { dump_ends_at: at(19, 56, 59) });
+  assert.equal(edgeOut.sessions[0].state, 'overdue');
+});
+
+test('an end time that cannot be read is said, never skipped and never a calm countdown', () => {
+  for (const v of ['unavailable', 'unknown', 'Inactive', 'soon', '']) {
+    const m = derive({ free_power_active: 'on' }, { free_power_ends_at: v });
+    assert.equal(m.detail, 'Free Power: the end time cannot be read.', JSON.stringify(v));
+    assert.equal(m.sessions[0].state, 'unreadable');
+  }
+  // the configured sensor is missing altogether
+  const missing = derive({ free_power_active: 'on' }, { free_power_ends_at: null });
+  assert.equal(missing.detail, 'Free Power: the end time cannot be read.');
+});
+
+test('an older dashboard that names no end sensor still works: no time words, no claim', () => {
+  const m = derive({ free_power_active: 'on' }, {}, CFG);
+  assert.equal(m.headline, 'Free Power is running.');
+  assert.equal(m.detail, '');
+  assert.equal(m.sessions[0].state, 'unset');
+  assert.equal(m.endLink.visible, false);
+});
+
+test('no session running: no time words, whatever the end sensors still hold', () => {
+  const m = derive({}, { free_power_ends_at: at(20, 42), dump_ends_at: at(20, 42) });
+  assert.equal(m.sessions.length, 0);
+  assert.equal(m.detail, '');
+  assert.deepEqual(m.notes, []);
+});
+
+test('Gentle keeps its own detail; a stop in progress or an alert keeps the headline and the time left becomes a note', () => {
+  const g = derive({ gentle_active: 'on' }, {});
+  assert.equal(g.detail, 'Waiting for the window.');
+  const withAlert = derive({ free_power_active: 'on', alert_active: 'on' }, { free_power_ends_at: at(20, 42) });
+  assert.equal(withAlert.level, 'attention');
+  assert.match(withAlert.headline, /alert is active/);
+  assert.deepEqual(withAlert.notes, ['Free Power: 42 min left, ends 20:42.']);
+  const withLatch = derive({ free_power_active: 'on', recovery_latch: 'on' }, { free_power_ends_at: at(20, 42) });
+  assert.equal(withLatch.level, 'critical');
+  assert.deepEqual(withLatch.notes, ['Free Power: 42 min left, ends 20:42.']);
+});
+
+test('all session sentences are plain ASCII, bounded and never advise END, Force, Accept, START or a raise', () => {
+  const advice = /\b(END|Force|Accept|START|raise|increase)\b/;
+  const cases = [
+    [{ free_power_active: 'on' }, { free_power_ends_at: at(20, 42) }],
+    [{ dump_active: 'on' }, { dump_ends_at: at(20, 42) }],
+    [{ free_power_active: 'on', dump_active: 'on' }, { free_power_ends_at: at(20, 42), dump_ends_at: 'unavailable' }],
+    [{ free_power_active: 'on' }, { free_power_ends_at: at(19, 0) }],
+    [{ free_power_active: 'on' }, { free_power_ends_at: 'Inactive' }],
+  ];
+  for (const [over, ends] of cases) {
+    const m = derive(over, ends, CFG_PATH);
+    for (const text of [m.headline, m.detail, m.endLink.text, ...m.notes, ...m.sessions.map((x) => x.text)]) {
+      assert.match(text, /^[\x20-\x7e]*$/);
+      assert.ok(text.length <= 260);
+      assert.doesNotMatch(text, advice, text);
+    }
+  }
+});
+
+test('validateConfig: end_path is a dashboard path inside Home Assistant, never a URL', () => {
+  const ok = (p) => card.validateConfig({ ...CFG_X, end_path: p }).ok;
+  assert.equal(ok('/ecco-production/ecco-charge-export'), true);
+  assert.equal(ok('/ecco-charge-export'), true);
+  for (const bad of ['ecco-charge-export', 'https://example.test/x', '//example.test/x', '/a/../b', '/a b', 5, null, '']) assert.equal(ok(bad), false, String(bad));
+  assert.equal(card.validateConfig({ ...CFG_X }).ok, true, 'optional');
+  assert.equal(card.validateConfig({ ...CFG, entities: { ...IDS, free_power_ends_at: 'sensor.x', dump_ends_at: 'sensor.y' } }).ok, true);
+  assert.equal(card.validateConfig({ ...CFG, entities: { ...IDS, free_power_ends_at: 'not an id' } }).ok, false);
+});
+
+test('the End link is drawn only while Free Power or Dump to Grid runs and a page is named', () => {
+  const running = derive({ free_power_active: 'on' }, { free_power_ends_at: at(20, 42) }, CFG_PATH);
+  assert.deepEqual({ ...running.endLink }, { visible: true, path: '/ecco-production/ecco-charge-export', text: 'Open End and restore' });
+  const html = card.renderBody(running);
+  assert.match(html, /<p class="ecco-strip__action" data-part="endlink"><a class="ecco-btn ecco-btn--tonal" href="\/ecco-production\/ecco-charge-export" data-act="end-link">Open End and restore<\/a><\/p>/);
+  // not on the page that already holds it
+  assert.doesNotMatch(card.renderBody(running, { endHere: true }), /end-link/);
+  // not without a page, not while only Gentle runs, not while nothing runs
+  assert.doesNotMatch(card.renderBody(derive({ free_power_active: 'on' }, {}, CFG_X)), /end-link/);
+  assert.doesNotMatch(card.renderBody(derive({ gentle_active: 'on' }, {}, CFG_PATH)), /end-link/);
+  assert.doesNotMatch(card.renderBody(derive({}, {}, CFG_PATH)), /end-link/);
+  // Dump to Grid has it too, and a session that is late or unreadable still has it
+  assert.equal(derive({ dump_active: 'on' }, { dump_ends_at: at(20, 42) }, CFG_PATH).endLink.visible, true);
+  assert.equal(derive({ free_power_active: 'on' }, { free_power_ends_at: at(19, 0) }, CFG_PATH).endLink.visible, true);
+  assert.equal(derive({ free_power_active: 'on' }, { free_power_ends_at: 'unavailable' }, CFG_PATH).endLink.visible, true);
+  // a hostile path in a hand-made model is not drawn as a link
+  assert.equal(derive({ free_power_active: 'on' }, {}, { ...CFG_X, end_path: 'javascript:alert(1)' }).endLink.visible, false);
+});
+
+test('the STOP GRID CHARGING region is exactly as before while a session runs, with or without the link', () => {
+  const plain = derive({ free_power_active: 'on' }, { free_power_ends_at: at(20, 42) }, CFG_X);
+  const linked = derive({ free_power_active: 'on' }, { free_power_ends_at: at(20, 42) }, CFG_PATH);
+  assert.equal(card.renderF4(linked.f4), card.renderF4(plain.f4));
+  assert.equal(linked.f4.mode, 'open');
+  assert.match(card.renderF4Button(linked.f4), /data-act="f4">STOP GRID CHARGING<\/button>/);
+  assert.equal(linked.f4.visible, true);
+});
+
+test('element: one trusted tap on the End link navigates once, calls no service and writes nothing', async () => {
+  const dom = installFakeDom();
+  const nav = [];
+  const events = [];
+  globalThis.history = { pushState: (_a, _b, url) => nav.push(url) };
+  globalThis.window.dispatchEvent = (e) => events.push(e);
+  const mod = await import('../ecco-status-strip-card.js?session');
+  assert.ok(dom.defs[mod.TAG]);
+  const el = new mod.EccoStatusStripCard();
+  el.connectedCallback();
+  const calls = [];
+  el._now = () => NOW;
+  el.setConfig(CFG_PATH);
+  const states = pack({ free_power_active: 'on', f4_button: 'unknown' });
+  states[FP_END] = { state: at(20, 42), attributes: {} };
+  el.hass = { states, config: { time_zone: 'UTC' }, callService: (d, s, data) => calls.push([d, s, data]) };
+  const root = el.shadowRoot;
+  assert.match(root.innerHTML, /data-act="end-link"/);
+  assert.match(root.innerHTML, /Free Power: 42 min left, ends 20:42\./);
+  root.click(actTarget('end-link'), false);
+  assert.deepEqual(nav, [], 'an untrusted click does nothing');
+  root.click(actTarget('end-link'), true);
+  assert.deepEqual(nav, ['/ecco-production/ecco-charge-export']);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].type, 'location-changed');
+  assert.equal(calls.length, 0, 'the link is not a service call');
+  // the STOP button is untouched by the link: still one press, one call
+  root.click(actTarget('f4'), true);
+  assert.deepEqual(calls, [['button', 'press', { entity_id: IDS.f4_button }]]);
+  assert.equal(nav.length, 1);
+  el.disconnectedCallback();
+});
+
+test('element: on the page that holds End the link is not drawn; a configuration without a page never navigates', async () => {
+  installFakeDom();
+  const nav = [];
+  globalThis.history = { pushState: (_a, _b, url) => nav.push(url) };
+  globalThis.window.dispatchEvent = () => undefined;
+  globalThis.window.location = { pathname: '/ecco-production/ecco-charge-export' };
+  const mod = await import('../ecco-status-strip-card.js?session2');
+  const states = pack({ free_power_active: 'on' });
+  states[FP_END] = { state: at(20, 42), attributes: {} };
+  const here = new mod.EccoStatusStripCard();
+  here.connectedCallback();
+  here._now = () => NOW;
+  here.setConfig(CFG_PATH);
+  here.hass = { states, config: { time_zone: 'UTC' }, callService: () => undefined };
+  assert.doesNotMatch(here.shadowRoot.innerHTML, /end-link/);
+  assert.match(here.shadowRoot.innerHTML, /42 min left/);
+  const nopath = new mod.EccoStatusStripCard();
+  nopath.connectedCallback();
+  nopath._now = () => NOW;
+  nopath.setConfig(CFG_X);
+  nopath.hass = { states, config: { time_zone: 'UTC' }, callService: () => undefined };
+  assert.equal(nopath.goEnd({ preventDefault() {} }), false);
+  assert.deepEqual(nav, []);
+  here.disconnectedCallback();
+  nopath.disconnectedCallback();
+});

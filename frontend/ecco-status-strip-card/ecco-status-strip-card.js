@@ -31,7 +31,7 @@
 // 1. constants and configuration
 // ===========================================================================
 export const TAG = 'ecco-status-strip-card';
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 export const DEFAULT_TITLE = 'ECCO status';
 export const MAX_TEXT = 200; // contract 1.4: plain ASCII, at most 200 characters
 export const F4_PENDING_MS = 15000; // after a press, show "stop sent" for at most this long
@@ -40,7 +40,7 @@ export const F4_DEBOUNCE_MS = 1000;
 /** Every key of config.entities this card understands. Only f4_button and recovery_latch are required. */
 export const ENTITY_KEYS = Object.freeze([
   'recovery_latch', 'recovery_banner', 'recovery_status', 'f4_state', 'f4_button', 'deadman_armed',
-  'gentle_active', 'free_power_active', 'dump_active',
+  'gentle_active', 'free_power_active', 'dump_active', 'free_power_ends_at', 'dump_ends_at',
   'readiness', 'readiness_blockers', 'target_soc', 'target_basis', 'window_start', 'window_end', 'auto_status',
   'start_inhibit', 'alert_active', 'plan_export_hold', 'intent_status', 'intent_target',
   'planned_stop_owed', 'baseline_tick_overdue', 'grid_connected',
@@ -49,6 +49,8 @@ export const REQUIRED_KEYS = Object.freeze(['recovery_latch', 'f4_button']);
 /** The two chips a view that already shows tonight's plan elsewhere may hide (config hide_chips): the plan chip and the Intelligence suggestion. No safety chip is ever hideable. */
 export const HIDEABLE_CHIPS = Object.freeze(['tonight', 'intent']);
 const ID_RE = /^[a-z_]+\.[a-z0-9_]+$/;
+/** end_path: a page inside this Home Assistant (never a URL), the page that holds the End control of Free Power and Dump to Grid. */
+const PATH_RE = /^\/(?!\/)[A-Za-z0-9_\-./]*$/; // one slash, then the path: "//host/x" is a web address, not a page of this Home Assistant
 
 export function validateConfig(cfg) {
   const errors = [];
@@ -66,6 +68,7 @@ export function validateConfig(cfg) {
     errors.push('entities.f4_button must be a button entity.');
   }
   if (cfg.f4_always !== undefined && typeof cfg.f4_always !== 'boolean') errors.push('f4_always must be true or false.');
+  if (cfg.end_path !== undefined && (typeof cfg.end_path !== 'string' || !PATH_RE.test(cfg.end_path) || cfg.end_path.includes('..'))) errors.push('end_path must be a dashboard path such as /ecco-production/ecco-charge-export.');
   if (cfg.theme !== undefined && !['auto', 'light', 'dark'].includes(cfg.theme)) errors.push('theme must be auto, light or dark.');
   if (cfg.surface !== undefined && !['flat', 'scene', 'dock'].includes(cfg.surface)) errors.push('surface must be flat, scene or dock.');
   if (cfg.perf !== undefined && !['auto', 'low', 'full'].includes(cfg.perf)) errors.push('perf must be auto, low or full.');
@@ -152,6 +155,62 @@ export function windowText(startMs, endMs, nowMs, timeZone = 'UTC') {
   return `${when} ${hhmm(s)} to ${hhmm(e)}`;
 }
 
+/** The wall clock of an instant in an IANA zone (numeric parts only, so no locale punctuation can leak in); null for a zone this runtime does not know. */
+function wallClock(ms, timeZone) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null;
+  try {
+    const f = new Intl.DateTimeFormat('en-GB', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+    const p = {};
+    for (const part of f.formatToParts(new Date(ms))) if (part.type !== 'literal') p[part.type] = Number(part.value);
+    const w = { y: p.year, mo: p.month, d: p.day, h: p.hour, mi: p.minute, s: p.second };
+    return Object.values(w).every((v) => Number.isFinite(v)) ? w : null;
+  } catch (e) {
+    return null;
+  }
+}
+const asUtc = (w) => Date.UTC(w.y, w.mo - 1, w.d, w.h, w.mi, w.s);
+const NAIVE_RE = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/;
+
+/**
+ * The dongle's session end time is a plain local time "YYYY-MM-DD HH:MM:SS" with no zone (the same shape the session kit reads): it is the wall clock of the Home Assistant zone.
+ * A text that carries its own offset (Z or +hh:mm) is read as that instant. Anything else, "Inactive" included, is null: the end time is then unknown, never guessed.
+ * In the repeated autumn hour the first pass is read (a known limitation of the data); in the skipped spring hour the offset from before the change is used.
+ */
+export function parseSessionEnd(text, timeZone = 'UTC') {
+  if (typeof text !== 'string') return null;
+  const t = text.trim();
+  const m = NAIVE_RE.exec(t);
+  if (!m) return /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(t) && /^\d{4}-\d{2}-\d{2}T/.test(t) ? parseTime(t) : null;
+  const want = { y: +m[1], mo: +m[2], d: +m[3], h: +m[4], mi: +m[5], s: +m[6] };
+  if (want.mo < 1 || want.mo > 12 || want.d < 1 || want.d > 31 || want.h > 23 || want.mi > 59 || want.s > 59) return null;
+  const naive = asUtc(want);
+  if (!Number.isFinite(naive)) return null;
+  const before = wallClock(naive - 12 * 3600000, timeZone);
+  const after = wallClock(naive + 12 * 3600000, timeZone);
+  if (before === null || after === null) return null;
+  const o1 = asUtc(before) - (naive - 12 * 3600000);
+  const o2 = asUtc(after) - (naive + 12 * 3600000);
+  const reads = (x) => { const w = wallClock(x, timeZone); return w !== null && asUtc(w) === naive; };
+  const found = [naive - o1, naive - o2].filter(reads);
+  return found.length ? Math.min(...found) : naive - o1;
+}
+
+/** "42 min left", "1 h 05 min left", "1 h left". A time that is not ahead is the caller's case (see sessionTimes). */
+export function leftText(leftMs) {
+  const m = Math.max(1, Math.ceil(leftMs / 60000));
+  if (m < 60) return `${m} min left`;
+  const h = Math.floor(m / 60);
+  const r = m % 60;
+  return r === 0 ? `${h} h left` : `${h} h ${String(r).padStart(2, '0')} min left`;
+}
+
+/** The end as a clock "13:30", or with the weekday ("Sat 00:15") when it is not on today's date. */
+export function endClockText(endMs, nowMs, timeZone = 'UTC') {
+  const e = partsIn(endMs, timeZone);
+  const n = partsIn(nowMs, timeZone);
+  return dayNumber(e) === dayNumber(n) ? hhmm(e) : `${e.wd} ${hhmm(e)}`;
+}
+
 // ===========================================================================
 // 3. text tables (every user-visible string)
 // ===========================================================================
@@ -226,6 +285,26 @@ export const LEVEL_LABEL = Object.freeze({
 // ===========================================================================
 // 4. derivation
 // ===========================================================================
+/** A running Free Power or Dump to Grid session may pass its end time by this much (the dongle ends it on its next tick) before the strip calls it late. */
+export const SESSION_GRACE_MS = 180000;
+export const END_LINK_TEXT = 'Open End and restore';
+
+/**
+ * The time facts of ONE running session, from its end-time sensor (display only). `ent` is readEntity() of the configured end sensor.
+ * unset: no end sensor is configured (an older dashboard), so nothing is said. unreadable: configured but missing, unknown, unavailable or not a time: said,
+ * never skipped. running: time left and the clock of the end. ending: due now, inside the grace. overdue: the session is still open after its end time.
+ */
+export function sessionTimes(name, ent, nowMs, timeZone) {
+  if (!ent || !ent.configured) return { name, state: 'unset', text: '' };
+  const endMs = ent.down ? null : parseSessionEnd(ent.state, timeZone);
+  if (endMs === null) return { name, state: 'unreadable', text: `${name}: the end time cannot be read.` };
+  const clock = endClockText(endMs, nowMs, timeZone);
+  const leftMs = endMs - nowMs;
+  if (leftMs > 0) return { name, state: 'running', endMs, leftMs, clock, text: `${name}: ${leftText(leftMs)}, ends ${clock}.` };
+  if (-leftMs <= SESSION_GRACE_MS) return { name, state: 'ending', endMs, leftMs, clock, text: `${name}: due to end at ${clock}.` };
+  return { name, state: 'overdue', endMs, leftMs, clock, text: `${name} was due to end at ${clock}.` };
+}
+
 /**
  * deriveStatus: the one model of the strip. `getState(id)` returns {state, attributes} or undefined.
  * Returns {level, headline, detail, tonight, chips[], f4:{visible, enabled, why, state, pending}, latched, notes[]}.
@@ -260,11 +339,18 @@ export function deriveStatus(cfg, getState, nowMs, opts = {}) {
   // --- tonight's plan ---
   const tonight = deriveTonight(E, nowMs, timeZone);
 
+  // --- how long a running Free Power or Dump to Grid session has left (display only; nothing here ends or changes anything) ---
+  const sessions = [];
+  if (E.free_power_active.on) sessions.push(sessionTimes('Free Power', E.free_power_ends_at, nowMs, timeZone));
+  if (E.dump_active.on) sessions.push(sessionTimes('Dump to Grid', E.dump_ends_at, nowMs, timeZone));
+  const lateSession = sessions.find((x) => x.state === 'overdue') || null;
+
   // --- safety inputs that cannot be read (UI-02): a configured entity that is missing, unknown or unavailable ---
   const unreadable = WATCHED_INPUTS.filter(([k]) => E[k].configured && E[k].down).map(([, label]) => label);
   const safetyBlockers = tonight.readiness === 'NOT_READY' ? tonight.blockers.filter((b) => SAFETY_BLOCKERS.includes(String(b).toUpperCase())).map((b) => String(b).toUpperCase()) : [];
   let unreadableSaid = false;
   let outageSaid = false;
+  let sessionSaid = false;
 
   // --- the mains (owner direction 14 Dec 2026): an outage is said ONLY when the grid-connected flag reads exactly off. Unknown, unavailable,
   // missing or any other word is "cannot be read", never an outage. ---
@@ -314,7 +400,16 @@ export function deriveStatus(cfg, getState, nowMs, opts = {}) {
   } else if (leases.length) {
     level = 'active';
     headline = `${leases.join(' and ')} ${leases.length > 1 ? 'are' : 'is'} running.`;
-    if (!E.auto_status.down && E.auto_status.configured && E.gentle_active.on) detail = clean(E.auto_status.state);
+    const lines = [];
+    if (!E.auto_status.down && E.auto_status.configured && E.gentle_active.on) lines.push(clean(E.auto_status.state));
+    for (const x of sessions) if (x.text) lines.push(x.text);
+    if (lateSession) {
+      // still open after its end time: a session that should have finished is never shown as a calm "running" (the strip only says so; it changes nothing)
+      level = 'attention';
+      headline = `${lateSession.name} is still running after its end time.`;
+    }
+    if (lines.length) detail = clean(lines.join(' '), 240);
+    sessionSaid = true;
   } else if (owed) {
     level = 'notice';
     headline = 'Grid charging was stopped at the target. The charging tick returns after the slot ends.';
@@ -355,6 +450,8 @@ export function deriveStatus(cfg, getState, nowMs, opts = {}) {
     level = 'ok';
     headline = 'All clear. ECCO is watching and nothing needs you.';
   }
+  // a stop, a latch or an alert above takes the headline: the time left of a running session is then a note, never lost
+  if (!sessionSaid) for (const x of sessions) if (x.text) notes.push(x.text);
   if (!latched && unreadable.length && !unreadableSaid) notes.push(`Cannot be read right now: ${listText(unreadable)}.`);
   if (!latched && !f4Pending && !f4Unconfirmed) {
     if (leaseUnknown.length) notes.push('A charging flag cannot be read, so the stop button stays visible.');
@@ -389,8 +486,12 @@ export function deriveStatus(cfg, getState, nowMs, opts = {}) {
     disabledText: f4Enabled ? '' : 'The stop button is not available right now. Use the inverter display to untick Grid.',
   };
 
+  // the way to the End control: one tap to the page that holds it (a link, never a call); only while Free Power or Dump to Grid is running and the dashboard names that page
+  const endPath = typeof cfg.end_path === 'string' && PATH_RE.test(cfg.end_path) && !cfg.end_path.includes('..') ? cfg.end_path : null;
+  const endLink = { visible: sessions.length > 0 && endPath !== null, path: endPath, text: END_LINK_TEXT };
+
   const accent = E.gentle_active.on ? 'gentle' : E.free_power_active.on ? 'free' : E.dump_active.on ? 'dump' : 'info';
-  return { level, levelLabel: posture === 'protection' ? POSTURE_LABEL : LEVEL_LABEL[level], posture, accent, headline, detail, tonight, chips, f4, latched, notes, inhibits: inhibitTokens, grid: gridState };
+  return { level, levelLabel: posture === 'protection' ? POSTURE_LABEL : LEVEL_LABEL[level], posture, accent, headline, detail, tonight, chips, f4, latched, notes, inhibits: inhibitTokens, grid: gridState, sessions, endLink };
 }
 
 /** The mains word of the grid-connected flag: 'connected' (on), 'outage' (exactly off), else 'unknown' (also when it is not configured). */
@@ -3539,6 +3640,8 @@ const CARD_CSS = `
 /* the orb is drawn with a gradient; its flat colour is stated too, so the meaning-graphic check reads the accent and not the dark glyph colour */
 .ecco-scope .ecco-orb{background-color:var(--ecco-a)}
 .ecco-strip__notes{font-size:var(--ecco-fs-caption)}
+.ecco-strip__action{margin:6px 0 0}
+.ecco-scope a.ecco-btn{text-decoration:none}
 .ecco-emergency__ctl,.ecco-emergency__txt{min-width:0;display:grid;gap:var(--ecco-s-2)}
 .ecco-emergency__txt:empty,.ecco-emergency__ctl:empty{display:none}
 .ecco-chip{overflow-wrap:anywhere}
@@ -3573,7 +3676,7 @@ const CARD_CSS = `
   .ecco-scope .ecco-strip[data-f4mode="rest"] .ecco-emergency{padding:6px 6px 6px 12px}
   .ecco-scope .ecco-strip__body{display:contents}
   .ecco-scope .ecco-strip .ecco-orb{grid-column:1;grid-row:1/span 3;align-self:start}
-  .ecco-scope .ecco-strip__level,.ecco-scope .ecco-strip__title,.ecco-scope .ecco-strip__text{grid-column:2}
+  .ecco-scope .ecco-strip__level,.ecco-scope .ecco-strip__title,.ecco-scope .ecco-strip__text,.ecco-scope .ecco-strip__action{grid-column:2}
   .ecco-scope .ecco-strip__chips{grid-column:1/-1;margin-top:5px;gap:4px}
   .ecco-scope .ecco-strip__chips .ecco-chip{padding:2px 8px;min-height:26px}
   .ecco-scope .ecco-strip .ecco-emergency{margin-top:5px}
@@ -3628,13 +3731,23 @@ export function renderChips(chips, tonight, hide = []) {
   return `<div class="ecco-strip__chips" data-part="chips">${t}${shown.map((c) => `<span class="ecco-chip ecco-chip--tone ${CHIP_TONE[c.tone] || 'ecco-t-info'}">${esc(c.text)}</span>`).join('')}</div>`;
 }
 
-/** The text block: level word, headline, detail, notes and chips. */
+/**
+ * The way to the End control while Free Power or Dump to Grid runs: a plain link to the page that holds it (config end_path), one tap, no call, no dialog.
+ * It is not drawn on that page itself (ui.endHere), and not at all when the dashboard names no page. The End control itself is not here and is not slowed by anything here.
+ */
+export function renderEndLink(model, ui = {}) {
+  const l = model.endLink;
+  if (!l || !l.visible || ui.endHere) return '';
+  return `<p class="ecco-strip__action" data-part="endlink"><a class="ecco-btn ecco-btn--tonal" href="${esc(l.path)}" data-act="end-link">${esc(l.text)}</a></p>`;
+}
+
+/** The text block: level word, headline, detail, notes, the End link and chips. */
 export function renderBody(model, ui = {}) {
   const title = ui.title && ui.title !== '' ? `${esc(ui.title)} &middot; ` : '';
   const detail = model.detail ? `<p class="ecco-strip__text">${esc(model.detail)}</p>` : '';
   const notes = model.notes.length ? `<p class="ecco-strip__text ecco-strip__notes">${model.notes.map(esc).join(' ')}</p>` : '';
   return `<div class="ecco-strip__level">${title}${esc(model.levelLabel)}</div>`
-    + `<p class="ecco-strip__title" data-part="headline">${esc(model.headline)}</p>${detail}${notes}${renderChips(model.chips, model.tonight, ui.hideChips || [])}`;
+    + `<p class="ecco-strip__title" data-part="headline">${esc(model.headline)}</p>${detail}${notes}${renderEndLink(model, ui)}${renderChips(model.chips, model.tonight, ui.hideChips || [])}`;
 }
 
 /** The emergency region in two parts, so the pressed or focused button is never replaced by a text change. */
@@ -3810,7 +3923,7 @@ export class EccoStatusStripCard extends Base {
       const look = this._look();
       model = this._model();
       const pend = this._pressedAt !== null && this._now() - this._pressedAt < F4_PENDING_MS && model.f4.state !== 'VERIFIED' && model.f4.state !== 'UNCONFIRMED';
-      ui = { title: this._cfg.title === undefined ? '' : this._cfg.title, f4PendingText: pend ? 'Stop sent. Waiting for the dongle to confirm.' : '', surface: look.surface, hideChips: Array.isArray(this._cfg.hide_chips) ? this._cfg.hide_chips : [] };
+      ui = { title: this._cfg.title === undefined ? '' : this._cfg.title, f4PendingText: pend ? 'Stop sent. Waiting for the dongle to confirm.' : '', surface: look.surface, hideChips: Array.isArray(this._cfg.hide_chips) ? this._cfg.hide_chips : [], endHere: this._onEndPage() };
       this._seen = { objs: stateObjects(this._cfg, this._hass.states), look: look.key, tz: (this._hass.config && this._hass.config.time_zone) || '', minute: Math.floor(this._now() / 60000) };
     }
     this.renderCount += 1;
@@ -3846,8 +3959,30 @@ export class EccoStatusStripCard extends Base {
   _onClick(ev) {
     if (!ev || ev.isTrusted !== true) return;
     const t = ev.target && ev.target.closest ? ev.target.closest('[data-act]') : null;
-    if (!t || !t.dataset || t.dataset.act !== 'f4') return;
+    if (!t || !t.dataset) return;
+    if (t.dataset.act === 'end-link') { this.goEnd(ev); return; }
+    if (t.dataset.act !== 'f4') return;
     this.pressF4();
+  }
+
+  /** True while the dashboard is already showing the page that holds the End control (the link is then not drawn). */
+  _onEndPage() {
+    const path = this._cfg && this._cfg.end_path;
+    return typeof path === 'string' && typeof window !== 'undefined' && !!window.location && window.location.pathname === path;
+  }
+
+  /**
+   * The End link: ONE tap to the page that holds the End control. Navigation inside Home Assistant only (history and the location-changed event, as the other ECCO cards do);
+   * it is not a service call and it asks nothing. Trusted click only (see _onClick). Returns false when it cannot navigate: the anchor then follows its own href.
+   */
+  goEnd(ev) {
+    const path = this._cfg && this._cfg.end_path;
+    if (typeof path !== 'string' || !PATH_RE.test(path) || path.includes('..')) return false;
+    if (typeof history === 'undefined' || typeof window === 'undefined' || typeof window.dispatchEvent !== 'function' || typeof CustomEvent === 'undefined') return false;
+    if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+    history.pushState(null, '', path);
+    window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
+    return true;
   }
 
   /** The ONE service call of the card. Trusted click only (see _onClick); tests call it through the click path. */
