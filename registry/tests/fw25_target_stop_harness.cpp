@@ -9,10 +9,13 @@
 //   ACTIVE <0|1>                                    f.gentle_active (the lease is ACTIVE: not ending, not holding)
 //   LOCKED <0|1>                                    f.gentle_locked
 //   SLOTOK <0|1>                                    f.slot_table_ok (the slot table of the poll cache is readable)
+//   SLOTTARGET <n>                                  f.grid_slot_target (the target of the running Grid slot: a fresh table that now says another value)
+//   PLAN <n>                                        f.plan_target (the plan's target changes while the lease runs)
+//   MARK                                            r1_target_stop_mark(): what the lease tick does just before it asks the wait (review FW-R2)
 //   RUN <seconds>                                   advance one second at a time: CT sample, heartbeat, r1_target_stop_tick, r1_tick, bus operations
 //   WAIT                                            -> 0|1  r1_target_stop_wait()
 //   RAISE <live_a> <target_a> <restore 0|1>         -> <allowed 0|1> <reason>  r1_legacy_raise_230()
-//   STATE                                           -> <f4_state> <f4_pending> <done> <seen> <noted> <verified> <reg274> <not_verified_events> <latch>
+//   STATE                                           -> <f4_state> <f4_pending> <done> <seen> <noted> <verified> <reg274> <not_verified_events> <latch> <wait_have> <applies_have>
 //   LATCH                                           an owner stop (r1_stop_grid_charging OWNER_STOP): sets the recovery latch
 #include <cstdint>
 #include <cstdio>
@@ -198,6 +201,19 @@ int main() {
       in >> s;
       w.f.slot_table_ok = s != 0;
       std::printf("OK\n");
+    } else if (cmd == "SLOTTARGET") {
+      int s = 0;
+      in >> s;
+      w.f.grid_slot_target = (int16_t) s;
+      std::printf("OK\n");
+    } else if (cmd == "PLAN") {
+      int s = 0;
+      in >> s;
+      w.f.plan_target = (uint8_t) s;
+      std::printf("OK\n");
+    } else if (cmd == "MARK") {
+      r1_target_stop_mark(w.rt, w.f);
+      std::printf("OK\n");
     } else if (cmd == "RUN") {
       int s = 0;
       in >> s;
@@ -214,8 +230,8 @@ int main() {
       const LegacyRaise r = r1_legacy_raise_230(w.rt, w.f, (uint16_t) live, (uint16_t) target, restore != 0);
       std::printf("%d %u\n", r.allowed ? 1 : 0, (unsigned) r.reason);
     } else if (cmd == "STATE") {
-      std::printf("%u %d %d %d %d %d %u %d %d\n", (unsigned) w.rt.urm.f4.state, f4_pending(w.rt.urm.f4) ? 1 : 0, w.rt.target_stop_done ? 1 : 0, w.rt.target_seen ? 1 : 0, w.rt.target_stop_noted ? 1 : 0,
-                  r1_target_stop_verified(w.rt) ? 1 : 0, (unsigned) w.reg[274], w.not_verified_events, urm_latch(w.rt.urm) ? 1 : 0);
+      std::printf("%u %d %d %d %d %d %u %d %d %d %d\n", (unsigned) w.rt.urm.f4.state, f4_pending(w.rt.urm.f4) ? 1 : 0, w.rt.target_stop_done ? 1 : 0, w.rt.target_seen ? 1 : 0, w.rt.target_stop_noted ? 1 : 0,
+                  r1_target_stop_verified(w.rt) ? 1 : 0, (unsigned) w.reg[274], w.not_verified_events, urm_latch(w.rt.urm) ? 1 : 0, w.rt.target_wait_have ? 1 : 0, w.rt.target_applies_have ? 1 : 0);
     } else {
       std::printf("?\n");
     }

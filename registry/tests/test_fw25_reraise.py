@@ -8,7 +8,12 @@ What it lacked is any proof that the load has really gone: it climbed into whate
 THE RULE (firmware/include/ecco_r1_runtime.h r1_reraise_track / r1_reraise_request, wired into the lease tick in the firmware YAML): only after at least one forced decrease in the lease, a plan RAISE is
 asked only when the import (larger of the 30 s mean and the latest sample) plus what the step would add plus 1,000 W stayed at or under the lease's latched (possibly lowered) import ceiling on 20
 consecutive 15 s ticks (300 s) with a fresh CT, counted from 90 s after the last write; then by at most 20 A and never above the plan's request. Otherwise nothing is asked and the next tick looks again.
-Without a forced decrease nothing changes. Stricter only: no new write path, no new request source.
+Without a forced decrease nothing changes. No new write path, no new request source. It adds conditions; the one thing it changes beyond that is that a raise the ordinary rule would refuse as too large
+(more than 40 A above the current) is now cut to a step that is accepted (review FW-R4); every step is one of the 8 ordinary changes, so a full climb from 25 A to 185 A (eight steps of 20 A, 10 minutes apart)
+takes at least 80 minutes and spends the whole ordinary budget (the forced decreases of the protection have their own budget).
+REVIEW FIX FW-R3: a forced decrease goes down to the PROTECTIVE floor, which can be below the plan's own floor; a 20 A step that stays under the plan's floor is refused (BELOW_FLOOR) on every plan and the charge
+stayed low all night. The step is now min(plan, max(current + 20 A, effective floor rounded up to 5 A)); a step more than the ordinary slew (40 A) above the current cannot be made (the ordinary rule refuses it too)
+and asks nothing; the margin test is made for that same step.
 
   [1] the pure functions in C++ against an independent reference written from the rule above (boundaries and 6,000 random cases);
   [2] the REAL lease tick of the firmware YAML (registry/tests/_gentle_sim.py), its two calls answered by the C++ process, before and after the fix, on scripted nights: no change without a forced decrease;
@@ -37,10 +42,10 @@ check = CHK.check
 
 FW_PATH = ROOT / "firmware" / "ecco_clock_dongle_stage3_4_free_power.yaml"
 LIVE_TEXT = FW_PATH.read_text(encoding="utf-8")
-ds._R1_NAMES = ds._R1_NAMES | frozenset({"r1_reraise_track", "r1_reraise_request", "kReraiseStepA", "kReraiseStableTicks", "r1_target_stop_wait"})
+ds._R1_NAMES = ds._R1_NAMES | frozenset({"r1_reraise_track", "r1_reraise_request", "r1_reraise_target", "kReraiseStepA", "kReraiseStableTicks", "r1_target_stop_wait", "r1_target_stop_mark"})
 
 # the rule as the owner reads it (independent of the C++ text): these four numbers are the whole tuning
-STABLE_TICKS, MARGIN_W, STEP_A, SETTLE_S = 20, 1000, 20, 90
+STABLE_TICKS, MARGIN_W, STEP_A, SETTLE_S, SLEW_A = 20, 1000, 20, 90, 40
 
 
 def ref_track(ok, ct_ok, mean_w, latest_w, ceiling_w, rise_w, since_s):
@@ -52,12 +57,21 @@ def ref_track(ok, ct_ok, mean_w, latest_w, ceiling_w, rise_w, since_s):
     return min(255, ok + 1)
 
 
-def ref_request(plan, v, forced, ok):
+def ref_target(plan, v, floor):
+    """The step the next raise would ask: min(plan, max(v + 20, floor rounded up to 5)); none (0) when it is not a raise or the step is more than the ordinary 40 A slew."""
+    if plan <= v:
+        return 0
+    floor_up = -(-floor // 5) * 5
+    to = min(plan, max(v + STEP_A, floor_up))
+    return 0 if to - v > SLEW_A else to
+
+
+def ref_request(plan, v, forced, ok, floor):
     if forced == 0 or plan <= v:
         return plan
     if ok < STABLE_TICKS:
         return 0
-    return min(plan, v + STEP_A)
+    return ref_target(plan, v, floor)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------
@@ -67,8 +81,8 @@ def props(exe: Path) -> list[str]:
     bad: list[str] = []
     c = H.Interactive(exe)
     try:
-        if c.ask("CONSTS") != f"{STABLE_TICKS} {MARGIN_W} {STEP_A} {SETTLE_S}":
-            bad.append("the constants are not 20 ticks / 1000 W / 20 A / 90 s")
+        if c.ask("CONSTS") != f"{STABLE_TICKS} {MARGIN_W} {STEP_A} {SETTLE_S} {SLEW_A}":
+            bad.append("the constants are not 20 ticks / 1000 W / 20 A / 90 s / 40 A slew")
         # boundaries
         cases = []
         for ok in (0, 5, 19, 20, 254, 255):
@@ -88,29 +102,53 @@ def props(exe: Path) -> list[str]:
             if got != want:
                 bad.append(f"TRACK {(ok, ct, mean, latest, ceil_, rise, since)} gave {got}, the rule says {want}")
                 break
+        # the step (review FW-R3): boundaries around the floor, the 20 A step and the 40 A slew, floors that are not a multiple of 5, and random cases
+        tg = []
+        for plan in (0, 5, 25, 60, 155, 160, 175, 185):
+            for v in (5, 25, 60, 120, 135, 155, 175, 185):
+                for floor in (5, 120, 121, 125, 139, 140, 141, 155, 160, 170, 175, 185):
+                    tg.append((plan, v, floor))
+        for _ in range(3000):
+            tg.append((rng.randrange(0, 186, 5), rng.randrange(5, 186, 5), rng.randrange(5, 186)))
+        for plan, v, floor in tg:
+            got = int(c.ask(f"TARGET {plan} {v} {floor}"))
+            want = ref_target(plan, v, floor)
+            if got != want:
+                bad.append(f"TARGET {(plan, v, floor)} gave {got}, the rule says {want}")
+                break
+            if got != 0 and (got <= v or got > plan or got - v > SLEW_A or got % 5 != 0):
+                bad.append(f"TARGET {(plan, v, floor)} gave {got}: not a raise, above the plan, beyond the slew or not a multiple of 5")
+                break
+            if got != 0 and got - v > STEP_A and got not in (-(-floor // 5) * 5, plan):
+                bad.append(f"TARGET {(plan, v, floor)} gave {got}: more than 20 A above the current although neither the floor nor the plan asks for it")
+                break
         reqs = []
         for plan in (0, 5, 25, 60, 155, 160, 175, 185):
-            for v in (5, 25, 60, 155, 175, 185):
+            for v in (5, 25, 60, 120, 155, 175, 185):
                 for forced in (0, 1, 2, 3):
                     for ok in (0, 19, 20, 21, 255):
-                        reqs.append((plan, v, forced, ok))
+                        for floor in (120, 155):
+                            reqs.append((plan, v, forced, ok, floor))
         for _ in range(3000):
-            reqs.append((rng.randrange(0, 186, 5), rng.randrange(5, 186, 5), rng.randrange(0, 4), rng.randrange(0, 256)))
-        for plan, v, forced, ok in reqs:
-            got = int(c.ask(f"REQ {plan} {v} {forced} {ok}"))
-            want = ref_request(plan, v, forced, ok)
+            reqs.append((rng.randrange(0, 186, 5), rng.randrange(5, 186, 5), rng.randrange(0, 4), rng.randrange(0, 256), rng.randrange(5, 186)))
+        for plan, v, forced, ok, floor in reqs:
+            got = int(c.ask(f"REQ {plan} {v} {forced} {ok} {floor}"))
+            want = ref_request(plan, v, forced, ok, floor)
             if got != want:
-                bad.append(f"REQ {(plan, v, forced, ok)} gave {got}, the rule says {want}")
+                bad.append(f"REQ {(plan, v, forced, ok, floor)} gave {got}, the rule says {want}")
                 break
             # the rule's own safety statements, checked on every answer
             if got > plan and forced and plan > v:
-                bad.append(f"REQ {(plan, v, forced, ok)} is above the plan")
+                bad.append(f"REQ {(plan, v, forced, ok, floor)} is above the plan")
                 break
-            if forced and plan > v and got > v + STEP_A:
-                bad.append(f"REQ {(plan, v, forced, ok)} is a step above 20 A")
+            if forced and plan > v and got > v + SLEW_A:
+                bad.append(f"REQ {(plan, v, forced, ok, floor)} is above the ordinary slew")
                 break
             if forced and plan > v and ok < STABLE_TICKS and got != 0:
-                bad.append(f"REQ {(plan, v, forced, ok)} asks before 20 stable ticks")
+                bad.append(f"REQ {(plan, v, forced, ok, floor)} asks before 20 stable ticks")
+                break
+            if forced and plan > v and got != 0 and got > v + STEP_A and got not in (-(-floor // 5) * 5, plan):
+                bad.append(f"REQ {(plan, v, forced, ok, floor)} is above 20 A although neither the floor nor the plan asks for it")
                 break
     finally:
         c.close()
@@ -130,6 +168,12 @@ class TransparentR1(ds.R1PassThrough):
     def r1_target_stop_wait(self, rt, f):
         return False
 
+    def r1_target_stop_mark(self, rt, f):
+        return None
+
+    def r1_reraise_target(self, plan, v, floor):
+        return 0
+
 
 class RealR1(TransparentR1):
     """... except the two pure functions of the re-raise, answered by the real C++ process (and its constants)."""
@@ -137,14 +181,17 @@ class RealR1(TransparentR1):
     def __init__(self, cosim):
         super().__init__()
         self.cosim = cosim
-        st, _m, step, _s = (int(x) for x in cosim.ask("CONSTS").split())
+        st, _m, step, _s, _sl = (int(x) for x in cosim.ask("CONSTS").split())
         self.kReraiseStableTicks, self.kReraiseStepA = st, step
 
     def r1_reraise_track(self, ok, ct_ok, mean_w, latest_w, ceiling_w, rise_w, since_s):
         return int(self.cosim.ask(f"TRACK {int(ok)} {1 if ct_ok else 0} {int(mean_w)} {int(latest_w)} {int(ceiling_w)} {int(rise_w)} {int(min(since_s, 4294967295))}"))
 
-    def r1_reraise_request(self, plan, v, forced, ok):
-        return int(self.cosim.ask(f"REQ {int(plan)} {int(v)} {int(forced)} {int(ok)}"))
+    def r1_reraise_target(self, plan, v, floor):
+        return int(self.cosim.ask(f"TARGET {int(plan)} {int(v)} {int(floor)}"))
+
+    def r1_reraise_request(self, plan, v, forced, ok, floor):
+        return int(self.cosim.ask(f"REQ {int(plan)} {int(v)} {int(forced)} {int(ok)} {int(floor)}"))
 
 
 class Rig:
@@ -246,10 +293,11 @@ def forced_first(r: Rig, spike_w: float):
     r.tick(15, grid=spike_w)
 
 
-REQ_NEW = """            // fw25 (RR1): after a forced decrease in this lease a RAISE is asked only when the import has had its margin for 300 s, and then by at most 20 A (ecco_r1::r1_reraise_request);
-            // otherwise nothing is asked this tick (0) and the plan stays unjudged, so the next tick looks again. A request that is not a raise, or any request in a lease with no forced
-            // decrease, goes to check_request() exactly as before.
-            uint16_t rr_req = ecco_r1::r1_reraise_request(id(gentle_plan_request), id(gentle_v_a), id(gentle_forced_writes), id(gentle_rr_ok_ticks));
+REQ_NEW = """            // fw25 (RR1): after a forced decrease in this lease a RAISE is asked only when the import has had its margin for 300 s, and then by at most 20 A (more only where the effective floor needs it,
+            // never beyond the ordinary 40 A; ecco_r1::r1_reraise_request); otherwise nothing is asked this tick (0) and the plan stays unjudged, so the next tick looks again. A request that is not a
+            // raise, or any request in a lease with no forced decrease, goes to check_request() exactly as before.
+            uint16_t rr_req = ecco_r1::r1_reraise_request(id(gentle_plan_request), id(gentle_v_a), id(gentle_forced_writes), id(gentle_rr_ok_ticks),
+                                                          ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor)));
             if (rr_req != 0) {
               id(gentle_tick_action) = 3;
               id(gentle_tick_req) = rr_req;
@@ -394,6 +442,25 @@ def main() -> None:
         check("S5b the forced budget spent (3): no raise at all in 40 quiet minutes", forced == 3 and len(rr.writes230()) == n, f"forced {forced} {rr.writes230()}")
         rr.close()
 
+        # S6 (review FW-R3): a plan floor ABOVE the protective floor. A big spike forces the current down to the protective floor (120 A), below the plan's own floor of 155 A; the plan asks 160 A
+        (ro, oo, fo), (rf, of, ff) = run_pair(2400, lambda t: 3000.0, 160, first_spike=14000.0, start_kw=dict(floor_a=155))
+        check("S6a setup: one forced decrease on both firmwares, down below the plan's floor of 155 A", fo == ff == 1 and ro.writes230()[0] < 155 and rf.writes230()[0] < 155 and ro.writes230()[0] == rf.writes230()[0], f"{ro.writes230()} {rf.writes230()}")
+        check("S6a the firmware before the re-raise rule went straight back to 160 A", bool(oo) and oo[0][1] == 160, str(oo))
+        check("S6a WITH the fix the raise is not refused for being below the floor: the first step goes up to the plan's floor (155 A, a step of 35 A inside the ordinary 40 A), then 160 A, 10 minutes apart",
+              len(of) >= 2 and of[0][1] == 155 and of[1][1] == 160 and of[1][0] - of[0][0] >= 600 and all(155 <= v <= 160 for _, v in of), f"{of} (writes {rf.writes230()})")
+        ro.close()
+        rf.close()
+        # S6b: the floor is so far above the current that no single ordinary step can reach it: the ordinary rule refuses it too, nothing is asked and nothing is written
+        (ro, oo, fo), (rf, of, ff) = run_pair(2400, lambda t: 3000.0, 185, first_spike=14000.0, start_kw=dict(floor_a=170))
+        check("S6b a plan floor of 170 A with the current at the protective floor and a plan of 185 A (a step of more than 40 A): neither firmware raises (the ordinary rule refuses it), the fixed one asks nothing", fo == ff == 1 and not oo and not of, f"{oo} {of} {ro.writes230()} {rf.writes230()}")
+        ro.close()
+        rf.close()
+        # S6c: the margin is judged for the step the raise would REALLY take (35 A here), not for a 20 A step
+        (ro, oo, fo), (rf, of, ff) = run_pair(2400, lambda t: 8700.0, 160, first_spike=14000.0, start_kw=dict(floor_a=155))
+        check("S6c a steady 8.7 kW: a 20 A step would fit the margin, the 35 A step the floor needs does not: the old firmware raises, the fixed firmware does not", fo == ff == 1 and bool(oo) and not of, f"old {oo} fixed {of}")
+        ro.close()
+        rf.close()
+
         print("[3] mutation")
         survivors = []
         src = (H.INCLUDE / "ecco_r1_runtime.h").read_text(encoding="utf-8")
@@ -401,6 +468,7 @@ def main() -> None:
             ("the stable count is 19 ticks", "constexpr uint8_t kReraiseStableTicks = 20;", "constexpr uint8_t kReraiseStableTicks = 19;"),
             ("the margin is 0 W", "constexpr int32_t kReraiseMarginW = 1000;", "constexpr int32_t kReraiseMarginW = 0;"),
             ("the step is 40 A", "constexpr uint16_t kReraiseStepA = 20;", "constexpr uint16_t kReraiseStepA = 40;"),
+            ("the step is 25 A", "constexpr uint16_t kReraiseStepA = 20;", "constexpr uint16_t kReraiseStepA = 25;"),
             ("the settle is 0 s", "constexpr uint32_t kReraiseSettleS = 90;", "constexpr uint32_t kReraiseSettleS = 0;"),
             ("a stale CT still counts", "  if (!ct_ok || since_write_s < kReraiseSettleS) return 0;", "  if (since_write_s < kReraiseSettleS) return 0;"),
             ("a write in the last 90 s still counts", "  if (!ct_ok || since_write_s < kReraiseSettleS) return 0;", "  if (!ct_ok) return 0;"),
@@ -411,8 +479,15 @@ def main() -> None:
             ("a lease with no forced decrease is gated too", "if (forced_writes == 0 || plan_request_a <= v_a) return plan_request_a;", "if (plan_request_a <= v_a) return plan_request_a;"),
             ("a decrease request is gated too", "if (forced_writes == 0 || plan_request_a <= v_a) return plan_request_a;", "if (forced_writes == 0) return plan_request_a;"),
             ("the stable count is not needed", "if (ok_ticks < kReraiseStableTicks) return 0;", "if (false) return 0;"),
-            ("the step is not limited", "return plan_request_a < cap ? plan_request_a : cap;", "return plan_request_a;"),
-            ("the request can exceed the plan", "return plan_request_a < cap ? plan_request_a : cap;", "return cap;"),
+            ("the step is not limited", "  const uint16_t to = plan_request_a < want ? plan_request_a : want;", "  const uint16_t to = plan_request_a;"),
+            ("the request can exceed the plan", "  const uint16_t to = plan_request_a < want ? plan_request_a : want;", "  const uint16_t to = want;"),
+            ("the step ignores the floor (review FW-R3)", "  const uint16_t want = step_up > floor_up ? step_up : floor_up;", "  const uint16_t want = step_up;"),
+            ("the step ignores the 20 A step and goes to the floor", "  const uint16_t want = step_up > floor_up ? step_up : floor_up;", "  const uint16_t want = floor_up;"),
+            ("the floor is not rounded up to 5 A", "  const uint16_t floor_up = (uint16_t) ((floor_a + 4u) / 5u * 5u);", "  const uint16_t floor_up = floor_a;"),
+            ("the ordinary slew is not respected", "  return (uint16_t) (to - v_a) > kReraiseSlewA ? (uint16_t) 0 : to;", "  return to;"),
+            ("a step of exactly the slew is refused", "  return (uint16_t) (to - v_a) > kReraiseSlewA ? (uint16_t) 0 : to;", "  return (uint16_t) (to - v_a) >= kReraiseSlewA ? (uint16_t) 0 : to;"),
+            ("a plan that is not above the current still gets a target", "  if (plan_request_a <= v_a) return 0;\n  const uint16_t floor_up", "  if (plan_request_a < v_a) return 0;\n  const uint16_t floor_up"),
+            ("the request ignores the floor", "  return r1_reraise_target(plan_request_a, v_a, floor_a);", "  return r1_reraise_target(plan_request_a, v_a, 0);"),
         ]
         for i, (desc, old, new) in enumerate(mutants):
             if src.count(old) != 1:
@@ -433,8 +508,12 @@ def main() -> None:
             if not killed:
                 survivors.append(desc)
         yaml_mutants = [
-            ("the lease tick asks the plan's request whatever the count", "uint16_t rr_req = ecco_r1::r1_reraise_request(id(gentle_plan_request), id(gentle_v_a), id(gentle_forced_writes), id(gentle_rr_ok_ticks));",
+            ("the lease tick asks the plan's request whatever the count", "uint16_t rr_req = ecco_r1::r1_reraise_request(id(gentle_plan_request), id(gentle_v_a), id(gentle_forced_writes), id(gentle_rr_ok_ticks),\n                                                          ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor)));",
              "uint16_t rr_req = id(gentle_plan_request);"),
+            ("the lease tick passes no floor to the request (review FW-R3)", "                                                          ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor)));", "                                                          (uint16_t) 0);"),
+            ("the lease tick's margin ignores the floor (review FW-R3)", "uint16_t rr_to = ecco_r1::r1_reraise_target(id(gentle_plan_request), id(gentle_v_a), ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor)));",
+             "uint16_t rr_to = ecco_r1::r1_reraise_target(id(gentle_plan_request), id(gentle_v_a), 0);"),
+            ("the lease tick's margin is for a 20 A step, not the real one (review FW-R3)", "uint16_t rr_step_to = rr_to != 0 ? rr_to : (uint16_t) (in_force + ecco_r1::kReraiseStepA);", "uint16_t rr_step_to = (uint16_t) (in_force + ecco_r1::kReraiseStepA);"),
             ("the lease tick never counts", "id(gentle_rr_ok_ticks) = rr_active ? ecco_r1::r1_reraise_track(", "id(gentle_rr_ok_ticks) = rr_active && false ? ecco_r1::r1_reraise_track("),
             ("the lease tick judges against the 100 kW 'ceiling'", "id(gentle_rr_ok_ticks), ct_ok, mean_w, latest_w, id(gentle_import_ceiling_w), rr_rise_w,", "id(gentle_rr_ok_ticks), ct_ok, mean_w, latest_w, 100000u, rr_rise_w,"),
             ("the lease tick leaves the step's power out", "latest_w, id(gentle_import_ceiling_w), rr_rise_w, rr_since_write_s)", "latest_w, id(gentle_import_ceiling_w), 0, rr_since_write_s)"),
@@ -445,16 +524,20 @@ def main() -> None:
                 continue
             mfw = ds.load_firmware_text(LIVE_TEXT.replace(old, new))
             killed = False
-            # (label, seconds, grid, plan request, first spike, start plan args, expects the bounded step 175 then 185): the scenarios whose outcome each mutant must change
-            for label, total, gridf, plan_req, spike, kw, bounded in (("S1", 2400, lambda t: 3000.0, 185, 11200.0, None, True), ("S2", 2400, lambda t: 10500.0 if (t % 240) >= 195 else 3000.0, 185, 11200.0, None, False),
-                                                                    ("S2b", 2400, lambda t: 9900.0, 185, 11200.0, None, False), ("S3", 2400, lambda t: 5200.0, 175, 6800.0, dict(import_ceiling_w=6000), False)):
+            # (label, seconds, grid, plan request, first spike, start plan args, what the writes must look like): the scenarios whose outcome each mutant must change
+            bounded = lambda out: len(out) >= 2 and out[0][1] == 175  # noqa: E731 - the bounded step 175 then 185
+            nothing = lambda out: not out  # noqa: E731
+            to_floor = lambda out: len(out) >= 2 and out[0][1] == 155 and out[1][1] == 160  # noqa: E731 - the step up to the plan's floor, then the plan
+            for label, total, gridf, plan_req, spike, kw, pred in (("S1", 2400, lambda t: 3000.0, 185, 11200.0, None, bounded), ("S2", 2400, lambda t: 10500.0 if (t % 240) >= 195 else 3000.0, 185, 11200.0, None, nothing),
+                                                                  ("S2b", 2400, lambda t: 9900.0, 185, 11200.0, None, nothing), ("S3", 2400, lambda t: 5200.0, 175, 6800.0, dict(import_ceiling_w=6000), nothing),
+                                                                  ("S6a", 2400, lambda t: 3000.0, 160, 14000.0, dict(floor_a=155), to_floor), ("S6b", 2400, lambda t: 3000.0, 185, 14000.0, dict(floor_a=170), nothing),
+                                                                  ("S6c", 2400, lambda t: 8700.0, 160, 14000.0, dict(floor_a=155), nothing)):
                 rr = Rig(mfw, exe, **(kw or {}))
                 rr._plan_kw = dict(kw or {})
                 forced_first(rr, spike)
                 out = history(rr, total, gridf, plan_req)
                 rr.close()
-                ok = (len(out) >= 2 and out[0][1] == 175) if bounded else not out
-                if not ok:
+                if not pred(out):
                     killed = True
                     break
             if not killed:

@@ -23972,7 +23972,10 @@ script:
           {
             bool rr_active = id(gentle_active_persisted) && !id(gentle_restore_requested) && !id(gentle_holding);
             uint32_t rr_since_write_s = id(gentle_last_write_ms) == 0 ? ecco_gentle::kNever : (uint32_t) (ms - id(gentle_last_write_ms)) / 1000u;
-            int32_t rr_rise_w = ecco_gentle::expected_drop_w((uint16_t) std::min((int) in_force + (int) ecco_r1::kReraiseStepA, (int) id(gentle_orig_a)), in_force);
+            // review FW-R3: the margin is tested for the step the raise would really take (the plan's request, at most 20 A, but at least up to the effective floor); with no raise to make, the 20 A step
+            uint16_t rr_to = ecco_r1::r1_reraise_target(id(gentle_plan_request), id(gentle_v_a), ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor)));
+            uint16_t rr_step_to = rr_to != 0 ? rr_to : (uint16_t) (in_force + ecco_r1::kReraiseStepA);
+            int32_t rr_rise_w = ecco_gentle::expected_drop_w((uint16_t) std::min((int) rr_step_to, (int) id(gentle_orig_a)), in_force);
             id(gentle_rr_ok_ticks) = rr_active ? ecco_r1::r1_reraise_track(id(gentle_rr_ok_ticks), ct_ok, mean_w, latest_w, id(gentle_import_ceiling_w), rr_rise_w, rr_since_write_s) : (uint8_t) 0;
           }
           // An operator lockout, an unreadable record or a transaction in flight: no decision this tick.
@@ -24022,10 +24025,13 @@ script:
           t.target_reached = soc_ok && id(gentle_plan_target) != 0 && soc >= id(gentle_plan_target);
           // fw25 (D7): at a plan target below the running slot's own target the planned stop (F4) is asked 20 s after the target is met. The lease used to end on the first reading at the
           // target and so beat that stop. Now this ONE end waits until the stop is VERIFIED, at most 60 s (ecco_r1::r1_target_stop_wait); every other end is untouched, and where the stop does
-          // not apply nothing waits. A stop not verified in time is written to the event line by the runtime and the lease ends as before.
+          // not apply nothing waits. A stop not verified in time is written to the event line by the runtime and the lease ends as before. Review fixes: this tick first notes the target as seen
+          // itself (ecco_r1::r1_target_stop_mark: a battery frame can land between the last 1 s pass and this tick), and the runtime remembers that the stop applied on the last fresh slot table
+          // (the table is unknown for about 6 s of every minute while the settings poll runs).
           if (t.target_reached) {
             ecco_r1::R1Facts &r1w = ecco_r1::r1_facts();
             r1w.now_ms = ms;
+            ecco_r1::r1_target_stop_mark(ecco_r1::r1_rt(), r1w);
             if (ecco_r1::r1_target_stop_wait(ecco_r1::r1_rt(), r1w)) t.target_reached = false;
           }
           t.charging_over = charging_over;
@@ -24202,10 +24208,11 @@ script:
           }
           if (id(gentle_plan_request) != 0 && id(gentle_plan_seq) > id(gentle_plan_eval_seq) && id(gentle_plan_have) && id(gentle_p_a) == id(gentle_v_a) &&
               (id(gentle_stop_state) == ecco_gentle::SS_NONE || id(gentle_stop_state) == ecco_gentle::SS_AT_MINIMUM)) {
-            // fw25 (RR1): after a forced decrease in this lease a RAISE is asked only when the import has had its margin for 300 s, and then by at most 20 A (ecco_r1::r1_reraise_request);
-            // otherwise nothing is asked this tick (0) and the plan stays unjudged, so the next tick looks again. A request that is not a raise, or any request in a lease with no forced
-            // decrease, goes to check_request() exactly as before.
-            uint16_t rr_req = ecco_r1::r1_reraise_request(id(gentle_plan_request), id(gentle_v_a), id(gentle_forced_writes), id(gentle_rr_ok_ticks));
+            // fw25 (RR1): after a forced decrease in this lease a RAISE is asked only when the import has had its margin for 300 s, and then by at most 20 A (more only where the effective floor needs it,
+            // never beyond the ordinary 40 A; ecco_r1::r1_reraise_request); otherwise nothing is asked this tick (0) and the plan stays unjudged, so the next tick looks again. A request that is not a
+            // raise, or any request in a lease with no forced decrease, goes to check_request() exactly as before.
+            uint16_t rr_req = ecco_r1::r1_reraise_request(id(gentle_plan_request), id(gentle_v_a), id(gentle_forced_writes), id(gentle_rr_ok_ticks),
+                                                          ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor)));
             if (rr_req != 0) {
               id(gentle_tick_action) = 3;
               id(gentle_tick_req) = rr_req;

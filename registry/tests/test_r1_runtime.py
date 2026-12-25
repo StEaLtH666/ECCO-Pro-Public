@@ -154,7 +154,7 @@ MUTANTS = [
     ("slot facts: minute 1440 is accepted", "f.minute_of_day >= 1440 || f.second_of_minute > 59) return;\n  int start", "f.minute_of_day > 1440 || f.second_of_minute > 59) return;\n  int start"),
     ("stop at target: applies when the targets are equal", "(int) f.grid_slot_target > (int) f.plan_target;", "(int) f.grid_slot_target >= (int) f.plan_target;"),
     ("stop at target: no debounce", "  if (elapsed_ms(f.now_ms, rt.target_seen_ms) < kTargetStopDebounceS * 1000u) return false;\n", ""),
-    ("stop at target: a dip below the target does not restart the debounce", "    rt.target_seen = false;\n    return false;\n  }\n  if (!rt.target_seen) {", "    return false;\n  }\n  if (!rt.target_seen) {"),
+    ("stop at target: a dip below the target does not restart the debounce", "    rt.target_seen = false;\n    return false;\n  }\n  r1_target_note_seen(rt, f);", "    return false;\n  }\n  r1_target_note_seen(rt, f);"),
     ("stop at target: a stale SOC reading counts", "  if (!f.soc_ok || f.plan_target == 0 || f.soc < f.plan_target) {", "  if (f.plan_target == 0 || f.soc < f.plan_target) {"),
     ("stop at target: the latch does not hold it", "  if (urm_latch(rt.urm) || f4_pending(rt.urm.f4) || rt.urm.stage != UST_IDLE) return false;\n  if (!r1_planned_stop_applies(f))", "  if (!r1_planned_stop_applies(f))"),
     ("stop at target: asked again after it was asked", "  rt.target_stop_done = true;\n  r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\"", "  r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\""),
