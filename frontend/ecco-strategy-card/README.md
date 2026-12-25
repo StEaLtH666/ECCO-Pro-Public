@@ -33,7 +33,7 @@ never prices from a guess: it needs `entities.tariff_ready` (and, for the estima
 
 ```yaml
 type: custom:ecco-strategy-card
-view: both              # both | today | tomorrow | tomorrow-dock
+view: both              # both | today | tomorrow | tomorrow-dock | tonight | solar | morning | road
 mode: production        # production | geek
 surface: flat           # flat | dock | scene   (dock and scene are Night only)
 advice_bar: true        # print "Advice only: ECCO shows this and applies nothing." (default: true for view both)
@@ -71,6 +71,26 @@ Intelligence card that this card imports, so the dashboard YAML never names them
 "Advice only: ECCO shows this and applies nothing." is written once per view. The card that holds both days prints it in its bar; every dock
 carries the **Advice only** pill instead. When two single-day cards sit in a scene shell, the shell prints the sentence once and these cards
 leave `advice_bar` off.
+
+## Four more views (25 Dec 2026, display only, nothing new is read from a place that does not exist)
+
+Each is `view:` of the same card, so it ships in the one bundle; none has a control, a link or a call. Every unreadable input is said in words, never drawn as a calm figure.
+
+- **`view: tonight`: one list of the night, 18:00 to 08:00, over midnight.** The steps of Today and Tomorrow in order, each with who acts: the inverter (its own schedule), ECCO,
+  you (an override you switched on, or a window that waits for you), or "Not known" when the Gentle settings cannot be read. Advice from Intelligence is listed apart under its own
+  heading and never as a plan. Before 08:00 it is the night in progress; from 08:00 the coming night. One divider names the date after midnight. An empty list says "Nothing is
+  planned" only when every source was read; otherwise it says the night cannot be listed in full.
+- **`view: solar`: Solar trust.** Made so far today against the weather services' forecast for today, tomorrow's one figure (corrected, or the weather services' with the reason it is not
+  corrected), the forecast accuracy and the data behind it (Intelligence's state, data quality, confidence, the time of the last result), with the one advice-only sentence. The
+  accuracy tile reads the optional `solar_accuracy` sensor (a percent); until ECCO publishes such a record it says "Not measured yet", and a record that cannot be read says so.
+- **`view: morning`: Morning report.** Who controlled last night's charge and its last result (from `nightly_last_result` and `nightly_last_attempt`, only when the attempted window started in
+  last night, 18:00 the evening before to 08:00 this morning: an older result, the night before last included, is never called last night's), the window, the battery level now and the Gentle target, and the grid and battery energy counted **since midnight** (said so on
+  the card; a night that starts before midnight shows only the part after it). No cost figure and no battery-at-start figure: neither is a sensor today.
+- **`view: road`: Road to everyday use.** For Gentle Charging, Free Power, Dump to Grid and Solar Intelligence: what it does now (read live), then the proof and the next step written down in
+  the `road:` block of the card configuration (`proof:` and `next:`, plain ASCII, at most 200 characters, per feature). They are labelled as recorded by hand, not measured now, and nothing reads them.
+
+**Extension point: the energy plan panel.** It does not exist because its plan sensors do not. When they do, it is a new builder beside `model/panels.ts` with the same inputs (the states, the
+configuration and the two day models), a new view name in `config.ts` and one case in `view/panels.ts`; nothing here names a plan sensor.
 
 ## Where each figure comes from
 

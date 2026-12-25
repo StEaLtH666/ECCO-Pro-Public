@@ -1,0 +1,315 @@
+// The three read-only panels: Solar trust, the Morning report and the Road to everyday use. Each is built only from sensors that exist now; an unreadable input is said
+// in words and never drawn as a calm figure. No control, no link, no call. Every loop here has a fixed bound.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { productionViolations } from "../../ecco-design/src/wording.ts";
+import { COPY } from "../src/copy.ts";
+import { normaliseConfig, ROAD_FEATURES, VIEWS } from "../src/config.ts";
+import { attemptedWindow, classifyResult } from "../src/model/panels.ts";
+import { renderCard } from "../src/view/dock.ts";
+import { ENTITIES, NOW, SLUG, baseStates, config, model, richAdvice, s, statesWith, templateToString, textNodes, textOf } from "./support.ts";
+import type { StrategyConfig } from "../src/config.ts";
+import type { StrategyModel } from "../src/model/strategy.ts";
+import type { States } from "../../ecco-design/src/types.ts";
+
+const GENTLE_IDS = {
+  gentle_automation: "input_boolean.ecco_gentle_automation_enabled",
+  gentle_unattended: "input_boolean.ecco_gentle_unattended_allowed",
+  gentle_readiness: "sensor.ecco_readiness_gentle",
+  gentle_readiness_held: "sensor.ecco_readiness_gentle_display",
+  gentle_scheduler: "automation.ecco_gentle_nightly_start",
+} as const;
+const NIGHTLY = { nightly_last_result: "input_text.ecco_nightly_last_result", nightly_last_attempt: "input_text.ecco_nightly_last_attempt", solar_accuracy: "sensor.ecco_solar_accuracy" } as const;
+const cfg = (view: string, over: Record<string, unknown> = {}, ents: Record<string, string> = {}) => config({ view, entities: { ...ENTITIES, ...GENTLE_IDS, ...NIGHTLY, ...ents }, ...over });
+const READY: States = {
+  [GENTLE_IDS.gentle_automation]: s("on"),
+  [GENTLE_IDS.gentle_unattended]: s("on"),
+  [GENTLE_IDS.gentle_readiness]: s("UNATTENDED_READY", { attended_blockers: "NONE", unattended_blockers: "NONE" }),
+  [GENTLE_IDS.gentle_scheduler]: s("on"),
+};
+const render = (m: StrategyModel, c: StrategyConfig) => {
+  const markup = templateToString(renderCard(m, c, () => undefined));
+  return { markup, text: textOf(markup), nodes: textNodes(markup) };
+};
+const lintAll = (name: string, r: { markup: string; nodes: string[] }): void => {
+  assert.doesNotMatch(r.markup, /<button|<a[ >]|callService|@click/, name);
+  assert.ok(!/\b(?:sensor|binary_sensor|input_[a-z]+|switch|button|script|automation)\.[a-z0-9_]{3,}/.test(r.markup), `${name}: an entity id reached the markup`);
+  for (const node of r.nodes) {
+    assert.deepEqual(productionViolations(node), [], `${name}: "${node}"`);
+    assert.ok(node.length <= 260, `${name}: too long: ${node}`);
+    assert.ok(/^[\x20-\x7e]*$/.test(node), `${name}: not ASCII: ${node}`);
+    assert.ok(!/undefined|NaN|\[object|\{[a-zA-Z]+\}/.test(node), `${name}: unfilled value in "${node}"`);
+  }
+};
+const epoch = (iso: string): string => String(Date.parse(iso) / 1000);
+
+test("the views exist and the road block is checked by name", () => {
+  for (const v of ["tonight", "solar", "morning", "road"]) assert.ok((VIEWS as readonly string[]).includes(v), v);
+  assert.deepEqual([...ROAD_FEATURES], ["gentle", "free_power", "dump", "solar"]);
+  const ok = normaliseConfig({ type: "custom:ecco-strategy-card", view: "road", road: { gentle: { proof: "Supervised test passed on 22 Dec.", next: "First attended night." } } });
+  assert.equal(ok.road.gentle.proof, "Supervised test passed on 22 Dec.");
+  assert.equal(ok.road.dump.proof, null);
+  for (const [bad, re] of [
+    [{ nope: {} }, /road.nope is not a known feature/],
+    [{ gentle: { proofs: "x" } }, /road.gentle.proofs is not a known option/],
+    [{ gentle: "text" }, /must be a mapping/],
+    [{ gentle: { proof: "caf\u00e9" } }, /plain ASCII/],
+    [{ gentle: { proof: "x".repeat(201) } }, /at most 200/],
+    [{ gentle: { next: 5 } }, /plain ASCII/],
+  ] as const) assert.throws(() => normaliseConfig({ type: "custom:ecco-strategy-card", view: "road", road: bad }), re);
+  assert.equal(normaliseConfig({ type: "custom:ecco-strategy-card", view: "road", road: { gentle: { proof: "" } } }).road.gentle.proof, null);
+  for (const k of ["nightly_last_result", "nightly_last_attempt", "solar_accuracy"]) assert.equal(normaliseConfig({ type: "custom:ecco-strategy-card", entities: { [k]: "sensor.x" } }).entities[k as "solar_accuracy"], "sensor.x");
+});
+
+test("other views build no panel", () => {
+  for (const v of ["both", "today", "tomorrow", "tomorrow-dock", "tonight"]) assert.equal(model(baseStates(NOW), cfg(v)).panel, null, v);
+});
+
+// ---- Solar trust --------------------------------------------------------------------------------------------------------------------------
+
+test("Solar trust: today's made-so-far against its forecast, tomorrow's one corrected figure, and no accuracy claim without a record", () => {
+  const m = model(richAdvice(baseStates(NOW)), cfg("solar"));
+  assert.ok(m.panel && m.panel.kind === "solar");
+  if (!m.panel || m.panel.kind !== "solar") return;
+  const p = m.panel.solar;
+  assert.match(p.headline, /^Tomorrow's solar is 9\.8 kWh, corrected by ECCO Intelligence\.$/);
+  assert.deepEqual(p.tiles.map((t) => t.key), ["solar", "forecast-today", "solar", "accuracy"]);
+  assert.equal(p.tiles[0]?.label, COPY.solarTrust.todaySoFar);
+  assert.equal(p.tiles[0]?.figure.n, "0.4");
+  assert.equal(p.tiles[1]?.figure.n, "3.8");
+  assert.equal(p.tiles[1]?.kindLabel, "Forecast");
+  assert.equal(p.tiles[2]?.figure.n, "9.8");
+  // the accuracy sensor is configured here but not published: unreadable, never a good score
+  const acc = p.tiles[3];
+  assert.equal(acc?.figure.hasValue, false);
+  assert.equal(acc?.sub, COPY.solarTrust.accuracyUnreadable);
+  assert.deepEqual(p.facts.map((f) => f.label), [COPY.solarTrust.confidence, COPY.solarTrust.intelligence, COPY.solarTrust.quality, ""]);
+});
+
+test("Solar trust: not configured is 'not measured yet'; a published record shows as reported; a broken record is unreadable", () => {
+  const none = model(baseStates(NOW), config({ view: "solar", entities: { ...ENTITIES } }));
+  const accNone = (none.panel as { kind: "solar"; solar: { tiles: { key: string; figure: { hasValue: boolean }; sub: string }[] } }).solar.tiles.find((t) => t.key === "accuracy");
+  assert.equal(accNone?.figure.hasValue, false);
+  assert.equal(accNone?.sub, COPY.solarTrust.accuracyNone);
+  for (const [state, want] of [["87", "87"], ["87.6", "88"], ["0", "0"], ["100", "100"]] as const) {
+    const m = model({ ...baseStates(NOW), [NIGHTLY.solar_accuracy]: s(state) }, cfg("solar"));
+    const t = (m.panel as { kind: "solar"; solar: { tiles: { key: string; figure: { n: string; unit: string; hasValue: boolean }; kindLabel: string | null }[] } }).solar.tiles.find((x) => x.key === "accuracy");
+    assert.deepEqual([t?.figure.n, t?.figure.unit, t?.kindLabel], [want, "%", "Reported"], state);
+  }
+  for (const bad of ["unavailable", "unknown", "250", "-3", "good", ""]) {
+    const m = model({ ...baseStates(NOW), [NIGHTLY.solar_accuracy]: s(bad) }, cfg("solar"));
+    const t = (m.panel as { kind: "solar"; solar: { tiles: { key: string; figure: { hasValue: boolean }; sub: string }[] } }).solar.tiles.find((x) => x.key === "accuracy");
+    assert.equal(t?.figure.hasValue, false, bad);
+    assert.equal(t?.sub, COPY.solarTrust.accuracyUnreadable, bad);
+  }
+});
+
+test("Solar trust: no corrected figure says so plainly; no figure at all says none is counted on", () => {
+  const blocked = model(statesWith("all_open_blocked", NOW), cfg("solar"));
+  const hb = (blocked.panel as { kind: "solar"; solar: { headline: string } }).solar.headline;
+  assert.match(hb, /^Tomorrow's solar is 4\.4 kWh from the weather services\. It has not been corrected\.$/);
+  const bare: States = { ...baseStates(NOW) };
+  delete bare[ENTITIES.solar_tomorrow];
+  delete bare["sensor.ecco_intel_pv_tomorrow"];
+  const gone = model(bare, cfg("solar"));
+  assert.equal((gone.panel as { kind: "solar"; solar: { headline: string } }).solar.headline, COPY.solarTrust.headlineNone);
+  const noToday: States = { ...baseStates(NOW), [ENTITIES.solar_today]: s("unavailable") };
+  const t = (model(noToday, cfg("solar")).panel as { kind: "solar"; solar: { tiles: { key: string; figure: { hasValue: boolean }; sub: string }[] } }).solar.tiles.find((x) => x.key === "forecast-today");
+  assert.equal(t?.figure.hasValue, false);
+});
+
+test("Solar trust renders with the one advice-only sentence, no control and clean Production wording", () => {
+  for (const [name, states] of [["corrected", richAdvice(baseStates(NOW))], ["blocked", statesWith("all_open_blocked", NOW)], ["paused", statesWith("paused", NOW)], ["stale", statesWith("stale", NOW)]] as const) {
+    for (const surface of ["flat", "dock"]) {
+      const c = cfg("solar", { surface });
+      const r = render(model(states, c), c);
+      assert.match(r.markup, /data-panel="solar"/, name);
+      assert.equal((r.text.match(/Advice only:/g) ?? []).length, 1, `${name}: the advice sentence once`);
+      lintAll(`${name}/${surface}`, r);
+    }
+  }
+});
+
+// ---- Morning report -----------------------------------------------------------------------------------------------------------------------
+
+const AT_NIGHT = epoch("2030-01-16T00:30:00Z");
+const morning = (over: States, c = cfg("morning"), now = NOW) => {
+  const m = model({ ...baseStates(now), ...READY, ...over }, c, now);
+  assert.ok(m.panel && m.panel.kind === "morning");
+  return (m.panel as { kind: "morning"; morning: ReturnType<typeof Object> & { headline: string; who: { kind: string; word: string }; resultLine: string | null; tiles: { key: string; figure: { n: string; unit: string; hasValue: boolean }; sub: string }[]; note: string } }).morning;
+};
+
+test("Morning report: a recent start by ECCO says so, with who controlled it, the window and the battery", () => {
+  const p = morning({ [NIGHTLY.nightly_last_result]: s("STARTED - the guarded start reports the lease active (requested by the nightly schedule)"), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) });
+  assert.equal(p.headline, COPY.morning.headlineRan);
+  assert.deepEqual(p.who, { kind: "ecco", word: COPY.morning.whoWords.ecco });
+  assert.equal(p.resultLine, COPY.morning.resultStarted, "the package's own sentence (it names the lease) is replaced by plain words");
+  const by = Object.fromEntries(p.tiles.map((t) => [t.key, t]));
+  assert.equal(by.window?.figure.n, "00:30");
+  assert.equal(by.battery?.figure.n, "57");
+  assert.equal(by.battery?.sub, "Gentle target 80 %.");
+  assert.equal(by.bought?.figure.n, "7.3");
+  assert.equal(by.charged?.figure.n, "5.3");
+  assert.equal(by.bought?.sub, COPY.morning.sinceMidnight);
+  assert.equal(p.note, COPY.morning.sinceMidnightNote);
+});
+
+test("Morning report: a night ECCO did not start says why in the package's plain words, and the inverter is the one that charged", () => {
+  const p = morning({ [NIGHTLY.nightly_last_result]: s("SKIPPED MISSED - The scheduled start fell before Home Assistant started, so it was NOT started late. The inverter's own cheap-rate charge is not affected."), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) });
+  assert.equal(p.headline, COPY.morning.headlineNotStarted);
+  assert.deepEqual(p.who, { kind: "inverter", word: COPY.morning.whoWords.inverter });
+  assert.match(p.resultLine ?? "", /^Gentle was not started: The scheduled start fell before Home Assistant started/);
+  const other = morning({ [NIGHTLY.nightly_last_result]: s("BLOCKED R_START_X - the request was refused and needs the owner"), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) });
+  assert.equal(other.headline, COPY.morning.headlineNotStarted);
+  assert.doesNotMatch(other.resultLine ?? "", /R_START_X/, "a code is never printed");
+});
+
+test("Morning report: an old result is never last night's; no attempt ever recorded says no start was recorded", () => {
+  const old = morning({ [NIGHTLY.nightly_last_result]: s("STARTED - x"), [NIGHTLY.nightly_last_attempt]: s(epoch("2030-01-13T00:30:00Z")) });
+  assert.equal(old.headline, COPY.morning.headlineNoRecord);
+  assert.equal(old.resultLine, null);
+  assert.equal(old.tiles.some((t) => t.key === "window"), false, "an old window is not shown as last night's");
+  const never = morning({ [NIGHTLY.nightly_last_result]: s(""), [NIGHTLY.nightly_last_attempt]: s("") });
+  assert.equal(never.headline, COPY.morning.headlineNoRecord);
+  assert.deepEqual(never.who, { kind: "inverter", word: COPY.morning.whoWords.inverter });
+});
+
+test("Morning report: an input that cannot be read, or is not set up, is said, and Gentle still running is said first", () => {
+  for (const bad of ["unavailable", "unknown"]) {
+    const p = morning({ [NIGHTLY.nightly_last_result]: s(bad), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) });
+    assert.equal(p.headline, COPY.morning.headlineUnreadable, bad);
+    assert.equal(p.who.kind, "unknown");
+  }
+  assert.equal(morning({ [NIGHTLY.nightly_last_result]: s("STARTED - x"), [NIGHTLY.nightly_last_attempt]: s("not a number") }).headline, COPY.morning.headlineUnreadable);
+  const missing = model({ ...baseStates(NOW), ...READY, [NIGHTLY.nightly_last_result]: s("STARTED - x") }, cfg("morning"));
+  assert.equal((missing.panel as { kind: "morning"; morning: { headline: string } }).morning.headline, COPY.morning.headlineUnreadable, "the attempt record is missing from Home Assistant");
+  const notSetUp = model({ ...baseStates(NOW), ...READY }, config({ view: "morning", entities: { ...ENTITIES, ...GENTLE_IDS } }));
+  assert.equal((notSetUp.panel as { kind: "morning"; morning: { headline: string } }).morning.headline, COPY.morning.headlineNotSetUp);
+  const running = morning({ [ENTITIES.gentle_active]: s("on"), [NIGHTLY.nightly_last_result]: s("STARTED - x"), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) });
+  assert.equal(running.headline, COPY.morning.headlineRunning);
+});
+
+test("Morning report: counters and the battery that cannot be read are Not available, never 0", () => {
+  const p = morning({
+    [NIGHTLY.nightly_last_result]: s("STARTED - x"), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT),
+    [ENTITIES.energy_grid_import_today]: s("unavailable"), [ENTITIES.energy_battery_charge_today]: s("-1"), [ENTITIES.gentle_auto_inputs]: s("BAD;SOC_UNKNOWN;x"),
+  });
+  const by = Object.fromEntries(p.tiles.map((t) => [t.key, t]));
+  for (const k of ["bought", "charged", "battery"]) assert.equal(by[k]?.figure.hasValue, false, k);
+});
+
+test("Morning report: classifyResult and attemptedWindow", () => {
+  assert.equal(classifyResult("STARTED - anything").kind, "started");
+  assert.equal(classifyResult("SKIPPED BY DESIGN HOLD_BATTERY - tonight Gentle charge was not started (an override is active); no retry").kind, "not_started");
+  assert.equal(classifyResult("FIX INPUT TARGET - the plan was refused").kind, "not_started");
+  assert.equal(classifyResult("something else").kind, "other");
+  assert.match(classifyResult("SKIPPED MISSED - It was late").line, /^Gentle was not started: It was late\.$/);
+  assert.equal(attemptedWindow(null, NOW, "Europe/London"), null);
+  assert.equal(attemptedWindow("soon", NOW, "Europe/London"), null);
+  assert.deepEqual(attemptedWindow(AT_NIGHT, NOW, "Europe/London"), { clock: "00:30", recent: true });
+  assert.deepEqual(attemptedWindow(epoch("2030-01-10T00:30:00Z"), NOW, "Europe/London"), { clock: "00:30", recent: false });
+  // the night before last is not last night's, even though it is inside 36 hours (now is 07:00: last night's window is 6.5 hours back, the one before 30.5)
+  const seven = Date.parse("2030-01-16T07:00:00Z");
+  assert.equal(attemptedWindow(epoch("2030-01-16T00:30:00Z"), seven, "Europe/London")?.recent, true);
+  assert.equal(attemptedWindow(epoch("2030-01-15T00:30:00Z"), seven, "Europe/London")?.recent, false);
+  // the edges of last night: 18:00 the evening before counts, 17:59 does not; 08:00 this morning does not count
+  assert.equal(attemptedWindow(epoch("2030-01-15T18:00:00Z"), seven, "Europe/London")?.recent, true);
+  assert.equal(attemptedWindow(epoch("2030-01-15T17:59:00Z"), seven, "Europe/London")?.recent, false);
+  assert.equal(attemptedWindow(epoch("2030-01-16T08:00:00Z"), Date.parse("2030-01-16T09:00:00Z"), "Europe/London")?.recent, false);
+  // a daytime window is not a night
+  assert.equal(attemptedWindow(epoch("2030-01-15T14:00:00Z"), seven, "Europe/London")?.recent, false);
+  // in the evening, last night is still the night that ended this morning
+  assert.equal(attemptedWindow(epoch("2030-01-16T00:30:00Z"), Date.parse("2030-01-16T20:00:00Z"), "Europe/London")?.recent, true);
+  assert.equal(attemptedWindow(epoch("2030-01-17T00:30:00Z"), NOW, "Europe/London")?.recent, false, "a window in the future is not last night");
+});
+
+test("Morning report renders with no control and clean Production wording", () => {
+  for (const [name, over] of [
+    ["started", { [NIGHTLY.nightly_last_result]: s("STARTED - x"), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }],
+    ["skipped", { [NIGHTLY.nightly_last_result]: s("SKIPPED MISSED - The scheduled start fell before Home Assistant started, so it was NOT started late."), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }],
+    ["unreadable", { [NIGHTLY.nightly_last_result]: s("unavailable"), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }],
+  ] as const) {
+    const c = cfg("morning");
+    const r = render(model({ ...baseStates(NOW), ...READY, ...over }, c), c);
+    assert.match(r.markup, /data-panel="morning"/, name);
+    lintAll(name, r);
+  }
+});
+
+// ---- Road to everyday use -------------------------------------------------------------------------------------------------------------------
+
+const ROAD = { gentle: { proof: "Supervised 60 A test passed on 22 Dec.", next: "First attended night." }, free_power: { next: "Supervised session." } };
+const road = (over: States, c = cfg("road", { road: ROAD })) => {
+  const m = model({ ...baseStates(NOW), ...over }, c);
+  assert.ok(m.panel && m.panel.kind === "road");
+  return (m.panel as { kind: "road"; road: { rows: { feature: string; name: string; now: string; nowTone: string; proof: string | null; next: string | null }[]; note: string } }).road;
+};
+
+test("Road: four features, what each does now from the live sensors, and the written proof and next step carried through as written", () => {
+  const r = road(READY);
+  assert.deepEqual(r.rows.map((x) => [x.feature, x.name]), [["gentle", "Gentle Charging"], ["free_power", "Free Power"], ["dump", "Dump to Grid"], ["solar", "Solar Intelligence"]]);
+  assert.equal(r.rows[0]?.now, COPY.road.gentle.ecco);
+  assert.equal(r.rows[0]?.proof, "Supervised 60 A test passed on 22 Dec.");
+  assert.equal(r.rows[0]?.next, "First attended night.");
+  assert.equal(r.rows[1]?.proof, null);
+  assert.equal(r.rows[1]?.next, "Supervised session.");
+  assert.equal(r.rows[2]?.proof, null);
+  assert.equal(r.rows[1]?.now, COPY.road.session.idle);
+  assert.match(r.rows[3]?.now ?? "", /Advice only\.$/);
+  assert.equal(r.note, COPY.road.recordedNote);
+});
+
+test("Road: Gentle by who starts it; running now; settings that cannot be read are Not known, never a promise", () => {
+  assert.equal(road({ ...READY, [GENTLE_IDS.gentle_automation]: s("off") }).rows[0]?.now, COPY.road.gentle.inverter);
+  assert.equal(road({ ...READY, [GENTLE_IDS.gentle_scheduler]: s("off") }).rows[0]?.now, COPY.road.gentle.needsYou);
+  assert.equal(road({ ...READY, [GENTLE_IDS.gentle_automation]: s("unavailable") }).rows[0]?.now, COPY.road.gentle.unknown);
+  assert.equal(road({ ...READY, [ENTITIES.gentle_active]: s("on") }).rows[0]?.now, COPY.road.gentle.running);
+  assert.equal(road({ ...READY, [ENTITIES.gentle_active]: s("unavailable") }).rows[0]?.now, COPY.road.gentle.unknown);
+  const attended = road({ ...READY, [GENTLE_IDS.gentle_readiness]: s("ATTENDED_READY", { attended_blockers: "NONE", unattended_blockers: "UNATTENDED_NOT_ALLOWED" }) }).rows[0];
+  assert.equal(attended?.now, COPY.road.gentle.attended);
+});
+
+test("Road: Free Power and Dump to Grid by their schedule and running flag; unreadable is Not known", () => {
+  const armed: States = { ...READY, [ENTITIES.free_power_armed]: s("on"), [ENTITIES.free_power_start]: s("2030-01-17 12:00:00"), [ENTITIES.free_power_duration]: s("60") };
+  assert.equal(road(armed).rows[1]?.now, COPY.road.session.armed);
+  assert.equal(road({ ...armed, [ENTITIES.free_power_active]: s("on") }).rows[1]?.now, COPY.road.session.running);
+  assert.equal(road({ ...READY, [ENTITIES.free_power_armed]: s("unavailable") }).rows[1]?.now, COPY.road.session.unknown);
+  assert.equal(road({ ...READY, [ENTITIES.dump_active]: s("unknown") }).rows[2]?.now, COPY.road.session.unknown);
+  assert.equal(road({ ...READY, [ENTITIES.dump_active]: s("on") }).rows[2]?.now, COPY.road.session.running);
+});
+
+test("Road: the solar row follows Intelligence's own state", () => {
+  const states = (f: "paused" | "stale" | "all_open_blocked" | "starting") => ({ ...statesWith(f, NOW), ...READY });
+  const rows = (st: States) => (model(st, cfg("road", { road: ROAD })).panel as { kind: "road"; road: { rows: { now: string }[] } }).road.rows[3]?.now ?? "";
+  assert.match(rows(states("paused")), /^Paused\./);
+  assert.match(rows(states("stale")), /^Advice is out of date\./);
+  assert.match(rows(states("all_open_blocked")), /^Blocked/);
+  assert.match(rows(states("starting")), /^Not enough data yet\./);
+});
+
+test("Road renders with the written lines labelled as recorded, an honest line where nothing is written, no control and clean wording", () => {
+  const c = cfg("road", { road: ROAD });
+  const r = render(model({ ...baseStates(NOW), ...READY }, c), c);
+  assert.match(r.markup, /data-panel="road"/);
+  assert.match(r.text, /Recorded proof Supervised 60 A test passed on 22 Dec\./);
+  assert.match(r.text, new RegExp(`Recorded proof ${COPY.road.noProof.replace(".", "\\.")}`));
+  assert.match(r.text, /Next step First attended night\./);
+  assert.ok(r.text.includes(COPY.road.recordedNote));
+  lintAll("road", r);
+  // a card with nothing written still says so for all four
+  const bare = cfg("road");
+  const rb = render(model({ ...baseStates(NOW), ...READY }, bare), bare);
+  assert.equal((rb.text.match(new RegExp(COPY.road.noProof.replace(".", "\\."), "g")) ?? []).length, 4);
+  assert.equal((rb.text.match(new RegExp(COPY.road.noNext.replace(".", "\\."), "g")) ?? []).length, 4);
+  assert.ok(SLUG.length > 0);
+});
+
+test("a panel view with no time zone says why and draws no panel", () => {
+  for (const v of ["solar", "morning", "road"]) {
+    const c = cfg(v);
+    const m = { ...model(baseStates(NOW), c), ready: false, notice: COPY.notes.noTimeZone, panel: null } as StrategyModel;
+    const r = render(m, c);
+    assert.ok(r.text.includes(COPY.notes.noTimeZone), v);
+    assert.doesNotMatch(r.markup, /data-panel=/, v);
+  }
+});
