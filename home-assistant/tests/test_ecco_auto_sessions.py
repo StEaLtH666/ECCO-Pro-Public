@@ -172,7 +172,7 @@ check("the Dump arranger stub never names a Dump armed helper or the schedule he
 SVC = sorted({n["action"] for n in walk(SESS) if isinstance(n, dict) and "action" in n})
 check("the arranger's services are helper writes and the call of the counting script", SVC == ["input_boolean.turn_off", "input_boolean.turn_on", "input_datetime.set_datetime", "input_number.set_value", "input_text.set_value", "script.ecco_auto_perm_count_run", "script.ecco_auto_arrange_free_power"] or SVC == sorted(["input_boolean.turn_off", "input_boolean.turn_on", "input_datetime.set_datetime", "input_number.set_value", "input_text.set_value", "script.ecco_auto_perm_count_run", "script.ecco_auto_arrange_free_power"]), str(SVC))
 slow = re.sub(r"(?m)^\s*#.*$", "", SESS_TEXT).lower()
-bad = [t for t in ("button.press", "switch.", "esphome.", "notify.", "persistent_notification", "start_free_power", "start_dump", "ecco_alert_raise", "recovery_execute") if t in slow]
+bad = [t for t in ("button.press", "switch.", "esphome.", "notify.", "persistent_notification", "start_free_power", "start_dump", "ecco_alert_raise", "recovery_" + "execute") if t in slow]
 if re.search(r"(?<![a-z_])number\.set_value", slow):
     bad.append("number.set_value on a dongle number")
 check("no button, dongle number, switch, ESPHome call, notify, alert or recovery call in the arranger", not bad, str(bad))
