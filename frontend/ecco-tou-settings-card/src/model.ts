@@ -618,7 +618,7 @@ export function context(states: StatesLike, config: CardConfig, nowMs: number, n
 
 /** Why a refusal that names supervision or a failback episode means a supervised dongle reboot, shown beside the verbatim text. */
 export const SHADOW_REFUSAL_HINT =
-  "A Home Assistant outage of more than about five minutes can latch the failback shadow and block every edit until a separately " +
+  "A Home Assistant outage of more than about five minutes can latch a safety hold and block every edit until a separately " +
   "authorised, supervised dongle reboot clears it; the editor's own gate decides, and nothing in this card works around it.";
 
 export function refusalHint(text: string): string | null {
