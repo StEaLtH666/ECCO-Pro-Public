@@ -195,13 +195,15 @@ export function parseSessionEnd(text, timeZone = 'UTC') {
   return found.length ? Math.min(...found) : naive - o1;
 }
 
-/** "42 min left", "1 h 05 min left", "1 h left". A time that is not ahead is the caller's case (see sessionTimes). */
+/**
+ * "1h 12m left", "42m left", "under 1m left": the words and the rounding (down) of the Charging and Exporting cards ("1h 12m", "42m 03s"), minus the seconds, because this
+ * strip redraws by the minute and a frozen seconds figure would be wrong. A time that is not ahead is the caller's case (see sessionTimes).
+ */
 export function leftText(leftMs) {
-  const m = Math.max(1, Math.ceil(leftMs / 60000));
-  if (m < 60) return `${m} min left`;
-  const h = Math.floor(m / 60);
-  const r = m % 60;
-  return r === 0 ? `${h} h left` : `${h} h ${String(r).padStart(2, '0')} min left`;
+  const m = Math.floor(leftMs / 60000);
+  if (m < 1) return 'under 1m left';
+  if (m < 60) return `${m}m left`;
+  return `${Math.floor(m / 60)}h ${m % 60}m left`;
 }
 
 /** The end as a clock "13:30", or with the weekday ("Sat 00:15") when it is not on today's date. */

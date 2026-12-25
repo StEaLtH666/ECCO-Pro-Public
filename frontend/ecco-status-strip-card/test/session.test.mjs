@@ -40,12 +40,15 @@ test('parseSessionEnd reads the plain local time in the Home Assistant zone, and
 });
 
 test('leftText: minutes below an hour, hours and minutes above, never zero or negative', () => {
-  assert.equal(card.leftText(42 * 60000), '42 min left');
-  assert.equal(card.leftText(60 * 60000), '1 h left');
-  assert.equal(card.leftText(65 * 60000), '1 h 05 min left');
-  assert.equal(card.leftText(150 * 60000), '2 h 30 min left');
-  assert.equal(card.leftText(1), '1 min left');
-  assert.equal(card.leftText(59 * 60000 + 1), '1 h left', 'rounds up to the next minute, so 59 min 0.001 s reads as the hour');
+  assert.equal(card.leftText(42 * 60000), '42m left');
+  assert.equal(card.leftText(60 * 60000), '1h 0m left');
+  assert.equal(card.leftText(65 * 60000), '1h 5m left');
+  assert.equal(card.leftText(150 * 60000), '2h 30m left');
+  assert.equal(card.leftText(1), 'under 1m left');
+  assert.equal(card.leftText(59999), 'under 1m left');
+  assert.equal(card.leftText(42 * 60000 + 3000), '42m left', 'rounds down, as the Charging and Exporting cards do');
+  assert.equal(card.leftText(59 * 60000 + 59000), '59m left');
+  assert.equal(card.leftText(72 * 60000 + 30000), '1h 12m left', 'the cards print this as 1h 12m');
 });
 
 test('endClockText: a clock on today, the weekday when it is another day', () => {
@@ -57,7 +60,7 @@ test('a running Free Power session says the time left and when it ends', () => {
   const m = derive({ free_power_active: 'on' }, { free_power_ends_at: at(20, 42) });
   assert.equal(m.level, 'active');
   assert.equal(m.headline, 'Free Power is running.');
-  assert.equal(m.detail, 'Free Power: 42 min left, ends 20:42.');
+  assert.equal(m.detail, 'Free Power: 42m left, ends 20:42.');
   assert.equal(m.sessions.length, 1);
   assert.equal(m.sessions[0].state, 'running');
   assert.equal(m.sessions[0].leftMs, 42 * 60000);
@@ -66,7 +69,7 @@ test('a running Free Power session says the time left and when it ends', () => {
 test('a running Dump to Grid session says the same, in the same words', () => {
   const m = derive({ dump_active: 'on' }, { dump_ends_at: at(21, 5) });
   assert.equal(m.headline, 'Dump to Grid is running.');
-  assert.equal(m.detail, 'Dump to Grid: 1 h 05 min left, ends 21:05.');
+  assert.equal(m.detail, 'Dump to Grid: 1h 5m left, ends 21:05.');
   assert.equal(m.accent, 'dump');
 });
 
@@ -74,12 +77,12 @@ test('the time is read in the Home Assistant zone, not the browser zone', () => 
   // 12 Jul 2026 12:00 UTC is 13:00 in London; the session ends at 13:40 London time, so 40 minutes are left
   const now = Date.UTC(2026, 6, 12, 12, 0, 0);
   const m = derive({ free_power_active: 'on' }, { free_power_ends_at: '2026-07-12 13:40:00' }, CFG_X, now, 'Europe/London');
-  assert.equal(m.detail, 'Free Power: 40 min left, ends 13:40.');
+  assert.equal(m.detail, 'Free Power: 40m left, ends 13:40.');
 });
 
 test('a session that ends after midnight names the day', () => {
   const m = derive({ free_power_active: 'on' }, { free_power_ends_at: '2026-12-13 00:15:00' });
-  assert.equal(m.detail, 'Free Power: 4 h 15 min left, ends Sun 00:15.');
+  assert.equal(m.detail, 'Free Power: 4h 15m left, ends Sun 00:15.');
 });
 
 test('just past the end time is still ending; long past is a session still running late, said as such', () => {
@@ -131,10 +134,10 @@ test('Gentle keeps its own detail; a stop in progress or an alert keeps the head
   const withAlert = derive({ free_power_active: 'on', alert_active: 'on' }, { free_power_ends_at: at(20, 42) });
   assert.equal(withAlert.level, 'attention');
   assert.match(withAlert.headline, /alert is active/);
-  assert.deepEqual(withAlert.notes, ['Free Power: 42 min left, ends 20:42.']);
+  assert.deepEqual(withAlert.notes, ['Free Power: 42m left, ends 20:42.']);
   const withLatch = derive({ free_power_active: 'on', recovery_latch: 'on' }, { free_power_ends_at: at(20, 42) });
   assert.equal(withLatch.level, 'critical');
-  assert.deepEqual(withLatch.notes, ['Free Power: 42 min left, ends 20:42.']);
+  assert.deepEqual(withLatch.notes, ['Free Power: 42m left, ends 20:42.']);
 });
 
 test('all session sentences are plain ASCII, bounded and never advise END, Force, Accept, START or a raise', () => {
@@ -212,7 +215,7 @@ test('element: one trusted tap on the End link navigates once, calls no service 
   el.hass = { states, config: { time_zone: 'UTC' }, callService: (d, s, data) => calls.push([d, s, data]) };
   const root = el.shadowRoot;
   assert.match(root.innerHTML, /data-act="end-link"/);
-  assert.match(root.innerHTML, /Free Power: 42 min left, ends 20:42\./);
+  assert.match(root.innerHTML, /Free Power: 42m left, ends 20:42\./);
   root.click(actTarget('end-link'), false);
   assert.deepEqual(nav, [], 'an untrusted click does nothing');
   root.click(actTarget('end-link'), true);
@@ -242,7 +245,7 @@ test('element: on the page that holds End the link is not drawn; a configuration
   here.setConfig(CFG_PATH);
   here.hass = { states, config: { time_zone: 'UTC' }, callService: () => undefined };
   assert.doesNotMatch(here.shadowRoot.innerHTML, /end-link/);
-  assert.match(here.shadowRoot.innerHTML, /42 min left/);
+  assert.match(here.shadowRoot.innerHTML, /42m left/);
   const nopath = new mod.EccoStatusStripCard();
   nopath.connectedCallback();
   nopath._now = () => NOW;
