@@ -246,6 +246,7 @@ constexpr uint32_t kBtVerifyGapMs = 2000;  // the verifying read comes at least 
 constexpr uint32_t kSlotDueSoonS = 300;    // a slot that starts within this many seconds is not re-ticked
 constexpr uint32_t kSecsUnknown = 0xFFFFFFFFu;
 constexpr uint32_t kTargetStopDebounceS = 20;  // the plan target must be met this long before the planned stop is asked (a single stray SOC frame never stops the charge)
+constexpr uint32_t kTargetStopWaitS = 60;      // fw25 (D7): the lease holds its target-reached end for at most this long (from the first second the target was seen) while the planned stop is asked and verified
 enum BtPhase : uint8_t { BT_IDLE = 0, BT_READ_A = 1, BT_READ_SRC = 2, BT_GATE = 3, BT_WRITE = 4, BT_VERIFY = 5 };
 struct BaselineTick {
   uint8_t phase = BT_IDLE;
@@ -363,6 +364,7 @@ struct R1Runtime {
   bool obs_have = false;
   uint32_t obs_seq = 0;            // the poll counter of the last observation
   bool target_stop_done = false;   // the planned stop at target was asked for the open lease
+  bool target_stop_noted = false;  // fw25 (D7): the "not verified within the wait" event was written once for the open lease
   bool target_seen = false;
   uint32_t target_seen_ms = 0;
   uint32_t planned_slot_end_epoch = 0;  // the end of the running Grid slot when the planned stop was asked (F4 verifies seconds later, the poll cache may have changed by then)
@@ -1314,11 +1316,33 @@ inline bool r1_planned_stop_applies(const R1Facts &f) { return f.slot_table_ok &
 // STOP AT TARGET (architecture 4.3, OP-09): once per second while a Gentle lease is ACTIVE. When the battery has met the plan target for kTargetStopDebounceS seconds, the planned stop applies
 // and nothing else owns the machine, F4 is asked ONCE for this lease with the PLANNED reason TARGET_REACHED (no latch, no episode: the cleared Grid bits the saved profile ticks are owed
 // back as the baseline re-tick). The lease itself ends through its own, gated end (the gate refuses the register 230 raise while F4 runs and asks again). Returns true when F4 was asked.
+//
+// fw25 (D7, owner roadmap AUTO_DUMP_SURPLUS_FIRST.md 1.2 and 4.4): THE LEASE'S OWN END USED TO BEAT THIS STOP. The lease's tick (every 15 s) ends the lease as soon as it reads the SOC at the plan target
+// (R_END_TARGET_REACHED); gentle_active then turns false and the debounce above starts over, so the planned stop was never asked while the 20 s were counting and the slot (Grid tick, target above the plan's)
+// went on charging. Now the lease HOLDS that one end (r1_target_stop_wait, called by the lease's tick) from the first second the target is seen until F4 is VERIFIED or kTargetStopWaitS (60 s) have passed,
+// whichever comes first. Every other end (the owner's END, the lease timer, lost telemetry, a lost plan, a latch or recovery episode) is untouched. Not verified in time: the lease ends exactly as before and an
+// event is written once ("NOT_VERIFIED"); F4 itself carries on and an F4 that stays UNCONFIRMED raises its existing owner alert. Where the planned stop does not apply (plan target at or above the slot's own
+// target, an unknown slot, no clock) nothing is held at all.
+inline bool r1_target_stop_verified(const R1Runtime &rt) {
+  return rt.target_stop_done && !f4_pending(rt.urm.f4) && rt.urm.f4.state == F4_VERIFIED && rt.urm.f4.reason == F4R_TARGET_REACHED;
+}
+inline bool r1_target_stop_wait(const R1Runtime &rt, const R1Facts &f) {
+  if (!f.gentle_active || f.gentle_locked) return false;
+  if (!rt.target_seen || !r1_planned_stop_applies(f)) return false;
+  if (urm_latch(rt.urm) || rt.urm.stage != UST_IDLE) return false;
+  if (elapsed_ms(f.now_ms, rt.target_seen_ms) >= kTargetStopWaitS * 1000u) return false;
+  return !r1_target_stop_verified(rt);
+}
 inline bool r1_target_stop_tick(R1Runtime &rt, const R1Facts &f) {
   if (!f.gentle_active) {
     rt.target_stop_done = false;
+    rt.target_stop_noted = false;
     rt.target_seen = false;
     return false;
+  }
+  if (rt.target_seen && !rt.target_stop_noted && r1_planned_stop_applies(f) && elapsed_ms(f.now_ms, rt.target_seen_ms) >= kTargetStopWaitS * 1000u && !r1_target_stop_verified(rt)) {
+    rt.target_stop_noted = true;
+    r1_event(rt, f.now_ms, "F4", "TARGET_REACHED", "NOT_VERIFIED", "planned stop not verified in 60 s: the lease ends as before");
   }
   if (rt.target_stop_done) return false;
   if (!f.soc_ok || f.plan_target == 0 || f.soc < f.plan_target) {

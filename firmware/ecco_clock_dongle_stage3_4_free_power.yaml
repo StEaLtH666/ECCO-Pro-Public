@@ -24006,6 +24006,14 @@ script:
           t.telemetry_ok = tele_ok;
           t.soc_jump = jump;
           t.target_reached = soc_ok && id(gentle_plan_target) != 0 && soc >= id(gentle_plan_target);
+          // fw25 (D7): at a plan target below the running slot's own target the planned stop (F4) is asked 20 s after the target is met. The lease used to end on the first reading at the
+          // target and so beat that stop. Now this ONE end waits until the stop is VERIFIED, at most 60 s (ecco_r1::r1_target_stop_wait); every other end is untouched, and where the stop does
+          // not apply nothing waits. A stop not verified in time is written to the event line by the runtime and the lease ends as before.
+          if (t.target_reached) {
+            ecco_r1::R1Facts &r1w = ecco_r1::r1_facts();
+            r1w.now_ms = ms;
+            if (ecco_r1::r1_target_stop_wait(ecco_r1::r1_rt(), r1w)) t.target_reached = false;
+          }
           t.charging_over = charging_over;
           t.verify_failed = id(gentle_verify_failed);
           t.ct_ok = ct_ok;
