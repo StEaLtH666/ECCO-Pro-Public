@@ -176,11 +176,12 @@ npm test             # node --test --test-concurrency=1 "test/*.test.ts"
 
 ## Offline preview harness (a local tool; not Home Assistant)
 
-**Pills never lie on the equipment (25 Dec 2026).** On a phone (narrow) the Battery and Grid pills, which are never dropped, keep 16 px clear of every equipment anchor (the battery
-cabinet, the pylon, the array, the house): the corner slot of the Battery pill used to be exactly where the cabinet stands in a phone's crop, on the Charge and export page too. The pill
+**Pills never lie on the equipment (25 Dec 2026).** On a phone (narrow) the Battery and Grid pills, which are never dropped, keep 15 px clear of the two pieces of equipment they speak about (the battery
+cabinet and the pylon): the corner slot of the Battery pill used to be exactly where the cabinet stands in a phone's crop, on the Charge and export page too. The pill
 takes the nearest free spot clear of them; if there is none it searches again without that wish, as before, so a pill is never forced onto another pill because of it. Wider stages are
-unchanged. `test/pinsClearAnchor.test.ts` places the pills with the generic V4 anchors that the private plates share, in the three pill modes, six phone widths and five focus views, and
-checks that neither pill lies on its own equipment, that none is dropped or forced, and that no two overlap. It is geometry only: the real plates and the real pill sizes still need one look
+unchanged. `test/pinsClearAnchor.test.ts` places the pills with the generic V4 anchors that the private plates share, in the three pill modes, phone widths from 390 to 600 px and five focus views, and
+checks that neither pill lies on its own equipment, that none is dropped or forced, and that no two overlap. At 360 px both pills only just fit, so three combinations are not claimed there (the
+home and gentle modes with the grid focus, and the panorama focus, which no page uses with pills); the Gentle page and the Charge and export page are covered at 360 px. It is geometry only: the real plates and the real pill sizes still need one look
 on a phone after install.
 
 `preview/make-harness.mjs` writes one self-contained HTML page (the built bundle, stand-in child cards, a stand-in `loadCardHelpers` and synthetic states,
