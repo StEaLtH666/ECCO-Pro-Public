@@ -11,7 +11,7 @@
 //   SLOTOK <0|1>                                    f.slot_table_ok (the slot table of the poll cache is readable)
 //   SLOTTARGET <n>                                  f.grid_slot_target (the target of the running Grid slot: a fresh table that now says another value)
 //   PLAN <n>                                        f.plan_target (the plan's target changes while the lease runs)
-//   MARK                                            r1_target_stop_mark(): what the lease tick does just before it asks the wait (review FW-R2); it counts the lease tick (review FW-R7)
+//   MARK                                            r1_target_stop_mark(): what the lease tick does just before it asks the wait (review FW-R2); it counts the lease tick (review FW-R7) and writes the 60 s event when the stay is that old (review FW-R10)
 //   RUN <seconds>                                   advance one second at a time: CT sample, heartbeat, r1_target_stop_tick, r1_tick, bus operations
 //   SKIP <ms>                                       advance the clock WITHOUT running the one-second pass (the lease tick can fall in the second before the pass)
 //   WAIT                                            -> 0|1  r1_target_stop_wait()

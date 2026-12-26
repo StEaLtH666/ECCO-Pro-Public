@@ -1382,8 +1382,9 @@ inline void r1_target_note_seen(R1Runtime &rt, const R1Facts &f) {
     rt.target_wait_plan = f.plan_target;
   }
 }
-// The lease tick has just read the battery at the plan target (its own, fresh reading): count the tick (FW-R7: the lease's budget of held ticks) and note the target as seen now, so the wait below does not
-// depend on the 1 s pass having seen the same frame. The tick is counted even when the stop was already asked (the bound of 16 ticks holds whatever the state of the stop); the stay is noted only before it.
+// The lease tick has just read the battery at the plan target (its own, fresh reading): count the tick (FW-R7: the lease's budget of held ticks), write the NOT_VERIFIED event when the stay is already 60 s old
+// (FW-R10) and note the target as seen now, so the wait below does not depend on the 1 s pass having seen the same frame. The tick is counted, and the 60 s event written, even when the stop was already asked
+// (the bound of 16 ticks holds whatever the state of the stop); the stay is noted only before it.
 inline void r1_target_stop_mark(R1Runtime &rt, const R1Facts &f) {
   if (!f.gentle_active || f.gentle_locked || f.plan_target == 0) return;
   if (rt.target_hold_ticks < 255) rt.target_hold_ticks++;
@@ -1458,8 +1459,9 @@ inline bool r1_target_stop_tick(R1Runtime &rt, const R1Facts &f) {
 //   * SMALL: the request is at most kReraiseStepA (20 A) above the current in force (the ordinary slew is 40 A) and never above the plan's request.
 //   * FW-R3 (review): a forced decrease goes down to the PROTECTIVE floor, which may sit below the plan's own floor (the staged minimum raised by the plan's floor: check_request refuses any request below it,
 //     BELOW_FLOOR). A step of 20 A that stays under the plan's floor would be refused on every plan and the charge would stay low all night. So the step is at least the floor (rounded up to 5 A):
-//     min(plan, max(current + 20 A, floor)); and a step that would then be more than the ordinary slew (40 A) above the current cannot be made at all (the ordinary rule refuses it too): no request.
-// Not stable: no request is made at all (0); the plan is not marked as judged, so the next tick asks again.
+//     min(plan, max(current + 20 A, floor)); and a step that would then be more than the ordinary slew (40 A) above the current cannot be made at all (the ordinary rule refuses it too): r1_reraise_target()
+//     gives 0 and, since FW-R9 (below), the plan's own request goes to that rule, which refuses it and logs the reason.
+// Not stable yet (and a step can be made): no request is made at all (0); the plan is not marked as judged, so the next tick asks again.
 // FW-R9 (review of the second round): a step that CANNOT be made (the step the plan needs, up to its own minimum, is more than the ordinary 40 A above the current: a forced decrease that landed far below a high plan floor) used to be
 // answered with "no request" for ever: the plan stayed unjudged and nothing, in the status or the log, said why the charge stayed low. Now the plan's OWN request is passed on to check_request(), exactly as before
 // the re-raise rule existed: the ordinary rule refuses it (the slew limit of 40 A; the dwell and the other rules may refuse it first), writes nothing, judges the plan and logs its reason, as the old firmware did.

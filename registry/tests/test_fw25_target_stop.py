@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""fw25, item D7: the planned stop at the plan target gets its chance (the lease waits for it, at most 60 s), joined end to end.
+"""fw25, item D7: the planned stop at the plan target gets its chance (the lease waits for it: 60 s per stay at the target, 16 lease ticks per lease), joined end to end.
 
 THE DEFECT (spec AUTO_DUMP_SURPLUS_FIRST.md 1.2 and 4.4, read in the code first): at a night target BELOW the slot's own target the runtime asks F4 (a planned stop of the Grid charge) only after the
 battery has been at the target for 20 s while the lease is active (r1_target_stop_tick). The lease's own tick, every 15 s, ends the lease on the first reading at the target; the lease is then no longer
 active and the 20 s start over. So the stop was never asked and the slot (Grid tick, target 100) charged on.
 
-THE FIX: the lease holds that one end (r1_target_stop_wait, firmware/include/ecco_r1_runtime.h, called by the lease tick in the firmware YAML) until F4 is VERIFIED or 60 s have passed since the target
-was first seen. Not verified: the lease ends as before and one event is written ("NOT_VERIFIED"); F4 carries on. Where the stop does not apply, nothing waits.
+THE FIX: the lease holds that one end (r1_target_stop_wait, firmware/include/ecco_r1_runtime.h, called by the lease tick in the firmware YAML) until F4 is VERIFIED or 60 s of one continuous stay at the target
+have passed (and never for more than 16 lease ticks in all, round 3). Not verified: the lease ends as before and one event is written ("NOT_VERIFIED"); F4 carries on. Where the stop does not apply, nothing waits.
 
 REVIEW FIXES (26 Dec, independent review of the first build): FW-R1 the slot table of the poll cache is unknown for about 6 s of every minute (the settings poll), and a lease tick in that window saw "the stop does
 not apply" and ended the lease; the runtime now remembers (90 s at most, same plan target) that the stop applied on the last fresh table, and still asks F4 only on a fresh table. FW-R2 the target was noted as seen only by
@@ -17,6 +17,10 @@ ROUND 3 (26 Dec), FW-R7: that clock was never restarted, so ONE early reading at
 D7 was back (reproduced with dips of 55, 70 and 300 s). The 60 s now count only a CONTINUOUS stay at the target (the clock restarts when the reading leaves the target). The total is bounded by lease ticks: the
 lease tick's mark counts every tick that read the battery at the target and the wait answers "no" from the 17th such tick on (16 ticks = 4 minutes in all, whatever the reading does); a wait that ran out
 unverified is written once and is over for the lease. This suite proves the dips (55, 70, 300 s), the flapping bound, the counted ticks, the one-time event, and each line of the change by a broken copy.
+
+ROUND 4 (26 Dec), FW-R10: the 60 s NOT_VERIFIED event could be lost when the lease tick, not the one-second pass, was the first to see the 60 s of the stay (the mark had opened the stay, or the pass had not run yet in
+that second): the wait answered false, the lease ended and the next pass cleared the state with no event. The lease tick's mark writes the event now, once, under the pass's own conditions (direct cases B3, the joined
+night J10 and ten broken copies).
 
 WHAT THIS PROVES, in four parts (nothing is installed, flashed or run live):
   [1] the REAL runtime in a host harness (registry/tests/fw25_target_stop_harness.cpp), second by second: the timeline of the wait, the unchanged 20 s debounce, the 60 s bound, the event, the cases that
@@ -53,10 +57,11 @@ LIVE_TEXT = FW_PATH.read_text(encoding="utf-8")
 ds._R1_NAMES = ds._R1_NAMES | frozenset({"r1_target_stop_wait", "r1_target_stop_mark", "r1_reraise_track", "r1_reraise_request", "r1_reraise_target", "kReraiseStepA", "kReraiseStableTicks"})
 
 WAIT_BLOCK = '''          // fw25 (D7): at a plan target below the running slot's own target the planned stop (F4) is asked 20 s after the target is met. The lease used to end on the first reading at the
-          // target and so beat that stop. Now this ONE end waits until the stop is VERIFIED, at most 60 s (ecco_r1::r1_target_stop_wait); every other end is untouched, and where the stop does
-          // not apply nothing waits. A stop not verified in time is written to the event line by the runtime and the lease ends as before. Review fixes: this tick first notes the target as seen
-          // itself (ecco_r1::r1_target_stop_mark: a battery frame can land between the last 1 s pass and this tick), and the runtime remembers that the stop applied on the last fresh slot table
-          // (the table is unknown for about 6 s of every minute while the settings poll runs).
+          // target and so beat that stop. Now this ONE end waits until the stop is VERIFIED: for at most 60 s of one continuous stay at the target (the clock restarts when the reading leaves the
+          // target) and for at most 16 lease ticks (4 minutes) at the target in all per lease (ecco_r1::r1_target_stop_wait); every other end is untouched, and where the stop does not apply nothing
+          // waits. A stop not verified in time is written to the event line once by the runtime and the lease ends as before. Review fixes: this tick first notes the target as seen and counts itself
+          // (ecco_r1::r1_target_stop_mark: a battery frame can land between the last 1 s pass and this tick; the mark also writes the 60 s event when it is the first to see the 60 s), and the runtime
+          // remembers that the stop applied on the last fresh slot table (the table is unknown for about 6 s of every minute while the settings poll runs).
           if (t.target_reached) {
             ecco_r1::R1Facts &r1w = ecco_r1::r1_facts();
             r1w.now_ms = ms;

@@ -24035,10 +24035,11 @@ script:
           t.soc_jump = jump;
           t.target_reached = soc_ok && id(gentle_plan_target) != 0 && soc >= id(gentle_plan_target);
           // fw25 (D7): at a plan target below the running slot's own target the planned stop (F4) is asked 20 s after the target is met. The lease used to end on the first reading at the
-          // target and so beat that stop. Now this ONE end waits until the stop is VERIFIED, at most 60 s (ecco_r1::r1_target_stop_wait); every other end is untouched, and where the stop does
-          // not apply nothing waits. A stop not verified in time is written to the event line by the runtime and the lease ends as before. Review fixes: this tick first notes the target as seen
-          // itself (ecco_r1::r1_target_stop_mark: a battery frame can land between the last 1 s pass and this tick), and the runtime remembers that the stop applied on the last fresh slot table
-          // (the table is unknown for about 6 s of every minute while the settings poll runs).
+          // target and so beat that stop. Now this ONE end waits until the stop is VERIFIED: for at most 60 s of one continuous stay at the target (the clock restarts when the reading leaves the
+          // target) and for at most 16 lease ticks (4 minutes) at the target in all per lease (ecco_r1::r1_target_stop_wait); every other end is untouched, and where the stop does not apply nothing
+          // waits. A stop not verified in time is written to the event line once by the runtime and the lease ends as before. Review fixes: this tick first notes the target as seen and counts itself
+          // (ecco_r1::r1_target_stop_mark: a battery frame can land between the last 1 s pass and this tick; the mark also writes the 60 s event when it is the first to see the 60 s), and the runtime
+          // remembers that the stop applied on the last fresh slot table (the table is unknown for about 6 s of every minute while the settings poll runs).
           if (t.target_reached) {
             ecco_r1::R1Facts &r1w = ecco_r1::r1_facts();
             r1w.now_ms = ms;
@@ -24220,8 +24221,9 @@ script:
           if (id(gentle_plan_request) != 0 && id(gentle_plan_seq) > id(gentle_plan_eval_seq) && id(gentle_plan_have) && id(gentle_p_a) == id(gentle_v_a) &&
               (id(gentle_stop_state) == ecco_gentle::SS_NONE || id(gentle_stop_state) == ecco_gentle::SS_AT_MINIMUM)) {
             // fw25 (RR1): after a forced decrease in this lease a RAISE is asked only when the import has had its margin for 300 s, and then by at most 20 A (more only where the effective floor needs it,
-            // never beyond the ordinary 40 A; ecco_r1::r1_reraise_request); otherwise nothing is asked this tick (0) and the plan stays unjudged, so the next tick looks again. A request that is not a
-            // raise, or any request in a lease with no forced decrease, goes to check_request() exactly as before.
+            // never beyond the ordinary 40 A; ecco_r1::r1_reraise_request). Until the margin is proven nothing is asked this tick (0) and the plan stays unjudged, so the next tick looks again. Where no
+            // step can be made at all (the step the plan needs is more than the ordinary 40 A above the current) the plan's own request goes to check_request() as before, which refuses it and logs the
+            // reason (FW-R9). A request that is not a raise, or any request in a lease with no forced decrease, goes to check_request() exactly as before.
             uint16_t rr_req = ecco_r1::r1_reraise_request(id(gentle_plan_request), id(gentle_v_a), id(gentle_forced_writes), id(gentle_rr_ok_ticks),
                                                           ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor)));
             if (rr_req != 0) {

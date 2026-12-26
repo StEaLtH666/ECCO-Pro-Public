@@ -338,8 +338,9 @@ def two_phase(fw, ex, switch_t, total, grid_a, grid_b, req_a, req_b, kw_a=None, 
 
 
 REQ_NEW = """            // fw25 (RR1): after a forced decrease in this lease a RAISE is asked only when the import has had its margin for 300 s, and then by at most 20 A (more only where the effective floor needs it,
-            // never beyond the ordinary 40 A; ecco_r1::r1_reraise_request); otherwise nothing is asked this tick (0) and the plan stays unjudged, so the next tick looks again. A request that is not a
-            // raise, or any request in a lease with no forced decrease, goes to check_request() exactly as before.
+            // never beyond the ordinary 40 A; ecco_r1::r1_reraise_request). Until the margin is proven nothing is asked this tick (0) and the plan stays unjudged, so the next tick looks again. Where no
+            // step can be made at all (the step the plan needs is more than the ordinary 40 A above the current) the plan's own request goes to check_request() as before, which refuses it and logs the
+            // reason (FW-R9). A request that is not a raise, or any request in a lease with no forced decrease, goes to check_request() exactly as before.
             uint16_t rr_req = ecco_r1::r1_reraise_request(id(gentle_plan_request), id(gentle_v_a), id(gentle_forced_writes), id(gentle_rr_ok_ticks),
                                                           ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor)));
             if (rr_req != 0) {
