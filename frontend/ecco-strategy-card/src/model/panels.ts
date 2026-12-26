@@ -21,6 +21,7 @@ import { tile } from "./energy.ts";
 import type { Tile } from "./energy.ts";
 import type { AutoInputsRead } from "./autoInputs.ts";
 import { clean } from "../../../ecco-design/src/text.ts";
+import { productionViolations, productionWords } from "../../../ecco-design/src/wording.ts";
 import { DAY_MIN, absMinute, dayLabel, dayNumber, fmtClock, localDateKey, localStamp } from "./time.ts";
 
 // ---- Solar trust ----------------------------------------------------------------------------------------------------------------------------
@@ -111,26 +112,86 @@ export interface MorningInput {
   gentleRunning: boolean;
 }
 
-/** The nightly start writes "STARTED - ...", "SKIPPED <CODE> - ...", "SKIPPED BY DESIGN ...", "FIX INPUT ..." or "BLOCKED ...". Its own sentence follows " - " and is already plain. */
-export function classifyResult(text: string): { kind: "started" | "not_started" | "other"; line: string } {
+/**
+ * Every first word the nightly start writes into its result (ecco_gentle_nightly.yaml): "STARTED - ...", "SKIPPED <CODE> - ...", "SKIPPED BY DESIGN <CODE> - ...", "GAVE UP for tonight - ...",
+ * "FIX INPUT <CODE> - ...", "BLOCKED <CODE> - ..." and the pending "ASKED - ..." (the request is made, no answer yet). A text that starts with none of them is "other": it is never read as a start.
+ */
+export type ResultKind = "started" | "not_started" | "pending" | "other";
+export interface ResultClass {
+  kind: ResultKind;
+  line: string;
+  /** The reason code after the first word (NOT_READY, ALREADY_ACTIVE, ...), or null. Never printed. */
+  code: string | null;
+  /** True when the night was left alone on purpose or because something else already held the inverter: the inverter's own schedule is not shown to be what charged. */
+  notBySchedule: boolean;
+}
+
+/** Reasons after which nothing shows that the inverter's own schedule did the charging: a session was already open, or an override of the owner's was on. */
+const NOT_BY_SCHEDULE: ReadonlySet<string> = new Set(["ALREADY_ACTIVE", "SKIP_TONIGHT", "OVERRIDE_ACTIVE", "OVERRIDE_UNREADABLE"]);
+
+/** What a reason code says in plain words, used only when the package's own sentence has a technical word the Production dashboards may not print. */
+const CODE_WORDS: Readonly<Record<string, string>> = {
+  WINDOW_UNAVAILABLE: "The charging window could not be worked out.",
+  MISSED: "The start time passed before Home Assistant had started.",
+  CLOCK_CHANGE: "The window spans a clock change.",
+  AUTOMATION_DISABLED: "Gentle automation was switched off.",
+  RECOVERY_LATCH: "A recovery was waiting to be cleared.",
+  TIME_NOT_TRUSTED: "The clock was not trusted yet.",
+  NOT_READY: "Gentle was not ready.",
+  SKIP_TONIGHT: "You had chosen to skip tonight.",
+  OVERRIDE_ACTIVE: "One of your overrides was on.",
+  OVERRIDE_UNREADABLE: "The override records could not be read.",
+  ALREADY_ACTIVE: "A charge session was already open.",
+  TARGET_INVALID: "The charge target was not a usable number.",
+  START_SCRIPT_UNAVAILABLE: "The start routine was not available.",
+};
+
+/** A reason sentence without the reason codes the package prints in brackets (and without a bracket that the 250 character limit cut off). */
+function withoutCodes(body: string): string {
+  return body
+    .replace(/\s*\([^()]*\b(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[A-Z]{4,})\b[^()]*\)/g, "")
+    .replace(/\s*\([^()]*$/, "")
+    .replace(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g, "")
+    .replace(/\s*\(\s*\)/g, "")
+    .replace(/\s+([,;.])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function classifyResult(text: string): ResultClass {
   const t = clean(text, 250);
   const up = t.toUpperCase();
+  const m = /^(?:SKIPPED BY DESIGN|SKIPPED|FIX INPUT|BLOCKED)\s+([A-Z0-9_]+)/.exec(up);
+  const code = m && m[1] ? m[1] : null;
+  const byDesign = up.startsWith("SKIPPED BY DESIGN");
+  const notBySchedule = byDesign || (code !== null && NOT_BY_SCHEDULE.has(code));
   const why = (): string => {
     const k = t.indexOf(" - ");
-    const body = k >= 0 ? t.slice(k + 3) : t;
-    return clean(body, 160).replace(/[.]*$/, ".");
+    const own = withoutCodes(k >= 0 ? t.slice(k + 3) : "");
+    const worded = productionWords(own);
+    const usable = worded.length > 0 && productionViolations(worded).length === 0;
+    const sentence = usable ? worded : code !== null && CODE_WORDS[code] ? (CODE_WORDS[code] as string) : "";
+    if (sentence === "") return "";
+    const cut = clean(sentence, 160).replace(/[.]*$/, ".");
+    return cut.charAt(0).toUpperCase() + cut.slice(1);
   };
-  if (up.startsWith("STARTED")) return { kind: "started", line: COPY.morning.resultStarted };
-  if (up.startsWith("SKIPPED") || up.startsWith("BLOCKED") || up.startsWith("FIX")) return { kind: "not_started", line: fill(COPY.morning.resultSkipped, { why: why() }) };
-  return { kind: "other", line: fill(COPY.morning.resultOther, { text: clean(t, 160) }) };
+  const skipped = (): ResultClass => {
+    const w = why();
+    return { kind: "not_started", line: w === "" ? COPY.morning.resultSkippedNoWhy : fill(COPY.morning.resultSkipped, { why: w }), code, notBySchedule };
+  };
+  if (up.startsWith("STARTED")) return { kind: "started", line: COPY.morning.resultStarted, code: null, notBySchedule: false };
+  if (up.startsWith("ASKED")) return { kind: "pending", line: COPY.morning.resultAsked, code: null, notBySchedule: false };
+  if (up.startsWith("SKIPPED") || up.startsWith("BLOCKED") || up.startsWith("FIX") || up.startsWith("GAVE UP")) return skipped();
+  return { kind: "other", line: fill(COPY.morning.resultOther, { text: clean(t, 160) }), code: null, notBySchedule: false };
 }
 
 /**
  * The window the nightly start last attempted: its start as epoch seconds, read as the local time of the window. Null when it is not a number. `recent` is true only when that
  * start falls in LAST NIGHT: from 18:00 the evening before to 08:00 this morning (the night under way, when it is not yet 08:00). A start from the night before that, or from a
- * daytime window, is not last night's, so a night with no attempt is never told with the previous night's result.
+ * daytime window, is not last night's, so a night with no attempt is never told with the previous night's result. `later` is true when the attempt is for a window that began after
+ * last night ended (a daytime or evening window of today, already begun): the record then belongs to that window and last night's result is gone.
  */
-export function attemptedWindow(text: string | null, nowMs: number, tz: string): { clock: string; recent: boolean } | null {
+export function attemptedWindow(text: string | null, nowMs: number, tz: string): { clock: string; recent: boolean; later: boolean } | null {
   if (text === null) return null;
   const t = text.trim();
   if (!/^\d{9,11}$/.test(t)) return null;
@@ -140,7 +201,8 @@ export function attemptedWindow(text: string | null, nowMs: number, tz: string):
   const at = localStamp(ms, tz);
   const abs = absMinute(at.key, at.minute);
   const recent = dn !== null && abs !== null && abs >= (dn - 1) * DAY_MIN + 18 * 60 && abs < dn * DAY_MIN + 8 * 60 && ms <= nowMs;
-  return { clock: fmtClock(ms, tz), recent };
+  const later = dn !== null && abs !== null && abs >= dn * DAY_MIN + 8 * 60 && ms <= nowMs;
+  return { clock: fmtClock(ms, tz), recent, later };
 }
 
 export function buildMorning(i: MorningInput): MorningModel {
@@ -171,14 +233,24 @@ export function buildMorning(i: MorningInput): MorningModel {
     headline = T.headlineRan;
     who = { kind: "ecco", word: T.whoWords.ecco };
   } else if (cls && recent && cls.kind === "not_started") {
+    // the inverter's own schedule is named only when ECCO's result is a plain "not started": a session that was already open, or an override of the owner's, is not shown to be the schedule
     headline = T.headlineNotStarted;
-    who = { kind: "inverter", word: T.whoWords.inverter };
+    who = cls.notBySchedule ? unknown : { kind: "inverter", word: T.whoWords.inverter };
+  } else if (cls && recent && cls.kind === "pending") {
+    // ECCO's request is recorded but its answer is not: nothing says the charge was started, or not
+    headline = T.headlineAsked;
+    who = unknown;
   } else if (cls && recent) {
     headline = T.headlineUnreadable;
     who = unknown;
+  } else if (attempt && attempt.later) {
+    // a window that began after last night ended has replaced the record: last night's result is not kept
+    headline = T.headlineReplaced;
+    who = unknown;
   } else {
+    // no attempt is recorded for last night: nothing shows who charged
     headline = T.headlineNoRecord;
-    who = { kind: "inverter", word: T.whoWords.inverter };
+    who = unknown;
   }
   // the window ECCO last looked at, only when it is recent
   if (attempt && attempt.recent) tiles.push(tile("window", T.window, "gentle", null, known(attempt.clock), T.windowSub));
@@ -231,12 +303,16 @@ export interface RoadInput {
   gentleRunning: boolean;
 }
 
-function gentleNow(i: RoadInput): { text: string; tone: RoadRow["nowTone"] } {
+/** What Gentle Charging does now, in the words of its own settings: "pending" and "attended_pending" are only a check at the opening, never a promise that it starts. */
+export function gentleNow(i: RoadInput): { text: string; tone: RoadRow["nowTone"] } {
   const G = COPY.road.gentle;
   if (i.src.running.unreadable.includes("gentle")) return { text: G.unknown, tone: "warn" };
   if (i.gentleRunning) return { text: G.running, tone: "ok" };
   const s = i.gentleStart;
-  if (s.who === "ecco") return { text: s.why === "attended" || s.why === "attended_pending" ? G.attended : G.ecco, tone: "ok" };
+  if (s.who === "ecco") {
+    const word = s.why === "attended" ? G.attended : s.why === "attended_pending" ? G.attendedPending : s.why === "pending" ? G.pending : G.ecco;
+    return { text: word, tone: "ok" };
+  }
   if (s.who === "you") return { text: G.needsYou, tone: "warn" };
   if (s.who === "inverter") return { text: G.inverter, tone: "neutral" };
   return { text: G.unknown, tone: "warn" };

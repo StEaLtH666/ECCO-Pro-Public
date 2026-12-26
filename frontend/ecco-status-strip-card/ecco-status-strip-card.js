@@ -410,7 +410,12 @@ export function deriveStatus(cfg, getState, nowMs, opts = {}) {
       level = 'attention';
       headline = `${lateSession.name} is still running after its end time.`;
     }
-    if (lines.length) detail = clean(lines.join(' '), 240);
+    // the detail keeps the 200 character contract: the lines that fit are joined, a line that does not fit is a note (never cut, never lost)
+    for (const line of lines) {
+      const next = detail === '' ? line : `${detail} ${line}`;
+      if (next.length <= MAX_TEXT) detail = next;
+      else notes.push(line);
+    }
     sessionSaid = true;
   } else if (owed) {
     level = 'notice';

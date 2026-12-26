@@ -9,7 +9,7 @@ import { COPY, fill } from "../copy.ts";
 import type { StrategyConfig } from "../config.ts";
 import { buildLanes, buildSteps, nextPlannedToday, readSources, saysWhoStarts, stepsFootnote } from "./actions.ts";
 import type { DayCtx, GentleStartRead, LanesModel, StepModel } from "./actions.ts";
-import type { GridWindow } from "./schedule.ts";
+import type { GridWindow, RunningRead } from "./schedule.ts";
 import { readAutoInputs } from "./autoInputs.ts";
 import { LEVEL_WORD, lowestOf, notRated } from "./confidence.ts";
 import type { ConfidenceView } from "./confidence.ts";
@@ -109,6 +109,8 @@ export interface StrategyModel {
   panel: PanelModel;
   /** The cheap-rate windows of the six inverter slots (null when the table cannot be read), for the Tonight list: a window that is open now is a fact even when no step names it. */
   windows: GridWindow[] | null;
+  /** The three running flags (Gentle, Free Power, Dump to Grid) as read now; null when the card cannot place the day. The Tonight list needs a run started by hand and a flag that cannot be read. */
+  running: RunningRead | null;
   /** When the nightly start is due (the window start plus the owner's offset), as the card's wall-clock minute and its clock; null when the sensor is not set up or cannot be read. */
   nightlyAsk: { abs: number; clock: string } | null;
   geek: GeekModel;
@@ -169,6 +171,7 @@ export function safeStrategy(inp: StrategyInput): StrategyModel {
       tomorrow: null,
       panel: null,
       windows: null,
+      running: null,
       nightlyAsk: null,
       geek: empty,
     };
@@ -188,7 +191,7 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
   const base = { nowMs, tz, advice: adv.state, intelOk, geek };
   if (!tz || !clockOk) {
     const st = statusLine(intel, adv, () => "--:--");
-    return { ...base, ready: false, notice: !tz ? COPY.notes.noTimeZone : COPY.notes.noClock, todayKey: null, tomorrowKey: null, status: st, today: null, tomorrow: null, panel: null, windows: null, nightlyAsk: null };
+    return { ...base, ready: false, notice: !tz ? COPY.notes.noTimeZone : COPY.notes.noClock, todayKey: null, tomorrowKey: null, status: st, today: null, tomorrow: null, panel: null, windows: null, running: null, nightlyAsk: null };
   }
   const clock = (ms: number): string => fmtClock(ms, tz);
   const todayKey = localDateKey(nowMs, tz);
@@ -420,7 +423,7 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
   } else if (cfg.view === "road") {
     panel = { kind: "road", road: buildRoad({ cfg, src, advice: adv.state, gentleStart: src.gentleStart, gentleRunning: activity === "gentle" }) };
   }
-  return { ...base, ready: true, notice: null, todayKey, tomorrowKey: tmwKey, status, today, tomorrow, panel, windows: src.windows.readable ? src.windows.windows : null, nightlyAsk: nightlyAsk(states, e.nightly_next_start, tz) };
+  return { ...base, ready: true, notice: null, todayKey, tomorrowKey: tmwKey, status, today, tomorrow, panel, windows: src.windows.readable ? src.windows.windows : null, running: src.running, nightlyAsk: nightlyAsk(states, e.nightly_next_start, tz) };
 }
 
 /** The instant the nightly start is due, from sensor.ecco_nightly_next_start (an ISO time); null when it is not set up, unavailable or not a time. */

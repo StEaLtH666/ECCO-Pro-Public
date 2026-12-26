@@ -1,11 +1,13 @@
 // The three read-only panels: Solar trust, the Morning report and the Road to everyday use. Each is built only from sensors that exist now; an unreadable input is said
 // in words and never drawn as a calm figure. No control, no link, no call. Every loop here has a fixed bound.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { productionViolations } from "../../ecco-design/src/wording.ts";
 import { COPY } from "../src/copy.ts";
 import { normaliseConfig, ROAD_FEATURES, VIEWS } from "../src/config.ts";
-import { attemptedWindow, classifyResult } from "../src/model/panels.ts";
+import { attemptedWindow, classifyResult, gentleNow } from "../src/model/panels.ts";
+import type { RoadInput } from "../src/model/panels.ts";
 import { renderCard } from "../src/view/dock.ts";
 import { ENTITIES, NOW, SLUG, baseStates, config, model, richAdvice, s, statesWith, templateToString, textNodes, textOf } from "./support.ts";
 import type { StrategyConfig } from "../src/config.ts";
@@ -191,7 +193,9 @@ test("Morning report: an old result is never last night's; no attempt ever recor
   assert.equal(old.tiles.some((t) => t.key === "window"), false, "an old window is not shown as last night's");
   const never = morning({ [NIGHTLY.nightly_last_result]: s(""), [NIGHTLY.nightly_last_attempt]: s("") });
   assert.equal(never.headline, COPY.morning.headlineNoRecord);
-  assert.deepEqual(never.who, { kind: "inverter", word: COPY.morning.whoWords.inverter });
+  // no attempt is recorded: nothing shows who charged, so the inverter's schedule is not named
+  assert.deepEqual(never.who, { kind: "unknown", word: COPY.morning.whoWords.unknown });
+  assert.doesNotMatch(never.headline, /inverter/i);
 });
 
 test("Morning report: an input that cannot be read, or is not set up, is said, and Gentle still running is said first", () => {
@@ -226,8 +230,8 @@ test("Morning report: classifyResult and attemptedWindow", () => {
   assert.match(classifyResult("SKIPPED MISSED - It was late").line, /^Gentle was not started: It was late\.$/);
   assert.equal(attemptedWindow(null, NOW, "Europe/London"), null);
   assert.equal(attemptedWindow("soon", NOW, "Europe/London"), null);
-  assert.deepEqual(attemptedWindow(AT_NIGHT, NOW, "Europe/London"), { clock: "00:30", recent: true });
-  assert.deepEqual(attemptedWindow(epoch("2030-01-10T00:30:00Z"), NOW, "Europe/London"), { clock: "00:30", recent: false });
+  assert.deepEqual(attemptedWindow(AT_NIGHT, NOW, "Europe/London"), { clock: "00:30", recent: true, later: false });
+  assert.deepEqual(attemptedWindow(epoch("2030-01-10T00:30:00Z"), NOW, "Europe/London"), { clock: "00:30", recent: false, later: false });
   // the night before last is not last night's, even though it is inside 36 hours (now is 07:00: last night's window is 6.5 hours back, the one before 30.5)
   const seven = Date.parse("2030-01-16T07:00:00Z");
   assert.equal(attemptedWindow(epoch("2030-01-16T00:30:00Z"), seven, "Europe/London")?.recent, true);
@@ -241,6 +245,12 @@ test("Morning report: classifyResult and attemptedWindow", () => {
   // in the evening, last night is still the night that ended this morning
   assert.equal(attemptedWindow(epoch("2030-01-16T00:30:00Z"), Date.parse("2030-01-16T20:00:00Z"), "Europe/London")?.recent, true);
   assert.equal(attemptedWindow(epoch("2030-01-17T00:30:00Z"), NOW, "Europe/London")?.recent, false, "a window in the future is not last night");
+  // a window that began after last night ended (08:00 or later today) is a later window, never last night's; one still in the future is neither
+  const noon = Date.parse("2030-01-16T14:00:00Z");
+  assert.deepEqual(attemptedWindow(epoch("2030-01-16T12:00:00Z"), noon, "Europe/London"), { clock: "12:00", recent: false, later: true });
+  assert.equal(attemptedWindow(epoch("2030-01-16T08:00:00Z"), noon, "Europe/London")?.later, true);
+  assert.equal(attemptedWindow(epoch("2030-01-16T07:59:00Z"), noon, "Europe/London")?.later, false);
+  assert.equal(attemptedWindow(epoch("2030-01-16T16:00:00Z"), noon, "Europe/London")?.later, false, "a window that has not begun is not later yet");
 });
 
 test("Morning report renders with no control and clean Production wording", () => {
@@ -254,6 +264,125 @@ test("Morning report renders with no control and clean Production wording", () =
     assert.match(r.markup, /data-panel="morning"/, name);
     lintAll(name, r);
   }
+});
+
+// ---- Morning report: the failure results, who controlled it, the pending text, a replaced record, plain words ----------------------------------------------
+
+const NIGHTLY_YAML = new URL("../../../home-assistant/packages/ecco_gentle_nightly.yaml", import.meta.url);
+
+/** The first words of every text the nightly start package writes into its result helper, read from the package itself (bounded scan, no network). */
+function writtenResultPrefixes(): string[] {
+  const lines = readFileSync(NIGHTLY_YAML, "utf8").split(/\r?\n/);
+  assert.ok(lines.length > 100 && lines.length < 20000, "the nightly package was read");
+  const found = new Set<string>();
+  const indentOf = (l: string): number => l.length - l.trimStart().length;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!/^\s*entity_id:\s*input_text\.ecco_nightly_last_result\s*$/.test(lines[i] ?? "")) continue;
+    let v = -1;
+    for (let j = i + 1; j <= i + 4 && j < lines.length; j += 1) if (/^\s*value:/.test(lines[j] ?? "")) { v = j; break; }
+    if (v < 0) continue;
+    const first = (lines[v] ?? "").replace(/^\s*value:\s*/, "");
+    const block: string[] = [first];
+    if (/^[>|][-+]?\s*$/.test(first)) {
+      block.length = 0;
+      for (let k = v + 1; k < lines.length && k < v + 12; k += 1) {
+        const l = lines[k] ?? "";
+        if (l.trim() !== "" && indentOf(l) <= indentOf(lines[v] ?? "")) break;
+        block.push(l);
+      }
+    }
+    for (const seg of block.join("\n").replace(/\{%-?[^%]*-?%\}/g, "\n").split("\n")) {
+      const c = seg.trim().replace(/^["']?(?:\{\{\s*\(?\s*)?["']?/, "");
+      const m = /^[A-Z]+(?: [A-Z]+)*/.exec(c);
+      if (m && m[0].length >= 5) found.add(m[0]);
+    }
+  }
+  return [...found].sort();
+}
+
+test("Morning report: every first word the nightly package writes is a known kind, so a new one fails here (STARTED, SKIPPED, SKIPPED BY DESIGN, GAVE UP, FIX INPUT, BLOCKED, ASKED)", () => {
+  const written = writtenResultPrefixes();
+  for (const must of ["STARTED", "SKIPPED", "SKIPPED BY DESIGN", "GAVE UP", "FIX INPUT", "BLOCKED"]) assert.ok(written.some((w) => w === must || w.startsWith(`${must} `)), `the package no longer writes ${must}: update this test and the card together`);
+  const KNOWN: Record<string, string> = { STARTED: "started", SKIPPED: "not_started", "GAVE UP": "not_started", "FIX INPUT": "not_started", BLOCKED: "not_started", ASKED: "pending" };
+  for (const w of written) {
+    const first = Object.keys(KNOWN).find((k) => w === k || w.startsWith(`${k} `));
+    assert.ok(first !== undefined, `the package writes the result "${w} ..." that the Morning report does not know: classify it before wiring the view`);
+    const kind = classifyResult(`${w} X_CODE - Plain words.`).kind;
+    assert.equal(kind, KNOWN[first as string], w);
+  }
+  // the card's own table agrees on the codes it must never print and on the two results that are not a start
+  assert.equal(classifyResult("GAVE UP for tonight - the request was refused (R_BUS_BUSY) and one retry was refused too; the inverter's own cheap-rate charge is not affected").kind, "not_started");
+  assert.equal(classifyResult("ASKED - waiting for the answer").kind, "pending");
+  assert.equal(classifyResult("RETRYING - something new").kind, "other", "an unknown first word is never read as a start or as a plain failure");
+});
+
+test("Morning report: GAVE UP for tonight is a night that was not started, said so, with its reason and without its code", () => {
+  const gaveUp = "GAVE UP for tonight - the request was refused (R_BUS_BUSY) and one retry was refused too; the inverter's own cheap-rate charge is not affected";
+  const p = morning({ [NIGHTLY.nightly_last_result]: s(gaveUp), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) });
+  assert.equal(p.headline, COPY.morning.headlineNotStarted);
+  assert.notEqual(p.headline, COPY.morning.headlineUnreadable);
+  assert.equal(p.resultLine, "Gentle was not started: The request was refused and one retry was refused too; the inverter's own cheap-rate charge is not affected.");
+  assert.doesNotMatch(p.resultLine ?? "", /R_BUS_BUSY|\(/);
+});
+
+test("Morning report: the pending text says ECCO asked and nothing more, and an old pending text is never last night's", () => {
+  const pending = morning({ [NIGHTLY.nightly_last_result]: s("ASKED - waiting for the answer"), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) });
+  assert.equal(pending.headline, COPY.morning.headlineAsked);
+  assert.deepEqual(pending.who, { kind: "unknown", word: COPY.morning.whoWords.unknown });
+  assert.equal(pending.resultLine, COPY.morning.resultAsked);
+  assert.doesNotMatch(`${pending.headline} ${pending.resultLine}`, /started Gentle last night|inverter/i, "asking is not starting");
+  const old = morning({ [NIGHTLY.nightly_last_result]: s("ASKED - waiting for the answer"), [NIGHTLY.nightly_last_attempt]: s(epoch("2030-01-13T00:30:00Z")) });
+  assert.equal(old.headline, COPY.morning.headlineNoRecord);
+  assert.equal(old.resultLine, null);
+});
+
+test("Morning report: the inverter's own schedule is named only when nothing else explains the night", () => {
+  const at = (result: string, now = NOW) => morning({ [NIGHTLY.nightly_last_result]: s(result), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }, cfg("morning"), now);
+  const inverter = { kind: "inverter", word: COPY.morning.whoWords.inverter };
+  const unknown = { kind: "unknown", word: COPY.morning.whoWords.unknown };
+  assert.deepEqual(at("SKIPPED MISSED - The scheduled start fell before Home Assistant started.").who, inverter);
+  assert.deepEqual(at("SKIPPED NOT_READY - Gentle is not ready for a scheduled start (NOT_READY; blockers PLAN_INVALID).").who, inverter);
+  assert.deepEqual(at("BLOCKED R_START_X - the request was refused and needs the owner").who, inverter);
+  assert.deepEqual(at("GAVE UP for tonight - the request was refused (R_BUS_BUSY)").who, inverter);
+  // a session that was already open (the owner's, for example), or an override of his: not shown to be the schedule
+  const open = at("SKIPPED ALREADY_ACTIVE - A lease, restore or operator decision is already open, so tonight's Gentle charge was not requested.");
+  assert.equal(open.headline, COPY.morning.headlineNotStarted);
+  assert.deepEqual(open.who, unknown);
+  assert.equal(open.resultLine, "Gentle was not started: A charge session was already open.", "the package's own sentence names a lease: the card's plain sentence is used instead");
+  for (const r of ["SKIPPED BY DESIGN HOLD_BATTERY - tonight Gentle charge was not started (an override is active); no retry", "SKIPPED SKIP_TONIGHT - Skip tonight is active.", "SKIPPED OVERRIDE_ACTIVE - A Hold battery is active."]) assert.deepEqual(at(r).who, unknown, r);
+  // a window of today that began after last night ended has replaced the record: said, and nobody is named
+  const noon = Date.parse("2030-01-16T14:00:00Z");
+  const replaced = morning({ [NIGHTLY.nightly_last_result]: s("STARTED - x"), [NIGHTLY.nightly_last_attempt]: s(epoch("2030-01-16T12:00:00Z")) }, cfg("morning"), noon);
+  assert.equal(replaced.headline, COPY.morning.headlineReplaced);
+  assert.deepEqual(replaced.who, unknown);
+  assert.equal(replaced.resultLine, null, "the old STARTED text is not shown as last night's");
+  assert.equal(replaced.tiles.some((x) => x.key === "window"), false);
+});
+
+test("Morning report: the codes of the package never reach the screen, and every real failure text passes the Production wording check", () => {
+  const texts = [
+    "SKIPPED NOT_READY - Gentle is not ready for a scheduled start (UNATTENDED_NOT_READY; blockers LIVE_NOT_MATCH,OWNER_NOT_PRESENT), so tonight's Gentle charge was not requested.",
+    "GAVE UP for tonight - the request was refused (R_BUS_BUSY) and one retry was refused too; the inverter's own cheap-rate charge is not affected",
+    "BLOCKED R_START_X - the request was refused and needs the owner (or the reason is not known, which is treated as blocking); no retry",
+    "FIX INPUT TARGET - the plan was refused; no retry until the input changes",
+    "SKIPPED RECOVERY_LATCH - The ECCO recovery latch is set or cannot be read, so tonight's Gentle charge was not requested.",
+    "SKIPPED START_SCRIPT_UNAVAILABLE - The guarded Gentle start script is not available or is already running, so tonight's Gentle charge was not requested.",
+    "SKIPPED NOT_READY - Gentle is not ready for a scheduled start (NOT_READY; blockers LIVE_NOT_MATCH,OWNER_NOT_PRESENT,PLAN_INV",
+  ];
+  for (const text of texts) {
+    const c = classifyResult(text);
+    assert.equal(c.kind, "not_started", text);
+    assert.doesNotMatch(c.line, /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b|\(\s*\)/, `a code or an empty bracket reached the line: ${c.line}`);
+    assert.equal(c.line.split("(").length, c.line.split(")").length, `a bracket is left open: ${c.line}`);
+    assert.deepEqual(productionViolations(c.line), [], c.line);
+    assert.ok(c.line.length <= 200 && /^[\x20-\x7e]*$/.test(c.line), c.line);
+    const conf = cfg("morning");
+    const r = render(model({ ...baseStates(NOW), ...READY, [NIGHTLY.nightly_last_result]: s(text), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }, conf), conf);
+    lintAll(text.slice(0, 30), r);
+    assert.match(r.text, /Gentle was not started/);
+  }
+  assert.equal(classifyResult(texts[0] as string).line, "Gentle was not started: Gentle is not ready for a scheduled start, so tonight's Gentle charge was not requested.");
+  assert.equal(classifyResult(texts[6] as string).line, "Gentle was not started: Gentle is not ready for a scheduled start.", "a bracket cut off by the 250 character limit is dropped");
 });
 
 // ---- Road to everyday use -------------------------------------------------------------------------------------------------------------------
@@ -287,6 +416,19 @@ test("Road: Gentle by who starts it; running now; settings that cannot be read a
   assert.equal(road({ ...READY, [ENTITIES.gentle_active]: s("unavailable") }).rows[0]?.now, COPY.road.gentle.unknown);
   const attended = road({ ...READY, [GENTLE_IDS.gentle_readiness]: s("ATTENDED_READY", { attended_blockers: "NONE", unattended_blockers: "UNATTENDED_NOT_ALLOWED" }) }).rows[0];
   assert.equal(attended?.now, COPY.road.gentle.attended);
+});
+
+test("Road: a start that is only a check at the opening is never worded as a certainty; each reason has its own words", () => {
+  const input = (why: "ready" | "attended" | "pending" | "attended_pending"): RoadInput => ({ cfg: cfg("road"), src: { running: { on: [], unreadable: [], notSetUp: false } }, advice: "idle", gentleStart: { who: "ecco", why }, gentleRunning: false } as unknown as RoadInput);
+  const said = (["ready", "attended", "pending", "attended_pending"] as const).map((w) => gentleNow(input(w)).text);
+  assert.equal(new Set(said).size, 4, "four reasons, four sentences");
+  assert.equal(said[0], COPY.road.gentle.ecco);
+  assert.equal(said[1], COPY.road.gentle.attended);
+  assert.equal(said[2], COPY.road.gentle.pending);
+  assert.equal(said[3], COPY.road.gentle.attendedPending);
+  for (const w of [said[2], said[3]]) assert.match(w as string, /only if it is ready/);
+  for (const w of said) assert.doesNotMatch(w, /each night\.$|starts it each night/, "no sentence claims a regular nightly start before one has happened");
+  for (const w of said) assert.deepEqual(productionViolations(w), [], w);
 });
 
 test("Road: Free Power and Dump to Grid by their schedule and running flag; unreadable is Not known", () => {

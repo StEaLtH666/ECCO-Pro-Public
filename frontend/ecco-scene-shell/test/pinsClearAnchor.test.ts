@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MODES, type ShellMode } from "../src/config.ts";
 import { rectsOverlap } from "../src/model/geometry.ts";
-import { ANCHOR_KEEP_OUT } from "../src/model/pins.ts";
+import { ANCHOR_KEEP_OUT, placePins, type PinSpec } from "../src/model/pins.ts";
 import { buildShellModel } from "../src/model/shellModel.ts";
 import { NIGHT_MS, baseConfig, calmStates } from "./helpers.ts";
 
@@ -73,4 +73,35 @@ test("a mid or wide stage places the Battery pin as before (the corner slot is t
   const m = buildShellModel({ config: baseConfig({ mode: "home" }), states: calmStates(), nowMs: NIGHT_MS, timeZone: "Europe/London", shellW: 1440, measured: { stage: { w: 960, h: 600 } } });
   const b = m.placement.placed.find((p) => p.key === "battery")!;
   assert.ok(b.box.x <= b.anchorAt.x + 60, "beside the cabinet, as the existing geometry test says");
+});
+
+test("when no place clears the equipment but a free place exists, the Battery and Grid pills take it: never forced onto another pill, never dropped", () => {
+  // A stage so small that every place for a 100 x 30 pill touches the keep-out square of the battery cabinet or of the pylon: the strict search finds nothing, the search without the
+  // wish finds the stacked places along the left edge. (The anchors and sizes are made up for this one case; the generic V4 numbers above are the real ones.)
+  const spec = (key: "battery" | "grid", anchor: "battery_cabinet" | "pylon_light"): PinSpec => ({ key, anchor, tone: "neutral", icon: key === "battery" ? "battery" : "pylon", label: key, value: { text: "1", unit: "kW" }, sub: null, detail: null, kind: null, idle: false, unknown: false, ring: null, aria: key });
+  const zero = { x: 0, y: 0 };
+  const anchors = { main_pv: zero, garage_pv: zero, inverter: zero, house: zero, chimney: zero, battery_cabinet: { x: 35, y: 50 }, pylon_light: { x: 85, y: 50 } };
+  const size = { w: 100, h: 30 };
+  const placement = placePins([spec("battery", "battery_cabinet"), spec("grid", "pylon_light")], {
+    stage: { w: 120, h: 100 },
+    transform: { pw: 120, ph: 100, pl: 0, pt: 0, s: 1 },
+    anchors: anchors as never,
+    cls: "narrow",
+    lip: 0,
+    obstacles: [],
+    sizes: { battery: size, grid: size },
+  });
+  assert.deepEqual(placement.dropped, []);
+  assert.equal(placement.placed.length, 2);
+  for (const p of placement.placed) assert.equal(p.forced, false, `${p.key} was forced`);
+  const [a, b] = placement.placed.map((p) => p.box);
+  assert.ok(a && b && !rectsOverlap(a, b), "the two pills do not overlap");
+  for (const box of [a, b]) assert.ok(box && box.x >= 8 && box.x + box.w <= 112 && box.y >= 8 && box.y + box.h <= placement.floor, "inside the free area, above the floor");
+  // the premise of the case: no place clears the equipment, so each pill had to take a place that touches a keep-out square (otherwise the strict search would have served and this case would prove nothing)
+  const square = (c: { x: number; y: number }) => ({ x: c.x - ANCHOR_KEEP_OUT, y: c.y - ANCHOR_KEEP_OUT, w: 2 * ANCHOR_KEEP_OUT, h: 2 * ANCHOR_KEEP_OUT });
+  for (const p of placement.placed) assert.ok(rectsOverlap(p.box, square(anchors.battery_cabinet)) || rectsOverlap(p.box, square(anchors.pylon_light)), `${p.key}: a clear place existed, so the fallback was not exercised`);
+  // the same stage with room to clear the equipment: the clear place is taken, as before
+  const roomy = placePins([spec("battery", "battery_cabinet")], { stage: { w: 400, h: 300 }, transform: { pw: 400, ph: 300, pl: 0, pt: 0, s: 1 }, anchors: { ...anchors, battery_cabinet: { x: 20, y: 250 } } as never, cls: "narrow", lip: 0, obstacles: [], sizes: { battery: size } });
+  const box = roomy.placed[0]?.box;
+  assert.ok(box && !(box.x < 35 && box.x + box.w > 5 && box.y < 265 && box.y + box.h > 235), "the pill keeps clear of the cabinet when it can");
 });

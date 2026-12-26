@@ -256,3 +256,18 @@ test('element: on the page that holds End the link is not drawn; a configuration
   here.disconnectedCallback();
   nopath.disconnectedCallback();
 });
+
+test('Gentle, Free Power and Dump to Grid all running: the detail keeps the 200 character contract and no session line is lost (a line that does not fit is a note)', () => {
+  const long = `Charging at 60 A towards 80 %. ${'The charge is going to plan. '.repeat(4)}`.trim();
+  const m = derive({ gentle_active: 'on', free_power_active: 'on', dump_active: 'on', auto_status: long }, { free_power_ends_at: at(20, 42), dump_ends_at: at(21, 5) });
+  assert.equal(m.level, 'active');
+  assert.ok(m.detail.length > 0 && m.detail.length <= card.MAX_TEXT, `detail is ${m.detail.length} characters`);
+  const said = `${m.detail} ${m.notes.join(' ')}`;
+  assert.ok(said.includes('Charging at 60 A towards 80 %.'));
+  assert.ok(said.includes('Free Power: 42m left, ends 20:42.'), said);
+  assert.ok(said.includes('Dump to Grid: 1h 5m left, ends 21:05.'), said);
+  // the short case is unchanged: everything in the detail, nothing in the notes
+  const short = derive({ gentle_active: 'on', free_power_active: 'on' }, { free_power_ends_at: at(20, 42) });
+  assert.equal(short.detail, 'Waiting for the window. Free Power: 42m left, ends 20:42.');
+  assert.deepEqual(short.notes, []);
+});

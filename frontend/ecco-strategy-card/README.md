@@ -79,14 +79,24 @@ Each is `view:` of the same card, so it ships in the one bundle; none has a cont
 - **`view: tonight`: one list of the night, 18:00 to 08:00, over midnight.** The steps of Today and Tomorrow in order, each with who acts: the inverter (its own schedule), ECCO,
   you (an override you switched on, or a window that waits for you), or "Not known" when the Gentle settings cannot be read. Advice from Intelligence is listed apart under its own
   heading and never as a plan. Before 08:00 it is the night in progress; from 08:00 the coming night. One divider names the date after midnight. An empty list says "Nothing is
-  planned" only when every source was read; otherwise it says the night cannot be listed in full.
+  planned" only when every source was read; otherwise it says the night cannot be listed in full. A Free Power or Dump to Grid run that is on now is a "Now" row of ECCO's even when
+  nobody armed it (a run started by hand has no step of its own), and while one runs the list does not say the inverter charges on its own schedule. A running flag that cannot be read
+  (or is not set up) puts the footnote under the list and never lets it read as a quiet night. A cheap-rate window that is open now is listed as open at any hour of the night, also
+  one that opened before midnight, with its close across midnight; its close is the inverter's own, and "your original settings are put back" is said only while a Gentle charge runs.
+  While a Gentle charge runs, only the window that contains now is ECCO's; a later window still says who will start it.
 - **`view: solar`: Solar trust.** Made so far today against the weather services' forecast for today, tomorrow's one figure (corrected, or the weather services' with the reason it is not
   corrected), the forecast accuracy and the data behind it (Intelligence's state, data quality, confidence, the time of the last result), with the one advice-only sentence. The
   accuracy tile reads the optional `solar_accuracy` sensor (a percent); until ECCO publishes such a record it says "Not measured yet", and a record that cannot be read says so. The optional
   `solar_dampening` sensor (`sensor.ecco_intent_pv_dampening`, 0 to 1) shows as "Forecast counted at 85 %", the share of the weather services' figure ECCO counts on; a factor outside 0 to 1 is not shown as a share.
 - **`view: morning`: Morning report.** Who controlled last night's charge and its last result (from `nightly_last_result` and `nightly_last_attempt`, only when the attempted window started in
   last night, 18:00 the evening before to 08:00 this morning: an older result, the night before last included, is never called last night's), the window, the battery level now and the Gentle target, and the grid and battery energy counted **since midnight** (said so on
-  the card; a night that starts before midnight shows only the part after it). No cost figure and no battery-at-start figure: neither is a sensor today.
+  the card; a night that starts before midnight shows only the part after it). No cost figure and no battery-at-start figure: neither is a sensor today. Every first word the nightly
+  start writes is classified (started, not started, asked, other); "GAVE UP for tonight" is a night that was not started, and the reason codes are never printed (the card strips them, and
+  uses its own plain sentence where the package's contains a technical word). "Who controlled it" names the inverter's own schedule only for a plain "not started"; a session that was
+  already open, an override of yours, a missing record and a record replaced by a later window all say "Not known". A record for a window that began after last night ended is said to have
+  replaced last night's record. The result "ASKED - ..." (the request is made, no answer yet) is said as that: ECCO asked, no answer was recorded.
+  **Do not put this view on a dashboard until the nightly start package writes the ASKED text** into `nightly_last_result` in the same step that records the attempt. Until it does, a Home Assistant
+  restart between the attempt and the answer leaves the previous night's STARTED text beside the new attempt, and nothing on the card can tell the two apart.
 - **`view: road`: Road to everyday use.** For Gentle Charging, Free Power, Dump to Grid and Solar Intelligence: what it does now (read live), then the proof and the next step written down in
   the `road:` block of the card configuration (`proof:` and `next:`, plain ASCII, at most 200 characters, per feature). They are labelled as recorded by hand, not measured now, and nothing reads them.
 

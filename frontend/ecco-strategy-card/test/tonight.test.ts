@@ -244,6 +244,115 @@ test("rendering: an empty or unreadable night is said in words, with the footnot
   assert.doesNotMatch(r.text, new RegExp(`${COPY.tonight.empty.replace(".", "\\.")}`), "the quiet-night sentence is not said when a source could not be read");
 });
 
+/** Tue 15 Jan 2030 23:45 and Wed 16 Jan 00:15: with a window from 23:30 the window is open at both, across midnight. */
+const LATE = Date.parse("2030-01-15T23:45:00Z");
+const AFTER_MIDNIGHT = Date.parse("2030-01-16T00:15:00Z");
+const LATE_WINDOW = slotStates([["23:30", 8000, 80, "Grid"], ["05:30", 8000, 5, "None"], ["09:00", 8000, 5, "None"], ["14:00", 8000, 5, "None"], ["16:00", 8000, 5, "None"], ["18:00", 8000, 5, "None"]]);
+const NO_WINDOW = slotStates([["00:30", 8000, 5, "None"], ["05:30", 8000, 5, "None"], ["09:00", 8000, 5, "None"], ["14:00", 8000, 5, "None"], ["18:00", 8000, 5, "None"], ["21:00", 8000, 5, "None"]]);
+const BAD_FLAG = ["gentle_active", "free_power_active", "dump_active"] as const;
+
+test("a Free Power or Dump to Grid run started by hand is a Now row of ECCO's: the night is not called quiet and the inverter is not said to charge on its own schedule", () => {
+  // Dump to Grid on at 02:10 inside the open window, nothing armed: the list names it and no longer says the inverter charges by itself
+  for (const [flag, id, title] of [["dump_active", "dump-now", COPY.tonight.dumpNow], ["free_power_active", "free-now", COPY.tonight.freeNow]] as const) {
+    const t = tonightOf({ ...baseStates(UNDERWAY, { [ENTITIES[flag]]: s("on") }), ...READY }, UNDERWAY);
+    assert.deepEqual(t.rows.map((r) => [r.id, r.who, r.state]), [[id, "ecco", "now"]], flag);
+    assert.equal(t.rows[0]?.title, title);
+    assert.equal(t.rows[0]?.whoWord, "ECCO");
+    assert.equal(t.empty, null);
+    assert.equal(t.footnote, null);
+    assert.equal(t.rows.some((r) => r.title === COPY.tonight.windowOpenNow || r.detail === COPY.tonight.windowOpenNowDetail), false, "no sentence that the inverter charges on its own schedule");
+  }
+  // with no window at all the list is still not empty
+  const bare = tonightOf({ ...baseStates(EVENING, { [ENTITIES.dump_active]: s("on") }), ...READY, ...NO_WINDOW }, EVENING);
+  assert.deepEqual(bare.rows.map((r) => r.id), ["dump-now"]);
+  assert.equal(bare.empty, null);
+  // in the evening, before the window opens: the run comes first and the window follows as ECCO's own
+  const evening = tonightOf({ ...baseStates(EVENING, { [ENTITIES.free_power_active]: s("on") }), ...READY }, EVENING);
+  assert.deepEqual(evening.rows.map((r) => [r.id, r.who]), [["free-now", "ecco"], ["win-open-30", "ecco"], ["win-close-330", "ecco"]]);
+  // both on: two rows, one each
+  const both = tonightOf({ ...baseStates(UNDERWAY, { [ENTITIES.free_power_active]: s("on"), [ENTITIES.dump_active]: s("on") }), ...READY }, UNDERWAY);
+  assert.deepEqual(both.rows.map((r) => r.id).sort(), ["dump-now", "free-now"]);
+  // an armed run that is also running keeps its own armed row and gets its Now row
+  const armed = tonightOf({ ...baseStates(UNDERWAY, { [ENTITIES.dump_active]: s("on"), [ENTITIES.dump_armed]: s("on"), [ENTITIES.dump_start]: s("2030-01-16 01:30:00"), [ENTITIES.dump_duration]: s("90") }), ...READY }, UNDERWAY);
+  assert.ok(armed.rows.some((r) => r.id === "dump" && r.who === "ecco"));
+  assert.ok(armed.rows.some((r) => r.id === "dump-now" && r.who === "ecco"));
+  // rendering: clean Production wording, no control
+  const r = render({ ...baseStates(UNDERWAY, { [ENTITIES.dump_active]: s("on") }), ...READY }, UNDERWAY);
+  assert.match(r.text, /Dump to Grid is running/);
+  assert.doesNotMatch(r.markup, /<button|<a |href=|callService|@click/);
+  for (const node of r.nodes) assert.deepEqual(productionViolations(node), [], node);
+});
+
+test("a running flag that cannot be read is said: never Nothing is planned, with or without a window in the list", () => {
+  for (const flag of BAD_FLAG) {
+    for (const bad of ["unavailable", "unknown"]) {
+      const quiet = tonightOf({ ...baseStates(EVENING, { [ENTITIES[flag]]: s(bad) }), ...READY, ...NO_WINDOW }, EVENING);
+      assert.deepEqual(quiet.rows, [], `${flag} ${bad}`);
+      assert.equal(quiet.footnote, COPY.plan.cannotListAll, `${flag} ${bad}`);
+      assert.equal(quiet.empty, COPY.tonight.emptyUnreadable, `${flag} ${bad}`);
+      assert.notEqual(quiet.empty, COPY.tonight.empty);
+      const withWindow = tonightOf({ ...baseStates(EVENING, { [ENTITIES[flag]]: s(bad) }), ...READY }, EVENING);
+      assert.ok(withWindow.rows.length > 0 && withWindow.footnote === COPY.plan.cannotListAll, `${flag} ${bad}: the list may be missing a run and says so`);
+    }
+  }
+  const r = render({ ...baseStates(EVENING, { [ENTITIES.dump_active]: s("unavailable") }), ...READY, ...NO_WINDOW }, EVENING);
+  assert.match(r.markup, /data-part="footnote"/);
+  assert.doesNotMatch(r.text, new RegExp(COPY.tonight.empty.replace(".", "\\.")));
+  // every flag readable and nothing planned is still a quiet night
+  assert.equal(tonightOf({ ...baseStates(EVENING), ...READY, ...NO_WINDOW }, EVENING).empty, COPY.tonight.empty);
+  // an open window with an unreadable flag is Not known, as before
+  const blind = tonightOf({ ...baseStates(UNDERWAY, { [ENTITIES.dump_active]: s("unavailable") }), ...OFF }, UNDERWAY);
+  assert.deepEqual(blind.rows.map((r2) => [r2.id, r2.who]), [["win-now", "unknown"], ["win-close-330", "unknown"]]);
+});
+
+test("a window that opened before midnight is listed as open, with its close across midnight, and no restore is promised for a charge that is not running", () => {
+  for (const [name, now, underway] of [["23:45", LATE, false], ["00:15", AFTER_MIDNIGHT, true]] as const) {
+    const t = tonightOf({ ...baseStates(now), ...READY, ...LATE_WINDOW }, now);
+    assert.equal(t.underway, underway, name);
+    assert.deepEqual(t.rows.map((r) => [r.id, r.time, r.who, r.state]), [["win-now", COPY.plan.stepNowTime, "inverter", "now"], ["win-close-330", "05:30", "inverter", "planned"]], name);
+    assert.equal(t.rows[1]?.title, COPY.plan.cheapWindowCloses, name);
+    assert.equal(t.rows[1]?.detail, COPY.plan.cheapWindowClosesDetail, name);
+    assert.equal(t.rows.some((r) => r.title === COPY.plan.windowCloses || r.detail === COPY.plan.windowClosesDetail), false, `${name}: no original settings are put back when no Gentle charge runs`);
+    assert.equal(t.actor, null, `${name}: the window has opened, no sentence about when it will`);
+    assert.equal(t.empty, null, name);
+  }
+  // before midnight the close is after midnight and the list divides there; after midnight there is no divider
+  const late = tonightOf({ ...baseStates(LATE), ...READY, ...LATE_WINDOW }, LATE);
+  assert.deepEqual(late.rows.map((r) => r.afterMidnight), [false, true]);
+  assert.equal(late.dividerLabel, "After midnight, Wed 16 Jan");
+  assert.equal(tonightOf({ ...baseStates(AFTER_MIDNIGHT), ...READY, ...LATE_WINDOW }, AFTER_MIDNIGHT).dividerLabel, null);
+  // the same window with a Gentle charge running is ECCO's, and its close does promise the restore
+  const running = tonightOf({ ...baseStates(LATE, { [ENTITIES.gentle_active]: s("on") }), ...READY, ...LATE_WINDOW }, LATE);
+  assert.deepEqual(running.rows.map((r) => [r.id, r.who]), [["win-open-1410", "ecco"], ["gentle-now", "ecco"], ["win-close-330", "ecco"]]);
+  assert.equal(running.rows[2]?.title, COPY.plan.windowCloses);
+  // a daytime window that is open now is not part of the night
+  const day = slotStates([["12:00", 8000, 80, "Grid"], ["14:00", 8000, 5, "None"], ["15:00", 8000, 5, "None"], ["16:00", 8000, 5, "None"], ["17:00", 8000, 5, "None"], ["17:30", 8000, 5, "None"]]);
+  const noon = Date.parse("2030-01-15T13:00:00Z");
+  assert.deepEqual(tonightOf({ ...baseStates(noon), ...OFF, ...day }, noon).rows.map((r) => r.id), []);
+  // an open window that another, later window follows: both are told, the open one as the inverter's, the later one by who starts it
+  const two = slotStates([["23:30", 8000, 80, "Grid"], ["05:30", 8000, 5, "None"], ["06:30", 8000, 80, "Grid"], ["07:00", 8000, 5, "None"], ["14:00", 8000, 5, "None"], ["18:00", 8000, 5, "None"]]);
+  const t2 = tonightOf({ ...baseStates(LATE), ...READY, ...two }, LATE);
+  assert.deepEqual(t2.rows.map((r) => [r.id, r.who]), [["win-now", "inverter"], ["win-close-330", "inverter"], ["win-open-390", "ecco"], ["win-close-420", "ecco"]]);
+});
+
+test("while a Gentle charge runs the window that contains now is ECCO's and a later window still says who will start it", () => {
+  const eve = Date.parse("2030-01-15T19:00:00Z");
+  const t = tonightOf({ ...baseStates(eve, { [ENTITIES.gentle_active]: s("on") }), ...OFF }, eve);
+  assert.deepEqual(t.rows.map((r) => [r.id, r.who]), [["gentle-now", "ecco"], ["win-open-30", "inverter"], ["win-close-330", "inverter"]]);
+  assert.equal(t.actor, COPY.plan.who.detail.automation_off, "the line about the 00:30 window agrees with the rows");
+  // the unit rule: only the ids of the open window are ECCO's while Gentle runs; no ids given keeps the old rule
+  const step = (id: string): StepModel => ({ id, time: "00:30", title: "t", detail: "d", estimate: null, state: "planned", tag: null, sortAbs: 1 });
+  const gentle = { who: "inverter", why: "automation_off" } as const;
+  const open = new Set(["win-open-30", "win-close-330"]);
+  assert.equal(whoOf(step("win-open-30"), gentle, true, open), "ecco");
+  assert.equal(whoOf(step("win-close-330"), gentle, true, open), "ecco");
+  assert.equal(whoOf(step("win-open-1260"), gentle, true, open), "inverter");
+  assert.equal(whoOf(step("win-open-1260"), gentle, true, new Set()), "inverter");
+  assert.equal(whoOf(step("win-open-1260"), gentle, true), "ecco");
+  assert.equal(whoOf(step("free-now"), gentle, false), "ecco");
+  assert.equal(whoOf(step("dump-now"), gentle, false), "ecco");
+});
+
 test("the Tonight copy lints as Production copy", () => {
   assert.deepEqual(lintCopy(COPY.tonight as unknown as Record<string, unknown>), []);
 });
