@@ -21,7 +21,7 @@
 # CHANGES again afterwards, so the owner sets it again (or taps Off). The behaviour follows the rule that a restart never ends a run by itself.
 # THE MARK IS RETRIED (review finding FPD-22, round 5). The lease edge is not the only chance: while the booking still says STARTING and the lease reads on, the minute tick tries the same mark again
 # (a start button that was unavailable or unreadable at the edge, for example because the link came back with the lease flag first, is read again a minute later). A mark made at a tick judges
-# the permission, the hold and the readiness as the lease edge does. If the
+# the permission, the hold, the readiness AND THE PRICE as the lease edge does (review finding P96SF-4, round 6: the price is judged at once at a tick mark, not only at the next half-hour). If the
 # start button's time cannot be read at all (unknown or unavailable: Home Assistant loses a button's time when it was unavailable at the last save) while the restart note names this very booking,
 # the origin record does not say OWNER and NO lease of this booking has been refused as somebody else's (the next paragraph), the press is taken to be the start script's own.
 # THE GUARD ENDS A RUN ONLY WHEN IT CAN PROVE IT STARTED IT (review findings P96SF-1 and P96SF-2, round 6; they were reproduced in the simulator: an owner's own run after an automatic start that failed inside its
@@ -53,7 +53,7 @@
 # for it (the run is then ended for any reason below; the settings are put back, so this is safe, only unwelcome).
 #
 # WHEN IT ENDS A RUN (it acts only on a POSITIVE reading, judged now, and each reason only on its own triggers: the permission on a change of the permission, a hold on a change to held, the readiness on a
-# change of the readiness, all of them also when the lease starts; the price and the end time on the minute tick, the price only at a half-hour, and when the lease starts. A standing violation is
+# change of the readiness, all of them also when the lease starts; the price and the end time on the minute tick, the price only at a half-hour, when the lease starts and at a mark made at a tick (P96SF-4). A standing violation is
 # therefore never acted on at a restart or a reload):
 #   PERMISSION  sensor.ecco_auto_permission_free_power reads OFF, SUSPENDED or INVALID (the owner's Off, a restart's suspension, an unreadable permission). EXPIRED and USED_UP do NOT end a run: the run is judged by its
 #               start time, and End and restore never depend on the permission (a permission that runs out at midnight must not cut a restore).
@@ -252,7 +252,8 @@ automation:
           ready: "{{ states('sensor.ecco_auto_ready_free_power') }}"
           ea: "{{ states('sensor.ecco_clock_dongle_free_power_ends_at') }}"
           ea_ts: "{{ as_timestamp(ea, 0) }}"
-          half_hour: "{{ now().minute in [0, 30] or trigger.id == 'lease' }}"
+          # P96SF-4 (round 6): a mark made at the minute tick (late_mark) judges the price at once, like the lease edge: a run marked late must not run on a price that is not free until the next half-hour
+          half_hour: "{{ now().minute in [0, 30] or trigger.id == 'lease' or late_mark }}"
           rates: "{{ state_attr('sensor.ecco_import_rates_ahead', 'published') }}"
           price_bad: >-
             {%- if b_source != 'PRICE' or not half_hour -%}{{ false }}

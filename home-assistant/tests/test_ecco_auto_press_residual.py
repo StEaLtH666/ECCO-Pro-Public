@@ -18,11 +18,11 @@ THE RULES NOW:
   [3] FPD-21      while the booking says STARTING and the lease already reads on, the Off answer says CHECKING (not ENDING): it is ended within a minute if it is proved to be ECCO's, otherwise left alone
   [4] FPD-22/24   the mark is retried on the minute tick; an unreadable button in a start that a restart interrupted is the script's; both orders of the link coming back are ended once on an Off
   [5] FPD-23      an Off before a restart is kept (ended once); a hold before the restart is not (the run is marked, not ended), a hold set again afterwards ends it; the words say so
-  [6] P96SF-1/2 (round 6, 26 Dec 2026, independent review of the round-5 rules; both chains were reproduced in this simulator and fail against the round-5 guard): an owner's own run after an
+  [6] P96SF-1/2/4 (round 6, 26 Dec 2026, independent review of the round-5 rules; both chains were reproduced in this simulator and fail against the round-5 guard): an owner's own run after an
                   automatic start that failed inside its transaction is never taken for ECCO's, whether the start button's time is lost by a restart (unknown or unavailable), comes back readable
                   after a restart (the script and the armed helper then count from the restart) or the lease flag comes back before the buttons after a short link drop; the guard remembers the
-                  rejected lease (FOREIGN note) and tells the owner once
-  [7] mutation    in-memory mutants of the two packages and of the model, each caught (round 6 adds the mutants of the rejected-lease rules)
+                  rejected lease (FOREIGN note) and tells the owner once; a mark made at the minute tick judges the price at once
+  [7] mutation    in-memory mutants of the two packages and of the model, each caught (round 6 adds the mutants of the rejected-lease rules and of the price judged at a tick mark)
 
 Test-only. No Home Assistant, no network, no hardware. I/O: reads repo files.
 """
@@ -541,7 +541,7 @@ check("the comments of the Off script no longer say that nothing will end a run 
 
 
 # ===========================================================================================================================
-print("[6] an owner's own run is never taken for ECCO's, and never left alone silently (P96SF-1, P96SF-2)")
+print("[6] an owner's own run is never taken for ECCO's, and never left alone silently (P96SF-1, P96SF-2); a tick mark judges the price (P96SF-4)")
 REASON = "input_text.ecco_auto_guard_stop_reason_free_power"
 UNPROVEN = "ecco_lease_guard_auto_unproven"
 
@@ -642,6 +642,31 @@ w.run_until(w.t + 75.0)
 check("a start button that is readable again within the minute is marked at the tick and the owner never sees the notice", w.state(BOOKING).startswith("STARTED;") and UNPROVEN not in w.notifications and not creates(w), f"{w.state(BOOKING)} {list(w.notifications)}")
 
 
+def price_at_late_mark(pkgs=None, restart_note=False):
+    """P96SF-4: the lease reads on while the start button is unavailable (not marked at the edge); the published price then turns bad for the rest of the run, and the button comes back: the mark is made
+    at the next minute tick (not a half-hour). `restart_note`: the start was one a restart interrupted (the note names this booking): at that mark only the owner's Off is judged."""
+    w, ha, d = uworld(guard=(pkgs[5] if pkgs else None), perm_pkg=(pkgs[2] if pkgs else None))
+    pressed(w)
+    w.set(SCRIPT, "off")
+    run(w, 20)
+    w.set(STARTBTN, "unavailable")
+    if restart_note:
+        w.set(REASON, f"RESTART;{int(B)}")
+    lease_on(w)
+    T.set_rates(w, "10:00", "10:50")
+    w.set(STARTBTN, S.local_str(B + 1.0))
+    w.run_until(w.t + 75.0)
+    return w, d
+
+
+w, d = price_at_late_mark()
+check("a mark made at the minute tick judges the price at once (not at the next half-hour): the price turned bad before the late mark, the run is marked and ended once", w.state(BOOKING).startswith("STARTED;") and d.presses == 1 and int(S.local_str(w.t)[14:16]) not in (0, 30), f"{w.state(BOOKING)} {d.presses}")
+w, d = price_at_late_mark(restart_note=True)
+check("a mark of a start that a restart interrupted judges only the owner's Off: the bad price is NOT acted on at that mark (the restart rule stays in front)", w.state(BOOKING).startswith("STARTED;") and d.presses == 0, f"{w.state(BOOKING)} {d.presses}")
+w.run_until(S.parse_local("2026-12-28 11:01:30"))
+check("... and the same bad price is judged at the next half-hour as for any run", d.presses == 1, f"{d.presses}")
+
+
 # ===========================================================================================================================
 print("[7] mutation: each new rule is needed")
 
@@ -709,10 +734,16 @@ def case_sf2(pk, bad):
         bad.append("P96SF-2 an owner's own run is taken for ECCO's at a lease edge whose start button is still unavailable")
 
 
-CASES = {"20": case_20, "21": case_21, "22t": case_22_tick, "22u": case_22_unread, "sf1": case_sf1, "sf1r": case_sf1_readable, "sf2": case_sf2}
+def case_sf4(pk, bad):
+    w, d = price_at_late_mark(pkgs=pk)
+    if d.presses != 1:
+        bad.append("P96SF-4 a mark made at a minute tick does not judge the price")
 
 
-def battery(guard=None, perm=None, cases=("20", "21", "22t", "22u", "sf1", "sf1r", "sf2")) -> list[str]:
+CASES = {"20": case_20, "21": case_21, "22t": case_22_tick, "22u": case_22_unread, "sf1": case_sf1, "sf1r": case_sf1_readable, "sf2": case_sf2, "sf4": case_sf4}
+
+
+def battery(guard=None, perm=None, cases=("20", "21", "22t", "22u", "sf1", "sf1r", "sf2", "sf4")) -> list[str]:
     """One compact case per new rule, against mutated packages. Returns the names of the rules that failed."""
     bad: list[str] = []
     pk = [FPS, GATE, perm or PERM, EVID, SESS, guard or GUARD, MSG]
@@ -739,6 +770,7 @@ GM = [
     ("the Home Assistant start wipes the rejected-lease note (P96SF-1)", " or rs == 'FOREIGN;' ~ (bk[2] | int(0))", "", ("sf1",)),
     ("the Home Assistant start overwrites the rejected-lease note with the restart note (P96SF-1)", " != 'FOREIGN;' ~ ((states('input_text.ecco_auto_booking_free_power').split(';') + ['', '', ''])[2] | int(0))", " != 'NONE;'", ("sf1",)),
     ("the owner is never told about a run ECCO leaves alone (P96SF-1)", "and age >= 60 and age < 120 }}", "and false }}", ("sf1",)),
+    ("a mark at the minute tick does not judge the price (P96SF-4)", " or trigger.id == 'lease' or late_mark }}", " or trigger.id == 'lease' }}", ("sf4",)),
 ]
 for label, old, new, cases in GM:
     for _l, gk in T.mutants(GUARD_TEXT, [(label, old, new)]):
