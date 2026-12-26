@@ -266,8 +266,50 @@ test('Gentle, Free Power and Dump to Grid all running: the detail keeps the 200 
   assert.ok(said.includes('Charging at 60 A towards 80 %.'));
   assert.ok(said.includes('Free Power: 42m left, ends 20:42.'), said);
   assert.ok(said.includes('Dump to Grid: 1h 5m left, ends 21:05.'), said);
-  // the short case is unchanged: everything in the detail, nothing in the notes
+  // the short case: everything in the detail, nothing in the notes, and the time left and the end come first
   const short = derive({ gentle_active: 'on', free_power_active: 'on' }, { free_power_ends_at: at(20, 42) });
-  assert.equal(short.detail, 'Waiting for the window. Free Power: 42m left, ends 20:42.');
+  assert.equal(short.detail, 'Free Power: 42m left, ends 20:42. Waiting for the window.');
   assert.deepEqual(short.notes, []);
+});
+
+test('DASH-R10: a Gentle status of the full 200 characters never pushes the time left and the end time out of the detail', () => {
+  const full = `Charging at 60 A towards 80 %. ${'The charge is going to plan. '.repeat(8)}`.trim(); // far over 200: the card cleans it to 200
+  assert.ok(full.length > card.MAX_TEXT);
+  for (const [over, ends, want] of [
+    [{ gentle_active: 'on', free_power_active: 'on', auto_status: full }, { free_power_ends_at: at(20, 42) }, ['Free Power: 42m left, ends 20:42.']],
+    [{ gentle_active: 'on', dump_active: 'on', auto_status: full }, { dump_ends_at: at(21, 5) }, ['Dump to Grid: 1h 5m left, ends 21:05.']],
+    [{ gentle_active: 'on', free_power_active: 'on', dump_active: 'on', auto_status: full }, { free_power_ends_at: at(20, 42), dump_ends_at: at(21, 5) },
+      ['Free Power: 42m left, ends 20:42.', 'Dump to Grid: 1h 5m left, ends 21:05.']],
+    // a session that is late or whose end cannot be read is also said first
+    [{ gentle_active: 'on', free_power_active: 'on', auto_status: full }, { free_power_ends_at: at(19, 40) }, ['Free Power was due to end at 19:40.']],
+    [{ gentle_active: 'on', free_power_active: 'on', auto_status: full }, { free_power_ends_at: 'unavailable' }, ['Free Power: the end time cannot be read.']],
+  ]) {
+    const m = derive(over, ends);
+    assert.ok(m.detail.length <= card.MAX_TEXT, `detail is ${m.detail.length} characters`);
+    assert.equal(m.detail.startsWith(want.join(' ')), true, m.detail);
+    // the Gentle status that did not fit is a note, whole as the card cleans it: never cut at a longer limit, never lost
+    assert.equal(m.notes.includes(card.clean(full)), true, 'the long Gentle status is kept as a note');
+    for (const line of [m.detail, ...m.notes]) assert.ok(line.length <= card.MAX_TEXT, `a line is ${line.length} characters`);
+    // and it is on the screen
+    assert.ok(card.renderBody(m).includes(want[0]), 'the time left is drawn');
+  }
+});
+
+test('DASH-R10: the detail is never above the 200 character contract, whatever the Gentle status and the sessions say', () => {
+  const sizes = [0, 1, 80, 120, 150, 160, 170, 200, 260];
+  for (const n of sizes) {
+    for (const [over, ends] of [
+      [{ gentle_active: 'on' }, {}],
+      [{ gentle_active: 'on', free_power_active: 'on' }, { free_power_ends_at: at(20, 42) }],
+      [{ gentle_active: 'on', free_power_active: 'on', dump_active: 'on' }, { free_power_ends_at: at(20, 42), dump_ends_at: at(23, 59) }],
+      [{ gentle_active: 'on', free_power_active: 'on', dump_active: 'on' }, { free_power_ends_at: '2026-12-13 07:15:00', dump_ends_at: '2026-12-14 23:59:00' }],
+    ]) {
+      const m = derive({ ...over, auto_status: 'x'.repeat(n) }, ends);
+      assert.ok(m.detail.length <= card.MAX_TEXT, `n=${n}: detail is ${m.detail.length} characters`);
+      assert.ok(m.notes.every((t) => t.length <= card.MAX_TEXT), `n=${n}: a note is above the limit`);
+      // every session sentence reaches the screen, in the detail or the notes
+      const said = `${m.detail} ${m.notes.join(' ')}`;
+      for (const s of m.sessions) assert.ok(said.includes(s.text), `n=${n}: ${s.text}`);
+    }
+  }
 });

@@ -402,15 +402,17 @@ export function deriveStatus(cfg, getState, nowMs, opts = {}) {
   } else if (leases.length) {
     level = 'active';
     headline = `${leases.join(' and ')} ${leases.length > 1 ? 'are' : 'is'} running.`;
+    // the time left and the end of a Free Power or Dump to Grid session come FIRST (they are short and the owner needs them); the longer Gentle status follows
     const lines = [];
-    if (!E.auto_status.down && E.auto_status.configured && E.gentle_active.on) lines.push(clean(E.auto_status.state));
     for (const x of sessions) if (x.text) lines.push(x.text);
+    const gentleLine = !E.auto_status.down && E.auto_status.configured && E.gentle_active.on ? clean(E.auto_status.state) : '';
+    if (gentleLine !== '') lines.push(gentleLine);
     if (lateSession) {
       // still open after its end time: a session that should have finished is never shown as a calm "running" (the strip only says so; it changes nothing)
       level = 'attention';
       headline = `${lateSession.name} is still running after its end time.`;
     }
-    // the detail keeps the 200 character contract: the lines that fit are joined, a line that does not fit is a note (never cut, never lost)
+    // the detail keeps the 200 character contract: the lines that fit are joined in this order, a line that does not fit is a note (never cut, never lost)
     for (const line of lines) {
       const next = detail === '' ? line : `${detail} ${line}`;
       if (next.length <= MAX_TEXT) detail = next;
