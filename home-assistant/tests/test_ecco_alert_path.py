@@ -2347,6 +2347,111 @@ check("D10: the owner's reset list dismisses the three new notices and the resyn
       all(f"            - {k}\n" in FILES["ecco_alert_scripts"] for k in ("ALR_DUMP_NOT_ENDED", "ALR_DUMP_DONGLE_LOST", "ALR_NIGHT_CHARGE_OFF"))
       and "- binary_sensor.ecco_alert_cond_dump_not_ended\n" in FILES["ecco_alerts"] and "- binary_sensor.ecco_alert_cond_night_charge_off\n" in FILES["ecco_alerts"])
 
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [15] DEF-R3-RL
+T.section("15 DEF-R3-RL: the readiness-lost WARN stays quiet in the normal day and night, and still warns for a real lapse (fail-safe)")
+# The readiness reads NOT_READY with the one blocker PLAN_INVALID at every minute outside the charging window, and NOT_READY again in the middle of every unattended night (while the lease holds register 230 below
+# normal the firmware live match and the recovery manager read off). Both are the normal day and the normal night. sensor.ecco_gentle_tonight (ecco_gentle_nightly.yaml, a package of another lane that is NOT
+# loaded here: the sensor is modelled by writing its state) reads READY or IDLE then, and the dongle's lease flag reads on during the lease. The agreed line (INTERFACE.md section 2.5 of the gentle-ha lane, as
+# corrected by its fixer) is pinned byte for byte, behaviour is driven over every case, and each clause is proven by a mutant that the facts must lose.
+RL_TONIGHT, RL_LEASE, RL_ALLOWED = "sensor.ecco_gentle_tonight", f"binary_sensor.{D}_gentle_charge_active", "input_boolean.ecco_gentle_unattended_allowed"
+RL_AGREED_STATE = ("{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' "
+                   "and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') }}")
+
+
+def _rl_sensor(doc):
+    hits = [x for x in doc["template"][0]["binary_sensor"] if x.get("name") == "ECCO Alert Cond Readiness Lost"]
+    assert len(hits) == 1, len(hits)
+    return hits[0]
+
+
+check("DEF-R3-RL: the readiness-lost condition is exactly the agreed line (allowed, readiness not UNATTENDED_READY, tonight not READY or IDLE, lease flag not on)",
+      _rl_sensor(DOCS["ecco_alerts"])["state"] == RL_AGREED_STATE, str(_rl_sensor(DOCS["ecco_alerts"])["state"])[:300])
+check("DEF-R3-RL: the sensor keeps its key ALR_READINESS_LOST, its level WARN (never lowered or raised), its 10 minute delay and its 30 s clear delay",
+      _rl_sensor(DOCS["ecco_alerts"])["attributes"]["key"] == "ALR_READINESS_LOST" and _rl_sensor(DOCS["ecco_alerts"])["attributes"]["level"] == "WARN"
+      and _rl_sensor(DOCS["ecco_alerts"])["delay_on"] == "00:10:00" and _rl_sensor(DOCS["ecco_alerts"])["delay_off"] == "00:00:30")
+
+
+def rl_raises(tonight, lease, docs=None, allowed="on", rd="NOT_READY", rb="PLAN_INVALID"):
+    """Whole minutes of the model after the owner allowed unattended Gentle with the readiness not ready: the number of RAISE events of ALR_READINESS_LOST. A state of None is left ABSENT (the entity does not exist)."""
+    s = aw_at(W.START, docs)
+    s.advance(65)
+    if tonight is not None:
+        s.set_state(RL_TONIGHT, tonight)
+    if lease is not None:
+        s.set_state(RL_LEASE, lease)
+    s.set_state(RB, rb)
+    s.set_state(RD, rd)
+    s.set_state(RL_ALLOWED, allowed)
+    s.advance(11 * 60 + 5)
+    n = len(ev(s, "ALR_READINESS_LOST", "RAISE"))
+    if docs is None:
+        done(s)
+    return n
+
+
+# (name, tonight, lease, must it warn)
+RL_CASES = (
+    ("tonight READY outside the window (the normal evening), lease off", "READY", "off", False),
+    ("tonight IDLE (no charging window within 12 hours), lease off", "IDLE", "off", False),
+    ("tonight ASKED and the lease running (the middle of the normal night)", "ASKED", "on", False),
+    ("tonight NOT_READY (a real lapse), lease off", "NOT_READY", "off", True),
+    ("tonight ASKED but no lease running (a lapse after the lease of the night)", "ASKED", "off", True),
+    ("tonight sensor unavailable (record unreadable), lease off", "unavailable", "off", True),
+    ("tonight sensor unknown, lease off", "unknown", "off", True),
+    ("tonight sensor missing (the package is not installed), lease off", None, "off", True),
+    ("tonight NOT_READY and the lease flag missing", "NOT_READY", None, True),
+    ("tonight ASKED and the lease flag unavailable (cannot tell)", "ASKED", "unavailable", True),
+    ("tonight ASKED and the lease flag unknown (cannot tell)", "ASKED", "unknown", True),
+    ("tonight NOT_READY while the lease is running (the dongle's own alarms are the real ones then)", "NOT_READY", "on", False),
+)
+
+
+def rl_facts(docs=None, stop_on_loss=False):
+    """{fact: held}. With stop_on_loss the run ends at the first lost fact (a mutant needs to lose only one)."""
+    out = {}
+    for name, t, l, want in RL_CASES:
+        out[name] = (rl_raises(t, l, docs) == 1) == want
+        if stop_on_loss and not out[name]:
+            return out
+    out["unattended Gentle not allowed: no warning in any case (attended use is not a lapse)"] = rl_raises("NOT_READY", "off", docs, allowed="off") == 0
+    if stop_on_loss and not out[list(out)[-1]]:
+        return out
+    out["readiness UNATTENDED_READY: no warning"] = rl_raises("NOT_READY", "off", docs, rd="UNATTENDED_READY", rb="NONE") == 0
+    return out
+
+
+_rl_real = rl_facts()
+for _name, _ok in _rl_real.items():
+    check(f"DEF-R3-RL: {_name}", _ok)
+
+
+def _mut_rl(old, new):
+    d_ = copy.deepcopy(DOCS["ecco_alerts"])
+    sen = _rl_sensor(d_)
+    assert sen["state"].count(old) == 1, old
+    sen["state"] = sen["state"].replace(old, new)
+    return {"ecco_alerts": d_}
+
+
+_RL_TONIGHT_CL = " and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE']"
+_RL_LEASE_CL = " and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')"
+_RL_MUTANTS = {
+    "the tonight clause is missing (the first proposal: the normal evening warns)": _mut_rl(_RL_TONIGHT_CL, ""),
+    "the lease clause is missing (the middle of every unattended night warns)": _mut_rl(_RL_LEASE_CL, ""),
+    "READY is missing from the quiet list": _mut_rl("['READY', 'IDLE']", "['IDLE']"),
+    "IDLE is missing from the quiet list": _mut_rl("['READY', 'IDLE']", "['READY']"),
+    "the tonight clause is turned round (in instead of not in)": _mut_rl(" not in ['READY', 'IDLE']", " in ['READY', 'IDLE']"),
+    "ASKED is added to the quiet list (a lapse after the lease is silent)": _mut_rl("['READY', 'IDLE']", "['READY', 'IDLE', 'ASKED']"),
+    "NOT_READY is added to the quiet list (a real lapse is silent)": _mut_rl("['READY', 'IDLE']", "['READY', 'IDLE', 'NOT_READY']"),
+    "unavailable is added to the quiet list (a missing sensor silences the warning: not fail-safe)": _mut_rl("['READY', 'IDLE']", "['READY', 'IDLE', 'unavailable', 'unknown']"),
+    "the lease clause is turned round (the warning is quiet only while the lease is OFF)": _mut_rl("not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')", "not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'off')"),
+    "the lease clause needs a readable flag (an unavailable flag silences the warning: not fail-safe)": _mut_rl("not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')", "states('binary_sensor.ecco_clock_dongle_gentle_charge_active') == 'off'"),
+    "the allowed clause is missing (attended use warns)": _mut_rl("is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and ", ""),
+}
+for _label, _docs in _RL_MUTANTS.items():
+    _f = rl_facts(_docs, stop_on_loss=True)
+    check(f"DEF-R3-RL negative control: a fact is LOST when {_label} (lost: {[k for k, v in _f.items() if not v][:1]})", not all(_f.values()))
+
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------- [9] never
 T.section("9 never a write to the dongle or the inverter")
 names = sorted({c[1] for c in ALL_CALLS})

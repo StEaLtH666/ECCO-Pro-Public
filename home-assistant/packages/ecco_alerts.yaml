@@ -318,12 +318,16 @@ template:
       # Two additions of this package to the catalogue (WARN: one high-priority push and a persistent notice that stays until the cause is gone, no latch, no loop; append-only): the owner allowed unattended Gentle and it is no longer ready for 10 minutes (the legacy
       # inventory record expired after 30 days, a Home Assistant restart restarted the 24 hours of SmartDeye silence, a drill went stale, a latch is set, ...), and the
       # legacy inventory record that unattended Gentle needs is about to expire. Both only inform; they change and press nothing.
+      # ramp25 round 3 (DEF-R3-RL): the readiness reads NOT_READY with the one blocker PLAN_INVALID at every minute outside the charging window (no Grid slot contains now) and, while a Gentle lease holds
+      # register 230 below normal, the firmware live match and the recovery manager read off. Both are the NORMAL day and the NORMAL night, not a lapse. So the warning stays quiet while
+      # sensor.ecco_gentle_tonight reads READY or IDLE (that sensor lists every OTHER readiness blocker, so a real lapse still reads NOT_READY there) and while the dongle reports the Gentle charge running.
+      # Fail-safe: a missing, unknown or unavailable tonight sensor or lease flag is not in the quiet list, so the old behaviour (the warning) stays possible. Nothing here ever loosens a start gate.
       - name: ECCO Alert Cond Readiness Lost
         unique_id: ecco_alert_cond_readiness_lost
         device_class: problem
         delay_on: "00:10:00"
         delay_off: "00:00:30"
-        state: "{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' }}"
+        state: "{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') }}"
         attributes:
           key: ALR_READINESS_LOST
           level: WARN
