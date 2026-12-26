@@ -59,12 +59,13 @@
 #                                  proposal. Dump to Grid is refused (DUMP_PARKED): its arranger gates are stubs until the intelligence supplies the surplus-first inputs and an independent review closes.
 #   script.ecco_auto_perm_off      ANYONE (an automation, a card, a phone tap). Order: permission off, then an AUTO booking is disarmed. A running automatic run is ended by the guard
 #                                  (ecco_lease_guard_auto.yaml) when it sees the permission go off (it keeps trying every minute until it has pressed End once; while a run is going on, or its
-#                                  start may be under way (the booking record says STARTING from the press of the start button until the start script has proved that nothing began), the answer says
-#                                  ENDING, never a plain OK; one exception, review finding FPD-21: while the record says STARTING but the dongle's lease flag already reads on and the guard has NOT marked it STARTED,
-#                                  no stop is pending and the run is not yet proven to be ECCO's (an owner's own run after a start that failed inside its transaction looks like this), so the answer says CHECKING: the
-#                                  guard looks again at every minute tick and ends the run (within a minute) only if it can PROVE it is ECCO's; otherwise it leaves it alone, remembers that (round 6, review findings P96SF-1,
-#                                  P96SF-2 and P96SF-3, and round 7, SF2-R1: an unreadable start-button time is never proof, round 8, decision D-10) and tells the owner in a notice about a minute after the
-#                                  lease started; the answer names the End button for the owner's own use). Disarming the booking
+#                                  start may be under way (the booking record says STARTING from the press of the start button until the start script has proved that nothing began), the answer promises only what is
+#                                  provable (round 9, decision D-11 d): ENDING ONLY for a run the guard has PROVEN to be ECCO's (the booking record says STARTED); while the record says STARTING the run is NOT proven to be ECCO's
+#                                  (an owner's own run after a start that failed inside its transaction looks like this, and so does a start that is still under way: the lease flag may not read on yet), no stop is pending, and the
+#                                  answer says CHECKING: ECCO checks whether it can prove it started the run; if it can, the guard ends it (within a minute once the lease reads on); if it cannot, it will NOT end it; the owner
+#                                  can press END FREE POWER - RESTORE NOW himself. The guard looks again at every minute tick, remembers a press that was not ECCO's (round 6, review findings P96SF-1, P96SF-2 and P96SF-3, round 7,
+#                                  SF2-R1, an unreadable start-button time is never proof, round 8, decision D-10, a press that carries a user id is never ECCO's, round 9, decision D-11 c) and tells the owner in a notice about
+#                                  a minute after the lease started. Disarming the booking
 #                                  never makes a pressed start unknown to the guard: its identity is the booking record, not the origin record (review finding FPD-1-R). An OWNER booking is never touched.
 #   script.ecco_auto_perm_resume   owner only, confirm true. Valid only while the permission is on and not expired and the evidence is LEFT_ALONE. It marks the WHOLE DAY as used (review M15: the
 #                                  day counters are only as fresh as the last saved snapshot, so no automatic run follows a Resume on the same day).
@@ -710,11 +711,11 @@ script:
                   entity_id: input_text.ecco_auto_perm_free_power_ledger
                 data:
                   value: "{{ (stamp ~ ' OFF by ' ~ who[:12] ~ ' | ' ~ states('input_text.ecco_auto_perm_free_power_ledger'))[:255] }}"
-              # A run ECCO booked that is going on right now is being ENDED, not finished: the guard presses End & Restore Now as soon as the dongle confirms the run is verified running, and keeps
-              # trying every minute until it has (review finding FPD-1). Until the dongle says the settings are back, the answer says ENDING, never a plain OK. A start that may be UNDER WAY counts too
-              # (review findings FPD-1-R and FPD-14): the booking record says STARTING from the press of the start button (ecco_lease_guard_auto.yaml) and keeps saying it until the start script's own result
-              # text has PROVEN that nothing began (then the record says BOOKED or CANCELLED and the answer is the plain OK); while it says STARTING the run may be about to exist (a slow start, a stale reading,
-              # a Home Assistant restart in the middle of the start): the guard ends it the moment the lease is verified running.
+              # A run that ECCO PROVABLY started (the booking record says STARTED) and that is going on right now is being ENDED, not finished: the guard presses End & Restore Now as soon as the dongle confirms the run
+              # is verified running, and keeps trying every minute until it has (review finding FPD-1). Until the dongle says the settings are back, the answer says ENDING, never a plain OK. A start that may be
+              # UNDER WAY is different (round 9, decision D-11 d): the booking record says STARTING from the press of the start button (ecco_lease_guard_auto.yaml) and keeps saying it until the start script's own result
+              # text has PROVEN that nothing began (then the record says BOOKED or CANCELLED and the answer is the plain OK); while it says STARTING the run may be about to exist, but it is not yet PROVEN to be ECCO's
+              # (the guard ends a run only when it can prove ECCO started it), so the answer says CHECKING and promises only what is provable.
               - choose:
                   # FPD-21 and P96SF-3: STARTING and the lease already on: the guard marks a lease it can prove is the script's own at once (STARTED), so a record that still says STARTING with the lease on is a run the
                   # guard could not prove to be ECCO's (most likely the owner's own start after an automatic start that failed inside its transaction). No stop is pending, but the guard looks again at its next minute
@@ -729,22 +730,30 @@ script:
                         target:
                           entity_id: input_text.ecco_auto_perm_result
                         data:
-                          value: "CHECKING - the Free Power permission is OFF and a run is going on. ECCO is checking whether it is its own automatic run: if it is, it ends it within a minute; if not, it leaves it alone. To end it yourself use END FREE POWER - RESTORE NOW"
+                          value: "CHECKING - the Free Power permission is OFF and a run is going on. ECCO checks whether it can prove it started this run. If it can, it ends it within a minute. If it cannot, it will not end it. To end it yourself press END FREE POWER - RESTORE NOW"
+                  # RSF4-1 and decision D-11 d (round 9): while the booking says STARTING and the lease flag does not read on yet, a start may be under way, but nothing proves yet that it is ECCO's run (it may
+                  # turn out to be somebody else's press, and a start the guard cannot prove is never ended by it), so the answer promises nothing it cannot keep: it says CHECKING, not ENDING.
                   - conditions:
                       - condition: template
-                        value_template: >-
-                          {{ (states('input_text.ecco_auto_booking_free_power').startswith('STARTED;')
-                              and not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off'))
-                             or states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') }}
+                        value_template: "{{ states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') }}"
                     sequence:
                       - action: input_text.set_value
                         target:
                           entity_id: input_text.ecco_auto_perm_result
                         data:
-                          value: >-
-                            {{ ('ENDING - the Free Power permission is OFF and an automatic run is starting: it is ended the moment the dongle confirms it is running (End & Restore Now, pressed once), and it is not finished until the status says your settings are restored'
-                                if states('input_text.ecco_auto_booking_free_power').startswith('STARTING;')
-                                else 'ENDING - the Free Power permission is OFF and the automatic run that is going on is being ended: End & Restore Now is pressed as soon as the dongle confirms the run, and it is not finished until the status says your settings are restored') }}
+                          value: "CHECKING - the Free Power permission is OFF and an automatic start may be under way. ECCO checks whether it can prove it started the run. If it can, it ends it. If it cannot, it will not end it. To end it yourself press END FREE POWER - RESTORE NOW"
+                  # ENDING only for a run the guard has PROVEN to be ECCO's (the booking says STARTED): the guard presses End & Restore Now as soon as the dongle confirms the run.
+                  - conditions:
+                      - condition: template
+                        value_template: >-
+                          {{ states('input_text.ecco_auto_booking_free_power').startswith('STARTED;')
+                             and not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}
+                    sequence:
+                      - action: input_text.set_value
+                        target:
+                          entity_id: input_text.ecco_auto_perm_result
+                        data:
+                          value: "ENDING - the Free Power permission is OFF and the automatic run that is going on is being ended: End & Restore Now is pressed as soon as the dongle confirms the run, and it is not finished until the status says your settings are restored"
                 default:
                   - action: input_text.set_value
                     target:
