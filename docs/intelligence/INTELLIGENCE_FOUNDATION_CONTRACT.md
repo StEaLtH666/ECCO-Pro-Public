@@ -345,6 +345,8 @@ while the booking says STARTING, and while it stands nothing in this booking is 
 restart case of round 5 (the restart note names this booking, the origin record does not say OWNER, no lease was rejected): that is a stated residual, not a proof.
 (2) A run that cannot be proved the arranger's and is left alone is never left alone silently: one minute after its lease flag came on, one notice (ecco_lease_guard_auto_unproven) tells the owner that ECCO
 leaves it alone and how to end it himself; it is dismissed when the run is marked later or the lease ends.
+(3) The stale comment above the CHECKING answer now says what happens: no stop is pending, the guard looks again at every minute tick, ends the run only if it can then prove it is the arranger's, and otherwise
+leaves it alone and says so in the notice of item (2); SAFETY.md names the case.
 Install ecco_lease_guard_auto.yaml, ecco_auto_permission.yaml, ecco_auto_sessions.yaml and ecco_auto_messages.yaml together (as before; no new entity id, one new notification id).
 
 **Blocker B5 (closed OFFLINE in round 3, 26 Dec 2026; the changed start script is not installed, and installing it is a separate owner decision).** The automatic gates are re-read by the schedule gate about once a

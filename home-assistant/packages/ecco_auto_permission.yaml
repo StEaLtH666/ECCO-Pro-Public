@@ -61,8 +61,10 @@
 #                                  (ecco_lease_guard_auto.yaml) when it sees the permission go off (it keeps trying every minute until it has pressed End once; while a run is going on, or its
 #                                  start may be under way (the booking record says STARTING from the press of the start button until the start script has proved that nothing began), the answer says
 #                                  ENDING, never a plain OK; one exception, review finding FPD-21: while the record says STARTING but the dongle's lease flag already reads on and the guard has NOT marked it STARTED,
-#                                  nothing is pending and the run is not yet proven to be ECCO's (an owner's own run after a start that failed inside its transaction looks like this), so the answer says CHECKING: the
-#                                  guard ends it within a minute (its next minute tick) only if it proves the run is ECCO's, otherwise leaves it alone; the answer names the End button for the owner's own use). Disarming the booking
+#                                  no stop is pending and the run is not yet proven to be ECCO's (an owner's own run after a start that failed inside its transaction looks like this), so the answer says CHECKING: the
+#                                  guard looks again at every minute tick and ends the run (within a minute) only if it can PROVE it is ECCO's; otherwise it leaves it alone, remembers that (round 6, review findings P96SF-1,
+#                                  P96SF-2 and P96SF-3: an unreadable start-button time after a restart is no proof once the guard has seen a lease that was not the script's) and tells the owner in a notice about a minute after the
+#                                  lease started; the answer names the End button for the owner's own use). Disarming the booking
 #                                  never makes a pressed start unknown to the guard: its identity is the booking record, not the origin record (review finding FPD-1-R). An OWNER booking is never touched.
 #   script.ecco_auto_perm_resume   owner only, confirm true. Valid only while the permission is on and not expired and the evidence is LEFT_ALONE. It marks the WHOLE DAY as used (review M15: the
 #                                  day counters are only as fresh as the last saved snapshot, so no automatic run follows a Resume on the same day).
@@ -714,8 +716,9 @@ script:
               # text has PROVEN that nothing began (then the record says BOOKED or CANCELLED and the answer is the plain OK); while it says STARTING the run may be about to exist (a slow start, a stale reading,
               # a Home Assistant restart in the middle of the start): the guard ends it the moment the lease is verified running.
               - choose:
-                  # FPD-21: STARTING and the lease already on: the guard marks a lease it can prove is the script's own at once (STARTED), so a record that still says STARTING with the lease on is a run the guard
-                  # could not prove to be ECCO's (most likely the owner's own start after an automatic start that failed inside its transaction). Nothing is pending and nothing will end it: say so.
+                  # FPD-21 and P96SF-3: STARTING and the lease already on: the guard marks a lease it can prove is the script's own at once (STARTED), so a record that still says STARTING with the lease on is a run the
+                  # guard could not prove to be ECCO's (most likely the owner's own start after an automatic start that failed inside its transaction). No stop is pending, but the guard looks again at its next minute
+                  # tick (within a minute): it ends the run only if it can then prove that it is ECCO's, and otherwise leaves it alone and tells the owner in a notice. Say exactly that, and name the End button.
                   - conditions:
                       - condition: template
                         value_template: >-

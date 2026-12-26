@@ -533,6 +533,11 @@ check("SAFETY.md no longer promises that a hold or lost setting survives a resta
 check("the contract and the guard header say the same (an Off is kept, a hold or lost setting before the restart is not)", "an Off is kept across a restart" in CONTRACT and "a hold or a lost setting that came before the restart is not" in CONTRACT
       and "a Home Assistant restart in the middle of a start keeps an OFF" in GUARD_HDR and "does NOT keep a hold or a lost setting that came BEFORE the restart" in GUARD_HDR, "")
 check("SAFETY.md names the raw start button case of FPD-20 and the Off answer of FPD-21", "raw start button" in SAFETY and "CHECKING" in SAFETY, "")
+check("SAFETY.md says that ECCO ends a run only when it can prove it started it, names the owner's own run after a failed automatic start (also after a restart or a lost link, where an unreadable time is no proof) and the one case that stays open (P96SF-3)",
+      "ECCO ends a run only when it can prove that it started it" in SAFETY and "never takes that run for its own again" in SAFETY and "an unreadable time is no proof" in SAFETY and "before ECCO has seen your run begin" in SAFETY, "")
+PERM_HDR = " ".join(line.strip().lstrip("#").strip() for line in PERM_TEXT.splitlines() if line.lstrip().startswith("#"))
+check("the comments of the Off script no longer say that nothing will end a run the guard could not prove: they say the guard looks again at its next minute tick, ends the run only on proof and otherwise tells the owner in a notice (P96SF-3)",
+      "Nothing is pending and nothing will end it" not in PERM_HDR and "looks again at its next minute tick" in PERM_HDR and "looks again at every minute tick" in PERM_HDR and "tells the owner in a notice" in PERM_HDR, "")
 
 
 # ===========================================================================================================================
