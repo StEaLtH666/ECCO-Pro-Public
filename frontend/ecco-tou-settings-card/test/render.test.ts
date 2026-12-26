@@ -222,6 +222,9 @@ describe("the panel per state", () => {
     assert.match(html, /20 % &rarr; 90 %/);
     assert.match(html, /register 270/);
     assert.match(html, /Rewritten unchanged: start 12:00, end 16:35, power 8000 W, charge source None, mode General/);
+    // SmartDeye is unplugged and retired: the apply note tells the owner to keep off the inverter's own panel and names no other tool
+    assert.match(html, /Do not use the inverter&#39;s own panel until the edit is finished\./);
+    assert.ok(!/SmartDeye/i.test(html), "the retired tool is not named");
     html = renderPanel(input(baseStates(), { draft: { slot: 3, setting: "charge_source", value: "Grid" } }));
     assert.match(html, /data-action="set-value" data-value="Grid" aria-pressed="true"/);
     assert.match(html, /Dump to Grid whose window overlaps it refuse at start/);
