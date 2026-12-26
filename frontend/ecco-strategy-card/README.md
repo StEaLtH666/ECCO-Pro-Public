@@ -91,14 +91,21 @@ Each is `view:` of the same card, so it ships in the one bundle; none has a cont
 - **`view: morning`: Morning report.** Who controlled last night's charge and its last result (from `nightly_last_result` and `nightly_last_attempt`, only when the attempted window started in
   last night, 18:00 the evening before to 08:00 this morning: an older result, the night before last included, is never called last night's), the window, the battery level now and the Gentle target, and the grid and battery energy counted **since midnight** (said so on
   the card; a night that starts before midnight shows only the part after it). No cost figure and no battery-at-start figure: neither is a sensor today. Every first word the nightly
-  start writes is classified (started, not started, asked, other); "GAVE UP for tonight" is a night that was not started, and the reason codes are never printed (the card strips them, and
-  uses its own plain sentence where the package's contains a technical word). "Who controlled it" names the inverter's own schedule only for a plain "not started"; a session that was
-  already open, an override of yours, a missing record and a record replaced by a later window all say "Not known". A record for a window that began after last night ended is said to have
-  replaced last night's record. The result "ASKED - ..." (the request is made, no answer yet) is never read as a start and never as last night's start: while the window began no more than 75 minutes ago
-  (the package's longest start delay of 60 minutes plus its own 11 minute run, and a margin) the card says ECCO has asked and is waiting for the answer; after that it says ECCO asked and no answer was recorded.
-  Either way "Who controlled it" says "Not known".
-  **Do not put this view on a dashboard until the nightly start package writes the ASKED text** into `nightly_last_result` in the same step that records the attempt. Until it does, a Home Assistant
-  restart between the attempt and the answer leaves the previous night's STARTED text beside the new attempt, and nothing on the card can tell the two apart.
+  start writes is classified: started (STARTED); not started (SKIPPED, SKIPPED BY DESIGN, FIX INPUT, BLOCKED, and GAVE UP when the package says nothing changed); **not confirmed** (SKIPPED INTERRUPTED,
+  BLOCKED UNKNOWN, and GAVE UP with the reason START_FAILED, after which the package itself says ECCO cannot say that nothing changed: the card says the start was not confirmed, never "did not start",
+  and names nobody); pending (ASKED, REQUESTING, WAITING); ended (FINISHED, ENDED, ENDED EARLY, ENDED NOT SEEN: the night's own report); anything else is "other" and is never read as a start. The reason
+  codes are never printed (the card strips them, and uses its own plain sentence where the package's contains a technical word). A package sentence that is too long for the line is cut at the last whole
+  sentence or clause, never inside a word. "Who controlled it" names the inverter's own schedule only for a plain "not started"; a session that was already open, an override of yours (read or unreadable),
+  a start that was not confirmed, a missing record and a record replaced by a later window all say "Not known". A night that ran and ended says "ECCO's Gentle charge" (the package does not say who
+  pressed start). A record for a window that began after last night ended is said to have replaced last night's record.
+  The three pending texts are never read as a start and never as last night's start, and each is told in the words of its own step: ASKED means ECCO is **checking** whether Gentle can start and nothing
+  has been asked yet; REQUESTING means ECCO **has asked** and the answer is not recorded; WAITING means the first request was **refused** and ECCO asks once more a few minutes later. While the window began
+  no more than 75 minutes ago (the package's longest start delay of 60 minutes plus its own 11 minute run, and a margin) the card says the step is under way; after that: "The check for last night did not
+  finish, so nothing is known to have been asked" (ASKED), "ECCO asked Gentle to start last night, but no answer was recorded" (REQUESTING), or that the first request was refused and no answer to a second try
+  was recorded (WAITING). Either way "Who controlled it" says "Not known".
+  **Do not put this view on a dashboard until the nightly start package writes these texts** into `nightly_last_result` before it records the attempt. Until it does, a Home Assistant
+  restart between the attempt and the answer leaves the previous night's STARTED text beside the new attempt, and nothing on the card can tell the two apart. The card test reads the package and fails on
+  any first word it does not know, so run it on the merged package before wiring.
 - **`view: road`: Road to everyday use.** For Gentle Charging, Free Power, Dump to Grid and Solar Intelligence: what it does now (read live), then the proof and the next step written down in
   the `road:` block of the card configuration (`proof:` and `next:`, plain ASCII, at most 200 characters, per feature). They are labelled as recorded by hand, not measured now, and nothing reads them.
 

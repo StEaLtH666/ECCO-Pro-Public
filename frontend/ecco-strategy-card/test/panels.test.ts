@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { productionViolations } from "../../ecco-design/src/wording.ts";
 import { COPY } from "../src/copy.ts";
 import { normaliseConfig, ROAD_FEATURES, VIEWS } from "../src/config.ts";
-import { ASK_ANSWER_WITHIN_MIN, attemptedWindow, classifyResult, gentleNow } from "../src/model/panels.ts";
+import { ASK_ANSWER_WITHIN_MIN, NOT_BY_SCHEDULE, NOT_CONFIRMED, attemptedWindow, classifyResult, fitText, gentleNow } from "../src/model/panels.ts";
 import type { RoadInput } from "../src/model/panels.ts";
 import { renderCard } from "../src/view/dock.ts";
 import { ENTITIES, NOW, SLUG, baseStates, config, model, richAdvice, s, statesWith, templateToString, textNodes, textOf } from "./support.ts";
@@ -297,23 +297,78 @@ function writtenResultPrefixes(): string[] {
       if (m && m[0].length >= 5) found.add(m[0]);
     }
   }
+  // the outcome of a night that ran is built in a variable and written as {{ result_text }}: its first words are the branches of a text block, "FINISHED {{ end_hm }} - ..."
+  for (const l of lines) {
+    const m = /(?:-?%\}|^\s*)([A-Z]{3,}(?: [A-Z]+)*) \{\{\s*[a-z_]+\s*\}\} - /.exec(l);
+    if (m && m[1]) found.add(m[1]);
+  }
   return [...found].sort();
 }
 
-test("Morning report: every first word the nightly package writes is a known kind, so a new one fails here (STARTED, SKIPPED, SKIPPED BY DESIGN, GAVE UP, FIX INPUT, BLOCKED, ASKED)", () => {
+/** The exact texts the nightly start package (ecco_gentle_nightly.yaml of the Gentle HA lane) writes into its result helper, with the clock filled in: data for the tests, never wording of the card. */
+const PKG = {
+  asked: "ASKED 00:30 - ECCO is checking the Gentle start for tonight now, so the text of an earlier night is no longer current. If this text stays, the check did not finish and nothing was asked of the dongle.",
+  requesting: "REQUESTING 00:30 - ECCO asked the dongle to start the Gentle charge for tonight. No answer is recorded yet; if this text stays, the request did not finish.",
+  waiting: "WAITING 00:31 - the first request was refused (R_BUS_BUSY); ECCO asks once more 5 minutes later if everything is still fine. If this text stays, that second step did not finish.",
+  gaveUpStartFailed: "GAVE UP for tonight - the request was refused (START_FAILED) and one retry was refused too; the start was not confirmed, so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status",
+  gaveUpStartFailedNoRetry: "GAVE UP for tonight - the request was refused (START_FAILED) and one retry was not possible; the start was not confirmed, so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status",
+  gaveUpBusy: "GAVE UP for tonight - the request was refused (R_BUS_BUSY) and one retry was refused too; the inverter's own cheap-rate charge is not affected",
+  interruptedRestart: "SKIPPED INTERRUPTED - Home Assistant restarted while tonight's Gentle charge was being requested, so it was NOT requested again. The inverter's own cheap-rate charge is not affected.",
+  interruptedCleanup: "SKIPPED INTERRUPTED - Home Assistant stopped while the check for the Gentle charge of 00:30 was under way, so nothing was asked of the dongle. The inverter's own cheap-rate charge is not affected.",
+  blockedUnknown: "BLOCKED UNKNOWN - the request was refused and needs the owner (or the reason is not known, which is treated as blocking); no retry",
+  finished: "FINISHED 03:12 - the battery reached its target and the night's Gentle charge ended. Your inverter settings were put back (the dongle says so). The battery was at 41% when it started and is at 80% now (target 80%).",
+  endedEarly: "ENDED EARLY 02:10 - the night's Gentle charge ended before the planned end at 05:30, and your inverter settings were put back (the dongle says so). The battery was at 41% when it started and is at 63% now (target 80%).",
+  endedNotSeen: "ENDED NOT SEEN 06:02 - ECCO could not see when or why the night's Gentle charge ended. The dongle says your inverter settings were put back. The battery is at 80% now (target 80%).",
+  ended: "ENDED 05:31 - the night's Gentle charge ended, but ECCO could not confirm that your inverter settings were put back. The battery was at 41% when it started and is at 78% now (target 80%).",
+} as const;
+
+/** Every first word the card knows, longest first, with the kind it must read as. A word the nightly package writes that is not here fails the test below. */
+const KNOWN_FIRST_WORDS: readonly (readonly [string, string])[] = [
+  ["SKIPPED INTERRUPTED", "not_confirmed"],
+  ["SKIPPED BY DESIGN", "not_started"],
+  ["SKIPPED", "not_started"],
+  ["STARTED", "started"],
+  ["GAVE UP", "not_started"],
+  ["FIX INPUT", "not_started"],
+  ["BLOCKED", "not_started"],
+  ["ASKED", "pending"],
+  ["REQUESTING", "pending"],
+  ["WAITING", "pending"],
+  ["FINISHED", "ended"],
+  ["ENDED", "ended"],
+];
+
+test("Morning report: every first word the nightly package writes is a known kind, so a new one fails here (STARTED, SKIPPED, SKIPPED BY DESIGN, GAVE UP, FIX INPUT, BLOCKED, ASKED, REQUESTING, WAITING, FINISHED, ENDED)", () => {
   const written = writtenResultPrefixes();
   for (const must of ["STARTED", "SKIPPED", "SKIPPED BY DESIGN", "GAVE UP", "FIX INPUT", "BLOCKED"]) assert.ok(written.some((w) => w === must || w.startsWith(`${must} `)), `the package no longer writes ${must}: update this test and the card together`);
-  const KNOWN: Record<string, string> = { STARTED: "started", SKIPPED: "not_started", "GAVE UP": "not_started", "FIX INPUT": "not_started", BLOCKED: "not_started", ASKED: "pending" };
   for (const w of written) {
-    const first = Object.keys(KNOWN).find((k) => w === k || w.startsWith(`${k} `));
-    assert.ok(first !== undefined, `the package writes the result "${w} ..." that the Morning report does not know: classify it before wiring the view`);
+    const known = KNOWN_FIRST_WORDS.find(([k]) => w === k || w.startsWith(`${k} `));
+    assert.ok(known !== undefined, `the package writes the result "${w} ..." that the Morning report does not know: classify it before wiring the view`);
     const kind = classifyResult(`${w} X_CODE - Plain words.`).kind;
-    assert.equal(kind, KNOWN[first as string], w);
+    assert.equal(kind, (known as readonly [string, string])[1], w);
   }
-  // the card's own table agrees on the codes it must never print and on the two results that are not a start
-  assert.equal(classifyResult("GAVE UP for tonight - the request was refused (R_BUS_BUSY) and one retry was refused too; the inverter's own cheap-rate charge is not affected").kind, "not_started");
-  assert.equal(classifyResult("ASKED - waiting for the answer").kind, "pending");
+  // each first word of the table, with the exact package text, reads as its kind and is never printed as it is
+  const EXACT: readonly (readonly [string, string])[] = [
+    [PKG.asked, "pending"], [PKG.requesting, "pending"], [PKG.waiting, "pending"],
+    [PKG.gaveUpStartFailed, "not_confirmed"], [PKG.gaveUpBusy, "not_started"], [PKG.interruptedRestart, "not_confirmed"], [PKG.interruptedCleanup, "not_confirmed"],
+    [PKG.blockedUnknown, "not_confirmed"], [PKG.finished, "ended"], [PKG.endedEarly, "ended"], [PKG.endedNotSeen, "ended"], [PKG.ended, "ended"],
+    ["STARTED 00:30 - the dongle reports the Gentle charge for tonight is running (asked for by the nightly schedule)", "started"],
+    ["STARTED - on the second request, 5 minutes after the first was refused (R_BUS_BUSY)", "started"],
+  ];
+  for (const [text, kind] of EXACT) {
+    const c = classifyResult(text);
+    assert.equal(c.kind, kind, text);
+    assert.notEqual(c.kind, "other", `the package text is known: ${text}`);
+    if (kind !== "started") assert.doesNotMatch(c.line, /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b|\bUNKNOWN\b|\(\s*\)/, `a reason code reached the line: ${c.line}`);
+    // a pending text is never printed: the card's own sentence says what step it is
+    if (kind === "pending") assert.doesNotMatch(c.line, /dongle|\b\d\d:\d\d\b|If this text stays/, `the raw pending text reached the line: ${c.line}`);
+    assert.ok(c.line.length <= 200 && /^[\x20-\x7e]*$/.test(c.line), c.line);
+    assert.deepEqual(productionViolations(c.line), [], c.line);
+  }
   assert.equal(classifyResult("RETRYING - something new").kind, "other", "an unknown first word is never read as a start or as a plain failure");
+  // the two ends of the table: a first word the card knows is a whole word, never a prefix of another
+  assert.equal(classifyResult("ENDEDX 03:12 - something").kind, "other");
+  assert.equal(classifyResult("FINISHEDX 03:12 - something").kind, "other");
 });
 
 test("Morning report: GAVE UP for tonight is a night that was not started, said so, with its reason and without its code", () => {
@@ -325,61 +380,88 @@ test("Morning report: GAVE UP for tonight is a night that was not started, said 
   assert.doesNotMatch(p.resultLine ?? "", /R_BUS_BUSY|\(/);
 });
 
-test("Morning report: the pending text says ECCO asked and nothing more, and an old pending text is never last night's", () => {
-  const pending = morning({ [NIGHTLY.nightly_last_result]: s("ASKED - waiting for the answer"), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) });
-  assert.equal(pending.headline, COPY.morning.headlineAsked);
-  assert.deepEqual(pending.who, { kind: "unknown", word: COPY.morning.whoWords.unknown });
-  assert.equal(pending.resultLine, COPY.morning.resultAsked);
-  assert.doesNotMatch(`${pending.headline} ${pending.resultLine}`, /started Gentle last night|inverter/i, "asking is not starting");
-  const old = morning({ [NIGHTLY.nightly_last_result]: s("ASKED - waiting for the answer"), [NIGHTLY.nightly_last_attempt]: s(epoch("2030-01-13T00:30:00Z")) });
+test("DASH-R3-1 and DASH-R3-2: each pending text of the package is told in the words of its own step, never as a start, never printed as it is", () => {
+  const unknown = { kind: "unknown", word: COPY.morning.whoWords.unknown };
+  // NOW is 100 minutes after the window began: past the answer time, so these are the "no answer" words
+  const cases = [
+    ["ASKED", PKG.asked, COPY.morning.headlineCheckingLate, COPY.morning.resultCheckingLate],
+    ["REQUESTING", PKG.requesting, COPY.morning.headlineAsked, COPY.morning.resultAsked],
+    ["WAITING", PKG.waiting, COPY.morning.headlineRetry, COPY.morning.resultRetry],
+  ] as const;
+  for (const [name, text, headline, line] of cases) {
+    const p = morning({ [NIGHTLY.nightly_last_result]: s(text), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) });
+    assert.equal(p.headline, headline, name);
+    assert.notEqual(p.headline, COPY.morning.headlineUnreadable, `${name}: a text of the package is never "cannot be read"`);
+    assert.deepEqual(p.who, unknown, name);
+    assert.equal(p.resultLine, line, name);
+    assert.doesNotMatch(`${p.headline} ${p.resultLine}`, /started Gentle last night|inverter|dongle|\b\d\d:\d\d\b|If this text stays/i, `${name}: asking is not starting, and the package text is not printed`);
+  }
+  // the check says nothing was asked; only the request says ECCO asked
+  assert.match(COPY.morning.headlineCheckingLate, /^The check for last night did not finish, so nothing is known to have been asked\.$/);
+  assert.match(COPY.morning.headlineChecking, /^ECCO is checking whether Gentle can start\.$/);
+  for (const w of [COPY.morning.headlineChecking, COPY.morning.headlineCheckingLate, COPY.morning.resultChecking, COPY.morning.resultCheckingLate]) assert.doesNotMatch(w, /\b(?:has|have) asked|ECCO asked|asked Gentle/, `the check must not claim a request: ${w}`);
+  // the request and the second try say what is true of them
+  assert.match(COPY.morning.headlineAsked, /^ECCO asked Gentle to start last night, but no answer was recorded\.$/);
+  assert.match(COPY.morning.headlineRetry, /first request last night was refused/);
+  assert.match(COPY.morning.headlineRetryNow, /refused/);
+  const old = morning({ [NIGHTLY.nightly_last_result]: s(PKG.requesting), [NIGHTLY.nightly_last_attempt]: s(epoch("2030-01-13T00:30:00Z")) });
   assert.equal(old.headline, COPY.morning.headlineNoRecord);
   assert.equal(old.resultLine, null);
 });
 
-test("Morning report: ASKED inside the answer time is an attempt under way; after it no answer came; either way it is never a start and never last night's start", () => {
-  const ASKED = "ASKED - waiting for the answer";
+test("Morning report: a pending text inside the answer time is a step under way; after it no answer came; either way it is never a start and never last night's start", () => {
   const unknown = { kind: "unknown", word: COPY.morning.whoWords.unknown };
-  const at = (iso: string, attempt = AT_NIGHT) => morning({ [NIGHTLY.nightly_last_result]: s(ASKED), [NIGHTLY.nightly_last_attempt]: s(attempt) }, cfg("morning"), Date.parse(iso));
-  // 10 minutes after the window began: under way
-  const under = at("2030-01-16T00:40:00Z");
-  assert.equal(under.headline, COPY.morning.headlineAskedNow);
-  assert.equal(under.resultLine, COPY.morning.resultAskedNow);
-  assert.deepEqual(under.who, unknown);
-  assert.match(under.headline, /waiting for the answer/);
-  assert.doesNotMatch(`${under.headline} ${under.resultLine}`, /started Gentle|was not started|inverter|no answer was recorded/i, "an attempt under way claims nothing yet");
-  // the edge: exactly the answer time is still under way, one minute more is not
+  // for each pending text of the package: the words under way, the words past the answer time
+  const steps = [
+    ["ASKED", PKG.asked, COPY.morning.headlineChecking, COPY.morning.resultChecking, COPY.morning.headlineCheckingLate, COPY.morning.resultCheckingLate],
+    ["REQUESTING", PKG.requesting, COPY.morning.headlineAskedNow, COPY.morning.resultAskedNow, COPY.morning.headlineAsked, COPY.morning.resultAsked],
+    ["WAITING", PKG.waiting, COPY.morning.headlineRetryNow, COPY.morning.resultRetryNow, COPY.morning.headlineRetry, COPY.morning.resultRetry],
+  ] as const;
   const edgeMs = Date.parse("2030-01-16T00:30:00Z") + ASK_ANSWER_WITHIN_MIN * 60000;
-  assert.equal(at(new Date(edgeMs).toISOString()).headline, COPY.morning.headlineAskedNow);
-  assert.equal(at(new Date(edgeMs + 60000).toISOString()).headline, COPY.morning.headlineAsked);
-  assert.equal(at(new Date(edgeMs + 60000).toISOString()).resultLine, COPY.morning.resultAsked);
+  for (const [name, text, nowHeadline, nowLine, lateHeadline, lateLine] of steps) {
+    const at = (iso: string, attempt = AT_NIGHT) => morning({ [NIGHTLY.nightly_last_result]: s(text), [NIGHTLY.nightly_last_attempt]: s(attempt) }, cfg("morning"), Date.parse(iso));
+    // 10 minutes after the window began: under way
+    const under = at("2030-01-16T00:40:00Z");
+    assert.equal(under.headline, nowHeadline, name);
+    assert.equal(under.resultLine, nowLine, name);
+    assert.deepEqual(under.who, unknown, name);
+    assert.doesNotMatch(`${under.headline} ${under.resultLine}`, /started Gentle|was not started|inverter|no answer was recorded|did not finish/i, `${name}: a step under way claims nothing yet`);
+    // the edge: exactly the answer time is still under way, one minute more is not
+    assert.equal(at(new Date(edgeMs).toISOString()).headline, nowHeadline, name);
+    assert.equal(at(new Date(edgeMs + 60000).toISOString()).headline, lateHeadline, name);
+    assert.equal(at(new Date(edgeMs + 60000).toISOString()).resultLine, lateLine, name);
+    // the morning after: no answer was recorded, still nobody is named and nothing is credited
+    const next = at("2030-01-16T07:00:00Z");
+    assert.equal(next.headline, lateHeadline, name);
+    assert.deepEqual(next.who, unknown, name);
+    // a window that has not begun yet is not an attempt under way and not last night's
+    const future = at("2030-01-16T00:10:00Z");
+    assert.equal(future.headline, COPY.morning.headlineNoRecord, name);
+    assert.equal(future.resultLine, null, name);
+    // the pending text is never a start: with ECCO's own earlier STARTED text gone, no case names ECCO as the one who started it
+    for (const iso of ["2030-01-16T00:31:00Z", "2030-01-16T01:30:00Z", "2030-01-16T05:00:00Z", "2030-01-16T07:59:00Z"]) {
+      const p = at(iso);
+      assert.notEqual(p.who.kind, "ecco", `${name} ${iso}`);
+      assert.notEqual(p.headline, COPY.morning.headlineRan, `${name} ${iso}`);
+    }
+    // under way, rendered: no control, clean Production wording
+    const c = cfg("morning");
+    const r = render(model({ ...baseStates(Date.parse("2030-01-16T00:40:00Z")), ...READY, [NIGHTLY.nightly_last_result]: s(text), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }, c, Date.parse("2030-01-16T00:40:00Z")), c);
+    assert.ok(r.text.includes(nowHeadline), name);
+    lintAll(`${name} under way`, r);
+    const late = render(model({ ...baseStates(NOW), ...READY, [NIGHTLY.nightly_last_result]: s(text), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }, c), c);
+    assert.ok(late.text.includes(lateHeadline), name);
+    lintAll(`${name} late`, late);
+  }
   // the answer time covers the longest start delay the package takes (60 minutes) and its own run (11 minutes)
   assert.ok(ASK_ANSWER_WITHIN_MIN >= 60 + 11);
-  // the morning after: no answer was recorded, still nobody is named and nothing is credited
-  const next = at("2030-01-16T07:00:00Z");
-  assert.equal(next.headline, COPY.morning.headlineAsked);
-  assert.deepEqual(next.who, unknown);
-  // a window that has not begun yet is not an attempt under way and not last night's
-  const future = at("2030-01-16T00:10:00Z");
-  assert.equal(future.headline, COPY.morning.headlineNoRecord);
-  assert.equal(future.resultLine, null);
-  // the pending text is never a start: with ECCO's own earlier STARTED text gone, no case names ECCO as the one who started it
-  for (const iso of ["2030-01-16T00:31:00Z", "2030-01-16T01:30:00Z", "2030-01-16T05:00:00Z", "2030-01-16T07:59:00Z"]) {
-    const p = at(iso);
-    assert.notEqual(p.who.kind, "ecco", iso);
-    assert.notEqual(p.headline, COPY.morning.headlineRan, iso);
-  }
-  // under way, rendered: no control, clean Production wording
-  const c = cfg("morning");
-  const r = render(model({ ...baseStates(Date.parse("2030-01-16T00:40:00Z")), ...READY, [NIGHTLY.nightly_last_result]: s(ASKED), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }, c, Date.parse("2030-01-16T00:40:00Z")), c);
-  assert.match(r.text, /waiting for the answer/);
-  lintAll("asked under way", r);
 });
 
 test("Morning report: while Gentle still runs only a recorded start names ECCO; a pending text, a failure or an old start never does", () => {
   const unknown = { kind: "unknown", word: COPY.morning.whoWords.unknown };
   const run = (result: string, attempt = AT_NIGHT) => morning({ [ENTITIES.gentle_active]: s("on"), [NIGHTLY.nightly_last_result]: s(result), [NIGHTLY.nightly_last_attempt]: s(attempt) });
   assert.deepEqual(run("STARTED - x").who, { kind: "ecco", word: COPY.morning.whoWords.ecco });
-  for (const r of ["ASKED - waiting for the answer", "SKIPPED NOT_READY - Gentle was not ready", "GAVE UP for tonight - the request was refused (R_BUS_BUSY)", "BLOCKED R_X - no", "something else"]) {
+  for (const r of [PKG.asked, PKG.requesting, PKG.waiting, PKG.gaveUpStartFailed, PKG.interruptedRestart, PKG.finished, "SKIPPED NOT_READY - Gentle was not ready", "GAVE UP for tonight - the request was refused (R_BUS_BUSY)", "BLOCKED R_X - no", "something else"]) {
     const p = run(r);
     assert.equal(p.headline, COPY.morning.headlineRunning, r);
     assert.deepEqual(p.who, unknown, r);
@@ -402,6 +484,29 @@ test("Morning report: the inverter's own schedule is named only when nothing els
   assert.deepEqual(open.who, unknown);
   assert.equal(open.resultLine, "Gentle was not started: A charge session was already open.", "the package's own sentence names a lease: the card's plain sentence is used instead");
   for (const r of ["SKIPPED BY DESIGN HOLD_BATTERY - tonight Gentle charge was not started (an override is active); no retry", "SKIPPED SKIP_TONIGHT - Skip tonight is active.", "SKIPPED OVERRIDE_ACTIVE - A Hold battery is active."]) assert.deepEqual(at(r).who, unknown, r);
+  // DASH-R3-7: every reason of the not-by-schedule set says Not known, OVERRIDE_UNREADABLE included (a night whose override records could not be read is never given to the inverter); the list is written out
+  // here on purpose, so that taking a reason out of the card's set fails this test, and adding one to the set fails the equality below until the test names it
+  const NOT_BY_SCHEDULE_WRITTEN = ["ALREADY_ACTIVE", "OVERRIDE_ACTIVE", "OVERRIDE_UNREADABLE", "SKIP_TONIGHT"];
+  assert.deepEqual([...NOT_BY_SCHEDULE].sort(), NOT_BY_SCHEDULE_WRITTEN);
+  for (const code of NOT_BY_SCHEDULE_WRITTEN) {
+    const p = at(`SKIPPED ${code} - A reason in the package's words.`);
+    assert.equal(p.headline, COPY.morning.headlineNotStarted, code);
+    assert.deepEqual(p.who, unknown, code);
+  }
+  // DASH-R3-3: a start that was not confirmed is never given to the inverter and never told as "did not start": the package says ECCO cannot say that nothing changed (START_FAILED), that Home Assistant
+  // stopped in the middle (INTERRUPTED), or that the answer could not be read (UNKNOWN)
+  for (const [name, text] of [["START_FAILED", PKG.gaveUpStartFailed], ["START_FAILED no retry", PKG.gaveUpStartFailedNoRetry], ["INTERRUPTED restart", PKG.interruptedRestart], ["INTERRUPTED cleanup", PKG.interruptedCleanup], ["BLOCKED UNKNOWN", PKG.blockedUnknown]] as const) {
+    const p = at(text);
+    assert.equal(p.headline, COPY.morning.headlineNotConfirmed, name);
+    assert.notEqual(p.headline, COPY.morning.headlineNotStarted, name);
+    assert.deepEqual(p.who, unknown, name);
+    assert.match(p.resultLine ?? "", /^Gentle's start was not confirmed: /, name);
+    assert.doesNotMatch(`${p.headline} ${p.resultLine}`, /inverter's own schedule|did not start|was not started/i, name);
+  }
+  assert.deepEqual([...NOT_CONFIRMED].sort(), ["INTERRUPTED", "START_FAILED", "UNKNOWN"]);
+  // a refusal the package says changed nothing stays a plain "not started" with the inverter in charge
+  assert.equal(at(PKG.gaveUpBusy).headline, COPY.morning.headlineNotStarted);
+  assert.deepEqual(at(PKG.gaveUpBusy).who, inverter);
   // a window of today that began after last night ended has replaced the record: said, and nobody is named
   const noon = Date.parse("2030-01-16T14:00:00Z");
   const replaced = morning({ [NIGHTLY.nightly_last_result]: s("STARTED - x"), [NIGHTLY.nightly_last_attempt]: s(epoch("2030-01-16T12:00:00Z")) }, cfg("morning"), noon);
@@ -447,6 +552,87 @@ test("Morning report: the codes of the package never reach the screen, and every
   }
   assert.equal(classifyResult(texts[0] as string).line, "Gentle was not started: Gentle is not ready for a scheduled start, so that night's Gentle charge was not requested.");
   assert.equal(classifyResult(texts[6] as string).line, "Gentle was not started: Gentle is not ready for a scheduled start.", "a bracket cut off by the 250 character limit is dropped");
+});
+
+test("DASH-R3-4: fitText cuts at the last whole sentence, else the last whole clause, else the last whole word; never inside a word; one full stop; no bracket left open", () => {
+  const s1 = "The first sentence says one thing.";
+  const s2 = "The second sentence goes on, then carries on further and further without any end in sight at all.";
+  assert.equal(fitText(`${s1} ${s2}`, 60), s1, "the last whole sentence that fits");
+  assert.equal(fitText(s1, 200), s1, "text that fits is only given its full stop");
+  assert.equal(fitText("Gentle was not ready", 200), "Gentle was not ready.");
+  assert.equal(fitText("Gentle was not ready...", 200), "Gentle was not ready.", "dots and separators at the end become one full stop");
+  assert.equal(fitText("Gentle was not ready because the plan was refused, and then the request was refused again by the dongle", 60), "Gentle was not ready because the plan was refused.", "the last whole clause");
+  // a bracket the cut leaves open goes with the text after it
+  assert.equal(fitText("Gentle did not start (an override is active; no retry because it was blocked) and nothing more is known", 60), "Gentle did not start.");
+  // the full stop is inside the limit, to the character
+  assert.equal(fitText("x".repeat(300), 50).length, 50, "a text with no space is cut hard");
+  assert.equal(fitText("word ".repeat(30), 50).length <= 50, true);
+  assert.equal(fitText("", 50), "");
+  assert.equal(fitText("...", 50), "");
+  // the property, over every real package text and a spread of limits (bounded: 12 texts, 24 limits): fits, one full stop, and the cut falls between words
+  const texts = Object.values(PKG).map((t) => t.slice(t.indexOf(" - ") + 3));
+  for (const text of texts) {
+    const norm = text.replace(/\s+/g, " ").trim();
+    for (let max = 24; max <= 200; max += 8) {
+      const r = fitText(text, max);
+      assert.ok(r.length <= max, `${max}: ${r}`);
+      assert.ok(r === "" || (r.endsWith(".") && !r.endsWith("..")), `${max}: ${r}`);
+      const body = r.slice(0, -1);
+      assert.ok(norm.startsWith(body), `${max}: not a start of the text: ${r}`);
+      const next = norm.charAt(body.length);
+      assert.ok(next === "" || /[\s;:,.]/.test(next), `${max}: cut inside a word: ${r}`);
+    }
+  }
+});
+
+test("DASH-R3-4: the real package sentences are cut whole, and the advice to look at the Gentle status is kept", () => {
+  // the two texts the review named: they ended in "is not aff." and "and."
+  const restart = classifyResult(PKG.interruptedRestart).line;
+  assert.ok(restart.endsWith("The inverter's own cheap-rate charge is not affected."), restart);
+  assert.ok(restart.length <= 200 && productionViolations(restart).length === 0, restart);
+  const cleanup = classifyResult(PKG.interruptedCleanup).line;
+  assert.ok(cleanup.endsWith("so nothing was asked of the dongle."), `cut at the end of the first sentence: ${cleanup}`);
+  const failed = classifyResult(PKG.gaveUpStartFailed).line;
+  assert.ok(failed.endsWith("Look at the inverter display and the Gentle status."), `the advice is kept: ${failed}`);
+  assert.equal(classifyResult(PKG.gaveUpStartFailedNoRetry).line, failed, "with or without a retry the card says the same");
+  assert.equal(classifyResult(PKG.blockedUnknown).line, "Gentle's start was not confirmed: The answer to the request could not be read. Look at the inverter display and the Gentle status.");
+  // a very long reason of the not-started kind: the line is a whole sentence of the package's words, within 200 characters
+  const reason = "Gentle is not ready for a scheduled start, so that night's Gentle charge was not requested; the inverter's own cheap-rate charge is not affected and nothing else was changed in any way at all, ever.";
+  for (const code of ["NOT_READY", "MISSED", "TARGET_INVALID"]) {
+    const line = classifyResult(`SKIPPED ${code} - ${reason}`).line;
+    assert.ok(line.length <= 200 && line.endsWith("."), line);
+    const last = line.slice(0, -1).split(/[\s;:,]+/).pop() ?? "";
+    assert.ok(new RegExp(`\\b${last.replace(/[^\w']/g, "")}\\b`).test(reason), `the last word is a whole word of the package text: ${line}`);
+  }
+});
+
+test("Morning report: a night that ran and ended is told from the package's own report, as a Gentle charge, with the clock and the first word left out", () => {
+  const cases = [
+    ["FINISHED", PKG.finished, /^The battery reached its target and the night's Gentle charge ended\./],
+    ["ENDED EARLY", PKG.endedEarly, /^The night's Gentle charge ended before the planned end at 05:30/],
+    ["ENDED NOT SEEN", PKG.endedNotSeen, /^ECCO could not see when or why the night's Gentle charge ended\./],
+    ["ENDED", PKG.ended, /could not confirm that your inverter settings were put back/],
+  ] as const;
+  for (const [name, text, want] of cases) {
+    const p = morning({ [NIGHTLY.nightly_last_result]: s(text), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) });
+    assert.equal(p.headline, COPY.morning.headlineEnded, name);
+    assert.notEqual(p.headline, COPY.morning.headlineUnreadable, `${name}: the package's own outcome is never "cannot be read"`);
+    assert.deepEqual(p.who, { kind: "ecco", word: COPY.morning.whoWords.eccoCharge }, name);
+    assert.match(p.resultLine ?? "", want, name);
+    assert.doesNotMatch(p.resultLine ?? "", /^(?:FINISHED|ENDED)|^\d\d:\d\d|\d%/i, `${name}: the first word, the clock and an unspaced percent are not printed`);
+    assert.ok((p.resultLine ?? "").length <= 200 && /^[\x20-\x7e]*$/.test(p.resultLine ?? ""), name);
+    assert.deepEqual(productionViolations(p.resultLine ?? ""), [], name);
+    const c = cfg("morning");
+    const r = render(model({ ...baseStates(NOW), ...READY, [NIGHTLY.nightly_last_result]: s(text), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }, c), c);
+    lintAll(`ended ${name}`, r);
+  }
+  // the word of who says what is known: a Gentle charge, never "ECCO started it"
+  assert.notEqual(COPY.morning.whoWords.eccoCharge, COPY.morning.whoWords.ecco);
+  // an outcome of an older night is never last night's; a text with nothing after its first word still says the charge ended
+  const old = morning({ [NIGHTLY.nightly_last_result]: s(PKG.finished), [NIGHTLY.nightly_last_attempt]: s(epoch("2030-01-13T00:30:00Z")) });
+  assert.equal(old.headline, COPY.morning.headlineNoRecord);
+  assert.equal(old.resultLine, null);
+  assert.equal(classifyResult("FINISHED 03:12").line, COPY.morning.resultEndedNoText);
 });
 
 // ---- Road to everyday use -------------------------------------------------------------------------------------------------------------------

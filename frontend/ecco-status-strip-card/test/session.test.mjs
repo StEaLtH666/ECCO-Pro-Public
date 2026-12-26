@@ -338,3 +338,33 @@ test('DASH-R10: the detail is never above the 200 character contract, whatever t
     }
   }
 });
+
+test('DASH-R3-6: the detail limit is exact: a detail of exactly 200 characters is kept whole, one character more becomes a note', () => {
+  const base = derive({ gentle_active: 'on', free_power_active: 'on' }, { free_power_ends_at: at(20, 42) });
+  const session = base.sessions[0].text;
+  assert.equal(session, 'Free Power: 42m left, ends 20:42.');
+  // the Gentle status that makes the joined detail (session sentence, one space, Gentle status) exactly the contract length
+  const n = card.MAX_TEXT - session.length - 1;
+  assert.ok(n > 0 && n < card.MAX_TEXT);
+  const exact = derive({ gentle_active: 'on', free_power_active: 'on', auto_status: 'x'.repeat(n) }, { free_power_ends_at: at(20, 42) });
+  assert.equal(exact.detail.length, card.MAX_TEXT, 'the detail is exactly 200 characters');
+  assert.equal(exact.detail, `${session} ${'x'.repeat(n)}`, 'and it holds both lines');
+  assert.deepEqual(exact.notes, []);
+  const over = derive({ gentle_active: 'on', free_power_active: 'on', auto_status: 'x'.repeat(n + 1) }, { free_power_ends_at: at(20, 42) });
+  assert.equal(over.detail, session, 'the line that would make 201 characters is not joined');
+  assert.deepEqual(over.notes, ['x'.repeat(n + 1)], 'it is a note, whole');
+  assert.ok(over.detail.length <= card.MAX_TEXT);
+});
+
+test('DASH-R3-5: a Free Power or Dump to Grid flag with no state at all (the entity does not exist) keeps the End link, like an unreadable one', () => {
+  for (const flag of ['free_power_active', 'dump_active']) {
+    const m = derive({ [flag]: null }, {}, CFG_PATH);
+    assert.equal(m.endLink.visible, true, `${flag}: configured but missing`);
+    assert.match(card.renderBody(m), /data-act="end-link"/, flag);
+    assert.doesNotMatch(card.renderBody(m, { endHere: true }), /end-link/, 'not on the page that already holds it');
+    assert.equal(derive({ [flag]: null }, {}, CFG_X).endLink.visible, false, 'no page named: no link');
+  }
+  // a flag that is not configured at all is not a flag that cannot be read
+  const bare = { ...CFG_PATH, entities: Object.fromEntries(Object.entries(CFG_PATH.entities).filter(([k]) => k !== 'dump_active')) };
+  assert.equal(card.deriveStatus(bare, getter(pack({ dump_active: null })), NOW, { timeZone: 'UTC' }).endLink.visible, false);
+});

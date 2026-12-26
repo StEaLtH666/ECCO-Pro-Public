@@ -20,7 +20,7 @@ import type { AdviceState } from "./state.ts";
 import { tile } from "./energy.ts";
 import type { Tile } from "./energy.ts";
 import type { AutoInputsRead } from "./autoInputs.ts";
-import { clean } from "../../../ecco-design/src/text.ts";
+import { MAX_TEXT, clean } from "../../../ecco-design/src/text.ts";
 import { productionViolations, productionWords } from "../../../ecco-design/src/wording.ts";
 import { DAY_MIN, absMinute, dayLabel, dayNumber, fmtClock, localDateKey, localStamp } from "./time.ts";
 
@@ -113,24 +113,44 @@ export interface MorningInput {
 }
 
 /**
- * Every first word the nightly start writes into its result (ecco_gentle_nightly.yaml): "STARTED - ...", "SKIPPED <CODE> - ...", "SKIPPED BY DESIGN <CODE> - ...", "GAVE UP for tonight - ...",
- * "FIX INPUT <CODE> - ...", "BLOCKED <CODE> - ..." and the pending "ASKED - ..." (the request is made, no answer yet). A text that starts with none of them is "other": it is never read as a start.
+ * Every first word the nightly start writes into its result (ecco_gentle_nightly.yaml):
+ *   "STARTED - ..." (started), "SKIPPED <CODE> - ...", "SKIPPED BY DESIGN <CODE> - ...", "GAVE UP for tonight - ...", "FIX INPUT <CODE> - ...", "BLOCKED <CODE> - ..." (not started),
+ *   "ASKED hh:mm - ..." (the start is being checked, nothing is asked yet), "REQUESTING hh:mm - ..." (the request is made, no answer yet), "WAITING hh:mm - ..." (the first request was refused,
+ *   one more try follows) (all three pending), and the outcome of a night that ran: "FINISHED hh:mm - ...", "ENDED hh:mm - ...", "ENDED EARLY hh:mm - ...", "ENDED NOT SEEN hh:mm - ..." (ended).
+ * "not_confirmed" is a result after which nobody can say that nothing was started: the package's own words say the start was interrupted, did not complete, or was refused for a reason it could not read.
+ * A text that starts with none of them is "other": it is never read as a start.
  */
-export type ResultKind = "started" | "not_started" | "pending" | "other";
+export type ResultKind = "started" | "ended" | "not_started" | "not_confirmed" | "pending" | "other";
+/** The three pending texts: the start is still being checked, the request was made, the first request was refused and one more try follows. */
+export type PendingStage = "checking" | "asked" | "retry";
 export interface ResultClass {
   kind: ResultKind;
   line: string;
-  /** The reason code after the first word (NOT_READY, ALREADY_ACTIVE, ...), or null. Never printed. */
+  /** The reason code after the first word (NOT_READY, ALREADY_ACTIVE, ...), or in brackets after GAVE UP, or null. Never printed. */
   code: string | null;
   /** True when the night was left alone on purpose or because something else already held the inverter: the inverter's own schedule is not shown to be what charged. */
   notBySchedule: boolean;
+  /** For a pending text, which one; null otherwise. */
+  stage: PendingStage | null;
 }
 
 /** Reasons after which nothing shows that the inverter's own schedule did the charging: a session was already open, or an override of the owner's was on. */
-const NOT_BY_SCHEDULE: ReadonlySet<string> = new Set(["ALREADY_ACTIVE", "SKIP_TONIGHT", "OVERRIDE_ACTIVE", "OVERRIDE_UNREADABLE"]);
+export const NOT_BY_SCHEDULE: ReadonlySet<string> = new Set(["ALREADY_ACTIVE", "SKIP_TONIGHT", "OVERRIDE_ACTIVE", "OVERRIDE_UNREADABLE"]);
+
+/**
+ * Reasons after which the card never says "did not start" and never names the inverter's schedule, because the start may have been made: Home Assistant stopped during it (INTERRUPTED),
+ * the start did not complete and the package itself says it cannot tell that nothing changed (START_FAILED), or the answer to the request could not be read (UNKNOWN).
+ */
+export const NOT_CONFIRMED: ReadonlySet<string> = new Set(["INTERRUPTED", "START_FAILED", "UNKNOWN"]);
+
+/** Reasons whose package sentence is long or says less than the card must: the card's own sentence is always used. */
+const OWN_SENTENCE: ReadonlySet<string> = new Set(["START_FAILED", "UNKNOWN"]);
 
 /** What a reason code says in plain words, used only when the package's own sentence has a technical word the Production dashboards may not print. */
 const CODE_WORDS: Readonly<Record<string, string>> = {
+  INTERRUPTED: "Home Assistant stopped while the start was being checked or requested. Look at the Gentle status.",
+  START_FAILED: "The start did not complete, and ECCO cannot say that nothing changed. Look at the inverter display and the Gentle status.",
+  UNKNOWN: "The answer to the request could not be read. Look at the inverter display and the Gentle status.",
   WINDOW_UNAVAILABLE: "The charging window could not be worked out.",
   MISSED: "The start time passed before Home Assistant had started.",
   CLOCK_CHANGE: "The window spans a clock change.",
@@ -161,33 +181,94 @@ function withoutCodes(body: string): string {
 /** The package words its sentences for the night they are written in ("tonight's Gentle charge"); the report is read the next morning, so they say "that night's". */
 const thatNight = (t: string): string => t.replace(/\b([Tt])onight(?:'s)?(?= Gentle charge)/g, (_m: string, c: string) => `${c === "T" ? "That" : "that"} night's`);
 
+/**
+ * A sentence shortened to at most `max` characters (the full stop included) at the last whole sentence, else the last whole clause, else the last whole word: never inside a word, never with
+ * a bracket left open, and always ending in one full stop. Text that already fits is only given its full stop. The cut keeps at least 20 characters when it can; a text with no space at all
+ * is cut hard. Bounded: it reads each character a fixed number of times.
+ */
+export function fitText(text: string, max: number): string {
+  const t = String(text).replace(/\s+/g, " ").trim();
+  const body = t.replace(/[\s;:,.]+$/, "");
+  if (body === "" || max < 2) return "";
+  if (body.length + 1 <= max) return `${body}.`;
+  // a boundary character at index i is replaced by the full stop, so i + 1 characters are left: i <= max - 1; it counts when a space follows it
+  const last = (marks: string, from: number): number => {
+    for (let i = Math.min(max - 1, body.length - 1); i >= from; i -= 1) if (marks.includes(body.charAt(i)) && body.charAt(i + 1) === " ") return i;
+    return -1;
+  };
+  let cut = last(".", 20);
+  if (cut < 0) cut = last(";:,", 20);
+  if (cut < 0) for (let i = Math.min(max - 1, body.length - 1); i >= 1; i -= 1) if (body.charAt(i) === " ") { cut = i; break; }
+  let out = cut > 0 ? body.slice(0, cut) : body.slice(0, max - 1);
+  // a bracket the cut left open goes with the text that followed it
+  while ((out.match(/\(/g) ?? []).length > (out.match(/\)/g) ?? []).length) {
+    const open = out.lastIndexOf("(");
+    out = open > 0 ? out.slice(0, open) : "";
+    if (out === "") break;
+  }
+  out = out.replace(/[\s;:,.]+$/, "");
+  return out === "" ? "" : `${out}.`;
+}
+
+const capital = (s: string): string => (s === "" ? s : s.charAt(0).toUpperCase() + s.slice(1));
+
+/** How much of a line is left for {why} after the card's own words around it. */
+const roomFor = (template: string): number => MAX_TEXT - (template.length - "{why}".length);
+
+const ENDED_RE = /^(?:FINISHED|ENDED(?: EARLY| NOT SEEN)?)\b/;
+
 export function classifyResult(text: string): ResultClass {
   const t = clean(text, 250);
   const up = t.toUpperCase();
   const m = /^(?:SKIPPED BY DESIGN|SKIPPED|FIX INPUT|BLOCKED)\s+([A-Z0-9_]+)/.exec(up);
-  const code = m && m[1] ? m[1] : null;
+  const gaveUp = up.startsWith("GAVE UP");
+  // GAVE UP names its reason in brackets: "the request was refused (R_BUS_BUSY) and one retry ..."
+  const bracket = gaveUp ? /\(([A-Z][A-Z0-9_]*)\)/.exec(up) : null;
+  const code = m && m[1] ? m[1] : bracket && bracket[1] ? bracket[1] : null;
   const byDesign = up.startsWith("SKIPPED BY DESIGN");
   const notBySchedule = byDesign || (code !== null && NOT_BY_SCHEDULE.has(code));
-  const why = (): string => {
+  // the package's own words say the start was not confirmed (a GAVE UP after a start that did not complete): never "did not start"
+  const notConfirmed = (code !== null && NOT_CONFIRMED.has(code)) || (gaveUp && /\bNOT CONFIRMED\b/.test(up));
+  const sentenceAfterDash = (): string => {
     const k = t.indexOf(" - ");
-    const own = thatNight(withoutCodes(k >= 0 ? t.slice(k + 3) : ""));
+    return thatNight(withoutCodes(k >= 0 ? t.slice(k + 3) : ""));
+  };
+  const why = (room: number): string => {
+    const own = sentenceAfterDash();
     const worded = productionWords(own);
+    const card = code !== null ? CODE_WORDS[code] : undefined;
     // a sentence that the Production word swap had to rewrite (a technical word in it) is replaced by the card's own plain sentence for the code, when there is one
-    const rewritten = worded !== own && code !== null && CODE_WORDS[code] !== undefined;
-    const usable = worded.length > 0 && !rewritten && productionViolations(worded).length === 0;
-    const sentence = usable ? worded : code !== null && CODE_WORDS[code] ? (CODE_WORDS[code] as string) : "";
-    if (sentence === "") return "";
-    const cut = clean(sentence, 160).replace(/[.]*$/, ".");
-    return cut.charAt(0).toUpperCase() + cut.slice(1);
+    const rewritten = worded !== own && card !== undefined;
+    const fitted = fitText(worded, room);
+    const usable = fitted !== "" && !rewritten && !(code !== null && OWN_SENTENCE.has(code)) && productionViolations(fitted).length === 0;
+    const sentence = usable ? fitted : card !== undefined ? fitText(card, room) : "";
+    return capital(sentence);
   };
   const skipped = (): ResultClass => {
-    const w = why();
-    return { kind: "not_started", line: w === "" ? COPY.morning.resultSkippedNoWhy : fill(COPY.morning.resultSkipped, { why: w }), code, notBySchedule };
+    if (notConfirmed) {
+      const w = why(roomFor(COPY.morning.resultNotConfirmed));
+      return { kind: "not_confirmed", line: w === "" ? COPY.morning.resultNotConfirmedNoWhy : fill(COPY.morning.resultNotConfirmed, { why: w }), code, notBySchedule: false, stage: null };
+    }
+    const w = why(roomFor(COPY.morning.resultSkipped));
+    return { kind: "not_started", line: w === "" ? COPY.morning.resultSkippedNoWhy : fill(COPY.morning.resultSkipped, { why: w }), code, notBySchedule, stage: null };
   };
-  if (up.startsWith("STARTED")) return { kind: "started", line: COPY.morning.resultStarted, code: null, notBySchedule: false };
-  if (up.startsWith("ASKED")) return { kind: "pending", line: COPY.morning.resultAsked, code: null, notBySchedule: false };
-  if (up.startsWith("SKIPPED") || up.startsWith("BLOCKED") || up.startsWith("FIX") || up.startsWith("GAVE UP")) return skipped();
-  return { kind: "other", line: fill(COPY.morning.resultOther, { text: clean(t, 160) }), code: null, notBySchedule: false };
+  const pending = (stage: PendingStage): ResultClass => {
+    const line = stage === "checking" ? COPY.morning.resultCheckingLate : stage === "asked" ? COPY.morning.resultAsked : COPY.morning.resultRetry;
+    return { kind: "pending", line, code: null, notBySchedule: false, stage };
+  };
+  if (up.startsWith("STARTED")) return { kind: "started", line: COPY.morning.resultStarted, code: null, notBySchedule: false, stage: null };
+  if (ENDED_RE.test(up)) {
+    // the outcome of a night that ran is the package's own plain report ("the battery reached its target ... your inverter settings were put back"): the clock and the first word are dropped
+    const fitted = fitText(productionWords(sentenceAfterDash()), MAX_TEXT);
+    const line = fitted !== "" && productionViolations(fitted).length === 0 ? capital(fitted) : COPY.morning.resultEndedNoText;
+    return { kind: "ended", line, code: null, notBySchedule: false, stage: null };
+  }
+  // the pending texts of the nightly start: the check (ASKED), the request (REQUESTING) and the wait for the second try (WAITING). None of them is a start, and none is printed as it is.
+  if (up.startsWith("ASKED")) return pending("checking");
+  if (up.startsWith("REQUESTING")) return pending("asked");
+  if (up.startsWith("WAITING")) return pending("retry");
+  if (up.startsWith("SKIPPED") || up.startsWith("BLOCKED") || up.startsWith("FIX") || gaveUp) return skipped();
+  return { kind: "other", line: fill(COPY.morning.resultOther, { text: clean(t, 160) }), code: null, notBySchedule: false, stage: null };
 }
 
 /**
@@ -195,7 +276,7 @@ export function classifyResult(text: string): ResultClass {
  * start falls in LAST NIGHT: from 18:00 the evening before to 08:00 this morning (the night under way, when it is not yet 08:00). A start from the night before that, or from a
  * daytime window, is not last night's, so a night with no attempt is never told with the previous night's result. `later` is true when the attempt is for a window that began after
  * last night ended (a daytime or evening window of today, already begun): the record then belongs to that window and last night's result is gone. `ageMin` is the whole minutes
- * since that window began (null while it has not begun): the pending text ASKED is an attempt under way only while an answer can still arrive (see ASK_ANSWER_WITHIN_MIN).
+ * since that window began (null while it has not begun): a pending text (ASKED, REQUESTING, WAITING) is an attempt under way only while an answer can still arrive (see ASK_ANSWER_WITHIN_MIN).
  */
 export function attemptedWindow(text: string | null, nowMs: number, tz: string): { clock: string; recent: boolean; later: boolean; ageMin: number | null } | null {
   if (text === null) return null;
@@ -229,7 +310,14 @@ export function buildMorning(i: MorningInput): MorningModel {
   const cls = resultText !== null && resultText.trim() !== "" ? classifyResult(resultText) : null;
   // "last night" is claimed only from a window that was attempted in last night (18:00 the evening before to 08:00 this morning): an older result never reads as last night's
   const recent = attempt !== null && attempt.recent;
-  const askedUnderWay = recent && cls !== null && cls.kind === "pending" && attempt !== null && attempt.ageMin !== null && attempt.ageMin <= ASK_ANSWER_WITHIN_MIN;
+  const pendingUnderWay = recent && cls !== null && cls.kind === "pending" && attempt !== null && attempt.ageMin !== null && attempt.ageMin <= ASK_ANSWER_WITHIN_MIN;
+  // a pending text is told in the words of its own step: the check (nothing is asked yet), the request (asked, no answer) or the wait for the second try; under way or past the answer time
+  const pendingWords = (stage: PendingStage | null, underWay: boolean): { headline: string; line: string } => {
+    if (stage === "checking") return underWay ? { headline: T.headlineChecking, line: T.resultChecking } : { headline: T.headlineCheckingLate, line: T.resultCheckingLate };
+    if (stage === "retry") return underWay ? { headline: T.headlineRetryNow, line: T.resultRetryNow } : { headline: T.headlineRetry, line: T.resultRetry };
+    return underWay ? { headline: T.headlineAskedNow, line: T.resultAskedNow } : { headline: T.headlineAsked, line: T.resultAsked };
+  };
+  const pendingSaid = cls !== null && cls.kind === "pending" ? pendingWords(cls.stage, pendingUnderWay) : null;
   const unreadableRead = (r: ReturnType<typeof readEntity> | null): boolean => r !== null && r.status !== "ok" && r.status !== "empty";
   const unknown: MorningModel["who"] = { kind: "unknown", word: T.whoWords.unknown };
   let headline: string;
@@ -246,13 +334,21 @@ export function buildMorning(i: MorningInput): MorningModel {
   } else if (cls && recent && cls.kind === "started") {
     headline = T.headlineRan;
     who = { kind: "ecco", word: T.whoWords.ecco };
+  } else if (cls && recent && cls.kind === "ended") {
+    // a night that ran and ended (the package's own report): the charge was a Gentle charge, which is ECCO's; the package does not say who pressed start, so the card does not say "started it"
+    headline = T.headlineEnded;
+    who = { kind: "ecco", word: T.whoWords.eccoCharge };
   } else if (cls && recent && cls.kind === "not_started") {
     // the inverter's own schedule is named only when ECCO's result is a plain "not started": a session that was already open, or an override of the owner's, is not shown to be the schedule
     headline = T.headlineNotStarted;
     who = cls.notBySchedule ? unknown : { kind: "inverter", word: T.whoWords.inverter };
-  } else if (cls && recent && cls.kind === "pending") {
-    // ECCO's request is recorded but its answer is not: nothing says the charge was started, or not. Inside the answer time it is an attempt under way, after it no answer came.
-    headline = askedUnderWay ? T.headlineAskedNow : T.headlineAsked;
+  } else if (cls && recent && cls.kind === "not_confirmed") {
+    // the start was interrupted, did not complete or could not be read back: nothing is said to have been left alone, and nobody is named
+    headline = T.headlineNotConfirmed;
+    who = unknown;
+  } else if (cls && recent && pendingSaid !== null) {
+    // ECCO's step is recorded but its answer is not: nothing says the charge was started, or not. Inside the answer time it is an attempt under way, after it no answer came.
+    headline = pendingSaid.headline;
     who = unknown;
   } else if (cls && recent) {
     headline = T.headlineUnreadable;
@@ -284,7 +380,7 @@ export function buildMorning(i: MorningInput): MorningModel {
     eyebrow: fill(T.eyebrow, { date: dayLabel(i.todayKey) }),
     headline,
     who,
-    resultLine: cls && recent ? (askedUnderWay ? T.resultAskedNow : cls.line) : null,
+    resultLine: cls && recent ? (pendingSaid !== null ? pendingSaid.line : cls.line) : null,
     tiles,
     note: T.sinceMidnightNote,
   };
