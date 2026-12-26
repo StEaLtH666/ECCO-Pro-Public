@@ -15,6 +15,10 @@ REVIEW FIX FW-R3: a forced decrease goes down to the PROTECTIVE floor, which can
 stayed low all night. The step is now min(plan, max(current + 20 A, effective floor rounded up to 5 A)); a step more than the ordinary slew (40 A) above the current cannot be made (the ordinary rule refuses it too)
 and asks nothing; the margin test is made for that same step.
 
+ROUND 3 (26 Dec), FW-R8: the 5 minute margin proof must be earned on the same size of step that is then taken. The margin used to be tested for the step the CURRENT plan would make, which can be smaller than 20 A
+(a plan of +5 A): the count ripened on that small step, and a later plan of +40 A (a 20 A step) then raised after ONE tick of 20 A margin instead of 300 s. Now the margin is tested for max(the step the plan would
+take, the ordinary 20 A step) and the count starts again whenever the tested step grows from one tick to the next (a plan floor that rises during the count), so every count has been earned on the step that is taken.
+
   [1] the pure functions in C++ against an independent reference written from the rule above (boundaries and 6,000 random cases);
   [2] the REAL lease tick of the firmware YAML (registry/tests/_gentle_sim.py), its two calls answered by the C++ process, before and after the fix, on scripted nights: no change without a forced decrease;
       a cycling load never gets the raise; the lowered ceiling and the step-sized margin are respected; a stable house gets a bounded step (never above the plan, 20 A at most, 10 minutes apart); an
@@ -293,6 +297,32 @@ def forced_first(r: Rig, spike_w: float):
     r.tick(15, grid=spike_w)
 
 
+def two_phase(fw, ex, switch_t, total, grid_a, grid_b, req_a, req_b, kw_a=None, kw_b=None, first_spike=14000.0, soc=30.0):
+    """FW-R8 scenarios: one forced decrease (down to the protective floor v0), then `switch_t` seconds of one house and one plan (req_a(v0) sent every 300 s, plan arguments kw_a), then another house and another plan
+    (req_b(v0), kw_b, sent at the switch and then every 300 s). Returns (rig, [(t, value)] of the register 230 writes after the decrease with t the start of the 15 s tick in history time, v0)."""
+    kw_a, kw_b = dict(kw_a or {}), dict(kw_b or {})
+    rr = Rig(fw, ex, **kw_a)
+    forced_first(rr, first_spike)
+    v0 = rr.writes230()[-1]
+    seen = len(rr.writes230())
+    out = []
+    for t in range(0, total, 15):
+        if t < switch_t:
+            if t % 300 == 0:
+                rr.plan(req_a(v0), **kw_a)
+            g = grid_a(t)
+        else:
+            if t == switch_t or t % 300 == 0:
+                rr.plan(req_b(v0), **kw_b)
+            g = grid_b(t)
+        rr.tick(15, grid=g, soc=soc)
+        w = rr.writes230()
+        for v in w[seen:]:
+            out.append((t, v))
+        seen = len(w)
+    return rr, out, v0
+
+
 REQ_NEW = """            // fw25 (RR1): after a forced decrease in this lease a RAISE is asked only when the import has had its margin for 300 s, and then by at most 20 A (more only where the effective floor needs it,
             // never beyond the ordinary 40 A; ecco_r1::r1_reraise_request); otherwise nothing is asked this tick (0) and the plan stays unjudged, so the next tick looks again. A request that is not a
             // raise, or any request in a lease with no forced decrease, goes to check_request() exactly as before.
@@ -343,7 +373,8 @@ def main() -> None:
         print("[2] the real lease tick, before and after the fix")
         fix_fw = ds.load_firmware_text(LIVE_TEXT)
         old_text = old_text_of(LIVE_TEXT)
-        check("the exact reverter removes every fw25 RR1 line of the lease tick and nothing else (the old text has no rr_ names)", "gentle_rr_ok_ticks" not in old_text and "r1_reraise" not in old_text and LIVE_TEXT.count("gentle_rr_ok_ticks") >= 4)
+        check("the exact reverter removes every fw25 RR1 line of the lease tick and nothing else (the old text has no rr_ names)", "gentle_rr_ok_ticks" not in old_text and "gentle_rr_step_a" not in old_text and "r1_reraise" not in old_text and LIVE_TEXT.count("gentle_rr_ok_ticks") >= 4
+              and LIVE_TEXT.count("- id: gentle_rr_step_a") == 1 and "restore_value: no" in LIVE_TEXT[LIVE_TEXT.index("- id: gentle_rr_step_a"):LIVE_TEXT.index("- id: gentle_rr_step_a") + 120])
         old_fw = ds.load_firmware_text(old_text)
 
         def run_pair(total_s, grid_at, plan_req, first_spike=11200.0, start_kw=None, soc=30.0):
@@ -461,6 +492,34 @@ def main() -> None:
         ro.close()
         rf.close()
 
+        # S7 (review FW-R8): the proof must be earned on the step that is taken. The house draws 9.4 kW and the plan asks only +5 A (a 5 A step would fit the margin, a 20 A step would not); at 600 s the house
+        # goes quiet (3 kW) and the plan asks for 185 A (a 20 A step). The count must start from the moment the 20 A step fits (300 s), exactly as with a +40 A plan from the start.
+        SWITCH = 600
+        rf7, of7, v0 = two_phase(fix_fw, exe, SWITCH, 1500, lambda t: 9400.0, lambda t: 3000.0, lambda v0: v0 + 5, lambda v0: 185)
+        rc7, oc7, _v = two_phase(fix_fw, exe, SWITCH, 1500, lambda t: 9400.0, lambda t: 3000.0, lambda v0: 185, lambda v0: 185)
+        check("S7 setup: a forced decrease to the protective floor on a house of 9.4 kW", rf7.g["gentle_forced_writes"] == 1 and v0 < 155 and rf7.writes230()[0] == v0, f"{rf7.writes230()} forced {rf7.g['gentle_forced_writes']}")
+        check("S7 a +5 A plan on a 9.4 kW house, then a quiet house and a 185 A plan: the raise (a 20 A step to v0 + 20) comes only after 300 s of margin for THAT step, never after one tick (it would be at 600 s with the proof earned on 5 A)",
+              bool(of7) and of7[0][1] == v0 + 20 and of7[0][0] >= SWITCH + 19 * 15 and of7[0][0] <= SWITCH + 19 * 15 + 30, f"{of7} (switch at {SWITCH}, v0 {v0})")
+        check("S7 ...and exactly when the same plan arrives from the start (a +40 A plan on the same house): the proof is the same whichever plan came first", bool(oc7) and bool(of7) and oc7[0][1] == of7[0][1] and abs(oc7[0][0] - of7[0][0]) <= 15, f"{of7} vs {oc7}")
+        rf7.close()
+        rc7.close()
+        # S7c: the plan asks only +5 A on a 9.4 kW house for ever: a 5 A step would fit, but the margin is always judged for the ordinary 20 A step now, so the stricter rule never raises (before FW-R8 it raised by 5 A)
+        rf7c, of7c, _v = two_phase(fix_fw, exe, 3000, 2400, lambda t: 9400.0, lambda t: 9400.0, lambda v0: v0 + 5, lambda v0: v0 + 5)
+        check("S7c a +5 A plan on a 9.4 kW house: no raise (the margin is for a 20 A step, which does not fit), the charge stays at the protective floor", not of7c, f"{of7c}")
+        rf7c.close()
+        # S7b (review FW-R8): the step grows during the count. Phase A: 8.7 kW house, plan 160 A, plan floor free: the step is 20 A and fits. At 600 s the house goes quiet and the plan floor rises to 155 A: the step
+        # is now 35 A. A count earned on 20 A must not be carried over to the 35 A step: it starts again (300 s), it does not raise at once.
+        rf7b, of7b, v0b = two_phase(fix_fw, exe, SWITCH, 1500, lambda t: 8700.0, lambda t: 3000.0, lambda v0: 160, lambda v0: 160, kw_a=None, kw_b=dict(floor_a=155))
+        check("S7b the step grows from 20 A to 35 A during the count (the plan floor rises to 155 A as the house goes quiet): the count starts again, the raise to 155 A comes after 300 s, not at once",
+              bool(of7b) and of7b[0][1] == 155 and of7b[0][0] >= SWITCH + 19 * 15 and of7b[0][0] <= SWITCH + 19 * 15 + 30, f"{of7b} (switch at {SWITCH}, v0 {v0b})")
+        rf7b.close()
+        # S7d (review FW-R8): the step SHRINKS during a ripe count (the plan minimum falls from 155 A to nothing at 480 s): the proof for the larger step covers the smaller one, so the count is kept and the raise
+        # comes at the 10 minute pause (600 s), not 300 s after the change
+        rf7d, of7d, v0d = two_phase(fix_fw, exe, 480, 1200, lambda t: 3000.0, lambda t: 3000.0, lambda v0: 160, lambda v0: 160, kw_a=dict(floor_a=155), kw_b=dict(floor_a=0))
+        check("S7d the step shrinks from 35 A to 20 A during a ripe count: the count is kept, the raise (to v0 + 20) comes at the 10 minute pause, not 300 s after the change",
+              bool(of7d) and of7d[0][1] == v0d + 20 and of7d[0][0] <= 615, f"{of7d} (v0 {v0d})")
+        rf7d.close()
+
         print("[3] mutation")
         survivors = []
         src = (H.INCLUDE / "ecco_r1_runtime.h").read_text(encoding="utf-8")
@@ -513,9 +572,14 @@ def main() -> None:
             ("the lease tick passes no floor to the request (review FW-R3)", "                                                          ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor)));", "                                                          (uint16_t) 0);"),
             ("the lease tick's margin ignores the floor (review FW-R3)", "uint16_t rr_to = ecco_r1::r1_reraise_target(id(gentle_plan_request), id(gentle_v_a), ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor)));",
              "uint16_t rr_to = ecco_r1::r1_reraise_target(id(gentle_plan_request), id(gentle_v_a), 0);"),
-            ("the lease tick's margin is for a 20 A step, not the real one (review FW-R3)", "uint16_t rr_step_to = rr_to != 0 ? rr_to : (uint16_t) (in_force + ecco_r1::kReraiseStepA);", "uint16_t rr_step_to = (uint16_t) (in_force + ecco_r1::kReraiseStepA);"),
+            ("the lease tick's margin is for a 20 A step, not the real one (review FW-R3)", "            if (rr_to > rr_step_to) rr_step_to = rr_to;\n", ""),
+            ("the lease tick tests only the step of the plan, whatever its size (review FW-R8)", "            uint16_t rr_step_to = (uint16_t) (in_force + ecco_r1::kReraiseStepA);\n            if (rr_to > rr_step_to) rr_step_to = rr_to;\n", "            uint16_t rr_step_to = rr_to != 0 ? rr_to : (uint16_t) (in_force + ecco_r1::kReraiseStepA);\n"),
+            ("the count does not start again when the tested step grows (review FW-R8)", "(rr_active && rr_step_to <= id(gentle_rr_step_a)) ? id(gentle_rr_ok_ticks)", "(rr_active) ? id(gentle_rr_ok_ticks)"),
+            ("the count starts again when the step does not change (a step memory that is never kept)", "            id(gentle_rr_step_a) = rr_active ? rr_step_to : (uint16_t) 0;\n", ""),
+            ("the count starts again also when the tested step shrinks", "rr_step_to <= id(gentle_rr_step_a)) ? id(gentle_rr_ok_ticks)", "rr_step_to == id(gentle_rr_step_a)) ? id(gentle_rr_ok_ticks)"),
+            ("the step memory is the step of the plan alone, not the larger tested step", "id(gentle_rr_step_a) = rr_active ? rr_step_to : (uint16_t) 0;", "id(gentle_rr_step_a) = rr_active ? rr_to : (uint16_t) 0;"),
             ("the lease tick never counts", "id(gentle_rr_ok_ticks) = rr_active ? ecco_r1::r1_reraise_track(", "id(gentle_rr_ok_ticks) = rr_active && false ? ecco_r1::r1_reraise_track("),
-            ("the lease tick judges against the 100 kW 'ceiling'", "id(gentle_rr_ok_ticks), ct_ok, mean_w, latest_w, id(gentle_import_ceiling_w), rr_rise_w,", "id(gentle_rr_ok_ticks), ct_ok, mean_w, latest_w, 100000u, rr_rise_w,"),
+            ("the lease tick judges against the 100 kW 'ceiling'", "rr_ok, ct_ok, mean_w, latest_w, id(gentle_import_ceiling_w), rr_rise_w,", "rr_ok, ct_ok, mean_w, latest_w, 100000u, rr_rise_w,"),
             ("the lease tick leaves the step's power out", "latest_w, id(gentle_import_ceiling_w), rr_rise_w, rr_since_write_s)", "latest_w, id(gentle_import_ceiling_w), 0, rr_since_write_s)"),
         ]
         for desc, old, new in yaml_mutants:
@@ -528,7 +592,7 @@ def main() -> None:
             bounded = lambda out: len(out) >= 2 and out[0][1] == 175  # noqa: E731 - the bounded step 175 then 185
             nothing = lambda out: not out  # noqa: E731
             to_floor = lambda out: len(out) >= 2 and out[0][1] == 155 and out[1][1] == 160  # noqa: E731 - the step up to the plan's floor, then the plan
-            for label, total, gridf, plan_req, spike, kw, pred in (("S1", 2400, lambda t: 3000.0, 185, 11200.0, None, bounded), ("S2", 2400, lambda t: 10500.0 if (t % 240) >= 195 else 3000.0, 185, 11200.0, None, nothing),
+            for label, total, gridf, plan_req, spike, kw, pred in (("S1", 2400, lambda t: 3000.0, 185, 11200.0, None, bounded), ("S1b", 1500, lambda t: 3000.0, 165, 11200.0, None, lambda out: bool(out) and out[0][1] == 165), ("S2", 2400, lambda t: 10500.0 if (t % 240) >= 195 else 3000.0, 185, 11200.0, None, nothing),
                                                                   ("S2b", 2400, lambda t: 9900.0, 185, 11200.0, None, nothing), ("S3", 2400, lambda t: 5200.0, 175, 6800.0, dict(import_ceiling_w=6000), nothing),
                                                                   ("S6a", 2400, lambda t: 3000.0, 160, 14000.0, dict(floor_a=155), to_floor), ("S6b", 2400, lambda t: 3000.0, 185, 14000.0, dict(floor_a=170), nothing),
                                                                   ("S6c", 2400, lambda t: 8700.0, 160, 14000.0, dict(floor_a=155), nothing)):
@@ -540,6 +604,19 @@ def main() -> None:
                 if not pred(out):
                     killed = True
                     break
+            if not killed:
+                # the two-phase scenarios of review FW-R8: the proof must be earned on the step that is taken
+                late = lambda out: bool(out) and SWITCH + 19 * 15 <= out[0][0] <= SWITCH + 19 * 15 + 30  # noqa: E731 - the first raise 300 s after the switch, not at once
+                at_pause = lambda out: bool(out) and out[0][0] <= 615  # noqa: E731 - the first raise at the 10 minute pause
+                for switch, args, pred in ((SWITCH, dict(total=1500, grid_a=lambda t: 9400.0, grid_b=lambda t: 3000.0, req_a=lambda v0: v0 + 5, req_b=lambda v0: 185), late),
+                                           (3000, dict(total=2400, grid_a=lambda t: 9400.0, grid_b=lambda t: 9400.0, req_a=lambda v0: v0 + 5, req_b=lambda v0: v0 + 5), lambda out: not out),
+                                           (SWITCH, dict(total=1500, grid_a=lambda t: 8700.0, grid_b=lambda t: 3000.0, req_a=lambda v0: 160, req_b=lambda v0: 160, kw_b=dict(floor_a=155)), late),
+                                           (480, dict(total=1200, grid_a=lambda t: 3000.0, grid_b=lambda t: 3000.0, req_a=lambda v0: 160, req_b=lambda v0: 160, kw_a=dict(floor_a=155), kw_b=dict(floor_a=0)), at_pause)):
+                    rr, out, _v = two_phase(mfw, exe, switch, **args)
+                    rr.close()
+                    if not pred(out):
+                        killed = True
+                        break
             if not killed:
                 survivors.append(desc)
         check(f"every one of {len(mutants) + len(yaml_mutants)} single-line mutants ({len(mutants)} of the header, {len(yaml_mutants)} of the lease tick) is killed", not survivors, "survivors: " + "; ".join(survivors))

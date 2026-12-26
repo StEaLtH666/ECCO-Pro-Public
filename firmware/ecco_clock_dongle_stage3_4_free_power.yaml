@@ -5860,6 +5860,11 @@ globals:
     type: uint8_t
     restore_value: no
     initial_value: '0'
+  # fw25 (FW-R8): the size of the step (amps) the margin of the last tick was tested for; a count earned on a smaller step starts again when the tested step grows. RAM only, 0 when nothing is owed.
+  - id: gentle_rr_step_a
+    type: uint16_t
+    restore_value: no
+    initial_value: '0'
   - id: gentle_alert
     type: uint8_t
     restore_value: no
@@ -23972,11 +23977,17 @@ script:
           {
             bool rr_active = id(gentle_active_persisted) && !id(gentle_restore_requested) && !id(gentle_holding);
             uint32_t rr_since_write_s = id(gentle_last_write_ms) == 0 ? ecco_gentle::kNever : (uint32_t) (ms - id(gentle_last_write_ms)) / 1000u;
-            // review FW-R3: the margin is tested for the step the raise would really take (the plan's request, at most 20 A, but at least up to the effective floor); with no raise to make, the 20 A step
+            // review FW-R3 and FW-R8: the margin is tested for the step the raise would really take (the plan's request, at most 20 A, but at least up to the effective floor) and NEVER for less than the ordinary
+            // 20 A step: a count earned on a 5 A step proves nothing for the 20 A step that a later, larger plan then takes. The count also starts again when the tested step GROWS from one tick to the next
+            // (a plan floor that rises during the count): the steps tested in a running count never grow, so the count has been earned on the step that is taken.
             uint16_t rr_to = ecco_r1::r1_reraise_target(id(gentle_plan_request), id(gentle_v_a), ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor)));
-            uint16_t rr_step_to = rr_to != 0 ? rr_to : (uint16_t) (in_force + ecco_r1::kReraiseStepA);
-            int32_t rr_rise_w = ecco_gentle::expected_drop_w((uint16_t) std::min((int) rr_step_to, (int) id(gentle_orig_a)), in_force);
-            id(gentle_rr_ok_ticks) = rr_active ? ecco_r1::r1_reraise_track(id(gentle_rr_ok_ticks), ct_ok, mean_w, latest_w, id(gentle_import_ceiling_w), rr_rise_w, rr_since_write_s) : (uint8_t) 0;
+            uint16_t rr_step_to = (uint16_t) (in_force + ecco_r1::kReraiseStepA);
+            if (rr_to > rr_step_to) rr_step_to = rr_to;
+            uint16_t rr_step_cap = (uint16_t) std::min((int) rr_step_to, (int) id(gentle_orig_a));
+            int32_t rr_rise_w = ecco_gentle::expected_drop_w(rr_step_cap, in_force);
+            uint8_t rr_ok = (rr_active && rr_step_to <= id(gentle_rr_step_a)) ? id(gentle_rr_ok_ticks) : (uint8_t) 0;
+            id(gentle_rr_step_a) = rr_active ? rr_step_to : (uint16_t) 0;
+            id(gentle_rr_ok_ticks) = rr_active ? ecco_r1::r1_reraise_track(rr_ok, ct_ok, mean_w, latest_w, id(gentle_import_ceiling_w), rr_rise_w, rr_since_write_s) : (uint8_t) 0;
           }
           // An operator lockout, an unreadable record or a transaction in flight: no decision this tick.
           if (id(gentle_recovery_metadata_corrupt) || id(gentle_operator_needed)) {
