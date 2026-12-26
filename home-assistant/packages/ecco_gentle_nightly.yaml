@@ -362,7 +362,8 @@ template:
       # and adds the conditions the nightly start itself applies at the due minute: a readable window and
       # start offset, no clock change, a charge target from 1 to 100, a window the dongle accepts at the start (at most 5 h 38 min before its end), the clock trusted for schedules, the
       # R9 record of the Home Assistant start (an unknown record or a start time that has already passed means the night would be skipped as missed), no Gentle, Free Power or Dump lease
-      # or decision open (LEASE_OPEN) and the guarded start script available (START_SCRIPT_UNAVAILABLE), both only while this window has not been attempted (GHA-6). Nothing is loosened: a
+      # open (LEASE_OPEN: it can end by itself), no operator decision or kept snapshot waiting (DECISION_OPEN: only the owner settles it, GHA-8) and the guarded start script available
+      # (START_SCRIPT_UNAVAILABLE), all three only while this window has not been attempted (GHA-6). Nothing is loosened: a
       # blocker the readiness lists stays listed; the start itself still needs the real readiness at the due minute.
       # VERDICT: READY (the nightly start will ask the dongle at the due time), NOT_READY (it will not), ASKED (this window was already attempted), IDLE (no Grid charge window within 12 hours:
       # nothing is due, which is not a fault; any OTHER blocker of the readiness still makes it NOT_READY, so a lapse is seen at any hour).
@@ -405,12 +406,18 @@ template:
           {%- endif -%}
           {#- GHA-6: two things the nightly start itself refuses on (ALREADY_ACTIVE and START_SCRIPT_UNAVAILABLE) and the readiness does not list. Read here, only while this window has not been
               attempted and a window is coming; the readiness stays the one authority at the due minute, nothing here asks for anything. -#}
-          {%- set lease = namespace(open=0) -%}
-          {%- for e in ['binary_sensor.ecco_clock_dongle_gentle_charge_active', 'binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid',
-                        'binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress', 'binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed',
+          {#- GHA-8: the six flags the nightly start refuses on are split in two. A charge that RUNS (Gentle, a Gentle restore in progress, Free Power, Dump to Grid) or a flag that cannot be read is LEASE_OPEN:
+              it can end or come back by itself. An operator decision (operator_needed on) and a kept snapshot with nothing running (snapshot_valid on, the restore not done) is DECISION_OPEN: only the owner
+              settles it, so the sentence must not promise that it clears by itself. Both only widen what is listed; the start itself refuses on all six exactly as before. -#}
+          {%- set busy = namespace(n=0) -%}
+          {%- for e in ['binary_sensor.ecco_clock_dongle_gentle_charge_active', 'binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress',
                         'binary_sensor.ecco_clock_dongle_free_power_active', 'binary_sensor.ecco_clock_dongle_dump_to_grid_active'] -%}
-            {%- if not is_state(e, 'off') -%}{%- set lease.open = lease.open + 1 -%}{%- endif -%}
+            {%- if not is_state(e, 'off') -%}{%- set busy.n = busy.n + 1 -%}{%- endif -%}
           {%- endfor -%}
+          {%- set need = states('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed') -%}
+          {%- set snap = states('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid') -%}
+          {%- set decision_open = need == 'on' or (snap == 'on' and busy.n == 0) -%}
+          {%- set lease_open = busy.n > 0 or need not in ['on', 'off'] or snap not in ['on', 'off'] -%}
           {%- if not wok -%}{%- if not nogrid -%}{%- set ns.l = ns.l + ['WINDOW_UNAVAILABLE'] -%}{%- endif -%}
           {%- else -%}
             {%- if (c[6] | int(1)) != 0 -%}{%- set ns.l = ns.l + ['CLOCK_CHANGE'] -%}{%- endif -%}
@@ -419,7 +426,8 @@ template:
             {%- if off_ok and (end - due) > 20280 -%}{%- set ns.l = ns.l + ['WINDOW_TOO_LONG'] -%}{%- endif -%}
             {%- if not cap_known -%}{%- set ns.l = ns.l + ['HA_START_UNKNOWN'] -%}{%- endif -%}
             {%- if off_ok and not already and (nw > due + 300 or (cap_known and due <= cs)) -%}{%- set ns.l = ns.l + ['START_TIME_PASSED'] -%}{%- endif -%}
-            {%- if not already and lease.open > 0 -%}{%- set ns.l = ns.l + ['LEASE_OPEN'] -%}{%- endif -%}
+            {%- if not already and decision_open -%}{%- set ns.l = ns.l + ['DECISION_OPEN'] -%}{%- endif -%}
+            {%- if not already and lease_open -%}{%- set ns.l = ns.l + ['LEASE_OPEN'] -%}{%- endif -%}
             {%- if not already and not is_state('script.ecco_gentle_charge_start_guarded', 'off') -%}{%- set ns.l = ns.l + ['START_SCRIPT_UNAVAILABLE'] -%}{%- endif -%}
           {%- endif -%}
           {%- if not is_state('binary_sensor.ecco_time_trusted_for_ha_schedules', 'on') -%}{%- set ns.l = ns.l + ['TIME_NOT_TRUSTED'] -%}{%- endif -%}
@@ -487,6 +495,7 @@ template:
                  'START_TIME_PASSED': 'the start time has already passed without a request',
                  'TIME_NOT_TRUSTED': 'the clock is not yet trusted for schedules',
                  'LEASE_OPEN': 'a Gentle, Free Power or Dump to Grid charge is open, or its state cannot be read',
+                 'DECISION_OPEN': 'a Gentle stop or restore is waiting for your decision',
                  'START_SCRIPT_UNAVAILABLE': 'the guarded Gentle start script is missing or busy',
                  'MORE': 'and more'} -%}
             {#- GHA-5: blockers that normal evening life makes and clears again (house load, a restart, a short link or reading gap): the sentence then says so and does not call it a failed night -#}
@@ -500,9 +509,10 @@ template:
             {%- elif k[0] == 'ASKED' -%}Tonight's Gentle request has already been dealt with; see the last result of the night.
             {%- elif k[0] == 'READY' -%}Ready for tonight: ECCO will ask the dongle to start Gentle at {{ hhmm }} and charge to {{ k[4] }}% by {{ endhm }}. The dongle can still refuse; then the inverter charges on its own cheap-rate schedule.{{ mode_txt }}
             {%- else -%}
-              {%- set ns = namespace(r=[], p=0) -%}
-              {%- for t in k[1].split(',') -%}{%- set ns.r = ns.r + [words[t] if t in words else t] -%}{%- if t in passing -%}{%- set ns.p = ns.p + 1 -%}{%- endif -%}{%- endfor -%}
-              As things stand now Gentle would not start tonight: {{ ns.r | join('; ') }}. {{ 'Some of this can clear by itself, so check again before the start time. ' if ns.p > 0 else '' }}The inverter then charges on its own cheap-rate schedule.{{ mode_txt }}
+              {#- GHA-8: DECISION_OPEN (an operator decision, or a kept snapshot with nothing running) is NOT in the passing list: it does not clear by itself, and the sentence says the owner has to act -#}
+              {%- set ns = namespace(r=[], p=0, d=0) -%}
+              {%- for t in k[1].split(',') -%}{%- set ns.r = ns.r + [words[t] if t in words else t] -%}{%- if t in passing -%}{%- set ns.p = ns.p + 1 -%}{%- endif -%}{%- if t == 'DECISION_OPEN' -%}{%- set ns.d = 1 -%}{%- endif -%}{%- endfor -%}
+              As things stand now Gentle would not start tonight: {{ ns.r | join('; ') }}. {{ 'Some of this can clear by itself, so check again before the start time. ' if ns.p > 0 else '' }}{{ 'The open Gentle stop or restore does not go away on its own: open the Recovery panel and decide or act there, then check again. ' if ns.d > 0 else '' }}The inverter then charges on its own cheap-rate schedule.{{ mode_txt }}
             {%- endif -%}
 
 automation:
