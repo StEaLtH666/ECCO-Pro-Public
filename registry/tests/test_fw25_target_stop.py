@@ -31,7 +31,7 @@ fell to the plan target) the wait ended and no event was written. The mark write
 never asked as the cases that write nothing). The old case of B3 that expected no event after the stop was asked is moved to the unasked stop: it encoded this gap.
 
 ROUND 5, P96FW-4: a gap of the tests. Putting the fresh table alone (r1_planned_stop_applies) in the mark's 60 s event left every behaviour check green and only the text match of the broken copies failed, so nothing
-proved the event when the 60 s of the stay fall in the seconds of every minute in which the slot table is unknown (the case FW-R1 exists for). Direct cases B6 (the 60 s event) and B7 (the event of the 16th lease tick)
+proved the event when the 60 s of the stay fall in the seconds of every minute in which the slot table is unknown (the case FW-R1 exists for). Direct cases B6 (the 60 s event) and B7 (the event of the 17th lease tick: the budget of 16 is spent)
 prove it, with three more broken copies (the 60 s event of the mark, the 16-tick event of the mark and the 60 s event of the one-second pass each on the fresh table alone).
 
 ROUND 6 (26 Dec, second independent review), P96FW2-1: a gap of the tests of P96FW-3. Direct case B4 changed the plan target downwards only (60 to 58), so a copy that wrote the plan-change event only for a LOWERED plan
@@ -46,6 +46,9 @@ recovery record) sets the latch while the stage stays IDLE. Direct case B8 uses 
 table-change event and of the wait; three broken copies (the latch check removed alone from each) are added. One more copy named by the review, an event of the table change written only while F4 still runs, is
 not told apart here and is not claimed: F4 returns to idle only when it is verified (ecco_f4.h), so an asked stop that is neither verified nor running needs a second planned F4 run with another reason inside the
 same lease (read in the code, not a case of a normal lease); the event is diagnostic only. Test only: the header and the firmware text are unchanged.
+
+ROUND 6, P96FW2-4: the text of round 5 called case B7 the event of the 16th lease tick. The code writes that event on the 17th lease tick (the hold count is greater than 16: the budget of 16 is spent), as the case
+itself and its commit message say. The words are corrected; no behaviour and no case changed.
 
 WHAT THIS PROVES, in four parts (nothing is installed, flashed or run live):
   [1] the REAL runtime in a host harness (registry/tests/fw25_target_stop_harness.cpp), second by second: the timeline of the wait, the unchanged 20 s debounce, the 60 s bound, the event, the cases that
@@ -254,7 +257,7 @@ def direct(exe: Path) -> list[str]:
         expect("B6: the 60 s of the stay fall in the unknown-table seconds: the memory of the last fresh table carries the event, the mark writes it once and the wait is over", w_unknown == "0" and s["events"] == 1 and s["noted"] == 1 and s["done"] == 1 and s["verified"] == 0, f"{w_unknown} {s}")
         ask("MARK"), ask("SLOTOK 1"), ask("RUN 5"), ask("MARK")
         expect("B6: ... and the event stays one when the table is back", state()["events"] == 1, str(state()))
-        # B7 (review P96FW-4): the same for the event of the 16th lease tick: sixteen short stays (the stop is never asked), then the 17th lease tick falls in the unknown-table seconds
+        # B7 (review P96FW-4): the same for the event of the 17th lease tick (the budget of 16 is spent): sixteen short stays (the stop is never asked), then the 17th lease tick falls in the unknown-table seconds
         ask("INIT 60 100 30"), ask("ACTIVE 1")
         for _c in range(16):
             ask("SOC 60"), ask("RUN 10"), ask("MARK")
