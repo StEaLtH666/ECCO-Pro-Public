@@ -98,6 +98,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       roots: ${{ steps.roots.outputs.roots }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -117,17 +118,37 @@ jobs:
           echo "roots=${roots}" >> "$GITHUB_OUTPUT"
           echo "Offline test roots: ${roots}"
 
+      # The matrix of the offline-tests job: one leg per root, and one leg per shard for a root that
+      # tools/offline_test_weights.json splits (home-assistant/tests: three shards). The same tool validates the weights
+      # file and exits non-zero (so this step and the job fail, and no tests job is created) if it is missing/malformed,
+      # names a root the roots file does not list, or asks for more shards than the root has suites. Output: a JSON array
+      # of {root, shard, name} objects restricted to [A-Za-z0-9_./ -].
+      - name: Build the offline test matrix (roots and shards)
+        id: matrix
+        run: |
+          matrix="$(python tools/run_offline_tests.py --list-matrix-json)"
+          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+          echo "Offline test matrix: ${matrix}"
+
   offline-tests:
-    name: Offline tests (${{ matrix.root }})
+    name: Offline tests (${{ matrix.name }})
     needs: plan-tests
     runs-on: ubuntu-24.04
     # registry/tests holds the slow host-compile suites. On contended hosted runners the slowest suite can exceed
     # 90 minutes even though the same commit passes on a faster runner, so keep job-level headroom above that.
+    # SHARDS. The 59 suites of home-assistant/tests add up to about 13,700 s of suite time (local measurement), and one
+    # of them, the Gentle charge package suite, alone takes about 4,100 s. Run as ONE job this root was cancelled at
+    # this 240-minute cap on the integrated branch although every suite passes locally. The root is therefore split
+    # into three shards (tools/offline_test_weights.json): each shard is its own matrix leg and its own job with this
+    # same 240-minute cap, holds about a third of the suite time (about 4,600 s each), and every suite is in exactly one
+    # shard. The split is a fixed function of the suite paths and their weights; a new suite not yet in the weights file
+    # gets a default weight and still lands in exactly one shard. No suite is skipped, no cap is raised and no check is
+    # relaxed: all three shards must pass, and ci-ok below fails if any leg failed, was skipped or was cancelled.
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
-        root: ${{ fromJSON(needs.plan-tests.outputs.roots) }}
+        include: ${{ fromJSON(needs.plan-tests.outputs.matrix) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -144,18 +165,29 @@ jobs:
         # Jinja2: home-assistant/tests/test_ecco_dump_to_grid_schedule_package.py evaluates the package's own templates.
         run: python -m pip install --disable-pip-version-check -r requirements-ci.txt
 
-      - name: Run every offline suite under this root
+      - name: Run every offline suite of this root or shard
         env:
           TEST_ROOT: ${{ matrix.root }}
-          # registry/tests (two hours) and home-assistant/tests (two and a half hours: its Gentle package suite runs 202 mutants and needed more than the 90-minute cap on 17 Dec; the other 55 suites finish in about two hours in total on two workers) need extra per-suite headroom; all other roots keep the existing 90-minute cap.
-          SUITE_TIMEOUT_SECONDS: ${{ matrix.root == 'registry/tests' && '7200' || (matrix.root == 'home-assistant/tests' && '9000' || '5400') }}
+          # "K/N": which shard of the root this leg runs; "1/1" for a root that is not split. The runner exits 2 and runs
+          # nothing if N is not the shard count tools/offline_test_weights.json declares for the root.
+          TEST_SHARD: ${{ matrix.shard }}
+          # Per-suite timeout, by root (the table is keyed by root, so every shard of a root has the same value):
+          # registry/tests two hours (7200 s); home-assistant/tests three and a half hours (12600 s: its Gentle charge
+          # package suite runs 202 mutants, needed more than the 90-minute cap on 17 Dec and takes about 4,100 s on a
+          # fast local machine); all other roots keep the existing 90-minute cap (5400 s). 12600 s is 210 minutes, which
+          # with about 5 minutes of set-up fits the 240-minute job cap for a suite that starts at once; a suite that
+          # starts more than about 25 minutes into a job could still meet the job cap before its own timeout, and the
+          # job would then fail, with no suite skipped and no check relaxed. Splitting home-assistant/tests into shards
+          # shortens each job's total run time, it does not change any per-suite timeout or the job cap.
+          SUITE_TIMEOUT_SECONDS: ${{ matrix.root == 'registry/tests' && '7200' || (matrix.root == 'home-assistant/tests' && '12600' || '5400') }}
           # registry/tests/test_fallback_save_durable.py spreads its fixed list of independent work items over this many spawn
           # worker processes (its default is 4). Scheduling only: the items, the merge of their results and every check are the
           # same for any count, and an unusable pool still runs every item in-process. The hosted runner has 4 vCPUs shared by
           # two suites at once (--parallel 2), so 4 workers oversubscribe it; 2 leave the co-scheduled suite its share.
           ECCO_DURABLE_WORKERS: '2'
-        # Runs all suites to completion (no stop at first failure); fails if the root is unlisted or has no tests.
-        run: python tools/run_offline_tests.py --root "$TEST_ROOT" --parallel 2 --timeout "$SUITE_TIMEOUT_SECONDS"
+        # Runs all suites of the shard to completion (no stop at first failure); fails if the root is unlisted or has no
+        # tests, or if the shard does not match the weights file.
+        run: python tools/run_offline_tests.py --root "$TEST_ROOT" --shard "$TEST_SHARD" --parallel 2 --timeout "$SUITE_TIMEOUT_SECONDS"
 
   firmware-compile:
     name: Firmware (${{ matrix.name }})

@@ -898,6 +898,22 @@ check("strategy: the shared mapping carries tariff_ready, next_day_min_rate and 
       {k: strategy_cards_all[0]["entities"].get(k) for k in ("tariff_ready", "next_day_min_rate", "next_day_max_rate")}
       == {"tariff_ready": "binary_sensor.ecco_next_day_tariff_ready", "next_day_min_rate": "sensor.ecco_next_day_minimum_import_rate", "next_day_max_rate": "sensor.ecco_next_day_maximum_import_rate"}
       and all(c["entities"] == strategy_cards_all[0]["entities"] for c in strategy_cards_all) and len(strategy_cards_all) == 3)
+# --- (e2) 23 Dec 2026 (ramp23): the five optional Gentle keys of the strategy card are WIRED, with exactly the right ids, on every strategy card. An unwired gentle_readiness_held silently brings back the 5 second "not ready" flicker every minute
+GENTLE_KEYS = {"gentle_automation": "input_boolean.ecco_gentle_automation_enabled", "gentle_unattended": "input_boolean.ecco_gentle_unattended_allowed",
+               "gentle_readiness": "sensor.ecco_readiness_gentle", "gentle_readiness_held": "sensor.ecco_readiness_gentle_display", "gentle_scheduler": "automation.ecco_gentle_nightly_start"}
+check("strategy: every strategy card wires the five Gentle keys with exactly these ids (gentle_readiness the RAW readiness sensor, never the _display twin; gentle_readiness_held the _display twin) and still names gentle_auto_inputs",
+      len(strategy_cards_all) == 3 and all({k: c["entities"].get(k) for k in GENTLE_KEYS} == GENTLE_KEYS and c["entities"].get("gentle_auto_inputs") == "sensor.ecco_gentle_auto_inputs" for c in strategy_cards_all),
+      str([{k: c["entities"].get(k) for k in GENTLE_KEYS} for c in strategy_cards_all][:1]))
+check("strategy: the five keys are in the generated Production file text, in the one shared strategy mapping (anchor strategy_entities), and gentle_readiness is not the _display sensor",
+      all(f"{k}: {v}" in prod_text for k, v in GENTLE_KEYS.items()) and prod_text.count("gentle_readiness_held: sensor.ecco_readiness_gentle_display") == 1 and "gentle_readiness: sensor.ecco_readiness_gentle_display" not in prod_text)
+# --- (e3) the Exporting card's four export-limit sources: wired exactly as the generator's switch says (off until the coordinator has read both gate sensors live)
+LIMIT_IDS = {"limits_state": "sensor.ecco_dump_limits_state", "ceiling_assessment": "sensor.ecco_dump_ceiling_assessment", "schedule_power_cap": "sensor.ecco_schedule_dump_power_cap", "schedule_gate": "sensor.ecco_schedule_gate_dump"}
+ts_limits = (REPO / "frontend" / "ecco-exporting-card" / "src" / "model" / "limits.ts").read_text(encoding="utf-8")
+check("exporting: the generator's four limit sources are exactly the card's LIMIT_SOURCE_IDS (a rename in the card cannot slip past the dashboard)",
+      B.EXPORTING_LIMIT_SOURCES == LIMIT_IDS and all(f'{k}: "{v}"' in ts_limits for k, v in LIMIT_IDS.items()) and isinstance(B.WIRE_EXPORTING_LIMIT_SOURCES, bool))
+check("exporting: the four limit sources are wired on the Exporting card exactly when WIRE_EXPORTING_LIMIT_SOURCES is True (all four with these ids), and on no card when it is False (an unread gate sensor would hold every Dump arm)",
+      all(({k: exporting_cards[0]["sources"].get(k) for k in LIMIT_IDS} == LIMIT_IDS) if B.WIRE_EXPORTING_LIMIT_SOURCES else all(k not in exporting_cards[0]["sources"] for k in LIMIT_IDS) for _ in [0]),
+      str({k: exporting_cards[0]["sources"].get(k) for k in LIMIT_IDS}))
 # --- (f) ONE tariff view ---
 all_cards = [c for v in prod["views"] for sec in v["sections"] for c in sec["cards"]] + [c for f in folds for c in f["cards"]]
 names = [c.get("name") for c in all_cards]

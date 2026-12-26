@@ -46,6 +46,22 @@ The pill says **Ready** only when an export could really start. A start conditio
 
 The optional start conditions are `sources:` keys (all entity ids, none defaulted): `telemetry_online` (must read on), `configuration_online` (on), `time_trusted` (on), `rtc_correction` (off), `manual_write` (off) and `start_gate` (the Home Assistant export start gate, `binary_sensor.ecco_export_start_allowed`, when that package is installed: it must read on, and its `blocked_by` list is said in words). The optional top-level `device:` (the dongle's name, the same as the Charging card's) lets the card read the six inverter slots for the charging-slot rule above.
 
+### The export limits (23 Dec 2026)
+
+Four optional `sources:` keys let the card show and judge the Dump to Grid limits (entity ids, none defaulted):
+`limits_state` (`sensor.ecco_dump_limits_state`: VALID, NOT CONFIGURED, INVALID ...; its attributes carry the permitted export and the power ceiling),
+`ceiling_assessment` (`sensor.ecco_dump_ceiling_assessment`: above, at or below the owner's proven level), `schedule_power_cap`
+(`sensor.ecco_schedule_dump_power_cap`: the most a scheduled export may ask for, in watts; the card applies it to Start now as well and calls it the **export power
+cap**) and `schedule_gate` (`sensor.ecco_schedule_gate_dump`: CLEAR or the first reason Home Assistant would switch an armed schedule off). A source that is not given
+is not judged, so an old configuration reads exactly as before; a source that IS given and cannot be read, is not set, or says the limits are not in order keeps the
+Ready badge, Start and Arm schedule off. The card only shows and checks: the dongle and the Home Assistant schedule gate stay the real limits. A 3000 W Dump needs a
+power cap of 3000 W, which needs the dongle's Max Grid Export at 3100 W or more (the cap is the export limit less the larger of 100 W and 3 percent) and 3100 W must be
+a figure the site may really export; with an export limit of 3000 W the cap is 2900 W. A power ceiling of 3100 W reads "Above proven level" until a supervised test is recorded.
+**The dashboard generator does NOT wire these four sources yet** (`WIRE_EXPORTING_LIMIT_SOURCES = False` in `home-assistant/dashboards/build_product_dashboards.py`): the gate
+package that creates the last two sensors is not installed on the house, and a configured source that cannot be read would hold every Arm schedule. Wire them (set the
+constant to True, rebuild the dashboards, run the dashboard suite) only after both gate sensors have been read live, and deploy the dashboards with or after the gate package.
+The commented lines at the end of `examples/ecco-exporting-example.yaml` show the four keys.
+
 ### The start panel on a phone (`phone_fold: true`, HA7)
 
 An opt-in option (default off, so an existing dashboard is drawn exactly as before). While the card is open and its OWN width is under 600 px on a page that is itself under 600 px (the Exporting card sits in a 400 to 500 px dock of the scene shell on a tablet and a desktop page, and is NOT a phone there; one constant shared with the other folds,

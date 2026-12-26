@@ -95,9 +95,9 @@ test("the off state: nothing requested, the inverter's own limit named, no 'ECCO
   const m = run(liveOff());
   const req = row(m, "requested");
   assert.equal(req.value, "None");
-  assert.equal(req.note, "ECCO is not asking for a current. The inverter charges on its own schedule, up to its limit of 185 A.");
+  assert.equal(req.note, "ECCO is not asking for a current. The inverter charges on its own schedule in any time slot that has grid charging ticked, up to its limit of 185 A.");
   assert.equal(row(m, "actual").value, "No charge measured");
-  assert.equal(m.hero.why.rate, "ECCO is not choosing a rate. Gentle Charging is off, so the inverter charges on its own schedule, up to its limit of 185 A.");
+  assert.equal(m.hero.why.rate, "ECCO is not choosing a rate. Gentle Charging is off, so the inverter charges on its own schedule in any time slot that has grid charging ticked, up to its limit of 185 A.");
   assert.equal(row(m, "rate").value, m.hero.why.rate);
   const need = m.hero.inUse.switchOn;
   assert.ok(need);

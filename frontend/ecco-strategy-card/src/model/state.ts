@@ -130,8 +130,10 @@ export interface TargetLine {
 /**
  * The one line that compares the advice with the target Gentle will use (data map A03, D02). It says which one is used only when the basis sensor
  * says so; otherwise it states both and points at the Gentle card. Intelligence never changes the target unless the owner chose assisted mode.
+ * `gentleRuns` is false when ECCO is not simply set to start Gentle (it only checks at the opening, the switch is off, not ready, unreadable, needs you): the lines that say "Gentle will use" are then
+ * replaced by one that says the target is used only if Gentle runs, so the line never promises a charge the settings do not back.
  */
-export function targetLine(states: States, cfg: StrategyConfig, advicePct: number, windows: WindowsRead): TargetLine {
+export function targetLine(states: States, cfg: StrategyConfig, advicePct: number, windows: WindowsRead, gentleRuns = true): TargetLine {
   const e = cfg.entities;
   const effective = e.gentle_target ? readNumber(states, e.gentle_target) : null;
   const basis = e.gentle_target_basis ? readText(states, e.gentle_target_basis) : null;
@@ -139,12 +141,14 @@ export function targetLine(states: States, cfg: StrategyConfig, advicePct: numbe
   const used = effective !== null && effective >= 0 && effective <= 100 ? effective : null;
   const a = Math.round(advicePct);
   const same = (x: number | null): boolean | null => (x === null ? null : Math.round(x) !== a);
+  const ifRuns = (x: number): string => fill(COPY.state.planned.ifGentleRuns, { advice: a, target: Math.round(x) });
   if (basis === "CONFIGURED" && used !== null) {
-    return used === advicePct || Math.round(used) === a ? { line: fill(COPY.state.planned.agree, { advice: a, target: Math.round(used) }), differs: false } : { line: fill(COPY.state.planned.usesYours, { advice: a, target: Math.round(used) }), differs: true };
+    if (used === advicePct || Math.round(used) === a) return { line: fill(COPY.state.planned.agree, { advice: a, target: Math.round(used) }), differs: false };
+    return { line: gentleRuns ? fill(COPY.state.planned.usesYours, { advice: a, target: Math.round(used) }) : ifRuns(used), differs: true };
   }
-  if (basis === "INTENT_ACCEPTED" && used !== null) return { line: fill(COPY.state.planned.usesAdvice, { advice: a, used: Math.round(used) }), differs: same(used) };
-  if (basis === "INTENT_CLAMPED" && used !== null) return { line: fill(COPY.state.planned.usesClamped, { advice: a, used: Math.round(used) }), differs: same(used) };
-  if (basis === "INTENT_INVALID_FALLBACK" && used !== null) return { line: fill(COPY.state.planned.usesYoursFallback, { advice: a, target: Math.round(used) }), differs: same(used) };
+  if (basis === "INTENT_ACCEPTED" && used !== null) return { line: gentleRuns ? fill(COPY.state.planned.usesAdvice, { advice: a, used: Math.round(used) }) : ifRuns(used), differs: same(used) };
+  if (basis === "INTENT_CLAMPED" && used !== null) return { line: gentleRuns ? fill(COPY.state.planned.usesClamped, { advice: a, used: Math.round(used) }) : ifRuns(used), differs: same(used) };
+  if (basis === "INTENT_INVALID_FALLBACK" && used !== null) return { line: gentleRuns ? fill(COPY.state.planned.usesYoursFallback, { advice: a, target: Math.round(used) }) : ifRuns(used), differs: same(used) };
   // no usable Gentle target (Gentle is off, or its target cannot be read): the number that is left is the inverter schedule's own, never "your Gentle target"
   if (used === null && slot !== null) return { line: fill(COPY.state.planned.scheduleOnly, { advice: a, target: Math.round(slot) }), differs: same(slot) };
   if (used !== null) return { line: fill(COPY.state.planned.unsure, { advice: a, target: Math.round(used) }), differs: same(used) };
@@ -152,10 +156,10 @@ export function targetLine(states: States, cfg: StrategyConfig, advicePct: numbe
 }
 
 /** The expected-energy line of a planned day: grid import and solar, each only when it is known. */
-export function expectedLine(gridKwh: number | null, solarKwh: number | null): string | null {
+export function expectedLine(gridKwh: number | null, solarKwh: number | null, solarUncorrected = false): string | null {
   const parts: string[] = [];
   if (gridKwh !== null) parts.push(fill(COPY.state.planned.partImport, { x: gridKwh.toFixed(1) }));
-  if (solarKwh !== null) parts.push(fill(COPY.state.planned.partSolar, { x: solarKwh.toFixed(1) }));
+  if (solarKwh !== null) parts.push(fill(solarUncorrected ? COPY.state.planned.partSolarUncorrected : COPY.state.planned.partSolar, { x: solarKwh.toFixed(1) }));
   return parts.length ? fill(COPY.state.planned.expected, { parts: parts.join(", ") }) : null;
 }
 

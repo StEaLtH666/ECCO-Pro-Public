@@ -186,7 +186,7 @@ CUT = ST + 2405                                 # the dongle power cut, 12:40:05
 WARMUP = 120                                    # a warm dongle (polled sensors sampled; FPS1 needs the limit)
 IDLE = H.BusModel(windows=[])
 RR = ds.Durable.MARKER_RESTORE_REQUIRED
-ORIG = dict(L.SITE["original"])
+ORIG = dict(H.COUPLED_ORIGINAL)   # SITE original; the slot targets at H.SLOT_TARGET_LAB on a tree with the Dump slot-target arm check
 E_BLOCKER = "sensor.ecco_schedule_restore_blocker"
 NOTIFY = "persistent_notification.create"
 MIRRORS = {"a": {"first": "fp", "second": "dump", "tag": "fp.valid", "owner": (S.E_DUR, 40)},

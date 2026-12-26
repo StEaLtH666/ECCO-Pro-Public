@@ -371,6 +371,101 @@ check("VD-01: session on: the attended list, the Skip tonight sentence, unchange
 check("VD-01: no template error and no warning of the model in the session-off worlds", n.s.template_errors == [] and n.s.warnings == [], str((n.s.template_errors[:2], n.s.warnings[:2])))
 
 # ======================================================================================================================================================
+T.section("5c ramp23 (ha-fixes): a brief flicker between the readiness check and the start itself no longer loses the night")
+# The nightly start reads the readiness (after its own bounded wait), then asks the real guarded start, which reads the readiness AGAIN. A readiness blocker that flickers for a few seconds
+# in between (the live comparison, the import data, the plan inputs) made the guarded start refuse with NOT_READY, which was a BLOCK: no retry, the night was lost. NOT_READY is now a WAIT
+# (the existing single retry after 5 minutes, every condition read again) when EVERY blocker in the refusal text is LIVE_NOT_MATCH, PLAN_INVALID or IMPORT_DATA_UNTRUSTED; anything else stays a BLOCK.
+FLICK = "binary_sensor.ecco_readiness_live_match"
+NIGHT_ID = "ecco_gentle_nightly_start"
+
+
+def flicker_world(extra=(), back_after: float | None = 5.0, **kw):
+    """A night in which the FIRST call of the real guarded start sees the given blockers (the readiness the nightly itself read a moment before was ready); they come back after back_after seconds."""
+    n = Night(delay=0.0, **kw)
+    ready_for_night(n)
+    sc = n.s.scripts[GUARD]
+    orig = sc.start
+    seen = {"n": 0, "result": []}
+    items = ((FLICK, "off", "on"),) + tuple(extra)
+
+    def start(variables, on_done=None):
+        seen["n"] += 1
+        if seen["n"] == 1:
+            for ent, bad, _good in items:
+                n.s.set(ent, bad)
+            if back_after is not None:
+                def back():
+                    for ent, _bad, good in items:
+                        n.s.set(ent, good)
+                n.s.after(back_after, back)
+        return orig(variables, on_done)
+    sc.start = start
+    return n, seen
+
+
+def first_refusal(n) -> str:
+    """The text the real guarded start wrote for the first request (the history of the last-result helper)."""
+    return next((s for _t, e, s in n.s.history if e == LASTR and s.startswith("REFUSED")), "")
+
+
+n, seen = flicker_world()
+n.run_to("00:50")
+fr = first_refusal(n)
+check("5c: the real guarded start refuses the first request with NOT_READY and names ONLY the flickering blocker (the text the nightly start classifies)",
+      fr.startswith("REFUSED NOT_READY - ") and "(blocked by LIVE_NOT_MATCH), so nothing was started" in fr, fr)
+check("5c: a 5 second LIVE_NOT_MATCH flicker costs one request, the single retry 5 minutes later starts the night (second request only, one plan, one press), no alarm",
+      seen["n"] == 2 and n.started() and n.result().startswith("STARTED - on the second request") and len(n.plan_calls) == 1 and len(n.press) == 1
+      and all(a["level"] == "INFO" for a in n.alerts()), f"{seen['n']} {n.result()!r} {n.alerts()}")
+n, seen = flicker_world(extra=((f"binary_sensor.{D}_ecco_import_data_trusted", "off", "on"),))
+n.run_to("00:50")
+check("5c: LIVE_NOT_MATCH and IMPORT_DATA_UNTRUSTED together (both brief) are retried once and start the night", seen["n"] == 2 and n.started() and n.result().startswith("STARTED - on the second request"), f"{seen['n']} {n.result()!r} {first_refusal(n)!r}")
+n, seen = flicker_world(extra=((f"binary_sensor.{D}_ecco_urm_ready", "off", "on"),))
+n.run_to("00:50")
+fr = first_refusal(n)
+check("5c: a brief blocker TOGETHER with another one (the recovery manager is not ready) stays a BLOCK: one request, no retry, BLOCKED, the night does not start, the owner is told it is blocked",
+      "URM_NOT_READY" in fr and seen["n"] == 1 and not n.started() and n.result().startswith("BLOCKED NOT_READY") and n.plan_calls == [] and n.press == []
+      and any("is blocked" in a["text"] for a in n.alerts()), f"{seen['n']} {n.result()!r} {fr!r}")
+n, seen = flicker_world(back_after=None)
+n.run_to("00:50")
+check("5c: a LIVE_NOT_MATCH that does NOT go away: the retry is not made (the readiness is read again and is not ready), GAVE UP, nothing asked of the dongle, and the phone text says there was no second try",
+      seen["n"] == 1 and not n.started() and n.result().startswith("GAVE UP") and "was not possible" in n.result() and n.plan_calls == [] and n.press == []
+      and any("no second try" in a["text"] and "did not start" in a["text"] for a in n.alerts()), f"{seen['n']} {n.result()!r} {n.alerts()}")
+n, seen = flicker_world(back_after=400.0)
+n.run_to("00:50")
+check("5c: a blocker that is still there when the retry is due (back after 400 s) is not retried either: one request, GAVE UP, no start", seen["n"] == 1 and not n.started() and n.result().startswith("GAVE UP"), f"{seen['n']} {n.result()!r}")
+check("5c: no template error and no warning of the model in the flicker worlds", n.s.template_errors == [] and n.s.warnings == [], str((n.s.template_errors[:2], n.s.warnings[:2])))
+# the REAL text of every NOT_READY refusal through the REAL classification template of the package
+NIGHT_DOC = package("ecco_gentle_nightly")
+
+
+def _find(node, key):
+    if isinstance(node, dict):
+        if key in node:
+            return node
+        for v in node.values():
+            r = _find(v, key)
+            if r is not None:
+                return r
+    elif isinstance(node, list):
+        for v in node:
+            r = _find(v, key)
+            if r is not None:
+                return r
+    return None
+
+
+VARS = _find([a for a in NIGHT_DOC["automation"] if a["id"] == NIGHT_ID], "reason_class")
+for label, setup, want in (("LIVE_NOT_MATCH only", lambda w: w.s.set(FLICK, "off"), "WAIT"),
+                           ("LIVE_NOT_MATCH and the recovery manager not ready", lambda w: (w.s.set(FLICK, "off"), w.s.set(f"binary_sensor.{D}_ecco_urm_ready", "off")), "BLOCK"),
+                           ("supervision not stable only", lambda w: w.s.set(f"sensor.{D}_ecco_supervision_supervised_s", "300"), "BLOCK")):
+    n, before = guarded("clear", extra=setup)
+    text = n.s.state(LASTR)
+    rv = {"result": text, "started": False}
+    reason = str(n.s.render_native(VARS["reason"], rv)).strip()
+    cls = str(n.s.render_native(VARS["reason_class"], dict(rv, reason=reason))).strip()
+    check(f"5c: the real refusal text for {label} ({text[:70]!r}) is classified {want} by the package's own template", text.startswith("REFUSED NOT_READY - ") and cls == want, f"{reason} {cls} {text!r}")
+
+# ======================================================================================================================================================
 T.section("6 hafix round 3: H2-NS-01, a Home Assistant that starts AFTER the window opened tells the missed night")
 # H2-NS-01 (isolated real Home Assistant run, 15 Dec 2026, MEASURED on clocks 00:30:09 / 00:30:44): when Home Assistant was not running at the due minute the nightly start did not run (no
 # trace), nothing started (R9, correct) and NOTHING told the owner. The new automation ecco_nightly_missed_told tells it once, after the nightly start's own run can no longer be in flight.

@@ -444,3 +444,17 @@ Home Assistant package, firmware, deployment, registry data, Intelligence or ecc
 them as not part of the pub0-era folder. With `plan.reserve_panel` absent the card renders exactly as before (golden renders, and a parity run of the new sources against the live
 bundle's sources over the card's fixtures); the panel calls one script and the plan call allow-list still refuses it. The one pin that changes is not in the chain: the caller allow-list
 of `home-assistant/tests/test_ecco_reserve_control.py` section [7] goes from EMPTY to exactly `src/plan/reserveActions.ts` (a deliberate, owner-visible change).
+
+## What rmp23 changed
+
+`rmp23` (`registry/tests/_rmp23_scope.py`) declares the ramp-up integration wave of 23 Dec 2026: six reviewed lane branches (ha-fixes, timed-sessions, session-cards, charging-card, strategy-card, solar-skill) merged one at a time on public main `e5367727`
+with no conflict. Chain-pinned edit: `deployment/ha-manifest.yaml` (one stanza and its comment for the new read-only package `ecco_session_outcome_alerts.yaml`, and the schedule gate's comment names the third figure of the Dump power cap). Frozen edits (PEX):
+the Dump to Grid schedule package (the retry of two brief firmware refusals and the arm check on the slot targets), the Free Power schedule package (the retry of three brief firmware refusals), the profile actions package (a whole-number event
+number for Re-activate and Accept), `test_ecco_dump_to_grid_schedule_package.py` (the checks for the new Dump text) and `test_failback_shadow_evaluator.py` (its Z11 proof declares a second class of read-only readers of the two schedule result helpers:
+a reader that also wakes on a change of one, as the entity_id of a state trigger; the session outcome alerts package is the one member, every other occurrence of a helper id is still refused, the first reader class still refuses a trigger, and new
+positive and negative controls pin both). ADDED: the new package and its suite, the PV skill gate documents, tests and tool, the Exporting card's limits module and the scope module. Nothing else is chain-pinned or frozen and edited. Every change only
+refuses more, retries a brief refusal inside the same limit or says it in plainer words; no firmware, registry data, ecco_core or Modbus operation changes and nothing is installed.
+
+Older suites that read the changed packages: `test_ha_r9_missed_runs.py` reads the package as of `sup1` (one declared `_pex.as_of` call, ledger entry added) before undoing r9, because the new Dump arm branch repeats one anchor of r9's reverter. The assurance lab
+has a third source generation, `ramp23` (`_lab_trace.GENERATIONS`; its overlay documents are in `registry/tests/assurance_lab/corpus/ramp23/`, re-recorded with `rerecord_corpus.py --generation ramp23`): a coupled world now publishes the six slot target
+sensors (registers 268 to 273) and starts them at the synthetic value `SLOT_TARGET_LAB` (10), because the new Dump arm check refuses a slot target at or above the Stop SOC and the lab's synthetic 20 equals the Stop SOC 20 % of its Dump runs.

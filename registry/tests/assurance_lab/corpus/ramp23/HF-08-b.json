@@ -1,0 +1,107 @@
+{
+  "actions": [
+    {
+      "args": {
+        "dom": "fp",
+        "minutes": 30,
+        "power_w": 3000,
+        "start_local": "2027-03-28 01:30:00"
+      },
+      "at_s": 60,
+      "do": "arm_schedule"
+    },
+    {
+      "args": {
+        "seconds": 5400
+      },
+      "at_s": 60,
+      "do": "run_for"
+    }
+  ],
+  "classification": "FINDING-NEW",
+  "confidence": "medium",
+  "expect": [
+    {
+      "args": {
+        "dom": "fp"
+      },
+      "observe": "last_result",
+      "op": "==",
+      "value": "REJECTED - the start time is a skipped, repeated or unreadable local time (clock change); pick another time"
+    },
+    {
+      "args": {
+        "entity": "input_boolean.ecco_free_power_schedule_armed"
+      },
+      "observe": "ha_state",
+      "op": "==",
+      "value": "off"
+    }
+  ],
+  "failure_outcome": "the run happens one hour away from the typed wall time (02:30 BST under fold=0; 00:30 GMT under fold=1) with no warning; the ARMED text echoes the typed 01:30",
+  "finding_priority": "P3",
+  "grade": "VERIFIED",
+  "id": "HF-08-b",
+  "invariant": "INV-DST-OWNER-START",
+  "notes": "severity diagnostics / UX, low (no safety or availability impact; cost negligible and tariff-dependent); the DGS1 instance is under the SG-25 operational restriction; HA gap semantics are an ASSUMPTION (zoneinfo fold=0: pre-transition offset), INFERRED for live HA On a tree with R9 (PR 58) this document pins the CLOSURE of the finding it belongs to: the arm is REFUSED with the clock-change text and nothing starts (the base-tree expectations are in corpus/).",
+  "ownership": "owner arms the Free Power schedule for a wall time the spring-forward night skips; FPS1 time trigger and firmware START; synthetic 30 min / 3000 W",
+  "scenario_priority": "P1",
+  "schema": "ecco-assurance-lab-replay/v0",
+  "seed": 0,
+  "smallest_safe_repair_scope": "FPS1 arm validation only (HA templates, refusal only, no firmware change): refuse a nonexistent local start with a DST-specific message, detected by a round trip of the resolved instant against the typed HH:MM, which does not depend on the fold convention",
+  "source_anchors": [
+    {
+      "line_at_record": 716,
+      "path": "home-assistant/packages/ecco_free_power_schedule.yaml",
+      "text": "at: input_datetime.ecco_free_power_schedule_start"
+    },
+    {
+      "line_at_record": 374,
+      "path": "home-assistant/packages/ecco_free_power_schedule.yaml",
+      "text": "(attempt {{ repeat.index }}; ends by {{ (window_end | float(0)) | timestamp_custom('%H:%M') }})"
+    },
+    {
+      "line_at_record": 699,
+      "path": "home-assistant/packages/ecco_free_power_schedule.yaml",
+      "text": "ARMED - {{ states('input_datetime.ecco_free_power_schedule_start') }}"
+    }
+  ],
+  "source_digests": {
+    "firmware/ecco_clock_dongle_stage3_4_free_power.yaml": "ed881ac6a62cf6e4a8fe1cee6c77f2daf49da693be55e46402fd74b1f26dd9e6",
+    "firmware/include/ecco_durable_snapshot.h": "d57cd3b5b951b97e45872be4485c63beec58f604db08ef33fb660b8251e871af",
+    "home-assistant/packages/ecco_dump_to_grid_schedule.yaml": "234d3ebe2e5f4b767179d821df054fa7842f7f02257491543e447e8665446b5e",
+    "home-assistant/packages/ecco_free_power_schedule.yaml": "4b3d0c3c24305287a088b0c98b601af1062faf3d612deb214eb38fbdd481b6a8",
+    "home-assistant/packages/ecco_runtime_config.yaml": "7ee9355cf0489c2af23955d6b026bef6ae77a3349d60a7e36f47a03187b40e2a",
+    "home-assistant/packages/ecco_schedule_manual_restore.yaml": "ddc731548f465eae04c09386f07bd84a724b2b533c05ccfc3675f991f37a462d",
+    "home-assistant/tests/_ha_dump_sim.py": "484ea5559c7a060f63af39eaafb9cafa6cdba0051759bff1ddb124f6a3481512",
+    "home-assistant/tests/_ha_script_sim.py": "bd11183b53d41fbe42836f78aacc5e2b7454bb248e826fbbfaeeb8a444e2f4df",
+    "registry/ecco_r1_contract.py": "4bd62defc69fa82b164aebb7bbad64610392b066e4f62137c7852ac669c94ad5",
+    "registry/fallback_durable.py": "94d3979c63940b072455492c4f6a9c40613fbe0666d98818a3e1748124914e5d",
+    "registry/fallback_profile.py": "0c139987fc0dc5742be430a89632bb6363936f4ba8b6d09913a585802dd97c64",
+    "registry/free_power_recovery_evidence.py": "45217f3688629ed0cb2737a7075e5ecebaf041e3761263ef2f391f89de86a2c0",
+    "registry/free_power_self_partial.py": "2c9cf3e4b52ea9a908b4956b5e960d390d46c7811c232f8b47d3ae4324b1266f",
+    "registry/rtc_policy.py": "641c18554973be5450c6447e59f33fb0fbe5a86cc98bd322e25e629126755c85",
+    "registry/tests/_dump_sim.py": "3851633923c56e2d0efba2cd90e74ab7119971cd6f8b4f4301cbc1694467c6e7",
+    "registry/tests/_dump_v2_evidence_model.py": "a1b873565abe2877f72ef0045296f5ace737506dbec51ef169db4272ac5d2c6c",
+    "registry/tests/_fbb1_engine.py": "563df0575d85c17af3420f837e3eb9a11ba6ee43e66eca7bac65eb01b2ce9d5e",
+    "registry/tests/_fbb1_fbcap.py": "b0083b368a13cd2eb3f7b10dfd592ea740053f73b34176ffb6c5e879796816aa",
+    "registry/tests/_fbb1_types.py": "216f68e6eb8be67d962dc08b854b39692b721046efc4b9c1b64d292d1558caf2",
+    "registry/tests/_fbb1_xpile.py": "253d56d1098116a4d02c262feef5876dbf014698ff4ebc6f998f255184b2720e",
+    "registry/tests/_fbb_harness.py": "79a1068ca50499632aa64d01ba58622ca0cee9c36f335b9eb56ef043e45914f9",
+    "registry/tests/_fbd1_harness.py": "09717e310798d4fc7658a69f5e825e1e49bffa9efdf6d2ee9b763093633a1c2a",
+    "registry/tests/_fbd1_scope.py": "225b3647ec5b90b7f7d6990a0ba1369cb4ea199f6280f27f42153969d3a51a76",
+    "registry/tests/_free_power_action_sim.py": "da49c2d66f9e26757a863f9d52bf02987dd11e83e04fcba9bb8c352f944f4dfc",
+    "registry/tests/_sg01_journal_model.py": "faf73c9a3083bc5a24464731a637e0fff83f3651f2ef5d4cee528ac3fa04730b",
+    "registry/tests/_sg01_recovery_harness.py": "2b045cbed5bc1bd7ff6f58654dd203f4a9d73fa5d6045f3599392b6e877bcd36"
+  },
+  "synthetic": true,
+  "tier": "coupled",
+  "title": "FPS1 armed for the nonexistent 2027-03-28 01:30: armed silently and run one hour from the typed time",
+  "trace_digest": "1c3ebccb9e1cf778b4d9b9ec55d5959be8263da1b18dee33eaa75c43672d774a",
+  "utc_start": "2027-03-28T00:00:00Z",
+  "world": {
+    "bus": {
+      "windows": []
+    }
+  }
+}

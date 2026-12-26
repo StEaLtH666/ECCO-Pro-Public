@@ -9,6 +9,9 @@ Modelled from firmware/ecco_clock_dongle_stage3_4_free_power.yaml, script start_
     attempt (published every 30 s) and publishes "STARTING - taking fresh inverter snapshot";
   - the script is `mode: single`: a press while a start transaction is still running is dropped (no text, the write enable
     is left exactly as it was);
+  - (23 Dec 2026) the firmware's START inhibit refusal is the LAST test of the gate: `inhibits` lists (from, to, reason name) windows in
+    which the gate refuses with 'REJECTED - START refused by a firmware inhibit (<reason>); nothing written' (INHIBIT, kept apart from the
+    literal texts of REJECT because the firmware builds it from the reason name);
   - the transaction ends ACTIVE (a timer ends it after the staged duration), or START FAILED with or without a retained
     snapshot. Measured on 6 Oct 2026 (the scheduled 18:00 BST start): HA pressed at +2.019 s, the gate answered 0.117 s
     later, the transaction took 4.07 s.
@@ -75,6 +78,10 @@ REJECT = {
     "arm": "REJECTED - arm Dump to Grid Write Enable first",
     "bus": "REJECTED - Modbus bus busy with another transaction; try again shortly",
 }
+# 23 Dec 2026 (lane timed-sessions): the firmware's START inhibit refusal. It is the LAST test of the gate (after the arm and the Modbus bus) and its text is built from the reason name
+# (std::string("REJECTED - START refused by a firmware inhibit (") + reason name + "); nothing written"), so it is not one of the literal texts of REJECT above (the suite compares those
+# with the firmware's literal publish_state texts, in order) and is kept apart. A refusal turns the write enable off with no other side effect, like every other refusal.
+INHIBIT = "REJECTED - START refused by a firmware inhibit ({name}); nothing written"
 OUTCOMES = {
     "capture_failed": ("START FAILED - could not capture/durably commit inverter snapshot; nothing written", False),
     "verify_failed": ("START FAILED - verify mismatch or write error; snapshot retained - press End & Restore Now", True),
@@ -119,6 +126,8 @@ class DumpDongle(S.Dongle):
         # fcp2 rework: the export the grid meter shows before START (W, positive = export).
         self.meter_export = 0
         self.tou_slot = 0
+        # 23 Dec 2026: START inhibit windows, (from, to, reason name[, full text]); the full text, when given, replaces the firmware's format (to test text that is NOT the firmware's).
+        self.inhibits: list = []
         self.soc = 80.0
         self.number_log: list = []
         self.drop_numbers = False
@@ -247,6 +256,13 @@ class DumpDongle(S.Dongle):
         d = self.handle_delays[(len(self.press_log) - 1) % len(self.handle_delays)]
         self.w.after(d, self._gate)
 
+    def inhibit_text(self, t: float):
+        """The text of the START inhibit refusal in force at `t`, or None."""
+        for entry in self.inhibits:
+            if entry[0] <= t < entry[1]:
+                return entry[3] if len(entry) > 3 else INHIBIT.format(name=entry[2])
+        return None
+
     def gate_reason(self, t: float):
         """The firmware's else-chain, in its own order (None = the gate passes)."""
         f = self.flags
@@ -262,7 +278,7 @@ class DumpDongle(S.Dongle):
             ("export_unset", self.max_export <= 0), ("export_above", self.power > self.max_export),
             ("export_headroom", self.power > self.max_export - max(100.0, 0.03 * self.max_export)),
             ("meter_export", self.meter_export > self.max_export),
-            ("arm", not self.arm), ("bus", self.bus_busy(t)),
+            ("arm", not self.arm), ("bus", self.bus_busy(t)), ("inhibit", self.inhibit_text(t) is not None),
         )
         return next((k for k, hit in checks if hit), None)
 
@@ -274,7 +290,7 @@ class DumpDongle(S.Dongle):
         reason = self.gate_reason(t)
         self.arm = False
         if reason:
-            text = REJECT[reason].format(slot=self.tou_slot)
+            text = self.inhibit_text(t) if reason == "inhibit" else REJECT[reason].format(slot=self.tou_slot)
             self.presses.append((t, text))
             self._pub(D_STATUS, text)
             self._pub(D_ARM, "off", (self.publish + 0.0003))

@@ -289,6 +289,14 @@ home_assistant_packages:
     destination: /config/packages/ecco_alerts.yaml
     method: ssh_file_copy
     restart_required: true
+  # Session outcome alerts - ramp23 (ha-fixes; NOT installed, NOT LIVE-PROVEN; READ-ONLY). Phone messages for a scheduled Free Power or Dump to Grid run that failed, was missed, ended early, ended, is stuck or still owes a restore: eight alert keys
+  # (ALR_FREE_POWER_RUN, _END, _RESTORE_OWED and _OVERDUE and the four Dump to Grid twins), INFO or WARN only (no ALARM, no CRITICAL, no latch). The ONLY service it calls is script.ecco_alert_raise; it defines no helper and presses, arms, writes and stages nothing. Needs
+  # ecco_alert_helpers.yaml, ecco_alert_scripts.yaml (its reset list names the eight keys) and the two schedule packages (the last-result texts it watches: FAILED, MISSED, BLOCKED, UNCONFIRMED, STARTED, ARMED and STARTING must stay as they are). Install = copy the file and
+  # reload Template entities and Automations; it needs no restart of its own (the bundled install restarts Home Assistant once for the other packages).
+  - source: home-assistant/packages/ecco_session_outcome_alerts.yaml
+    destination: /config/packages/ecco_session_outcome_alerts.yaml
+    method: ssh_file_copy
+    restart_required: false
   # Gentle readiness and LEGACY_WRITERS_RETIRED - wp2a: replaces the per-session arm and the legacy-writer acknowledgement as the START precondition (the old helpers stay, deprecated). Read-only.
   - source: home-assistant/packages/ecco_readiness.yaml
     destination: /config/packages/ecco_readiness.yaml
@@ -325,7 +333,8 @@ home_assistant_packages:
 
   # Schedule gate - wpc2 (NOT installed, NOT LIVE-PROVEN). One restrictive layer IN FRONT of the Free Power and Dump to Grid schedules, which are not edited: while a schedule is ARMED, a set, unknown or unavailable ECCO recovery latch (HA-001),
   # another open lease, or (Dump only) a scheduled power above the cap (the lower of the owner's supervised proven level and the firmware's headroom below its power ceiling: 7760 W at 8000 W) turns the armed helper OFF and writes why; the schedule scripts
-  # treat that as a cancel, also in the middle of a retry. It never presses, stages, writes a register or turns anything on. The firmware's own refusal stays final. Needs ecco_free_power_schedule.yaml, ecco_dump_to_grid_schedule.yaml, ecco_dump_limits.yaml and the
+  # treat that as a cancel, also in the middle of a retry. It never presses, stages, writes a register or turns anything on. The firmware's own refusal stays final. Ramp23 (23 Dec 2026): the Dump cap is now the LOWEST of the proven level, the headroom below the power ceiling and the same
+  # headroom below the dongle's Max Grid Export (2900 W at an export limit of 3000 W; a 3000 W Dump needs an export limit of at least 3100 W that the site may really export; at 0 or unreadable the gate blocks every Dump arm), so the cap is never higher than before. Needs ecco_free_power_schedule.yaml, ecco_dump_to_grid_schedule.yaml, ecco_dump_limits.yaml and the
   # safety package of work package WP2 (the latch); without the latch every armed schedule is disarmed (fail closed). Install with a Home Assistant restart.
   - source: home-assistant/packages/ecco_schedule_gate.yaml
     destination: /config/packages/ecco_schedule_gate.yaml

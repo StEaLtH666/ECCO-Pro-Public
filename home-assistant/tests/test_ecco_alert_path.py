@@ -8,7 +8,7 @@ Every alert trigger of the catalogue and every refusal path is driven against fa
   [3] escalation  critical push (payload), repeat every 30 s until acknowledged, second contact and decision text, acknowledgement stops the repeat and keeps the latch
   [4] raise       the duplicate guard, REPEAT, CLEAR, invalid calls, one broken channel never silences another
   [5] reset       the owner's reset: refused without the statement and while a dangerous condition holds; clears only the alert latches
-  [6] drill       inject, acknowledge, pass and its limits; the path is ready only when nothing is latched; 30-day validity
+  [6] drill       inject, acknowledge, pass and its limits; the path is ready only when nothing is latched; 30-day validity; a WARN from day 23 (ramp23)
   [7] runner      webhook receiver, dead-man timers, session arm, relayed alarm, severity by charging
   [8] resync      60 s after a start or a reload
   [9] never       across every scenario: no esphome call, no button, no switch, no number, no recovery action, no dongle write of any kind
@@ -170,7 +170,7 @@ CONTRACT = {   # key: (level, drafted text with {reason} and {held_back})
     "ALR_SUPERVISOR_LOST": ("WARN", "The commissioning runner stopped reporting. Check the inverter display and the PC."),
     "ALR_DRILL_STALE": ("INFO", "The alert drill has not been run for 30 days. Run it before the next session."),
 }
-ADDED = {"ALR_DONGLE_FLAGS": "ALARM", "ALR_CHARGE_NO_LEASE": "ALARM", "ALR_DRILL": "CRITICAL", "ALR_SUPERVISOR_ALARM": "ALARM", "ALR_READINESS_LOST": "WARN", "ALR_INVENTORY_EXPIRING": "WARN", "ALR_GENTLE_STOPPED": "WARN", "ALR_IMPORT_ELEVATED": "WARN"}
+ADDED = {"ALR_DONGLE_FLAGS": "ALARM", "ALR_CHARGE_NO_LEASE": "ALARM", "ALR_DRILL": "CRITICAL", "ALR_SUPERVISOR_ALARM": "ALARM", "ALR_READINESS_LOST": "WARN", "ALR_INVENTORY_EXPIRING": "WARN", "ALR_GENTLE_STOPPED": "WARN", "ALR_IMPORT_ELEVATED": "WARN", "ALR_DRILL_EXPIRING": "WARN"}
 s = aw()
 s.set_state(f"sensor.{D}_ecco_f4_last_reason", "OWNER_STOP")
 s.set_state(f"sensor.{D}_ecco_recovery_reason", "SUPERVISION_LOST")
@@ -275,6 +275,414 @@ RST, FAULT = f"sensor.{D}_ecco_recovery_state", f"binary_sensor.{D}_ecco_recover
 case("recovery required (PROTECTING)", setv((RST, "PROTECTING"), (REQ, "on")), "ALR_RECOVERY_REQUIRED", "ALARM", "recovery",
      near_misses=[setv((RST, "PROTECTING")), setv((REQ, "on")), setv((REQ, "on"), (RST, "RESTORING")), setv((REQ, "on"), (RST, "RECOVERED"))], clear=setv((REQ, "off"), (RST, "NONE")))
 case("recovery required (PROTECTED)", setv((REQ, "on"), (RST, "PROTECTED")), "ALR_RECOVERY_REQUIRED", "ALARM", "recovery")
+# ramp23 (ha-fixes): a restore the owner asked for says so. The LEVEL stays ALARM (nothing is lowered, delayed or lost), every other reason keeps today's text word for word.
+RRS = f"sensor.{D}_ecco_recovery_reason"
+RREQ_COND = "binary_sensor.ecco_alert_cond_recovery_required"
+OWNER_TEXT = ("ECCO is restoring your saved settings because you asked for a restore (reason OWNER_RESTORE). If you did NOT ask for one, look at the inverter display now. "
+              "Open the Recovery panel.")
+
+
+def old_text(reason: str) -> str:
+    clean = _re0.sub(r"[^A-Za-z0-9_]", "?", reason)[:40]
+    return f"ECCO is protected and waiting (reason {clean}). Automation is blocked until recovery is checked. Open the Recovery panel."
+
+
+check("the owner-restore text is plain ASCII within 200 characters, tells the owner what happened and what to do, and advises no END, Force, Accept, START or raising", W.text_problems(OWNER_TEXT) == []
+      and "you asked for a restore" in OWNER_TEXT and "look at the inverter display" in OWNER_TEXT, str(W.text_problems(OWNER_TEXT)))
+def owner_world(state_, f4=None, reason="OWNER_RESTORE"):
+    """The owner pressed Restore: the reason is showing, the required flag turns on, then the state (the order of the check below is the sensors' own, the raise needs all three)."""
+    s_ = aws()                                           # 65 s after the start: the start-up resync (which re-raises and restarts the escalation clock) is over
+    s_.set_state(RRS, reason)
+    if f4 is not None:
+        s_.set_state(F4S, f4)
+    s_.set_state(REQ, "on")
+    t0_ = s_.t
+    s_.set_state(RST, state_)
+    s_.advance(0.5)
+    return s_, t0_
+
+
+# PROTECTING with the reason OWNER_RESTORE and a readable F4 stop that is not pending: the owner's own restore, told as such
+s, t_flip = owner_world("PROTECTING")
+got = ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")
+check("owner restore (PROTECTING): ONE raise, still an ALARM, with the text that says the owner asked for it, at once (no delay)", len(got) == 1 and got[0]["level"] == "ALARM" and got[0]["text"] == OWNER_TEXT
+      and got[0]["t"] - t_flip <= 2, str(got[:1]))
+check("owner restore (PROTECTING): still a critical push (alarm stream) carrying the same text, a persistent notice and the recovery latch", len(pushes(s, "critical")) >= 1
+      and OWNER_TEXT in str(pushes(s, "critical")[0][3]) and notice(s, "ALR_RECOVERY_REQUIRED") is not None and latches(s)["recovery"] == "on", str(latches(s)))
+s.advance(65)
+check("owner restore (PROTECTING): and it still repeats every 30 s until acknowledged (no loop is lost)", len(pushes(s, "critical")) >= 3, str(len(pushes(s, "critical"))))
+done(s)
+for f4_ in ("NONE", "VERIFIED", "IDLE"):
+    s, _t = owner_world("PROTECTING", f4=f4_)
+    got = ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")
+    check(f"owner restore (PROTECTING, F4 {f4_}): the owner text (a stale VERIFIED from an old stop is normal)", len(got) == 1 and got[0]["text"] == OWNER_TEXT, str(got[:1]))
+    done(s)
+# HF-1 of the review: PROTECTED with the reason OWNER_RESTORE is NEVER a running restore (the firmware keeps the reason when an emergency breaks into an owner restore and the episode ends as PROTECTED):
+# today's text, word for word, which says automation is blocked
+s, _t = owner_world("PROTECTED")
+got = ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")
+check("owner restore reason with PROTECTED: still an ALARM and today's text word for word (automation is blocked), never 'you asked for'", len(got) == 1 and got[0]["level"] == "ALARM"
+      and got[0]["text"] == old_text("OWNER_RESTORE") and "you asked for" not in got[0]["text"] and "Automation is blocked" in got[0]["text"], str(got[:1]))
+done(s)
+# a pending, unconfirmed or unreadable F4 stop means an emergency is in the picture: today's text even in PROTECTING
+for f4_ in ("PENDING", "UNCONFIRMED", "unknown", "unavailable", ""):
+    s, _t = owner_world("PROTECTING", f4=f4_)
+    got = ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")
+    check(f"owner restore reason with PROTECTING and F4 {f4_!r}: today's text word for word, still an ALARM", len(got) == 1 and got[0]["level"] == "ALARM" and got[0]["text"] == old_text("OWNER_RESTORE")
+          and "you asked for" not in got[0]["text"], str(got[:1]))
+    done(s)
+# HF-1 episode: owner restore, then an emergency breaks in (F4 pending), then the episode ends PROTECTED with the reason still OWNER_RESTORE: the running alarm never keeps the owner words
+s, _t = owner_world("PROTECTING", f4="NONE")
+check("owner restore then emergency: starts with the owner text", s.states[RREQ_COND][1]["text"] == OWNER_TEXT and s.state("input_text.ecco_alert_text") == OWNER_TEXT, str(s.states[RREQ_COND][1]))
+s.advance(31)
+s.set_state(F4S, "PENDING")
+s.advance(0.5)
+check("owner restore then emergency (F4 pending): the condition and the running alarm's text go back to today's text at once (no new raise, still ALARM)", s.states[RREQ_COND][1]["text"] == old_text("OWNER_RESTORE")
+      and s.state("input_text.ecco_alert_text") == old_text("OWNER_RESTORE") and len(ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")) == 1 and s.state("input_text.ecco_alert_level") == "ALARM", s.state("input_text.ecco_alert_text"))
+n_before = len(pushes(s, "critical"))
+s.advance(35)
+s.set_state(RST, "PROTECTED")
+s.set_state(F4S, "VERIFIED")
+s.advance(35)
+late = [str(c[3]) for c in pushes(s, "critical")[n_before:]]
+check("owner restore then emergency then PROTECTED: every later critical push carries today's text and none says the owner asked for it", len(late) >= 2 and all(old_text("OWNER_RESTORE") in x and "you asked for" not in x for x in late),
+      str(late[:1]))
+check("owner restore then emergency: the escalation clock was not restarted by the rewrite (the alert age keeps counting, a second contact went out after 60 s)", s.state("input_text.ecco_alert_cause") == "ALR_RECOVERY_REQUIRED"
+      and len([e for e in ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")]) == 1 and any(e["event"] == "ESCALATE" for e in s.events_of("ecco_alert")), str(len(ev(s, "ALR_RECOVERY_REQUIRED", "RAISE"))))
+done(s)
+# the firmware's order (state, required flag, then reason): NO manual REPEAT. The raise reads the old reason; the 2nd and 3rd critical push of the loop carry the corrected text, in both directions
+s = aws()
+s.set_state(RRS, "SUPERVISION_LOST")                 # the previous episode's reason is still showing
+s.set_state(RST, "PROTECTING")
+s.set_state(REQ, "on")                                # the raise: old reason
+s.advance(0.5)
+s.set_state(RRS, "OWNER_RESTORE")                     # the reason arrives
+s.advance(65)
+cp = [str(c[3]) for c in pushes(s, "critical")]
+check("firmware order, old reason then OWNER_RESTORE: the first critical push is the old text (harmless), the second and third carry the owner text, no manual repeat", len(cp) >= 3 and old_text("SUPERVISION_LOST") in cp[0]
+      and OWNER_TEXT in cp[1] and OWNER_TEXT in cp[2], str([x[:60] for x in cp[:3]]))
+check("firmware order: ONE raise only, the raise time unchanged by the rewrite, still an ALARM", len(ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")) == 1 and s.state("input_text.ecco_alert_level") == "ALARM", str(len(ev(s, "ALR_RECOVERY_REQUIRED", "RAISE"))))
+done(s)
+# negative control: with the rewrite automation's trigger lost, the frozen copy of the raise-time text is repeated (the review's finding), so the check above really tests the rewrite
+s = aws()
+for _a in s.automations:
+    if _a.id == "ecco_alert_recovery_text_refresh":
+        _a.disabled.add("0")
+s.set_state(RRS, "SUPERVISION_LOST")
+s.set_state(RST, "PROTECTING")
+s.set_state(REQ, "on")
+s.advance(0.5)
+s.set_state(RRS, "OWNER_RESTORE")
+s.advance(65)
+cp = [str(c[3]) for c in pushes(s, "critical")]
+check("negative control: without the rewrite the second critical push still carries the old text", len(cp) >= 3 and old_text("SUPERVISION_LOST") in cp[1] and OWNER_TEXT not in cp[1], str([x[:60] for x in cp[:3]]))
+done(s)
+s = aws()
+s.set_state(RRS, "OWNER_RESTORE")                     # a stale owner reason from the last episode, then a REAL emergency starts
+s.set_state(RST, "PROTECTING")
+s.set_state(REQ, "on")
+s.advance(0.5)
+s.set_state(RRS, "SAFETY_TRIP")                       # the real reason arrives
+s.advance(65)
+cp = [str(c[3]) for c in pushes(s, "critical")]
+check("firmware order, stale OWNER_RESTORE then a real reason: the owner words are replaced by today's text for that reason in the next pushes", len(cp) >= 3 and OWNER_TEXT in cp[0]
+      and old_text("SAFETY_TRIP") in cp[1] and old_text("SAFETY_TRIP") in cp[2], str([x[:60] for x in cp[:3]]))
+done(s)
+# the rewrite touches only the alarm of this key: another alarm the loop is repeating keeps its own text, an acknowledged one is not rung again
+s = aws()
+s.set_state(REQ, "on")
+s.set_state(RST, "PROTECTING")
+s.advance(0.5)
+s.set_state(F4S, "UNCONFIRMED")                       # a CRITICAL F4 alert takes the loop
+s.advance(0.5)
+cause_before, text_before = s.state("input_text.ecco_alert_cause"), s.state("input_text.ecco_alert_text")
+s.set_state(RRS, "OWNER_RESTORE")
+s.advance(0.5)
+check("a different alert owns the loop: the rewrite leaves its cause and text alone", cause_before == "ALR_F4_UNCONFIRMED" and s.state("input_text.ecco_alert_cause") == cause_before
+      and s.state("input_text.ecco_alert_text") == text_before, f"{cause_before} {s.state('input_text.ecco_alert_cause')}")
+done(s)
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- ramp23 round 2 (HF-2-R1, HF-2-R2, HF-1-R1)
+# The alarm's text is a PURE FUNCTION of the dongle's recovery state, recovery reason and F4 state, read from the dongle's own sensors and recomputed on every change of one of them while the
+# dongle says the alarm's cause holds (required on, state PROTECTING or PROTECTED). The same state gives the same words whatever came before, in both directions, and in BOTH orders in which Home
+# Assistant may serve a dongle change: the template sensors first (the model's own order) and the automations first (the other order; the gate of round 1, read from a template sensor, fails in both).
+import copy as _copy  # noqa: E402
+
+
+def stale_template_order(s_):
+    """The other order Home Assistant may use: an automation sees the dongle's change BEFORE the template sensors have re-rendered (the model's default is the reverse)."""
+    s_.listeners.remove(s_._on_change)
+
+    def _automations_first(kind):
+        if s_.dead:
+            return
+        if kind == "state":
+            for a_ in list(s_.automations):
+                a_.poll(kind)
+            s_.refresh()
+        else:
+            s_.refresh()
+            for a_ in list(s_.automations):
+                a_.poll(kind)
+    s_.listeners.append(_automations_first)
+    return s_
+
+
+def templates_first(s_):
+    return s_
+
+
+ORDERS = (("templates first", templates_first), ("automations first", stale_template_order))
+
+
+def expected_recovery_text(state_, reason, f4):
+    """The reference model of the text: the owner words only for PROTECTING with the reason OWNER_RESTORE and a readable F4 stop that is neither pending nor unconfirmed, else today's text."""
+    owner = reason == "OWNER_RESTORE" and state_ == "PROTECTING" and f4 not in ("PENDING", "UNCONFIRMED", "unknown", "unavailable", "")
+    return OWNER_TEXT if owner else old_text(reason)
+
+
+def kind_of(txt_):
+    return "owner" if "you asked for" in txt_ else ("old" if "Automation is blocked" in txt_ else "other")
+
+
+def refresh_automation(s_):
+    return [a_ for a_ in s_.automations if a_.id == "ecco_alert_recovery_text_refresh"][0]
+
+
+def with_old_gate(s_):
+    """MUTANT: the refresh gate read from the template sensor (the round 1 version) instead of the dongle's own sensors."""
+    a_ = refresh_automation(s_)
+    a_.cfg = _copy.deepcopy(a_.cfg)
+    a_.cfg["conditions"] = [{"condition": "state", "entity_id": RREQ_COND, "state": "on"}, a_.cfg["conditions"][-1]]
+    return s_
+
+
+def without_raise_time_trigger(s_):
+    """MUTANT: the refresh does not also run when the raise time changes (the round 1 version)."""
+    a_ = refresh_automation(s_)
+    a_.cfg = _copy.deepcopy(a_.cfg)
+    a_.triggers = a_.cfg["triggers"]
+    a_.triggers[0]["entity_id"] = [e_ for e_ in a_.triggers[0]["entity_id"] if e_ != "input_datetime.ecco_alert_raised_at"]
+    return s_
+
+
+def real_owner_restore(order, mutate=None):
+    """The dongle's real sequence for an owner restore, in its publish order (state, required flag, reason): PROTECTING, then RESTORING seconds later, before the 30 s ring, no acknowledgement."""
+    s_ = order(aws())
+    if mutate:
+        mutate(s_)
+    s_.set_state(RRS, "SUPERVISION_LOST")               # the previous episode's reason is still showing
+    s_.set_state(RST, "PROTECTING")
+    s_.set_state(REQ, "on")                              # the raise: old reason
+    s_.advance(0.5)
+    s_.set_state(RRS, "OWNER_RESTORE")                   # the reason arrives
+    s_.advance(5)
+    s_.set_state(RST, "RESTORING")                       # the restore is running, well before the first repeat at +30 s
+    s_.advance(65)
+    return s_, [str(c[3]) for c in pushes(s_, "critical")]
+
+
+for _oname, _order in ORDERS:
+    s, cp = real_owner_restore(_order)
+    check(f"HF-2-R1 real owner restore, {_oname}: PROTECTING then RESTORING before the 30 s ring, no acknowledgement: the second and third critical push carry the owner words, none says automation is blocked",
+          len(cp) >= 3 and OWNER_TEXT in cp[1] and OWNER_TEXT in cp[2] and all("Automation is blocked" not in x for x in cp[1:]), str([x[:70] for x in cp[:3]]))
+    check(f"HF-2-R1 real owner restore, {_oname}: ONE raise, still an ALARM, the alarm text stays the owner words after RESTORING, no latch lost",
+          len(ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")) == 1 and s.state("input_text.ecco_alert_level") == "ALARM" and s.state("input_text.ecco_alert_text") == OWNER_TEXT and latches(s)["recovery"] == "on",
+          s.state("input_text.ecco_alert_text"))
+    done(s)
+# negative control: with the round 1 gate (read from the template sensor) the alarming words come back after RESTORING, in the order that serves the templates first too (the template sensors are
+# re-rendered one after the other and an automation can be polled between two of them) and, even more plainly, with the automations first
+for _oname, _order in ORDERS:
+    _s, _cp = real_owner_restore(_order, with_old_gate)
+    check(f"HF-2-R1 negative control ({_oname}): the round 1 gate (template sensor) puts the alarming words back after RESTORING (so the checks above really test the new gate)",
+          len(_cp) >= 3 and "Automation is blocked" in _cp[1] and "Automation is blocked" in _cp[2] and OWNER_TEXT not in _cp[2], str([x[:70] for x in _cp[:3]]))
+    done(_s)
+# later in the same restore: RESTORING, then RECOVERED: nothing more is rewritten, no new raise, the loop is not restarted
+for _oname, _order in ORDERS:
+    s, _cp = real_owner_restore(_order)
+    _n = len(pushes(s, "critical"))
+    s.set_state(RST, "RECOVERED")
+    s.advance(35)
+    check(f"HF-2-R1 {_oname}: RESTORING then RECOVERED: the alarm text is not rewritten to the alarming words and no second raise happens",
+          s.state("input_text.ecco_alert_text") == OWNER_TEXT and len(ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")) == 1 and len(pushes(s, "critical")) >= _n, s.state("input_text.ecco_alert_text"))
+    done(s)
+# an emergency during the RESTORING phase ends the episode as PROTECTED: the key was cleared at RESTORING, PROTECTED raises again as today's text (automation blocked), never the owner words
+for _oname, _order in ORDERS:
+    s = _order(aws())
+    s.set_state(RRS, "OWNER_RESTORE")
+    s.set_state(F4S, "NONE")
+    s.set_state(RST, "PROTECTING")
+    s.set_state(REQ, "on")
+    s.advance(5)
+    s.set_state(RST, "RESTORING")
+    s.advance(5)
+    s.set_state(F4S, "PENDING")
+    s.advance(5)
+    s.set_state(RST, "PROTECTED")
+    s.set_state(F4S, "VERIFIED")
+    s.advance(65)
+    _cp = [str(c[3]) for c in pushes(s, "critical")]
+    check(f"owner restore, RESTORING, then an emergency and PROTECTED ({_oname}): the owner words are followed by today's text, raised again at once as an ALARM, every later push says automation is blocked",
+          len(ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")) == 2 and s.state("input_text.ecco_alert_level") == "ALARM" and len(_cp) >= 3 and kind_of(_cp[0]) == "owner" and all(kind_of(x) == "old" for x in _cp[1:]),
+          str([kind_of(x) for x in _cp]))
+    done(s)
+# the PURE FUNCTION: whatever history led to a state, the running alarm's text (and the condition sensor's) is the reference model's text for it, in both orders, both directions
+_grid = 0
+_grid_bad = []
+for _oname, _order in ORDERS:
+    for _st in ("PROTECTING", "PROTECTED"):
+        for _rs in ("OWNER_RESTORE", "SAFETY_TRIP"):
+            for _f4 in ("NONE", "VERIFIED", "PENDING", "unavailable"):
+                for _hist in (0, 1):
+                    s = _order(aws())
+                    if _hist == 0:          # the firmware's order: state, required flag, then the reason, then the F4 state, then the final state
+                        s.set_state(RRS, "SUPERVISION_LOST")
+                        s.set_state(F4S, "NONE")
+                        s.set_state(RST, "PROTECTING")
+                        s.set_state(REQ, "on")
+                        s.advance(0.5)
+                        s.set_state(RRS, _rs)
+                        s.advance(0.5)
+                        s.set_state(F4S, _f4)
+                        s.advance(0.5)
+                        s.set_state(RST, _st)
+                        s.advance(0.5)
+                    else:                   # a different road: raised in PROTECTED with a stale owner reason, the three values then change in the other order
+                        s.set_state(RRS, "OWNER_RESTORE")
+                        s.set_state(F4S, "VERIFIED")
+                        s.set_state(RST, "PROTECTED")
+                        s.set_state(REQ, "on")
+                        s.advance(0.5)
+                        s.set_state(RST, _st)
+                        s.advance(0.5)
+                        s.set_state(F4S, _f4)
+                        s.advance(0.5)
+                        s.set_state(RRS, _rs)
+                        s.advance(0.5)
+                    _grid += 1
+                    _want = expected_recovery_text(_st, _rs, _f4)
+                    if not (s.state("input_text.ecco_alert_text") == _want and s.states[RREQ_COND][1]["text"] == _want and s.state("input_text.ecco_alert_cause") == "ALR_RECOVERY_REQUIRED"
+                            and s.state("input_text.ecco_alert_level") == "ALARM"):
+                        _grid_bad.append((_oname, _st, _rs, _f4, _hist))
+                    done(s)
+check(f"the alarm text is a pure function of the dongle's state: {_grid} walks (2 orders x 2 states x 2 reasons x 4 F4 states x 2 histories) all end with the reference text, in the alarm and in the condition sensor, still an ALARM",
+      _grid == 64 and not _grid_bad, str(_grid_bad[:3]))
+
+# HF-2-R2: the reason arrives while the raise script is still running (the text was copied, the cause helper is not written yet): the refresh runs again when the raise time is written
+def reason_arrives_during_the_raise(order, mutate=None):
+    s_ = order(aws())
+    if mutate:
+        mutate(s_)
+    s_.set_state(RRS, "SUPERVISION_LOST")
+    s_.set_state(RST, "PROTECTING")
+    _orig = s_.call
+    _fired = []
+
+    def _hooked(service, entity_ids, data):
+        _orig(service, entity_ids, data)
+        if service == "input_text.set_value" and entity_ids == ["input_text.ecco_alert_keys"] and "RECOVERY_REQUIRED" in str(data.get("value")) and not _fired:
+            _fired.append(1)
+            s_.set(RRS, "OWNER_RESTORE")                 # the dongle's reason lands between the raise's keys write and its cause write
+    s_.call = _hooked
+    s_.set_state(REQ, "on")
+    s_.advance(65)
+    return s_, _fired, [str(c[3]) for c in pushes(s_, "critical")]
+
+
+for _oname, _order in ORDERS:
+    s, _fired, cp = reason_arrives_during_the_raise(_order)
+    check(f"HF-2-R2 the reason lands while the raise is running ({_oname}): the alarm text is the owner words and every critical push after the raise carries them (one raise, still an ALARM)",
+          _fired == [1] and s.state("input_text.ecco_alert_cause") == "ALR_RECOVERY_REQUIRED" and s.state("input_text.ecco_alert_text") == OWNER_TEXT and len(cp) >= 3 and all(OWNER_TEXT in x for x in cp[1:])
+          and len(ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")) == 1 and s.state("input_text.ecco_alert_level") == "ALARM", str([x[:60] for x in cp[:3]]))
+    done(s)
+s, _fired, cp = reason_arrives_during_the_raise(templates_first, without_raise_time_trigger)
+check("HF-2-R2 negative control: without the trigger on the raise time the frozen old text is repeated for the whole episode (so the check above really tests the new trigger)",
+      _fired == [1] and len(cp) >= 3 and all("Automation is blocked" in x for x in cp) and s.state("input_text.ecco_alert_text") == old_text("SUPERVISION_LOST"), str([x[:60] for x in cp[:3]]))
+done(s)
+
+# HF-1-R1, STATED LIMIT pinned by a test: an emergency breaks into an owner restore while the record still reads PROTECTING. F4 PENDING: today's text. F4 VERIFIED (state still PROTECTING): the three values are
+# those of a normal owner restore after an old stop, so the owner words come back for the few seconds until the episode ends as PROTECTED (then today's text again, automation blocked)
+for _oname, _order in ORDERS:
+    s = _order(aws())
+    s.set_state(RRS, "OWNER_RESTORE")
+    s.set_state(F4S, "NONE")
+    s.set_state(RST, "PROTECTING")
+    s.set_state(REQ, "on")
+    s.advance(0.5)
+    _seen = [kind_of(s.state("input_text.ecco_alert_text"))]
+    s.advance(31)
+    s.set_state(F4S, "PENDING")
+    s.advance(0.5)
+    _seen.append(kind_of(s.state("input_text.ecco_alert_text")))
+    s.advance(5)
+    s.set_state(F4S, "VERIFIED")
+    s.advance(0.5)
+    _seen.append(kind_of(s.state("input_text.ecco_alert_text")))
+    _limit_text = s.state("input_text.ecco_alert_text")
+    s.advance(5)
+    s.set_state(RST, "PROTECTED")
+    s.advance(0.5)
+    _seen.append(kind_of(s.state("input_text.ecco_alert_text")))
+    check(f"HF-1-R1 stated limit ({_oname}): owner words, then today's text while F4 is pending, the owner words again while F4 reads VERIFIED in PROTECTING, then today's text at PROTECTED",
+          _seen == ["owner", "old", "owner", "old"] and "If you did NOT ask for one, look at the inverter display now" in _limit_text and s.state("input_text.ecco_alert_level") == "ALARM"
+          and len(ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")) == 1, str(_seen))
+    done(s)
+
+for reason in ("SUPERVISION_LOST", "SAFETY_TRIP", "OPERATOR_APPLY", "BOOT_OPEN_OBLIGATION", "PLAN_LOST", "OWNER_STOP", "GRID_LOSS", "PROTECTION_DATA_UNTRUSTED", "OWNER_END_KEEP", "BREACH_AT_FLOOR",
+               "HA_HAZARD", "NONE", "unknown", "unavailable", "", "owner_restore", "OWNER_RESTORED", "XOWNER_RESTORE", "OWNER_RESTORE ", "OWNER RESTORE", "SUPERVISION_LOST_" * 9):
+    s = aw()
+    s.set_state(RRS, reason)
+    s.set_state(REQ, "on")
+    s.set_state(RST, "PROTECTING")
+    s.advance(0.5)
+    got = ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")
+    check(f"reason {reason[:24]!r}: the alarm keeps today's text word for word and stays an ALARM", len(got) == 1 and got[0]["level"] == "ALARM" and got[0]["text"] == old_text(reason)
+          and "you asked for" not in got[0]["text"], str(got[:1]))
+    done(s)
+# the dongle publishes the state BEFORE the reason: the alarm is raised at once with whatever reason is read then, and the condition's text follows the reason a moment later
+s = aw()
+s.set_state(RRS, "SUPERVISION_LOST")                 # the previous episode's reason is still showing
+s.set_state(REQ, "on")
+t_flip = s.t
+s.set_state(RST, "PROTECTING")
+s.advance(0.5)
+got = ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")
+check("state before reason: the alarm is raised at once as an ALARM with the old reason's text (wrong wording for a moment, harmless: nothing is delayed or lowered)", len(got) == 1 and got[0]["level"] == "ALARM"
+      and got[0]["text"] == old_text("SUPERVISION_LOST") and got[0]["t"] - t_flip <= 2, str(got[:1]))
+s.set_state(RRS, "OWNER_RESTORE")                    # the reason arrives
+check("state before reason: when the reason arrives there is still ONE raise (duplicate guard), the condition now carries the owner-restore text and is still an ALARM",
+      len(ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")) == 1 and s.states[RREQ_COND][1]["text"] == OWNER_TEXT and s.states[RREQ_COND][1]["level"] == "ALARM", str(s.states[RREQ_COND][1]))
+s.run_script("ecco_alert_from_condition", {"entity": RREQ_COND, "mode": "REPEAT"})
+s.advance(0.5)
+rep_ev = ev(s, "ALR_RECOVERY_REQUIRED", "REPEAT")
+check("state before reason: the next repeat of the alert carries the corrected text, as an ALARM", rep_ev and rep_ev[-1]["text"] == OWNER_TEXT and rep_ev[-1]["level"] == "ALARM", str(rep_ev[-1:]))
+s.set_state(RRS, "SAFETY_TRIP")                      # and a different reason replaces it again
+check("the condition follows the reason back to today's text for any other reason", s.states[RREQ_COND][1]["text"] == old_text("SAFETY_TRIP") and s.states[RREQ_COND][1]["level"] == "ALARM", str(s.states[RREQ_COND][1]))
+done(s)
+# a stale OWNER_RESTORE while a REAL protective event starts in PROTECTED: still an ALARM, still raised at once, today's text word for word (HF-1: PROTECTED never gets the owner words)
+s = aw()
+s.set_state(RRS, "OWNER_RESTORE")
+s.set_state(REQ, "on")
+s.set_state(RST, "PROTECTED")
+got = ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")
+check("a stale OWNER_RESTORE with a real event in PROTECTED: raised at once as an ALARM with today's text (automation blocked)", len(got) == 1 and got[0]["level"] == "ALARM"
+      and got[0]["text"] == old_text("OWNER_RESTORE"), str(got[:1]))
+done(s)
+# a stale OWNER_RESTORE with PROTECTING (the reason arrives late): the owner text still tells an owner who did NOT ask to look at the display
+s = aw()
+s.set_state(RRS, "OWNER_RESTORE")
+s.set_state(REQ, "on")
+s.set_state(RST, "PROTECTING")
+got = ev(s, "ALR_RECOVERY_REQUIRED", "RAISE")
+check("a stale OWNER_RESTORE with PROTECTING: raised at once as an ALARM and the text tells an owner who did not ask to look at the inverter display now", len(got) == 1 and got[0]["level"] == "ALARM"
+      and "If you did NOT ask for one, look at the inverter display now" in got[0]["text"], str(got[:1]))
+done(s)
+# the owner-restore wording belongs to the RECOVERY REQUIRED alarm only: the hold, F4 and recovered alerts are untouched by it
+s = aw()
+s.set_state(RRS, "OWNER_RESTORE")
+s.set_state(FAULT, "on")
+check("the protective-hold CRITICAL is not reworded by an OWNER_RESTORE reason", s.states["binary_sensor.ecco_alert_cond_recovery_hold"][1]["level"] == "CRITICAL"
+      and "you asked" not in s.states["binary_sensor.ecco_alert_cond_recovery_hold"][1]["text"], str(s.states["binary_sensor.ecco_alert_cond_recovery_hold"][1]))
+done(s)
 case("protective hold", setv((FAULT, "on")), "ALR_RECOVERY_PROTECTIVE_HOLD", "CRITICAL", "recovery", near_misses=[setv((FAULT, "unavailable"))], clear=setv((FAULT, "off")))
 case("recovered", setv((RST, "RECOVERED")), "ALR_RECOVERY_RECOVERED", "INFO", None, near_misses=[setv((RST, "PROTECTED"))], clear=setv((RST, "NONE")))
 SUP, ARM = f"sensor.{D}_ecco_supervision_state", f"binary_sensor.{D}_ecco_deadman_armed"
@@ -768,6 +1176,50 @@ s.set_state(PASSED, W.S.local_str(s.t - 31 * 86400))
 s.advance(61)
 check("not ready after 30 days", s.state(PATH) == "off")
 check("and the stale-drill reminder (INFO, once, no latch) is raised", len(ev(s, "ALR_DRILL_STALE", "RAISE")) >= 1 and ev(s, "ALR_DRILL_STALE")[-1]["level"] == "INFO")
+done(s)
+
+# ramp23 (ha-fixes): the drill record is valid for 30 days and unattended Gentle stops the moment it expires; from day 23 a WARN says so (the INFO reminder at day 30 is unchanged)
+EXPC = "binary_sensor.ecco_alert_cond_drill_expiring"
+for days, want in ((0, False), (10, False), (22, False), (22.9, False), (23, True), (24, True), (26.5, True), (29, True), (29.9, True), (30, False), (31, False), (60, False)):
+    s = aws()
+    s.set(DREC, "on")
+    s.set_state(PASSED, W.S.local_str(s.t - days * 86400))
+    s.advance(65)
+    got = ev(s, "ALR_DRILL_EXPIRING", "RAISE")
+    stale = ev(s, "ALR_DRILL_STALE", "RAISE")
+    if want:
+        check(f"drill {days} days old: ONE WARN (one high-priority push, a persistent notice, no latch), the path still ready, and it says the age, the 30 day limit and what to do",
+              len(got) == 1 and got[0]["level"] == "WARN" and W.text_problems(got[0]["text"]) == [] and f"{int(days)} days old" in got[0]["text"] and "expires at 30 days" in got[0]["text"]
+              and "Run the alert drill again" in got[0]["text"] and notice(s, "ALR_DRILL_EXPIRING") is not None and len(pushes(s)) == 1
+              and not pushes(s, "critical") and latches(s) == {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "off"} and s.state(PATH) == "on" and stale == [], str(got[:1]))
+    else:
+        check(f"drill {days} days old: no drill WARN" + (" (the INFO reminder takes over from day 30)" if days >= 30 else ""), got == [] and (len(stale) >= 1 if days >= 30 else stale == []), str((got[:1], stale[:1])))
+    done(s)
+for label, setup in (("a drill never recorded (the marker is off) however old the time reads", lambda s: (s.set(DREC, "off"), s.set_state(PASSED, W.S.local_str(s.t - 25 * 86400)))),
+                     ("a drill time in the future (a clock error)", lambda s: (s.set(DREC, "on"), s.set_state(PASSED, W.S.local_str(s.t + 25 * 86400)))),
+                     ("the drill time unreadable", lambda s: (s.set(DREC, "on"), s.set_state(PASSED, "unknown")))):
+    s = aws()
+    setup(s)
+    s.advance(65)
+    check(f"{label}: no drill WARN", ev(s, "ALR_DRILL_EXPIRING", "RAISE") == [], str(ev(s, "ALR_DRILL_EXPIRING", "RAISE")[:1]))
+    done(s)
+s = aws()
+s.set(DREC, "on")
+s.set_state(PASSED, W.S.local_str(s.t - 24 * 86400))
+s.advance(65)
+check("drill day 24: the WARN is listed, then running the drill again (a fresh record) clears it and dismisses its notice", len(ev(s, "ALR_DRILL_EXPIRING", "RAISE")) == 1 and notice(s, "ALR_DRILL_EXPIRING") is not None)
+s.set_state(PASSED, W.S.local_str(s.t))
+s.advance(65)
+check("drill day 24 then a fresh drill: a CLEAR event, the notice is gone, the path is ready", len(ev(s, "ALR_DRILL_EXPIRING", "CLEAR")) == 1 and notice(s, "ALR_DRILL_EXPIRING") is None and s.state(PATH) == "on")
+done(s)
+s = aws()
+s.set(DREC, "on")
+s.set_state(PASSED, W.S.local_str(s.t - 29.5 * 86400))
+s.advance(65)
+check("drill day 29.5: the WARN is up and the INFO reminder is not", len(ev(s, "ALR_DRILL_EXPIRING", "RAISE")) == 1 and ev(s, "ALR_DRILL_STALE", "RAISE") == [])
+s.advance(86400)                                   # the drill record passes day 30
+check("and one day later the WARN clears and the INFO reminder is raised (its level is unchanged), the path is not ready", len(ev(s, "ALR_DRILL_EXPIRING", "CLEAR")) == 1 and len(ev(s, "ALR_DRILL_STALE", "RAISE")) >= 1
+      and ev(s, "ALR_DRILL_STALE", "RAISE")[-1]["level"] == "INFO" and s.state(PATH) == "off", str((len(ev(s, "ALR_DRILL_EXPIRING", "CLEAR")), s.state(PATH))))
 done(s)
 s = aw()
 s.run_script("ecco_alert_drill_inject", {})

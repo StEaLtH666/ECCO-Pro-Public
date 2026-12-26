@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readAutoInputs } from "../src/model/autoInputs.ts";
 import { LEVEL_BARS, LEVEL_WORD, lowestOf, notRated } from "../src/model/confidence.ts";
-import { costBounds, gridKwhOf, todayTiles, tomorrowTiles, tomorrowWeather } from "../src/model/energy.ts";
+import { costBounds, gridKwhOf, solarTomorrow, todayTiles, tomorrowTiles, tomorrowWeather } from "../src/model/energy.ts";
 import type { WeatherInputs } from "../src/model/energy.ts";
-import { readIntel } from "../src/model/intel.ts";
+import { readIntel, stripFigures } from "../src/model/intel.ts";
 import { sunCurve } from "../src/model/sun.ts";
 import { COPY } from "../src/copy.ts";
-import { ENTITIES, NOW, TZ, autoInputs, baseStates, config, richAdvice, s } from "./support.ts";
+import { ENTITIES, NOW, TZ, autoInputs, baseStates, config, richAdvice, s, withAttr } from "./support.ts";
 import type { States } from "../../ecco-design/src/types.ts";
 
 const ID = ENTITIES.gentle_auto_inputs;
@@ -120,7 +120,8 @@ test("Tomorrow: solar (Forecast), the morning level (Forecast, estimate styling)
   const t = tomorrowTiles(states, config(), intel, w, true);
   const by = (k: string) => t.find((x) => x.key === k) as (typeof t)[number];
   assert.deepEqual(t.map((x) => x.key), ["solar", "morning", "grid", "weather"]);
-  assert.equal(by("solar").figure.n, "4.4");
+  assert.equal(by("solar").figure.n, "9.8", "ECCO's own corrected figure, not the weather services' 4.4");
+  assert.equal(by("solar").sub, "ECCO's corrected figure. Likely 6.1 to 12.4 kWh. Weather services say 4.4 kWh. Confidence: Low.");
   assert.equal(by("solar").kindLabel, "Forecast");
   assert.equal(by("morning").figure.n, "72");
   assert.equal(by("morning").figure.unit, "%");
@@ -158,10 +159,101 @@ test("Tomorrow: with no current advice (stale, paused, blocked) no morning figur
 });
 
 test("Tomorrow: a solar forecast that cannot be read is not available, and one that is not set up says so", () => {
-  const bad = tomorrowTiles(baseStates(NOW, { [ENTITIES.solar_tomorrow]: s("unavailable") }), config(), readIntel(baseStates(NOW), NOW), null, false);
-  assert.equal((bad.find((x) => x.key === "solar") as (typeof bad)[number]).figure.hasValue, false);
+  // neither the corrected figure nor the weather services' figure can be read: nothing is printed
+  const noPv = baseStates(NOW, { [ENTITIES.solar_tomorrow]: s("unavailable") });
+  delete noPv["sensor.ecco_intel_pv_tomorrow"];
+  const bad = tomorrowTiles(noPv, config(), readIntel(noPv, NOW), null, false);
+  const badSolar = bad.find((x) => x.key === "solar") as (typeof bad)[number];
+  assert.equal(badSolar.figure.hasValue, false);
+  assert.equal(badSolar.sub, COPY.tiles.solarForecast.cannotRead);
   const bare = tomorrowTiles({}, config({ entities: {} }), readIntel({}, NOW), null, false);
   assert.equal((bare.find((x) => x.key === "solar") as (typeof bare)[number]).sub, COPY.tiles.notSetUp);
+  // the weather services' figure cannot be read but ECCO's corrected one can: the corrected figure stands alone, with no secondary text
+  const only = tomorrowTiles(baseStates(NOW, { [ENTITIES.solar_tomorrow]: s("unavailable") }), config(), readIntel(baseStates(NOW), NOW), null, false);
+  const o = only.find((x) => x.key === "solar") as (typeof only)[number];
+  assert.equal(o.figure.n, "9.8");
+  assert.equal(o.sub, "ECCO's corrected figure. Likely 6.1 to 12.4 kWh. Confidence: Low.");
+});
+
+// ---- tomorrow's solar: one figure for one day --------------------------------------------------------------------------------------------
+
+const PV = "sensor.ecco_intel_pv_tomorrow";
+const UNC = "Weather services' figure, not corrected by ECCO.";
+const solarOf = (st: States, tmw: string | null = "2030-01-17") => solarTomorrow(st, config(), readIntel(st, NOW), tmw);
+const solarTile = (st: States, tmw: string | null = "2030-01-17") => {
+  const intel = readIntel(st, NOW);
+  const t = tomorrowTiles(st, config(), intel, null, true, TZ, solarTomorrow(st, config(), intel, tmw));
+  return t.find((x) => x.key === "solar") as (typeof t)[number];
+};
+
+test("Tomorrow's solar, corrected item OK: the corrected figure with its range and confidence; the weather services' figure is secondary text only", () => {
+  const sol = solarOf(baseStates(NOW));
+  assert.deepEqual([sol.kind, sol.kwh, sol.range, sol.basis, sol.confidence, sol.degraded, sol.providerKwh, sol.reason], ["corrected", 9.8, [6.1, 12.4], "corrected", "LOW", false, 4.4, null]);
+  const t = solarTile(baseStates(NOW));
+  assert.deepEqual([t.figure.n, t.figure.unit, t.kindLabel, t.label], ["9.8", "kWh", "Forecast", "Solar forecast"]);
+  assert.equal(t.sub, "ECCO's corrected figure. Likely 6.1 to 12.4 kWh. Weather services say 4.4 kWh. Confidence: Low.");
+  // the day the figure states is checked when it states one: tomorrow's own date is fine
+  const day = withAttr(baseStates(NOW), PV, { advice: { day: "2030-01-17", source: "forecast_source", ratio: 0.62, usable: true } });
+  assert.equal(solarOf(day).kind, "corrected");
+  assert.equal(solarOf(day).basis, "corrected");
+});
+
+test("Tomorrow's solar, no corrected figure: the weather services' figure, marked as not corrected, with the reason (blocked, not enough data, withheld, no advice, missing)", () => {
+  const reasons: [string, States, string][] = [
+    ["blocked", withAttr(baseStates(NOW), PV, { status: "BLOCKED", blockers: [{ code: "INPUT_NOT_FRESH", text: "x" }] }), "ECCO Intelligence has this figure blocked."],
+    ["not enough data", withAttr(baseStates(NOW), PV, { status: "INSUFFICIENT_DATA" }), COPY.tiles.why.insufficient],
+    ["withheld", withAttr(baseStates(NOW), PV, { status: "WITHHELD" }), COPY.tiles.why.withheld],
+    ["no advice", withAttr(baseStates(NOW), PV, { status: "NO_ADVICE" }), COPY.tiles.why.noAdvice],
+    ["missing", (() => { const m = baseStates(NOW); delete m[PV]; return m; })(), COPY.tiles.why.none],
+    ["figure says it is not usable", withAttr(baseStates(NOW), PV, { advice: { usable: false } }), COPY.tiles.why.insufficient],
+    ["figure is for another day", withAttr(baseStates(NOW), PV, { advice: { day: "2030-01-16" } }), COPY.tiles.why.otherDay],
+  ];
+  for (const [name, st, why] of reasons) {
+    const sol = solarOf(st);
+    assert.equal(sol.kind, "uncorrected", name);
+    assert.equal(sol.kwh, 4.4, name);
+    assert.deepEqual([sol.range, sol.basis, sol.confidence], [null, null, null], name);
+    assert.equal(sol.reason, why, name);
+    const t = solarTile(st);
+    assert.equal(t.figure.n, "4.4", name);
+    assert.equal(t.kindLabel, "Forecast", name);
+    assert.equal(t.sub, `${UNC} ${why}`, name);
+    assert.ok(t.sub.length <= 200, name);
+  }
+  // an item whose figure is withheld by the card's own null rule (a state without advice) reads the same way
+  const stripped = stripFigures(readIntel(baseStates(NOW), NOW));
+  const sol = solarTomorrow(baseStates(NOW), config(), stripped, "2030-01-17");
+  assert.deepEqual([sol.kind, sol.kwh], ["uncorrected", 4.4]);
+});
+
+test("Tomorrow's solar, degraded inputs and an estimate from recent days: still the corrected item's figure, with the caution said", () => {
+  const degraded = withAttr(baseStates(NOW), "sensor.ecco_intel_data_quality", {}, "DEGRADED");
+  const d = solarOf(degraded);
+  assert.deepEqual([d.kind, d.kwh, d.degraded], ["corrected", 9.8, true]);
+  assert.equal(solarTile(degraded).sub, "ECCO's corrected figure. Likely 6.1 to 12.4 kWh. Weather services say 4.4 kWh. Confidence: Low. Data quality is degraded.");
+  const recent = withAttr(baseStates(NOW), PV, { advice: { source: "persistence", usable: true } });
+  const r = solarOf(recent);
+  assert.deepEqual([r.kind, r.basis], ["corrected", "recent_days"]);
+  assert.equal(solarTile(recent).sub, "ECCO's estimate from recent days, not corrected from a forecast. Likely 6.1 to 12.4 kWh. Weather services say 4.4 kWh. Confidence: Low.");
+});
+
+test("Tomorrow's solar, odd inputs: a range that does not hold the figure is not printed; a negative or unreadable blend is not used; neither readable is not available", () => {
+  const off = withAttr(baseStates(NOW), PV, { p10: 11, p90: 12 });
+  assert.equal(solarOf(off).range, null, "a median outside its own range is not a range");
+  assert.equal(solarTile(off).sub, "ECCO's corrected figure. Weather services say 4.4 kWh. Confidence: Low.");
+  const noBand = withAttr(baseStates(NOW), PV, { p10: null, p90: null });
+  assert.equal(solarOf(noBand).range, null);
+  const negative = baseStates(NOW, { [ENTITIES.solar_tomorrow]: s("-3") });
+  assert.equal(solarOf(negative).providerKwh, null, "a negative weather figure is not a figure");
+  assert.ok(!solarTile(negative).sub.includes("Weather services say"));
+  const negBlendNoPv = withAttr(negative, PV, { status: "BLOCKED" });
+  assert.deepEqual([solarOf(negBlendNoPv).kind, solarOf(negBlendNoPv).kwh], ["none", null]);
+  assert.equal(solarTile(negBlendNoPv).figure.hasValue, false);
+  assert.ok(!/\d/.test(solarTile(negBlendNoPv).figure.n));
+  const zero = baseStates(NOW, { [ENTITIES.solar_tomorrow]: s("0") });
+  assert.equal(solarOf(withAttr(zero, PV, { status: "BLOCKED" })).kwh, 0, "zero kWh is a figure, not a missing one");
+  // without the card's own date of tomorrow the day cannot be checked: a figure that states no day is accepted, one that states a day is judged only against a date
+  assert.equal(solarOf(withAttr(baseStates(NOW), PV, { advice: { day: "2030-01-16" } }), null).kind, "corrected");
 });
 
 // ---- cost -----------------------------------------------------------------------------------------------------------------------------

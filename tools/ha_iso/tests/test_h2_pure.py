@@ -37,14 +37,14 @@ from scenarios import suite_egress as E  # noqa: E402
 
 print("-- the oracle tables")
 for key, (lvl, text, fam, kind) in A.APPROVED.items():
-    t = text.format(reason="SUPERVISION_LOST", held_back="r230:NO_HEADROOM;s1src:CT_UNTRUSTED")
+    t = text.format(reason="SUPERVISION_LOST", held_back="r230:NO_HEADROOM;s1src:CT_UNTRUSTED", days="24")
     check(f"{key}: level {lvl}, plain ASCII, at most 200 characters, no END / Force / Accept / START / raise advice", lvl in ("INFO", "WARN", "ALARM", "CRITICAL") and A.text_problems(t) == [], str(A.text_problems(t)))
     short = key[4:]
     want = None
     if lvl in ("ALARM", "CRITICAL"):
         want = "deadman" if short in ("SUPERVISOR_LOST", "BRIDGE_LOST") else ("supervisor" if short == "SUPERVISOR_ALARM" else ("recovery" if short.startswith("RECOVERY") or short in ("BASELINE_TICK_OVERDUE", "LEASE_OVERDUE") else "hazard"))
     check(f"{key}: the table's latch family is the raise script's rule ({want})", fam == want, f"{fam} vs {want}")
-check("the catalogue has the 16 contract keys and the 5 additions of the package (ALR_IMPORT_ELEVATED, 20 Dec 2026, is the fifth)", len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]) == 16 and len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]) == 5,
+check("the catalogue has the 16 contract keys and the 6 additions of the package (ALR_IMPORT_ELEVATED, 20 Dec 2026, is the fifth; ALR_DRILL_EXPIRING, 23 Dec 2026, the sixth)", len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]) == 16 and len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]) == 6,
       str((len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]), len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]))))
 check("ALR_DEADMAN_PRE does not promise (the 14 Dec wording 'is set to stop')", "is set to stop grid charging" in A.APPROVED["ALR_DEADMAN_PRE"][1] and "stops grid charging by itself" not in A.APPROVED["ALR_DEADMAN_PRE"][1])
 check("ALR_DONGLE_UNAVAILABLE says what happens if the dongle has failed", "if it has failed nothing is stopping grid charging" in A.APPROVED["ALR_DONGLE_UNAVAILABLE"][1])
@@ -55,6 +55,11 @@ check("ALR_IMPORT_HIGH is a WARN with no latch family and the owner-decided text
       and A.APPROVED["ALR_IMPORT_HIGH"][1] == "Grid import is above 11 kW. This is a warning only. If you can, switch off a large load.", str(A.APPROVED["ALR_IMPORT_HIGH"]))
 check("ALR_IMPORT_ELEVATED is a WARN with no latch family, says two minutes and 'inside ECCO's 11 kW limit', and is an ADDED key", A.APPROVED["ALR_IMPORT_ELEVATED"][0] == "WARN" and A.APPROVED["ALR_IMPORT_ELEVATED"][2] is None and A.APPROVED["ALR_IMPORT_ELEVATED"][3] == "ADDED"
       and "for two minutes" in A.APPROVED["ALR_IMPORT_ELEVATED"][1] and "inside ECCO's 11 kW limit" in A.APPROVED["ALR_IMPORT_ELEVATED"][1])
+check("ALR_DRILL_EXPIRING is a WARN with no latch family, an ADDED key, and says the day count, the 30 day limit and that unattended Gentle stops", A.APPROVED["ALR_DRILL_EXPIRING"][0] == "WARN" and A.APPROVED["ALR_DRILL_EXPIRING"][2] is None and A.APPROVED["ALR_DRILL_EXPIRING"][3] == "ADDED"
+      and "{days} days old" in A.APPROVED["ALR_DRILL_EXPIRING"][1] and "expires at 30 days" in A.APPROVED["ALR_DRILL_EXPIRING"][1] and "unattended Gentle charging stops" in A.APPROVED["ALR_DRILL_EXPIRING"][1])
+check("the owner-restore text of ALR_RECOVERY_REQUIRED passes the wording rules, keeps the reason in view and tells the owner to look at the display if he did not ask (the level stays ALARM: the contract entry is unchanged)",
+      A.text_problems(A.RECOVERY_REQUIRED_OWNER_RESTORE) == [] and "reason OWNER_RESTORE" in A.RECOVERY_REQUIRED_OWNER_RESTORE and "look at the inverter display now" in A.RECOVERY_REQUIRED_OWNER_RESTORE
+      and A.APPROVED["ALR_RECOVERY_REQUIRED"][0] == "ALARM" and A.APPROVED["ALR_RECOVERY_REQUIRED"][1].startswith("ECCO is protected and waiting"), str(A.text_problems(A.RECOVERY_REQUIRED_OWNER_RESTORE)))
 check("the decision text of +180 s passes the 900-character rule", A.text_problems(A.DECISION, 900) == [], str(A.text_problems(A.DECISION, 900)))
 for bad, why in (("café", "not plain ASCII"), ("x" * 201, "201 characters"), ("Press END now.", "advice word"), ("Use Force.", "advice word"), ("accept it", "advice word"), ("START the charge", "advice word"), ("raise the limit", "advice word"),
                  ("increase it", "advice word")):

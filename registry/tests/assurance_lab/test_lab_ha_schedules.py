@@ -176,7 +176,7 @@ REQ_DUMP = (3000, 30, 20)                          # scheduled Dump to Grid: W, 
 OWNER = {"fp": (5000, 45), "dump": (1500, 30, 45)}  # the owner's manual request numbers (W, min / W, %, min)
 CLAIM_S = 30.0                                     # the HA suites' model-only bound: the session ends by window end + 30 s
                                                    # (not a package claim; test.fps1_30s / test.dgs1_30s)
-ORIG = {str(a): v for a, v in L.SITE["original"].items()}
+ORIG = {str(a): v for a, v in H.COUPLED_ORIGINAL.items()}   # SITE original; the slot targets at H.SLOT_TARGET_LAB on a tree with the Dump slot-target arm check
 QUICK_PHASES = (0, 5, 10)
 FULL_PHASES = tuple(range(15))
 END_DUMP_BUTTON = "button.ecco_clock_dongle_end_dump_to_grid_restore_now"
@@ -269,8 +269,9 @@ ANCHORS = {
                               'r.end_ts + 30,'),
     "test.dgs1_30s": (DGS1_T, 'check("...the session ends within 30 s of the authorised window\'s end", r.d.ends_at <= '
                               'r.end_ts + 30, S.local_str(r.d.ends_at))'),
+    # 23 Dec 2026 (timed-sessions lane): the same loop header now also opens the brief-refusal check of section 4b, so the anchor carries the next line of section [6], which only the original loop has
     "test.fps1_model_write_failed": (FPS1_T, 'for outcome, needle in (("write_failed", "ACTIVATION WRITE FAILED"), '
-                                             '("capture_failed", "could not capture")):'),
+                                             '("capture_failed", "could not capture")):\n    r = Run(outcome=outcome).until(600)'),
     "test.smr1_premise_dump": (SMR1_T, '"START FAILED with the snapshot retained: NOT restored while the snapshot is pending '
                                        '(the owner must press End & Restore)",'),
     "test.smr1_premise_fp": (SMR1_T, 'check("Free Power ACTIVATION WRITE FAILED (snapshot kept): not restored while the '

@@ -27,6 +27,12 @@
 # writes an inverter register from here, none re-ticks a source and none raises anything: the dongle's recovery manager restores toward the SAVED
 # profile through its own safe-release gate, exactly as saved (never a generated interpretation, never a default).
 #
+# THE EVENT NUMBER (ramp23, ha-fixes). The dongle's event number reaches Home Assistant as a number and can read 1.0 instead of 1 (it did on the live system, so Re-activate
+# and Accept stopped silently on a digits-only text test). Re-activate and Accept now read it as TEXT and accept ONLY a whole number: digits, optionally followed by .0 (or .00 ...),
+# no sign, no exponent, no leading zero, at most ten digits and at most 4294967295 (the dongle's 32-bit counter). The number is taken from the digits before the point and is sent as plain digits, so 1.0 is
+# sent as 1, in the target and in the confirmation phrase, and a number can never be rounded or changed on the way. Everything else (1.5, nan, inf, -1, unknown, unavailable, empty,
+# text) is refused HERE: nothing is sent, nothing is armed, and a notification says so in plain words. The readiness and latch checks in front of it are unchanged.
+#
 # script.ecco_fallback_reset_high_water is a helper-only script: it fires a
 # Home Assistant event that re-baselines the detection-only generation
 # high-water sensor (ecco_fallback_status.yaml). It makes no device call.
@@ -120,10 +126,27 @@ script:
     max_exceeded: silent
     sequence:
       - variables:
-          seq: "{{ states('sensor.ecco_clock_dongle_ecco_recovery_event_seq') | string }}"
-          ready: "{{ is_state('binary_sensor.ecco_clock_dongle_ecco_recovery_ready', 'on') and ((seq | string) | regex_match('^[0-9]+$')) }}"
+          # the raw state text is tested and converted INSIDE this one template (a variable would first be turned into a number by Home Assistant)
+          seq: >-
+            {%- set t = states('sensor.ecco_clock_dongle_ecco_recovery_event_seq') | string -%}
+            {%- set n = (t.split('.')[0] | int(-1)) if (t | regex_match('^(0|[1-9][0-9]{0,9})([.]0+)?$')) else -1 -%}
+            {{ (n | string) if (n >= 0 and n <= 4294967295) else '' }}
+          ready: "{{ is_state('binary_sensor.ecco_clock_dongle_ecco_recovery_ready', 'on') }}"
       - condition: template
         value_template: "{{ ready }}"
+      - if:
+          - condition: template
+            value_template: "{{ not ((seq | string) | regex_match('^[0-9]+$')) }}"
+        then:
+          - action: persistent_notification.create
+            data:
+              notification_id: ecco_recovery_event_number
+              title: "ECCO: Re-activate was not sent"
+              message: "The dongle's event number reads '{{ states('sensor.ecco_clock_dongle_ecco_recovery_event_seq')[:30] }}', which is not a whole number, so ECCO sent nothing and changed nothing. Wait a minute and try again from the Recovery panel. If this keeps happening, ask your helper."
+          - stop: "the event number is not a whole number"
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: ecco_recovery_event_number
       - action: esphome.ecco_clock_dongle_recovery_execute
         data:
           action: REACTIVATE
@@ -141,10 +164,27 @@ script:
     max_exceeded: silent
     sequence:
       - variables:
-          seq: "{{ states('sensor.ecco_clock_dongle_ecco_recovery_event_seq') | string }}"
-          ready: "{{ (not is_state('binary_sensor.ecco_clock_dongle_ecco_recovery_required', 'off')) and ((seq | string) | regex_match('^[0-9]+$')) }}"
+          # the raw state text is tested and converted INSIDE this one template (a variable would first be turned into a number by Home Assistant)
+          seq: >-
+            {%- set t = states('sensor.ecco_clock_dongle_ecco_recovery_event_seq') | string -%}
+            {%- set n = (t.split('.')[0] | int(-1)) if (t | regex_match('^(0|[1-9][0-9]{0,9})([.]0+)?$')) else -1 -%}
+            {{ (n | string) if (n >= 0 and n <= 4294967295) else '' }}
+          ready: "{{ not is_state('binary_sensor.ecco_clock_dongle_ecco_recovery_required', 'off') }}"
       - condition: template
         value_template: "{{ ready }}"
+      - if:
+          - condition: template
+            value_template: "{{ not ((seq | string) | regex_match('^[0-9]+$')) }}"
+        then:
+          - action: persistent_notification.create
+            data:
+              notification_id: ecco_recovery_event_number
+              title: "ECCO: Accept was not sent"
+              message: "The dongle's event number reads '{{ states('sensor.ecco_clock_dongle_ecco_recovery_event_seq')[:30] }}', which is not a whole number, so ECCO sent nothing, armed nothing and changed nothing. Wait a minute and try again from the Recovery panel. If this keeps happening, ask your helper."
+          - stop: "the event number is not a whole number"
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: ecco_recovery_event_number
       - action: switch.turn_on
         target:
           entity_id: switch.ecco_clock_dongle_ecco_recovery_arm

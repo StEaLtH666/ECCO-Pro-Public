@@ -11,8 +11,9 @@ import type { ConfirmWindow, Scheduler } from "./confirm.ts";
 import { entityState, readGentleFlags, readStartGates, siblingVisualState } from "./read.ts";
 import { AttemptTracker } from "./refusal.ts";
 import type { AttemptResult } from "./refusal.ts";
-import { stagedValues } from "./staged.ts";
+import { STAGED_TTL_MS, stagedValues } from "./staged.ts";
 import type { StagedKey, StagedValues } from "./staged.ts";
+import { PANEL } from "./copy.ts";
 import { fromDatetimeLocal, readPlanHold, readStartInhibit, sessionVM } from "./vm.ts";
 import type { SessionOptions, SessionVM } from "./vm.ts";
 import type { SessionCall, SessionConfig, SessionExtraIds, SessionKind, StatesLike } from "./types.ts";
@@ -37,7 +38,17 @@ export interface PanelIO {
   commit(key: StagedKey, value: number): void;
   /** The datetime-local input changed (raw "YYYY-MM-DDTHH:MM"). */
   setScheduleStart(raw: string): void;
+  /**
+   * The Arm schedule tap. The FIRST tap sends nothing: it opens a window and the panel says back what will be armed (start, power, length and stop level). A SECOND tap inside
+   * the window, with every one of those values unchanged, sends the arm. Any change of a value, a state change or a time-out drops the first tap. (The legacy card armed on the
+   * first tap: the one declared difference of the schedule in test/parity.test.ts.)
+   */
   armSchedule(): void;
+  /** True while a first tap on Arm schedule waits for its second. */
+  armScheduleConfirming: boolean;
+  /** Why Arm schedule is held right now (a value to be armed cannot be read, or the card's own hold), in plain words, or null. */
+  scheduleHold: string | null;
+  /** Cancel is one tap and is never held back. */
   cancelSchedule(): void;
 }
 
@@ -63,29 +74,43 @@ export interface ControllerInit {
   /** The id of the guarded script's last-result text, read for its refusal after a Start. */
   scriptResultId?(): string | undefined;
   scheduler?: Scheduler;
+  /**
+   * A reason this card holds the schedule's Arm (the Exporting card's export limits), in plain words with no full stop, or null for none. Judged on every view and again at each
+   * tap. It can only hold an arm back, never allow one the kit would refuse.
+   */
+  scheduleBlock?(states: StatesLike, nowMs: number): string | null;
 }
 
 export class SessionController {
   readonly kind: SessionKind;
   readonly confirm: ConfirmWindow;
+  /** The second tap of Arm schedule (the same 4 second window as End and restore). */
+  readonly armConfirm: ConfirmWindow;
   readonly staged: StagedValues;
   readonly attempt: AttemptTracker;
   mode: Mode = "now";
   /** Calls refused by the allow-list (a bug in a view would show here, never on the wire). */
   dropped = 0;
   private readonly init: ControllerInit;
+  /** Why Arm schedule is held as of the last view model (see `scheduleHold` of the PanelIO). */
+  private scheduleHoldNow: string | null = null;
+  /** The start time the owner chose and Home Assistant has not echoed yet (a start time is not staged like the sliders): Arm schedule waits for the echo or the staged time limit. */
+  private pendingStart: { stamp: string; atMs: number } | null = null;
 
   constructor(init: ControllerInit) {
     this.init = init;
     this.kind = init.kind;
     this.confirm = createConfirm(undefined, init.scheduler);
     this.confirm.onChange = () => init.host.requestUpdate();
+    this.armConfirm = createConfirm(undefined, init.scheduler);
+    this.armConfirm.onChange = () => init.host.requestUpdate();
     this.staged = stagedValues();
     this.attempt = new AttemptTracker(init.kind, init.scriptRefusal);
   }
 
   dispose(): void {
     this.confirm.dispose();
+    this.armConfirm.dispose();
   }
 
   /** The one way out: judge the call against the configured ids, then send. */
@@ -123,10 +148,44 @@ export class SessionController {
     };
     const vm = sessionVM(this.kind, block, this.kind === "free_power" ? cfg.schedule : undefined, states, siblingVisualState(this.kind, cfg, states), now, { ...own, ...this.init.options?.(states, now) });
     this.confirm.observe(vm.visual);
+    // A first tap on Arm schedule is only good for the exact values it was shown: any change of one (or of the state, or of a hold) drops it.
+    this.scheduleHoldNow = this.scheduleHoldFor(vm, states, now);
+    this.armConfirm.observe(this.armSignature(vm, this.scheduleHoldNow));
     // The dongle's answer to a Start stays on screen while the feature is idle or armed again (a refusal consumes the arm, so the card goes
     // armed -> ready at the very moment the refusal arrives). It is dropped once the feature is doing anything else.
     if (this.attempt.pending && vm.visual !== "ready" && vm.visual !== "armed") this.attempt.reset();
     return vm;
+  }
+
+  /** Why the schedule cannot be armed even though the kit would allow it: a value that would be armed cannot be read, or the card's own hold. null for none. Only ever stricter. */
+  private scheduleHoldFor(vm: SessionVM, states: StatesLike, now: number): string | null {
+    const s = vm.schedule;
+    if (!s.configured || !s.canArm) return null;
+    if (s.startMs === null || s.powerW === null || s.durationMin === null || (this.kind === "dump" && s.stopSoc === null)) return PANEL.scheduleValueUnreadable;
+    // A value the owner just chose is still on its way to Home Assistant: the line under the button reads the helpers, so what it says would not be what gets armed. Wait for the echo
+    // (or the staged time limit: the kit never keeps a number the system does not hold).
+    if (s.fields.some((f) => f.value !== f.entityValue) || this.startSaving(states, now)) return PANEL.scheduleChangeSaving;
+    return this.init.scheduleBlock?.(states, now) ?? null;
+  }
+
+  /** True while a start time that was sent has not been echoed by the start helper (and the time limit has not passed). Drops the record once it has. */
+  private startSaving(states: StatesLike, now: number): boolean {
+    const p = this.pendingStart;
+    if (p === null) return false;
+    const c = this.init.config();
+    const sched = this.kind === "dump" ? c.dump_to_grid?.schedule : c.schedule;
+    const held = sched ? entityState(states, sched.start) : undefined;
+    if (now - p.atMs > STAGED_TTL_MS || (held !== undefined && sameStamp(held, p.stamp))) {
+      this.pendingStart = null;
+      return false;
+    }
+    return true;
+  }
+
+  /** Everything the second tap must find unchanged: what the helpers hold, what the sliders show, the state, whether it can be armed and any hold. */
+  private armSignature(vm: SessionVM, hold: string | null): string {
+    const s = vm.schedule;
+    return JSON.stringify([vm.kind, vm.state, vm.display, s.configured, s.armedRaw, s.locked, s.canArm, s.startMs, s.powerW, s.durationMin, s.stopSoc, s.fields.map((f) => [f.key, f.value, f.entityValue]), hold]);
   }
 
   private reconcile(states: StatesLike, now: number): void {
@@ -155,10 +214,13 @@ export class SessionController {
     return {
       mode: this.mode,
       confirming: this.confirm.confirming,
+      armScheduleConfirming: this.armConfirm.confirming,
+      scheduleHold: this.scheduleHoldNow,
       attempt: this.attempt.result(ack, script, host.now()),
       setMode(mode: Mode) {
         ctl.mode = mode;
         ctl.confirm.reset();
+        ctl.armConfirm.reset();
         host.requestUpdate();
       },
       arm() {
@@ -211,16 +273,24 @@ export class SessionController {
         const c = cfg();
         const sched = ctl.kind === "dump" ? c.dump_to_grid?.schedule : c.schedule;
         if (stamp === null || !sched) return;
-        ctl.send(scheduleSetStart(sched.start, stamp));
+        if (ctl.send(scheduleSetStart(sched.start, stamp))) ctl.pendingStart = { stamp, atMs: host.now() };
+        host.requestUpdate();
       },
       armSchedule() {
+        // vm() judges the page now: it drops a first tap whose values changed since it was made, so the press below can only confirm what was shown.
         const vm = ctl.vm();
         const c = cfg();
         const sched = ctl.kind === "dump" ? c.dump_to_grid?.schedule : c.schedule;
-        if (!vm || !sched || !vm.schedule.canArm) return;
-        ctl.send(scheduleArm(sched.armed));
+        if (!vm || !sched || !vm.schedule.canArm || ctl.scheduleHoldNow !== null) {
+          ctl.armConfirm.reset();
+          return;
+        }
+        if (ctl.armConfirm.press() === "confirmed") ctl.send(scheduleArm(sched.armed));
+        host.requestUpdate();
       },
       cancelSchedule() {
+        // never slowed, never held: one tap sends the cancel (and drops a first tap on Arm schedule that may be waiting)
+        ctl.armConfirm.reset();
         const c = cfg();
         const sched = ctl.kind === "dump" ? c.dump_to_grid?.schedule : c.schedule;
         if (!sched) return;
@@ -228,4 +298,14 @@ export class SessionController {
       },
     };
   }
+}
+
+/** Two start times as the helper writes them ("2026-12-13 12:00:00") or the picker ("2026-12-13T12:00"): the same minute and second, whichever way each is written. */
+function sameStamp(a: string, b: string): boolean {
+  const norm = (t: string): string | null => {
+    const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(t.trim());
+    return m ? `${m[1]} ${m[2]}:${m[3]}:${m[4] ?? "00"}` : null;
+  };
+  const x = norm(a);
+  return x !== null && x === norm(b);
 }

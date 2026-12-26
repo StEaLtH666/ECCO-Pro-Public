@@ -15,6 +15,8 @@ export const LABELS = {
   startNow: "Start now",
   endRestore: "End and restore settings",
   confirmTap: "Tap again to confirm.",
+  /** Arm schedule after its first tap (the second tap arms). */
+  confirmArm: "Tap again to arm.",
   cancel: "Cancel",
   cancelScheduled: "Cancel the scheduled session",
   armSchedule: "Arm schedule",
@@ -61,6 +63,16 @@ export const CAPTIONS = {
   startsIn: "Starts in {t}.",
   timeLeft: "{t} left",
   noTimer: "--",
+} as const;
+
+/**
+ * What the first tap on Arm schedule says back, before the second tap arms it (the first tap sends nothing): the start, the power, the length and, where there is one, the
+ * stop level, as the helpers hold them now. Dump to Grid has a stop level; Free Power runs until its timer ends.
+ */
+export const ARM_SUMMARY = {
+  free_power: "Check before arming: starts {when}, {kw} for {dur}. It runs until the timer ends.",
+  dump: "Check before arming: starts {when}, exports {kw} down to {stop}, for up to {dur}.",
+  nothingSent: "Nothing is sent until you tap again.",
 } as const;
 
 /** Words for the held reasons, from the dongle's own start inhibit list (the firmware's tokens, never printed). */
@@ -197,6 +209,11 @@ export const PANEL = {
   notReported: "not reported",
   heldBy: "Held",
   startOff: "Start is off: {why}.",
+  /** Arm schedule is off while a value to be armed cannot be read, or the card itself holds the arm (the Exporting card's export limits). */
+  scheduleHoldOff: "Arm schedule is off: {why}.",
+  scheduleValueUnreadable: "a scheduled value cannot be read",
+  /** A power, length, stop level or start time was just changed and Home Assistant has not confirmed it yet: the arm waits, so it can only arm what the line under the button says. */
+  scheduleChangeSaving: "a change is still being saved",
   armFirst: "Arm first, then Start now.",
   durationChips: "Common lengths",
   lastAnswer: "Last answer: {t}",

@@ -117,7 +117,7 @@ FIXED_LOCAL = S.LOCAL                              # the sim's own fixed UTC+1 o
 U0 = C.utc_of_local(2026, 10, 21, 11, 50)          # a synthetic Wednesday, BST; the worlds start here
 ST = C.utc_of_local(2026, 10, 21, 12, 0)           # the synthetic scheduled start (12:00 BST = 11:00Z)
 IDLE = H.BusModel(windows=[])                      # a never-busy bus: the nominal runs
-ORIG = dict(L.SITE["original"])
+ORIG = dict(H.COUPLED_ORIGINAL)   # SITE original; the slot targets at H.SLOT_TARGET_LAB on a tree with the Dump slot-target arm check
 BINARY = ("fp_active", "fp_snapshot_valid", "fp_op", "dump_active", "dump_snapshot_valid", "dump_op",
           "manual_write_in_progress")
 print(f"  info  mode: {'EXTENDED' if EXTENDED else 'quick'}")
@@ -181,15 +181,18 @@ def section_mapping(cw) -> None:
     ids = H.package_dongle_ids(texts.values())
     emap = H.dongle_entity_map()
     info = L.fw_info(L.load_fw())
-    print(f"  info  {len(ids)} dongle entity ids used by fps1 + dgs1 + smr1 (12 of them assembled TOU slot ids)")
+    n_slot = 18 if H.SLOT_TARGET else 12   # lane timed-sessions (23 Dec 2026): the Dump arm check also reads the six slot targets (_soc)
+    print(f"  info  {len(ids)} dongle entity ids used by fps1 + dgs1 + smr1 ({n_slot} of them assembled TOU slot ids)")
     check(f"every dongle entity id the packages use maps to a firmware entity ({len(ids)} ids)",
           all(i in emap for i in ids), str([i for i in ids if i not in emap]))
     dom_ok = all(info.entities[emap[i][0]][0] in [k for k, d in H._HA_DOMAIN.items() if d == i.split(".")[0]] for i in ids)
     check("...each mapping target exists in the firmware entity registry with a kind of the id's HA domain", dom_ok)
     tou = [i for i in ids if "ecco_timezone" in i]
-    check("DGS1's assembled id 'sensor.ecco_clock_dongle_ecco_timezone' ~ i ~ '_time' / '_charge' expands to the 12 slot "
-          "ids, mapped to ecco_tou1..6_time / _charge", len(tou) == 12 and sorted(emap[i][0] for i in tou) == sorted(
-              f"ecco_tou{n}_{k}" for n in range(1, 7) for k in ("time", "charge")))
+    kinds = H.TOU_KINDS if H.SLOT_TARGET else H.TOU_KINDS[:2]
+    check("DGS1's assembled id 'sensor.ecco_clock_dongle_ecco_timezone' ~ i ~ '_time' / '_charge' (and '_soc', the slot targets, "
+          f"when the Dump arm check reads them) expands to the {n_slot} slot ids, mapped to ecco_tou1..6_" + " / _".join(kinds),
+          len(tou) == n_slot and sorted(emap[i][0] for i in tou) == sorted(
+              f"ecco_tou{n}_{k}" for n in range(1, 7) for k in kinds))
     used_cmd = {i for i in ids if i.split(".")[0] in ("switch", "number", "button")}
     check(f"every switch / number / button id the packages use is a RealDongle command target ({len(used_cmd)} ids)",
           all(i in cw.dongle.commands and cw.dongle.commands[i][1] == i.split(".")[0] for i in used_cmd),
@@ -203,10 +206,10 @@ def section_mapping(cw) -> None:
     print(f"  info  view sources: {', '.join(f'{k} {len(v)}' for k, v in sorted(srcs.items()))}")
     # V0.2: a tree with R9 reads the dongle's 'NTP Time' text (its start-time capture), a fourth polled template sensor (60 s)
     check("the view: 7 template binary sensors through their REAL lambdas, 3 polled template sensors (two attempt "
-          "counters 30 s, the TOU power ceiling 60 s), 12 TOU slot sensors (MODEL), the rest from published entity states"
+          f"counters 30 s, the TOU power ceiling 60 s), {n_slot} TOU slot sensors (MODEL), the rest from published entity states"
           + (" (a tree with R9: plus the 'NTP Time' text, a fourth polled sensor, 60 s)" if H.R9 else ""),
           len(srcs.get("lambda", [])) == 7 and sorted(cw.dongle.view[h]["period_ms"] for h in srcs.get("polled", []))
-          == ([30000, 30000, 60000] if not H.R9 else [30000, 30000, 60000, 60000]) and len(srcs.get("tou", [])) == 12
+          == ([30000, 30000, 60000] if not H.R9 else [30000, 30000, 60000, 60000]) and len(srcs.get("tou", [])) == n_slot
           and (not H.R9 or H.E_NTP_TIME in srcs.get("polled", [])))
     viewed = [i for i in ids if i.split(".")[0] != "button" and i not in tou] + [H.E_CEILING]
     check("every HA-read dongle id except the TOU slot sensors has a state in the HA state machine once the world is "
@@ -216,10 +219,16 @@ def section_mapping(cw) -> None:
     cw.run_until(U0 + 150)
     slots = [(cw.ha_state(f"sensor.{S.P}ecco_timezone{n}_time"), cw.ha_state(f"sensor.{S.P}ecco_timezone{n}_charge"))
              for n in range(1, 7)]
-    check("after the first configuration poll the 12 TOU slot sensors show the synthetic site's slots (slot 1 00:00 Grid, "
+    check(f"after the first configuration poll the {n_slot} TOU slot sensors show the synthetic site's slots (slot 1 00:00 Grid, "
           "the rest charge None) in the firmware's own display format", slots == [
               ("00:00", "Grid"), ("04:00", "None"), ("08:00", "None"), ("13:00", "None"), ("18:00", "None"),
               ("21:00", "None")] and cw.fw.sim.g["cfg_block_b_seq"] > 0, str(slots))
+    if H.SLOT_TARGET:
+        # the slot targets come from the same register cache (registers 268 to 273), as whole numbers like the firmware's 0-decimal sensor
+        tgt = [cw.ha_state(f"sensor.{S.P}ecco_timezone{n}_soc") for n in range(1, 7)]
+        want = [str(int(cw.fw.sim.g[f"manual_cfg_reg{267 + n}_raw"])) for n in range(1, 7)]
+        check("...and the six slot target sensors show the register cache's targets (registers 268 to 273) as whole numbers, none "
+              "'unknown' once Block B has arrived", tgt == want and all(x.lstrip("-").isdigit() for x in tgt), f"{tgt} {want}")
     check("numbers carry their firmware min / max / step attributes (what SMR1's validity plan reads)",
           cw.w.states[D.D_SOC][1] == {"min": 10.0, "max": 90.0, "step": 1.0}
           and cw.w.states[S.E_PWR][1] == {"min": 500.0, "max": 8000.0, "step": 100.0}, str(cw.w.states[D.D_SOC]))
@@ -236,6 +245,19 @@ def section_mapping(cw) -> None:
     hit, _msg = raises(H.LabHarnessError, H.package_dongle_ids, [texts["fps1"], mutant])
     check("negative control: a DGS1 text whose assembled TOU id template changed is REJECTED (no silent partial scan)",
           mutant != texts["dgs1"] and hit)
+    for k in range(1, len(H.ASSEMBLED_TOU) if H.SLOT_TARGET else 2):
+        m2 = texts["dgs1"].replace(H.ASSEMBLED_TOU[k], H.ASSEMBLED_TOU[k].replace("' ~ i ~ '", "' ~ (i) ~ '"))
+        hit2, _msg2 = raises(H.LabHarnessError, H.package_dongle_ids, [texts["fps1"], m2])
+        check(f"negative control: the assembled TOU id template {k} ({('time', 'charge', 'soc')[k]}) changed alone is REJECTED",
+              m2 != texts["dgs1"] and hit2)
+    if H.SLOT_TARGET:
+        # the time template must occur exactly twice (once more for the slot target branch): a dropped or a third copy is refused
+        m3 = texts["dgs1"].replace(H.ASSEMBLED_TOU[0], "", 1)
+        m4 = texts["dgs1"] + "\n# " + H.ASSEMBLED_TOU[0] + "\n"
+        hit3, _m3 = raises(H.LabHarnessError, H.package_dongle_ids, [texts["fps1"], m3])
+        hit4, _m4 = raises(H.LabHarnessError, H.package_dongle_ids, [texts["fps1"], m4])
+        check("negative control: the time template once (a branch lost) or three times (a copy added) is REJECTED, only exactly "
+              "twice passes", hit3 and hit4)
 
 
 def section_unmapped(cw) -> None:

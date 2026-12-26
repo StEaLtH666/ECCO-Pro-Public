@@ -49,6 +49,20 @@ entities:                                    # every key is optional; an entity 
 `theme`, `perf`, `motion` and `wall` are the common keys of the design package. [`examples/full.yaml`](examples/full.yaml) names every
 entity key; the other examples show the small Home dock, one dock for a scene shell, and Geek mode.
 
+**Five optional Gentle keys (23 Dec 2026).** They let the card say who starts tonight's Gentle charge and whether it is ready, instead of promising it:
+`gentle_automation` (`input_boolean.ecco_gentle_automation_enabled`, the owner's standing setting), `gentle_unattended`
+(`input_boolean.ecco_gentle_unattended_allowed`), `gentle_readiness` (**the raw** `sensor.ecco_readiness_gentle`: its attributes
+`attended_blockers` and `unattended_blockers` are read, so never point it at the `_display` copy), `gentle_readiness_held`
+(`sensor.ecco_readiness_gentle_display`, the display twin whose `held` attribute names the tokens that are not yet failing for 20 seconds) and
+`gentle_scheduler` (`automation.ecco_gentle_nightly_start`, shown, never toggled). `gentle_auto_inputs` must stay configured too (it tells that only
+the window is missing). Leave them out and the card says it cannot tell, never that ECCO will start Gentle. **Wire `gentle_readiness_held` as well as
+`gentle_readiness`:** without the twin the card briefly says "not ready" for about 5 seconds every minute (the dongle's configuration re-read lowers the
+live match for that long), and nothing else would show it; the Production dashboard test pins both ids on every strategy card.
+The nightly start is due at the window start plus the owner's start offset (helper `ecco_gentle_start_offset_min`, 0 to 60 minutes): the card says ECCO
+checks "when the window opens", which is exact only at offset 0; with a set offset the check can be up to an hour later (a key for the offset is a
+possible later change). The nightly start automation exists only after the bundled install; until then `gentle_scheduler` reads unavailable and the
+card says it does not know.
+
 ECCO Intelligence is **not** configured: its entity ids are the contract's own (`ecco-intel-entities/1`) and are held as defaults in the
 Intelligence card that this card imports, so the dashboard YAML never names them (data map F-5).
 

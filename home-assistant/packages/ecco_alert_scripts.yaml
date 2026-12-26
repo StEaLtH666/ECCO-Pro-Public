@@ -543,11 +543,20 @@ script:
             - ALR_BRIDGE_LOST
             - ALR_SUPERVISOR_ALARM
             - ALR_DRILL_STALE
+            - ALR_DRILL_EXPIRING
             - ALR_READINESS_LOST
             - ALR_INVENTORY_EXPIRING
             - ALR_GENTLE_STOPPED
             - ALR_GENTLE_NIGHT
             - ALR_SCHEDULE_DISARMED
+            - ALR_FREE_POWER_RUN
+            - ALR_FREE_POWER_END
+            - ALR_FREE_POWER_RESTORE_OWED
+            - ALR_FREE_POWER_OVERDUE
+            - ALR_DUMP_RUN
+            - ALR_DUMP_END
+            - ALR_DUMP_RESTORE_OWED
+            - ALR_DUMP_OVERDUE
             - ALR_DONGLE_FLAGS
             - ALR_CHARGE_NO_LEASE
             - ALR_DRILL

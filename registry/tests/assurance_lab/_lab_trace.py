@@ -935,6 +935,7 @@ def record(draft, *, root=ROOT, tiers=None, tier_pins: bool = False) -> dict:
 # ---------------------------------------------------------------------------------------------------------------------------
 GENERATION_BASE = "base"
 GENERATION_R9S3 = "r9s3"
+GENERATION_RAMP23 = "ramp23"
 _GEN_FPS1 = "home-assistant/packages/ecco_free_power_schedule.yaml"
 _GEN_DGS1 = "home-assistant/packages/ecco_dump_to_grid_schedule.yaml"
 _GEN_DUMP_SIM = "home-assistant/tests/_ha_dump_sim.py"
@@ -959,6 +960,16 @@ GENERATIONS: dict[str, dict] = {
             _GEN_DUMP_SIM: "c62fbb1e553e3828932bef28d3cc54d6ab335b510334c9f5fc104e8c23a0c619",
             _GEN_SCRIPT_SIM: "bd11183b53d41fbe42836f78aacc5e2b7454bb248e826fbbfaeeb8a444e2f4df",
         }},
+    GENERATION_RAMP23: {
+        "label": "the ramp-up wave of 23 Dec 2026 (the timed-sessions lane: the scheduled Free Power and Dump to Grid retries of brief firmware "
+                 "refusals, the Dump power cap below the export limit and the Dump arm check on the slot targets, which a coupled world now "
+                 "publishes as the six slot target sensors) merged on top of r9s3; the Home Assistant script simulator is unchanged",
+        "sources": {
+            _GEN_DGS1: "234d3ebe2e5f4b767179d821df054fa7842f7f02257491543e447e8665446b5e",
+            _GEN_FPS1: "4b3d0c3c24305287a088b0c98b601af1062faf3d612deb214eb38fbdd481b6a8",
+            _GEN_DUMP_SIM: "484ea5559c7a060f63af39eaafb9cafa6cdba0051759bff1ddb124f6a3481512",
+            _GEN_SCRIPT_SIM: "bd11183b53d41fbe42836f78aacc5e2b7454bb248e826fbbfaeeb8a444e2f4df",
+        }},
 }
 # An anchor the merge sequence rewrote: {(path, base text): (the text of the other generation, ...)}. anchor_count counts the
 # base text plus its alternatives. Each alternative names the SAME evidence in the rewritten file (the code the base text
@@ -973,8 +984,18 @@ ANCHOR_ALTERNATIVES: dict[tuple[str, str], tuple[str, ...]] = {
     (_GEN_DGS1, "Home Assistant restarted during the scheduled Dump to Grid window. ECCO is starting it now"): (_R9_RECOVERY,),
     # the DGS1 arm-time slot walk: the base text is the first local-minute read of the continuous walk; R9 (PR 58) walks the
     # run on the real instants, one local time of day per minute k (timestamp_local), still inside the same arm validation
+    # (ramp23, 23 Dec 2026: the Dump arm check on the slot targets repeats the real-instant walk line, so the alternative now starts at the last line of the charge-source loop that only
+    # the charge-source walk has, and still names exactly that one walk)
     (_GEN_DGS1, "{% set m0 = (st[11:13] | int) * 60 + (st[14:16] | int) %}"):
-        ("{% set sk = ((start_ts | float(0)) + k * 60) | timestamp_local %}",),
+        ("{% set ns.charges = ns.charges + [c] %}\n"
+         "                    {% else %}\n"
+         "                      {% set ns.ok = false %}\n"
+         "                    {% endif %}\n"
+         "                  {% endfor %}\n"
+         "                  {% if ns.ok and (start_ts | float(0)) > 0 %}\n"
+         "                    {% set dur = states('input_number.ecco_dump_to_grid_schedule_duration') | int(0) %}\n"
+         "                    {% for k in range(0, dur + 1) %}\n"
+         "                      {% set sk = ((start_ts | float(0)) + k * 60) | timestamp_local %}",),
     # the HA simulator's reader of a naive local string: R9 added the PEP 495 fold the reading uses
     (_GEN_SCRIPT_SIM, "replace(tzinfo=LOCAL).timestamp()"): ("replace(tzinfo=LOCAL, fold=FOLD).timestamp()",),
 }
@@ -991,7 +1012,7 @@ def generation_of(sha_of) -> str | None:
 
 
 def generation(root=ROOT) -> str | None:
-    """The source generation of the tree at `root` (cached per root): GENERATION_BASE, GENERATION_R9S3 or None."""
+    """The source generation of the tree at `root` (cached per root): GENERATION_BASE, GENERATION_R9S3, GENERATION_RAMP23 or None."""
     key = str(Path(root).resolve())
     if key not in _GEN_CACHE:
         def sha(p):

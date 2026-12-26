@@ -146,7 +146,7 @@ test("the staged numbers: a drag sends nothing, a release writes the card's call
   assert.deepEqual(d.host.calls.map(asTriple), [[...legacyCalls.commitNumber(DUMP.stop_soc, 35)], [...legacyCalls.commitNumber(DUMP.export_power, 1500)], [...legacyCalls.commitNumber(DUMP.duration, 20)]]);
 });
 
-test("the schedule: start time, scheduled numbers, Arm schedule and Cancel send the card's calls; a past start cannot be armed", () => {
+test("the schedule: start time, scheduled numbers, Arm schedule (second tap) and Cancel send the card's calls; a past start cannot be armed", () => {
   const raw = "2026-12-14T13:30";
   const stamp = formatLocalTimestamp(new Date(raw));
   assert.equal(stamp, "2026-12-14 13:30:00", "the legacy conversion of the input value");
@@ -154,6 +154,10 @@ test("the schedule: start time, scheduled numbers, Arm schedule and Cancel send 
   fp.c.io().setScheduleStart(raw);
   fp.c.io().commit("schedule_power", 4000);
   fp.c.io().commit("schedule_duration", 30);
+  // DECLARED DIFFERENCE (2): the arm waits until Home Assistant has echoed the three writes (a change is still being saved), so what it arms is what the line under the button said
+  fp.host.state.states = withStates(fp.host.state.states, [[FP_SCHEDULE.start, "2026-12-14 13:30:00"], [FP_SCHEDULE.power, "4000"], [FP_SCHEDULE.duration, "30"]]);
+  fp.c.io().armSchedule();
+  assert.equal(fp.host.calls.length, 3, "DECLARED DIFFERENCE: the first tap on Arm schedule sends nothing (see the test below)");
   fp.c.io().armSchedule();
   fp.c.io().cancelSchedule();
   assert.deepEqual(fp.host.calls.map(asTriple), [
@@ -165,11 +169,15 @@ test("the schedule: start time, scheduled numbers, Arm schedule and Cancel send 
   ]);
   const past = controller("free_power", withStates(idleStates(), [[FP_SCHEDULE.start, "2000-01-01 12:00:00"]]));
   past.c.io().armSchedule();
+  past.c.io().armSchedule();
   assert.deepEqual(past.host.calls, []);
 
   const ds = DUMP.schedule!;
   const dump = controller("dump", withStates(idleStates(), [[ds.start, "2099-01-01 12:00:00"]]));
   dump.c.io().commit("schedule_stop_soc", 40);
+  dump.host.state.states = withStates(dump.host.state.states, [[ds.stop_soc, "40"]]); // the echo (the arm waits for it, as above)
+  dump.c.io().armSchedule();
+  assert.equal(dump.host.calls.length, 1, "DECLARED DIFFERENCE: only the stop level write so far, the first tap on Arm schedule sent nothing");
   dump.c.io().armSchedule();
   dump.c.io().cancelSchedule();
   assert.deepEqual(dump.host.calls.map(asTriple), [[...legacyCalls.commitScheduleNumber(ds.stop_soc, 40)], [...legacyCalls.scheduleArm(ds.armed)], [...legacyCalls.scheduleCancel(ds.cancel)]]);
@@ -184,6 +192,7 @@ test("a locked schedule cannot be armed again, and a hand-built bad call is drop
   const ds = DUMP.schedule!;
   const locked = controller("dump", withStates(idleStates(), [[ds.armed, "on"], [ds.start, "2099-01-01 12:00:00"]]));
   locked.c.io().armSchedule();
+  locked.c.io().armSchedule();
   assert.deepEqual(locked.host.calls, []);
   const c = controller("dump");
   for (const bad of [
@@ -195,4 +204,35 @@ test("a locked schedule cannot be armed again, and a hand-built bad call is drop
   assert.equal(c.c.dropped, 4);
   assert.deepEqual(c.host.calls, []);
   assert.equal(c.c.send(null), false);
+});
+
+// ---- the one declared difference of the schedule arm ---------------------------------------------------------------------------------------------
+
+/**
+ * DECLARED DIFFERENCE (session cards lane, 23 Dec 2026): the legacy card arms a schedule on the FIRST tap of Arm schedule (`scheduleArmServiceCall`, one call). The kit needs a second
+ * tap inside the 4 second window, with start, power, length and stop level unchanged, and sends the same single call then. It is only ever stricter: the call itself, its entity and its
+ * data are the legacy card's, and Cancel, Disarm and End and restore are not touched (Cancel and Disarm stay one tap; End and restore keeps its own two taps).
+ */
+test("DECLARED DIFFERENCE: the legacy card arms a schedule on the first tap, the kit on the second, with the very same call", () => {
+  for (const kind of ["free_power", "dump"] as const) {
+    const sched = kind === "dump" ? DUMP.schedule! : FP_SCHEDULE;
+    const k = controller(kind, withStates(idleStates(), [[sched.start, "2099-01-01 12:00:00"]]));
+    k.c.io().armSchedule();
+    assert.deepEqual(k.host.calls, [], `${kind}: the kit sends nothing on the first tap (the legacy card would already have sent ${JSON.stringify(legacyCalls.scheduleArm(sched.armed))})`);
+    assert.equal(k.c.armConfirm.confirming, true);
+    k.c.io().armSchedule();
+    assert.deepEqual(k.host.calls.map(asTriple), [[...legacyCalls.scheduleArm(sched.armed)]], `${kind}: the second tap sends the legacy card's call, nothing more`);
+    assert.equal(k.c.armConfirm.confirming, false, "and the window is closed: a third tap is a new first tap");
+    k.c.io().armSchedule();
+    assert.equal(k.host.calls.length, 1, `${kind}: a third tap sends nothing`);
+  }
+});
+
+test("the second tap changes nothing else: Disarm and Cancel stay one tap, End and restore keeps its two", () => {
+  const armedFp = controller("free_power", withStates(idleStates(), [[FP.write_enable, "on"]]));
+  armedFp.c.io().arm();
+  assert.deepEqual(armedFp.host.calls.map(asTriple), [[...legacyCalls.toggleArm(FP.write_enable, true)]], "Disarm: one tap");
+  const planned = controller("dump", withStates(idleStates(), [[DUMP.schedule!.armed, "on"], [DUMP.schedule!.start, "2099-01-01 12:00:00"]]));
+  planned.c.io().cancelSchedule();
+  assert.deepEqual(planned.host.calls.map(asTriple), [[...legacyCalls.scheduleCancel(DUMP.schedule!.cancel)]], "Cancel: one tap");
 });

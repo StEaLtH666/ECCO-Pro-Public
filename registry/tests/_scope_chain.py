@@ -177,6 +177,7 @@ import _exc1_scope as _exc1  # noqa: E402
 import _csm1_scope as _csm1  # noqa: E402
 import _r1fw1_scope as _r1fw1  # noqa: E402
 import _sup1_scope as _sup1  # noqa: E402
+import _rmp23_scope as _rmp23  # noqa: E402
 import _tag_inventory as _tags  # noqa: E402
 import _ttr1_scope as _ttr1  # noqa: E402
 import _wsc1_scope as _wsc1  # noqa: E402
@@ -2304,7 +2305,33 @@ SUP1 = Entry(
     note="the incoming supply limit in amps: one persisted owner setting (factory 63 A, 25 to 100 A) with an integrity value, a 60 s write enable, a status text and a cap sensor; the live cap bounds the import ceiling "
          "(63 A gives the unchanged 11000 W; the default operating ceiling stays 11000 W); the recovery code, the F4 stop and the contract string are unchanged; no script, interval, durable commit or Modbus operation is added or removed; nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8, HA7, LNK1, UI5E, SUP1)
+# rmp23 (the ramp-up integration wave of 23 Dec 2026: the six reviewed lane branches ha-fixes, timed-sessions, session-cards, charging-card, strategy-card and solar-skill merged on public main e5367727; _rmp23_scope.py): appended at the end
+# of the chain, so its parent is sup1. CHAIN-PINNED edit: deployment/ha-manifest.yaml only (one stanza for the new read-only package ecco_session_outcome_alerts.yaml, and the schedule gate's comment names the third figure of the Dump power
+# cap). FIVE FROZEN edits (PEX): the Dump to Grid schedule package (two firmware-inhibit retries, the slot target arm check), the Free Power schedule package (three brief firmware refusals retried), the profile actions package (a whole-number event
+# number such as 1.0 for Re-activate and Accept) test_ecco_dump_to_grid_schedule_package.py (the checks for the Dump retry text and the slot target check) and test_failback_shadow_evaluator.py (its Z11 proof declares a second class of read-only readers of the schedule result helpers); every edit is the lane's own reviewed edit and only ever refuses more, retries a brief
+# refusal inside the same 10 minute limit or says it in plainer words. ADDED: the package ecco_session_outcome_alerts.yaml and its suite, the PV skill gate documents, tests and tool, the Exporting card limits module and the scope module. ZERO firmware,
+# registry data, ecco_core, Modbus operation or write of any kind; nothing is installed.
+RMP23 = Entry(
+    id="rmp23", pr="RMP23", commit="unmerged",
+    reverts=dict(_rmp23.PINNED_REVERTERS),
+    checkpoints={HA_MANIFEST: "0bdc320fc1842e020bfb2cc5f04be6dd18a34d87f7f979daf9f8346dd10fae9c"},   # sha256 (LF) of the manifest after rmp23
+    deltas={},
+    added_files=_rmp23.ADDED_FILES,
+    frozen_reverts=dict(_rmp23.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of each frozen file after rmp23; before it, sup1's declared state (as of its own last edit for the files no later entry edited)
+        _rmp23.DUMP_REL: "234d3ebe2e5f4b767179d821df054fa7842f7f02257491543e447e8665446b5e",
+        _rmp23.FREE_REL: "4b3d0c3c24305287a088b0c98b601af1062faf3d612deb214eb38fbdd481b6a8",
+        _rmp23.ACTIONS_REL: "af8acff45498b7b0eeca51f696c93da5875581a8c27e901adc84660ad7c3a78d",
+        _rmp23.PKGTEST_REL: "8fddf8890dcfff5142bcf1d8f7c24f325a3f97195bd5282887531ba95481cd16",
+        _rmp23.EVALTEST_REL: "9ba21a3511060d49e57ca08abe75b6ec5c7f8ace4d0ddf1f3b092517fbbf8899",
+    },
+    # _pex.fingerprint(RMP23): hashes its parent sup1's fingerprint and every declaration above
+    fingerprint="e922d51391f9378ca683e9f62e709727e667cb3e8815bc0d2d1c3aa2b5ba85cd",
+    note="the ramp-up integration wave: phone messages for scheduled Free Power and Dump to Grid runs (a new read-only package, INFO and WARN only), the alert wording for an owner restore and the drill warning from day 23, the single safe retry of the nightly Gentle start, "
+         "the scheduled Free Power and Dump retries of brief firmware refusals, the Dump power cap below the export limit and the slot target and slot gap refusals of the Dump arm check, a whole-number event number for Re-activate and Accept; "
+         "every change only refuses more, retries inside the same limit or says it in plainer words; ZERO firmware, Modbus operation or write; nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8, HA7, LNK1, UI5E, SUP1, RMP23)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

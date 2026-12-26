@@ -64,6 +64,17 @@ sources:
     start_gate: binary_sensor.ecco_charge_start_allowed   # only when the start gate package is installed
 ```
 
+### Free Power on the head (23 Dec 2026)
+
+The master head can now be Free Power: a session that is running, scheduled (armed, with its start), ended for safety, still on while its settings wait to be put back
+(pill "Still on", with the measured charging power, a dash when it cannot be read, never a requested number), starting or ending, or whose own on flag cannot be read
+takes the head from Standby, in the session kit's own words. A dated Free Power that is armed but held says so with the reason. The slot contract has the optional
+`status` method and the fields `stillOn` and `armedHold`. When the on flag reads off but the arm switch or the operation flag cannot be read the card says, in the session kit's own words: "Free Power cannot be
+read right now. Nothing will start." Known limit, still open (items TX-2 and CC-05, owned by the session kit): the second sentence cannot be proven while those two readings are missing,
+and the kit's needs-you sentence that says ECCO will not retry by itself also covers a failed restore write (which ECCO does retry) and a failed start (which changed nothing). This wave did not
+change the kit wording; it is to be softened, and the Charging, Exporting and Controls bundles rebuilt, before the first supervised Free Power session. The "Gentle Charging is off" line is conditional: it says the inverter still charges in any time slot that has grid
+charging ticked only as far as that is true.
+
 ### The WHY panel on a phone (`phone_fold: true`, HA7)
 
 An opt-in option (default off, so an existing dashboard is drawn exactly as before). On the gentle and full views, while the card's OWN width is under 600 px on a page that is itself under 600 px (a card in a narrow dock of a wide page is not a phone; one constant shared with the other folds,

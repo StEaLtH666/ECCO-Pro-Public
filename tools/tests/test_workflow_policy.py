@@ -6,10 +6,13 @@ known-good workflow (each mutation must be reported), so the checker itself cann
 properties this baseline promises: no historical generator workflows, no write permission, no pull_request_target /
 workflow_run / self-hosted, every job has a timeout, checkout never persists credentials, the test job reads its roots
 from tools/offline_test_roots.txt through the runner (no copy of the list in the workflow), and no secret is referenced.
+Also pins the shard fan-out of the test job: the matrix (one leg per root, one per shard of a split root) comes only from
+the plan job, the job cap stays 240 minutes, no shard can be skipped or ignored, and ci-ok requires every shard.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -81,9 +84,11 @@ runs = "\n".join(s.get("run", "") for s in tests_job["steps"])
 check("the tests job reads roots via tools/run_offline_tests.py (--root from the matrix), never a copy of the list",
       "tools/run_offline_tests.py --root" in runs and "$TEST_ROOT" in runs and "tools/offline_test_roots.txt" not in VALIDATE.split("jobs:", 1)[1].replace("# tools/offline_test_roots.txt", ""),
       runs)
-check("the matrix comes from the plan job's validated output", tests_job["strategy"]["matrix"]["root"] == "${{ fromJSON(needs.plan-tests.outputs.roots) }}"
+check("the matrix comes from the plan job's validated output (the validated roots, expanded into shards by the runner), with no hand-written leg",
+      tests_job["strategy"]["matrix"] == {"include": "${{ fromJSON(needs.plan-tests.outputs.matrix) }}"}
       and tests_job["needs"] == "plan-tests")
 check("the plan job calls --list-roots-json", "--list-roots-json" in "\n".join(s.get("run", "") for s in JOBS["plan-tests"]["steps"]))
+check("the plan job also builds the matrix with --list-matrix-json", "--list-matrix-json" in "\n".join(s.get("run", "") for s in JOBS["plan-tests"]["steps"]))
 fw = JOBS["firmware-compile"]
 check("firmware: classic and ESP32-S3 variants both configured and compiled",
       {m["config"] for m in fw["strategy"]["matrix"]["include"]} == {"firmware/ecco_clock_dongle_stage3_4_free_power.yaml",
@@ -96,6 +101,66 @@ check("repo-checks keep validate_repo, the write-surface analysis, the workflow 
       all(x in repo_runs for x in ("tools/validate_repo.py", "tools/analyze_write_surface.py", "tools/check_workflows.py", "ParseFile")))
 check("the bundle job builds with the hardened builder and uploads from dist/ecco-ha-bundle",
       any("tools/build_ha_bundle.py" in s.get("run", "") for s in JOBS["ha-bundle"]["steps"]))
+
+# ---------------------------------------------------------------------------
+print("[1b] The offline-tests job fans out over roots AND shards, and no shard can be skipped")
+# ---------------------------------------------------------------------------
+TIMEOUT_TABLE = "${{ matrix.root == 'registry/tests' && '7200' || (matrix.root == 'home-assistant/tests' && '12600' || '5400') }}"
+
+
+def shard_pin_problems(doc: dict) -> list[str]:
+    """What is wrong with the way the offline-tests job fans out over roots and shards (empty list = as pinned)."""
+    jobs = doc.get("jobs") or {}
+    plan, tests, ok = jobs.get("plan-tests") or {}, jobs.get("offline-tests") or {}, jobs.get("ci-ok") or {}
+    out: list[str] = []
+    matrix_steps = [s for s in plan.get("steps") or [] if s.get("id") == "matrix"]
+    if "--list-matrix-json" not in "\n".join(s.get("run", "") for s in matrix_steps):
+        out.append("the plan job's `matrix` step does not call --list-matrix-json")
+    if (plan.get("outputs") or {}).get("matrix") != "${{ steps.matrix.outputs.matrix }}":
+        out.append("the plan job does not output the matrix of its `matrix` step")
+    if tests.get("needs") != "plan-tests":
+        out.append("offline-tests does not need exactly plan-tests")
+    strategy = tests.get("strategy") or {}
+    if strategy.get("matrix") != {"include": "${{ fromJSON(needs.plan-tests.outputs.matrix) }}"}:
+        out.append("the matrix is not exactly `include: fromJSON(plan-tests matrix output)` (no hand-written leg, no exclude)")
+    if strategy.get("fail-fast") is not False:
+        out.append("fail-fast is not false (one failing shard would cancel the others)")
+    if tests.get("timeout-minutes") != 240:
+        out.append(f"timeout-minutes is {tests.get('timeout-minutes')!r}, not 240")
+    if tests.get("name") != "Offline tests (${{ matrix.name }})":
+        out.append("the job is not named `Offline tests (${{ matrix.name }})`")
+    if "if" in tests or tests.get("continue-on-error") not in (None, False):
+        out.append("the offline-tests job can be skipped or can fail without failing the run (if / continue-on-error)")
+    steps = tests.get("steps") or []
+    if any("if" in s or s.get("continue-on-error") not in (None, False) for s in steps):
+        out.append("an offline-tests step can be skipped or can fail silently (if / continue-on-error)")
+    run_steps = [s for s in steps if "tools/run_offline_tests.py" in s.get("run", "")]
+    if len(run_steps) != 1:
+        out.append(f"expected exactly one step that runs tools/run_offline_tests.py, found {len(run_steps)}")
+    else:
+        run, env = run_steps[0]["run"], run_steps[0].get("env") or {}
+        if env.get("TEST_ROOT") != "${{ matrix.root }}" or env.get("TEST_SHARD") != "${{ matrix.shard }}":
+            out.append("TEST_ROOT / TEST_SHARD are not taken from matrix.root / matrix.shard")
+        if '--root "$TEST_ROOT" --shard "$TEST_SHARD"' not in run:
+            out.append('the runner is not called with --root "$TEST_ROOT" --shard "$TEST_SHARD"')
+        if "--parallel 2" not in run or '--timeout "$SUITE_TIMEOUT_SECONDS"' not in run:
+            out.append("the runner lost --parallel 2 or the per-suite timeout")
+        if env.get("SUITE_TIMEOUT_SECONDS") != TIMEOUT_TABLE:
+            out.append("the per-suite timeout table (7200 / 12600 / 5400 by root) changed")
+    ok_steps = ok.get("steps") or []
+    ok_run, ok_env = "\n".join(s.get("run", "") for s in ok_steps), {k: v for s in ok_steps for k, v in (s.get("env") or {}).items()}
+    if "offline-tests" not in (ok.get("needs") or []) or ok_env.get("OFFLINE_TESTS") != "${{ needs.offline-tests.result }}":
+        out.append("ci-ok does not read the offline-tests result")
+    if '"$OFFLINE_TESTS"' not in ok_run or '!= "success"' not in ok_run:
+        out.append("ci-ok no longer requires the offline-tests result to be exactly success (skipped / cancelled must fail)")
+    return out
+
+
+check("the real workflow fans out over roots and shards as pinned: matrix from the plan job, name by matrix.name, --shard from matrix.shard, "
+      "cap 240, fail-fast off, nothing skippable, ci-ok requires every shard", shard_pin_problems(DOC) == [], "; ".join(shard_pin_problems(DOC)))
+WEIGHTS = json.loads((ROOT / "tools" / "offline_test_weights.json").read_text(encoding="ascii"))
+check("the workflow comment and the weights file agree: three shards of home-assistant/tests",
+      WEIGHTS["shards"] == {"home-assistant/tests": 3} and "three shards" in VALIDATE, str(WEIGHTS["shards"]))
 
 # ---------------------------------------------------------------------------
 print("[2] Mutation: every unsafe change to a good workflow is reported")
@@ -148,6 +213,37 @@ flagged("continue-on-error", mutated("    name: Repository checks\n", "    name:
 flagged("a deployment environment", mutated("    name: Repository checks\n", "    name: Repository checks\n    environment: production\n"), "environment")
 flagged("a reusable workflow call (job-level uses)", mutated("    name: Repository checks\n", "    name: Repository checks\n    uses: org/repo/.github/workflows/x.yml@main\n"), "uses")
 flagged("broken YAML", "on: [push\njobs: {", "parse")
+
+# The shard pins must not go blind either: every unsafe change to the fan-out is reported by shard_pin_problems().
+MATRIX_LINE = "        include: ${{ fromJSON(needs.plan-tests.outputs.matrix) }}\n"
+RUN_STEP_NAME = "      - name: Run every offline suite of this root or shard\n"
+
+
+def shard_flagged(label: str, text: str, want: str) -> None:
+    probs = shard_pin_problems(yaml.safe_load(text))
+    check(f"shard pins flag: {label}", any(want in p for p in probs), "; ".join(probs) or "no problems reported")
+
+
+shard_flagged("the matrix back to the plain roots (shards would never run)", mutated(MATRIX_LINE, "        root: ${{ fromJSON(needs.plan-tests.outputs.roots) }}\n"), "matrix is not exactly")
+shard_flagged("a matrix exclude that drops one shard", mutated(MATRIX_LINE, MATRIX_LINE + "        exclude:\n          - shard: 3/3\n"), "matrix is not exactly")
+shard_flagged("a hand-written extra matrix key", mutated(MATRIX_LINE, MATRIX_LINE + "        shard: ['1/3']\n"), "matrix is not exactly")
+shard_flagged("a plan job that no longer outputs the matrix", mutated("      matrix: ${{ steps.matrix.outputs.matrix }}\n", "      matrix: '[]'\n"), "does not output the matrix")
+shard_flagged("a matrix step that lists roots only", mutated("--list-matrix-json)", "--list-roots-json)"), "does not call --list-matrix-json")
+shard_flagged("fail-fast on (one failing shard cancels the others)", mutated("      fail-fast: false\n" + "      matrix:\n" + MATRIX_LINE, "      fail-fast: true\n      matrix:\n" + MATRIX_LINE), "fail-fast")
+shard_flagged("a job-level if on offline-tests (all shards skippable)", mutated("    name: Offline tests (${{ matrix.name }})\n", "    name: Offline tests (${{ matrix.name }})\n    if: github.event_name == 'push'\n"), "skipped")
+shard_flagged("continue-on-error on offline-tests", mutated("    name: Offline tests (${{ matrix.name }})\n", "    name: Offline tests (${{ matrix.name }})\n    continue-on-error: true\n"), "skipped")
+shard_flagged("a step-level if that skips one shard", mutated(RUN_STEP_NAME, RUN_STEP_NAME + "        if: matrix.shard != '3/3'\n"), "step can be skipped")
+shard_flagged("a step with continue-on-error", mutated(RUN_STEP_NAME, RUN_STEP_NAME + "        continue-on-error: true\n"), "step can be skipped")
+shard_flagged("the runner called without --shard", mutated('--root "$TEST_ROOT" --shard "$TEST_SHARD" --parallel 2', '--root "$TEST_ROOT" --parallel 2'), "--shard")
+shard_flagged("TEST_SHARD not taken from the matrix", mutated("TEST_SHARD: ${{ matrix.shard }}", "TEST_SHARD: 1/3"), "TEST_ROOT / TEST_SHARD")
+shard_flagged("--parallel changed", mutated('--shard "$TEST_SHARD" --parallel 2', '--shard "$TEST_SHARD" --parallel 4'), "--parallel 2")
+shard_flagged("a lowered job cap", mutated("    timeout-minutes: 240\n", "    timeout-minutes: 120\n"), "not 240")
+shard_flagged("a changed per-suite timeout table", mutated("'12600'", "'5400'"), "timeout table")
+shard_flagged("a job name that no longer shows the shard", mutated("    name: Offline tests (${{ matrix.name }})\n", "    name: Offline tests (${{ matrix.root }})\n"), "named")
+shard_flagged("ci-ok that stops reading the offline-tests result",
+              mutated('"$PLAN_TESTS" "$OFFLINE_TESTS" "$FIRMWARE_COMPILE"', '"$PLAN_TESTS" "$FIRMWARE_COMPILE"'), "ci-ok")
+shard_flagged("ci-ok that accepts a skipped result", mutated('if [ "$r" != "success" ]; then', 'if [ "$r" = "failure" ]; then'), "ci-ok")
+flagged("an offline-tests cap above 240 minutes", mutated("    timeout-minutes: 240\n", "    timeout-minutes: 241\n"), "timeout-minutes")
 
 # ---------------------------------------------------------------------------
 print("[3] SHA pins")

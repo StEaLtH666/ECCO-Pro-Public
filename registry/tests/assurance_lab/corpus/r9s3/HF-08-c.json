@@ -52,7 +52,7 @@
   "smallest_safe_repair_scope": "firmware START gate only (the documented SG-25 fix: walk the window in UTC, refuse when either offset overlaps); updating the DGS1 UX mirror is optional consistency, a DGS1 change-night refusal an optional interim that is not the SG-25 fix",
   "source_anchors": [
     {
-      "line_at_record": 886,
+      "line_at_record": 878,
       "path": "home-assistant/packages/ecco_dump_to_grid_schedule.yaml",
       "text": "{% set m0 = (st[11:13] | int) * 60 + (st[14:16] | int) %}"
     },
