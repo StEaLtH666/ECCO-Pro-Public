@@ -260,7 +260,7 @@ home_assistant_packages:
   # ONE persistent notification says that no firmware guard may be running and what the owner can do; it dismisses itself when telemetry returns. It presses and writes nothing. Install = copy the file, check the
   # configuration and RELOAD the Automations; no restart, which is why restart_required is false here.
   # Ramp25 round 3 (26 Dec 2026; still NOT installed): the notice now sends the owner to the inverter DISPLAY, no longer to the vendor app (the logger stick that served the app was retired and ECCO is the only external manager).
-  # The words that name the export setting on the display are DRAFT: the exact on-screen menu words are still to be confirmed with the owner, so the wording is not final. Nothing else changes: read-only, a reload, no restart.
+  # The words are the final inverter wording of 26 Dec 2026, read from the owner's photographs of his own inverter (gear icon, SYSTEM MODE, then the System1 tab for a Dump or the System2 tab for Free Power). Nothing else changes: read-only, a reload, no restart.
   - source: home-assistant/packages/ecco_dongle_lost_alert.yaml
     destination: /config/packages/ecco_dongle_lost_alert.yaml
     method: ssh_file_copy
@@ -291,7 +291,7 @@ home_assistant_packages:
   # Alerts - wp2a: the condition sensors and the automations of the 20 alert keys, the runner dead-man receiver (webhook id from secrets.yaml key ecco_alert_webhook_id, never in a repository), the phone
   # acknowledgement and the 60 s resync. Calls no dongle service.
   # Ramp25 (25 and 26 Dec 2026; NOT installed, NOT LIVE-PROVEN): four new phone ALARMS: ALR_DUMP_NOT_ENDED (a Dump to Grid still on 15 minutes after its planned end), ALR_DUMP_DONGLE_LOST and ALR_FREE_POWER_DONGLE_LOST (the dongle lost
-  # for 5 minutes while a Dump or a Free Power lease was reported on) and ALR_NIGHT_CHARGE_OFF (tonight's cheap charge stays switched off after a stop). Their words are DRAFT and the owner has not seen them. A new automation,
+  # for 5 minutes while a Dump or a Free Power lease was reported on) and ALR_NIGHT_CHARGE_OFF (tonight's cheap charge stays switched off after a stop). Their inverter words are final (26 Dec 2026, from the owner's photographs); he is shown them before the supervised runs. A new automation,
   # ecco_alert_latch_persist, asks Home Assistant to write its own state file one second after an alert latch or an owner permission changes, and the start-up resync turns the latch of a still-true ALARM or CRITICAL back on after a
   # power cut (it never turns one off). ALR_READINESS_LOST also reads sensor.ecco_gentle_tonight: it stays quiet while tonight reads READY or IDLE, while the Gentle charge runs and while a supervised Free Power or Dump to Grid
   # run is the only blocker, and its message names the real tonight blockers. The 11 kW import alert stays a WARNING. Calls no dongle service.

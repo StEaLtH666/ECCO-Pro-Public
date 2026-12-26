@@ -287,7 +287,10 @@ template:
       # time that is not a time ("Inactive", "Active - end time unavailable", unknown) never raises it. 15 minutes is three times the 5 minute WARN of ecco_session_outcome_alerts.yaml (kept) and well past the
       # Dump's own fail-closed bound of 90 s: by then the dongle's own end has not worked, and the sale may still be going on.
       # The words to the owner name the inverter DISPLAY, not the vendor app: the original Wi-Fi logger stick that served the app was retired (owner, 14 Dec 2026) and ECCO is the only external manager,
-      # so the app has no link to the inverter. The exact menu words of the display are not recorded in the repository: the text names the setting (export mode, Zero Export), not a menu path.
+      # so the app has no link to the inverter. The inverter words of the three Dump and Free Power alarms and of ALR_NIGHT_CHARGE_OFF are the FINAL EMERGENCY WORDING of 26 Dec 2026, read from the owner's photographs of his own
+      # inverter: the gear icon, then SYSTEM MODE, then the System1 tab (the export page: Zero Export and Solar Export ticked, Limit to Load Only NOT ticked) or the System2 tab (the timer table: only the night charge row has Grid
+      # ticked, at 100 percent, every other row 0 percent with nothing ticked), in the short form that fits the 200 character limit of a phone alarm. The project's own select options Allow Export, Essentials and Zero Export
+      # (register 244) are dongle entity values, not screen words, and never appear in these texts.
       - name: ECCO Alert Cond Dump Not Ended
         unique_id: ecco_alert_cond_dump_not_ended
         device_class: problem
@@ -298,7 +301,7 @@ template:
         attributes:
           key: ALR_DUMP_NOT_ENDED
           level: ALARM
-          text: "Dump to Grid is still running more than 15 minutes after its planned end, so its own stop has not worked. Go to the inverter display now and set the export mode to Zero Export to stop the sale."
+          text: "Dump to Grid is 15 minutes past its end; its stop failed. Inverter now: gear icon, SYSTEM MODE, System1. Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. Fix any box, press OK."
 
       # D10: tonight's cheap charge is switched off. The dongle's baseline-tick-overdue flag (ALR_BASELINE_TICK_OVERDUE, the ALARM that rings 30 minutes after the slot end) means a stop took a cheap-rate Grid tick
       # off and it has not been put back. If it is STILL on from noon, the tick will not be back before tonight's cheap window: this is the second, louder word for the same fact, with the night in it, so that an
@@ -313,7 +316,7 @@ template:
         attributes:
           key: ALR_NIGHT_CHARGE_OFF
           level: ALARM
-          text: "A Grid charge tick is still switched off after a stop, so tonight's cheap-rate charge may not run. Open the Recovery panel and check the inverter display before tonight."
+          text: "A Grid charge tick is still off after a stop, so tonight's cheap charge may not run. Open the Recovery panel, then check the inverter: gear icon, SYSTEM MODE, System2, night charge row Grid ticked."
 
       # ---- HA-08 (review RC d61ffb4): unattended readiness must not lapse silently ---------------------------------------------------------------
       # Two additions of this package to the catalogue (WARN: one high-priority push and a persistent notice that stays until the cause is gone, no latch, no loop; append-only): the owner allowed unattended Gentle and it is no longer ready for 10 minutes (the legacy
@@ -914,7 +917,7 @@ automation:
         data:
           key: ALR_DUMP_DONGLE_LOST
           level: ALARM
-          text: "The dongle has been lost for 5 minutes during Dump to Grid, so its own stop may not work and the sale may go on. Go to the inverter display now and set the export mode to Zero Export."
+          text: "Dongle lost 5 minutes during Dump to Grid; the sale may go on. Inverter now: gear icon, SYSTEM MODE, System1. Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. Fix any box, press OK."
           source: automation.ecco_alert_dump_dongle_lost
           event: RAISE
 
@@ -944,7 +947,8 @@ automation:
   # A text copy of the Dump rule above with the three Free Power lease flags (free_power_active, ..._operation_in_progress, ..._snapshot_valid): every trigger is a change FROM A POSITIVE READING, the 5 minutes end
   # early when the dongle is BACK or the lease is reported over (all three flags readable and off), nothing runs at a start, a reload or a reconnect and a countdown dies with a restart. A dongle lost during Free
   # Power otherwise gave only the persistent notice of ecco_dongle_lost_alert.yaml and the generic ALR_DONGLE_UNAVAILABLE after 60 s; this one says WHAT may be going on (the grid charge in every slot may go on) and
-  # what to do (the same words as the persistent notice of ecco_dongle_lost_alert.yaml: put your usual time-of-use table back, at the inverter display; unticking Grid would also switch off tonight's cheap charge). The wording is the build's own proposal and is NOT owner-approved. READ-ONLY: it only calls
+  # what to do (the same facts as the persistent notice of ecco_dongle_lost_alert.yaml: on the inverter, the System2 tab, only the night charge row keeps Grid ticked at 100 percent and every other row is 0 percent with nothing ticked;
+  # unticking Grid on the night charge row would also switch off tonight's cheap charge). The words are the FINAL EMERGENCY WORDING of 26 Dec 2026, read from the owner's photographs of his own inverter. READ-ONLY: it only calls
   # script.ecco_alert_raise. The Dump alarm above is unchanged and does not fire for a Free Power loss, nor this one for a Dump loss.
   - id: ecco_alert_free_power_dongle_lost
     alias: "ECCO ALERT - the dongle is lost while Free Power was running (phone alarm)"
@@ -994,7 +998,7 @@ automation:
         data:
           key: ALR_FREE_POWER_DONGLE_LOST
           level: ALARM
-          text: "The dongle has been lost for 5 minutes during Free Power, so its own stop may not work and the grid charge may go on. Go to the inverter display now and put your usual time-of-use table back."
+          text: "Dongle lost for 5 minutes during Free Power. Inverter now: gear icon, SYSTEM MODE, System2. Night charge row only has Grid ticked at 100 percent, every other row 0 percent, nothing ticked. Press OK."
           source: automation.ecco_alert_free_power_dongle_lost
           event: RAISE
 

@@ -44,8 +44,16 @@ for key, (lvl, text, fam, kind) in A.APPROVED.items():
     if lvl in ("ALARM", "CRITICAL"):
         want = "deadman" if short in ("SUPERVISOR_LOST", "BRIDGE_LOST") else ("supervisor" if short == "SUPERVISOR_ALARM" else ("recovery" if short.startswith("RECOVERY") or short in ("BASELINE_TICK_OVERDUE", "LEASE_OVERDUE") else "hazard"))
     check(f"{key}: the table's latch family is the raise script's rule ({want})", fam == want, f"{fam} vs {want}")
-check("the catalogue has the 16 contract keys and the 9 additions of the package (ALR_IMPORT_ELEVATED, 20 Dec 2026, is the fifth; ALR_DRILL_EXPIRING, 23 Dec 2026, the sixth; ALR_DUMP_NOT_ENDED, ALR_DUMP_DONGLE_LOST and ALR_NIGHT_CHARGE_OFF, 25 Dec 2026, D10, the seventh to the ninth)", len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]) == 16 and len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]) == 9,
+check("the catalogue has the 16 contract keys and the 10 additions of the package (ALR_IMPORT_ELEVATED, 20 Dec 2026, is the fifth; ALR_DRILL_EXPIRING, 23 Dec 2026, the sixth; ALR_DUMP_NOT_ENDED, ALR_DUMP_DONGLE_LOST and ALR_NIGHT_CHARGE_OFF, 25 Dec 2026, D10, the seventh to the ninth; ALR_FREE_POWER_DONGLE_LOST, 26 Dec 2026, the tenth)", len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]) == 16 and len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]) == 10,
       str((len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]), len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]))))
+_FINAL = {k: A.APPROVED[k][1] for k in ("ALR_DUMP_NOT_ENDED", "ALR_DUMP_DONGLE_LOST", "ALR_FREE_POWER_DONGLE_LOST", "ALR_NIGHT_CHARGE_OFF")}
+check("the four inverter alarm texts carry the final emergency wording (26 Dec 2026, from the owner's photographs): the gear icon, SYSTEM MODE and the System1 tab for a Dump (Zero Export and Solar Export ticked, Limit to Load Only NOT ticked), "
+      "the System2 tab for Free Power (night charge row only Grid ticked at 100 percent, every other row 0 percent, nothing ticked) and for the night charge; every text at most 200 plain ASCII characters",
+      all("gear icon, SYSTEM MODE, System1. Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. Fix any box, press OK." in _FINAL[k] for k in ("ALR_DUMP_NOT_ENDED", "ALR_DUMP_DONGLE_LOST"))
+      and all(s in _FINAL["ALR_FREE_POWER_DONGLE_LOST"] for s in ("gear icon, SYSTEM MODE, System2", "Night charge row only has Grid ticked at 100 percent", "every other row 0 percent, nothing ticked"))
+      and "System2" in _FINAL["ALR_NIGHT_CHARGE_OFF"] and "SYSTEM MODE" in _FINAL["ALR_NIGHT_CHARGE_OFF"] and all(A.text_problems(t) == [] for t in _FINAL.values()), str({k: len(v) for k, v in _FINAL.items()}))
+check("no alarm text names a draft word or a project option as an inverter word: no export mode, no Allow Export, no Essentials, no time-of-use table, no vendor app, no inverter display now",
+      not [k for k, t in _FINAL.items() if any(s in t for s in ("export mode", "Allow Export", "Essentials", "time-of-use", "vendor app", "inverter display now"))], str(_FINAL))
 check("ALR_DEADMAN_PRE does not promise (the 14 Dec wording 'is set to stop')", "is set to stop grid charging" in A.APPROVED["ALR_DEADMAN_PRE"][1] and "stops grid charging by itself" not in A.APPROVED["ALR_DEADMAN_PRE"][1])
 check("ALR_DONGLE_UNAVAILABLE says what happens if the dongle has failed", "if it has failed nothing is stopping grid charging" in A.APPROVED["ALR_DONGLE_UNAVAILABLE"][1])
 check("ALR_IMPORT_HIGH does not say 'only ever'", "only ever" not in A.APPROVED["ALR_IMPORT_HIGH"][1])

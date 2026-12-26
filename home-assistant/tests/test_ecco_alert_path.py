@@ -2060,11 +2060,11 @@ DG_ACT, DG_OP, DG_SNAP = f"binary_sensor.{D}_dump_to_grid_active", f"binary_sens
 FP_ACT, FP_OP, FP_SNAP = f"binary_sensor.{D}_free_power_active", f"binary_sensor.{D}_free_power_operation_in_progress", f"binary_sensor.{D}_free_power_snapshot_valid"
 DG_ENDS, TELE = f"sensor.{D}_dump_to_grid_ends_at", f"binary_sensor.{D}_telemetry_online"
 # the owner-facing texts, written here and not read from the package: plain English, ASCII, at most 200 characters, no advice to END, Force, Accept, START or raise anything.
-# The wording is the build's own proposal (review round 4): it has NOT been seen or approved by the owner. It names the inverter DISPLAY and not the vendor app (the logger stick that served the app was retired, 14 Dec 2026),
-# and it names the setting (export mode, Zero Export), not a menu path (the display's menu words are not recorded in the repository).
-NE_TEXT = "Dump to Grid is still running more than 15 minutes after its planned end, so its own stop has not worked. Go to the inverter display now and set the export mode to Zero Export to stop the sale."
-DL_TEXT = "The dongle has been lost for 5 minutes during Dump to Grid, so its own stop may not work and the sale may go on. Go to the inverter display now and set the export mode to Zero Export."
-NC_TEXT = "A Grid charge tick is still switched off after a stop, so tonight's cheap-rate charge may not run. Open the Recovery panel and check the inverter display before tonight."
+# 26 Dec 2026: the inverter words are the FINAL EMERGENCY WORDING, read from the owner's photographs of his own inverter (gear icon, SYSTEM MODE, System1 tab for the export page, System2 tab for the timer table), in the
+# short form that fits a phone alarm; the vendor app is not named (the logger stick that served the app was retired, 14 Dec 2026) and no project option name (Allow Export, Essentials, Zero Export of register 244) is told as a screen word.
+NE_TEXT = "Dump to Grid is 15 minutes past its end; its stop failed. Inverter now: gear icon, SYSTEM MODE, System1. Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. Fix any box, press OK."
+DL_TEXT = "Dongle lost 5 minutes during Dump to Grid; the sale may go on. Inverter now: gear icon, SYSTEM MODE, System1. Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. Fix any box, press OK."
+NC_TEXT = "A Grid charge tick is still off after a stop, so tonight's cheap charge may not run. Open the Recovery panel, then check the inverter: gear icon, SYSTEM MODE, System2, night charge row Grid ticked."
 for _k, _x in (("ALR_DUMP_NOT_ENDED", NE_TEXT), ("ALR_DUMP_DONGLE_LOST", DL_TEXT), ("ALR_NIGHT_CHARGE_OFF", NC_TEXT)):
     check(f"D10: the text of {_k} is plain ASCII within 200 characters and advises no END, Force, Accept, START or raising", W.text_problems(_x) == [], str(W.text_problems(_x)))
 check("D10: nothing here lowers or replaces an existing level: the 5 minute WARN ALR_DUMP_OVERDUE is not defined in this package (it stays in its own file) and the ALARM ALR_BASELINE_TICK_OVERDUE is still an ALARM",
@@ -2348,12 +2348,16 @@ check("D10: the owner's reset list dismisses the three new notices and the resyn
       all(f"            - {k}\n" in FILES["ecco_alert_scripts"] for k in ("ALR_DUMP_NOT_ENDED", "ALR_DUMP_DONGLE_LOST", "ALR_NIGHT_CHARGE_OFF"))
       and "- binary_sensor.ecco_alert_cond_dump_not_ended\n" in FILES["ecco_alerts"] and "- binary_sensor.ecco_alert_cond_night_charge_off\n" in FILES["ecco_alerts"])
 
-# --- round 3 (26 Dec 2026, DEFECTS_FOUND item 3): the Free Power twin of the dongle-lost phone alarm. The wording is the build's own proposal and is NOT owner-approved; it ends with the words of the
-# persistent notice of ecco_dongle_lost_alert.yaml (put your usual time-of-use table back, at the inverter display). Unticking Grid on every slot would also switch off tonight's cheap charge, so it is not advised.
+# --- round 3 (26 Dec 2026, DEFECTS_FOUND item 3): the Free Power twin of the dongle-lost phone alarm. The words are the FINAL EMERGENCY WORDING of 26 Dec 2026 (the System2 tab: only the night charge row has Grid ticked at 100 percent,
+# every other row 0 percent with nothing ticked), the same facts as the persistent notice of ecco_dongle_lost_alert.yaml. Unticking Grid on the night charge row would also switch off tonight's cheap charge, so it is not advised.
 FL_KEY = "ALR_FREE_POWER_DONGLE_LOST"
-FL_TEXT = "The dongle has been lost for 5 minutes during Free Power, so its own stop may not work and the grid charge may go on. Go to the inverter display now and put your usual time-of-use table back."
-check("FPL: the text of ALR_FREE_POWER_DONGLE_LOST is plain ASCII within 200 characters, advises no END, Force, Accept, START or raising, and names the inverter display and not the vendor app",
-      W.text_problems(FL_TEXT) == [] and "inverter display" in FL_TEXT and "app" not in FL_TEXT.lower().replace("happen", "").split(), str(W.text_problems(FL_TEXT)))
+FL_TEXT = "Dongle lost for 5 minutes during Free Power. Inverter now: gear icon, SYSTEM MODE, System2. Night charge row only has Grid ticked at 100 percent, every other row 0 percent, nothing ticked. Press OK."
+check("FPL: the text of ALR_FREE_POWER_DONGLE_LOST is plain ASCII within 200 characters, advises no END, Force, Accept, START or raising, names no vendor app and no project option, and carries the final inverter wording (gear icon, SYSTEM MODE, System2, the night charge row only Grid ticked at 100 percent, every other row 0 percent, nothing ticked)",
+      W.text_problems(FL_TEXT) == [] and "app" not in FL_TEXT.lower().replace("happen", "").split() and not any(s in FL_TEXT for s in ("Allow Export", "Essentials", "time-of-use", "inverter display"))
+      and all(s in FL_TEXT for s in ("gear icon, SYSTEM MODE, System2", "Night charge row only has Grid ticked at 100 percent", "every other row 0 percent, nothing ticked")), str(W.text_problems(FL_TEXT)))
+check("D10 and FPL: the Dump texts and the night charge text carry the final inverter wording: System1 with Zero Export and Solar Export ticked and Limit to Load Only NOT ticked for a Dump, System2 for the night charge, and none names an export mode, an option of register 244 or the display words of the draft",
+      all("gear icon, SYSTEM MODE, System1. Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. Fix any box, press OK." in t_ for t_ in (NE_TEXT, DL_TEXT)) and "System2" in NC_TEXT and "SYSTEM MODE" in NC_TEXT
+      and not any(s in t_ for t_ in (NE_TEXT, DL_TEXT, NC_TEXT, FL_TEXT) for s in ("export mode", "Allow Export", "Essentials", "inverter display now", "vendor app")), "")
 
 
 def fpl_world(docs=None, dump=False):
@@ -2509,8 +2513,10 @@ _FPL_MUTANTS = {
     "the wait is ten minutes (the alarm comes late)": _fpl_mut('timeout: "00:05:00"', 'timeout: "00:10:00"'),
     "the Free Power flags are replaced by the Dump flags (a copy mistake)": _fpl_mut("binary_sensor.ecco_clock_dongle_free_power_", "binary_sensor.ecco_clock_dongle_dump_to_grid_"),
     "the level is a WARN": _fpl_mut("level: ALARM", "level: WARN"),
-    "the text is the Dump text": _fpl_mut(FL_TEXT, "The dongle has been lost for 5 minutes during Dump to Grid, so its own stop may not work and the sale may go on. Go to the inverter display now and set the export mode to Zero Export."),
-    "the text names the vendor app": _fpl_mut(FL_TEXT, FL_TEXT.replace("Go to the inverter display now and put your usual time-of-use table back.", "Open the inverter app now and put your usual time-of-use table back.")),
+    "the text is the Dump text": _fpl_mut(FL_TEXT, DL_TEXT),
+    "the text names the vendor app": _fpl_mut(FL_TEXT, FL_TEXT.replace("Inverter now: gear icon, SYSTEM MODE, System2.", "Open the inverter app now.")),
+    "the text names the System1 page for Free Power (the Dump page)": _fpl_mut(FL_TEXT, FL_TEXT.replace("System2", "System1")),
+    "the text no longer says every other row is 0 percent with nothing ticked": _fpl_mut(FL_TEXT, FL_TEXT.replace("every other row 0 percent, nothing ticked", "all rows as usual")),
     "a flag that was off counts as a loss (the from-state rule is removed)": _fpl_mut("{%- if trigger.id == 'flag_lost' -%}{{ was == 'on' }}", "{%- if trigger.id == 'flag_lost' -%}{{ true }}"),
     "the final re-check is removed (a return after the wait still alarms)": _fpl_mut_struct(lambda d_, a: a["ecco_alert_free_power_dongle_lost"]["actions"].pop(1)),
     "the clear automation is gone": _fpl_mut_struct(lambda d_, a: d_["automation"].remove(a["ecco_alert_free_power_dongle_lost_clear"])),

@@ -126,8 +126,11 @@ _RESTART_NEW = ("With the R1 firmware a dongle that is alive but has lost Home A
                 "            after 5 minutes without Home Assistant it stops grid charging by itself, and the lease's own guards keep running. This notice is\n")
 _RESTART_OLD = ("A dongle that is alive but has lost Home Assistant restarts itself about 15 minutes after it last had a client, and its boot ends the lease. This notice is\n")
 # ramp25 round 3 (DEF-R1-REST): the notification no longer sends the owner to the vendor app (no link to the inverter since the logger stick was retired); legacy_text() undoes this one phrase too
-_DISPLAY_NEW = "What you can do: go to the inverter display and set the export mode to Zero Export (this stops a forced export) or put your usual time-of-use table back\n"
-_DISPLAY_OLD = "What you can do: open the inverter's vendor app and set the export policy back to Zero Export (this stops a forced export) or put your usual time-of-use table back\n"
+# 26 Dec 2026 (P95HA-7 and the final inverter wording): the notice carries the FINAL EMERGENCY WORDING (gear icon, SYSTEM MODE, System1 for a Dump, System2 for Free Power). The span below runs from "What you can do"
+# to the closing "(this ends a forced charge)" of the legacy text, which sat on two lines, so that legacy_text() can put the old two-line phrase back.
+_DISPLAY_NEW = ('What you can do, on the inverter: tap the gear icon, then SYSTEM MODE. For a Dump to Grid (this stops a forced export) open the System1 tab. It should look like this: Zero Export ticked, Solar Export ticked,\n            Limit to Load Only NOT ticked. Fix any box that differs, then press OK. Do not tick Limit to Load Only: it would stop the battery feeding the house. For Free Power (this ends a forced charge) open the System2 tab.\n            It should look like this: Use Timer ticked, only the night charge row has Grid ticked, at 100 percent, and every other row is 0 percent with nothing ticked. Fix any row that differs, then press OK')
+_DISPLAY_OLD = ("What you can do: open the inverter's vendor app and set the export policy back to Zero Export (this stops a forced export) or put your usual time-of-use table back\n"
+                "            (this ends a forced charge)")
 
 
 def legacy_text(text: str) -> str:
@@ -209,8 +212,9 @@ def static_problems(text: str) -> list:
         bad.append("a service other than the notification appears")
     if "NO FIRMWARE GUARD MAY BE RUNNING" not in code or "Zero Export" not in code:
         bad.append("the notification no longer says that no firmware guard may be running and what to do")
-    if "vendor app" in code or "export policy" in code or "inverter display" not in code or "export mode to Zero Export" not in code:
-        bad.append("the notification sends the owner to the vendor app (no link to the inverter since the logger stick was retired) or lost the inverter display words")
+    if "vendor app" in code or "export policy" in code or "export mode to Zero Export" in code or "time-of-use table" in code or not all(s in code for s in (
+            "tap the gear icon, then SYSTEM MODE", "System1 tab", "System2 tab", "Zero Export ticked, Solar Export ticked", "Limit to Load Only NOT ticked", "Do not tick Limit to Load Only", "then press OK")):
+        bad.append("the notification sends the owner to the vendor app (no link to the inverter since the logger stick was retired), uses a draft word, or lost the final inverter wording (gear icon, SYSTEM MODE, System1, System2)")
     for p in privacy_problems(text):
         bad.append(f"hygiene: {p}")
     if "\r" in text or "\t" in text:
@@ -481,7 +485,7 @@ def sc_text(text: str) -> list:
     want_title = _title("Free Power") if aw.inline else _title("Free Power or Dump to Grid")
     if aw.notifications.get(NOTE, {}).get("title", "") != want_title:
         bad.append(f"no flag reading on: title {aw.notifications.get(NOTE, {}).get('title')!r}")
-    for needle in ("NO FIRMWARE GUARD MAY BE RUNNING", "Zero Export", "time-of-use table", "Stop SOC", "15 minutes", "5 minutes", "informational", "clears itself", "(or the restore it still owes)", "inverter display", "export mode to Zero Export"):
+    for needle in ("NO FIRMWARE GUARD MAY BE RUNNING", "Zero Export", "Stop SOC", "15 minutes", "5 minutes", "informational", "clears itself", "(or the restore it still owes)", "tap the gear icon, then SYSTEM MODE", "System1 tab", "System2 tab", "Zero Export ticked, Solar Export ticked, Limit to Load Only NOT ticked", "Do not tick Limit to Load Only", "then press OK"):
         if needle not in body:
             bad.append(f"the notification lacks {needle!r}")
     if "\n" in body.strip() and False:
@@ -1302,7 +1306,7 @@ for name, fn in BATTERY[1:]:
            "titles": "the notice names the lease family of the flag that reads on, for each of the six flags and each trigger, and both when one flag of each family reads on (nine pairs); a Dump-only lease is not called Free Power",
            "return": "F9: the dongle returns inside the window with telemetry off, unknown, unavailable or empty and a lease flag on: the notice still comes; every lease flag off ends it; telemetry unknown or off at the end of the wait is not 'back'",
            "clear": "F9: the notice stands until the telemetry flag reads on: a lease flag returning first, a telemetry change to off, unavailable or unknown dismisses nothing; a dismissal with no notice creates nothing",
-           "text": "the notification names the leases (both here), says NO FIRMWARE GUARD MAY BE RUNNING, the manual fallback (Zero Export, the time-of-use table), the Stop SOC gap, the 15 minute self-restart, and that it clears itself",
+           "text": "the notification names the leases (both here), says NO FIRMWARE GUARD MAY BE RUNNING, the manual fallback (the System1 tab for a Dump and the System2 tab for Free Power of the inverter, with the final wording), the Stop SOC gap, the 15 minute self-restart, and that it clears itself",
            "telemetry": "a telemetry loss with the dongle alive or only the telemetry flag unavailable, with each lease on: the notice at 5 minutes; a return before it raises nothing and a return after it dismisses it",
            "window": "a return inside the window, a lease that ended meanwhile, a lease reported over, the other lease's off flag, a flap, a second trigger inside the countdown, a second loss after a dismissal, and the 299.9 s to 300.3 s boundary",
            "never": "no lease, an unavailable or unknown start, unknown to unavailable, off to unavailable, an entity that did not exist, a restart, a restart with a lease, a countdown killed by a restart, and a dongle lost "
@@ -1352,9 +1356,13 @@ MUTANTS = [
     ("which: Free Power is named for a Dump", "trigger.entity_id in fpl", "trigger.entity_id in dgl"),
     ("which: both leases are not named", "{{ 'Free Power and Dump to Grid' if (a and b) else ('Free Power' if a else ('Dump to Grid' if b else 'Free Power or Dump to Grid')) }}", "{{ 'Free Power' if a else ('Dump to Grid' if b else 'Free Power or Dump to Grid') }}"),
     ("text: the guard warning is removed", "NO FIRMWARE GUARD MAY BE RUNNING", "a guard may be running"),
-    ("text: the manual fallback is removed", "set the export mode to Zero Export (this stops a forced export) or put", "set the export mode back (this stops a forced export) or put"),
-    ("text: the notification sends the owner to the vendor app again", "go to the inverter display and set the export mode to Zero Export", "open the inverter's vendor app and set the export policy back to Zero Export"),
-    ("text: the notification names no place for the fallback", "go to the inverter display and set the export mode to Zero Export", "set the export mode to Zero Export"),
+    ("text: the manual fallback is removed", "It should look like this: Zero Export ticked, Solar Export ticked,", "It should look like this: the usual boxes ticked,"),
+    ("text: the notification sends the owner to the vendor app again", "What you can do, on the inverter: tap the gear icon, then SYSTEM MODE.", "What you can do: open the inverter's vendor app."),
+    ("text: the notification names no place for the fallback", "tap the gear icon, then SYSTEM MODE", "go to the settings"),
+    ("text: the warning about Limit to Load Only is removed (it would stop the battery feeding the house)", "Do not tick Limit to Load Only: it would stop the battery feeding the house.", "Tick every box."),
+    ("text: the Free Power table is not named", "open the System2 tab.", "open the settings."),
+    ("text: the Dump page is not named", "open the System1 tab.", "open the settings."),
+    ("text: the box Limit to Load Only is told as ticked", "Limit to Load Only NOT ticked. Fix any box", "Limit to Load Only ticked. Fix any box"),
     ("wording: the header goes back to the vendor app", "At the inverter DISPLAY, not in the vendor app", "In the inverter's vendor app"),
     ("which: no flag reading on is not named", "('Dump to Grid' if b else 'Free Power or Dump to Grid')", "('Dump to Grid' if b else 'Dump to Grid')"),
     ("text: the self-clearing is removed", "it clears itself when the dongle's telemetry returns", "it stays"),
