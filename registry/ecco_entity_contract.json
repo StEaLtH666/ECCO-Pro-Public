@@ -453,7 +453,7 @@
    "value": "3600"
   }
  ],
- "content_sha256": "31a267404b6e59d1fcdce45cef4007817984e0d8259b309df2038e81762beaef",
+ "content_sha256": "5fca5999b5cf1acd6bf37a338b580f807566973041297dc968f812074ea835c0",
  "contract_id": "ecco-contract/1",
  "contract_version": "1.0.0",
  "device_slug": "ecco_clock_dongle",
@@ -3393,6 +3393,13 @@
    "order": 17,
    "owner": "WP2",
    "token": "OUTSIDE_WINDOW"
+  },
+  {
+   "applies_to": "unattended",
+   "failing_when": "sensor.{dev}_ecco_recovery_mode is not FULL (PROTECT_ONLY, or the mode cannot be read)",
+   "order": 18,
+   "owner": "WP2",
+   "token": "RESTORE_MODE_NOT_FULL"
   }
  ],
  "reason_codes_existing_range": {

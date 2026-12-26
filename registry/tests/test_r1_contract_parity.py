@@ -147,8 +147,10 @@ check("F4 emergency and planned reason lists equal the mirror's", tuple(tok["f4_
 check("the R1 reason codes of the entity file are exactly 90..124 with the mirror's names",
       {r["code"]: r["name"] for r in doc["reason_codes_new"]} == C.REASON_R1 and doc["reason_codes_max"] == C.kReasonMaxR1 == 124
       and doc["reason_codes_existing_range"]["last"] == 88)
-check("the readiness tokens of the recovery entity (FW-031) are the mirror's ten (round 4 removed FIRMWARE_IDENTITY: the firmware never emitted it), and Gentle readiness has 17 ordered tokens",
-      len(C.READINESS_FAIL_TOKENS) == 10 and "FIRMWARE_IDENTITY" not in C.READINESS_FAIL_TOKENS and [t["order"] for t in doc["readiness_tokens"]] == list(range(1, 18)))
+check("the readiness tokens of the recovery entity (FW-031) are the mirror's ten (round 4 removed FIRMWARE_IDENTITY: the firmware never emitted it), and Gentle readiness has 18 ordered tokens (the 18th, RESTORE_MODE_NOT_FULL, applies to the unattended list only)",
+      len(C.READINESS_FAIL_TOKENS) == 10 and "FIRMWARE_IDENTITY" not in C.READINESS_FAIL_TOKENS and [t["order"] for t in doc["readiness_tokens"]] == list(range(1, 19))
+      and next(t for t in doc["readiness_tokens"] if t["order"] == 18) == {"applies_to": "unattended", "order": 18, "owner": "WP2", "token": "RESTORE_MODE_NOT_FULL",
+                                                                           "failing_when": "sensor.{dev}_ecco_recovery_mode is not FULL (PROTECT_ONLY, or the mode cannot be read)"})
 fw031 = next(e for e in doc["firmware_entities"] if e["id"] == "FW-031")
 check("the FW-031 token list of the entity file is the mirror's, token for token and in order", fw031["values"].split(": ")[1].split("|") == list(C.READINESS_FAIL_TOKENS), fw031["values"])
 consts = {c["name"]: c["value"] for c in doc["constants"]}
