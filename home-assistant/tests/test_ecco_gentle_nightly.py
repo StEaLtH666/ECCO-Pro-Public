@@ -891,9 +891,10 @@ def _nr_text(blockers: str) -> str:
     return f"REFUSED NOT_READY - Gentle is not ready for this start (blocked by {blockers}), so nothing was started."
 
 
-def _nr_world(pk, text: str, then_start: bool = False, short_window: bool = False, second_text: str | None = None):
+def _nr_world(pk, text: str, then_start: bool = False, short_window: bool = False, second_text: str | None = None, second_silent: bool = False):
     """A night whose guarded start is refused with `text` (the readiness the nightly itself reads stays ready: the flicker came between the two); with then_start the SECOND request starts;
-    with second_text the SECOND request writes that result instead (P95HA-4: for example a START FAILED after a first try that was refused)."""
+    with second_text the SECOND request writes that result instead (P95HA-4: for example a START FAILED after a first try that was refused); with second_silent the SECOND request writes NOTHING (P95R2-7: a retry that
+    stops before it writes its result)."""
     t = dict(times=["00:30", "00:50", "08:00", "12:00", "16:00", "20:00"]) if short_window else {}
     r = rig("2026-12-14 20:00:00", pk, **t)
 
@@ -902,6 +903,8 @@ def _nr_world(pk, text: str, then_start: bool = False, short_window: bool = Fals
         if then_start and len(r.start_calls) >= 2:
             r.w.set(W.ACTIVE, "on")
             r.w.set(W.LAST_RESULT, "STARTED - the dongle reports the Gentle lease active")
+        elif second_silent and len(r.start_calls) >= 2:
+            pass                                                     # P95R2-7: the retry stops before it writes any result
         elif second_text is not None and len(r.start_calls) >= 2:
             r.w.set(W.LAST_RESULT, second_text)
         else:
@@ -1014,6 +1017,28 @@ def _n19g(pk):
             return f"second result {second!r}: alert {a}"
         if not notes or "ended without a confirmed start (NO_CLEAR_RESULT)" not in notes[-1] or "cannot say that nothing was changed" not in notes[-1] or "did not start it either" in notes[-1] or "is not affected" in notes[-1]:
             return f"second result {second!r}: notice {notes[-1:]}"
+    # P95R2-7: a retry that stops before it writes ANY result (its START press has no continue_on_error and the nightly call swallows the error) must read as NOT CONFIRMED, never as refused and not affected:
+    # the helper is set to a neutral text just before the retry, so it can no longer hold the FIRST refusal as the answer to the retry
+    for code, first in (("R_BUS_BUSY", "REFUSED R_BUS_BUSY - the dongle could not take the request now"), ("R_START_SUPERVISION_NOT_STABLE", "REFUSED R_START_SUPERVISION_NOT_STABLE - the dongle could not take the request now"),
+                        ("NOT_READY", _nr_text("LIVE_NOT_MATCH"))):
+        r = _nr_world(pk, first, second_silent=True)
+        r.run_to("2026-12-15 00:32:00")
+        if r.state(W.LAST_RESULT) != first or not result(r).startswith("WAITING"):
+            return f"{code}: before the retry the helper must still hold the first refusal: {r.state(W.LAST_RESULT)!r} {result(r)!r}"
+        r.run_to("2026-12-15 03:00:00")
+        res = result(r)
+        a = alerts(r)
+        notes = [str(d) for s, _e, d in r.pw.services() if s == "persistent_notification.create"]
+        if calls(r) != 2 or not r.state(W.LAST_RESULT).startswith("RETRY ASKED "):
+            return f"{code}: a retry that writes nothing: {calls(r)} calls, helper {r.state(W.LAST_RESULT)!r}"
+        if not res.startswith("GAVE UP") or f"({code})" not in res or "(NO_CLEAR_RESULT)" not in res or "not confirmed" not in res or "cannot say that nothing changed" not in res:
+            return f"{code}: a retry that writes nothing is not told as not confirmed: {res!r}"
+        if "refused too" in res or "is not affected" in res or "was not possible" in res or len(res) > 250:
+            return f"{code}: a retry that writes nothing reads as refused or untouched, or the result is too long: {res!r}"
+        if len(a) != 1 or "second try not confirmed (NO_CLEAR_RESULT)" not in a[0] or "failed too" in a[0] or "is not affected" in a[0] or len(a[0].split("|", 3)[-1]) > 200:
+            return f"{code}: a retry that writes nothing, alert {a}"
+        if not notes or "ended without a confirmed start (NO_CLEAR_RESULT)" not in notes[-1] or "cannot say that nothing was changed" not in notes[-1] or "did not start it either" in notes[-1] or "is not affected" in notes[-1]:
+            return f"{code}: a retry that writes nothing, notice {notes[-1:]}"
     # P95T-8: when NO retry was made (the recovery latch came on during the 5 minutes), an unreadable result helper says nothing about a retry: the words stay "was not possible" and nothing is told as unconfirmed
     r = _nr_world(pk, "REFUSED R_BUS_BUSY - the dongle could not take the request now")
     r.run_to("2026-12-15 00:32:00")
@@ -1219,6 +1244,7 @@ check("the interpreter reported no warning for the package's templates", not r.w
 # [6] mutation
 # ===========================================================================================================================
 print("[6] mutation")
+BLOCK_OLD = '                      # P95R2-7: just before the retry the result helper of the guarded start is set to a neutral text. If the retry stops before it writes its own result (its START press has no continue_on_error\n                      # and the call below swallows the error), the helper would still hold the FIRST refusal, and the words below would read that old text as the answer to the retry ("refused too", "not affected").\n                      # The neutral text does not start with REFUSED, so such a retry is told as NOT CONFIRMED. A retry that does write a result overwrites this text. A failed write here is swallowed (the retry goes on).\n                      - action: input_text.set_value\n                        continue_on_error: true\n                        target:\n                          entity_id: input_text.ecco_gentle_last_result\n                        data:\n                          value: "{{ \'RETRY ASKED \' ~ (as_timestamp(now()) | timestamp_custom(\'%H:%M\')) ~ \' - the second request was made and its result is not written yet\' }}"\n'
 MUTANTS = [
     # P95HA-4
     ("nightly: the GAVE UP text uses the first reason only after a START FAILED retry", "{%- elif second_unconfirmed -%}GAVE UP for tonight", "{%- elif false -%}GAVE UP for tonight", 0),
@@ -1229,6 +1255,11 @@ MUTANTS = [
     ("nightly: only a retry result that starts with START FAILED is told as not confirmed (an unreadable second result reads as refused: P95T-8)", "second_unconfirmed: \"{{ retry_ok and not retry_result.startswith('REFUSED') and reason != 'START_FAILED' }}\"", "second_unconfirmed: \"{{ retry_ok and retry_result.startswith('START FAILED') and reason != 'START_FAILED' }}\"", 0),
     ("nightly: a retry result that is not REFUSED is told as not confirmed even when the retry was not made (the retry_ok test dropped)", "second_unconfirmed: \"{{ retry_ok and not retry_result.startswith('REFUSED') and reason != 'START_FAILED' }}\"", "second_unconfirmed: \"{{ not retry_result.startswith('REFUSED') and reason != 'START_FAILED' }}\"", 0),
     ("nightly: the unconfirmed words always name START_FAILED, also after an unreadable result (P95T-8)", "retry_why: \"{{ 'START_FAILED' if retry_result.startswith('START FAILED') else 'NO_CLEAR_RESULT' }}\"", "retry_why: \"{{ 'START_FAILED' }}\"", 0),
+    # P95R2-7: the neutral text before the retry (without it a retry that writes nothing is read as the first refusal: refused too, not affected)
+    ("nightly: the result helper is not set to a neutral text before the retry (a retry that writes nothing reads as refused too: P95R2-7)", BLOCK_OLD, "", 0),
+    ("nightly: the neutral text before the retry starts with REFUSED (a retry that writes nothing reads as refused too: P95R2-7)", "'RETRY ASKED ' ~", "'REFUSED RETRY ASKED ' ~", 0),
+    ("nightly: the neutral text is written to the nightly's own result instead of the guarded start's (the retry result still holds the first refusal: P95R2-7)", "entity_id: input_text.ecco_gentle_last_result\n                        data:\n                          value: \"{{ 'RETRY ASKED '",
+     "entity_id: input_text.ecco_nightly_last_result\n                        data:\n                          value: \"{{ 'RETRY ASKED '", 0),
     ("nightly: the waiting text for a START_FAILED first try says refused again", "('not confirmed' if reason == 'START_FAILED' else 'refused')", "'refused'", 0),
     ("window: slot target not read from the slot of the window", "{{ ts[i] | float(0) | int }}", "{{ ts[0] | float(0) | int }}", 0),
     ("window: the 12 hour look-ahead widened to 24", "d <= 720", "d <= 1440", 0),

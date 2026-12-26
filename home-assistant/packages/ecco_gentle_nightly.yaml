@@ -90,7 +90,8 @@
 # tonight. A refusal NOT_READY is a WAIT only when the dongle's own refusal text lists its blockers (the words "blocked by ...") and EVERY listed blocker is one of
 # the three brief ones LIVE_NOT_MATCH, PLAN_INVALID or IMPORT_DATA_UNTRUSTED (a five second flicker between the readiness check and the start itself must not lose the
 # night); one other blocker in the list, a list that cannot be read in full, or no list at all keeps it a BLOCK. The retry is the same single retry as for every WAIT: it
-# is made only if every condition is read again and is fine (readiness included), so a blocker that is still there after 5 minutes gives up for tonight as before.
+# is made only if every condition is read again and is fine (readiness included), so a blocker that is still there after 5 minutes gives up for tonight as before. Just before the retry the package writes the neutral text RETRY ASKED hh:mm into
+# input_text.ecco_gentle_last_result (the guarded start's own result helper: an input helper, not a dongle entity), so that a retry that stops before it writes its own result is never read back as the FIRST refusal (P95R2-7): it is told as not confirmed.
 # BLOCK UNTIL OWNER (recovery required, profile not valid or not matching, ...): no retry; SKIPPED BY DESIGN (Skip tonight, an override): no retry;
 # FIX INPUT (a plan field the dongle refused): no retry until the input changes. A reason this package does not know is treated as BLOCK (the most
 # restrictive known meaning). This automation never presses a dongle button itself, never calls END, Force, Accept, a recovery action or F4, and never
@@ -849,6 +850,15 @@ automation:
                       - condition: template
                         value_template: "{{ retry_ok }}"
                     then:
+                      # P95R2-7: just before the retry the result helper of the guarded start is set to a neutral text. If the retry stops before it writes its own result (its START press has no continue_on_error
+                      # and the call below swallows the error), the helper would still hold the FIRST refusal, and the words below would read that old text as the answer to the retry ("refused too", "not affected").
+                      # The neutral text does not start with REFUSED, so such a retry is told as NOT CONFIRMED. A retry that does write a result overwrites this text. A failed write here is swallowed (the retry goes on).
+                      - action: input_text.set_value
+                        continue_on_error: true
+                        target:
+                          entity_id: input_text.ecco_gentle_last_result
+                        data:
+                          value: "{{ 'RETRY ASKED ' ~ (as_timestamp(now()) | timestamp_custom('%H:%M')) ~ ' - the second request was made and its result is not written yet' }}"
                       - action: script.ecco_gentle_charge_start_guarded
                         continue_on_error: true
                         data:
