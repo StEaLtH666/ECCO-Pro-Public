@@ -66,6 +66,13 @@ test('a running Free Power session says the time left and when it ends', () => {
   assert.equal(m.sessions[0].leftMs, 42 * 60000);
 });
 
+test('under a minute left is still a running session with its end time, never a due-now sentence', () => {
+  const m = derive({ free_power_active: 'on' }, { free_power_ends_at: at(20, 0, 30) });
+  assert.equal(m.sessions[0].state, 'running');
+  assert.equal(m.detail, 'Free Power: under 1m left, ends 20:00.');
+  assert.equal(m.level, 'active');
+});
+
 test('a running Dump to Grid session says the same, in the same words', () => {
   const m = derive({ dump_active: 'on' }, { dump_ends_at: at(21, 5) });
   assert.equal(m.headline, 'Dump to Grid is running.');
@@ -186,6 +193,24 @@ test('the End link is drawn only while Free Power or Dump to Grid runs and a pag
   assert.equal(derive({ free_power_active: 'on' }, { free_power_ends_at: 'unavailable' }, CFG_PATH).endLink.visible, true);
   // a hostile path in a hand-made model is not drawn as a link
   assert.equal(derive({ free_power_active: 'on' }, {}, { ...CFG_X, end_path: 'javascript:alert(1)' }).endLink.visible, false);
+});
+
+test('the End link is also drawn while the Free Power or Dump to Grid flag cannot be read: a session that may be open is never left without the way to End it', () => {
+  for (const flag of ['free_power_active', 'dump_active']) {
+    for (const bad of ['unavailable', 'unknown']) {
+      const m = derive({ [flag]: bad }, {}, CFG_PATH);
+      assert.equal(m.endLink.visible, true, `${flag} ${bad}`);
+      assert.match(card.renderBody(m), /data-act="end-link"/, `${flag} ${bad}`);
+      assert.doesNotMatch(card.renderBody(m, { endHere: true }), /end-link/, 'not on the page that already holds it');
+      // no page named: no link
+      assert.equal(derive({ [flag]: bad }, {}, CFG_X).endLink.visible, false);
+    }
+  }
+  // the Gentle flag alone, or both flags readable and off, draws none
+  assert.equal(derive({ gentle_active: 'unavailable' }, {}, CFG_PATH).endLink.visible, false);
+  assert.equal(derive({}, {}, CFG_PATH).endLink.visible, false);
+  // the one service call of the card is still the stop button
+  assert.deepEqual(card.renderF4(derive({ free_power_active: 'unavailable' }, {}, CFG_PATH).f4), card.renderF4(derive({ free_power_active: 'unavailable' }, {}, CFG_X).f4));
 });
 
 test('the STOP GRID CHARGING region is exactly as before while a session runs, with or without the link', () => {

@@ -35,11 +35,12 @@ charge from the grid is open. A dependency-free ES module (no build step); statu
 
 While `free_power_active` or `dump_active` is on, the strip adds one line from the session's end-time sensor (`free_power_ends_at`, `dump_ends_at`: the dongle's plain
 local time "YYYY-MM-DD HH:MM:SS", read in the Home Assistant time zone): "Free Power: 42m left, ends 13:30." (the same words and rounding as the Charging and Exporting cards, without their seconds, because the strip redraws by the minute; the weekday is added when the end is not today). When another
-state leads the strip (an alert, a stop, a recovery) the same sentence is a note, never lost.
+state leads the strip (an alert, a stop, a recovery) the same sentence is a note, never lost. The detail is at most 200 characters (the card contract) and the time left and the end come first:
+when a long Gentle status would not fit beside them, the Gentle status becomes a note. Nothing is cut and nothing is lost.
 
 - Inside 3 minutes of the end time it says "due to end at 13:30". After that the session is still open and the strip is a "Needs a look" (attention), never a calm "running".
 - An end sensor that is configured but missing, unknown, unavailable or not a time says "the end time cannot be read". An older dashboard that names no end sensor says nothing about time.
-- `end_path` (optional, a dashboard path such as `/ecco-production/ecco-charge-export`, never a URL) makes the strip draw one link, "Open End and restore", while a session runs. One tap
+- `end_path` (optional, a dashboard path such as `/ecco-production/ecco-charge-export`, never a URL) makes the strip draw one link, "Open End and restore", while a session runs or while the Free Power or Dump to Grid flag cannot be read (a session that may be open is never left without the way to End it). One tap
   navigates (history and the `location-changed` event, as the other cards do); it is not a service call, asks nothing and is not drawn on that page itself. The End control is not on the
   strip and nothing here slows it. The STOP GRID CHARGING region is unchanged.
 

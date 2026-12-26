@@ -495,9 +495,11 @@ export function deriveStatus(cfg, getState, nowMs, opts = {}) {
     disabledText: f4Enabled ? '' : 'The stop button is not available right now. Use the inverter display to untick Grid.',
   };
 
-  // the way to the End control: one tap to the page that holds it (a link, never a call); only while Free Power or Dump to Grid is running and the dashboard names that page
+  // the way to the End control: one tap to the page that holds it (a link, never a call); while Free Power or Dump to Grid is running, and also while one of those two flags cannot be read
+  // (a session that may be open is never left without the way to End it), and only when the dashboard names that page
   const endPath = typeof cfg.end_path === 'string' && PATH_RE.test(cfg.end_path) && !cfg.end_path.includes('..') ? cfg.end_path : null;
-  const endLink = { visible: sessions.length > 0 && endPath !== null, path: endPath, text: END_LINK_TEXT };
+  const endFlagUnreadable = ['free_power_active', 'dump_active'].some((k) => E[k].configured && E[k].down);
+  const endLink = { visible: (sessions.length > 0 || endFlagUnreadable) && endPath !== null, path: endPath, text: END_LINK_TEXT };
 
   const accent = E.gentle_active.on ? 'gentle' : E.free_power_active.on ? 'free' : E.dump_active.on ? 'dump' : 'info';
   return { level, levelLabel: posture === 'protection' ? POSTURE_LABEL : LEVEL_LABEL[level], posture, accent, headline, detail, tonight, chips, f4, latched, notes, inhibits: inhibitTokens, grid: gridState, sessions, endLink };
