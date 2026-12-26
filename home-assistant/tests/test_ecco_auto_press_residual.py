@@ -22,7 +22,8 @@ THE RULES NOW:
                   automatic start that failed inside its transaction is never taken for ECCO's, whether the start button's time is lost by a restart (unknown or unavailable), comes back readable
                   after a restart (the script and the armed helper then count from the restart) or the lease flag comes back before the buttons after a short link drop; the guard remembers the
                   rejected lease (FOREIGN note) and tells the owner once; a mark made at the minute tick judges the price at once
-  [7] mutation    in-memory mutants of the two packages and of the model, each caught (round 6 adds the mutants of the rejected-lease rules and of the price judged at a tick mark)
+  [7] mutation    in-memory mutants of the two packages and of the model, each caught (round 6 adds the three survivors of the review, P96SF-5: a late mark outside the booking window, a restart note of
+                  any booking, an owner's booking with an unreadable start button)
 
 Test-only. No Home Assistant, no network, no hardware. I/O: reads repo files.
 """
@@ -740,10 +741,52 @@ def case_sf4(pk, bad):
         bad.append("P96SF-4 a mark made at a minute tick does not judge the price")
 
 
-CASES = {"20": case_20, "21": case_21, "22t": case_22_tick, "22u": case_22_unread, "sf1": case_sf1, "sf1r": case_sf1_readable, "sf2": case_sf2, "sf4": case_sf4}
+def case_22_other_note(pk, bad):
+    w, ha, d = uworld(guard=pk[5], perm_pkg=pk[2])
+    w.set(STARTBTN, "unknown")
+    w.set(SCRIPT, "off")
+    run(w, 20)
+    w.set(REASON, f"RESTART;{int(B) + 7200}")             # the restart note of ANOTHER booking
+    lease_on(w)
+    w.set(HOLD, "held")
+    run(w, 150)
+    if d.presses != 0 or not w.state(BOOKING).startswith("STARTING;"):
+        bad.append("P96SF-5 the restart note of another booking makes an unreadable start button the script's")
 
 
-def battery(guard=None, perm=None, cases=("20", "21", "22t", "22u", "sf1", "sf1r", "sf2", "sf4")) -> list[str]:
+def case_22_owner(pk, bad):
+    w, ha, d = uworld(origin="owner", guard=pk[5], perm_pkg=pk[2])
+    w.set(STARTBTN, "unknown")
+    w.set(SCRIPT, "off")
+    run(w, 20)
+    w.set(REASON, f"RESTART;{int(B)}")
+    lease_on(w)
+    w.set(HOLD, "held")
+    run(w, 150)
+    if d.presses != 0 or not w.state(BOOKING).startswith("STARTING;"):
+        bad.append("P96SF-5 an owner's booking (origin OWNER) with an unreadable start button is taken for the script's")
+
+
+def case_22_window(pk, bad):
+    w, ha, d = uworld(guard=pk[5], perm_pkg=pk[2])
+    pressed(w)
+    w.set(SCRIPT, "off")
+    run(w, 20)
+    w.set(STARTBTN, "unavailable")
+    lease_on(w)
+    w.run_until(B + 3930.0)                                 # past the booked end and the five minutes after it
+    w.set(HOLD, "held")
+    w.set(STARTBTN, S.local_str(B + 1.0))
+    w.run_until(w.t + 130.0)
+    if not w.state(BOOKING).startswith("STARTING;") or d.presses != 0:
+        bad.append("P96SF-5 a minute tick after the booking window marks the run")
+
+
+CASES = {"20": case_20, "21": case_21, "22t": case_22_tick, "22u": case_22_unread, "sf1": case_sf1, "sf1r": case_sf1_readable, "sf2": case_sf2, "sf4": case_sf4,
+         "22n": case_22_other_note, "22o": case_22_owner, "22w": case_22_window}
+
+
+def battery(guard=None, perm=None, cases=("20", "21", "22t", "22u", "sf1", "sf1r", "sf2", "sf4", "22n", "22o", "22w")) -> list[str]:
     """One compact case per new rule, against mutated packages. Returns the names of the rules that failed."""
     bad: list[str] = []
     pk = [FPS, GATE, perm or PERM, EVID, SESS, guard or GUARD, MSG]
@@ -771,6 +814,9 @@ GM = [
     ("the Home Assistant start overwrites the rejected-lease note with the restart note (P96SF-1)", " != 'FOREIGN;' ~ ((states('input_text.ecco_auto_booking_free_power').split(';') + ['', '', ''])[2] | int(0))", " != 'NONE;'", ("sf1",)),
     ("the owner is never told about a run ECCO leaves alone (P96SF-1)", "and age >= 60 and age < 120 }}", "and false }}", ("sf1",)),
     ("a mark at the minute tick does not judge the price (P96SF-4)", " or trigger.id == 'lease' or late_mark }}", " or trigger.id == 'lease' }}", ("sf4",)),
+    ("a late mark outside the booking window (P96SF-5)", "mark_late: \"{{ lease_on_now and in_window and b_status", "mark_late: \"{{ lease_on_now and b_status", ("22w",)),
+    ("a restart note of any booking is accepted (P96SF-5)", "restart_seen: \"{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'RESTART;' ~ b_start }}\"", "restart_seen: \"{{ states('input_text.ecco_auto_guard_stop_reason_free_power').startswith('RESTART;') }}\"", ("22n",)),
+    ("an unreadable start button counts for an owner's booking (P96SF-5)", "press_unread and restart_seen and not o_owner }}", "press_unread and restart_seen }}", ("22o",)),
 ]
 for label, old, new, cases in GM:
     for _l, gk in T.mutants(GUARD_TEXT, [(label, old, new)]):

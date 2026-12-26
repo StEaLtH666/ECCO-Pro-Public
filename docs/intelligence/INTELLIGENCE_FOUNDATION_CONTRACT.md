@@ -349,6 +349,8 @@ leaves it alone and how to end it himself; it is dismissed when the run is marke
 leaves it alone and says so in the notice of item (2); SAFETY.md names the case.
 (4) A mark made at a minute tick judges the price at once, as the lease edge does (before: only at the next half-hour); the restart rule (only the owner's Off is judged at the mark of an interrupted start)
 stays in front of it.
+(5) Three mutants of the round-5 rules survived the review's mutation battery and are now caught: a late mark outside the booking window, a restart note of another booking, and an owner's booking with an
+unreadable start button.
 Install ecco_lease_guard_auto.yaml, ecco_auto_permission.yaml, ecco_auto_sessions.yaml and ecco_auto_messages.yaml together (as before; no new entity id, one new notification id).
 
 **Blocker B5 (closed OFFLINE in round 3, 26 Dec 2026; the changed start script is not installed, and installing it is a separate owner decision).** The automatic gates are re-read by the schedule gate about once a
