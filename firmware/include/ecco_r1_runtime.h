@@ -246,6 +246,7 @@ constexpr uint32_t kBtVerifyGapMs = 2000;  // the verifying read comes at least 
 constexpr uint32_t kSlotDueSoonS = 300;    // a slot that starts within this many seconds is not re-ticked
 constexpr uint32_t kSecsUnknown = 0xFFFFFFFFu;
 constexpr uint32_t kTargetStopDebounceS = 20;  // the plan target must be met this long before the planned stop is asked (a single stray SOC frame never stops the charge)
+constexpr uint32_t kTargetStopWaitS = 60;      // fw25 (D7): the lease holds its target-reached end for at most this long (from the first second the target was seen) while the planned stop is asked and verified
 enum BtPhase : uint8_t { BT_IDLE = 0, BT_READ_A = 1, BT_READ_SRC = 2, BT_GATE = 3, BT_WRITE = 4, BT_VERIFY = 5 };
 struct BaselineTick {
   uint8_t phase = BT_IDLE;
@@ -363,8 +364,16 @@ struct R1Runtime {
   bool obs_have = false;
   uint32_t obs_seq = 0;            // the poll counter of the last observation
   bool target_stop_done = false;   // the planned stop at target was asked for the open lease
+  bool target_stop_noted = false;  // fw25 (D7): the "not verified within the wait" event was written once for the open lease
   bool target_seen = false;
   uint32_t target_seen_ms = 0;
+  bool target_wait_have = false;       // fw25 (FW-R5, FW-R7): the wait of the open lease for its planned stop has started: the first second of the CURRENT stay at the plan target (cleared when the reading leaves the target, when the plan target changes and when the lease closes) ...
+  uint32_t target_wait_start_ms = 0;   // ... at this uptime: the 60 s bound of one stay counts from here ...
+  uint8_t target_wait_plan = 0;        // ... for this plan target
+  uint8_t target_hold_ticks = 0;       // fw25 (FW-R7): the lease ticks of the open lease that read the battery at the plan target (r1_target_stop_mark counts each one); at most kTargetHoldMaxTicks of them are ever held
+  bool target_applies_have = false;    // fw25 (FW-R1): the planned stop applied on the last FRESH slot table of the open lease (the table is briefly unknown while the 60 s settings poll runs) ...
+  uint32_t target_applies_ms = 0;      // ... at this uptime ...
+  uint8_t target_applies_plan = 0;     // ... for this plan target
   uint32_t planned_slot_end_epoch = 0;  // the end of the running Grid slot when the planned stop was asked (F4 verifies seconds later, the poll cache may have changed by then)
   BaselineTick bt;
   ArmWatch arm_watch[kArmWatchCount];  // N4
@@ -1314,21 +1323,107 @@ inline bool r1_planned_stop_applies(const R1Facts &f) { return f.slot_table_ok &
 // STOP AT TARGET (architecture 4.3, OP-09): once per second while a Gentle lease is ACTIVE. When the battery has met the plan target for kTargetStopDebounceS seconds, the planned stop applies
 // and nothing else owns the machine, F4 is asked ONCE for this lease with the PLANNED reason TARGET_REACHED (no latch, no episode: the cleared Grid bits the saved profile ticks are owed
 // back as the baseline re-tick). The lease itself ends through its own, gated end (the gate refuses the register 230 raise while F4 runs and asks again). Returns true when F4 was asked.
-inline bool r1_target_stop_tick(R1Runtime &rt, const R1Facts &f) {
+//
+// fw25 (D7, owner roadmap AUTO_DUMP_SURPLUS_FIRST.md 1.2 and 4.4): THE LEASE'S OWN END USED TO BEAT THIS STOP. The lease's tick (every 15 s) ends the lease as soon as it reads the SOC at the plan target
+// (R_END_TARGET_REACHED); gentle_active then turns false and the debounce above starts over, so the planned stop was never asked while the 20 s were counting and the slot (Grid tick, target above the plan's)
+// went on charging. Now the lease HOLDS that one end (r1_target_stop_wait, called by the lease's tick) from the first second of a continuous stay at the target until F4 is VERIFIED or kTargetStopWaitS (60 s of that stay) have passed (at most kTargetHoldMaxTicks lease ticks in all, FW-R7),
+// whichever comes first. Every other end (the owner's END, the lease timer, lost telemetry, a lost plan, a latch or recovery episode) is untouched. Not verified in time: the lease ends exactly as before and an
+// event is written once ("NOT_VERIFIED"); F4 itself carries on and an F4 that stays UNCONFIRMED raises its existing owner alert. Where the planned stop does not apply (plan target at or above the slot's own
+// target, an unknown slot, no clock) nothing is held at all.
+inline bool r1_target_stop_verified(const R1Runtime &rt) {
+  return rt.target_stop_done && !f4_pending(rt.urm.f4) && rt.urm.f4.state == F4_VERIFIED && rt.urm.f4.reason == F4R_TARGET_REACHED;
+}
+// fw25 review fixes (FW-R1, FW-R2, FW-R5, FW-R7). One stay at the target holds the lease for 60 s at the latest and one lease for 16 lease ticks in all, whatever happens; no gate, latch or lock is touched:
+//   FW-R1  the slot table of the poll cache is unknown for about 6 s of every 60 s (slot_table_ok is false while the settings poll runs). A lease tick that fell in that window saw "the stop does not apply"
+//          and ended the lease before the 20 s were over. The runtime now REMEMBERS, for the open lease, that the stop applied on the last FRESH table (r1_target_remember, once a second, same plan target,
+//          at most kTargetAppliesMemoryMs old); the wait may use that memory while the table is briefly unknown. A fresh table that says "does not apply" is believed at once. The stop itself is still
+//          asked only on a FRESH table (r1_target_stop_tick uses r1_planned_stop_applies, never the memory).
+//   FW-R2  the 1 s pass notes the target as seen; a battery frame that lands between its last pass and the lease's 15 s tick was missed, and nothing waited. The lease tick itself now notes the target as
+//          seen (r1_target_stop_mark) just before it asks the wait, from the same facts.
+//   FW-R5  the 60 s bound was first counted from the FIRST second of the lease at which the target was seen, kept while a reading flaps, so that a flapping reading could not hold the lease for ever.
+//   FW-R7  ... but that clock was never restarted: one early reading at the target followed by a dip of about 45 s or more used the 60 s up, and when the battery really arrived the lease ended at once and D7
+//          was back (reproduced with dips of 55, 70 and 300 s). Now the 60 s count only a CONTINUOUS stay at the target: target_wait_start_ms is cleared when the reading leaves the target (a reading below it,
+//          or no fresh reading), so the next sighting starts a new stay with its own 60 s. The total is bounded by lease ticks instead of seconds, which is what costs charging beyond the target:
+//            * one stay holds the lease for at most 60 s (the clock of the stay; it also ends at once when the plan target changes, the stop is verified, a latch or episode starts, the lease is locked or the
+//              slot table says the stop does not apply);
+//            * one LEASE holds it for at most kTargetHoldMaxTicks (16) lease ticks in all. r1_target_stop_mark counts EVERY lease tick that read the battery at the target (once per 15 s tick, before the wait
+//              is asked, never reset inside the lease, saturating at 255); r1_target_stop_wait answers false from the 17th such tick on. Held ticks never exceed counted ticks, so the lease is never held for more
+//              than 16 x 15 s = 4 minutes beyond its first end at the target, whatever the reading does (dips of any length cost nothing, because the ticks below the target are not counted: the lease just goes on
+//              as it always did while the battery is below the target). The counter is cleared only when the lease closes;
+//            * a wait that ran out unverified (the 60 s of a stay, or the 16 ticks) is written once as the NOT_VERIFIED event and is over for the lease: a later stay does not wait again.
+constexpr uint32_t kTargetAppliesMemoryMs = 90000;
+constexpr uint8_t kTargetHoldMaxTicks = 16;
+inline bool r1_planned_stop_applies_or_remembered(const R1Runtime &rt, const R1Facts &f) {
+  if (r1_planned_stop_applies(f)) return true;
+  if (f.slot_table_ok) return false;  // a fresh table that says "no" is believed at once
+  return rt.target_applies_have && f.plan_target != 0 && rt.target_applies_plan == f.plan_target && elapsed_ms(f.now_ms, rt.target_applies_ms) <= kTargetAppliesMemoryMs;
+}
+inline void r1_target_remember(R1Runtime &rt, const R1Facts &f) {
   if (!f.gentle_active) {
-    rt.target_stop_done = false;
-    rt.target_seen = false;
-    return false;
+    rt.target_applies_have = false;
+    return;
   }
-  if (rt.target_stop_done) return false;
-  if (!f.soc_ok || f.plan_target == 0 || f.soc < f.plan_target) {
-    rt.target_seen = false;
-    return false;
+  if (r1_planned_stop_applies(f)) {
+    rt.target_applies_have = true;
+    rt.target_applies_ms = f.now_ms;
+    rt.target_applies_plan = f.plan_target;
+  } else if (f.slot_table_ok) {
+    rt.target_applies_have = false;
   }
+}
+inline void r1_target_note_seen(R1Runtime &rt, const R1Facts &f) {
   if (!rt.target_seen) {
     rt.target_seen = true;
     rt.target_seen_ms = f.now_ms;
   }
+  if (!rt.target_wait_have || rt.target_wait_plan != f.plan_target) {
+    rt.target_wait_have = true;
+    rt.target_wait_start_ms = f.now_ms;
+    rt.target_wait_plan = f.plan_target;
+  }
+}
+// The lease tick has just read the battery at the plan target (its own, fresh reading): count the tick (FW-R7: the lease's budget of held ticks) and note the target as seen now, so the wait below does not
+// depend on the 1 s pass having seen the same frame. The tick is counted even when the stop was already asked (the bound of 16 ticks holds whatever the state of the stop); the stay is noted only before it.
+inline void r1_target_stop_mark(R1Runtime &rt, const R1Facts &f) {
+  if (!f.gentle_active || f.gentle_locked || f.plan_target == 0) return;
+  if (rt.target_hold_ticks < 255) rt.target_hold_ticks++;
+  if (rt.target_hold_ticks > kTargetHoldMaxTicks && !rt.target_stop_noted && !r1_target_stop_verified(rt) && r1_planned_stop_applies_or_remembered(rt, f)) {
+    rt.target_stop_noted = true;
+    r1_event(rt, f.now_ms, "F4", "TARGET_REACHED", "NOT_VERIFIED", "planned stop not verified after 16 lease ticks at the target: the lease ends as before");
+  }
+  if (rt.target_stop_done) return;
+  r1_target_note_seen(rt, f);
+}
+inline bool r1_target_stop_wait(const R1Runtime &rt, const R1Facts &f) {
+  if (!f.gentle_active || f.gentle_locked) return false;
+  if (!r1_planned_stop_applies_or_remembered(rt, f)) return false;  // (a stay at the target is open exactly when target_wait_have is set: it is set and cleared together with target_seen)
+  if (urm_latch(rt.urm) || rt.urm.stage != UST_IDLE) return false;
+  if (rt.target_stop_noted || rt.target_hold_ticks > kTargetHoldMaxTicks) return false;  // FW-R7: the wait of this lease is over (it ran out unverified once, or 16 lease ticks were held)
+  if (!rt.target_wait_have || rt.target_wait_plan != f.plan_target || elapsed_ms(f.now_ms, rt.target_wait_start_ms) >= kTargetStopWaitS * 1000u) return false;
+  return !r1_target_stop_verified(rt);
+}
+inline bool r1_target_stop_tick(R1Runtime &rt, const R1Facts &f) {
+  r1_target_remember(rt, f);
+  if (!f.gentle_active) {
+    rt.target_wait_have = false;
+    rt.target_hold_ticks = 0;
+    rt.target_stop_done = false;
+    rt.target_stop_noted = false;
+    rt.target_seen = false;
+    return false;
+  }
+  if (rt.target_seen && !rt.target_stop_noted && r1_planned_stop_applies_or_remembered(rt, f) && rt.target_wait_have && rt.target_wait_plan == f.plan_target &&
+      elapsed_ms(f.now_ms, rt.target_wait_start_ms) >= kTargetStopWaitS * 1000u && !r1_target_stop_verified(rt)) {
+    rt.target_stop_noted = true;
+    r1_event(rt, f.now_ms, "F4", "TARGET_REACHED", "NOT_VERIFIED", "planned stop not verified in 60 s: the lease ends as before");
+  }
+  if (rt.target_stop_done) return false;
+  if (!f.soc_ok || f.plan_target == 0 || f.soc < f.plan_target) {
+    rt.target_wait_have = false;  // FW-R7: the stay at the target is over: the next sighting starts a new stay with its own 60 s
+    rt.target_seen = false;
+    return false;
+  }
+  r1_target_note_seen(rt, f);
   if (elapsed_ms(f.now_ms, rt.target_seen_ms) < kTargetStopDebounceS * 1000u) return false;
   if (urm_latch(rt.urm) || f4_pending(rt.urm.f4) || rt.urm.stage != UST_IDLE) return false;
   if (!r1_planned_stop_applies(f)) return false;
@@ -1336,6 +1431,60 @@ inline bool r1_target_stop_tick(R1Runtime &rt, const R1Facts &f) {
   r1_event(rt, f.now_ms, "F4", "TARGET_REACHED", "REQUESTED", "plan target met below the slot target: planned stop");
   r1_planned_stop(rt, f, F4R_TARGET_REACHED);
   return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// fw25 (RR1): THE BOUNDED RE-RAISE after a forced decrease (owner roadmap, T5 of 23 Dec 2026).
+// What T5 showed: one kettle forced ONE decrease (60 A to 25 A) and the commanded current stayed at 25 A for the minute that followed. What the code does (read first): the plan's request still
+// reaches the lease every 5 minutes and check_request() accepts a RAISE (dwell 10 minutes after the last write, at most 40 A a write, the ordinary budget), judged once more by the safe-release
+// gate at the moment of the write. So a way back up exists; what it lacked is any proof that the load has really gone: it climbed (at the dwell) into whatever the house was doing that minute, and a
+// load that cycles (an oven, a kettle used twice) then spent the three forced decreases of the lease and left the charge at its floor for the night.
+// The rule below acts only on a plan raise after at least one forced decrease in the lease; nothing is changed where no decrease happened (the ordinary path is exactly as before), no new
+// write path exists, the plan's request, the staged maximum, the original current, register 210 and the plan ceiling still bound the request in check_request(), and the protective answer, the owner's
+// END, the stop machine and every end of the lease still run first and unchanged. It ADDS conditions, and it CUTS a raise that the ordinary rule would refuse as too large (more than 40 A above the
+// current: Home Assistant already keeps its request within +40 A) to a step that is accepted (review FW-R4). Budget: every step is one of the 8 ordinary changes of the lease and the dwell keeps steps
+// 10 minutes apart, so a full climb from 25 A to 185 A (eight steps of 20 A) takes at least 80 minutes and spends the whole ordinary budget; protection (the forced decreases) does not use that budget:
+//   * STABLE: the import (the larger of the 30 s mean and the latest sample), plus what the next step would add (rise_w), plus kReraiseMarginW (1,000 W, on top of the gate's own 500 W), must have stayed
+//     at or under the lease's latched import ceiling (the possibly lowered one) on kReraiseStableTicks (20) consecutive 15 s ticks (300 s), with a fresh CT, and counted only from kReraiseSettleS (90 s)
+//     after the last write of register 230. Any tick that fails the test, a stale CT or a new write starts the count again: never straight after a decrease.
+//   * SMALL: the request is at most kReraiseStepA (20 A) above the current in force (the ordinary slew is 40 A) and never above the plan's request.
+//   * FW-R3 (review): a forced decrease goes down to the PROTECTIVE floor, which may sit below the plan's own floor (the staged minimum raised by the plan's floor: check_request refuses any request below it,
+//     BELOW_FLOOR). A step of 20 A that stays under the plan's floor would be refused on every plan and the charge would stay low all night. So the step is at least the floor (rounded up to 5 A):
+//     min(plan, max(current + 20 A, floor)); and a step that would then be more than the ordinary slew (40 A) above the current cannot be made at all (the ordinary rule refuses it too): no request.
+// Not stable: no request is made at all (0); the plan is not marked as judged, so the next tick asks again.
+// FW-R9 (review of the second round): a step that CANNOT be made (the step the plan needs, up to its own minimum, is more than the ordinary 40 A above the current: a forced decrease that landed far below a high plan floor) used to be
+// answered with "no request" for ever: the plan stayed unjudged and nothing, in the status or the log, said why the charge stayed low. Now the plan's OWN request is passed on to check_request(), exactly as before
+// the re-raise rule existed: the ordinary rule refuses it (the slew limit of 40 A; the dwell and the other rules may refuse it first), writes nothing, judges the plan and logs its reason, as the old firmware did.
+// Nothing can be written by this: r1_reraise_target() returns 0 for a raise ONLY when plan - current is more than the slew (to is at most the plan, and a step of at most 40 A is returned), and the ordinary rule
+// accepts no raise of more than 40 A. No other behaviour changes: every step that can be made is asked as before, only after the 300 s of margin.
+// ---------------------------------------------------------------------------------------------------------------------
+constexpr uint8_t kReraiseStableTicks = 20;
+constexpr int32_t kReraiseMarginW = 1000;
+constexpr uint16_t kReraiseStepA = 20;
+constexpr uint32_t kReraiseSettleS = 90;
+inline constexpr uint8_t r1_reraise_track(uint8_t ok_ticks, bool ct_ok, int32_t mean_w, int32_t latest_w, uint32_t ceiling_w, int32_t rise_w, uint32_t since_write_s) {
+  if (!ct_ok || since_write_s < kReraiseSettleS) return 0;
+  const int64_t est = mean_w > latest_w ? (int64_t) mean_w : (int64_t) latest_w;
+  if (est + (int64_t) rise_w + (int64_t) kReraiseMarginW > (int64_t) ceiling_w) return 0;
+  return ok_ticks < 255 ? (uint8_t) (ok_ticks + 1) : (uint8_t) 255;
+}
+constexpr uint16_t kReraiseSlewA = 40;  // ecco_gentle::kSlewA, the ordinary limit of one raise (pinned equal by the fw25 harness)
+// The value the next re-raise would ask (0 = none can be made): for a plan RAISE only, min(plan, max(current + 20 A, floor rounded up to 5 A)), and none when that is more than the ordinary slew above the current.
+inline constexpr uint16_t r1_reraise_target(uint16_t plan_request_a, uint16_t v_a, uint16_t floor_a) {
+  if (plan_request_a <= v_a) return 0;
+  const uint16_t floor_up = (uint16_t) ((floor_a + 4u) / 5u * 5u);
+  const uint16_t step_up = (uint16_t) (v_a + kReraiseStepA);
+  const uint16_t want = step_up > floor_up ? step_up : floor_up;
+  const uint16_t to = plan_request_a < want ? plan_request_a : want;
+  return (uint16_t) (to - v_a) > kReraiseSlewA ? (uint16_t) 0 : to;
+}
+// floor_a: the effective floor of the ordinary rule, ecco_gentle::effective_floor(staged minimum, plan floor).
+inline constexpr uint16_t r1_reraise_request(uint16_t plan_request_a, uint16_t v_a, uint8_t forced_writes, uint8_t ok_ticks, uint16_t floor_a) {
+  if (forced_writes == 0 || plan_request_a <= v_a) return plan_request_a;  // no forced decrease in this lease, or not a raise: the plan's request goes to check_request() as before
+  const uint16_t to = r1_reraise_target(plan_request_a, v_a, floor_a);
+  if (to == 0) return plan_request_a;                                      // FW-R9: no step can be made (more than the ordinary slew above the current): the plan's own request is refused by the ordinary rule, with its reason logged
+  if (ok_ticks < kReraiseStableTicks) return 0;                            // not stable long enough: no request
+  return to;
 }
 
 // The raises a legacy restore would make, asked BEFORE its first write (the legacy restore is all or nothing: its classifier and its final verify know no partial state, so a refusal is a

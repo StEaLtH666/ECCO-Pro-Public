@@ -5855,6 +5855,16 @@ globals:
     type: uint8_t
     restore_value: no
     initial_value: '0'
+  # fw25 (RR1): consecutive 15 s ticks with a fresh CT and import margin since the last write of register 230 (see ecco_r1::r1_reraise_track). RAM only: a reboot ends the lease by the hold rule.
+  - id: gentle_rr_ok_ticks
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  # fw25 (FW-R8): the size of the step (amps) the margin of the last tick was tested for; a count earned on a smaller step starts again when the tested step grows. RAM only, 0 when nothing is owed.
+  - id: gentle_rr_step_a
+    type: uint16_t
+    restore_value: no
+    initial_value: '0'
   - id: gentle_alert
     type: uint8_t
     restore_value: no
@@ -20840,8 +20850,12 @@ script:
           id(dump_controller_fail_closed) = false;
           // Defensive - mirrors the watchdog's own outer guard, so this
           // script is also safe to call directly (e.g. from tests).
+          // fw25 (DUMP-7): and never while the recovery latch is set. The recovery manager owns every inverter write from the moment the latch is
+          // set until it closes this lease (a few seconds, longer when reads fail): the lease flags above are still true in that gap, so without
+          // this term the controller could raise or lower the battery ceiling after the owner's STOP or an emergency stop. Stricter only.
           if (!id(dump_active_persisted) || id(dump_restore_requested) ||
-              id(dump_operation_in_progress) || id(dump_recovery_metadata_corrupt)) {
+              id(dump_operation_in_progress) || id(dump_recovery_metadata_corrupt) ||
+              ecco_r1::urm_latch(ecco_r1::r1_rt().urm)) {
             return;
           }
           // RTC correction writes directly to the same Modbus bus without
@@ -21201,9 +21215,11 @@ script:
                       // lease is still live and nothing has asked to end it. If not: no
                       // evidence commit, no R3 read, no write - the controller never writes
                       // once a lease is ending, restoring or stopped.
+                      // fw25 (DUMP-7): the recovery latch is part of "the lease is no longer live" (see the entry of this script).
                       if (!id(dump_active_persisted) || id(dump_restore_requested) || id(dump_operation_in_progress) ||
                           id(dump_recovery_metadata_corrupt) || !id(dump_snapshot_valid) ||
-                          id(dump_marker_state) != ecco_durable::MARKER_RESTORE_REQUIRED) {
+                          id(dump_marker_state) != ecco_durable::MARKER_RESTORE_REQUIRED ||
+                          ecco_r1::urm_latch(ecco_r1::r1_rt().urm)) {
                         id(dump_controller_write_cancelled) = true;
                         return;
                       }
@@ -21320,7 +21336,8 @@ script:
                           if (!id(dump_controller_write_failed) &&
                               (!id(dump_active_persisted) || id(dump_restore_requested) || id(dump_operation_in_progress) ||
                                id(dump_recovery_metadata_corrupt) || !id(dump_snapshot_valid) ||
-                               id(dump_marker_state) != ecco_durable::MARKER_RESTORE_REQUIRED)) {
+                               id(dump_marker_state) != ecco_durable::MARKER_RESTORE_REQUIRED ||
+                               ecco_r1::urm_latch(ecco_r1::r1_rt().urm))) {
                             id(dump_controller_write_cancelled) = true;
                           }
                           return !id(dump_controller_write_failed) && !id(dump_controller_write_cancelled);
@@ -23887,6 +23904,7 @@ script:
             id(gentle_prev_soc) = 255;
             id(gentle_alert) = 0;
             id(gentle_protect_fail_count) = 0;
+            id(gentle_rr_ok_ticks) = 0;
             id(gentle_last_drop_w) = 0;
             // Phase 3a: a stop never outlives the lease. With no lease the stop trackers rest; a stop record still owed (the lease cleared before the source was
             // re-ticked: an orphan) is restored by the stop writer whatever else happens (action 5).
@@ -23954,6 +23972,23 @@ script:
           uint8_t soc = soc_ok ? (uint8_t) lroundf(std::min(100.0f, std::max(0.0f, id(ecco_battery_soc).state))) : (uint8_t) 0;
           bool jump = soc_ok && id(gentle_prev_soc) != 255 && ecco_gentle::soc_jump(id(gentle_prev_soc), soc);
           if (soc_ok) id(gentle_prev_soc) = soc;
+          // fw25 (RR1): the stable-margin tracker of the bounded re-raise (ecco_r1::r1_reraise_track). One count per 15 s tick, kept BEFORE any early return below so that a busy tick still
+          // looks at the CT; only an ACTIVE lease counts, and a stale CT, a failed margin test or a write of register 230 in the last 90 s starts the count again.
+          {
+            bool rr_active = id(gentle_active_persisted) && !id(gentle_restore_requested) && !id(gentle_holding);
+            uint32_t rr_since_write_s = id(gentle_last_write_ms) == 0 ? ecco_gentle::kNever : (uint32_t) (ms - id(gentle_last_write_ms)) / 1000u;
+            // review FW-R3 and FW-R8: the margin is tested for the step the raise would really take (the plan's request, at most 20 A, but at least up to the effective floor) and NEVER for less than the ordinary
+            // 20 A step: a count earned on a 5 A step proves nothing for the 20 A step that a later, larger plan then takes. The count also starts again when the tested step GROWS from one tick to the next
+            // (a plan floor that rises during the count): the steps tested in a running count never grow, so the count has been earned on the step that is taken.
+            uint16_t rr_to = ecco_r1::r1_reraise_target(id(gentle_plan_request), id(gentle_v_a), ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor)));
+            uint16_t rr_step_to = (uint16_t) (in_force + ecco_r1::kReraiseStepA);
+            if (rr_to > rr_step_to) rr_step_to = rr_to;
+            uint16_t rr_step_cap = (uint16_t) std::min((int) rr_step_to, (int) id(gentle_orig_a));
+            int32_t rr_rise_w = ecco_gentle::expected_drop_w(rr_step_cap, in_force);
+            uint8_t rr_ok = (rr_active && rr_step_to <= id(gentle_rr_step_a)) ? id(gentle_rr_ok_ticks) : (uint8_t) 0;
+            id(gentle_rr_step_a) = rr_active ? rr_step_to : (uint16_t) 0;
+            id(gentle_rr_ok_ticks) = rr_active ? ecco_r1::r1_reraise_track(rr_ok, ct_ok, mean_w, latest_w, id(gentle_import_ceiling_w), rr_rise_w, rr_since_write_s) : (uint8_t) 0;
+          }
           // An operator lockout, an unreadable record or a transaction in flight: no decision this tick.
           if (id(gentle_recovery_metadata_corrupt) || id(gentle_operator_needed)) {
             // FW5 / FW14: a stop record owed under a lockout is not re-ticked here; the status keeps telling the owner what each button does. An operator decision
@@ -23999,6 +24034,17 @@ script:
           t.telemetry_ok = tele_ok;
           t.soc_jump = jump;
           t.target_reached = soc_ok && id(gentle_plan_target) != 0 && soc >= id(gentle_plan_target);
+          // fw25 (D7): at a plan target below the running slot's own target the planned stop (F4) is asked 20 s after the target is met. The lease used to end on the first reading at the
+          // target and so beat that stop. Now this ONE end waits until the stop is VERIFIED, at most 60 s (ecco_r1::r1_target_stop_wait); every other end is untouched, and where the stop does
+          // not apply nothing waits. A stop not verified in time is written to the event line by the runtime and the lease ends as before. Review fixes: this tick first notes the target as seen
+          // itself (ecco_r1::r1_target_stop_mark: a battery frame can land between the last 1 s pass and this tick), and the runtime remembers that the stop applied on the last fresh slot table
+          // (the table is unknown for about 6 s of every minute while the settings poll runs).
+          if (t.target_reached) {
+            ecco_r1::R1Facts &r1w = ecco_r1::r1_facts();
+            r1w.now_ms = ms;
+            ecco_r1::r1_target_stop_mark(ecco_r1::r1_rt(), r1w);
+            if (ecco_r1::r1_target_stop_wait(ecco_r1::r1_rt(), r1w)) t.target_reached = false;
+          }
           t.charging_over = charging_over;
           t.verify_failed = id(gentle_verify_failed);
           t.ct_ok = ct_ok;
@@ -24173,9 +24219,16 @@ script:
           }
           if (id(gentle_plan_request) != 0 && id(gentle_plan_seq) > id(gentle_plan_eval_seq) && id(gentle_plan_have) && id(gentle_p_a) == id(gentle_v_a) &&
               (id(gentle_stop_state) == ecco_gentle::SS_NONE || id(gentle_stop_state) == ecco_gentle::SS_AT_MINIMUM)) {
-            id(gentle_tick_action) = 3;
-            id(gentle_tick_req) = id(gentle_plan_request);
-            id(gentle_tick_src) = ecco_gentle::SRC_PLAN;
+            // fw25 (RR1): after a forced decrease in this lease a RAISE is asked only when the import has had its margin for 300 s, and then by at most 20 A (more only where the effective floor needs it,
+            // never beyond the ordinary 40 A; ecco_r1::r1_reraise_request); otherwise nothing is asked this tick (0) and the plan stays unjudged, so the next tick looks again. A request that is not a
+            // raise, or any request in a lease with no forced decrease, goes to check_request() exactly as before.
+            uint16_t rr_req = ecco_r1::r1_reraise_request(id(gentle_plan_request), id(gentle_v_a), id(gentle_forced_writes), id(gentle_rr_ok_ticks),
+                                                          ecco_gentle::effective_floor(id(gentle_floor_a), id(gentle_plan_floor)));
+            if (rr_req != 0) {
+              id(gentle_tick_action) = 3;
+              id(gentle_tick_req) = rr_req;
+              id(gentle_tick_src) = ecco_gentle::SRC_PLAN;
+            }
           }
       - if:
           condition:
