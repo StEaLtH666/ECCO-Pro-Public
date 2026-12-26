@@ -6,6 +6,8 @@
       entity_map at entity-id boundaries, Octopus ids, unexpected contexts and stray placeholders refused, overlap refused
   [3] the real tree: the default site renders the identity, a custom slug renders every dongle entity and nothing else, the render is
       deterministic, a rendered tree is refused as input (no double render), missing source tokens are refused
+  [3b] the card files: every file the deployment manifest lists under frontend_assets is in the render set under its own path, and the single-file
+      cards (no dist build step) are there by EXACT name, nothing else (the install machine plan reads its cards from the manifest)
   [4] output safety: --dry-run / --diff write nothing; --out inside the repo must be under dist/; a foreign non-empty dir is refused
   [4b] the placeholder guard (ui5 lane E): a render that still holds Octopus placeholder ids is refused (nothing written) unless
       --allow-generic-tariff; --dry-run / --diff only warn loudly; a site with an octopus block renders and writes
@@ -195,6 +197,43 @@ check("an entity_map source that occurs nowhere is refused",
       refused(lambda: R.render_tree(PUB, site(entity_map={"sensor.does_not_exist_anywhere": "sensor.x"}))))
 check("a kept entity that occurs nowhere is refused",
       refused(lambda: R.render_tree(PUB, site(device_slug="home_dongle", keep_default_slug_entities=["sensor.ecco_clock_dongle_nope"]))))
+
+# ===========================================================================
+print("")
+print("[3b] every card file the manifest lists is in the render, under its own path (and no other card file is)")
+# ===========================================================================
+# The install machine plan takes its card files from deployment/ha-manifest.yaml (frontend_assets); make_install_set.py then reads each one
+# from the render under the same repo-relative path and records "not in the render" (and writes NO deploy commands) for a card that is
+# missing. The three single-file cards of pull request 95 (intelligence, status strip, power flow chart) were missing from RENDER_GLOBS.
+_man = yaml.safe_load((PUB / "deployment" / "ha-manifest.yaml").read_text(encoding="utf-8"))
+_cards = [s["source"] for s in _man["frontend_assets"]]
+_rs = set(R.render_set(PUB))
+_single = sorted(c for c in _cards if "/dist/" not in c)
+check("the manifest lists card files and the three single-file cards of pull request 95 are among them",
+      len(_cards) >= 15 and len(set(_cards)) == len(_cards) and all(f"frontend/{n}/{n}.js" in _cards for n in
+      ("ecco-intelligence-card", "ecco-status-strip-card", "ecco-power-flow-chart-card")), str(len(_cards)))
+check("every card file the manifest lists exists in the tree and is in the render set (under the very path the plan names)",
+      all((PUB / c).is_file() and c in _rs for c in _cards), str([c for c in _cards if c not in _rs]))
+check("every single-file card of the manifest is in the render set by its exact name, including intelligence, status strip and power flow chart",
+      all(c in _rs for c in _single) and all(f"frontend/{n}/{n}.js" in _rs for n in
+      ("ecco-intelligence-card", "ecco-status-strip-card", "ecco-power-flow-chart-card")), str([c for c in _single if c not in _rs]))
+_fe_js = {r for r in _rs if r.startswith("frontend/") and r.endswith(".js")}
+check("the card files outside dist/ in the render set are EXACTLY the manifest's single-file cards (no glob: no source, test, preview or other module)",
+      {r for r in _fe_js if "/dist/" not in r} == set(_single), str(sorted({r for r in _fe_js if "/dist/" not in r} ^ set(_single))))
+check("under frontend/ the render set holds only dist bundles, example files and the manifest's single-file cards",
+      all(r in _single or ("/dist/" in r and r.endswith(".js")) or ("/examples/" in r and r.endswith(".yaml")) for r in _rs if r.startswith("frontend/")),
+      str([r for r in _rs if r.startswith("frontend/") and r not in _single and "/dist/" not in r and "/examples/" not in r]))
+check("a custom-slug render carries every card file of the manifest under its own path (the plan's source names)",
+      all(c in custom for c in _cards))
+with tempfile.TemporaryDirectory() as td:
+    _o = Path(td) / "out"
+    _sf = Path(td) / "site.yaml"
+    _sf.write_text(yaml.safe_dump({"schema": R.SCHEMA, "device_slug": "home_dongle", "octopus": OCTO}), encoding="utf-8")
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        _rc = R.main(["--site", str(_sf), "--root", str(PUB), "--out", str(_o)])
+    check("a real run writes every card file of the manifest at <out>/<source path> (make_install_set.py reads them there)",
+          _rc == 0 and all((_o / c).is_file() and (_o / c).read_bytes() == custom[c][1] for c in _cards),
+          str([c for c in _cards if not (_o / c).is_file()]))
 
 # ===========================================================================
 print("")

@@ -65,8 +65,8 @@ Four words, never interchanged, each with its own shape and texture so colour is
 | Recommended | Shadow advice, not applied | violet, with the words "shadow advice, not applied" |
 | Confidence | How much to trust the above | the item's confidence label (HIGH / MEDIUM / LOW / INSUFFICIENT), a word, never a colour alone |
 
-Precision: SOC to a whole %, kWh to 0.1, 20 kWh or more to a whole kWh, money to the penny. Nothing is rounded to look more
-certain than its label.
+Precision: SOC to a whole %, kWh to 0.1 always (the Strategy, Weather and Power flow cards print the same figure the same way), money to
+the penny. Nothing is rounded to look more certain than its label.
 
 ## 4. Status states and exact copy
 
