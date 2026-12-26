@@ -445,7 +445,7 @@ template:
           {%- endif -%}
 
       # The public answer. state: READY / NOT_READY / ASKED / IDLE (unavailable when the record cannot be read). The attributes carry the blockers (readiness tokens and the few of this record), the times
-      # as local ISO times (empty when there is no window), the target, the dongle's restore mode (read only; the owner puts FULL back last) and ONE plain sentence. The sentence says only what is read:
+      # as local ISO times (empty when there is no window), the target, the dongle's recovery mode (read only; the owner puts FULL back last) and ONE plain sentence. The sentence says only what is read:
       # READY means ECCO WILL ASK, never that the dongle will accept; the cheap-rate fallback sentence is the design of the inverter's own slot, which this package never touches.
       - name: ECCO Gentle Tonight
         unique_id: ecco_gentle_tonight
@@ -490,7 +490,7 @@ template:
                  'OWNER_NOT_PRESENT': 'the commissioning session is off',
                  'UNATTENDED_NOT_ALLOWED': 'unattended Gentle is not allowed yet',
                  'ALERT_DRILL_STALE': 'the phone alert path is not ready (the alert drill is out of date, or an alert is still latched)',
-                 'RESTORE_MODE_NOT_FULL': 'the dongle restore mode is not FULL, or cannot be read (set it to FULL in the Recovery panel)',
+                 'RESTORE_MODE_NOT_FULL': 'the dongle recovery mode is not FULL, or cannot be read (press Set recovery mode FULL in the Recovery panel)',
                  'READINESS_UNREADABLE': 'the readiness cannot be read',
                  'WINDOW_UNAVAILABLE': 'the charging window cannot be read from the TOU table',
                  'CLOCK_CHANGE': 'the charging window spans a clock change',
@@ -506,7 +506,7 @@ template:
             {#- GHA-5: blockers that normal evening life makes and clears again (house load, a restart, a short link or reading gap): the sentence then says so and does not call it a failed night -#}
             {%- set passing = ['NO_HEADROOM', 'SUPERVISION_UNSTABLE', 'DONGLE_UNAVAILABLE', 'IMPORT_DATA_UNTRUSTED', 'TIME_NOT_TRUSTED', 'LEASE_OPEN', 'START_SCRIPT_UNAVAILABLE'] -%}
             {%- set mode = states('sensor.ecco_clock_dongle_ecco_recovery_mode') -%}
-            {%- set mode_txt = (' Restore mode is FULL.' if mode == 'FULL' else (' Restore mode is stop-only (PROTECT_ONLY): after a protective stop your inverter settings stay as the stop left them until you restore them.' if mode == 'PROTECT_ONLY' else ' The restore mode cannot be read.')) -%}
+            {%- set mode_txt = (' Recovery mode is FULL.' if mode == 'FULL' else (' Recovery mode is stop-only (PROTECT_ONLY): after a protective stop your inverter settings stay as the stop left them until you restore them.' if mode == 'PROTECT_ONLY' else ' The recovery mode cannot be read.')) -%}
             {%- set hhmm = (k[5] | float(0)) | timestamp_custom('%H:%M') if ((k | length) == 6 and (k[5] | float(0)) > 0) else '' -%}
             {%- set endhm = (k[3] | float(0)) | timestamp_custom('%H:%M') if ((k | length) == 6 and (k[3] | float(0)) > 0) else '' -%}
             {%- if (k | length) != 6 -%}Tonight's Gentle readiness cannot be read.

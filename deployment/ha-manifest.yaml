@@ -294,7 +294,7 @@ home_assistant_packages:
   # for 5 minutes while a Dump or a Free Power lease was reported on) and ALR_NIGHT_CHARGE_OFF (tonight's cheap charge stays switched off after a stop). Their inverter words are final (26 Dec 2026, from the owner's photographs); he is shown them before the supervised runs. A new automation,
   # ecco_alert_latch_persist, asks Home Assistant to write its own state file one second after an alert latch or an owner permission changes, and the start-up resync turns the latch of a still-true ALARM or CRITICAL back on after a
   # power cut (it never turns one off). ALR_READINESS_LOST also reads sensor.ecco_gentle_tonight: it stays quiet while tonight reads READY or IDLE, while the Gentle charge runs and while a supervised Free Power or Dump to Grid
-  # run is the only blocker, and its message names the real tonight blockers. The 11 kW import alert stays a WARNING. Calls no dongle service.
+  # run is on and the tonight record lists only blockers the lease itself causes, and its message names the real tonight blockers. The 11 kW import alert stays a WARNING. Calls no dongle service.
   - source: home-assistant/packages/ecco_alerts.yaml
     destination: /config/packages/ecco_alerts.yaml
     method: ssh_file_copy
@@ -310,7 +310,7 @@ home_assistant_packages:
     method: ssh_file_copy
     restart_required: false
   # Gentle readiness and LEGACY_WRITERS_RETIRED - wp2a: replaces the per-session arm and the legacy-writer acknowledgement as the START precondition (the old helpers stay, deprecated). Read-only.
-  # Ramp25 round 3 (26 Dec 2026): a new blocker, RESTORE_MODE_NOT_FULL, on the UNATTENDED list only (listed last): an unattended night is not ready unless the dongle's restore mode reads FULL (stop-only, unreadable and anything else fail).
+  # Ramp25 round 3 (26 Dec 2026): a new blocker, RESTORE_MODE_NOT_FULL, on the UNATTENDED list only (listed last): an unattended night is not ready unless the dongle's recovery mode reads FULL (stop-only, unreadable and anything else fail).
   # It only adds a refusal: the attended list, every older blocker and their order are unchanged. A start by hand with the commissioning session off and the unattended switch on reads the unattended list, so it is refused too until the mode is FULL.
   - source: home-assistant/packages/ecco_readiness.yaml
     destination: /config/packages/ecco_readiness.yaml
@@ -332,7 +332,7 @@ home_assistant_packages:
   # recovery latch, readiness, an override, an open lease, a missed run (R9) and a clock change. It REQUESTS only: no register, no dongle button, no END, Force, Accept or recovery call. Needs the Gentle package, ecco_plan_helpers.yaml,
   # ecco_time_trust.yaml and the safety package of work package WP2 (latch HA-001, readiness HA-005, the automation switch and the commissioning session switch); without them every condition reads unavailable and nothing is asked. Install with a FULL
   # Home Assistant restart: the R9 capture of the start time runs on the start event only.
-  # Ramp25 (gentle-ha, 25 and 26 Dec 2026): sensor.ecco_gentle_tonight answers 'is tonight ready?' at any hour (READY, NOT_READY, ASKED, IDLE, with the blockers, the window, the target, the dongle's restore mode and one plain sentence;
+  # Ramp25 (gentle-ha, 25 and 26 Dec 2026): sensor.ecco_gentle_tonight answers 'is tonight ready?' at any hour (READY, NOT_READY, ASKED, IDLE, with the blockers, the window, the target, the dongle's recovery mode and one plain sentence;
   # DECISION_OPEN means a Gentle stop or restore waits for the owner). Two automations note the start of the night's lease and report how it ended (FINISHED, ENDED EARLY, ENDED, ENDED NOT SEEN) in input_text.ecco_nightly_last_result;
   # the result reads ASKED while ECCO is checking, and a third automation, ecco_nightly_pending_cleanup, turns an ASKED that nothing replaced for 30 minutes into SKIPPED INTERRUPTED. All of it only reads and tells: the nightly request, its refusals
   # and its gates are unchanged and nothing new is asked of the dongle. Install is still a full Home Assistant restart.
@@ -486,7 +486,7 @@ frontend_assets:
   # loadCardHelpers), so all five must be registered as module resources before the Production dashboard is applied. Copying the files and registering the
   # resources stay deliberate manual steps (content-addressed names are the deploy tooling's).
   # Ramp25 (26 Dec 2026): the scene shell, Charging, Exporting, Strategy and TOU Settings bundles were rebuilt from their final sources (the Controls bundle is unchanged; the status strip is plain JS and changed in place). The Strategy card gains
-  # the Morning report and the Tonight list; the Charging card and the status strip have a plain sentence for the restore-mode blocker. Copy the new files and refresh the resources as before.
+  # the Morning report and the Tonight list; the Charging card and the status strip have a plain sentence for the recovery-mode blocker. Copy the new files and refresh the resources as before.
   - source: frontend/ecco-scene-shell/dist/ecco-scene-shell.js
     destination: /config/www/ecco/ecco-scene-shell.js
     method: ssh_file_copy

@@ -34,7 +34,7 @@
 #   13 LEGACY_NOT_RETIRED (stage under 1 for an attended start, under 2 for an unattended one)
 #   14 OWNER_NOT_PRESENT (session off; attended only)  15 UNATTENDED_NOT_ALLOWED  16 ALERT_DRILL_STALE (both unattended only)
 # The seventeenth, OUTSIDE_WINDOW, applies to a SCHEDULED start only and is checked by the guarded start itself (it knows the source).
-# RESTORE_MODE_NOT_FULL (ramp25 R3; the UNATTENDED list only, listed last, after ALERT_DRILL_STALE): the dongle's restore mode (sensor.<dev>_ecco_recovery_mode, FW-030) must read FULL for an unattended
+# RESTORE_MODE_NOT_FULL (ramp25 R3; the UNATTENDED list only, listed last, after ALERT_DRILL_STALE): the dongle's recovery mode (sensor.<dev>_ecco_recovery_mode, FW-030) must read FULL for an unattended
 # night. In the stop-only mode (PROTECT_ONLY) a protective stop leaves the inverter settings as the stop left them and nobody is there to put them back, so such a night is not called ready; a mode that
 # cannot be read fails the token too. The attended list and every token above are exactly as before: this only makes the unattended night stricter. (A start by hand with the commissioning session
 # off and the unattended switch ON already read the unattended list, so it needs FULL too; with the session on it reads the attended list and is unchanged.) The owner sets FULL in the Recovery

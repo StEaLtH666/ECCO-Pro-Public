@@ -532,7 +532,7 @@ rd, rb = EV.st("sensor.ecco_readiness_gentle"), EV.s.states["sensor.ecco_readine
 check("1.1 the readiness itself reads NOT_READY with PLAN_INVALID as its only blocker at 22:00 (no Grid slot contains now): it cannot answer the evening check", rd == "NOT_READY" and rb == "PLAN_INVALID", f"{rd} {rb}")
 state, blockers, text = tonight(EV)
 check("1.2 sensor.ecco_gentle_tonight reads READY with no blocker and says plainly what will happen", state == "READY" and blockers == "NONE" and text.startswith("Ready for tonight: ECCO will ask the dongle to start Gentle at 00:30 and charge to 100% by 05:30.")
-      and "The dongle can still refuse" in text and "cheap-rate schedule" in text and "Restore mode is FULL." in text and W.text_problems(text, 400) == [], f"{state} {blockers} {text!r}")
+      and "The dongle can still refuse" in text and "cheap-rate schedule" in text and "Recovery mode is FULL." in text and W.text_problems(text, 400) == [], f"{state} {blockers} {text!r}")
 at = EV.s.states["sensor.ecco_gentle_tonight"][1]
 check("1.3 the attributes carry the window, the start time, the target and the restore mode", "T00:30:00" in at.get("window_start", "") and "T05:30:00" in at.get("window_end", "") and "T00:30:00" in at.get("start_due", "")
       and str(at.get("target")) == "100" and at.get("restore_mode") == "FULL", str(at))
@@ -559,24 +559,24 @@ variant("the clock is not trusted", setst(TRUST, "off"), setst(TRUST, "on"), "NO
 variant("the start offset is 30 minutes", setst("input_number.ecco_gentle_start_offset_min", "30.0"), setst("input_number.ecco_gentle_start_offset_min", "0.0"), "READY", "NONE", "start Gentle at 01:00")
 # changed deliberately (ramp25 R3, RESTORE_MODE_NOT_FULL): before, a stop-only restore mode and an unreadable one still read READY here (the owner had to put FULL back by hand); the readiness now lists
 # RESTORE_MODE_NOT_FULL on the unattended list, so tonight reads NOT_READY and the sentence says what the owner does
-variant("the restore mode is stop-only", lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "PROTECT_ONLY"), lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "FULL"), "NOT_READY", "RESTORE_MODE_NOT_FULL", "set it to FULL in the Recovery panel")
+variant("the restore mode is stop-only", lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "PROTECT_ONLY"), lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "FULL"), "NOT_READY", "RESTORE_MODE_NOT_FULL", "press Set recovery mode FULL in the Recovery panel")
 variant("the restore mode cannot be read", lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "unavailable"), lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "FULL"), "NOT_READY", "RESTORE_MODE_NOT_FULL", "or cannot be read")
 EV.s.set(f"sensor.{D}_ecco_recovery_mode", "PROTECT_ONLY")
 EV.s.settle()
 s_, b_, t_ = tonight(EV)
-check("1.v3 RESTORE_MODE_NOT_FULL: with the stop-only mode the sentence names it, says what the owner does (set it to FULL in the Recovery panel), keeps the line on the restore mode, and does not say it clears by itself",
-      s_ == "NOT_READY" and b_ == "RESTORE_MODE_NOT_FULL" and t_.startswith("As things stand now Gentle would not start tonight: the dongle restore mode is not FULL, or cannot be read (set it to FULL in the Recovery panel). The inverter then charges on its own cheap-rate schedule.")
-      and "Restore mode is stop-only (PROTECT_ONLY)" in t_ and "clear by itself" not in t_ and W.text_problems(t_, 600) == [], f"{s_} {b_} {t_!r}")
+check("1.v3 RESTORE_MODE_NOT_FULL: with the stop-only mode the sentence names it, says what the owner does (press Set recovery mode FULL in the Recovery panel), keeps the line on the restore mode, and does not say it clears by itself",
+      s_ == "NOT_READY" and b_ == "RESTORE_MODE_NOT_FULL" and t_.startswith("As things stand now Gentle would not start tonight: the dongle recovery mode is not FULL, or cannot be read (press Set recovery mode FULL in the Recovery panel). The inverter then charges on its own cheap-rate schedule.")
+      and "Recovery mode is stop-only (PROTECT_ONLY)" in t_ and "clear by itself" not in t_ and W.text_problems(t_, 600) == [], f"{s_} {b_} {t_!r}")
 EV.s.set(f"sensor.{D}_ecco_recovery_mode", "FULL")
 EV.s.settle()
 s_, b_, t_ = tonight(EV)
-check("1.v3 and with FULL back tonight reads READY again", s_ == "READY" and b_ == "NONE" and "Restore mode is FULL." in t_, f"{s_} {b_} {t_!r}")
+check("1.v3 and with FULL back tonight reads READY again", s_ == "READY" and b_ == "NONE" and "Recovery mode is FULL." in t_, f"{s_} {b_} {t_!r}")
 # an ATTENDED night (the session switch on) is exactly as before: READY with the stop-only mode, the sentence still states the mode
 AT = Night(t0=at_local("21:50", 0), session=True, recovery_mode="PROTECT_ONLY")
 AT.run_to("22:00", 0)
 s_, b_, t_ = tonight(AT)
 check("1.v4 RESTORE_MODE_NOT_FULL: an ATTENDED night (session on) with the stop-only mode still reads READY, no blocker, and the sentence says the mode is stop-only (unchanged)",
-      s_ == "READY" and b_ == "NONE" and "Restore mode is stop-only (PROTECT_ONLY)" in t_, f"{s_} {b_} {t_!r}")
+      s_ == "READY" and b_ == "NONE" and "Recovery mode is stop-only (PROTECT_ONLY)" in t_, f"{s_} {b_} {t_!r}")
 # a lowered register 230 left on record: the plan inputs fail for a reason that is NOT the missing window, so PLAN_INVALID stays a blocker
 EV.dongle.r230 = 60
 EV.dongle.publish()
@@ -1541,10 +1541,10 @@ def scn_restore_words(text: str) -> list[str]:
     n.s.set(f"sensor.{D}_ecco_recovery_mode", "PROTECT_ONLY")
     n.s.settle()
     s_, b_, t_ = tonight(n)
-    return [] if (s_ == "NOT_READY" and "RESTORE_MODE_NOT_FULL" in b_.split(",") and "set it to FULL in the Recovery panel" in t_) else ["the owner is not told what to do about the restore mode"]
+    return [] if (s_ == "NOT_READY" and "RESTORE_MODE_NOT_FULL" in b_.split(",") and "press Set recovery mode FULL in the Recovery panel" in t_) else ["the owner is not told what to do about the recovery mode"]
 
 
-run_mutant("tonight: the restore mode token has no words for the owner (RESTORE_MODE_NOT_FULL)", "the dongle restore mode is not FULL, or cannot be read (set it to FULL in the Recovery panel)", "restore mode", scn_restore_words)
+run_mutant("tonight: the restore mode token has no words for the owner (RESTORE_MODE_NOT_FULL)", "the dongle recovery mode is not FULL, or cannot be read (press Set recovery mode FULL in the Recovery panel)", "restore mode", scn_restore_words)
 # R3 (DASH-R3): the pending text and its cleanup
 ASKED_BLOCK = """      - action: input_text.set_value
         target:
