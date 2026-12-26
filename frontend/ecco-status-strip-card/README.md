@@ -31,6 +31,19 @@ charge from the grid is open. A dependency-free ES module (no build step); statu
   the new STOP GRID CHARGING button reads unknown from the flash until its first press. It is enabled then; only a missing or unavailable
   button is drawn disabled (with the text that points to the inverter display).
 
+## Time left and the End link while Free Power or Dump to Grid runs (display only)
+
+While `free_power_active` or `dump_active` is on, the strip adds one line from the session's end-time sensor (`free_power_ends_at`, `dump_ends_at`: the dongle's plain
+local time "YYYY-MM-DD HH:MM:SS", read in the Home Assistant time zone): "Free Power: 42m left, ends 13:30." (the same words and rounding as the Charging and Exporting cards, without their seconds, because the strip redraws by the minute; the weekday is added when the end is not today). When another
+state leads the strip (an alert, a stop, a recovery) the same sentence is a note, never lost. The detail is at most 200 characters (the card contract) and the time left and the end come first:
+when a long Gentle status would not fit beside them, the Gentle status becomes a note. Nothing is cut and nothing is lost.
+
+- Inside 3 minutes of the end time it says "due to end at 13:30". After that the session is still open and the strip is a "Needs a look" (attention), never a calm "running".
+- An end sensor that is configured but missing, unknown, unavailable or not a time says "the end time cannot be read". An older dashboard that names no end sensor says nothing about time.
+- `end_path` (optional, a dashboard path such as `/ecco-production/ecco-charge-export`, never a URL) makes the strip draw one link, "Open End and restore", while a session runs or while the Free Power or Dump to Grid flag cannot be read (a session that may be open is never left without the way to End it). One tap
+  navigates (history and the `location-changed` event, as the other cards do); it is not a service call, asks nothing and is not drawn on that page itself. The End control is not on the
+  strip and nothing here slows it. The STOP GRID CHARGING region is unchanged.
+
 ## The emergency region: a compact bar at rest, the full region when something is open (UIFIX, round 3)
 
 With `f4_always` the region is always there, so it is a compact bar when nothing needs it (`data-f4mode="rest"` on the strip frame): one bordered red row with the sentence as a caption beside the 56 px
@@ -55,6 +68,8 @@ entities:                  # required: recovery_latch, f4_button
   target_soc / target_basis / window_start / window_end / auto_status: sensor.<id>
   start_inhibit / alert_active / plan_export_hold / intent_status / intent_target: ...
   planned_stop_owed / baseline_tick_overdue: binary_sensor.<id>
+  free_power_ends_at / dump_ends_at: sensor.<id>     # optional: the session's end time (text), for the time left
+end_path: /ecco-production/ecco-charge-export   # optional: the page that holds End and restore
 hide_chips: []             # optional: any of tonight, intent. A view that already shows tonight's plan elsewhere hides the plan chip
                            # ("Tonight 00:30 to 05:30, to 80 %") and the Intelligence suggestion. No other chip (readiness, override, start
                            # inhibit, grid outage) can be hidden. The main page of the Production dashboard sets it; the other views do not.

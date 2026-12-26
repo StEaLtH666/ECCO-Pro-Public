@@ -33,7 +33,7 @@ export const COPY = {
     solar: "Solar",
     battery: "Battery storage",
     grid: "Grid",
-    forecast: "Solar today",
+    forecast: "Solar forecast today",
     kindForecast: "Forecast",
     notReporting: "not reporting",
     none: "--",

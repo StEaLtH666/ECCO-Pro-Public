@@ -336,3 +336,17 @@ test("held pieces: the phrase and the sentences, for each cause", () => {
   assert.equal(two.reason, "Skip tonight is on (and 2 more)");
   assert.deepEqual(two.extra, ["Hold battery is on. The grid measurement is not trusted."]);
 });
+
+test("Free Power's running headline says the end the way Dump to Grid does: time left and end, or when it was due, or nothing, never a dash", () => {
+  const run = (ends: string, measuredW: number | null = 3000) => freePowerDeck(vmOf("free_power", withStates(base, [[FP.active, "on"], [FP.status, "ACTIVE - VERIFIED OK"], [FP.ends_at, ends]])), { timeZone: TZ, measuredW }).headline;
+  assert.equal(run("2026-12-13 11:40:00"), "Free Power charging: 3.0 kW, 40m 00s left, ends 11:40.");
+  // the end has passed: nothing is left to count, so the sentence says when it was due
+  assert.equal(run("2026-12-13 10:00:00"), "Free Power charging: 3.0 kW. It was due to end at 10:00.");
+  // an end time that is not a time (the sensor says Inactive, unknown or unavailable): neither is said
+  for (const bad of ["Inactive", "unknown", "unavailable", ""]) assert.equal(run(bad), "Free Power charging: 3.0 kW.", JSON.stringify(bad));
+  for (const ends of ["2026-12-13 11:40:00", "2026-12-13 10:00:00", "Inactive"]) {
+    const h = run(ends);
+    assert.doesNotMatch(h, /-- left|ends --|null|undefined/, h);
+    assert.deepEqual(productionViolations(h), [], h);
+  }
+});

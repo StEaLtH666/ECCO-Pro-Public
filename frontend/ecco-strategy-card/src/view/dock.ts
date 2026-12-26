@@ -11,6 +11,9 @@ import type { Lane, LanesModel } from "../model/actions.ts";
 import type { DayModel, DockSummary, GeekModel, StatusLine, StrategyModel } from "../model/strategy.ts";
 import type { WhyModel } from "../model/why.ts";
 import { confidenceEl, ico, pillEl, segEl, stepEl, sunEl, tileEl } from "./parts.ts";
+import { buildTonight } from "../model/tonight.ts";
+import { tonightEl } from "./tonight.ts";
+import { panelEl } from "./panels.ts";
 
 const ACCENT: Record<DayModel["accent"], string> = { gentle: "ecco-a-gentle", free: "ecco-a-free", dump: "ecco-a-dump", accent: "ecco-a-accent" };
 
@@ -180,6 +183,9 @@ export function renderCard(m: StrategyModel, cfg: StrategyConfig, onNavigate: (e
   const geek = cfg.mode === "geek" ? geekEl(m.geek) : nothing;
   let body: TemplateResult;
   if (cfg.view === "tomorrow-dock") body = compactEl(m.tomorrow, m.tomorrow.dock, cfg, onNavigate);
+  else if (cfg.view === "tonight") body = tonightEl(buildTonight(m), cfg);
+  else if (cfg.view === "solar") body = html`${adviceBarEl()}${panelEl(m.panel, cfg)}`; // advice only: the one sentence, once
+  else if (cfg.view === "morning" || cfg.view === "road") body = panelEl(m.panel, cfg);
   else if (cfg.view === "today") body = dayEl(m.today, cfg);
   else if (cfg.view === "tomorrow") body = dayEl(m.tomorrow, cfg);
   else body = html`<div class="ecco-days">${dayEl(m.today, cfg)}${dayEl(m.tomorrow, cfg)}</div>`;
