@@ -13,6 +13,8 @@ SYNTHETIC data only (the fixed fixtures of the planning suites).
       never a day guessed from the clock; a cycle that cannot name the day does not ask and says NOT_HIGH
   [8] round 4, R3B-SC-1: the sun band the plan SHOWS and the strict advice SPENDS is the band of that same judged day (inside the charge window after
       midnight that is today, not tomorrow), and the envelope's own view is untouched
+  [9] round 6, P96SF-6: the names of the counted forecast sources whose freshness rests only on a state's write time reach the plan record (one field of the
+      solar part, only when there are any); the envelope, the label and every number are the same, and with the switches OFF nothing changes
 """
 
 from __future__ import annotations
@@ -475,6 +477,61 @@ check("mutant: the judged day always tomorrow shows tomorrow's small figures at 
       pl_m["solar"]["tomorrow_p50_kwh"] < 0.5 * sol_a["tomorrow_p50_kwh"] and pl_m["solar"] != sol_a)
 check("the originals are restored and the flags are OFF", sc._judged_day is real_judged and sc.STRICT_NIGHT_ADVICE_DEFAULT is False and sc.STRICT_TRUST_PROVIDER is None
       and sc.dp.hourly_view.__name__ == "hourly_view")
+
+section("[9] a plan that rests on the weak proof of freshness looks different (P96SF-6)")
+
+
+class WeakProvider(DayProvider):
+    """A day-judging provider that names weak sources after its last call, as solar_coord.StoredTrust does (`weak_sources`: reset first, set when the verdict is made)."""
+
+    def __init__(self, clear, weak):
+        super().__init__(clear)
+        self.weak_sources = ()
+        self._weak = weak
+
+    def __call__(self, _inputs, day):
+        self.weak_sources = ()
+        v = super().__call__(_inputs, day)
+        self.weak_sources = self._weak
+        return v
+
+
+sun9 = sunny_inputs()
+e_w, p_w, c_w = run_with(sun9, WeakProvider({D16}, ("solcast", "forecast_solar")))
+e_s, p_s, c_s = run_with(sun9, DayProvider({D16}))
+KEYS_OLD = {"tomorrow_p10_kwh", "tomorrow_p50_kwh", "confidence", "first_blocker"}
+check("(setup) the sunny evening with a HIGH provider is a PROPOSED plan in both runs", p_w["status"] == NP.ST_PROPOSED and p_s["status"] == NP.ST_PROPOSED, f"{p_w['status']} {p_s['status']}")
+check("a HIGH plan whose provider names weak sources lists them (sorted, names only) in ONE field of the solar part", p_w["solar"].get("weak_freshness_sources") == ["forecast_solar", "solcast"], str(p_w["solar"]))
+check("a provider that names none leaves the solar part with exactly the keys it always had", set(p_s["solar"]) == KEYS_OLD, str(p_s["solar"]))
+check("nothing else differs: the same status, target, figures, reasons and the same envelope (the field is shown, never a gate)",
+      {k: v for k, v in p_w.items() if k != "solar"} == {k: v for k, v in p_s.items() if k != "solar"}
+      and {k: v for k, v in p_w["solar"].items() if k != "weak_freshness_sources"} == p_s["solar"] and e_w == e_s and target_of(e_w) == target_of(e_s) and NP.valid_plan(p_w), "")
+check("the strict advice's inputs are the same too (the charge target is asked the same question)", [(ci.pv_credit_label, ci.pv_credit_high_only, ci.morning_gap_kwh, ci.use_until_window_end_kwh) for ci, _a in c_w]
+      == [(ci.pv_credit_label, ci.pv_credit_high_only, ci.morning_gap_kwh, ci.use_until_window_end_kwh) for ci, _a in c_s])
+# a verdict that is not HIGH names them as well, beside its blocker
+e_n, p_n, _c = run_with(sun9, WeakProvider(set(), ("solcast",)))
+check("a NOT_HIGH plan carries the names beside its blocker", p_n["solar"]["confidence"] == "NOT_HIGH" and p_n["solar"].get("weak_freshness_sources") == ["solcast"] and isinstance(p_n["solar"]["first_blocker"], str), str(p_n["solar"]))
+# junk: a provider whose weak_sources is not a list of names adds nothing and breaks nothing
+for label, junk in (("a string", "solcast"), ("None", None), ("a number", 7), ("numbers in a list", (1, 2)), ("a mapping", {"a": 1})):
+    e_j, p_j, _c = run_with(sun9, WeakProvider({D16}, junk))
+    check(f"junk ({label}) as weak_sources adds no field and changes no number", ("weak_freshness_sources" not in p_j["solar"]) and {k: v for k, v in p_j.items()} == p_s and e_j == e_s, str(p_j["solar"]))
+many = tuple(f"source_{i:02d}_" + "x" * 60 for i in range(20))
+e_y, p_y, _c = run_with(sun9, WeakProvider({D16}, many))
+check("at most eight names, each cut to 40 characters, are carried", len(p_y["solar"]["weak_freshness_sources"]) == 8 and all(len(n) <= 40 for n in p_y["solar"]["weak_freshness_sources"]))
+# a replaced strict test of the older two-item shape (the mutants above do this) names no weak source and the plan still builds
+real_trust9 = sc._strict_trust_high
+sc._strict_trust_high = lambda i, day=None: (True, None)
+try:
+    e_t, p_t, _c = run_with(sun9, WeakProvider({D16}, ("solcast",)))
+finally:
+    sc._strict_trust_high = real_trust9
+check("a replaced strict test that returns two items names no weak source, and the plan record is the plain one", p_t is not None and "weak_freshness_sources" not in p_t["solar"] and NP.valid_plan(p_t))
+# the switches OFF: the weak provider changes nothing at all (no plan is built without a sink; the envelope is the one of the module defaults)
+base9 = sc.run_cycle(sun9)
+e_off, p_off, _c = run_with(sun9, WeakProvider({D16}, ("solcast",)), strict=False)
+check("with the strict advice switch OFF the envelope is byte for byte the plain one, whatever provider is installed", e_off == base9 and payload_json(e_off) == payload_json(base9))
+check("with no plan sink no record is made, so nothing of this can show", sc.run_cycle(sun9) == base9 and sc.STRICT_TRUST_PROVIDER is None and sc.STRICT_NIGHT_ADVICE_DEFAULT is False)
+check("the engine reads the names from a provider attribute, never by parsing a note (the helper)", sc._weak_sources_of(SimpleNamespace(weak_sources=("b", "a", "b"))) == ("a", "b") and sc._weak_sources_of(object()) == ())
 
 print()
 if FAILURES:

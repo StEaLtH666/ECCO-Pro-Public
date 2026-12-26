@@ -3,6 +3,7 @@
 
   [2] the plan record: REFILL_FULL unless everything is HIGH and fresh; never above the slot's target; floors; headroom
   [3] the invariants over a sweep, and what the reader checks (valid_plan)
+  [4] P96SF-6: the names of forecast sources that count on the weak proof of freshness reach the record, in one field of the solar part, only when there are any
 """
 
 from __future__ import annotations
@@ -175,6 +176,24 @@ forged = [({**good, "night_charge": {**good["night_charge"], "plan_target_pct": 
 check("a forged or damaged record is not valid", all(not NP.valid_plan(r) for r, _w in forged), str([w for r, w in forged if NP.valid_plan(r)]))
 check("the record is plain data (it survives a JSON round trip unchanged)", json.loads(json.dumps(good)) == good)
 check("the record stays small (well under the 16 KiB entity limit)", len(json.dumps(good)) < 4096)
+section("[4] the weak-freshness sources (P96SF-6)")
+p_none = NP.build_plan(inp())
+KEYS_OLD = {"tomorrow_p10_kwh", "tomorrow_p50_kwh", "confidence", "first_blocker"}
+check("no weak source named: the solar part has exactly the keys it always had", set(p_none["solar"]) == KEYS_OLD, str(p_none["solar"]))
+p_weak = NP.build_plan(inp(trust_weak_sources=("solcast", "forecast_solar")))
+check("two weak sources named: ONE new field of the solar part lists them (names only), and nothing else in the record changes",
+      p_weak["solar"].get("weak_freshness_sources") == ["solcast", "forecast_solar"] and {k: v for k, v in p_weak["solar"].items() if k != "weak_freshness_sources"} == p_none["solar"]
+      and {k: v for k, v in p_weak.items() if k != "solar"} == {k: v for k, v in p_none.items() if k != "solar"}, str(p_weak["solar"]))
+check("the weak record is still valid, still PROPOSED and still HIGH: the field is shown, never a gate", NP.valid_plan(p_weak) and p_weak["status"] == p_none["status"] and p_weak["confidence"] == p_none["confidence"])
+for label, junk in (("a string", "solcast"), ("None", None), ("numbers", (1, 2)), ("empty names", ("", None)), ("a number", 5)):
+    p_j = NP.build_plan(inp(trust_weak_sources=junk))
+    check(f"junk ({label}) as the weak sources adds no field", set(p_j["solar"]) == KEYS_OLD or (isinstance(junk, str) and p_j["solar"].get("weak_freshness_sources") is None), str(p_j["solar"]))
+p_many = NP.build_plan(inp(trust_weak_sources=tuple(f"s{i}" for i in range(20))))
+check("at most eight names are carried", len(p_many["solar"]["weak_freshness_sources"]) == 8)
+p_nh = NP.build_plan(inp(trust_label="NOT_HIGH", trust_first_blocker="H5: rain", trust_weak_sources=("solcast",)))
+check("a NOT_HIGH plan carries the names too, beside its blocker", p_nh["solar"]["weak_freshness_sources"] == ["solcast"] and p_nh["solar"]["first_blocker"] == "H5: rain")
+check("the weak record is plain data and small", json.loads(json.dumps(p_weak)) == p_weak and len(json.dumps(p_weak)) < 4096)
+
 src = Path(NP.__file__).read_text(encoding="utf-8")
 check("no clock, file or network in the plan", all(w not in src for w in ("datetime.now", "time.time", "open(", "import os", "requests", "socket")))
 check("the plan reads no import price", "import_rate" not in src and "import_price" not in src and "import_day" not in src)

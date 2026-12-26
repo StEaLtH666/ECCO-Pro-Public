@@ -154,6 +154,19 @@ Nothing here is switched on either. With every switch off the outputs are the sa
   reading); a full 24-hour list of zeros is still whole. Without a date the longest day of the year is the measure. The only effect of a wrong "partial"
   is that no day total is stored for that day; the hourly figures are kept.
 
+## Round 5: the weak-proof note now reaches the plan record (26 Dec, review finding P96SF-6)
+
+Nothing here is switched on either, and with every switch off the outputs are the same as before (the identity proof was run again).
+
+* **A plan that rests on a forecast that only looks fresh now looks different.** Round 4 put the `FORECAST_FRESHNESS_WEAK` note on every verdict of the strict test,
+  but the cycle kept only the label and the first blocker, so the energy plan record could not show the weakness: a HIGH plan on weak proof read exactly like one on
+  strong proof, and the weakness showed only in the diagnostics. Now the names of the sources that count for the decision day and rest on the state's write time only are
+  carried into the plan record, in ONE new field of its solar part, `weak_freshness_sources` (a list of source names, at most eight, never an entity id or a value). The
+  field is present only when there are such sources: a record without them has exactly the keys it always had, and the record is only built when the plan switch is on.
+  It is shown and never a gate: the label, the status and every number are unchanged. The engine reads the names from the provider (`weak_sources`, set by the provider at
+  each verdict), not by reading the note's text. **Owner decision before the strict switch is turned on (unchanged):** name a `fetched_attribute` for every source that
+  counts towards HIGH, or accept the weaker proof knowingly; until then a HIGH plan shows the field.
+
 ## To switch things on later (each needs its own owner decision and a supervised proof)
 
 1. Turn on `PLAN_ENABLED_DEFAULT` (the wiring exists, round 3) and install `ecco_night_plan.yaml`: read-only.

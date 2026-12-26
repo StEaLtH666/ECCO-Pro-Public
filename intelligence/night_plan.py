@@ -86,6 +86,7 @@ class NightPlanInputs:
     pv_tomorrow_p50_kwh: float | None = None
     trust_label: str | None = None                # HIGH only from the strict test (solar_trust.py)
     trust_first_blocker: str | None = None
+    trust_weak_sources: tuple[str, ...] = ()      # P96SF-6: counted forecast sources whose freshness rests only on a state's write time (names only); shown, never a gate
     # the surplus and the Dump (from surplus.evaluate)
     genuine_surplus_kwh: float | None = None
     room_kwh: float | None = None
@@ -214,12 +215,18 @@ def build_plan(i: NightPlanInputs) -> dict:
     dump = {"would_run": dump_run, "amount_kwh": _r(i.dump_amount_kwh, 3) if dump_run else 0.0,
             "stop_level_pct": _r(i.dump_stop_level_pct) if dump_run else None,
             "first_blocker": None if dump_run else (i.dump_first_blocker if isinstance(i.dump_first_blocker, str) else "MODEL_NOT_RUN")}
+    solar = {"tomorrow_p10_kwh": _r(i.pv_tomorrow_p10_kwh, 2), "tomorrow_p50_kwh": _r(i.pv_tomorrow_p50_kwh, 2),
+             "confidence": HIGH if high else "NOT_HIGH", "first_blocker": None if high else (i.trust_first_blocker if isinstance(i.trust_first_blocker, str) else None)}
+    # P96SF-6: a plan that rests on a forecast source whose freshness is only the time its state was written looks different from one that does not: the names of those sources, one field,
+    # present ONLY when there are any (a record without weak sources has exactly the keys it always had). It never changes the label, the status or any number.
+    weak = [n for n in (i.trust_weak_sources if isinstance(i.trust_weak_sources, (tuple, list)) else ()) if isinstance(n, str) and n][:8]
+    if weak:
+        solar["weak_freshness_sources"] = weak
     return {
         "schema": SCHEMA, "version": PLAN_VERSION, "status": state, "generated_at": i.now.isoformat(),
         "valid_until": valid_until.isoformat() if valid_until else None, "data_age_s": _r(age, 0), "confidence": conf,
         "night_charge": out_night,
-        "solar": {"tomorrow_p10_kwh": _r(i.pv_tomorrow_p10_kwh, 2), "tomorrow_p50_kwh": _r(i.pv_tomorrow_p50_kwh, 2),
-                  "confidence": HIGH if high else "NOT_HIGH", "first_blocker": None if high else (i.trust_first_blocker if isinstance(i.trust_first_blocker, str) else None)},
+        "solar": solar,
         "surplus": {"genuine_kwh": _r(i.genuine_surplus_kwh, 3), "room_kwh": _r(i.room_kwh, 3), "waste_kwh": _r(i.waste_kwh, 3)},
         "headroom": {"wanted_pct": _r(headroom_pct), "wanted_kwh": _r(headroom_kwh, 3)},
         "dump": dump, "free_session": free, "export_value": i.export_value if isinstance(i.export_value, str) else None,

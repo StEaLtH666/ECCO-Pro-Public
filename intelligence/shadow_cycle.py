@@ -736,23 +736,35 @@ def _judged_view(view, prof, pv_days, tz, period_band, pv_fc, cw, tomorrow):
     return dp.hourly_view(prof, pv_days, tz, period_band, fc.planning_band)
 
 
-def _strict_trust_high(inputs, day: date | None = None) -> tuple[bool, str | None]:
-    """(HIGH?, the first thing not met) from STRICT_TRUST_PROVIDER. No provider, a provider that raises, or anything but a HIGH verdict is NOT HIGH.
-    A provider with `judges_a_day` is asked about `day` (the sun the plan spends) and is not asked at all when `day` is None."""
+def _weak_sources_of(prov) -> tuple[str, ...]:
+    """P96SF-6: the names of the counted forecast sources whose freshness rests only on the time Home Assistant wrote their state (a provider with no
+    `fetched_attribute`), as the provider names them after its LAST call (`weak_sources`, source names only: never an entity id or a value). A provider that
+    names none, or anything that is not a list of names, gives (): the field is a diagnostic and can never change a label."""
+    names = getattr(prov, "weak_sources", ())
+    if not isinstance(names, (tuple, list)):
+        return ()
+    return tuple(sorted({n[:40] for n in names if isinstance(n, str) and n}))[:8]
+
+
+def _strict_trust_high(inputs, day: date | None = None) -> tuple[bool, str | None, tuple[str, ...]]:
+    """(HIGH?, the first thing not met, the weak-proof source names) from STRICT_TRUST_PROVIDER. No provider, a provider that raises, or anything but a HIGH verdict is NOT HIGH.
+    A provider with `judges_a_day` is asked about `day` (the sun the plan spends) and is not asked at all when `day` is None. The third item (P96SF-6) only carries
+    the names of the sources that count and rest on the weak proof of freshness to the energy plan record; a caller that needs only the verdict reads the first two."""
     prov = STRICT_TRUST_PROVIDER
     if prov is None:
-        return False, "no strict solar test is connected"
+        return False, "no strict solar test is connected", ()
     judges = getattr(prov, "judges_a_day", False) is True
     if judges and not isinstance(day, date):
-        return False, "the day whose sun is spent cannot be named"
+        return False, "the day whose sun is spent cannot be named", ()
     try:
         v = prov(inputs, day) if judges else prov(inputs)
     except Exception:  # noqa: BLE001 - a failing test is a test that did not pass
-        return False, "the strict solar test failed to run"
+        return False, "the strict solar test failed to run", ()
     from . import solar_trust as stt
+    weak = _weak_sources_of(prov)
     if stt.label_for_planning(v) == stt.HIGH:
-        return True, None
-    return False, getattr(v, "first_blocker_text", None) if isinstance(getattr(v, "first_blocker_text", None), str) else "the strict solar test is not HIGH"
+        return True, None, weak
+    return False, getattr(v, "first_blocker_text", None) if isinstance(getattr(v, "first_blocker_text", None), str) else "the strict solar test is not HIGH", weak
 
 
 def _period_steps(view, cw, horizon_end, high: bool):
@@ -768,7 +780,7 @@ def _strict_night_kwargs(inputs, cfg, view, cw, horizon_end, wl, tz=None) -> dic
     which charge_target reads as 'asked for but unreadable': no sun is credited and the advice is the battery's top (round 3, SC-6 residual: that is
     the only answer that can never be lower than a readable figure would have given). That holds for BOTH figures, the morning gap and the house use
     until the window ends (review SC-6): an unreadable figure is never simply left out."""
-    high, _why = _strict_trust_high(inputs, _judged_day(cw, tz))
+    high = _strict_trust_high(inputs, _judged_day(cw, tz))[0]
     steps = _period_steps(view, cw, horizon_end, high)
     nan = float("nan")
     return {"pv_credit_label_high": high, "pv_credit_high_only": True,
@@ -783,7 +795,9 @@ def _plan_inputs(inputs, now, cfg, cw, tz, view, horizon_end, items, target_adv,
     the label judges and the steps spend: tomorrow in the evening and by day, today from midnight to the window's end. `view` is the judged-day view
     (`_judged_view`). When the day cannot be named the old reading (tomorrow) stays."""
     jd = _judged_day(cw, tz)
-    high, why = _strict_trust_high(inputs, jd)
+    verdict = _strict_trust_high(inputs, jd)
+    high, why = verdict[0], verdict[1]
+    weak = tuple(verdict[2]) if len(verdict) > 2 else ()          # P96SF-6: a replaced test that returns only two items names no weak source
     ct = items.get("charge_target")
     adv_ok = ct is not None and ct.status == ItemStatus.OK
     eta = sp.eta_one_way_for(cfg.round_trip_efficiency) if cfg is not None else None
@@ -817,7 +831,7 @@ def _plan_inputs(inputs, now, cfg, cw, tz, view, horizon_end, items, target_adv,
         slot_target_pct=slot_target, effective_reserve_pct=reserve, margin_pct=cfg.soc_safety_margin_pct if cfg is not None else None,
         capacity_kwh=cfg.battery_capacity_kwh if cfg is not None else None, eta_one_way=eta, morning_level_pct=morning,
         use_until_window_end_kwh=wl.p90 if wl is not None else None, pv_tomorrow_p10_kwh=p10, pv_tomorrow_p50_kwh=p50,
-        trust_label=npl.HIGH if high else "NOT_HIGH", trust_first_blocker=why, genuine_surplus_kwh=gs, room_kwh=room, waste_kwh=None,
+        trust_label=npl.HIGH if high else "NOT_HIGH", trust_first_blocker=why, trust_weak_sources=weak, genuine_surplus_kwh=gs, room_kwh=room, waste_kwh=None,
         dump_would_run=None, dump_first_blocker="INPUTS_NOT_CONNECTED", **_free_session_fields(free_events, now))
 
 
