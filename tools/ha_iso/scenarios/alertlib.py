@@ -73,8 +73,9 @@ def text_problems(text: str, limit: int = 200) -> list[str]:
 
 
 # ramp25 round 3 (DEF-R3-NIGHT): the texts of input_text.ecco_nightly_last_result. Before the gentle-ha lane ANY non-empty text meant "the night is told". Now a request that is still open leaves an
-# interim text (REQUESTING hh:mm - ... just before the guarded start is asked, WAITING hh:mm - ... during the 5 minute wait of the single retry; ASKED is accepted as interim too, for the tonight
-# sensor's word for a window that was already attempted) and the final text follows (STARTED, SKIPPED ..., FINISHED, ENDED ...). A suite that waits for the result must wait for a FINAL text, and
+# interim text (REQUESTING hh:mm - ... just before the guarded start is asked, WAITING hh:mm - ... during the 5 minute wait of the single retry; ASKED hh:mm - ... is a REAL interim text of the gentle-ha lane (round 3): the nightly
+# start writes it into input_text.ecco_nightly_last_result just before it records the attempt, and ecco_nightly_pending_cleanup turns an ASKED that nothing replaced into SKIPPED INTERRUPTED after 30 minutes; the tonight
+# sensor has an ASKED state of its own, which is a different thing) and the final text follows (STARTED, SKIPPED ..., FINISHED, ENDED ...). A suite that waits for the result must wait for a FINAL text, and
 # a skip told by the once-only notice has two reasons: SKIPPED MISSED (the due time passed before the first trusted time) and SKIPPED INTERRUPTED (Home Assistant restarted inside a request).
 NIGHTLY_OPEN_PREFIXES = ("REQUESTING", "WAITING", "ASKED")
 NIGHTLY_TOLD_SKIP_PREFIXES = ("SKIPPED MISSED", "SKIPPED INTERRUPTED")
