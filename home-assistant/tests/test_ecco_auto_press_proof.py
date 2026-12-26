@@ -520,13 +520,14 @@ run(w, 20)
 check("a refusal text with the lease flag on proves nothing: the mark stays STARTING", w.state(BOOKING).startswith("STARTING;"), w.state(BOOKING))
 
 w, ha, d = uworld(status="BOOKED")                  # nothing was ever pressed for this booking: a lease that comes on from unavailable (a restart, a reconnect) is never taken for the arranger's
+w.set(STARTBTN, S.local_str(w.t - 40.0))            # RSF3-2: a readable press time of the script's own press (40 s old, so the press mark ignores it) proves the press; only the rule under test keeps this BOOKED booking unmarked
 w.set(ACTIVE, "unavailable")
 run(w, 5)
 w.set(HOLD, "held")
 w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
 w.set(ENDS_AT, S.local_str(B + 3600))
 w.set(ACTIVE, "on")
-run(w, 120)
+run(w, 40)                                          # the minute tick tries a BOOKED mark again (RSF3-2), so only the lease edge is looked at here: stop before the next tick
 check("a BOOKED booking (no press seen) whose lease first reads on from unavailable is NOT marked: nothing pressed, even with a hold", w.state(BOOKING).startswith("BOOKED;") and d.presses == 0, f"{w.state(BOOKING)} {d.presses}")
 
 # the Off answer
@@ -752,13 +753,14 @@ def battery(guard=None, perm=None, msg=None) -> list[str]:
         if not w.state(BOOKING).startswith("STARTING;"):
             bad.append("a refusal text with the lease flag on proves nothing")
         w, ha, d = uworld(guard=gd, perm_pkg=pm, status="BOOKED")
+        w.set(STARTBTN, S.local_str(w.t - 40.0))    # RSF3-2: a readable press time of the script's own press (40 s old, so the press mark ignores it) proves the press; only the rule under test keeps this BOOKED booking unmarked
         w.set(ACTIVE, "unavailable")
         run(w, 5)
         w.set(HOLD, "held")
         w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
         w.set(ENDS_AT, S.local_str(B + 3600))
         w.set(ACTIVE, "on")
-        run(w, 120)
+        run(w, 40)                                  # the minute tick tries a BOOKED mark again (RSF3-2), so only the lease edge is looked at here: stop before the next tick
         if d.presses != 0:
             bad.append("a BOOKED booking's lease from unavailable is not marked")
         w, ha, d = uworld(guard=gd, perm_pkg=pm)
@@ -865,7 +867,7 @@ GM = [
     ("the revert ignores the dongle's flags", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off')\n             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\n      - action: input_text.set_value", "             }}\n      - action: input_text.set_value"),
     ("the revert never runs (the script finishing is not seen)", "        entity_id: script.ecco_free_power_start_scheduled\n        to: \"off\"\n        id: script_off", "        entity_id: script.ecco_free_power_start_scheduled\n        to: \"banana\"\n        id: script_off"),
     ("the revert ignores the lease flag", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off')\n             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\n      - action: input_text.set_value", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off') }}\n      - action: input_text.set_value"),
-    ("the booking window is not tested for a STARTING booking", "          mark_now: \"{{ trigger.id == 'lease' and in_window and ((b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto) or (b_status == 'STARTING' and press_ours and not foreign_seen)) }}\"", "          mark_now: \"{{ trigger.id == 'lease' and ((in_window and b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto) or (b_status == 'STARTING' and press_ours and not foreign_seen)) }}\""),
+    ("the booking window is not tested for a STARTING booking", "          mark_now: \"{{ trigger.id == 'lease' and in_window and ((booked_cand and press_ours) or (b_status == 'STARTING' and press_ours and not foreign_seen)) }}\"", "          mark_now: \"{{ trigger.id == 'lease' and ((in_window and booked_cand and press_ours) or (b_status == 'STARTING' and press_ours and not foreign_seen)) }}\""),
     ("the lease is marked whoever pressed the start button", "          " + "press_ours: \"{{ b_start > 0 and press_ts >= b_start - 60 and press_ts <= b_start + 1000 and (script_on or press_ts <= script_off_ts + 1) and not o_owner and not press_after_off }}\"", "          press_ours: \"{{ true }}\""),
     ("an owner's booking (origin OWNER) is marked while STARTING", " and not o_owner and not press_after_off }}\"", " and not press_after_off }}\""),
     ("a press after the script finished counts as the script's (no time comparison)", "(script_on or press_ts <= script_off_ts + 1)", "(true)"),

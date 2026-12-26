@@ -529,13 +529,14 @@ w.set(HOLD, "held")
 lease_on(w)
 check("the restart note of THIS booking: marked STARTED, the standing hold is NOT judged at that moment (a restart ends nothing by itself), nothing pressed", w.state(BOOKING).startswith("STARTED;") and d.presses == 0, f"{w.state(BOOKING)} {d.presses}")
 w, ha, d = uworld()
+w.set(STARTBTN, S.local_str(w.t - 40.0))           # RSF3-2: a readable press time of the script's own press (40 s old, so the press mark ignores it) proves the press; only the rule under test keeps this BOOKED booking unmarked
 w.set(ACTIVE, "unavailable")
 run(w, 5)
 w.set(HOLD, "held")
 w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
 w.set(ENDS_AT, S.local_str(B + 3600))
 w.set(ACTIVE, "on")
-run(w, 90)
+run(w, 40)                                          # the minute tick tries a BOOKED mark again (RSF3-2), so only the lease edge is looked at here: stop before the next tick
 check("CONTROL: with NO press seen, a lease that comes on from unavailable is still never taken for the arranger's (a restart, a reconnect)", w.state(BOOKING).startswith("BOOKED;") and d.presses == 0, f"{w.state(BOOKING)} {d.presses}")
 
 # ===========================================================================================================================
@@ -714,13 +715,14 @@ def battery(guard=None, perm=None) -> list[str]:
         if d.presses != 0 or not w.state(BOOKING).startswith("STARTED;"):
             bad.append("a restart after the press: the run is marked but a standing hold is not judged")
         w, ha, d = uworld(guard=gd, perm_pkg=pm)
+        w.set(STARTBTN, S.local_str(w.t - 40.0))   # RSF3-2: a readable press time of the script's own press (40 s old, so the press mark ignores it) proves the press; only the rule under test keeps this BOOKED booking unmarked
         w.set(ACTIVE, "unavailable")
         run(w, 5)
         w.set(HOLD, "held")
         w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
         w.set(ENDS_AT, S.local_str(B + 3600))
         w.set(ACTIVE, "on")
-        run(w, 90)
+        run(w, 40)                                  # the minute tick tries a BOOKED mark again (RSF3-2), so only the lease edge is looked at here: stop before the next tick
         if d.presses != 0:
             bad.append("no press seen: a lease from unavailable is not the arranger's")
     except Exception as exc:

@@ -704,8 +704,15 @@ def gworld(source="PRICE", rates_until="12:00", start=T0):
     w.set(ENDS_AT, "unknown")
     w.set(OPFLAG, "off")
     w.set(ENDBTN, "unknown")
+    # RSF3-2 (decision D-10): a BOOKED booking is marked at the lease edge only when the start button's READABLE press time proves the start script's own press (the script running, the armed helper on, a press
+    # made in the booking's window); the press mark never saw this press (the clock is long before the booked start), so the booking still says BOOKED. The armed helper is set first and given time to settle,
+    # as the origin record is written after it (the automations that watch the armed helper must not see the booking's origin record).
+    w.set("script.ecco_free_power_start_scheduled", "on")
+    w.set("input_boolean.ecco_free_power_schedule_armed", "on")
+    run(w, 2)
     w.set(BOOKING, f"BOOKED;1;{int(BOOK_START)};{int(BOOK_START) + 3600};3000;60;{source}")
     w.set(ORIGIN_T, f"AUTO;1;{int(BOOK_START)};3000;60;0")
+    w.set("button.ecco_clock_dongle_start_free_power_charge_now", S.local_str(BOOK_START + 1.0))
     return w, ha, d
 
 
@@ -767,6 +774,7 @@ w.set(HOLD, "held")
 run(w, 60)
 check("a stale booking record from yesterday is never matched", d.presses == 0, str(d.presses))
 w, ha, d = gworld()
+w.set("button.ecco_clock_dongle_start_free_power_charge_now", "unknown")      # no press of the script yet: an owner's run that began 1000 s early (a later script press is the open case named in the report of round 8)
 w.run_until(BOOK_START - 1000)
 w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
 w.set(ENDS_AT, S.local_str(BOOK_START + 3600))
@@ -869,7 +877,7 @@ w.set(ENDS_AT, S.local_str(BOOK_START + 3600))
 w.set(ACTIVE, "on")
 run(w, 30)
 w.set(HOLD, "held")
-run(w, 60)
+run(w, 15)                                           # the minute tick tries a BOOKED mark again (RSF3-2), so only the lease edge is looked at here: stop before the next tick
 check("a lease that comes on from UNAVAILABLE (a restart or reconnect) is not marked: nothing was observed starting, so the guard does not take it for the arranger's", d.presses == 0 and w.state(BOOKING).startswith("BOOKED;"), f"{d.presses} {w.state(BOOKING)}")
 w, ha, d = gworld()
 w.run_until(BOOK_START + 1000)
@@ -1347,8 +1355,12 @@ def battery_guard(guard: dict) -> list[str]:
             w.set(ENDS_AT, "unknown")
             w.set(OPFLAG, "off")
             w.set(ENDBTN, "unknown")
+            w.set("script.ecco_free_power_start_scheduled", "on")          # RSF3-2: the proof of the script's own press (see gworld)
+            w.set("input_boolean.ecco_free_power_schedule_armed", "on")
+            run(w, 2)
             w.set(BOOKING, f"BOOKED;1;{int(BOOK_START)};{int(BOOK_START) + 3600};3000;60;{source}")
             w.set(ORIGIN_T, f"AUTO;1;{int(BOOK_START)};3000;60;0")
+            w.set("button.ecco_clock_dongle_start_free_power_charge_now", S.local_str(BOOK_START + 1.0))
             return w, ha, d
         pend = "input_boolean.ecco_auto_guard_stop_pending_free_power"
         w, ha, d = gw()
@@ -1421,6 +1433,7 @@ def battery_guard(guard: dict) -> list[str]:
         if d.presses != 0:
             bad.append("a cancelled booking never marks a later owner's run")
         w, ha, d = gw()
+        w.set("button.ecco_clock_dongle_start_free_power_charge_now", "unknown")      # no press of the script yet (see the same case above)
         w.run_until(BOOK_START - 1000)
         w.set(STATUS, "ACTIVE - VERIFIED OK")
         w.set(ENDS_AT, S.local_str(BOOK_START + 3600))
@@ -1571,7 +1584,7 @@ def battery_guard(guard: dict) -> list[str]:
         w.set(ACTIVE, "on")
         run(w, 30)
         w.set(HOLD, "held")
-        run(w, 60)
+        run(w, 15)                                   # the minute tick tries a BOOKED mark again (RSF3-2), so only the lease edge is looked at here: stop before the next tick
         if d.presses != 0:
             bad.append("a lease that comes on from unavailable is not marked")
         w, ha, d = gw()
@@ -1608,9 +1621,9 @@ GM = [
     ("a standing hold is acted on at every minute tick", "{%- elif (trigger.id in ['hold', 'lease'] or late_mark) and is_state('sensor.ecco_plan_export_hold', 'held') -%}", "{%- elif is_state('sensor.ecco_plan_export_hold', 'held') -%}"),
     ("the mismatch tolerance is 100 minutes", "(ea_ts - b_end) | abs > 180", "(ea_ts - b_end) | abs > 6000"),
     ("a price list that stops before the booked end counts as free", "{{ ns.bad or ns.covered < b_end }}", "{{ ns.bad }}"),
-    ("an owner's lease is marked STARTED too (the origin is not read)", "(b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto)", "(b_status == 'BOOKED' and nowt <= b_start + 900)"),
-    ("a cancelled booking is marked STARTED too", "(b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto)", "(b_status in ['BOOKED', 'CANCELLED'] and nowt <= b_start + 900 and o_auto)"),
-    ("a lease that began long after the booked start is marked STARTED too", "(b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto)", "(b_status == 'BOOKED' and o_auto)"),
+    ("an owner's lease is marked STARTED too (the origin is not read)", "{{ b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto }}", "{{ b_status == 'BOOKED' and nowt <= b_start + 900 }}"),
+    ("a cancelled booking is marked STARTED too", "{{ b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto }}", "{{ b_status in ['BOOKED', 'CANCELLED'] and nowt <= b_start + 900 and o_auto }}"),
+    ("a lease that began long after the booked start is marked STARTED too", "{{ b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto }}", "{{ b_status == 'BOOKED' and o_auto }}"),
     ("the verdict is ignored", "value_template: \"{{ verdict | trim == '' }}\"", "value_template: \"{{ true }}\""),
     ("an End pressed earlier does not stop the guard", "            {{ pr is not none and st is not none and (pr | int(0)) >= (st | int(0)) }}", "            {{ false }}"),
     ("an End pressed before the run became STARTED counts (the old rule)", "            {{ pr is not none and st is not none and (pr | int(0)) >= (st | int(0)) }}", "            {{ pr is not none and pr >= b_start - 120 }}"),
