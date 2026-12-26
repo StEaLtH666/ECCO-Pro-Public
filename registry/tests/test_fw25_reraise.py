@@ -19,6 +19,9 @@ ROUND 3 (26 Dec), FW-R8: the 5 minute margin proof must be earned on the same si
 (a plan of +5 A): the count ripened on that small step, and a later plan of +40 A (a 20 A step) then raised after ONE tick of 20 A margin instead of 300 s. Now the margin is tested for max(the step the plan would
 take, the ordinary 20 A step) and the count starts again whenever the tested step grows from one tick to the next (a plan floor that rises during the count), so every count has been earned on the step that is taken.
 
+ROUND 3 (26 Dec), FW-R9: when a forced decrease lands more than 40 A below the plan floor (S6b: 120 A with a floor of 170 A) no step can be made, and the first build asked NOTHING for the rest of the night: the plan
+stayed unjudged and no reason was logged anywhere. Now the plan's own request is passed on to the ordinary rule, which refuses it (slew) and logs its reason exactly as the firmware before the re-raise rule did; no write.
+
   [1] the pure functions in C++ against an independent reference written from the rule above (boundaries and 6,000 random cases);
   [2] the REAL lease tick of the firmware YAML (registry/tests/_gentle_sim.py), its two calls answered by the C++ process, before and after the fix, on scripted nights: no change without a forced decrease;
       a cycling load never gets the raise; the lowered ceiling and the step-sized margin are respected; a stable house gets a bounded step (never above the plan, 20 A at most, 10 minutes apart); an
@@ -73,9 +76,12 @@ def ref_target(plan, v, floor):
 def ref_request(plan, v, forced, ok, floor):
     if forced == 0 or plan <= v:
         return plan
+    to = ref_target(plan, v, floor)
+    if to == 0:
+        return plan  # FW-R9: no step can be made: the plan's own request goes on, the ordinary rule refuses it (more than the 40 A slew) and logs the reason
     if ok < STABLE_TICKS:
         return 0
-    return ref_target(plan, v, floor)
+    return to
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------
@@ -120,6 +126,9 @@ def props(exe: Path) -> list[str]:
             if got != want:
                 bad.append(f"TARGET {(plan, v, floor)} gave {got}, the rule says {want}")
                 break
+            if got == 0 and plan > v and plan - v <= SLEW_A:
+                bad.append(f"TARGET {(plan, v, floor)} gave 0 for a raise of {plan - v} A, which is inside the ordinary slew: a plan inside the slew always has a step")
+                break
             if got != 0 and (got <= v or got > plan or got - v > SLEW_A or got % 5 != 0):
                 bad.append(f"TARGET {(plan, v, floor)} gave {got}: not a raise, above the plan, beyond the slew or not a multiple of 5")
                 break
@@ -141,14 +150,19 @@ def props(exe: Path) -> list[str]:
             if got != want:
                 bad.append(f"REQ {(plan, v, forced, ok, floor)} gave {got}, the rule says {want}")
                 break
-            # the rule's own safety statements, checked on every answer
+            # the rule's own safety statements, checked on every answer. The one answer that is more than the slew above the current is the plan's OWN request when no step can be made (FW-R9: ref_target is 0, which needs the plan more than the slew above the current): the ordinary rule
+            # accepts no raise of more than the slew, so it is refused there, with its reason logged; it is passed on at once, the stable count does not matter for a request that cannot be accepted
+            passed_on = bool(forced) and plan > v and got == plan and ref_target(plan, v, floor) == 0
             if got > plan and forced and plan > v:
                 bad.append(f"REQ {(plan, v, forced, ok, floor)} is above the plan")
                 break
-            if forced and plan > v and got > v + SLEW_A:
-                bad.append(f"REQ {(plan, v, forced, ok, floor)} is above the ordinary slew")
+            if forced and plan > v and got > v + SLEW_A and not passed_on:
+                bad.append(f"REQ {(plan, v, forced, ok, floor)} is above the ordinary slew and is not the plan's own refused request")
                 break
-            if forced and plan > v and ok < STABLE_TICKS and got != 0:
+            if forced and plan > v and ref_target(plan, v, floor) == 0 and got != plan:
+                bad.append(f"REQ {(plan, v, forced, ok, floor)}: a step that cannot be made is not passed on to the ordinary rule (nothing would say why the charge stays low)")
+                break
+            if forced and plan > v and ok < STABLE_TICKS and got != 0 and not passed_on:
                 bad.append(f"REQ {(plan, v, forced, ok, floor)} asks before 20 stable ticks")
                 break
             if forced and plan > v and got != 0 and got > v + STEP_A and got not in (-(-floor // 5) * 5, plan):
@@ -481,9 +495,13 @@ def main() -> None:
               len(of) >= 2 and of[0][1] == 155 and of[1][1] == 160 and of[1][0] - of[0][0] >= 600 and all(155 <= v <= 160 for _, v in of), f"{of} (writes {rf.writes230()})")
         ro.close()
         rf.close()
-        # S6b: the floor is so far above the current that no single ordinary step can reach it: the ordinary rule refuses it too, nothing is asked and nothing is written
+        # S6b: the floor is so far above the current that no single ordinary step can reach it: the ordinary rule refuses it. Review FW-R9: the fixed firmware passes the plan's own request on, so the refusal and its
+        # reason are logged exactly as before the re-raise rule (the first build asked nothing and the plan stayed unjudged without a word); nothing is written either way
         (ro, oo, fo), (rf, of, ff) = run_pair(2400, lambda t: 3000.0, 185, first_spike=14000.0, start_kw=dict(floor_a=170))
-        check("S6b a plan floor of 170 A with the current at the protective floor and a plan of 185 A (a step of more than 40 A): neither firmware raises (the ordinary rule refuses it), the fixed one asks nothing", fo == ff == 1 and not oo and not of, f"{oo} {of} {ro.writes230()} {rf.writes230()}")
+        refused = lambda r: [p.get("code") for sid, p in r.sim.executed if sid == "gentle_charge_note" and "refused with" in str(p.get("detail", ""))]  # noqa: E731
+        co, cf = refused(ro), refused(rf)
+        check("S6b a plan floor of 170 A with the current at the protective floor and a plan of 185 A (a step of more than 40 A): neither firmware raises, and the fixed one logs the SAME refusals as the firmware before the re-raise rule (the dwell, then the slew), judging the plan",
+              fo == ff == 1 and not oo and not of and ro.writes230() == rf.writes230() and bool(cf) and cf == co and cf[-1] == gm.R_SLEW and rf.g["gentle_plan_eval_seq"] == rf.g["gentle_plan_seq"], f"{oo} {of} {ro.writes230()} {rf.writes230()} old {co} fixed {cf}")
         ro.close()
         rf.close()
         # S6c: the margin is judged for the step the raise would REALLY take (35 A here), not for a 20 A step
@@ -536,7 +554,8 @@ def main() -> None:
             ("the step's own power is not counted", "if (est + (int64_t) rise_w + (int64_t) kReraiseMarginW > (int64_t) ceiling_w) return 0;", "if (est + (int64_t) kReraiseMarginW > (int64_t) ceiling_w) return 0;"),
             ("the count never saturates", "return ok_ticks < 255 ? (uint8_t) (ok_ticks + 1) : (uint8_t) 255;", "return (uint8_t) (ok_ticks + 1);"),
             ("a lease with no forced decrease is gated too", "if (forced_writes == 0 || plan_request_a <= v_a) return plan_request_a;", "if (plan_request_a <= v_a) return plan_request_a;"),
-            ("a decrease request is gated too", "if (forced_writes == 0 || plan_request_a <= v_a) return plan_request_a;", "if (forced_writes == 0) return plan_request_a;"),
+            # (the mutant "a decrease request is gated too", which dropped the plan <= current guard, is EQUIVALENT since FW-R9: the target is 0 for such a plan and a target of 0 passes the plan on, so the answer is the
+            # same; the answer itself is pinned for every such plan by the reference comparison of the pure functions above)
             ("the stable count is not needed", "if (ok_ticks < kReraiseStableTicks) return 0;", "if (false) return 0;"),
             ("the step is not limited", "  const uint16_t to = plan_request_a < want ? plan_request_a : want;", "  const uint16_t to = plan_request_a;"),
             ("the request can exceed the plan", "  const uint16_t to = plan_request_a < want ? plan_request_a : want;", "  const uint16_t to = want;"),
@@ -546,7 +565,12 @@ def main() -> None:
             ("the ordinary slew is not respected", "  return (uint16_t) (to - v_a) > kReraiseSlewA ? (uint16_t) 0 : to;", "  return to;"),
             ("a step of exactly the slew is refused", "  return (uint16_t) (to - v_a) > kReraiseSlewA ? (uint16_t) 0 : to;", "  return (uint16_t) (to - v_a) >= kReraiseSlewA ? (uint16_t) 0 : to;"),
             ("a plan that is not above the current still gets a target", "  if (plan_request_a <= v_a) return 0;\n  const uint16_t floor_up", "  if (plan_request_a < v_a) return 0;\n  const uint16_t floor_up"),
-            ("the request ignores the floor", "  return r1_reraise_target(plan_request_a, v_a, floor_a);", "  return r1_reraise_target(plan_request_a, v_a, 0);"),
+            ("the request ignores the floor", "  const uint16_t to = r1_reraise_target(plan_request_a, v_a, floor_a);\n  if (to == 0)", "  const uint16_t to = r1_reraise_target(plan_request_a, v_a, 0);\n  if (to == 0)"),
+            ("a step that cannot be made asks nothing (the FW-R9 defect: no reason is logged)", "  if (to == 0) return plan_request_a;", "  if (to == 0) return 0;"),
+            ("a step that cannot be made waits for the stable count before it is passed on", "  if (to == 0) return plan_request_a;                                      // FW-R9: no step can be made (more than the ordinary slew above the current): the plan's own request is refused by the ordinary rule, with its reason logged\n  if (ok_ticks < kReraiseStableTicks) return 0;",
+             "  if (ok_ticks < kReraiseStableTicks) return 0;\n  if (to == 0) return plan_request_a;"),
+            ("a step that cannot be made is passed on as a capped step (which the ordinary rule would accept)", "  if (to == 0) return plan_request_a;", "  if (to == 0) return (uint16_t) (v_a + kReraiseSlewA);"),
+            ("a step that cannot be made is passed on as the staged step (the floor)", "  if (to == 0) return plan_request_a;", "  if (to == 0) return floor_a;"),
         ]
         for i, (desc, old, new) in enumerate(mutants):
             if src.count(old) != 1:

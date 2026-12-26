@@ -1452,6 +1452,11 @@ inline bool r1_target_stop_tick(R1Runtime &rt, const R1Facts &f) {
 //     BELOW_FLOOR). A step of 20 A that stays under the plan's floor would be refused on every plan and the charge would stay low all night. So the step is at least the floor (rounded up to 5 A):
 //     min(plan, max(current + 20 A, floor)); and a step that would then be more than the ordinary slew (40 A) above the current cannot be made at all (the ordinary rule refuses it too): no request.
 // Not stable: no request is made at all (0); the plan is not marked as judged, so the next tick asks again.
+// FW-R9 (review of the second round): a step that CANNOT be made (the step the plan needs, up to its own minimum, is more than the ordinary 40 A above the current: a forced decrease that landed far below a high plan floor) used to be
+// answered with "no request" for ever: the plan stayed unjudged and nothing, in the status or the log, said why the charge stayed low. Now the plan's OWN request is passed on to check_request(), exactly as before
+// the re-raise rule existed: the ordinary rule refuses it (the slew limit of 40 A; the dwell and the other rules may refuse it first), writes nothing, judges the plan and logs its reason, as the old firmware did.
+// Nothing can be written by this: r1_reraise_target() returns 0 for a raise ONLY when plan - current is more than the slew (to is at most the plan, and a step of at most 40 A is returned), and the ordinary rule
+// accepts no raise of more than 40 A. No other behaviour changes: every step that can be made is asked as before, only after the 300 s of margin.
 // ---------------------------------------------------------------------------------------------------------------------
 constexpr uint8_t kReraiseStableTicks = 20;
 constexpr int32_t kReraiseMarginW = 1000;
@@ -1476,8 +1481,10 @@ inline constexpr uint16_t r1_reraise_target(uint16_t plan_request_a, uint16_t v_
 // floor_a: the effective floor of the ordinary rule, ecco_gentle::effective_floor(staged minimum, plan floor).
 inline constexpr uint16_t r1_reraise_request(uint16_t plan_request_a, uint16_t v_a, uint8_t forced_writes, uint8_t ok_ticks, uint16_t floor_a) {
   if (forced_writes == 0 || plan_request_a <= v_a) return plan_request_a;  // no forced decrease in this lease, or not a raise: the plan's request goes to check_request() as before
+  const uint16_t to = r1_reraise_target(plan_request_a, v_a, floor_a);
+  if (to == 0) return plan_request_a;                                      // FW-R9: no step can be made (more than the ordinary slew above the current): the plan's own request is refused by the ordinary rule, with its reason logged
   if (ok_ticks < kReraiseStableTicks) return 0;                            // not stable long enough: no request
-  return r1_reraise_target(plan_request_a, v_a, floor_a);
+  return to;
 }
 
 // The raises a legacy restore would make, asked BEFORE its first write (the legacy restore is all or nothing: its classifier and its final verify know no partial state, so a refusal is a
