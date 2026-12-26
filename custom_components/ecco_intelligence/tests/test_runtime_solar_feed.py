@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""runtime/solar_feed.py (D2): a 5-minute solar sample from the signals the site file already maps. Not wired; pure. SYNTHETIC values only.
+"""runtime/solar_feed.py (D2): a 5-minute solar sample from the signals the site file already maps. Pure; used only by runtime/solar_coord.py. SYNTHETIC values only.
 
   * only the signals that are already mapped are read, with the unit and sign rules of the integration; an unreadable signal is left out, never zero
   * a bad reading never raises and no held-back flag is ever guessed
-  * nothing in the integration calls it yet, and the switch is OFF
+  * only runtime/solar_coord.py imports it (the coordination, behind its switch), and the switch is OFF
 """
 
 from __future__ import annotations
@@ -59,8 +59,20 @@ check("garbage never raises", all(F.sample_from_states(m, st) == {} or isinstanc
     (None, STATES), (EMAP, None), (EMAP, {}), (EMAP, "x"), (object(), STATES))))
 print("== the switch and the wiring")
 check("the switch is OFF", F.SOLAR_RECORD_ENABLED is False)
+import ast  # noqa: E402
 integration = [p for p in (REPO / "custom_components" / "ecco_intelligence").rglob("*.py") if "tests" not in p.parts and p.name != "solar_feed.py"]
-check("no integration module mentions the feed", not [p.name for p in integration if "solar_feed" in p.read_text(encoding="utf-8") or "sample_from_states" in p.read_text(encoding="utf-8")])
+
+
+def imports_feed(path: Path) -> bool:
+    for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(n, ast.ImportFrom) and ((n.module or "").split(".")[-1] == "solar_feed" or any(a.name == "solar_feed" for a in n.names)):
+            return True
+        if isinstance(n, ast.Import) and any(a.name.split(".")[-1] == "solar_feed" for a in n.names):
+            return True
+    return False
+
+
+check("only solar_coord.py imports the feed", sorted(p.name for p in integration if imports_feed(p)) == ["solar_coord.py"])
 print("== the sample fits the notebook")
 from datetime import datetime, timezone  # noqa: E402
 from intelligence import solar_record as sr  # noqa: E402

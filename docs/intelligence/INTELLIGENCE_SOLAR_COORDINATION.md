@@ -31,15 +31,16 @@ no Gentle target branch (work item D9 belongs to another lane), no arranger, no 
 
 | Piece | File | Default |
 |---|---|---|
-| Would-have-dumped record and grade (D13) | `intelligence/would_dump.py`, `intelligence/solar_record.py` (table `would_dump_log`) | not called |
-| Forecasts as issued and 5-minute record (D2) | `intelligence/solar_record.py`, `runtime/store.py` (`record_forecast_issue`, `record_solar_sample`, own file `solar_record.sqlite3`) | not called |
+| Would-have-dumped record and grade (D13) | `intelligence/would_dump.py`, `intelligence/solar_record.py` (table `would_dump_log`) | called only by `runtime/solar_coord.py`, notebook switch OFF |
+| Forecasts as issued and 5-minute record (D2) | `intelligence/solar_record.py`, `runtime/store.py` (`record_forecast_issue`, `record_solar_sample`, own file `solar_record.sqlite3`) | called only by `runtime/solar_coord.py`, notebook switch OFF |
 | Surplus and net-benefit model (D3) | `intelligence/surplus.py` | not called |
-| Strict HIGH test (D4) | `intelligence/solar_trust.py` | not called |
+| Strict HIGH test (D4) | `intelligence/solar_trust.py`, read-only provider `runtime/solar_coord.StoredTrust` | provider switch OFF |
 | Sun pool and bought pool (D6) | `intelligence/solar_pool.py` | not called |
 | Strict night advice (D8) | `intelligence/charge_target.py` (options), `intelligence/shadow_cycle.py` (`STRICT_NIGHT_ADVICE_DEFAULT`, `STRICT_TRUST_PROVIDER`) | OFF |
 | Tariff for automation (A4) | `home-assistant/packages/ecco_auto_value.yaml` | needs an install go |
 | Free-session source and plan (A12) | `intelligence/tariff.py` (helpers), `intelligence/free_session.py`, sensor in `ecco_auto_value.yaml` | not called |
-| The one energy plan (coordination) | `intelligence/night_plan.py`, `shadow_cycle.run_cycle_with_plan`, `runtime/plan_link.py`, `home-assistant/packages/ecco_night_plan.yaml` | not wired |
+| The one energy plan (coordination) | `intelligence/night_plan.py`, `shadow_cycle.run_cycle_with_plan`, `runtime/plan_link.py`, the source sensor in `sensor.py`, `home-assistant/packages/ecco_night_plan.yaml` | plan switch OFF; the package needs an install go |
+| The wiring of all of it (round 3) | `runtime/solar_coord.py`, a few lines in `coordinator.py` and `sensor.py` | three switches, all OFF |
 
 ## The rules that are fixed in the code
 
@@ -70,16 +71,35 @@ An independent reviewer found weaknesses in the first build. They are fixed, eac
   sun counts as a very large error; and a wrong go blocks HIGH for the whole 365-day window (the old text said 30 days, which was never true).
 * **Unknown stays unknown.** The share of daylight with solar held back is only given when at least 90 percent of the daylight buckets carry the signal;
   one known bucket among 144 no longer reads as "nothing was held back". A forecast that starts or ends part-way through the sun is stored hour by hour
-  but gets no day total. An unreadable "use until the window ends" now credits no sun (it used to be left out, which made the target lower).
+  but gets no day total. An unreadable "use until the window ends" (or morning gap) now credits no sun and advises the battery's top (it used to be left out, then the demand used whole, which could still be lower than a readable figure would have given).
 * **Dates are held to the schema.** An energy plan record is valid for one slot cycle after its own time and no longer; the read-only package refuses
   any other span. A price event dated more than two minutes in the future makes the price age unavailable, so the verdict holds.
 * **Better tests.** A sunny summer evening now runs through the whole cycle, with the exact strict figures pinned; the surplus tests use middle values
   that differ from the planning and cautious ones; the refill rule and the shortfall price are each tested alone; replays now include one that makes a
   wrong go and one that reaches HIGH and then runs.
 
+## Round 3: two minor fixes and the wiring (26 Dec)
+
+* **An unreadable figure can never lower the target.** In the strict night advice, a morning gap or a use-until-window-end that cannot be read now gives the
+  battery's top (credit no sun, lift the floor to the maximum). Before, the demand was used whole, which gave 95 percent where a readable 3 kWh of use gave 100.
+* **A flat, dull winter day is no longer a part day.** The "list was cut off" test (first or last hour more than 35 percent of the peak) now applies only to a day
+  that is also short for its date: fewer hourly rows than the hours of daylight at the site latitude (about 7 in late December, 16 in mid June). Fewer
+  than 6 rows and a gap in the hours are still always partial; with no date at all the old strict reading stays.
+* **The wiring (`runtime/solar_coord.py`), three switches, every one OFF.** `solar_feed.SOLAR_RECORD_ENABLED` turns on the notebook steps in the slot cycle (the
+  5-minute sample every cycle, the forecasts as issued at the 21:30 and 06:00 slots, the would-have-dumped record at 21:30, its grade and the retention at
+  06:00); `plan_link.PLAN_ENABLED_DEFAULT` makes the cycle build the one energy plan and shows it on the read-only sensor `sensor.ecco_energy_plan_record`;
+  `solar_coord.STRICT_TRUST_ENABLED_DEFAULT` connects the strict HIGH test to the stored scored days (read only). With all three OFF nothing is called,
+  no file or entity is made, and every published value is byte-identical (tests: the identity proof, and the kit suite scenario A against B).
+* **The optional site-file block `solar_forecast_hourly`** names up to four forecast sources (entity, attribute, format `solcast_periods` or `wh_period`).
+  Absent means disabled; a refused block is reported by field path only.
+* **What is honestly still missing.** The strict test also needs a held-back signal (none exists), the owner's live export capacity and prices for the
+  would-have-dumped model (so the evening record is INPUTS_ONLY today and is not graded), the actual measured day for the grade, and a weather and shade
+  reading for the decision day. `solar_coord.Hooks` has one optional reader for each; until they are supplied the strict test cannot say HIGH and the plan
+  stays REFILL_FULL. That is the safe answer, and the tests show the plan reaches PROPOSED only when every part is supplied (`test_ecco_night_plan_e2e.py`).
+
 ## To switch things on later (each needs its own owner decision and a supervised proof)
 
-1. Wire `PlanCapture` and the source entity (see `runtime/plan_link.py`), install `ecco_night_plan.yaml`: read-only.
-2. Set `STRICT_TRUST_PROVIDER` once stored forecasts and graded days exist, then `STRICT_NIGHT_ADVICE_DEFAULT = True`.
-3. Feed the notebook (hourly forecast mapping in the site file, the 5-minute record, a real held-back signal) and call the would-dump log each evening.
+1. Turn on `PLAN_ENABLED_DEFAULT` (the wiring exists, round 3) and install `ecco_night_plan.yaml`: read-only.
+2. Turn on the strict test switch once stored forecasts and graded days exist, then `STRICT_NIGHT_ADVICE_DEFAULT = True`.
+3. Turn on the notebook switch, add the `solar_forecast_hourly` block to the site file, and supply a real held-back signal and the owner's live settings through `solar_coord.Hooks`.
 4. Only after the log has graded evenings, and the owner decides, any step towards arming. Nothing in this lane can arm anything (rule A10-P).

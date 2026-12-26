@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""runtime/plan_link.py (the one energy plan record): not wired; the capture and the source payload. SYNTHETIC values only.
+"""runtime/plan_link.py (the one energy plan record): the capture and the source payload. SYNTHETIC values only.
 
-  * nothing in the integration calls the plan link yet (no wiring), and the switch is OFF
+  * only runtime/solar_coord.py imports the plan link (the coordination, behind its switch), and the switch is OFF
   * the capture returns exactly the envelope run_cycle returns and keeps the plan record of the last cycle
   * an invalid, damaged or oversized plan is never published as a plan
 """
@@ -39,10 +39,22 @@ from intelligence import night_plan as NP  # noqa: E402
 UTC = timezone.utc
 NOW = datetime(2030, 6, 11, 20, 0, tzinfo=UTC)
 
-print("== nothing calls the plan link yet")
+print("== only the coordination module imports the plan link")
+import ast  # noqa: E402
 integration = [p for p in (REPO / "custom_components" / "ecco_intelligence").rglob("*.py") if "tests" not in p.parts and p.name != "plan_link.py"]
-callers = [p.name for p in integration if any(w in p.read_text(encoding="utf-8") for w in ("plan_link", "PlanCapture"))]
-check("no integration module mentions the plan link", callers == [], str(callers))
+
+
+def imports_plan_link(path: Path) -> bool:
+    for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[-1] == "plan_link" or isinstance(n, ast.ImportFrom) and any(a.name == "plan_link" for a in n.names):
+            return True
+        if isinstance(n, ast.Import) and any(a.name.split(".")[-1] == "plan_link" for a in n.names):
+            return True
+    return False
+
+
+callers = sorted(p.name for p in integration if imports_plan_link(p))
+check("only solar_coord.py imports the plan link", callers == ["solar_coord.py"], str(callers))
 check("the plan switch is OFF", PL.PLAN_ENABLED_DEFAULT is False)
 
 print("== plan_link")

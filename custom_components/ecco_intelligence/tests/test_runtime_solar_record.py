@@ -5,7 +5,7 @@
     refuses every write, and a failing write is a result {"ok": False, "error": <code or class name>}, never an exception
   * forecasts as issued, the 5-minute record and the would-have-dumped log round-trip through the store and the read-only readers
   * the readers never create or alter a file; with no notebook they return nothing
-  * nothing in the integration calls the notebook yet (no wiring)
+  * only runtime/solar_coord.py calls the notebook methods (the coordination, behind its switch, default OFF)
 Plain script; exits 1 on any failure. Temporary directories are created and removed by this suite.
 """
 
@@ -117,10 +117,10 @@ with tempfile.TemporaryDirectory() as d:
     check("and it is left as it was", [r[1] for r in con.execute("PRAGMA table_info(solar_5min)").fetchall()] == ["x"])
     con.close()
 
-print("== nothing calls the notebook or the plan link yet")
+print("== only the coordination module calls the notebook")
 integration = [p for p in (REPO / "custom_components" / "ecco_intelligence").rglob("*.py") if "tests" not in p.parts and p.name != "store.py"]
 callers = [p.name for p in integration if any(w in p.read_text(encoding="utf-8") for w in (".record_forecast_issue(", ".record_solar_sample(", ".record_would_dump("))]
-check("no integration module other than store.py mentions the notebook methods (no wiring yet)", callers == [], str(callers))
+check("no integration module other than store.py and solar_coord.py mentions the notebook methods", callers == ["solar_coord.py"], str(callers))
 
 
 print()
