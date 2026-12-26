@@ -2062,9 +2062,12 @@ DG_ENDS, TELE = f"sensor.{D}_dump_to_grid_ends_at", f"binary_sensor.{D}_telemetr
 # the owner-facing texts, written here and not read from the package: plain English, ASCII, at most 200 characters, no advice to END, Force, Accept, START or raise anything.
 # 26 Dec 2026: the inverter words are the FINAL EMERGENCY WORDING, read from the owner's photographs of his own inverter (gear icon, SYSTEM MODE, System1 tab for the export page, System2 tab for the timer table), in the
 # short form that fits a phone alarm; the vendor app is not named (the logger stick that served the app was retired, 14 Dec 2026) and no project option name (Allow Export, Essentials, Zero Export of register 244) is told as a screen word.
-NE_TEXT = "Dump to Grid is 15 minutes past its end; its stop failed. Inverter now: gear icon, SYSTEM MODE, System1. Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. Fix any box, press OK."
-DL_TEXT = "Dongle lost 5 minutes during Dump to Grid; the sale may go on. Inverter now: gear icon, SYSTEM MODE, System1. Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. Fix any box, press OK."
-NC_TEXT = "A Grid charge tick is still off after a stop, so tonight's cheap charge may not run. Open the Recovery panel, then check the inverter: gear icon, SYSTEM MODE, System2, night charge row Grid ticked."
+# Owner decision D-10 (26 Dec ~17:00 UTC, P95R2-1): the System1 texts say 'Normal setting, not export off' (they put the normal solar-export setting back; they are not an export-off switch), and the System2 texts name the Grid box
+# (ticked or NOT ticked) and the SOC target (a percent figure, written 'SOC N percent' in a phone alarm) separately, never as one setting. d10_problems() below states those rules once, for every alarm text; the three package texts are read
+# from the package itself and must pass it, and the old forms of the first draft must fail it (negative controls).
+NE_TEXT = "Dump to Grid is 15 min past its end; stop failed. Inverter: gear icon, SYSTEM MODE, System1. Normal setting, not export off: Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. OK."
+DL_TEXT = "Dongle lost 5 min in Dump to Grid; sale may go on. Inverter: gear icon, SYSTEM MODE, System1. Normal setting, not export off: Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. OK."
+NC_TEXT = "A Grid box is still NOT ticked after a stop, so tonight's cheap charge may not run. Open the Recovery panel, then the inverter: gear icon, SYSTEM MODE, System2. Night charge row: Grid box ticked."
 for _k, _x in (("ALR_DUMP_NOT_ENDED", NE_TEXT), ("ALR_DUMP_DONGLE_LOST", DL_TEXT), ("ALR_NIGHT_CHARGE_OFF", NC_TEXT)):
     check(f"D10: the text of {_k} is plain ASCII within 200 characters and advises no END, Force, Accept, START or raising", W.text_problems(_x) == [], str(W.text_problems(_x)))
 check("D10: nothing here lowers or replaces an existing level: the 5 minute WARN ALR_DUMP_OVERDUE is not defined in this package (it stays in its own file) and the ALARM ALR_BASELINE_TICK_OVERDUE is still an ALARM",
@@ -2348,17 +2351,61 @@ check("D10: the owner's reset list dismisses the three new notices and the resyn
       all(f"            - {k}\n" in FILES["ecco_alert_scripts"] for k in ("ALR_DUMP_NOT_ENDED", "ALR_DUMP_DONGLE_LOST", "ALR_NIGHT_CHARGE_OFF"))
       and "- binary_sensor.ecco_alert_cond_dump_not_ended\n" in FILES["ecco_alerts"] and "- binary_sensor.ecco_alert_cond_night_charge_off\n" in FILES["ecco_alerts"])
 
-# --- round 3 (26 Dec 2026, DEFECTS_FOUND item 3): the Free Power twin of the dongle-lost phone alarm. The words are the FINAL EMERGENCY WORDING of 26 Dec 2026 (the System2 tab: only the night charge row has Grid ticked at 100 percent,
-# every other row 0 percent with nothing ticked), the same facts as the persistent notice of ecco_dongle_lost_alert.yaml. Unticking Grid on the night charge row would also switch off tonight's cheap charge, so it is not advised.
+# --- round 3 (26 Dec 2026, DEFECTS_FOUND item 3): the Free Power twin of the dongle-lost phone alarm. The words are the FINAL EMERGENCY WORDING of 26 Dec 2026 (the System2 tab: the night charge row has the Grid box ticked AND an SOC target
+# of 100 percent, every other row has the Grid box NOT ticked AND an SOC target of 0 percent), the same facts as the persistent notice of ecco_dongle_lost_alert.yaml. Unticking the Grid box on the night charge row would also switch off tonight's cheap charge, so it is not advised.
 FL_KEY = "ALR_FREE_POWER_DONGLE_LOST"
-FL_TEXT = "Dongle lost in Free Power; grid charge may go on. Inverter now: gear icon, SYSTEM MODE, System2. Grid ticked at 100 percent on the night charge row only, other rows 0 percent. Fix any row, press OK."
-check("FPL: the text of ALR_FREE_POWER_DONGLE_LOST is plain ASCII within 200 characters, advises no END, Force, Accept, START or raising, names no vendor app and no project option, and carries the final inverter wording (P95T-7: says the grid charge may go on, gear icon, SYSTEM MODE, System2, Grid ticked at 100 percent on the night charge row only, other rows 0 percent, and the action words Fix any row, press OK)",
+FL_TEXT = "Dongle lost in Free Power; grid charge may go on. Inverter: gear icon, SYSTEM MODE, System2. Night charge row: Grid box ticked, SOC 100 percent. Other rows: Grid box NOT ticked, SOC 0 percent. OK."
+check("FPL: the text of ALR_FREE_POWER_DONGLE_LOST is plain ASCII within 200 characters, advises no END, Force, Accept, START or raising, names no vendor app and no project option, and carries the final inverter wording (D-10: says the grid charge may go on, gear icon, SYSTEM MODE, System2, the night charge row with the Grid box ticked and SOC 100 percent, the other rows with the Grid box NOT ticked and SOC 0 percent, and the action word OK)",
       W.text_problems(FL_TEXT) == [] and "app" not in FL_TEXT.lower().replace("happen", "").split() and not any(s in FL_TEXT for s in ("Allow Export", "Essentials", "time-of-use", "inverter display"))
-      and all(s in FL_TEXT for s in ("gear icon, SYSTEM MODE, System2", "grid charge may go on", "Grid ticked at 100 percent on the night charge row only", "other rows 0 percent", "Fix any row, press OK")) and len(FL_TEXT) <= 200, str(W.text_problems(FL_TEXT)))
-check("D10 and FPL: the Dump texts and the night charge text carry the final inverter wording: System1 with Zero Export and Solar Export ticked and Limit to Load Only NOT ticked for a Dump, System2 for the night charge, and none names an export mode, an option of register 244 or the display words of the draft",
-      all("gear icon, SYSTEM MODE, System1. Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. Fix any box, press OK." in t_ for t_ in (NE_TEXT, DL_TEXT)) and "System2" in NC_TEXT and "SYSTEM MODE" in NC_TEXT
+      and all(s in FL_TEXT for s in ("gear icon, SYSTEM MODE, System2", "grid charge may go on", "Night charge row: Grid box ticked, SOC 100 percent.", "Other rows: Grid box NOT ticked, SOC 0 percent.", " OK.")) and len(FL_TEXT) <= 200, str(W.text_problems(FL_TEXT)))
+check("D10 and FPL: the Dump texts and the night charge text carry the final inverter wording: System1 with Normal setting, not export off, Zero Export and Solar Export ticked and Limit to Load Only NOT ticked for a Dump, System2 with the Grid box for the night charge, and none names an export mode, an option of register 244 or the display words of the draft",
+      all("gear icon, SYSTEM MODE, System1. Normal setting, not export off: Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. OK." in t_ for t_ in (NE_TEXT, DL_TEXT)) and "System2" in NC_TEXT and "SYSTEM MODE" in NC_TEXT and "Night charge row: Grid box ticked." in NC_TEXT
       and not any(s in t_ for t_ in (NE_TEXT, DL_TEXT, NC_TEXT, FL_TEXT) for s in ("export mode", "Allow Export", "Essentials", "inverter display now", "vendor app")), "")
 
+
+# D-10 (P95R2-1): the wording rules of the owner decision of 26 Dec ~17:00 UTC, stated once for every alarm text. kind: "dump" (the System1 page), "fp" (the System2 timer table, a Free Power loss) or "nc" (the System2 night charge row).
+def d10_problems(kind, text):
+    out = list(W.text_problems(text))
+    if any(s in text for s in ("Grid ticked", "Grid at", "at 100 percent", "rows 0 percent", "Fix any")):
+        out.append("the first draft's words: Grid ticked / Grid at / at 100 percent / rows 0 percent / Fix any")
+    if "gear icon, SYSTEM MODE" not in text or (kind != "nc" and not text.rstrip().endswith(" OK.")):
+        out.append("the way to the page or the OK is missing")
+    if kind == "dump":
+        if "System1." not in text or "Normal setting, not export off: Zero Export and Solar Export ticked, Limit to Load Only NOT ticked." not in text:
+            out.append("System1 words: Normal setting, not export off, the normal ticks")
+    if kind == "fp":
+        if "System2." not in text or "Night charge row: Grid box ticked, SOC 100 percent." not in text or "Other rows: Grid box NOT ticked, SOC 0 percent." not in text or "grid charge may go on" not in text:
+            out.append("System2 words: the Grid box and the SOC target named separately, per row kind")
+    if kind == "nc":
+        if "System2." not in text or "Night charge row: Grid box ticked." not in text or "Grid box is still NOT ticked" not in text:
+            out.append("night charge words: Grid box")
+    return out
+
+
+_d10_auto = {x["id"]: x for x in DOCS["ecco_alerts"]["automation"]}
+_D10_REAL = (("dump", tpl["ecco_alert_cond_dump_not_ended"]["attributes"]["text"]), ("dump", _d10_auto["ecco_alert_dump_dongle_lost"]["actions"][-1]["data"]["text"]),
+             ("fp", _d10_auto["ecco_alert_free_power_dongle_lost"]["actions"][-1]["data"]["text"]), ("nc", tpl["ecco_alert_cond_night_charge_off"]["attributes"]["text"]))
+check("D-10 (P95R2-1): the four texts the PACKAGE carries (read from ecco_alerts.yaml, not from this suite) pass the wording rules: at most 200 plain ASCII characters; Grid box and SOC target named separately; System1 says Normal setting, not export off",
+      all(d10_problems(k_, x_) == [] for k_, x_ in _D10_REAL) and [len(x_) for k_, x_ in _D10_REAL] == [len(NE_TEXT), len(DL_TEXT), len(FL_TEXT), len(NC_TEXT)] and max(len(x_) for k_, x_ in _D10_REAL) <= 200,
+      str([(k_, d10_problems(k_, x_), len(x_)) for k_, x_ in _D10_REAL]))
+check("D-10 (P95R2-1): the lengths of the three owner-given phone alarms are 196, 196 and 197 characters",
+      (len(NE_TEXT), len(FL_TEXT), len(DL_TEXT)) == (196, 196, 197), str((len(NE_TEXT), len(FL_TEXT), len(DL_TEXT))))
+_D10_OLD = (
+    ("fp", "Dongle lost in Free Power; grid charge may go on. Inverter now: gear icon, SYSTEM MODE, System2. Grid ticked at 100 percent on the night charge row only, other rows 0 percent. Fix any row, press OK."),
+    ("dump", "Dump to Grid is 15 minutes past its end; its stop failed. Inverter now: gear icon, SYSTEM MODE, System1. Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. Fix any box, press OK."),
+    ("dump", "Dongle lost 5 minutes during Dump to Grid; the sale may go on. Inverter now: gear icon, SYSTEM MODE, System1. Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. Fix any box, press OK."),
+    ("nc", "A Grid charge tick is still off after a stop, so tonight's cheap charge may not run. Open the Recovery panel, then check the inverter: gear icon, SYSTEM MODE, System2, night charge row Grid ticked."),
+    ("fp", FL_TEXT.replace("Night charge row: Grid box ticked, SOC 100 percent.", "Night charge row: Grid ticked at 100 percent.")),
+    ("fp", FL_TEXT.replace("Other rows: Grid box NOT ticked, SOC 0 percent.", "Other rows 0 percent.")),
+    ("fp", FL_TEXT.replace("Other rows: Grid box NOT ticked, SOC 0 percent. OK.", "Other rows: Grid box NOT ticked, SOC 0 percent.").replace("gear icon, SYSTEM MODE", "gear icon")),
+    ("dump", NE_TEXT.replace("Normal setting, not export off: ", "")),
+    ("dump", DL_TEXT.replace("not export off: ", "")),
+    ("dump", NE_TEXT.replace(" OK.", " Fix any box, press OK.")),
+    ("nc", NC_TEXT.replace("Grid box ticked.", "Grid ticked.")),
+    ("nc", NC_TEXT.replace("A Grid box is still NOT ticked", "A Grid charge tick is still off")),
+)
+for _i, (_k, _x) in enumerate(_D10_OLD):
+    check(f"D-10 negative control {_i}: the first-draft or damaged text of kind {_k} is refused by the wording rules ({_x[:50]}...)", d10_problems(_k, _x) != [], str(d10_problems(_k, _x)))
 
 def fpl_world(docs=None, dump=False):
     s = aw_at(W.START, docs)
@@ -2514,10 +2561,11 @@ _FPL_MUTANTS = {
     "the Free Power flags are replaced by the Dump flags (a copy mistake)": _fpl_mut("binary_sensor.ecco_clock_dongle_free_power_", "binary_sensor.ecco_clock_dongle_dump_to_grid_"),
     "the level is a WARN": _fpl_mut("level: ALARM", "level: WARN"),
     "the text is the Dump text": _fpl_mut(FL_TEXT, DL_TEXT),
-    "the text names the vendor app": _fpl_mut(FL_TEXT, FL_TEXT.replace("Inverter now: gear icon, SYSTEM MODE, System2.", "Open the inverter app now.")),
+    "the text names the vendor app": _fpl_mut(FL_TEXT, FL_TEXT.replace("Inverter: gear icon, SYSTEM MODE, System2.", "Open the inverter app now.")),
     "the text names the System1 page for Free Power (the Dump page)": _fpl_mut(FL_TEXT, FL_TEXT.replace("System2", "System1")),
-    "the text no longer says the other rows are 0 percent": _fpl_mut(FL_TEXT, FL_TEXT.replace("other rows 0 percent", "all rows as usual")),
-    "the text loses the action words (P95T-7: it reads as a description, not as what to fix)": _fpl_mut(FL_TEXT, FL_TEXT.replace(" Fix any row, press OK.", "")),
+    "the text no longer says the other rows have the Grid box NOT ticked and SOC 0 percent": _fpl_mut(FL_TEXT, FL_TEXT.replace("Other rows: Grid box NOT ticked, SOC 0 percent.", "All rows as usual.")),
+    "the text mixes the Grid box and the SOC target again (Grid ticked at 100 percent, the first draft: P95R2-1)": _fpl_mut(FL_TEXT, FL_TEXT.replace("Night charge row: Grid box ticked, SOC 100 percent.", "Night charge row: Grid ticked at 100 percent.")),
+    "the text loses the action word OK (P95T-7: it reads as a description, not as what to fix)": _fpl_mut(FL_TEXT, FL_TEXT.replace(" OK.", "")),
     "the text loses the warning that the grid charge may go on (P95T-7)": _fpl_mut(FL_TEXT, FL_TEXT.replace("; grid charge may go on", "")),
     "a flag that was off counts as a loss (the from-state rule is removed)": _fpl_mut("{%- if trigger.id == 'flag_lost' -%}{{ was == 'on' }}", "{%- if trigger.id == 'flag_lost' -%}{{ true }}"),
     "the final re-check is removed (a return after the wait still alarms)": _fpl_mut_struct(lambda d_, a: a["ecco_alert_free_power_dongle_lost"]["actions"].pop(1)),
