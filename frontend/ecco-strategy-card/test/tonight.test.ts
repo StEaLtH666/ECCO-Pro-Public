@@ -138,6 +138,16 @@ test("while the night is under way the list is the night that began yesterday ev
   assert.deepEqual(l.rows.map((r) => r.id), ["win-now"]);
 });
 
+test("a window that closes at exactly 08:00 is told the same way in the evening and in the night: its close is the end of the night and is not a row", () => {
+  const eight = slotStates([["00:30", 8000, 80, "Grid"], ["08:00", 8000, 5, "None"], ["12:00", 8000, 5, "None"], ["14:00", 8000, 5, "None"], ["18:00", 8000, 5, "None"], ["21:00", 8000, 5, "None"]]);
+  assert.deepEqual(tonightOf({ ...baseStates(EVENING), ...OFF, ...eight }, EVENING).rows.map((r) => r.id), ["win-open-30"]);
+  assert.deepEqual(tonightOf({ ...baseStates(UNDERWAY), ...OFF, ...eight }, UNDERWAY).rows.map((r) => r.id), ["win-now"]);
+  // five minutes earlier it is a row, in both
+  const seven = slotStates([["00:30", 8000, 80, "Grid"], ["07:55", 8000, 5, "None"], ["12:00", 8000, 5, "None"], ["14:00", 8000, 5, "None"], ["18:00", 8000, 5, "None"], ["21:00", 8000, 5, "None"]]);
+  assert.deepEqual(tonightOf({ ...baseStates(EVENING), ...OFF, ...seven }, EVENING).rows.map((r) => r.id), ["win-open-30", "win-close-475"]);
+  assert.deepEqual(tonightOf({ ...baseStates(UNDERWAY), ...OFF, ...seven }, UNDERWAY).rows.map((r) => r.id), ["win-now", "win-close-475"]);
+});
+
 test("from 08:00 the list is the coming night again", () => {
   const t = tonightOf({ ...baseStates(MORNING), ...READY }, MORNING);
   assert.equal(t.underway, false);

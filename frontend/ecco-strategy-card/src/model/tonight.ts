@@ -97,8 +97,8 @@ export function openWindowRows(open: readonly GridWindow[], nowMinute: number, n
     const base = { tag: null, estimate: null, who, whoWord: COPY.tonight.who[who] };
     out.push({ ...base, id: "win-now", time: COPY.plan.stepNowTime, title: COPY.tonight.windowOpenNow, detail: flagUnreadable ? COPY.tonight.windowOpenNowUnknown : COPY.tonight.windowOpenNowDetail, state: "now", afterMidnight: false, sortAbs: nowAbs });
     const closeAbs = nowAbs + (w.lengthMin - ((nowMinute - w.startMin + DAY_MIN) % DAY_MIN));
-    // a window that closes after 08:00 is not part of this night
-    if (closeAbs <= toAbs) out.push({ ...base, id: `win-close-${w.endMin}`, time: hhmm(w.endMin), title: COPY.plan.cheapWindowCloses, detail: COPY.plan.cheapWindowClosesDetail, state: "planned", afterMidnight: closeAbs >= midnight, sortAbs: closeAbs });
+    // a window that closes at 08:00 or later is not part of this night (the night is 18:00 up to, not including, 08:00: the same edge as the day steps use)
+    if (closeAbs < toAbs) out.push({ ...base, id: `win-close-${w.endMin}`, time: hhmm(w.endMin), title: COPY.plan.cheapWindowCloses, detail: COPY.plan.cheapWindowClosesDetail, state: "planned", afterMidnight: closeAbs >= midnight, sortAbs: closeAbs });
   }
   return out;
 }
