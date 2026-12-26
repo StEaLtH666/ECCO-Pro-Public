@@ -337,6 +337,16 @@ an unreadable start button counts as the script's press only when the restart no
 (the run is ended once); a hold or a lost setting that came before the restart is not, so the owner sets it again or taps Off. (5) The offline model of the dongle makes the start and end buttons unavailable during a link drop
 and brings them back with their last press time, before the lease flag or after it; which order the real Home Assistant follows is an owed proof.
 
+Round 6 (26 Dec 2026, offline, nothing installed; review findings P96SF-1 to P96SF-5): the guard ends a run only when it can prove it started it.
+(1) An owner's own run after an automatic start that failed inside its transaction was taken for the arranger's after a Home Assistant restart or a short link drop in which the lease flag came back
+before the buttons, because its start-button time could not be read, and was then ended (both chains were reproduced in the simulator). Now, the moment a lease reads on while the booking says STARTING and the
+start button's readable time (made in this booking's window) is not the script's, the guard writes the note FOREIGN;<booked start> into its own text helper; it survives a Home Assistant start and the end of a lease
+while the booking says STARTING, and while it stands nothing in this booking is marked STARTED, whatever the start button reads later. An unreadable start-button time stays the script's own press only in the
+restart case of round 5 (the restart note names this booking, the origin record does not say OWNER, no lease was rejected): that is a stated residual, not a proof.
+(2) A run that cannot be proved the arranger's and is left alone is never left alone silently: one minute after its lease flag came on, one notice (ecco_lease_guard_auto_unproven) tells the owner that ECCO
+leaves it alone and how to end it himself; it is dismissed when the run is marked later or the lease ends.
+Install ecco_lease_guard_auto.yaml, ecco_auto_permission.yaml, ecco_auto_sessions.yaml and ecco_auto_messages.yaml together (as before; no new entity id, one new notification id).
+
 **Blocker B5 (closed OFFLINE in round 3, 26 Dec 2026; the changed start script is not installed, and installing it is a separate owner decision).** The automatic gates are re-read by the schedule gate about once a
 minute. The Free Power start script (`home-assistant/packages/ecco_free_power_schedule.yaml`) now also requires, for an automatic booking (its origin record starts with AUTO;), `sensor.ecco_auto_origin_free_power`
 to read AUTO immediately before each press, and presses nothing otherwise: one extra condition, so an owner's booking, a booking with no origin record and a house without the automatic path behave exactly as before

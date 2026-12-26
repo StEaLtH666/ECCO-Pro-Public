@@ -18,7 +18,11 @@ THE RULES NOW:
   [3] FPD-21      while the booking says STARTING and the lease already reads on, the Off answer says CHECKING (not ENDING): it is ended within a minute if it is proved to be ECCO's, otherwise left alone
   [4] FPD-22/24   the mark is retried on the minute tick; an unreadable button in a start that a restart interrupted is the script's; both orders of the link coming back are ended once on an Off
   [5] FPD-23      an Off before a restart is kept (ended once); a hold before the restart is not (the run is marked, not ended), a hold set again afterwards ends it; the words say so
-  [6] mutation    in-memory mutants of the two packages and of the model, each caught
+  [6] P96SF-1/2 (round 6, 26 Dec 2026, independent review of the round-5 rules; both chains were reproduced in this simulator and fail against the round-5 guard): an owner's own run after an
+                  automatic start that failed inside its transaction is never taken for ECCO's, whether the start button's time is lost by a restart (unknown or unavailable), comes back readable
+                  after a restart (the script and the armed helper then count from the restart) or the lease flag comes back before the buttons after a short link drop; the guard remembers the
+                  rejected lease (FOREIGN note) and tells the owner once
+  [7] mutation    in-memory mutants of the two packages and of the model, each caught (round 6 adds the mutants of the rejected-lease rules)
 
 Test-only. No Home Assistant, no network, no hardware. I/O: reads repo files.
 """
@@ -532,7 +536,109 @@ check("SAFETY.md names the raw start button case of FPD-20 and the Off answer of
 
 
 # ===========================================================================================================================
-print("[6] mutation: each new rule is needed")
+print("[6] an owner's own run is never taken for ECCO's, and never left alone silently (P96SF-1, P96SF-2)")
+REASON = "input_text.ecco_auto_guard_stop_reason_free_power"
+UNPROVEN = "ecco_lease_guard_auto_unproven"
+
+
+def restart_real(w, ha, pkgs, down_for=10.0):
+    """restart(), and the entities Home Assistant creates again at a start get that start as their last change (the start script, the armed helper): the older tests keep the old time, which
+    flatters the guard (a press from before the restart is then never later than the script's last change). Used where the difference matters."""
+    ha2 = restart(w, ha, pkgs, down_for)
+    w.changed_at[SCRIPT] = w.t
+    w.changed_at[FP_ARMED] = w.t
+    return ha2
+
+
+def creates(w, after=0.0):
+    return [x for x in w.notification_log if x[1] == "create" and x[2] == UNPROVEN and x[0] > after]
+
+
+def owner_run_after_restart(pkgs=None, button="unknown", real=False, tx=6.0, owner_at=60.0, off_at=300.0, hold=True):
+    """P96SF-1 (the chain of the review, reproduced): the automatic start fails inside its transaction (the booking stays STARTING), the owner starts his own run `owner_at` s after the press, taps Off
+    at `off_at` (the answer says CHECKING), then Home Assistant restarts while the link is down and the start button's time is lost (`button` unknown or unavailable; `readable`: it comes back with the
+    owner's press time). A hold is set later (a reason that would end an arranger's run)."""
+    w, ha, d = eworld(tx, pkgs=pkgs)
+    d.outcome = "capture_failed"
+    P0 = to_press(w, d)
+    w.at(P0 + owner_at - 10.0, lambda: setattr(d, "outcome", "ok"))
+    owner_start(w, d, P0 + owner_at)
+    w.run_until(P0 + off_at)
+    at_off = (w.state(BOOKING).split(";")[0], w.state(ACTIVE))
+    ans = off(ha, w)
+    R = w.t + 30.0
+    d.set_offline(R, R + 16.5)
+    w.run_until(R)
+    if button != "readable":
+        d.button_last[S.E_PRESS] = None
+    ha2 = (restart_real if real else restart)(w, ha, pkgs or PKG_LIST, 10.0)
+    if button == "unavailable":
+        w.at(R + 17.0, lambda: w.set(STARTBTN, "unavailable"))
+    w.run_until(R + 140.0)
+    if hold:
+        w.set(HOLD, "held")
+    w.run_until(T.local("13:30"))
+    return dict(w=w, ha=ha2, d=d, R=R, at_off=at_off, ans=ans, ends=len(d.end_presses), hist=status_path(w), active=w.state(ACTIVE), booking=w.state(BOOKING), reason=w.state(REASON), starts=d.successes)
+
+
+def owner_run_after_drop(pkgs=None, late=4.0, tx=6.0, owner_at=60.0, drop=(150.0, 160.0), hold_at=200.0):
+    """P96SF-2 (the chain of the review, reproduced): Home Assistant restarts 3 s into an automatic start that then fails inside its transaction, the owner starts his own run, and a short link drop
+    follows in which the lease flag comes back `late` s BEFORE the buttons (None: the buttons first). A hold is set after it."""
+    w, ha, d = eworld(tx, pkgs=pkgs)
+    d.outcome = "capture_failed"
+    P0 = to_press(w, d)
+    w.run_until(P0 + 3.0)
+    ha2 = restart(w, ha, pkgs or PKG_LIST, 10.0)
+    w.at(P0 + owner_at - 10.0, lambda: setattr(d, "outcome", "ok"))
+    owner_start(w, d, P0 + owner_at)
+    d.set_offline(P0 + drop[0], P0 + drop[1], buttons_late=late)
+    w.run_until(P0 + hold_at)
+    w.set(HOLD, "held")
+    w.run_until(T.local("13:30"))
+    return dict(w=w, ha=ha2, d=d, P0=P0, drop=drop, ends=len(d.end_presses), hist=status_path(w), active=w.state(ACTIVE), booking=w.state(BOOKING), reason=w.state(REASON), starts=d.successes)
+
+
+for button, real in (("unknown", False), ("unavailable", False), ("readable", True)):
+    r = owner_run_after_restart(button=button, real=real)
+    tag = f"[owner's own run after a failed automatic start, Off, then a restart with the link down; the start button reads {button}{' (the start script and the armed helper count from the restart)' if real else ''}]"
+    check(f"{tag} (setup) the automatic start failed in its transaction, the owner's own run is going on, the booking still said STARTING when he tapped Off, and the Off answered CHECKING",
+          r["starts"] == 1 and r["at_off"] == ("STARTING", "on") and r["ans"].startswith("CHECKING"), f"{r['starts']} {r['at_off']} {r['ans'][:30]}")
+    check(f"{tag} the owner's run is NOT marked STARTED and no End is pressed, although the permission is off and a hold is set", "STARTED" not in r["hist"] and r["ends"] == 0 and r["active"] == "on", f"{r['hist']} {r['ends']} {r['active']}")
+    check(f"{tag} the guard remembers that this booking's lease was not the script's (the note FOREIGN with the booked start), through the restart", r["reason"] == f"FOREIGN;{int(D0)}" and r["booking"].startswith("STARTING;"), f"{r['reason']} {r['booking']}")
+    check(f"{tag} the owner is told once (a notice that ECCO cannot prove it started the run and leaves it alone), not every minute", UNPROVEN in r["w"].notifications and len(creates(r["w"], r["R"] + 140.0)) == 0 and len(creates(r["w"])) == 2,
+          f"{list(r['w'].notifications)} {len(creates(r['w']))} {len(creates(r['w'], r['R'] + 140.0))}")
+r = owner_run_after_restart(hold=False)
+r["w"].run_until(T.local("14:10"))
+check("[owner's own run, lost button time] the notice is dismissed when the run is over (the lease ended on its own)", UNPROVEN not in r["w"].notifications and r["w"].state(ACTIVE) == "off" and r["ends"] == 0, f"{list(r['w'].notifications)} {r['w'].state(ACTIVE)} {r['ends']}")
+for late in (4.0, None):
+    r = owner_run_after_drop(late=late)
+    tag = f"[restart 3 s into an automatic start that fails, the owner's own run at 60 s, a short link drop, {'the lease flag back 4 s before the buttons' if late else 'the buttons back first'}, a hold at +200 s]"
+    check(f"{tag} (setup) the owner's run is going on and the booking still says STARTING", r["starts"] == 1 and r["active"] == "on" and r["booking"].startswith("STARTING;"), f"{r['starts']} {r['active']} {r['booking']}")
+    check(f"{tag} the owner's run is NOT marked STARTED and no End is pressed", "STARTED" not in r["hist"] and r["ends"] == 0 and r["active"] == "on", f"{r['hist']} {r['ends']} {r['active']}")
+    check(f"{tag} the guard remembers the rejected lease and the owner gets the notice", r["reason"] == f"FOREIGN;{int(D0)}" and UNPROVEN in r["w"].notifications, f"{r['reason']} {list(r['w'].notifications)}")
+# controls: a start the script itself made and a restart interrupted is still ended (section [4]); a run that cannot be proved and has no restart note is left alone, and the owner is told
+w, ha, d = uworld()
+w.set(STARTBTN, "unknown")
+w.set(SCRIPT, "off")
+run(w, 20)
+lease_on(w)
+w.set(HOLD, "held")
+w.run_until(w.t + 240.0)
+check("an unreadable start button with NO restart note: left alone as before, and now the owner is told (the notice), not left alone silently", d.presses == 0 and w.state(BOOKING).startswith("STARTING;") and UNPROVEN in w.notifications, f"{d.presses} {w.state(BOOKING)} {list(w.notifications)}")
+check("... and the notice names what ECCO does and what the owner can do, in plain words", all(x in w.notifications[UNPROVEN]["message"] for x in ("leaves it alone", "END FREE POWER - RESTORE NOW", "timer, dead-man and restore")), str(w.notifications.get(UNPROVEN)))
+w, ha, d = uworld()
+pressed(w)
+w.set(SCRIPT, "off")
+run(w, 20)
+w.set(STARTBTN, "unavailable")
+lease_on(w)
+w.set(STARTBTN, S.local_str(B + 1.0))
+w.run_until(w.t + 75.0)
+check("a start button that is readable again within the minute is marked at the tick and the owner never sees the notice", w.state(BOOKING).startswith("STARTED;") and UNPROVEN not in w.notifications and not creates(w), f"{w.state(BOOKING)} {list(w.notifications)}")
+
+
+# ===========================================================================================================================
+print("[7] mutation: each new rule is needed")
 
 
 def case_20(pk, bad):
@@ -578,10 +684,30 @@ def case_22_unread(pk, bad):
         bad.append("FPD-22 an unreadable start button with no restart note is taken for the script's")
 
 
-CASES = {"20": case_20, "21": case_21, "22t": case_22_tick, "22u": case_22_unread}
+def case_sf1(pk, bad):
+    r = owner_run_after_restart(pkgs=pk, button="unknown")
+    if r["ends"] != 0 or "STARTED" in r["hist"] or r["reason"] != f"FOREIGN;{int(D0)}":
+        bad.append("P96SF-1 an owner's own run is taken for ECCO's after a restart that made the start button's time unreadable")
+    elif UNPROVEN not in r["w"].notifications:
+        bad.append("P96SF-1 the owner is not told that ECCO left the run alone")
 
 
-def battery(guard=None, perm=None, cases=("20", "21", "22t", "22u")) -> list[str]:
+def case_sf1_readable(pk, bad):
+    r = owner_run_after_restart(pkgs=pk, button="readable", real=True)
+    if r["ends"] != 0 or "STARTED" in r["hist"]:
+        bad.append("P96SF-1 an owner's own run is taken for ECCO's after a restart when his press time is readable again")
+
+
+def case_sf2(pk, bad):
+    r = owner_run_after_drop(pkgs=pk, late=4.0)
+    if r["ends"] != 0 or "STARTED" in r["hist"]:
+        bad.append("P96SF-2 an owner's own run is taken for ECCO's at a lease edge whose start button is still unavailable")
+
+
+CASES = {"20": case_20, "21": case_21, "22t": case_22_tick, "22u": case_22_unread, "sf1": case_sf1, "sf1r": case_sf1_readable, "sf2": case_sf2}
+
+
+def battery(guard=None, perm=None, cases=("20", "21", "22t", "22u", "sf1", "sf1r", "sf2")) -> list[str]:
     """One compact case per new rule, against mutated packages. Returns the names of the rules that failed."""
     bad: list[str] = []
     pk = [FPS, GATE, perm or PERM, EVID, SESS, guard or GUARD, MSG]
@@ -602,6 +728,12 @@ GM = [
     ("a mark at the tick judges nothing (FPD-22)", "          late_mark: \"{{ mark_late and trigger.id == 'tick' }}\"", "          late_mark: \"{{ false }}\"", ("22t",)),
     ("an unreadable start button is never the script's (FPD-22)", "          press_unread_ours: \"{{ b_start > 0 and press_unread and restart_seen and not o_owner }}\"", "          press_unread_ours: \"{{ false }}\"", ("22u",)),
     ("an unreadable start button counts without a restart note (FPD-22)", "press_unread and restart_seen and not o_owner", "press_unread and not o_owner", ("22u",)),
+    ("a rejected lease is never remembered (P96SF-1)", "                value_template: \"{{ foreign_now }}\"", "                value_template: \"{{ false }}\"", ("sf1", "sf2")),
+    ("a rejected lease can still be marked at the lease edge (P96SF-1)", "and press_ours and not foreign_seen)) }}\"", "and press_ours)) }}\"", ("sf1r",)),
+    ("a rejected lease can still be marked at a minute tick (P96SF-1)", "b_status == 'STARTING' and not foreign_seen and ((trigger.id", "b_status == 'STARTING' and ((trigger.id", ("sf1r",)),
+    ("the Home Assistant start wipes the rejected-lease note (P96SF-1)", " or rs == 'FOREIGN;' ~ (bk[2] | int(0))", "", ("sf1",)),
+    ("the Home Assistant start overwrites the rejected-lease note with the restart note (P96SF-1)", " != 'FOREIGN;' ~ ((states('input_text.ecco_auto_booking_free_power').split(';') + ['', '', ''])[2] | int(0))", " != 'NONE;'", ("sf1",)),
+    ("the owner is never told about a run ECCO leaves alone (P96SF-1)", "and age >= 60 and age < 120 }}", "and false }}", ("sf1",)),
 ]
 for label, old, new, cases in GM:
     for _l, gk in T.mutants(GUARD_TEXT, [(label, old, new)]):

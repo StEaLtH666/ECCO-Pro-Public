@@ -21,8 +21,19 @@
 # CHANGES again afterwards, so the owner sets it again (or taps Off). The behaviour follows the rule that a restart never ends a run by itself.
 # THE MARK IS RETRIED (review finding FPD-22, round 5). The lease edge is not the only chance: while the booking still says STARTING and the lease reads on, the minute tick tries the same mark again
 # (a start button that was unavailable or unreadable at the edge, for example because the link came back with the lease flag first, is read again a minute later). A mark made at a tick judges
-# the permission, the hold and the readiness as the lease edge does. If the start button's time cannot be read at all (unknown or unavailable: Home Assistant loses a button's time when it was
-# unavailable at the last save) while the restart note names this very booking and the origin record does not say OWNER, the press is taken to be the start script's own.
+# the permission, the hold and the readiness as the lease edge does. If the
+# start button's time cannot be read at all (unknown or unavailable: Home Assistant loses a button's time when it was unavailable at the last save) while the restart note names this very booking,
+# the origin record does not say OWNER and NO lease of this booking has been refused as somebody else's (the next paragraph), the press is taken to be the start script's own.
+# THE GUARD ENDS A RUN ONLY WHEN IT CAN PROVE IT STARTED IT (review findings P96SF-1 and P96SF-2, round 6; they were reproduced in the simulator: an owner's own run after an automatic start that failed inside its
+# transaction was taken for ECCO's after a restart, or a short link drop in which the lease flag came back before the buttons, because its start-button time could not be read, and was then ended). The proof
+# is the press mark of the script itself (the booking says STARTING since the script's own press) together with the start-button time of that press. An unreadable start-button time is NOT proof by itself:
+# it is accepted only in the one case above (a restart in the middle of the start, nothing seen to the contrary). The moment a lease reads on while the booking says STARTING and the start button's readable time
+# was not the script's (it was made in this booking's window, after the script had finished or while the origin record says OWNER), the guard writes the note FOREIGN;<booked start> into its own text
+# helper (input_text.ecco_auto_guard_stop_reason_free_power). It stays through a Home Assistant start and through the end of a lease, as long as the booking says STARTING: from then on NOTHING in this booking is
+# marked STARTED (not at a lease edge, not at a minute tick, not for an unreadable button), so the owner's run is left alone. A run that cannot be proved ECCO's and is left alone is never left alone
+# silently: one minute after its lease flag came on, one persistent notice (ecco_lease_guard_auto_unproven) tells the owner that ECCO will not end it and how to end it himself; the notice is dismissed when
+# the run is marked later or when the lease ends. Open on purpose: an owner's run that starts and is hidden from the guard by a Home Assistant restart before the lease flag is first read (no readable
+# start-button time was ever seen for it) cannot be told from the script's own start that the restart interrupted.
 # STARTING IS KEPT UNTIL IT IS PROVEN THAT NOTHING STARTED (review findings FPD-12, FPD-13 and FPD-14). It is never given up on a guess: not when the dongle's readings go stale (an API stall), not at a Home
 # Assistant start, not after a fixed number of seconds. The ONLY proof is the start script's own final result text, read when the script has finished (automation ecco_lease_guard_auto_press_revert), with the
 # dongle's operation flag and lease flag both reading off: a start refused at the dongle's gate (nothing written), a start window that ended, or retries that ended with no start go back to BOOKED (the run did not
@@ -164,20 +175,40 @@ automation:
           press_ours: "{{ b_start > 0 and press_ts >= b_start - 60 and press_ts <= b_start + 1000 and (script_on or press_ts <= script_off_ts + 1) and not o_owner and not press_after_off }}"
           # FPD-22: a start button whose time cannot be read, in a start that a restart interrupted (the restart note names this very booking), and an origin record that does not say OWNER: the script's own press
           restart_seen: "{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'RESTART;' ~ b_start }}"
+          # P96SF-1 and P96SF-2 (round 6): a lease that the guard saw start in this booking with a READABLE start-button time that was not the script's (an owner's own run after an automatic start that failed
+          # inside its transaction) is REMEMBERED for this booking (the note FOREIGN;<start>, kept across a restart and a link drop). The guard's text helper holds one note at a time, so while this note
+          # stands restart_seen (above) is false and press_unread_ours cannot be true; the marks below also test foreign_seen themselves, for a start-button time that is readable again after a restart.
+          foreign_seen: "{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'FOREIGN;' ~ b_start }}"
           press_unread_ours: "{{ b_start > 0 and press_unread and restart_seen and not o_owner }}"
           boot_ts: >-
             {%- set bp = states.sensor.ecco_auto_boot_probe -%}
             {{ as_timestamp(bp.last_changed, 0) if bp is not none else 0 }}
-          mark_now: "{{ trigger.id == 'lease' and in_window and ((b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto) or (b_status == 'STARTING' and press_ours)) }}"
+          mark_now: "{{ trigger.id == 'lease' and in_window and ((b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto) or (b_status == 'STARTING' and press_ours and not foreign_seen)) }}"
           # FPD-22 (round 5): the mark is tried AGAIN at every minute tick while the booking says STARTING and the lease reads on (a start button that could not be read at the lease edge), and at the lease
           # edge also for an unreadable start button in a start a restart interrupted. A mark made at a tick judges the standing reasons as the lease edge does (late_mark).
           lease_on_now: "{{ is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') }}"
-          mark_late: "{{ lease_on_now and in_window and b_status == 'STARTING' and ((trigger.id == 'tick' and press_ours) or (trigger.id in ['lease', 'tick'] and press_unread_ours)) }}"
+          # P96SF-1/2: the lease reads on, the booking says STARTING and the start button's time is READABLE and was made in this booking's window, but it is not the start script's: remember it (written below, once)
+          foreign_now: "{{ b_start > 0 and lease_on_now and in_window and b_status == 'STARTING' and not press_unread and press_ts >= b_start - 60 and not press_ours and not foreign_seen }}"
+          mark_late: "{{ lease_on_now and in_window and b_status == 'STARTING' and not foreign_seen and ((trigger.id == 'tick' and press_ours) or (trigger.id in ['lease', 'tick'] and press_unread_ours)) }}"
           late_mark: "{{ mark_late and trigger.id == 'tick' }}"
           mark_any: "{{ mark_now or mark_late }}"
           # a start that a Home Assistant restart interrupted (the press was made before this run of Home Assistant began, or the start automation below left its RESTART note for this booking while the mark said
           # STARTING): marked, but only the owner's explicit Off is judged at this moment (FPD-14)
           skip_judge: "{{ mark_any and b_status == 'STARTING' and (press_ts <= boot_ts or restart_seen) }}"
+      # THE REJECTED-LEASE NOTE (review findings P96SF-1 and P96SF-2, round 6): the guard ends a run only when it can PROVE it started it. A lease that comes on while the booking says STARTING and whose
+      # readable start-button time is not the script's is somebody else's run (an owner's own start after an automatic start that failed inside its transaction). It is written down for this booking, in
+      # the guard's own text helper, and kept across a Home Assistant restart and a lease that ends (ecco_lease_guard_auto_clear_pending): from then on nothing in this booking is marked, whatever the
+      # start button reads later (a restart or a link drop can make its time unreadable, and an unreadable time is no proof). It is not a command: it only stops the guard from taking that run for its own.
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ foreign_now }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_guard_stop_reason_free_power
+                data:
+                  value: "{{ 'FOREIGN;' ~ b_start }}"
       # THE STARTED MARK: written here (one writer, in order, before any reason is judged) when a lease turns on inside the window of a booking the arranger made: a STARTING booking (its start was pressed,
       # see the press mark below: the origin record is no longer needed) or a BOOKED one whose origin record still says the arranger booked it.
       - choose:
@@ -190,6 +221,28 @@ automation:
                   entity_id: input_text.ecco_auto_booking_free_power
                 data:
                   value: "{{ 'STARTED;' ~ (b[1:] | join(';')) }}"
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: ecco_lease_guard_auto_unproven
+      # A RUN THE GUARD CANNOT PROVE IS ECCO'S IS LEFT ALONE, BUT NEVER SILENTLY (review findings P96SF-1 and P96SF-2, round 6): the lease reads on, the booking still says STARTING and the guard has not marked it.
+      # One minute after the lease flag came on (one minute tick in the window of the second minute: once per lease) the owner gets a plain notice and decides. The notice is dismissed when the guard
+      # marks the run later (a start button that could be read only after the link was back) and when the lease ends. It presses nothing and writes nothing.
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {%- set ls = states['binary_sensor.ecco_clock_dongle_free_power_active'] -%}
+                  {%- set age = (nowt - as_timestamp(ls.last_changed, nowt)) if ls is not none else 0 -%}
+                  {{ trigger.id == 'tick' and lease_on_now and in_window and b_status == 'STARTING' and not mark_any and age >= 60 and age < 120 }}
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: ecco_lease_guard_auto_unproven
+                  title: "ECCO: a Free Power run is going on that ECCO cannot prove it started"
+                  message: >-
+                    A Free Power run is going on and ECCO's own records do not prove that ECCO started it, so ECCO leaves it alone: it will not press END FREE POWER - RESTORE NOW for it, whatever you change
+                    (the permission, a hold or a setting). This happens, for example, when ECCO's own automatic start failed and a run of your own then started, or when the start button's time cannot be read
+                    after a restart or a lost link. The dongle's own timer, dead-man and restore still end the run by themselves. If this run should be ended now, use END FREE POWER - RESTORE NOW yourself.
       - variables:
           mine: "{{ states('input_text.ecco_auto_booking_free_power').startswith('STARTED;') and in_window }}"
       - condition: template
@@ -368,13 +421,22 @@ automation:
       - action: input_boolean.turn_off
         target:
           entity_id: input_boolean.ecco_auto_guard_stop_pending_free_power
-      # The reason text is cleared at every Home Assistant start and at the end of every lease flag reading, EXCEPT the restart note below while the booking still says STARTING: after a restart the dongle's lease
-      # flag reads unavailable and then OFF before the interrupted run comes on, and that OFF must not wipe the note.
+      # The reason text is cleared at every Home Assistant start and at the end of every lease flag reading, EXCEPT (1) the restart note below while the booking still says STARTING: after a restart the dongle's
+      # lease flag reads unavailable and then OFF before the interrupted run comes on, and that OFF must not wipe the note; and (2) the rejected-lease note of THIS booking (FOREIGN;<start>, review findings
+      # P96SF-1 and P96SF-2) while the booking still says STARTING, at a Home Assistant start and at the end of a lease alike: an owner's own run that the guard has seen and refused to take for the script's
+      # must stay refused after a restart or a lease that ends, or an unreadable start-button time could make the next lease look like the script's own.
       - action: input_text.set_value
         target:
           entity_id: input_text.ecco_auto_guard_stop_reason_free_power
         data:
-          value: "{{ states('input_text.ecco_auto_guard_stop_reason_free_power') if (trigger.id == 'lease_off' and states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') and states('input_text.ecco_auto_guard_stop_reason_free_power').startswith('RESTART;')) else '' }}"
+          value: >-
+            {%- set bk = states('input_text.ecco_auto_booking_free_power').split(';') -%}
+            {%- set rs = states('input_text.ecco_auto_guard_stop_reason_free_power') -%}
+            {%- set starting = bk | length == 7 and bk[0] == 'STARTING' -%}
+            {{ rs if (starting and ((trigger.id == 'lease_off' and rs.startswith('RESTART;')) or rs == 'FOREIGN;' ~ (bk[2] | int(0)))) else '' }}
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: ecco_lease_guard_auto_unproven
       # A Home Assistant start while the booking says STARTING leaves a note (the booked start, in the guard's own text helper; the end of the lease clears it): a start that a restart interrupted is judged
       # only for the owner's explicit Off at the moment it is marked STARTED (review finding FPD-14). The mark itself is NOT touched: the run may be about to exist.
       - choose:
@@ -382,7 +444,9 @@ automation:
               - condition: trigger
                 id: start
               - condition: template
-                value_template: "{{ states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') }}"
+                value_template: >-
+                  {{ states('input_text.ecco_auto_booking_free_power').startswith('STARTING;')
+                     and states('input_text.ecco_auto_guard_stop_reason_free_power') != 'FOREIGN;' ~ ((states('input_text.ecco_auto_booking_free_power').split(';') + ['', '', ''])[2] | int(0)) }}
             sequence:
               - action: input_text.set_value
                 target:
