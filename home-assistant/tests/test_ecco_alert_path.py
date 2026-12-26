@@ -2595,7 +2595,9 @@ T.section("15 DEF-R3-RL: the readiness-lost WARN stays quiet in the normal day a
 # not a lapse, so the line has ONE more quiet clause: a Free Power or Dump flag reads ON, the tonight sensor reads NOT_READY, the Gentle operator-needed flag and the Gentle snapshot flag both read OFF (P95T-6: the word LEASE_OPEN
 # also covers an unreadable Gentle flag and a Gentle restore still owed), and EVERY listed blocker is a word of the allow list: LEASE_OPEN, URM_NOT_READY, LIVE_NOT_MATCH and START_TIME_PASSED for both kinds; for FREE POWER ONLY (the flag
 # reads ON) also WINDOW_TOO_LONG, NO_HEADROOM, and PLAN_INVALID while sensor.ecco_gentle_plan_inputs starts with BAD;ORIGINAL_INVALID; or BAD;WINDOW_TOO_FAR; or BAD;WINDOW_ENDING; (P95T-1/2/3: the faults a real Free Power lease
-# causes by itself; every other plan fault still warns). Anything else (another word beside them, a recovery mode that is not FULL, no flag, an unreadable flag, a missing list, tonight ASKED, a missing sensor, PLAN_INVALID or NO_HEADROOM
+# causes by itself; every other plan fault still warns). P95R2-2: the two words that hide NUMBERS are allowed only while those numbers read as numbers: NO_HEADROOM only while sensor.ecco_readiness_start_headroom and input_number.ecco_gentle_floor both read as numbers,
+# PLAN_INVALID only while register 230 and register 210 of the dongle both read as numbers (the plan inputs test register 230 first, so an unreadable 230 or 210 would read the lease's own code); the four inputs default to numbers below and a case
+# turns one of them unreadable. Anything else (another word beside them, a recovery mode that is not FULL, no flag, an unreadable flag, a missing list, tonight ASKED, a missing sensor, PLAN_INVALID or NO_HEADROOM
 # during a Dump) still warns. The hand-written cases below prove the logic of the clause on lists written here; the night suite proves, with REAL values (register 230 = round(power / 51), the import estimate = house load plus
 # the charge, battery and solar power), that the lists are the ones the real templates give.
 # DEF-R3V-2: the message names the blockers of the sensor the decision comes from (the tonight record while it reads NOT_READY or ASKED), else those of the readiness.
@@ -2603,8 +2605,10 @@ RL_TONIGHT, RL_LEASE, RL_ALLOWED = "sensor.ecco_gentle_tonight", f"binary_sensor
 RL_AGREED_STATE = ("{%- set tl = (state_attr('sensor.ecco_gentle_tonight', 'blockers') | string).split(',') -%}{%- set fp = is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') -%}"
                    "{%- set dg = is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on') -%}"
                    "{%- set pi = states('sensor.ecco_gentle_plan_inputs') -%}"
-                   "{%- set fp_plan = fp and (pi.startswith('BAD;ORIGINAL_INVALID;') or pi.startswith('BAD;WINDOW_TOO_FAR;') or pi.startswith('BAD;WINDOW_ENDING;')) -%}"
-                   "{%- set okl = ['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED'] + (['WINDOW_TOO_LONG'] if fp else []) + (['NO_HEADROOM'] if fp else []) + (['PLAN_INVALID'] if fp_plan else []) -%}"
+                   "{%- set regs_ok = is_number(states('sensor.ecco_clock_dongle_ecco_grid_charge_current')) and is_number(states('sensor.ecco_clock_dongle_ecco_battery_max_charge')) -%}"
+                   "{%- set room_ok = is_number(states('sensor.ecco_readiness_start_headroom')) and is_number(states('input_number.ecco_gentle_floor')) -%}"
+                   "{%- set fp_plan = fp and (regs_ok and (pi.startswith('BAD;ORIGINAL_INVALID;') or pi.startswith('BAD;WINDOW_TOO_FAR;') or pi.startswith('BAD;WINDOW_ENDING;'))) -%}"
+                   "{%- set okl = ['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED'] + (['WINDOW_TOO_LONG'] if fp else []) + (['NO_HEADROOM'] if (fp and room_ok) else []) + (['PLAN_INVALID'] if fp_plan else []) -%}"
                    "{%- set gentle_off = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'off') -%}"
                    "{%- set supervised = gentle_off and states('sensor.ecco_gentle_tonight') == 'NOT_READY' and (fp or dg) and (tl | reject('in', okl) | list | length) == 0 -%}"
                    "{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' "
@@ -2630,14 +2634,24 @@ RL_LAST: dict = {}      # the `text` attribute of the condition sensor at the en
 RL_PLAN_FP = "BAD;ORIGINAL_INVALID;the normal register 230 value is not a multiple of 5 A from 120 to 185 A"      # what the real plan inputs read while a Free Power lease holds register 230 at 59 A or 157 A
 RL_NEED, RL_SNAP = f"binary_sensor.{D}_gentle_charge_operator_needed", f"binary_sensor.{D}_gentle_charge_snapshot_valid"
 RL_PLAN_SENSOR = "sensor.ecco_gentle_plan_inputs"
+# P95R2-2: the four inputs the quiet clause reads as numbers (register 230 and register 210 of the dongle, the start headroom of the readiness package and the Gentle floor helper)
+RL_R230, RL_R210 = f"sensor.{D}_ecco_grid_charge_current", f"sensor.{D}_ecco_battery_max_charge"
+RL_ROOM, RL_FLOOR = "sensor.ecco_readiness_start_headroom", "input_number.ecco_gentle_floor"
 
 
-def rl_events(tonight, lease, docs=None, allowed="on", rd="NOT_READY", rb="PLAN_INVALID", tb=None, fp=None, dump=None, pi=None, need="off", snap="off"):
+def rl_events(tonight, lease, docs=None, allowed="on", rd="NOT_READY", rb="PLAN_INVALID", tb=None, fp=None, dump=None, pi=None, need="off", snap="off", r230="59", r210="300", room="185", floor="120"):
     """Whole minutes of the model after the owner allowed unattended Gentle with the readiness not ready: the RAISE events of ALR_READINESS_LOST. A state of None is left ABSENT (the entity does not exist).
     tb: the `blockers` attribute of the tonight sensor (None: no attribute); fp, dump: the Free Power and Dump to Grid active flags (None: left at the normal off); pi: the state of sensor.ecco_gentle_plan_inputs
-    (None: the model's normal OK plan); need, snap: the Gentle operator-needed and snapshot flags (normally off; None: left ABSENT)."""
+    (None: the model's normal OK plan); need, snap: the Gentle operator-needed and snapshot flags (normally off; None: left ABSENT).
+    r230, r210, room, floor (P95R2-2): register 230 and register 210 of the dongle, the start headroom and the Gentle floor, normally numbers (59 A is what a 3 kW Free Power writes to register 230); "absent" removes the entity,
+    any other text is written as the state."""
     s = aw_at(W.START, docs)
     s.advance(65)
+    for e, v in ((RL_R230, r230), (RL_R210, r210), (RL_ROOM, room), (RL_FLOOR, floor)):
+        if v == "absent":
+            s.states.pop(e, None)
+        else:
+            s.set_state(e, v)
     if pi is not None:
         s.set_state(RL_PLAN_SENSOR, pi)
     for e, v in ((RL_NEED, need), (RL_SNAP, snap)):
@@ -2765,6 +2779,26 @@ RL_CASES_LEASE = (
     (f"Free Power runs and the real list also holds {w}: warns", dict(tonight="NOT_READY", lease="off", tb=RL_FP_EVENING + "," + w, fp="on", pi=RL_PLAN_FP), True) for w in RL_LAPSE_WORDS
 ) + tuple(
     (f"a Dump runs and the real list also holds {w}: warns", dict(tonight="NOT_READY", lease="off", tb=RL_DUMP_EVENING + "," + w, dump="on"), True) for w in RL_LAPSE_WORDS + RL_DUMP_ONLY_WORDS
+) + (
+    # P95R2-2: the four inputs read as numbers on a real Free Power day (3 kW and 8 kW), so the day stays quiet; an input that cannot be read is never hidden by the lease words
+    ("Free Power runs at 8 kW with the real midday list and all four inputs reading numbers (register 230 157 A, register 210 300 A, start headroom 35 A, floor 120 A): no warning", dict(tonight="NOT_READY", lease="off", tb=RL_FP_MIDDAY, fp="on", pi=RL_PLAN_FP, r230="157", room="35"), False),
+    ("Free Power runs at 3 kW in the evening with all four inputs reading numbers (register 230 59 A): no warning", dict(tonight="NOT_READY", lease="off", tb=RL_FP_EVENING, fp="on", pi=RL_PLAN_FP, r230="59"), False),
+) + tuple(
+    (f"Free Power runs with the real list and a lease-caused plan code ({_p[4:20]}) but {_what} {_how}: warns", dict(tonight="NOT_READY", lease="off", tb=_tb, fp="on", pi=_p, **{_key: _val}), True)
+    for _what, _key, _tb in (("register 230", "r230", RL_FP_EVENING), ("register 210", "r210", RL_FP_EVENING))
+    for _how, _val in (("cannot be read", "unavailable"), ("reads unknown", "unknown"), ("is missing", "absent"), ("is not a number", "abc"))
+    for _p in RL_PLAN_LEASE[:1]
+) + tuple(
+    (f"Free Power runs with the real list and the lease-caused plan code {_p[4:20]} but register 230 cannot be read: warns", dict(tonight="NOT_READY", lease="off", tb=RL_FP_EVENING, fp="on", pi=_p, r230="unavailable"), True)
+    for _p in RL_PLAN_LEASE[1:]
+) + tuple(
+    (f"Free Power runs with NO_HEADROOM beside the lease words but {_what} {_how}: warns", dict(tonight="NOT_READY", lease="off", tb=RL_FP_MIDDAY, fp="on", pi=RL_PLAN_FP, **{_key: _val}), True)
+    for _what, _key in (("the start headroom", "room"), ("the Gentle floor", "floor"))
+    for _how, _val in (("cannot be read", "unavailable"), ("reads unknown", "unknown"), ("is missing", "absent"), ("is not a number", "abc"))
+) + (
+    ("Free Power runs and NO_HEADROOM is the only word beside the lease words (the plan inputs are fine) but the start headroom cannot be read: warns", dict(tonight="NOT_READY", lease="off", tb="LIVE_NOT_MATCH,NO_HEADROOM,LEASE_OPEN", fp="on", room="unavailable"), True),
+    ("Free Power runs and NO_HEADROOM is the only word beside the lease words (the plan inputs are fine) but the Gentle floor cannot be read: warns", dict(tonight="NOT_READY", lease="off", tb="LIVE_NOT_MATCH,NO_HEADROOM,LEASE_OPEN", fp="on", floor="unavailable"), True),
+    ("Free Power runs with the real midday list and the plan inputs read a lease-caused code, but the start headroom cannot be read while the registers read: warns", dict(tonight="NOT_READY", lease="off", tb=RL_FP_MIDDAY, fp="on", pi=RL_PLAN_FP, room="unavailable"), True),
 )
 
 # DEF-R3V-2: (name, what the model is told, check of the message text)
@@ -2868,8 +2902,19 @@ _RL_MUTANTS = {
     "the allow list also holds DECISION_OPEN (an open owner decision is silent)": _mut_rl("'START_TIME_PASSED']", "'START_TIME_PASSED', 'DECISION_OPEN']"),
     "the allow list also holds PLAN_INVALID and NO_HEADROOM for every lease kind and every plan code": _mut_rl("'START_TIME_PASSED']", "'START_TIME_PASSED', 'PLAN_INVALID', 'NO_HEADROOM']"),
     # P95T-1/2/3: one mutant for every new part of the allow list, removed and (where it is limited to Free Power or to a plan code) allowed too widely
-    "NO_HEADROOM is not allowed while Free Power runs (the 8 kW day warns)": _mut_rl("(['NO_HEADROOM'] if fp else [])", "[]"),
-    "NO_HEADROOM is allowed during a Dump too": _mut_rl("(['NO_HEADROOM'] if fp else [])", "['NO_HEADROOM']"),
+    "NO_HEADROOM is not allowed while Free Power runs (the 8 kW day warns)": _mut_rl("(['NO_HEADROOM'] if (fp and room_ok) else [])", "[]"),
+    "NO_HEADROOM is allowed during a Dump too": _mut_rl("(['NO_HEADROOM'] if (fp and room_ok) else [])", "['NO_HEADROOM']"),
+    # P95R2-2: the numbers the two words hide must read as numbers: one mutant for every input, one for each group left out, and one for a test that is weaker than is_number
+    "NO_HEADROOM is allowed without reading the start headroom and the floor at all (an unreadable input is silent)": _mut_rl("(fp and room_ok)", "fp"),
+    "NO_HEADROOM does not need the start headroom to read as a number (an unreadable import estimate or ceiling is silent)": _mut_rl("is_number(states('sensor.ecco_readiness_start_headroom')) and ", ""),
+    "NO_HEADROOM does not need the Gentle floor to read as a number (an unreadable floor is silent)": _mut_rl(" and is_number(states('input_number.ecco_gentle_floor'))", ""),
+    "the start headroom counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('sensor.ecco_readiness_start_headroom'))", "states('sensor.ecco_readiness_start_headroom') != 'unavailable'"),
+    "the Gentle floor counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('input_number.ecco_gentle_floor'))", "states('input_number.ecco_gentle_floor') != 'unavailable'"),
+    "PLAN_INVALID is allowed without reading register 230 and register 210 at all (an unreadable register is silent)": _mut_rl("(regs_ok and (", "(True and ("),
+    "PLAN_INVALID does not need register 230 to read as a number (an unreadable register 230 is silent)": _mut_rl("is_number(states('sensor.ecco_clock_dongle_ecco_grid_charge_current')) and ", ""),
+    "PLAN_INVALID does not need register 210 to read as a number (an unreadable register 210 is silent)": _mut_rl(" and is_number(states('sensor.ecco_clock_dongle_ecco_battery_max_charge'))", ""),
+    "register 230 counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('sensor.ecco_clock_dongle_ecco_grid_charge_current'))", "states('sensor.ecco_clock_dongle_ecco_grid_charge_current') != 'unavailable'"),
+    "register 210 counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('sensor.ecco_clock_dongle_ecco_battery_max_charge'))", "states('sensor.ecco_clock_dongle_ecco_battery_max_charge') != 'unavailable'"),
     "PLAN_INVALID is not allowed while Free Power runs (every real Free Power day warns)": _mut_rl("(['PLAN_INVALID'] if fp_plan else [])", "[]"),
     "PLAN_INVALID is allowed during a Dump too (the plan code test is not tied to Free Power)": _mut_rl("{%- set fp_plan = fp and (", "{%- set fp_plan = ("),
     "PLAN_INVALID is allowed for any plan code while Free Power runs (the plan code is not read)": _mut_rl("(['PLAN_INVALID'] if fp_plan else [])", "(['PLAN_INVALID'] if fp else [])"),

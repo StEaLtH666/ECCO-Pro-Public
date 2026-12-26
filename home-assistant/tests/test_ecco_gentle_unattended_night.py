@@ -1607,8 +1607,10 @@ NEW_ALERT_V1 = "state: \"{{ is_state('input_boolean.ecco_gentle_unattended_allow
 NEW_ALERT_BODY = ("{%- set tl = (state_attr('sensor.ecco_gentle_tonight', 'blockers') | string).split(',') -%}{%- set fp = is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') -%}"
                   "{%- set dg = is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on') -%}"
                   "{%- set pi = states('sensor.ecco_gentle_plan_inputs') -%}"
-                  "{%- set fp_plan = fp and (pi.startswith('BAD;ORIGINAL_INVALID;') or pi.startswith('BAD;WINDOW_TOO_FAR;') or pi.startswith('BAD;WINDOW_ENDING;')) -%}"
-                  "{%- set okl = ['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED'] + (['WINDOW_TOO_LONG'] if fp else []) + (['NO_HEADROOM'] if fp else []) + (['PLAN_INVALID'] if fp_plan else []) -%}"
+                  "{%- set regs_ok = is_number(states('sensor.ecco_clock_dongle_ecco_grid_charge_current')) and is_number(states('sensor.ecco_clock_dongle_ecco_battery_max_charge')) -%}"
+                  "{%- set room_ok = is_number(states('sensor.ecco_readiness_start_headroom')) and is_number(states('input_number.ecco_gentle_floor')) -%}"
+                  "{%- set fp_plan = fp and (regs_ok and (pi.startswith('BAD;ORIGINAL_INVALID;') or pi.startswith('BAD;WINDOW_TOO_FAR;') or pi.startswith('BAD;WINDOW_ENDING;'))) -%}"
+                  "{%- set okl = ['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED'] + (['WINDOW_TOO_LONG'] if fp else []) + (['NO_HEADROOM'] if (fp and room_ok) else []) + (['PLAN_INVALID'] if fp_plan else []) -%}"
                   "{%- set gentle_off = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'off') -%}"
                   "{%- set supervised = gentle_off and states('sensor.ecco_gentle_tonight') == 'NOT_READY' and (fp or dg) and (tl | reject('in', okl) | list | length) == 0 -%}"
                   "{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' "
@@ -1771,6 +1773,28 @@ def lapse_dg_flag_unreadable(n: Night) -> None:
     n.dongle.overrides[DG_FLAG] = "unavailable"
 
 
+# P95R2-2: an unreadable INPUT of the plan or of the start headroom must not hide behind the words a real Free Power lease causes. The plan inputs test register 230 first, so an unreadable register 230 or 210 reads BAD;ORIGINAL_INVALID
+# (the lease's own code) and the floor, the request and the import ceiling are read behind it; the start headroom reads unavailable when the import estimate or the import ceiling cannot be read, and NO_HEADROOM then lists as well.
+def lapse_r230_unreadable(n: Night) -> None:
+    n.dongle.overrides[f"sensor.{D}_ecco_grid_charge_current"] = "unavailable"
+
+
+def lapse_r210_unreadable(n: Night) -> None:
+    n.dongle.overrides[f"sensor.{D}_ecco_battery_max_charge"] = "unavailable"
+
+
+def lapse_import_unreadable(n: Night) -> None:
+    n.dongle.overrides[f"sensor.{D}_ecco_gate_import_estimate_w"] = "unavailable"
+
+
+def lapse_ceiling_unreadable(n: Night) -> None:
+    n.s.set("input_number.ecco_gentle_import_ceiling", "unavailable")
+
+
+def lapse_floor_unreadable(n: Night) -> None:
+    n.s.set("input_number.ecco_gentle_floor", "unavailable")
+
+
 LEASE_REAL: dict = {}
 for _k, _d in LEASE_DAYS.items():
     LEASE_REAL[_k] = lease_day(_k)
@@ -1802,6 +1826,14 @@ LAPSES = (
     # an unreadable lease flag is not the supervised day
     ("the Free Power flag cannot be read (cannot tell)", lapse_fp_flag_unreadable, "LEASE_OPEN", "fp3_evening"),
     ("the Dump flag cannot be read (cannot tell)", lapse_dg_flag_unreadable, "LEASE_OPEN", "dump_evening"),
+    # P95R2-2: an input that cannot be read is never hidden by the lease words (Free Power only: a Dump never gets PLAN_INVALID or NO_HEADROOM at all)
+    ("register 230 cannot be read during Free Power (it would read BAD;ORIGINAL_INVALID, the lease's own plan code)", lapse_r230_unreadable, "PLAN_INVALID", "fp3_evening"),
+    ("register 210 cannot be read during Free Power (the plan inputs stop at register 230 first)", lapse_r210_unreadable, "PLAN_INVALID", "fp3_evening"),
+    ("the import estimate cannot be read during Free Power (the start headroom reads unavailable)", lapse_import_unreadable, "NO_HEADROOM", "fp3_evening"),
+    ("the import ceiling cannot be read during Free Power (the start headroom reads unavailable)", lapse_ceiling_unreadable, "NO_HEADROOM", "fp3_evening"),
+    ("the Gentle floor cannot be read during Free Power (it hides behind the lease's own plan code and fails NO_HEADROOM)", lapse_floor_unreadable, "NO_HEADROOM", "fp3_evening"),
+    ("register 230 cannot be read during the 8 kW midday Free Power", lapse_r230_unreadable, "PLAN_INVALID", "fp8_midday"),
+    ("the import estimate cannot be read during the 8 kW midday Free Power", lapse_import_unreadable, "NO_HEADROOM", "fp8_midday"),
 )
 for _what, _fn, _word, _k in LAPSES:
     _r = lease_day(_k, lapse=_fn)
@@ -1839,8 +1871,8 @@ lease_mutant("START_TIME_PASSED not allowed", _ALLOW4, "['LEASE_OPEN', 'URM_NOT_
 lease_mutant("RESTORE_MODE_NOT_FULL is silent", "'START_TIME_PASSED']", "'START_TIME_PASSED', 'RESTORE_MODE_NOT_FULL']", "fp8_midday", quiet_expected=False, lapse=lapse_mode)
 lease_mutant("the Free Power and Dump flags are ignored", "(fp or dg)", "False", "dump_evening")
 # P95T-1/2/3: the words and the plan codes a REAL Free Power day needs, each removed (the day warns) and each allowed too widely (a real fault is silent)
-lease_mutant("NO_HEADROOM not allowed for Free Power (the 8 kW midday day warns)", "(['NO_HEADROOM'] if fp else [])", "[]", "fp8_midday")
-lease_mutant("NO_HEADROOM allowed for a Dump too (a Dump with a heavy import is silent)", "(['NO_HEADROOM'] if fp else [])", "['NO_HEADROOM']", "dump_evening", quiet_expected=False, lapse=lapse_import)
+lease_mutant("NO_HEADROOM not allowed for Free Power (the 8 kW midday day warns)", "(['NO_HEADROOM'] if (fp and room_ok) else [])", "[]", "fp8_midday")
+lease_mutant("NO_HEADROOM allowed for a Dump too (a Dump with a heavy import is silent)", "(['NO_HEADROOM'] if (fp and room_ok) else [])", "['NO_HEADROOM']", "dump_evening", quiet_expected=False, lapse=lapse_import)
 lease_mutant("PLAN_INVALID not allowed for Free Power", "(['PLAN_INVALID'] if fp_plan else [])", "[]", "fp3_evening")
 lease_mutant("PLAN_INVALID allowed for a Dump too (a Dump with a plan fault the lease codes name is silent)", "{%- set fp_plan = fp and (", "{%- set fp_plan = (", "dump_evening", quiet_expected=False, lapse=lapse_register)
 lease_mutant("PLAN_INVALID allowed for any plan code (a stale configuration is silent)", "(['PLAN_INVALID'] if fp_plan else [])", "(['PLAN_INVALID'] if fp else [])", "fp3_evening", quiet_expected=False, lapse=lapse_config)
@@ -1854,6 +1886,14 @@ lease_mutant("the Gentle operator-needed flag is not required to read off (an un
 lease_mutant("the Gentle snapshot flag is not required to read off (a restore still owed is silent during Free Power)", " and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'off')", "", "fp3_evening", quiet_expected=False, lapse=lapse_snap_owed)
 lease_mutant("the Gentle operator-needed flag is not required to read off (an unreadable flag is silent during a Dump)", "is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'off') and ", "", "dump_evening", quiet_expected=False, lapse=lapse_need_unreadable)
 lease_mutant("the Gentle snapshot flag is not required to read off (a restore still owed is silent during a Dump)", " and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'off')", "", "dump_evening", quiet_expected=False, lapse=lapse_snap_owed)
+# P95R2-2: one mutant for every input that must read as a number (each is silent without its condition when that input cannot be read), and one for each of the two groups tied to the wrong lease kind or dropped
+lease_mutant("register 230 is not required to read as a number (an unreadable register 230 hides behind ORIGINAL_INVALID during Free Power)", "is_number(states('sensor.ecco_clock_dongle_ecco_grid_charge_current')) and ", "", "fp3_evening", quiet_expected=False, lapse=lapse_r230_unreadable)
+lease_mutant("register 210 is not required to read as a number (an unreadable register 210 hides behind ORIGINAL_INVALID during Free Power)", " and is_number(states('sensor.ecco_clock_dongle_ecco_battery_max_charge'))", "", "fp3_evening", quiet_expected=False, lapse=lapse_r210_unreadable)
+lease_mutant("the start headroom is not required to read as a number (an unreadable import estimate hides behind NO_HEADROOM during Free Power)", "is_number(states('sensor.ecco_readiness_start_headroom')) and ", "", "fp3_evening", quiet_expected=False, lapse=lapse_import_unreadable)
+lease_mutant("the start headroom is not required to read as a number (an unreadable import ceiling hides behind NO_HEADROOM during Free Power)", "is_number(states('sensor.ecco_readiness_start_headroom')) and ", "", "fp3_evening", quiet_expected=False, lapse=lapse_ceiling_unreadable)
+lease_mutant("the Gentle floor is not required to read as a number (an unreadable floor hides behind NO_HEADROOM during Free Power)", " and is_number(states('input_number.ecco_gentle_floor'))", "", "fp3_evening", quiet_expected=False, lapse=lapse_floor_unreadable)
+lease_mutant("the registers are not required at all for PLAN_INVALID (an unreadable register 230 is silent at 8 kW midday)", "(regs_ok and (", "(True and (", "fp8_midday", quiet_expected=False, lapse=lapse_r230_unreadable)
+lease_mutant("the headroom group is not required at all for NO_HEADROOM (an unreadable import estimate is silent at 8 kW midday)", "(fp and room_ok)", "fp", "fp8_midday", quiet_expected=False, lapse=lapse_import_unreadable)
 
 # ======================================================================================================================================================
 T.section("9 Auto mode through the night, and a restart in the middle of the lease")
