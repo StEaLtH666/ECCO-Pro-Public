@@ -11,11 +11,12 @@
 //   SLOTOK <0|1>                                    f.slot_table_ok (the slot table of the poll cache is readable)
 //   SLOTTARGET <n>                                  f.grid_slot_target (the target of the running Grid slot: a fresh table that now says another value)
 //   PLAN <n>                                        f.plan_target (the plan's target changes while the lease runs)
-//   MARK                                            r1_target_stop_mark(): what the lease tick does just before it asks the wait (review FW-R2)
+//   MARK                                            r1_target_stop_mark(): what the lease tick does just before it asks the wait (review FW-R2); it counts the lease tick (review FW-R7)
 //   RUN <seconds>                                   advance one second at a time: CT sample, heartbeat, r1_target_stop_tick, r1_tick, bus operations
+//   SKIP <ms>                                       advance the clock WITHOUT running the one-second pass (the lease tick can fall in the second before the pass)
 //   WAIT                                            -> 0|1  r1_target_stop_wait()
 //   RAISE <live_a> <target_a> <restore 0|1>         -> <allowed 0|1> <reason>  r1_legacy_raise_230()
-//   STATE                                           -> <f4_state> <f4_pending> <done> <seen> <noted> <verified> <reg274> <not_verified_events> <latch> <wait_have> <applies_have>
+//   STATE                                           -> <f4_state> <f4_pending> <done> <seen> <noted> <verified> <reg274> <not_verified_events> <latch> <wait_have> <applies_have> <hold_ticks>
 //   LATCH                                           an owner stop (r1_stop_grid_charging OWNER_STOP): sets the recovery latch
 #include <cstdint>
 #include <cstdio>
@@ -151,6 +152,14 @@ void drive_io() {
   }
 }
 
+// the NOT_VERIFIED event can be written by the one-second pass or by the lease tick's mark (review FW-R7): count it once, wherever it came from
+void note_events() {
+  if (w.rt.ev_seq != w.last_ev_seq) {
+    w.last_ev_seq = w.rt.ev_seq;
+    if (std::strstr(w.rt.last_event, "NOT_VERIFIED") != nullptr) w.not_verified_events++;
+  }
+}
+
 void run_one_second() {
   w.now += 1000;
   w.ticks++;
@@ -161,10 +170,7 @@ void run_one_second() {
   r1_target_stop_tick(w.rt, w.f);
   r1_tick(w.rt, w.f);
   drive_io();
-  if (w.rt.ev_seq != w.last_ev_seq) {
-    w.last_ev_seq = w.rt.ev_seq;
-    if (std::strstr(w.rt.last_event, "NOT_VERIFIED") != nullptr) w.not_verified_events++;
-  }
+  note_events();
 }
 
 }  // namespace
@@ -213,11 +219,19 @@ int main() {
       std::printf("OK\n");
     } else if (cmd == "MARK") {
       r1_target_stop_mark(w.rt, w.f);
+      note_events();
       std::printf("OK\n");
     } else if (cmd == "RUN") {
       int s = 0;
       in >> s;
       for (int i = 0; i < s && i < 600; i++) run_one_second();
+      std::printf("OK\n");
+    } else if (cmd == "SKIP") {
+      unsigned long ms = 0;
+      in >> ms;
+      w.now += (uint32_t) ms;
+      w.f.now_ms = w.now;
+      w.f.epoch = 1797000000u + w.now / 1000u;
       std::printf("OK\n");
     } else if (cmd == "LATCH") {
       r1_stop_grid_charging(w.rt, w.f, "OWNER_STOP");
@@ -230,8 +244,8 @@ int main() {
       const LegacyRaise r = r1_legacy_raise_230(w.rt, w.f, (uint16_t) live, (uint16_t) target, restore != 0);
       std::printf("%d %u\n", r.allowed ? 1 : 0, (unsigned) r.reason);
     } else if (cmd == "STATE") {
-      std::printf("%u %d %d %d %d %d %u %d %d %d %d\n", (unsigned) w.rt.urm.f4.state, f4_pending(w.rt.urm.f4) ? 1 : 0, w.rt.target_stop_done ? 1 : 0, w.rt.target_seen ? 1 : 0, w.rt.target_stop_noted ? 1 : 0,
-                  r1_target_stop_verified(w.rt) ? 1 : 0, (unsigned) w.reg[274], w.not_verified_events, urm_latch(w.rt.urm) ? 1 : 0, w.rt.target_wait_have ? 1 : 0, w.rt.target_applies_have ? 1 : 0);
+      std::printf("%u %d %d %d %d %d %u %d %d %d %d %u\n", (unsigned) w.rt.urm.f4.state, f4_pending(w.rt.urm.f4) ? 1 : 0, w.rt.target_stop_done ? 1 : 0, w.rt.target_seen ? 1 : 0, w.rt.target_stop_noted ? 1 : 0,
+                  r1_target_stop_verified(w.rt) ? 1 : 0, (unsigned) w.reg[274], w.not_verified_events, urm_latch(w.rt.urm) ? 1 : 0, w.rt.target_wait_have ? 1 : 0, w.rt.target_applies_have ? 1 : 0, (unsigned) w.rt.target_hold_ticks);
     } else {
       std::printf("?\n");
     }

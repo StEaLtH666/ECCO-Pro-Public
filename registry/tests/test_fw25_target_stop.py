@@ -13,6 +13,11 @@ not apply" and ended the lease; the runtime now remembers (90 s at most, same pl
 the 1 s pass; the lease tick now notes it itself (r1_target_stop_mark), so a battery frame between the last pass and the tick is not missed. FW-R5 the 60 s bound counts from the first second of the lease at which the
 target was seen, not from the last fresh sighting, so a reading that flaps around the target cannot hold the lease longer. FW-R6 the "before the fix" check asserted nothing; it now does.
 
+ROUND 3 (26 Dec), FW-R7: that clock was never restarted, so ONE early reading at the target followed by a dip of about 45 s or more used the 60 s up and, when the battery really arrived, the lease ended at once and
+D7 was back (reproduced with dips of 55, 70 and 300 s). The 60 s now count only a CONTINUOUS stay at the target (the clock restarts when the reading leaves the target). The total is bounded by lease ticks: the
+lease tick's mark counts every tick that read the battery at the target and the wait answers "no" from the 17th such tick on (16 ticks = 4 minutes in all, whatever the reading does); a wait that ran out
+unverified is written once and is over for the lease. This suite proves the dips (55, 70, 300 s), the flapping bound, the counted ticks, the one-time event, and each line of the change by a broken copy.
+
 WHAT THIS PROVES, in four parts (nothing is installed, flashed or run live):
   [1] the REAL runtime in a host harness (registry/tests/fw25_target_stop_harness.cpp), second by second: the timeline of the wait, the unchanged 20 s debounce, the 60 s bound, the event, the cases that
       must NOT wait (target not below the slot's, lease not active or locked, slot table unknown, SOC below the target, a recovery latch), and the register 230 raise of a restore HELD while F4 runs;
@@ -76,7 +81,7 @@ def direct(exe: Path) -> list[str]:
 
         def state() -> dict:
             v = ask("STATE").split()
-            return dict(f4=int(v[0]), pending=int(v[1]), done=int(v[2]), seen=int(v[3]), noted=int(v[4]), verified=int(v[5]), reg274=int(v[6]), events=int(v[7]), latch=int(v[8]), wait_have=int(v[9]), applies_have=int(v[10]))
+            return dict(f4=int(v[0]), pending=int(v[1]), done=int(v[2]), seen=int(v[3]), noted=int(v[4]), verified=int(v[5]), reg274=int(v[6]), events=int(v[7]), latch=int(v[8]), wait_have=int(v[9]), applies_have=int(v[10]), hold=int(v[11]))
 
         def expect(name: str, cond: bool, detail: str = "") -> None:
             if not cond:
@@ -108,6 +113,11 @@ def direct(exe: Path) -> list[str]:
         ask("RUN 120")
         s = state()
         expect("B: F4 carries on and verifies later; the event was written once only", s["verified"] == 1 and s["events"] == 1 and s["reg274"] == 0, str(s))
+        # B2: the time bound of the stay is enforced by the wait itself, not only by the one-second pass that writes the event (the lease tick can fall in the second before the pass)
+        ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("SOC 60"), ask("RUN 59")
+        w59 = ask("WAIT")
+        ask("SKIP 2000")
+        expect("B2: 60 s into the stay the wait is over even before the one-second pass has run (nothing written yet)", w59 == "1" and ask("WAIT") == "0" and state()["events"] == 0 and state()["noted"] == 0, f"{w59} {state()}")
         # C: the stop does not apply (plan target at the slot's own target)
         ask("INIT 100 100 0"), ask("ACTIVE 1"), ask("SOC 100")
         ask("RUN 1")
@@ -187,15 +197,84 @@ def direct(exe: Path) -> list[str]:
         ask("RUN 6")
         w_b = ask("WAIT")
         expect("I2: the 60 s bound counts from the mark (held at 59 s, released at 65 s)", w_a == "1" and w_b == "0", f"{w_a} {w_b} {state()}")
-        # J (review FW-R5): a reading that flaps around the target cannot hold the lease longer than 60 s from the FIRST sighting
+        # J (review FW-R5 and FW-R7): a reading that flaps around the target. Every stay at the target has its own 60 s (these are 10 s long, so the stop is never asked), and the lease ticks (every 15 s: MARK, then
+        # WAIT) are held only 16 times in all: the 17th lease tick at the target ends the lease, whatever the reading does, and the event is written once
         ask("INIT 60 100 30"), ask("ACTIVE 1")
-        waits = []
-        for _c in range(6):
+        waits, evs = [], []
+        for _c in range(20):
             ask("SOC 60"), ask("RUN 10")
+            ask("MARK")
             waits.append(ask("WAIT"))
+            evs.append(state()["events"])
             ask("SOC 59"), ask("RUN 5")
         s = state()
-        expect("J: flapping 10 s at the target, 5 s below: held until 60 s after the FIRST sighting, then released for good, one event", waits == ["1", "1", "1", "1", "0", "0"] and s["events"] == 1, f"{waits} {s}")
+        expect("J: flapping 10 s at the target, 5 s below: the lease is held at 16 lease ticks, then released for good, the event is written at the 17th tick (once), every tick counted", waits == ["1"] * 16 + ["0"] * 4 and evs == [0] * 16 + [1] * 4 and s["events"] == 1 and s["hold"] == 20 and s["noted"] == 1, f"{waits} {evs} {s}")
+        # J1: stays of 1 s only (the stop is never asked): the same bound
+        ask("INIT 60 100 30"), ask("ACTIVE 1")
+        waits = []
+        for _c in range(20):
+            ask("SOC 60"), ask("RUN 1"), ask("MARK")
+            waits.append(ask("WAIT"))
+            ask("SOC 59"), ask("RUN 14")
+        expect("J1: a one second stay at the target at every lease tick (the pass sees it for one second only) is held at 16 ticks and not at the 17th", waits == ["1"] * 16 + ["0"] * 4 and state()["events"] == 1, f"{waits} {state()}")
+        # J2 (review FW-R7): ONE early stay at the target (15 s, so the 20 s debounce is not reached), a dip of 55, 70 or 300 s, then the battery really arrives: the lease is held again and the stop happens
+        for dip in (55, 70, 300):
+            ask("INIT 60 100 0"), ask("ACTIVE 1"), ask("SOC 60"), ask("RUN 15"), ask("MARK")
+            w_early = ask("WAIT")
+            ask("SOC 59"), ask("RUN " + str(dip))
+            expect(f"J2 dip {dip}: the dip released the stay (nothing is asked, the wait clock is gone)", state()["done"] == 0 and state()["wait_have"] == 0 and state()["seen"] == 0, str(state()))
+            ask("SOC 60"), ask("RUN 15"), ask("MARK")
+            w_arrive = ask("WAIT")
+            held = []
+            for _k in range(8):
+                ask("RUN 15"), ask("MARK")
+                held.append((ask("WAIT"), state()["verified"]))
+                if state()["verified"]:
+                    break
+            s = state()
+            expect(f"J2 dip {dip}: held at the early reading and held again when the battery arrives (a new stay with its own 60 s), the stop is asked and VERIFIED, nothing noted",
+                   w_early == "1" and w_arrive == "1" and s["verified"] == 1 and s["reg274"] == 0 and s["events"] == 0 and s["noted"] == 0 and all(w == "1" for w, v in held if not v), f"{w_early} {w_arrive} {held} {s}")
+        # J3 (review FW-R7): a wait that ran out unverified is over for the lease: a later stay does not wait again (the table is unknown, so the stop was never asked and the 60 s of the stay ran out)
+        ask("INIT 60 100 0"), ask("ACTIVE 1"), ask("SOC 60"), ask("RUN 3"), ask("SLOTOK 0"), ask("RUN 60")
+        s = state()
+        expect("J3: the first stay ran out unverified (60 s, the stop could not be asked on an unknown table): the event is written once and the wait is over", s["noted"] == 1 and s["events"] == 1 and s["done"] == 0 and ask("WAIT") == "0", str(s))
+        ask("SOC 59"), ask("RUN 2"), ask("SOC 60"), ask("RUN 1"), ask("MARK")
+        expect("J3: ... a new stay does not wait again (the NOT_VERIFIED of the lease was written; the lease ends as before)", ask("WAIT") == "0" and state()["events"] == 1 and state()["wait_have"] == 1, str(state()))
+        # J4: every lease tick at the target is counted, also after the stop was asked
+        ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("SOC 60")
+        for _k in range(6):
+            ask("RUN 15"), ask("MARK")
+        s = state()
+        expect("J4: six lease ticks at the target are six counts, also after the stop was asked (the bound of 16 holds whatever the state of the stop)", s["hold"] == 6 and s["done"] == 1, str(s))
+        # J5: the counter is per lease: it is cleared when the lease closes, so the next lease gets its own 16 ticks
+        ask("ACTIVE 0"), ask("RUN 2")
+        expect("J5: the lease closes: the counter and the stay are cleared", state()["hold"] == 0 and state()["wait_have"] == 0, str(state()))
+        ask("ACTIVE 1"), ask("SOC 60"), ask("RUN 3"), ask("MARK")
+        expect("J5: the next lease counts from one again and waits", state()["hold"] == 1 and ask("WAIT") == "1", str(state()))
+        # J7: the count saturates at 255 (it never wraps round to a small number that would hold the lease again)
+        ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("SOC 60"), ask("RUN 2")
+        for _k in range(300):
+            ask("MARK")
+        expect("J7: 300 lease ticks at the target: the count stops at 255 and the wait is over", state()["hold"] == 255 and ask("WAIT") == "0", str(state()))
+        # J8: the bound of 16 lease ticks does not depend on the event: when the 17th tick finds the stop not applicable (the table unknown for longer than its memory) no event is written, and the wait is
+        # nevertheless over once the table is back
+        ask("INIT 60 100 30"), ask("ACTIVE 1")
+        for _c in range(16):
+            ask("SOC 60"), ask("RUN 10"), ask("MARK")
+            ask("SOC 59"), ask("RUN 5")
+        ask("SLOTOK 0"), ask("RUN 100")
+        ask("SOC 60"), ask("RUN 3"), ask("MARK")
+        w17 = ask("WAIT")
+        ask("SLOTOK 1"), ask("RUN 3")
+        expect("J8: the 17th lease tick at the target with an unknown table writes no event, and the wait is still over when the table is back (the count is the bound, not the event)",
+               w17 == "0" and state()["hold"] == 17 and state()["events"] == 0 and state()["noted"] == 0 and ask("WAIT") == "0", f"{w17} {state()}")
+        # J6: the mark counts only a tick of an open, unlocked lease with a plan target
+        ask("INIT 60 100 0"), ask("ACTIVE 0"), ask("SOC 60"), ask("RUN 2"), ask("MARK")
+        expect("J6: no active lease: the mark counts nothing", state()["hold"] == 0, str(state()))
+        ask("INIT 60 100 0"), ask("ACTIVE 1"), ask("LOCKED 1"), ask("SOC 60"), ask("RUN 2"), ask("MARK")
+        expect("J6: a locked lease: the mark counts nothing", state()["hold"] == 0, str(state()))
+        ask("INIT 0 100 0"), ask("ACTIVE 1"), ask("SOC 60"), ask("RUN 2"), ask("MARK")
+        expect("J6: no plan target: the mark counts nothing", state()["hold"] == 0, str(state()))
         # K: a change of the plan's target restarts the wait
         ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("SOC 80")
         ask("RUN 10")
@@ -335,7 +414,7 @@ class Rig:
 
     def state(self) -> dict:
         v = self.cosim.ask("STATE").split()
-        return dict(f4=int(v[0]), pending=int(v[1]), done=int(v[2]), seen=int(v[3]), noted=int(v[4]), verified=int(v[5]), reg274=int(v[6]), events=int(v[7]), latch=int(v[8]), wait_have=int(v[9]), applies_have=int(v[10]))
+        return dict(f4=int(v[0]), pending=int(v[1]), done=int(v[2]), seen=int(v[3]), noted=int(v[4]), verified=int(v[5]), reg274=int(v[6]), events=int(v[7]), latch=int(v[8]), wait_have=int(v[9]), applies_have=int(v[10]), hold=int(v[11]))
 
     def writes230(self):
         return [v[0] for k, a, v, o in self.sim.modbus_log if k == "write" and a == 230]
@@ -384,6 +463,38 @@ def clean_night(r, lg) -> bool:
         return False
     s = next(s for i, a, st_, s, rr, gh in lg if i == first_end)
     return s["verified"] == 1 and s["reg274"] == 0 and r.status() == gm.kStatusRestoredOk and r.g["gentle_snapshot_valid"] is False and r.writes230() == [150, 185] and r.state()["events"] == 0
+
+
+def dip_night(fw, exe, dip_steps, plan_target=60, slot_target=100, fail_reads=0, max_ticks=14):
+    """The night of review FW-R7: ONE early lease tick at the target (the battery reads at the target for 15 s: the 20 s debounce is not reached), then the battery reads one point below it for the lease ticks of
+    dip_steps (seconds each), then it really arrives and stays. Returns the rig and the log of the ticks after the dip, like night()."""
+    r = Rig(fw, exe, plan_target, slot_target, fail_reads)
+    pre = float(plan_target - 5)
+    r.tele(soc=pre)
+    r.start()
+    assert r.g["gentle_active_persisted"], r.status()
+    r.plan(150)
+    r.step(15, soc=pre)
+    assert r.writes230() == [150], r.writes230()
+    r.step(15, soc=pre)
+    r.step(15, soc=float(plan_target))
+    assert r.lease_active() and r.state()["seen"] == 1 and r.state()["done"] == 0, (r.lease_active(), r.state())   # the early reading is held, the stop is not yet asked
+    for s in dip_steps:
+        r.step(s, soc=float(plan_target - 1))
+        assert r.lease_active(), (s, r.status())
+    log = []
+    for i in range(max_ticks):
+        r.step(15, soc=float(plan_target))
+        st = r.state()
+        log.append((i + 1, r.lease_active(), r.status(), st, bool(r.g["gentle_restore_requested"]), bool(r.g["r1_gate_held"])))
+        if not r.g["gentle_snapshot_valid"]:
+            break
+    r.cosim.ask("ACTIVE 0")
+    r.cosim.ask("RUN 60")
+    return r, log
+
+
+DIPS = {55: (15, 15, 15, 10), 70: (15, 15, 15, 15, 10), 300: tuple([15] * 20)}
 
 
 def main() -> None:
@@ -489,21 +600,28 @@ def main() -> None:
         check("J7 the first frame at the target lands after the runtime's last pass and before the lease tick: the lease is held at that tick and the stop happens (the old text ended the lease there)",
               clean_night(r7, l7) and l7[0][1] is True, str([(i, a, s["done"], s["verified"], s["reg274"]) for i, a, st_, s, rr, gh in l7]))
         r7.close()
-        # J8 (review FW-R5, joined): the first reading at the target, then below, then back: the lease is never held beyond 60 s from the first sighting
+        # J8 (review FW-R5 and FW-R7, joined): the battery reads at the target, one point below it, at the target ... for ever: every stay is its own 60 s, and the lease is held for 16 lease ticks at the target in all
+        # (32 ticks of the night here): the 17th tick at the target ends the lease, whatever the reading does (before FW-R7 the lease ended at the 4th tick of a flapping reading and, with a dip, at once)
         r8 = Rig(fix_fw, exe, 60, 100, 40)
         r8.tele(soc=55.0)
         r8.start()
         r8.plan(150)
         r8.step(15, soc=55.0)
         ends = []
-        for k in range(8):
+        for k in range(40):
             r8.step(15, soc=60.0 if k % 2 == 0 else 58.0)
             ends.append(r8.lease_active())
             if not r8.g["gentle_snapshot_valid"]:
                 break
-        check("J8 a reading that flaps around the target (60, 58, 60, 58 ...) never holds the lease beyond 60 s of the first sighting: the lease has ended by the 6th tick at the latest",
-              len(ends) <= 6 and ends[-1] is False, str(ends))
+        check("J8 a reading that flaps around the target (60, 58, 60, 58 ...) holds the lease for 16 lease ticks at the target and not one more: it is active up to the 32nd step and has ended at the 33rd (the 17th reading at the target); the NOT_VERIFIED event was written once",
+              len(ends) >= 33 and all(ends[:32]) and ends[32] is False and r8.state()["events"] == 1, f"{ends} {r8.state()}")
         r8.close()
+        # J9 (review FW-R7, joined): one early reading at the target, a dip of 55, 70 or 300 s, then the battery really arrives: the lease is held again, the stop happens, the night ends cleanly
+        for dip, steps in DIPS.items():
+            r9, l9 = dip_night(fix_fw, exe, steps)
+            check(f"J9 early reading at the target, then a dip of {dip} s, then the battery arrives: the lease is held again at the first tick and ends only after the Grid tick is cleared and F4 is VERIFIED (the exact restore, nothing noted)",
+                  clean_night(r9, l9) and l9[0][1] is True, str([(i, a, s["done"], s["verified"], s["reg274"], s["hold"]) for i, a, st_, s, rr, gh in l9]))
+            r9.close()
 
         print("[3] mutation")
         survivors = []
@@ -550,11 +668,27 @@ def main() -> None:
                 if not killed:
                     survivors.append("the joined night with a slow stop and an unknown slot table at the second tick survives the removal of the memory")
             H.cleanup(inc)
+        # the runtime that does not restart the stay when the reading leaves the target (the build before FW-R7): the joined dip nights must fail
+        stay_old = "    rt.target_wait_have = false;  // FW-R7: the stay at the target is over: the next sighting starts a new stay with its own 60 s\n    rt.target_seen = false;\n    return false;\n  }\n  r1_target_note_seen(rt, f);"
+        if src.count(stay_old) != 1:
+            survivors.append("the stay-restart text does not occur exactly once (stale test)")
+        else:
+            inc = H.private_copy(tmp, "stayj")
+            H.mutate(inc, "ecco_r1_runtime.h", stay_old, "    rt.target_seen = false;\n    return false;\n  }\n  r1_target_note_seen(rt, f);")
+            sexe = tmp / "stayj.exe"
+            br = H.build(cxx, HERE / "fw25_target_stop_harness.cpp", [inc], sexe)
+            if br.returncode == 0:
+                for dip, steps in DIPS.items():
+                    rm, lm = dip_night(fix_fw, sexe, steps)
+                    killed = not clean_night(rm, lm)
+                    rm.close()
+                    if not killed:
+                        survivors.append(f"the joined dip night of {dip} s survives the removal of the stay restart")
+            H.cleanup(inc)
         mutants = [
-            ("a locked lease still waits", "  if (!f.gentle_active || f.gentle_locked) return false;\n  if (!rt.target_seen", "  if (!f.gentle_active) return false;\n  if (!rt.target_seen"),
-            ("the wait does not look at the target", "  if (!rt.target_seen || !r1_planned_stop_applies_or_remembered(rt, f)) return false;\n  if (urm_latch", "  if (!r1_planned_stop_applies_or_remembered(rt, f)) return false;\n  if (urm_latch"),
-            ("the wait ignores whether the stop applies", "  if (!rt.target_seen || !r1_planned_stop_applies_or_remembered(rt, f)) return false;\n  if (urm_latch", "  if (!rt.target_seen) return false;\n  if (urm_latch"),
-            ("the wait holds under the recovery latch and episode", "  if (urm_latch(rt.urm) || rt.urm.stage != UST_IDLE) return false;\n  if (!rt.target_wait_have", "  if (!rt.target_wait_have"),
+            ("a locked lease still waits", "  if (!f.gentle_active || f.gentle_locked) return false;\n  if (!r1_planned_stop_applies_or_remembered(rt, f)) return false;", "  if (!f.gentle_active) return false;\n  if (!r1_planned_stop_applies_or_remembered(rt, f)) return false;"),
+            ("the wait ignores whether the stop applies", "  if (!r1_planned_stop_applies_or_remembered(rt, f)) return false;  // (a stay at the target is open exactly when target_wait_have is set: it is set and cleared together with target_seen)\n", ""),
+            ("the wait holds under the recovery latch and episode", "  if (urm_latch(rt.urm) || rt.urm.stage != UST_IDLE) return false;\n  if (rt.target_stop_noted", "  if (rt.target_stop_noted"),
             ("the wait has no time bound", "  if (!rt.target_wait_have || rt.target_wait_plan != f.plan_target || elapsed_ms(f.now_ms, rt.target_wait_start_ms) >= kTargetStopWaitS * 1000u) return false;\n  return !r1_target_stop_verified(rt);", "  return !r1_target_stop_verified(rt);"),
             ("the bound counts from the last sighting, not the first (review FW-R5)", "elapsed_ms(f.now_ms, rt.target_wait_start_ms) >= kTargetStopWaitS * 1000u) return false;\n  return !r1_target_stop_verified(rt);", "elapsed_ms(f.now_ms, rt.target_seen_ms) >= kTargetStopWaitS * 1000u) return false;\n  return !r1_target_stop_verified(rt);"),
             ("the wait clock restarts at every sighting (review FW-R5)", "  if (!rt.target_wait_have || rt.target_wait_plan != f.plan_target) {\n    rt.target_wait_have = true;", "  if (true) {\n    rt.target_wait_have = true;"),
@@ -566,16 +700,30 @@ def main() -> None:
             ("the memory beats a fresh table that says no", '  if (f.slot_table_ok) return false;  // a fresh table that says "no" is believed at once', "  if (false) return false;"),
             ("a fresh no does not erase the memory", "  } else if (f.slot_table_ok) {\n    rt.target_applies_have = false;\n  }", "  }"),
             ("a closed lease keeps its memory", "  if (!f.gentle_active) {\n    rt.target_applies_have = false;\n    return;\n  }", "  if (!f.gentle_active) {\n    return;\n  }"),
-            ("a closed lease keeps its wait clock", "  if (!f.gentle_active) {\n    rt.target_wait_have = false;\n    rt.target_stop_done = false;", "  if (!f.gentle_active) {\n    rt.target_stop_done = false;"),
+            ("a closed lease keeps its wait clock", "  if (!f.gentle_active) {\n    rt.target_wait_have = false;\n    rt.target_hold_ticks = 0;\n    rt.target_stop_done = false;", "  if (!f.gentle_active) {\n    rt.target_hold_ticks = 0;\n    rt.target_stop_done = false;"),
             ("F4 is asked on the memory of the table", "  if (!r1_planned_stop_applies(f)) return false;\n  rt.target_stop_done = true;", "  if (!r1_planned_stop_applies_or_remembered(rt, f)) return false;\n  rt.target_stop_done = true;"),
-            ("the mark notes nothing", "  if (!f.gentle_active || f.gentle_locked || rt.target_stop_done || f.plan_target == 0) return;\n  r1_target_note_seen(rt, f);", "  if (!f.gentle_active || f.gentle_locked || rt.target_stop_done || f.plan_target == 0) return;\n  (void) rt;"),
-            ("the mark works on a locked lease", "  if (!f.gentle_active || f.gentle_locked || rt.target_stop_done || f.plan_target == 0) return;", "  if (!f.gentle_active || rt.target_stop_done || f.plan_target == 0) return;"),
-            ("the mark works without a lease", "  if (!f.gentle_active || f.gentle_locked || rt.target_stop_done || f.plan_target == 0) return;", "  if (f.gentle_locked || rt.target_stop_done || f.plan_target == 0) return;"),
+            ("the mark notes nothing", "  if (rt.target_stop_done) return;\n  r1_target_note_seen(rt, f);\n}", "  if (rt.target_stop_done) return;\n  (void) rt;\n}"),
+            ("the mark works on a locked lease", "  if (!f.gentle_active || f.gentle_locked || f.plan_target == 0) return;\n  if (rt.target_hold_ticks < 255)", "  if (!f.gentle_active || f.plan_target == 0) return;\n  if (rt.target_hold_ticks < 255)"),
+            ("the mark works without a lease", "  if (!f.gentle_active || f.gentle_locked || f.plan_target == 0) return;\n  if (rt.target_hold_ticks < 255)", "  if (f.gentle_locked || f.plan_target == 0) return;\n  if (rt.target_hold_ticks < 255)"),
+            ("the mark works without a plan target", "  if (!f.gentle_active || f.gentle_locked || f.plan_target == 0) return;\n  if (rt.target_hold_ticks < 255)", "  if (!f.gentle_active || f.gentle_locked) return;\n  if (rt.target_hold_ticks < 255)"),
             ("the bound is ten minutes", "constexpr uint32_t kTargetStopWaitS = 60;", "constexpr uint32_t kTargetStopWaitS = 600;"),
             ("the wait goes on after the stop is verified", "  return !r1_target_stop_verified(rt);\n}\ninline bool r1_target_stop_tick", "  return true;\n}\ninline bool r1_target_stop_tick"),
-            ("a stop that is not verified is not noted", "    rt.target_stop_noted = true;\n    r1_event(", "    rt.target_stop_noted = true;\n    if (false) r1_event("),
+            ("a stop that is not verified is not noted", "    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified in 60 s", "    rt.target_stop_noted = true;\n    if (false) r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified in 60 s"),
             ("the event is written on every second", "  if (rt.target_seen && !rt.target_stop_noted && r1_planned_stop_applies_or_remembered(rt, f)", "  if (rt.target_seen && r1_planned_stop_applies_or_remembered(rt, f)"),
             ("the debounce of the stop is two seconds", "constexpr uint32_t kTargetStopDebounceS = 20;", "constexpr uint32_t kTargetStopDebounceS = 2;"),
+            ("a dip below the target does not restart the stay (review FW-R7)", "    rt.target_wait_have = false;  // FW-R7: the stay at the target is over: the next sighting starts a new stay with its own 60 s\n    rt.target_seen = false;", "    rt.target_seen = false;"),
+            ("the mark does not count lease ticks (review FW-R7)", "  if (rt.target_hold_ticks < 255) rt.target_hold_ticks++;\n", ""),
+            ("the count is not saturated", "  if (rt.target_hold_ticks < 255) rt.target_hold_ticks++;\n", "  rt.target_hold_ticks++;\n"),
+            ("the mark counts only before the stop was asked", "  if (rt.target_hold_ticks < 255) rt.target_hold_ticks++;\n  if (rt.target_hold_ticks > kTargetHoldMaxTicks", "  if (!rt.target_stop_done && rt.target_hold_ticks < 255) rt.target_hold_ticks++;\n  if (rt.target_hold_ticks > kTargetHoldMaxTicks"),
+            ("the total of held lease ticks is not bounded (review FW-R7)", "  if (rt.target_stop_noted || rt.target_hold_ticks > kTargetHoldMaxTicks) return false;", "  if (rt.target_stop_noted) return false;"),
+            ("a wait that ran out unverified is not over for the lease (review FW-R7)", "  if (rt.target_stop_noted || rt.target_hold_ticks > kTargetHoldMaxTicks) return false;", "  if (rt.target_hold_ticks > kTargetHoldMaxTicks) return false;"),
+            ("the budget is 17 lease ticks", "constexpr uint8_t kTargetHoldMaxTicks = 16;", "constexpr uint8_t kTargetHoldMaxTicks = 17;"),
+            ("the budget is 15 lease ticks", "constexpr uint8_t kTargetHoldMaxTicks = 16;", "constexpr uint8_t kTargetHoldMaxTicks = 15;"),
+            ("the budget is 100 lease ticks", "constexpr uint8_t kTargetHoldMaxTicks = 16;", "constexpr uint8_t kTargetHoldMaxTicks = 100;"),
+            ("the budget is off by one (the 16th tick is not held)", "rt.target_hold_ticks > kTargetHoldMaxTicks) return false;", "rt.target_hold_ticks >= kTargetHoldMaxTicks) return false;"),
+            ("the spent budget is not written (review FW-R7)", "    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified after 16", "    rt.target_stop_noted = true;\n    if (false) r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified after 16"),
+            ("the spent budget is written one tick early", "  if (rt.target_hold_ticks > kTargetHoldMaxTicks && !rt.target_stop_noted", "  if (rt.target_hold_ticks >= kTargetHoldMaxTicks && !rt.target_stop_noted"),
+            ("a closed lease keeps its tick count (review FW-R7)", "    rt.target_wait_have = false;\n    rt.target_hold_ticks = 0;\n", "    rt.target_wait_have = false;\n"),
         ]
         for i, (desc, old, new) in enumerate(mutants):
             if src.count(old) != 1:
@@ -595,7 +743,7 @@ def main() -> None:
             H.cleanup(inc)
             if not killed:
                 survivors.append(desc)
-        check(f"every one of {len(mutants) + 4} single-line mutants (3 of the lease tick and the joined night, {len(mutants) + 1} of the runtime header) is killed", not survivors, "survivors: " + "; ".join(survivors))
+        check(f"every one of {len(mutants) + 5} single-line mutants (3 of the lease tick and the joined night, {len(mutants) + 2} of the runtime header) is killed", not survivors, "survivors: " + "; ".join(survivors))
     finally:
         H.cleanup(tmp)
     CHK.finish("fw25 D7: the planned stop at the target gets its chance (real runtime + real lease tick + held restore + mutants)")

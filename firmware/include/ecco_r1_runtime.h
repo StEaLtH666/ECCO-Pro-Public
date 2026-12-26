@@ -367,9 +367,10 @@ struct R1Runtime {
   bool target_stop_noted = false;  // fw25 (D7): the "not verified within the wait" event was written once for the open lease
   bool target_seen = false;
   uint32_t target_seen_ms = 0;
-  bool target_wait_have = false;       // fw25 (FW-R5): the wait of the open lease for its planned stop has started: the first second the plan target was seen (kept while the reading flaps; cleared only when the lease closes or the plan target changes) ...
-  uint32_t target_wait_start_ms = 0;   // ... at this uptime: the 60 s bound counts from here ...
+  bool target_wait_have = false;       // fw25 (FW-R5, FW-R7): the wait of the open lease for its planned stop has started: the first second of the CURRENT stay at the plan target (cleared when the reading leaves the target, when the plan target changes and when the lease closes) ...
+  uint32_t target_wait_start_ms = 0;   // ... at this uptime: the 60 s bound of one stay counts from here ...
   uint8_t target_wait_plan = 0;        // ... for this plan target
+  uint8_t target_hold_ticks = 0;       // fw25 (FW-R7): the lease ticks of the open lease that read the battery at the plan target (r1_target_stop_mark counts each one); at most kTargetHoldMaxTicks of them are ever held
   bool target_applies_have = false;    // fw25 (FW-R1): the planned stop applied on the last FRESH slot table of the open lease (the table is briefly unknown while the 60 s settings poll runs) ...
   uint32_t target_applies_ms = 0;      // ... at this uptime ...
   uint8_t target_applies_plan = 0;     // ... for this plan target
@@ -1325,23 +1326,33 @@ inline bool r1_planned_stop_applies(const R1Facts &f) { return f.slot_table_ok &
 //
 // fw25 (D7, owner roadmap AUTO_DUMP_SURPLUS_FIRST.md 1.2 and 4.4): THE LEASE'S OWN END USED TO BEAT THIS STOP. The lease's tick (every 15 s) ends the lease as soon as it reads the SOC at the plan target
 // (R_END_TARGET_REACHED); gentle_active then turns false and the debounce above starts over, so the planned stop was never asked while the 20 s were counting and the slot (Grid tick, target above the plan's)
-// went on charging. Now the lease HOLDS that one end (r1_target_stop_wait, called by the lease's tick) from the first second the target is seen until F4 is VERIFIED or kTargetStopWaitS (60 s) have passed,
+// went on charging. Now the lease HOLDS that one end (r1_target_stop_wait, called by the lease's tick) from the first second of a continuous stay at the target until F4 is VERIFIED or kTargetStopWaitS (60 s of that stay) have passed (at most kTargetHoldMaxTicks lease ticks in all, FW-R7),
 // whichever comes first. Every other end (the owner's END, the lease timer, lost telemetry, a lost plan, a latch or recovery episode) is untouched. Not verified in time: the lease ends exactly as before and an
 // event is written once ("NOT_VERIFIED"); F4 itself carries on and an F4 that stays UNCONFIRMED raises its existing owner alert. Where the planned stop does not apply (plan target at or above the slot's own
 // target, an unknown slot, no clock) nothing is held at all.
 inline bool r1_target_stop_verified(const R1Runtime &rt) {
   return rt.target_stop_done && !f4_pending(rt.urm.f4) && rt.urm.f4.state == F4_VERIFIED && rt.urm.f4.reason == F4R_TARGET_REACHED;
 }
-// fw25 review fixes (FW-R1, FW-R2, FW-R5). The wait still ends 60 s after the FIRST sighting of the target at the latest, whatever happens; no gate, latch or lock is touched:
+// fw25 review fixes (FW-R1, FW-R2, FW-R5, FW-R7). One stay at the target holds the lease for 60 s at the latest and one lease for 16 lease ticks in all, whatever happens; no gate, latch or lock is touched:
 //   FW-R1  the slot table of the poll cache is unknown for about 6 s of every 60 s (slot_table_ok is false while the settings poll runs). A lease tick that fell in that window saw "the stop does not apply"
 //          and ended the lease before the 20 s were over. The runtime now REMEMBERS, for the open lease, that the stop applied on the last FRESH table (r1_target_remember, once a second, same plan target,
 //          at most kTargetAppliesMemoryMs old); the wait may use that memory while the table is briefly unknown. A fresh table that says "does not apply" is believed at once. The stop itself is still
 //          asked only on a FRESH table (r1_target_stop_tick uses r1_planned_stop_applies, never the memory).
 //   FW-R2  the 1 s pass notes the target as seen; a battery frame that lands between its last pass and the lease's 15 s tick was missed, and nothing waited. The lease tick itself now notes the target as
 //          seen (r1_target_stop_mark) just before it asks the wait, from the same facts.
-//   FW-R5  the 60 s bound is counted from the FIRST second of this lease at which the target was seen (target_wait_start_ms: kept while a reading flaps below and above the target, cleared only when the
-//          lease closes or the plan target changes), not from the last time the 1 s pass saw it afresh, so the lease is never held longer than 60 s in all.
+//   FW-R5  the 60 s bound was first counted from the FIRST second of the lease at which the target was seen, kept while a reading flaps, so that a flapping reading could not hold the lease for ever.
+//   FW-R7  ... but that clock was never restarted: one early reading at the target followed by a dip of about 45 s or more used the 60 s up, and when the battery really arrived the lease ended at once and D7
+//          was back (reproduced with dips of 55, 70 and 300 s). Now the 60 s count only a CONTINUOUS stay at the target: target_wait_start_ms is cleared when the reading leaves the target (a reading below it,
+//          or no fresh reading), so the next sighting starts a new stay with its own 60 s. The total is bounded by lease ticks instead of seconds, which is what costs charging beyond the target:
+//            * one stay holds the lease for at most 60 s (the clock of the stay; it also ends at once when the plan target changes, the stop is verified, a latch or episode starts, the lease is locked or the
+//              slot table says the stop does not apply);
+//            * one LEASE holds it for at most kTargetHoldMaxTicks (16) lease ticks in all. r1_target_stop_mark counts EVERY lease tick that read the battery at the target (once per 15 s tick, before the wait
+//              is asked, never reset inside the lease, saturating at 255); r1_target_stop_wait answers false from the 17th such tick on. Held ticks never exceed counted ticks, so the lease is never held for more
+//              than 16 x 15 s = 4 minutes beyond its first end at the target, whatever the reading does (dips of any length cost nothing, because the ticks below the target are not counted: the lease just goes on
+//              as it always did while the battery is below the target). The counter is cleared only when the lease closes;
+//            * a wait that ran out unverified (the 60 s of a stay, or the 16 ticks) is written once as the NOT_VERIFIED event and is over for the lease: a later stay does not wait again.
 constexpr uint32_t kTargetAppliesMemoryMs = 90000;
+constexpr uint8_t kTargetHoldMaxTicks = 16;
 inline bool r1_planned_stop_applies_or_remembered(const R1Runtime &rt, const R1Facts &f) {
   if (r1_planned_stop_applies(f)) return true;
   if (f.slot_table_ok) return false;  // a fresh table that says "no" is believed at once
@@ -1371,15 +1382,23 @@ inline void r1_target_note_seen(R1Runtime &rt, const R1Facts &f) {
     rt.target_wait_plan = f.plan_target;
   }
 }
-// The lease tick has just read the battery at the plan target (its own, fresh reading): note the target as seen now, so the wait below does not depend on the 1 s pass having seen the same frame.
+// The lease tick has just read the battery at the plan target (its own, fresh reading): count the tick (FW-R7: the lease's budget of held ticks) and note the target as seen now, so the wait below does not
+// depend on the 1 s pass having seen the same frame. The tick is counted even when the stop was already asked (the bound of 16 ticks holds whatever the state of the stop); the stay is noted only before it.
 inline void r1_target_stop_mark(R1Runtime &rt, const R1Facts &f) {
-  if (!f.gentle_active || f.gentle_locked || rt.target_stop_done || f.plan_target == 0) return;
+  if (!f.gentle_active || f.gentle_locked || f.plan_target == 0) return;
+  if (rt.target_hold_ticks < 255) rt.target_hold_ticks++;
+  if (rt.target_hold_ticks > kTargetHoldMaxTicks && !rt.target_stop_noted && !r1_target_stop_verified(rt) && r1_planned_stop_applies_or_remembered(rt, f)) {
+    rt.target_stop_noted = true;
+    r1_event(rt, f.now_ms, "F4", "TARGET_REACHED", "NOT_VERIFIED", "planned stop not verified after 16 lease ticks at the target: the lease ends as before");
+  }
+  if (rt.target_stop_done) return;
   r1_target_note_seen(rt, f);
 }
 inline bool r1_target_stop_wait(const R1Runtime &rt, const R1Facts &f) {
   if (!f.gentle_active || f.gentle_locked) return false;
-  if (!rt.target_seen || !r1_planned_stop_applies_or_remembered(rt, f)) return false;
+  if (!r1_planned_stop_applies_or_remembered(rt, f)) return false;  // (a stay at the target is open exactly when target_wait_have is set: it is set and cleared together with target_seen)
   if (urm_latch(rt.urm) || rt.urm.stage != UST_IDLE) return false;
+  if (rt.target_stop_noted || rt.target_hold_ticks > kTargetHoldMaxTicks) return false;  // FW-R7: the wait of this lease is over (it ran out unverified once, or 16 lease ticks were held)
   if (!rt.target_wait_have || rt.target_wait_plan != f.plan_target || elapsed_ms(f.now_ms, rt.target_wait_start_ms) >= kTargetStopWaitS * 1000u) return false;
   return !r1_target_stop_verified(rt);
 }
@@ -1387,6 +1406,7 @@ inline bool r1_target_stop_tick(R1Runtime &rt, const R1Facts &f) {
   r1_target_remember(rt, f);
   if (!f.gentle_active) {
     rt.target_wait_have = false;
+    rt.target_hold_ticks = 0;
     rt.target_stop_done = false;
     rt.target_stop_noted = false;
     rt.target_seen = false;
@@ -1399,6 +1419,7 @@ inline bool r1_target_stop_tick(R1Runtime &rt, const R1Facts &f) {
   }
   if (rt.target_stop_done) return false;
   if (!f.soc_ok || f.plan_target == 0 || f.soc < f.plan_target) {
+    rt.target_wait_have = false;  // FW-R7: the stay at the target is over: the next sighting starts a new stay with its own 60 s
     rt.target_seen = false;
     return false;
   }
