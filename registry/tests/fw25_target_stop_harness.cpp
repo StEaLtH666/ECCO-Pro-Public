@@ -18,6 +18,8 @@
 //   RAISE <live_a> <target_a> <restore 0|1>         -> <allowed 0|1> <reason>  r1_legacy_raise_230()
 //   STATE                                           -> <f4_state> <f4_pending> <done> <seen> <noted> <verified> <reg274> <not_verified_events> <latch> <wait_have> <applies_have> <hold_ticks>
 //   LATCH                                           an owner stop (r1_stop_grid_charging OWNER_STOP): sets the recovery latch
+//   DURLOST                                         the unreadable recovery store of a boot (durable_lost): the latch is set while the recovery machine stays IDLE (review P96FW2-2)
+//   STAGE                                           -> <recovery machine stage> (0 = IDLE)
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -236,6 +238,13 @@ int main() {
     } else if (cmd == "LATCH") {
       r1_stop_grid_charging(w.rt, w.f, "OWNER_STOP");
       std::printf("OK\n");
+    } else if (cmd == "DURLOST") {
+      // the state a boot with an unreadable recovery store leaves (urm_boot, RL_READ_ERROR): the recovery machine stays IDLE and the latch is SET (urm_latch is true through durable_lost alone), so a
+      // later trigger only coalesces and never moves the stage (review P96FW2-2: a latch with an idle stage, to prove the latch checks of the mark and the wait alone)
+      w.rt.urm.durable_lost = true;
+      std::printf("OK\n");
+    } else if (cmd == "STAGE") {
+      std::printf("%u\n", (unsigned) w.rt.urm.stage);
     } else if (cmd == "WAIT") {
       std::printf("%d\n", r1_target_stop_wait(w.rt, w.f) ? 1 : 0);
     } else if (cmd == "RAISE") {

@@ -24,7 +24,7 @@ night J10 and ten broken copies).
 
 ROUND 5 (26 Dec, independent review of the residual commits), P96FW-3: an older narrow path also lost the event. When the plan target changed AFTER the stop was asked (the new target still at or below the battery
 level) the mark returned before a new stay was opened, target_wait_plan no longer matched, the wait answered false and neither writer could ever write: the lease ended with the stop asked and not verified and no
-event. The mark writes it now (direct case B4: asked, plan changed, one event; no event for a verified stop, a recovery latch or an unchanged plan target; and one broken copy per condition of the new block).
+event. The mark writes it now (direct case B4: asked, plan changed, one event; no event for a verified stop, a recovery latch or an unchanged plan target; and a broken copy per condition of the new block, except that the two recovery checks (no latch, idle stage) were removed only as a pair: see ROUND 6, P96FW2-2).
 
 ROUND 5, P96FW-5: a second narrow path. When a FRESH slot table says after the stop was asked that it no longer applies (the Grid source read off after F4 cleared it but before F4 verified, or the slot's own target
 fell to the plan target) the wait ended and no event was written. The mark writes it now, once (direct case B5, with a verified stop, a recovery latch, a table that is only unknown for a moment and a stop that was
@@ -37,6 +37,15 @@ prove it, with three more broken copies (the 60 s event of the mark, the 16-tick
 ROUND 6 (26 Dec, second independent review), P96FW2-1: a gap of the tests of P96FW-3. Direct case B4 changed the plan target downwards only (60 to 58), so a copy that wrote the plan-change event only for a LOWERED plan
 target passed every case, although a RAISED plan target that is still at or below the battery level (60 to 62 with the battery at 63) is the same lost-event path. Direct case B4b (the stop asked, the plan raised to 62,
 the battery at 63: the wait is over and one event is written) and two broken copies (event only for a lowered target, event only for a raised target) close it. Test only: the header and the firmware text are unchanged.
+
+ROUND 6, P96FW2-2: the builder text of round 5 said one broken copy per condition of the new blocks (the plan-change event and the table-change event of the mark). That was not exact: the latch check and the
+idle-stage check beside it were only ever removed TOGETHER, as a pair, because an owner stop sets both. Removing either one alone survived (four copies). Read in the code, the two are not equal: the latch of the
+recovery machine (urm_latch) is true for an open stage, for a lost durable store and for the RAM latch of F4, so the idle-stage test is already inside it. Removing the idle-stage test alone changes nothing at all
+(an equivalent copy: no case can prove it, and a text guard in the mutation part fails if urm_latch ever stops containing it). The latch check is a real check: a lost recovery store (a boot that could not read the
+recovery record) sets the latch while the stage stays IDLE. Direct case B8 uses exactly that state (new harness commands DURLOST and STAGE) and proves, each alone, the latch check of the plan-change event, of the
+table-change event and of the wait; three broken copies (the latch check removed alone from each) are added. One more copy named by the review, an event of the table change written only while F4 still runs, is
+not told apart here and is not claimed: F4 returns to idle only when it is verified (ecco_f4.h), so an asked stop that is neither verified nor running needs a second planned F4 run with another reason inside the
+same lease (read in the code, not a case of a normal lease); the event is diagnostic only. Test only: the header and the firmware text are unchanged.
 
 WHAT THIS PROVES, in four parts (nothing is installed, flashed or run live):
   [1] the REAL runtime in a host harness (registry/tests/fw25_target_stop_harness.cpp), second by second: the timeline of the wait, the unchanged 20 s debounce, the 60 s bound, the event, the cases that
@@ -256,6 +265,20 @@ def direct(exe: Path) -> list[str]:
         w17 = ask("WAIT")
         expect("B7: sixteen lease ticks at the target write no event yet", s16["hold"] == 16 and s16["events"] == 0 and s16["noted"] == 0, str(s16))
         expect("B7: the 17th lease tick falls in the unknown-table seconds: the memory carries the event of the spent budget, once, and the wait is over", w17 == "0" and s["hold"] == 17 and s["events"] == 1 and s["noted"] == 1 and s["done"] == 0, f"{w17} {s}")
+        # B8 (review P96FW2-2): a LATCH WITH AN IDLE STAGE. The latch of the recovery machine (urm_latch) is true for an open stage, for a lost durable store and for the RAM latch of F4. An owner stop (the LATCH cases
+        # of B4 and B5) sets the stage AND the latch together, so those cases cannot tell the latch check from the idle-stage check, and removing either one alone survived. A lost recovery store (a boot that could not
+        # read the record) sets the latch while the stage stays IDLE: that alone proves the latch check of each block. The idle-stage check cannot be proven alone: urm_latch already contains "the stage is not IDLE",
+        # so the check beside it is redundant by construction (guarded as text in main())
+        ask("INIT 60 100 90"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 25"), ask("DURLOST"), ask("PLAN 58"), ask("MARK")
+        s = state()
+        expect("B8: a lost recovery store (latch set, stage IDLE) after the stop was asked: the plan change writes no event", ask("STAGE") == "0" and s["latch"] == 1 and s["done"] == 1 and s["events"] == 0 and s["noted"] == 0, str(s))
+        ask("INIT 60 100 90"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 25"), ask("DURLOST"), ask("SLOTTARGET -1"), ask("MARK")
+        s = state()
+        expect("B8: ... and a fresh table that says the stop no longer applies writes no event", ask("STAGE") == "0" and s["latch"] == 1 and s["done"] == 1 and s["events"] == 0 and s["noted"] == 0, str(s))
+        ask("INIT 60 100 0"), ask("ACTIVE 1"), ask("SOC 60"), ask("RUN 5")
+        w_before = ask("WAIT")
+        ask("DURLOST")
+        expect("B8: a lost recovery store releases the wait at once, as an owner stop does (case D): held before, released after, stage still IDLE", w_before == "1" and ask("STAGE") == "0" and state()["latch"] == 1 and ask("WAIT") == "0", f"{w_before} {state()}")
         # C: the stop does not apply (plan target at the slot's own target)
         ask("INIT 100 100 0"), ask("ACTIVE 1"), ask("SOC 100")
         ask("RUN 1")
@@ -817,6 +840,11 @@ def main() -> None:
         if not killed:
             survivors.append("the lease tick no longer notes the target itself")
         src = (H.INCLUDE / "ecco_r1_runtime.h").read_text(encoding="utf-8")
+        # review P96FW2-2: the idle-stage test beside each latch check of the mark and the wait is redundant by construction (urm_latch already contains it), so removing it alone cannot change any behaviour and
+        # there is no case that could prove it alone. This guard fails when that stops being true; each of those checks would then need a case of its own
+        urm_latch_def = "inline bool urm_latch(const UrmMachine &m) { return m.stage != UST_IDLE || m.durable_lost || m.f4.latch_ram; }"
+        if (H.INCLUDE / "ecco_urm.h").read_text(encoding="utf-8").count(urm_latch_def) != 1:
+            survivors.append("urm_latch no longer contains the idle-stage test, so the idle-stage checks beside the latch checks are no longer redundant and need cases of their own (stale test)")
         # the runtime without the memory of the slot table (review FW-R1): the joined night with an unknown table at the first tick must fail
         mem_old = "  return rt.target_applies_have && f.plan_target != 0 && rt.target_applies_plan == f.plan_target && elapsed_ms(f.now_ms, rt.target_applies_ms) <= kTargetAppliesMemoryMs;"
         if src.count(mem_old) != 1:
@@ -928,6 +956,9 @@ def main() -> None:
             ("the plan-change end is not noted for the lease (review P96FW-3)", "    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the plan target changed", "    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the plan target changed"),
             ("the mark writes the plan-change event only when the plan target is LOWERED (review P96FW2-1: the reviewer's copy, it survived every case before B4b)", "  if (rt.target_stop_done && !rt.target_stop_noted && rt.target_wait_plan != f.plan_target &&", "  if (rt.target_stop_done && !rt.target_stop_noted && rt.target_wait_plan > f.plan_target &&"),
             ("the mark writes the plan-change event only when the plan target is RAISED (review P96FW2-1)", "  if (rt.target_stop_done && !rt.target_stop_noted && rt.target_wait_plan != f.plan_target &&", "  if (rt.target_stop_done && !rt.target_stop_noted && rt.target_wait_plan < f.plan_target &&"),
+            ("the mark writes the plan-change event under a lost recovery store: the latch check removed ALONE, the idle-stage check kept (review P96FW2-2)", "rt.target_wait_plan != f.plan_target && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE) {", "rt.target_wait_plan != f.plan_target && !r1_target_stop_verified(rt) && rt.urm.stage == UST_IDLE) {"),
+            ("the mark writes the table-change event under a lost recovery store: the latch check removed ALONE, the idle-stage check kept (review P96FW2-2)", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {"),
+            ("the wait holds under a lost recovery store: the latch check removed ALONE, the idle-stage check kept (review P96FW2-2)", "  if (urm_latch(rt.urm) || rt.urm.stage != UST_IDLE) return false;\n  if (rt.target_stop_noted ||", "  if (rt.urm.stage != UST_IDLE) return false;\n  if (rt.target_stop_noted ||"),
             ("the mark writes the table-change event although the stop was never asked (review P96FW-5)", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {", "  if (!rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {"),
             ("the mark writes the table-change event at every tick (review P96FW-5)", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {", "  if (rt.target_stop_done && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {"),
             ("the mark writes the table-change event for a verified stop (review P96FW-5)", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {", "  if (rt.target_stop_done && !rt.target_stop_noted && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {"),
