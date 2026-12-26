@@ -39,7 +39,8 @@ FIVE_MIN_S = 300
 MIN_DAYLIGHT_BUCKETS = 36                      # SC-4: fewer daylight 5-minute buckets than this (three hours) is not a day for the held-back share
 MIN_KNOWN_SHARE = 0.90                         # SC-4: at least this share of the daylight buckets must carry a held-back signal
 MIN_WHOLE_DAY_HOURS = 6                        # SC-9: fewer hourly rows than this is never a whole day of forecast
-PARTIAL_EDGE_SHARE = 0.35                      # SC-9: a day whose first or last hour is more than this share of its peak hour was cut off there
+PARTIAL_EDGE_SHARE = 0.35                      # SC-9: a SHORT day whose first or last hour is more than this share of its peak hour was cut off there
+SITE_LATITUDE_DEG = 51.5                       # PROPOSED: the ECCO site default (intelligence/config.py); only a lower bound of the day length is needed
 
 FORECAST_DDL = (
     "CREATE TABLE IF NOT EXISTS forecast_issued (issued_utc TEXT NOT NULL, source TEXT NOT NULL, target_day TEXT NOT NULL, "
@@ -203,10 +204,35 @@ def parse_wh_period(mapping: object, tz_name: str) -> tuple[list[dict], list[str
             for (d, hr), v in sorted(by_hour.items())], []
 
 
-def day_is_partial(rows: Sequence[Mapping]) -> bool:
-    """SC-9: True when one day's hourly rows cannot be a whole day of forecast: fewer than MIN_WHOLE_DAY_HOURS rows, a gap in the hours, or a
-    first or last hour that is still a large share of the day's peak hour (the list was cut off part-way through the sun, for example a forecast
-    that starts at the hour it was issued in the afternoon). A day of no sun at all (every row zero) is whole when it has enough rows."""
+def daylight_hours(day: date, latitude_deg: float = SITE_LATITUDE_DEG) -> float:
+    """The length of the day in hours from the sun's declination (a plain approximation, no refraction: it errs a little short, which is the
+    direction this module needs). 0 in polar night, 24 in the midnight sun."""
+    decl = math.radians(23.44) * math.sin(2.0 * math.pi * (284 + day.timetuple().tm_yday) / 365.0)
+    x = -math.tan(math.radians(latitude_deg)) * math.tan(decl)
+    return 2.0 * math.degrees(math.acos(max(-1.0, min(1.0, x)))) / 15.0
+
+
+def _rows_day(rows: Sequence[Mapping]) -> date | None:
+    """The one local date the rows carry in `target_day`, or None when they carry none, several or an unreadable one."""
+    days = {r.get("target_day") for r in rows if isinstance(r, Mapping)}
+    if len(days) != 1:
+        return None
+    try:
+        return date.fromisoformat(next(iter(days)))
+    except (TypeError, ValueError):
+        return None
+
+
+def day_is_partial(rows: Sequence[Mapping], *, day: date | None = None, latitude_deg: float = SITE_LATITUDE_DEG) -> bool:
+    """SC-9: True when one day's hourly rows cannot be a whole day of forecast. Three rules:
+      * fewer than MIN_WHOLE_DAY_HOURS rows, or a gap in the hours: always partial;
+      * the EDGE rule: a first or last hour that is still more than PARTIAL_EDGE_SHARE of the day's peak hour means the list was cut off part-way
+        through the sun (for example a forecast that starts at the hour it was issued in the afternoon). It is applied only when the day is also
+        SHORT for its date, that is, has fewer rows than the sun is up for (the whole hours of daylight at the site latitude on that date). A whole
+        winter day is about 8 rows, so a flat, dull whole day (edges at 40 or even 100 percent of a tiny peak) is not partial; a list of 6 or 9
+        rows in June is far shorter than the day and is judged by its edges. Without a date (neither `day` nor one `target_day` on the rows) the
+        edge rule always applies: that is the stricter reading, and it only ever withholds a day total;
+      * a day of no sun at all (every row zero) is whole when it has enough rows."""
     try:
         by = {int(r["hour_local"]): float(r["kwh"]) for r in rows}
     except (KeyError, TypeError, ValueError):
@@ -214,6 +240,10 @@ def day_is_partial(rows: Sequence[Mapping]) -> bool:
     hours = sorted(by)
     if len(hours) < MIN_WHOLE_DAY_HOURS or any(b - a != 1 for a, b in zip(hours, hours[1:])):
         return True
+    when = day if isinstance(day, date) else _rows_day(rows)
+    short = True if when is None else len(hours) < math.floor(daylight_hours(when, latitude_deg))
+    if not short:
+        return False
     peak = max(by.values())
     return peak > 0 and (by[hours[0]] > PARTIAL_EDGE_SHARE * peak or by[hours[-1]] > PARTIAL_EDGE_SHARE * peak)
 
@@ -258,7 +288,7 @@ def record_forecast(db: Any, issued: datetime, source: str, hourly_rows: Iterabl
                 db.execute("INSERT OR REPLACE INTO forecast_issued VALUES (?,?,?,?,?,?,?)",
                            (it, source, d, r["hour_local"], float(r["kwh"]), r.get("kwh_low"), r.get("kwh_high")))
                 n_hours += 1
-            if day_is_partial(rs):
+            if day_is_partial(rs, day=date.fromisoformat(d)):
                 partial.append(d)
                 continue
             lows = [r.get("kwh_low") for r in rs]
@@ -288,7 +318,7 @@ def forecast_as_issued(db: Any, source: str, target_day: date, *, before_utc: da
         return None
     got = db.execute("SELECT hour_local, kwh, kwh_low, kwh_high FROM forecast_issued WHERE issued_utc=? AND source=? AND target_day=? "
                      "ORDER BY hour_local", (row[0], source, target_day.isoformat())).fetchall()
-    part = day_is_partial([{"hour_local": h, "kwh": k} for h, k, _lo, _hi in got])      # SC-9: every row says so, so a part day is never read as a whole one
+    part = day_is_partial([{"hour_local": h, "kwh": k} for h, k, _lo, _hi in got], day=target_day)      # SC-9: every row says so, so a part day is never read as a whole one
     return [{"issued_utc": row[0], "hour_local": h, "kwh": k, "kwh_low": lo, "kwh_high": hi, "partial_day": part} for h, k, lo, hi in got]
 
 

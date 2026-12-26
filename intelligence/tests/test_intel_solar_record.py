@@ -132,6 +132,63 @@ check("day_is_partial: too few rows are partial even when the shape looks whole"
 check("day_is_partial: six rows that begin and end near zero are whole, and a day of no sun is whole", sr.day_is_partial(whole(9, (0.1, 1.0, 3.0, 3.0, 1.0, 0.1))) is False
       and sr.day_is_partial(whole(8, (0.0,) * 8)) is False)
 check("day_is_partial: junk rows are partial, never an exception", sr.day_is_partial([{"x": 1}]) is True and sr.day_is_partial([]) is True)
+
+section("[5b] SC-9 (round 3): the edge rule judges only a day that is also short for its date, on realistic winter, spring and summer shapes")
+DEC, JAN, OCT = "2030-12-21", "2031-01-15", "2030-10-01"
+
+
+def old_rule(rows):
+    """The round-2 rule, kept here as a reference: the edge test on every day, whatever its length."""
+    by = {int(r["hour_local"]): float(r["kwh"]) for r in rows}
+    hs = sorted(by)
+    if len(hs) < sr.MIN_WHOLE_DAY_HOURS or any(b - a != 1 for a, b in zip(hs, hs[1:])):
+        return True
+    pk = max(by.values())
+    return pk > 0 and (by[hs[0]] > sr.PARTIAL_EDGE_SHARE * pk or by[hs[-1]] > sr.PARTIAL_EDGE_SHARE * pk)
+
+
+DULL = (0.04, 0.06, 0.08, 0.10, 0.10, 0.08, 0.06, 0.04)                 # the review's probe: a whole, flat, dull winter day, 08:00 to 15:00
+CLEAR_DEC = (0.05, 0.45, 0.90, 1.20, 1.25, 1.00, 0.50, 0.08)             # a clear 21 December, 08:00 to 15:00
+check("the review's probe: the old rule calls a whole dull winter day partial", old_rule(whole(8, DULL, day=DEC)) is True)
+check("a whole, flat, dull winter day (08:00 to 15:00, edges at 40 percent of its peak) is NOT partial", sr.day_is_partial(whole(8, DULL, day=DEC)) is False)
+check("a clear winter day is not partial", sr.day_is_partial(whole(8, CLEAR_DEC, day=DEC)) is False)
+check("a flat day of 8 equal hours (edges at 100 percent of the peak) is not partial in December", sr.day_is_partial(whole(8, (0.05,) * 8, day=DEC)) is False
+      and sr.day_is_partial(whole(8, (0.05,) * 8, day=JAN)) is False)
+check("a dull whole January day of 8 rows and a 7-row dull December day are not partial", sr.day_is_partial(whole(8, DULL, day=JAN)) is False
+      and sr.day_is_partial(whole(9, DULL[1:], day=DEC)) is False)
+check("a dull winter day stored through record_forecast has its total and is not reported partial, and reads back as whole",
+      (lambda d: sr.record_forecast(d, ev, "solcast", whole(8, DULL, day=DEC)) == {"hours": 8, "days": 1}
+       and d.execute("SELECT day_kwh, hours FROM forecast_issued_day").fetchone() == (round(sum(DULL), 4), 8)
+       and all(g["partial_day"] is False for g in sr.forecast_as_issued(d, "solcast", date(2030, 12, 21), before_utc=datetime(2030, 12, 21, 3, 0, tzinfo=UTC))))(sqlite3.connect(":memory:")))
+# a list that starts or ends part-way through the sun is still partial in winter: too few rows, or short with a big edge
+check("winter: a list that starts at 10:00 (6 rows, the first at 72 percent of the peak) is partial", sr.day_is_partial(whole(10, CLEAR_DEC[2:], day=DEC)) is True)
+check("winter: a list from 11:00 (5 rows) or from 13:00 (3 rows) is partial by its length", sr.day_is_partial(whole(11, CLEAR_DEC[3:], day=DEC)) is True
+      and sr.day_is_partial(whole(13, CLEAR_DEC[5:], day=DEC)) is True)
+check("winter: a list cut off at 13:00 (6 rows, the last at 80 percent of the peak) is partial", sr.day_is_partial(whole(8, CLEAR_DEC[:6], day=DEC)) is True)
+check("winter: a 4-row morning (08:00 to 11:00) is partial", sr.day_is_partial(whole(8, CLEAR_DEC[:4], day=DEC)) is True)
+SUMMER_FULL = (0.0,) * 4 + (0.05,) + BELL + (0.05,) + (0.0,) * 3
+check("summer: a whole day listed from 04:00 to 20:00 (17 rows) and a whole Solcast-style 24-hour day are not partial", sr.day_is_partial(whole(4, SUMMER_FULL[:17], day="2030-06-21")) is False
+      and sr.day_is_partial(whole(0, (0.0,) * 5 + BELL + (0.0,) * 6, day="2030-06-21")) is False)
+check("summer: a 9-row list that starts at 10:00 on the way up (71 percent of the peak), a list from noon and a list cut at the peak are partial",
+      sr.day_is_partial(whole(10, BELL[4:], day="2030-06-21")) is True and sr.day_is_partial(whole(12, BELL[6:], day="2030-06-21")) is True
+      and sr.day_is_partial(whole(6, BELL[:8], day="2030-06-21")) is True)
+check("autumn: a whole dull day of 11 rows is not partial, and a list of 8 rows from 10:00 is", sr.day_is_partial(whole(7, (0.2, 0.3, 0.4, 0.5, 0.5, 0.5, 0.5, 0.4, 0.3, 0.3, 0.2), day=OCT)) is False
+      and sr.day_is_partial(whole(10, (1.6, 1.7, 1.4, 1.0, 0.7, 0.4, 0.2, 0.05), day=OCT)) is True)
+check("without a date (none given, none on the rows) the edge rule always applies: the strict reading, only ever a withheld total",
+      sr.day_is_partial([{"hour_local": 8 + i, "kwh": v} for i, v in enumerate(DULL)]) is True
+      and sr.day_is_partial([{"hour_local": 8 + i, "kwh": v} for i, v in enumerate(DULL)], day=date(2030, 12, 21)) is False)
+check("rows of two different days carry no single date: the strict reading", sr.day_is_partial(whole(8, DULL, day=DEC)[:4] + whole(12, DULL[4:], day="2030-12-22")) is True)
+check("the day length is sane: 7 to 8.2 hours on 21 December, 16 to 17 on 21 June, about 12 at the equinox, 0 and 24 at the poles' extremes",
+      7.0 < sr.daylight_hours(date(2030, 12, 21)) < 8.2 and 16.0 < sr.daylight_hours(date(2030, 6, 21)) < 17.0 and 11.5 < sr.daylight_hours(date(2030, 3, 20)) < 12.5
+      and sr.daylight_hours(date(2030, 12, 21), 89.0) == 0.0 and sr.daylight_hours(date(2030, 6, 21), 89.0) == 24.0)
+_real_daylight = sr.daylight_hours
+sr.daylight_hours = lambda d, latitude_deg=0.0: 99.0                      # mutant: every day counts as short, so the edge rule judges all (the round-2 behaviour)
+try:
+    mutant_partial = sr.day_is_partial(whole(8, DULL, day=DEC))
+finally:
+    sr.daylight_hours = _real_daylight
+check("mutant: with the length test removed the dull winter day is partial again (so the checks above need it)", mutant_partial is True and sr.day_is_partial(whole(8, DULL, day=DEC)) is False)
+
 dbp = sqlite3.connect(":memory:")
 rp = sr.record_forecast(dbp, ev, "solcast", whole() + whole(14, (3.8, 3.0, 2.0, 1.0, 0.4, 0.1), day="2030-06-13"))
 check("a whole day and a part day in one payload: the part day has its hours but no total, only the whole day has a total",
