@@ -2348,6 +2348,153 @@ check("D10: the owner's reset list dismisses the three new notices and the resyn
       all(f"            - {k}\n" in FILES["ecco_alert_scripts"] for k in ("ALR_DUMP_NOT_ENDED", "ALR_DUMP_DONGLE_LOST", "ALR_NIGHT_CHARGE_OFF"))
       and "- binary_sensor.ecco_alert_cond_dump_not_ended\n" in FILES["ecco_alerts"] and "- binary_sensor.ecco_alert_cond_night_charge_off\n" in FILES["ecco_alerts"])
 
+# --- round 3 (26 Dec 2026, DEFECTS_FOUND item 3): the Free Power twin of the dongle-lost phone alarm. The wording is the build's own proposal and is NOT owner-approved; it ends with the words of the
+# persistent notice of ecco_dongle_lost_alert.yaml (put your usual time-of-use table back, at the inverter display). Unticking Grid on every slot would also switch off tonight's cheap charge, so it is not advised.
+FL_KEY = "ALR_FREE_POWER_DONGLE_LOST"
+FL_TEXT = "The dongle has been lost for 5 minutes during Free Power, so its own stop may not work and the grid charge may go on. Go to the inverter display now and put your usual time-of-use table back."
+check("FPL: the text of ALR_FREE_POWER_DONGLE_LOST is plain ASCII within 200 characters, advises no END, Force, Accept, START or raising, and names the inverter display and not the vendor app",
+      W.text_problems(FL_TEXT) == [] and "inverter display" in FL_TEXT and "app" not in FL_TEXT.lower().replace("happen", "").split(), str(W.text_problems(FL_TEXT)))
+
+
+def fpl_world(docs=None, dump=False):
+    s = aw_at(W.START, docs)
+    s.advance(65)
+    for e, v in ((FP_ACT, "off" if dump else "on"), (FP_OP, "off"), (FP_SNAP, "off"), (DG_ACT, "on" if dump else "off"), (DG_OP, "off"), (DG_SNAP, "off")):
+        s.set_state(e, v)
+    s.advance(5)
+    return s
+
+
+def fpl_facts(docs=None, stop_on_loss=False):
+    """{fact: held} for the Free Power twin, on the package or on a mutated copy of it (docs). With stop_on_loss the run ends at the first lost fact (a mutant needs to lose only one)."""
+    out, real = {}, docs is None
+
+    def fin(s):
+        if real:
+            done(s)
+    s = fpl_world(docs)
+    drop(s, flags=(FP_ACT, FP_OP, FP_SNAP))
+    s.advance(4 * 60 + 50)
+    out["a dongle lost during Free Power raises nothing from this alarm before 5 minutes"] = ev(s, FL_KEY) == []
+    s.advance(30)
+    got = ev(s, FL_KEY, "RAISE")
+    out["after 5 minutes ONE ALARM with the agreed text, a critical push naming it, a notice and the hazard latch"] = (len(got) == 1 and got[0]["level"] == "ALARM" and got[0]["text"] == FL_TEXT
+        and any("FREE_POWER_DONGLE_LOST" in c[3].get("title", "") for c in pushes(s, "critical")) and notice(s, FL_KEY) is not None and latches(s)["hazard"] == "on")
+    out["the generic dongle alarm after 60 s is unchanged and the Dump alarm does not ring for a Free Power loss"] = (len(ev(s, "ALR_DONGLE_UNAVAILABLE", "RAISE")) == 1 and ev(s, "ALR_DUMP_DONGLE_LOST") == [])
+    s.advance(600)
+    out["it is raised once, not again by the long loss"] = len(ev(s, FL_KEY, "RAISE")) == 1
+    s.set_state(TELE, "off")                     # a telemetry change that is NOT a return
+    s.advance(2)
+    out["a telemetry change that is not a return (to off) clears nothing"] = ev(s, FL_KEY, "CLEAR") == [] and notice(s, FL_KEY) is not None
+    for e in (TELE, FP_ACT):
+        s.set_state(e, "on")
+    for e in (FP_OP, FP_SNAP):
+        s.set_state(e, "off")
+    s.advance(2)
+    out["when the dongle is back it is CLEARED (event, notice dismissed) and the hazard latch stays for the owner's reset"] = (len(ev(s, FL_KEY, "CLEAR")) == 1 and notice(s, FL_KEY) is None and latches(s)["hazard"] == "on")
+    fin(s)
+    if stop_on_loss and not all(out.values()):
+        return out
+    s = fpl_world(docs)
+    drop(s, flags=(FP_ACT, FP_OP, FP_SNAP))
+    s.advance(120)
+    for e in (TELE, FP_ACT):
+        s.set_state(e, "on")
+    for e in (FP_OP, FP_SNAP):
+        s.set_state(e, "off")
+    s.advance(10 * 60)
+    out["a loss that ends inside the 5 minutes raises nothing and its return gives no CLEAR (the key was never listed)"] = ev(s, FL_KEY) == []
+    fin(s)
+    if stop_on_loss and not all(out.values()):
+        return out
+    s = fpl_world(docs)
+    drop(s, flags=(FP_ACT, FP_OP, FP_SNAP))
+    s.advance(60)
+    for e in (FP_ACT, FP_OP, FP_SNAP):
+        s.set_state(e, "off")                    # the dongle reports the lease over while its telemetry is still down
+    s.advance(10 * 60)
+    out["a Free Power lease reported over (all three flags readable and off) ends the wait: nothing is raised"] = ev(s, FL_KEY) == []
+    fin(s)
+    if stop_on_loss and not all(out.values()):
+        return out
+    s = fpl_world(docs)
+    s.set_state(TELE, "off")                     # the dongle is alive but cannot read the inverter, a Free Power flag still reads on
+    s.advance(5 * 60 + 10)
+    out["telemetry off while a Free Power flag reads on raises it after 5 minutes"] = len(ev(s, FL_KEY, "RAISE")) == 1
+    fin(s)
+    if stop_on_loss and not all(out.values()):
+        return out
+    s = fpl_world(docs)
+    s.set_state(TELE, "unavailable")             # only the telemetry flag goes unavailable (the telemetry_gone trigger alone)
+    s.advance(5 * 60 + 10)
+    out["telemetry going unavailable ALONE while a Free Power flag reads on raises it after 5 minutes"] = len(ev(s, FL_KEY, "RAISE")) == 1
+    fin(s)
+    if stop_on_loss and not all(out.values()):
+        return out
+    s = aw_at(W.START, docs)
+    s.advance(65)
+    for e in (DG_ACT, DG_OP, DG_SNAP, FP_ACT, FP_OP, FP_SNAP):
+        s.set_state(e, "off")
+    s.advance(5)
+    drop(s, flags=(DG_ACT, DG_OP, DG_SNAP, FP_ACT, FP_OP, FP_SNAP))
+    s.advance(10 * 60)
+    out["a dongle lost with no Free Power flag ever reading on (a change from off) raises nothing from this alarm"] = ev(s, FL_KEY) == []
+    fin(s)
+    if stop_on_loss and not all(out.values()):
+        return out
+    s = fpl_world(docs, dump=True)
+    drop(s, flags=(DG_ACT, DG_OP, DG_SNAP, FP_ACT, FP_OP, FP_SNAP))
+    s.advance(5 * 60 + 10)
+    out["a dongle lost during a DUMP only raises the Dump alarm and not this one"] = ev(s, FL_KEY) == [] and len(ev(s, "ALR_DUMP_DONGLE_LOST", "RAISE")) == 1
+    fin(s)
+    return out
+
+
+_fpl_real = fpl_facts()
+for _name, _ok in _fpl_real.items():
+    check(f"FPL: {_name}", _ok)
+
+
+def _fpl_mut(old, new):
+    t = FILES["ecco_alerts"]
+    i, j = t.index("  - id: ecco_alert_free_power_dongle_lost\n"), t.index("  # ---- WARN repeat: every 5 minutes while a WARN condition still holds")
+    region = t[i:j]
+    assert old in region, old
+    d_ = yaml.load(t[:i] + region.replace(old, new) + t[j:], Loader=W._Loader)
+    return {"ecco_alerts": d_}
+
+
+def _fpl_mut_struct(fn):
+    d_ = copy.deepcopy(DOCS["ecco_alerts"])
+    fn(d_, {x["id"]: x for x in d_["automation"]})
+    return {"ecco_alerts": d_}
+
+
+_FPL_MUTANTS = {
+    "the telemetry_gone trigger is removed": _fpl_mut_struct(lambda d_, a: a["ecco_alert_free_power_dongle_lost"].__setitem__("triggers", [x for x in a["ecco_alert_free_power_dongle_lost"]["triggers"] if x.get("id") != "telemetry_gone"])),
+    "the wait is one minute (the alarm comes early)": _fpl_mut('timeout: "00:05:00"', 'timeout: "00:01:00"'),
+    "the wait is ten minutes (the alarm comes late)": _fpl_mut('timeout: "00:05:00"', 'timeout: "00:10:00"'),
+    "the Free Power flags are replaced by the Dump flags (a copy mistake)": _fpl_mut("binary_sensor.ecco_clock_dongle_free_power_", "binary_sensor.ecco_clock_dongle_dump_to_grid_"),
+    "the level is a WARN": _fpl_mut("level: ALARM", "level: WARN"),
+    "the text is the Dump text": _fpl_mut(FL_TEXT, "The dongle has been lost for 5 minutes during Dump to Grid, so its own stop may not work and the sale may go on. Go to the inverter display now and set the export mode to Zero Export."),
+    "the text names the vendor app": _fpl_mut(FL_TEXT, FL_TEXT.replace("Go to the inverter display now and put your usual time-of-use table back.", "Open the inverter app now and put your usual time-of-use table back.")),
+    "a flag that was off counts as a loss (the from-state rule is removed)": _fpl_mut("{%- if trigger.id == 'flag_lost' -%}{{ was == 'on' }}", "{%- if trigger.id == 'flag_lost' -%}{{ true }}"),
+    "the final re-check is removed (a return after the wait still alarms)": _fpl_mut_struct(lambda d_, a: a["ecco_alert_free_power_dongle_lost"]["actions"].pop(1)),
+    "the clear automation is gone": _fpl_mut_struct(lambda d_, a: d_["automation"].remove(a["ecco_alert_free_power_dongle_lost_clear"])),
+    "the clear automation fires on any telemetry change (not only on on)": _fpl_mut_struct(lambda d_, a: a["ecco_alert_free_power_dongle_lost_clear"]["triggers"][0].pop("to")),
+    "the twin is gone": _fpl_mut_struct(lambda d_, a: (d_["automation"].remove(a["ecco_alert_free_power_dongle_lost"]), d_["automation"].remove(a["ecco_alert_free_power_dongle_lost_clear"]))),
+}
+for _label, _docs in _FPL_MUTANTS.items():
+    _f = fpl_facts(_docs, stop_on_loss=True)
+    check(f"FPL negative control: a fact is LOST when {_label} (lost: {[k for k, v in _f.items() if not v][:1]})", not all(_f.values()))
+_fpa = {x["id"]: x for x in DOCS["ecco_alerts"]["automation"]}
+check("FPL: both new automations only ever call script.ecco_alert_raise (no control call of any kind) and the owner's reset list dismisses the new notice",
+      all(act.get("action") == "script.ecco_alert_raise" for aid in ("ecco_alert_free_power_dongle_lost", "ecco_alert_free_power_dongle_lost_clear") for act in _fpa[aid]["actions"] if "action" in act)
+      and "            - ALR_FREE_POWER_DONGLE_LOST\n" in FILES["ecco_alert_scripts"])
+check("FPL: the Dump alarm and its clear automation are untouched by the twin (same triggers, same text, same timeout)",
+      _fpa["ecco_alert_dump_dongle_lost"]["actions"][0]["timeout"] == "00:05:00" and _fpa["ecco_alert_dump_dongle_lost"]["actions"][-1]["data"]["text"] == DL_TEXT and _fpa["ecco_alert_dump_dongle_lost"]["actions"][-1]["data"]["level"] == "ALARM"
+      and len(_fpa["ecco_alert_dump_dongle_lost"]["triggers"]) == 3 and _fpa["ecco_alert_dump_dongle_lost_clear"]["actions"][0]["data"]["event"] == "CLEAR")
+
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------- [15] DEF-R3-RL
 T.section("15 DEF-R3-RL: the readiness-lost WARN stays quiet in the normal day and night, and still warns for a real lapse (fail-safe)")
 # The readiness reads NOT_READY with the one blocker PLAN_INVALID at every minute outside the charging window, and NOT_READY again in the middle of every unattended night (while the lease holds register 230 below

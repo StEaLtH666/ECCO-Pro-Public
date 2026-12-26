@@ -572,6 +572,7 @@ script:
             - ALR_CHARGE_NO_LEASE
             - ALR_DUMP_NOT_ENDED
             - ALR_DUMP_DONGLE_LOST
+            - ALR_FREE_POWER_DONGLE_LOST
             - ALR_NIGHT_CHARGE_OFF
             - ALR_DRILL
           sequence:
