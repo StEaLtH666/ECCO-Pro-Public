@@ -130,6 +130,16 @@ Proposed values (engineering values, not owner values): the 18-hour limit on a s
 up to 2 minutes ahead is a clock difference, solar 90 percent known with no hole over 30 minutes, house use 98 percent with no hole over 15 minutes, solar
 noon about 12:00 UTC (the site is in Great Britain).
 
+## Round 4: the three minor findings that were left open (26 Dec)
+
+Nothing here is switched on either. With every switch off the outputs are the same as before (the identity proof was run again).
+
+* **A forecast list that holds only dark hours is not a day of no sun.** A list from 16:00 to 23:00, or from 00:00 to 06:00, with every figure 0 used to
+  count as a whole day and was given a day total of 0 kWh. Such a list is now partial and gets no day total. A list counts as a whole day of no sun only
+  when its hours reach over the hours the sun can be up on that date (solar noon is read as anywhere between 12:00 and 13:00 local time, the stricter
+  reading); a full 24-hour list of zeros is still whole. Without a date the longest day of the year is the measure. The only effect of a wrong "partial"
+  is that no day total is stored for that day; the hourly figures are kept.
+
 ## To switch things on later (each needs its own owner decision and a supervised proof)
 
 1. Turn on `PLAN_ENABLED_DEFAULT` (the wiring exists, round 3) and install `ecco_night_plan.yaml`: read-only.

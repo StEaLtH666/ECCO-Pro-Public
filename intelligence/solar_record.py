@@ -41,6 +41,7 @@ MIN_KNOWN_SHARE = 0.90                         # SC-4: at least this share of th
 MIN_WHOLE_DAY_HOURS = 6                        # SC-9: fewer hourly rows than this is never a whole day of forecast
 PARTIAL_EDGE_SHARE = 0.35                      # SC-9: a SHORT day whose first or last hour is more than this share of its peak hour was cut off there
 SITE_LATITUDE_DEG = 51.5                       # PROPOSED: the ECCO site default (intelligence/config.py); only a lower bound of the day length is needed
+SOLAR_NOON_LOCAL = (12.0, 13.0)                # PROPOSED: local solar noon in Great Britain is about 12:00 in winter (GMT) and about 13:00 in summer (BST); R3B-SC-3 reads both
 
 FORECAST_DDL = (
     "CREATE TABLE IF NOT EXISTS forecast_issued (issued_utc TEXT NOT NULL, source TEXT NOT NULL, target_day TEXT NOT NULL, "
@@ -223,6 +224,22 @@ def _rows_day(rows: Sequence[Mapping]) -> date | None:
         return None
 
 
+def _covers_daylight(hours: Sequence[int], when: date | None, latitude_deg: float) -> bool:
+    """R3B-SC-3: do the listed hours (sorted, no gap) reach over every hour the sun can be up on `when`? The sun-up span is centred on local solar noon,
+    which is taken anywhere between SOLAR_NOON_LOCAL[0] and [1] (winter against summer clock time), so the list must reach from the earliest possible first
+    light to the latest possible last light: the stricter reading, which can only withhold a day total. With no date the longest day of the year at the
+    latitude is the measure. A day with no sun at all (polar night) has nothing to cover."""
+    if when is not None:
+        day_h = daylight_hours(when, latitude_deg)
+    else:
+        day_h = max(daylight_hours(date(2001, 6, 21), latitude_deg), daylight_hours(date(2001, 12, 21), latitude_deg))
+    if not day_h > 0.0:
+        return True
+    first_needed = max(0, math.floor(SOLAR_NOON_LOCAL[0] - day_h / 2.0))
+    last_needed = min(23, math.ceil(SOLAR_NOON_LOCAL[1] + day_h / 2.0) - 1)
+    return hours[0] <= first_needed and hours[-1] >= last_needed
+
+
 def day_is_partial(rows: Sequence[Mapping], *, day: date | None = None, latitude_deg: float = SITE_LATITUDE_DEG) -> bool:
     """SC-9: True when one day's hourly rows cannot be a whole day of forecast. Three rules:
       * fewer than MIN_WHOLE_DAY_HOURS rows, or a gap in the hours: always partial;
@@ -235,7 +252,9 @@ def day_is_partial(rows: Sequence[Mapping], *, day: date | None = None, latitude
         not partial; a list that carries 6 or 9 hours of sun in June is far shorter than the day and is judged by its edges. Without a date
         (neither `day` nor one `target_day` on the rows) the edge rule always applies: that is the stricter reading, and it only ever withholds a
         day total;
-      * a day of no sun at all (every row zero) is whole when it has enough rows."""
+      * a day of no sun at all (every row zero) is whole only when its rows reach over the sun-up hours of the date (R3B-SC-3, second round-3 review): a
+        list that holds only dark hours (for example 16:00 to 23:00 or 00:00 to 06:00 in December) is a cut list, not a day of no sun, and must not be
+        given a day total of 0 kWh. A list that covers the whole day (24 rows) is whole. Without a date the longest day of the year is the measure."""
     try:
         by = {int(r["hour_local"]): float(r["kwh"]) for r in rows}
     except (KeyError, TypeError, ValueError):
@@ -244,9 +263,9 @@ def day_is_partial(rows: Sequence[Mapping], *, day: date | None = None, latitude
     if len(hours) < MIN_WHOLE_DAY_HOURS or any(b - a != 1 for a, b in zip(hours, hours[1:])):
         return True
     lit = [h for h in hours if by[h] > 0]
-    if not lit:
-        return False
     when = day if isinstance(day, date) else _rows_day(rows)
+    if not lit:
+        return not _covers_daylight(hours, when, latitude_deg)
     short = True if when is None else (lit[-1] - lit[0] + 1) < math.floor(daylight_hours(when, latitude_deg))
     if not short:
         return False

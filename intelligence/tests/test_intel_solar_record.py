@@ -130,8 +130,8 @@ check("day_is_partial: a list that starts part-way through the sun (from 14:00) 
 check("day_is_partial: a list cut off part-way through the sun (ends at the peak) is partial", sr.day_is_partial(whole(6, BELL[:8])) is True)
 check("day_is_partial: a list with a gap in the hours is partial", sr.day_is_partial([r for r in whole() if r["hour_local"] != 11]) is True)
 check("day_is_partial: too few rows are partial even when the shape looks whole", sr.day_is_partial(whole(9, (0.1, 1.0, 3.0, 1.0, 0.1))) is True)
-check("day_is_partial: six rows that begin and end near zero are whole, and a day of no sun is whole", sr.day_is_partial(whole(9, (0.1, 1.0, 3.0, 3.0, 1.0, 0.1))) is False
-      and sr.day_is_partial(whole(8, (0.0,) * 8)) is False)
+check("day_is_partial: six rows that begin and end near zero are whole, and a whole 24-hour day of no sun is whole (R3B-SC-3: a short all-zero list is not, see [5d])",
+      sr.day_is_partial(whole(9, (0.1, 1.0, 3.0, 3.0, 1.0, 0.1))) is False and sr.day_is_partial(whole(0, (0.0,) * 24)) is False)
 check("day_is_partial: junk rows are partial, never an exception", sr.day_is_partial([{"x": 1}]) is True and sr.day_is_partial([]) is True)
 
 section("[5b] SC-9 (round 3): the edge rule judges only a day that is also short for its date, on realistic winter, spring and summer shapes")
@@ -248,6 +248,58 @@ finally:
     sr.daylight_hours = _real_dl
 check("mutant: with the length test never firing the cut list reads as whole again (so the checks above need the sun-span count)", mut_edge is False
       and sr.day_is_partial(cut_cases["21 December from 11:00 (13 rows)"][2], day=D21) is True)
+
+section("[5e] R3B-SC-3 (round 3, second review): a list that holds only dark hours is whole only when it covers the sun-up hours of its date")
+
+
+def old_zero_rule(rows):
+    """The rule before this fix, kept as a reference: an all-zero list with enough rows and no gap was whole, wherever in the day it lay."""
+    by = {int(r["hour_local"]): float(r["kwh"]) for r in rows}
+    hs = sorted(by)
+    if len(hs) < sr.MIN_WHOLE_DAY_HOURS or any(b - a != 1 for a, b in zip(hs, hs[1:])):
+        return True
+    return False if not any(v > 0 for v in by.values()) else None
+
+
+ZERO_PROBES = {"16:00 to 23:00": (16, 23), "17:00 to 23:00": (17, 23), "18:00 to 23:00": (18, 23),
+               "00:00 to 05:00": (0, 5), "00:00 to 06:00": (0, 6), "00:00 to 07:00": (0, 7)}
+for label, (a0, a1) in ZERO_PROBES.items():
+    zl = listed(DEC, 99, (), first=a0, last=a1)
+    check(f"21 December, only dark hours {label} ({len(zl)} rows, all zero): partial now (the review's probe read it whole and gave it a 0 kWh day)",
+          old_zero_rule(zl) is False and sr.day_is_partial(zl) is True and sr.day_is_partial(zl, day=D21) is True, f"{sr.day_is_partial(zl, day=D21)}")
+full_zero = listed(DEC, 99, (), first=0, last=23)
+check("a full 24-hour all-zero day (a day of no sun at all) is still whole, with or without the date",
+      sr.day_is_partial(full_zero) is False and sr.day_is_partial(full_zero, day=D21) is False and sr.day_is_partial(listed(JUN, 99, (), first=0, last=23), day=J21) is False)
+check("an all-zero list that reaches over the whole sun-up span of its date is whole: 06:00 to 18:00 and 07:00 to 17:00 on 21 December",
+      sr.day_is_partial(listed(DEC, 99, (), first=6, last=18), day=D21) is False and sr.day_is_partial(listed(DEC, 99, (), first=7, last=17), day=D21) is False)
+check("an all-zero list that stops short of the sun-up span, at either end, is partial: 10:00 to 17:00 and 06:00 to 14:00 on 21 December",
+      sr.day_is_partial(listed(DEC, 99, (), first=10, last=17), day=D21) is True and sr.day_is_partial(listed(DEC, 99, (), first=6, last=14), day=D21) is True)
+check("an all-zero list of 08:00 to 15:00 (8 rows, the list the old test called whole) is partial on 21 June and on 20 March, where the day is longer than the list",
+      sr.day_is_partial(listed(JUN, 99, (), first=8, last=15), day=J21) is True and sr.day_is_partial(listed(MAR, 99, (), first=8, last=15), day=M20) is True)
+check("without a date (none given, none on the rows) the longest day of the year is the measure, the stricter reading: 17 hours do not cover it, 24 do",
+      sr.day_is_partial([{"hour_local": h, "kwh": 0.0} for h in range(4, 21)]) is True and sr.day_is_partial([{"hour_local": h, "kwh": 0.0} for h in range(0, 24)]) is False)
+check("polar night has no sun-up hours to cover (a short all-zero list is whole there), midnight sun needs the whole day",
+      sr.day_is_partial(listed(DEC, 99, (), first=10, last=15), day=D21, latitude_deg=89.0) is False
+      and sr.day_is_partial(listed(JUN, 99, (), first=6, last=20), day=J21, latitude_deg=89.0) is True and sr.day_is_partial(full_zero, day=J21, latitude_deg=89.0) is False)
+check("a list with a lit hour still follows the edge rule only (the clear December day listed 08:00 to 15:00 stays whole)", sr.day_is_partial(listed(DEC, 8, CLEAR_DEC, first=8, last=15), day=D21) is False)
+dbz = sqlite3.connect(":memory:")
+rz = sr.record_forecast(dbz, ev, "solcast", listed(DEC, 99, (), first=16, last=23))
+check("a 16:00 to 23:00 list of 21 December is stored hour by hour but gets NO day total (never a 0 kWh day), is reported partial, and reads back as partial",
+      rz == {"hours": 8, "days": 1, "partial_days": [DEC]} and dbz.execute("SELECT COUNT(*) FROM forecast_issued_day").fetchone()[0] == 0
+      and dbz.execute("SELECT COUNT(*) FROM forecast_issued").fetchone()[0] == 8
+      and all(g["partial_day"] is True for g in sr.forecast_as_issued(dbz, "solcast", D21, before_utc=datetime(2030, 12, 22, 0, 0, tzinfo=UTC))))
+dbz2 = sqlite3.connect(":memory:")
+rz2 = sr.record_forecast(dbz2, ev, "solcast", full_zero)
+check("a full all-zero day is stored with its 0 kWh total (a real day of no sun)", rz2 == {"hours": 24, "days": 1}
+      and dbz2.execute("SELECT day_kwh, hours FROM forecast_issued_day").fetchone() == (0.0, 24))
+_real_dl2 = sr.daylight_hours
+sr.daylight_hours = lambda d, latitude_deg=0.0: 0.0                      # mutant: no day has sun-up hours to cover, so every all-zero list is whole (the behaviour before the fix)
+try:
+    mut_zero = [sr.day_is_partial(listed(DEC, 99, (), first=a0, last=a1), day=D21) for (a0, a1) in ZERO_PROBES.values()]
+finally:
+    sr.daylight_hours = _real_dl2
+check("mutant: with no sun-up hours to cover every probe list reads as whole again (so the checks above need the coverage rule)", mut_zero == [False] * 6
+      and all(sr.day_is_partial(listed(DEC, 99, (), first=a0, last=a1), day=D21) is True for (a0, a1) in ZERO_PROBES.values()))
 
 dbp = sqlite3.connect(":memory:")
 rp = sr.record_forecast(dbp, ev, "solcast", whole() + whole(14, (3.8, 3.0, 2.0, 1.0, 0.4, 0.1), day="2030-06-13"))
