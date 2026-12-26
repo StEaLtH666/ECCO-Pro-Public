@@ -1391,6 +1391,14 @@ inline void r1_target_stop_mark(R1Runtime &rt, const R1Facts &f) {
     rt.target_stop_noted = true;
     r1_event(rt, f.now_ms, "F4", "TARGET_REACHED", "NOT_VERIFIED", "planned stop not verified after 16 lease ticks at the target: the lease ends as before");
   }
+  // fw25 (FW-R10): the stay at the target is already 60 s old when this lease tick reads it. Only the 1 s pass used to write the 60 s event, so when the lease tick was the first to see the 60 s (the stay was opened by
+  // the mark itself, or the pass had not run yet in that second) the wait answered false, the lease ended, the next pass cleared the state and no event was ever written. The tick writes it now, from the same facts
+  // and under the same conditions as the pass (same plan target, the stop applies or is remembered, not verified, not noted yet); the wait below is not changed, so the lease ends exactly as before.
+  if (!rt.target_stop_noted && rt.target_wait_have && rt.target_wait_plan == f.plan_target && elapsed_ms(f.now_ms, rt.target_wait_start_ms) >= kTargetStopWaitS * 1000u && !r1_target_stop_verified(rt) &&
+      r1_planned_stop_applies_or_remembered(rt, f)) {
+    rt.target_stop_noted = true;
+    r1_event(rt, f.now_ms, "F4", "TARGET_REACHED", "NOT_VERIFIED", "planned stop not verified within 60 s of one stay (seen by the lease tick): the lease ends as before");
+  }
   if (rt.target_stop_done) return;
   r1_target_note_seen(rt, f);
 }

@@ -118,6 +118,42 @@ def direct(exe: Path) -> list[str]:
         w59 = ask("WAIT")
         ask("SKIP 2000")
         expect("B2: 60 s into the stay the wait is over even before the one-second pass has run (nothing written yet)", w59 == "1" and ask("WAIT") == "0" and state()["events"] == 0 and state()["noted"] == 0, f"{w59} {state()}")
+        # B3 (review FW-R10): the lease tick (its mark) can be the FIRST to see the 60 s of the stay: the mark itself opened the stay, or the one-second pass had not run yet in that second. The mark writes
+        # the NOT_VERIFIED event then (once), from the same facts and under the same conditions as the pass; before FW-R10 the wait answered false, the lease ended and the next pass cleared the state with no event
+        ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 59")
+        s59 = state()
+        w59 = ask("WAIT")
+        ask("MARK")
+        s59m = state()
+        ask("SKIP 1500"), ask("MARK")
+        w60 = ask("WAIT")
+        s60 = state()
+        expect("B3: 59 s into a stay that the mark opened: still held, nothing written, also not by the mark", s59["events"] == 0 and w59 == "1" and s59m["events"] == 0 and s59m["noted"] == 0, f"{s59} {w59} {s59m}")
+        expect("B3: the lease tick that is the first to see 60 s writes the event itself, once, and the wait is over", w60 == "0" and s60["events"] == 1 and s60["noted"] == 1 and s60["verified"] == 0 and s60["done"] == 1, f"{w60} {s60}")
+        ask("MARK"), ask("RUN 5"), ask("MARK")
+        expect("B3: the event stays one (noted once for the lease, by the mark or the pass)", state()["events"] == 1, str(state()))
+        ask("INIT 60 100 0"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 59")
+        ask("SKIP 1500"), ask("MARK")
+        s = state()
+        expect("B3: a stop that is VERIFIED writes no event, even when the lease tick is the first to see 60 s", s["verified"] == 1 and s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "0", str(s))
+        ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 30"), ask("SLOTTARGET 60"), ask("SKIP 40000"), ask("MARK")
+        s = state()
+        expect("B3: a fresh table that says the stop does not apply: no event (nothing was waited for)", s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "0", str(s))
+        ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 10"), ask("PLAN 70"), ask("SKIP 55000"), ask("MARK")
+        s = state()
+        expect("B3: the plan target changed (the stop not yet asked): the old stay is no stay of the new target, no event, a new stay starts and holds", s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "1", str(s))
+        ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("LOCKED 1"), ask("SOC 60"), ask("RUN 59"), ask("SKIP 2500"), ask("MARK")
+        s = state()
+        expect("B3: a locked lease: the mark writes nothing", s["events"] == 0 and s["noted"] == 0, str(s))
+        ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("SKIP 59999"), ask("MARK")
+        s = state()
+        expect("B3: one millisecond short of 60 s the mark writes nothing", s["events"] == 0 and s["noted"] == 0, str(s))
+        ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("SKIP 60000"), ask("MARK")
+        s = state()
+        expect("B3: at exactly 60 s the mark writes the event", s["events"] == 1 and s["noted"] == 1, str(s))
+        ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 5"), ask("SOC 59"), ask("RUN 70"), ask("SOC 60"), ask("MARK")
+        s = state()
+        expect("B3: a dip below the target ended the old stay: the mark after the dip writes no event (the stay is new, with its own 60 s) and holds", s["events"] == 0 and s["noted"] == 0 and s["wait_have"] == 1 and ask("WAIT") == "1", str(s))
         # C: the stop does not apply (plan target at the slot's own target)
         ask("INIT 100 100 0"), ask("ACTIVE 1"), ask("SOC 100")
         ask("RUN 1")
@@ -391,18 +427,21 @@ class Rig:
         self.sim.turn_on_switch("gentle_charge_write_enable")
         self.sim.execute("gentle_charge_start")
 
-    def step(self, seconds=15, soc=None, late_soc=None, table_unknown_s=0):
+    def step(self, seconds=15, soc=None, late_soc=None, table_unknown_s=0, skip_s=0):
         """One lease tick: the runtime runs `seconds` one-second ticks first (facts from the lease), then the real lease tick runs against the same clock.
         late_soc: a battery frame that lands AFTER the runtime's last one-second pass and before the lease tick (review FW-R2); the runtime does not see it, the lease tick does.
-        table_unknown_s: the slot table of the poll cache is unknown for the last that many seconds before the lease tick and at the tick itself (the 60 s settings poll, review FW-R1)."""
+        table_unknown_s: the slot table of the poll cache is unknown for the last that many seconds before the lease tick and at the tick itself (the 60 s settings poll, review FW-R1).
+        skip_s: the clock runs on for the last that many seconds WITHOUT a one-second pass of the runtime (the lease tick can fall in the second before the pass, review FW-R10)."""
         if soc is not None:
             self.soc = soc
         self.cosim.ask(f"SOC {int(round(self.soc))}")
         self.cosim.ask(f"ACTIVE {1 if self.lease_active() else 0}")
-        self.cosim.ask(f"RUN {seconds - table_unknown_s}")
+        self.cosim.ask(f"RUN {seconds - table_unknown_s - skip_s}")
         if table_unknown_s:
             self.cosim.ask("SLOTOK 0")
             self.cosim.ask(f"RUN {table_unknown_s}")
+        if skip_s:
+            self.cosim.ask(f"SKIP {skip_s * 1000}")
         self.sim.now_ms += int(seconds * 1000)
         self.sim.epoch += int(seconds)
         if late_soc is not None:
@@ -495,6 +534,30 @@ def dip_night(fw, exe, dip_steps, plan_target=60, slot_target=100, fail_reads=0,
 
 
 DIPS = {55: (15, 15, 15, 10), 70: (15, 15, 15, 15, 10), 300: tuple([15] * 20)}
+
+
+def skip_night(fw, exe, plan_target=60, slot_target=100):
+    """The night of review FW-R10: the first reading at the target lands after the runtime's last pass and before the first lease tick (the mark itself opens the stay), the stop is slow (F4 does not verify), and
+    the lease tick 60 s into the stay is the first to see the 60 s: the clock of its last two seconds ran on without a one-second pass. Returns the rig, the lease state after each of the five ticks at the target
+    and the number of NOT_VERIFIED events written before the fifth tick."""
+    r = Rig(fw, exe, plan_target, slot_target, 40)
+    pre = float(plan_target - 5)
+    r.tele(soc=pre)
+    r.start()
+    assert r.g["gentle_active_persisted"], r.status()
+    r.plan(150)
+    r.step(15, soc=pre)
+    r.step(15, soc=pre)
+    ticks = []
+    r.step(15, soc=pre, late_soc=float(plan_target))   # tick 1: the mark opens the stay (the pass did not see the target)
+    ticks.append(r.lease_active())
+    for _k in range(3):
+        r.step(15, soc=float(plan_target))              # ticks 2 to 4: 15, 30 and 45 s into the stay
+        ticks.append(r.lease_active())
+    before = r.state()["events"]
+    r.step(15, soc=float(plan_target), skip_s=2)        # tick 5: 60 s into the stay, no pass in the last two seconds
+    ticks.append(r.lease_active())
+    return r, ticks, before
 
 
 def main() -> None:
@@ -622,6 +685,11 @@ def main() -> None:
             check(f"J9 early reading at the target, then a dip of {dip} s, then the battery arrives: the lease is held again at the first tick and ends only after the Grid tick is cleared and F4 is VERIFIED (the exact restore, nothing noted)",
                   clean_night(r9, l9) and l9[0][1] is True, str([(i, a, s["done"], s["verified"], s["reg274"], s["hold"]) for i, a, st_, s, rr, gh in l9]))
             r9.close()
+        # J10 (review FW-R10, joined): the lease tick is the first to see the 60 s of the stay (the mark opened it, the last second had no pass): the lease ends as before and the event is written, once
+        r10, ticks10, before10 = skip_night(fix_fw, exe)
+        check("J10 the lease tick that is the first to see 60 s of the stay writes the NOT_VERIFIED event itself: held at 15, 30 and 45 s, ended at 60 s, one event (before FW-R10 the lease ended with no event)",
+              ticks10 == [True, True, True, True, False] and before10 == 0 and r10.state()["events"] == 1 and r10.state()["noted"] == 1 and r10.state()["verified"] == 0, f"{ticks10} {before10} {r10.state()}")
+        r10.close()
 
         print("[3] mutation")
         survivors = []
@@ -685,6 +753,22 @@ def main() -> None:
                     if not killed:
                         survivors.append(f"the joined dip night of {dip} s survives the removal of the stay restart")
             H.cleanup(inc)
+        # the runtime whose mark writes no event (the build before FW-R10): the joined night with a lease tick that is the first to see 60 s must fail
+        mark_event = '    r1_event(rt, f.now_ms, "F4", "TARGET_REACHED", "NOT_VERIFIED", "planned stop not verified within 60 s of one stay (seen by the lease tick): the lease ends as before");\n'
+        if src.count(mark_event) != 1:
+            survivors.append("the mark event text does not occur exactly once (stale test)")
+        else:
+            inc = H.private_copy(tmp, "markj")
+            H.mutate(inc, "ecco_r1_runtime.h", mark_event, "    (void) 0;\n")
+            kexe = tmp / "markj.exe"
+            br = H.build(cxx, HERE / "fw25_target_stop_harness.cpp", [inc], kexe)
+            if br.returncode == 0:
+                rm, tk, bf = skip_night(fix_fw, kexe)
+                killed = rm.state()["events"] != 1
+                rm.close()
+                if not killed:
+                    survivors.append("the joined night with a late lease tick survives the removal of the mark's event")
+            H.cleanup(inc)
         mutants = [
             ("a locked lease still waits", "  if (!f.gentle_active || f.gentle_locked) return false;\n  if (!r1_planned_stop_applies_or_remembered(rt, f)) return false;", "  if (!f.gentle_active) return false;\n  if (!r1_planned_stop_applies_or_remembered(rt, f)) return false;"),
             ("the wait ignores whether the stop applies", "  if (!r1_planned_stop_applies_or_remembered(rt, f)) return false;  // (a stay at the target is open exactly when target_wait_have is set: it is set and cleared together with target_seen)\n", ""),
@@ -723,6 +807,15 @@ def main() -> None:
             ("the budget is off by one (the 16th tick is not held)", "rt.target_hold_ticks > kTargetHoldMaxTicks) return false;", "rt.target_hold_ticks >= kTargetHoldMaxTicks) return false;"),
             ("the spent budget is not written (review FW-R7)", "    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified after 16", "    rt.target_stop_noted = true;\n    if (false) r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified after 16"),
             ("the spent budget is written one tick early", "  if (rt.target_hold_ticks > kTargetHoldMaxTicks && !rt.target_stop_noted", "  if (rt.target_hold_ticks >= kTargetHoldMaxTicks && !rt.target_stop_noted"),
+            ("the mark never writes the 60 s event (review FW-R10)", '    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, "F4", "TARGET_REACHED", "NOT_VERIFIED", "planned stop not verified within 60 s', '    rt.target_stop_noted = true;\n    if (false) r1_event(rt, f.now_ms, "F4", "TARGET_REACHED", "NOT_VERIFIED", "planned stop not verified within 60 s'),
+            ("the mark writes the 60 s event after 55 s (review FW-R10)", "elapsed_ms(f.now_ms, rt.target_wait_start_ms) >= kTargetStopWaitS * 1000u && !r1_target_stop_verified(rt) &&\n      r1_planned", "elapsed_ms(f.now_ms, rt.target_wait_start_ms) >= (kTargetStopWaitS - 5) * 1000u && !r1_target_stop_verified(rt) &&\n      r1_planned"),
+            ("the mark writes the 60 s event only after more than 60 s (review FW-R10)", "elapsed_ms(f.now_ms, rt.target_wait_start_ms) >= kTargetStopWaitS * 1000u && !r1_target_stop_verified(rt) &&\n      r1_planned", "elapsed_ms(f.now_ms, rt.target_wait_start_ms) > kTargetStopWaitS * 1000u && !r1_target_stop_verified(rt) &&\n      r1_planned"),
+            ("the mark writes the 60 s event for a verified stop (review FW-R10)", "!r1_target_stop_verified(rt) &&\n      r1_planned_stop_applies_or_remembered(rt, f)) {", "r1_planned_stop_applies_or_remembered(rt, f)) {"),
+            ("the mark writes the 60 s event where the stop does not apply (review FW-R10)", "!r1_target_stop_verified(rt) &&\n      r1_planned_stop_applies_or_remembered(rt, f)) {", "!r1_target_stop_verified(rt)) {"),
+            ("the mark writes the 60 s event twice (review FW-R10)", "  if (!rt.target_stop_noted && rt.target_wait_have && rt.target_wait_plan == f.plan_target && elapsed_ms", "  if (rt.target_wait_have && rt.target_wait_plan == f.plan_target && elapsed_ms"),
+            ("the mark writes the 60 s event for the stay of another plan target (review FW-R10)", "rt.target_wait_have && rt.target_wait_plan == f.plan_target && elapsed_ms(f.now_ms, rt.target_wait_start_ms) >= kTargetStopWaitS * 1000u && !r1_target_stop_verified(rt) &&\n      r1_planned", "rt.target_wait_have && elapsed_ms(f.now_ms, rt.target_wait_start_ms) >= kTargetStopWaitS * 1000u && !r1_target_stop_verified(rt) &&\n      r1_planned"),
+            ("the mark writes the 60 s event without a stay (review FW-R10)", "  if (!rt.target_stop_noted && rt.target_wait_have && rt.target_wait_plan == f.plan_target && elapsed_ms", "  if (!rt.target_stop_noted && rt.target_wait_plan == f.plan_target && elapsed_ms"),
+            ("the mark writes the 60 s event only while the stop has not been asked (review FW-R10)", "  // fw25 (FW-R10): the stay at the target is already 60 s old", "  if (rt.target_stop_done) return;\n  // fw25 (FW-R10): the stay at the target is already 60 s old"),
             ("a closed lease keeps its tick count (review FW-R7)", "    rt.target_wait_have = false;\n    rt.target_hold_ticks = 0;\n", "    rt.target_wait_have = false;\n"),
         ]
         for i, (desc, old, new) in enumerate(mutants):
