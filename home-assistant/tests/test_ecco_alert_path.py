@@ -2597,7 +2597,7 @@ T.section("15 DEF-R3-RL: the readiness-lost WARN stays quiet in the normal day a
 # while the other reads OFF (P95R2-3, P95R2-4: both flags on, or an other flag that cannot be read, is not a supervised day), and EVERY listed blocker is a word of the allow list: LEASE_OPEN, URM_NOT_READY, LIVE_NOT_MATCH and START_TIME_PASSED for both kinds; for FREE POWER ONLY (the flag
 # reads ON) also WINDOW_TOO_LONG, NO_HEADROOM, and PLAN_INVALID while sensor.ecco_gentle_plan_inputs starts with BAD;ORIGINAL_INVALID; or BAD;WINDOW_TOO_FAR; or BAD;WINDOW_ENDING; (P95T-1/2/3: the faults a real Free Power lease
 # causes by itself; every other plan fault still warns). P95R2-2: the two words that hide NUMBERS are allowed only while those numbers read as numbers: NO_HEADROOM only while sensor.ecco_readiness_start_headroom and input_number.ecco_gentle_floor both read as numbers,
-# PLAN_INVALID only while register 230 and register 210 of the dongle both read as numbers (the plan inputs test register 230 first, so an unreadable 230 or 210 would read the lease's own code); the four inputs default to numbers below and a case
+# PLAN_INVALID only while register 230 of the dongle reads as a number, register 210 reads from 60 to 400 A and the import ceiling from 3000 to 11000 W (P95R2B-2: exactly the ranges the plan inputs accept; the plan inputs test register 230 first, so an unreadable 230 or 210, or a later input, would read the lease's own code); the four inputs default to numbers below and a case
 # turns one of them unreadable. Anything else (another word beside them, a recovery mode that is not FULL, no flag, an unreadable flag, a missing list, tonight ASKED, a missing sensor, PLAN_INVALID or NO_HEADROOM
 # during a Dump) still warns. The hand-written cases below prove the logic of the clause on lists written here; the night suite proves, with REAL values (register 230 = round(power / 51), the import estimate = house load plus
 # the charge, battery and solar power), that the lists are the ones the real templates give.
@@ -2606,10 +2606,11 @@ RL_TONIGHT, RL_LEASE, RL_ALLOWED = "sensor.ecco_gentle_tonight", f"binary_sensor
 RL_AGREED_STATE = ("{%- set tl = (state_attr('sensor.ecco_gentle_tonight', 'blockers') | string).split(',') -%}{%- set fp = is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') -%}"
                    "{%- set dg = is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on') -%}"
                    "{%- set pi = states('sensor.ecco_gentle_plan_inputs') -%}"
-                   "{%- set regs_ok = is_number(states('sensor.ecco_clock_dongle_ecco_grid_charge_current')) and is_number(states('sensor.ecco_clock_dongle_ecco_battery_max_charge')) -%}"
+                   "{%- set regs_ok = is_number(states('sensor.ecco_clock_dongle_ecco_grid_charge_current')) and (states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) >= 60 and (states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) <= 400 -%}"
                    "{%- set lim_ok = is_number(states('number.ecco_clock_dongle_gentle_charge_maximum_current')) and is_number(states('number.ecco_clock_dongle_gentle_charge_minimum_current')) and is_number(states('input_number.ecco_gentle_aim_buffer')) -%}"
+                   "{%- set imp_ok = (states('input_number.ecco_gentle_import_ceiling') | float(-1)) >= 3000 and (states('input_number.ecco_gentle_import_ceiling') | float(-1)) <= 11000 -%}"
                    "{%- set room_ok = is_number(states('sensor.ecco_readiness_start_headroom')) and is_number(states('input_number.ecco_gentle_floor')) -%}"
-                   "{%- set fp_plan = fp and (regs_ok and lim_ok and (pi.startswith('BAD;ORIGINAL_INVALID;') or pi.startswith('BAD;WINDOW_TOO_FAR;') or pi.startswith('BAD;WINDOW_ENDING;'))) -%}"
+                   "{%- set fp_plan = fp and (regs_ok and lim_ok and imp_ok and (pi.startswith('BAD;ORIGINAL_INVALID;') or pi.startswith('BAD;WINDOW_TOO_FAR;') or pi.startswith('BAD;WINDOW_ENDING;'))) -%}"
                    "{%- set okl = ['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED'] + (['WINDOW_TOO_LONG'] if fp else []) + (['NO_HEADROOM'] if (fp and room_ok) else []) + (['PLAN_INVALID'] if fp_plan else []) -%}"
                    "{%- set gentle_off = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'off') -%}"
                    "{%- set one_lease = (fp and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off')) or (dg and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off')) -%}"
@@ -2643,19 +2644,21 @@ RL_R230, RL_R210 = f"sensor.{D}_ecco_grid_charge_current", f"sensor.{D}_ecco_bat
 RL_ROOM, RL_FLOOR = "sensor.ecco_readiness_start_headroom", "input_number.ecco_gentle_floor"
 # P95R2B-1: the staged maximum current, the staged minimum current and the aim buffer (read as numbers beside the four inputs above; the request current is NOT read)
 RL_SMAX, RL_SMIN, RL_BUF = f"number.{D}_gentle_charge_maximum_current", f"number.{D}_gentle_charge_minimum_current", "input_number.ecco_gentle_aim_buffer"
+# P95R2B-2: the import ceiling helper (the plan inputs accept 3000 to 11000 W) and register 210 (60 to 400 A) must read inside those ranges
+RL_CEIL = "input_number.ecco_gentle_import_ceiling"
 
 
-def rl_events(tonight, lease, docs=None, allowed="on", rd="NOT_READY", rb="PLAN_INVALID", tb=None, fp=None, dump=None, pi=None, need="off", snap="off", gop="off", r230="59", r210="300", room="185", floor="120", smax="185", smin="120", buf="0"):
+def rl_events(tonight, lease, docs=None, allowed="on", rd="NOT_READY", rb="PLAN_INVALID", tb=None, fp=None, dump=None, pi=None, need="off", snap="off", gop="off", r230="59", r210="300", room="185", floor="120", smax="185", smin="120", buf="0", ceil="11000.0"):
     """Whole minutes of the model after the owner allowed unattended Gentle with the readiness not ready: the RAISE events of ALR_READINESS_LOST. A state of None is left ABSENT (the entity does not exist).
     tb: the `blockers` attribute of the tonight sensor (None: no attribute); fp, dump: the Free Power and Dump to Grid active flags (None: left at the normal off); pi: the state of sensor.ecco_gentle_plan_inputs
     (None: the model's normal OK plan); need, snap, gop: the Gentle operator-needed, snapshot and operation-in-progress flags (normally off; None: left ABSENT).
     lease: the Gentle active flag; "absent" removes it; fp, dump: "absent" removes the flag too (P95R2-3).
-    smax, smin, buf (P95R2B-1): the staged maximum and minimum current of the dongle and the aim buffer helper, normally numbers (185 A, 120 A, 0 minutes).
+    smax, smin, buf (P95R2B-1): the staged maximum and minimum current of the dongle and the aim buffer helper, normally numbers (185 A, 120 A, 0 minutes); ceil (P95R2B-2): the import ceiling helper (11000 W).
     r230, r210, room, floor (P95R2-2): register 230 and register 210 of the dongle, the start headroom and the Gentle floor, normally numbers (59 A is what a 3 kW Free Power writes to register 230); "absent" removes the entity,
     any other text is written as the state."""
     s = aw_at(W.START, docs)
     s.advance(65)
-    for e, v in ((RL_R230, r230), (RL_R210, r210), (RL_ROOM, room), (RL_FLOOR, floor), (RL_SMAX, smax), (RL_SMIN, smin), (RL_BUF, buf)):
+    for e, v in ((RL_R230, r230), (RL_R210, r210), (RL_ROOM, room), (RL_FLOOR, floor), (RL_SMAX, smax), (RL_SMIN, smin), (RL_BUF, buf), (RL_CEIL, ceil)):
         if v == "absent":
             s.states.pop(e, None)
         else:
@@ -2842,6 +2845,22 @@ RL_CASES_LEASE = (
 ) + (
     ("Free Power runs at 8 kW midday with the staged limits (185 and 120 A) and the aim buffer (0 minutes) reading numbers: no warning", dict(tonight="NOT_READY", lease="off", tb=RL_FP_MIDDAY, fp="on", pi=RL_PLAN_FP, r230="157", room="35", smax="185", smin="120", buf="0"), False),
     ("Free Power runs and PLAN_INVALID stands alone with a lease-caused plan code, the staged limits at 5 A and the aim buffer at 120 minutes (readable numbers): no warning", dict(tonight="NOT_READY", lease="off", tb="PLAN_INVALID,LEASE_OPEN", fp="on", pi=RL_PLAN_FP, smax="5", smin="5", buf="120"), False),
+) + tuple(
+    # P95R2B-2: register 210 must read from 60 to 400 A and the import ceiling from 3000 to 11000 W (the ranges the plan inputs accept): both edges of both ranges, inside and outside
+    (f"Free Power runs with the real list and a lease-caused plan code but register 210 reads {_v} (outside the 60 to 400 A the plan inputs accept): warns", dict(tonight="NOT_READY", lease="off", tb=RL_FP_EVENING, fp="on", pi=RL_PLAN_FP, r210=_v), True)
+    for _v in ("0", "59", "59.9", "401", "400.1", "-1", "1000")
+) + tuple(
+    (f"Free Power runs with the real list and a lease-caused plan code and register 210 reads {_v} (inside the 60 to 400 A the plan inputs accept): no warning", dict(tonight="NOT_READY", lease="off", tb=RL_FP_EVENING, fp="on", pi=RL_PLAN_FP, r210=_v), False)
+    for _v in ("60", "60.0", "400", "400.0", "123", "300")
+) + tuple(
+    (f"Free Power runs with the real list and a lease-caused plan code but the import ceiling reads {_v} (outside the 3000 to 11000 W the plan inputs accept): warns", dict(tonight="NOT_READY", lease="off", tb=RL_FP_EVENING, fp="on", pi=RL_PLAN_FP, ceil=_v), True)
+    for _v in ("0", "1", "2000", "2999", "2999.9", "11000.1", "11001", "12000", "1000000", "unavailable", "unknown", "abc", "absent")
+) + tuple(
+    (f"Free Power runs with the real list and a lease-caused plan code and the import ceiling reads {_v} (inside the 3000 to 11000 W the plan inputs accept): no warning", dict(tonight="NOT_READY", lease="off", tb=RL_FP_EVENING, fp="on", pi=RL_PLAN_FP, ceil=_v), False)
+    for _v in ("3000", "3000.0", "11000", "11000.0", "5000", "8000")
+) + (
+    ("Free Power runs at 8 kW midday with the real list and the import ceiling at 3000 W (the low edge; NO_HEADROOM is listed and allowed): no warning", dict(tonight="NOT_READY", lease="off", tb=RL_FP_MIDDAY, fp="on", pi=RL_PLAN_FP, r230="157", room="0", ceil="3000"), False),
+    ("Free Power runs at 8 kW midday with the real list and register 210 at 60 A (the low edge): no warning", dict(tonight="NOT_READY", lease="off", tb=RL_FP_MIDDAY, fp="on", pi=RL_PLAN_FP, r230="157", room="35", r210="60"), False),
 )
 
 # DEF-R3V-2: (name, what the model is told, check of the message text)
@@ -2953,9 +2972,25 @@ _RL_MUTANTS = {
     "NO_HEADROOM does not need the Gentle floor to read as a number (an unreadable floor is silent)": _mut_rl(" and is_number(states('input_number.ecco_gentle_floor'))", ""),
     "the start headroom counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('sensor.ecco_readiness_start_headroom'))", "states('sensor.ecco_readiness_start_headroom') != 'unavailable'"),
     "the Gentle floor counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('input_number.ecco_gentle_floor'))", "states('input_number.ecco_gentle_floor') != 'unavailable'"),
-    "PLAN_INVALID is allowed without reading register 230 and register 210 at all (an unreadable register is silent)": _mut_rl("(regs_ok and lim_ok and (", "(True and lim_ok and ("),
+    "PLAN_INVALID is allowed without reading register 230 and register 210 at all (an unreadable register is silent)": _mut_rl("(regs_ok and lim_ok and imp_ok and (", "(True and lim_ok and imp_ok and ("),
     "PLAN_INVALID does not need register 230 to read as a number (an unreadable register 230 is silent)": _mut_rl("is_number(states('sensor.ecco_clock_dongle_ecco_grid_charge_current')) and ", ""),
-    "PLAN_INVALID does not need register 210 to read as a number (an unreadable register 210 is silent)": _mut_rl(" and is_number(states('sensor.ecco_clock_dongle_ecco_battery_max_charge'))", ""),
+    "PLAN_INVALID does not need register 210 to read from 60 to 400 A at all (an unreadable or impossible register 210 is silent)": _mut_rl(" and (states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) >= 60 and (states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) <= 400", ""),
+    # P95R2B-2: every edge of the two ranges, each side dropped and each edge moved by one, and an unreadable value that parses as a value inside the range
+    "register 210 has no lower bound (a register 210 of 0 or 59 A is silent)": _mut_rl(" and (states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) >= 60", ""),
+    "register 210 has no upper bound (a register 210 above 400 A is silent)": _mut_rl(" and (states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) <= 400", ""),
+    "register 210 lower edge moved to 59 A": _mut_rl("(states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) >= 60", "(states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) >= 59"),
+    "register 210 lower edge excludes 60 A": _mut_rl("(states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) >= 60", "(states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) > 60"),
+    "register 210 upper edge moved to 401 A": _mut_rl("(states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) <= 400", "(states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) <= 401"),
+    "register 210 upper edge excludes 400 A": _mut_rl("(states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) <= 400", "(states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) < 400"),
+    "an unreadable register 210 reads as a value inside the range": _mut_rl("(states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) >= 60", "(states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(100)) >= 60"),
+    "PLAN_INVALID does not need the import ceiling to read from 3000 to 11000 W at all (an unreadable or impossible ceiling is silent)": _mut_rl("regs_ok and lim_ok and imp_ok and (", "regs_ok and lim_ok and ("),
+    "the import ceiling has no lower bound (a ceiling of 2000 W is silent)": _mut_rl("(states('input_number.ecco_gentle_import_ceiling') | float(-1)) >= 3000 and ", ""),
+    "the import ceiling has no upper bound (a ceiling above 11000 W is silent)": _mut_rl(" and (states('input_number.ecco_gentle_import_ceiling') | float(-1)) <= 11000", ""),
+    "the import ceiling lower edge moved to 2999 W": _mut_rl("(states('input_number.ecco_gentle_import_ceiling') | float(-1)) >= 3000", "(states('input_number.ecco_gentle_import_ceiling') | float(-1)) >= 2999"),
+    "the import ceiling lower edge excludes 3000 W": _mut_rl("(states('input_number.ecco_gentle_import_ceiling') | float(-1)) >= 3000", "(states('input_number.ecco_gentle_import_ceiling') | float(-1)) > 3000"),
+    "the import ceiling upper edge moved to 11001 W": _mut_rl("(states('input_number.ecco_gentle_import_ceiling') | float(-1)) <= 11000", "(states('input_number.ecco_gentle_import_ceiling') | float(-1)) <= 11001"),
+    "the import ceiling upper edge excludes 11000 W": _mut_rl("(states('input_number.ecco_gentle_import_ceiling') | float(-1)) <= 11000", "(states('input_number.ecco_gentle_import_ceiling') | float(-1)) < 11000"),
+    "an unreadable import ceiling reads as a value inside the range": _mut_rl("(states('input_number.ecco_gentle_import_ceiling') | float(-1)) >= 3000", "(states('input_number.ecco_gentle_import_ceiling') | float(5000)) >= 3000"),
     # P95R2B-1: one mutant for every added input, one for the group left out, and one for a test that is weaker than is_number
     "PLAN_INVALID is allowed without reading the staged limits and the aim buffer at all (an unreadable one is silent)": _mut_rl("regs_ok and lim_ok and (", "regs_ok and ("),
     "PLAN_INVALID does not need the staged maximum current to read as a number (an unreadable one is silent)": _mut_rl("is_number(states('number.ecco_clock_dongle_gentle_charge_maximum_current')) and ", ""),
@@ -2965,7 +3000,6 @@ _RL_MUTANTS = {
     "the staged minimum current counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('number.ecco_clock_dongle_gentle_charge_minimum_current'))", "states('number.ecco_clock_dongle_gentle_charge_minimum_current') != 'unavailable'"),
     "the aim buffer counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('input_number.ecco_gentle_aim_buffer'))", "states('input_number.ecco_gentle_aim_buffer') != 'unavailable'"),
     "register 230 counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('sensor.ecco_clock_dongle_ecco_grid_charge_current'))", "states('sensor.ecco_clock_dongle_ecco_grid_charge_current') != 'unavailable'"),
-    "register 210 counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('sensor.ecco_clock_dongle_ecco_battery_max_charge'))", "states('sensor.ecco_clock_dongle_ecco_battery_max_charge') != 'unavailable'"),
     "PLAN_INVALID is not allowed while Free Power runs (every real Free Power day warns)": _mut_rl("(['PLAN_INVALID'] if fp_plan else [])", "[]"),
     "PLAN_INVALID is allowed during a Dump too (the plan code test is not tied to Free Power)": _mut_rl("{%- set fp_plan = fp and (", "{%- set fp_plan = ("),
     "PLAN_INVALID is allowed for any plan code while Free Power runs (the plan code is not read)": _mut_rl("(['PLAN_INVALID'] if fp_plan else [])", "(['PLAN_INVALID'] if fp else [])"),

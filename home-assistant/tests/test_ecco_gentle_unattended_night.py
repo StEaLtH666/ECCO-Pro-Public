@@ -121,6 +121,7 @@ class Dongle:
         self.status_hold = None               # a status text that never turns into RESTORED OK (a restore nobody confirms)
         self.soc_unread = False               # the battery percent reads unavailable (the link is up, the reading is not)
         self.lease_kind = None                # P95HA-1: None, "free_power" or "dump_to_grid": a supervised Free Power or Dump lease as the firmware shows it (see publish)
+        self.lease_v = 51.0                   # P95R2-6: the LIVE battery voltage the firmware divides the Free Power charge power by (register 230 = power / volts); 51 V unless a case says otherwise
         self.lease_w = 3000                   # P95T-3: the charge power (Free Power) or the export power (Dump) of the lease in watts; Free Power writes register 230 = round(power / 51)
         self.house_w = 500                    # P95T-3: the house load in watts (the normal house of the model)
         self.solar_w = 0                      # P95T-3: the solar power in watts (0 in the evening; the nightly model's own default is 0)
@@ -260,7 +261,7 @@ class Dongle:
                 for i in range(1, 7):
                     P(f"sensor.{D}_ecco_timezone{i}_charge", v("Grid"))
                     P(f"sensor.{D}_ecco_timezone{i}_soc", v("100"))
-                P(f"sensor.{D}_ecco_grid_charge_current", v(str(int(round(self.lease_w / 51.0)))))
+                P(f"sensor.{D}_ecco_grid_charge_current", v(str(int(round(self.lease_w / self.lease_v)))))
                 P(f"sensor.{D}_ecco_gate_import_estimate_w", v(str(int(self.house_w + self.lease_w))))
                 P(f"sensor.{D}_ecco_battery_output_power", v(str(-int(round(0.95 * self.lease_w)))))
             else:
@@ -1607,10 +1608,11 @@ NEW_ALERT_V1 = "state: \"{{ is_state('input_boolean.ecco_gentle_unattended_allow
 NEW_ALERT_BODY = ("{%- set tl = (state_attr('sensor.ecco_gentle_tonight', 'blockers') | string).split(',') -%}{%- set fp = is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') -%}"
                   "{%- set dg = is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on') -%}"
                   "{%- set pi = states('sensor.ecco_gentle_plan_inputs') -%}"
-                  "{%- set regs_ok = is_number(states('sensor.ecco_clock_dongle_ecco_grid_charge_current')) and is_number(states('sensor.ecco_clock_dongle_ecco_battery_max_charge')) -%}"
+                  "{%- set regs_ok = is_number(states('sensor.ecco_clock_dongle_ecco_grid_charge_current')) and (states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) >= 60 and (states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) <= 400 -%}"
                   "{%- set lim_ok = is_number(states('number.ecco_clock_dongle_gentle_charge_maximum_current')) and is_number(states('number.ecco_clock_dongle_gentle_charge_minimum_current')) and is_number(states('input_number.ecco_gentle_aim_buffer')) -%}"
+                  "{%- set imp_ok = (states('input_number.ecco_gentle_import_ceiling') | float(-1)) >= 3000 and (states('input_number.ecco_gentle_import_ceiling') | float(-1)) <= 11000 -%}"
                   "{%- set room_ok = is_number(states('sensor.ecco_readiness_start_headroom')) and is_number(states('input_number.ecco_gentle_floor')) -%}"
-                  "{%- set fp_plan = fp and (regs_ok and lim_ok and (pi.startswith('BAD;ORIGINAL_INVALID;') or pi.startswith('BAD;WINDOW_TOO_FAR;') or pi.startswith('BAD;WINDOW_ENDING;'))) -%}"
+                  "{%- set fp_plan = fp and (regs_ok and lim_ok and imp_ok and (pi.startswith('BAD;ORIGINAL_INVALID;') or pi.startswith('BAD;WINDOW_TOO_FAR;') or pi.startswith('BAD;WINDOW_ENDING;'))) -%}"
                   "{%- set okl = ['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED'] + (['WINDOW_TOO_LONG'] if fp else []) + (['NO_HEADROOM'] if (fp and room_ok) else []) + (['PLAN_INVALID'] if fp_plan else []) -%}"
                   "{%- set gentle_off = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'off') -%}"
                   "{%- set one_lease = (fp and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off')) or (dg and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off')) -%}"
@@ -1706,8 +1708,9 @@ LEASE_DAYS = {
 }
 
 
-def lease_day(key: str, alerts_text: str | None = None, lapse=None, mode: str = "FULL") -> dict:
-    """The day `key` with the REAL packages: 20 minutes of lease after a quiet start. `lapse(n)` is applied at the start of the lease."""
+def lease_day(key: str, alerts_text: str | None = None, lapse=None, mode: str = "FULL", after=None) -> dict:
+    """The day `key` with the REAL packages: 20 minutes of lease after a quiet start. `lapse(n)` is applied at the start of the lease.
+    after=(fn, "HH:MM"): P95R2-5, once the 20 minutes are read fn(n) is applied (the lease ends) and the day runs to HH:MM; the raises of that tail are in `lost_after`."""
     d_ = LEASE_DAYS[key]
     t0 = at_local(d_["a"])
     kw = {"tou": d_["tou"]} if d_["tou"] else {}
@@ -1721,9 +1724,15 @@ def lease_day(key: str, alerts_text: str | None = None, lapse=None, mode: str = 
         lapse(n)
     n.run_to(d_["c"])
     tn = n.s.states.get("sensor.ecco_gentle_tonight", ("", {}))
-    return {"before": before, "tonight": tn[0], "blockers": set(str(tn[1].get("blockers", "")).split(",")), "lost": n.alerts("ALR_READINESS_LOST"), "live": n.st("binary_sensor.ecco_readiness_live_match"),
+    out = {"before": before, "tonight": tn[0], "blockers": set(str(tn[1].get("blockers", "")).split(",")), "lost": n.alerts("ALR_READINESS_LOST"), "live": n.st("binary_sensor.ecco_readiness_live_match"),
             "flag": n.st(FP_FLAG if d_["kind"] == "free_power" else DG_FLAG), "clean": n.clean(), "plan": n.st("sensor.ecco_gentle_plan_inputs"), "r230": n.st(f"sensor.{D}_ecco_grid_charge_current"),
             "import": n.st(f"sensor.{D}_ecco_gate_import_estimate_w"), "headroom": n.st("sensor.ecco_readiness_start_headroom"), "request": n.st("sensor.ecco_gentle_request_current")}
+    if after:
+        after[0](n)
+        n.run_to(after[1])
+        out["lost_after"] = n.alerts("ALR_READINESS_LOST")
+        out["tonight_after"] = n.st("sensor.ecco_gentle_tonight")
+    return out
 
 
 def lapse_automation(n: Night) -> None:
@@ -1830,6 +1839,39 @@ def lapse_buffer_unreadable(n: Night) -> None:
     n.s.set("input_number.ecco_gentle_aim_buffer", "unavailable")
 
 
+# P95R2B-2: register 210 and the import ceiling read, but outside the ranges the plan inputs accept (60 to 400 A and 3000 to 11000 W): they would hide behind BAD;ORIGINAL_INVALID too
+def lapse_r210_is(v: str):
+    def f(n: Night) -> None:
+        n.dongle.overrides[f"sensor.{D}_ecco_battery_max_charge"] = v
+    return f
+
+
+def lapse_ceiling_is(v: str):
+    def f(n: Night) -> None:
+        n.s.set("input_number.ecco_gentle_import_ceiling", v)
+    return f
+
+
+def lease_ends(n: Night) -> None:
+    n.dongle.lease_kind = None                    # the lease ends: the flags read off, register 230 and the numbers are the normal ones again
+
+
+def lapse_floor_7(n: Night) -> None:
+    n.s.set("input_number.ecco_gentle_floor", "7")
+
+
+def lapse_request_123(n: Night) -> None:
+    n.s.set("input_number.ecco_gentle_request_manual", "123")
+
+
+def lapse_533v(request: str):
+    """P95R2-6: an 8 kW Free Power run at a battery voltage of 53.3 V (the firmware divides by the LIVE voltage: 8000 / 53.3 = 150 A, a valid step) with the Gentle request `request`."""
+    def f(n: Night) -> None:
+        n.dongle.lease_v = 53.3
+        n.s.set("input_number.ecco_gentle_request_manual", request)
+    return f
+
+
 def lapse_request_unreadable(n: Night) -> None:
     n.s.set("input_number.ecco_gentle_request_manual", "unavailable")      # the request current reads unavailable (in Auto mode it normally does after a restart): NOT a reason to warn during the lease
 
@@ -1894,6 +1936,43 @@ for _what, _fn, _word, _k in LAPSES:
     _r = lease_day(_k, lapse=_fn)
     _t = _r["lost"][0]["text"] if _r["lost"] else ""
     check(f"8.10 {_k}: a REAL lapse during the lease ({_what}) still warns exactly once and names {_word}", len(_r["lost"]) == 1 and _word in _t.split("paused: ")[-1].split(".")[0].split(","), f"{len(_r['lost'])} {_t[:160]}")
+# P95R2B-2: both edges of both ranges with the REAL templates (the plan inputs accept register 210 from 60 to 400 A and the import ceiling from 3000 to 11000 W): inside stays quiet, outside warns once and names PLAN_INVALID
+EDGES = (
+    ("register 210 reads 0", lapse_r210_is("0"), True, "fp3_evening"), ("register 210 reads 59", lapse_r210_is("59"), True, "fp3_evening"), ("register 210 reads 401", lapse_r210_is("401"), True, "fp3_evening"),
+    ("register 210 reads 60 (the low edge)", lapse_r210_is("60"), False, "fp3_evening"), ("register 210 reads 400 (the high edge)", lapse_r210_is("400"), False, "fp3_evening"),
+    ("register 210 reads 300.0", lapse_r210_is("300.0"), False, "fp3_evening"),
+    ("register 210 reads 0 at 8 kW midday", lapse_r210_is("0"), True, "fp8_midday"), ("register 210 reads 60 at 8 kW midday (the low edge)", lapse_r210_is("60"), False, "fp8_midday"),
+    ("the import ceiling reads 2000", lapse_ceiling_is("2000"), True, "fp3_evening"), ("the import ceiling reads 2999", lapse_ceiling_is("2999"), True, "fp3_evening"), ("the import ceiling reads 11001", lapse_ceiling_is("11001"), True, "fp3_evening"),
+    ("the import ceiling reads 3000 (the low edge)", lapse_ceiling_is("3000"), False, "fp3_evening"), ("the import ceiling reads 11000 (the high edge)", lapse_ceiling_is("11000"), False, "fp3_evening"),
+    ("the import ceiling reads 11000.0", lapse_ceiling_is("11000.0"), False, "fp3_evening"),
+    ("the import ceiling reads 2000 at 8 kW midday", lapse_ceiling_is("2000"), True, "fp8_midday"), ("the import ceiling reads 3000 at 8 kW midday (the low edge)", lapse_ceiling_is("3000"), False, "fp8_midday"),
+)
+for _what, _fn, _warns, _k in EDGES:
+    _r = lease_day(_k, lapse=_fn)
+    _t = _r["lost"][0]["text"] if _r["lost"] else ""
+    _ok = (len(_r["lost"]) == 1 and "PLAN_INVALID" in _t.split("paused: ")[-1].split(".")[0].split(",")) if _warns else (_r["lost"] == [] and _r["clean"])
+    check(f"8.10c {_k}: {_what}: " + ("warns once and names PLAN_INVALID (outside the range the plan inputs accept)" if _warns else "stays quiet (inside the range the plan inputs accept)"), _ok, f"{len(_r['lost'])} {_t[:120]}")
+# P95R2-5 (KNOWN LIMIT, pinned): while register 230 holds a value that is not a normal setting (59 A at 3 kW) the plan inputs stop at ORIGINAL_INVALID, so a floor or a request that is not a multiple of 5 A is NOT told apart during the lease;
+# it is told about 10 minutes after the run ends (the control: the same day without a fault is quiet after the lease too)
+for _what, _fn in (("no fault", None), ("a floor of 7 A (not a multiple of 5 A)", lapse_floor_7), ("a request of 123 A (not a multiple of 5 A)", lapse_request_123)):
+    _r = lease_day("fp3_evening", lapse=_fn, after=(lease_ends, "17:30"))
+    _t = _r["lost_after"][0]["text"] if _r["lost_after"] else ""
+    if _fn is None:
+        check("8.10d fp3_evening: with no fault the 20 minutes of the lease AND the 20 minutes after it raise nothing (control of the known-limit cases)", _r["lost"] == [] and _r["lost_after"] == [] and _r["clean"], f"{_r['lost'][:1]} {_r['lost_after'][:1]}")
+    else:
+        check(f"8.10d fp3_evening: KNOWN LIMIT: {_what} is NOT told during the Free Power lease (it hides behind ORIGINAL_INVALID, register 230 is 59 A) and IS told once after the lease ends, naming PLAN_INVALID",
+              _r["lost"] == [] and len(_r["lost_after"]) == 1 and "PLAN_INVALID" in _t.split("paused: ")[-1].split(".")[0].split(",") and _r["r230"] == "59", f"{_r['lost'][:1]} {len(_r['lost_after'])} {_t[:120]}")
+# P95R2-6 (pinned, not hidden): an 8 kW run at 53.3 V writes register 230 = 150 A (a valid step), the plan inputs go on to the request, and a request above 150 A gives ONE extra warning that names PLAN_INVALID; a request inside 120 to 150 A
+# and a 3 kW run (56 A at 53.3 V) stay quiet
+for _k, _req, _warns in (("fp8_midday", "185", True), ("fp8_evening", "185", True), ("fp8_midday", "120", False), ("fp3_evening", "185", False)):
+    _r = lease_day(_k, lapse=lapse_533v(_req))
+    _t = _r["lost"][0]["text"] if _r["lost"] else ""
+    if _warns:
+        check(f"8.10e {_k}: at 53.3 V register 230 reads 150 A (a valid step) and a request of {_req} A gives exactly ONE extra warning that names PLAN_INVALID while the plan inputs read BAD;REQUEST_OUT_OF_RANGE (noisy, not unsafe; the sheet of an 8 kW run has to say so)",
+              _r["r230"] == "150" and _r["plan"].startswith("BAD;REQUEST_OUT_OF_RANGE;") and len(_r["lost"]) == 1 and "PLAN_INVALID" in _t.split("paused: ")[-1].split(".")[0].split(","), f"{_r['r230']} {_r['plan'][:40]} {len(_r['lost'])} {_t[:120]}")
+    else:
+        check(f"8.10e {_k}: at 53.3 V with a request of {_req} A the day is quiet (register 230 reads {_r['r230']} A, plan inputs {_r['plan'].split(';')[0]}{';' + _r['plan'].split(';')[1] if _r['plan'].startswith('BAD') else ''})",
+              _r["lost"] == [] and _r["clean"] and _r["r230"] == ("56" if _k == "fp3_evening" else "150"), f"{_r['r230']} {_r['plan'][:40]} {len(_r['lost'])} {_t[:120]}")
 # P95R2B-1 (decided by the coordinator): the request current is deliberately NOT one of the inputs the quiet rule reads. In Auto mode it is normally unreadable after a restart, and that must stay quiet during a supervised lease
 for _k in ("fp3_evening", "fp8_midday"):
     _r = lease_day(_k, lapse=lapse_request_unreadable)
@@ -1962,16 +2041,36 @@ lease_mutant("the Free Power flag need not read off while a Dump runs (an unread
 lease_mutant("the Free Power flag need not read off while a Dump runs (a Free Power flag that is on too is silent)", DG_SIDE, "dg", "dump_evening", quiet_expected=False, lapse=lapse_fp_flag_on)
 # P95R2-2: one mutant for every input that must read as a number (each is silent without its condition when that input cannot be read), and one for each of the two groups tied to the wrong lease kind or dropped
 lease_mutant("register 230 is not required to read as a number (an unreadable register 230 hides behind ORIGINAL_INVALID during Free Power)", "is_number(states('sensor.ecco_clock_dongle_ecco_grid_charge_current')) and ", "", "fp3_evening", quiet_expected=False, lapse=lapse_r230_unreadable)
-lease_mutant("register 210 is not required to read as a number (an unreadable register 210 hides behind ORIGINAL_INVALID during Free Power)", " and is_number(states('sensor.ecco_clock_dongle_ecco_battery_max_charge'))", "", "fp3_evening", quiet_expected=False, lapse=lapse_r210_unreadable)
+lease_mutant("register 210 is not required to read from 60 to 400 A (an unreadable register 210 hides behind ORIGINAL_INVALID during Free Power)", " and (states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) >= 60 and (states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1)) <= 400", "", "fp3_evening", quiet_expected=False, lapse=lapse_r210_unreadable)
+# P95R2B-2: both edges of both ranges, each moved by one and each side dropped; the mutants of the ranges themselves
+_R2 = "(states('sensor.ecco_clock_dongle_ecco_battery_max_charge') | float(-1))"
+_CE = "(states('input_number.ecco_gentle_import_ceiling') | float(-1))"
+lease_mutant("register 210 has no lower bound (a register 210 of 0 is silent)", f" and {_R2} >= 60", "", "fp3_evening", quiet_expected=False, lapse=lapse_r210_is("0"))
+lease_mutant("register 210 has no upper bound (a register 210 of 401 is silent)", f" and {_R2} <= 400", "", "fp3_evening", quiet_expected=False, lapse=lapse_r210_is("401"))
+lease_mutant("register 210 lower edge moved to 59 A (a register 210 of 59 is silent)", f"{_R2} >= 60", f"{_R2} >= 59", "fp3_evening", quiet_expected=False, lapse=lapse_r210_is("59"))
+lease_mutant("register 210 lower edge excludes 60 A (the low edge warns)", f"{_R2} >= 60", f"{_R2} > 60", "fp3_evening", quiet_expected=True, lapse=lapse_r210_is("60"))
+lease_mutant("register 210 upper edge moved to 401 A (a register 210 of 401 is silent)", f"{_R2} <= 400", f"{_R2} <= 401", "fp3_evening", quiet_expected=False, lapse=lapse_r210_is("401"))
+lease_mutant("register 210 upper edge excludes 400 A (the high edge warns)", f"{_R2} <= 400", f"{_R2} < 400", "fp3_evening", quiet_expected=True, lapse=lapse_r210_is("400"))
+lease_mutant("the import ceiling is not required to read from 3000 to 11000 W at all (a ceiling of 2000 W is silent)", "regs_ok and lim_ok and imp_ok and (", "regs_ok and lim_ok and (", "fp3_evening", quiet_expected=False, lapse=lapse_ceiling_is("2000"))
+lease_mutant("the import ceiling has no lower bound (a ceiling of 2000 W is silent)", f"{_CE} >= 3000 and ", "", "fp3_evening", quiet_expected=False, lapse=lapse_ceiling_is("2000"))
+lease_mutant("the import ceiling has no upper bound (a ceiling of 11001 W is silent)", f" and {_CE} <= 11000", "", "fp3_evening", quiet_expected=False, lapse=lapse_ceiling_is("11001"))
+lease_mutant("the import ceiling lower edge moved to 2999 W (a ceiling of 2999 W is silent)", f"{_CE} >= 3000", f"{_CE} >= 2999", "fp3_evening", quiet_expected=False, lapse=lapse_ceiling_is("2999"))
+lease_mutant("the import ceiling lower edge excludes 3000 W (the low edge warns)", f"{_CE} >= 3000", f"{_CE} > 3000", "fp3_evening", quiet_expected=True, lapse=lapse_ceiling_is("3000"))
+lease_mutant("the import ceiling upper edge moved to 11001 W (a ceiling of 11001 W is silent)", f"{_CE} <= 11000", f"{_CE} <= 11001", "fp3_evening", quiet_expected=False, lapse=lapse_ceiling_is("11001"))
+lease_mutant("the import ceiling upper edge excludes 11000 W (the high edge warns)", f"{_CE} <= 11000", f"{_CE} < 11000", "fp3_evening", quiet_expected=True, lapse=lapse_ceiling_is("11000"))
 lease_mutant("the start headroom is not required to read as a number (an unreadable import estimate hides behind NO_HEADROOM during Free Power)", "is_number(states('sensor.ecco_readiness_start_headroom')) and ", "", "fp3_evening", quiet_expected=False, lapse=lapse_import_unreadable)
-lease_mutant("the start headroom is not required to read as a number (an unreadable import ceiling hides behind NO_HEADROOM during Free Power)", "is_number(states('sensor.ecco_readiness_start_headroom')) and ", "", "fp3_evening", quiet_expected=False, lapse=lapse_ceiling_unreadable)
+# (an unreadable import ceiling is told twice since P95R2B-2: through NO_HEADROOM, because the start headroom reads unavailable, and through PLAN_INVALID, because the ceiling is outside 3000 to 11000 W. Removing either test alone
+# leaves the other, so a single mutant of the start-headroom test cannot be caught by an unreadable ceiling any more; the unreadable import estimate above and the ceiling mutants below prove each test)
 lease_mutant("the Gentle floor is not required to read as a number (an unreadable floor hides behind NO_HEADROOM during Free Power)", " and is_number(states('input_number.ecco_gentle_floor'))", "", "fp3_evening", quiet_expected=False, lapse=lapse_floor_unreadable)
-lease_mutant("the registers are not required at all for PLAN_INVALID (an unreadable register 230 is silent at 8 kW midday)", "(regs_ok and lim_ok and (", "(True and lim_ok and (", "fp8_midday", quiet_expected=False, lapse=lapse_r230_unreadable)
+lease_mutant("the registers are not required at all for PLAN_INVALID (an unreadable register 230 is silent at 8 kW midday)", "(regs_ok and lim_ok and imp_ok and (", "(True and lim_ok and imp_ok and (", "fp8_midday", quiet_expected=False, lapse=lapse_r230_unreadable)
 lease_mutant("the staged maximum current is not required to read as a number (an unreadable one hides behind ORIGINAL_INVALID during Free Power)", "is_number(states('number.ecco_clock_dongle_gentle_charge_maximum_current')) and ", "", "fp3_evening", quiet_expected=False, lapse=lapse_smax_unreadable)
 lease_mutant("the staged minimum current is not required to read as a number (an unreadable one hides behind ORIGINAL_INVALID during Free Power)", "is_number(states('number.ecco_clock_dongle_gentle_charge_minimum_current')) and ", "", "fp3_evening", quiet_expected=False, lapse=lapse_smin_unreadable)
 lease_mutant("the aim buffer is not required to read as a number (an unreadable one hides behind ORIGINAL_INVALID during Free Power)", " and is_number(states('input_number.ecco_gentle_aim_buffer'))", "", "fp3_evening", quiet_expected=False, lapse=lapse_buffer_unreadable)
 lease_mutant("the request current is also required to read as a number (an Auto-mode restart would give a false warning during a supervised Free Power day)", " and is_number(states('input_number.ecco_gentle_aim_buffer')) -%}", " and is_number(states('input_number.ecco_gentle_aim_buffer')) and is_number(states('sensor.ecco_gentle_request_current')) -%}", "fp3_evening", quiet_expected=True, lapse=lapse_request_unreadable)
-lease_mutant("the three inputs are not required at all for PLAN_INVALID (an unreadable staged maximum current is silent at 8 kW midday)", "regs_ok and lim_ok and (", "regs_ok and (", "fp8_midday", quiet_expected=False, lapse=lapse_smax_unreadable)
+# P95R2-6: the 53.3 V day is pinned: a rule that hid it (any plan code allowed, or REQUEST_OUT_OF_RANGE allowed) is caught by it
+lease_mutant("PLAN_INVALID allowed for any plan code (a request of 185 A beside register 230 = 150 A at 53.3 V is silent)", "(['PLAN_INVALID'] if fp_plan else [])", "(['PLAN_INVALID'] if fp else [])", "fp8_midday", quiet_expected=False, lapse=lapse_533v("185"))
+lease_mutant("the plan code REQUEST_OUT_OF_RANGE is allowed (a request of 185 A beside register 230 = 150 A at 53.3 V is silent)", " or pi.startswith('BAD;WINDOW_ENDING;')", " or pi.startswith('BAD;WINDOW_ENDING;') or pi.startswith('BAD;REQUEST_OUT_OF_RANGE;')", "fp8_midday", quiet_expected=False, lapse=lapse_533v("185"))
+lease_mutant("the three inputs are not required at all for PLAN_INVALID (an unreadable staged maximum current is silent at 8 kW midday)", "regs_ok and lim_ok and imp_ok and (", "regs_ok and imp_ok and (", "fp8_midday", quiet_expected=False, lapse=lapse_smax_unreadable)
 lease_mutant("the headroom group is not required at all for NO_HEADROOM (an unreadable import estimate is silent at 8 kW midday)", "(fp and room_ok)", "fp", "fp8_midday", quiet_expected=False, lapse=lapse_import_unreadable)
 
 # ======================================================================================================================================================
