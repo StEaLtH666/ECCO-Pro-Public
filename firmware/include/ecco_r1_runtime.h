@@ -1408,6 +1408,14 @@ inline void r1_target_stop_mark(R1Runtime &rt, const R1Facts &f) {
     rt.target_stop_noted = true;
     r1_event(rt, f.now_ms, "F4", "TARGET_REACHED", "NOT_VERIFIED", "planned stop not verified: the plan target changed after it was asked, the lease ends as before");
   }
+  // fw25 (P96FW-5): the stop was asked and a FRESH slot table then says that it no longer applies (for example the settings poll read the Grid source off after F4 cleared it and before F4 verified, or the slot's own
+  // target fell to the plan target). The wait answers no at once (r1_target_stop_wait asks the same question first) and the lease ends with the stop asked and not verified; none of the events above covers it.
+  // Written here now, once, with the same conditions as the plan-change event (not verified, not noted yet, no recovery latch or episode). A table that is only unknown for a moment is still believed through its
+  // memory (r1_planned_stop_applies_or_remembered) and writes nothing. The wait is not lengthened: the lease ends exactly as before (diagnostic only).
+  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {
+    rt.target_stop_noted = true;
+    r1_event(rt, f.now_ms, "F4", "TARGET_REACHED", "NOT_VERIFIED", "planned stop not verified: the slot table says the stop no longer applies, the lease ends as before");
+  }
   if (rt.target_stop_done) return;
   r1_target_note_seen(rt, f);
 }

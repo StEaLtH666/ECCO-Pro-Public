@@ -26,6 +26,10 @@ ROUND 5 (26 Dec, independent review of the residual commits), P96FW-3: an older 
 level) the mark returned before a new stay was opened, target_wait_plan no longer matched, the wait answered false and neither writer could ever write: the lease ended with the stop asked and not verified and no
 event. The mark writes it now (direct case B4: asked, plan changed, one event; no event for a verified stop, a recovery latch or an unchanged plan target; and one broken copy per condition of the new block).
 
+ROUND 5, P96FW-5: a second narrow path. When a FRESH slot table says after the stop was asked that it no longer applies (the Grid source read off after F4 cleared it but before F4 verified, or the slot's own target
+fell to the plan target) the wait ended and no event was written. The mark writes it now, once (direct case B5, with a verified stop, a recovery latch, a table that is only unknown for a moment and a stop that was
+never asked as the cases that write nothing). The old case of B3 that expected no event after the stop was asked is moved to the unasked stop: it encoded this gap.
+
 WHAT THIS PROVES, in four parts (nothing is installed, flashed or run live):
   [1] the REAL runtime in a host harness (registry/tests/fw25_target_stop_harness.cpp), second by second: the timeline of the wait, the unchanged 20 s debounce, the 60 s bound, the event, the cases that
       must NOT wait (target not below the slot's, lease not active or locked, slot table unknown, SOC below the target, a recovery latch), and the register 230 raise of a restore HELD while F4 runs;
@@ -145,9 +149,9 @@ def direct(exe: Path) -> list[str]:
         ask("SKIP 1500"), ask("MARK")
         s = state()
         expect("B3: a stop that is VERIFIED writes no event, even when the lease tick is the first to see 60 s", s["verified"] == 1 and s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "0", str(s))
-        ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 30"), ask("SLOTTARGET 60"), ask("SKIP 40000"), ask("MARK")
+        ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 10"), ask("SLOTTARGET 60"), ask("SKIP 50000"), ask("MARK")
         s = state()
-        expect("B3: a fresh table that says the stop does not apply: no event (nothing was waited for)", s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "0", str(s))
+        expect("B3: a fresh table that says the stop does not apply before the stop was asked: no event (nothing was waited for; after the stop was asked it is case B5)", s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "0", str(s))
         ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 10"), ask("PLAN 70"), ask("SKIP 55000"), ask("MARK")
         s = state()
         expect("B3: the plan target changed (the stop not yet asked): the old stay is no stay of the new target, no event, a new stay starts and holds", s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "1", str(s))
@@ -185,6 +189,34 @@ def direct(exe: Path) -> list[str]:
         ask("INIT 60 100 90"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 25"), ask("MARK")
         s = state()
         expect("B4: the plan target did not change: 25 s into the stay the stop is asked and still waited for, no event", s["done"] == 1 and s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "1", str(s))
+        # B5 (review P96FW-5): the stop was asked and a FRESH slot table then says that it no longer applies (for example the settings poll reads the Grid source off after F4 cleared it and before F4 verified):
+        # the wait is over at once and the lease ends with the stop asked and not verified. Before this fix no writer wrote the event on that end. The mark writes it now, once; the wait is not lengthened
+        ask("INIT 60 100 90"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 25")
+        s_asked = state()
+        ask("SLOTTARGET -1"), ask("MARK")
+        w_off = ask("WAIT")
+        s = state()
+        expect("B5: the stop was asked and is not verified (F4 slow), nothing written yet", s_asked["done"] == 1 and s_asked["pending"] == 1 and s_asked["verified"] == 0 and s_asked["events"] == 0 and s_asked["noted"] == 0, str(s_asked))
+        expect("B5: a fresh table without a running Grid slot after the stop was asked: the wait is over and the lease tick writes the event itself, once", w_off == "0" and s["events"] == 1 and s["noted"] == 1 and s["verified"] == 0 and s["done"] == 1, f"{w_off} {s}")
+        ask("MARK"), ask("RUN 60"), ask("MARK")
+        expect("B5: the event stays one (noted once for the lease)", state()["events"] == 1, str(state()))
+        ask("INIT 60 100 90"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 25"), ask("SLOTTARGET 60"), ask("MARK")
+        s = state()
+        expect("B5: the slot's own target fell to the plan target after the stop was asked (the stop no longer applies): the same, one event", ask("WAIT") == "0" and s["events"] == 1 and s["noted"] == 1 and s["done"] == 1, str(s))
+        ask("INIT 60 100 0"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 50")
+        s_ok = state()
+        ask("SLOTTARGET -1"), ask("MARK")
+        s = state()
+        expect("B5: a stop that is VERIFIED writes no event, although the table now shows no Grid slot (the normal end of a night)", s_ok["verified"] == 1 and s["verified"] == 1 and s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "0", f"{s_ok} {s}")
+        ask("INIT 60 100 90"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 25"), ask("LATCH"), ask("RUN 1"), ask("SLOTTARGET -1"), ask("MARK")
+        s = state()
+        expect("B5: under a recovery latch (an owner stop) the recovery machine owns the stop: the table change writes no event", s["latch"] == 1 and s["done"] == 1 and s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "0", str(s))
+        ask("INIT 60 100 90"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 25"), ask("SLOTOK 0"), ask("MARK")
+        s = state()
+        expect("B5: a table that is only unknown for a moment (the settings poll runs) changes nothing: still waited for, no event", s["done"] == 1 and s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "1", str(s))
+        ask("INIT 60 100 90"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 10"), ask("SLOTTARGET -1"), ask("MARK")
+        s = state()
+        expect("B5: the stop was never asked (10 s into the stay) and the table says it does not apply: nothing was waited for, no event", s["done"] == 0 and s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "0", str(s))
         # C: the stop does not apply (plan target at the slot's own target)
         ask("INIT 100 100 0"), ask("ACTIVE 1"), ask("SOC 100")
         ask("RUN 1")
@@ -855,6 +887,14 @@ def main() -> None:
             ("the mark writes the plan-change event under a recovery latch (review P96FW-3)", "rt.target_wait_plan != f.plan_target && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE) {", "rt.target_wait_plan != f.plan_target && !r1_target_stop_verified(rt)) {"),
             ("the plan-change event is not written (review P96FW-3)", "    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the plan target changed", "    rt.target_stop_noted = true;\n    if (false) r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the plan target changed"),
             ("the plan-change end is not noted for the lease (review P96FW-3)", "    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the plan target changed", "    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the plan target changed"),
+            ("the mark writes the table-change event although the stop was never asked (review P96FW-5)", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {", "  if (!rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {"),
+            ("the mark writes the table-change event at every tick (review P96FW-5)", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {", "  if (rt.target_stop_done && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {"),
+            ("the mark writes the table-change event for a verified stop (review P96FW-5)", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {", "  if (rt.target_stop_done && !rt.target_stop_noted && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {"),
+            ("the mark writes the table-change event under a recovery latch (review P96FW-5)", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !r1_planned_stop_applies_or_remembered(rt, f)) {"),
+            ("the mark writes the table-change event while the stop still applies (review P96FW-5)", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE) {"),
+            ("the mark treats a table that is unknown for a moment as the stop not applying (no memory, review P96FW-5)", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies(f)) {"),
+            ("the table-change event is not written (review P96FW-5)", "    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the slot table says", "    rt.target_stop_noted = true;\n    if (false) r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the slot table says"),
+            ("the table-change end is not noted for the lease (review P96FW-5)", "    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the slot table says", "    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the slot table says"),
         ]
         for i, (desc, old, new) in enumerate(mutants):
             if src.count(old) != 1:
