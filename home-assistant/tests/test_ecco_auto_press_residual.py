@@ -1538,6 +1538,56 @@ for tx in (6.0, 40.0):
           "STARTED" not in r["hist"] and r["ends"] == 0 and r["active"] == "on" and "cannot prove yet" in notice_text(r["w"]), f"{r['hist']} {r['ends']} {r['active']} {notice_text(r['w'])[:50]}")
 
 
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# RSF5-1, second part: the script's own result is read AGAIN when a stop is decided and before every End press
+PENDING = "input_boolean.ecco_auto_guard_stop_pending_free_power"
+SESSRES = "input_text.ecco_auto_sessions_result"
+
+
+def reread_world(rec_after, rec_changed=None, op_first="off", pk=None):
+    """RSF5-1 (the very fast start): the run is marked STARTED at the lease edge while the script's own result still holds its first text (clean); the script's result `rec_after` is written afterwards
+    (`rec_changed`: when), and a hold is then set. op_first 'on': the dongle still reports a start in progress when the hold is set, so the stop stays pending first and is judged again at the next minute tick
+    with the new result."""
+    w, ha, d = uworld(status="STARTING", origin="auto", t_after=1.0, guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None))
+    w.set(FP_LAST, REC_YES[0])
+    pressed(w)
+    w.set(SCRIPT, "off")
+    lease_on(w, op=op_first)
+    mid = w.state(BOOKING).split(";")[0]
+    pend1 = ""
+    if op_first == "on":
+        w.set(HOLD, "held")
+        run(w, 20)
+        pend1 = w.state(PENDING)
+        w.set(FP_LAST, rec_after)
+        if rec_changed is not None:
+            w.changed_at[FP_LAST] = rec_changed
+        w.set(OPFLAG, "off")
+    else:
+        w.set(FP_LAST, rec_after)
+        if rec_changed is not None:
+            w.changed_at[FP_LAST] = rec_changed
+        w.set(HOLD, "held")
+    run(w, 130)
+    return dict(w=w, d=d, mid=mid, pend1=pend1)
+
+
+for rn, rec in NO_START_RECS:
+    for op_first in ("off", "on"):
+        r = reread_world(rec, op_first=op_first)
+        w = r["w"]
+        tag = f"[RSF5-1, marked at the lease edge, then the script's own result says {rn}, then a hold{'; the dongle still reports a start in progress, so the stop is pending first' if op_first == 'on' else ''}]"
+        check(f"{tag} (setup) the run was marked STARTED at the edge, and it is going on" + ("; the stop was pending before the new result" if op_first == "on" else ""), r["mid"] == "STARTED" and w.state(ACTIVE) == "on" and (op_first == "off" or r["pend1"] == "on"), f"{r['mid']} {w.state(ACTIVE)} {r['pend1']}")
+        check(f"{tag} no End is pressed, the stop is not pending, and the guard's result text says that ECCO leaves the run alone", r["d"].presses == 0 and w.state(PENDING) == "off" and w.state(SESSRES).startswith("LEFT ALONE") and len(w.state(SESSRES)) <= 255, f"{r['d'].presses} {w.state(PENDING)} {w.state(SESSRES)[:60]}")
+        check(f"{tag} the notices of a stop that cannot be pressed yet are gone", "ecco_lease_guard_auto_declined" not in w.notifications and "ecco_lease_guard_auto_stuck" not in w.notifications, f"{list(w.notifications)}")
+        check(f"{tag} the owner is told once that ECCO leaves the run alone, and that the dongle's own protections still hold",
+              UNPROVEN in w.notifications and "leaves alone" in w.notifications[UNPROVEN]["title"] and "leaves this run alone" in notice_text(w) and "import ceiling guard still protect this run" in notice_text(w), f"{list(w.notifications)} {notice_text(w)[:60]}")
+for rn, rec, kw in (("STARTED OK", REC_YES[1], {}), ("the restart recovery's UNCONFIRMED text", UNCONFIRMED_RESTART, {}), ("a text of the words above written an hour before the booking's window", NO_START_RECS[0][1], dict(rec_changed=B - 3600.0))):
+    r = reread_world(rec, **kw)
+    check(f"[RSF5-1 control, marked at the lease edge, then the script's own result is {rn}, then a hold] the hold ends the run once, and the owner is not told that ECCO leaves it alone", r["d"].presses == 1 and UNPROVEN not in r["w"].notifications and not r["w"].state(SESSRES).startswith("LEFT ALONE"), f"{r['d'].presses} {list(r['w'].notifications)}")
+
+
 # ===========================================================================================================================
 print("[8] mutation: each new rule is needed")
 
@@ -1948,7 +1998,25 @@ def case_g4(pk, bad):
         bad.append("RSF5-1 control: a result of the script written before the booking's window is read as this booking's")
 
 
-CASES = {"c3b": case_c3b, "g1": case_g1, "g2": case_g2, "g3": case_g3, "g4": case_g4, "a": case_a, "rec": case_rec, "b": case_b, "b2": case_b2, "b3": case_b3, "c1": case_c1, "c2": case_c2, "c3": case_c3, "c4": case_c4, "c5": case_c5, "c6": case_c6, "c7": case_c7, "d": case_d,
+def case_g5(pk, bad):
+    for rn, rec in NO_START_RECS:
+        for op_first in ("off", "on"):
+            r = reread_world(rec, op_first=op_first, pk=pk)
+            w = r["w"]
+            if r["d"].presses != 0 or w.state(PENDING) != "off" or not w.state(SESSRES).startswith("LEFT ALONE"):
+                bad.append(f"RSF5-1 an End is pressed, or the stop stays pending, after the script's own result says {rn} (dongle busy first: {op_first == 'on'})")
+            elif UNPROVEN not in w.notifications or "ecco_lease_guard_auto_declined" in w.notifications or "ecco_lease_guard_auto_stuck" in w.notifications:
+                bad.append(f"RSF5-1 the owner is not told, or the notice of a stop that cannot be pressed stays ({rn})")
+
+
+def case_g6(pk, bad):
+    for rn, rec, kw in (("STARTED OK", REC_YES[1], {}), ("the restart text", UNCONFIRMED_RESTART, {}), ("a stale result", NO_START_RECS[0][1], dict(rec_changed=B - 3600.0))):
+        r = reread_world(rec, pk=pk, **kw)
+        if r["d"].presses != 1 or UNPROVEN in r["w"].notifications or r["w"].state(SESSRES).startswith("LEFT ALONE"):
+            bad.append(f"RSF5-1 control: the End press is refused although the script's own result is {rn}")
+
+
+CASES = {"g5": case_g5, "g6": case_g6, "c3b": case_c3b, "g1": case_g1, "g2": case_g2, "g3": case_g3, "g4": case_g4, "a": case_a, "rec": case_rec, "b": case_b, "b2": case_b2, "b3": case_b3, "c1": case_c1, "c2": case_c2, "c3": case_c3, "c4": case_c4, "c5": case_c5, "c6": case_c6, "c7": case_c7, "d": case_d,
          "e1": case_e1, "e2": case_e2, "e3": case_e3, "e4": case_e4, "e5": case_e5, "e6": case_e6, "bk": case_bk, "bkctl": case_bkctl, "bko": case_bko, "20": case_20, "21": case_21, "22t": case_22_tick, "22u": case_22_unread, "sf1": case_sf1, "sf1r": case_sf1_readable, "sf2": case_sf2, "sf4": case_sf4,
          "22n": case_22_other_note, "22o": case_22_owner, "22w": case_22_window,
          "rsf1": case_rsf1, "proofback": case_proof_back,
@@ -2027,6 +2095,20 @@ GM = [
     ("the script's never reached the dongle is no longer read (RSF5-1)", "'nothing pressed' in fp_rec or 'never reached' in fp_rec or 'this run did not confirm", "'nothing pressed' in fp_rec or 'this run did not confirm", ("g3",)),
     ("the script's did not confirm that it started it is no longer read (RSF5-1)", "or 'never reached' in fp_rec or 'this run did not confirm that it started it' in fp_rec) }}\"", "or 'never reached' in fp_rec) }}\"", ("g3",)),
     ("the script's did not confirm is read in the restart recovery's words too (RSF5-1)", "or 'this run did not confirm that it started it' in fp_rec) }}\"", "or 'did not confirm that it started it' in fp_rec) }}\"", ("g4",)),
+    # round 10, second part (RSF5-1): the script's own result is read again before every End press
+    ("the re-read before the End press is removed (RSF5-1)", "                value_template: \"{{ rec_now_no_start }}\"", "                value_template: \"{{ false }}\"", ("g5",)),
+    ("the re-read ignores the script's refusal (nothing written) (RSF5-1)", "'nothing written' in rec_now or 'waiting:' in rec_now", "'waiting:' in rec_now", ("g5",)),
+    ("the re-read ignores the script's waiting (RSF5-1)", "'waiting:' in rec_now or 'nothing pressed' in rec_now", "'nothing pressed' in rec_now", ("g5",)),
+    ("the re-read ignores the script's nothing pressed (RSF5-1)", "'nothing pressed' in rec_now or 'never reached' in rec_now", "'never reached' in rec_now", ("g5",)),
+    ("the re-read ignores the script's never reached the dongle (RSF5-1)", "'never reached' in rec_now or 'this run did not confirm that it started it' in rec_now)", "'this run did not confirm that it started it' in rec_now)", ("g5",)),
+    ("the re-read ignores the script's did not confirm that it started it (RSF5-1)", "or 'never reached' in rec_now or 'this run did not confirm that it started it' in rec_now) }}\"", "or 'never reached' in rec_now) }}\"", ("g5",)),
+    ("the re-read reads the restart recovery's words too (RSF5-1)", "or 'this run did not confirm that it started it' in rec_now) }}\"", "or 'did not confirm that it started it' in rec_now) }}\"", ("g6",)),
+    ("the re-read reads a result written before the booking's window (RSF5-1)", "rec_now_ts >= b_start - 60 and (", "(", ("g6",)),
+    ("the re-read leaves the stop pending (RSF5-1)", "              - action: input_boolean.turn_off\n                target:\n                  entity_id: input_boolean.ecco_auto_guard_stop_pending_free_power\n              - action: persistent_notification.dismiss\n                data:\n                  notification_id: ecco_lease_guard_auto_declined", "              - action: persistent_notification.dismiss\n                data:\n                  notification_id: ecco_lease_guard_auto_declined", ("g5",)),
+    ("the re-read leaves the notice of a stop that cannot be pressed (RSF5-1)", "                  notification_id: ecco_lease_guard_auto_declined\n              - action: persistent_notification.dismiss\n                data:\n                  notification_id: ecco_lease_guard_auto_stuck\n              - choose:", "                  notification_id: ecco_lease_guard_auto_declined_x\n              - action: persistent_notification.dismiss\n                data:\n                  notification_id: ecco_lease_guard_auto_stuck\n              - choose:", ("g5",)),
+    ("the re-read does not write the guard's result text (RSF5-1)", "value: \"{{ ('LEFT ALONE - the result of the start script", "value: \"{{ ('ENDING - the result of the start script", ("g5",)),
+    ("the re-read does not tell the owner (RSF5-1)", "notification_id: ecco_lease_guard_auto_unproven\n                          title: \"ECCO: a Free Power run is going on that ECCO leaves alone\"", "notification_id: ecco_lease_guard_auto_unproven_x\n                          title: \"ECCO: a Free Power run is going on that ECCO leaves alone\"", ("g5",)),
+    ("the re-read does not stop the automation, the End is pressed anyway (RSF5-1)", "              - stop: \"the start script's own result says that its press did not start this run: nothing is pressed\"", "              - action: persistent_notification.dismiss\n                data:\n                  notification_id: ecco_lease_guard_auto_x", ("g5",)),
     ("the notice counts from the lease flag only (RSF4-2)", "[(as_timestamp(ls.last_changed, nowt) if ls is not none else nowt), (as_timestamp(bk.last_changed, 0) if bk is not none else 0)] | max", "(as_timestamp(ls.last_changed, nowt) if ls is not none else nowt)", ("b",)),
     ("a press with a user id is taken for the script's at the marks (D-11 c)", "press_ctx_ok and not press_by_person and lease_after_press", "press_ctx_ok and lease_after_press", ("c5",)),
     ("a press whose context cannot be read counts (D-11 c)", "own_press: \"{{ press_ours and press_ctx_ok and", "own_press: \"{{ press_ours and", ("c3", "c3b")),

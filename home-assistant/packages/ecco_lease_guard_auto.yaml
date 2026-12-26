@@ -413,6 +413,51 @@ automation:
               - stop: "End was already pressed for this run"
       - condition: template
         value_template: "{{ reason | trim != '' }}"
+      # RSF5-1 (round 10): THE START SCRIPT'S OWN RESULT IS READ AGAIN WHEN A STOP IS DECIDED, AND AT EVERY LATER TRY, BEFORE ANY END PRESS. A run can be marked at the lease edge while the script's own result still holds its
+      # first text (the script writes its result a few seconds after a press: a press by ANOTHER automation of the house, which carries no user id, at the very start of the script's first attempt, with a dongle that
+      # reports the run before the script has written what it found). If the result now says that the script's own press did not start the run (the same words as fp_rec_no_start, read NOW and not as they were
+      # when this run of the automation began), the guard presses nothing: it clears the pending stop, says in its own result text that it leaves the run alone, tells the owner once (the notice of a run that ECCO leaves alone)
+      # and stops. It never presses End for a run whose start script says that its own press did not start it. Nothing of the dongle's own protections is touched.
+      - variables:
+          rec_now: "{{ states('input_text.ecco_free_power_schedule_last_result') }}"
+          rec_now_ts: >-
+            {%- set fn = states.input_text.ecco_free_power_schedule_last_result -%}
+            {{ as_timestamp(fn.last_changed, 0) if fn is not none else 0 }}
+          rec_now_no_start: "{{ b_start > 0 and rec_now_ts >= b_start - 60 and ('nothing written' in rec_now or 'waiting:' in rec_now or 'nothing pressed' in rec_now or 'never reached' in rec_now or 'this run did not confirm that it started it' in rec_now) }}"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ rec_now_no_start }}"
+            sequence:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.ecco_auto_guard_stop_pending_free_power
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: ecco_lease_guard_auto_declined
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: ecco_lease_guard_auto_stuck
+              - choose:
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ not states('input_text.ecco_auto_sessions_result').startswith('LEFT ALONE') }}"
+                    sequence:
+                      - action: input_text.set_value
+                        target:
+                          entity_id: input_text.ecco_auto_sessions_result
+                        data:
+                          value: "{{ ('LEFT ALONE - the result of the start script says that its press did not start this run, so ECCO presses nothing for it. To end it use END FREE POWER - RESTORE NOW. It would have been stopped because ' ~ (reason | trim))[:250] }}"
+                      - action: persistent_notification.create
+                        data:
+                          notification_id: ecco_lease_guard_auto_unproven
+                          title: "ECCO: a Free Power run is going on that ECCO leaves alone"
+                          message: >-
+                            A Free Power run is going on that ECCO had marked as its own, but the start script's own result for this booking now says that its press did not start the run or that it did not confirm that it started it
+                            (for example another automation of your house pressed the start button). ECCO leaves this run alone: it will not press END FREE POWER - RESTORE NOW for it, whatever you change (the permission, a hold or a setting).
+                            The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its import ceiling guard still protect this run, whoever started it; its timer and its restore still end it by themselves.
+                            If this run should be ended now, use END FREE POWER - RESTORE NOW yourself.
+              - stop: "the start script's own result says that its press did not start this run: nothing is pressed"
       # the stop is decided: it stays pending until it is done
       - choose:
           - conditions:
