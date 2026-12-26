@@ -891,8 +891,9 @@ def _nr_text(blockers: str) -> str:
     return f"REFUSED NOT_READY - Gentle is not ready for this start (blocked by {blockers}), so nothing was started."
 
 
-def _nr_world(pk, text: str, then_start: bool = False, short_window: bool = False):
-    """A night whose guarded start is refused with `text` (the readiness the nightly itself reads stays ready: the flicker came between the two); with then_start the SECOND request starts."""
+def _nr_world(pk, text: str, then_start: bool = False, short_window: bool = False, second_text: str | None = None):
+    """A night whose guarded start is refused with `text` (the readiness the nightly itself reads stays ready: the flicker came between the two); with then_start the SECOND request starts;
+    with second_text the SECOND request writes that result instead (P95HA-4: for example a START FAILED after a first try that was refused)."""
     t = dict(times=["00:30", "00:50", "08:00", "12:00", "16:00", "20:00"]) if short_window else {}
     r = rig("2026-12-14 20:00:00", pk, **t)
 
@@ -901,6 +902,8 @@ def _nr_world(pk, text: str, then_start: bool = False, short_window: bool = Fals
         if then_start and len(r.start_calls) >= 2:
             r.w.set(W.ACTIVE, "on")
             r.w.set(W.LAST_RESULT, "STARTED - the dongle reports the Gentle lease active")
+        elif second_text is not None and len(r.start_calls) >= 2:
+            r.w.set(W.LAST_RESULT, second_text)
         else:
             r.w.set(W.LAST_RESULT, text)
     r.w.service_handlers["stubdongle.start"] = handler
@@ -971,6 +974,46 @@ def _n19d(pk):
         return f"a retry that was made and refused again: alert {a} notice {notes[-1:]}"
     if any(len(x) > 200 for x in alerts(r)):
         return "alert text longer than 200 characters"
+
+
+SF_TEXT = "START FAILED - the dongle did not confirm the start, status unknown"
+
+
+@scenario("nightly", "P95HA-4: the first request is refused and the retry ends START FAILED: the result, the notice and the phone text say the second start was NOT confirmed (never 'refused too' or 'not affected'), for a short and a very long reason code")
+def _n19g(pk):
+    for code in ("R_BUS_BUSY", "R_START_SUPERVISION_NOT_STABLE"):
+        r = _nr_world(pk, f"REFUSED {code} - the dongle could not take the request now", second_text=SF_TEXT)
+        r.run_to("2026-12-15 00:32:00")
+        if not result(r).startswith("WAITING") or f"refused ({code})" not in result(r):
+            return f"{code}: waiting text {result(r)!r}"
+        r.run_to("2026-12-15 03:00:00")
+        res = result(r)
+        a = alerts(r)
+        notes = [str(d) for s, _e, d in r.pw.services() if s == "persistent_notification.create"]
+        if calls(r) != 2 or not res.startswith("GAVE UP") or f"({code})" not in res or "(START_FAILED)" not in res or "not confirmed" not in res:
+            return f"{code}: {calls(r)} calls, result {res!r}"
+        if "refused too" in res or "is not affected" in res or "was not possible" in res or len(res) > 250:
+            return f"{code}: result says refused or untouched, or is too long: {res!r}"
+        if len(a) != 1 or "not confirmed (START_FAILED)" not in a[0] or f"not accepted ({code[:30]})" not in a[0] or "failed too" in a[0] or "is not affected" in a[0] or len(a[0]) > 200:
+            return f"{code}: alert {a}"
+        if not notes or "did not accept the first nightly request" not in notes[-1] or "ended without a confirmed start (START_FAILED)" not in notes[-1] or "cannot say that nothing was changed" not in notes[-1] \
+                or "did not start it either" in notes[-1] or "is not affected" in notes[-1]:
+            return f"{code}: notice {notes[-1:]}"
+    # the existing cases stay as they were: a first try that ended START FAILED ...
+    r = _nr_world(pk, SF_TEXT)
+    r.run_to("2026-12-15 00:32:00")
+    if not result(r).startswith("WAITING") or "not confirmed (START_FAILED)" not in result(r) or "refused" in result(r):
+        return f"START FAILED first: waiting text {result(r)!r}"
+    r.run_to("2026-12-15 03:00:00")
+    a = alerts(r)
+    if "the request was refused (START_FAILED) and one retry was refused too; the start was not confirmed" not in result(r) or len(a) != 1 or "The start was not confirmed" not in a[0]:
+        return f"START FAILED twice: {result(r)!r} {a}"
+    # ... and two plain refusals keep 'refused too' and 'not affected'
+    r = _nr_world(pk, "REFUSED R_BUS_BUSY - the dongle could not take the request now")
+    r.run_to("2026-12-15 03:00:00")
+    a = alerts(r)
+    if "was refused too" not in result(r) or "cheap-rate charge is not affected" not in result(r) or len(a) != 1 or "failed too" not in a[0] or "is not affected" not in a[0]:
+        return f"two refusals: {result(r)!r} {a}"
 
 
 @scenario("nightly", "NOT_READY with brief blockers: no retry when 15 minutes or less of the window remain (window 00:30 to 00:50)")
@@ -1147,6 +1190,12 @@ check("the interpreter reported no warning for the package's templates", not r.w
 # ===========================================================================================================================
 print("[6] mutation")
 MUTANTS = [
+    # P95HA-4
+    ("nightly: the GAVE UP text uses the first reason only after a START FAILED retry", "{%- elif second_unconfirmed -%}GAVE UP for tonight", "{%- elif false -%}GAVE UP for tonight", 0),
+    ("nightly: the notice uses the first reason only after a START FAILED retry", "{% if second_unconfirmed %}The dongle did not accept", "{% if false %}The dongle did not accept", 0),
+    ("nightly: the phone text uses the first reason only after a START FAILED retry", "{% if second_unconfirmed %}Tonight's Gentle charge did not start cleanly", "{% if false %}Tonight's Gentle charge did not start cleanly", 0),
+    ("nightly: the result of the retry is not read again (second_unconfirmed is never true)", "second_unconfirmed: \"{{ retry_ok and retry_result.startswith('START FAILED') and reason != 'START_FAILED' }}\"", "second_unconfirmed: \"{{ false }}\"", 0),
+    ("nightly: the waiting text for a START_FAILED first try says refused again", "('not confirmed' if reason == 'START_FAILED' else 'refused')", "'refused'", 0),
     ("window: slot target not read from the slot of the window", "{{ ts[i] | float(0) | int }}", "{{ ts[0] | float(0) | int }}", 0),
     ("window: the 12 hour look-ahead widened to 24", "d <= 720", "d <= 1440", 0),
     ("window: a slot whose start equals the next start counts", "{%- if a != b and tc[i] == 'Grid' -%}", "{%- if tc[i] == 'Grid' -%}", 0),

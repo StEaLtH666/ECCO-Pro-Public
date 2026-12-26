@@ -833,7 +833,7 @@ automation:
                     target:
                       entity_id: input_text.ecco_nightly_last_result
                     data:
-                      value: "{{ ('WAITING ' ~ (as_timestamp(now()) | timestamp_custom('%H:%M')) ~ ' - the first request was refused (' ~ reason ~ '); ECCO asks once more 5 minutes later if everything is still fine. If this text stays, that second step did not finish.')[:250] }}"
+                      value: "{{ ('WAITING ' ~ (as_timestamp(now()) | timestamp_custom('%H:%M')) ~ ' - the first request was ' ~ ('not confirmed' if reason == 'START_FAILED' else 'refused') ~ ' (' ~ reason ~ '); ECCO asks once more 5 minutes later if everything is still fine. If this text stays, that second step did not finish.')[:250] }}"
                   - delay:
                       seconds: 300
                   - variables:
@@ -853,6 +853,11 @@ automation:
                         continue_on_error: true
                         data:
                           source: NIGHTLY_SCHEDULE
+                  # P95HA-4 (DASH-R3F-2): the reason of the FIRST request is not the reason of the retry. The guarded start writes its result of the retry into input_text.ecco_gentle_last_result, so read it again:
+                  # a retry that ended START FAILED after a first try that was refused is a start that was NOT confirmed, and the three texts below must not say "refused too" or "not affected" about it.
+                  - variables:
+                      retry_result: "{{ states('input_text.ecco_gentle_last_result') }}"
+                      second_unconfirmed: "{{ retry_ok and retry_result.startswith('START FAILED') and reason != 'START_FAILED' }}"
                   - action: input_text.set_value
                     target:
                       entity_id: input_text.ecco_nightly_last_result
@@ -862,6 +867,7 @@ automation:
                       value: >-
                         {%- if is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') and retry_ok -%}STARTED - on the second request, 5 minutes after the first was refused ({{ reason }})
                         {%- elif is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') -%}STARTED - the dongle reported the lease active about 5 minutes after the first request was reported refused ({{ reason }}); no second request was made
+                        {%- elif second_unconfirmed -%}GAVE UP for tonight - the first request was not accepted ({{ reason }}) and the retry was not confirmed (START_FAILED), so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status
                         {%- else -%}GAVE UP for tonight - the request was refused ({{ reason }}) and one retry {{ 'was refused too' if retry_ok else 'was not possible' }}{{ '; the start was not confirmed, so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status' if reason == 'START_FAILED' else "; the inverter's own cheap-rate charge is not affected" }}
                         {%- endif -%}
                   - if:
@@ -880,14 +886,14 @@ automation:
                         data:
                           notification_id: ecco_gentle_nightly
                           title: "ECCO: tonight's Gentle charge did not start"
-                          message: "The dongle refused the nightly request ({{ reason }}). {{ 'A second request 5 minutes later did not start it either.' if retry_ok else 'Five minutes later the conditions were still not right, so no second request was made.' }} {{ 'The start was not confirmed (status: ' ~ (states('sensor.ecco_clock_dongle_gentle_charge_status') | string)[:60] ~ '), so ECCO cannot say that nothing was changed: look at the inverter display.' if reason == 'START_FAILED' else \"Nothing was changed. The inverter's own cheap-rate charge is not affected.\" }}"
+                          message: "{% if second_unconfirmed %}The dongle did not accept the first nightly request ({{ reason }}) and a second request 5 minutes later ended without a confirmed start (START_FAILED). The start was not confirmed (status: {{ (states('sensor.ecco_clock_dongle_gentle_charge_status') | string)[:60] }}), so ECCO cannot say that nothing was changed: look at the inverter display.{% else %}The dongle refused the nightly request ({{ reason }}). {{ 'A second request 5 minutes later did not start it either.' if retry_ok else 'Five minutes later the conditions were still not right, so no second request was made.' }} {{ 'The start was not confirmed (status: ' ~ (states('sensor.ecco_clock_dongle_gentle_charge_status') | string)[:60] ~ '), so ECCO cannot say that nothing was changed: look at the inverter display.' if reason == 'START_FAILED' else \"Nothing was changed. The inverter's own cheap-rate charge is not affected.\" }}{% endif %}"
                       - action: script.ecco_alert_raise
                         data:
                           key: ALR_GENTLE_NIGHT
                           level: INFO
                           event: REPEAT
                           source: automation.ecco_gentle_nightly_start
-                          text: "Tonight's Gentle charge did not start (reason {{ reason[:40] }}): refused, {{ 'then a second try 5 minutes later failed too' if retry_ok else 'not ready after 5 minutes, so no second try' }}. {{ 'The start was not confirmed: look at the inverter display and the Gentle status.' if reason == 'START_FAILED' else \"The inverter's own cheap-rate charge is not affected.\" }}"
+                          text: "{% if second_unconfirmed %}Tonight's Gentle charge did not start cleanly: first try not accepted ({{ reason[:30] }}), second try not confirmed (START_FAILED). Look at the inverter display and the Gentle status.{% else %}Tonight's Gentle charge did not start (reason {{ reason[:40] }}): refused, {{ 'then a second try 5 minutes later failed too' if retry_ok else 'not ready after 5 minutes, so no second try' }}. {{ 'The start was not confirmed: look at the inverter display and the Gentle status.' if reason == 'START_FAILED' else \"The inverter's own cheap-rate charge is not affected.\" }}{% endif %}"
               - conditions:
                   - condition: template
                     value_template: "{{ reason_class == 'SKIP' }}"
