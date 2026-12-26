@@ -1,4 +1,5 @@
 # Morning report: what last night looked like, from the sensors that exist. Energy counters count from midnight and the card says so.
+# NOT ON ANY DASHBOARD YET: wire it only after the nightly start package writes a result text starting with ASKED in the same step that records the attempt (see README, view morning).
 type: custom:ecco-strategy-card
 view: morning
 surface: dock
