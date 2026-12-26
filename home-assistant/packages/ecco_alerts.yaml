@@ -323,16 +323,21 @@ template:
       # register 230 below normal, the firmware live match and the recovery manager read off. Both are the NORMAL day and the NORMAL night, not a lapse. So the warning stays quiet while
       # sensor.ecco_gentle_tonight reads READY or IDLE (that sensor lists every OTHER readiness blocker, so a real lapse still reads NOT_READY there) and while the dongle reports the Gentle charge running.
       # Fail-safe: a missing, unknown or unavailable tonight sensor or lease flag is not in the quiet list, so the old behaviour (the warning) stays possible. Nothing here ever loosens a start gate.
-      # Pull request 95 (DEF-R3V-1): while a FREE POWER or DUMP TO GRID runs and a cheap window is due within 12 hours, the real tonight sensor lists LEASE_OPEN as its ONLY blocker and reads NOT_READY. That is a
-      # supervised day, not a lapse, so the warning is also quiet when the tonight sensor reads NOT_READY with the blockers exactly LEASE_OPEN and the Free Power or the Dump active flag reads on (the state is read too, because an unavailable record carries no attributes in the real core). Any other blocker listed with it, no flag
-      # on, a flag that cannot be read, or a missing tonight sensor still warns. (DEF-R3V-2) The message names the blockers of the tonight record while it reads NOT_READY or ASKED (the readiness alone
+      # Pull request 95 (DEF-R3V-1, reworked after the review finding P95HA-1 and P95HA-2): during a FREE POWER or DUMP TO GRID lease the real tonight sensor reads NOT_READY and lists MORE than LEASE_OPEN, because the
+      # firmware live match compares the registers the lease changes (230, 244, 256-261, 268-279), so the live match and the recovery manager read off: URM_NOT_READY and LIVE_NOT_MATCH, and for Free Power also START_TIME_PASSED
+      # and (when the running slot is longer than 5 h 38 min, as the house slot of 05:30 to 12:00 is) WINDOW_TOO_LONG, because Free Power writes the Grid source into all six slots so the running slot becomes the window; LEASE_OPEN is listed only when a
+      # cheap window is due within 12 hours (read from the real templates in the night suite). That is a supervised day, not a lapse, so the warning is also quiet when ALL of these hold: the Free Power or the Dump active flag
+      # reads ON, the tonight sensor reads NOT_READY (the state is read too, because an unavailable record carries no attributes in the real core), and EVERY listed blocker is inside a named allow list: LEASE_OPEN, URM_NOT_READY,
+      # LIVE_NOT_MATCH and START_TIME_PASSED, and WINDOW_TOO_LONG only while the Free Power flag is on (a window that is too long during a Dump is a real fault of the table). Any other blocker (a recovery mode that is not FULL, a latch,
+      # a stale alert drill, a missing sensor, the automation switch off, ...), a flag that cannot be read, a missing blockers list or a tonight record that reads anything but NOT_READY (ASKED included) still warns. The test is
+      # an exact word test, never a substring. (DEF-R3V-2) The message names the blockers of the tonight record while it reads NOT_READY or ASKED (the readiness alone
       # says only the daytime PLAN_INVALID for words such as LEASE_OPEN or DECISION_OPEN) and falls back to the readiness blockers when the tonight sensor or its blockers are missing.
       - name: ECCO Alert Cond Readiness Lost
         unique_id: ecco_alert_cond_readiness_lost
         device_class: problem
         delay_on: "00:10:00"
         delay_off: "00:00:30"
-        state: "{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') and not (states('sensor.ecco_gentle_tonight') == 'NOT_READY' and state_attr('sensor.ecco_gentle_tonight', 'blockers') == 'LEASE_OPEN' and (is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on'))) }}"
+        state: "{%- set tl = (state_attr('sensor.ecco_gentle_tonight', 'blockers') | string).split(',') -%}{%- set fp = is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') -%}{%- set dg = is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on') -%}{%- set okl = ['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED'] + (['WINDOW_TOO_LONG'] if fp else []) -%}{%- set supervised = states('sensor.ecco_gentle_tonight') == 'NOT_READY' and (fp or dg) and (tl | reject('in', okl) | list | length) == 0 -%}{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') and not supervised }}"
         attributes:
           key: ALR_READINESS_LOST
           level: WARN

@@ -2534,15 +2534,19 @@ T.section("15 DEF-R3-RL: the readiness-lost WARN stays quiet in the normal day a
 # normal the firmware live match and the recovery manager read off). Both are the normal day and the normal night. sensor.ecco_gentle_tonight (ecco_gentle_nightly.yaml, a package of another lane that is NOT
 # loaded here: the sensor is modelled by writing its state) reads READY or IDLE then, and the dongle's lease flag reads on during the lease. The agreed line (INTERFACE.md section 2.5 of the gentle-ha lane, as
 # corrected by its fixer) is pinned byte for byte, behaviour is driven over every case, and each clause is proven by a mutant that the facts must lose.
-# DEF-R3V-1 (pull request 95, after the merge of the gentle-ha lane): while Free Power or Dump to Grid runs with a cheap window due within 12 hours the REAL tonight sensor lists LEASE_OPEN as its only blocker and
-# reads NOT_READY; that is a supervised day, not a lapse, so the line has ONE more quiet clause: the tonight sensor reads NOT_READY with the blockers exactly LEASE_OPEN and a Free Power or Dump flag reads on. Anything else (another
-# blocker, no flag, an unreadable flag, a missing sensor) still warns.
+# DEF-R3V-1 and P95HA-1/2 (pull request 95, after the merge of the gentle-ha lane and the independent review): during a Free Power or Dump to Grid lease the REAL tonight sensor reads NOT_READY and lists more than
+# LEASE_OPEN, because the firmware live match compares the registers the lease changes (the night suite, section 8.8 and on, reads the lists from the REAL tonight and readiness templates). A supervised day is
+# not a lapse, so the line has ONE more quiet clause: a Free Power or Dump flag reads ON, the tonight sensor reads NOT_READY and EVERY listed blocker is a word of the allow list (LEASE_OPEN, URM_NOT_READY, LIVE_NOT_MATCH,
+# START_TIME_PASSED, and WINDOW_TOO_LONG while Free Power runs). Anything else (another word beside them, a recovery mode that is not FULL, no flag, an unreadable flag, a missing list, tonight ASKED, a missing sensor)
+# still warns. The hand-written cases below prove the logic of the clause on lists written here; the night suite proves that the lists are the ones the real templates give.
 # DEF-R3V-2: the message names the blockers of the sensor the decision comes from (the tonight record while it reads NOT_READY or ASKED), else those of the readiness.
 RL_TONIGHT, RL_LEASE, RL_ALLOWED = "sensor.ecco_gentle_tonight", f"binary_sensor.{D}_gentle_charge_active", "input_boolean.ecco_gentle_unattended_allowed"
-RL_AGREED_STATE = ("{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' "
-                   "and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') "
-                   "and not (states('sensor.ecco_gentle_tonight') == 'NOT_READY' and state_attr('sensor.ecco_gentle_tonight', 'blockers') == 'LEASE_OPEN' and (is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') "
-                   "or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on'))) }}")
+RL_AGREED_STATE = ("{%- set tl = (state_attr('sensor.ecco_gentle_tonight', 'blockers') | string).split(',') -%}{%- set fp = is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') -%}"
+                   "{%- set dg = is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on') -%}"
+                   "{%- set okl = ['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED'] + (['WINDOW_TOO_LONG'] if fp else []) -%}"
+                   "{%- set supervised = states('sensor.ecco_gentle_tonight') == 'NOT_READY' and (fp or dg) and (tl | reject('in', okl) | list | length) == 0 -%}"
+                   "{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' "
+                   "and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') and not supervised }}")
 
 
 def _rl_sensor(doc):
@@ -2551,7 +2555,7 @@ def _rl_sensor(doc):
     return hits[0]
 
 
-check("DEF-R3-RL: the readiness-lost condition is exactly the agreed line (allowed, readiness not UNATTENDED_READY, tonight not READY or IDLE, lease flag not on, and not the supervised Free Power or Dump day: LEASE_OPEN alone with a flag on)",
+check("DEF-R3-RL: the readiness-lost condition is exactly the agreed line (allowed, readiness not UNATTENDED_READY, tonight not READY or IDLE, lease flag not on, and not the supervised Free Power or Dump day: a lease flag on, tonight NOT_READY and every listed blocker in the allow list)",
       _rl_sensor(DOCS["ecco_alerts"])["state"] == RL_AGREED_STATE, str(_rl_sensor(DOCS["ecco_alerts"])["state"])[:300])
 check("DEF-R3-RL: the sensor keeps its key ALR_READINESS_LOST, its level WARN (never lowered or raised), its 10 minute delay and its 30 s clear delay",
       _rl_sensor(DOCS["ecco_alerts"])["attributes"]["key"] == "ALR_READINESS_LOST" and _rl_sensor(DOCS["ecco_alerts"])["attributes"]["level"] == "WARN"
@@ -2605,26 +2609,56 @@ RL_CASES = (
 )
 
 
-# DEF-R3V-1: (name, what the model is told, must it warn). tb is the blockers attribute of the tonight sensor, fp and dump the Free Power and Dump to Grid flags.
+# DEF-R3V-1 and P95HA-1/2: (name, what the model is told, must it warn). tb is the blockers attribute of the tonight sensor, fp and dump the Free Power and Dump to Grid flags.
+# The four real lists below are what the REAL tonight and readiness templates give during a lease (read in section 8.8 and on of test_ecco_gentle_unattended_night.py, where the night suite asserts them again).
+RL_FP_EVENING = "URM_NOT_READY,LIVE_NOT_MATCH,START_TIME_PASSED,LEASE_OPEN"
+RL_FP_MIDDAY = "URM_NOT_READY,LIVE_NOT_MATCH,WINDOW_TOO_LONG,START_TIME_PASSED,LEASE_OPEN"
+RL_DUMP_EVENING = "URM_NOT_READY,LIVE_NOT_MATCH,LEASE_OPEN"
+RL_DUMP_MIDDAY = "URM_NOT_READY,LIVE_NOT_MATCH"
+# words that are a real lapse or a real fault and must warn even beside the lease words
+RL_LAPSE_WORDS = ("AUTOMATION_DISABLED", "RECOVERY_LATCH", "DONGLE_UNAVAILABLE", "PROFILE_NOT_VALID", "RESTORE_MODE_NOT_FULL", "ALERT_DRILL_STALE", "DECISION_OPEN", "NO_HEADROOM", "PLAN_INVALID",
+                  "START_SCRIPT_UNAVAILABLE", "HA_START_UNKNOWN", "TIME_NOT_TRUSTED", "WINDOW_UNAVAILABLE", "READINESS_UNREADABLE")
 RL_CASES_LEASE = (
-    ("Free Power runs and tonight reads NOT_READY with LEASE_OPEN as the ONLY blocker (a cheap window is due within 12 hours): a supervised day, no warning", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN", fp="on"), False),
+    ("Free Power runs and tonight reads NOT_READY with LEASE_OPEN alone: a supervised day, no warning", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN", fp="on"), False),
     ("the same while a Dump to Grid runs: no warning", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN", dump="on"), False),
-    ("Free Power runs but LEASE_OPEN is NOT the only blocker (a real lapse is listed after it): warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN,AUTOMATION_DISABLED", fp="on"), True),
+    ("Free Power runs and tonight lists what the real templates list in the evening (URM_NOT_READY, LIVE_NOT_MATCH, START_TIME_PASSED, LEASE_OPEN): no warning", dict(tonight="NOT_READY", lease="off", tb=RL_FP_EVENING, fp="on"), False),
+    ("Free Power runs at 11:30 with the house table: the real list also holds WINDOW_TOO_LONG (the running slot is longer than 5 h 38 min): no warning", dict(tonight="NOT_READY", lease="off", tb=RL_FP_MIDDAY, fp="on"), False),
+    ("a Dump runs and tonight lists what the real templates list in the evening (URM_NOT_READY, LIVE_NOT_MATCH, LEASE_OPEN): no warning", dict(tonight="NOT_READY", lease="off", tb=RL_DUMP_EVENING, dump="on"), False),
+    ("a Dump runs at 11:30 (no cheap window within 12 hours, so no LEASE_OPEN is listed): URM_NOT_READY and LIVE_NOT_MATCH alone: no warning", dict(tonight="NOT_READY", lease="off", tb=RL_DUMP_MIDDAY, dump="on"), False),
+    ("a Dump runs and the list holds START_TIME_PASSED: no warning", dict(tonight="NOT_READY", lease="off", tb="LIVE_NOT_MATCH,START_TIME_PASSED", dump="on"), False),
+    ("Free Power runs but a real lapse is listed after LEASE_OPEN: warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN,AUTOMATION_DISABLED", fp="on"), True),
     ("Free Power runs and a real lapse is listed BEFORE LEASE_OPEN: warns", dict(tonight="NOT_READY", lease="off", tb="AUTOMATION_DISABLED,LEASE_OPEN", fp="on"), True),
     ("Free Power runs and the blocker is only part of a longer word (LEASE_OPEN_X): warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN_X", fp="on"), True),
-    ("LEASE_OPEN alone but no Free Power or Dump flag reads on (a restore that does not finish, an unreadable flag): warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN"), True),
+    ("Free Power runs and a word of the list has a space in front of it (not an exact word): warns", dict(tonight="NOT_READY", lease="off", tb="URM_NOT_READY, LIVE_NOT_MATCH,LEASE_OPEN", fp="on"), True),
+    ("Free Power runs and the list ends with a comma (an empty word): warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN,", fp="on"), True),
+    ("Free Power runs and the list is empty: warns", dict(tonight="NOT_READY", lease="off", tb="", fp="on"), True),
+    ("Free Power runs and the list reads NONE (a NOT_READY that lists nothing cannot be explained by the lease): warns", dict(tonight="NOT_READY", lease="off", tb="NONE", fp="on"), True),
+    ("a Dump runs and WINDOW_TOO_LONG is listed (the Dump does not change the table, so the table is really wrong): warns", dict(tonight="NOT_READY", lease="off", tb="LIVE_NOT_MATCH,WINDOW_TOO_LONG", dump="on"), True),
+    ("WINDOW_TOO_LONG with the Free Power flag OFF and the Dump flag OFF: warns", dict(tonight="NOT_READY", lease="off", tb="WINDOW_TOO_LONG,URM_NOT_READY"), True),
+    ("the lease words alone but no Free Power or Dump flag reads on (a restore that does not finish, an unreadable flag): warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN"), True),
+    ("the real Free Power list but no flag reads on: warns", dict(tonight="NOT_READY", lease="off", tb=RL_FP_EVENING), True),
+    ("the real Free Power list and both flags read off: warns", dict(tonight="NOT_READY", lease="off", tb=RL_FP_EVENING, fp="off", dump="off"), True),
     ("LEASE_OPEN alone and the Free Power flag cannot be read (cannot tell): warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN", fp="unavailable"), True),
     ("LEASE_OPEN alone and the Free Power flag reads unknown (cannot tell): warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN", fp="unknown"), True),
+    ("LEASE_OPEN alone and the Dump flag cannot be read (cannot tell): warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN", dump="unavailable"), True),
+    ("LEASE_OPEN alone and the Dump flag reads unknown (cannot tell): warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN", dump="unknown"), True),
     ("Free Power runs but the tonight sensor carries no blockers attribute: warns", dict(tonight="NOT_READY", lease="off", fp="on"), True),
     ("Free Power runs and the tonight sensor is missing (the package is not installed): warns", dict(tonight=None, lease="off", fp="on"), True),
+    ("tonight reads ASKED with LEASE_OPEN alone and a Free Power flag on (the window was attempted, so this is not the supervised day): warns", dict(tonight="ASKED", lease="off", tb="LEASE_OPEN", fp="on"), True),
+    ("tonight reads ASKED with the real Dump list and a Dump flag on: warns", dict(tonight="ASKED", lease="off", tb=RL_DUMP_EVENING, dump="on"), True),
     # the model keeps the attributes of a record that was written unavailable; the real core drops them: the line must warn either way
     ("Free Power runs and the tonight sensor is unavailable (record unreadable), even with a stale blockers attribute: warns", dict(tonight="unavailable", lease="off", tb="LEASE_OPEN", fp="on"), True),
+) + tuple(
+    (f"Free Power runs and the real list also holds {w}: warns", dict(tonight="NOT_READY", lease="off", tb=RL_FP_EVENING + "," + w, fp="on"), True) for w in RL_LAPSE_WORDS
+) + tuple(
+    (f"a Dump runs and the real list also holds {w}: warns", dict(tonight="NOT_READY", lease="off", tb=RL_DUMP_EVENING + "," + w, dump="on"), True) for w in RL_LAPSE_WORDS[:6]
 )
 
 # DEF-R3V-2: (name, what the model is told, check of the message text)
 RL_BLOCKERS_ALL = "AUTOMATION_DISABLED,RECOVERY_LATCH,DONGLE_UNAVAILABLE,FIRMWARE_NOT_R1,SUPERVISION_UNSTABLE,URM_NOT_READY,PROFILE_NOT_VALID,LIVE_NOT_MATCH,MORE"
 RL_CASES_TEXT = (
     ("the message names LEASE_OPEN from the tonight record, not the daytime PLAN_INVALID of the readiness", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN", rb="PLAN_INVALID"), lambda x: "LEASE_OPEN" in x and "PLAN_INVALID" not in x),
+    ("tonight reads ASKED (a lapse after the lease of the night) with a blocker that differs from the readiness one: the message names the tonight blocker", dict(tonight="ASKED", lease="off", tb="AUTOMATION_DISABLED", rb="PLAN_INVALID"), lambda x: "AUTOMATION_DISABLED" in x and "PLAN_INVALID" not in x),
     ("the message names a blocker that exists only in the tonight record (DECISION_OPEN)", dict(tonight="NOT_READY", lease="off", tb="DECISION_OPEN", rb="PLAN_INVALID"), lambda x: "DECISION_OPEN" in x and "PLAN_INVALID" not in x),
     ("the message names the real lapse of the tonight record (AUTOMATION_DISABLED) while the readiness says PLAN_INVALID", dict(tonight="NOT_READY", lease="off", tb="AUTOMATION_DISABLED", rb="PLAN_INVALID"), lambda x: "AUTOMATION_DISABLED" in x and "PLAN_INVALID" not in x),
     ("a missing tonight sensor falls back to the blockers of the readiness", dict(tonight=None, lease="off", rb="LEGACY_NOT_RETIRED"), lambda x: "LEGACY_NOT_RETIRED" in x and "None" not in x and "unknown" not in x),
@@ -2682,10 +2716,6 @@ def _mut_rl_text(old, new):
 
 RL_OLD_TEXT = ("{{ ('Unattended Gentle charging is paused: ' ~ (states('sensor.ecco_readiness_gentle_blockers') | regex_replace('[^A-Za-z0-9_,]', '?'))[:90]\n"
                "   ~ '. Until it clears the inverter charges on its own cheap-rate schedule. See the Gentle readiness on the Geek view.')[:200] }}")
-RL_QUIET_CL = (" and not (states('sensor.ecco_gentle_tonight') == 'NOT_READY' and state_attr('sensor.ecco_gentle_tonight', 'blockers') == 'LEASE_OPEN' and (is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') "
-               "or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on')))")
-
-
 _RL_TONIGHT_CL = " and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE']"
 _RL_LEASE_CL = " and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')"
 _RL_MUTANTS = {
@@ -2700,14 +2730,30 @@ _RL_MUTANTS = {
     "the lease clause is turned round (the warning is quiet only while the lease is OFF)": _mut_rl("not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')", "not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'off')"),
     "the lease clause needs a readable flag (an unavailable flag silences the warning: not fail-safe)": _mut_rl("not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')", "states('binary_sensor.ecco_clock_dongle_gentle_charge_active') == 'off'"),
     "the allowed clause is missing (attended use warns)": _mut_rl("is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and ", ""),
-    # DEF-R3V-1: the quiet clause of the supervised Free Power or Dump day
-    "the supervised-day clause is missing (every supervised Free Power or Dump past 10 minutes warns)": _mut_rl(RL_QUIET_CL, ""),
-    "the supervised-day clause quiets any list that contains LEASE_OPEN (a real lapse listed with it is silent)": _mut_rl("state_attr('sensor.ecco_gentle_tonight', 'blockers') == 'LEASE_OPEN'", "'LEASE_OPEN' in (state_attr('sensor.ecco_gentle_tonight', 'blockers') | string)"),
-    "the supervised-day clause does not read the state of the tonight sensor (a stale blockers attribute of a record that turned unavailable would silence the warning)": _mut_rl("states('sensor.ecco_gentle_tonight') == 'NOT_READY' and state_attr(", "state_attr("),
-    "the supervised-day clause needs no Free Power or Dump flag (a lone LEASE_OPEN is silent for ever)": _mut_rl(" and (is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on'))", ""),
-    "the supervised-day clause ignores the Dump flag": _mut_rl(" or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on')", ""),
-    "the supervised-day clause ignores the Free Power flag": _mut_rl("is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') or ", ""),
-    "the supervised-day clause treats an unreadable Free Power flag as running (not fail-safe)": _mut_rl("is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on')", "states('binary_sensor.ecco_clock_dongle_free_power_active') != 'off'"),
+    # DEF-R3V-1 and P95HA-1/2/3: the quiet clause of the supervised Free Power or Dump day, one mutant for every part of it
+    "the supervised-day clause is missing (every supervised Free Power or Dump past 10 minutes warns)": _mut_rl(" and not supervised", ""),
+    "the allow list is not tested (any blockers are quiet while a lease flag is on)": _mut_rl("(tl | reject('in', okl) | list | length) == 0", "True"),
+    "the allow list is a substring test (a real lapse listed with LEASE_OPEN is silent)": _mut_rl("(tl | reject('in', okl) | list | length) == 0", "'LEASE_OPEN' in (state_attr('sensor.ecco_gentle_tonight', 'blockers') | string)"),
+    "the allow list is missing LEASE_OPEN": _mut_rl("['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED']", "['URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED']"),
+    "the allow list is missing URM_NOT_READY": _mut_rl("['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED']", "['LEASE_OPEN', 'LIVE_NOT_MATCH', 'START_TIME_PASSED']"),
+    "the allow list is missing LIVE_NOT_MATCH": _mut_rl("['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED']", "['LEASE_OPEN', 'URM_NOT_READY', 'START_TIME_PASSED']"),
+    "the allow list is missing START_TIME_PASSED": _mut_rl("['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED']", "['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH']"),
+    "WINDOW_TOO_LONG is not allowed while Free Power runs (the 11:30 supervised day warns)": _mut_rl("(['WINDOW_TOO_LONG'] if fp else [])", "[]"),
+    "WINDOW_TOO_LONG is allowed during a Dump too (a table that is really wrong is silent)": _mut_rl("(['WINDOW_TOO_LONG'] if fp else [])", "['WINDOW_TOO_LONG']"),
+    "the allow list also holds RESTORE_MODE_NOT_FULL (a recovery mode that is not FULL is silent)": _mut_rl("'START_TIME_PASSED']", "'START_TIME_PASSED', 'RESTORE_MODE_NOT_FULL']"),
+    "the allow list also holds AUTOMATION_DISABLED (a switched-off automation is silent)": _mut_rl("'START_TIME_PASSED']", "'START_TIME_PASSED', 'AUTOMATION_DISABLED']"),
+    "the allow list also holds DECISION_OPEN (an open owner decision is silent)": _mut_rl("'START_TIME_PASSED']", "'START_TIME_PASSED', 'DECISION_OPEN']"),
+    "the allow list also holds PLAN_INVALID and NO_HEADROOM": _mut_rl("'START_TIME_PASSED']", "'START_TIME_PASSED', 'PLAN_INVALID', 'NO_HEADROOM']"),
+    "an empty list or a trailing comma counts as allowed": _mut_rl("(tl | reject('in', okl) | list | length) == 0", "(tl | reject('in', okl + ['']) | list | length) == 0"),
+    "a missing blockers attribute counts as allowed (the word None is read as LEASE_OPEN)": _mut_rl("| string).split(',') -%}", "| string | replace('None', 'LEASE_OPEN')).split(',') -%}"),
+    "the NONE word counts as allowed": _mut_rl("(tl | reject('in', okl) | list | length) == 0", "(tl | reject('in', okl + ['NONE']) | list | length) == 0"),
+    "the supervised-day clause does not read the state of the tonight sensor (a stale blockers attribute of a record that turned unavailable would silence the warning)": _mut_rl("states('sensor.ecco_gentle_tonight') == 'NOT_READY' and (fp or dg)", "(fp or dg)"),
+    "the supervised-day clause is also quiet when tonight reads ASKED": _mut_rl("states('sensor.ecco_gentle_tonight') == 'NOT_READY' and (fp or dg)", "states('sensor.ecco_gentle_tonight') in ['NOT_READY', 'ASKED'] and (fp or dg)"),
+    "the supervised-day clause needs no Free Power or Dump flag (the lease words alone are silent for ever)": _mut_rl(" and (fp or dg) and ", " and "),
+    "the supervised-day clause ignores the Dump flag": _mut_rl("(fp or dg)", "fp"),
+    "the supervised-day clause ignores the Free Power flag": _mut_rl("(fp or dg)", "dg"),
+    "the supervised-day clause treats an unreadable Free Power flag as running (not fail-safe)": _mut_rl("{%- set fp = is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') -%}", "{%- set fp = states('binary_sensor.ecco_clock_dongle_free_power_active') != 'off' -%}"),
+    "the supervised-day clause treats an unreadable Dump flag as running (not fail-safe)": _mut_rl("{%- set dg = is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on') -%}", "{%- set dg = states('binary_sensor.ecco_clock_dongle_dump_to_grid_active') != 'off' -%}"),
     # DEF-R3V-2: the text
     "the message prints the blockers of the readiness again (the old source)": _mut_rl_text(DOCS["ecco_alerts"] and _rl_sensor(DOCS["ecco_alerts"])["attributes"]["text"], RL_OLD_TEXT),
     "the message has no fall-back (a missing or unavailable tonight sensor prints its own words)": _mut_rl_text("tb if (states('sensor.ecco_gentle_tonight') in ['NOT_READY', 'ASKED'] and tb not in ['', 'NONE', 'None', 'unavailable', 'unknown']) else states('sensor.ecco_readiness_gentle_blockers')", "tb"),
