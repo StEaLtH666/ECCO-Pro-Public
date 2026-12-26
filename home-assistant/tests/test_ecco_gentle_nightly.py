@@ -113,8 +113,21 @@ AUTOS = {a["id"]: a for a in PKG["automation"]}
 # changed deliberately (hafix round 3, H2-NS-01 of the isolated Home Assistant run): a THIRD automation tells a night that was missed because Home Assistant was not running at the due
 # minute (it asks for nothing and calls only the services this package already calls; test_ecco_gentle_night_integrated.py section 6 proves it). Before: exactly two automations.
 # changed deliberately (ramp25, gentle-ha): TWO more automations that only note and tell (test_ecco_gentle_unattended_night.py proves them): the facts of tonight's lease at its start, and the report of how it ended.
-check("five automations: the R9 capture of the Home Assistant start, the nightly start request (HA-112), the told missed night at a Home Assistant start (H2-NS-01), the note of the lease at its start and the report of its end (ramp25)",
-      set(AUTOS) == {"ecco_nightly_ha_start_capture", "ecco_gentle_nightly_start", "ecco_nightly_missed_told", "ecco_gentle_night_note", "ecco_gentle_night_outcome"})
+# changed deliberately (ramp25 round 3, DASH-R3): a SIXTH automation cleans a pending result text (ASKED) that nothing replaced; it writes one helper and asks for nothing.
+check("six automations: the R9 capture of the Home Assistant start, the nightly start request (HA-112), the told missed night at a Home Assistant start (H2-NS-01), the note of the lease at its start, the report of its end (ramp25) and the cleanup of a stale pending text (ramp25 R3)",
+      set(AUTOS) == {"ecco_nightly_ha_start_capture", "ecco_gentle_nightly_start", "ecco_nightly_missed_told", "ecco_gentle_night_note", "ecco_gentle_night_outcome", "ecco_nightly_pending_cleanup"})
+cl_a = AUTOS["ecco_nightly_pending_cleanup"]
+check("ramp25 R3: the pending-text cleanup has exactly two triggers (a Home Assistant start and a change of the result text), mode restart, writes only the result helper (one input_text.set_value), and calls no start script, alert or notice",
+      [(tr.get("trigger"), tr.get("event"), tr.get("entity_id")) for tr in cl_a["triggers"]] == [("homeassistant", "start", None), ("state", None, "input_text.ecco_nightly_last_result")] and cl_a["mode"] == "restart"
+      and sorted({n["action"] for n in walk(cl_a) if isinstance(n, dict) and "action" in n}) == ["input_text.set_value"]
+      and [n["target"]["entity_id"] for n in walk(cl_a) if isinstance(n, dict) and n.get("action") == "input_text.set_value"] == ["input_text.ecco_nightly_last_result"]
+      and "script.ecco_gentle_charge_start_guarded" not in str(cl_a) and "ecco_alert_raise" not in str(cl_a) and "persistent_notification" not in str(cl_a))
+nstart = AUTOS["ecco_gentle_nightly_start"]["actions"]
+sv = [(i, a) for i, a in enumerate(nstart) if isinstance(a, dict) and a.get("action") == "input_text.set_value"]
+i_asked = [i for i, a in sv if a["target"]["entity_id"] == "input_text.ecco_nightly_last_result" and "'ASKED '" in a["data"]["value"]]
+i_att = [i for i, a in sv if a["target"]["entity_id"] == "input_text.ecco_nightly_last_attempt"]
+check("ramp25 R3 (DASH-R3): the nightly start writes the pending text ASKED into the result helper in the step RIGHT BEFORE the one that records the attempt (so a restart after the attempt never leaves the text of an earlier night)",
+      len(i_asked) == 1 and len(i_att) == 1 and i_asked[0] + 1 == i_att[0], f"{i_asked} {i_att}")
 check("ramp25: the note and the report call only the helper write, the persistent notice and the alert script, never the guarded start, and ask nothing of the dongle",
       all(sorted({n["action"] for n in walk(AUTOS[k]) if isinstance(n, dict) and "action" in n}) in (["input_text.set_value"], ["input_text.set_value", "persistent_notification.create", "script.ecco_alert_raise"])
           for k in ("ecco_gentle_night_note", "ecco_gentle_night_outcome")) and "script.ecco_gentle_charge_start_guarded" not in str(AUTOS["ecco_gentle_night_note"]) + str(AUTOS["ecco_gentle_night_outcome"]))

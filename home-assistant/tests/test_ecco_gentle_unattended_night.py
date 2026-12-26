@@ -828,6 +828,147 @@ check("3.6b the plan keeps coming after the power loss", any(t > at_local("00:40
 check("3.6c the report of the end of this night will be MISSING (the note was lost with the save): stated limit, no false claim is made instead", n.st(NOTE) == "", n.st(NOTE))
 
 # ======================================================================================================================================================
+T.section("3b the pending text ASKED (DASH-R3): a restart after the attempt never leaves the text of an earlier night, and a stale ASKED does not stay for ever")
+EARLIER_NIGHT = "STARTED 00:30 - the dongle reports the Gentle charge for tonight is running (asked for by the nightly schedule)"
+
+
+def helper_at(hist: list, idx: int, eid: str, default: str = "") -> str:
+    """The value a helper holds right after history entry `idx` (the history lists every change in order)."""
+    val = default
+    for (_t, e, s) in hist[: idx + 1]:
+        if e == eid:
+            val = s
+    return val
+
+
+def pending_night(text: str | None, skip: bool = False):
+    """A night 00:15 to 00:36 in a world whose result helper still holds the text of an EARLIER night. Returns (night, window start, result right after the attempt was recorded, attempt entry index)."""
+    n = Night(t0=at_local("00:15"), nightly_text=text, pre={RESULT: EARLIER_NIGHT})
+    if skip:
+        n.s.set("input_boolean.ecco_gentle_automation_enabled", "off")        # a refused night: the SKIPPED branch writes the result, not the request
+    n.run_to("00:36")
+    win = str(int(at_local("00:30")))
+    idx = [i for i, (_t, e, s) in enumerate(n.s.history) if e == ATTEMPT and s == win]
+    return n, win, (helper_at(n.s.history, idx[0], RESULT, EARLIER_NIGHT) if len(idx) == 1 else "<attempt written %d times>" % len(idx)), (idx[0] if len(idx) == 1 else -1)
+
+
+def scn_pending_order(text: str | None) -> list[str]:
+    """The result reads ASKED at the instant the attempt is recorded (a restart right after it leaves ASKED), and the first text after it is REQUESTING (a request) or the SKIPPED text (a refusal)."""
+    out = []
+    for skip in (False, True):
+        n, _win, at_attempt, i = pending_night(text, skip)
+        if i < 0:
+            return [at_attempt]
+        if not at_attempt.startswith("ASKED "):
+            out.append(f"{'refused' if skip else 'normal'} night: at the instant the attempt is recorded the result reads {at_attempt[:50]!r}")
+        elif not (at_attempt.startswith("ASKED 00:3") and " - " in at_attempt[:14] and len(at_attempt) <= 250 and W.text_problems(at_attempt, 250) == [] and "nothing was asked of the dongle" in at_attempt):
+            out.append(f"the ASKED text is not plain or too long: {at_attempt!r}")
+        after = [s for (_t, e, s) in n.s.history[i + 1:] if e == RESULT]
+        want = "SKIPPED " if skip else "REQUESTING "
+        if not after or not after[0].startswith(want):
+            out.append(f"the text after ASKED is {after[:1]!r}, not {want!r}")
+    return out
+
+
+def scn_pending_restart(text: str | None) -> list[str]:
+    """Home Assistant goes down right after the attempt is recorded and comes back at 00:35 inside the window: the result reads ASKED (never the earlier night), and the owner is told ONCE as INTERRUPTED."""
+    out = []
+    n, win, res_at, i = pending_night(text)
+    if i < 0:
+        return [res_at]
+    r = Night(t0=at_local("00:35"), nightly_text=text, pre={RESULT: res_at, ATTEMPT: win})
+    r.run_to("00:35", sec=30)
+    if not r.result().startswith("ASKED") or "STARTED" in r.result():
+        out.append(f"after the restart the result reads {r.result()[:60]!r}")
+    r.run_to("00:45")
+    a = r.alerts()
+    if not r.result().startswith("SKIPPED INTERRUPTED - "):
+        out.append(f"the interrupted check is not told: {r.result()[:60]!r}")
+    if len(a) != 1 or a[0]["level"] != "INFO" or "INTERRUPTED" not in a[0]["text"]:
+        out.append(f"not told once as INTERRUPTED: {a}")
+    if r.dongle.presses or r.dongle.plans:
+        out.append("something was asked of the dongle after the restart")
+    return out
+
+
+def scn_pending_between(text: str | None) -> list[str]:
+    """Home Assistant goes down between the two writes (ASKED is there, the attempt is not): the missed night is told as MISSED, never the earlier night's text."""
+    n, _win, res_at, i = pending_night(text)
+    if i < 0:
+        return [res_at]
+    r = Night(t0=at_local("00:35"), nightly_text=text, pre={RESULT: res_at})
+    r.run_to("00:45")
+    return [] if r.result().startswith("SKIPPED MISSED") and len(r.alerts()) == 1 else [f"the result reads {r.result()[:60]!r}"]
+
+
+def stale_night(text: str | None, t0: str = "06:00", asked: str | None = None):
+    return Night(t0=at_local(t0), nightly_text=text, pre={RESULT: asked if asked is not None else ASKED_REAL, ATTEMPT: str(int(at_local("00:30")))})
+
+
+def scn_pending_stale(text: str | None) -> list[str]:
+    """An ASKED that nothing replaces (Home Assistant restarted after the window, nothing runs): kept for 30 minutes, then SKIPPED INTERRUPTED naming the time; never earlier (the missed-night automation goes first); quiet."""
+    out = []
+    n = stale_night(text)
+    n.run_to("06:25")
+    if not n.result().startswith("ASKED"):
+        out.append(f"cleaned too early: {n.result()[:50]!r}")
+    n.run_to("06:35")
+    r = n.result()
+    if not (r.startswith("SKIPPED INTERRUPTED - ") and "Gentle charge of 00:30 was under way" in r and "nothing was asked of the dongle" in r and len(r) <= 250 and W.text_problems(r, 250) == []):
+        out.append(f"a stale ASKED stays or is told wrongly: {r[:80]!r}")
+    if n.alerts():
+        out.append("the cleanup raised a phone message")
+    return out
+
+
+def scn_pending_running(text: str | None) -> list[str]:
+    """While the nightly start is running (its run count is above 0) the cleanup writes nothing."""
+    n = stale_night(text)
+    n.s.states["automation.ecco_gentle_nightly_start"] = ("on", {"current": 1})
+    n.run_to("06:40")
+    return [] if n.result().startswith("ASKED") else [f"written while the nightly start runs: {n.result()[:50]!r}"]
+
+
+def scn_pending_other(text: str | None) -> list[str]:
+    """Any other text that arrives during the 30 minutes is never overwritten."""
+    n = stale_night(text)
+    n.run_to("06:10")
+    n.s.set(RESULT, "REQUESTING 06:10 - test text of a request that goes on")
+    n.run_to("06:50")
+    return [] if n.result().startswith("REQUESTING 06:10") else [f"another text was overwritten: {n.result()[:50]!r}"]
+
+
+def scn_pending_nostart(text: str | None) -> list[str]:
+    """No restart at all (the run of the nightly start died, an automation reload): a text ASKED that appears and stays is cleaned 30 minutes later too."""
+    n = Night(t0=at_local("12:00"), nightly_text=text)
+    n.run_to("12:00", sec=5)
+    n.s.set(RESULT, ASKED_REAL)
+    n.run_to("12:25")
+    out = []
+    if not n.result().startswith("ASKED"):
+        out.append("cleaned too early")
+    n.run_to("12:40")
+    if not n.result().startswith("SKIPPED INTERRUPTED - "):
+        out.append(f"stays for ever without a restart: {n.result()[:50]!r}")
+    return out
+
+
+_n0, _w0, ASKED_REAL, _i0 = pending_night(None)
+_p1, _p2, _p3, _p4, _p5, _p6, _p7 = (scn_pending_order(None), scn_pending_restart(None), scn_pending_between(None), scn_pending_stale(None), scn_pending_running(None), scn_pending_other(None), scn_pending_nostart(None))
+check("3b.1 the REAL package: at the instant the attempt is recorded the result reads ASKED hh:mm (plain, under 250 characters, says nothing has been asked yet) and not the text of the earlier night; the next text is REQUESTING (a request) or SKIPPED (a refusal)",
+      _p1 == [] and ASKED_REAL.startswith("ASKED 00:30 - "), f"{_p1} {ASKED_REAL!r}")
+check("3b.2 a night that was asked and restarted right after the attempt: the result reads ASKED, not the text of the earlier night, and the owner is told ONCE as INTERRUPTED (result, quiet INFO message), nothing asked of the dongle", _p2 == [], str(_p2))
+check("3b.3 a restart between the two writes (ASKED there, no attempt): told as MISSED, once", _p3 == [], str(_p3))
+check("3b.4 an ASKED that nothing replaces (restart after the window): still ASKED at 25 minutes, SKIPPED INTERRUPTED naming 00:30 at 35 minutes, quiet", _p4 == [], str(_p4))
+check("3b.5 the cleanup writes nothing while the nightly start is running", _p5 == [], str(_p5))
+check("3b.6 and never over another text (a request that goes on)", _p6 == [], str(_p6))
+check("3b.7 without any restart a stale ASKED is cleaned too (25 minutes: still there, 40 minutes: cleaned)", _p7 == [], str(_p7))
+_ok_night = Night(t0=at_local("23:55", 0), delay=1.0)
+_ok_night.run_to("00:36")
+check("3b.8 a normal night: the result is STARTED (never ASKED), the cleanup wrote nothing (no INTERRUPTED text anywhere in the history of the result) and the model is clean",
+      _ok_night.result().startswith("STARTED") and not any(e == RESULT and "INTERRUPTED" in s for (_t, e, s) in _ok_night.s.history) and _ok_night.clean(), f"{_ok_night.result()!r} {clean_detail(_ok_night)}")
+
+# ======================================================================================================================================================
 T.section("4 the dongle link drops")
 # 4.1 before the start
 n = Night(t0=at_local("00:10"))
@@ -1318,6 +1459,28 @@ run_mutant("tonight: the owner is not told to decide or act (GHA-8)", "if ns.d >
 run_mutant("tonight: a kept snapshot with nothing running is not a decision (GHA-8)", "(snap == 'on' and busy.n == 0)", "False", scn_decision)
 run_mutant("tonight: the snapshot of a running lease is read as a decision (GHA-8)", "(snap == 'on' and busy.n == 0)", "(snap == 'on')", scn_decision)
 run_mutant("tonight: an unreadable operator flag is read as a decision (GHA-8)", "need == 'on' or (snap", "need != 'off' or (snap", scn_decision)
+# R3 (DASH-R3): the pending text and its cleanup
+ASKED_BLOCK = """      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_nightly_last_result
+        data:
+          value: "{{ ('ASKED ' ~ (as_timestamp(now()) | timestamp_custom('%H:%M')) ~ ' - ECCO is checking the Gentle start for tonight now, so the text of an earlier night is no longer current. If this text stays, the check did not finish and nothing was asked of the dongle.')[:250] }}"
+"""
+ATTEMPT_BLOCK = """      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_nightly_last_attempt
+        data:
+          value: "{{ window_start | string }}"
+"""
+run_mutant("pending: the text ASKED is written AFTER the attempt, not before", ASKED_BLOCK + ATTEMPT_BLOCK, ATTEMPT_BLOCK + ASKED_BLOCK, scn_pending_order)
+run_mutant("pending: the pending text starts with another word", "{{ ('ASKED ' ~ (as_timestamp(now())", "{{ ('STARTED ' ~ (as_timestamp(now())", scn_pending_order)
+run_mutant("pending: an ASKED with the attempt recorded is not told as interrupted", "(states('input_text.ecco_nightly_last_result').startswith('ASKED') or states('input_text.ecco_nightly_last_result').startswith('REQUESTING')", "(states('input_text.ecco_nightly_last_result').startswith('REQUESTING')", scn_pending_restart)
+run_mutant("cleanup: never writes", "states('input_text.ecco_nightly_last_result').startswith('ASKED') and (state_attr('automation.ecco_gentle_nightly_start'", "states('input_text.ecco_nightly_last_result').startswith('NEVER') and (state_attr('automation.ecco_gentle_nightly_start'", scn_pending_stale)
+run_mutant("cleanup: writes while the nightly start is running", "'current') | int(0)) == 0 }}", "'current') | int(0)) >= 0 }}", scn_pending_running)
+run_mutant("cleanup: acts after one minute (before the missed-night automation had its turn)", "      - delay:\n          seconds: 1800\n", "      - delay:\n          seconds: 60\n", scn_pending_restart)
+run_mutant("cleanup: acts after one minute (a stale text is cleaned too early)", "      - delay:\n          seconds: 1800\n", "      - delay:\n          seconds: 60\n", scn_pending_stale)
+run_mutant("cleanup: no change-of-text trigger (a text that appears and stays without a restart is never cleaned)", "      - trigger: state\n        entity_id: input_text.ecco_nightly_last_result\n        id: changed\n", "", scn_pending_nostart)
+run_mutant("cleanup: no Home Assistant start trigger (a stale text after a restart is never cleaned)", "      - trigger: homeassistant\n        event: start\n        id: start\n", "", scn_pending_stale)
 run_mutant("report: a battery at the target is still called an early end (GHA-1, the target test removed)", "early: \"{{ seen and not reached and (we", "early: \"{{ seen and (we", scn_outcome("target"))
 run_mutant("report: a reached end is said to be an end as planned", "{%- elif restored and reached -%}FINISHED", "{%- elif False -%}FINISHED", scn_outcome("target"))
 run_mutant("report: an unknown target counts as reached", "and (tgt | int(-1)) >= 1 and (soc1 | float(-1)) >= (tgt | int(-1)) }}", "and (soc1 | float(-1)) >= (tgt | int(-1)) }}", scn_outcome("target_unknown"))

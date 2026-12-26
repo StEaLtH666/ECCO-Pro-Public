@@ -25,6 +25,8 @@
 #                                             readiness itself cannot answer, because the readiness reads PLAN_INVALID at every minute outside the charging window)
 #   automation.ecco_gentle_night_note         ramp25: the morning report, part 1: when a lease the nightly schedule asked for turns active, keep when, the battery percent, the target and the planned end
 #   automation.ecco_gentle_night_outcome      ramp25: the morning report, part 2: when that lease ends, say how the night went (only what is read; a quiet phone message for an early end or an unconfirmed restore)
+#   automation.ecco_nightly_pending_cleanup   ramp25 R3: the result text ASKED (written just before the attempt is recorded, so a restart never leaves the text of an earlier night) that nothing replaced for 30 minutes
+#                                             becomes SKIPPED INTERRUPTED; it never writes while the nightly start runs
 #
 # THE CONFIGURED TARGET AND WINDOW (HA-100, HA-101, HA-102). Owner decision of 12 Dec 2026: Gentle Charging uses the CONFIGURED charging target and
 # window and adapts its speed to reach the target; nothing here invents a target or a window. They are read from the live TOU table the same way the
@@ -590,10 +592,10 @@ automation:
           due_ts: "{{ (window_start | int(0)) + (offset_min | float(0)) * 60 }}"
           now_ts: "{{ as_timestamp(now()) }}"
           already: "{{ states('input_text.ecco_nightly_last_attempt') == (window_start | string) }}"
-          # ramp25 (gentle-ha): the request of THIS window was begun and Home Assistant restarted before it ended: the attempt is recorded and the result still says REQUESTING or WAITING (the nightly
-          # start writes one of the two before it asks and before its 5 minute wait). Nothing is running (the conditions below), so tell it, once, as INTERRUPTED. The final result of any request that
-          # ended starts with STARTED, SKIPPED, GAVE UP, FIX or BLOCKED, so an ended request is never told as interrupted.
-          interrupted: "{{ already and (states('input_text.ecco_nightly_last_result').startswith('REQUESTING') or states('input_text.ecco_nightly_last_result').startswith('WAITING')) }}"
+          # ramp25 (gentle-ha): the request of THIS window was begun and Home Assistant restarted before it ended: the attempt is recorded and the result still says ASKED, REQUESTING or WAITING (the nightly
+          # start writes ASKED just before the attempt, REQUESTING before it asks and WAITING before its 5 minute wait; R3: ASKED added). Nothing is running (the conditions below), so tell it, once, as
+          # INTERRUPTED. The final result of any request that ended starts with STARTED, SKIPPED, GAVE UP, FIX or BLOCKED, so an ended request is never told as interrupted.
+          interrupted: "{{ already and (states('input_text.ecco_nightly_last_result').startswith('ASKED') or states('input_text.ecco_nightly_last_result').startswith('REQUESTING') or states('input_text.ecco_nightly_last_result').startswith('WAITING')) }}"
           owed: >-
             {%- set ns = namespace(n=0) -%}
             {%- for e in ['binary_sensor.ecco_clock_dongle_gentle_charge_active', 'binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid',
@@ -717,6 +719,15 @@ automation:
       # (2) the attempt is recorded BEFORE anything is asked, so the window is never attempted twice, whatever the outcome.
       - variables:
           rd_at_request: "{{ states('sensor.ecco_readiness_gentle') }}"
+      # ramp25 R3 (DASH-R3, the pending text): the result helper is written FIRST and the attempt right after it, so that a restart at any instant after the attempt is recorded leaves the word ASKED
+      # in the result and never the text of an earlier night (the card would tell that ECCO started a night it did not). The text is replaced within the same second: by REQUESTING when a request is
+      # made, or by the SKIPPED text of a refusal below. A restart that falls between the two writes leaves ASKED with no attempt recorded: the missed-night automation then tells MISSED. An ASKED that
+      # nothing replaces (the run died: ecco_nightly_pending_cleanup) is turned into SKIPPED INTERRUPTED after 30 minutes. While the text reads ASKED nothing has been asked of the dongle.
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_nightly_last_result
+        data:
+          value: "{{ ('ASKED ' ~ (as_timestamp(now()) | timestamp_custom('%H:%M')) ~ ' - ECCO is checking the Gentle start for tonight now, so the text of an earlier night is no longer current. If this text stays, the check did not finish and nothing was asked of the dongle.')[:250] }}"
       - action: input_text.set_value
         target:
           entity_id: input_text.ecco_nightly_last_attempt
@@ -1065,3 +1076,35 @@ automation:
           entity_id: input_text.ecco_nightly_night_note
         data:
           value: ""
+
+  # ramp25 R3 (gentle-ha, DASH-R3): a pending text that nothing replaced. The nightly start writes ASKED just before it records the attempt and replaces it within the same second (REQUESTING, or the
+  # SKIPPED text of a refusal), so an ASKED that is still there 30 minutes later means the run died (Home Assistant stopped or restarted in that instant, or the automation was reloaded). Nothing had
+  # been asked of the dongle then (REQUESTING is written before the request). The morning view must not keep reading "ECCO asked, no answer" for ever, so this automation turns it into the same
+  # SKIPPED INTERRUPTED word the missed-night automation uses. It never writes while the nightly start is running (its own run count is read) and never over any other text; the 30 minutes leave
+  # the missed-night automation (at most 21 minutes after a Home Assistant start) its turn first, because that one also raises the quiet INFO message. It writes ONE helper, asks for nothing and
+  # presses nothing. mode restart: every change of the result text starts the wait again, a text that is no longer ASKED ends the run at once.
+  - id: ecco_nightly_pending_cleanup
+    alias: "ECCO Gentle Nightly Pending Text Cleanup"
+    mode: restart
+    triggers:
+      - trigger: homeassistant
+        event: start
+        id: start
+      - trigger: state
+        entity_id: input_text.ecco_nightly_last_result
+        id: changed
+    actions:
+      - condition: template
+        value_template: "{{ states('input_text.ecco_nightly_last_result').startswith('ASKED') }}"
+      - delay:
+          seconds: 1800
+      - condition: template
+        value_template: "{{ states('input_text.ecco_nightly_last_result').startswith('ASKED') and (state_attr('automation.ecco_gentle_nightly_start', 'current') | int(0)) == 0 }}"
+      - variables:
+          asked_at: "{{ states('input_text.ecco_nightly_last_result').split(' ')[1] if (states('input_text.ecco_nightly_last_result').split(' ') | length) > 2 else '' }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_nightly_last_result
+        data:
+          value: >-
+            SKIPPED INTERRUPTED - Home Assistant stopped while the check for the Gentle charge{{ (' of ' ~ asked_at) if asked_at else '' }} was under way, so nothing was asked of the dongle. The inverter's own cheap-rate charge is not affected.
