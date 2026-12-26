@@ -12,7 +12,9 @@ guard and messages together with the shared model of the dongle's Free Power sta
   [0] static     what the new automations may write, their triggers, the header text
   [1] press mark every condition of the mark alone (and what must NOT be marked), the revert of a start that ended with no lease, the Home Assistant start, the Off answer
   [2] end to end Off at 0.5, 1.5, 5, 15 and 40 s after the press, with a 6 s and a 40 s transaction: ONE End press, the run ends, the owner is told the truth
-  [3] mutation   in-memory mutants of the guard and the permission package, each caught
+  [3] gate side  a hold, a lost saved profile, a lost grid import ceiling and a lost permission set 25 s and 5 s BEFORE the start and 2 s AFTER the press (review finding FPD-5-R: the schedule gate
+                 disarms about 30 s later, in the middle of the start, and the disarm clears the origin record): exactly one End press, one verdict where the owner's own act is not the cause
+  [4] mutation   in-memory mutants of the guard and the permission package, each caught
 
 Test-only. No Home Assistant, no network, no hardware. I/O: reads repo files.
 """
@@ -365,7 +367,55 @@ for tx in (6.0, 40.0):
         check(f"[tx {tx:g} s, Off +{delta:g} s] and nothing started again: one arm in total, no second press", len([h for h in w.history if h[1] == FP_ARMED and h[2] == "on"]) == 1 and len(d.press_log) == 1, f"{len(d.press_log)}")
 
 # ===========================================================================================================================
-print("[3] mutation")
+print("[3] a hold, a lost profile, a lost ceiling or a lost permission set just before or during a start (review finding FPD-5-R)")
+CEIL = "input_number.ecco_grid_import_ceiling_w"
+PROFILE = "binary_sensor.ecco_readiness_profile_valid"
+PERM_ON = "input_boolean.ecco_auto_perm_free_power_on"
+CAUSES = {
+    "hold": (lambda w: w.set(HOLD, "held"), "Hold battery"),
+    "profile": (lambda w: w.set(PROFILE, "off"), "setting"),
+    "ceiling": (lambda w: w.set(CEIL, "0.0"), "setting"),
+    "permission": (lambda w: w.set(PERM_ON, "off"), "switched off"),
+}
+WHENS = (("25 s before the start", -25.0), ("5 s before the start", -5.0), ("2 s after the press (in the transaction)", None))
+
+
+def gate_case(cause: str, when, tx: float, guard=None, perm=None) -> dict:
+    """ECCO books 13:00; `cause` happens at `when` (seconds from 13:00:00, or None = 2 s after the press); returns the facts at 13:30."""
+    w, ha, d = T.e2e_world([FPS, GATE, perm or PERM, EVID, SESS, guard or GUARD, MSG])
+    d.transaction_s = tx
+    T.give_permission(ha, w)
+    w.run_until(T.local("10:15"))
+    run(w, 60)
+    edit = CAUSES[cause][0]
+    if when is None:
+        P0 = to_press(w, d)
+        w.run_until(P0 + 2.0)
+        edit(w)
+    else:
+        w.run_until(D0 + when)
+        edit(w)
+        to_press(w, d)
+    w.run_until(T.local("13:30"))
+    return dict(w=w, ha=ha, d=d, presses=len(d.press_log), starts=d.successes, ends=len(d.end_presses), active=w.state(ACTIVE), booking=w.state(BOOKING), verdicts=len(verdicts(ha)),
+                result=w.state(RESULT), paused=w.state(PAUSED), told=[c[3]["message"][:40] for c in sent(w)], notes=list(w.notifications))
+
+
+for cause in CAUSES:
+    for label, when in WHENS:
+        for tx in (6.0, 40.0):
+            r = gate_case(cause, when, tx)
+            tag = f"[{cause} {label}, tx {tx:g} s]"
+            check(f"{tag} the run did start (one press, one start): the gate disarms it too late to stop it", r["presses"] == 1 and r["starts"] == 1, f"{r['presses']} {r['starts']} {r['booking']}")
+            check(f"{tag} End & Restore Now is pressed exactly once and the dongle restores", r["ends"] == 1 and r["active"] == "off", f"{r['ends']} {r['active']}")
+            check(f"{tag} the owner is told it was ended, and why", r["result"].startswith("ENDED by the lease guard") and CAUSES[cause][1] in r["result"] and any(m.startswith("ENDED by the lease guard") for m in r["told"]), f"{r['result']} {r['told']}")
+            if cause == "permission":
+                check(f"{tag} the permission being off is the owner's own act: no failure recorded, nothing paused, the booking closed", r["verdicts"] == 0 and r["paused"] == "off" and r["booking"].startswith("JUDGED;"), f"{r['verdicts']} {r['paused']} {r['booking']}")
+            else:
+                check(f"{tag} exactly ONE verdict (not clean: the run ended early), the function is paused and the booking closed", r["verdicts"] == 1 and r["w"].state(V) == "NOT_CLEAN" and r["paused"] == "on" and r["booking"].startswith("JUDGED;"), f"{r['verdicts']} {r['w'].state(V)} {r['paused']} {r['booking']}")
+
+# ===========================================================================================================================
+print("[4] mutation")
 
 
 def battery(guard=None, perm=None) -> list[str]:
@@ -487,6 +537,9 @@ def battery(guard=None, perm=None) -> list[str]:
         w.run_until(T.local("13:30"))
         if len(d.end_presses) != 1 or w.state(ACTIVE) != "off":
             bad.append("end to end: Off 1.5 s after the press ends the run")
+        r = gate_case("hold", -5.0, 40.0, guard=gd, perm=pm)
+        if r["ends"] != 1 or r["verdicts"] != 1:
+            bad.append("end to end: a hold set 5 s before the start ends the run once with one verdict")
     except Exception as exc:
         bad.append(f"raised {type(exc).__name__}: {exc}"[:90])
     return bad
