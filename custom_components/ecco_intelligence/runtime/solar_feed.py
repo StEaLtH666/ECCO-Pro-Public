@@ -1,9 +1,9 @@
-"""A 5-minute solar sample from the signals the site file already maps (work item D2; NOT WIRED, pure).
+"""A 5-minute solar sample from the signals the site file already maps (work item D2; WIRED through runtime/solar_coord.py, SWITCHED OFF, pure).
 
 No new mapping and no new entity is read: the sample uses exactly the signals the integration already reads every cycle (solar power, house power,
-grid power and battery level) through the same unit and sign rules (sources.numeric_value and the entity map's sign). Nothing is written here; the
-coordinator (when an owner-approved wiring change exists) would pass the sample to RuntimeStateStore.record_solar_sample. SOLAR_RECORD_ENABLED is the
-single switch that wiring must read; it is False and is changed only by an explicit, reviewed edit.
+grid power and battery level) through the same unit and sign rules (sources.numeric_value and the entity map's sign). Nothing is written here; when
+SOLAR_RECORD_ENABLED is turned on, runtime/solar_coord.py passes the sample to RuntimeStateStore.record_solar_sample after every cycle. The switch is
+False, so nothing runs until the owner approves turning it on; it is changed only by an explicit, reviewed edit.
 
 An unreadable signal is left out of the sample (never zero). The `held_back` flag (solar throttled by the inverter) has NO source yet: it is never
 guessed from the power figures, so the strict test's H7 stays unproven until a real signal exists.

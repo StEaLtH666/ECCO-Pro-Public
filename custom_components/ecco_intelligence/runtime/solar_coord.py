@@ -13,12 +13,24 @@ advice and display only (the record says so and the package re-checks it); the s
 
 The optional hourly forecast source block of the site file (a sibling of `shadow_runtime`; ABSENT MEANS DISABLED):
 
-    "solar_forecast_hourly": {"sources": {"<name>": {"entity": "sensor.x", "attribute": "<attribute>", "format": "solcast_periods" | "wh_period"}},
+    "solar_forecast_hourly": {"sources": {"<name>": {"entity": "sensor.x", "attribute": "<attribute>", "format": "solcast_periods" | "wh_period",
+                                                      "fetched_attribute": "<attribute holding the provider's own fetch time>" (optional)}},
                               "planning_source": "<name>"}
 
 `solcast_periods` reads a list of {period_start, pv_estimate, pv_estimate10, pv_estimate90}; `wh_period` a mapping {ISO time: Wh}. The planning source
 (default: the first name in alphabetical order) is the forecast the strict test scores; the other sources feed only the two-source agreement test (H5).
+Two sources must be two DIFFERENT entities, and for the agreement test to mean anything they must come from two different providers (round 3,
+review SC-9: two attributes of one entity are refused, because one provider always agrees with itself).
 A refused block is reported by field path only (never a value) and disables the forecast part, never anything else.
+
+How old a forecast really is (round 3, review SC-3): a source is stored only when its entity says when it was last refreshed: the optional
+`fetched_attribute` (a time the provider itself writes), else the state's own last_reported, else last_updated. The stored issue time is THAT time, not
+the slot time, and a source with no such time, one in the future, or one older than the strict test's own age limit is refused (STATE_STALE), so a
+forecast that stopped refreshing is never stored again as new. A restart of Home Assistant resets last_reported and last_updated, so a provider time
+(`fetched_attribute`) is the stronger proof where the provider has one.
+
+Which day is judged (round 3, review SC-1): the strict test is asked about the day whose sun the plan spends, the local date of the charge window's
+end, which the cycle passes in (shadow_cycle._judged_day). It is never a day guessed from the clock. A cycle that cannot name the day gets NOT_HIGH.
 
 What the strict test can and cannot know today (honest limits, each a fail-closed default):
   * it scores a day only when a forecast as issued before the day, and the 5-minute record of the day, both exist (a day with gaps is not scored);
@@ -55,9 +67,12 @@ DAILY_SLOT_LOCAL = (6, 0)                      # PROPOSED: the grade of the fini
 DUMP_RECORD_SLOT_LOCAL = (21, 30)              # PROPOSED: the would-have-dumped record is made once, at the evening slot
 GRADE_DAYS_BACK = 6                            # PROPOSED: the daily job grades records of the last this many days
 LOOKBACK_DAYS = 400                            # PROPOSED: the scored days reach back this far (the go window is 365 days)
-DECISION_LEAD_H = 4                            # PROPOSED: the sun that matters is the day that starts within this many hours (the evening cycle: tomorrow)
-MEASURED_WINDOW_LOCAL = (9, 15)                # PROPOSED: a day's solar total counts only when this part of the day is (almost) fully recorded
-MIN_KNOWN_SHARE = 0.90                         # PROPOSED: the share of the buckets that must be recorded for a total to count
+MIN_KNOWN_SHARE = 0.90                         # PROPOSED: the share of the daylight buckets that must be recorded for a solar total to count
+PV_MAX_GAP_BUCKETS = 6                         # PROPOSED: ... and no run of missing daylight buckets longer than this (30 minutes)
+HOUSE_MIN_KNOWN_SHARE = 0.98                   # PROPOSED: the share of the whole day's buckets that must be recorded for a house-use total (review SC-5)
+HOUSE_MAX_GAP_BUCKETS = 3                      # PROPOSED: ... and no run of missing buckets longer than this (15 minutes): the evening peak is never skipped
+SOLAR_NOON_UTC_HOUR = 12                       # PROPOSED: the site is in Great Britain, so the sun is highest about 12:00 UTC (a quarter of an hour either way)
+FUTURE_TOLERANCE_S = 120                       # PROPOSED: a refresh time this far ahead of the cycle is still a clock difference; more is refused
 BUCKET_S = 300
 RECORD_FIELDS = ("pv_w", "house_w", "grid_w", "soc_pct")
 
@@ -78,6 +93,7 @@ class ForecastSource:
     entity: str
     attribute: str
     fmt: str
+    fetched_attribute: str | None = None     # an attribute that holds the provider's own fetch time (optional)
 
 
 @dataclass(frozen=True)
@@ -116,24 +132,27 @@ def parse_forecast_sources(profile: object) -> ForecastMap:
     if not isinstance(raw, Mapping):
         return refuse(".sources: must be an object of source name -> {entity, attribute, format}")
     out: list[ForecastSource] = []
-    pairs: set[tuple[str, str]] = set()
+    entities: set[str] = set()
     for i, (name, spec) in enumerate((kv for kv in raw.items() if not _doc(kv[0])), start=1):
         what = f".sources[{i}]"
         if not (isinstance(name, str) and re.fullmatch(srec.SOURCE_PATTERN, name)):
             return refuse(f"{what}: not a plain source name")
-        if not isinstance(spec, Mapping) or any(not _doc(k) and k not in ("entity", "attribute", "format") for k in spec):
-            return refuse(f"{what}: must be an object with entity, attribute and format only")
+        if not isinstance(spec, Mapping) or any(not _doc(k) and k not in ("entity", "attribute", "format", "fetched_attribute") for k in spec):
+            return refuse(f"{what}: must be an object with entity, attribute, format and optionally fetched_attribute only")
         entity, attribute, fmt = spec.get("entity"), spec.get("attribute"), spec.get("format")
+        fetched = spec.get("fetched_attribute")
         if not sources.valid_entity_id(entity):
             return refuse(f"{what}.entity: not a valid entity id (a placeholder left in the site file?)")
         if not (isinstance(attribute, str) and re.fullmatch(ATTRIBUTE_PATTERN, attribute)):
             return refuse(f"{what}.attribute: not a plain attribute name")
         if fmt not in FORMATS:
             return refuse(f"{what}.format: one of {list(FORMATS)}")
-        if (entity, attribute) in pairs:
-            return refuse(f"{what}: the same entity and attribute as an earlier source")
-        pairs.add((entity, attribute))
-        out.append(ForecastSource(name, entity, attribute, fmt))
+        if fetched is not None and not (isinstance(fetched, str) and re.fullmatch(ATTRIBUTE_PATTERN, fetched)):
+            return refuse(f"{what}.fetched_attribute: not a plain attribute name")
+        if entity in entities:
+            return refuse(f"{what}: the same entity as an earlier source (two sources must be two different providers)")
+        entities.add(entity)
+        out.append(ForecastSource(name, entity, attribute, fmt, fetched))
     if not out:
         return refuse(".sources: names no source")
     if len(out) > MAX_SOURCES:
@@ -166,6 +185,48 @@ def read_forecast(src: ForecastSource, view: object, tz_name: str) -> tuple[list
         return [], ["PARSE_ERROR"]
 
 
+def _aware_time(v: object) -> datetime | None:
+    """A timezone-aware time from a datetime or an ISO text, as UTC; anything else is None."""
+    try:
+        t = datetime.fromisoformat(v) if isinstance(v, str) else v
+    except ValueError:
+        return None
+    if not isinstance(t, datetime) or t.tzinfo is None or t.tzinfo.utcoffset(t) is None:
+        return None
+    return t.astimezone(UTC)
+
+
+def state_time(src: ForecastSource, view: object, now: datetime) -> tuple[datetime | None, str | None]:
+    """(when the source was last refreshed, None) or (None, "STATE_STALE"). The time is the provider's own fetch time when the block names a
+    `fetched_attribute`, else the state's last_reported, else its last_updated. Missing, unreadable, more than FUTURE_TOLERANCE_S ahead of `now`, or
+    older than the strict test's own forecast age limit: STALE (round 3, review SC-3). A time a little ahead of `now` is clipped to `now`."""
+    if not isinstance(view, Mapping) or not isinstance(now, datetime):
+        return None, "STATE_STALE"
+    if src.fetched_attribute is not None:
+        attrs = view.get("attributes")
+        t = _aware_time(attrs.get(src.fetched_attribute)) if isinstance(attrs, Mapping) else None
+    else:
+        t = next((x for x in (_aware_time(view.get("last_reported")), _aware_time(view.get("last_updated"))) if x is not None), None)
+    if t is None:
+        return None, "STATE_STALE"
+    age_s = (now.astimezone(UTC) - t).total_seconds()
+    if age_s < -FUTURE_TOLERANCE_S or age_s > float(strust.PROPOSED["max_forecast_age_h"]) * 3600.0:
+        return None, "STATE_STALE"
+    return min(t, now.astimezone(UTC)).replace(microsecond=0), None
+
+
+def read_issue(src: ForecastSource, view: object, tz_name: str, now: datetime) -> tuple[list[dict], list[str], datetime | None]:
+    """(rows, [], issue time) of one source, or ([], [problem code], None): read_forecast plus the freshness proof of state_time. This is what the
+    notebook step stores: the issue time is the source's own refresh time, never the slot time. Never raises."""
+    rows, problems = read_forecast(src, view, tz_name)
+    if problems:
+        return [], problems, None
+    issued, why = state_time(src, view, now)
+    if issued is None:
+        return [], [why or "STATE_STALE"], None
+    return rows, [], issued
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # the optional readers a later, approved step can supply (all default to None: nothing is read, nothing is guessed)
 # ---------------------------------------------------------------------------------------------------------------------
@@ -175,7 +236,7 @@ class Hooks:
     held_back: Callable[[Mapping], bool | None] | None = None            # (states) -> was solar throttled right now (None = no signal)
     settings: Callable[[Mapping], Mapping] | None = None                 # (states) -> the owner's live settings: permitted_export_kw, export_price_p, wear_p_per_kwh, ...
     verdict: Callable[[wd.WouldDumpInputs], Mapping | None] | None = None  # (inputs) -> the surplus model's answer (None: the model is not run, INPUTS_ONLY)
-    actual_day: Callable[[Mapping], wd.ActualDay | None] | None = None    # (a stored record) -> what really happened (None: not measured, so UNGRADED)
+    actual_day: Callable[[Mapping], wd.ActualDay | None] | None = None    # (a stored record) -> what really happened (None: not measured yet: the grade stays empty and is tried again)
     decision_extras: Callable[[Any, date], Mapping] | None = None         # (cycle inputs, day) -> rain_or_heavy_cloud, shade_no_change, path_coverage
 
 
@@ -224,18 +285,46 @@ def _kwh(rows, field_name: str, n_field: str) -> float:
     return sum(r[field_name] * BUCKET_S / 3600.0 / 1000.0 for r in rows if r.get(n_field, 0) > 0 and r.get(field_name) is not None)
 
 
+def _floor_bucket(t: datetime) -> datetime:
+    return t.replace(minute=t.minute - t.minute % 5, second=0, microsecond=0)
+
+
+def _coverage(rows: list[dict], n_field: str, t0: datetime, t1: datetime) -> tuple[int, int, int]:
+    """(buckets recorded, buckets in the span, the longest run of missing buckets) over the 5-minute buckets of [t0, t1). A bucket is recorded when
+    its own count for that signal is above zero. A span with no bucket in it has total 0."""
+    total = round((t1 - t0).total_seconds() / BUCKET_S)
+    z0, z1 = _z(t0), _z(t1)
+    seen = sorted({round((datetime.fromisoformat(r["bucket_utc"]) - t0).total_seconds() / BUCKET_S)
+                   for r in rows if z0 <= r["bucket_utc"] < z1 and r.get(n_field, 0) > 0})
+    seen = [i for i in seen if 0 <= i < total]
+    longest, prev = 0, -1
+    for i in seen:
+        longest = max(longest, i - prev - 1)
+        prev = i
+    return len(seen), total, max(longest, total - 1 - prev) if total > 0 else 0
+
+
 def day_measurement(rows: list[dict], day: date, tz) -> dict:
-    """What the 5-minute record says about one finished local day: the solar total (only when the middle of the day is nearly fully recorded), the
-    house-use total (only when almost every bucket is recorded) and the held-back share (only with a real signal). None = not measured, never zero."""
+    """What the 5-minute record says about one finished local day, None meaning not measured (never zero):
+      * the solar total, only when the whole DAYLIGHT of that date (the hours around solar noon that the sun is up for, srec.daylight_hours) is
+        recorded for at least MIN_KNOWN_SHARE of its buckets with no run of missing buckets longer than PV_MAX_GAP_BUCKETS (round 3, review SC-6:
+        a day recorded only from 09:00 to 15:00 is not a measured day; its total would be far too low and would flatter 'same as lately');
+      * the house-use total, only when at least HOUSE_MIN_KNOWN_SHARE of the whole day's buckets are recorded with no run of missing buckets longer
+        than HOUSE_MAX_GAP_BUCKETS, and then each missing bucket is filled at the day's HIGHEST recorded house power, so the total errs high, never
+        low (round 3, review SC-5: a skipped evening peak made the day look cheaper to run than it was, which makes the house-use test easier to pass);
+      * a solar total with a few missing buckets is scaled up by the missing share (at most 10 percent, runs of at most 30 minutes);
+      * the held-back share, only with a real signal (srec.held_back_share)."""
     start, end = day_bounds(day, tz)
-    t0, t1 = local_wall(day, MEASURED_WINDOW_LOCAL[0] * 60, tz), local_wall(day, MEASURED_WINDOW_LOCAL[1] * 60, tz)
-    w0, w1 = _z(t0), _z(t1)
-    window_n = round((t1 - t0).total_seconds() / BUCKET_S)
-    day_n = round((end - start).total_seconds() / BUCKET_S)
-    pv_known = sum(1 for r in rows if w0 <= r["bucket_utc"] < w1 and r.get("pv_n", 0) > 0)
-    house_known = sum(1 for r in rows if r.get("house_n", 0) > 0)
-    return {"pv_kwh": _kwh(rows, "pv_w", "pv_n") if pv_known >= MIN_KNOWN_SHARE * window_n else None,
-            "house_kwh": _kwh(rows, "house_w", "house_n") if house_known >= MIN_KNOWN_SHARE * day_n else None,
+    half = timedelta(hours=srec.daylight_hours(day) / 2.0)
+    noon = datetime(day.year, day.month, day.day, SOLAR_NOON_UTC_HOUR, tzinfo=UTC)
+    w0, w1 = max(_floor_bucket(noon - half), start), min(_floor_bucket(noon + half), end)
+    pv_known, pv_n, pv_gap = _coverage(rows, "pv_n", w0, w1) if w1 > w0 else (0, 0, 0)
+    h_known, h_n, h_gap = _coverage(rows, "house_n", start, end)
+    pv_ok = pv_n > 0 and pv_known >= MIN_KNOWN_SHARE * pv_n and pv_gap <= PV_MAX_GAP_BUCKETS
+    house_ok = h_n > 0 and h_known >= HOUSE_MIN_KNOWN_SHARE * h_n and h_gap <= HOUSE_MAX_GAP_BUCKETS
+    house_peak = max((r["house_w"] for r in rows if r.get("house_n", 0) > 0 and r.get("house_w") is not None), default=0.0)
+    return {"pv_kwh": _kwh(rows, "pv_w", "pv_n") * pv_n / pv_known if pv_ok else None,
+            "house_kwh": _kwh(rows, "house_w", "house_n") + max(0.0, house_peak) * (h_n - h_known) * BUCKET_S / 3600.0 / 1000.0 if house_ok else None,
             "curtailed_share": srec.held_back_share(rows)}
 
 
@@ -248,10 +337,12 @@ def _as_issued(store, source: str, day: date, before: datetime) -> dict | None:
     return {"issued": got[0]["issued_utc"], "p50": sum(g["kwh"] for g in got), "p10": sum(lows) if all(x is not None for x in lows) else None}
 
 
-def scored_days(store, fmap: ForecastMap, tz_name: str, decision_day: date, lookback_days: int = LOOKBACK_DAYS) -> list[strust.ScoredDay]:
-    """The finished days before `decision_day`, scored from the notebook (READ ONLY): the planning source's forecast as it was issued before each
+def scored_days(store, fmap: ForecastMap, tz_name: str, decision_day: date, lookback_days: int = LOOKBACK_DAYS, *,
+                now: datetime) -> list[strust.ScoredDay]:
+    """The FINISHED days before `decision_day`, scored from the notebook (READ ONLY): the planning source's forecast as it was issued before each
     day, the day's measured solar and house use, yesterday's solar as 'same as lately', the held-back share, and the would-have-dumped record and
-    its grade. A day with nothing in the notebook is still listed (all None) and so counts for nothing."""
+    its grade. A day with nothing in the notebook is still listed (all None) and so counts for nothing. A day that has not ended at `now` is not
+    listed at all (round 3, review SC-7: in the evening the decision day is tomorrow and today is still running)."""
     tz = zone(tz_name)
     first = decision_day - timedelta(days=lookback_days)
     recs = {r["day"]: r for r in store.would_dump_rows(first, decision_day)}
@@ -260,6 +351,8 @@ def scored_days(store, fmap: ForecastMap, tz_name: str, decision_day: date, look
     d = first
     while d < decision_day:
         start, end = day_bounds(d, tz)
+        if end > now:
+            break
         meas = day_measurement(store.solar_5min_rows(start, end), d, tz)
         fc = _as_issued(store, fmap.planning, d, start) if fmap.planning else None
         rec = recs.get(d.isoformat())
@@ -279,47 +372,59 @@ def scored_days(store, fmap: ForecastMap, tz_name: str, decision_day: date, look
 
 
 class StoredTrust:
-    """The strict test's provider (shadow_cycle.STRICT_TRUST_PROVIDER): (cycle inputs) -> solar_trust.TrustVerdict, from the stored days. READ ONLY.
-    The finished days are scored once per decision day and kept; the decision day's own conditions (forecast age, the two sources, the optional
-    weather and shade readers) are worked out at every call. Runs in the engine's thread."""
+    """The strict test's provider (shadow_cycle.STRICT_TRUST_PROVIDER): (cycle inputs, day) -> solar_trust.TrustVerdict, from the stored days.
+    READ ONLY. `day` is the day whose sun the plan spends, named by the cycle (shadow_cycle._judged_day): this provider never works it out from the
+    clock (round 3, review SC-1), and without a day it says NOT_HIGH. The finished days are scored again whenever the decision day, the local date
+    or any would-have-dumped grade changes, and are kept between (review SC-7); the decision day's own conditions (forecast age, the sources, the
+    optional weather and shade readers) are worked out at every call. Runs in the engine's thread."""
+
+    judges_a_day = True                    # the engine passes the day as the second argument (shadow_cycle._strict_trust_high)
 
     def __init__(self, store, fmap: ForecastMap, tz_name: str, hooks: Hooks | None = None, *, stage: int = 2,
                  lookback_days: int = LOOKBACK_DAYS) -> None:
         self.store, self.fmap, self.tz_name = store, fmap, tz_name
         self.hooks = hooks or Hooks()
         self.stage, self.lookback_days = stage, lookback_days
-        self._cache: tuple[date, list[strust.ScoredDay]] | None = None
+        self._cache: tuple[tuple, list[strust.ScoredDay]] | None = None
         self.calls = 0
         self.scored_runs = 0
 
-    def decision_day(self, now: datetime) -> date:
-        return local_date(now + timedelta(hours=DECISION_LEAD_H), zone(self.tz_name))
-
     def decision(self, inputs: Any, day: date, now: datetime) -> strust.DecisionDay:
+        """The decision day's own conditions. The forecast's age is the OLDEST age among the sources that have a forecast for the day (review
+        SC-2): a second source that stopped updating can never vouch for a fresh first one."""
         ages: list[float] = []
         kwh: list[float] = []
+        planning_seen = False
         for s in self.fmap.sources:
             fc = _as_issued(self.store, s.name, day, now)
-            if fc is not None:
-                kwh.append(fc["p50"])
-                if s.name == self.fmap.planning:
-                    ages.append((now - datetime.strptime(fc["issued"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)).total_seconds() / 3600.0)
+            if fc is None:
+                continue
+            kwh.append(fc["p50"])
+            ages.append((now - datetime.strptime(fc["issued"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)).total_seconds() / 3600.0)
+            planning_seen = planning_seen or s.name == self.fmap.planning
         extra: Mapping = {}
         if self.hooks.decision_extras is not None:
             try:
                 extra = self.hooks.decision_extras(inputs, day) or {}
             except Exception:  # noqa: BLE001 - a reader that fails proves nothing
                 extra = {}
-        return strust.DecisionDay(season=strust.leaf_season_of(day), forecast_age_h=ages[0] if ages else None, sources_kwh=tuple(kwh),
+        return strust.DecisionDay(season=strust.leaf_season_of(day), forecast_age_h=max(ages) if (ages and planning_seen) else None, sources_kwh=tuple(kwh),
                                   rain_or_heavy_cloud=extra.get("rain_or_heavy_cloud"), shade_no_change=extra.get("shade_no_change"),
                                   path_coverage=extra.get("path_coverage"))
 
-    def __call__(self, inputs: Any) -> strust.TrustVerdict:
+    def _not_high(self, text: str) -> strust.TrustVerdict:
+        return strust.TrustVerdict(strust.NOT_HIGH, self.stage, {}, (), (), "DAY_UNKNOWN", text, (), 0)
+
+    def __call__(self, inputs: Any, day: date | None = None) -> strust.TrustVerdict:
         self.calls += 1
+        if not isinstance(day, date):
+            return self._not_high("the day whose sun is spent was not named")
         now = inputs.now.astimezone(UTC)
-        day = self.decision_day(now)
-        if self._cache is None or self._cache[0] != day:
-            self._cache = (day, scored_days(self.store, self.fmap, self.tz_name, day, self.lookback_days))
+        first = day - timedelta(days=self.lookback_days)
+        graded = tuple((r["day"], r.get("grade"), r.get("graded_utc")) for r in self.store.would_dump_rows(first, day))
+        key = (day, local_date(now, zone(self.tz_name)), graded)
+        if self._cache is None or self._cache[0] != key:
+            self._cache = (key, scored_days(self.store, self.fmap, self.tz_name, day, self.lookback_days, now=now))
             self.scored_runs += 1
         return strust.assess(self._cache[1], day, self.decision(inputs, day, now), stage=self.stage)
 
@@ -354,8 +459,9 @@ class Coordination:
     hooks: Hooks = field(default_factory=Hooks)
     capture: plan_link.PlanCapture | None = None
     provider: StoredTrust | None = None
-    counters: dict = field(default_factory=lambda: {"steps": 0, "step_failures": 0, "step_timeouts": 0, "samples": 0, "forecasts": 0,
-                                                   "forecast_refusals": 0, "would_dump": 0, "grades": 0, "plan_changes": 0})
+    # a step that raises or times out is counted by the coordinator (coord_failures, coord_timeouts), not here: this object never sees it
+    counters: dict = field(default_factory=lambda: {"steps": 0, "samples": 0, "forecasts": 0, "forecast_refusals": 0, "would_dump": 0, "grades": 0,
+                                                   "plan_changes": 0})
     last: dict = field(default_factory=dict)
 
     @property
@@ -418,12 +524,12 @@ class Coordination:
             self.counters["samples"] += 1 if r.get("ok") else 0
         if inp.kind == "SLOT" and self.issue_due(inp.slot):
             for s in self.forecast_map.sources:
-                rows, problems = read_forecast(s, inp.views.get(s.entity), self.tz_name)
+                rows, problems, issued = read_issue(s, inp.views.get(s.entity), self.tz_name, inp.at)
                 if problems:
                     res["forecasts"][s.name] = problems[0]
                     self.counters["forecast_refusals"] += 1
                     continue
-                r = self.store.record_forecast_issue(inp.slot, s.name, rows)
+                r = self.store.record_forecast_issue(issued, s.name, rows)
                 res["forecasts"][s.name] = "ok" if r.get("ok") else str(r.get("error"))
                 self.counters["forecasts"] += 1 if r.get("ok") else 0
                 self.counters["forecast_refusals"] += 0 if r.get("ok") else 1
@@ -453,7 +559,9 @@ class Coordination:
 
     def _grade(self, now: datetime) -> int:
         """The next-day grade of every MODEL record of the last days that has none (an INPUTS_ONLY record asked no question, so it has no grade). The
-        actual day comes only from the optional `actual_day` hook; with none, the grade is UNGRADED (the actual day is missing): never a guess."""
+        actual day comes only from the optional `actual_day` hook, never a guess. While the actual day is not measured (no hook, or it says None) the
+        grade is left EMPTY and tried again the next morning (round 3, review SC-8): a wrong go whose reading arrived a day late must still be
+        found. UNGRADED is written only on the last morning of the look-back, when the record would otherwise leave it for good."""
         today = local_date(now, zone(self.tz_name))
         n = 0
         for r in self.store.would_dump_rows(today - timedelta(days=GRADE_DAYS_BACK), today):
@@ -461,6 +569,8 @@ class Coordination:
                 continue
             try:
                 actual = self.hooks.actual_day(r) if self.hooks.actual_day is not None else None
+                if actual is None and (today - date.fromisoformat(r["day"])).days < GRADE_DAYS_BACK:
+                    continue
                 g = wd.grade_record(r["record"], actual)
             except Exception:  # noqa: BLE001
                 continue

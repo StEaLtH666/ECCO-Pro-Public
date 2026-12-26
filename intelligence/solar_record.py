@@ -226,12 +226,15 @@ def _rows_day(rows: Sequence[Mapping]) -> date | None:
 def day_is_partial(rows: Sequence[Mapping], *, day: date | None = None, latitude_deg: float = SITE_LATITUDE_DEG) -> bool:
     """SC-9: True when one day's hourly rows cannot be a whole day of forecast. Three rules:
       * fewer than MIN_WHOLE_DAY_HOURS rows, or a gap in the hours: always partial;
-      * the EDGE rule: a first or last hour that is still more than PARTIAL_EDGE_SHARE of the day's peak hour means the list was cut off part-way
-        through the sun (for example a forecast that starts at the hour it was issued in the afternoon). It is applied only when the day is also
-        SHORT for its date, that is, has fewer rows than the sun is up for (the whole hours of daylight at the site latitude on that date). A whole
-        winter day is about 8 rows, so a flat, dull whole day (edges at 40 or even 100 percent of a tiny peak) is not partial; a list of 6 or 9
-        rows in June is far shorter than the day and is judged by its edges. Without a date (neither `day` nor one `target_day` on the rows) the
-        edge rule always applies: that is the stricter reading, and it only ever withholds a day total;
+      * the EDGE rule: a first or last hour of sun that is still more than PARTIAL_EDGE_SHARE of the day's peak hour means the list was cut off
+        part-way through the sun (for example a forecast that starts at the hour it was issued in the afternoon). It is applied only when the
+        day is also SHORT for its date, that is, the hours that carry sun (the first to the last row above zero) are fewer than the sun is up for
+        (the whole hours of daylight at the site latitude on that date). Round 3, SC-4 (review): the dark zero rows at either end of a list are NOT
+        counted, because a provider lists the dark hours as zeros and a list that runs from noon to 23:00 is twelve rows long yet holds only the
+        afternoon. A whole winter day carries sun in about 8 rows, so a flat, dull whole day (edges at 40 or even 100 percent of a tiny peak) is
+        not partial; a list that carries 6 or 9 hours of sun in June is far shorter than the day and is judged by its edges. Without a date
+        (neither `day` nor one `target_day` on the rows) the edge rule always applies: that is the stricter reading, and it only ever withholds a
+        day total;
       * a day of no sun at all (every row zero) is whole when it has enough rows."""
     try:
         by = {int(r["hour_local"]): float(r["kwh"]) for r in rows}
@@ -240,12 +243,15 @@ def day_is_partial(rows: Sequence[Mapping], *, day: date | None = None, latitude
     hours = sorted(by)
     if len(hours) < MIN_WHOLE_DAY_HOURS or any(b - a != 1 for a, b in zip(hours, hours[1:])):
         return True
+    lit = [h for h in hours if by[h] > 0]
+    if not lit:
+        return False
     when = day if isinstance(day, date) else _rows_day(rows)
-    short = True if when is None else len(hours) < math.floor(daylight_hours(when, latitude_deg))
+    short = True if when is None else (lit[-1] - lit[0] + 1) < math.floor(daylight_hours(when, latitude_deg))
     if not short:
         return False
     peak = max(by.values())
-    return peak > 0 and (by[hours[0]] > PARTIAL_EDGE_SHARE * peak or by[hours[-1]] > PARTIAL_EDGE_SHARE * peak)
+    return by[lit[0]] > PARTIAL_EDGE_SHARE * peak or by[lit[-1]] > PARTIAL_EDGE_SHARE * peak
 
 
 def record_forecast(db: Any, issued: datetime, source: str, hourly_rows: Iterable[Mapping]) -> dict:

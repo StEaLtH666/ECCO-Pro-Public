@@ -9,6 +9,8 @@ SYNTHETIC data only (the fixed fixtures of the planning suites).
   [5] a SUNNY summer evening (review SC-1, SC-2, SC-5): a HIGH sun reaches PROPOSED with a target at or above every floor, the exact strict
       inputs are pinned, the slot target is the one of the slot that covers the charge window (never the 'current' reading), and in-window
   [6] mutants: the strict inputs and the slot source are each needed (a changed one gives another answer)
+  [7] round 3 review SC-1: a day-judging provider is asked about the day the charge window ends (the sun the plan spends), at every hour of the day,
+      never a day guessed from the clock; a cycle that cannot name the day does not ask and says NOT_HIGH
 """
 
 from __future__ import annotations
@@ -17,8 +19,9 @@ import json
 import math
 import sys
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -274,7 +277,7 @@ e_m, p_m, _c = mutant_run(_strict_night_kwargs=lambda *a, **k: {**real_kw(*a, **
 check("mutant: the sun credited without the HIGH-only rule does not change a HIGH day (the rule matters only for a day that is not HIGH)", target_of(e_m) == 65.0)
 saved_prov = sc.STRICT_TRUST_PROVIDER
 sc.STRICT_NIGHT_ADVICE_DEFAULT, sc.STRICT_TRUST_PROVIDER = True, not_high
-sc._strict_trust_high = lambda i: (True, None)
+sc._strict_trust_high = lambda i, day=None: (True, None)
 try:
     e_m, p_m = sc.run_cycle_with_plan(sun)
 finally:
@@ -285,6 +288,75 @@ e_m, p_m, _c = mutant_run(_night_slot_target=lambda cw, t: 55.0)
 check("mutant: the slot target read from the battery level gives a different plan, so the exact slot target above catches it", p_m["night_charge"]["slot_target_pct"] != 100.0)
 check("the module switches are back to OFF and the originals restored", sc.STRICT_NIGHT_ADVICE_DEFAULT is False and sc.STRICT_TRUST_PROVIDER is None
       and sc._strict_night_kwargs is real_kw and sc._strict_trust_high is real_trust and sc._night_slot_target is real_slot)
+
+section("[7] the day the strict test is asked about (review SC-1)")
+
+
+class DayProvider:
+    """A provider that judges one named day: HIGH for the days in `clear`, NOT_HIGH (rain) for any other. It records every day it is asked about."""
+    judges_a_day = True
+
+    def __init__(self, clear):
+        self.clear, self.asked = set(clear), []
+
+    def __call__(self, _inputs, day):
+        self.asked.append(day)
+        if day in self.clear:
+            return ST.TrustVerdict(ST.HIGH, 2, {}, (), (), None, None, (), 70)
+        return ST.TrustVerdict(ST.NOT_HIGH, 2, {}, (), ("H5_decision_day",), "H5_decision_day", "H5_decision_day: rain or heavy cloud expected", (), 70)
+
+
+D15, D16 = date(2030, 7, 15), date(2030, 7, 16)
+# 15 July 2030 is British Summer Time (UTC+1); the grid-charge slot is 01:00 to 04:30 local. clear today, rain tomorrow.
+for label, utc_now, want in (("02:00 local, inside the window that ends at 04:30 today", datetime(2030, 7, 15, 1, 0, tzinfo=UTC), D15),
+                             ("07:00 local, the window of tonight ends tomorrow", datetime(2030, 7, 15, 6, 0, tzinfo=UTC), D16),
+                             ("15:00 local", datetime(2030, 7, 15, 14, 0, tzinfo=UTC), D16),
+                             ("19:59 local (a clock rule of four hours still says today)", datetime(2030, 7, 15, 18, 59, tzinfo=UTC), D16),
+                             ("20:01 local", datetime(2030, 7, 15, 19, 1, tzinfo=UTC), D16)):
+    prov = DayProvider({D15})
+    _e, pl_c, _c = run_with(sunny_inputs(now=utc_now), prov)
+    check(f"{label}: the provider is asked about {want} only (never a day guessed from the clock)", prov.asked and set(prov.asked) == {want}, str(prov.asked))
+    # clear today and rain tomorrow: the plan can be HIGH only at 02:00, when the sun it spends is today's
+    got_high = pl_c is not None and pl_c["solar"]["confidence"] == "HIGH"
+    check(f"{label}: with clear weather today and rain tomorrow the plan's sun is {'HIGH (today)' if want == D15 else 'NOT HIGH (tomorrow is the day spent)'}",
+          got_high is (want == D15) and (want == D15 or (pl_c is not None and pl_c["status"] != NP.ST_PROPOSED)), str(pl_c and (pl_c["solar"], pl_c["status"])))
+    # the same weather the other way round: rain today, clear tomorrow
+    prov2 = DayProvider({D16})
+    _e, pl_c2, _c = run_with(sunny_inputs(now=utc_now), prov2)
+    check(f"{label}: with rain today and clear weather tomorrow the plan's sun is {'NOT HIGH' if want == D15 else 'HIGH'}", (pl_c2["solar"]["confidence"] == "HIGH") is (want == D16), str(pl_c2["solar"]))
+
+real_judged = sc._judged_day
+sc._judged_day = lambda cw, tz: (datetime(2030, 7, 15, 6, 0, tzinfo=UTC) + timedelta(hours=4)).astimezone(timezone(timedelta(hours=1))).date()   # mutant: now + 4 hours, local
+try:
+    prov_m = DayProvider({D15})
+    _e, pl_m, _c = run_with(sunny_inputs(now=datetime(2030, 7, 15, 6, 0, tzinfo=UTC)), prov_m)
+finally:
+    sc._judged_day = real_judged
+check("mutant: a day taken from the clock (now plus four hours) at 07:00 asks about today and credits the sun (HIGH), so the checks above need the window's own day",
+      set(prov_m.asked) == {D15} and pl_m["solar"]["confidence"] == "HIGH")
+sc._judged_day = lambda cw, tz: None
+try:
+    prov_n = DayProvider({D15, D16})
+    _e, pl_n, _c = run_with(sunny_inputs(), prov_n)
+finally:
+    sc._judged_day = real_judged
+check("a cycle that cannot name the day does not ask a day-judging provider at all, the sun is NOT HIGH and the text says why", prov_n.asked == [] and pl_n["solar"]["confidence"] == "NOT_HIGH"
+      and "cannot be named" in (pl_n["solar"]["first_blocker"] or ""), str(pl_n["solar"]))
+asked_one = []
+
+
+def legacy(inputs):
+    asked_one.append(inputs)
+    return ST.TrustVerdict(ST.HIGH, 2, {}, (), (), None, None, (), 70)
+
+
+_e, pl_l, _c = run_with(sunny_inputs(), legacy)
+check("a provider that does not say it judges a day is still called with the inputs alone (the earlier contract)", len(asked_one) >= 1 and pl_l["solar"]["confidence"] == "HIGH")
+check("the day is the local date of the window's end: a window that ends 04:30 tomorrow is tomorrow, and with no window or no zone it is None",
+      sc._judged_day(None, None) is None and sc._judged_day(SimpleNamespace(end=datetime(2030, 7, 16, 3, 30, tzinfo=UTC)), None) is None
+      and sc._judged_day(SimpleNamespace(end=datetime(2030, 7, 16, 3, 30, tzinfo=UTC)), sc.zone("Europe/London")) == D16
+      and sc._judged_day(SimpleNamespace(end=datetime(2030, 7, 15, 23, 30, tzinfo=UTC)), sc.zone("Europe/London")) == D16)
+check("the originals are restored and the flags are OFF", sc._judged_day is real_judged and sc.STRICT_NIGHT_ADVICE_DEFAULT is False and sc.STRICT_TRUST_PROVIDER is None)
 
 print()
 if FAILURES:

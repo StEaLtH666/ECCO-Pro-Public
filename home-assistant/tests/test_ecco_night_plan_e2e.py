@@ -14,6 +14,8 @@ on a real instance) reads it:
   [3] the wiring: the switches OFF give no plan and no provider; the strict provider, the capture and the sensor payload are the ones build() makes
   [4] mutants: skipping the strict test, ignoring the stored days, dropping the wrong-go information and not connecting the provider each give another
       answer, so the checks above need the wiring
+  [5] round 3 review: the strict test judges the day whose sun the plan spends (the day the charge window ends) at 15:00 as at 21:00, and a second
+      forecast source that stopped updating cannot vouch for a fresh first one
 
 Plain script; exits 1 on any failure. Synthetic data only (the fictional year 2030). Temporary directories are made and removed by this suite.
 """
@@ -176,8 +178,8 @@ def seed_base(tmp: Path) -> Path:
     hooks = SC.Hooks(actual_day=lambda row: fx.actual_day_for(date.fromisoformat(row["day"])))
     co = SC.Coordination(store=store, tz_name=TZ, record=True, plan=False, strict=False, forecast_map=fmap, hooks=hooks)
     dawn = local_wall(TODAY, 6 * 60, zone(TZ))
-    views = {"sensor.test_forecast_a": {"state": "9.0", "attributes": {"detailedForecast": solcast_periods([TODAY, TOMORROW], err)}},
-             "sensor.test_forecast_b": {"state": "9.5", "attributes": {"wh_period": wh_periods([TODAY, TOMORROW], err)}}}
+    views = {"sensor.test_forecast_a": {"state": "9.0", "last_reported": dawn, "attributes": {"detailedForecast": solcast_periods([TODAY, TOMORROW], err)}},
+             "sensor.test_forecast_b": {"state": "9.5", "last_reported": dawn, "attributes": {"wh_period": wh_periods([TODAY, TOMORROW], err)}}}
     r = co.run_step(SC.StepInput("SLOT", dawn, dawn, {}, views, None, None, None, {}, None))
     assert r["forecasts"] == {fx.SOURCE_A: "ok", fx.SOURCE_B: "ok"} and r["graded"] == 1, r
     for t, h in fx.day_buckets(TODAY):
@@ -212,7 +214,7 @@ class Switches:
 INPUTS = fx.sunny_inputs(now=NOW)
 
 
-def decide(base_file: Path, *, hooks=None, edit=None, on=True, profile=PROFILE):
+def decide(base_file: Path, *, hooks=None, edit=None, on=True, profile=PROFILE, inputs=None, day=TOMORROW):
     """A copy of the base notebook (edited by `edit(db)`), the coordination built from the switches, one real cycle through PlanCapture, the plan
     published as the source sensor would show it, and the package reading it. Returns a dict of what the checks need."""
     with tempfile.TemporaryDirectory() as d, Switches(on):
@@ -227,19 +229,20 @@ def decide(base_file: Path, *, hooks=None, edit=None, on=True, profile=PROFILE):
                 db.close()
         nb = store.root / S.SOLAR_RECORD_FILE
         before = hashlib.sha256(nb.read_bytes()).hexdigest()
-        co = SC.build(SimpleNamespace(profile=profile), store, TZ, hooks if hooks is not None else SC.Hooks(decision_extras=lambda inputs, day: CLEAR_DAY))
+        inp = INPUTS if inputs is None else inputs
+        co = SC.build(SimpleNamespace(profile=profile), store, TZ, hooks if hooks is not None else SC.Hooks(decision_extras=lambda i_, d_: CLEAR_DAY))
         out: dict = {"coord": co}
         try:
             if co is None:
-                env, plan = sc.run_cycle_with_plan(INPUTS)
+                env, plan = sc.run_cycle_with_plan(inp)
                 out.update(env=env, plan=plan, payload=plan_link.source_payload(plan))
             else:
                 runner = co.capture if co.capture is not None else sc.run_cycle
-                env = runner(INPUTS)
+                env = runner(inp)
                 out.update(env=env, payload=co.plan_payload(env) if co.capture is not None else ("NO_PLAN", {"advice_only": True}),
                            plan=co.capture.last_plan if co.capture is not None else None, provider=co.provider)
                 try:
-                    out["verdict"] = co.provider(INPUTS) if co.provider is not None else None
+                    out["verdict"] = co.provider(inp, day) if co.provider is not None else None
                 except Exception:  # noqa: BLE001 - the cycle above already took the failing test as NOT_HIGH
                     out["verdict"] = None
         finally:
@@ -432,10 +435,10 @@ section("[4] mutants: the wiring is needed")
 too_few = lambda db: db.execute("DELETE FROM solar_5min WHERE bucket_utc<?", (SECOND_YEAR_CUT,))  # noqa: E731
 real = decide(BASE, edit=too_few)
 check("the honest answer for 30 days of evidence is REFILL_FULL (the baseline of the mutants)", real["plan"]["status"] == NP.ST_REFILL_FULL)
-m = with_patch({sc: {"_strict_trust_high": lambda i: (True, None)}}, lambda: decide(BASE, edit=too_few))
+m = with_patch({sc: {"_strict_trust_high": lambda i, day=None: (True, None)}}, lambda: decide(BASE, edit=too_few))
 check("mutant: skipping the strict test (every day read as HIGH) makes the 30-day world PROPOSED, so the REFILL_FULL checks above catch it", m["plan"]["status"] == NP.ST_PROPOSED)
 high_always = ST.TrustVerdict(ST.HIGH, 2, {}, (), (), None, None, (), 99)
-m = with_patch({SC.StoredTrust: {"__call__": lambda self, inputs: high_always}}, lambda: decide(BASE, edit=too_few))
+m = with_patch({SC.StoredTrust: {"__call__": lambda self, inputs, day=None: high_always}}, lambda: decide(BASE, edit=too_few))
 check("mutant: a provider that ignores the stored days and says HIGH makes the 30-day world PROPOSED", m["plan"]["status"] == NP.ST_PROPOSED)
 m = with_patch({SC: {"scored_days": lambda *a, **k: []}}, lambda: decide(BASE))
 check("mutant: scoring no stored days makes the complete world REFILL_FULL, so the PROPOSED check above needs the stored days", m["plan"]["status"] == NP.ST_REFILL_FULL)
@@ -482,6 +485,74 @@ m = with_patch({SC.Coordination: {"plan_for": lambda self, env: self.capture.las
 check("mutant: a plan_for that does not compare the cycle time shows a plan on the wrong envelope, so the check above needs it", m[0] == "PROPOSED" and "plan" in m[1])
 check("the switches and the engine are back to their defaults", SC.flags() == {"record": False, "plan": False, "strict_trust": False} and sc.STRICT_TRUST_PROVIDER is None
       and sc.STRICT_NIGHT_ADVICE_DEFAULT is False and SC.scored_days is real_scored and SC.build is real_build)
+
+# ---------------------------------------------------------------------------------------------------------------------
+section("[5] round 3 review: the day judged is the day the plan spends, and every source must be fresh")
+NOW15 = NOW - timedelta(hours=6)                                              # 15:00 local on 20 August
+INPUTS15 = fx.sunny_inputs(now=NOW15)
+
+
+def weather(clear_days):
+    return SC.Hooks(decision_extras=lambda i_, d_: CLEAR_DAY if d_ in clear_days else {**CLEAR_DAY, "rain_or_heavy_cloud": True})
+
+
+asked_days: list = []
+
+
+def spying(clear_days):
+    inner = weather(clear_days)
+    return SC.Hooks(decision_extras=lambda i_, d_: (asked_days.append(d_), inner.decision_extras(i_, d_))[1])
+
+
+r_a = decide(BASE, hooks=spying({TODAY}), inputs=INPUTS15)
+p_a = r_a["plan"]
+check("SC-1: at 15:00 with clear weather today and rain tomorrow the plan, which spends TOMORROW's sun, is REFILL_FULL at the slot's own target, and the weather was asked about tomorrow only",
+      p_a["status"] == NP.ST_REFILL_FULL and p_a["night_charge"]["plan_target_pct"] == 100.0 and r_a["verdict"].label == ST.NOT_HIGH and ST.CRITERIA[4] in r_a["verdict"].failed
+      and set(asked_days) == {TOMORROW}, f"{p_a['status']} {r_a['verdict'].failed} {set(asked_days)}")
+r_b = decide(BASE, hooks=weather({TOMORROW}), inputs=INPUTS15)
+check("SC-1: at 15:00 with rain today and clear weather tomorrow the plan is PROPOSED and below the slot's target (tomorrow's sun is what it spends)",
+      r_b["plan"]["status"] == NP.ST_PROPOSED and r_b["plan"]["night_charge"]["plan_target_pct"] < r_b["plan"]["night_charge"]["slot_target_pct"] and r_b["verdict"].label == ST.HIGH,
+      f"{r_b['plan']['status']} {r_b['verdict'].failed} {r_b['verdict'].not_proven}")
+real_judged = sc._judged_day
+sc._judged_day = lambda cw, tz: (NOW15 + timedelta(hours=4)).astimezone(ZONE).date()                         # mutant: now + 4 hours, as the round-3 builder did
+try:
+    m_a = decide(BASE, hooks=weather({TODAY}), inputs=INPUTS15)
+finally:
+    sc._judged_day = real_judged
+check("mutant: a decision day taken from the clock (15:00 plus four hours is still today) makes the rainy tomorrow PROPOSED on today's sunshine, so the check above needs the window's own day",
+      m_a["plan"]["status"] == NP.ST_PROPOSED and m_a["plan"]["solar"]["confidence"] == "HIGH", f"{m_a['plan']['status']}")
+at_night = fx.sunny_inputs(now=NOW.replace(hour=1) + timedelta(days=1))                                       # 02:00 local on 21 August, inside the window
+asked_days.clear()
+r_n = decide(BASE, hooks=spying({TOMORROW}), inputs=at_night, day=TOMORROW)
+check("SC-1: at 02:00 inside the charge window (it ends at 04:30 today) the day judged is that same day, 21 August, and only that day is asked about",
+      set(asked_days) == {TOMORROW} and r_n["plan"] is not None and r_n["verdict"].label in (ST.HIGH, ST.NOT_HIGH), str(asked_days[-2:]))
+
+OLD_B = "2030-08-15T05:00:00Z"
+r_s = not_high("the second source stopped updating five days ago while the first is fresh (the review's probe: the whole verdict was HIGH)", why=ST.CRITERIA[4], edit=lambda db: [
+    db.execute(f"UPDATE {t} SET issued_utc=? WHERE source=? AND target_day=? AND issued_utc>'2030-08-20'", (OLD_B, fx.SOURCE_B, TOMORROW.isoformat())) for t in ("forecast_issued", "forecast_issued_day")])
+check("SC-2: the reason is the age of the forecast, not the sources: the decision day's forecast is read as old", "forecast 1" in (r_s["verdict"].criteria[ST.CRITERIA[4]]["detail"]) and "old" in r_s["verdict"].criteria[ST.CRITERIA[4]]["detail"],
+      str(r_s["verdict"].criteria[ST.CRITERIA[4]]["detail"]))
+
+
+def planning_only_decision(self, inputs, day, now):
+    """The round-3 builder's rule: only the planning source's age is checked."""
+    ages, kwh = [], []
+    for s_ in self.fmap.sources:
+        fc = SC._as_issued(self.store, s_.name, day, now)
+        if fc is not None:
+            kwh.append(fc["p50"])
+            if s_.name == self.fmap.planning:
+                ages.append((now - datetime.strptime(fc["issued"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)).total_seconds() / 3600.0)
+    extra = self.hooks.decision_extras(inputs, day) or {}
+    return ST.DecisionDay(season=ST.leaf_season_of(day), forecast_age_h=ages[0] if ages else None, sources_kwh=tuple(kwh),
+                          rain_or_heavy_cloud=extra.get("rain_or_heavy_cloud"), shade_no_change=extra.get("shade_no_change"), path_coverage=extra.get("path_coverage"))
+
+
+m_s = with_patch({SC.StoredTrust: {"decision": planning_only_decision}}, lambda: decide(BASE, edit=lambda db: [
+    db.execute(f"UPDATE {t} SET issued_utc=? WHERE source=? AND target_day=? AND issued_utc>'2030-08-20'", (OLD_B, fx.SOURCE_B, TOMORROW.isoformat())) for t in ("forecast_issued", "forecast_issued_day")]))
+check("mutant: checking only the planning source's age lets the stale second source vouch for the fresh one: HIGH and PROPOSED again, so the check above needs the oldest age",
+      m_s["verdict"].label == ST.HIGH and m_s["plan"]["status"] == NP.ST_PROPOSED, f"{m_s['verdict'].label} {m_s['plan']['status']}")
+check("the engine's hooks are back as they were", sc._judged_day is real_judged and sc.STRICT_TRUST_PROVIDER is None and SC.StoredTrust.decision is not planning_only_decision)
 base_tmp.cleanup()
 
 print()

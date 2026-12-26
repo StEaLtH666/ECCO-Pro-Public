@@ -9,6 +9,8 @@
   C  as B, but the notebook step raises: isolated and counted, the published entities identical to A, the self-test untouched
   D  as B without the forecast block (absent means disabled) and with the pause helper turned on: no forecast is stored, the plan sensor says NO_PLAN
   E  as B with a refused forecast block: disabled by field path only, the rest of the coordination works
+  H  as B but the forecast entities stopped refreshing ten days ago (their state still reads): nothing is stored as a forecast, the refusals are counted,
+     the rest still works and every published entity is identical to A (round 3, review SC-3)
 Plain script; exits 1 on any failure. Synthetic data only; no network.
 """
 
@@ -72,13 +74,14 @@ class Switches:
         FEED.SOLAR_RECORD_ENABLED, PLAN.PLAN_ENABLED_DEFAULT, COORD.STRICT_TRUST_ENABLED_DEFAULT = self.saved
 
 
-def seed_forecasts(states, now):
+def seed_forecasts(states, now, age=timedelta(hours=1)):
     periods = [{"period_start": f"2030-01-16T{hh:02d}:{mm:02d}:00+00:00", "pv_estimate": 1.0, "pv_estimate10": 0.6, "pv_estimate90": 1.4} for hh in range(8, 16) for mm in (0, 30)]
-    states.seed("sensor.test_forecast_a", "8.0", {"detailedForecast": periods}, changed_at=now - timedelta(hours=1))
-    states.seed("sensor.test_forecast_b", "7.5", {"wh_period": {f"2030-01-16T{hh:02d}:00:00+00:00": 900 for hh in range(8, 16)}}, changed_at=now - timedelta(hours=1))
+    # the stand-in moves last_reported to NOW on a re-seed of an unchanged state (as Home Assistant does on a write), so the refresh time is given
+    states.seed("sensor.test_forecast_a", "8.0", {"detailedForecast": periods}, changed_at=now - age, reported_at=now - age)
+    states.seed("sensor.test_forecast_b", "7.5", {"wh_period": {f"2030-01-16T{hh:02d}:00:00+00:00": 900 for hh in range(8, 16)}}, changed_at=now - age, reported_at=now - age)
 
 
-def run(name: str, *, on: bool, block=BLOCK, pause_at: int | None = None, patch=None, ticks: int = 12):
+def run(name: str, *, on: bool, block=BLOCK, pause_at: int | None = None, patch=None, ticks: int = 12, forecast_age=timedelta(hours=1)):
     """One scenario: set up, run `ticks` minutes through the 21:30 slot, collect, unload. Returns a dict of what the checks need."""
     cfg = root / name
     cfg.mkdir()
@@ -89,7 +92,7 @@ def run(name: str, *, on: bool, block=BLOCK, pause_at: int | None = None, patch=
         profile["solar_forecast_hourly"] = block
     H.write_site(cfg, profile)
     H.seed_fresh_states(hass.states, NOW)
-    seed_forecasts(hass.states, NOW)
+    seed_forecasts(hass.states, NOW, forecast_age)
     h.recorder().statistics = H.synthetic_statistics(NOW, days=30)
     entry = h.new_entry()
     out: dict = {"cfg": cfg}
@@ -104,7 +107,7 @@ def run(name: str, *, on: bool, block=BLOCK, pause_at: int | None = None, patch=
         for i in range(ticks):
             h.set_now(h.now + timedelta(seconds=60))
             H.seed_fresh_states(hass.states, h.now, pause="on" if (pause_at is not None and i >= pause_at) else "off")
-            seed_forecasts(hass.states, h.now)
+            seed_forecasts(hass.states, h.now, forecast_age)
             h.tick(0, settle=20.0)
             st = hass.states._states.get(PLAN_ENTITY)
             plan_states.append(None if st is None else st.state)
@@ -162,8 +165,9 @@ try:
           len(rows5) >= 2 and all(r["pv_n"] >= 1 and r["house_n"] >= 1 and r["soc_n"] >= 1 and r["held_known"] == 0 for r in rows5) and rows5[0]["soc_pct"] == 55.0, str(rows5[:1]))
     fa = st.forecast_issued_as_of("forecast_a", TOMORROW, NOW + timedelta(hours=1))
     fb = st.forecast_issued_as_of("forecast_b", TOMORROW, NOW + timedelta(hours=1))
-    check("B: the 21:30 slot stored both forecasts as issued (8 whole winter hours each, not partial), with the slot time as their issue time",
-          fa is not None and len(fa) == 8 and fb is not None and len(fb) == 8 and fa[0]["issued_utc"] == "2030-01-15T21:30:00Z" and not fa[0]["partial_day"]
+    check("B: the 21:30 slot stored both forecasts as issued (8 whole winter hours each, not partial), with each entity's own refresh time (an hour earlier) as the issue time",
+          fa is not None and len(fa) == 8 and fb is not None and len(fb) == 8 and fa[0]["issued_utc"] == "2030-01-15T20:30:00Z" and fb[0]["issued_utc"] == "2030-01-15T20:30:00Z"
+          and not fa[0]["partial_day"]
           and abs(sum(r["kwh"] for r in fa) - 8.0) < 1e-6 and abs(sum(r["kwh"] for r in fb) - 7.2) < 1e-6, str(fa and fa[:1]))
     wrows = st.would_dump_rows(TOMORROW, TOMORROW + timedelta(days=1))
     check("B: the evening record for tomorrow's morning was made once: INPUTS_ONLY, the level from the sample, the reserve and capacity from the site, the live inputs missing",
@@ -203,6 +207,16 @@ try:
           and E["store"].forecast_issued_as_of("forecast_a", TOMORROW, NOW + timedelta(hours=1)) is None
           and len(E["store"].solar_5min_rows(NOW - timedelta(hours=1), NOW + timedelta(hours=1))) >= 1, str(prob))
     check("E: the problem text reaches the diagnostics but no entity id or site value does", E["diag"]["solar_coordination"]["forecast_block_problem"] == prob and "sensor.test" not in json.dumps(E["diag"]["solar_coordination"]))
+
+    print("== H: the forecast entities stopped refreshing ten days ago")
+    H_ = run("h_stale", on=True, forecast_age=timedelta(days=10))
+    hc = H_["diag"]["solar_coordination"]["counters"]
+    check("H: no forecast is stored from an entity whose last refresh is ten days old (its state still reads, so the old code stored it as new at 21:30), and the refusals are counted",
+          H_["store"].forecast_issued_as_of("forecast_a", TOMORROW, NOW + timedelta(hours=1)) is None and H_["store"].forecast_issued_as_of("forecast_b", TOMORROW, NOW + timedelta(hours=1)) is None
+          and hc["forecast_refusals"] >= 2 and hc["forecasts"] == 0, str(hc))
+    check("H: the 5-minute record and the plan sensor still work, the published entities equal A, and nothing failed",
+          len(H_["store"].solar_5min_rows(NOW - timedelta(hours=1), NOW + timedelta(hours=1))) >= 2 and H_["entities"] == A["entities"] and H_["counters"]["coord_failures"] == 0
+          and H_["failed"] is False and H_["clean"], str(H_["counters"]))
 
     print("== F and G: mutants of the coordinator wiring")
     CM = importlib.import_module(f"{PKG}.coordinator")

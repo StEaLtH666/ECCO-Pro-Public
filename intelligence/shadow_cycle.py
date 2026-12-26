@@ -100,6 +100,9 @@ PV_SOURCE_READING = "site_reading"                      # the PV forecast source
 # morning (surplus.running_shortfall_kwh) and adds the house use until the window ends, so the target can only be higher, never lower. The strict
 # label comes from STRICT_TRUST_PROVIDER, a callable (inputs) -> solar_trust.TrustVerdict or None; with no provider (or one that raises) the label
 # is NOT_HIGH, which credits no sun at all. A module default, like pv.PV_SKILL_GATE_DEFAULT: a test or an owner-approved wiring sets it, nothing here does.
+# Round 3 (review SC-1): a provider that sets the attribute `judges_a_day` is called as provider(inputs, day) with the local date of the charge
+# window's end, the day whose sun the charge target and the plan spend (never a day guessed from the clock). If that day cannot be named, such a
+# provider is not asked and the label is NOT_HIGH.
 STRICT_NIGHT_ADVICE_DEFAULT = False
 STRICT_TRUST_PROVIDER = None
 # Published blocker texts are fixed phrases: codes and words, never a value (integrator decision 4: numbers stay in
@@ -706,13 +709,29 @@ def _windows_around(cw: dp.ChargeWindow, now: datetime, tz) -> list[tuple[dateti
     return [cw.occurrence(d0 + timedelta(days=k), tz) for k in range(4)]
 
 
-def _strict_trust_high(inputs) -> tuple[bool, str | None]:
-    """(HIGH?, the first thing not met) from STRICT_TRUST_PROVIDER. No provider, a provider that raises, or anything but a HIGH verdict is NOT HIGH."""
+def _judged_day(cw, tz) -> date | None:
+    """The local date of the charge window's end (review SC-1): the day whose sun the charge target credits (pv_day) and whose hours the plan's
+    steps start with. None when the window or the zone is unknown. Not a clock guess: in the evening it is tomorrow, in the small hours inside
+    the window it is today, and from the window's end until the next window's end it is the day that window ends on."""
+    if cw is None or tz is None:
+        return None
+    try:
+        return local_date(cw.end, tz)
+    except Exception:  # noqa: BLE001 - a day that cannot be named is no day
+        return None
+
+
+def _strict_trust_high(inputs, day: date | None = None) -> tuple[bool, str | None]:
+    """(HIGH?, the first thing not met) from STRICT_TRUST_PROVIDER. No provider, a provider that raises, or anything but a HIGH verdict is NOT HIGH.
+    A provider with `judges_a_day` is asked about `day` (the sun the plan spends) and is not asked at all when `day` is None."""
     prov = STRICT_TRUST_PROVIDER
     if prov is None:
         return False, "no strict solar test is connected"
+    judges = getattr(prov, "judges_a_day", False) is True
+    if judges and not isinstance(day, date):
+        return False, "the day whose sun is spent cannot be named"
     try:
-        v = prov(inputs)
+        v = prov(inputs, day) if judges else prov(inputs)
     except Exception:  # noqa: BLE001 - a failing test is a test that did not pass
         return False, "the strict solar test failed to run"
     from . import solar_trust as stt
@@ -729,12 +748,12 @@ def _period_steps(view, cw, horizon_end, high: bool):
     return sp.steps_from_hourly(view.load, view.pv, view.load_hi, view.pv_lo if high else 0.0, cw.end, horizon_end)
 
 
-def _strict_night_kwargs(inputs, cfg, view, cw, horizon_end, wl) -> dict:
+def _strict_night_kwargs(inputs, cfg, view, cw, horizon_end, wl, tz=None) -> dict:
     """The strict options of charge_target for this cycle (STRICT_NIGHT_ADVICE_DEFAULT). Anything that cannot be worked out is passed as NaN,
     which charge_target reads as 'asked for but unreadable': no sun is credited and the advice is the battery's top (round 3, SC-6 residual: that is
     the only answer that can never be lower than a readable figure would have given). That holds for BOTH figures, the morning gap and the house use
     until the window ends (review SC-6): an unreadable figure is never simply left out."""
-    high, _why = _strict_trust_high(inputs)
+    high, _why = _strict_trust_high(inputs, _judged_day(cw, tz))
     steps = _period_steps(view, cw, horizon_end, high)
     nan = float("nan")
     return {"pv_credit_label_high": high, "pv_credit_high_only": True,
@@ -745,7 +764,7 @@ def _strict_night_kwargs(inputs, cfg, view, cw, horizon_end, wl) -> dict:
 def _plan_inputs(inputs, now, cfg, cw, tz, view, horizon_end, items, target_adv, pv_fc, tomorrow, wl, slot_target, ha, rz,
                  free_events=None) -> npl.NightPlanInputs:
     """The one energy plan record's inputs from this cycle's own pieces. Unreadable pieces are None, and the plan then reads REFILL_FULL or NO_PLAN."""
-    high, why = _strict_trust_high(inputs)
+    high, why = _strict_trust_high(inputs, _judged_day(cw, tz))
     ct = items.get("charge_target")
     adv_ok = ct is not None and ct.status == ItemStatus.OK
     eta = sp.eta_one_way_for(cfg.round_trip_efficiency) if cfg is not None else None
@@ -1171,7 +1190,7 @@ def _run(inputs: CycleInputs, plan_sink: list | None = None) -> AdvisoryEnvelope
 
         strict_kw: dict = {}
         if STRICT_NIGHT_ADVICE_DEFAULT:
-            strict_kw = _strict_night_kwargs(inputs, cfg, view, cw, horizon_end, wl)
+            strict_kw = _strict_night_kwargs(inputs, cfg, view, cw, horizon_end, wl, tz)
 
         def target_for(c, lab) -> Advice:
             if strict_kw:

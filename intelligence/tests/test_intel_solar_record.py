@@ -9,6 +9,7 @@ in-memory SQL connection. Synthetic values only (the fictional year 2030).
 
 from __future__ import annotations
 
+import math
 import sqlite3
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -188,6 +189,65 @@ try:
 finally:
     sr.daylight_hours = _real_daylight
 check("mutant: with the length test removed the dull winter day is partial again (so the checks above need it)", mutant_partial is True and sr.day_is_partial(whole(8, DULL, day=DEC)) is False)
+
+section("[5c] SC-4 (round 3 review): the dark zero rows at the ends of a list are not hours of sun, so a list cut at either end is partial even when it is 12 rows long")
+MAR = "2030-03-20"
+SPRING = (0.1, 0.5, 1.2, 2.0, 2.7, 3.1, 3.2, 3.0, 2.5, 1.8, 1.0, 0.4, 0.1)           # 06:00 to 18:00 on 20 March
+JUN = "2030-06-21"
+
+
+def listed(day, sun_first, vals, first=0, last=23):
+    """A provider-style list of every hour from `first` to `last` with the dark hours as zeros and `vals` from `sun_first`; no row is skipped."""
+    sun = {sun_first + i: v for i, v in enumerate(vals)}
+    return [{"target_day": day, "hour_local": h, "kwh": sun.get(h, 0.0), "kwh_low": None, "kwh_high": None} for h in range(first, last + 1)]
+
+
+def old_rule_r3(rows, day):
+    """The round-3 builder's rule, kept as a reference: the length test counts EVERY row, dark zeros included."""
+    by = {int(r["hour_local"]): float(r["kwh"]) for r in rows}
+    hs = sorted(by)
+    if len(hs) < sr.MIN_WHOLE_DAY_HOURS or any(b - a != 1 for a, b in zip(hs, hs[1:])):
+        return True
+    if not len(hs) < math.floor(sr.daylight_hours(day)):
+        return False
+    pk = max(by.values())
+    return pk > 0 and (by[hs[0]] > sr.PARTIAL_EDGE_SHARE * pk or by[hs[-1]] > sr.PARTIAL_EDGE_SHARE * pk)
+
+
+D21, M20, J21 = date(2030, 12, 21), date(2030, 3, 20), date(2030, 6, 21)
+cut_cases = {
+    "21 December from 11:00 (13 rows)": (DEC, D21, listed(DEC, 11, CLEAR_DEC[3:], first=11)),
+    "21 December from 12:00 (12 rows)": (DEC, D21, listed(DEC, 12, CLEAR_DEC[4:], first=12)),
+    "21 December from 00:00 to 11:00 (12 rows)": (DEC, D21, listed(DEC, 8, CLEAR_DEC[:4], last=11)),
+    "20 March from 12:00 (12 rows)": (MAR, M20, listed(MAR, 12, SPRING[6:], first=12)),
+    "20 March from 00:00 to 12:00 (13 rows)": (MAR, M20, listed(MAR, 6, SPRING[:7], last=12)),
+    "21 June from 11:00 (13 rows)": (JUN, J21, listed(JUN, 11, BELL[5:], first=11)),
+    "21 June from 00:00 to 12:00 (13 rows)": (JUN, J21, listed(JUN, 6, BELL[:7], last=12)),
+}
+for label, (dstr, dd, rws) in cut_cases.items():
+    old_missed = not label.startswith("21 June")                      # in June 13 rows are still shorter than the day, so the round-3 rule caught those
+    check(f"{label}: partial now ({len(rws)} rows)" + (", and the round-3 rule read it as whole (the review's probe)" if old_missed else ""),
+          sr.day_is_partial(rws) is True and sr.day_is_partial(rws, day=dd) is True and old_rule_r3(rws, dd) is (not old_missed), f"{sr.day_is_partial(rws, day=dd)} {old_rule_r3(rws, dd)}")
+check("whole days listed hour by hour with the dark hours as zeros are NOT partial: a clear December day, a dull December day, a spring day, a summer day",
+      sr.day_is_partial(listed(DEC, 8, CLEAR_DEC)) is False and sr.day_is_partial(listed(DEC, 8, DULL)) is False and sr.day_is_partial(listed(MAR, 6, SPRING)) is False
+      and sr.day_is_partial(listed(JUN, 6, BELL)) is False and sr.day_is_partial(listed(DEC, 8, (0.0,) * 8)) is False)
+check("a dull whole winter day with an 8-hour sun span keeps its total whether the zeros are listed or not", sr.day_is_partial(listed(DEC, 8, DULL)) is False
+      and sr.day_is_partial(whole(8, DULL, day=DEC)) is False and sr.day_is_partial(listed(DEC, 8, DULL), day=D21) is False)
+dbc = sqlite3.connect(":memory:")
+rc = sr.record_forecast(dbc, ev, "solcast", cut_cases["21 December from 11:00 (13 rows)"][2])
+check("a truncated 21 December list is stored hour by hour but gets NO day total, and reads back as partial (the review's probe wrote 4.03 kWh as the day)",
+      rc == {"hours": 13, "days": 1, "partial_days": [DEC]} and dbc.execute("SELECT COUNT(*) FROM forecast_issued_day").fetchone()[0] == 0
+      and all(g["partial_day"] is True for g in sr.forecast_as_issued(dbc, "solcast", D21, before_utc=datetime(2030, 12, 22, 0, 0, tzinfo=UTC))))
+rc2 = sr.record_forecast(sqlite3.connect(":memory:"), ev, "solcast", listed(DEC, 8, CLEAR_DEC))
+check("the same day listed whole is stored with its total", rc2 == {"hours": 24, "days": 1})
+_real_dl = sr.daylight_hours
+sr.daylight_hours = lambda d, latitude_deg=0.0: 3.0                      # mutant: a day is never short, so the edge rule never fires
+try:
+    mut_edge = sr.day_is_partial(cut_cases["21 December from 11:00 (13 rows)"][2], day=D21)
+finally:
+    sr.daylight_hours = _real_dl
+check("mutant: with the length test never firing the cut list reads as whole again (so the checks above need the sun-span count)", mut_edge is False
+      and sr.day_is_partial(cut_cases["21 December from 11:00 (13 rows)"][2], day=D21) is True)
 
 dbp = sqlite3.connect(":memory:")
 rp = sr.record_forecast(dbp, ev, "solcast", whole() + whole(14, (3.8, 3.0, 2.0, 1.0, 0.4, 0.1), day="2030-06-13"))

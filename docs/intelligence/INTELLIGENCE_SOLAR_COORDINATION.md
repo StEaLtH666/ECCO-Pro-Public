@@ -83,8 +83,9 @@ An independent reviewer found weaknesses in the first build. They are fixed, eac
 * **An unreadable figure can never lower the target.** In the strict night advice, a morning gap or a use-until-window-end that cannot be read now gives the
   battery's top (credit no sun, lift the floor to the maximum). Before, the demand was used whole, which gave 95 percent where a readable 3 kWh of use gave 100.
 * **A flat, dull winter day is no longer a part day.** The "list was cut off" test (first or last hour more than 35 percent of the peak) now applies only to a day
-  that is also short for its date: fewer hourly rows than the hours of daylight at the site latitude (about 7 in late December, 16 in mid June). Fewer
-  than 6 rows and a gap in the hours are still always partial; with no date at all the old strict reading stays.
+  that is also short for its date: fewer hours of sun in the list than the hours of daylight at the site latitude (about 7 in late December, 16 in mid
+  June). The dark zero rows at either end of a list are not counted as hours of sun (second pass, below). Fewer than 6 rows and a gap in the hours are
+  still always partial; with no date at all the old strict reading stays.
 * **The wiring (`runtime/solar_coord.py`), three switches, every one OFF.** `solar_feed.SOLAR_RECORD_ENABLED` turns on the notebook steps in the slot cycle (the
   5-minute sample every cycle, the forecasts as issued at the 21:30 and 06:00 slots, the would-have-dumped record at 21:30, its grade and the retention at
   06:00); `plan_link.PLAN_ENABLED_DEFAULT` makes the cycle build the one energy plan and shows it on the read-only sensor `sensor.ecco_energy_plan_record`;
@@ -96,6 +97,38 @@ An independent reviewer found weaknesses in the first build. They are fixed, eac
   would-have-dumped model (so the evening record is INPUTS_ONLY today and is not graded), the actual measured day for the grade, and a weather and shade
   reading for the decision day. `solar_coord.Hooks` has one optional reader for each; until they are supplied the strict test cannot say HIGH and the plan
   stays REFILL_FULL. That is the safe answer, and the tests show the plan reaches PROPOSED only when every part is supplied (`test_ecco_night_plan_e2e.py`).
+
+## Round 3, second pass: the independent review's findings (26 Dec)
+
+Nothing here is switched on. Each point below was found by the independent reviewer and is now fixed, with a test that fails without the fix.
+
+* **The strict test judges the right day.** It used to look at "now plus four hours", which in the daytime is today, while the plan and the night charge
+  spend the sun of the day the charge window ends. At 15:00 with clear weather today and rain tomorrow it said HIGH and the plan was proposed on
+  tomorrow's rain. The cycle now names the day (the local date of the charge window's end) and the test is asked about exactly that day. If the day cannot
+  be named the test is not asked and says NOT HIGH.
+* **A second forecast cannot vouch for an old first one.** The forecast's age is now the oldest of the sources, so one source that stopped updating five days
+  ago keeps HIGH out, whatever the other says.
+* **A forecast that stopped refreshing is never stored as new.** A source is stored only when its entity says when it was last refreshed (an optional
+  `fetched_attribute` that the provider writes, else the entity's last_reported, else last_updated). That time is the stored issue time, not the slot time,
+  and a missing, future or older-than-18-hours time is refused with the code STATE_STALE. Home Assistant resets these times when it restarts, so a
+  provider's own time (`fetched_attribute`) is the stronger proof where the provider has one.
+* **A cut forecast list is partial however many dark rows pad it.** A list that runs from noon to 23:00 is 12 rows long but holds only the afternoon.
+  The dark zero rows at the ends no longer count as hours of sun, so lists cut at either end in December, March and June are partial, and a flat dull
+  winter day still keeps its total.
+* **A measured day really is measured.** The solar total counts only when the whole daylight of that date is recorded (90 percent, no hole longer than
+  30 minutes); a day recorded only from 09:00 to 15:00 no longer counts. The house-use total needs 98 percent of the day with no hole longer than 15
+  minutes, and each missing bucket is filled at the day's highest power, so a skipped evening peak can only make the day look dearer, never cheaper.
+* **Only finished days are scored, and a new grade is seen at once.** The day still running is not listed; the stored result is rebuilt when the decision
+  day, the local date or any grade changes (it used to wait until the next decision day).
+* **A grade is tried again.** While the actual day is missing the grade stays empty and is tried the next morning; UNGRADED is written only on the last
+  morning of the six-day look-back, so a wrong go whose reading arrives a day late is still found.
+* **Two sources must be two entities, and two providers.** Two attributes of one entity are refused, because one provider always agrees with itself.
+* **Honest texts.** The two module notes that still said "not wired" now say wired through `runtime/solar_coord.py` and switched off. The two failure
+  counters nothing raised are gone (the coordinator already counts `coord_failures` and `coord_timeouts`).
+
+Proposed values (engineering values, not owner values): the 18-hour limit on a source's own refresh time (the strict test's own age limit), a refresh time
+up to 2 minutes ahead is a clock difference, solar 90 percent known with no hole over 30 minutes, house use 98 percent with no hole over 15 minutes, solar
+noon about 12:00 UTC (the site is in Great Britain).
 
 ## To switch things on later (each needs its own owner decision and a supervised proof)
 
