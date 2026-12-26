@@ -1287,8 +1287,8 @@ r = person_during_retry("unreadable")
 check("[the press's context cannot be read while the start script retries] unproven, not a person: no note is written, the run is not marked, no End is pressed, and the owner is told that ECCO cannot prove yet that it started the run",
       r["starts"] == 1 and not r["notes"] and "STARTED" not in r["hist"] and r["ends"] == 0 and "cannot prove yet" in notice_text(r["w"]), f"{r['starts']} {r['notes']} {r['hist']} {r['ends']} {notice_text(r['w'])[:60]}")
 r = person_during_retry("other_automation")
-check("[STATED RESIDUAL: a press by ANOTHER automation of the house (no user id) while the start script retries a refused start and the schedule is still armed] it cannot be told from the script's own press: the run is marked and a hold ends it (the settings are put back)",
-      "STARTED" in r["hist"] and r["ends"] == 1 and r["active"] == "off" and not r["notes"], f"{r['hist']} {r['ends']} {r['active']} {r['notes']}")
+check("[RSF5-1, round 10: a press by ANOTHER automation of the house (no user id) while the start script retries a refused start and the schedule is still armed] it still cannot be told from the script's own press by its time, but the script's own result (it was waiting, it did not confirm that it started the run) can: the run is NOT marked, no End is pressed although a hold is set, and the owner is told that ECCO cannot prove yet that it started the run",
+      r["starts"] == 1 and "STARTED" not in r["hist"] and r["ends"] == 0 and r["active"] == "on" and not r["notes"] and "cannot prove yet" in notice_text(r["w"]), f"{r['starts']} {r['hist']} {r['ends']} {r['active']} {r['notes']} {notice_text(r['w'])[:50]}")
 # the automation press itself (the start script started by the schedule gate: no user id) stays proven
 for tx in (6.0, 40.0):
     w, ha, d = eworld(tx)
@@ -1442,6 +1442,100 @@ w, d = late_press_edge(900.0)
 check("[RSF3-7 control] a press made 900 s after the booked start, while the script is still marked running, is the script's: marked, no note", not foreign_times(w) and w.state(BOOKING).startswith("STARTED;"), f"{foreign_times(w)} {w.state(BOOKING)}")
 w = title_case()
 check("[RSF3-7] the note and the notice are made in the same run: the notice's TITLE says that ECCO leaves the run alone, as its message does", "leaves alone" in w.notifications[UNPROVEN]["title"] and "cannot prove" not in w.notifications[UNPROVEN]["title"] and "leaves this run alone" in notice_text(w), f"{w.notifications[UNPROVEN]['title']} {notice_text(w)[:50]}")
+
+
+# ===========================================================================================================================
+print("[7g] round 10 (RSF5-1): the start script's OWN result separates ECCO's press from another automation's press; a STARTING mark needs it not to say that the script did not press")
+
+# what the start script (ecco_free_power_schedule.yaml) writes when ITS OWN press did not start the run: the real texts
+NO_START_RECS = [
+    ("waiting", "STARTING - attempt 2 waiting: dongle offline, limit unavailable or another write in progress; retrying until 11:30"),
+    ("nothing pressed", "STARTING - attempt 1: arm or staged values not confirmed; nothing pressed; retrying until 11:30"),
+    ("never reached", "STARTING - attempt 1 never reached the dongle (no start counted); retrying until 11:30"),
+    ("did not confirm", "FAILED TO START - retries ended at 11:00: ACTIVE - VERIFIED OK; Free Power is active now, but this run did not confirm that it started it"),
+    ("nothing written", "STARTING - attempt 1 refused at the start gate (REJECTED - x); nothing written; retrying until 11:30"),
+]
+# the restart recovery of the start script writes this over a result that was still STARTING when Home Assistant restarted with Free Power active; the script was killed by the restart, so it says nothing about the script's press
+UNCONFIRMED_RESTART = ("UNCONFIRMED - Free Power is active after a Home Assistant restart, but this schedule did not confirm that it started it (it may have been started some other way). "
+                       "Check it in Energy Actions before assuming this schedule started it.")
+
+
+def starting_rec_world(rec, rec_changed=None, pk=None, hold=True):
+    """RSF5-1: the booking says STARTING, the press and the lease are in the normal order (the lease flag turns on after the press, the press is the script's by its time, no user id) and the start script's own
+    result is `rec` (`rec_changed`: the time it was last written, default: now, inside the booking's window). A hold follows once the lease reads on."""
+    w, ha, d = uworld(status="STARTING", origin="auto", t_after=1.0, guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None))
+    w.set(FP_LAST, rec)
+    if rec_changed is not None:
+        w.changed_at[FP_LAST] = rec_changed
+    pressed(w)
+    w.set(SCRIPT, "off")
+    lease_on(w)
+    if hold:
+        w.set(HOLD, "held")
+    run(w, 100)
+    return w, d
+
+
+def other_automation_run(kind, at=4.0, tx=6.0, pkgs=None):
+    """End to end with the real packages, a press by ANOTHER automation of the house (the owner_start model with no user id) and then a hold at +150 s. kind 'retry' (RSF5-1): the start script's first attempt is
+    refused, the other press follows `at` s after it. kind 'first' (RSF5-2): the other press is made at +0.4 s, while the script is still staging its FIRST attempt."""
+    w, ha, d = eworld(tx, pkgs=pkgs)
+    if kind == "retry":
+        w.run_until(D0 - 5.0)
+        d.flags["ntp_bad"] = True
+        P0 = to_press(w, d)
+        w.run_until(P0 + 3.0)
+        d.flags["ntp_bad"] = False
+        owner_start(w, d, P0 + at, bound=1)
+        t_hold = P0 + 150.0
+    else:
+        owner_start(w, d, D0 + at, bound=1)                       # at = -0.6: his press is made at +0.4 s
+        t_hold = D0 + 150.0
+    w.run_until(t_hold)
+    w.set(HOLD, "held")
+    w.run_until(T.local("13:30"))
+    return dict(w=w, d=d, ends=len(d.end_presses), hist=status_path(w), active=w.state(ACTIVE), booking=w.state(BOOKING), starts=d.successes, presses=len(d.press_log), rec=w.state(FP_LAST))
+
+
+for rn, rec in NO_START_RECS:
+    w, d = starting_rec_world(rec)
+    check(f"[RSF5-1, STARTING, the lease reads on after the press, the script's own result says {rn}] not marked STARTED, nothing pressed although a hold is set, and the owner is told that ECCO cannot prove yet that it started the run",
+          w.state(BOOKING).startswith("STARTING;") and d.presses == 0 and "cannot prove yet" in notice_text(w), f"{w.state(BOOKING)} {d.presses} {notice_text(w)[:50]}")
+for rn, rec, kw in (("the script's first text (a start under way)", REC_YES[0], {}), ("STARTED OK", REC_YES[1], {}), ("an outcome it could not confirm", REC_YES[2], {}), ("a start transaction that began", REC_YES[3], {}),
+                    ("the restart recovery's UNCONFIRMED text (the script was killed by the restart: it says nothing about its press)", UNCONFIRMED_RESTART, {}), ("a text of the words above written an hour before the booking's window (not this booking's)", NO_START_RECS[0][1], dict(rec_changed=B - 3600.0))):
+    w, d = starting_rec_world(rec, **kw)
+    check(f"[RSF5-1 control, STARTING, the script's own result is {rn}] marked STARTED at the lease edge, a hold ends it once, no notice", w.state(BOOKING).startswith("STARTED;") and d.presses == 1 and UNPROVEN not in w.notifications, f"{w.state(BOOKING)} {d.presses} {list(w.notifications)}")
+
+
+def unreadable_context_world(pk=None):
+    """D-11 c, isolated from the script's own result (since RSF5-1 the end-to-end case of an unreadable context is also stopped by the script's own result): the booking says STARTING, the press and the lease are in
+    the normal order and the script's own result is clean, but the context of the press cannot be read."""
+    w, ha, d = uworld(status="STARTING", origin="auto", t_after=1.0, guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None))
+    w.set(FP_LAST, REC_YES[0])
+    pressed(w)
+    w.ctx_of[STARTBTN] = {"unreadable": True}
+    w.set(SCRIPT, "off")
+    lease_on(w)
+    w.set(HOLD, "held")
+    run(w, 100)
+    return w, d
+
+
+w, d = unreadable_context_world()
+check("[D-11 c with a clean script result] a press whose context cannot be read is unproven, not a person: not marked, nothing pressed although a hold is set, no note, and the owner is told that ECCO cannot prove yet that it started the run",
+      w.state(BOOKING).startswith("STARTING;") and d.presses == 0 and not foreign_times(w) and "cannot prove yet" in notice_text(w), f"{w.state(BOOKING)} {d.presses} {foreign_times(w)} {notice_text(w)[:50]}")
+for at, tx in ((4.0, 6.0), (6.0, 6.0), (4.0, 40.0)):
+    r = other_automation_run("retry", at=at, tx=tx)
+    tag = f"[RSF5-1, the start script's first attempt is refused, a press by another automation (no user id) {at + 1:g} s later, start transaction {tx:g} s, then a hold at +150 s]"
+    check(f"{tag} (setup) one run was started (by the other press) and the script's own result ends with the words that it did not confirm that it started it", r["starts"] == 1 and "did not confirm that it started it" in r["rec"], f"{r['starts']} {r['presses']} {r['rec'][:60]}")
+    check(f"{tag} the run is NOT marked STARTED and no End is pressed, the run is still going on; the owner is told that ECCO cannot prove yet that it started it",
+          "STARTED" not in r["hist"] and r["ends"] == 0 and r["active"] == "on" and "cannot prove yet" in notice_text(r["w"]), f"{r['hist']} {r['ends']} {r['active']} {notice_text(r['w'])[:50]}")
+for tx in (6.0, 40.0):
+    r = other_automation_run("first", at=-0.6, tx=tx)
+    tag = f"[RSF5-2, the first attempt of the start script, a press by another automation (no user id) at +0.4 s while the script is still staging, start transaction {tx:g} s, then a hold at +150 s]"
+    check(f"{tag} (setup) the other press started the run, the script pressed nothing itself, and its own result ends with the words that it did not confirm that it started it", r["starts"] == 1 and r["presses"] == 1 and "did not confirm that it started it" in r["rec"], f"{r['starts']} {r['presses']} {r['rec'][:60]}")
+    check(f"{tag} the run is NOT marked STARTED and no End is pressed, the run is still going on; the owner is told that ECCO cannot prove yet that it started it",
+          "STARTED" not in r["hist"] and r["ends"] == 0 and r["active"] == "on" and "cannot prove yet" in notice_text(r["w"]), f"{r['hist']} {r['ends']} {r['active']} {notice_text(r['w'])[:50]}")
 
 
 # ===========================================================================================================================
@@ -1739,6 +1833,12 @@ def case_c3(pk, bad):
         bad.append("D-11 c a press whose context cannot be read is written down as a person's")
 
 
+def case_c3b(pk, bad):
+    w, d = unreadable_context_world(pk=pk)
+    if not w.state(BOOKING).startswith("STARTING;") or d.presses != 0:
+        bad.append("D-11 c a press whose context cannot be read is taken for the script's although the script's own result is clean")
+
+
 def case_c4(pk, bad):
     r = person_during_retry("person", restart=True, pkgs=pk)
     if r["ends"] != 0 or "STARTED" in r["hist"] or r["reason"] != f"FOREIGN;{int(D0)}":
@@ -1815,7 +1915,40 @@ def case_e6(pk, bad):
         bad.append("RSF3-7 the notice title does not say that ECCO leaves the run alone")
 
 
-CASES = {"a": case_a, "rec": case_rec, "b": case_b, "b2": case_b2, "b3": case_b3, "c1": case_c1, "c2": case_c2, "c3": case_c3, "c4": case_c4, "c5": case_c5, "c6": case_c6, "c7": case_c7, "d": case_d,
+def case_g1(pk, bad):
+    for at, tx in ((4.0, 6.0), (6.0, 6.0)):
+        r = other_automation_run("retry", at=at, tx=tx, pkgs=pk)
+        if "STARTED" in r["hist"] or r["ends"] != 0 or r["active"] != "on":
+            bad.append("RSF5-1 a press by another automation in the retry window of a refused start is taken for the script's")
+
+
+def case_g2(pk, bad):
+    for tx in (6.0, 40.0):
+        r = other_automation_run("first", at=-0.6, tx=tx, pkgs=pk)
+        if "STARTED" in r["hist"] or r["ends"] != 0 or r["active"] != "on":
+            bad.append("RSF5-2 a press by another automation while the script stages its first attempt is taken for the script's")
+
+
+def case_g3(pk, bad):
+    for rn, rec in NO_START_RECS:
+        w, d = starting_rec_world(rec, pk=pk)
+        if not w.state(BOOKING).startswith("STARTING;") or d.presses != 0:
+            bad.append(f"RSF5-1 a STARTING mark although the script's own result says {rn}")
+        elif "cannot prove yet" not in notice_text(w):
+            bad.append(f"RSF5-1 the owner is not told about the run the script's result does not confirm ({rn})")
+
+
+def case_g4(pk, bad):
+    for rec in (REC_YES[0], REC_YES[1], REC_YES[2], REC_YES[3], UNCONFIRMED_RESTART):
+        w, d = starting_rec_world(rec, pk=pk)
+        if not w.state(BOOKING).startswith("STARTED;") or d.presses != 1:
+            bad.append(f"RSF5-1 control: a good result of the script no longer marks and ends the run ({rec[:30]!r})")
+    w, d = starting_rec_world(NO_START_RECS[0][1], rec_changed=B - 3600.0, pk=pk)
+    if not w.state(BOOKING).startswith("STARTED;") or d.presses != 1:
+        bad.append("RSF5-1 control: a result of the script written before the booking's window is read as this booking's")
+
+
+CASES = {"c3b": case_c3b, "g1": case_g1, "g2": case_g2, "g3": case_g3, "g4": case_g4, "a": case_a, "rec": case_rec, "b": case_b, "b2": case_b2, "b3": case_b3, "c1": case_c1, "c2": case_c2, "c3": case_c3, "c4": case_c4, "c5": case_c5, "c6": case_c6, "c7": case_c7, "d": case_d,
          "e1": case_e1, "e2": case_e2, "e3": case_e3, "e4": case_e4, "e5": case_e5, "e6": case_e6, "bk": case_bk, "bkctl": case_bkctl, "bko": case_bko, "20": case_20, "21": case_21, "22t": case_22_tick, "22u": case_22_unread, "sf1": case_sf1, "sf1r": case_sf1_readable, "sf2": case_sf2, "sf4": case_sf4,
          "22n": case_22_other_note, "22o": case_22_owner, "22w": case_22_window,
          "rsf1": case_rsf1, "proofback": case_proof_back,
@@ -1883,13 +2016,20 @@ GM = [
     # round 9 (decisions D-11 a to c, RSF3-7): a mutant for every new rule
     ("the BOOKED proof drops the booked-start bound (RSF4-1)", " and own_press and press_ts >= b_start - 1 and fp_rec_pressed }}\"", " and own_press and fp_rec_pressed }}\"", ("a", "rec")),
     ("the BOOKED proof drops the script's own result (RSF4-1)", " and press_ts >= b_start - 1 and fp_rec_pressed }}\"", " and press_ts >= b_start - 1 }}\"", ("rec",)),
-    ("a result of the script written before the booking's window counts (RSF4-1)", "fp_rec_fresh: \"{{ b_start > 0 and fp_rec_ts >= b_start - 60 }}\"", "fp_rec_fresh: \"{{ true }}\"", ("rec",)),
+    ("a result of the script written before the booking's window counts (RSF4-1)", "fp_rec_fresh: \"{{ b_start > 0 and fp_rec_ts >= b_start - 60 }}\"", "fp_rec_fresh: \"{{ true }}\"", ("rec", "g4")),
     ("a result that says the press was refused still counts as a press (RSF4-1)", "'refused' in fp_rec or ", "", ("rec",)),
     ("a lease that began before the press counts (RSF4-2)", " and not press_by_person and lease_after_press }}\"", " and not press_by_person }}\"", ("b", "b3")),
-    ("the script's refusal (nothing written) does not stop a STARTING mark (RSF4-2)", "and own_press and not fp_rec_refused_gate }}\"", "and own_press }}\"", ("b2",)),
+    ("the script's own result does not stop a STARTING mark at all (RSF4-2, RSF5-1)", "and own_press and not fp_rec_no_start }}\"", "and own_press }}\"", ("b2", "g1", "g2", "g3")),
+    # round 10 (RSF5-1, RSF5-2): a mutant for each word of the script's own result, and for the freshness and the restart recovery's text
+    ("the script's refusal (nothing written) is no longer read (RSF5-1)", "fp_rec_fresh and ('nothing written' in fp_rec or 'waiting:' in fp_rec", "fp_rec_fresh and ('waiting:' in fp_rec", ("b2", "g3")),
+    ("the script's waiting is no longer read (RSF5-1)", "'nothing written' in fp_rec or 'waiting:' in fp_rec or 'nothing pressed' in fp_rec or 'never reached' in fp_rec or 'this run did not confirm", "'nothing written' in fp_rec or 'nothing pressed' in fp_rec or 'never reached' in fp_rec or 'this run did not confirm", ("g3", "g1")),
+    ("the script's nothing pressed is no longer read (RSF5-1)", "'waiting:' in fp_rec or 'nothing pressed' in fp_rec or 'never reached' in fp_rec or 'this run did not confirm", "'waiting:' in fp_rec or 'never reached' in fp_rec or 'this run did not confirm", ("g3", "g2")),
+    ("the script's never reached the dongle is no longer read (RSF5-1)", "'nothing pressed' in fp_rec or 'never reached' in fp_rec or 'this run did not confirm", "'nothing pressed' in fp_rec or 'this run did not confirm", ("g3",)),
+    ("the script's did not confirm that it started it is no longer read (RSF5-1)", "or 'never reached' in fp_rec or 'this run did not confirm that it started it' in fp_rec) }}\"", "or 'never reached' in fp_rec) }}\"", ("g3",)),
+    ("the script's did not confirm is read in the restart recovery's words too (RSF5-1)", "or 'this run did not confirm that it started it' in fp_rec) }}\"", "or 'did not confirm that it started it' in fp_rec) }}\"", ("g4",)),
     ("the notice counts from the lease flag only (RSF4-2)", "[(as_timestamp(ls.last_changed, nowt) if ls is not none else nowt), (as_timestamp(bk.last_changed, 0) if bk is not none else 0)] | max", "(as_timestamp(ls.last_changed, nowt) if ls is not none else nowt)", ("b",)),
     ("a press with a user id is taken for the script's at the marks (D-11 c)", "press_ctx_ok and not press_by_person and lease_after_press", "press_ctx_ok and lease_after_press", ("c5",)),
-    ("a press whose context cannot be read counts (D-11 c)", "own_press: \"{{ press_ours and press_ctx_ok and", "own_press: \"{{ press_ours and", ("c3",)),
+    ("a press whose context cannot be read counts (D-11 c)", "own_press: \"{{ press_ours and press_ctx_ok and", "own_press: \"{{ press_ours and", ("c3", "c3b")),
     ("a person's press is not written down at the lease edge (D-11 c)", "((b_status == 'STARTING' and (press_not_script or press_by_person)) or (booked_cand and press_by_person))", "(b_status == 'STARTING' and press_not_script)", ("c5",)),
     ("a person's press is not written down at the press (D-11 c)", "and ((fb[0] == 'STARTING' and (fb_not_script or fb_person)) or (fb[0] == 'BOOKED' and fb_person))", "and (fb[0] == 'STARTING' and fb_not_script)", ("c1", "c2", "c6")),
     ("a press whose context cannot be read is written down as a person's (D-11 c)", "fb_person: \"{{ fb_ctx_ok and trigger.to_state.context.user_id is not none }}\"", "fb_person: \"{{ not fb_ctx_ok or trigger.to_state.context.user_id is not none }}\"", ("c3",)),

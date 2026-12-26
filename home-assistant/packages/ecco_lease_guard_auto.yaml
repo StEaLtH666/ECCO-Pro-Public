@@ -40,7 +40,8 @@
 # WHAT THE PROOF IS (round 9, decisions D-11 a, b and c of 26 Dec, review finding RSF4-1; every chain was reproduced in the simulator first). A mark needs ALL of these: the readable press time of the start button shows the
 # script's own press (above); the context of that press was readable and carries NO user id; the lease flag turned on at or after the press and not before it (a lease that was already on when the script pressed was not started by
 # that press: the dongle refuses a press while Free Power is active; the lease flag's last change is what is read, and a link drop moves it too, so the next rule backs it up); and, for a STARTING booking, the script's own result
-# for this booking does not say that the dongle's gate refused its press (nothing written). A BOOKED booking (a press the press mark never saw) needs more: the press at or after the booked start minus one second (the script
+# for this booking does not say that its own press did not start the run (round 10, RSF5-1: the dongle's gate refused it (nothing written), the script was waiting, it pressed nothing, its press never reached the dongle, or
+# Free Power was found active at the end without the script having confirmed that it started it; the restart recovery's own text, this schedule did not confirm, is not among these words). A BOOKED booking (a press the press mark never saw) needs more: the press at or after the booked start minus one second (the script
 # cannot press earlier: an owner who pressed 5, 30 or 50 seconds before the booked start started his own run, and the script then finds Free Power active, writes BLOCKED and never presses), AND the script's own result for this
 # booking (written since a minute before the booked start) saying that it pressed: a start under way, STARTED OK, a start transaction that began, or an outcome it could not confirm; never BLOCKED, refused, cancelled, empty,
 # the text of another time or a text the script did not write. These checks sit in the marks (lease edge and minute tick), NOT in the candidate test, so the unproven-run notice is not lost. A PRESS THAT CARRIES A USER ID IS NEVER
@@ -61,6 +62,8 @@
 # THE PLAIN COST: if the start-button time of ECCO's own run can never be read (for example a Home Assistant restart in the middle of an automatic start that leaves the button without its time), this guard will not end that
 # run by itself for those five reasons. The dongle's own protective stops above still end it and the owner can press End Free Power - Restore Now himself. The same cost applies when the script's own result for a booking the
 # press mark never saw does not say that it pressed, and when the lease flag turned on before the press (an owner's earlier run followed by a refused press of the script): ECCO then leaves the run alone and tells the owner.
+# It applies too when the script's own result for a STARTING booking says that its own press did not start the run (round 10, RSF5-1: it was waiting, it pressed nothing, its press never reached the dongle, the dongle's gate
+# refused it, or Free Power was found active without its confirmation): a late start of the script's own press that the script could not confirm looks the same, and ECCO leaves that run alone too.
 # STARTING IS KEPT UNTIL IT IS PROVEN THAT NOTHING STARTED (review findings FPD-12, FPD-13 and FPD-14). It is never given up on a guess: not when the dongle's readings go stale (an API stall), not at a Home
 # Assistant start, not after a fixed number of seconds. The ONLY proof is the start script's own final result text, read when the script has finished (automation ecco_lease_guard_auto_press_revert), with the
 # dongle's operation flag and lease flag both reading off: a start refused at the dongle's gate (nothing written), a start window that ended, or retries that ended with no start go back to BOOKED (the run did not
@@ -209,8 +212,10 @@ automation:
             {{ press_ctx_ok and bs0.context.user_id is not none }}
           # D-11 (a) and (b), round 9: two more readings that belong to the proof of a press. The lease flag must have turned on AT or just AFTER the press and not before it (a lease that was already on when the
           # script pressed was not started by that press: the dongle refuses a press while Free Power is active). And the script's OWN result for this booking (written since a minute before the booked start):
-          # fp_rec_pressed = its words say it pressed and the dongle did not refuse (a start under way, STARTED OK, a transaction that began, or an outcome it could not confirm); fp_rec_refused_gate = its words
-          # say the dongle's gate refused the press and nothing was written (a press the dongle refused started nothing).
+          # fp_rec_pressed = its words say it pressed and the dongle did not refuse (a start under way, STARTED OK, a transaction that began, or an outcome it could not confirm); fp_rec_no_start = its words
+          # say that ITS OWN press did not start this run (RSF5-1, round 10): the dongle's gate refused the press and nothing was written, or the script was waiting, or it pressed nothing, or its press never reached
+          # the dongle, or Free Power was found active at the end without the script having confirmed that it started it. Such a result means that a run that is going on was started by somebody else's press.
+          # The restart recovery's own text (UNCONFIRMED ... this schedule did not confirm) is NOT among these words: the script was killed by the restart and says nothing about its press (FPD-23 stays).
           lease_ts: >-
             {%- set ls0 = states['binary_sensor.ecco_clock_dongle_free_power_active'] -%}
             {{ as_timestamp(ls0.last_changed, 0) if (ls0 is not none and ls0.state == 'on') else 0 }}
@@ -224,7 +229,7 @@ automation:
             {{ fp_rec_fresh and (fp_rec.startswith('STARTED OK')
                or (fp_rec.startswith('STARTING - ') and not ('waiting:' in fp_rec or 'refused' in fp_rec or 'nothing pressed' in fp_rec or 'never reached' in fp_rec))
                or (fp_rec.startswith('FAILED TO START - ') and ('start transaction began' in fp_rec or 'outcome unconfirmed' in fp_rec))) }}
-          fp_rec_refused_gate: "{{ fp_rec_fresh and 'nothing written' in fp_rec }}"
+          fp_rec_no_start: "{{ fp_rec_fresh and ('nothing written' in fp_rec or 'waiting:' in fp_rec or 'nothing pressed' in fp_rec or 'never reached' in fp_rec or 'this run did not confirm that it started it' in fp_rec) }}"
           script_on: "{{ is_state('script.ecco_free_power_start_scheduled', 'on') }}"
           script_off_ts: >-
             {%- set sc = states.script.ecco_free_power_start_scheduled -%}
@@ -253,11 +258,12 @@ automation:
           # RSF4-1 and RSF4-2 (decisions D-11 a and b, round 9) and D-11 c: what a mark needs beyond the press's time. The evidence sits HERE, in the marks (edge and tick), and NOT in booked_cand, or the
           # unproven-run notice would be lost. own_press: the press shows the script's own press (press_ours), the context of the press was readable and carries no user id, and the lease flag turned on at or
           # after the press and not before it (a lease that began before the press was not started by it: the dongle refuses a press while Free Power is active). A STARTING booking also needs the script's own
-          # result not to say that the dongle's gate refused its press (nothing written). A BOOKED booking (the press mark never saw the press) needs more: the press at or after the booked start minus one second
+          # result not to say that its own press did not start the run (fp_rec_no_start above: refused at the gate with nothing written, waiting, nothing pressed, never reached the dongle, or Free Power found
+          # active without the script's confirmation; RSF5-1, round 10: a press by ANOTHER automation of the house carries no user id, so the script's own result is what tells it from the script's own). A BOOKED booking (the press mark never saw the press) needs more: the press at or after the booked start minus one second
           # (the script cannot press earlier: an owner who pressed 5, 30 or 50 seconds before the booked start started his own run, the script then finds Free Power active and writes BLOCKED and never presses) AND the
           # script's own result for this booking saying that it pressed (never BLOCKED, refused, cancelled or empty).
           own_press: "{{ press_ours and press_ctx_ok and not press_by_person and lease_after_press }}"
-          proof_starting: "{{ b_status == 'STARTING' and own_press and not fp_rec_refused_gate }}"
+          proof_starting: "{{ b_status == 'STARTING' and own_press and not fp_rec_no_start }}"
           proof_booked: "{{ booked_cand and own_press and press_ts >= b_start - 1 and fp_rec_pressed }}"
           mark_now: "{{ trigger.id == 'lease' and in_window and not foreign_seen and (proof_booked or proof_starting) }}"
           # FPD-22 (round 5): the mark is tried AGAIN at every minute tick while the booking says STARTING and the lease reads on (a start button that could not be read at the lease edge). Only a READABLE press time
