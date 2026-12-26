@@ -999,6 +999,27 @@ def _n19g(pk):
         if not notes or "did not accept the first nightly request" not in notes[-1] or "ended without a confirmed start (START_FAILED)" not in notes[-1] or "cannot say that nothing was changed" not in notes[-1] \
                 or "did not start it either" in notes[-1] or "is not affected" in notes[-1]:
             return f"{code}: notice {notes[-1:]}"
+    # P95T-8: any other result of the retry that was made (unavailable, unknown, empty, a text nobody recognises) is told as not confirmed too, never as refused or not affected
+    for second in ("unavailable", "unknown", "", "STARTED 00:36 - the dongle reports the lease active (but the flag is off here)", "something nobody recognises"):
+        r = _nr_world(pk, "REFUSED R_BUS_BUSY - the dongle could not take the request now", second_text=second)
+        r.run_to("2026-12-15 03:00:00")
+        res = result(r)
+        a = alerts(r)
+        notes = [str(d) for s, _e, d in r.pw.services() if s == "persistent_notification.create"]
+        if calls(r) != 2 or not res.startswith("GAVE UP") or "(R_BUS_BUSY)" not in res or "(NO_CLEAR_RESULT)" not in res or "not confirmed" not in res or "cannot say that nothing changed" not in res:
+            return f"second result {second!r}: {calls(r)} calls, result {res!r}"
+        if "refused too" in res or "is not affected" in res or "was not possible" in res or len(res) > 250:
+            return f"second result {second!r}: result says refused or untouched, or is too long: {res!r}"
+        if len(a) != 1 or "second try not confirmed (NO_CLEAR_RESULT)" not in a[0] or "failed too" in a[0] or "is not affected" in a[0] or len(a[0].split("|", 3)[-1]) > 200:
+            return f"second result {second!r}: alert {a}"
+        if not notes or "ended without a confirmed start (NO_CLEAR_RESULT)" not in notes[-1] or "cannot say that nothing was changed" not in notes[-1] or "did not start it either" in notes[-1] or "is not affected" in notes[-1]:
+            return f"second result {second!r}: notice {notes[-1:]}"
+    # and a retry that WAS refused (the result starts with REFUSED) keeps the old words: refused too, nothing changed, the inverter's own charge is not affected
+    r = _nr_world(pk, "REFUSED R_BUS_BUSY - the dongle could not take the request now", second_text="REFUSED R_BUS_BUSY - the dongle could not take the request now")
+    r.run_to("2026-12-15 03:00:00")
+    a = alerts(r)
+    if calls(r) != 2 or "one retry was refused too" not in result(r) or "is not affected" not in result(r) or "not confirmed" in result(r) or len(a) != 1 or "failed too" not in a[0] or "is not affected" not in a[0]:
+        return f"a refused retry: {result(r)!r} {a}"
     # the existing cases stay as they were: a first try that ended START FAILED ...
     r = _nr_world(pk, SF_TEXT)
     r.run_to("2026-12-15 00:32:00")
@@ -1194,7 +1215,11 @@ MUTANTS = [
     ("nightly: the GAVE UP text uses the first reason only after a START FAILED retry", "{%- elif second_unconfirmed -%}GAVE UP for tonight", "{%- elif false -%}GAVE UP for tonight", 0),
     ("nightly: the notice uses the first reason only after a START FAILED retry", "{% if second_unconfirmed %}The dongle did not accept", "{% if false %}The dongle did not accept", 0),
     ("nightly: the phone text uses the first reason only after a START FAILED retry", "{% if second_unconfirmed %}Tonight's Gentle charge did not start cleanly", "{% if false %}Tonight's Gentle charge did not start cleanly", 0),
-    ("nightly: the result of the retry is not read again (second_unconfirmed is never true)", "second_unconfirmed: \"{{ retry_ok and retry_result.startswith('START FAILED') and reason != 'START_FAILED' }}\"", "second_unconfirmed: \"{{ false }}\"", 0),
+    ("nightly: the result of the retry is not read again (second_unconfirmed is never true)", "second_unconfirmed: \"{{ retry_ok and not retry_result.startswith('REFUSED') and reason != 'START_FAILED' }}\"", "second_unconfirmed: \"{{ false }}\"", 0),
+    # P95T-8: the fail-safe reading of the retry result: only a result that starts with REFUSED may be told as refused and not affected
+    ("nightly: only a retry result that starts with START FAILED is told as not confirmed (an unreadable second result reads as refused: P95T-8)", "second_unconfirmed: \"{{ retry_ok and not retry_result.startswith('REFUSED') and reason != 'START_FAILED' }}\"", "second_unconfirmed: \"{{ retry_ok and retry_result.startswith('START FAILED') and reason != 'START_FAILED' }}\"", 0),
+    ("nightly: a retry result that is not REFUSED is told as not confirmed even when the retry was not made (the retry_ok test dropped)", "second_unconfirmed: \"{{ retry_ok and not retry_result.startswith('REFUSED') and reason != 'START_FAILED' }}\"", "second_unconfirmed: \"{{ not retry_result.startswith('REFUSED') and reason != 'START_FAILED' }}\"", 0),
+    ("nightly: the unconfirmed words always name START_FAILED, also after an unreadable result (P95T-8)", "retry_why: \"{{ 'START_FAILED' if retry_result.startswith('START FAILED') else 'NO_CLEAR_RESULT' }}\"", "retry_why: \"{{ 'START_FAILED' }}\"", 0),
     ("nightly: the waiting text for a START_FAILED first try says refused again", "('not confirmed' if reason == 'START_FAILED' else 'refused')", "'refused'", 0),
     ("window: slot target not read from the slot of the window", "{{ ts[i] | float(0) | int }}", "{{ ts[0] | float(0) | int }}", 0),
     ("window: the 12 hour look-ahead widened to 24", "d <= 720", "d <= 1440", 0),
