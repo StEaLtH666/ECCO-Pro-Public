@@ -114,7 +114,12 @@ class EndCounter:
 # ===========================================================================================================================
 print("[0] static")
 AUTOS = {a["id"]: a for a in GUARD["automation"]}
-check("the guard package has the guard, the clear-pending automation, the press mark and its revert", set(AUTOS) == {"ecco_lease_guard_auto_free_power", "ecco_lease_guard_auto_clear_pending", "ecco_lease_guard_auto_press_mark", "ecco_lease_guard_auto_press_revert"}, str(sorted(AUTOS)))
+check("the guard package has the guard, the clear-pending automation, the press mark, its revert and (round 7, SF2-R1) the automation that notes a press that was not the script's",
+      set(AUTOS) == {"ecco_lease_guard_auto_free_power", "ecco_lease_guard_auto_clear_pending", "ecco_lease_guard_auto_press_mark", "ecco_lease_guard_auto_press_revert", "ecco_lease_guard_auto_press_foreign"}, str(sorted(AUTOS)))
+_fb_acts = [n for n in walk(AUTOS["ecco_lease_guard_auto_press_foreign"]["actions"]) if isinstance(n, dict) and "action" in n]
+check("ecco_lease_guard_auto_press_foreign: its only service is input_text.set_value on the guard's own note helper (it presses, arms, starts and marks nothing), triggered by the start button only",
+      len(_fb_acts) == 1 and _fb_acts[0]["action"] == "input_text.set_value" and _fb_acts[0]["target"]["entity_id"] == "input_text.ecco_auto_guard_stop_reason_free_power"
+      and [tr["entity_id"] for tr in AUTOS["ecco_lease_guard_auto_press_foreign"]["triggers"]] == ["button.ecco_clock_dongle_start_free_power_charge_now"], str(_fb_acts))
 for aid in ("ecco_lease_guard_auto_press_mark", "ecco_lease_guard_auto_press_revert"):
     acts = [n for n in walk(AUTOS[aid]["actions"]) if isinstance(n, dict) and "action" in n]
     check(f"{aid}: its only service is input_text.set_value on the booking record (it presses, arms and starts nothing)", acts and all(n["action"] == "input_text.set_value" and n["target"]["entity_id"] == BOOKING for n in acts), str([(n["action"], n.get("target")) for n in acts]))

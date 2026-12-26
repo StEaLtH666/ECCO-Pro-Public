@@ -22,8 +22,11 @@ THE RULES NOW:
                   automatic start that failed inside its transaction is never taken for ECCO's, whether the start button's time is lost by a restart (unknown or unavailable), comes back readable
                   after a restart (the script and the armed helper then count from the restart) or the lease flag comes back before the buttons after a short link drop; the guard remembers the
                   rejected lease (FOREIGN note) and tells the owner once; a mark made at the minute tick judges the price at once
-  [7] mutation    in-memory mutants of the two packages and of the model, each caught (round 6 adds the three survivors of the review, P96SF-5: a late mark outside the booking window, a restart note of
-                  any booking, an owner's booking with an unreadable start button)
+  [7] round 7     (26 Dec 2026, review findings SF2-R1 to SF2-R6; every chain was reproduced in this simulator against the packages of round 6 and the new cases fail against them) the owner's own press
+                  is written down AT THE PRESS (automation ecco_lease_guard_auto_press_foreign), so a link drop before the lease flag was ever read cannot make his run look like the script's; the press
+                  TIME decides (after the script finished, after the armed helper turned off, or later than the script presses), the origin record alone never does; the notice has two wordings
+  [8] mutation    in-memory mutants of the two packages and of the model, each caught (round 6 adds the three survivors of the review, P96SF-5: a late mark outside the booking window, a restart note of
+                  any booking, an owner's booking with an unreadable start button; round 7 adds the seven survivors of the second review, D-7, and a mutant for each new rule)
 
 Test-only. No Home Assistant, no network, no hardware. I/O: reads repo files.
 """
@@ -534,8 +537,17 @@ check("SAFETY.md no longer promises that a hold or lost setting survives a resta
 check("the contract and the guard header say the same (an Off is kept, a hold or lost setting before the restart is not)", "an Off is kept across a restart" in CONTRACT and "a hold or a lost setting that came before the restart is not" in CONTRACT
       and "a Home Assistant restart in the middle of a start keeps an OFF" in GUARD_HDR and "does NOT keep a hold or a lost setting that came BEFORE the restart" in GUARD_HDR, "")
 check("SAFETY.md names the raw start button case of FPD-20 and the Off answer of FPD-21", "raw start button" in SAFETY and "CHECKING" in SAFETY, "")
-check("SAFETY.md says that ECCO ends a run only when it can prove it started it, names the owner's own run after a failed automatic start (also after a restart or a lost link, where an unreadable time is no proof) and the one case that stays open (P96SF-3)",
-      "ECCO ends a run only when it can prove that it started it" in SAFETY and "never takes that run for its own again" in SAFETY and "an unreadable time is no proof" in SAFETY and "before ECCO has seen your run begin" in SAFETY, "")
+check("SAFETY.md says that ECCO ends a run only when it can prove it started it, names the owner's own run after a failed automatic start (written down at his press; also after a restart or a lost link, where an unreadable time is no proof), the two wordings of the notice and the one case that stays open (P96SF-3, SF2-R3, SF2-R4, D-3)",
+      "ECCO ends a run only when it can prove that it started it" in SAFETY and "ECCO writes down the moment you press the start button yourself" in SAFETY and "an unreadable time is no proof" in SAFETY
+      and "ECCO leaves the run alone" in SAFETY and "ECCO cannot prove yet that it started the run, looks again every minute" in SAFETY and "ECCO was restarting at the moment" not in SAFETY
+      and "Home Assistant was restarting at the moment you pressed the start button yourself" in SAFETY and "ending a run is the safe direction" in SAFETY
+      and "never takes that run for its own again" not in SAFETY and "before ECCO has seen your run begin" not in SAFETY, "")
+check("SAFETY.md, the guard header and the contract say the dead-man in plain words (a safety stop that works by itself when contact is lost) and no text of the owner's says 'dead-man and restore' any more",
+      "dead-man switch (a safety stop that works by itself when contact is lost)" in SAFETY and "dead-man switch (a safety stop that works by itself when contact is lost)" in GUARD_HDR and "dead-man and restore" not in SAFETY and "dead-man and restore" not in GUARD_TEXT, "")
+check("the guard header and the contract name the round-7 rules: the note at the press, the press time as the evidence, the two wordings, and the one open case in plain words",
+      "A press that was NOT the script's is written down THE MOMENT IT IS MADE" in GUARD_HDR and "ecco_lease_guard_auto_press_foreign" in GUARD_HDR and "The press time ITSELF must show" in GUARD_HDR and "OPEN ON PURPOSE (SF2-R2, SF2-R3 and decision D-3" in GUARD_HDR
+      and "Round 7 (26 Dec 2026" in CONTRACT and "ecco_lease_guard_auto_press_foreign" in CONTRACT and "cannot prove yet that it started the run, looks again every minute" in CONTRACT
+      and "decision D-3" in CONTRACT and "may be ended; his settings are put back" in CONTRACT, "")
 PERM_HDR = " ".join(line.strip().lstrip("#").strip() for line in PERM_TEXT.splitlines() if line.lstrip().startswith("#"))
 check("the comments of the Off script no longer say that nothing will end a run the guard could not prove: they say the guard looks again at its next minute tick, ends the run only on proof and otherwise tells the owner in a notice (P96SF-3)",
       "Nothing is pending and nothing will end it" not in PERM_HDR and "looks again at its next minute tick" in PERM_HDR and "looks again at every minute tick" in PERM_HDR and "tells the owner in a notice" in PERM_HDR, "")
@@ -631,7 +643,8 @@ lease_on(w)
 w.set(HOLD, "held")
 w.run_until(w.t + 240.0)
 check("an unreadable start button with NO restart note: left alone as before, and now the owner is told (the notice), not left alone silently", d.presses == 0 and w.state(BOOKING).startswith("STARTING;") and UNPROVEN in w.notifications, f"{d.presses} {w.state(BOOKING)} {list(w.notifications)}")
-check("... and the notice names what ECCO does and what the owner can do, in plain words", all(x in w.notifications[UNPROVEN]["message"] for x in ("leaves it alone", "END FREE POWER - RESTORE NOW", "timer, dead-man and restore")), str(w.notifications.get(UNPROVEN)))
+check("... and the notice names what ECCO does and what the owner can do, in plain words (round 7: it cannot prove yet, looks again every minute, the dead-man switch said in plain words)",
+      all(x in w.notifications[UNPROVEN]["message"] for x in ("cannot prove yet", "looks again every minute", "END FREE POWER - RESTORE NOW", "dead-man switch (a safety stop that works by itself when contact is lost)")), str(w.notifications.get(UNPROVEN)))
 w, ha, d = uworld()
 pressed(w)
 w.set(SCRIPT, "off")
@@ -669,7 +682,281 @@ check("... and the same bad price is judged at the next half-hour as for any run
 
 
 # ===========================================================================================================================
-print("[7] mutation: each new rule is needed")
+print("[7] round 7 (SF2-R1, SF2-R4, SF2-R5): the owner's own press is written down AT THE PRESS; the press TIME decides, not the origin record; the notice follows the case")
+
+
+def foreign_times(w):
+    """The times at which the guard's text helper changed to a FOREIGN note."""
+    return [h[0] for h in w.history if h[1] == REASON and h[2].startswith("FOREIGN;")]
+
+
+def silent_button(w, ha, t):
+    """The start button's time changes WITHOUT a state-change event (Home Assistant was not looking: it was restarting, or the link was down): only a later read sees the new time. The simulator finds a
+    state trigger by comparing each automation's last look with the states, so the last look of every automation is moved along too."""
+    w.states[STARTBTN] = (S.local_str(t), {})
+    for a in ha.automations:
+        a._last_states[STARTBTN] = w.states[STARTBTN]
+
+
+def notice_text(w):
+    return (w.notifications.get(UNPROVEN) or {}).get("message", "")
+
+
+def owner_press_world(status="STARTING", origin="auto", pk=None):
+    """uworld, then the start script finishes (and 20 s pass): a press of the start button from now on is not the script's."""
+    w, ha, d = uworld(status=status, origin=origin, guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None))
+    w.set(SCRIPT, "off")
+    run(w, 20)
+    return w, ha, d
+
+
+def own_run_after_script_retries(pk=None, attempts=3):
+    """CONTROL: the start script's OWN presses, also its retries after a refused attempt, are never written down as somebody else's."""
+    w, ha, d = eworld(6.0, pkgs=pk)
+    w.run_until(D0 - 5.0)
+    d.flags["ntp_bad"] = True
+    to_press(w, d)
+    n = 0
+    while len(d.press_log) < attempts:
+        w.run_until(w.t + 0.25)
+        n += 1
+        if n > 4000:
+            raise AssertionError("the start script did not make the attempts")
+    d.flags["ntp_bad"] = False
+    w.run_until(T.local("13:30"))
+    return dict(w=w, d=d, notes=foreign_times(w), hist=status_path(w), presses=len(d.press_log))
+
+
+def own_press_origin_blip(pk=None):
+    """SF2-R5 (the probe of the review): ECCO's own press; the origin record reads OWNER for 30 s across the lease edge and is then cleared (it reads as the arranger's again); a hold is set later."""
+    w, ha, d = eworld(6.0, pkgs=pk)
+    P0 = to_press(w, d)
+    saved = w.state(ORIGIN_T)
+    w.run_until(P0 + 2.0)
+    w.set(ORIGIN_T, f"OWNER;{int(P0)}")
+    w.run_until(P0 + 32.0)
+    w.set(ORIGIN_T, saved)
+    w.run_until(P0 + 150.0)
+    mid = w.state(BOOKING).split(";")[0]
+    w.set(HOLD, "held")
+    w.run_until(T.local("13:30"))
+    return dict(w=w, d=d, mid=mid, notes=foreign_times(w), ends=len(d.end_presses), hist=status_path(w), active=w.state(ACTIVE))
+
+
+def late_buttons_notice(pk=None):
+    """SF2-R4 (reproduced): ECCO's own run, a link drop, the buttons back 150 s after the lease flag, an Off: the notice appears at about 120 s, the run is ended at the next tick after the buttons are back."""
+    w, ha, d = eworld(6.0, pkgs=pk)
+    P0 = to_press(w, d)
+    d.set_offline(P0 + 3.0, P0 + 9.0, buttons_late=150.0)
+    w.run_until(P0 + 30.0)
+    off(ha, w)
+    n = 0
+    while UNPROVEN not in w.notifications:
+        w.run_until(w.t + 10.0)
+        n += 1
+        if n > 40:
+            raise AssertionError("the notice never appeared")
+    text, t_notice = notice_text(w), w.t
+    w.run_until(T.local("13:30"))
+    return dict(w=w, text=text, after=[t for t in d.end_presses if t > t_notice], notes=foreign_times(w), hist=status_path(w), active=w.state(ACTIVE))
+
+
+def late_mark_after_notice(pk=None):
+    """D-7: the lease reads on while the start button is unavailable; the notice is shown; the button then comes back with the script's own press time and the guard marks the run at the next tick: the notice must go."""
+    w, ha, d = uworld(guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None))
+    pressed(w)
+    w.set(SCRIPT, "off")
+    run(w, 20)
+    w.set(STARTBTN, "unavailable")
+    lease_on(w)
+    n = 0
+    while UNPROVEN not in w.notifications:
+        run(w, 20)
+        n += 1
+        if n > 12:
+            raise AssertionError("the notice never appeared")
+    shown = UNPROVEN in w.notifications
+    w.set(STARTBTN, S.local_str(B + 1.0))
+    run(w, 90)
+    return w, d, shown
+
+
+def note_across_lease_end(pk=None):
+    """D-7: the owner's press is written down at the press; his run ends (the lease flag goes off) while the booking still says STARTING; Home Assistant restarts; a second run of his, whose start button cannot
+    be read, comes on: it is still not ECCO's (the note was not wiped at the end of the lease)."""
+    pks = [(pk[2] if pk else PERM), EVID, SESS_QUIET, (pk[5] if pk else GUARD)]
+    w, ha, d = owner_press_world(pk=pk)
+    pressed(w)
+    lease_on(w)
+    w.set(ACTIVE, "off")
+    run(w, 10)
+    kept = (w.state(REASON), w.state(BOOKING).split(";")[0])
+    ha2 = restart(w, ha, pks, 10.0)
+    w.set(STARTBTN, "unknown")
+    lease_on(w)
+    run(w, 70)
+    w.set(HOLD, "held")
+    run(w, 120)
+    return w, d, kept
+
+
+def other_booking_note(pk=None):
+    """D-7: a FOREIGN note of ANOTHER booking stands in the guard's text helper; ECCO's own run (the script's own press) is still marked and ended on a hold."""
+    w, ha, d = uworld(guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None))
+    w.set(REASON, f"FOREIGN;{int(B) + 7200}")
+    pressed(w)
+    w.set(SCRIPT, "off")
+    run(w, 20)
+    lease_on(w)
+    w.set(HOLD, "held")
+    run(w, 100)
+    return w, d
+
+
+def edge_note(kind, pk=None):
+    """The lease edge writes the note too, for a press whose state change Home Assistant never saw (a silent change of the button's time). kind: ok (control), window (the lease reads on after the booking's
+    window), status (the booking says STARTED), early (the press time is from before the booking's window), armed (the start script is still running and the armed helper turned off a few seconds
+    before the press: the press time alone shows it)."""
+    if kind == "armed":
+        w, ha, d = uworld(guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None))
+        w.set(FP_ARMED, "off")
+        run(w, 5)
+        silent_button(w, ha, w.t - 1.0)
+        lease_on(w)
+        return w, d
+    w, ha, d = owner_press_world(status=("STARTED" if kind == "status" else "STARTING"), pk=pk)
+    if kind == "early":
+        w.changed_at[SCRIPT] = B - 10000.0
+        silent_button(w, ha, B - 7200.0)
+    else:
+        silent_button(w, ha, w.t - 2.0)
+    if kind == "window":
+        w.run_until(B + 3930.0)
+    lease_on(w)
+    return w, d
+
+
+def press_note(kind, pk=None):
+    """The note at the press itself. kind: late (the press is later than the script presses, the script still 'running'), stale (the press time is 2 minutes old), status (the booking says STARTED or BOOKED),
+    window (the press comes after the booking's window), ok (control: after the script finished)."""
+    if kind in ("status", "status_booked"):
+        w, ha, d = owner_press_world(status=("STARTED" if kind == "status" else "BOOKED"), pk=pk)
+        pressed(w)
+        return w, d
+    w, ha, d = (uworld(guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None)) if kind == "late" else owner_press_world(pk=pk))
+    if kind == "late":
+        w.run_until(B + 1100.0)
+        pressed(w)
+    elif kind == "stale":
+        run(w, 100)
+        w.set(STARTBTN, S.local_str(w.t - 60.0))          # a press made after the script finished, but a minute old when it is first seen
+        run(w, 5)
+    elif kind == "window":
+        w.run_until(B + 3930.0)
+        pressed(w)
+    else:
+        pressed(w)
+    return w, d
+
+
+def armed_off_press(pk=None):
+    """The owner presses the dongle's own start button after he tapped Off (the armed helper is off) while the start script is still retrying: the press is written down at the press (two seconds), not at the lease edge."""
+    w, ha, d = T.e2e_world(pk or ALL_PKGS)
+    d.transaction_s = 6.0
+    T.give_permission(ha, w)
+    w.run_until(T.local("10:15"))
+    run(w, 60)
+    w.run_until(D0 - 5.0)
+    d.flags["ntp_bad"] = True
+    to_press(w, d)
+    P0 = d.press_log[0]
+    w.run_until(P0 + 3.0)
+    off(ha, w)
+    w.run_until(P0 + 3.5)
+    d.flags["ntp_bad"] = False
+    owner_start(w, d, P0 + 4.0)
+    w.run_until(P0 + 12.0)
+    return w, d, P0
+
+
+# --- SF2-R1: the link-drop chain of the review ---
+for late, drop in ((4.0, (62.5, 75.0)), (None, (62.5, 75.0)), (4.0, (64.0, 72.0))):
+    r = owner_run_after_drop(late=late, drop=drop)
+    w = r["w"]
+    ft = foreign_times(w)
+    tag = f"[restart 3 s into an automatic start that fails, the owner's own run at 60 s, the link drops at {drop[0]:g} to {drop[1]:g} s before the lease flag was ever read on, {'the lease flag back 4 s before the buttons' if late else 'the buttons back first'}, a hold at +200 s]"
+    check(f"{tag} (setup) the owner's run is going on and the booking still says STARTING", r["starts"] == 1 and r["active"] == "on" and r["booking"].startswith("STARTING;"), f"{r['starts']} {r['active']} {r['booking']}")
+    check(f"{tag} the owner's press is written down AT THE PRESS, before the link drops (not at a lease edge)", bool(ft) and ft[0] < r["P0"] + drop[0], f"{ft} {r['P0']}")
+    check(f"{tag} the owner's run is NOT marked STARTED and no End is pressed, although a hold is set", "STARTED" not in r["hist"] and r["ends"] == 0 and r["active"] == "on", f"{r['hist']} {r['ends']} {r['active']}")
+    FOREIGN_NOTICE = notice_text(w)
+    check(f"{tag} the note stands and the owner is told in the words of a run ECCO leaves alone (not that it cannot prove yet)", r["reason"] == f"FOREIGN;{int(D0)}" and "leaves this run alone" in notice_text(w) and "will not press END FREE POWER" in notice_text(w) and "cannot prove yet" not in notice_text(w),
+          f"{r['reason']} {notice_text(w)[:80]}")
+# CONTROL: the script's own press and its own retries are never written down as somebody else's
+for tx in (6.0, 40.0):
+    w, ha, d = eworld(tx)
+    w.run_until(T.local("13:30"))
+    check(f"[control, tx {tx:g} s] the start script's own press makes no note at all, and the run is marked STARTED", not foreign_times(w) and "STARTED" in status_path(w), f"{foreign_times(w)} {status_path(w)}")
+r = own_run_after_script_retries()
+check("[control] the start script's own retry presses after refused attempts make no note, and the run is marked STARTED", r["presses"] >= 3 and not r["notes"] and "STARTED" in r["hist"], f"{r['presses']} {r['notes']} {r['hist']}")
+# a press after the armed helper turned off is written down at the press (the evidence of the press time: the script was still running)
+w, d, P0 = armed_off_press()
+ft = foreign_times(w)
+check("[armed helper off] the owner's press after his Off, while the start script is still retrying, is written down at the press (two seconds), before any lease is read", bool(ft) and ft[0] <= P0 + 7.0, f"{ft} {P0} {w.state(BOOKING)}")
+
+# --- SF2-R5: the press time decides, not the origin record ---
+r = own_press_origin_blip()
+check("[SF2-R5] ECCO's own press, the origin record reads OWNER for 30 s across the lease edge and is then cleared: no FOREIGN note, the run is marked at the next tick, and a hold set later ends it once",
+      not r["notes"] and r["mid"] == "STARTED" and "STARTED" in r["hist"] and r["ends"] == 1 and r["active"] == "off", f"{r['notes']} {r['mid']} {r['hist']} {r['ends']} {r['active']}")
+w, ha, d = uworld(origin="owner")
+s_unmarked_lease(w)
+run(w, 120)
+check("[SF2-R5] while only the owner's origin record blocks the mark, nothing is written down: the run stays unmarked, and the owner is told that ECCO cannot prove yet (not that it will never press End)",
+      not foreign_times(w) and w.state(BOOKING).startswith("STARTING;") and "cannot prove yet" in notice_text(w) and "will not press" not in notice_text(w), f"{foreign_times(w)} {w.state(BOOKING)} {notice_text(w)[:60]}")
+# the evidence that the press was not the script's, one by one (the lease edge, when the press event was never seen)
+w, d = edge_note("ok")
+check("[the lease edge] a press made after the script finished, whose state change nobody saw, is written down when the lease reads on", w.state(REASON) == f"FOREIGN;{int(B)}" and w.state(BOOKING).startswith("STARTING;"), f"{w.state(REASON)} {w.state(BOOKING)}")
+w, d = edge_note("armed")
+check("[the lease edge] a press made after the armed helper turned off, while the start script is still running, is written down when the lease reads on (the press time alone shows it), and the run is not marked",
+      w.state(REASON) == f"FOREIGN;{int(B)}" and w.state(BOOKING).startswith("STARTING;"), f"{w.state(REASON)} {w.state(BOOKING)}")
+for kind, why in (("window", "the lease reads on after the booking's window"), ("status", "the booking says STARTED"), ("early", "the press time is from before the booking's window")):
+    w, d = edge_note(kind)
+    check(f"[the lease edge] no note when {why}", not foreign_times(w), f"{foreign_times(w)} {w.state(BOOKING)}")
+# the press itself
+w, d = press_note("ok")
+check("[the press] a press made after the script finished is written down at once (before any lease), the booking stays STARTING", w.state(REASON) == f"FOREIGN;{int(B)}" and w.state(BOOKING).startswith("STARTING;"), f"{w.state(REASON)} {w.state(BOOKING)}")
+for kind, why in (("late", "the press is later than the script presses (the script is still marked running)"), ):
+    w, d = press_note(kind)
+    check(f"[the press] a note when {why}", w.state(REASON) == f"FOREIGN;{int(B)}", f"{w.state(REASON)}")
+for kind, why in (("stale", "the press time is 2 minutes old"), ("status", "the booking says STARTED"), ("status_booked", "the booking says BOOKED"), ("window", "the press comes after the booking's window")):
+    w, d = press_note(kind)
+    check(f"[the press] no note when {why}", not foreign_times(w), f"{foreign_times(w)} {w.state(BOOKING)}")
+
+# --- SF2-R4: the words follow the case ---
+r = late_buttons_notice()
+check("[SF2-R4] ECCO's own run, the buttons back 150 s after the link, an Off: the notice says ECCO cannot prove yet and looks again every minute (it does NOT say it will not press End), and End IS pressed once afterwards, the run is over",
+      "cannot prove yet" in r["text"] and "looks again every minute" in r["text"] and "will not press" not in r["text"] and "leaves this run alone" not in r["text"] and len(r["after"]) == 1 and r["active"] == "off" and "STARTED" in r["hist"] and not r["notes"],
+      f"{r['text'][:90]} {r['after']} {r['active']} {r['hist']}")
+check("[SF2-R4] both notices say the dead-man switch in plain words, name the End button, and the second one lists no unreadable start button as a reason ECCO will never press End",
+      all("dead-man switch (a safety stop that works by itself when contact is lost)" in x and "END FREE POWER - RESTORE NOW" in x for x in (r["text"], FOREIGN_NOTICE)) and "never" not in r["text"], r["text"][:120])
+
+# --- SF2-R6 (D-7): the seven survivors ---
+w, d, shown = late_mark_after_notice()
+check("[D-7] a late mark after the notice was shown: the run is marked STARTED and the notice goes", shown and w.state(BOOKING).startswith("STARTED;") and UNPROVEN not in w.notifications, f"{shown} {w.state(BOOKING)} {list(w.notifications)}")
+w, d, kept = note_across_lease_end()
+check("[D-7] the FOREIGN note is kept when the owner's lease ends while the booking says STARTING, and a second run of his with an unreadable start button after a restart is still not taken for ECCO's (nothing pressed)",
+      kept == (f"FOREIGN;{int(B)}", "STARTING") and w.state(BOOKING).startswith("STARTING;") and d.presses == 0, f"{kept} {w.state(BOOKING)} {d.presses}")
+w, d = other_booking_note()
+check("[D-7] a FOREIGN note of ANOTHER booking does not block ECCO's own run: marked STARTED, ended once on a hold", w.state(BOOKING).startswith("STARTED;") and d.presses == 1, f"{w.state(BOOKING)} {d.presses}")
+w, ha, d = owner_press_world()
+w.set(STARTBTN, "unavailable")
+w.run_until(B + 3930.0)
+lease_on(w)
+run(w, 120)
+check("[D-7] no notice outside the booking's window (the lease reads on after it)", UNPROVEN not in w.notifications and not creates(w), f"{list(w.notifications)} {creates(w)}")
+
+
+# ===========================================================================================================================
+print("[8] mutation: each new rule is needed")
 
 
 def case_20(pk, bad):
@@ -782,16 +1069,95 @@ def case_22_window(pk, bad):
         bad.append("P96SF-5 a minute tick after the booking window marks the run")
 
 
+def case_r1(pk, bad):
+    r = owner_run_after_drop(pkgs=pk, late=4.0, drop=(62.5, 75.0))
+    ft = foreign_times(r["w"])
+    if r["ends"] != 0 or "STARTED" in r["hist"] or r["reason"] != f"FOREIGN;{int(D0)}":
+        bad.append("SF2-R1 an owner's own run is taken for ECCO's after a link drop before the lease flag was ever read")
+    elif not ft or ft[0] >= r["P0"] + 62.5:
+        bad.append("SF2-R1 the owner's press is not written down at the press")
+    elif "leaves this run alone" not in notice_text(r["w"]):
+        bad.append("SF2-R4 the notice of a run with a standing note does not say that ECCO leaves it alone")
+
+
+def case_ctl(pk, bad):
+    r = own_run_after_script_retries(pk=pk)
+    if r["notes"] or "STARTED" not in r["hist"]:
+        bad.append("the start script's own press is written down as somebody else's")
+
+
+def case_blip(pk, bad):
+    r = own_press_origin_blip(pk=pk)
+    if r["notes"] or r["ends"] != 1 or r["active"] != "off":
+        bad.append("SF2-R5 the origin record alone makes the script's own press somebody else's")
+
+
+def case_r4(pk, bad):
+    r = late_buttons_notice(pk=pk)
+    if "cannot prove yet" not in r["text"] or "will not press" in r["text"] or len(r["after"]) != 1:
+        bad.append("SF2-R4 the notice of a run ECCO may still end says that it will not press End")
+
+
+def case_nd(pk, bad):
+    w, d, shown = late_mark_after_notice(pk=pk)
+    if not shown or not w.state(BOOKING).startswith("STARTED;") or UNPROVEN in w.notifications:
+        bad.append("D-7 the notice stays after the late mark")
+
+
+def case_nk(pk, bad):
+    w, d, kept = note_across_lease_end(pk=pk)
+    if kept != (f"FOREIGN;{int(B)}", "STARTING") or d.presses != 0:
+        bad.append("D-7 the note is wiped when the lease ends")
+
+
+def case_other(pk, bad):
+    w, d = other_booking_note(pk=pk)
+    if not w.state(BOOKING).startswith("STARTED;") or d.presses != 1:
+        bad.append("D-7 a note of another booking blocks ECCO's own run")
+
+
+def case_edge(pk, bad):
+    for kind in ("ok", "armed", "window", "status", "early"):
+        w, d = edge_note(kind, pk=pk)
+        if (w.state(REASON) == f"FOREIGN;{int(B)}") != (kind in ("ok", "armed")) or (kind == "armed" and not w.state(BOOKING).startswith("STARTING;")):
+            bad.append(f"D-7 the lease-edge note is wrong ({kind})")
+
+
+def case_press(pk, bad):
+    for kind, want in (("ok", True), ("late", True), ("stale", False), ("status", False), ("status_booked", False), ("window", False)):
+        w, d = press_note(kind, pk=pk)
+        if bool(foreign_times(w)) != want:
+            bad.append(f"SF2-R1 the note at the press is wrong ({kind})")
+
+
+def case_armed(pk, bad):
+    w, d, P0 = armed_off_press(pk=pk)
+    ft = foreign_times(w)
+    if not ft or ft[0] > P0 + 7.0:
+        bad.append("SF2-R1 a press after the armed helper turned off is not written down at the press")
+
+
+def case_nwin(pk, bad):
+    w, ha, d = owner_press_world(pk=pk)
+    w.set(STARTBTN, "unavailable")
+    w.run_until(B + 3930.0)
+    lease_on(w)
+    run(w, 120)
+    if UNPROVEN in w.notifications or creates(w):
+        bad.append("D-7 a notice outside the booking's window")
+
+
 CASES = {"20": case_20, "21": case_21, "22t": case_22_tick, "22u": case_22_unread, "sf1": case_sf1, "sf1r": case_sf1_readable, "sf2": case_sf2, "sf4": case_sf4,
-         "22n": case_22_other_note, "22o": case_22_owner, "22w": case_22_window}
+         "22n": case_22_other_note, "22o": case_22_owner, "22w": case_22_window,
+         "r1": case_r1, "ctl": case_ctl, "blip": case_blip, "r4": case_r4, "nd": case_nd, "nk": case_nk, "other": case_other, "edge": case_edge, "press": case_press, "armed": case_armed, "nwin": case_nwin}
 
 
-def battery(guard=None, perm=None, cases=("20", "21", "22t", "22u", "sf1", "sf1r", "sf2", "sf4", "22n", "22o", "22w")) -> list[str]:
+def battery(guard=None, perm=None, cases=None) -> list[str]:
     """One compact case per new rule, against mutated packages. Returns the names of the rules that failed."""
     bad: list[str] = []
     pk = [FPS, GATE, perm or PERM, EVID, SESS, guard or GUARD, MSG]
     try:
-        for c in cases:
+        for c in (cases or tuple(CASES)):
             CASES[c](pk, bad)
     except Exception as exc:  # noqa: BLE001
         bad.append(f"raised {type(exc).__name__}: {exc}"[:90])
@@ -801,13 +1167,13 @@ def battery(guard=None, perm=None, cases=("20", "21", "22t", "22u", "sf1", "sf1r
 ctl = battery()
 check("control: the unmutated packages pass the whole battery", ctl == [], str(ctl))
 GM = [
-    ("a press after the armed helper turned off still counts (FPD-20)", "          press_after_off: \"{{ armed_off_ts > 0 and press_ts > armed_off_ts + 1 }}\"", "          press_after_off: \"{{ false }}\"", ("20",)),
-    ("the armed helper's off time is never read (FPD-20)", "{{ as_timestamp(ar.last_changed, 0) if (ar is not none and ar.state == 'off') else 0 }}", "{{ 0 }}", ("20",)),
+    ("a press after the armed helper turned off still counts (FPD-20)", "          press_after_off: \"{{ armed_off_ts > 0 and press_ts > armed_off_ts + 1 }}\"", "          press_after_off: \"{{ false }}\"", ("20", "edge")),
+    ("the armed helper's off time is never read (FPD-20)", "{{ as_timestamp(ar.last_changed, 0) if (ar is not none and ar.state == 'off') else 0 }}", "{{ 0 }}", ("20", "edge")),
     ("the mark is never retried at the minute tick (FPD-22)", "((trigger.id == 'tick' and press_ours) or", "((false and press_ours) or", ("22t",)),
     ("a mark at the tick judges nothing (FPD-22)", "          late_mark: \"{{ mark_late and trigger.id == 'tick' }}\"", "          late_mark: \"{{ false }}\"", ("22t",)),
     ("an unreadable start button is never the script's (FPD-22)", "          press_unread_ours: \"{{ b_start > 0 and press_unread and restart_seen and not o_owner }}\"", "          press_unread_ours: \"{{ false }}\"", ("22u",)),
     ("an unreadable start button counts without a restart note (FPD-22)", "press_unread and restart_seen and not o_owner", "press_unread and not o_owner", ("22u",)),
-    ("a rejected lease is never remembered (P96SF-1)", "                value_template: \"{{ foreign_now }}\"", "                value_template: \"{{ false }}\"", ("sf1", "sf2")),
+    ("a rejected lease is never remembered (P96SF-1)", "                value_template: \"{{ foreign_now }}\"", "                value_template: \"{{ false }}\"", ("sf1", "sf2", "edge")),
     ("a rejected lease can still be marked at the lease edge (P96SF-1)", "and press_ours and not foreign_seen)) }}\"", "and press_ours)) }}\"", ("sf1r",)),
     ("a rejected lease can still be marked at a minute tick (P96SF-1)", "b_status == 'STARTING' and not foreign_seen and ((trigger.id", "b_status == 'STARTING' and ((trigger.id", ("sf1r",)),
     ("the Home Assistant start wipes the rejected-lease note (P96SF-1)", " or rs == 'FOREIGN;' ~ (bk[2] | int(0))", "", ("sf1",)),
@@ -817,6 +1183,26 @@ GM = [
     ("a late mark outside the booking window (P96SF-5)", "mark_late: \"{{ lease_on_now and in_window and b_status", "mark_late: \"{{ lease_on_now and b_status", ("22w",)),
     ("a restart note of any booking is accepted (P96SF-5)", "restart_seen: \"{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'RESTART;' ~ b_start }}\"", "restart_seen: \"{{ states('input_text.ecco_auto_guard_stop_reason_free_power').startswith('RESTART;') }}\"", ("22n",)),
     ("an unreadable start button counts for an owner's booking (P96SF-5)", "press_unread and restart_seen and not o_owner }}", "press_unread and restart_seen }}", ("22o",)),
+    # round 7 (SF2-R6, decision D-7): the seven mutants of the new rules that survived the first battery of round 6
+    ("no notice dismissal at the mark (D-7)", "                  notification_id: ecco_lease_guard_auto_unproven\n      # A RUN THE GUARD CANNOT PROVE", "                  notification_id: ecco_lease_guard_auto_unproven_x\n      # A RUN THE GUARD CANNOT PROVE", ("nd",)),
+    ("the rejected-lease note is wiped at the end of a lease (D-7)", "(trigger.id == 'lease_off' and rs.startswith('RESTART;')) or rs == 'FOREIGN;' ~ (bk[2] | int(0))", "(trigger.id == 'lease_off' and rs.startswith('RESTART;')) or (trigger.id == 'start' and rs == 'FOREIGN;' ~ (bk[2] | int(0)))", ("nk",)),
+    ("the lease-edge note without the booking window (D-7)", "foreign_now: \"{{ b_start > 0 and lease_on_now and in_window and b_status == 'STARTING'", "foreign_now: \"{{ b_start > 0 and lease_on_now and b_status == 'STARTING'", ("edge",)),
+    ("the lease-edge note without its lower press bound (D-7)", " and not press_unread and press_ts >= b_start - 60 and press_not_script and not foreign_seen }}\"", " and not press_unread and press_not_script and not foreign_seen }}\"", ("edge",)),
+    ("the lease-edge note for any booking status (D-7)", "foreign_now: \"{{ b_start > 0 and lease_on_now and in_window and b_status == 'STARTING' and not press_unread", "foreign_now: \"{{ b_start > 0 and lease_on_now and in_window and not press_unread", ("edge",)),
+    ("a rejected-lease note of ANY booking is accepted (D-7)", "foreign_seen: \"{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'FOREIGN;' ~ b_start }}\"", "foreign_seen: \"{{ states('input_text.ecco_auto_guard_stop_reason_free_power').startswith('FOREIGN;') }}\"", ("other",)),
+    ("the notice without the booking window (D-7)", "{{ trigger.id == 'tick' and lease_on_now and in_window and b_status == 'STARTING' and not mark_any and age >= 60", "{{ trigger.id == 'tick' and lease_on_now and b_status == 'STARTING' and not mark_any and age >= 60", ("nwin",)),
+    # round 7: the new rules themselves (SF2-R1, SF2-R4, SF2-R5)
+    ("the press of the owner is never written down at the press (SF2-R1)", "          value: \"{{ 'FOREIGN;' ~ fb_start }}\"", "          value: \"{{ states('input_text.ecco_auto_guard_stop_reason_free_power') }}\"", ("r1", "armed")),
+    ("a press time that is not fresh counts at the press (SF2-R1)", "fb_fresh: \"{{ fb_ts > 0 and (fb_now - fb_ts) <= 30 and (fb_ts - fb_now) <= 5 and (trigger.from_state is none or trigger.from_state.state != trigger.to_state.state) }}\"", "fb_fresh: \"{{ fb_ts > 0 }}\"", ("press",)),
+    ("the note at the press for any booking status (SF2-R1)", "{{ fb | length == 7 and fb[0] == 'STARTING' and fb_start > 0", "{{ fb | length == 7 and fb_start > 0", ("press",)),
+    ("the note at the press without the booking window (SF2-R1)", "fb_end > fb_start and fb_now >= fb_start - 120 and fb_now <= fb_end + 300", "fb_end > fb_start", ("press",)),
+    ("a press later than the script presses is no evidence at the press (SF2-R1)", " or fb_ts > fb_start + 1000 }}\"", " }}\"", ("press",)),
+    ("a press after the armed helper turned off is no evidence at the press (SF2-R1)", " or (fb_armed_off_ts > 0 and fb_ts > fb_armed_off_ts + 1)", "", ("armed",)),
+    ("every press is written down at the press, also the script's own (SF2-R1)", "          fb_not_script: \"{{ (not fb_script_on and fb_ts > fb_script_off_ts + 1) or (fb_armed_off_ts > 0 and fb_ts > fb_armed_off_ts + 1) or fb_ts > fb_start + 1000 }}\"", "          fb_not_script: \"{{ true }}\"", ("ctl",)),
+    ("the lease edge takes the origin record as evidence again (the old rule, SF2-R5)", " and press_ts >= b_start - 60 and press_not_script and not foreign_seen }}\"", " and press_ts >= b_start - 60 and not press_ours and not foreign_seen }}\"", ("blip",)),
+    ("the lease-edge evidence is always true (SF2-R5)", "          press_not_script: \"{{ (not script_on and press_ts > script_off_ts + 1) or press_after_off or press_ts > b_start + 1000 }}\"", "          press_not_script: \"{{ true }}\"", ("ctl",)),
+    ("the notice always says that ECCO leaves the run alone (SF2-R4)", "{%- if foreign_seen or foreign_now -%}", "{%- if true -%}", ("r4",)),
+    ("the notice never says that ECCO leaves the run alone (SF2-R4)", "{%- if foreign_seen or foreign_now -%}", "{%- if false -%}", ("r1",)),
 ]
 for label, old, new, cases in GM:
     for _l, gk in T.mutants(GUARD_TEXT, [(label, old, new)]):

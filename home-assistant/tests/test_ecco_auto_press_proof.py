@@ -720,6 +720,20 @@ def battery(guard=None, perm=None, msg=None) -> list[str]:
         run(w, 120)
         if d.presses != 0:
             bad.append("an owner's press after the script finished is not the script's")
+        # round 7 (SF2-R1): the guard now also notes such a press at the press itself, which hides this mutant in the case above; the lease edge is the second line of defence for a press
+        # whose state change Home Assistant never saw (the last look of every automation is moved along: the simulator finds a state trigger by comparing it with the states)
+        w, ha, d = uworld(guard=gd, perm_pkg=pm)
+        pressed(w)
+        w.set(SCRIPT, "off")
+        run(w, 20)
+        w.states[STARTBTN] = (S.local_str(w.t - 2.0), {})
+        for a in ha.automations:
+            a._last_states[STARTBTN] = w.states[STARTBTN]
+        lease_on(w)
+        w.set(HOLD, "held")
+        run(w, 120)
+        if d.presses != 0 or not w.state(BOOKING).startswith("STARTING;"):
+            bad.append("a press after the script finished, not seen by Home Assistant, is taken for the script's at the lease edge")
         w, ha, d = uworld(guard=gd, perm_pkg=pm, origin="owner")
         pressed(w)
         w.set(SCRIPT, "off")
