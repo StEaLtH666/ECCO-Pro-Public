@@ -34,6 +34,10 @@ ROUND 5, P96FW-4: a gap of the tests. Putting the fresh table alone (r1_planned_
 proved the event when the 60 s of the stay fall in the seconds of every minute in which the slot table is unknown (the case FW-R1 exists for). Direct cases B6 (the 60 s event) and B7 (the event of the 16th lease tick)
 prove it, with three more broken copies (the 60 s event of the mark, the 16-tick event of the mark and the 60 s event of the one-second pass each on the fresh table alone).
 
+ROUND 6 (26 Dec, second independent review), P96FW2-1: a gap of the tests of P96FW-3. Direct case B4 changed the plan target downwards only (60 to 58), so a copy that wrote the plan-change event only for a LOWERED plan
+target passed every case, although a RAISED plan target that is still at or below the battery level (60 to 62 with the battery at 63) is the same lost-event path. Direct case B4b (the stop asked, the plan raised to 62,
+the battery at 63: the wait is over and one event is written) and two broken copies (event only for a lowered target, event only for a raised target) close it. Test only: the header and the firmware text are unchanged.
+
 WHAT THIS PROVES, in four parts (nothing is installed, flashed or run live):
   [1] the REAL runtime in a host harness (registry/tests/fw25_target_stop_harness.cpp), second by second: the timeline of the wait, the unchanged 20 s debounce, the 60 s bound, the event, the cases that
       must NOT wait (target not below the slot's, lease not active or locked, slot table unknown, SOC below the target, a recovery latch), and the register 230 raise of a restore HELD while F4 runs;
@@ -193,6 +197,18 @@ def direct(exe: Path) -> list[str]:
         ask("INIT 60 100 90"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 25"), ask("MARK")
         s = state()
         expect("B4: the plan target did not change: 25 s into the stay the stop is asked and still waited for, no event", s["done"] == 1 and s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "1", str(s))
+        # B4b (review P96FW2-1): the plan target RAISED after the stop was asked, still at or below the battery level (60 to 62 with the battery at 63), is the same lost-event path as the lowered target of B4: the stay of
+        # the old target is no stay of the new one, the wait is over and the lease ends with the stop asked and not verified. The event must be written when the plan target DIFFERS, in either direction (a copy that
+        # wrote it only for a lowered target passed every case above)
+        ask("INIT 60 100 90"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 25")
+        s_asked = state()
+        ask("PLAN 62"), ask("SOC 63"), ask("MARK")
+        w_raised = ask("WAIT")
+        s = state()
+        expect("B4b: the stop was asked and is not verified (F4 slow), nothing written yet", s_asked["done"] == 1 and s_asked["pending"] == 1 and s_asked["verified"] == 0 and s_asked["events"] == 0 and s_asked["noted"] == 0, str(s_asked))
+        expect("B4b: the plan target was RAISED after the stop was asked (62, the battery at 63): the wait is over and the lease tick writes the event itself, once", w_raised == "0" and s["events"] == 1 and s["noted"] == 1 and s["verified"] == 0 and s["done"] == 1, f"{w_raised} {s}")
+        ask("MARK"), ask("RUN 60"), ask("MARK")
+        expect("B4b: the event stays one (noted once for the lease, 60 s later and at every later tick)", state()["events"] == 1, str(state()))
         # B5 (review P96FW-5): the stop was asked and a FRESH slot table then says that it no longer applies (for example the settings poll reads the Grid source off after F4 cleared it and before F4 verified):
         # the wait is over at once and the lease ends with the stop asked and not verified. Before this fix no writer wrote the event on that end. The mark writes it now, once; the wait is not lengthened
         ask("INIT 60 100 90"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 25")
@@ -910,6 +926,8 @@ def main() -> None:
             ("the mark writes the plan-change event under a recovery latch (review P96FW-3)", "rt.target_wait_plan != f.plan_target && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE) {", "rt.target_wait_plan != f.plan_target && !r1_target_stop_verified(rt)) {"),
             ("the plan-change event is not written (review P96FW-3)", "    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the plan target changed", "    rt.target_stop_noted = true;\n    if (false) r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the plan target changed"),
             ("the plan-change end is not noted for the lease (review P96FW-3)", "    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the plan target changed", "    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the plan target changed"),
+            ("the mark writes the plan-change event only when the plan target is LOWERED (review P96FW2-1: the reviewer's copy, it survived every case before B4b)", "  if (rt.target_stop_done && !rt.target_stop_noted && rt.target_wait_plan != f.plan_target &&", "  if (rt.target_stop_done && !rt.target_stop_noted && rt.target_wait_plan > f.plan_target &&"),
+            ("the mark writes the plan-change event only when the plan target is RAISED (review P96FW2-1)", "  if (rt.target_stop_done && !rt.target_stop_noted && rt.target_wait_plan != f.plan_target &&", "  if (rt.target_stop_done && !rt.target_stop_noted && rt.target_wait_plan < f.plan_target &&"),
             ("the mark writes the table-change event although the stop was never asked (review P96FW-5)", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {", "  if (!rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {"),
             ("the mark writes the table-change event at every tick (review P96FW-5)", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {", "  if (rt.target_stop_done && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {"),
             ("the mark writes the table-change event for a verified stop (review P96FW-5)", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {", "  if (rt.target_stop_done && !rt.target_stop_noted && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {"),
