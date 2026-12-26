@@ -126,9 +126,13 @@ _RESTART_NEW = ("With the R1 firmware a dongle that is alive but has lost Home A
                 "            after 5 minutes without Home Assistant it stops grid charging by itself, and the lease's own guards keep running. This notice is\n")
 _RESTART_OLD = ("A dongle that is alive but has lost Home Assistant restarts itself about 15 minutes after it last had a client, and its boot ends the lease. This notice is\n")
 # ramp25 round 3 (DEF-R1-REST): the notification no longer sends the owner to the vendor app (no link to the inverter since the logger stick was retired); legacy_text() undoes this one phrase too
-# 26 Dec 2026 (P95HA-7 and the final inverter wording): the notice carries the FINAL EMERGENCY WORDING (gear icon, SYSTEM MODE, System1 for a Dump, System2 for Free Power). The span below runs from "What you can do"
+# 26 Dec 2026 (P95HA-7 and the final inverter wording; owner decision D-10, P95R2-1): the notice carries the FINAL EMERGENCY WORDING (gear icon, SYSTEM MODE, System1 for a Dump with its normal setting put back and not an export-off switch, System2 for Free Power with the Grid box and the SOC target named separately). The span below runs from "What you can do"
 # to the closing "(this ends a forced charge)" of the legacy text, which sat on two lines, so that legacy_text() can put the old two-line phrase back.
-_DISPLAY_NEW = ('What you can do, on the inverter: tap the gear icon, then SYSTEM MODE. For a Dump to Grid (this stops a forced export) open the System1 tab. It should look like this: Zero Export ticked, Solar Export ticked,\n            Limit to Load Only NOT ticked. Fix any box that differs, then press OK. Do not tick Limit to Load Only: it would stop the battery feeding the house. For Free Power (this ends a forced charge) open the System2 tab.\n            It should look like this: Use Timer ticked, only the night charge row has Grid ticked, at 100 percent, and every other row is 0 percent with nothing ticked. Fix any row that differs, then press OK')
+_DISPLAY_NEW = ('What you can do, on the inverter: tap the gear icon, then SYSTEM MODE. For a Dump to Grid open the System1 tab. This puts your normal solar-export setting back: solar export stays on, and it is not an export-off switch.\n'
+                '            It should look like this: Zero Export ticked, Solar Export ticked, Limit to Load Only NOT ticked. Fix any box that differs, then press OK. Do not tick Limit to Load Only: it would stop the battery feeding the house.\n'
+                '            For Free Power open the System2 tab. Two different things are shown on each row, and they are never the same: the Grid box (ticked or NOT ticked) and the SOC target (a percent figure). It should look like this: Use Timer ticked; the night charge row (00:30 to 05:30)\n'
+                '            has the Grid box ticked AND an SOC target of 100 percent; every other row has the Grid box NOT ticked AND an SOC target of 0 percent. Do not untick the Grid box on the night charge row (it would switch off the cheap night charge) and leave its SOC target at 100.\n'
+                '            Fix any row that differs, then press OK')
 _DISPLAY_OLD = ("What you can do: open the inverter's vendor app and set the export policy back to Zero Export (this stops a forced export) or put your usual time-of-use table back\n"
                 "            (this ends a forced charge)")
 
@@ -215,6 +219,12 @@ def static_problems(text: str) -> list:
     if "vendor app" in code or "export policy" in code or "export mode to Zero Export" in code or "time-of-use table" in code or not all(s in code for s in (
             "tap the gear icon, then SYSTEM MODE", "System1 tab", "System2 tab", "Zero Export ticked, Solar Export ticked", "Limit to Load Only NOT ticked", "Do not tick Limit to Load Only", "then press OK")):
         bad.append("the notification sends the owner to the vendor app (no link to the inverter since the logger stick was retired), uses a draft word, or lost the final inverter wording (gear icon, SYSTEM MODE, System1, System2)")
+    # D-10 (P95R2-1): the wording rules of the owner decision of 26 Dec ~17:00 UTC: System1 restores the normal setting and is not an export-off switch; System2 names the Grid box and the SOC target separately and keeps the night charge row
+    if not all(s in code for s in ("This puts your normal solar-export setting back: solar export stays on, and it is not an export-off switch.", "the Grid box (ticked or NOT ticked) and the SOC target (a percent figure)",
+                                   "the night charge row (00:30 to 05:30)", "has the Grid box ticked AND an SOC target of 100 percent", "every other row has the Grid box NOT ticked AND an SOC target of 0 percent",
+                                   "Do not untick the Grid box on the night charge row (it would switch off the cheap night charge) and leave its SOC target at 100.")) \
+            or any(s in code for s in ("Grid ticked", "at 100 percent, and every other row", "this stops a forced export", "Grid at ")):
+        bad.append("the notification lost a D-10 sentence (normal setting, not an export-off switch; the Grid box and the SOC target named separately; keep the night charge row) or carries a first-draft phrase")
     for p in privacy_problems(text):
         bad.append(f"hygiene: {p}")
     if "\r" in text or "\t" in text:
@@ -1204,6 +1214,9 @@ check("the packages README has a Dongle lost during a lease section (the two aut
       all(s in README for s in ("## Dongle lost during a lease", "ecco_dongle_lost_alert", "ecco_dongle_lost_alert_clear", "ecco_dongle_lost_in_lease", "5 minutes", "no firmware guard may be running", "Zero Export",
                                 "15 minutes", "90 second", "a change FROM `on`", "reload the Automations", "persistent_notification.create", "half-way", "Operation In Progress", "Snapshot Valid"))
       and all(s in BULLET for s in ("read-only", "nothing installed", "no firmware guard may be running", "5 minutes", "change from `on`", "Automations", "half-way")), BULLET[:80])
+check("D-10 (P95R2-1): the packages README and the CHANGELOG bullet carry the owner decision of 26 Dec evening: System1 puts the normal setting back and is not an export-off switch, and the Grid box and the SOC target are named separately; the first-draft words are gone",
+      all(s in README for s in ("not an export-off switch", "the Grid box and the SOC target", "Grid box NOT ticked AND an SOC target of 0 percent")) and all(s in BULLET for s in ("not an export-off switch", "Grid box ticked AND an SOC target of 100 percent"))
+      and "only the night charge row has Grid ticked" not in README and "only the night charge row has Grid ticked" not in CHANGELOG, BULLET[:80])
 check("the package, the model and this suite are ASCII with LF line ends", b"\r" not in PKG_RAW and all(ord(c) < 128 for c in PKG_TEXT)
       and b"\r" not in (HERE / "_dongle_lost_alert_sim.py").read_bytes() and b"\r" not in Path(__file__).read_bytes())
 aw0 = M.AlertWorld(PKG_TEXT, present=())
@@ -1361,6 +1374,12 @@ MUTANTS = [
     ("text: the notification names no place for the fallback", "tap the gear icon, then SYSTEM MODE", "go to the settings"),
     ("text: the warning about Limit to Load Only is removed (it would stop the battery feeding the house)", "Do not tick Limit to Load Only: it would stop the battery feeding the house.", "Tick every box."),
     ("text: the Free Power table is not named", "open the System2 tab.", "open the settings."),
+    ("text (D-10): the System1 sentence loses that it is not an export-off switch", "solar export stays on, and it is not an export-off switch.", "solar export stays on."),
+    ("text (D-10): the System1 sentence loses that solar export stays on", "solar export stays on, and it is not an export-off switch.", "it is not an export-off switch."),
+    ("text (D-10): the System1 sentence goes back to stopping a forced export", "This puts your normal solar-export setting back: solar export stays on, and it is not an export-off switch.", "(this stops a forced export)"),
+    ("text (D-10): the Grid box and the SOC target are mixed again (Grid ticked at 100 percent)", "has the Grid box ticked AND an SOC target of 100 percent;", "has Grid ticked at 100 percent;"),
+    ("text (D-10): the SOC target of the other rows is not told", "every other row has the Grid box NOT ticked AND an SOC target of 0 percent.", "every other row has the Grid box NOT ticked."),
+    ("text (D-10): the warning not to untick the Grid box of the night charge row is removed", "Do not untick the Grid box on the night charge row (it would switch off the cheap night charge) and leave its SOC target at 100.", "Untick every Grid box."),
     ("text: the Dump page is not named", "open the System1 tab.", "open the settings."),
     ("text: the box Limit to Load Only is told as ticked", "Limit to Load Only NOT ticked. Fix any box", "Limit to Load Only ticked. Fix any box"),
     ("wording: the header goes back to the vendor app", "At the inverter DISPLAY, not in the vendor app", "In the inverter's vendor app"),

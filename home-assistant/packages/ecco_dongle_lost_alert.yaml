@@ -42,9 +42,12 @@
 # (C20-L02, MEASURED in a lab run on a real core: a reload does not re-create an automation whose text is unchanged, and its countdown ended in the notice as usual).
 #
 # THE WORDS TO THE OWNER (the manual fallback). At the inverter DISPLAY, not in the vendor app (the original Wi-Fi logger stick that served the app was retired, owner 14 Dec 2026, and ECCO is the only external manager, so the app has had no
-# link to the inverter since 13 Dec 2026). The words are the FINAL EMERGENCY WORDING of 26 Dec 2026, read from the owner's photographs of his own inverter (the same facts as the alarms of ecco_alerts.yaml): tap the gear
-# icon, then SYSTEM MODE; for a Dump to Grid open the System1 tab (the export page: Zero Export and Solar Export ticked, Limit to Load Only NOT ticked; this stops a forced export); for Free Power open the System2 tab (the timer
-# table: only the night charge row has Grid ticked, at 100 percent, every other row 0 percent with nothing ticked; this ends the forced charge). The project's own select options Allow Export, Essentials and Zero Export
+# link to the inverter since 13 Dec 2026). The words are the FINAL EMERGENCY WORDING of 26 Dec 2026 (owner decision D-10 of 26 Dec ~17:00 UTC), read from the owner's photographs of his own inverter (the same facts as the alarms of
+# ecco_alerts.yaml): tap the gear
+# icon, then SYSTEM MODE; for a Dump to Grid open the System1 tab (the export page: the NORMAL setting is Zero Export and Solar Export ticked, Limit to Load Only NOT ticked; the notice says that this
+# restores the normal solar-export setting, that solar export stays on and that it is not an export-off switch); for Free Power open the System2 tab (the timer table: two different things are named separately, the Grid box, ticked
+# or NOT ticked, and the SOC target, a percent figure; the night charge row has the Grid box ticked AND an SOC target of 100 percent, every other row the Grid box NOT ticked AND an SOC target of 0 percent; the Grid box of the night charge
+# row is not to be unticked, it would switch off the cheap night charge). The project's own select options Allow Export, Essentials and Zero Export
 # (register 244) are not screen words and never appear in this text. With the R1 firmware a dongle that is alive but has lost Home Assistant does NOT restart
 # itself while a lease is open (ESPHome's 15 minute restart is switched off): after 5 minutes without Home Assistant it stops grid charging by itself (the dead-man), and the lease's
 # own guards keep running. The notification clears itself when the dongle's telemetry returns.
@@ -152,9 +155,11 @@ automation:
             A {{ which }} lease (or the restore it still owes) was reported when the dongle's data stopped, and the dongle has not come back for 5 minutes. The firmware guards that end a lease (its end time, its
             watchdog and, for a Dump to Grid, the Stop SOC check every 15 seconds) run on the dongle: if it is dead, cut off or cannot read the inverter, NO FIRMWARE GUARD MAY BE RUNNING.
             For a Dump to Grid the export then continues with no Stop SOC: only the inverter's own shutdown SOC remains. For Free Power the grid charge to 100 percent continues in every slot
-            until the lease ends. What you can do, on the inverter: tap the gear icon, then SYSTEM MODE. For a Dump to Grid (this stops a forced export) open the System1 tab. It should look like this: Zero Export ticked, Solar Export ticked,
-            Limit to Load Only NOT ticked. Fix any box that differs, then press OK. Do not tick Limit to Load Only: it would stop the battery feeding the house. For Free Power (this ends a forced charge) open the System2 tab.
-            It should look like this: Use Timer ticked, only the night charge row has Grid ticked, at 100 percent, and every other row is 0 percent with nothing ticked. Fix any row that differs, then press OK. With the R1 firmware a dongle that is alive but has lost Home Assistant does not restart itself while a lease is open (the old restart after 15 minutes is switched off):
+            until the lease ends. What you can do, on the inverter: tap the gear icon, then SYSTEM MODE. For a Dump to Grid open the System1 tab. This puts your normal solar-export setting back: solar export stays on, and it is not an export-off switch.
+            It should look like this: Zero Export ticked, Solar Export ticked, Limit to Load Only NOT ticked. Fix any box that differs, then press OK. Do not tick Limit to Load Only: it would stop the battery feeding the house.
+            For Free Power open the System2 tab. Two different things are shown on each row, and they are never the same: the Grid box (ticked or NOT ticked) and the SOC target (a percent figure). It should look like this: Use Timer ticked; the night charge row (00:30 to 05:30)
+            has the Grid box ticked AND an SOC target of 100 percent; every other row has the Grid box NOT ticked AND an SOC target of 0 percent. Do not untick the Grid box on the night charge row (it would switch off the cheap night charge) and leave its SOC target at 100.
+            Fix any row that differs, then press OK. With the R1 firmware a dongle that is alive but has lost Home Assistant does not restart itself while a lease is open (the old restart after 15 minutes is switched off):
             after 5 minutes without Home Assistant it stops grid charging by itself, and the lease's own guards keep running. This notice is
             informational: it changed nothing, and it clears itself when the dongle's telemetry returns.
 
