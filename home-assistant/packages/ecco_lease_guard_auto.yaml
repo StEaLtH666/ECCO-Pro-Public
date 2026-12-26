@@ -179,27 +179,28 @@ automation:
             {{ as_timestamp(ar.last_changed, 0) if (ar is not none and ar.state == 'off') else 0 }}
           press_after_off: "{{ armed_off_ts > 0 and press_ts > armed_off_ts + 1 }}"
           press_ours: "{{ b_start > 0 and press_ts >= b_start - 60 and press_ts <= b_start + 1000 and (script_on or press_ts <= script_off_ts + 1) and not o_owner and not press_after_off }}"
-          # FPD-22: a start button whose time cannot be read, in a start that a restart interrupted (the restart note names this very booking), and an origin record that does not say OWNER: the script's own press
+          # A start that a restart interrupted (the restart note names this very booking). It only decides what is judged at a mark (skip_judge below); it never marks a run: a start button whose time cannot
+          # be read is NO proof of who pressed it (decision D-10 of 26 Dec, RSF3-1: press_unread_ours is gone)
           restart_seen: "{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'RESTART;' ~ b_start }}"
           # P96SF-1 and P96SF-2 (round 6): a lease that the guard saw start in this booking with a READABLE start-button time that was not the script's (an owner's own run after an automatic start that failed
           # inside its transaction) is REMEMBERED for this booking (the note FOREIGN;<start>, kept across a restart and a link drop). Round 7 (SF2-R1): the same note is written when the press is MADE (the automation
           # ecco_lease_guard_auto_press_foreign), so a run whose lease is first read after a link drop, with the start button still unavailable, is never taken for the script's. The guard's text helper holds one note at a
-          # time, so while this note stands restart_seen (above) is false and press_unread_ours cannot be true; the marks below also test foreign_seen themselves, for a start-button time that is readable again after a restart.
+          # time, so while this note stands restart_seen (above) is false; the marks below also test foreign_seen themselves, for a start-button time that is readable again after a restart.
           foreign_seen: "{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'FOREIGN;' ~ b_start }}"
-          press_unread_ours: "{{ b_start > 0 and press_unread and restart_seen and not o_owner }}"
           boot_ts: >-
             {%- set bp = states.sensor.ecco_auto_boot_probe -%}
             {{ as_timestamp(bp.last_changed, 0) if bp is not none else 0 }}
           mark_now: "{{ trigger.id == 'lease' and in_window and ((b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto) or (b_status == 'STARTING' and press_ours and not foreign_seen)) }}"
-          # FPD-22 (round 5): the mark is tried AGAIN at every minute tick while the booking says STARTING and the lease reads on (a start button that could not be read at the lease edge), and at the lease
-          # edge also for an unreadable start button in a start a restart interrupted. A mark made at a tick judges the standing reasons as the lease edge does (late_mark).
+          # FPD-22 (round 5): the mark is tried AGAIN at every minute tick while the booking says STARTING and the lease reads on (a start button that could not be read at the lease edge). Only a READABLE press time
+          # that proves the script's own press marks (decision D-10, RSF3-1: an unreadable time marks nothing, at the edge or at a tick, whatever the restart note says). A mark made at a tick judges the standing
+          # reasons as the lease edge does (late_mark).
           lease_on_now: "{{ is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') }}"
           # SF2-R5: the press TIME ITSELF shows that the press was not the script's: made after the start script finished, after the armed helper turned off, or later than the script presses. The origin record
           # alone (o_owner) is not such evidence: while only it blocks the mark the run stays unmarked and the minute tick looks again.
           press_not_script: "{{ (not script_on and press_ts > script_off_ts + 1) or press_after_off or press_ts > b_start + 1000 }}"
           # P96SF-1/2: the lease reads on, the booking says STARTING and the start button's time is READABLE and was made in this booking's window, but its time shows that it is not the start script's: remember it (written below, once)
           foreign_now: "{{ b_start > 0 and lease_on_now and in_window and b_status == 'STARTING' and not press_unread and press_ts >= b_start - 60 and press_not_script and not foreign_seen }}"
-          mark_late: "{{ lease_on_now and in_window and b_status == 'STARTING' and not foreign_seen and ((trigger.id == 'tick' and press_ours) or (trigger.id in ['lease', 'tick'] and press_unread_ours)) }}"
+          mark_late: "{{ lease_on_now and in_window and b_status == 'STARTING' and not foreign_seen and trigger.id == 'tick' and press_ours }}"
           late_mark: "{{ mark_late and trigger.id == 'tick' }}"
           mark_any: "{{ mark_now or mark_late }}"
           # a start that a Home Assistant restart interrupted (the press was made before this run of Home Assistant began, or the start automation below left its RESTART note for this booking while the mark said

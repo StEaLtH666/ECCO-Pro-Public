@@ -66,6 +66,8 @@ BOOKING = "input_text.ecco_auto_booking_free_power"
 ORIGIN_T = "input_text.ecco_auto_origin_free_power"
 PERM_RESULT = "input_text.ecco_auto_perm_result"
 HOLD = "sensor.ecco_plan_export_hold"
+REASON = "input_text.ecco_auto_guard_stop_reason_free_power"
+UNPROVEN = "ecco_lease_guard_auto_unproven"
 D0 = S.parse_local("2026-12-28 13:00:00")
 B = S.parse_local("2026-12-28 10:30:00")          # the booked start of the unit worlds
 ALL_PKGS = [FPS, GATE, PERM, EVID, SESS, GUARD, MSG]
@@ -446,10 +448,12 @@ for button in ("unknown", "unavailable"):
     for cause, cause_at in (("off", 60.0), ("off", 20.0), ("hold", 80.0)):
         r = restart_unknown_case(cause, cause_at, button=button)
         tag = f"[restart 6 s into the start, the start button reads {button} afterwards, {cause} at +{cause_at:g} s]"
-        check(f"{tag} the run is marked STARTED although the press time cannot be read (the restart note names this booking)", "STARTED" in r["hist"], str(r["hist"]))
-        check(f"{tag} End & Restore Now is pressed exactly once after the lease came on, and the run is over", r["after"] == 1 and r["ends"] == 1 and r["active"] == "off", f"{r['ends']} {r['after']} {r['active']}")
+        check(f"{tag} the run is NOT marked STARTED: a start button whose time cannot be read never proves who pressed it, whatever the restart note says (decision D-10, RSF3-1)", "STARTED" not in r["hist"] and r["booking"].startswith("STARTING;"), f"{r['hist']} {r['booking']}")
+        check(f"{tag} nothing is pressed (no End press) and the run goes on", r["ends"] == 0 and r["active"] == "on", f"{r['ends']} {r['active']}")
+        check(f"{tag} the owner is told that ECCO cannot prove yet that it started the run (it looks again every minute)",
+              UNPROVEN in r["w"].notifications and "cannot prove yet" in r["w"].notifications[UNPROVEN]["message"] and "looks again every minute" in r["w"].notifications[UNPROVEN]["message"], str(list(r["w"].notifications)))
 r = restart_unknown_case(None, 0.0)
-check("[restart 6 s into the start, the start button reads unknown, nothing else wrong] a restart ends nothing by itself: no End press, the run is marked and judged", r["ends"] == 0 and "STARTED" in r["hist"] and r["booking"].startswith("JUDGED;"), f"{r['ends']} {r['hist']} {r['booking']}")
+check("[restart 6 s into the start, the start button reads unknown, nothing else wrong] a restart ends nothing by itself and an unreadable time marks nothing: no End press, never marked STARTED", r["ends"] == 0 and "STARTED" not in r["hist"] and r["booking"].startswith("STARTING;"), f"{r['ends']} {r['hist']} {r['booking']}")
 # an unreadable button WITHOUT a restart note and an owner's booking are never taken for the script's
 w, ha, d = uworld(origin="owner")
 w.set(STARTBTN, "unknown")
@@ -555,10 +559,6 @@ check("the comments of the Off script no longer say that nothing will end a run 
 
 # ===========================================================================================================================
 print("[6] an owner's own run is never taken for ECCO's, and never left alone silently (P96SF-1, P96SF-2); a tick mark judges the price (P96SF-4)")
-REASON = "input_text.ecco_auto_guard_stop_reason_free_power"
-UNPROVEN = "ecco_lease_guard_auto_unproven"
-
-
 def restart_real(w, ha, pkgs, down_for=10.0):
     """restart(), and the entities Home Assistant creates again at a start get that start as their last change (the start script, the armed helper): the older tests keep the old time, which
     flatters the guard (a press from before the restart is then never later than the script's last change). Used where the difference matters."""
@@ -956,6 +956,60 @@ check("[D-7] no notice outside the booking's window (the lease reads on after it
 
 
 # ===========================================================================================================================
+print("[7b] round 8 (decision D-10, RSF3-1): a start button whose time cannot be read NEVER marks a run as ECCO's; the owner is told; a readable time later still proves the script's own press")
+
+
+def owner_press_in_restart(button="unavailable", pkgs=None, hold=True):
+    """RSF3-1 (the chain of the review, reproduced): the automatic start fails inside its transaction, Home Assistant restarts, the owner presses the dongle's start button at 33 s WHILE Home Assistant is
+    down, and the start button then reads `button` (unavailable or unknown) and keeps reading it. The booking says STARTING and a restart note names it. A hold is set later."""
+    w, ha, d = eworld(6.0, pkgs=pkgs)
+    d.outcome = "capture_failed"
+    P0 = to_press(w, d)
+    w.at(P0 + 20.0, lambda: setattr(d, "outcome", "ok"))
+    owner_start(w, d, P0 + 33.0)
+    w.run_until(P0 + 28.0)
+    ha2 = restart(w, ha, pkgs or PKG_LIST, 10.0)
+    d.button_last[S.E_PRESS] = None
+    w.set(STARTBTN, button)
+    w.run_until(P0 + 150.0)
+    if hold:
+        w.set(HOLD, "held")
+    w.run_until(T.local("13:30"))
+    return dict(w=w, ha=ha2, d=d, P0=P0, ends=len(d.end_presses), hist=status_path(w), active=w.state(ACTIVE), booking=w.state(BOOKING), starts=d.successes,
+                pending=w.state("input_boolean.ecco_auto_guard_stop_pending_free_power"))
+
+
+def own_run_button_back(pkgs=None):
+    """ECCO's own start, interrupted by a restart; the start button reads unknown for a while and then comes back READABLE with the script's own press time (made before this Home Assistant run began): a
+    readable time proves the press, so the run is marked at the next minute tick (only the owner's Off is judged at that mark, as for any start a restart interrupted) and a hold set afterwards ends it once."""
+    w, ha, d = eworld(40.0, pkgs=pkgs)
+    P0 = to_press(w, d)
+    d.set_offline(P0 + 6.0, P0 + 16.5)
+    w.run_until(P0 + 6.0)
+    ha2 = restart(w, ha, pkgs or PKG_LIST, 10.0)
+    w.at(P0 + 17.0, lambda: w.set(STARTBTN, "unknown"))
+    w.run_until(P0 + 100.0)
+    before = (status_path(w), len(d.end_presses))
+    w.set(STARTBTN, S.local_str(P0))
+    w.run_until(P0 + 170.0)
+    marked = "STARTED" in status_path(w)
+    w.set(HOLD, "held")
+    w.run_until(T.local("13:30"))
+    return dict(w=w, d=d, before=before, marked=marked, ends=len(d.end_presses), active=w.state(ACTIVE), notices=list(w.notifications))
+
+
+for button in ("unavailable", "unknown"):
+    r = owner_press_in_restart(button)
+    tag = f"[the automatic start fails, Home Assistant restarts, the owner presses the dongle's start button at 33 s while it is down, the start button reads {button} from then on, a hold at +150 s]"
+    check(f"{tag} (setup) the owner's run is going on and the booking still says STARTING", r["starts"] == 1 and r["active"] == "on" and r["booking"].startswith("STARTING;"), f"{r['starts']} {r['active']} {r['booking']}")
+    check(f"{tag} the owner's run is NOT marked STARTED, no End is pressed and no stop stays pending", "STARTED" not in r["hist"] and r["ends"] == 0 and r["active"] == "on" and r["pending"] == "off", f"{r['hist']} {r['ends']} {r['active']} {r['pending']}")
+    check(f"{tag} the owner is told that ECCO cannot prove yet that it started the run, and that he can end it himself", UNPROVEN in r["w"].notifications and "cannot prove yet" in notice_text(r["w"]) and "END FREE POWER - RESTORE NOW" in notice_text(r["w"]), notice_text(r["w"])[:90])
+r = own_run_button_back()
+check("[ECCO's own start interrupted by a restart, the start button unreadable at first] while the time is unreadable the run is not marked and nothing is pressed", r["before"] == (["STARTING"], 0), str(r["before"]))
+check("[... the start button comes back readable with the script's own press time] the run is then marked STARTED at the next minute tick, and a hold set afterwards ends it once", r["marked"] and r["ends"] == 1 and r["active"] == "off", f"{r['marked']} {r['ends']} {r['active']}")
+
+
+# ===========================================================================================================================
 print("[8] mutation: each new rule is needed")
 
 
@@ -985,12 +1039,12 @@ def case_22_tick(pk, bad):
 
 
 def case_22_unread(pk, bad):
-    r = restart_unknown_case("off", 60.0, pkgs=pk)
-    if r["after"] != 1:
-        bad.append("FPD-22 an unreadable start button after a restart leaves the run unmarked")
-    r = restart_unknown_case("hold", 80.0, pkgs=pk)
-    if r["after"] != 1:
-        bad.append("FPD-22 a hold after a restart with an unreadable button does not end the run")
+    for cause, cause_at in (("off", 60.0), ("hold", 80.0)):
+        r = restart_unknown_case(cause, cause_at, pkgs=pk)
+        if r["ends"] != 0 or "STARTED" in r["hist"] or r["active"] != "on":
+            bad.append("RSF3-1 an unreadable start button after a restart marks the run as ECCO's (decision D-10)")
+        elif UNPROVEN not in r["w"].notifications:
+            bad.append("RSF3-1 the owner is not told about a run whose start button cannot be read")
     w, ha, d = uworld(guard=pk[5], perm_pkg=pk[2])            # no restart note: an unreadable start button is NOT the script's
     w.set(STARTBTN, "unknown")
     w.set(SCRIPT, "off")
@@ -1030,15 +1084,15 @@ def case_sf4(pk, bad):
 
 def case_22_other_note(pk, bad):
     w, ha, d = uworld(guard=pk[5], perm_pkg=pk[2])
-    w.set(STARTBTN, "unknown")
+    pressed(w)
     w.set(SCRIPT, "off")
     run(w, 20)
     w.set(REASON, f"RESTART;{int(B) + 7200}")             # the restart note of ANOTHER booking
-    lease_on(w)
     w.set(HOLD, "held")
-    run(w, 150)
-    if d.presses != 0 or not w.state(BOOKING).startswith("STARTING;"):
-        bad.append("P96SF-5 the restart note of another booking makes an unreadable start button the script's")
+    lease_on(w)
+    run(w, 30)
+    if d.presses != 1 or not w.state(BOOKING).startswith("STARTED;"):
+        bad.append("P96SF-5 the restart note of another booking makes the mark skip the judging of a hold")
 
 
 def case_22_owner(pk, bad):
@@ -1147,8 +1201,24 @@ def case_nwin(pk, bad):
         bad.append("D-7 a notice outside the booking's window")
 
 
+def case_rsf1(pk, bad):
+    for button in ("unavailable", "unknown"):
+        r = owner_press_in_restart(button, pkgs=pk)
+        if r["ends"] != 0 or "STARTED" in r["hist"] or r["pending"] != "off":
+            bad.append(f"RSF3-1 an owner's own press during a restart is taken for ECCO's ({button})")
+        elif UNPROVEN not in r["w"].notifications:
+            bad.append(f"RSF3-1 the owner is not told about his run that ECCO cannot prove is its own ({button})")
+
+
+def case_proof_back(pk, bad):
+    r = own_run_button_back(pkgs=pk)
+    if r["before"][1] != 0 or not r["marked"] or r["ends"] != 1:
+        bad.append("RSF3-1 control: a readable time that proves the script's own press no longer marks the run")
+
+
 CASES = {"20": case_20, "21": case_21, "22t": case_22_tick, "22u": case_22_unread, "sf1": case_sf1, "sf1r": case_sf1_readable, "sf2": case_sf2, "sf4": case_sf4,
          "22n": case_22_other_note, "22o": case_22_owner, "22w": case_22_window,
+         "rsf1": case_rsf1, "proofback": case_proof_back,
          "r1": case_r1, "ctl": case_ctl, "blip": case_blip, "r4": case_r4, "nd": case_nd, "nk": case_nk, "other": case_other, "edge": case_edge, "press": case_press, "armed": case_armed, "nwin": case_nwin}
 
 
@@ -1169,20 +1239,21 @@ check("control: the unmutated packages pass the whole battery", ctl == [], str(c
 GM = [
     ("a press after the armed helper turned off still counts (FPD-20)", "          press_after_off: \"{{ armed_off_ts > 0 and press_ts > armed_off_ts + 1 }}\"", "          press_after_off: \"{{ false }}\"", ("20", "edge")),
     ("the armed helper's off time is never read (FPD-20)", "{{ as_timestamp(ar.last_changed, 0) if (ar is not none and ar.state == 'off') else 0 }}", "{{ 0 }}", ("20", "edge")),
-    ("the mark is never retried at the minute tick (FPD-22)", "((trigger.id == 'tick' and press_ours) or", "((false and press_ours) or", ("22t",)),
+    ("the mark is never retried at the minute tick (FPD-22)", " and trigger.id == 'tick' and press_ours }}\"", " and false and press_ours }}\"", ("22t", "proofback")),
     ("a mark at the tick judges nothing (FPD-22)", "          late_mark: \"{{ mark_late and trigger.id == 'tick' }}\"", "          late_mark: \"{{ false }}\"", ("22t",)),
-    ("an unreadable start button is never the script's (FPD-22)", "          press_unread_ours: \"{{ b_start > 0 and press_unread and restart_seen and not o_owner }}\"", "          press_unread_ours: \"{{ false }}\"", ("22u",)),
-    ("an unreadable start button counts without a restart note (FPD-22)", "press_unread and restart_seen and not o_owner", "press_unread and not o_owner", ("22u",)),
+    ("press_unread_ours is back: an unreadable start button after a restart is the script's again (RSF3-1, D-10)", " and trigger.id == 'tick' and press_ours }}\"", " and ((trigger.id == 'tick' and press_ours) or (trigger.id in ['lease', 'tick'] and press_unread and restart_seen and not o_owner)) }}\"", ("22u", "rsf1")),
+    ("press_unread_ours is back at the minute tick only (RSF3-1, D-10)", " and trigger.id == 'tick' and press_ours }}\"", " and (trigger.id == 'tick' and (press_ours or (press_unread and restart_seen and not o_owner))) }}\"", ("22u", "rsf1")),
+    ("press_unread_ours is back without the owner's origin test (RSF3-1, D-10)", " and trigger.id == 'tick' and press_ours }}\"", " and ((trigger.id == 'tick' and press_ours) or (trigger.id in ['lease', 'tick'] and press_unread and restart_seen)) }}\"", ("22o",)),
+    ("press_unread_ours is back without the restart note (RSF3-1, D-10)", " and trigger.id == 'tick' and press_ours }}\"", " and ((trigger.id == 'tick' and press_ours) or (trigger.id in ['lease', 'tick'] and press_unread and not o_owner)) }}\"", ("22u",)),
     ("a rejected lease is never remembered (P96SF-1)", "                value_template: \"{{ foreign_now }}\"", "                value_template: \"{{ false }}\"", ("sf1", "sf2", "edge")),
     ("a rejected lease can still be marked at the lease edge (P96SF-1)", "and press_ours and not foreign_seen)) }}\"", "and press_ours)) }}\"", ("sf1r",)),
-    ("a rejected lease can still be marked at a minute tick (P96SF-1)", "b_status == 'STARTING' and not foreign_seen and ((trigger.id", "b_status == 'STARTING' and ((trigger.id", ("sf1r",)),
+    ("a rejected lease can still be marked at a minute tick (P96SF-1)", "b_status == 'STARTING' and not foreign_seen and trigger.id", "b_status == 'STARTING' and trigger.id", ("sf1r",)),
     ("the Home Assistant start wipes the rejected-lease note (P96SF-1)", " or rs == 'FOREIGN;' ~ (bk[2] | int(0))", "", ("sf1",)),
     ("the Home Assistant start overwrites the rejected-lease note with the restart note (P96SF-1)", " != 'FOREIGN;' ~ ((states('input_text.ecco_auto_booking_free_power').split(';') + ['', '', ''])[2] | int(0))", " != 'NONE;'", ("sf1",)),
     ("the owner is never told about a run ECCO leaves alone (P96SF-1)", "and age >= 60 and age < 120 }}", "and false }}", ("sf1",)),
     ("a mark at the minute tick does not judge the price (P96SF-4)", " or trigger.id == 'lease' or late_mark }}", " or trigger.id == 'lease' }}", ("sf4",)),
     ("a late mark outside the booking window (P96SF-5)", "mark_late: \"{{ lease_on_now and in_window and b_status", "mark_late: \"{{ lease_on_now and b_status", ("22w",)),
     ("a restart note of any booking is accepted (P96SF-5)", "restart_seen: \"{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'RESTART;' ~ b_start }}\"", "restart_seen: \"{{ states('input_text.ecco_auto_guard_stop_reason_free_power').startswith('RESTART;') }}\"", ("22n",)),
-    ("an unreadable start button counts for an owner's booking (P96SF-5)", "press_unread and restart_seen and not o_owner }}", "press_unread and restart_seen }}", ("22o",)),
     # round 7 (SF2-R6, decision D-7): the seven mutants of the new rules that survived the first battery of round 6
     ("no notice dismissal at the mark (D-7)", "                  notification_id: ecco_lease_guard_auto_unproven\n      # A RUN THE GUARD CANNOT PROVE", "                  notification_id: ecco_lease_guard_auto_unproven_x\n      # A RUN THE GUARD CANNOT PROVE", ("nd",)),
     ("the rejected-lease note is wiped at the end of a lease (D-7)", "(trigger.id == 'lease_off' and rs.startswith('RESTART;')) or rs == 'FOREIGN;' ~ (bk[2] | int(0))", "(trigger.id == 'lease_off' and rs.startswith('RESTART;')) or (trigger.id == 'start' and rs == 'FOREIGN;' ~ (bk[2] | int(0)))", ("nk",)),
