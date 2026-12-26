@@ -413,11 +413,15 @@ class StoredTrust:
         self.calls = 0
         self.scored_runs = 0
         self.weak_sources: tuple[str, ...] = ()      # the sources the last verdict named as weak (R3B-SC-2)
+        self._decision_weak: tuple[str, ...] = ()
 
     def decision(self, inputs: Any, day: date, now: datetime) -> strust.DecisionDay:
         """The decision day's own conditions. The forecast's age is the OLDEST age among the sources that have a forecast for the day (review
-        SC-2): a second source that stopped updating can never vouch for a fresh first one."""
-        return self._decision_parts(inputs, day, now)[0]
+        SC-2): a second source that stopped updating can never vouch for a fresh first one. The sources that count and rest on the state's write time only
+        (R3B-SC-2) are left in `_decision_weak` for the verdict's note; `__call__` resets it first, so a replaced `decision` can never leave a stale list."""
+        dd, weak = self._decision_parts(inputs, day, now)
+        self._decision_weak = weak
+        return dd
 
     def _decision_parts(self, inputs: Any, day: date, now: datetime) -> tuple[strust.DecisionDay, tuple[str, ...]]:
         """(the decision day, the names of the counted sources whose freshness rests on the state's write time only: R3B-SC-2)."""
@@ -460,7 +464,9 @@ class StoredTrust:
         if self._cache is None or self._cache[0] != key:
             self._cache = (key, scored_days(self.store, self.fmap, self.tz_name, day, self.lookback_days, now=now))
             self.scored_runs += 1
-        dd, weak = self._decision_parts(inputs, day, now)
+        self._decision_weak = ()
+        dd = self.decision(inputs, day, now)
+        weak = self._decision_weak
         verdict = strust.assess(self._cache[1], day, dd, stage=self.stage)
         self.weak_sources = weak
         # R3B-SC-2: the weakness is part of the output, never the label: a counted source with only the state's write time as proof is named in a note

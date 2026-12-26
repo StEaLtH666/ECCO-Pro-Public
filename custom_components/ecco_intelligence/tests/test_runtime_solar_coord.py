@@ -614,6 +614,14 @@ with tempfile.TemporaryDirectory() as d:
     finally:
         SC.weak_proof_note = mutant_note
     check("mutant: another note text is caught by the note checks above (the note is built by weak_proof_note and starts with the code)", not any(n.startswith(SC.WEAK_PROOF_CODE) for n in vmut.notes))
+    sav_decision = SC.StoredTrust.decision
+    SC.StoredTrust.decision = lambda self, inputs, day, now: ST.DecisionDay()           # the end-to-end mutants replace the decision hook: the verdict must follow it and name nothing stale
+    try:
+        vrep = prov7(inp7, day2)
+    finally:
+        SC.StoredTrust.decision = sav_decision
+    check("a replaced decision hook is used by the verdict, and leaves no stale weak list or note behind", prov7.weak_sources == () and not any(n.startswith(SC.WEAK_PROOF_CODE) for n in vrep.notes)
+          and SC.StoredTrust.decision is sav_decision)
     store.close()
 
 section("the engine's provider switch")
