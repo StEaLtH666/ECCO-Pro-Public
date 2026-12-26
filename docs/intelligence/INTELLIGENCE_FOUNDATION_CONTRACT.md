@@ -312,7 +312,7 @@ whole window is still free; a restart also writes each resumed-at time before it
 Round 3 (26 Dec 2026, offline, nothing installed): the run keeps its identity from the PRESS of the start button, not from the moment the dongle's lease reads active. The booking record moves BOOKED -> STARTING
 (written at the press, by the lease guard, only for the schedule's own start script and only for a booking the arranger made) -> STARTED (the lease turns on) -> JUDGED, and a start that ends with no lease at all
 goes back to BOOKED only on proof (round 4, below), so an owner's own run a few minutes later is never taken for the arranger's. An Off tapped, a hold set, or a lost setting seen in the seconds of a start (the armed helper and the origin record
-are cleared in that window by the Off, the schedule gate or a restart) is therefore kept and acted on the moment the lease is verified running, and the answer to the owner says ENDING while a start is under way. A lease that first reads on from unavailable after a short link drop in the start is marked too. The verdict of an automatic run never reads the shared
+are cleared in that window by the Off, the schedule gate or a restart) is therefore kept and acted on the moment the lease is verified running (a restart keeps an Off across the start but not a hold or a lost setting that came before it: round 5, below), and the answer to the owner says ENDING while a start is under way. A lease that first reads on from unavailable after a short link drop in the start is marked too. The verdict of an automatic run never reads the shared
 schedule text at its deadline: when a booking is disarmed at or after its start with nothing pressed, the outcome the schedule recorded then (BLOCKED, CANCELLED or MISSED) is stored once in the booking record
 (CANCELLED), so an owner who later arms and cancels his own run can no longer excuse a failed automatic start.
 
@@ -323,11 +323,19 @@ both off: a refusal at the gate, a start window that ended or retries that ended
 BLOCKED) is closed as CANCELLED (no verdict). An outcome that is not proven stays STARTING until its deadline, when the verdict judges it. (3) A lease is marked as the arranger's only if the press was the start
 script's own (the script is running, or the last press was made before it finished) and the origin record does not say OWNER, so an owner's own run a few seconds after a refused start is never ended. (4) A restart in the
 middle of a start keeps the mark: the run is marked STARTED when the lease comes on (also from unavailable); at that moment only the owner's explicit Off is judged (a restart ends nothing by itself), and any later Off,
-hold or lost setting ends it. The Off answer says ENDING for as long as the mark says STARTING. (5) The verdict of a run that never started says so in plain words, a refused start that a hold stopped is closed as
+hold or lost setting ends it. The Off answer says ENDING for as long as the mark says STARTING (round 5: unless the lease already reads on and the guard did not mark it, then it says CHECKING). (5) The verdict of a run that never started says so in plain words, a refused start that a hold stopped is closed as
 CANCELLED, and an owner's Off excuses a failed run only if it came while the run or its start attempt was going on (up to 2 minutes after the booked end, or 11 minutes after the booked start), not after. (6) The press
 check in the Free Power start script also treats an origin record that cannot be read as automatic while the arranger's booking record is BOOKED or STARTING for exactly the schedule's start. Left open on purpose: an
 owner who presses the start button himself in the seconds after the start script has finished and before the lease reads on is taken to be starting his own run (the dongle's own timer, dead-man and restore end it);
 a start whose outcome cannot be proven keeps the arranger from booking again until its deadline.
+
+Round 5 (26 Dec 2026, offline, nothing installed; review findings FPD-20 to FPD-24): (1) a press of the dongle's start button made after the armed helper turned off is never taken for the start script's (the script
+presses only while the schedule is armed); a raw press made while the schedule is still armed and the script retries a refused start cannot be told from the script's own and is still taken for it (stated open case,
+the settings are put back). (2) The Off answer says CHECKING, not ENDING, while the booking says STARTING and the lease already reads on: nothing is pending, the run is ended within a minute only if it is proved to be the
+arranger's, otherwise left alone. (3) The lease mark is tried again at every minute tick while the booking says STARTING and the lease reads on, and a mark made at a tick judges the standing reasons as the lease edge does;
+an unreadable start button counts as the script's press only when the restart note names this booking and the origin record does not say OWNER. (4) A restart in the middle of a start: an Off is kept across a restart
+(the run is ended once); a hold or a lost setting that came before the restart is not, so the owner sets it again or taps Off. (5) The offline model of the dongle makes the start and end buttons unavailable during a link drop
+and brings them back with their last press time, before the lease flag or after it; which order the real Home Assistant follows is an owed proof.
 
 **Blocker B5 (closed OFFLINE in round 3, 26 Dec 2026; the changed start script is not installed, and installing it is a separate owner decision).** The automatic gates are re-read by the schedule gate about once a
 minute. The Free Power start script (`home-assistant/packages/ecco_free_power_schedule.yaml`) now also requires, for an automatic booking (its origin record starts with AUTO;), `sensor.ecco_auto_origin_free_power`
