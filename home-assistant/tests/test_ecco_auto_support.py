@@ -239,6 +239,9 @@ class AutoDongle(S.Dongle):
             if self.active:
                 self.w.after(2.0, self._end)
             return
+        if entity == S.E_PRESS:
+            # Home Assistant's own button entity: its state is the time of the last press and it is written at the press, before the press reaches the device
+            self.w.set(S.E_PRESS, S.local_str(self.w.t))
         return self._press(entity, data)
 
     def _finish(self):

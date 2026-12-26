@@ -2,12 +2,23 @@
 # setting the run depends on is lost, the price stops being free (or cannot be read) at a half-hour, or the lease does not match the booking.
 #
 # NOT INSTALLED, NOT LIVE-PROVEN. Offline only. ONE guard, ONE press. It only ever presses the existing END FREE POWER - RESTORE NOW button, writes its own result text, one stop-pending helper pair and the
-# STARTED mark of the booking record, and raises persistent notifications. It never arms, starts, books or stages anything, never writes a register and never touches a schedule helper. It is a SOFT guard: it
+# STARTING and STARTED marks of the booking record, and raises persistent notifications. It never arms, starts, books or stages anything, never writes a register and never touches a schedule helper. It is a SOFT guard: it
 # runs in Home Assistant. If Home Assistant is lost, the dongle ends the run itself (its timer, its dead-man and its restore are unchanged and keep running).
 #
 # AN AUTOMATIC RUN ONLY (review finding FPD-2). The arranger's booking record (input_text.ecco_auto_booking_free_power: <status>;<number>;<start>;<end>;<power>;<minutes>;<source>) says what the booking
-# is: BOOKED (armed, waiting), STARTED, CANCELLED (disarmed before its start) or JUDGED (its verdict is in). THIS guard writes STARTED, once, at the moment a lease turns on FROM OFF inside the window of a BOOKED
-# booking (2 minutes before its start to 15 minutes after it) AND the origin record still says the arranger booked it (AUTO with the same start). From then on the booking is the run's identity and a
+# is: BOOKED (armed, waiting), STARTING (its start was pressed), STARTED, CANCELLED (disarmed before its start) or JUDGED (its verdict is in). THIS guard writes STARTING and STARTED.
+#
+# THE RUN KEEPS ITS IDENTITY FROM THE PRESS (review findings FPD-1-R and FPD-5-R). The origin record (AUTO;...) is cleared whenever the armed helper turns off, and the armed helper turns off for many reasons
+# in the seconds between the press of the start button and the moment the dongle's lease reads active (the owner's Off, the schedule gate, a restart): a run whose identity depended on the origin record
+# at the moment the lease turns on would then be unknown to this guard and nothing could end it but its own timer. So the identity is written AT THE PRESS, by the automation
+# ecco_lease_guard_auto_press_mark: when the Free Power start script (script.ecco_free_power_start_scheduled, running) presses the start button (or the dongle's operation flag rises) while the booking is BOOKED,
+# its start has come (30 seconds before it to 15 minutes after it), the schedule is armed for exactly that start and the origin record still says the arranger booked it (AUTO, same start), the record
+# moves BOOKED -> STARTING. From then on the booking record, not the origin record, is the run's identity. When the lease then turns on, STARTING becomes STARTED whatever the origin record says now
+# (it may have been cleared by an Off, by the gate or by a restart in between), and every reason below is judged at that moment; an Off, a hold or a lost setting seen in the seconds of a start is therefore
+# kept and acted on as soon as the lease is verified running. If the start ends WITHOUT a lease (the dongle refused it at its gate, the transaction failed: the start script has finished, the operation flag is
+# off and the lease is off) the mark goes back to BOOKED (automation ecco_lease_guard_auto_press_revert), so that an owner's own run a few minutes later is never taken for the arranger's; it also goes back to
+# BOOKED at every Home Assistant start. THE LEASE GUARD WRITES STARTED, once, at the moment a lease turns on FROM OFF inside the window of a STARTING booking, or of a BOOKED booking (2 minutes before its start
+# to 15 minutes after it) whose origin record still says the arranger booked it (AUTO with the same start; a start the guard never saw pressed). From then on the booking is the run's identity and a
 # blip of the dongle link does not change it. A run the owner armed (origin OWNER), a run with no booking, a booking that was cancelled (so an owner's own run at the same time is never taken for it) and a
 # stale record from an earlier day are never touched.
 #
@@ -111,13 +122,14 @@ automation:
           o: "{{ states('input_text.ecco_auto_origin_free_power').split(';') }}"
           o_auto: "{{ o | length == 6 and o[0] == 'AUTO' and (o[2] | int(0)) == b_start }}"
           in_window: "{{ b_start > 0 and b_end > b_start and nowt >= b_start - 120 and nowt <= b_end + 300 }}"
-      # THE STARTED MARK: written here (one writer, in order, before any reason is judged) when a lease turns on from OFF inside the window of a booking the arranger made.
+      # THE STARTED MARK: written here (one writer, in order, before any reason is judged) when a lease turns on inside the window of a booking the arranger made: a STARTING booking (its start was pressed,
+      # see the press mark below: the origin record is no longer needed) or a BOOKED one whose origin record still says the arranger booked it.
       - choose:
           - conditions:
               - condition: trigger
                 id: lease
               - condition: template
-                value_template: "{{ b_status == 'BOOKED' and in_window and nowt <= b_start + 900 and o_auto }}"
+                value_template: "{{ in_window and ((b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto) or b_status == 'STARTING') }}"
             sequence:
               - action: input_text.set_value
                 target:
@@ -302,3 +314,97 @@ automation:
           entity_id: input_text.ecco_auto_guard_stop_reason_free_power
         data:
           value: ""
+      # A press mark never survives a Home Assistant start: whatever was starting is judged afresh (the booking goes back to BOOKED, as if the press had not been seen).
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: start
+              - condition: template
+                value_template: "{{ states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_booking_free_power
+                data:
+                  value: "{{ 'BOOKED;' ~ (states('input_text.ecco_auto_booking_free_power').split(';')[1:] | join(';')) }}"
+
+  # THE PRESS MARK (review findings FPD-1-R and FPD-5-R): the run keeps its identity from the moment its start is PRESSED. Writes only the status word of the booking record (BOOKED -> STARTING).
+  # Conditions, all read at the press: the Free Power start script is running (the press is the schedule's own: the owner's Charge Battery path presses the same button and never counts), the schedule is
+  # armed, the booking record says BOOKED with a start that has come (30 seconds before it to 15 minutes after it), the schedule's start is exactly the booked start, and the origin record still says the
+  # arranger booked it (AUTO with the same start; an owner's own booking carries OWNER and is never marked). A button press that is not fresh (a reconnect that brings back an old press time) is ignored.
+  - id: ecco_lease_guard_auto_press_mark
+    alias: "ECCO - Lease guard: an automatic booking is marked STARTING at the moment its start is pressed"
+    description: >-
+      Writes BOOKED -> STARTING in the booking record when the Free Power start script presses the start button (or the dongle's operation flag rises) for a booking the arranger made, so that the run keeps
+      its identity whatever happens to the armed helper and the origin record before the lease reads active. Presses nothing, arms nothing.
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: button.ecco_clock_dongle_start_free_power_charge_now
+        id: press
+      - trigger: state
+        entity_id: binary_sensor.ecco_clock_dongle_free_power_operation_in_progress
+        to: "on"
+        id: operation
+    conditions:
+      - condition: state
+        entity_id: script.ecco_free_power_start_scheduled
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.ecco_free_power_schedule_armed
+        state: "on"
+      - condition: template
+        value_template: >-
+          {%- set b = states('input_text.ecco_auto_booking_free_power').split(';') -%}
+          {%- set o = states('input_text.ecco_auto_origin_free_power').split(';') -%}
+          {%- set bs = (b[2] | int(0)) if b | length == 7 else 0 -%}
+          {%- set nowt = as_timestamp(now()) -%}
+          {%- set pr = as_timestamp(trigger.to_state.state, 0) if trigger.id == 'press' else nowt -%}
+          {{ b | length == 7 and b[0] == 'BOOKED' and bs > 0 and nowt >= bs - 30 and nowt <= bs + 900
+             and (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0)) == bs
+             and o | length == 6 and o[0] == 'AUTO' and (o[2] | int(0)) == bs
+             and (nowt - pr) <= 30 and (pr - nowt) <= 5 }}
+    actions:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_auto_booking_free_power
+        data:
+          value: "{{ 'STARTING;' ~ (states('input_text.ecco_auto_booking_free_power').split(';')[1:] | join(';')) }}"
+
+  # A start that ended with NO lease is not a run: when the start script has finished, the operation flag is off and the lease is off (read again 10 seconds later: the firmware raises the lease
+  # before it clears the operation flag, and a late publication must not lose a real run) the press mark goes back to BOOKED. An owner's own run a few minutes later is then never taken for it.
+  - id: ecco_lease_guard_auto_press_revert
+    alias: "ECCO - Lease guard: a start that ended with no lease is not a run (STARTING goes back to BOOKED)"
+    description: >-
+      Writes STARTING -> BOOKED in the booking record when the start script has finished and neither the operation flag nor the lease is on. Presses nothing, arms nothing.
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: script.ecco_free_power_start_scheduled
+        to: "off"
+        id: script_off
+      - trigger: state
+        entity_id: binary_sensor.ecco_clock_dongle_free_power_operation_in_progress
+        to: "off"
+        id: operation_off
+    conditions:
+      - condition: template
+        value_template: "{{ states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') }}"
+    actions:
+      - delay:
+          seconds: 10
+      - condition: template
+        value_template: >-
+          {{ states('input_text.ecco_auto_booking_free_power').startswith('STARTING;')
+             and is_state('script.ecco_free_power_start_scheduled', 'off')
+             and is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off')
+             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_auto_booking_free_power
+        data:
+          value: "{{ 'BOOKED;' ~ (states('input_text.ecco_auto_booking_free_power').split(';')[1:] | join(';')) }}"

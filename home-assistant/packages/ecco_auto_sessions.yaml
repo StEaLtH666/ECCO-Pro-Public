@@ -38,9 +38,10 @@
 # AUTO_NOT_READY and the schedule gate disarms the booking within about a minute. After the run has started the lease guard takes over the price, half-hour by half-hour.
 #
 # THE BOOKING RECORD (input_text.ecco_auto_booking_free_power) is the run's identity: BOOKED;<number>;<start>;<end>;<power>;<minutes>;<source> is written right after the arm, and only if the schedule's own validator left
-# the booking armed. Its first word then moves BOOKED -> STARTED (the lease guard, when the lease turns on from off inside its window and the origin still says the arranger booked it) -> JUDGED (the verdict
-# watcher, ecco_auto_messages.yaml), or BOOKED -> CANCELLED (this file: a disarm before the start). The arranger books nothing while the record says BOOKED or STARTED (PREVIOUS_RUN_NOT_JUDGED): every run gets
-# exactly one verdict first. Install ecco_auto_messages.yaml WITH this file: without its verdict watcher the arranger books one run and then waits.
+# the booking armed. Its first word then moves BOOKED -> STARTING (the lease guard, at the press of the start button: the run keeps its identity from the press, whatever happens to the armed helper and the
+# origin record in the seconds of a start) -> STARTED (the lease guard, when the lease turns on) -> JUDGED (the verdict watcher, ecco_auto_messages.yaml), or BOOKED -> CANCELLED (this file: a disarm before the
+# start). The arranger books nothing while the record says BOOKED, STARTING or STARTED (PREVIOUS_RUN_NOT_JUDGED): every run
+# gets exactly one verdict first. Install ecco_auto_messages.yaml WITH this file: without its verdict watcher the arranger books one run and then waits.
 #
 # THE DAY A RUN IS COUNTED ON is the LOCAL DATE OF ITS START (review finding FPD-3), not the day it is booked: the permission package keeps two dated counters (today and tomorrow), the plan checks the counters of
 # the day each candidate would run on, offers no run beyond tomorrow, and a run booked at 20:05 for 00:00 uses up tomorrow's day, not today's. The permission's end is a limit too (FPD-8): a run is planned only
@@ -376,7 +377,7 @@ script:
             {%- if not is_state('sensor.ecco_auto_permission_free_power', 'VALID') -%}PERMISSION_NOT_VALID
             {%- elif not is_state('sensor.ecco_auto_ready_free_power', 'READY') -%}NOT_READY_{{ states('sensor.ecco_auto_ready_free_power') }}
             {%- elif not is_state('input_boolean.ecco_free_power_schedule_armed', 'off') -%}OWNER_BOOKING_OR_UNREADABLE
-            {%- elif states('input_text.ecco_auto_booking_free_power').startswith(('BOOKED;', 'STARTED;')) -%}PREVIOUS_RUN_NOT_JUDGED
+            {%- elif states('input_text.ecco_auto_booking_free_power').startswith(('BOOKED;', 'STARTING;', 'STARTED;')) -%}PREVIOUS_RUN_NOT_JUDGED
             {%- elif not (pp | length == 5 and pp[0] == 'PLAN' and start_ts > 0 and mins > 0 and power > 0) -%}NO_PLAN_{{ plan[:30] }}
             {%- elif dump_near -%}DUMP_BOOKING_WITHIN_30_MIN
             {%- endif -%}

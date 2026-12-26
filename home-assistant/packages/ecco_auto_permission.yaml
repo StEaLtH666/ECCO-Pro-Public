@@ -58,8 +58,9 @@
 #   script.ecco_auto_perm_give     owner only, a SECOND tap: needs a proposal made by the owner within the last 2 minutes and the evidence record LEFT_ALONE on this firmware. Gives exactly the
 #                                  proposal. Dump to Grid is refused (DUMP_PARKED): its arranger gates are stubs until the intelligence supplies the surplus-first inputs and an independent review closes.
 #   script.ecco_auto_perm_off      ANYONE (an automation, a card, a phone tap). Order: permission off, then an AUTO booking is disarmed. A running automatic run is ended by the guard
-#                                  (ecco_lease_guard_auto.yaml) when it sees the permission go off (it keeps trying every minute until it has pressed End once; while a run is going on the answer
-#                                  says ENDING, never a plain OK). An OWNER booking is never touched.
+#                                  (ecco_lease_guard_auto.yaml) when it sees the permission go off (it keeps trying every minute until it has pressed End once; while a run is going on, or its
+#                                  start is under way (the booking record says STARTING from the press of the start button), the answer says ENDING, never a plain OK). Disarming the booking
+#                                  never makes a pressed start unknown to the guard: its identity is the booking record, not the origin record (review finding FPD-1-R). An OWNER booking is never touched.
 #   script.ecco_auto_perm_resume   owner only, confirm true. Valid only while the permission is on and not expired and the evidence is LEFT_ALONE. It marks the WHOLE DAY as used (review M15: the
 #                                  day counters are only as fresh as the last saved snapshot, so no automatic run follows a Resume on the same day).
 #   script.ecco_auto_perm_count_run  anyone: adds one run and its energy to today's counters (only ever restrictive). The arranger calls it BEFORE it books (gate G23): a failed run still uses the day.
@@ -705,19 +706,28 @@ script:
                 data:
                   value: "{{ (stamp ~ ' OFF by ' ~ who[:12] ~ ' | ' ~ states('input_text.ecco_auto_perm_free_power_ledger'))[:255] }}"
               # A run ECCO booked that is going on right now is being ENDED, not finished: the guard presses End & Restore Now as soon as the dongle confirms the run is verified running, and keeps
-              # trying every minute until it has (review finding FPD-1). Until the dongle says the settings are back, the answer says ENDING, never a plain OK.
+              # trying every minute until it has (review finding FPD-1). Until the dongle says the settings are back, the answer says ENDING, never a plain OK. A start that is UNDER WAY counts too
+              # (review finding FPD-1-R): the booking record says STARTING from the press of the start button (ecco_lease_guard_auto.yaml), and while the start script is still running, the dongle's operation
+              # flag is on or the lease reads on or cannot be read, the run may be about to exist: the guard ends it the moment the lease is verified running.
               - choose:
                   - conditions:
                       - condition: template
                         value_template: >-
-                          {{ states('input_text.ecco_auto_booking_free_power').startswith('STARTED;')
-                             and not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}
+                          {{ (states('input_text.ecco_auto_booking_free_power').startswith('STARTED;')
+                              and not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off'))
+                             or (states('input_text.ecco_auto_booking_free_power').startswith('STARTING;')
+                                 and (is_state('script.ecco_free_power_start_scheduled', 'on')
+                                      or not is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off')
+                                      or not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off'))) }}
                     sequence:
                       - action: input_text.set_value
                         target:
                           entity_id: input_text.ecco_auto_perm_result
                         data:
-                          value: "ENDING - the Free Power permission is OFF and the automatic run that is going on is being ended: End & Restore Now is pressed as soon as the dongle confirms the run, and it is not finished until the status says your settings are restored"
+                          value: >-
+                            {{ ('ENDING - the Free Power permission is OFF and an automatic run is starting: it is ended the moment the dongle confirms it is running (End & Restore Now, pressed once), and it is not finished until the status says your settings are restored'
+                                if states('input_text.ecco_auto_booking_free_power').startswith('STARTING;')
+                                else 'ENDING - the Free Power permission is OFF and the automatic run that is going on is being ended: End & Restore Now is pressed as soon as the dongle confirms the run, and it is not finished until the status says your settings are restored') }}
                 default:
                   - action: input_text.set_value
                     target:

@@ -309,6 +309,11 @@ so that an owner's own run at the same time is never taken for it; every booking
 books nothing until the previous run has its verdict; a run is counted on the day it STARTS (two dated counters), and the permission's end is a limit of the plan; a booked price run stays booked only while its
 whole window is still free; a restart also writes each resumed-at time before its given-at time, so a host that boots with a wrong clock cannot turn a permission valid by itself.
 
+Round 3 (26 Dec 2026, offline, nothing installed): the run keeps its identity from the PRESS of the start button, not from the moment the dongle's lease reads active. The booking record moves BOOKED -> STARTING
+(written at the press, by the lease guard, only for the schedule's own start script and only for a booking the arranger made) -> STARTED (the lease turns on) -> JUDGED, and a start that ends with no lease at all
+goes back to BOOKED, so an owner's own run a few minutes later is never taken for the arranger's. An Off tapped, a hold set, or a lost setting seen in the seconds of a start (the armed helper and the origin record
+are cleared in that window by the Off, the schedule gate or a restart) is therefore kept and acted on the moment the lease is verified running, and the answer to the owner says ENDING while a start is under way.
+
 **Open blocker B5 (still open; it must be closed before this rule is accepted for stage 2).** The automatic gates are re-read by the schedule gate about once a minute, not at the moment of the press: the
 Free Power start script (`home-assistant/packages/ecco_free_power_schedule.yaml`, which this work item did not change) re-reads only its own switch, staged values and charge limit just before it presses. A
 reason that appears in the last seconds before a start can therefore let the run start; the lease guard then ENDS it (permission, hold, a lost setting, a price that is no longer free, a mismatch), but only after

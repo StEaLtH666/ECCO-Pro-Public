@@ -17,7 +17,7 @@
 #
 # THE VERDICT (also written to the evidence record with script.ecco_auto_ev_record_run, origin AUTO). EVERY automatic booking gets EXACTLY ONE verdict (review finding FPD-4), judged by the booking record of
 # ecco_auto_sessions.yaml, not only by the lease edge. When the Free Power lease turns OFF (from on, or from unknown or unavailable: a link drop at the end of the run) while the booking says STARTED (the lease guard
-# marks it), the watcher waits up to 60 seconds for the dongle's status to say the settings were put back. A booking that is still BOOKED or STARTED 15 minutes after its booked end is judged then, with no waiting: a
+# marks it), the watcher waits up to 60 seconds for the dongle's status to say the settings were put back. A booking that is still BOOKED, STARTING or STARTED 15 minutes after its booked end is judged then, with no waiting: a
 # start the dongle refused, a run whose end was never seen, a lease that is still on. The run is CLEAN only when ALL of these hold: the status says RESTORED OK (or RESTORE VERIFIED); the recovery latch reads off;
 # no snapshot or operation flag is left on; the lease reads off and turned off within 3 minutes of the booked end. A permission the owner switched OFF is the owner's own act and records nothing; a booking
 # that was CANCELLED before its start, or a start that the gate or the owner stopped before the press (the schedule's own result says BLOCKED, CANCELLED or MISSED), is closed with no verdict. Anything else, or
@@ -141,7 +141,7 @@ automation:
   # The verdict of an automatic run (review finding FPD-4). Judged BY BOOKING, not only by the lease edge: exactly one verdict per run, recorded when the booking's status moves to JUDGED.
   #   lease_off    the lease turns OFF from ON while the booking says STARTED (the lease guard marks it): judged after the restore has had up to 60 seconds to be confirmed
   #   lease_back   the lease reads OFF again after being unknown or unavailable (a link drop at the end of the run): the same judgement
-  #   deadline     every minute: a booking that is still BOOKED or STARTED more than 15 minutes after its booked end has no verdict yet: a start that was refused or failed, a run whose end was never seen, a
+  #   deadline     every minute: a booking that is still BOOKED, STARTING or STARTED more than 15 minutes after its booked end has no verdict yet: a start that was refused or failed, a run whose end was never seen, a
   #                lease that is still on. It is judged then. Only these are exempt: a booking that was CANCELLED before its start, a permission the owner switched OFF (his own act), and a start
   #                that the gate or the owner stopped before the press (the schedule's own result says BLOCKED, CANCELLED or MISSED).
   - id: ecco_auto_run_verdict
@@ -175,7 +175,7 @@ automation:
           b_power: "{{ b[4] | int(0) if b | length == 7 else 0 }}"
           sane: "{{ b | length == 7 and b_start > 0 and b_end > b_start }}"
           mine: >-
-            {{ sane and ((trigger.id == 'deadline' and b_status in ['BOOKED', 'STARTED'] and nowt > b_end + 900)
+            {{ sane and ((trigger.id == 'deadline' and b_status in ['BOOKED', 'STARTING', 'STARTED'] and nowt > b_end + 900)
                          or (trigger.id != 'deadline' and b_status == 'STARTED' and nowt >= b_start - 120 and nowt <= b_end + 900)) }}
           owner_off: "{{ states('sensor.ecco_auto_permission_free_power') == 'OFF' }}"
           refused_early: >-
