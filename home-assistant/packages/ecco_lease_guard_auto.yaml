@@ -15,7 +15,14 @@
 # its start has come (30 seconds before it to 15 minutes after it), the schedule is armed for exactly that start and the origin record still says the arranger booked it (AUTO, same start), the record
 # moves BOOKED -> STARTING. From then on the booking record, not the origin record, is the run's identity. When the lease then turns on, STARTING becomes STARTED whatever the origin record says now
 # (it may have been cleared by an Off, by the gate or by a restart in between), and every reason below is judged at that moment; an Off, a hold or a lost setting seen in the seconds of a start is therefore
-# kept and acted on as soon as the lease is verified running, also when the lease flag first reads on from unavailable after a short link drop during the start.
+# kept and acted on as soon as the lease is verified running, also when the lease flag first reads on from unavailable after a short link drop during the start. WHAT A RESTART KEEPS (review finding
+# FPD-23, round 5): a Home Assistant restart in the middle of a start keeps an OFF (the permission helper's own off state is read again at the mark and the run is ended once), and it keeps the mark; it
+# does NOT keep a hold or a lost setting that came BEFORE the restart: at the mark only the owner's explicit Off is judged, and a hold or lost setting that is already standing is acted on only when it
+# CHANGES again afterwards, so the owner sets it again (or taps Off). The behaviour follows the rule that a restart never ends a run by itself.
+# THE MARK IS RETRIED (review finding FPD-22, round 5). The lease edge is not the only chance: while the booking still says STARTING and the lease reads on, the minute tick tries the same mark again
+# (a start button that was unavailable or unreadable at the edge, for example because the link came back with the lease flag first, is read again a minute later). A mark made at a tick judges
+# the permission, the hold and the readiness as the lease edge does. If the start button's time cannot be read at all (unknown or unavailable: Home Assistant loses a button's time when it was
+# unavailable at the last save) while the restart note names this very booking and the origin record does not say OWNER, the press is taken to be the start script's own.
 # STARTING IS KEPT UNTIL IT IS PROVEN THAT NOTHING STARTED (review findings FPD-12, FPD-13 and FPD-14). It is never given up on a guess: not when the dongle's readings go stale (an API stall), not at a Home
 # Assistant start, not after a fixed number of seconds. The ONLY proof is the start script's own final result text, read when the script has finished (automation ecco_lease_guard_auto_press_revert), with the
 # dongle's operation flag and lease flag both reading off: a start refused at the dongle's gate (nothing written), a start window that ended, or retries that ended with no start go back to BOOKED (the run did not
@@ -29,6 +36,10 @@
 # a run with no booking, a booking that was cancelled (so an owner's own run at the same time is never taken for it) and a stale record from an earlier day are never touched.
 # LEFT OPEN ON PURPOSE (stated in SAFETY.md too): an owner who presses the start button himself in the seconds after the start script has finished and before the lease reads on is taken to be starting
 # his own run: it is not ended by this guard (the dongle's own timer, dead-man and restore end it). A start whose outcome cannot be proven keeps the arranger from booking again until its deadline.
+# THE RAW START BUTTON WHILE THE START SCRIPT RETRIES (review finding FPD-20, round 5): the start script keeps running for up to about 18 seconds after a refused attempt, and an owner CAN press the dongle's
+# own start button then (only his Charge Battery path is refused while the script runs). A press made AFTER the armed helper turned off (an Off, the schedule gate, a cancel) is therefore never taken for
+# the script's: the script presses only while the schedule is armed. A raw press made while the schedule is STILL armed and the script is retrying cannot be told from the script's own and is still taken
+# for it (the run is then ended for any reason below; the settings are put back, so this is safe, only unwelcome).
 #
 # WHEN IT ENDS A RUN (it acts only on a POSITIVE reading, judged now, and each reason only on its own triggers: the permission on a change of the permission, a hold on a change to held, the readiness on a
 # change of the readiness, all of them also when the lease starts; the price and the end time on the minute tick, the price only at a half-hour, and when the lease starts. A standing violation is
@@ -134,30 +145,45 @@ automation:
           o: "{{ states('input_text.ecco_auto_origin_free_power').split(';') }}"
           o_auto: "{{ o | length == 6 and o[0] == 'AUTO' and (o[2] | int(0)) == b_start }}"
           in_window: "{{ b_start > 0 and b_end > b_start and nowt >= b_start - 120 and nowt <= b_end + 300 }}"
-          # who pressed the start button: the start script's own press (review finding FPD-13). An owner can press the same button only when the start script is not running, so a press that is not later than the moment
-          # the script last finished (or any press while it runs) is the script's, provided it was made in the window the script presses in for this booking (from a minute before the booked start to about 17 minutes
-          # after it: a restart rewrites the script's last change, and a press from another hour must not pass for it); a lease while the origin record says OWNER is never taken for the arranger's.
+          # who pressed the start button: the start script's own press (review finding FPD-13). The owner's Charge Battery path is refused while the start script runs, but he CAN press the dongle's own start
+          # button then (round 5, FPD-20): a press that is not later than the moment the script last finished (or any press while it runs) is taken to be the script's, provided it was made in the window the
+          # script presses in for this booking (from a minute before the booked start to about 17 minutes after it: a restart rewrites the script's last change, and a press from another hour must not pass
+          # for it) and NOT after the armed helper turned off (the script presses only while the schedule is armed); a lease while the origin record says OWNER is never taken for the arranger's.
           o_owner: "{{ states('input_text.ecco_auto_origin_free_power').startswith('OWNER;') }}"
           press_ts: "{{ as_timestamp(states('button.ecco_clock_dongle_start_free_power_charge_now'), 0) }}"
+          press_unread: "{{ states('button.ecco_clock_dongle_start_free_power_charge_now') in ['unknown', 'unavailable'] }}"
           script_on: "{{ is_state('script.ecco_free_power_start_scheduled', 'on') }}"
           script_off_ts: >-
             {%- set sc = states.script.ecco_free_power_start_scheduled -%}
             {{ as_timestamp(sc.last_changed, 0) if (sc is not none and sc.state != 'on') else 0 }}
-          press_ours: "{{ b_start > 0 and press_ts >= b_start - 60 and press_ts <= b_start + 1000 and (script_on or press_ts <= script_off_ts + 1) and not o_owner }}"
+          # FPD-20: the script presses only while the schedule is armed, so a press made after the armed helper turned off (the helper reads off, and went off before this press) is not the script's
+          armed_off_ts: >-
+            {%- set ar = states.input_boolean.ecco_free_power_schedule_armed -%}
+            {{ as_timestamp(ar.last_changed, 0) if (ar is not none and ar.state == 'off') else 0 }}
+          press_after_off: "{{ armed_off_ts > 0 and press_ts > armed_off_ts + 1 }}"
+          press_ours: "{{ b_start > 0 and press_ts >= b_start - 60 and press_ts <= b_start + 1000 and (script_on or press_ts <= script_off_ts + 1) and not o_owner and not press_after_off }}"
+          # FPD-22: a start button whose time cannot be read, in a start that a restart interrupted (the restart note names this very booking), and an origin record that does not say OWNER: the script's own press
+          restart_seen: "{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'RESTART;' ~ b_start }}"
+          press_unread_ours: "{{ b_start > 0 and press_unread and restart_seen and not o_owner }}"
           boot_ts: >-
             {%- set bp = states.sensor.ecco_auto_boot_probe -%}
             {{ as_timestamp(bp.last_changed, 0) if bp is not none else 0 }}
           mark_now: "{{ trigger.id == 'lease' and in_window and ((b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto) or (b_status == 'STARTING' and press_ours)) }}"
+          # FPD-22 (round 5): the mark is tried AGAIN at every minute tick while the booking says STARTING and the lease reads on (a start button that could not be read at the lease edge), and at the lease
+          # edge also for an unreadable start button in a start a restart interrupted. A mark made at a tick judges the standing reasons as the lease edge does (late_mark).
+          lease_on_now: "{{ is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') }}"
+          mark_late: "{{ lease_on_now and in_window and b_status == 'STARTING' and ((trigger.id == 'tick' and press_ours) or (trigger.id in ['lease', 'tick'] and press_unread_ours)) }}"
+          late_mark: "{{ mark_late and trigger.id == 'tick' }}"
+          mark_any: "{{ mark_now or mark_late }}"
           # a start that a Home Assistant restart interrupted (the press was made before this run of Home Assistant began, or the start automation below left its RESTART note for this booking while the mark said
           # STARTING): marked, but only the owner's explicit Off is judged at this moment (FPD-14)
-          restart_seen: "{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'RESTART;' ~ b_start }}"
-          skip_judge: "{{ mark_now and b_status == 'STARTING' and (press_ts <= boot_ts or restart_seen) }}"
+          skip_judge: "{{ mark_any and b_status == 'STARTING' and (press_ts <= boot_ts or restart_seen) }}"
       # THE STARTED MARK: written here (one writer, in order, before any reason is judged) when a lease turns on inside the window of a booking the arranger made: a STARTING booking (its start was pressed,
       # see the press mark below: the origin record is no longer needed) or a BOOKED one whose origin record still says the arranger booked it.
       - choose:
           - conditions:
               - condition: template
-                value_template: "{{ mark_now }}"
+                value_template: "{{ mark_any }}"
             sequence:
               - action: input_text.set_value
                 target:
@@ -202,10 +228,10 @@ automation:
             {%- set o2 = states.input_boolean.ecco_auto_guard_stop_pending_free_power -%}
             {{ as_timestamp(o2.last_changed, nowt) if o2 is not none else nowt }}
           new_reason: >-
-            {%- if trigger.id in ['permission', 'lease'] and (perm == 'OFF' or (not skip_judge and perm in ['SUSPENDED', 'INVALID'])) -%}the standing permission was switched off or suspended
+            {%- if (trigger.id in ['permission', 'lease'] or late_mark) and (perm == 'OFF' or (not skip_judge and perm in ['SUSPENDED', 'INVALID'])) -%}the standing permission was switched off or suspended
             {%- elif skip_judge -%}
-            {%- elif trigger.id in ['hold', 'lease'] and is_state('sensor.ecco_plan_export_hold', 'held') -%}a Hold battery, Skip tonight or Prepare for power cut was set
-            {%- elif trigger.id in ['ready', 'lease'] and ready in ['PROFILE_NOT_VALID', 'SUPPLY_CEILING_NOT_SET'] -%}a setting the run needs is lost (the saved profile is not valid, or the import ceiling is 0 or unreadable)
+            {%- elif (trigger.id in ['hold', 'lease'] or late_mark) and is_state('sensor.ecco_plan_export_hold', 'held') -%}a Hold battery, Skip tonight or Prepare for power cut was set
+            {%- elif (trigger.id in ['ready', 'lease'] or late_mark) and ready in ['PROFILE_NOT_VALID', 'SUPPLY_CEILING_NOT_SET'] -%}a setting the run needs is lost (the saved profile is not valid, or the import ceiling is 0 or unreadable)
             {%- elif trigger.id in ['tick', 'lease'] and price_bad -%}the price is no longer free for the rest of the run, or cannot be read
             {%- elif trigger.id in ['tick', 'lease'] and ea_ts > 0 and (ea_ts - b_end) | abs > 180 -%}the lease's end time does not match the booking
             {%- endif -%}

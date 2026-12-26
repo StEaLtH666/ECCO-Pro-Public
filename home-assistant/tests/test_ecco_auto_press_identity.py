@@ -692,7 +692,7 @@ def battery(guard=None, perm=None) -> list[str]:
         w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
         w.set(ENDS_AT, S.local_str(B + 3600))
         w.set(ACTIVE, "on")
-        run(w, 90)
+        run(w, 5)                                  # the lease edge itself marks and judges: the minute tick's retry (round 5, FPD-22) would otherwise hide a missing edge mark
         if d.presses != 1:
             bad.append("a lease from unavailable after a press is marked")
         w, ha, d = uworld(guard=gd, perm_pkg=pm)

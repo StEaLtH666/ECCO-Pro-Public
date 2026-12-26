@@ -1600,12 +1600,12 @@ def battery_guard(guard: dict) -> list[str]:
 ctl = battery_guard(GUARD)
 check("control: the unmutated guard passes its whole battery", ctl == [], str(ctl))
 GM = [
-    ("the permission reason is removed", "{%- if trigger.id in ['permission', 'lease'] and (perm == 'OFF' or (not skip_judge and perm in ['SUSPENDED', 'INVALID'])) -%}", "{%- if false -%}"),
+    ("the permission reason is removed", "{%- if (trigger.id in ['permission', 'lease'] or late_mark) and (perm == 'OFF' or (not skip_judge and perm in ['SUSPENDED', 'INVALID'])) -%}", "{%- if false -%}"),
     ("an expired or used up permission ends a run", "(not skip_judge and perm in ['SUSPENDED', 'INVALID'])", "(not skip_judge and perm in ['SUSPENDED', 'INVALID', 'EXPIRED', 'USED_UP'])"),
-    ("the hold reason is removed", "{%- elif trigger.id in ['hold', 'lease'] and is_state('sensor.ecco_plan_export_hold', 'held') -%}", "{%- elif false -%}"),
+    ("the hold reason is removed", "{%- elif (trigger.id in ['hold', 'lease'] or late_mark) and is_state('sensor.ecco_plan_export_hold', 'held') -%}", "{%- elif false -%}"),
     ("the price reason is removed", "{%- elif trigger.id in ['tick', 'lease'] and price_bad -%}", "{%- elif false -%}"),
-    ("the setting reason is removed", "{%- elif trigger.id in ['ready', 'lease'] and ready in ['PROFILE_NOT_VALID', 'SUPPLY_CEILING_NOT_SET'] -%}", "{%- elif false -%}"),
-    ("a standing hold is acted on at every minute tick", "{%- elif trigger.id in ['hold', 'lease'] and is_state('sensor.ecco_plan_export_hold', 'held') -%}", "{%- elif is_state('sensor.ecco_plan_export_hold', 'held') -%}"),
+    ("the setting reason is removed", "{%- elif (trigger.id in ['ready', 'lease'] or late_mark) and ready in ['PROFILE_NOT_VALID', 'SUPPLY_CEILING_NOT_SET'] -%}", "{%- elif false -%}"),
+    ("a standing hold is acted on at every minute tick", "{%- elif (trigger.id in ['hold', 'lease'] or late_mark) and is_state('sensor.ecco_plan_export_hold', 'held') -%}", "{%- elif is_state('sensor.ecco_plan_export_hold', 'held') -%}"),
     ("the mismatch tolerance is 100 minutes", "(ea_ts - b_end) | abs > 180", "(ea_ts - b_end) | abs > 6000"),
     ("a price list that stops before the booked end counts as free", "{{ ns.bad or ns.covered < b_end }}", "{{ ns.bad }}"),
     ("an owner's lease is marked STARTED too (the origin is not read)", "(b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto)", "(b_status == 'BOOKED' and nowt <= b_start + 900)"),

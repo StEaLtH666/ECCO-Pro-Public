@@ -228,20 +228,29 @@ class AutoDongle(S.Dongle):
     def __init__(self, w, **k):
         super().__init__(w, **k)
         self.end_presses: list = []
+        self.end_ignored: list = []                  # End presses made while the button was unavailable (Home Assistant skips a service call to an unavailable entity)
+        self.button_last: dict = {S.E_PRESS: None, ENDBTN: None}      # the time of each button's last press, kept by Home Assistant's own button entity
         w.set(ENDBTN, "unknown")
         w.set(ENDS_AT, "unknown")
         w.service_handlers["button.press"] = self._press_any
 
     def _press_any(self, entity, data):
         if entity == ENDBTN:
+            if self.is_offline(self.w.t):
+                self.end_ignored.append(self.w.t)
+                return
             self.end_presses.append(self.w.t)
+            self.button_last[ENDBTN] = self.w.t
             self.w.set(ENDBTN, S.local_str(self.w.t))
             if self.active:
                 self.w.after(2.0, self._end)
             return
         if entity == S.E_PRESS:
             # Home Assistant's own button entity: its state is the time of the last press and it is written at the press, before the press reaches the device
-            self.w.set(S.E_PRESS, S.local_str(self.w.t))
+            # (round 5, FPD-24: an unavailable button is skipped by the service call, so a press made while the link is down changes nothing)
+            if not self.is_offline(self.w.t):
+                self.button_last[S.E_PRESS] = self.w.t
+                self.w.set(S.E_PRESS, S.local_str(self.w.t))
         return self._press(entity, data)
 
     def _finish(self):
@@ -249,11 +258,26 @@ class AutoDongle(S.Dongle):
         if self.active:
             self._pub(ENDS_AT, S.local_str(self.ends_at))
 
-    def set_offline(self, a: float, b: float) -> None:
-        """The shared model's link drop, plus the lease's end time: it goes unavailable with the rest of the dongle and is published again when the link comes back (as every ESPHome entity is)."""
+    def set_offline(self, a: float, b: float, buttons_late: float | None = None) -> None:
+        """The shared model's link drop, plus the lease's end time: it goes unavailable with the rest of the dongle and is published again when the link comes back (as every ESPHome entity is).
+        Round 5, FPD-24: the START and END buttons go unavailable at the drop too, as every entity of the device does, and come back with the time of their last press (Home Assistant's button
+        entity keeps it; it reads unknown when the button was never pressed). By default they come back just BEFORE the other entities (a button has no state to wait for, so it is available
+        as soon as the device is connected again: the order the owner's Home Assistant is believed to follow, still to be proven on the real one). `buttons_late` (seconds after the
+        link returns) models the other order: they come back AFTER the lease flag, so the lease flag reads on while the start button still reads unavailable."""
         super().set_offline(a, b)
         self.w.at(a, lambda: self.w.set(ENDS_AT, "unavailable"))
         self.w.at(b + 0.01, lambda: self.w.set(ENDS_AT, S.local_str(self.ends_at) if (self.active and self.ends_at) else "unknown"))
+
+        def buttons_down():
+            for e in (S.E_PRESS, ENDBTN):
+                self.w.set(e, "unavailable")
+
+        def buttons_up():
+            for e in (S.E_PRESS, ENDBTN):
+                last = self.button_last.get(e)
+                self.w.set(e, S.local_str(last) if last is not None else "unknown")
+        self.w.at(a, buttons_down)
+        self.w.at(b - 0.001 if not buttons_late else b + float(buttons_late), buttons_up)
 
     def _end(self):
         if not self.active:

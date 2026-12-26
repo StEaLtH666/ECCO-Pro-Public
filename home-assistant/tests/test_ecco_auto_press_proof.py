@@ -307,7 +307,8 @@ def restart_case(tx, cause, cause_at, offline=(6.0, 16.5), pkgs=None, restart_at
         w.set(HOLD, "held")
     w.run_until(T.local("14:10") if cause is None else T.local("13:30"))
     run(w, 200)
-    return dict(w=w, ha=ha2, d=d, ans=ans, ends=len(d.end_presses), after=len(ends_after_lease(w, d)), active=w.state(ACTIVE), booking=w.state(BOOKING), hist=status_path(w), result=w.state(RESULT), verdicts=len(verdicts(ha2)), paused=w.state(PAUSED), v=w.state(V), perm=w.state("sensor.ecco_auto_permission_free_power"))
+    return dict(w=w, ha=ha2, d=d, ans=ans, ends=len(d.end_presses), after=len(ends_after_lease(w, d)), active=w.state(ACTIVE), booking=w.state(BOOKING), hist=status_path(w), result=w.state(RESULT), verdicts=len(verdicts(ha2)), paused=w.state(PAUSED), v=w.state(V), perm=w.state("sensor.ecco_auto_permission_free_power"),
+                P0=P0, first_end=(d.end_presses[0] if d.end_presses else None))
 
 
 for tx, cause_at in ((40.0, 20.0), (40.0, 60.0), (6.0, 30.0)):
@@ -690,7 +691,7 @@ def battery(guard=None, perm=None, msg=None) -> list[str]:
         if r["ends"] != 0 or "STARTED" not in r["hist"]:
             bad.append("FPD-14 a restart alone must end nothing and the run must be marked")
         r = restart_case(6.0, "hold", 30.0, pkgs=pk)
-        if r["after"] != 1:
+        if r["after"] != 1 or r["first_end"] is None or r["first_end"] > r["P0"] + 35.0:      # at the hold itself, not a minute later: the tick's retry (round 5, FPD-22) must not hide a missing edge mark
             bad.append("FPD-14 a lease from unavailable after a restart is not marked")
         r = restart_case(40.0, None, 0.0, pkgs=pk, refresh_probe=False)
         if r["ends"] != 0 or "STARTED" not in r["hist"]:
@@ -851,11 +852,11 @@ GM = [
     ("the revert never runs (the script finishing is not seen)", "        entity_id: script.ecco_free_power_start_scheduled\n        to: \"off\"\n        id: script_off", "        entity_id: script.ecco_free_power_start_scheduled\n        to: \"banana\"\n        id: script_off"),
     ("the revert ignores the lease flag", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off')\n             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\n      - action: input_text.set_value", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off') }}\n      - action: input_text.set_value"),
     ("the booking window is not tested for a STARTING booking", "          mark_now: \"{{ trigger.id == 'lease' and in_window and ((b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto) or (b_status == 'STARTING' and press_ours)) }}\"", "          mark_now: \"{{ trigger.id == 'lease' and ((in_window and b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto) or (b_status == 'STARTING' and press_ours)) }}\""),
-    ("the lease is marked whoever pressed the start button", "          " + "press_ours: \"{{ b_start > 0 and press_ts >= b_start - 60 and press_ts <= b_start + 1000 and (script_on or press_ts <= script_off_ts + 1) and not o_owner }}\"", "          press_ours: \"{{ true }}\""),
-    ("an owner's booking (origin OWNER) is marked while STARTING", " and not o_owner }}\"\n          boot_ts", " }}\"\n          boot_ts"),
+    ("the lease is marked whoever pressed the start button", "          " + "press_ours: \"{{ b_start > 0 and press_ts >= b_start - 60 and press_ts <= b_start + 1000 and (script_on or press_ts <= script_off_ts + 1) and not o_owner and not press_after_off }}\"", "          press_ours: \"{{ true }}\""),
+    ("an owner's booking (origin OWNER) is marked while STARTING", " and not o_owner and not press_after_off }}\"", " and not press_after_off }}\""),
     ("a press after the script finished counts as the script's (no time comparison)", "(script_on or press_ts <= script_off_ts + 1)", "(true)"),
     ("a press from another hour counts as the script's (the window of the press is not tested)", "press_ts >= b_start - 60 and press_ts <= b_start + 1000 and ", ""),
-    ("a restart in the middle of a start judges every standing reason (skip_judge removed)", "          skip_judge: \"{{ mark_now and b_status == 'STARTING' and (press_ts <= boot_ts or restart_seen) }}\"", "          skip_judge: \"{{ false }}\""),
+    ("a restart in the middle of a start judges every standing reason (skip_judge removed)", "          skip_judge: \"{{ mark_any and b_status == 'STARTING' and (press_ts <= boot_ts or restart_seen) }}\"", "          skip_judge: \"{{ false }}\""),
     ("a restart is only seen through the boot marker (the note is ignored)", "(press_ts <= boot_ts or restart_seen)", "(press_ts <= boot_ts)"),
     ("a restart in the middle of a start also skips the owner's explicit Off", "(perm == 'OFF' or (not skip_judge and perm in ['SUSPENDED', 'INVALID']))", "(not skip_judge and perm in ['OFF', 'SUSPENDED', 'INVALID'])"),
     ("a lease from unavailable is never marked", "             or (trigger.id == 'lease' and states('input_text.ecco_auto_booking_free_power').startswith('STARTING;')) }}", "             or (false and states('input_text.ecco_auto_booking_free_power').startswith('STARTING;')) }}"),
