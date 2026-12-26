@@ -453,7 +453,7 @@
    "value": "3600"
   }
  ],
- "content_sha256": "5fca5999b5cf1acd6bf37a338b580f807566973041297dc968f812074ea835c0",
+ "content_sha256": "cdecddfc4cfa92fa4c7f14ccb0309b9249f91186e1974727c66471c70685e6b5",
  "contract_id": "ecco-contract/1",
  "contract_version": "1.0.0",
  "device_slug": "ecco_clock_dongle",
@@ -2475,6 +2475,39 @@
    "type": "template sensor",
    "unit": "s",
    "values": "seconds since the last successful call"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "input_text.ecco_nightly_last_result",
+   "id": "HA-115",
+   "owner": "WP5",
+   "type": "input_text",
+   "unit": "",
+   "values": "text of at most 255 characters: the last result of the nightly start and the report of how the night ended (the Morning report reads it); empty until the first night"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "input_text.ecco_nightly_last_attempt",
+   "id": "HA-116",
+   "owner": "WP5",
+   "type": "input_text",
+   "unit": "",
+   "values": "text of at most 20 characters: the window start (epoch seconds) of the last window the nightly start attempted; empty until the first attempt"
+  },
+  {
+   "consumers": [
+    "WP7"
+   ],
+   "entity_id": "sensor.ecco_nightly_next_start",
+   "id": "HA-117",
+   "owner": "WP5",
+   "type": "template sensor",
+   "unit": "",
+   "values": "timestamp (device_class timestamp) of the instant the nightly start is due, or unavailable"
   },
   {
    "consumers": [
