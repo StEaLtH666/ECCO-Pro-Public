@@ -713,6 +713,8 @@ def gworld(source="PRICE", rates_until="12:00", start=T0):
     w.set(BOOKING, f"BOOKED;1;{int(BOOK_START)};{int(BOOK_START) + 3600};3000;60;{source}")
     w.set(ORIGIN_T, f"AUTO;1;{int(BOOK_START)};3000;60;0")
     w.set("button.ecco_clock_dongle_start_free_power_charge_now", S.local_str(BOOK_START + 1.0))
+    # round 9 (decision D-11 a): a BOOKED mark also needs the start script's own result for this booking to say that it pressed (written since a minute before the booked start): the script's first text
+    w.at(BOOK_START + 0.5, lambda: w.set(FP_LAST, "STARTING - 3000W until 11:30"))
     return w, ha, d
 
 
@@ -774,7 +776,7 @@ w.set(HOLD, "held")
 run(w, 60)
 check("a stale booking record from yesterday is never matched", d.presses == 0, str(d.presses))
 w, ha, d = gworld()
-w.set("button.ecco_clock_dongle_start_free_power_charge_now", "unknown")      # no press of the script yet: an owner's run that began 1000 s early (a later script press is the open case named in the report of round 8)
+w.set("button.ecco_clock_dongle_start_free_power_charge_now", "unknown")      # no press of the script yet: an owner's run that began 1000 s early (the later script press is the next case, closed in round 9)
 w.run_until(BOOK_START - 1000)
 w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
 w.set(ENDS_AT, S.local_str(BOOK_START + 3600))
@@ -783,6 +785,16 @@ w.run_until(BOOK_START + 10)
 w.set(HOLD, "held")
 run(w, 60)
 check("a lease that turned active long before the booked start (the owner's own run) is not the arranger's, even inside the booked window", d.presses == 0, str(d.presses))
+w, ha, d = gworld()
+w.run_until(BOOK_START - 1000)
+w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+w.set(ENDS_AT, S.local_str(BOOK_START + 3600))
+w.set(ACTIVE, "on")                                                               # the owner's own run began 1000 s before the booked start
+w.at(BOOK_START + 0.6, lambda: w.set(FP_LAST, "FAILED TO START - REJECTED - Free Power already active (attempt 1; nothing written)"))      # the script's own press at +1 s (the readable press time) was refused by the dongle
+w.run_until(BOOK_START + 10)
+w.set(HOLD, "held")
+run(w, 60)
+check("RSF4-2 (round 9): the same owner's run that began 1000 s early, now WITH the script's own press at the booked start (refused by the dongle): the lease turned on before the press, so it is not the press's: not marked, nothing pressed even with a hold", d.presses == 0 and w.state(BOOKING).startswith("BOOKED;"), f"{d.presses} {w.state(BOOKING)}")
 w, ha, d = gworld()
 lease_on(w, status="STARTING - taking fresh inverter snapshot")
 w.set(HOLD, "held")
@@ -1361,6 +1373,7 @@ def battery_guard(guard: dict) -> list[str]:
             w.set(BOOKING, f"BOOKED;1;{int(BOOK_START)};{int(BOOK_START) + 3600};3000;60;{source}")
             w.set(ORIGIN_T, f"AUTO;1;{int(BOOK_START)};3000;60;0")
             w.set("button.ecco_clock_dongle_start_free_power_charge_now", S.local_str(BOOK_START + 1.0))
+            w.at(BOOK_START + 0.5, lambda: w.set(FP_LAST, "STARTING - 3000W until 11:30"))          # round 9 (D-11 a): the script's own result for this booking (see gworld)
             return w, ha, d
         pend = "input_boolean.ecco_auto_guard_stop_pending_free_power"
         w, ha, d = gw()
@@ -1424,6 +1437,22 @@ def battery_guard(guard: dict) -> list[str]:
         run(w, 60)
         if d.presses != 0:
             bad.append("a run the owner armed (origin OWNER) is not the arranger's")
+        # round 9: since RSF3-2 a BOOKED mark needs the press proof as well (press_ours, which itself refuses an OWNER origin record and a press after the armed helper turned off), so the OWNER case no longer isolates
+        # the origin test of the candidate: these two do (an origin record that is EMPTY, and a CANCELLED booking whose armed helper and AUTO record are still standing)
+        w, ha, d = gw()
+        w.set(ORIGIN_T, "")
+        lease_on(w)
+        w.set(HOLD, "held")
+        run(w, 60)
+        if d.presses != 0:
+            bad.append("a run with no origin record is not the arranger's")
+        w, ha, d = gw()
+        w.set(BOOKING, f"CANCELLED;1;{int(BOOK_START)};{int(BOOK_START) + 3600};3000;60;PRICE")
+        lease_on(w)
+        w.set(HOLD, "held")
+        run(w, 60)
+        if d.presses != 0:
+            bad.append("a cancelled booking is never marked, whatever the origin record and the press say")
         w, ha, d = gw()
         w.set(BOOKING, f"CANCELLED;1;{int(BOOK_START)};{int(BOOK_START) + 3600};3000;60;PRICE")
         call(ha, w, "ecco_auto_perm_off", user=None, function="free_power")

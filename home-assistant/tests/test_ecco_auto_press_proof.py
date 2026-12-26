@@ -181,7 +181,7 @@ for tx in (6.0, 40.0):
         e_after = ends_after_lease(w, d)
         check(f"{tag} (setup) the early End really was pressed and ignored, the run really started", len(d.end_presses) >= 2 and lease_on_t(w) is not None and d.end_presses[0] < lease_on_t(w), f"{d.end_presses} {lease_on_t(w)}")
         check(f"{tag} the guard presses End exactly once AFTER the lease came on, and the run is over", len(e_after) == 1 and len(d.end_presses) == 2 and w.state(ACTIVE) == "off" and w.state(STATUS).startswith("RESTORED OK"), f"{d.end_presses} {w.state(ACTIVE)} {w.state(STATUS)}")
-        check(f"{tag} the owner is told it was ended by the guard" + (" and the Off answered ENDING" if what == "off" else ""), w.state(RESULT).startswith("ENDED by the lease guard") and (what != "off" or ans.startswith("ENDING")), f"{w.state(RESULT)} {ans}")
+        check(f"{tag} the owner is told it was ended by the guard" + (" and the Off answered CHECKING (the run was not proven yet at +3 s)" if what == "off" else ""), w.state(RESULT).startswith("ENDED by the lease guard") and (what != "off" or ans.startswith("CHECKING")), f"{w.state(RESULT)} {ans}")
         if what == "off":
             check(f"{tag} the Off is the owner's own act: no failure recorded, nothing paused, the booking closed", len(verdicts(ha)) == 0 and w.state(PAUSED) == "off" and w.state(BOOKING).startswith("JUDGED;"), f"{len(verdicts(ha))} {w.state(PAUSED)} {w.state(BOOKING)}")
         else:
@@ -236,7 +236,7 @@ for stall in (30.0, 60.0, 75.0, 85.0, 110.0):
         tag = f"[stall {stall:g} s, {cause} at +10 s]"
         check(f"{tag} the booking never went back to BOOKED after the press: STARTING, then STARTED, then JUDGED", r["hist"] == ["STARTING", "STARTED", "JUDGED"], str(r["hist"]))
         check(f"{tag} End & Restore Now is pressed exactly once and the run is over", r["ends"] == 1 and r["active"] == "off", f"{r['ends']} {r['active']}")
-        check(f"{tag} the owner is told it was ended by the guard", r["result"].startswith("ENDED by the lease guard") and (cause != "off" or r["ans"].startswith("ENDING")), f"{r['result']} {r['ans']}")
+        check(f"{tag} the owner is told it was ended by the guard", r["result"].startswith("ENDED by the lease guard") and (cause != "off" or r["ans"].startswith("CHECKING")), f"{r['result']} {r['ans']}")
         if cause == "off":
             check(f"{tag} the Off is the owner's own act: nothing recorded, nothing paused", r["verdicts"] == 0 and r["paused"] == "off", f"{r['verdicts']} {r['paused']}")
         else:
@@ -315,7 +315,7 @@ for tx, cause_at in ((40.0, 20.0), (40.0, 60.0), (6.0, 30.0)):
     r = restart_case(tx, "off", cause_at)
     tag = f"[restart 6 s after the press, tx {tx:g} s, Off at +{cause_at:g} s]"
     check(f"{tag} (setup) the restart really suspended the permission and the Off then read OFF", "STARTING" in r["hist"] and "STARTED" in r["hist"], str(r["hist"]))
-    check(f"{tag} the mark survived the restart: STARTING, then STARTED (never BOOKED after the press), and the Off answered ENDING", "BOOKED" not in r["hist"][1:] and r["ans"].startswith("ENDING"), f"{r['hist']} {r['ans']}")
+    check(f"{tag} the mark survived the restart: STARTING, then STARTED (never BOOKED after the press), and the Off answered {'CHECKING (the run was not proven yet)' if (tx, cause_at) == (40.0, 20.0) else 'ENDING (the guard had marked it)'}", "BOOKED" not in r["hist"][1:] and r["ans"].startswith("CHECKING" if (tx, cause_at) == (40.0, 20.0) else "ENDING"), f"{r['hist']} {r['ans']}")
     check(f"{tag} End & Restore Now is pressed exactly once and the run is over", r["ends"] == 1 and r["active"] == "off", f"{r['ends']} {r['active']}")
     check(f"{tag} the Off is the owner's own act: nothing recorded, nothing paused, the booking closed", r["verdicts"] == 0 and r["paused"] == "off" and r["booking"].startswith("JUDGED;"), f"{r['verdicts']} {r['paused']} {r['booking']}")
 r = restart_case(40.0, "hold", 70.0)
@@ -326,7 +326,7 @@ check("[restart 6 s after the press, nothing else] a restart ends nothing by its
 r = restart_case(40.0, None, 0.0, refresh_probe=False)
 check("[start triggers fired 6 s after the press, boot marker unchanged, nothing else] a restart ends nothing by itself (the permission reads SUSPENDED, no End press), the run is marked and judged", r["ends"] == 0 and r["perm"] == "SUSPENDED" and r["booking"].startswith("JUDGED;") and "STARTED" in r["hist"], f"{r['ends']} {r['perm']} {r['booking']} {r['hist']}")
 r = restart_case(40.0, "off", 20.0, refresh_probe=False)
-check("[start triggers fired 6 s after the press, boot marker unchanged, Off at +20 s before the lease] the Off is acted on once the lease is verified", r["after"] == 1 and r["ans"].startswith("ENDING") and r["active"] == "off", f"{r['after']} {r['ans']} {r['active']}")
+check("[start triggers fired 6 s after the press, boot marker unchanged, Off at +20 s before the lease] the Off is acted on once the lease is verified", r["after"] == 1 and r["ans"].startswith("CHECKING") and r["active"] == "off", f"{r['after']} {r['ans']} {r['active']}")
 r = restart_case(6.0, None, 0.0)
 check("[restart 6 s after the press, tx 6 s: the lease comes on while Home Assistant is down and first reads on from unavailable] marked STARTED, left alone, judged", r["ends"] == 0 and r["booking"].startswith("JUDGED;") and "STARTED" in r["hist"], f"{r['ends']} {r['booking']} {r['hist']}")
 
@@ -520,7 +520,10 @@ run(w, 20)
 check("a refusal text with the lease flag on proves nothing: the mark stays STARTING", w.state(BOOKING).startswith("STARTING;"), w.state(BOOKING))
 
 w, ha, d = uworld(status="BOOKED")                  # nothing was ever pressed for this booking: a lease that comes on from unavailable (a restart, a reconnect) is never taken for the arranger's
-w.set(STARTBTN, S.local_str(w.t - 40.0))            # RSF3-2: a readable press time of the script's own press (40 s old, so the press mark ignores it) proves the press; only the rule under test keeps this BOOKED booking unmarked
+w.set(FP_LAST, "STARTING - 3000W until 11:30")      # round 9 (D-11 a): the script's own result for this booking says that it pressed
+w.states[STARTBTN] = (S.local_str(B + 1.0), {})     # RSF3-2: a readable press time of the script's own press at the booked start (a silent change: no press event reaches the press mark) proves the press; only the rule under test keeps this BOOKED booking unmarked
+for _a in ha.automations:
+    _a._last_states[STARTBTN] = w.states[STARTBTN]
 w.set(ACTIVE, "unavailable")
 run(w, 5)
 w.set(HOLD, "held")
@@ -532,8 +535,8 @@ check("a BOOKED booking (no press seen) whose lease first reads on from unavaila
 
 # the Off answer
 for label, edit, want in (
-        ("the start script is still running", lambda w: None, "ENDING"),
-        ("the start script has finished, nothing is proven (flags read off)", lambda w: w.set(SCRIPT, "off"), "ENDING"),
+        ("the start script is still running", lambda w: None, "CHECKING"),
+        ("the start script has finished, nothing is proven (flags read off)", lambda w: w.set(SCRIPT, "off"), "CHECKING"),
         ("the start was proven not to have begun (a refusal text)", lambda w: (w.set(FP_LAST, "FAILED TO START - REJECTED - x (attempt 1; nothing written)"), w.set(SCRIPT, "off")), "OK"),
         ("the start was stopped before anything began (CANCELLED)", lambda w: (w.set(FP_LAST, "CANCELLED - scheduled Free Power cancelled before it started"), w.set(SCRIPT, "off")), "OK")):
     w, ha, d = uworld()
@@ -542,7 +545,7 @@ for label, edit, want in (
     run(w, 5)
     call(ha, w, "ecco_auto_perm_off", user=None, function="free_power", settle=0.0)
     ans = w.state(PERM_RESULT)
-    check(f"Off answer while the mark is STARTING ({label}): {want}", ans.startswith("ENDING") if want == "ENDING" else ans.startswith("OK - the Free Power permission is OFF"), ans)
+    check(f"Off answer while the mark is STARTING ({label}): {want}", ans.startswith("CHECKING") if want == "CHECKING" else ans.startswith("OK - the Free Power permission is OFF"), ans)
 
 
 # ===========================================================================================================================
@@ -683,7 +686,7 @@ def battery(guard=None, perm=None, msg=None) -> list[str]:
             bad.append("FPD-13 an owner's own run after a final refusal is ended or the mark is not closed")
         # FPD-14: a restart in the middle of a start, an Off before the lease, an Off after it
         r = restart_case(40.0, "off", 20.0, pkgs=pk)
-        if r["after"] != 1 or not r["ans"].startswith("ENDING"):
+        if r["after"] != 1 or not r["ans"].startswith("CHECKING"):
             bad.append("FPD-14 an Off after a restart before the lease is lost")
         r = restart_case(40.0, "off", 60.0, pkgs=pk)
         if r["after"] != 1:
@@ -753,7 +756,10 @@ def battery(guard=None, perm=None, msg=None) -> list[str]:
         if not w.state(BOOKING).startswith("STARTING;"):
             bad.append("a refusal text with the lease flag on proves nothing")
         w, ha, d = uworld(guard=gd, perm_pkg=pm, status="BOOKED")
-        w.set(STARTBTN, S.local_str(w.t - 40.0))    # RSF3-2: a readable press time of the script's own press (40 s old, so the press mark ignores it) proves the press; only the rule under test keeps this BOOKED booking unmarked
+        w.set(FP_LAST, "STARTING - 3000W until 11:30")      # round 9 (D-11 a): the script's own result for this booking says that it pressed
+        w.states[STARTBTN] = (S.local_str(B + 1.0), {})     # RSF3-2: a readable press time of the script's own press at the booked start (a silent change: no press event reaches the press mark) proves the press; only the rule under test keeps this BOOKED booking unmarked
+        for _a in ha.automations:
+            _a._last_states[STARTBTN] = w.states[STARTBTN]
         w.set(ACTIVE, "unavailable")
         run(w, 5)
         w.set(HOLD, "held")
@@ -803,8 +809,8 @@ def battery(guard=None, perm=None, msg=None) -> list[str]:
         w.set(SCRIPT, "off")
         run(w, 5)
         call(ha, w, "ecco_auto_perm_off", user=None, function="free_power", settle=0.0)
-        if not w.state(PERM_RESULT).startswith("ENDING"):
-            bad.append("Off while the mark is unproven answers ENDING")
+        if not w.state(PERM_RESULT).startswith("CHECKING"):
+            bad.append("Off while the mark is unproven answers CHECKING (never ENDING)")
         w, ha, d = uworld(guard=gd, perm_pkg=pm)
         pressed(w)
         ha_clear = [a for a in ha.automations if a.id == "ecco_lease_guard_auto_clear_pending"]
@@ -867,7 +873,7 @@ GM = [
     ("the revert ignores the dongle's flags", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off')\n             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\n      - action: input_text.set_value", "             }}\n      - action: input_text.set_value"),
     ("the revert never runs (the script finishing is not seen)", "        entity_id: script.ecco_free_power_start_scheduled\n        to: \"off\"\n        id: script_off", "        entity_id: script.ecco_free_power_start_scheduled\n        to: \"banana\"\n        id: script_off"),
     ("the revert ignores the lease flag", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off')\n             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\n      - action: input_text.set_value", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off') }}\n      - action: input_text.set_value"),
-    ("the booking window is not tested for a STARTING booking", "          mark_now: \"{{ trigger.id == 'lease' and in_window and ((booked_cand and press_ours) or (b_status == 'STARTING' and press_ours and not foreign_seen)) }}\"", "          mark_now: \"{{ trigger.id == 'lease' and ((in_window and booked_cand and press_ours) or (b_status == 'STARTING' and press_ours and not foreign_seen)) }}\""),
+    ("the booking window is not tested for a STARTING booking", "          mark_now: \"{{ trigger.id == 'lease' and in_window and not foreign_seen and (proof_booked or proof_starting) }}\"", "          mark_now: \"{{ trigger.id == 'lease' and not foreign_seen and ((in_window and proof_booked) or proof_starting) }}\""),
     ("the lease is marked whoever pressed the start button", "          " + "press_ours: \"{{ b_start > 0 and press_ts >= b_start - 60 and press_ts <= b_start + 1000 and (script_on or press_ts <= script_off_ts + 1) and not o_owner and not press_after_off }}\"", "          press_ours: \"{{ true }}\""),
     ("an owner's booking (origin OWNER) is marked while STARTING", " and not o_owner and not press_after_off }}\"", " and not press_after_off }}\""),
     ("a press after the script finished counts as the script's (no time comparison)", "(script_on or press_ts <= script_off_ts + 1)", "(true)"),
@@ -879,13 +885,13 @@ GM = [
     ("a lease from unavailable is marked whatever the booking says", "             or (trigger.id == 'lease' and states('input_text.ecco_auto_booking_free_power').startswith('STARTING;')) }}", "             or (trigger.id == 'lease') }}"),
     ("a Home Assistant start gives up the mark (the old rule)", "  # THE PRESS MARK (review findings", "      - condition: template\n        value_template: \"{{ states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') and trigger.id == 'start' }}\"\n      - action: input_text.set_value\n        target:\n          entity_id: input_text.ecco_auto_booking_free_power\n        data:\n          value: \"{{ 'BOOKED;' ~ (states('input_text.ecco_auto_booking_free_power').split(';')[1:] | join(';')) }}\"\n\n  # THE PRESS MARK (review findings"),
     ("the restart note is not written at a Home Assistant start", "                  value: \"{{ 'RESTART;' ~ ((states('input_text.ecco_auto_booking_free_power').split(';') + ['', '', ''])[2] | int(0)) }}\"", "                  value: \"\""),
-    ("the restart note is wiped when the lease flag reads off after a restart (the old clearing)", "            {{ rs if (starting and ((trigger.id == 'lease_off' and rs.startswith('RESTART;')) or rs == 'FOREIGN;' ~ (bk[2] | int(0)))) else '' }}", "            {{ '' }}"),
+    ("the restart note is wiped when the lease flag reads off after a restart (the old clearing)", "            {{ rs if ((starting and trigger.id == 'lease_off' and rs.startswith('RESTART;')) or (held and rs == 'FOREIGN;' ~ (bk[2] | int(0)))) else '' }}", "            {{ '' }}"),
 ]
 for label, gk in T.mutants(GUARD_TEXT, GM):
     got = battery(guard=gk)
     check(f"guard mutant caught: {label}", bool(got), "the whole battery passed")
 PM = [
-    ("Off while the mark is STARTING answers a plain OK when the flags read off (the old answer)", "                             or states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') }}", "                             or (states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') and not is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off')) }}"),
+    ("Off while the mark is STARTING answers a plain OK when the flags read off (the old answer)", "value_template: \"{{ states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') }}\"", "value_template: \"{{ states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') and not is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off') }}\""),
 ]
 for label, pk in T.mutants(PERM_TEXT, PM):
     got = battery(perm=pk)
