@@ -223,9 +223,13 @@ export function classifyResult(text: string): ResultClass {
   const m = /^(?:SKIPPED BY DESIGN|SKIPPED|FIX INPUT|BLOCKED)\s+([A-Z0-9_]+)/.exec(up);
   const gaveUp = up.startsWith("GAVE UP");
   const waiting = up.startsWith("WAITING");
-  // GAVE UP and WAITING name their reason in brackets: "the request was refused (R_BUS_BUSY) and one retry ..."
-  const bracket = gaveUp || waiting ? /\(([A-Z][A-Z0-9_]*)\)/.exec(up) : null;
-  const code = m && m[1] ? m[1] : bracket && bracket[1] ? bracket[1] : null;
+  // GAVE UP and WAITING name their reason in brackets: "the request was refused (R_BUS_BUSY) and one retry ..." (the text has at most 250 characters, so the scan is bounded).
+  // A text can name two reasons (the first try and the retry): then a reason after which the start is not confirmed wins over a refusal, so that the card never tells a start that
+  // may have been made as a plain refusal and never names the inverter's schedule for it (DASH-R3F-2: the first try refused, the retry ended START_FAILED).
+  const bracketCodes: string[] = [];
+  if (gaveUp || waiting) for (const b of up.matchAll(/\(([A-Z][A-Z0-9_]*)\)/g)) if (b[1]) bracketCodes.push(b[1]);
+  const bracketCode = bracketCodes.find((c) => NOT_CONFIRMED.has(c)) ?? bracketCodes[0] ?? null;
+  const code = m && m[1] ? m[1] : bracketCode;
   const byDesign = up.startsWith("SKIPPED BY DESIGN");
   const notBySchedule = byDesign || (code !== null && NOT_BY_SCHEDULE.has(code));
   // the package's own words say the start was not confirmed (a GAVE UP after a start that did not complete): never "did not start"

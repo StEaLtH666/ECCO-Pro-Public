@@ -515,6 +515,39 @@ test("DASH-R3F-1: a WAITING text whose first try ended START_FAILED says the try
   lintAll("WAITING START_FAILED late", rLate);
 });
 
+test("DASH-R3F-2: a gave-up text that names a refusal and a start that was not confirmed is told as not confirmed, never as refused, and never gives the night to the inverter's schedule", () => {
+  const unknown = { kind: "unknown", word: COPY.morning.whoWords.unknown };
+  const inverter = { kind: "inverter", word: COPY.morning.whoWords.inverter };
+  // the first try was refused and the retry ended as START_FAILED: the text of the package names both reasons, in either order, with or without the sentence that the start was not confirmed
+  const TEXTS = [
+    ["refused then START_FAILED, with the sentence", "GAVE UP for tonight - the request was refused (R_BUS_BUSY) and the one retry ended without a confirmed start (START_FAILED); the start was not confirmed, so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status"],
+    ["refused then START_FAILED, codes only", "GAVE UP for tonight - the request was refused (R_BUS_BUSY) and the one retry ended as START FAILED (START_FAILED)"],
+    ["START_FAILED then refused, codes only", "GAVE UP for tonight - the first try ended as START FAILED (START_FAILED) and the retry was refused (R_BUS_BUSY)"],
+  ] as const;
+  const own = classifyResult(PKG.gaveUpStartFailed);
+  for (const [name, text] of TEXTS) {
+    const c = classifyResult(text);
+    assert.equal(c.kind, "not_confirmed", name);
+    assert.equal(c.code, "START_FAILED", name);
+    assert.equal(c.notBySchedule, false, name);
+    assert.equal(c.line, own.line, `${name}: the card's own sentence for a start that was not confirmed is used, not the words of the package`);
+    assert.doesNotMatch(c.line, /refused|inverter's own|did not start|was not started/i, name);
+    const p = morning({ [NIGHTLY.nightly_last_result]: s(text), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) });
+    assert.equal(p.headline, COPY.morning.headlineNotConfirmed, name);
+    assert.deepEqual(p.who, unknown, name);
+    assert.equal(p.resultLine, own.line, name);
+  }
+  // two refusals stay a plain refusal that the package says changed nothing: the first code is read and the inverter is named, as before
+  const twoRefusals = "GAVE UP for tonight - the request was refused (R_BUS_BUSY) and the one retry was refused (R_SETTLING); the inverter's own cheap-rate charge is not affected";
+  const refused = classifyResult(twoRefusals);
+  assert.equal(refused.kind, "not_started");
+  assert.equal(refused.code, "R_BUS_BUSY");
+  assert.deepEqual(morning({ [NIGHTLY.nightly_last_result]: s(twoRefusals), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }).who, inverter);
+  // the plain refusal of the package and its START_FAILED text read as before
+  assert.equal(classifyResult(PKG.gaveUpBusy).code, "R_BUS_BUSY");
+  assert.equal(classifyResult(PKG.gaveUpStartFailed).code, "START_FAILED");
+});
+
 test("Morning report: while Gentle still runs only a recorded start names ECCO; a pending text, a failure or an old start never does", () => {
   const unknown = { kind: "unknown", word: COPY.morning.whoWords.unknown };
   const run = (result: string, attempt = AT_NIGHT) => morning({ [ENTITIES.gentle_active]: s("on"), [NIGHTLY.nightly_last_result]: s(result), [NIGHTLY.nightly_last_attempt]: s(attempt) });
