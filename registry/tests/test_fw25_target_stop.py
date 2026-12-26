@@ -30,6 +30,10 @@ ROUND 5, P96FW-5: a second narrow path. When a FRESH slot table says after the s
 fell to the plan target) the wait ended and no event was written. The mark writes it now, once (direct case B5, with a verified stop, a recovery latch, a table that is only unknown for a moment and a stop that was
 never asked as the cases that write nothing). The old case of B3 that expected no event after the stop was asked is moved to the unasked stop: it encoded this gap.
 
+ROUND 5, P96FW-4: a gap of the tests. Putting the fresh table alone (r1_planned_stop_applies) in the mark's 60 s event left every behaviour check green and only the text match of the broken copies failed, so nothing
+proved the event when the 60 s of the stay fall in the seconds of every minute in which the slot table is unknown (the case FW-R1 exists for). Direct cases B6 (the 60 s event) and B7 (the event of the 16th lease tick)
+prove it, with three more broken copies (the 60 s event of the mark, the 16-tick event of the mark and the 60 s event of the one-second pass each on the fresh table alone).
+
 WHAT THIS PROVES, in four parts (nothing is installed, flashed or run live):
   [1] the REAL runtime in a host harness (registry/tests/fw25_target_stop_harness.cpp), second by second: the timeline of the wait, the unchanged 20 s debounce, the 60 s bound, the event, the cases that
       must NOT wait (target not below the slot's, lease not active or locked, slot table unknown, SOC below the target, a recovery latch), and the register 230 raise of a restore HELD while F4 runs;
@@ -217,6 +221,25 @@ def direct(exe: Path) -> list[str]:
         ask("INIT 60 100 90"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 10"), ask("SLOTTARGET -1"), ask("MARK")
         s = state()
         expect("B5: the stop was never asked (10 s into the stay) and the table says it does not apply: nothing was waited for, no event", s["done"] == 0 and s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "0", str(s))
+        # B6 (review P96FW-4): the 60 s of the stay can fall in the seconds of every minute in which the slot table of the poll cache is unknown (the settings poll runs, about 6 s). The memory of the last fresh
+        # table carries the mark's event then (FW-R1 exists for exactly this case); before this case nothing proved it: the mark could use the fresh table alone and every behaviour check still passed
+        ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 57"), ask("SLOTOK 0"), ask("SKIP 3500"), ask("MARK")
+        s = state()
+        w_unknown = ask("WAIT")
+        expect("B6: the 60 s of the stay fall in the unknown-table seconds: the memory of the last fresh table carries the event, the mark writes it once and the wait is over", w_unknown == "0" and s["events"] == 1 and s["noted"] == 1 and s["done"] == 1 and s["verified"] == 0, f"{w_unknown} {s}")
+        ask("MARK"), ask("SLOTOK 1"), ask("RUN 5"), ask("MARK")
+        expect("B6: ... and the event stays one when the table is back", state()["events"] == 1, str(state()))
+        # B7 (review P96FW-4): the same for the event of the 16th lease tick: sixteen short stays (the stop is never asked), then the 17th lease tick falls in the unknown-table seconds
+        ask("INIT 60 100 30"), ask("ACTIVE 1")
+        for _c in range(16):
+            ask("SOC 60"), ask("RUN 10"), ask("MARK")
+            ask("SOC 59"), ask("RUN 5")
+        s16 = state()
+        ask("SOC 60"), ask("RUN 2"), ask("SLOTOK 0"), ask("RUN 1"), ask("MARK")
+        s = state()
+        w17 = ask("WAIT")
+        expect("B7: sixteen lease ticks at the target write no event yet", s16["hold"] == 16 and s16["events"] == 0 and s16["noted"] == 0, str(s16))
+        expect("B7: the 17th lease tick falls in the unknown-table seconds: the memory carries the event of the spent budget, once, and the wait is over", w17 == "0" and s["hold"] == 17 and s["events"] == 1 and s["noted"] == 1 and s["done"] == 0, f"{w17} {s}")
         # C: the stop does not apply (plan target at the slot's own target)
         ask("INIT 100 100 0"), ask("ACTIVE 1"), ask("SOC 100")
         ask("RUN 1")
@@ -895,6 +918,9 @@ def main() -> None:
             ("the mark treats a table that is unknown for a moment as the stop not applying (no memory, review P96FW-5)", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies_or_remembered(rt, f)) {", "  if (rt.target_stop_done && !rt.target_stop_noted && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE && !r1_planned_stop_applies(f)) {"),
             ("the table-change event is not written (review P96FW-5)", "    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the slot table says", "    rt.target_stop_noted = true;\n    if (false) r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the slot table says"),
             ("the table-change end is not noted for the lease (review P96FW-5)", "    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the slot table says", "    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the slot table says"),
+            ("the mark's 60 s event uses only the fresh slot table, not its memory (review P96FW-4)", "elapsed_ms(f.now_ms, rt.target_wait_start_ms) >= kTargetStopWaitS * 1000u && !r1_target_stop_verified(rt) &&\n      r1_planned_stop_applies_or_remembered(rt, f)) {\n    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified within 60 s", "elapsed_ms(f.now_ms, rt.target_wait_start_ms) >= kTargetStopWaitS * 1000u && !r1_target_stop_verified(rt) &&\n      r1_planned_stop_applies(f)) {\n    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified within 60 s"),
+            ("the mark's 16-tick event uses only the fresh slot table, not its memory (review P96FW-4)", "  if (rt.target_hold_ticks > kTargetHoldMaxTicks && !rt.target_stop_noted && !r1_target_stop_verified(rt) && r1_planned_stop_applies_or_remembered(rt, f)) {", "  if (rt.target_hold_ticks > kTargetHoldMaxTicks && !rt.target_stop_noted && !r1_target_stop_verified(rt) && r1_planned_stop_applies(f)) {"),
+            ("the one-second pass's 60 s event uses only the fresh slot table, not its memory (review P96FW-4)", "  if (rt.target_seen && !rt.target_stop_noted && r1_planned_stop_applies_or_remembered(rt, f) && rt.target_wait_have", "  if (rt.target_seen && !rt.target_stop_noted && r1_planned_stop_applies(f) && rt.target_wait_have"),
         ]
         for i, (desc, old, new) in enumerate(mutants):
             if src.count(old) != 1:
