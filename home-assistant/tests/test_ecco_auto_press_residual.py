@@ -541,17 +541,38 @@ check("SAFETY.md no longer promises that a hold or lost setting survives a resta
 check("the contract and the guard header say the same (an Off is kept, a hold or lost setting before the restart is not)", "an Off is kept across a restart" in CONTRACT and "a hold or a lost setting that came before the restart is not" in CONTRACT
       and "a Home Assistant restart in the middle of a start keeps an OFF" in GUARD_HDR and "does NOT keep a hold or a lost setting that came BEFORE the restart" in GUARD_HDR, "")
 check("SAFETY.md names the raw start button case of FPD-20 and the Off answer of FPD-21", "raw start button" in SAFETY and "CHECKING" in SAFETY, "")
-check("SAFETY.md says that ECCO ends a run only when it can prove it started it, names the owner's own run after a failed automatic start (written down at his press; also after a restart or a lost link, where an unreadable time is no proof), the two wordings of the notice and the one case that stays open (P96SF-3, SF2-R3, SF2-R4, D-3)",
-      "ECCO ends a run only when it can prove that it started it" in SAFETY and "ECCO writes down the moment you press the start button yourself" in SAFETY and "an unreadable time is no proof" in SAFETY
+check("SAFETY.md names the owner's own run after a failed automatic start (written down at his press; also after a restart or a lost link, where an unreadable time is no proof), the two wordings of the notice and the dongle's protections in the notice (P96SF-3, SF2-R3, SF2-R4, RSF3-5)",
+      "ECCO writes down the moment you press the start button yourself" in SAFETY and "an unreadable time is no proof" in SAFETY
       and "ECCO leaves the run alone" in SAFETY and "ECCO cannot prove yet that it started the run, looks again every minute" in SAFETY and "ECCO was restarting at the moment" not in SAFETY
-      and "Home Assistant was restarting at the moment you pressed the start button yourself" in SAFETY and "ending a run is the safe direction" in SAFETY
+      and "the dongle's own timer, dead-man switch and import ceiling guard still protect that run, whoever started it" in SAFETY
       and "never takes that run for its own again" not in SAFETY and "before ECCO has seen your run begin" not in SAFETY, "")
+check("[RSF3-3, D-10(b)] SAFETY.md, the guard header and the contract keep two things apart: the dongle's own protective stops (named), and the automatic ending by the guard for its five reasons only on proof; they state the plain cost",
+      "Two different things are kept apart here" in SAFETY and "its import ceiling guard, its independent safety stop and your own End Free Power - Restore Now button" in SAFETY and "five reasons only" in SAFETY
+      and "only when it can prove that it started that run" in SAFETY and "for any run it cannot prove it presses nothing, keeps looking and tells you" in SAFETY
+      and "ECCO will not end that run by itself for those five reasons" in SAFETY and "the dongle's own protective stops above still end it" in SAFETY
+      and "TWO DIFFERENT THINGS, KEPT APART" in GUARD_HDR and "THE DONGLE'S OWN PROTECTIVE STOPS: its lease timer, its dead-man switch" in GUARD_HDR and "its import ceiling guard, its independent F4 stop and the owner's own End" in GUARD_HDR
+      and "AUTOMATIC ENDING BY THIS GUARD, for its five reasons below" in GUARD_HDR and "ONLY to a run this guard can PROVE ECCO started" in GUARD_HDR
+      and "THE PLAIN COST: if the start-button time of ECCO's own run can never be read" in GUARD_HDR and "this guard will not end that run by itself for those five reasons" in GUARD_HDR
+      and "Two different things are kept apart" in CONTRACT and "it happens ONLY to a run the guard can PROVE ECCO started" in CONTRACT and "ECCO will not end that run by itself for those five reasons" in CONTRACT, "")
+check("[RSF3-1, RSF3-2, D-10(a)] the guard header and the contract say that an unreadable start-button time NEVER marks a run as ECCO's, also after a restart, and that a BOOKED booking needs the readable press time too",
+      "NEVER marks a run as ECCO's, also not after a restart whose note names this booking" in GUARD_HDR and "An unreadable start-button time is NEVER proof" in GUARD_HDR and "a BOOKED booking (a press the press mark never saw) needs the same readable time" in GUARD_HDR
+      and "never counts as the script's press (round 8, decision D-10" in CONTRACT and "a BOOKED booking" in CONTRACT and "is marked at the lease edge only when the readable press time proves the script's own press" in CONTRACT, "")
+check("[RSF3-6] the raw start button while the start script retries is named as the ONE exception to the proof rule in SAFETY.md, the guard header and the contract, and the absolute sentence says so",
+      "the one named exception to the proof rule" in SAFETY and "(one named exception below)" in SAFETY
+      and "THE ONE NAMED EXCEPTION TO \"ONLY ON PROOF\"" in GUARD_HDR and "the proof can be wrong" in GUARD_HDR and "recorded as an accepted exception" in GUARD_HDR
+      and "the one named exception to the proof rule" in CONTRACT and "named exception to the proof rule" in CONTRACT, "")
+check("[RSF3-3, RSF3-4] decision D-3 and its words are gone: no OPEN ON PURPOSE paragraph about an owner run that may be ended, no 'ending a run is the safe direction', no unreadable button accepted in one case",
+      all("decision D-3" not in x and "(D-3)" not in x for x in (SAFETY, CONTRACT, GUARD_TEXT, PERM_TEXT)) and "OPEN ON PURPOSE (SF2-R2" not in GUARD_HDR
+      and all("safe direction" not in x.lower() for x in (SAFETY, CONTRACT, GUARD_HDR))
+      and "Home Assistant was restarting at the moment you pressed the start button yourself" not in SAFETY and "may be ended; his settings are put back" not in CONTRACT
+      and "is accepted only in the one case above" not in GUARD_HDR and "the press is taken to be the start script's own" not in GUARD_HDR
+      and "press_unread_ours" not in GUARD_TEXT.replace("press_unread_ours is gone", ""), "")
 check("SAFETY.md, the guard header and the contract say the dead-man in plain words (a safety stop that works by itself when contact is lost) and no text of the owner's says 'dead-man and restore' any more",
       "dead-man switch (a safety stop that works by itself when contact is lost)" in SAFETY and "dead-man switch (a safety stop that works by itself when contact is lost)" in GUARD_HDR and "dead-man and restore" not in SAFETY and "dead-man and restore" not in GUARD_TEXT, "")
-check("the guard header and the contract name the round-7 rules: the note at the press, the press time as the evidence, the two wordings, and the one open case in plain words",
-      "A press that was NOT the script's is written down THE MOMENT IT IS MADE" in GUARD_HDR and "ecco_lease_guard_auto_press_foreign" in GUARD_HDR and "The press time ITSELF must show" in GUARD_HDR and "OPEN ON PURPOSE (SF2-R2, SF2-R3 and decision D-3" in GUARD_HDR
+check("the guard header and the contract name the round-7 rules: the note at the press, the press time as the evidence, the two wordings, and the round-8 decision D-10",
+      "A press that was NOT the script's is written down THE MOMENT IT IS MADE" in GUARD_HDR and "ecco_lease_guard_auto_press_foreign" in GUARD_HDR and "The press time ITSELF must show" in GUARD_HDR
       and "Round 7 (26 Dec 2026" in CONTRACT and "ecco_lease_guard_auto_press_foreign" in CONTRACT and "cannot prove yet that it started the run, looks again every minute" in CONTRACT
-      and "decision D-3" in CONTRACT and "may be ended; his settings are put back" in CONTRACT, "")
+      and "Round 8 (26 Dec 2026" in CONTRACT and "decision D-10" in GUARD_HDR and "decision D-10" in CONTRACT, "")
 PERM_HDR = " ".join(line.strip().lstrip("#").strip() for line in PERM_TEXT.splitlines() if line.lstrip().startswith("#"))
 check("the comments of the Off script no longer say that nothing will end a run the guard could not prove: they say the guard looks again at its next minute tick, ends the run only on proof and otherwise tells the owner in a notice (P96SF-3)",
       "Nothing is pending and nothing will end it" not in PERM_HDR and "looks again at its next minute tick" in PERM_HDR and "looks again at every minute tick" in PERM_HDR and "tells the owner in a notice" in PERM_HDR, "")

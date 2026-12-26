@@ -333,7 +333,7 @@ Round 5 (26 Dec 2026, offline, nothing installed; review findings FPD-20 to FPD-
 presses only while the schedule is armed); a raw press made while the schedule is still armed and the script retries a refused start cannot be told from the script's own and is still taken for it (stated open case,
 the settings are put back). (2) The Off answer says CHECKING, not ENDING, while the booking says STARTING and the lease already reads on: nothing is pending, the run is ended within a minute only if it is proved to be the
 arranger's, otherwise left alone. (3) The lease mark is tried again at every minute tick while the booking says STARTING and the lease reads on, and a mark made at a tick judges the standing reasons as the lease edge does;
-an unreadable start button counts as the script's press only when the restart note names this booking and the origin record does not say OWNER. (4) A restart in the middle of a start: an Off is kept across a restart
+a start button whose time cannot be read never counts as the script's press (round 8, decision D-10; round 5 had accepted it after a restart). (4) A restart in the middle of a start: an Off is kept across a restart
 (the run is ended once); a hold or a lost setting that came before the restart is not, so the owner sets it again or taps Off. (5) The offline model of the dongle makes the start and end buttons unavailable during a link drop
 and brings them back with their last press time, before the lease flag or after it; which order the real Home Assistant follows is an owed proof.
 
@@ -341,8 +341,8 @@ Round 6 (26 Dec 2026, offline, nothing installed; review findings P96SF-1 to P96
 (1) An owner's own run after an automatic start that failed inside its transaction was taken for the arranger's after a Home Assistant restart or a short link drop in which the lease flag came back
 before the buttons, because its start-button time could not be read, and was then ended (both chains were reproduced in the simulator). Now, the moment a lease reads on while the booking says STARTING and the
 start button's readable time (made in this booking's window) is not the script's, the guard writes the note FOREIGN;<booked start> into its own text helper; it survives a Home Assistant start and the end of a lease
-while the booking says STARTING, and while it stands nothing in this booking is marked STARTED, whatever the start button reads later. An unreadable start-button time stays the script's own press only in the
-restart case of round 5 (the restart note names this booking, the origin record does not say OWNER, no lease was rejected): that is a stated residual, not a proof.
+while the booking says STARTING, and while it stands nothing in this booking is marked STARTED, whatever the start button reads later. An unreadable start-button time is no proof of who pressed it
+(round 8, decision D-10: the round 5 and round 6 exception for a restart that names the booking is gone).
 (2) A run that cannot be proved the arranger's and is left alone is never left alone silently: one minute after its lease flag came on, one notice (ecco_lease_guard_auto_unproven) tells the owner (round 7: in one of
 two wordings) and how to end it himself; it is dismissed when the run is marked later or the lease ends.
 (3) The stale comment above the CHECKING answer now says what happens: no stop is pending, the guard looks again at every minute tick, ends the run only if it can then prove it is the arranger's, and otherwise
@@ -362,13 +362,26 @@ not such evidence: while it alone blocks the mark the run stays unmarked and the
 (3) SF2-R4: the notice has two wordings. With the note FOREIGN standing it says that ECCO leaves the run alone. Otherwise it says that ECCO cannot prove yet that it started the run, looks again every minute and ends it only if it
 can then prove it and a reason to stop exists. Both say the dead-man switch in plain words (a safety stop that works by itself when contact is lost) and that the owner can use End himself; neither lists an unreadable start button as a
 reason ECCO will never press End.
-(4) SF2-R2, decision D-3: an unreadable start button right after a restart is still taken for the script's own press when the restart note names this booking, the origin record does not say OWNER and no press was written down as not
-the script's. Ending a run is the safe direction (the dongle puts the owner's settings back), and the cases of round 5 stay green. Stated plainly, the case that remains open: an owner run whose press ECCO never saw (Home Assistant was
-restarting at that moment) and that is first seen with a start-button time that cannot be read cannot be told from the script's own start that the restart interrupted, and may be ended; his settings are put back.
-(5) SF2-R3, decision D-4: the words of SAFETY.md, of the guard header and of this section are true as built. The cases that stay open on purpose are: the one in (4); an owner's press of the raw start button while the start script is still
-retrying a refused start and the schedule is still armed (round 5: it cannot be told from the script's own press, and the run may be ended, the settings are put back); and an owner's press in the seconds after the script finished that
-ECCO did not see (his run is not ended).
+(4) SF2-R2: an unreadable start button right after a restart is NOT proof that the start script pressed it. The first answer of that day kept it as an accepted open case; the owner overruled it (see round 8), so the final rule is
+the one in round 8: an unreadable time marks nothing.
+(5) SF2-R3, decision D-4: the words of SAFETY.md, of the guard header and of this section follow the final rule of round 8. The cases that stay open on purpose are: an owner's press of the raw start button while the start script
+is still retrying a refused start and the schedule is still armed (it cannot be told from the script's own press and the run may be ended, the settings are put back: the one named exception to the proof rule, see round 8);
+and an owner's press in the seconds after the script finished that ECCO did not see (his run is not ended).
 (6) SF2-R6, decision D-7: the seven mutants that survived the first battery are caught (no notice dismissal at the mark; the note wiped at the end of a lease; the lease-edge note without the booking window, without its lower press
+
+Round 8 (26 Dec 2026 evening, offline, nothing installed; the owner's decision D-10 and the review findings RSF3-1 to RSF3-6; every chain was reproduced in the simulator first and the new cases fail against the round 7 guard).
+Two different things are kept apart, in the guard header, in SAFETY.md and here. (a) The dongle's own protective stops: its lease timer, its dead-man switch (a safety stop that works by itself when contact is lost), its import
+ceiling guard, its independent F4 stop and the owner's own End. They act on any run, whoever started it, need no proof of who started it, and nothing in this work changes them. (b) The automatic ending by the Home Assistant guard,
+which has five reasons only (permission, hold, setting, price, mismatch): it happens ONLY to a run the guard can PROVE ECCO started; for any run it cannot prove it presses nothing, looks again at every minute tick and tells the owner.
+(1) RSF3-1: a start button whose time cannot be read NEVER marks a run as ECCO's, also not after a restart whose note names the booking (press_unread_ours is removed). While the time is unreadable the run stays unmarked and the minute
+tick looks again; it is marked only when a readable time later proves the script's own press. A press made before this Home Assistant run began and read back readable is still accepted (FPD-23). (2) RSF3-2: a BOOKED booking
+(a press the press mark never saw) is marked at the lease edge only when the readable press time proves the script's own press as for a STARTING booking, and the minute tick looks again; an owner's own start 100 seconds before the
+booked start, or with a start button that cannot be read, is left alone, and the unproven-run notice now covers a BOOKED booking too. (3) The plain cost: if the start-button time of ECCO's own run can never be read (for example a
+restart in the middle of an automatic start), ECCO will not end that run by itself for those five reasons; the dongle's own protective stops still end it and the owner can press End himself. (4) RSF3-5: both wordings of the notice now say
+that the dongle's own timer, dead-man switch and import ceiling guard still protect the run whoever started it. (5) RSF3-6: a raw press of the dongle's start button while the start script is still retrying a refused start and the schedule is
+still armed cannot be told from the script's own press by its time. Whether the state change shows who pressed (the user in its context) is not proven on the real Home Assistant, so nothing is built on it: the case is recorded as the one
+named exception to the proof rule (the run may be ended for one of the five reasons, the settings are put back) until that proof exists; the coordinator is asked to confirm this choice. Install the same four files together as before; no
+new helper, sensor, notification id or automation.
 bound, and for any booking status; a note of any booking accepted; the notice without the window), and so is a mutant for every new rule. Install the same four files together as before; one new automation (so one new automation entity inside the guard file), no new helper, sensor or notification id.
 
 **Blocker B5 (closed OFFLINE in round 3, 26 Dec 2026; the changed start script is not installed, and installing it is a separate owner decision).** The automatic gates are re-read by the schedule gate about once a
