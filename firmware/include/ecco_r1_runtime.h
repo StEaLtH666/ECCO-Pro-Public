@@ -1400,6 +1400,14 @@ inline void r1_target_stop_mark(R1Runtime &rt, const R1Facts &f) {
     rt.target_stop_noted = true;
     r1_event(rt, f.now_ms, "F4", "TARGET_REACHED", "NOT_VERIFIED", "planned stop not verified within 60 s of one stay (seen by the lease tick): the lease ends as before");
   }
+  // fw25 (P96FW-3): the plan target changed AFTER the planned stop was asked (the new target is still at or below the battery level). The stay of the old target is no stay of the new one and the mark returns
+  // below before it opens a new one, so the wait ends here (target_wait_plan no longer matches the plan target) with the stop asked and not verified; the 1 s pass and the 60 s section above need the same
+  // plan target, so no event was ever written for that end. It is written here now, once, under the same conditions as the other events (not verified, not noted yet); under a recovery latch or episode the
+  // recovery machine owns the stop and no event is written. The wait itself is not changed: the lease ends exactly as before (diagnostic only; F4 carries on and keeps its own alert).
+  if (rt.target_stop_done && !rt.target_stop_noted && rt.target_wait_plan != f.plan_target && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE) {
+    rt.target_stop_noted = true;
+    r1_event(rt, f.now_ms, "F4", "TARGET_REACHED", "NOT_VERIFIED", "planned stop not verified: the plan target changed after it was asked, the lease ends as before");
+  }
   if (rt.target_stop_done) return;
   r1_target_note_seen(rt, f);
 }

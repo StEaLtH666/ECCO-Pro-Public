@@ -22,6 +22,10 @@ ROUND 4 (26 Dec), FW-R10: the 60 s NOT_VERIFIED event could be lost when the lea
 that second): the wait answered false, the lease ended and the next pass cleared the state with no event. The lease tick's mark writes the event now, once, under the pass's own conditions (direct cases B3, the joined
 night J10 and ten broken copies).
 
+ROUND 5 (26 Dec, independent review of the residual commits), P96FW-3: an older narrow path also lost the event. When the plan target changed AFTER the stop was asked (the new target still at or below the battery
+level) the mark returned before a new stay was opened, target_wait_plan no longer matched, the wait answered false and neither writer could ever write: the lease ended with the stop asked and not verified and no
+event. The mark writes it now (direct case B4: asked, plan changed, one event; no event for a verified stop, a recovery latch or an unchanged plan target; and one broken copy per condition of the new block).
+
 WHAT THIS PROVES, in four parts (nothing is installed, flashed or run live):
   [1] the REAL runtime in a host harness (registry/tests/fw25_target_stop_harness.cpp), second by second: the timeline of the wait, the unchanged 20 s debounce, the 60 s bound, the event, the cases that
       must NOT wait (target not below the slot's, lease not active or locked, slot table unknown, SOC below the target, a recovery latch), and the register 230 raise of a restore HELD while F4 runs;
@@ -159,6 +163,28 @@ def direct(exe: Path) -> list[str]:
         ask("INIT 60 100 30"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 5"), ask("SOC 59"), ask("RUN 70"), ask("SOC 60"), ask("MARK")
         s = state()
         expect("B3: a dip below the target ended the old stay: the mark after the dip writes no event (the stay is new, with its own 60 s) and holds", s["events"] == 0 and s["noted"] == 0 and s["wait_have"] == 1 and ask("WAIT") == "1", str(s))
+        # B4 (review P96FW-3): the plan target changes AFTER the stop was asked (the new target is still at or below the battery level). The stay of the old target is no stay of the new one, the wait ends at once (the
+        # lease ends with the stop asked and not verified) and, before this fix, no writer could ever write the NOT_VERIFIED event (the mark and the 1 s pass both need the same plan target). The mark writes it now, once
+        ask("INIT 60 100 90"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 25")
+        s_asked = state()
+        ask("PLAN 58"), ask("MARK")
+        w_changed = ask("WAIT")
+        s = state()
+        expect("B4: the stop was asked and is not verified (F4 slow), nothing written yet", s_asked["done"] == 1 and s_asked["pending"] == 1 and s_asked["verified"] == 0 and s_asked["events"] == 0 and s_asked["noted"] == 0, str(s_asked))
+        expect("B4: the plan target changed after the stop was asked: the wait is over and the lease tick writes the event itself, once", w_changed == "0" and s["events"] == 1 and s["noted"] == 1 and s["verified"] == 0 and s["done"] == 1, f"{w_changed} {s}")
+        ask("MARK"), ask("RUN 60"), ask("MARK")
+        expect("B4: the event stays one (noted once for the lease, 60 s later and at every later tick)", state()["events"] == 1, str(state()))
+        ask("INIT 60 100 0"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 50")
+        s_ok = state()
+        ask("PLAN 58"), ask("MARK")
+        s = state()
+        expect("B4: a stop that is VERIFIED writes no event when the plan target changes afterwards", s_ok["verified"] == 1 and s["verified"] == 1 and s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "0", f"{s_ok} {s}")
+        ask("INIT 60 100 90"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 25"), ask("LATCH"), ask("RUN 1"), ask("PLAN 58"), ask("MARK")
+        s = state()
+        expect("B4: under a recovery latch (an owner stop) the recovery machine owns the stop: the plan change writes no event", s["latch"] == 1 and s["done"] == 1 and s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "0", str(s))
+        ask("INIT 60 100 90"), ask("ACTIVE 1"), ask("SOC 60"), ask("MARK"), ask("RUN 25"), ask("MARK")
+        s = state()
+        expect("B4: the plan target did not change: 25 s into the stay the stop is asked and still waited for, no event", s["done"] == 1 and s["events"] == 0 and s["noted"] == 0 and ask("WAIT") == "1", str(s))
         # C: the stop does not apply (plan target at the slot's own target)
         ask("INIT 100 100 0"), ask("ACTIVE 1"), ask("SOC 100")
         ask("RUN 1")
@@ -822,6 +848,13 @@ def main() -> None:
             ("the mark writes the 60 s event without a stay (review FW-R10)", "  if (!rt.target_stop_noted && rt.target_wait_have && rt.target_wait_plan == f.plan_target && elapsed_ms", "  if (!rt.target_stop_noted && rt.target_wait_plan == f.plan_target && elapsed_ms"),
             ("the mark writes the 60 s event only while the stop has not been asked (review FW-R10)", "  // fw25 (FW-R10): the stay at the target is already 60 s old", "  if (rt.target_stop_done) return;\n  // fw25 (FW-R10): the stay at the target is already 60 s old"),
             ("a closed lease keeps its tick count (review FW-R7)", "    rt.target_wait_have = false;\n    rt.target_hold_ticks = 0;\n", "    rt.target_wait_have = false;\n"),
+            ("the mark writes the plan-change event although the stop was never asked (review P96FW-3)", "  if (rt.target_stop_done && !rt.target_stop_noted && rt.target_wait_plan != f.plan_target &&", "  if (!rt.target_stop_noted && rt.target_wait_plan != f.plan_target &&"),
+            ("the mark writes the plan-change event at every tick (review P96FW-3)", "  if (rt.target_stop_done && !rt.target_stop_noted && rt.target_wait_plan != f.plan_target &&", "  if (rt.target_stop_done && rt.target_wait_plan != f.plan_target &&"),
+            ("the mark writes the event for every asked stop, whether or not the plan target changed (review P96FW-3)", "  if (rt.target_stop_done && !rt.target_stop_noted && rt.target_wait_plan != f.plan_target &&", "  if (rt.target_stop_done && !rt.target_stop_noted &&"),
+            ("the mark writes the plan-change event for a verified stop (review P96FW-3)", "rt.target_wait_plan != f.plan_target && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE) {", "rt.target_wait_plan != f.plan_target && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE) {"),
+            ("the mark writes the plan-change event under a recovery latch (review P96FW-3)", "rt.target_wait_plan != f.plan_target && !r1_target_stop_verified(rt) && !urm_latch(rt.urm) && rt.urm.stage == UST_IDLE) {", "rt.target_wait_plan != f.plan_target && !r1_target_stop_verified(rt)) {"),
+            ("the plan-change event is not written (review P96FW-3)", "    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the plan target changed", "    rt.target_stop_noted = true;\n    if (false) r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the plan target changed"),
+            ("the plan-change end is not noted for the lease (review P96FW-3)", "    rt.target_stop_noted = true;\n    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the plan target changed", "    r1_event(rt, f.now_ms, \"F4\", \"TARGET_REACHED\", \"NOT_VERIFIED\", \"planned stop not verified: the plan target changed"),
         ]
         for i, (desc, old, new) in enumerate(mutants):
             if src.count(old) != 1:
