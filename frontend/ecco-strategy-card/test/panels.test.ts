@@ -310,10 +310,14 @@ const PKG = {
   asked: "ASKED 00:30 - ECCO is checking the Gentle start for tonight now, so the text of an earlier night is no longer current. If this text stays, the check did not finish and nothing was asked of the dongle.",
   requesting: "REQUESTING 00:30 - ECCO asked the dongle to start the Gentle charge for tonight. No answer is recorded yet; if this text stays, the request did not finish.",
   waiting: "WAITING 00:31 - the first request was refused (R_BUS_BUSY); ECCO asks once more 5 minutes later if everything is still fine. If this text stays, that second step did not finish.",
-  waitingStartFailed: "WAITING 00:32 - the first request was refused (START_FAILED); ECCO asks once more 5 minutes later if everything is still fine. If this text stays, that second step did not finish.",
+  waitingStartFailed: "WAITING 00:32 - the first request was not confirmed (START_FAILED); ECCO asks once more 5 minutes later if everything is still fine. If this text stays, that second step did not finish.",
   gaveUpStartFailed: "GAVE UP for tonight - the request was refused (START_FAILED) and one retry was refused too; the start was not confirmed, so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status",
   gaveUpStartFailedNoRetry: "GAVE UP for tonight - the request was refused (START_FAILED) and one retry was not possible; the start was not confirmed, so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status",
   gaveUpBusy: "GAVE UP for tonight - the request was refused (R_BUS_BUSY) and one retry was refused too; the inverter's own cheap-rate charge is not affected",
+  // P95T-8 (the package's second_unconfirmed branch): a retry WAS made, its result does not start with REFUSED and the first reason is not START_FAILED. The retry then ended START FAILED (START_FAILED) or its result
+  // could not be read (NO_CLEAR_RESULT): either way the start is not confirmed, and the sentence must not say refused too or not affected.
+  gaveUpRetryNotConfirmed: "GAVE UP for tonight - the first request was not accepted (R_BUS_BUSY) and the retry was not confirmed (START_FAILED), so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status",
+  gaveUpRetryNoClearResult: "GAVE UP for tonight - the first request was not accepted (R_BUS_BUSY) and the retry was not confirmed (NO_CLEAR_RESULT), so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status",
   interruptedRestart: "SKIPPED INTERRUPTED - Home Assistant restarted while tonight's Gentle charge was being requested, so it was NOT requested again. The inverter's own cheap-rate charge is not affected.",
   interruptedCleanup: "SKIPPED INTERRUPTED - the check for the Gentle charge of 00:30 did not finish (Home Assistant may have restarted), so nothing was asked of the dongle. The inverter's own cheap-rate charge is not affected.",
   blockedUnknown: "BLOCKED UNKNOWN - the request was refused and needs the owner (or the reason is not known, which is treated as blocking); no retry",
@@ -350,8 +354,8 @@ test("Morning report: every first word the nightly package writes is a known kin
   }
   // each first word of the table, with the exact package text, reads as its kind and is never printed as it is
   const EXACT: readonly (readonly [string, string])[] = [
-    [PKG.asked, "pending"], [PKG.requesting, "pending"], [PKG.waiting, "pending"],
-    [PKG.gaveUpStartFailed, "not_confirmed"], [PKG.gaveUpBusy, "not_started"], [PKG.interruptedRestart, "not_confirmed"], [PKG.interruptedCleanup, "not_confirmed"],
+    [PKG.asked, "pending"], [PKG.requesting, "pending"], [PKG.waiting, "pending"], [PKG.waitingStartFailed, "pending"],
+    [PKG.gaveUpStartFailed, "not_confirmed"], [PKG.gaveUpStartFailedNoRetry, "not_confirmed"], [PKG.gaveUpRetryNotConfirmed, "not_confirmed"], [PKG.gaveUpRetryNoClearResult, "not_confirmed"], [PKG.gaveUpBusy, "not_started"], [PKG.interruptedRestart, "not_confirmed"], [PKG.interruptedCleanup, "not_confirmed"],
     [PKG.blockedUnknown, "not_confirmed"], [PKG.finished, "ended"], [PKG.endedEarly, "ended"], [PKG.endedNotSeen, "ended"], [PKG.ended, "ended"],
     ["STARTED 00:30 - the dongle reports the Gentle charge for tonight is running (asked for by the nightly schedule)", "started"],
     ["STARTED - on the second request, 5 minutes after the first was refused (R_BUS_BUSY)", "started"],
@@ -519,6 +523,7 @@ test("DASH-R3F-2: a gave-up text that names a refusal and a start that was not c
   const unknown = { kind: "unknown", word: COPY.morning.whoWords.unknown };
   const inverter = { kind: "inverter", word: COPY.morning.whoWords.inverter };
   // the first try was refused and the retry ended as START_FAILED: the text of the package names both reasons, in either order, with or without the sentence that the start was not confirmed
+  // (the package's final sentence for this case is PKG.gaveUpRetryNotConfirmed, tested at the end of this test; the wordings below are other shapes of the same two facts and must stay readable, but they are no longer package texts)
   const TEXTS = [
     ["refused then START_FAILED, with the sentence", "GAVE UP for tonight - the request was refused (R_BUS_BUSY) and the one retry ended without a confirmed start (START_FAILED); the start was not confirmed, so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status"],
     ["refused then START_FAILED, codes only", "GAVE UP for tonight - the request was refused (R_BUS_BUSY) and the one retry ended as START FAILED (START_FAILED)"],
@@ -546,13 +551,29 @@ test("DASH-R3F-2: a gave-up text that names a refusal and a start that was not c
   // the plain refusal of the package and its START_FAILED text read as before
   assert.equal(classifyResult(PKG.gaveUpBusy).code, "R_BUS_BUSY");
   assert.equal(classifyResult(PKG.gaveUpStartFailed).code, "START_FAILED");
+  // P95T-8: a retry that was made and did not end in a refusal is never told as refused too or as not affected: the package says the retry was not confirmed, and so does the card
+  for (const [name, text] of [["retry ended START_FAILED", PKG.gaveUpRetryNotConfirmed], ["retry result unreadable (NO_CLEAR_RESULT)", PKG.gaveUpRetryNoClearResult]] as const) {
+    const c = classifyResult(text);
+    assert.equal(c.kind, "not_confirmed", name);
+    assert.equal(c.notBySchedule, false, name);
+    assert.doesNotMatch(c.line, /refused|inverter's own|did not start|was not started|NO_CLEAR_RESULT|START_FAILED|R_BUS_BUSY/i, name);
+    const p = morning({ [NIGHTLY.nightly_last_result]: s(text), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) });
+    assert.equal(p.headline, COPY.morning.headlineNotConfirmed, name);
+    assert.deepEqual(p.who, unknown, name);
+    assert.equal(p.resultLine, c.line, name);
+    const conf = cfg("morning");
+    const r = render(model({ ...baseStates(NOW), ...READY, [NIGHTLY.nightly_last_result]: s(text), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }, conf), conf);
+    assert.ok(r.text.includes(COPY.morning.headlineNotConfirmed), name);
+    lintAll(`GAVE UP ${name}`, r);
+  }
+  assert.equal(classifyResult(PKG.gaveUpRetryNotConfirmed).code, "START_FAILED", "the not-confirmed reason wins over the refusal of the first request");
 });
 
 test("Morning report: while Gentle still runs only a recorded start names ECCO; a pending text, a failure or an old start never does", () => {
   const unknown = { kind: "unknown", word: COPY.morning.whoWords.unknown };
   const run = (result: string, attempt = AT_NIGHT) => morning({ [ENTITIES.gentle_active]: s("on"), [NIGHTLY.nightly_last_result]: s(result), [NIGHTLY.nightly_last_attempt]: s(attempt) });
   assert.deepEqual(run("STARTED - x").who, { kind: "ecco", word: COPY.morning.whoWords.ecco });
-  for (const r of [PKG.asked, PKG.requesting, PKG.waiting, PKG.gaveUpStartFailed, PKG.interruptedRestart, PKG.finished, "SKIPPED NOT_READY - Gentle was not ready", "GAVE UP for tonight - the request was refused (R_BUS_BUSY)", "BLOCKED R_X - no", "something else"]) {
+  for (const r of [PKG.asked, PKG.requesting, PKG.waiting, PKG.waitingStartFailed, PKG.gaveUpStartFailed, PKG.gaveUpRetryNotConfirmed, PKG.gaveUpRetryNoClearResult, PKG.interruptedRestart, PKG.finished, "SKIPPED NOT_READY - Gentle was not ready", "GAVE UP for tonight - the request was refused (R_BUS_BUSY)", "BLOCKED R_X - no", "something else"]) {
     const p = run(r);
     assert.equal(p.headline, COPY.morning.headlineRunning, r);
     assert.deepEqual(p.who, unknown, r);
@@ -586,7 +607,7 @@ test("Morning report: the inverter's own schedule is named only when nothing els
   }
   // DASH-R3-3: a start that was not confirmed is never given to the inverter and never told as "did not start": the package says ECCO cannot say that nothing changed (START_FAILED), that Home Assistant
   // stopped in the middle (INTERRUPTED), or that the answer could not be read (UNKNOWN)
-  for (const [name, text] of [["START_FAILED", PKG.gaveUpStartFailed], ["START_FAILED no retry", PKG.gaveUpStartFailedNoRetry], ["INTERRUPTED restart", PKG.interruptedRestart], ["INTERRUPTED cleanup", PKG.interruptedCleanup], ["BLOCKED UNKNOWN", PKG.blockedUnknown]] as const) {
+  for (const [name, text] of [["START_FAILED", PKG.gaveUpStartFailed], ["START_FAILED no retry", PKG.gaveUpStartFailedNoRetry], ["retry START_FAILED", PKG.gaveUpRetryNotConfirmed], ["retry NO_CLEAR_RESULT", PKG.gaveUpRetryNoClearResult], ["INTERRUPTED restart", PKG.interruptedRestart], ["INTERRUPTED cleanup", PKG.interruptedCleanup], ["BLOCKED UNKNOWN", PKG.blockedUnknown]] as const) {
     const p = at(text);
     assert.equal(p.headline, COPY.morning.headlineNotConfirmed, name);
     assert.notEqual(p.headline, COPY.morning.headlineNotStarted, name);
