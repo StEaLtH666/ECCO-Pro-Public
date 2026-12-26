@@ -41,7 +41,9 @@
 # the booking armed. Its first word then moves BOOKED -> STARTING (the lease guard, at the press of the start button: the run keeps its identity from the press, whatever happens to the armed helper and the
 # origin record in the seconds of a start) -> STARTED (the lease guard, when the lease turns on) -> JUDGED (the verdict watcher, ecco_auto_messages.yaml), or BOOKED -> CANCELLED (this file: a disarm before the
 # start, or a disarm AT or AFTER the start of a booking nothing was pressed for, that the gate, the owner or a restart caused: the outcome the schedule recorded is captured THEN and stored in this status, review
-# finding FPD-10). The arranger books nothing while the record says BOOKED, STARTING or STARTED (PREVIOUS_RUN_NOT_JUDGED): every run
+# finding FPD-10). A STARTING booking is kept until PROOF that nothing began (round 4, FPD-12 to FPD-14): the lease guard moves it back to BOOKED (a start the dongle refused: judged at its deadline) or to
+# CANCELLED (a start somebody stopped before anything began: no verdict) only when the start script's own final result text says so, and never on a guess, a timer or a Home Assistant start. The arranger books
+# nothing while the record says BOOKED, STARTING or STARTED (PREVIOUS_RUN_NOT_JUDGED): every run
 # gets exactly one verdict first. Install ecco_auto_messages.yaml WITH this file: without its verdict watcher the arranger books one run and then waits.
 #
 # THE DAY A RUN IS COUNTED ON is the LOCAL DATE OF ITS START (review finding FPD-3), not the day it is booked: the permission package keeps two dated counters (today and tomorrow), the plan checks the counters of

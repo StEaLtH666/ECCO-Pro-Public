@@ -179,8 +179,8 @@ check("no button, dongle number, switch, ESPHome call, notify, alert or recovery
 check("the arranger writes the schedule only through its own helpers' services: it targets the three schedule fields, the origin, the booking, the draft and the test period",
       {n["target"]["entity_id"] for sc in SESS["script"].values() for n in walk(sc) if isinstance(n, dict) and "action" in n and "target" in n and "schedule" in str(n["target"]["entity_id"])}
       == {FP_START, FP_DUR, FP_POW, FP_ARMED}, "")
-check("the automatic path is mentioned by the Dump schedule not at all, and by the Free Power schedule only through the origin record and the origin sensor that its start script reads before each press (B5; test_ecco_auto_press_check.py)",
-      sorted(set(re.findall(r"ecco_auto[a-z_]*", re.sub(r"(?m)^\s*#.*$", "", FPS_TEXT)))) == ["ecco_auto_origin_free_power"] and "ecco_auto" not in T.load_pkg("ecco_dump_to_grid_schedule.yaml")[0])
+check("the automatic path is mentioned by the Dump schedule not at all, and by the Free Power schedule only through the origin record, the origin sensor and the arranger's booking record (read only) that its start script reads before each press (B5 and FPD-16; test_ecco_auto_press_check.py)",
+      sorted(set(re.findall(r"ecco_auto[a-z_]*", re.sub(r"(?m)^\s*#.*$", "", FPS_TEXT)))) == ["ecco_auto_booking_free_power", "ecco_auto_origin_free_power"] and "ecco_auto" not in T.load_pkg("ecco_dump_to_grid_schedule.yaml")[0])
 check("no helper carries `initial` (everything is OFF or empty on a fresh install)", not any(isinstance(n, dict) and "initial" in n for n in walk(SESS)))
 check("guard: the only services are the End button, its own pending flag, its own texts and the notifications", sorted({n["action"] for n in walk(GUARD) if isinstance(n, dict) and "action" in n}) == ["button.press", "input_boolean.turn_off", "input_boolean.turn_on", "input_text.set_value", "persistent_notification.create", "persistent_notification.dismiss"], "")
 check("guard: the only helper it turns on or off is its own stop-pending flag", {n["target"]["entity_id"] for n in walk(GUARD) if isinstance(n, dict) and str(n.get("action", "")).startswith("input_boolean.")} == {"input_boolean.ecco_auto_guard_stop_pending_free_power"}, "")
@@ -806,11 +806,24 @@ for label, kw in (("a restore in progress", dict(op="on")), ("a status that is n
     run(w, 30)
     check(f"{label}: the guard presses NOTHING and raises the declined notice", d.presses == 0 and "ecco_lease_guard_auto_declined" in w.notifications, f"{d.presses} {list(w.notifications)}")
 w, ha, d = gworld()
-w.set(ENDBTN, S.local_str(BOOK_START + 60))
+lease_on(w)
+w.set(ENDBTN, S.local_str(w.t))
+w.set(HOLD, "held")
+run(w, 30)
+check("End already pressed for this run (by the owner, after the run became STARTED): the guard presses nothing and raises no notice", d.presses == 0 and "ecco_lease_guard_auto_declined" not in w.notifications, f"{d.presses}")
+w, ha, d = gworld()
+w.run_until(BOOK_START + 2)
+w.set(ENDBTN, S.local_str(w.t))                      # an End tapped in the seconds of the start: the dongle ignored it, the run did not exist yet (review finding FPD-11)
 lease_on(w)
 w.set(HOLD, "held")
 run(w, 30)
-check("End already pressed for this run (by the owner): the guard presses nothing and raises no notice", d.presses == 0 and "ecco_lease_guard_auto_declined" not in w.notifications, f"{d.presses}")
+check("an End pressed BEFORE the run became STARTED does not count (review finding FPD-11): a hold then ends the run, once", d.presses == 1, f"{d.presses} {w.state(RESULT)}")
+w, ha, d = gworld()
+w.set(ENDBTN, S.local_str(BOOK_START - 3600))        # an End pressed an hour before, for an earlier run
+lease_on(w)
+w.set(HOLD, "held")
+run(w, 30)
+check("an End pressed an hour before the booked start (an earlier run) does not count either", d.presses == 1, f"{d.presses} {w.state(RESULT)}")
 w, ha, d = gworld()
 w.set(ENDBTN, "banana")
 lease_on(w)
@@ -936,8 +949,8 @@ w.set(ACTIVE, "off")
 run(w, 10)
 check("the end of the lease clears the pending stop", w.state(PEND) == "off", w.state(PEND))
 w, ha, d = gworld()
-w.set(ENDBTN, S.local_str(BOOK_START + 60))
 lease_on(w)
+w.set(ENDBTN, S.local_str(w.t))
 w.set(HOLD, "held")
 run(w, 120)
 check("an End that was already pressed for this run (by the owner): the guard presses nothing, makes no pending stop and raises no notice", d.presses == 0 and w.state(PEND) == "off" and "ecco_lease_guard_auto_declined" not in w.notifications, f"{d.presses} {w.state(PEND)} {list(w.notifications)}")
@@ -1515,12 +1528,20 @@ def battery_guard(guard: dict) -> list[str]:
         if w.state(pend) != "off":
             bad.append("the end of the lease clears a pending stop")
         w, ha, d = gw()
-        w.set(ENDBTN, S.local_str(BOOK_START + 60))
         lease_on(w)
+        w.set(ENDBTN, S.local_str(w.t))
         w.set(HOLD, "held")
         run(w, 60)
         if d.presses != 0 or w.state(pend) != "off":
             bad.append("an End already pressed for this run is never pressed again")
+        w, ha, d = gw()
+        w.run_until(BOOK_START + 2)
+        w.set(ENDBTN, S.local_str(w.t))
+        lease_on(w)
+        w.set(HOLD, "held")
+        run(w, 60)
+        if d.presses != 1:
+            bad.append("an End pressed before the run became STARTED does not count")
         w, ha, d = gw()
         lease_on(w)
         w.set(HOLD, "unavailable")
@@ -1579,8 +1600,8 @@ def battery_guard(guard: dict) -> list[str]:
 ctl = battery_guard(GUARD)
 check("control: the unmutated guard passes its whole battery", ctl == [], str(ctl))
 GM = [
-    ("the permission reason is removed", "{%- if trigger.id in ['permission', 'lease'] and perm in ['OFF', 'SUSPENDED', 'INVALID'] -%}", "{%- if false -%}"),
-    ("an expired or used up permission ends a run", "and perm in ['OFF', 'SUSPENDED', 'INVALID'] -%}", "and perm in ['OFF', 'SUSPENDED', 'INVALID', 'EXPIRED', 'USED_UP'] -%}"),
+    ("the permission reason is removed", "{%- if trigger.id in ['permission', 'lease'] and (perm == 'OFF' or (not skip_judge and perm in ['SUSPENDED', 'INVALID'])) -%}", "{%- if false -%}"),
+    ("an expired or used up permission ends a run", "(not skip_judge and perm in ['SUSPENDED', 'INVALID'])", "(not skip_judge and perm in ['SUSPENDED', 'INVALID', 'EXPIRED', 'USED_UP'])"),
     ("the hold reason is removed", "{%- elif trigger.id in ['hold', 'lease'] and is_state('sensor.ecco_plan_export_hold', 'held') -%}", "{%- elif false -%}"),
     ("the price reason is removed", "{%- elif trigger.id in ['tick', 'lease'] and price_bad -%}", "{%- elif false -%}"),
     ("the setting reason is removed", "{%- elif trigger.id in ['ready', 'lease'] and ready in ['PROFILE_NOT_VALID', 'SUPPLY_CEILING_NOT_SET'] -%}", "{%- elif false -%}"),
@@ -1591,7 +1612,8 @@ GM = [
     ("a cancelled booking is marked STARTED too", "(b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto)", "(b_status in ['BOOKED', 'CANCELLED'] and nowt <= b_start + 900 and o_auto)"),
     ("a lease that began long after the booked start is marked STARTED too", "(b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto)", "(b_status == 'BOOKED' and o_auto)"),
     ("the verdict is ignored", "value_template: \"{{ verdict | trim == '' }}\"", "value_template: \"{{ true }}\""),
-    ("an End pressed earlier does not stop the guard", "{{ pr is not none and pr >= b_start - 120 }}", "{{ false }}"),
+    ("an End pressed earlier does not stop the guard", "            {{ pr is not none and st is not none and (pr | int(0)) >= (st | int(0)) }}", "            {{ false }}"),
+    ("an End pressed before the run became STARTED counts (the old rule)", "            {{ pr is not none and st is not none and (pr | int(0)) >= (st | int(0)) }}", "            {{ pr is not none and pr >= b_start - 120 }}"),
     ("a test run is ended by the price", "{%- if b_source != 'PRICE' or not half_hour -%}{{ false }}", "{%- if not half_hour -%}{{ false }}"),
     ("the stop is never kept pending", "              - action: input_boolean.turn_on\n                target:\n                  entity_id: input_boolean.ecco_auto_guard_stop_pending_free_power\n", ""),
     ("a pending stop is forgotten at the next tick", "            {%- elif pend_on -%}{{ pend_text if pend_text not in ['', 'unknown', 'unavailable'] else 'a stop was decided earlier' }}\n", ""),

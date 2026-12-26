@@ -53,8 +53,12 @@ PAUSED = "input_boolean.ecco_auto_ev_free_power_paused"
 NOTIFY = "notify.mobile_app_OWNER_PHONE"
 D0 = S.parse_local("2026-12-28 13:00:00")
 
-CLAUSE = """                               and (not states('input_text.ecco_auto_origin_free_power').startswith('AUTO;')
-                                    or is_state('sensor.ecco_auto_origin_free_power', 'AUTO')) }}
+CLAUSE = """                               and (is_state('sensor.ecco_auto_origin_free_power', 'AUTO')
+                                    or not (states('input_text.ecco_auto_origin_free_power').startswith('AUTO;')
+                                            or (states('input_text.ecco_auto_origin_free_power') in ['unknown', 'unavailable']
+                                                and states('input_text.ecco_auto_booking_free_power').startswith(('BOOKED;', 'STARTING;'))
+                                                and ((states('input_text.ecco_auto_booking_free_power').split(';') + ['', '', ''])[2] | int(0))
+                                                    == (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0))))) }}
                       then:"""
 OLD_TAIL = """                               and (states('sensor.ecco_config_maximum_grid_charge_power') | int(0)) >= (requested_power | int(0)) }}
                       then:"""
@@ -77,11 +81,12 @@ print("[0] static")
 check("the conjunct occurs exactly once, at the end of the pre-press condition of the start script", FPS_TEXT.count(NEW_TAIL) == 1, str(FPS_TEXT.count(NEW_TAIL)))
 CODE = re.sub(r"(?m)^\s*#.*$", "", FPS_TEXT)
 mentions = sorted(set(re.findall(r"ecco_auto[a-z_]*", CODE)))
-check("the Free Power schedule's code names exactly one thing of the automatic path: the origin record and the origin sensor (the same id), nothing else (the header names the two packages in words)", mentions == ["ecco_auto_origin_free_power"] and CODE.count("ecco_auto_origin_free_power") == 2, str(mentions))
+check("the Free Power schedule's code names exactly two things of the automatic path: the origin record and the origin sensor (the same id) and the booking record of the arranger (read only, FPD-16), nothing else (the header names the two packages in words)", mentions == ["ecco_auto_booking_free_power", "ecco_auto_origin_free_power"] and CODE.count("ecco_auto_origin_free_power") == 3 and CODE.count("ecco_auto_booking_free_power") == 2, f"{mentions} {CODE.count('ecco_auto_origin_free_power')} {CODE.count('ecco_auto_booking_free_power')}")
 check("the Dump to Grid schedule is untouched: it names nothing of the automatic path", "ecco_auto" not in DUMP_TEXT)
 presses = [n for n in walk(FPS) if isinstance(n, dict) and n.get("action") == "button.press"]
 check("the package still presses exactly one button, the Free Power start button, in one place", len(presses) == 1 and presses[0]["target"]["entity_id"] == f"button.{P}start_free_power_charge_now", str(presses))
 check("the package never calls an arming service, writes no origin record and no booking record (the conjunct only READS them)", "ecco_auto_origin_free_power" in FPS_TEXT and not [n for n in walk(FPS) if isinstance(n, dict) and "ecco_auto" in str(n.get("target", ""))])
+check("the header states the unreadable-record rule (review finding FPD-16)", "FPD-16" in FPS_TEXT and "unreadable" in FPS_TEXT)
 for need in ("B5", "AUTOMATIC BOOKINGS", "STRICTER ONLY"):
     check(f"the header states: {need!r}", need.lower() in FPS_TEXT.lower())
 raw = FPS_TEXT.encode("utf-8")
@@ -92,14 +97,18 @@ check("the package is still ASCII-or-existing text with LF only (the file was LF
 print("[1] decisions, in a house with only the Free Power schedule")
 
 
-def mini(text=None, record="auto", sensor="AUTO", power=2500, minutes=45, arm_at="10:05", pkg=None):
+def mini(text=None, record="auto", sensor="AUTO", power=2500, minutes=45, arm_at="10:05", pkg=None, booking=None):
     """The real Free Power schedule (the text, or `pkg`) and the shared dongle model; the origin record and sensor are set by hand. The owner arms a run for 13:00 at `arm_at`."""
     package = pkg if pkg is not None else (T.load_text(text) if text is not None else FPS)
     w, ha, d = T.e2e_world([package], free=None)
     start = int(D0)
-    rec = {"auto": f"AUTO;1;{start};{power};{minutes};0", "owner": f"OWNER;{start}", "unknown": f"UNKNOWN;{start}", "none": None}[record]
+    rec = {"auto": f"AUTO;1;{start};{power};{minutes};0", "owner": f"OWNER;{start}", "unknown": f"UNKNOWN;{start}", "none": None, "unreadable": None}[record]
     if rec is not None:
         w.set(ORIGIN_T, rec)
+    if record == "unreadable":
+        T.kill(w, ORIGIN_T, "unavailable")
+    if booking is not None:
+        w.set(BOOKING, booking.replace("<S>", str(start)))
     if sensor is not None:
         w.set(ORIGIN_S, sensor)
     w.run_until(T.local(arm_at))
@@ -147,6 +156,21 @@ else:
 w.set(ORIGIN_S, "AUTO_NOT_READY")
 w.run_until(T.local("13:05"))
 check("a run that is already pressed is never touched by the conjunct: the sensor flipping after the press changes nothing (the lease guard owns that case)", len(d.press_log) == 1 and w.state(ACTIVE) == "on", f"{d.press_log} {w.state(ACTIVE)}")
+
+
+# an origin record that cannot be read (review finding FPD-16): an automatic booking is not pressed
+for label, kw, want in (
+        ("the origin record reads unavailable, the arranger's record says BOOKED for exactly this start, the sensor cannot say AUTO", dict(record="unreadable", sensor="ORIGIN_UNKNOWN", booking="BOOKED;1;<S>;9999999999;3000;45;PRICE"), False),
+        ("the same with STARTING", dict(record="unreadable", sensor="ORIGIN_UNKNOWN", booking="STARTING;1;<S>;9999999999;3000;45;PRICE"), False),
+        ("the origin record reads unavailable and the sensor itself reads unavailable", dict(record="unreadable", sensor="unavailable", booking="BOOKED;1;<S>;9999999999;3000;45;PRICE"), False),
+        ("the origin record reads unavailable, but the arranger's record is for ANOTHER start (an owner's booking, a stale record)", dict(record="unreadable", sensor="ORIGIN_UNKNOWN", booking="BOOKED;1;1;2;3000;45;PRICE"), True),
+        ("the origin record reads unavailable, the arranger's record for this start is already JUDGED", dict(record="unreadable", sensor="ORIGIN_UNKNOWN", booking="JUDGED;1;<S>;9999999999;3000;45;PRICE"), True),
+        ("the origin record reads unavailable, the arranger's record for this start is CANCELLED", dict(record="unreadable", sensor="ORIGIN_UNKNOWN", booking="CANCELLED;1;<S>;9999999999;3000;45;PRICE"), True),
+        ("the origin record reads unavailable and there is no arranger's record at all (the path is not installed)", dict(record="unreadable", sensor=None, booking=None), True),
+        ("the origin record reads unavailable, the arranger's record is BOOKED for this start, and the sensor says AUTO (it cannot, but then the check passes by the sensor)", dict(record="unreadable", sensor="AUTO", booking="BOOKED;1;<S>;9999999999;3000;45;PRICE"), True)):
+    w, ha, d = mini(**kw)
+    w.run_until(T.local("13:03"))
+    check(f"FPD-16: {label}: {'pressed' if want else 'NOTHING pressed'}", bool(d.press_log) == want, f"{d.press_log} {w.state(ACTIVE)} {w.state(FP_LAST)[:70]}")
 
 
 # ===========================================================================================================================
@@ -255,6 +279,18 @@ def battery(text: str) -> list[str]:
             w.run_until(T.local("13:05"))
             if len(d.press_log) != 1:
                 bad.append(f"identity: {label[:40]}")
+        w, ha, d = mini(pkg=pk, record="unreadable", sensor="ORIGIN_UNKNOWN", booking="BOOKED;1;<S>;9999999999;3000;45;PRICE")
+        w.run_until(T.local("13:03"))
+        if d.press_log:
+            bad.append("an unreadable origin record of an arranger's booking is not pressed")
+        w, ha, d = mini(pkg=pk, record="unreadable", sensor="ORIGIN_UNKNOWN", booking="BOOKED;1;1;2;3000;45;PRICE")
+        w.run_until(T.local("13:05"))
+        if len(d.press_log) != 1:
+            bad.append("an unreadable origin record with a record for another start is pressed")
+        w, ha, d = mini(pkg=pk, record="unreadable", sensor="ORIGIN_UNKNOWN", booking="JUDGED;1;<S>;9999999999;3000;45;PRICE")
+        w.run_until(T.local("13:05"))
+        if len(d.press_log) != 1:
+            bad.append("an unreadable origin record with an already judged record is pressed")
         w, ha, d = eworld(text)
         w.run_until(D0 - 5)
         w.set(HOLD, "held")
@@ -270,10 +306,13 @@ ctl = battery(FPS_TEXT)
 check("control: the real package passes the whole battery", ctl == [], str(ctl))
 MM = [
     ("the conjunct is dropped (the old behaviour)", NEW_TAIL, OLD_TAIL),
-    ("the origin sensor is not read (an automatic booking is always pressed)", "or is_state('sensor.ecco_auto_origin_free_power', 'AUTO')) }}", "or true) }}"),
-    ("every booking needs AUTO (an owner's booking is refused too)", "(not states('input_text.ecco_auto_origin_free_power').startswith('AUTO;')\n                                    or is_state", "(false\n                                    or is_state"),
-    ("a not-ready automatic booking is pressed after all (the sensor is compared with a word it never reads)", "is_state('sensor.ecco_auto_origin_free_power', 'AUTO')) }}", "is_state('sensor.ecco_auto_origin_free_power', 'AUTO_NOT_READY') or is_state('sensor.ecco_auto_origin_free_power', 'AUTO')) }}"),
+    ("the origin sensor is not read (an automatic booking is always pressed)", "and (is_state('sensor.ecco_auto_origin_free_power', 'AUTO')\n", "and (true\n"),
+    ("every booking needs AUTO (an owner's booking is refused too)", "or not (states('input_text.ecco_auto_origin_free_power').startswith('AUTO;')\n", "or not (true\n"),
+    ("a not-ready automatic booking is pressed after all (the sensor is compared with a word it never reads)", "and (is_state('sensor.ecco_auto_origin_free_power', 'AUTO')\n", "and (is_state('sensor.ecco_auto_origin_free_power', 'AUTO_NOT_READY') or is_state('sensor.ecco_auto_origin_free_power', 'AUTO')\n"),
     ("the record is not read as AUTO (every booking is judged by its sensor)", "startswith('AUTO;')", "startswith('banana;')"),
+    ("an unreadable origin record is not looked at (FPD-16 removed)", "(states('input_text.ecco_auto_origin_free_power') in ['unknown', 'unavailable']", "(states('input_text.ecco_auto_origin_free_power') in ['banana']"),
+    ("an unreadable origin record counts whatever the booking record says (the start is not compared)", "                                                    == (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0))))) }}", "                                                    == ((states('input_text.ecco_auto_booking_free_power').split(';') + ['', '', ''])[2] | int(0))))) }}"),
+    ("an unreadable origin record counts whatever the booking status is", "startswith(('BOOKED;', 'STARTING;'))", "startswith(('BOOKED;', 'STARTING;', 'JUDGED;', 'CANCELLED;'))"),
 ]
 for label, old, new in MM:
     assert FPS_TEXT.count(old) == 1, f"mutant {label!r}: the old text occurs {FPS_TEXT.count(old)} times"

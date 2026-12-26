@@ -19,9 +19,11 @@
 # ecco_auto_sessions.yaml, not only by the lease edge. When the Free Power lease turns OFF (from on, or from unknown or unavailable: a link drop at the end of the run) while the booking says STARTED (the lease guard
 # marks it), the watcher waits up to 60 seconds for the dongle's status to say the settings were put back. A booking that is still BOOKED, STARTING or STARTED 15 minutes after its booked end is judged then, with no waiting: a
 # start the dongle refused, a run whose end was never seen, a lease that is still on. The run is CLEAN only when ALL of these hold: the status says RESTORED OK (or RESTORE VERIFIED); the recovery latch reads off;
-# no snapshot or operation flag is left on; the lease reads off and turned off within 3 minutes of the booked end. A permission the owner switched OFF is the owner's own act and records nothing; a booking
-# that was CANCELLED before its start, or whose start was stopped before the press (ecco_auto_sessions.yaml reads the schedule's own result ONCE, when such a booking is disarmed, and stores the outcome in the
-# record as CANCELLED), is closed with no verdict. Anything else, or
+# no snapshot or operation flag is left on; the lease reads off and turned off within 3 minutes of the booked end. A permission the owner switched OFF is the owner's own act and records nothing, but ONLY
+# when that Off can have caused the end (review finding FPD-19): at the lease's end, or at the deadline when the Off came while the run was going on (up to 2 minutes after its booked end) or while its start was
+# being attempted (up to 11 minutes after its booked start; the Off cancels the retries). An Off that comes later, after a start has failed, excuses nothing: the failed start is judged NOT CLEAN. A booking
+# that was CANCELLED before its start, or whose start was stopped before anything began (ecco_auto_sessions.yaml and the lease guard read the schedule's own result when such a booking is disarmed or its start
+# script has finished, and store the outcome in the record as CANCELLED), is closed with no verdict. Anything else, or
 # any reading that cannot be read, is NOT CLEAN: the evidence record pauses automation for that function (G24) and the owner is told. A missing reading is never clean. When a verdict is in, the booking's
 # status becomes JUDGED, which is what lets the arranger book again.
 #
@@ -178,7 +180,14 @@ automation:
           mine: >-
             {{ sane and ((trigger.id == 'deadline' and b_status in ['BOOKED', 'STARTING', 'STARTED'] and nowt > b_end + 900)
                          or (trigger.id != 'deadline' and b_status == 'STARTED' and nowt >= b_start - 120 and nowt <= b_end + 900)) }}
-          owner_off: "{{ states('sensor.ecco_auto_permission_free_power') == 'OFF' }}"
+          # the owner's Off excuses a failure only if it can have caused it (review finding FPD-19; the time of the Off is the last change of the permission's own on-switch): at the lease's end any Off counts (it was standing when the run ended); at the deadline the Off must have come while the
+          # run was going on (STARTED: up to 2 minutes after the booked end) or while the start was being attempted (never started: up to 11 minutes after the booked start, the longest the start script retries)
+          off_ts: >-
+            {%- set po = states['input_boolean.ecco_auto_perm_free_power_on'] -%}
+            {{ as_timestamp(po.last_changed, 0) if (po is not none and po.state == 'off') else 0 }}
+          owner_off: >-
+            {{ states('sensor.ecco_auto_permission_free_power') == 'OFF'
+               and (trigger.id != 'deadline' or (off_ts > 0 and ((b_status == 'STARTED' and off_ts <= b_end + 120) or (b_status != 'STARTED' and off_ts <= b_start + 660)))) }}
       - condition: template
         value_template: "{{ mine }}"
       # exempt: the owner switched the permission OFF (his own act): nothing is recorded, the booking is closed. A start that the gate, the owner or a restart stopped before the press is NOT read from the
@@ -215,6 +224,15 @@ automation:
             {{ as_timestamp(o2.last_changed, 0) if o2 is not none else 0 }}
           on_time: "{{ lease_is_off and (ended_at - b_end) | abs <= 180 }}"
           clean: "{{ restored and latch_off and flags_clear and on_time and lease_is_off }}"
+          # what to tell the owner when it was not clean: a run that never started has its own plain sentence (review finding FPD-15), and one whose start was never confirmed says so
+          why: >-
+            {%- if not lease_is_off -%}the dongle still says the run is active, or it cannot be read
+            {%- elif b_status == 'BOOKED' -%}it did not start and nothing was changed
+            {%- elif b_status == 'STARTING' -%}its start could not be confirmed, check the Charge Battery status on the card
+            {%- elif not restored -%}settings not confirmed put back
+            {%- elif not (latch_off and flags_clear) -%}a recovery latch or open restore
+            {%- else -%}it did not start, or it ended at an unexpected time
+            {%- endif -%}
       - action: script.ecco_auto_ev_record_run
         data:
           function: free_power
@@ -227,7 +245,7 @@ automation:
           kind: VERDICT
           text: >-
             {%- if clean -%}The automatic Free Power run finished cleanly and your inverter settings were put back.
-            {%- else -%}The automatic Free Power run was NOT clean ({{ 'the dongle still says the run is active, or it cannot be read' if not lease_is_off else ('settings not confirmed put back' if not restored else ('a recovery latch or open restore' if not (latch_off and flags_clear) else 'it did not start, or it ended at an unexpected time')) }}). Automatic Free Power is paused until you clear it.
+            {%- else -%}The automatic Free Power run was NOT clean ({{ why | trim }}). Automatic Free Power is paused until you clear it.
             {%- endif -%}
       # the booking is closed: exactly one verdict per run
       - action: input_text.set_value
