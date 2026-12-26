@@ -2763,6 +2763,7 @@ _RL_MUTANTS = {
     # DEF-R3V-2: the text
     "the message prints the blockers of the readiness again (the old source)": _mut_rl_text(DOCS["ecco_alerts"] and _rl_sensor(DOCS["ecco_alerts"])["attributes"]["text"], RL_OLD_TEXT),
     "the message has no fall-back (a missing or unavailable tonight sensor prints its own words)": _mut_rl_text("tb if (states('sensor.ecco_gentle_tonight') in ['NOT_READY', 'ASKED'] and tb not in ['', 'NONE', 'None', 'unavailable', 'unknown']) else states('sensor.ecco_readiness_gentle_blockers')", "tb"),
+    "the message ignores the tonight blockers while tonight reads ASKED (P95HA-3: a lapse after the lease of the night is named by the readiness words)": _mut_rl_text("in ['NOT_READY', 'ASKED']", "in ['NOT_READY']"),
     "the message is not cut at 200 characters": _mut_rl_text("')[:200] }}", "') }}"),
 }
 for _label, _docs in _RL_MUTANTS.items():
