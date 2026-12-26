@@ -8,7 +8,9 @@ THE CURE: the delta is declared once, here and in docs/dev/R1_WIRING.md, and thi
   - the runtime record R1Runtime has 118 declaration lines: 110 before the lane plus the EIGHT RAM-only fields below; its `target_*` fields are exactly the three old ones plus the eight of the lane;
   - the constants `kTarget*` and `kReraise*` of the header are exactly one old constant (kTargetStopDebounceS) plus the EIGHT of the lane, each with its value;
   - the firmware YAML declares exactly TWO globals named gentle_rr_*, both RAM-only (restore_value: no, initial 0);
-  - docs/dev/R1_WIRING.md names every field, global and constant of the delta, with the words EIGHT, TWO and EIGHT.
+  - docs/dev/R1_WIRING.md names every field, global and constant of the delta, with the words EIGHT, TWO and EIGHT;
+  - the same section says that the chain entry covers the WHOLE RANGE of the lane (from the merge of pull request 94 to the final firmware text: the eight commits of the lane, the three residual commits and the later minors of the
+    independent review), and no longer carries the bare count 'ALL EIGHT commits', which went stale when the residual commits were added (review P96FW-1).
 Change the declared lists below, the document and the chain entry TOGETHER with the code, never one alone. Nothing here compiles anything: the checks are text checks, each proved by broken copies of the three inputs
 (a ninth field, a missing field, a third global, a global that is saved, a changed constant, a document that forgets one name).
 What this suite does NOT see: whether the lane adds a Modbus read or write, an operation path, an include, an entity or a setting. The measured deltas of the chain entry carry that; the lane declares none (the diff of the
@@ -45,6 +47,10 @@ LANE_CONSTANTS = {  # EIGHT constants
     "kReraiseStableTicks": "20", "kReraiseMarginW": "1000", "kReraiseStepA": "20", "kReraiseSettleS": "90", "kReraiseSlewA": "40",
 }
 LANE_GLOBALS = ("gentle_rr_ok_ticks", "gentle_rr_step_a")  # TWO RAM-only globals of the firmware YAML
+SECTION_START = "## The fw25 firmware candidate: its declared scope delta"
+SECTION_END = "## Extending the firmware wiring (the chain rule)"
+# what the document must say about the commits the chain entry covers (review P96FW-1): the whole range, not a count that goes stale (eight commits of the lane, then three residual ones, then the review minors)
+RANGE_WORDS = ("covers the whole range of the lane", "from the merge of pull request 94 to the final firmware text", "the eight commits of the lane", "the three residual commits", "never copies a count from an older note")
 
 
 def runtime_decl_lines(src: str) -> list[str]:
@@ -105,6 +111,28 @@ def scope_problems(header: str, yaml: str, doc: str) -> list[str]:
     for word in ("EIGHT RAM-only runtime fields", "TWO RAM-only globals", "EIGHT new constants"):
         if word not in doc:
             bad.append(f"the document lacks the words '{word}'")
+    bad.extend(range_problems(doc))
+    return bad
+
+
+def section(doc: str) -> str:
+    """The text of the scope-delta section of the document, as one line of words (empty when the section is missing)."""
+    i = doc.find(SECTION_START)
+    j = doc.find(SECTION_END, i + 1) if i >= 0 else -1
+    return re.sub(r"\s+", " ", doc[i:j]) if 0 <= i < j else ""
+
+
+def range_problems(doc: str) -> list[str]:
+    """The chain entry covers the whole range of the lane (review P96FW-1): the section must say so and must not carry a bare count of commits that went stale when the residual commits were added."""
+    bad: list[str] = []
+    sec = section(doc)
+    if not sec:
+        return ["the scope-delta section of the document was not found"]
+    for phrase in RANGE_WORDS:
+        if phrase not in sec:
+            bad.append(f"the section lacks '{phrase}'")
+    if "ALL EIGHT" in sec or re.search(r"covers (?:all )?(?:eight|8) commits", sec, re.I):
+        bad.append("the section still says that the chain entry covers all eight commits (it is eleven and more: the range is what counts)")
     return bad
 
 
@@ -133,9 +161,15 @@ def main() -> None:
     for n in list(LANE_FIELDS)[:1] + list(LANE_CONSTANTS)[:1] + list(LANE_GLOBALS)[:1]:
         broken.append((f"the document forgets {n}", header, yaml, doc.replace(n, "x_removed")))
     broken.append(("the document says seven fields", header, yaml, doc.replace("EIGHT RAM-only runtime fields", "SEVEN RAM-only runtime fields")))
-    sec = doc.find("## The fw25 firmware candidate: its declared scope delta")
-    end = doc.find("## Extending the firmware wiring (the chain rule)")
+    sec = doc.find(SECTION_START)
+    end = doc.find(SECTION_END)
     broken.append(("the document without the section (as before this change)", header, yaml, doc[:sec] + doc[end:] if 0 <= sec < end else doc))
+    # review P96FW-1: the sentence as it stood (the chain entry covers ALL EIGHT commits), and each phrase of the range put away
+    old_doc = re.sub(r"Its chain entry covers the whole range of the lane.*?\n(?=The delta it declares is exactly this \()The delta it declares", "Its chain entry covers ALL EIGHT commits of the lane, and the delta it declares", doc, count=1, flags=re.S)
+    broken.append(("the document with the old sentence 'covers ALL EIGHT commits of the lane'", header, yaml, old_doc))
+    for phrase in RANGE_WORDS:
+        broken.append((f"the document without the words '{phrase}'", header, yaml, doc.replace(phrase, "x_removed", 1)))
+    broken.append(("the document with a bare count back ('covers eight commits')", header, yaml, doc.replace("the eight commits of the lane", "covers eight commits of the lane", 1)))
     for name, h, y, d in broken:
         check(f"caught: {name}", bool(scope_problems(h, y, d)) and (h, y, d) != (header, yaml, doc))
     CHK.finish("fw25 FW-R11: the declared scope delta (eight fields, two globals, eight constants) is pinned")
