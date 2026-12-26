@@ -731,8 +731,9 @@ def _period_steps(view, cw, horizon_end, high: bool):
 
 def _strict_night_kwargs(inputs, cfg, view, cw, horizon_end, wl) -> dict:
     """The strict options of charge_target for this cycle (STRICT_NIGHT_ADVICE_DEFAULT). Anything that cannot be worked out is passed as NaN,
-    which charge_target reads as 'asked for but unreadable': no sun is credited and the demand is used whole. That holds for BOTH figures, the
-    morning gap and the house use until the window ends (review SC-6): an unreadable figure is never simply left out."""
+    which charge_target reads as 'asked for but unreadable': no sun is credited and the advice is the battery's top (round 3, SC-6 residual: that is
+    the only answer that can never be lower than a readable figure would have given). That holds for BOTH figures, the morning gap and the house use
+    until the window ends (review SC-6): an unreadable figure is never simply left out."""
     high, _why = _strict_trust_high(inputs)
     steps = _period_steps(view, cw, horizon_end, high)
     nan = float("nan")

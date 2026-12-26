@@ -29,6 +29,9 @@ credits the day's sun against the day's demand without asking WHEN. Three option
   * use_until_window_end_kwh: the house use that the battery may still carry after the charge stops and before the window ends
     (until the battery is proven to rest after a stop, R6): added to the need.
 Each can only raise the target (the maximum is still the battery's top); the reasons say which one bound.
+A figure that was asked for but cannot be read (not a number, or below zero) is never left out and never guessed: no sun is credited and the advice is the
+battery's top. That is the only answer that can never be lower than the answer a readable figure would have given, whatever the figure would have been
+(review SC-6, and its residual in round 3: an unreadable use once gave 95 percent where a readable 3 kWh gave 100).
 """
 
 from __future__ import annotations
@@ -171,27 +174,36 @@ def advise_charge_target(cfg: SiteConfig, inp: ChargeTargetInputs) -> Advice:
         gap_ok = finite_number(inp.morning_gap_kwh) and inp.morning_gap_kwh >= 0
         use_ok = finite_number(inp.use_until_window_end_kwh) and inp.use_until_window_end_kwh >= 0
         gap_used = float(inp.morning_gap_kwh) if gap_ok else None
+        unreadable: list[str] = []
         if gap_used is not None and gap_used > need_kwh:
             need_kwh = gap_used
             reasons.append(Reason("MORNING_GAP_BINDS", (
                 f"The battery must also carry the house through the morning before the sun is useful: the largest running shortfall is "
                 f"{gap_used:.1f} kWh, more than the day's budget of {base_need:.1f} kWh.")))
         if inp.morning_gap_kwh is not None and not gap_ok:
-            # a gap that was asked for but cannot be read is never read as zero: nothing is credited and the demand is used whole
+            # a gap that was asked for but cannot be read is never read as zero: nothing is credited, the demand is used whole and (below) the
+            # advice is the battery's top, because a readable gap could have been larger than the whole demand
+            unreadable.append("morning_gap")
             need_kwh = max(need_kwh, demand_kwh)
-            reasons.append(Reason("MORNING_GAP_UNKNOWN", "The morning gap could not be worked out, so no sun is credited."))
+            reasons.append(Reason("MORNING_GAP_UNKNOWN", "The morning gap could not be worked out, so no sun is credited and the advice is the battery's top."))
         use_used = float(inp.use_until_window_end_kwh) if use_ok else None
         if use_used:
             need_kwh += use_used
             reasons.append(Reason("USE_UNTIL_WINDOW_END", (
                 f"Added {use_used:.1f} kWh of house use that the battery may still carry after the charge stops and before the window ends.")))
         if inp.use_until_window_end_kwh is not None and not use_ok:
-            # review SC-6: a figure that was asked for but cannot be read is never left out (that would give a LOWER target than a readable
-            # one): like the morning gap, no sun is credited and the demand is used whole
+            # review SC-6: a figure that was asked for but cannot be read is never left out (that would give a LOWER target than a readable one)
+            unreadable.append("use_until_window_end")
             need_kwh = max(need_kwh, demand_kwh)
-            reasons.append(Reason("USE_UNTIL_WINDOW_END_UNKNOWN", "The house use until the window ends could not be worked out, so no sun is credited."))
+            reasons.append(Reason("USE_UNTIL_WINDOW_END_UNKNOWN", "The house use until the window ends could not be worked out, so no sun is credited and the advice is the battery's top."))
+        if unreadable:
+            # SC-6 residual (round 3): the demand used whole is not enough, because a readable figure can be anything (a use of 3 kWh on a demand of
+            # 18 kWh already needs the top). The only answer that is never lower than a readable one is the battery's top itself: the need that lifts
+            # the end-of-period floor to the maximum SOC. The record names what could not be read.
+            to_top_kwh = max(0.0, cfg.max_soc_pct - end_floor) / 100.0 * cap * eta
+            need_kwh = max(need_kwh, demand_kwh, to_top_kwh)
         strict_info = {"pv_credit_high_only": bool(inp.pv_credit_high_only), "morning_gap_kwh": gap_used, "use_until_window_end_kwh": use_used,
-                       "closed_form_need_kwh": round(base_need, 3)}
+                       "closed_form_need_kwh": round(base_need, 3), "unreadable": unreadable}
     need_pct = need_kwh / eta / cap * 100.0
     raw = end_floor + need_pct
     target = min(cfg.max_soc_pct, _ceil_to(raw, cfg.target_step_pct))

@@ -88,15 +88,45 @@ check("a gap that cannot be read is never zero: no sun is credited and the deman
 bad_use = ct(use_until_window_end_kwh=-1.0)
 nan_use = ct(use_until_window_end_kwh=float("nan"))
 read_use = ct(use_until_window_end_kwh=1.0)
-check("a use figure that cannot be read is never left out: no sun is credited and the demand is used whole, and it says so",
-      any(r.code == "USE_UNTIL_WINDOW_END_UNKNOWN" and "no sun is credited" in r.text for r in bad_use.reasons)
+check("a use figure that cannot be read is never left out: no sun is credited, the advice is the battery's top, and it says so",
+      any(r.code == "USE_UNTIL_WINDOW_END_UNKNOWN" and "no sun is credited" in r.text and "battery's top" in r.text for r in bad_use.reasons)
       and any(r.code == "USE_UNTIL_WINDOW_END_UNKNOWN" for r in nan_use.reasons)
-      and bad_use.recommendation["target_soc_pct"] == nan_use.recommendation["target_soc_pct"]
-      and bad_use.recommendation["net_need_kwh"] == 18.0, str(bad_use.recommendation["net_need_kwh"]))
+      and bad_use.recommendation["target_soc_pct"] == nan_use.recommendation["target_soc_pct"] == CFG.max_soc_pct
+      and bad_use.recommendation["pv_credit_used_kwh"] == 8.0 and list(bad_use.recommendation["strict_night_advice"]["unreadable"]) == ["use_until_window_end"],
+      str(bad_use.recommendation["target_soc_pct"]))
 check("an unreadable use is never a lower target than a readable one (SC-6), nor lower than the plain advice",
       bad_use.recommendation["target_soc_pct"] >= read_use.recommendation["target_soc_pct"]
       and bad_use.recommendation["target_soc_pct"] >= plain.recommendation["target_soc_pct"]
       and bad_use.recommendation["target_soc_pct"] > plain.recommendation["target_soc_pct"], f"{bad_use.recommendation['target_soc_pct']} {read_use.recommendation['target_soc_pct']} {plain.recommendation['target_soc_pct']}")
+# SC-6 residual (round 3): the probes of the finding, demand 18 kWh, use 3 kWh, gap 0. With the old answer (the demand used whole) the unreadable figure gave
+# 95 while a readable 3 kWh gave 100, for a LOW sun and for a HIGH sun with a 1 kWh credit.
+for label, kw in (("sun LOW", dict(pv_credit_kwh=8.0, pv_credit_label="LOW")), ("sun HIGH with a 1 kWh credit", dict(pv_credit_kwh=1.0, pv_credit_label="HIGH"))):
+    readable = ct(pv_credit_high_only=True, morning_gap_kwh=0.0, use_until_window_end_kwh=3.0, **kw).recommendation
+    unreadable = ct(pv_credit_high_only=True, morning_gap_kwh=0.0, use_until_window_end_kwh=float("nan"), **kw).recommendation
+    check(f"probe, {label}: a readable use of 3 kWh gives the top ({readable['target_soc_pct']:g}), and an unreadable one is not lower",
+          readable["target_soc_pct"] == CFG.max_soc_pct and unreadable["target_soc_pct"] >= readable["target_soc_pct"], f"{readable['target_soc_pct']} {unreadable['target_soc_pct']}")
+# the guarantee over every readable value: an unreadable figure is never lower than ANY readable one (the sweep goes far beyond the demand)
+SWEEP = (0.0, 0.5, 1.0, 3.0, 6.0, 12.0, 18.0, 30.0, 80.0)
+low_cases = []
+for cr, lab in ((0.0, "LOW"), (1.0, "HIGH"), (8.0, "HIGH"), (18.0, "HIGH"), (30.0, "MEDIUM")):
+    for g in (None, 0.0, 6.0, 20.0):
+        bad_u = ct(pv_credit_kwh=cr, pv_credit_label=lab, pv_credit_high_only=True, morning_gap_kwh=g, use_until_window_end_kwh=float("nan")).recommendation["target_soc_pct"]
+        for u in SWEEP:
+            if bad_u < ct(pv_credit_kwh=cr, pv_credit_label=lab, pv_credit_high_only=True, morning_gap_kwh=g, use_until_window_end_kwh=u).recommendation["target_soc_pct"] - 1e-9:
+                low_cases.append((cr, lab, g, u, bad_u))
+check(f"over {5 * 4 * len(SWEEP)} cases an unreadable use is never a lower target than a readable one (SC-6 residual)", not low_cases, str(low_cases[:2]))
+low_gap = []
+for cr, lab in ((0.0, "LOW"), (1.0, "HIGH"), (8.0, "HIGH"), (18.0, "HIGH")):
+    for u in (None, 0.0, 3.0):
+        bad_g = ct(pv_credit_kwh=cr, pv_credit_label=lab, pv_credit_high_only=True, morning_gap_kwh=float("nan"), use_until_window_end_kwh=u).recommendation["target_soc_pct"]
+        for g in SWEEP + (200.0,):
+            if bad_g < ct(pv_credit_kwh=cr, pv_credit_label=lab, pv_credit_high_only=True, morning_gap_kwh=g, use_until_window_end_kwh=u).recommendation["target_soc_pct"] - 1e-9:
+                low_gap.append((cr, lab, u, g, bad_g))
+check("the same holds for an unreadable morning gap: never lower than a readable one, even a gap far above the demand", not low_gap, str(low_gap[:2]))
+both = ct(morning_gap_kwh=float("nan"), use_until_window_end_kwh=-3.0).recommendation
+check("both figures unreadable: the top, both named in the record", both["target_soc_pct"] == CFG.max_soc_pct
+      and list(both["strict_night_advice"]["unreadable"]) == ["morning_gap", "use_until_window_end"], str(both["strict_night_advice"]))
+check("a readable figure never reports an unreadable one, and the plain strict record has an empty list", list(ct(morning_gap_kwh=2.0, use_until_window_end_kwh=1.0).recommendation["strict_night_advice"]["unreadable"]) == [])
 grid = [(cr, lab, hi, g, u) for cr in (0.0, 5.0, 12.0) for lab in ("LOW", "MEDIUM", "HIGH") for hi in (False, True) for g in (None, 0.0, 6.0, 20.0)
         for u in (None, 0.0, 3.0)]
 worse = [x for x in grid if ct(pv_credit_kwh=x[0], pv_credit_label=x[1], pv_credit_high_only=x[2], morning_gap_kwh=x[3], use_until_window_end_kwh=x[4]).recommendation["target_soc_pct"]
