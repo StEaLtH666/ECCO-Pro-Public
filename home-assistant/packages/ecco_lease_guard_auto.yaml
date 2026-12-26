@@ -190,7 +190,11 @@ automation:
           boot_ts: >-
             {%- set bp = states.sensor.ecco_auto_boot_probe -%}
             {{ as_timestamp(bp.last_changed, 0) if bp is not none else 0 }}
-          mark_now: "{{ trigger.id == 'lease' and in_window and ((b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto) or (b_status == 'STARTING' and press_ours and not foreign_seen)) }}"
+          # RSF3-2 (decision D-10): a BOOKED booking is a run of the arranger's that the press mark never saw (Home Assistant was restarting, or the link was down, at the press). Its start has come (2 minutes before to
+          # 15 minutes after) and the origin record says the arranger booked it, but that is NOT proof that this lease is ECCO's: an owner's own press 100 seconds before the booked start looks the same. It is marked only when
+          # the start button's READABLE press time proves the script's own press (press_ours, the same proof as for a STARTING booking); an unreadable time marks nothing.
+          booked_cand: "{{ b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto }}"
+          mark_now: "{{ trigger.id == 'lease' and in_window and ((booked_cand and press_ours) or (b_status == 'STARTING' and press_ours and not foreign_seen)) }}"
           # FPD-22 (round 5): the mark is tried AGAIN at every minute tick while the booking says STARTING and the lease reads on (a start button that could not be read at the lease edge). Only a READABLE press time
           # that proves the script's own press marks (decision D-10, RSF3-1: an unreadable time marks nothing, at the edge or at a tick, whatever the restart note says). A mark made at a tick judges the standing
           # reasons as the lease edge does (late_mark).
@@ -200,7 +204,7 @@ automation:
           press_not_script: "{{ (not script_on and press_ts > script_off_ts + 1) or press_after_off or press_ts > b_start + 1000 }}"
           # P96SF-1/2: the lease reads on, the booking says STARTING and the start button's time is READABLE and was made in this booking's window, but its time shows that it is not the start script's: remember it (written below, once)
           foreign_now: "{{ b_start > 0 and lease_on_now and in_window and b_status == 'STARTING' and not press_unread and press_ts >= b_start - 60 and press_not_script and not foreign_seen }}"
-          mark_late: "{{ lease_on_now and in_window and b_status == 'STARTING' and not foreign_seen and trigger.id == 'tick' and press_ours }}"
+          mark_late: "{{ lease_on_now and in_window and (b_status == 'STARTING' or booked_cand) and not foreign_seen and trigger.id == 'tick' and press_ours }}"
           late_mark: "{{ mark_late and trigger.id == 'tick' }}"
           mark_any: "{{ mark_now or mark_late }}"
           # a start that a Home Assistant restart interrupted (the press was made before this run of Home Assistant began, or the start automation below left its RESTART note for this booking while the mark said
@@ -245,7 +249,7 @@ automation:
                 value_template: >-
                   {%- set ls = states['binary_sensor.ecco_clock_dongle_free_power_active'] -%}
                   {%- set age = (nowt - as_timestamp(ls.last_changed, nowt)) if ls is not none else 0 -%}
-                  {{ trigger.id == 'tick' and lease_on_now and in_window and b_status == 'STARTING' and not mark_any and age >= 60 and age < 120 }}
+                  {{ trigger.id == 'tick' and lease_on_now and in_window and (b_status == 'STARTING' or booked_cand) and not mark_any and age >= 60 and age < 120 }}
             sequence:
               - action: persistent_notification.create
                 data:
