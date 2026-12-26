@@ -161,15 +161,20 @@ check("the restart suite has the unattended-after-kill section", "unattended_har
 check("the restart suite has the hard-kill sections of H2-RS-01 (a latch kept, and an old copy of a latch turned on again from the dongle) in this order", SRS.SECTIONS.index("hardkill") + 1 == SRS.SECTIONS.index("hardkill_derive") and hasattr(SRS, "s_hardkill_derive"), str(SRS.SECTIONS))
 check("nine mutations are defined and the two new ones name checks of the fallback section", len(RMU.MUTATIONS) == 9 and {m[0] for m in RMU.MUTATIONS} >= {"M8_replace_phrase", "M9_high_water_reset"}, str([m[0] for m in RMU.MUTATIONS]))
 
-print("-- ramp25 round 3: the nightly result texts of the gentle-ha lane (REQUESTING, WAITING, INTERRUPTED) in the suites that wait on input_text.ecco_nightly_last_result")
+print("-- ramp25 round 3: the nightly result texts of the gentle-ha lane (REQUESTING, WAITING, ASKED, INTERRUPTED) in the suites that wait on input_text.ecco_nightly_last_result")
 NT, NSK = A.nightly_text_final, A.nightly_skip_told
+# DEF-R3V-5: ASKED is a REAL interim result text of the gentle-ha lane (the nightly start writes it into input_text.ecco_nightly_last_result just before it records the attempt; the cleanup automation turns it
+# into SKIPPED INTERRUPTED after 30 minutes), so the fixture is the real sentence and a check reads it back from the package, so it cannot drift.
+ASKED_SENTENCE = "ECCO is checking the Gentle start for tonight now, so the text of an earlier night is no longer current. If this text stays, the check did not finish and nothing was asked of the dongle."
+ASKED_REAL = "ASKED 00:30 - " + ASKED_SENTENCE
 OPEN_TEXTS = ("REQUESTING 00:30 - ECCO asked the dongle to start the Gentle charge for tonight. No answer is recorded yet; if this text stays, the request did not finish.",
               "WAITING 00:31 - the first request was refused (NO_HEADROOM); ECCO asks once more 5 minutes later if everything is still fine. If this text stays, that second step did not finish.",
-              "ASKED 00:31 - the request was begun")
+              ASKED_REAL)
 FINAL_TEXTS = ("STARTED 00:31 - the dongle reports the Gentle charge for tonight is running (asked for by the nightly schedule)", "STARTED - the dongle reported the lease active about 5 minutes after the first request was reported refused (NO_HEADROOM); no second request was made",
                "SKIPPED MISSED - the due time passed before Home Assistant had a trusted time", "SKIPPED INTERRUPTED - Home Assistant restarted while tonight's Gentle charge was being requested, so it was NOT requested again.",
                "SKIPPED CLOCK_CHANGE - a clock change", "FINISHED 02:40 - the battery reached its target", "ENDED EARLY 01:10 - x", "ENDED 06:30 - x could not confirm", "ENDED NOT SEEN 07:00 - x", "REFUSED NOT_READY - x")
 check("an empty, missing, unknown or unavailable nightly result is not a final text", all(not NT(x) for x in (None, "", "  ", "None", "unknown", "unavailable")))
+check("the ASKED fixture is the sentence the gentle-ha package really writes (read back from ecco_gentle_nightly.yaml)", ASKED_SENTENCE in (ISO.parents[1] / "home-assistant" / "packages" / "ecco_gentle_nightly.yaml").read_text(encoding="utf-8"))
 check("the interim texts REQUESTING, WAITING and ASKED are not final (a request is still open and its final text follows)", all(not NT(x) for x in OPEN_TEXTS), str([x[:12] for x in OPEN_TEXTS if NT(x)]))
 check("every final text of the night, including SKIPPED INTERRUPTED, is final", all(NT(x) for x in FINAL_TEXTS), str([x[:20] for x in FINAL_TEXTS if not NT(x)]))
 check("SKIPPED MISSED and SKIPPED INTERRUPTED are told skips and nothing else is (not STARTED, not an interim text, not SKIPPED CLOCK_CHANGE, not empty)",
