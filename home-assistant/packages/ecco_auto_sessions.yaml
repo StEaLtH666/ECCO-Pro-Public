@@ -48,9 +48,9 @@
 # the day each candidate would run on, offers no run beyond tomorrow, and a run booked at 20:05 for 00:00 uses up tomorrow's day, not today's. The permission's end is a limit too (FPD-8): a run is planned only
 # if it starts before the permission ends and is shortened so that it ends by then.
 #
-# OPEN BLOCKER B5 (STILL OPEN FOR STAGE 2). The checks above are repeated by the schedule gate once a minute, not at the very moment of the press: the Free Power start script (ecco_free_power_schedule.yaml, not
-# changed by this work item) re-reads only its own switch, staged values and charge limit. A reason that appears in the seconds before a start can let the run START; the lease guard then ENDS it. Closing B5 needs the
-# start script to require sensor.ecco_auto_origin_free_power to read AUTO immediately before each press of an automatic booking (see ecco_lease_guard_auto.yaml and the contract text, section 7.1).
+# B5, THE CHECKS AT THE PRESS (CLOSED OFFLINE in round 3, NOT INSTALLED). The checks above are repeated by the schedule gate once a minute; the Free Power start script (ecco_free_power_schedule.yaml) now also reads
+# sensor.ecco_auto_origin_free_power immediately before EACH press of an automatic booking and presses only while it reads AUTO (a reason that appears in the seconds before a start stops the start before the press).
+# A reason that appears after the press is ended by the lease guard (ecco_lease_guard_auto.yaml). The changed start script is a commissioned, installed file: installing it is a separate owner decision.
 #
 # NOT READ HERE, ON PURPOSE: the shared start gate (ecco_start_gate.yaml) and its control state read model are pinned to their own listed readers, and the time trust package has a readers allow-list;
 # this file is on neither. The recovery latch, other leases, manual writes and import headroom are judged every minute by the schedule gate (which disarms an automatic booking that fails them), by

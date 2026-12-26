@@ -101,8 +101,9 @@ Intelligence the right to start anything. The route is a separate, simple arrang
 standing permission the owner gave is valid (rule A10-P, `docs/intelligence/INTELLIGENCE_FOUNDATION_CONTRACT.md` section 7.1), with the dongle keeping the last
 word. Five steps, each moved up separately and only by the owner: supervised (owner-armed, watched), owner-armed and left alone, supervised automatic, automatic
 with notice, fully automatic. Free Power is built offline first (evidence record, export-permission record, permission, arranger, guard, own messages) and stays
-OFF and not installed. One review blocker (B5: the checks are re-read about once a minute, not at the very moment of the press, so a change in the last seconds before a start can only be answered by ending
-the run afterwards) stays open until the Free Power start script itself is changed and reviewed; it must be closed before stage 2. Dump to Grid is **solar-surplus-first** and **parked**: it may sell only energy that came from the sun, only with HIGH forecast
+OFF and not installed. One review blocker (B5: the checks are re-read about once a minute, not at the very moment of the press) is closed offline in round 3: the Free Power start script now reads the permission and the readiness
+at the very moment of each press of an automatic booking (one extra condition, owner bookings unchanged); the changed script is a commissioned, installed file, so installing it is a separate owner decision, and
+it must be installed before stage 2. Dump to Grid is **solar-surplus-first** and **parked**: it may sell only energy that came from the sun, only with HIGH forecast
 confidence that has been earned on at least 60 comparable days, never above the permitted export figure (a setting the owner can change, never a number in the
 code) and never below the owner's reserve; buying cheap at night to sell dear is out of scope. A would-have-dumped log must show real value before any Dump
 arranging is built; that is not expected before spring 2027.

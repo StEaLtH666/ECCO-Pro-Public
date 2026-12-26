@@ -179,7 +179,8 @@ check("no button, dongle number, switch, ESPHome call, notify, alert or recovery
 check("the arranger writes the schedule only through its own helpers' services: it targets the three schedule fields, the origin, the booking, the draft and the test period",
       {n["target"]["entity_id"] for sc in SESS["script"].values() for n in walk(sc) if isinstance(n, dict) and "action" in n and "target" in n and "schedule" in str(n["target"]["entity_id"])}
       == {FP_START, FP_DUR, FP_POW, FP_ARMED}, "")
-check("the arranger package is not mentioned by either schedule package (they stay unchanged)", "ecco_auto" not in FPS_TEXT and "ecco_auto" not in T.load_pkg("ecco_dump_to_grid_schedule.yaml")[0])
+check("the automatic path is mentioned by the Dump schedule not at all, and by the Free Power schedule only through the origin record and the origin sensor that its start script reads before each press (B5; test_ecco_auto_press_check.py)",
+      sorted(set(re.findall(r"ecco_auto[a-z_]*", re.sub(r"(?m)^\s*#.*$", "", FPS_TEXT)))) == ["ecco_auto_origin_free_power"] and "ecco_auto" not in T.load_pkg("ecco_dump_to_grid_schedule.yaml")[0])
 check("no helper carries `initial` (everything is OFF or empty on a fresh install)", not any(isinstance(n, dict) and "initial" in n for n in walk(SESS)))
 check("guard: the only services are the End button, its own pending flag, its own texts and the notifications", sorted({n["action"] for n in walk(GUARD) if isinstance(n, dict) and "action" in n}) == ["button.press", "input_boolean.turn_off", "input_boolean.turn_on", "input_text.set_value", "persistent_notification.create", "persistent_notification.dismiss"], "")
 check("guard: the only helper it turns on or off is its own stop-pending flag", {n["target"]["entity_id"] for n in walk(GUARD) if isinstance(n, dict) and str(n.get("action", "")).startswith("input_boolean.")} == {"input_boolean.ecco_auto_guard_stop_pending_free_power"}, "")
@@ -189,9 +190,9 @@ for nm, tx in (("sessions", SESS_TEXT), ("guard", GUARD_TEXT)):
     raw = tx.encode("utf-8")
     check(f"{nm}: ASCII only, LF only, no tab, no IP address", all(b < 128 for b in raw) and b"\r" not in raw and b"\t" not in raw and not re.search(rb"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", raw))
     check(f"{nm}: the header says NOT INSTALLED, NOT LIVE-PROVEN", "NOT INSTALLED, NOT LIVE-PROVEN" in tx)
-for need in ("ONE arming call", "DEFAULT OFF", "OWNER booking always wins", "PARKED", "draft", "TEST period", "dongle's refusal is final", "fixed in code", "PREVIOUS_RUN_NOT_JUDGED", "OPEN BLOCKER B5", "LOCAL DATE OF ITS START", "BOOKED_PRICE_NOT_FREE"):
+for need in ("ONE arming call", "DEFAULT OFF", "OWNER booking always wins", "PARKED", "draft", "TEST period", "dongle's refusal is final", "fixed in code", "PREVIOUS_RUN_NOT_JUDGED", "B5, THE CHECKS AT THE PRESS", "LOCAL DATE OF ITS START", "BOOKED_PRICE_NOT_FREE"):
     check(f"sessions header states: {need!r}", need.lower() in SESS_TEXT.lower())
-for need in ("AN AUTOMATIC RUN ONLY", "OPERATOR'S END", "at most once per lease", "EXPIRED and USED_UP do NOT end a run", "soft", "STOP STAYS PENDING", "OPEN BLOCKER B5", "STARTED", "CANCELLED"):
+for need in ("AN AUTOMATIC RUN ONLY", "OPERATOR'S END", "at most once per lease", "EXPIRED and USED_UP do NOT end a run", "soft", "STOP STAYS PENDING", "B5, THE CHECKS AT THE PRESS", "STARTED", "CANCELLED"):
     check(f"guard header states: {need!r}", need.lower() in GUARD_TEXT.lower())
 for nm, rel_, tx in (("sessions", "home-assistant/packages/ecco_auto_sessions.yaml", SESS_TEXT), ("guard", "home-assistant/packages/ecco_lease_guard_auto.yaml", GUARD_TEXT)):
     try:

@@ -316,11 +316,12 @@ are cleared in that window by the Off, the schedule gate or a restart) is theref
 schedule text at its deadline: when a booking is disarmed at or after its start with nothing pressed, the outcome the schedule recorded then (BLOCKED, CANCELLED or MISSED) is stored once in the booking record
 (CANCELLED), so an owner who later arms and cancels his own run can no longer excuse a failed automatic start.
 
-**Open blocker B5 (still open; it must be closed before this rule is accepted for stage 2).** The automatic gates are re-read by the schedule gate about once a minute, not at the moment of the press: the
-Free Power start script (`home-assistant/packages/ecco_free_power_schedule.yaml`, which this work item did not change) re-reads only its own switch, staged values and charge limit just before it presses. A
-reason that appears in the last seconds before a start can therefore let the run start; the lease guard then ENDS it (permission, hold, a lost setting, a price that is no longer free, a mismatch), but only after
-it has started. Closing B5 needs one change to that start script and its reviewed suite: for an automatic booking it must require `sensor.ecco_auto_origin_free_power` to read AUTO immediately before each press
-and refuse otherwise (an owner's booking keeps its present path). The Dump start script needs the same before any automatic Dump is ever built.
+**Blocker B5 (closed OFFLINE in round 3, 26 Dec 2026; the changed start script is not installed, and installing it is a separate owner decision).** The automatic gates are re-read by the schedule gate about once a
+minute. The Free Power start script (`home-assistant/packages/ecco_free_power_schedule.yaml`) now also requires, for an automatic booking (its origin record starts with AUTO;), `sensor.ecco_auto_origin_free_power`
+to read AUTO immediately before each press, and presses nothing otherwise: one extra condition, so an owner's booking, a booking with no origin record and a house without the automatic path behave exactly as before
+(`test_ecco_auto_press_check.py` proves that against the package without the condition). A reason that appears in the last seconds before a start now stops the start before the press; a reason that appears after
+the press is ended by the lease guard from the identity written at the press (permission, hold, a lost setting, a price that is no longer free, a mismatch). The Dump start script needs the same before any automatic
+Dump is ever built.
 
 What must stay impossible whatever a permission says: the Intelligence calling a service, arming or writing a dongle entity or a register; software giving,
 renewing, resuming or widening a permission, or raising an export limit, power ceiling, proven level or supply limit; overriding, forcing or endlessly retrying

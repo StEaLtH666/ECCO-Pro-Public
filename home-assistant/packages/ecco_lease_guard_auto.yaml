@@ -48,10 +48,10 @@
 # with the same verdict as the two Free Power guards (no start or restore in progress; the dongle's status starts ACTIVE - VERIFIED OK; an end time in the future; the End button not pressed since this booking's start
 # came near), and at most once per lease. When any of it is not true it presses nothing, keeps the stop pending and says why.
 #
-# OPEN BLOCKER B5 (review of 25 Dec 2026, STILL OPEN FOR STAGE 2). The checks are NOT repeated at the moment of the press. The schedule gate looks every minute (and 30 s after a gate sensor changes) and the
-# Free Power start script, which this work item may not change, re-reads only its own switch, staged values and charge limit just before it presses. A reason that appears in the last seconds before a start can
-# therefore let the run START; this guard then ENDS it (permission, hold, setting, price, mismatch above), but only after it has started. Closing B5 needs the start script to read sensor.ecco_auto_origin_free_power
-# immediately before each press of an AUTOMATIC booking and refuse unless it reads AUTO. That is a change to ecco_free_power_schedule.yaml and its reviewed suite and is listed for the integrate stage.
+# B5, THE CHECKS AT THE PRESS (review of 25 Dec 2026; CLOSED OFFLINE in round 3, NOT INSTALLED). The schedule gate looks every minute (and 30 s after a gate sensor changes). The Free Power start script
+# (ecco_free_power_schedule.yaml, a commissioned and installed file: installing the changed one is a separate owner decision) now also reads sensor.ecco_auto_origin_free_power immediately before EACH press of an
+# AUTOMATIC booking and presses only while it reads AUTO, so a reason that appears in the last seconds BEFORE a start now stops the start before the press (test_ecco_auto_press_check.py). A reason that appears
+# AFTER the press (a hold set 2 seconds into the transaction) can only be answered by this guard, which then ENDS the run (permission, hold, setting, price, mismatch above) from the identity written at the press.
 #
 # DEPLOY. One file to /config/packages/ecco_lease_guard_auto.yaml, configuration check, restart (two new helpers). Reads ecco_auto_permission.yaml, ecco_auto_sessions.yaml, the plan hold and the price
 # list; without any of them it stays inert (it never acts on a missing reading).
