@@ -1988,6 +1988,7 @@ check("H2-RS-01: an owner permission turned ON and then OFF is written to disk e
 done(s)
 # a state-file write that does not exist (an older Home Assistant) or fails must change nothing else: the alert, its latch and its push all happen, and only the persist run is aborted
 s = W.wp2_world(*NAMES)
+s.services.pop(SAVE, None)                # the model registers the service by default since ramp25 round 3: take it away again for this case
 s.advance(65)
 s.run_script("ecco_alert_raise", dict(EVENT_ALERT))
 s.advance(75)

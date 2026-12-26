@@ -134,7 +134,9 @@ class Sim(S.World):
         self._run_seq = itertools.count(1)
         self.listeners.append(self._on_change)
         self.dead = False
-        for svc in ("persistent_notification.create", "persistent_notification.dismiss"):
+        # ramp25 round 3: homeassistant.save_persistent_states (Home Assistant's own state-file write, a core service of the homeassistant integration) is called by the alert package's latch-persist
+        # automation (H2-RS-01); registered here as a default record-only service so that every suite that loads ecco_alerts.yaml stops seeing an aborted persist run (a model warning) on each latch change
+        for svc in ("persistent_notification.create", "persistent_notification.dismiss", "homeassistant.save_persistent_states"):
             self.services.setdefault(svc, True)
 
     # ---- template helper functions ---------------------------------------------------------------------------------
