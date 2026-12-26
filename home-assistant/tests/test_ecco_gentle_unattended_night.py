@@ -543,8 +543,26 @@ variant("an override is held", lambda: EV.s.set("sensor.ecco_plan_export_hold", 
 variant("the alert drill is out of date", setst("binary_sensor.ecco_alert_path_ready", "off"), setst("binary_sensor.ecco_alert_path_ready", "on"), "NOT_READY", "ALERT_DRILL_STALE", "alert drill")
 variant("the clock is not trusted", setst(TRUST, "off"), setst(TRUST, "on"), "NOT_READY", "TIME_NOT_TRUSTED", "not yet trusted")
 variant("the start offset is 30 minutes", setst("input_number.ecco_gentle_start_offset_min", "30.0"), setst("input_number.ecco_gentle_start_offset_min", "0.0"), "READY", "NONE", "start Gentle at 01:00")
-variant("the restore mode is stop-only", lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "PROTECT_ONLY"), lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "FULL"), "READY", "NONE", "Restore mode is stop-only (PROTECT_ONLY)")
-variant("the restore mode cannot be read", lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "unavailable"), lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "FULL"), "READY", "NONE", "The restore mode cannot be read.")
+# changed deliberately (ramp25 R3, RESTORE_MODE_NOT_FULL): before, a stop-only restore mode and an unreadable one still read READY here (the owner had to put FULL back by hand); the readiness now lists
+# RESTORE_MODE_NOT_FULL on the unattended list, so tonight reads NOT_READY and the sentence says what the owner does
+variant("the restore mode is stop-only", lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "PROTECT_ONLY"), lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "FULL"), "NOT_READY", "RESTORE_MODE_NOT_FULL", "set it to FULL in the Recovery panel")
+variant("the restore mode cannot be read", lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "unavailable"), lambda: EV.s.set(f"sensor.{D}_ecco_recovery_mode", "FULL"), "NOT_READY", "RESTORE_MODE_NOT_FULL", "or cannot be read")
+EV.s.set(f"sensor.{D}_ecco_recovery_mode", "PROTECT_ONLY")
+EV.s.settle()
+s_, b_, t_ = tonight(EV)
+check("1.v3 RESTORE_MODE_NOT_FULL: with the stop-only mode the sentence names it, says what the owner does (set it to FULL in the Recovery panel), keeps the line on the restore mode, and does not say it clears by itself",
+      s_ == "NOT_READY" and b_ == "RESTORE_MODE_NOT_FULL" and t_.startswith("As things stand now Gentle would not start tonight: the dongle restore mode is not FULL, or cannot be read (set it to FULL in the Recovery panel). The inverter then charges on its own cheap-rate schedule.")
+      and "Restore mode is stop-only (PROTECT_ONLY)" in t_ and "clear by itself" not in t_ and W.text_problems(t_, 600) == [], f"{s_} {b_} {t_!r}")
+EV.s.set(f"sensor.{D}_ecco_recovery_mode", "FULL")
+EV.s.settle()
+s_, b_, t_ = tonight(EV)
+check("1.v3 and with FULL back tonight reads READY again", s_ == "READY" and b_ == "NONE" and "Restore mode is FULL." in t_, f"{s_} {b_} {t_!r}")
+# an ATTENDED night (the session switch on) is exactly as before: READY with the stop-only mode, the sentence still states the mode
+AT = Night(t0=at_local("21:50", 0), session=True, recovery_mode="PROTECT_ONLY")
+AT.run_to("22:00", 0)
+s_, b_, t_ = tonight(AT)
+check("1.v4 RESTORE_MODE_NOT_FULL: an ATTENDED night (session on) with the stop-only mode still reads READY, no blocker, and the sentence says the mode is stop-only (unchanged)",
+      s_ == "READY" and b_ == "NONE" and "Restore mode is stop-only (PROTECT_ONLY)" in t_, f"{s_} {b_} {t_!r}")
 # a lowered register 230 left on record: the plan inputs fail for a reason that is NOT the missing window, so PLAN_INVALID stays a blocker
 EV.dongle.r230 = 60
 EV.dongle.publish()
@@ -967,6 +985,25 @@ _ok_night = Night(t0=at_local("23:55", 0), delay=1.0)
 _ok_night.run_to("00:36")
 check("3b.8 a normal night: the result is STARTED (never ASKED), the cleanup wrote nothing (no INTERRUPTED text anywhere in the history of the result) and the model is clean",
       _ok_night.result().startswith("STARTED") and not any(e == RESULT and "INTERRUPTED" in s for (_t, e, s) in _ok_night.s.history) and _ok_night.clean(), f"{_ok_night.result()!r} {clean_detail(_ok_night)}")
+
+# ======================================================================================================================================================
+T.section("3c ramp25 R3: the restore mode (RESTORE_MODE_NOT_FULL): an unattended night needs FULL, an attended night does not")
+n = Night(t0=at_local("23:55", 0), delay=1.0, recovery_mode="PROTECT_ONLY")
+n.run_to("00:45")
+a = n.alerts()
+check("3c.1 a whole unattended night with the restore mode PROTECT_ONLY: nothing is asked of the dongle (no plan, no arm, no START), no lease, the result is SKIPPED NOT_READY naming RESTORE_MODE_NOT_FULL, ONE quiet INFO message, a clean model",
+      n.dongle.presses == [] and n.dongle.plans == [] and not n.dongle.active and n.result().startswith("SKIPPED NOT_READY - ") and "RESTORE_MODE_NOT_FULL" in n.result()
+      and len(a) == 1 and a[0]["level"] == "INFO" and "NOT_READY" in a[0]["text"] and W.text_problems(a[0]["text"]) == [] and n.clean(), f"{n.result()!r} {a} {clean_detail(n)}")
+n = Night(t0=at_local("23:55", 0), delay=1.0, recovery_mode="PROTECT_ONLY")
+n.run_to("00:10")
+n.dongle.recovery_mode = "FULL"          # the owner sets FULL in the Recovery panel before the window opens
+n.dongle.publish()
+n.s.settle()
+n.run_to("00:45")
+check("3c.2 the owner sets FULL at 00:10: the same night starts at 00:30 (one start, nothing told)", n.dongle.active and len(n.dongle.presses) == 1 and n.result().startswith("STARTED") and n.alerts() == [], f"{n.result()!r} {n.alerts()}")
+n = Night(t0=at_local("23:55", 0), delay=1.0, session=True, recovery_mode="PROTECT_ONLY")
+n.run_to("00:45")
+check("3c.3 an ATTENDED night (session on) with the restore mode PROTECT_ONLY starts as before (one start): the token is not on the attended list", n.dongle.active and len(n.dongle.presses) == 1 and n.result().startswith("STARTED"), f"{n.result()!r}")
 
 # ======================================================================================================================================================
 T.section("4 the dongle link drops")
@@ -1459,6 +1496,17 @@ run_mutant("tonight: the owner is not told to decide or act (GHA-8)", "if ns.d >
 run_mutant("tonight: a kept snapshot with nothing running is not a decision (GHA-8)", "(snap == 'on' and busy.n == 0)", "False", scn_decision)
 run_mutant("tonight: the snapshot of a running lease is read as a decision (GHA-8)", "(snap == 'on' and busy.n == 0)", "(snap == 'on')", scn_decision)
 run_mutant("tonight: an unreadable operator flag is read as a decision (GHA-8)", "need == 'on' or (snap", "need != 'off' or (snap", scn_decision)
+
+
+def scn_restore_words(text: str) -> list[str]:
+    n = evening(text)
+    n.s.set(f"sensor.{D}_ecco_recovery_mode", "PROTECT_ONLY")
+    n.s.settle()
+    s_, b_, t_ = tonight(n)
+    return [] if (s_ == "NOT_READY" and "RESTORE_MODE_NOT_FULL" in b_.split(",") and "set it to FULL in the Recovery panel" in t_) else ["the owner is not told what to do about the restore mode"]
+
+
+run_mutant("tonight: the restore mode token has no words for the owner (RESTORE_MODE_NOT_FULL)", "the dongle restore mode is not FULL, or cannot be read (set it to FULL in the Recovery panel)", "restore mode", scn_restore_words)
 # R3 (DASH-R3): the pending text and its cleanup
 ASKED_BLOCK = """      - action: input_text.set_value
         target:

@@ -191,6 +191,15 @@ try:
 except render.RenderError as exc:
     check("the site renderer accepts the package (T-024)", False, str(exc))
 
+# ramp25 R3: every token the readiness can put on its UNATTENDED list (the list the nightly night is judged by) has plain words in the tonight sentence, so a new token never reads as a bare code
+READY_TEXT = (ROOT / "home-assistant" / "packages" / "ecco_readiness.yaml").read_text(encoding="utf-8")
+_ul = re.search(r"unattended_blockers: >-.*?for t in \[(.*?)\] -%\}", READY_TEXT, re.S)
+_toks = re.findall(r"'([A-Z0-9_]+)'", _ul.group(1)) if _ul else []
+_words = SENS["ecco_gentle_tonight"]["attributes"]["text"]
+check("ramp25 R3: every one of the 16 tokens of the readiness's UNATTENDED list (RESTORE_MODE_NOT_FULL included) has words in the tonight sentence, and so have the two tokens of the tonight record that the lease flags use",
+      len(_toks) == 16 and "RESTORE_MODE_NOT_FULL" in _toks and all(f"'{t_}':" in _words for t_ in _toks + ["LEASE_OPEN", "DECISION_OPEN", "START_SCRIPT_UNAVAILABLE"]),
+      f"{len(_toks)} {[t_ for t_ in _toks if f'{chr(39)}{t_}{chr(39)}:' not in _words]}")
+
 # ramp23 (ha-fixes): the retry of a NOT_READY refusal reads the blockers out of the text the REAL guarded start writes. If the wording of that text ever changes, the retry would silently
 # switch itself off (a text this package cannot read is a BLOCK), so the two fragments it reads are pinned here against the guarded start's own file.
 GENTLE_TEXT = (ROOT / "home-assistant" / "packages" / "ecco_gentle_charge.yaml").read_text(encoding="utf-8")
