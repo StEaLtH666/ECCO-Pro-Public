@@ -32,7 +32,7 @@ const DOC = production();
 const view = (path) => DOC.views.find((v) => v.path === path);
 const cards = (path) => view(path).sections.flatMap((s) => s.cards);
 const find = (list, type) => list.find((c) => c.type === type);
-const CHARGING = { ...find(cards('ecco-gentle')[1].docks, 'custom:ecco-charging-card'), surface: 'flat' };
+const CHARGING = { ...find(find(cards('ecco-gentle'), 'custom:ecco-scene-shell').docks, 'custom:ecco-charging-card'), surface: 'flat' };   // the shell is the fourth card of the Gentle page (strip, Morning, Tonight, shell): found by type, not by position
 const EXPORTING = { ...find(cards('ecco-charge-export')[1].docks, 'custom:ecco-exporting-card'), surface: 'flat' };
 const TOU = find(cards('ecco-settings'), 'custom:ecco-tou-settings-card');
 const PHONE = find(cards('ecco-intelligence'), 'custom:ecco-phone-fold-card');
