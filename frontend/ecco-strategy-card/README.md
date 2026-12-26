@@ -63,6 +63,11 @@ checks "when the window opens", which is exact only at offset 0; with a set offs
 possible later change). The nightly start automation exists only after the bundled install; until then `gentle_scheduler` reads unavailable and the
 card says it does not know.
 
+**Five more optional keys (25 Dec 2026).** `nightly_next_start` (`sensor.ecco_nightly_next_start`, the instant ECCO's nightly start is due; the Tonight list adds a row for it only while ECCO is the one set to
+start Gentle), `nightly_last_result` and `nightly_last_attempt` (`input_text.ecco_nightly_last_result` and `input_text.ecco_nightly_last_attempt`, read by the Morning report), `solar_accuracy` (a percent
+sensor; leave it out until ECCO publishes that record) and `solar_dampening` (`sensor.ecco_intent_pv_dampening`, the Solar trust view). The Production dashboard names the first three, for the Tonight list
+and the Morning report at the top of its Gentle page (26 Dec 2026); Solar trust and Road to everyday use are in the card but on no dashboard yet.
+
 ECCO Intelligence is **not** configured: its entity ids are the contract's own (`ecco-intel-entities/1`) and are held as defaults in the
 Intelligence card that this card imports, so the dashboard YAML never names them (data map F-5).
 
@@ -103,9 +108,11 @@ Each is `view:` of the same card, so it ships in the one bundle; none has a cont
   no more than 75 minutes ago (the package's longest start delay of 60 minutes plus its own 11 minute run, and a margin) the card says the step is under way; after that: "The check for last night did not
   finish, so nothing is known to have been asked" (ASKED), "ECCO asked Gentle to start last night, but no answer was recorded" (REQUESTING), or that the first request was refused and no answer to a second try
   was recorded (WAITING). Either way "Who controlled it" says "Not known".
-  **Do not put this view on a dashboard until the nightly start package writes these texts** into `nightly_last_result` before it records the attempt. Until it does, a Home Assistant
-  restart between the attempt and the answer leaves the previous night's STARTED text beside the new attempt, and nothing on the card can tell the two apart. The card test reads the package and fails on
-  any first word it does not know, so run it on the merged package before wiring.
+  **This view may be on a dashboard only while the nightly start package writes these texts** into `nightly_last_result` before it records the attempt. Without them a Home Assistant
+  restart between the attempt and the answer leaves the previous night's STARTED text beside the new attempt, and nothing on the card can tell the two apart. The nightly package of the ramp25 build does
+  write them (ASKED in the action right before the attempt is recorded, then REQUESTING or WAITING, then the night's own outcome), and the dashboard generator wires this view at the top of the Gentle page
+  (26 Dec 2026; the Tonight list sits beside it). The card test reads the package and fails on any first word it does not know, and `test_ecco_product_dashboards.py` pins the order of the two writes: run both
+  whenever the nightly package changes.
 - **`view: road`: Road to everyday use.** For Gentle Charging, Free Power, Dump to Grid and Solar Intelligence: what it does now (read live), then the proof and the next step written down in
   the `road:` block of the card configuration (`proof:` and `next:`, plain ASCII, at most 200 characters, per feature). They are labelled as recorded by hand, not measured now, and nothing reads them.
 

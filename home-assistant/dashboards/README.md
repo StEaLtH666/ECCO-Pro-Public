@@ -8,7 +8,7 @@ Primary design goal: make Live Energy Flow the focal point of the Overview page,
 (installed separately) and the ECCO cards under `frontend/`. Its entity ids use the default device slug `ecco_clock_dongle`; render a
 site copy with `tools/ecco_site_render.py` if yours differs.
 
-## Production and Geek dashboards (WP7, staged, NOT live-proven)
+## Production and Geek dashboards (WP7; the Production dashboard has been installed and verified since 21 Dec 2026, the 26 Dec additions below are staged)
 
 `ecco_production.yaml` (UI3, dashboard phase 2, HA7 and the main page of 18 Dec 2026: SEVEN views, Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health; everyday, phone and wall; every
 view starts with the status strip with `f4_always`, so STOP GRID CHARGING is on every page, the main page included) and `ecco_geek.yaml` (views Geek Mode, Inverter / Advanced, Safety, Manual Controls; register it with "Require admin";
@@ -98,7 +98,7 @@ Checks and renders (all local, no Home Assistant, no browser session):
 - `preview/render_gallery.py --out DIR [--capture]` writes standalone HTML pages for the three new cards (synthetic data, the dashboards' own card configurations, fixed clock) and, with `--capture`, screenshots them with the local headless Chrome (2x, dark and light, phone and desktop widths) plus a `SHA256SUMS`. Keep the output outside the repository.
 - Geek Mode view: the Recovery panel, Safety instruments, Readiness and legacy writers, Clock and time (read-only), Registers and telemetry. The Ghost comparison and the Intelligence diagnostics stay on the admin ECCO Intelligence dashboard (the advisory-contract scan forbids Intelligence entity ids outside the Intelligence files).
 
-### UI5 (19 Dec 2026): the consolidated dashboard package (staged, NOT live-proven)
+### UI5 (19 Dec 2026): the consolidated dashboard package (installed and verified 21 Dec 2026)
 
 What the generator writes now, beyond the views above (every line is pinned by `test_ecco_product_dashboards.py`, section [12]; the generated files are never edited by hand):
 
@@ -139,6 +139,22 @@ What the generator writes now, beyond the views above (every line is pinned by `
 - **The Exporting card's four export-limit sources are not wired.** The generator holds them (`EXPORTING_LIMIT_SOURCES`) behind `WIRE_EXPORTING_LIMIT_SOURCES = False`: a configured source that cannot be read holds Arm schedule ("cannot be read"), and `sensor.ecco_schedule_dump_power_cap` and `sensor.ecco_schedule_gate_dump` come from the schedule gate package, which is not installed on the house yet. Wire them (set the constant to True, regenerate with `--write`, run the dashboard suite) only after both sensors have been read live, and deploy the dashboards with or after the gate package.
 - **POSTPONED (review item INT-6): a confirmation on the two Geek switches `Gentle automation enabled` and `Gentle unattended allowed`.** The plan asked for one; it is not built, and nothing is looser than before (both switches behave exactly as they did). A switch row in a Home Assistant entities card cannot carry a confirmation (only its name and icon take a tap action), so a confirmation means replacing each switch row with a button row that turns the switch over, which changes the owner's controls and the UI-04 test of the three owner switches. That needs its own design step and a check on a real Home Assistant. Open; record it again in the pull request text.
 - The Real House card and the artwork are unchanged (the generated Production file differs from the committed one only by the five lines above).
+
+### Integrate stage (26 Dec 2026): Morning report and Tonight list on the Gentle page, the strip's End link
+
+- **The Gentle page opens with two read-only cards of the Strategy card**, under the strip and above the scene: the Morning report (`view: morning`) and the Tonight list (`view: tonight`), each a standalone flat card of two of the page's four
+  columns (`GENTLE_TOP_SPAN` in the builder): side by side from four columns, one above the other below that. The scene shell is now the fourth block of the page, so `test_ecco_product_dashboards.py` finds it by type, not by position. The main page keeps its four
+  sections (its layout was measured in a real Home Assistant): nothing there changed, and the Real House card and the artwork are untouched. Neither new card has a link, a control or a service call.
+- **Three more keys in the one shared strategy mapping:** `nightly_next_start` (`sensor.ecco_nightly_next_start`), `nightly_last_result` and `nightly_last_attempt` (`input_text.ecco_nightly_last_result`, `input_text.ecco_nightly_last_attempt`). The two helpers are not in the
+  contract fixture; the dashboard test lets exactly these two through, after reading that the nightly package defines them.
+- **Why the Morning view is wired now.** The nightly package writes the pending text ASKED into the result in the action right before it records the attempt (then REQUESTING or WAITING, then the night's outcome FINISHED, ENDED ...), so a restart between the attempt and the answer never leaves an
+  earlier night's text beside a new attempt. The dashboard test pins that order in the package text and the Strategy card's own test (`panels.test.ts`) reads the same package. Run both whenever `ecco_gentle_nightly.yaml` changes.
+- **The status strip names the two end-time sensors** (`free_power_ends_at` = `sensor.ecco_clock_dongle_free_power_ends_at`, `dump_ends_at` = `sensor.ecco_clock_dongle_dump_to_grid_ends_at`, the very sensors the Charging and Exporting cards read as `ends_at`) and **`end_path`**
+  (`/ecco-production/ecco-charge-export`): while Free Power or Dump to Grid runs, or while their flag cannot be read, every strip (seven in Production, four in Geek) says the time left and draws one link to the page that holds End and restore. It is navigation only: no service call, and the STOP
+  GRID CHARGING region is unchanged. The strip never draws the link on that page itself.
+- **Not wired:** Solar trust (`view: solar`; the accuracy sensor does not exist yet and the raw dampening rows of the Intelligence page stay) and Road to everyday use (`view: road`; its hand-written proof and next-step lines need the coordinator's confirmation before they go on a dashboard).
+  A test pins that no dashboard carries either view.
+- The header texts of the two generated files no longer say STAGED / NOT LIVE-PROVEN (the Production dashboard has been installed since 21 Dec 2026). The note in the builder about the start gate package (`ecco_start_gate.yaml`, listed as NOT installed in the manifest) is unchanged: it needs a read-only check of the house first.
 
 ### Phone page height (UIFIX, round 3)
 

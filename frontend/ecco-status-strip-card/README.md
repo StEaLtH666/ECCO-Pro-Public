@@ -64,7 +64,7 @@ entities:                  # required: recovery_latch, f4_button
   f4_button: button.<id>
   deadman_armed: binary_sensor.<id>
   gentle_active / free_power_active / dump_active: binary_sensor.<id>
-  readiness / readiness_blockers: sensor.<id>      # NOT_READY | ATTENDED_READY | UNATTENDED_READY and the 17 blocker tokens
+  readiness / readiness_blockers: sensor.<id>      # NOT_READY | ATTENDED_READY | UNATTENDED_READY and the 18 blocker tokens
   target_soc / target_basis / window_start / window_end / auto_status: sensor.<id>
   start_inhibit / alert_active / plan_export_hold / intent_status / intent_target: ...
   planned_stop_owed / baseline_tick_overdue: binary_sensor.<id>

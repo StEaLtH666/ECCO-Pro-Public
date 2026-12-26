@@ -170,6 +170,9 @@ STRIP_ENTITIES = [
     ("plan_export_hold", "sensor.ecco_plan_export_hold"), ("intent_status", "sensor.ecco_intent_tonight_status"),
     ("intent_target", "sensor.ecco_intent_tonight_target_soc"), ("planned_stop_owed", dev("binary_sensor", "ecco_planned_stop_owed")),
     ("baseline_tick_overdue", dev("binary_sensor", "ecco_baseline_tick_overdue")),
+    # 26 Dec 2026 (ramp25, dash lane): the end-time sensors of Free Power and Dump to Grid, the same two sensors the Charging and Exporting cards read as ends_at. While a session runs the strip says the
+    # time left and the end ("Free Power: 42m left, ends 13:30."); an end sensor that cannot be read is said in words. Display only: no call. (The End link is `end_path`, set in strip_card.)
+    ("free_power_ends_at", dev("sensor", "free_power_ends_at")), ("dump_ends_at", dev("sensor", "dump_to_grid_ends_at")),
     # the mains flag (ON = present): the strip says GRID OUTAGE only when it reads exactly OFF (owner direction of 14 Dec 2026)
     ("grid_connected", dev("binary_sensor", "ecco_grid_connected")),
 ]
@@ -553,6 +556,11 @@ STRATEGY_ENTITIES = {
     "gentle_automation": "input_boolean.ecco_gentle_automation_enabled", "gentle_unattended": "input_boolean.ecco_gentle_unattended_allowed",
     "gentle_readiness": "sensor.ecco_readiness_gentle", "gentle_readiness_held": "sensor.ecco_readiness_gentle_display",
     "gentle_scheduler": "automation.ecco_gentle_nightly_start",
+    # 26 Dec 2026 (ramp25, dash lane): the Tonight list says when ECCO asks (the instant the nightly start is due), and the Morning report reads what the nightly start recorded: the text of its last result and the
+    # window it last attempted. The Morning card is wired only because the nightly package writes its pending texts (ASKED, REQUESTING, WAITING) into the result before it records the attempt and writes its
+    # night outcomes (FINISHED, ENDED ...); the card test (panels.test.ts) reads the package and fails on a first word it does not know. Solar trust and Road to everyday use are NOT wired (their keys are not named here).
+    "nightly_next_start": "sensor.ecco_nightly_next_start", "nightly_last_result": "input_text.ecco_nightly_last_result",
+    "nightly_last_attempt": "input_text.ecco_nightly_last_attempt",
     "free_power_armed": FREE_POWER_SCHEDULE["armed"], "free_power_start": FREE_POWER_SCHEDULE["start"],
     "free_power_duration": FREE_POWER_SCHEDULE["duration"], "free_power_power": FREE_POWER_SCHEDULE["power"],
     "dump_armed": DUMP_TO_GRID["schedule"]["armed"], "dump_start": DUMP_TO_GRID["schedule"]["start"], "dump_duration": DUMP_TO_GRID["schedule"]["duration"],
@@ -576,6 +584,8 @@ STRATEGY_ENTITIES = {
 # UI5 K1 (F2, measured in a real Home Assistant frontend): the Gentle page uses the shell's BAND layout (scene full width on top at its own crop height, the Gentle dock below it at the page width) and not the side
 # layout, whose stage stretched to the height of the narrow dock column (a 1620 px high zoomed garden on a 1440 px screen). The dock lists its facts in two columns when it is wide.
 GENTLE_LAYOUT = "band"
+# 26 Dec 2026: the Morning report and the Tonight list above the Gentle scene each take TWO of the Gentle page's four columns (side by side from four columns, stacked below that).
+GENTLE_TOP_SPAN = 2
 SHELL_FOCUS = {
     "gentle": {"focus": "battery", "chrome": {"aura": True}},
     "masters": {"focus": "grid", "chrome": {"pins": ["battery", "grid"]}},
@@ -625,6 +635,9 @@ HIDE_CHIPS_MAIN = ["tonight", "intent"]   # the only two chips the strip lets a 
 
 def strip_card(first: bool, hide_chips: list[str] | None = None) -> dict:
     c: dict = {"type": "custom:ecco-status-strip-card", "grid_options": dict(FULL), "f4_always": True}
+    # 26 Dec 2026 (ramp25, dash lane): the one link to the page that holds End and restore (Charge and export), drawn only while Free Power or Dump to Grid runs or while their flag cannot be read, and never on
+    # that page itself. It is navigation: no service call, no dialog, and the STOP GRID CHARGING region is unchanged.
+    c["end_path"] = view_path("ecco-charge-export")
     if hide_chips:
         # UI5 (L3 C5): the main page already shows tonight's plan on its Tonight card and the suggestion on its Tomorrow card, so ITS strip leaves out those two chips. Every other view keeps them,
         # and no readiness, hold, inhibit, alert or grid chip can be hidden at all
@@ -990,6 +1003,14 @@ def production_views(S) -> list[str]:
     # ---- 2 Gentle ----
     out += view_head(*PRODUCTION_VIEWS[1])
     out += strip_section()
+    # 26 Dec 2026 (ramp25, dash lane, integrate stage): the Morning report and the Tonight list, at the top of the Gentle page (the dash lane's INTERFACE.md section 2 and 5.2 name the Gentle page as one of the two places;
+    # the main page keeps the four sections its layout was measured with). Two standalone flat cards of two columns each: side by side from four columns, one above the other below that. Both are read only: the
+    # strategy card has no service call at all. Morning reads the nightly start's last result and attempt (the package writes ASKED before it records the attempt, so a restart never leaves an old night's text beside
+    # a new attempt); Tonight lists 18:00 to 08:00 with who acts on each row. They name only keys of the shared strategy entity map.
+    out += one_section([strategy_card("morning", surface="flat")], span=GENTLE_TOP_SPAN,
+                       comment=["================= MORNING REPORT: what last night looked like, in plain words (what Gentle did or why it did not start, and who controlled it). Read only, advice and facts; nothing here starts or stops anything ================="])
+    out += one_section([strategy_card("tonight", surface="flat")], span=GENTLE_TOP_SPAN,
+                       comment=["================= TONIGHT: one list of the evening and night, 18:00 to 08:00, over midnight: who acts on each row (the inverter, ECCO, you) and what is only advice. Read only ================="])
     out += one_section([shell_card("gentle", "Gentle Charging", [charging_card("gentle", phone_fold=True)], first=True, extra={**SHELL_FOCUS["gentle"], "layout": GENTLE_LAYOUT})],
                        comment=["================= GENTLE: the scene with the 270 degree gauge on the cabinet, and the Gentle Charging dock (progress, actual power, target, expected finish,",
                                 "the charging window, the explanation). Its controls are Change target and Skip tonight; STOP GRID CHARGING is the strip above ================="])
@@ -1062,7 +1083,7 @@ def chart_dict() -> dict:
 # ---------------------------------------------------------------------------------------------------------------------------
 # assembly
 # ---------------------------------------------------------------------------------------------------------------------------
-HEADER_PRODUCTION = """# ECCO Production dashboard v9.0.0 (UI3 phase 2, STAGED / NOT LIVE-PROVEN) - the everyday dashboard for phone, tablet and wall.
+HEADER_PRODUCTION = """# ECCO Production dashboard v9.0.0 (UI3 phase 2; installed and verified on 21 Dec 2026) - the everyday dashboard for phone, tablet and wall.
 # GENERATED by home-assistant/dashboards/build_product_dashboards.py from ecco_pro.yaml plus the new cards. Do not edit by hand: change the builder.
 # Views: Overview, Gentle, Charge and export, Intelligence, Power flow, Settings and Scheduling, System Health. Every view starts with the status strip, which carries the one
 # STOP GRID CHARGING control (always visible, in its own emergency region). The Overview (the main page, owner's decision of 18 Dec 2026) is the strip, then the installed Overview's personalised Real House
@@ -1080,8 +1101,10 @@ HEADER_PRODUCTION = """# ECCO Production dashboard v9.0.0 (UI3 phase 2, STAGED /
 # the strip and the Gentle charging cards read the 20 second display twins of the profile-mismatch readings (every gate and alert reads the raw sensors); the Ready badges of the Charging master head and
 # of Dump to Grid read their start conditions; tomorrow's cost reads the next-day tariff entities; there is ONE tariff tile (Tariff now is merged into Octopus Tariff Intelligence, which says how much of
 # tomorrow's rates is published); Settings and Scheduling puts the time-slot editor in two columns beside the Gentle settings, which are two one column cards (side by side under the editor at two columns, so no row is half empty); the Gentle page uses the band layout (scene on top, the Gentle dock below it); the main page's column is two sections, so it never leaves half a tablet page empty; System Health has a Clock row.
+# 26 Dec 2026 (ramp25): the Gentle page opens with the Morning report and the Tonight list (two read-only strategy cards, two columns each); every status strip names the end-time sensors of Free Power and Dump to Grid and the one link to the End page
+# (end_path: navigation only, drawn while a session runs, no service call). Solar trust and Road to everyday use are built in the Strategy card but are not on any dashboard yet.
 """
-HEADER_GEEK = """# ECCO Geek dashboard v9.0.0 (UI3 phase 2, STAGED / NOT LIVE-PROVEN) - the administrator dashboard (register it with "Require admin").
+HEADER_GEEK = """# ECCO Geek dashboard v9.0.0 (UI3 phase 2) - the administrator dashboard (register it with "Require admin").
 # GENERATED by home-assistant/dashboards/build_product_dashboards.py from ecco_pro.yaml plus the new cards. Do not edit by hand: change the builder.
 # Views: Geek Mode (Recovery panel and Review / Save card, safety instruments, readiness and legacy writers, learning, registers and telemetry),
 # Inverter / Advanced (the TOU editor, the register notes, the advanced configuration card), Safety, Manual Controls. Every view starts with the status strip with
