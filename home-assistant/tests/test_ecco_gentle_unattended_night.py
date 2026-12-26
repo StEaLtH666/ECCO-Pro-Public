@@ -121,6 +121,11 @@ class Dongle:
         self.status_hold = None               # a status text that never turns into RESTORED OK (a restore nobody confirms)
         self.soc_unread = False               # the battery percent reads unavailable (the link is up, the reading is not)
         self.lease_kind = None                # P95HA-1: None, "free_power" or "dump_to_grid": a supervised Free Power or Dump lease as the firmware shows it (see publish)
+        self.lease_w = 3000                   # P95T-3: the charge power (Free Power) or the export power (Dump) of the lease in watts; Free Power writes register 230 = round(power / 51)
+        self.house_w = 500                    # P95T-3: the house load in watts (the normal house of the model)
+        self.solar_w = 0                      # P95T-3: the solar power in watts (0 in the evening; the nightly model's own default is 0)
+        self.overrides: dict[str, str] = {}   # P95T-6: entity -> raw state written after everything else (an unreadable flag, a Gentle restore still owed)
+        self.cfg_frozen = False               # P95T-1: the configuration time stamp stops moving (a stale dongle configuration)
         self.t_last = None
         self.sim = None
         self.boot = True
@@ -234,7 +239,7 @@ class Dongle:
         P(f"binary_sensor.{D}_telemetry_online", v("on"))
         P(f"binary_sensor.{D}_configuration_online", v("on"))
         minute = int(now // 60)
-        if minute != self.last_cfg_min:
+        if minute != self.last_cfg_min and not self.cfg_frozen:
             self.last_cfg_min = minute
             P(f"sensor.{D}_last_configuration_update", v(LOCAL(now - 20)))
         if self.lease_kind:
@@ -246,10 +251,24 @@ class Dongle:
             P(f"binary_sensor.{D}_{fl}_snapshot_valid", v("on"))
             P(f"binary_sensor.{D}_ecco_urm_ready", v("off"))
             P("binary_sensor.ecco_readiness_live_match", "off")
+            # P95T-3 (second review of pull request 95): the lease also changes the NUMBERS the readiness reads, and the first form of this model left them at their quiet values (register 230 at 185 A, the import
+            # estimate at 500 W), so it proved lists a real Free Power day never gives. Free Power: the firmware writes register 230 = charge power / battery volts (about 51 V: 3 kW gives 59 A, 8 kW gives 157 A), which is
+            # almost never a multiple of 5 A from 120 to 185 A, so the plan inputs read BAD;ORIGINAL_INVALID; the grid import is the house load plus the charge; the battery charges at about 95 percent of the charge
+            # power (a negative output power); the solar power is the model's own. Dump: register 230 stays at the profile value, the battery discharges (a positive output power) and the import is what the house
+            # draws beyond the export (nothing, at the normal house load).
             if fl == "free_power":
                 for i in range(1, 7):
                     P(f"sensor.{D}_ecco_timezone{i}_charge", v("Grid"))
                     P(f"sensor.{D}_ecco_timezone{i}_soc", v("100"))
+                P(f"sensor.{D}_ecco_grid_charge_current", v(str(int(round(self.lease_w / 51.0)))))
+                P(f"sensor.{D}_ecco_gate_import_estimate_w", v(str(int(self.house_w + self.lease_w))))
+                P(f"sensor.{D}_ecco_battery_output_power", v(str(-int(round(0.95 * self.lease_w)))))
+            else:
+                P(f"sensor.{D}_ecco_gate_import_estimate_w", v(str(int(max(0, self.house_w - self.lease_w)))))
+                P(f"sensor.{D}_ecco_battery_output_power", v(str(int(self.lease_w))))
+            P("sensor.ecco_pv_power", str(int(self.solar_w)))
+        for eid, val in self.overrides.items():
+            P(eid, val)
         for eid, val in vals.items():
             self._put(eid, val)
 
@@ -1587,8 +1606,11 @@ OLD_ALERT = "state: \"{{ is_state('input_boolean.ecco_gentle_unattended_allowed'
 NEW_ALERT_V1 = "state: \"{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] }}\""
 NEW_ALERT_BODY = ("{%- set tl = (state_attr('sensor.ecco_gentle_tonight', 'blockers') | string).split(',') -%}{%- set fp = is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') -%}"
                   "{%- set dg = is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on') -%}"
-                  "{%- set okl = ['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED'] + (['WINDOW_TOO_LONG'] if fp else []) -%}"
-                  "{%- set supervised = states('sensor.ecco_gentle_tonight') == 'NOT_READY' and (fp or dg) and (tl | reject('in', okl) | list | length) == 0 -%}"
+                  "{%- set pi = states('sensor.ecco_gentle_plan_inputs') -%}"
+                  "{%- set fp_plan = fp and (pi.startswith('BAD;ORIGINAL_INVALID;') or pi.startswith('BAD;WINDOW_TOO_FAR;') or pi.startswith('BAD;WINDOW_ENDING;')) -%}"
+                  "{%- set okl = ['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED'] + (['WINDOW_TOO_LONG'] if fp else []) + (['NO_HEADROOM'] if fp else []) + (['PLAN_INVALID'] if fp_plan else []) -%}"
+                  "{%- set gentle_off = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'off') -%}"
+                  "{%- set supervised = gentle_off and states('sensor.ecco_gentle_tonight') == 'NOT_READY' and (fp or dg) and (tl | reject('in', okl) | list | length) == 0 -%}"
                   "{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' "
                   "and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') and not supervised }}")
 NEW_ALERT = "state: \"" + NEW_ALERT_BODY + "\""
@@ -1654,34 +1676,50 @@ lost_lapse = WN_LAPSE.alerts("ALR_READINESS_LOST")
 check("8.7 GHA-3: and a REAL lapse after the lease (the automation switch turned off at 04:50 while unattended is allowed) is still told, once, naming it", len(lost_lapse) == 1 and "AUTOMATION_DISABLED" in lost_lapse[0]["text"], f"{len(lost_lapse)} {lost_lapse[:1]}")
 
 # ------------------------------------------------------------------------------------------------------------------------------------------------------
-# 8.8 P95HA-1/2 (review of pull request 95): a supervised FREE POWER or DUMP TO GRID day with the REAL tonight and readiness templates. The lease is shown as the dongle shows it (Dongle.lease_kind: the flags of the
-# lease on, the firmware live match and the recovery manager off, and for Free Power all six TOU slots Grid at 100). The first form of the quiet clause needed LEASE_OPEN as the ONLY tonight blocker; the real list is
-# longer, so it warned 10 minutes into every lease (reviewer probe, lease.log). The lists below are what the real templates give: asserted here, and used as the hand-written lists of section 15 of test_ecco_alert_path.py.
+# 8.8 P95HA-1/2 and P95T-1/2/3/6 (reviews of pull request 95): a supervised FREE POWER or DUMP TO GRID day with the REAL tonight and readiness templates. The lease is shown as the dongle shows it (Dongle.lease_kind: the flags of the
+# lease on, the firmware live match and the recovery manager off, for Free Power all six TOU slots Grid at 100, and, since the second review, the NUMBERS of a real lease: register 230 = round(charge power / 51), the import estimate
+# = house load plus the charge, the battery power and the solar power; see Dongle.publish). The first form of the quiet clause needed LEASE_OPEN as the ONLY tonight blocker; the real list is longer, so it warned 10 minutes into every
+# lease (reviewer probe, lease.log). The second form still warned on a real Free Power day, because this model had left register 230 at 185 A and the import at 500 W, so it never saw PLAN_INVALID or NO_HEADROOM. The lists below are what
+# the real templates give: asserted here, and used as the hand-written lists of section 15 of test_ecco_alert_path.py.
+# WHAT THE WORD LEASE_OPEN COVERS (P95T-6): the tonight record lists it when a Gentle, Free Power or Dump charge is open, OR one of the six start-refusal flags cannot be read, OR a Gentle restore is still owed (the Gentle snapshot flag on with
+# no operator decision). The quiet clause therefore also needs the Gentle operator-needed flag and the Gentle snapshot flag to read OFF, or a Free Power or Dump flag would hide an unreadable Gentle flag and a restore still owed until the lease ended.
 HOUSE_TOU = [("00:30", "Grid", "100"), ("05:30", "None", "0"), ("12:00", "None", "0"), ("15:15", "None", "0"), ("22:00", "None", "0"), ("00:25", "None", "0")]
-# key: (lease kind, TOU rows of the model (None: the default table), clock start, lease start, check time, the blockers the real tonight record lists during the lease)
+FP_FLAG = f"binary_sensor.{D}_free_power_active"
+DG_FLAG = f"binary_sensor.{D}_dump_to_grid_active"
+NEED_FLAG = f"binary_sensor.{D}_gentle_charge_operator_needed"
+SNAP_FLAG = f"binary_sensor.{D}_gentle_charge_snapshot_valid"
+# key: lease kind, TOU rows of the model (None: the default table), clock start, lease start, check time, charge (or export) power in W, solar power in W, the plan inputs prefix the real template reads during the lease,
+# and the blockers the real tonight record lists during the lease. Register 230 of a Free Power lease is round(power / 51): 59 A at 3 kW, 157 A at 8 kW (the work order says 156: 8000 / 51 is 156.9, which rounds to 157), 125 A at 6375 W.
 LEASE_DAYS = {
-    "fp_evening": ("free_power", None, "16:30", "16:50", "17:10", {"URM_NOT_READY", "LIVE_NOT_MATCH", "START_TIME_PASSED", "LEASE_OPEN"}),
-    "dump_evening": ("dump_to_grid", None, "16:30", "16:50", "17:10", {"URM_NOT_READY", "LIVE_NOT_MATCH", "LEASE_OPEN"}),
-    "fp_midday": ("free_power", HOUSE_TOU, "11:00", "11:20", "11:40", {"URM_NOT_READY", "LIVE_NOT_MATCH", "WINDOW_TOO_LONG", "START_TIME_PASSED", "LEASE_OPEN"}),
-    "dump_midday": ("dump_to_grid", HOUSE_TOU, "11:00", "11:20", "11:40", {"URM_NOT_READY", "LIVE_NOT_MATCH"}),
+    "fp3_evening": dict(kind="free_power", tou=None, a="16:30", b="16:50", c="17:10", power=3000, solar=0, plan="BAD;ORIGINAL_INVALID;", want={"URM_NOT_READY", "LIVE_NOT_MATCH", "START_TIME_PASSED", "LEASE_OPEN", "PLAN_INVALID"}),
+    "fp8_evening": dict(kind="free_power", tou=None, a="16:30", b="16:50", c="17:10", power=8000, solar=0, plan="BAD;ORIGINAL_INVALID;", want={"URM_NOT_READY", "LIVE_NOT_MATCH", "START_TIME_PASSED", "LEASE_OPEN", "PLAN_INVALID"}),
+    "fp3_midday": dict(kind="free_power", tou=HOUSE_TOU, a="11:00", b="11:20", c="11:40", power=3000, solar=1500, plan="BAD;ORIGINAL_INVALID;", want={"URM_NOT_READY", "LIVE_NOT_MATCH", "START_TIME_PASSED", "LEASE_OPEN", "PLAN_INVALID", "WINDOW_TOO_LONG"}),
+    "fp8_midday": dict(kind="free_power", tou=HOUSE_TOU, a="11:00", b="11:20", c="11:40", power=8000, solar=1500, plan="BAD;ORIGINAL_INVALID;", want={"URM_NOT_READY", "LIVE_NOT_MATCH", "START_TIME_PASSED", "LEASE_OPEN", "PLAN_INVALID", "WINDOW_TOO_LONG", "NO_HEADROOM"}),
+    "fp_early": dict(kind="free_power", tou=HOUSE_TOU, a="05:35", b="05:50", c="06:15", power=6375, solar=0, plan="BAD;WINDOW_TOO_FAR;", want={"URM_NOT_READY", "LIVE_NOT_MATCH", "START_TIME_PASSED", "LEASE_OPEN", "PLAN_INVALID", "WINDOW_TOO_LONG"}),
+    "fp_end": dict(kind="free_power", tou=HOUSE_TOU, a="11:30", b="11:40", c="11:59", power=6375, solar=0, plan="BAD;WINDOW_ENDING;", want={"URM_NOT_READY", "LIVE_NOT_MATCH", "START_TIME_PASSED", "LEASE_OPEN", "PLAN_INVALID", "WINDOW_TOO_LONG"}),
+    "dump_evening": dict(kind="dump_to_grid", tou=None, a="16:30", b="16:50", c="17:10", power=3000, solar=0, plan="BAD;WINDOW_UNDERIVABLE;", want={"URM_NOT_READY", "LIVE_NOT_MATCH", "LEASE_OPEN"}),
+    "dump_midday": dict(kind="dump_to_grid", tou=HOUSE_TOU, a="11:00", b="11:20", c="11:40", power=3000, solar=1500, plan="BAD;WINDOW_UNDERIVABLE;", want={"URM_NOT_READY", "LIVE_NOT_MATCH"}),
 }
 
 
 def lease_day(key: str, alerts_text: str | None = None, lapse=None, mode: str = "FULL") -> dict:
     """The day `key` with the REAL packages: 20 minutes of lease after a quiet start. `lapse(n)` is applied at the start of the lease."""
-    kind, tou, a_, b_, c_, _want = LEASE_DAYS[key]
-    t0 = at_local(a_)
-    kw = {"tou": tou} if tou else {}
-    n = Night(t0=t0, extra_packages=("ecco_alerts",), alerts_text=alerts_text, recovery_mode=mode, pre={"input_boolean.ecco_alert_drill_recorded": "on", "input_datetime.ecco_alert_drill_passed_at": LOCAL(t0 - 86400)}, **kw)
-    n.run_to(b_)
+    d_ = LEASE_DAYS[key]
+    t0 = at_local(d_["a"])
+    kw = {"tou": d_["tou"]} if d_["tou"] else {}
+    pre = {"input_boolean.ecco_alert_drill_recorded": "on", "input_datetime.ecco_alert_drill_passed_at": LOCAL(t0 - 86400), "sensor.ecco_pv_power": str(d_["solar"])}
+    n = Night(t0=t0, extra_packages=("ecco_alerts",), alerts_text=alerts_text, recovery_mode=mode, pre=pre, **kw)
+    n.run_to(d_["b"])
     before = (n.st("sensor.ecco_gentle_tonight"), len(n.alerts("ALR_READINESS_LOST")))
-    n.dongle.lease_kind = kind
+    n.dongle.lease_kind = d_["kind"]
+    n.dongle.lease_w, n.dongle.solar_w = d_["power"], d_["solar"]
     if lapse:
         lapse(n)
-    n.run_to(c_)
+    n.run_to(d_["c"])
     tn = n.s.states.get("sensor.ecco_gentle_tonight", ("", {}))
     return {"before": before, "tonight": tn[0], "blockers": set(str(tn[1].get("blockers", "")).split(",")), "lost": n.alerts("ALR_READINESS_LOST"), "live": n.st("binary_sensor.ecco_readiness_live_match"),
-            "flag": n.st(f"binary_sensor.{D}_{'free_power' if kind == 'free_power' else 'dump_to_grid'}_active"), "clean": n.clean()}
+            "flag": n.st(FP_FLAG if d_["kind"] == "free_power" else DG_FLAG), "clean": n.clean(), "plan": n.st("sensor.ecco_gentle_plan_inputs"), "r230": n.st(f"sensor.{D}_ecco_grid_charge_current"),
+            "import": n.st(f"sensor.{D}_ecco_gate_import_estimate_w"), "headroom": n.st("sensor.ecco_readiness_start_headroom")}
 
 
 def lapse_automation(n: Night) -> None:
@@ -1700,21 +1738,76 @@ def lapse_latch(n: Night) -> None:
     n.dongle.latch = True
 
 
+def lapse_import(n: Night) -> None:
+    n.dongle.house_w = 12000                      # a real import problem: the house itself draws 12 kW (a Dump of 3 kW still leaves 9 kW of import)
+
+
+def lapse_register(n: Night) -> None:
+    n.dongle.r230 = 157                           # register 230 is not a multiple of 5 A while a Dump runs: the plan inputs read BAD;ORIGINAL_INVALID and no Dump causes that
+
+
+def lapse_config(n: Night) -> None:
+    n.dongle.cfg_frozen = True                    # the dongle configuration stops updating: the plan inputs read BAD;CONFIG_STALE, a plan fault the lease does not cause
+    n.s.set(f"sensor.{D}_last_configuration_update", LOCAL(n.s.t - 900))
+
+
+def lapse_floor(n: Night) -> None:
+    n.s.set("input_number.ecco_gentle_floor", "7")      # the floor is not a multiple of 5 A: BAD;FLOOR_INVALID (behind a valid register 230)
+
+
+def lapse_need_unreadable(n: Night) -> None:
+    n.dongle.overrides[NEED_FLAG] = "unavailable"
+
+
+def lapse_snap_owed(n: Night) -> None:
+    n.dongle.overrides[SNAP_FLAG] = "on"          # a Gentle restore is still owed (the snapshot flag on, nothing running, no operator decision)
+
+
+def lapse_fp_flag_unreadable(n: Night) -> None:
+    n.dongle.overrides[FP_FLAG] = "unavailable"
+
+
+def lapse_dg_flag_unreadable(n: Night) -> None:
+    n.dongle.overrides[DG_FLAG] = "unavailable"
+
+
 LEASE_REAL: dict = {}
-for _k in LEASE_DAYS:
+for _k, _d in LEASE_DAYS.items():
     LEASE_REAL[_k] = lease_day(_k)
     _r = LEASE_REAL[_k]
-    check(f"8.8 {_k}: the REAL tonight record during the lease reads NOT_READY and lists exactly {sorted(LEASE_DAYS[_k][5])} (flag on, live match off), and it was quiet and READY or IDLE before",
-          _r["tonight"] == "NOT_READY" and _r["blockers"] == LEASE_DAYS[_k][5] and _r["flag"] == "on" and _r["live"] == "off" and _r["before"][0] in ("READY", "IDLE") and _r["before"][1] == 0, str(_r["blockers"]) + " " + str(_r["before"]))
-    check(f"8.9 {_k}: P95HA-1/2: 20 minutes of the supervised lease raise NO ALR_READINESS_LOST (the quiet clause holds with the real lists), and the model is clean", _r["lost"] == [] and _r["clean"], f"{_r['lost'][:1]}")
+    print(f"  NOTE     8.8 {_k}: r230 {_r['r230']} A, import {_r['import']} W, start headroom {_r['headroom']} A, plan inputs {_r['plan'].split(';')[1] if _r['plan'].startswith('BAD') else 'OK'}, tonight lists {','.join(sorted(_r['blockers']))}")
+    check(f"8.8 {_k}: the REAL tonight record during the lease reads NOT_READY and lists exactly {sorted(_d['want'])} (flag on, live match off, plan inputs {_d['plan']}), and it was quiet and READY or IDLE before",
+          _r["tonight"] == "NOT_READY" and _r["blockers"] == _d["want"] and _r["flag"] == "on" and _r["live"] == "off" and _r["plan"].startswith(_d["plan"]) and _r["before"][0] in ("READY", "IDLE") and _r["before"][1] == 0,
+          str(sorted(_r["blockers"])) + " " + str(_r["before"]) + " " + _r["plan"][:40])
+    check(f"8.9 {_k}: P95HA-1/2, P95T-1/2/3: 20 minutes of the supervised lease raise NO ALR_READINESS_LOST (the quiet clause holds with the real lists), and the model is clean", _r["lost"] == [] and _r["clean"], f"{_r['lost'][:1]}")
 
-LAPSES = (("the automation switch is turned off", lapse_automation, "AUTOMATION_DISABLED", "fp_evening"), ("the automation switch is turned off", lapse_automation, "AUTOMATION_DISABLED", "dump_evening"),
-          ("the alert drill record is lost", lapse_drill, "ALERT_DRILL_STALE", "fp_midday"), ("the recovery latch is set", lapse_latch, "RECOVERY_LATCH", "dump_midday"))
+# the lapses and faults that must STILL warn with the lease flag on (real templates): every one warns exactly once, 10 minutes into the lease, and names the word
+# (word, key) -> (what happened, lapse, the word the message names, the day)
+LAPSES = (
+    ("the automation switch is turned off", lapse_automation, "AUTOMATION_DISABLED", "fp3_evening"),
+    ("the automation switch is turned off", lapse_automation, "AUTOMATION_DISABLED", "dump_evening"),
+    ("the alert drill record is lost", lapse_drill, "ALERT_DRILL_STALE", "fp8_midday"),
+    ("the recovery latch is set", lapse_latch, "RECOVERY_LATCH", "dump_midday"),
+    # P95T-1/2: the plan faults the lease does NOT cause stay loud (CONFIG_STALE comes before ORIGINAL_INVALID in the plan inputs; FLOOR_INVALID is read behind a valid register 230)
+    ("the dongle configuration goes stale during Free Power (a plan fault the lease does not cause)", lapse_config, "PLAN_INVALID", "fp3_evening"),
+    ("the floor is not a multiple of 5 A during Free Power with a valid register 230 (a plan fault the lease does not cause)", lapse_floor, "PLAN_INVALID", "fp_early"),
+    # a Dump never gets PLAN_INVALID or NO_HEADROOM
+    ("a Dump runs while register 230 is not a multiple of 5 A (PLAN_INVALID is never allowed for a Dump)", lapse_register, "PLAN_INVALID", "dump_evening"),
+    ("a Dump runs while the house import is 9 kW (NO_HEADROOM is never allowed for a Dump)", lapse_import, "NO_HEADROOM", "dump_evening"),
+    # P95T-6: what LEASE_OPEN also covers
+    ("the Gentle operator-needed flag cannot be read during Free Power", lapse_need_unreadable, "LEASE_OPEN", "fp3_evening"),
+    ("the Gentle operator-needed flag cannot be read during a Dump", lapse_need_unreadable, "LEASE_OPEN", "dump_evening"),
+    ("a Gentle restore is still owed during Free Power (the Gentle snapshot flag reads on)", lapse_snap_owed, "LEASE_OPEN", "fp3_evening"),
+    ("a Gentle restore is still owed during a Dump (the Gentle snapshot flag reads on)", lapse_snap_owed, "LEASE_OPEN", "dump_evening"),
+    # an unreadable lease flag is not the supervised day
+    ("the Free Power flag cannot be read (cannot tell)", lapse_fp_flag_unreadable, "LEASE_OPEN", "fp3_evening"),
+    ("the Dump flag cannot be read (cannot tell)", lapse_dg_flag_unreadable, "LEASE_OPEN", "dump_evening"),
+)
 for _what, _fn, _word, _k in LAPSES:
     _r = lease_day(_k, lapse=_fn)
     _t = _r["lost"][0]["text"] if _r["lost"] else ""
-    check(f"8.10 {_k}: a REAL lapse during the lease ({_what}) still warns exactly once and names {_word}", len(_r["lost"]) == 1 and _word in _t.split("paused: ")[-1].split(".")[0].split(","), f"{len(_r['lost'])} {_t[:120]}")
-for _k in ("fp_midday", "dump_midday"):
+    check(f"8.10 {_k}: a REAL lapse during the lease ({_what}) still warns exactly once and names {_word}", len(_r["lost"]) == 1 and _word in _t.split("paused: ")[-1].split(".")[0].split(","), f"{len(_r['lost'])} {_t[:160]}")
+for _k in ("fp8_midday", "dump_midday"):
     _r = lease_day(_k, lapse=lapse_mode)
     _t = _r["lost"][0]["text"] if _r["lost"] else ""
     check(f"8.11 {_k}: the supervised sheets switch the recovery mode to stop-only (PROTECT_ONLY): that is a real reason why unattended Gentle is paused, so the warning DOES come once and names RESTORE_MODE_NOT_FULL (expected message of the 2 and 3 January sheets)",
@@ -1735,15 +1828,32 @@ def lease_mutant(label: str, old: str, new: str, key: str, quiet_expected: bool 
     check(f"8.12 negative control: the real-template day {key} catches the mutant {label}", caught, f"{len(r['lost'])}")
 
 
-lease_mutant("quiet clause removed", " and not supervised", "", "fp_evening")
-lease_mutant("the allow list is not tested", "(tl | reject('in', okl) | list | length) == 0", "True", "fp_evening", quiet_expected=False, lapse=lapse_automation)
-lease_mutant("WINDOW_TOO_LONG not allowed for Free Power", "(['WINDOW_TOO_LONG'] if fp else [])", "[]", "fp_midday")
-lease_mutant("LEASE_OPEN not allowed", "['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED']", "['URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED']", "dump_evening")
-lease_mutant("URM_NOT_READY not allowed", "['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED']", "['LEASE_OPEN', 'LIVE_NOT_MATCH', 'START_TIME_PASSED']", "dump_midday")
-lease_mutant("LIVE_NOT_MATCH not allowed", "['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED']", "['LEASE_OPEN', 'URM_NOT_READY', 'START_TIME_PASSED']", "dump_midday")
-lease_mutant("START_TIME_PASSED not allowed", "['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED']", "['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH']", "fp_evening")
-lease_mutant("RESTORE_MODE_NOT_FULL is silent", "'START_TIME_PASSED']", "'START_TIME_PASSED', 'RESTORE_MODE_NOT_FULL']", "fp_midday", quiet_expected=False, lapse=lapse_mode)
+_ALLOW4 = "['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED']"
+lease_mutant("quiet clause removed", " and not supervised", "", "fp3_evening")
+lease_mutant("the allow list is not tested", "(tl | reject('in', okl) | list | length) == 0", "True", "fp3_evening", quiet_expected=False, lapse=lapse_automation)
+lease_mutant("WINDOW_TOO_LONG not allowed for Free Power", "(['WINDOW_TOO_LONG'] if fp else [])", "[]", "fp3_midday")
+lease_mutant("LEASE_OPEN not allowed", _ALLOW4, "['URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED']", "dump_evening")
+lease_mutant("URM_NOT_READY not allowed", _ALLOW4, "['LEASE_OPEN', 'LIVE_NOT_MATCH', 'START_TIME_PASSED']", "dump_midday")
+lease_mutant("LIVE_NOT_MATCH not allowed", _ALLOW4, "['LEASE_OPEN', 'URM_NOT_READY', 'START_TIME_PASSED']", "dump_midday")
+lease_mutant("START_TIME_PASSED not allowed", _ALLOW4, "['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH']", "fp3_evening")
+lease_mutant("RESTORE_MODE_NOT_FULL is silent", "'START_TIME_PASSED']", "'START_TIME_PASSED', 'RESTORE_MODE_NOT_FULL']", "fp8_midday", quiet_expected=False, lapse=lapse_mode)
 lease_mutant("the Free Power and Dump flags are ignored", "(fp or dg)", "False", "dump_evening")
+# P95T-1/2/3: the words and the plan codes a REAL Free Power day needs, each removed (the day warns) and each allowed too widely (a real fault is silent)
+lease_mutant("NO_HEADROOM not allowed for Free Power (the 8 kW midday day warns)", "(['NO_HEADROOM'] if fp else [])", "[]", "fp8_midday")
+lease_mutant("NO_HEADROOM allowed for a Dump too (a Dump with a heavy import is silent)", "(['NO_HEADROOM'] if fp else [])", "['NO_HEADROOM']", "dump_evening", quiet_expected=False, lapse=lapse_import)
+lease_mutant("PLAN_INVALID not allowed for Free Power", "(['PLAN_INVALID'] if fp_plan else [])", "[]", "fp3_evening")
+lease_mutant("PLAN_INVALID allowed for a Dump too (a Dump with a plan fault the lease codes name is silent)", "{%- set fp_plan = fp and (", "{%- set fp_plan = (", "dump_evening", quiet_expected=False, lapse=lapse_register)
+lease_mutant("PLAN_INVALID allowed for any plan code (a stale configuration is silent)", "(['PLAN_INVALID'] if fp_plan else [])", "(['PLAN_INVALID'] if fp else [])", "fp3_evening", quiet_expected=False, lapse=lapse_config)
+lease_mutant("PLAN_INVALID allowed for any plan code (a bad floor is silent)", "(['PLAN_INVALID'] if fp_plan else [])", "(['PLAN_INVALID'] if fp else [])", "fp_early", quiet_expected=False, lapse=lapse_floor)
+lease_mutant("the plan code ORIGINAL_INVALID is not allowed (the 3 kW evening day warns)", "pi.startswith('BAD;ORIGINAL_INVALID;') or ", "", "fp3_evening")
+lease_mutant("the plan code WINDOW_TOO_FAR is not allowed (the early day warns)", "pi.startswith('BAD;WINDOW_TOO_FAR;') or ", "", "fp_early")
+# the plan code WINDOW_ENDING lasts under 2 minutes in the real house (the next slot starts at once), so it can never hold for the 10 minute delay and no night day can show its removal; the day fp_end proves the plan reads it
+# (check 8.8 fp_end) and the hand-written section 15 of test_ecco_alert_path.py carries its mutant
+# P95T-6: the two Gentle flags
+lease_mutant("the Gentle operator-needed flag is not required to read off (an unreadable flag is silent during Free Power)", "is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'off') and ", "", "fp3_evening", quiet_expected=False, lapse=lapse_need_unreadable)
+lease_mutant("the Gentle snapshot flag is not required to read off (a restore still owed is silent during Free Power)", " and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'off')", "", "fp3_evening", quiet_expected=False, lapse=lapse_snap_owed)
+lease_mutant("the Gentle operator-needed flag is not required to read off (an unreadable flag is silent during a Dump)", "is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'off') and ", "", "dump_evening", quiet_expected=False, lapse=lapse_need_unreadable)
+lease_mutant("the Gentle snapshot flag is not required to read off (a restore still owed is silent during a Dump)", " and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'off')", "", "dump_evening", quiet_expected=False, lapse=lapse_snap_owed)
 
 # ======================================================================================================================================================
 T.section("9 Auto mode through the night, and a restart in the middle of the lease")
