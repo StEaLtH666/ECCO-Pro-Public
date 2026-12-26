@@ -21,6 +21,12 @@
 #   sensor.ecco_tou_defaults                  HA-109: the TOU target defaults, 100,5,5,5,5,5 (DISPLAY ONLY, see below)
 #   automation.ecco_gentle_nightly_start      HA-112: the nightly start request (waits for readiness, tells the owner every outcome that is not a normal start)
 #   (internal) sensor.ecco_nightly_target_core, sensor.ecco_nightly_next_start, the nightly helpers and the capture of the Home Assistant start
+#   sensor.ecco_gentle_tonight                ramp25: IS TONIGHT READY? READY / NOT_READY / ASKED / IDLE with the blockers and one plain sentence (read-only; answers the evening check that the
+#                                             readiness itself cannot answer, because the readiness reads PLAN_INVALID at every minute outside the charging window)
+#   automation.ecco_gentle_night_note         ramp25: the morning report, part 1: when a lease the nightly schedule asked for turns active, keep when, the battery percent, the target and the planned end
+#   automation.ecco_gentle_night_outcome      ramp25: the morning report, part 2: when that lease ends, say how the night went (only what is read; a quiet phone message for an early end or an unconfirmed restore)
+#   automation.ecco_nightly_pending_cleanup   ramp25 R3: the result text ASKED (written just before the attempt is recorded, so a restart never leaves the text of an earlier night) that nothing replaced for 30 minutes
+#                                             becomes SKIPPED INTERRUPTED; it never writes while the nightly start runs
 #
 # THE CONFIGURED TARGET AND WINDOW (HA-100, HA-101, HA-102). Owner decision of 12 Dec 2026: Gentle Charging uses the CONFIGURED charging target and
 # window and adapts its speed to reach the target; nothing here invents a target or a window. They are read from the live TOU table the same way the
@@ -143,6 +149,12 @@ input_text:
   ecco_nightly_last_attempt:
     name: ECCO Nightly Last Attempted Window
     max: 20
+  # ramp25 (gentle-ha): the facts of tonight's lease at its start, kept for the report of how the night ended: `v1;<start epoch>;<battery percent>;<target percent>;<window end epoch>`
+  # (numbers only, a missing number is -1). Written only by ecco_gentle_night_note (when a lease the nightly schedule asked for turns active) and emptied by ecco_gentle_night_outcome
+  # once the end of that lease has been told. Restored across a restart (no `initial`). It is a record: nothing reads it to decide, ask or start anything.
+  ecco_nightly_night_note:
+    name: ECCO Nightly Night Note
+    max: 80
 
 input_datetime:
   # R9: the time Home Assistant last started, written ONLY by ecco_nightly_ha_start_capture on the `homeassistant` start event. Never edit it by
@@ -342,6 +354,170 @@ template:
             {%- endfor -%}
             {{ d.v | join(',') }}
 
+      # ramp25 (gentle-ha): IS TONIGHT READY? ONE record, `VERDICT|blockers|window start|window end|target|due`, read by the public sensor below. READ-ONLY: it changes and asks for nothing.
+      # WHY. The readiness (sensor.ecco_readiness_gentle) reads NOT_READY with the blocker PLAN_INVALID at every minute outside the charging window: the plan inputs need a Grid slot that
+      # contains now, and at 22:00 none does. So the readiness can never read UNATTENDED_READY at 22:00, and the owner's evening check could not be answered by it. This record answers it:
+      # it takes the blockers of the readiness this night will be judged by (the unattended list when the commissioning session is off, as the guarded start does for a scheduled start, else
+      # the attended list), drops PLAN_INVALID ONLY while the window rule has a window that has not opened yet AND the plan inputs say the only thing missing is the window
+      # (BAD;WINDOW_UNDERIVABLE: every check that comes before it in the plan inputs passed; in Auto mode with no previous request, after a Home Assistant restart, the plan inputs read
+      # BAD;REQUEST_INVALID instead, and it is the same missing window only when the Auto inputs read BAD;WINDOW_UNDERIVABLE and the import ceiling and the aim buffer are in range: GHA-4),
+      # and adds the conditions the nightly start itself applies at the due minute: a readable window and
+      # start offset, no clock change, a charge target from 1 to 100, a window the dongle accepts at the start (at most 5 h 38 min before its end), the clock trusted for schedules, the
+      # R9 record of the Home Assistant start (an unknown record or a start time that has already passed means the night would be skipped as missed), no Gentle, Free Power or Dump lease
+      # open (LEASE_OPEN: it can end by itself), no operator decision or kept snapshot waiting (DECISION_OPEN: only the owner settles it, GHA-8) and the guarded start script available
+      # (START_SCRIPT_UNAVAILABLE), all three only while this window has not been attempted (GHA-6). Nothing is loosened: a
+      # blocker the readiness lists stays listed; the start itself still needs the real readiness at the due minute.
+      # VERDICT: READY (the nightly start will ask the dongle at the due time), NOT_READY (it will not), ASKED (this window was already attempted), IDLE (no Grid charge window within 12 hours:
+      # nothing is due, which is not a fault; any OTHER blocker of the readiness still makes it NOT_READY, so a lapse is seen at any hour).
+      - name: ECCO Gentle Tonight Core
+        unique_id: ecco_gentle_tonight_core
+        icon: mdi:weather-night
+        state: >-
+          {%- set c = states('sensor.ecco_nightly_window_core').split(';') -%}
+          {%- set wok = c[0] == 'OK' and (c | length) == 7 -%}
+          {%- set nogrid = c[0] == 'BAD' and c[1] == 'NO_GRID_SLOT' -%}
+          {%- set offset = states('input_number.ecco_gentle_start_offset_min') | float(-1) -%}
+          {%- set off_ok = offset >= 0 and offset <= 60 -%}
+          {%- set nw = as_timestamp(now()) -%}
+          {%- set start = (c[2] | float(0)) if wok else 0 -%}
+          {%- set end = (c[3] | float(0)) if wok else 0 -%}
+          {%- set due = start + ((offset * 60) if off_ok else 0) -%}
+          {%- set session = is_state('input_boolean.ecco_commissioning_session', 'on') -%}
+          {%- set raw = state_attr('sensor.ecco_readiness_gentle', 'attended_blockers' if session else 'unattended_blockers') -%}
+          {%- set plan = states('sensor.ecco_gentle_plan_inputs') -%}
+          {%- set tgt = states('sensor.ecco_gentle_effective_target_soc') | float(-1) -%}
+          {%- set cap = states('input_datetime.ecco_nightly_ha_start') -%}
+          {%- set cs = as_timestamp(cap, 0) -%}
+          {%- set o = states.input_datetime.ecco_nightly_ha_start -%}
+          {%- set u = as_timestamp(o.last_updated, 0) if o is not none else 0 -%}
+          {%- set cap_known = o is not none and cap not in ['unknown', 'unavailable', ''] and cs > 1000000000 and cs <= nw and u > 0 and ((u - cs) | abs) <= 10 -%}
+          {%- set already = wok and states('input_text.ecco_nightly_last_attempt') == ((c[2] | int(0)) | string) -%}
+          {#- GHA-4: in Auto mode with NO previous request (after any Home Assistant restart outside the window, or a first switch to Auto) the plan inputs read BAD;REQUEST_INVALID, a check that comes BEFORE
+              the window check, so the window that is merely not open yet hides behind it. It is the same missing window when the Auto inputs themselves say BAD;WINDOW_UNDERIVABLE (their first check) and the
+              two plan checks that come after the request (the import ceiling, the aim buffer) are read here and are in range. Every other Auto fault keeps PLAN_INVALID listed. -#}
+          {%- set im = states('input_number.ecco_gentle_import_ceiling') | float(-1) -%}
+          {%- set bf = states('input_number.ecco_gentle_aim_buffer') | float(-1) -%}
+          {%- set auto_gap = is_state('input_select.ecco_gentle_mode', 'Auto') and plan.startswith('BAD;REQUEST_INVALID') and states('sensor.ecco_gentle_auto_inputs').startswith('BAD;WINDOW_UNDERIVABLE')
+                             and im >= 3000 and im <= 11000 and bf >= 0 and bf <= 120 -%}
+          {%- set ns = namespace(l=[]) -%}
+          {%- if raw is none or raw == '' -%}{%- set ns.l = ['READINESS_UNREADABLE'] -%}
+          {%- elif raw != 'NONE' -%}
+            {%- for t in raw.split(',') -%}
+              {%- if t != '' and not (t == 'PLAN_INVALID' and ((wok and c[5] == '0') or nogrid) and (plan.startswith('BAD;WINDOW_UNDERIVABLE') or auto_gap)) -%}{%- set ns.l = ns.l + [t] -%}{%- endif -%}
+            {%- endfor -%}
+          {%- endif -%}
+          {#- GHA-6: two things the nightly start itself refuses on (ALREADY_ACTIVE and START_SCRIPT_UNAVAILABLE) and the readiness does not list. Read here, only while this window has not been
+              attempted and a window is coming; the readiness stays the one authority at the due minute, nothing here asks for anything. -#}
+          {#- GHA-8: the six flags the nightly start refuses on are split in two. A charge that RUNS (Gentle, a Gentle restore in progress, Free Power, Dump to Grid) or a flag that cannot be read is LEASE_OPEN:
+              it can end or come back by itself. An operator decision (operator_needed on) and a kept snapshot with nothing running (snapshot_valid on, the restore not done) is DECISION_OPEN: only the owner
+              settles it, so the sentence must not promise that it clears by itself. Both only widen what is listed; the start itself refuses on all six exactly as before. -#}
+          {%- set busy = namespace(n=0) -%}
+          {%- for e in ['binary_sensor.ecco_clock_dongle_gentle_charge_active', 'binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress',
+                        'binary_sensor.ecco_clock_dongle_free_power_active', 'binary_sensor.ecco_clock_dongle_dump_to_grid_active'] -%}
+            {%- if not is_state(e, 'off') -%}{%- set busy.n = busy.n + 1 -%}{%- endif -%}
+          {%- endfor -%}
+          {%- set need = states('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed') -%}
+          {%- set snap = states('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid') -%}
+          {%- set decision_open = need == 'on' or (snap == 'on' and busy.n == 0) -%}
+          {%- set lease_open = busy.n > 0 or need not in ['on', 'off'] or snap not in ['on', 'off'] -%}
+          {%- if not wok -%}{%- if not nogrid -%}{%- set ns.l = ns.l + ['WINDOW_UNAVAILABLE'] -%}{%- endif -%}
+          {%- else -%}
+            {%- if (c[6] | int(1)) != 0 -%}{%- set ns.l = ns.l + ['CLOCK_CHANGE'] -%}{%- endif -%}
+            {%- if not off_ok -%}{%- set ns.l = ns.l + ['WINDOW_UNAVAILABLE'] -%}{%- endif -%}
+            {%- if not (tgt >= 1 and tgt <= 100) -%}{%- set ns.l = ns.l + ['TARGET_INVALID'] -%}{%- endif -%}
+            {%- if off_ok and (end - due) > 20280 -%}{%- set ns.l = ns.l + ['WINDOW_TOO_LONG'] -%}{%- endif -%}
+            {%- if not cap_known -%}{%- set ns.l = ns.l + ['HA_START_UNKNOWN'] -%}{%- endif -%}
+            {%- if off_ok and not already and (nw > due + 300 or (cap_known and due <= cs)) -%}{%- set ns.l = ns.l + ['START_TIME_PASSED'] -%}{%- endif -%}
+            {%- if not already and decision_open -%}{%- set ns.l = ns.l + ['DECISION_OPEN'] -%}{%- endif -%}
+            {%- if not already and lease_open -%}{%- set ns.l = ns.l + ['LEASE_OPEN'] -%}{%- endif -%}
+            {%- if not already and not is_state('script.ecco_gentle_charge_start_guarded', 'off') -%}{%- set ns.l = ns.l + ['START_SCRIPT_UNAVAILABLE'] -%}{%- endif -%}
+          {%- endif -%}
+          {%- if not is_state('binary_sensor.ecco_time_trusted_for_ha_schedules', 'on') -%}{%- set ns.l = ns.l + ['TIME_NOT_TRUSTED'] -%}{%- endif -%}
+          {%- set ns.out = '' -%}
+          {%- for t in ns.l -%}
+            {%- if ((ns.out ~ (',' if ns.out else '') ~ t) | length) <= 200 -%}{%- set ns.out = ns.out ~ (',' if ns.out else '') ~ t -%}
+            {%- elif not ns.out.endswith('MORE') -%}{%- set ns.out = ns.out ~ ',MORE' -%}{%- endif -%}
+          {%- endfor -%}
+          {%- if nogrid and (ns.l | length) == 0 -%}IDLE|NONE|0|0|0|0
+          {%- else -%}{{ 'ASKED' if already else ('NOT_READY' if (ns.l | length) > 0 else 'READY') }}|{{ ns.out if ns.out else 'NONE' }}|{{ start | int }}|{{ end | int }}|{{ tgt | int if tgt >= 0 else -1 }}|{{ due | int }}
+          {%- endif -%}
+
+      # The public answer. state: READY / NOT_READY / ASKED / IDLE (unavailable when the record cannot be read). The attributes carry the blockers (readiness tokens and the few of this record), the times
+      # as local ISO times (empty when there is no window), the target, the dongle's restore mode (read only; the owner puts FULL back last) and ONE plain sentence. The sentence says only what is read:
+      # READY means ECCO WILL ASK, never that the dongle will accept; the cheap-rate fallback sentence is the design of the inverter's own slot, which this package never touches.
+      - name: ECCO Gentle Tonight
+        unique_id: ecco_gentle_tonight
+        icon: mdi:weather-night
+        availability: "{{ (states('sensor.ecco_gentle_tonight_core').split('|') | length) == 6 }}"
+        state: >-
+          {%- set k = states('sensor.ecco_gentle_tonight_core').split('|') -%}
+          {{ k[0] if ((k | length) == 6 and k[0] in ['READY', 'NOT_READY', 'ASKED', 'IDLE']) else 'unavailable' }}
+        attributes:
+          blockers: >-
+            {%- set k = states('sensor.ecco_gentle_tonight_core').split('|') -%}
+            {{ k[1] if (k | length) == 6 else 'unavailable' }}
+          window_start: >-
+            {%- set k = states('sensor.ecco_gentle_tonight_core').split('|') -%}
+            {{ now().fromtimestamp(k[2] | float(0), now().tzinfo).isoformat() if ((k | length) == 6 and (k[2] | float(0)) > 0) else '' }}
+          window_end: >-
+            {%- set k = states('sensor.ecco_gentle_tonight_core').split('|') -%}
+            {{ now().fromtimestamp(k[3] | float(0), now().tzinfo).isoformat() if ((k | length) == 6 and (k[3] | float(0)) > 0) else '' }}
+          start_due: >-
+            {%- set k = states('sensor.ecco_gentle_tonight_core').split('|') -%}
+            {{ now().fromtimestamp(k[5] | float(0), now().tzinfo).isoformat() if ((k | length) == 6 and (k[5] | float(0)) > 0) else '' }}
+          target: >-
+            {%- set k = states('sensor.ecco_gentle_tonight_core').split('|') -%}
+            {{ k[4] if ((k | length) == 6 and (k[4] | int(-1)) >= 0) else '' }}
+          restore_mode: "{{ states('sensor.ecco_clock_dongle_ecco_recovery_mode') }}"
+          text: >-
+            {%- set k = states('sensor.ecco_gentle_tonight_core').split('|') -%}
+            {%- set words = {
+                 'AUTOMATION_DISABLED': 'the Gentle automation switch is off',
+                 'RECOVERY_LATCH': 'a recovery is waiting for you (the recovery latch is set or cannot be read)',
+                 'DONGLE_UNAVAILABLE': 'the dongle is not answering',
+                 'FIRMWARE_NOT_R1': 'the dongle software is not the expected version',
+                 'SUPERVISION_UNSTABLE': 'the dongle has not yet been watched steadily for 10 minutes',
+                 'URM_NOT_READY': 'the dongle recovery manager is not ready',
+                 'PROFILE_NOT_VALID': 'the saved inverter profile is not valid',
+                 'LIVE_NOT_MATCH': 'the inverter settings do not match the saved profile',
+                 'IMPORT_DATA_UNTRUSTED': 'the grid import reading is not trusted',
+                 'OVERRIDE_ACTIVE': 'Skip tonight, Hold battery or Prepare for power cut is on, or cannot be read',
+                 'PLAN_INVALID': 'the charge plan cannot be built (see the Gentle status)',
+                 'NO_HEADROOM': 'the house import leaves no room for the first charge step',
+                 'LEGACY_NOT_RETIRED': 'the old SmartDeye writer is not yet confirmed retired',
+                 'OWNER_NOT_PRESENT': 'the commissioning session is off',
+                 'UNATTENDED_NOT_ALLOWED': 'unattended Gentle is not allowed yet',
+                 'ALERT_DRILL_STALE': 'the phone alert path is not ready (the alert drill is out of date, or an alert is still latched)',
+                 'RESTORE_MODE_NOT_FULL': 'the dongle restore mode is not FULL, or cannot be read (set it to FULL in the Recovery panel)',
+                 'READINESS_UNREADABLE': 'the readiness cannot be read',
+                 'WINDOW_UNAVAILABLE': 'the charging window cannot be read from the TOU table',
+                 'CLOCK_CHANGE': 'the charging window spans a clock change',
+                 'TARGET_INVALID': 'the charge target is not a number from 1 to 100',
+                 'WINDOW_TOO_LONG': 'the window is longer than the dongle accepts at the start',
+                 'HA_START_UNKNOWN': 'the time Home Assistant started is not recorded, so the start would be skipped as missed',
+                 'START_TIME_PASSED': 'the start time has already passed without a request',
+                 'TIME_NOT_TRUSTED': 'the clock is not yet trusted for schedules',
+                 'LEASE_OPEN': 'a Gentle, Free Power or Dump to Grid charge is open, or its state cannot be read',
+                 'DECISION_OPEN': 'a Gentle stop or restore is waiting for your decision',
+                 'START_SCRIPT_UNAVAILABLE': 'the guarded Gentle start script is missing or busy',
+                 'MORE': 'and more'} -%}
+            {#- GHA-5: blockers that normal evening life makes and clears again (house load, a restart, a short link or reading gap): the sentence then says so and does not call it a failed night -#}
+            {%- set passing = ['NO_HEADROOM', 'SUPERVISION_UNSTABLE', 'DONGLE_UNAVAILABLE', 'IMPORT_DATA_UNTRUSTED', 'TIME_NOT_TRUSTED', 'LEASE_OPEN', 'START_SCRIPT_UNAVAILABLE'] -%}
+            {%- set mode = states('sensor.ecco_clock_dongle_ecco_recovery_mode') -%}
+            {%- set mode_txt = (' Restore mode is FULL.' if mode == 'FULL' else (' Restore mode is stop-only (PROTECT_ONLY): after a protective stop your inverter settings stay as the stop left them until you restore them.' if mode == 'PROTECT_ONLY' else ' The restore mode cannot be read.')) -%}
+            {%- set hhmm = (k[5] | float(0)) | timestamp_custom('%H:%M') if ((k | length) == 6 and (k[5] | float(0)) > 0) else '' -%}
+            {%- set endhm = (k[3] | float(0)) | timestamp_custom('%H:%M') if ((k | length) == 6 and (k[3] | float(0)) > 0) else '' -%}
+            {%- if (k | length) != 6 -%}Tonight's Gentle readiness cannot be read.
+            {%- elif k[0] == 'IDLE' -%}No Gentle charge is due in the next 12 hours.
+            {%- elif k[0] == 'ASKED' -%}Tonight's Gentle request has already been dealt with; see the last result of the night.
+            {%- elif k[0] == 'READY' -%}Ready for tonight: ECCO will ask the dongle to start Gentle at {{ hhmm }} and charge to {{ k[4] }}% by {{ endhm }}. The dongle can still refuse; then the inverter charges on its own cheap-rate schedule.{{ mode_txt }}
+            {%- else -%}
+              {#- GHA-8: DECISION_OPEN (an operator decision, or a kept snapshot with nothing running) is NOT in the passing list: it does not clear by itself, and the sentence says the owner has to act -#}
+              {%- set ns = namespace(r=[], p=0, d=0) -%}
+              {%- for t in k[1].split(',') -%}{%- set ns.r = ns.r + [words[t] if t in words else t] -%}{%- if t in passing -%}{%- set ns.p = ns.p + 1 -%}{%- endif -%}{%- if t == 'DECISION_OPEN' -%}{%- set ns.d = 1 -%}{%- endif -%}{%- endfor -%}
+              As things stand now Gentle would not start tonight: {{ ns.r | join('; ') }}. {{ 'Some of this can clear by itself, so check again before the start time. ' if ns.p > 0 else '' }}{{ 'The open Gentle stop or restore does not go away on its own: open the Recovery panel and decide or act there, then check again. ' if ns.d > 0 else '' }}The inverter then charges on its own cheap-rate schedule.{{ mode_txt }}
+            {%- endif -%}
+
 automation:
   # R9: capture the time Home Assistant started, once per start, so the nightly start can tell a missed run from a start that falls while Home Assistant
   # is running. Written nowhere else. It waits (bounded) for the time-trust package to say that Home Assistant's clock is trustworthy; if that never
@@ -417,6 +593,10 @@ automation:
           due_ts: "{{ (window_start | int(0)) + (offset_min | float(0)) * 60 }}"
           now_ts: "{{ as_timestamp(now()) }}"
           already: "{{ states('input_text.ecco_nightly_last_attempt') == (window_start | string) }}"
+          # ramp25 (gentle-ha): the request of THIS window was begun and Home Assistant restarted before it ended: the attempt is recorded and the result still says ASKED, REQUESTING or WAITING (the nightly
+          # start writes ASKED just before the attempt, REQUESTING before it asks and WAITING before its 5 minute wait; R3: ASKED added). Nothing is running (the conditions below), so tell it, once, as
+          # INTERRUPTED. The final result of any request that ended starts with STARTED, SKIPPED, GAVE UP, FIX or BLOCKED, so an ended request is never told as interrupted.
+          interrupted: "{{ already and (states('input_text.ecco_nightly_last_result').startswith('ASKED') or states('input_text.ecco_nightly_last_result').startswith('REQUESTING') or states('input_text.ecco_nightly_last_result').startswith('WAITING')) }}"
           owed: >-
             {%- set ns = namespace(n=0) -%}
             {%- for e in ['binary_sensor.ecco_clock_dongle_gentle_charge_active', 'binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid',
@@ -428,7 +608,7 @@ automation:
       - condition: template
         value_template: >-
           {{ window_ok and (window_start | int(0)) == (start0 | int(0)) and (due_ts | float(0)) <= (now_ts | float(0)) and (now_ts | float(0)) < (window_end | float(0))
-             and not already and (owed | int(1)) == 0
+             and (not already or interrupted) and (owed | int(1)) == 0
              and is_state('binary_sensor.ecco_time_trusted_for_ha_schedules', 'on')
              and is_state('input_boolean.ecco_gentle_automation_enabled', 'on')
              and not is_state('sensor.ecco_plan_export_hold', 'held')
@@ -444,19 +624,25 @@ automation:
         target:
           entity_id: input_text.ecco_nightly_last_result
         data:
-          value: "SKIPPED MISSED - The scheduled start fell before Home Assistant started (or Home Assistant's start time is unknown, which fails closed), so it was NOT started late. The inverter's own cheap-rate charge is not affected."
+          value: >-
+            {%- if interrupted -%}SKIPPED INTERRUPTED - Home Assistant restarted while tonight's Gentle charge was being requested, so it was NOT requested again. The inverter's own cheap-rate charge is not affected.
+            {%- else -%}SKIPPED MISSED - The scheduled start fell before Home Assistant started (or Home Assistant's start time is unknown, which fails closed), so it was NOT started late. The inverter's own cheap-rate charge is not affected.
+            {%- endif -%}
       - action: persistent_notification.create
         data:
           notification_id: ecco_gentle_nightly
           title: "ECCO: tonight's Gentle charge was not requested"
-          message: "The scheduled start fell before Home Assistant started (or Home Assistant's start time is unknown, which fails closed), so it was NOT started late. The inverter's own cheap-rate charge is not affected. (reason MISSED)"
+          message: >-
+            {%- if interrupted -%}Home Assistant restarted while tonight's Gentle charge was being requested, so it was NOT requested again. The inverter's own cheap-rate charge is not affected. (reason INTERRUPTED)
+            {%- else -%}The scheduled start fell before Home Assistant started (or Home Assistant's start time is unknown, which fails closed), so it was NOT started late. The inverter's own cheap-rate charge is not affected. (reason MISSED)
+            {%- endif -%}
       - action: script.ecco_alert_raise
         data:
           key: ALR_GENTLE_NIGHT
           level: INFO
           event: REPEAT
           source: automation.ecco_nightly_missed_told
-          text: "Tonight's Gentle charge was not requested (reason MISSED). The inverter's own cheap-rate charge is not affected."
+          text: "{{ \"Tonight's Gentle charge was not requested (reason \" ~ ('INTERRUPTED' if interrupted else 'MISSED') ~ \"). The inverter's own cheap-rate charge is not affected.\" }}"
 
   # HA-112: the nightly start request. See the header. A template trigger fires on a false-to-true change only (recalled from Home Assistant core, NOT
   # verified on a real instance), so a Home Assistant start inside the five minutes after the due time fires nothing; the R9 guard below refuses it as
@@ -534,6 +720,15 @@ automation:
       # (2) the attempt is recorded BEFORE anything is asked, so the window is never attempted twice, whatever the outcome.
       - variables:
           rd_at_request: "{{ states('sensor.ecco_readiness_gentle') }}"
+      # ramp25 R3 (DASH-R3, the pending text): the result helper is written FIRST and the attempt right after it, so that a restart at any instant after the attempt is recorded leaves the word ASKED
+      # in the result and never the text of an earlier night (the card would tell that ECCO started a night it did not). The text is replaced within the same second: by REQUESTING when a request is
+      # made, or by the SKIPPED text of a refusal below. A restart that falls between the two writes leaves ASKED with no attempt recorded: the missed-night automation then tells MISSED. An ASKED that
+      # nothing replaces (the run died: ecco_nightly_pending_cleanup) is turned into SKIPPED INTERRUPTED after 30 minutes. While the text reads ASKED nothing has been asked of the dongle.
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_nightly_last_result
+        data:
+          value: "{{ ('ASKED ' ~ (as_timestamp(now()) | timestamp_custom('%H:%M')) ~ ' - ECCO is checking the Gentle start for tonight now, so the text of an earlier night is no longer current. If this text stays, the check did not finish and nothing was asked of the dongle.')[:250] }}"
       - action: input_text.set_value
         target:
           entity_id: input_text.ecco_nightly_last_attempt
@@ -570,6 +765,13 @@ automation:
                       source: automation.ecco_gentle_nightly_start
                       text: "Tonight's Gentle charge was not requested (reason {{ (verdict | trim).split('|')[0][:40] }}). The inverter's own cheap-rate charge is not affected."
         default:
+          # ramp25 (gentle-ha): the result helper must never keep an OLD night's text while this night is being asked. If Home Assistant restarts between this line and the final text below,
+          # the owner then reads that the request was being made (and the missed-night automation tells it was not repeated), not last night's "STARTED". Overwritten by every branch below.
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_nightly_last_result
+            data:
+              value: "{{ ('REQUESTING ' ~ (as_timestamp(now()) | timestamp_custom('%H:%M')) ~ ' - ECCO asked the dongle to start the Gentle charge for tonight. No answer is recorded yet; if this text stays, the request did not finish.')[:250] }}"
           - action: script.ecco_gentle_charge_start_guarded
             continue_on_error: true
             data:
@@ -604,7 +806,7 @@ automation:
                     target:
                       entity_id: input_text.ecco_nightly_last_result
                     data:
-                      value: "STARTED - the guarded start reports the lease active (requested by the nightly schedule)"
+                      value: "{{ 'STARTED ' ~ (as_timestamp(now()) | timestamp_custom('%H:%M')) ~ ' - the dongle reports the Gentle charge for tonight is running (asked for by the nightly schedule)' }}"
                   - action: persistent_notification.dismiss
                     data:
                       notification_id: ecco_gentle_nightly
@@ -624,6 +826,12 @@ automation:
                     value_template: "{{ reason_class == 'WAIT' }}"
                 sequence:
                   # WAIT class: ONE retry after 5 minutes, inside the window, with the whole list of conditions read again. Then give up for tonight.
+                  # ramp25 (gentle-ha): the result says what is going on during the 5 minutes (a restart inside them then leaves a true text, not the REQUESTING one).
+                  - action: input_text.set_value
+                    target:
+                      entity_id: input_text.ecco_nightly_last_result
+                    data:
+                      value: "{{ ('WAITING ' ~ (as_timestamp(now()) | timestamp_custom('%H:%M')) ~ ' - the first request was refused (' ~ reason ~ '); ECCO asks once more 5 minutes later if everything is still fine. If this text stays, that second step did not finish.')[:250] }}"
                   - delay:
                       seconds: 300
                   - variables:
@@ -647,10 +855,21 @@ automation:
                     target:
                       entity_id: input_text.ecco_nightly_last_result
                     data:
+                      # ramp25 (gentle-ha): the second branch below is a lease that turned active on its own after the first request was reported refused (a START the dongle accepted
+                      # after the 90 s wait): no second request was made, so the text must not say so.
                       value: >-
-                        {%- if is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') -%}STARTED - on the second request, 5 minutes after the first was refused ({{ reason }})
-                        {%- else -%}GAVE UP for tonight - the request was refused ({{ reason }}) and one retry {{ 'was refused too' if retry_ok else 'was not possible' }}; the inverter's own cheap-rate charge is not affected
+                        {%- if is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') and retry_ok -%}STARTED - on the second request, 5 minutes after the first was refused ({{ reason }})
+                        {%- elif is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') -%}STARTED - the dongle reported the lease active about 5 minutes after the first request was reported refused ({{ reason }}); no second request was made
+                        {%- else -%}GAVE UP for tonight - the request was refused ({{ reason }}) and one retry {{ 'was refused too' if retry_ok else 'was not possible' }}{{ '; the start was not confirmed, so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status' if reason == 'START_FAILED' else "; the inverter's own cheap-rate charge is not affected" }}
                         {%- endif -%}
+                  - if:
+                      - condition: template
+                        value_template: "{{ is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') and not retry_ok }}"
+                    then:
+                      # the guarded start's own START FAILED notice would otherwise stay on the screen for a night that is running
+                      - action: persistent_notification.dismiss
+                        data:
+                          notification_id: ecco_gentle_start_failed
                   - if:
                       - condition: template
                         value_template: "{{ is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'off') }}"
@@ -659,14 +878,14 @@ automation:
                         data:
                           notification_id: ecco_gentle_nightly
                           title: "ECCO: tonight's Gentle charge did not start"
-                          message: "The dongle refused the nightly request ({{ reason }}). {{ 'A second request 5 minutes later did not start it either.' if retry_ok else 'Five minutes later the conditions were still not right, so no second request was made.' }} Nothing was changed. The inverter's own cheap-rate charge is not affected."
+                          message: "The dongle refused the nightly request ({{ reason }}). {{ 'A second request 5 minutes later did not start it either.' if retry_ok else 'Five minutes later the conditions were still not right, so no second request was made.' }} {{ 'The start was not confirmed (status: ' ~ (states('sensor.ecco_clock_dongle_gentle_charge_status') | string)[:60] ~ '), so ECCO cannot say that nothing was changed: look at the inverter display.' if reason == 'START_FAILED' else \"Nothing was changed. The inverter's own cheap-rate charge is not affected.\" }}"
                       - action: script.ecco_alert_raise
                         data:
                           key: ALR_GENTLE_NIGHT
                           level: INFO
                           event: REPEAT
                           source: automation.ecco_gentle_nightly_start
-                          text: "Tonight's Gentle charge did not start (reason {{ reason[:40] }}): refused, {{ 'then a second try 5 minutes later failed too' if retry_ok else 'not ready after 5 minutes, so no second try' }}. The inverter's own cheap-rate charge is not affected."
+                          text: "Tonight's Gentle charge did not start (reason {{ reason[:40] }}): refused, {{ 'then a second try 5 minutes later failed too' if retry_ok else 'not ready after 5 minutes, so no second try' }}. {{ 'The start was not confirmed: look at the inverter display and the Gentle status.' if reason == 'START_FAILED' else \"The inverter's own cheap-rate charge is not affected.\" }}"
               - conditions:
                   - condition: template
                     value_template: "{{ reason_class == 'SKIP' }}"
@@ -715,3 +934,178 @@ automation:
                   event: REPEAT
                   source: automation.ecco_gentle_nightly_start
                   text: "Tonight's Gentle charge is blocked (reason {{ reason[:40] }}) and needs the owner: see the Gentle status and the Recovery panel."
+
+  # ramp25 (gentle-ha): THE MORNING REPORT, part 1. When a lease the nightly schedule asked for turns active, keep the facts that make the report true: when, the battery percent, the target and the
+  # planned end. (Also 60 s after a Home Assistant start, for a lease that turned active while Home Assistant was down: then the start percent is unknown, written as -1, and the report omits it.)
+  # Writes ONE helper. It asks for nothing, presses nothing and decides nothing: the note is only read by the report below.
+  - id: ecco_gentle_night_note
+    alias: "ECCO Gentle Night Note"
+    mode: queued
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.ecco_clock_dongle_gentle_charge_active
+        from: "off"
+        to: "on"
+        id: lease_on
+      - trigger: homeassistant
+        event: start
+        id: resync
+    actions:
+      - if:
+          - condition: template
+            value_template: "{{ trigger.id == 'resync' }}"
+        then:
+          - delay:
+              seconds: 60
+      # only a lease of THIS window's scheduled attempt (the window contains now and its attempt is recorded), and a resync only when no note is kept yet
+      - condition: template
+        value_template: >-
+          {%- set c = states('sensor.ecco_nightly_window_core').split(';') -%}
+          {{ is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')
+             and c[0] == 'OK' and (c | length) == 7 and c[5] == '1'
+             and states('input_text.ecco_nightly_last_attempt') == ((c[2] | int(0)) | string)
+             and (trigger.id != 'resync' or not states('input_text.ecco_nightly_night_note').startswith('v1;')) }}
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_nightly_night_note
+        data:
+          value: >-
+            {%- set c = states('sensor.ecco_nightly_window_core').split(';') -%}
+            {%- set soc = states('sensor.ecco_clock_dongle_ecco_battery_soc') | float(-1) -%}
+            {%- set tg = states('sensor.ecco_gentle_effective_target_soc') | float(-1) -%}
+            {%- set soc_ok = trigger.id != 'resync' and soc >= 0 and soc <= 100 -%}
+            v1;{{ as_timestamp(now()) | int }};{{ (soc | int) if soc_ok else -1 }};{{ (tg | int) if (tg >= 1 and tg <= 100) else -1 }};{{ c[3] | int(0) }}
+
+  # ramp25 (gentle-ha): THE MORNING REPORT, part 2. When a lease with a note ends (the active flag goes from on to off), say how the night went, from facts that are READ:
+  #   - the end time and the planned end (the note), the battery percent at the start (the note, when read) and now, the target (the note);
+  #   - "your inverter settings were put back" ONLY when the dongle's own status says so (it begins RESTORED OK; the dongle publishes its status after its flag, so the report waits up to 2 minutes
+  #     for it); without that confirmation the report says so and points at the inverter display and the Recovery panel;
+  #   - an end more than 15 minutes before the planned end is said to be EARLY, without a reason (Home Assistant does not know why; the alerts of the other packages carry real reasons), EXCEPT
+  #     when the battery now meets the target the night was asked to reach: the dongle's own rule ends a lease when the battery percent meets the plan's target (R_END_TARGET_REACHED), which is
+  #     the normal end of a good night, hours before the planned end (GHA-1). That night reads FINISHED, "the battery reached its target", with no phone message. ENDED EARLY stays for a battery
+  #     below the target, a battery that cannot be read and a target that is not known.
+  # It writes the result helper (so the card and the morning check read it), one persistent notice, and, only for an early end or an unconfirmed restore, ONE quiet INFO phone message (never an
+  # alarm). The stored result is the short part of the report (it ends with the battery sentence and a full stop and fits in 250 characters); the notice adds the explanation (GHA-7). A note older than 9 hours is a leftover (a lease is bounded to 5 h 40 min) and is dropped without a report. An end that happened while Home Assistant or the dongle link was down
+  # (the flag comes back from unavailable or unknown straight to off) is reported too, but as an end that was NOT SEEN: the time and the reason are then unknown and the report says so, with a quiet
+  # INFO phone message. It asks for nothing, presses nothing and decides nothing.
+  - id: ecco_gentle_night_outcome
+    alias: "ECCO Gentle Night Outcome Told"
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.ecco_clock_dongle_gentle_charge_active
+        to: "off"
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.from_state is not none and trigger.from_state.state in ['on', 'unavailable', 'unknown']
+             and states('input_text.ecco_nightly_night_note').startswith('v1;')
+             and (states('input_text.ecco_nightly_night_note').split(';') | length) == 5 }}
+    actions:
+      - wait_template: "{{ states('sensor.ecco_clock_dongle_gentle_charge_status').startswith('RESTORED OK') }}"
+        timeout: "00:02:00"
+        continue_on_timeout: true
+      - variables:
+          restored: "{{ wait.completed }}"
+          seen: "{{ trigger.from_state.state == 'on' }}"
+          n: "{{ states('input_text.ecco_nightly_night_note').split(';') }}"
+          now_ts: "{{ as_timestamp(now()) }}"
+          t0: "{{ n[1] | int(0) }}"
+          soc0: "{{ n[2] | int(-1) }}"
+          tgt: "{{ n[3] | int(-1) }}"
+          we: "{{ n[4] | int(0) }}"
+          soc1: "{{ states('sensor.ecco_clock_dongle_ecco_battery_soc') | float(-1) }}"
+          fresh: "{{ (t0 | int(0)) > 0 and ((now_ts | float(0)) - (t0 | int(0))) >= 0 and ((now_ts | float(0)) - (t0 | int(0))) <= 32400 }}"
+          # GHA-1: the battery has met the target the night asked for (read now; the target is the one kept at the start). The dongle's own rule ends a lease the moment the battery percent
+          # meets the plan's target, hours before the planned end on a normal night (and within seconds when the battery was already full), so that end is the night's SUCCESS, never an early end.
+          # An unreadable battery or an unknown target is never "reached": the end then stays EARLY, as before.
+          reached: "{{ (soc1 | float(-1)) >= 0 and (soc1 | float(-1)) <= 100 and (tgt | int(-1)) >= 1 and (soc1 | float(-1)) >= (tgt | int(-1)) }}"
+          early: "{{ seen and not reached and (we | int(0)) > 0 and (now_ts | float(0)) < ((we | int(0)) - 900) }}"
+          end_hm: "{{ (now_ts | float(0)) | timestamp_custom('%H:%M') }}"
+          plan_hm: "{{ ((we | int(0)) | float(0)) | timestamp_custom('%H:%M') if (we | int(0)) > 0 else '' }}"
+          battery: >-
+            {%- if (soc1 | float(-1)) >= 0 and (soc1 | float(-1)) <= 100 -%}
+              {{ ('The battery was at ' ~ (soc0 | int) ~ '% when it started and is at ' ~ ((soc1 | float(0)) | int) ~ '% now') if (soc0 | int(-1)) >= 0 else ('The battery is at ' ~ ((soc1 | float(0)) | int) ~ '% now') }}{{ (' (target ' ~ (tgt | int) ~ '%)') if (tgt | int(-1)) >= 1 else '' }}.
+            {%- else -%}The battery percent cannot be read now.
+            {%- endif -%}
+          # GHA-7: the stored result is the head plus the battery sentence, and ends with a full stop with three-digit percents inside 250 characters (the suite measures the longest of every
+          # branch); the explanation that does not fit goes into the notice only (tail).
+          head: >-
+            {%- if not seen -%}ENDED NOT SEEN {{ end_hm }} - ECCO could not see when or why the night's Gentle charge ended. {{ 'The dongle says your inverter settings were put back.' if restored else 'ECCO could not confirm that your inverter settings were put back.' }}
+            {%- elif restored and reached -%}FINISHED {{ end_hm }} - the battery reached its target and the night's Gentle charge ended. Your inverter settings were put back (the dongle says so).
+            {%- elif restored and not early -%}FINISHED {{ end_hm }} - the night's Gentle charge ended as planned. Your inverter settings were put back (the dongle says so).
+            {%- elif restored -%}ENDED EARLY {{ end_hm }} - the night's Gentle charge ended before the planned end at {{ plan_hm }}, and your inverter settings were put back (the dongle says so).
+            {%- else -%}ENDED {{ end_hm }} - the night's Gentle charge ended, but ECCO could not confirm that your inverter settings were put back.
+            {%- endif -%}
+          tail: >-
+            {%- if not seen %} The time shown is when ECCO could see the dongle again.{% endif -%}
+            {%- if not restored %} Look at the inverter display and the Recovery panel.{% endif -%}
+            {%- if seen and early and restored %} ECCO does not know why it ended early; see the Gentle status and any alert you received.{% endif -%}
+            {%- if seen and early and not restored %} It ended before the planned end at {{ plan_hm }}.{% endif -%}
+          result_text: "{{ (head ~ ' ' ~ battery) | trim }}"
+          report: "{{ (head ~ ' ' ~ battery ~ tail) | trim }}"
+      - if:
+          - condition: template
+            value_template: "{{ fresh }}"
+        then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_nightly_last_result
+            data:
+              value: "{{ result_text[:250] }}"
+          - action: persistent_notification.create
+            data:
+              notification_id: ecco_gentle_night_outcome
+              title: "ECCO: the night's Gentle charge"
+              message: "{{ report | trim }}"
+          - if:
+              - condition: template
+                value_template: "{{ early or not restored or not seen }}"
+            then:
+              - action: script.ecco_alert_raise
+                data:
+                  key: ALR_GENTLE_NIGHT
+                  level: INFO
+                  event: REPEAT
+                  source: automation.ecco_gentle_night_outcome
+                  text: "{{ ('The Gentle charge of the night ended unseen, ECCO could not see when or why (at ' ~ end_hm ~ ' it was no longer running). Look at the inverter display and the Gentle status.' if not seen else 'The Gentle charge of the night ended ' ~ ('early' if early else 'but ECCO could not confirm your inverter settings were put back') ~ ' at ' ~ end_hm ~ '. Look at the inverter display and the Gentle status.')[:200] }}"
+      # the note is spent, whatever happened (a leftover note must never describe a later lease)
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_nightly_night_note
+        data:
+          value: ""
+
+  # ramp25 R3 (gentle-ha, DASH-R3): a pending text that nothing replaced. The nightly start writes ASKED just before it records the attempt and replaces it within the same second (REQUESTING, or the
+  # SKIPPED text of a refusal), so an ASKED that is still there 30 minutes later means the run died (Home Assistant stopped or restarted in that instant, or the automation was reloaded). Nothing had
+  # been asked of the dongle then (REQUESTING is written before the request). The morning view must not keep reading "ECCO asked, no answer" for ever, so this automation turns it into the same
+  # SKIPPED INTERRUPTED word the missed-night automation uses. It never writes while the nightly start is running (its own run count is read) and never over any other text; the 30 minutes leave
+  # the missed-night automation (at most 21 minutes after a Home Assistant start) its turn first, because that one also raises the quiet INFO message. It writes ONE helper, asks for nothing and
+  # presses nothing. mode restart: every change of the result text starts the wait again, a text that is no longer ASKED ends the run at once.
+  - id: ecco_nightly_pending_cleanup
+    alias: "ECCO Gentle Nightly Pending Text Cleanup"
+    mode: restart
+    triggers:
+      - trigger: homeassistant
+        event: start
+        id: start
+      - trigger: state
+        entity_id: input_text.ecco_nightly_last_result
+        id: changed
+    actions:
+      - condition: template
+        value_template: "{{ states('input_text.ecco_nightly_last_result').startswith('ASKED') }}"
+      - delay:
+          seconds: 1800
+      - condition: template
+        value_template: "{{ states('input_text.ecco_nightly_last_result').startswith('ASKED') and (state_attr('automation.ecco_gentle_nightly_start', 'current') | int(0)) == 0 }}"
+      - variables:
+          asked_at: "{{ states('input_text.ecco_nightly_last_result').split(' ')[1] if (states('input_text.ecco_nightly_last_result').split(' ') | length) > 2 else '' }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_nightly_last_result
+        data:
+          value: >-
+            SKIPPED INTERRUPTED - Home Assistant stopped while the check for the Gentle charge{{ (' of ' ~ asked_at) if asked_at else '' }} was under way, so nothing was asked of the dongle. The inverter's own cheap-rate charge is not affected.

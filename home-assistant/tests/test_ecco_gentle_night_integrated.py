@@ -107,6 +107,7 @@ class Night:
                          (f"sensor.{D}_reg244_original_snapshot", "X"), (f"sensor.{D}_gentle_charge_status", "IDLE"), (f"sensor.{D}_ecco_supervision_heartbeat_age", "5"),
                          (f"sensor.{D}_gentle_charge_plan_age", "unknown"), (f"sensor.{D}_ecco_request_ack", "seq=0;feat=NONE;res=ACCEPTED;rc=NONE;up=1"),
                          (f"sensor.{D}_ecco_grid_charge_current", "185"), (f"sensor.{D}_ecco_battery_max_charge", "300"), (f"sensor.{D}_gentle_charge_original_current", "185"),
+                         (f"sensor.{D}_ecco_recovery_mode", "FULL"),          # ramp25 R3: the unattended readiness needs the restore mode FULL (RESTORE_MODE_NOT_FULL); the shared state pack does not carry it
                          (f"number.{D}_gentle_charge_maximum_current", "185"), (f"number.{D}_gentle_charge_minimum_current", "120"),
                          (f"sensor.{D}_gentle_charge_latched_minimum", "unknown"), (f"sensor.{D}_gentle_charge_ends_at", "unknown"),
                          (f"switch.{D}_gentle_charge_write_enable", "off"), (f"button.{D}_start_gentle_charge", "unknown"),
@@ -464,6 +465,44 @@ for label, setup, want in (("LIVE_NOT_MATCH only", lambda w: w.s.set(FLICK, "off
     reason = str(n.s.render_native(VARS["reason"], rv)).strip()
     cls = str(n.s.render_native(VARS["reason_class"], dict(rv, reason=reason))).strip()
     check(f"5c: the real refusal text for {label} ({text[:70]!r}) is classified {want} by the package's own template", text.startswith("REFUSED NOT_READY - ") and cls == want, f"{reason} {cls} {text!r}")
+
+# ======================================================================================================================================================
+T.section("5d ramp25 R3: RESTORE_MODE_NOT_FULL through the real chain (the unattended night needs the restore mode FULL; the attended night does not)")
+MODE = f"sensor.{D}_ecco_recovery_mode"
+
+
+def night_with_mode(mode: str, session: bool, unattended: bool):
+    n = Night(delay=1.0, session=session, unattended=unattended)
+    n.s.set("binary_sensor.ecco_legacy_smartdeye_silent_24h", "on")
+    n.s.set("input_boolean.ecco_legacy_smartdeye_disconnected", "on")
+    n.s.set(MODE, mode)
+    ready_for_night(n)
+    n.run_to("00:40")
+    return n
+
+
+n = night_with_mode("FULL", False, True)
+check("5d control: the unattended night with the restore mode FULL starts and tells nothing", n.started() and n.alerts() == [], f"{n.result()!r}")
+n = night_with_mode("PROTECT_ONLY", False, True)
+a = n.alerts()
+check("5d unattended night with the restore mode PROTECT_ONLY: the readiness lists RESTORE_MODE_NOT_FULL alone, the scheduler asks for nothing (no plan, no press) and the result is SKIPPED NOT_READY naming it, with one quiet INFO message",
+      n.s.states["sensor.ecco_readiness_gentle"][1].get("unattended_blockers") == "RESTORE_MODE_NOT_FULL" and n.press == [] and n.plan_calls == [] and not n.started()
+      and n.result().startswith("SKIPPED NOT_READY - ") and "RESTORE_MODE_NOT_FULL" in n.result() and len(a) == 1 and a[0]["level"] == "INFO" and "NOT_READY" in a[0]["text"] and W.text_problems(a[0]["text"]) == [],
+      f"{n.result()!r} {a} {n.s.states['sensor.ecco_readiness_gentle'][1]}")
+n = night_with_mode("unavailable", False, True)
+check("5d the same when the restore mode cannot be read (fail closed)", n.press == [] and not n.started() and "RESTORE_MODE_NOT_FULL" in n.result(), f"{n.result()!r}")
+n = night_with_mode("PROTECT_ONLY", True, False)
+check("5d an ATTENDED night (session on) with the restore mode PROTECT_ONLY starts as before", n.started() and len(n.press) == 1 and n.result().startswith("STARTED"), f"{n.result()!r} {n.s.state('sensor.ecco_readiness_gentle')}")
+n = night_with_mode("PROTECT_ONLY", True, True)
+check("5d session on AND unattended allowed with PROTECT_ONLY: the night is ATTENDED_READY and starts (the session is the permission, as before)", n.started() and n.s.state("sensor.ecco_readiness_gentle") == "ATTENDED_READY", f"{n.result()!r} {n.s.state('sensor.ecco_readiness_gentle')}")
+# a MANUAL start through the guarded start reads the readiness the same way: with the session off and the unattended switch on it needs the unattended list, so it is refused for PROTECT_ONLY too;
+# with the session on it starts as before
+n, before = guarded_off("clear", extra=lambda w: w.s.set(MODE, "PROTECT_ONLY"))
+check("5d a MANUAL start with the session off and the unattended switch on reads the unattended list: refused NOT_READY naming RESTORE_MODE_NOT_FULL, nothing asked of the dongle",
+      n.s.state(LASTR).startswith("REFUSED NOT_READY - ") and "RESTORE_MODE_NOT_FULL" in n.s.state(LASTR) and (len(n.plan_calls), len(n.press)) == before and not n.started(), n.s.state(LASTR))
+n, before = guarded("clear", extra=lambda w: w.s.set(MODE, "PROTECT_ONLY"))
+check("5d a MANUAL start with the session ON and PROTECT_ONLY starts as before (the attended list does not carry the token)", n.started() and n.s.state(LASTR).startswith("STARTED"), n.s.state(LASTR))
+check("5d no template error and no warning of the model in these worlds", n.s.template_errors == [] and n.s.warnings == [], str((n.s.template_errors[:2], n.s.warnings[:2])))
 
 # ======================================================================================================================================================
 T.section("6 hafix round 3: H2-NS-01, a Home Assistant that starts AFTER the window opened tells the missed night")

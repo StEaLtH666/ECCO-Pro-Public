@@ -112,8 +112,25 @@ check("no helper of the package carries `initial` anywhere", not any(isinstance(
 AUTOS = {a["id"]: a for a in PKG["automation"]}
 # changed deliberately (hafix round 3, H2-NS-01 of the isolated Home Assistant run): a THIRD automation tells a night that was missed because Home Assistant was not running at the due
 # minute (it asks for nothing and calls only the services this package already calls; test_ecco_gentle_night_integrated.py section 6 proves it). Before: exactly two automations.
-check("three automations: the R9 capture of the Home Assistant start, the nightly start request (HA-112) and the told missed night at a Home Assistant start (H2-NS-01)",
-      set(AUTOS) == {"ecco_nightly_ha_start_capture", "ecco_gentle_nightly_start", "ecco_nightly_missed_told"})
+# changed deliberately (ramp25, gentle-ha): TWO more automations that only note and tell (test_ecco_gentle_unattended_night.py proves them): the facts of tonight's lease at its start, and the report of how it ended.
+# changed deliberately (ramp25 round 3, DASH-R3): a SIXTH automation cleans a pending result text (ASKED) that nothing replaced; it writes one helper and asks for nothing.
+check("six automations: the R9 capture of the Home Assistant start, the nightly start request (HA-112), the told missed night at a Home Assistant start (H2-NS-01), the note of the lease at its start, the report of its end (ramp25) and the cleanup of a stale pending text (ramp25 R3)",
+      set(AUTOS) == {"ecco_nightly_ha_start_capture", "ecco_gentle_nightly_start", "ecco_nightly_missed_told", "ecco_gentle_night_note", "ecco_gentle_night_outcome", "ecco_nightly_pending_cleanup"})
+cl_a = AUTOS["ecco_nightly_pending_cleanup"]
+check("ramp25 R3: the pending-text cleanup has exactly two triggers (a Home Assistant start and a change of the result text), mode restart, writes only the result helper (one input_text.set_value), and calls no start script, alert or notice",
+      [(tr.get("trigger"), tr.get("event"), tr.get("entity_id")) for tr in cl_a["triggers"]] == [("homeassistant", "start", None), ("state", None, "input_text.ecco_nightly_last_result")] and cl_a["mode"] == "restart"
+      and sorted({n["action"] for n in walk(cl_a) if isinstance(n, dict) and "action" in n}) == ["input_text.set_value"]
+      and [n["target"]["entity_id"] for n in walk(cl_a) if isinstance(n, dict) and n.get("action") == "input_text.set_value"] == ["input_text.ecco_nightly_last_result"]
+      and "script.ecco_gentle_charge_start_guarded" not in str(cl_a) and "ecco_alert_raise" not in str(cl_a) and "persistent_notification" not in str(cl_a))
+nstart = AUTOS["ecco_gentle_nightly_start"]["actions"]
+sv = [(i, a) for i, a in enumerate(nstart) if isinstance(a, dict) and a.get("action") == "input_text.set_value"]
+i_asked = [i for i, a in sv if a["target"]["entity_id"] == "input_text.ecco_nightly_last_result" and "'ASKED '" in a["data"]["value"]]
+i_att = [i for i, a in sv if a["target"]["entity_id"] == "input_text.ecco_nightly_last_attempt"]
+check("ramp25 R3 (DASH-R3): the nightly start writes the pending text ASKED into the result helper in the step RIGHT BEFORE the one that records the attempt (so a restart after the attempt never leaves the text of an earlier night)",
+      len(i_asked) == 1 and len(i_att) == 1 and i_asked[0] + 1 == i_att[0], f"{i_asked} {i_att}")
+check("ramp25: the note and the report call only the helper write, the persistent notice and the alert script, never the guarded start, and ask nothing of the dongle",
+      all(sorted({n["action"] for n in walk(AUTOS[k]) if isinstance(n, dict) and "action" in n}) in (["input_text.set_value"], ["input_text.set_value", "persistent_notification.create", "script.ecco_alert_raise"])
+          for k in ("ecco_gentle_night_note", "ecco_gentle_night_outcome")) and "script.ecco_gentle_charge_start_guarded" not in str(AUTOS["ecco_gentle_night_note"]) + str(AUTOS["ecco_gentle_night_outcome"]))
 told_a = AUTOS["ecco_nightly_missed_told"]
 check("H2-NS-01: the told-missed automation has only the Home Assistant start trigger, writes only the three helpers and notices the nightly start writes, and calls no start script",
       [tr.get("trigger") for tr in told_a["triggers"]] == ["homeassistant"] and told_a["triggers"][0].get("event") == "start"
@@ -141,8 +158,15 @@ FWTEXT = (ROOT / "firmware" / "ecco_clock_dongle_stage3_4_free_power.yaml").read
 # CHANGED DELIBERATELY (VD-07, ha5 round 5, review of 15 Dec 2026): the told-missed-night automation also reads the dongle's read-only planned-stop-owed flag (a night that ran and ended by its target
 # or its window leaves it set, as a dead-man end sets the recovery latch, and "was NOT started late" would be false for it). Before: "nothing new". The flag is read once, in that automation only, and nothing is written.
 check("every dongle entity the package reads is a TOU table field, a Gentle lease state of the existing Gentle package, or (VD-07) the read-only planned-stop-owed flag (nothing written)",
-      all(re.fullmatch(r"sensor\.ecco_clock_dongle_ecco_timezone([1-6]_(time|charge|soc))?|binary_sensor\.ecco_clock_dongle_(gentle_charge_(active|snapshot_valid|operation_in_progress|operator_needed)|free_power_active|dump_to_grid_active|ecco_planned_stop_owed)", e)
+      all(re.fullmatch(r"sensor\.ecco_clock_dongle_ecco_timezone([1-6]_(time|charge|soc))?|binary_sensor\.ecco_clock_dongle_(gentle_charge_(active|snapshot_valid|operation_in_progress|operator_needed)|free_power_active|dump_to_grid_active|ecco_planned_stop_owed)"
+                       r"|sensor\.ecco_clock_dongle_(ecco_battery_soc|gentle_charge_status|ecco_recovery_mode)", e)
           for e in ENTS), str(ENTS))
+# ramp25 (gentle-ha): three more dongle entities are READ, never written: the battery percent and the Gentle status (the note and the report of the night) and the restore mode (the sentence of tonight's readiness)
+check("ramp25: the restore mode is read only by the tonight sentence (no automation reads it), the battery percent only by the note and the report, the Gentle status only by the report and the words of an unconfirmed START",
+      PKG_TEXT.count("sensor.ecco_clock_dongle_ecco_recovery_mode") == 2 and not any("sensor.ecco_clock_dongle_ecco_recovery_mode" in str(a) for a in AUTOS.values())
+      and all("sensor.ecco_clock_dongle_ecco_battery_soc" not in str(AUTOS[k]) for k in ("ecco_nightly_ha_start_capture", "ecco_nightly_missed_told", "ecco_gentle_nightly_start"))
+      and all("sensor.ecco_clock_dongle_gentle_charge_status" not in str(AUTOS[k]) for k in ("ecco_nightly_ha_start_capture", "ecco_nightly_missed_told", "ecco_gentle_night_note"))
+      and PKG_TEXT.count("sensor.ecco_clock_dongle_gentle_charge_status") == 2)
 check("VD-07: the planned-stop-owed flag and the recovery latch are read by the told-missed-night automation and by no other automation of the package, each as a condition that must read off",
       PKG_TEXT.count("binary_sensor.ecco_clock_dongle_ecco_planned_stop_owed") == 1 and "is_state('binary_sensor.ecco_clock_dongle_ecco_planned_stop_owed', 'off')" in str(AUTOS["ecco_nightly_missed_told"])
       and "is_state('binary_sensor.ecco_recovery_latch', 'off')" in str(AUTOS["ecco_nightly_missed_told"])
@@ -166,6 +190,15 @@ try:
     check("the site renderer accepts the package and renames every dongle entity (T-024)", "ecco_clock_dongle" not in rendered and counts.get("entity", 0) >= 10, str(counts))
 except render.RenderError as exc:
     check("the site renderer accepts the package (T-024)", False, str(exc))
+
+# ramp25 R3: every token the readiness can put on its UNATTENDED list (the list the nightly night is judged by) has plain words in the tonight sentence, so a new token never reads as a bare code
+READY_TEXT = (ROOT / "home-assistant" / "packages" / "ecco_readiness.yaml").read_text(encoding="utf-8")
+_ul = re.search(r"unattended_blockers: >-.*?for t in \[(.*?)\] -%\}", READY_TEXT, re.S)
+_toks = re.findall(r"'([A-Z0-9_]+)'", _ul.group(1)) if _ul else []
+_words = SENS["ecco_gentle_tonight"]["attributes"]["text"]
+check("ramp25 R3: every one of the 16 tokens of the readiness's UNATTENDED list (RESTORE_MODE_NOT_FULL included) has words in the tonight sentence, and so have the two tokens of the tonight record that the lease flags use",
+      len(_toks) == 16 and "RESTORE_MODE_NOT_FULL" in _toks and all(f"'{t_}':" in _words for t_ in _toks + ["LEASE_OPEN", "DECISION_OPEN", "START_SCRIPT_UNAVAILABLE"]),
+      f"{len(_toks)} {[t_ for t_ in _toks if f'{chr(39)}{t_}{chr(39)}:' not in _words]}")
 
 # ramp23 (ha-fixes): the retry of a NOT_READY refusal reads the blockers out of the text the REAL guarded start writes. If the wording of that text ever changes, the retry would silently
 # switch itself off (a text this package cannot read is a BLOCK), so the two fragments it reads are pinned here against the guarded start's own file.
