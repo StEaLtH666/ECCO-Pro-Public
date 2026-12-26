@@ -7,7 +7,8 @@ interpreter (_ha_script_sim.py, unchanged):
   [1] message    the message script: at most 200 characters, its own channel and tag, a failing phone service stays inside it
   [2] triggers   BOOKED, ABORTED and ENDED results are told, nothing else is; the morning report at 07:30 only while a permission exists and says what happened
   [3] verdict    a lease that ends inside the booked window is judged CLEAN or NOT CLEAN by the rules of the header, recorded in the evidence record, and told; the owner's own Off records nothing;
-                 an owner's run, a stale booking and a missing reading are never counted clean
+                 an owner's run, a stale booking and a missing reading are never counted clean; the deadline never reads the shared schedule text (review finding FPD-10)
+  [3c] the capture a booking disarmed at or after its start with nothing pressed is closed from the outcome the schedule recorded THEN (ecco_auto_sessions.yaml), end to end too
   [4] end to end the real Free Power schedule, gate, permission, arranger, guard and these messages together: booked and told, a clean run counted, a hold mid-run ends it, is NOT clean, pauses the
                  function, tells the owner, and the permission is suspended the next morning
   [5] mutation   in-memory mutants, each caught
@@ -31,7 +32,7 @@ MSG_REL = "home-assistant/packages/ecco_auto_messages.yaml"
 MSG_TEXT, MSG = T.load_pkg("ecco_auto_messages.yaml")
 _P, PERM = T.load_pkg("ecco_auto_permission.yaml")
 _E, EVID = T.load_pkg("ecco_auto_evidence.yaml")
-_S, SESS = T.load_pkg("ecco_auto_sessions.yaml")
+SESS_TEXT, SESS = T.load_pkg("ecco_auto_sessions.yaml")
 _G, GUARD = T.load_pkg("ecco_lease_guard_auto.yaml")
 _A, GATE = T.load_pkg("ecco_schedule_gate.yaml")
 _F, FPS = T.load_pkg("ecco_free_power_schedule.yaml")
@@ -63,8 +64,15 @@ def sess_quiet():
     return out
 
 
-def world(msg=None, perm_on=True, start=START):
-    w, ha = new_world([PERM, EVID, sess_quiet(), msg if msg is not None else MSG], start=start)
+def sess_capture():
+    import copy
+    out = copy.deepcopy(SESS)
+    out["automation"] = [a for a in out["automation"] if a["id"] == "ecco_auto_booking_attempt_closed"]
+    return out
+
+
+def world(msg=None, perm_on=True, start=START, sess=None):
+    w, ha = new_world([PERM, EVID, sess if sess is not None else sess_quiet(), msg if msg is not None else MSG], start=start)
     w.set("sensor.ecco_auto_boot_probe", "up")
     w.set(BUILD, BUILD_A)
     w.set("input_text.ecco_auto_ev_free_power_level", "LEFT_ALONE")
@@ -251,14 +259,25 @@ w, ha = dworld(result="FAILED TO START - no answer from the dongle to attempt 1;
 w.run_until(B_END + 16 * 60)
 run(w, 60)
 check("an outcome that was never confirmed, with yesterday's RESTORED OK still in the status: NOT_CLEAN (a stale status is not proof)", w.state(V) == "NOT_CLEAN" and w.state(PAUSED) == "on", f"{w.state(V)} {w.state(PAUSED)}")
-for label, kw in (("a booking that was CANCELLED before its start", dict(status="CANCELLED")),
-                  ("a start that the gate stopped before the press (BLOCKED)", dict(result="BLOCKED - the ECCO recovery latch is set or cannot be read; scheduled Free Power was disarmed and nothing started (reason RECOVERY_LATCH)")),
-                  ("a start the owner cancelled (CANCELLED)", dict(result="CANCELLED - scheduled Free Power cancelled before it started")),
-                  ("a start that fell before a Home Assistant start (MISSED)", dict(result="MISSED - not started after a Home Assistant restart"))):
+for label, kw in (("a booking that was CANCELLED (before its start, or closed by the capture of its outcome)", dict(status="CANCELLED")),):
     w, ha = dworld(**kw)
     w.run_until(B_END + 30 * 60)
     run(w, 60)
     check(f"{label}: no verdict, nothing recorded, no function paused, no message", w.state(V) in ("unknown", "") and w.state(PAUSED) == "off" and not sent(w), f"{w.state(V)} {w.state(PAUSED)} {len(sent(w))}")
+# review finding FPD-10: the shared schedule text is never read at the deadline. A booking that is still BOOKED then had no outcome captured (it was not stopped before the press) and is judged
+# whatever the text says NOW: the owner's own later arm-and-cancel writes CANCELLED into the same text and used to excuse a failed automatic start.
+for label, res in (("BLOCKED", "BLOCKED - the ECCO recovery latch is set or cannot be read; scheduled Free Power was disarmed and nothing started (reason RECOVERY_LATCH)"),
+                   ("CANCELLED (the owner's own later booking, armed and cancelled)", "CANCELLED - scheduled event disarmed"),
+                   ("MISSED", "MISSED - not started after a Home Assistant restart")):
+    w, ha = dworld(result=res)
+    w.run_until(B_END + 16 * 60)
+    run(w, 60)
+    check(f"FPD-10: a booking still BOOKED at its deadline while the shared text reads {label} is judged NOT_CLEAN, the function paused, the owner told, the booking closed",
+          w.state(V) == "NOT_CLEAN" and w.state(PAUSED) == "on" and w.state(BOOKING).startswith("JUDGED;") and any("NOT clean" in c[3]["message"] for c in sent(w)), f"{w.state(V)} {w.state(PAUSED)} {w.state(BOOKING)}")
+w, ha = dworld(status="STARTING")
+w.run_until(B_END + 16 * 60)
+run(w, 60)
+check("a booking still STARTING at its deadline (the press was seen and no lease ever came) is judged NOT_CLEAN too", w.state(V) == "NOT_CLEAN" and w.state(PAUSED) == "on" and w.state(BOOKING).startswith("JUDGED;"), f"{w.state(V)} {w.state(PAUSED)} {w.state(BOOKING)}")
 w, ha = dworld()
 w.set("input_boolean.ecco_auto_perm_free_power_on", "off")
 w.run_until(B_END + 16 * 60)
@@ -297,6 +316,162 @@ w.set(ACTIVE, "unknown")
 w.set(ACTIVE, "off")
 run(w, 120)
 check("a flag that reads unknown and then off before the booked window (a Home Assistant start) judges nothing", w.state(V) in ("unknown", "") and w.state(BOOKING).startswith("STARTED;") and not sent(w), f"{w.state(V)} {w.state(BOOKING)}")
+
+# ===========================================================================================================================
+print("[3c] the outcome of a start that was stopped before the press is captured when its booking is disarmed (review finding FPD-10)")
+FP_ARMED = "input_boolean.ecco_free_power_schedule_armed"
+FP_START = "input_datetime.ecco_free_power_schedule_start"
+FP_LAST = "input_text.ecco_free_power_schedule_last_result"
+SCRIPT = "script.ecco_free_power_start_scheduled"
+RES_BLOCKED = "BLOCKED - the ECCO recovery latch is set or cannot be read; scheduled Free Power was disarmed and nothing started (reason RECOVERY_LATCH)"
+RES_CANCELLED = "CANCELLED - scheduled Free Power cancelled before it started"
+RES_MISSED = "MISSED - not started after a Home Assistant restart"
+RES_FAILED = "FAILED TO START - REJECTED - Free Power already active (attempt 1; nothing written)"
+
+
+def cworld(sess=None, status="BOOKED", fp_start=None, script="off", start_after=5.0):
+    w, ha = world(sess=sess if sess is not None else sess_capture())
+    w.set(BOOKING, f"{status};1;{int(B_START)};{int(B_END)};3000;60;PRICE")
+    w.set(FP_START, S.local_str(B_START if fp_start is None else fp_start))
+    w.set(FP_ARMED, "on")
+    w.set(SCRIPT, script)
+    w.run_until(B_START + start_after)
+    return w, ha
+
+
+def disarm(w, result=None, settle=10.0):
+    if result is not None:
+        w.set(FP_LAST, result)
+    w.set(FP_ARMED, "off")
+    run(w, settle)
+
+
+CASES = [
+    ("BLOCKED (the gate stopped it before the press)", RES_BLOCKED, "CANCELLED"),
+    ("CANCELLED (the owner stopped it before the press)", RES_CANCELLED, "CANCELLED"),
+    ("MISSED (it fell before a Home Assistant start)", RES_MISSED, "CANCELLED"),
+    ("FAILED (the start failed: the dongle offline for the whole retry window)", RES_FAILED, "BOOKED"),
+    ("ARMED (nobody wrote an outcome)", "ARMED - 2026-12-28 10:30:00 - 60 min - 3000W", "BOOKED"),
+    ("STARTING (the script was still working)", "STARTING - attempt 3 waiting: dongle offline", "BOOKED"),
+    ("empty", "", "BOOKED"),
+]
+for label, res, want in CASES:
+    w, ha = cworld()
+    disarm(w, res)
+    check(f"disarmed at the start, the schedule's outcome is {label}: the booking record says {want}", w.state(BOOKING).startswith(want + ";1;"), w.state(BOOKING))
+w, ha = cworld(fp_start=B_START + 900)
+disarm(w, RES_CANCELLED)
+check("an owner's own booking (another start) armed and cancelled after the automatic one: NOT taken for it, whatever the shared text says", w.state(BOOKING).startswith("BOOKED;1;"), w.state(BOOKING))
+for st in ("STARTING", "STARTED", "JUDGED", "CANCELLED"):
+    w, ha = cworld(status=st)
+    disarm(w, RES_CANCELLED)
+    check(f"a booking that already says {st} is never rewritten by the capture", w.state(BOOKING).startswith(st + ";1;"), w.state(BOOKING))
+w, ha = cworld(start_after=-20.0)
+disarm(w, RES_CANCELLED)
+check("a disarm BEFORE the start is not this automation's (the cancel automation of the arranger writes CANCELLED then)", w.state(BOOKING).startswith("BOOKED;1;"), w.state(BOOKING))
+w, ha = cworld(script="on")
+w.set(FP_ARMED, "off")
+run(w, 20)
+check("the start script is still running when the helper turns off: nothing is read yet", w.state(BOOKING).startswith("BOOKED;1;"), w.state(BOOKING))
+w.set(FP_LAST, RES_CANCELLED)
+w.set(SCRIPT, "off")
+run(w, 10)
+check("... the capture waits for the script to finish and reads the outcome it wrote: CANCELLED", w.state(BOOKING).startswith("CANCELLED;1;"), w.state(BOOKING))
+w, ha = cworld(script="on")
+w.set(FP_LAST, "STARTING - attempt 1 waiting")
+w.set(FP_ARMED, "off")
+run(w, 13 * 60)
+check("a start script that never finishes: after 12 minutes the capture reads what is there (not an excuse) and the booking stays BOOKED", w.state(BOOKING).startswith("BOOKED;1;"), w.state(BOOKING))
+w, ha = cworld()
+disarm(w, RES_CANCELLED)
+w.set(FP_START, S.local_str(B_START + 3 * 3600))
+w.set(FP_LAST, RES_CANCELLED)
+w.set(FP_ARMED, "on")
+w.set(FP_ARMED, "off")
+run(w, 10)
+check("the capture is done once: the owner's later arm and cancel finds the record CANCELLED and rewrites nothing", w.state(BOOKING).startswith("CANCELLED;1;"), w.state(BOOKING))
+# the verdict at the deadline: the captured outcome decides, the shared text never does
+w, ha = cworld()
+disarm(w, RES_CANCELLED)
+w.set(FP_LAST, RES_FAILED)
+w.run_until(B_END + 16 * 60)
+run(w, 60)
+check("a start the owner stopped before the press (captured as CANCELLED) is not judged even when the shared text later reads FAILED", w.state(V) in ("unknown", "") and w.state(PAUSED) == "off" and w.state(BOOKING).startswith("CANCELLED;"), f"{w.state(V)} {w.state(PAUSED)} {w.state(BOOKING)}")
+w, ha = cworld()
+disarm(w, RES_FAILED)
+w.set(FP_START, S.local_str(B_START + 3 * 3600))
+w.set(FP_LAST, "CANCELLED - scheduled event disarmed")
+w.set(FP_ARMED, "on")
+w.set(FP_ARMED, "off")
+w.run_until(B_END + 16 * 60)
+run(w, 60)
+check("THE REVIEW'S CASE: the automatic start FAILED, then the owner armed and cancelled his own run (the shared text reads CANCELLED): the failed automatic run is judged NOT_CLEAN, paused, told", w.state(V) == "NOT_CLEAN" and w.state(PAUSED) == "on" and any("NOT clean" in c[3]["message"] for c in sent(w)), f"{w.state(V)} {w.state(PAUSED)} {w.state(BOOKING)}")
+
+
+def battery_cap(sess: dict) -> list[str]:
+    bad: list[str] = []
+    try:
+        for label, res, want in CASES:
+            w, ha = cworld(sess=sess)
+            disarm(w, res)
+            if not w.state(BOOKING).startswith(want + ";1;"):
+                bad.append(f"outcome {label[:20]}")
+        w, ha = cworld(sess=sess, fp_start=B_START + 900)
+        disarm(w, RES_CANCELLED)
+        if not w.state(BOOKING).startswith("BOOKED;1;"):
+            bad.append("another start is not taken for it")
+        for st in ("STARTING", "STARTED", "JUDGED"):
+            w, ha = cworld(sess=sess, status=st)
+            disarm(w, RES_CANCELLED)
+            if not w.state(BOOKING).startswith(st + ";1;"):
+                bad.append(f"{st} is never rewritten")
+        w, ha = cworld(sess=sess, start_after=-20.0)
+        disarm(w, RES_CANCELLED)
+        if not w.state(BOOKING).startswith("BOOKED;1;"):
+            bad.append("a disarm before the start is not the capture's")
+        w, ha = cworld(sess=sess, script="on")
+        w.set(FP_ARMED, "off")
+        run(w, 20)
+        if not w.state(BOOKING).startswith("BOOKED;1;"):
+            bad.append("nothing is read while the script runs")
+        w.set(FP_LAST, RES_CANCELLED)
+        w.set(SCRIPT, "off")
+        run(w, 10)
+        if not w.state(BOOKING).startswith("CANCELLED;1;"):
+            bad.append("the capture waits for the script")
+        w, ha = cworld(sess=sess, script="on")
+        w.set(FP_LAST, "STARTING - attempt 1 waiting")
+        w.set(FP_ARMED, "off")
+        run(w, 13 * 60)
+        if not w.state(BOOKING).startswith("BOOKED;1;"):
+            bad.append("a script that never finishes is no excuse")
+    except Exception as exc:
+        bad.append(f"raised {type(exc).__name__}: {exc}"[:90])
+    return bad
+
+
+ctl = battery_cap(sess_capture())
+check("control: the unmutated capture passes its battery", ctl == [], str(ctl))
+CAP_AUTO = {a["id"]: a for a in SESS["automation"]}["ecco_auto_booking_attempt_closed"]
+check("the capture writes only the booking record and reads the shared text; it presses, arms and starts nothing", all(n["action"] == "input_text.set_value" and n["target"]["entity_id"] == BOOKING for n in walk(CAP_AUTO["actions"]) if isinstance(n, dict) and "action" in n), "")
+SM = [
+    ("the capture does not wait for the start script", "      - wait_template: \"{{ not is_state('script.ecco_free_power_start_scheduled', 'on') }}\"\n        timeout: \"00:12:00\"\n        continue_on_timeout: true\n", ""),
+    ("an owner's later booking is taken for the automatic one (the schedule's start need not match)", "               and (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0)) == b_start }}\"\n      - condition: template\n        value_template: \"{{ mine }}\"\n      # the schedule's own start script", "               }}\"\n      - condition: template\n        value_template: \"{{ mine }}\"\n      # the schedule's own start script"),
+    ("a disarm before the start is read too", " and b_start > 0 and as_timestamp(now()) >= b_start\n               and (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0)) == b_start }}\"\n      - condition: template\n        value_template: \"{{ mine }}\"\n      # the schedule's own start script", " and b_start > 0\n               and (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0)) == b_start }}\"\n      - condition: template\n        value_template: \"{{ mine }}\"\n      # the schedule's own start script"),
+    ("a booking that is not BOOKED is rewritten", "{{ b | length == 7 and b[0] == 'BOOKED' and b_start > 0 and as_timestamp(now()) >= b_start", "{{ b | length == 7 and b_start > 0 and as_timestamp(now()) >= b_start"),
+    ("the record is rewritten whatever the outcome (a failure is excused)", "{{ b2 | length == 7 and b2[0] == 'BOOKED' and (b2[2] | int(0)) == b_start and stopped }}", "{{ b2 | length == 7 and b2[0] == 'BOOKED' and (b2[2] | int(0)) == b_start }}"),
+    ("a failed start counts as stopped", "stopped: \"{{ r.startswith('BLOCKED') or r.startswith('CANCELLED') or r.startswith('MISSED') }}\"", "stopped: \"{{ r.startswith('BLOCKED') or r.startswith('CANCELLED') or r.startswith('MISSED') or r.startswith('FAILED') }}\""),
+    ("a MISSED start is not excused", "stopped: \"{{ r.startswith('BLOCKED') or r.startswith('CANCELLED') or r.startswith('MISSED') }}\"", "stopped: \"{{ r.startswith('BLOCKED') or r.startswith('CANCELLED') }}\""),
+    ("a BLOCKED start is not excused", "stopped: \"{{ r.startswith('BLOCKED') or r.startswith('CANCELLED') or r.startswith('MISSED') }}\"", "stopped: \"{{ r.startswith('CANCELLED') or r.startswith('MISSED') }}\""),
+    ("a CANCELLED start is not excused", "stopped: \"{{ r.startswith('BLOCKED') or r.startswith('CANCELLED') or r.startswith('MISSED') }}\"", "stopped: \"{{ r.startswith('BLOCKED') or r.startswith('MISSED') }}\""),
+    ("the capture never fires", "        from: \"on\"\n        to: \"off\"\n        id: disarmed\n    actions:\n      - variables:\n          b: \"{{ states('input_text.ecco_auto_booking_free_power').split(';') }}\"\n          b_start: \"{{ b[2] | int(0) if b | length == 7 else 0 }}\"\n          mine: >-\n            {{ b | length == 7 and b[0] == 'BOOKED' and b_start > 0 and as_timestamp(now()) >= b_start", "        from: \"on\"\n        to: \"banana\"\n        id: disarmed\n    actions:\n      - variables:\n          b: \"{{ states('input_text.ecco_auto_booking_free_power').split(';') }}\"\n          b_start: \"{{ b[2] | int(0) if b | length == 7 else 0 }}\"\n          mine: >-\n            {{ b | length == 7 and b[0] == 'BOOKED' and b_start > 0 and as_timestamp(now()) >= b_start"),
+]
+import copy as _copy
+for label, pk in T.mutants(SESS_TEXT, SM):
+    s2 = _copy.deepcopy(pk)
+    s2["automation"] = [a for a in s2["automation"] if a["id"] == "ecco_auto_booking_attempt_closed"]
+    got = battery_cap(s2)
+    check(f"capture mutant caught: {label}", bool(got), "the whole battery passed")
 
 # ===========================================================================================================================
 print("[4] end to end")
@@ -353,6 +528,38 @@ check("e2e: Off, then the owner's own run at the same time: it ran (13:00-13:40)
       not d.end_presses and w.state(V) in ("unknown", "") and w.state(PAUSED) == "off" and w.state(BOOKING).startswith("CANCELLED;") and not [c for c in sent(w) if "automatic Free Power run" in c[3]["message"]] and any(h[1] == ACTIVE and h[2] == "on" for h in w.history),
       f"{d.end_presses} {w.state(V)} {w.state(PAUSED)} {w.state(BOOKING)} {[c[3]['message'][:50] for c in sent(w)]}")
 
+# FPD-10 end to end (1): the gate stops the start before the press, at the start time: the outcome is captured when the booking is disarmed, nothing is judged
+w, ha, d = ew()
+w.run_until(S.parse_local("2026-12-28 12:59:50"))
+d.set_offline(w.t + 0.5, T.local("13:05"))
+w.run_until(T.local("13:03"))
+check("e2e FPD-10: the dongle link is down at 13:00, the gate disarms the booking before any press (nothing pressed), the schedule's own result says CANCELLED and the booking is closed as CANCELLED",
+      not d.press_log and w.state(FP_ARMED) == "off" and w.state("input_text.ecco_free_power_schedule_last_result").startswith("CANCELLED") and w.state(BOOKING).startswith("CANCELLED;1;"), f"{d.press_log} {w.state(FP_ARMED)} {w.state('input_text.ecco_free_power_schedule_last_result')} {w.state(BOOKING)}")
+w.run_until(T.local("14:20"))
+check("e2e FPD-10: and at the deadline nothing is judged: no verdict, nothing paused, no verdict message", w.state(V) in ("unknown", "") and w.state(PAUSED) == "off" and not [c for c in sent(w) if "automatic Free Power run" in c[3]["message"]] and w.state(BOOKING).startswith("CANCELLED;1;"), f"{w.state(V)} {w.state(PAUSED)} {w.state(BOOKING)}")
+# FPD-10 end to end (2): THE REVIEW'S CASE. The automatic start is refused by the dongle (FAILED), then the owner arms and cancels his own run: the shared text reads CANCELLED
+w, ha, d = ew()
+d.flags["snapshot"] = True                                   # the dongle refuses the start at its gate: "saved snapshot pending" (nothing written)
+w.run_until(T.local("13:20"))
+check("e2e FPD-10 (setup): the automatic start was pressed once, refused by the dongle, the schedule says FAILED TO START and the booking is BOOKED again (the press mark was reverted: no lease ever came)",
+      len(d.press_log) == 1 and not d.successes and w.state("input_text.ecco_free_power_schedule_last_result").startswith("FAILED TO START") and w.state(BOOKING).startswith("BOOKED;1;"), f"{d.press_log} {w.state('input_text.ecco_free_power_schedule_last_result')} {w.state(BOOKING)}")
+w.run_until(T.local("13:30"))
+w.set("input_datetime.ecco_free_power_schedule_start", S.local_str(T.local("13:45")))
+w.set("input_number.ecco_free_power_schedule_duration", "30.0")
+w.set("input_number.ecco_free_power_schedule_power", "2500.0")
+w.state_ctx = {"user_id": OWNER}
+w.set(FP_ARMED, "on")
+w.state_ctx = None
+run(w, 60)
+check("e2e FPD-10 (setup): the owner armed his own run for 13:45", w.state(FP_ARMED) == "on" and w.state("input_text.ecco_auto_origin_free_power").startswith("OWNER;"), f"{w.state(FP_ARMED)} {w.state('input_text.ecco_auto_origin_free_power')}")
+w.run_until(T.local("13:40"))
+call(ha, w, "ecco_free_power_cancel_schedule", user=OWNER, settle=30.0)
+check("e2e FPD-10 (setup): the owner cancelled it: the shared schedule text now reads CANCELLED", w.state("input_text.ecco_free_power_schedule_last_result").startswith("CANCELLED") and w.state(FP_ARMED) == "off", w.state("input_text.ecco_free_power_schedule_last_result"))
+w.run_until(T.local("14:20"))
+check("e2e FPD-10: the FAILED automatic start is still judged at its deadline: NOT_CLEAN, the function PAUSED and the owner told (the old judge read CANCELLED and closed it with nothing)",
+      w.state(V) == "NOT_CLEAN" and w.state(PAUSED) == "on" and w.state(BOOKING).startswith("JUDGED;") and any("NOT clean" in c[3]["message"] for c in sent(w)), f"{w.state(V)} {w.state(PAUSED)} {w.state(BOOKING)} {[c[3]['message'][:50] for c in sent(w)]}")
+check("e2e FPD-10: the owner's own run was never pressed or touched", len(d.press_log) == 1 and not d.end_presses, f"{d.press_log} {d.end_presses}")
+
 # ===========================================================================================================================
 print("[5] mutation")
 
@@ -401,16 +608,22 @@ def battery(msg: dict) -> list[str]:
         run(w, 60)
         if w.state(V) != "NOT_CLEAN":
             bad.append("a failed start is judged at its deadline")
+        w, ha = dworld_m(msg, status="STARTING")
+        w.run_until(B_END + 16 * 60)
+        run(w, 60)
+        if w.state(V) != "NOT_CLEAN":
+            bad.append("a booking still STARTING at its deadline is judged")
         w, ha = dworld_m(msg, status="CANCELLED")
         w.run_until(B_END + 30 * 60)
         run(w, 60)
         if w.state(V) not in ("unknown", "") or w.state(PAUSED) != "off":
             bad.append("a cancelled booking is exempt")
-        w, ha = dworld_m(msg, result="BLOCKED - the ECCO recovery latch is set; scheduled Free Power was disarmed and nothing started (reason RECOVERY_LATCH)")
-        w.run_until(B_END + 30 * 60)
-        run(w, 60)
-        if w.state(V) not in ("unknown", ""):
-            bad.append("a start the gate stopped is exempt")
+        for res in ("BLOCKED - the ECCO recovery latch is set; scheduled Free Power was disarmed and nothing started (reason RECOVERY_LATCH)", "CANCELLED - scheduled event disarmed"):
+            w, ha = dworld_m(msg, result=res)
+            w.run_until(B_END + 16 * 60)
+            run(w, 60)
+            if w.state(V) != "NOT_CLEAN":
+                bad.append("the shared schedule text never excuses a failed start at the deadline")
         w, ha = lease_blip_m(msg)
         if w.state(V) != "CLEAN":
             bad.append("a link drop at the end is still judged")
@@ -471,9 +684,10 @@ MM = [
     ("the latch need not be off", "          clean: \"{{ restored and latch_off and flags_clear and on_time and lease_is_off }}\"", "          clean: \"{{ restored and flags_clear and on_time and lease_is_off }}\""),
     ("a held snapshot or operation is accepted", "          clean: \"{{ restored and latch_off and flags_clear and on_time and lease_is_off }}\"", "          clean: \"{{ restored and latch_off and on_time and lease_is_off }}\""),
     ("the end time need not match", "          clean: \"{{ restored and latch_off and flags_clear and on_time and lease_is_off }}\"", "          clean: \"{{ restored and latch_off and flags_clear and lease_is_off }}\""),
-    ("the owner's own Off is recorded too", "        value_template: \"{{ owner_off or refused_early }}\"", "        value_template: \"{{ refused_early }}\""),
-    ("a start the gate stopped is judged too", "        value_template: \"{{ owner_off or refused_early }}\"", "        value_template: \"{{ owner_off }}\""),
-    ("a cancelled or already judged booking is judged at the deadline", "trigger.id == 'deadline' and b_status in ['BOOKED', 'STARTED'] and nowt > b_end + 900", "trigger.id == 'deadline' and nowt > b_end + 900"),
+    ("the owner's own Off is recorded too", "                value_template: \"{{ owner_off }}\"", "                value_template: \"{{ false }}\""),
+    ("the shared schedule text excuses a failed start again (the owner's later arm and cancel writes CANCELLED)", "                value_template: \"{{ owner_off }}\"", "                value_template: \"{{ owner_off or (trigger.id == 'deadline' and b_status == 'BOOKED' and states('input_text.ecco_free_power_schedule_last_result').startswith('CANCELLED')) }}\""),
+    ("a cancelled or already judged booking is judged at the deadline", "trigger.id == 'deadline' and b_status in ['BOOKED', 'STARTING', 'STARTED'] and nowt > b_end + 900", "trigger.id == 'deadline' and nowt > b_end + 900"),
+    ("a booking that is still STARTING is not judged at the deadline", "trigger.id == 'deadline' and b_status in ['BOOKED', 'STARTING', 'STARTED'] and nowt > b_end + 900", "trigger.id == 'deadline' and b_status in ['BOOKED', 'STARTED'] and nowt > b_end + 900"),
     ("a booking nobody marked STARTED is judged at a lease edge", "trigger.id != 'deadline' and b_status == 'STARTED' and nowt >= b_start - 120", "trigger.id != 'deadline' and b_status in ['BOOKED', 'STARTED'] and nowt >= b_start - 120"),
     ("a lease edge outside the booked window is judged", " and nowt >= b_start - 120 and nowt <= b_end + 900)) }}", ")) }}"),
     ("the link-drop trigger never fires", "          - unavailable\n        to: \"off\"\n        id: lease_back", "          - unavailable\n        to: \"banana\"\n        id: lease_back"),

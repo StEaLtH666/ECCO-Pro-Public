@@ -40,7 +40,8 @@
 # THE BOOKING RECORD (input_text.ecco_auto_booking_free_power) is the run's identity: BOOKED;<number>;<start>;<end>;<power>;<minutes>;<source> is written right after the arm, and only if the schedule's own validator left
 # the booking armed. Its first word then moves BOOKED -> STARTING (the lease guard, at the press of the start button: the run keeps its identity from the press, whatever happens to the armed helper and the
 # origin record in the seconds of a start) -> STARTED (the lease guard, when the lease turns on) -> JUDGED (the verdict watcher, ecco_auto_messages.yaml), or BOOKED -> CANCELLED (this file: a disarm before the
-# start). The arranger books nothing while the record says BOOKED, STARTING or STARTED (PREVIOUS_RUN_NOT_JUDGED): every run
+# start, or a disarm AT or AFTER the start of a booking nothing was pressed for, that the gate, the owner or a restart caused: the outcome the schedule recorded is captured THEN and stored in this status, review
+# finding FPD-10). The arranger books nothing while the record says BOOKED, STARTING or STARTED (PREVIOUS_RUN_NOT_JUDGED): every run
 # gets exactly one verdict first. Install ecco_auto_messages.yaml WITH this file: without its verdict watcher the arranger books one run and then waits.
 #
 # THE DAY A RUN IS COUNTED ON is the LOCAL DATE OF ITS START (review finding FPD-3), not the day it is booked: the permission package keeps two dated counters (today and tomorrow), the plan checks the counters of
@@ -696,6 +697,51 @@ automation:
           entity_id: input_text.ecco_auto_booking_free_power
         data:
           value: "{{ 'CANCELLED;' ~ (b[1:] | join(';')) }}"
+
+  # A booking that is disarmed AT OR AFTER its start while nothing was pressed for it (the record still says BOOKED: a press moves it to STARTING, see ecco_lease_guard_auto.yaml) was ended before its press
+  # by the gate, the owner or a restart, or its start failed without a press (the dongle offline for the whole retry window). The schedule's own start script writes how that attempt ended into the shared
+  # result text (input_text.ecco_free_power_schedule_last_result): BLOCKED, CANCELLED or MISSED mean a start that somebody stopped before the press (closed here as CANCELLED: no verdict, nothing paused);
+  # anything else (FAILED, an arm that never came, a text nobody wrote) leaves the booking BOOKED and it is judged NOT CLEAN at its deadline. The outcome is read ONCE, here, when the booking is disarmed and the
+  # start script has finished, and stored in the booking record, so that the verdict never depends on the shared text at the deadline (review finding FPD-10: an owner who later arms and cancels his own run
+  # writes CANCELLED into the same text, which used to excuse a failed automatic start). Only the arranger's own booking counts: the schedule's start must still be the booked start when the helper turns
+  # off (an owner's later booking has a start in the future, so it never matches).
+  - id: ecco_auto_booking_attempt_closed
+    alias: "ECCO - Auto sessions: a booking stopped after its start with nothing pressed is closed from the outcome the schedule recorded"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: input_boolean.ecco_free_power_schedule_armed
+        from: "on"
+        to: "off"
+        id: disarmed
+    actions:
+      - variables:
+          b: "{{ states('input_text.ecco_auto_booking_free_power').split(';') }}"
+          b_start: "{{ b[2] | int(0) if b | length == 7 else 0 }}"
+          mine: >-
+            {{ b | length == 7 and b[0] == 'BOOKED' and b_start > 0 and as_timestamp(now()) >= b_start
+               and (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0)) == b_start }}
+      - condition: template
+        value_template: "{{ mine }}"
+      # the schedule's own start script may still be finishing (it writes the outcome of the attempt when it ends)
+      - wait_template: "{{ not is_state('script.ecco_free_power_start_scheduled', 'on') }}"
+        timeout: "00:12:00"
+        continue_on_timeout: true
+      - delay:
+          seconds: 3
+      - variables:
+          b2: "{{ states('input_text.ecco_auto_booking_free_power').split(';') }}"
+          r: "{{ states('input_text.ecco_free_power_schedule_last_result') }}"
+          stopped: "{{ r.startswith('BLOCKED') or r.startswith('CANCELLED') or r.startswith('MISSED') }}"
+      - condition: template
+        value_template: "{{ b2 | length == 7 and b2[0] == 'BOOKED' and (b2[2] | int(0)) == b_start and stopped }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_auto_booking_free_power
+        data:
+          value: "{{ 'CANCELLED;' ~ (b2[1:] | join(';')) }}"
 
   # The test period is one use and never survives a restart.
   - id: ecco_auto_test_clear_at_start

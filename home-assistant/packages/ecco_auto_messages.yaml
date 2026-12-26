@@ -20,7 +20,7 @@
 # marks it), the watcher waits up to 60 seconds for the dongle's status to say the settings were put back. A booking that is still BOOKED, STARTING or STARTED 15 minutes after its booked end is judged then, with no waiting: a
 # start the dongle refused, a run whose end was never seen, a lease that is still on. The run is CLEAN only when ALL of these hold: the status says RESTORED OK (or RESTORE VERIFIED); the recovery latch reads off;
 # no snapshot or operation flag is left on; the lease reads off and turned off within 3 minutes of the booked end. A permission the owner switched OFF is the owner's own act and records nothing; a booking
-# that was CANCELLED before its start, or a start that the gate or the owner stopped before the press (the schedule's own result says BLOCKED, CANCELLED or MISSED), is closed with no verdict. Anything else, or
+# that was CANCELLED (before its start, or at its start with nothing pressed: ecco_auto_sessions.yaml reads the schedule's own result ONCE, when the booking is disarmed, and stores the outcome in the record) is closed with no verdict. Anything else, or
 # any reading that cannot be read, is NOT CLEAN: the evidence record pauses automation for that function (G24) and the owner is told. A missing reading is never clean. When a verdict is in, the booking's
 # status becomes JUDGED, which is what lets the arranger book again.
 #
@@ -142,8 +142,8 @@ automation:
   #   lease_off    the lease turns OFF from ON while the booking says STARTED (the lease guard marks it): judged after the restore has had up to 60 seconds to be confirmed
   #   lease_back   the lease reads OFF again after being unknown or unavailable (a link drop at the end of the run): the same judgement
   #   deadline     every minute: a booking that is still BOOKED, STARTING or STARTED more than 15 minutes after its booked end has no verdict yet: a start that was refused or failed, a run whose end was never seen, a
-  #                lease that is still on. It is judged then. Only these are exempt: a booking that was CANCELLED before its start, a permission the owner switched OFF (his own act), and a start
-  #                that the gate or the owner stopped before the press (the schedule's own result says BLOCKED, CANCELLED or MISSED).
+  #                lease that is still on. It is judged then. Only these are exempt: a booking whose record says CANCELLED (never judged at all) and a permission the owner switched OFF (his own act). The shared
+  #                schedule text is NEVER read here.
   - id: ecco_auto_run_verdict
     alias: "ECCO - Auto message: judge an automatic Free Power run when its lease ends or its deadline passes"
     mode: queued
@@ -178,16 +178,14 @@ automation:
             {{ sane and ((trigger.id == 'deadline' and b_status in ['BOOKED', 'STARTING', 'STARTED'] and nowt > b_end + 900)
                          or (trigger.id != 'deadline' and b_status == 'STARTED' and nowt >= b_start - 120 and nowt <= b_end + 900)) }}
           owner_off: "{{ states('sensor.ecco_auto_permission_free_power') == 'OFF' }}"
-          refused_early: >-
-            {%- set r = states('input_text.ecco_free_power_schedule_last_result') -%}
-            {{ trigger.id == 'deadline' and b_status == 'BOOKED' and (r.startswith('BLOCKED') or r.startswith('CANCELLED') or r.startswith('MISSED')) }}
       - condition: template
         value_template: "{{ mine }}"
-      # exempt: the owner switched the permission OFF (his own act), or the gate or the owner stopped a start before the press: nothing is recorded, the booking is closed
+      # exempt: the owner switched the permission OFF (his own act): nothing is recorded, the booking is closed. A start that the gate, the owner or a restart stopped before the press is NOT read from the
+      # shared schedule text here (review finding FPD-10: the owner's own later booking writes into the same text): ecco_auto_sessions.yaml closed that booking as CANCELLED when it was disarmed.
       - choose:
           - conditions:
               - condition: template
-                value_template: "{{ owner_off or refused_early }}"
+                value_template: "{{ owner_off }}"
             sequence:
               - action: input_text.set_value
                 target:
