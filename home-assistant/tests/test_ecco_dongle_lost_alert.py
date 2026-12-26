@@ -112,7 +112,7 @@ INTEL = "ecco_" "intel"
 SOLCAST = "solc" "ast"
 HEADER_MUST = ("WHEN IT RUNS", "WHAT IT NEVER DOES BY ITSELF", "THE WORDS TO THE OWNER", "HARD RULES", "LIMITS", "RECORDER FOOTPRINT (ESTIMATE", "INSTALL.", "5 minutes", "Zero Export",
                "15 minutes", "90 s", "about 70 s", "Why 5 minutes", "SOFT", "NOT announced", "FROM A POSITIVE READING", "START THAT FAILED HALF-WAY", "six lease flags", "seven dongle flags",
-               "WHY THE LEASE FLAGS COUNT IN", "none of the six lease flags unavailable or unknown", "INLINE", "does NOT stop a countdown", "in no fixed order")
+               "WHY THE LEASE FLAGS COUNT IN", "none of the six lease flags unavailable or unknown", "INLINE", "does NOT stop a countdown", "in no fixed order", "inverter DISPLAY, not in the vendor app", "logger stick that served the app was retired")
 # the legacy alert (tip 20b1f3a, file sha256 below): the wait ended when telemetry read on. Its parse (canonical JSON, sha256) pins the text the lab reproduction runs; only comment lines differ.
 LEGACY_FILE_SHA256 = "c6074057197345585be8ab311ef3ef4c4e870686d3b25ded3503f81f8550a7e3"
 LEGACY_DATA_SHA256 = "a6ebd587ac2733c375835c5652990fea68401646781be48f7c16e19504702abc"
@@ -125,6 +125,9 @@ _WAIT_END = "{{ (" + _TEL_ON + " and n.lost == 0) or n.off == 6 }}"
 _RESTART_NEW = ("With the R1 firmware a dongle that is alive but has lost Home Assistant does not restart itself while a lease is open (the old restart after 15 minutes is switched off):\n"
                 "            after 5 minutes without Home Assistant it stops grid charging by itself, and the lease's own guards keep running. This notice is\n")
 _RESTART_OLD = ("A dongle that is alive but has lost Home Assistant restarts itself about 15 minutes after it last had a client, and its boot ends the lease. This notice is\n")
+# ramp25 round 3 (DEF-R1-REST): the notification no longer sends the owner to the vendor app (no link to the inverter since the logger stick was retired); legacy_text() undoes this one phrase too
+_DISPLAY_NEW = "What you can do: go to the inverter display and set the export mode to Zero Export (this stops a forced export) or put your usual time-of-use table back\n"
+_DISPLAY_OLD = "What you can do: open the inverter's vendor app and set the export policy back to Zero Export (this stops a forced export) or put your usual time-of-use table back\n"
 
 
 def legacy_text(text: str) -> str:
@@ -132,7 +135,7 @@ def legacy_text(text: str) -> str:
     cannot silently turn this into the new text."""
     out = text
     for find, put, n in (("namespace(fp_on=false, dg_on=false, off=0, lost=0)", "namespace(fp_on=false, dg_on=false, off=0)", 1), (_LOST_COUNT, "", 2),
-                         (_WAIT_END, "{{ " + _TEL_ON + " or n.off == 6 }}", 1), (_RESTART_NEW, _RESTART_OLD, 1)):
+                         (_WAIT_END, "{{ " + _TEL_ON + " or n.off == 6 }}", 1), (_RESTART_NEW, _RESTART_OLD, 1), (_DISPLAY_NEW, _DISPLAY_OLD, 1)):
         if out.count(find) != n:
             raise AssertionError(f"legacy_text: {find[:60]!r} found {out.count(find)}x, wanted {n}x")
         out = out.replace(find, put)
@@ -206,6 +209,8 @@ def static_problems(text: str) -> list:
         bad.append("a service other than the notification appears")
     if "NO FIRMWARE GUARD MAY BE RUNNING" not in code or "Zero Export" not in code:
         bad.append("the notification no longer says that no firmware guard may be running and what to do")
+    if "vendor app" in code or "export policy" in code or "inverter display" not in code or "export mode to Zero Export" not in code:
+        bad.append("the notification sends the owner to the vendor app (no link to the inverter since the logger stick was retired) or lost the inverter display words")
     for p in privacy_problems(text):
         bad.append(f"hygiene: {p}")
     if "\r" in text or "\t" in text:
@@ -476,7 +481,7 @@ def sc_text(text: str) -> list:
     want_title = _title("Free Power") if aw.inline else _title("Free Power or Dump to Grid")
     if aw.notifications.get(NOTE, {}).get("title", "") != want_title:
         bad.append(f"no flag reading on: title {aw.notifications.get(NOTE, {}).get('title')!r}")
-    for needle in ("NO FIRMWARE GUARD MAY BE RUNNING", "Zero Export", "time-of-use table", "Stop SOC", "15 minutes", "5 minutes", "informational", "clears itself", "(or the restore it still owes)"):
+    for needle in ("NO FIRMWARE GUARD MAY BE RUNNING", "Zero Export", "time-of-use table", "Stop SOC", "15 minutes", "5 minutes", "informational", "clears itself", "(or the restore it still owes)", "inverter display", "export mode to Zero Export"):
         if needle not in body:
             bad.append(f"the notification lacks {needle!r}")
     if "\n" in body.strip() and False:
@@ -1347,7 +1352,10 @@ MUTANTS = [
     ("which: Free Power is named for a Dump", "trigger.entity_id in fpl", "trigger.entity_id in dgl"),
     ("which: both leases are not named", "{{ 'Free Power and Dump to Grid' if (a and b) else ('Free Power' if a else ('Dump to Grid' if b else 'Free Power or Dump to Grid')) }}", "{{ 'Free Power' if a else ('Dump to Grid' if b else 'Free Power or Dump to Grid') }}"),
     ("text: the guard warning is removed", "NO FIRMWARE GUARD MAY BE RUNNING", "a guard may be running"),
-    ("text: the manual fallback is removed", "set the export policy back to Zero Export (this stops a forced export) or put", "set the export policy back (this stops a forced export) or put"),
+    ("text: the manual fallback is removed", "set the export mode to Zero Export (this stops a forced export) or put", "set the export mode back (this stops a forced export) or put"),
+    ("text: the notification sends the owner to the vendor app again", "go to the inverter display and set the export mode to Zero Export", "open the inverter's vendor app and set the export policy back to Zero Export"),
+    ("text: the notification names no place for the fallback", "go to the inverter display and set the export mode to Zero Export", "set the export mode to Zero Export"),
+    ("wording: the header goes back to the vendor app", "At the inverter DISPLAY, not in the vendor app", "In the inverter's vendor app"),
     ("which: no flag reading on is not named", "('Dump to Grid' if b else 'Free Power or Dump to Grid')", "('Dump to Grid' if b else 'Dump to Grid')"),
     ("text: the self-clearing is removed", "it clears itself when the dongle's telemetry returns", "it stays"),
     ("vocabulary: a button is pressed", "      - action: persistent_notification.create\n        data:\n          notification_id: ecco_dongle_lost_in_lease", "      - action: button.press\n        data:\n          notification_id: ecco_dongle_lost_in_lease"),

@@ -43,15 +43,22 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 D = W.D
 NAMES = ("ecco_recovery_gate", "ecco_alert_helpers", "ecco_alert_scripts", "ecco_alerts")
 ALL_CALLS: list[tuple] = []
+ALL_MODEL_FAULTS: list[tuple] = []      # every unregistered service and every template error of the model, over every scenario closed with done(s)
+
+
+SAVE = "homeassistant.save_persistent_states"      # H2-RS-01: the one service of the latch-persist automation (it writes Home Assistant's own state file)
 
 
 def aw(**kw):
-    return W.wp2_world(*NAMES, **kw)
+    s = W.wp2_world(*NAMES, **kw)
+    s.services.setdefault(SAVE, True)
+    return s
 
 
 def aws(**kw):
     """A world 65 s after the start: the 60 s start-up resync (which re-raises, and so restarts the escalation clock) is already over."""
     s = W.wp2_world(*NAMES, **kw)
+    s.services.setdefault(SAVE, True)
     s.advance(65)
     return s
 
@@ -79,6 +86,8 @@ def latches(s):
 
 def done(s):
     ALL_CALLS.extend(s.service_log)
+    # the placeholder phone target is left unregistered ON PURPOSE by the worlds that prove one broken channel never silences another (notify=False); every other unregistered service is a fault of the model
+    ALL_MODEL_FAULTS.extend([("unregistered service", x) for x in s.unsupported_calls if x != "notify.mobile_app_OWNER_PHONE"] + [("template error", e) for e in s.template_errors])
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------- [0] static
@@ -99,6 +108,40 @@ check("the receiver is local-only and POST-only", "local_only: true" in FILES["e
 check("ASCII and LF in all three files", all(ord(c) < 128 for c in allt) and "\r" not in allt)
 check("no IP address, host name or token in the packages", "192.168." not in allt and "http://" not in allt and "https://" not in allt)
 check("the header says the packages write nothing to the inverter or the dongle", "NOTHING IN THIS FILE WRITES THE INVERTER" in FILES["ecco_alert_scripts"])
+# HF-C1 (25 Dec 2026): the helper comment used to say that only the raise script writes the alert text. Since 23 Dec 2026 there is a second writer, the recovery text refresh. The comment now names both and
+# this keeps it true: input_text.ecco_alert_text is written by exactly those two and nobody else, in ANY package (the walker is also run on a synthetic third writer: a negative control).
+def _text_writers(docs_by_file):
+    found = []
+
+    def walk(node, owner, fname):
+        if isinstance(node, dict):
+            if str(node.get("action", "")) == "input_text.set_value" and "input_text.ecco_alert_text" in str((node.get("target") or {}).get("entity_id")):
+                found.append((fname, owner))
+            for v in node.values():
+                walk(v, owner, fname)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v, owner, fname)
+    for fname, doc in docs_by_file.items():
+        for kind in ("script", "automation"):
+            items = (doc or {}).get(kind)
+            if isinstance(items, dict):
+                for nm, body in items.items():
+                    walk(body, f"script.{nm}", fname)
+            elif isinstance(items, list):
+                for a in items:
+                    walk(a, f"automation.{a.get('id')}", fname)
+    return sorted(found)
+
+
+_all_pk = {p_.name: yaml.load(p_.read_text(encoding="utf-8"), Loader=W._Loader) for p_ in sorted(PK.glob("*.yaml"))}
+check("HF-C1: input_text.ecco_alert_text has exactly two writers in the whole package set: script.ecco_alert_raise and the automation ecco_alert_recovery_text_refresh",
+      _text_writers(_all_pk) == [("ecco_alert_scripts.yaml", "script.ecco_alert_raise"), ("ecco_alerts.yaml", "automation.ecco_alert_recovery_text_refresh")], str(_text_writers(_all_pk)))
+_third = {"x.yaml": {"automation": [{"id": "ecco_third_writer", "actions": [{"action": "input_text.set_value", "target": {"entity_id": "input_text.ecco_alert_text"}, "data": {"value": "x"}}]}]}}
+check("HF-C1 negative control: a third writer is found by the same walk", _text_writers(_third) == [("x.yaml", "automation.ecco_third_writer")])
+_hc = FILES["ecco_alert_helpers"]
+check("HF-C1: the helper comment on the last alert's text names BOTH writers (the raise script and the recovery text refresh) and no longer says that only the raise script writes it",
+      "script.ecco_alert_raise" in _hc and "ecco_alert_recovery_text_refresh" in _hc and "ONE more writer" in _hc and "Written only by" not in _hc and "only script.ecco_alert_raise" not in _hc)
 tpl = {e["unique_id"]: e for blk in DOCS["ecco_alerts"]["template"] for kind in blk.values() for e in kind}
 check("unique_id equals the object id of the name for every template entity", all(W.slug(e["name"]) == u for u, e in tpl.items()))
 for eid in ("ecco_alert_h1_import_high", "ecco_alert_h1b_import_elevated", "ecco_alert_h4_dongle_flags", "ecco_alert_h5_charging_without_lease", "ecco_alert_active", "ecco_alert_path_ready"):
@@ -170,7 +213,8 @@ CONTRACT = {   # key: (level, drafted text with {reason} and {held_back})
     "ALR_SUPERVISOR_LOST": ("WARN", "The commissioning runner stopped reporting. Check the inverter display and the PC."),
     "ALR_DRILL_STALE": ("INFO", "The alert drill has not been run for 30 days. Run it before the next session."),
 }
-ADDED = {"ALR_DONGLE_FLAGS": "ALARM", "ALR_CHARGE_NO_LEASE": "ALARM", "ALR_DRILL": "CRITICAL", "ALR_SUPERVISOR_ALARM": "ALARM", "ALR_READINESS_LOST": "WARN", "ALR_INVENTORY_EXPIRING": "WARN", "ALR_GENTLE_STOPPED": "WARN", "ALR_IMPORT_ELEVATED": "WARN", "ALR_DRILL_EXPIRING": "WARN"}
+ADDED = {"ALR_DONGLE_FLAGS": "ALARM", "ALR_CHARGE_NO_LEASE": "ALARM", "ALR_DRILL": "CRITICAL", "ALR_SUPERVISOR_ALARM": "ALARM", "ALR_READINESS_LOST": "WARN", "ALR_INVENTORY_EXPIRING": "WARN", "ALR_GENTLE_STOPPED": "WARN", "ALR_IMPORT_ELEVATED": "WARN", "ALR_DRILL_EXPIRING": "WARN",
+         "ALR_DUMP_NOT_ENDED": "ALARM", "ALR_NIGHT_CHARGE_OFF": "ALARM"}
 s = aw()
 s.set_state(f"sensor.{D}_ecco_f4_last_reason", "OWNER_STOP")
 s.set_state(f"sensor.{D}_ecco_recovery_reason", "SUPERVISION_LOST")
@@ -991,7 +1035,7 @@ s.advance(60)
 check("and every 30 s after that (4 pushes by 91 s)", len(pushes(s, "critical")) == 4, str(len(pushes(s, "critical"))))
 check("the second contact and the audible device are inert placeholders (no service is called for them)", not [c for c in s.service_log if c[1] not in
         ("notify.mobile_app_OWNER_PHONE", "persistent_notification.create", "persistent_notification.dismiss", "input_text.set_value", "input_boolean.turn_on", "input_boolean.turn_off",
-         "input_datetime.set_datetime")])      # input_boolean.turn_off: the start-up resync clears the drill label (HA-01)
+         "input_datetime.set_datetime", SAVE)])      # input_boolean.turn_off: the start-up resync clears the drill label (HA-01); SAVE: the latch-persist automation (H2-RS-01)
 msgs = [c[3]["message"] for c in pushes(s, "critical")]
 check("no decision text before +180 s", not any("3 MIN" in m for m in msgs))
 s.advance(100)
@@ -1884,13 +1928,688 @@ check(f"PIN: after an automation reload with 11.2 kW still on, the resync lists 
       and latches(s)["hazard"] == "off" and not pushes(s, "critical"), f"{PIN_WHY}. Found: {[(x['event'], x['level']) for x in _again]} {s.state('input_text.ecco_alert_keys')} {latches(s)}")
 done(s)
 
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [13] H2-RS-01
+T.section("13 H2-RS-01: the alert latches survive a hard kill (written to disk when they change, turned on again from the dongle's state, never cleared)")
+LATCH_HELPERS = [f"input_boolean.ecco_alert_{f}_latched" for f in ("deadman", "hazard", "supervisor", "recovery")]
+PERM = "input_boolean.ecco_gentle_unattended_allowed"
+PERMISSION_HELPERS = ["input_boolean.ecco_commissioning_session", PERM, "input_boolean.ecco_gentle_automation_enabled", "input_boolean.ecco_free_power_schedule_armed",
+                      "input_boolean.ecco_dump_to_grid_schedule_armed"]
+_pers = {a["id"]: a for a in DOCS["ecco_alerts"]["automation"]}.get("ecco_alert_latch_persist") or {}
+_pt = _pers.get("triggers") or []
+check("H2-RS-01: the persist automation exists, mode restart, and triggers on exactly the four latch helpers and the five owner permissions changing to on or to off (and on nothing else)",
+      _pers.get("mode") == "restart" and len(_pt) == 1 and _pt[0].get("trigger") == "state" and list(_pt[0].get("entity_id") or []) == LATCH_HELPERS + PERMISSION_HELPERS
+      and list(_pt[0].get("to") or []) == ["on", "off"], str(_pt))
+_pa = _pers.get("actions") or []
+check("H2-RS-01: its actions are a delay of one second and the state-file write with continue_on_error, and nothing else (it sets and clears no latch)",
+      len(_pa) == 2 and _pa[0].get("delay") == "00:00:01" and _pa[1].get("action") == SAVE and _pa[1].get("continue_on_error") is True and "data" not in _pa[1] and "target" not in _pa[1], str(_pa))
+
+
+def pw(**kw):
+    """A started world 65 s after the start whose state-file write is recorded: (time, the four latches at that moment)."""
+    s = aws(**kw)
+    s.saves = []
+    s.services[SAVE] = lambda ids, data, _s=s: _s.saves.append((_s.t, latches(_s), {PERM: _s.state(PERM)}))
+    return s
+
+
+EVENT_ALERT = {"key": "ALR_GRID_RETICKED_WHILE_LATCHED", "level": "CRITICAL", "text": "A test of an event alert with no condition sensor behind it.", "event": "REPEAT"}
+s = pw()
+check("H2-RS-01: a quiet world writes the state file never (nothing changes a latch)", s.saves == [])
+s.run_script("ecco_alert_raise", dict(EVENT_ALERT))
+t_raise = s.t
+s.advance(0.5)
+n_half = len(s.saves)
+s.advance(1.0)
+check("H2-RS-01: an event alert that sets a latch asks for the state-file write one second later, ONCE, and the latch is already on in the stored copy (not before the second is over)",
+      n_half == 0 and len(s.saves) == 1 and s.saves[0][1]["hazard"] == "on" and 0.9 <= s.saves[0][0] - t_raise <= 1.6, f"{n_half} {s.saves} {t_raise}")
+s.advance(100)
+check("H2-RS-01: the escalation loop's own work (repeating pushes, text writes) triggers no further write", len(s.saves) == 1, str(len(s.saves)))
+s.run_script("ecco_alert_reset", {"verified_at_display": True})
+s.advance(3)
+check("H2-RS-01: the owner's reset (several latches off in one action) gives ONE more write and every latch is already off in the stored copy, so a stale latch the owner reset cannot come back after a kill",
+      len(s.saves) == 2 and s.saves[1][1] == {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "off"}, str(s.saves))
+done(s)
+s = pw()
+s.run_script("ecco_alert_raise", {"key": "ALR_F4_FIRED", "level": "ALARM", "text": "t"})
+s.advance(0.3)
+s.run_script("ecco_alert_raise", {"key": "ALR_LEASE_OVERDUE", "level": "ALARM", "text": "t", "event": "REPEAT"})        # a latch of ANOTHER family: a second change of state inside the second
+s.advance(3)
+check("H2-RS-01: two latch changes inside the second (hazard, then recovery) give ONE write (mode restart) that already holds both", len(s.saves) == 1 and s.saves[0][1]["hazard"] == "on" and s.saves[0][1]["recovery"] == "on", str(s.saves))
+done(s)
+# the owner's permissions are written the same way: a revoked unattended allowance must not come back ON after a hard kill
+s = pw()
+s.set_state(PERM, "on")
+s.advance(2)
+n_on = len(s.saves)
+s.set_state(PERM, "off")
+s.advance(2)
+check("H2-RS-01: an owner permission turned ON and then OFF is written to disk each time, one second later, and the stored copy already holds OFF (a revoked unattended allowance cannot come back ON after a hard kill)",
+      n_on == 1 and s.saves[0][2][PERM] == "on" and len(s.saves) == 2 and s.saves[1][2][PERM] == "off", str(s.saves))
+done(s)
+# a state-file write that does not exist (an older Home Assistant) or fails must change nothing else: the alert, its latch and its push all happen, and only the persist run is aborted
+s = W.wp2_world(*NAMES)
+s.services.pop(SAVE, None)                # the model registers the service by default since ramp25 round 3: take it away again for this case
+s.advance(65)
+s.run_script("ecco_alert_raise", dict(EVENT_ALERT))
+s.advance(75)
+check("H2-RS-01: without the state-file service the alert still latches and its critical push repeats; the only trace is the aborted persist run",
+      latches(s)["hazard"] == "on" and len(pushes(s, "critical")) >= 3 and any("ServiceNotFound" in w for w in s.warnings), f"{latches(s)} {len(pushes(s, 'critical'))} {s.warnings[:3]}")
+ALL_CALLS.extend(s.service_log)         # not done(s): this world leaves the state-file service unregistered ON PURPOSE, so its unregistered-service record is not a model fault
+# the start-up resync turns the latch of a still-true, ACKNOWLEDGED alarm on again: after a hard kill the stored copy of the latch can be older than the alert
+s = pw()
+s.set_state(LEASEOD, "on")
+s.advance(2)
+ACK(s)
+s.advance(40)
+check("H2-RS-01: before the kill the latch of the recovery family is on (a lease-overdue alarm, acknowledged)", latches(s)["recovery"] == "on" and latches(s)["hazard"] == "off")
+s.set_state("input_boolean.ecco_alert_recovery_latched", "off")       # what the old copy of the stored state says after a hard kill
+n_push = len(pushes(s, "critical"))
+s.notifications.clear()
+s.fire_event("automation_reloaded", {})
+s.advance(70)
+check("H2-RS-01: after the resync the latch is ON again, from the dongle's state, with no new critical push and no new loop (the alarm had been acknowledged); only its own family is turned on",
+      latches(s) == {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "on"} and len(pushes(s, "critical")) == n_push and "LEASE_OVERDUE" in s.state("input_text.ecco_alert_keys").split(";"), f"{latches(s)} {n_push} {len(pushes(s, 'critical'))}")
+check("H2-RS-01: and that change is written to disk too", s.saves and s.saves[-1][1]["recovery"] == "on", str(s.saves[-2:]))
+done(s)
+# the family follows the alert: a dongle-flag alarm (hazard family) acknowledged, its latch lost, comes back as the hazard latch only
+s = pw()
+s.set_state("binary_sensor.ecco_gentle_alert_operator", "on")
+s.advance(2)
+ACK(s)
+s.advance(40)
+s.set_state("input_boolean.ecco_alert_hazard_latched", "off")
+s.fire_event("automation_reloaded", {})
+s.advance(70)
+check("H2-RS-01: a dongle-flag alarm (hazard family) whose latch was lost comes back as the hazard latch only", latches(s) == {"deadman": "off", "hazard": "on", "supervisor": "off", "recovery": "off"}, str(latches(s)))
+done(s)
+# NEVER cleared: a latch whose condition has gone (an event alert, or a level alert the dongle no longer reports) stays on through the resync, and so does one the dongle still holds
+s = pw()
+s.run_script("ecco_alert_raise", dict(EVENT_ALERT))
+s.advance(2)
+ACK(s)
+s.advance(40)
+s.set_state(LEASEOD, "on")
+s.advance(2)
+ACK(s)
+s.advance(2)
+s.set_state(LEASEOD, "off")
+s.advance(2)
+s.fire_event("automation_reloaded", {})
+s.advance(70)
+check("H2-RS-01: the resync never clears a latch: the event alert's hazard latch and the recovery latch of an alarm whose condition is gone both stay on until the owner's reset",
+      latches(s)["hazard"] == "on" and latches(s)["recovery"] == "on", str(latches(s)))
+check("H2-RS-01: no write after the resync asked for a latch to be off (every stored copy keeps the latches that were on)", all(sv[1]["hazard"] == "on" for sv in s.saves), str(s.saves))
+done(s)
+# a WARN or an INFO whose condition is on never gets a latch from the quiet path (it has none)
+s = pw()
+s.set_state(LEASEOD, "on")
+s.advance(2)
+ACK(s)
+s.advance(40)
+s.set_state("input_boolean.ecco_alert_recovery_latched", "off")
+s.set_state(GP, "10700")
+s.advance(130)
+s.fire_event("automation_reloaded", {})
+s.advance(70)
+check("H2-RS-01: the latch is turned on only for an ALARM or CRITICAL: the 10.5 kW WARN that is open at the resync adds no latch of its own", latches(s)["hazard"] == "off" and latches(s)["recovery"] == "on", str(latches(s)))
+done(s)
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [14] D10
+T.section("14 D10: phone alarms for a Dump to Grid that did not end, a dongle lost during a Dump, and tonight's cheap charge switched off")
+DG_ACT, DG_OP, DG_SNAP = f"binary_sensor.{D}_dump_to_grid_active", f"binary_sensor.{D}_dump_to_grid_operation_in_progress", f"binary_sensor.{D}_dump_to_grid_snapshot_valid"
+FP_ACT, FP_OP, FP_SNAP = f"binary_sensor.{D}_free_power_active", f"binary_sensor.{D}_free_power_operation_in_progress", f"binary_sensor.{D}_free_power_snapshot_valid"
+DG_ENDS, TELE = f"sensor.{D}_dump_to_grid_ends_at", f"binary_sensor.{D}_telemetry_online"
+# the owner-facing texts, written here and not read from the package: plain English, ASCII, at most 200 characters, no advice to END, Force, Accept, START or raise anything.
+# The wording is the build's own proposal (review round 4): it has NOT been seen or approved by the owner. It names the inverter DISPLAY and not the vendor app (the logger stick that served the app was retired, 14 Dec 2026),
+# and it names the setting (export mode, Zero Export), not a menu path (the display's menu words are not recorded in the repository).
+NE_TEXT = "Dump to Grid is still running more than 15 minutes after its planned end, so its own stop has not worked. Go to the inverter display now and set the export mode to Zero Export to stop the sale."
+DL_TEXT = "The dongle has been lost for 5 minutes during Dump to Grid, so its own stop may not work and the sale may go on. Go to the inverter display now and set the export mode to Zero Export."
+NC_TEXT = "A Grid charge tick is still switched off after a stop, so tonight's cheap-rate charge may not run. Open the Recovery panel and check the inverter display before tonight."
+for _k, _x in (("ALR_DUMP_NOT_ENDED", NE_TEXT), ("ALR_DUMP_DONGLE_LOST", DL_TEXT), ("ALR_NIGHT_CHARGE_OFF", NC_TEXT)):
+    check(f"D10: the text of {_k} is plain ASCII within 200 characters and advises no END, Force, Accept, START or raising", W.text_problems(_x) == [], str(W.text_problems(_x)))
+check("D10: nothing here lowers or replaces an existing level: the 5 minute WARN ALR_DUMP_OVERDUE is not defined in this package (it stays in its own file) and the ALARM ALR_BASELINE_TICK_OVERDUE is still an ALARM",
+      "ALR_DUMP_OVERDUE" not in FILES["ecco_alerts"].replace("ALR_DUMP_OVERDUE of ecco_session_outcome_alerts.yaml", "") and tpl["ecco_alert_cond_baseline_overdue"]["attributes"]["level"] == "ALARM")
+
+
+def dump_not_ended_drive(late_s, active="on"):
+    def f(s):
+        s.set_state(DG_ENDS, W.S.local_str(s.t - late_s))
+        s.set_state(DG_ACT, active)
+    return f
+
+
+case("Dump to Grid not ended (D10)", dump_not_ended_drive(960), "ALR_DUMP_NOT_ENDED", "ALARM", "hazard",
+     near_misses=[dump_not_ended_drive(600), dump_not_ended_drive(960, "off"), dump_not_ended_drive(960, "unavailable"),
+                  setv((DG_ENDS, "Inactive"), (DG_ACT, "on")), setv((DG_ENDS, "Active - end time unavailable"), (DG_ACT, "on")), setv((DG_ENDS, "unknown"), (DG_ACT, "on")),
+                  setv((DG_ENDS, "2026-13-45 99:99:99"), (DG_ACT, "on"))],
+     clear=setv((DG_ACT, "off")))
+s = aw()
+dump_not_ended_drive(800)(s)
+s.advance(30)
+check("D10: 800 s after the planned end (inside the 15 minutes) nothing is raised", ev(s, "ALR_DUMP_NOT_ENDED") == [])
+s.advance(130)
+check("D10: and the first minute after the 15 minutes (900 s) is passed it is raised", len(ev(s, "ALR_DUMP_NOT_ENDED", "RAISE")) == 1, str(ev(s, "ALR_DUMP_NOT_ENDED")[:1]))
+done(s)
+s = aw()
+dump_not_ended_drive(960)(s)
+s.advance(0.5)
+check("D10: ALR_DUMP_NOT_ENDED carries the agreed text word for word and is an ALARM with a critical push", [e["text"] for e in ev(s, "ALR_DUMP_NOT_ENDED", "RAISE")] == [NE_TEXT]
+      and any("DUMP_NOT_ENDED" in c[3].get("title", "") for c in pushes(s, "critical")), str([e["text"] for e in ev(s, "ALR_DUMP_NOT_ENDED")]))
+s.advance(130)
+dump_not_ended_drive(1200)(s)
+s.run_script("ecco_alert_reset", {"verified_at_display": True})
+s.advance(3)
+check("D10: the owner's reset REFUSES while the Dump is still on more than 15 minutes after its planned end (nothing is cleared)", latches(s)["hazard"] == "on" and "DUMP_NOT_ENDED" in s.state("input_text.ecco_alert_keys").split(";"), f"{latches(s)} {s.state('input_text.ecco_alert_keys')}")
+s.set_state(DG_ACT, "off")
+s.advance(70)
+s.run_script("ecco_alert_reset", {"verified_at_display": True})
+s.advance(3)
+check("D10: and accepts it once the Dump has ended: the latch is cleared and its notice dismissed", latches(s)["hazard"] == "off" and notice(s, "ALR_DUMP_NOT_ENDED") is None, f"{latches(s)}")
+done(s)
+# an acknowledged alarm whose condition is still on is listed again after a reload without ringing, and its latch comes back (H2-RS-01)
+s = aws()
+dump_not_ended_drive(960)(s)
+s.advance(2)
+ACK(s)
+s.advance(40)
+s.set_state("input_boolean.ecco_alert_hazard_latched", "off")
+n_push = len(pushes(s, "critical"))
+s.fire_event("automation_reloaded", {})
+s.advance(70)
+check("D10: a Dump that is still not ended is listed again by the start-up resync (key, notice, latch) without a new critical push when it had been acknowledged",
+      "DUMP_NOT_ENDED" in s.state("input_text.ecco_alert_keys").split(";") and notice(s, "ALR_DUMP_NOT_ENDED") is not None and latches(s)["hazard"] == "on" and len(pushes(s, "critical")) == n_push, f"{latches(s)} {n_push} {len(pushes(s, 'critical'))}")
+done(s)
+
+
+def aw_at(t0, docs=None):
+    """A world that starts at t0 (the model's local zone is UTC+1: START is 13:00 local). `docs` maps a package name to a (mutated) parsed document used instead of the file."""
+    sim = W.Sim(t0=t0)
+    sim.load(*[copy.deepcopy(docs[n]) if docs and n in docs else str(PK / f"{n}.yaml") for n in NAMES])
+    for eid, val in W.NORMAL.items():
+        sim.states.setdefault(eid, (val, {}))
+    sim.services["notify.mobile_app_OWNER_PHONE"] = True
+    sim.services.setdefault(SAVE, True)
+    sim.start()
+    sim.settle()
+    return sim
+
+
+# H2-RS-01 negative controls: the same three facts are measured on the package and on mutated copies of it; every mutant must lose at least one of them
+def rs01_facts(docs=None):
+    s = aw_at(W.START, docs)
+    s.services.setdefault(SAVE, True)
+    s.saves = []
+    s.services[SAVE] = lambda ids, data, _s=s: _s.saves.append((_s.t, latches(_s), {PERM: _s.state(PERM)}))
+    s.advance(65)
+    out = {}
+    s.set_state(LEASEOD, "on")
+    s.advance(2)
+    ACK(s)
+    s.advance(40)
+    s.set_state("input_boolean.ecco_alert_recovery_latched", "off")          # the old copy a hard kill leaves behind
+    s.fire_event("automation_reloaded", {})
+    s.advance(70)
+    out["the resync turns the acknowledged alarm's latch on again"] = latches(s)["recovery"] == "on"
+    s.saves.clear()
+    s.run_script("ecco_alert_reset", {"verified_at_display": True})
+    s.advance(3)
+    out["the reset is written to disk with every latch off"] = bool(s.saves) and s.saves[-1][1] == {"deadman": "off", "hazard": "off", "supervisor": "off", "recovery": "off"}
+    s.saves.clear()
+    s.set_state(PERM, "on")
+    s.advance(2)
+    s.set_state(PERM, "off")
+    s.advance(2)
+    out["a revoked owner permission is written to disk with the value off"] = bool(s.saves) and s.saves[-1][2][PERM] == "off"
+    s.saves.clear()
+    s.run_script("ecco_alert_raise", {"key": "ALR_F4_FIRED", "level": "ALARM", "text": "t"})
+    s.advance(0.3)
+    s.run_script("ecco_alert_raise", {"key": "ALR_LEASE_OVERDUE", "level": "ALARM", "text": "t", "event": "REPEAT"})            # a second latch (recovery family) inside the same second
+    s.advance(3)
+    out["two changes inside the second give one write that already holds both latches"] = len(s.saves) == 1 and s.saves[0][1]["hazard"] == "on" and s.saves[0][1]["recovery"] == "on"
+    return out
+
+
+_rs_real = rs01_facts()
+check("H2-RS-01: the three facts hold on the package (resync turns the latch on, the reset is written, one write per burst)", all(_rs_real.values()), str(_rs_real))
+
+
+def _mut_scripts_no_quiet_latch():
+    d = copy.deepcopy(DOCS["ecco_alert_scripts"])
+    seq = d["script"]["ecco_alert_raise"]["sequence"]
+    for step in seq:
+        if isinstance(step, dict) and step.get("then") and any(isinstance(x, dict) and x.get("stop") == "quiet re-list" for x in step["then"]):
+            step["then"] = [x for x in step["then"] if not (isinstance(x, dict) and "if" in x)]
+    return {"ecco_alert_scripts": d}
+
+
+def _mut_alerts(fn):
+    d = copy.deepcopy(DOCS["ecco_alerts"])
+    a = next(x for x in d["automation"] if x["id"] == "ecco_alert_latch_persist")
+    fn(d, a)
+    return {"ecco_alerts": d}
+
+
+_RS_MUTANTS = {
+    "the quiet re-list of the resync does not turn the latch on": _mut_scripts_no_quiet_latch(),
+    "the persist automation reacts to a latch turning ON only (the reset is not written)": _mut_alerts(lambda d, a: a["triggers"][0].__setitem__("to", ["on"])),
+    "the persist automation does not wait (every change is a write of its own)": _mut_alerts(lambda d, a: a["actions"].pop(0)),
+    "the persist automation is gone": _mut_alerts(lambda d, a: d["automation"].remove(a)),
+    "the persist automation names only the four latches (a revoked owner permission is not written)": _mut_alerts(lambda d, a: a["triggers"][0].__setitem__("entity_id", a["triggers"][0]["entity_id"][:4])),
+}
+for _label, _docs in _RS_MUTANTS.items():
+    _f = rs01_facts(_docs)
+    check(f"H2-RS-01 negative control: a fact is LOST when {_label} (lost: {[k for k, v in _f.items() if not v]})", not all(_f.values()))
+
+# tonight's cheap charge: the dongle's baseline-tick-overdue flag still on from noon (10 minutes), after the ALARM that already rings for it
+s = aws()                                   # 13:01 local, the 60 s start-up resync is over (it would list the baseline alarm a second time)
+s.set_state(BT, "on")
+s.advance(9 * 60)
+n_first = len(ev(s, "ALR_BASELINE_TICK_OVERDUE", "RAISE"))
+check("D10: the existing ALARM ALR_BASELINE_TICK_OVERDUE still rings at once and the night-charge alarm waits for 10 minutes", n_first == 1 and ev(s, "ALR_NIGHT_CHARGE_OFF") == [], f"{n_first} {ev(s, 'ALR_NIGHT_CHARGE_OFF')}")
+s.advance(2 * 60)
+got = ev(s, "ALR_NIGHT_CHARGE_OFF", "RAISE")
+check("D10: after 10 minutes with the flag on in the afternoon ALR_NIGHT_CHARGE_OFF is raised ONCE as an ALARM with the agreed text, a critical push and the hazard latch",
+      len(got) == 1 and got[0]["level"] == "ALARM" and got[0]["text"] == NC_TEXT and latches(s)["hazard"] == "on" and any("NIGHT_CHARGE_OFF" in c[3].get("title", "") for c in pushes(s, "critical")), str(got[:1]))
+check("D10: the baseline alarm is unchanged: still one RAISE, level ALARM, its own text, recovery latch", len(ev(s, "ALR_BASELINE_TICK_OVERDUE", "RAISE")) == 1 and ev(s, "ALR_BASELINE_TICK_OVERDUE", "RAISE")[0]["level"] == "ALARM"
+      and ev(s, "ALR_BASELINE_TICK_OVERDUE", "RAISE")[0]["text"] == CONTRACT["ALR_BASELINE_TICK_OVERDUE"][1] and latches(s)["recovery"] == "on")
+s.set_state(BT, "off")
+s.advance(70)
+check("D10: it clears (CLEAR event, notice dismissed) when the dongle's flag goes off and the latch stays for the owner's reset", len(ev(s, "ALR_NIGHT_CHARGE_OFF", "CLEAR")) == 1 and notice(s, "ALR_NIGHT_CHARGE_OFF") is None and latches(s)["hazard"] == "on")
+done(s)
+s = aw_at(W.START - 6 * 3600)               # 07:00 local
+s.advance(65)
+s.set_state(BT, "on")
+s.advance(30 * 60)
+check("D10: in the morning (before noon) the flag alone raises only the existing baseline alarm: no night-charge alarm", ev(s, "ALR_NIGHT_CHARGE_OFF") == [] and len(ev(s, "ALR_BASELINE_TICK_OVERDUE", "RAISE")) == 1, str(ev(s, "ALR_NIGHT_CHARGE_OFF")[:1]))
+s.advance(5 * 3600)                         # until 12:30 local: noon + 10 minutes has passed
+check("D10: the same flag, still on, raises it ten minutes after noon", len(ev(s, "ALR_NIGHT_CHARGE_OFF", "RAISE")) == 1, str(ev(s, "ALR_NIGHT_CHARGE_OFF")[:2]))
+done(s)
+s = aw()
+s.set_state(BT, "on")
+s.advance(9 * 60)
+s.set_state(BT, "off")
+s.advance(30 * 60)
+check("D10: a flag that goes off inside the 10 minutes raises no night-charge alarm", ev(s, "ALR_NIGHT_CHARGE_OFF") == [])
+done(s)
+
+# the dongle lost while Dump to Grid was reported on: ONE alarm after 5 minutes, in the cases of ecco_dongle_lost_alert.yaml
+def dgl_world(**kw):
+    s = aws(**kw)
+    for e, v in ((DG_ACT, "on"), (DG_OP, "off"), (DG_SNAP, "off"), (FP_ACT, "off"), (FP_OP, "off"), (FP_SNAP, "off")):
+        s.set_state(e, v)
+    s.advance(5)
+    return s
+
+
+def drop(s, flags=(DG_ACT, DG_OP, DG_SNAP), tel="unavailable"):
+    for e in flags:
+        s.set_state(e, "unavailable")
+    s.set_state(TELE, tel)
+
+
+s = dgl_world()
+drop(s)
+s.advance(4 * 60 + 50)
+check("D10: the dongle lost during a Dump raises nothing from this alarm before 5 minutes", ev(s, "ALR_DUMP_DONGLE_LOST") == [], str(ev(s, "ALR_DUMP_DONGLE_LOST")))
+s.advance(30)
+got = ev(s, "ALR_DUMP_DONGLE_LOST", "RAISE")
+check("D10: after 5 minutes it raises ONE ALARM with the agreed text, a critical push, a notice and the hazard latch", len(got) == 1 and got[0]["level"] == "ALARM" and got[0]["text"] == DL_TEXT
+      and any("DUMP_DONGLE_LOST" in c[3].get("title", "") for c in pushes(s, "critical")) and notice(s, "ALR_DUMP_DONGLE_LOST") is not None and latches(s)["hazard"] == "on", str(got[:1]))
+check("D10: the generic dongle alarm after 60 s is unchanged (this one is in addition to it)", len(ev(s, "ALR_DONGLE_UNAVAILABLE", "RAISE")) == 1 and ev(s, "ALR_DONGLE_UNAVAILABLE", "RAISE")[0]["level"] == "ALARM")
+s.advance(600)
+check("D10: it is raised once, not again by the long loss", len(ev(s, "ALR_DUMP_DONGLE_LOST", "RAISE")) == 1)
+for e in (TELE, DG_ACT, DG_OP, DG_SNAP):
+    s.set_state(e, "on" if e in (TELE, DG_ACT) else "off")
+s.advance(2)
+check("D10: when the dongle is back it is CLEARED (event, notice dismissed) and the latch stays for the owner's reset", len(ev(s, "ALR_DUMP_DONGLE_LOST", "CLEAR")) == 1 and notice(s, "ALR_DUMP_DONGLE_LOST") is None and latches(s)["hazard"] == "on", str(latches(s)))
+done(s)
+s = dgl_world()
+drop(s)
+s.advance(120)
+for e in (TELE, DG_ACT):
+    s.set_state(e, "on")
+for e in (DG_OP, DG_SNAP):
+    s.set_state(e, "off")
+s.advance(10 * 60)
+check("D10: a loss that ends inside the 5 minutes raises nothing, and its return gives no CLEAR event (the key was never listed)", ev(s, "ALR_DUMP_DONGLE_LOST") == [], str(ev(s, "ALR_DUMP_DONGLE_LOST")))
+done(s)
+s = dgl_world()
+drop(s)
+s.advance(60)
+for e in (DG_ACT, DG_OP, DG_SNAP):
+    s.set_state(e, "off")                    # the dongle reports the lease over while its telemetry is still down
+s.advance(10 * 60)
+check("D10: a Dump reported over (all three flags readable and off) ends the wait: nothing is raised", ev(s, "ALR_DUMP_DONGLE_LOST") == [], str(ev(s, "ALR_DUMP_DONGLE_LOST")))
+done(s)
+s = dgl_world()
+s.set_state(TELE, "off")                     # the dongle is alive but cannot read the inverter, a Dump flag still reads on
+s.advance(5 * 60 + 10)
+check("D10: telemetry off while a Dump flag reads on raises it after 5 minutes", len(ev(s, "ALR_DUMP_DONGLE_LOST", "RAISE")) == 1, str(ev(s, "ALR_DUMP_DONGLE_LOST")))
+done(s)
+# DEF-R4: only the telemetry flag goes unavailable (no Dump flag changes: they all keep their readings, a Dump flag still reads on): the telemetry_gone trigger alone starts the 5 minutes
+s = dgl_world()
+s.set_state(TELE, "unavailable")
+s.advance(4 * 60 + 50)
+check("D10: telemetry going unavailable ALONE while a Dump flag reads on raises nothing from this alarm before 5 minutes", ev(s, "ALR_DUMP_DONGLE_LOST") == [], str(ev(s, "ALR_DUMP_DONGLE_LOST")))
+s.advance(30)
+got = ev(s, "ALR_DUMP_DONGLE_LOST", "RAISE")
+check("D10: and it raises ONE ALARM after 5 minutes (the telemetry_gone trigger)", len(got) == 1 and got[0]["level"] == "ALARM" and got[0]["text"] == DL_TEXT and latches(s)["hazard"] == "on", str(got[:1]))
+done(s)
+
+
+def _dgl_tele_alone(docs=None):
+    """The same case on a copy of the packages: how many ALR_DUMP_DONGLE_LOST raises after 5 minutes of telemetry unavailable alone."""
+    s = aw_at(W.START, docs)
+    s.advance(65)
+    for e, v in ((DG_ACT, "on"), (DG_OP, "off"), (DG_SNAP, "off"), (FP_ACT, "off"), (FP_OP, "off"), (FP_SNAP, "off")):
+        s.set_state(e, v)
+    s.advance(5)
+    s.set_state(TELE, "unavailable")
+    s.advance(5 * 60 + 10)
+    n = len(ev(s, "ALR_DUMP_DONGLE_LOST", "RAISE"))
+    done(s)
+    return n
+
+
+def _mut_no_telemetry_gone():
+    d = copy.deepcopy(DOCS["ecco_alerts"])
+    a = next(x for x in d["automation"] if x["id"] == "ecco_alert_dump_dongle_lost")
+    before = len(a["triggers"])
+    a["triggers"] = [x for x in a["triggers"] if x.get("id") != "telemetry_gone"]
+    assert len(a["triggers"]) == before - 1
+    return {"ecco_alerts": d}
+
+
+_tele_real, _tele_mut = _dgl_tele_alone(), _dgl_tele_alone(_mut_no_telemetry_gone())
+check("D10 negative control: the telemetry-alone case DISCRIMINATES (one raise on the package, none when the telemetry_gone trigger is removed)", _tele_real == 1 and _tele_mut == 0, f"{_tele_real} {_tele_mut}")
+s = aws()
+for e in (DG_ACT, DG_OP, DG_SNAP, FP_ACT, FP_OP, FP_SNAP):
+    s.set_state(e, "off")
+s.advance(5)
+drop(s, flags=(DG_ACT, DG_OP, DG_SNAP, FP_ACT, FP_OP, FP_SNAP))
+s.advance(10 * 60)
+check("D10: a dongle lost with no Dump flag ever reading on (a change from off) raises nothing from this alarm", ev(s, "ALR_DUMP_DONGLE_LOST") == [], str(ev(s, "ALR_DUMP_DONGLE_LOST")))
+done(s)
+s = aws()
+for e in (DG_ACT, DG_OP, DG_SNAP, FP_OP, FP_SNAP):
+    s.set_state(e, "off")
+s.set_state(FP_ACT, "on")
+s.advance(5)
+drop(s, flags=(FP_ACT, FP_OP, FP_SNAP, DG_ACT, DG_OP, DG_SNAP))
+s.advance(10 * 60)
+check("D10: a dongle lost during FREE POWER only (no Dump flag on) raises nothing from this alarm (the persistent notice of ecco_dongle_lost_alert.yaml covers it)", ev(s, "ALR_DUMP_DONGLE_LOST") == [], str(ev(s, "ALR_DUMP_DONGLE_LOST")))
+done(s)
+s = dgl_world()
+dpk = {a["id"]: a for a in DOCS["ecco_alerts"]["automation"]}
+check("D10: both new automations only ever call script.ecco_alert_raise (no control call of any kind)", all(act.get("action") == "script.ecco_alert_raise" for aid in ("ecco_alert_dump_dongle_lost", "ecco_alert_dump_dongle_lost_clear")
+      for act in dpk[aid]["actions"] if "action" in act), "")
+done(s)
+check("D10: the owner's reset list dismisses the three new notices and the resync list names the two new condition sensors",
+      all(f"            - {k}\n" in FILES["ecco_alert_scripts"] for k in ("ALR_DUMP_NOT_ENDED", "ALR_DUMP_DONGLE_LOST", "ALR_NIGHT_CHARGE_OFF"))
+      and "- binary_sensor.ecco_alert_cond_dump_not_ended\n" in FILES["ecco_alerts"] and "- binary_sensor.ecco_alert_cond_night_charge_off\n" in FILES["ecco_alerts"])
+
+# --- round 3 (26 Dec 2026, DEFECTS_FOUND item 3): the Free Power twin of the dongle-lost phone alarm. The wording is the build's own proposal and is NOT owner-approved; it ends with the words of the
+# persistent notice of ecco_dongle_lost_alert.yaml (put your usual time-of-use table back, at the inverter display). Unticking Grid on every slot would also switch off tonight's cheap charge, so it is not advised.
+FL_KEY = "ALR_FREE_POWER_DONGLE_LOST"
+FL_TEXT = "The dongle has been lost for 5 minutes during Free Power, so its own stop may not work and the grid charge may go on. Go to the inverter display now and put your usual time-of-use table back."
+check("FPL: the text of ALR_FREE_POWER_DONGLE_LOST is plain ASCII within 200 characters, advises no END, Force, Accept, START or raising, and names the inverter display and not the vendor app",
+      W.text_problems(FL_TEXT) == [] and "inverter display" in FL_TEXT and "app" not in FL_TEXT.lower().replace("happen", "").split(), str(W.text_problems(FL_TEXT)))
+
+
+def fpl_world(docs=None, dump=False):
+    s = aw_at(W.START, docs)
+    s.advance(65)
+    for e, v in ((FP_ACT, "off" if dump else "on"), (FP_OP, "off"), (FP_SNAP, "off"), (DG_ACT, "on" if dump else "off"), (DG_OP, "off"), (DG_SNAP, "off")):
+        s.set_state(e, v)
+    s.advance(5)
+    return s
+
+
+def fpl_facts(docs=None, stop_on_loss=False):
+    """{fact: held} for the Free Power twin, on the package or on a mutated copy of it (docs). With stop_on_loss the run ends at the first lost fact (a mutant needs to lose only one)."""
+    out, real = {}, docs is None
+
+    def fin(s):
+        if real:
+            done(s)
+    s = fpl_world(docs)
+    drop(s, flags=(FP_ACT, FP_OP, FP_SNAP))
+    s.advance(4 * 60 + 50)
+    out["a dongle lost during Free Power raises nothing from this alarm before 5 minutes"] = ev(s, FL_KEY) == []
+    s.advance(30)
+    got = ev(s, FL_KEY, "RAISE")
+    out["after 5 minutes ONE ALARM with the agreed text, a critical push naming it, a notice and the hazard latch"] = (len(got) == 1 and got[0]["level"] == "ALARM" and got[0]["text"] == FL_TEXT
+        and any("FREE_POWER_DONGLE_LOST" in c[3].get("title", "") for c in pushes(s, "critical")) and notice(s, FL_KEY) is not None and latches(s)["hazard"] == "on")
+    out["the generic dongle alarm after 60 s is unchanged and the Dump alarm does not ring for a Free Power loss"] = (len(ev(s, "ALR_DONGLE_UNAVAILABLE", "RAISE")) == 1 and ev(s, "ALR_DUMP_DONGLE_LOST") == [])
+    s.advance(600)
+    out["it is raised once, not again by the long loss"] = len(ev(s, FL_KEY, "RAISE")) == 1
+    s.set_state(TELE, "off")                     # a telemetry change that is NOT a return
+    s.advance(2)
+    out["a telemetry change that is not a return (to off) clears nothing"] = ev(s, FL_KEY, "CLEAR") == [] and notice(s, FL_KEY) is not None
+    for e in (TELE, FP_ACT):
+        s.set_state(e, "on")
+    for e in (FP_OP, FP_SNAP):
+        s.set_state(e, "off")
+    s.advance(2)
+    out["when the dongle is back it is CLEARED (event, notice dismissed) and the hazard latch stays for the owner's reset"] = (len(ev(s, FL_KEY, "CLEAR")) == 1 and notice(s, FL_KEY) is None and latches(s)["hazard"] == "on")
+    fin(s)
+    if stop_on_loss and not all(out.values()):
+        return out
+    s = fpl_world(docs)
+    drop(s, flags=(FP_ACT, FP_OP, FP_SNAP))
+    s.advance(120)
+    for e in (TELE, FP_ACT):
+        s.set_state(e, "on")
+    for e in (FP_OP, FP_SNAP):
+        s.set_state(e, "off")
+    s.advance(10 * 60)
+    out["a loss that ends inside the 5 minutes raises nothing and its return gives no CLEAR (the key was never listed)"] = ev(s, FL_KEY) == []
+    fin(s)
+    if stop_on_loss and not all(out.values()):
+        return out
+    s = fpl_world(docs)
+    drop(s, flags=(FP_ACT, FP_OP, FP_SNAP))
+    s.advance(60)
+    for e in (FP_ACT, FP_OP, FP_SNAP):
+        s.set_state(e, "off")                    # the dongle reports the lease over while its telemetry is still down
+    s.advance(10 * 60)
+    out["a Free Power lease reported over (all three flags readable and off) ends the wait: nothing is raised"] = ev(s, FL_KEY) == []
+    fin(s)
+    if stop_on_loss and not all(out.values()):
+        return out
+    s = fpl_world(docs)
+    s.set_state(TELE, "off")                     # the dongle is alive but cannot read the inverter, a Free Power flag still reads on
+    s.advance(5 * 60 + 10)
+    out["telemetry off while a Free Power flag reads on raises it after 5 minutes"] = len(ev(s, FL_KEY, "RAISE")) == 1
+    fin(s)
+    if stop_on_loss and not all(out.values()):
+        return out
+    s = fpl_world(docs)
+    s.set_state(TELE, "unavailable")             # only the telemetry flag goes unavailable (the telemetry_gone trigger alone)
+    s.advance(5 * 60 + 10)
+    out["telemetry going unavailable ALONE while a Free Power flag reads on raises it after 5 minutes"] = len(ev(s, FL_KEY, "RAISE")) == 1
+    fin(s)
+    if stop_on_loss and not all(out.values()):
+        return out
+    s = aw_at(W.START, docs)
+    s.advance(65)
+    for e in (DG_ACT, DG_OP, DG_SNAP, FP_ACT, FP_OP, FP_SNAP):
+        s.set_state(e, "off")
+    s.advance(5)
+    drop(s, flags=(DG_ACT, DG_OP, DG_SNAP, FP_ACT, FP_OP, FP_SNAP))
+    s.advance(10 * 60)
+    out["a dongle lost with no Free Power flag ever reading on (a change from off) raises nothing from this alarm"] = ev(s, FL_KEY) == []
+    fin(s)
+    if stop_on_loss and not all(out.values()):
+        return out
+    s = fpl_world(docs, dump=True)
+    drop(s, flags=(DG_ACT, DG_OP, DG_SNAP, FP_ACT, FP_OP, FP_SNAP))
+    s.advance(5 * 60 + 10)
+    out["a dongle lost during a DUMP only raises the Dump alarm and not this one"] = ev(s, FL_KEY) == [] and len(ev(s, "ALR_DUMP_DONGLE_LOST", "RAISE")) == 1
+    fin(s)
+    return out
+
+
+_fpl_real = fpl_facts()
+for _name, _ok in _fpl_real.items():
+    check(f"FPL: {_name}", _ok)
+
+
+def _fpl_mut(old, new):
+    t = FILES["ecco_alerts"]
+    i, j = t.index("  - id: ecco_alert_free_power_dongle_lost\n"), t.index("  # ---- WARN repeat: every 5 minutes while a WARN condition still holds")
+    region = t[i:j]
+    assert old in region, old
+    d_ = yaml.load(t[:i] + region.replace(old, new) + t[j:], Loader=W._Loader)
+    return {"ecco_alerts": d_}
+
+
+def _fpl_mut_struct(fn):
+    d_ = copy.deepcopy(DOCS["ecco_alerts"])
+    fn(d_, {x["id"]: x for x in d_["automation"]})
+    return {"ecco_alerts": d_}
+
+
+_FPL_MUTANTS = {
+    "the telemetry_gone trigger is removed": _fpl_mut_struct(lambda d_, a: a["ecco_alert_free_power_dongle_lost"].__setitem__("triggers", [x for x in a["ecco_alert_free_power_dongle_lost"]["triggers"] if x.get("id") != "telemetry_gone"])),
+    "the wait is one minute (the alarm comes early)": _fpl_mut('timeout: "00:05:00"', 'timeout: "00:01:00"'),
+    "the wait is ten minutes (the alarm comes late)": _fpl_mut('timeout: "00:05:00"', 'timeout: "00:10:00"'),
+    "the Free Power flags are replaced by the Dump flags (a copy mistake)": _fpl_mut("binary_sensor.ecco_clock_dongle_free_power_", "binary_sensor.ecco_clock_dongle_dump_to_grid_"),
+    "the level is a WARN": _fpl_mut("level: ALARM", "level: WARN"),
+    "the text is the Dump text": _fpl_mut(FL_TEXT, "The dongle has been lost for 5 minutes during Dump to Grid, so its own stop may not work and the sale may go on. Go to the inverter display now and set the export mode to Zero Export."),
+    "the text names the vendor app": _fpl_mut(FL_TEXT, FL_TEXT.replace("Go to the inverter display now and put your usual time-of-use table back.", "Open the inverter app now and put your usual time-of-use table back.")),
+    "a flag that was off counts as a loss (the from-state rule is removed)": _fpl_mut("{%- if trigger.id == 'flag_lost' -%}{{ was == 'on' }}", "{%- if trigger.id == 'flag_lost' -%}{{ true }}"),
+    "the final re-check is removed (a return after the wait still alarms)": _fpl_mut_struct(lambda d_, a: a["ecco_alert_free_power_dongle_lost"]["actions"].pop(1)),
+    "the clear automation is gone": _fpl_mut_struct(lambda d_, a: d_["automation"].remove(a["ecco_alert_free_power_dongle_lost_clear"])),
+    "the clear automation fires on any telemetry change (not only on on)": _fpl_mut_struct(lambda d_, a: a["ecco_alert_free_power_dongle_lost_clear"]["triggers"][0].pop("to")),
+    "the twin is gone": _fpl_mut_struct(lambda d_, a: (d_["automation"].remove(a["ecco_alert_free_power_dongle_lost"]), d_["automation"].remove(a["ecco_alert_free_power_dongle_lost_clear"]))),
+}
+for _label, _docs in _FPL_MUTANTS.items():
+    _f = fpl_facts(_docs, stop_on_loss=True)
+    check(f"FPL negative control: a fact is LOST when {_label} (lost: {[k for k, v in _f.items() if not v][:1]})", not all(_f.values()))
+_fpa = {x["id"]: x for x in DOCS["ecco_alerts"]["automation"]}
+check("FPL: both new automations only ever call script.ecco_alert_raise (no control call of any kind) and the owner's reset list dismisses the new notice",
+      all(act.get("action") == "script.ecco_alert_raise" for aid in ("ecco_alert_free_power_dongle_lost", "ecco_alert_free_power_dongle_lost_clear") for act in _fpa[aid]["actions"] if "action" in act)
+      and "            - ALR_FREE_POWER_DONGLE_LOST\n" in FILES["ecco_alert_scripts"])
+check("FPL: the Dump alarm and its clear automation are untouched by the twin (same triggers, same text, same timeout)",
+      _fpa["ecco_alert_dump_dongle_lost"]["actions"][0]["timeout"] == "00:05:00" and _fpa["ecco_alert_dump_dongle_lost"]["actions"][-1]["data"]["text"] == DL_TEXT and _fpa["ecco_alert_dump_dongle_lost"]["actions"][-1]["data"]["level"] == "ALARM"
+      and len(_fpa["ecco_alert_dump_dongle_lost"]["triggers"]) == 3 and _fpa["ecco_alert_dump_dongle_lost_clear"]["actions"][0]["data"]["event"] == "CLEAR")
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------- [15] DEF-R3-RL
+T.section("15 DEF-R3-RL: the readiness-lost WARN stays quiet in the normal day and night, and still warns for a real lapse (fail-safe)")
+# The readiness reads NOT_READY with the one blocker PLAN_INVALID at every minute outside the charging window, and NOT_READY again in the middle of every unattended night (while the lease holds register 230 below
+# normal the firmware live match and the recovery manager read off). Both are the normal day and the normal night. sensor.ecco_gentle_tonight (ecco_gentle_nightly.yaml, a package of another lane that is NOT
+# loaded here: the sensor is modelled by writing its state) reads READY or IDLE then, and the dongle's lease flag reads on during the lease. The agreed line (INTERFACE.md section 2.5 of the gentle-ha lane, as
+# corrected by its fixer) is pinned byte for byte, behaviour is driven over every case, and each clause is proven by a mutant that the facts must lose.
+RL_TONIGHT, RL_LEASE, RL_ALLOWED = "sensor.ecco_gentle_tonight", f"binary_sensor.{D}_gentle_charge_active", "input_boolean.ecco_gentle_unattended_allowed"
+RL_AGREED_STATE = ("{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' "
+                   "and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') }}")
+
+
+def _rl_sensor(doc):
+    hits = [x for x in doc["template"][0]["binary_sensor"] if x.get("name") == "ECCO Alert Cond Readiness Lost"]
+    assert len(hits) == 1, len(hits)
+    return hits[0]
+
+
+check("DEF-R3-RL: the readiness-lost condition is exactly the agreed line (allowed, readiness not UNATTENDED_READY, tonight not READY or IDLE, lease flag not on)",
+      _rl_sensor(DOCS["ecco_alerts"])["state"] == RL_AGREED_STATE, str(_rl_sensor(DOCS["ecco_alerts"])["state"])[:300])
+check("DEF-R3-RL: the sensor keeps its key ALR_READINESS_LOST, its level WARN (never lowered or raised), its 10 minute delay and its 30 s clear delay",
+      _rl_sensor(DOCS["ecco_alerts"])["attributes"]["key"] == "ALR_READINESS_LOST" and _rl_sensor(DOCS["ecco_alerts"])["attributes"]["level"] == "WARN"
+      and _rl_sensor(DOCS["ecco_alerts"])["delay_on"] == "00:10:00" and _rl_sensor(DOCS["ecco_alerts"])["delay_off"] == "00:00:30")
+
+
+def rl_raises(tonight, lease, docs=None, allowed="on", rd="NOT_READY", rb="PLAN_INVALID"):
+    """Whole minutes of the model after the owner allowed unattended Gentle with the readiness not ready: the number of RAISE events of ALR_READINESS_LOST. A state of None is left ABSENT (the entity does not exist)."""
+    s = aw_at(W.START, docs)
+    s.advance(65)
+    if tonight is not None:
+        s.set_state(RL_TONIGHT, tonight)
+    if lease is not None:
+        s.set_state(RL_LEASE, lease)
+    s.set_state(RB, rb)
+    s.set_state(RD, rd)
+    s.set_state(RL_ALLOWED, allowed)
+    s.advance(11 * 60 + 5)
+    n = len(ev(s, "ALR_READINESS_LOST", "RAISE"))
+    if docs is None:
+        done(s)
+    return n
+
+
+# (name, tonight, lease, must it warn)
+RL_CASES = (
+    ("tonight READY outside the window (the normal evening), lease off", "READY", "off", False),
+    ("tonight IDLE (no charging window within 12 hours), lease off", "IDLE", "off", False),
+    ("tonight ASKED and the lease running (the middle of the normal night)", "ASKED", "on", False),
+    ("tonight NOT_READY (a real lapse), lease off", "NOT_READY", "off", True),
+    ("tonight ASKED but no lease running (a lapse after the lease of the night)", "ASKED", "off", True),
+    ("tonight sensor unavailable (record unreadable), lease off", "unavailable", "off", True),
+    ("tonight sensor unknown, lease off", "unknown", "off", True),
+    ("tonight sensor missing (the package is not installed), lease off", None, "off", True),
+    ("tonight NOT_READY and the lease flag missing", "NOT_READY", None, True),
+    ("tonight ASKED and the lease flag unavailable (cannot tell)", "ASKED", "unavailable", True),
+    ("tonight ASKED and the lease flag unknown (cannot tell)", "ASKED", "unknown", True),
+    ("tonight NOT_READY while the lease is running (the dongle's own alarms are the real ones then)", "NOT_READY", "on", False),
+)
+
+
+def rl_facts(docs=None, stop_on_loss=False):
+    """{fact: held}. With stop_on_loss the run ends at the first lost fact (a mutant needs to lose only one)."""
+    out = {}
+    for name, t, l, want in RL_CASES:
+        out[name] = (rl_raises(t, l, docs) == 1) == want
+        if stop_on_loss and not out[name]:
+            return out
+    out["unattended Gentle not allowed: no warning in any case (attended use is not a lapse)"] = rl_raises("NOT_READY", "off", docs, allowed="off") == 0
+    if stop_on_loss and not out[list(out)[-1]]:
+        return out
+    out["readiness UNATTENDED_READY: no warning"] = rl_raises("NOT_READY", "off", docs, rd="UNATTENDED_READY", rb="NONE") == 0
+    return out
+
+
+_rl_real = rl_facts()
+for _name, _ok in _rl_real.items():
+    check(f"DEF-R3-RL: {_name}", _ok)
+
+
+def _mut_rl(old, new):
+    d_ = copy.deepcopy(DOCS["ecco_alerts"])
+    sen = _rl_sensor(d_)
+    assert sen["state"].count(old) == 1, old
+    sen["state"] = sen["state"].replace(old, new)
+    return {"ecco_alerts": d_}
+
+
+_RL_TONIGHT_CL = " and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE']"
+_RL_LEASE_CL = " and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')"
+_RL_MUTANTS = {
+    "the tonight clause is missing (the first proposal: the normal evening warns)": _mut_rl(_RL_TONIGHT_CL, ""),
+    "the lease clause is missing (the middle of every unattended night warns)": _mut_rl(_RL_LEASE_CL, ""),
+    "READY is missing from the quiet list": _mut_rl("['READY', 'IDLE']", "['IDLE']"),
+    "IDLE is missing from the quiet list": _mut_rl("['READY', 'IDLE']", "['READY']"),
+    "the tonight clause is turned round (in instead of not in)": _mut_rl(" not in ['READY', 'IDLE']", " in ['READY', 'IDLE']"),
+    "ASKED is added to the quiet list (a lapse after the lease is silent)": _mut_rl("['READY', 'IDLE']", "['READY', 'IDLE', 'ASKED']"),
+    "NOT_READY is added to the quiet list (a real lapse is silent)": _mut_rl("['READY', 'IDLE']", "['READY', 'IDLE', 'NOT_READY']"),
+    "unavailable is added to the quiet list (a missing sensor silences the warning: not fail-safe)": _mut_rl("['READY', 'IDLE']", "['READY', 'IDLE', 'unavailable', 'unknown']"),
+    "the lease clause is turned round (the warning is quiet only while the lease is OFF)": _mut_rl("not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')", "not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'off')"),
+    "the lease clause needs a readable flag (an unavailable flag silences the warning: not fail-safe)": _mut_rl("not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')", "states('binary_sensor.ecco_clock_dongle_gentle_charge_active') == 'off'"),
+    "the allowed clause is missing (attended use warns)": _mut_rl("is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and ", ""),
+}
+for _label, _docs in _RL_MUTANTS.items():
+    _f = rl_facts(_docs, stop_on_loss=True)
+    check(f"DEF-R3-RL negative control: a fact is LOST when {_label} (lost: {[k for k, v in _f.items() if not v][:1]})", not all(_f.values()))
+
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------- [9] never
 T.section("9 never a write to the dongle or the inverter")
 names = sorted({c[1] for c in ALL_CALLS})
-ok_prefix = ("input_text.", "input_boolean.", "input_datetime.", "input_number.", "timer.", "persistent_notification.", "notify.mobile_app_OWNER_PHONE")
-check("across every scenario the only services called are helpers, timers, notifications and the phone", all(n.startswith(ok_prefix) for n in names), str(names))
+ok_prefix = ("input_text.", "input_boolean.", "input_datetime.", "input_number.", "timer.", "persistent_notification.", "notify.mobile_app_OWNER_PHONE", SAVE)
+check("across every scenario the only services called are helpers, timers, notifications, the phone and (H2-RS-01) Home Assistant's own state-file write", all(n.startswith(ok_prefix) for n in names), str(names))
+check("H2-RS-01: the state-file write is the only homeassistant. service of the three packages and it is called only by the latch-persist automation",
+      _re0.findall(r"homeassistant\.[a-z_]+", "\n".join(_re0.sub(r"(?m)^\s*#.*$", "", t) for t in FILES.values())) == [SAVE], str(_re0.findall(r"homeassistant\.[a-z_]+", allt)))
 check("no esphome, button, switch, number or select call in any scenario", not [n for n in names if n.startswith(("esphome", "button", "switch", "number", "select", "script.turn"))])
-check("the model recorded no unregistered service and no template error", True)
+# (until 25 Dec 2026 this check was the constant True; it now reads what the model recorded in every scenario that was closed with done(s))
+check("the model recorded no unregistered service and no template error in any scenario that was closed with done(s)", ALL_MODEL_FAULTS == [], str(ALL_MODEL_FAULTS[:4]))
 
 T.finish()
 if FAILURES:

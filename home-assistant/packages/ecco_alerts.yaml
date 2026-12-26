@@ -23,6 +23,11 @@
 # ALR_IMPORT_ELEVATED (WARN, 20 Dec 2026: the import stayed above 10.5 kW for two minutes, still inside the 11 kW limit; see the import rule below),
 # and two INFO keys that other packages raise through the raise script: ALR_GENTLE_NIGHT (the nightly scheduler, HA-19) and ALR_SCHEDULE_DISARMED (the schedule gate, HA-18).
 # ALR_DRILL is the drill's own key.
+# D10 (25 Dec 2026, spec AUTO_DUMP_SURPLUS_FIRST 6.1; three ALARM keys, each with its own plain-English text, none lowers or replaces an existing level; READ-ONLY: they only call script.ecco_alert_raise):
+#   ALR_DUMP_NOT_ENDED   Dump to Grid is still on more than 15 minutes after the end time the dongle itself publishes (the 5 minute WARN ALR_DUMP_OVERDUE of ecco_session_outcome_alerts.yaml stays)
+#   ALR_DUMP_DONGLE_LOST the dongle has been lost for 5 minutes while a Dump to Grid lease flag was reported on (the persistent notice of ecco_dongle_lost_alert.yaml stays; that package is pinned read-only)
+#   ALR_FREE_POWER_DONGLE_LOST (round 3, 26 Dec 2026) the same for Free Power: lost for 5 minutes while a Free Power lease flag was reported on (ALARM; the persistent notice of ecco_dongle_lost_alert.yaml stays)
+#   ALR_NIGHT_CHARGE_OFF the dongle's baseline-tick-overdue flag (a stop took a cheap-rate Grid tick off and it has not been put back) is still on from noon to midnight: tonight's cheap charge will not run
 #
 # THE IMPORT RULE (owner decision 20 Dec 2026, replacing "10500 W for 10 s"): ALR_IMPORT_HIGH is the owner's 11 kW import line (above 11000 W for 10 s). OWNER DECISION 21 Dec 2026: it raises a
 # WARN, not an ALARM: one high-priority push and a notice, no alarm channel, no hazard latch and no repeat. The inverter's own
@@ -278,16 +283,52 @@ template:
           level: WARN
           text: "Gentle charging was stopped because the house import limit could not be held. It stays stopped for the rest of this lease. Check the inverter display."
 
+      # D10 (25 Dec 2026): a Dump to Grid that did not end. The dongle publishes the end time of its lease as a local time without an offset (read with as_timestamp like the other packages that read it); an end
+      # time that is not a time ("Inactive", "Active - end time unavailable", unknown) never raises it. 15 minutes is three times the 5 minute WARN of ecco_session_outcome_alerts.yaml (kept) and well past the
+      # Dump's own fail-closed bound of 90 s: by then the dongle's own end has not worked, and the sale may still be going on.
+      # The words to the owner name the inverter DISPLAY, not the vendor app: the original Wi-Fi logger stick that served the app was retired (owner, 14 Dec 2026) and ECCO is the only external manager,
+      # so the app has no link to the inverter. The exact menu words of the display are not recorded in the repository: the text names the setting (export mode, Zero Export), not a menu path.
+      - name: ECCO Alert Cond Dump Not Ended
+        unique_id: ecco_alert_cond_dump_not_ended
+        device_class: problem
+        state: >-
+          {%- set ea = states('sensor.ecco_clock_dongle_dump_to_grid_ends_at') -%}
+          {{ is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on') and (ea | regex_match('^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$'))
+             and as_timestamp(ea, 0) > 1000000000 and (as_timestamp(now()) - as_timestamp(ea, 0)) > 900 }}
+        attributes:
+          key: ALR_DUMP_NOT_ENDED
+          level: ALARM
+          text: "Dump to Grid is still running more than 15 minutes after its planned end, so its own stop has not worked. Go to the inverter display now and set the export mode to Zero Export to stop the sale."
+
+      # D10: tonight's cheap charge is switched off. The dongle's baseline-tick-overdue flag (ALR_BASELINE_TICK_OVERDUE, the ALARM that rings 30 minutes after the slot end) means a stop took a cheap-rate Grid tick
+      # off and it has not been put back. If it is STILL on from noon, the tick will not be back before tonight's cheap window: this is the second, louder word for the same fact, with the night in it, so that an
+      # owner who reset the first alarm in the morning is told again while there is still time to act. It reads only that flag and the clock; from midnight the night charge is under way and the alarm above says the rest.
+      # The flag only says that a planned stop owes SOME Grid tick; the dongle's planned-stop record can belong to a daytime commissioning slot, so the text says that tonight's charge MAY not run.
+      - name: ECCO Alert Cond Night Charge Off
+        unique_id: ecco_alert_cond_night_charge_off
+        device_class: problem
+        delay_on: "00:10:00"
+        delay_off: "00:00:30"
+        state: "{{ is_state('binary_sensor.ecco_clock_dongle_ecco_baseline_tick_overdue', 'on') and now().hour >= 12 }}"
+        attributes:
+          key: ALR_NIGHT_CHARGE_OFF
+          level: ALARM
+          text: "A Grid charge tick is still switched off after a stop, so tonight's cheap-rate charge may not run. Open the Recovery panel and check the inverter display before tonight."
+
       # ---- HA-08 (review RC d61ffb4): unattended readiness must not lapse silently ---------------------------------------------------------------
       # Two additions of this package to the catalogue (WARN: one high-priority push and a persistent notice that stays until the cause is gone, no latch, no loop; append-only): the owner allowed unattended Gentle and it is no longer ready for 10 minutes (the legacy
       # inventory record expired after 30 days, a Home Assistant restart restarted the 24 hours of SmartDeye silence, a drill went stale, a latch is set, ...), and the
       # legacy inventory record that unattended Gentle needs is about to expire. Both only inform; they change and press nothing.
+      # ramp25 round 3 (DEF-R3-RL): the readiness reads NOT_READY with the one blocker PLAN_INVALID at every minute outside the charging window (no Grid slot contains now) and, while a Gentle lease holds
+      # register 230 below normal, the firmware live match and the recovery manager read off. Both are the NORMAL day and the NORMAL night, not a lapse. So the warning stays quiet while
+      # sensor.ecco_gentle_tonight reads READY or IDLE (that sensor lists every OTHER readiness blocker, so a real lapse still reads NOT_READY there) and while the dongle reports the Gentle charge running.
+      # Fail-safe: a missing, unknown or unavailable tonight sensor or lease flag is not in the quiet list, so the old behaviour (the warning) stays possible. Nothing here ever loosens a start gate.
       - name: ECCO Alert Cond Readiness Lost
         unique_id: ecco_alert_cond_readiness_lost
         device_class: problem
         delay_on: "00:10:00"
         delay_off: "00:00:30"
-        state: "{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' }}"
+        state: "{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') }}"
         attributes:
           key: ALR_READINESS_LOST
           level: WARN
@@ -785,6 +826,189 @@ automation:
           entity: "{{ trigger.entity_id }}"
           mode: "{{ 'RAISE' if trigger.id == 'raise' else 'CLEAR' }}"
 
+  # ---- D10: a Dump that did not end, and tonight's cheap charge switched off --------------------------------------------------------------------------------
+  - id: ecco_alert_dump_night
+    alias: "ECCO ALERT - Dump to Grid did not end, tonight's cheap charge is switched off"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: &dump_night_conditions
+          - binary_sensor.ecco_alert_cond_dump_not_ended
+          - binary_sensor.ecco_alert_cond_night_charge_off
+        to: "on"
+        id: raise
+      - trigger: state
+        entity_id: *dump_night_conditions
+        from: "on"
+        to: "off"
+        id: clear
+    actions:
+      - action: script.ecco_alert_from_condition
+        data:
+          entity: "{{ trigger.entity_id }}"
+          mode: "{{ 'RAISE' if trigger.id == 'raise' else 'CLEAR' }}"
+
+  # ---- D10: the dongle is lost while a Dump to Grid lease is reported on ----------------------------------------------------------------------------------------
+  # The same rule as ecco_dongle_lost_alert.yaml (which keeps its persistent notice and its read-only pins), for the Dump only and with the phone alarm: every trigger is a change FROM A POSITIVE READING
+  # (a Dump flag on to unavailable, or telemetry on to off or unavailable while a Dump flag still reads on); the 5 minutes end early when the dongle is BACK (telemetry on and no Dump flag unavailable or
+  # unknown) or the Dump is reported over (all three flags readable and off). Nothing runs at a start, a reload or a reconnect and a countdown dies with a restart (the stated limit of that package).
+  # The alarm needs the 5 minutes because a flap or a dongle reboot is shorter (about 70 s measured) and the generic ALR_DONGLE_UNAVAILABLE already rings after 60 s: this one says WHAT may be going on.
+  - id: ecco_alert_dump_dongle_lost
+    alias: "ECCO ALERT - the dongle is lost while Dump to Grid was running (phone alarm)"
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id:
+          - binary_sensor.ecco_clock_dongle_dump_to_grid_active
+          - binary_sensor.ecco_clock_dongle_dump_to_grid_operation_in_progress
+          - binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid
+        to: "unavailable"
+        id: flag_lost
+      - trigger: state
+        entity_id: binary_sensor.ecco_clock_dongle_telemetry_online
+        to: "off"
+        id: telemetry_off
+      - trigger: state
+        entity_id: binary_sensor.ecco_clock_dongle_telemetry_online
+        to: "unavailable"
+        id: telemetry_gone
+    conditions:
+      - condition: template
+        value_template: >-
+          {%- set dgl = ['binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'binary_sensor.ecco_clock_dongle_dump_to_grid_operation_in_progress', 'binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid'] -%}
+          {%- set n = namespace(on=false) -%}
+          {%- for e in dgl -%}{%- if is_state(e, 'on') -%}{%- set n.on = true -%}{%- endif -%}{%- endfor -%}
+          {%- set was = trigger.from_state.state if trigger.from_state is not none else '' -%}
+          {%- if trigger.id == 'flag_lost' -%}{{ was == 'on' }}
+          {%- else -%}{{ was == 'on' and n.on }}
+          {%- endif -%}
+    actions:
+      - wait_template: >-
+          {%- set dgl = ['binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'binary_sensor.ecco_clock_dongle_dump_to_grid_operation_in_progress', 'binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid'] -%}
+          {%- set n = namespace(off=0, lost=0) -%}
+          {%- for e in dgl -%}{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- if states(e) in ['unavailable', 'unknown'] -%}{%- set n.lost = n.lost + 1 -%}{%- endif -%}{%- endfor -%}
+          {{ (is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'on') and n.lost == 0) or n.off == 3 }}
+        timeout: "00:05:00"
+        continue_on_timeout: true
+      - condition: template
+        value_template: >-
+          {%- set dgl = ['binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'binary_sensor.ecco_clock_dongle_dump_to_grid_operation_in_progress', 'binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid'] -%}
+          {%- set n = namespace(off=0) -%}
+          {%- for e in dgl -%}{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- endfor -%}
+          {{ not is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'on') and n.off != 3 }}
+      - action: script.ecco_alert_raise
+        data:
+          key: ALR_DUMP_DONGLE_LOST
+          level: ALARM
+          text: "The dongle has been lost for 5 minutes during Dump to Grid, so its own stop may not work and the sale may go on. Go to the inverter display now and set the export mode to Zero Export."
+          source: automation.ecco_alert_dump_dongle_lost
+          event: RAISE
+
+  - id: ecco_alert_dump_dongle_lost_clear
+    alias: "ECCO ALERT - the dongle is back after Dump to Grid was lost (clear)"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.ecco_clock_dongle_telemetry_online
+        to: "on"
+    conditions:
+      # only when it is listed: no CLEAR event for every reconnect (a CLEAR changes no latch; only the owner's reset does)
+      - condition: template
+        value_template: "{{ ';DUMP_DONGLE_LOST;' in (';' ~ states('input_text.ecco_alert_keys') ~ ';') }}"
+    actions:
+      - action: script.ecco_alert_raise
+        data:
+          key: ALR_DUMP_DONGLE_LOST
+          level: ALARM
+          text: "The dongle reports again."
+          source: automation.ecco_alert_dump_dongle_lost_clear
+          event: CLEAR
+
+  # ---- round 3 (26 Dec 2026, DEFECTS_FOUND item 3): the same alarm for FREE POWER ---------------------------------------------------------------------------------
+  # A text copy of the Dump rule above with the three Free Power lease flags (free_power_active, ..._operation_in_progress, ..._snapshot_valid): every trigger is a change FROM A POSITIVE READING, the 5 minutes end
+  # early when the dongle is BACK or the lease is reported over (all three flags readable and off), nothing runs at a start, a reload or a reconnect and a countdown dies with a restart. A dongle lost during Free
+  # Power otherwise gave only the persistent notice of ecco_dongle_lost_alert.yaml and the generic ALR_DONGLE_UNAVAILABLE after 60 s; this one says WHAT may be going on (the grid charge in every slot may go on) and
+  # what to do (the same words as the persistent notice of ecco_dongle_lost_alert.yaml: put your usual time-of-use table back, at the inverter display; unticking Grid would also switch off tonight's cheap charge). The wording is the build's own proposal and is NOT owner-approved. READ-ONLY: it only calls
+  # script.ecco_alert_raise. The Dump alarm above is unchanged and does not fire for a Free Power loss, nor this one for a Dump loss.
+  - id: ecco_alert_free_power_dongle_lost
+    alias: "ECCO ALERT - the dongle is lost while Free Power was running (phone alarm)"
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id:
+          - binary_sensor.ecco_clock_dongle_free_power_active
+          - binary_sensor.ecco_clock_dongle_free_power_operation_in_progress
+          - binary_sensor.ecco_clock_dongle_free_power_snapshot_valid
+        to: "unavailable"
+        id: flag_lost
+      - trigger: state
+        entity_id: binary_sensor.ecco_clock_dongle_telemetry_online
+        to: "off"
+        id: telemetry_off
+      - trigger: state
+        entity_id: binary_sensor.ecco_clock_dongle_telemetry_online
+        to: "unavailable"
+        id: telemetry_gone
+    conditions:
+      - condition: template
+        value_template: >-
+          {%- set fpl = ['binary_sensor.ecco_clock_dongle_free_power_active', 'binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'binary_sensor.ecco_clock_dongle_free_power_snapshot_valid'] -%}
+          {%- set n = namespace(on=false) -%}
+          {%- for e in fpl -%}{%- if is_state(e, 'on') -%}{%- set n.on = true -%}{%- endif -%}{%- endfor -%}
+          {%- set was = trigger.from_state.state if trigger.from_state is not none else '' -%}
+          {%- if trigger.id == 'flag_lost' -%}{{ was == 'on' }}
+          {%- else -%}{{ was == 'on' and n.on }}
+          {%- endif -%}
+    actions:
+      - wait_template: >-
+          {%- set fpl = ['binary_sensor.ecco_clock_dongle_free_power_active', 'binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'binary_sensor.ecco_clock_dongle_free_power_snapshot_valid'] -%}
+          {%- set n = namespace(off=0, lost=0) -%}
+          {%- for e in fpl -%}{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- if states(e) in ['unavailable', 'unknown'] -%}{%- set n.lost = n.lost + 1 -%}{%- endif -%}{%- endfor -%}
+          {{ (is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'on') and n.lost == 0) or n.off == 3 }}
+        timeout: "00:05:00"
+        continue_on_timeout: true
+      - condition: template
+        value_template: >-
+          {%- set fpl = ['binary_sensor.ecco_clock_dongle_free_power_active', 'binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'binary_sensor.ecco_clock_dongle_free_power_snapshot_valid'] -%}
+          {%- set n = namespace(off=0) -%}
+          {%- for e in fpl -%}{%- if is_state(e, 'off') -%}{%- set n.off = n.off + 1 -%}{%- endif -%}{%- endfor -%}
+          {{ not is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'on') and n.off != 3 }}
+      - action: script.ecco_alert_raise
+        data:
+          key: ALR_FREE_POWER_DONGLE_LOST
+          level: ALARM
+          text: "The dongle has been lost for 5 minutes during Free Power, so its own stop may not work and the grid charge may go on. Go to the inverter display now and put your usual time-of-use table back."
+          source: automation.ecco_alert_free_power_dongle_lost
+          event: RAISE
+
+  - id: ecco_alert_free_power_dongle_lost_clear
+    alias: "ECCO ALERT - the dongle is back after Free Power was lost (clear)"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.ecco_clock_dongle_telemetry_online
+        to: "on"
+    conditions:
+      # only when it is listed: no CLEAR event for every reconnect (a CLEAR changes no latch; only the owner's reset does)
+      - condition: template
+        value_template: "{{ ';FREE_POWER_DONGLE_LOST;' in (';' ~ states('input_text.ecco_alert_keys') ~ ';') }}"
+    actions:
+      - action: script.ecco_alert_raise
+        data:
+          key: ALR_FREE_POWER_DONGLE_LOST
+          level: ALARM
+          text: "The dongle reports again."
+          source: automation.ecco_alert_free_power_dongle_lost_clear
+          event: CLEAR
+
   # ---- WARN repeat: every 5 minutes while a WARN condition still holds -------------------------------------------------------------------------------
   - id: ecco_alert_warn_repeat
     alias: "ECCO ALERT - repeat WARN alerts every 5 minutes while the condition holds"
@@ -1152,10 +1376,46 @@ automation:
           t: "{{ as_timestamp(now()) | int(0) }}"
           by: "{{ trigger.event.data.get('device_id', 'phone') if trigger.event.data is mapping else 'phone' }}"
 
+  # ---- H2-RS-01 (25 Dec 2026): the alert latches reach the disk when they change --------------------------------------------------------------------------
+  # Home Assistant writes its restored-state file (core.restore_state) at a graceful stop and every 15 minutes. After a HARD KILL (a power cut) the four latch helpers came back as they were at the
+  # LAST write (measured in the isolated Home Assistant, restart suite section C): a latch raised after it was lost (an event alert with no condition sensor behind it leaves no trace) and a latch the
+  # owner had already reset could come back on. This automation asks Home Assistant to write that file one second after any latch changes, on or off (several changes inside the second give ONE write), so
+  # the stored copy is never more than about a second behind. The ONLY service is homeassistant.save_persistent_states: it writes Home Assistant's own state file and nothing of ours, and it is called
+  # with continue_on_error; nothing else waits for it, so a failure here changes no alert. It never clears or sets a latch. The second half of the fix is in the start-up resync below (an
+  # acknowledged alert whose condition is still on turns its latch on again, from the dongle's own state). STATED LIMIT: a kill inside the one second, or an event alert with no condition behind it
+  # that is raised and killed within that second, is still lost.
+  # THE OWNER'S PERMISSIONS ARE WRITTEN THE SAME WAY (found in the same run: the stored copy is just as old for them): the commissioning session, the unattended Gentle allowance, the Gentle
+  # automation switch and the two one-shot schedule arms. An allowance the owner switched OFF could otherwise come back ON after a power cut (the dangerous direction); one switched on
+  # could come back off. The automation only names them: it never writes them, and a package that is not installed simply never changes its helper.
+  - id: ecco_alert_latch_persist
+    alias: "ECCO ALERT - write the alert latches and the owner's permissions to disk when one changes (power-cut safe)"
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id:
+          - input_boolean.ecco_alert_deadman_latched
+          - input_boolean.ecco_alert_hazard_latched
+          - input_boolean.ecco_alert_supervisor_latched
+          - input_boolean.ecco_alert_recovery_latched
+          - input_boolean.ecco_commissioning_session
+          - input_boolean.ecco_gentle_unattended_allowed
+          - input_boolean.ecco_gentle_automation_enabled
+          - input_boolean.ecco_free_power_schedule_armed
+          - input_boolean.ecco_dump_to_grid_schedule_armed
+        to:
+          - "on"
+          - "off"
+    actions:
+      - delay: "00:00:01"
+      - action: homeassistant.save_persistent_states
+        continue_on_error: true
+
   # ---- HA-274: look again 60 s after Home Assistant starts and after an automation reload ------------------------------------------------------------------
   # Persistent notifications live in memory and an edge can be missed while Home Assistant is down: re-raise every alert whose condition is on, dismiss the notices of
   # those that are off, and re-arm the runner timers with the 60 s grace when a session is open. HA-12: an alert that was raised AND acknowledged before the restart
-  # (its key was listed and the acknowledgement is newer than the last raise) comes back as its notice and its key only, without a new critical push or loop. A drill
+  # (its key was listed and the acknowledgement is newer than the last raise) comes back as its notice and its key only, without a new critical push or loop. H2-RS-01 (25 Dec 2026): for an ALARM or CRITICAL
+  # the latch of its family is turned ON again at the same moment, from the dongle's own state (the condition reads on now), because after a hard kill the stored copy of the latch can be older than the
+  # alert; this only ever turns a latch on, it never clears one (a latch the dongle's condition still holds is therefore never lost, and only the owner's reset clears it). A drill
   # never survives a restart: the drill label is cleared here (HA-01).
   - id: ecco_alert_ha_start_resync
     alias: "ECCO ALERT - resync 60 s after Home Assistant starts or automations reload"
@@ -1200,6 +1460,8 @@ automation:
             - binary_sensor.ecco_alert_cond_inventory_expiring
             - binary_sensor.ecco_alert_cond_gentle_stopped
             - binary_sensor.ecco_alert_cond_drill_expiring
+            - binary_sensor.ecco_alert_cond_dump_not_ended
+            - binary_sensor.ecco_alert_cond_night_charge_off
             - binary_sensor.ecco_alert_h1_import_high
             - binary_sensor.ecco_alert_h1b_import_elevated
             - binary_sensor.ecco_alert_h4_dongle_flags

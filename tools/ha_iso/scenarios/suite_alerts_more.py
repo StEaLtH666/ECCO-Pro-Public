@@ -638,6 +638,9 @@ def s_long(c) -> None:
     rec.check("long.ready.early", "not ready for 9 minutes (a flicker or a restart in progress) is not yet a notice", c.events("ALR_READINESS_LOST", since=m) == [], len(c.events("ALR_READINESS_LOST", since=m)))
     time.sleep(max(0.0, 615.0 - (time.time() - t0)))
     got = c.events("ALR_READINESS_LOST", "RAISE", m)
+    # ramp25 round 3 (DEF-R3-RL): once the tonight sensor of the gentle-ha package is installed the warning is quiet while it reads READY or IDLE and while the Gentle charge flag is on. This case holds the supervision
+    # at SUSPECT, which the tonight sensor lists as a blocker (it reads NOT_READY or ASKED, never READY or IDLE) with the lease flag off, so the warning must still be raised; the readings are recorded for a later reader.
+    rec.note(f"readiness lost case: sensor.ecco_gentle_tonight reads {lab.state('sensor.ecco_gentle_tonight')!r} (absent or unknown before the package is installed), the Gentle charge flag reads {lab.state(dz('binary_sensor', 'gentle_charge_active'))!r}")
     rec.check("long.ready.raise", "not ready for 10 minutes while unattended Gentle is allowed raises ONE WARN (a high-priority push, a persistent notice, wording rules hold)", len(got) == 1 and got[0]["data"]["level"] == "WARN"
               and text_problems(got[0]["data"]["text"]) == [] and c.notice("ALR_READINESS_LOST") is not None, [g["data"] for g in got][:1])
     rep = c.events("ALR_DEADMAN_PRE", "REPEAT", m)
@@ -989,3 +992,109 @@ def s_import(c) -> None:
                   lab.state(IMP_H1B) == "off" and "IMPORT_ELEVATED" not in c3.keys() and c3.only_latch(None) and not [p for p in c3.pushes(m) if "IMPORT_ELEVATED" in str(p.get("title"))],
                   (lab.state(IMP_H1B), c3.keys(), [((x["data"] or {}).get("event")) for x in ev3]))
         c3.clean()
+
+
+def s_outcome(c) -> None:
+    """HF-4-R2 (25 Dec 2026) on the REAL engine: the restore-owed sensor of the session outcome package reads its OWN published state. A refused Start ("REJECTED - Free Power already
+    active", which the dongle leaves over a stuck restore status and, in a lockout, never rewrites) must keep a notice that already stands, and must never start one. The offline model is
+    recalled behaviour; this section is the first run of that package on a real core (the self-reading template, its 10 minute delay_on and its 30 s delay_off). Free Power only (the Dump
+    sensor is the same text with the Dump words); takes about 17 minutes of real time because the owed notice needs 10 minutes of a stuck status."""
+    lab, rec = c.lab, c.rec
+    rec.section("outcome the restore-owed sensor reads its own state: a refused Start keeps a standing notice and never starts one (HF-4-R2)")
+    key = "ALR_FREE_POWER_RESTORE_OWED"
+    owed = "binary_sensor.ecco_session_outcome_free_power_restore_owed"
+    st, sn = dz("sensor", "free_power_status"), dz("binary_sensor", "free_power_snapshot_valid")
+    stuck = "OPERATOR DECISION REQUIRED - automatic recovery is blocked; Review Live State before retrying"
+    already = "REJECTED - Free Power already active"
+    put_back = "RESTORED OK - original inverter settings verified"
+
+    def hold(pairs, secs, until=None, every=10.0) -> bool:
+        """Write the raw states again every `every` s (an identical value is no state change) for `secs` s, or until `until()` holds; True if it held."""
+        t0 = time.time()
+        while True:
+            for e, v in pairs:
+                lab.set_raw(e, v)
+            if until is not None and until():
+                return True
+            if time.time() - t0 >= secs:
+                return bool(until()) if until is not None else False
+            time.sleep(every)
+
+    c.clean()
+    # MEASURED 25 Dec 2026 (run defectso): a template sensor with a delay reads unknown, not off, until its first delayed render on the real core; the offline model reads off at once. Never on is the point.
+    rec.check("outcome.exists", "the restore-owed sensor of Free Power exists on the real engine and does not read on (a delayed template sensor may read unknown until its first render)", lab.state(owed) in ("off", "unknown"), lab.state(owed))
+    m = c.mark()
+    hold([(sn, "on"), (st, already)], 80.0)
+    rec.check("outcome.never", "the refusal text alone with a held snapshot starts nothing: after 80 s the sensor reads off and no event of the key exists", lab.state(owed) == "off" and not c.events(key, since=m), (lab.state(owed), len(c.events(key, since=m))))
+    got_on = hold([(sn, "on"), (st, stuck)], 700.0, until=lambda: lab.state(owed) == "on")
+    got = c.wait_event(key, "RAISE", m, 20)
+    rec.check("outcome.raise", "a stuck restore status with the snapshot held turns the sensor on after 10 minutes and raises ONE WARN", got_on and len(got) == 1 and (got[0]["data"] or {}).get("level") == "WARN", (lab.state(owed), len(got)))
+    hold([(sn, "on"), (st, already)], 100.0)
+    rec.check("outcome.kept", "a Start pressed while the lease is active (the status REJECTED - Free Power already active) keeps the standing notice: the sensor still reads on after 100 s, no CLEAR, not raised twice",
+              lab.state(owed) == "on" and not c.events(key, "CLEAR", m) and len(c.events(key, "RAISE", m)) == 1 and c.notice(key) is not None, (lab.state(owed), len(c.events(key, "CLEAR", m)), len(c.events(key, "RAISE", m))))
+    # DEF-R2 and DEF-R3 (review round 4; BUILT, NOT YET RUN on the engine): another refusal text and a dropped link keep a notice that stands (the firmware does not rewrite the status after a refused press)
+    hold([(sn, "on"), (st, "REJECTED - another inverter write is active")], 80.0)
+    rec.check("outcome.kept2", "another refusal text (REJECTED - another inverter write is active) keeps the standing notice too: still on after 80 s, no CLEAR, not raised twice",
+              lab.state(owed) == "on" and not c.events(key, "CLEAR", m) and len(c.events(key, "RAISE", m)) == 1, (lab.state(owed), len(c.events(key, "CLEAR", m)), len(c.events(key, "RAISE", m))))
+    lab.set_raw(sn, "unavailable")
+    lab.set_raw(st, "unavailable")
+    time.sleep(60.0)                         # longer than the sensor's 30 s delay_off
+    rec.check("outcome.drop", "the snapshot flag and the status unavailable for 60 s (a dropped link) keep the standing notice: the sensor still reads on, no CLEAR, not raised twice",
+              lab.state(owed) == "on" and not c.events(key, "CLEAR", m) and len(c.events(key, "RAISE", m)) == 1 and c.notice(key) is not None, (lab.state(owed), len(c.events(key, "CLEAR", m)), len(c.events(key, "RAISE", m))))
+    hold([(sn, "on"), (st, already)], 60.0)
+    rec.check("outcome.back", "the link is back with the refusal text and the snapshot held: the notice still stands (no CLEAR, one RAISE)",
+              lab.state(owed) == "on" and not c.events(key, "CLEAR", m) and len(c.events(key, "RAISE", m)) == 1, (lab.state(owed), len(c.events(key, "CLEAR", m)), len(c.events(key, "RAISE", m))))
+    lab.set_raw(sn, "off")
+    lab.set_raw(st, put_back)
+    cl = c.wait_event(key, "CLEAR", m, 90)
+    rec.check("outcome.clear", "when the snapshot is gone and the restore is done the sensor reads off and the notice is cleared (CLEAR once)", len(cl) == 1 and lab.state(owed) == "off" and c.notice(key) is None, (len(cl), lab.state(owed)))
+    lab.set_raw(st, "Inactive")
+    c.clean()
+
+
+def s_d10(c) -> None:
+    """D10 (25 Dec 2026) on the REAL engine, review round 4: ALR_DUMP_DONGLE_LOST. BUILT, NOT YET RUN on the engine (no isolated run was allowed in the lane that wrote it): the first run may need its levers
+    adjusted (a raw write on a simulator-backed entity stands only until the simulator writes it again, so every write is repeated every 10 s). The Dump flags read on, then ONLY the telemetry flag goes
+    unavailable (the telemetry_gone trigger): nothing for 4 minutes, ONE ALARM after 5 (the agreed text, the hazard latch, a critical push, a notice), a CLEAR when the dongle is back with the latch left for the owner.
+    The other two D10 alarms: ALR_DUMP_NOT_ENDED is the case dump_not_ended of section cat (about 2 minutes); ALR_NIGHT_CHARGE_OFF needs the engine clock to be past noon (the lab clock is 02:10) and a 10 minute delay,
+    so it stays covered by the offline model only. About 7 minutes of real time."""
+    lab, rec = c.lab, c.rec
+    rec.section("d10 the dongle lost while Dump to Grid reads on: ONE alarm after 5 minutes, cleared when it is back (ALR_DUMP_DONGLE_LOST)")
+    key = "ALR_DUMP_DONGLE_LOST"
+    dga, dgo, dgs = dz("binary_sensor", "dump_to_grid_active"), dz("binary_sensor", "dump_to_grid_operation_in_progress"), dz("binary_sensor", "dump_to_grid_snapshot_valid")
+    tel = dz("binary_sensor", "telemetry_online")
+    lvl, want, fam, _kind = APPROVED[key]
+
+    def hold(pairs, secs, until=None, every=10.0) -> bool:
+        t0 = time.time()
+        while True:
+            for e, v in pairs:
+                lab.set_raw(e, v)
+            if until is not None and until():
+                return True
+            if time.time() - t0 >= secs:
+                return bool(until()) if until is not None else False
+            time.sleep(every)
+
+    c.clean()
+    up = [(tel, "on"), (dga, "on"), (dgo, "off"), (dgs, "off")]
+    hold(up, 12.0, every=4.0)
+    m = c.mark()
+    lost = [(tel, "unavailable"), (dga, "on"), (dgo, "off"), (dgs, "off")]
+    hold(lost, 235.0)
+    rec.check("d10.early", f"{key}: nothing from this alarm before 5 minutes (telemetry unavailable alone, a Dump flag still reads on)", c.events(key, since=m) == [], [(x["data"] or {}).get("event") for x in c.events(key, since=m)])
+    hold(lost, 120.0, until=lambda: bool(c.events(key, "RAISE", m)))
+    got = c.events(key, "RAISE", m)
+    e = (got[0]["data"] or {}) if got else {}
+    rec.check("d10.raise", f"{key}: ONE ALARM after 5 minutes with the agreed text", len(got) == 1 and e.get("level") == lvl and e.get("text") == want, (len(got), e.get("level"), e.get("text")))
+    time.sleep(1.5)
+    rec.check("d10.latch", f"{key}: the {fam} latch is on, a critical push names the alarm and a persistent notice stands", c.latches().get(fam) == "on" and bool(c.pushes(m, level="critical", title_has="DUMP_DONGLE_LOST")) and c.notice(key) is not None,
+              (c.latches(), len(c.pushes(m, level="critical", title_has="DUMP_DONGLE_LOST")), c.notice(key) is not None))
+    m2 = c.mark()
+    hold(up, 40.0, until=lambda: bool(c.events(key, "CLEAR", m2)))
+    cl = c.events(key, "CLEAR", m2)
+    rec.check("d10.clear", f"{key}: when the dongle is back it is CLEARED (event, notice dismissed) and the latch stays for the owner's reset", len(cl) == 1 and c.notice(key) is None and c.latches().get(fam) == "on", (len(cl), c.latches()))
+    lab.try_call("script", "turn_off", {"entity_id": "script.ecco_alert_escalation"})
+    for e2 in (dga, dgo, dgs):
+        lab.set_raw(e2, "off")
+    c.clean()

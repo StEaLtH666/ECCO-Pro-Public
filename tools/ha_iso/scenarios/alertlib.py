@@ -45,6 +45,11 @@ APPROVED = {
     "ALR_BRIDGE_LOST": ("CRITICAL", "The alert bridge stopped reporting, so the runner state is unknown. Check the inverter display and the PC.", "deadman", "ADDED"),
     # 23 Dec 2026 (ramp23, ha-fixes): the WARN that comes before the INFO reminder: from day 23 to day 30 after the last passed drill; {days} is the whole number of days (the oracle examples use 24)
     "ALR_DRILL_EXPIRING": ("WARN", "The alert drill is {days} days old and expires at 30 days, when unattended Gentle charging stops. Run the alert drill again before then.", None, "ADDED"),
+    # 25 Dec 2026 (ramp25, D10): the three phone alarms of the Dump spec 6.1. Each has its own text; none lowers an existing level (the WARN ALR_DUMP_OVERDUE and the ALARM ALR_BASELINE_TICK_OVERDUE stay).
+    # The wording is the build's own proposal (review round 4), NOT yet seen or approved by the owner; it names the inverter display, not the vendor app (the logger stick that served the app was retired)
+    "ALR_DUMP_NOT_ENDED": ("ALARM", "Dump to Grid is still running more than 15 minutes after its planned end, so its own stop has not worked. Go to the inverter display now and set the export mode to Zero Export to stop the sale.", "hazard", "ADDED"),
+    "ALR_DUMP_DONGLE_LOST": ("ALARM", "The dongle has been lost for 5 minutes during Dump to Grid, so its own stop may not work and the sale may go on. Go to the inverter display now and set the export mode to Zero Export.", "hazard", "ADDED"),
+    "ALR_NIGHT_CHARGE_OFF": ("ALARM", "A Grid charge tick is still switched off after a stop, so tonight's cheap-rate charge may not run. Open the Recovery panel and check the inverter display before tonight.", "hazard", "ADDED"),
 }
 # 23 Dec 2026 (ramp23, ha-fixes): the second text of ALR_RECOVERY_REQUIRED. It is used ONLY while the recovery state is PROTECTING with the reason OWNER_RESTORE and the F4 stop is neither pending, unconfirmed nor unreadable
 # (the restore the owner asked for is just starting; the level stays ALARM); every other case keeps the contract text above, word for word. Same wording rules as every text of the table.
@@ -65,6 +70,25 @@ def text_problems(text: str, limit: int = 200) -> list[str]:
     if m:
         out.append(f"advice word {m.group(0)!r}")
     return out
+
+
+# ramp25 round 3 (DEF-R3-NIGHT): the texts of input_text.ecco_nightly_last_result. Before the gentle-ha lane ANY non-empty text meant "the night is told". Now a request that is still open leaves an
+# interim text (REQUESTING hh:mm - ... just before the guarded start is asked, WAITING hh:mm - ... during the 5 minute wait of the single retry; ASKED is accepted as interim too, for the tonight
+# sensor's word for a window that was already attempted) and the final text follows (STARTED, SKIPPED ..., FINISHED, ENDED ...). A suite that waits for the result must wait for a FINAL text, and
+# a skip told by the once-only notice has two reasons: SKIPPED MISSED (the due time passed before the first trusted time) and SKIPPED INTERRUPTED (Home Assistant restarted inside a request).
+NIGHTLY_OPEN_PREFIXES = ("REQUESTING", "WAITING", "ASKED")
+NIGHTLY_TOLD_SKIP_PREFIXES = ("SKIPPED MISSED", "SKIPPED INTERRUPTED")
+
+
+def nightly_text_final(res) -> bool:
+    """True when the helper holds a text that tells how tonight's request ended; False for nothing yet (None, empty, unknown, unavailable) and for an interim text of a request that is still open."""
+    r = str(res if res is not None else "").strip()
+    return r not in ("", "None", "unknown", "unavailable") and not r.startswith(NIGHTLY_OPEN_PREFIXES)
+
+
+def nightly_skip_told(res) -> bool:
+    """True when the text is the once-only notice of a night that was not requested (SKIPPED MISSED or SKIPPED INTERRUPTED)."""
+    return str(res if res is not None else "").startswith(NIGHTLY_TOLD_SKIP_PREFIXES)
 
 
 def push_class(call: dict) -> str:

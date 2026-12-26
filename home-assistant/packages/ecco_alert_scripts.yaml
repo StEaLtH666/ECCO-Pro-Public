@@ -55,7 +55,7 @@ script:
       producer:
         description: "SUPERVISOR, WATCHDOG, BRIDGE, HA_DEADMAN, PC_OBSERVER, DRILL or HA_ECCO (default)."
       quiet:
-        description: "true re-lists the key and re-posts its persistent notice only (no push, no loop): used by the start-up resync for an alert the owner had already acknowledged (HA-12)."
+        description: "true re-lists the key and re-posts its persistent notice (no push, no loop) and, for an ALARM or CRITICAL, turns its latch on (only ever on): used by the start-up resync for an alert the owner had already acknowledged (HA-12, H2-RS-01)."
     sequence:
       - variables:
           k: "{{ key | default('') | string | upper }}"
@@ -176,6 +176,15 @@ script:
                 key: "{{ k }}"
                 title: "ECCO ALERT {{ short }}"
                 text: "{{ txt }}"
+          # H2-RS-01 (25 Dec 2026): the start-up resync only re-lists a key whose condition reads ON at this moment (the dongle's own truth), and an ALARM or CRITICAL alert whose condition is on owes its
+          # latch. After a hard kill (a power cut) the latch helper may have come back from an old copy of the restored state with this latch off; it is turned ON here (only ever on, never off).
+          - if:
+              - condition: template
+                value_template: "{{ lv in ['ALARM', 'CRITICAL'] }}"
+            then:
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: "input_boolean.ecco_alert_{{ fam }}_latched"
           - stop: "quiet re-list"
       - choose:
           - conditions:
@@ -473,7 +482,8 @@ script:
 
   # The owner's reset: the ONLY way an alert latch is cleared. It needs the owner's statement that the display was checked and that nothing is charging
   # that should not be, and it refuses while a condition that means "still dangerous" holds (the 11 kW import sensor among them, although its alert is only a WARN since 21 Dec 2026; the 10.5 kW import WARN
-  # ALR_IMPORT_ELEVATED does NOT block a reset, it only has its notice dismissed with the others and is listed again by its own 5 minute repeat while it still holds).
+  # ALR_IMPORT_ELEVATED does NOT block a reset, it only has its notice dismissed with the others and is listed again by its own 5 minute repeat while it still holds). Since 25 Dec 2026 (D10) it also
+  # refuses while a Dump to Grid is still on more than 15 minutes after its planned end (binary_sensor.ecco_alert_cond_dump_not_ended; an absent sensor does not block).
   # It never clears, touches or calls anything of the dongle.
   ecco_alert_reset:
     alias: "ECCO ALERT - owner reset after verification (clears the alert latches only)"
@@ -496,7 +506,8 @@ script:
              and is_state('binary_sensor.ecco_clock_dongle_ecco_recovery_unresolved_fault', 'on') == false
              and is_state('binary_sensor.ecco_alert_h1_import_high', 'off')
              and is_state('binary_sensor.ecco_alert_h4_dongle_flags', 'off')
-             and is_state('binary_sensor.ecco_alert_h5_charging_without_lease', 'off') }}
+             and is_state('binary_sensor.ecco_alert_h5_charging_without_lease', 'off')
+             and not is_state('binary_sensor.ecco_alert_cond_dump_not_ended', 'on') }}
       - if:
           - condition: or
             conditions:
@@ -559,6 +570,10 @@ script:
             - ALR_DUMP_OVERDUE
             - ALR_DONGLE_FLAGS
             - ALR_CHARGE_NO_LEASE
+            - ALR_DUMP_NOT_ENDED
+            - ALR_DUMP_DONGLE_LOST
+            - ALR_FREE_POWER_DONGLE_LOST
+            - ALR_NIGHT_CHARGE_OFF
             - ALR_DRILL
           sequence:
             - action: persistent_notification.dismiss
