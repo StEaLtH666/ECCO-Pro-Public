@@ -92,22 +92,71 @@ def sim_copy(pkg: dict) -> dict:
     return out
 
 
+class _CtxStateObj(S._StateObj):
+    """The state object with its context, as Home Assistant keeps it with the state: who made the call that changed the state (round 9, decision D-11 c, user id of a press)."""
+
+    def __init__(self, state, last_changed, last_updated=None, context=None):
+        super().__init__(state, last_changed, last_updated)
+        self.context = context
+
+
+def _state_obj(w, eid):
+    ctx = getattr(w, "ctx_of", {})
+    return _CtxStateObj(w.states[eid][0], w.changed_at.get(eid, 0.0), w.updated_at.get(eid), ctx.get(eid, {"user_id": None}))
+
+
 def _states_getitem(self, key):
     """`states['domain.object']` as Home Assistant answers it (the state object, or None for an entity that does not exist). The interpreter models only the attribute form."""
     w = self._w
     if isinstance(key, str) and "." in key:
         if key in w.states:
-            return S._StateObj(w.states[key][0], w.changed_at.get(key, 0.0), w.updated_at.get(key))
+            return _state_obj(w, key)
         return None
     raise KeyError(key)
 
 
+def _states_getattr(self, domain):
+    """`states.domain.object`: the interpreter's own answer, with the context of the last state change added to the state object (the lab facts of 26 Dec: a state object keeps the context of the call that
+    changed its state; a no-change write keeps it; an attribute-only rewrite or a restart gives a new state object with a fresh context)."""
+    w = self._w
+    if domain.startswith("_") or not any(e.startswith(domain + ".") for e in w.states):
+        raise AttributeError(domain)
+
+    class _Domain:
+        def __getattr__(inner, obj):
+            eid = f"{domain}.{obj}"
+            return _state_obj(w, eid) if eid in w.states else None
+    return _Domain()
+
+
 S._States.__getitem__ = _states_getitem
+S._States.__getattr__ = _states_getattr
+_ORIG_WORLD_SET = S.World.set
+
+
+def _world_set(self, entity_id, state, attrs=None):
+    """The context of each entity's last state change (world.ctx_of), recorded BEFORE the listeners run, from world.state_ctx (a test sets it around a person's call; the default is no user, as for an
+    automation). A write that changes only the attributes makes a new state object with a fresh context (no user); a write that changes nothing keeps the context."""
+    if not hasattr(self, "ctx_of"):
+        self.ctx_of = {}
+    old = self.states.get(entity_id)
+    new = str(state)
+    if old is None or old[0] != new:
+        self.ctx_of[entity_id] = dict(getattr(self, "state_ctx", None) or {"user_id": None})
+    elif attrs is not None and attrs != old[1]:
+        self.ctx_of[entity_id] = {"user_id": None}
+    return _ORIG_WORLD_SET(self, entity_id, state, attrs)
+
+
+S.World.set = _world_set
 
 
 def kill(w: "S.World", entity: str, state: str = "unavailable") -> None:
     """Set a state AND drop its attributes (World.set keeps the old attributes when given an empty dict)."""
     w.states[entity] = (state, {})
+    if not hasattr(w, "ctx_of"):
+        w.ctx_of = {}
+    w.ctx_of[entity] = {"user_id": None}
     w.changed_at[entity] = w.t
     w.updated_at[entity] = w.t
     w.history.append((w.t, entity, state))
@@ -230,6 +279,7 @@ class AutoDongle(S.Dongle):
         self.end_presses: list = []
         self.end_ignored: list = []                  # End presses made while the button was unavailable (Home Assistant skips a service call to an unavailable entity)
         self.button_last: dict = {S.E_PRESS: None, ENDBTN: None}      # the time of each button's last press, kept by Home Assistant's own button entity
+        self.press_user: str | None = None           # the user whose call makes a press of the START button (None: an automation or a script it calls)
         w.set(ENDBTN, "unknown")
         w.set(ENDS_AT, "unknown")
         w.service_handlers["button.press"] = self._press_any
@@ -250,7 +300,15 @@ class AutoDongle(S.Dongle):
             # (round 5, FPD-24: an unavailable button is skipped by the service call, so a press made while the link is down changes nothing)
             if not self.is_offline(self.w.t):
                 self.button_last[S.E_PRESS] = self.w.t
-                self.w.set(S.E_PRESS, S.local_str(self.w.t))
+                # round 9 (decision D-11 c): `press_user` is the Home Assistant user whose call makes the press: a person who started the start script himself (the nested press inherits his user id,
+                # lab fact UID_SCRIPT_BY_HUMAN). None is a press made by an automation, or by a script an automation calls: no user (UID_AUTOMATION, UID_SCRIPT_BY_AUTOMATION).
+                saved = getattr(self.w, "state_ctx", None)
+                if self.press_user is not None:
+                    self.w.state_ctx = {"user_id": self.press_user}
+                try:
+                    self.w.set(S.E_PRESS, S.local_str(self.w.t))
+                finally:
+                    self.w.state_ctx = saved
         return self._press(entity, data)
 
     def _finish(self):
