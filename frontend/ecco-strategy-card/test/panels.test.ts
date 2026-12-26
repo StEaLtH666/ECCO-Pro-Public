@@ -375,6 +375,19 @@ test("Morning report: ASKED inside the answer time is an attempt under way; afte
   lintAll("asked under way", r);
 });
 
+test("Morning report: while Gentle still runs only a recorded start names ECCO; a pending text, a failure or an old start never does", () => {
+  const unknown = { kind: "unknown", word: COPY.morning.whoWords.unknown };
+  const run = (result: string, attempt = AT_NIGHT) => morning({ [ENTITIES.gentle_active]: s("on"), [NIGHTLY.nightly_last_result]: s(result), [NIGHTLY.nightly_last_attempt]: s(attempt) });
+  assert.deepEqual(run("STARTED - x").who, { kind: "ecco", word: COPY.morning.whoWords.ecco });
+  for (const r of ["ASKED - waiting for the answer", "SKIPPED NOT_READY - Gentle was not ready", "GAVE UP for tonight - the request was refused (R_BUS_BUSY)", "BLOCKED R_X - no", "something else"]) {
+    const p = run(r);
+    assert.equal(p.headline, COPY.morning.headlineRunning, r);
+    assert.deepEqual(p.who, unknown, r);
+  }
+  // a start from the night before last, with Gentle running now, is not last night's either
+  assert.deepEqual(run("STARTED - x", epoch("2030-01-13T00:30:00Z")).who, unknown);
+});
+
 test("Morning report: the inverter's own schedule is named only when nothing else explains the night", () => {
   const at = (result: string, now = NOW) => morning({ [NIGHTLY.nightly_last_result]: s(result), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }, cfg("morning"), now);
   const inverter = { kind: "inverter", word: COPY.morning.whoWords.inverter };
@@ -398,6 +411,17 @@ test("Morning report: the inverter's own schedule is named only when nothing els
   assert.equal(replaced.tiles.some((x) => x.key === "window"), false);
 });
 
+test("Morning report: the package speaks of tonight's charge, the report is read the next morning: it says that night's, and a sentence that needed a word swap uses the card's plain sentence", () => {
+  const line = (t: string): string => classifyResult(t).line;
+  assert.equal(line("SKIPPED NOT_READY - Gentle is not ready (NOT_READY), so tonight's Gentle charge was not requested."), "Gentle was not started: Gentle is not ready, so that night's Gentle charge was not requested.");
+  assert.equal(line("SKIPPED BY DESIGN HOLD_BATTERY - tonight Gentle charge was not started (an override is active); no retry"), "Gentle was not started: That night's Gentle charge was not started (an override is active); no retry.");
+  // an override that is called Skip tonight keeps its name: only "tonight's Gentle charge" is the night
+  assert.match(line("SKIPPED OVERRIDE_ACTIVE - A Hold battery or Skip tonight override is active, so tonight's Gentle charge was not requested."), /Skip tonight override is active, so that night's Gentle charge was not requested\.$/);
+  // the recovery latch sentence is rewritten by the word swap into an awkward one: the card's own sentence is used, and it keeps the unreadable case
+  assert.equal(line("SKIPPED RECOVERY_LATCH - The ECCO recovery latch is set or cannot be read, so tonight's Gentle charge was not requested."), "Gentle was not started: A recovery was waiting to be cleared, or its state could not be read.");
+  for (const t of ["SKIPPED NOT_READY - x, so tonight's Gentle charge was not requested.", "SKIPPED BY DESIGN HOLD_BATTERY - tonight Gentle charge was not started"]) assert.doesNotMatch(line(t), /\btonight\b/i, t);
+});
+
 test("Morning report: the codes of the package never reach the screen, and every real failure text passes the Production wording check", () => {
   const texts = [
     "SKIPPED NOT_READY - Gentle is not ready for a scheduled start (UNATTENDED_NOT_READY; blockers LIVE_NOT_MATCH,OWNER_NOT_PRESENT), so tonight's Gentle charge was not requested.",
@@ -407,6 +431,7 @@ test("Morning report: the codes of the package never reach the screen, and every
     "SKIPPED RECOVERY_LATCH - The ECCO recovery latch is set or cannot be read, so tonight's Gentle charge was not requested.",
     "SKIPPED START_SCRIPT_UNAVAILABLE - The guarded Gentle start script is not available or is already running, so tonight's Gentle charge was not requested.",
     "SKIPPED NOT_READY - Gentle is not ready for a scheduled start (NOT_READY; blockers LIVE_NOT_MATCH,OWNER_NOT_PRESENT,PLAN_INV",
+    "BLOCKED R_START_X - the request was refused by R_BUS_BUSY and needs the owner",
   ];
   for (const text of texts) {
     const c = classifyResult(text);
@@ -420,7 +445,7 @@ test("Morning report: the codes of the package never reach the screen, and every
     lintAll(text.slice(0, 30), r);
     assert.match(r.text, /Gentle was not started/);
   }
-  assert.equal(classifyResult(texts[0] as string).line, "Gentle was not started: Gentle is not ready for a scheduled start, so tonight's Gentle charge was not requested.");
+  assert.equal(classifyResult(texts[0] as string).line, "Gentle was not started: Gentle is not ready for a scheduled start, so that night's Gentle charge was not requested.");
   assert.equal(classifyResult(texts[6] as string).line, "Gentle was not started: Gentle is not ready for a scheduled start.", "a bracket cut off by the 250 character limit is dropped");
 });
 

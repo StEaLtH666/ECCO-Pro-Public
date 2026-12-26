@@ -135,7 +135,7 @@ const CODE_WORDS: Readonly<Record<string, string>> = {
   MISSED: "The start time passed before Home Assistant had started.",
   CLOCK_CHANGE: "The window spans a clock change.",
   AUTOMATION_DISABLED: "Gentle automation was switched off.",
-  RECOVERY_LATCH: "A recovery was waiting to be cleared.",
+  RECOVERY_LATCH: "A recovery was waiting to be cleared, or its state could not be read.",
   TIME_NOT_TRUSTED: "The clock was not trusted yet.",
   NOT_READY: "Gentle was not ready.",
   SKIP_TONIGHT: "You had chosen to skip tonight.",
@@ -158,6 +158,9 @@ function withoutCodes(body: string): string {
     .trim();
 }
 
+/** The package words its sentences for the night they are written in ("tonight's Gentle charge"); the report is read the next morning, so they say "that night's". */
+const thatNight = (t: string): string => t.replace(/\b([Tt])onight(?:'s)?(?= Gentle charge)/g, (_m: string, c: string) => `${c === "T" ? "That" : "that"} night's`);
+
 export function classifyResult(text: string): ResultClass {
   const t = clean(text, 250);
   const up = t.toUpperCase();
@@ -167,9 +170,11 @@ export function classifyResult(text: string): ResultClass {
   const notBySchedule = byDesign || (code !== null && NOT_BY_SCHEDULE.has(code));
   const why = (): string => {
     const k = t.indexOf(" - ");
-    const own = withoutCodes(k >= 0 ? t.slice(k + 3) : "");
+    const own = thatNight(withoutCodes(k >= 0 ? t.slice(k + 3) : ""));
     const worded = productionWords(own);
-    const usable = worded.length > 0 && productionViolations(worded).length === 0;
+    // a sentence that the Production word swap had to rewrite (a technical word in it) is replaced by the card's own plain sentence for the code, when there is one
+    const rewritten = worded !== own && code !== null && CODE_WORDS[code] !== undefined;
+    const usable = worded.length > 0 && !rewritten && productionViolations(worded).length === 0;
     const sentence = usable ? worded : code !== null && CODE_WORDS[code] ? (CODE_WORDS[code] as string) : "";
     if (sentence === "") return "";
     const cut = clean(sentence, 160).replace(/[.]*$/, ".");
