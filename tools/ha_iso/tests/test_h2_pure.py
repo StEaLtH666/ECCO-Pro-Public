@@ -161,6 +161,32 @@ check("the restart suite has the unattended-after-kill section", "unattended_har
 check("the restart suite has the hard-kill sections of H2-RS-01 (a latch kept, and an old copy of a latch turned on again from the dongle) in this order", SRS.SECTIONS.index("hardkill") + 1 == SRS.SECTIONS.index("hardkill_derive") and hasattr(SRS, "s_hardkill_derive"), str(SRS.SECTIONS))
 check("nine mutations are defined and the two new ones name checks of the fallback section", len(RMU.MUTATIONS) == 9 and {m[0] for m in RMU.MUTATIONS} >= {"M8_replace_phrase", "M9_high_water_reset"}, str([m[0] for m in RMU.MUTATIONS]))
 
+print("-- ramp25 round 3: the nightly result texts of the gentle-ha lane (REQUESTING, WAITING, INTERRUPTED) in the suites that wait on input_text.ecco_nightly_last_result")
+NT, NSK = A.nightly_text_final, A.nightly_skip_told
+OPEN_TEXTS = ("REQUESTING 00:30 - ECCO asked the dongle to start the Gentle charge for tonight. No answer is recorded yet; if this text stays, the request did not finish.",
+              "WAITING 00:31 - the first request was refused (NO_HEADROOM); ECCO asks once more 5 minutes later if everything is still fine. If this text stays, that second step did not finish.",
+              "ASKED 00:31 - the request was begun")
+FINAL_TEXTS = ("STARTED 00:31 - the dongle reports the Gentle charge for tonight is running (asked for by the nightly schedule)", "STARTED - the dongle reported the lease active about 5 minutes after the first request was reported refused (NO_HEADROOM); no second request was made",
+               "SKIPPED MISSED - the due time passed before Home Assistant had a trusted time", "SKIPPED INTERRUPTED - Home Assistant restarted while tonight's Gentle charge was being requested, so it was NOT requested again.",
+               "SKIPPED CLOCK_CHANGE - a clock change", "FINISHED 02:40 - the battery reached its target", "ENDED EARLY 01:10 - x", "ENDED 06:30 - x could not confirm", "ENDED NOT SEEN 07:00 - x", "REFUSED NOT_READY - x")
+check("an empty, missing, unknown or unavailable nightly result is not a final text", all(not NT(x) for x in (None, "", "  ", "None", "unknown", "unavailable")))
+check("the interim texts REQUESTING, WAITING and ASKED are not final (a request is still open and its final text follows)", all(not NT(x) for x in OPEN_TEXTS), str([x[:12] for x in OPEN_TEXTS if NT(x)]))
+check("every final text of the night, including SKIPPED INTERRUPTED, is final", all(NT(x) for x in FINAL_TEXTS), str([x[:20] for x in FINAL_TEXTS if not NT(x)]))
+check("SKIPPED MISSED and SKIPPED INTERRUPTED are told skips and nothing else is (not STARTED, not an interim text, not SKIPPED CLOCK_CHANGE, not empty)",
+      NSK(FINAL_TEXTS[2]) and NSK(FINAL_TEXTS[3]) and not any(NSK(x) for x in OPEN_TEXTS + (FINAL_TEXTS[0], FINAL_TEXTS[1], FINAL_TEXTS[4], "", None)))
+RES, ATT = "input_text.ecco_nightly_last_result", "input_text.ecco_nightly_last_attempt"
+_b = {RES: "", ATT: "", "input_number.ecco_x": "1"}
+check("restart suite: a SKIPPED INTERRUPTED notice written by the once-only notice is exempt like SKIPPED MISSED (the two nightly result helpers only)",
+      SRS.diff_helpers(_b, {RES: FINAL_TEXTS[3], ATT: "2026-12-15 00:30:00", "input_number.ecco_x": "1"}) == [] and SRS.diff_helpers(_b, {RES: FINAL_TEXTS[2], ATT: "2026-12-15 00:30:00", "input_number.ecco_x": "1"}) == [])
+check("restart suite: the exemption is not used for an interim text, a lost attempt time, a notice that was already there or any other helper",
+      SRS.diff_helpers(_b, {RES: OPEN_TEXTS[0], ATT: "2026-12-15 00:30:00", "input_number.ecco_x": "1"}) != []
+      and SRS.diff_helpers(_b, {RES: FINAL_TEXTS[3], ATT: "", "input_number.ecco_x": "1"}) != []
+      and SRS.diff_helpers({RES: FINAL_TEXTS[3], ATT: "t", "input_number.ecco_x": "1"}, {RES: FINAL_TEXTS[3] + " changed", ATT: "t", "input_number.ecco_x": "1"}) != []
+      and SRS.diff_helpers(_b, {RES: FINAL_TEXTS[3], ATT: "2026-12-15 00:30:00", "input_number.ecco_x": "2"}) != [])
+_clk_src = (ISO / "scenarios" / "suite_clocks.py").read_text(encoding="utf-8")
+check("the clocks suite waits for a FINAL nightly text in all three loops and no loop ends on any non-empty text any more",
+      _clk_src.count("nightly_text_final(") >= 4 and not re.search(r'nightly_last_result"\)\s+(not )?in \(None, "", "unknown"\)', _clk_src), str(_clk_src.count("nightly_text_final(")))
+
 print("-- the runner")
 rs = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(ISO / "scenarios" / "run_suites.py"), "--list"], capture_output=True, text=True)
 check("run_suites --list names the six suites", rs.returncode == 0 and all(s in rs.stdout for s in ("alerts", "clocks", "scripts", "restart", "recorder", "egress")), rs.stdout + rs.stderr)

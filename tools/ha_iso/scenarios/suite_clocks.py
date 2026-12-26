@@ -19,7 +19,7 @@ import time
 
 import json
 
-from .alertlib import make_ctx, push_class
+from .alertlib import make_ctx, nightly_text_final, push_class
 from .lab import Lab, dz
 
 NAME = "clocks"
@@ -109,7 +109,7 @@ def s_missed(lab: Lab, rec) -> None:
     m = c.mark()
     t0 = time.time()
     while time.time() - t0 < MISSED_TOLD_POLL_S:      # the owner is told 660 s after the due time (00:41:00 for the 00:30 window; ecco_nightly_missed_told), so the poll must outlast that
-        if lab.state("input_text.ecco_nightly_last_result") not in (None, "", "unknown") or lab.state(dz("binary_sensor", "gentle_charge_active")) == "on":
+        if nightly_text_final(lab.state("input_text.ecco_nightly_last_result")) or lab.state(dz("binary_sensor", "gentle_charge_active")) == "on":      # a REQUESTING or WAITING text is not yet the outcome
             break
         time.sleep(2.0)
     waited_s = round(time.time() - t0)
@@ -293,19 +293,20 @@ def _edge(lab: Lab, rec, tag: str) -> None:
     m = c.mark()
     t0 = time.time()
     while time.time() - t0 < MISSED_TOLD_POLL_S:      # a skipped night is told 660 s after the due time (00:41:00 for the 00:30 window; ecco_nightly_missed_told), so the poll must outlast that
-        if lab.state("input_text.ecco_nightly_last_result") not in (None, "", "unknown") or lab.state(dz("binary_sensor", "gentle_charge_active")) == "on":
+        if nightly_text_final(lab.state("input_text.ecco_nightly_last_result")) or lab.state(dz("binary_sensor", "gentle_charge_active")) == "on":      # a REQUESTING or WAITING text is not yet the outcome
             break
         time.sleep(2.0)
     waited_s = round(time.time() - t0)
     time.sleep(8.0)
     res = lab.state("input_text.ecco_nightly_last_result") or ""
     res = "" if res in ("unknown", "unavailable") else res
+    told = nightly_text_final(res)      # an interim text (REQUESTING, WAITING) left standing after the whole wait is NOT the owner being told why not
     started = lab.state(dz("binary_sensor", "gentle_charge_active")) == "on"
     eid = lab.automation("ecco_gentle_nightly_start")
     tr = lab.ha.ws({"type": "trace/list", "domain": "automation", "item_id": "ecco_gentle_nightly_start"}).get("result") or []
     rec.note(f"{tag}: HA start captured {lab.state('input_datetime.ecco_nightly_ha_start')}, clock now {lab.utcnow().strftime('%H:%M:%S')}, started {started}, nightly result {res[:150]!r}, traces " + "; ".join(f"{r['timestamp']['start'][11:19]} {r['script_execution']} {r.get('last_step')}" for r in tr) + f"; readiness {lab.state('sensor.ecco_readiness_gentle')}")
-    rec.check(f"{tag}.outcome", "the outcome is a START or a result text that tells the owner why not, by 00:41 (the designed time, 660 s after the 00:30 due time) and so within this section's wait (an empty result with nothing started after the whole wait is silence)", started or bool(res), (started, res[:100], waited_s))
-    if not (started or res) and waited_s >= MISSED_TOLD_POLL_S:      # only when the owner is STILL not told after the whole wait (the designed telling is at 00:41, 660 s after the due time)
+    rec.check(f"{tag}.outcome", "the outcome is a START or a result text that tells the owner why not, by 00:41 (the designed time, 660 s after the 00:30 due time) and so within this section's wait (an empty result, or an interim REQUESTING or WAITING text that never became a result, with nothing started after the whole wait is silence)", started or told, (started, res[:100], waited_s))
+    if not (started or told) and waited_s >= MISSED_TOLD_POLL_S:      # only when the owner is STILL not told after the whole wait (the designed telling is at 00:41, 660 s after the due time)
         rec.defect("H2-NS-01", "MINOR", "COMMISSION", f"When Home Assistant is NOT RUNNING at the minute the Gentle window opens (down, or still starting: this instance needs about 15 s from start to RUNNING) the nightly automation does not run at all (no trace) and, because the R9 rule never starts a missed night after a restart, it never runs for that night and nothing is started (the R9 rule, correct) but the owner is NOT told by 00:41 (the designed time, 660 s after the 00:30 due time; ecco_nightly_missed_told) nor within the whole {waited_s} s wait of this section: input_text.ecco_nightly_last_result stays empty and no notice or INFO alert says that tonight's Gentle start was skipped (the header: every outcome that is not a normal start is told). The inverter's own cheap-rate charge is not affected. Detected at the start clock " + tag + "; starts 55 s and 25 s earlier give a normal start.", f"clocks suite section {tag} (MEASURED: no trace of the nightly automation, HA start captured after the due time)")
     if "missed" in tag.lower() or "late" in tag.lower():
         rec.check(f"{tag}.missed", "a start after the window opened is a MISSED run: nothing started, and the owner is told", (not started) and "MISSED" in res.upper(), (started, res[:100]))
@@ -489,7 +490,7 @@ def _dst(lab: Lab, rec, tag: str, skipped_label: str, what: str) -> None:
             break
         time.sleep(1.0)
     t_w = time.time()
-    while time.time() - t_w < 400 and (lab.state("input_text.ecco_nightly_last_result") in (None, "", "unknown")):    # the nightly automation waits up to 5 minutes for a readiness that a clock change window may never reach
+    while time.time() - t_w < 400 and not nightly_text_final(lab.state("input_text.ecco_nightly_last_result")):    # the nightly automation waits up to 5 minutes for a readiness that a clock change window may never reach (a REQUESTING or WAITING text is not yet the outcome)
         time.sleep(3.0)
     time.sleep(6.0)
     rec.note(f"{tag}: the nightly result appeared {round(time.time() - t_w)} s after 00:30:05; readiness {lab.state('sensor.ecco_readiness_gentle')} blockers {lab.state('sensor.ecco_readiness_gentle_blockers')}")

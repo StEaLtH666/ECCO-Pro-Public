@@ -72,6 +72,25 @@ def text_problems(text: str, limit: int = 200) -> list[str]:
     return out
 
 
+# ramp25 round 3 (DEF-R3-NIGHT): the texts of input_text.ecco_nightly_last_result. Before the gentle-ha lane ANY non-empty text meant "the night is told". Now a request that is still open leaves an
+# interim text (REQUESTING hh:mm - ... just before the guarded start is asked, WAITING hh:mm - ... during the 5 minute wait of the single retry; ASKED is accepted as interim too, for the tonight
+# sensor's word for a window that was already attempted) and the final text follows (STARTED, SKIPPED ..., FINISHED, ENDED ...). A suite that waits for the result must wait for a FINAL text, and
+# a skip told by the once-only notice has two reasons: SKIPPED MISSED (the due time passed before the first trusted time) and SKIPPED INTERRUPTED (Home Assistant restarted inside a request).
+NIGHTLY_OPEN_PREFIXES = ("REQUESTING", "WAITING", "ASKED")
+NIGHTLY_TOLD_SKIP_PREFIXES = ("SKIPPED MISSED", "SKIPPED INTERRUPTED")
+
+
+def nightly_text_final(res) -> bool:
+    """True when the helper holds a text that tells how tonight's request ended; False for nothing yet (None, empty, unknown, unavailable) and for an interim text of a request that is still open."""
+    r = str(res if res is not None else "").strip()
+    return r not in ("", "None", "unknown", "unavailable") and not r.startswith(NIGHTLY_OPEN_PREFIXES)
+
+
+def nightly_skip_told(res) -> bool:
+    """True when the text is the once-only notice of a night that was not requested (SKIPPED MISSED or SKIPPED INTERRUPTED)."""
+    return str(res if res is not None else "").startswith(NIGHTLY_TOLD_SKIP_PREFIXES)
+
+
 def push_class(call: dict) -> str:
     lv = (((call.get("data") or {}).get("push") or {}).get("interruption-level"))
     return "critical" if lv == "critical" else ("high" if lv == "time-sensitive" else "info")

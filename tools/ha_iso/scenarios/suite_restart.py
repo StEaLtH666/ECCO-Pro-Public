@@ -21,7 +21,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from .alertlib import LATCHES, make_ctx
+from .alertlib import LATCHES, make_ctx, nightly_skip_told
 from .lab import Lab, dz
 
 NAME = "restart"
@@ -77,8 +77,8 @@ def diff_helpers(before: dict, after: dict) -> list:
     # The once-only missed-night notice (automation ecco_nightly_missed_told, the H2-NS-01 fix of 15 Dec) writes these two helpers when the restart falls inside the cheap window after the
     # due time: the owner is told once, quietly, why that night's start did not happen. They are exempt ONLY when the result after the restart is that notice's own text; in every other case
     # (a lost helper, or any other value) they are compared exactly like every other helper.
-    missed_told = (str(after.get("input_text.ecco_nightly_last_result") or "").startswith("SKIPPED MISSED")
-                   and not str(before.get("input_text.ecco_nightly_last_result") or "").startswith("SKIPPED MISSED")      # a notice that was already there must come back as it was
+    missed_told = (nightly_skip_told(after.get("input_text.ecco_nightly_last_result") or "")      # SKIPPED MISSED, or (ramp25) SKIPPED INTERRUPTED: the same once-only notice automation writes both
+                   and not nightly_skip_told(before.get("input_text.ecco_nightly_last_result") or "")      # a notice that was already there must come back as it was
                    and str(after.get("input_text.ecco_nightly_last_attempt") or "") not in ("", "unknown", "unavailable"))      # and the attempt time must really be set
     for k, v in before.items():
         if k.startswith(VOLATILE) or k.endswith(("_ha_start", "_ha_started", "_started_at")):
@@ -104,7 +104,7 @@ def s_quiet(c) -> None:
     facts = after_start(lab, rec, "quiet")
     after = helpers(lab)
     d = diff_helpers(before, after)
-    rec.check("quiet.helpers", f"every ECCO helper ({len(before)}) comes back with the value it had (graceful stop writes the restore state; the captures of the start and the timers excepted, and the two nightly result helpers only when the once-only missed-night notice wrote them: the result then starts SKIPPED MISSED)", not d, [x[0] for x in d][:12])
+    rec.check("quiet.helpers", f"every ECCO helper ({len(before)}) comes back with the value it had (graceful stop writes the restore state; the captures of the start and the timers excepted, and the two nightly result helpers only when the once-only missed-night notice wrote them: the result then starts SKIPPED MISSED or SKIPPED INTERRUPTED)", not d, [x[0] for x in d][:12])
     rec.note("helpers that differ after the graceful restart: " + str(d)[:600])
     rec.note("the two nightly result helpers before / after the graceful restart (shows whether the SKIPPED MISSED exemption was used): " + str([(k, before.get(k), after.get(k)) for k in MISSED_TOLD_HELPERS])[:500])
     rec.check("quiet.spurious", "no alert is raised that is not true at the end of the watch (150 s after RUNNING)", not facts["spurious"], facts["spurious"])
