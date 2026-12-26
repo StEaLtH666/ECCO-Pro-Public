@@ -115,8 +115,8 @@ export interface MorningInput {
 /**
  * Every first word the nightly start writes into its result (ecco_gentle_nightly.yaml):
  *   "STARTED - ..." (started), "SKIPPED <CODE> - ...", "SKIPPED BY DESIGN <CODE> - ...", "GAVE UP for tonight - ...", "FIX INPUT <CODE> - ...", "BLOCKED <CODE> - ..." (not started),
- *   "ASKED hh:mm - ..." (the start is being checked, nothing is asked yet), "REQUESTING hh:mm - ..." (the request is made, no answer yet), "WAITING hh:mm - ..." (the first request was refused,
- *   one more try follows) (all three pending), and the outcome of a night that ran: "FINISHED hh:mm - ...", "ENDED hh:mm - ...", "ENDED EARLY hh:mm - ...", "ENDED NOT SEEN hh:mm - ..." (ended).
+ *   "ASKED hh:mm - ..." (the start is being checked, nothing is asked yet), "REQUESTING hh:mm - ..." (the request is made, no answer yet), "WAITING hh:mm - ... (REASON) ..." (the first try ended
+ *   with a refusal, or with START_FAILED which is a start that was not confirmed; one more try follows) (all three pending), and the outcome of a night that ran: "FINISHED hh:mm - ...", "ENDED hh:mm - ...", "ENDED EARLY hh:mm - ...", "ENDED NOT SEEN hh:mm - ..." (ended).
  * "not_confirmed" is a result after which nobody can say that nothing was started: the package's own words say the start was interrupted, did not complete, or was refused for a reason it could not read.
  * A text that starts with none of them is "other": it is never read as a start.
  */
@@ -126,7 +126,7 @@ export type PendingStage = "checking" | "asked" | "retry";
 export interface ResultClass {
   kind: ResultKind;
   line: string;
-  /** The reason code after the first word (NOT_READY, ALREADY_ACTIVE, ...), or in brackets after GAVE UP, or null. Never printed. */
+  /** The reason code after the first word (NOT_READY, ALREADY_ACTIVE, ...), or in brackets after GAVE UP or WAITING, or null. Never printed. */
   code: string | null;
   /** True when the night was left alone on purpose or because something else already held the inverter: the inverter's own schedule is not shown to be what charged. */
   notBySchedule: boolean;
@@ -222,8 +222,9 @@ export function classifyResult(text: string): ResultClass {
   const up = t.toUpperCase();
   const m = /^(?:SKIPPED BY DESIGN|SKIPPED|FIX INPUT|BLOCKED)\s+([A-Z0-9_]+)/.exec(up);
   const gaveUp = up.startsWith("GAVE UP");
-  // GAVE UP names its reason in brackets: "the request was refused (R_BUS_BUSY) and one retry ..."
-  const bracket = gaveUp ? /\(([A-Z][A-Z0-9_]*)\)/.exec(up) : null;
+  const waiting = up.startsWith("WAITING");
+  // GAVE UP and WAITING name their reason in brackets: "the request was refused (R_BUS_BUSY) and one retry ..."
+  const bracket = gaveUp || waiting ? /\(([A-Z][A-Z0-9_]*)\)/.exec(up) : null;
   const code = m && m[1] ? m[1] : bracket && bracket[1] ? bracket[1] : null;
   const byDesign = up.startsWith("SKIPPED BY DESIGN");
   const notBySchedule = byDesign || (code !== null && NOT_BY_SCHEDULE.has(code));
@@ -254,7 +255,8 @@ export function classifyResult(text: string): ResultClass {
   };
   const pending = (stage: PendingStage): ResultClass => {
     const line = stage === "checking" ? COPY.morning.resultCheckingLate : stage === "asked" ? COPY.morning.resultAsked : COPY.morning.resultRetry;
-    return { kind: "pending", line, code: null, notBySchedule: false, stage };
+    // only the wait for the second try names a reason (the reason of the first try); the card reads it to tell a refusal from a start that was not confirmed (DASH-R3F-1)
+    return { kind: "pending", line, code: stage === "retry" ? code : null, notBySchedule: false, stage };
   };
   if (up.startsWith("STARTED")) return { kind: "started", line: COPY.morning.resultStarted, code: null, notBySchedule: false, stage: null };
   if (ENDED_RE.test(up)) {
@@ -266,7 +268,7 @@ export function classifyResult(text: string): ResultClass {
   // the pending texts of the nightly start: the check (ASKED), the request (REQUESTING) and the wait for the second try (WAITING). None of them is a start, and none is printed as it is.
   if (up.startsWith("ASKED")) return pending("checking");
   if (up.startsWith("REQUESTING")) return pending("asked");
-  if (up.startsWith("WAITING")) return pending("retry");
+  if (waiting) return pending("retry");
   if (up.startsWith("SKIPPED") || up.startsWith("BLOCKED") || up.startsWith("FIX") || gaveUp) return skipped();
   return { kind: "other", line: fill(COPY.morning.resultOther, { text: clean(t, 160) }), code: null, notBySchedule: false, stage: null };
 }
@@ -312,8 +314,11 @@ export function buildMorning(i: MorningInput): MorningModel {
   const recent = attempt !== null && attempt.recent;
   const pendingUnderWay = recent && cls !== null && cls.kind === "pending" && attempt !== null && attempt.ageMin !== null && attempt.ageMin <= ASK_ANSWER_WITHIN_MIN;
   // a pending text is told in the words of its own step: the check (nothing is asked yet), the request (asked, no answer) or the wait for the second try; under way or past the answer time
+  // the wait for the second try is told as a refusal only when the first try was refused; a first try that ended START_FAILED was never confirmed either way (DASH-R3F-1), and nobody is named
+  const retryNotConfirmed = cls !== null && cls.kind === "pending" && cls.stage === "retry" && cls.code !== null && NOT_CONFIRMED.has(cls.code);
   const pendingWords = (stage: PendingStage | null, underWay: boolean): { headline: string; line: string } => {
     if (stage === "checking") return underWay ? { headline: T.headlineChecking, line: T.resultChecking } : { headline: T.headlineCheckingLate, line: T.resultCheckingLate };
+    if (stage === "retry" && retryNotConfirmed) return underWay ? { headline: T.headlineRetryNotConfirmedNow, line: T.resultRetryNotConfirmedNow } : { headline: T.headlineRetryNotConfirmed, line: T.resultRetryNotConfirmed };
     if (stage === "retry") return underWay ? { headline: T.headlineRetryNow, line: T.resultRetryNow } : { headline: T.headlineRetry, line: T.resultRetry };
     return underWay ? { headline: T.headlineAskedNow, line: T.resultAskedNow } : { headline: T.headlineAsked, line: T.resultAsked };
   };

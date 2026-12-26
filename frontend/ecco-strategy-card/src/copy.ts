@@ -236,6 +236,9 @@ export const COPY = {
     headlineAskedNow: "ECCO has asked Gentle to start and is waiting for the answer.",
     headlineRetry: "The first request last night was refused, and no answer to a second try was recorded.",
     headlineRetryNow: "The first request was refused. ECCO will ask once more.",
+    // a first try that ended as START_FAILED is a start that was not confirmed, not a refusal: the words say so and name nobody
+    headlineRetryNotConfirmed: "The first try last night was not confirmed, and no answer to a second try was recorded.",
+    headlineRetryNotConfirmedNow: "The first try was not confirmed. ECCO will ask once more.",
     headlineEnded: "Gentle charged last night and the charge has ended.",
     headlineReplaced: "A later window has replaced last night's record, so last night's result is not known.",
     headlineRunning: "Gentle is still running.",
@@ -264,6 +267,8 @@ export const COPY = {
     resultAskedNow: "ECCO has asked. The answer is not recorded yet.",
     resultRetry: "The first request was refused. No answer to a second try was recorded.",
     resultRetryNow: "The first request was refused. ECCO asks once more a few minutes later.",
+    resultRetryNotConfirmed: "The first try was not confirmed. No answer to a second try was recorded.",
+    resultRetryNotConfirmedNow: "The first try was not confirmed. ECCO asks once more a few minutes later.",
     resultEndedNoText: "Gentle's charge has ended.",
     resultOther: "Last result: {text}",
   },

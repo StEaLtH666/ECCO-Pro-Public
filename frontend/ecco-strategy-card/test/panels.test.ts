@@ -310,6 +310,7 @@ const PKG = {
   asked: "ASKED 00:30 - ECCO is checking the Gentle start for tonight now, so the text of an earlier night is no longer current. If this text stays, the check did not finish and nothing was asked of the dongle.",
   requesting: "REQUESTING 00:30 - ECCO asked the dongle to start the Gentle charge for tonight. No answer is recorded yet; if this text stays, the request did not finish.",
   waiting: "WAITING 00:31 - the first request was refused (R_BUS_BUSY); ECCO asks once more 5 minutes later if everything is still fine. If this text stays, that second step did not finish.",
+  waitingStartFailed: "WAITING 00:32 - the first request was refused (START_FAILED); ECCO asks once more 5 minutes later if everything is still fine. If this text stays, that second step did not finish.",
   gaveUpStartFailed: "GAVE UP for tonight - the request was refused (START_FAILED) and one retry was refused too; the start was not confirmed, so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status",
   gaveUpStartFailedNoRetry: "GAVE UP for tonight - the request was refused (START_FAILED) and one retry was not possible; the start was not confirmed, so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status",
   gaveUpBusy: "GAVE UP for tonight - the request was refused (R_BUS_BUSY) and one retry was refused too; the inverter's own cheap-rate charge is not affected",
@@ -455,6 +456,63 @@ test("Morning report: a pending text inside the answer time is a step under way;
   }
   // the answer time covers the longest start delay the package takes (60 minutes) and its own run (11 minutes)
   assert.ok(ASK_ANSWER_WITHIN_MIN >= 60 + 11);
+});
+
+test("DASH-R3F-1: a WAITING text whose first try ended START_FAILED says the try was not confirmed, never that it was refused, and names nobody", () => {
+  const unknown = { kind: "unknown", word: COPY.morning.whoWords.unknown };
+  // the reason in brackets is read for WAITING as it is for GAVE UP
+  const refused = classifyResult(PKG.waiting);
+  assert.equal(refused.kind, "pending");
+  assert.equal(refused.stage, "retry");
+  assert.equal(refused.code, "R_BUS_BUSY");
+  const unconfirmed = classifyResult(PKG.waitingStartFailed);
+  assert.equal(unconfirmed.kind, "pending");
+  assert.equal(unconfirmed.stage, "retry");
+  assert.equal(unconfirmed.code, "START_FAILED");
+  // the other two pending texts name no reason
+  assert.equal(classifyResult(PKG.asked).code, null);
+  assert.equal(classifyResult(PKG.requesting).code, null);
+  // the exact words (a pinned sentence: the Morning view is not on a dashboard yet, so nothing else shows them)
+  assert.equal(COPY.morning.headlineRetryNotConfirmed, "The first try last night was not confirmed, and no answer to a second try was recorded.");
+  assert.equal(COPY.morning.headlineRetryNotConfirmedNow, "The first try was not confirmed. ECCO will ask once more.");
+  assert.equal(COPY.morning.resultRetryNotConfirmed, "The first try was not confirmed. No answer to a second try was recorded.");
+  assert.equal(COPY.morning.resultRetryNotConfirmedNow, "The first try was not confirmed. ECCO asks once more a few minutes later.");
+  for (const w of [COPY.morning.headlineRetryNotConfirmed, COPY.morning.headlineRetryNotConfirmedNow, COPY.morning.resultRetryNotConfirmed, COPY.morning.resultRetryNotConfirmedNow]) {
+    assert.deepEqual(productionViolations(w), [], w);
+    assert.doesNotMatch(w, /refused|inverter|started Gentle|was not started|did not start/i, `a start that was not confirmed is not a refusal and does not name the schedule: ${w}`);
+  }
+  // under way (10 minutes after the window began) and past the answer time (NOW): the not-confirmed words; nobody is named; no start is claimed
+  const at = (text: string, now: number) => morning({ [NIGHTLY.nightly_last_result]: s(text), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }, cfg("morning"), now);
+  const under = at(PKG.waitingStartFailed, Date.parse("2030-01-16T00:40:00Z"));
+  assert.equal(under.headline, COPY.morning.headlineRetryNotConfirmedNow);
+  assert.equal(under.resultLine, COPY.morning.resultRetryNotConfirmedNow);
+  assert.deepEqual(under.who, unknown);
+  const late = at(PKG.waitingStartFailed, NOW);
+  assert.equal(late.headline, COPY.morning.headlineRetryNotConfirmed);
+  assert.equal(late.resultLine, COPY.morning.resultRetryNotConfirmed);
+  assert.deepEqual(late.who, unknown);
+  assert.notEqual(late.headline, COPY.morning.headlineUnreadable);
+  assert.doesNotMatch(`${under.headline} ${under.resultLine} ${late.headline} ${late.resultLine}`, /refused|inverter|started Gentle|was not started|\(|START_FAILED/i);
+  // the edge of the answer time is the same as for every pending text
+  const edgeMs = Date.parse("2030-01-16T00:30:00Z") + ASK_ANSWER_WITHIN_MIN * 60000;
+  assert.equal(at(PKG.waitingStartFailed, edgeMs).headline, COPY.morning.headlineRetryNotConfirmedNow);
+  assert.equal(at(PKG.waitingStartFailed, edgeMs + 60000).headline, COPY.morning.headlineRetryNotConfirmed);
+  // a first try that was refused keeps the refusal words (the change is only for the reasons after which a start may have been made)
+  assert.equal(at(PKG.waiting, Date.parse("2030-01-16T00:40:00Z")).headline, COPY.morning.headlineRetryNow);
+  assert.equal(at(PKG.waiting, NOW).headline, COPY.morning.headlineRetry);
+  assert.equal(at(PKG.waiting, NOW).resultLine, COPY.morning.resultRetry);
+  // a WAITING text that names no reason at all stays a plain wait for the second try
+  assert.equal(at("WAITING 00:31 - the first request was refused; ECCO asks once more 5 minutes later.", NOW).headline, COPY.morning.headlineRetry);
+  // the not-confirmed reasons of the card are the only ones that change the words
+  for (const code of [...NOT_CONFIRMED]) assert.equal(at(`WAITING 00:31 - the first try ended (${code}); ECCO asks once more.`, NOW).headline, COPY.morning.headlineRetryNotConfirmed, code);
+  // rendered: no control, clean Production wording, under way and late
+  const c = cfg("morning");
+  const rUnder = render(model({ ...baseStates(Date.parse("2030-01-16T00:40:00Z")), ...READY, [NIGHTLY.nightly_last_result]: s(PKG.waitingStartFailed), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }, c, Date.parse("2030-01-16T00:40:00Z")), c);
+  assert.ok(rUnder.text.includes(COPY.morning.headlineRetryNotConfirmedNow));
+  lintAll("WAITING START_FAILED under way", rUnder);
+  const rLate = render(model({ ...baseStates(NOW), ...READY, [NIGHTLY.nightly_last_result]: s(PKG.waitingStartFailed), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }, c), c);
+  assert.ok(rLate.text.includes(COPY.morning.headlineRetryNotConfirmed));
+  lintAll("WAITING START_FAILED late", rLate);
 });
 
 test("Morning report: while Gentle still runs only a recorded start names ECCO; a pending text, a failure or an old start never does", () => {
