@@ -2992,7 +2992,7 @@ _RL_MUTANTS = {
     "the import ceiling upper edge excludes 11000 W": _mut_rl("(states('input_number.ecco_gentle_import_ceiling') | float(-1)) <= 11000", "(states('input_number.ecco_gentle_import_ceiling') | float(-1)) < 11000"),
     "an unreadable import ceiling reads as a value inside the range": _mut_rl("(states('input_number.ecco_gentle_import_ceiling') | float(-1)) >= 3000", "(states('input_number.ecco_gentle_import_ceiling') | float(5000)) >= 3000"),
     # P95R2B-1: one mutant for every added input, one for the group left out, and one for a test that is weaker than is_number
-    "PLAN_INVALID is allowed without reading the staged limits and the aim buffer at all (an unreadable one is silent)": _mut_rl("regs_ok and lim_ok and (", "regs_ok and ("),
+    "PLAN_INVALID is allowed without reading the staged limits and the aim buffer at all (an unreadable one is silent)": _mut_rl("regs_ok and lim_ok and imp_ok and (", "regs_ok and imp_ok and ("),
     "PLAN_INVALID does not need the staged maximum current to read as a number (an unreadable one is silent)": _mut_rl("is_number(states('number.ecco_clock_dongle_gentle_charge_maximum_current')) and ", ""),
     "PLAN_INVALID does not need the staged minimum current to read as a number (an unreadable one is silent)": _mut_rl("is_number(states('number.ecco_clock_dongle_gentle_charge_minimum_current')) and ", ""),
     "PLAN_INVALID does not need the aim buffer to read as a number (an unreadable one is silent)": _mut_rl(" and is_number(states('input_number.ecco_gentle_aim_buffer'))", ""),
