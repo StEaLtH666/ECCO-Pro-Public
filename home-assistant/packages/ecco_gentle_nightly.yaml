@@ -364,7 +364,7 @@ template:
       # and adds the conditions the nightly start itself applies at the due minute: a readable window and
       # start offset, no clock change, a charge target from 1 to 100, a window the dongle accepts at the start (at most 5 h 38 min before its end), the clock trusted for schedules, the
       # R9 record of the Home Assistant start (an unknown record or a start time that has already passed means the night would be skipped as missed), no Gentle, Free Power or Dump lease
-      # open (LEASE_OPEN: it can end by itself), no operator decision or kept snapshot waiting (DECISION_OPEN: only the owner settles it, GHA-8) and the guarded start script available
+      # open (LEASE_OPEN: it can end by itself; so is a kept snapshot with no operator decision, which the dongle retries by itself, GHA-R3-1), no operator decision waiting (DECISION_OPEN: only the owner settles it, GHA-8) and the guarded start script available
       # (START_SCRIPT_UNAVAILABLE), all three only while this window has not been attempted (GHA-6). Nothing is loosened: a
       # blocker the readiness lists stays listed; the start itself still needs the real readiness at the due minute.
       # VERDICT: READY (the nightly start will ask the dongle at the due time), NOT_READY (it will not), ASKED (this window was already attempted), IDLE (no Grid charge window within 12 hours:
@@ -409,8 +409,10 @@ template:
           {#- GHA-6: two things the nightly start itself refuses on (ALREADY_ACTIVE and START_SCRIPT_UNAVAILABLE) and the readiness does not list. Read here, only while this window has not been
               attempted and a window is coming; the readiness stays the one authority at the due minute, nothing here asks for anything. -#}
           {#- GHA-8: the six flags the nightly start refuses on are split in two. A charge that RUNS (Gentle, a Gentle restore in progress, Free Power, Dump to Grid) or a flag that cannot be read is LEASE_OPEN:
-              it can end or come back by itself. An operator decision (operator_needed on) and a kept snapshot with nothing running (snapshot_valid on, the restore not done) is DECISION_OPEN: only the owner
-              settles it, so the sentence must not promise that it clears by itself. Both only widen what is listed; the start itself refuses on all six exactly as before. -#}
+              it can end or come back by itself. An operator decision (operator_needed on) is DECISION_OPEN: only the owner settles it, so the sentence must not promise that it clears by itself.
+              GHA-R3-1: a kept snapshot with nothing running and NO operator decision (snapshot_valid on, active off, operator_needed off) is a restore the dongle retries by itself (a verified restore whose clear
+              is pending, or an interrupted start found at boot: the firmware retries both, and Force Restore and Accept Current State are refused there), so it is LEASE_OPEN, never a decision for the owner.
+              A corrupt record already sets operator_needed. Both only widen what is listed; the start itself refuses on all six exactly as before. -#}
           {%- set busy = namespace(n=0) -%}
           {%- for e in ['binary_sensor.ecco_clock_dongle_gentle_charge_active', 'binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress',
                         'binary_sensor.ecco_clock_dongle_free_power_active', 'binary_sensor.ecco_clock_dongle_dump_to_grid_active'] -%}
@@ -418,8 +420,8 @@ template:
           {%- endfor -%}
           {%- set need = states('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed') -%}
           {%- set snap = states('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid') -%}
-          {%- set decision_open = need == 'on' or (snap == 'on' and busy.n == 0) -%}
-          {%- set lease_open = busy.n > 0 or need not in ['on', 'off'] or snap not in ['on', 'off'] -%}
+          {%- set decision_open = need == 'on' -%}
+          {%- set lease_open = busy.n > 0 or need not in ['on', 'off'] or snap not in ['on', 'off'] or (snap == 'on' and need != 'on') -%}
           {%- if not wok -%}{%- if not nogrid -%}{%- set ns.l = ns.l + ['WINDOW_UNAVAILABLE'] -%}{%- endif -%}
           {%- else -%}
             {%- if (c[6] | int(1)) != 0 -%}{%- set ns.l = ns.l + ['CLOCK_CHANGE'] -%}{%- endif -%}
@@ -512,7 +514,7 @@ template:
             {%- elif k[0] == 'ASKED' -%}Tonight's Gentle request has already been dealt with; see the last result of the night.
             {%- elif k[0] == 'READY' -%}Ready for tonight: ECCO will ask the dongle to start Gentle at {{ hhmm }} and charge to {{ k[4] }}% by {{ endhm }}. The dongle can still refuse; then the inverter charges on its own cheap-rate schedule.{{ mode_txt }}
             {%- else -%}
-              {#- GHA-8: DECISION_OPEN (an operator decision, or a kept snapshot with nothing running) is NOT in the passing list: it does not clear by itself, and the sentence says the owner has to act -#}
+              {#- GHA-8: DECISION_OPEN (an operator decision only, GHA-R3-1) is NOT in the passing list: it does not clear by itself, and the sentence says the owner has to act -#}
               {%- set ns = namespace(r=[], p=0, d=0) -%}
               {%- for t in k[1].split(',') -%}{%- set ns.r = ns.r + [words[t] if t in words else t] -%}{%- if t in passing -%}{%- set ns.p = ns.p + 1 -%}{%- endif -%}{%- if t == 'DECISION_OPEN' -%}{%- set ns.d = 1 -%}{%- endif -%}{%- endfor -%}
               As things stand now Gentle would not start tonight: {{ ns.r | join('; ') }}. {{ 'Some of this can clear by itself, so check again before the start time. ' if ns.p > 0 else '' }}{{ 'The open Gentle stop or restore does not go away on its own: open the Recovery panel and decide or act there, then check again. ' if ns.d > 0 else '' }}The inverter then charges on its own cheap-rate schedule.{{ mode_txt }}
@@ -1081,7 +1083,8 @@ automation:
   # ramp25 R3 (gentle-ha, DASH-R3): a pending text that nothing replaced. The nightly start writes ASKED just before it records the attempt and replaces it within the same second (REQUESTING, or the
   # SKIPPED text of a refusal), so an ASKED that is still there 30 minutes later means the run died (Home Assistant stopped or restarted in that instant, or the automation was reloaded). Nothing had
   # been asked of the dongle then (REQUESTING is written before the request). The morning view must not keep reading "ECCO asked, no answer" for ever, so this automation turns it into the same
-  # SKIPPED INTERRUPTED word the missed-night automation uses. It never writes while the nightly start is running (its own run count is read) and never over any other text; the 30 minutes leave
+  # SKIPPED INTERRUPTED word the missed-night automation uses (GHA-R3-2: the text says only what is known, that the check did not finish and that Home Assistant MAY have restarted: the same run also dies on an
+  # automation reload, which nothing here can tell from a restart). It never writes while the nightly start is running (its own run count is read) and never over any other text; the 30 minutes leave
   # the missed-night automation (at most 21 minutes after a Home Assistant start) its turn first, because that one also raises the quiet INFO message. It writes ONE helper, asks for nothing and
   # presses nothing. mode restart: every change of the result text starts the wait again, a text that is no longer ASKED ends the run at once.
   - id: ecco_nightly_pending_cleanup
@@ -1108,4 +1111,4 @@ automation:
           entity_id: input_text.ecco_nightly_last_result
         data:
           value: >-
-            SKIPPED INTERRUPTED - Home Assistant stopped while the check for the Gentle charge{{ (' of ' ~ asked_at) if asked_at else '' }} was under way, so nothing was asked of the dongle. The inverter's own cheap-rate charge is not affected.
+            SKIPPED INTERRUPTED - the check for the Gentle charge{{ (' of ' ~ asked_at) if asked_at else '' }} did not finish (Home Assistant may have restarted), so nothing was asked of the dongle. The inverter's own cheap-rate charge is not affected.

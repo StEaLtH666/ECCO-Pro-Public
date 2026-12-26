@@ -635,8 +635,10 @@ check("1.z2 GHA-5: a blocker that only the owner clears (the automation switch i
 EV.s.set("input_boolean.ecco_gentle_automation_enabled", "on")
 EV.s.settle()
 # GHA-6: what the nightly start itself refuses on and the readiness does not list.
-# GHA-8: the six flags are split in two. A charge that RUNS, or a flag that cannot be read, is LEASE_OPEN (it can end or come back by itself). An operator decision (operator_needed on) and a kept snapshot
-# with nothing running (snapshot_valid on, the restore not done) is DECISION_OPEN: only the owner settles it, so the sentence must say the owner has to decide or act and must NOT say it clears by itself.
+# GHA-8: the six flags are split in two. A charge that RUNS, or a flag that cannot be read, is LEASE_OPEN (it can end or come back by itself). An operator decision (operator_needed on) is DECISION_OPEN:
+# only the owner settles it, so the sentence must say the owner has to decide or act and must NOT say it clears by itself.
+# GHA-R3-1: a kept snapshot with nothing running and NO operator decision (snapshot_valid on, active off, operator_needed off) is a restore the dongle retries by itself (a verified restore whose clear is
+# pending, or an interrupted start found at boot; Force Restore and Accept Current State are refused there): it is LEASE_OPEN with the can-clear-by-itself words, never a decision for the owner.
 DB = f"binary_sensor.{D}_"
 NEED, SNAP, ACT, FPA, DMP = DB + "gentle_charge_operator_needed", DB + "gentle_charge_snapshot_valid", DB + "gentle_charge_active", DB + "free_power_active", DB + "dump_to_grid_active"
 LEASE_W, DECISION_W = "Free Power or Dump to Grid charge is open", "waiting for your decision"
@@ -645,7 +647,8 @@ GHA6_CASES = (
     ("a Free Power lease is open", [(FPA, "on")], ["LEASE_OPEN"], ["DECISION_OPEN"], LEASE_W, True, False),
     ("a Dump to Grid lease is open", [(DMP, "on")], ["LEASE_OPEN"], ["DECISION_OPEN"], LEASE_W, True, False),
     ("a restore or operator decision is open (operator_needed on)", [(NEED, "on")], ["DECISION_OPEN"], ["LEASE_OPEN"], DECISION_W, False, True),
-    ("a snapshot is kept with nothing running (the restore is not done)", [(SNAP, "on")], ["DECISION_OPEN"], ["LEASE_OPEN"], DECISION_W, False, True),
+    ("a snapshot is kept with nothing running and no operator decision (a restore the dongle retries by itself)", [(SNAP, "on")], ["LEASE_OPEN"], ["DECISION_OPEN"], LEASE_W, True, False),
+    ("a snapshot is kept together with an operator decision (the lockout case: the owner decides)", [(SNAP, "on"), (NEED, "on")], ["DECISION_OPEN"], ["LEASE_OPEN"], DECISION_W, False, True),
     ("a snapshot with a Gentle lease running is the lease itself, not a decision", [(SNAP, "on"), (ACT, "on")], ["LEASE_OPEN"], ["DECISION_OPEN"], LEASE_W, True, False),
     ("an operator decision AND a Free Power lease: both are said", [(NEED, "on"), (FPA, "on")], ["DECISION_OPEN", "LEASE_OPEN"], [], DECISION_W, True, True),
     ("the operator flag cannot be read (not a decision the owner can see)", [(NEED, "unavailable")], ["LEASE_OPEN"], ["DECISION_OPEN"], "or its state cannot be read", True, False),
@@ -675,6 +678,12 @@ EV.s.set(f"binary_sensor.{D}_free_power_active", "on")
 EV.s.settle()
 core, text = tonight_for(EV, WIN())
 check("1.z4 GHA-6: a window already attempted reads ASKED and does not list LEASE_OPEN (the lease of the night itself is the normal state)", core.startswith("ASKED|NONE|"), core)
+# GHA-R3-3: the same for an operator decision: an attempted window never lists DECISION_OPEN either (the state stays ASKED, only the blockers attribute would be wrong)
+EV.s.set(NEED, "on")
+EV.s.settle()
+core, text = tonight_for(EV, WIN())
+check("1.z4b GHA-R3-3: a window already attempted does not list DECISION_OPEN either, with an operator decision open and the lease running (the night's own state is the answer)", core.startswith("ASKED|NONE|"), core)
+EV.s.set(NEED, "off")
 EV.s.set(f"binary_sensor.{D}_free_power_active", "off")
 EV.s.states["input_text.ecco_nightly_last_attempt"] = ("", {})
 EV.s.settle()
@@ -932,8 +941,10 @@ def scn_pending_stale(text: str | None) -> list[str]:
         out.append(f"cleaned too early: {n.result()[:50]!r}")
     n.run_to("06:35")
     r = n.result()
-    if not (r.startswith("SKIPPED INTERRUPTED - ") and "Gentle charge of 00:30 was under way" in r and "nothing was asked of the dongle" in r and len(r) <= 250 and W.text_problems(r, 250) == []):
+    if not (r.startswith("SKIPPED INTERRUPTED - ") and "Gentle charge of 00:30 did not finish" in r and "Home Assistant may have restarted" in r and "nothing was asked of the dongle" in r and len(r) <= 250 and W.text_problems(r, 250) == []):
         out.append(f"a stale ASKED stays or is told wrongly: {r[:80]!r}")
+    if "stopped" in r or "under way" in r:
+        out.append(f"the cleanup text states a cause it has not read: {r[:120]!r}")
     if n.alerts():
         out.append("the cleanup raised a phone message")
     return out
@@ -1439,8 +1450,9 @@ def scn_asked_clean(text: str) -> list[str]:
     n = evening(text)
     n.s.states[ATTEMPT] = (str(int(at_local("00:30"))), {})
     n.s.set(f"binary_sensor.{D}_free_power_active", "on")
+    n.s.set(f"binary_sensor.{D}_gentle_charge_operator_needed", "on")        # GHA-R3-3: an operator decision as well; an attempted window lists neither word
     core, _t = tonight_for(n, WIN(), text)
-    return [] if core.startswith("ASKED|NONE|") else ["an attempted window lists a lease"]
+    return [] if core.startswith("ASKED|NONE|") else ["an attempted window lists a lease or a decision"]
 
 
 def scn_passing_text(text: str) -> list[str]:
@@ -1451,7 +1463,8 @@ def scn_passing_text(text: str) -> list[str]:
 
 
 def scn_decision(text: str) -> list[str]:
-    """GHA-8: an operator decision and a kept snapshot are DECISION_OPEN (the owner decides, never 'clears by itself'); a snapshot of a running lease is the lease; an unreadable flag is not a decision."""
+    """GHA-8: an operator decision is DECISION_OPEN (the owner decides, never 'clears by itself'); GHA-R3-1: a kept snapshot with no operator decision is LEASE_OPEN (the dongle retries it, the sentence says it can
+    clear by itself) and a kept snapshot WITH a decision is a decision only; a snapshot of a running lease is the lease; an unreadable flag is not a decision."""
     out = []
     n = evening(text)
     n.s.set(f"binary_sensor.{D}_gentle_charge_operator_needed", "on")
@@ -1472,8 +1485,16 @@ def scn_decision(text: str) -> list[str]:
     n.s.set(f"binary_sensor.{D}_gentle_charge_snapshot_valid", "on")
     n.s.settle()
     s_, b_, t_ = tonight(n)
+    if not (s_ == "NOT_READY" and "LEASE_OPEN" in b_.split(",") and "DECISION_OPEN" not in b_.split(",")):
+        out.append("a kept snapshot with no operator decision is not read as an open lease")
+    if "can clear by itself" not in t_ or "waiting for your decision" in t_ or "decide or act" in t_:
+        out.append("a kept snapshot with no operator decision is told to the owner as a decision")
+    n.s.set(f"binary_sensor.{D}_gentle_charge_operator_needed", "on")
+    n.s.settle()
+    s_, b_, t_ = tonight(n)
     if not (s_ == "NOT_READY" and "DECISION_OPEN" in b_.split(",") and "LEASE_OPEN" not in b_.split(",")):
-        out.append("a kept snapshot with nothing running is not a decision")
+        out.append("a kept snapshot WITH an operator decision is not a decision only")
+    n.s.set(f"binary_sensor.{D}_gentle_charge_operator_needed", "off")
     n.s.set(f"binary_sensor.{D}_gentle_charge_active", "on")
     n.s.settle()
     s_, b_, t_ = tonight(n)
@@ -1489,13 +1510,16 @@ run_mutant("tonight: the Auto exception also applies in Manual mode", "is_state(
 run_mutant("tonight: an open lease is not read (GHA-6)", "{%- if not already and lease_open -%}", "{%- if False -%}", scn_lease_open)
 run_mutant("tonight: the guarded start script is not read (GHA-6)", "{%- if not already and not is_state('script.ecco_gentle_charge_start_guarded', 'off') -%}", "{%- if False -%}", scn_script_busy)
 run_mutant("tonight: an attempted window lists the open lease too (GHA-6)", "{%- if not already and lease_open -%}", "{%- if lease_open -%}", scn_asked_clean)
+run_mutant("tonight: an attempted window lists the operator decision too (GHA-R3-3)", "{%- if not already and decision_open -%}", "{%- if decision_open -%}", scn_asked_clean)
 run_mutant("tonight: no word on a blocker that passes by itself (GHA-5)", "if ns.p > 0 else ''", "if False else ''", scn_passing_text)
 run_mutant("tonight: an operator decision is listed as an open lease that clears by itself (GHA-8)", "{%- set ns.l = ns.l + ['DECISION_OPEN'] -%}", "{%- set ns.l = ns.l + ['LEASE_OPEN'] -%}", scn_decision)
 run_mutant("tonight: DECISION_OPEN is in the list of blockers that pass by themselves (GHA-8)", "'LEASE_OPEN', 'START_SCRIPT_UNAVAILABLE'] -%}", "'LEASE_OPEN', 'START_SCRIPT_UNAVAILABLE', 'DECISION_OPEN'] -%}", scn_decision)
 run_mutant("tonight: the owner is not told to decide or act (GHA-8)", "if ns.d > 0 else ''", "if False else ''", scn_decision)
-run_mutant("tonight: a kept snapshot with nothing running is not a decision (GHA-8)", "(snap == 'on' and busy.n == 0)", "False", scn_decision)
-run_mutant("tonight: the snapshot of a running lease is read as a decision (GHA-8)", "(snap == 'on' and busy.n == 0)", "(snap == 'on')", scn_decision)
-run_mutant("tonight: an unreadable operator flag is read as a decision (GHA-8)", "need == 'on' or (snap", "need != 'off' or (snap", scn_decision)
+run_mutant("tonight: a kept snapshot with no operator decision is told as a decision for the owner (GHA-R3-1, the old rule)", "{%- set decision_open = need == 'on' -%}", "{%- set decision_open = need == 'on' or (snap == 'on' and busy.n == 0) -%}", scn_decision)
+run_mutant("tonight: a kept snapshot with no operator decision is not read at all (GHA-R3-1)", " or snap not in ['on', 'off'] or (snap == 'on' and need != 'on') -%}", " or snap not in ['on', 'off'] -%}", scn_decision)
+run_mutant("tonight: a kept snapshot WITH an operator decision is also read as an open lease (GHA-R3-1)", " or snap not in ['on', 'off'] or (snap == 'on' and need != 'on') -%}", " or snap not in ['on', 'off'] or snap == 'on' -%}", scn_decision)
+run_mutant("tonight: the snapshot of a running lease is read as a decision (GHA-8)", "{%- set decision_open = need == 'on' -%}", "{%- set decision_open = need == 'on' or snap == 'on' -%}", scn_decision)
+run_mutant("tonight: an unreadable operator flag is read as a decision (GHA-8)", "{%- set decision_open = need == 'on' -%}", "{%- set decision_open = need != 'off' -%}", scn_decision)
 
 
 def scn_restore_words(text: str) -> list[str]:
@@ -1527,6 +1551,8 @@ run_mutant("cleanup: never writes", "states('input_text.ecco_nightly_last_result
 run_mutant("cleanup: writes while the nightly start is running", "'current') | int(0)) == 0 }}", "'current') | int(0)) >= 0 }}", scn_pending_running)
 run_mutant("cleanup: acts after one minute (before the missed-night automation had its turn)", "      - delay:\n          seconds: 1800\n", "      - delay:\n          seconds: 60\n", scn_pending_restart)
 run_mutant("cleanup: acts after one minute (a stale text is cleaned too early)", "      - delay:\n          seconds: 1800\n", "      - delay:\n          seconds: 60\n", scn_pending_stale)
+run_mutant("cleanup: the text states a cause it has not read (GHA-R3-2, the old words: Home Assistant stopped while the check was under way)", "SKIPPED INTERRUPTED - the check for the Gentle charge{{ (' of ' ~ asked_at) if asked_at else '' }} did not finish (Home Assistant may have restarted), so",
+           "SKIPPED INTERRUPTED - Home Assistant stopped while the check for the Gentle charge{{ (' of ' ~ asked_at) if asked_at else '' }} was under way, so", scn_pending_stale)
 run_mutant("cleanup: no change-of-text trigger (a text that appears and stays without a restart is never cleaned)", "      - trigger: state\n        entity_id: input_text.ecco_nightly_last_result\n        id: changed\n", "", scn_pending_nostart)
 run_mutant("cleanup: no Home Assistant start trigger (a stale text after a restart is never cleaned)", "      - trigger: homeassistant\n        event: start\n        id: start\n", "", scn_pending_stale)
 run_mutant("report: a battery at the target is still called an early end (GHA-1, the target test removed)", "early: \"{{ seen and not reached and (we", "early: \"{{ seen and (we", scn_outcome("target"))
