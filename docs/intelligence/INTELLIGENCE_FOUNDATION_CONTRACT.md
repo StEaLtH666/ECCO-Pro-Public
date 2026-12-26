@@ -331,7 +331,7 @@ a start whose outcome cannot be proven keeps the arranger from booking again unt
 
 Round 5 (26 Dec 2026, offline, nothing installed; review findings FPD-20 to FPD-24): (1) a press of the dongle's start button made after the armed helper turned off is never taken for the start script's (the script
 presses only while the schedule is armed); a raw press made while the schedule is still armed and the script retries a refused start cannot be told from the script's own by its time (round 9, decision D-11 c: a press by a person carries his user id and is
-never taken for it; only a press by another automation, or one Home Assistant did not see being made, stays open; the settings are put back). (2) The Off answer says CHECKING, not ENDING, while the booking says STARTING and the lease already reads on: nothing is pending, the run is ended within a minute only if it is proved to be the
+never taken for it; only a press by another automation, or one Home Assistant did not see being made, stays open; the End press asks the dongle to put the settings back). (2) The Off answer says CHECKING, not ENDING, while the booking says STARTING and the lease already reads on: nothing is pending, the run is ended within a minute only if it is proved to be the
 arranger's, otherwise left alone. (3) The lease mark is tried again at every minute tick while the booking says STARTING and the lease reads on, and a mark made at a tick judges the standing reasons as the lease edge does;
 a start button whose time cannot be read never counts as the script's press (round 8, decision D-10; round 5 had accepted it after a restart). (4) A restart in the middle of a start: an Off is kept across a restart
 (the run is ended once); a hold or a lost setting that came before the restart is not, so the owner sets it again or taps Off. (5) The offline model of the dongle makes the start and end buttons unavailable during a link drop
@@ -343,7 +343,7 @@ before the buttons, because its start-button time could not be read, and was the
 start button's readable time (made in this booking's window) is not the script's, the guard writes the note FOREIGN;<booked start> into its own text helper; it survives a Home Assistant start and the end of a lease
 while the booking says STARTING, and while it stands nothing in this booking is marked STARTED, whatever the start button reads later. An unreadable start-button time is no proof of who pressed it
 (round 8, decision D-10: the round 5 and round 6 exception for a restart that names the booking is gone).
-(2) A run that cannot be proved the arranger's and is left alone is never left alone silently: one minute after its lease flag came on, one notice (ecco_lease_guard_auto_unproven) tells the owner (round 7: in one of
+(2) A run that cannot be proved the arranger's and is left alone, while the booking is still open (BOOKED or STARTING), is never left alone silently: one minute after its lease flag came on, one notice (ecco_lease_guard_auto_unproven) tells the owner (round 7: in one of
 two wordings) and how to end it himself; it is dismissed when the run is marked later or the lease ends.
 (3) The stale comment above the CHECKING answer now says what happens: no stop is pending, the guard looks again at every minute tick, ends the run only if it can then prove it is the arranger's, and otherwise
 leaves it alone and says so in the notice of item (2); SAFETY.md names the case.
@@ -396,7 +396,7 @@ press made by an automation, or by a script an automation calls, carries none; t
 note FOREIGN, now also for a BOOKED booking, and the note is kept through a restart and the end of a lease) and again from the stored state at the lease edge and the minute tick. A press that carries a user id is never ECCO's: it can only
 make the guard leave a run alone; if the owner starts ECCO's start script himself the nested press inherits his user id and the run is left alone too (the safe direction). A context that cannot be read counts as unproven, not as a person.
 The absence of a user id is never used as proof. What stays open: a press by ANOTHER automation of the house, or by a person that Home Assistant did not see being made, in the retry window of a refused start while the schedule is still armed, is
-judged by its time and may be ended for one of the five reasons (the settings are put back). The live proof of the user id needs one real press on a supervised day (owner's go) and is NOT done.
+judged by its time and may be ended for one of the five reasons (the End press asks the dongle to put the settings back, which it can hold back). The live proof of the user id needs one real press on a supervised day (owner's go) and is NOT done.
 (d) The Off answer promises only what is provable: while the booking says STARTING it says CHECKING (ECCO checks whether it can prove it started the run; if it can it ends it, if it cannot it will not end it; the owner can press End), and ENDING
 only once the booking says STARTED.
 (e) RSF3-7: tests for the press automation and the notice title (a stale note of another booking is replaced at the press; a press before the window; a press time in the future; an attribute-only change; a late press seen only at the lease

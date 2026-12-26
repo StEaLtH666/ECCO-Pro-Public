@@ -33,7 +33,7 @@
 # (input_text.ecco_auto_guard_stop_reason_free_power). The press time ITSELF must show that it was not the script's (SF2-R5): made after the start script finished, after the armed helper turned off, or later than the
 # script presses. The origin record alone is not enough: while only an OWNER origin record blocks the mark, nothing is written, the run stays unmarked and the guard looks again at every minute tick (the run is marked then, if
 # the origin record reads as the arranger's again). The note stays through a Home Assistant start and through the end of a lease, as long as the booking says STARTING: from then on NOTHING in this booking is marked STARTED
-# (not at a lease edge, not at a minute tick, not for an unreadable button), so the owner's run is left alone. A run that cannot be proved ECCO's and is left alone is never left alone silently: one minute after its lease flag
+# (not at a lease edge, not at a minute tick, not for an unreadable button), so the owner's run is left alone. A run that cannot be proved ECCO's and is left alone, while ECCO's booking for it is still open (BOOKED or STARTING; once the schedule has been disarmed and the origin record cleared the run is no longer a candidate and is simply not touched), is never left alone silently: one minute after its lease flag
 # came on, one persistent notice (ecco_lease_guard_auto_unproven) tells the owner. Its words depend on the case (SF2-R4): with the note standing it says that ECCO leaves the run alone; without it, that ECCO cannot prove yet that it
 # started the run, looks again every minute, ends it only if it can then prove it and a reason to stop exists, and that the owner can use End himself to end it now. The notice is dismissed when the run is marked later or when
 # the lease ends.
@@ -81,8 +81,8 @@
 # BY A PERSON carries his user id and is therefore never taken for ECCO's (above). WHAT STAYS OPEN, said plainly: (1) a press made by ANOTHER AUTOMATION of the house (no user id) in that same window cannot be told from the
 # script's own and is taken for it; (2) a press by a person that Home Assistant did not see at the moment it was made (it was restarting or busy) leaves no user id to read afterwards, so it is judged by its time like (1); (3) an owner's
 # earlier run followed by a refused press of the script whose answer never reached Home Assistant, with a short link drop after the press: the lease flag's last change is then later than the press and the script's own result
-# says only that it could not confirm the outcome, so the guard cannot tell it from a late start of the script's own press. In these three cases the run may be ended for one of the five reasons (the dongle then puts the
-# settings saved before the run back, so this is safe, only unwelcome); the dongle's own protective stops are not affected.
+# says only that it could not confirm the outcome, so the guard cannot tell it from a late start of the script's own press. In these three cases the run may be ended for one of the five reasons (the End press asks the dongle to put the
+# settings saved before the run back, the safe direction, only unwelcome; the dongle can hold such a restore back, see above); the dongle's own protective stops are not affected.
 #
 # WHEN IT ENDS A RUN (it acts only on a POSITIVE reading, judged now, and each reason only on its own triggers: the permission on a change of the permission, a hold on a change to held, the readiness on a
 # change of the readiness, all of them also when the lease starts; the price and the end time on the minute tick, the price only at a half-hour, when the lease starts and at a mark made at a tick (P96SF-4). A standing violation is
