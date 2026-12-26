@@ -638,6 +638,9 @@ def s_long(c) -> None:
     rec.check("long.ready.early", "not ready for 9 minutes (a flicker or a restart in progress) is not yet a notice", c.events("ALR_READINESS_LOST", since=m) == [], len(c.events("ALR_READINESS_LOST", since=m)))
     time.sleep(max(0.0, 615.0 - (time.time() - t0)))
     got = c.events("ALR_READINESS_LOST", "RAISE", m)
+    # ramp25 round 3 (DEF-R3-RL): once the tonight sensor of the gentle-ha package is installed the warning is quiet while it reads READY or IDLE and while the Gentle charge flag is on. This case holds the supervision
+    # at SUSPECT, which the tonight sensor lists as a blocker (it reads NOT_READY or ASKED, never READY or IDLE) with the lease flag off, so the warning must still be raised; the readings are recorded for a later reader.
+    rec.note(f"readiness lost case: sensor.ecco_gentle_tonight reads {lab.state('sensor.ecco_gentle_tonight')!r} (absent or unknown before the package is installed), the Gentle charge flag reads {lab.state(dz('binary_sensor', 'gentle_charge_active'))!r}")
     rec.check("long.ready.raise", "not ready for 10 minutes while unattended Gentle is allowed raises ONE WARN (a high-priority push, a persistent notice, wording rules hold)", len(got) == 1 and got[0]["data"]["level"] == "WARN"
               and text_problems(got[0]["data"]["text"]) == [] and c.notice("ALR_READINESS_LOST") is not None, [g["data"] for g in got][:1])
     rep = c.events("ALR_DEADMAN_PRE", "REPEAT", m)
