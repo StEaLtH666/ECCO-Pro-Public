@@ -2447,6 +2447,37 @@ def fpl_facts(docs=None, stop_on_loss=False):
     s.advance(5 * 60 + 10)
     out["a dongle lost during a DUMP only raises the Dump alarm and not this one"] = ev(s, FL_KEY) == [] and len(ev(s, "ALR_DUMP_DONGLE_LOST", "RAISE")) == 1
     fin(s)
+    if stop_on_loss and not all(out.values()):
+        return out
+    # DEF-R3V-3 (round 3 review): every loss case above starts with the ACTIVE flag on, so a trigger that watched only that flag lost no fact. The lease can be owed with the active flag off: a restore still
+    # owed (snapshot_valid on) or an operation in progress (operation_in_progress on). The three flags then go unavailable together with the telemetry: ONE ALARM after 5 minutes.
+    for lbl, on_flag in (("a restore still owed (only snapshot_valid on, active off)", FP_SNAP), ("an operation in progress (only operation_in_progress on, active off)", FP_OP)):
+        s = aw_at(W.START, docs)
+        s.advance(65)
+        for e in (FP_ACT, FP_OP, FP_SNAP, DG_ACT, DG_OP, DG_SNAP):
+            s.set_state(e, "on" if e == on_flag else "off")
+        s.advance(5)
+        drop(s, flags=(FP_ACT, FP_OP, FP_SNAP))
+        s.advance(4 * 60 + 50)
+        quiet = ev(s, FL_KEY) == []
+        s.advance(30)
+        out[f"a dongle lost while Free Power owes {lbl} raises nothing before 5 minutes and then ONE ALARM"] = quiet and len(ev(s, FL_KEY, "RAISE")) == 1
+        fin(s)
+        if stop_on_loss and not all(out.values()):
+            return out
+    # DEF-R3V-4 (round 3 review): the telemetry comes back for 5 s while the three flags are STILL unavailable and is lost again. Telemetry back with the lease flags still lost does not end the 5 minute wait
+    # (n.lost == 0 is part of the end rule): ONE ALARM at 5 minutes, none before.
+    s = fpl_world(docs)
+    drop(s, flags=(FP_ACT, FP_OP, FP_SNAP))
+    s.advance(120)
+    s.set_state(TELE, "on")
+    s.advance(5)
+    s.set_state(TELE, "unavailable")
+    s.advance(300 - 125 - 5)
+    quiet = ev(s, FL_KEY) == []
+    s.advance(20)
+    out["a 5 second telemetry flap with the three flags still unavailable does not end the wait: nothing before 5 minutes, ONE ALARM at 5 minutes"] = quiet and len(ev(s, FL_KEY, "RAISE")) == 1
+    fin(s)
     return out
 
 
@@ -2472,6 +2503,8 @@ def _fpl_mut_struct(fn):
 
 _FPL_MUTANTS = {
     "the telemetry_gone trigger is removed": _fpl_mut_struct(lambda d_, a: a["ecco_alert_free_power_dongle_lost"].__setitem__("triggers", [x for x in a["ecco_alert_free_power_dongle_lost"]["triggers"] if x.get("id") != "telemetry_gone"])),
+    "the flag_lost trigger watches only the active flag (a restore still owed or an operation in progress is not seen: DEF-R3V-3)": _fpl_mut_struct(lambda d_, a: a["ecco_alert_free_power_dongle_lost"]["triggers"][0].__setitem__("entity_id", ["binary_sensor.ecco_clock_dongle_free_power_active"])),
+    "the wait ends when only the telemetry is back, the lease flags still lost (n.lost == 0 dropped: DEF-R3V-4)": _fpl_mut("(is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'on') and n.lost == 0) or n.off == 3", "is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'on') or n.off == 3"),
     "the wait is one minute (the alarm comes early)": _fpl_mut('timeout: "00:05:00"', 'timeout: "00:01:00"'),
     "the wait is ten minutes (the alarm comes late)": _fpl_mut('timeout: "00:05:00"', 'timeout: "00:10:00"'),
     "the Free Power flags are replaced by the Dump flags (a copy mistake)": _fpl_mut("binary_sensor.ecco_clock_dongle_free_power_", "binary_sensor.ecco_clock_dongle_dump_to_grid_"),
