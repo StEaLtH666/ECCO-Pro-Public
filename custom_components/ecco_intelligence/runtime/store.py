@@ -26,6 +26,11 @@ Writes: only under <config>/ecco/intelligence/state/, and only
                          the advice write. Its failure is isolated too. If the database never takes the advice write again, or
                          the integration restarts before it does, an open incident is lost except for the one warning that was
                          logged when it opened (the class name only).
+  * solar_record.sqlite3 the solar notebook (intelligence.solar_record; additive, written ONLY by the record_* methods below, which the
+                         coordinator never calls unless the solar-record flag is switched on, default OFF): every PV forecast as it was
+                         issued by hour for each source, a 5-minute solar record, and the would-have-dumped log with its next-day grade.
+                         Its own file, so a failure there cannot touch the scorecard, the advice log or the start-up gate. It records
+                         and reads only: nothing in it is ever an input to a setting.
 The parent <config>/ecco/intelligence/ must already exist (the owner places the site file there); this module never creates
 anything above state/. Every path is resolved and checked to lie inside state/ before it is written.
 
@@ -44,6 +49,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Mapping
 
+from intelligence import solar_record as srec
 from intelligence.advisory_contract import OutcomeMetrics
 from intelligence.scorecard import (ADVICE_INCIDENT_COLUMNS, ADVICE_INCIDENTS_KEPT, ADVICE_LOG_INCOMPATIBLE, ADVICE_LOG_MISSING,
                                     ADVICE_READ_BACK_MISSING, Scorecard, advice_incident_status, advice_log_status, incident_reason)
@@ -58,6 +64,7 @@ MAX_PACKAGE_FILE_BYTES = 4 * 1024 * 1024
 SITE_PARTS = ("ecco", "intelligence", "site.local.json")
 STATE_PARTS = ("ecco", "intelligence", "state")
 SCORECARD_FILE = "scorecard.sqlite3"
+SOLAR_RECORD_FILE = "solar_record.sqlite3"     # the solar notebook (work items D2 and D13); its own file, see the module docstring
 META_FILE = "store_meta.json"
 ADVICE_ROWS_LIMIT = 5000                      # a safety cap on the advice rows one read returns (the newest are kept)
 SLOTS_DDL = ("CREATE TABLE IF NOT EXISTS ecco_intel_slots (slot_utc TEXT PRIMARY KEY, run_id INTEGER NOT NULL, "
@@ -542,6 +549,67 @@ class RuntimeStateStore:
         finally:
             con.close()
         return [{c: r[c] for c in ADVICE_INCIDENT_COLUMNS} for r in got]
+
+    # --- the solar notebook (D2, D13): additive, never raises, never read by anything that acts ------------------------
+    def _solar(self) -> sqlite3.Connection:
+        return sqlite3.connect(str(self._inside(SOLAR_RECORD_FILE)))
+
+    def _solar_write(self, fn, *args, **kw) -> dict:
+        """Run one write on the notebook. Returns {"ok": True, ...} or {"ok": False, "error": <code or class name>}; never raises."""
+        if self._closed:
+            return {"ok": False, "error": "closed"}
+        try:
+            with closing(self._solar()) as db:
+                res = fn(db, *args, **kw)
+            return {"ok": True, "result": res}
+        except srec.RecordError as exc:                       # a fixed code, never a value
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - the notebook is diagnostics only; the type is the whole message
+            return {"ok": False, "error": type(exc).__name__}
+
+    def record_forecast_issue(self, issued: datetime, source: str, hourly_rows) -> dict:
+        """Store one source's forecast as issued at `issued` (rows from solar_record.parse_*). See solar_record.record_forecast."""
+        return self._solar_write(srec.record_forecast, issued, source, hourly_rows)
+
+    def record_solar_sample(self, at: datetime, **fields) -> dict:
+        """Fold one reading into its 5-minute bucket (pv_w, house_w, grid_w, soc_pct, held_back). See solar_record.record_sample."""
+        return self._solar_write(srec.record_sample, at, **fields)
+
+    def record_would_dump(self, record, now: datetime) -> dict:
+        """Store the evening would-have-dumped record (once per day). See solar_record.record_would_dump."""
+        return self._solar_write(srec.record_would_dump, record, now)
+
+    def record_would_dump_grade(self, day, grade, now: datetime) -> dict:
+        """Attach the next-day grade to the day's record (once). See solar_record.record_grade."""
+        return self._solar_write(srec.record_grade, day, grade, now)
+
+    def enforce_solar_retention(self, now: datetime) -> dict:
+        """Delete forecast and 5-minute rows older than the notebook's retention (the would-dump log is kept)."""
+        return self._solar_write(srec.retention, now)
+
+    def _solar_read(self, fn, *args, **kw):
+        """READ-ONLY (SQLite mode=ro; nothing is created or written, even when the store is closed): fn(db, ...) on the notebook, or
+        None when there is no notebook file. Raises sqlite3.Error / OSError when it cannot be read."""
+        path = self._root / SOLAR_RECORD_FILE
+        if not path.is_file():
+            return None
+        con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        try:
+            return fn(con, *args, **kw)
+        finally:
+            con.close()
+
+    def would_dump_rows(self, start, end) -> list[dict]:
+        """READ-ONLY: the would-have-dumped records in [start, end) (local dates) with their grades; [] when none."""
+        return self._solar_read(srec.would_dump_rows, start, end) or []
+
+    def forecast_issued_as_of(self, source: str, target_day, before_utc: datetime):
+        """READ-ONLY: the newest forecast of `source` for `target_day` issued at or before `before_utc`, or None."""
+        return self._solar_read(srec.forecast_as_issued, source, target_day, before_utc=before_utc)
+
+    def solar_5min_rows(self, start: datetime, end: datetime) -> list[dict]:
+        """READ-ONLY: the 5-minute solar buckets in [start, end); [] when none."""
+        return self._solar_read(srec.five_min_rows, start, end) or []
 
     def counts(self) -> dict:
         """Row counts (tests and diagnostics)."""

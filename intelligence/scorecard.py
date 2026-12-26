@@ -23,6 +23,7 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterable
 
+from . import solar_record as solar_notebook  # noqa: F401  the solar notebook (D2, D13) is a second file beside this database, written by the runtime store; it is named here so the kit's vendor closure (built from this module) carries it
 from . import stats
 from .config import SiteConfig
 from .history import History

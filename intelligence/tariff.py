@@ -52,7 +52,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Mapping
+from typing import Mapping, Sequence
 
 from .explain import finite_number
 from .site_decisions import BLOCK, INFO, PROPOSED_FRESHNESS_CEILING_S, WARN, Finding, InputState, finding
@@ -484,6 +484,69 @@ def parse_events(payload: object) -> tuple[tuple[TariffEvent, ...], list[Finding
         return tuple(sorted(out, key=lambda e: (e.start, e.end, e.kind))), []
     except Exception:  # noqa: BLE001
         return (), [_f("TARIFF_EVENTS_SHAPE_UNKNOWN", BLOCK, "tariff.events")]
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# A12: free-electricity sessions as a plan source (advice only; the planner is intelligence/free_session.py)
+# ---------------------------------------------------------------------------------------------------------------------------------
+# A free session is the ONLY trigger an automatic Free Power run may use besides an import price at or below zero for the whole run:
+# never the cheap night rate, never solar, never a forecast. These helpers only READ a parsed event list. An event list that could not be
+# read (None) is never "no session": it is UNKNOWN, and a session that cannot be confirmed is no session.
+FREE_KIND = "free_electricity"
+CONT_CONTINUES = "CONTINUES"      # the announced session is still listed, ending no earlier than announced
+CONT_EXTENDED = "EXTENDED"        # still listed and now ending later
+CONT_SHORTENED = "SHORTENED"      # still listed but ending earlier than announced (a run must be cut to the new end)
+CONT_CANCELLED = "CANCELLED"      # no free session overlaps the announced window any more
+CONT_MOVED = "MOVED"              # a free session overlaps it but starts at another time: the run's basis has gone
+CONT_UNKNOWN = "UNKNOWN"          # the list could not be read: nothing is confirmed
+PROPOSED_SESSION_MATCH_S = 60     # PROPOSED: start and end times within this of the announcement are the same session
+
+
+def free_sessions(events: Sequence[TariffEvent] | None) -> tuple[TariffEvent, ...]:
+    """The free-electricity sessions of a parsed event list, soonest first ((), for None)."""
+    return tuple(sorted((e for e in (events or ()) if isinstance(e, TariffEvent) and e.kind == FREE_KIND), key=lambda e: (e.start, e.end)))
+
+
+def free_session_now(events: Sequence[TariffEvent] | None, now: datetime) -> TariffEvent | None:
+    """The free session running at `now` (start inclusive, end exclusive), or None."""
+    if not _aware(now):
+        return None
+    for e in free_sessions(events):
+        if e.start <= now < e.end:
+            return e
+    return None
+
+
+def next_free_session(events: Sequence[TariffEvent] | None, now: datetime, horizon_h: float = 48.0) -> TariffEvent | None:
+    """The first free session that starts after `now` and within `horizon_h` hours, or None."""
+    if not _aware(now) or not isinstance(horizon_h, (int, float)) or isinstance(horizon_h, bool) or not horizon_h > 0:
+        return None
+    for e in free_sessions(events):
+        if now < e.start <= now + timedelta(hours=horizon_h):
+            return e
+    return None
+
+
+def session_continuity(announced: TariffEvent, events: Sequence[TariffEvent] | None, now: datetime,
+                       match_s: float = PROPOSED_SESSION_MATCH_S) -> str:
+    """Is the announced session still what the list says? (A12: handle cancellation.) `events` None means the list could not be read:
+    CONT_UNKNOWN, never CONT_CANCELLED and never CONT_CONTINUES. A session that overlaps the announced window but starts at another
+    time is MOVED, which is as good as cancelled for a run planned inside the old window."""
+    if events is None or not isinstance(announced, TariffEvent) or not _aware(now):
+        return CONT_UNKNOWN
+    tol = timedelta(seconds=match_s)
+    hits = [e for e in free_sessions(events) if e.end > announced.start and e.start < announced.end]
+    if not hits:
+        return CONT_CANCELLED
+    same = [e for e in hits if abs(e.start - announced.start) <= tol]
+    if not same:
+        # a session that started before the announcement and still covers the whole announced window is the same session, longer
+        covering = [e for e in hits if e.start <= announced.start and e.end >= announced.end - tol]
+        return CONT_EXTENDED if covering else CONT_MOVED
+    e = same[0]
+    if e.end < announced.end - tol:
+        return CONT_SHORTENED
+    return CONT_EXTENDED if e.end > announced.end + tol else CONT_CONTINUES
 
 
 def hhmm(minutes: int) -> str:

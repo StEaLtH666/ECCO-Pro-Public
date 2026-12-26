@@ -73,8 +73,8 @@ def child(path: Path) -> dict:
     return json.loads(p.stdout.strip().splitlines()[-1])
 
 
-check("the runtime package has its eight modules", RUNTIME == ["engine_link", "gates", "ghost_link", "history_source", "scoring_link",
-                                                               "selftest", "sources", "store"], str(RUNTIME))
+check("the runtime package has its eleven modules (plan_link, solar_feed and solar_coord are the coordination, every switch OFF; only solar_coord imports the other two)",
+      RUNTIME == ["engine_link", "gates", "ghost_link", "history_source", "plan_link", "scoring_link", "selftest", "solar_coord", "solar_feed", "sources", "store"], str(RUNTIME))
 print("== the source tree, homeassistant absent")
 r = child(REPO)
 check("no crash", "crash" not in r, r.get("crash", ""))

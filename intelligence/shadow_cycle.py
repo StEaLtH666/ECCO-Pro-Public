@@ -59,6 +59,8 @@ from datetime import date, datetime, timedelta, timezone
 from types import MappingProxyType
 
 from . import daily_plan as dp
+from . import night_plan as npl
+from . import surplus as sp
 from . import tariff as tf
 from . import value as vl
 from .advisor import LiveInputs, TariffInfo
@@ -93,6 +95,16 @@ CYCLE_VERSION = "intel-shadow-cycle-0.1.0-plan"
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)      # the envelope time when the cycle time itself is unusable
 HORIZON_H = 48                                          # PROPOSED: the forward periods a cycle plans (tonight, tomorrow)
 PV_SOURCE_READING = "site_reading"                      # the PV forecast source name when the history names no single one
+# STRICT NIGHT ADVICE (work item D8; intelligence/charge_target.py module docstring). OFF: the cycle's output is byte for byte what it was. ON:
+# the charge target credits tomorrow's sun only when the strict test (solar_trust.py) says HIGH, counts the largest running shortfall of the
+# morning (surplus.running_shortfall_kwh) and adds the house use until the window ends, so the target can only be higher, never lower. The strict
+# label comes from STRICT_TRUST_PROVIDER, a callable (inputs) -> solar_trust.TrustVerdict or None; with no provider (or one that raises) the label
+# is NOT_HIGH, which credits no sun at all. A module default, like pv.PV_SKILL_GATE_DEFAULT: a test or an owner-approved wiring sets it, nothing here does.
+# Round 3 (review SC-1): a provider that sets the attribute `judges_a_day` is called as provider(inputs, day) with the local date of the charge
+# window's end, the day whose sun the charge target and the plan spend (never a day guessed from the clock). If that day cannot be named, such a
+# provider is not asked and the label is NOT_HIGH.
+STRICT_NIGHT_ADVICE_DEFAULT = False
+STRICT_TRUST_PROVIDER = None
 # Published blocker texts are fixed phrases: codes and words, never a value (integrator decision 4: numbers stay in
 # Finding.evidence, which is not published). A text that nevertheless carries a value-shaped token (a number with a
 # unit, a decimal number, a clock time) is not rewritten piecemeal: the WHOLE text is replaced by a fixed sentence and
@@ -259,6 +271,17 @@ def judged_reading(inputs: CycleInputs, key: str) -> InputState:
         return _own_state(key, _readings_by_key(inputs.site_readings), limits, now, liveness_age, tz, config_age)
     except Exception:  # noqa: BLE001 - fail closed
         return InputState(key, None, False, None, None)
+
+
+def run_cycle_with_plan(inputs: CycleInputs) -> tuple[AdvisoryEnvelope, dict | None]:
+    """run_cycle, and the ONE energy plan record of this cycle (intelligence/night_plan.py) or None when it could not be built. The envelope
+    is exactly what run_cycle returns for the same inputs (a test pins it); the plan is advice and display only. Never raises."""
+    sink: list = []
+    try:
+        env = _run(inputs, sink)
+    except Exception as exc:  # noqa: BLE001 - the same fail-closed answer as run_cycle
+        return run_cycle(inputs), None
+    return env, (sink[0] if sink else None)
 
 
 def run_cycle(inputs: CycleInputs) -> AdvisoryEnvelope:
@@ -686,11 +709,131 @@ def _windows_around(cw: dp.ChargeWindow, now: datetime, tz) -> list[tuple[dateti
     return [cw.occurrence(d0 + timedelta(days=k), tz) for k in range(4)]
 
 
+def _judged_day(cw, tz) -> date | None:
+    """The local date of the charge window's end (review SC-1): the day whose sun the charge target credits (pv_day) and whose hours the plan's
+    steps start with. None when the window or the zone is unknown. Not a clock guess: in the evening it is tomorrow, in the small hours inside
+    the window it is today, and from the window's end until the next window's end it is the day that window ends on."""
+    if cw is None or tz is None:
+        return None
+    try:
+        return local_date(cw.end, tz)
+    except Exception:  # noqa: BLE001 - a day that cannot be named is no day
+        return None
+
+
+def _strict_trust_high(inputs, day: date | None = None) -> tuple[bool, str | None]:
+    """(HIGH?, the first thing not met) from STRICT_TRUST_PROVIDER. No provider, a provider that raises, or anything but a HIGH verdict is NOT HIGH.
+    A provider with `judges_a_day` is asked about `day` (the sun the plan spends) and is not asked at all when `day` is None."""
+    prov = STRICT_TRUST_PROVIDER
+    if prov is None:
+        return False, "no strict solar test is connected"
+    judges = getattr(prov, "judges_a_day", False) is True
+    if judges and not isinstance(day, date):
+        return False, "the day whose sun is spent cannot be named"
+    try:
+        v = prov(inputs, day) if judges else prov(inputs)
+    except Exception:  # noqa: BLE001 - a failing test is a test that did not pass
+        return False, "the strict solar test failed to run"
+    from . import solar_trust as stt
+    if stt.label_for_planning(v) == stt.HIGH:
+        return True, None
+    return False, getattr(v, "first_blocker_text", None) if isinstance(getattr(v, "first_blocker_text", None), str) else "the strict solar test is not HIGH"
+
+
+def _period_steps(view, cw, horizon_end, high: bool):
+    """The hourly steps of the period the charge target carries (window end to the next window start). The cautious sun is used only when the
+    strict test is HIGH; otherwise there is NO sun in the steps (a day that has not earned trust is planned as if the sun fails)."""
+    if view is None or cw is None or horizon_end is None:
+        return ()
+    return sp.steps_from_hourly(view.load, view.pv, view.load_hi, view.pv_lo if high else 0.0, cw.end, horizon_end)
+
+
+def _strict_night_kwargs(inputs, cfg, view, cw, horizon_end, wl, tz=None) -> dict:
+    """The strict options of charge_target for this cycle (STRICT_NIGHT_ADVICE_DEFAULT). Anything that cannot be worked out is passed as NaN,
+    which charge_target reads as 'asked for but unreadable': no sun is credited and the advice is the battery's top (round 3, SC-6 residual: that is
+    the only answer that can never be lower than a readable figure would have given). That holds for BOTH figures, the morning gap and the house use
+    until the window ends (review SC-6): an unreadable figure is never simply left out."""
+    high, _why = _strict_trust_high(inputs, _judged_day(cw, tz))
+    steps = _period_steps(view, cw, horizon_end, high)
+    nan = float("nan")
+    return {"pv_credit_label_high": high, "pv_credit_high_only": True,
+            "morning_gap_kwh": sp.running_shortfall_kwh(steps) if steps else nan,
+            "use_until_window_end_kwh": wl.p90 if wl is not None else nan}
+
+
+def _plan_inputs(inputs, now, cfg, cw, tz, view, horizon_end, items, target_adv, pv_fc, tomorrow, wl, slot_target, ha, rz,
+                 free_events=None) -> npl.NightPlanInputs:
+    """The one energy plan record's inputs from this cycle's own pieces. Unreadable pieces are None, and the plan then reads REFILL_FULL or NO_PLAN."""
+    high, why = _strict_trust_high(inputs, _judged_day(cw, tz))
+    ct = items.get("charge_target")
+    adv_ok = ct is not None and ct.status == ItemStatus.OK
+    eta = sp.eta_one_way_for(cfg.round_trip_efficiency) if cfg is not None else None
+    steps = _period_steps(view, cw, horizon_end, high)
+    reserve = cfg.effective_reserve(ha, rz).effective_pct if cfg is not None else None
+    bp = None
+    if cfg is not None and eta is not None and reserve is not None:
+        # the permitted export power is NOT read in a cycle (it is the owner's live setting): a placeholder power is used ONLY for the parts that do
+        # not depend on it (the genuine surplus and the level the morning needs); no waste and no Dump verdict is claimed from it
+        bp = sp.BatteryParams(cfg.battery_capacity_kwh, eta, cfg.max_soc_pct, reserve, cfg.soc_safety_margin_pct, 1.0)
+        if not bp.valid():
+            bp = None
+    morning = sp.needed_level_pct(steps, bp) if (bp is not None and steps) else None
+    gs = room = None
+    tfc = pv_fc.get(tomorrow) if tomorrow is not None else None
+    p10 = p50 = None
+    if tfc is not None and tfc.label != "INSUFFICIENT":
+        p10, p50 = tfc.planning_band[0], tfc.planning_band[1]
+    advice_target = float(ct.value) if (adv_ok and finite_number(ct.value) and 0.0 <= ct.value <= 100.0) else None
+    # review SC-1: the genuine surplus and the room are judged from the SLOT'S OWN target, the level the battery has at the window end when
+    # tonight charges as it always did (the no-plan case). Judging them from the advice target, which has already made room by being low,
+    # read nearly every sunny day as "no surplus" and the plan could never be proposed. The floors in night_plan.build_plan are unchanged.
+    end_level = float(slot_target) if (finite_number(slot_target) and 0.0 < slot_target <= 100.0) else None
+    if bp is not None and steps and end_level is not None and high:
+        gs, room = sp.genuine_surplus_kwh(steps, end_level, bp)
+    return npl.NightPlanInputs(
+        now=now, data_asof=now,
+        advice_target_pct=advice_target,
+        advice_status="OK" if adv_ok else (ct.status if ct is not None and isinstance(ct.status, str) else None),
+        slot_target_pct=slot_target, effective_reserve_pct=reserve, margin_pct=cfg.soc_safety_margin_pct if cfg is not None else None,
+        capacity_kwh=cfg.battery_capacity_kwh if cfg is not None else None, eta_one_way=eta, morning_level_pct=morning,
+        use_until_window_end_kwh=wl.p90 if wl is not None else None, pv_tomorrow_p10_kwh=p10, pv_tomorrow_p50_kwh=p50,
+        trust_label=npl.HIGH if high else "NOT_HIGH", trust_first_blocker=why, genuine_surplus_kwh=gs, room_kwh=room, waste_kwh=None,
+        dump_would_run=None, dump_first_blocker="INPUTS_NOT_CONNECTED", **_free_session_fields(free_events, now))
+
+
+def _night_slot_target(cw, table_state) -> float | None:
+    """The target of the TOU slot or slots that cover the charge window (review SC-2), never the 'current' slot reading (which follows
+    whichever slot is active at the time of the cycle, so an evening cycle would read a day slot). It is the one value every grid-charge slot
+    of the window agrees on (tou_table.GridRun.single_target_pct), from a FRESH table and a fresh window; anything else is None, and the
+    plan then reads SLOT_TARGET_UNKNOWN."""
+    run = getattr(cw, "tou_run", None)
+    state = getattr(cw, "state", None)
+    if run is None or not (isinstance(state, InputState) and state.fresh) or not (isinstance(table_state, InputState) and table_state.fresh):
+        return None
+    t = run.single_target_pct
+    return float(t) if finite_number(t) and 0.0 < t <= 100.0 else None
+
+
+def _free_session_fields(events, now) -> dict:
+    """The free-session part of the plan (A12). `events` is the parsed, fresh event list or None when it could not be read. A cycle does not read
+    the supply ceiling, the house load or the owner's request power, so no run is planned here: an announced session is shown with the blocker."""
+    if events is None:
+        return {"free_status": "NO_SOURCE"}
+    cur = tf.free_session_now(events, now)
+    nxt = cur or tf.next_free_session(events, now)
+    if nxt is None:
+        return {"free_status": "NONE_AHEAD"}
+    return {"free_status": "RUNNING" if cur is not None else "ANNOUNCED", "free_start": nxt.start, "free_end": nxt.end,
+            "free_first_blocker": "SUPPLY_CEILING_UNKNOWN"}
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # the cycle
 # ---------------------------------------------------------------------------------------------------------------------
 
-def _run(inputs: CycleInputs) -> AdvisoryEnvelope:
+def _run(inputs: CycleInputs, plan_sink: list | None = None) -> AdvisoryEnvelope:
+    """One cycle. `plan_sink` (default None: nothing is built) is a list that receives the ONE energy plan record of intelligence/night_plan.py
+    for this cycle; it is advice and display only, never part of the envelope."""
     versions = inputs.versions if isinstance(inputs.versions, Versions) else Versions()
     if not _aware(inputs.now):
         return self_test_failed_envelope(_EPOCH, versions, {"NOW_INVALID": "the cycle time is not an aware datetime"})
@@ -1015,6 +1158,7 @@ def _run(inputs: CycleInputs) -> AdvisoryEnvelope:
 
     # charge target
     target = None
+    wl = None                                        # the planned house use inside the window (set below when the target is computed)
     _require(blocks, "charge_target", cfg is not None and cw is not None and usage is not None)
     if not blocks.blocked("charge_target") and (overnight is None or items["overnight_demand"].status == ItemStatus.BLOCKED):
         blocks.block("charge_target", "DEMAND_NOT_AVAILABLE", "the overnight demand it rests on is not available")
@@ -1044,11 +1188,18 @@ def _run(inputs: CycleInputs) -> AdvisoryEnvelope:
                 # (the grid carries the house below it), the same energy account as the baselines
                 start_soc = dp.held_soc_after(cfg, soc, pre.p90, cfg.effective_reserve(ha, rz).effective_pct)
 
+        strict_kw: dict = {}
+        if STRICT_NIGHT_ADVICE_DEFAULT:
+            strict_kw = _strict_night_kwargs(inputs, cfg, view, cw, horizon_end, wl, tz)
+
         def target_for(c, lab) -> Advice:
+            if strict_kw:
+                lab = "HIGH" if (strict_kw["pv_credit_label_high"] and lab in ("MEDIUM", "HIGH")) else "LOW"
             return advise_charge_target(cfg, ChargeTargetInputs(
                 now=now, window=(cw.start, cw.end), demand=overnight, soc_pct=soc, soc_age_s=soc_age, ha_reserve_pct=ha,
                 pv_credit_kwh=c, pv_credit_label=lab, window_load_kwh=None if wl is None else wl.p50,
-                soc_at_window_start_pct=start_soc, reserve_raise_pct=rz))
+                soc_at_window_start_pct=start_soc, reserve_raise_pct=rz,
+                **({k: v for k, v in strict_kw.items() if k != "pv_credit_label_high"} if strict_kw else {})))
         target = target_for(credit, credit_label)
         if ung_credit is not None:
             # THE GUARD (belt and braces; a fallback already takes no PV credit): the same advice with the credit the gate-OFF cycle would
@@ -1283,6 +1434,15 @@ def _run(inputs: CycleInputs) -> AdvisoryEnvelope:
     first = [REDACTED_CODE] if REDACTED_CODE in top_codes else []      # a redaction is never truncated away
     reason_codes = tuple(dict.fromkeys(first + [c for c, _t in top_t] + top_codes))[:MAX_REASON_CODES - 1]
 
+    if plan_sink is not None:
+        # the ONE energy plan record (advice and display only): built from this cycle's own pieces, never part of the envelope, and a
+        # failure here can never touch the envelope
+        try:
+            slot_target = _night_slot_target(cw, judged("tou.slot_table"))
+            plan_sink.append(npl.build_plan(_plan_inputs(inputs, now, cfg, cw, tz, view, horizon_end, items, target, pv_fc, tomorrow, wl,
+                                                         slot_target, ha, rz, events if events_known else None)))
+        except Exception:  # noqa: BLE001
+            pass
     item_views = tuple(items[k] for k in ADVICE_ITEMS)
     forecast_views = tuple(fcs[k] for k in FORECAST_ITEMS)
     ok_vus = [v.valid_until for v in item_views + forecast_views if v.status == ItemStatus.OK and v.valid_until is not None]

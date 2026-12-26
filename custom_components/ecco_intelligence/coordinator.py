@@ -2,7 +2,8 @@
 
 What it touches in Home Assistant (the complete list; the runtime boundary suite allows nothing else):
 
-  * hass.states.get(...)                     read the mapped entities and the pause helper (never a write)
+  * hass.states.get(...)                     read the mapped entities and the pause helper (never a write); and, only with the notebook switch
+                                             on (default OFF, runtime/solar_coord.py), the forecast entities the optional site-file block names
   * recorder get_instance(hass).async_add_executor_job(statistics_during_period, ...)   read statistics, recorder executor
   * hass.async_add_executor_job(...)         the start-up gates, the engine and the state store, never on the event loop;
                                              and, only when the diagnostics are downloaded, the Ghost block and the scoring
@@ -90,7 +91,8 @@ Rules:
     published STALE (after a back-off of PROPOSED_STALE_BACKOFF_S when a result went STALE as soon as it was computed). A
     refresh reads fresh states and both poll-text liveness times, reuses the slot's cached recorder rows and metrics
     (re-read once PROPOSED_HISTORY_CATCHUP_S after the slot when they end before the slot's hour; a failed recorder read
-    retried at most every PROPOSED_RECORDER_RETRY_S) and writes nothing to the state store. The cached rows are kept as
+    retried at most every PROPOSED_RECORDER_RETRY_S) and writes nothing to the state store (only with the solar notebook switch on, default OFF,
+    it also adds its one 5-minute sample to the notebook file: runtime/solar_coord.py). The cached rows are kept as
     the image the first cycle after the read parsed them into, and the history built from it is reused while its exact
     content is unchanged (A50, runtime/engine_link.HistoryReuse); every read drops it. At most one cycle start per
     tick (PROPOSED_REFRESH_FLOOR_S); a SLOT cycle wins when both are due. Refreshes are suspended while the engine's CPU
@@ -217,7 +219,7 @@ from .const import (CPU_WINDOW_S, CYCLE_TASK_NAME, DOMAIN, INTEGRATION_VERSION, 
                     PROPOSED_RECORDER_RETRY_S, PROPOSED_REFRESH_FLOOR_S, PROPOSED_RESULT_MAX_AGE_S,
                     PROPOSED_STALE_BACKOFF_S, PROPOSED_STARTUP_GRACE_S, PROPOSED_TICK_MARGIN_S, PROPOSED_TIME_BUDGET_S,
                     REFRESH_MARGIN_S, SCHEDULE_DAILY_LOCAL, SITE_TZ, SUBMIT_COOLDOWN_S, TICK_JOB_NAME, TICK_S)
-from .runtime import engine_link, gates, history_source, sources
+from .runtime import engine_link, gates, history_source, solar_coord, sources
 from .runtime import store as rstore
 from .runtime.selftest import FAIL, PASS, WARN, SelfTest
 
@@ -264,6 +266,7 @@ PAUSE_ENTITY = ENTITY_IDS["paused"]
 # pass (the dump advice is then logged without a window; the Ghost treats that as an unknown window).
 DUMP_DURATION_MIN: float | None = None
 SLOT, REFRESH = "SLOT", "REFRESH"                       # the two cycle kinds
+PLAN_LISTENER_KEY = "energy_plan_record"                # the listener key of the plan source sensor (not a contract key; only with the plan switch on)
 # The engine's per-item code for an OK item valid for less than REFRESH_MARGIN_S at compute time (FOUNDATION CONTRACT
 # section 13.4): the item is withheld until the inputs are refreshed, so its presence asks for a refresh at the next tick.
 INPUT_EXPIRING = "INPUT_EXPIRING"
@@ -471,6 +474,14 @@ class EccoIntelCoordinator:
                          "advice_write_failures": 0, "advice_unverified_writes": 0, "advice_current_failure": 0}
         self.advice_health = rstore.AdviceHealth()        # the advice log's health and incidents since start (runtime/store.py)
         self._run_cycle: Callable | None = None           # None = the vendored shadow_cycle.run_cycle (tests inject)
+        # the solar coordination (round 3): None while all three switches are OFF (the default), and then nothing below is ever touched
+        self.coord: solar_coord.Coordination | None = solar_coord.build(self.site, self.store, SITE_TZ)
+        self.plan_entity_enabled = self.coord is not None and self.coord.capture is not None
+        self.plan_payload_now: tuple[str, dict] = ("NO_PLAN", {"advice_only": True})
+        if self.coord is not None:
+            self.counters.update({"coord_steps": 0, "coord_failures": 0, "coord_timeouts": 0, "plan_entity_write_failures": 0})
+            if self.coord.capture is not None:
+                self._run_cycle = self.coord.capture
         self._listeners: list[tuple[str | None, Callable[[], None]]] = []
         self._in_write_failure = False
         self._dirty: set[str] = set()                     # entities whose last state write raised: written again next time
@@ -585,6 +596,8 @@ class EccoIntelCoordinator:
         self._hist = None
         self._ghost_job = None
         self._history_reuse.clear()
+        if self.coord is not None:
+            self.coord.close()
         self.store.close()
 
     @property
@@ -677,6 +690,8 @@ class EccoIntelCoordinator:
         raised); an entity whose payload is unchanged is not written again."""
         if self._closed:
             return
+        if self.coord is not None and self.coord.capture is not None:
+            self._plan_sync(env)
         payloads = to_entity_payloads(env, publish_horizon(now))
         changed = {eid for eid in set(payloads) | set(self.payloads) if payloads.get(eid) != self.payloads.get(eid)}
         changed |= self._dirty
@@ -686,6 +701,8 @@ class EccoIntelCoordinator:
             return
         failed: list[tuple[str, str]] = []
         for key, update in list(self._listeners):
+            if key == PLAN_LISTENER_KEY:
+                continue                                   # the plan source sensor is told by _plan_sync, not by the contract mapping
             eid = ENTITY_IDS.get(key) if key is not None else None
             if eid is not None and eid not in changed:
                 continue
@@ -699,6 +716,22 @@ class EccoIntelCoordinator:
                     self._dirty.add(eid)
         if failed:
             self._entity_write_failed(failed, now)
+
+    def _plan_sync(self, env: AdvisoryEnvelope) -> None:
+        """Tell the plan source sensor when its payload changed: NO_PLAN while the envelope carries no number, otherwise this cycle's own plan
+        record (runtime/plan_link.source_payload). A failing write of that sensor is only counted: it is no contract entity and never a failed self-test."""
+        payload = self.coord.plan_payload(env)
+        if payload == self.plan_payload_now:
+            return
+        self.plan_payload_now = payload
+        self.coord.counters["plan_changes"] += 1
+        for key, update in list(self._listeners):
+            if key != PLAN_LISTENER_KEY:
+                continue
+            try:
+                update()
+            except Exception:  # noqa: BLE001
+                self.counters["plan_entity_write_failures"] += 1
 
     def _entity_write_failed(self, failed: list[tuple[str, str]], now: datetime) -> None:
         """A state write of one of its own entities raised: a failed self-test (ENTITY_WRITE), so SELF_TEST_FAILED is
@@ -1419,6 +1452,8 @@ class EccoIntelCoordinator:
             if env.status not in SystemStatus.NULL:
                 self._last_computed = env
             if kind != SLOT:                                    # a refresh writes nothing to the state store
+                if self.coord is not None and self.coord.record_enabled:   # only with the notebook switch on (default OFF)
+                    await self._notebook_step(kind, slot, at, states, env, deadline, timing)
                 return
             t0 = time_mod.perf_counter()
             try:
@@ -1435,6 +1470,8 @@ class EccoIntelCoordinator:
                 self._note_store_step_failed(type(exc).__name__, slot, at, env.generated_at)
             finally:
                 timing["store_s"] += time_mod.perf_counter() - t0
+            if self.coord is not None and self.coord.record_enabled:       # only with the notebook switch on (default OFF)
+                await self._notebook_step(kind, slot, at, states, env, deadline, timing)
         except asyncio.CancelledError:
             outcome = "cancelled"
             raise
@@ -1456,6 +1493,29 @@ class EccoIntelCoordinator:
                 self._publish_failed(now, {"RUNTIME_EXCEPTION": type(exc).__name__})
         finally:
             self._cycle_end(now, kind, outcome, timing, time_mod.perf_counter() - t_start, trigger, poll_age_s)
+
+    async def _notebook_step(self, kind: str, slot: datetime, at: datetime, states: Mapping, env: AdvisoryEnvelope, deadline: float,
+                             timing: dict) -> None:
+        """The solar notebook's step after a cycle (switch OFF by default; runtime/solar_coord.py): one executor job that records the 5-minute sample,
+        at the evening and dawn slots the forecasts as issued, at the evening slot the would-have-dumped record, and once a day the grade and the
+        retention. It is isolated like the scorecard step: whatever happens here (a timeout, an exception) is counted and never touches the published
+        result, the self-test or the cycle's outcome."""
+        c = self.coord
+        t0 = time_mod.perf_counter()
+        try:
+            views = {}
+            if c.issue_due(slot) and kind == SLOT:
+                views = {s.entity: state_view(self.hass.states.get(s.entity)) for s in c.forecast_map.sources}
+            inp = c.prepare(kind, slot, at, states, views, env, self.site.base_cfg, self.site.entity_map)
+            await self._bounded(self._submit(self.hass.async_add_executor_job, c.run_step, inp), deadline)
+            self.counters["coord_steps"] += 1
+        except asyncio.TimeoutError:
+            self.counters["coord_timeouts"] += 1
+        except Exception as exc:  # noqa: BLE001 - the notebook is a record only; the type is all that is kept
+            self.counters["coord_failures"] += 1
+            _LOGGER.debug("ECCO Intelligence solar notebook step failed: %s", type(exc).__name__)
+        finally:
+            timing["store_s"] += time_mod.perf_counter() - t0
 
     def _note_advice_store(self, slot: datetime, at: datetime, issued: datetime | None) -> str:
         """After a slot cycle's store step: feed the advice log's result to its health ledger (runtime/store.py AdviceHealth),
@@ -1539,6 +1599,12 @@ class EccoIntelCoordinator:
                 "config": {"mapped": CONFIG_LIVENESS_KEY in readings, "age_s": age(self._config_liveness_at)}}
 
     def diagnostics(self) -> dict:
+        out = self._base_diagnostics()
+        if self.coord is not None:                         # only with a coordination switch on (default OFF): codes and counts, never a value
+            out["solar_coordination"] = self.coord.diagnostics()
+        return out
+
+    def _base_diagnostics(self) -> dict:
         env = self.envelope
         now = dt_util.utcnow()
 
