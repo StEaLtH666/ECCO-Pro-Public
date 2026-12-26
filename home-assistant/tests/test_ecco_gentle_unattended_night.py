@@ -1561,14 +1561,22 @@ run_mutant("report: an unknown target counts as reached", "and (tgt | int(-1)) >
 run_mutant("report: the stored result is the whole long notice, cut at 250 (GHA-7)", "value: \"{{ result_text[:250] }}\"", "value: \"{{ (report | trim)[:250] }}\"", scn_outcome("early"))
 
 # ======================================================================================================================================================
-T.section("8 finding: the readiness-lost phone warning outside the window (ecco_alerts.yaml is not owned by this lane)")
+T.section("8 the readiness-lost phone warning outside the window and in the night (ecco_alerts.yaml carries the corrected line since the merge of the defects lane, pull request 95)")
+# Pull request 95 (26 Dec 2026): the corrected line is IN ecco_alerts.yaml, so check 8.0 pins it (the new line only) and the old line and the first proposal are used as in-memory copies of the alert file,
+# which keeps proving that the cases would fail without the correction (the checks 8.1, 8.4, 8.5 and 8.6b below).
 OLD_ALERT = "state: \"{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' }}\""
 # GHA-3: the FIRST proposal (tonight not READY or IDLE) is not enough: while the lease holds register 230 below normal the firmware live match reads OFF and the readiness is NOT_READY, and tonight then
 # reads ASKED (this window was attempted), which that line does not exclude. The corrected line also leaves a RUNNING Gentle lease alone (the lease flag of the dongle).
 NEW_ALERT_V1 = "state: \"{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] }}\""
 NEW_ALERT = ("state: \"{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE']"
              " and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') }}\"")
-check("8.0 the line of ecco_alerts.yaml this finding is about exists exactly once (or the fix is already there)", ALERTS_TEXT.count(OLD_ALERT) == 1 or ALERTS_TEXT.count(NEW_ALERT) == 1, str(ALERTS_TEXT.count(OLD_ALERT)))
+check("8.0 the corrected readiness-lost line is in ecco_alerts.yaml exactly once, and neither the old line nor the first proposal is (the new line only)",
+      ALERTS_TEXT.count(NEW_ALERT) == 1 and ALERTS_TEXT.count(OLD_ALERT) == 0 and ALERTS_TEXT.count(NEW_ALERT_V1) == 0, f"{ALERTS_TEXT.count(NEW_ALERT)} {ALERTS_TEXT.count(OLD_ALERT)} {ALERTS_TEXT.count(NEW_ALERT_V1)}")
+# in-memory copies of the alert file with the line as it was before the correction (the old line) and as the first proposal had it: the file on disk is never changed
+OLD_COPY = ALERTS_TEXT.replace(NEW_ALERT, OLD_ALERT)
+V1_COPY = ALERTS_TEXT.replace(NEW_ALERT, NEW_ALERT_V1)
+check("8.0b the two in-memory copies differ from the file in that one line and nowhere else", OLD_COPY != ALERTS_TEXT and V1_COPY != ALERTS_TEXT and OLD_COPY.count(OLD_ALERT) == 1 and V1_COPY.count(NEW_ALERT_V1) == 1
+      and len(OLD_COPY.splitlines()) == len(ALERTS_TEXT.splitlines()) == len(V1_COPY.splitlines()), "")
 
 
 def readiness_lost(alerts_text: str | None, edit=None) -> tuple[list[dict], str, str]:
@@ -1581,13 +1589,10 @@ def readiness_lost(alerts_text: str | None, edit=None) -> tuple[list[dict], str,
     return n.alerts("ALR_READINESS_LOST"), n.st("sensor.ecco_readiness_gentle"), n.st("sensor.ecco_gentle_tonight")
 
 
-got, rd_, tn_ = readiness_lost(None)
-if OLD_ALERT in ALERTS_TEXT:
-    print(f"  FINDING  today's ecco_alerts.yaml at 05:50 (the window ended at 05:30, unattended allowed, nothing wrong): readiness {rd_}, tonight {tn_}, ALR_READINESS_LOST events {len(got)}")
-    check("8.1 FINDING (open defect, not a failure of this suite): with the packages as they are, the owner gets ALR_READINESS_LOST every day 10 minutes after the window ends", len(got) >= 1 and rd_ == "NOT_READY", f"{rd_} {tn_} {got[:1]}")
-else:
-    check("8.1 the fix is already in ecco_alerts.yaml: no ALR_READINESS_LOST outside the window", got == [] and tn_ in ("READY", "IDLE"), f"{rd_} {tn_} {got[:1]}")
-FIXED = ALERTS_TEXT.replace(OLD_ALERT, NEW_ALERT) if OLD_ALERT in ALERTS_TEXT else ALERTS_TEXT
+got, rd_, tn_ = readiness_lost(OLD_COPY)
+print(f"  NOTE     the alert file with the OLD line (in memory) at 05:50 (the window ended at 05:30, unattended allowed, nothing wrong): readiness {rd_}, tonight {tn_}, ALR_READINESS_LOST events {len(got)}")
+check("8.1 the old line (in-memory copy of ecco_alerts.yaml) gives the owner ALR_READINESS_LOST every day 10 minutes after the window ends: the cases below can tell the corrected line from it", len(got) >= 1 and rd_ == "NOT_READY", f"{rd_} {tn_} {got[:1]}")
+FIXED = ALERTS_TEXT
 got2, rd2, tn2 = readiness_lost(FIXED)
 check("8.2 with the one-line fix (not lost while tonight reads READY or IDLE) the daily message is gone", got2 == [] and tn2 in ("READY", "IDLE"), f"{rd2} {tn2} {got2[:1]}")
 got3, rd3, tn3 = readiness_lost(FIXED, edit=lambda w: w.s.set("input_boolean.ecco_gentle_automation_enabled", "off"))
@@ -1609,19 +1614,19 @@ def whole_night_alerts(alerts_text: str | None, lapse_at: str | None = None) -> 
     return n
 
 
-WN_OLD = whole_night_alerts(None)
+WN_OLD = whole_night_alerts(OLD_COPY)
 lost_old = WN_OLD.alerts("ALR_READINESS_LOST")
 pr = WN_OLD.probe
 check("8.4 GHA-3 facts in the model: at 02:30 the lease runs with register 230 below normal, so the readiness reads NOT_READY (LIVE_NOT_MATCH and URM_NOT_READY) and tonight reads ASKED (this night was attempted)",
       pr["active"] and pr["readiness"] == "NOT_READY" and "LIVE_NOT_MATCH" in pr["blockers"].split(",") and "URM_NOT_READY" in pr["blockers"].split(",") and pr["tonight"] == "ASKED", str(pr))
-WN_V1 = whole_night_alerts(ALERTS_TEXT.replace(OLD_ALERT, NEW_ALERT_V1) if OLD_ALERT in ALERTS_TEXT else None)
-check("8.5 GHA-3 finding: the FIRST proposed line still raises ALR_READINESS_LOST in the middle of an ordinary unattended night (at 02:30 the lease still runs and the message is already out): it does not exclude ASKED",
+WN_V1 = whole_night_alerts(V1_COPY)
+check("8.5 GHA-3 finding: the FIRST proposed line (in-memory copy) still raises ALR_READINESS_LOST in the middle of an ordinary unattended night (at 02:30 the lease still runs and the message is already out): it does not exclude ASKED",
       WN_V1.probe["lost"] >= 1, str(WN_V1.probe))
 WN_FIX = whole_night_alerts(FIXED)
 lost_fix = WN_FIX.alerts("ALR_READINESS_LOST")
 check("8.6 GHA-3: with the corrected line (not while a Gentle lease is running) a WHOLE unattended night 23:55 to 05:50 raises NO ALR_READINESS_LOST (not at 02:30 and not later), and the night itself is normal (one start, ended at the target, FINISHED, no other message)",
       lost_fix == [] and WN_FIX.probe["lost"] == 0 and len(WN_FIX.dongle.presses) == 1 and WN_FIX.result().startswith("FINISHED") and WN_FIX.alerts() == [] and WN_FIX.clean(), f"{lost_fix[:1]} {WN_FIX.result()!r} {clean_detail(WN_FIX)}")
-check("8.6b and today's line (no fix) raises it in the same night, so the test can tell the two apart", len(lost_old) >= 1 or OLD_ALERT not in ALERTS_TEXT, f"{len(lost_old)}")
+check("8.6b and the old line (in-memory copy, no fix) raises it in the same night, so the test can tell the two apart", len(lost_old) >= 1, f"{len(lost_old)}")
 WN_LAPSE = whole_night_alerts(FIXED, lapse_at="04:50")
 lost_lapse = WN_LAPSE.alerts("ALR_READINESS_LOST")
 check("8.7 GHA-3: and a REAL lapse after the lease (the automation switch turned off at 04:50 while unattended is allowed) is still told, once, naming it", len(lost_lapse) == 1 and "AUTOMATION_DISABLED" in lost_lapse[0]["text"], f"{len(lost_lapse)} {lost_lapse[:1]}")
