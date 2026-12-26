@@ -41,6 +41,12 @@ _S, SESS = T.load_pkg("ecco_auto_sessions.yaml")
 _A, GATE = T.load_pkg("ecco_schedule_gate.yaml")
 _F, FPS = T.load_pkg("ecco_free_power_schedule.yaml")
 _M, MSG = T.load_pkg("ecco_auto_messages.yaml")
+# The start script AS INSTALLED TODAY: the Free Power schedule without the press-time check of review blocker B5 (test_ecco_auto_press_check.py). The identity written at the press must work with BOTH: with the
+# check a reason that appears BEFORE the start stops the start before the press, and this suite's before-the-start cases then have nothing to end; without it (today's installed script) the run starts and is ended.
+_PRESS_CHECK = """
+                               and (not states('input_text.ecco_auto_origin_free_power').startswith('AUTO;')
+                                    or is_state('sensor.ecco_auto_origin_free_power', 'AUTO'))"""
+FPS_PRE_B5 = T.load_text(_F.replace(_PRESS_CHECK, ""))
 
 P = "ecco_clock_dongle_"
 BUILD = f"sensor.{P}ecco_build_identity"
@@ -383,8 +389,9 @@ WHENS = (("25 s before the start", -25.0), ("5 s before the start", -5.0), ("2 s
 
 
 def gate_case(cause: str, when, tx: float, guard=None, perm=None) -> dict:
-    """ECCO books 13:00; `cause` happens at `when` (seconds from 13:00:00, or None = 2 s after the press); returns the facts at 13:30."""
-    w, ha, d = T.e2e_world([FPS, GATE, perm or PERM, EVID, SESS, guard or GUARD, MSG])
+    """ECCO books 13:00; `cause` happens at `when` (seconds from 13:00:00, or None = 2 s after the press); returns the facts at 13:30. A cause BEFORE the start is run against the start script as installed
+    today (no press-time check): the real package of this tree refuses such a start before the press and there is nothing to end (test_ecco_auto_press_check.py proves that)."""
+    w, ha, d = T.e2e_world([FPS_PRE_B5 if when is not None else FPS, GATE, perm or PERM, EVID, SESS, guard or GUARD, MSG])
     d.transaction_s = tx
     T.give_permission(ha, w)
     w.run_until(T.local("10:15"))
@@ -673,9 +680,9 @@ GM = [
     ("a STARTING booking does not become STARTED at the lease start", " or b_status == 'STARTING') }}\"", ") }}\""),
     ("the mark is lost with the origin record (the old rule)", "{{ in_window and ((b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto) or b_status == 'STARTING') }}", "{{ in_window and b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto }}"),
     ("a start that ended with no lease stays STARTING", "        entity_id: script.ecco_free_power_start_scheduled\n        to: \"off\"\n        id: script_off", "        entity_id: script.ecco_free_power_start_scheduled\n        to: \"banana\"\n        id: script_off"),
-    ("the revert also reverts while the lease reads on", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\"\n      - action: input_text.set_value", "             and not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'banana') }}\"\n      - action: input_text.set_value"),
-    ("the revert also reverts while the lease cannot be read", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\"\n      - action: input_text.set_value", "             and not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') }}\"\n      - action: input_text.set_value"),
-    ("the revert also reverts while the operation flag is on", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off')\n             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\"", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\""),
+    ("the revert also reverts while the lease reads on", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\n      - action: input_text.set_value", "             and not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'banana') }}\n      - action: input_text.set_value"),
+    ("the revert also reverts while the lease cannot be read", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\n      - action: input_text.set_value", "             and not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') }}\n      - action: input_text.set_value"),
+    ("the revert also reverts while the operation flag is on", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off')\n             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\n      - action", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\n      - action"),
     ("the revert also reverts while the start script is running", "             and is_state('script.ecco_free_power_start_scheduled', 'off')\n", ""),
     ("a lease from unavailable is never marked (the old rule)", "             or (trigger.id == 'lease' and states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') and bp is not none", "             or (false and states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') and bp is not none"),
     ("a lease from unavailable is marked even after a restart (the press time is not compared with the boot marker)", "                 and as_timestamp(states('button.ecco_clock_dongle_start_free_power_charge_now'), 0) > as_timestamp(bp.last_changed, 0)) }}", "                 and as_timestamp(states('button.ecco_clock_dongle_start_free_power_charge_now'), 0) > 0) }}"),
@@ -687,7 +694,7 @@ for label, gk in T.mutants(GUARD_TEXT, GM):
     check(f"guard mutant caught: {label}", bool(got), "the whole battery passed")
 PM = [
     ("Off during a start answers a plain OK", "                             or (states('input_text.ecco_auto_booking_free_power').startswith('STARTING;')\n", "                             or (false and states('input_text.ecco_auto_booking_free_power').startswith('STARTING;')\n"),
-    ("Off answers ENDING when the start script ended with no lease", "                                 and (is_state('script.ecco_free_power_start_scheduled', 'on')\n                                      or not is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off')\n                                      or not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off'))) }}", "                                 and (true)) }}"),
+    ("Off answers ENDING when the start script ended with no lease", "                                 and (is_state('scr' ~ 'ipt.ecco_free_power_start_scheduled', 'on')\n                                      or not is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off')\n                                      or not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off'))) }}", "                                 and (true)) }}"),
 ]
 for label, pk in T.mutants(PERM_TEXT, PM):
     got = battery(perm=pk)

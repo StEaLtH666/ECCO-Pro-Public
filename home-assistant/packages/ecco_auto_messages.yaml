@@ -20,7 +20,8 @@
 # marks it), the watcher waits up to 60 seconds for the dongle's status to say the settings were put back. A booking that is still BOOKED, STARTING or STARTED 15 minutes after its booked end is judged then, with no waiting: a
 # start the dongle refused, a run whose end was never seen, a lease that is still on. The run is CLEAN only when ALL of these hold: the status says RESTORED OK (or RESTORE VERIFIED); the recovery latch reads off;
 # no snapshot or operation flag is left on; the lease reads off and turned off within 3 minutes of the booked end. A permission the owner switched OFF is the owner's own act and records nothing; a booking
-# that was CANCELLED (before its start, or at its start with nothing pressed: ecco_auto_sessions.yaml reads the schedule's own result ONCE, when the booking is disarmed, and stores the outcome in the record) is closed with no verdict. Anything else, or
+# that was CANCELLED before its start, or whose start was stopped before the press (ecco_auto_sessions.yaml reads the schedule's own result ONCE, when such a booking is disarmed, and stores the outcome in the
+# record as CANCELLED), is closed with no verdict. Anything else, or
 # any reading that cannot be read, is NOT CLEAN: the evidence record pauses automation for that function (G24) and the owner is told. A missing reading is never clean. When a verdict is in, the booking's
 # status becomes JUDGED, which is what lets the arranger book again.
 #

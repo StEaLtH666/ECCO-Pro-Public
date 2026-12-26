@@ -586,7 +586,7 @@ check("after a restart that found the draft held, it is put back", w2.state(FP_D
 
 
 # every run gets exactly one verdict before the next booking (review finding FPD-4 / FPD-2)
-for status, want in (("BOOKED", "PREVIOUS_RUN_NOT_JUDGED"), ("STARTED", "PREVIOUS_RUN_NOT_JUDGED"), ("JUDGED", ""), ("CANCELLED", ""), ("", "")):
+for status, want in (("BOOKED", "PREVIOUS_RUN_NOT_JUDGED"), ("STARTING", "PREVIOUS_RUN_NOT_JUDGED"), ("STARTED", "PREVIOUS_RUN_NOT_JUDGED"), ("JUDGED", ""), ("CANCELLED", ""), ("", "")):
     w, ha = world()
     if status:
         w.set(BOOKING, f"{status};1;{int(L('12:00', '2026-12-27'))};{int(L('13:00', '2026-12-27'))};3000;60;PRICE")
@@ -1249,11 +1249,12 @@ def battery_sess(sess: dict) -> list[str]:
         arrange(ha, w)
         if armed_n(w) != 1 or float(w.state(FP_DUR)) > 30:
             bad.append("a run is shortened to end with the permission")
-        w, ha = world(pk)
-        w.set(BOOKING, "BOOKED;1;1;2;3000;60;PRICE")
-        arrange(ha, w)
-        if armed_n(w) != 0:
-            bad.append("no booking while the previous run has no verdict")
+        for prev in ("BOOKED", "STARTING", "STARTED"):
+            w, ha = world(pk)
+            w.set(BOOKING, f"{prev};1;1;2;3000;60;PRICE")
+            arrange(ha, w)
+            if armed_n(w) != 0:
+                bad.append(f"no booking while the previous run has no verdict ({prev})")
         w, ha = world(pk)
         arrange(ha, w)
         set_rates(w, "13:00", "13:30")
@@ -1301,10 +1302,11 @@ SM = [
     ("the plan reads today's counters for any day", "{%- set rc = r1 if d1 == dc else (r2 if d2 == dc else 0) -%}", "{%- set rc = r1 if d1 == today else 0 -%}"),
     ("a run is counted on the day it is booked", "              day: \"{{ start_ts | timestamp_custom('%Y-%m-%d') }}\"\n", ""),
     ("the readiness ignores the price of a booked run", "          {%- elif pw.bad -%}BOOKED_PRICE_NOT_FREE\n", ""),
-    ("the arranger books while the previous run has no verdict", "            {%- elif states('input_text.ecco_auto_booking_free_power').startswith(('BOOKED;', 'STARTED;')) -%}PREVIOUS_RUN_NOT_JUDGED\n", ""),
+    ("the arranger books while the previous run has no verdict", "            {%- elif states('input_text.ecco_auto_booking_free_power').startswith(('BOOKED;', 'STARTING;', 'STARTED;')) -%}PREVIOUS_RUN_NOT_JUDGED\n", ""),
+    ("the arranger books while the previous run is STARTING", "startswith(('BOOKED;', 'STARTING;', 'STARTED;'))", "startswith(('BOOKED;', 'STARTED;'))"),
     ("a booking the validator refused is recorded as booked", "                          - condition: state\n                            entity_id: input_boolean.ecco_free_power_schedule_armed\n                            state: \"on\"\n                        sequence:\n                          - action: input_text.set_value\n                            target:\n                              entity_id: input_text.ecco_auto_booking_free_power", "                          - condition: template\n                            value_template: \"{{ true }}\"\n                        sequence:\n                          - action: input_text.set_value\n                            target:\n                              entity_id: input_text.ecco_auto_booking_free_power"),
     ("a cancel before the start is not recorded", "and b_start > 0 and as_timestamp(now()) < b_start }}", "and false }}"),
-    ("the cancel automation needs a previous state that never occurs (a `from` the shared interpreter would ignore)", "        from: \"on\"\n        to: \"off\"\n        id: disarmed", "        from: \"banana\"\n        to: \"off\"\n        id: disarmed"),
+    ("the cancel automation needs a previous state that never occurs (a `from` the shared interpreter would ignore)", "        from: \"on\"\n        to: \"off\"\n        id: disarmed\n    actions:\n      - variables:\n          b: \"{{ states('input_text.ecco_auto_booking_free_power').split(';') }}\"\n          b_start: \"{{ b[2] | int(0) if b | length == 7 else 0 }}\"\n      - condition: template", "        from: \"banana\"\n        to: \"off\"\n        id: disarmed\n    actions:\n      - variables:\n          b: \"{{ states('input_text.ecco_auto_booking_free_power').split(';') }}\"\n          b_start: \"{{ b[2] | int(0) if b | length == 7 else 0 }}\"\n      - condition: template"),
     ("the allowed hours are read in elapsed minutes since midnight, not local clock time", "{%- set st_min = (st | timestamp_custom('%H') | int(0)) * 60 + (st | timestamp_custom('%M') | int(0)) -%}", "{%- set st_min = (((st - (as_timestamp(now().replace(hour=0, minute=0, second=0, microsecond=0)) | int)) // 60) % 1440) -%}"),
     ("the longest run is ignored", "{%- set run_min = [mmax, win_min, room_min, en_min, until_min] | min -%}", "{%- set run_min = [win_min, room_min, en_min, until_min] | min -%}"),
     ("a test period needs no same-day permission", " and (until - given) <= 86400 and given > 0 -%}", " -%}"),

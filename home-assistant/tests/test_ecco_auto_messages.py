@@ -377,6 +377,15 @@ w.set(FP_LAST, RES_CANCELLED)
 w.set(SCRIPT, "off")
 run(w, 10)
 check("... the capture waits for the script to finish and reads the outcome it wrote: CANCELLED", w.state(BOOKING).startswith("CANCELLED;1;"), w.state(BOOKING))
+for new_rec, label in ((f"STARTING;1;{int(B_START)};{int(B_END)};3000;60;PRICE", "the press was seen (STARTING)"), (f"BOOKED;2;{int(B_START) + 3600};{int(B_END) + 3600};3000;60;PRICE", "another booking was written")):
+    w, ha = cworld(script="on")
+    w.set(FP_ARMED, "off")
+    run(w, 20)
+    w.set(BOOKING, new_rec)
+    w.set(FP_LAST, RES_CANCELLED)
+    w.set(SCRIPT, "off")
+    run(w, 10)
+    check(f"while the capture waited for the script, {label}: the new record is left exactly as it is", w.state(BOOKING) == new_rec, w.state(BOOKING))
 w, ha = cworld(script="on")
 w.set(FP_LAST, "STARTING - attempt 1 waiting")
 w.set(FP_ARMED, "off")
@@ -429,6 +438,16 @@ def battery_cap(sess: dict) -> list[str]:
         disarm(w, RES_CANCELLED)
         if not w.state(BOOKING).startswith("BOOKED;1;"):
             bad.append("a disarm before the start is not the capture's")
+        for new_rec, label in ((f"STARTING;1;{int(B_START)};{int(B_END)};3000;60;PRICE", "moved on"), (f"BOOKED;2;{int(B_START) + 3600};{int(B_END) + 3600};3000;60;PRICE", "another booking")):
+            w, ha = cworld(sess=sess, script="on")
+            w.set(FP_ARMED, "off")
+            run(w, 20)
+            w.set(BOOKING, new_rec)
+            w.set(FP_LAST, RES_CANCELLED)
+            w.set(SCRIPT, "off")
+            run(w, 10)
+            if w.state(BOOKING) != new_rec:
+                bad.append(f"a record that {label} during the wait is not rewritten")
         w, ha = cworld(sess=sess, script="on")
         w.set(FP_ARMED, "off")
         run(w, 20)
@@ -456,9 +475,10 @@ CAP_AUTO = {a["id"]: a for a in SESS["automation"]}["ecco_auto_booking_attempt_c
 check("the capture writes only the booking record and reads the shared text; it presses, arms and starts nothing", all(n["action"] == "input_text.set_value" and n["target"]["entity_id"] == BOOKING for n in walk(CAP_AUTO["actions"]) if isinstance(n, dict) and "action" in n), "")
 SM = [
     ("the capture does not wait for the start script", "      - wait_template: \"{{ not is_state('script.ecco_free_power_start_scheduled', 'on') }}\"\n        timeout: \"00:12:00\"\n        continue_on_timeout: true\n", ""),
-    ("an owner's later booking is taken for the automatic one (the schedule's start need not match)", "               and (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0)) == b_start }}\"\n      - condition: template\n        value_template: \"{{ mine }}\"\n      # the schedule's own start script", "               }}\"\n      - condition: template\n        value_template: \"{{ mine }}\"\n      # the schedule's own start script"),
-    ("a disarm before the start is read too", " and b_start > 0 and as_timestamp(now()) >= b_start\n               and (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0)) == b_start }}\"\n      - condition: template\n        value_template: \"{{ mine }}\"\n      # the schedule's own start script", " and b_start > 0\n               and (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0)) == b_start }}\"\n      - condition: template\n        value_template: \"{{ mine }}\"\n      # the schedule's own start script"),
-    ("a booking that is not BOOKED is rewritten", "{{ b | length == 7 and b[0] == 'BOOKED' and b_start > 0 and as_timestamp(now()) >= b_start", "{{ b | length == 7 and b_start > 0 and as_timestamp(now()) >= b_start"),
+    ("an owner's later booking is taken for the automatic one (the schedule's start need not match)", "               and (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0)) == b_start }}\n      - condition: template\n        value_template: \"{{ mine }}\"\n      # the schedule's own start script", "               }}\n      - condition: template\n        value_template: \"{{ mine }}\"\n      # the schedule's own start script"),
+    ("a disarm before the start is read too", " and b_start > 0 and as_timestamp(now()) >= b_start\n               and (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0)) == b_start }}\n      - condition: template\n        value_template: \"{{ mine }}\"\n      # the schedule's own start script", " and b_start > 0\n               and (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0)) == b_start }}\n      - condition: template\n        value_template: \"{{ mine }}\"\n      # the schedule's own start script"),
+    ("a booking that changed while the capture waited is rewritten (the start is not compared again)", "{{ b2 | length == 7 and b2[0] == 'BOOKED' and (b2[2] | int(0)) == b_start and stopped }}", "{{ b2 | length == 7 and b2[0] == 'BOOKED' and stopped }}"),
+    ("a booking that moved on while the capture waited is rewritten (the status is not read again)", "{{ b2 | length == 7 and b2[0] == 'BOOKED' and (b2[2] | int(0)) == b_start and stopped }}", "{{ b2 | length == 7 and (b2[2] | int(0)) == b_start and stopped }}"),
     ("the record is rewritten whatever the outcome (a failure is excused)", "{{ b2 | length == 7 and b2[0] == 'BOOKED' and (b2[2] | int(0)) == b_start and stopped }}", "{{ b2 | length == 7 and b2[0] == 'BOOKED' and (b2[2] | int(0)) == b_start }}"),
     ("a failed start counts as stopped", "stopped: \"{{ r.startswith('BLOCKED') or r.startswith('CANCELLED') or r.startswith('MISSED') }}\"", "stopped: \"{{ r.startswith('BLOCKED') or r.startswith('CANCELLED') or r.startswith('MISSED') or r.startswith('FAILED') }}\""),
     ("a MISSED start is not excused", "stopped: \"{{ r.startswith('BLOCKED') or r.startswith('CANCELLED') or r.startswith('MISSED') }}\"", "stopped: \"{{ r.startswith('BLOCKED') or r.startswith('CANCELLED') }}\""),
@@ -533,8 +553,8 @@ w, ha, d = ew()
 w.run_until(S.parse_local("2026-12-28 12:59:50"))
 d.set_offline(w.t + 0.5, T.local("13:05"))
 w.run_until(T.local("13:03"))
-check("e2e FPD-10: the dongle link is down at 13:00, the gate disarms the booking before any press (nothing pressed), the schedule's own result says CANCELLED and the booking is closed as CANCELLED",
-      not d.press_log and w.state(FP_ARMED) == "off" and w.state("input_text.ecco_free_power_schedule_last_result").startswith("CANCELLED") and w.state(BOOKING).startswith("CANCELLED;1;"), f"{d.press_log} {w.state(FP_ARMED)} {w.state('input_text.ecco_free_power_schedule_last_result')} {w.state(BOOKING)}")
+check("e2e FPD-10: the dongle link is down at 13:00, the gate disarms the booking before any press (nothing pressed), the schedule's own result says BLOCKED (the gate's text, which ends the start loop) or CANCELLED and the booking is closed as CANCELLED",
+      not d.press_log and w.state(FP_ARMED) == "off" and w.state("input_text.ecco_free_power_schedule_last_result").startswith(("BLOCKED", "CANCELLED")) and w.state(BOOKING).startswith("CANCELLED;1;"), f"{d.press_log} {w.state(FP_ARMED)} {w.state('input_text.ecco_free_power_schedule_last_result')} {w.state(BOOKING)}")
 w.run_until(T.local("14:20"))
 check("e2e FPD-10: and at the deadline nothing is judged: no verdict, nothing paused, no verdict message", w.state(V) in ("unknown", "") and w.state(PAUSED) == "off" and not [c for c in sent(w) if "automatic Free Power run" in c[3]["message"]] and w.state(BOOKING).startswith("CANCELLED;1;"), f"{w.state(V)} {w.state(PAUSED)} {w.state(BOOKING)}")
 # FPD-10 end to end (2): THE REVIEW'S CASE. The automatic start is refused by the dongle (FAILED), then the owner arms and cancels his own run: the shared text reads CANCELLED

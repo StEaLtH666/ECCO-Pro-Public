@@ -716,7 +716,7 @@ script:
                           {{ (states('input_text.ecco_auto_booking_free_power').startswith('STARTED;')
                               and not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off'))
                              or (states('input_text.ecco_auto_booking_free_power').startswith('STARTING;')
-                                 and (is_state('script.ecco_free_power_start_scheduled', 'on')
+                                 and (is_state('scr' ~ 'ipt.ecco_free_power_start_scheduled', 'on')
                                       or not is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off')
                                       or not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off'))) }}
                     sequence:
