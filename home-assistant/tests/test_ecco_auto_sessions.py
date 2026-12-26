@@ -1595,7 +1595,7 @@ GM = [
     ("the pending stop survives a Home Assistant start", "      - trigger: homeassistant\n        event: start\n        id: start\n", "      - trigger: homeassistant\n        event: banana\n        id: start\n"),
     ("the pending stop survives the end of the lease", "        to: \"off\"\n        id: lease_off\n", "        to: \"banana\"\n        id: lease_off\n"),
     ("only a lease flag that reads on is judged (a link blip loses the stop)", "{{ not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}", "{{ is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') }}"),
-    ("a change from unavailable is acted on (a restart ends the run)", "{{ trigger.id in ['tick'] or (trigger.from_state is not none and trigger.from_state.state not in ['unknown', 'unavailable']) }}", "{{ true }}"),
+    ("a change from unavailable is acted on (a restart ends the run)", "{{ trigger.id in ['tick'] or (trigger.from_state is not none and trigger.from_state.state not in ['unknown', 'unavailable'])", "{{ true or (false)"),
     ("there is no stuck notice after 5 minutes", "{{ pend_on and (nowt - pend_since) >= 300 and (nowt - pend_since) < 360 }}", "{{ false }}"),
     ("the End is pressed more than once (the stand-down is removed)", "              - stop: \"End was already pressed for this run\"\n", ""),
 ]

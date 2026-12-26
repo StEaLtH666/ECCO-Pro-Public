@@ -14,6 +14,8 @@ guard and messages together with the shared model of the dongle's Free Power sta
   [2] end to end Off at 0.5, 1.5, 5, 15 and 40 s after the press, with a 6 s and a 40 s transaction: ONE End press, the run ends, the owner is told the truth
   [3] gate side  a hold, a lost saved profile, a lost grid import ceiling and a lost permission set 25 s and 5 s BEFORE the start and 2 s AFTER the press (review finding FPD-5-R: the schedule gate
                  disarms about 30 s later, in the middle of the start, and the disarm clears the origin record): exactly one End press, one verdict where the owner's own act is not the cause
+  [3b] link drop the dongle's link drops in the middle of the start and the lease first reads on from UNAVAILABLE (review finding FPD-9): the run is still marked STARTED and an Off or a hold seen
+                 meanwhile ends it; after a Home Assistant restart (the press is older than the boot marker) it is NOT taken for the arranger's
   [4] mutation   in-memory mutants of the guard and the permission package, each caught
 
 Test-only. No Home Assistant, no network, no hardware. I/O: reads repo files.
@@ -415,6 +417,79 @@ for cause in CAUSES:
                 check(f"{tag} exactly ONE verdict (not clean: the run ended early), the function is paused and the booking closed", r["verdicts"] == 1 and r["w"].state(V) == "NOT_CLEAN" and r["paused"] == "on" and r["booking"].startswith("JUDGED;"), f"{r['verdicts']} {r['w'].state(V)} {r['paused']} {r['booking']}")
 
 # ===========================================================================================================================
+print("[3b] a link drop in the middle of a start: the lease first reads on from unavailable (review finding FPD-9)")
+
+
+def drop_case(cause: str | None, tx: float = 40.0, guard=None, perm=None, drop=(3.0, 60.0), cause_at=10.0) -> dict:
+    w, ha, d = T.e2e_world([FPS, GATE, perm or PERM, EVID, SESS, guard or GUARD, MSG])
+    d.transaction_s = tx
+    T.give_permission(ha, w)
+    w.run_until(T.local("10:15"))
+    run(w, 60)
+    P0 = to_press(w, d)
+    d.set_offline(P0 + drop[0], P0 + drop[1])
+    w.run_until(P0 + cause_at)
+    ans = ""
+    if cause == "off":
+        call(ha, w, "ecco_auto_perm_off", user=None, function="free_power", settle=0.0)
+        ans = w.state(PERM_RESULT)
+    elif cause == "hold":
+        w.set(HOLD, "held")
+    during = w.state(ACTIVE)
+    w.run_until(T.local("14:10") if cause is None else T.local("13:30"))
+    run(w, 120)
+    lease_ev = [(h[2]) for h in w.history if h[1] == ACTIVE]
+    return dict(w=w, ha=ha, d=d, ans=ans, during=during, ends=len(d.end_presses), active=w.state(ACTIVE), booking=w.state(BOOKING), verdicts=len(verdicts(ha)), result=w.state(RESULT),
+                paused=w.state(PAUSED), told=[c[3]["message"][:40] for c in sent(w)], lease_ev=lease_ev)
+
+
+for cause in ("off", "hold"):
+    r = drop_case(cause)
+    tag = f"[link drop 3 s to 60 s after the press, {cause} at 10 s]"
+    check(f"{tag} the lease really read unavailable and then on (the case is the one the review named)", r["during"] == "unavailable" and "unavailable" in r["lease_ev"] and r["lease_ev"][-3:] == ["unavailable", "on", "off"], f"{r['during']} {r['lease_ev']}")
+    check(f"{tag} End & Restore Now is pressed exactly once and the run is restored", r["ends"] == 1 and r["active"] == "off", f"{r['ends']} {r['active']}")
+    check(f"{tag} the owner is told it was ended by the guard" + (" and the Off answered ENDING" if cause == "off" else ""), r["result"].startswith("ENDED by the lease guard") and any(m.startswith("ENDED by the lease guard") for m in r["told"]) and (cause != "off" or r["ans"].startswith("ENDING")), f"{r['result']} {r['ans']}")
+    if cause == "off":
+        check(f"{tag} the Off is the owner's own act: nothing recorded, nothing paused, the booking closed", r["verdicts"] == 0 and r["paused"] == "off" and r["booking"].startswith("JUDGED;"), f"{r['verdicts']} {r['paused']} {r['booking']}")
+    else:
+        check(f"{tag} exactly one verdict (not clean), the function paused, the booking closed", r["verdicts"] == 1 and r["w"].state(V) == "NOT_CLEAN" and r["paused"] == "on" and r["booking"].startswith("JUDGED;"), f"{r['verdicts']} {r['w'].state(V)} {r['paused']} {r['booking']}")
+r = drop_case(None)
+check("[link drop, nothing wrong] the run is marked STARTED from unavailable, left alone (no End press) and judged CLEAN when it ends", r["ends"] == 0 and r["w"].state(V) == "CLEAN" and r["booking"].startswith("JUDGED;") and r["paused"] == "off", f"{r['ends']} {r['w'].state(V)} {r['booking']} {r['paused']}")
+
+# the unit cases of the same rule, and the restart exception
+w, ha, d = uworld()
+press(w)
+w.set(ACTIVE, "unavailable")
+run(w, 5)
+w.set(HOLD, "held")
+w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+w.set(ENDS_AT, S.local_str(B + 3600))
+w.set(ACTIVE, "on")
+run(w, 90)
+check("a lease that reads on from UNAVAILABLE after a press was seen is marked STARTED and the standing hold ends the run once", w.state(BOOKING).startswith("STARTED;") and d.presses == 1, f"{w.state(BOOKING)} {d.presses}")
+w, ha, d = uworld()
+press(w)
+w.set(ACTIVE, "unavailable")
+run(w, 5)
+T.kill(w, "sensor.ecco_auto_boot_probe", "unavailable")
+w.set("sensor.ecco_auto_boot_probe", "up")                # Home Assistant restarted after the press: the boot marker is newer than the press
+w.set(HOLD, "held")
+w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+w.set(ENDS_AT, S.local_str(B + 3600))
+w.set(ACTIVE, "on")
+run(w, 90)
+check("... but not when Home Assistant restarted after the press (the press is older than the boot marker): not marked, nothing pressed (the run keeps its own timer and restore)", w.state(BOOKING).startswith("STARTING;") and d.presses == 0, f"{w.state(BOOKING)} {d.presses}")
+w, ha, d = uworld()
+w.set(ACTIVE, "unavailable")
+run(w, 5)
+w.set(HOLD, "held")
+w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+w.set(ENDS_AT, S.local_str(B + 3600))
+w.set(ACTIVE, "on")
+run(w, 90)
+check("CONTROL: with NO press seen, a lease that comes on from unavailable is still never taken for the arranger's (a restart, a reconnect)", w.state(BOOKING).startswith("BOOKED;") and d.presses == 0, f"{w.state(BOOKING)} {d.presses}")
+
+# ===========================================================================================================================
 print("[4] mutation")
 
 
@@ -540,6 +615,43 @@ def battery(guard=None, perm=None) -> list[str]:
         r = gate_case("hold", -5.0, 40.0, guard=gd, perm=pm)
         if r["ends"] != 1 or r["verdicts"] != 1:
             bad.append("end to end: a hold set 5 s before the start ends the run once with one verdict")
+        r = drop_case("off", guard=gd, perm=pm)
+        if r["ends"] != 1:
+            bad.append("end to end: an Off during a link drop in the start ends the run")
+        w, ha, d = uworld(guard=gd, perm_pkg=pm)
+        press(w)
+        w.set(ACTIVE, "unavailable")
+        run(w, 5)
+        w.set(HOLD, "held")
+        w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+        w.set(ENDS_AT, S.local_str(B + 3600))
+        w.set(ACTIVE, "on")
+        run(w, 90)
+        if d.presses != 1:
+            bad.append("a lease from unavailable after a press is marked")
+        w, ha, d = uworld(guard=gd, perm_pkg=pm)
+        press(w)
+        w.set(ACTIVE, "unavailable")
+        run(w, 5)
+        T.kill(w, "sensor.ecco_auto_boot_probe", "unavailable")
+        w.set("sensor.ecco_auto_boot_probe", "up")
+        w.set(HOLD, "held")
+        w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+        w.set(ENDS_AT, S.local_str(B + 3600))
+        w.set(ACTIVE, "on")
+        run(w, 90)
+        if d.presses != 0:
+            bad.append("a restart after the press is not taken for the arranger's run")
+        w, ha, d = uworld(guard=gd, perm_pkg=pm)
+        w.set(ACTIVE, "unavailable")
+        run(w, 5)
+        w.set(HOLD, "held")
+        w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
+        w.set(ENDS_AT, S.local_str(B + 3600))
+        w.set(ACTIVE, "on")
+        run(w, 90)
+        if d.presses != 0:
+            bad.append("no press seen: a lease from unavailable is not the arranger's")
     except Exception as exc:
         bad.append(f"raised {type(exc).__name__}: {exc}"[:90])
     return bad
@@ -565,6 +677,9 @@ GM = [
     ("the revert also reverts while the lease cannot be read", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\"\n      - action: input_text.set_value", "             and not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') }}\"\n      - action: input_text.set_value"),
     ("the revert also reverts while the operation flag is on", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off')\n             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\"", "             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}\""),
     ("the revert also reverts while the start script is running", "             and is_state('script.ecco_free_power_start_scheduled', 'off')\n", ""),
+    ("a lease from unavailable is never marked (the old rule)", "             or (trigger.id == 'lease' and states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') and bp is not none", "             or (false and states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') and bp is not none"),
+    ("a lease from unavailable is marked even after a restart (the press time is not compared with the boot marker)", "                 and as_timestamp(states('button.ecco_clock_dongle_start_free_power_charge_now'), 0) > as_timestamp(bp.last_changed, 0)) }}", "                 and as_timestamp(states('button.ecco_clock_dongle_start_free_power_charge_now'), 0) > 0) }}"),
+    ("a lease from unavailable is marked with no press seen (any booking)", "             or (trigger.id == 'lease' and states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') and bp is not none\n                 and as_timestamp(states('button.ecco_clock_dongle_start_free_power_charge_now'), 0) > as_timestamp(bp.last_changed, 0)) }}", "             or (trigger.id == 'lease' and states('input_text.ecco_auto_booking_free_power').startswith(('STARTING;', 'BOOKED;'))) }}"),
     ("a Home Assistant start does not revert STARTING", "              - condition: trigger\n                id: start\n              - condition: template\n                value_template: \"{{ states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') }}\"", "              - condition: trigger\n                id: banana\n              - condition: template\n                value_template: \"{{ states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') }}\""),
 ]
 for label, gk in T.mutants(GUARD_TEXT, GM):

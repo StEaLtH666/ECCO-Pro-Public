@@ -249,6 +249,12 @@ class AutoDongle(S.Dongle):
         if self.active:
             self._pub(ENDS_AT, S.local_str(self.ends_at))
 
+    def set_offline(self, a: float, b: float) -> None:
+        """The shared model's link drop, plus the lease's end time: it goes unavailable with the rest of the dongle and is published again when the link comes back (as every ESPHome entity is)."""
+        super().set_offline(a, b)
+        self.w.at(a, lambda: self.w.set(ENDS_AT, "unavailable"))
+        self.w.at(b + 0.01, lambda: self.w.set(ENDS_AT, S.local_str(self.ends_at) if (self.active and self.ends_at) else "unknown"))
+
     def _end(self):
         if not self.active:
             return

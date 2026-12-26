@@ -15,7 +15,8 @@
 # its start has come (30 seconds before it to 15 minutes after it), the schedule is armed for exactly that start and the origin record still says the arranger booked it (AUTO, same start), the record
 # moves BOOKED -> STARTING. From then on the booking record, not the origin record, is the run's identity. When the lease then turns on, STARTING becomes STARTED whatever the origin record says now
 # (it may have been cleared by an Off, by the gate or by a restart in between), and every reason below is judged at that moment; an Off, a hold or a lost setting seen in the seconds of a start is therefore
-# kept and acted on as soon as the lease is verified running. If the start ends WITHOUT a lease (the dongle refused it at its gate, the transaction failed: the start script has finished, the operation flag is
+# kept and acted on as soon as the lease is verified running, also when the lease flag first reads on from unavailable after a short link drop during the start (review finding FPD-9: the press must have been
+# made in this Home Assistant run, so a restart never ends a run by itself). If the start ends WITHOUT a lease (the dongle refused it at its gate, the transaction failed: the start script has finished, the operation flag is
 # off and the lease is off) the mark goes back to BOOKED (automation ecco_lease_guard_auto_press_revert), so that an owner's own run a few minutes later is never taken for the arranger's; it also goes back to
 # BOOKED at every Home Assistant start. THE LEASE GUARD WRITES STARTED, once, at the moment a lease turns on FROM OFF inside the window of a STARTING booking, or of a BOOKED booking (2 minutes before its start
 # to 15 minutes after it) whose origin record still says the arranger booked it (AUTO with the same start; a start the guard never saw pressed). From then on the booking is the run's identity and a
@@ -106,10 +107,15 @@ automation:
       # a run may be going on while the lease flag cannot be read (a link blip): only a flag that reads OFF means there is nothing to end
       - condition: template
         value_template: "{{ not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}"
-      # a change FROM a reading for the state triggers (the minute tick has no earlier state to test)
+      # a change FROM a reading for the state triggers (the minute tick has no earlier state to test). ONE exception (review finding FPD-9): the lease that first reads on from unknown or unavailable (a short link
+      # drop during the start) while the booking says STARTING and the press was made in THIS Home Assistant run (the start button's own press time is later than the boot marker's last change): that start was the
+      # arranger's own, so it is marked STARTED and judged like any other. A lease that comes on from unavailable with no press seen (a restart, a reconnect) is still never taken for the arranger's.
       - condition: template
         value_template: >-
-          {{ trigger.id in ['tick'] or (trigger.from_state is not none and trigger.from_state.state not in ['unknown', 'unavailable']) }}
+          {%- set bp = states.sensor.ecco_auto_boot_probe -%}
+          {{ trigger.id in ['tick'] or (trigger.from_state is not none and trigger.from_state.state not in ['unknown', 'unavailable'])
+             or (trigger.id == 'lease' and states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') and bp is not none
+                 and as_timestamp(states('button.ecco_clock_dongle_start_free_power_charge_now'), 0) > as_timestamp(bp.last_changed, 0)) }}
     actions:
       - variables:
           b: "{{ states('input_text.ecco_auto_booking_free_power').split(';') }}"
