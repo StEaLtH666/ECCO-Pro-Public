@@ -2607,8 +2607,9 @@ RL_AGREED_STATE = ("{%- set tl = (state_attr('sensor.ecco_gentle_tonight', 'bloc
                    "{%- set dg = is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on') -%}"
                    "{%- set pi = states('sensor.ecco_gentle_plan_inputs') -%}"
                    "{%- set regs_ok = is_number(states('sensor.ecco_clock_dongle_ecco_grid_charge_current')) and is_number(states('sensor.ecco_clock_dongle_ecco_battery_max_charge')) -%}"
+                   "{%- set lim_ok = is_number(states('number.ecco_clock_dongle_gentle_charge_maximum_current')) and is_number(states('number.ecco_clock_dongle_gentle_charge_minimum_current')) and is_number(states('input_number.ecco_gentle_aim_buffer')) -%}"
                    "{%- set room_ok = is_number(states('sensor.ecco_readiness_start_headroom')) and is_number(states('input_number.ecco_gentle_floor')) -%}"
-                   "{%- set fp_plan = fp and (regs_ok and (pi.startswith('BAD;ORIGINAL_INVALID;') or pi.startswith('BAD;WINDOW_TOO_FAR;') or pi.startswith('BAD;WINDOW_ENDING;'))) -%}"
+                   "{%- set fp_plan = fp and (regs_ok and lim_ok and (pi.startswith('BAD;ORIGINAL_INVALID;') or pi.startswith('BAD;WINDOW_TOO_FAR;') or pi.startswith('BAD;WINDOW_ENDING;'))) -%}"
                    "{%- set okl = ['LEASE_OPEN', 'URM_NOT_READY', 'LIVE_NOT_MATCH', 'START_TIME_PASSED'] + (['WINDOW_TOO_LONG'] if fp else []) + (['NO_HEADROOM'] if (fp and room_ok) else []) + (['PLAN_INVALID'] if fp_plan else []) -%}"
                    "{%- set gentle_off = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'off') -%}"
                    "{%- set one_lease = (fp and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off')) or (dg and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off')) -%}"
@@ -2640,18 +2641,21 @@ RL_PLAN_SENSOR = "sensor.ecco_gentle_plan_inputs"
 # P95R2-2: the four inputs the quiet clause reads as numbers (register 230 and register 210 of the dongle, the start headroom of the readiness package and the Gentle floor helper)
 RL_R230, RL_R210 = f"sensor.{D}_ecco_grid_charge_current", f"sensor.{D}_ecco_battery_max_charge"
 RL_ROOM, RL_FLOOR = "sensor.ecco_readiness_start_headroom", "input_number.ecco_gentle_floor"
+# P95R2B-1: the staged maximum current, the staged minimum current and the aim buffer (read as numbers beside the four inputs above; the request current is NOT read)
+RL_SMAX, RL_SMIN, RL_BUF = f"number.{D}_gentle_charge_maximum_current", f"number.{D}_gentle_charge_minimum_current", "input_number.ecco_gentle_aim_buffer"
 
 
-def rl_events(tonight, lease, docs=None, allowed="on", rd="NOT_READY", rb="PLAN_INVALID", tb=None, fp=None, dump=None, pi=None, need="off", snap="off", gop="off", r230="59", r210="300", room="185", floor="120"):
+def rl_events(tonight, lease, docs=None, allowed="on", rd="NOT_READY", rb="PLAN_INVALID", tb=None, fp=None, dump=None, pi=None, need="off", snap="off", gop="off", r230="59", r210="300", room="185", floor="120", smax="185", smin="120", buf="0"):
     """Whole minutes of the model after the owner allowed unattended Gentle with the readiness not ready: the RAISE events of ALR_READINESS_LOST. A state of None is left ABSENT (the entity does not exist).
     tb: the `blockers` attribute of the tonight sensor (None: no attribute); fp, dump: the Free Power and Dump to Grid active flags (None: left at the normal off); pi: the state of sensor.ecco_gentle_plan_inputs
     (None: the model's normal OK plan); need, snap, gop: the Gentle operator-needed, snapshot and operation-in-progress flags (normally off; None: left ABSENT).
     lease: the Gentle active flag; "absent" removes it; fp, dump: "absent" removes the flag too (P95R2-3).
+    smax, smin, buf (P95R2B-1): the staged maximum and minimum current of the dongle and the aim buffer helper, normally numbers (185 A, 120 A, 0 minutes).
     r230, r210, room, floor (P95R2-2): register 230 and register 210 of the dongle, the start headroom and the Gentle floor, normally numbers (59 A is what a 3 kW Free Power writes to register 230); "absent" removes the entity,
     any other text is written as the state."""
     s = aw_at(W.START, docs)
     s.advance(65)
-    for e, v in ((RL_R230, r230), (RL_R210, r210), (RL_ROOM, room), (RL_FLOOR, floor)):
+    for e, v in ((RL_R230, r230), (RL_R210, r210), (RL_ROOM, room), (RL_FLOOR, floor), (RL_SMAX, smax), (RL_SMIN, smin), (RL_BUF, buf)):
         if v == "absent":
             s.states.pop(e, None)
         else:
@@ -2830,6 +2834,14 @@ RL_CASES_LEASE = (
     for _how, _val in (("cannot be read", "unavailable"), ("reads unknown", "unknown"), ("is missing", "absent"), ("reads on as well (both lease flags on)", "on"))
 ) + (
     ("both lease flags read on with the plain lease words (LEASE_OPEN alone): warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN", fp="on", dump="on"), True),
+) + tuple(
+    # P95R2B-1: the staged maximum current, the staged minimum current and the aim buffer are read as numbers too (they sit behind BAD;ORIGINAL_INVALID in the plan inputs)
+    (f"Free Power runs with the real list and a lease-caused plan code but {_what} {_how}: warns", dict(tonight="NOT_READY", lease="off", tb=RL_FP_EVENING, fp="on", pi=RL_PLAN_FP, **{_key: _val}), True)
+    for _what, _key in (("the staged maximum current", "smax"), ("the staged minimum current", "smin"), ("the aim buffer", "buf"))
+    for _how, _val in (("cannot be read", "unavailable"), ("reads unknown", "unknown"), ("is missing", "absent"), ("is not a number", "abc"))
+) + (
+    ("Free Power runs at 8 kW midday with the staged limits (185 and 120 A) and the aim buffer (0 minutes) reading numbers: no warning", dict(tonight="NOT_READY", lease="off", tb=RL_FP_MIDDAY, fp="on", pi=RL_PLAN_FP, r230="157", room="35", smax="185", smin="120", buf="0"), False),
+    ("Free Power runs and PLAN_INVALID stands alone with a lease-caused plan code, the staged limits at 5 A and the aim buffer at 120 minutes (readable numbers): no warning", dict(tonight="NOT_READY", lease="off", tb="PLAN_INVALID,LEASE_OPEN", fp="on", pi=RL_PLAN_FP, smax="5", smin="5", buf="120"), False),
 )
 
 # DEF-R3V-2: (name, what the model is told, check of the message text)
@@ -2941,9 +2953,17 @@ _RL_MUTANTS = {
     "NO_HEADROOM does not need the Gentle floor to read as a number (an unreadable floor is silent)": _mut_rl(" and is_number(states('input_number.ecco_gentle_floor'))", ""),
     "the start headroom counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('sensor.ecco_readiness_start_headroom'))", "states('sensor.ecco_readiness_start_headroom') != 'unavailable'"),
     "the Gentle floor counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('input_number.ecco_gentle_floor'))", "states('input_number.ecco_gentle_floor') != 'unavailable'"),
-    "PLAN_INVALID is allowed without reading register 230 and register 210 at all (an unreadable register is silent)": _mut_rl("(regs_ok and (", "(True and ("),
+    "PLAN_INVALID is allowed without reading register 230 and register 210 at all (an unreadable register is silent)": _mut_rl("(regs_ok and lim_ok and (", "(True and lim_ok and ("),
     "PLAN_INVALID does not need register 230 to read as a number (an unreadable register 230 is silent)": _mut_rl("is_number(states('sensor.ecco_clock_dongle_ecco_grid_charge_current')) and ", ""),
     "PLAN_INVALID does not need register 210 to read as a number (an unreadable register 210 is silent)": _mut_rl(" and is_number(states('sensor.ecco_clock_dongle_ecco_battery_max_charge'))", ""),
+    # P95R2B-1: one mutant for every added input, one for the group left out, and one for a test that is weaker than is_number
+    "PLAN_INVALID is allowed without reading the staged limits and the aim buffer at all (an unreadable one is silent)": _mut_rl("regs_ok and lim_ok and (", "regs_ok and ("),
+    "PLAN_INVALID does not need the staged maximum current to read as a number (an unreadable one is silent)": _mut_rl("is_number(states('number.ecco_clock_dongle_gentle_charge_maximum_current')) and ", ""),
+    "PLAN_INVALID does not need the staged minimum current to read as a number (an unreadable one is silent)": _mut_rl("is_number(states('number.ecco_clock_dongle_gentle_charge_minimum_current')) and ", ""),
+    "PLAN_INVALID does not need the aim buffer to read as a number (an unreadable one is silent)": _mut_rl(" and is_number(states('input_number.ecco_gentle_aim_buffer'))", ""),
+    "the staged maximum current counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('number.ecco_clock_dongle_gentle_charge_maximum_current'))", "states('number.ecco_clock_dongle_gentle_charge_maximum_current') != 'unavailable'"),
+    "the staged minimum current counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('number.ecco_clock_dongle_gentle_charge_minimum_current'))", "states('number.ecco_clock_dongle_gentle_charge_minimum_current') != 'unavailable'"),
+    "the aim buffer counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('input_number.ecco_gentle_aim_buffer'))", "states('input_number.ecco_gentle_aim_buffer') != 'unavailable'"),
     "register 230 counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('sensor.ecco_clock_dongle_ecco_grid_charge_current'))", "states('sensor.ecco_clock_dongle_ecco_grid_charge_current') != 'unavailable'"),
     "register 210 counts as readable when it is not unavailable (unknown or a word passes)": _mut_rl("is_number(states('sensor.ecco_clock_dongle_ecco_battery_max_charge'))", "states('sensor.ecco_clock_dongle_ecco_battery_max_charge') != 'unavailable'"),
     "PLAN_INVALID is not allowed while Free Power runs (every real Free Power day warns)": _mut_rl("(['PLAN_INVALID'] if fp_plan else [])", "[]"),
