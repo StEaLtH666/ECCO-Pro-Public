@@ -134,6 +134,13 @@ noon about 12:00 UTC (the site is in Great Britain).
 
 Nothing here is switched on either. With every switch off the outputs are the same as before (the identity proof was run again).
 
+* **The plan shows the sun of the day it judges, also after midnight.** Between midnight and the end of the charge window the strict test rightly judges
+  TODAY, but the plan record still showed tomorrow's cautious and middle sun beside that label, and the low-side ratio put on today's sun came from tomorrow's
+  band. With a clear today and a dull tomorrow at 02:00 the plan showed 4.5 and 4.8 kWh as HIGH for a 45 kWh day. The strict advice and the plan record now
+  use the band of the judged day (the day the charge window ends) for both the figures shown and the ratio; a judged day with no usable band gets no sun
+  credit. The plan record keeps its key names (`tomorrow_p10_kwh`, `tomorrow_p50_kwh`): after midnight they hold today's figures. The envelope's own hourly
+  view is unchanged, so the advice with the switches off is byte for byte what it was.
+
 * **A forecast list that holds only dark hours is not a day of no sun.** A list from 16:00 to 23:00, or from 00:00 to 06:00, with every figure 0 used to
   count as a whole day and was given a day total of 0 kWh. Such a list is now partial and gets no day total. A list counts as a whole day of no sun only
   when its hours reach over the hours the sun can be up on that date (solar noon is read as anywhere between 12:00 and 13:00 local time, the stricter

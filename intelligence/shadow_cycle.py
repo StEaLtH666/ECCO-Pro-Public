@@ -721,6 +721,21 @@ def _judged_day(cw, tz) -> date | None:
         return None
 
 
+def _judged_view(view, prof, pv_days, tz, period_band, pv_fc, cw, tomorrow):
+    """R3B-SC-1: the hourly view that the strict advice and the plan record spend (never the envelope's own `view`). Both judge the sun of the day the charge
+    window ends (`_judged_day`), so the low-side ratio put on that day's sun (pv_lo, from the planning band) must be that day's own band. From midnight to the
+    window's end the judged day is TODAY while `view` carries tomorrow's band, so the ratio of a dull tomorrow was put on a sunny today (or the other way
+    round). The envelope's view is untouched; when the judged day is tomorrow, or cannot be named, this is the same view as before. A judged day with no usable
+    band gets NO sun credit at all (pv_lo 0), the stricter reading."""
+    jd = _judged_day(cw, tz)
+    if view is None or jd is None or jd == tomorrow:
+        return view
+    fc = pv_fc.get(jd)
+    if fc is None or fc.label == "INSUFFICIENT":
+        return replace(view, pv_lo=0.0)
+    return dp.hourly_view(prof, pv_days, tz, period_band, fc.planning_band)
+
+
 def _strict_trust_high(inputs, day: date | None = None) -> tuple[bool, str | None]:
     """(HIGH?, the first thing not met) from STRICT_TRUST_PROVIDER. No provider, a provider that raises, or anything but a HIGH verdict is NOT HIGH.
     A provider with `judges_a_day` is asked about `day` (the sun the plan spends) and is not asked at all when `day` is None."""
@@ -763,8 +778,12 @@ def _strict_night_kwargs(inputs, cfg, view, cw, horizon_end, wl, tz=None) -> dic
 
 def _plan_inputs(inputs, now, cfg, cw, tz, view, horizon_end, items, target_adv, pv_fc, tomorrow, wl, slot_target, ha, rz,
                  free_events=None) -> npl.NightPlanInputs:
-    """The one energy plan record's inputs from this cycle's own pieces. Unreadable pieces are None, and the plan then reads REFILL_FULL or NO_PLAN."""
-    high, why = _strict_trust_high(inputs, _judged_day(cw, tz))
+    """The one energy plan record's inputs from this cycle's own pieces. Unreadable pieces are None, and the plan then reads REFILL_FULL or NO_PLAN.
+    R3B-SC-1: the sun figures shown (the record keeps its key names tomorrow_p10_kwh and tomorrow_p50_kwh) are those of the JUDGED day, the day whose sun
+    the label judges and the steps spend: tomorrow in the evening and by day, today from midnight to the window's end. `view` is the judged-day view
+    (`_judged_view`). When the day cannot be named the old reading (tomorrow) stays."""
+    jd = _judged_day(cw, tz)
+    high, why = _strict_trust_high(inputs, jd)
     ct = items.get("charge_target")
     adv_ok = ct is not None and ct.status == ItemStatus.OK
     eta = sp.eta_one_way_for(cfg.round_trip_efficiency) if cfg is not None else None
@@ -779,7 +798,8 @@ def _plan_inputs(inputs, now, cfg, cw, tz, view, horizon_end, items, target_adv,
             bp = None
     morning = sp.needed_level_pct(steps, bp) if (bp is not None and steps) else None
     gs = room = None
-    tfc = pv_fc.get(tomorrow) if tomorrow is not None else None
+    shown_day = jd if jd is not None else tomorrow
+    tfc = pv_fc.get(shown_day) if shown_day is not None else None
     p10 = p50 = None
     if tfc is not None and tfc.label != "INSUFFICIENT":
         p10, p50 = tfc.planning_band[0], tfc.planning_band[1]
@@ -1136,6 +1156,7 @@ def _run(inputs: CycleInputs, plan_sink: list | None = None) -> AdvisoryEnvelope
     # the hourly view (load and PV) for the plan and the value
     period_band = None
     view = None
+    strict_view = None                               # the judged-day view of the strict advice and the plan record (R3B-SC-1)
     if usage is not None and cw is not None and asof is not None:
         horizon_end = cw.next_start_after(cw.end, tz)
         period_band = dp.load_band(usage, "plan_period", cw.end, horizon_end, tz, asof)
@@ -1152,6 +1173,7 @@ def _run(inputs: CycleInputs, plan_sink: list | None = None) -> AdvisoryEnvelope
         tfc = pv_fc.get(tomorrow)
         pv_band = tfc.planning_band if tfc is not None and tfc.label != "INSUFFICIENT" else None
         view = dp.hourly_view(prof, pv_days, tz, period_band, pv_band) if prof is not None else None
+        strict_view = _judged_view(view, prof, pv_days, tz, period_band, pv_fc, cw, tomorrow) if prof is not None else None
     else:
         horizon_end = None
         pv_shape = [0.0] * 24
@@ -1190,7 +1212,7 @@ def _run(inputs: CycleInputs, plan_sink: list | None = None) -> AdvisoryEnvelope
 
         strict_kw: dict = {}
         if STRICT_NIGHT_ADVICE_DEFAULT:
-            strict_kw = _strict_night_kwargs(inputs, cfg, view, cw, horizon_end, wl, tz)
+            strict_kw = _strict_night_kwargs(inputs, cfg, strict_view, cw, horizon_end, wl, tz)
 
         def target_for(c, lab) -> Advice:
             if strict_kw:
@@ -1439,7 +1461,7 @@ def _run(inputs: CycleInputs, plan_sink: list | None = None) -> AdvisoryEnvelope
         # failure here can never touch the envelope
         try:
             slot_target = _night_slot_target(cw, judged("tou.slot_table"))
-            plan_sink.append(npl.build_plan(_plan_inputs(inputs, now, cfg, cw, tz, view, horizon_end, items, target, pv_fc, tomorrow, wl,
+            plan_sink.append(npl.build_plan(_plan_inputs(inputs, now, cfg, cw, tz, strict_view, horizon_end, items, target, pv_fc, tomorrow, wl,
                                                          slot_target, ha, rz, events if events_known else None)))
         except Exception:  # noqa: BLE001
             pass

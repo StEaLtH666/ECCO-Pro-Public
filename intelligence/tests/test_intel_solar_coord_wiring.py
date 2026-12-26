@@ -11,6 +11,8 @@ SYNTHETIC data only (the fixed fixtures of the planning suites).
   [6] mutants: the strict inputs and the slot source are each needed (a changed one gives another answer)
   [7] round 3 review SC-1: a day-judging provider is asked about the day the charge window ends (the sun the plan spends), at every hour of the day,
       never a day guessed from the clock; a cycle that cannot name the day does not ask and says NOT_HIGH
+  [8] round 4, R3B-SC-1: the sun band the plan SHOWS and the strict advice SPENDS is the band of that same judged day (inside the charge window after
+      midnight that is today, not tomorrow), and the envelope's own view is untouched
 """
 
 from __future__ import annotations
@@ -152,7 +154,7 @@ NOWS = datetime(2030, 7, 15, 20, 0, tzinfo=UTC)          # 21:00 local: the even
 CFG6 = SiteConfig(pv_array_kwp=cf.FACTS.pv_array_kwp)
 
 
-def sunny_inputs(now=NOWS, slot_target=100.0, current=20.0, tomorrow_kwh=45.0, rows=None, config_stale=False):
+def sunny_inputs(now=NOWS, slot_target=100.0, current=20.0, tomorrow_kwh=45.0, rows=None, config_stale=False, today_kwh=None):
     """The fixed fixture moved to a sunny July: a synthetic sunny history, forecasts that agree with it, the TOU table with the given target on its
     one grid-charge slot, and a 'current target' reading that DIFFERS from it (it follows the active slot, which in the evening is a day slot)."""
     hist = make_history((now - timedelta(days=60)).date(), 61, CFG6, seed=7, clearness=0.9).truncated(now)
@@ -162,7 +164,7 @@ def sunny_inputs(now=NOWS, slot_target=100.0, current=20.0, tomorrow_kwh=45.0, r
     if rows is None:
         table[1] = {**table[1], "target_soc_pct": slot_target}
     day = (now + timedelta(days=1)).date() if now.hour >= 12 else now.date()
-    vals = {"pv.forecast_tomorrow_kwh": tomorrow_kwh, "pv.forecast_today_kwh": tomorrow_kwh, "tou.slot_table": table,
+    vals = {"pv.forecast_tomorrow_kwh": tomorrow_kwh, "pv.forecast_today_kwh": tomorrow_kwh if today_kwh is None else today_kwh, "tou.slot_table": table,
             "tou.current_target_soc_pct": current,
             "tariff.import_rates": [{"start": f"{day}T00:00:00+00:00", "end": f"{day}T03:30:00+00:00", "p_per_kwh": 7.5}],
             "tariff.export_rates": [{"start": f"{day}T00:00:00+00:00", "end": f"{day + timedelta(days=1)}T00:00:00+00:00", "p_per_kwh": 15.0}]}
@@ -357,6 +359,122 @@ check("the day is the local date of the window's end: a window that ends 04:30 t
       and sc._judged_day(SimpleNamespace(end=datetime(2030, 7, 16, 3, 30, tzinfo=UTC)), sc.zone("Europe/London")) == D16
       and sc._judged_day(SimpleNamespace(end=datetime(2030, 7, 15, 23, 30, tzinfo=UTC)), sc.zone("Europe/London")) == D16)
 check("the originals are restored and the flags are OFF", sc._judged_day is real_judged and sc.STRICT_NIGHT_ADVICE_DEFAULT is False and sc.STRICT_TRUST_PROVIDER is None)
+
+section("[8] the sun band follows the judged day (R3B-SC-1)")
+H02 = datetime(2030, 7, 15, 1, 0, tzinfo=UTC)            # 02:00 local, inside the window (01:00 to 04:30 local) that ends today
+H21 = datetime(2030, 7, 15, 20, 0, tzinfo=UTC)           # 21:00 local: tonight's window ends tomorrow
+
+
+def run_spied(inp_, verdict):
+    """(envelope, plan, [(ChargeTargetInputs, Advice)], [(pv_by_day, pv_band) of every hourly_view call]) with the strict switch on."""
+    calls: list = []
+    real_hv = sc.dp.hourly_view
+
+    def spy(profile, pv_by_day, tz, load_band_, pv_band):
+        calls.append((dict(pv_by_day), pv_band))
+        return real_hv(profile, pv_by_day, tz, load_band_, pv_band)
+    sc.dp.hourly_view = spy
+    try:
+        e, pl, ct = run_with(inp_, verdict)
+    finally:
+        sc.dp.hourly_view = real_hv
+    return e, pl, ct, calls
+
+
+def p50_of(calls, day):
+    return calls[0][0][day][0]
+
+
+# clear today (45 kWh), dull tomorrow (5 kWh), at 02:00 inside the window
+prov_a = DayProvider({D15})
+e_a, pl_a, ct_a, hv_a = run_spied(sunny_inputs(now=H02, tomorrow_kwh=5.0, today_kwh=45.0), prov_a)
+today_p50, tomorrow_p50 = p50_of(hv_a, D15), p50_of(hv_a, D16)
+strict_band = hv_a[1][1] if len(hv_a) == 2 else None             # the band the strict view is built with (the second hourly view); None before the fix
+check("(setup) the fixture really has a sunny today and a dull tomorrow (the planning medians differ by a factor of three or more)", today_p50 > 3.0 * tomorrow_p50 > 0.0, f"{today_p50} {tomorrow_p50}")
+check("(setup) the provider was asked about today only (the window ends today at 04:30), and it said HIGH", set(prov_a.asked) == {D15} and pl_a["solar"]["confidence"] == "HIGH", str(prov_a.asked))
+sol_a = pl_a["solar"]
+tomorrow_p10 = hv_a[0][1][0]
+check("at 02:00 the plan SHOWS today's p10 and p50 beside the label that judges today (it showed tomorrow's 5 kWh figures before)",
+      strict_band is not None and abs(sol_a["tomorrow_p50_kwh"] - round(today_p50, 2)) < 0.006 and abs(sol_a["tomorrow_p10_kwh"] - round(strict_band[0], 2)) < 0.006
+      and sol_a["tomorrow_p50_kwh"] > 3.0 * round(tomorrow_p50, 2) and sol_a["tomorrow_p10_kwh"] > 3.0 * round(tomorrow_p10, 2), str(sol_a))
+check("at 02:00 the strict advice's low-side ratio comes from TODAY's band: the second hourly view (the strict one) is built with the band whose median is today's",
+      strict_band is not None and abs(strict_band[1] - today_p50) < 1e-9 and abs(strict_band[1] - tomorrow_p50) > 1e-6, str([c[1] for c in hv_a]))
+check("the envelope's OWN view still takes tomorrow's band, as before (the first hourly view)", hv_a[0][1] is not None and abs(hv_a[0][1][1] - tomorrow_p50) < 1e-9, str(hv_a[0][1]))
+
+# the shown figures and the strict inputs do not depend on the OTHER day
+e_b, pl_b, ct_b, hv_b = run_spied(sunny_inputs(now=H02, tomorrow_kwh=45.0, today_kwh=45.0), DayProvider({D15}))
+check("at 02:00 with the same clear today, a dull or a clear tomorrow gives the same shown p10 and p50 and the same morning gap (the plan no longer reads tomorrow)",
+      pl_b["solar"]["tomorrow_p10_kwh"] == sol_a["tomorrow_p10_kwh"] and pl_b["solar"]["tomorrow_p50_kwh"] == sol_a["tomorrow_p50_kwh"]
+      and abs(ct_b[0][0].morning_gap_kwh - ct_a[0][0].morning_gap_kwh) < 1e-9 and abs(ct_b[0][0].use_until_window_end_kwh - ct_a[0][0].use_until_window_end_kwh) < 1e-9,
+      f"{pl_b['solar']} {sol_a} {ct_b[0][0].morning_gap_kwh} {ct_a[0][0].morning_gap_kwh}")
+# the other way round: dull today, clear tomorrow: the shown figures are today's dull ones
+e_c, pl_c2, ct_c, hv_c = run_spied(sunny_inputs(now=H02, tomorrow_kwh=45.0, today_kwh=5.0), DayProvider({D15}))
+check("at 02:00 with a dull today and a clear tomorrow the plan shows today's small figures, never tomorrow's large ones",
+      abs(pl_c2["solar"]["tomorrow_p50_kwh"] - round(p50_of(hv_c, D15), 2)) < 0.006 and pl_c2["solar"]["tomorrow_p50_kwh"] < 0.5 * round(p50_of(hv_c, D16), 2), str(pl_c2["solar"]))
+# in the evening the judged day is tomorrow: nothing changes there, and today's reading does not matter
+e_d, pl_d, ct_d, hv_d = run_spied(sunny_inputs(now=H21, tomorrow_kwh=45.0, today_kwh=5.0), DayProvider({D16}))
+e_e, pl_e, ct_e, hv_e = run_spied(sunny_inputs(now=H21, tomorrow_kwh=45.0, today_kwh=45.0), DayProvider({D16}))
+check("at 21:00 the judged day is tomorrow: the plan shows tomorrow's band whatever today's reading is, the strict advice is the same, and only ONE hourly view is built (the old path)",
+      pl_d["solar"] == pl_e["solar"] and abs(pl_d["solar"]["tomorrow_p50_kwh"] - round(p50_of(hv_d, D16), 2)) < 0.006 and len(hv_d) == 1
+      and abs(ct_d[0][0].morning_gap_kwh - ct_e[0][0].morning_gap_kwh) < 1e-9 and target_of(e_d) == target_of(e_e), str(pl_d["solar"]))
+# the switches OFF: the envelope is the same with or without a plan sink, at 02:00 too
+sun02 = sunny_inputs(now=H02, tomorrow_kwh=5.0, today_kwh=45.0)
+env_off = sc.run_cycle(sun02)
+env_off_p, _pl_off = sc.run_cycle_with_plan(sun02)
+check("with the switches OFF the 02:00 envelope is identical with or without a plan sink", env_off == env_off_p and payload_json(env_off) == payload_json(env_off_p))
+# the judged day's own reading missing: no figures at all, and never tomorrow's
+real_fd = sc.PvModel.forecast_day
+
+
+def fd_today_insufficient(self, day, raw):
+    pf = real_fd(self, day, raw)
+    if day == D15:
+        pf.label = "INSUFFICIENT"                       # the model has no usable forecast for the judged day
+    return pf
+
+
+sc.PvModel.forecast_day = fd_today_insufficient
+try:
+    e_g, pl_g, ct_g, hv_g = run_spied(sunny_inputs(now=H02, tomorrow_kwh=45.0, today_kwh=45.0), DayProvider({D15}))
+finally:
+    sc.PvModel.forecast_day = real_fd
+check("at 02:00 with no usable forecast for today the plan shows NO sun figures (never tomorrow's), and is not proposed",
+      pl_g is not None and pl_g["solar"]["tomorrow_p10_kwh"] is None and pl_g["solar"]["tomorrow_p50_kwh"] is None and pl_g["status"] != NP.ST_PROPOSED
+      and sc.PvModel.forecast_day is real_fd, str(pl_g and (pl_g["solar"], pl_g["status"])))
+# the helper itself: which view the strict advice and the plan get
+LON = sc.zone("Europe/London")
+cw_in = SimpleNamespace(end=datetime(2030, 7, 15, 3, 30, tzinfo=UTC))           # a window that ends 04:30 local today
+cw_eve = SimpleNamespace(end=datetime(2030, 7, 16, 3, 30, tzinfo=UTC))          # a window that ends 04:30 local tomorrow
+prof24 = [0.5] * 24
+pv_days_h = {D15: (4.0, [0.0] * 24), D16: (6.0, [0.0] * 24)}
+base_view = sc.dp.hourly_view(prof24, pv_days_h, LON, None, (3.0, 6.0, 8.0))      # the envelope's view: tomorrow's band, ratio 0.5
+fc_h = {D15: SimpleNamespace(label="HIGH", planning_band=(3.0, 4.0, 5.0)), D16: SimpleNamespace(label="HIGH", planning_band=(3.0, 6.0, 8.0))}
+v_in = sc._judged_view(base_view, prof24, pv_days_h, LON, None, fc_h, cw_in, D16)
+v_eve = sc._judged_view(base_view, prof24, pv_days_h, LON, None, fc_h, cw_eve, D16)
+v_none = sc._judged_view(base_view, prof24, pv_days_h, LON, None, fc_h, None, D16)
+v_missing = sc._judged_view(base_view, prof24, pv_days_h, LON, None, {D16: fc_h[D16]}, cw_in, D16)
+v_insuff = sc._judged_view(base_view, prof24, pv_days_h, LON, None, {**fc_h, D15: SimpleNamespace(label="INSUFFICIENT", planning_band=(1.0, 1.0, 1.0))}, cw_in, D16)
+check("the judged-day view: inside the window it carries today's ratio (3/4), in the evening and with no nameable day it is the very same view as before, and a day with no usable band gets no sun credit",
+      abs(base_view.pv_lo - 0.5) < 1e-12 and abs(v_in.pv_lo - 0.75) < 1e-12 and v_eve is base_view and v_none is base_view and v_missing.pv_lo == 0.0 and v_insuff.pv_lo == 0.0
+      and sc._judged_view(None, prof24, pv_days_h, LON, None, fc_h, cw_in, D16) is None, f"{base_view.pv_lo} {v_in.pv_lo} {v_missing.pv_lo} {v_insuff.pv_lo}")
+# a cycle that cannot name the judged day keeps the old reading (tomorrow's band) for a provider that does not judge a day
+sc._judged_day = lambda cw, tz: None
+try:
+    e_h, pl_h, ct_h, hv_h = run_spied(sunny_inputs(now=H02, tomorrow_kwh=5.0, today_kwh=45.0), high)
+finally:
+    sc._judged_day = real_judged
+check("a cycle that cannot name the day keeps the earlier reading (tomorrow's band, one hourly view) for a provider that does not judge a day", len(hv_h) == 1
+      and abs(pl_h["solar"]["tomorrow_p50_kwh"] - round(p50_of(hv_h, D16), 2)) < 0.006, str(pl_h["solar"]))
+# mutant: the judged day always read as tomorrow gives tomorrow's figures at 02:00, so the checks above need the judged day
+sc._judged_day = lambda cw, tz: D16
+try:
+    e_m, pl_m, ct_m, hv_m = run_spied(sunny_inputs(now=H02, tomorrow_kwh=5.0, today_kwh=45.0), high)
+finally:
+    sc._judged_day = real_judged
+check("mutant: the judged day always tomorrow shows tomorrow's small figures at 02:00 (so the checks above need the window's own day)",
+      pl_m["solar"]["tomorrow_p50_kwh"] < 0.5 * sol_a["tomorrow_p50_kwh"] and pl_m["solar"] != sol_a)
+check("the originals are restored and the flags are OFF", sc._judged_day is real_judged and sc.STRICT_NIGHT_ADVICE_DEFAULT is False and sc.STRICT_TRUST_PROVIDER is None
+      and sc.dp.hourly_view.__name__ == "hourly_view")
 
 print()
 if FAILURES:

@@ -6,8 +6,9 @@ differently. This module builds ONE record from the same inputs, so they all rea
 
     night charge   what the intelligence advises, the level the morning needs, the level a headroom plan would charge to, and whether the
                    plan is "refill full" (the slot's own target: nothing lowered)
-    solar          tomorrow's sun (cautious and middle), and whether it has earned HIGH confidence (the strict test), with the first thing
-                   that is not met
+    solar          the sun of the day the plan spends (cautious and middle; tomorrow's, except from midnight to the end of the charge window,
+                   when it is today's: the keys keep the names tomorrow_p10_kwh and tomorrow_p50_kwh), and whether it has earned HIGH
+                   confidence (the strict test) for that same day, with the first thing that is not met
     surplus        the genuine surplus the sun is expected to leave, the room in the battery, and the sun that would be wasted
     headroom       the room the plan wants to make by charging less (kWh and battery points); zero unless HIGH
     dump           what an automatic Dump would do (always advice: it can only say no, or a small amount)
