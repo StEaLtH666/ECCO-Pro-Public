@@ -75,6 +75,15 @@
 # on-time start until the next full restart. The capture also waits (up to 10 minutes) for the dongle's NTP to be synced and
 # for Home Assistant's clock to agree with it; if that never happens the capture stays unknown (fail closed).
 
+# AUTOMATIC BOOKINGS (B5, 26 Dec 2026; offline, not installed): the owner's standing-permission arranger (ecco_auto_sessions.yaml) books a run through the same helpers an owner uses. For such a booking the
+# origin record (input_text.ecco_auto_origin_free_power, written by ecco_auto_permission.yaml) starts with AUTO; and the start script then presses the start button only while
+# sensor.ecco_auto_origin_free_power reads AUTO (a valid permission and every readiness check of the arranger), read again just before EACH press. Anything else presses nothing: the existing refusal branch (the one
+# for an arm or staged values that are not confirmed) switches the write enable off, says so and looks again after 5 seconds, until the schedule gate has disarmed the booking (about a minute) or the 10 minute
+# retry window ends. STRICTER ONLY: one extra condition, (the sensor reads AUTO) or (the origin record does not start with AUTO; and is not an unreadable record of a booking the arranger made: review finding
+# FPD-16, an origin record that reads unknown or unavailable while the arranger's booking record says BOOKED or STARTING for exactly the schedule's start counts as automatic and presses nothing). A booking the
+# owner armed, a booking with no origin record and a house where the automatic path is not installed (neither entity exists) pass it exactly as before; test_ecco_auto_press_check.py proves that against this
+# package without the condition.
+
 input_boolean:
   ecco_free_power_schedule_armed:
     name: ECCO Scheduled Free Power Armed
@@ -280,7 +289,13 @@ script:
                                and (states('number.ecco_clock_dongle_free_power_max_charge_power') | float(-1)) == (requested_power | float(-2))
                                and is_state('input_boolean.ecco_free_power_schedule_armed', 'on')
                                and as_timestamp(states.input_boolean.ecco_free_power_schedule_armed.last_changed, 0) <= (run_started | float(0))
-                               and (states('sensor.ecco_config_maximum_grid_charge_power') | int(0)) >= (requested_power | int(0)) }}
+                               and (states('sensor.ecco_config_maximum_grid_charge_power') | int(0)) >= (requested_power | int(0))
+                               and (is_state('sensor.ecco_auto_origin_free_power', 'AUTO')
+                                    or not (states('input_text.ecco_auto_origin_free_power').startswith('AUTO;')
+                                            or (states('input_text.ecco_auto_origin_free_power') in ['unknown', 'unavailable']
+                                                and states('input_text.ecco_auto_booking_free_power').startswith(('BOOKED;', 'STARTING;'))
+                                                and ((states('input_text.ecco_auto_booking_free_power').split(';') + ['', '', ''])[2] | int(0))
+                                                    == (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0))))) }}
                       then:
                         # The firmware counts a start attempt only when its gate passes (published every 30 s).
                         - variables:

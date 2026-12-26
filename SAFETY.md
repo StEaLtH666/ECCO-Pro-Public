@@ -20,6 +20,8 @@ Everything else is **read-only**, including the export-limit register (245), bat
 
 There is **no automatic optimiser** that decides, on its own, to change these. Writes happen when you start an action, or when a schedule that **you configured and armed** starts one. A scheduled action runs unattended once armed, so treat arming a schedule as a decision to let ECCO write while you are not watching.
 
+> **In preparation, not installed, off by default.** The repository now holds an offline build of an *optional* standing permission for **Free Power** only: you would give it, with two taps, for a limited time and inside limits you choose; ECCO could then book one dated run at a time through the same schedule, only while every check reads good, and it can never give, renew or widen the permission itself (a Home Assistant restart suspends it until you resume it, and one tap switches it off and ends an automatic run: ECCO presses End and Restore Now as soon as the dongle confirms the run, keeps trying every minute until it has, and tells you if that takes more than 5 minutes; the dongle's own timer and restore are not changed). This also holds for a tap, a hold or a lost setting in the seconds while a run is still starting, even if the dongle's readings are late or Home Assistant restarts in the middle of the start: ECCO keeps the run as its own until it has proof that nothing started. Two cases stay open on purpose, and the dongle's own timer, dead-man and restore still end the run in both: if you press the start button yourself in the few seconds after ECCO's own start attempt has finished and before the dongle reports a run, ECCO takes it for your own run and does not end it for you; and a Home Assistant restart in the middle of a start does not end the run by itself (a later Off, hold or lost setting does). One check was open before this could ever be switched on: the checks were repeated about once a minute and not at the very moment a run starts, so a change in the last seconds before a start could only be answered by ending the run afterwards. In the offline build the Free Power start script now also reads the permission and the checks at the very moment of each press of an automatic booking (a booking you armed yourself is not affected); the changed script is not installed, and installing it is a separate decision of yours. Automatic **Dump to Grid** is parked and cannot be given. Until the owner has proved the function, accepted the rule text and installed it, the paragraph above stays exactly true, and nothing in this note changes what ECCO does today.
+
 ## 2. What the writes can do in practice
 
 These are consequences of the settings, not hypothetical software faults:
@@ -111,13 +113,20 @@ What is enforced today, and by which layer:
   it to the minimum permitted by your inverter / battery configuration**. 10% is not a universal battery-safety minimum.
 - **Dump-to-Grid** stops at a stop level you choose. The firmware refuses a stop level below 10% and the Home Assistant scripts
   bound it to 10-90% (default 25%). These are software bounds of this feature, **not** a statement of what is safe for your
-  battery. Dump-to-Grid does **not** use the configured reserve: in 0.9.0 its firmware enforces only its existing stop-level
-  bounds, not the Intelligence reserve policy. Reserve enforcement for Dump-to-Grid is deferred until it can be
-  hardware-proven.
+  battery. The dongle's firmware does **not** read your reserve: it enforces only the stop level it was given. The Home Assistant
+  start routes do read it. The scheduled Dump to Grid and the guarded Start Dump to Grid script use the *effective reserve*
+  (`sensor.ecco_plan_effective_reserve`: the larger of your reserve and a running Prepare for power cut reserve). The scheduled
+  start raises the stop level it stages to at least that reserve (rounded up, never lowered) and reads the reserve again just
+  before it presses Start; the guarded start refuses when the stop level on the dongle is below the reserve. Both refuse to start
+  when the reserve cannot be read or is not a number from 0 to 100. The Dump lease guard (a separate package, when you install
+  it) ends a running Dump if the reserve rises above the stop level the Dump latched. Limits, stated plainly: this covers ECCO's own
+  starts only, not the dongle's own Start button (release gate RG-ST3) and not an administrator; the guard is software in Home
+  Assistant and does nothing while Home Assistant is down; and after a Dump ends, the house keeps using the battery, so the
+  reserve is a limit on what ECCO sells, not a floor the battery can never fall below.
 - Home Assistant also has a reserve helper, `input_number.ecco_minimum_reserve_soc` (0-80%; you can change it at any time in
   Home Assistant, and Home Assistant keeps your value across restarts and updates; a one-time defaults automation in the core
   package sets it to a starting value of 40% when Home Assistant first starts with ECCO and never runs again, so 40% is a
-  starting value, not a limit). In 0.9.0 nothing enforces it: no firmware feature and no Home Assistant script uses it as a limit. Intelligence can take it as a run-time input, and then it can only **raise** the effective reserve, never lower it.
+  starting value, not a limit). No firmware feature uses it. The Home Assistant start scripts of the scheduled and guarded Dump to Grid use it, through the effective reserve described above, as a floor for the stop level they stage. Intelligence can take it as a run-time input, and then it can only **raise** the effective reserve, never lower it.
 - The inverter's own battery protection settings (for example its shutdown / low-battery levels) remain the final protection.
   ECCO does not change them.
 - Set the Dump-to-Grid stop level at or above your configured reserve and at or above the minimum your inverter / battery

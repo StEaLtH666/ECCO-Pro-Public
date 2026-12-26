@@ -281,6 +281,73 @@ write, firmware change, reserve helper write, clock write, unattended Dump (A10-
 RESTORED_MOCK}`; **PREPARED is a record only**: no HA write, no Review start, no staging of ACS1 helpers. `Precondition`
 ids and `RefusalCode`s complete it. The vocabulary acts on nothing.
 
+### 7.1 A10-P: the rule for an automatic Free Power or Dump to Grid session (PROPOSED 25 Dec 2026; NOT accepted by the owner; NOT in force)
+
+`UNATTENDED_DUMP_A10P` is named in `NEVER_ALLOWED` but was never defined in this repository. This section defines it. It changes nothing in
+`intelligence/authority_vocab.py`: `NEVER_ALLOWED` (FREE_POWER_ARM, DUMP_TO_GRID_ARM, UNATTENDED_DUMP_A10P and the rest), its exact-match test,
+`DEFAULT_MODE`, `RUNTIME_ALLOWED_MODES`, the sensor-only platform limit and both boundary suites stay exactly as they are, and the set still binds the
+Intelligence code in every mode. The two armed helpers are now also on the boundary suite's banned-string list (they cannot even be named there).
+
+> **A10-P.** No ECCO session of Free Power or Dump to Grid starts without the owner's authority.
+> (a) Intelligence may advise. It may never arm, start, end, extend or authorise a session, in any mode.
+> (b) Authority is either one dated session armed by the owner, or a STANDING PERMISSION given by the owner for one function.
+> (c) Only the session arranger may use a standing permission. It may arm one dated session at a time, through the existing schedule, inside the limits of
+>     the permission, and only while every automatic gate reads its good value.
+> (d) No software may create, renew, resume, extend or widen a standing permission. Resuming after a restart is always the owner's own tap.
+> (e) A standing permission that is missing, unreadable, expired, suspended, used up or inconsistent is no permission.
+
+Status of the build behind it (offline, nothing installed, every automatic behaviour OFF by default): the whole-tree test that nothing arms a schedule
+(`home-assistant/tests/test_ecco_nobody_arms.py`); the evidence record tied to firmware, power and export figure (`ecco_auto_evidence.yaml`); the export
+permission record wired into the schedule gate (`ecco_export_permission.yaml`); the standing permission with its restart rule and origin record
+(`ecco_auto_permission.yaml`); the one arranger and the guard for automatic runs (`ecco_auto_sessions.yaml`, `ecco_lease_guard_auto.yaml`), for Free Power only;
+the owner's own message channel (`ecco_auto_messages.yaml`). Automatic Dump to Grid is PARKED: its give is refused and its arranger is a stub that arms nothing,
+until the intelligence supplies HIGH confidence, a reserve and a surplus of sun-only energy and an independent review closes.
+
+Changes made after the independent review of 25 Dec 2026 (offline, nothing installed): an Off is never lost (the lease guard keeps a decided stop pending and retries every minute until it has pressed
+End once, tells the owner after 5 minutes, and the answer to the owner says ENDING until the settings are back); each automatic booking carries its identity in its record (BOOKED, STARTED, CANCELLED, JUDGED)
+so that an owner's own run at the same time is never taken for it; every booking gets exactly one verdict, also a start that failed, a lease whose end was never seen and a link drop at the end, and the arranger
+books nothing until the previous run has its verdict; a run is counted on the day it STARTS (two dated counters), and the permission's end is a limit of the plan; a booked price run stays booked only while its
+whole window is still free; a restart also writes each resumed-at time before its given-at time, so a host that boots with a wrong clock cannot turn a permission valid by itself.
+
+Round 3 (26 Dec 2026, offline, nothing installed): the run keeps its identity from the PRESS of the start button, not from the moment the dongle's lease reads active. The booking record moves BOOKED -> STARTING
+(written at the press, by the lease guard, only for the schedule's own start script and only for a booking the arranger made) -> STARTED (the lease turns on) -> JUDGED, and a start that ends with no lease at all
+goes back to BOOKED only on proof (round 4, below), so an owner's own run a few minutes later is never taken for the arranger's. An Off tapped, a hold set, or a lost setting seen in the seconds of a start (the armed helper and the origin record
+are cleared in that window by the Off, the schedule gate or a restart) is therefore kept and acted on the moment the lease is verified running, and the answer to the owner says ENDING while a start is under way. A lease that first reads on from unavailable after a short link drop in the start is marked too. The verdict of an automatic run never reads the shared
+schedule text at its deadline: when a booking is disarmed at or after its start with nothing pressed, the outcome the schedule recorded then (BLOCKED, CANCELLED or MISSED) is stored once in the booking record
+(CANCELLED), so an owner who later arms and cancels his own run can no longer excuse a failed automatic start.
+
+Round 4 (26 Dec 2026, offline, nothing installed; review findings FPD-11 to FPD-19): (1) only an End pressed AFTER the run became STARTED counts as already pressed: an End tapped in the seconds of the start (the
+dongle ignores it, no run exists yet) or for an earlier run no longer stops the guard from ending the run. (2) STARTING is never given up on a guess: not after 10 seconds, not when the dongle's readings are stale (an API
+stall of up to two minutes), not at a Home Assistant start. The only proof that nothing began is the start script's own final result text, read when the script has finished, with the dongle's operation and lease flags
+both off: a refusal at the gate, a start window that ended or retries that ended with no start go back to BOOKED (judged at the deadline: the start failed), a start somebody stopped before anything began (CANCELLED,
+BLOCKED) is closed as CANCELLED (no verdict). An outcome that is not proven stays STARTING until its deadline, when the verdict judges it. (3) A lease is marked as the arranger's only if the press was the start
+script's own (the script is running, or the last press was made before it finished) and the origin record does not say OWNER, so an owner's own run a few seconds after a refused start is never ended. (4) A restart in the
+middle of a start keeps the mark: the run is marked STARTED when the lease comes on (also from unavailable); at that moment only the owner's explicit Off is judged (a restart ends nothing by itself), and any later Off,
+hold or lost setting ends it. The Off answer says ENDING for as long as the mark says STARTING. (5) The verdict of a run that never started says so in plain words, a refused start that a hold stopped is closed as
+CANCELLED, and an owner's Off excuses a failed run only if it came while the run or its start attempt was going on (up to 2 minutes after the booked end, or 11 minutes after the booked start), not after. (6) The press
+check in the Free Power start script also treats an origin record that cannot be read as automatic while the arranger's booking record is BOOKED or STARTING for exactly the schedule's start. Left open on purpose: an
+owner who presses the start button himself in the seconds after the start script has finished and before the lease reads on is taken to be starting his own run (the dongle's own timer, dead-man and restore end it);
+a start whose outcome cannot be proven keeps the arranger from booking again until its deadline.
+
+**Blocker B5 (closed OFFLINE in round 3, 26 Dec 2026; the changed start script is not installed, and installing it is a separate owner decision).** The automatic gates are re-read by the schedule gate about once a
+minute. The Free Power start script (`home-assistant/packages/ecco_free_power_schedule.yaml`) now also requires, for an automatic booking (its origin record starts with AUTO;), `sensor.ecco_auto_origin_free_power`
+to read AUTO immediately before each press, and presses nothing otherwise: one extra condition, so an owner's booking, a booking with no origin record and a house without the automatic path behave exactly as before
+(`test_ecco_auto_press_check.py` proves that against the package without the condition). A reason that appears in the last seconds before a start now stops the start before the press; a reason that appears after
+the press is ended by the lease guard from the identity written at the press (permission, hold, a lost setting, a price that is no longer free, a mismatch). The Dump start script needs the same before any automatic
+Dump is ever built.
+
+What must stay impossible whatever a permission says: the Intelligence calling a service, arming or writing a dongle entity or a register; software giving,
+renewing, resuming or widening a permission, or raising an export limit, power ceiling, proven level or supply limit; overriding, forcing or endlessly retrying
+a start the dongle refused; selling below the highest of the owner's reserve and a running power-cut reserve; asking for more export than the owner-confirmed
+figure less its margin; starting under a recovery latch, an override, another session, untrusted time or any unreadable gate; starting a missed session after a
+restart; blocking or delaying End, Cancel, Off, STOP GRID CHARGING, a timer, the dead-man or a restore; editing time slots, saving the profile, switching the
+commissioning session on or changing firmware; one function's permission covering the other, or a permission carrying over to new firmware. Known limits, said
+plainly: the dongle's own Start buttons are not bound by any of this; a person holding an administrator token can write the helpers directly; and a booking the
+owner cancelled just before a power cut can come back with its origin record (open review finding M2: the owner decides).
+
+This rule is **proposed text**. It takes effect only when an independent adversarial review of the permission, the arranger and the firmware batch has closed
+with no open blocker AND the owner has accepted it in words (change request for the rule list of section 8: this one needs both).
+
 ## 8. Frozen interfaces and what is not open to a change request
 
 Frozen (pinned by `intelligence/tests/test_intel_contract_signatures.py`):
