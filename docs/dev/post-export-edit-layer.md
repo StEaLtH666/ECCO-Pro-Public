@@ -458,3 +458,14 @@ refuses more, retries a brief refusal inside the same limit or says it in plaine
 Older suites that read the changed packages: `test_ha_r9_missed_runs.py` reads the package as of `sup1` (one declared `_pex.as_of` call, ledger entry added) before undoing r9, because the new Dump arm branch repeats one anchor of r9's reverter. The assurance lab
 has a third source generation, `ramp23` (`_lab_trace.GENERATIONS`; its overlay documents are in `registry/tests/assurance_lab/corpus/ramp23/`, re-recorded with `rerecord_corpus.py --generation ramp23`): a coupled world now publishes the six slot target
 sensors (registers 268 to 273) and starts them at the synthetic value `SLOT_TARGET_LAB` (10), because the new Dump arm check refuses a slot target at or above the Stop SOC and the lab's synthetic 20 equals the Stop SOC 20 % of its Dump runs.
+
+## What rmp26a changed
+
+`rmp26a` (`registry/tests/_rmp26a_scope.py`) declares the integrate stage of pull request 95 (26 Dec 2026): three reviewed wave-2 lane branches (gentle-ha, defects, dashboards) merged one at a time onto public main `f883c100` with no conflict.
+Chain-pinned edit: `deployment/ha-manifest.yaml`, nine pairs that only ADD comment lines above existing stanzas (the dongle-lost notice, the alert helpers, the alert scripts, the alerts, the session outcome alerts, the readiness package and the Gentle nightly package;
+the Production dashboard stanza and the card bundle comment). No key, value or stanza is added, removed or changed and every `restart_required` is as it was. Frozen edits (PEX): none; none of the files the three lanes changed is a `pub0` target or an enrolled file, so the
+`pub0` proof and the frozen-file checkpoints are untouched. ADDED: the Gentle unattended night suite, the Strategy card's Morning and Tonight modules, examples and tests, the status strip's session test, the scene shell's pin test and the scope module.
+
+The same stage grows two counts that are not chain entries: `registry/ecco_entity_contract.json` lists the readiness token `RESTORE_MODE_NOT_FULL` as the 18th readiness token (unattended only, owner WP2) and its content hash is rewritten, and `registry/tests/test_r1_contract_parity.py`
+expects 18 ordered readiness tokens and the new entry word for word. `tools/offline_test_weights.json` carries the measured times of the new and changed home-assistant suites so that the three CI shards stay balanced. Nothing else is chain-pinned or frozen and edited.
+No firmware, registry data, `ecco_core` or Modbus operation changes and nothing is installed.
