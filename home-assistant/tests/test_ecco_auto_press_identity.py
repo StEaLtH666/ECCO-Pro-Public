@@ -179,6 +179,7 @@ def uworld(pkgs=None, status="BOOKED", origin="auto", armed="on", script="on", f
     d = EndCounter(w)
     w.set(SCRIPT, script)
     w.set(FP_ARMED, armed)
+    run(w, 2)                                   # the permission package's own origin automation answers the arming first (it writes UNKNOWN for a start that is not the record's); the records below come after it
     w.set(BOOKING, f"{status};1;{int(B)};{int(B) + 3600};3000;60;{source}")
     w.set(ORIGIN_T, {"auto": f"AUTO;1;{int(B)};3000;60;0", "owner": f"OWNER;{int(B)}", "other": f"AUTO;1;{int(B) + 900};3000;60;0", "none": ""}[origin])
     w.run_until(B + t_after)
