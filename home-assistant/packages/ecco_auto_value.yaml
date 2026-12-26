@@ -123,13 +123,18 @@ template:
             } }}
 
       # The age (seconds) of the oldest day-rate event the verdict rests on: today's export day event and, when tomorrow's is published,
-      # tomorrow's. An event entity's state is the time it last fired. Unavailable when today's cannot be read as a time.
+      # tomorrow's. An event entity's state is the time it last fired. Unavailable when today's cannot be read as a time, and also when either
+      # event is dated more than 120 s in the FUTURE (review SC-8): a future date must never read as age 0, and the oldest-of-two maximum must
+      # not hide it, so the verdict holds (a small clock difference of up to two minutes is tolerated and read as age 0).
       - name: ECCO Auto Price Age
         unique_id: ecco_auto_price_age
         unit_of_measurement: s
         icon: mdi:clock-alert-outline
         availability: >-
-          {{ as_timestamp(states('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_day_rates'), none) is number }}
+          {%- set a = as_timestamp(states('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_day_rates'), none) -%}
+          {%- set b = as_timestamp(states('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates'), none) -%}
+          {%- set n = as_timestamp(now()) -%}
+          {{ a is number and a - n <= 120 and (b is not number or b - n <= 120) }}
         state: >-
           {%- set a = as_timestamp(states('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_current_day_rates'), none) -%}
           {%- set b = as_timestamp(states('event.octopus_energy_electricity_your_meter_serial_your_export_mpan_export_next_day_rates'), none) -%}

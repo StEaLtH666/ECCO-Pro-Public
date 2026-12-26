@@ -56,6 +56,27 @@ no Gentle target branch (work item D9 belongs to another lane), no arranger, no 
 * Free Power is triggered only by a confirmed free session (or a price at or below zero for the whole run); a cancelled, moved or unreadable session
   ends a running run (after a short grace for a briefly unreadable list), and a readable supply ceiling of 0 means no ceiling is known.
 
+## Corrections made after the independent review (25 Dec evening)
+
+An independent reviewer found weaknesses in the first build. They are fixed, each with a test that fails if the fix is undone. In plain English:
+
+* **The plan can now actually be proposed.** The surplus was worked out from a battery level that had already made room, so on a sunny day it read zero
+  and the plan always said "charge full". It is now worked out from the slot's own target (what tonight charges to with no plan), and the room made
+  is the share of the surplus that charging fills, not a sixth too much. A plan below the slot target still never goes under any floor.
+* **The night target comes from the right slot.** The plan reads the target of the slot or slots that cover the charge window (they must agree, and the
+  table must be fresh), not the "current target" reading, which follows whichever slot is active at that moment.
+* **HIGH needs recent evidence.** The "better than same-as-lately" test must rest on days inside the last 21 days, the house-use test on days inside the
+  last 45 days; go decisions that were never graded count against it (at most one in ten may be missing); a day with no sun against a forecast of some
+  sun counts as a very large error; and a wrong go blocks HIGH for the whole 365-day window (the old text said 30 days, which was never true).
+* **Unknown stays unknown.** The share of daylight with solar held back is only given when at least 90 percent of the daylight buckets carry the signal;
+  one known bucket among 144 no longer reads as "nothing was held back". A forecast that starts or ends part-way through the sun is stored hour by hour
+  but gets no day total. An unreadable "use until the window ends" now credits no sun (it used to be left out, which made the target lower).
+* **Dates are held to the schema.** An energy plan record is valid for one slot cycle after its own time and no longer; the read-only package refuses
+  any other span. A price event dated more than two minutes in the future makes the price age unavailable, so the verdict holds.
+* **Better tests.** A sunny summer evening now runs through the whole cycle, with the exact strict figures pinned; the surplus tests use middle values
+  that differ from the planning and cautious ones; the refill rule and the shortfall price are each tested alone; replays now include one that makes a
+  wrong go and one that reaches HIGH and then runs.
+
 ## To switch things on later (each needs its own owner decision and a supervised proof)
 
 1. Wire `PlanCapture` and the source entity (see `runtime/plan_link.py`), install `ecco_night_plan.yaml`: read-only.

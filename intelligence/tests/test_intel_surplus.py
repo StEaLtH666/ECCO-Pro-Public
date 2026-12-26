@@ -10,6 +10,8 @@
       with/without simulation shows the battery ending within the tolerance, no day import and the reserve kept
   [5] B2: the stop level is never below the needed level; a poor-sun day refuses; the same function serves the night plan
   [6] the verdict feeds the would-have-dumped record, and nothing makes the model raise
+  [7] review SC-5: the arithmetic pinned so that a changed rule is caught: the shortfall uses the planning house use and the CAUTIOUS sun (the
+      middle values differ from them here), the refill rule and the shortfall price are each covered on their own
 """
 
 from __future__ import annotations
@@ -294,6 +296,58 @@ check("the model is deterministic", S.evaluate(req()) == S.evaluate(req()))
 src = (Path(S.__file__)).read_text(encoding="utf-8")
 check("no clock, file or network in the model", all(w not in src for w in ("datetime.now", "time.time", "open(", "import os", "requests", "socket")))
 check("no built-in export power, price or proof level in the logic", all(w not in src for w in ("3000", "8000", "= 3.68", "12.0", "9.4", "34.8")))
+
+section("[7] review SC-5: a changed rule is caught")
+# the middle values differ from the planning and cautious ones, so a shortfall worked out from the middle values gives another number
+t_ = T0
+pin = (S.HourStep(t_, 1.0, 1.0, 1.3, 0.0, 0.0), S.HourStep(t_ + timedelta(hours=1), 1.0, 1.0, 1.3, 0.0, 0.0),
+       S.HourStep(t_ + timedelta(hours=2), 1.0, 1.0, 1.3, 2.0, 3.0), S.HourStep(t_ + timedelta(hours=3), 1.0, 1.0, 1.3, 0.0, 0.0))
+check("the running shortfall is the planning house use less the CAUTIOUS sun, hour by hour, at its worst point: exactly 3.2 kWh (the middle values would give 2.0, a middle sun 2.6)",
+      abs(S.running_shortfall_kwh(pin) - 3.2) < 1e-9, str(S.running_shortfall_kwh(pin)))
+check("the level the morning needs from it is exactly reserve + margin + 3.2 kWh as points, rounded up", S.needed_level_pct(pin, bat()) == math.ceil(25.0 + 3.2 / ETA / 30.0 * 100.0 - 1e-9),
+      str(S.needed_level_pct(pin, bat())))
+check("a shortfall that clears and then returns counts the worse point, not the end: the first three hours peak at 2.6, the last two at 0.6",
+      abs(S.running_shortfall_kwh(pin[:3]) - 2.6) < 1e-9 and abs(S.running_shortfall_kwh(pin[2:]) - 0.6) < 1e-9)
+from dataclasses import replace as _dc_replace  # noqa: E402
+
+
+def big(soc, sun, load, hours, exp, imp=34.8, wear=1.5) -> S.DumpRequest:
+    """A request that allows large amounts (power, duration, cap and pool are not the limit), so the candidates up to 90 percent of the surplus are all tried."""
+    return req(steps=day_steps(sun=sun, load=load, hours=hours), soc_start_pct=soc, battery=bat(export_kw=exp), import_day_p=imp, wear_p_per_kwh=wear,
+               sun_pool_kwh=40.0, power_kw=8.0, duration_min=480.0, daily_cap_kwh=30.0)
+
+
+# found by a search of the model (sun 0.7, house 0.4, battery 95 percent, 8 hours of horizon, 1 kW permitted export): a sale of 7.5 kWh saves enough
+# waste, passes the reserve tests and pays, and fails for ONE reason only: the sun would not refill the space (the battery ends 0.21 kWh lower)
+rq_r = big(95.0, 0.7, 0.4, 8, 1.0)
+v_r = S.evaluate(rq_r)
+c_r = next((c for c in v_r.candidates if abs(c.amount_kwh - 7.5) < 1e-9), None)
+check("the refill rule ALONE: the 7.5 kWh sale fails for no reason but 'the sun would not refill the space' (it ends 0.21 kWh lower, the tolerance is 0.2)",
+      c_r is not None and c_r.failed == (S.B_NOT_REFILLED,) and not c_r.passes and S.END_GAP_TOLERANCE_KWH < c_r.end_gap_kwh < 0.25 and c_r.extra_import_kwh == 0.0
+      and c_r.waste_saved_kwh >= S.MIN_WASTE_SAVED_KWH and c_r.net_cautious_p is not None and c_r.net_cautious_p >= S.MIN_GAIN_P_PER_KWH * 7.5,
+      str(c_r))
+check("and the model never offers that amount: every amount it would run is smaller, and its own gap is inside the tolerance",
+      (not v_r.run or (v_r.amount_kwh < 7.5 and v_r.end_gap_kwh <= S.END_GAP_TOLERANCE_KWH + 1e-9)), f"{v_r.run} {v_r.amount_kwh} {v_r.end_gap_kwh}")
+c_ok = [c for c in v_r.candidates if c.passes]
+check("the refill rule is not just refusing everything: smaller amounts of the same day do pass", len(c_ok) >= 1 and all(c.amount_kwh < 7.5 for c in c_ok), str([c.amount_kwh for c in c_ok]))
+# a priced shortfall: sun 0.5, house 0.4, battery 95 percent, 11 hours: the 6 kWh sale ends 0.055 kWh lower, inside the tolerance, and that shortfall is valued
+rq_p = big(95.0, 0.5, 0.4, 11, 1.0)
+v_p = S.evaluate(rq_p)
+c_p = next((c for c in v_p.candidates if abs(c.amount_kwh - 6.0) < 1e-9), None)
+check("the sweep point for the price test has a shortfall of 0.055 kWh at the end, inside the tolerance (the refill rule does not fire)",
+      c_p is not None and 0.01 < c_p.end_gap_kwh <= S.END_GAP_TOLERANCE_KWH and S.B_NOT_REFILLED not in c_p.failed and c_p.net_cautious_p is not None, str(c_p))
+if c_p is not None and c_p.net_cautious_p is not None:
+    c_free = next((c for c in S.evaluate(_dc_replace(rq_p, import_day_p=0.0)).candidates if abs(c.amount_kwh - 6.0) < 1e-9), None)
+    c_dear = next((c for c in S.evaluate(_dc_replace(rq_p, import_day_p=100.0)).candidates if abs(c.amount_kwh - 6.0) < 1e-9), None)
+    gap_p = c_p.end_gap_kwh + c_p.extra_import_kwh
+    check("the shortfall is PRICED at the day import price: at a price of zero the same sale earns day-price x shortfall more (34.8 x 0.055 = 1.9 p)",
+          c_free is not None and c_free.net_cautious_p is not None and abs((c_free.net_cautious_p - c_p.net_cautious_p) - rq_p.import_day_p * gap_p) < 0.15 and c_free.net_cautious_p - c_p.net_cautious_p > 1.0,
+          f"{None if c_free is None else c_free.net_cautious_p} {c_p.net_cautious_p} {rq_p.import_day_p * gap_p}")
+    check("and a dearer day price lowers it by the same rule (100 p instead of 34.8 p)", c_dear is not None and c_dear.net_cautious_p is not None
+          and abs((c_p.net_cautious_p - c_dear.net_cautious_p) - (100.0 - rq_p.import_day_p) * gap_p) < 0.15, f"{None if c_dear is None else c_dear.net_cautious_p}")
+src_s = Path(S.__file__).read_text(encoding="utf-8")
+check("the shortfall price is the DAY import price argument, not a cheap night price: the model's source has no night-rate or built-in import figure", "import_day_p * (imp + gap)" in src_s
+      and "night_price" not in src_s and "cheap_p" not in src_s)
 
 print()
 if FAILURES:

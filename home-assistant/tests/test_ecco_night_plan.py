@@ -177,7 +177,21 @@ bad_cases = {
     "night_charge missing": {k: v for k, v in plan.items() if k != "night_charge"}, "dump missing": {k: v for k, v in plan.items() if k != "dump"},
     "NO_PLAN carrying a number": {**noplan, "night_charge": {**noplan["night_charge"], "plan_target_pct": 50.0}},
     "future dated by an hour": forged(generated_at=(NOW + timedelta(hours=1)).isoformat(), valid_until=(NOW + timedelta(hours=2)).isoformat()),
+    # review SC-8: the validity must be one slot cycle after the record's own time, whatever the dates say
+    "made 3 hours ago with a valid_until in the future": forged(generated_at=(NOW - timedelta(hours=3)).isoformat(), valid_until=(NOW + timedelta(hours=1)).isoformat()),
+    "valid for two hours (the schema promises 30 minutes)": forged(valid_until=(NOW + timedelta(hours=2)).isoformat()),
+    "valid_until one second over the span": forged(valid_until=(NOW + timedelta(seconds=1831)).isoformat()),
+    "valid_until before generated_at": forged(valid_until=(NOW - timedelta(minutes=5)).isoformat()),
 }
+edge = world(forged(valid_until=(NOW + timedelta(seconds=1830)).isoformat()))
+check("a validity of exactly 1830 s (the 30-minute promise plus the 30 s tolerance) is still read", edge.state(ID["ecco_night_plan_status"]) == "PROPOSED" and avail(edge, ID["ecco_night_plan_target"]))
+born_stale = NP.build_plan(inp(data_asof=NOW - timedelta(seconds=3000)))
+wb = world(born_stale)
+check("a record made from 50-minute-old data has a valid_until that is not before its own time, and the package does not call it invalid",
+      datetime.fromisoformat(born_stale["valid_until"]) >= datetime.fromisoformat(born_stale["generated_at"]) and wb.state(ID["ecco_night_plan_status"]) in ("REFILL_FULL", "STALE"),
+      wb.state(ID["ecco_night_plan_status"]))
+wb.advance(60)
+check("and it reads STALE a minute later (it was valid for no time at all)", wb.state(ID["ecco_night_plan_status"]) == "STALE" and not avail(wb, ID["ecco_night_plan_target"]))
 for name, rec in bad_cases.items():
     w = world(rec)
     check(f"INVALID: {name}", w.state(ID["ecco_night_plan_status"]) == "INVALID" and not avail(w, ID["ecco_night_plan_target"]) and not avail(w, ID["ecco_night_plan_headroom"])
@@ -255,6 +269,9 @@ w = world(plan)
 w.advance(4000)
 m.advance(4000)
 check("mutant: dropping the stale rule is caught", m.state(ID["ecco_night_plan_status"]) != "STALE" and w.state(ID["ecco_night_plan_status"]) == "STALE")
+m = run_text(mutated(" and ut - gt >= 0 and ut - gt <= 1830", ""), bad_cases["made 3 hours ago with a valid_until in the future"])
+check("mutant: dropping the validity-span rule lets a long-ago record with a far-future valid_until be read, and the real package refuses it",
+      m.state(ID["ecco_night_plan_status"]) in ("PROPOSED", "REFILL_FULL") and world(bad_cases["made 3 hours ago with a valid_until in the future"]).state(ID["ecco_night_plan_status"]) == "INVALID")
 m = run_text(mutated("and p.get('confidence') == 'HIGH' and so.get('confidence') == 'HIGH'", ""), bad_cases["PROPOSED at medium confidence"])
 check("mutant: dropping the HIGH requirement for PROPOSED is caught", m.state(ID["ecco_night_plan_status"]) != "INVALID" and world(bad_cases["PROPOSED at medium confidence"]).state(ID["ecco_night_plan_status"]) == "INVALID")
 

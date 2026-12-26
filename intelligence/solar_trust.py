@@ -16,16 +16,21 @@ equal to its PROPOSED block by a test, so the two cannot drift apart):
   H1  scored days of the SAME leaf season                      at least 60
   H2  the cautious (p10) bound held on                          at least 90 % of days, and the one-sided 95 % Wilson lower bound at least 80 %
   H3  the middle forecast: median whole-day error (upper 95 % bound) at most 15 %, and the median actual / forecast between 0.80 and 1.25
-  H4  better than "same as lately" (persistence): error at most 0.9 x persistence over the newest 14 comparable days, at least 8 of them
+  H4  better than "same as lately" (persistence): error at most 0.9 x persistence over the newest 14 comparable days, at least 8 of them,
+      and those days must be recent: all inside the last 21 calendar days (a notebook that stopped months ago proves nothing now)
   H5  today's decision day: forecast at most 18 h old, two sources that agree within 25 %, no rain or heavy cloud expected
   H6  tree shade unchanged on every roof section (verdicts supplied by the shade tools) and at least 90 % of the sun path known
   H7  at least 60 same-season days on which solar was NOT held back (at most 20 % of daylight hours), with a REAL held-back signal
-  H8  no wrong "go" on the surplus question itself: 0 wrong in at least 10 graded go decisions (stage 2), at least 29 (stage 3)
-  H9  the house-use forecast is honest: its planning (p90) value held on at least 90 % of the last 30 days
+  H8  no wrong "go" on the surplus question itself: 0 wrong in at least 10 graded go decisions (stage 2), at least 29 (stage 3), and at
+      most 10 percent of the go decisions older than 2 days may still be ungraded (missing grades are not invisible)
+  H9  the house-use forecast is honest: its planning (p90) value held on at least 90 % of the newest 30 days, at least 20 of them, all
+      inside the last 45 calendar days
 
 Review points built in (adversarial review of 23 Dec, M1 to M3, M14):
   M1  the chance that a perfectly honest forecast passes a coverage or zero-wrong test is computed and published (pass_chance), so the
-      owner can see that a good forecast may still fail; a wrong go blocks HIGH for MISS_COOLDOWN_DAYS and counts only inside a rolling window.
+      owner can see that a good forecast may still fail. A wrong go blocks HIGH for the WHOLE rolling window of go_window_days (365 days): the
+      zero-wrong rule counts every wrong go in that window, so the shorter 30-day cooldown first proposed adds nothing and is only a lower bound
+      that is kept in the thresholds. If the owner prefers a shorter block after a wrong go, that is a decision for the owner, not a quiet change.
   M2  H4 also passes when persistence is itself excellent and the forecast is no worse than it by more than a tenth (a clear spell makes
       "same as lately" nearly perfect, which would otherwise make H4 impossible exactly when a Dump is useful).
   M3  a wrong go is a go whose result, worked out next day with the real sun and house use, lost money or crossed the reserve line
@@ -79,7 +84,12 @@ PROPOSED = {
     "go_min_stage2": 10,
     "go_min_stage3": 29,
     "go_window_days": 365,
-    "miss_cooldown_days": 30,                # M1: a wrong go blocks HIGH for this long even if it falls outside the window count
+    "miss_cooldown_days": 30,                # M1: a lower bound only: the 365-day window above already blocks HIGH for a year after a wrong go
+    "persistence_span_days": 21,             # SC-3: the newest comparable days of H4 must all lie inside this many calendar days before today
+    "house_span_days": 45,                   # SC-3: the days of H9 must all lie inside this many calendar days before today
+    "ungraded_go_grace_days": 2,             # SC-3: a go is given this long to be graded (the grade is worked out the next day)
+    "ungraded_go_share_max": 0.10,           # SC-3: at most this share of the go decisions in the window may be old and still ungraded
+    "error_cap_pct": 1000.0,                 # SC-7: a day with zero actual sun against a forecast of some is counted as this very large error
     "house_days": 30,
     "house_min_days": 20,
     "house_p90_held_min": 0.90,
@@ -271,7 +281,9 @@ def assess(days: Sequence[ScoredDay], today: date, decision: DecisionDay | None 
     if not enough:
         cr[CRITERIA[2]] = _c(INSUFFICIENT, None, [t["max_median_daily_error_pct"], t["bias_ratio_low"], t["bias_ratio_high"]], "too few scored days")
     else:
-        errs = [100.0 * abs(d.forecast_p50_kwh - d.actual_kwh) / d.actual_kwh for d in scored if d.actual_kwh > 0]
+        # SC-7: a day that made nothing against a forecast of some sun is a very large error (capped, so the number stays printable), never left out
+        cap_e = float(t["error_cap_pct"])
+        errs = [min(cap_e, 100.0 * abs(d.forecast_p50_kwh - d.actual_kwh) / d.actual_kwh) if d.actual_kwh > 0 else cap_e for d in scored]
         ratios = [d.actual_kwh / d.forecast_p50_kwh for d in scored]
         ub = median_upper_bound(errs) if len(errs) >= 2 else None
         med_ratio = median(ratios)
@@ -284,10 +296,13 @@ def assess(days: Sequence[ScoredDay], today: date, decision: DecisionDay | None 
                                  "whole-day error, percent of actual (upper 95 % bound of the median), and the bias of actual over forecast")
 
     # ---- H4 ---------------------------------------------------------------------------------------------------------
-    comp = [d for d in same if _nonneg(d.actual_kwh) and _pos(d.forecast_p50_kwh) and _nonneg(d.persistence_kwh)][-int(t["persistence_days"]):]
+    # SC-3: the newest comparable days must also be RECENT by the calendar: a record that stopped months ago is not evidence for today
+    span4 = int(t["persistence_span_days"])
+    comp = [d for d in same if _nonneg(d.actual_kwh) and _pos(d.forecast_p50_kwh) and _nonneg(d.persistence_kwh)
+            and (today - d.day).days <= span4][-int(t["persistence_days"]):]
     if len(comp) < int(t["persistence_min_days"]):
         cr[CRITERIA[3]] = _c(INSUFFICIENT, len(comp), int(t["persistence_min_days"]),
-                             f"{len(comp)} comparable days against persistence in the newest {int(t['persistence_days'])}, need {int(t['persistence_min_days'])}")
+                             f"{len(comp)} comparable days against persistence in the last {span4} days, need {int(t['persistence_min_days'])}")
     else:
         mae_c = sum(abs(d.forecast_p50_kwh - d.actual_kwh) for d in comp) / len(comp)
         mae_p = sum(abs(d.persistence_kwh - d.actual_kwh) for d in comp) / len(comp)
@@ -348,8 +363,17 @@ def assess(days: Sequence[ScoredDay], today: date, decision: DecisionDay | None 
     ungraded = [d for d in past if d.go is True and d.go_wrong is None and d.day >= lo]
     wrong = [d for d in graded if d.go_wrong]
     recent_wrong = [d for d in past if d.go is True and d.go_wrong is True and (today - d.day).days <= int(t["miss_cooldown_days"])]
+    # SC-3: a go that is still ungraded long after its grade was due is invisible to the zero-wrong rule, so it is counted: too many of them
+    # and the test is not proven (10 graded and 60 never graded must not read as 10 good decisions)
+    old_ungraded = [d for d in ungraded if (today - d.day).days > int(t["ungraded_go_grace_days"])]
+    ungraded_share = len(old_ungraded) / (len(graded) + len(old_ungraded)) if (graded or old_ungraded) else 0.0
     if wrong or recent_wrong:
-        cr[CRITERIA[7]] = _c(FAIL, {"wrong": len(wrong), "graded": len(graded)}, 0, f"{len(wrong)} wrong go decision(s) in the window; a wrong go blocks HIGH for {int(t['miss_cooldown_days'])} days")
+        cr[CRITERIA[7]] = _c(FAIL, {"wrong": len(wrong), "graded": len(graded)}, 0,
+                             f"{len(wrong)} wrong go decision(s) in the last {int(t['go_window_days'])} days; a wrong go blocks HIGH for the whole of those {int(t['go_window_days'])} days")
+    elif ungraded_share > t["ungraded_go_share_max"] + 1e-12:
+        cr[CRITERIA[7]] = _c(INSUFFICIENT, {"wrong": 0, "graded": len(graded), "ungraded_old": len(old_ungraded)}, need_go,
+                             f"{len(old_ungraded)} go decisions older than {int(t['ungraded_go_grace_days'])} days were never graded (only {int(100 * t['ungraded_go_share_max'])} percent may be missing), "
+                             f"so the {len(graded)} graded ones are not the whole story")
     elif len(graded) < need_go:
         cr[CRITERIA[7]] = _c(INSUFFICIENT, {"wrong": 0, "graded": len(graded)}, need_go,
                              f"{len(graded)} graded go decisions, stage {stage} needs {need_go}" + (f" ({len(ungraded)} more not yet graded)" if ungraded else ""))
@@ -359,9 +383,11 @@ def assess(days: Sequence[ScoredDay], today: date, decision: DecisionDay | None 
         cr[CRITERIA[7]] = _c(PASS, {"wrong": 0, "graded": len(graded)}, need_go, f"{len(graded)} graded go decisions, none wrong")
 
     # ---- H9 ---------------------------------------------------------------------------------------------------------
-    hd = [d for d in past if _pos(d.load_p90_kwh) and _nonneg(d.load_actual_kwh)][-int(t["house_days"]):]
+    # SC-3: the newest days, and all of them inside a stated calendar span (the last 30 rows of a record that stopped last year are not "the last 30 days")
+    span9 = int(t["house_span_days"])
+    hd = [d for d in past if _pos(d.load_p90_kwh) and _nonneg(d.load_actual_kwh) and (today - d.day).days <= span9][-int(t["house_days"]):]
     if len(hd) < int(t["house_min_days"]):
-        cr[CRITERIA[8]] = _c(INSUFFICIENT, len(hd), int(t["house_min_days"]), f"{len(hd)} days with a house-use planning value and its actual, need {int(t['house_min_days'])}")
+        cr[CRITERIA[8]] = _c(INSUFFICIENT, len(hd), int(t["house_min_days"]), f"{len(hd)} days with a house-use planning value and its actual in the last {span9} days, need {int(t['house_min_days'])}")
     else:
         held = sum(1 for d in hd if d.load_actual_kwh <= d.load_p90_kwh)
         share = held / len(hd)

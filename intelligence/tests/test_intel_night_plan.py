@@ -73,13 +73,20 @@ def inp(**kw) -> NP.NightPlanInputs:
 
 
 p = NP.build_plan(inp())
-head_pct = 0.9 * 8.0 / ETA / 30.0 * 100.0
+head_pct = 0.9 * 8.0 * ETA / 30.0 * 100.0          # the sun is absorbed by charging: x kWh fills x * eta of the battery (review fix)
 check("HIGH sun, fresh data, a surplus: PROPOSED, confidence HIGH, a target below the slot's own", p["status"] == NP.ST_PROPOSED and p["confidence"] == NP.HIGH
       and p["night_charge"]["plan_target_pct"] < 100.0 and NP.valid_plan(p), str(p["night_charge"]))
 check("the target is the slot's target less the room for the surplus (or the floor), rounded up", p["night_charge"]["plan_target_pct"] == math.ceil(max(100.0 - head_pct, 45.0, 40.0) - 1e-9),
       f"{p['night_charge']['plan_target_pct']} vs {100.0 - head_pct}")
 check("the headroom wanted is the room made, in kWh and battery points", abs(p["headroom"]["wanted_pct"] - (100.0 - p["night_charge"]["plan_target_pct"])) < 0.01
       and p["headroom"]["wanted_kwh"] > 0)
+check("the room made is what the surplus needs, in both directions: the points converted back to house-side kWh give the surplus share, never more (the first version made about 18 percent too much)",
+      abs(p["headroom"]["wanted_kwh"] - 0.9 * 8.0) < 0.05 and abs(p["headroom"]["wanted_pct"] / 100.0 * 30.0 / ETA - 0.9 * 8.0) < 0.05, str(p["headroom"]))
+span = [(datetime.fromisoformat(r["valid_until"]) - datetime.fromisoformat(r["generated_at"])).total_seconds()
+        for r in [NP.build_plan(inp(data_asof=NOW - timedelta(seconds=a))) for a in (0, 120, 1799, 1801, 3000, 90000)] + [NP.build_plan(inp(data_asof=NOW + timedelta(hours=2)))]]
+check("valid_until is never before generated_at and never more than 1800 s after it, for fresh, old and future-dated data (review SC-8)",
+      all(0.0 <= x <= NP.PROPOSED_VALIDITY_S + 1e-9 for x in span), str(span))
+check("a fresh record is valid for what is left of one slot cycle after its data, an old one for no time at all", span[0] == 1800.0 and span[1] == 1680.0 and span[4] == 0.0, str(span))
 check("a plain-English reason and the data age are given", p["reasons"] and all(isinstance(t, str) and t.endswith(".") for t in p["reasons"]) and p["data_age_s"] == 120.0
       and p["valid_until"] is not None)
 check("the Dump is advice only: it carries the model's amount only under a PROPOSED plan", p["dump"]["would_run"] is True and p["dump"]["amount_kwh"] == 2.5 and p["applies_nothing"] is True)
@@ -91,6 +98,12 @@ use_floor = NP.build_plan(inp(advice_target_pct=10.0, morning_level_pct=60.0, us
 check("the morning level plus the use until the window ends is a floor", use_floor["night_charge"]["plan_target_pct"] >= math.ceil(60.0 + 6.0 / ETA / 30.0 * 100.0 - 1e-9))
 check("never below any floor even with a huge surplus", NP.build_plan(inp(genuine_surplus_kwh=500.0))["night_charge"]["plan_target_pct"] >= 45.0)
 
+at_slot = NP.build_plan(inp(advice_target_pct=100.0))
+check("a floor as high as the slot's target gives REFILL_FULL with the floor named, not a false 'no surplus' (review SC-1)",
+      at_slot["status"] == NP.ST_REFILL_FULL and "FLOOR_AT_SLOT" in at_slot["reason_codes"] and "NO_SURPLUS_EXPECTED" not in at_slot["reason_codes"]
+      and any("as high as the slot" in t for t in at_slot["reasons"]), str(at_slot["reason_codes"]))
+check("the no-surplus reason says it is judged from the slot's own target", any("slot's own target" in t and "no genuine solar surplus" in t.lower()
+      for t in NP.build_plan(inp(genuine_surplus_kwh=0.0))["reasons"]))
 huge = NP.build_plan(inp(morning_level_pct=250.0))
 check("a morning level above 100 is reported as 100 with a flag (a battery cannot hold more), and still counts as a floor in full",
       huge["night_charge"]["morning_level_pct"] == 100.0 and huge["night_charge"]["morning_level_exceeds_battery"] is True

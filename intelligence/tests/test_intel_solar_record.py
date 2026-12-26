@@ -114,8 +114,34 @@ db = sqlite3.connect(":memory:")
 ev = datetime(2030, 6, 11, 20, 0, tzinfo=UTC)
 dawn = datetime(2030, 6, 12, 4, 0, tzinfo=UTC)
 res = sr.record_forecast(db, ev, "solcast", rows)
-check("a forecast is stored by hour and by day", res == {"hours": 3, "days": 1}
-      and db.execute("SELECT day_kwh, day_low, day_high, hours FROM forecast_issued_day").fetchone() == (6.0, 3.0, 9.0, 3))
+check("a part day (3 flat hours) is stored hour by hour, NO day total is written for it, and it is reported as partial (review SC-9)",
+      res == {"hours": 3, "days": 1, "partial_days": ["2030-06-12"]}
+      and db.execute("SELECT COUNT(*) FROM forecast_issued_day").fetchone()[0] == 0 and db.execute("SELECT COUNT(*) FROM forecast_issued").fetchone()[0] == 3)
+BELL = (0.1, 0.4, 1.0, 2.0, 3.0, 3.8, 4.2, 3.8, 3.0, 2.0, 1.0, 0.4, 0.1)           # 06:00 to 18:00, a whole summer-ish day
+def whole(first=6, vals=BELL, day="2030-06-12"):
+    return [{"target_day": day, "hour_local": first + i, "kwh": v, "kwh_low": round(v * 0.5, 4), "kwh_high": round(v * 1.5, 4)} for i, v in enumerate(vals)]
+dbw = sqlite3.connect(":memory:")
+rw = sr.record_forecast(dbw, ev, "solcast", whole())
+check("a whole day is stored by hour and by day, with its total, bounds and hour count", rw == {"hours": 13, "days": 1}
+      and dbw.execute("SELECT day_kwh, day_low, day_high, hours FROM forecast_issued_day").fetchone() == (round(sum(BELL), 4), round(sum(BELL) * 0.5, 4), round(sum(BELL) * 1.5, 4), 13))
+check("day_is_partial: a whole bell is not partial", sr.day_is_partial(whole()) is False)
+check("day_is_partial: a list that starts part-way through the sun (from 14:00) is partial", sr.day_is_partial(whole(14, (3.8, 3.0, 2.0, 1.0, 0.4, 0.1))) is True)
+check("day_is_partial: a list cut off part-way through the sun (ends at the peak) is partial", sr.day_is_partial(whole(6, BELL[:8])) is True)
+check("day_is_partial: a list with a gap in the hours is partial", sr.day_is_partial([r for r in whole() if r["hour_local"] != 11]) is True)
+check("day_is_partial: too few rows are partial even when the shape looks whole", sr.day_is_partial(whole(9, (0.1, 1.0, 3.0, 1.0, 0.1))) is True)
+check("day_is_partial: six rows that begin and end near zero are whole, and a day of no sun is whole", sr.day_is_partial(whole(9, (0.1, 1.0, 3.0, 3.0, 1.0, 0.1))) is False
+      and sr.day_is_partial(whole(8, (0.0,) * 8)) is False)
+check("day_is_partial: junk rows are partial, never an exception", sr.day_is_partial([{"x": 1}]) is True and sr.day_is_partial([]) is True)
+dbp = sqlite3.connect(":memory:")
+rp = sr.record_forecast(dbp, ev, "solcast", whole() + whole(14, (3.8, 3.0, 2.0, 1.0, 0.4, 0.1), day="2030-06-13"))
+check("a whole day and a part day in one payload: the part day has its hours but no total, only the whole day has a total",
+      rp == {"hours": 19, "days": 2, "partial_days": ["2030-06-13"]}
+      and dbp.execute("SELECT target_day FROM forecast_issued_day").fetchall() == [("2030-06-12",)]
+      and dbp.execute("SELECT COUNT(*) FROM forecast_issued WHERE target_day='2030-06-13'").fetchone()[0] == 6)
+got_whole = sr.forecast_as_issued(dbw, "solcast", DAY, before_utc=datetime(2030, 6, 12, 3, 0, tzinfo=UTC))
+got_part = sr.forecast_as_issued(dbp, "solcast", date(2030, 6, 13), before_utc=datetime(2030, 6, 12, 3, 0, tzinfo=UTC))
+check("a forecast read back says whether the day was partial, on every row, so a part day is never scored as a whole one",
+      got_whole is not None and all(g["partial_day"] is False for g in got_whole) and got_part is not None and all(g["partial_day"] is True for g in got_part))
 sr.record_forecast(db, ev, "solcast", rows)
 check("storing the same issue again changes nothing (idempotent)", db.execute("SELECT COUNT(*) FROM forecast_issued").fetchone()[0] == 3)
 sr.record_forecast(db, ev, "forecast_solar", rows_wh)
@@ -148,8 +174,21 @@ sr.record_sample(db, t0 + timedelta(minutes=5), pv_w=3000.0, held_back=True)
 sr.record_sample(db, t0 + timedelta(minutes=10), pv_w=10.0)
 sr.record_sample(db, t0 + timedelta(minutes=15), pv_w=3000.0, held_back=False)
 rows5 = sr.five_min_rows(db, datetime(2030, 6, 12, 10, 0, tzinfo=UTC), datetime(2030, 6, 12, 11, 0, tzinfo=UTC))
-check("held-back share counts daylight buckets only", sr.held_back_share(rows5) == 1 / 3, str(sr.held_back_share(rows5)))
-check("no held-back signal at all is None, not zero", sr.held_back_share([{"pv_w": 3000.0, "held_known": 0, "held_back": 0}]) is None
+check("held-back share counts daylight buckets only (a short list needs its own small minimum)", sr.held_back_share(rows5, min_daylight_buckets=3) == 1 / 3, str(sr.held_back_share(rows5, min_daylight_buckets=3)))
+check("the same three buckets are not a day under the default minimum: unknown, never a share", sr.held_back_share(rows5) is None)
+def day_rows(n, known, held=0):
+    """n daylight buckets, `known` of them with a held-back signal, `held` of those marked held back (the first ones)."""
+    return [{"pv_w": 3000.0, "held_known": 1 if i < known else 0, "held_back": 1 if i < held else 0} for i in range(n)]
+check("one known bucket among 144 is NOT a clean day: unknown (review SC-4)", sr.held_back_share(day_rows(144, 1)) is None)
+check("half known is unknown", sr.held_back_share(day_rows(144, 72)) is None)
+check("just below 90 percent known (129 of 144) is unknown, at 90 percent (130 of 144) it is a share over the known ones",
+      sr.held_back_share(day_rows(144, 129)) is None and sr.held_back_share(day_rows(144, 130, held=13)) == 13 / 130)
+check("fully known is the plain share", sr.held_back_share(day_rows(144, 144, held=36)) == 0.25 and sr.held_back_share(day_rows(144, 144)) == 0.0)
+check("fewer than 36 daylight buckets is not a day, at 36 it is", sr.held_back_share(day_rows(35, 35)) is None and sr.held_back_share(day_rows(36, 36)) == 0.0)
+check("unknown buckets are not counted as 'not held back' in the share", sr.held_back_share(day_rows(144, 130, held=65)) == 0.5)
+check("bad limits give unknown, never an exception", sr.held_back_share(day_rows(144, 144), min_known_share=0.0) is None
+      and sr.held_back_share(day_rows(144, 144), min_daylight_buckets=0) is None and sr.held_back_share(day_rows(144, 144), min_known_share=float("nan")) is None)
+check("no held-back signal at all is None, not zero", sr.held_back_share([{"pv_w": 3000.0, "held_known": 0, "held_back": 0}], min_daylight_buckets=1) is None
       and sr.held_back_share([]) is None)
 check("an unread field adds nothing and is not stored as zero", sr.record_sample(db, t0 + timedelta(minutes=30), house_w=400.0) and
       sr.five_min_rows(db, datetime(2030, 6, 12, 10, 30, tzinfo=UTC), datetime(2030, 6, 12, 10, 35, tzinfo=UTC))[0]["pv_w"] is None)

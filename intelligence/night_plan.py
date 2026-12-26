@@ -22,6 +22,7 @@ THE RULES (the 23 Dec surplus-first design, section 4.2, with its review):
     (reserve + margin + the largest running shortfall), that level plus the house use until the window ends, and the owner's lowest accepted
     morning level. It is as low as those floors and the room for the expected surplus allow.
   * Charging less comes before selling: the headroom wanted is the expected genuine surplus, in battery points, taken off the slot's target.
+    The surplus is the one expected when tonight charges to the slot's OWN target (the no-plan case), never from a level that has already made room.
   * Nothing here reads the cheap import price to decide a sale (a Dump is judged by surplus.py, which does not read it either).
 
 Pure: no clock, no file, no network. The wiring that fills the inputs from a cycle is intelligence/shadow_cycle.py (flag, default OFF); the
@@ -113,7 +114,8 @@ _TEXT = {
     "DATA_OLD": "The data behind the plan is too old, so tonight charges to the slot's own target.",
     "SUN_NOT_HIGH": "The solar forecast has not earned HIGH confidence, so tonight charges to the slot's own target.",
     "FLOORS_UNKNOWN": "A level the morning needs cannot be worked out, so tonight charges to the slot's own target.",
-    "NO_SURPLUS_EXPECTED": "No genuine solar surplus is expected, so there is nothing to make room for.",
+    "NO_SURPLUS_EXPECTED": "Even from the slot's own target no genuine solar surplus is expected, so there is nothing to make room for.",
+    "FLOOR_AT_SLOT": "The level the morning needs is as high as the slot's own target, so there is no room to make.",
     "ROOM_MADE": "Charging a little less tonight leaves room for the sun that would otherwise be wasted.",
     "FLOOR_BINDS": "The level the morning needs is higher than the room-making level, so that level is used.",
     "AT_SLOT_TARGET": "The plan equals the slot's own target.",
@@ -174,19 +176,21 @@ def build_plan(i: NightPlanInputs) -> dict:
             floor = min(max(floors), slot)
             gs = float(i.genuine_surplus_kwh) if _num(i.genuine_surplus_kwh) and i.genuine_surplus_kwh > 0 else 0.0
             headroom_kwh = round(GS_SHARE * gs, 3)
-            headroom_pct = headroom_kwh / i.eta_one_way / i.capacity_kwh * 100.0
+            # the sun is absorbed by CHARGING: x kWh from the house side fills x * eta of the battery, so that is the room (in battery points) to make.
+            # (The first version divided by eta, which made about 18 percent too much room.)
+            headroom_pct = headroom_kwh * i.eta_one_way / i.capacity_kwh * 100.0
             room_target = slot - headroom_pct
             plan_target = float(math.ceil(min(slot, max(floor, room_target)) - 1e-9))
             plan_target = min(plan_target, slot)
             if gs <= 0 or plan_target >= slot:
-                note("NO_SURPLUS_EXPECTED" if gs <= 0 else "AT_SLOT_TARGET")
+                note("NO_SURPLUS_EXPECTED" if gs <= 0 else ("FLOOR_AT_SLOT" if max(floors) >= slot - 1e-9 else "AT_SLOT_TARGET"))
                 state, plan_target = ST_REFILL_FULL, slot
                 headroom_pct = headroom_kwh = 0.0
             else:
                 state = ST_PROPOSED
                 note("FLOOR_BINDS" if floor > room_target + 1e-9 else "ROOM_MADE")
                 headroom_pct = max(0.0, slot - plan_target)
-                headroom_kwh = round(headroom_pct / 100.0 * i.capacity_kwh * i.eta_one_way, 3)
+                headroom_kwh = round(headroom_pct / 100.0 * i.capacity_kwh / i.eta_one_way, 3)
     out_night["plan_target_pct"] = _r(plan_target)
     out_night["state"] = state
     out_night["refill_full"] = state == ST_REFILL_FULL
@@ -197,7 +201,10 @@ def build_plan(i: NightPlanInputs) -> dict:
         conf = MEDIUM
     else:
         conf = LOW
-    valid_until = (i.data_asof + timedelta(seconds=PROPOSED_VALIDITY_S)) if _aware(i.data_asof) else None
+    # review SC-8: valid_until is never before the record's own time and never more than one slot cycle after it (a reader holds the record to
+    # that span). A record made from old data is born stale: it is valid for no time at all, never for a time that has already passed.
+    valid_until = (min(i.now + timedelta(seconds=PROPOSED_VALIDITY_S),
+                       max(i.now, i.data_asof + timedelta(seconds=PROPOSED_VALIDITY_S))) if _aware(i.data_asof) else None)
     free = {"status": i.free_status if isinstance(i.free_status, str) else "NO_SOURCE",
             "start": i.free_start.isoformat() if _aware(i.free_start) else None, "end": i.free_end.isoformat() if _aware(i.free_end) else None,
             "power_w": _r(i.free_power_w, 0), "energy_kwh": _r(i.free_energy_kwh, 3),

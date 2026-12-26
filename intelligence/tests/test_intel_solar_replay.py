@@ -7,6 +7,7 @@ Real stored days do not exist yet; nothing here says anything about the real hou
   [3] a whole year with the strict test judging each day: nothing runs untrusted, HIGH is not reached before 60 days of the leaf season exist
   [4] with no forecast error and the sun trusted, a graded go is never wrong, and every run passes an independent with/without check
   [5] the numbers of the year (printed for the report)
+  [6] review SC-5: a replay with a large forecast error MUST make a wrong go (and is graded as one), and a long replay reaches HIGH and then RUNS
 """
 
 from __future__ import annotations
@@ -103,6 +104,27 @@ print("  INFO  year (strict test judging):", sy)
 for exp_kw in (1.5, 2.5, 3.5):
     print(f"  INFO  oracle forecast, sun trusted, export {exp_kw} kW:", R.summarise(R.replay(orc, R.ReplayParams(export_kw=exp_kw), force_trust=True)))
 print("  INFO  noisy forecast, sun trusted, export 1.5 kW:", R.summarise(rn))
+
+section("[6] a wrong go is made and graded; HIGH is reached and a run follows")
+bad_fc = R.synthetic_days(date(2030, 5, 1), 150, 31, forecast_noise=0.8)
+rb = R.replay(bad_fc, R.ReplayParams(export_kw=1.5), force_trust=True)
+sb = R.summarise(rb)
+check("a forecast that is badly wrong (80 percent noise), the sun trusted: the model makes wrong go decisions and they are graded wrong", sb["wrong_go"] >= 1, str(sb))
+wrong_rows = [r for r in rb if r["wrong_go"]]
+check("every wrong go was a go of the model, was graded WRONG_GO, and a run on such a day was only possible because the sun was (wrongly) trusted",
+      all(r["model_run"] and r["grade"] == wd.G_WRONG_GO for r in wrong_rows) and all(r["trust"] == ST.HIGH for r in wrong_rows))
+rb2 = R.replay(bad_fc, R.ReplayParams(export_kw=1.5))
+check("the same badly wrong days judged by the strict test: the sun never earns HIGH and nothing runs", R.summarise(rb2)["high_days"] == 0 and R.summarise(rb2)["runs"] == 0, str(R.summarise(rb2)))
+long_ = R.synthetic_days(date(2030, 5, 15), 790, 31)
+rl = R.replay(long_, R.ReplayParams(export_kw=1.5))
+sl = R.summarise(rl)
+check("a replay of 790 days (two summers, a normal forecast error) reaches HIGH", sl["high_days"] > 0 and sl["first_high"] is not None, str(sl))
+check("and then RUNS on some days: every run is on a HIGH day, is also the model's own go, comes after the first HIGH, and is above zero kWh",
+      sl["runs"] >= 1 and sl["run_kwh"] > 0 and all(r["trust"] == ST.HIGH and r["model_run"] and r["day"] >= sl["first_high"] for r in rl if r["run"]), str(sl))
+check("no run in the 790 days is on a day the sun was not HIGH, none is from November to March, and no go was wrong", all(r["trust"] == ST.HIGH for r in rl if r["run"])
+      and all(r["day"][5:7] not in ("11", "12", "01", "02", "03") for r in rl if r["run"]) and sl["wrong_go"] == 0, str(sl))
+print("  INFO  790 days, normal forecast error, export 1.5 kW:", sl)
+print("  INFO  150 days, 80 percent forecast error, sun trusted:", sb)
 
 print()
 if FAILURES:

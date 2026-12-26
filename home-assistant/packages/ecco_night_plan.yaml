@@ -18,6 +18,9 @@
 #   * a plan target is never above the slot's own target; REFILL_FULL equals it; PROPOSED needs HIGH confidence, HIGH sun and a target BELOW it
 #   * a Dump is only ever "would run" under a PROPOSED plan
 #   * times must parse; a record past its `valid_until` reads STALE, one dated more than two minutes in the future reads INVALID
+#   * `valid_until` minus `generated_at` must be between 0 and 1800 s plus a 30 s tolerance (the schema promises one slot cycle): a record made
+#     long ago that carries a far-future `valid_until` reads INVALID, never usable. Because the record is also not past `valid_until`, this
+#     bounds how old it can be when it is read to the same span
 #   * anything else reads INVALID: no number is published for an INVALID, STALE or NO_PLAN record
 #
 #   sensor.ecco_night_plan_status          PROPOSED | REFILL_FULL | NO_PLAN | STALE | INVALID
@@ -60,7 +63,7 @@ template:
               {%- set pst = p.get('status') -%}
               {%- set ok = p.get('schema') == 'ecco-night-plan/1' and p.get('applies_nothing') is sameas true and pst in ['PROPOSED', 'REFILL_FULL', 'NO_PLAN']
                            and nc is mapping and so is mapping and du is mapping and he is mapping and su is mapping
-                           and gt is number and ut is number -%}
+                           and gt is number and ut is number and ut - gt >= 0 and ut - gt <= 1830 -%}
               {%- if not ok -%}
                 {%- set ns.st = 'INVALID' -%}{%- set ns.why = 'The plan record is damaged or not of the expected kind.' -%}
               {%- elif gt - n > 120 -%}

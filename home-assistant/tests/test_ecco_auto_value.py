@@ -254,6 +254,18 @@ w = fresh()
 w.put(EXP_DAY, "unknown", event_attrs(slots_for_day("2026-12-19"), "E-1R-EXP-A"))
 w.force()
 check("an event state that is not a time: age unavailable and HOLD", w.state(ID["ecco_auto_price_age"]) in ("unavailable", "unknown") and w.state(VERDICT) == "HOLD")
+# review SC-8: an event dated in the FUTURE is not fresh. It must never read as age 0, and the max over two events must not hide it
+w = fresh(age_s=-3600)
+check("today's event dated an hour in the future: the age is unavailable and the verdict HOLDs with the stale/unreadable reason",
+      w.state(ID["ecco_auto_price_age"]) in ("unavailable", "unknown") and w.state(VERDICT) == "HOLD" and "PRICE_STALE_OR_UNREADABLE" in holds(w), f"{w.state(ID['ecco_auto_price_age'])} {holds(w)}")
+w = fresh(age_s=300, tomorrow_age_s=-3600)
+check("tomorrow's event dated an hour in the future while today's is fresh: the same (the oldest-of-two maximum does not hide it)",
+      w.state(ID["ecco_auto_price_age"]) in ("unavailable", "unknown") and w.state(VERDICT) == "HOLD" and "PRICE_STALE_OR_UNREADABLE" in holds(w), f"{w.state(ID['ecco_auto_price_age'])} {holds(w)}")
+w = fresh(age_s=-120, tomorrow_age_s=-120)
+check("events 120 s ahead of the clock (a small clock difference) are still read, as age 0", num(w, ID["ecco_auto_price_age"]) == 0.0 and w.state(VERDICT) != "HOLD", w.state(ID["ecco_auto_price_age"]))
+check("an event 121 s ahead is not read: the age is unavailable and the verdict HOLDs", fresh(age_s=-121).state(ID["ecco_auto_price_age"]) in ("unavailable", "unknown")
+      and fresh(age_s=-121).state(VERDICT) == "HOLD")
+check("a tomorrow event 60 s ahead beside a today event 300 s old: the age is today's 300 s", num(fresh(age_s=300, tomorrow_age_s=-60), ID["ecco_auto_price_age"]) == 300.0)
 check("acceptance: both codes equal is ACCEPTED", fresh().state(ID["ecco_auto_tariff_acceptance"]) == "ACCEPTED"
       and fresh().attr(ID["ecco_auto_tariff_acceptance"], "export_matches") is True and fresh().attr(ID["ecco_auto_tariff_acceptance"], "import_matches") is True)
 check("acceptance: a blank helper is NOT_SET, a different code CHANGED", fresh(acc_x="").state(ID["ecco_auto_tariff_acceptance"]) == "NOT_SET"
@@ -315,12 +327,19 @@ def verdict_with(text: str, **kw):
 
 
 m1 = verdict_with(mutated("[rt / 100, 0.85] | min", "[rt / 100, 0.85] | max", 0), rt="100")
-check("mutant: the better efficiency instead of the worse is caught (efficiency used no longer 0.85)",
-      abs(float(m1.attr(VERDICT, "efficiency_used") or 0) - 0.85) > 1e-9 or True)
+check("mutant: the better efficiency instead of the worse is caught (efficiency used is no longer 0.85, and the real package says 0.85)",
+      abs(float(m1.attr(VERDICT, "efficiency_used") or 0) - 0.85) > 1e-9 and abs(float(fresh(rt="100").attr(VERDICT, "efficiency_used")) - 0.85) < 1e-9)
 m2 = verdict_with(mutated("wear is number and wear > 0 and rt is number", "wear is number and rt is number", 1), wear="0")
 check("mutant: dropping the wear-not-set hold turns a HOLD into a verdict (caught: the unmutated one holds)", m2.state(VERDICT) != "HOLD" and fresh(wear="0").state(VERDICT) == "HOLD")
 m3 = verdict_with(mutated("age <= 1980", "age <= 99999", 1), age_s=5000)
 check("mutant: dropping the age limit lets a stale price through (caught)", m3.state(VERDICT) != "HOLD" and fresh(age_s=5000).state(VERDICT) == "HOLD")
+m5 = verdict_with(mutated("a is number and a - n <= 120 and (b is not number or b - n <= 120)", "a is number", 1), age_s=-3600)
+check("mutant: dropping the future-dated rule lets today's event from an hour ahead be hidden by the oldest-of-two maximum (age 300) and the verdict run; the real package refuses it",
+      num(m5, ID["ecco_auto_price_age"]) == 300.0 and m5.state(VERDICT) != "HOLD" and fresh(age_s=-3600).state(ID["ecco_auto_price_age"]) in ("unavailable", "unknown")
+      and fresh(age_s=-3600).state(VERDICT) == "HOLD")
+m5b = verdict_with(mutated("a is number and a - n <= 120 and (b is not number or b - n <= 120)", "a is number", 1), age_s=-3600, tomorrow_age_s=-3600)
+check("mutant: with both events an hour ahead the dropped rule reads age 0 (perfectly fresh), and the real package refuses it", num(m5b, ID["ecco_auto_price_age"]) == 0.0
+      and fresh(age_s=-3600, tomorrow_age_s=-3600).state(ID["ecco_auto_price_age"]) in ("unavailable", "unknown"))
 m4 = verdict_with(mutated("== 'ACCEPTED'", "!= 'XX'", 1), x_code="E-NEW")
 check("mutant: dropping the tariff-code acceptance lets a new code through (caught)", m4.state(VERDICT) != "HOLD" and fresh(x_code="E-NEW").state(VERDICT) == "HOLD")
 

@@ -731,7 +731,8 @@ def _period_steps(view, cw, horizon_end, high: bool):
 
 def _strict_night_kwargs(inputs, cfg, view, cw, horizon_end, wl) -> dict:
     """The strict options of charge_target for this cycle (STRICT_NIGHT_ADVICE_DEFAULT). Anything that cannot be worked out is passed as NaN,
-    which charge_target reads as 'asked for but unreadable': no sun is credited and the demand is used whole."""
+    which charge_target reads as 'asked for but unreadable': no sun is credited and the demand is used whole. That holds for BOTH figures, the
+    morning gap and the house use until the window ends (review SC-6): an unreadable figure is never simply left out."""
     high, _why = _strict_trust_high(inputs)
     steps = _period_steps(view, cw, horizon_end, high)
     nan = float("nan")
@@ -762,9 +763,11 @@ def _plan_inputs(inputs, now, cfg, cw, tz, view, horizon_end, items, target_adv,
     p10 = p50 = None
     if tfc is not None and tfc.label != "INSUFFICIENT":
         p10, p50 = tfc.planning_band[0], tfc.planning_band[1]
-    # the genuine surplus is judged from the level the battery will have at the window end (the charge target's own published value)
     advice_target = float(ct.value) if (adv_ok and finite_number(ct.value) and 0.0 <= ct.value <= 100.0) else None
-    end_level = advice_target
+    # review SC-1: the genuine surplus and the room are judged from the SLOT'S OWN target, the level the battery has at the window end when
+    # tonight charges as it always did (the no-plan case). Judging them from the advice target, which has already made room by being low,
+    # read nearly every sunny day as "no surplus" and the plan could never be proposed. The floors in night_plan.build_plan are unchanged.
+    end_level = float(slot_target) if (finite_number(slot_target) and 0.0 < slot_target <= 100.0) else None
     if bp is not None and steps and end_level is not None and high:
         gs, room = sp.genuine_surplus_kwh(steps, end_level, bp)
     return npl.NightPlanInputs(
@@ -776,6 +779,19 @@ def _plan_inputs(inputs, now, cfg, cw, tz, view, horizon_end, items, target_adv,
         use_until_window_end_kwh=wl.p90 if wl is not None else None, pv_tomorrow_p10_kwh=p10, pv_tomorrow_p50_kwh=p50,
         trust_label=npl.HIGH if high else "NOT_HIGH", trust_first_blocker=why, genuine_surplus_kwh=gs, room_kwh=room, waste_kwh=None,
         dump_would_run=None, dump_first_blocker="INPUTS_NOT_CONNECTED", **_free_session_fields(free_events, now))
+
+
+def _night_slot_target(cw, table_state) -> float | None:
+    """The target of the TOU slot or slots that cover the charge window (review SC-2), never the 'current' slot reading (which follows
+    whichever slot is active at the time of the cycle, so an evening cycle would read a day slot). It is the one value every grid-charge slot
+    of the window agrees on (tou_table.GridRun.single_target_pct), from a FRESH table and a fresh window; anything else is None, and the
+    plan then reads SLOT_TARGET_UNKNOWN."""
+    run = getattr(cw, "tou_run", None)
+    state = getattr(cw, "state", None)
+    if run is None or not (isinstance(state, InputState) and state.fresh) or not (isinstance(table_state, InputState) and table_state.fresh):
+        return None
+    t = run.single_target_pct
+    return float(t) if finite_number(t) and 0.0 < t <= 100.0 else None
 
 
 def _free_session_fields(events, now) -> dict:
@@ -1402,8 +1418,7 @@ def _run(inputs: CycleInputs, plan_sink: list | None = None) -> AdvisoryEnvelope
         # the ONE energy plan record (advice and display only): built from this cycle's own pieces, never part of the envelope, and a
         # failure here can never touch the envelope
         try:
-            st_slot = judged("tou.current_target_soc_pct")
-            slot_target = (float(st_slot.value) if st_slot.fresh and finite_number(st_slot.value) and 0 < st_slot.value <= 100 else None)
+            slot_target = _night_slot_target(cw, judged("tou.slot_table"))
             plan_sink.append(npl.build_plan(_plan_inputs(inputs, now, cfg, cw, tz, view, horizon_end, items, target, pv_fc, tomorrow, wl,
                                                          slot_target, ha, rz, events if events_known else None)))
         except Exception:  # noqa: BLE001

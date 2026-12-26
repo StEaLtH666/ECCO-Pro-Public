@@ -85,7 +85,18 @@ check("house use until the window ends is added and raises the target", use.reco
 badgap = ct(morning_gap_kwh=float("nan"))
 check("a gap that cannot be read is never zero: no sun is credited and the demand is used whole", any(r.code == "MORNING_GAP_UNKNOWN" for r in badgap.reasons)
       and badgap.recommendation["net_need_kwh"] >= 18.0 - 1e-9 and badgap.recommendation["target_soc_pct"] >= plain.recommendation["target_soc_pct"])
-check("a use figure that cannot be read is not added and says so", any(r.code == "USE_UNTIL_WINDOW_END_UNKNOWN" for r in ct(use_until_window_end_kwh=-1.0).reasons))
+bad_use = ct(use_until_window_end_kwh=-1.0)
+nan_use = ct(use_until_window_end_kwh=float("nan"))
+read_use = ct(use_until_window_end_kwh=1.0)
+check("a use figure that cannot be read is never left out: no sun is credited and the demand is used whole, and it says so",
+      any(r.code == "USE_UNTIL_WINDOW_END_UNKNOWN" and "no sun is credited" in r.text for r in bad_use.reasons)
+      and any(r.code == "USE_UNTIL_WINDOW_END_UNKNOWN" for r in nan_use.reasons)
+      and bad_use.recommendation["target_soc_pct"] == nan_use.recommendation["target_soc_pct"]
+      and bad_use.recommendation["net_need_kwh"] == 18.0, str(bad_use.recommendation["net_need_kwh"]))
+check("an unreadable use is never a lower target than a readable one (SC-6), nor lower than the plain advice",
+      bad_use.recommendation["target_soc_pct"] >= read_use.recommendation["target_soc_pct"]
+      and bad_use.recommendation["target_soc_pct"] >= plain.recommendation["target_soc_pct"]
+      and bad_use.recommendation["target_soc_pct"] > plain.recommendation["target_soc_pct"], f"{bad_use.recommendation['target_soc_pct']} {read_use.recommendation['target_soc_pct']} {plain.recommendation['target_soc_pct']}")
 grid = [(cr, lab, hi, g, u) for cr in (0.0, 5.0, 12.0) for lab in ("LOW", "MEDIUM", "HIGH") for hi in (False, True) for g in (None, 0.0, 6.0, 20.0)
         for u in (None, 0.0, 3.0)]
 worse = [x for x in grid if ct(pv_credit_kwh=x[0], pv_credit_label=x[1], pv_credit_high_only=x[2], morning_gap_kwh=x[3], use_until_window_end_kwh=x[4]).recommendation["target_soc_pct"]

@@ -68,7 +68,8 @@ with tempfile.TemporaryDirectory() as d:
           and st.forecast_issued_as_of("solcast", DAY, NOW) is None and tree(tmp) == before)
     rows, bad = sr.parse_wh_period({"2030-06-12T07:00:00+01:00": 1500, "2030-06-12T08:00:00+01:00": 2500}, "Europe/London")
     r = st.record_forecast_issue(NOW, "forecast_solar", rows)
-    check("a forecast as issued is stored", r["ok"] is True and r["result"] == {"hours": 2, "days": 1}, str(r))
+    check("a forecast as issued is stored (two hours is a part day: its hours are kept, and it is reported as partial, with no day total)",
+          r["ok"] is True and r["result"] == {"hours": 2, "days": 1, "partial_days": ["2030-06-12"]}, str(r))
     after = tree(tmp)
     new = {k for k in after if k not in before}
     check("only the notebook file is new (and its journal while open); the scorecard and the meta file are untouched",

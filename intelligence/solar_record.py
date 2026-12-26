@@ -36,6 +36,10 @@ SOURCE_PATTERN = r"[a-z0-9_]{1,24}"                 # a plain pattern string: th
 RETENTION_DAYS = 800                           # PROPOSED: two summers of forecasts and five-minute sun, so a same-season comparison exists
 MAX_PERIODS = 600                              # more rows than this is not a day or two of forecast periods
 FIVE_MIN_S = 300
+MIN_DAYLIGHT_BUCKETS = 36                      # SC-4: fewer daylight 5-minute buckets than this (three hours) is not a day for the held-back share
+MIN_KNOWN_SHARE = 0.90                         # SC-4: at least this share of the daylight buckets must carry a held-back signal
+MIN_WHOLE_DAY_HOURS = 6                        # SC-9: fewer hourly rows than this is never a whole day of forecast
+PARTIAL_EDGE_SHARE = 0.35                      # SC-9: a day whose first or last hour is more than this share of its peak hour was cut off there
 
 FORECAST_DDL = (
     "CREATE TABLE IF NOT EXISTS forecast_issued (issued_utc TEXT NOT NULL, source TEXT NOT NULL, target_day TEXT NOT NULL, "
@@ -199,9 +203,26 @@ def parse_wh_period(mapping: object, tz_name: str) -> tuple[list[dict], list[str
             for (d, hr), v in sorted(by_hour.items())], []
 
 
+def day_is_partial(rows: Sequence[Mapping]) -> bool:
+    """SC-9: True when one day's hourly rows cannot be a whole day of forecast: fewer than MIN_WHOLE_DAY_HOURS rows, a gap in the hours, or a
+    first or last hour that is still a large share of the day's peak hour (the list was cut off part-way through the sun, for example a forecast
+    that starts at the hour it was issued in the afternoon). A day of no sun at all (every row zero) is whole when it has enough rows."""
+    try:
+        by = {int(r["hour_local"]): float(r["kwh"]) for r in rows}
+    except (KeyError, TypeError, ValueError):
+        return True
+    hours = sorted(by)
+    if len(hours) < MIN_WHOLE_DAY_HOURS or any(b - a != 1 for a, b in zip(hours, hours[1:])):
+        return True
+    peak = max(by.values())
+    return peak > 0 and (by[hours[0]] > PARTIAL_EDGE_SHARE * peak or by[hours[-1]] > PARTIAL_EDGE_SHARE * peak)
+
+
 def record_forecast(db: Any, issued: datetime, source: str, hourly_rows: Iterable[Mapping]) -> dict:
     """Store one source's forecast as issued at `issued` (hourly rows from a parser). Idempotent per (issue time, source, day, hour).
-    A day is stored only when ALL its rows are valid; returns {"hours": n, "days": n}. Raises RecordError with a fixed code."""
+    A day is stored only when ALL its rows are valid; returns {"hours": n, "days": n} and, when some days were cut off (day_is_partial), also
+    "partial_days": their dates. The hourly rows of a partial day are kept (each hour is true), but NO day total is written for it (SC-9: a part
+    day stored as the day's total would be scored later as if it were a whole day). Raises RecordError with a fixed code."""
     if not _aware(issued):
         raise RecordError("ISSUED_NOT_AWARE")
     if not isinstance(source, str) or not re.fullmatch(SOURCE_PATTERN, source):
@@ -227,6 +248,7 @@ def record_forecast(db: Any, issued: datetime, source: str, hourly_rows: Iterabl
     for r in rows:
         days.setdefault(r["target_day"], []).append(r)
     n_hours = 0
+    partial: list[str] = []
     try:
         for d, rs in days.items():
             seen = {r["hour_local"] for r in rs}
@@ -236,6 +258,9 @@ def record_forecast(db: Any, issued: datetime, source: str, hourly_rows: Iterabl
                 db.execute("INSERT OR REPLACE INTO forecast_issued VALUES (?,?,?,?,?,?,?)",
                            (it, source, d, r["hour_local"], float(r["kwh"]), r.get("kwh_low"), r.get("kwh_high")))
                 n_hours += 1
+            if day_is_partial(rs):
+                partial.append(d)
+                continue
             lows = [r.get("kwh_low") for r in rs]
             highs = [r.get("kwh_high") for r in rs]
             db.execute("INSERT OR REPLACE INTO forecast_issued_day VALUES (?,?,?,?,?,?,?)",
@@ -246,7 +271,10 @@ def record_forecast(db: Any, issued: datetime, source: str, hourly_rows: Iterabl
     except BaseException:
         db.rollback()
         raise
-    return {"hours": n_hours, "days": len(days)}
+    out = {"hours": n_hours, "days": len(days)}
+    if partial:
+        out["partial_days"] = sorted(partial)
+    return out
 
 
 def forecast_as_issued(db: Any, source: str, target_day: date, *, before_utc: datetime) -> list[dict] | None:
@@ -260,7 +288,8 @@ def forecast_as_issued(db: Any, source: str, target_day: date, *, before_utc: da
         return None
     got = db.execute("SELECT hour_local, kwh, kwh_low, kwh_high FROM forecast_issued WHERE issued_utc=? AND source=? AND target_day=? "
                      "ORDER BY hour_local", (row[0], source, target_day.isoformat())).fetchall()
-    return [{"issued_utc": row[0], "hour_local": h, "kwh": k, "kwh_low": lo, "kwh_high": hi} for h, k, lo, hi in got]
+    part = day_is_partial([{"hour_local": h, "kwh": k} for h, k, _lo, _hi in got])      # SC-9: every row says so, so a part day is never read as a whole one
+    return [{"issued_utc": row[0], "hour_local": h, "kwh": k, "kwh_low": lo, "kwh_high": hi, "partial_day": part} for h, k, lo, hi in got]
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -311,13 +340,22 @@ def five_min_rows(db: Any, start: datetime, end: datetime) -> list[dict]:
     return [dict(zip(cols, r)) for r in got]
 
 
-def held_back_share(rows: Sequence[Mapping], *, min_pv_w: float = 50.0) -> float | None:
-    """Of the daylight buckets in `rows` (solar above `min_pv_w`), the share that were marked held back. None when no daylight
-    bucket exists or none of them carries a held-back signal at all (no signal is not 'nothing was held back')."""
-    day = [r for r in rows if _num(r.get("pv_w")) and r["pv_w"] > min_pv_w]
-    if not day or not any(r.get("held_known") for r in day):
+def held_back_share(rows: Sequence[Mapping], *, min_pv_w: float = 50.0, min_daylight_buckets: int = MIN_DAYLIGHT_BUCKETS,
+                    min_known_share: float = MIN_KNOWN_SHARE) -> float | None:
+    """Of the daylight buckets in `rows` (solar above `min_pv_w`), the share that were marked held back, counted over the buckets that CARRY a
+    held-back signal. None (not a clean day, not a dirty one: unknown) unless there are at least `min_daylight_buckets` daylight buckets and at
+    least `min_known_share` of them carry the signal (SC-4: one known bucket among 144 must never read as an unclipped day: no signal is not
+    'nothing was held back')."""
+    if not (isinstance(min_daylight_buckets, int) and not isinstance(min_daylight_buckets, bool) and min_daylight_buckets >= 1
+            and _num(min_known_share) and 0.0 < min_known_share <= 1.0):
         return None
-    return sum(1 for r in day if r.get("held_back")) / len(day)
+    day = [r for r in rows if _num(r.get("pv_w")) and r["pv_w"] > min_pv_w]
+    if len(day) < min_daylight_buckets:
+        return None
+    known = [r for r in day if r.get("held_known")]
+    if not known or len(known) < min_known_share * len(day) - 1e-9:
+        return None
+    return sum(1 for r in known if r.get("held_back")) / len(known)
 
 
 # ---------------------------------------------------------------------------------------------------------------------

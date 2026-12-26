@@ -186,7 +186,10 @@ def advise_charge_target(cfg: SiteConfig, inp: ChargeTargetInputs) -> Advice:
             reasons.append(Reason("USE_UNTIL_WINDOW_END", (
                 f"Added {use_used:.1f} kWh of house use that the battery may still carry after the charge stops and before the window ends.")))
         if inp.use_until_window_end_kwh is not None and not use_ok:
-            reasons.append(Reason("USE_UNTIL_WINDOW_END_UNKNOWN", "The house use until the window ends is not readable; it is not added."))
+            # review SC-6: a figure that was asked for but cannot be read is never left out (that would give a LOWER target than a readable
+            # one): like the morning gap, no sun is credited and the demand is used whole
+            need_kwh = max(need_kwh, demand_kwh)
+            reasons.append(Reason("USE_UNTIL_WINDOW_END_UNKNOWN", "The house use until the window ends could not be worked out, so no sun is credited."))
         strict_info = {"pv_credit_high_only": bool(inp.pv_credit_high_only), "morning_gap_kwh": gap_used, "use_until_window_end_kwh": use_used,
                        "closed_form_need_kwh": round(base_need, 3)}
     need_pct = need_kwh / eta / cap * 100.0
