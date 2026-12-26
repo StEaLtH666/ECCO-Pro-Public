@@ -323,17 +323,23 @@ template:
       # register 230 below normal, the firmware live match and the recovery manager read off. Both are the NORMAL day and the NORMAL night, not a lapse. So the warning stays quiet while
       # sensor.ecco_gentle_tonight reads READY or IDLE (that sensor lists every OTHER readiness blocker, so a real lapse still reads NOT_READY there) and while the dongle reports the Gentle charge running.
       # Fail-safe: a missing, unknown or unavailable tonight sensor or lease flag is not in the quiet list, so the old behaviour (the warning) stays possible. Nothing here ever loosens a start gate.
+      # Pull request 95 (DEF-R3V-1): while a FREE POWER or DUMP TO GRID runs and a cheap window is due within 12 hours, the real tonight sensor lists LEASE_OPEN as its ONLY blocker and reads NOT_READY. That is a
+      # supervised day, not a lapse, so the warning is also quiet when the tonight sensor reads NOT_READY with the blockers exactly LEASE_OPEN and the Free Power or the Dump active flag reads on (the state is read too, because an unavailable record carries no attributes in the real core). Any other blocker listed with it, no flag
+      # on, a flag that cannot be read, or a missing tonight sensor still warns. (DEF-R3V-2) The message names the blockers of the tonight record while it reads NOT_READY or ASKED (the readiness alone
+      # says only the daytime PLAN_INVALID for words such as LEASE_OPEN or DECISION_OPEN) and falls back to the readiness blockers when the tonight sensor or its blockers are missing.
       - name: ECCO Alert Cond Readiness Lost
         unique_id: ecco_alert_cond_readiness_lost
         device_class: problem
         delay_on: "00:10:00"
         delay_off: "00:00:30"
-        state: "{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') }}"
+        state: "{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') and not (states('sensor.ecco_gentle_tonight') == 'NOT_READY' and state_attr('sensor.ecco_gentle_tonight', 'blockers') == 'LEASE_OPEN' and (is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on'))) }}"
         attributes:
           key: ALR_READINESS_LOST
           level: WARN
           text: >-
-            {{ ('Unattended Gentle charging is paused: ' ~ (states('sensor.ecco_readiness_gentle_blockers') | regex_replace('[^A-Za-z0-9_,]', '?'))[:90]
+            {%- set tb = state_attr('sensor.ecco_gentle_tonight', 'blockers') | string -%}
+            {%- set bl = tb if (states('sensor.ecco_gentle_tonight') in ['NOT_READY', 'ASKED'] and tb not in ['', 'NONE', 'None', 'unavailable', 'unknown']) else states('sensor.ecco_readiness_gentle_blockers') -%}
+            {{ ('Unattended Gentle charging is paused: ' ~ (bl | regex_replace('[^A-Za-z0-9_,]', '?'))[:90]
                ~ '. Until it clears the inverter charges on its own cheap-rate schedule. See the Gentle readiness on the Geek view.')[:200] }}
 
       - name: ECCO Alert Cond Inventory Expiring

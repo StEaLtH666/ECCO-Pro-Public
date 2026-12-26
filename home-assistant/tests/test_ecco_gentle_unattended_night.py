@@ -1563,13 +1563,16 @@ run_mutant("report: the stored result is the whole long notice, cut at 250 (GHA-
 # ======================================================================================================================================================
 T.section("8 the readiness-lost phone warning outside the window and in the night (ecco_alerts.yaml carries the corrected line since the merge of the defects lane, pull request 95)")
 # Pull request 95 (26 Dec 2026): the corrected line is IN ecco_alerts.yaml, so check 8.0 pins it (the new line only) and the old line and the first proposal are used as in-memory copies of the alert file,
-# which keeps proving that the cases would fail without the correction (the checks 8.1, 8.4, 8.5 and 8.6b below).
+# which keeps proving that the cases would fail without the correction (the checks 8.1, 8.4, 8.5 and 8.6b below). The defects lane added one clause to the line of INTERFACE.md section 2.5 (DEF-R3V-1: the
+# supervised Free Power or Dump day, LEASE_OPEN as the only tonight blocker with a Free Power or Dump flag on stays quiet); nothing in a night of this suite touches it, and section 15 of
+# test_ecco_alert_path.py drives it.
 OLD_ALERT = "state: \"{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' }}\""
 # GHA-3: the FIRST proposal (tonight not READY or IDLE) is not enough: while the lease holds register 230 below normal the firmware live match reads OFF and the readiness is NOT_READY, and tonight then
 # reads ASKED (this window was attempted), which that line does not exclude. The corrected line also leaves a RUNNING Gentle lease alone (the lease flag of the dongle).
 NEW_ALERT_V1 = "state: \"{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] }}\""
 NEW_ALERT = ("state: \"{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE']"
-             " and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') }}\"")
+             " and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')"
+             " and not (states('sensor.ecco_gentle_tonight') == 'NOT_READY' and state_attr('sensor.ecco_gentle_tonight', 'blockers') == 'LEASE_OPEN' and (is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on'))) }}\"")
 check("8.0 the corrected readiness-lost line is in ecco_alerts.yaml exactly once, and neither the old line nor the first proposal is (the new line only)",
       ALERTS_TEXT.count(NEW_ALERT) == 1 and ALERTS_TEXT.count(OLD_ALERT) == 0 and ALERTS_TEXT.count(NEW_ALERT_V1) == 0, f"{ALERTS_TEXT.count(NEW_ALERT)} {ALERTS_TEXT.count(OLD_ALERT)} {ALERTS_TEXT.count(NEW_ALERT_V1)}")
 # in-memory copies of the alert file with the line as it was before the correction (the old line) and as the first proposal had it: the file on disk is never changed

@@ -2534,9 +2534,15 @@ T.section("15 DEF-R3-RL: the readiness-lost WARN stays quiet in the normal day a
 # normal the firmware live match and the recovery manager read off). Both are the normal day and the normal night. sensor.ecco_gentle_tonight (ecco_gentle_nightly.yaml, a package of another lane that is NOT
 # loaded here: the sensor is modelled by writing its state) reads READY or IDLE then, and the dongle's lease flag reads on during the lease. The agreed line (INTERFACE.md section 2.5 of the gentle-ha lane, as
 # corrected by its fixer) is pinned byte for byte, behaviour is driven over every case, and each clause is proven by a mutant that the facts must lose.
+# DEF-R3V-1 (pull request 95, after the merge of the gentle-ha lane): while Free Power or Dump to Grid runs with a cheap window due within 12 hours the REAL tonight sensor lists LEASE_OPEN as its only blocker and
+# reads NOT_READY; that is a supervised day, not a lapse, so the line has ONE more quiet clause: the tonight sensor reads NOT_READY with the blockers exactly LEASE_OPEN and a Free Power or Dump flag reads on. Anything else (another
+# blocker, no flag, an unreadable flag, a missing sensor) still warns.
+# DEF-R3V-2: the message names the blockers of the sensor the decision comes from (the tonight record while it reads NOT_READY or ASKED), else those of the readiness.
 RL_TONIGHT, RL_LEASE, RL_ALLOWED = "sensor.ecco_gentle_tonight", f"binary_sensor.{D}_gentle_charge_active", "input_boolean.ecco_gentle_unattended_allowed"
 RL_AGREED_STATE = ("{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' "
-                   "and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') }}")
+                   "and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') "
+                   "and not (states('sensor.ecco_gentle_tonight') == 'NOT_READY' and state_attr('sensor.ecco_gentle_tonight', 'blockers') == 'LEASE_OPEN' and (is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') "
+                   "or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on'))) }}")
 
 
 def _rl_sensor(doc):
@@ -2545,29 +2551,41 @@ def _rl_sensor(doc):
     return hits[0]
 
 
-check("DEF-R3-RL: the readiness-lost condition is exactly the agreed line (allowed, readiness not UNATTENDED_READY, tonight not READY or IDLE, lease flag not on)",
+check("DEF-R3-RL: the readiness-lost condition is exactly the agreed line (allowed, readiness not UNATTENDED_READY, tonight not READY or IDLE, lease flag not on, and not the supervised Free Power or Dump day: LEASE_OPEN alone with a flag on)",
       _rl_sensor(DOCS["ecco_alerts"])["state"] == RL_AGREED_STATE, str(_rl_sensor(DOCS["ecco_alerts"])["state"])[:300])
 check("DEF-R3-RL: the sensor keeps its key ALR_READINESS_LOST, its level WARN (never lowered or raised), its 10 minute delay and its 30 s clear delay",
       _rl_sensor(DOCS["ecco_alerts"])["attributes"]["key"] == "ALR_READINESS_LOST" and _rl_sensor(DOCS["ecco_alerts"])["attributes"]["level"] == "WARN"
       and _rl_sensor(DOCS["ecco_alerts"])["delay_on"] == "00:10:00" and _rl_sensor(DOCS["ecco_alerts"])["delay_off"] == "00:00:30")
 
 
-def rl_raises(tonight, lease, docs=None, allowed="on", rd="NOT_READY", rb="PLAN_INVALID"):
-    """Whole minutes of the model after the owner allowed unattended Gentle with the readiness not ready: the number of RAISE events of ALR_READINESS_LOST. A state of None is left ABSENT (the entity does not exist)."""
+RL_LAST: dict = {}      # the `text` attribute of the condition sensor at the end of the last rl_events run (the raise script cuts the event text at 200 characters too, so the cut of the sensor is read here)
+
+
+def rl_events(tonight, lease, docs=None, allowed="on", rd="NOT_READY", rb="PLAN_INVALID", tb=None, fp=None, dump=None):
+    """Whole minutes of the model after the owner allowed unattended Gentle with the readiness not ready: the RAISE events of ALR_READINESS_LOST. A state of None is left ABSENT (the entity does not exist).
+    tb: the `blockers` attribute of the tonight sensor (None: no attribute); fp, dump: the Free Power and Dump to Grid active flags (None: left at the normal off)."""
     s = aw_at(W.START, docs)
     s.advance(65)
     if tonight is not None:
-        s.set_state(RL_TONIGHT, tonight)
+        s.set_state(RL_TONIGHT, tonight, {} if tb is None else {"blockers": tb})
     if lease is not None:
         s.set_state(RL_LEASE, lease)
+    for e, v in ((FP_ACT, fp), (DG_ACT, dump)):
+        if v is not None:
+            s.set_state(e, v)
     s.set_state(RB, rb)
     s.set_state(RD, rd)
     s.set_state(RL_ALLOWED, allowed)
     s.advance(11 * 60 + 5)
-    n = len(ev(s, "ALR_READINESS_LOST", "RAISE"))
+    got = ev(s, "ALR_READINESS_LOST", "RAISE")
+    RL_LAST["attr"] = str(s.states.get("binary_sensor.ecco_alert_cond_readiness_lost", ("", {}))[1].get("text", ""))
     if docs is None:
         done(s)
-    return n
+    return got
+
+
+def rl_raises(tonight, lease, docs=None, allowed="on", rd="NOT_READY", rb="PLAN_INVALID", **kw):
+    return len(rl_events(tonight, lease, docs, allowed, rd, rb, **kw))
 
 
 # (name, tonight, lease, must it warn)
@@ -2587,11 +2605,51 @@ RL_CASES = (
 )
 
 
+# DEF-R3V-1: (name, what the model is told, must it warn). tb is the blockers attribute of the tonight sensor, fp and dump the Free Power and Dump to Grid flags.
+RL_CASES_LEASE = (
+    ("Free Power runs and tonight reads NOT_READY with LEASE_OPEN as the ONLY blocker (a cheap window is due within 12 hours): a supervised day, no warning", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN", fp="on"), False),
+    ("the same while a Dump to Grid runs: no warning", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN", dump="on"), False),
+    ("Free Power runs but LEASE_OPEN is NOT the only blocker (a real lapse is listed after it): warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN,AUTOMATION_DISABLED", fp="on"), True),
+    ("Free Power runs and a real lapse is listed BEFORE LEASE_OPEN: warns", dict(tonight="NOT_READY", lease="off", tb="AUTOMATION_DISABLED,LEASE_OPEN", fp="on"), True),
+    ("Free Power runs and the blocker is only part of a longer word (LEASE_OPEN_X): warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN_X", fp="on"), True),
+    ("LEASE_OPEN alone but no Free Power or Dump flag reads on (a restore that does not finish, an unreadable flag): warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN"), True),
+    ("LEASE_OPEN alone and the Free Power flag cannot be read (cannot tell): warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN", fp="unavailable"), True),
+    ("LEASE_OPEN alone and the Free Power flag reads unknown (cannot tell): warns", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN", fp="unknown"), True),
+    ("Free Power runs but the tonight sensor carries no blockers attribute: warns", dict(tonight="NOT_READY", lease="off", fp="on"), True),
+    ("Free Power runs and the tonight sensor is missing (the package is not installed): warns", dict(tonight=None, lease="off", fp="on"), True),
+    # the model keeps the attributes of a record that was written unavailable; the real core drops them: the line must warn either way
+    ("Free Power runs and the tonight sensor is unavailable (record unreadable), even with a stale blockers attribute: warns", dict(tonight="unavailable", lease="off", tb="LEASE_OPEN", fp="on"), True),
+)
+
+# DEF-R3V-2: (name, what the model is told, check of the message text)
+RL_BLOCKERS_ALL = "AUTOMATION_DISABLED,RECOVERY_LATCH,DONGLE_UNAVAILABLE,FIRMWARE_NOT_R1,SUPERVISION_UNSTABLE,URM_NOT_READY,PROFILE_NOT_VALID,LIVE_NOT_MATCH,MORE"
+RL_CASES_TEXT = (
+    ("the message names LEASE_OPEN from the tonight record, not the daytime PLAN_INVALID of the readiness", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN", rb="PLAN_INVALID"), lambda x: "LEASE_OPEN" in x and "PLAN_INVALID" not in x),
+    ("the message names a blocker that exists only in the tonight record (DECISION_OPEN)", dict(tonight="NOT_READY", lease="off", tb="DECISION_OPEN", rb="PLAN_INVALID"), lambda x: "DECISION_OPEN" in x and "PLAN_INVALID" not in x),
+    ("the message names the real lapse of the tonight record (AUTOMATION_DISABLED) while the readiness says PLAN_INVALID", dict(tonight="NOT_READY", lease="off", tb="AUTOMATION_DISABLED", rb="PLAN_INVALID"), lambda x: "AUTOMATION_DISABLED" in x and "PLAN_INVALID" not in x),
+    ("a missing tonight sensor falls back to the blockers of the readiness", dict(tonight=None, lease="off", rb="LEGACY_NOT_RETIRED"), lambda x: "LEGACY_NOT_RETIRED" in x and "None" not in x and "unknown" not in x),
+    ("an unavailable tonight sensor falls back to the blockers of the readiness", dict(tonight="unavailable", lease="off", tb="unavailable", rb="LEGACY_NOT_RETIRED"), lambda x: "LEGACY_NOT_RETIRED" in x and "unavailable" not in x),
+    ("a tonight record with no blockers attribute falls back to the blockers of the readiness", dict(tonight="NOT_READY", lease="off", rb="LEGACY_NOT_RETIRED"), lambda x: "LEGACY_NOT_RETIRED" in x and "None" not in x),
+    ("a tonight record that lists nothing (NONE) falls back to the blockers of the readiness", dict(tonight="ASKED", lease="off", tb="NONE", rb="LEGACY_NOT_RETIRED"), lambda x: "LEGACY_NOT_RETIRED" in x and "NONE" not in x),
+    ("a very long list of tonight blockers: the message stays plain ASCII within 200 characters, still starts with the sentence, and the sensor's own text attribute is already cut at 200 (the raise script would cut it too)", dict(tonight="NOT_READY", lease="off", tb=RL_BLOCKERS_ALL), lambda x: len(x) <= 200 and W.text_problems(x) == [] and x.startswith("Unattended Gentle charging is paused: AUTOMATION_DISABLED,") and 190 <= len(RL_LAST["attr"]) <= 200),
+    ("odd characters in the blockers are replaced, never passed on", dict(tonight="NOT_READY", lease="off", tb="LEASE_OPEN;<b>x</b>"), lambda x: "<" not in x and ";" not in x and W.text_problems(x) == []),
+)
+
+
 def rl_facts(docs=None, stop_on_loss=False):
     """{fact: held}. With stop_on_loss the run ends at the first lost fact (a mutant needs to lose only one)."""
     out = {}
     for name, t, l, want in RL_CASES:
         out[name] = (rl_raises(t, l, docs) == 1) == want
+        if stop_on_loss and not out[name]:
+            return out
+    for name, kw, want in RL_CASES_LEASE:
+        out[name] = (rl_raises(docs=docs, **kw) == 1) == want
+        if stop_on_loss and not out[name]:
+            return out
+    for name, kw, okf in RL_CASES_TEXT:
+        got = rl_events(docs=docs, **kw)
+        out[name] = len(got) == 1 and okf(got[0]["text"])
         if stop_on_loss and not out[name]:
             return out
     out["unattended Gentle not allowed: no warning in any case (attended use is not a lapse)"] = rl_raises("NOT_READY", "off", docs, allowed="off") == 0
@@ -2614,6 +2672,20 @@ def _mut_rl(old, new):
     return {"ecco_alerts": d_}
 
 
+def _mut_rl_text(old, new):
+    d_ = copy.deepcopy(DOCS["ecco_alerts"])
+    sen = _rl_sensor(d_)
+    assert sen["attributes"]["text"].count(old) == 1, old
+    sen["attributes"]["text"] = sen["attributes"]["text"].replace(old, new)
+    return {"ecco_alerts": d_}
+
+
+RL_OLD_TEXT = ("{{ ('Unattended Gentle charging is paused: ' ~ (states('sensor.ecco_readiness_gentle_blockers') | regex_replace('[^A-Za-z0-9_,]', '?'))[:90]\n"
+               "   ~ '. Until it clears the inverter charges on its own cheap-rate schedule. See the Gentle readiness on the Geek view.')[:200] }}")
+RL_QUIET_CL = (" and not (states('sensor.ecco_gentle_tonight') == 'NOT_READY' and state_attr('sensor.ecco_gentle_tonight', 'blockers') == 'LEASE_OPEN' and (is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') "
+               "or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on')))")
+
+
 _RL_TONIGHT_CL = " and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE']"
 _RL_LEASE_CL = " and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')"
 _RL_MUTANTS = {
@@ -2628,6 +2700,18 @@ _RL_MUTANTS = {
     "the lease clause is turned round (the warning is quiet only while the lease is OFF)": _mut_rl("not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')", "not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'off')"),
     "the lease clause needs a readable flag (an unavailable flag silences the warning: not fail-safe)": _mut_rl("not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on')", "states('binary_sensor.ecco_clock_dongle_gentle_charge_active') == 'off'"),
     "the allowed clause is missing (attended use warns)": _mut_rl("is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and ", ""),
+    # DEF-R3V-1: the quiet clause of the supervised Free Power or Dump day
+    "the supervised-day clause is missing (every supervised Free Power or Dump past 10 minutes warns)": _mut_rl(RL_QUIET_CL, ""),
+    "the supervised-day clause quiets any list that contains LEASE_OPEN (a real lapse listed with it is silent)": _mut_rl("state_attr('sensor.ecco_gentle_tonight', 'blockers') == 'LEASE_OPEN'", "'LEASE_OPEN' in (state_attr('sensor.ecco_gentle_tonight', 'blockers') | string)"),
+    "the supervised-day clause does not read the state of the tonight sensor (a stale blockers attribute of a record that turned unavailable would silence the warning)": _mut_rl("states('sensor.ecco_gentle_tonight') == 'NOT_READY' and state_attr(", "state_attr("),
+    "the supervised-day clause needs no Free Power or Dump flag (a lone LEASE_OPEN is silent for ever)": _mut_rl(" and (is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on'))", ""),
+    "the supervised-day clause ignores the Dump flag": _mut_rl(" or is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on')", ""),
+    "the supervised-day clause ignores the Free Power flag": _mut_rl("is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') or ", ""),
+    "the supervised-day clause treats an unreadable Free Power flag as running (not fail-safe)": _mut_rl("is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on')", "states('binary_sensor.ecco_clock_dongle_free_power_active') != 'off'"),
+    # DEF-R3V-2: the text
+    "the message prints the blockers of the readiness again (the old source)": _mut_rl_text(DOCS["ecco_alerts"] and _rl_sensor(DOCS["ecco_alerts"])["attributes"]["text"], RL_OLD_TEXT),
+    "the message has no fall-back (a missing or unavailable tonight sensor prints its own words)": _mut_rl_text("tb if (states('sensor.ecco_gentle_tonight') in ['NOT_READY', 'ASKED'] and tb not in ['', 'NONE', 'None', 'unavailable', 'unknown']) else states('sensor.ecco_readiness_gentle_blockers')", "tb"),
+    "the message is not cut at 200 characters": _mut_rl_text("')[:200] }}", "') }}"),
 }
 for _label, _docs in _RL_MUTANTS.items():
     _f = rl_facts(_docs, stop_on_loss=True)
