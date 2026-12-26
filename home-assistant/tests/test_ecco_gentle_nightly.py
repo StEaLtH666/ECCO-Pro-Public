@@ -1014,6 +1014,15 @@ def _n19g(pk):
             return f"second result {second!r}: alert {a}"
         if not notes or "ended without a confirmed start (NO_CLEAR_RESULT)" not in notes[-1] or "cannot say that nothing was changed" not in notes[-1] or "did not start it either" in notes[-1] or "is not affected" in notes[-1]:
             return f"second result {second!r}: notice {notes[-1:]}"
+    # P95T-8: when NO retry was made (the recovery latch came on during the 5 minutes), an unreadable result helper says nothing about a retry: the words stay "was not possible" and nothing is told as unconfirmed
+    r = _nr_world(pk, "REFUSED R_BUS_BUSY - the dongle could not take the request now")
+    r.run_to("2026-12-15 00:32:00")
+    r.w.set("binary_sensor.ecco_recovery_latch", "on")
+    r.w.set(W.LAST_RESULT, "unavailable")
+    r.run_to("2026-12-15 03:00:00")
+    a = alerts(r)
+    if calls(r) != 1 or "was not possible" not in result(r) or "not confirmed" in result(r) or "cannot say" in result(r) or len(a) != 1 or "no second try" not in a[0] or "not confirmed" in a[0]:
+        return f"no retry made and an unreadable result helper: {calls(r)} calls, {result(r)!r} {a}"
     # and a retry that WAS refused (the result starts with REFUSED) keeps the old words: refused too, nothing changed, the inverter's own charge is not affected
     r = _nr_world(pk, "REFUSED R_BUS_BUSY - the dongle could not take the request now", second_text="REFUSED R_BUS_BUSY - the dongle could not take the request now")
     r.run_to("2026-12-15 03:00:00")
