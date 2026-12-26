@@ -315,7 +315,7 @@ const PKG = {
   gaveUpStartFailedNoRetry: "GAVE UP for tonight - the request was refused (START_FAILED) and one retry was not possible; the start was not confirmed, so ECCO cannot say that nothing changed: look at the inverter display and the Gentle status",
   gaveUpBusy: "GAVE UP for tonight - the request was refused (R_BUS_BUSY) and one retry was refused too; the inverter's own cheap-rate charge is not affected",
   interruptedRestart: "SKIPPED INTERRUPTED - Home Assistant restarted while tonight's Gentle charge was being requested, so it was NOT requested again. The inverter's own cheap-rate charge is not affected.",
-  interruptedCleanup: "SKIPPED INTERRUPTED - Home Assistant stopped while the check for the Gentle charge of 00:30 was under way, so nothing was asked of the dongle. The inverter's own cheap-rate charge is not affected.",
+  interruptedCleanup: "SKIPPED INTERRUPTED - the check for the Gentle charge of 00:30 did not finish (Home Assistant may have restarted), so nothing was asked of the dongle. The inverter's own cheap-rate charge is not affected.",
   blockedUnknown: "BLOCKED UNKNOWN - the request was refused and needs the owner (or the reason is not known, which is treated as blocking); no retry",
   finished: "FINISHED 03:12 - the battery reached its target and the night's Gentle charge ended. Your inverter settings were put back (the dongle says so). The battery was at 41% when it started and is at 80% now (target 80%).",
   endedEarly: "ENDED EARLY 02:10 - the night's Gentle charge ended before the planned end at 05:30, and your inverter settings were put back (the dongle says so). The battery was at 41% when it started and is at 63% now (target 80%).",
