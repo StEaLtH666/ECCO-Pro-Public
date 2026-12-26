@@ -279,8 +279,11 @@ test('readiness texts and blockers in plain words, with unknown tokens tolerated
 });
 
 test('RESTORE_MODE_NOT_FULL (unattended list only): plain words in the headline and the tonight line; an ordinary note, never a safety alarm', () => {
-  const words = 'the dongle restore mode is not FULL (set it to FULL in the Recovery panel)';
+  const words = 'the dongle recovery mode is not FULL (set it to FULL in the Recovery panel)';
   assert.equal(card.BLOCKER_TEXT.RESTORE_MODE_NOT_FULL, words);
+  // the owner's word is recovery mode (the Recovery panel button reads "Set recovery mode FULL"): no blocker sentence says restore mode
+  assert.match(words, /recovery mode/);
+  for (const w of Object.values(card.BLOCKER_TEXT)) assert.doesNotMatch(w, /restore mode/i, w);
   assert.equal(card.blockerText('RESTORE_MODE_NOT_FULL'), words);
   assert.doesNotMatch(card.blockerText('RESTORE_MODE_NOT_FULL'), /condition|RESTORE_MODE/);
   // alone: the first reason in the headline, the same words in the tonight line
