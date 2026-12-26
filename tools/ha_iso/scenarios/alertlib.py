@@ -51,7 +51,7 @@ APPROVED = {
     # The project's own select options Allow Export, Essentials and Zero Export (register 244) are entity values and never appear in an alarm text. ALR_FREE_POWER_DONGLE_LOST has its own entry so that the lab pins it too.
     "ALR_DUMP_NOT_ENDED": ("ALARM", "Dump to Grid is 15 minutes past its end; its stop failed. Inverter now: gear icon, SYSTEM MODE, System1. Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. Fix any box, press OK.", "hazard", "ADDED"),
     "ALR_DUMP_DONGLE_LOST": ("ALARM", "Dongle lost 5 minutes during Dump to Grid; the sale may go on. Inverter now: gear icon, SYSTEM MODE, System1. Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. Fix any box, press OK.", "hazard", "ADDED"),
-    "ALR_FREE_POWER_DONGLE_LOST": ("ALARM", "Dongle lost for 5 minutes during Free Power. Inverter now: gear icon, SYSTEM MODE, System2. Night charge row only has Grid ticked at 100 percent, every other row 0 percent, nothing ticked. Press OK.", "hazard", "ADDED"),
+    "ALR_FREE_POWER_DONGLE_LOST": ("ALARM", "Dongle lost in Free Power; grid charge may go on. Inverter now: gear icon, SYSTEM MODE, System2. Grid ticked at 100 percent on the night charge row only, other rows 0 percent. Fix any row, press OK.", "hazard", "ADDED"),
     "ALR_NIGHT_CHARGE_OFF": ("ALARM", "A Grid charge tick is still off after a stop, so tonight's cheap charge may not run. Open the Recovery panel, then check the inverter: gear icon, SYSTEM MODE, System2, night charge row Grid ticked.", "hazard", "ADDED"),
 }
 # 23 Dec 2026 (ramp23, ha-fixes): the second text of ALR_RECOVERY_REQUIRED. It is used ONLY while the recovery state is PROTECTING with the reason OWNER_RESTORE and the F4 stop is neither pending, unconfirmed nor unreadable

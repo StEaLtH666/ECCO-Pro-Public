@@ -1003,7 +1003,7 @@ automation:
         data:
           key: ALR_FREE_POWER_DONGLE_LOST
           level: ALARM
-          text: "Dongle lost for 5 minutes during Free Power. Inverter now: gear icon, SYSTEM MODE, System2. Night charge row only has Grid ticked at 100 percent, every other row 0 percent, nothing ticked. Press OK."
+          text: "Dongle lost in Free Power; grid charge may go on. Inverter now: gear icon, SYSTEM MODE, System2. Grid ticked at 100 percent on the night charge row only, other rows 0 percent. Fix any row, press OK."
           source: automation.ecco_alert_free_power_dongle_lost
           event: RAISE
 

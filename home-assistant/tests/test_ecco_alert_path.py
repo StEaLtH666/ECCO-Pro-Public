@@ -2351,10 +2351,10 @@ check("D10: the owner's reset list dismisses the three new notices and the resyn
 # --- round 3 (26 Dec 2026, DEFECTS_FOUND item 3): the Free Power twin of the dongle-lost phone alarm. The words are the FINAL EMERGENCY WORDING of 26 Dec 2026 (the System2 tab: only the night charge row has Grid ticked at 100 percent,
 # every other row 0 percent with nothing ticked), the same facts as the persistent notice of ecco_dongle_lost_alert.yaml. Unticking Grid on the night charge row would also switch off tonight's cheap charge, so it is not advised.
 FL_KEY = "ALR_FREE_POWER_DONGLE_LOST"
-FL_TEXT = "Dongle lost for 5 minutes during Free Power. Inverter now: gear icon, SYSTEM MODE, System2. Night charge row only has Grid ticked at 100 percent, every other row 0 percent, nothing ticked. Press OK."
-check("FPL: the text of ALR_FREE_POWER_DONGLE_LOST is plain ASCII within 200 characters, advises no END, Force, Accept, START or raising, names no vendor app and no project option, and carries the final inverter wording (gear icon, SYSTEM MODE, System2, the night charge row only Grid ticked at 100 percent, every other row 0 percent, nothing ticked)",
+FL_TEXT = "Dongle lost in Free Power; grid charge may go on. Inverter now: gear icon, SYSTEM MODE, System2. Grid ticked at 100 percent on the night charge row only, other rows 0 percent. Fix any row, press OK."
+check("FPL: the text of ALR_FREE_POWER_DONGLE_LOST is plain ASCII within 200 characters, advises no END, Force, Accept, START or raising, names no vendor app and no project option, and carries the final inverter wording (P95T-7: says the grid charge may go on, gear icon, SYSTEM MODE, System2, Grid ticked at 100 percent on the night charge row only, other rows 0 percent, and the action words Fix any row, press OK)",
       W.text_problems(FL_TEXT) == [] and "app" not in FL_TEXT.lower().replace("happen", "").split() and not any(s in FL_TEXT for s in ("Allow Export", "Essentials", "time-of-use", "inverter display"))
-      and all(s in FL_TEXT for s in ("gear icon, SYSTEM MODE, System2", "Night charge row only has Grid ticked at 100 percent", "every other row 0 percent, nothing ticked")), str(W.text_problems(FL_TEXT)))
+      and all(s in FL_TEXT for s in ("gear icon, SYSTEM MODE, System2", "grid charge may go on", "Grid ticked at 100 percent on the night charge row only", "other rows 0 percent", "Fix any row, press OK")) and len(FL_TEXT) <= 200, str(W.text_problems(FL_TEXT)))
 check("D10 and FPL: the Dump texts and the night charge text carry the final inverter wording: System1 with Zero Export and Solar Export ticked and Limit to Load Only NOT ticked for a Dump, System2 for the night charge, and none names an export mode, an option of register 244 or the display words of the draft",
       all("gear icon, SYSTEM MODE, System1. Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. Fix any box, press OK." in t_ for t_ in (NE_TEXT, DL_TEXT)) and "System2" in NC_TEXT and "SYSTEM MODE" in NC_TEXT
       and not any(s in t_ for t_ in (NE_TEXT, DL_TEXT, NC_TEXT, FL_TEXT) for s in ("export mode", "Allow Export", "Essentials", "inverter display now", "vendor app")), "")
@@ -2516,7 +2516,9 @@ _FPL_MUTANTS = {
     "the text is the Dump text": _fpl_mut(FL_TEXT, DL_TEXT),
     "the text names the vendor app": _fpl_mut(FL_TEXT, FL_TEXT.replace("Inverter now: gear icon, SYSTEM MODE, System2.", "Open the inverter app now.")),
     "the text names the System1 page for Free Power (the Dump page)": _fpl_mut(FL_TEXT, FL_TEXT.replace("System2", "System1")),
-    "the text no longer says every other row is 0 percent with nothing ticked": _fpl_mut(FL_TEXT, FL_TEXT.replace("every other row 0 percent, nothing ticked", "all rows as usual")),
+    "the text no longer says the other rows are 0 percent": _fpl_mut(FL_TEXT, FL_TEXT.replace("other rows 0 percent", "all rows as usual")),
+    "the text loses the action words (P95T-7: it reads as a description, not as what to fix)": _fpl_mut(FL_TEXT, FL_TEXT.replace(" Fix any row, press OK.", "")),
+    "the text loses the warning that the grid charge may go on (P95T-7)": _fpl_mut(FL_TEXT, FL_TEXT.replace("; grid charge may go on", "")),
     "a flag that was off counts as a loss (the from-state rule is removed)": _fpl_mut("{%- if trigger.id == 'flag_lost' -%}{{ was == 'on' }}", "{%- if trigger.id == 'flag_lost' -%}{{ true }}"),
     "the final re-check is removed (a return after the wait still alarms)": _fpl_mut_struct(lambda d_, a: a["ecco_alert_free_power_dongle_lost"]["actions"].pop(1)),
     "the clear automation is gone": _fpl_mut_struct(lambda d_, a: d_["automation"].remove(a["ecco_alert_free_power_dongle_lost_clear"])),

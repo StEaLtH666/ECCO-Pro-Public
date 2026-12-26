@@ -48,9 +48,9 @@ check("the catalogue has the 16 contract keys and the 10 additions of the packag
       str((len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]), len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]))))
 _FINAL = {k: A.APPROVED[k][1] for k in ("ALR_DUMP_NOT_ENDED", "ALR_DUMP_DONGLE_LOST", "ALR_FREE_POWER_DONGLE_LOST", "ALR_NIGHT_CHARGE_OFF")}
 check("the four inverter alarm texts carry the final emergency wording (26 Dec 2026, from the owner's photographs): the gear icon, SYSTEM MODE and the System1 tab for a Dump (Zero Export and Solar Export ticked, Limit to Load Only NOT ticked), "
-      "the System2 tab for Free Power (night charge row only Grid ticked at 100 percent, every other row 0 percent, nothing ticked) and for the night charge; every text at most 200 plain ASCII characters",
+      "the System2 tab for Free Power (the grid charge may go on; Grid ticked at 100 percent on the night charge row only, other rows 0 percent; Fix any row, press OK) and for the night charge; every text at most 200 plain ASCII characters",
       all("gear icon, SYSTEM MODE, System1. Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. Fix any box, press OK." in _FINAL[k] for k in ("ALR_DUMP_NOT_ENDED", "ALR_DUMP_DONGLE_LOST"))
-      and all(s in _FINAL["ALR_FREE_POWER_DONGLE_LOST"] for s in ("gear icon, SYSTEM MODE, System2", "Night charge row only has Grid ticked at 100 percent", "every other row 0 percent, nothing ticked"))
+      and all(s in _FINAL["ALR_FREE_POWER_DONGLE_LOST"] for s in ("gear icon, SYSTEM MODE, System2", "grid charge may go on", "Grid ticked at 100 percent on the night charge row only", "other rows 0 percent", "Fix any row, press OK"))
       and "System2" in _FINAL["ALR_NIGHT_CHARGE_OFF"] and "SYSTEM MODE" in _FINAL["ALR_NIGHT_CHARGE_OFF"] and all(A.text_problems(t) == [] for t in _FINAL.values()), str({k: len(v) for k, v in _FINAL.items()}))
 check("no alarm text names a draft word or a project option as an inverter word: no export mode, no Allow Export, no Essentials, no time-of-use table, no vendor app, no inverter display now",
       not [k for k, t in _FINAL.items() if any(s in t for s in ("export mode", "Allow Export", "Essentials", "time-of-use", "vendor app", "inverter display now"))], str(_FINAL))
