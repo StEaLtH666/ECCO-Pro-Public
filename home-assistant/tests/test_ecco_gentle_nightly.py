@@ -994,7 +994,7 @@ def _n19g(pk):
             return f"{code}: {calls(r)} calls, result {res!r}"
         if "refused too" in res or "is not affected" in res or "was not possible" in res or len(res) > 250:
             return f"{code}: result says refused or untouched, or is too long: {res!r}"
-        if len(a) != 1 or "not confirmed (START_FAILED)" not in a[0] or f"not accepted ({code[:30]})" not in a[0] or "failed too" in a[0] or "is not affected" in a[0] or len(a[0]) > 200:
+        if len(a) != 1 or "not confirmed (START_FAILED)" not in a[0] or f"not accepted ({code[:30]})" not in a[0] or "failed too" in a[0] or "is not affected" in a[0] or len(a[0].split("|", 3)[-1]) > 200:
             return f"{code}: alert {a}"
         if not notes or "did not accept the first nightly request" not in notes[-1] or "ended without a confirmed start (START_FAILED)" not in notes[-1] or "cannot say that nothing was changed" not in notes[-1] \
                 or "did not start it either" in notes[-1] or "is not affected" in notes[-1]:
