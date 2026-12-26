@@ -251,6 +251,15 @@ The 11 kW import limit is no longer a compile-time constant. The owner's supply 
 - **Not wired by this change:** no Home Assistant package (at 63 A nothing in Home Assistant changes; the follow-up at the upgrade is a separate change) and the optional live-match hold.
 - **The upgrade path now is:** one setting (`Supply Limit Write Enable`, then `Supply Limit`), a supervised test at the new value, then the Home Assistant follow-up. No firmware flash.
 
+## The fw25 firmware candidate: its declared scope delta (chain entry `fw25`, to be written by the integration stage; pinned by `registry/tests/test_fw25_scope_delta.py`)
+
+The candidate (the Dump loop silent after the recovery latch, DUMP-7; the planned stop at a lowered night target, D7; the bounded re-raise after a forced decrease, RR1) changes the firmware YAML and `firmware/include/ecco_r1_runtime.h` only.
+Its chain entry covers ALL EIGHT commits of the lane, and the delta it declares is exactly this (a text suite fails when a text drifts from it; the earlier hand count of seven fields missed `target_stop_noted`, review FW-R11):
+- EIGHT RAM-only runtime fields in `R1Runtime` (none saved, none published): `target_stop_noted`, `target_wait_have`, `target_wait_start_ms`, `target_wait_plan`, `target_hold_ticks`, `target_applies_have`, `target_applies_ms`, `target_applies_plan`.
+- TWO RAM-only globals in the firmware YAML (`restore_value: no`): `gentle_rr_ok_ticks`, `gentle_rr_step_a`.
+- EIGHT new constants in the header: `kTargetStopWaitS` (60), `kTargetAppliesMemoryMs` (90000), `kTargetHoldMaxTicks` (16), `kReraiseStableTicks` (20), `kReraiseMarginW` (1000), `kReraiseStepA` (20), `kReraiseSettleS` (90) and `kReraiseSlewA` (40, equal to the ordinary slew of the Gentle executor).
+- Not in the delta: a Modbus read or write, an operation path, an include, an entity, a setting or a substitution. The one new event line is `F4`, `TARGET_REACHED`, `NOT_VERIFIED`, written once per lease; it carries no data.
+
 ## Extending the firmware wiring (the chain rule)
 
 The firmware YAML is chain-pinned. Every edit is an exact `(before, after)` pair in `_r1fw1_scope.EDITS`; `pre_r1fw1_firmware` undoes them byte for byte. To add an edit: append a pair (an
