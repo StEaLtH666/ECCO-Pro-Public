@@ -105,6 +105,12 @@ print("\n[3] the manifest")
 man = (ROOT / "deployment/ha-manifest.yaml").read_text(encoding="utf-8")
 out, _c = R.render_text("deployment/ha-manifest.yaml", man, SITE, ACTIONS)
 check("the manifest renders", bool(out))
+# every card file the manifest lists under frontend_assets must be in the render set under the same path: the install machine plan takes its cards from this
+# list and make_install_set.py reads them from the render (a card that is missing there is "not in the render" and the set gets NO deploy commands)
+_assets = re.findall(r"^  - source: (frontend/\S+)$", man[man.index("\nfrontend_assets:"):man.index("\nfirmware:")], re.M)
+_rs = set(R.render_set(ROOT))
+check("every card file the manifest lists (frontend_assets, 15 or more) is in the render set, including the single-file intelligence, status strip and power flow chart cards",
+      len(_assets) >= 15 and all(a in _rs for a in _assets), str([a for a in _assets if a not in _rs]))
 for pk in ("ecco_recovery_gate", "ecco_alert_helpers", "ecco_alert_scripts", "ecco_alerts", "ecco_readiness"):
     check(f"the manifest names {pk}.yaml once", man.count(f"source: home-assistant/packages/{pk}.yaml") == 1)
 mine = man[man.index("# Recovery latch gate - wp2a"):man.index("\ndashboard:")]
