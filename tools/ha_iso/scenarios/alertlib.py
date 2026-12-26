@@ -45,10 +45,11 @@ APPROVED = {
     "ALR_BRIDGE_LOST": ("CRITICAL", "The alert bridge stopped reporting, so the runner state is unknown. Check the inverter display and the PC.", "deadman", "ADDED"),
     # 23 Dec 2026 (ramp23, ha-fixes): the WARN that comes before the INFO reminder: from day 23 to day 30 after the last passed drill; {days} is the whole number of days (the oracle examples use 24)
     "ALR_DRILL_EXPIRING": ("WARN", "The alert drill is {days} days old and expires at 30 days, when unattended Gentle charging stops. Run the alert drill again before then.", None, "ADDED"),
-    # 25 Dec 2026 (ramp25, D10): the three phone alarms of the Dump spec 6.1. Each has its own text; none lowers an existing level (the WARN ALR_DUMP_OVERDUE and the ALARM ALR_BASELINE_TICK_OVERDUE stay)
-    "ALR_DUMP_NOT_ENDED": ("ALARM", "Dump to Grid is still running more than 15 minutes after its planned end, so its own stop has not worked. Look at the inverter display now. To stop the sale, set Zero Export in the inverter app.", "hazard", "ADDED"),
-    "ALR_DUMP_DONGLE_LOST": ("ALARM", "The dongle has been lost for 5 minutes during Dump to Grid, so its own stop may not work and the sale may go on. Look at the inverter display now, or set Zero Export in the inverter app.", "hazard", "ADDED"),
-    "ALR_NIGHT_CHARGE_OFF": ("ALARM", "Tonight's cheap-rate charge is switched off: a stop took a Grid tick off and ECCO has not put it back. Open the Recovery panel and check the inverter display before tonight.", "hazard", "ADDED"),
+    # 25 Dec 2026 (ramp25, D10): the three phone alarms of the Dump spec 6.1. Each has its own text; none lowers an existing level (the WARN ALR_DUMP_OVERDUE and the ALARM ALR_BASELINE_TICK_OVERDUE stay).
+    # The wording is the build's own proposal (review round 4), NOT yet seen or approved by the owner; it names the inverter display, not the vendor app (the logger stick that served the app was retired)
+    "ALR_DUMP_NOT_ENDED": ("ALARM", "Dump to Grid is still running more than 15 minutes after its planned end, so its own stop has not worked. Go to the inverter display now and set the export mode to Zero Export to stop the sale.", "hazard", "ADDED"),
+    "ALR_DUMP_DONGLE_LOST": ("ALARM", "The dongle has been lost for 5 minutes during Dump to Grid, so its own stop may not work and the sale may go on. Go to the inverter display now and set the export mode to Zero Export.", "hazard", "ADDED"),
+    "ALR_NIGHT_CHARGE_OFF": ("ALARM", "A Grid charge tick is still switched off after a stop, so tonight's cheap-rate charge may not run. Open the Recovery panel and check the inverter display before tonight.", "hazard", "ADDED"),
 }
 # 23 Dec 2026 (ramp23, ha-fixes): the second text of ALR_RECOVERY_REQUIRED. It is used ONLY while the recovery state is PROTECTING with the reason OWNER_RESTORE and the F4 stop is neither pending, unconfirmed nor unreadable
 # (the restore the owner asked for is just starting; the level stays ALARM); every other case keeps the contract text above, word for word. Same wording rules as every text of the table.

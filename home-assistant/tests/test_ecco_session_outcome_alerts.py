@@ -67,6 +67,9 @@ FEATURES = {
                pressed=["FORCE RESTORE REFUSED - LIVE STATE CHANGED SINCE REVIEW - review again", "ACCEPT REFUSED - LIVE STATE CHANGED SINCE REVIEW - review again", "REJECTED - saved snapshot pending restore/recovery",
                         "REJECTED - Free Power already active"],       # HF-4-R2 (round 3): a Start pressed while the lease is active
                already="REJECTED - Free Power already active",
+               # DEF-R2 (round 4): other real firmware refusals a press can leave while the snapshot is held (Start gate texts; none of them is one of the three that START a notice)
+               refused=["REJECTED - another inverter write is active", "REJECTED - RTC correction currently active", "REJECTED - arm Free Power Write Enable first",
+                        "REJECTED - Dump to Grid override/recovery owns inverter settings"],
                verified=["RESTORED OK - original inverter settings verified; durable recovery-marker clear pending, will retry", "RECOVERY RESOLVED - durable recovery-marker clear still pending; will retry",
                          "RECOVERY OBLIGATION RESOLVED - durable clear pending (will retry automatically)", "Retrying durable recovery-marker clear (recovery obligation already resolved)...",
                          # HF-4-R1: an operator put-back or accept that SUCCEEDED is never an owed restore
@@ -90,6 +93,9 @@ FEATURES = {
                           "START FAILED - verify mismatch or write error; snapshot retained - press End & Restore Now",
                           "REJECTED - Dump to Grid already active"],       # HF-4-R2 (round 3): a Start pressed while the lease is active
                  already="REJECTED - Dump to Grid already active",
+                 # DEF-R2 (round 4): the refusals of a Force Restore or an Accept pressed when no operator decision is required or while a restore is in progress, and other Start gate texts
+                 refused=["REJECTED - Force Restore is only available while an operator decision is required", "REJECTED - Accept Current State is only available while an operator decision is required",
+                          "REJECTED - a Dump to Grid restore is in progress; wait for it to finish", "REJECTED - another inverter write is active", "REJECTED - arm Dump to Grid Write Enable first"],
                  verified=["RESTORE VERIFIED - durable clear pending; will retry automatically", "RESTORE VERIFIED - durable clear still pending; will retry automatically",
                            "RECOVERY RESOLVED OK - durable recovery marker cleared (restore was already verified)"]),
 }
@@ -629,6 +635,115 @@ def _s8f(pkg):
         done(s)
 
 
+@scenario("HF-4-R3 (DEF-R2): ANY status that starts with REJECTED (the real refusals of a Force Restore, an Accept or a Start) keeps a notice that STANDS: not cleared, not raised twice, re-posted every 30 minutes, cleared when the restore is done or the snapshot is gone")
+def _s8h(pkg):
+    for fk in FEATURES:
+        for refused in FEATURES[fk]["refused"]:
+            s, f = owed_world(fk, pkg, FEATURES[fk]["stuck"][0 if fk == "dump" else 4], active="on")
+            if len(ev(s, f["owed"], "RAISE")) != 1:
+                return f"{fk}: not raised before the press ({len(ev(s, f['owed'], 'RAISE'))})"
+            s.set_state(f["status"], refused)
+            s.advance(65 * 60)
+            if ev(s, f["owed"], "CLEAR") or notice(s, f["owed"]) is None or len(ev(s, f["owed"], "RAISE")) != 1:
+                return f"{fk} {refused[:50]!r}: cleared or raised again (clear {len(ev(s, f['owed'], 'CLEAR'))}, raise {len(ev(s, f['owed'], 'RAISE'))})"
+            if len(ev(s, f["owed"], "REPEAT")) < 2:
+                return f"{fk} {refused[:50]!r}: the 30 minute repeat stopped after the press ({len(ev(s, f['owed'], 'REPEAT'))})"
+            if texts_ok(s, f["owed"]):
+                return texts_ok(s, f["owed"])
+            s.set_state(f["status"], "RESTORED OK - original inverter settings verified")
+            flags_off(s, fk)
+            s.advance(2 * 60)
+            if len(ev(s, f["owed"], "CLEAR")) != 1 or notice(s, f["owed"]) is not None:
+                return f"{fk} {refused[:50]!r}: not cleared when the restore was done"
+            done(s)
+            s, f = owed_world(fk, pkg, FEATURES[fk]["stuck"][0 if fk == "dump" else 4], active="on")
+            s.set_state(f["status"], refused)
+            s.advance(10 * 60)
+            s.set_state(f["snap"], "off")                       # the snapshot is gone: the sticky rule needs the snapshot
+            s.advance(2 * 60)
+            if len(ev(s, f["owed"], "CLEAR")) != 1 or notice(s, f["owed"]) is not None:
+                return f"{fk} {refused[:50]!r}: a standing notice outlived the snapshot"
+            done(s)
+
+
+@scenario("HF-4-R3 (DEF-R2): those refusals NEVER start a notice by themselves (with the lease on or off, 40 minutes), and 'REJECTED' alone is not a stuck restore")
+def _s8i(pkg):
+    for fk in FEATURES:
+        for refused in FEATURES[fk]["refused"] + ["REJECTED - plausible live battery voltage required"]:
+            for active in ("on", "off"):
+                s, f = owed_world(fk, pkg, refused, active=active, minutes=40)
+                if ev(s, f["owed"]) or notice(s, f["owed"]) is not None:
+                    return f"{fk} active={active}: told from {refused[:50]!r} alone ({ev(s, f['owed'])[:1]})"
+                done(s)
+
+
+@scenario("HF-4-R3 (DEF-R3): a link drop (the snapshot flag and/or the status unavailable or unknown) keeps a notice that STANDS, whatever the length: nothing cleared, nothing raised twice; when the link is back the usual rules decide")
+def _s8j(pkg):
+    for fk in FEATURES:
+        stuck = FEATURES[fk]["stuck"][0 if fk == "dump" else 4]
+        for kind in ("unavailable", "unknown"):
+            for mode in ("both", "snapshot", "status"):
+                for secs in ((45, 25 * 60) if kind == "unavailable" and mode == "both" else (25 * 60,)):
+                    s, f = owed_world(fk, pkg, stuck, active="on")
+                    if len(ev(s, f["owed"], "RAISE")) != 1:
+                        return f"{fk}: not raised before the drop ({len(ev(s, f['owed'], 'RAISE'))})"
+                    if mode in ("both", "snapshot"):
+                        s.set_state(f["snap"], kind)
+                    if mode in ("both", "status"):
+                        s.set_state(f["status"], kind)
+                    if mode == "both":
+                        s.set_state(f["active"], kind)
+                    s.advance(secs)
+                    tag = f"{fk} {kind} {mode} {secs}s"
+                    if ev(s, f["owed"], "CLEAR") or notice(s, f["owed"]) is None or len(ev(s, f["owed"], "RAISE")) != 1:
+                        return f"{tag}: cleared or raised again during the drop (clear {len(ev(s, f['owed'], 'CLEAR'))}, raise {len(ev(s, f['owed'], 'RAISE'))})"
+                    # the link is back: after a refused Start the firmware does not rewrite the status, so the refusal text is what the dongle shows again
+                    s.set_state(f["active"], "on")
+                    s.set_state(f["snap"], "on")
+                    s.set_state(f["status"], FEATURES[fk]["already"])
+                    s.advance(65 * 60)
+                    if ev(s, f["owed"], "CLEAR") or notice(s, f["owed"]) is None or len(ev(s, f["owed"], "RAISE")) != 1 or len(ev(s, f["owed"], "REPEAT")) < 2:
+                        return f"{tag}: the notice did not survive the drop and the return (clear {len(ev(s, f['owed'], 'CLEAR'))}, raise {len(ev(s, f['owed'], 'RAISE'))}, repeat {len(ev(s, f['owed'], 'REPEAT'))})"
+                    if texts_ok(s, f["owed"]):
+                        return texts_ok(s, f["owed"])
+                    s.set_state(f["status"], "RESTORED OK - original inverter settings verified")
+                    flags_off(s, fk)
+                    s.advance(2 * 60)
+                    if len(ev(s, f["owed"], "CLEAR")) != 1 or notice(s, f["owed"]) is not None:
+                        return f"{tag}: not cleared when the restore was done"
+                    done(s)
+        # when the link is back and the snapshot is gone, or the status is calm, the standing notice goes
+        s, f = owed_world(fk, pkg, stuck, active="on")
+        s.set_state(f["snap"], "unavailable")
+        s.set_state(f["status"], "unavailable")
+        s.advance(10 * 60)
+        s.set_state(f["snap"], "off")
+        s.set_state(f["status"], "Inactive")
+        s.advance(2 * 60)
+        if len(ev(s, f["owed"], "CLEAR")) != 1 or notice(s, f["owed"]) is not None:
+            return f"{fk}: a standing notice outlived the drop although the snapshot was gone when the link came back"
+        done(s)
+        s, f = owed_world(fk, pkg, stuck, active="on")
+        s.set_state(f["snap"], "unavailable")
+        s.set_state(f["status"], "unavailable")
+        s.advance(10 * 60)
+        s.set_state(f["snap"], "on")
+        s.set_state(f["status"], "ACTIVE - VERIFIED OK, HOLDING - 3000 W")
+        s.advance(2 * 60)
+        if len(ev(s, f["owed"], "CLEAR")) != 1 or notice(s, f["owed"]) is not None:
+            return f"{fk}: a standing notice outlived the drop although the status was calm when the link came back"
+        done(s)
+        # a drop with NO notice standing never starts one (the unreadable flag or status alone is not an owed restore)
+        for kind in ("unavailable", "unknown"):
+            s = world(pkg)
+            s.set_state(f["snap"], kind)
+            s.set_state(f["status"], kind)
+            s.advance(40 * 60)
+            if ev(s, f["owed"]) or notice(s, f["owed"]) is not None:
+                return f"{fk}: a drop alone ({kind}) started a notice"
+            done(s)
+
+
 @scenario("HF-4-R2 (round 3), STATED LIMIT pinned: a Start pressed inside the first 10 minutes of a stuck restore (before the notice stands) replaces the stuck status and nothing is told until a stuck status is read again")
 def _s8g(pkg):
     for fk in FEATURES:
@@ -794,18 +909,26 @@ MUTANTS = [
     ("the Dump restore owed needs the lease OFF again", "is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on') and (held or st.startswith(",
      "is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on') and (held or st.startswith("),
     ("a deferred end is no longer a stuck restore", "'RESTORE DEFERRED', 'END DEFERRED', ", "'RESTORE DEFERRED', "),
-    ("a refused, failed or rejected press is no longer an owed restore (the round 2 prefixes dropped)", "'RECOVERY BLOCKED', 'FORCE RESTORE', 'ACCEPT REFUSED', 'ACCEPT FAILED', 'START FAILED', 'REJECTED - SAVED SNAPSHOT PENDING', 'REJECTED - RECOVERY BLOCKED'))) }}",
-     "'RECOVERY BLOCKED'))) }}"),
+    ("a refused, failed or rejected press is no longer an owed restore (the round 2 prefixes dropped)", "'RECOVERY BLOCKED', 'FORCE RESTORE', 'ACCEPT REFUSED', 'ACCEPT FAILED', 'START FAILED', 'REJECTED - SAVED SNAPSHOT PENDING', 'REJECTED - RECOVERY BLOCKED')))) }}",
+     "'RECOVERY BLOCKED')))) }}"),
     ("the Dump arm-first refusal is no longer an owed restore (HF-4-R2: the text dropped from the Dump list)", "'REJECTED - RECOVERY BLOCKED', 'REJECTED - ARM DUMP TO GRID RECOVERY ARM FIRST'))", "'REJECTED - RECOVERY BLOCKED'))"),
     ("a Free Power Start pressed while active clears a standing notice (the HF-4-R2 sticky rule dropped)", "(held or st.startswith(('RESTORING', 'RESTORE BLOCKED', 'RESTORE VERIFY', 'RESTORE WRITE', 'RESTORE DEFERRED', 'END DEFERRED', 'END BLOCKED', 'ACTIVATION VERIFY', 'ACTIVATION WRITE', 'OPERATOR DECISION REQUIRED', 'RECOVERY REQUIRED', 'RECOVERY BLOCKED', 'FORCE RESTORE', 'ACCEPT REFUSED', 'ACCEPT FAILED', 'START FAILED', 'REJECTED - SAVED SNAPSHOT PENDING', 'REJECTED - RECOVERY BLOCKED')))",
      "(st.startswith(('RESTORING', 'RESTORE BLOCKED', 'RESTORE VERIFY', 'RESTORE WRITE', 'RESTORE DEFERRED', 'END DEFERRED', 'END BLOCKED', 'ACTIVATION VERIFY', 'ACTIVATION WRITE', 'OPERATOR DECISION REQUIRED', 'RECOVERY REQUIRED', 'RECOVERY BLOCKED', 'FORCE RESTORE', 'ACCEPT REFUSED', 'ACCEPT FAILED', 'START FAILED', 'REJECTED - SAVED SNAPSHOT PENDING', 'REJECTED - RECOVERY BLOCKED')))"),
-    ("a Dump Start pressed while active clears a standing notice (the HF-4-R2 sticky rule dropped)", "{%- set held = is_state('binary_sensor.ecco_session_outcome_dump_restore_owed', 'on') and st.startswith('REJECTED - DUMP TO GRID ALREADY ACTIVE') -%}",
-     "{%- set held = false -%}"),
-    ("the already-active text starts a Free Power notice by itself (the standing-notice condition dropped)", "is_state('binary_sensor.ecco_session_outcome_free_power_restore_owed', 'on') and st.startswith('REJECTED - FREE POWER ALREADY ACTIVE')", "st.startswith('REJECTED - FREE POWER ALREADY ACTIVE')"),
-    ("the already-active text starts a Dump notice by itself (the standing-notice condition dropped)", "is_state('binary_sensor.ecco_session_outcome_dump_restore_owed', 'on') and st.startswith('REJECTED - DUMP TO GRID ALREADY ACTIVE')", "st.startswith('REJECTED - DUMP TO GRID ALREADY ACTIVE')"),
-    ("a standing notice outlives its snapshot (the snapshot condition dropped for the sticky text)", "{{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'on') and (held or", "{{ (held or is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'on')) and (held or"),
-    ("a FORCE RESTORE that succeeded is told as an owed restore (the SUCCESS exclusion dropped)", "          {%- set st = '' if (st.startswith('FORCE RESTORE') and 'SUCCESS' in st) else st -%}\n          {%- set held = is_state('binary_sensor.ecco_session_outcome_free_power_restore_owed', 'on') and st.startswith('REJECTED - FREE POWER ALREADY ACTIVE') -%}\n          {{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid'",
-     "          {%- set held = is_state('binary_sensor.ecco_session_outcome_free_power_restore_owed', 'on') and st.startswith('REJECTED - FREE POWER ALREADY ACTIVE') -%}\n          {{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid'"),
+    ("a Dump Start pressed while active clears a standing notice (the HF-4-R2 sticky rule dropped)", "{%- set held = standing and st.startswith('REJECTED') -%}\n          {%- set blind = standing and (states('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid')",
+     "{%- set held = false -%}\n          {%- set blind = standing and (states('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid')"),
+    ("a REJECTED text starts a Free Power notice by itself (the standing-notice condition dropped from the held rule)", "{%- set standing = is_state('binary_sensor.ecco_session_outcome_free_power_restore_owed', 'on') -%}\n          {%- set held = standing and st.startswith('REJECTED') -%}", "{%- set standing = is_state('binary_sensor.ecco_session_outcome_free_power_restore_owed', 'on') -%}\n          {%- set held = st.startswith('REJECTED') -%}"),
+    ("a REJECTED text starts a Dump notice by itself (the standing-notice condition dropped from the held rule)", "{%- set standing = is_state('binary_sensor.ecco_session_outcome_dump_restore_owed', 'on') -%}\n          {%- set held = standing and st.startswith('REJECTED') -%}", "{%- set standing = is_state('binary_sensor.ecco_session_outcome_dump_restore_owed', 'on') -%}\n          {%- set held = st.startswith('REJECTED') -%}"),
+    ("other refusals clear a standing Free Power notice (the held rule narrowed back to the already-active text)", "{%- set held = standing and st.startswith('REJECTED') -%}", "{%- set held = standing and st.startswith('REJECTED - FREE POWER ALREADY ACTIVE') -%}"),
+    ("other refusals clear a standing Dump notice (the held rule narrowed back to the already-active text)", "{%- set held = standing and st.startswith('REJECTED') -%}\n          {%- set blind = standing and (states('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid')", "{%- set held = standing and st.startswith('REJECTED - DUMP TO GRID ALREADY ACTIVE') -%}\n          {%- set blind = standing and (states('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid')"),
+    ("a link drop clears a standing Free Power notice (the blind rule dropped)", "{%- set blind = standing and (states('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid') in ['unavailable', 'unknown'] or st in ['UNAVAILABLE', 'UNKNOWN']) -%}", "{%- set blind = false -%}"),
+    ("a link drop clears a standing Dump notice (the blind rule dropped)", "{%- set blind = standing and (states('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid') in ['unavailable', 'unknown'] or st in ['UNAVAILABLE', 'UNKNOWN']) -%}", "{%- set blind = false -%}"),
+    ("a link drop of the snapshot flag alone clears a standing Free Power notice (only the status is watched)", "standing and (states('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid') in ['unavailable', 'unknown'] or st in", "standing and (false or st in"),
+    ("a link drop of the status alone clears a standing Dump notice (only the snapshot flag is watched)", "in ['unavailable', 'unknown'] or st in ['UNAVAILABLE', 'UNKNOWN']) -%}\n          {{ blind or (is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid'", "in ['unavailable', 'unknown'] or false) -%}\n          {{ blind or (is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid'"),
+    ("a link drop alone starts a Free Power notice (the standing-notice condition dropped from the blind rule)", "{%- set blind = standing and (states('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid')", "{%- set blind = (states('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid')"),
+    ("a link drop alone starts a Dump notice (the standing-notice condition dropped from the blind rule)", "{%- set blind = standing and (states('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid')", "{%- set blind = (states('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid')"),
+    ("a standing notice outlives its snapshot (the snapshot condition dropped for the sticky text)", "{{ blind or (is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'on') and (held or", "{{ blind or ((held or is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'on')) and (held or"),
+    ("a FORCE RESTORE that succeeded is told as an owed restore (the SUCCESS exclusion dropped)", "          {%- set st = '' if (st.startswith('FORCE RESTORE') and 'SUCCESS' in st) else st -%}\n          {%- set standing = is_state('binary_sensor.ecco_session_outcome_free_power_restore_owed', 'on') -%}\n          {%- set held = standing and st.startswith('REJECTED') -%}",
+     "          {%- set standing = is_state('binary_sensor.ecco_session_outcome_free_power_restore_owed', 'on') -%}\n          {%- set held = standing and st.startswith('REJECTED') -%}"),
     ("a verified restore with a clean-up pending is told as owed (RESTORE alone as a prefix)", "('RESTORING', 'RESTORE BLOCKED'", "('RESTORE', 'RESTORING', 'RESTORE BLOCKED'"),
     ("the unconfirmed FAILED is told as did NOT start", "{%- if kind == 'FAILED' and unconf -%}Scheduled Free Power may be running", "{%- if false -%}Scheduled Free Power may be running"),
     ("the Dump unconfirmed FAILED is told as did NOT start", "{%- if kind == 'FAILED' and unconf -%}Scheduled Dump to Grid may be running", "{%- if false -%}Scheduled Dump to Grid may be running"),

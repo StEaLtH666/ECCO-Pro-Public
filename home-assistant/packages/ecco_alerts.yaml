@@ -285,6 +285,8 @@ template:
       # D10 (25 Dec 2026): a Dump to Grid that did not end. The dongle publishes the end time of its lease as a local time without an offset (read with as_timestamp like the other packages that read it); an end
       # time that is not a time ("Inactive", "Active - end time unavailable", unknown) never raises it. 15 minutes is three times the 5 minute WARN of ecco_session_outcome_alerts.yaml (kept) and well past the
       # Dump's own fail-closed bound of 90 s: by then the dongle's own end has not worked, and the sale may still be going on.
+      # The words to the owner name the inverter DISPLAY, not the vendor app: the original Wi-Fi logger stick that served the app was retired (owner, 14 Dec 2026) and ECCO is the only external manager,
+      # so the app has no link to the inverter. The exact menu words of the display are not recorded in the repository: the text names the setting (export mode, Zero Export), not a menu path.
       - name: ECCO Alert Cond Dump Not Ended
         unique_id: ecco_alert_cond_dump_not_ended
         device_class: problem
@@ -295,11 +297,12 @@ template:
         attributes:
           key: ALR_DUMP_NOT_ENDED
           level: ALARM
-          text: "Dump to Grid is still running more than 15 minutes after its planned end, so its own stop has not worked. Look at the inverter display now. To stop the sale, set Zero Export in the inverter app."
+          text: "Dump to Grid is still running more than 15 minutes after its planned end, so its own stop has not worked. Go to the inverter display now and set the export mode to Zero Export to stop the sale."
 
       # D10: tonight's cheap charge is switched off. The dongle's baseline-tick-overdue flag (ALR_BASELINE_TICK_OVERDUE, the ALARM that rings 30 minutes after the slot end) means a stop took a cheap-rate Grid tick
       # off and it has not been put back. If it is STILL on from noon, the tick will not be back before tonight's cheap window: this is the second, louder word for the same fact, with the night in it, so that an
       # owner who reset the first alarm in the morning is told again while there is still time to act. It reads only that flag and the clock; from midnight the night charge is under way and the alarm above says the rest.
+      # The flag only says that a planned stop owes SOME Grid tick; the dongle's planned-stop record can belong to a daytime commissioning slot, so the text says that tonight's charge MAY not run.
       - name: ECCO Alert Cond Night Charge Off
         unique_id: ecco_alert_cond_night_charge_off
         device_class: problem
@@ -309,7 +312,7 @@ template:
         attributes:
           key: ALR_NIGHT_CHARGE_OFF
           level: ALARM
-          text: "Tonight's cheap-rate charge is switched off: a stop took a Grid tick off and ECCO has not put it back. Open the Recovery panel and check the inverter display before tonight."
+          text: "A Grid charge tick is still switched off after a stop, so tonight's cheap-rate charge may not run. Open the Recovery panel and check the inverter display before tonight."
 
       # ---- HA-08 (review RC d61ffb4): unattended readiness must not lapse silently ---------------------------------------------------------------
       # Two additions of this package to the catalogue (WARN: one high-priority push and a persistent notice that stays until the cause is gone, no latch, no loop; append-only): the owner allowed unattended Gentle and it is no longer ready for 10 minutes (the legacy
@@ -895,7 +898,7 @@ automation:
         data:
           key: ALR_DUMP_DONGLE_LOST
           level: ALARM
-          text: "The dongle has been lost for 5 minutes during Dump to Grid, so its own stop may not work and the sale may go on. Look at the inverter display now, or set Zero Export in the inverter app."
+          text: "The dongle has been lost for 5 minutes during Dump to Grid, so its own stop may not work and the sale may go on. Go to the inverter display now and set the export mode to Zero Export."
           source: automation.ecco_alert_dump_dongle_lost
           event: RAISE
 

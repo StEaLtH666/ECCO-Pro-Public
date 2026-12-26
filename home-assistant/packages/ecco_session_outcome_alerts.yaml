@@ -34,11 +34,17 @@
 #                 (running, FAILED or REFUSED; a FORCE RESTORE with SUCCESS in it is a put-back and never counts), ACCEPT REFUSED, ACCEPT FAILED, START FAILED (the snapshot is still held),
 #                 REJECTED - saved snapshot pending restore/recovery and REJECTED - RECOVERY BLOCKED, and for Dump to Grid only REJECTED - arm Dump to Grid Recovery Arm first (HF-4-R2: Force Restore
 #                 Original or Accept pressed without the Dump recovery arm; the dongle words it only while an operator decision is required and the snapshot is held, so it is always an owed restore).
-#                 HF-4-R2 (round 3, 25 Dec 2026): a Start pressed while the lease is active leaves REJECTED - Free Power already active (REJECTED - Dump to Grid already active) and, in an operator-decision
-#                 lockout, nothing rewrites that status. The same text also appears in a normal healthy run, so it NEVER starts a notice. It only KEEPS one that already stands: while the restore-owed sensor
-#                 already reads ON, that status with the snapshot still held leaves it ON (the sensor reads its own published state), so the notice is not cleared by the press and is not raised twice.
+#                 HF-4-R2 (round 3, 25 Dec 2026; widened in round 4 after review findings DEF-R2 and DEF-R3): a button pressed while a restore is owed can leave a status that starts with REJECTED and, in an
+#                 operator-decision lockout, nothing rewrites that status: a Start pressed while the lease is active (REJECTED - Free Power already active, REJECTED - Dump to Grid already active), and for Dump to Grid
+#                 a Force Restore or an Accept pressed when no operator decision is required (REJECTED - Force Restore is only available while an operator decision is required, the same for Accept Current State)
+#                 or while a restore is in progress (REJECTED - a Dump to Grid restore is in progress; wait for it to finish). A REJECTED text also appears in a normal healthy run (a Start refused for any other
+#                 reason), so on its own it NEVER starts a notice (only the three REJECTED texts named above, for 10 minutes running, do). It only KEEPS one that already stands: while the restore-owed sensor already
+#                 reads ON, any status that starts with REJECTED with the snapshot still held leaves it ON (the sensor reads its own published state), so the notice is not cleared by the press and is not raised twice.
+#                 The same goes for a link drop (DEF-R3): while the notice stands and the snapshot flag or the status reads unavailable or unknown (the link between Home Assistant and the dongle is down), the
+#                 notice STAYS: nothing is cleared and nothing is raised twice, and when the link is back the usual rules decide (the snapshot gone or a calm status clears it). An unreadable flag or status still never
+#                 STARTS a notice. The dongle's absence has its own alarm.
 #                 Stated limits: a press made inside the first 10 minutes of a stuck restore (before the notice stands) replaces the stuck status, the 10 minute count starts again and nothing is told until a
-#                 stuck status is read again; and after a Home Assistant restart the sensor starts OFF, so that text alone does not bring an old notice back.
+#                 stuck status is read again; a link drop inside those first 10 minutes does the same; and after a Home Assistant restart the sensor starts OFF, so that text alone does not bring an old notice back.
 #                 Stated limit: the dongle words REJECTED - saved snapshot pending even when only the record
 #                 clean-up of an already verified restore is pending, so a Start pressed in that window and left for 10 minutes is told as owed; the text says to look at the display.
 #                 A restore that is VERIFIED with only the dongle's own record clean-up pending (RESTORED OK ... clear pending, RESTORE VERIFIED, RECOVERY RESOLVED) is not an owed restore and raises
@@ -70,8 +76,10 @@ template:
         state: >-
           {%- set st = states('sensor.ecco_clock_dongle_free_power_status') | upper -%}
           {%- set st = '' if (st.startswith('FORCE RESTORE') and 'SUCCESS' in st) else st -%}
-          {%- set held = is_state('binary_sensor.ecco_session_outcome_free_power_restore_owed', 'on') and st.startswith('REJECTED - FREE POWER ALREADY ACTIVE') -%}
-          {{ is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'on') and (held or st.startswith(('RESTORING', 'RESTORE BLOCKED', 'RESTORE VERIFY', 'RESTORE WRITE', 'RESTORE DEFERRED', 'END DEFERRED', 'END BLOCKED', 'ACTIVATION VERIFY', 'ACTIVATION WRITE', 'OPERATOR DECISION REQUIRED', 'RECOVERY REQUIRED', 'RECOVERY BLOCKED', 'FORCE RESTORE', 'ACCEPT REFUSED', 'ACCEPT FAILED', 'START FAILED', 'REJECTED - SAVED SNAPSHOT PENDING', 'REJECTED - RECOVERY BLOCKED'))) }}
+          {%- set standing = is_state('binary_sensor.ecco_session_outcome_free_power_restore_owed', 'on') -%}
+          {%- set held = standing and st.startswith('REJECTED') -%}
+          {%- set blind = standing and (states('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid') in ['unavailable', 'unknown'] or st in ['UNAVAILABLE', 'UNKNOWN']) -%}
+          {{ blind or (is_state('binary_sensor.ecco_clock_dongle_free_power_snapshot_valid', 'on') and (held or st.startswith(('RESTORING', 'RESTORE BLOCKED', 'RESTORE VERIFY', 'RESTORE WRITE', 'RESTORE DEFERRED', 'END DEFERRED', 'END BLOCKED', 'ACTIVATION VERIFY', 'ACTIVATION WRITE', 'OPERATOR DECISION REQUIRED', 'RECOVERY REQUIRED', 'RECOVERY BLOCKED', 'FORCE RESTORE', 'ACCEPT REFUSED', 'ACCEPT FAILED', 'START FAILED', 'REJECTED - SAVED SNAPSHOT PENDING', 'REJECTED - RECOVERY BLOCKED')))) }}
         attributes:
           key: ALR_FREE_POWER_RESTORE_OWED
           level: WARN
@@ -102,8 +110,10 @@ template:
         state: >-
           {%- set st = states('sensor.ecco_clock_dongle_dump_to_grid_status') | upper -%}
           {%- set st = '' if (st.startswith('FORCE RESTORE') and 'SUCCESS' in st) else st -%}
-          {%- set held = is_state('binary_sensor.ecco_session_outcome_dump_restore_owed', 'on') and st.startswith('REJECTED - DUMP TO GRID ALREADY ACTIVE') -%}
-          {{ is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on') and (held or st.startswith(('RESTORING', 'RESTORE BLOCKED', 'RESTORE VERIFY', 'RESTORE WRITE', 'RESTORE DEFERRED', 'END DEFERRED', 'END BLOCKED', 'ACTIVATION VERIFY', 'ACTIVATION WRITE', 'OPERATOR DECISION REQUIRED', 'RECOVERY REQUIRED', 'RECOVERY BLOCKED', 'FORCE RESTORE', 'ACCEPT REFUSED', 'ACCEPT FAILED', 'START FAILED', 'REJECTED - SAVED SNAPSHOT PENDING', 'REJECTED - RECOVERY BLOCKED', 'REJECTED - ARM DUMP TO GRID RECOVERY ARM FIRST'))) }}
+          {%- set standing = is_state('binary_sensor.ecco_session_outcome_dump_restore_owed', 'on') -%}
+          {%- set held = standing and st.startswith('REJECTED') -%}
+          {%- set blind = standing and (states('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid') in ['unavailable', 'unknown'] or st in ['UNAVAILABLE', 'UNKNOWN']) -%}
+          {{ blind or (is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_snapshot_valid', 'on') and (held or st.startswith(('RESTORING', 'RESTORE BLOCKED', 'RESTORE VERIFY', 'RESTORE WRITE', 'RESTORE DEFERRED', 'END DEFERRED', 'END BLOCKED', 'ACTIVATION VERIFY', 'ACTIVATION WRITE', 'OPERATOR DECISION REQUIRED', 'RECOVERY REQUIRED', 'RECOVERY BLOCKED', 'FORCE RESTORE', 'ACCEPT REFUSED', 'ACCEPT FAILED', 'START FAILED', 'REJECTED - SAVED SNAPSHOT PENDING', 'REJECTED - RECOVERY BLOCKED', 'REJECTED - ARM DUMP TO GRID RECOVERY ARM FIRST')))) }}
         attributes:
           key: ALR_DUMP_RESTORE_OWED
           level: WARN

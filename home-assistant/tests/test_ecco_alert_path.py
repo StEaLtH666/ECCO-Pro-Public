@@ -2058,10 +2058,12 @@ T.section("14 D10: phone alarms for a Dump to Grid that did not end, a dongle lo
 DG_ACT, DG_OP, DG_SNAP = f"binary_sensor.{D}_dump_to_grid_active", f"binary_sensor.{D}_dump_to_grid_operation_in_progress", f"binary_sensor.{D}_dump_to_grid_snapshot_valid"
 FP_ACT, FP_OP, FP_SNAP = f"binary_sensor.{D}_free_power_active", f"binary_sensor.{D}_free_power_operation_in_progress", f"binary_sensor.{D}_free_power_snapshot_valid"
 DG_ENDS, TELE = f"sensor.{D}_dump_to_grid_ends_at", f"binary_sensor.{D}_telemetry_online"
-# the owner-facing texts, written here and not read from the package: plain English, ASCII, at most 200 characters, no advice to END, Force, Accept, START or raise anything
-NE_TEXT = "Dump to Grid is still running more than 15 minutes after its planned end, so its own stop has not worked. Look at the inverter display now. To stop the sale, set Zero Export in the inverter app."
-DL_TEXT = "The dongle has been lost for 5 minutes during Dump to Grid, so its own stop may not work and the sale may go on. Look at the inverter display now, or set Zero Export in the inverter app."
-NC_TEXT = "Tonight's cheap-rate charge is switched off: a stop took a Grid tick off and ECCO has not put it back. Open the Recovery panel and check the inverter display before tonight."
+# the owner-facing texts, written here and not read from the package: plain English, ASCII, at most 200 characters, no advice to END, Force, Accept, START or raise anything.
+# The wording is the build's own proposal (review round 4): it has NOT been seen or approved by the owner. It names the inverter DISPLAY and not the vendor app (the logger stick that served the app was retired, 14 Dec 2026),
+# and it names the setting (export mode, Zero Export), not a menu path (the display's menu words are not recorded in the repository).
+NE_TEXT = "Dump to Grid is still running more than 15 minutes after its planned end, so its own stop has not worked. Go to the inverter display now and set the export mode to Zero Export to stop the sale."
+DL_TEXT = "The dongle has been lost for 5 minutes during Dump to Grid, so its own stop may not work and the sale may go on. Go to the inverter display now and set the export mode to Zero Export."
+NC_TEXT = "A Grid charge tick is still switched off after a stop, so tonight's cheap-rate charge may not run. Open the Recovery panel and check the inverter display before tonight."
 for _k, _x in (("ALR_DUMP_NOT_ENDED", NE_TEXT), ("ALR_DUMP_DONGLE_LOST", DL_TEXT), ("ALR_NIGHT_CHARGE_OFF", NC_TEXT)):
     check(f"D10: the text of {_k} is plain ASCII within 200 characters and advises no END, Force, Accept, START or raising", W.text_problems(_x) == [], str(W.text_problems(_x)))
 check("D10: nothing here lowers or replaces an existing level: the 5 minute WARN ALR_DUMP_OVERDUE is not defined in this package (it stays in its own file) and the ALARM ALR_BASELINE_TICK_OVERDUE is still an ALARM",
@@ -2090,7 +2092,7 @@ done(s)
 s = aw()
 dump_not_ended_drive(960)(s)
 s.advance(0.5)
-check("D10: ALR_DUMP_NOT_ENDED carries the owner-approved text word for word and is an ALARM with a critical push", [e["text"] for e in ev(s, "ALR_DUMP_NOT_ENDED", "RAISE")] == [NE_TEXT]
+check("D10: ALR_DUMP_NOT_ENDED carries the agreed text word for word and is an ALARM with a critical push", [e["text"] for e in ev(s, "ALR_DUMP_NOT_ENDED", "RAISE")] == [NE_TEXT]
       and any("DUMP_NOT_ENDED" in c[3].get("title", "") for c in pushes(s, "critical")), str([e["text"] for e in ev(s, "ALR_DUMP_NOT_ENDED")]))
 s.advance(130)
 dump_not_ended_drive(1200)(s)
@@ -2205,7 +2207,7 @@ n_first = len(ev(s, "ALR_BASELINE_TICK_OVERDUE", "RAISE"))
 check("D10: the existing ALARM ALR_BASELINE_TICK_OVERDUE still rings at once and the night-charge alarm waits for 10 minutes", n_first == 1 and ev(s, "ALR_NIGHT_CHARGE_OFF") == [], f"{n_first} {ev(s, 'ALR_NIGHT_CHARGE_OFF')}")
 s.advance(2 * 60)
 got = ev(s, "ALR_NIGHT_CHARGE_OFF", "RAISE")
-check("D10: after 10 minutes with the flag on in the afternoon ALR_NIGHT_CHARGE_OFF is raised ONCE as an ALARM with the owner-approved text, a critical push and the hazard latch",
+check("D10: after 10 minutes with the flag on in the afternoon ALR_NIGHT_CHARGE_OFF is raised ONCE as an ALARM with the agreed text, a critical push and the hazard latch",
       len(got) == 1 and got[0]["level"] == "ALARM" and got[0]["text"] == NC_TEXT and latches(s)["hazard"] == "on" and any("NIGHT_CHARGE_OFF" in c[3].get("title", "") for c in pushes(s, "critical")), str(got[:1]))
 check("D10: the baseline alarm is unchanged: still one RAISE, level ALARM, its own text, recovery latch", len(ev(s, "ALR_BASELINE_TICK_OVERDUE", "RAISE")) == 1 and ev(s, "ALR_BASELINE_TICK_OVERDUE", "RAISE")[0]["level"] == "ALARM"
       and ev(s, "ALR_BASELINE_TICK_OVERDUE", "RAISE")[0]["text"] == CONTRACT["ALR_BASELINE_TICK_OVERDUE"][1] and latches(s)["recovery"] == "on")
@@ -2250,7 +2252,7 @@ s.advance(4 * 60 + 50)
 check("D10: the dongle lost during a Dump raises nothing from this alarm before 5 minutes", ev(s, "ALR_DUMP_DONGLE_LOST") == [], str(ev(s, "ALR_DUMP_DONGLE_LOST")))
 s.advance(30)
 got = ev(s, "ALR_DUMP_DONGLE_LOST", "RAISE")
-check("D10: after 5 minutes it raises ONE ALARM with the owner-approved text, a critical push, a notice and the hazard latch", len(got) == 1 and got[0]["level"] == "ALARM" and got[0]["text"] == DL_TEXT
+check("D10: after 5 minutes it raises ONE ALARM with the agreed text, a critical push, a notice and the hazard latch", len(got) == 1 and got[0]["level"] == "ALARM" and got[0]["text"] == DL_TEXT
       and any("DUMP_DONGLE_LOST" in c[3].get("title", "") for c in pushes(s, "critical")) and notice(s, "ALR_DUMP_DONGLE_LOST") is not None and latches(s)["hazard"] == "on", str(got[:1]))
 check("D10: the generic dongle alarm after 60 s is unchanged (this one is in addition to it)", len(ev(s, "ALR_DONGLE_UNAVAILABLE", "RAISE")) == 1 and ev(s, "ALR_DONGLE_UNAVAILABLE", "RAISE")[0]["level"] == "ALARM")
 s.advance(600)
@@ -2283,6 +2285,42 @@ s.set_state(TELE, "off")                     # the dongle is alive but cannot re
 s.advance(5 * 60 + 10)
 check("D10: telemetry off while a Dump flag reads on raises it after 5 minutes", len(ev(s, "ALR_DUMP_DONGLE_LOST", "RAISE")) == 1, str(ev(s, "ALR_DUMP_DONGLE_LOST")))
 done(s)
+# DEF-R4: only the telemetry flag goes unavailable (no Dump flag changes: they all keep their readings, a Dump flag still reads on): the telemetry_gone trigger alone starts the 5 minutes
+s = dgl_world()
+s.set_state(TELE, "unavailable")
+s.advance(4 * 60 + 50)
+check("D10: telemetry going unavailable ALONE while a Dump flag reads on raises nothing from this alarm before 5 minutes", ev(s, "ALR_DUMP_DONGLE_LOST") == [], str(ev(s, "ALR_DUMP_DONGLE_LOST")))
+s.advance(30)
+got = ev(s, "ALR_DUMP_DONGLE_LOST", "RAISE")
+check("D10: and it raises ONE ALARM after 5 minutes (the telemetry_gone trigger)", len(got) == 1 and got[0]["level"] == "ALARM" and got[0]["text"] == DL_TEXT and latches(s)["hazard"] == "on", str(got[:1]))
+done(s)
+
+
+def _dgl_tele_alone(docs=None):
+    """The same case on a copy of the packages: how many ALR_DUMP_DONGLE_LOST raises after 5 minutes of telemetry unavailable alone."""
+    s = aw_at(W.START, docs)
+    s.advance(65)
+    for e, v in ((DG_ACT, "on"), (DG_OP, "off"), (DG_SNAP, "off"), (FP_ACT, "off"), (FP_OP, "off"), (FP_SNAP, "off")):
+        s.set_state(e, v)
+    s.advance(5)
+    s.set_state(TELE, "unavailable")
+    s.advance(5 * 60 + 10)
+    n = len(ev(s, "ALR_DUMP_DONGLE_LOST", "RAISE"))
+    done(s)
+    return n
+
+
+def _mut_no_telemetry_gone():
+    d = copy.deepcopy(DOCS["ecco_alerts"])
+    a = next(x for x in d["automation"] if x["id"] == "ecco_alert_dump_dongle_lost")
+    before = len(a["triggers"])
+    a["triggers"] = [x for x in a["triggers"] if x.get("id") != "telemetry_gone"]
+    assert len(a["triggers"]) == before - 1
+    return {"ecco_alerts": d}
+
+
+_tele_real, _tele_mut = _dgl_tele_alone(), _dgl_tele_alone(_mut_no_telemetry_gone())
+check("D10 negative control: the telemetry-alone case DISCRIMINATES (one raise on the package, none when the telemetry_gone trigger is removed)", _tele_real == 1 and _tele_mut == 0, f"{_tele_real} {_tele_mut}")
 s = aws()
 for e in (DG_ACT, DG_OP, DG_SNAP, FP_ACT, FP_OP, FP_SNAP):
     s.set_state(e, "off")
