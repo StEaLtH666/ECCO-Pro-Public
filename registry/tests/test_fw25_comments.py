@@ -11,7 +11,9 @@ THE TEST: reads the firmware YAML and the runtime header as text (no compile, no
     constants kTargetStopWaitS and kTargetHoldMaxTicks (and 16 ticks of 15 s = 4 minutes);
   - the comment above the request of the re-raise still says "otherwise nothing is asked this tick" or lacks the FW-R9 sentence;
   - the FW-R3 bullet of the header block ends in "no request." or lacks FW-R9, or the line on the not stable case lacks "(and a step can be made)";
-  - the comment of r1_target_stop_mark does not mention the 60 s event of FW-R10.
+  - the comment of r1_target_stop_mark does not mention the 60 s event of FW-R10;
+  - the comment of the constant kTargetStopWaitS (header) lacks 'for one continuous stay at the target' or 'kTargetHoldMaxTicks lease ticks per lease', or still says 'from the first second the target was seen'
+    (review P96FW-2: that count was replaced by the count of one continuous stay, and the lease total is kTargetHoldMaxTicks lease ticks).
 Each check is proved by a broken copy (the old wording put back). Reads files only.
 """
 from __future__ import annotations
@@ -83,6 +85,16 @@ def comment_problems(header: str, yaml: str) -> list[str]:
         bad.append("the FW-R3 bullet lacks the FW-R9 sentence")
     if "Not stable yet (and a step can be made): no request is made at all (0)" not in squash(between(header, "// Not stable", "// FW-R9 (review")):
         bad.append("the not-stable line does not say '(and a step can be made)'")
+    const_line = next((ln for ln in header.split("\n") if ln.startswith("constexpr uint32_t kTargetStopWaitS")), "")
+    const_comment = squash("//" + const_line.split("//", 1)[1]) if "//" in const_line else ""
+    if not const_comment:
+        bad.append("the comment of the constant kTargetStopWaitS was not found")
+    if "for at most this long for one continuous stay at the target" not in const_comment:
+        bad.append("the comment of kTargetStopWaitS does not say 'for at most this long for one continuous stay at the target'")
+    if "for at most kTargetHoldMaxTicks lease ticks per lease" not in const_comment:
+        bad.append("the comment of kTargetStopWaitS does not say 'for at most kTargetHoldMaxTicks lease ticks per lease'")
+    if "from the first second the target was seen" in const_comment:
+        bad.append("the comment of kTargetStopWaitS still counts 'from the first second the target was seen'")
     mark = squash(between(header, "// The lease tick has just read the battery at the plan target", "inline void r1_target_stop_mark"))
     if "NOT_VERIFIED event when the stay is already 60 s old (FW-R10)" not in mark:
         bad.append("the comment of r1_target_stop_mark does not mention the 60 s event (FW-R10)")
@@ -114,6 +126,10 @@ def main() -> None:
     copies.append(("the not-stable line as before round 4", h, yaml))
     h = header.replace("write the NOT_VERIFIED event when the stay is already 60 s old\n// (FW-R10) and note", "note", 1)
     copies.append(("the comment of the mark without the 60 s event", h, yaml))
+    h = header.replace("for one continuous stay at the target (the clock restarts when the reading leaves the target) and for at most kTargetHoldMaxTicks lease ticks per lease, while", "(from the first second the target was seen) while", 1)
+    copies.append(("the comment of kTargetStopWaitS as before (from the first second the target was seen)", h, yaml))
+    h = header.replace("and for at most kTargetHoldMaxTicks lease ticks per lease", "and for ever", 1)
+    copies.append(("the comment of kTargetStopWaitS without the lease total", h, yaml))
     for name, h, y in copies:
         check(f"caught: {name}", (h, y) != (header, yaml) and bool(comment_problems(h, y)))
     CHK.finish("fw25 FW-R12: the comments say what the code now does")

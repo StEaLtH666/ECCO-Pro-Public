@@ -246,7 +246,7 @@ constexpr uint32_t kBtVerifyGapMs = 2000;  // the verifying read comes at least 
 constexpr uint32_t kSlotDueSoonS = 300;    // a slot that starts within this many seconds is not re-ticked
 constexpr uint32_t kSecsUnknown = 0xFFFFFFFFu;
 constexpr uint32_t kTargetStopDebounceS = 20;  // the plan target must be met this long before the planned stop is asked (a single stray SOC frame never stops the charge)
-constexpr uint32_t kTargetStopWaitS = 60;      // fw25 (D7): the lease holds its target-reached end for at most this long (from the first second the target was seen) while the planned stop is asked and verified
+constexpr uint32_t kTargetStopWaitS = 60;      // fw25 (D7): the lease holds its target-reached end for at most this long for one continuous stay at the target (the clock restarts when the reading leaves the target) and for at most kTargetHoldMaxTicks lease ticks per lease, while the planned stop is asked and verified
 enum BtPhase : uint8_t { BT_IDLE = 0, BT_READ_A = 1, BT_READ_SRC = 2, BT_GATE = 3, BT_WRITE = 4, BT_VERIFY = 5 };
 struct BaselineTick {
   uint8_t phase = BT_IDLE;
