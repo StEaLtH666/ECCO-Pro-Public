@@ -233,6 +233,7 @@ export const BLOCKER_TEXT = Object.freeze({
   OWNER_NOT_PRESENT: 'no commissioning session is open',
   UNATTENDED_NOT_ALLOWED: 'unattended charging is not allowed yet',
   ALERT_DRILL_STALE: 'the alert drill is more than 30 days old',
+  RESTORE_MODE_NOT_FULL: 'the dongle restore mode is not FULL (set it to FULL in the Recovery panel)',
   OUTSIDE_WINDOW: 'it is outside the charging window',
 });
 export const blockerText = (t) => BLOCKER_TEXT[t] || `condition ${clean(t, 40)}`;

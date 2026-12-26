@@ -318,6 +318,7 @@ export const BLOCKER_WORDS: Readonly<Record<string, string>> = Object.freeze({
   OWNER_NOT_PRESENT: "no commissioning session is open",
   UNATTENDED_NOT_ALLOWED: "unattended charging is not allowed yet",
   ALERT_DRILL_STALE: "the alert drill is more than 30 days old",
+  RESTORE_MODE_NOT_FULL: "the dongle restore mode is not FULL (set it to FULL in the Recovery panel)",
   OUTSIDE_WINDOW: "it is outside the charging window",
 });
 export const BLOCKER_UNKNOWN = "a start condition is not met";
@@ -349,6 +350,7 @@ export const NEED_WORDS: Readonly<Record<string, string>> = Object.freeze({
   OWNER_NOT_PRESENT: "a commissioning session opened by you",
   UNATTENDED_NOT_ALLOWED: "unattended charging allowed by you",
   ALERT_DRILL_STALE: "an alert drill within the last 30 days",
+  RESTORE_MODE_NOT_FULL: "the dongle restore mode set to FULL",
   OUTSIDE_WINDOW: "to be inside the charging window",
 });
 export const NEED_PLAN_WORDS: Readonly<Record<string, string>> = Object.freeze({
