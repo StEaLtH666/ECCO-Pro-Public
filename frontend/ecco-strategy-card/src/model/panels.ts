@@ -189,9 +189,10 @@ export function classifyResult(text: string): ResultClass {
  * The window the nightly start last attempted: its start as epoch seconds, read as the local time of the window. Null when it is not a number. `recent` is true only when that
  * start falls in LAST NIGHT: from 18:00 the evening before to 08:00 this morning (the night under way, when it is not yet 08:00). A start from the night before that, or from a
  * daytime window, is not last night's, so a night with no attempt is never told with the previous night's result. `later` is true when the attempt is for a window that began after
- * last night ended (a daytime or evening window of today, already begun): the record then belongs to that window and last night's result is gone.
+ * last night ended (a daytime or evening window of today, already begun): the record then belongs to that window and last night's result is gone. `ageMin` is the whole minutes
+ * since that window began (null while it has not begun): the pending text ASKED is an attempt under way only while an answer can still arrive (see ASK_ANSWER_WITHIN_MIN).
  */
-export function attemptedWindow(text: string | null, nowMs: number, tz: string): { clock: string; recent: boolean; later: boolean } | null {
+export function attemptedWindow(text: string | null, nowMs: number, tz: string): { clock: string; recent: boolean; later: boolean; ageMin: number | null } | null {
   if (text === null) return null;
   const t = text.trim();
   if (!/^\d{9,11}$/.test(t)) return null;
@@ -202,8 +203,15 @@ export function attemptedWindow(text: string | null, nowMs: number, tz: string):
   const abs = absMinute(at.key, at.minute);
   const recent = dn !== null && abs !== null && abs >= (dn - 1) * DAY_MIN + 18 * 60 && abs < dn * DAY_MIN + 8 * 60 && ms <= nowMs;
   const later = dn !== null && abs !== null && abs >= dn * DAY_MIN + 8 * 60 && ms <= nowMs;
-  return { clock: fmtClock(ms, tz), recent, later };
+  return { clock: fmtClock(ms, tz), recent, later, ageMin: ms <= nowMs ? Math.floor((nowMs - ms) / 60000) : null };
 }
+
+/**
+ * How long after its window began an attempt can still be waiting for its answer, in minutes. The nightly start asks at the window start plus the owner's start delay (the package
+ * accepts 0 to 60 minutes) and its own run, with the one retry, is over 660 seconds (11 minutes) after the due time: 71 minutes, and a margin to 75. Display only: this decides
+ * whether the card says "waiting" or "no answer recorded"; it never starts, stops or changes anything, and the package keeps its own bounds.
+ */
+export const ASK_ANSWER_WITHIN_MIN = 75;
 
 export function buildMorning(i: MorningInput): MorningModel {
   const T = COPY.morning;
@@ -216,6 +224,7 @@ export function buildMorning(i: MorningInput): MorningModel {
   const cls = resultText !== null && resultText.trim() !== "" ? classifyResult(resultText) : null;
   // "last night" is claimed only from a window that was attempted in last night (18:00 the evening before to 08:00 this morning): an older result never reads as last night's
   const recent = attempt !== null && attempt.recent;
+  const askedUnderWay = recent && cls !== null && cls.kind === "pending" && attempt !== null && attempt.ageMin !== null && attempt.ageMin <= ASK_ANSWER_WITHIN_MIN;
   const unreadableRead = (r: ReturnType<typeof readEntity> | null): boolean => r !== null && r.status !== "ok" && r.status !== "empty";
   const unknown: MorningModel["who"] = { kind: "unknown", word: T.whoWords.unknown };
   let headline: string;
@@ -237,8 +246,8 @@ export function buildMorning(i: MorningInput): MorningModel {
     headline = T.headlineNotStarted;
     who = cls.notBySchedule ? unknown : { kind: "inverter", word: T.whoWords.inverter };
   } else if (cls && recent && cls.kind === "pending") {
-    // ECCO's request is recorded but its answer is not: nothing says the charge was started, or not
-    headline = T.headlineAsked;
+    // ECCO's request is recorded but its answer is not: nothing says the charge was started, or not. Inside the answer time it is an attempt under way, after it no answer came.
+    headline = askedUnderWay ? T.headlineAskedNow : T.headlineAsked;
     who = unknown;
   } else if (cls && recent) {
     headline = T.headlineUnreadable;
@@ -270,7 +279,7 @@ export function buildMorning(i: MorningInput): MorningModel {
     eyebrow: fill(T.eyebrow, { date: dayLabel(i.todayKey) }),
     headline,
     who,
-    resultLine: cls && recent ? cls.line : null,
+    resultLine: cls && recent ? (askedUnderWay ? T.resultAskedNow : cls.line) : null,
     tiles,
     note: T.sinceMidnightNote,
   };

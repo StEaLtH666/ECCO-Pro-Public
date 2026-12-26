@@ -229,6 +229,7 @@ export const COPY = {
     headlineNotStarted: "ECCO did not start Gentle last night.",
     headlineNoRecord: "No Gentle start was recorded for last night.",
     headlineAsked: "ECCO asked Gentle to start last night, but no answer was recorded.",
+    headlineAskedNow: "ECCO has asked Gentle to start and is waiting for the answer.",
     headlineReplaced: "A later window has replaced last night's record, so last night's result is not known.",
     headlineRunning: "Gentle is still running.",
     headlineUnreadable: "Last night's result cannot be read.",
@@ -249,6 +250,7 @@ export const COPY = {
     resultSkipped: "Gentle was not started: {why}",
     resultSkippedNoWhy: "Gentle was not started.",
     resultAsked: "ECCO asked, but no answer was recorded.",
+    resultAskedNow: "ECCO has asked. The answer is not recorded yet.",
     resultOther: "Last result: {text}",
   },
 

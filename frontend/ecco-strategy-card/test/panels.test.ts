@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { productionViolations } from "../../ecco-design/src/wording.ts";
 import { COPY } from "../src/copy.ts";
 import { normaliseConfig, ROAD_FEATURES, VIEWS } from "../src/config.ts";
-import { attemptedWindow, classifyResult, gentleNow } from "../src/model/panels.ts";
+import { ASK_ANSWER_WITHIN_MIN, attemptedWindow, classifyResult, gentleNow } from "../src/model/panels.ts";
 import type { RoadInput } from "../src/model/panels.ts";
 import { renderCard } from "../src/view/dock.ts";
 import { ENTITIES, NOW, SLUG, baseStates, config, model, richAdvice, s, statesWith, templateToString, textNodes, textOf } from "./support.ts";
@@ -230,8 +230,8 @@ test("Morning report: classifyResult and attemptedWindow", () => {
   assert.match(classifyResult("SKIPPED MISSED - It was late").line, /^Gentle was not started: It was late\.$/);
   assert.equal(attemptedWindow(null, NOW, "Europe/London"), null);
   assert.equal(attemptedWindow("soon", NOW, "Europe/London"), null);
-  assert.deepEqual(attemptedWindow(AT_NIGHT, NOW, "Europe/London"), { clock: "00:30", recent: true, later: false });
-  assert.deepEqual(attemptedWindow(epoch("2030-01-10T00:30:00Z"), NOW, "Europe/London"), { clock: "00:30", recent: false, later: false });
+  assert.deepEqual(attemptedWindow(AT_NIGHT, NOW, "Europe/London"), { clock: "00:30", recent: true, later: false, ageMin: 100 });
+  assert.deepEqual(attemptedWindow(epoch("2030-01-10T00:30:00Z"), NOW, "Europe/London"), { clock: "00:30", recent: false, later: false, ageMin: 8740 });
   // the night before last is not last night's, even though it is inside 36 hours (now is 07:00: last night's window is 6.5 hours back, the one before 30.5)
   const seven = Date.parse("2030-01-16T07:00:00Z");
   assert.equal(attemptedWindow(epoch("2030-01-16T00:30:00Z"), seven, "Europe/London")?.recent, true);
@@ -247,7 +247,7 @@ test("Morning report: classifyResult and attemptedWindow", () => {
   assert.equal(attemptedWindow(epoch("2030-01-17T00:30:00Z"), NOW, "Europe/London")?.recent, false, "a window in the future is not last night");
   // a window that began after last night ended (08:00 or later today) is a later window, never last night's; one still in the future is neither
   const noon = Date.parse("2030-01-16T14:00:00Z");
-  assert.deepEqual(attemptedWindow(epoch("2030-01-16T12:00:00Z"), noon, "Europe/London"), { clock: "12:00", recent: false, later: true });
+  assert.deepEqual(attemptedWindow(epoch("2030-01-16T12:00:00Z"), noon, "Europe/London"), { clock: "12:00", recent: false, later: true, ageMin: 120 });
   assert.equal(attemptedWindow(epoch("2030-01-16T08:00:00Z"), noon, "Europe/London")?.later, true);
   assert.equal(attemptedWindow(epoch("2030-01-16T07:59:00Z"), noon, "Europe/London")?.later, false);
   assert.equal(attemptedWindow(epoch("2030-01-16T16:00:00Z"), noon, "Europe/London")?.later, false, "a window that has not begun is not later yet");
@@ -334,6 +334,45 @@ test("Morning report: the pending text says ECCO asked and nothing more, and an 
   const old = morning({ [NIGHTLY.nightly_last_result]: s("ASKED - waiting for the answer"), [NIGHTLY.nightly_last_attempt]: s(epoch("2030-01-13T00:30:00Z")) });
   assert.equal(old.headline, COPY.morning.headlineNoRecord);
   assert.equal(old.resultLine, null);
+});
+
+test("Morning report: ASKED inside the answer time is an attempt under way; after it no answer came; either way it is never a start and never last night's start", () => {
+  const ASKED = "ASKED - waiting for the answer";
+  const unknown = { kind: "unknown", word: COPY.morning.whoWords.unknown };
+  const at = (iso: string, attempt = AT_NIGHT) => morning({ [NIGHTLY.nightly_last_result]: s(ASKED), [NIGHTLY.nightly_last_attempt]: s(attempt) }, cfg("morning"), Date.parse(iso));
+  // 10 minutes after the window began: under way
+  const under = at("2030-01-16T00:40:00Z");
+  assert.equal(under.headline, COPY.morning.headlineAskedNow);
+  assert.equal(under.resultLine, COPY.morning.resultAskedNow);
+  assert.deepEqual(under.who, unknown);
+  assert.match(under.headline, /waiting for the answer/);
+  assert.doesNotMatch(`${under.headline} ${under.resultLine}`, /started Gentle|was not started|inverter|no answer was recorded/i, "an attempt under way claims nothing yet");
+  // the edge: exactly the answer time is still under way, one minute more is not
+  const edgeMs = Date.parse("2030-01-16T00:30:00Z") + ASK_ANSWER_WITHIN_MIN * 60000;
+  assert.equal(at(new Date(edgeMs).toISOString()).headline, COPY.morning.headlineAskedNow);
+  assert.equal(at(new Date(edgeMs + 60000).toISOString()).headline, COPY.morning.headlineAsked);
+  assert.equal(at(new Date(edgeMs + 60000).toISOString()).resultLine, COPY.morning.resultAsked);
+  // the answer time covers the longest start delay the package takes (60 minutes) and its own run (11 minutes)
+  assert.ok(ASK_ANSWER_WITHIN_MIN >= 60 + 11);
+  // the morning after: no answer was recorded, still nobody is named and nothing is credited
+  const next = at("2030-01-16T07:00:00Z");
+  assert.equal(next.headline, COPY.morning.headlineAsked);
+  assert.deepEqual(next.who, unknown);
+  // a window that has not begun yet is not an attempt under way and not last night's
+  const future = at("2030-01-16T00:10:00Z");
+  assert.equal(future.headline, COPY.morning.headlineNoRecord);
+  assert.equal(future.resultLine, null);
+  // the pending text is never a start: with ECCO's own earlier STARTED text gone, no case names ECCO as the one who started it
+  for (const iso of ["2030-01-16T00:31:00Z", "2030-01-16T01:30:00Z", "2030-01-16T05:00:00Z", "2030-01-16T07:59:00Z"]) {
+    const p = at(iso);
+    assert.notEqual(p.who.kind, "ecco", iso);
+    assert.notEqual(p.headline, COPY.morning.headlineRan, iso);
+  }
+  // under way, rendered: no control, clean Production wording
+  const c = cfg("morning");
+  const r = render(model({ ...baseStates(Date.parse("2030-01-16T00:40:00Z")), ...READY, [NIGHTLY.nightly_last_result]: s(ASKED), [NIGHTLY.nightly_last_attempt]: s(AT_NIGHT) }, c, Date.parse("2030-01-16T00:40:00Z")), c);
+  assert.match(r.text, /waiting for the answer/);
+  lintAll("asked under way", r);
 });
 
 test("Morning report: the inverter's own schedule is named only when nothing else explains the night", () => {
