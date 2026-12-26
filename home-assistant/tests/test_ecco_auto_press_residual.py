@@ -936,6 +936,8 @@ r = late_buttons_notice()
 check("[SF2-R4] ECCO's own run, the buttons back 150 s after the link, an Off: the notice says ECCO cannot prove yet and looks again every minute (it does NOT say it will not press End), and End IS pressed once afterwards, the run is over",
       "cannot prove yet" in r["text"] and "looks again every minute" in r["text"] and "will not press" not in r["text"] and "leaves this run alone" not in r["text"] and len(r["after"]) == 1 and r["active"] == "off" and "STARTED" in r["hist"] and not r["notes"],
       f"{r['text'][:90]} {r['after']} {r['active']} {r['hist']}")
+check("[RSF3-5, D-10(c)] both notices say that the dongle's own timer, dead-man switch and import ceiling guard still protect this run whoever started it",
+      all("its dead-man switch (a safety stop that works by itself when contact is lost) and its import ceiling guard still protect this run, whoever started it" in x for x in (r["text"], FOREIGN_NOTICE)), r["text"][:160])
 check("[SF2-R4] both notices say the dead-man switch in plain words, name the End button, and the second one lists no unreadable start button as a reason ECCO will never press End",
       all("dead-man switch (a safety stop that works by itself when contact is lost)" in x and "END FREE POWER - RESTORE NOW" in x for x in (r["text"], FOREIGN_NOTICE)) and "never" not in r["text"], r["text"][:120])
 
@@ -1186,6 +1188,8 @@ def case_r1(pk, bad):
         bad.append("SF2-R1 the owner's press is not written down at the press")
     elif "leaves this run alone" not in notice_text(r["w"]):
         bad.append("SF2-R4 the notice of a run with a standing note does not say that ECCO leaves it alone")
+    elif "import ceiling guard still protect this run, whoever started it" not in notice_text(r["w"]):
+        bad.append("RSF3-5 the notice of a run ECCO leaves alone does not say that the dongle's protections still hold")
 
 
 def case_ctl(pk, bad):
@@ -1204,6 +1208,8 @@ def case_r4(pk, bad):
     r = late_buttons_notice(pk=pk)
     if "cannot prove yet" not in r["text"] or "will not press" in r["text"] or len(r["after"]) != 1:
         bad.append("SF2-R4 the notice of a run ECCO may still end says that it will not press End")
+    elif "import ceiling guard still protect this run, whoever started it" not in r["text"]:
+        bad.append("RSF3-5 the notice of a run ECCO cannot prove yet does not say that the dongle's protections still hold")
 
 
 def case_nd(pk, bad):
@@ -1355,6 +1361,8 @@ GM = [
     ("the BOOKED branch is not tried again at the minute tick (RSF3-2)", "(b_status == 'STARTING' or booked_cand) and not foreign_seen and trigger.id", "b_status == 'STARTING' and not foreign_seen and trigger.id", ("bkctl",)),
     ("the notice does not cover a BOOKED booking (RSF3-2)", "and in_window and (b_status == 'STARTING' or booked_cand) and not mark_any and age >= 60", "and in_window and b_status == 'STARTING' and not mark_any and age >= 60", ("bk",)),
     ("a BOOKED booking whose origin record is not the arranger's is a candidate (RSF3-2)", "booked_cand: \"{{ b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto }}\"", "booked_cand: \"{{ b_status == 'BOOKED' and nowt <= b_start + 900 }}\"", ("bko",)),
+    ("the notice of a run ECCO leaves alone has no sentence about the dongle's protections (RSF3-5)", "and its import ceiling guard still protect this run, whoever started it; its timer", "and its restore still end it; its timer", ("r1",)),
+    ("the notice of a run ECCO cannot prove yet has no sentence about the dongle's protections (RSF3-5)", "and its import ceiling guard still protect this run, whoever started it, and its timer", "and its restore still end it, and its timer", ("r4",)),
     ("the notice always says that ECCO leaves the run alone (SF2-R4)", "{%- if foreign_seen or foreign_now -%}", "{%- if true -%}", ("r4",)),
     ("the notice never says that ECCO leaves the run alone (SF2-R4)", "{%- if foreign_seen or foreign_now -%}", "{%- if false -%}", ("r1",)),
 ]

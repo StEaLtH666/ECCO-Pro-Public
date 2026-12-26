@@ -259,13 +259,13 @@ automation:
                   message: >-
                     {%- if foreign_seen or foreign_now -%}
                     A Free Power run is going on that was started with a press of the start button that was not ECCO's own start script's (for example your own start after ECCO's automatic start failed). ECCO leaves this run alone:
-                    it will not press END FREE POWER - RESTORE NOW for it, whatever you change (the permission, a hold or a setting). The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact
-                    is lost) and its restore still end the run by themselves. If this run should be ended now, use END FREE POWER - RESTORE NOW yourself.
+                    it will not press END FREE POWER - RESTORE NOW for it, whatever you change (the permission, a hold or a setting). The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its import ceiling guard still protect this run, whoever started it; its timer and its restore still end it by themselves.
+                    If this run should be ended now, use END FREE POWER - RESTORE NOW yourself.
                     {%- else -%}
                     A Free Power run is going on and ECCO cannot prove yet that it started it. ECCO looks again every minute and presses END FREE POWER - RESTORE NOW for it only if it can then prove that the run is its own and a
                     reason to stop exists (the permission is off or suspended, a hold is set, a setting the run needs is lost, the price is no longer free or the end time does not match). This happens, for example, when the start
-                    button's time cannot be read just now (after a restart or a lost link). The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its restore still end the run
-                    by themselves. If you want this run ended now, use END FREE POWER - RESTORE NOW yourself.
+                    button's time cannot be read just now (after a restart or a lost link). The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its import ceiling guard still protect this run, whoever started it, and its timer and its restore still end it by themselves.
+                    If you want this run ended now, use END FREE POWER - RESTORE NOW yourself.
                     {%- endif -%}
       - variables:
           mine: "{{ states('input_text.ecco_auto_booking_free_power').startswith('STARTED;') and in_window }}"
