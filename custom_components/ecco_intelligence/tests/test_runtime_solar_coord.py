@@ -13,6 +13,8 @@ temporary directory, no Home Assistant.
       day the cycle names (never one guessed from the clock), the provider's switch in the engine and its removal
   [7] round 3 review: what counts as a measured day (SC-5, SC-6), only finished days and a cache that sees a new grade (SC-7), the forecast age is
       the oldest source (SC-2), a grade is retried while the actual day is missing (SC-8)
+  [8] round 4, R3B-SC-2: a state's write time is weak proof of a fresh forecast; the weakness is shown in the trust verdict's notes and in the diagnostics
+      (never hidden, never changing the label), and a source with the provider's own fetch time is not named
 """
 
 from __future__ import annotations
@@ -570,6 +572,48 @@ with tempfile.TemporaryDirectory() as d:
     check("SC-2: when the other source is refreshed too the age is the older of the two (15 hours)", abs(dd3.forecast_age_h - 15.0) < 1e-6)
     dd4 = SC.StoredTrust(store, SC.ForecastMap(fm.sources, fx.SOURCE_B), TZ).decision(inp7, date(2030, 8, 25), now2)
     check("a decision day with no forecast of the planning source has no age at all (not supplied)", dd4.forecast_age_h is None and dd4.sources_kwh == ())
+
+    # R3B-SC-2: the write time of a state is weak proof of a fresh forecast; the weakness is part of the trust output
+    section("[8] R3B-SC-2: the weak proof of a fresh forecast is shown, not hidden")
+    A_, B_ = fm.sources
+    check("a source with no fetched attribute has the weak proof (the state's write time), one with it has the provider's own time",
+          SC.proof_kind(A_) == SC.PROOF_STATE_WRITE and SC.proof_kind(B_) == SC.PROOF_STATE_WRITE and SC.proof_kind(SC.ForecastSource("forecast_a", "sensor.test_forecast_a", "detailedForecast", "solcast_periods", "last_fetch")) == SC.PROOF_PROVIDER
+          and SC.PROOF_STATE_WRITE != SC.PROOF_PROVIDER)
+    vw = prov7(inp7, day2)
+    weak_notes = [n for n in vw.notes if n.startswith(SC.WEAK_PROOF_CODE)]
+    check("both sources count for the decision day and rely on the state's write time only: ONE note names both, says why it is weak and what to do, and there is no entity id in it",
+          len(weak_notes) == 1 and "forecast_a" in weak_notes[0] and "forecast_b" in weak_notes[0] and "fetched_attribute" in weak_notes[0] and "sensor." not in weak_notes[0]
+          and prov7.weak_sources == ("forecast_a", "forecast_b"), str(vw.notes))
+    fm_strong = SC.ForecastMap(tuple(SC.ForecastSource(s.name, s.entity, s.attribute, s.fmt, "last_fetch") for s in fm.sources), fm.planning)
+    prov_s = SC.StoredTrust(store, fm_strong, TZ, lookback_days=4)
+    vs = prov_s(inp7, day2)
+    check("with the provider's own fetch time named for both sources nothing is weak: no note, and the verdict is the same in every other respect (the note never changes the label or a blocker)",
+          not any(n.startswith(SC.WEAK_PROOF_CODE) for n in vs.notes) and prov_s.weak_sources == () and vs.label == vw.label and vs.failed == vw.failed and vs.not_proven == vw.not_proven
+          and vs.first_blocker == vw.first_blocker and vs.first_blocker_text == vw.first_blocker_text and vs.criteria == vw.criteria and vw.notes == vs.notes + (weak_notes[0],), str((vs.notes, vw.notes)))
+    fm_mixed = SC.ForecastMap((SC.ForecastSource(A_.name, A_.entity, A_.attribute, A_.fmt, "last_fetch"), B_), fm.planning)
+    prov_m = SC.StoredTrust(store, fm_mixed, TZ, lookback_days=4)
+    vm = prov_m(inp7, day2)
+    note_m = [n for n in vm.notes if n.startswith(SC.WEAK_PROOF_CODE)]
+    check("with only one source on the provider's own time, only the other is named", prov_m.weak_sources == ("forecast_b",) and len(note_m) == 1 and "forecast_b" in note_m[0] and "forecast_a" not in note_m[0], str(note_m))
+    v_nofc = prov7(inp7, date(2030, 8, 25))
+    check("a decision day on which no source has a forecast has nothing that counts, so nothing is named", prov7.weak_sources == () and not any(n.startswith(SC.WEAK_PROOF_CODE) for n in v_nofc.notes))
+    v_noday = prov7(inp7)
+    check("a call that names no day says NOT_HIGH and names nothing", v_noday.label == ST.NOT_HIGH and prov7.weak_sources == () and not any(n.startswith(SC.WEAK_PROOF_CODE) for n in v_noday.notes))
+    co8 = SC.Coordination(store=store, tz_name=TZ, record=True, plan=False, strict=True, forecast_map=fm_mixed, provider=prov_m)
+    d8 = co8.diagnostics()
+    check("the diagnostics show, for every source, which proof of freshness it has, and which sources the last strict verdict named as weak (names and codes only)",
+          d8["forecast_freshness_proof"] == {"forecast_a": SC.PROOF_PROVIDER, "forecast_b": SC.PROOF_STATE_WRITE} and d8["strict_trust_weak_proof"] == ["forecast_b"]
+          and "sensor." not in json.dumps(d8), str(d8))
+    d8b = SC.Coordination(store=store, tz_name=TZ, record=True, plan=False, strict=False, forecast_map=fm).diagnostics()
+    check("without the strict test connected the diagnostics still say which proof each source has, and the weak list is None", d8b["forecast_freshness_proof"] == {"forecast_a": SC.PROOF_STATE_WRITE, "forecast_b": SC.PROOF_STATE_WRITE}
+          and d8b["strict_trust_weak_proof"] is None)
+    mutant_note = SC.weak_proof_note
+    SC.weak_proof_note = lambda names: "x"                                 # mutant: the note text is not the real one
+    try:
+        vmut = prov7(inp7, day2)
+    finally:
+        SC.weak_proof_note = mutant_note
+    check("mutant: another note text is caught by the note checks above (the note is built by weak_proof_note and starts with the code)", not any(n.startswith(SC.WEAK_PROOF_CODE) for n in vmut.notes))
     store.close()
 
 section("the engine's provider switch")

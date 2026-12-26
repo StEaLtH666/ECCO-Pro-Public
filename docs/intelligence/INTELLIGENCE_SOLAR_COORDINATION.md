@@ -140,6 +140,13 @@ Nothing here is switched on either. With every switch off the outputs are the sa
   use the band of the judged day (the day the charge window ends) for both the figures shown and the ratio; a judged day with no usable band gets no sun
   credit. The plan record keeps its key names (`tomorrow_p10_kwh`, `tomorrow_p50_kwh`): after midnight they hold today's figures. The envelope's own hourly
   view is unchanged, so the advice with the switches off is byte for byte what it was.
+* **A forecast that only LOOKS fresh is now named in the trust output.** Without a `fetched_attribute`, the time Home Assistant last wrote an entity's state proves
+  only that the entity was written, not that the provider fetched a new forecast: an integration that re-writes its state on a timer from cached data would
+  look fresh for ever (not only for 18 hours after a restart). The code cannot tell the two apart, so it says so instead of hiding it: every verdict of the
+  strict test carries a note (`FORECAST_FRESHNESS_WEAK`) that names the sources counting for the decision day which have no `fetched_attribute`, and the
+  diagnostics list, for every source, whether its proof is `PROVIDER_FETCH_TIME` or `STATE_WRITE_TIME`. The note never changes the label. **Owner decision
+  before the strict switch is turned on:** name a `fetched_attribute` for every source that counts towards HIGH (after a supervised look that the provider
+  really writes its own fetch time there), or accept the weaker proof knowingly. Nothing has been checked against a real provider yet.
 
 * **A forecast list that holds only dark hours is not a day of no sun.** A list from 16:00 to 23:00, or from 00:00 to 06:00, with every figure 0 used to
   count as a whole day and was given a day total of 0 kWh. Such a list is now partial and gets no day total. A list counts as a whole day of no sun only

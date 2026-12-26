@@ -29,6 +29,14 @@ the slot time, and a source with no such time, one in the future, or one older t
 forecast that stopped refreshing is never stored again as new. A restart of Home Assistant resets last_reported and last_updated, so a provider time
 (`fetched_attribute`) is the stronger proof where the provider has one.
 
+THE LIMIT OF THAT PROOF (round 4, R3B-SC-2). Without a `fetched_attribute`, last_reported (or last_updated) proves only that the ENTITY WAS WRITTEN, not
+that the provider fetched a new forecast: an integration that re-writes its state on a timer from cached data would look fresh for ever (not just for 18
+hours after a restart). This module cannot tell the two apart, so it does not hide the weakness: every verdict of the strict test carries a note
+(FORECAST_FRESHNESS_WEAK) naming the sources that count for the decision day and have no fetched_attribute, and the diagnostics list the proof each
+source has (PROVIDER_FETCH_TIME or STATE_WRITE_TIME). The note never changes the label. BEFORE THE STRICT SWITCH IS TURNED ON the owner decides: name a
+`fetched_attribute` for every source that counts towards HIGH (and check in a supervised look that the provider really writes it), or accept the weaker
+proof knowingly. Nothing here has been checked against a real provider's behaviour.
+
 Which day is judged (round 3, review SC-1): the strict test is asked about the day whose sun the plan spends, the local date of the charge window's
 end, which the cycle passes in (shadow_cycle._judged_day). It is never a day guessed from the clock. A cycle that cannot name the day gets NOT_HIGH.
 
@@ -44,7 +52,7 @@ Pure: no homeassistant import, no file, no clock (every time is an argument); ev
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Mapping
 
@@ -59,6 +67,9 @@ from . import plan_link, solar_feed, sources
 UTC = timezone.utc
 STRICT_TRUST_ENABLED_DEFAULT = False
 BLOCK = "solar_forecast_hourly"
+PROOF_PROVIDER = "PROVIDER_FETCH_TIME"         # the source names an attribute in which the provider writes its own fetch time
+PROOF_STATE_WRITE = "STATE_WRITE_TIME"         # the weak proof: only the time Home Assistant last wrote the entity's state (R3B-SC-2)
+WEAK_PROOF_CODE = "FORECAST_FRESHNESS_WEAK"    # the first word of the note a verdict carries when a counted source has only the weak proof
 FORMATS = ("solcast_periods", "wh_period")
 ATTRIBUTE_PATTERN = r"[A-Za-z][A-Za-z0-9_]{0,63}"
 MAX_SOURCES = 4                                # a safety cap on the block (not an owner value)
@@ -108,6 +119,17 @@ class ForecastMap:
 
     def entity_ids(self) -> tuple[str, ...]:
         return tuple(sorted({s.entity for s in self.sources}))
+
+
+def proof_kind(src: ForecastSource) -> str:
+    """Which proof of freshness a source has: the provider's own fetch time (a `fetched_attribute` is named) or only the state's write time (weak)."""
+    return PROOF_PROVIDER if src.fetched_attribute is not None else PROOF_STATE_WRITE
+
+
+def weak_proof_note(names: Any) -> str:
+    """The note a strict-test verdict carries (R3B-SC-2): plain words, source names only (never an entity id or a value)."""
+    return (f"{WEAK_PROOF_CODE}: {', '.join(sorted(names))} count as fresh only because Home Assistant wrote their state recently, which is weak proof: an "
+            "integration that re-writes cached data on a timer looks fresh for ever. Name a fetched_attribute in the site file where the provider writes its own fetch time.")
 
 
 def _doc(k: object) -> bool:
@@ -199,7 +221,9 @@ def _aware_time(v: object) -> datetime | None:
 def state_time(src: ForecastSource, view: object, now: datetime) -> tuple[datetime | None, str | None]:
     """(when the source was last refreshed, None) or (None, "STATE_STALE"). The time is the provider's own fetch time when the block names a
     `fetched_attribute`, else the state's last_reported, else its last_updated. Missing, unreadable, more than FUTURE_TOLERANCE_S ahead of `now`, or
-    older than the strict test's own forecast age limit: STALE (round 3, review SC-3). A time a little ahead of `now` is clipped to `now`."""
+    older than the strict test's own forecast age limit: STALE (round 3, review SC-3). A time a little ahead of `now` is clipped to `now`.
+    WEAK WITHOUT a `fetched_attribute` (R3B-SC-2): last_reported proves only that the entity was written, not that the provider fetched anything new; see
+    proof_kind and the note a verdict carries."""
     if not isinstance(view, Mapping) or not isinstance(now, datetime):
         return None, "STATE_STALE"
     if src.fetched_attribute is not None:
@@ -388,17 +412,25 @@ class StoredTrust:
         self._cache: tuple[tuple, list[strust.ScoredDay]] | None = None
         self.calls = 0
         self.scored_runs = 0
+        self.weak_sources: tuple[str, ...] = ()      # the sources the last verdict named as weak (R3B-SC-2)
 
     def decision(self, inputs: Any, day: date, now: datetime) -> strust.DecisionDay:
         """The decision day's own conditions. The forecast's age is the OLDEST age among the sources that have a forecast for the day (review
         SC-2): a second source that stopped updating can never vouch for a fresh first one."""
+        return self._decision_parts(inputs, day, now)[0]
+
+    def _decision_parts(self, inputs: Any, day: date, now: datetime) -> tuple[strust.DecisionDay, tuple[str, ...]]:
+        """(the decision day, the names of the counted sources whose freshness rests on the state's write time only: R3B-SC-2)."""
         ages: list[float] = []
         kwh: list[float] = []
+        weak: list[str] = []
         planning_seen = False
         for s in self.fmap.sources:
             fc = _as_issued(self.store, s.name, day, now)
             if fc is None:
                 continue
+            if proof_kind(s) != PROOF_PROVIDER:
+                weak.append(s.name)
             kwh.append(fc["p50"])
             ages.append((now - datetime.strptime(fc["issued"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)).total_seconds() / 3600.0)
             planning_seen = planning_seen or s.name == self.fmap.planning
@@ -408,15 +440,17 @@ class StoredTrust:
                 extra = self.hooks.decision_extras(inputs, day) or {}
             except Exception:  # noqa: BLE001 - a reader that fails proves nothing
                 extra = {}
-        return strust.DecisionDay(season=strust.leaf_season_of(day), forecast_age_h=max(ages) if (ages and planning_seen) else None, sources_kwh=tuple(kwh),
-                                  rain_or_heavy_cloud=extra.get("rain_or_heavy_cloud"), shade_no_change=extra.get("shade_no_change"),
-                                  path_coverage=extra.get("path_coverage"))
+        dd = strust.DecisionDay(season=strust.leaf_season_of(day), forecast_age_h=max(ages) if (ages and planning_seen) else None, sources_kwh=tuple(kwh),
+                                rain_or_heavy_cloud=extra.get("rain_or_heavy_cloud"), shade_no_change=extra.get("shade_no_change"),
+                                path_coverage=extra.get("path_coverage"))
+        return dd, tuple(sorted(weak))
 
     def _not_high(self, text: str) -> strust.TrustVerdict:
         return strust.TrustVerdict(strust.NOT_HIGH, self.stage, {}, (), (), "DAY_UNKNOWN", text, (), 0)
 
     def __call__(self, inputs: Any, day: date | None = None) -> strust.TrustVerdict:
         self.calls += 1
+        self.weak_sources = ()
         if not isinstance(day, date):
             return self._not_high("the day whose sun is spent was not named")
         now = inputs.now.astimezone(UTC)
@@ -426,7 +460,11 @@ class StoredTrust:
         if self._cache is None or self._cache[0] != key:
             self._cache = (key, scored_days(self.store, self.fmap, self.tz_name, day, self.lookback_days, now=now))
             self.scored_runs += 1
-        return strust.assess(self._cache[1], day, self.decision(inputs, day, now), stage=self.stage)
+        dd, weak = self._decision_parts(inputs, day, now)
+        verdict = strust.assess(self._cache[1], day, dd, stage=self.stage)
+        self.weak_sources = weak
+        # R3B-SC-2: the weakness is part of the output, never the label: a counted source with only the state's write time as proof is named in a note
+        return replace(verdict, notes=verdict.notes + (weak_proof_note(weak),)) if weak else verdict
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -583,6 +621,8 @@ class Coordination:
     def diagnostics(self) -> dict:
         return {"flags": {"record": self.record, "plan": self.plan, "strict_trust": self.strict},
                 "forecast_sources": len(self.forecast_map.sources), "forecast_block_problem": self.forecast_map.problem,
+                "forecast_freshness_proof": {s.name: proof_kind(s) for s in self.forecast_map.sources},
+                "strict_trust_weak_proof": None if self.provider is None else list(self.provider.weak_sources),
                 "counters": dict(self.counters), "last_step": dict(self.last),
                 "strict_trust_calls": None if self.provider is None else self.provider.calls,
                 "plan_calls": None if self.capture is None else self.capture.calls}
