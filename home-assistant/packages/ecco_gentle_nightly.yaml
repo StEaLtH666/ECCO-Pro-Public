@@ -686,6 +686,12 @@ automation:
       # (1) a window this automation already attempted is not attempted again (one lease per night; a second trigger, a reload or a duplicate does nothing).
       - condition: template
         value_template: "{{ not already }}"
+      # (1a) P95HA-L2 (fix round of pull request 95): while a FREE POWER run reads ON at the due minute this start stops here, silently: it writes no result, records no attempt, makes no notice and sends no phone message. Free Power ticks Grid on all
+      # six slot rows, so a slot start inside the run (the 12:00 row of the house table) looks like a new charge window and the due minute comes. The start would be refused anyway (the Free Power flag is one of the six flags the verdict below refuses on), but
+      # the refusal wrote SKIPPED, told the owner (INFO) that tonight's Gentle charge was not requested (untrue: the real night window is still to come) and turned the tonight record to ASKED, which the readiness-lost warning never treats as quiet.
+      # Only a flag that reads ON stops it here, so this only refuses more: a flag that cannot be read goes on to the verdict and is refused there as before, and a Dump to Grid run or a Gentle lease is refused there as before.
+      - condition: template
+        value_template: "{{ not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') }}"
       # (1b) HA-07: wait (at most 5 minutes) until readiness reads ready for this request, so that the chain of template sensors of the new minute has been rendered before the
       # verdict is read; a readiness that never comes ends the wait and the verdict then names the blockers (NOT_READY).
       - wait_template: >-

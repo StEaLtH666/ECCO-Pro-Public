@@ -564,6 +564,8 @@ for _eh in ("unknown", "unavailable", ""):
     scenario("nightly", f"export hold {_eh!r} (override records unreadable): OVERRIDE_UNREADABLE")(_blocked("eh", (lambda v: lambda r: r.w.set("sensor.ecco_plan_export_hold", v))(_eh), "OVERRIDE_UNREADABLE"))
 for _ent in ("gentle_charge_active", "gentle_charge_snapshot_valid", "gentle_charge_operation_in_progress", "gentle_charge_operator_needed", "free_power_active", "dump_to_grid_active"):
     for _v in ("on", "unavailable", "unknown"):
+        if (_ent, _v) == ("free_power_active", "on"):
+            continue      # P95HA-L2: a Free Power run that reads ON at the due minute stops the start silently (scenario _n25fp below); an unreadable flag is still refused here
         scenario("nightly", f"{_ent} {_v!r}: ALREADY_ACTIVE (an open lease, restore or operator decision, or a state that cannot be read)")(
             _blocked("ent", (lambda e, v: lambda r: r.w.set(f"binary_sensor.{DEV}_{e}", v))(_ent, _v), "ALREADY_ACTIVE"))
 scenario("nightly", "a configured target of 0 (a slot that charges to nothing) asks for nothing: TARGET_INVALID")(
@@ -1144,6 +1146,36 @@ def _n24(pk):
         return "started under the latch"
 
 
+@scenario("nightly", "P95HA-L2: a Free Power run that reads ON at the due minute stops the start silently (no request, no result written, no attempt recorded, no notice, no phone message), and a run that ends inside the five minutes starts nothing either")
+def _n25fp(pk):
+    r = rig("2026-12-14 20:00:00", pk)
+    res0, att0 = result(r), r.state("input_text.ecco_nightly_last_attempt")
+    r.w.set(f"binary_sensor.{DEV}_free_power_active", "on")
+    r.run_to("2026-12-15 00:33:00")
+    r.w.set(f"binary_sensor.{DEV}_free_power_active", "off")
+    r.run_to("2026-12-15 04:00:00")
+    if calls(r) != 0:
+        return f"{calls(r)} request(s) made"
+    if result(r) != res0:
+        return f"the result helper was written: {result(r)!r}"
+    if r.state("input_text.ecco_nightly_last_attempt") != att0:
+        return "an attempt was recorded"
+    if any(s == "persistent_notification.create" for s, _e, _d in r.pw.services()):
+        return "a notification was made"
+    if alerts(r):
+        return f"a phone message was raised: {alerts(r)}"
+
+
+@scenario("nightly", "P95HA-L2: a Free Power flag that cannot be read at the due minute is still refused with a result and a notice (ALREADY_ACTIVE), not stopped silently")
+def _n26fp(pk):
+    for v in ("unavailable", "unknown"):
+        r = rig("2026-12-14 20:00:00", pk)
+        r.w.set(f"binary_sensor.{DEV}_free_power_active", v)
+        r.run_to("2026-12-15 01:00:00")
+        if calls(r) != 0 or not result(r).startswith("SKIPPED ALREADY_ACTIVE - ") or r.state("input_text.ecco_nightly_last_attempt") != str(int(r.at("2026-12-15 00:30:00"))):
+            return f"{v!r}: {calls(r)} calls, result {result(r)!r}"
+
+
 # ===========================================================================================================================
 # run the battery on the real package
 # ===========================================================================================================================
@@ -1289,6 +1321,8 @@ MUTANTS = [
     ("nightly: the override gate dropped", "{%- elif hold != 'clear' -%}OVERRIDE_UNREADABLE", "{%- elif false -%}OVERRIDE_UNREADABLE", 0),
     ("nightly: an unreadable override record allowed", "{%- elif hold != 'clear' -%}OVERRIDE_UNREADABLE", "{%- elif hold == 'held' and false -%}OVERRIDE_UNREADABLE", 0),
     ("nightly: the open lease gate dropped", "{%- elif ns.owed > 0 -%}ALREADY_ACTIVE", "{%- elif false -%}ALREADY_ACTIVE", 0),
+    ("nightly: the Free Power silent stop dropped (P95HA-L2)", "      - condition: template\n        value_template: \"{{ not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') }}\"\n", "", 0),
+    ("nightly: the Free Power silent stop also stops on an unreadable flag (P95HA-L2)", "{{ not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') }}", "{{ is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}", 0),
     ("nightly: an unreadable lease state counts as clear", "{%- if not is_state(e, 'off') -%}{%- set ns.owed = ns.owed + 1 -%}{%- endif -%}", "{%- if is_state(e, 'on') -%}{%- set ns.owed = ns.owed + 1 -%}{%- endif -%}", 0),
     ("nightly: the automation switch dropped", "{%- elif not is_state('input_boolean.ecco_gentle_automation_enabled', 'on') -%}AUTOMATION_DISABLED", "{%- elif false -%}AUTOMATION_DISABLED", 0),
     ("nightly: the time trust gate dropped", "{%- elif not is_state('binary_sensor.ecco_time_trusted_for_ha_schedules', 'on') -%}TIME_NOT_TRUSTED", "{%- elif false -%}TIME_NOT_TRUSTED", 0),

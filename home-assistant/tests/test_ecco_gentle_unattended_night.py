@@ -2173,6 +2173,47 @@ busy_mutant("busy-house clause removed", " and not busy_quiet", "", True)
 busy_mutant("NO_HEADROOM may stand beside other words (the automation switch off is silent)", "tl == ['NO_HEADROOM'] and room_ok", "'NO_HEADROOM' in tl and room_ok", False, lapse=lapse_automation)
 busy_mutant("the list is not tested at all (the automation switch off is silent)", "tl == ['NO_HEADROOM'] and room_ok", "room_ok", False, lapse=lapse_automation)
 
+# ------------------------------------------------------------------------------------------------------------------------------------------------------
+# 8.14 P95HA-L2 (fix round of pull request 95): a FREE POWER run that is ON when a slot starts. Free Power ticks Grid on all six rows, so the 12:00 row of the house table looks like a new charge window and the nightly start ran at 12:00: it wrote SKIPPED NOT_READY (or
+# ALREADY_ACTIVE), told the owner that tonight's Gentle charge was not requested (untrue: the real night window, 00:30, is still to come), recorded the attempt, so tonight turned ASKED, which the readiness-lost warning never treats as quiet: a warning 10 minutes later
+# (reviewer probe: 3 kW from 11:20, mode FULL, message at 12:05, warning by 12:20). The start now stops silently while the Free Power flag reads ON at the due minute. The day below runs 3 kW and 8 kW from 11:20 through 12:00 to 12:25 with the real packages.
+FP_STOP = "      - condition: template\n        value_template: \"{{ not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') }}\"\n"
+PRE_L2_NIGHTLY = NIGHTLY_TEXT.replace(FP_STOP, "")
+check("8.14 the in-memory copy of the nightly package from before the silent stop differs from the file in that one condition", PRE_L2_NIGHTLY != NIGHTLY_TEXT and FP_STOP in NIGHTLY_TEXT and FP_STOP not in PRE_L2_NIGHTLY, "")
+
+
+def fp_cross(power: int, nightly_text: str | None = None, then_night: bool = False) -> dict:
+    """The house table, Free Power from 11:20 at `power` W (solar 1500 W) through the 12:00 slot start to 12:25; with then_night the lease ends and the day runs to 00:45 of the next night."""
+    t0 = at_local("11:00")
+    pre = {"input_boolean.ecco_alert_drill_recorded": "on", "input_datetime.ecco_alert_drill_passed_at": LOCAL(t0 - 86400), "sensor.ecco_pv_power": "1500"}
+    n = Night(t0=t0, extra_packages=("ecco_alerts",), nightly_text=nightly_text, pre=pre, tou=HOUSE_TOU)
+    n.run_to("11:20")
+    out = {"n": n, "r0": n.result(), "a0": n.st(ATTEMPT)}
+    n.dongle.lease_kind = "free_power"
+    n.dongle.lease_w, n.dongle.solar_w = power, 1500
+    n.run_to("12:25")
+    out.update(tonight=tonight(n), told=n.alerts("ALR_GENTLE_NIGHT"), lost=[e for e in n.alerts("ALR_READINESS_LOST") if e.get("event") == "RAISE"], flag=n.st(FP_FLAG), presses=list(n.dongle.presses))
+    if then_night:
+        n.dongle.lease_kind = None
+        n.run_to("00:45", day_offset=2)
+        out.update(night_presses=list(n.dongle.presses), night_result=n.result(), night_lost=[e for e in n.alerts("ALR_READINESS_LOST") if e.get("event") == "RAISE"])
+    return out
+
+
+for _kw_, _w_ in (("3 kW", 3000), ("8 kW", 8000)):
+    _f = fp_cross(_w_, then_night=(_w_ == 3000))
+    print(f"  NOTE     8.14 Free Power {_kw_} through 12:00: result {_f['n'].result()[:50]!r} (before {_f['r0'][:30]!r}), tonight {_f['tonight'][0]} {_f['tonight'][1]}, told {len(_f['told'])}, readiness-lost {len(_f['lost'])}")
+    check(f"8.14 Free Power at {_kw_} from 11:20 through the 12:00 slot start to 12:25: the flag is on, nothing was written or recorded (result and attempt unchanged), no phone message (INFO or warning), nothing pressed, tonight still reads NOT_READY, the model is clean",
+          _f["flag"] == "on" and _f["n"].result() == _f["r0"] and _f["n"].st(ATTEMPT) == _f["a0"] and _f["told"] == [] and _f["lost"] == [] and _f["presses"] == [] and _f["tonight"][0] == "NOT_READY" and _f["n"].clean(),
+          f"{_f['n'].result()[:60]!r} {_f['n'].st(ATTEMPT)} {_f['a0']} {len(_f['told'])} {len(_f['lost'])} {_f['tonight'][:2]} {clean_detail(_f['n'])}")
+    _g = fp_cross(_w_, nightly_text=PRE_L2_NIGHTLY)
+    print(f"  NOTE     8.14 the same day with the nightly package from before the fix: result {_g['n'].result()[:50]!r}, tonight {_g['tonight'][0]}, told {len(_g['told'])}, readiness-lost {len(_g['lost'])}")
+    check(f"8.14 negative control: with the nightly package from before the silent stop the same {_kw_} day writes a result or tells the owner or turns tonight to ASKED (the case can tell the fix from the old file)",
+          _g["n"].result() != _g["r0"] or _g["told"] != [] or _g["tonight"][0] == "ASKED", f"{_g['n'].result()[:60]!r} {len(_g['told'])} {_g['tonight'][:2]}")
+    if _w_ == 3000:
+        check("8.14 the night itself is not harmed: after the Free Power run the next 00:30 window is started once by the nightly start (one press, no readiness-lost warning)",
+              len(_f["night_presses"]) == 1 and _f["night_lost"] == [], f"{_f['night_presses']} {_f['night_result'][:60]!r} {len(_f['night_lost'])}")
+
 # ======================================================================================================================================================
 T.section("9 Auto mode through the night, and a restart in the middle of the lease")
 AUTO = dict(auto=True, min_a=60, rate=9.0)
