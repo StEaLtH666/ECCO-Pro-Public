@@ -205,6 +205,43 @@ _clk_src = (ISO / "scenarios" / "suite_clocks.py").read_text(encoding="utf-8")
 check("the clocks suite waits for a FINAL nightly text in all three loops and no loop ends on any non-empty text any more",
       _clk_src.count("nightly_text_final(") >= 4 and not re.search(r'nightly_last_result"\)\s+(not )?in \(None, "", "unknown"\)', _clk_src), str(_clk_src.count("nightly_text_final(")))
 
+print("-- lab95 (26 Dec 2026, pull request 95): the four final alarm texts against the shipped package, the readiness-lost cases and the new sections")
+from types import SimpleNamespace  # noqa: E402
+
+_PKG_DIR = ISO.parents[1] / "home-assistant"
+_ay = (_PKG_DIR / "packages" / "ecco_alerts.yaml").read_text(encoding="utf-8")
+_pk: dict = {}
+for _k, _lv, _tx in re.findall(r'key: (ALR_[A-Z0-9_]+)\s+level: (\w+)\s+text: "([^"]*)"', _ay):
+    _pk.setdefault(_k, []).append((_lv, _tx))
+FOUR = ("ALR_DUMP_NOT_ENDED", "ALR_DUMP_DONGLE_LOST", "ALR_FREE_POWER_DONGLE_LOST", "ALR_NIGHT_CHARGE_OFF")
+for _key in FOUR:
+    check(f"{_key}: the lab table holds EXACTLY the level and the text of the shipped package (ecco_alerts.yaml)", (A.APPROVED[_key][0], A.APPROVED[_key][1]) in _pk.get(_key, []), str(_pk.get(_key, [])[:2]))
+check("the pin can fail: a changed word or a changed level of any of the four is not found in the package", all((A.APPROVED[k][0], A.APPROVED[k][1].replace("OK.", "Ok.").replace("ticked.", "Ticked.")) not in _pk.get(k, []) and ("WARN", A.APPROVED[k][1]) not in _pk.get(k, []) for k in FOUR))
+check("each of the four texts is raised exactly once by the package (a second, different copy would be a drift the lab does not see)", all(sum(1 for lv, tx in _pk.get(k, []) if lv == "ALARM" and len(tx) > 60) == 1 for k in FOUR), str({k: len(_pk.get(k, [])) for k in FOUR}))
+sam = importlib.import_module("scenarios.suite_alerts_more")
+_rule = sam._rl_rule(SimpleNamespace(cfg=_PKG_DIR))
+check("the readiness-lost rule is read from the package by its sensor name and holds the plan bounds the edge cases pin (register 210 from 60 to 400 A, import ceiling from 3000 to 11000 W) and the flags the cases drive",
+      all(t in _rule for t in (">= 60", "<= 400", ">= 3000", "<= 11000", "gentle_charge_operation_in_progress", "gentle_charge_maximum_current", "gentle_charge_minimum_current", "ecco_gentle_aim_buffer", "ecco_battery_max_charge")), str(len(_rule)))
+_cfp = {c[0]: c for c in sam._rl_cases(None, "free_power", 3000)}
+_cdp = {c[0]: c for c in sam._rl_cases(None, "dump_to_grid", 3000)}
+check("readiness-lost cases: ids are unique, every case has a lever, a warn flag, a word and a note", len(sam._rl_cases(None, "free_power", 3000)) == len(_cfp) and len(sam._rl_cases(None, "dump_to_grid", 3000)) == len(_cdp)
+      and all(callable(c[1]) and isinstance(c[2], bool) and isinstance(c[3], str) and c[4] for c in list(_cfp.values()) + list(_cdp.values())))
+_w = {k: c[2] for k, c in _cfp.items()}
+check("the edges of register 210 and the import ceiling are pinned (59 and 401 warn, 60 and 400 quiet; 2999 and 11001 warn, 3000 and 11000 quiet), exactly the bounds in the rule",
+      _w["r210_59"] and not _w["r210_60"] and not _w["r210_400"] and _w["r210_401"] and _w["ceiling_2999"] and not _w["ceiling_3000"] and not _w["ceiling_11000"] and _w["ceiling_11001"] and _w["r210_0"] and _w["ceiling_2000"])
+check("every unreadable or impossible input of OPEN_D_95 D-13 is a case (both lease flags on, the three Gentle flags, the staged maximum and minimum current, the aim buffer, registers 230 and 210, the import ceiling, the import estimate, the floor)",
+      {"both_leases_on", "dump_flag_unreadable", "gentle_active_unreadable", "gentle_operation_unreadable", "operator_needed_unreadable", "snapshot_unreadable", "staged_max_unreadable", "staged_min_unreadable", "aim_buffer_unreadable",
+       "r230_unreadable", "r210_unreadable", "ceiling_unreadable", "import_estimate_unreadable", "floor_unreadable"} <= set(_cfp) and all(_w[k] for k in ("both_leases_on", "staged_min_unreadable", "aim_buffer_unreadable", "r230_unreadable")))
+check("the request current is never a reason to warn and the two known limits (a bad floor or request behind ORIGINAL_INVALID) are pinned as quiet, not hidden",
+      not _w["request_unreadable"] and not _w["floor_7_known_limit"] and not _w["request_123_known_limit"] and "KNOWN LIMIT" in _cfp["floor_7_known_limit"][4])
+check("the real lapses stay loud and name their word (automation switch off, alert drill record lost) and a Dump has its own plan fault case that names PLAN_INVALID",
+      _w["automation_switch_off"] and _cfp["automation_switch_off"][3] == "AUTOMATION_DISABLED" and _cfp["drill_record_lost"][3] == "ALERT_DRILL_STALE" and _cdp["r230_157_during_dump"][2] and _cdp["r230_157_during_dump"][3] == "PLAN_INVALID"
+      and _cdp["request_unreadable_dump"][2] and "request_unreadable" not in _cdp)
+_sck = importlib.import_module("scenarios.suite_clocks")
+check("the new sections are registered with a clock and a function: alerts fpdl (and dlost on request), clocks nightoff (before noon), rl_a and rl_b (evening 16:30), rl_mid (11:00)",
+      "fpdl" in sa.SECTIONS and hasattr(sam, "s_fpdl") and hasattr(sam, "s_dlost") and all(n in _sck.SECTIONS and hasattr(_sck, "s_" + n) for n in ("nightoff", "rl_a", "rl_b", "rl_mid"))
+      and _sck.SECTION_CLOCKS["nightoff"][11:16] < "12:00" and _sck.SECTION_CLOCKS["rl_a"][11:16] == "16:30" and _sck.SECTION_CLOCKS["rl_b"][11:16] == "16:30" and _sck.SECTION_CLOCKS["rl_mid"][11:16] == "11:00", str({k: v for k, v in _sck.SECTION_CLOCKS.items() if k.startswith(("night", "rl"))}))
+
 print("-- the runner")
 rs = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(ISO / "scenarios" / "run_suites.py"), "--list"], capture_output=True, text=True)
 check("run_suites --list names the six suites", rs.returncode == 0 and all(s in rs.stdout for s in ("alerts", "clocks", "scripts", "restart", "recorder", "egress")), rs.stdout + rs.stderr)
