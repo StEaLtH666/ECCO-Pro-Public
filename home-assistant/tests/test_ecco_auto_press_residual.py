@@ -46,7 +46,7 @@ PERM_TEXT, PERM = T.load_pkg("ecco_auto_permission.yaml")
 _E, EVID = T.load_pkg("ecco_auto_evidence.yaml")
 _S, SESS = T.load_pkg("ecco_auto_sessions.yaml")
 _A, GATE = T.load_pkg("ecco_schedule_gate.yaml")
-_F, FPS = T.load_pkg("ecco_free_power_schedule.yaml")
+FPS_TEXT, FPS = T.load_pkg("ecco_free_power_schedule.yaml")
 _M, MSG = T.load_pkg("ecco_auto_messages.yaml")
 
 P = "ecco_clock_dongle_"
@@ -354,8 +354,30 @@ def lease_on(w, op="off"):
     run(w, 30)
 
 
+HELPER = "input_text.ecco_free_power_start_press_context"
+
+
+def own_ctx(w):
+    """E-2 (round 11): the start script's OWN press. The script writes the context id of its run into the helper right before it presses, and its press carries that id (lab facts CID1, CID4). Returns the context
+    of that press. A press of anybody else carries another id."""
+    cid = T.new_ctx_id("run")
+    w.set(HELPER, cid)
+    return {"user_id": None, "id": cid}
+
+
+def press_with(w, ctx, value=None):
+    """A press of the start button (a state change) made with the given context (id and user id)."""
+    saved = getattr(w, "state_ctx", None)
+    w.state_ctx = dict(ctx)
+    try:
+        w.set(STARTBTN, value if value is not None else S.local_str(w.t))
+    finally:
+        w.state_ctx = saved
+
+
 def pressed(w):
-    w.set(STARTBTN, S.local_str(w.t))
+    """The start script's own press (matched context id), then one second."""
+    press_with(w, own_ctx(w))
     run(w, 1)
 
 
@@ -561,7 +583,7 @@ check("SAFETY.md names the owner's own run after a failed automatic start (writt
 check("[RSF3-3, D-10(b)] SAFETY.md, the guard header and the contract keep two things apart: the dongle's own protective stops (named), and the automatic ending by the guard for its five reasons only on proof; they state the plain cost",
       "Two different things are kept apart here" in SAFETY and "its import ceiling guard, its independent safety stop and your own End Free Power - Restore Now button" in SAFETY and "five reasons only" in SAFETY
       and "only when it can prove that it started that run" in SAFETY and "for any run it cannot prove it presses nothing, keeps looking and tells you" in SAFETY
-      and "ECCO will not end that run by itself for those five reasons" in SAFETY and "the dongle's own protective stops above still end it" in SAFETY
+      and "ECCO will not end that run by itself for those five reasons" in SAFETY and "the dongle's own timer still ends it at its end time" in SAFETY and "its other protective stops above act on their own causes" in SAFETY
       and "TWO DIFFERENT THINGS, KEPT APART" in GUARD_HDR and "THE DONGLE'S OWN PROTECTIVE STOPS: its lease timer, its dead-man switch" in GUARD_HDR and "its import ceiling guard, its independent F4 stop and the owner's own End" in GUARD_HDR
       and "AUTOMATIC ENDING BY THIS GUARD, for its five reasons below" in GUARD_HDR and "ONLY to a run this guard can PROVE ECCO started" in GUARD_HDR
       and "THE PLAIN COST: if the start-button time of ECCO's own run can never be read" in GUARD_HDR and "this guard will not end that run by itself for those five reasons" in GUARD_HDR
@@ -570,7 +592,7 @@ check("[RSF3-1, RSF3-2, D-10(a)] the guard header and the contract say that an u
       "NEVER marks a run as ECCO's, also not after a restart whose note names this booking" in GUARD_HDR and "An unreadable start-button time is NEVER proof" in GUARD_HDR and "a BOOKED booking (a press the press mark never saw) needs the same readable time" in GUARD_HDR
       and "never counts as the script's press (round 8, decision D-10" in CONTRACT and "a BOOKED booking" in CONTRACT and "is marked at the lease edge only when the readable press time proves the script's own press" in CONTRACT, "")
 check("[RSF3-6, D-11 c] the raw start button while the start script retries is no longer 'the one named exception': SAFETY.md, the guard header and the contract say that a press that carries a user id is never ECCO's (proven on the isolated Home Assistant only; the live proof is owed) and say plainly what stays open (another automation, a press Home Assistant did not see being made)",
-      "a press that carries a user id is never taken for ECCO's" in SAFETY and "isolated test Home Assistant only" in SAFETY and "another automation of your house made it" in SAFETY and "which is the safe direction" in SAFETY
+      "a press that carries a user id is never taken for ECCO's" in SAFETY and "isolated test Home Assistant only" in SAFETY and "a press by another automation of your house" in SAFETY and "which is the safe direction" in SAFETY
       and "the one named exception" not in SAFETY and "(one named exception below)" not in SAFETY
       and "A PRESS THAT CARRIES A USER ID IS NEVER ECCO'S" in GUARD_HDR and "WHAT STAYS OPEN, said plainly" in GUARD_HDR and "ANOTHER AUTOMATION of the house" in GUARD_HDR and "the live proof needs one real press on a supervised day" in GUARD_HDR
       and "THE ONE NAMED EXCEPTION" not in GUARD_HDR and "accepted exception" not in GUARD_HDR
@@ -734,10 +756,15 @@ def foreign_times(w):
     return [h[0] for h in w.history if h[1] == REASON and h[2].startswith("FOREIGN;")]
 
 
-def silent_button(w, ha, t):
+def silent_button(w, ha, t, own=False):
     """The start button's time changes WITHOUT a state-change event (Home Assistant was not looking: it was restarting, or the link was down): only a later read sees the new time. The simulator finds a
-    state trigger by comparing each automation's last look with the states, so the last look of every automation is moved along too."""
+    state trigger by comparing each automation's last look with the states, so the last look of every automation is moved along too. Round 11 (E-2): the stored context of the button is a fresh one (nothing
+    matches), or, with `own`, the start script's own press context (the id is in the helper: the stored context was not lost)."""
+    if not hasattr(w, "ctx_of"):
+        w.ctx_of = {}
+    ctx = own_ctx(w) if own else {"user_id": None, "id": T.new_ctx_id("silent")}          # (the helper is written FIRST: its write polls the automations, which must not see the button change yet)
     w.states[STARTBTN] = (S.local_str(t), {})
+    w.ctx_of[STARTBTN] = ctx
     for a in ha.automations:
         a._last_states[STARTBTN] = w.states[STARTBTN]
 
@@ -1074,7 +1101,7 @@ def booked_world(button="readable", at=-100.0, pk=None, origin="auto", hold=True
     return w, d
 
 
-def booked_proof(pk=None, late=False, origin="auto"):
+def booked_proof(pk=None, late=False, origin="auto", own=True):
     """CONTROL (the script's own press the press mark never saw, the start script still running): the press time is readable and proves it, silently (no state change reaches the press mark). `late`: the button is
     unavailable at the lease edge and readable again at the next minute tick."""
     w, ha, d = uworld(status="BOOKED", origin=origin, guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None))
@@ -1082,13 +1109,13 @@ def booked_proof(pk=None, late=False, origin="auto"):
     if late:
         w.set(STARTBTN, "unavailable")
         lease_on(w)
-        silent_button(w, ha, B + 1.0)
+        silent_button(w, ha, B + 1.0, own=own)
         run(w, 75)
         mid = w.state(BOOKING).split(";")[0]
         w.set(HOLD, "held")
         run(w, 20)
         return w, d, mid
-    silent_button(w, ha, w.t)
+    silent_button(w, ha, w.t, own=own)
     lease_on(w)
     mid = w.state(BOOKING).split(";")[0]
     w.set(HOLD, "held")
@@ -1161,14 +1188,15 @@ def booked_rec_world(rec, press_at=1.0, lease_after=0.5, rec_changed=None, pk=No
 
 
 REC_YES = ["STARTING - 3000W until 11:30", "STARTED OK - 3000W for 60 min (attempt 1; ends by 11:30)",
-           "FAILED TO START - no answer from the dongle to attempt 1; outcome unconfirmed, not retried (last status: x)",
            "FAILED TO START - STARTING - taking fresh inverter snapshot (start transaction began on attempt 1; not retried)"]
+# round 11 (E-3): the script's text for a press that got no answer. It proves nothing about WHO pressed (the run may be another press's or a late start of the script's own that the script could not confirm): never proof
+REC_UNCONF = "FAILED TO START - no answer from the dongle to attempt 1; outcome unconfirmed, not retried (last status: x)"
 REC_NO = ["", "BLOCKED - Free Power already active", "BLOCKED - requested 9000W outside safe range 500-8000W", "CANCELLED - scheduled Free Power cancelled before it started",
           "STARTING - attempt 1 refused at the start gate (REJECTED - x); nothing written; retrying until 11:30", "FAILED TO START - REJECTED - x (attempt 1; nothing written)",
           "STARTING - attempt 2 waiting: dongle offline, limit unavailable or another write in progress; retrying until 11:30", "STARTING - attempt 1 never reached the dongle (no start counted); retrying until 11:30",
           "STARTING - attempt 1: arm or staged values not confirmed; nothing pressed; retrying until 11:30",
           "FAILED TO START - retries ended at 11:00: x; Free Power is active now, but this run did not confirm that it started it",
-          "FAILED TO START - authorised window ends 11:30; not started (x)", "ARMED - 2026-12-28 10:30:00 - 60 min - 3000W"]
+          "FAILED TO START - authorised window ends 11:30; not started (x)", "ARMED - 2026-12-28 10:30:00 - 60 min - 3000W", REC_UNCONF]
 for rec in REC_YES:
     w, d = booked_rec_world(rec)
     check(f"[BOOKED, the script's own result says it pressed: {rec[:48]!r}] the readable press at the booked start proves it: marked STARTED at the lease edge, and a hold set afterwards ends it once, no notice", w.state(BOOKING).startswith("STARTED;") and d.presses == 1 and UNPROVEN not in w.notifications, f"{w.state(BOOKING)} {d.presses} {list(w.notifications)}")
@@ -1454,6 +1482,9 @@ NO_START_RECS = [
     ("never reached", "STARTING - attempt 1 never reached the dongle (no start counted); retrying until 11:30"),
     ("did not confirm", "FAILED TO START - retries ended at 11:00: ACTIVE - VERIFIED OK; Free Power is active now, but this run did not confirm that it started it"),
     ("nothing written", "STARTING - attempt 1 refused at the start gate (REJECTED - x); nothing written; retrying until 11:30"),
+    ("no answer, outcome unconfirmed", REC_UNCONF),
+    ("'no answer from the dongle' alone", "FAILED TO START - no answer from the dongle to attempt 1; not retried (last status: x)"),
+    ("'outcome unconfirmed' alone", "FAILED TO START - x; outcome unconfirmed, not retried"),
 ]
 # the restart recovery of the start script writes this over a result that was still STARTING when Home Assistant restarted with Free Power active; the script was killed by the restart, so it says nothing about the script's press
 UNCONFIRMED_RESTART = ("UNCONFIRMED - Free Power is active after a Home Assistant restart, but this schedule did not confirm that it started it (it may have been started some other way). "
@@ -1501,7 +1532,7 @@ for rn, rec in NO_START_RECS:
     w, d = starting_rec_world(rec)
     check(f"[RSF5-1, STARTING, the lease reads on after the press, the script's own result says {rn}] not marked STARTED, nothing pressed although a hold is set, and the owner is told that ECCO cannot prove yet that it started the run",
           w.state(BOOKING).startswith("STARTING;") and d.presses == 0 and "cannot prove yet" in notice_text(w), f"{w.state(BOOKING)} {d.presses} {notice_text(w)[:50]}")
-for rn, rec, kw in (("the script's first text (a start under way)", REC_YES[0], {}), ("STARTED OK", REC_YES[1], {}), ("an outcome it could not confirm", REC_YES[2], {}), ("a start transaction that began", REC_YES[3], {}),
+for rn, rec, kw in (("the script's first text (a start under way)", REC_YES[0], {}), ("STARTED OK", REC_YES[1], {}), ("a start transaction that began", REC_YES[2], {}),
                     ("the restart recovery's UNCONFIRMED text (the script was killed by the restart: it says nothing about its press)", UNCONFIRMED_RESTART, {}), ("a text of the words above written an hour before the booking's window (not this booking's)", NO_START_RECS[0][1], dict(rec_changed=B - 3600.0))):
     w, d = starting_rec_world(rec, **kw)
     check(f"[RSF5-1 control, STARTING, the script's own result is {rn}] marked STARTED at the lease edge, a hold ends it once, no notice", w.state(BOOKING).startswith("STARTED;") and d.presses == 1 and UNPROVEN not in w.notifications, f"{w.state(BOOKING)} {d.presses} {list(w.notifications)}")
@@ -1612,21 +1643,34 @@ r = fast_first_attempt(0.3)
 check("[STATED RESIDUAL, RSF5-2: first attempt, a press by another automation at +0.4 s, start transaction 0.3 s, a hold at +0.5 s] the dongle reports the run (+1.0 s) BEFORE the script has written what it found (+1.1 s) and a reason stands: the guard cannot tell the press from the script's own, marks the run and presses End once, before that result is written (the one case that stays open; a real dongle's start takes longer, not measured)",
       r["starts"] == 1 and r["written"] is not None and r["lease"] is not None and r["lease"] < r["written"] and "STARTED" in r["hist"] and len(r["ends"]) == 1 and r["ends"][0] < r["written"], f"{r['starts']} {r['written']} {r['lease']} {r['hist']} {r['ends']}")
 
-check("[RSF5-2, round 10] SAFETY.md says what stays open as built: another automation's press is told from the script's own press by the script's own result once it is written, the case is not limited to a retry (it runs from the moment the script begins until it has written its result about that press), and the window is named",
-      "while ECCO's start script is running (from the moment the script begins until it has written its own result about that press)" in SAFETY and "it relies on the start script's own result" in SAFETY and "reads that result again before every End press, presses nothing and tells you" in SAFETY
-      and "For such a press, what stays open is only the moment before that result is written" in SAFETY and "with a start transaction of 0.3 seconds" in SAFETY and "another automation of your house made it" in SAFETY and "its End press asks the dongle to put your settings back" in SAFETY
+check("[RSF6-3, E-4] SAFETY.md says what stays open as built: any other press is recognised by its context id; what stays open is a press Home Assistant did not see, for the WHOLE time from the start of the start script until it ends (its wait for the answer included), and the script's own result can itself be wrong; the untrue words are gone",
+      "any other press of the dongle's raw start button, whether it comes before, during or after ECCO's own press, is recognised because it does not carry the context id of ECCO's own start script run" in SAFETY
+      and "can be taken for ECCO's own press during the whole time from the start of ECCO's start script until the script ends, which includes its wait for the dongle's answer" in SAFETY
+      and "that result can itself be wrong" in SAFETY and "it writes STARTED OK for somebody else's run" in SAFETY and "its End press asks the dongle to put your settings back" in SAFETY
+      and "what stays open is only the moment before that result is written" not in SAFETY and "with a start transaction of 0.3 seconds" not in SAFETY and "the script writes that result within seconds of such a press" not in SAFETY
       and "while ECCO's start script is still retrying a refused start and the schedule is still armed, and the press carries no user id" not in SAFETY and "ECCO cannot tell that press from its own and may end the run" not in SAFETY
-      and "The same cost applies when the start script's own result says that ECCO's own press never reached the dongle" in SAFETY, "")
-check("[RSF5-2, round 10] the guard header states it as built: the whole window (the script is running from the moment it begins until it finishes), the script's own result as the evidence, the re-read before every End press, the only open case and its measure",
-      "THE RAW START BUTTON WHILE THE START SCRIPT IS RUNNING" in GUARD_HDR and "THE RAW START BUTTON WHILE THE START SCRIPT RETRIES" not in GUARD_HDR and "since round 10 the START SCRIPT'S OWN RESULT tells it from the script's own press" in GUARD_HDR
-      and "the result is read again whenever a stop is decided and before every End press" in GUARD_HDR and "WHAT STAYS OPEN, said plainly (measured in the simulator only" in GUARD_HDR and "ANOTHER AUTOMATION of the house (no user id) at any time while the start script is running" in GUARD_HDR
-      and "from the moment it begins until it has written its result about that press" in GUARD_HDR and "first second of the script's first attempt with a start transaction of 0.3 second" in GUARD_HDR
-      and "in that same window cannot be told from the script's own and is taken for it" not in GUARD_HDR and "fp_rec_no_start" in GUARD_HDR and "WHAT THE PROOF IS (round 9" in GUARD_HDR and "this schedule did not confirm, is not among these words" in GUARD_HDR, "")
-check("[RSF5-2, round 10] the contract (7.1) has a round 10 paragraph that says the same, names RSF5-1 and RSF5-2, the first attempt and the window, and the older sentences point to it",
-      "Round 10 (26 Dec 2026 night" in CONTRACT and "RSF5-1" in CONTRACT and "RSF5-2" in CONTRACT and "the case also arises in the first attempt, before ECCO has pressed at all" in CONTRACT
-      and "from the moment it begins until it has written its result about that press" in CONTRACT and "The case is pinned in the residual suite" in CONTRACT and "restart recovery's own text (UNCONFIRMED, this schedule did not confirm) is not among those words" in CONTRACT
-      and "narrowed again in round 10 below" in CONTRACT and "narrowed in round 10" in CONTRACT and "What stays open is stated in round 10 below" in CONTRACT
-      and "in the retry window of a refused start while the schedule is still armed, is judged by its time" not in CONTRACT, "")
+      and "The same cost applies when the start script's own result says that ECCO's own press never reached the dongle" in SAFETY and "or that the dongle gave no answer to it" in SAFETY and "when the start script could not write its press identity" in SAFETY, "")
+check("[RSF6-3, E-4] the guard header states it as built: the positive identification (the helper, the context id, the note for any other press, the user id), the whole window, the script's own result as a second check that can itself be wrong, the re-read before every End press; no sub-second window, no 0.3 second",
+      "THE RAW START BUTTON WHILE THE START SCRIPT IS RUNNING" in GUARD_HDR and "THE RAW START BUTTON WHILE THE START SCRIPT RETRIES" not in GUARD_HDR and "THE ABSENCE OF A USER ID IS NOT PROOF THAT ECCO PRESSED" in GUARD_HDR
+      and "a run is ECCO's only on POSITIVE identification of its press" in GUARD_HDR and "input_text.ecco_free_power_start_press_context" in GUARD_HDR and "ANY OTHER press, with or without a user id, before, during or after the script's own press" in GUARD_HDR
+      and "A press that carries a user id is never ECCO's, also when it carries the script's own id" in GUARD_HDR and "WHAT STAYS OPEN, said plainly (measured in the isolated simulator and on the isolated Home Assistant only" in GUARD_HDR
+      and "For the WHOLE TIME from the start of the start script until it ends, which includes its wait for the dongle's answer" in GUARD_HDR and "THE SCRIPT'S OWN RESULT CAN ITSELF BE WRONG" in GUARD_HDR
+      and "the result is read again whenever a stop is decided and before every End press" in GUARD_HDR and "first second of the script's first attempt with a start transaction of 0.3 second" not in GUARD_HDR and "within seconds of such a press" not in GUARD_HDR
+      and "in that same window cannot be told from the script's own and is taken for it" not in GUARD_HDR and "fp_rec_no_start" in GUARD_HDR and "WHAT THE PROOF IS (round 9" in GUARD_HDR and "this schedule did not confirm, is not among these words" in GUARD_HDR
+      and "DEPLOY. Two files together" in GUARD_HDR and "the dead-man switch (300 seconds without a heartbeat from Home Assistant)" in GUARD_HDR, "")
+check("[RSF6-3, E-4] the contract (7.1) has a round 11 paragraph that says the same, names RSF6-1 to RSF6-6, and the older sentences point to it; the round 10 residual is withdrawn",
+      "Round 11 (27 Dec 2026 morning" in CONTRACT and "RSF6-1 to RSF6-6" in CONTRACT and "POSITIVE identification of the press" in CONTRACT and "input_text.ecco_free_power_start_press_context" in CONTRACT
+      and "during the WHOLE time from the start of the start script until it ends, including its wait for the dongle's answer" in CONTRACT and "it can itself be wrong" in CONTRACT and "What stays open is stated in round 11 below" in CONTRACT
+      and "were not true as built and are withdrawn (RSF6-3)" in CONTRACT and "The simulator showed it only with a start transaction of 0.3 second" not in CONTRACT
+      and "The simulator shows this only in the first second of the first attempt" not in CONTRACT and "replaced by the positive identification of the press in round 11 below" in CONTRACT and "replaced in round 11" in CONTRACT, "")
+check("[E-6] SAFETY.md, the guard header and the contract state the firmware facts: the dead-man switch and the import ceiling stop do NOT put the slot settings back (the Grid ticks stay off until the owner acts), End and STOP GRID CHARGING only through Home Assistant (the inverter's own screen when it is down), a refused second press overwrites the status, the dongle's own 11 kW ceiling, and the C3-GAP preflight sentence",
+      "those boxes stay unticked until you act" in SAFETY and "reaches the dongle only through Home Assistant" in SAFETY and "the inverter's own screen" in SAFETY and "REJECTED for the rest of the run" in SAFETY and "11,000 W" in SAFETY
+      and "Before you start a Free Power run, check that no import breach has stopped charging in the last 10 minutes" in SAFETY
+      and "they do NOT put the owner's slot settings back, and his Grid ticks stay off until he acts" in GUARD_HDR and "only through Home Assistant: while Home Assistant is down he cannot" in GUARD_HDR and "REJECTED - Free Power already active for the rest of the run" in GUARD_HDR
+      and "Before a run, check that no import breach has stopped charging in the last 10 minutes" in GUARD_HDR
+      and "they do not put the settings back, and the owner's Grid ticks stay off until he acts" in CONTRACT and "only through Home Assistant: while it is down, only the inverter's own screen helps" in CONTRACT and "overwrites the dongle's status for the rest of the run" in CONTRACT
+      and "preflight: check that no import breach has stopped charging in the last 10 minutes" in CONTRACT
+      and "its timer and its restore still end it by themselves" not in GUARD_TEXT and "unchanged and will end the run by themselves" not in GUARD_TEXT, "")
 
 
 # ===========================================================================================================================
@@ -1873,7 +1917,7 @@ def case_a(pk, bad):
 
 
 def case_rec(pk, bad):
-    for rec, kw in ((REC_NO[1], {}), (REC_NO[0], {}), (REC_NO[4], {}), (REC_YES[1], dict(rec_changed=B - 3600.0)), (REC_YES[0], dict(press_at=-2.0))):
+    for rec, kw in ((REC_NO[1], {}), (REC_NO[0], {}), (REC_NO[4], {}), (REC_UNCONF, {}), (REC_YES[1], dict(rec_changed=B - 3600.0)), (REC_YES[0], dict(press_at=-2.0))):
         w, d = booked_rec_world(rec, pk=pk, **kw)
         if d.presses != 0 or not w.state(BOOKING).startswith("BOOKED;"):
             bad.append(f"RSF4-1 a BOOKED booking is marked although the script's result does not prove its press ({rec[:30]!r} {kw})")
@@ -2030,7 +2074,7 @@ def case_g3(pk, bad):
 
 
 def case_g4(pk, bad):
-    for rec in (REC_YES[0], REC_YES[1], REC_YES[2], REC_YES[3], UNCONFIRMED_RESTART):
+    for rec in (REC_YES[0], REC_YES[1], REC_YES[2], UNCONFIRMED_RESTART):
         w, d = starting_rec_world(rec, pk=pk)
         if not w.state(BOOKING).startswith("STARTED;") or d.presses != 1:
             bad.append(f"RSF5-1 control: a good result of the script no longer marks and ends the run ({rec[:30]!r})")
@@ -2059,17 +2103,82 @@ def case_g6(pk, bad):
             bad.append(f"RSF5-1 control: the End press is refused although the script's own result is {rn}")
 
 
-CASES = {"g5": case_g5, "g6": case_g6, "c3b": case_c3b, "g1": case_g1, "g2": case_g2, "g3": case_g3, "g4": case_g4, "a": case_a, "rec": case_rec, "b": case_b, "b2": case_b2, "b3": case_b3, "c1": case_c1, "c2": case_c2, "c3": case_c3, "c4": case_c4, "c5": case_c5, "c6": case_c6, "c7": case_c7, "d": case_d,
+def case_h1(pk, bad):
+    for kind, at in (("A", 1.9), ("B", 0.9), ("C", 25.0)):
+        r = foreign_chain(kind, at, 6.0, pkgs=pk)
+        if not left_alone(r):
+            bad.append(f"RSF6 a press by another automation (chain {kind}) is taken for ECCO's: marked STARTED, or ended, or no note, or no notice")
+
+
+def case_h2(pk, bad):
+    w = press_mark_world("own", pk=pk)
+    if not w.state(BOOKING).startswith("STARTING;") or w.state(REASON) != "":
+        bad.append("E-2 the press that carries the script's own context id is no longer marked STARTING")
+    for kind in ("other", "person_same_id", "stale", "empty"):
+        w = press_mark_world(kind, pk=pk)
+        if not w.state(BOOKING).startswith("BOOKED;") or w.state(REASON) != f"FOREIGN;{int(B)}":
+            bad.append(f"E-2 a press that is not positively ECCO's ({kind}) is marked, or its note is not written")
+
+
+def case_h3(pk, bad):
+    w = not_a_press_world(pk=pk)
+    if not w.state(BOOKING).startswith("BOOKED;") or w.state(REASON) != "":
+        bad.append("E-2 the start button coming back from unavailable is taken for a press")
+
+
+def case_h4(pk, bad):
+    w, d, mid = booked_proof(pk=pk)
+    if mid != "STARTED" or d.presses != 1:
+        bad.append("E-3 control: a BOOKED mark with a matching context id is refused")
+    w, d, mid = booked_proof(pk=pk, own=False)
+    if mid != "BOOKED" or d.presses != 0:
+        bad.append("E-3 a BOOKED mark is made although the context id of the press does not match the helper")
+
+
+def case_h5(pk, bad):
+    r = off_after_disproof(NO_START_RECS[3][1], pk=pk)
+    if not r["ans"].startswith("CHECKING") or r["d"].presses != 0:
+        bad.append("RSF6-4 the Off answer says ENDING for a run that the script's own result disproves")
+    r = off_after_disproof(REC_YES[1], pk=pk)
+    if not r["ans"].startswith("ENDING") or r["d"].presses != 1:
+        bad.append("RSF6-4 control: the Off answer for a run that is ECCO's is no longer ENDING")
+
+
+def case_h6(pk, bad):
+    r = left_alone_restart(pk=pk)
+    if r["after_restart"][0] == "LEFT ALONE" or r["again"] != ("LEFT ALONE", True, 1) or r["d"].presses != 0 or r["helper_after_restart"] != "":
+        bad.append("RSF6-5 the LEFT ALONE text outlives its notice: after a restart the run is left alone silently")
+
+
+def case_h7(pk, bad):
+    r = told_once_over_ticks(pk=pk)
+    if r["n"] != 1 or r["d"].presses != 0:
+        bad.append(f"RSF6-6 the owner is told {r['n']} times over six minute ticks (once expected)")
+
+
+def case_h8(pk, bad):
+    w, d = result_changes_during_run(pk=pk)
+    if d.presses != 0 or not w.state(SESSRES).startswith("LEFT ALONE"):
+        bad.append("RSF6-6 the stop reads the script's result as it was at the start of the guard's run, not now")
+
+
+def case_h9(pk, bad):
+    r = own_run_control(pkgs=pk)
+    if r["mid"] != "STARTED" or r["ends"] != 1 or r["during"][2] != "STARTING":
+        bad.append("E-2 control: the start script's own run is no longer marked and ended")
+
+
+CASES = {"h1": case_h1, "h2": case_h2, "h3": case_h3, "h4": case_h4, "h5": case_h5, "h6": case_h6, "h7": case_h7, "h8": case_h8, "h9": case_h9, "g5": case_g5, "g6": case_g6, "c3b": case_c3b, "g1": case_g1, "g2": case_g2, "g3": case_g3, "g4": case_g4, "a": case_a, "rec": case_rec, "b": case_b, "b2": case_b2, "b3": case_b3, "c1": case_c1, "c2": case_c2, "c3": case_c3, "c4": case_c4, "c5": case_c5, "c6": case_c6, "c7": case_c7, "d": case_d,
          "e1": case_e1, "e2": case_e2, "e3": case_e3, "e4": case_e4, "e5": case_e5, "e6": case_e6, "bk": case_bk, "bkctl": case_bkctl, "bko": case_bko, "20": case_20, "21": case_21, "22t": case_22_tick, "22u": case_22_unread, "sf1": case_sf1, "sf1r": case_sf1_readable, "sf2": case_sf2, "sf4": case_sf4,
          "22n": case_22_other_note, "22o": case_22_owner, "22w": case_22_window,
          "rsf1": case_rsf1, "proofback": case_proof_back,
          "r1": case_r1, "ctl": case_ctl, "blip": case_blip, "r4": case_r4, "nd": case_nd, "nk": case_nk, "other": case_other, "edge": case_edge, "press": case_press, "armed": case_armed, "nwin": case_nwin}
 
 
-def battery(guard=None, perm=None, cases=None) -> list[str]:
+def battery(guard=None, perm=None, cases=None, fps=None) -> list[str]:
     """One compact case per new rule, against mutated packages. Returns the names of the rules that failed."""
     bad: list[str] = []
-    pk = [FPS, GATE, perm or PERM, EVID, SESS, guard or GUARD, MSG]
+    pk = [fps or FPS, GATE, perm or PERM, EVID, SESS, guard or GUARD, MSG]
     try:
         for c in (cases or tuple(CASES)):
             CASES[c](pk, bad)
@@ -2108,15 +2217,13 @@ GM = [
     ("the notice without the booking window (D-7)", "{{ trigger.id == 'tick' and lease_on_now and in_window and (b_status", "{{ trigger.id == 'tick' and lease_on_now and (b_status", ("nwin",)),
     # round 7: the new rules themselves (SF2-R1, SF2-R4, SF2-R5)
     ("the press of the owner is never written down at the press (SF2-R1)", "          value: \"{{ 'FOREIGN;' ~ fb_start }}\"", "          value: \"{{ states('input_text.ecco_auto_guard_stop_reason_free_power') }}\"", ("r1", "armed")),
-    ("a press time that is not fresh counts at the press (SF2-R1)", "fb_fresh: \"{{ fb_ts > 0 and (fb_now - fb_ts) <= 30 and (fb_ts - fb_now) <= 5 and (trigger.from_state is none or trigger.from_state.state != trigger.to_state.state) }}\"", "fb_fresh: \"{{ fb_ts > 0 }}\"", ("press",)),
-    ("the note at the press for any booking status (SF2-R1)", "and ((fb[0] == 'STARTING' and (fb_not_script or fb_person)) or (fb[0] == 'BOOKED' and fb_person))", "and (fb_not_script or fb_person)", ("press",)),
+    ("a press time that is not fresh counts at the press (SF2-R1)", "fb_fresh: \"{{ fb_ts > 0 and (fb_now - fb_ts) <= 30 and (fb_ts - fb_now) <= 5 }}\"", "fb_fresh: \"{{ fb_ts > 0 }}\"", ("press",)),
+    ("the note at the press for any booking status (SF2-R1)", "and fb[0] in ['STARTING', 'BOOKED'] and not fb_ecco", "and not fb_ecco", ("press",)),
     ("the note at the press without the booking window (SF2-R1)", "fb_end > fb_start and fb_now >= fb_start - 120 and fb_now <= fb_end + 300", "fb_end > fb_start", ("press",)),
-    ("a press later than the script presses is no evidence at the press (SF2-R1)", " or fb_ts > fb_start + 1000 }}\"", " }}\"", ("press",)),
-    ("a press after the armed helper turned off is no evidence at the press (SF2-R1)", " or (fb_armed_off_ts > 0 and fb_ts > fb_armed_off_ts + 1)", "", ("armed",)),
-    ("every press is written down at the press, also the script's own (SF2-R1)", "          fb_not_script: \"{{ (not fb_script_on and fb_ts > fb_script_off_ts + 1) or (fb_armed_off_ts > 0 and fb_ts > fb_armed_off_ts + 1) or fb_ts > fb_start + 1000 }}\"", "          fb_not_script: \"{{ true }}\"", ("ctl",)),
+    ("every press is written down at the press, also the start script's own (SF2-R1, E-2)", "          fb_ecco: >-\n            {{ fb_ctx_ok and not fb_person and trigger.to_state.context.id is defined and fb_hid not in ['', 'unknown', 'unavailable'] and (trigger.to_state.context.id | string) == fb_hid }}", "          fb_ecco: >-\n            {{ false }}", ("ctl", "h9")),
     ("the lease edge takes the origin record as evidence again (the old rule, SF2-R5)", "(b_status == 'STARTING' and (press_not_script or press_by_person))", "(b_status == 'STARTING' and (not press_ours or press_by_person))", ("blip",)),
     ("the lease-edge evidence is always true (SF2-R5)", "          press_not_script: \"{{ (not script_on and press_ts > script_off_ts + 1) or press_after_off or press_ts > b_start + 1000 }}\"", "          press_not_script: \"{{ true }}\"", ("ctl",)),
-    ("the BOOKED branch needs no proof of the press any more (the old rule, RSF3-2)", "proof_booked: \"{{ booked_cand and own_press and press_ts >= b_start - 1 and fp_rec_pressed }}\"", "proof_booked: \"{{ booked_cand }}\"", ("bk",)),
+    ("the BOOKED branch needs no proof of the press any more (the old rule, RSF3-2)", "proof_booked: \"{{ booked_cand and own_press and press_id_match and press_ts >= b_start - 1 and fp_rec_pressed }}\"", "proof_booked: \"{{ booked_cand }}\"", ("bk",)),
     ("the BOOKED branch is not tried again at the minute tick (RSF3-2)", " and trigger.id == 'tick' and (proof_booked or proof_starting) }}\"", " and trigger.id == 'tick' and proof_starting }}\"", ("bkctl",)),
     ("the notice does not cover a BOOKED booking (RSF3-2)", "and in_window and (b_status == 'STARTING' or booked_cand or (b_status == 'BOOKED' and foreign_seen)) and not mark_any and age >= 60", "and in_window and (b_status == 'STARTING' or (b_status == 'BOOKED' and foreign_seen)) and not mark_any and age >= 60", ("bk",)),
     ("a BOOKED booking whose origin record is not the arranger's is a candidate (RSF3-2)", "booked_cand: \"{{ b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto }}\"", "booked_cand: \"{{ b_status == 'BOOKED' and nowt <= b_start + 900 }}\"", ("bko",)),
@@ -2125,7 +2232,7 @@ GM = [
     ("the notice always says that ECCO leaves the run alone (SF2-R4)", "{%- if foreign_seen or foreign_now -%}", "{%- if true -%}", ("r4",)),
     ("the notice never says that ECCO leaves the run alone (SF2-R4)", "{%- if foreign_seen or foreign_now -%}", "{%- if false -%}", ("r1",)),
     # round 9 (decisions D-11 a to c, RSF3-7): a mutant for every new rule
-    ("the BOOKED proof drops the booked-start bound (RSF4-1)", " and own_press and press_ts >= b_start - 1 and fp_rec_pressed }}\"", " and own_press and fp_rec_pressed }}\"", ("a", "rec")),
+    ("the BOOKED proof drops the booked-start bound (RSF4-1)", " and own_press and press_id_match and press_ts >= b_start - 1 and fp_rec_pressed }}\"", " and own_press and press_id_match and fp_rec_pressed }}\"", ("a", "rec")),
     ("the BOOKED proof drops the script's own result (RSF4-1)", " and press_ts >= b_start - 1 and fp_rec_pressed }}\"", " and press_ts >= b_start - 1 }}\"", ("rec",)),
     ("a result of the script written before the booking's window counts (RSF4-1)", "fp_rec_fresh: \"{{ b_start > 0 and fp_rec_ts >= b_start - 60 }}\"", "fp_rec_fresh: \"{{ true }}\"", ("rec", "g4")),
     ("a result that says the press was refused still counts as a press (RSF4-1)", "'refused' in fp_rec or ", "", ("rec",)),
@@ -2136,16 +2243,16 @@ GM = [
     ("the script's waiting is no longer read (RSF5-1)", "'nothing written' in fp_rec or 'waiting:' in fp_rec or 'nothing pressed' in fp_rec or 'never reached' in fp_rec or 'this run did not confirm", "'nothing written' in fp_rec or 'nothing pressed' in fp_rec or 'never reached' in fp_rec or 'this run did not confirm", ("g3", "g1")),
     ("the script's nothing pressed is no longer read (RSF5-1)", "'waiting:' in fp_rec or 'nothing pressed' in fp_rec or 'never reached' in fp_rec or 'this run did not confirm", "'waiting:' in fp_rec or 'never reached' in fp_rec or 'this run did not confirm", ("g3", "g2")),
     ("the script's never reached the dongle is no longer read (RSF5-1)", "'nothing pressed' in fp_rec or 'never reached' in fp_rec or 'this run did not confirm", "'nothing pressed' in fp_rec or 'this run did not confirm", ("g3",)),
-    ("the script's did not confirm that it started it is no longer read (RSF5-1)", "or 'never reached' in fp_rec or 'this run did not confirm that it started it' in fp_rec) }}\"", "or 'never reached' in fp_rec) }}\"", ("g3",)),
-    ("the script's did not confirm is read in the restart recovery's words too (RSF5-1)", "or 'this run did not confirm that it started it' in fp_rec) }}\"", "or 'did not confirm that it started it' in fp_rec) }}\"", ("g4",)),
+    ("the script's did not confirm that it started it is no longer read (RSF5-1)", "or 'this run did not confirm that it started it' in fp_rec or 'no answer from the dongle' in fp_rec", "or 'no answer from the dongle' in fp_rec", ("g3",)),
+    ("the script's did not confirm is read in the restart recovery's words too (RSF5-1)", "or 'this run did not confirm that it started it' in fp_rec or 'no answer", "or 'did not confirm that it started it' in fp_rec or 'no answer", ("g4",)),
     # round 10, second part (RSF5-1): the script's own result is read again before every End press
     ("the re-read before the End press is removed (RSF5-1)", "                value_template: \"{{ rec_now_no_start }}\"", "                value_template: \"{{ false }}\"", ("g5",)),
     ("the re-read ignores the script's refusal (nothing written) (RSF5-1)", "'nothing written' in rec_now or 'waiting:' in rec_now", "'waiting:' in rec_now", ("g5",)),
     ("the re-read ignores the script's waiting (RSF5-1)", "'waiting:' in rec_now or 'nothing pressed' in rec_now", "'nothing pressed' in rec_now", ("g5",)),
     ("the re-read ignores the script's nothing pressed (RSF5-1)", "'nothing pressed' in rec_now or 'never reached' in rec_now", "'never reached' in rec_now", ("g5",)),
-    ("the re-read ignores the script's never reached the dongle (RSF5-1)", "'never reached' in rec_now or 'this run did not confirm that it started it' in rec_now)", "'this run did not confirm that it started it' in rec_now)", ("g5",)),
-    ("the re-read ignores the script's did not confirm that it started it (RSF5-1)", "or 'never reached' in rec_now or 'this run did not confirm that it started it' in rec_now) }}\"", "or 'never reached' in rec_now) }}\"", ("g5",)),
-    ("the re-read reads the restart recovery's words too (RSF5-1)", "or 'this run did not confirm that it started it' in rec_now) }}\"", "or 'did not confirm that it started it' in rec_now) }}\"", ("g6",)),
+    ("the re-read ignores the script's never reached the dongle (RSF5-1)", "'never reached' in rec_now or 'this run did not confirm that it started it' in rec_now", "'this run did not confirm that it started it' in rec_now", ("g5",)),
+    ("the re-read ignores the script's did not confirm that it started it (RSF5-1)", "or 'this run did not confirm that it started it' in rec_now or 'no answer", "or 'no answer", ("g5",)),
+    ("the re-read reads the restart recovery's words too (RSF5-1)", "or 'this run did not confirm that it started it' in rec_now or 'no answer", "or 'did not confirm that it started it' in rec_now or 'no answer", ("g6",)),
     ("the re-read reads a result written before the booking's window (RSF5-1)", "rec_now_ts >= b_start - 60 and (", "(", ("g6",)),
     ("the re-read leaves the stop pending (RSF5-1)", "              - action: input_boolean.turn_off\n                target:\n                  entity_id: input_boolean.ecco_auto_guard_stop_pending_free_power\n              - action: persistent_notification.dismiss\n                data:\n                  notification_id: ecco_lease_guard_auto_declined", "              - action: persistent_notification.dismiss\n                data:\n                  notification_id: ecco_lease_guard_auto_declined", ("g5",)),
     ("the re-read leaves the notice of a stop that cannot be pressed (RSF5-1)", "                  notification_id: ecco_lease_guard_auto_declined\n              - action: persistent_notification.dismiss\n                data:\n                  notification_id: ecco_lease_guard_auto_stuck\n              - choose:", "                  notification_id: ecco_lease_guard_auto_declined_x\n              - action: persistent_notification.dismiss\n                data:\n                  notification_id: ecco_lease_guard_auto_stuck\n              - choose:", ("g5",)),
@@ -2158,18 +2265,33 @@ GM = [
     ("a press with a user id is taken for the script's at the marks (D-11 c)", "press_ctx_ok and not press_by_person and lease_after_press", "press_ctx_ok and lease_after_press", ("c5",)),
     ("a press whose context cannot be read counts (D-11 c)", "own_press: \"{{ press_ours and press_ctx_ok and", "own_press: \"{{ press_ours and", ("c3", "c3b")),
     ("a person's press is not written down at the lease edge (D-11 c)", "((b_status == 'STARTING' and (press_not_script or press_by_person)) or (booked_cand and press_by_person))", "(b_status == 'STARTING' and press_not_script)", ("c5",)),
-    ("a person's press is not written down at the press (D-11 c)", "and ((fb[0] == 'STARTING' and (fb_not_script or fb_person)) or (fb[0] == 'BOOKED' and fb_person))", "and (fb[0] == 'STARTING' and fb_not_script)", ("c1", "c2", "c6")),
-    ("a press whose context cannot be read is written down as a person's (D-11 c)", "fb_person: \"{{ fb_ctx_ok and trigger.to_state.context.user_id is not none }}\"", "fb_person: \"{{ not fb_ctx_ok or trigger.to_state.context.user_id is not none }}\"", ("c3",)),
-    ("the press mark takes a person's press for the script's (D-11 c)", "{{ tc is not none and tc.user_id is defined and tc.user_id is none }}", "{{ true }}", ("c6",)),
+    ("a person who started the start script himself (the script's own context id AND his user id) is taken for ECCO's at the press (D-11 c, E-2)", "{{ fb_ctx_ok and not fb_person and trigger.to_state.context.id is defined", "{{ fb_ctx_ok and trigger.to_state.context.id is defined", ("h2",)),
+    ("the press mark takes a person's press for the script's (D-11 c)", "tc is not none and tc.user_id is defined and tc.user_id is none and tc.id is defined", "tc is not none and tc.id is defined", ("c6", "h2")),
     ("the note of a person's press is wiped for a BOOKED booking (D-11 c)", "{%- set held = bk | length == 7 and bk[0] in ['STARTING', 'BOOKED'] -%}", "{%- set held = bk | length == 7 and bk[0] in ['STARTING'] -%}", ("c7",)),
     ("the note of a person's press is not kept through a restart (D-11 c)", "(held and rs == 'FOREIGN;' ~ (bk[2] | int(0)))", "false", ("c4",)),
     # RSF3-7: the seven survivors of the review of round 8
     ("a note of ANOTHER booking blocks the note at the press (RSF3-7)", "and states('input_text.ecco_auto_guard_stop_reason_free_power') != 'FOREIGN;' ~ fb_start }}", "and not states('input_text.ecco_auto_guard_stop_reason_free_power').startswith('FOREIGN;') }}", ("e1",)),
     ("the lower press bound at the press is removed (RSF3-7)", "and fb_ts >= fb_start - 60 and fb_fresh", "and fb_fresh", ("e2",)),
-    ("a press time in the future counts at the press (RSF3-7)", " and (fb_ts - fb_now) <= 5 and (trigger.from_state is none", " and (trigger.from_state is none", ("e3",)),
-    ("an attribute-only change counts as a press (RSF3-7)", " and (trigger.from_state is none or trigger.from_state.state != trigger.to_state.state) }}\"", " }}\"", ("e4",)),
+    ("a press time in the future counts at the press (RSF3-7)", " and (fb_ts - fb_now) <= 5 }}\"", " }}\"", ("e3",)),
+    ("an attribute-only change counts as a press (RSF3-7)", " and trigger.from_state.state != trigger.to_state.state }}", " }}", ("e4", "h3")),
     ("a press later than the script presses is no evidence at the lease edge (RSF3-7)", "or press_after_off or press_ts > b_start + 1000 }}\"", "or press_after_off }}\"", ("e5",)),
     ("foreign_now is dropped from the notice title (RSF3-7)", "if (foreign_seen or foreign_now) else", "if foreign_seen else", ("e6",)),
+    # round 11 (E-1 to E-5): a mutant for every new rule
+    ("the press at the press is written down only for a person (the old rule: absence of a user id is proof, E-1)", "and fb[0] in ['STARTING', 'BOOKED'] and not fb_ecco", "and fb[0] in ['STARTING', 'BOOKED'] and fb_person", ("h1", "h2")),
+    ("every press is taken for ECCO's at the press (E-2)", "          fb_ecco: >-\n            {{ fb_ctx_ok and not fb_person and trigger.to_state.context.id is defined and fb_hid not in ['', 'unknown', 'unavailable'] and (trigger.to_state.context.id | string) == fb_hid }}", "          fb_ecco: >-\n            {{ true }}", ("h1", "h2")),
+    ("the context id of the press is not compared at the press (E-2)", "and fb_hid not in ['', 'unknown', 'unavailable'] and (trigger.to_state.context.id | string) == fb_hid }}", "}}", ("h1", "h2")),
+    ("a restore of the start button (unavailable and back) counts as a press (lab fact PRESS_DEFINITION)", "{{ trigger.from_state is not none and trigger.to_state is not none and trigger.from_state.state not in ['unavailable']", "{{ trigger.from_state is not none and trigger.to_state is not none", ("h3",)),
+    ("the press mark takes any press without a user id for the script's (E-1)", " and tc.id is defined and hid not in ['', 'unknown', 'unavailable'] and (tc.id | string) == hid }}", " }}", ("h2",)),
+    ("a BOOKED mark does not need the context id of the press (E-3)", "{{ booked_cand and own_press and press_id_match and press_ts", "{{ booked_cand and own_press and press_ts", ("h4",)),
+    ("the context id of the stored press is not compared at a BOOKED mark (E-3)", "and hid not in ['', 'unknown', 'unavailable'] and (bs0.context.id | string) == hid }}", "}}", ("h4",)),
+    ("the script's text 'no answer from the dongle' alone no longer keeps the STARTING mark away (E-3)", "or 'this run did not confirm that it started it' in fp_rec or 'no answer from the dongle' in fp_rec or 'outcome unconfirmed' in fp_rec)", "or 'this run did not confirm that it started it' in fp_rec or 'outcome unconfirmed' in fp_rec)", ("g3",)),
+    ("the script's text 'outcome unconfirmed' alone no longer keeps the STARTING mark away (E-3)", "or 'no answer from the dongle' in fp_rec or 'outcome unconfirmed' in fp_rec)", "or 'no answer from the dongle' in fp_rec)", ("g3",)),
+    ("the re-read ignores 'no answer from the dongle' (E-3)", "or 'no answer from the dongle' in rec_now or 'outcome unconfirmed' in rec_now)", "or 'outcome unconfirmed' in rec_now)", ("g5",)),
+    ("the re-read ignores 'outcome unconfirmed' (E-3)", "or 'no answer from the dongle' in rec_now or 'outcome unconfirmed' in rec_now)", "or 'no answer from the dongle' in rec_now)", ("g5",)),
+    ("a BOOKED mark takes 'outcome unconfirmed' for a press again (E-3)", "and 'start transaction began' in fp_rec)) }}", "and ('start transaction began' in fp_rec or 'outcome unconfirmed' in fp_rec))) }}", ("rec",)),
+    ("the stop reads the script's result as it was when the guard's run began (RSF6-6)", "          rec_now: \"{{ states('input_text.ecco_free_power_schedule_last_result') }}\"", "          rec_now: \"{{ fp_rec }}\"", ("h8",)),
+    ("the owner is told again at every tick (the told-once condition is always true, RSF6-6)", "value_template: \"{{ not states('input_text.ecco_auto_sessions_result').startswith('LEFT ALONE') }}\"", "value_template: \"{{ true }}\"", ("h7",)),
+    ("the LEFT ALONE text survives a Home Assistant start (RSF6-5)", "value_template: \"{{ states('input_text.ecco_auto_sessions_result').startswith('LEFT ALONE') }}\"", "value_template: \"{{ false }}\"", ("h6",)),
 ]
 for label, old, new, cases in GM:
     for _l, gk in T.mutants(GUARD_TEXT, [(label, old, new)]):
@@ -2189,6 +2311,19 @@ PM2 = [
 for label, pk_ in T.mutants(PERM_TEXT, PM2):
     got = battery(perm=pk_, cases=("d",))
     check(f"permission mutant caught: {label}", bool(got), "the battery passed")
+PM3 = [
+    ("the Off answer does not read the script's own result (RSF6-4)", "CHECKING - the Free Power permission is OFF and a run is going on, but the start script's own result says its press did not start it.", "ENDING - the Free Power permission is OFF and a run is going on, but the start script's own result says its press did not start it."),
+]
+for label, pk_ in T.mutants(PERM_TEXT, PM3):
+    got = battery(perm=pk_, cases=("h5",))
+    check(f"permission mutant caught: {label}", bool(got), "the battery passed")
+FM = [
+    ("the start script does not write its context id into the helper (E-2)", "            value: \"{{ context.id }}\"", "            value: \"\"", ("h9", "h1")),
+]
+for label, old, new, cases in FM:
+    for _l, fk in T.mutants(FPS_TEXT, [(label, old, new)]):
+        got = battery(fps=fk, cases=cases)
+        check(f"start script mutant caught: {label}", bool(got), "the battery passed")
 # a mutant of the MODEL: the buttons stay available during the drop (the old model): the late-return case then no longer fails against the round-4 packages, so the case needs the new model
 
 

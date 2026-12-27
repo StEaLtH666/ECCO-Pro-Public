@@ -418,8 +418,24 @@ def lease_on(w, op="off"):
     run(w, 30)
 
 
+HELPER = "input_text.ecco_free_power_start_press_context"
+
+
+def own_ctx(w):
+    """E-2 (round 11): the start script's own press: it writes the context id of its run into the helper right before the press, and the press carries that id."""
+    cid = T.new_ctx_id("run")
+    w.set(HELPER, cid)
+    return {"user_id": None, "id": cid}
+
+
 def pressed(w):
-    w.set(STARTBTN, S.local_str(w.t))
+    """The start script's own press (matched context id), then one second."""
+    saved = getattr(w, "state_ctx", None)
+    w.state_ctx = dict(own_ctx(w))
+    try:
+        w.set(STARTBTN, S.local_str(w.t))
+    finally:
+        w.state_ctx = saved
     run(w, 1)
 
 
@@ -524,6 +540,7 @@ w.set(FP_LAST, "STARTING - 3000W until 11:30")      # round 9 (D-11 a): the scri
 w.states[STARTBTN] = (S.local_str(B + 1.0), {})     # RSF3-2: a readable press time of the script's own press at the booked start (a silent change: no press event reaches the press mark) proves the press; only the rule under test keeps this BOOKED booking unmarked
 for _a in ha.automations:
     _a._last_states[STARTBTN] = w.states[STARTBTN]
+w.ctx_of[STARTBTN] = own_ctx(w)                 # round 11 (E-2): the stored context of the button still carries the script's own context id (the press was made by the script)
 w.set(ACTIVE, "unavailable")
 run(w, 5)
 w.set(HOLD, "held")
@@ -760,6 +777,7 @@ def battery(guard=None, perm=None, msg=None) -> list[str]:
         w.states[STARTBTN] = (S.local_str(B + 1.0), {})     # RSF3-2: a readable press time of the script's own press at the booked start (a silent change: no press event reaches the press mark) proves the press; only the rule under test keeps this BOOKED booking unmarked
         for _a in ha.automations:
             _a._last_states[STARTBTN] = w.states[STARTBTN]
+        w.ctx_of[STARTBTN] = own_ctx(w)                 # round 11 (E-2): the stored context of the button still carries the script's own context id (the press was made by the script)
         w.set(ACTIVE, "unavailable")
         run(w, 5)
         w.set(HOLD, "held")

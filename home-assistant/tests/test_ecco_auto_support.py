@@ -100,9 +100,23 @@ class _CtxStateObj(S._StateObj):
         self.context = context
 
 
+_CTX_N = [0]
+
+
+def new_ctx_id(kind: str = "ctx") -> str:
+    """A context id as Home Assistant makes them: unique, never reused (round 11, E-2: the lab lane p96-lab2 proved that the context id of a button state change made by a script run equals the run's own context id,
+    and that a press by anything else has another id). The text carries letters so that a template never reads it as a number."""
+    _CTX_N[0] += 1
+    return f"01SIM{kind.upper()}{_CTX_N[0]:010d}"
+
+
 def _state_obj(w, eid):
-    ctx = getattr(w, "ctx_of", {})
-    return _CtxStateObj(w.states[eid][0], w.changed_at.get(eid, 0.0), w.updated_at.get(eid), ctx.get(eid, {"user_id": None}))
+    ctx = getattr(w, "ctx_of", {}).get(eid)
+    if ctx is None:
+        ctx = {"user_id": None, "id": f"01SIMINIT{eid}"}
+    elif "id" not in ctx and not ctx.get("unreadable"):
+        ctx = dict(ctx, id=f"01SIMNOID{eid}")
+    return _CtxStateObj(w.states[eid][0], w.changed_at.get(eid, 0.0), w.updated_at.get(eid), ctx)
 
 
 def _states_getitem(self, key):
@@ -142,9 +156,12 @@ def _world_set(self, entity_id, state, attrs=None):
     old = self.states.get(entity_id)
     new = str(state)
     if old is None or old[0] != new:
-        self.ctx_of[entity_id] = dict(getattr(self, "state_ctx", None) or {"user_id": None})
+        ctx = dict(getattr(self, "state_ctx", None) or {"user_id": None})
+        if "id" not in ctx and not ctx.get("unreadable"):
+            ctx["id"] = new_ctx_id("chg")                 # round 11: every state change has its own context id (a test or the dongle model sets state_ctx["id"] for a press)
+        self.ctx_of[entity_id] = ctx
     elif attrs is not None and attrs != old[1]:
-        self.ctx_of[entity_id] = {"user_id": None}
+        self.ctx_of[entity_id] = {"user_id": None, "id": new_ctx_id("rew")}
     return _ORIG_WORLD_SET(self, entity_id, state, attrs)
 
 
@@ -156,7 +173,7 @@ def kill(w: "S.World", entity: str, state: str = "unavailable") -> None:
     w.states[entity] = (state, {})
     if not hasattr(w, "ctx_of"):
         w.ctx_of = {}
-    w.ctx_of[entity] = {"user_id": None}
+    w.ctx_of[entity] = {"user_id": None, "id": new_ctx_id("kill")}
     w.changed_at[entity] = w.t
     w.updated_at[entity] = w.t
     w.history.append((w.t, entity, state))
@@ -199,7 +216,9 @@ def _install_not_from() -> None:
             # the context of the state change, as Home Assistant gives it: who made the call (a test sets world.state_ctx before the change; the default is no user, as for an automation)
             trigger = dict(trigger)
             to_state = dict(trigger.get("to_state") or {})
-            to_state["context"] = dict(getattr(self.ha.w, "state_ctx", None) or {"user_id": None})
+            # round 11: the context recorded for THIS state change (world.ctx_of, written by the patched World.set just before the listeners run), so that its id is the one the state object keeps
+            ctx = (getattr(self.ha.w, "ctx_of", {}) or {}).get(trigger.get("entity_id"))
+            to_state["context"] = dict(ctx) if ctx is not None else dict(getattr(self.ha.w, "state_ctx", None) or {"user_id": None})
             trigger["to_state"] = to_state
         return orig_fire(self, trigger)
 
@@ -208,6 +227,53 @@ def _install_not_from() -> None:
 
 
 _install_not_from()
+
+
+def _install_call_context() -> None:
+    """Round 11 (decision E-2; lab facts CID1 and CID5 of p96-lab2): a script run has the template variable `context`, and every state change that a service call of that run makes carries the run's context id.
+    (1) a script that is started without a context (an automation's `script.name` action, a test) gets a fresh one with an id; (2) while an action of a run is executed, `world.call_ctx` is the run's `context`,
+    so that the model of the dongle's start button can give the press the run's context id. A press made by a test directly (no run) has its own fresh id: it is another house automation's or a person's press."""
+    if getattr(S.HA, "_auto_call_ctx", False):
+        return
+    orig_start = S.HA.start_script
+    orig_action = S.HA._action
+
+    def start_script(self, name, variables, on_done=None):
+        variables = dict(variables)
+        ctx = variables.get("context")
+        ctx = dict(ctx) if isinstance(ctx, dict) else {"user_id": None}
+        ctx.setdefault("id", new_ctx_id("run"))
+        variables["context"] = ctx
+        return orig_start(self, name, variables, on_done)
+
+    def _action(self, act, v):
+        gen = orig_action(self, act, v)
+        ctx = v.get("context") if isinstance(v, dict) else None
+        send_val, exc = None, None
+        while True:
+            saved = getattr(self.w, "call_ctx", None)
+            self.w.call_ctx = ctx
+            try:
+                req = gen.throw(exc) if exc is not None else gen.send(send_val)
+            except StopIteration as stop:
+                return stop.value
+            finally:
+                self.w.call_ctx = saved
+            exc = None
+            try:
+                send_val = yield req
+            except GeneratorExit:
+                gen.close()
+                raise
+            except BaseException as e:      # noqa: BLE001  (forwarded into the wrapped generator, as `yield from` does)
+                exc, send_val = e, None
+
+    S.HA.start_script = start_script
+    S.HA._action = _action
+    S.HA._auto_call_ctx = True
+
+
+_install_call_context()
 
 STUB_ALERT = {"input_text": {"stub_alerts": {"name": "stub alerts", "max": 255}},
               "script": {"ecco_alert_raise": {"alias": "stub of the alert raise script", "mode": "single", "sequence": [
@@ -303,8 +369,20 @@ class AutoDongle(S.Dongle):
                 # round 9 (decision D-11 c): `press_user` is the Home Assistant user whose call makes the press: a person who started the start script himself (the nested press inherits his user id,
                 # lab fact UID_SCRIPT_BY_HUMAN). None is a press made by an automation, or by a script an automation calls: no user (UID_AUTOMATION, UID_SCRIPT_BY_AUTOMATION).
                 saved = getattr(self.w, "state_ctx", None)
+                # round 11 (E-2): the press has a context id. Precedence: a context the caller set (a test: a person, an unreadable context) > the context of the script run that makes the call (its id: lab fact CID1)
+                # > a fresh one (a press made by something else, for example another automation of the house). A test that sets only the user gets a fresh id.
+                run_ctx = getattr(self.w, "call_ctx", None)
+                if saved is not None:
+                    ctx = dict(saved)
+                elif run_ctx is not None:
+                    ctx = {"user_id": run_ctx.get("user_id"), "id": run_ctx.get("id")}
+                else:
+                    ctx = {"user_id": None}
                 if self.press_user is not None:
-                    self.w.state_ctx = {"user_id": self.press_user}
+                    ctx["user_id"] = self.press_user
+                if "id" not in ctx and not ctx.get("unreadable"):
+                    ctx["id"] = new_ctx_id("press")
+                self.w.state_ctx = ctx
                 try:
                     self.w.set(S.E_PRESS, S.local_str(self.w.t))
                 finally:

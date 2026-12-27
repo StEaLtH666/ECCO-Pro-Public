@@ -184,7 +184,9 @@ check("the automatic path is mentioned by the Dump schedule not at all, and by t
 check("no helper carries `initial` (everything is OFF or empty on a fresh install)", not any(isinstance(n, dict) and "initial" in n for n in walk(SESS)))
 check("guard: the only services are the End button, its own pending flag, its own texts and the notifications", sorted({n["action"] for n in walk(GUARD) if isinstance(n, dict) and "action" in n}) == ["button.press", "input_boolean.turn_off", "input_boolean.turn_on", "input_text.set_value", "persistent_notification.create", "persistent_notification.dismiss"], "")
 check("guard: the only helper it turns on or off is its own stop-pending flag", {n["target"]["entity_id"] for n in walk(GUARD) if isinstance(n, dict) and str(n.get("action", "")).startswith("input_boolean.")} == {"input_boolean.ecco_auto_guard_stop_pending_free_power"}, "")
-check("guard: the only texts it writes are its own result, its stop reason and the booking record (the STARTED mark)", {n["target"]["entity_id"] for n in walk(GUARD) if isinstance(n, dict) and n.get("action") == "input_text.set_value"} == {"input_text.ecco_auto_sessions_result", "input_text.ecco_auto_guard_stop_reason_free_power", "input_text.ecco_auto_booking_free_power"}, "")
+check("guard: the only texts it writes are its own result, its stop reason and the booking record (the STARTED mark), and (round 11, E-2) the start script's press identity helper, which it only ever CLEARS",
+      {n["target"]["entity_id"] for n in walk(GUARD) if isinstance(n, dict) and n.get("action") == "input_text.set_value"} == {"input_text.ecco_auto_sessions_result", "input_text.ecco_auto_guard_stop_reason_free_power", "input_text.ecco_auto_booking_free_power", "input_text.ecco_free_power_start_press_context"}
+      and all(n["data"]["value"] == "" for n in walk(GUARD) if isinstance(n, dict) and n.get("action") == "input_text.set_value" and n["target"]["entity_id"] == "input_text.ecco_free_power_start_press_context"), "")
 check("guard: it presses only the existing End button entity", {n["target"]["entity_id"] for n in walk(GUARD) if isinstance(n, dict) and n.get("action") == "button.press"} == {ENDBTN})
 for nm, tx in (("sessions", SESS_TEXT), ("guard", GUARD_TEXT)):
     raw = tx.encode("utf-8")
@@ -713,6 +715,10 @@ def gworld(source="PRICE", rates_until="12:00", start=T0):
     w.set(BOOKING, f"BOOKED;1;{int(BOOK_START)};{int(BOOK_START) + 3600};3000;60;{source}")
     w.set(ORIGIN_T, f"AUTO;1;{int(BOOK_START)};3000;60;0")
     w.set("button.ecco_clock_dongle_start_free_power_charge_now", S.local_str(BOOK_START + 1.0))
+    # round 11 (E-2): a BOOKED mark also needs the POSITIVE identification of the press: the start script wrote the context id of its run into its helper right before it pressed, and the button's stored
+    # state still carries the press context with that id
+    w.set("input_text.ecco_free_power_start_press_context", "01SIMRUNSESSIONS0000001")
+    w.ctx_of["button.ecco_clock_dongle_start_free_power_charge_now"] = {"user_id": None, "id": "01SIMRUNSESSIONS0000001"}
     # round 9 (decision D-11 a): a BOOKED mark also needs the start script's own result for this booking to say that it pressed (written since a minute before the booked start): the script's first text
     w.at(BOOK_START + 0.5, lambda: w.set(FP_LAST, "STARTING - 3000W until 11:30"))
     return w, ha, d
@@ -1373,6 +1379,8 @@ def battery_guard(guard: dict) -> list[str]:
             w.set(BOOKING, f"BOOKED;1;{int(BOOK_START)};{int(BOOK_START) + 3600};3000;60;{source}")
             w.set(ORIGIN_T, f"AUTO;1;{int(BOOK_START)};3000;60;0")
             w.set("button.ecco_clock_dongle_start_free_power_charge_now", S.local_str(BOOK_START + 1.0))
+            w.set("input_text.ecco_free_power_start_press_context", "01SIMRUNSESSIONS0000001")          # round 11 (E-2): the positive identification of the script's own press (see gworld)
+            w.ctx_of["button.ecco_clock_dongle_start_free_power_charge_now"] = {"user_id": None, "id": "01SIMRUNSESSIONS0000001"}
             w.at(BOOK_START + 0.5, lambda: w.set(FP_LAST, "STARTING - 3000W until 11:30"))          # round 9 (D-11 a): the script's own result for this booking (see gworld)
             return w, ha, d
         pend = "input_boolean.ecco_auto_guard_stop_pending_free_power"
