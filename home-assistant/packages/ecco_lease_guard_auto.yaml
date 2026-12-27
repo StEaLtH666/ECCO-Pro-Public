@@ -503,7 +503,7 @@ automation:
                         target:
                           entity_id: input_text.ecco_auto_sessions_result
                         data:
-                          value: "{{ ('LEFT ALONE - the result of the start script says that its press did not start this run, so ECCO presses nothing for it. To end it use END FREE POWER - RESTORE NOW. It would have been stopped because ' ~ (reason | trim))[:250] }}"
+                          value: "{{ ('LEFT ALONE - the result of the start script does not confirm that its press started this run, so ECCO presses nothing for it. To end it use END FREE POWER - RESTORE NOW. It would have been stopped because ' ~ (reason | trim))[:250] }}"
                       - action: persistent_notification.create
                         data:
                           notification_id: ecco_lease_guard_auto_unproven
@@ -513,7 +513,7 @@ automation:
                             (for example another automation of your house pressed the start button). ECCO leaves this run alone: it will not press END FREE POWER - RESTORE NOW for it, whatever you change (the permission, a hold or a setting).
                             The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its import ceiling guard still protect this run, whoever started it. Its timer ends it at its end time (the dongle can hold that restore back, or block it when its own checks say so).
                             If this run should be ended now, use END FREE POWER - RESTORE NOW yourself.
-              - stop: "the start script's own result says that its press did not start this run: nothing is pressed"
+              - stop: "the start script's own result does not confirm that its press started this run: nothing is pressed"
       # the stop is decided: it stays pending until it is done
       - choose:
           - conditions:

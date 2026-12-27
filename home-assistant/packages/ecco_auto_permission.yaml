@@ -760,7 +760,7 @@ script:
                         target:
                           entity_id: input_text.ecco_auto_perm_result
                         data:
-                          value: "CHECKING - the Free Power permission is OFF and a run is going on, but the start script's own result says its press did not start it. ECCO leaves this run alone and will not end it. To end it yourself press END FREE POWER - RESTORE NOW"
+                          value: "CHECKING - the Free Power permission is OFF and a run is going on, but the start script's own result does not confirm that ECCO's press started it. ECCO leaves this run alone and will not end it. To end it yourself press END FREE POWER - RESTORE NOW"
                   # RSF7-3 (round 12, decision F-2): the plain OK never stands while a run is going on that ECCO has not proved to be its own. The booking is not STARTED and the dongle's lease flag reads ON (a BOOKED booking
                   # with the FOREIGN note of a press that was not ECCO's own start script's, or whose identity write failed so that ECCO's own press looks foreign; a CANCELLED, JUDGED or empty booking with a run going on: the
                   # owner's own run, or a start that began although the booking was cancelled), or a start of such a press is under way (a BOOKED booking with the FOREIGN note and the dongle's operation flag on), or the
