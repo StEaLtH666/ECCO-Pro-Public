@@ -10,7 +10,7 @@ WHAT THE RE-CHECK FOUND (all reproduced with the real packages before the fix):
 
 THE RULES NOW (this suite proves each end to end with the real packages and the shared model of the dongle):
   [1] End count    only an End pressed AFTER the run became STARTED counts as pressed: an End in the seconds of the start, or before the start, is ignored by the guard
-  [2] stall        the API stops delivering for 30 to 110 seconds from the press: the mark is kept, the lease is marked when it comes on, an Off or a hold ends it once
+  [2] stall        the API stops delivering for 30 to 110 seconds from the press: the mark is kept, the lease is marked when it comes on, an Off or a hold ends it once (round 11, E-3: from a stall of about 65 seconds the start script has written that its press got no answer, outcome unconfirmed, before the lease comes on: the mark is kept but the run is left alone, with a notice)
   [3] owner's run  a refused or cancelled start closes the mark at once (the start script's own text is the proof); an owner's own start a few seconds later is never touched; an owner press after the script
                    finished is never taken for the script's
   [4] restart      a restart in the middle of a start keeps the mark: the run is marked when the lease comes on; nothing ends it by itself; an Off (before or after the lease) or a hold ends it; Off answers ENDING
@@ -234,15 +234,27 @@ for stall in (30.0, 60.0, 75.0, 85.0, 110.0):
     for cause in ("off", "hold"):
         r = stall_case(stall, cause)
         tag = f"[stall {stall:g} s, {cause} at +10 s]"
-        check(f"{tag} the booking never went back to BOOKED after the press: STARTING, then STARTED, then JUDGED", r["hist"] == ["STARTING", "STARTED", "JUDGED"], str(r["hist"]))
-        check(f"{tag} End & Restore Now is pressed exactly once and the run is over", r["ends"] == 1 and r["active"] == "off", f"{r['ends']} {r['active']}")
-        check(f"{tag} the owner is told it was ended by the guard", r["result"].startswith("ENDED by the lease guard") and (cause != "off" or r["ans"].startswith("CHECKING")), f"{r['result']} {r['ans']}")
-        if cause == "off":
-            check(f"{tag} the Off is the owner's own act: nothing recorded, nothing paused", r["verdicts"] == 0 and r["paused"] == "off", f"{r['verdicts']} {r['paused']}")
+        if stall <= 60.0:
+            # the lease comes on before the start script has written that its press got no answer: the mark is kept and the run is marked STARTED
+            check(f"{tag} the booking never went back to BOOKED after the press: STARTING, then STARTED, then JUDGED", r["hist"] == ["STARTING", "STARTED", "JUDGED"], str(r["hist"]))
+            check(f"{tag} End & Restore Now is pressed exactly once and the run is over", r["ends"] == 1 and r["active"] == "off", f"{r['ends']} {r['active']}")
+            check(f"{tag} the owner is told it was ended by the guard", r["result"].startswith("ENDED by the lease guard") and (cause != "off" or r["ans"].startswith("CHECKING")), f"{r['result']} {r['ans']}")
+            if cause == "off":
+                check(f"{tag} the Off is the owner's own act: nothing recorded, nothing paused", r["verdicts"] == 0 and r["paused"] == "off", f"{r['verdicts']} {r['paused']}")
+            else:
+                check(f"{tag} exactly one verdict (not clean) and the function paused", r["verdicts"] == 1 and r["v"] == "NOT_CLEAN" and r["paused"] == "on", f"{r['verdicts']} {r['v']} {r['paused']}")
         else:
-            check(f"{tag} exactly one verdict (not clean) and the function paused", r["verdicts"] == 1 and r["v"] == "NOT_CLEAN" and r["paused"] == "on", f"{r['verdicts']} {r['v']} {r['paused']}")
+            # round 11 (E-3): the start script has written FAILED TO START - no answer from the dongle ... outcome unconfirmed (about a minute after the press) BEFORE the lease comes on: the words prove nothing about WHO pressed, so
+            # the mark is kept (STARTING, never given up) but the run is NOT marked STARTED and the guard presses no End (the plain cost: ECCO's own late start that the script could not confirm is left alone with a notice;
+            # the dongle's own protections and the owner's End still stop it)
+            check(f"{tag} (E-3) the start script's own result says that its press got no answer (outcome unconfirmed) before the lease comes on: the run is NOT marked STARTED, the booking stays STARTING (kept, never given up)", r["hist"] == ["STARTING"] and "no answer from the dongle" in r["w"].state("input_text.ecco_free_power_schedule_last_result"), f"{r['hist']} {r['w'].state('input_text.ecco_free_power_schedule_last_result')[:50]}")
+            check(f"{tag} (E-3) no End is pressed although the Off or the hold stands: the run is left alone and is still going on", r["ends"] == 0 and r["active"] == "on" and r["verdicts"] == 0 and r["paused"] == "off", f"{r['ends']} {r['active']} {r['verdicts']} {r['paused']}")
+            check(f"{tag} (E-3) the owner is told that ECCO cannot prove yet that it started the run, and that he can end it with End Free Power - Restore Now", "ecco_lease_guard_auto_unproven" in r["w"].notifications and "cannot prove yet" in r["w"].notifications["ecco_lease_guard_auto_unproven"]["message"] and "END FREE POWER - RESTORE NOW" in r["w"].notifications["ecco_lease_guard_auto_unproven"]["message"], str(list(r["w"].notifications)))
+r = stall_case(60.0, None)
+check("[stall 60 s, nothing wrong] the run is left alone (no End press) and judged CLEAN when it ends", r["ends"] == 0 and r["v"] == "CLEAN" and r["booking"].startswith("JUDGED;") and r["paused"] == "off", f"{r['ends']} {r['v']} {r['booking']} {r['paused']}")
 r = stall_case(110.0, None)
-check("[stall 110 s, nothing wrong] the run is left alone (no End press) and judged CLEAN when it ends", r["ends"] == 0 and r["v"] == "CLEAN" and r["booking"].startswith("JUDGED;") and r["paused"] == "off", f"{r['ends']} {r['v']} {r['booking']} {r['paused']}")
+r["w"].run_until(T.local("14:20"))
+check("[stall 110 s, nothing wrong] (E-3) the run was never marked STARTED, no End is pressed, the booking is judged at its deadline (15 minutes after its booked end) and the run was a clean one", r["ends"] == 0 and "STARTED" not in status_path(r["w"]) and r["w"].state(BOOKING).startswith("JUDGED;") and r["w"].state(V) == "CLEAN" and r["w"].state(PAUSED) == "off", f"{r['ends']} {status_path(r['w'])} {r['w'].state(BOOKING)[:12]} {r['w'].state(V)} {r['w'].state(PAUSED)}")
 
 
 # ===========================================================================================================================
@@ -667,10 +679,10 @@ def battery(guard=None, perm=None, msg=None) -> list[str]:
         w.run_until(T.local("13:30"))
         if len(ends_after_lease(w, d)) != 1:
             bad.append("FPD-11 an End before the start does not count")
-        # FPD-12: a stall of 85 s, Off at +10 s
+        # FPD-12: a stall of 60 s, Off at +10 s (round 11, E-3: a longer stall makes the start script write that its press got no answer before the lease comes on, and the run is then left alone)
         w, ha, d = eworld(6.0, pkgs=pk)
         P0 = to_press(w, d)
-        d.stalls.append((P0 + 0.2, P0 + 85.0))
+        d.stalls.append((P0 + 0.2, P0 + 60.0))
         w.run_until(P0 + 10.0)
         off(ha, w)
         w.run_until(T.local("13:30"))
