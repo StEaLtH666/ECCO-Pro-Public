@@ -117,8 +117,12 @@
 # writes STARTED OK for somebody else's run whenever its own press was refused or dropped and Free Power turned active within its wait (its test accepts any rise of the operation flag or the lease flag). In that case the guard marks the
 # run and may end it for one of its five reasons; the End press asks the dongle to put the settings saved before the run back (the dongle can hold that restore back, see above), the safe direction, only unwelcome, and the dongle's own
 # protective stops are not affected. (2) A press by a person that Home Assistant did not see at the moment it was made leaves no user id to read afterwards: it is case (1). (3) The identification needs the helper: if the write of the
-# helper fails, ECCO's own press looks like any other press and ECCO leaves its own run alone (the plain cost above). (4) A press made INSIDE the start script's own run carries the script's id; the script calls entity services only, so
-# this can only happen if the script itself is changed. A press made after the schedule was switched off is never taken for ECCO's.
+# helper fails, ECCO's own press looks like any other press and ECCO leaves its own run alone (the plain cost above). (4) THE SAME CONTEXT ID IS SHARED INSIDE ONE RUN (round 12, F-3, lab fact CID1 of p96-lab2: an automation or script run and the script it calls share ONE context id): a house automation (or script) that itself
+# calls ECCO's start script and also presses the dongle's start button in that same run makes a press that carries the script's id while the helper holds it, and that press looks like ECCO's own; so would a start script that
+# were changed to press through another service. This is unusual and it is a STATED RESIDUAL: pinned in the residual suite (a press that carries the run's own id is taken for ECCO's), named in SAFETY.md and the contract, and not
+# closed here. A press made by another run, by a person (his user id is refused anyway) or by anything outside that one run carries another id. A press made after the schedule was switched off is never taken for ECCO's.
+# (5) ONE BOOKING, ONE RUN (below) needs the guard to see the lease flag read off: a run of ECCO's that ends and another run that begins through a route Home Assistant does not see (case (1)), both while the flag cannot be read
+# (a link drop or a restart: it reads unavailable and then on), look like one run to the guard and are not told apart.
 # WHEN IT ENDS A RUN (it acts only on a POSITIVE reading, judged now, and each reason only on its own triggers: the permission on a change of the permission, a hold on a change to held, the readiness on a
 # change of the readiness, all of them also when the lease starts; the price and the end time on the minute tick, the price only at a half-hour, when the lease starts and at a mark made at a tick (P96SF-4). A standing violation is
 # therefore never acted on at a restart or a reload):
