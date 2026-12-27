@@ -1617,8 +1617,10 @@ NEW_ALERT_BODY = ("{%- set tl = (state_attr('sensor.ecco_gentle_tonight', 'block
                   "{%- set gentle_off = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'off') -%}"
                   "{%- set one_lease = (fp and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off')) or (dg and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off')) -%}"
                   "{%- set supervised = gentle_off and one_lease and states('sensor.ecco_gentle_tonight') == 'NOT_READY' and (tl | reject('in', okl) | list | length) == 0 -%}"
+                  "{%- set busy_quiet = tl == ['NO_HEADROOM'] and room_ok and gentle_off and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') "
+                  "and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and states('sensor.ecco_gentle_tonight') == 'NOT_READY' -%}"
                   "{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' "
-                  "and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') and not supervised }}")
+                  "and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') and not supervised and not busy_quiet }}")
 NEW_ALERT = "state: \"" + NEW_ALERT_BODY + "\""
 check("8.0 the corrected readiness-lost line is in ecco_alerts.yaml exactly once, and neither the old line nor the first proposal is (the new line only)",
       ALERTS_TEXT.count(NEW_ALERT) == 1 and ALERTS_TEXT.count(OLD_ALERT) == 0 and ALERTS_TEXT.count(NEW_ALERT_V1) == 0, f"{ALERTS_TEXT.count(NEW_ALERT)} {ALERTS_TEXT.count(OLD_ALERT)} {ALERTS_TEXT.count(NEW_ALERT_V1)}")
@@ -2072,6 +2074,104 @@ lease_mutant("PLAN_INVALID allowed for any plan code (a request of 185 A beside 
 lease_mutant("the plan code REQUEST_OUT_OF_RANGE is allowed (a request of 185 A beside register 230 = 150 A at 53.3 V is silent)", " or pi.startswith('BAD;WINDOW_ENDING;')", " or pi.startswith('BAD;WINDOW_ENDING;') or pi.startswith('BAD;REQUEST_OUT_OF_RANGE;')", "fp8_midday", quiet_expected=False, lapse=lapse_533v("185"))
 lease_mutant("the three inputs are not required at all for PLAN_INVALID (an unreadable staged maximum current is silent at 8 kW midday)", "regs_ok and lim_ok and imp_ok and (", "regs_ok and imp_ok and (", "fp8_midday", quiet_expected=False, lapse=lapse_smax_unreadable)
 lease_mutant("the headroom group is not required at all for NO_HEADROOM (an unreadable import estimate is silent at 8 kW midday)", "(fp and room_ok)", "fp", "fp8_midday", quiet_expected=False, lapse=lapse_import_unreadable)
+
+# ------------------------------------------------------------------------------------------------------------------------------------------------------
+# 8.13 P95HA-L1 and P95LO-1 (fix round of pull request 95): a BUSY HOUSE is not a lapse. With NO lease the real tonight record reads NOT_READY with NO_HEADROOM as its only blocker whenever the house import is above about 4.1 kW (11000 W ceiling,
+# 500 W margin, 120 A floor at about 53.5 V = 6420 W): cooking with an empty battery is enough, at any hour, and it clears by itself. The line used to warn after 10 minutes of it (reviewer probes: 4200 W for 10 minutes at 08:20 and 18:20, 4100 W at 17:20,
+# 5500 W at 07:50, and a second spell after a clear rang again). The corrected line stays quiet while NO_HEADROOM is the only word and the headroom and the floor read as numbers; the tonight sensor, the readiness and every start check still list and refuse on it, and
+# the nightly start tells a real refusal at the due minute. Everything else (a second word, an unreadable import estimate or floor) still warns, once.
+BUSY_DEF = ("{%- set busy_quiet = tl == ['NO_HEADROOM'] and room_ok and gentle_off and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') "
+            "and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and states('sensor.ecco_gentle_tonight') == 'NOT_READY' -%}")
+PRE_L1_ALERTS = ALERTS_TEXT.replace(NEW_ALERT, NEW_ALERT.replace(BUSY_DEF, "").replace(" and not busy_quiet", ""))
+check("8.13 the in-memory copy of ecco_alerts.yaml from before the busy-house clause differs from the file in that clause only (same number of lines)",
+      PRE_L1_ALERTS != ALERTS_TEXT and BUSY_DEF in ALERTS_TEXT and BUSY_DEF not in PRE_L1_ALERTS and " and not busy_quiet" not in PRE_L1_ALERTS
+      and len(PRE_L1_ALERTS.splitlines()) == len(ALERTS_TEXT.splitlines()), "")
+IMPORT_EST = f"sensor.{D}_ecco_gate_import_estimate_w"
+
+
+def busy_day(a: str, spells, end: str, alerts_text: str | None = None, mode: str = "FULL", lapse=None) -> dict:
+    """An ordinary day with NO lease from `a` to `end` (the day after the model's start). spells: [(on, off, value)]: from `on` to `off` the import estimate of the dongle reads `value` (watts, or raw text); `lapse(n)` is applied at the start.
+    snaps: (label, tonight state, set of blockers) just before every spell and at the end of every spell; raised: the RAISE events of ALR_READINESS_LOST; the owner's alert drill is recorded a day ago, so nothing else is wrong."""
+    t0 = at_local(a)
+    pre = {"input_boolean.ecco_alert_drill_recorded": "on", "input_datetime.ecco_alert_drill_passed_at": LOCAL(t0 - 86400)}
+    n = Night(t0=t0, extra_packages=("ecco_alerts",), alerts_text=alerts_text, recovery_mode=mode, pre=pre)
+    if lapse:
+        lapse(n)
+    snaps = []
+    for on, off, w in spells:
+        n.run_to(on)
+        s0, b0, _x = tonight(n)
+        snaps.append((f"before {on}", s0, set(b0.split(","))))
+        n.dongle.overrides[IMPORT_EST] = str(w)
+        n.run_to(off)
+        s1, b1, _x = tonight(n)
+        snaps.append((f"end {off}", s1, set(b1.split(","))))
+        n.dongle.overrides.pop(IMPORT_EST, None)
+    n.run_to(end)
+    raised = [e for e in n.alerts("ALR_READINESS_LOST") if e.get("event") == "RAISE"]
+    return {"snaps": snaps, "raised": raised, "clean": n.clean(), "n": n}
+
+
+BUSY_DAYS = {
+    "4200 W at 08:20": ("08:00", [("08:10", "08:35", 4200)], "08:45"),
+    "4200 W at 18:20": ("18:00", [("18:10", "18:35", 4200)], "18:45"),
+    "5500 W at 07:50 (17 hours before the window)": ("07:35", [("07:40", "08:05", 5500)], "08:15"),
+    "4100 W at 17:20": ("17:00", [("17:10", "17:35", 4100)], "17:45"),
+}
+BUSY_REAL = {}
+for _k, (_a, _sp, _e) in BUSY_DAYS.items():
+    BUSY_REAL[_k] = busy_day(_a, _sp, _e)
+    _r = BUSY_REAL[_k]
+    print(f"  NOTE     8.13 {_k}: " + "; ".join(f"{lab}: {st} {','.join(sorted(bl))}" for lab, st, bl in _r["snaps"]) + f"; raised {len(_r['raised'])}")
+    check(f"8.13 {_k}: the REAL tonight record reads NOT_READY with NO_HEADROOM as its only blocker during the busy spell and was quiet (READY or IDLE) before it",
+          _r["snaps"][0][1] in ("READY", "IDLE") and _r["snaps"][1][1] == "NOT_READY" and _r["snaps"][1][2] == {"NO_HEADROOM"}, str(_r["snaps"]))
+    check(f"8.13 {_k}: more than 10 minutes of it raise NO ALR_READINESS_LOST, and the model is clean", _r["raised"] == [] and _r["clean"], f"{_r['raised'][:1]} {clean_detail(_r['n'])}")
+    _p = busy_day(_a, _sp, _e, alerts_text=PRE_L1_ALERTS)
+    check(f"8.13 {_k}: the copy from before the clause raises it (the case can tell the two lines apart)", len(_p["raised"]) == 1, f"{len(_p['raised'])}")
+# a day below the limit, and two spells with a clear between them
+_r = busy_day("08:00", [("08:10", "08:35", 3500)], "08:45")
+check("8.13 3500 W (below the limit): nothing is listed and nothing is raised", _r["snaps"][1][1] in ("READY", "IDLE") and _r["raised"] == [], str(_r["snaps"]))
+_two = [("17:10", "17:30", 4200), ("17:50", "18:15", 5000)]
+_r = busy_day("17:00", _two, "18:25")
+check("8.13 two busy spells with a clear between them (the second one rings again with the old line): quiet both times, the record is READY or IDLE in between",
+      _r["raised"] == [] and _r["snaps"][1][2] == {"NO_HEADROOM"} and _r["snaps"][2][1] in ("READY", "IDLE") and _r["snaps"][3][2] == {"NO_HEADROOM"}, str(_r["snaps"]))
+_p = busy_day("17:00", _two, "18:25", alerts_text=PRE_L1_ALERTS)
+check("8.13 and the copy from before the clause rings once for each spell", len(_p["raised"]) == 2, f"{len(_p['raised'])}")
+# what must STILL warn (real templates), once, 10 minutes in
+_B = ("08:00", [("08:10", "08:35", 4200)], "08:45")
+_u = busy_day(_B[0], [("08:10", "08:35", "unavailable")], _B[2])
+print(f"  NOTE     8.13 import estimate unreadable: {_u['snaps'][1][1]} {','.join(sorted(_u['snaps'][1][2]))}; raised {len(_u['raised'])}")
+check("8.13 the import estimate cannot be read for 25 minutes (the start headroom reads unavailable): it still warns, once", len(_u["raised"]) == 1 and "NO_HEADROOM" in _u["snaps"][1][2], f"{len(_u['raised'])} {_u['snaps'][1]}")
+_f = busy_day(*_B, lapse=lapse_floor_unreadable)
+print(f"  NOTE     8.13 floor unreadable and 4200 W: {_f['snaps'][1][1]} {','.join(sorted(_f['snaps'][1][2]))}; raised {len(_f['raised'])}")
+check("8.13 the Gentle floor cannot be read while the house is busy: it still warns, once", len(_f["raised"]) == 1, f"{len(_f['raised'])} {_f['snaps'][1]}")
+_a = busy_day(*_B, lapse=lapse_automation)
+check("8.13 the automation switch is off while the house is busy (NO_HEADROOM plus AUTOMATION_DISABLED): it warns once and names the lapse", len(_a["raised"]) == 1 and "AUTOMATION_DISABLED" in _a["raised"][0]["text"], f"{len(_a['raised'])} {_a['snaps'][1]}")
+_m = busy_day(*_B, mode="PROTECT_ONLY")
+check("8.13 the recovery mode is not FULL while the house is busy (NO_HEADROOM plus RESTORE_MODE_NOT_FULL): it warns once and names it", len(_m["raised"]) == 1 and "RESTORE_MODE_NOT_FULL" in _m["raised"][0]["text"], f"{len(_m['raised'])} {_m['snaps'][1]}")
+# the due minute: the record keeps listing NO_HEADROOM, the start still refuses, and the owner is told (ALR_GENTLE_NIGHT)
+_n = Night(extra_packages=("ecco_alerts",), pre={"input_boolean.ecco_alert_drill_recorded": "on", "input_datetime.ecco_alert_drill_passed_at": LOCAL(at_local("23:55", 0) - 86400)})
+_n.run_to("00:05")
+_n.dongle.overrides[IMPORT_EST] = "4200"
+_n.run_to("00:20")
+_t0 = tonight(_n)
+_n.run_to("00:50")
+_told = _n.alerts("ALR_GENTLE_NIGHT")
+check("8.13 at the due minute with a busy house: the record lists NO_HEADROOM before it, the start refuses (nothing pressed, SKIPPED NOT_READY) and the owner is told by ALR_GENTLE_NIGHT",
+      _t0[0] == "NOT_READY" and "NO_HEADROOM" in _t0[1].split(",") and _n.dongle.presses == [] and _n.result().startswith("SKIPPED NOT_READY") and len(_told) == 1 and "NOT_READY" in _told[0]["text"],
+      f"{_t0[:2]} {_n.dongle.presses} {_n.result()[:60]!r} {len(_told)}")
+
+
+def busy_mutant(label: str, old: str, new: str, quiet_expected: bool, lapse=None) -> None:
+    """A mutant of the busy-house clause must lose the case written for it: a busy day that must stay quiet warns, or a day that must warn stays silent."""
+    r = busy_day(_B[0], [("08:10", "08:35", 4200)], _B[2], alerts_text=mutated_alerts(old, new), lapse=lapse)
+    caught = (len(r["raised"]) >= 1) if quiet_expected else (len(r["raised"]) == 0)
+    check(f"8.13 negative control: the real-template busy day catches the mutant {label}", caught, f"{len(r['raised'])}")
+
+
+busy_mutant("busy-house clause removed", " and not busy_quiet", "", True)
+busy_mutant("NO_HEADROOM may stand beside other words (the automation switch off is silent)", "tl == ['NO_HEADROOM'] and room_ok", "'NO_HEADROOM' in tl and room_ok", False, lapse=lapse_automation)
+busy_mutant("the list is not tested at all (the automation switch off is silent)", "tl == ['NO_HEADROOM'] and room_ok", "room_ok", False, lapse=lapse_automation)
 
 # ======================================================================================================================================================
 T.section("9 Auto mode through the night, and a restart in the middle of the lease")

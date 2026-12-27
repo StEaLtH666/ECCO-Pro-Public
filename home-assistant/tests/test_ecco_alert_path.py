@@ -2615,8 +2615,10 @@ RL_AGREED_STATE = ("{%- set tl = (state_attr('sensor.ecco_gentle_tonight', 'bloc
                    "{%- set gentle_off = is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operator_needed', 'off') and is_state('binary_sensor.ecco_clock_dongle_gentle_charge_snapshot_valid', 'off') -%}"
                    "{%- set one_lease = (fp and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off')) or (dg and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off')) -%}"
                    "{%- set supervised = gentle_off and one_lease and states('sensor.ecco_gentle_tonight') == 'NOT_READY' and (tl | reject('in', okl) | list | length) == 0 -%}"
+                   "{%- set busy_quiet = tl == ['NO_HEADROOM'] and room_ok and gentle_off and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') "
+                   "and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and states('sensor.ecco_gentle_tonight') == 'NOT_READY' -%}"
                    "{{ is_state('input_boolean.ecco_gentle_unattended_allowed', 'on') and states('sensor.ecco_readiness_gentle') != 'UNATTENDED_READY' "
-                   "and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') and not supervised }}")
+                   "and states('sensor.ecco_gentle_tonight') not in ['READY', 'IDLE'] and not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_active', 'on') and not supervised and not busy_quiet }}")
 
 
 def _rl_sensor(doc):
@@ -2625,7 +2627,7 @@ def _rl_sensor(doc):
     return hits[0]
 
 
-check("DEF-R3-RL: the readiness-lost condition is exactly the agreed line (allowed, readiness not UNATTENDED_READY, tonight not READY or IDLE, lease flag not on, and not the supervised Free Power or Dump day: a lease flag on, tonight NOT_READY, both Gentle flags off and every listed blocker in the allow list of its lease kind)",
+check("DEF-R3-RL: the readiness-lost condition is exactly the agreed line (allowed, readiness not UNATTENDED_READY, tonight not READY or IDLE, lease flag not on, and neither the supervised Free Power or Dump day (a lease flag on, tonight NOT_READY, both Gentle flags off and every listed blocker in the allow list of its lease kind) nor a busy house (P95HA-L1, P95LO-1: NO_HEADROOM the only blocker, the headroom and the floor read, no lease flag on))",
       _rl_sensor(DOCS["ecco_alerts"])["state"] == RL_AGREED_STATE, str(_rl_sensor(DOCS["ecco_alerts"])["state"])[:300])
 check("DEF-R3-RL: the sensor keeps its key ALR_READINESS_LOST, its level WARN (never lowered or raised), its 10 minute delay and its 30 s clear delay",
       _rl_sensor(DOCS["ecco_alerts"])["attributes"]["key"] == "ALR_READINESS_LOST" and _rl_sensor(DOCS["ecco_alerts"])["attributes"]["level"] == "WARN"
@@ -2784,7 +2786,7 @@ RL_CASES_LEASE = (
     ("a Dump runs with NO_HEADROOM (a Dump never gets NO_HEADROOM): warns", dict(tonight="NOT_READY", lease="off", tb=RL_DUMP_EVENING + ",NO_HEADROOM", dump="on"), True),
     ("the real Free Power midday list with both lease flags off: warns", dict(tonight="NOT_READY", lease="off", tb=RL_FP_MIDDAY, fp="off", dump="off", pi=RL_PLAN_FP), True),
     ("PLAN_INVALID beside no lease flag at all and a lease-caused plan code: warns", dict(tonight="NOT_READY", lease="off", tb="PLAN_INVALID", pi=RL_PLAN_FP), True),
-    ("NO_HEADROOM alone beside no lease flag: warns", dict(tonight="NOT_READY", lease="off", tb="NO_HEADROOM"), True),
+    ("NO_HEADROOM alone beside no lease flag (a busy house) and the headroom and the floor read as numbers: no warning (P95HA-L1, P95LO-1)", dict(tonight="NOT_READY", lease="off", tb="NO_HEADROOM"), False),
     ("Free Power runs and tonight reads ASKED with the real list and a lease-caused plan code (this is not the supervised day): warns", dict(tonight="ASKED", lease="off", tb=RL_FP_EVENING, fp="on", pi=RL_PLAN_FP), True),
 ) + tuple(
     (f"Free Power runs with PLAN_INVALID and the plan inputs read a lease-caused code ({_p[:24]}): no warning", dict(tonight="NOT_READY", lease="off", tb=RL_FP_EVENING, fp="on", pi=_p), False) for _p in RL_PLAN_LEASE
@@ -2863,6 +2865,54 @@ RL_CASES_LEASE = (
     ("Free Power runs at 8 kW midday with the real list and register 210 at 60 A (the low edge): no warning", dict(tonight="NOT_READY", lease="off", tb=RL_FP_MIDDAY, fp="on", pi=RL_PLAN_FP, r230="157", room="35", r210="60"), False),
 )
 
+# P95HA-L1 and P95LO-1 (fix round of pull request 95): a BUSY HOUSE. With no lease flag on, NO_HEADROOM as the ONLY word of the tonight record (the house import leaves less than the floor of start headroom, at any hour) is normal household demand and is quiet while the
+# start headroom and the Gentle floor read as numbers and tonight reads NOT_READY, the four Gentle flags and BOTH lease flags read OFF. Anything else still warns: an unreadable headroom or floor, a second word of any kind, tonight ASKED or unreadable, a lease flag that is on, unreadable
+# or missing, a Gentle flag that is not off, a word that is only part of NO_HEADROOM. Section 8.13 of test_ecco_gentle_unattended_night.py proves it with the real templates; the real lists there are the one-word list used here.
+RL_BUSY = dict(tonight="NOT_READY", lease="off", tb="NO_HEADROOM")
+RL_CASES_BUSY = (
+    ("a busy house: NO_HEADROOM is the only word, the lease flags are not touched (they read their normal off), the headroom and the floor read as numbers: no warning", dict(RL_BUSY), False),
+    ("a busy house with both lease flags explicitly OFF: no warning", dict(RL_BUSY, fp="off", dump="off"), False),
+    ("a busy house with the start headroom at 0 A (a number, the lowest the import can leave): no warning", dict(RL_BUSY, room="0"), False),
+    ("a busy house with the start headroom below zero (a number): no warning", dict(RL_BUSY, room="-20"), False),
+    ("a busy house with the Gentle floor at 60 A: no warning", dict(RL_BUSY, floor="60"), False),
+    ("a busy house with the Gentle floor at 185 A: no warning", dict(RL_BUSY, floor="185"), False),
+) + tuple(
+    (f"a busy house but the {_what} {_how}: warns", dict(RL_BUSY, **{_key: _val}), True)
+    for _what, _key in (("start headroom", "room"), ("Gentle floor", "floor"))
+    for _how, _val in (("cannot be read", "unavailable"), ("reads unknown", "unknown"), ("is missing", "absent"), ("is not a number", "abc"), ("is empty", ""))
+) + tuple(
+    (f"a busy house with {_w} listed beside NO_HEADROOM ({_o}): warns", dict(RL_BUSY, tb=_tb), True)
+    for _w in RL_LAPSE_WORDS + ("PLAN_INVALID", "LEASE_OPEN", "LIVE_NOT_MATCH", "URM_NOT_READY", "START_TIME_PASSED", "WINDOW_TOO_LONG")
+    for _o, _tb in (("after it", "NO_HEADROOM," + _w), ("before it", _w + ",NO_HEADROOM"))
+) + tuple(
+    (f"a busy house but the tonight list reads {_tb!r} (not exactly the one word NO_HEADROOM): warns", dict(RL_BUSY, tb=_tb), True)
+    for _tb in ("NO_HEADROOM_X", "no_headroom", " NO_HEADROOM", "NO_HEADROOM ", "NO_HEADROOM,", ",NO_HEADROOM", "NO_HEADROOM,NO_HEADROOM", "NONE", "", "None", "NO HEADROOM")
+) + (
+    ("a busy house but tonight reads ASKED (this window was attempted: not the quiet case): warns", dict(RL_BUSY, tonight="ASKED"), True),
+    ("a busy house but the tonight sensor is unavailable (a stale blockers attribute must not silence it): warns", dict(RL_BUSY, tonight="unavailable"), True),
+    ("a busy house but the tonight sensor reads unknown (a stale blockers attribute must not silence it): warns", dict(RL_BUSY, tonight="unknown"), True),
+    ("a busy house but the tonight sensor is missing: warns", dict(tonight=None, lease="off", tb="NO_HEADROOM"), True),
+    ("a busy house but the tonight record has no blockers attribute: warns", dict(tonight="NOT_READY", lease="off"), True),
+    ("a busy house and a Dump runs: warns (a Dump never gets NO_HEADROOM)", dict(RL_BUSY, dump="on"), True),
+    ("a busy house and both lease flags read on: warns", dict(RL_BUSY, fp="on", dump="on"), True),
+    ("a busy house and Free Power runs: no warning (the supervised clause allows NO_HEADROOM beside a readable headroom)", dict(RL_BUSY, fp="on"), False),
+    ("a busy house but the Gentle operator-needed flag reads on: warns", dict(RL_BUSY, need="on"), True),
+    ("a busy house but the Gentle snapshot flag reads on: warns", dict(RL_BUSY, snap="on"), True),
+    ("a busy house but the Gentle operation-in-progress flag reads on: warns", dict(RL_BUSY, gop="on"), True),
+    ("a busy house and the Gentle active flag cannot be read: warns", dict(tonight="NOT_READY", lease="unavailable", tb="NO_HEADROOM"), True),
+    ("a busy house and the Gentle active flag reads unknown: warns", dict(tonight="NOT_READY", lease="unknown", tb="NO_HEADROOM"), True),
+    ("a busy house and the Gentle active flag is missing: warns", dict(tonight="NOT_READY", lease="absent", tb="NO_HEADROOM"), True),
+) + tuple(
+    (f"a busy house but the Gentle {_what} flag {_how}: warns", dict(RL_BUSY, **{_key: _val}), True)
+    for _what, _key in (("operator-needed", "need"), ("snapshot", "snap"), ("operation-in-progress", "gop"))
+    for _how, _val in (("cannot be read", "unavailable"), ("reads unknown", "unknown"), ("is missing", None))
+) + tuple(
+    (f"a busy house but the {_what} flag {_how}: warns", dict(RL_BUSY, **{_key: _val}), True)
+    for _what, _key in (("Free Power", "fp"), ("Dump to Grid", "dump"))
+    for _how, _val in (("cannot be read", "unavailable"), ("reads unknown", "unknown"), ("is missing", "absent"))
+)
+
+
 # DEF-R3V-2: (name, what the model is told, check of the message text)
 RL_BLOCKERS_ALL = "AUTOMATION_DISABLED,RECOVERY_LATCH,DONGLE_UNAVAILABLE,FIRMWARE_NOT_R1,SUPERVISION_UNSTABLE,URM_NOT_READY,PROFILE_NOT_VALID,LIVE_NOT_MATCH,MORE"
 RL_CASES_TEXT = (
@@ -2887,6 +2937,8 @@ def _rl_items(docs):
     for name, t, l, want in RL_CASES:
         items.append((name, lambda t=t, l=l, want=want: (rl_raises(t, l, docs) == 1) == want))
     for name, kw, want in RL_CASES_LEASE:
+        items.append((name, lambda kw=kw, want=want: (rl_raises(docs=docs, **kw) == 1) == want))
+    for name, kw, want in RL_CASES_BUSY:
         items.append((name, lambda kw=kw, want=want: (rl_raises(docs=docs, **kw) == 1) == want))
     for name, kw, okf in RL_CASES_TEXT:
         def _text_fact(kw=kw, okf=okf):
@@ -3035,6 +3087,25 @@ _RL_MUTANTS = {
     "an unreadable Gentle operation-in-progress flag counts as off (not fail-safe)": _mut_rl("is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress', 'off')", "not is_state('binary_sensor.ecco_clock_dongle_gentle_charge_operation_in_progress', 'on')"),
     "the supervised-day clause treats an unreadable Free Power flag as running (not fail-safe)": _mut_rl("{%- set fp = is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') -%}", "{%- set fp = states('binary_sensor.ecco_clock_dongle_free_power_active') != 'off' -%}"),
     "the supervised-day clause treats an unreadable Dump flag as running (not fail-safe)": _mut_rl("{%- set dg = is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on') -%}", "{%- set dg = states('binary_sensor.ecco_clock_dongle_dump_to_grid_active') != 'off' -%}"),
+    # P95HA-L1 and P95LO-1: the busy-house clause, one mutant for every part of it
+    "the busy-house clause is missing (a busy house warns after 10 minutes)": _mut_rl(" and not busy_quiet", ""),
+    "the busy-house clause does not need the start headroom and the floor to read as numbers (an unreadable import is silent)": _mut_rl("tl == ['NO_HEADROOM'] and room_ok and ", "tl == ['NO_HEADROOM'] and "),
+    "the busy-house clause lets NO_HEADROOM stand beside other words (any list holding it is silent)": _mut_rl("tl == ['NO_HEADROOM'] and room_ok", "'NO_HEADROOM' in tl and room_ok"),
+    "the busy-house clause is quiet for any list (the word is not tested at all)": _mut_rl("tl == ['NO_HEADROOM'] and room_ok", "room_ok"),
+    "the busy-house clause does not need the four Gentle flags off (a restore owed or an unreadable Gentle flag is silent)": _mut_rl("room_ok and gentle_off and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and states('sensor.ecco_gentle_tonight') == 'NOT_READY' -%}",
+                                         "room_ok and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and states('sensor.ecco_gentle_tonight') == 'NOT_READY' -%}"),
+    "the busy-house clause does not need the Free Power flag to read off (an unreadable flag is silent)": _mut_rl("gentle_off and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and states('sensor.ecco_gentle_tonight') == 'NOT_READY' -%}",
+                                                                                                                  "gentle_off and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and states('sensor.ecco_gentle_tonight') == 'NOT_READY' -%}"),
+    "the busy-house clause does not need the Dump flag to read off (an unreadable or set flag is silent)": _mut_rl("gentle_off and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and states('sensor.ecco_gentle_tonight') == 'NOT_READY' -%}",
+                                                                                                          "gentle_off and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') and states('sensor.ecco_gentle_tonight') == 'NOT_READY' -%}"),
+    "the busy-house clause treats an unreadable Free Power flag as off (not fail-safe)": _mut_rl("gentle_off and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and states('sensor.ecco_gentle_tonight') == 'NOT_READY' -%}",
+                                                                                                "gentle_off and not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and states('sensor.ecco_gentle_tonight') == 'NOT_READY' -%}"),
+    "the busy-house clause treats an unreadable Dump flag as off (not fail-safe)": _mut_rl("gentle_off and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') and is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and states('sensor.ecco_gentle_tonight') == 'NOT_READY' -%}",
+                                                                                          "gentle_off and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') and not is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'on') and states('sensor.ecco_gentle_tonight') == 'NOT_READY' -%}"),
+    "the busy-house clause does not read the state of the tonight sensor (a stale blockers attribute of an unreadable record is silent)": _mut_rl("is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and states('sensor.ecco_gentle_tonight') == 'NOT_READY' -%}",
+                                                                                                                                              "is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') -%}"),
+    "the busy-house clause is also quiet when tonight reads ASKED": _mut_rl("is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and states('sensor.ecco_gentle_tonight') == 'NOT_READY' -%}",
+                                                                           "is_state('binary_sensor.ecco_clock_dongle_dump_to_grid_active', 'off') and states('sensor.ecco_gentle_tonight') in ['NOT_READY', 'ASKED'] -%}"),
     # DEF-R3V-2: the text
     "the message prints the blockers of the readiness again (the old source)": _mut_rl_text(DOCS["ecco_alerts"] and _rl_sensor(DOCS["ecco_alerts"])["attributes"]["text"], RL_OLD_TEXT),
     "the message has no fall-back (a missing or unavailable tonight sensor prints its own words)": _mut_rl_text("tb if (states('sensor.ecco_gentle_tonight') in ['NOT_READY', 'ASKED'] and tb not in ['', 'NONE', 'None', 'unavailable', 'unknown']) else states('sensor.ecco_readiness_gentle_blockers')", "tb"),
