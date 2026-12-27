@@ -761,6 +761,29 @@ script:
                           entity_id: input_text.ecco_auto_perm_result
                         data:
                           value: "CHECKING - the Free Power permission is OFF and a run is going on, but the start script's own result says its press did not start it. ECCO leaves this run alone and will not end it. To end it yourself press END FREE POWER - RESTORE NOW"
+                  # RSF7-3 (round 12, decision F-2): the plain OK never stands while a run is going on that ECCO has not proved to be its own. The booking is not STARTED and the dongle's lease flag reads ON (a BOOKED booking
+                  # with the FOREIGN note of a press that was not ECCO's own start script's, or whose identity write failed so that ECCO's own press looks foreign; a CANCELLED, JUDGED or empty booking with a run going on: the
+                  # owner's own run, or a start that began although the booking was cancelled), or a start of such a press is under way (a BOOKED booking with the FOREIGN note and the dongle's operation flag on), or the
+                  # booking says STARTED but is OVER (one booking is one run, round 12, F-1: the guard's note ENDED or FOREIGN for this booking, written when ECCO's own run ended or when a later press started another run) and
+                  # the lease flag does not read off: ECCO presses no End for any of these, so the answer says CHECKING, that ECCO will not end it, and names the End button. A lease flag that cannot be read with a booking that is
+                  # not STARTED promises nothing and gets the plain OK (nothing is known to be going on; the plain OK does not claim that nothing is).
+                  - conditions:
+                      - condition: template
+                        value_template: >-
+                          {%- set bk = states('input_text.ecco_auto_booking_free_power').split(';') -%}
+                          {%- set st = bk[0] if bk | length == 7 else '' -%}
+                          {%- set bs = (bk[2] | int(0)) if bk | length == 7 else 0 -%}
+                          {%- set rs = states('input_text.ecco_auto_guard_stop_reason_free_power') -%}
+                          {%- set lease = states('binary_sensor.ecco_clock_dongle_free_power_active') -%}
+                          {%- set over = st == 'STARTED' and rs in ['ENDED;' ~ bs, 'FOREIGN;' ~ bs] -%}
+                          {%- set starting_foreign = st == 'BOOKED' and rs == 'FOREIGN;' ~ bs and is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'on') -%}
+                          {{ (lease == 'on' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}
+                    sequence:
+                      - action: input_text.set_value
+                        target:
+                          entity_id: input_text.ecco_auto_perm_result
+                        data:
+                          value: "CHECKING - the Free Power permission is OFF and a run is going on, or a start is under way, that ECCO has not proved is its own. ECCO will not end it. To end it yourself press END FREE POWER - RESTORE NOW"
                   # ENDING only for a run the guard has PROVEN to be ECCO's (the booking says STARTED): the guard presses End & Restore Now as soon as the dongle confirms the run.
                   - conditions:
                       - condition: template
