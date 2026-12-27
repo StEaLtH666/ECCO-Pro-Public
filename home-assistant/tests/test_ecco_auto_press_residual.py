@@ -1799,16 +1799,17 @@ def own_run_control(pkgs=None, tx=6.0):
     during = (w.state(HELPER), w.ctx_of[STARTBTN]["id"], w.state(BOOKING).split(";")[0], w.state(REASON))
     w.run_until(D0 + 150.0)
     mid = w.state(BOOKING).split(";")[0]
+    after_script = w.state(HELPER)          # RSF7-6: the start script ended long ago and the lease still reads on, so no lease end has cleared the helper: only the script's own last step can have
     w.set(HOLD, "held")
     w.run_until(T.local("13:30"))
-    return dict(w=w, d=d, during=during, mid=mid, ends=len(d.end_presses), helper_end=w.state(HELPER), hist=status_path(w))
+    return dict(w=w, d=d, during=during, mid=mid, after_script=after_script, ends=len(d.end_presses), helper_end=w.state(HELPER), hist=status_path(w))
 
 
 r = own_run_control()
 check("[CONTROL, the start script's own run] the helper holds the context id of the press while the script runs, the booking says STARTING at the press and no note is written", r["during"][0] != "" and r["during"][0] == r["during"][1] and r["during"][2] == "STARTING" and r["during"][3] == "", str(r["during"]))
-check("[CONTROL, the start script's own run] marked STARTED at the lease edge, a hold at +150 s ends it once, and the helper is empty again as soon as the script has ended (read at +150 s with the lease still on, RSF7-6) and at the end", r["mid"] == "STARTED" and r["ends"] == 1 and r["helper_end"] == "", f"{r['mid']} {r['ends']} {r['helper_end']!r}")
+check("[CONTROL, the start script's own run] marked STARTED at the lease edge, a hold at +150 s ends it once, and the helper is empty again as soon as the script has ended (read at +150 s with the lease still on, RSF7-6) and at the end", r["mid"] == "STARTED" and r["ends"] == 1 and r["after_script"] == "" and r["helper_end"] == "", f"{r['mid']} {r['ends']} {r['after_script']!r} {r['helper_end']!r}")
 r = own_run_control(tx=40.0)
-check("[CONTROL, the start script's own run, start transaction 40 s] the same: STARTED, ended once by a hold, the helper empty as soon as the script has ended", r["mid"] == "STARTED" and r["ends"] == 1 and r["helper_end"] == "", f"{r['mid']} {r['ends']} {r['helper_end']!r}")
+check("[CONTROL, the start script's own run, start transaction 40 s] the same: STARTED, ended once by a hold, the helper empty as soon as the script has ended", r["mid"] == "STARTED" and r["ends"] == 1 and r["after_script"] == "" and r["helper_end"] == "", f"{r['mid']} {r['ends']} {r['after_script']!r} {r['helper_end']!r}")
 
 
 def press_mark_world(kind, pk=None):
@@ -1855,6 +1856,20 @@ def not_a_press_world(pk=None):
 w = not_a_press_world()
 check("[E-2, the start button goes unavailable and comes back with a press time of 2 s ago] that is no press: no note is written and nothing is marked (the booking stays BOOKED)", w.state(BOOKING).startswith("BOOKED;") and w.state(REASON) == "", f"{w.state(BOOKING)} {w.state(REASON)}")
 
+
+def not_a_press_own_id_world(pk=None):
+    """RSF7-6: the same, but the start button comes back carrying the script's OWN context id (the helper holds it): still no press, so the press mark must read that the press is a NEW press and not only compare the id."""
+    w, ha, d = uworld(status="BOOKED", origin="auto", t_after=1.0, guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None))
+    ctx = own_ctx(w)
+    w.set(STARTBTN, "unavailable")
+    run(w, 2)
+    press_with(w, ctx, value=S.local_str(w.t - 2.0))
+    run(w, 5)
+    return w
+
+
+w = not_a_press_own_id_world()
+check("[RSF7-6, the start button goes unavailable and comes back with a press time of 2 s ago AND the start script's own context id] that is no press either: nothing is marked (the booking stays BOOKED) and no note is written", w.state(BOOKING).startswith("BOOKED;") and w.state(REASON) == "", f"{w.state(BOOKING)} {w.state(REASON)}")
 
 w, d, mid = booked_proof()
 check("[E-3 CONTROL: a BOOKED booking, the script's own press the press mark never saw, the stored context of the button still carries the context id the script wrote] marked STARTED at the lease edge, a hold ends it once", mid == "STARTED" and d.presses == 1, f"{mid} {d.presses}")
@@ -2414,6 +2429,9 @@ def case_h3(pk, bad):
     w = not_a_press_world(pk=pk)
     if not w.state(BOOKING).startswith("BOOKED;") or w.state(REASON) != "":
         bad.append("E-2 the start button coming back from unavailable is taken for a press")
+    w = not_a_press_own_id_world(pk=pk)
+    if not w.state(BOOKING).startswith("BOOKED;") or w.state(REASON) != "":
+        bad.append("RSF7-6 the start button coming back from unavailable with the script's own context id is taken for a press")
 
 
 def case_h4(pk, bad):
@@ -2456,6 +2474,8 @@ def case_h9(pk, bad):
     r = own_run_control(pkgs=pk)
     if r["mid"] != "STARTED" or r["ends"] != 1 or r["during"][2] != "STARTING":
         bad.append("E-2 control: the start script's own run is no longer marked and ended")
+    elif r["after_script"] != "" or r["helper_end"] != "":
+        bad.append("RSF7-6 the start script does not clear its press identity helper when it ends (read while the lease is still on)")
 
 
 CASES = {"h1": case_h1, "h2": case_h2, "h3": case_h3, "h4": case_h4, "h5": case_h5, "h6": case_h6, "h7": case_h7, "h8": case_h8, "h9": case_h9, "g5": case_g5, "g6": case_g6, "c3b": case_c3b, "g1": case_g1, "g2": case_g2, "g3": case_g3, "g4": case_g4, "a": case_a, "rec": case_rec, "b": case_b, "b2": case_b2, "b3": case_b3, "c1": case_c1, "c2": case_c2, "c3": case_c3, "c4": case_c4, "c5": case_c5, "c6": case_c6, "c7": case_c7, "d": case_d,
@@ -2574,6 +2594,7 @@ GM = [
     ("the press mark takes any press without a user id for the script's (E-1)", " and tc.id is defined and hid not in ['', 'unknown', 'unavailable'] and (tc.id | string) == hid }}", " }}", ("h2",)),
     ("a BOOKED mark does not need the context id of the press (E-3)", "{{ booked_cand and own_press and press_id_match and press_ts", "{{ booked_cand and own_press and press_ts", ("h4",)),
     ("the context id of the stored press is not compared at a BOOKED mark (E-3)", "and hid not in ['', 'unknown', 'unavailable'] and (bs0.context.id | string) == hid }}", "}}", ("h4",)),
+    ("the press mark does not read that the press is a NEW press (RSF7-6)", "          {%- set newp = trigger.id != 'press' or (trigger.from_state is not none and trigger.to_state is not none and trigger.from_state.state not in ['unavailable']\n                         and trigger.to_state.state not in ['unavailable', 'unknown'] and trigger.from_state.state != trigger.to_state.state) -%}", "          {%- set newp = true -%}", ("h3",)),
     ("the script's text 'no answer from the dongle' alone no longer keeps the STARTING mark away (E-3)", "or 'this run did not confirm that it started it' in fp_rec or 'no answer from the dongle' in fp_rec or 'outcome unconfirmed' in fp_rec)", "or 'this run did not confirm that it started it' in fp_rec or 'outcome unconfirmed' in fp_rec)", ("g3",)),
     ("the script's text 'outcome unconfirmed' alone no longer keeps the STARTING mark away (E-3)", "or 'no answer from the dongle' in fp_rec or 'outcome unconfirmed' in fp_rec)", "or 'no answer from the dongle' in fp_rec)", ("g3",)),
     ("the re-read ignores 'no answer from the dongle' (E-3)", "or 'no answer from the dongle' in rec_now or 'outcome unconfirmed' in rec_now)", "or 'outcome unconfirmed' in rec_now)", ("g5",)),
@@ -2608,6 +2629,7 @@ for label, pk_ in T.mutants(PERM_TEXT, PM3):
     got = battery(perm=pk_, cases=("h5",))
     check(f"permission mutant caught: {label}", bool(got), "the battery passed")
 FM = [
+    ("the start script never clears its press identity helper at its end (RSF7-6)", '          entity_id: input_text.ecco_free_power_start_press_context\n        data:\n          value: ""\n', "          entity_id: input_text.ecco_free_power_start_press_context\n        data:\n          value: \"{{ states('input_text.ecco_free_power_start_press_context') }}\"\n", ("h9",)),
     ("the start script does not write its context id into the helper (E-2)", "            value: \"{{ context.id if context is defined and context is not none else '' }}\"", "            value: \"\"", ("h9", "h1")),
 ]
 for label, old, new, cases in FM:
