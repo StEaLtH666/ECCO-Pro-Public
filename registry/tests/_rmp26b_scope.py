@@ -178,11 +178,11 @@ def add_rmp26b_reason_codes(text: str) -> str:
 SHTEST_REL = 'home-assistant/tests/test_ecco_shadow_check_ux.py'
 SHTEST_EDITS = (
     (_blk(r"""
-_b3_sub_private = template_entities(load_text(_pub0.""" r"""private_view_edited(   # PUB0: the private template's pin, same line edit
+_b3_sub_private = template_entities(load_text(_pub0""" r""".private_view_edited(   # PUB0: the private template's pin, same line edit
     "home-assistant/packages/ecco_fallback_status.yaml", text, {SUB_LINE_ELIF[:-1]: None})))["ecco_fallback_status"]["attributes"]["subline"]
 """),
      _blk(r"""
-_b3_sub_private = template_entities(load_text(_pub0.""" r"""private_view_edited(   # PUB0: the private template's pin, same line edit
+_b3_sub_private = template_entities(load_text(_pub0""" r""".private_view_edited(   # PUB0: the private template's pin, same line edit
     "home-assistant/packages/ecco_fallback_status.yaml", _pex.as_of_pub0("home-assistant/packages/ecco_fallback_status.yaml", text),   # PEX (rmp26b): the FB-B3 subline pin reads the package AS OF pub0
     {SUB_LINE_ELIF[:-1]: None})))["ecco_fallback_status"]["attributes"]["subline"]
 """)),
