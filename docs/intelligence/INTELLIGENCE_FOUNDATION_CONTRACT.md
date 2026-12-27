@@ -438,6 +438,21 @@ dismissed there), so the owner is told again after a restart; cases pin the told
 End or STOP GRID CHARGING only through Home Assistant: while it is down, only the inverter's own screen helps. A refused second press of the start button overwrites the dongle's status for the rest of the run, after which no Home Assistant guard can press End (the guard then presses nothing, the safe
 direction). The dongle keeps its own import ceiling (11,000 W, or the lower supply limit stored on it in amps) and does not read the Home Assistant ceiling helper. After an earlier import breach, a Free Power run started within 10 minutes of the last raise may have a silent import guard (finding C3-GAP;
 preflight: check that no import breach has stopped charging in the last 10 minutes; listed for the Free Power sheet). Install the changed start script and the guard together (one new helper).
+Round 12 (27 Dec 2026 afternoon, offline, nothing installed; the coordinator's decisions F-1 to F-5 and the review findings RSF7-1 to RSF7-6 of the re-check of round 11; the chains were reproduced with the real packages first and the new
+cases fail against the round 11 guard).
+(a) F-1, RSF7-1 and RSF7-2: one booking, one run. Reproduced: ECCO's own run was marked STARTED and ended while Home Assistant restarted (the dongle was back before the automations ran, so no off change was seen) or by a stop that does
+not put the settings back (the dead-man switch, the independent F4 stop, STOP GRID CHARGING); the booking kept saying STARTED, and a new press 3, 20 or 50 seconds after that stop, or 4 or 15 minutes after the restart, by another automation or
+by the owner with his user id, was taken for ECCO's run and ended by the guard. Now, once the dongle's lease flag has read off after the booking said STARTED, no later lease belongs to that booking: the clearing automation writes the note
+ENDED;<booked start> (when the flag turns off while the booking says STARTED, and at a Home Assistant start when the flag then reads off), a STARTED booking with the note ENDED or FOREIGN is over, the guard presses End for nothing in it with or
+without a user id, a press made while the flag reads off writes the note FOREIGN also for a STARTED booking (and, while the booking is still open, the owner is told as for any foreign press), and a refused second press while ECCO's own run is going on is not counted as foreign and
+does not disturb that run. Only the stricter direction: the guard ends fewer runs.
+(b) F-2, RSF7-3: the answer to Off never says the plain OK while a run is going on that ECCO has not proved to be its own (the booking is not STARTED and the lease flag reads on, a start of a press that was not ECCO's own is under way, or the booking
+says STARTED but is over): it says CHECKING, that ECCO will not end it, and names END FREE POWER - RESTORE NOW.
+(c) F-3, RSF7-4: the sentence in round 11 (a) was not true as built and is corrected: an automation or script run and the script it calls share ONE context id (lab fact CID1), so a start button press that a house automation makes in the very run in
+which it calls the start script looks like ECCO's own; it is a stated residual and is pinned in the residual suite.
+(d) F-4, RSF7-5: the CHECKING answer and the LEFT ALONE text say that the start script's own result does not confirm that its press started the run (the words of the notice), not that the script says the press did not start it: the result can
+also say only that it got no answer or could not confirm the outcome.
+(e) F-5, RSF7-6: two mutants that survived round 11 are closed (the start script's own clearing of its press identity helper at its end; a button that goes unavailable and comes back with the script's own context id is no press).
 
 **Blocker B5 (closed OFFLINE in round 3, 26 Dec 2026; the changed start script is not installed, and installing it is a separate owner decision).** The automatic gates are re-read by the schedule gate about once a
 minute. The Free Power start script (`home-assistant/packages/ecco_free_power_schedule.yaml`) now also requires, for an automatic booking (its origin record starts with AUTO;), `sensor.ecco_auto_origin_free_power`
