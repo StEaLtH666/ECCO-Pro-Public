@@ -61,6 +61,12 @@
 # ecco_lease_guard_auto_press_foreign), is OVER: the guard presses End for nothing in it, with or without a user id; while the booking is still open it tells the owner in the notice of a run it leaves alone (once the verdict has closed the booking, which happens within about a minute of a stop that does not restore, the guard touches nothing in it); and the owner's Off answers CHECKING (ecco_auto_permission.yaml).
 # A press made while the flag reads ON (a second press during ECCO's own run, which the dongle refuses) is NOT written as foreign and does not disturb ECCO's own run. The booking keeps its status (the verdict of
 # ecco_auto_messages.yaml closes it as before); only the guard's reading of it changes, and only in the stricter direction: the guard ends fewer runs, never more.
+# Round 13 (RSF8-1, 27 Dec 2026 evening, reproduced with the real packages first): the note cannot be written when Home Assistant sees a new press of the start button while it is still starting, before its automations are
+# attached, after ECCO's own run has ended (the lease flag already reads on when the automations start: no off change and no press event reaches them, so no ENDED and no FOREIGN note exists, and the booking still says STARTED).
+# A STARTED booking is then OVER also when the start button's last press is LATER than the booking record's own last change (the moment ECCO's run was marked STARTED: ECCO's own press always comes before that mark) plus one
+# second AND the lease flag turned on at or after that press (a run began with it): see later_run in the guard automation. A refused second press during ECCO's own run comes after the lease flag turned on, so it is not hit.
+# The answer to Off reads the same thing (ecco_auto_permission.yaml). STATED COST: a refused second press followed by a short link drop (the lease flag reads unavailable and then on again after the press) looks like a later
+# run, so the guard then leaves ECCO's own run alone and tells the owner (after a refused press the dongle's status reads REJECTED and the guard would press nothing then anyway). Only stricter: the guard ends fewer runs.
 # TWO DIFFERENT THINGS, KEPT APART (decision D-10 of 26 Dec; the same words are in SAFETY.md and in the contract, section 7.1).
 #   1. THE DONGLE'S OWN PROTECTIVE STOPS: its lease timer, its dead-man switch (a safety stop that works by itself when contact is lost), its import ceiling guard, its independent F4 stop and the owner's own End.
 #      They act on any run, whoever started it, need no proof of who started it, and nothing in this file changes them. They are not all the same kind of stop: the timer and the owner's End put the settings saved before the
@@ -121,7 +127,7 @@
 # calls ECCO's start script and also presses the dongle's start button in that same run makes a press that carries the script's id while the helper holds it, and that press looks like ECCO's own; so would a start script that
 # were changed to press through another service. This is unusual and it is a STATED RESIDUAL: pinned in the residual suite (a press that carries the run's own id is taken for ECCO's), named in SAFETY.md and the contract, and not
 # closed here. A press made by another run, by a person (his user id is refused anyway) or by anything outside that one run carries another id. A press made after the schedule was switched off is never taken for ECCO's.
-# (5) ONE BOOKING, ONE RUN (below) needs the guard to see the lease flag read off: a run of ECCO's that ends and another run that begins through a route Home Assistant does not see (case (1)), both while the flag cannot be read
+# (5) ONE BOOKING, ONE RUN (above) needs the guard to see the lease flag read off, or a press of the start button that is later than ECCO's own STARTED mark (round 13, RSF8-1): a run of ECCO's that ends and another run that begins through a route Home Assistant does not see (case (1)), both while the flag cannot be read
 # (a link drop or a restart: it reads unavailable and then on), look like one run to the guard and are not told apart.
 # WHEN IT ENDS A RUN (it acts only on a POSITIVE reading, judged now, and each reason only on its own triggers: the permission on a change of the permission, a hold on a change to held, the readiness on a
 # change of the readiness, all of them also when the lease starts; the price and the end time on the minute tick, the price only at a half-hour, when the lease starts and at a mark made at a tick (P96SF-4). A standing violation is
@@ -299,7 +305,17 @@ automation:
           # down: no off change is ever seen). From then on NO later lease belongs to this booking, whoever starts it, with or without a user id: a STARTED booking with that note (or with the FOREIGN note, which a
           # press made while the lease reads off writes, see ecco_lease_guard_auto_press_foreign) is over, and the guard presses End for nothing in it.
           ended_seen: "{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'ENDED;' ~ b_start }}"
-          run_over: "{{ b_status == 'STARTED' and (ended_seen or foreign_seen) }}"
+          # RSF8-1 (round 13): ONE BOOKING, ONE RUN, also where no note could be written. ECCO's run ended and a new press came while Home Assistant was starting (the button's state change was seen by Home Assistant,
+          # the automations were not attached yet), so the lease flag already reads on at their start and neither the ENDED note nor the FOREIGN note exists. The booking record's own last change is the moment ECCO's run was
+          # marked STARTED (it is written once, to STARTED, by this guard; a Home Assistant start makes it later, never earlier); ECCO's own press always comes BEFORE that mark. A press of the start button that is later than
+          # that mark (plus one second) AND a lease flag that turned on at or after that press (a run that began with it) is therefore a later run, not the one that was marked: the booking is over. A refused second press during
+          # ECCO's own run comes AFTER the lease flag turned on (more than a second later), so it is not hit. Only stricter: the guard ends fewer runs, never more. STATED COST: a refused second press followed by a short link
+          # drop in which the lease flag reads unavailable and then on again (its last change is then later than the press) looks like a later run: ECCO then leaves its own run alone and tells the owner.
+          booking_ts: >-
+            {%- set bkr = states.input_text.ecco_auto_booking_free_power -%}
+            {{ as_timestamp(bkr.last_changed, 0) if bkr is not none else 0 }}
+          later_run: "{{ b_status == 'STARTED' and booking_ts > 0 and press_ts > booking_ts + 1 and lease_ts > 0 and lease_ts >= press_ts - 1 }}"
+          run_over: "{{ b_status == 'STARTED' and (ended_seen or foreign_seen or later_run) }}"
           boot_ts: >-
             {%- set bp = states.sensor.ecco_auto_boot_probe -%}
             {{ as_timestamp(bp.last_changed, 0) if bp is not none else 0 }}
@@ -388,7 +404,7 @@ automation:
                     it will not press END FREE POWER - RESTORE NOW for it, whatever you change (the permission, a hold or a setting). The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its import ceiling guard still protect this run, whoever started it; its timer ends it at its end time (the dongle can hold that restore back, or block it when its own checks say so).
                     If this run should be ended now, use END FREE POWER - RESTORE NOW yourself.
                     {%- elif run_over -%}
-                    A Free Power run is going on after ECCO's own run for this booking had already ended (the dongle's lease flag had read off): one booking is one run, and this is not a run that ECCO started. ECCO leaves this run alone:
+                    A Free Power run is going on after ECCO's own run for this booking had already ended (the dongle's lease flag had read off, or the start button was pressed again after ECCO's own run was marked and a run began with that press): one booking is one run, and this is not a run that ECCO started. ECCO leaves this run alone:
                     it will not press END FREE POWER - RESTORE NOW for it, whatever you change (the permission, a hold or a setting). The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its import ceiling guard keep protecting this run, whoever started it; its timer ends it at its end time (the dongle can hold that restore back, or block it when its own checks say so).
                     If this run should be ended now, use END FREE POWER - RESTORE NOW yourself.
                     {%- else -%}

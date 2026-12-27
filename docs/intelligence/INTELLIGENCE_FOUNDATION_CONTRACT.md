@@ -454,6 +454,14 @@ which it calls the start script looks like ECCO's own; it is a stated residual a
 also say only that it got no answer or could not confirm the outcome.
 (e) F-5, RSF7-6: two mutants that survived round 11 are closed (the start script's own clearing of its press identity helper at its end; a button that goes unavailable and comes back with the script's own context id is no press).
 
+Round 13 (27 Dec 2026 evening, offline, nothing installed; the findings RSF8-1 and RSF8-2 of the re-check of round 12; the chains were reproduced with the real packages first and the new cases fail against the round 12 files).
+(a) RSF8-1: one restart order was still open. ECCO's own run was marked STARTED and ended while Home Assistant restarted, and the owner pressed the start button (his user id seen by Home Assistant) before its automations were attached: the lease flag
+already read on at their start, so no off change and no press event reached them, no ENDED and no FOREIGN note existed, and the guard ended the new run at its first minute tick (end time not matching the booking, or a hold set later). Now a STARTED
+booking is also over when the start button's last press is later than the booking record's own last change (the moment ECCO's run was marked STARTED; ECCO's own press always comes before it) plus one second and the dongle's lease flag turned on at or
+after that press; the guard presses no End for it, the owner is told as for any run ECCO leaves alone, and the answer to Off says CHECKING and not ENDING. A refused second press during ECCO's own run comes after the lease flag turned on and is not hit. Stated cost:
+a refused second press followed by a short link drop (the lease flag reads unavailable and then on again after the press) looks like a later run, so ECCO then leaves its own run alone (the dongle's status reads REJECTED after a refused press and the guard would press nothing
+anyway). Only stricter: the guard ends fewer runs, never more.
+
 **Blocker B5 (closed OFFLINE in round 3, 26 Dec 2026; the changed start script is not installed, and installing it is a separate owner decision).** The automatic gates are re-read by the schedule gate about once a
 minute. The Free Power start script (`home-assistant/packages/ecco_free_power_schedule.yaml`) now also requires, for an automatic booking (its origin record starts with AUTO;), `sensor.ecco_auto_origin_free_power`
 to read AUTO immediately before each press, and presses nothing otherwise: one extra condition, so an owner's booking, a booking with no origin record and a house without the automatic path behave exactly as before

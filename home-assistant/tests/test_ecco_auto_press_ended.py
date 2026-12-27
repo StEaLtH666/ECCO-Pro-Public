@@ -625,6 +625,10 @@ check("[F-4] the CHECKING answer and the LEFT ALONE text say that the start scri
       "the start script's own result does not confirm that ECCO's press started it. ECCO leaves this run alone and will not end it" in PERM_TEXT and "the start script's own result says its press did not start it" not in PERM_TEXT
       and "LEFT ALONE - the result of the start script does not confirm that its press started this run, so ECCO presses nothing for it" in GUARD_TEXT and "LEFT ALONE - the result of the start script says that its press did not start this run" not in GUARD_TEXT
       and "then does not confirm that its press started it" in SAFETY and "then says that its press did not start it" not in SAFETY, "")
+check("[RSF8-1] the guard header, SAFETY.md and the contract say that a press of the start button later than ECCO's own STARTED mark, with a dongle run that began with it, is a later run (a press that Home Assistant saw while it was starting), and name the stated cost of a refused press followed by a link drop",
+      "Round 13 (RSF8-1" in GUARD_HDR and "LATER than the booking record's own last change" in GUARD_HDR and "STATED COST: a refused second press followed by a short link drop" in GUARD_HDR
+      and "A press that Home Assistant sees while it is still starting" in SAFETY and "later than the moment it marked ECCO's own run" in SAFETY and "ECCO can take it for a later run and leave its own run alone" in SAFETY
+      and "Round 13 (27 Dec 2026 evening" in CONTRACT and "RSF8-1" in CONTRACT and "later than the booking record's own last change" in CONTRACT and "Stated cost: a refused second press followed by a short link drop" in CONTRACT, "")
 
 
 def shared_id_world(pk=None):
@@ -639,6 +643,121 @@ def shared_id_world(pk=None):
 w = shared_id_world()
 check("[RSF7-4, F-3, STATED RESIDUAL, pinned] a press that carries the context id the start script wrote into its helper (made by anything inside that one run) is taken for ECCO's own: BOOKED moves to STARTING and no note is written",
       w.state(BOOKING).startswith("STARTING;") and w.state(REASON) == "", f"{w.state(BOOKING)} {w.state(REASON)}")
+
+
+# ===========================================================================================================================
+print("[7] RSF8-1 (round 13): ECCO's run ends and a new press is seen by Home Assistant while it is starting, before the automations are attached: no note could be written, the booking still says STARTED, the new run is not ECCO's")
+
+
+def boot_case(first_end_at, user=None, hold=False, off_at=None, pkgs=None, window=200.0):
+    """RSF8-1 chain, real packages: ECCO's own run is STARTED and going on until D0 + `first_end_at`; Home Assistant goes down, ECCO's run ends 3 s later (restored), the owner (`user` set) or another automation (`user`
+    None) presses the dongle's start button 15 s after that (the state change of the button is seen by Home Assistant, its automations are not running yet: no FOREIGN note, no ENDED note), the dongle starts a second run, and
+    Home Assistant's automations start 40 s later with the lease flag reading on. A hold is set 20 s after their start (`hold`); `off_at`: the owner taps Off that many seconds after their start (its answer is returned)."""
+    pk = pkgs or ALL_PKGS
+    w, ha, d = eworld(6.0, pkgs=pk)
+    to_press(w, d)
+    w.run_until(D0 + first_end_at)
+    mid = w.state(BOOKING).split(";")[0]
+    d.bus_busy = lambda t: False
+    w.at(w.t + 3.0, d._end)
+    ha.stop()
+    owner_start(w, d, w.t + 15.0, bound=1, user=user)
+    w.run_until(w.t + 40.0)
+    before = dict(lease=w.state(ACTIVE), note=w.state(REASON), booking=w.state(BOOKING).split(";")[0], starts=d.successes)
+    T.kill(w, "sensor.ecco_auto_boot_probe", "unavailable")
+    w.set("sensor.ecco_auto_boot_probe", "up")
+    ha2 = S.HA(w, [T.sim_copy(p) for p in pk] + [copy.deepcopy(T.STUB_ALERT)])
+    ha2.start()
+    T0 = w.t
+    answer = ""
+    if off_at is not None:
+        w.run_until(T0 + off_at)
+        answer = off(ha2, w)
+    else:
+        w.run_until(T0 + 20.0)
+        if hold:
+            w.set(HOLD, "held")
+    w.run_until(T0 + window)
+    return dict(w=w, d=d, mid=mid, before=before, ends=len(d.end_presses), lease=w.state(ACTIVE), reason=w.state(REASON), booking=w.state(BOOKING).split(";")[0], answer=answer)
+
+
+for end_at, user, hold in ((480.0, None, False), (480.0, OWNER, False), (100.0, None, True), (100.0, OWNER, True)):
+    r = boot_case(end_at, user, hold)
+    who = "his user id" if user else "no user id (another automation)"
+    tag = f"[RSF8-1, ECCO's run STARTED, it ends {end_at:g} s after the booked start while Home Assistant restarts, a press by {'a person with ' if user else ''}{who} that Home Assistant sees before its automations are attached{', a hold is set 20 s after their start' if hold else ', nobody touches anything'}]"
+    check(f"{tag} (setup) the booking still says STARTED, no note exists, the dongle started a second run (the lease flag reads on when the automations start)", r["mid"] == "STARTED" and r["before"]["booking"] == "STARTED" and r["before"]["note"] == "" and r["before"]["lease"] == "on" and r["before"]["starts"] == 2, str(r["before"]))
+    check(f"{tag} the guard presses NO End for the second run (the end time of the lease does not match the booking{', a hold is set' if hold else ''}): the press came after ECCO's run was marked and the lease began with it", r["ends"] == 0 and r["lease"] == "on", f"{r['ends']} {r['lease']} {r['reason']} {r['booking']}")
+for end_at, user in ((100.0, None), (480.0, OWNER)):
+    r = boot_case(end_at, user, off_at=30.0)
+    check(f"[RSF8-1, the same chain (ECCO's run ended {end_at:g} s after the booked start, {'a press by the owner' if user else 'a press by another automation'}), the owner taps Off 30 s after the automations start] the answer is CHECKING, not ENDING (ECCO ends nothing of that run), and no End is pressed", is_checking(r["answer"]) and r["ends"] == 0, f"{r['answer'][:90]} {r['ends']}")
+
+
+def later_world(order, user=None, pk=None):
+    """RSF8-1 unit world: the booking says STARTED (written at about 10:03, long before 10:30), the lease flag reads off. `order`: 'new' = Home Assistant's automations are not attached (it is starting) while the start button is
+    pressed (a state change that Home Assistant sees) and the lease flag turns on with it, then they start; 'refused' = ECCO's own run is going (the lease flag on) and five seconds later a second press (the dongle refuses it); 'own' = the
+    start button's time is from BEFORE the booking was marked STARTED (ECCO's own press) and the lease turns on after; 'unread' = the start button cannot be read; 'blip' = like 'refused', then a short link drop (the lease flag
+    reads unavailable and then on again, after the press): the stated cost."""
+    guard, perm = (pk[5] if pk else None), (pk[2] if pk else None)
+    w, ha, d = uworld(status="STARTED", origin="auto", t_after=1.0, guard=guard, perm_pkg=perm)
+    bts = [h[0] for h in w.history if h[1] == BOOKING][-1]
+    ctx = {"user_id": user, "id": T.new_ctx_id("other")}
+    if order == "new":
+        ha.stop()
+        press_with(w, ctx)
+        run(w, 2)
+        lease_on(w)
+        ha = S.HA(w, [T.sim_copy(p) for p in (perm or PERM, EVID, SESS_QUIET, guard or GUARD)])
+        ha.start()
+        run(w, 5)
+    elif order in ("refused", "blip"):
+        lease_on(w)
+        run(w, 5)
+        press_with(w, ctx)
+        run(w, 2)
+        if order == "blip":
+            w.set(ACTIVE, "unavailable")
+            run(w, 3)
+            w.set(ACTIVE, "on")
+            run(w, 5)
+    elif order == "own":
+        press_with(w, ctx, value=S.local_str(bts - 20.0))
+        run(w, 2)
+        lease_on(w)
+    elif order == "unread":
+        w.set(STARTBTN, "unavailable")
+        run(w, 2)
+        lease_on(w)
+    return w, ha, d
+
+
+def later_hold(order, user=None, pk=None):
+    w, ha, d = later_world(order, user, pk)
+    w.set(HOLD, "held")
+    run(w, 130)
+    return w, d
+
+
+LATER = (("new", None, 0, "a new press (no user id) after ECCO's run was marked and the lease flag turned on with it: a later run"),
+         ("new", OWNER, 0, "a new press by the owner (his user id) with the same order"),
+         ("refused", None, 1, "a second press 5 s AFTER the lease flag turned on (the dongle refuses it): ECCO's own run, the guard ends it for the hold (control)"),
+         ("refused", OWNER, 1, "the same by the owner (control)"),
+         ("own", None, 1, "the start button's time is from before the STARTED mark (ECCO's own press) and the lease turned on after it: ECCO's own run (control)"),
+         ("unread", None, 1, "the start button cannot be read: nothing proves a later run, the guard acts as before (control)"),
+         ("blip", None, 0, "STATED COST: a second press, then a short link drop (the lease flag reads unavailable and then on again after the press): looks like a later run, ECCO leaves its own run alone (the dongle's status would read REJECTED and the guard would press nothing anyway)"))
+for order, user, want_ends, why in LATER:
+    w, d = later_hold(order, user)
+    check(f"[RSF8-1 unit, booking STARTED, {why}, then a hold] End is pressed {want_ends} time(s)", d.presses == want_ends, f"{d.presses}")
+w, d = later_hold("new", None)
+check("[RSF8-1 unit, a later run (no note exists), a hold stands for 130 s] the owner is told ONCE that ECCO leaves it alone, in the words of a run after ECCO's own run had ended, and the notice names the press",
+      UNPROVEN in w.notifications and "leaves alone" in w.notifications[UNPROVEN]["title"] and "had already ended" in notice_text(w) and "pressed again after ECCO's own run was marked" in notice_text(w) and "END FREE POWER - RESTORE NOW" in notice_text(w)
+      and len([x for x in w.notification_log if x[1] == "create" and x[2] == UNPROVEN]) == 1, f"{list(w.notifications)} {notice_text(w)[:60]}")
+w, d = later_hold("refused", None)
+check("[RSF8-1 unit CONTROL, ECCO's own run with a refused second press] no notice of a run left alone", UNPROVEN not in w.notifications, str(list(w.notifications)))
+for order, user, want in (("new", None, "CHECKING"), ("new", OWNER, "CHECKING"), ("refused", None, "ENDING"), ("own", None, "ENDING"), ("unread", None, "ENDING"), ("blip", None, "CHECKING")):
+    w, ha, d = later_world(order, user)
+    ans = off(ha, w)
+    check(f"[RSF8-1 unit, the owner taps Off, booking STARTED, order {order!r}{', by the owner' if user else ''}] the answer is {want}" + (" and says that ECCO will not end it and names END FREE POWER - RESTORE NOW" if want == "CHECKING" else " (ECCO's own run: nothing shows a later run)"),
+          is_checking(ans) if want == "CHECKING" else ans.startswith("ENDING"), ans)
 
 
 # ===========================================================================================================================
@@ -751,8 +870,39 @@ def case_off_answers(pk, bad):
             bad.append(f"RSF7-3 the Off answer of a run that is ECCO's or over changed ({status}, lease {lease}, note {note[:8]!r}): {ans[:40]}")
 
 
+def case_later(pk, bad):
+    for order, user, want in (("new", None, 0), ("new", OWNER, 0), ("refused", None, 1), ("own", None, 1), ("unread", None, 1)):
+        w, d = later_hold(order, user, pk=pk)
+        if d.presses != want:
+            bad.append(f"RSF8-1 the guard presses End {d.presses} time(s) with the order {order!r} (user {user is not None}), wanted {want}")
+
+
+def case_later_notice(pk, bad):
+    w, d = later_hold("new", None, pk=pk)
+    if UNPROVEN not in w.notifications or "pressed again after ECCO's own run was marked" not in notice_text(w):
+        bad.append("RSF8-1 the notice of a later run is missing or has the wrong words")
+    w, d = later_hold("refused", None, pk=pk)
+    if UNPROVEN in w.notifications:
+        bad.append("RSF8-1 a notice is shown for ECCO's own run with a refused second press")
+
+
+def case_boot(pk, bad):
+    r = boot_case(480.0, OWNER, False, pkgs=pk)
+    if r["ends"] != 0:
+        bad.append("RSF8-1 the second run after a restart, with no note, is ended")
+
+
+def case_later_off(pk, bad):
+    for order, user, want in (("new", None, "CHECKING"), ("new", OWNER, "CHECKING"), ("refused", None, "ENDING"), ("own", None, "ENDING")):
+        w, ha, d = later_world(order, user, pk)
+        ans = off(ha, w)
+        if not (is_checking(ans) if want == "CHECKING" else ans.startswith("ENDING")):
+            bad.append(f"RSF8-1 the Off answer is wrong for the order {order!r}: {ans[:40]}")
+
+
 CASES = {"end_note": case_end_note, "end_note_only": case_end_note_only, "keep": case_keep, "press_note": case_press_note, "mine": case_mine, "notice": case_notice, "stop": case_stop, "stop_person": case_stop_person,
-         "stop_unseen": case_stop_unseen, "restart": case_restart, "restart_unseen": case_restart_unseen, "restart_link": case_restart_link, "refused": case_refused, "off_answers": case_off_answers}
+         "stop_unseen": case_stop_unseen, "restart": case_restart, "restart_unseen": case_restart_unseen, "restart_link": case_restart_link, "refused": case_refused, "off_answers": case_off_answers,
+         "later": case_later, "later_notice": case_later_notice, "boot": case_boot, "later_off": case_later_off}
 
 
 def battery(guard=None, perm=None, cases=None) -> list[str]:
@@ -771,7 +921,7 @@ GM = [
     ("the guard ends a STARTED booking that is over (mine ignores the notes, RSF7-1, RSF7-2)", "startswith('STARTED;') and in_window and not run_over }}", "startswith('STARTED;') and in_window }}", ("mine", "stop", "restart")),
     ("the note ENDED is never read (RSF7-1)", "ended_seen: \"{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'ENDED;' ~ b_start }}\"", "ended_seen: \"{{ false }}\"", ("mine", "stop_unseen", "restart_unseen", "notice")),
     ("an ENDED note of ANOTHER booking blocks this one (RSF7-1)", "ended_seen: \"{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'ENDED;' ~ b_start }}\"", "ended_seen: \"{{ states('input_text.ecco_auto_guard_stop_reason_free_power').startswith('ENDED;') }}\"", ("mine",)),
-    ("the FOREIGN note does not make a STARTED booking over (RSF7-2)", "run_over: \"{{ b_status == 'STARTED' and (ended_seen or foreign_seen) }}\"", "run_over: \"{{ b_status == 'STARTED' and ended_seen }}\"", ("mine",)),
+    ("the FOREIGN note does not make a STARTED booking over (RSF7-2)", "run_over: \"{{ b_status == 'STARTED' and (ended_seen or foreign_seen or later_run) }}\"", "run_over: \"{{ b_status == 'STARTED' and (ended_seen or later_run) }}\"", ("mine",)),
     ("the notice does not cover a STARTED booking that is over (RSF7-1)", "(b_status == 'BOOKED' and foreign_seen) or run_over) and not mark_any and age >= 60", "(b_status == 'BOOKED' and foreign_seen)) and not mark_any and age >= 60", ("notice",)),
     ("the notice title of a run that is over says cannot prove yet (RSF7-1)", "if (foreign_seen or foreign_now or run_over) else", "if (foreign_seen or foreign_now) else", ("notice",)),
     ("the notice of a run that is over has the words of an unproven run (RSF7-1)", "{%- elif run_over -%}", "{%- elif false -%}", ("notice",)),
@@ -785,6 +935,9 @@ GM = [
     ("the note of a STARTED booking is wiped at a Home Assistant start (RSF7-1)", "{%- elif started and rs in ['ENDED;' ~ (bk[2] | int(0)), 'FOREIGN;' ~ (bk[2] | int(0))] -%}{{ rs }}", "{%- elif false -%}{{ rs }}", ("keep",)),
     ("a note of ANOTHER booking is kept at a Home Assistant start (RSF7-1)", "{%- elif started and rs in ['ENDED;' ~ (bk[2] | int(0)), 'FOREIGN;' ~ (bk[2] | int(0))] -%}{{ rs }}", "{%- elif started and rs.startswith(('ENDED;', 'FOREIGN;')) -%}{{ rs }}", ("keep",)),
     ("the FOREIGN note of a STARTED booking is wiped at a Home Assistant start (RSF7-1)", "{%- elif started and rs in ['ENDED;' ~ (bk[2] | int(0)), 'FOREIGN;' ~ (bk[2] | int(0))] -%}{{ rs }}", "{%- elif started and rs in ['ENDED;' ~ (bk[2] | int(0))] -%}{{ rs }}", ("keep",)),
+    ("a press after the STARTED mark with a lease that began with it is not a later run (RSF8-1)", "run_over: \"{{ b_status == 'STARTED' and (ended_seen or foreign_seen or later_run) }}\"", "run_over: \"{{ b_status == 'STARTED' and (ended_seen or foreign_seen) }}\"", ("later", "later_notice", "boot")),
+    ("a press from BEFORE the STARTED mark counts as a later run (RSF8-1)", "press_ts > booking_ts + 1 and lease_ts > 0", "press_ts > 0 and lease_ts > 0", ("later",)),
+    ("a lease flag that turned on BEFORE the press counts as a later run (RSF8-1)", "and lease_ts > 0 and lease_ts >= press_ts - 1 }}\"", "and lease_ts > 0 }}\"", ("later",)),
 ]
 PMUT = [
     ("the Off answer for a run that is not proved to be ECCO's is not built (RSF7-3)", "{{ (lease == 'on' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ false }}", ("off_answers",)),
@@ -792,7 +945,10 @@ PMUT = [
     ("the Off answer says ENDING for a STARTED booking that is over (RSF7-3)", "{{ (lease == 'on' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ (lease == 'on' and st != 'STARTED') or starting_foreign }}", ("off_answers",)),
     ("the Off answer for a booking that is over needs the lease flag on (RSF7-3)", "{{ (lease == 'on' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ (lease == 'on' and st != 'STARTED') or (over and lease == 'on') or starting_foreign }}", ("off_answers",)),
     ("the Off answer ignores a start of a foreign press that is under way (RSF7-3)", "{{ (lease == 'on' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ (lease == 'on' and st != 'STARTED') or (over and lease != 'off') }}", ("off_answers",)),
-    ("the Off answer takes a note of ANOTHER booking for this one (RSF7-3)", "{%- set over = st == 'STARTED' and rs in ['ENDED;' ~ bs, 'FOREIGN;' ~ bs] -%}", "{%- set over = st == 'STARTED' and rs.startswith(('ENDED;', 'FOREIGN;')) -%}", ("off_answers",)),
+    ("the Off answer takes a note of ANOTHER booking for this one (RSF7-3)", "{%- set over = st == 'STARTED' and (rs in ['ENDED;' ~ bs, 'FOREIGN;' ~ bs] or later) -%}", "{%- set over = st == 'STARTED' and (rs.startswith(('ENDED;', 'FOREIGN;')) or later) -%}", ("off_answers",)),
+    ("the Off answer does not read a later run (RSF8-1)", "{%- set over = st == 'STARTED' and (rs in ['ENDED;' ~ bs, 'FOREIGN;' ~ bs] or later) -%}", "{%- set over = st == 'STARTED' and rs in ['ENDED;' ~ bs, 'FOREIGN;' ~ bs] -%}", ("later_off", "boot")),
+    ("a press from BEFORE the STARTED mark counts in the Off answer (RSF8-1)", "pts > bts + 1 and lts > 0", "pts > 0 and lts > 0", ("later_off",)),
+    ("a lease flag that turned on BEFORE the press counts in the Off answer (RSF8-1)", "lts > 0 and lts >= pts - 1 -%}", "lts > 0 -%}", ("later_off",)),
     ("the new Off answer says ENDING (RSF7-3)", "value: \"CHECKING - the Free Power permission is OFF and a run is going on, or a start is under way,", "value: \"ENDING - the Free Power permission is OFF and a run is going on, or a start is under way,", ("off_answers",)),
     ("the new Off answer does not name the End button (RSF7-3)", "that ECCO has not proved is its own. ECCO will not end it. To end it yourself press END FREE POWER - RESTORE NOW", "that ECCO has not proved is its own. ECCO will not end it.", ("off_answers",)),
     ("the new Off answer does not say that ECCO will not end it (RSF7-3)", "that ECCO has not proved is its own. ECCO will not end it. To end it yourself", "that ECCO has not proved is its own. To end it yourself", ("off_answers",)),
@@ -809,4 +965,4 @@ if RUN_MUT:
             got = battery(perm=pk_, cases=cases)
             check(f"permission mutant caught: {label}", bool(got), "the battery passed")
 
-T.finish("one booking, one run (RSF7-1, RSF7-2, RSF7-3)")
+T.finish("one booking, one run (RSF7-1, RSF7-2, RSF7-3, RSF8-1)")
