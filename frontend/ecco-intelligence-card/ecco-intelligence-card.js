@@ -696,10 +696,10 @@ export function makeFormatters({ locale = 'en-GB', timeZone = 'Europe/London' } 
   return { time, dateTime, age };
 }
 
-/** Rounding: SOC to a whole %, kWh to 0.1 (20 kWh and over to a whole kWh), money to the penny. */
+/** Rounding: SOC to a whole %, kWh to 0.1 always (the Strategy, Weather and Power flow cards print the same figure the same way), money to the penny. */
 export function figure(value, unit) {
   if (unit === '%') return `${Math.round(value)}%`;
-  if (unit === 'kWh') return Math.abs(value) >= 20 ? `${Math.round(value)} kWh` : `${(Math.round(value * 10) / 10).toFixed(1)} kWh`;
+  if (unit === 'kWh') return `${(Math.round(value * 10) / 10).toFixed(1)} kWh`;
   if (unit === 'GBP') return `£${value.toFixed(2)}`;
   if (unit === 'p/kWh') return `${value.toFixed(1)} p/kWh`;
   return String(value);

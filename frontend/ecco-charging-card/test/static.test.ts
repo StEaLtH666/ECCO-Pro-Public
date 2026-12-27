@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { build } from "esbuild";
@@ -167,4 +168,45 @@ test("the built bundle carries the strip's pure core and NOT its custom element,
   assert.match(out, new RegExp(`(?:var|let|const)\\s+${defines[0]}\\s*=\\s*"ecco-charging-card"`), "and it is the Charging card's own tag");
   assert.ok(out.length < 600_000, `bundle size ${out.length}`);
   assert.doesNotMatch(out, /[^\x00-\x7f]/);
+});
+
+// FE2-3: the committed bundle must be the build of the current sources. The test above only builds in memory, so a changed word in copy.ts (or any source) whose rebuild was forgotten left every
+// test green while the old words shipped. The bundle is rebuilt in memory with the options of build.mjs (the one-off production build) and compared by sha256 over LF-normalised text (the clone may
+// check files out with CRLF on Windows; esbuild writes LF), like frontend/ecco-scene-shell/test/build.test.ts.
+test("dist/ecco-charging-card.js is the build of the current sources (sha256 over LF), so a changed word cannot ship without its rebuild", async () => {
+  const dist = join(ROOT, "dist", "ecco-charging-card.js");
+  assert.ok(existsSync(dist), "run `npm run build` in frontend/ecco-charging-card and commit dist/");
+  // the options below are the production options of build.mjs: if build.mjs changes one of them, this copy must follow, so its lines are pinned
+  const script = read(join(ROOT, "build.mjs"));
+  for (const line of [
+    'entryPoints: ["src/entry.ts"]',
+    'outfile: "dist/ecco-charging-card.js"',
+    "bundle: true",
+    'format: "esm"',
+    'target: ["es2021"]',
+    "minify: !watch",
+    "sourcemap: watch ? \"inline\" : false",
+    'legalComments: "eof"',
+    "plugins: [stripCorePlugin()]",
+    'alias: { lit: path.join(here, "node_modules", "lit") }',
+  ]) assert.ok(script.includes(line), `build.mjs no longer has the option "${line}": update the options of this test to match`);
+  const sha = (s: string): string => createHash("sha256").update(s.replace(/\r\n/g, "\n")).digest("hex");
+  const r = await build({
+    absWorkingDir: ROOT,
+    entryPoints: ["src/entry.ts"],
+    outfile: "dist/ecco-charging-card.js",
+    bundle: true,
+    format: "esm",
+    target: ["es2021"],
+    minify: true,
+    sourcemap: false,
+    legalComments: "eof",
+    plugins: [stripCorePlugin()],
+    alias: { lit: join(ROOT, "node_modules", "lit") },
+    write: false,
+    logLevel: "silent",
+  });
+  assert.equal(r.outputFiles.length, 1, "one bundle file and nothing else is built");
+  const fresh = (r.outputFiles[0] as { text: string }).text;
+  assert.equal(sha(readFileSync(dist, "utf8")), sha(fresh), "the committed dist/ecco-charging-card.js is not the build of the current sources: run `npm run build` in frontend/ecco-charging-card and commit dist/");
 });

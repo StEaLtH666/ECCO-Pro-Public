@@ -182,6 +182,9 @@ export const FREE_POWER_DECK = {
   plannedHeadline: "Free Power starts {when}: {kw} for {dur}.",
   plannedDetail: "Starts in {t}. Your original settings are saved when it starts and put back when it ends.",
   runningHeadline: "Free Power charging: {kw}, {left} left, ends {end}.",
+  // the end time has passed (no time left to count) or is not known: the sentence never prints "-- left" or "ends --" (K1, F5, the same rule as Dump to Grid's headline)
+  runningHeadlineLate: "Free Power charging: {kw}. It was due to end at {end}.",
+  runningHeadlineNoEnd: "Free Power charging: {kw}.",
   runningDetail: "Your original settings are saved and will be put back at the end. It runs until the timer ends; there is no stop at a battery level.",
   heldHeadline: "Held: {reason}.",
   heldDetailNothing: "Nothing is charging.",

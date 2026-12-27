@@ -6,14 +6,15 @@
 // figure that needs it says so (never a number). The four gentle_* keys that say who starts tonight's Gentle charge (automation switch, unattended
 // setting, readiness verdict, nightly start automation) are optional too (as is gentle_readiness_held, the display twin of the readiness whose held attribute names the flicker tokens to ignore): without any of them the card says it cannot tell, never that ECCO will start Gentle.
 //
-//   view      both | today | tomorrow | tomorrow-dock     the two docks in one card, one dock, or the small Home dock
+//   view      both | today | tomorrow | tomorrow-dock | tonight | solar | morning | road
+//             the two docks in one card, one dock, the small Home dock, ONE list of tonight (18:00 to 08:00), the Solar trust panel, the Morning report, or the Road to everyday use
 //   mode      production (default) | geek                  geek adds the technical words, the reason codes and the entity ids
 //   surface   flat (default) | dock | scene                the look: flat follows the theme; dock and scene are Night only
 import type { Surface } from "../../ecco-design/src/types.ts";
 
 export const TAG = "ecco-strategy-card";
 
-export const VIEWS = ["both", "today", "tomorrow", "tomorrow-dock"] as const;
+export const VIEWS = ["both", "today", "tomorrow", "tomorrow-dock", "tonight", "solar", "morning", "road"] as const;
 export type StrategyView = (typeof VIEWS)[number];
 
 export const MODES = ["production", "geek"] as const;
@@ -36,6 +37,15 @@ export const ENTITY_KEYS = [
   "gentle_readiness",
   "gentle_readiness_held",
   "gentle_scheduler",
+  // the Morning report (all optional): the nightly start automation's last result and the window it last attempted
+  "nightly_last_result",
+  "nightly_last_attempt",
+  // the Tonight list (optional): the instant the nightly start is due (the window start plus the owner's start offset), so the list says when ECCO asks, not only when the window opens
+  "nightly_next_start",
+  // the Solar trust panel (optional): how close the solar forecasts have been, as a percent, once ECCO publishes such a record
+  "solar_accuracy",
+  // the Solar trust panel (optional): the forecast correction factor in use, 0.00 to 1.00 (the same sensor the Intelligence view shows as a raw row today)
+  "solar_dampening",
   // overrides that hold ECCO back
   "plan_export_hold",
   // armed schedules (the owner started them)
@@ -85,6 +95,8 @@ export interface StrategyConfig {
   status_line: boolean;
   /** Navigation path of the full strategy view ("Open strategy" link of the tomorrow-dock). null: no link. */
   link: string | null;
+  /** The Road to everyday use panel: the recorded proof and the next step of each feature, written by the owner's team in the dashboard (never read by any gate). */
+  road: RoadConfig;
   /** The dongle device slug the six time-slot entities are named after (plan.entity_prefix of the Energy Actions card). */
   entity_prefix: string | null;
   entities: Readonly<Partial<Record<EntityKey, string>>>;
@@ -92,8 +104,38 @@ export interface StrategyConfig {
 
 const ID_RE = /^[a-z0-9_]+\.[a-z0-9_]+$/;
 const PREFIX_RE = /^[a-z0-9_]+$/;
-const PATH_RE = /^\/[A-Za-z0-9_\-./]*$/;
-const TOP_KEYS = new Set(["type", "view", "mode", "surface", "theme", "ecco_theme", "perf", "motion", "wall", "advice_bar", "status_line", "link", "plan", "entities", "grid_options"]);
+const PATH_RE = /^\/(?!\/)[A-Za-z0-9_\-./]*$/; // one slash, then the path: "//host/x" is a web address, not a page of this Home Assistant
+const TOP_KEYS = new Set(["type", "view", "mode", "surface", "theme", "ecco_theme", "perf", "motion", "wall", "advice_bar", "status_line", "link", "plan", "entities", "grid_options", "road"]);
+
+export const ROAD_FEATURES = ["gentle", "free_power", "dump", "solar"] as const;
+export type RoadFeature = (typeof ROAD_FEATURES)[number];
+export interface RoadLine {
+  proof: string | null;
+  next: string | null;
+}
+export type RoadConfig = Readonly<Record<RoadFeature, RoadLine>>;
+const ROAD_TEXT_MAX = 200;
+
+/** The road block: each feature may carry a `proof` and a `next` sentence, plain ASCII, at most 200 characters. Anything else is refused by name. */
+function normaliseRoad(raw: unknown): RoadConfig {
+  const out: Record<string, RoadLine> = {};
+  for (const f of ROAD_FEATURES) out[f] = { proof: null, next: null };
+  if (raw === undefined || raw === null) return Object.freeze(out) as RoadConfig;
+  if (typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${TAG}: road must be a mapping`);
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!(ROAD_FEATURES as readonly string[]).includes(k)) throw new Error(`${TAG}: road.${k} is not a known feature (${ROAD_FEATURES.join(", ")})`);
+    if (v === null || typeof v !== "object" || Array.isArray(v)) throw new Error(`${TAG}: road.${k} must be a mapping with proof and next`);
+    const line: RoadLine = { proof: null, next: null };
+    for (const [kk, vv] of Object.entries(v as Record<string, unknown>)) {
+      if (kk !== "proof" && kk !== "next") throw new Error(`${TAG}: road.${k}.${kk} is not a known option (proof, next)`);
+      if (vv === undefined || vv === null || vv === "") continue;
+      if (typeof vv !== "string" || vv.length > ROAD_TEXT_MAX || !/^[\x20-\x7e]*$/.test(vv)) throw new Error(`${TAG}: road.${k}.${kk} must be plain ASCII text of at most ${ROAD_TEXT_MAX} characters`);
+      (line as unknown as Record<string, string | null>)[kk] = vv.trim();
+    }
+    out[k] = line;
+  }
+  return Object.freeze(out) as RoadConfig;
+}
 
 /** Validate and normalise a card configuration. Throws an Error that names the offending key (Home Assistant shows it in the editor). */
 export function normaliseConfig(raw: unknown): StrategyConfig {
@@ -157,6 +199,7 @@ export function normaliseConfig(raw: unknown): StrategyConfig {
     advice_bar: adviceBar,
     status_line: statusLine,
     link,
+    road: normaliseRoad(c.road),
     entity_prefix: prefix,
     entities: Object.freeze(ent),
   });

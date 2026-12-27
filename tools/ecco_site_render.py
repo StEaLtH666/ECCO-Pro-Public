@@ -68,7 +68,16 @@ RENDER_GLOBS = (
     "influxdb/**/*.flux",
     "frontend/*/examples/*.yaml",
     "frontend/*/dist/*.js",
+    # The single-file cards (no dist build step) that deployment/ha-manifest.yaml lists under frontend_assets, by EXACT name (never a
+    # glob: a glob would also render tests, previews and sources). The install machine plan takes its card files from that manifest
+    # list, and make_install_set.py then looks for each one in the render under the same path: a listed card that is missing here is
+    # "not in the render" and the set gets NO deploy commands. test_ecco_site_render.py [3b] keeps this block equal to the manifest.
     "frontend/ecco-fallback-recovery-card/ecco-fallback-recovery-card.js",
+    "frontend/ecco-intelligence-card/ecco-intelligence-card.js",
+    "frontend/ecco-status-strip-card/ecco-status-strip-card.js",
+    "frontend/ecco-power-flow-chart-card/ecco-power-flow-chart-card.js",
+    "frontend/ecco-recovery-panel-card/ecco-recovery-panel-card.js",
+    "frontend/ecco-fold-card/ecco-fold-card.js",
     "tools/ecco-flight-recorder*.ps1",
     "tools/ecco-snapshot.ps1",
     "tools/EccoFlightRecorderHelpers.psm1",

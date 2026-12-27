@@ -7,7 +7,7 @@ dismisses the notice but leaves the latch. Then the raise script itself (valid a
 one-loop rule, the runner webhook and dead-man, the start-up resync and the 10-minute and 5-minute timers.
 
 ORACLE: the offline suite home-assistant/tests/test_ecco_alert_path.py (its section numbers are quoted) and the approved wording tables of alertlib.APPROVED.
-Evidence class of every result: SIMULATED. Sections can be selected with  --only cat,cat2,raise,reset,esc,drill,keeps,webhook,deadman,resync,long,import.
+Evidence class of every result: SIMULATED. Sections can be selected with  --only cat,cat2,raise,reset,esc,drill,keeps,webhook,deadman,resync,long,import,outcome,d10,fpdl,dlost (fpdl and dlost, 26 Dec 2026: the two lease-lost alarms through one shared body, about 9 minutes each; outcome, 25 Dec 2026, HF-4-R2: the session-outcome restore-owed sensor on the real core, about 14 minutes).
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from .lab import SLUG, Lab, dz
 
 NAME = "alerts"
 BUILD = {"clock": "2026-12-15T02:10:00+00:00", "seed": "permissive_cfe3643"}
-SECTIONS = ["cat", "cat2", "raise", "reset", "esc", "drill", "keeps", "webhook", "deadman", "resync", "long", "import"]
+SECTIONS = ["cat", "cat2", "raise", "reset", "esc", "drill", "keeps", "webhook", "deadman", "resync", "long", "import", "outcome", "d10", "fpdl"]
 
 REQ, F4S, F4R = dz("binary_sensor", "ecco_recovery_required"), dz("sensor", "ecco_f4_state"), dz("sensor", "ecco_f4_last_reason")
 RST, RRS, RHB = dz("sensor", "ecco_recovery_state"), dz("sensor", "ecco_recovery_reason"), dz("sensor", "ecco_recovery_held_back")
@@ -28,12 +28,24 @@ TRUST, LINK, BT = dz("binary_sensor", "ecco_import_data_trusted"), dz("binary_se
 CNT = dz("sensor", "ecco_counter_unexplained_changes")
 BAT = dz("sensor", "ecco_battery_output_power")
 GEN_ACT = dz("binary_sensor", "gentle_charge_active")
+DGA, DGO, DGS = dz("binary_sensor", "dump_to_grid_active"), dz("binary_sensor", "dump_to_grid_operation_in_progress"), dz("binary_sensor", "dump_to_grid_snapshot_valid")
+DGE, TEL = dz("sensor", "dump_to_grid_ends_at"), dz("binary_sensor", "telemetry_online")
 
 
 def _raw(*pairs):
     def f(lab: Lab):
         for e, v in pairs:
             lab.set_raw(e, v)
+    return f
+
+
+def _dump_late(minutes):
+    """A Dump to Grid lease that reads on, `minutes` after the planned end the dongle publishes (a local time; the engine's own clock is read, so the zone is the engine's)."""
+    def f(lab: Lab):
+        lab.set_raw(DGO, "off")
+        lab.set_raw(DGS, "off")
+        lab.set_raw(DGE, lab.tpl("{{ (now() - timedelta(minutes=%d)).strftime('%%Y-%%m-%%d %%H:%%M:%%S') }}" % minutes))
+        lab.set_raw(DGA, "on")
     return f
 
 
@@ -73,6 +85,9 @@ CASES = [
     # the second WARN, below the 11 kW WARN (20 Dec 2026): two minutes above 10.5 kW; the wait covers the 2 minute delay, the clear the 30 s delay_off
     dict(id="import_elevated", key="ALR_IMPORT_ELEVATED", drive=_eng(house_w=10700), wait=150, clear=_eng(house_w=450), clear_wait=60,
          misses=[], note="the two minute delay is real: the near misses (100 s, a dip, the owner's night peaks) have their own section (import)"),
+    # D10 (25 Dec 2026, review round 4): BUILT, NOT YET RUN on the engine (no isolated run was allowed in that lane). The lever is a raw write of the three Dump flags and the end time.
+    dict(id="dump_not_ended", key="ALR_DUMP_NOT_ENDED", drive=_dump_late(16), wait=90, misses=[_dump_late(10), _raw((DGE, "Inactive"), (DGA, "on")), _raw((DGE, "unknown"), (DGA, "on"))],
+         clear=_raw((DGA, "off")), clear_wait=60, note="D10: more than 15 minutes after the planned end; the near misses are 10 minutes late and an end time that is not a time"),
     dict(id="gentle_stopped", key="ALR_GENTLE_STOPPED", drive=_raw((dz("sensor", "ecco_gentle_stop_state"), "SUSPENDED"), (GEN_ACT, "on")),
          misses=[_raw((dz("sensor", "ecco_gentle_stop_state"), "SUSPENDED"))], clear=_raw((dz("sensor", "ecco_gentle_stop_state"), "NONE"))),
 ]

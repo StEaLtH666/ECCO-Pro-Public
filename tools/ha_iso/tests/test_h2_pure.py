@@ -44,8 +44,21 @@ for key, (lvl, text, fam, kind) in A.APPROVED.items():
     if lvl in ("ALARM", "CRITICAL"):
         want = "deadman" if short in ("SUPERVISOR_LOST", "BRIDGE_LOST") else ("supervisor" if short == "SUPERVISOR_ALARM" else ("recovery" if short.startswith("RECOVERY") or short in ("BASELINE_TICK_OVERDUE", "LEASE_OVERDUE") else "hazard"))
     check(f"{key}: the table's latch family is the raise script's rule ({want})", fam == want, f"{fam} vs {want}")
-check("the catalogue has the 16 contract keys and the 6 additions of the package (ALR_IMPORT_ELEVATED, 20 Dec 2026, is the fifth; ALR_DRILL_EXPIRING, 23 Dec 2026, the sixth)", len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]) == 16 and len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]) == 6,
+check("the catalogue has the 16 contract keys and the 10 additions of the package (ALR_IMPORT_ELEVATED, 20 Dec 2026, is the fifth; ALR_DRILL_EXPIRING, 23 Dec 2026, the sixth; ALR_DUMP_NOT_ENDED, ALR_DUMP_DONGLE_LOST and ALR_NIGHT_CHARGE_OFF, 25 Dec 2026, D10, the seventh to the ninth; ALR_FREE_POWER_DONGLE_LOST, 26 Dec 2026, the tenth)", len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]) == 16 and len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]) == 10,
       str((len([1 for v in A.APPROVED.values() if v[3] == "CONTRACT"]), len([1 for v in A.APPROVED.values() if v[3] == "ADDED"]))))
+_FINAL = {k: A.APPROVED[k][1] for k in ("ALR_DUMP_NOT_ENDED", "ALR_DUMP_DONGLE_LOST", "ALR_FREE_POWER_DONGLE_LOST", "ALR_NIGHT_CHARGE_OFF")}
+check("the four inverter alarm texts carry the final emergency wording (26 Dec 2026, owner decision D-10, from the owner's photographs): the gear icon, SYSTEM MODE and the System1 tab for a Dump (Normal setting, not export off: Zero Export and Solar Export ticked, Limit to Load Only NOT ticked), "
+      "the System2 tab for Free Power (the grid charge may go on; the night charge row has the Grid box ticked and SOC 100 percent, the other rows the Grid box NOT ticked and SOC 0 percent) and for the night charge (Grid box ticked); every text at most 200 plain ASCII characters",
+      all("gear icon, SYSTEM MODE, System1. Normal setting, not export off: Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. OK." in _FINAL[k] for k in ("ALR_DUMP_NOT_ENDED", "ALR_DUMP_DONGLE_LOST"))
+      and all(s in _FINAL["ALR_FREE_POWER_DONGLE_LOST"] for s in ("gear icon, SYSTEM MODE, System2", "grid charge may go on", "Night charge row: Grid box ticked, SOC 100 percent.", "Other rows: Grid box NOT ticked, SOC 0 percent.", " OK."))
+      and "System2" in _FINAL["ALR_NIGHT_CHARGE_OFF"] and "SYSTEM MODE" in _FINAL["ALR_NIGHT_CHARGE_OFF"] and "Night charge row: Grid box ticked." in _FINAL["ALR_NIGHT_CHARGE_OFF"]
+      and all(A.text_problems(t) == [] for t in _FINAL.values()), str({k: len(v) for k, v in _FINAL.items()}))
+check("D-10 (P95R2-1): no alarm text writes Grid ticked, Grid at, at 100 percent, rows 0 percent or Fix any (the first draft), the Dump texts say not export off, and the three owner-given phone alarms are 196, 196 and 197 characters",
+      not [k for k, t in _FINAL.items() if any(s in t for s in ("Grid ticked", "Grid at", "at 100 percent", "rows 0 percent", "Fix any"))]
+      and all("not export off" in _FINAL[k] for k in ("ALR_DUMP_NOT_ENDED", "ALR_DUMP_DONGLE_LOST"))
+      and (len(_FINAL["ALR_DUMP_NOT_ENDED"]), len(_FINAL["ALR_FREE_POWER_DONGLE_LOST"]), len(_FINAL["ALR_DUMP_DONGLE_LOST"])) == (196, 196, 197), str({k: len(v) for k, v in _FINAL.items()}))
+check("no alarm text names a draft word or a project option as an inverter word: no export mode, no Allow Export, no Essentials, no time-of-use table, no vendor app, no inverter display now",
+      not [k for k, t in _FINAL.items() if any(s in t for s in ("export mode", "Allow Export", "Essentials", "time-of-use", "vendor app", "inverter display now"))], str(_FINAL))
 check("ALR_DEADMAN_PRE does not promise (the 14 Dec wording 'is set to stop')", "is set to stop grid charging" in A.APPROVED["ALR_DEADMAN_PRE"][1] and "stops grid charging by itself" not in A.APPROVED["ALR_DEADMAN_PRE"][1])
 check("ALR_DONGLE_UNAVAILABLE says what happens if the dongle has failed", "if it has failed nothing is stopping grid charging" in A.APPROVED["ALR_DONGLE_UNAVAILABLE"][1])
 check("ALR_IMPORT_HIGH does not say 'only ever'", "only ever" not in A.APPROVED["ALR_IMPORT_HIGH"][1])
@@ -158,7 +171,76 @@ check("the scripts suite lists the round 2 sections and each has a function", al
 check("the clocks suite lists the scheduled start, the missed schedule and the clock change sections with a clock each", all(n in SCK.SECTIONS and n in SCK.SECTION_CLOCKS and hasattr(SCK, "s_" + n) for n in ("sched_fp", "sched_dump", "sched_missed", "dst_spring")), str(SCK.SECTIONS))
 check("the clock change sections run in Europe/London and the clock change nights are real ones (28 Mar and 31 Oct 2027)", SCK.SECTION_FLAGS["dst_spring"] == ["--tz", "Europe/London"] and SCK.SECTION_CLOCKS["dst_spring"].startswith("2027-03-28") and SCK.SECTION_CLOCKS_NOT_RUNNABLE["dst_autumn"].startswith("2027-10-30T23:2") and "dst_autumn" not in SCK.SECTION_CLOCKS, "")
 check("the restart suite has the unattended-after-kill section", "unattended_hard" in SRS.SECTIONS and hasattr(SRS, "s_unattended_hard"), str(SRS.SECTIONS))
+check("the restart suite has the hard-kill sections of H2-RS-01 (a latch kept, and an old copy of a latch turned on again from the dongle) in this order", SRS.SECTIONS.index("hardkill") + 1 == SRS.SECTIONS.index("hardkill_derive") and hasattr(SRS, "s_hardkill_derive"), str(SRS.SECTIONS))
 check("nine mutations are defined and the two new ones name checks of the fallback section", len(RMU.MUTATIONS) == 9 and {m[0] for m in RMU.MUTATIONS} >= {"M8_replace_phrase", "M9_high_water_reset"}, str([m[0] for m in RMU.MUTATIONS]))
+
+print("-- ramp25 round 3: the nightly result texts of the gentle-ha lane (REQUESTING, WAITING, ASKED, INTERRUPTED) in the suites that wait on input_text.ecco_nightly_last_result")
+NT, NSK = A.nightly_text_final, A.nightly_skip_told
+# DEF-R3V-5: ASKED is a REAL interim result text of the gentle-ha lane (the nightly start writes it into input_text.ecco_nightly_last_result just before it records the attempt; the cleanup automation turns it
+# into SKIPPED INTERRUPTED after 30 minutes), so the fixture is the real sentence and a check reads it back from the package, so it cannot drift.
+ASKED_SENTENCE = "ECCO is checking the Gentle start for tonight now, so the text of an earlier night is no longer current. If this text stays, the check did not finish and nothing was asked of the dongle."
+ASKED_REAL = "ASKED 00:30 - " + ASKED_SENTENCE
+OPEN_TEXTS = ("REQUESTING 00:30 - ECCO asked the dongle to start the Gentle charge for tonight. No answer is recorded yet; if this text stays, the request did not finish.",
+              "WAITING 00:31 - the first request was refused (NO_HEADROOM); ECCO asks once more 5 minutes later if everything is still fine. If this text stays, that second step did not finish.",
+              ASKED_REAL)
+FINAL_TEXTS = ("STARTED 00:31 - the dongle reports the Gentle charge for tonight is running (asked for by the nightly schedule)", "STARTED - the dongle reported the lease active about 5 minutes after the first request was reported refused (NO_HEADROOM); no second request was made",
+               "SKIPPED MISSED - the due time passed before Home Assistant had a trusted time", "SKIPPED INTERRUPTED - Home Assistant restarted while tonight's Gentle charge was being requested, so it was NOT requested again.",
+               "SKIPPED CLOCK_CHANGE - a clock change", "FINISHED 02:40 - the battery reached its target", "ENDED EARLY 01:10 - x", "ENDED 06:30 - x could not confirm", "ENDED NOT SEEN 07:00 - x", "REFUSED NOT_READY - x")
+check("an empty, missing, unknown or unavailable nightly result is not a final text", all(not NT(x) for x in (None, "", "  ", "None", "unknown", "unavailable")))
+check("the ASKED fixture is the sentence the gentle-ha package really writes (read back from ecco_gentle_nightly.yaml)", ASKED_SENTENCE in (ISO.parents[1] / "home-assistant" / "packages" / "ecco_gentle_nightly.yaml").read_text(encoding="utf-8"))
+check("the interim texts REQUESTING, WAITING and ASKED are not final (a request is still open and its final text follows)", all(not NT(x) for x in OPEN_TEXTS), str([x[:12] for x in OPEN_TEXTS if NT(x)]))
+check("every final text of the night, including SKIPPED INTERRUPTED, is final", all(NT(x) for x in FINAL_TEXTS), str([x[:20] for x in FINAL_TEXTS if not NT(x)]))
+check("SKIPPED MISSED and SKIPPED INTERRUPTED are told skips and nothing else is (not STARTED, not an interim text, not SKIPPED CLOCK_CHANGE, not empty)",
+      NSK(FINAL_TEXTS[2]) and NSK(FINAL_TEXTS[3]) and not any(NSK(x) for x in OPEN_TEXTS + (FINAL_TEXTS[0], FINAL_TEXTS[1], FINAL_TEXTS[4], "", None)))
+RES, ATT = "input_text.ecco_nightly_last_result", "input_text.ecco_nightly_last_attempt"
+_b = {RES: "", ATT: "", "input_number.ecco_x": "1"}
+check("restart suite: a SKIPPED INTERRUPTED notice written by the once-only notice is exempt like SKIPPED MISSED (the two nightly result helpers only)",
+      SRS.diff_helpers(_b, {RES: FINAL_TEXTS[3], ATT: "2026-12-15 00:30:00", "input_number.ecco_x": "1"}) == [] and SRS.diff_helpers(_b, {RES: FINAL_TEXTS[2], ATT: "2026-12-15 00:30:00", "input_number.ecco_x": "1"}) == [])
+check("restart suite: the exemption is not used for an interim text, a lost attempt time, a notice that was already there or any other helper",
+      SRS.diff_helpers(_b, {RES: OPEN_TEXTS[0], ATT: "2026-12-15 00:30:00", "input_number.ecco_x": "1"}) != []
+      and SRS.diff_helpers(_b, {RES: FINAL_TEXTS[3], ATT: "", "input_number.ecco_x": "1"}) != []
+      and SRS.diff_helpers({RES: FINAL_TEXTS[3], ATT: "t", "input_number.ecco_x": "1"}, {RES: FINAL_TEXTS[3] + " changed", ATT: "t", "input_number.ecco_x": "1"}) != []
+      and SRS.diff_helpers(_b, {RES: FINAL_TEXTS[3], ATT: "2026-12-15 00:30:00", "input_number.ecco_x": "2"}) != [])
+_clk_src = (ISO / "scenarios" / "suite_clocks.py").read_text(encoding="utf-8")
+check("the clocks suite waits for a FINAL nightly text in all three loops and no loop ends on any non-empty text any more",
+      _clk_src.count("nightly_text_final(") >= 4 and not re.search(r'nightly_last_result"\)\s+(not )?in \(None, "", "unknown"\)', _clk_src), str(_clk_src.count("nightly_text_final(")))
+
+print("-- lab95 (26 Dec 2026, pull request 95): the four final alarm texts against the shipped package, the readiness-lost cases and the new sections")
+from types import SimpleNamespace  # noqa: E402
+
+_PKG_DIR = ISO.parents[1] / "home-assistant"
+_ay = (_PKG_DIR / "packages" / "ecco_alerts.yaml").read_text(encoding="utf-8")
+_pk: dict = {}
+for _k, _lv, _tx in re.findall(r'key: (ALR_[A-Z0-9_]+)\s+level: (\w+)\s+text: "([^"]*)"', _ay):
+    _pk.setdefault(_k, []).append((_lv, _tx))
+FOUR = ("ALR_DUMP_NOT_ENDED", "ALR_DUMP_DONGLE_LOST", "ALR_FREE_POWER_DONGLE_LOST", "ALR_NIGHT_CHARGE_OFF")
+for _key in FOUR:
+    check(f"{_key}: the lab table holds EXACTLY the level and the text of the shipped package (ecco_alerts.yaml)", (A.APPROVED[_key][0], A.APPROVED[_key][1]) in _pk.get(_key, []), str(_pk.get(_key, [])[:2]))
+check("the pin can fail: a changed word or a changed level of any of the four is not found in the package", all((A.APPROVED[k][0], A.APPROVED[k][1].replace("OK.", "Ok.").replace("ticked.", "Ticked.")) not in _pk.get(k, []) and ("WARN", A.APPROVED[k][1]) not in _pk.get(k, []) for k in FOUR))
+check("each of the four texts is raised exactly once by the package (a second, different copy would be a drift the lab does not see)", all(sum(1 for lv, tx in _pk.get(k, []) if lv == "ALARM" and len(tx) > 60) == 1 for k in FOUR), str({k: len(_pk.get(k, [])) for k in FOUR}))
+sam = importlib.import_module("scenarios.suite_alerts_more")
+_rule = sam._rl_rule(SimpleNamespace(cfg=_PKG_DIR))
+check("the readiness-lost rule is read from the package by its sensor name and holds the plan bounds the edge cases pin (register 210 from 60 to 400 A, import ceiling from 3000 to 11000 W) and the flags the cases drive",
+      all(t in _rule for t in (">= 60", "<= 400", ">= 3000", "<= 11000", "gentle_charge_operation_in_progress", "gentle_charge_maximum_current", "gentle_charge_minimum_current", "ecco_gentle_aim_buffer", "ecco_battery_max_charge")), str(len(_rule)))
+_cfp = {c[0]: c for c in sam._rl_cases(None, "free_power", 3000)}
+_cdp = {c[0]: c for c in sam._rl_cases(None, "dump_to_grid", 3000)}
+check("readiness-lost cases: ids are unique, every case has a lever, a warn flag, a word and a note", len(sam._rl_cases(None, "free_power", 3000)) == len(_cfp) and len(sam._rl_cases(None, "dump_to_grid", 3000)) == len(_cdp)
+      and all(callable(c[1]) and isinstance(c[2], bool) and isinstance(c[3], str) and c[4] for c in list(_cfp.values()) + list(_cdp.values())))
+_w = {k: c[2] for k, c in _cfp.items()}
+check("the edges of register 210 and the import ceiling are pinned (59 and 401 warn, 60 and 400 quiet; 2999 and 11001 warn, 3000 and 11000 quiet), exactly the bounds in the rule",
+      _w["r210_59"] and not _w["r210_60"] and not _w["r210_400"] and _w["r210_401"] and _w["ceiling_2999"] and not _w["ceiling_3000"] and not _w["ceiling_11000"] and _w["ceiling_11001"] and _w["r210_0"] and _w["ceiling_2000"])
+check("every unreadable or impossible input of OPEN_D_95 D-13 is a case (both lease flags on, the three Gentle flags, the staged maximum and minimum current, the aim buffer, registers 230 and 210, the import ceiling, the import estimate, the floor)",
+      {"both_leases_on", "dump_flag_unreadable", "gentle_active_unreadable", "gentle_operation_unreadable", "operator_needed_unreadable", "snapshot_unreadable", "staged_max_unreadable", "staged_min_unreadable", "aim_buffer_unreadable",
+       "r230_unreadable", "r210_unreadable", "ceiling_unreadable", "import_estimate_unreadable", "floor_unreadable"} <= set(_cfp) and all(_w[k] for k in ("both_leases_on", "staged_min_unreadable", "aim_buffer_unreadable", "r230_unreadable")))
+check("the request current is never a reason to warn and the two known limits (a bad floor or request behind ORIGINAL_INVALID) are pinned as quiet, not hidden",
+      not _w["request_unreadable"] and not _w["floor_7_known_limit"] and not _w["request_123_known_limit"] and "KNOWN LIMIT" in _cfp["floor_7_known_limit"][4])
+check("the real lapses stay loud and name their word (automation switch off, alert drill record lost) and a Dump has its own plan fault case that names PLAN_INVALID",
+      _w["automation_switch_off"] and _cfp["automation_switch_off"][3] == "AUTOMATION_DISABLED" and _cfp["drill_record_lost"][3] == "ALERT_DRILL_STALE" and _cdp["r230_157_during_dump"][2] and _cdp["r230_157_during_dump"][3] == "PLAN_INVALID"
+      and _cdp["request_unreadable_dump"][2] and "request_unreadable" not in _cdp)
+_sck = importlib.import_module("scenarios.suite_clocks")
+check("the new sections are registered with a clock and a function: alerts fpdl (and dlost on request), clocks nightoff (before noon), rl_a and rl_b (evening 16:30), rl_mid (11:00)",
+      "fpdl" in sa.SECTIONS and hasattr(sam, "s_fpdl") and hasattr(sam, "s_dlost") and all(n in _sck.SECTIONS and hasattr(_sck, "s_" + n) for n in ("nightoff", "rl_a", "rl_b", "rl_mid"))
+      and _sck.SECTION_CLOCKS["nightoff"][11:16] < "12:00" and _sck.SECTION_CLOCKS["rl_a"][11:16] == "16:30" and _sck.SECTION_CLOCKS["rl_b"][11:16] == "16:30" and _sck.SECTION_CLOCKS["rl_mid"][11:16] == "11:00", str({k: v for k, v in _sck.SECTION_CLOCKS.items() if k.startswith(("night", "rl"))}))
 
 print("-- the runner")
 rs = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(ISO / "scenarios" / "run_suites.py"), "--list"], capture_output=True, text=True)

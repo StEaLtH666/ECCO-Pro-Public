@@ -78,11 +78,14 @@ export function buildExportView(cfg: ExportingConfig, states: StatesLike, sessio
       break;
     case "running": {
       const left = session.countdown;   // K1 (F5): an unknown time left drops the clause, it never prints "-- left."
-      const common = { level: pctText(session.batterySoc), stop: pctText(session.latchedStopSoc), left: left ?? "" };
+      const end = session.endsClock ?? "";
+      const common = { level: pctText(session.batterySoc), stop: pctText(session.latchedStopSoc), left: left ?? "", end };
       if (session.latchedPowerW === null) {
         headline = fill(left ? DECK.runningHeadlineNoTarget : DECK.runningHeadlineNoTargetNoLeft, common);
         detail.push(DECK.runningTargetMissing);
       } else headline = fill(left ? DECK.runningHeadline : DECK.runningHeadlineNoLeft, { ...common, kw: kwText(session.latchedPowerW) });
+      // the end time has passed (no time left): say when it was due, as the Free Power headline does; no end time known, no clause
+      if (!left && end) headline += ` ${fill(DECK.runningLate, { end })}`;
       detail.push(DECK.runningDetail);
       const actual = actualExportW(states, cfg);
       if (actual !== null) detail.push(fill(DECK.runningActual, { kw: kwText(actual) }));

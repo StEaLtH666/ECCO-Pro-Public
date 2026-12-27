@@ -10,6 +10,8 @@
 # writer turns on (input_boolean.ecco_alert_drill_recorded for the drill; ecco_recovery_gate.yaml has the one of the unexplained-change time). T-013 on the
 # L3 instance must show which default a fresh helper really reads (review RC d61ffb4, HA-02).
 # That is deliberate: a restart must not clear a latched alert, a commissioning session, a drill result or the legacy-writer evidence.
+# After a HARD KILL (a power cut) Home Assistant restores helpers from its last state-file write, which can be 15 minutes old: since 25 Dec 2026 the automation ecco_alert_latch_persist (ecco_alerts.yaml)
+# asks for that write one second after any latch (or any owner permission it names, ecco_alerts.yaml) changes, and the start-up resync turns the latch of a still-true ALARM or CRITICAL on again (H2-RS-01). Neither ever clears a latch.
 #
 # The helpers, by owner of the value:
 #   OWNER SETS        input_boolean.ecco_commissioning_session   owner present and a commissioning session open (gates the runner dead-man, the

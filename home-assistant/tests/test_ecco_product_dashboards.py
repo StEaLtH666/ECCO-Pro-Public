@@ -32,6 +32,8 @@ cards by home-assistant/dashboards/build_product_dashboards.py. This suite prove
      display twins while every kit, gate and recovery panel stays raw; the five start conditions of the Ready badges (and no start gate, which is not installed); tomorrow's price entities of the
      strategy cards; ONE tariff view (no Tariff now tile, the coverage line run under node); the Settings arrangement with exactly one stop holder; the System Health Clock row (run under node);
      and every generated card configuration accepted by its own card's validator (run under node).
+ 13. 26 Dec 2026 (ramp25, section [13]): the Morning report and the Tonight list on the Gentle page (and the precondition for the Morning view: the nightly package writes its pending text before it
+     records the attempt), the five strategy cards, Solar trust and Road on no dashboard, and every strip's end-time sensors and End link.
 """
 from __future__ import annotations
 
@@ -214,6 +216,13 @@ contract_ids = {i.replace("@fb@", "fall").replace("@fl@", "fail") for i in fx["i
 GENTLE_FORCE = "button.ecco_clock_dongle_gentle_charge_force_" + "restore_original"
 GENTLE_ACCEPT = "button.ecco_clock_dongle_gentle_charge_accept_" + "current_state"
 contract_ids |= {GENTLE_FORCE, GENTLE_ACCEPT}
+# 26 Dec 2026 (ramp25): the two helpers that hold the nightly start's last result and last attempted window, which the Morning report reads. They are not in the fixture's contract list; they are
+# defined by the repository's own nightly package (read here, not assumed) and are let through ONE BY ONE: nothing else is allowed by this line.
+NIGHTLY_PKG_TEXT = (REPO / "home-assistant" / "packages" / "ecco_gentle_nightly.yaml").read_text(encoding="utf-8")
+NIGHTLY_HELPERS = {"input_text.ecco_nightly_last_result", "input_text.ecco_nightly_last_attempt"}
+nightly_helpers_defined = all(re.search(r"(?m)^  " + i.split(".", 1)[1] + r":\s*$", NIGHTLY_PKG_TEXT) for i in NIGHTLY_HELPERS)
+if nightly_helpers_defined:
+    contract_ids |= NIGHTLY_HELPERS
 prefixes = tuple(fx["prefixes"])
 ID_RE = re.compile(r"(?<![A-Za-z0-9_.])((?:sensor|binary_sensor|button|switch|script|input_boolean|input_number|input_select|input_text|input_datetime|number|select|automation|weather|sun|event|update|text)\.[a-z0-9][a-z0-9_]*)(?![A-Za-z0-9_])")
 legacy_ids = set(ID_RE.findall(legacy_text))
@@ -449,8 +458,12 @@ node_keys, today_keys, prot_keys, nav_keys = (ts_list(SHELL_CFG, c) for c in ("N
 check("the card sources expose their key lists", len(node_keys) == 8 and len(today_keys) == 9 and len(prot_keys) == 2 and len(nav_keys) == 4, f"{len(node_keys)} {len(today_keys)} {len(prot_keys)} {len(nav_keys)}")
 shells = []
 walk(prod["views"], lambda m: shells.append(m) if m.get("type") == "custom:ecco-scene-shell" else None)
-check("four Production views carry one scene shell each, as the second block after the strip (the Overview has none since 18 Dec 2026)", len(shells) == 4)
-modes = [v["sections"][1]["cards"][0].get("mode") for v in prod["views"] if v["sections"][1]["cards"][0].get("type") == "custom:ecco-scene-shell"]
+def shell_of(view):
+    """The scene shell card of a view (by type, not by position: the Gentle page opens with the Morning report and the Tonight list, section [13])."""
+    return next((c for s in view["sections"] for c in s["cards"] if c.get("type") == "custom:ecco-scene-shell"), None)
+check("four Production views carry one scene shell each: the second block (after the strip) on the Charge and export, Intelligence and Power flow pages, the fourth on the Gentle page (after the strip, the Morning report and the Tonight list); the Overview has none since 18 Dec 2026",
+      len(shells) == 4 and [[i for i, s in enumerate(v["sections"]) if s["cards"][0].get("type") == "custom:ecco-scene-shell"] for v in prod["views"]] == [[], [3], [1], [1], [1], [], []])
+modes = [shell_of(v).get("mode") for v in prod["views"] if shell_of(v) is not None]
 check("the four shell modes are used in their views: gentle, masters, strategy, history (Overview, Settings and System Health have no scene shell)", modes == ["gentle", "masters", "strategy", "history"], str(modes))
 check("every shell node, today, protections and nav key is one the shell knows, and its strip_entities is the strip's mapping",
       all(set(c["nodes"]) <= set(node_keys) and set(c.get("today", {})) <= set(today_keys) and set(c["protections"]) <= set(prot_keys) and set(c.get("nav", {})) - {"paths"} <= set(nav_keys)
@@ -463,7 +476,7 @@ check("the docks are exactly: Gentle, the two masters, Today and Tomorrow strate
       ["ecco-charging-card:gentle", "ecco-charging-card:master", "ecco-exporting-card:", "ecco-strategy-card:today", "ecco-strategy-card:tomorrow", "ecco-power-flow-chart-card:"], str([d["type"] for d in docks]))
 charging_views = ts_list("ecco-charging-card/src/config.ts", "VIEWS")
 strategy_views = ts_list("ecco-strategy-card/src/config.ts", "VIEWS")
-check("every charging and strategy card names a view its card knows; the charging cards name the device and the plan helpers", charging_views == ["tonight", "gentle", "master", "settings", "full"] and strategy_views == ["both", "today", "tomorrow", "tomorrow-dock"]
+check("every charging and strategy card names a view its card knows; the charging cards name the device and the plan helpers", charging_views == ["tonight", "gentle", "master", "settings", "full"] and strategy_views == ["both", "today", "tomorrow", "tomorrow-dock", "tonight", "solar", "morning", "road"]
       and all(c["view"] in charging_views and c["device"] == "ecco_clock_dongle" and set(c["plan"]) <= {"entity_prefix", "reserve", "battery_soc", "control_lock"} for c in charging_cards)
       and all(c["view"] in strategy_views for c in [d for d in docks if d["type"] == "custom:ecco-strategy-card"]))
 strategy_cards_all = []
@@ -531,7 +544,7 @@ check("the column's cards are the Tonight view of the Charging card, the Tomorro
       and "plan: &plan" in prod_text and prod_text.index("plan: &plan") < prod_text.index("plan: *plan") and prod_text.index("entities: &strategy_entities") < prod_text.index("entities: *strategy_entities")
       and prod_text.index("scene: &scene") > prod_text.index("title: Gentle") and prod_text.index("nodes: &nodes") > prod_text.index("title: Gentle"))
 check("the shared shell blocks (scene, nodes, protections) are now written by the Gentle view's shell and aliased by the other three, and every shell still reads the strip's mapping",
-      all(prod["views"][i]["sections"][1]["cards"][0]["nodes"] == prod["views"][1]["sections"][1]["cards"][0]["nodes"] for i in (1, 2, 3, 4)) and prod_text.count("&nodes") == 1 and prod_text.count("*nodes") == 3)
+      all(shell_of(prod["views"][i])["nodes"] == shell_of(prod["views"][1])["nodes"] for i in (1, 2, 3, 4)) and prod_text.count("&nodes") == 1 and prod_text.count("*nodes") == 3)
 check("the main page's text carries no STOP GRID CHARGING control other than the strip's (the 3D card and the three cards hold no f4 button), and no recovery, END or Force control",
       [(m.get("type"), k) for m in [c for s in secs for c in s["cards"]] for k, v in m.items() if isinstance(v, dict) and v.get("f4_button")] == [("custom:ecco-status-strip-card", "entities")])
 
@@ -897,12 +910,12 @@ check("start conditions: the Home Assistant start gate is NOT named anywhere (it
 check("strategy: the shared mapping carries tariff_ready, next_day_min_rate and next_day_max_rate (tomorrow's cost prices only when the whole day is published), and every strategy card of the file shares that one mapping",
       {k: strategy_cards_all[0]["entities"].get(k) for k in ("tariff_ready", "next_day_min_rate", "next_day_max_rate")}
       == {"tariff_ready": "binary_sensor.ecco_next_day_tariff_ready", "next_day_min_rate": "sensor.ecco_next_day_minimum_import_rate", "next_day_max_rate": "sensor.ecco_next_day_maximum_import_rate"}
-      and all(c["entities"] == strategy_cards_all[0]["entities"] for c in strategy_cards_all) and len(strategy_cards_all) == 3)
+      and all(c["entities"] == strategy_cards_all[0]["entities"] for c in strategy_cards_all) and len(strategy_cards_all) == 5)
 # --- (e2) 23 Dec 2026 (ramp23): the five optional Gentle keys of the strategy card are WIRED, with exactly the right ids, on every strategy card. An unwired gentle_readiness_held silently brings back the 5 second "not ready" flicker every minute
 GENTLE_KEYS = {"gentle_automation": "input_boolean.ecco_gentle_automation_enabled", "gentle_unattended": "input_boolean.ecco_gentle_unattended_allowed",
                "gentle_readiness": "sensor.ecco_readiness_gentle", "gentle_readiness_held": "sensor.ecco_readiness_gentle_display", "gentle_scheduler": "automation.ecco_gentle_nightly_start"}
 check("strategy: every strategy card wires the five Gentle keys with exactly these ids (gentle_readiness the RAW readiness sensor, never the _display twin; gentle_readiness_held the _display twin) and still names gentle_auto_inputs",
-      len(strategy_cards_all) == 3 and all({k: c["entities"].get(k) for k in GENTLE_KEYS} == GENTLE_KEYS and c["entities"].get("gentle_auto_inputs") == "sensor.ecco_gentle_auto_inputs" for c in strategy_cards_all),
+      len(strategy_cards_all) == 5 and all({k: c["entities"].get(k) for k in GENTLE_KEYS} == GENTLE_KEYS and c["entities"].get("gentle_auto_inputs") == "sensor.ecco_gentle_auto_inputs" for c in strategy_cards_all),
       str([{k: c["entities"].get(k) for k in GENTLE_KEYS} for c in strategy_cards_all][:1]))
 check("strategy: the five keys are in the generated Production file text, in the one shared strategy mapping (anchor strategy_entities), and gentle_readiness is not the _display sensor",
       all(f"{k}: {v}" in prod_text for k, v in GENTLE_KEYS.items()) and prod_text.count("gentle_readiness_held: sensor.ecco_readiness_gentle_display") == 1 and "gentle_readiness: sensor.ecco_readiness_gentle_display" not in prod_text)
@@ -1033,14 +1046,57 @@ if NODE:
                          (REPO / "frontend/ecco-charging-card/src/config.ts").as_uri(), (REPO / "frontend/ecco-exporting-card/src/config.ts").as_uri(), (REPO / "frontend/ecco-strategy-card/src/config.ts").as_uri()],
                         input=json.dumps({"strip": strips + geek_strips, "shell": shells, "chg": charging_cards, "exp": exporting_cards, "strat": strategy_cards_all,
                                           # negative controls: a safety chip that may not be hidden, an unknown focus and chrome key, an unknown twin key, a gate id that is not an entity id
-                                          "nstrip": [{**strips[0], "hide_chips": ["readiness"]}], "nshell": [{**shells[0], "focus": "bogus"}, {**shells[0], "chrome": {"bogus": True}}],
+                                          "nstrip": [{**strips[0], "hide_chips": ["readiness"]}, {**strips[0], "end_path": "//evil.example/x"}], "nshell": [{**shells[0], "focus": "bogus"}, {**shells[0], "chrome": {"bogus": True}}],
                                           "nchg": [{**charging_cards[0], "gentle": {"bogus": "sensor.x"}}], "nexp": [{**exporting_cards[0], "sources": {**exporting_cards[0]["sources"], "manual_write": "not an id"}}]}).encode("utf-8"), capture_output=True, timeout=120)
     check("the card validators run under node over every generated strip, shell, Charging, Exporting and Strategy configuration without an error", pv.returncode == 0, pv.stderr.decode("utf-8", "replace")[:400])
     vr = json.loads(pv.stdout.decode("utf-8")) if pv.returncode == 0 else {}
-    check("every generated configuration is accepted by its own card's validator: the eleven strips (hide_chips included), the four shells (focus and chrome included), the five Charging cards (the gentle twins and the five gates included), the Exporting card (device and gates) and the three Strategy cards",
-          vr and all(not e for k in ("strip", "shell", "chg", "exp", "strat") for e in vr[k]) and [len(vr[k]) for k in ("strip", "shell", "chg", "exp", "strat")] == [11, 4, 5, 1, 3], str({k: [e for e in v if e] for k, v in vr.items()}))
-    check("the validators are not vacuous: a hidden safety chip, an unknown focus, an unknown chrome key, an unknown twin key and a gate that is not an entity id are each refused",
-          vr and all(len(e) > 0 for k in ("nstrip", "nshell", "nchg", "nexp") for e in vr[k]) and [len(vr[k]) for k in ("nstrip", "nshell", "nchg", "nexp")] == [1, 2, 1, 1], str({k: vr[k] for k in vr if k.startswith("n")}))
+    check("every generated configuration is accepted by its own card's validator: the eleven strips (hide_chips included), the four shells (focus and chrome included), the five Charging cards (the gentle twins and the five gates included), the Exporting card (device and gates) and the five Strategy cards (Morning and Tonight included)",
+          vr and all(not e for k in ("strip", "shell", "chg", "exp", "strat") for e in vr[k]) and [len(vr[k]) for k in ("strip", "shell", "chg", "exp", "strat")] == [11, 4, 5, 1, 5], str({k: [e for e in v if e] for k, v in vr.items()}))
+    check("the validators are not vacuous: a hidden safety chip, a web address as the End link, an unknown focus, an unknown chrome key, an unknown twin key and a gate that is not an entity id are each refused",
+          vr and all(len(e) > 0 for k in ("nstrip", "nshell", "nchg", "nexp") for e in vr[k]) and [len(vr[k]) for k in ("nstrip", "nshell", "nchg", "nexp")] == [2, 2, 1, 1], str({k: vr[k] for k in vr if k.startswith("n")}))
+
+# ------------------------------------------------------------------------------------------------------------------------------
+print("[13] 26 Dec 2026 (ramp25, integrate stage): the Morning report and the Tonight list on the Gentle page, and the strip's end-time sensors and End link")
+SC = "custom:ecco-strategy-card"
+gentle_view = prod["views"][1]
+gsec = gentle_view["sections"]
+check("Gentle page: the strip, then the Morning report and the Tonight list as two standalone flat strategy cards of two columns each (side by side from four columns), then the scene shell; the page is still four columns wide; neither card carries a link",
+      [[c["type"] for c in s["cards"]] for s in gsec] == [["custom:ecco-status-strip-card"], [SC], [SC], ["custom:ecco-scene-shell"]]
+      and [c["view"] for s in gsec[1:3] for c in s["cards"]] == ["morning", "tonight"] and [s["column_span"] for s in gsec] == [4, B.GENTLE_TOP_SPAN, B.GENTLE_TOP_SPAN, 4] == [4, 2, 2, 4]
+      and gentle_view["max_columns"] == 4 and all(c.get("surface") == "flat" and c["plan"] == {"entity_prefix": "ecco_clock_dongle"} and "link" not in c for s in gsec[1:3] for c in s["cards"])
+      and [i for i, s in enumerate(gsec) if s["cards"][0].get("type") == "custom:ecco-scene-shell"] == [3], str([[c["type"] for c in s["cards"]] for s in gsec]))
+shared_strategy = strategy_cards_all[0]["entities"]
+check("strategy: exactly five strategy cards in the file (the Tomorrow dock of the main page, Morning and Tonight on the Gentle page, the Today and Tomorrow docks of the Intelligence page), all sharing the one mapping; Solar trust and Road to everyday use are on NO dashboard (their wiring needs the coordinator's confirmed road text and a placement decision)",
+      sorted(c["view"] for c in strategy_cards_all) == sorted(["tomorrow-dock", "morning", "tonight", "today", "tomorrow"]) and len(strategy_cards_all) == 5 and all(c["entities"] == shared_strategy for c in strategy_cards_all)
+      and not re.search(r"(?m)^\s+view: (?:solar|road)\s*$", prod_text + geek_text) and not re.search(r"(?m)^\s+road:\s*$", prod_text + geek_text) and "solar_accuracy" not in prod_text and "solar_dampening" not in prod_text,
+      str(sorted(c["view"] for c in strategy_cards_all)))
+NIGHTLY_KEYS = {"nightly_next_start": "sensor.ecco_nightly_next_start", "nightly_last_result": "input_text.ecco_nightly_last_result", "nightly_last_attempt": "input_text.ecco_nightly_last_attempt"}
+strategy_entity_keys = ts_list("ecco-strategy-card/src/config.ts", "ENTITY_KEYS")
+check("strategy: the shared mapping carries nightly_next_start, nightly_last_result and nightly_last_attempt with exactly these ids, each a key the Strategy card knows (read from its source), once in the generated text",
+      {k: shared_strategy.get(k) for k in NIGHTLY_KEYS} == NIGHTLY_KEYS and set(NIGHTLY_KEYS) <= set(strategy_entity_keys) and all(f"{k}: {v}" in prod_text and prod_text.count(f"{k}: {v}") == 1 for k, v in NIGHTLY_KEYS.items()), str(strategy_entity_keys))
+check("strategy: the two helpers and the next-start sensor are defined by the repository's own nightly package (nothing else is let through the contract check for them)",
+      nightly_helpers_defined and "sensor.ecco_nightly_next_start".split(".", 1)[1] in package_uids)
+# the Morning report is wired only because the nightly package writes its pending text BEFORE it records the attempt, in the very next action (a restart between them then leaves ASKED, never the text of an earlier night),
+# and it writes the night outcomes the card reads. The card's own test (frontend/ecco-strategy-card/test/panels.test.ts) reads the same package and fails on a first word of a result text that the card does not know.
+asked_write = re.search(r'entity_id: input_text\.ecco_nightly_last_result\s+data:\s+value: "\{\{ \(\'ASKED \'', NIGHTLY_PKG_TEXT)
+attempt_write = re.search(r'entity_id: input_text\.ecco_nightly_last_attempt\s+data:\s+value: "\{\{ window_start \| string \}\}"', NIGHTLY_PKG_TEXT[asked_write.end():]) if asked_write else None
+check("Morning report precondition: the nightly start writes the ASKED text into the result helper and then, in the very next action, records the attempt (one action between the ASKED write and the end of the attempt write)",
+      bool(asked_write and attempt_write) and NIGHTLY_PKG_TEXT[asked_write.end():][:attempt_write.start()].count("- action:") == 1, str((bool(asked_write), bool(attempt_write))))
+check("Morning report precondition: the package also writes REQUESTING and WAITING (the other two pending texts) and the night outcomes FINISHED and ENDED, which the card reads in their own words",
+      all(w in NIGHTLY_PKG_TEXT for w in ("('REQUESTING ' ~", "('WAITING ' ~", "FINISHED ", "ENDED ")))
+check("Morning and Tonight make no service call: the generated cards name no script, button, switch, action or service (the Strategy card has no call API; its build test also refuses a callService in the bundle)",
+      not re.search(r"callService|call_service|\"service\"|\"action\"|tap_action|hold_action|script\.|button\.", json.dumps(gsec[1:3])))
+# --- the status strip: the end-time sensors and the End link ---
+fp_ends = fp_card["free_power"]["ends_at"]
+dump_ends = exporting_cards[0]["dump_to_grid"]["ends_at"]
+check("status strip: every strip (seven Production, four Geek) names free_power_ends_at and dump_ends_at, the very sensors the Charging master card and the Exporting card read as ends_at (one source for the time left on every card)",
+      all(s["entities"].get("free_power_ends_at") == fp_ends == "sensor.ecco_clock_dongle_free_power_ends_at" and s["entities"].get("dump_ends_at") == dump_ends == "sensor.ecco_clock_dongle_dump_to_grid_ends_at" for s in strips + geek_strips) and len(strips + geek_strips) == 11)
+END_PATH = "/ecco-production/ecco-charge-export"
+check("status strip: every strip carries end_path, the page that holds End and restore: the Charge and export view of this file (path ecco-charge-export, under the registered dashboard path ecco-production); it is a navigation link only (no service call, the STOP GRID CHARGING region is unchanged)",
+      all(s.get("end_path") == END_PATH for s in strips + geek_strips) and B.DASH_URL == "ecco-production" and prod["views"][2]["path"] == "ecco-charge-export" and len(re.findall(r"(?m)^\s+end_path: ", prod_text)) == 7 and len(re.findall(r"(?m)^\s+end_path: ", geek_text)) == 4
+      and END_PATH == f"/{B.DASH_URL}/{prod['views'][2]['path']}")
+check("status strip: the one shared strip mapping has no other change: it still names the display twins and the one F4 button, and has exactly the keys the strip card understands",
+      set(strips[0]["entities"]) == set(strip_keys) and strips[0]["entities"]["f4_button"] == "button.ecco_clock_dongle_stop_grid_charging" and len(B.STRIP_ENTITIES) == len(strip_keys))
 
 print("")
 if FAILURES:

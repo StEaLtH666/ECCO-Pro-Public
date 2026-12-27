@@ -43,3 +43,8 @@ entities:
   next_day_max_rate: sensor.ecco_next_day_maximum_import_rate
   today_cheap_rate: sensor.ecco_today_cheap_import_rate
   today_peak_rate: sensor.ecco_today_peak_import_rate
+  nightly_last_result: input_text.ecco_nightly_last_result
+  nightly_last_attempt: input_text.ecco_nightly_last_attempt
+  solar_accuracy: sensor.ecco_solar_forecast_accuracy
+  nightly_next_start: sensor.ecco_nightly_next_start
+  solar_dampening: sensor.ecco_intent_pv_dampening

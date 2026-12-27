@@ -551,7 +551,9 @@ def static(text: str, raw: bytes) -> None:
     check("0 ids defined once across the packages", not clash, str(clash))
     allowed_elsewhere = {"ecco_gentle_automation_enabled", "ecco_gentle_unattended_allowed", "ecco_gentle_effective_target_soc", "ecco_gentle_configured_target_soc", "ecco_gentle_window_start",
                          "ecco_gentle_window_end", "ecco_gentle_target_source", "ecco_gentle_accept_min_soc", "ecco_gentle_accept_max_soc", "ecco_gentle_nightly_start", "ecco_gentle_target_basis",
-                         "ecco_gentle_start_offset_min"}      # the control package (WP5): HA-100..HA-108, HA-106 (the start offset helper) and HA-112 (the nightly start automation)
+                         "ecco_gentle_start_offset_min",
+                         # ramp25 (gentle-ha): the nightly package also answers "is tonight ready?" (two template sensors) and tells how the night ended (two automations that only note and tell)
+                         "ecco_gentle_tonight_core", "ecco_gentle_tonight", "ecco_gentle_night_note", "ecco_gentle_night_outcome"}      # the control package (WP5): HA-100..HA-108, HA-106 (the start offset helper) and HA-112 (the nightly start automation)
     check("0 the ecco_gentle_* ids other packages define are the contract's (HA-008, HA-009 and the control package's)", set(others) <= allowed_elsewhere, str(sorted(set(others) - allowed_elsewhere)))
     uids = re.findall(r"unique_id:\s*(\S+)", text)
     check("0 unique ids distinct", len(uids) == len(set(uids)))

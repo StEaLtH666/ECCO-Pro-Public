@@ -112,8 +112,25 @@ check("no helper of the package carries `initial` anywhere", not any(isinstance(
 AUTOS = {a["id"]: a for a in PKG["automation"]}
 # changed deliberately (hafix round 3, H2-NS-01 of the isolated Home Assistant run): a THIRD automation tells a night that was missed because Home Assistant was not running at the due
 # minute (it asks for nothing and calls only the services this package already calls; test_ecco_gentle_night_integrated.py section 6 proves it). Before: exactly two automations.
-check("three automations: the R9 capture of the Home Assistant start, the nightly start request (HA-112) and the told missed night at a Home Assistant start (H2-NS-01)",
-      set(AUTOS) == {"ecco_nightly_ha_start_capture", "ecco_gentle_nightly_start", "ecco_nightly_missed_told"})
+# changed deliberately (ramp25, gentle-ha): TWO more automations that only note and tell (test_ecco_gentle_unattended_night.py proves them): the facts of tonight's lease at its start, and the report of how it ended.
+# changed deliberately (ramp25 round 3, DASH-R3): a SIXTH automation cleans a pending result text (ASKED) that nothing replaced; it writes one helper and asks for nothing.
+check("six automations: the R9 capture of the Home Assistant start, the nightly start request (HA-112), the told missed night at a Home Assistant start (H2-NS-01), the note of the lease at its start, the report of its end (ramp25) and the cleanup of a stale pending text (ramp25 R3)",
+      set(AUTOS) == {"ecco_nightly_ha_start_capture", "ecco_gentle_nightly_start", "ecco_nightly_missed_told", "ecco_gentle_night_note", "ecco_gentle_night_outcome", "ecco_nightly_pending_cleanup"})
+cl_a = AUTOS["ecco_nightly_pending_cleanup"]
+check("ramp25 R3: the pending-text cleanup has exactly two triggers (a Home Assistant start and a change of the result text), mode restart, writes only the result helper (one input_text.set_value), and calls no start script, alert or notice",
+      [(tr.get("trigger"), tr.get("event"), tr.get("entity_id")) for tr in cl_a["triggers"]] == [("homeassistant", "start", None), ("state", None, "input_text.ecco_nightly_last_result")] and cl_a["mode"] == "restart"
+      and sorted({n["action"] for n in walk(cl_a) if isinstance(n, dict) and "action" in n}) == ["input_text.set_value"]
+      and [n["target"]["entity_id"] for n in walk(cl_a) if isinstance(n, dict) and n.get("action") == "input_text.set_value"] == ["input_text.ecco_nightly_last_result"]
+      and "script.ecco_gentle_charge_start_guarded" not in str(cl_a) and "ecco_alert_raise" not in str(cl_a) and "persistent_notification" not in str(cl_a))
+nstart = AUTOS["ecco_gentle_nightly_start"]["actions"]
+sv = [(i, a) for i, a in enumerate(nstart) if isinstance(a, dict) and a.get("action") == "input_text.set_value"]
+i_asked = [i for i, a in sv if a["target"]["entity_id"] == "input_text.ecco_nightly_last_result" and "'ASKED '" in a["data"]["value"]]
+i_att = [i for i, a in sv if a["target"]["entity_id"] == "input_text.ecco_nightly_last_attempt"]
+check("ramp25 R3 (DASH-R3): the nightly start writes the pending text ASKED into the result helper in the step RIGHT BEFORE the one that records the attempt (so a restart after the attempt never leaves the text of an earlier night)",
+      len(i_asked) == 1 and len(i_att) == 1 and i_asked[0] + 1 == i_att[0], f"{i_asked} {i_att}")
+check("ramp25: the note and the report call only the helper write, the persistent notice and the alert script, never the guarded start, and ask nothing of the dongle",
+      all(sorted({n["action"] for n in walk(AUTOS[k]) if isinstance(n, dict) and "action" in n}) in (["input_text.set_value"], ["input_text.set_value", "persistent_notification.create", "script.ecco_alert_raise"])
+          for k in ("ecco_gentle_night_note", "ecco_gentle_night_outcome")) and "script.ecco_gentle_charge_start_guarded" not in str(AUTOS["ecco_gentle_night_note"]) + str(AUTOS["ecco_gentle_night_outcome"]))
 told_a = AUTOS["ecco_nightly_missed_told"]
 check("H2-NS-01: the told-missed automation has only the Home Assistant start trigger, writes only the three helpers and notices the nightly start writes, and calls no start script",
       [tr.get("trigger") for tr in told_a["triggers"]] == ["homeassistant"] and told_a["triggers"][0].get("event") == "start"
@@ -141,8 +158,15 @@ FWTEXT = (ROOT / "firmware" / "ecco_clock_dongle_stage3_4_free_power.yaml").read
 # CHANGED DELIBERATELY (VD-07, ha5 round 5, review of 15 Dec 2026): the told-missed-night automation also reads the dongle's read-only planned-stop-owed flag (a night that ran and ended by its target
 # or its window leaves it set, as a dead-man end sets the recovery latch, and "was NOT started late" would be false for it). Before: "nothing new". The flag is read once, in that automation only, and nothing is written.
 check("every dongle entity the package reads is a TOU table field, a Gentle lease state of the existing Gentle package, or (VD-07) the read-only planned-stop-owed flag (nothing written)",
-      all(re.fullmatch(r"sensor\.ecco_clock_dongle_ecco_timezone([1-6]_(time|charge|soc))?|binary_sensor\.ecco_clock_dongle_(gentle_charge_(active|snapshot_valid|operation_in_progress|operator_needed)|free_power_active|dump_to_grid_active|ecco_planned_stop_owed)", e)
+      all(re.fullmatch(r"sensor\.ecco_clock_dongle_ecco_timezone([1-6]_(time|charge|soc))?|binary_sensor\.ecco_clock_dongle_(gentle_charge_(active|snapshot_valid|operation_in_progress|operator_needed)|free_power_active|dump_to_grid_active|ecco_planned_stop_owed)"
+                       r"|sensor\.ecco_clock_dongle_(ecco_battery_soc|gentle_charge_status|ecco_recovery_mode)", e)
           for e in ENTS), str(ENTS))
+# ramp25 (gentle-ha): three more dongle entities are READ, never written: the battery percent and the Gentle status (the note and the report of the night) and the restore mode (the sentence of tonight's readiness)
+check("ramp25: the restore mode is read only by the tonight sentence (no automation reads it), the battery percent only by the note and the report, the Gentle status only by the report and the words of an unconfirmed START",
+      PKG_TEXT.count("sensor.ecco_clock_dongle_ecco_recovery_mode") == 2 and not any("sensor.ecco_clock_dongle_ecco_recovery_mode" in str(a) for a in AUTOS.values())
+      and all("sensor.ecco_clock_dongle_ecco_battery_soc" not in str(AUTOS[k]) for k in ("ecco_nightly_ha_start_capture", "ecco_nightly_missed_told", "ecco_gentle_nightly_start"))
+      and all("sensor.ecco_clock_dongle_gentle_charge_status" not in str(AUTOS[k]) for k in ("ecco_nightly_ha_start_capture", "ecco_nightly_missed_told", "ecco_gentle_night_note"))
+      and PKG_TEXT.count("sensor.ecco_clock_dongle_gentle_charge_status") == 2)
 check("VD-07: the planned-stop-owed flag and the recovery latch are read by the told-missed-night automation and by no other automation of the package, each as a condition that must read off",
       PKG_TEXT.count("binary_sensor.ecco_clock_dongle_ecco_planned_stop_owed") == 1 and "is_state('binary_sensor.ecco_clock_dongle_ecco_planned_stop_owed', 'off')" in str(AUTOS["ecco_nightly_missed_told"])
       and "is_state('binary_sensor.ecco_recovery_latch', 'off')" in str(AUTOS["ecco_nightly_missed_told"])
@@ -166,6 +190,15 @@ try:
     check("the site renderer accepts the package and renames every dongle entity (T-024)", "ecco_clock_dongle" not in rendered and counts.get("entity", 0) >= 10, str(counts))
 except render.RenderError as exc:
     check("the site renderer accepts the package (T-024)", False, str(exc))
+
+# ramp25 R3: every token the readiness can put on its UNATTENDED list (the list the nightly night is judged by) has plain words in the tonight sentence, so a new token never reads as a bare code
+READY_TEXT = (ROOT / "home-assistant" / "packages" / "ecco_readiness.yaml").read_text(encoding="utf-8")
+_ul = re.search(r"unattended_blockers: >-.*?for t in \[(.*?)\] -%\}", READY_TEXT, re.S)
+_toks = re.findall(r"'([A-Z0-9_]+)'", _ul.group(1)) if _ul else []
+_words = SENS["ecco_gentle_tonight"]["attributes"]["text"]
+check("ramp25 R3: every one of the 16 tokens of the readiness's UNATTENDED list (RESTORE_MODE_NOT_FULL included) has words in the tonight sentence, and so have the two tokens of the tonight record that the lease flags use",
+      len(_toks) == 16 and "RESTORE_MODE_NOT_FULL" in _toks and all(f"'{t_}':" in _words for t_ in _toks + ["LEASE_OPEN", "DECISION_OPEN", "START_SCRIPT_UNAVAILABLE"]),
+      f"{len(_toks)} {[t_ for t_ in _toks if f'{chr(39)}{t_}{chr(39)}:' not in _words]}")
 
 # ramp23 (ha-fixes): the retry of a NOT_READY refusal reads the blockers out of the text the REAL guarded start writes. If the wording of that text ever changes, the retry would silently
 # switch itself off (a text this package cannot read is a BLOCK), so the two fragments it reads are pinned here against the guarded start's own file.
@@ -531,6 +564,8 @@ for _eh in ("unknown", "unavailable", ""):
     scenario("nightly", f"export hold {_eh!r} (override records unreadable): OVERRIDE_UNREADABLE")(_blocked("eh", (lambda v: lambda r: r.w.set("sensor.ecco_plan_export_hold", v))(_eh), "OVERRIDE_UNREADABLE"))
 for _ent in ("gentle_charge_active", "gentle_charge_snapshot_valid", "gentle_charge_operation_in_progress", "gentle_charge_operator_needed", "free_power_active", "dump_to_grid_active"):
     for _v in ("on", "unavailable", "unknown"):
+        if (_ent, _v) == ("free_power_active", "on"):
+            continue      # P95HA-L2: a Free Power run that reads ON at the due minute stops the start silently (scenario _n25fp below); an unreadable flag is still refused here
         scenario("nightly", f"{_ent} {_v!r}: ALREADY_ACTIVE (an open lease, restore or operator decision, or a state that cannot be read)")(
             _blocked("ent", (lambda e, v: lambda r: r.w.set(f"binary_sensor.{DEV}_{e}", v))(_ent, _v), "ALREADY_ACTIVE"))
 scenario("nightly", "a configured target of 0 (a slot that charges to nothing) asks for nothing: TARGET_INVALID")(
@@ -858,8 +893,10 @@ def _nr_text(blockers: str) -> str:
     return f"REFUSED NOT_READY - Gentle is not ready for this start (blocked by {blockers}), so nothing was started."
 
 
-def _nr_world(pk, text: str, then_start: bool = False, short_window: bool = False):
-    """A night whose guarded start is refused with `text` (the readiness the nightly itself reads stays ready: the flicker came between the two); with then_start the SECOND request starts."""
+def _nr_world(pk, text: str, then_start: bool = False, short_window: bool = False, second_text: str | None = None, second_silent: bool = False):
+    """A night whose guarded start is refused with `text` (the readiness the nightly itself reads stays ready: the flicker came between the two); with then_start the SECOND request starts;
+    with second_text the SECOND request writes that result instead (P95HA-4: for example a START FAILED after a first try that was refused); with second_silent the SECOND request writes NOTHING (P95R2-7: a retry that
+    stops before it writes its result)."""
     t = dict(times=["00:30", "00:50", "08:00", "12:00", "16:00", "20:00"]) if short_window else {}
     r = rig("2026-12-14 20:00:00", pk, **t)
 
@@ -868,6 +905,10 @@ def _nr_world(pk, text: str, then_start: bool = False, short_window: bool = Fals
         if then_start and len(r.start_calls) >= 2:
             r.w.set(W.ACTIVE, "on")
             r.w.set(W.LAST_RESULT, "STARTED - the dongle reports the Gentle lease active")
+        elif second_silent and len(r.start_calls) >= 2:
+            pass                                                     # P95R2-7: the retry stops before it writes any result
+        elif second_text is not None and len(r.start_calls) >= 2:
+            r.w.set(W.LAST_RESULT, second_text)
         else:
             r.w.set(W.LAST_RESULT, text)
     r.w.service_handlers["stubdongle.start"] = handler
@@ -938,6 +979,98 @@ def _n19d(pk):
         return f"a retry that was made and refused again: alert {a} notice {notes[-1:]}"
     if any(len(x) > 200 for x in alerts(r)):
         return "alert text longer than 200 characters"
+
+
+SF_TEXT = "START FAILED - the dongle did not confirm the start, status unknown"
+
+
+@scenario("nightly", "P95HA-4: the first request is refused and the retry ends START FAILED: the result, the notice and the phone text say the second start was NOT confirmed (never 'refused too' or 'not affected'), for a short and a very long reason code")
+def _n19g(pk):
+    for code in ("R_BUS_BUSY", "R_START_SUPERVISION_NOT_STABLE"):
+        r = _nr_world(pk, f"REFUSED {code} - the dongle could not take the request now", second_text=SF_TEXT)
+        r.run_to("2026-12-15 00:32:00")
+        if not result(r).startswith("WAITING") or f"refused ({code})" not in result(r):
+            return f"{code}: waiting text {result(r)!r}"
+        r.run_to("2026-12-15 03:00:00")
+        res = result(r)
+        a = alerts(r)
+        notes = [str(d) for s, _e, d in r.pw.services() if s == "persistent_notification.create"]
+        if calls(r) != 2 or not res.startswith("GAVE UP") or f"({code})" not in res or "(START_FAILED)" not in res or "not confirmed" not in res:
+            return f"{code}: {calls(r)} calls, result {res!r}"
+        if "refused too" in res or "is not affected" in res or "was not possible" in res or len(res) > 250:
+            return f"{code}: result says refused or untouched, or is too long: {res!r}"
+        if len(a) != 1 or "not confirmed (START_FAILED)" not in a[0] or f"not accepted ({code[:30]})" not in a[0] or "failed too" in a[0] or "is not affected" in a[0] or len(a[0].split("|", 3)[-1]) > 200:
+            return f"{code}: alert {a}"
+        if not notes or "did not accept the first nightly request" not in notes[-1] or "ended without a confirmed start (START_FAILED)" not in notes[-1] or "cannot say that nothing was changed" not in notes[-1] \
+                or "did not start it either" in notes[-1] or "is not affected" in notes[-1]:
+            return f"{code}: notice {notes[-1:]}"
+    # P95T-8: any other result of the retry that was made (unavailable, unknown, empty, a text nobody recognises) is told as not confirmed too, never as refused or not affected
+    for second in ("unavailable", "unknown", "", "STARTED 00:36 - the dongle reports the lease active (but the flag is off here)", "something nobody recognises"):
+        r = _nr_world(pk, "REFUSED R_BUS_BUSY - the dongle could not take the request now", second_text=second)
+        r.run_to("2026-12-15 03:00:00")
+        res = result(r)
+        a = alerts(r)
+        notes = [str(d) for s, _e, d in r.pw.services() if s == "persistent_notification.create"]
+        if calls(r) != 2 or not res.startswith("GAVE UP") or "(R_BUS_BUSY)" not in res or "(NO_CLEAR_RESULT)" not in res or "not confirmed" not in res or "cannot say that nothing changed" not in res:
+            return f"second result {second!r}: {calls(r)} calls, result {res!r}"
+        if "refused too" in res or "is not affected" in res or "was not possible" in res or len(res) > 250:
+            return f"second result {second!r}: result says refused or untouched, or is too long: {res!r}"
+        if len(a) != 1 or "second try not confirmed (NO_CLEAR_RESULT)" not in a[0] or "failed too" in a[0] or "is not affected" in a[0] or len(a[0].split("|", 3)[-1]) > 200:
+            return f"second result {second!r}: alert {a}"
+        if not notes or "ended without a confirmed start (NO_CLEAR_RESULT)" not in notes[-1] or "cannot say that nothing was changed" not in notes[-1] or "did not start it either" in notes[-1] or "is not affected" in notes[-1]:
+            return f"second result {second!r}: notice {notes[-1:]}"
+    # P95R2-7: a retry that stops before it writes ANY result (its START press has no continue_on_error and the nightly call swallows the error) must read as NOT CONFIRMED, never as refused and not affected:
+    # the helper is set to a neutral text just before the retry, so it can no longer hold the FIRST refusal as the answer to the retry
+    for code, first in (("R_BUS_BUSY", "REFUSED R_BUS_BUSY - the dongle could not take the request now"), ("R_START_SUPERVISION_NOT_STABLE", "REFUSED R_START_SUPERVISION_NOT_STABLE - the dongle could not take the request now"),
+                        ("NOT_READY", _nr_text("LIVE_NOT_MATCH"))):
+        r = _nr_world(pk, first, second_silent=True)
+        r.run_to("2026-12-15 00:32:00")
+        if r.state(W.LAST_RESULT) != first or not result(r).startswith("WAITING"):
+            return f"{code}: before the retry the helper must still hold the first refusal: {r.state(W.LAST_RESULT)!r} {result(r)!r}"
+        r.run_to("2026-12-15 03:00:00")
+        res = result(r)
+        a = alerts(r)
+        notes = [str(d) for s, _e, d in r.pw.services() if s == "persistent_notification.create"]
+        if calls(r) != 2 or not r.state(W.LAST_RESULT).startswith("RETRY ASKED "):
+            return f"{code}: a retry that writes nothing: {calls(r)} calls, helper {r.state(W.LAST_RESULT)!r}"
+        if not res.startswith("GAVE UP") or f"({code})" not in res or "(NO_CLEAR_RESULT)" not in res or "not confirmed" not in res or "cannot say that nothing changed" not in res:
+            return f"{code}: a retry that writes nothing is not told as not confirmed: {res!r}"
+        if "refused too" in res or "is not affected" in res or "was not possible" in res or len(res) > 250:
+            return f"{code}: a retry that writes nothing reads as refused or untouched, or the result is too long: {res!r}"
+        if len(a) != 1 or "second try not confirmed (NO_CLEAR_RESULT)" not in a[0] or "failed too" in a[0] or "is not affected" in a[0] or len(a[0].split("|", 3)[-1]) > 200:
+            return f"{code}: a retry that writes nothing, alert {a}"
+        if not notes or "ended without a confirmed start (NO_CLEAR_RESULT)" not in notes[-1] or "cannot say that nothing was changed" not in notes[-1] or "did not start it either" in notes[-1] or "is not affected" in notes[-1]:
+            return f"{code}: a retry that writes nothing, notice {notes[-1:]}"
+    # P95T-8: when NO retry was made (the recovery latch came on during the 5 minutes), an unreadable result helper says nothing about a retry: the words stay "was not possible" and nothing is told as unconfirmed
+    r = _nr_world(pk, "REFUSED R_BUS_BUSY - the dongle could not take the request now")
+    r.run_to("2026-12-15 00:32:00")
+    r.w.set("binary_sensor.ecco_recovery_latch", "on")
+    r.w.set(W.LAST_RESULT, "unavailable")
+    r.run_to("2026-12-15 03:00:00")
+    a = alerts(r)
+    if calls(r) != 1 or "was not possible" not in result(r) or "not confirmed" in result(r) or "cannot say" in result(r) or len(a) != 1 or "no second try" not in a[0] or "not confirmed" in a[0]:
+        return f"no retry made and an unreadable result helper: {calls(r)} calls, {result(r)!r} {a}"
+    # and a retry that WAS refused (the result starts with REFUSED) keeps the old words: refused too, nothing changed, the inverter's own charge is not affected
+    r = _nr_world(pk, "REFUSED R_BUS_BUSY - the dongle could not take the request now", second_text="REFUSED R_BUS_BUSY - the dongle could not take the request now")
+    r.run_to("2026-12-15 03:00:00")
+    a = alerts(r)
+    if calls(r) != 2 or "one retry was refused too" not in result(r) or "is not affected" not in result(r) or "not confirmed" in result(r) or len(a) != 1 or "failed too" not in a[0] or "is not affected" not in a[0]:
+        return f"a refused retry: {result(r)!r} {a}"
+    # the existing cases stay as they were: a first try that ended START FAILED ...
+    r = _nr_world(pk, SF_TEXT)
+    r.run_to("2026-12-15 00:32:00")
+    if not result(r).startswith("WAITING") or "not confirmed (START_FAILED)" not in result(r) or "refused" in result(r):
+        return f"START FAILED first: waiting text {result(r)!r}"
+    r.run_to("2026-12-15 03:00:00")
+    a = alerts(r)
+    if "the request was refused (START_FAILED) and one retry was refused too; the start was not confirmed" not in result(r) or len(a) != 1 or "The start was not confirmed" not in a[0]:
+        return f"START FAILED twice: {result(r)!r} {a}"
+    # ... and two plain refusals keep 'refused too' and 'not affected'
+    r = _nr_world(pk, "REFUSED R_BUS_BUSY - the dongle could not take the request now")
+    r.run_to("2026-12-15 03:00:00")
+    a = alerts(r)
+    if "was refused too" not in result(r) or "cheap-rate charge is not affected" not in result(r) or len(a) != 1 or "failed too" not in a[0] or "is not affected" not in a[0]:
+        return f"two refusals: {result(r)!r} {a}"
 
 
 @scenario("nightly", "NOT_READY with brief blockers: no retry when 15 minutes or less of the window remain (window 00:30 to 00:50)")
@@ -1011,6 +1144,36 @@ def _n24(pk):
     r.run_to("2026-12-15 01:00:00")
     if calls(r) != 0 or r.start_calls:
         return "started under the latch"
+
+
+@scenario("nightly", "P95HA-L2: a Free Power run that reads ON at the due minute stops the start silently (no request, no result written, no attempt recorded, no notice, no phone message), and a run that ends inside the five minutes starts nothing either")
+def _n25fp(pk):
+    r = rig("2026-12-14 20:00:00", pk)
+    res0, att0 = result(r), r.state("input_text.ecco_nightly_last_attempt")
+    r.w.set(f"binary_sensor.{DEV}_free_power_active", "on")
+    r.run_to("2026-12-15 00:33:00")
+    r.w.set(f"binary_sensor.{DEV}_free_power_active", "off")
+    r.run_to("2026-12-15 04:00:00")
+    if calls(r) != 0:
+        return f"{calls(r)} request(s) made"
+    if result(r) != res0:
+        return f"the result helper was written: {result(r)!r}"
+    if r.state("input_text.ecco_nightly_last_attempt") != att0:
+        return "an attempt was recorded"
+    if any(s == "persistent_notification.create" for s, _e, _d in r.pw.services()):
+        return "a notification was made"
+    if alerts(r):
+        return f"a phone message was raised: {alerts(r)}"
+
+
+@scenario("nightly", "P95HA-L2: a Free Power flag that cannot be read at the due minute is still refused with a result and a notice (ALREADY_ACTIVE), not stopped silently")
+def _n26fp(pk):
+    for v in ("unavailable", "unknown"):
+        r = rig("2026-12-14 20:00:00", pk)
+        r.w.set(f"binary_sensor.{DEV}_free_power_active", v)
+        r.run_to("2026-12-15 01:00:00")
+        if calls(r) != 0 or not result(r).startswith("SKIPPED ALREADY_ACTIVE - ") or r.state("input_text.ecco_nightly_last_attempt") != str(int(r.at("2026-12-15 00:30:00"))):
+            return f"{v!r}: {calls(r)} calls, result {result(r)!r}"
 
 
 # ===========================================================================================================================
@@ -1113,7 +1276,23 @@ check("the interpreter reported no warning for the package's templates", not r.w
 # [6] mutation
 # ===========================================================================================================================
 print("[6] mutation")
+BLOCK_OLD = '                      # P95R2-7: just before the retry the result helper of the guarded start is set to a neutral text. If the retry stops before it writes its own result (its START press has no continue_on_error\n                      # and the call below swallows the error), the helper would still hold the FIRST refusal, and the words below would read that old text as the answer to the retry ("refused too", "not affected").\n                      # The neutral text does not start with REFUSED, so such a retry is told as NOT CONFIRMED. A retry that does write a result overwrites this text. A failed write here is swallowed (the retry goes on).\n                      - action: input_text.set_value\n                        continue_on_error: true\n                        target:\n                          entity_id: input_text.ecco_gentle_last_result\n                        data:\n                          value: "{{ \'RETRY ASKED \' ~ (as_timestamp(now()) | timestamp_custom(\'%H:%M\')) ~ \' - the second request was made and its result is not written yet\' }}"\n'
 MUTANTS = [
+    # P95HA-4
+    ("nightly: the GAVE UP text uses the first reason only after a START FAILED retry", "{%- elif second_unconfirmed -%}GAVE UP for tonight", "{%- elif false -%}GAVE UP for tonight", 0),
+    ("nightly: the notice uses the first reason only after a START FAILED retry", "{% if second_unconfirmed %}The dongle did not accept", "{% if false %}The dongle did not accept", 0),
+    ("nightly: the phone text uses the first reason only after a START FAILED retry", "{% if second_unconfirmed %}Tonight's Gentle charge did not start cleanly", "{% if false %}Tonight's Gentle charge did not start cleanly", 0),
+    ("nightly: the result of the retry is not read again (second_unconfirmed is never true)", "second_unconfirmed: \"{{ retry_ok and not retry_result.startswith('REFUSED') and reason != 'START_FAILED' }}\"", "second_unconfirmed: \"{{ false }}\"", 0),
+    # P95T-8: the fail-safe reading of the retry result: only a result that starts with REFUSED may be told as refused and not affected
+    ("nightly: only a retry result that starts with START FAILED is told as not confirmed (an unreadable second result reads as refused: P95T-8)", "second_unconfirmed: \"{{ retry_ok and not retry_result.startswith('REFUSED') and reason != 'START_FAILED' }}\"", "second_unconfirmed: \"{{ retry_ok and retry_result.startswith('START FAILED') and reason != 'START_FAILED' }}\"", 0),
+    ("nightly: a retry result that is not REFUSED is told as not confirmed even when the retry was not made (the retry_ok test dropped)", "second_unconfirmed: \"{{ retry_ok and not retry_result.startswith('REFUSED') and reason != 'START_FAILED' }}\"", "second_unconfirmed: \"{{ not retry_result.startswith('REFUSED') and reason != 'START_FAILED' }}\"", 0),
+    ("nightly: the unconfirmed words always name START_FAILED, also after an unreadable result (P95T-8)", "retry_why: \"{{ 'START_FAILED' if retry_result.startswith('START FAILED') else 'NO_CLEAR_RESULT' }}\"", "retry_why: \"{{ 'START_FAILED' }}\"", 0),
+    # P95R2-7: the neutral text before the retry (without it a retry that writes nothing is read as the first refusal: refused too, not affected)
+    ("nightly: the result helper is not set to a neutral text before the retry (a retry that writes nothing reads as refused too: P95R2-7)", BLOCK_OLD, "", 0),
+    ("nightly: the neutral text before the retry starts with REFUSED (a retry that writes nothing reads as refused too: P95R2-7)", "'RETRY ASKED ' ~", "'REFUSED RETRY ASKED ' ~", 0),
+    ("nightly: the neutral text is written to the nightly's own result instead of the guarded start's (the retry result still holds the first refusal: P95R2-7)", "entity_id: input_text.ecco_gentle_last_result\n                        data:\n                          value: \"{{ 'RETRY ASKED '",
+     "entity_id: input_text.ecco_nightly_last_result\n                        data:\n                          value: \"{{ 'RETRY ASKED '", 0),
+    ("nightly: the waiting text for a START_FAILED first try says refused again", "('not confirmed' if reason == 'START_FAILED' else 'refused')", "'refused'", 0),
     ("window: slot target not read from the slot of the window", "{{ ts[i] | float(0) | int }}", "{{ ts[0] | float(0) | int }}", 0),
     ("window: the 12 hour look-ahead widened to 24", "d <= 720", "d <= 1440", 0),
     ("window: a slot whose start equals the next start counts", "{%- if a != b and tc[i] == 'Grid' -%}", "{%- if tc[i] == 'Grid' -%}", 0),
@@ -1142,6 +1321,8 @@ MUTANTS = [
     ("nightly: the override gate dropped", "{%- elif hold != 'clear' -%}OVERRIDE_UNREADABLE", "{%- elif false -%}OVERRIDE_UNREADABLE", 0),
     ("nightly: an unreadable override record allowed", "{%- elif hold != 'clear' -%}OVERRIDE_UNREADABLE", "{%- elif hold == 'held' and false -%}OVERRIDE_UNREADABLE", 0),
     ("nightly: the open lease gate dropped", "{%- elif ns.owed > 0 -%}ALREADY_ACTIVE", "{%- elif false -%}ALREADY_ACTIVE", 0),
+    ("nightly: the Free Power silent stop dropped (P95HA-L2)", "      - condition: template\n        value_template: \"{{ not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') }}\"\n", "", 0),
+    ("nightly: the Free Power silent stop also stops on an unreadable flag (P95HA-L2)", "{{ not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') }}", "{{ is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}", 0),
     ("nightly: an unreadable lease state counts as clear", "{%- if not is_state(e, 'off') -%}{%- set ns.owed = ns.owed + 1 -%}{%- endif -%}", "{%- if is_state(e, 'on') -%}{%- set ns.owed = ns.owed + 1 -%}{%- endif -%}", 0),
     ("nightly: the automation switch dropped", "{%- elif not is_state('input_boolean.ecco_gentle_automation_enabled', 'on') -%}AUTOMATION_DISABLED", "{%- elif false -%}AUTOMATION_DISABLED", 0),
     ("nightly: the time trust gate dropped", "{%- elif not is_state('binary_sensor.ecco_time_trusted_for_ha_schedules', 'on') -%}TIME_NOT_TRUSTED", "{%- elif false -%}TIME_NOT_TRUSTED", 0),

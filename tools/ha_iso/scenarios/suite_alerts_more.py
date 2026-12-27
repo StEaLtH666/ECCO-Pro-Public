@@ -638,6 +638,9 @@ def s_long(c) -> None:
     rec.check("long.ready.early", "not ready for 9 minutes (a flicker or a restart in progress) is not yet a notice", c.events("ALR_READINESS_LOST", since=m) == [], len(c.events("ALR_READINESS_LOST", since=m)))
     time.sleep(max(0.0, 615.0 - (time.time() - t0)))
     got = c.events("ALR_READINESS_LOST", "RAISE", m)
+    # ramp25 round 3 (DEF-R3-RL): once the tonight sensor of the gentle-ha package is installed the warning is quiet while it reads READY or IDLE and while the Gentle charge flag is on. This case holds the supervision
+    # at SUSPECT, which the tonight sensor lists as a blocker (it reads NOT_READY or ASKED, never READY or IDLE) with the lease flag off, so the warning must still be raised; the readings are recorded for a later reader.
+    rec.note(f"readiness lost case: sensor.ecco_gentle_tonight reads {lab.state('sensor.ecco_gentle_tonight')!r} (absent or unknown before the package is installed), the Gentle charge flag reads {lab.state(dz('binary_sensor', 'gentle_charge_active'))!r}")
     rec.check("long.ready.raise", "not ready for 10 minutes while unattended Gentle is allowed raises ONE WARN (a high-priority push, a persistent notice, wording rules hold)", len(got) == 1 and got[0]["data"]["level"] == "WARN"
               and text_problems(got[0]["data"]["text"]) == [] and c.notice("ALR_READINESS_LOST") is not None, [g["data"] for g in got][:1])
     rep = c.events("ALR_DEADMAN_PRE", "REPEAT", m)
@@ -989,3 +992,488 @@ def s_import(c) -> None:
                   lab.state(IMP_H1B) == "off" and "IMPORT_ELEVATED" not in c3.keys() and c3.only_latch(None) and not [p for p in c3.pushes(m) if "IMPORT_ELEVATED" in str(p.get("title"))],
                   (lab.state(IMP_H1B), c3.keys(), [((x["data"] or {}).get("event")) for x in ev3]))
         c3.clean()
+
+
+def s_outcome(c) -> None:
+    """HF-4-R2 (25 Dec 2026) on the REAL engine: the restore-owed sensor of the session outcome package reads its OWN published state. A refused Start ("REJECTED - Free Power already
+    active", which the dongle leaves over a stuck restore status and, in a lockout, never rewrites) must keep a notice that already stands, and must never start one. The offline model is
+    recalled behaviour; this section is the first run of that package on a real core (the self-reading template, its 10 minute delay_on and its 30 s delay_off). Free Power only (the Dump
+    sensor is the same text with the Dump words); takes about 17 minutes of real time because the owed notice needs 10 minutes of a stuck status."""
+    lab, rec = c.lab, c.rec
+    rec.section("outcome the restore-owed sensor reads its own state: a refused Start keeps a standing notice and never starts one (HF-4-R2)")
+    key = "ALR_FREE_POWER_RESTORE_OWED"
+    owed = "binary_sensor.ecco_session_outcome_free_power_restore_owed"
+    st, sn = dz("sensor", "free_power_status"), dz("binary_sensor", "free_power_snapshot_valid")
+    stuck = "OPERATOR DECISION REQUIRED - automatic recovery is blocked; Review Live State before retrying"
+    already = "REJECTED - Free Power already active"
+    put_back = "RESTORED OK - original inverter settings verified"
+
+    def hold(pairs, secs, until=None, every=10.0) -> bool:
+        """Write the raw states again every `every` s (an identical value is no state change) for `secs` s, or until `until()` holds; True if it held."""
+        t0 = time.time()
+        while True:
+            for e, v in pairs:
+                lab.set_raw(e, v)
+            if until is not None and until():
+                return True
+            if time.time() - t0 >= secs:
+                return bool(until()) if until is not None else False
+            time.sleep(every)
+
+    c.clean()
+    # MEASURED 25 Dec 2026 (run defectso): a template sensor with a delay reads unknown, not off, until its first delayed render on the real core; the offline model reads off at once. Never on is the point.
+    rec.check("outcome.exists", "the restore-owed sensor of Free Power exists on the real engine and does not read on (a delayed template sensor may read unknown until its first render)", lab.state(owed) in ("off", "unknown"), lab.state(owed))
+    m = c.mark()
+    hold([(sn, "on"), (st, already)], 80.0)
+    rec.check("outcome.never", "the refusal text alone with a held snapshot starts nothing: after 80 s the sensor reads off and no event of the key exists", lab.state(owed) == "off" and not c.events(key, since=m), (lab.state(owed), len(c.events(key, since=m))))
+    got_on = hold([(sn, "on"), (st, stuck)], 700.0, until=lambda: lab.state(owed) == "on")
+    got = c.wait_event(key, "RAISE", m, 20)
+    rec.check("outcome.raise", "a stuck restore status with the snapshot held turns the sensor on after 10 minutes and raises ONE WARN", got_on and len(got) == 1 and (got[0]["data"] or {}).get("level") == "WARN", (lab.state(owed), len(got)))
+    hold([(sn, "on"), (st, already)], 100.0)
+    rec.check("outcome.kept", "a Start pressed while the lease is active (the status REJECTED - Free Power already active) keeps the standing notice: the sensor still reads on after 100 s, no CLEAR, not raised twice",
+              lab.state(owed) == "on" and not c.events(key, "CLEAR", m) and len(c.events(key, "RAISE", m)) == 1 and c.notice(key) is not None, (lab.state(owed), len(c.events(key, "CLEAR", m)), len(c.events(key, "RAISE", m))))
+    # DEF-R2 and DEF-R3 (review round 4; BUILT, NOT YET RUN on the engine): another refusal text and a dropped link keep a notice that stands (the firmware does not rewrite the status after a refused press)
+    hold([(sn, "on"), (st, "REJECTED - another inverter write is active")], 80.0)
+    rec.check("outcome.kept2", "another refusal text (REJECTED - another inverter write is active) keeps the standing notice too: still on after 80 s, no CLEAR, not raised twice",
+              lab.state(owed) == "on" and not c.events(key, "CLEAR", m) and len(c.events(key, "RAISE", m)) == 1, (lab.state(owed), len(c.events(key, "CLEAR", m)), len(c.events(key, "RAISE", m))))
+    lab.set_raw(sn, "unavailable")
+    lab.set_raw(st, "unavailable")
+    time.sleep(60.0)                         # longer than the sensor's 30 s delay_off
+    rec.check("outcome.drop", "the snapshot flag and the status unavailable for 60 s (a dropped link) keep the standing notice: the sensor still reads on, no CLEAR, not raised twice",
+              lab.state(owed) == "on" and not c.events(key, "CLEAR", m) and len(c.events(key, "RAISE", m)) == 1 and c.notice(key) is not None, (lab.state(owed), len(c.events(key, "CLEAR", m)), len(c.events(key, "RAISE", m))))
+    hold([(sn, "on"), (st, already)], 60.0)
+    rec.check("outcome.back", "the link is back with the refusal text and the snapshot held: the notice still stands (no CLEAR, one RAISE)",
+              lab.state(owed) == "on" and not c.events(key, "CLEAR", m) and len(c.events(key, "RAISE", m)) == 1, (lab.state(owed), len(c.events(key, "CLEAR", m)), len(c.events(key, "RAISE", m))))
+    lab.set_raw(sn, "off")
+    lab.set_raw(st, put_back)
+    cl = c.wait_event(key, "CLEAR", m, 90)
+    rec.check("outcome.clear", "when the snapshot is gone and the restore is done the sensor reads off and the notice is cleared (CLEAR once)", len(cl) == 1 and lab.state(owed) == "off" and c.notice(key) is None, (len(cl), lab.state(owed)))
+    lab.set_raw(st, "Inactive")
+    c.clean()
+
+
+def s_d10(c) -> None:
+    """D10 (25 Dec 2026) on the REAL engine, review round 4: ALR_DUMP_DONGLE_LOST. BUILT, NOT YET RUN on the engine (no isolated run was allowed in the lane that wrote it): the first run may need its levers
+    adjusted (a raw write on a simulator-backed entity stands only until the simulator writes it again, so every write is repeated every 10 s). The Dump flags read on, then ONLY the telemetry flag goes
+    unavailable (the telemetry_gone trigger): nothing for 4 minutes, ONE ALARM after 5 (the agreed text, the hazard latch, a critical push, a notice), a CLEAR when the dongle is back with the latch left for the owner.
+    The other two D10 alarms: ALR_DUMP_NOT_ENDED is the case dump_not_ended of section cat (about 2 minutes); ALR_NIGHT_CHARGE_OFF needs the engine clock to be past noon (the lab clock is 02:10) and a 10 minute delay,
+    so it stays covered by the offline model only. About 7 minutes of real time."""
+    lab, rec = c.lab, c.rec
+    rec.section("d10 the dongle lost while Dump to Grid reads on: ONE alarm after 5 minutes, cleared when it is back (ALR_DUMP_DONGLE_LOST)")
+    key = "ALR_DUMP_DONGLE_LOST"
+    dga, dgo, dgs = dz("binary_sensor", "dump_to_grid_active"), dz("binary_sensor", "dump_to_grid_operation_in_progress"), dz("binary_sensor", "dump_to_grid_snapshot_valid")
+    tel = dz("binary_sensor", "telemetry_online")
+    lvl, want, fam, _kind = APPROVED[key]
+
+    def hold(pairs, secs, until=None, every=10.0) -> bool:
+        t0 = time.time()
+        while True:
+            for e, v in pairs:
+                lab.set_raw(e, v)
+            if until is not None and until():
+                return True
+            if time.time() - t0 >= secs:
+                return bool(until()) if until is not None else False
+            time.sleep(every)
+
+    c.clean()
+    up = [(tel, "on"), (dga, "on"), (dgo, "off"), (dgs, "off")]
+    hold(up, 12.0, every=4.0)
+    m = c.mark()
+    lost = [(tel, "unavailable"), (dga, "on"), (dgo, "off"), (dgs, "off")]
+    hold(lost, 235.0)
+    rec.check("d10.early", f"{key}: nothing from this alarm before 5 minutes (telemetry unavailable alone, a Dump flag still reads on)", c.events(key, since=m) == [], [(x["data"] or {}).get("event") for x in c.events(key, since=m)])
+    hold(lost, 120.0, until=lambda: bool(c.events(key, "RAISE", m)))
+    got = c.events(key, "RAISE", m)
+    e = (got[0]["data"] or {}) if got else {}
+    rec.check("d10.raise", f"{key}: ONE ALARM after 5 minutes with the agreed text", len(got) == 1 and e.get("level") == lvl and e.get("text") == want, (len(got), e.get("level"), e.get("text")))
+    time.sleep(1.5)
+    rec.check("d10.latch", f"{key}: the {fam} latch is on, a critical push names the alarm and a persistent notice stands", c.latches().get(fam) == "on" and bool(c.pushes(m, level="critical", title_has="DUMP_DONGLE_LOST")) and c.notice(key) is not None,
+              (c.latches(), len(c.pushes(m, level="critical", title_has="DUMP_DONGLE_LOST")), c.notice(key) is not None))
+    m2 = c.mark()
+    hold(up, 40.0, until=lambda: bool(c.events(key, "CLEAR", m2)))
+    cl = c.events(key, "CLEAR", m2)
+    rec.check("d10.clear", f"{key}: when the dongle is back it is CLEARED (event, notice dismissed) and the latch stays for the owner's reset", len(cl) == 1 and c.notice(key) is None and c.latches().get(fam) == "on", (len(cl), c.latches()))
+    lab.try_call("script", "turn_off", {"entity_id": "script.ecco_alert_escalation"})
+    for e2 in (dga, dgo, dgs):
+        lab.set_raw(e2, "off")
+    c.clean()
+
+
+def _lost_alarm(c, tag: str, key: str, other_key: str, flags: tuple[str, str, str], what: str) -> None:
+    """The shared body of the two lease-lost alarms (26 Dec 2026, lab95): the dongle's three lease flags read on, then ONLY the telemetry flag goes unavailable (the telemetry_gone trigger).
+    A flap of 60 s alarms nothing (the 5 minute wait ends early when the dongle is back); a loss of 5 minutes raises ONE ALARM with the agreed text, the hazard latch, a critical push and a notice;
+    the other lease's alarm never fires; when the dongle is back the alarm is CLEARED and the latch stays for the owner. About 8 minutes of real time. Every raw write is repeated every 10 s
+    because a raw write on a simulator-backed entity stands only until the simulator writes it again."""
+    lab, rec = c.lab, c.rec
+    act, opr, snap = flags
+    tel = dz("binary_sensor", "telemetry_online")
+    lvl, want, fam, _kind = APPROVED[key]
+
+    def hold(pairs, secs, until=None, every=10.0) -> bool:
+        t0 = time.time()
+        while True:
+            for e, v in pairs:
+                lab.set_raw(e, v)
+            if until is not None and until():
+                return True
+            if time.time() - t0 >= secs:
+                return bool(until()) if until is not None else False
+            time.sleep(every)
+
+    c.clean()
+    up = [(tel, "on"), (act, "on"), (opr, "off"), (snap, "off")]
+    lost = [(tel, "unavailable"), (act, "on"), (opr, "off"), (snap, "off")]
+    hold(up, 12.0, every=4.0)
+    m0 = c.mark()
+    hold(lost, 55.0, every=5.0)          # a flap: lost for about a minute, then back
+    hold(up, 15.0, every=5.0)
+    time.sleep(8.0)
+    rec.check(f"{tag}.flap", f"{key}: a flap of about 60 s (the dongle back before 5 minutes) raises nothing", c.events(key, since=m0) == [], [(x["data"] or {}).get("event") for x in c.events(key, since=m0)])
+    c.clean()
+    hold(up, 12.0, every=4.0)
+    m = c.mark()
+    hold(lost, 235.0)
+    rec.check(f"{tag}.early", f"{key}: nothing from this alarm before 5 minutes ({what}: telemetry unavailable alone, a lease flag still reads on)", c.events(key, since=m) == [], [(x["data"] or {}).get("event") for x in c.events(key, since=m)])
+    hold(lost, 120.0, until=lambda: bool(c.events(key, "RAISE", m)))
+    got = c.events(key, "RAISE", m)
+    e = (got[0]["data"] or {}) if got else {}
+    rec.check(f"{tag}.raise", f"{key}: ONE ALARM after 5 minutes with the agreed (final) text", len(got) == 1 and e.get("level") == lvl and e.get("text") == want, (len(got), e.get("level"), e.get("text")))
+    rec.check(f"{tag}.words", f"{key}: the delivered text is plain ASCII, at most 200 characters, no advice words", text_problems(e.get("text") or "") == [], text_problems(e.get("text") or ""))
+    time.sleep(1.5)
+    crit = c.pushes(m, level="critical", title_has=key[4:])
+    rec.note(f"{tag}: pushes whose title names {key[4:]}: {[(push_class(x), str(x.get('title'))[:40]) for x in c.pushes(m, title_has=key[4:])]}; escalation loop {lab.state('script.ecco_alert_escalation')}; "
+             f"the generic dongle alarm ALR_DONGLE_UNAVAILABLE events: {[(x['data'] or {}).get('event') for x in c.events('ALR_DONGLE_UNAVAILABLE', since=m)]}; keys {c.keys()}")
+    rec.check(f"{tag}.latch", f"{key}: the {fam} latch is on, a critical push names the alarm with the same text and a persistent notice stands",
+              c.latches().get(fam) == "on" and bool(crit) and crit[0].get("message") == e.get("text") and c.notice(key) is not None, (c.latches(), len(crit), c.notice(key) is not None))
+    rec.check(f"{tag}.other", f"{other_key} did NOT fire for this loss (each lease has its own alarm)", c.events(other_key, since=m) == [], [(x["data"] or {}).get("event") for x in c.events(other_key, since=m)])
+    m2 = c.mark()
+    hold(up, 40.0, until=lambda: bool(c.events(key, "CLEAR", m2)))
+    cl = c.events(key, "CLEAR", m2)
+    rec.check(f"{tag}.clear", f"{key}: when the dongle is back it is CLEARED (event, notice dismissed) and the latch stays for the owner's reset", len(cl) == 1 and c.notice(key) is None and c.latches().get(fam) == "on", (len(cl), c.latches()))
+    lab.try_call("script", "turn_off", {"entity_id": "script.ecco_alert_escalation"})
+    for e2 in flags:
+        lab.set_raw(e2, "off")
+    lab.set_raw(tel, "on")
+    c.clean()
+
+
+def s_fpdl(c) -> None:
+    """ALR_FREE_POWER_DONGLE_LOST (26 Dec 2026, round 3) on the REAL engine, first run (lab95): the three Free Power lease flags read on, then the telemetry flag goes unavailable. The Dump alarm must not fire for it."""
+    c.rec.section("fpdl the dongle lost while Free Power reads on: ONE alarm after 5 minutes, cleared when it is back (ALR_FREE_POWER_DONGLE_LOST)")
+    _lost_alarm(c, "fpdl", "ALR_FREE_POWER_DONGLE_LOST", "ALR_DUMP_DONGLE_LOST",
+                (dz("binary_sensor", "free_power_active"), dz("binary_sensor", "free_power_operation_in_progress"), dz("binary_sensor", "free_power_snapshot_valid")), "a Free Power flag still reads on")
+
+
+def s_dlost(c) -> None:
+    """ALR_DUMP_DONGLE_LOST again through the shared body (flap, early, raise with the final text, the Free Power alarm silent, clear); s_d10 is the original section and stays."""
+    c.rec.section("dlost the dongle lost while Dump to Grid reads on, with the flap and the other-alarm checks (ALR_DUMP_DONGLE_LOST)")
+    _lost_alarm(c, "dlost", "ALR_DUMP_DONGLE_LOST", "ALR_FREE_POWER_DONGLE_LOST",
+                (dz("binary_sensor", "dump_to_grid_active"), dz("binary_sensor", "dump_to_grid_operation_in_progress"), dz("binary_sensor", "dump_to_grid_snapshot_valid")), "a Dump flag still reads on")
+
+
+# ---- 26 Dec 2026 (lab95): the readiness-lost rule on the REAL engine for a supervised Free Power or Dump to Grid lease ---------------------------------------------------------------------------
+# The rule is the state template of the binary sensor ECCO Alert Cond Readiness Lost in ecco_alerts.yaml (pull request 95: the quiet clause of a supervised lease). The real sensor has a 10 minute delay_on, so most cases render the
+# EXACT state template of the package that the instance loaded (read from <config>/packages/ecco_alerts.yaml, rendered by the real template engine against the real entity states): True means the sensor would turn on (and raise after
+# 10 minutes), False means it stays quiet. Two cases per day are followed end to end on the real sensor (11 minutes): the quiet 3 kW Free Power day and one warning. The lease is started the way the owner starts it: the arm switch, the
+# staged power and duration, and the start button of the simulated dongle (its port of the firmware start, flags, register 230 = power / live battery voltage, six slots Grid). The levers of the cases are named in the case table.
+RL_NAME = "ECCO Alert Cond Readiness Lost"
+RL = "binary_sensor.ecco_alert_cond_readiness_lost"
+
+
+def _eng_clock(lab: Lab) -> str:
+    return lab.tpl("{{ now().strftime('%Y-%m-%d %H:%M:%S') }}")
+
+
+def _rl_rule(lab: Lab) -> str:
+    import yaml
+
+    class _L(yaml.SafeLoader):
+        pass
+
+    _L.add_multi_constructor("!", lambda loader, suffix, node: None)
+    data = yaml.load((lab.cfg / "packages" / "ecco_alerts.yaml").read_text(encoding="utf-8"), Loader=_L)
+    for blk in data.get("template") or []:
+        for b in blk.get("binary_sensor") or []:
+            if b.get("name") == RL_NAME:
+                return str(b["state"])
+    raise RuntimeError("the readiness lost sensor is not in the loaded ecco_alerts.yaml")
+
+
+def _rl_probe(lab: Lab, rule: str) -> dict:
+    """What the real templates say right now: the verdict of the loaded rule, the tonight record, the plan inputs, register 230, the headroom and the text the sensor would send."""
+    tn = lab.obj("sensor.ecco_gentle_tonight") or {}
+    return {"verdict": lab.tpl(rule), "tonight": tn.get("state"), "blockers": str((tn.get("attributes") or {}).get("blockers", "")),
+            "plan": (lab.state("sensor.ecco_gentle_plan_inputs") or "")[:40], "r230": lab.state(dz("sensor", "ecco_grid_charge_current")), "headroom": lab.state("sensor.ecco_readiness_start_headroom"),
+            "readiness": lab.state("sensor.ecco_readiness_gentle"), "text": str(lab.attr(RL, "text") or "")}
+
+
+def _lease_start(lab: Lab, kind: str, watts: int, minutes: int = 120) -> tuple[bool, str]:
+    """Start a Free Power or Dump to Grid lease on the simulated dongle through its own entities (arm switch, staged numbers, start button). Returns (flag on, the status text)."""
+    if kind == "free_power":
+        lab.call("number", "set_value", {"entity_id": dz("number", "free_power_max_charge_power"), "value": watts})
+        lab.call("number", "set_value", {"entity_id": dz("number", "free_power_duration"), "value": minutes})
+        lab.call("switch", "turn_on", {"entity_id": dz("switch", "free_power_write_enable")})
+        lab.call("button", "press", {"entity_id": dz("button", "start_free_power_charge_now")})
+        flag, status = dz("binary_sensor", "free_power_active"), dz("sensor", "free_power_status")
+    else:
+        lab.engine(soc=85)      # the simulated Dump ends by itself when the battery is at or below its stop SOC (first run 27 Dec: the lease had ended within 25 s)
+        lab.call("number", "set_value", {"entity_id": dz("number", "dump_to_grid_export_power"), "value": watts})
+        lab.call("number", "set_value", {"entity_id": dz("number", "dump_to_grid_duration"), "value": minutes})
+        lab.call("number", "set_value", {"entity_id": dz("number", "dump_to_grid_stop_soc"), "value": 30})
+        lab.call("switch", "turn_on", {"entity_id": dz("switch", "dump_to_grid_write_enable")})
+        lab.call("button", "press", {"entity_id": dz("button", "start_dump_to_grid_now")})
+        flag, status = dz("binary_sensor", "dump_to_grid_active"), dz("sensor", "dump_to_grid_status")
+    ok = lab.wait_state(flag, "on", 90.0)
+    return ok, str(lab.state(status))
+
+
+def _lease_end(lab: Lab, kind: str) -> bool:
+    flag = dz("binary_sensor", "free_power_active" if kind == "free_power" else "dump_to_grid_active")
+    lab.call("button", "press", {"entity_id": dz("button", "end_free_power_restore_now" if kind == "free_power" else "end_dump_to_grid_restore_now")})
+    ok = lab.wait_state(flag, "off", 120.0)
+    time.sleep(3.0)
+    return ok
+
+
+def _rl_prepare(c) -> None:
+    """A normal supervised house day of the lab: the owner's profile for an unattended night (helpers only: the automation on, the legacy inventory record fresh, the import ceiling, the drill recorded just now, the unattended
+    allowance on), the recovery mode FULL through the owner's own script (the Recovery panel button), and NO commissioning session. The first run of this lane (rl_mid, 27 Dec 02:34 UTC) showed what a bare lab day lists
+    beside the lease's own words: LEGACY_NOT_RETIRED and RESTORE_MODE_NOT_FULL (the rule rightly warned about both)."""
+    from ecco_iso import profiles
+
+    lab = c.lab
+    c.clean()
+    now_local = lab.tpl("{{ now().strftime('%Y-%m-%d %H:%M:%S') }}")
+    today = lab.tpl("{{ now().strftime('%Y%m%d') }}")
+    for dom, svc, data in profiles.steps("permissive_unattended", now_local, today):
+        lab.call(dom, svc, data)
+    lab.set_helper("input_boolean.ecco_commissioning_session", "off")
+    r = lab.run_script("ecco_recovery_set_mode", {"mode": "FULL"})
+    got = lab.wait_state(dz("sensor", "ecco_recovery_mode"), "FULL", 40.0)
+    c.rec.note(f"prepare: recovery mode script ok {r.ok} {r.error[:80]}; the dongle reads {lab.state(dz('sensor', 'ecco_recovery_mode'))}; readiness {lab.state('sensor.ecco_readiness_gentle')} blockers {lab.state('sensor.ecco_readiness_gentle_blockers')}")
+    time.sleep(8.0)
+
+
+class _Lever:
+    """One lever of a case: apply() puts the input in the state the case names, restore() puts it back exactly (a raw write is restored with the attributes it had; a condition with 'ok'; a helper with its value)."""
+
+    def __init__(self, lab: Lab):
+        self.lab, self.undo = lab, []
+
+    def raw(self, eid: str, value: str) -> None:
+        o = self.lab.obj(eid) or {"state": "unknown", "attributes": {}}
+        self.undo.append(("raw", eid, o["state"], o.get("attributes") or {}))
+        self.lab.set_raw(eid, value, o.get("attributes") or {})
+
+    def cond(self, key: str, cond: str = "unavailable") -> None:
+        self.undo.append(("cond", key))
+        self.lab.condition([key], cond)
+
+    def helper(self, eid: str, value) -> None:
+        old = self.lab.state(eid)
+        self.undo.append(("helper", eid, old))
+        self.lab.set_helper(eid, value)
+
+    def helper_raw(self, eid: str, value: str) -> None:
+        o = self.lab.obj(eid) or {"state": "unknown", "attributes": {}}
+        self.undo.append(("helper", eid, o["state"]))
+        self.lab.set_raw(eid, value, o.get("attributes") or {})
+
+    def restore(self) -> None:
+        for u in reversed(self.undo):
+            if u[0] == "raw":
+                self.lab.set_raw(u[1], u[2], u[3])
+            elif u[0] == "cond":
+                self.lab.condition([u[1]], "ok")
+            elif u[0] == "helper":
+                try:
+                    self.lab.set_helper(u[1], float(u[2]) if u[1].startswith("input_number.") else u[2])
+                except Exception:   # noqa: BLE001
+                    self.lab.set_raw(u[1], str(u[2]))
+        self.undo = []
+
+
+def _rl_cases(lab: Lab, kind: str, watts: int):
+    """The input faults of OPEN_D_95.md D-13 and the neighbours: (id, lever function, expect_warn, the word the message must name or '' , note). Levers are conditions of the simulated dongle (unavailable) or raw state writes."""
+    FP, DG = dz("binary_sensor", "free_power_active"), dz("binary_sensor", "dump_to_grid_active")
+    g = lambda k: dz("binary_sensor", k)       # noqa: E731
+    cases = []
+    if kind == "free_power":
+        cases += [
+            ("both_leases_on", lambda L: L.raw(DG, "on"), True, "", "P95R2-4: Free Power AND Dump flags on is never a supervised day"),
+            ("dump_flag_unreadable", lambda L: L.cond("dump_to_grid_active"), True, "", "P95R2-3: the other lease flag cannot be read"),
+        ]
+    cases += [
+        ("gentle_active_unreadable", lambda L: L.cond("gentle_charge_active"), True, "", "P95R2-3"),
+        ("gentle_operation_unreadable", lambda L: L.cond("gentle_charge_operation_in_progress"), True, "", "P95R2-3"),
+        ("operator_needed_unreadable", lambda L: L.cond("gentle_charge_operator_needed"), True, "", "P95T-6"),
+        ("snapshot_unreadable", lambda L: L.cond("gentle_charge_snapshot_valid"), True, "", "P95T-6"),
+        ("gentle_snapshot_owed_on", lambda L: L.raw(g("gentle_charge_snapshot_valid"), "on"), True, "", "a Gentle restore still owed"),
+        ("automation_switch_off", lambda L: L.helper("input_boolean.ecco_gentle_automation_enabled", "off"), True, "AUTOMATION_DISABLED", "a real lapse stays loud"),
+        ("drill_record_lost", lambda L: L.helper("input_boolean.ecco_alert_drill_recorded", "off"), True, "ALERT_DRILL_STALE", "a real lapse stays loud"),
+    ]
+    if kind == "free_power":
+        cases += [("request_unreadable", lambda L: L.helper_raw("input_number.ecco_gentle_request_manual", "unavailable"), False, "", "P95R2B-1: the request current is NOT tested (Auto mode after a restart)")]
+    else:
+        cases += [("request_unreadable_dump", lambda L: L.helper_raw("input_number.ecco_gentle_request_manual", "unavailable"), True, "PLAN_INVALID",
+                   "a Dump never gets PLAN_INVALID allowed, and the plan inputs test the request BEFORE the window: with the request unreadable (Auto mode after a restart) a supervised Dump can warn once")]
+    if kind == "free_power":
+        cases += [
+            ("r230_unreadable", lambda L: L.cond("ecco_grid_charge_current"), True, "PLAN_INVALID", "P95R2-2"),
+            ("r210_unreadable", lambda L: L.cond("ecco_battery_max_charge"), True, "PLAN_INVALID", "P95R2-2"),
+            ("r210_0", lambda L: L.raw(dz("sensor", "ecco_battery_max_charge"), "0"), True, "PLAN_INVALID", "P95R2B-2: readable but impossible"),
+            ("r210_59", lambda L: L.raw(dz("sensor", "ecco_battery_max_charge"), "59"), True, "PLAN_INVALID", "P95R2B-2: edge below the plan's own range"),
+            ("r210_60", lambda L: L.raw(dz("sensor", "ecco_battery_max_charge"), "60"), False, "", "P95R2B-2: the lowest value the plan code accepts stays quiet"),
+            ("r210_400", lambda L: L.raw(dz("sensor", "ecco_battery_max_charge"), "400"), False, "", "P95R2B-2: the highest value the plan code accepts stays quiet"),
+            ("r210_401", lambda L: L.raw(dz("sensor", "ecco_battery_max_charge"), "401"), True, "PLAN_INVALID", "P95R2B-2: edge above the plan's own range"),
+            ("ceiling_2000", lambda L: L.helper_raw("input_number.ecco_gentle_import_ceiling", "2000"), True, "PLAN_INVALID", "P95R2B-2: the import ceiling reads but is impossible"),
+            ("ceiling_2999", lambda L: L.helper_raw("input_number.ecco_gentle_import_ceiling", "2999"), True, "PLAN_INVALID", "P95R2B-2 edge"),
+            ("ceiling_3000", lambda L: L.helper_raw("input_number.ecco_gentle_import_ceiling", "3000"), False, "", "P95R2B-2 edge: stays quiet"),
+            ("ceiling_11000", lambda L: L.helper_raw("input_number.ecco_gentle_import_ceiling", "11000"), False, "", "P95R2B-2 edge: stays quiet"),
+            ("ceiling_11001", lambda L: L.helper_raw("input_number.ecco_gentle_import_ceiling", "11001"), True, "PLAN_INVALID", "P95R2B-2 edge"),
+            ("ceiling_unreadable", lambda L: L.helper_raw("input_number.ecco_gentle_import_ceiling", "unavailable"), True, "", "P95R2-2: also NO_HEADROOM reads unavailable"),
+            ("staged_max_unreadable", lambda L: L.cond("gentle_charge_maximum_current"), True, "PLAN_INVALID", "P95R2B-1"),
+            ("staged_min_unreadable", lambda L: L.cond("gentle_charge_minimum_current"), True, "PLAN_INVALID", "P95R2B-1"),
+            ("aim_buffer_unreadable", lambda L: L.helper_raw("input_number.ecco_gentle_aim_buffer", "unavailable"), True, "PLAN_INVALID", "P95R2B-1"),
+            ("import_estimate_unreadable", lambda L: L.cond("ecco_gate_import_estimate_w"), True, "NO_HEADROOM", "P95R2-2: the headroom is unavailable"),
+            ("floor_unreadable", lambda L: L.helper_raw("input_number.ecco_gentle_floor", "unavailable"), True, "", "P95R2-2"),
+            ("floor_7_known_limit", lambda L: L.helper_raw("input_number.ecco_gentle_floor", "7"), False, "", "P95R2-5 KNOWN LIMIT: while register 230 is not a normal setting the plan stops at ORIGINAL_INVALID, so a bad floor is told only after the run"),
+            ("request_123_known_limit", lambda L: L.helper_raw("input_number.ecco_gentle_request_manual", "123"), False, "", "P95R2-5 KNOWN LIMIT (the request is not tested)"),
+        ]
+    else:
+        cases += [
+            ("r230_157_during_dump", lambda L: L.raw(dz("sensor", "ecco_grid_charge_current"), "157"), True, "PLAN_INVALID", "a Dump never gets PLAN_INVALID allowed: register 230 not a multiple of 5 A while a Dump runs"),
+            ("free_power_flag_on_during_dump", lambda L: L.raw(FP, "on"), True, "", "both leases on"),
+        ]
+    return cases
+
+
+def _rl_day(c, tag: str, kind: str, watts: int, rule: str, e2e_quiet: bool, e2e_warn: str | None, variants: bool = True) -> None:
+    lab, rec = c.lab, c.rec
+    key = "ALR_READINESS_LOST"
+    m = c.mark()
+    ok, status = _lease_start(lab, kind, watts)
+    rec.check(f"{tag}.start", f"{kind} lease at {watts} W started on the simulated dongle (flag on)", ok, status[:120], "ACTIVE")
+    for _i in range(5):         # diagnostics of a lease that may end by itself (27 Dec: the simulated Dump was RESTORED within 25 s): the simulator's own state and the end reason, every 5 s
+        st_ = lab.sim("state")
+        rec.note(f"{tag} +{_i * 5} s: simulator soc {st_.get('soc')}, free_power {st_.get('free_power')}, dump {st_.get('dump')}, house_w {st_.get('house_w')}, end reason {lab.state(dz('sensor', 'dump_to_grid_last_end_reason'))!r}, "
+                 f"dump status {str(lab.state(dz('sensor', 'dump_to_grid_status')))[:60]!r}, stop SOC {lab.state(dz('number', 'dump_to_grid_stop_soc'))}")
+        time.sleep(5.0)
+    p = _rl_probe(lab, rule)
+    flag_now = dz("binary_sensor", "free_power_active" if kind == "free_power" else "dump_to_grid_active")
+    rec.note(f"{tag} the lease after the settle time: flag {lab.state(flag_now)}, status {str(lab.state(dz('sensor', 'free_power_status' if kind == 'free_power' else 'dump_to_grid_status')))[:90]!r}")
+    rec.check(f"{tag}.still_on", f"{tag}: the {kind} lease is still on after the settle time (a lease that ended by itself would make every later case meaningless)", lab.state(flag_now) == "on", lab.state(flag_now))
+    rec.note(f"{tag} the real templates during the lease: tonight {p['tonight']} lists [{p['blockers']}]; plan inputs {p['plan']!r}; register 230 {p['r230']} A; start headroom {p['headroom']}; readiness {p['readiness']}; the loaded rule says {p['verdict']}")
+    rec.check(f"{tag}.tonight", f"{tag}: the real tonight record reads NOT_READY during the lease (the quiet rule needs exactly that)", p["tonight"] == "NOT_READY", (p["tonight"], p["blockers"]))
+    rec.check(f"{tag}.quiet", f"{tag}: the loaded rule is QUIET for a supervised {kind} day of {watts} W (the sensor would stay off)", p["verdict"] == "False", (p["verdict"], p["blockers"], p["plan"]))
+    if variants:
+        for cid, lever, warn, word, note in _rl_cases(lab, kind, watts):
+            L = _Lever(lab)
+            try:
+                lever(L)
+                time.sleep(3.0)
+                q = _rl_probe(lab, rule)
+                good = (q["verdict"] == "True") == warn and (not word or word in q["text"] or word in q["blockers"])
+                rec.check(f"{tag}.v.{cid}", f"{tag}: {cid} ({note}): the rule {'WARNS' if warn else 'stays QUIET'}" + (f" and the message names {word}" if word and warn else ""), good,
+                          (q["verdict"], q["tonight"], q["blockers"], q["plan"], q["text"][:100]), ("True" if warn else "False"))
+            finally:
+                L.restore()
+                time.sleep(3.0)
+        back = _rl_probe(lab, rule)
+        rec.check(f"{tag}.restored", f"{tag}: after every lever was put back the rule is quiet again", back["verdict"] == "False", (back["verdict"], back["tonight"], back["blockers"], back["plan"]))
+    if e2e_quiet:
+        t0 = time.time()
+        seen_on = False
+        while time.time() - t0 < 660.0:
+            if lab.state(RL) == "on":
+                seen_on = True
+                break
+            time.sleep(15.0)
+        rec.check(f"{tag}.e2e_quiet", f"{tag}: END TO END on the real sensor: 11 minutes of the supervised {kind} day, the sensor never turns on and no ALR_READINESS_LOST event exists", not seen_on and not c.events(key, since=m),
+                  (lab.state(RL), [(x["data"] or {}).get("event") for x in c.events(key, since=m)]))
+    if e2e_warn:
+        cid = e2e_warn
+        L = _Lever(lab)
+        lever = next(x for x in _rl_cases(lab, kind, watts) if x[0] == cid)[1]
+        m2 = c.mark()
+        lever(L)
+        t0 = time.time()
+        got = []
+        while time.time() - t0 < 690.0 and not got:
+            time.sleep(10.0)
+            got = c.events(key, "RAISE", m2)
+        e = (got[0]["data"] or {}) if got else {}
+        dt = (got[0]["rx"] - t0) if got else -1.0
+        rec.check(f"{tag}.e2e_warn", f"{tag}: END TO END: with {cid} the real sensor raises ONE WARN ALR_READINESS_LOST about 10 minutes in (delay_on 10 minutes), the text names PLAN_INVALID",
+                  len(got) == 1 and e.get("level") == "WARN" and "PLAN_INVALID" in str(e.get("text")) and 540.0 <= dt <= 690.0, (len(got), e.get("level"), str(e.get("text"))[:120], round(dt)))
+        rec.check(f"{tag}.e2e_warn_text", f"{tag}: the raised text is plain ASCII, at most 200 characters", text_problems(str(e.get("text") or "")) == [], text_problems(str(e.get("text") or "")))
+        L.restore()
+        cl = c.wait_event(key, "CLEAR", m2, 90.0)
+        rec.check(f"{tag}.e2e_clear", f"{tag}: when the input is back the warning is CLEARED once and no second RAISE came", len(cl) == 1 and len(c.events(key, "RAISE", m2)) == 1, (len(cl), len(c.events(key, "RAISE", m2))))
+    _lease_end(lab, kind)
+
+
+def _rl_begin(c) -> str:
+    lab, rec = c.lab, c.rec
+    rule = _rl_rule(lab)
+    rec.note(f"the loaded state template of {RL_NAME} has {len(rule)} characters; engine clock {_eng_clock(lab)}")
+    _rl_prepare(c)
+    b = _rl_probe(lab, rule)
+    rec.note(f"baseline before any lease: tonight {b['tonight']}, readiness {b['readiness']}, plan inputs {b['plan']!r}, the rule says {b['verdict']}")
+    rec.check("rl.base", "before any lease the loaded rule is quiet (unattended allowed, nothing wrong)", b["verdict"] == "False", (b["verdict"], b["tonight"], b["readiness"], b["blockers"]))
+    return rule
+
+
+def _rl_533(c, rule: str) -> None:
+    """P95R2-6 on the real engine: an 8 kW Free Power run at a battery voltage of 53.3 V (the firmware divides by the LIVE voltage: 8000 / 53.3 = 150 A, a valid step of 5) with a Gentle request of 185 A. The plan inputs then go on to
+    the request and read BAD;REQUEST_OUT_OF_RANGE, so the rule gives ONE extra, documented warning that names PLAN_INVALID (noisy, not unsafe, not possible at 3 kW). This pins it, it does not hide it."""
+    lab, rec = c.lab, c.rec
+    _rl_prepare(c)
+    lab.drive(ecco_battery_voltage=53.3)
+    lab.set_helper("input_number.ecco_gentle_request_manual", 185)
+    time.sleep(3.0)
+    ok, status = _lease_start(lab, "free_power", 8000)
+    time.sleep(25.0)
+    p = _rl_probe(lab, rule)
+    rec.note(f"rl.fp8v: battery {lab.state(dz('sensor', 'ecco_battery_voltage'))} V, register 230 {p['r230']} A, plan inputs {p['plan']!r}, tonight {p['tonight']} lists [{p['blockers']}], the rule says {p['verdict']}; status {status[:80]}")
+    rec.check("rl.fp8v.start", "an 8 kW Free Power lease starts at 53.3 V (flag on)", ok, status[:120], "ACTIVE")
+    rec.check("rl.fp8v.warns", "53.3 V, 8 kW, request 185 A: register 230 is a valid step (150 A), the plan reads REQUEST_OUT_OF_RANGE and the rule gives the documented extra warning (names PLAN_INVALID)",
+              p["verdict"] == "True" and "PLAN_INVALID" in p["text"] and p["r230"] in ("150", "150.0") and "REQUEST_OUT_OF_RANGE" in p["plan"], (p["verdict"], p["r230"], p["plan"], p["text"][:100]))
+    _lease_end(lab, "free_power")
+
+
+def s_rl_a(c) -> None:
+    """Part A (about 30 minutes): supervised Free Power at 3 kW: the loaded rule is quiet, every input fault of D-13 and its neighbours (immediate verdicts), the real sensor stays off for 11 minutes (end to end), and then one input fault end to end
+    (the staged minimum current unreadable: ONE WARN about 10 minutes in, CLEAR when it is back)."""
+    c.rec.section("rl_a the readiness-lost rule on the real engine: supervised Free Power 3 kW, the input faults, quiet end to end, one warning end to end (pull request 95, D-13)")
+    rule = _rl_begin(c)
+    _rl_day(c, "rl.fp3", "free_power", 3000, rule, e2e_quiet=True, e2e_warn="staged_min_unreadable")
+
+
+def s_rl_b(c) -> None:
+    """Part B (about 9 minutes, immediate verdicts): a Dump (quiet; its own plan fault and a second lease flag warn), Free Power at 8 kW (quiet) and the 53.3 V 8 kW day (the documented extra warning)."""
+    c.rec.section("rl_b the readiness-lost rule on the real engine: a Dump, Free Power 8 kW, the 53.3 V 8 kW day")
+    rule = _rl_begin(c)
+    _rl_day(c, "rl.dump", "dump_to_grid", 3000, rule, e2e_quiet=False, e2e_warn=None)
+    _rl_prepare(c)
+    _rl_day(c, "rl.fp8", "free_power", 8000, rule, e2e_quiet=False, e2e_warn=None, variants=False)
+    _rl_533(c, rule)
+
+
+def s_rl(c) -> None:
+    """Both parts on one instance (about 40 minutes: split into rl_a and rl_b for a job slot)."""
+    s_rl_a(c)
+    s_rl_b(c)
+
+
+def s_rl_short(c) -> None:
+    """The same rule at a clock without the end-to-end parts and without the variants: Free Power at 8 kW then at 3 kW (quiet verdicts and the real lists), about 4 minutes."""
+    lab, rec = c.lab, c.rec
+    rec.section("rl_short the readiness-lost rule: supervised Free Power at 8 kW and 3 kW, the verdict and the real lists only")
+    rule = _rl_rule(lab)
+    rec.note(f"engine clock {_eng_clock(lab)}")
+    _rl_prepare(c)
+    _rl_day(c, "rl.fp8m", "free_power", 8000, rule, e2e_quiet=False, e2e_warn=None, variants=False)
+    _rl_prepare(c)
+    _rl_day(c, "rl.fp3m", "free_power", 3000, rule, e2e_quiet=False, e2e_warn=None, variants=False)

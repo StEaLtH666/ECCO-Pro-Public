@@ -178,6 +178,8 @@ import _csm1_scope as _csm1  # noqa: E402
 import _r1fw1_scope as _r1fw1  # noqa: E402
 import _sup1_scope as _sup1  # noqa: E402
 import _rmp23_scope as _rmp23  # noqa: E402
+import _rmp26a_scope as _rmp26a  # noqa: E402
+import _rmp26b_scope as _rmp26b  # noqa: E402
 import _tag_inventory as _tags  # noqa: E402
 import _ttr1_scope as _ttr1  # noqa: E402
 import _wsc1_scope as _wsc1  # noqa: E402
@@ -2331,7 +2333,45 @@ RMP23 = Entry(
          "the scheduled Free Power and Dump retries of brief firmware refusals, the Dump power cap below the export limit and the slot target and slot gap refusals of the Dump arm check, a whole-number event number for Re-activate and Accept; "
          "every change only refuses more, retries inside the same limit or says it in plainer words; ZERO firmware, Modbus operation or write; nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8, HA7, LNK1, UI5E, SUP1, RMP23)
+# rmp26a (pull request 95, integrate stage of 26 Dec 2026: the three reviewed wave-2 lane branches gentle-ha, defects and dashboards merged on public main f883c100; _rmp26a_scope.py): appended at the end of the chain, so its parent is rmp23.
+# CHAIN-PINNED edit: deployment/ha-manifest.yaml only, nine pairs that ADD comment lines above existing stanzas (the dongle-lost notice, the alert helpers, scripts and alerts, the session outcome alerts, the readiness package, the Gentle nightly package,
+# the Production dashboard and the rebuilt card bundles); no key, value or stanza changes. ZERO FROZEN edits: no file the three lanes changed is a pub0 target or an enrolled file. ADDED: the Gentle unattended night suite, the Strategy card Morning and Tonight
+# modules, examples and tests, the status strip session test, the scene shell pin test and the scope module. ZERO firmware, registry data, ecco_core, Modbus operation or write of any kind; nothing is installed.
+RMP26A = Entry(
+    id="rmp26a", pr="RMP26A", commit="unmerged",
+    reverts=dict(_rmp26a.PINNED_REVERTERS),
+    checkpoints={HA_MANIFEST: "4b3974582198658c7221494182fad36c359b4b6b4b044f1b9f6ae178f8ac6417"},   # sha256 (LF) of the manifest after rmp26a
+    deltas={},
+    added_files=_rmp26a.ADDED_FILES,
+    frozen_reverts=dict(_rmp26a.FROZEN_REVERTERS),
+    frozen_checkpoints={},   # no frozen file is edited by this entry
+    # _pex.fingerprint(RMP26A): hashes its parent rmp23's fingerprint and every declaration above
+    fingerprint="960fdfb33919815aae24802151250696ee390f7b69314fcdf5d1ee6ed54737a4",
+    note="the pull request 95 integrate stage: manifest comments for the Gentle unattended night (tonight sensor, morning report, ASKED text and its cleanup, the restore-mode blocker), the four new phone alarms with the persisted alert latches, the dongle-lost wording, "
+         "the Morning and Tonight dashboard views and the rebuilt card bundles; comment lines only, no frozen file edited; every change only reads, tells or refuses more; ZERO firmware, Modbus operation or write; nothing installed",
+)
+# rmp26b (pull request 95, honest core re-seal of 26 Dec 2026: the text round that came after the rmp26a seal; _rmp26b_scope.py): appended at the end of the chain, so its parent is rmp26a.
+# CHAIN-PINNED edit: deployment/ha-manifest.yaml only, six pairs that each replace ONE comment line with another comment line (the final inverter wording of the alarms and the dongle-lost notice, the quiet rule of the readiness-lost warning described
+# as it now is, the word recovery mode); no key, value or stanza changes. THREE FROZEN edits (PEX, wording only): the fallback status package (the drift_export text says ECCO's own export setting in Manual Controls, not a box on the inverter screen) and the matching
+# safe diagnostic step of registry/health_reason_codes.yaml, and the FB-B3 subline pin of home-assistant/tests/test_ecco_shadow_check_ux.py (it reads the status package as of pub0). ADDED: the scope module. ZERO firmware, ecco_core or Modbus operation (the only registry data touched is that one reason-code sentence) or write of any kind; nothing is installed.
+RMP26B = Entry(
+    id="rmp26b", pr="RMP26B", commit="unmerged",
+    reverts=dict(_rmp26b.PINNED_REVERTERS),
+    checkpoints={HA_MANIFEST: "10380509dd4f92cdcb2da6a03ffa8227d6ecb5c00e4c6559c6f52adfa6695e91"},   # sha256 (LF) of the manifest after rmp26b
+    deltas={},
+    added_files=_rmp26b.ADDED_FILES,
+    frozen_reverts=dict(_rmp26b.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of each frozen file after rmp26b; before it, ui5e's declared state of the status package and fsw1's of the reason codes (as of rmp26a)
+        _rmp26b.STATUS_REL: "4f2a4e748bfe74fb736335583fe964f0eab51b48b6bfaea1a43684ac1c8bf986",
+        _rmp26b.REASON_CODES_REL: "71b407b35564173ef7c0a55ee1221a3500c633d65af28b3e7c411c586ed535fb",
+        _rmp26b.SHTEST_REL: "0f8b4f1dae805b0713512746dc723cdb75b16710a44c3c65461b81fb58fe3036",
+    },
+    # _pex.fingerprint(RMP26B): hashes its parent rmp26a's fingerprint and every declaration above
+    fingerprint="af3136a5c543abb76c56d7f1831377266da95dde58d15d86ed196172b230c3a1",
+    note="the pull request 95 core re-seal for the text round: comment lines of the manifest (final inverter wording of the alarms and the dongle-lost notice, the readiness-lost quiet rule as it now is, the word recovery mode) and two sentences "
+         "(the drift_export status text and its reason-code step say that the export mode is ECCO's own setting, not a box on the inverter screen); wording only, no frozen logic changed; ZERO firmware, Modbus operation or write; nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8, HA7, LNK1, UI5E, SUP1, RMP23, RMP26A, RMP26B)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

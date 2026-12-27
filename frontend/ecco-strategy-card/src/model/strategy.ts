@@ -9,6 +9,7 @@ import { COPY, fill } from "../copy.ts";
 import type { StrategyConfig } from "../config.ts";
 import { buildLanes, buildSteps, nextPlannedToday, readSources, saysWhoStarts, stepsFootnote } from "./actions.ts";
 import type { DayCtx, GentleStartRead, LanesModel, StepModel } from "./actions.ts";
+import type { GridWindow, RunningRead } from "./schedule.ts";
 import { readAutoInputs } from "./autoInputs.ts";
 import { LEVEL_WORD, lowestOf, notRated } from "./confidence.ts";
 import type { ConfidenceView } from "./confidence.ts";
@@ -19,8 +20,10 @@ import type { IntelRead, Level } from "./intel.ts";
 import { activityOf, adviceLines, adviceState, expectedLine, runningHeadline, targetLine } from "./state.ts";
 import type { Activity, AdviceState, DayStateKey } from "./state.ts";
 import { sunCurve } from "./sun.ts";
-import { absMinute, dayLabel, dayNumber, fmtClock, hhmm, isValidTimeZone, localDateKey, localMinute, tomorrowKey } from "./time.ts";
+import { absMinute, dayLabel, dayNumber, fmtClock, hhmm, isValidTimeZone, localDateKey, localMinute, localStamp, tomorrowKey } from "./time.ts";
 import { safeSentence, strategyOpens, todayWhy, tomorrowWhy } from "./why.ts";
+import { buildMorning, buildRoad, buildSolarTrust } from "./panels.ts";
+import type { MorningModel, RoadModel, SolarTrustModel } from "./panels.ts";
 import type { WhyModel } from "./why.ts";
 
 export type Tone = "gentle" | "free" | "dump" | "info" | "neutral" | "warn" | "ok" | "alert";
@@ -87,6 +90,9 @@ export interface GeekModel {
   ids: string[];
 }
 
+/** The one read-only panel of a view that is not a day dock: Solar trust, the Morning report or the Road to everyday use (null for every other view). */
+export type PanelModel = { kind: "solar"; solar: SolarTrustModel } | { kind: "morning"; morning: MorningModel } | { kind: "road"; road: RoadModel } | null;
+
 export interface StrategyModel {
   ready: boolean;
   /** One plain line when the card cannot place today and tomorrow (no time zone, no clock). */
@@ -100,6 +106,13 @@ export interface StrategyModel {
   status: StatusLine;
   today: DayModel | null;
   tomorrow: DayModel | null;
+  panel: PanelModel;
+  /** The cheap-rate windows of the six inverter slots (null when the table cannot be read), for the Tonight list: a window that is open now is a fact even when no step names it. */
+  windows: GridWindow[] | null;
+  /** The three running flags (Gentle, Free Power, Dump to Grid) as read now; null when the card cannot place the day. The Tonight list needs a run started by hand and a flag that cannot be read. */
+  running: RunningRead | null;
+  /** When the nightly start is due (the window start plus the owner's offset), as the card's wall-clock minute and its clock; null when the sensor is not set up or cannot be read. */
+  nightlyAsk: { abs: number; clock: string } | null;
   geek: GeekModel;
 }
 
@@ -156,6 +169,10 @@ export function safeStrategy(inp: StrategyInput): StrategyModel {
       status: { intelligence: COPY.status.word.notPublishing, quality: COPY.status.quality.UNKNOWN, updated: COPY.status.noResult, tone: "alert", stale: false },
       today: null,
       tomorrow: null,
+      panel: null,
+      windows: null,
+      running: null,
+      nightlyAsk: null,
       geek: empty,
     };
   }
@@ -174,7 +191,7 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
   const base = { nowMs, tz, advice: adv.state, intelOk, geek };
   if (!tz || !clockOk) {
     const st = statusLine(intel, adv, () => "--:--");
-    return { ...base, ready: false, notice: !tz ? COPY.notes.noTimeZone : COPY.notes.noClock, todayKey: null, tomorrowKey: null, status: st, today: null, tomorrow: null };
+    return { ...base, ready: false, notice: !tz ? COPY.notes.noTimeZone : COPY.notes.noClock, todayKey: null, tomorrowKey: null, status: st, today: null, tomorrow: null, panel: null, windows: null, running: null, nightlyAsk: null };
   }
   const clock = (ms: number): string => fmtClock(ms, tz);
   const todayKey = localDateKey(nowMs, tz);
@@ -396,7 +413,27 @@ export function buildStrategy(inp: StrategyInput): StrategyModel {
     gentle: src.gentleStart,
     solar: solarFigure,
   };
-  return { ...base, ready: true, notice: null, todayKey, tomorrowKey: tmwKey, status: statusLine(intel, adv, clock), today, tomorrow };
+  // the read-only panels of the views that are not a day dock: built only for the view that asks, from the same reads
+  const status = statusLine(intel, adv, clock);
+  let panel: PanelModel = null;
+  if (cfg.view === "solar") {
+    panel = { kind: "solar", solar: buildSolarTrust({ states, cfg, todayKey, todayTiles: today.tiles, tomorrowTiles: tomorrow.tiles, solar: solarFigure, confidenceWord: conf.word, status }) };
+  } else if (cfg.view === "morning") {
+    panel = { kind: "morning", morning: buildMorning({ states, cfg, nowMs, tz, todayKey, auto, gentleRunning: activity === "gentle" }) };
+  } else if (cfg.view === "road") {
+    panel = { kind: "road", road: buildRoad({ cfg, src, advice: adv.state, gentleStart: src.gentleStart, gentleRunning: activity === "gentle" }) };
+  }
+  return { ...base, ready: true, notice: null, todayKey, tomorrowKey: tmwKey, status, today, tomorrow, panel, windows: src.windows.readable ? src.windows.windows : null, running: src.running, nightlyAsk: nightlyAsk(states, e.nightly_next_start, tz) };
+}
+
+/** The instant the nightly start is due, from sensor.ecco_nightly_next_start (an ISO time); null when it is not set up, unavailable or not a time. */
+function nightlyAsk(states: States, id: string | undefined, tz: string): StrategyModel["nightlyAsk"] {
+  const t = id ? readText(states, id) : null;
+  const ms = t === null ? NaN : Date.parse(t);
+  if (!Number.isFinite(ms)) return null;
+  const at = localStamp(ms, tz);
+  const abs = absMinute(at.key, at.minute);
+  return abs === null ? null : { abs, clock: hhmm(at.minute) };
 }
 
 function geekModel(intel: IntelRead, cfg: StrategyConfig): GeekModel {

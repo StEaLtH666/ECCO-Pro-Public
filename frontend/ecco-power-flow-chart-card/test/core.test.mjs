@@ -147,11 +147,12 @@ test('self-sufficiency, formats and domains', () => {
   assert.equal(card.selfSufficiency({ house: 0, import: 0 }), null);
   assert.equal(card.selfSufficiency({ house: 10 }), null);
   assert.equal(card.fmtPower(850), '850 W');
-  assert.equal(card.fmtPower(-3420), '-3.42 kW');
+  assert.equal(card.fmtPower(-3420), '-3.4 kW');
   assert.equal(card.fmtPower(null), 'no data');
-  assert.equal(card.fmtEnergy(4.567), '4.57 kWh');
+  assert.equal(card.fmtEnergy(4.567), '4.6 kWh');
   assert.equal(card.fmtEnergy(45.67), '45.7 kWh');
-  assert.equal(card.fmtEnergy(1234.5), '1235 kWh');
+  assert.equal(card.fmtEnergy(1234.5), '1234.5 kWh');
+  assert.equal(card.fmtEnergy(-0.04), '0.0 kWh');
   const d = card.niceDomain(-120, 3300, 5, { lo: -500, hi: 500 });
   assert.ok(d.lo <= -500 && d.hi >= 3300);
   assert.ok(d.ticks.length >= 4 && d.ticks.length <= 12);
@@ -323,7 +324,7 @@ test('tooltip content and placement', () => {
     solar: [{ t: p.startMs + 12 * 3600000, v: 3420 }], soc: [{ t: p.startMs + 12 * 3600000, v: 80 }], house: [{ t: p.startMs + 6 * 3600000, v: 500 }] } };
   const tip = card.tooltipFor(model, p.startMs + 12 * 3600000 + 60000);
   assert.equal(tip.title, '12:01');
-  assert.deepEqual(tip.rows.map((r) => `${r.name}=${r.value}`), ['Solar=3.42 kW', 'House=no data']);
+  assert.deepEqual(tip.rows.map((r) => `${r.name}=${r.value}`), ['Solar=3.4 kW', 'House=no data']);
   assert.match(card.renderTip({ title: '<x>', rows: [{ color: '#fff', name: 'A', value: '1 W' }] }), /&lt;x&gt;/);
   const box = { w: 400, h: 300 };
   assert.deepEqual(card.placeTip(box, { w: 150, h: 100 }, { x: 50, y: 150 }), { x: 64, y: 100 });
@@ -333,7 +334,7 @@ test('tooltip content and placement', () => {
   const wm = { mode: 'energy', period: day('week', 0), tz: TZ, hidden: new Set(), unit: 'kWh', series: { solar: [{ t: day('week', 0).edges[2] + 43200000, v: 4.5 }] } };
   const wt = card.tooltipFor(wm, day('week', 0).edges[2] + 100);
   assert.match(wt.title, /Wed/);
-  assert.equal(wt.rows[0].value, '4.50 kWh');
+  assert.equal(wt.rows[0].value, '4.5 kWh');
 });
 
 test('long views: the period still in progress is a hollow dot and "(so far)" in the tooltip; finished periods are solid', () => {

@@ -19,7 +19,7 @@ import time
 
 import json
 
-from .alertlib import make_ctx, push_class
+from .alertlib import make_ctx, nightly_text_final, push_class
 from .lab import Lab, dz
 
 NAME = "clocks"
@@ -109,7 +109,7 @@ def s_missed(lab: Lab, rec) -> None:
     m = c.mark()
     t0 = time.time()
     while time.time() - t0 < MISSED_TOLD_POLL_S:      # the owner is told 660 s after the due time (00:41:00 for the 00:30 window; ecco_nightly_missed_told), so the poll must outlast that
-        if lab.state("input_text.ecco_nightly_last_result") not in (None, "", "unknown") or lab.state(dz("binary_sensor", "gentle_charge_active")) == "on":
+        if nightly_text_final(lab.state("input_text.ecco_nightly_last_result")) or lab.state(dz("binary_sensor", "gentle_charge_active")) == "on":      # a REQUESTING or WAITING text is not yet the outcome
             break
         time.sleep(2.0)
     waited_s = round(time.time() - t0)
@@ -293,19 +293,20 @@ def _edge(lab: Lab, rec, tag: str) -> None:
     m = c.mark()
     t0 = time.time()
     while time.time() - t0 < MISSED_TOLD_POLL_S:      # a skipped night is told 660 s after the due time (00:41:00 for the 00:30 window; ecco_nightly_missed_told), so the poll must outlast that
-        if lab.state("input_text.ecco_nightly_last_result") not in (None, "", "unknown") or lab.state(dz("binary_sensor", "gentle_charge_active")) == "on":
+        if nightly_text_final(lab.state("input_text.ecco_nightly_last_result")) or lab.state(dz("binary_sensor", "gentle_charge_active")) == "on":      # a REQUESTING or WAITING text is not yet the outcome
             break
         time.sleep(2.0)
     waited_s = round(time.time() - t0)
     time.sleep(8.0)
     res = lab.state("input_text.ecco_nightly_last_result") or ""
     res = "" if res in ("unknown", "unavailable") else res
+    told = nightly_text_final(res)      # an interim text (REQUESTING, WAITING) left standing after the whole wait is NOT the owner being told why not
     started = lab.state(dz("binary_sensor", "gentle_charge_active")) == "on"
     eid = lab.automation("ecco_gentle_nightly_start")
     tr = lab.ha.ws({"type": "trace/list", "domain": "automation", "item_id": "ecco_gentle_nightly_start"}).get("result") or []
     rec.note(f"{tag}: HA start captured {lab.state('input_datetime.ecco_nightly_ha_start')}, clock now {lab.utcnow().strftime('%H:%M:%S')}, started {started}, nightly result {res[:150]!r}, traces " + "; ".join(f"{r['timestamp']['start'][11:19]} {r['script_execution']} {r.get('last_step')}" for r in tr) + f"; readiness {lab.state('sensor.ecco_readiness_gentle')}")
-    rec.check(f"{tag}.outcome", "the outcome is a START or a result text that tells the owner why not, by 00:41 (the designed time, 660 s after the 00:30 due time) and so within this section's wait (an empty result with nothing started after the whole wait is silence)", started or bool(res), (started, res[:100], waited_s))
-    if not (started or res) and waited_s >= MISSED_TOLD_POLL_S:      # only when the owner is STILL not told after the whole wait (the designed telling is at 00:41, 660 s after the due time)
+    rec.check(f"{tag}.outcome", "the outcome is a START or a result text that tells the owner why not, by 00:41 (the designed time, 660 s after the 00:30 due time) and so within this section's wait (an empty result, or an interim REQUESTING or WAITING text that never became a result, with nothing started after the whole wait is silence)", started or told, (started, res[:100], waited_s))
+    if not (started or told) and waited_s >= MISSED_TOLD_POLL_S:      # only when the owner is STILL not told after the whole wait (the designed telling is at 00:41, 660 s after the due time)
         rec.defect("H2-NS-01", "MINOR", "COMMISSION", f"When Home Assistant is NOT RUNNING at the minute the Gentle window opens (down, or still starting: this instance needs about 15 s from start to RUNNING) the nightly automation does not run at all (no trace) and, because the R9 rule never starts a missed night after a restart, it never runs for that night and nothing is started (the R9 rule, correct) but the owner is NOT told by 00:41 (the designed time, 660 s after the 00:30 due time; ecco_nightly_missed_told) nor within the whole {waited_s} s wait of this section: input_text.ecco_nightly_last_result stays empty and no notice or INFO alert says that tonight's Gentle start was skipped (the header: every outcome that is not a normal start is told). The inverter's own cheap-rate charge is not affected. Detected at the start clock " + tag + "; starts 55 s and 25 s earlier give a normal start.", f"clocks suite section {tag} (MEASURED: no trace of the nightly automation, HA start captured after the due time)")
     if "missed" in tag.lower() or "late" in tag.lower():
         rec.check(f"{tag}.missed", "a start after the window opened is a MISSED run: nothing started, and the owner is told", (not started) and "MISSED" in res.upper(), (started, res[:100]))
@@ -489,7 +490,7 @@ def _dst(lab: Lab, rec, tag: str, skipped_label: str, what: str) -> None:
             break
         time.sleep(1.0)
     t_w = time.time()
-    while time.time() - t_w < 400 and (lab.state("input_text.ecco_nightly_last_result") in (None, "", "unknown")):    # the nightly automation waits up to 5 minutes for a readiness that a clock change window may never reach
+    while time.time() - t_w < 400 and not nightly_text_final(lab.state("input_text.ecco_nightly_last_result")):    # the nightly automation waits up to 5 minutes for a readiness that a clock change window may never reach (a REQUESTING or WAITING text is not yet the outcome)
         time.sleep(3.0)
     time.sleep(6.0)
     rec.note(f"{tag}: the nightly result appeared {round(time.time() - t_w)} s after 00:30:05; readiness {lab.state('sensor.ecco_readiness_gentle')} blockers {lab.state('sensor.ecco_readiness_gentle_blockers')}")
@@ -517,3 +518,90 @@ def s_dst_spring(lab: Lab, rec) -> None:
 
 def s_dst_autumn(lab: Lab, rec) -> None:
     _dst(lab, rec, "dst_autumn", "2027-10-31 01:30:00", "01:30 happens twice: the clocks go back at 02:00 BST")
+
+
+# ---- 26 Dec 2026 (lab95, pull request 95): the alarm that needs the engine clock past noon, and the readiness-lost rule on the real core at an evening and a midday clock ------------------------------------
+# nightoff  starts at 11:52 so that the instance is up a few minutes before noon: the baseline-tick-overdue flag is raised BEFORE noon (nothing may happen), the sensor turns on at 12:00 (the minute re-render of now()),
+#           and ONE ALARM ALR_NIGHT_CHARGE_OFF follows after the 10 minute delay_on (about 12:10), with the final text, the hazard latch and a critical push; a CLEAR when the flag goes off. About 20 minutes.
+# rl_a, rl_b  an evening clock (16:30): the Free Power and Dump leases of the readiness-lost rule (see suite_alerts_more.s_rl_a and s_rl_b, about 17 and 22 minutes each)
+# rl_mid    a midday clock (11:00, the house slot 05:30 to 12:00 is the running slot): Free Power at 8 kW and at 3 kW, the verdict and the real lists only (about 5 minutes)
+SECTION_CLOCKS.update({"nightoff": "2026-12-15T11:52:00+00:00", "rl_a": "2026-12-15T16:30:00+00:00", "rl_b": "2026-12-15T16:30:00+00:00", "rl_mid": "2026-12-15T11:00:00+00:00"})
+SECTIONS.extend(["nightoff", "rl_a", "rl_b", "rl_mid"])
+
+
+def s_nightoff(lab: Lab, rec) -> None:
+    from .alertlib import APPROVED, LATCHES, text_problems
+    from .suite_alerts_more import _eng_clock
+
+    rec.section("13 ALR_NIGHT_CHARGE_OFF: the baseline-tick-overdue flag still on from noon raises ONE ALARM after 10 minutes (final wording, hazard latch, critical push), cleared when it ends")
+    c = make_ctx(lab, rec)
+    key, BT, SENS = "ALR_NIGHT_CHARGE_OFF", dz("binary_sensor", "ecco_baseline_tick_overdue"), "binary_sensor.ecco_alert_cond_night_charge_off"
+    lvl, want, fam, _kind = APPROVED[key]
+    c.clean()
+    clock0 = _eng_clock(lab)
+    hour0 = int(lab.tpl("{{ now().hour }}"))
+    rec.note(f"the engine clock when the case starts: {clock0} (hour {hour0})")
+    m = c.mark()
+    lab.set_raw(BT, "on")
+    t_flag = time.time()
+    base = c.wait_event("ALR_BASELINE_TICK_OVERDUE", "RAISE", m, 20.0)      # the earlier ALARM of the same flag rings at once and starts its own escalation loop: stop that loop so that the pushes below are this alarm's own
+    rec.check("nightoff.baseline", "ALR_BASELINE_TICK_OVERDUE (the earlier alarm of the same flag) is raised at once, as before (it is not changed)", len(base) == 1, len(base))
+    lab.try_call("script", "turn_off", {"entity_id": "script.ecco_alert_escalation"})
+    before_noon_ok = None
+    if hour0 < 12:
+        # the flag is on before noon: the sensor and the alarm must stay off until the hour is 12
+        bad = []
+        while int(lab.tpl("{{ now().hour }}")) < 12 and time.time() - t_flag < 520:
+            lab.set_raw(BT, "on")
+            if lab.state(SENS) == "on" or c.events(key, since=m):
+                bad.append(_eng_clock(lab))
+            time.sleep(5.0)
+        before_noon_ok = not bad
+        rec.check("nightoff.before_noon", f"{key}: the flag on BEFORE noon raises nothing and the sensor stays off (until the engine hour is 12)", before_noon_ok, bad[:3])
+    else:
+        rec.note("the engine clock was already past noon when the case began: the before-noon check is not made (start the section earlier)")
+    t12 = time.time()
+    got = []
+    while time.time() - t12 < 780.0 and not got:
+        lab.set_raw(BT, "on")
+        time.sleep(10.0)
+        got = c.events(key, "RAISE", m)
+        if got:
+            break
+    e = (got[0]["data"] or {}) if got else {}
+    dt = (got[0]["rx"] - t12) if got else -1.0
+    rec.note(f"{key} raised at engine clock {_eng_clock(lab)}; {round(dt)} s after the engine hour became 12 (or after the case began when it began past noon)")
+    rec.check("nightoff.raise", f"{key}: ONE ALARM with the agreed (final) text, about 10 minutes after the sensor turned on", len(got) == 1 and e.get("level") == lvl and e.get("text") == want and dt >= 480.0,
+              (len(got), e.get("level"), e.get("text"), round(dt)))
+    rec.check("nightoff.words", f"{key}: plain ASCII, at most 200 characters, no advice words", text_problems(str(e.get("text") or "")) == [], text_problems(str(e.get("text") or "")))
+    time.sleep(2.0)
+    crit = c.pushes(m, level="critical", title_has="NIGHT_CHARGE_OFF")
+    rec.check("nightoff.push", f"{key}: a critical push carries the same text, the hazard latch is on and a persistent notice stands", bool(crit) and crit[0].get("message") == e.get("text") and c.latches().get(fam) == "on" and c.notice(key) is not None,
+              (len(crit), c.latches(), c.notice(key) is not None))
+    rec.note("latches while both baseline alarms stand: " + str(c.latches()))
+    lab.try_call("script", "turn_off", {"entity_id": "script.ecco_alert_escalation"})
+    m2 = c.mark()
+    lab.set_raw(BT, "off")
+    cl = c.wait_event(key, "CLEAR", m2, 120.0)
+    time.sleep(1.0)
+    rec.check("nightoff.clear", f"{key}: when the flag ends it is CLEARED once (event, notice dismissed) and the latch stays for the owner's reset", len(cl) == 1 and c.notice(key) is None and c.latches().get(fam) == "on", (len(cl), c.latches()))
+    lab.try_call("script", "turn_off", {"entity_id": "script.ecco_alert_escalation"})
+    c.clean()
+
+
+def s_rl_a(lab: Lab, rec) -> None:
+    from .suite_alerts_more import s_rl_a as body
+
+    body(make_ctx(lab, rec))
+
+
+def s_rl_b(lab: Lab, rec) -> None:
+    from .suite_alerts_more import s_rl_b as body
+
+    body(make_ctx(lab, rec))
+
+
+def s_rl_mid(lab: Lab, rec) -> None:
+    from .suite_alerts_more import s_rl_short as body
+
+    body(make_ctx(lab, rec))

@@ -36,7 +36,7 @@ test('buildModel (day): a steady battery value is drawn through the night and it
   const m = card.buildModel({ ...CFG, battery_charge_positive: false }, p, results, { nowMs: NOW, tz: TZ, states: {} });
   assert.equal(card.runs(m.series.battery).length, 1);
   const at = (hh, mm) => card.tooltipFor(m, T0 + (hh * 60 + mm) * 60000).rows.find((r) => r.name === 'Battery').value;
-  assert.equal(at(1, 34), '3.00 kW', 'charging reads above zero in the middle of the charge');
+  assert.equal(at(1, 34), '3.0 kW', 'charging reads above zero in the middle of the charge');
   assert.equal(at(4, 14), '0 W', 'the idle hour after it reads 0 W, not no data');
   assert.equal(at(12, 0), '-485 W', 'discharging reads below zero');
 });
@@ -99,8 +99,8 @@ test('VD-04 buildModel: Home Assistant stops 01:05 to 03:30 during a 3 kW charge
   assert.ok(bat.filter((p) => p.t > T0 + 65 * MIN && p.t < T0 + 210 * MIN).length === 0, 'no battery point inside the silence');
   assert.ok(card.runs(bat).length >= 2, 'the silence is a break in the line');
   const tip = (hh, mm, name) => card.tooltipFor(m, T0 + (hh * 60 + mm) * MIN).rows.find((r) => r.name === name).value;
-  assert.equal(tip(0, 50, 'Battery'), '3.00 kW', 'before the outage the charge reads above zero');
-  assert.equal(tip(1, 3, 'Battery'), '3.00 kW', 'to the last moment anything was recorded');
+  assert.equal(tip(0, 50, 'Battery'), '3.0 kW', 'before the outage the charge reads above zero');
+  assert.equal(tip(1, 3, 'Battery'), '3.0 kW', 'to the last moment anything was recorded');
   for (const [hh, mm] of [[1, 20], [2, 0], [3, 0], [3, 20]]) assert.equal(tip(hh, mm, 'Battery'), 'no data', `${hh}:${mm} lies inside the silence: no data, not the held 3 kW`);
   assert.equal(tip(3, 31, 'Solar'), '0 W', 'after the restart the series read again');
   assert.equal(tip(3, 45, 'Battery'), '120 W', 'charging reads above zero after the restart too (the sign is the same in every period)');
@@ -117,7 +117,7 @@ test('VD-04 buildModel: the steady series that D2-10 was about stay unbroken whi
   assert.equal(card.runs(m.series.battery).length, 1, 'the battery is one unbroken run');
   assert.equal(card.runs(m.series.solar).length, 1, 'a solar sensor at 0 W all night is one unbroken run');
   assert.deepEqual(m.notes, [], 'no note: the recorder was never silent');
-  assert.equal(card.tooltipFor(m, T0 + 94 * MIN).rows.find((r) => r.name === 'Battery').value, '3.00 kW');
+  assert.equal(card.tooltipFor(m, T0 + 94 * MIN).rows.find((r) => r.name === 'Battery').value, '3.0 kW');
   assert.equal(card.tooltipFor(m, T0 + 4 * HOUR).rows.find((r) => r.name === 'Solar').value, '0 W');
 });
 
@@ -173,13 +173,13 @@ function pauseWorld({ stepMs = 5 * MIN, hourly = {}, history = {} } = {}) {
 }
 const tipAt = (m, hh, mm, name) => card.tooltipFor(m, T0 + (hh * 60 + mm) * MIN).rows.find((r) => r.name === name).value;
 
-test('H-03 (P1): a 17 minute pause of the recorder with no unavailable row breaks the line and reads no data, as the note says (FAILS on 4515eb5: one run, 3.00 kW at 01:10)', () => {
+test('H-03 (P1): a 17 minute pause of the recorder with no unavailable row breaks the line and reads no data, as the note says (FAILS on 4515eb5: one run, 3.0 kW at 01:10)', () => {
   const m = pauseWorld();
   const bat = m.series.battery;
   assert.equal(card.runs(bat).length, 2, 'the charge up to 01:05 and the row at 01:22 are two runs, not one straight line');
   assert.equal(bat.filter((p) => p.t > T0 + 65 * MIN && p.t < T0 + 82 * MIN && p.v !== null).length, 0, 'no value is drawn inside the pause');
-  assert.equal(tipAt(m, 1, 4, 'Battery'), '3.00 kW', 'to the last moment anything was recorded');
-  assert.equal(tipAt(m, 1, 5, 'Battery'), '3.00 kW', 'exactly on the last recorded moment');
+  assert.equal(tipAt(m, 1, 4, 'Battery'), '3.0 kW', 'to the last moment anything was recorded');
+  assert.equal(tipAt(m, 1, 5, 'Battery'), '3.0 kW', 'exactly on the last recorded moment');
   for (const [hh, mm] of [[1, 6], [1, 10], [1, 15], [1, 20], [1, 21]]) assert.equal(tipAt(m, hh, mm, 'Battery'), 'no data', `${hh}:${mm} lies inside the pause`);
   assert.equal(tipAt(m, 1, 22, 'Battery'), '0 W', 'the row that ends the pause reads again');
   assert.equal(tipAt(m, 1, 30, 'Battery'), '0 W');
@@ -256,7 +256,7 @@ test('H-03 insideBreak: after a point that broke the line (a null) nothing is dr
   assert.equal(card.insideBreak(pts.slice(0, 3), T0 + 20 * MIN), true, 'after a break at the end of the series there is nothing to read');
 });
 
-test('H-04 (P2): in a mixed world (one series from hourly statistics) the other series keep their no data rule and the silence note stays (FAILS on 4515eb5: 3.00 kW at 01:15, 01:20, 01:30; one note)', () => {
+test('H-04 (P2): in a mixed world (one series from hourly statistics) the other series keep their no data rule and the silence note stays (FAILS on 4515eb5: 3.0 kW at 01:15, 01:20, 01:30; one note)', () => {
   const gridHourly = stats(Array.from({ length: 15 }, (_, h) => T0 + h * HOUR), (t) => t + HOUR, 'mean', () => 100);
   const house = [...hist(T0, T0 + 65 * MIN, 5, (i) => 450 + (i % 3)), ...hist(T0 + 210 * MIN, NOW, 5, (i) => 470 + (i % 3))];
   const battery = [{ s: '0', lu: T0 / 1000 }, { s: '-3000', lu: (T0 + 30 * MIN) / 1000 }, { s: 'unavailable', lu: (T0 + 210 * MIN) / 1000 }, { s: '-120', lu: (T0 + 211 * MIN) / 1000 }];
@@ -266,7 +266,7 @@ test('H-04 (P2): in a mixed world (one series from hourly statistics) the other 
   assert.equal(m.fromStats, 1);
   assert.deepEqual(m.statsKeys, ['grid'], 'the model says which series are drawn from statistics');
   for (const [hh, mm] of [[1, 15], [1, 20], [1, 30], [2, 0]]) assert.equal(tipAt(m, hh, mm, 'Battery'), 'no data', `battery ${hh}:${mm}`);
-  assert.equal(tipAt(m, 1, 4, 'Battery'), '3.00 kW');
+  assert.equal(tipAt(m, 1, 4, 'Battery'), '3.0 kW');
   assert.equal(tipAt(m, 1, 20, 'Grid'), '100 W', 'the series drawn from hourly statistics keeps its nearest-hour reading');
   assert.equal(m.notes.length, 2);
   assert.match(m.notes[0], /^The recorder no longer holds this day in full, so hourly averages are shown\.$/);

@@ -306,7 +306,8 @@ test('last_good: carried only under a null-rule status, with its time', () => {
 test('formatting: rounding rules and the report age', () => {
   assert.equal(card.figure(79.6, '%'), '80%');
   assert.equal(card.figure(6.44, 'kWh'), '6.4 kWh');
-  assert.equal(card.figure(21.4, 'kWh'), '21 kWh');
+  assert.equal(card.figure(21.4, 'kWh'), '21.4 kWh', 'one decimal at every size: the same figure reads the same on every card');
+  assert.equal(card.figure(27.36, 'kWh'), '27.4 kWh');
   assert.equal(card.figure(0.2, 'GBP'), '£0.20');
   const f = card.makeFormatters({ locale: 'en-GB', timeZone: 'Europe/London' });
   assert.equal(f.age(30 * 1000), 'just now');

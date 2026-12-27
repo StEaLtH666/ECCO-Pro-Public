@@ -1,0 +1,29 @@
+# Road to everyday use: what each feature does now (read live) next to the proof and next step written down by hand. Written lines are labelled as recorded, never as measured,
+# and nothing reads them. They go under a `road:` block in the dashboard (this example reader only handles flat blocks, so the block is shown as comments):
+#   road:
+#     gentle:
+#       proof: "Supervised 60 A test passed on 22 Dec."
+#       next: "First attended night."
+#     free_power:
+#       next: "Supervised session."
+type: custom:ecco-strategy-card
+view: road
+surface: dock
+plan:
+  entity_prefix: "ecco_clock_dongle"
+entities:
+  gentle_active: binary_sensor.ecco_clock_dongle_gentle_charge_active
+  free_power_active: binary_sensor.ecco_clock_dongle_free_power_active
+  dump_active: binary_sensor.ecco_clock_dongle_dump_to_grid_active
+  gentle_auto_inputs: sensor.ecco_gentle_auto_inputs
+  gentle_automation: input_boolean.ecco_gentle_automation_enabled
+  gentle_unattended: input_boolean.ecco_gentle_unattended_allowed
+  gentle_readiness: sensor.ecco_readiness_gentle
+  gentle_readiness_held: sensor.ecco_readiness_gentle_display
+  gentle_scheduler: automation.ecco_gentle_nightly_start
+  free_power_armed: input_boolean.ecco_free_power_schedule_armed
+  free_power_start: input_datetime.ecco_free_power_schedule_start
+  free_power_duration: input_number.ecco_free_power_schedule_duration
+  dump_armed: input_boolean.ecco_dump_to_grid_schedule_armed
+  dump_start: input_datetime.ecco_dump_to_grid_schedule_start
+  dump_duration: input_number.ecco_dump_to_grid_schedule_duration

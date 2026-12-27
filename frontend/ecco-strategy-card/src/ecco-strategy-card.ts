@@ -69,7 +69,7 @@ export class EccoStrategyCard extends LitElement {
   }
 
   getCardSize(): number {
-    return this._cfg?.view === "tomorrow-dock" ? 4 : 9;
+    return this._cfg?.view === "tomorrow-dock" ? 4 : this._cfg?.view === "tonight" ? 7 : this._cfg?.view === "road" || this._cfg?.view === "solar" || this._cfg?.view === "morning" ? 6 : 9;
   }
 
   getGridOptions(): { columns: "full"; rows: "auto" } {
@@ -159,7 +159,7 @@ export class EccoStrategyCard extends LitElement {
     const hass = this._hass;
     if (!cfg || !hass) return;
     const id = cfg.entities.weather ?? null;
-    const wants = id !== null && cfg.view !== "today";
+    const wants = id !== null && (cfg.view === "both" || cfg.view === "tomorrow" || cfg.view === "tomorrow-dock"); // the other views use no weather
     const reader = wants ? readerFor(hass.connection) : null;
     if (reader === this._reader && id === this._weatherId) return;
     this._unsubscribeWeather();

@@ -211,6 +211,29 @@ test("every readiness blocker has a 'you need' word (a test keeps NEED_WORDS in 
   for (const [k, w] of Object.entries(NEED_WORDS)) assert.deepEqual(violations(w), [], k);
 });
 
+test("RESTORE_MODE_NOT_FULL (unattended list only) has plain words in the not-ready line and in the switch-on list, and no raw token reaches the screen", () => {
+  const D = Date.parse("2026-12-14T02:10:00Z");
+  const words = "the dongle recovery mode is not FULL (set it to FULL in the Recovery panel)";
+  assert.equal(BLOCKER_WORDS["RESTORE_MODE_NOT_FULL"], words);
+  assert.equal(NEED_WORDS["RESTORE_MODE_NOT_FULL"], "the dongle recovery mode set to FULL");
+  for (const w of [words, NEED_WORDS["RESTORE_MODE_NOT_FULL"] as string]) assert.deepEqual(violations(w), [], w);
+  // the owner's word is recovery mode (the Recovery panel button reads "Set recovery mode FULL"): no owner-readable map says restore mode
+  assert.match(words, /recovery mode/);
+  for (const w of [...Object.values(BLOCKER_WORDS), ...Object.values(NEED_WORDS)]) assert.doesNotMatch(String(w), /restore mode/i, String(w));
+  // automation on, readiness lists only this blocker: the not-ready line says it in plain words, never the token or the fallback sentence
+  const notReady = run(patch(base(), { [IDS.readiness]: "NOT_READY", [IDS.readiness_blockers]: "RESTORE_MODE_NOT_FULL" }), D);
+  assert.equal(notReady.hero.master.pill, "Not ready");
+  assert.equal(notReady.hero.detail, "The dongle recovery mode is not FULL (set it to FULL in the Recovery panel). Tonight's charge will not start until this is fixed.");
+  assert.doesNotMatch(notReady.hero.detail, /RESTORE_MODE|a start condition is not met/);
+  assert.deepEqual(violations(notReady.hero.detail), []);
+  // listed last, as the package lists it: it follows the earlier reasons in the same line
+  const two = run(patch(base(), { [IDS.readiness]: "NOT_READY", [IDS.readiness_blockers]: "ALERT_DRILL_STALE,RESTORE_MODE_NOT_FULL" }), D);
+  assert.match(two.hero.detail, /^The alert drill is more than 30 days old; the dongle recovery mode is not FULL \(set it to FULL in the Recovery panel\)\. /);
+  // automation off: the switch-on list says what is needed, in the same plain way
+  const off = run(liveOff({ [IDS.readiness_blockers]: "AUTOMATION_DISABLED,RESTORE_MODE_NOT_FULL" }));
+  assert.deepEqual(off.hero.inUse.switchOn?.items, ["Gentle automation switched on", "the dongle recovery mode set to FULL"]);
+});
+
 test("the master pill says Ready only when something really would start; Standby, Not ready and Held otherwise, never beside 'Not ready.' and never while Gentle is off", () => {
   const D = Date.parse("2026-12-14T02:10:00Z");
   assert.equal(run(base(), D).hero.master.pill, "Ready");

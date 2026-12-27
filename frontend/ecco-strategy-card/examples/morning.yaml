@@ -1,0 +1,14 @@
+# Morning report: what last night looked like, from the sensors that exist. Energy counters count from midnight and the card says so.
+# On the Gentle page of the Production dashboard since the 26 Dec 2026 integrate stage. Keep it there only while the nightly start package writes its pending texts (ASKED, REQUESTING, WAITING) into the result before it records the attempt, and the card test passes on that package (see README, view morning).
+type: custom:ecco-strategy-card
+view: morning
+surface: dock
+plan:
+  entity_prefix: "ecco_clock_dongle"
+entities:
+  gentle_active: binary_sensor.ecco_clock_dongle_gentle_charge_active
+  gentle_auto_inputs: sensor.ecco_gentle_auto_inputs
+  nightly_last_result: input_text.ecco_nightly_last_result
+  nightly_last_attempt: input_text.ecco_nightly_last_attempt
+  energy_battery_charge_today: sensor.ecco_energy_battery_charge_today
+  energy_grid_import_today: sensor.ecco_energy_grid_import_today

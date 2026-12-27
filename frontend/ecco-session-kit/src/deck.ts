@@ -48,11 +48,14 @@ export function freePowerDeck(vm: SessionVM, ctx: FreePowerDeckContext = {}): De
         detail: [s.startsIn ? fill(d.plannedDetail, { t: s.startsIn }) : d.plannedDetail.replace("Starts in {t}. ", "Starting now. ")],
       };
     }
-    case "running":
+    case "running": {
+      // time left and the end, as Dump to Grid says them; a time that is not there is left out of the sentence, never printed as "--"
+      const t = vm.countdown && vm.endsClock ? d.runningHeadline : vm.endsClock ? d.runningHeadlineLate : d.runningHeadlineNoEnd;
       return {
-        headline: fill(d.runningHeadline, { kw: kwText(ctx.measuredW ?? null), left: vm.countdown ?? "--", end: vm.endsClock }),
+        headline: fill(t, { kw: kwText(ctx.measuredW ?? null), left: vm.countdown, end: vm.endsClock }),
         detail: [d.runningDetail],
       };
+    }
     case "held": {
       const h = heldPieces(vm);
       return { headline: fill(d.heldHeadline, { reason: h.reason }), detail: [d.heldDetailNothing, ...h.extra] };

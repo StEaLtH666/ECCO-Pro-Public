@@ -567,8 +567,8 @@ for rel in RENDERED:
         render_ok = render_ok and out == read(rel) and not any(counts.values())
 check("the three packages and the dashboard render byte-identical for the default, a renamed-slug and an Octopus site (generic "
       "ids only)", render_ok)
-check("the three packages and the dashboard are in the deployable render set (the site render sees them); the card module is not",
-      all(rel in R.render_set(ROOT) for rel in RENDERED) and JS_REL not in R.render_set(ROOT))
+check("the three packages, the dashboard and the card module are all in the deployable render set (the site render sees them)",
+      all(rel in R.render_set(ROOT) for rel in (*RENDERED, JS_REL)))
 
 # =====================================================================================================================
 print("")

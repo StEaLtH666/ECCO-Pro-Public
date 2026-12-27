@@ -33,7 +33,7 @@ export interface Tile {
   sub: string;
 }
 
-const kwh1 = (v: number): Figure => known(v.toFixed(1), "kWh");
+export const kwh1 = (v: number): Figure => known(v.toFixed(1), "kWh");
 
 const cannot = (what: string): string => `${what} cannot be read right now.`;
 
@@ -47,7 +47,7 @@ function counter(states: States, id: string | undefined, label: string): Figure 
   return kwh1(v);
 }
 
-function tile(key: string, label: string, accent: Accent, kind: Kind | null, figure: Figure, sub: string): Tile {
+export function tile(key: string, label: string, accent: Accent, kind: Kind | null, figure: Figure, sub: string): Tile {
   return { key, label, accent, kind: figure.hasValue ? kind : null, kindLabel: figure.hasValue && kind ? KIND_LABEL[kind] : null, figure, sub: figure.hasValue ? sub : figure.reason || sub };
 }
 
