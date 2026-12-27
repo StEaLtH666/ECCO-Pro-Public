@@ -56,6 +56,9 @@ PROVEN = "input_number.ecco_dump_supervised_proven_w"
 D_POWER = "input_number.ecco_dump_to_grid_schedule_power"
 FP_START = "input_datetime.ecco_free_power_schedule_start"
 D_START = "input_datetime.ecco_dump_to_grid_schedule_start"
+EXPORT_STATE = "sensor.ecco_export_permission_state"       # A3 (25 Dec 2026): the export permission record, read by the Dump gate
+ORIGIN_FP = "sensor.ecco_auto_origin_free_power"           # A7 (25 Dec 2026): who booked the run, read by the Free Power gate while the schedule is armed
+ORIGIN_D = "sensor.ecco_auto_origin_dump"                  # A7: the same for the Dump gate
 
 
 def check(name: str, ok: bool, detail: str = "") -> None:
@@ -150,6 +153,13 @@ STUB_ALERT = {"input_text": {"stub_alerts": {"name": "stub alerts", "max": 255}}
                    "data": {"value": "{{ (states('input_text.stub_alerts') ~ (key | default('')) ~ '|' ~ (level | default('')) ~ '|' ~ (event | default('')) ~ '|' ~ (text | default('')) ~ '#')[-250:] }}"}}]}}}
 
 
+def seed_readings(w) -> None:
+    """E-7: the two readings of a normal owner-armed booking that the gate has needed since 25 Dec 2026 (A3: the export figure CONFIRMED; A7: the origin OWNER). The worlds that do not call world() seed them too."""
+    w.set(EXPORT_STATE, "CONFIRMED")
+    w.set(ORIGIN_FP, "OWNER")
+    w.set(ORIGIN_D, "OWNER")
+
+
 def world(pk: dict | None = None, start: str = START, extra_packages=()) -> tuple["S.World", "S.HA"]:
     w = S.World(S.parse_local(start))
     ha = S.HA(w, [pk if pk is not None else PKG, *extra_packages, STUB_ALERT])
@@ -160,6 +170,10 @@ def world(pk: dict | None = None, start: str = START, extra_packages=()) -> tupl
     w.set(MAXEXP, "8000.0")          # an owner-configured site; the export figure then equals the ceiling figure, so every older case keeps its older cap
     w.set(PROVEN, "3000.0")
     w.set(D_POWER, "3000.0")
+    # E-7 (round 11, 27 Dec 2026): the gate has read two more records since 25 Dec (commits 04471ece, work item A3, and 9636129c, work item A7): the export permission record (Dump only) and the origin record of the
+    # booking (both schedules, only while a schedule is armed). They fail closed when missing, which is how this suite's older cases came to fail. The world now supplies the two readings a normal owner-armed
+    # booking has (the export figure CONFIRMED, the origin OWNER), so every older case is judged exactly as before; the new reasons are pinned by the checks of section [1b] and by their own scenarios.
+    seed_readings(w)
     w.set(FP_ARMED, "off")
     w.set(D_ARMED, "off")
     w.set(FP_LAST, "")
@@ -383,6 +397,77 @@ for ceil, proven, maxexp in (("8000", "3000", "8000"), ("8000", "3000", "3000"),
 check("the package's cap is never above the old formula's cap on the same inputs (the change can only lower it or block)", bad_row is None, bad_row or "")
 
 # ===========================================================================================================================
+# [1b] the two fail-closed rules added on 25 Dec 2026 (A3 export permission, A7 origin record): they come AFTER the older reasons and only add refusals
+# ===========================================================================================================================
+print("[1b] the export permission and origin reasons (E-7)")
+ORIGIN_VALUES = ("OWNER", "AUTO", "AUTO_PERMISSION", "AUTO_NOT_READY", "UNKNOWN", "unknown", "unavailable", "", "banana")
+EXPORT_VALUES = ("CONFIRMED", "NOT_CONFIRMED", "MISMATCH", "unknown", "unavailable", "", "banana")
+
+
+def model_origin(armed: bool, v: str) -> str:
+    if not armed or v in ("OWNER", "AUTO"):
+        return "CLEAR"
+    return v if v in ("AUTO_PERMISSION", "AUTO_NOT_READY") else "ORIGIN_UNKNOWN"
+
+
+def model_export(v: str) -> str:
+    return {"NOT_CONFIRMED": "EXPORT_NOT_CONFIRMED", "MISMATCH": "EXPORT_MISMATCH", "CONFIRMED": "CLEAR"}.get(v, "EXPORT_UNREADABLE")
+
+
+def a3a7_table_bad(pk: dict) -> str | None:
+    """The Free Power gate against the origin model (armed or not), the Dump gate against the export and origin model, and the order of the reasons (the older reasons first)."""
+    w, _ = world(pk)
+    for armed in (False, True):
+        w.set(FP_ARMED, "on" if armed else "off")
+        for v in ORIGIN_VALUES:
+            w.set(ORIGIN_FP, v)
+            if w.state(G_FP) != model_origin(armed, v):
+                return f"Free Power gate armed={armed} origin {v!r}: {w.state(G_FP)} (model {model_origin(armed, v)})"
+    w.set(FP_ARMED, "off")
+    w.set(ORIGIN_FP, "OWNER")
+    for armed in (False, True):
+        w.set(D_ARMED, "on" if armed else "off")
+        for ev in EXPORT_VALUES:
+            w.set(EXPORT_STATE, ev)
+            for v in ORIGIN_VALUES:
+                w.set(ORIGIN_D, v)
+                exp = model_export(ev) if ev != "CONFIRMED" else model_origin(armed, v)
+                if w.state(G_D) != exp:
+                    return f"Dump gate armed={armed} export {ev!r} origin {v!r}: {w.state(G_D)} (model {exp})"
+    # the older reasons come first: the latch, another lease, the power cap
+    w.set(D_ARMED, "on")
+    w.set(EXPORT_STATE, "NOT_CONFIRMED")
+    w.set(ORIGIN_D, "unknown")
+    w.set(LATCH, "on")
+    if w.state(G_D) != "RECOVERY_LATCH":
+        return f"the latch does not come first: {w.state(G_D)}"
+    w.set(LATCH, "off")
+    w.set(FP_FL[0], "on")
+    if w.state(G_D) != "OTHER_LEASE":
+        return f"another lease does not come first: {w.state(G_D)}"
+    w.set(FP_FL[0], "off")
+    w.set(D_POWER, "3100.0")
+    if w.state(G_D) != "POWER_ABOVE_CAP":
+        return f"the power cap does not come first: {w.state(G_D)}"
+    w.set(D_POWER, "3000.0")
+    w.set(FP_ARMED, "on")
+    w.set(ORIGIN_FP, "unknown")
+    w.set(LATCH, "on")
+    if w.state(G_FP) != "RECOVERY_LATCH":
+        return f"the latch does not come first for Free Power: {w.state(G_FP)}"
+    w.set(LATCH, "off")
+    w.set(GENTLE[0], "on")
+    if w.state(G_FP) != "OTHER_LEASE":
+        return f"another lease does not come first for Free Power: {w.state(G_FP)}"
+    return None
+
+
+_bad = a3a7_table_bad(PKG)
+check("the Free Power gate over the origin record (OWNER or AUTO pass, AUTO_PERMISSION and AUTO_NOT_READY pass through, anything else is ORIGIN_UNKNOWN, nothing is read while the schedule is not armed), the Dump gate over the export permission state "
+      "(CONFIRMED only; NOT_CONFIRMED, MISMATCH and anything unreadable refuse) and the origin record, and the older reasons (latch, another lease, the power cap) first", _bad is None, _bad or "")
+check("the world of this suite supplies the two readings, so a normal owner-armed booking reads CLEAR on both gates as before (the older table is unchanged)", world()[0].state(G_FP) == "CLEAR" and world()[0].state(G_D) == "CLEAR", "")
+
+# ===========================================================================================================================
 # [2] enforcement
 # ===========================================================================================================================
 print("[2] enforce")
@@ -494,6 +579,7 @@ def _e6(pk):
     w.set(D_ARMED, "off")
     w.set(FP_LAST, "")
     w.set(D_LAST, "")
+    seed_readings(w)
     ha = S.HA(w, [pk, STUB_ALERT])
     ha.start()
     run(w, 30)
@@ -517,6 +603,7 @@ def _e7(pk):
     w.set(D_POWER, "3000.0")
     w.set(FP_LAST, "")
     w.set(D_LAST, "")
+    seed_readings(w)
     ha = S.HA(w, [pk, STUB_ALERT])
     ha.start()
     run(w, 20)
@@ -776,6 +863,54 @@ def _e12(pk):
         return str(w.warnings[:2])
 
 
+@scenario("enforce", "A7: an armed Free Power schedule whose origin record is missing (unknown) is disarmed after the wait, the text says ORIGIN_UNKNOWN, one notification; AUTO_PERMISSION and AUTO_NOT_READY keep their own words; OWNER and AUTO stay armed")
+def _e_origin(pk):
+    for v, reason in (("unknown", "ORIGIN_UNKNOWN"), ("AUTO_PERMISSION", "AUTO_PERMISSION"), ("AUTO_NOT_READY", "AUTO_NOT_READY")):
+        w, ha = world(pk)
+        ha.start()
+        run(w, 90)
+        w.set(ORIGIN_FP, v)
+        w.set(FP_ARMED, "on")
+        run(w, 1)
+        if w.state(FP_ARMED) != "on":
+            return f"{v}: disarmed at once (the 3 s wait is missing)"
+        run(w, 40)
+        if w.state(FP_ARMED) != "off" or f"reason {reason}" not in w.state(FP_LAST) or not w.state(FP_LAST).startswith("BLOCKED") or len(created(w, "ecco_schedule_gate_free_power")) != 1:
+            return f"{v}: {w.state(FP_ARMED)} {w.state(FP_LAST)[:90]!r}"
+    for v in ("OWNER", "AUTO"):
+        w, ha = world(pk)
+        ha.start()
+        run(w, 90)
+        w.set(ORIGIN_FP, v)
+        w.set(FP_ARMED, "on")
+        run(w, 300)
+        if w.state(FP_ARMED) != "on" or w.state(FP_LAST) != "":
+            return f"{v}: the schedule was touched: {w.state(FP_ARMED)} {w.state(FP_LAST)[:60]!r}"
+
+
+@scenario("enforce", "A3 and A7: an armed Dump schedule with no confirmed export figure (NOT_CONFIRMED, MISMATCH, unreadable) or no origin record is disarmed with its own reason; with both in order it stays armed")
+def _e_export(pk):
+    for ev, org, reason in (("NOT_CONFIRMED", "OWNER", "EXPORT_NOT_CONFIRMED"), ("MISMATCH", "OWNER", "EXPORT_MISMATCH"), ("unavailable", "OWNER", "EXPORT_UNREADABLE"), ("CONFIRMED", "unknown", "ORIGIN_UNKNOWN")):
+        w, ha = world(pk)
+        ha.start()
+        run(w, 90)
+        w.set(EXPORT_STATE, ev)
+        w.set(ORIGIN_D, org)
+        w.set(D_ARMED, "on")
+        run(w, 40)
+        if w.state(D_ARMED) != "off" or f"reason {reason}" not in w.state(D_LAST) or not w.state(D_LAST).startswith("BLOCKED"):
+            return f"export {ev} origin {org}: {w.state(D_ARMED)} {w.state(D_LAST)[:90]!r}"
+        if w.state(FP_ARMED) != "off" or w.state(FP_LAST) != "":
+            return "the Free Power schedule was touched"
+    w, ha = world(pk)
+    ha.start()
+    run(w, 90)
+    w.set(D_ARMED, "on")
+    run(w, 300)
+    if w.state(D_ARMED) != "on" or w.state(D_LAST) != "":
+        return f"a Dump schedule with a confirmed export figure and an owner origin was touched: {w.state(D_LAST)[:60]!r}"
+
+
 def battery(pk: dict, first_only: bool = False) -> list[str]:
     out = []
     for group, name, fn in SCEN:
@@ -827,6 +962,7 @@ def fp_world(latch_rises_at=None, latch="off"):
     w.set(CEIL, "8000.0")
     w.set(PROVEN, "3000.0")
     w.set(D_POWER, "3000.0")
+    seed_readings(w)
     ha.start()
     w.run_until(S.parse_local("2026-10-11 10:51:00"))
     w.set(FP_ARMED, "on")
@@ -889,6 +1025,16 @@ MUTANTS = [
     ("the Free Power schedule is never disarmed", "          - action: input_boolean.turn_off\n            target:\n              entity_id: input_boolean.ecco_free_power_schedule_armed\n", "          - action: input_boolean.turn_on\n            target:\n              entity_id: input_boolean.ecco_free_power_schedule_armed\n"),
     ("a clear gate still writes a text", "{%- else -%}CLEAR{%- endif -%}\n\n      # The scheduled Dump export power cap", "{%- else -%}CLEAR2{%- endif -%}\n\n      # The scheduled Dump export power cap"),
     ("the automation acts without a schedule armed", "          {{ is_state('input_boolean.ecco_free_power_schedule_armed', 'on') or is_state('input_boolean.ecco_dump_to_grid_schedule_armed', 'on') }}", "          {{ true }}"),
+    # E-7 (round 11): a mutant for each reason added on 25 Dec 2026
+    ("the Free Power gate has no origin rule (A7)", "          {%- elif is_state('input_boolean.ecco_free_power_schedule_armed', 'on') and not (states('sensor.ecco_auto_origin_free_power') in ['OWNER', 'AUTO']) -%}\n            {{ states('sensor.ecco_auto_origin_free_power') if states('sensor.ecco_auto_origin_free_power') in ['AUTO_PERMISSION', 'AUTO_NOT_READY'] else 'ORIGIN_UNKNOWN' }}\n", ""),
+    ("an unknown origin passes the Free Power gate (A7)", "states('sensor.ecco_auto_origin_free_power') in ['AUTO_PERMISSION', 'AUTO_NOT_READY'] else 'ORIGIN_UNKNOWN'", "states('sensor.ecco_auto_origin_free_power') in ['AUTO_PERMISSION', 'AUTO_NOT_READY'] else 'CLEAR'"),
+    ("the Free Power gate reads the origin although the schedule is not armed (A7)", "{%- elif is_state('input_boolean.ecco_free_power_schedule_armed', 'on') and not (states('sensor.ecco_auto_origin_free_power')", "{%- elif not (states('sensor.ecco_auto_origin_free_power')"),
+    ("the Dump gate has no origin rule (A7)", "          {%- elif is_state('input_boolean.ecco_dump_to_grid_schedule_armed', 'on') and not (states('sensor.ecco_auto_origin_dump') in ['OWNER', 'AUTO']) -%}\n            {{ states('sensor.ecco_auto_origin_dump') if states('sensor.ecco_auto_origin_dump') in ['AUTO_PERMISSION', 'AUTO_NOT_READY'] else 'ORIGIN_UNKNOWN' }}\n", ""),
+    ("an unknown origin passes the Dump gate (A7)", "states('sensor.ecco_auto_origin_dump') in ['AUTO_PERMISSION', 'AUTO_NOT_READY'] else 'ORIGIN_UNKNOWN'", "states('sensor.ecco_auto_origin_dump') in ['AUTO_PERMISSION', 'AUTO_NOT_READY'] else 'CLEAR'"),
+    ("an export permission that is not CONFIRMED passes when it cannot be read (A3)", "          {%- elif not is_state('sensor.ecco_export_permission_state', 'CONFIRMED') -%}EXPORT_UNREADABLE\n", ""),
+    ("NOT_CONFIRMED passes the Dump gate (A3)", "{%- elif is_state('sensor.ecco_export_permission_state', 'NOT_CONFIRMED') -%}EXPORT_NOT_CONFIRMED", "{%- elif false -%}EXPORT_NOT_CONFIRMED"),
+    ("MISMATCH passes the Dump gate (A3)", "{%- elif is_state('sensor.ecco_export_permission_state', 'MISMATCH') -%}EXPORT_MISMATCH", "{%- elif false -%}EXPORT_MISMATCH"),
+    ("the export rules come before the power cap (A3 order)", "          {%- elif s > cap -%}POWER_ABOVE_CAP\n          {%- elif is_state('sensor.ecco_export_permission_state', 'NOT_CONFIRMED') -%}EXPORT_NOT_CONFIRMED", "          {%- elif is_state('sensor.ecco_export_permission_state', 'NOT_CONFIRMED') -%}EXPORT_NOT_CONFIRMED\n          {%- elif s > cap -%}POWER_ABOVE_CAP"),
 ]
 # EQUIVALENT IN THE MODEL (named, not hidden): the minute cadence is defence in depth for events a real Home Assistant could lose or ignore (a template entity that comes back from
 # unavailable is skipped by the state trigger's not_from; a change that arrives while a run waits is dropped by `max_exceeded: silent`). In the interpreter every such change is also
@@ -922,7 +1068,7 @@ for label, old, new in MUTANTS:
             if (fl in GENTLE + DUMP_FL and wm.state(G_FP) != "OTHER_LEASE") or (fl in GENTLE + FP_FL and wm.state(G_D) != "OTHER_LEASE"):
                 bad = f"flag {fl}"
             wm.set(fl, "off")
-        bad = bad or dump_sweep(mpk) or cap_table_bad(mpk)
+        bad = bad or dump_sweep(mpk) or cap_table_bad(mpk) or a3a7_table_bad(mpk)
         if bad:
             found = [bad]
     if found:
