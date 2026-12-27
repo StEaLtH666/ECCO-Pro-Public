@@ -649,6 +649,36 @@ automation:
       - action: persistent_notification.dismiss
         data:
           notification_id: ecco_lease_guard_auto_unproven
+      # E-2 (round 11): the press identity of the start script is cleared at a Home Assistant start and when a lease ends while the start script is not running (it is also cleared by the script itself when it ends)
+      - choose:
+          - conditions:
+              - condition: or
+                conditions:
+                  - condition: trigger
+                    id: start
+                  - condition: state
+                    entity_id: script.ecco_free_power_start_scheduled
+                    state: "off"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_free_power_start_press_context
+                data:
+                  value: ""
+      # E-5 (RSF6-5, round 11): the "leaves the run alone" text of the guard is told ONCE per notice, so it must not outlive the notice: persistent notices are dismissed at a Home Assistant start (above) and the text
+      # that says the owner was told is cleared here too, or a run left alone after a restart in the same booking would be left alone silently.
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: start
+              - condition: template
+                value_template: "{{ states('input_text.ecco_auto_sessions_result').startswith('LEFT ALONE') }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_sessions_result
+                data:
+                  value: ""
       # A Home Assistant start while the booking says STARTING leaves a note (the booked start, in the guard's own text helper; the end of the lease clears it): a start that a restart interrupted is judged
       # only for the owner's explicit Off at the moment it is marked STARTED (review finding FPD-14). The mark itself is NOT touched: the run may be about to exist.
       - choose:

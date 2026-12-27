@@ -742,6 +742,25 @@ script:
                           entity_id: input_text.ecco_auto_perm_result
                         data:
                           value: "CHECKING - the Free Power permission is OFF and an automatic start may be under way. ECCO checks whether it can prove it started the run. If it can, it ends it. If it cannot, it will not end it. To end it yourself press END FREE POWER - RESTORE NOW"
+                  # RSF6-4 (round 11): a run marked STARTED too early, which the start script's own result now disproves (its press did not start the run, or it could not confirm that it did: the same words the guard reads
+                  # before every End press), is LEFT ALONE by the guard, so the answer must not promise ENDING for it. The result counts when it was written since a minute before the booked start.
+                  - conditions:
+                      - condition: template
+                        value_template: >-
+                          {%- set bk = states('input_text.ecco_auto_booking_free_power').split(';') -%}
+                          {%- set rec = states('input_text.ecco_free_power_schedule_last_result') -%}
+                          {%- set fr = states.input_text.ecco_free_power_schedule_last_result -%}
+                          {%- set rts = as_timestamp(fr.last_changed, 0) if fr is not none else 0 -%}
+                          {{ bk | length == 7 and bk[0] == 'STARTED' and not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off')
+                             and rts >= (bk[2] | int(0)) - 60
+                             and ('nothing written' in rec or 'waiting:' in rec or 'nothing pressed' in rec or 'never reached' in rec or 'this run did not confirm that it started it' in rec
+                                  or 'no answer from the dongle' in rec or 'outcome unconfirmed' in rec) }}
+                    sequence:
+                      - action: input_text.set_value
+                        target:
+                          entity_id: input_text.ecco_auto_perm_result
+                        data:
+                          value: "CHECKING - the Free Power permission is OFF and a run is going on, but the start script's own result says its press did not start it. ECCO leaves this run alone and will not end it. To end it yourself press END FREE POWER - RESTORE NOW"
                   # ENDING only for a run the guard has PROVEN to be ECCO's (the booking says STARTED): the guard presses End & Restore Now as soon as the dongle confirms the run.
                   - conditions:
                       - condition: template
