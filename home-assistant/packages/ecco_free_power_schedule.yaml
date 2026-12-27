@@ -126,6 +126,13 @@ input_text:
     name: ECCO Free Power Schedule Last Result
     max: 255
 
+  # PRESS IDENTITY (round 11, owner-coordinator decision E-2 of 27 Dec 2026; offline, not installed): the context id of THIS script run, written by the run itself right before each press of the start
+  # button, so that the lease guard (ecco_lease_guard_auto.yaml) can tell ECCO's own press from any other press by comparing it with the context id of the button's state change (proven on the isolated Home
+  # Assistant 2026.12.2 by the lab lane p96-lab2: a press made by this run carries the run's own id, a press by anything else carries another id). Never edit it by hand. The run clears it when it ends.
+  ecco_free_power_start_press_context:
+    name: ECCO Free Power Start Press Context
+    max: 255
+
 script:
   ecco_free_power_start_scheduled:
     alias: "ECCO - Start scheduled Free Power"
@@ -300,6 +307,14 @@ script:
                         # The firmware counts a start attempt only when its gate passes (published every 30 s).
                         - variables:
                             attempts_before: "{{ states('sensor.ecco_clock_dongle_free_power_start_attempts_since_boot') }}"
+                        # E-2 (round 11): this run's own context id, written right BEFORE the press, in the same run. It gates nothing: if the write fails the press is made all the same and the guard then
+                        # cannot tell it from a foreign press (it leaves the run alone: the safe direction).
+                        - action: input_text.set_value
+                          continue_on_error: true
+                          target:
+                            entity_id: input_text.ecco_free_power_start_press_context
+                          data:
+                            value: "{{ context.id }}"
                         - action: button.press
                           continue_on_error: true
                           target:
@@ -540,6 +555,13 @@ script:
         continue_on_error: true
         target:
           entity_id: switch.ecco_clock_dongle_free_power_write_enable
+      # E-2 (round 11): the press identity is cleared when the result has been written (the run is over; a later press can never carry this run's id).
+      - action: input_text.set_value
+        continue_on_error: true
+        target:
+          entity_id: input_text.ecco_free_power_start_press_context
+        data:
+          value: ""
       # The owner hears about every failure at once; a later success clears the alert.
       - if:
           - condition: template

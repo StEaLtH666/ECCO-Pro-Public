@@ -218,6 +218,14 @@ automation:
           press_by_person: >-
             {%- set bs0 = states['button.ecco_clock_dongle_start_free_power_charge_now'] -%}
             {{ press_ctx_ok and bs0.context.user_id is not none }}
+          # E-2 (round 11, decision of 27 Dec 2026): POSITIVE identification of the press. The start script writes the context id of its own run into input_text.ecco_free_power_start_press_context right before each
+          # press; a press made by that run carries the same context id (lab lane p96-lab2, isolated Home Assistant 2026.12.2: 24 of 24 own presses matched, 26 of 26 foreign presses did not). The stored context
+          # of the button is read here (it is lost at a restart and at a rewrite of the button's attributes after 5 seconds, so this reading can only ever say no more often, never yes wrongly). The helper
+          # must be readable and not empty. Absence of a user id is NOT proof (E-1); this match is.
+          press_id_match: >-
+            {%- set bs0 = states['button.ecco_clock_dongle_start_free_power_charge_now'] -%}
+            {%- set hid = states('input_text.ecco_free_power_start_press_context') -%}
+            {{ press_ctx_ok and bs0.context.id is defined and hid not in ['', 'unknown', 'unavailable'] and (bs0.context.id | string) == hid }}
           # D-11 (a) and (b), round 9: two more readings that belong to the proof of a press. The lease flag must have turned on AT or just AFTER the press and not before it (a lease that was already on when the
           # script pressed was not started by that press: the dongle refuses a press while Free Power is active). And the script's OWN result for this booking (written since a minute before the booked start):
           # fp_rec_pressed = its words say it pressed and the dongle did not refuse (a start under way, STARTED OK, a transaction that began, or an outcome it could not confirm); fp_rec_no_start = its words
@@ -236,8 +244,8 @@ automation:
           fp_rec_pressed: >-
             {{ fp_rec_fresh and (fp_rec.startswith('STARTED OK')
                or (fp_rec.startswith('STARTING - ') and not ('waiting:' in fp_rec or 'refused' in fp_rec or 'nothing pressed' in fp_rec or 'never reached' in fp_rec))
-               or (fp_rec.startswith('FAILED TO START - ') and ('start transaction began' in fp_rec or 'outcome unconfirmed' in fp_rec))) }}
-          fp_rec_no_start: "{{ fp_rec_fresh and ('nothing written' in fp_rec or 'waiting:' in fp_rec or 'nothing pressed' in fp_rec or 'never reached' in fp_rec or 'this run did not confirm that it started it' in fp_rec) }}"
+               or (fp_rec.startswith('FAILED TO START - ') and 'start transaction began' in fp_rec)) }}
+          fp_rec_no_start: "{{ fp_rec_fresh and ('nothing written' in fp_rec or 'waiting:' in fp_rec or 'nothing pressed' in fp_rec or 'never reached' in fp_rec or 'this run did not confirm that it started it' in fp_rec or 'no answer from the dongle' in fp_rec or 'outcome unconfirmed' in fp_rec) }}"
           script_on: "{{ is_state('script.ecco_free_power_start_scheduled', 'on') }}"
           script_off_ts: >-
             {%- set sc = states.script.ecco_free_power_start_scheduled -%}
@@ -272,7 +280,7 @@ automation:
           # script's own result for this booking saying that it pressed (never BLOCKED, refused, cancelled or empty).
           own_press: "{{ press_ours and press_ctx_ok and not press_by_person and lease_after_press }}"
           proof_starting: "{{ b_status == 'STARTING' and own_press and not fp_rec_no_start }}"
-          proof_booked: "{{ booked_cand and own_press and press_ts >= b_start - 1 and fp_rec_pressed }}"
+          proof_booked: "{{ booked_cand and own_press and press_id_match and press_ts >= b_start - 1 and fp_rec_pressed }}"
           mark_now: "{{ trigger.id == 'lease' and in_window and not foreign_seen and (proof_booked or proof_starting) }}"
           # FPD-22 (round 5): the mark is tried AGAIN at every minute tick while the booking says STARTING and the lease reads on (a start button that could not be read at the lease edge). Only a READABLE press time
           # that proves the script's own press marks (decision D-10, RSF3-1: an unreadable time marks nothing, at the edge or at a tick, whatever the restart note says). A mark made at a tick judges the standing
@@ -431,7 +439,7 @@ automation:
           rec_now_ts: >-
             {%- set fn = states.input_text.ecco_free_power_schedule_last_result -%}
             {{ as_timestamp(fn.last_changed, 0) if fn is not none else 0 }}
-          rec_now_no_start: "{{ b_start > 0 and rec_now_ts >= b_start - 60 and ('nothing written' in rec_now or 'waiting:' in rec_now or 'nothing pressed' in rec_now or 'never reached' in rec_now or 'this run did not confirm that it started it' in rec_now) }}"
+          rec_now_no_start: "{{ b_start > 0 and rec_now_ts >= b_start - 60 and ('nothing written' in rec_now or 'waiting:' in rec_now or 'nothing pressed' in rec_now or 'never reached' in rec_now or 'this run did not confirm that it started it' in rec_now or 'no answer from the dongle' in rec_now or 'outcome unconfirmed' in rec_now) }}"
       - choose:
           - conditions:
               - condition: template
@@ -580,24 +588,25 @@ automation:
           fb_start: "{{ fb[2] | int(0) if fb | length == 7 else 0 }}"
           fb_end: "{{ fb[3] | int(0) if fb | length == 7 else 0 }}"
           fb_ts: "{{ as_timestamp(trigger.to_state.state, 0) }}"
-          fb_fresh: "{{ fb_ts > 0 and (fb_now - fb_ts) <= 30 and (fb_ts - fb_now) <= 5 and (trigger.from_state is none or trigger.from_state.state != trigger.to_state.state) }}"
-          fb_script_on: "{{ is_state('script.ecco_free_power_start_scheduled', 'on') }}"
-          fb_script_off_ts: >-
-            {%- set fsc = states.script.ecco_free_power_start_scheduled -%}
-            {{ as_timestamp(fsc.last_changed, 0) if (fsc is not none and fsc.state != 'on') else 0 }}
-          fb_armed_off_ts: >-
-            {%- set far = states.input_boolean.ecco_free_power_schedule_armed -%}
-            {{ as_timestamp(far.last_changed, 0) if (far is not none and far.state == 'off') else 0 }}
-          fb_not_script: "{{ (not fb_script_on and fb_ts > fb_script_off_ts + 1) or (fb_armed_off_ts > 0 and fb_ts > fb_armed_off_ts + 1) or fb_ts > fb_start + 1000 }}"
-          # D-11 c (round 9): the user id of the press is read HERE, at the press, because it is lost later (a restart, or a rewrite of the button's attributes, gives the state a fresh context). A context that cannot
-          # be read is no person: nothing is written (and the marks refuse such a press as unproven).
+          # a REAL new press (lab fact PRESS_DEFINITION of p96-lab2): the state existed before and was not unavailable, the new state is a time (not unavailable or unknown) and the value changed. A restore, a first
+          # add, a gone-and-back of the entity and a rewrite of the attributes are no presses.
+          fb_new: >-
+            {{ trigger.from_state is not none and trigger.to_state is not none and trigger.from_state.state not in ['unavailable']
+               and trigger.to_state.state not in ['unavailable', 'unknown'] and trigger.from_state.state != trigger.to_state.state }}
+          fb_fresh: "{{ fb_ts > 0 and (fb_now - fb_ts) <= 30 and (fb_ts - fb_now) <= 5 }}"
+          # D-11 c (round 9): the user id of the press is read HERE, at the press, because it is lost later (a restart, or a rewrite of the button's attributes, gives the state a fresh context).
           fb_ctx_ok: "{{ trigger.to_state is not none and trigger.to_state.context is defined and trigger.to_state.context is not none and trigger.to_state.context.user_id is defined }}"
           fb_person: "{{ fb_ctx_ok and trigger.to_state.context.user_id is not none }}"
+          # E-2 (round 11): ECCO's own press = the context id of this state change equals the context id the start script wrote into its helper right before pressing, and no user id (a person who started the start
+          # script himself gives the same id plus his user id: never ECCO's). Compared HERE, at the press, because the helper is cleared when the script ends and the stored context is lost later (lab facts CID4, CID6).
+          fb_hid: "{{ states('input_text.ecco_free_power_start_press_context') }}"
+          fb_ecco: >-
+            {{ fb_ctx_ok and not fb_person and trigger.to_state.context.id is defined and fb_hid not in ['', 'unknown', 'unavailable'] and (trigger.to_state.context.id | string) == fb_hid }}
       - condition: template
         value_template: >-
           {{ fb | length == 7 and fb_start > 0 and fb_end > fb_start and fb_now >= fb_start - 120 and fb_now <= fb_end + 300
-             and fb_ts >= fb_start - 60 and fb_fresh
-             and ((fb[0] == 'STARTING' and (fb_not_script or fb_person)) or (fb[0] == 'BOOKED' and fb_person))
+             and fb_ts >= fb_start - 60 and fb_fresh and fb_new
+             and fb[0] in ['STARTING', 'BOOKED'] and not fb_ecco
              and states('input_text.ecco_auto_guard_stop_reason_free_power') != 'FOREIGN;' ~ fb_start }}
       - action: input_text.set_value
         target:
@@ -701,7 +710,10 @@ automation:
         value_template: >-
           {%- set bs0 = states['button.ecco_clock_dongle_start_free_power_charge_now'] -%}
           {%- set tc = trigger.to_state.context if (trigger.id == 'press' and trigger.to_state is not none and trigger.to_state.context is defined) else bs0.context if (bs0 is not none and bs0.context is defined) else none -%}
-          {{ tc is not none and tc.user_id is defined and tc.user_id is none }}
+          {%- set hid = states('input_text.ecco_free_power_start_press_context') -%}
+          {%- set newp = trigger.id != 'press' or (trigger.from_state is not none and trigger.to_state is not none and trigger.from_state.state not in ['unavailable']
+                         and trigger.to_state.state not in ['unavailable', 'unknown'] and trigger.from_state.state != trigger.to_state.state) -%}
+          {{ newp and tc is not none and tc.user_id is defined and tc.user_id is none and tc.id is defined and hid not in ['', 'unknown', 'unavailable'] and (tc.id | string) == hid }}
     actions:
       - action: input_text.set_value
         target:
