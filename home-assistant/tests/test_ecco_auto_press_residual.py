@@ -1588,6 +1588,47 @@ for rn, rec, kw in (("STARTED OK", REC_YES[1], {}), ("the restart recovery's UNC
     check(f"[RSF5-1 control, marked at the lease edge, then the script's own result is {rn}, then a hold] the hold ends the run once, and the owner is not told that ECCO leaves it alone", r["d"].presses == 1 and UNPROVEN not in r["w"].notifications and not r["w"].state(SESSRES).startswith("LEFT ALONE"), f"{r['d'].presses} {list(r['w'].notifications)}")
 
 
+# ---------------------------------------------------------------------------------------------------------------------------
+# RSF5-2: the first attempt of the start script, pinned (what is left alone, and what stays open), and the words of the three texts
+def fast_first_attempt(tx, hold_at=0.5, pkgs=None):
+    """RSF5-2: the press of another automation (no user id) at +0.4 s while the script stages its FIRST attempt, a start transaction of `tx` seconds, a hold at `hold_at` s: the guard's reading of the script's own
+    result at the lease edge and at the End press. Returns the times (from the booked start) of the End presses, of the lease flag and of the script's first 'nothing pressed' result."""
+    w, ha, d = eworld(tx, pkgs=pkgs)
+    w.run_until(D0 - 2.0)
+    owner_start(w, d, D0 - 0.6, bound=1)
+    w.run_until(D0 + hold_at)
+    w.set(HOLD, "held")
+    w.run_until(D0 + 200.0)
+    lease = lease_on_t(w)
+    written = [h[0] - D0 for h in w.history if h[1] == FP_LAST and "nothing pressed" in h[2]]
+    return dict(w=w, d=d, ends=[t - D0 for t in d.end_presses], hist=status_path(w), lease=(lease - D0) if lease else None, written=(min(written) if written else None), starts=d.successes)
+
+
+for tx in (1.0, 3.0):
+    r = fast_first_attempt(tx)
+    check(f"[RSF5-2, first attempt, a press by another automation at +0.4 s, start transaction {tx:g} s, a hold at +0.5 s] the dongle reports the run after the script has written that it pressed nothing (+1.1 s): the run is left alone, no End is pressed",
+          r["starts"] == 1 and r["written"] is not None and r["lease"] is not None and r["lease"] > r["written"] and "STARTED" not in r["hist"] and r["ends"] == [], f"{r['starts']} {r['written']} {r['lease']} {r['hist']} {r['ends']}")
+r = fast_first_attempt(0.3)
+check("[STATED RESIDUAL, RSF5-2: first attempt, a press by another automation at +0.4 s, start transaction 0.3 s, a hold at +0.5 s] the dongle reports the run (+1.0 s) BEFORE the script has written what it found (+1.1 s) and a reason stands: the guard cannot tell the press from the script's own, marks the run and presses End once, before that result is written (the one case that stays open; a real dongle's start takes longer, not measured)",
+      r["starts"] == 1 and r["written"] is not None and r["lease"] is not None and r["lease"] < r["written"] and "STARTED" in r["hist"] and len(r["ends"]) == 1 and r["ends"][0] < r["written"], f"{r['starts']} {r['written']} {r['lease']} {r['hist']} {r['ends']}")
+
+check("[RSF5-2, round 10] SAFETY.md says what stays open as built: another automation's press is told from the script's own press by the script's own result once it is written, the case is not limited to a retry (it runs from the moment the script begins until it has written its result about that press), and the window is named",
+      "while ECCO's start script is running (from the moment the script begins until it has written its own result about that press)" in SAFETY and "it relies on the start script's own result" in SAFETY and "reads that result again before every End press, presses nothing and tells you" in SAFETY
+      and "What stays open is only the moment before that result is written" in SAFETY and "with a start transaction of 0.3 seconds" in SAFETY and "another automation of your house made it" in SAFETY and "its End press asks the dongle to put your settings back" in SAFETY
+      and "while ECCO's start script is still retrying a refused start and the schedule is still armed, and the press carries no user id" not in SAFETY and "ECCO cannot tell that press from its own and may end the run" not in SAFETY
+      and "The same cost applies when the start script's own result says that ECCO's own press never reached the dongle" in SAFETY, "")
+check("[RSF5-2, round 10] the guard header states it as built: the whole window (the script is running from the moment it begins until it finishes), the script's own result as the evidence, the re-read before every End press, the only open case and its measure",
+      "THE RAW START BUTTON WHILE THE START SCRIPT IS RUNNING" in GUARD_HDR and "THE RAW START BUTTON WHILE THE START SCRIPT RETRIES" not in GUARD_HDR and "since round 10 the START SCRIPT'S OWN RESULT tells it from the script's own press" in GUARD_HDR
+      and "the result is read again whenever a stop is decided and before every End press" in GUARD_HDR and "WHAT STAYS OPEN, said plainly (measured in the simulator only" in GUARD_HDR and "ANOTHER AUTOMATION of the house (no user id) at any time while the start script is running" in GUARD_HDR
+      and "from the moment it begins until it has written its result about that press" in GUARD_HDR and "first second of the script's first attempt with a start transaction of 0.3 second" in GUARD_HDR
+      and "in that same window cannot be told from the script's own and is taken for it" not in GUARD_HDR and "fp_rec_no_start" in GUARD_HDR and "WHAT THE PROOF IS (round 9" in GUARD_HDR and "this schedule did not confirm, is not among these words" in GUARD_HDR, "")
+check("[RSF5-2, round 10] the contract (7.1) has a round 10 paragraph that says the same, names RSF5-1 and RSF5-2, the first attempt and the window, and the older sentences point to it",
+      "Round 10 (26 Dec 2026 night" in CONTRACT and "RSF5-1" in CONTRACT and "RSF5-2" in CONTRACT and "the case also arises in the first attempt, before ECCO has pressed at all" in CONTRACT
+      and "from the moment it begins until it has written its result about that press" in CONTRACT and "The case is pinned in the residual suite" in CONTRACT and "restart recovery's own text (UNCONFIRMED, this schedule did not confirm) is not among those words" in CONTRACT
+      and "narrowed again in round 10 below" in CONTRACT and "narrowed in round 10" in CONTRACT and "What stays open is stated in round 10 below" in CONTRACT
+      and "in the retry window of a refused start while the schedule is still armed, is judged by its time" not in CONTRACT, "")
+
+
 # ===========================================================================================================================
 print("[8] mutation: each new rule is needed")
 
@@ -2007,6 +2048,8 @@ def case_g5(pk, bad):
                 bad.append(f"RSF5-1 an End is pressed, or the stop stays pending, after the script's own result says {rn} (dongle busy first: {op_first == 'on'})")
             elif UNPROVEN not in w.notifications or "ecco_lease_guard_auto_declined" in w.notifications or "ecco_lease_guard_auto_stuck" in w.notifications:
                 bad.append(f"RSF5-1 the owner is not told, or the notice of a stop that cannot be pressed stays ({rn})")
+            elif "leaves alone" not in w.notifications[UNPROVEN]["title"] or "leaves this run alone" not in notice_text(w) or "import ceiling guard still protect this run" not in notice_text(w):
+                bad.append(f"RSF5-1 the notice of the re-read does not say that ECCO leaves the run alone and that the dongle's protections still hold ({rn})")
 
 
 def case_g6(pk, bad):
@@ -2108,6 +2151,8 @@ GM = [
     ("the re-read leaves the notice of a stop that cannot be pressed (RSF5-1)", "                  notification_id: ecco_lease_guard_auto_declined\n              - action: persistent_notification.dismiss\n                data:\n                  notification_id: ecco_lease_guard_auto_stuck\n              - choose:", "                  notification_id: ecco_lease_guard_auto_declined_x\n              - action: persistent_notification.dismiss\n                data:\n                  notification_id: ecco_lease_guard_auto_stuck\n              - choose:", ("g5",)),
     ("the re-read does not write the guard's result text (RSF5-1)", "value: \"{{ ('LEFT ALONE - the result of the start script", "value: \"{{ ('ENDING - the result of the start script", ("g5",)),
     ("the re-read does not tell the owner (RSF5-1)", "notification_id: ecco_lease_guard_auto_unproven\n                          title: \"ECCO: a Free Power run is going on that ECCO leaves alone\"", "notification_id: ecco_lease_guard_auto_unproven_x\n                          title: \"ECCO: a Free Power run is going on that ECCO leaves alone\"", ("g5",)),
+    ("the notice of the re-read has no sentence about the dongle's protections (RSF5-1)", "and its import ceiling guard still protect this run, whoever started it. Its timer and its restore still end it by themselves.", "and its restore still end it by themselves.", ("g5",)),
+    ("the notice of the re-read says that ECCO cannot prove yet instead of leaving the run alone (RSF5-1)", "title: \"ECCO: a Free Power run is going on that ECCO leaves alone\"\n                          message: >-", "title: \"ECCO: a Free Power run is going on that ECCO cannot prove yet that it started\"\n                          message: >-", ("g5",)),
     ("the re-read does not stop the automation, the End is pressed anyway (RSF5-1)", "              - stop: \"the start script's own result says that its press did not start this run: nothing is pressed\"", "              - action: persistent_notification.dismiss\n                data:\n                  notification_id: ecco_lease_guard_auto_x", ("g5",)),
     ("the notice counts from the lease flag only (RSF4-2)", "[(as_timestamp(ls.last_changed, nowt) if ls is not none else nowt), (as_timestamp(bk.last_changed, 0) if bk is not none else 0)] | max", "(as_timestamp(ls.last_changed, nowt) if ls is not none else nowt)", ("b",)),
     ("a press with a user id is taken for the script's at the marks (D-11 c)", "press_ctx_ok and not press_by_person and lease_after_press", "press_ctx_ok and lease_after_press", ("c5",)),
