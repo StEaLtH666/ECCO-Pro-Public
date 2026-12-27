@@ -1399,7 +1399,7 @@ ans_a = off(ha, w)
 w, ha, d = uworld()
 s_script_off(w)
 ans_b = off(ha, w)
-w, ha, d = uworld(status="STARTED")
+w, ha, d = uworld()                               # round 13 (RSF8-1): the real order: the press comes first, the guard marks STARTED at the lease edge (a press AFTER the STARTED mark with a new lease is a later run)
 pressed(w)
 w.set(SCRIPT, "off")
 lease_on(w)
@@ -1407,7 +1407,7 @@ ans_c = off(ha, w)
 for label, ans, extra in (("STARTING, the lease flag reads on and the guard cannot prove it", ans_a, "run is going on"), ("STARTING, the lease flag does not read on yet (a start may be under way)", ans_b, "may be under way")):
     check(f"[the Off answer, {label}] it promises only what is provable: it says CHECKING (not ENDING), that ECCO ends the run only if it can prove it started it and will not end it otherwise, and names the End button; it fits the helper",
           ans.startswith("CHECKING") and "ENDING" not in ans and extra in ans and "can prove" in ans and "will not end it" in ans and "END FREE POWER - RESTORE NOW" in ans and len(ans) <= 255, ans)
-check("[the Off answer, STARTED: the guard has proven the run] it says ENDING, and that the end is not finished until the settings are restored", ans_c.startswith("ENDING") and "restored" in ans_c and len(ans_c) <= 255, ans_c)
+check("[the Off answer, STARTED: the guard has proven the run] it says ENDING, and that the end is not finished until the settings are restored", w.state(BOOKING).startswith("STARTED;") and ans_c.startswith("ENDING") and "restored" in ans_c and len(ans_c) <= 255, f"{w.state(BOOKING)[:9]} {ans_c}")
 
 
 # ===========================================================================================================================
