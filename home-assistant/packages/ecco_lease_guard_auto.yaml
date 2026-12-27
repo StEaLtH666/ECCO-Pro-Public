@@ -29,8 +29,9 @@
 # that failed inside its transaction was taken for ECCO's after a restart, or a short link drop in which the lease flag came back before the buttons, because its start-button time could not be read, and was then ended). The proof
 # is the press mark of the script itself (the booking says STARTING since the script's own press) together with the READABLE start-button time of that press; a BOOKED booking (a press the press mark never saw) needs the same readable time and more (round 9: see WHAT THE PROOF IS below).
 # An unreadable start-button time is NEVER proof (decision D-10, RSF3-1 and RSF3-2). A press that was NOT the script's is written down THE MOMENT IT IS MADE (round 7, SF2-R1: the automation
-# ecco_lease_guard_auto_press_foreign watches the start button while the booking says STARTING) and again when a lease reads on with it: the note FOREIGN;<booked start> in the guard's own text helper
-# (input_text.ecco_auto_guard_stop_reason_free_power). The press time ITSELF must show that it was not the script's (SF2-R5): made after the start script finished, after the armed helper turned off, or later than the
+# ecco_lease_guard_auto_press_foreign watches the start button while the booking says BOOKED or STARTING; since round 11 it writes the note for every press that is not positively the script's own, see the POSITIVE
+# identification below) and again when a lease reads on with it: the note FOREIGN;<booked start> in the guard's own text helper
+# (input_text.ecco_auto_guard_stop_reason_free_power). At the lease edge the press time ITSELF must show that it was not the script's (SF2-R5): made after the start script finished, after the armed helper turned off, or later than the
 # script presses. The origin record alone is not enough: while only an OWNER origin record blocks the mark, nothing is written, the run stays unmarked and the guard looks again at every minute tick (the run is marked then, if
 # the origin record reads as the arranger's again). The note stays through a Home Assistant start and through the end of a lease, as long as the booking says STARTING: from then on NOTHING in this booking is marked STARTED
 # (not at a lease edge, not at a minute tick, not for an unreadable button), so the owner's run is left alone. A run that cannot be proved ECCO's and is left alone, while ECCO's booking for it is still open (BOOKED or STARTING; once the schedule has been disarmed and the origin record cleared the run is no longer a candidate and is simply not touched), is never left alone silently: one minute after its lease flag
@@ -581,17 +582,19 @@ automation:
                         The lease guard decided 5 minutes ago to end an automatic Free Power run ({{ reason | trim }}) and still cannot press End: {{ verdict | trim }}. The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its import ceiling guard
                         are unchanged and act on their own causes; its timer ends the run at its end time (the dongle can hold that restore back, or block it when its own checks say so). Look at the Charge Battery status on the card and use END FREE POWER - RESTORE NOW yourself if you want it ended now.
 
-  # THE REJECTED PRESS, WRITTEN AT THE PRESS (review finding SF2-R1, round 7). The guard ends a run only when it can PROVE it started it. A press of the dongle's start button that the start script did not make, while an
-  # automatic booking says STARTING and inside its window, is the owner's own start (for example after the automatic start failed inside its transaction): the note FOREIGN;<booked start> is written into the guard's own
-  # text helper AT ONCE, not only when a lease is first read on. The proof must be in the press time itself (made after the start script finished, after the armed helper turned off, or later than the script presses:
-  # the same evidence as at the lease edge, review finding SF2-R5; the origin record alone is not evidence). A run whose lease is first read only after a short link drop, while the start button still reads unavailable, is
-  # then never taken for the script's, whatever order the buttons and the lease flag come back in. The automation writes that one note and nothing else: it presses nothing and arms nothing, and a press the start script
-  # itself made (the script is running, or the press is not later than the moment it finished) never makes the note.
+  # THE REJECTED PRESS, WRITTEN AT THE PRESS (review finding SF2-R1, round 7; rebuilt in round 11, decision E-2). The guard ends a run only when it can PROVE it started it, and since round 11 the proof is the
+  # POSITIVE identification of the press: a press of the dongle's start button that is not positively the start script's own (its context id is not the id the script wrote into its helper right before pressing, or it
+  # carries a user id) is written down AT ONCE as the note FOREIGN;<booked start> in the guard's own text helper, while an automatic booking says BOOKED or STARTING and the press is inside its window (from a minute
+  # before the booked start): the owner's own start (for example after the automatic start failed inside its transaction), another automation's press, a person's press, whether it comes before, during or after the
+  # script's own press, also one that the script's own later press overwrites in the button's state. Only a REAL new press counts. The time of the press and the origin record are no longer the evidence (RSF6-1 and
+  # RSF6-2: the absence of a user id and the script's own words STARTED OK and outcome unconfirmed prove nothing about WHO pressed). A run whose lease is first read only after a short link drop, while the start button
+  # still reads unavailable, is then never taken for the script's, whatever order the buttons and the lease flag come back in. The automation writes that one note and nothing else: it presses nothing and arms nothing,
+  # and a press the start script itself made (its context id matches the helper, no user id) never makes the note.
   - id: ecco_lease_guard_auto_press_foreign
     alias: "ECCO - Lease guard: remember a press of the start button that was not the start script's while a booking says STARTING"
     description: >-
-      Writes the note FOREIGN;<booked start> into the guard's own text helper when the dongle's start button gets a fresh press time while an automatic booking says STARTING, inside its window, and the press time itself
-      shows that the press was not the start script's (made after the script finished, after the armed helper turned off, or later than the script presses). Presses nothing, arms nothing, changes nothing else.
+      Writes the note FOREIGN;<booked start> into the guard's own text helper when the dongle's start button gets a real new press while an automatic booking says BOOKED or STARTING, inside its window, and the press
+      is not positively the start script's own (its context id is not the id the script wrote into its helper right before pressing, or it carries a user id). Presses nothing, arms nothing, changes nothing else.
     mode: queued
     max: 5
     max_exceeded: silent
@@ -718,6 +721,8 @@ automation:
   # Conditions, all read at the press: the Free Power start script is running (the press is the schedule's own: the owner's Charge Battery path presses the same button and never counts), the schedule is
   # armed, the booking record says BOOKED with a start that has come (30 seconds before it to 15 minutes after it), the schedule's start is exactly the booked start, and the origin record still says the
   # arranger booked it (AUTO with the same start; an owner's own booking carries OWNER and is never marked). A button press that is not fresh (a reconnect that brings back an old press time) is ignored.
+  # Round 11 (E-2): the press must also be POSITIVELY identified: a real new press whose context id equals the id the start script wrote into its helper right before pressing, with no user id (for the operation
+  # trigger, the stored context of the button is read instead).
   - id: ecco_lease_guard_auto_press_mark
     alias: "ECCO - Lease guard: an automatic booking is marked STARTING at the moment its start is pressed"
     description: >-

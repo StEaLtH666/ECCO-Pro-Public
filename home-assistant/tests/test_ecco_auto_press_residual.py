@@ -28,6 +28,12 @@ THE RULES NOW:
   [8] mutation    in-memory mutants of the two packages and of the model, each caught (round 6 adds the three survivors of the review, P96SF-5: a late mark outside the booking window, a restart note of
                   any booking, an owner's booking with an unreadable start button; round 7 adds the seven survivors of the second review, D-7, and a mutant for each new rule)
 
+  [9] round 11    (27 Dec 2026, decisions E-1 to E-6, review findings RSF6-1 to RSF6-6) a run is ECCO's only on POSITIVE identification of the press: the start script writes the context id of its own run into a helper right
+                  before each press and the guard compares it, at the press, with the context id of the button's state change (the simulator gives every state change and every script run a context id, and the button
+                  model gives a press the id of the run that made it); any other press writes the FOREIGN note. Section [7h] reproduces the three chains of the re-check with the real packages (they fail against the guard of
+                  0babacc5), the press mark cases, the BOOKED mark that needs the stored context id, the two words of E-3, the Off answer for a disproved run, the told-once rule over several minute ticks, the restart case,
+                  a result that changes while the guard's run is under way, and the stated residual (a press that Home Assistant's start button did not see), each with mutants in section [8]
+
 Test-only. No Home Assistant, no network, no hardware. I/O: reads repo files.
 """
 from __future__ import annotations
@@ -616,7 +622,7 @@ check("[RSF3-3, RSF3-4] decision D-3 and its words are gone: no OPEN ON PURPOSE 
 check("SAFETY.md, the guard header and the contract say the dead-man in plain words (a safety stop that works by itself when contact is lost) and no text of the owner's says 'dead-man and restore' any more",
       "dead-man switch (a safety stop that works by itself when contact is lost)" in SAFETY and "dead-man switch (a safety stop that works by itself when contact is lost)" in GUARD_HDR and "dead-man and restore" not in SAFETY and "dead-man and restore" not in GUARD_TEXT, "")
 check("the guard header and the contract name the round-7 rules: the note at the press, the press time as the evidence, the two wordings, and the round-8 decision D-10",
-      "A press that was NOT the script's is written down THE MOMENT IT IS MADE" in GUARD_HDR and "ecco_lease_guard_auto_press_foreign" in GUARD_HDR and "The press time ITSELF must show" in GUARD_HDR
+      "A press that was NOT the script's is written down THE MOMENT IT IS MADE" in GUARD_HDR and "ecco_lease_guard_auto_press_foreign" in GUARD_HDR and "the press time ITSELF must show" in GUARD_HDR
       and "Round 7 (26 Dec 2026" in CONTRACT and "ecco_lease_guard_auto_press_foreign" in CONTRACT and "cannot prove yet that it started the run, looks again every minute" in CONTRACT
       and "Round 8 (26 Dec 2026" in CONTRACT and "decision D-10" in GUARD_HDR and "decision D-10" in CONTRACT, "")
 PERM_HDR = " ".join(line.strip().lstrip("#").strip() for line in PERM_TEXT.splitlines() if line.lstrip().startswith("#"))
